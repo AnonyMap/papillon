@@ -160,7 +160,7 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
         "siteHaul" => {
             let Some(n) = root.child("site") else { bail!("{path} is empty") };
             fn page(p: Node) -> J { json!({ "uuid": p.attr("uuid"), "name": first(&[p.txt("staticName"), p.txt("nameExpr")]), "url": p.txt("urlStub"), "target": p.child("uiObject").and_then(|u| u.attr("uuid")), "targetType": p.child("uiObject").and_then(|u| u.attr("type")).map(|t| t.split(':').next_back().unwrap_or("").to_string()), "icon": p.txt("iconId"), "visible": p.txt("visibilityExpr"), "width": p.txt("pageWidth"), "children": p.kids("page").into_iter().map(page).collect::<Vec<_>>() }) }
-            mk(n.attr("uuid").unwrap_or_default(), "site", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), json!({ "urlStub": n.txt("urlStub"), "displayName": first(&[n.txt("displayName"), n.attr("name").unwrap_or_default()]), "pages": n.kids("page").into_iter().map(page).collect::<Vec<_>>(), "accent": n.txt("accentColorExpr"), "nav": n.txt("primaryNavLayoutType") }))
+            mk(n.attr("uuid").unwrap_or_default(), "site", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), json!({ "urlStub": n.txt("urlStub"), "displayName": first(&[n.txt("displayName"), n.attr("name").unwrap_or_default()]), "pages": n.kids("page").into_iter().map(page).collect::<Vec<_>>(), "accentColor": first(&[n.txt("accentColor"), n.txt("accentColorExpr")]), "headerBackgroundColor": n.txt("headerBackgroundColor"), "nav": n.txt("primaryNavLayoutType") }))
         }
         "webApiHaul" => {
             let Some(n) = root.child("webApi") else { bail!("{path} is empty") };

@@ -592,6 +592,7 @@ impl<'h> Ctx<'h> {
         let page_size = f.get("pageSize").and_then(|v| v.int()).unwrap_or(10).clamp(1, 1000);
         let start = saved("start").and_then(|v| v.int()).unwrap_or(1).max(1);
         let sort = saved("sort").or_else(|| f.get("initialSorts").and_then(|v| v.items().into_iter().next()));
+        let shown = sort.clone();
         let is_record = matches!(&data, Value::Obj(o) if o.kind == "recordType") || data.field("#t").is_some_and(|t| t.to_text() == "recordData");
         let r = if is_record {
             let mut q = match &data { Value::Obj(_) => { let mut q = Fields::new(); q.insert("recordType".into(), data.clone()); q } d => d.fields().unwrap().clone() };
@@ -629,7 +630,7 @@ impl<'h> Ctx<'h> {
             let val = h.shift_remove("value");
             h.shift_remove("showWhen");
             let bg = h.shift_remove("backgroundColor");
-            if let Some(Value::Obj(o)) = h.get("sortField").cloned() { h.insert("sortKey".into(), Value::text(&o.id)); }
+            match h.get("sortField").cloned() { Some(Value::Obj(o)) => { h.insert("sortKey".into(), Value::text(&o.id)); } Some(Value::Text(t)) => { h.insert("sortKey".into(), Value::Text(t)); } _ => {} }
             heads.push(Value::map(h));
             for (i, row) in r.rows.iter().enumerate() {
                 let v = match &val {
@@ -651,6 +652,8 @@ impl<'h> Ctx<'h> {
             }
         }
         f.shift_remove("data");
+        if let Some(s) = shown { f.insert("sort".into(), Value::map([("key".to_string(), match s.field("field") { Some(Value::Obj(o)) => Value::text(&o.id), v => v.cloned().unwrap_or(Value::Null) }), ("ascending".to_string(), s.field("ascending").cloned().unwrap_or(Value::Bool(false)))].into_iter().collect())); }
+        if let Some(s) = saved("search") { f.insert("search".into(), s); }
         f.insert("columns".into(), Value::list(heads));
         f.insert("rows".into(), Value::Map(Arc::new([("cells".to_string(), Value::list(cells.into_iter().map(|c| Value::map([("c".to_string(), Value::list(vec![])), ("v".to_string(), wrap(c))].into_iter().collect())).collect()))].into_iter().collect())));
         f.insert("ids".into(), Value::list(r.ids));

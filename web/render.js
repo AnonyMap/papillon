@@ -1,0 +1,275 @@
+// Draws an evaluated interface. Every component arrives as {"#t": type, "#id": id, ...}.
+import { fill, h, icon, api, uid, toast } from './core.js';
+
+export const list = v => v == null ? [] : Array.isArray(v) ? v : [v];
+/** Reads server values: dates, decimals and references arrive wrapped. */
+export function plain(v) { if (v && typeof v === 'object' && !Array.isArray(v)) { for (const k of ['$dec', '$date', '$dt', '$time']) if (k in v) return v[k]; if ('$obj' in v) return v.label ?? v.id; } return v; }
+export function text(v) {
+  if (v == null) return '';
+  if (Array.isArray(v)) return v.map(text).join(', ');
+  if (typeof v === 'object') {
+    if ('$date' in v) return new Date(v.$date + 'T00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+    if ('$dt' in v) return new Date(v.$dt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    const p = plain(v); if (p !== v) return String(p);
+    if (v['#t']) return ''; return JSON.stringify(v);
+  }
+  return v === true ? 'Yes' : v === false ? 'No' : String(v);
+}
+const same = (a, b) => JSON.stringify(plain(a)) === JSON.stringify(plain(b));
+const NAMED = { ACCENT: 'var(--accent)', POSITIVE: 'var(--good)', NEGATIVE: 'var(--bad)', SECONDARY: 'var(--muted)', STANDARD: 'var(--ink)', WARN: 'var(--warn)', INFO: 'var(--info)', SUCCESS: 'var(--good)', ERROR: 'var(--bad)' };
+const color = c => typeof c === 'string' ? NAMED[c.toUpperCase()] || (/^#[0-9a-f]{3,8}$/i.test(c) ? c : null) : null;
+/** Black or white, whichever reads better on a background. */
+const on = c => { const m = /^#([0-9a-f]{6})/i.exec(c || ''); if (!m) return '#fff'; const [r, g, b] = [0, 2, 4].map(i => { const x = parseInt(m[1].slice(i, i + 2), 16) / 255; return x <= .04 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4; }); return .2126 * r + .7152 * g + .0722 * b > .36 ? '#1c1a27' : '#fff'; };
+const SAFE = u => { try { const x = new URL(u, location.href); return ['http:', 'https:', 'mailto:', 'tel:'].includes(x.protocol) ? x.href : null; } catch { return null; } };
+const SERIES = ['#c2540a', '#3d5a99', '#1b7f5c', '#8a4f9e', '#9a6a00', '#5d6475'];
+
+/**
+ * cx: { send(id, body), errors: {id: message}, go: {record, task, start, page}, design }
+ */
+export function render(v, cx) {
+  if (v == null || v === '') return null;
+  if (Array.isArray(v)) return v.map(x => render(x, cx));
+  if (typeof v !== 'object') return document.createTextNode(text(v));
+  const t = v['#t'];
+  if (!t) return document.createTextNode(text(v));
+  const f = C[t] || C[t.replace(/ByIndex$/, '')] || (/^pickerField/.test(t) && C.pickerField) || (/Link$/.test(t) && (x => anchor(x, cx, text(x.label) || 'Link'))) || unknown;
+  const e = f(v, cx);
+  if (cx.design && e instanceof Element && v['#id']) { e.dataset.cid = v['#id']; e.dataset.t = t; if (v['#span']) e.dataset.span = v['#span']; }
+  return e;
+}
+const unknown = v => h('div', { class: 'unknown' }, `Papillon doesn’t draw ${v['#t']} yet`);
+const kids = (v, cx) => list(v).map(x => render(x, cx));
+
+/** Label, help, control and messages in one block. */
+function wrap(v, cx, control, o = {}) {
+  const id = v['#id'], pos = v.labelPosition || 'ABOVE';
+  const msgs = [...list(v.validations).map(x => text(x?.message ?? x)).filter(m => m && cx.tried?.has(id)), ...(cx.errors?.[id] ? [cx.errors[id]] : [])];
+  const c = control.matches?.('input,select,textarea') ? control : control.querySelector?.('input,select,textarea');
+  const cid = c && (c.id || (c.id = uid())), lid = uid(), mid = uid();
+  if (c) { c.dataset.f = id; if (msgs.length) { c.setAttribute('aria-invalid', 'true'); c.setAttribute('aria-describedby', mid); } if (v.required) c.setAttribute('aria-required', 'true'); if (pos === 'COLLAPSED' && v.label) c.setAttribute('aria-label', text(v.label)); }
+  const lab = v.label && pos !== 'COLLAPSED' && (c && !o.group ? h('label', { class: 'lbl', for: cid }, text(v.label), v.required && !v.readOnly && h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')) : h('div', { class: 'lbl', id: lid }, text(v.label), v.required && !v.readOnly && h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')));
+  if (o.group) { control.setAttribute('role', o.group); if (lab) control.setAttribute('aria-labelledby', lid); else if (v.label) control.setAttribute('aria-label', text(v.label)); }
+  return h('div', { class: 'field' + (pos === 'ADJACENT' ? ' side' : '') + (msgs.length ? ' bad' : '') }, lab, h('div', { class: 'ctl' }, v.instructions && pos !== 'COLLAPSED' && h('p', { class: 'help' }, text(v.instructions)), control, h('div', { id: mid, class: 'msgs' }, [...new Set(msgs)].map(m => h('p', { class: 'error' }, m)))));
+}
+const readonly = (v, cx, shown) => wrap(v, cx, h('div', { class: 'ro' }, shown || h('span', { class: 'muted' }, '–')));
+const change = (v, cx, value) => { cx.tried?.add(v['#id']); cx.send(v['#id'], { value }); };
+function typed(type, read = x => x, show = plain, extra = {}) {
+  return (v, cx) => {
+    if (v.readOnly) return readonly(v, cx, text(v.value));
+    const e = h('input', { type, value: show(v.value) ?? '', disabled: v.disabled, placeholder: v.placeholder, maxlength: v.characterLimit, inputmode: v.inputPurpose === 'EMAIL' ? 'email' : null, ...extra, onchange: () => change(v, cx, e.value === '' ? null : read(e.value)) });
+    return wrap(v, cx, e);
+  };
+}
+/** Choices by position, so the server can refuse anything it didn't offer. */
+function choices(v) {
+  const L = list(v.choiceLabels), V = v['#t'].endsWith('ByIndex') ? L.map((_, i) => i + 1) : list(v.choiceValues), cur = list(v.value);
+  return L.map((l, i) => ({ l: text(l), i: i + 1, on: cur.some(c => same(c, V[i])) }));
+}
+function dropdown(v, cx) {
+  const c = choices(v);
+  if (v.readOnly) return readonly(v, cx, c.filter(x => x.on).map(x => x.l).join(', '));
+  if (v['#t'].startsWith('multiple')) return boxes(v, cx);
+  const e = h('select', { disabled: v.disabled, onchange: () => change(v, cx, e.value ? +e.value : null) }, h('option', { value: '' }, text(v.placeholder || v.placeholderLabel) || 'Choose…'), c.map(x => h('option', { value: x.i, selected: x.on }, x.l)));
+  return wrap(v, cx, e);
+}
+function boxes(v, cx) {
+  const c = choices(v);
+  if (v.readOnly) return readonly(v, cx, c.filter(x => x.on).map(x => x.l).join(', '));
+  const box = h('div', { class: 'opts' + (v.choiceLayout === 'COMPACT' ? ' row' : '') }, c.map(x => h('label', {}, h('input', { type: 'checkbox', checked: x.on, disabled: v.disabled, value: x.i, onchange: () => change(v, cx, [...box.querySelectorAll('input:checked')].map(i => +i.value)) }), x.l)));
+  return wrap(v, cx, box, { group: 'group' });
+}
+function radio(v, cx) {
+  const c = choices(v), name = uid();
+  if (v.readOnly) return readonly(v, cx, c.filter(x => x.on).map(x => x.l).join(', '));
+  return wrap(v, cx, h('div', { class: 'opts' + (v.choiceLayout === 'COMPACT' ? ' row' : '') }, c.map(x => h('label', {}, h('input', { type: 'radio', name, checked: x.on, disabled: v.disabled, onchange: () => change(v, cx, x.i) }), x.l))), { group: 'radiogroup' });
+}
+function toggle(v, cx) {
+  if (v.readOnly) return readonly(v, cx, text(!!v.value));
+  const e = h('input', { type: 'checkbox', class: v['#t'] === 'toggleField' ? 'switch' : '', checked: v.value === true, disabled: v.disabled, onchange: () => change(v, cx, e.checked) });
+  return wrap({ ...v, label: v.label }, cx, h('label', { class: 'one' }, e, text(v.choiceLabel)));
+}
+function upload(v, cx) {
+  const cur = list(v.value);
+  const names = h('ul', { class: 'files' }, cur.map(d => h('li', {}, icon('file'), h('a', { href: '/suite/api/documents/' + encodeURIComponent(d.id) }, d.label || 'Document'))));
+  if (v.readOnly) return wrap(v, cx, names);
+  const e = h('input', { type: 'file', multiple: v.maxSelections !== 1, disabled: v.disabled, onchange: async () => { const f = new FormData(); for (const x of e.files) f.append('file', x); try { const r = await api('POST', 'documents', f); change(v, cx, [...(v.maxSelections === 1 ? [] : cur.map(d => d.id)), ...r.map(x => x.id)]); } catch (x) { toast(x.message, true); } } });
+  return wrap(v, cx, h('div', {}, names, e));
+}
+function picker(v, cx) {
+  const cur = list(v.value), box = h('div', { class: 'picker' });
+  if (v.readOnly) return readonly(v, cx, cur.map(text).join(', '));
+  const only = /Users$/.test(v['#t']) ? 'user' : /Groups$/.test(v['#t']) && !/And/.test(v['#t']) ? 'group' : null;
+  const set = l => change(v, cx, l);
+  const pop = h('ul', { class: 'pop', hidden: true });
+  let seq = 0;
+  const e = h('input', { type: 'text', autocomplete: 'off', placeholder: text(v.placeholder) || 'Type a name', disabled: v.disabled, oninput: async () => { const n = ++seq, q = e.value.trim(); if (!q) { pop.hidden = true; return; } let r; try { r = await api('GET', 'people?q=' + encodeURIComponent(q)); } catch { return; } if (n !== seq) return; r = r.filter(x => (!only || x.$obj === only) && !cur.some(c => c.id === x.id)); fill(pop, ...(r.length ? r.map(x => h('li', {}, h('button', { type: 'button', onclick: () => set([...(v.maxSelections === 1 ? [] : cur), x].map(({ $obj, id }) => ({ $obj, id }))) }, icon(x.$obj === 'group' ? 'users' : 'user'), x.label))) : [h('li', { class: 'muted' }, 'No matches')])); pop.hidden = false; } });
+  box.append(...cur.map(c => h('span', { class: 'chip' }, text(c), h('button', { type: 'button', 'aria-label': 'Remove ' + text(c), onclick: () => set(cur.filter(x => x !== c).map(({ $obj, id }) => ({ $obj, id }))) }, icon('times')))), e, pop);
+  return wrap(v, cx, box);
+}
+function cards(v, cx) {
+  const d = list(v.data), cur = list(v.value);
+  return wrap(v, cx, h('div', { class: 'choice-cards' }, d.map((x, i) => { const t = x.cardTemplate || x, sel = cur.some(c => same(c, x.id ?? x)); return h('button', { type: 'button', disabled: v.disabled, 'aria-pressed': String(sel), onclick: () => change(v, cx, i + 1) }, t.icon && icon(text(t.icon)), h('strong', {}, text(t.primaryText ?? x.label ?? x)), t.secondaryText && h('span', { class: 'muted' }, text(t.secondaryText))); })), { group: 'group' });
+}
+
+function button(v, cx) {
+  const st = (v.style || 'OUTLINE').toUpperCase(), c = v.color && color(v.color);
+  return h('button', { type: 'button', class: `btn ${({ SOLID: 'primary', PRIMARY: 'primary', LINK: 'ghost', GHOST: '', DESTRUCTIVE: 'danger' })[st] ?? ''} ${v.color === 'NEGATIVE' ? 'danger' : ''} ${v.width === 'FILL' ? 'wide' : ''}`, style: c && v.color !== 'NEGATIVE' && st === 'SOLID' ? { background: c, borderColor: c, color: on(c) } : null, disabled: v.disabled, title: v.tooltip,
+    onclick: () => { if (v.confirmMessage && !cx.design && !confirm([text(v.confirmHeader), text(v.confirmMessage)].filter(Boolean).join('\n\n'))) return; cx.send(v['#id'], { value: null, submit: !!v.submit }); } }, v.icon && icon(text(v.icon)), text(v.label));
+}
+/** Wraps content in whatever the link component does. */
+function anchor(v, cx, ...content) {
+  const nav = (href, f) => h('a', { href, onclick: e => { if (e.ctrlKey || e.metaKey || e.button) return; e.preventDefault(); if (!cx.design) f(); } }, content);
+  if (!v) return h('span', {}, content);
+  switch (v['#t']) {
+    case 'recordLink': { const id = plain(v.identifier), p = cx.go.recordPath(v.recordType?.id, id, v.dashboard); return nav(p, () => cx.go.to(p)); }
+    case 'userRecordLink': return h('span', {}, content);
+    case 'processTaskLink': { const p = `/suite/tasks/${encodeURIComponent(plain(v.task))}`; return nav(p, () => cx.go.to(p)); }
+    case 'startProcessLink': { const p = `/suite/start/${encodeURIComponent(v.processModel?.id ?? '')}`; return nav(p, () => cx.go.to(p)); }
+    case 'sitePageLink': case 'pageLink': return nav('#', () => cx.go.page?.(text(v.label)));
+    case 'documentDownloadLink': return h('a', { href: '/suite/api/documents/' + encodeURIComponent(v.document?.id ?? '') }, content);
+    case 'safeLink': { const u = SAFE(text(v.uri)); return u ? h('a', { href: u, target: v.openLinkIn === 'SAME_TAB' ? null : '_blank', rel: 'noopener noreferrer' }, content) : h('span', {}, content); }
+    case 'dynamicLink': case 'submitLink': return h('button', { type: 'button', class: 'linkish', onclick: e => { e.stopPropagation(); cx.send(v['#id'], { value: null, submit: v['#t'] === 'submitLink' }); } }, content);
+    default: return h('span', {}, content);
+  }
+}
+function rich(v, cx) {
+  return list(v).flatMap(x => {
+    if (x == null) return [];
+    if (typeof x !== 'object' || !x['#t']) return String(text(x)).split('\n').flatMap((s, i) => i ? [h('br'), s] : [s]);
+    const sty = { color: color(x.color) };
+    switch (x['#t']) {
+      case 'richTextItem': { let e = h('span', { class: ['t-' + (x.size || 'STANDARD').toLowerCase(), ...list(x.style).map(s => 's-' + String(s).toLowerCase())].join(' '), style: sty }, rich(x.text, cx)); return [x.link ? anchor(x.link, cx, e) : e]; }
+      case 'richTextIcon': { const e = h('span', { class: 't-' + (x.size || 'STANDARD').toLowerCase(), style: sty, title: x.caption }, icon(text(x.icon), text(x.altText) || null)); return [x.link ? anchor(x.link, cx, e) : e]; }
+      case 'richTextHeader': return [h('strong', { class: 't-' + (x.size || 'MEDIUM').toLowerCase(), style: { display: 'block' } }, rich(x.text, cx))];
+      case 'richTextBulletedList': return [h('ul', {}, list(x.items).map(i => h('li', {}, rich(i, cx))))];
+      case 'richTextNumberedList': return [h('ol', {}, list(x.items).map(i => h('li', {}, rich(i, cx))))];
+      case 'richTextListItem': return [...rich(x.text, cx), ...rich(x.nestedList, cx)];
+      case 'richTextImage': return [render(x.image, cx)];
+      default: return [render(x, cx)];
+    }
+  });
+}
+function tag(x) { const c = color(x.backgroundColor) || '#e7e8ee'; return h('span', { class: 'tag', style: { background: c, color: color(x.textColor) || on(c.startsWith('#') ? c : '#c2540a') } }, text(x.text)); }
+
+function grid(v, cx) {
+  const cols = list(v.columns), cells = v.rows?.cells || [], id = v['#id'], size = v.batch > 0 ? v.batch : cells.length, from = v.startIndex || 1, total = v.totalCount ?? cells.length;
+  const sort = list(v.sort)[0], op = g => cx.send(id, { grid: g });
+  const al = c => ({ textAlign: { END: 'right', CENTER: 'center', RIGHT: 'right' }[c.align] });
+  const picked = list(v.selectionValue), can = v.selectable && !v.disabled;
+  const pick = (k, yes) => { const next = v.selectionStyle === 'ROW_HIGHLIGHT' || v.maxSelections === 1 ? (yes ? [k] : []) : yes ? [...picked, k] : picked.filter(p => !same(p, k)); cx.send(id, { value: next }); };
+  const body = cells.map((r, n) => { const k = r.k ?? v.ids?.[n] ?? n + from; return h('tr', {}, can && h('td', {}, h('input', { type: 'checkbox', 'aria-label': 'Select row', checked: picked.some(p => same(p, k)), onchange: e => pick(k, e.target.checked) })), cols.map((c, i) => { const x = r.v?.[i], cell = x?.['#t'] === 'cell', bg = cell && color(x.backgroundColor); return h('td', { style: { ...al(c), background: bg || null, color: bg ? on(bg) : null } }, render(cell ? x.value : x, cx)); })); });
+  const search = v.showSearchBox && h('form', { class: 'search', role: 'search', onsubmit: e => { e.preventDefault(); op({ search: e.target.elements[0].value }); } }, h('input', { type: 'search', 'aria-label': 'Search', placeholder: 'Search', value: v.search || '', data: { f: id + '/search' }, onchange: e => op({ search: e.target.value }) }));
+  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label)), search), v.instructions && h('p', { class: 'help' }, text(v.instructions)),
+    h('div', { class: 'scroll' + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, text(c.label), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : text(c.label)); }))),
+      h('tbody', {}, body.length ? body : h('tr', {}, h('td', { colspan: cols.length + (can ? 1 : 0), class: 'empty' }, text(v.emptyGridMessage) || 'No items'))))),
+    total > size && h('div', { class: 'pager' }, `${from}–${Math.min(from + size - 1, total)} of ${total}`, h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Previous page', disabled: from <= 1, onclick: () => op({ start: Math.max(1, from - size) }) }, icon('arrow-left')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Next page', disabled: from + size > total, onclick: () => op({ start: from + size }) }, icon('arrow-right'))));
+}
+function gridLayout(v, cx) {
+  const heads = list(v.headerCells);
+  const cell = (c, i) => c && typeof c === 'object' && c['#t'] ? { label: text(heads[i]?.label), ...c, labelPosition: 'COLLAPSED' } : c;
+  const rows = list(v.rows).map(r => h('tr', {}, list(r?.contents).map((c, i) => h('td', {}, render(cell(c, i), cx)))));
+  const t = h('table', { class: 'table edit' }, h('thead', {}, h('tr', {}, heads.map(x => h('th', { scope: 'col' }, text(x.label))))), h('tbody', {}, rows));
+  return wrap(v, cx, h('div', {}, h('div', { class: 'scroll' }, t), v.addRowLink && h('p', {}, anchor(v.addRowLink, cx, icon('plus'), ' ', text(v.addRowLink.label)))), { group: 'group' });
+}
+function chart(v, cx) {
+  const kind = v['#t'].replace('ChartField', ''), num = x => +plain(x) || 0;
+  const series = kind === 'pie' ? list(v.series) : list(v.series).map(s => ({ label: text(s.label), data: list(s.data).map(num), color: color(s.color) }));
+  const cats = list(v.categories).map(text), hue = (c, i) => c || SERIES[i % SERIES.length];
+  const W = 560, H = 240, L = 46, B = 26;
+  let g = [], key = series.map((s, i) => [text(s.label), hue(s.color && color(s.color) || s.color, i)]);
+  if (kind === 'pie') {
+    const vals = series.map(s => num(list(s.data)[0])), sum = vals.reduce((a, b) => a + b, 0) || 1; let a = -Math.PI / 2;
+    key = series.map((s, i) => [`${text(s.label)}: ${vals[i].toLocaleString()}`, hue(color(s.color), i)]);
+    g = vals.map((x, i) => { if (x / sum > .9999) return h('circle', { cx: 120, cy: 120, r: 100, fill: hue(color(series[i].color), i) }); const b = a + x / sum * 2 * Math.PI, p = t => `${120 + 100 * Math.cos(t)} ${120 + 100 * Math.sin(t)}`, d = `M120 120L${p(a)}A100 100 0 ${b - a > Math.PI ? 1 : 0} 1 ${p(b)}Z`; a = b; return h('path', { d, fill: hue(color(series[i].color), i), stroke: 'var(--card)', 'stroke-width': 2 }); });
+  } else {
+    const max = Math.max(1e-9, ...series.flatMap(s => s.data)), step = (p => [1, 2, 5, 10].map(m => m * p).find(s => max / s <= 5))(10 ** Math.floor(Math.log10(max))) || max / 4, top = Math.ceil(max / step) * step, fmt = x => Intl.NumberFormat(undefined, { notation: 'compact' }).format(x), n = Math.max(cats.length, ...series.map(s => s.data.length), 1);
+    const ticks = []; for (let t = 0; t <= top + step / 2; t += step) ticks.push(t);
+    if (kind === 'bar') { const l = 130, y = i => 8 + i * (H - B - 8) / n, bh = (H - B - 8) / n / (series.length + .6); g = [ticks.map(t => { const x = l + t / top * (W - l - 12); return [h('line', { x1: x, x2: x, y1: 8, y2: H - B, class: 'axis' }), h('text', { x, y: H - 8, 'text-anchor': 'middle' }, fmt(t))]; }), cats.map((c, i) => h('text', { x: l - 8, y: y(i) + (H - B - 8) / n / 2 + 4, 'text-anchor': 'end' }, c.length > 18 ? c.slice(0, 17) + '…' : c)), series.map((s, j) => s.data.map((d, i) => h('rect', { x: l, y: y(i) + bh * (j + .3), width: Math.max(0, d / top * (W - l - 12)), height: Math.max(2, bh - 2), fill: hue(s.color, j), rx: 2 })))]; }
+    else { const y = d => 8 + (1 - d / top) * (H - B - 8), bw = (W - L - 8) / n, x = i => L + i * bw; g = [ticks.map(t => [h('line', { x1: L, x2: W - 8, y1: y(t), y2: y(t), class: 'axis' }), h('text', { x: L - 6, y: y(t) + 4, 'text-anchor': 'end' }, fmt(t))]), cats.map((c, i) => h('text', { x: x(i) + bw / 2, y: H - 8, 'text-anchor': 'middle' }, c.length * 7 > bw ? c.slice(0, Math.max(1, Math.floor(bw / 7) - 1)) + '…' : c)), series.map((s, j) => kind === 'column' ? s.data.map((d, i) => { const w = Math.min(46, bw * .72 / series.length); return h('rect', { x: x(i) + bw / 2 + (j - series.length / 2) * w + 1, y: y(d), width: w - 2, height: Math.max(0, H - B - y(d)), fill: hue(s.color, j), rx: 2 }); }) : [kind === 'area' && h('path', { d: `M${s.data.map((d, i) => `${x(i) + bw / 2} ${y(d)}`).join('L')}L${x(s.data.length - 1) + bw / 2} ${H - B}L${x(0) + bw / 2} ${H - B}Z`, fill: hue(s.color, j), opacity: .18 }), h('polyline', { points: s.data.map((d, i) => `${x(i) + bw / 2},${y(d)}`).join(' '), fill: 'none', stroke: hue(s.color, j), 'stroke-width': 2.5 }), s.data.map((d, i) => h('circle', { cx: x(i) + bw / 2, cy: y(d), r: 3.5, fill: hue(s.color, j) }))])]; }
+  }
+  const says = kind === 'pie' ? key.map(k => k[0]).join('; ') : series.map(s => `${s.label}: ${cats.map((c, i) => `${c} ${s.data[i] ?? 0}`).join(', ')}`).join('; ');
+  return wrap(v, cx, h('figure', { class: 'chart' }, h('svg', { viewBox: kind === 'pie' ? '0 0 240 240' : `0 0 ${W} ${H}`, class: kind, role: 'img', 'aria-label': says }, g.flat(9).filter(Boolean)), (key.length > 1 || kind === 'pie') && h('figcaption', {}, key.map(([l, c]) => h('span', {}, h('i', { style: { background: c } }), l)))));
+}
+function tabs(v, cx) {
+  const t = list(v.tabs), key = v['#id'], cur = Math.min(cx.tabs.get(key) ?? 0, t.length - 1), name = uid();
+  return h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, t.map((x, i) => h('button', { type: 'button', role: 'tab', id: name + i, 'aria-selected': String(i === cur), tabindex: i === cur ? 0 : -1, onclick: () => { cx.tabs.set(key, i); cx.redraw(); }, onkeydown: e => { const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (d) { cx.tabs.set(key, (i + d + t.length) % t.length); cx.redraw(); document.querySelector(`[role=tab][aria-selected=true]`)?.focus(); } } }, x.icon && icon(text(x.icon)), text(x.label)))), h('div', { role: 'tabpanel', 'aria-labelledby': name + cur }, kids(t[cur]?.contents, cx)));
+}
+function wizard(v, cx) {
+  const st = list(v.steps), key = v['#id'], cur = Math.min(cx.tabs.get(key) ?? 0, st.length - 1), to = i => () => { cx.tabs.set(key, i); cx.redraw(); };
+  return h('div', { class: 'form' }, v.label && h('h1', {}, text(v.label)), h('ol', { class: 'steps' }, st.map((s, i) => h('li', { class: i < cur ? 'done' : '', 'aria-current': i === cur ? 'step' : null }, text(s.label)))), kids(st[cur]?.contents, cx), h('div', { class: 'buttons' }, h('div', {}, cur > 0 && h('button', { type: 'button', class: 'btn', onclick: to(cur - 1) }, 'Back'), kids(v.secondaryButtons, cx)), h('div', {}, cur < st.length - 1 ? h('button', { type: 'button', class: 'btn primary', onclick: to(cur + 1) }, 'Next') : kids(v.primaryButtons, cx))));
+}
+const WIDTH = { AUTO: null, EXTRA_NARROW: 1, NARROW: 2, NARROW_PLUS: 2.5, MEDIUM: 3, MEDIUM_PLUS: 4, WIDE: 5, WIDE_PLUS: 6, MINIMIZE: 0 };
+const progress = (v, cx) => { const p = Math.max(0, Math.min(100, +plain(v.percentage) || 0)); return wrap(v, cx, h('div', { class: 'bar' }, h('div', { role: 'progressbar', 'aria-valuenow': p, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': text(v.label) || 'Progress' }, h('i', { style: { width: p + '%', background: color(v.color) } })), v.showPercentage !== false && h('span', {}, Math.round(p) + '%'))); };
+function image(x) {
+  const src = x['#t'] === 'documentImage' ? '/suite/api/documents/' + encodeURIComponent(x.document?.id ?? '') : x['#t'] === 'webImage' ? SAFE(text(x.source)) : null;
+  return src ? h('img', { src, alt: text(x.altText) || text(x.caption) || '' }) : h('span', { class: 'avatar', title: text(x.user) }, (text(x.user) || '?').slice(0, 1).toUpperCase());
+}
+
+const C = {
+  formLayout: (v, cx) => h('div', { class: 'form' }, (v.label || v.titleBar) && h('h1', {}, text(v.label) || render(v.titleBar, cx)), v.instructions && h('p', { class: 'help' }, text(v.instructions)), kids(v.contents, cx), list(v.validations).map(x => h('p', { class: 'error' }, text(x?.message ?? x))), render(v.buttons, cx)),
+  headerContentLayout: (v, cx) => h('div', {}, kids(v.header, cx), h('div', { class: 'pad' }, kids(v.contents, cx))),
+  headerTemplateSimple: v => h('div', { class: 'hero' }, h('h1', {}, text(v.title)), v.secondaryText && h('p', {}, text(v.secondaryText))),
+  billboardLayout: (v, cx) => h('div', { class: 'hero', style: { background: color(v.backgroundColor) } }, render(v.overlay, cx)), fullOverlay: (v, cx) => h('div', {}, kids(v.contents, cx)), barOverlay: (v, cx) => h('div', {}, kids(v.contents, cx)), columnOverlay: (v, cx) => h('div', {}, kids(v.contents, cx)),
+  paneLayout: (v, cx) => h('div', { class: 'cols' }, kids(v.panes, cx)), pane: (v, cx) => h('div', { class: 'col', style: { flexGrow: WIDTH[v.width] ?? 3 } }, kids(v.contents, cx)),
+  columnsLayout: (v, cx) => h('div', { class: 'cols' + (v.alignVertical === 'MIDDLE' ? ' mid' : '') }, kids(v.columns, cx)),
+  columnLayout: (v, cx) => { const w = WIDTH[v.width]; return h('div', { class: 'col', style: w === 0 ? { flex: '0 0 auto' } : w ? { flexGrow: w } : null }, kids(v.contents, cx)); },
+  sectionLayout: (v, cx) => h(v.isCollapsible ? 'details' : 'section', { class: 'section', open: v.isCollapsible && !v.isInitiallyCollapsed }, v.label && h(v.isCollapsible ? 'summary' : 'h2', { class: 'section-title', style: { color: color(v.labelColor) } }, v.labelIcon && icon(text(v.labelIcon)), text(v.label)), kids(v.contents, cx)),
+  boxLayout: (v, cx) => h('section', { class: 'box' }, v.label && h('h2', { style: { background: color(v.style), color: color(v.style)?.startsWith('#') ? on(color(v.style)) : null } }, text(v.label)), h('div', {}, kids(v.contents, cx))),
+  cardLayout: (v, cx) => { const bg = color(v.style), bar = v.decorativeBarPosition && v.decorativeBarPosition !== 'NONE' && (color(v.decorativeBarColor) || 'var(--accent)'); const e = h('div', { class: 'card-l' + (v.link ? ' click' : '') + (v.showShadow ? ' shadow' : '') + (v.padding === 'NONE' ? ' flush' : ''), style: { background: bg, color: bg?.startsWith('#') && on(bg) === '#fff' ? '#fff' : null, ['border' + ({ START: 'Left', END: 'Right', TOP: 'Top', BOTTOM: 'Bottom' }[v.decorativeBarPosition] || 'Left')]: bar ? `5px solid ${bar}` : null } }, kids(v.contents, cx)); if (v.link) { const a = anchor(v.link, cx, text(v.link.label) || 'Open'); a.classList.add('cover'); e.append(a); } return e; },
+  cardGroupLayout: (v, cx) => h('div', { class: 'cards' }, kids(v.cards, cx)),
+  sideBySideLayout: (v, cx) => h('div', { class: 'sbs' + (v.alignVertical === 'MIDDLE' ? ' mid' : '') }, kids(v.items, cx)), sideBySideItem: (v, cx) => h('div', { style: v.width === 'MINIMIZE' ? { flex: '0 0 auto' } : null }, kids(v.item, cx)),
+  tabLayout: tabs, wizardLayout: wizard, dashboardLayout: (v, cx) => h('div', { class: 'cols' }, h('div', { class: 'col' }, kids(v.firstColumnContents, cx)), h('div', { class: 'col' }, kids(v.secondColumnContents, cx))),
+  textField: typed('text'), encryptedTextField: typed('password'), barcodeField: typed('text'), signatureField: upload, styledTextEditorField: (v, cx) => C.paragraphField(v, cx),
+  integerField: typed('text', s => /^-?[\d,\s]+$/.test(s) ? +s.replace(/[,\s]/g, '') : s, plain, { inputmode: 'numeric' }), floatingPointField: typed('text', s => s.replace(/[,\s]/g, ''), plain, { inputmode: 'decimal' }),
+  dateField: typed('date', s => ({ $date: s })), dateTimeField: typed('datetime-local', s => ({ $dt: s + ':00Z' }), v => v && String(plain(v)).slice(0, 16)),
+  paragraphField: (v, cx) => { if (v.readOnly) return readonly(v, cx, h('span', { class: 'pre' }, text(v.value))); const e = h('textarea', { rows: { SHORT: 3, MEDIUM: 5, TALL: 9 }[v.height] || 4, disabled: v.disabled, placeholder: v.placeholder, maxlength: v.characterLimit, value: text(v.value), onchange: () => change(v, cx, e.value || null) }); return wrap(v, cx, e); },
+  dropdownField: dropdown, multipleDropdownField: dropdown, checkboxField: boxes, radioButtonField: radio, toggleField: toggle, booleanCheckboxField: toggle, cardChoiceField: cards, fileUploadField: upload, pickerField: picker,
+  buttonLayout: (v, cx) => h('div', { class: 'buttons' }, h('div', {}, kids(v.secondaryButtons, cx)), h('div', {}, kids(v.primaryButtons, cx))), buttonArrayLayout: (v, cx) => h('div', { class: 'btn-row', style: { justifyContent: { END: 'flex-end', CENTER: 'center' }[v.align] } }, kids(v.buttons, cx)), buttonWidget: button, buttonWidgetSubmit: (v, cx) => button({ ...v, submit: true }, cx),
+  linkField: (v, cx) => { const l = list(v.links).map(x => anchor(x, cx, text(x.label) || 'Link')); return v.label ? wrap(v, cx, h('div', {}, l)) : h('span', {}, l.flatMap((x, i) => i ? [', ', x] : [x])); },
+  richTextDisplayField: (v, cx) => wrap(v, cx, h('div', { class: 'rich', style: { textAlign: { CENTER: 'center', RIGHT: 'right', END: 'right' }[v.align] } }, rich(v.value, cx))), richTextItem: (v, cx) => h('span', {}, rich(v, cx)), richTextIcon: (v, cx) => h('span', {}, rich(v, cx)), richTextHeader: (v, cx) => h('span', {}, rich(v, cx)), richTextBulletedList: (v, cx) => h('div', {}, rich(v, cx)),
+  headingField: v => h({ LARGE_PLUS: 'h1', LARGE: 'h1', MEDIUM_PLUS: 'h2', MEDIUM: 'h2' }[v.size] || 'h3', { style: { color: color(v.color) } }, text(v.text)), horizontalLine: v => h('hr', { style: { borderColor: color(v.color) } }),
+  tagField: (v, cx) => { const l = h('span', { class: 'tags' }, list(v.tags).map(tag)); return v.label ? wrap(v, cx, l) : l; }, tagItem: tag, stampField: (v, cx) => wrap(v, cx, h('span', { class: 'stamp', style: { background: color(v.backgroundColor) || 'var(--accent)' } }, v.icon ? icon(text(v.icon), text(v.text)) : text(v.text))),
+  progressBarField: progress, gaugeField: (v, cx) => progress({ ...v, color: v.color }, cx), kpiField: (v, cx) => wrap(v, cx, h('div', { class: 'kpi' }, text(v.primaryMeasure ?? v.value))), milestoneField: (v, cx) => wrap(v, cx, h('ol', { class: 'steps' }, list(v.steps).map((s, i) => { const a = +plain(v.active); return h('li', { class: i + 1 < a || a === -1 ? 'done' : '', 'aria-current': i + 1 === a ? 'step' : null }, text(s)); }))),
+  messageBanner: (v, cx) => h('div', { class: 'banner ' + String(v.backgroundColor || 'INFO').toLowerCase(), role: 'note' }, h('strong', {}, text(v.primaryText)), v.secondaryText && h('div', {}, rich(v.secondaryText, cx))),
+  imageField: (v, cx) => wrap(v, cx, h('div', { class: 'imgs ' + (v.size || 'MEDIUM').toLowerCase() }, list(v.images).map(x => x.link ? anchor(x.link, cx, image(x)) : image(x)))), documentImage: image, webImage: image, userImage: image,
+  timeDisplayField: (v, cx) => readonly(v, cx, text(v.value)), gridField: grid, gridLayout, recordActionField: (v, cx) => h('div', { class: 'btn-row' }, list(v.actions).map(a => h('button', { type: 'button', class: 'btn', onclick: () => cx.go.action?.(a) }, text(a.label) || 'Run action'))),
+  validationMessage: v => h('p', { class: 'error' }, text(v.message)),
+};
+for (const k of ['bar', 'column', 'line', 'area', 'pie']) C[k + 'ChartField'] = chart;
+export const drawable = new Set(Object.keys(C));
+
+/**
+ * Shows a server-side screen in `el` and keeps it in step with events.
+ * Events go one at a time, so fast typing followed by a click stays in order.
+ */
+export function runScreen(el, opened, o) {
+  let ui = opened.ui, errors = {}, queue = Promise.resolve(), held = false, later = null, busy = 0;
+  const cx = { design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), send: (id, body) => {
+    if (o.design && o.inspect?.()) return;
+    el.classList.toggle('busy', ++busy > 0);
+    queue = queue.then(async () => {
+      try {
+        const r = await api('POST', 'event', { screen: opened.screen, id, ...body });
+        if (r.done) { o.done?.(); return; }
+        cx.errors = {};
+        if (r.problems) { for (const p of r.problems) cx.errors[p.id] ??= p.message; }
+        if (r.ui !== undefined) ui = r.ui;
+        soon();
+        if (r.problems) requestAnimationFrame(() => (el.querySelector('[aria-invalid]') || el.querySelector('.error'))?.focus?.());
+      } catch (e) { if (o.error) o.error(e); else toast(e.message, true); }
+    }).finally(() => el.classList.toggle('busy', --busy > 0));
+  } };
+  // Redrawing between mouse down and mouse up would swallow the click
+  const down = () => { held = true; }, up = () => setTimeout(() => { held = false; if (later) { later = null; draw(); } }, 0);
+  el.addEventListener('pointerdown', down); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+  const soon = () => { if (held) later = true; else draw(); };
+  function draw() {
+    const a = document.activeElement, keep = el.contains(a) && a.dataset.f ? { f: a.dataset.f, v: a.value, i: [...el.querySelectorAll('[data-f]')].filter(x => x.dataset.f === a.dataset.f).indexOf(a), s: (() => { try { return [a.selectionStart, a.selectionEnd]; } catch { return null; } })(), text: a.matches('input:not([type=checkbox]):not([type=radio]):not([type=file]),textarea') } : null;
+    fill(el, ...[render(ui, cx)].flat(9).filter(Boolean));
+    if (keep) { const n = [...el.querySelectorAll('[data-f]')].filter(x => x.dataset.f === keep.f)[keep.i]; if (n) { if (keep.text) { if (keep.v !== a._v) { n._v = n.value; n.value = keep.v; } } n.focus({ preventScroll: true }); try { if (keep.s?.[0] != null) n.setSelectionRange(...keep.s); } catch { /* not a text input */ } } }
+    for (const x of el.querySelectorAll('input[data-f],textarea[data-f]')) x._v = x._v ?? x.value;
+    o.drawn?.(ui);
+  }
+  draw();
+  return { redraw: draw, stop: () => { removeEventListener('pointerup', up); removeEventListener('pointercancel', up); }, get ui() { return ui; } };
+}

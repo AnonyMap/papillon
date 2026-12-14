@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""End-to-end checks: two real nodes, a second environment, and a throwaway PostgreSQL in Podman or Docker.
+
+Usage: tests/e2e.py [path to papillon binary]     Set KEEP=1 to leave everything running afterwards.
+Needs only Python's standard library. It touches nothing outside its own temporary folder and container.
+"""
+import io, json, os, re, shutil, signal, socket, subprocess as sp, sys, tempfile, time, urllib.error, urllib.request, zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else ROOT / "target/debug/papillon")
+TMP = Path(tempfile.mkdtemp(prefix="papillon-e2e-"))
+ENGINE = os.environ.get("CONTAINER_ENGINE") or shutil.which("podman") or shutil.which("docker")
+IMAGE = "docker.io/library/postgres:17"
+passed, failed = 0, []
+
+def check(name, ok, detail=""):
+    global passed
+    if ok: passed += 1; print(f"  ok    {name}")
+    else: failed.append(name); print(f"  FAIL  {name}   {str(detail)[:600]}")
+    return ok
+def eq(name, got, want): return check(name, got == want, f"got {got!r}, expected {want!r}")
+def section(t): print(f"\n{t}")
+def until(f, secs=20):
+    end = time.time() + secs
+    while time.time() < end:
+        try:
+            r = f()
+            if r: return r
+        except OSError: pass
+        time.sleep(.25)
+    return None
+def port():
+    with socket.socket() as s: s.bind(("127.0.0.1", 0)); return s.getsockname()[1]
+
+class Node:
+    def __init__(s, name, db, **settings):
+        s.home, s.port, s.url = TMP / name, port(), ""
+        s.url = f"http://127.0.0.1:{s.port}"
+        s.env = {**{k: v for k, v in os.environ.items() if not k.startswith("PAPILLON_")}, "PAPILLON_HOME": str(s.home), "TMPDIR": str(TMP), "PATH": f"{TMP}/bin:{os.environ['PATH']}"}
+        s.set = {"server.port": s.port, "db.host": "127.0.0.1", "db.port": DBPORT, "db.name": db, "db.user": "papillon", "db.password": "test", "node.name": name, "log.stdout": "false", "server.drain-seconds": 0, **settings}
+    def cli(s, *a, stdin=None, **env): return sp.run([BIN, *map(str, a)], env={**s.env, **env}, input=stdin, capture_output=True, text=True, timeout=120)
+    def configure(s): return s.cli("configure", "--unattended", *[x for k, v in s.set.items() for x in ("--set", f"{k}={v}")])
+    def pid(s): return int(next(s.home.rglob("*.pid")).read_text())
+
+class Client:
+    def __init__(s, node, user=None, password=None, key=None):
+        s.node, s.h = node, {"content-type": "application/json"}
+        if key: s.h["appian-api-key"] = key
+        if user: s.login(user, password)
+    def login(s, u, p):
+        c, b, h = s.raw("POST", "/suite/api/login", {"username": u, "password": p})
+        s.status = c
+        if c == 200: s.h["cookie"], s.h["x-csrf"] = h["set-cookie"].split(";")[0], json.loads(b)["csrf"]
+    def raw(s, m, path, body=None, node=None, **headers):
+        data = body if isinstance(body, bytes) or body is None else json.dumps(body).encode()
+        r = urllib.request.Request((node or s.node).url + path, method=m, data=data, headers={k: v for k, v in {**s.h, **{k.replace("_", "-"): v for k, v in headers.items()}}.items() if v is not None})
+        try:
+            with urllib.request.urlopen(r, timeout=30) as x: return x.status, x.read(), x.headers
+        except urllib.error.HTTPError as e: return e.code, e.read(), e.headers
+    def __call__(s, m, path, body=None, **k):
+        c, b, _ = s.raw(m, path, body, **k)
+        try: return c, json.loads(b)
+        except ValueError: return c, b.decode("utf-8", "replace")
+    def form(s, path, meta, files=(), action="import", **k):
+        b = "e2eboundary"; out = f'--{b}\r\nContent-Disposition: form-data; name="json"\r\n\r\n{json.dumps(meta)}\r\n'.encode()
+        for n, d in files: out += f'--{b}\r\nContent-Disposition: form-data; name="f"; filename="{n}"\r\n\r\n'.encode() + d + b"\r\n"
+        return s("POST", path, out + f"--{b}--\r\n".encode(), content_type=f"multipart/form-data; boundary={b}", action_type=action, **k)
+
+def find(v, f):
+    """First component in a screen that matches."""
+    if isinstance(v, dict):
+        if f(v): return v
+        v = list(v.values())
+    if isinstance(v, list):
+        for x in v:
+            r = find(x, f)
+            if r: return r
+def labelled(l): return lambda v: v.get("label") == l and "#id" in v
+
+class Screen:
+    """Drives a screen the way the browser does."""
+    def __init__(s, c, **k):
+        s.c = c; s.status, s.r = c("POST", "/suite/api/screen", k); s.ui = s.r.get("ui") if s.status == 200 else None
+    def send(s, label, value=None, node=None, who=None):
+        n = find(s.ui, labelled(label) if isinstance(label, str) else label); assert n, f"no component {label}: {json.dumps(s.ui)[:400]}"
+        code, r = (who or s.c)("POST", "/suite/api/event", {"screen": s.r["screen"], "id": n["#id"], "value": value}, node=node)
+        if code == 200 and r.get("ui"): s.ui = r["ui"]
+        return code, r
+DEP = "/suite/deployment-management/v2"
+
+def wait_for(c, kind, id_, v=DEP): return until(lambda: (lambda r: r if r[1]["status"] != "IN_PROGRESS" else None)(c("GET", f"{v}/{kind}/{id_}")))[1]
+def objects(z): return {n: z.read(n) for n in z.namelist() if n.endswith(".xml") or n.endswith(".xsd")}
+
+def main():
+    section("Setting up a cluster")
+    a, b, prod = Node("node-a", "dev"), Node("node-b", "dev"), Node("prod", "prod")
+    r = a.cli("configure", "--unattended", "--set", "server.prot=1"); check("a misspelled setting is refused", r.returncode and "server.prot" in r.stderr, r)
+    for n in (a, b, prod):
+        if n is b: n.set["secret.key"] = re.search(r"secret\.key=(.+)", (a.home / "conf/passwords.properties").read_text())[1]
+        r = n.configure(); check(f"{n.home.name}: configure", r.returncode == 0, r.stderr)
+    eq("passwords are only readable by their owner", oct((a.home / "conf/passwords.properties").stat().st_mode & 0o777), "0o600")
+    r = a.cli("doctor", PAPILLON_DB_PASSWORD="wrong"); check("doctor explains a wrong password", r.returncode and "password" in (r.stdout + r.stderr).lower(), r)
+    r = a.cli("start"); check("node a starts", r.returncode == 0, r)
+    r = b.cli("start"); check("node b joins", r.returncode == 0, r)
+    r = prod.cli("start"); check("the second environment starts", r.returncode == 0, r)
+    r = a.cli("user", "add", "admin", "--role", "admin", "--password-stdin", stdin="first admin pw 1\n"); check("first administrator", r.returncode == 0, r)
+    prod.cli("user", "add", "admin", "--role", "admin", "--password-stdin", stdin="first admin pw 1\n")
+    def key(n): r = n.cli("key", "add", "e2e", "--user", "admin"); return re.search(r"\S{30,}", r.stdout)[0]
+    dk, pk = key(a), key(prod)
+    r = a.cli("doctor"); check("doctor finds nothing wrong", r.returncode == 0, r.stdout + r.stderr)
+    until(lambda: len(Client(a, key=dk)("GET", "/suite/api/admin/overview")[1]["nodes"]) == 2)
+    eq("both nodes are up", [n["up"] for n in Client(a, key=dk)("GET", "/suite/api/admin/overview")[1]["nodes"]], [True, True])
+    eq("ready check", Client(b).raw("GET", "/health/ready")[0], 200)
+    check("metrics", b"papillon_" in Client(a, key=dk).raw("GET", "/metrics")[1])
+
+    section("Building and deploying an application")
+    r = sp.run([sys.executable, ROOT / "tools/build_sample.py", TMP / "built.zip"], env={**os.environ, "PAPILLON_URL": a.url, "PAPILLON_API_KEY": dk}, capture_output=True, text=True); check("the sample is built through Studio's API", r.returncode == 0, r.stdout + r.stderr)
+    dev, pr = Client(a, key=dk), Client(prod, key=pk)
+    apps = dev("GET", "/suite/api/studio/objects")[1]; app = next(o for o in apps if o["kind"] == "application")["uuid"]
+    r = a.cli("deploy", "export", app, "--out", TMP / "dev.zip", "--url", b.url, "--key", dk); check("export from the other node", r.returncode == 0, r.stderr)
+    r = a.cli("check", TMP / "dev.zip"); check("check finds no gaps in our own package", r.returncode == 0 and "EQ" not in r.stdout.split("Not supported")[-1] or "can run" in r.stdout, r.stdout)
+    zip1 = (TMP / "dev.zip").read_bytes()
+    before = len(pr("GET", "/suite/api/studio/objects")[1])
+    r = a.cli("deploy", "inspect", TMP / "dev.zip", "--url", prod.url, "--key", pk); check("inspection passes", r.returncode == 0 and "0 unchanged" in r.stdout, r.stdout + r.stderr)
+    eq("inspection changes nothing", len(pr("GET", "/suite/api/studio/objects")[1]), before)
+    r = a.cli("deploy", "import", TMP / "dev.zip", "--name", "First", "--url", prod.url, "--key", pk); check("import into the second environment", r.returncode == 0 and "FAILED" not in r.stdout, r.stdout + r.stderr)
+    r = a.cli("deploy", "import", TMP / "dev.zip", "--name", "Again", "--url", prod.url, "--key", pk); check("importing again skips unchanged objects", r.returncode == 0 and "IMPORTED" not in r.stdout and "SKIPPED" in r.stdout, r.stdout)
+    r = prod.cli("deploy", "export", app, "--out", TMP / "prod.zip", "--url", prod.url, "--key", pk); check("export again", r.returncode == 0, r.stderr)
+    o1, o2 = objects(zipfile.ZipFile(io.BytesIO(zip1))), objects(zipfile.ZipFile(TMP / "prod.zip"))
+    check(f"all {len(o1)} files survive the round trip byte for byte", len(o1) > 15 and o1 == o2, [k for k in o1.keys() | o2.keys() if o1.get(k) != o2.get(k)])
+
+    section("Deployment API")
+    pk_zip = [("p.zip", zip1)]; meta = {"name": "x", "packageFileName": "p.zip"}
+    eq("no key", Client(prod).form(f"{DEP}/deployments", meta, pk_zip)[0], 401)
+    eq("Bearer keys work", Client(prod)("GET", f"{DEP}/deployments/nope", authorization=f"Bearer {pk}")[0], 404)
+    eq("no package", pr.form(f"{DEP}/deployments", {"name": "x"})[0], 400)
+    eq("no name", pr.form(f"{DEP}/deployments", {"packageFileName": "p.zip"}, pk_zip)[0], 400)
+    c, r = pr.form(f"{DEP}/deployments", {**meta, "databaseScripts": [{"fileName": "a.sql", "orderId": "1"}]}, pk_zip + [("a.sql", b"drop table x")]); check("database scripts are refused, not ignored", c == 400 and "can't be deployed yet" in json.dumps(r), r)
+    c, r = pr.form(f"{DEP}/inspections", {"packageFileName": "p.zip"}, [("p.zip", b"not a zip")]); r = wait_for(pr, "inspections", r["uuid"]) if c == 200 else r; check("a broken package is reported", c == 400 or r["status"] == "FAILED", r)
+    for v in ("v1", "v3"): c, r = pr.form(f"/suite/deployment-management/{v}/inspections", {"packageFileName": "p.zip"}, pk_zip); check(f"{v} inspection", c == 200 and wait_for(pr, "inspections", r["uuid"], f"/suite/deployment-management/{v}")["status"] == "COMPLETED", r)
+    objs = {o["name"]: o for o in pr("GET", "/suite/api/studio/objects")[1]}; lim = objs["EQ_APPROVAL_LIMIT"]["uuid"]
+    c, r = pr.form(f"{DEP}/deployments", {**meta, "customizationFileName": "c.properties"}, pk_zip + [("c.properties", f"content.{lim}.VALUE=900\n".encode())]); d = wait_for(pr, "deployments", r["uuid"]); eq("import with a customization file", d["status"], "COMPLETED")
+    c, o = pr("GET", f"/suite/api/studio/objects/{lim}"); check("it changed the constant", "900" in json.dumps(o["data"]["value"]), o["data"])
+    evil = io.BytesIO()
+    with zipfile.ZipFile(evil, "w") as z: z.writestr("../../../../tmp/papillon-evil.xml", "<x/>"); z.writestr("META-INF/MANIFEST.MF", "x")
+    pr.form(f"{DEP}/inspections", {"packageFileName": "p.zip"}, [("p.zip", evil.getvalue())]); check("paths in a ZIP can't escape", not os.path.exists("/tmp/papillon-evil.xml"))
+
+    section("People and permissions")
+    adm = Client(a, "admin", "first admin pw 1"); eq("administrator signs in", adm.status, 200)
+    if adm("GET", "/suite/api/home")[0] == 403: adm("POST", "/suite/api/password", {"old": "first admin pw 1", "new": "second admin pw 2"}); adm = Client(a, "admin", "second admin pw 2")
+    P = {}
+    for n, role in [("ana", "user"), ("ben", "user"), ("dee", "designer"), ("zed", "user")]:
+        c, r = adm("POST", "/suite/api/admin/users", {"username": n, "firstName": n.title(), "lastName": "T", "email": f"{n}@example.com", "role": role}); assert c == 200, r
+        x = Client(a, n, r["password"])
+        if n == "ana": eq("a one-time password only allows changing it", x("GET", "/suite/api/home")[0], 403)
+        x("POST", "/suite/api/password", {"old": r["password"], "new": f"long password {n} 1"}); P[n] = Client(a, n, f"long password {n} 1")
+    ana, ben, dee, zed = (P[n] for n in ("ana", "ben", "dee", "zed"))
+    groups = {g["name"]: g["uuid"] for g in adm("GET", "/suite/api/admin/groups")[1]}
+    for g, u in [("EQ Users", "ana"), ("EQ Approvers", "ben")]: eq(f"{u} joins {g}", adm("POST", f"/suite/api/admin/groups/{groups[g]}/members", {"id": u})[0], 200)
+    eq("a session works on both nodes", ana("GET", "/suite/api/home", node=b)[0], 200)
+    eq("changes need the CSRF token", ana("POST", "/suite/api/logout", x_csrf=None)[0], 403)
+    eq("users can't open Studio", ana("GET", "/suite/api/studio/objects")[0], 403)
+    eq("designers can", dee("GET", "/suite/api/studio/objects")[0], 200)
+    eq("designers can't administer", dee("GET", "/suite/api/admin/users")[0], 403)
+    eq("people outside the group can't see the site", zed("GET", "/suite/api/site/equipment")[0], 404)
+    eq("or its Web API", zed("GET", "/suite/webapi/equipment-requests")[0], 404)
+    for _ in range(12): code = Client(a, "zed", "guess").status
+    check("guessing passwords locks the account", code == 429 and Client(b, "zed", "long password zed 1").status == 429, code)
+    _, _, h = Client(a).raw("GET", "/suite/"); check("pages send a content security policy", "default-src 'self'" in h.get("content-security-policy", "") and h.get("x-content-type-options") == "nosniff", dict(h))
+    eq("static files can't be used to read others", b"secret.key" in b"".join(Client(a).raw("GET", "/suite/static/" + x)[1] for x in ("../../conf/passwords.properties", "..%2f..%2fconf%2fpasswords.properties", "%2e%2e/conf/passwords.properties")), False)
+
+    section("Running the application across both nodes")
+    for n in ("Monitors", "Phones", "Laptops"): c, r = dev("POST", "/suite/webapi/equipment-categories", {"name": n})
+    eq("Web API creates data", c, 201); eq("Web API rejects bad data", dev("POST", "/suite/webapi/equipment-categories", {})[0], 400)
+    def ask(title, cost):
+        s = Screen(ana, kind="page", site="equipment", page="new"); assert s.status == 200, s.r
+        nodes = [a, b]
+        for i, (l, v) in enumerate([("Title", title), ("Category", 2), ("Quantity", 2), ("Estimated cost", cost), ("Needed by", "2030-01-01"), ("Reason", "Because")]):
+            c, r = s.send(l, v, node=nodes[i % 2]); assert c == 200, r
+        return s
+    s = Screen(ana, kind="page", site="equipment", page="new"); c, r = s.send("Send request"); check("required fields are checked on the server", c == 200 and len(r.get("problems", [])) >= 4, r)
+    c, r = s.send("Category", 99); check("a choice that wasn't offered is refused", c == 400, (c, r))
+    c, r = ask("Small <b>one</b>", 300).send("Send request"); check("a form filled in on alternating nodes is sent", r.get("done"), r)
+    ask("Large'; drop table eq_request;--", 1500).send("Send request", node=b)
+    ts = until(lambda: ben("GET", "/suite/api/tasks")[1]); check("the approver gets one task", len(ts or []) == 1, ts)
+    x = Screen(ana, kind="task", id=ts[0]["id"]); check("the requester can't open it", x.status in (400, 403, 404) and not x.ui, (x.status, x.r))
+    t = Screen(ben, kind="task", id=ts[0]["id"]); t.send("Note", "Fine"); c, _ = t.send("Approve", who=ana); check("nor use the approver's screen", c in (400, 403, 404), c)
+    c, r = t.send("Approve", node=b); check("the approver decides", r.get("done"), r)
+    rows = until(lambda: (lambda l: l if all(x["status"] == "Approved" for x in l) else None)(dev("GET", "/suite/webapi/equipment-requests")[1])); check("both requests end approved", len(rows or []) == 2, dev("GET", "/suite/webapi/equipment-requests"))
+    check("text is stored exactly", {r["title"] for r in rows or []} == {"Small <b>one</b>", "Large'; drop table eq_request;--"}, rows)
+    eq("the task is gone", ben("GET", "/suite/api/tasks")[1], [])
+    d = Screen(ana, kind="page", site="equipment", page="dashboard"); check("the dashboard counts them", find(d.ui, lambda v: v.get("totalCount") == 2), d.r)
+
+    section("Studio")
+    rule = next(o for o in apps if o["name"] == "EQ_needsApproval")["uuid"]; o = dee("GET", f"/suite/api/studio/objects/{rule}")
+    adm("PUT", f"/suite/api/studio/objects/{rule}", {"version": 1, "change": {"expression": "ri!cost > 5"}})
+    v = adm("GET", f"/suite/api/studio/objects/{rule}")[1]["version"]; eq("saving makes a new version", v, 2)
+    eq("saving over someone else's change is refused", adm("PUT", f"/suite/api/studio/objects/{rule}", {"version": 1, "change": {"expression": "true"}})[0], 409)
+    eq("a broken expression is refused", adm("PUT", f"/suite/api/studio/objects/{rule}", {"version": 2, "change": {"expression": "if(("}})[0], 400)
+    check("the other node sees the change", "ri!cost > 5" in json.dumps(adm("GET", f"/suite/api/studio/objects/{rule}", node=b)[1]))
+
+    section("Timers, email and failover")
+    def step(i, kind, name, to, **k): return {"id": i, "uuid": "", "kind": kind, "name": name, "x": 100 * i + 60, "y": 100, "params": [], "outputs": [], "to": [{"to": t, "label": "", "chained": False} for t in to], "rules": [], "defaultTo": None, "assignees": [], "form": None, "sub": None, "multi": None, "timers": [], "conditions": [], "exceptions": [], "terminate": False, **k}
+    c, r = adm("POST", "/suite/api/studio/objects", {"kind": "processModel", "name": "EQ Reminder", "app": app}); assert c == 200, r
+    pm = r["uuid"]; o = adm("GET", f"/suite/api/studio/objects/{pm}")[1]; m = o["model"]; P_ = lambda n, e: {"name": n, "type": "Any Type", "expr": e, "value": None, "saveTo": "", "custom": False}
+    m["nodes"] = [step(0, "core.0", "Start", [1]), step(1, "core.7", "Wait", [2], timers=[{"amounts": [["minutes", "0.1"]], "to": None, "absolute": ""}]), step(2, "internal3.sendemail3", "Tell them", [3], params=[P_("To", '"ana@example.com"'), P_("Subject", '"Reminder " & 1 + 1'), P_("BodyHTML", '"Hello"')]), step(3, "core.1", "End", [])]
+    c, r = adm("PUT", f"/suite/api/studio/objects/{pm}", {"version": o["version"], "model": m}); check("a process saved from the modeler", c == 200, r)
+    c, o = adm("GET", f"/suite/api/studio/objects/{pm}"); check("reads back the same", [(n["name"], [t["to"] for t in n["to"]]) for n in o["model"]["nodes"]] == [("Start", [1]), ("Wait", [2]), ("Tell them", [3]), ("End", [])], o["model"]["nodes"])
+    x = Screen(adm, kind="start", model=pm); c, r = x.send("Start"); check("it starts", c == 200 and r.get("done"), r)
+    os.kill(a.pid(), signal.SIGKILL); bkey = Client(b, key=dk)
+    eq("node b still serves after node a is killed", ana("GET", "/suite/api/home", node=b)[0], 200)
+    mail = until(lambda: bkey("GET", "/suite/api/admin/outbox")[1], 40); check("node b runs node a's timer and the email is held", mail and mail[0]["to"] == "ana@example.com" and mail[0]["subject"] == "Reminder 2", mail)
+    down = until(lambda: [n["name"] for n in bkey("GET", "/suite/api/admin/overview")[1]["nodes"] if not n["up"]], 45); eq("node a is reported down", down, ["node-a"])
+    r = a.cli("start"); check("node a comes back after a crash", r.returncode == 0, r)
+
+    section("Stopping, backup and restore")
+    b.cli("configure", "--unattended", "--set", "server.drain-seconds=4"); b.cli("restart")
+    p = sp.Popen([BIN, "stop"], env=b.env, stdout=sp.DEVNULL); r = until(lambda: Client(b).raw("GET", "/health/ready")[0] == 503, 4); check("a stopping node first tells the load balancer", r); eq("and still answers requests", ana("GET", "/suite/api/home", node=b)[0], 200); p.wait(30)
+    b.cli("start")
+    r = a.cli("backup", TMP / "b.tar"); check("backup", r.returncode == 0, r.stdout + r.stderr)
+    dev("POST", "/suite/webapi/equipment-categories", {"name": "After the backup"})
+    r = a.cli("restore", TMP / "b.tar"); check("restore asks for --yes", r.returncode != 0, r)
+    a.cli("stop"); b.cli("stop"); r = a.cli("restore", TMP / "b.tar", "--yes"); check("restore", r.returncode == 0, r.stdout + r.stderr); a.cli("start")
+    left = len(Client(a, key=dk)("GET", "/suite/webapi/equipment-requests")[1]); eq("data is back", left, 2)
+    logs = "".join(f.read_text() for n in (a, b, prod) for f in n.home.rglob("server.log")); check("no panics or passwords in the logs", "panicked" not in logs and "first admin pw" not in logs and dk not in logs, [l for l in logs.splitlines() if "panick" in l][:3])
+    check("audit log records the deployment", "deployment" in (prod.home / "logs/audit.csv").read_text())
+    return a, b, prod
+
+name = f"papillon-e2e-{os.getpid()}"
+nodes = []
+try:
+    if not ENGINE: sys.exit("Podman or Docker is needed for the test database")
+    sp.run([ENGINE, "run", "-d", "--rm", "--name", name, "-e", "POSTGRES_USER=papillon", "-e", "POSTGRES_PASSWORD=test", "-e", "POSTGRES_DB=dev", "-p", "127.0.0.1::5432", IMAGE], check=True, stdout=sp.DEVNULL)
+    DBPORT = int(sp.run([ENGINE, "port", name, "5432"], check=True, capture_output=True, text=True).stdout.split(":")[-1])
+    sql = lambda q: sp.run([ENGINE, "exec", name, "psql", "-h", "127.0.0.1", "-U", "papillon", "-d", "dev", "-c", q], env={**os.environ, "PGPASSWORD": "test"}, capture_output=True).returncode == 0
+    if not until(lambda: sql("select 1"), 60): sys.exit("The test database didn't start")
+    sql("create database prod")
+    # pg_dump comes from the same image, so nothing needs installing
+    (TMP / "bin").mkdir()
+    for t in ("pg_dump", "pg_restore", "psql"):
+        f = TMP / "bin" / t; f.write_text(f'#!/bin/sh\nexec "{ENGINE}" run --rm --network host --security-opt label=disable -e PGPASSWORD -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE -v "{TMP}:{TMP}" {IMAGE} {t} "$@"\n'); f.chmod(0o755)
+    main()
+except AssertionError as e: check("the scenario ran to the end", False, e); import traceback; traceback.print_exc()
+finally:
+    if os.environ.get("KEEP"): print(f"\nLeft running: {TMP}, container {name}")
+    else:
+        for h in TMP.iterdir():
+            if (h / "conf").is_dir(): sp.run([BIN, "stop"], env={**os.environ, "PAPILLON_HOME": str(h)}, capture_output=True)
+        sp.run([ENGINE, "rm", "-f", name], capture_output=True) if ENGINE else None
+        if not failed: shutil.rmtree(TMP, ignore_errors=True)
+        else: print(f"\nLogs are in {TMP}")
+print(f"\n{passed} passed, {len(failed)} failed" + "".join(f"\n  {f}" for f in failed)); sys.exit(bool(failed))

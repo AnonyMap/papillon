@@ -29,12 +29,12 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
     match s(src, "kind") {
         "page" => {
             let site = h.reg.named_site(s(src, "site")).context("There is no site at this address")?;
-            if h.can(&site) < Level::Viewer { bail!("You don't have permission to see this site") }
+            if h.can(&site) < Level::Viewer { return crate::http::deny(403, "You don't have permission to see this site") }
             let p = pages(h, ctx, &site.data["pages"]).into_iter().find(|p| p["url"] == src["page"]).context("There is no such page, or you can't see it")?;
             let t = h.reg.get(p["target"].as_str().unwrap_or("")).context("This page shows something that isn't here")?;
             out.title = s(&p, "name").into();
             match t.kind.as_str() {
-                "recordType" => { if h.can(&t) < Level::Viewer { bail!("You don't have permission to see these records") } out.expr = list_expr(&t) }
+                "recordType" => { if h.can(&t) < Level::Viewer { return crate::http::deny(403, "You don't have permission to see these records") } out.expr = list_expr(&t) }
                 "processModel" => return start_form(h, ctx, &t, src, out),
                 "interface" | "rule" => out.expr = format!("#\"{}\"()", t.uuid),
                 "report" => out.expr = s(&t.data, "definition").into(),
@@ -79,7 +79,7 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
             let id = t.cols.iter().find(|c| c.key).and_then(|c| r.field(&c.name)).cloned().unwrap_or(Value::Null);
             for d in ["rv", "rp"] { for (k, v) in [("record", r.clone()), ("identifier", id.clone()), ("id", id.clone()), ("type", Value::obj("recordType", &rt.uuid))] { env.set(d, k, v) } }
             for (k, v) in r.fields().into_iter().flatten() { env.set("rf", k, v.clone()) }
-            if let Some(v) = v { if !s(v, "visible").trim().is_empty() && !ctx.run(s(v, "visible"), &env)?.truthy() { bail!("You don't have permission to see this view") } }
+            if let Some(v) = v { if !s(v, "visible").trim().is_empty() && !ctx.run(s(v, "visible"), &env)?.truthy() { return crate::http::deny(403, "You don't have permission to see this view") } }
             out.expr = v.map(|v| s(v, "ui").to_string()).filter(|e| !e.trim().is_empty()).unwrap_or_else(|| summary(&t));
             out.title = ctx.run(s(&rt.data, "titleExpr"), &env).map(|v| v.to_text()).ok().filter(|t| !t.is_empty()).unwrap_or_else(|| format!("{} {}", rt.name, id.to_text()));
         }
@@ -100,7 +100,7 @@ fn form_expr(f: &papillon_process::model::Form) -> String {
 }
 fn start_form(h: &PHost, ctx: &Ctx, o: &crate::store::Obj, src: &J, mut out: Screen) -> Result<Screen> {
     if o.kind != "processModel" { bail!("This isn't a process model") }
-    if h.can(o) < Level::Viewer { bail!("You don't have permission to start {}", o.name) }
+    if h.can(o) < Level::Viewer { return crate::http::deny(403, format!("You don't have permission to start {}", o.name)) }
     let m = o.model()?;
     let mut given = Fields::new();
     // Record actions pass values in through their context expression

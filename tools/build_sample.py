@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds examples/equipment-requests.zip by driving Papillon Studio's API.
 
-Usage: PAPILLON_URL=http://localhost:8080 PAPILLON_API_KEY=... tools/build_sample.py
+Usage: PAPILLON_URL=http://localhost:8080 PAPILLON_API_KEY=... tools/build_sample.py [output.zip]
 The key's user must be an administrator. Run it against an empty environment.
 """
 import json, os, sys, urllib.request, urllib.error
@@ -390,6 +390,6 @@ update(LIST, roles={"web_api_viewer": view, "web_api_administrator": edit})
 update(SITE, roles={"site_viewer": view, "site_administrator": edit})
 update(PM, roles={"INITIATOR": view, "ADMIN_OWNER": edit})
 update(RULES, roles={"readers": view, "administrators": edit})
-out = os.path.join(os.path.dirname(__file__), "..", "examples", "equipment-requests.zip")
+out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", "examples", "equipment-requests.zip")
 open(out, "wb").write(call("GET", f"export/{APP}", raw=True))
 print("wrote", os.path.normpath(out), "application", APP)

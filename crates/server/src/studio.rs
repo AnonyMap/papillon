@@ -213,6 +213,7 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
     let o = need(h, id, Level::Editor)?;
     if o.xml.is_empty() { bail!("Built-in groups are managed in the admin console") }
     let expect = j["version"].as_i64().context("Send the version you edited")? as i32;
+    if !["change", "lists", "model", "roles"].iter().any(|k| j[*k].is_object()) { bail!("Nothing to save: send a change, lists, model or roles object") }
     let old = exprs(&o);
     let conv = |s: &str| -> Result<String> {
         let t = refs::to_stored(s, &old, &*h.reg)?;

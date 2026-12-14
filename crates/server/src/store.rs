@@ -1,6 +1,6 @@
 //! Design objects: kept in PostgreSQL, cached in memory on every node.
 use crate::db::{Conn, Pool};
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use papillon_expr::eval::Body;
 use papillon_expr::{refs, RuleDef, Value};
 use papillon_package::Object;
@@ -153,7 +153,7 @@ pub fn save(c: &mut impl postgres::GenericClient, o: &Object, user: &str, expect
     c.execute("select pg_advisory_xact_lock(7271002)", &[])?;
     let old = c.query_opt("select version, name, xml, deleted from pp_object where uuid=$1 for update", &[&o.uuid])?;
     let now = old.as_ref().map(|r| r.get::<_, i32>(0)).unwrap_or(0);
-    if let Some(e) = expect { if e != now { bail!("Someone else saved this while you were editing (now version {now}, you have {e}). Reload to see their changes") } }
+    if let Some(e) = expect { if e != now { return crate::http::deny(409, format!("Someone else saved this while you were editing (now version {now}, you have {e}). Reload to see their changes")) } }
     if let Some(r) = &old { c.execute("insert into pp_object_version(uuid,version,name,xml,by) select uuid,version,name,xml,updated_by from pp_object where uuid=$1 on conflict do nothing", &[&o.uuid]).map(|_| r)?; }
     let v = now + 1;
     c.execute("insert into pp_object(uuid,kind,name,description,parent,path,xml,data,pkg_version,version,updated_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)

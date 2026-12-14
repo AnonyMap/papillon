@@ -100,7 +100,7 @@ mod tests {
     #[test] fn secrets_round_trip_and_need_the_same_key() { let b = encrypt("a key that is long", "hunter2").unwrap(); assert_eq!(decrypt("a key that is long", &b).unwrap(), "hunter2"); assert!(decrypt("another key entirely", &b).is_err()); assert!(encrypt("short", "x").is_err()); }
     #[test] fn passwords() { let h = hash_password("long enough pw").unwrap(); assert!(verify("long enough pw", Some(&h))); assert!(!verify("wrong", Some(&h))); assert!(!verify("no such person here", None)); assert!(hash_password("short").is_err()); }
     #[test] fn roles_inherit_and_deny_wins() {
-        let o = |u: &str, p: Option<&str>, r: J| Obj::test(u, "rule", p, serde_json::json!({ "roles": r }));
+        let o = |u: &str, p: Option<&str>, r: J| crate::store::ObjInner::test(u, "rule", p, serde_json::json!({ "roles": r }));
         let reg = Registry::test(vec![o("f", None, serde_json::json!({ "authors": { "groups": ["g"] } })), o("a", Some("f"), serde_json::json!({ "readers": { "inherit": true } })), o("b", Some("f"), serde_json::json!({ "readers": { "inherit": true }, "denyReaders": { "users": ["ana"] } })), o("c", Some("f"), serde_json::json!({ "site_viewer": { "users": ["Ana"] } })), o("d", Some("f"), serde_json::json!({ "readers": {} }))]);
         let u = User { username: "ana".into(), name: String::new(), role: "user".into(), must_change: false, groups: ["g".to_string()].into() };
         let l = |x: &str| level(&reg, &u, &reg.get(x).unwrap());
