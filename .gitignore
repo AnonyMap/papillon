@@ -2,3 +2,5 @@ target/
 /run/
 *.log
 .env
+deploy/secrets/
+__pycache__/

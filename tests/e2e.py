@@ -115,7 +115,7 @@ def main():
     check("metrics", b"papillon_" in Client(a, key=dk).raw("GET", "/metrics")[1])
 
     section("Building and deploying an application")
-    r = sp.run([sys.executable, ROOT / "tools/build_sample.py", TMP / "built.zip"], env={**os.environ, "PAPILLON_URL": a.url, "PAPILLON_API_KEY": dk}, capture_output=True, text=True); check("the sample is built through Studio's API", r.returncode == 0, r.stdout + r.stderr)
+    r = sp.run([sys.executable, ROOT / "tools/build_sample.py", os.environ.get("SAMPLE_OUT", TMP / "built.zip")], env={**os.environ, "PAPILLON_URL": a.url, "PAPILLON_API_KEY": dk}, capture_output=True, text=True); check("the sample is built through Studio's API", r.returncode == 0, r.stdout + r.stderr)
     dev, pr = Client(a, key=dk), Client(prod, key=pk)
     apps = dev("GET", "/suite/api/studio/objects")[1]; app = next(o for o in apps if o["kind"] == "application")["uuid"]
     r = a.cli("deploy", "export", app, "--out", TMP / "dev.zip", "--url", b.url, "--key", dk); check("export from the other node", r.returncode == 0, r.stderr)
@@ -199,6 +199,12 @@ def main():
     eq("saving over someone else's change is refused", adm("PUT", f"/suite/api/studio/objects/{rule}", {"version": 1, "change": {"expression": "true"}})[0], 409)
     eq("a broken expression is refused", adm("PUT", f"/suite/api/studio/objects/{rule}", {"version": 2, "change": {"expression": "if(("}})[0], 400)
     check("the other node sees the change", "ri!cost > 5" in json.dumps(adm("GET", f"/suite/api/studio/objects/{rule}", node=b)[1]))
+
+    c, r = dee("POST", "/suite/api/studio/objects", {"kind": "application", "name": "Dee's app"}); mine = r.get("uuid"); check("a designer creates an application", c == 200, r)
+    c, r = dee("POST", "/suite/api/studio/objects", {"kind": "interface", "name": "DEE_Form", "app": mine}); form = r.get("uuid"); check("and an interface in it", c == 200, r)
+    c, r = dee("PUT", f"/suite/api/studio/objects/{form}", {"version": 1, "change": {"expression": 'a!textField(label: "Hi", value: ri!a)'}}); check("and can save it", c == 200, r)
+    check("and sees the applications they may edit", {o["name"] for o in dee("GET", "/suite/api/studio/objects")[1] if o["kind"] == "application"} == {"Dee's app", "Equipment Requests"}, dee("GET", "/suite/api/studio/objects")[1])
+    c, r = Client(a, "ana", "long password ana 1")("PUT", f"/suite/api/studio/objects/{form}", {"version": 2, "change": {"expression": "1"}}); eq("others can't change it", c, 403)
 
     section("Timers, email and failover")
     def step(i, kind, name, to, **k): return {"id": i, "uuid": "", "kind": kind, "name": name, "x": 100 * i + 60, "y": 100, "params": [], "outputs": [], "to": [{"to": t, "label": "", "chained": False} for t in to], "rules": [], "defaultTo": None, "assignees": [], "form": None, "sub": None, "multi": None, "timers": [], "conditions": [], "exceptions": [], "terminate": False, **k}

@@ -52,7 +52,8 @@ enum Cmd {
 }
 #[derive(Subcommand)]
 enum UserCmd { List, /// Add someone. Prints a one-time password unless --password-stdin is used
-    Add { name: String, #[arg(long, default_value = "user")] role: String, #[arg(long, default_value = "")] email: String, #[arg(long)] password_stdin: bool },
+    Add { name: String, #[arg(long, default_value = "user")] role: String, #[arg(long, default_value = "")] email: String, #[arg(long, default_value = "")] first_name: String, #[arg(long, default_value = "")] last_name: String, #[arg(long)] password_stdin: bool, /// Add them to this group, by name. Can be repeated
+        #[arg(long)] group: Vec<String> },
     /// Set a new password, clear lockouts and sign them out everywhere
     Reset { name: String, #[arg(long)] password_stdin: bool } }
 #[derive(Subcommand)]
@@ -237,7 +238,10 @@ fn user(cmd: UserCmd) -> Result<()> {
     let mut c = p.get()?;
     match cmd {
         UserCmd::List => for r in c.query("select username,role,active,email from pp_user order by 1", &[])? { println!("{:<28}{:<10}{:<10}{}", r.get::<_, String>(0), r.get::<_, String>(1), if r.get(2) { "active" } else { "off" }, r.get::<_, String>(3)) },
-        UserCmd::Add { name, role, email, password_stdin } => { let g = stdin_pw(password_stdin)?; let pw = admin::add_user(&mut c, &name, "", "", &email, &role, g.as_deref())?; println!("Added {name} ({role})"); if g.is_none() { println!("One-time password: {pw}") } }
+        UserCmd::Add { name, role, email, first_name, last_name, password_stdin, group } => {
+            let mut ids = vec![];
+            for g in &group { let r = c.query("select uuid from pp_object where kind='group' and not deleted and lower(name)=lower($1)", &[g])?; match r.as_slice() { [x] => ids.push(x.get::<_, String>(0)), [] => bail!("There is no group named {g}"), _ => bail!("Several groups are named {g}") } }
+            let g = stdin_pw(password_stdin)?; let pw = admin::add_user(&mut c, &name, &first_name, &last_name, &email, &role, g.as_deref())?; for i in &ids { c.execute("insert into pp_group_member values ($1,$2,false) on conflict do nothing", &[i, &name])?; } println!("Added {name} ({role})"); if g.is_none() { println!("One-time password: {pw}") } }
         UserCmd::Reset { name, password_stdin } => { let g = stdin_pw(password_stdin)?; let pw = admin::reset(&mut c, &name, g.as_deref())?; println!("Password changed for {name}"); if g.is_none() { println!("One-time password: {pw}") } }
     }
     Ok(())
@@ -277,8 +281,8 @@ fn backup(file: Option<PathBuf>) -> Result<()> {
     let _ = std::fs::remove_dir_all(&d);
     if r.is_err() { let _ = std::fs::remove_file(&out); }
     r?;
-    println!("Saved {} ({} KB). It holds passwords and secret.key, so store it safely.", out.display(), std::fs::metadata(&out)?.len() / 1024);
-    if !c.home.join("conf/passwords.properties").exists() { println!("Passwords and secret.key come from the environment here, so they aren't in this file. Back them up separately.") }
+    println!("Saved {} ({} KB). It holds everything in the database, so store it safely.", out.display(), std::fs::metadata(&out)?.len() / 1024);
+    println!("{}", if c.home.join("conf/passwords.properties").exists() { "It also holds this node's passwords and secret.key." } else { "Passwords and secret.key come from the environment here, so they aren't in it. Back them up separately." });
     Ok(())
 }
 fn restore(file: &Path, yes: bool) -> Result<()> {

@@ -1,0 +1,72 @@
+# To do
+
+Things we understand but haven't built. Anything on this list that a package uses is reported by `papillon check`, refused, or stopped with a message. Nothing is silently ignored, except where marked **quiet**.
+
+Order within a section is roughly by value.
+
+## First
+
+- [ ] **Try an export in a real Appian environment**, and correct whatever it rejects
+- [ ] Compare expression results with a real environment, starting with the assumptions in COMPATIBILITY.md
+- [ ] Record-level security rules. Until then those records are for administrators only
+- [ ] Time zones. All times are GMT (**quiet**)
+
+## Operations
+
+- [ ] TLS to PostgreSQL
+- [ ] Single sign-on: SAML, OpenID Connect, LDAP
+- [ ] Database scripts, plug-ins and admin console settings in deployments
+- [ ] Comparing two environments, and deploying straight from one to another
+- [ ] Apply the Kubernetes manifests to a real cluster, then a Helm chart or operator
+- [ ] Documents in object storage instead of the database
+- [ ] Automatic clean-up of finished processes, old screens and old versions
+- [ ] Changing settings from the admin console
+- [ ] Load testing. Nobody has measured how many people a node can serve
+- [ ] Tracing, and a ready-made Grafana dashboard
+
+## Data
+
+- [ ] Calculated record fields
+- [ ] Record types backed by an expression, a service or another system
+- [ ] Other databases as data sources (MySQL, Oracle, SQL Server)
+- [ ] Filtering on fields nested inside a data type in `a!queryEntity`
+- [ ] Stored procedures
+- [ ] Record events and change history
+- [ ] Who may open an uploaded document. Today, anyone signed in who knows its random ID can (**quiet**)
+
+## Expressions
+
+- [ ] `a!queryProcessAnalytics` and process reports
+- [ ] `rf!`, used by older record filters
+- [ ] Less common functions. `papillon check` names the ones your package needs
+- [ ] Plug-in functions, such as the Excel readers many applications use
+
+## Processes
+
+- [ ] The remaining smart services: documents, groups and users, PDF and Word generation, and more
+- [ ] Join settings on OR gateways, and on steps with several incoming flows
+- [ ] Choosing whom each step runs as. Steps run with the rights of whoever moves the process on, and after a timer, of the person who started it
+- [ ] Message events, rule events, escalations, deadlines
+- [ ] Swim lanes are kept but not drawn
+- [ ] Editing exception flows and subprocess results in the modeler. Existing ones run
+
+## Interfaces
+
+- [ ] Validation groups, and checking each wizard step before the next
+- [ ] Components that show a placeholder: organisation chart, hierarchy browser, signature, scatter and gauge charts
+- [ ] User filters on record lists
+- [ ] Translation sets
+- [ ] Offline use and native mobile apps
+
+## Studio
+
+- [ ] Creating and editing connected systems, integrations, data stores, data types and decisions
+- [ ] Site page groups
+- [ ] Restoring a deleted object. Its versions are kept in the database
+- [ ] Two people editing at once. Today the second save is refused
+- [ ] Saved test cases for rules
+- [ ] Packages: choosing part of an application to export
+
+## Probably never
+
+Portals for anonymous visitors, robotic process automation, process mining and AI skills are separate products in their own right. Their objects are kept in packages but don't run.

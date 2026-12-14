@@ -1,0 +1,93 @@
+# Two web nodes and two engine nodes, so people's requests and background work scale separately.
+# Before applying: push the image to your registry and change `image`, point db-host at your PostgreSQL, and create the secret:
+#   kubectl create namespace papillon
+#   kubectl -n papillon create secret generic papillon --from-literal=db-password=... --from-literal=secret-key="$(head -c32 /dev/urandom | base64)" --from-literal=admin-password=...
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: papillon, namespace: papillon }
+data:
+  PAPILLON_DB_HOST: postgres.database.svc
+  PAPILLON_DB_NAME: papillon
+  PAPILLON_DB_USER: papillon
+  PAPILLON_SERVER_URL: https://apps.example.com
+  PAPILLON_SERVER_TRUSTED_PROXY: "true"
+  PAPILLON_SERVER_DRAIN_SECONDS: "10"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: papillon-web, namespace: papillon }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: papillon, role: web } }
+  strategy: { rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
+  template:
+    metadata: { labels: { app: papillon, role: web } }
+    spec:
+      terminationGracePeriodSeconds: 45
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: papillon
+          image: registry.example.com/papillon:0.1.0
+          ports: [{ name: http, containerPort: 8080 }]
+          envFrom: [{ configMapRef: { name: papillon } }]
+          env:
+            - { name: PAPILLON_NODE_ROLES, value: web }
+            - { name: PAPILLON_NODE_NAME, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
+            - { name: PAPILLON_DB_PASSWORD, valueFrom: { secretKeyRef: { name: papillon, key: db-password } } }
+            - { name: PAPILLON_SECRET_KEY, valueFrom: { secretKeyRef: { name: papillon, key: secret-key } } }
+            - { name: PAPILLON_ADMIN_PASSWORD, valueFrom: { secretKeyRef: { name: papillon, key: admin-password } } }
+          startupProbe: { httpGet: { path: /health/live, port: http }, periodSeconds: 2, failureThreshold: 60 }
+          livenessProbe: { httpGet: { path: /health/live, port: http }, periodSeconds: 10 }
+          readinessProbe: { httpGet: { path: /health/ready, port: http }, periodSeconds: 3 }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { memory: 1Gi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: home, mountPath: /var/lib/papillon }, { name: tmp, mountPath: /tmp }]
+      volumes: [{ name: home, emptyDir: {} }, { name: tmp, emptyDir: {} }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: papillon-engine, namespace: papillon }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: papillon, role: engine } }
+  template:
+    metadata: { labels: { app: papillon, role: engine } }
+    spec:
+      terminationGracePeriodSeconds: 45
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: papillon
+          image: registry.example.com/papillon:0.1.0
+          ports: [{ name: http, containerPort: 8080 }]
+          envFrom: [{ configMapRef: { name: papillon } }]
+          env:
+            - { name: PAPILLON_NODE_ROLES, value: engine }
+            - { name: PAPILLON_NODE_NAME, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
+            - { name: PAPILLON_DB_PASSWORD, valueFrom: { secretKeyRef: { name: papillon, key: db-password } } }
+            - { name: PAPILLON_SECRET_KEY, valueFrom: { secretKeyRef: { name: papillon, key: secret-key } } }
+            - { name: PAPILLON_ADMIN_PASSWORD, valueFrom: { secretKeyRef: { name: papillon, key: admin-password } } }
+          startupProbe: { httpGet: { path: /health/live, port: http }, periodSeconds: 2, failureThreshold: 60 }
+          livenessProbe: { httpGet: { path: /health/live, port: http }, periodSeconds: 10 }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { memory: 1Gi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: home, mountPath: /var/lib/papillon }, { name: tmp, mountPath: /tmp }]
+      volumes: [{ name: home, emptyDir: {} }, { name: tmp, emptyDir: {} }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: papillon, namespace: papillon }
+spec: { selector: { app: papillon, role: web }, ports: [{ name: http, port: 80, targetPort: http }] }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: papillon-web, namespace: papillon }
+spec: { minAvailable: 1, selector: { matchLabels: { app: papillon, role: web } } }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: { name: papillon, namespace: papillon }
+spec:
+  tls: [{ hosts: [apps.example.com], secretName: papillon-tls }]
+  rules: [{ host: apps.example.com, http: { paths: [{ path: /suite, pathType: Prefix, backend: { service: { name: papillon, port: { name: http } } } }] } }]

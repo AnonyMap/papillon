@@ -1,0 +1,112 @@
+# Operations
+
+## What runs where
+
+```
+people, pipelines -> TLS proxy / load balancer -> node, node, node -> PostgreSQL
+```
+
+A node is one `papillon` process. All state is in PostgreSQL, so any node can serve any request, no sticky sessions are needed, and a node can be lost at any time. Each node has one or both roles:
+
+- **web** answers requests.
+- **engine** runs timers and sends email. Each job is locked while it runs, so two engine nodes never run the same one, and another node takes over if one dies.
+
+PostgreSQL is the part to make highly available. Use a managed service or your usual replication. Version 17 is tested.
+
+## Install
+
+**Containers**: `cd deploy && ./make-secrets.sh && podman compose up -d --build` starts two nodes behind HAProxy with PostgreSQL.
+**Kubernetes**: `deploy/kubernetes.yaml` has web and engine deployments with probes and a disruption budget. The file has been checked for syntax only, not applied to a cluster.
+**A server**: `deploy/papillon.service` has the steps in its header. Build with `cargo build --release`.
+
+On a server:
+
+```
+papillon configure      # asks for the database, writes conf/, makes secret.key
+papillon doctor         # says what is wrong, if anything
+papillon migrate
+papillon user add admin --role admin
+papillon start
+```
+
+`papillon configure --unattended --set db.host=...` does the same from a script.
+
+## Configure
+
+Files are in `$PAPILLON_HOME/conf`:
+
+| File | Holds |
+|---|---|
+| `custom.properties` | Settings. `papillon settings` lists them all |
+| `passwords.properties` | `db.password`, `smtp.password`, `secret.key`. Readable by the owner only |
+| `topology.xml` | Optional. The nodes you expect, so a missing one is reported |
+
+```xml
+<topology>
+  <node name="web-1" host="10.0.0.11" port="8080" roles="web"/>
+  <node name="engine-1" host="10.0.0.12" port="8080" roles="engine"/>
+</topology>
+```
+
+Environment variables win over files: `db.host` is `PAPILLON_DB_HOST`. Adding `_FILE` reads a mounted secret: `PAPILLON_DB_PASSWORD_FILE=/run/secrets/db`. A misspelled setting in a file stops the node from starting.
+
+**`secret.key` must be the same on every node.** It encrypts stored credentials. Keep a copy away from the database backup.
+
+## Before real use
+
+- Put TLS in front and set `server.url=https://...`, which makes cookies HTTPS-only.
+- Set `server.trusted-proxy=true` behind your own proxy, and only there.
+- Don't expose `/metrics`. The supplied HAProxy configuration blocks it.
+- Papillon's connection to PostgreSQL isn't encrypted yet. Keep it on a private network.
+
+## Watch
+
+| Address | Use |
+|---|---|
+| `/health/live` | Restart the node if this fails |
+| `/health/ready` | Send traffic only while this returns 200. It returns 503 while stopping or without a database |
+| `/metrics` | Prometheus format |
+
+Logs are in `logs/`: `server.log`, `audit.csv` (sign-ins and administrative actions) and `deployments.csv`. `papillon logs audit -f` follows one. Alert on processes stopped by an error: they wait for someone to press **Try again** in the admin console.
+
+## Restart without interruption
+
+`papillon stop` (or SIGTERM) first reports "not ready" for `server.drain-seconds`, then finishes open requests. Restart one node at a time. Set the drain longer than your load balancer takes to notice.
+
+## Upgrade
+
+Back up, then replace the binary one node at a time. The first new node updates the database tables. Going back to an older version after that means restoring the backup.
+
+## Back up and restore
+
+```
+papillon backup nightly.tar
+papillon stop                       # every node
+papillon restore nightly.tar --yes  # replaces the whole database, in one transaction
+papillon start
+```
+
+These use `pg_dump` and `pg_restore`, which must match the server's major version or be newer. The container image has version 17.
+
+## Deploy applications
+
+```
+papillon key add pipeline --user admin
+papillon deploy inspect app.zip --customization prod.properties
+papillon deploy import  app.zip --customization prod.properties
+papillon deploy export  <application UUID> -o app.zip
+```
+
+The same API is at `/suite/deployment-management/v2`, with the addresses, headers and fields that Appian documents, so a pipeline written for it needs only a new address and key. `v1` and `v3` addresses also answer.
+
+Each object imports or fails on its own. Unchanged objects are skipped. Group members are added, never removed. Tables and missing columns are created, and nothing is ever dropped.
+
+## When something is wrong
+
+| Symptom | Look at |
+|---|---|
+| A node won't start | `papillon doctor` |
+| A process stopped | Admin console > Processes. Fix the cause, then **Try again** continues from that step |
+| Emails don't arrive | Admin console > Email. Without `smtp.host` they are held |
+| Someone is locked out | `papillon user reset <name>` |
+| Nobody can sign in as administrator | `papillon user add <name> --role admin` on any node |

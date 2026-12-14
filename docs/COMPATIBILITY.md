@@ -1,0 +1,78 @@
+# Compatibility with Appian
+
+## What has and hasn't been checked
+
+| Claim | Evidence |
+|---|---|
+| Papillon reads real exports | 756 objects from 11 public repositories parse. No unreadable ones |
+| Real applications import | 11 packages from 9 public repositories, versions 7.11 to 26.6, import with no failed objects. Three hand-made test fixtures, which aren't real exports, don't |
+| Unchanged objects export byte for byte | Tested on the sample application, and by parsing every public process model |
+| Deployment API calls match | Tested against Appian's documentation, not against Appian |
+| **Appian accepts our exports** | **Unknown.** Nobody has tried. Inspect before importing |
+| **Expressions give the same results** | Tested against documented examples only |
+
+Survey of those packages with every input left blank, in an environment with no network:
+
+| | Runs | Needs an object that wasn't published | Stops for another reason |
+|---|---|---|---|
+| 132 interfaces | 59 | 55 | 18 |
+| 129 rules | 67 | 36 | 26 |
+
+"Another reason" is mostly blank inputs that the rule can't handle and third-party plug-ins. The rest are in [TODO.md](TODO.md). The public applications belong to other people, so they aren't in this repository. Point `PAPILLON_CORPUS` at a folder of your own exports to repeat the parsing test.
+
+## How packages are handled
+
+The XML is the source of truth. Papillon stores each file as it arrived, and an edit changes only the bytes it must. Parts Papillon doesn't understand are kept and exported again.
+
+| Object | Import, export | Runs | Edit in Studio |
+|---|---|---|---|
+| Interface, expression rule, constant | yes | yes | yes |
+| Record type (database) | yes | yes | yes |
+| Record type (expression or service) | yes | no | partly |
+| Process model | yes | common steps | yes |
+| Site, Web API | yes | yes | yes |
+| Group, folder, document, application | yes | yes | yes |
+| Data type, data store | yes | yes | view |
+| Connected system, integration | yes | HTTP only | view |
+| Decision | yes | yes | view |
+| Report | yes | in sites | view |
+| Feed, translation set, portal, AI skill | yes | no | no |
+
+Process steps that run: start, end, AND/OR/XOR gateways, timers, script task, user input task, subprocess, start process, send email, call integration, write and delete records, write to and delete from a data store.
+
+## Deliberate differences
+
+- **Its own look, names and icons.** Papillon follows formats and behaviour, not appearance.
+- **Record-level security isn't applied yet**, so records that have it are shown to administrators only, rather than to everyone.
+- **Deployments with database scripts, plug-ins or admin console settings are refused**, not partly applied.
+- **Integrations can't call private addresses** unless `integrations.allow-local` is on.
+- **Email is held** until a mail server is set.
+
+## Assumptions
+
+We couldn't confirm these. If one is wrong, please open an issue with an example.
+
+- `&` binds more loosely than `+` and more tightly than comparisons.
+- Comparing with null: `null = null` is true, and ordering against null is false.
+- A query parameter missing from a Web API request reads as null.
+- A filter with a null value and no `applyWhen` is an error.
+- A step with several incoming flows runs once for each flow that arrives. An AND gateway, and a complex gateway without a join setting, waits for all of them.
+
+## Sources
+
+Behaviour comes from Appian's public documentation at docs.appian.com, read in December 2026 and described here in our own words, and from the structure of public exports. Main pages (under `/suite/help/26.9/`):
+[Expressions](https://docs.appian.com/suite/help/26.9/Expressions.html),
+[parts of an expression](https://docs.appian.com/suite/help/26.9/parts-of-an-expression.html),
+[functions](https://docs.appian.com/suite/help/26.9/Appian_Functions.html),
+[casting](https://docs.appian.com/suite/help/26.9/Casting.html),
+[null handling](https://docs.appian.com/suite/help/26.9/null-handling.html),
+[data types](https://docs.appian.com/suite/help/26.9/Appian_Data_Types.html),
+[local variables](https://docs.appian.com/suite/help/26.9/Local_Variables.html),
+[interface components](https://docs.appian.com/suite/help/26.9/SAIL_Components.html),
+[record types](https://docs.appian.com/suite/help/26.9/Record_Type_Object.html),
+[process models](https://docs.appian.com/suite/help/26.9/Process_Model_Object.html),
+[smart services](https://docs.appian.com/suite/help/26.9/Smart_Services.html),
+[sites](https://docs.appian.com/suite/help/26.9/Sites.html),
+[Web APIs](https://docs.appian.com/suite/help/26.9/Web_APIs.html),
+[deployment API](https://docs.appian.com/suite/help/26.9/Deployment_Rest_API.html).
+Appian's self-managed installation guides wouldn't load, so `configure`, `doctor`, `topology.xml` and the rest are Papillon's own design, based on general knowledge of how such platforms are run.

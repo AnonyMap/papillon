@@ -393,6 +393,7 @@ make("webApi", "EQ Add Category", url="equipment-categories", method="POST", des
 
 # Who can use what
 view, edit = dict(groups=[USERS, APPROVERS]), dict(groups=["SYSTEM_GROUP_ROLE_DESIGNERS"])
+update(APP, roles={"administrators": edit})
 for u in (REQUEST, CATEGORY): update(u, roles={"record_type_viewer": view, "record_type_administrator": edit})
 update(LIST, roles={"web_api_viewer": view, "web_api_administrator": edit})
 update(SITE, roles={"site_viewer": view, "site_administrator": edit})

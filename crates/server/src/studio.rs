@@ -54,7 +54,7 @@ fn need(h: &PHost, id: &str, l: Level) -> Result<Obj> {
     Ok(o)
 }
 /// Data types have no security of their own, so any designer may read them.
-fn level_of(h: &PHost, o: &Obj) -> Level { let l = h.can(o); if o.kind == "datatype" { l.max(Level::Viewer) } else { l } }
+fn level_of(h: &PHost, o: &Obj) -> Level { let l = h.can(o); if matches!(o.kind.as_str(), "datatype" | "group") { l.max(Level::Viewer) } else { l } }
 fn card(o: &Obj) -> J { json!({ "uuid": o.uuid, "kind": o.kind, "name": o.name, "description": o.description, "parent": o.parent, "version": o.version }) }
 
 fn detail(h: &PHost, o: &Obj) -> Result<J> {

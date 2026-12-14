@@ -1,0 +1,47 @@
+# Two interchangeable nodes behind a load balancer, with one PostgreSQL.
+#   cd deploy && ./make-secrets.sh && podman compose up -d --build      (or docker compose)
+# For production, replace `db` with your managed or replicated PostgreSQL, and put TLS in front of `lb`.
+name: papillon
+x-node: &node
+  build: { context: .., dockerfile: deploy/Containerfile }
+  image: localhost/papillon
+  restart: unless-stopped
+  depends_on: { db: { condition: service_healthy } }
+  stop_grace_period: 40s
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+services:
+  db:
+    image: docker.io/library/postgres:17
+    restart: unless-stopped
+    environment: { POSTGRES_USER: papillon, POSTGRES_DB: papillon, POSTGRES_PASSWORD_FILE: /run/secrets/db_password }
+    volumes: [db:/var/lib/postgresql/data]
+    secrets: [db_password]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U papillon"], interval: 3s, timeout: 3s, retries: 30 }
+  node-a:
+    <<: *node
+    environment: &env
+      PAPILLON_NODE_NAME: node-a
+      PAPILLON_DB_HOST: db
+      PAPILLON_DB_PASSWORD_FILE: /secrets/db_password
+      PAPILLON_SECRET_KEY_FILE: /secrets/secret_key
+      PAPILLON_ADMIN_PASSWORD_FILE: /secrets/admin_password
+      PAPILLON_SERVER_TRUSTED_PROXY: "true"
+      # Set this to your public https:// address. It also makes cookies https-only.
+      PAPILLON_SERVER_URL: ${PAPILLON_PUBLIC_URL:-}
+    volumes: ["node-a:/var/lib/papillon", "./secrets/papillon:/secrets:ro,z"]
+  node-b:
+    <<: *node
+    environment: { <<: *env, PAPILLON_NODE_NAME: node-b }
+    volumes: ["node-b:/var/lib/papillon", "./secrets/papillon:/secrets:ro,z"]
+  lb:
+    image: docker.io/library/haproxy:3.2-alpine
+    restart: unless-stopped
+    depends_on: [node-a, node-b]
+    ports: ["${PAPILLON_LISTEN:-127.0.0.1:8080}:8080"]
+    volumes: ["./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro,z"]
+secrets:
+  db_password: { file: ./secrets/papillon/db_password }
+volumes: { db: {}, node-a: {}, node-b: {} }

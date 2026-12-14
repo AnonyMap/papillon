@@ -1,0 +1,30 @@
+# For a node installed straight on a server:
+#   install -m755 papillon /usr/local/bin/ ; useradd --system --home-dir /var/lib/papillon --create-home papillon
+#   sudo -u papillon PAPILLON_HOME=/var/lib/papillon papillon configure
+#   cp papillon.service /etc/systemd/system/ && systemctl enable --now papillon
+[Unit]
+Description=Papillon low-code platform
+Wants=network-online.target
+After=network-online.target postgresql.service
+
+[Service]
+User=papillon
+Environment=PAPILLON_HOME=/var/lib/papillon
+ExecStart=/usr/local/bin/papillon serve
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=40
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+StateDirectory=papillon
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
