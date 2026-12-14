@@ -32,6 +32,7 @@ pub fn start(h: &PHost, o: &Obj, given: &Fields, parent: Option<(i64, i64)>) -> 
     Ok(Started { id, finished: (f == Flow::Completed).then_some(pvs) })
 }
 fn persist(h: &PHost, id: i64, s: &State, pvs: &Fields, f: Flow) -> Result<()> {
+    if f == Flow::Failed { for t in s.tokens.iter().filter(|t| t.state == "error") { h.app.log.error(&format!("process {id} paused at step {}: {}", t.node, t.message)) } }
     let mut c = h.c.borrow_mut();
     c.execute("update pp_process set state=$2, pvs=$3, status=$4, ended_at=case when $4='completed' then now() end where id=$1", &[&id, &serde_json::to_value(s)?, &Value::map(pvs.clone()).to_json(), &word(f)])?;
     // Tasks whose step is gone (terminated or timed out) close with it

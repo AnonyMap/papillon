@@ -45,7 +45,11 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
             if !h.user.designer() { bail!("Only designers can preview") }
             out.expr = s(src, "expression").into();
             let mut f = Fields::new();
-            for (k, v) in src["inputs"].as_object().into_iter().flatten() { f.insert(k.clone(), Value::from_json(v)); }
+            for (k, v) in src["inputs"].as_object().into_iter().flatten() {
+                // Test values are expressions, so any type can be tried
+                let x = match v["expr"].as_str() { Some(e) if !e.trim().is_empty() => ctx.run(e, &Env::root()).with_context(|| format!("Test value for {k}"))?, _ => Value::Null };
+                f.insert(k.clone(), x.cast(records::short(s(v, "type"))).unwrap_or(x));
+            }
             inputs(ctx, &env, "ri", &f);
         }
         "task" => {
@@ -65,12 +69,16 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
         "record" => {
             let rt = h.reg.get(s(src, "type")).filter(|o| o.kind == "recordType").context("There is no such record type")?;
             let t = h.record_table(&Value::obj("recordType", &rt.uuid))?;
-            let r = row(h, &rt.uuid, &src["id"])?.context("This record doesn't exist or you can't see it")?;
+            let views: Vec<J> = rt.data["views"].as_array().cloned().unwrap_or_default();
+            let v = views.iter().find(|v| v["url"] == src["view"]).or(views.first());
+            // Load the related data the view uses along with the record
+            let mut want = vec![];
+            if let Ok(e) = papillon_expr::parse(v.map_or("", |v| s(v, "ui"))) { ctx.record_fields(&e, &mut want, &mut Default::default()) }
+            want.retain(|f| matches!(f, Value::Obj(o) if o.id.starts_with(&rt.uuid)));
+            let r = row(h, &rt.uuid, &src["id"], want)?.context("This record doesn't exist or you can't see it")?;
             let id = t.cols.iter().find(|c| c.key).and_then(|c| r.field(&c.name)).cloned().unwrap_or(Value::Null);
             for d in ["rv", "rp"] { for (k, v) in [("record", r.clone()), ("identifier", id.clone()), ("id", id.clone()), ("type", Value::obj("recordType", &rt.uuid))] { env.set(d, k, v) } }
             for (k, v) in r.fields().into_iter().flatten() { env.set("rf", k, v.clone()) }
-            let views: Vec<J> = rt.data["views"].as_array().cloned().unwrap_or_default();
-            let v = views.iter().find(|v| v["url"] == src["view"]).or(views.first());
             if let Some(v) = v { if !s(v, "visible").trim().is_empty() && !ctx.run(s(v, "visible"), &env)?.truthy() { bail!("You don't have permission to see this view") } }
             out.expr = v.map(|v| s(v, "ui").to_string()).filter(|e| !e.trim().is_empty()).unwrap_or_else(|| summary(&t));
             out.title = ctx.run(s(&rt.data, "titleExpr"), &env).map(|v| v.to_text()).ok().filter(|t| !t.is_empty()).unwrap_or_else(|| format!("{} {}", rt.name, id.to_text()));
@@ -79,8 +87,9 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
     }
     Ok(out)
 }
-fn row(h: &PHost, rt: &str, id: &J) -> Result<Option<Value>> {
+fn row(h: &PHost, rt: &str, id: &J, fields: Vec<Value>) -> Result<Option<Value>> {
     let mut f = Fields::new();
+    f.insert("fields".into(), Value::list(fields));
     f.insert("recordType".into(), Value::obj("recordType", rt));
     f.insert("identifier".into(), Value::from_json(id));
     Ok(papillon_expr::Host::query(h, "queryrecordbyidentifier", &f)?.rows.into_iter().next())
@@ -99,7 +108,7 @@ fn start_form(h: &PHost, ctx: &Ctx, o: &crate::store::Obj, src: &J, mut out: Scr
         let act = crate::store::list(&rt.data["actions"], "uuid", a).context("This action isn't here")?;
         if act["target"] != J::String(o.uuid.clone()) { bail!("This action starts something else") }
         let e = Env::root();
-        if !src["id"].is_null() { let r = row(h, &rt.uuid, &src["id"])?.context("This record doesn't exist or you can't see it")?; e.set("rv", "record", r.clone()); e.set("rv", "identifier", Value::from_json(&src["id"])); e.set("rp", "id", Value::from_json(&src["id"])); }
+        if !src["id"].is_null() { let r = row(h, &rt.uuid, &src["id"], vec![])?.context("This record doesn't exist or you can't see it")?; e.set("rv", "record", r.clone()); e.set("rv", "identifier", Value::from_json(&src["id"])); e.set("rp", "id", Value::from_json(&src["id"])); }
         if !s(&act, "visible").is_empty() && !ctx.run(s(&act, "visible"), &e)?.truthy() { bail!("This action isn't available") }
         if !s(&act, "context").trim().is_empty() { given = ctx.run(s(&act, "context"), &e)?.fields().cloned().unwrap_or_default() }
         out.title = if act["titleIsExpr"] == true { ctx.run(s(&act, "title"), &e)?.to_text() } else { s(&act, "title").into() };

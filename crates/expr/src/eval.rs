@@ -605,7 +605,7 @@ impl<'h> Ctx<'h> {
             if !q.contains_key("fields") {
                 let mut want = vec![];
                 for c in f.get("columns").map(|v| v.items()).unwrap_or_default() {
-                    if let Some(Value::Func(c)) = c.field("value") { if let Closure::Lazy(x, _) = &**c { self.record_fields(x, &mut want); } }
+                    if let Some(Value::Func(c)) = c.field("value") { if let Closure::Lazy(x, _) = &**c { self.record_fields(x, &mut want, &mut Default::default()); } }
                 }
                 q.insert("fields".into(), Value::list(want));
             }
@@ -661,15 +661,19 @@ impl<'h> Ctx<'h> {
         Ok(Value::map(f))
     }
 
-    /// Collects every record field an expression mentions.
-    fn record_fields(&self, e: &Arc<Expr>, out: &mut Vec<Value>) {
-        let mut add = |v: Option<Value>| if let Some(v @ Value::Obj(_)) = v { if matches!(&v, Value::Obj(o) if o.kind == "recordField" || o.kind == "recordRelationship") { out.push(v) } };
+    /// Collects every record field an expression mentions, including in the rules it calls.
+    pub fn record_fields(&self, e: &Arc<Expr>, out: &mut Vec<Value>, seen: &mut std::collections::HashSet<String>) {
+        let mut rules = vec![];
+        let mut add = |v: Option<Value>| if let Some(v) = v { if matches!(&v, Value::Obj(o) if o.kind == "recordField" || o.kind == "recordRelationship") && !out.contains(&v) { out.push(v) } };
         walk(e, &mut |x| match &x.kind {
             ExprKind::Ref(id) if id.contains("record-") => add(self.host.stored_ref(id)),
+            ExprKind::Ref(id) if sysrule(id).is_none() => rules.extend(self.host.rule_by_id(id)),
             ExprKind::Name(d, n) if d == "recordtype" => add(self.host.name_ref(d, n)),
+            ExprKind::Name(d, n) if d == "rule" => rules.extend(self.host.rule_by_name(n)),
             ExprKind::Dot(..) => if let Some((d, r)) = record_chain(x) { add(self.host.name_ref(&d, &r)) },
             _ => {}
         });
+        for r in rules { if seen.len() < 500 && seen.insert(r.uuid.clone()) { if let Body::Expr(b) = &r.body { self.record_fields(b, out, seen) } } }
     }
 
     fn run_decision(&self, def: &Value, inputs: &Value, env: &Env) -> Result<Value> {
@@ -834,6 +838,8 @@ pub fn map1(v: &Value, f: &dyn Fn(&Value) -> Result<Value>) -> Result<Value> {
     if let Value::List(l) = v { Ok(Value::list(l.iter().map(f).collect::<Result<_>>()?)) } else { f(v) }
 }
 /// A field, or null when it is missing.
+/// Type name of maps where a missing field is null instead of an error.
+pub const OPEN: &str = "#open";
 pub fn soft_field(v: &Value, n: &str) -> Value {
     match v {
         Value::List(l) => { let mut out = vec![]; for x in l.iter() { match soft_field(x, n) { Value::List(y) => out.extend(y.iter().cloned()), y => out.push(y) } } Value::list(out) }

@@ -11,7 +11,7 @@ const NAMES: &[&str] = &[
     // loops
     "apply", "reduce", "filter", "reject", "any", "all", "none", "merge",
     // text
-    "char", "clean", "code", "concat", "concatenate", "exact", "extract", "extractanswers", "find", "fixed", "initials", "insertkey", "left", "leftb", "len", "lenb", "like", "lower", "mid", "padleft", "padright", "proper", "replace", "right", "rept", "search", "soundex", "split", "strip", "stripwith", "striphtml", "cleanwith", "substitute", "text", "trim", "upper", "value", "datetext", "a!currency",
+    "char", "clean", "code", "concat", "concatenate", "exact", "extract", "extractanswers", "find", "fixed", "dollar", "initials", "insertkey", "left", "leftb", "len", "lenb", "like", "lower", "mid", "padleft", "padright", "proper", "replace", "right", "rept", "search", "soundex", "split", "strip", "stripwith", "striphtml", "cleanwith", "substitute", "text", "trim", "upper", "value", "datetext", "a!currency",
     // conversion
     "toboolean", "todate", "todatetime", "todecimal", "tointeger", "tostring", "totime", "touniformstring", "touser", "togroup", "todocument", "tofolder", "toemailaddress", "toemailrecipient", "cast", "varchar", "displayvalue", "a!tojson", "a!fromjson", "a!toxml", "xpathsnippet",
     // dates
@@ -193,7 +193,9 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             let (ix, vals) = (g(1).items(), g(2));
             for (k, i) in ix.iter().enumerate() {
                 let v = if ix.len() > 1 { let l = vals.items(); if l.is_empty() { Value::Null } else { l[k % l.len()].clone() } } else { vals.clone() };
-                cur = crate::eval::set_path(&cur, &[i.clone()], &v)?;
+                // A record field can sit behind relationships, so it may be several steps
+                let path = match i { Value::Obj(o) if o.kind.starts_with("record") => ctx.host.field_path(&o.id).ok_or_else(|| ExprError::new("This record field no longer exists"))?.iter().map(Value::text).collect(), i => vec![i.clone()] };
+                cur = crate::eval::set_path(&cur, &path, &v)?;
             }
             cur
         }
@@ -238,6 +240,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "striphtml" => Value::text(strip_tags(&t(0))),
         "extract" => { let (s, o, c) = (t(0), t(1), t(2)); let mut v = vec![]; let mut r = s.as_str(); if !o.is_empty() && !c.is_empty() { while let Some(i) = r.find(&o) { r = &r[i + o.len()..]; let Some(j) = r.find(&c) else { break }; v.push(Value::text(&r[..j])); r = &r[j + c.len()..]; } } if v.len() == 1 { v.remove(0) } else { Value::list(v) } }
         "fixed" => { if g(0).is_null() { return Ok(Value::Null) } let s = format!("{:.*}", int(1, 2).clamp(0, 15) as usize, round_to(f(0)?, int(1, 2) as i32, f64::round)); Value::text(if g(2).truthy() { s } else { group_thousands(&s) }) }
+        "dollar" => { if g(0).is_null() { return Ok(Value::Null) } let s = format!("{:.*}", int(1, 2).clamp(0, 15) as usize, round_to(f(0)?, int(1, 2) as i32, f64::round)); let s = if g(2).truthy() { s } else { group_thousands(&s) }; Value::text(match s.strip_prefix('-') { Some(p) => format!("-${p}"), None => format!("${s}") }) }
         "a!currency" => { let c = named.get("isoCode").map_or("USD".into(), |v| v.to_text()); let s = group_thousands(&format!("{:.2}", named.get("value").map_or(Ok(0.0), num)?)); Value::text(match c.as_str() { "USD" => format!("${s}"), "EUR" => format!("€{s}"), "GBP" => format!("£{s}"), c => format!("{c} {s}") }) }
         "text" | "datetext" => map1(&g(0), &|v| Ok(Value::text(if v.is_null() { String::new() } else if a.len() < 2 { v.to_text() } else { format_text(v, &t(1)) })))?,
         "value" | "todecimal" => cast("Decimal")?,
