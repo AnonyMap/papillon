@@ -1,0 +1,7 @@
+/* Added to Papillon's own styles in the browser sample */
+.sample-start { flex: 1; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; text-align: center; min-height: 100vh; }
+.sample-bar { position: fixed; left: 14px; bottom: 14px; z-index: 60; font-size: 13.5px; }
+.sample-bar > summary { display: inline-block; list-style: none; cursor: pointer; padding: 6px 14px; border-radius: 99px; background: var(--wing); color: #1c1a27; box-shadow: 0 2px 10px rgb(28 26 39 / .3); } .sample-bar > summary::-webkit-details-marker { display: none; }
+.sample-bar > div { position: absolute; left: 0; bottom: calc(100% + 8px); width: min(320px, calc(100vw - 28px)); padding: 14px; display: grid; gap: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 30px rgb(28 26 39 / .25); }
+.sample-bar .who { display: grid; gap: 4px; } .sample-bar .who button { text-align: left; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: none; } .sample-bar .who button:hover { background: var(--soft); } .sample-bar .who [aria-current] { border-color: var(--wing); background: #fdf1e4; }
+.sample-bar footer { display: flex; gap: 16px; align-items: center; } .sample-bar footer button { margin-right: auto; padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; background: none; }

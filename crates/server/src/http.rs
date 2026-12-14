@@ -1,13 +1,11 @@
 //! HTTP: sign-in, routing, the deployment API, Web APIs and health.
-//! Requests are handled on blocking threads, because the database client is synchronous.
+//! `web` listens on the network and passes requests here.
 use crate::auth::{self, Level, Login, User};
 use crate::host::PHost;
 use crate::{admin, deploy, studio, ui, App};
 use anyhow::{anyhow, Context, Result};
-use axum::body::{Body, Bytes};
-use axum::extract::{ConnectInfo, FromRequest, Multipart, Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
-use axum::response::Response;
+use ::http::{HeaderMap, Method};
+use bytes::Bytes;
 use papillon_expr::value::Fields;
 use papillon_expr::{Ctx, Env, Value};
 use serde_json::{json, Value as J};
@@ -28,7 +26,7 @@ impl Req {
     fn part(&self, n: &str) -> Option<&Part> { self.parts.iter().find(|p| p.name == n) }
     fn base(&self, app: &App) -> String { let u = app.cfg.get("server.url"); if u.is_empty() { format!("http://{}", self.header("host")) } else { u.trim_end_matches('/').into() } }
 }
-fn unescape(s: &str, plus: bool) -> String {
+pub fn unescape(s: &str, plus: bool) -> String {
     let b = s.as_bytes(); let (mut o, mut i) = (vec![], 0);
     while i < b.len() { match b[i] { b'%' if i + 2 < b.len() + 0 && s.get(i + 1..i + 3).is_some_and(|h| u8::from_str_radix(h, 16).is_ok()) => { o.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap()); i += 3 } b'+' if plus => { o.push(b' '); i += 1 } c => { o.push(c); i += 1 } } }
     String::from_utf8_lossy(&o).into_owned()
@@ -64,71 +62,17 @@ const WEB: &[(&str, &str, &str)] = &[
 ];
 const INDEX: &str = include_str!("../../../web/index.html");
 
-pub async fn serve(app: &'static App, addr: &str) -> Result<()> {
-    let l = tokio::net::TcpListener::bind(addr).await.with_context(|| format!("Can't listen on {addr}. Is something else using it?"))?;
-    app.log.info(&format!("node {} ({}) listening on http://{addr}", app.cfg.node(), app.cfg.get("node.roles")));
-    let max = app.cfg.int("upload.max-mb") as usize * (1 << 20) + (1 << 20);
-    let r = axum::Router::new().fallback(entry).layer(axum::extract::DefaultBodyLimit::max(max)).with_state(app);
-    axum::serve(l, r.into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(stop(app)).await?;
-    Ok(())
-}
-async fn stop(app: &'static App) {
-    let mut t = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
-    tokio::select! { _ = t.recv() => {} _ = tokio::signal::ctrl_c() => {} }
-    let s = app.cfg.int("server.drain-seconds");
-    app.draining.store(true, Ordering::SeqCst);
-    app.log.info(&format!("stopping: reporting not ready for {s} seconds, then finishing open requests"));
-    tokio::time::sleep(std::time::Duration::from_secs(s)).await;
-}
-
-async fn entry(State(app): State<&'static App>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, req: Request) -> Response {
-    let t = std::time::Instant::now();
-    let (method, uri, headers) = (req.method().clone(), req.uri().clone(), req.headers().clone());
-    let path = uri.path().to_string();
-    // Liveness must not depend on the database or on free threads
-    if path == "/health/live" { return build(Resp::json(json!({ "status": "UP" })), false) }
-    let ip = if app.cfg.on("server.trusted-proxy") { headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit(',').next()).map(|s| s.trim().to_string()) } else { None }.unwrap_or_else(|| peer.ip().to_string());
-    let multi = headers.get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|c| c.starts_with("multipart/form-data"));
-    let (mut body, mut parts) = (Bytes::new(), vec![]);
-    let read: std::result::Result<(), String> = async {
-        if multi {
-            let mut m = Multipart::from_request(req, &()).await.map_err(|e| e.to_string())?;
-            while let Some(f) = m.next_field().await.map_err(|e| e.body_text())? { let (name, file) = (f.name().unwrap_or("").to_string(), f.file_name().map(Into::into)); parts.push(Part { name, file, bytes: f.bytes().await.map_err(|e| e.body_text())? }) }
-        } else { body = Bytes::from_request(req, &()).await.map_err(|e| e.body_text())? }
-        Ok(())
-    }.await;
-    let https = app.cfg.get("server.url").starts_with("https");
-    if let Err(e) = read { return build(Resp::json(json!({ "error": format!("Couldn't read the request: {e}") })).code(if e.contains("length limit") { 413 } else { 400 }), https) }
-    let m = method.clone();
-    let p2 = path.clone();
-    let r = tokio::task::spawn_blocking(move || {
-        let r = Req { method, path: unescape(uri.path(), false), query: uri.query().unwrap_or("").into(), headers, body, parts, ip };
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| route(app, &r))).unwrap_or_else(|_| Err(anyhow!(Http(500, "Something went wrong. The server log has the details".into()))))
-    }).await.unwrap_or_else(|e| Err(anyhow!("{e}")));
-    let resp = r.unwrap_or_else(|e| failure(app, &p2, e));
-    app.requests.fetch_add(1, Ordering::Relaxed);
-    app.request_ms.fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
-    if t.elapsed().as_secs() >= 5 { app.log.warn(&format!("slow request: {m} {path} took {:.1}s", t.elapsed().as_secs_f32())) }
-    build(resp, https)
+/// Answers one request. A bug in a request must not stop the node.
+pub fn answer(app: &'static App, r: &Req) -> Resp {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| route(app, r))).unwrap_or_else(|_| Err(anyhow!(Http(500, "Something went wrong. The server log has the details".into())))).unwrap_or_else(|e| failure(app, &r.path, e))
 }
 fn failure(app: &App, path: &str, e: anyhow::Error) -> Resp {
     if let Some(Http(c, m)) = e.downcast_ref::<Http>() { if *c >= 500 { app.log.error(&format!("{path}: {m}")) } return Resp::json(json!({ "error": m })).code(*c) }
-    if e.chain().any(|x| x.is::<postgres::Error>() || x.is::<r2d2::Error>()) {
+    if let Some(code) = crate::db::failed(&e) {
         app.log.error(&format!("{path}: {e:#}"));
-        return Resp::json(json!({ "error": "The database had a problem with this request. The server log has the details" })).code(if e.chain().any(|x| x.is::<r2d2::Error>()) { 503 } else { 500 });
+        return Resp::json(json!({ "error": "The database had a problem with this request. The server log has the details" })).code(code);
     }
     Resp::json(json!({ "error": format!("{e:#}"), "at": e.downcast_ref::<papillon_expr::ExprError>().and_then(|x| x.span).map(|s| [s.0, s.1]) })).code(400)
-}
-fn build(r: Resp, https: bool) -> Response {
-    let mut b = Response::builder().status(StatusCode::from_u16(r.code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR));
-    let h = b.headers_mut().unwrap();
-    for (k, v) in &r.headers { if let (Ok(k), Ok(v)) = (axum::http::HeaderName::try_from(k.as_str()), HeaderValue::from_str(v)) { h.append(k, v); } }
-    h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
-    h.insert("referrer-policy", HeaderValue::from_static("same-origin"));
-    if !h.contains_key("content-security-policy") { h.insert("content-security-policy", HeaderValue::from_static("default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; frame-src https:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'")); }
-    if !h.contains_key("cache-control") { h.insert("cache-control", HeaderValue::from_static("no-store")); }
-    if https { h.insert("strict-transport-security", HeaderValue::from_static("max-age=31536000")); }
-    b.body(Body::from(r.body)).unwrap()
 }
 
 fn cookie(r: &Req) -> Option<String> { r.headers.get_all("cookie").iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).find_map(|p| p.trim().strip_prefix("papillon_session=").map(Into::into)) }

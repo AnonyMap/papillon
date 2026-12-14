@@ -1,16 +1,33 @@
-use crate::config::Config;
-use anyhow::{Context, Result};
-use postgres::NoTls;
-use r2d2_postgres::PostgresConnectionManager;
+use anyhow::Result;
+#[cfg(target_arch = "wasm32")]
+pub use postgres::{Conn, Pool};
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::*;
 
-pub type Pool = r2d2::Pool<PostgresConnectionManager<NoTls>>;
-pub type Conn = r2d2::PooledConnection<PostgresConnectionManager<NoTls>>;
 pub const SCHEMA_VERSION: i64 = 3;
 
-pub fn pool(c: &Config) -> Result<Pool> {
-    r2d2::Pool::builder().max_size(c.int("db.pool") as u32).connection_timeout(std::time::Duration::from_secs(10)).build(PostgresConnectionManager::new(c.pg(), NoTls))
-        .with_context(|| format!("Can't connect to PostgreSQL at {}:{}. Check db.host, db.port, db.user and db.password", c.get("db.host"), c.get("db.port")))
+#[cfg(not(target_arch = "wasm32"))]
+mod native {
+    use crate::config::Config;
+    use anyhow::{Context, Result};
+    use postgres::NoTls;
+    use r2d2_postgres::PostgresConnectionManager;
+    pub type Pool = r2d2::Pool<PostgresConnectionManager<NoTls>>;
+    pub type Conn = r2d2::PooledConnection<PostgresConnectionManager<NoTls>>;
+    pub fn pool(c: &Config) -> Result<Pool> {
+        r2d2::Pool::builder().max_size(c.int("db.pool") as u32).connection_timeout(std::time::Duration::from_secs(10)).build(PostgresConnectionManager::new(c.pg(), NoTls))
+            .with_context(|| format!("Can't connect to PostgreSQL at {}:{}. Check db.host, db.port, db.user and db.password", c.get("db.host"), c.get("db.port")))
+    }
+    /// The status to answer with when the database caused this error: 503 if no connection was free.
+    pub fn failed(e: &anyhow::Error) -> Option<u16> { if e.chain().any(|x| x.is::<r2d2::Error>()) { Some(503) } else { e.chain().any(|x| x.is::<postgres::Error>()).then_some(500) } }
+    /// Runs something without making the caller wait.
+    pub fn background(f: impl FnOnce() + Send + 'static) { std::thread::spawn(f); }
 }
+#[cfg(target_arch = "wasm32")]
+pub fn failed(e: &anyhow::Error) -> Option<u16> { e.chain().any(|x| x.is::<postgres::Error>()).then_some(500) }
+/// A browser worker has one thread, so the caller waits after all.
+#[cfg(target_arch = "wasm32")]
+pub fn background(f: impl FnOnce()) { f() }
 /// Creates or updates tables. Safe to run from several nodes at once.
 pub fn migrate(p: &Pool) -> Result<()> {
     let mut c = p.get()?;

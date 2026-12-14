@@ -1,0 +1,49 @@
+"""Drives the sample that tools/build_site.sh makes, in a real browser. tests/all.sh site runs this in a container.
+
+Usage: site.py URL [screenshot folder], for example site.py http://127.0.0.1:8090/papillon
+"""
+import re, sys, time, zipfile
+from playwright.sync_api import sync_playwright, expect
+from studio import studio
+URL, OUT = (sys.argv + [None])[1:3]
+TAG, problems = f"S{int(time.time()) % 100000}", []
+QUICK = "quick" in sys.argv
+
+with sync_playwright() as p:
+    b = p.chromium.launch()
+    def page(c, name="sample"):
+        g = c.new_page(); g.set_default_timeout(15000)
+        g.on("pageerror", lambda e: problems.append(f"{name}: {e}"))
+        g.on("console", lambda m: problems.append(f"{name}: {m.text}") if m.type == "error" and not re.search("401|404", m.text) else None)
+        return g
+    def ready(g): expect(g.locator(".sample-bar")).to_be_visible(timeout=90000)
+    def become(g, who): g.locator(".sample-bar summary").click(); g.locator(".sample-bar .who button", has_text=who).click(); expect(g.locator(".sample-bar summary")).to_contain_text("as " + who, timeout=30000)
+    def shot(g, n):
+        if OUT: g.screenshot(path=f"{OUT}/site-{n}.png")
+    def done(t): print("  ok   ", t)
+
+    c = b.new_context(viewport={"width": 1500, "height": 900}, accept_downloads=True); g = page(c); t = time.time()
+    g.goto(URL + "/"); shot(g, "landing"); g.locator("a[href*='as=ana']").first.click(); ready(g); done(f"the sample starts ({time.time() - t:.1f}s)")
+    g.get_by_role("link", name="Equipment").click(); expect(g.locator("table tbody tr").first).to_be_visible(); at = g.url; shot(g, "dashboard")
+    g.get_by_role("link", name="New request").click(); title = f"Desks {TAG}"
+    g.get_by_label("Title").fill(title); g.get_by_label("Category").select_option(index=1); g.get_by_label("Quantity").fill("4"); g.get_by_label("Estimated cost").fill("2400"); g.get_by_label("Reason").fill("New team"); g.get_by_label("Needed by").fill("2030-01-15")
+    g.get_by_role("button", name="Send request").click(); g.get_by_role("link", name=title).click(); expect(g.get_by_role("heading", name=title)).to_be_visible(); expect(g.get_by_text("Submitted")).to_be_visible(); record = g.url; done("a request becomes a record")
+    become(g, "Ben"); g.get_by_role("link", name="Approve request").last.click(); g.get_by_label("Note").fill("Good idea"); g.get_by_role("button", name="Approve").click(); expect(g.get_by_role("heading", name="Home")).to_be_visible()
+    g.wait_for_timeout(1500); g.goto(record); ready(g); expect(g.get_by_text("Good idea")).to_be_visible(); done("another person approves it, and it is there after a reload")
+    two = page(c); two.goto(at); ready(two); expect(two.get_by_text(title).first).to_be_visible(); two.close(); done("a second tab has the same data")
+
+    other = page(b.new_context()); other.goto(URL + "/suite/design/objects?as=dee"); ready(other); expect(other.get_by_role("link", name="Equipment Requests").first).to_be_visible()
+    other.locator(".sample-bar summary").click(); other.on("dialog", lambda d: d.accept()); other.get_by_role("button", name="Start again").click(); expect(other).to_have_url(URL + "/"); other.goto(URL + "/suite/?as=ana"); ready(other); other.close(); done("an address opened first works, and so does starting again")
+
+    become(g, "Dee"); app = next(o for o in g.evaluate(f"async () => {{ const r = await (await fetch('{URL}/suite/api/studio/objects')).json(); return r.objects || r }}") if o["kind"] == "application")["uuid"]
+    with g.expect_download() as d: g.evaluate(f"location.href = '{URL}/suite/api/studio/export?ids={app}'")
+    assert zipfile.ZipFile(d.value.path()).namelist(), "the package is empty"; done(f"a package downloads ({d.value.suggested_filename})")
+    if not QUICK: g.goto(URL + "/suite/design"); ready(g); studio(g, URL, TAG, shot, done)
+    become(g, "Admin")
+    for x in "overview users groups keys processes jobs deployments outbox audit logs settings".split(): g.goto(f"{URL}/suite/admin/{x}"); ready(g); expect(g.locator("h1")).to_be_visible()
+    shot(g, "admin"); done("every admin page opens")
+    phone = page(b.new_context(viewport={"width": 390, "height": 844}), "phone"); phone.goto(URL + "/"); assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"), "the first page is wider than a phone"; shot(phone, "phone-landing")
+    phone.goto(URL + "/suite/?as=ana"); ready(phone); phone.get_by_role("link", name="Equipment").click(); expect(phone.locator("table")).to_be_visible(); assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"); shot(phone, "phone"); done("it fits a phone")
+    b.close()
+if problems: print("\n".join(problems)); sys.exit("The sample reported problems")
+print("The sample works.")

@@ -98,14 +98,20 @@ impl Config {
     pub fn int(&self, k: &str) -> u64 { self.get(k).parse().unwrap_or(0) }
     pub fn on(&self, k: &str) -> bool { self.get(k) == "true" }
     pub fn role(&self, r: &str) -> bool { self.get("node.roles").split(',').any(|x| x.trim() == r) }
-    pub fn node(&self) -> String { let n = self.get("node.name"); if n.is_empty() { hostname::get().map(|h| h.to_string_lossy().into()).unwrap_or_else(|_| "node".into()) } else { n.into() } }
+    pub fn node(&self) -> String { let n = self.get("node.name"); if n.is_empty() { hostname() } else { n.into() } }
     pub fn log_dir(&self) -> PathBuf { self.home.join(self.get("log.dir")) }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn pg(&self) -> postgres::Config {
         let mut c = postgres::Config::new();
         c.host(self.get("db.host")).port(self.int("db.port") as u16).dbname(self.get("db.name")).user(self.get("db.user")).password(self.get("db.password")).application_name(&format!("papillon {}", self.node())).connect_timeout(std::time::Duration::from_secs(5));
         c
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn hostname() -> String { hostname::get().map(|h| h.to_string_lossy().into()).unwrap_or_else(|_| "node".into()) }
+#[cfg(target_arch = "wasm32")]
+pub fn hostname() -> String { "browser".into() }
 
 #[cfg(test)]
 mod tests {

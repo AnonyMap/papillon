@@ -181,7 +181,7 @@ pub fn begin(app: &'static App, kind: &str, name: &str, by: &str, pkg: Vec<u8>, 
     if running >= 20 { bail!("20 deployments are already running. Try again shortly") }
     c.execute("insert into pp_deployment(id,kind,name,status,by,artifact) values ($1,$2,$3,'IN_PROGRESS',$4,$5)", &[&id, &kind, &name, &by, &pkg])?;
     let (i, go, by, name) = (id.clone(), kind == "import", by.to_string(), name.to_string());
-    std::thread::spawn(move || {
+    crate::db::background(move || {
         let r = app.pool.get().map_err(anyhow::Error::from).and_then(|mut c| run(app, &mut c, &pkg, custom.as_deref(), &by, go));
         let (st, sum, log) = match &r { Ok(o) if o.failed > 0 && go => ("COMPLETED_WITH_IMPORT_ERRORS", o.summary.clone(), o.log.clone()), Ok(o) => ("COMPLETED", o.summary.clone(), o.log.clone()), Err(e) => ("FAILED", json!({}), format!("ERROR    {e:#}")) };
         finish(&app.pool, &i, st, &sum, &log);
@@ -196,7 +196,7 @@ pub fn begin_export(app: &'static App, ids: Vec<String>, name: &str, by: &str) -
     let id = uuid::Uuid::new_v4().to_string();
     app.pool.get()?.execute("insert into pp_deployment(id,kind,name,status,by) values ($1,'export',$2,'IN_PROGRESS',$3)", &[&id, &name, &by])?;
     let (i, by, name) = (id.clone(), by.to_string(), name.to_string());
-    std::thread::spawn(move || {
+    crate::db::background(move || {
         let r = (|| -> Result<Export> { let mut c = app.pool.get()?; let reg = app.store.fresh(&mut c)?; let e = export(&mut c, &reg, &ids)?; c.execute("update pp_deployment set artifact=$2, icf=$3 where id=$1", &[&i, &e.zip, &e.icf])?; Ok(e) })();
         let (st, sum, log) = match r { Ok(e) => ("COMPLETED", json!({ "objects": { "total": e.count, "exported": e.count, "failed": 0 } }), format!("EXPORTED {} objects\nNOTE     Papillon writes the package format it learned from real exports, but this has not been tried against a live Appian environment. Inspect the package there before importing it.", e.count)), Err(e) => ("FAILED", json!({}), format!("ERROR    {e:#}")) };
         finish(&app.pool, &i, st, &sum, &log);

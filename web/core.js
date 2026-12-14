@@ -164,11 +164,13 @@ function signIn() {
   u.focus();
 }
 
+/** The parts of this page's address after /suite. The browser sample has a folder in front of it. */
+export const where = () => location.pathname.replace(/^.*?\/suite(?=\/|$)/, '').split('/').filter(Boolean).map(decodeURIComponent);
 export async function route() {
   guard = null;
   if (!session.user) return signIn();
   if (session.user.must_change) return mount(h('main', { class: 'signin' }, h('div', {}, h('h1', {}, 'Choose a password'), h('p', {}, 'Your current one was made by an administrator.'), passwordForm(async () => { session.user.must_change = false; route(); }))), 'Choose a password');
-  const seg = location.pathname.split('/').filter(Boolean).slice(1).map(decodeURIComponent);
+  const seg = where();
   try {
     // Designer used to be called Studio
     if (seg[0] === 'studio') { history.replaceState({}, '', location.pathname.replace('/studio', '/design').replace('/design/all', '/design/objects') + location.search); seg[0] = 'design'; if (seg[1] === 'all') seg[1] = 'objects'; }

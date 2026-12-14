@@ -1174,6 +1174,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "papillon-pglite"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "fallible-iterator",
+ "postgres-protocol",
+ "postgres-types",
+]
+
+[[package]]
 name = "papillon-process"
 version = "0.1.0"
 dependencies = [
@@ -1194,14 +1204,17 @@ dependencies = [
  "argon2",
  "axum",
  "base64 0.22.1",
+ "bytes",
  "chacha20poly1305",
  "chrono",
  "clap",
  "hostname",
+ "http",
  "indexmap",
  "lettre",
  "papillon-expr",
  "papillon-package",
+ "papillon-pglite",
  "papillon-process",
  "postgres",
  "r2d2",

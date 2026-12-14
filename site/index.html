@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Papillon: self-hosted low-code that reads Appian packages</title>
+<meta name="description" content="An open source, self-hosted low-code platform written in Rust. Try the whole thing in your browser, with nothing to install.">
+<meta property="og:title" content="Papillon">
+<meta property="og:description" content="An open source, self-hosted low-code platform. Try the whole thing in your browser.">
+<meta property="og:image" content="https://anonymap.github.io/papillon/images/interface.png">
+<link rel="icon" href="suite/static/logo.svg">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<header class="wrap bar"><a class="brand" href="./"><img src="suite/static/logo.svg" alt="" width="30" height="30">Papillon</a><nav><a href="https://github.com/AnonyMap/papillon#quick-start">Install</a><a href="https://github.com/AnonyMap/papillon/tree/main/docs">Docs</a><a href="https://github.com/AnonyMap/papillon">GitHub</a></nav></header>
+<main>
+<section class="wrap hero">
+  <div>
+    <h1>Forms, records and processes on servers you own</h1>
+    <p class="lead">Papillon is an open source low-code platform written in Rust. It reads and writes Appian application packages, and it runs as one program beside PostgreSQL.</p>
+  </div>
+  <div class="try">
+    <h2>Try it here, as…</h2>
+    <a class="person main" href="suite/design?as=dee"><span class="does"><b>Dee</b> builds the application</span><span>Open Designer</span></a>
+    <a class="person" href="suite/?as=ana"><span class="does"><b>Ana</b> asks for equipment</span><span>Open the app</span></a>
+    <a class="person" href="suite/?as=ben"><span class="does"><b>Ben</b> approves big requests</span><span>Open the app</span></a>
+    <a class="person" href="suite/admin?as=admin"><span class="does"><b>Admin</b> runs the system</span><span>Open the console</span></a>
+    <p>The real server and a real PostgreSQL start inside this page. Nothing to install, about 8 MB, and nothing you type leaves your browser.</p>
+  </div>
+</section>
+<figure class="wrap wide"><img src="images/interface.png" alt="The interface designer, with components on the left, the form in the middle and its settings on the right" width="2160" height="1290"><figcaption>The interface designer. Drag components, or write the expression. Both edit the same source.</figcaption></figure>
+<section class="wrap pair">
+  <figure><img src="images/process.png" alt="A process model drawn as connected steps" loading="lazy" width="2160" height="1290"><figcaption>Draw a process, check it, and watch it run.</figcaption></figure>
+  <figure><img src="images/app.png" alt="The sample application’s dashboard, with totals, a chart and a list of requests" loading="lazy" width="2160" height="1140"><figcaption>What people see: a site with dashboards, records and tasks.</figcaption></figure>
+</section>
+<section class="wrap tour">
+  <h2>Five minutes in the sample</h2>
+  <ol>
+    <li>As <b>Ana</b>, open Equipment and send a request that costs more than $500.</li>
+    <li>Use the orange <b>Sample</b> button to become <b>Ben</b>, and approve it from the task on Home.</li>
+    <li>Become <b>Dee</b>, open Equipment Requests, and change <code>EQ_RequestForm</code>. Ana’s form changes with it.</li>
+    <li>Choose <b>Export App</b> to download the application as a package.</li>
+  </ol>
+  <p>Your changes stay in this browser until you choose Start again. Email and calls to other systems are off here. They work when you <a href="https://github.com/AnonyMap/papillon#quick-start">run it yourself</a>.</p>
+</section>
+<section class="wrap honest">
+  <h2>Where it stands</h2>
+  <p>This is version 0.1: a working base, not a finished replacement. It imports every one of the 11 public Appian packages we found, but it has not been tried against a live Appian environment. <a href="https://github.com/AnonyMap/papillon/blob/main/docs/COMPATIBILITY.md">What works, and how we know</a>.</p>
+</section>
+</main>
+<footer class="wrap"><p>MIT licensed. Papillon is an independent project. It isn’t made or endorsed by Appian Corporation, and “Appian” is their trademark. The sample’s database is <a href="https://pglite.dev">PGlite</a>, Apache 2.0.</p></footer>
+</body>
+</html>

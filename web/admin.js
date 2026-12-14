@@ -1,5 +1,5 @@
 // Admin console, for whoever runs the servers.
-import { fill, h, api, shell, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, icon, act } from './core.js';
+import { fill, h, api, shell, where, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, icon, act } from './core.js';
 const enc = encodeURIComponent, PAGES = { overview: 'Overview', users: 'Users', groups: 'Groups', keys: 'API keys', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
 export async function open([p = 'overview', x]) {
   const f = V[p]; if (!f) throw new Error('There is no such page.');
@@ -8,7 +8,7 @@ export async function open([p = 'overview', x]) {
   if (p === 'logs') { const e = document.querySelector('.log'); e.scrollTop = e.scrollHeight; }
 }
 const head = (t, d, ...b) => h('div', { class: 'head' }, h('div', {}, h('h1', {}, t), d && h('p', {}, d)), h('div', { class: 'row' }, b));
-const reload = () => open(location.pathname.split('/').filter(Boolean).slice(2).map(decodeURIComponent));
+const reload = () => open(where().slice(1));
 const kv = o => h('dl', { class: 'kv' }, o.flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)]));
 const secret = (t, note, s) => dialog(t, [h('p', {}, note), h('p', { class: 'out code' }, s)], [['Copy', async () => { await navigator.clipboard.writeText(s); toast('Copied'); return false; }], ['Done', () => {}, 'primary']]);
 const V = {

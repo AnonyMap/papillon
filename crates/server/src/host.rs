@@ -50,6 +50,9 @@ impl<'a> PHost<'a> {
         Table::entity(&self.reg, &o.id) }
     pub fn can(&self, o: &Obj) -> Level { level(&self.reg, &self.user, o) }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn integration(&self, _: &Obj, _: &Fields) -> R<Value> { err("This sample runs in your browser, so it can’t call other systems. An installed Papillon can") }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn integration(&self, o: &Obj, args: &Fields) -> R<Value> {
         let ctx = Ctx::new(self);
         let env = Env::root();

@@ -5,6 +5,7 @@ crates/expr      the expression language: reading, running, readable and stored 
 crates/package   ZIP packages and object XML, changed in place
 crates/process   process models and the engine that advances them
 crates/server    HTTP, database, records, security, command line
+crates/pglite    stands in for the PostgreSQL client in the browser sample
 web/             the browser side: plain JavaScript modules, no build step
 ```
 
@@ -52,3 +53,14 @@ Other editors send the server what changed, and it edits the stored XML (`crates
 | `objects.js` | Editors for every other object |
 | `run.js`, `render.js` | Sites, records and tasks as people see them |
 | `expr.js`, `docs.js` | Expression editor, and its help text |
+
+## The sample in a browser
+
+The sample on GitHub Pages has no server behind it. `tools/build_site.sh` compiles `crates/server` to WebAssembly, and `site/worker.js` runs it in a worker beside PGlite, which is PostgreSQL compiled the same way.
+
+- `crates/pglite` has the same functions as the `postgres` crate, but passes protocol messages to the page instead of a socket. There is one connection, so a transaction inside another becomes a savepoint.
+- Files that need a network, threads or a command line (`web.rs`, `net.rs`, `cli.rs`) are left out, and `browser.rs` takes their place. Everything else is the same code.
+- `site/page.js` answers the page's requests from the worker. `site/sw.js` does the same for pictures and downloads, and makes addresses under `/suite/` work without a server.
+- Every tab shares one worker. Changes are saved to the browser's storage before a request is answered.
+
+`tools/publish_site.sh` builds it and puts it on the `gh-pages` branch. `tools/screenshots.py` takes the pictures in `docs/images` from it.

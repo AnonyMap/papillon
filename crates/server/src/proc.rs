@@ -131,13 +131,16 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
             let id = p["id"].as_i64().context("bad job")?;
             let Some(r) = c.query_opt("select recipients,subject,body,html from pp_outbox where id=$1 and status='queued'", &[&id])? else { return Ok(()) };
             if app.cfg.get("smtp.host").is_empty() { c.execute("update pp_outbox set status='held' where id=$1", &[&id])?; return Ok(()) }
-            use lettre::{message::header::ContentType, transport::smtp::authentication::Credentials, Message, SmtpTransport, Transport};
-            let mut m = Message::builder().from(app.cfg.get("smtp.from").parse()?).subject(r.get::<_, String>(1)).header(if r.get(3) { ContentType::TEXT_HTML } else { ContentType::TEXT_PLAIN });
-            for a in r.get::<_, String>(0).split(", ") { m = m.to(a.parse()?) }
-            let mut t = SmtpTransport::starttls_relay(app.cfg.get("smtp.host"))?.port(app.cfg.int("smtp.port") as u16);
-            if !app.cfg.get("smtp.user").is_empty() { t = t.credentials(Credentials::new(app.cfg.get("smtp.user").into(), app.cfg.get("smtp.password").into())) }
-            t.build().send(&m.body(r.get::<_, String>(2))?)?;
-            c.execute("update pp_outbox set status='sent' where id=$1", &[&id])?;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                use lettre::{message::header::ContentType, transport::smtp::authentication::Credentials, Message, SmtpTransport, Transport};
+                let mut m = Message::builder().from(app.cfg.get("smtp.from").parse()?).subject(r.get::<_, String>(1)).header(if r.get(3) { ContentType::TEXT_HTML } else { ContentType::TEXT_PLAIN });
+                for a in r.get::<_, String>(0).split(", ") { m = m.to(a.parse()?) }
+                let mut t = SmtpTransport::starttls_relay(app.cfg.get("smtp.host"))?.port(app.cfg.int("smtp.port") as u16);
+                if !app.cfg.get("smtp.user").is_empty() { t = t.credentials(Credentials::new(app.cfg.get("smtp.user").into(), app.cfg.get("smtp.password").into())) }
+                t.build().send(&m.body(r.get::<_, String>(2))?)?;
+                c.execute("update pp_outbox set status='sent' where id=$1", &[&id])?;
+            }
             Ok(())
         }
         k => bail!("unknown job {k}"),
