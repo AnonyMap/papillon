@@ -1,0 +1,207 @@
+//! Record types: creating them, and editing the lists inside record types and sites.
+use crate::new::{id, HEAD};
+use crate::xml::{doc, esc, esc_attr, Edits, NodeX};
+use anyhow::{bail, Result};
+use serde_json::Value as J;
+
+fn s<'a>(j: &'a J, k: &str) -> &'a str { j[k].as_str().unwrap_or("") }
+fn or<'a>(a: &'a str, b: &'a str) -> &'a str { if a.is_empty() { b } else { a } }
+
+/// A new record type backed by a table, with no fields yet. `update` adds them.
+pub fn record_type(name: &str, plural: &str, description: &str, table: &str) -> (String, String, String) {
+    let (u, v) = (id(), id());
+    let e = esc;
+    (u.clone(), format!("recordType/{u}.xml"), format!("{HEAD}<recordTypeHaul xmlns:a=\"http://www.appian.com/ae/types/2009\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">
+  <versionUuid>{v}</versionUuid>
+  <recordType a:uuid=\"{u}\" name=\"{}\">
+    <a:pluralName>{}</a:pluralName>
+    <a:description>{}</a:description>
+    <a:urlStub>{}</a:urlStub>
+    <a:source xsi:type=\"a:RecordsReplica\"/>
+    <a:listViewTemplateExpr/>
+    <a:isSystem>false</a:isSystem>
+    <a:titleExpr/>
+    <a:defaultFiltersExpr/>
+    <a:layoutType>GRID</a:layoutType>
+    <a:isExportable>true</a:isExportable>
+    <a:sourceConfiguration>
+      <sourceUuid>{}@jdbc/Appian</sourceUuid>
+      <sourceType>RDBMS_TABLE</sourceType>
+      <sourceSubType>NONE</sourceSubType>
+      <friendlyName>{}</friendlyName>
+      <sourceFilterExpr/>
+      <uuid>{}</uuid>
+    </a:sourceConfiguration>
+    <a:isVisibleInRecordTypeList>true</a:isVisibleInRecordTypeList>
+    <a:showSearchBox>true</a:showSearchBox>
+  </recordType>
+  <roleMap>
+    <role name=\"record_type_administrator\">
+      <users/>
+      <groups/>
+    </role>
+    <role name=\"record_type_viewer\">
+      <users/>
+      <groups/>
+    </role>
+  </roleMap>
+  <history>
+    <historyInfo versionUuid=\"{v}\"/>
+  </history>
+</recordTypeHaul>
+", esc_attr(name), e(or(plural, name)), e(description), &u[..6], e(table), e(table), id()))
+}
+
+fn field(f: &J) -> String {
+    let t = or(s(f, "type"), "Text");
+    let t = t.rsplit('}').next().unwrap_or(t);
+    let sql = match t { "Integer" => "INTEGER", "Decimal" => "DOUBLE", "Boolean" => "BOOLEAN", "Date" => "DATE", "Datetime" | "DateTime" => "TIMESTAMP", "Time" => "TIME", _ => "VARCHAR(255)" };
+    let key = f["key"] == true;
+    format!("<field>
+        <uuid>{}</uuid>
+        <type>{{http://www.appian.com/ae/types/2009}}{}</type>
+        <sourceFieldName>{}</sourceFieldName>
+        <sourceFieldType>{sql}</sourceFieldType>
+        <fieldName>{}</fieldName>
+        <displayName>{}</displayName>
+        <isRecordId>{key}</isRecordId>
+        <isUnique>{key}</isUnique>
+        <isCustomField>false</isCustomField>
+        <customFieldExpr/>
+        <fieldCalculationType>NA</fieldCalculationType>
+        <fieldTemplateType>NA</fieldTemplateType>
+        <subType>NA</subType>
+        <displayNameSource>STATIC</displayNameSource>
+        <descriptionSource>STATIC</descriptionSource>
+        <isHidden>false</isHidden>
+      </field>", s(f, "uuid"), esc(if t == "DateTime" { "Datetime" } else { t }), esc(or(s(f, "column"), s(f, "name"))), esc(s(f, "name")), esc(or(s(f, "label"), s(f, "name"))))
+}
+fn relationship(r: &J) -> String {
+    let d = serde_json::json!({ "sourceRecordTypeFieldUuid": r["from"], "targetRecordTypeFieldUuid": r["to"] });
+    format!("<a:recordRelationshipCfg>
+      <uuid>{}</uuid>
+      <relationshipName>{}</relationshipName>
+      <targetRecordTypeUuid>{}</targetRecordTypeUuid>
+      <relationshipType>{}</relationshipType>
+      <relationshipData>{}</relationshipData>
+      <updateBehavior>NONE</updateBehavior>
+    </a:recordRelationshipCfg>", s(r, "uuid"), esc(s(r, "name")), esc(s(r, "target")), esc(or(s(r, "type"), "MANY_TO_ONE")), esc(&d.to_string()))
+}
+fn view(v: &J) -> String {
+    format!("<a:detailViewCfg>
+      <a:nameExpr>{}</a:nameExpr>
+      <a:uiExpr>{}</a:uiExpr>
+      <a:visibilityExpr>{}</a:visibilityExpr>
+      <a:urlStub>{}</a:urlStub>
+      <a:headerExpr/>
+      <a:recordActionLaunchType>DIALOG</a:recordActionLaunchType>
+      <a:recordUiSecurityType>EXPRESSION</a:recordUiSecurityType>
+    </a:detailViewCfg>", esc(s(v, "name")), esc(s(v, "ui")), esc(or(s(v, "visible"), "=true()")), esc(s(v, "url")))
+}
+fn action(a: &J) -> String {
+    let (u, tag) = (s(a, "uuid"), if a["list"] == true { "recordListActionCfg" } else { "relatedActionCfg" });
+    format!("<a:{tag} a:uuid=\"{u}\">
+      <a:target a:uuid=\"{}\" xsi:type=\"a:ProcessModel\"/>
+      <a:contextExpr>{}</a:contextExpr>
+      <a:visibilityExpr>{}</a:visibilityExpr>
+      <a:iconId>f0e7</a:iconId>
+      <a:refId>refId-{u}</a:refId>
+      <a:staticTitleString>{}</a:staticTitleString>
+      <a:staticDescriptionString/>
+      <a:referenceKey>{}</a:referenceKey>
+      <a:dialogSize>MEDIUM</a:dialogSize>
+      <a:showInRecordList>false</a:showInRecordList>
+      <a:recordUiSecurityType>EXPRESSION</a:recordUiSecurityType>
+    </a:{tag}>", esc_attr(s(a, "target")), esc(s(a, "context")), esc(or(s(a, "visible"), "=true()")), esc(s(a, "title")), esc(s(a, "key")))
+}
+fn page(p: &J) -> String {
+    let t = match s(p, "targetType") { "recordType" | "RecordType" => "RecordType", "processModel" | "ProcessModel" => "ProcessModel", "report" | "TempoReport" => "TempoReport", _ => "Interface" };
+    format!("<page>
+      <staticName>{}</staticName>
+      <urlStub>{}</urlStub>
+      <uiObject a:uuid=\"{}\" xsi:type=\"a:{t}\"/>
+      <iconId>f0e7</iconId>
+      <visibilityExpr>{}</visibilityExpr>
+      <pageWidth>WIDE</pageWidth>
+    </page>", esc(s(p, "name")), esc(s(p, "url")), esc_attr(s(p, "target")), esc(or(s(p, "visible"), "=true()")))
+}
+
+/// Makes one list inside an object match `items`: kept items keep their XML
+/// apart from the changed values, new ones are added, missing ones are removed.
+fn sync(xml: &str, at: &[&str], tag: &'static str, key: &str, items: &[&J], texts: &[(&str, &str)], new: &dyn Fn(&J) -> String, before: &[&str]) -> Result<String> {
+    let d = doc(xml)?;
+    let Some(p) = d.root_element().path(at) else { bail!("This object has no place for {tag}") };
+    let old = p.kids(tag);
+    let mut out = vec![];
+    for it in items {
+        let k = s(it, key);
+        // JSON calls it uuid or url; the XML has it as an attribute or element
+        let found = old.iter().find(|n| !k.is_empty() && if key == "uuid" { n.attr("uuid").unwrap_or_else(|| n.txt("uuid")) == k } else { n.txt("urlStub") == k });
+        let Some(n) = found else { out.push(new(it)); continue };
+        let mut e = Edits::new(xml);
+        for (j, x) in texts { if let (Some(v), Some(c)) = (it[*j].as_str(), n.child(x)) { e.text(c, v) } }
+        for c in ["target", "uiObject"] { if let (Some(v), Some(a)) = (it["target"].as_str(), n.child(c).and_then(|c| c.attributes().find(|a| a.name() == "uuid"))) { let r = a.range_value(); e.replace_range(r.start, r.end, esc_attr(v)) } }
+        out.push(e.slice(n.range().start, n.range().end));
+    }
+    let body = out.join("\n    ");
+    let mut e = Edits::new(xml);
+    match (old.first(), old.last()) {
+        (Some(a), Some(b)) => e.replace_range(a.range().start, b.range().end, body),
+        _ if body.is_empty() => {}
+        _ => { let c = before.iter().find_map(|b| p.child(b)); match c { Some(c) => e.insert(c.range().start, format!("{body}\n    ")), None => match p.last_element_child() { Some(l) => e.insert(l.range().end, format!("\n    {body}")), None => e.content(p, body) } } }
+    }
+    let r = e.done();
+    doc(&r)?;
+    Ok(r)
+}
+
+/// Applies edited `fields`, `relationships`, `views`, `actions` or `pages` to the object.
+pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
+    let mut x = xml.to_string();
+    let get = |k: &str| c[k].as_array().map(|a| a.iter().collect::<Vec<_>>());
+    if kind == "site" {
+        if let Some(p) = get("pages") {
+            let mut seen = std::collections::HashSet::new();
+            for i in &p { let u = s(i, "url"); if u.is_empty() || !u.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { bail!("Page addresses can only have letters, numbers, - and _") } if !seen.insert(u) { bail!("Two pages have the address {u}") } }
+            x = sync(&x, &["site"], "page", "url", &p, &[("name", "staticName"), ("visible", "visibilityExpr")], &page, &["visibility", "headerBackgroundColor"])?;
+        }
+        return Ok(x);
+    }
+    if kind != "recordType" { return Ok(x) }
+    if let Some(f) = get("fields") {
+        let mut seen = std::collections::HashSet::new();
+        for i in &f { let n = s(i, "name"); if n.is_empty() { bail!("Every field needs a name") } if !seen.insert(n.to_lowercase()) { bail!("Two fields are named {n}") } }
+        if f.iter().filter(|i| i["key"] == true).count() != 1 { bail!("Choose exactly one field as the primary key") }
+        x = sync(&x, &["recordType", "sourceConfiguration"], "field", "uuid", &f, &[("name", "fieldName"), ("label", "displayName")], &field, &["uuid"])?;
+    }
+    if let Some(r) = get("relationships") { x = sync(&x, &["recordType"], "recordRelationshipCfg", "uuid", &r, &[("name", "relationshipName")], &relationship, &["recordTypeSearchCfg", "sourceConfiguration"])?; }
+    if let Some(v) = get("views") { x = sync(&x, &["recordType"], "detailViewCfg", "url", &v, &[("name", "nameExpr"), ("ui", "uiExpr"), ("visible", "visibilityExpr")], &view, &["isSystem", "titleExpr"])?; }
+    if let Some(a) = get("actions") {
+        let t = &[("title", "staticTitleString"), ("context", "contextExpr"), ("visible", "visibilityExpr")];
+        let (l, r): (Vec<&J>, Vec<&J>) = a.into_iter().partition(|a| a["list"] == true);
+        x = sync(&x, &["recordType"], "relatedActionCfg", "uuid", &r, t, &action, &["titleExpr"])?;
+        x = sync(&x, &["recordType"], "recordListActionCfg", "uuid", &l, t, &action, &["titleExpr"])?;
+    }
+    Ok(x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test] fn build_and_edit_a_record_type() {
+        let (u, p, x) = record_type("Task & co", "Tasks", "d", "task");
+        let f = |u: &str, n: &str, k: bool| json!({ "uuid": u, "name": n, "type": "Integer", "key": k });
+        let x = update("recordType", &x, &json!({ "fields": [f("f1", "id", true), f("f2", "owner", false)], "relationships": [{ "uuid": "r1", "name": "who", "target": "t2", "type": "MANY_TO_ONE", "from": "f2", "to": "z" }], "views": [{ "name": "\"Summary\"", "ui": "1 < 2", "url": "summary" }], "actions": [{ "uuid": "a1", "key": "go", "title": "Go", "target": "pm" }, { "uuid": "a2", "key": "new", "title": "New", "target": "pm", "list": true }] })).unwrap();
+        let o = crate::parse_object(&p, &x).unwrap();
+        assert_eq!((o.uuid.as_str(), o.name.as_str(), o.data["fields"].as_array().unwrap().len()), (u.as_str(), "Task & co", 2));
+        assert_eq!((o.data["relationships"][0]["from"].as_str(), o.data["views"][0]["ui"].as_str(), o.data["actions"].as_array().unwrap().len()), (Some("f2"), Some("1 < 2"), 2));
+        // Saving what was read changes nothing
+        assert_eq!(update("recordType", &x, &o.data).unwrap(), x);
+        // Reorder, rename and remove
+        let y = update("recordType", &x, &json!({ "fields": [f("f2", "owner2", false), f("f1", "id", true)], "views": [] })).unwrap();
+        let o = crate::parse_object(&p, &y).unwrap();
+        assert_eq!((o.data["fields"][0]["name"].as_str(), o.data["views"].as_array().unwrap().len()), (Some("owner2"), 0));
+        assert!(update("recordType", &x, &json!({ "fields": [f("f1", "id", false)] })).unwrap_err().to_string().contains("primary key"));
+    }
+}

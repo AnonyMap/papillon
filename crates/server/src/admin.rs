@@ -1,0 +1,109 @@
+//! Admin console API.
+use crate::auth::{self, User};
+use crate::config;
+use crate::http::{deny, tx, Req, Resp};
+use crate::{proc, store, App};
+use anyhow::{bail, Context, Result};
+use serde_json::{json, Value as J};
+
+type Time = chrono::DateTime<chrono::Utc>;
+pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp> {
+    let js = |j: J| Ok(Resp::json(j));
+    let ok = || Ok(Resp::json(json!({ "ok": true })));
+    let mut c = app.pool.get()?;
+    let note = |a: &str, t: &str| app.log.audit(&u.username, &r.ip, a, t);
+    match (r.method.as_str(), seg) {
+        ("GET", ["overview"]) => {
+            let n = |c: &mut crate::db::Conn, q: &str| -> Result<i64> { Ok(c.query_one(q, &[])?.get(0)) };
+            let nodes = nodes(&mut c, app)?;
+            js(json!({
+                "nodes": nodes, "users": n(&mut c, "select count(*) from pp_user where active")?, "objects": n(&mut c, "select count(*) from pp_object where not deleted")?,
+                "active": n(&mut c, "select count(*) from pp_process where status='active'")?, "paused": n(&mut c, "select count(*) from pp_process where status='paused'")?,
+                "late": n(&mut c, "select count(*) from pp_job where run_at < now() - interval '1 minute'")?, "failedJobs": n(&mut c, "select count(*) from pp_job where run_at='infinity'")?,
+                "held": n(&mut c, "select count(*) from pp_outbox where status='held'")?, "dbBytes": n(&mut c, "select pg_database_size(current_database())")?,
+                "postgres": c.query_one("show server_version", &[])?.get::<_, String>(0), "version": env!("CARGO_PKG_VERSION"), "smtp": !app.cfg.get("smtp.host").is_empty(),
+            }))
+        }
+        ("GET", ["users"]) => js(json!(c.query("select username,first_name,last_name,email,role,active,created_at,(select max(at) from pp_login l where lower(l.username)=lower(u.username) and ok) from pp_user u order by lower(username)", &[])?.iter().map(|x| json!({ "username": x.get::<_, String>(0), "firstName": x.get::<_, String>(1), "lastName": x.get::<_, String>(2), "email": x.get::<_, String>(3), "role": x.get::<_, String>(4), "active": x.get::<_, bool>(5), "lastLogin": x.get::<_, Option<Time>>(7) })).collect::<Vec<_>>())),
+        ("POST", ["users"]) => {
+            let j = r.json()?;
+            let s = |k: &str| j[k].as_str().unwrap_or("").trim().to_string();
+            let pw = add_user(&mut c, &s("username"), &s("firstName"), &s("lastName"), &s("email"), &s("role"), None)?;
+            note("user-create", &s("username"));
+            js(json!({ "password": pw }))
+        }
+        ("PUT", ["users", n]) => {
+            let j = r.json()?;
+            if *n == u.username && (j["active"] == false || j["role"].as_str().is_some_and(|x| x != "admin")) { bail!("You can't remove your own administrator access") }
+            let s = |k: &str| j[k].as_str().map(|s| s.trim().to_string());
+            if s("role").is_some_and(|r| !matches!(r.as_str(), "user" | "designer" | "admin")) { bail!("Unknown role") }
+            let k = c.execute("update pp_user set first_name=coalesce($2,first_name), last_name=coalesce($3,last_name), email=coalesce($4,email), role=coalesce($5,role), active=coalesce($6,active) where username=$1", &[n, &s("firstName"), &s("lastName"), &s("email"), &s("role"), &j["active"].as_bool()])?;
+            if k == 0 { return deny(404, "No such person") }
+            if j["active"] == false { c.execute("delete from pp_session where username=$1", &[n])?; }
+            note("user-change", &format!("{n} {j}")); ok()
+        }
+        ("POST", ["users", n, "reset"]) => { let pw = reset(&mut c, n, None)?; note("password-reset", n); js(json!({ "password": pw })) }
+        ("GET", ["groups"]) => { let reg = app.store.fresh(&mut c)?; let m = c.query("select grp,member,is_group from pp_group_member order by 2", &[])?; js(json!(reg.of("group").iter().map(|g| json!({ "uuid": g.uuid, "name": g.name, "description": g.description, "members": m.iter().filter(|x| x.get::<_, String>(0) == g.uuid).map(|x| { let id: String = x.get(1); let is: bool = x.get(2); json!({ "id": id, "group": is, "label": if is { reg.get(&id).map(|o| o.name.clone()).unwrap_or(id.clone()) } else { id.clone() } }) }).collect::<Vec<_>>() })).collect::<Vec<_>>())) }
+        ("POST", ["groups", g, "members"]) => {
+            let j = r.json()?;
+            let reg = app.store.fresh(&mut c)?;
+            if reg.get(g).is_none_or(|o| o.kind != "group") { return deny(404, "No such group") }
+            let (m, is) = (j["id"].as_str().context("Who?")?, j["group"] == true);
+            if j["remove"] == true { c.execute("delete from pp_group_member where grp=$1 and lower(member)=lower($2) and is_group=$3", &[g, &m, &is])?; }
+            else {
+                if is { if reg.get(m).is_none_or(|o| o.kind != "group") || m == *g { bail!("Choose another group") } } else if c.query_opt("select 1 from pp_user where username=$1", &[&m])?.is_none() { bail!("There is no user named {m}") }
+                c.execute("insert into pp_group_member values ($1,$2,$3) on conflict do nothing", &[g, &m, &is])?;
+            }
+            note("group-change", &format!("{g} {j}")); ok()
+        }
+        ("GET", ["keys"]) => js(json!(c.query("select id,name,username,created_at,last_used from pp_api_key order by created_at desc", &[])?.iter().map(|x| json!({ "id": x.get::<_, String>(0), "name": x.get::<_, String>(1), "username": x.get::<_, String>(2), "createdAt": x.get::<_, Time>(3), "lastUsed": x.get::<_, Option<Time>>(4) })).collect::<Vec<_>>())),
+        ("POST", ["keys"]) => { let j = r.json()?; let k = add_key(&mut c, j["name"].as_str().unwrap_or(""), j["username"].as_str().unwrap_or(""))?; note("api-key-create", j["name"].as_str().unwrap_or("")); js(json!({ "key": k })) }
+        ("DELETE", ["keys", id]) => { c.execute("delete from pp_api_key where id=$1", &[id])?; note("api-key-delete", id); ok() }
+        ("GET", ["processes"]) => {
+            let st = r.q("status").unwrap_or_default();
+            js(json!(c.query("select p.id,p.name,p.status,p.initiator,p.started_at,p.ended_at,p.state,o.name from pp_process p left join pp_object o on o.uuid=p.model where ($1='' or p.status=$1) order by p.id desc limit 200", &[&st])?.iter().map(|x| { let s: J = x.get(6); json!({ "id": x.get::<_, i64>(0), "name": x.get::<_, String>(1), "status": x.get::<_, String>(2), "initiator": x.get::<_, String>(3), "startedAt": x.get::<_, Time>(4), "endedAt": x.get::<_, Option<Time>>(5), "model": x.get::<_, Option<String>>(7), "tokens": s["tokens"] }) }).collect::<Vec<_>>()))
+        }
+        ("GET", ["processes", id]) => { let x = c.query_opt("select name,status,state,pvs,model from pp_process where id=$1", &[&id.parse::<i64>()?])?.context("No such process")?; js(json!({ "name": x.get::<_, String>(0), "status": x.get::<_, String>(1), "state": x.get::<_, J>(2), "variables": x.get::<_, J>(3), "model": x.get::<_, String>(4) })) }
+        ("POST", ["processes", id, act]) => { drop(c); let id: i64 = id.parse()?; tx(app, u, |h| match *act { "retry" => proc::retry(h, id), "cancel" => proc::cancel(h, id), _ => deny(404, "Not found") })?; note(&format!("process-{act}"), &id.to_string()); ok() }
+        ("GET", ["jobs"]) => js(json!(c.query("select id,kind,attempts,error,case when run_at='infinity' then null else run_at end from pp_job order by run_at limit 200", &[])?.iter().map(|x| json!({ "id": x.get::<_, i64>(0), "kind": x.get::<_, String>(1), "attempts": x.get::<_, i32>(2), "error": x.get::<_, Option<String>>(3), "runAt": x.get::<_, Option<Time>>(4) })).collect::<Vec<_>>())),
+        ("POST", ["jobs", id, "retry"]) => { c.execute("update pp_job set run_at=now(), attempts=0 where id=$1", &[&id.parse::<i64>()?])?; ok() }
+        ("GET", ["deployments"]) => js(json!(c.query("select id,kind,name,status,by,at,summary from pp_deployment order by at desc limit 100", &[])?.iter().map(|x| json!({ "id": x.get::<_, String>(0), "kind": x.get::<_, String>(1), "name": x.get::<_, String>(2), "status": x.get::<_, String>(3), "by": x.get::<_, String>(4), "at": x.get::<_, Time>(5), "summary": x.get::<_, J>(6) })).collect::<Vec<_>>())),
+        ("GET", ["outbox"]) => js(json!(c.query("select id,recipients,subject,body,status,at from pp_outbox order by id desc limit 100", &[])?.iter().map(|x| json!({ "id": x.get::<_, i64>(0), "to": x.get::<_, String>(1), "subject": x.get::<_, String>(2), "body": x.get::<_, String>(3), "status": x.get::<_, String>(4), "at": x.get::<_, Time>(5) })).collect::<Vec<_>>())),
+        ("GET", ["audit"]) => js(json!(c.query("select at,username,action,target,detail from pp_audit order by id desc limit 200", &[])?.iter().map(|x| json!({ "at": x.get::<_, Time>(0), "user": x.get::<_, String>(1), "action": x.get::<_, String>(2), "target": x.get::<_, String>(3), "detail": x.get::<_, String>(4) })).collect::<Vec<_>>())),
+        ("GET", ["logs", f]) => match app.log.tail(f, 500) { Some(l) => js(json!(l)), None => deny(404, "No such log") },
+        ("GET", ["settings"]) => js(json!(config::SETTINGS.iter().map(|(k, d, h)| json!({ "name": k, "value": app.cfg.get(k), "default": d, "help": h })).chain(config::SECRETS.iter().map(|(k, h)| json!({ "name": k, "value": if app.cfg.get(k).is_empty() { "not set" } else { "set" }, "default": "", "help": h }))).collect::<Vec<_>>())),
+        _ => deny(404, "Not found"),
+    }
+}
+pub fn nodes(c: &mut crate::db::Conn, app: &App) -> Result<Vec<J>> {
+    let mut v: Vec<J> = c.query("select name,address,roles,version,started_at,seen_at,seen_at > now() - interval '30 seconds' from pp_node order by name", &[])?.iter().map(|x| json!({ "name": x.get::<_, String>(0), "address": x.get::<_, String>(1), "roles": x.get::<_, String>(2), "version": x.get::<_, String>(3), "startedAt": x.get::<_, Time>(4), "seenAt": x.get::<_, Time>(5), "up": x.get::<_, bool>(6) })).collect();
+    // Nodes the topology expects but that never started
+    for t in &app.cfg.topology.nodes { if !v.iter().any(|n| n["name"] == t.name.as_str()) { v.push(json!({ "name": t.name, "address": format!("{}:{}", t.host, t.port), "roles": t.roles, "up": false })) } }
+    Ok(v)
+}
+fn random() -> String { auth::token()[..16].to_string() }
+pub fn add_user(c: &mut crate::db::Conn, name: &str, first: &str, last: &str, email: &str, role: &str, pw: Option<&str>) -> Result<String> {
+    if name.is_empty() || name.len() > 100 || !name.chars().all(|c| c.is_alphanumeric() || "._-@+".contains(c)) { bail!("Usernames can have letters, numbers and . _ - @ +") }
+    if !matches!(role, "user" | "designer" | "admin") { bail!("The role must be user, designer or admin") }
+    if c.query_opt("select 1 from pp_user where lower(username)=lower($1)", &[&name])?.is_some() { bail!("{name} already exists") }
+    let p = pw.map(Into::into).unwrap_or_else(random);
+    c.execute("insert into pp_user(username,password,first_name,last_name,email,role,must_change) values ($1,$2,$3,$4,$5,$6,$7)", &[&name, &auth::hash_password(&p)?, &first, &last, &email, &role, &pw.is_none()])?;
+    let grp = if role == "user" { "SYSTEM_GROUP_ROLE_APPLICATION_USERS" } else { "SYSTEM_GROUP_ROLE_DESIGNERS" };
+    c.execute("insert into pp_group_member values ($1,$2,false) on conflict do nothing", &[&grp, &name])?;
+    store::audit(&mut **c, "system", "user-create", name, role)?;
+    Ok(p)
+}
+pub fn reset(c: &mut crate::db::Conn, name: &str, pw: Option<&str>) -> Result<String> {
+    let p = pw.map(Into::into).unwrap_or_else(random);
+    if c.execute("update pp_user set password=$2, must_change=$3 where lower(username)=lower($1)", &[&name, &auth::hash_password(&p)?, &pw.is_none()])? == 0 { bail!("There is no user named {name}") }
+    c.execute("delete from pp_session where lower(username)=lower($1)", &[&name])?;
+    c.execute("delete from pp_login where lower(username)=lower($1) and not ok", &[&name])?;
+    Ok(p)
+}
+pub fn add_key(c: &mut crate::db::Conn, name: &str, user: &str) -> Result<String> {
+    if name.trim().is_empty() { bail!("Name the key after what will use it") }
+    let Some(r) = c.query_opt("select username from pp_user where lower(username)=lower($1) and active", &[&user])? else { bail!("There is no active user named {user}") };
+    let k = format!("pp_{}", auth::token());
+    c.execute("insert into pp_api_key(id,name,hash,username) values ($1,$2,$3,$4)", &[&uuid::Uuid::new_v4().to_string(), &name, &auth::sha(&k), &r.get::<_, String>(0)])?;
+    Ok(k)
+}

@@ -1,0 +1,249 @@
+//! Connects the expression and process engines to the platform.
+use crate::auth::{self, level, Level, User};
+use crate::db::Conn;
+use crate::records::{self, Table};
+use crate::store::{Obj, Registry};
+use crate::App;
+use anyhow::Result as Any;
+use papillon_expr::value::Fields;
+use papillon_expr::{Ctx, Env, ExprError, Host, QueryResult, RuleDef, Value};
+use papillon_process::{ProcHost, Started, TaskSpec};
+use serde_json::{json, Value as J};
+use std::cell::{Cell, RefCell};
+use std::sync::Arc;
+
+type R<T> = Result<T, ExprError>;
+fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
+fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
+
+pub struct PHost<'a> { pub app: &'a App, pub c: RefCell<Conn>, pub reg: Arc<Registry>, pub user: User, pub pid: Cell<i64>, tx: Cell<bool>, depth: Cell<u32> }
+impl<'a> PHost<'a> {
+    pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: RefCell::new(c), reg, user, pid: Cell::new(0), tx: Cell::new(false), depth: Cell::new(0) }) }
+    pub fn begin(&self) -> Any<()> { self.c.borrow_mut().batch_execute("begin")?; self.tx.set(true); Ok(()) }
+    pub fn commit(&self) -> Any<()> { self.c.borrow_mut().batch_execute("commit")?; self.tx.set(false); Ok(()) }
+    /// Runs one step so that a database error undoes only that step.
+    pub fn step<T>(&self, f: impl FnOnce() -> R<T>) -> R<T> {
+        if !self.tx.get() { return f() }
+        let n = self.depth.get() + 1;
+        self.depth.set(n);
+        self.c.borrow_mut().batch_execute(&format!("savepoint s{n}")).map_err(records::db)?;
+        let r = f();
+        self.c.borrow_mut().batch_execute(&format!("{} s{n}", if r.is_ok() { "release savepoint" } else { "rollback to savepoint" })).map_err(records::db)?;
+        self.depth.set(n - 1);
+        r
+    }
+    fn secret(&self, uuid: &str, key: &str) -> Option<String> {
+        let r = self.c.borrow_mut().query_opt("select value, secret from pp_override where uuid=$1 and key=$2", &[&uuid, &key]).ok()??;
+        match r.get::<_, Option<Vec<u8>>>(1) { Some(b) => auth::decrypt(self.app.cfg.get("secret.key"), &b).ok(), None => r.get(0) }
+    }
+    /// The table behind a record type, after checking this person may use it.
+    pub fn record_table(&self, v: &Value) -> R<Table> {
+        let id = if let Value::Obj(o) = v { o.id.clone() } else { v.to_text() };
+        let o = self.reg.get(id.split('/').next().unwrap_or("")).filter(|o| o.kind == "recordType").ok_or_else(|| ExprError::new("Choose a record type"))?;
+        if level(&self.reg, &self.user, &o) < Level::Viewer { return err(format!("You don't have permission to see {}", o.name)) }
+        if o.data["recordSecurity"] == true && !self.user.admin() && !self.app.cfg.on("records.allow-unenforced-row-security") { return err(format!("{} has record-level security rules that Papillon can't apply yet, so only administrators can see its records", o.name)) }
+        Table::record(&self.reg, &o)
+    }
+    fn entity(&self, v: &Value) -> R<Table> { let Value::Obj(o) = v else { return err("Choose a data store entity") };
+        let ds = self.reg.get(o.id.split_once('@').map_or("", |x| x.1)).ok_or_else(|| ExprError::new("This data store isn't here"))?;
+        if self.can(&ds) < Level::Viewer { return err(format!("You don't have permission to use {}", ds.name)) }
+        Table::entity(&self.reg, &o.id) }
+    pub fn can(&self, o: &Obj) -> Level { level(&self.reg, &self.user, o) }
+
+    pub fn integration(&self, o: &Obj, args: &Fields) -> R<Value> {
+        let ctx = Ctx::new(self);
+        let env = Env::root();
+        for (k, v) in args { env.set("ri", k, v.clone()) }
+        let ev = |j: &J| -> R<Value> { if let Some(e) = j["$expr"].as_str() { ctx.run(e, &env) } else { Ok(Value::from_json(j)) } };
+        let d = &o.data;
+        let cs = d["connectedSystem"].as_str().unwrap_or("");
+        let cs_obj = self.reg.get(cs);
+        let shared = cs_obj.as_ref().map(|c| c.data["shared"].clone()).unwrap_or(J::Null);
+        if d["type"].as_str().is_some_and(|t| !t.is_empty() && t != "system.http") { return err(format!("Papillon only runs HTTP integrations for now; {} uses {}", o.name, d["type"])) }
+        let base = self.secret(cs, "baseUrl").unwrap_or_else(|| shared["baseUrl"].as_str().unwrap_or("").into());
+        let rel = ev(&d["shared"]["relativePath"])?.to_text();
+        let own = ev(&d["shared"]["url"])?.to_text();
+        let url = if own.is_empty() || d["shared"]["isInheritedUrlOptionSelected"] == true { if rel.is_empty() { base } else { format!("{}/{}", base.trim_end_matches('/'), rel.trim_start_matches('/')) } } else { own };
+        crate::net::check(&url, self.app.cfg.on("integrations.allow-local")).map_err(x)?;
+        let method = d["config"]["method"].as_str().unwrap_or("GET").to_string();
+        let mut r = crate::net::agent(self.app.cfg.on("integrations.allow-local")).request(&method, &url).timeout(std::time::Duration::from_secs(d["config"]["timeout"].as_u64().unwrap_or(10).clamp(1, 60)));
+        let pairs = |k: &str| d["config"][k].as_array().cloned().unwrap_or_default();
+        for p in pairs("parameters") { let v = ev(&p["value"])?; if !v.is_empty() { r = r.query(p["name"].as_str().unwrap_or(""), &v.to_text()) } }
+        for h in pairs("headers") { let v = ev(&h["value"])?; if !v.is_empty() { r = r.set(h["name"].as_str().unwrap_or(""), &v.to_text()) } }
+        if let (Some(u), Some(p)) = (self.secret(cs, "username").or_else(|| shared["authDetails"]["username"].as_str().map(Into::into)), self.secret(cs, "password")) { use base64::Engine; r = r.set("Authorization", &format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}")))) }
+        if let Some(k) = self.secret(cs, "apiKeyValue") { r = r.set(self.secret(cs, "apiKeyName").as_deref().unwrap_or("Authorization"), &k) }
+        let body = ev(&d["config"]["body"])?;
+        if let Some(t) = d["config"]["contentType"].as_str().filter(|t| !t.is_empty()) { if r.header("Content-Type").is_none() && method != "GET" { r = r.set("Content-Type", t) } }
+        let res = if body.is_empty() || method == "GET" { r.call() } else { r.send_string(&if let Value::Text(t) = &body { t.to_string() } else { body.to_plain_json().to_string() }) };
+        let map = |v: Vec<(&str, Value)>| Value::map(v.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+        let (ok, result, error) = match res {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => {
+                let code = r.status();
+                let headers: Fields = r.headers_names().iter().map(|n| (n.clone(), Value::text(r.header(n).unwrap_or("")))).collect();
+                use std::io::Read;
+                let mut b = vec![]; r.into_reader().take(20 << 20).read_to_end(&mut b).map_err(x)?;
+                let t = String::from_utf8_lossy(&b).into_owned();
+                let parsed = if d["config"]["automaticallyConvert"] != false { serde_json::from_str::<J>(&t).ok().map(|j| Value::from_json(&j)) } else { None };
+                let ok = code < 400;
+                (ok, map(vec![("statusCode", Value::Int(code as i64)), ("headers", Value::map(headers)), ("body", parsed.unwrap_or(Value::text(t)))]), if ok { Value::Null } else { map(vec![("title", Value::text("The other system returned an error")), ("message", Value::text(format!("HTTP {code}"))), ("detail", Value::Null)]) })
+            }
+            Err(e) => (false, Value::Null, map(vec![("title", Value::text("Couldn't reach the other system")), ("message", Value::text(e.to_string())), ("detail", Value::Null)])),
+        };
+        Ok(map(vec![("success", Value::Bool(ok)), ("result", result), ("error", error), ("connectedSystem", Value::obj("connectedSystem", cs))]))
+    }
+
+    fn write(&self, records: &Value, rt: Option<&Value>) -> R<Value> {
+        let mut out = vec![];
+        for r in records.items() {
+            let t = match (&r, rt) { (_, Some(t)) if !t.is_null() => self.record_table(t)?, (Value::Typed(id, _), _) => self.record_table(&Value::obj("recordType", &**id))?, _ => return err("Papillon can't tell which record type to write to. Build records with recordType!Name(...)") };
+            out.extend(records::write(&mut **self.c.borrow_mut(), &self.reg, &t, &r, 0)?);
+        }
+        Ok(Value::list(out))
+    }
+    fn delete(&self, records: &Value) -> R<i64> { let mut n = 0; for r in records.items() { let Value::Typed(id, _) = &r else { return err("Pass the records to delete, not only their ids") }; let t = self.record_table(&Value::obj("recordType", &**id))?; n += records::delete(&mut **self.c.borrow_mut(), &t, &r)? } Ok(n) }
+    fn email(&self, to: &Value, subject: &Value, body: &Value, html: bool) -> R<()> {
+        let mut a = vec![];
+        for p in to.items() { match &p { Value::Obj(o) if o.kind == "group" => for u in self.members(&o.id)? { a.extend(self.email_of(&u)) }, Value::Obj(o) => a.extend(self.email_of(&o.id)), v => { let t = v.to_text(); if t.contains('@') { a.push(t) } else { a.extend(self.email_of(&t)) } } } }
+        a.sort(); a.dedup();
+        if a.is_empty() { return err("This email has no recipients with an email address") }
+        let mut c = self.c.borrow_mut();
+        let id: i64 = c.query_one("insert into pp_outbox(recipients,subject,body,html) values ($1,$2,$3,$4) returning id", &[&a.join(", "), &subject.to_text().replace(['\r', '\n'], " "), &body.to_text(), &html]).map_err(records::db)?.get(0);
+        c.execute("insert into pp_job(kind,payload,run_at) values ('email',$1,now())", &[&json!({ "id": id })]).map_err(records::db)?;
+        Ok(())
+    }
+    fn email_of(&self, u: &str) -> Option<String> { self.c.borrow_mut().query_opt("select email from pp_user where lower(username)=lower($1) and active and email <> ''", &[&u]).ok()?.map(|r| r.get(0)) }
+    pub fn members(&self, g: &str) -> R<Vec<String>> { Ok(self.c.borrow_mut().query("with recursive s(id) as (select $1::text union select m.member from pp_group_member m join s on m.grp=s.id where m.is_group) select distinct m.member from pp_group_member m join s on m.grp=s.id where not m.is_group order by 1", &[&g]).map_err(records::db)?.iter().map(|r| r.get(0)).collect()) }
+    fn group_edit(&self, g: &Value, who: &Value) -> R<()> {
+        let id = if let Value::Obj(o) = g { o.id.clone() } else { g.to_text() };
+        let o = self.reg.get(&id).filter(|o| o.kind == "group").ok_or_else(|| ExprError::new("That group isn't here"))?;
+        for w in who.items() { let (m, is) = if let Value::Obj(o) = &w { (o.id.clone(), o.kind == "group") } else { (w.to_text(), false) }; self.c.borrow_mut().execute("insert into pp_group_member values ($1,$2,$3) on conflict do nothing", &[&o.uuid, &m, &is]).map_err(records::db)?; }
+        Ok(())
+    }
+}
+impl Drop for PHost<'_> { fn drop(&mut self) { if self.tx.get() { let _ = self.c.borrow_mut().batch_execute("rollback"); } } }
+
+fn arg<'v>(f: &'v Fields, k: &str) -> &'v Value { static N: Value = Value::Null; f.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map_or(&N, |x| x.1) }
+fn one(k: &str, v: Value) -> Value { Value::map([(k.to_string(), v)].into_iter().collect()) }
+
+impl Host for PHost<'_> {
+    fn rule_by_id(&self, id: &str) -> Option<Arc<RuleDef>> { self.reg.get(id)?.rule() }
+    fn rule_by_name(&self, n: &str) -> Option<Arc<RuleDef>> { self.reg.named("rule", n)?.rule() }
+    fn name_ref(&self, d: &str, rest: &str) -> Option<Value> {
+        match d {
+            "recordtype" => self.reg.record_name(rest),
+            "type" => Some(Value::obj("type", rest)),
+            "site" => self.reg.named("site", rest).map(|o| Value::obj("site", &o.uuid)),
+            _ => None,
+        }
+    }
+    fn stored_ref(&self, id: &str) -> Option<Value> { self.reg.stored(id) }
+    fn field_path(&self, id: &str) -> Option<Vec<String>> { let (_, rels, f) = self.reg.field(id)?; Some(rels.iter().chain(f.iter()).filter_map(|x| x["name"].as_str().map(Into::into)).collect()) }
+    fn user(&self) -> String { self.user.username.clone() }
+    fn query(&self, kind: &str, a: &Fields) -> R<QueryResult> {
+        self.step(|| {
+            if kind == "queryentity" { let t = self.entity(arg(a, "entity"))?; let q = arg(a, "query").fields().cloned().unwrap_or_default(); return records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q) }
+            let t = self.record_table(arg(a, "recordType"))?;
+            let mut q = a.clone();
+            if kind == "queryrecordbyidentifier" {
+                let k = t.cols.iter().find(|c| c.key).ok_or_else(|| ExprError::new("This record type has no primary key"))?;
+                let f: Fields = [("#t", Value::text("queryFilter")), ("field", Value::text(&k.name)), ("operator", Value::text("=")), ("value", arg(a, "identifier").clone())].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+                q.insert("filters".into(), Value::map(f));
+            }
+            records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q)
+        })
+    }
+    fn native(&self, rule: &RuleDef, args: &Fields, saving: bool) -> R<Value> {
+        let o = self.reg.get(&rule.uuid).ok_or_else(|| ExprError::new("This integration no longer exists"))?;
+        if o.data["write"] == true && !saving { return err(format!("{} changes data, so it only runs when something is saved", o.name)) }
+        self.integration(&o, args)
+    }
+    fn service(&self, name: &str, a: &Fields) -> R<Value> {
+        self.step(|| Ok(match name {
+            "writerecords" => one("recordsUpdated", self.write(arg(a, "records"), None)?),
+            "deleterecords" => { self.delete(arg(a, "records"))?; one("recordsDeleted", arg(a, "records").clone()) }
+            "writetodatastoreentity" => { let t = self.entity(arg(a, "dataStoreEntity"))?; one("storedValues", Value::list(records::write(&mut **self.c.borrow_mut(), &self.reg, &t, arg(a, "valueToStore"), 0)?)) }
+            "deletefromdatastoreentities" => { for d in arg(a, "dataToDelete").items() { let t = self.entity(d.field("entity").unwrap_or(&Value::Null))?; records::delete(&mut **self.c.borrow_mut(), &t, d.field("data").unwrap_or(&Value::Null))?; } Value::Null }
+            "startprocess" => {
+                let o = self.reg.get(&arg(a, "processModel").to_text()).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new("Choose a process model to start"))?;
+                if self.can(&o) < Level::Viewer { return err(format!("You don't have permission to start {}", o.name)) }
+                let given = arg(a, "processParameters").fields().cloned().unwrap_or_default();
+                let r = crate::proc::start(self, &o, &given, None).map_err(x)?;
+                let pp = one("id", Value::Int(r.id));
+                one("processInfo", Value::map([("pp".to_string(), pp), ("pv".to_string(), r.finished.map_or(Value::Null, Value::map))].into_iter().collect()))
+            }
+            "sendemail" => { self.email(arg(a, "to"), arg(a, "subject"), arg(a, "body"), true)?; Value::Null }
+            "addmemberstogroup" => { self.admin_only("add people to groups")?; self.group_edit(arg(a, "group"), arg(a, "newMembers"))?; Value::Null }
+            "submituploadedfiles" => Value::Null,
+            _ => return err(format!("a!{name}() isn't supported yet")),
+        }))
+    }
+    fn system(&self, name: &str, a: &[Value]) -> Option<R<Value>> {
+        let g = |i: usize| a.get(i).cloned().unwrap_or(Value::Null);
+        let id = |v: &Value| if let Value::Obj(o) = v { o.id.clone() } else { v.to_text() };
+        Some(match name {
+            "user" => {
+                let r = match self.c.borrow_mut().query_opt("select username,first_name,last_name,email,active from pp_user where lower(username)=lower($1)", &[&id(&g(0))]) { Ok(r) => r, Err(e) => return Some(Err(records::db(e))) };
+                let Some(r) = r else { return Some(Ok(Value::Null)) };
+                let s = |i: usize| r.get::<_, String>(i);
+                Ok(match g(1).to_text().to_lowercase().as_str() { "firstname" => Value::text(s(1)), "lastname" => Value::text(s(2)), "email" => Value::text(s(3)), "username" | "" => Value::text(s(0)), "status" => Value::Int(r.get::<_, bool>(4) as i64), _ => Value::Null })
+            }
+            "group" => Ok(self.reg.get(&id(&g(0))).map_or(Value::Null, |o| Value::text(if g(1).to_text().eq_ignore_ascii_case("description") { &o.description } else { &o.name }))),
+            "isusermemberofgroup" | "a!isusermemberofgroup" => (|| { let u = id(&g(0)); for x in g(1).items() { if self.members(&id(&x))?.iter().any(|m| m.eq_ignore_ascii_case(&u)) { return Ok(Value::Bool(true)) } } Ok(Value::Bool(false)) })(),
+            "getdistinctusers" | "a!groupmembers" => (|| { let mut v = vec![]; for x in g(0).items() { match &x { Value::Obj(o) if o.kind == "group" => v.extend(self.members(&o.id)?), v2 => v.push(id(v2)) } } v.sort(); v.dedup(); Ok(Value::list(v.iter().map(|u| Value::obj("user", u)).collect())) })(),
+            "a!groupsbyname" => Ok(Value::list(self.reg.of("group").iter().filter(|o| o.name.eq_ignore_ascii_case(&g(0).to_text())).map(|o| Value::obj("group", &o.uuid)).collect())),
+            "topeople" => Ok(g(0)),
+            "isusernametaken" => self.c.borrow_mut().query_opt("select 1 from pp_user where lower(username)=lower($1)", &[&g(0).to_text()]).map(|r| Value::Bool(r.is_some())).map_err(records::db),
+            "document" => {
+                let d = id(&g(0));
+                if let Some(o) = self.reg.get(&d).filter(|o| o.kind == "document") { let (n, e) = (o.name.clone(), o.data["file"].as_str().unwrap_or("").rsplit('.').next().unwrap_or("").to_string()); return Some(Ok(match g(1).to_text().to_lowercase().as_str() { "extension" => Value::text(e), "id" => Value::text(&o.uuid), _ => Value::text(n) })) }
+                self.c.borrow_mut().query_opt("select name,ext,size from pp_document where id=$1", &[&d]).map_err(records::db).map(|r| r.map_or(Value::Null, |r| match g(1).to_text().to_lowercase().as_str() { "extension" => Value::text(r.get::<_, String>(1)), "size" => Value::Int(r.get(2)), _ => Value::text(r.get::<_, String>(0)) }))
+            }
+            _ => return None,
+        })
+    }
+}
+impl PHost<'_> { fn admin_only(&self, what: &str) -> R<()> { if self.user.admin() { Ok(()) } else { err(format!("Only administrators can {what}")) } } }
+
+impl ProcHost for PHost<'_> {
+    fn create_task(&self, t: TaskSpec) -> R<()> {
+        let mut c = self.c.borrow_mut();
+        let id: i64 = c.query_one("insert into pp_task(process,token,node,name,inputs) values ($1,$2,$3,$4,$5) returning id", &[&self.pid.get(), &t.token, &t.node, &t.name, &Value::map(t.inputs).to_json()]).map_err(records::db)?.get(0);
+        for a in t.assignees {
+            // Plain text can name a user or a group
+            let (k, i) = match &a { Value::Obj(o) => (o.kind.clone(), o.id.clone()), v => { let s = v.to_text(); (if self.reg.get(&s).is_some_and(|o| o.kind == "group") { "group" } else { "user" }.into(), s) } };
+            c.execute("insert into pp_task_assignee values ($1,$2,$3) on conflict do nothing", &[&id, &k, &i]).map_err(records::db)?;
+        }
+        Ok(())
+    }
+    fn set_timer(&self, token: i64, due: chrono::NaiveDateTime) -> R<()> { self.c.borrow_mut().execute("insert into pp_job(kind,payload,run_at) values ('timer',$1,$2)", &[&json!({ "process": self.pid.get(), "token": token }), &due.and_utc()]).map_err(records::db)?; Ok(()) }
+    fn start_sub(&self, model: &str, inputs: Fields, asynchronous: bool, token: i64) -> R<Started> {
+        let o = self.reg.get(model).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new("The subprocess's model isn't here"))?;
+        crate::proc::start(self, &o, &inputs, (!asynchronous).then_some((self.pid.get(), token))).map_err(x)
+    }
+    fn smart_service(&self, kind: &str, a: &Fields) -> R<Fields> {
+        let f = |v: Vec<(&str, Value)>| v.into_iter().map(|(k, v)| (k.to_string(), v)).collect::<Fields>();
+        let k = kind.split(".smart-services.").last().unwrap_or(kind);
+        let pause = !arg(a, "PauseOnError").is_null() && !arg(a, "PauseOnError").truthy();
+        let r = self.step(|| Ok(match k {
+            "internal3.write_records_to_source" | "internal3.write_records_to_source_23r3" => f(vec![("RecordsUpdated", self.write(arg(a, "Records"), Some(arg(a, "RecordType")))?), ("ErrorOccurred", Value::Bool(false))]),
+            "internal3.delete_records_from_source" | "internal3.delete_records_from_source_23r4" => f(vec![("CountOfRecordsDeleted", Value::Int(self.delete(arg(a, "Records"))?)), ("ErrorOccurred", Value::Bool(false))]),
+            "write-to-data-store" => {
+                let t = self.entity(arg(a, "DataStoreEntity"))?;
+                // The value to store is the node's one added input
+                let v = a.iter().find(|(k, _)| !matches!(k.as_str(), "DataStoreEntity" | "StoredValues" | "PauseOnError")).map(|x| x.1.clone()).unwrap_or(Value::Null);
+                f(vec![("StoredValues", Value::list(records::write(&mut **self.c.borrow_mut(), &self.reg, &t, &v, 0)?))])
+            }
+            "delete-from-data-store" => { for d in arg(a, "DataToDelete").items() { let t = self.entity(d.field("entity").unwrap_or(&Value::Null))?; records::delete(&mut **self.c.borrow_mut(), &t, d.field("data").unwrap_or(&Value::Null))?; } f(vec![]) }
+            "internal3.integration" => {
+                let o = self.reg.get(&arg(a, "Integration").to_text()).ok_or_else(|| ExprError::new("Choose an integration to call"))?;
+                let r = self.integration(&o, a)?;
+                f(vec![("Success", r.field("success").cloned().unwrap_or(Value::Null)), ("Result", r.field("result").cloned().unwrap_or(Value::Null)), ("Error", r.field("error").cloned().unwrap_or(Value::Null))])
+            }
+            "internal.sendemail" | "internal.sendemail2" | "internal3.sendemail3" => { let b = ["BodyHTML", "RuntimeBodyTemplate", "BodyTemplate", "BodyText"].iter().map(|k| arg(a, k)).find(|v| !v.is_empty()).cloned().unwrap_or(Value::Null); self.email(arg(a, "To"), arg(a, "Subject"), &b, arg(a, "IsHTML").is_null() || arg(a, "IsHTML").truthy())?; f(vec![]) }
+            "start-process-2" => { let o = self.reg.get(&arg(a, "ProcessModel").to_text()).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new("Choose a process model to start"))?; let g = arg(a, "ProcessParameters").fields().cloned().unwrap_or_default(); let r = crate::proc::start(self, &o, &g, None).map_err(x)?; f(vec![("ProcessInfo", one("pp", one("id", Value::Int(r.id))))]) }
+            "internal.19" => { self.group_edit(arg(a, "Group"), arg(a, "UsersAndGroups"))?; f(vec![]) }
+            _ => return err(format!("The “{}” step isn't supported yet ({kind})", papillon_process::model::kind_label(kind))),
+        }));
+        match r { Err(e) if pause => Ok(f(vec![("ErrorOccurred", Value::Bool(true)), ("Error", Value::text(e.message))])), r => r }
+    }
+}

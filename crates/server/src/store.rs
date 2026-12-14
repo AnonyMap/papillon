@@ -1,0 +1,188 @@
+//! Design objects: kept in PostgreSQL, cached in memory on every node.
+use crate::db::{Conn, Pool};
+use anyhow::{bail, Context, Result};
+use papillon_expr::eval::Body;
+use papillon_expr::{refs, RuleDef, Value};
+use papillon_package::Object;
+use papillon_process::Model;
+use serde_json::{json, Value as J};
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock, RwLock};
+
+pub struct ObjInner { pub uuid: String, pub kind: String, pub name: String, pub description: String, pub parent: Option<String>, pub data: J, pub xml: String, pub path: String, pub version: i32, pub pkg_version: String, rule: OnceLock<Option<Arc<RuleDef>>>, model: OnceLock<Result<Arc<Model>, String>> }
+pub type Obj = Arc<ObjInner>;
+
+impl ObjInner {
+    fn from_row(r: &postgres::Row) -> Obj { Arc::new(ObjInner { uuid: r.get("uuid"), kind: r.get("kind"), name: r.get("name"), description: r.get("description"), parent: r.get("parent"), data: r.get("data"), xml: r.get("xml"), path: r.get("path"), version: r.get("version"), pkg_version: r.get("pkg_version"), rule: OnceLock::new(), model: OnceLock::new() }) }
+    /// Rules, interfaces, constants, decisions and integrations, ready to call.
+    pub fn rule(&self) -> Option<Arc<RuleDef>> {
+        self.rule.get_or_init(|| {
+            let body = match self.kind.as_str() {
+                "rule" | "interface" | "decision" => {
+                    let src = self.data["definition"].as_str().unwrap_or("");
+                    Body::Expr(papillon_expr::parse(src).unwrap_or_else(|e| papillon_expr::parse(&format!("error(\"{} has a mistake: {}\")", self.name, e.message.replace('"', "'"))).unwrap()))
+                }
+                "constant" => Body::Const(Value::from_json(&self.data["value"])),
+                "integration" => Body::Native,
+                _ => return None,
+            };
+            let params = self.data["params"].as_array().into_iter().flatten().map(|p| (p["name"].as_str().unwrap_or("").to_string(), p["type"].as_str().unwrap_or("").to_string())).collect();
+            Some(Arc::new(RuleDef { uuid: self.uuid.clone(), name: self.name.clone(), kind: self.kind.clone(), params, body }))
+        }).clone()
+    }
+    pub fn model(&self) -> Result<Arc<Model>> { self.model.get_or_init(|| papillon_process::parse(&self.xml).map(Arc::new).map_err(|e| e.to_string())).clone().map_err(|e| anyhow::anyhow!(e)) }
+    pub fn object(&self) -> Object { Object { uuid: self.uuid.clone(), kind: self.kind.clone(), name: self.name.clone(), description: self.description.clone(), parent: self.parent.clone(), path: self.path.clone(), xml: self.xml.clone(), data: self.data.clone(), version: self.pkg_version.clone() } }
+    #[cfg(test)] pub fn test(uuid: &str, kind: &str, parent: Option<&str>, data: J) -> Obj { Arc::new(ObjInner { uuid: uuid.into(), kind: kind.into(), name: uuid.into(), description: String::new(), parent: parent.map(Into::into), data, xml: String::new(), path: String::new(), version: 1, pkg_version: String::new(), rule: OnceLock::new(), model: OnceLock::new() }) }
+}
+
+/// All current objects, indexed for expression lookups.
+#[derive(Default, Clone)]
+pub struct Registry { by_id: HashMap<String, Obj>, by_name: HashMap<String, String>, pub rev: i64 }
+pub const FIELD: &str = "urn:appian:record-field:v1:";
+pub const TYPE: &str = "urn:appian:record-type:v1:";
+pub const REL: &str = "urn:appian:record-relationship:v1:";
+pub const ACTION: &str = "urn:appian:record-action:v1:";
+fn callable(k: &str) -> bool { matches!(k, "rule" | "interface" | "constant" | "decision" | "integration") }
+
+impl Registry {
+    #[cfg(test)] pub fn test(v: Vec<Obj>) -> Self { let mut r = Self::default(); for o in v { r.put(o) } r }
+    fn put(&mut self, o: Obj) {
+        self.remove(&o.uuid);
+        let k = if callable(&o.kind) { "rule" } else { &o.kind };
+        self.by_name.insert(format!("{k}/{}", o.name.to_lowercase()), o.uuid.clone());
+        self.by_id.insert(o.uuid.clone(), o);
+    }
+    fn remove(&mut self, id: &str) { if let Some(o) = self.by_id.remove(id) { self.by_name.retain(|_, v| *v != o.uuid); } }
+    pub fn get(&self, id: &str) -> Option<Obj> { self.by_id.get(id).or_else(|| self.by_id.get(id.strip_prefix(TYPE)?)).cloned() }
+    pub fn named(&self, kind: &str, name: &str) -> Option<Obj> { self.by_name.get(&format!("{}/{}", if callable(kind) { "rule" } else { kind }, name.to_lowercase())).and_then(|u| self.get(u)) }
+    pub fn all(&self) -> impl Iterator<Item = &Obj> { self.by_id.values() }
+    pub fn of(&self, kind: &str) -> Vec<Obj> { let mut v: Vec<_> = self.all().filter(|o| o.kind == kind).cloned().collect(); v.sort_by_key(|o| o.name.to_lowercase()); v }
+
+    /// Follows a stored path like `<type>/<relationship>/<field>` to (type, relationships, field).
+    pub fn field(&self, path: &str) -> Option<(Obj, Vec<J>, Option<J>)> {
+        let mut parts = path.split('/');
+        let root = self.get(parts.next()?)?;
+        let (mut cur, mut rels, mut field) = (root.clone(), vec![], None);
+        for p in parts {
+            if let Some(r) = list(&cur.data["relationships"], "uuid", p) { cur = self.get(r["target"].as_str()?)?; rels.push(r); }
+            else { field = Some(list(&cur.data["fields"], "uuid", p)?); }
+        }
+        Some((root, rels, field))
+    }
+    /// `Case.relationships.customer.fields.name`, in plain or `{uuid}name` form, to a value.
+    pub fn record_name(&self, rest: &str) -> Option<Value> {
+        let parts = split_dots(rest);
+        let id = |p: &str| p.strip_prefix('{').and_then(|r| r.split_once('}')).map(|(u, n)| (u.to_string(), n.to_string()));
+        let root = match id(&parts[0]) { Some((u, _)) => self.get(&u)?, None => self.named("recordType", &parts[0])? };
+        if parts.len() == 1 { return Some(Value::obj("recordType", &root.uuid)) }
+        let (mut cur, mut path, mut kind) = (root.clone(), root.uuid.clone(), "recordType");
+        for p in parts[1..].chunks(2) {
+            let [sec, name] = p else { return None };
+            let pick = |l: &J, nk: &str| match id(name) { Some((u, _)) => list(l, "uuid", &u), None => l.as_array()?.iter().find(|x| x[nk].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))).cloned() };
+            let x = match sec.to_lowercase().as_str() {
+                "fields" => { kind = "recordField"; pick(&cur.data["fields"], "name")? }
+                "relationships" => { kind = "recordRelationship"; let r = pick(&cur.data["relationships"], "name")?; cur = self.get(r["target"].as_str()?)?; r }
+                "actions" => { kind = "recordAction"; pick(&cur.data["actions"], "key")? }
+                _ => return None,
+            };
+            path = format!("{path}/{}", x["uuid"].as_str()?);
+        }
+        Some(Value::obj(kind, path))
+    }
+    pub fn stored(&self, id: &str) -> Option<Value> {
+        for (p, k) in [(FIELD, "recordField"), (REL, "recordRelationship"), (ACTION, "recordAction"), (TYPE, "recordType")] { if let Some(x) = id.strip_prefix(p) { self.get(x.split('/').next()?)?; return Some(Value::obj(k, x)) } }
+        self.get(id).map(|o| Value::obj(match o.kind.as_str() { "rulesFolder" | "communityKnowledgeCenter" => "folder", k => k }, &o.uuid))
+    }
+}
+pub fn list(l: &J, key: &str, v: &str) -> Option<J> { l.as_array()?.iter().find(|x| x[key].as_str() == Some(v)).cloned() }
+fn split_dots(s: &str) -> Vec<String> { let (mut out, mut cur, mut d) = (vec![], String::new(), 0); for c in s.chars() { match c { '{' => d += 1, '}' => d -= 1, '.' if d == 0 => { out.push(std::mem::take(&mut cur)); continue } _ => {} } cur.push(c) } out.push(cur); out }
+
+fn plain_name(n: &str) -> bool { !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_') }
+impl refs::Names for Registry {
+    fn display(&self, id: &str) -> Option<String> {
+        if let Some(rest) = [FIELD, REL, ACTION, TYPE].iter().find_map(|p| id.strip_prefix(p)) {
+            let mut parts = rest.split('/');
+            let mut cur = self.get(parts.next()?)?;
+            let mut s = format!("recordType!{}", cur.name);
+            for p in parts {
+                if let Some(r) = list(&cur.data["relationships"], "uuid", p) { s += &format!(".relationships.{}", r["name"].as_str()?); cur = self.get(r["target"].as_str()?)?; }
+                else if let Some(f) = list(&cur.data["fields"], "uuid", p) { s += &format!(".fields.{}", f["name"].as_str()?); }
+                else { s += &format!(".actions.{}", list(&cur.data["actions"], "uuid", p)?["key"].as_str()?); }
+            }
+            // Names with spaces need quotes, which changes how they are read back
+            return Some(if s["recordType!".len()..].split('.').all(plain_name) { s } else { format!("'{s}'") });
+        }
+        let o = self.get(id).filter(|o| callable(&o.kind))?;
+        // A name used twice can't be turned back into one UUID, so leave it
+        if self.named(&o.kind, &o.name)?.uuid != o.uuid || !plain_name(&o.name) { return None }
+        Some(format!("{}!{}", if o.kind == "constant" { "cons" } else { "rule" }, o.name))
+    }
+    fn stored(&self, name: &str) -> Option<String> {
+        let (d, n) = name.split_once('!')?;
+        if d.eq_ignore_ascii_case("recordType") {
+            let Value::Obj(o) = self.record_name(n)? else { return None };
+            return Some(format!("{}{}", match o.kind.as_str() { "recordType" => TYPE, "recordField" => FIELD, "recordRelationship" => REL, _ => ACTION }, o.id));
+        }
+        self.named("rule", n).map(|o| o.uuid.clone())
+    }
+}
+
+/// The shared cache. Each request checks one number to see whether another node changed anything.
+#[derive(Default)]
+pub struct Store(RwLock<Arc<Registry>>);
+impl Store {
+    pub fn fresh(&self, c: &mut Conn) -> Result<Arc<Registry>> {
+        let have = self.0.read().unwrap().clone();
+        let max: i64 = c.query_one("select coalesce(max(rev),0) from pp_object", &[])?.get(0);
+        if max == have.rev { return Ok(have) }
+        let mut w = self.0.write().unwrap();
+        let mut r = (**w).clone();
+        for row in c.query("select * from pp_object where rev > $1 order by rev", &[&r.rev])? {
+            let o = ObjInner::from_row(&row);
+            r.rev = r.rev.max(row.get("rev"));
+            if row.get("deleted") { r.remove(&o.uuid) } else { r.put(o) }
+        }
+        *w = Arc::new(r);
+        Ok(w.clone())
+    }
+}
+
+/// Saves an object. With `expect`, refuses if someone else saved first.
+pub fn save(c: &mut impl postgres::GenericClient, o: &Object, user: &str, expect: Option<i32>) -> Result<i32> {
+    // One writer at a time keeps revision numbers in commit order for the caches
+    c.execute("select pg_advisory_xact_lock(7271002)", &[])?;
+    let old = c.query_opt("select version, name, xml, deleted from pp_object where uuid=$1 for update", &[&o.uuid])?;
+    let now = old.as_ref().map(|r| r.get::<_, i32>(0)).unwrap_or(0);
+    if let Some(e) = expect { if e != now { bail!("Someone else saved this while you were editing (now version {now}, you have {e}). Reload to see their changes") } }
+    if let Some(r) = &old { c.execute("insert into pp_object_version(uuid,version,name,xml,by) select uuid,version,name,xml,updated_by from pp_object where uuid=$1 on conflict do nothing", &[&o.uuid]).map(|_| r)?; }
+    let v = now + 1;
+    c.execute("insert into pp_object(uuid,kind,name,description,parent,path,xml,data,pkg_version,version,updated_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+        on conflict (uuid) do update set kind=$2,name=$3,description=$4,parent=$5,path=$6,xml=$7,data=$8,pkg_version=$9,version=$10,updated_by=$11,updated_at=now(),deleted=false,rev=nextval('pp_rev')",
+        &[&o.uuid, &o.kind, &o.name, &o.description, &o.parent, &o.path, &o.xml, &o.data, &o.version, &v, &user])?;
+    if o.kind == "group" {
+        for (k, g) in [("users", false), ("groups", true)] { for m in o.data[k].as_array().into_iter().flatten().filter_map(|m| m.as_str()) { c.execute("insert into pp_group_member values ($1,$2,$3) on conflict do nothing", &[&o.uuid, &m, &g])?; } }
+    }
+    if o.kind == "application" { for m in o.data["objects"].as_array().into_iter().flatten().filter_map(|m| m["uuid"].as_str()) { c.execute("insert into pp_member values ($1,$2) on conflict do nothing", &[&o.uuid, &m])?; } }
+    Ok(v)
+}
+/// Re-reads changed XML and saves it, so stored data always matches the XML.
+pub fn save_xml(c: &mut impl postgres::GenericClient, path: &str, xml: &str, user: &str, expect: Option<i32>) -> Result<(Object, i32)> {
+    let o = papillon_package::parse_object(path, xml).context("The result wouldn't be a valid object")?;
+    let v = save(c, &o, user, expect)?;
+    Ok((o, v))
+}
+pub fn audit(c: &mut impl postgres::GenericClient, user: &str, action: &str, target: &str, detail: &str) -> Result<()> { c.execute("insert into pp_audit(username,action,target,detail) values ($1,$2,$3,$4)", &[&user, &action, &target, &detail])?; Ok(()) }
+
+/// Built-in groups that exported applications refer to.
+pub fn seed(p: &Pool) -> Result<()> {
+    let mut c = p.get()?;
+    let mut t = c.transaction()?;
+    for (u, n) in [("SYSTEM_GROUP_ROLE_DESIGNERS", "Designers"), ("SYSTEM_GROUP_ROLE_APPLICATION_USERS", "Application Users")] {
+        if t.query_opt("select 1 from pp_object where uuid=$1", &[&u])?.is_none() {
+            let o = Object { uuid: u.into(), kind: "group".into(), name: n.into(), description: "Built-in group".into(), parent: None, path: format!("group/{u}.xml"), xml: String::new(), data: json!({ "users": [], "groups": [], "system": true }), version: String::new() };
+            save(&mut t, &o, "system", None)?;
+        }
+    }
+    t.commit()?;
+    Ok(())
+}

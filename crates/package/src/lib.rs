@@ -3,6 +3,7 @@
 //! The XML is the source of truth. Papillon never rebuilds an imported file:
 //! edits replace only the bytes they change, so everything else survives.
 pub mod icf;
+pub mod lists;
 pub mod new;
 pub mod object;
 pub mod xml;

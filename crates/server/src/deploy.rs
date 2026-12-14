@@ -1,0 +1,208 @@
+//! Inspecting, importing and exporting application packages.
+use crate::db::{Conn, Pool};
+use crate::records::Table;
+use crate::store::{self, Registry, Store};
+use crate::{auth, App};
+use anyhow::{bail, Context, Result};
+use papillon_expr::refs;
+use papillon_package::{icf, object, Object, Package};
+use serde_json::{json, Value as J};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+/// Functions and steps a package uses that Papillon can't run yet.
+pub fn gaps(p: &Package) -> Vec<(Object, String)> {
+    let mut out = vec![];
+    for o in &p.objects {
+        let mut src: Vec<String> = ["definition", "expression", "listExpr"].iter().filter_map(|k| o.data[k].as_str().map(Into::into)).collect();
+        let mut miss = BTreeSet::new();
+        if o.kind == "processModel" {
+            match papillon_process::parse(&o.xml) {
+                Ok(m) => for n in &m.nodes {
+                    if !STEPS.contains(&n.kind.as_str()) { miss.insert(format!("uses the “{}” step ({})", papillon_process::model::kind_label(&n.kind), n.kind)); }
+                    src.extend(n.params.iter().map(|p| p.expr.clone()).chain(n.outputs.iter().map(|x| x.expr.clone())).chain(n.form.iter().map(|f| f.expression.clone())));
+                },
+                Err(e) => { miss.insert(e.to_string()); }
+            }
+        }
+        if o.kind == "integration" && o.data["type"].as_str().is_some_and(|t| !t.is_empty() && t != "system.http") { miss.insert(format!("calls a {} integration", o.data["type"].as_str().unwrap_or(""))); }
+        if o.data["recordSecurity"] == true { miss.insert("has record-level security rules. Papillon doesn't apply them, so it shows these records to administrators only".into()); }
+        for f in o.data["fields"].as_array().into_iter().flatten().filter(|f| f["custom"] == true) { miss.insert(format!("has a calculated field, {}", f["name"].as_str().unwrap_or(""))); }
+        for e in src { if e.trim().is_empty() { continue } match papillon_expr::parse(&e) { Err(x) => { miss.insert(format!("has an expression that can't be read: {x}")); } Ok(t) => papillon_expr::parser::walk(&t, &mut |x| if let Some(f) = unknown(&x.kind) { miss.insert(format!("uses {f}")); }) } }
+        out.extend(miss.into_iter().map(|m| (o.clone(), m)));
+    }
+    out
+}
+const STEPS: &[&str] = &["core.0", "core.1", "core.2", "core.3", "core.4", "core.5", "core.7", "internal.16", "internal.17", "internal.38", "internal.19", "internal.sendemail", "internal.sendemail2", "internal3.sendemail3", "internal3.integration", "internal3.write_records_to_source", "internal3.write_records_to_source_23r3", "internal3.delete_records_from_source", "internal3.delete_records_from_source_23r4", "appian.system.smart-services.write-to-data-store", "appian.system.smart-services.delete-from-data-store", "appian.system.smart-services.start-process-2"];
+const OTHER: &[&str] = &["localvariables", "foreach", "match", "save", "refreshvariable", "queryrecordtype", "queryentity", "queryrecordbyidentifier", "writerecords", "deleterecords", "writetodatastoreentity", "deletefromdatastoreentities", "startprocess", "sendemail", "submituploadedfiles", "addmemberstogroup", "isusermemberofgroup", "groupmembers", "groupsbyname", "decisiondesigner_cache"];
+const PLATFORM: &[&str] = &["if", "and", "or", "choose", "load", "with", "override_exception_appian_internal", "user", "group", "document", "isusermemberofgroup", "getdistinctusers", "topeople", "isusernametaken"];
+fn unknown(k: &papillon_expr::ExprKind) -> Option<String> {
+    use papillon_expr::{eval, functions, ExprKind::*};
+    let Call(c, _) = k else { return None };
+    let a = |n: &str| { let l = n.to_lowercase(); (eval::component_name(n).is_none() && eval::builder(n).is_none() && !OTHER.contains(&l.as_str()) && !l.starts_with("dd_") && !functions::known(&format!("a!{l}"))).then(|| format!("a!{n}()")) };
+    match &c.kind {
+        Name(d, n) if d == "a" => a(n),
+        Ref(id) => a(eval::sysrule(id)?),
+        Name(d, n) if d == "fn" || d.is_empty() => { let l = n.to_lowercase(); (!functions::known(&l) && !PLATFORM.contains(&l.as_str())).then(|| format!("{n}()")) }
+        _ => None,
+    }
+}
+fn skip_ref(id: &str) -> bool { id.starts_with("SYSTEM_") || id.is_empty() }
+/// References that nothing in the package or this environment satisfies.
+fn missing(o: &Object, have: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let mut v: Vec<String> = ["definition", "expression"].iter().filter_map(|k| o.data[k].as_str()).flat_map(refs::references).map(|r| if r.starts_with("urn:appian:record-") { r.rsplit(':').next().unwrap_or("").split('/').next().unwrap_or("").to_string() } else { r }).collect();
+    if let Some(c) = o.data["connectedSystem"].as_str() { v.push(c.into()) }
+    if o.kind == "processModel" { if let Ok(m) = papillon_process::parse(&o.xml) { v.extend(m.nodes.iter().filter_map(|n| n.sub.as_ref().map(|s| s.model.clone()))); v.extend(m.nodes.iter().filter_map(|n| n.form.as_ref()?.interface.clone())) } }
+    v.retain(|r| !skip_ref(r) && !have(r));
+    v.sort(); v.dedup(); v
+}
+
+pub struct Outcome { pub summary: J, pub log: String, pub failed: usize }
+
+/// Checks a package, and with `go` also imports it. Each object succeeds or fails on its own.
+pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str, go: bool) -> Result<Outcome> {
+    let p = papillon_package::read(pkg)?;
+    let ic = match custom { Some(t) => icf::parse(t).map_err(|b| anyhow::anyhow!("The customization file has mistakes: {}", b.join("; ")))?, None => icf::Icf::default() };
+    let reg = app.store.fresh(c)?;
+    let uuids: HashSet<&str> = p.objects.iter().map(|o| o.uuid.as_str()).collect();
+    let have = |r: &str| uuids.contains(r) || reg.get(r).is_some();
+    let (mut errors, mut warnings, mut log) = (vec![], vec![], vec![]);
+    let mut bad: HashSet<String> = HashSet::new();
+    for x in &p.problems { (if x.error { &mut errors } else { &mut warnings }).push(json!({ if x.error { "errorMessage" } else { "warningMessage" }: x.message, "objectName": x.name, "objectUuid": x.uuid })) }
+    for o in &p.objects {
+        for m in missing(o, &have) { warnings.push(json!({ "warningMessage": format!("Refers to an object that isn't in this package or environment: {m}"), "objectName": o.name, "objectUuid": o.uuid })) }
+        if reg.named(&o.kind, &o.name).is_some_and(|x| x.uuid != o.uuid && x.kind == o.kind) && matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "group" | "recordType") { errors.push(json!({ "errorMessage": format!("A different {} named {} already exists here", o.kind, o.name), "objectName": o.name, "objectUuid": o.uuid })); bad.insert(o.uuid.clone()); }
+    }
+    for (o, m) in gaps(&p) { warnings.push(json!({ "warningMessage": format!("Not supported yet: {m}"), "objectName": o.name, "objectUuid": o.uuid })) }
+    let total = p.objects.len() + p.problems.iter().filter(|x| x.error).count();
+    let (mut ok, mut skipped) = (0, 0);
+    if go { c.batch_execute("begin")? }
+    for o in &p.objects {
+        if bad.contains(&o.uuid) { log.push(format!("FAILED   {:<16} {}: the name is already used by another object", o.kind, o.name)); continue }
+        let settings = ic.entries.keys().any(|(_, u)| *u == o.uuid);
+        // The override row, not the text, tells us about an earlier customized import
+        let same = reg.get(&o.uuid).is_some_and(|x| x.xml == o.xml || (!o.version.is_empty() && x.pkg_version == o.version && x.version == 1));
+        if same && !settings && !ic.force_update() { skipped += 1; log.push(format!("SKIPPED  {:<16} {}: no changes", o.kind, o.name)); continue }
+        if !go { ok += 1; continue }
+        c.batch_execute("savepoint o")?;
+        match import_one(app, c, o, &ic, &p, user) {
+            Ok(notes) => { c.batch_execute("release savepoint o")?; ok += 1; log.push(format!("IMPORTED {:<16} {}{}", o.kind, o.name, if notes.is_empty() { String::new() } else { format!(" ({})", notes.join(", ")) })) }
+            Err(e) => { c.batch_execute("rollback to savepoint o")?; bad.insert(o.uuid.clone()); errors.push(json!({ "errorMessage": format!("{e:#}"), "objectName": o.name, "objectUuid": o.uuid })); log.push(format!("FAILED   {:<16} {}: {e:#}", o.kind, o.name)) }
+        }
+    }
+    if go {
+        if let Err(e) = tables(app, c, &p, &mut log) { let _ = c.batch_execute("rollback"); return Err(e) }
+        store::audit(&mut **c, user, "import", "", &format!("{ok} imported, {skipped} skipped, {} failed", total - ok - skipped))?;
+        c.batch_execute("commit")?;
+        app.store.fresh(c)?;
+    }
+    let failed = total - ok - skipped;
+    for e in &errors { log.push(format!("ERROR    {}: {}", e["objectName"].as_str().unwrap_or(""), e["errorMessage"].as_str().unwrap_or(""))) }
+    for e in &warnings { log.push(format!("WARNING  {}: {}", e["objectName"].as_str().unwrap_or(""), e["warningMessage"].as_str().unwrap_or(""))) }
+    let count = json!({ "total": total, "imported": ok, "failed": failed, "skipped": skipped });
+    let problems = json!({ "totalErrors": errors.len(), "totalWarnings": warnings.len(), "errors": errors, "warnings": warnings });
+    let zero = json!({ "total": 0, "imported": 0, "failed": 0, "skipped": 0 });
+    let summary = if go { json!({ "objects": count, "adminConsoleSettings": zero, "problems": problems }) } else { json!({ "objectsExpected": count, "adminConsoleSettingsExpected": zero, "problems": problems }) };
+    Ok(Outcome { summary, log: log.join("\n"), failed })
+}
+fn import_one(app: &App, c: &mut Conn, o: &Object, ic: &icf::Icf, p: &Package, user: &str) -> Result<Vec<String>> {
+    let mut notes = vec![];
+    let mut o = o.clone();
+    if o.kind == "constant" {
+        if let Some(v) = ic.get("content", &o.uuid, "VALUE") {
+            let list = o.data["type"].as_str().is_some_and(|t| t.ends_with("?list"));
+            let vals = if list { v.split(',').map(|s| s.trim().to_string()).collect() } else { vec![v.to_string()] };
+            let xml = object::apply(&o, &object::Change { value: Some(vals), ..Default::default() })?;
+            o = papillon_package::parse_object(&o.path, &xml)?;
+            notes.push("value from customization file".into());
+        }
+    }
+    if o.kind == "connectedSystem" {
+        for (k, v) in ic.entries.get(&("connectedSystem".into(), o.uuid.clone())).into_iter().flatten() {
+            let hide = matches!(k.as_str(), "password" | "apiKeyValue" | "clientSecret");
+            let (plain, sec) = if hide { (None, Some(auth::encrypt(app.cfg.get("secret.key"), v)?)) } else { (Some(v.clone()), None) };
+            c.execute("insert into pp_override values ($1,$2,$3,$4) on conflict (uuid,key) do update set value=$3, secret=$4", &[&o.uuid, k, &plain, &sec])?;
+            notes.push(format!("{k} set"));
+        }
+    }
+    if o.kind == "document" {
+        let dir = format!("content/{}/", o.uuid);
+        if let Some((path, b)) = p.files.iter().find(|(k, _)| k.starts_with(&dir)) {
+            let ext = path.rsplit_once('.').map_or("", |x| x.1);
+            c.execute("insert into pp_document(id,name,ext,size,folder,bytes,created_by) values ($1,$2,$3,$4,$5,$6,$7) on conflict (id) do update set name=$2,ext=$3,size=$4,folder=$5,bytes=$6", &[&o.uuid, &o.name, &ext, &(b.len() as i64), &o.parent, b, &user])?;
+        } else { notes.push("its file isn't in the package".into()) }
+    }
+    store::save(&mut **c, &o, user, None)?;
+    Ok(notes)
+}
+/// Creates tables for imported record types and data stores, so apps can run straight away.
+fn tables(_app: &App, c: &mut Conn, p: &Package, log: &mut Vec<String>) -> Result<()> {
+    let reg = Store::default().fresh(c)?;
+    let mut ts: BTreeMap<String, Table> = BTreeMap::new();
+    for o in &p.objects {
+        let Some(x) = reg.get(&o.uuid) else { continue };
+        let found: Vec<Table> = match o.kind.as_str() { "recordType" => Table::record(&reg, &x).into_iter().collect(), "dataStore" => x.data["entities"].as_array().into_iter().flatten().filter_map(|e| Table::entity(&reg, &format!("{}@{}", e["uuid"].as_str()?, x.uuid)).ok()).collect(), _ => vec![] };
+        for t in found { ts.entry(t.name.clone()).and_modify(|h| for k in &t.cols { if !h.cols.iter().any(|y| y.column == k.column) { h.cols.push(k.clone()) } }).or_insert(t); }
+    }
+    for t in ts.values() {
+        c.batch_execute("savepoint t")?;
+        match t.ensure(&mut **c) { Ok(d) => { c.batch_execute("release savepoint t")?; log.extend(d.into_iter().map(|d| format!("DATABASE {d}"))) } Err(e) => { c.batch_execute("rollback to savepoint t")?; log.push(format!("WARNING  table {}: {e}", t.name)) } }
+    }
+    Ok(())
+}
+
+pub struct Export { pub zip: Vec<u8>, pub icf: String, pub count: usize }
+/// Packs applications (with their members) or single objects.
+pub fn export(c: &mut Conn, reg: &Registry, ids: &[String]) -> Result<Export> {
+    let mut want: Vec<String> = vec![];
+    for i in ids {
+        let o = reg.get(i).with_context(|| format!("There is no object with UUID {i}"))?;
+        if o.kind == "application" { for r in c.query("select uuid from pp_member where app=$1", &[&i])? { want.push(r.get(0)) } }
+        want.push(i.clone());
+    }
+    want.sort(); want.dedup();
+    let mut objs = vec![];
+    let mut files = BTreeMap::new();
+    for u in &want {
+        let Some(o) = reg.get(u) else { continue };
+        if o.xml.is_empty() { continue } // built-in groups exist everywhere
+        let mut x = o.object();
+        if o.kind == "application" { let m: Vec<(String, String)> = c.query("select uuid from pp_member where app=$1 order by uuid", &[u])?.iter().filter_map(|r| reg.get(r.get(0)).map(|o| (if o.xml.contains("taskReportHaul") { "taskReport".into() } else { o.kind.clone() }, o.uuid.clone()))).collect(); let had: BTreeSet<&str> = o.data["objects"].as_array().into_iter().flatten().filter_map(|v| v["uuid"].as_str()).collect(); if m.iter().any(|(_, u)| !had.contains(u.as_str())) { x.xml = papillon_package::new::set_members(&x, &m)? } }
+        if o.kind == "document" { if let Some(r) = c.query_opt("select ext,bytes from pp_document where id=$1", &[u])? { files.insert(format!("content/{u}/file.{}", r.get::<_, String>(0)), r.get::<_, Vec<u8>>(1)); } }
+        objs.push(x);
+    }
+    if objs.is_empty() { bail!("There is nothing to export") }
+    let list: Vec<(String, String)> = objs.iter().map(|o| (o.path.clone(), o.xml.clone())).collect();
+    Ok(Export { zip: papillon_package::write(&list, &files)?, icf: icf::template(&objs), count: objs.len() })
+}
+
+/// Records a deployment and runs it in the background.
+pub fn begin(app: &'static App, kind: &str, name: &str, by: &str, pkg: Vec<u8>, custom: Option<String>) -> Result<String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut c = app.pool.get()?;
+    let running: i64 = c.query_one("select count(*) from pp_deployment where status='IN_PROGRESS' and at > now() - interval '1 hour'", &[])?.get(0);
+    if running >= 20 { bail!("20 deployments are already running. Try again shortly") }
+    c.execute("insert into pp_deployment(id,kind,name,status,by,artifact) values ($1,$2,$3,'IN_PROGRESS',$4,$5)", &[&id, &kind, &name, &by, &pkg])?;
+    let (i, go, by, name) = (id.clone(), kind == "import", by.to_string(), name.to_string());
+    std::thread::spawn(move || {
+        let r = app.pool.get().map_err(anyhow::Error::from).and_then(|mut c| run(app, &mut c, &pkg, custom.as_deref(), &by, go));
+        let (st, sum, log) = match &r { Ok(o) if o.failed > 0 && go => ("COMPLETED_WITH_IMPORT_ERRORS", o.summary.clone(), o.log.clone()), Ok(o) => ("COMPLETED", o.summary.clone(), o.log.clone()), Err(e) => ("FAILED", json!({}), format!("ERROR    {e:#}")) };
+        finish(&app.pool, &i, st, &sum, &log);
+        app.log.deployment(&i, &name, st, &by);
+    });
+    Ok(id)
+}
+pub fn finish(p: &Pool, id: &str, st: &str, sum: &J, log: &str) { if let Ok(mut c) = p.get() { let _ = c.execute("update pp_deployment set status=$2,summary=$3,log=$4,ended_at=now() where id=$1", &[&id, &st, &sum, &log]); } }
+
+/// Exports in the background. The artifact is the package; `icf` is a customization file to fill in.
+pub fn begin_export(app: &'static App, ids: Vec<String>, name: &str, by: &str) -> Result<String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    app.pool.get()?.execute("insert into pp_deployment(id,kind,name,status,by) values ($1,'export',$2,'IN_PROGRESS',$3)", &[&id, &name, &by])?;
+    let (i, by, name) = (id.clone(), by.to_string(), name.to_string());
+    std::thread::spawn(move || {
+        let r = (|| -> Result<Export> { let mut c = app.pool.get()?; let reg = app.store.fresh(&mut c)?; let e = export(&mut c, &reg, &ids)?; c.execute("update pp_deployment set artifact=$2, icf=$3 where id=$1", &[&i, &e.zip, &e.icf])?; Ok(e) })();
+        let (st, sum, log) = match r { Ok(e) => ("COMPLETED", json!({ "objects": { "total": e.count, "exported": e.count, "failed": 0 } }), format!("EXPORTED {} objects\nNOTE     Papillon writes the package format it learned from real exports, but this has not been tried against a live Appian environment. Inspect the package there before importing it.", e.count)), Err(e) => ("FAILED", json!({}), format!("ERROR    {e:#}")) };
+        finish(&app.pool, &i, st, &sum, &log);
+        app.log.deployment(&i, &name, st, &by);
+    });
+    Ok(id)
+}

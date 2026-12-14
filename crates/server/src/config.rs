@@ -1,0 +1,123 @@
+//! Configuration: `custom.properties`, `passwords.properties`, `topology.xml`,
+//! then environment variables, which win.
+use anyhow::{bail, Context, Result};
+use papillon_package::xml::{doc, NodeX};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// Every setting, its default and what it does. `papillon configure` writes this out.
+pub const SETTINGS: &[(&str, &str, &str)] = &[
+    ("server.host", "127.0.0.1", "Address to listen on. Use 0.0.0.0 in a container or behind a load balancer"),
+    ("server.port", "8080", "HTTP port. Put a TLS proxy in front of it for real use"),
+    ("server.url", "", "Public address, e.g. https://apps.example.com. Turns on secure cookies when it starts with https"),
+    ("server.trusted-proxy", "false", "Trust X-Forwarded-For for audit logs and login limits. Only turn on behind your own proxy"),
+    ("server.drain-seconds", "3", "How long to keep serving after a stop request, so a load balancer can move traffic away"),
+    ("db.host", "localhost", "PostgreSQL host"),
+    ("db.port", "5432", "PostgreSQL port"),
+    ("db.name", "papillon", "Database name"),
+    ("db.user", "papillon", "Database user"),
+    ("db.pool", "16", "Most database connections per node"),
+    ("node.name", "", "Name of this node. Defaults to the host name"),
+    ("node.roles", "web,engine", "What this node does: web, engine, or both"),
+    ("session.hours", "8", "Hours before people must sign in again"),
+    ("log.dir", "logs", "Log folder, relative to PAPILLON_HOME"),
+    ("log.stdout", "true", "Also write the server log to standard output"),
+    ("upload.max-mb", "75", "Largest upload"),
+    ("records.allow-unenforced-row-security", "false", "Papillon can't apply imported record-level security rules yet, so those records are hidden from everyone but administrators. true shows them to everyone who can see the record type"),
+    ("integrations.allow-local", "false", "Let integrations call this machine, private networks and cloud metadata addresses"),
+    ("smtp.host", "", "Mail server. Empty keeps emails in the outbox without sending them"),
+    ("smtp.port", "587", "Mail server port"),
+    ("smtp.user", "", "Mail server user"),
+    ("smtp.from", "papillon@localhost", "Sender address"),
+];
+pub const SECRETS: &[(&str, &str)] = &[("db.password", "Database password"), ("smtp.password", "Mail server password"), ("secret.key", "Encrypts stored credentials. Must be the same on every node. Back it up")];
+
+#[derive(Clone, Debug)]
+pub struct Config { pub home: PathBuf, map: BTreeMap<String, String>, pub topology: Topology }
+#[derive(Clone, Debug, Default)]
+pub struct Topology { pub nodes: Vec<TopoNode> }
+#[derive(Clone, Debug)]
+pub struct TopoNode { pub name: String, pub host: String, pub port: u16, pub roles: String }
+
+pub fn parse_props(text: &str) -> Result<BTreeMap<String, String>> {
+    let mut m = BTreeMap::new();
+    for (i, l) in text.lines().enumerate() {
+        let l = l.trim();
+        if l.is_empty() || l.starts_with('#') { continue }
+        let Some((k, v)) = l.split_once('=') else { bail!("line {}: expected name=value", i + 1) };
+        m.insert(k.trim().trim_start_matches("papillon.").to_string(), v.trim().to_string());
+    }
+    Ok(m)
+}
+impl Topology {
+    pub fn parse(text: &str) -> Result<Self> {
+        let d = doc(text)?;
+        let r = d.root_element();
+        if r.tag_name().name() != "topology" { bail!("the top element must be <topology>") }
+        let mut t = Topology::default();
+        for n in r.kids("node") {
+            let host = n.attr("host").context("a <node> has no host")?;
+            let t2 = TopoNode { name: n.attr("name").unwrap_or_else(|| host.clone()), port: n.attr("port").map_or(Ok(8080), |p| p.parse()).context("a node's port isn't a number")?, roles: n.attr("roles").unwrap_or_else(|| "web,engine".into()), host };
+            if let Some(b) = t2.roles.split(',').find(|r| !matches!(r.trim(), "web" | "engine")) { bail!("node {}: unknown role “{b}”. Use web, engine or both", t2.name) }
+            if t.nodes.iter().any(|x| x.name == t2.name) { bail!("two nodes are named {}", t2.name) }
+            t.nodes.push(t2);
+        }
+        if !t.nodes.is_empty() {
+            for role in ["web", "engine"] { if !t.nodes.iter().any(|n| n.roles.contains(role)) { bail!("no node has the {role} role") } }
+        }
+        Ok(t)
+    }
+}
+impl Config {
+    pub fn home() -> PathBuf { std::env::var_os("PAPILLON_HOME").map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default().join("run")) }
+    pub fn load() -> Result<Self> { Self::from_dir(&Self::home()) }
+    pub fn from_dir(home: &Path) -> Result<Self> {
+        let mut map: BTreeMap<String, String> = SETTINGS.iter().map(|(k, d, _)| (k.to_string(), d.to_string())).collect();
+        for f in ["custom.properties", "passwords.properties"] {
+            let p = home.join("conf").join(f);
+            if p.exists() { map.extend(parse_props(&std::fs::read_to_string(&p)?).with_context(|| format!("{} has a mistake", p.display()))?) }
+        }
+        let known = |k: &str| SETTINGS.iter().any(|s| s.0 == k) || SECRETS.iter().any(|s| s.0 == k);
+        if let Some(k) = map.keys().find(|k| !known(k)) { bail!("Unknown setting “{k}”. Run `papillon settings` to list them all") }
+        for k in SETTINGS.iter().map(|s| s.0).chain(SECRETS.iter().map(|s| s.0)) {
+            // db.pool becomes PAPILLON_DB_POOL; PAPILLON_DB_PASSWORD_FILE reads a mounted secret
+            let e = format!("PAPILLON_{}", k.to_uppercase().replace(['.', '-'], "_"));
+            if let Ok(f) = std::env::var(format!("{e}_FILE")) { map.insert(k.into(), std::fs::read_to_string(&f).with_context(|| format!("can't read {f}, named by {e}_FILE"))?.trim().into()); }
+            if let Ok(v) = std::env::var(&e) { map.insert(k.into(), v); }
+        }
+        let tp = home.join("conf/topology.xml");
+        let topology = if tp.exists() { Topology::parse(&std::fs::read_to_string(&tp)?).with_context(|| format!("{} has a mistake", tp.display()))? } else { Topology::default() };
+        let c = Config { home: home.into(), map, topology };
+        for k in ["server.port", "db.port", "smtp.port"] { c.get(k).parse::<u16>().with_context(|| format!("{k} must be a port number"))?; }
+        if c.int("db.pool") < 4 { bail!("db.pool must be at least 4") }
+        for k in ["db.pool", "session.hours", "upload.max-mb"] { if c.int(k) < 1 { bail!("{k} must be a whole number above 0") } }
+        if let Some(b) = c.get("node.roles").split(',').find(|r| !matches!(r.trim(), "web" | "engine")) { bail!("node.roles: unknown role “{b}”. Use web, engine or both") }
+        Ok(c)
+    }
+    pub fn get(&self, k: &str) -> &str { self.map.get(k).map_or("", |s| s.as_str()) }
+    pub fn int(&self, k: &str) -> u64 { self.get(k).parse().unwrap_or(0) }
+    pub fn on(&self, k: &str) -> bool { self.get(k) == "true" }
+    pub fn role(&self, r: &str) -> bool { self.get("node.roles").split(',').any(|x| x.trim() == r) }
+    pub fn node(&self) -> String { let n = self.get("node.name"); if n.is_empty() { hostname::get().map(|h| h.to_string_lossy().into()).unwrap_or_else(|_| "node".into()) } else { n.into() } }
+    pub fn log_dir(&self) -> PathBuf { self.home.join(self.get("log.dir")) }
+    pub fn pg(&self) -> postgres::Config {
+        let mut c = postgres::Config::new();
+        c.host(self.get("db.host")).port(self.int("db.port") as u16).dbname(self.get("db.name")).user(self.get("db.user")).password(self.get("db.password")).application_name(&format!("papillon {}", self.node())).connect_timeout(std::time::Duration::from_secs(5));
+        c
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn topology_rules() {
+        assert_eq!(Topology::parse("<topology><node host='a'/><node host='b' port='9' roles='web'/></topology>").unwrap().nodes[1].port, 9);
+        for (x, m) in [("<topology><node/></topology>", "no host"), ("<topology><node host='a' roles='db'/></topology>", "unknown role"), ("<topology><node host='a' roles='web'/></topology>", "engine role"), ("<topology><node host='a'/><node host='a'/></topology>", "two nodes"), ("<x/>", "<topology>")] { let e = Topology::parse(x).unwrap_err().to_string(); assert!(e.contains(m), "{e}"); }
+    }
+    #[test] fn unknown_and_bad_settings_are_refused() {
+        let d = std::env::temp_dir().join(format!("pp-{}", uuid::Uuid::new_v4())); std::fs::create_dir_all(d.join("conf")).unwrap();
+        for (t, m) in [("db.prot=1", "Unknown setting"), ("db.port=abc", "port number"), ("nonsense", "mistake")] { std::fs::write(d.join("conf/custom.properties"), t).unwrap(); let e = format!("{:#}", Config::from_dir(&d).unwrap_err()); assert!(e.contains(m), "{e}"); }
+        std::fs::write(d.join("conf/custom.properties"), "papillon.server.port=9001\n# note\n").unwrap(); assert_eq!(Config::from_dir(&d).unwrap().int("server.port"), 9001);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}

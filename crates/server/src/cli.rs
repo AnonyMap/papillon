@@ -1,0 +1,371 @@
+use crate::config::{Config, SECRETS, SETTINGS};
+use crate::{admin, db, deploy};
+use anyhow::{bail, Context, Result};
+use clap::{Parser, Subcommand};
+use serde_json::{json, Value as J};
+use std::io::{BufRead, IsTerminal, Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+#[derive(Parser)]
+#[command(name = "papillon", version, about = "Self-hosted low-code platform that reads and writes Appian application packages", after_help = "Settings live in $PAPILLON_HOME/conf (default: ./run/conf). Environment variables such as PAPILLON_DB_HOST win over files.")]
+struct Cli { #[command(subcommand)] cmd: Cmd }
+#[derive(Subcommand)]
+enum Cmd {
+    /// Create or change this node's configuration
+    Configure { /// Take values from --set and the environment instead of asking
+        #[arg(long)] unattended: bool, /// name=value, can be repeated
+        #[arg(long = "set")] set: Vec<String> },
+    /// List every setting with its value and meaning
+    Settings,
+    /// Check the configuration, database and cluster, and say what is wrong
+    Doctor,
+    /// Create or update database tables, then exit
+    Migrate,
+    /// Run in the foreground
+    Serve,
+    /// Run in the background
+    Start,
+    /// Stop a node started with `start`, letting open requests finish
+    Stop,
+    Restart,
+    /// Show this node and the cluster
+    Status,
+    /// Exit with 0 if a node is ready for traffic
+    Health { #[arg(long)] url: Option<String> },
+    /// Show a log: server, audit or deployments
+    Logs { #[arg(default_value = "server")] name: String, #[arg(short, long)] follow: bool, #[arg(short = 'n', long, default_value_t = 50)] lines: usize },
+    /// Manage people
+    User { #[command(subcommand)] cmd: UserCmd },
+    /// Manage API keys
+    Key { #[command(subcommand)] cmd: KeyCmd },
+    /// Save the database and configuration to one file
+    Backup { file: Option<PathBuf> },
+    /// Replace the database with a backup
+    Restore { file: PathBuf, /// Confirm that current data will be replaced
+        #[arg(long)] yes: bool },
+    /// Report what a package contains and what Papillon can't run yet. Needs no server
+    Check { package: PathBuf, #[arg(long)] json: bool },
+    /// Deploy to a running environment through its deployment API
+    Deploy { #[command(subcommand)] cmd: DeployCmd },
+}
+#[derive(Subcommand)]
+enum UserCmd { List, /// Add someone. Prints a one-time password unless --password-stdin is used
+    Add { name: String, #[arg(long, default_value = "user")] role: String, #[arg(long, default_value = "")] email: String, #[arg(long)] password_stdin: bool },
+    /// Set a new password, clear lockouts and sign them out everywhere
+    Reset { name: String, #[arg(long)] password_stdin: bool } }
+#[derive(Subcommand)]
+enum KeyCmd { List, /// Create a key that acts as a user. The key is shown once
+    Add { name: String, #[arg(long)] user: String }, Revoke { id: String } }
+#[derive(clap::Args)]
+struct Target { /// Address of the environment
+    #[arg(long, env = "PAPILLON_URL", default_value = "http://localhost:8080")] url: String, /// API key
+    #[arg(long, env = "PAPILLON_API_KEY", hide_env_values = true)] key: String }
+#[derive(Subcommand)]
+enum DeployCmd {
+    /// Check a package against the environment without changing it
+    Inspect { package: PathBuf, #[arg(long)] customization: Option<PathBuf>, #[command(flatten)] to: Target },
+    Import { package: PathBuf, #[arg(long)] customization: Option<PathBuf>, #[arg(long)] name: Option<String>, #[command(flatten)] to: Target },
+    /// Export an application (or single objects) by UUID
+    Export { #[arg(required = true)] uuids: Vec<String>, #[arg(short, long)] out: PathBuf, #[command(flatten)] to: Target },
+}
+
+pub fn run() -> Result<()> {
+    match Cli::parse().cmd {
+        Cmd::Configure { unattended, set } => configure(unattended, set),
+        Cmd::Settings => settings(),
+        Cmd::Doctor => doctor(),
+        Cmd::Migrate => { let c = Config::load()?; let p = db::pool(&c)?; db::migrate(&p)?; crate::store::seed(&p)?; println!("The database is up to date (schema {})", db::SCHEMA_VERSION); Ok(()) }
+        Cmd::Serve => crate::serve(),
+        Cmd::Start => start(),
+        Cmd::Stop => stop(),
+        Cmd::Restart => { stop()?; start() }
+        Cmd::Status => status(),
+        Cmd::Health { url } => { let u = match url { Some(u) => u, None => local(&Config::load()?) }; let (code, j) = get(&format!("{}/health/ready", u.trim_end_matches('/')), None)?; println!("{j}"); if code == 200 { Ok(()) } else { bail!("not ready") } }
+        Cmd::Logs { name, follow, lines } => logs(&name, follow, lines),
+        Cmd::User { cmd } => user(cmd),
+        Cmd::Key { cmd } => key(cmd),
+        Cmd::Backup { file } => backup(file),
+        Cmd::Restore { file, yes } => restore(&file, yes),
+        Cmd::Check { package, json } => check(&package, json),
+        Cmd::Deploy { cmd } => deploy_cmd(cmd),
+    }
+}
+fn local(c: &Config) -> String { let h = c.get("server.host"); format!("http://{}:{}", if h == "0.0.0.0" { "127.0.0.1" } else { h }, c.get("server.port")) }
+fn get(url: &str, key: Option<&str>) -> Result<(u16, String)> {
+    let mut r = ureq::get(url).timeout(std::time::Duration::from_secs(10));
+    if let Some(k) = key { r = r.set("appian-api-key", k) }
+    match r.call() { Ok(r) | Err(ureq::Error::Status(_, r)) => Ok((r.status(), r.into_string()?)), Err(e) => bail!("Can't reach {url}: {e}") }
+}
+fn write_private(p: &Path, t: &str) -> Result<()> {
+    // Written beside the old file, then swapped, so a crash can't leave half a file
+    let tmp = p.with_extension("new");
+    let _ = std::fs::remove_file(&tmp);
+    std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&tmp)?.write_all(t.as_bytes())?;
+    std::fs::rename(&tmp, p)?;
+    Ok(())
+}
+fn props(p: &Path) -> Result<std::collections::BTreeMap<String, String>> { if p.exists() { crate::config::parse_props(&std::fs::read_to_string(p)?).with_context(|| format!("{} has a mistake", p.display())) } else { Ok(Default::default()) } }
+
+fn configure(unattended: bool, set: Vec<String>) -> Result<()> {
+    let home = Config::home();
+    let conf = home.join("conf");
+    std::fs::create_dir_all(&conf)?;
+    let (cp, pp) = (conf.join("custom.properties"), conf.join("passwords.properties"));
+    let (mut c, mut p) = (props(&cp)?, props(&pp)?);
+    for s in &set {
+        let (k, v) = s.split_once('=').with_context(|| format!("--set {s}: expected name=value"))?;
+        if SECRETS.iter().any(|x| x.0 == k) { p.insert(k.into(), v.into()); } else if SETTINGS.iter().any(|x| x.0 == k) { c.insert(k.into(), v.into()); } else { bail!("Unknown setting “{k}”. Run `papillon settings` to list them all") }
+    }
+    if !unattended {
+        if !std::io::stdin().is_terminal() { bail!("There is no terminal to ask questions in. Use --unattended with --set name=value") }
+        println!("Configuring Papillon in {}\nPress Enter to keep the value in brackets.\n", home.display());
+        for (k, q) in [("server.host", "Listen on address"), ("server.port", "HTTP port"), ("server.url", "Public address (https://..., empty if there isn't one yet)"), ("db.host", "PostgreSQL host"), ("db.port", "PostgreSQL port"), ("db.name", "Database name"), ("db.user", "Database user"), ("node.name", "Name of this node (empty for the host name)"), ("node.roles", "Roles of this node")] {
+            let cur = c.get(k).cloned().unwrap_or_else(|| SETTINGS.iter().find(|s| s.0 == k).unwrap().1.into());
+            let a = ask(&format!("{q} [{cur}]: "))?;
+            if !a.is_empty() { c.insert(k.into(), a); }
+        }
+        let a = secret(&format!("Database password{}: ", if p.contains_key("db.password") { " [unchanged]" } else { "" }))?;
+        if !a.is_empty() { p.insert("db.password".into(), a); }
+    }
+    let new_key = !p.contains_key("secret.key");
+    if new_key { p.insert("secret.key".into(), crate::auth::token()); }
+    let mut t = String::from("# Papillon settings for this node. Run `papillon settings` to see them in use.\n# Passwords belong in passwords.properties.\n");
+    for (k, d, h) in SETTINGS { t += &format!("\n# {h}\n{}\n", match c.get(*k) { Some(v) => format!("{k}={v}"), None => format!("#{k}={d}") }); }
+    write_private(&cp, &t)?;
+    write_private(&pp, &SECRETS.iter().map(|(k, h)| format!("# {h}\n{}\n", p.get(*k).map_or(format!("#{k}="), |v| format!("{k}={v}")))).collect::<String>())?;
+    let tp = conf.join("topology.xml");
+    if !tp.exists() { std::fs::write(&tp, "<!-- Nodes in this cluster. Every node gets the same copy of this file.\n     A node can run the web role, the engine role (timers and background jobs), or both.\n     With two or more of each, the cluster survives losing a node.\n<topology>\n  <node name=\"papillon-1\" host=\"10.0.0.11\" port=\"8080\" roles=\"web,engine\"/>\n  <node name=\"papillon-2\" host=\"10.0.0.12\" port=\"8080\" roles=\"web,engine\"/>\n</topology>\n-->\n<topology/>\n")?; }
+    let cfg = Config::load()?;
+    println!("Wrote {}", conf.display());
+    if new_key { println!("Made a new secret.key. Copy passwords.properties to every node, and keep a backup: stored credentials can't be read without it.") }
+    match cfg.pg().connect(postgres::NoTls) { Ok(_) => println!("The database connection works."), Err(e) => println!("Couldn't connect to the database yet: {e}") }
+    println!("Next: papillon migrate, papillon user add admin --role admin, papillon start");
+    Ok(())
+}
+fn ask(q: &str) -> Result<String> { print!("{q}"); std::io::stdout().flush()?; let mut s = String::new(); std::io::stdin().lock().read_line(&mut s)?; Ok(s.trim().into()) }
+fn secret(q: &str) -> Result<String> { let off = Command::new("stty").arg("-echo").stdin(Stdio::inherit()).status().is_ok_and(|s| s.success()); let r = ask(q); if off { let _ = Command::new("stty").arg("echo").stdin(Stdio::inherit()).status(); println!() } r }
+fn settings() -> Result<()> {
+    let c = Config::load()?;
+    for (k, d, h) in SETTINGS { let v = c.get(k); println!("{k} = {}{}\n    {h}", if v.is_empty() { "(empty)" } else { v }, if v == *d { "" } else { "   (changed)" }) }
+    for (k, h) in SECRETS { println!("{k} = {}\n    {h}", if c.get(k).is_empty() { "(not set)" } else { "(set)" }) }
+    println!("\nAs environment variables: PAPILLON_DB_HOST=..., or PAPILLON_DB_PASSWORD_FILE=/run/secrets/... to read a file");
+    Ok(())
+}
+fn doctor() -> Result<()> {
+    let mut bad = 0;
+    let mut say = |ok: bool, m: String| { println!("{} {m}", if ok { "ok   " } else { "PROBLEM" }); if !ok { bad += 1 } };
+    let c = match Config::load() { Ok(c) => { say(true, format!("configuration in {}", c.home.display())); c } Err(e) => { say(false, format!("{e:#}")); bail!("Fix the configuration first") } };
+    say(c.get("secret.key").len() >= 16, "secret.key is set".into());
+    let p = c.home.join("conf/passwords.properties");
+    if let Ok(m) = std::fs::metadata(&p) { say(m.permissions().mode() & 0o077 == 0, "only you can read passwords.properties".into()) }
+    say(std::fs::create_dir_all(c.log_dir()).is_ok() && std::fs::write(c.log_dir().join(".probe"), "").is_ok(), format!("can write logs to {}", c.log_dir().display()));
+    let _ = std::fs::remove_file(c.log_dir().join(".probe"));
+    if !c.topology.nodes.is_empty() { say(c.topology.nodes.iter().any(|n| n.name == c.node()), format!("this node ({}) is listed in topology.xml", c.node())) }
+    if !c.get("server.url").starts_with("https") { println!("note  server.url isn't https, so sign-in cookies work over plain HTTP") }
+    if c.on("records.allow-unenforced-row-security") { println!("note  record-level security rules from packages are being ignored") }
+    match c.pg().connect(postgres::NoTls) {
+        Err(e) => say(false, format!("PostgreSQL at {}:{}: {e}", c.get("db.host"), c.get("db.port"))),
+        Ok(mut d) => {
+            let v: i32 = d.query_one("select current_setting('server_version_num')::int", &[])?.get(0);
+            say(v >= 130000, format!("PostgreSQL {}", v / 10000));
+            let max: i32 = d.query_one("select current_setting('max_connections')::int", &[])?.get(0);
+            let want = c.int("db.pool") as i32 * c.topology.nodes.len().max(1) as i32;
+            say(want < max, format!("{want} connections for the cluster fit in PostgreSQL's limit of {max}"));
+            match d.query_opt("select value from pp_setting where key='schema'", &[]) { Ok(Some(_)) => { say(true, "database tables exist".into()); let j: i64 = d.query_one("select count(*) from pp_job where run_at='infinity'", &[])?.get(0); say(j == 0, format!("{j} background jobs have given up")); } _ => say(false, "database tables are missing. Run `papillon migrate`".into()) }
+        }
+    }
+    match get(&format!("{}/health/ready", local(&c)), None) { Ok((200, _)) => say(true, format!("this node answers at {}", local(&c))), Ok((s, b)) => say(false, format!("this node answers with {s}: {b}")), Err(_) => println!("note  this node isn't running") }
+    if bad > 0 { bail!("{bad} problem{} found", if bad == 1 { "" } else { "s" }) }
+    Ok(())
+}
+
+fn pidfile(c: &Config) -> PathBuf { c.home.join("papillon.pid") }
+/// The recorded process, only if it is still a Papillon server.
+fn running(c: &Config) -> Option<i32> {
+    let p: i32 = std::fs::read_to_string(pidfile(c)).ok()?.trim().parse().ok()?;
+    let cmd = std::fs::read(format!("/proc/{p}/cmdline")).ok()?;
+    let a: Vec<&[u8]> = cmd.split(|b| *b == 0).collect();
+    (a.first()?.ends_with(b"papillon") && a.get(1) == Some(&&b"serve"[..])).then_some(p)
+}
+fn start() -> Result<()> {
+    let c = Config::load()?;
+    if let Some(p) = running(&c) { println!("Already running (process {p})"); return Ok(()) }
+    std::fs::create_dir_all(c.log_dir())?;
+    let out = std::fs::OpenOptions::new().create(true).append(true).open(c.log_dir().join("startup.log"))?;
+    use std::os::unix::process::CommandExt;
+    let mut ch = Command::new(std::env::current_exe()?).arg0("papillon").arg("serve").env("PAPILLON_HOME", &c.home).env("PAPILLON_LOG_STDOUT", "false").stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out).process_group(0).spawn()?;
+    std::fs::write(pidfile(&c), ch.id().to_string())?;
+    for _ in 0..140 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if let Some(s) = ch.try_wait()? { let _ = std::fs::remove_file(pidfile(&c)); let l = std::fs::read_to_string(c.log_dir().join("startup.log")).unwrap_or_default(); bail!("It stopped straight away ({s}): {}", l.lines().last().unwrap_or("see logs/server.log")) }
+        if get(&format!("{}/health/ready", local(&c)), None).is_ok_and(|r| r.0 == 200 && r.1.contains(&format!("\"node\":\"{}\"", c.node()))) { println!("Running at {} (process {})", local(&c), ch.id()); return Ok(()) }
+    }
+    bail!("It started but isn't ready. See `papillon logs`")
+}
+fn stop() -> Result<()> {
+    let c = Config::load()?;
+    let Some(p) = running(&c) else { println!("Not running"); let _ = std::fs::remove_file(pidfile(&c)); return Ok(()) };
+    Command::new("kill").arg(p.to_string()).status()?;
+    for _ in 0..(c.int("server.drain-seconds") + 60) * 2 { std::thread::sleep(std::time::Duration::from_millis(500)); if running(&c).is_none() { let _ = std::fs::remove_file(pidfile(&c)); println!("Stopped"); return Ok(()) } }
+    bail!("Process {p} is still finishing its work")
+}
+fn pool() -> Result<(Config, db::Pool)> { let c = Config::load()?; c.pg().connect(postgres::NoTls).with_context(|| format!("Can't connect to PostgreSQL at {}:{}", c.get("db.host"), c.get("db.port")))?; let p = db::pool(&c)?; Ok((c, p)) }
+fn status() -> Result<()> {
+    let (c, p) = pool()?;
+    println!("This node: {} ({})", c.node(), match get(&format!("{}/health/ready", local(&c)), None) { Ok((200, _)) => "ready".into(), Ok((s, _)) => format!("answers {s}"), Err(_) => "not running".to_string() });
+    let mut d = p.get()?;
+    println!("\n{:<24}{:<28}{:<12}{:<10}STATE", "NODE", "ADDRESS", "ROLES", "VERSION");
+    let mut seen = vec![];
+    for r in d.query("select name,address,roles,version,extract(epoch from now()-seen_at)::bigint from pp_node order by name", &[])? { let n: String = r.get(0); let s: i64 = r.get(4); println!("{:<24}{:<28}{:<12}{:<10}{}", n, r.get::<_, String>(1), r.get::<_, String>(2), r.get::<_, String>(3), if s <= 30 { "up".into() } else if s > 1_000_000_000 { "stopped".into() } else { format!("DOWN, last seen {s}s ago") }); seen.push(n) }
+    for n in c.topology.nodes.iter().filter(|n| !seen.contains(&n.name)) { println!("{:<24}{:<28}{:<12}{:<10}never started", n.name, format!("{}:{}", n.host, n.port), n.roles, "") }
+    let x = d.query_one("select (select count(*) from pp_process where status='active'),(select count(*) from pp_process where status='paused'),(select count(*) from pp_job where run_at<now()-interval '1 minute'),(select count(*) from pp_job where run_at='infinity')", &[])?;
+    println!("\nProcesses: {} active, {} paused by errors\nBackground jobs: {} late, {} given up", x.get::<_, i64>(0), x.get::<_, i64>(1), x.get::<_, i64>(2), x.get::<_, i64>(3));
+    Ok(())
+}
+fn logs(name: &str, follow: bool, n: usize) -> Result<()> {
+    let f = match name { "server" => "server.log", "audit" => "audit.csv", "deployments" => "deployments.csv", "startup" => "startup.log", _ => bail!("Choose server, audit, deployments or startup") };
+    let p = Config::load()?.log_dir().join(f);
+    if !p.exists() { bail!("{} doesn't exist yet", p.display()) }
+    let mut c = Command::new("tail"); c.arg("-n").arg(n.to_string()); if follow { c.arg("-F"); } c.arg(p).status()?;
+    Ok(())
+}
+fn stdin_pw(on: bool) -> Result<Option<String>> { if !on { return Ok(None) } let mut s = String::new(); std::io::stdin().read_line(&mut s)?; Ok(Some(s.trim_end_matches(['\r', '\n']).into())) }
+fn user(cmd: UserCmd) -> Result<()> {
+    let (_, p) = pool()?;
+    let mut c = p.get()?;
+    match cmd {
+        UserCmd::List => for r in c.query("select username,role,active,email from pp_user order by 1", &[])? { println!("{:<28}{:<10}{:<10}{}", r.get::<_, String>(0), r.get::<_, String>(1), if r.get(2) { "active" } else { "off" }, r.get::<_, String>(3)) },
+        UserCmd::Add { name, role, email, password_stdin } => { let g = stdin_pw(password_stdin)?; let pw = admin::add_user(&mut c, &name, "", "", &email, &role, g.as_deref())?; println!("Added {name} ({role})"); if g.is_none() { println!("One-time password: {pw}") } }
+        UserCmd::Reset { name, password_stdin } => { let g = stdin_pw(password_stdin)?; let pw = admin::reset(&mut c, &name, g.as_deref())?; println!("Password changed for {name}"); if g.is_none() { println!("One-time password: {pw}") } }
+    }
+    Ok(())
+}
+fn key(cmd: KeyCmd) -> Result<()> {
+    let (_, p) = pool()?;
+    let mut c = p.get()?;
+    match cmd {
+        KeyCmd::List => for r in c.query("select id,name,username,coalesce(last_used::text,'never used') from pp_api_key order by created_at", &[])? { println!("{}  {:<24}{:<20}{}", r.get::<_, String>(0), r.get::<_, String>(1), r.get::<_, String>(2), r.get::<_, String>(3)) },
+        KeyCmd::Add { name, user } => println!("{}", admin::add_key(&mut c, &name, &user)?),
+        KeyCmd::Revoke { id } => if c.execute("delete from pp_api_key where id=$1", &[&id])? == 0 { bail!("There is no key with that id") } else { println!("Revoked") },
+    }
+    Ok(())
+}
+
+fn pg_tool(c: &Config, t: &str) -> Result<Command> {
+    if Command::new(t).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() { bail!("{t} isn't installed. Install PostgreSQL's client tools, or run this inside the Papillon container, which has them") }
+    let mut x = Command::new(t);
+    x.env("PGPASSWORD", c.get("db.password")).args(["-h", c.get("db.host"), "-p", c.get("db.port"), "-U", c.get("db.user")]);
+    Ok(x)
+}
+fn backup(file: Option<PathBuf>) -> Result<()> {
+    let c = Config::load()?;
+    let out = file.unwrap_or_else(|| PathBuf::from(format!("papillon-{}.tar", chrono::Utc::now().format("%Y%m%d-%H%M%S"))));
+    if out.exists() { bail!("{} already exists", out.display()) }
+    let d = std::env::temp_dir().join(format!("papillon-backup-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&d)?; std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?;
+    let r = (|| -> Result<()> {
+        if !pg_tool(&c, "pg_dump")?.args(["-Fc", "--no-owner", "-f"]).arg(d.join("database.dump")).arg(c.get("db.name")).status()?.success() { bail!("pg_dump failed, so there is no backup") }
+        std::fs::create_dir(d.join("conf"))?;
+        for f in ["custom.properties", "passwords.properties", "topology.xml"] { let p = c.home.join("conf").join(f); if p.exists() { std::fs::copy(&p, d.join("conf").join(f))?; } }
+        // Create it private before writing secrets into it
+        std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&out)?;
+        if !Command::new("tar").arg("-cf").arg(std::path::absolute(&out)?).arg("-C").arg(&d).args(["database.dump", "conf"]).status()?.success() { bail!("tar failed, so the backup is incomplete") }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&d);
+    if r.is_err() { let _ = std::fs::remove_file(&out); }
+    r?;
+    println!("Saved {} ({} KB). It holds passwords and secret.key, so store it safely.", out.display(), std::fs::metadata(&out)?.len() / 1024);
+    if !c.home.join("conf/passwords.properties").exists() { println!("Passwords and secret.key come from the environment here, so they aren't in this file. Back them up separately.") }
+    Ok(())
+}
+fn restore(file: &Path, yes: bool) -> Result<()> {
+    let c = Config::load()?;
+    if !file.exists() { bail!("{} doesn't exist", file.display()) }
+    if !yes { bail!("This replaces everything in database {} on {}. Stop all nodes, then run it again with --yes", c.get("db.name"), c.get("db.host")) }
+    let mut d = c.pg().connect(postgres::NoTls)?;
+    if d.query_opt("select name from pp_node where seen_at > now() - interval '30 seconds' limit 1", &[]).ok().flatten().is_some() { bail!("A node is still running. Stop every node first") }
+    let t = std::env::temp_dir().join(format!("papillon-restore-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&t)?; std::fs::set_permissions(&t, std::fs::Permissions::from_mode(0o700))?;
+    let r = (|| -> Result<()> {
+        if !Command::new("tar").arg("-xf").arg(file).arg("-C").arg(&t).arg("database.dump").status()?.success() { bail!("{} isn't a Papillon backup", file.display()) }
+        if !pg_tool(&c, "pg_restore")?.args(["--clean", "--if-exists", "--no-owner", "--single-transaction", "-d", c.get("db.name")]).arg(t.join("database.dump")).status()?.success() { bail!("pg_restore failed. It ran in one transaction, so the database is unchanged") }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&t);
+    r?;
+    println!("The database is restored. The configuration files weren't touched: if this is a new machine, copy conf/ out of the backup, because stored credentials need the old secret.key.");
+    Ok(())
+}
+
+fn check(p: &Path, as_json: bool) -> Result<()> {
+    let k = papillon_package::read(&std::fs::read(p).with_context(|| format!("can't read {}", p.display()))?)?;
+    let mut kinds = std::collections::BTreeMap::new();
+    for o in &k.objects { *kinds.entry(o.kind.clone()).or_insert(0) += 1 }
+    let gaps = deploy::gaps(&k);
+    let bad: std::collections::HashSet<&str> = gaps.iter().map(|g| g.0.uuid.as_str()).collect();
+    if as_json { println!("{}", serde_json::to_string_pretty(&json!({ "appianVersion": k.source_version, "objects": kinds, "unreadable": k.problems.iter().filter(|x| x.error).map(|x| json!({ "name": x.name, "message": x.message })).collect::<Vec<_>>(), "gaps": gaps.iter().map(|(o, m)| json!({ "kind": o.kind, "name": o.name, "uuid": o.uuid, "message": m })).collect::<Vec<_>>() }))?); return Ok(()) }
+    println!("Package from Appian {}", k.source_version.as_deref().unwrap_or("(unknown version)"));
+    for (a, n) in &kinds { println!("  {n:>5}  {a}") }
+    for x in &k.problems { println!("  {}  {}: {}", if x.error { "ERROR" } else { "note " }, x.name, x.message) }
+    println!("\n{} of {} objects use nothing that Papillon is known to lack.", k.objects.len() - bad.len(), k.objects.len());
+    if !gaps.is_empty() { println!("\nNot supported yet:"); let mut by: std::collections::BTreeMap<&str, Vec<&str>> = Default::default(); for (o, m) in &gaps { by.entry(m).or_default().push(&o.name) } let mut l: Vec<_> = by.into_iter().collect(); l.sort_by_key(|x| std::cmp::Reverse(x.1.len())); for (m, o) in l { println!("  {m}\n      {}{}", o.iter().take(4).copied().collect::<Vec<_>>().join(", "), if o.len() > 4 { format!(" and {} more", o.len() - 4) } else { String::new() }) } }
+    Ok(())
+}
+
+fn send(to: &Target, path: &str, action: &str, j: J, files: Vec<(&str, Vec<u8>)>) -> Result<J> {
+    let b = format!("papillon{}", uuid::Uuid::new_v4().simple());
+    let mut body = format!("--{b}\r\nContent-Disposition: form-data; name=\"json\"\r\nContent-Type: application/json\r\n\r\n{j}\r\n").into_bytes();
+    for (i, (n, d)) in files.into_iter().enumerate() { body.extend(format!("--{b}\r\nContent-Disposition: form-data; name=\"file{i}\"; filename=\"{n}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes()); body.extend(d); body.extend(b"\r\n") }
+    body.extend(format!("--{b}--\r\n").as_bytes());
+    let r = ureq::post(&format!("{}/suite/deployment-management/v2/{path}", to.url.trim_end_matches('/'))).set("appian-api-key", &to.key).set("Action-Type", action).set("Content-Type", &format!("multipart/form-data; boundary={b}")).send_bytes(&body);
+    match r { Ok(r) => Ok(serde_json::from_str(&r.into_string()?)?), Err(ureq::Error::Status(c, r)) => { let t = r.into_string().unwrap_or_default(); bail!("{} refused ({c}): {}", to.url, serde_json::from_str::<J>(&t).ok().and_then(|j| j["error"].as_str().map(Into::into)).unwrap_or(t)) } Err(e) => bail!("Can't reach {}: {e}", to.url) }
+}
+fn wait(to: &Target, what: &str, id: &str) -> Result<J> {
+    let u = format!("{}/suite/deployment-management/v2/{what}/{id}", to.url.trim_end_matches('/'));
+    loop { let (c, t) = get(&u, Some(&to.key))?; if c != 200 { bail!("{t}") } let j: J = serde_json::from_str(&t)?; if j["status"] != "IN_PROGRESS" { return Ok(j) } std::thread::sleep(std::time::Duration::from_secs(1)) }
+}
+fn deploy_cmd(cmd: DeployCmd) -> Result<()> {
+    let base = |p: &Path| p.file_name().and_then(|n| n.to_str()).unwrap_or("package.zip").replace('"', "");
+    let body = |p: &Path, c: &Option<PathBuf>, name: Option<String>| -> Result<(J, Vec<(&'static str, Vec<u8>)>)> {
+        let mut j = json!({ "packageFileName": "package.zip" });
+        let mut f = vec![("package.zip", std::fs::read(p).with_context(|| format!("can't read {}", p.display()))?)];
+        if let Some(c) = c { j["customizationFileName"] = json!("customization.properties"); f.push(("customization.properties", std::fs::read(c).with_context(|| format!("can't read {}", c.display()))?)) }
+        if let Some(n) = name { j["name"] = json!(n) }
+        Ok((j, f))
+    };
+    match cmd {
+        DeployCmd::Inspect { package, customization, to } => {
+            let (j, f) = body(&package, &customization, None)?;
+            let r = send(&to, "inspections", "import", j, f)?;
+            let r = wait(&to, "inspections", r["uuid"].as_str().unwrap_or(""))?;
+            let s = &r["summary"];
+            println!("{}: {} objects, {} unchanged", r["status"].as_str().unwrap_or(""), s["objectsExpected"]["total"], s["objectsExpected"]["skipped"]);
+            for (k, m) in [("errors", "errorMessage"), ("warnings", "warningMessage")] { for e in s["problems"][k].as_array().into_iter().flatten() { println!("  {:<8} {}: {}", &k[..k.len() - 1], e["objectName"].as_str().unwrap_or(""), e[m].as_str().unwrap_or("")) } }
+            if s["problems"]["totalErrors"].as_i64().unwrap_or(1) > 0 { bail!("The package has errors") }
+        }
+        DeployCmd::Import { package, customization, name, to } => {
+            let (j, f) = body(&package, &customization, Some(name.unwrap_or_else(|| base(&package))))?;
+            let r = send(&to, "deployments", "import", j, f)?;
+            let id = r["uuid"].as_str().unwrap_or("").to_string();
+            let r = wait(&to, "deployments", &id)?;
+            println!("{}", get(&format!("{}/suite/deployment-management/v2/deployments/{id}/log", to.url.trim_end_matches('/')), Some(&to.key))?.1);
+            println!("{}", r["status"].as_str().unwrap_or(""));
+            if r["status"] != "COMPLETED" { bail!("The deployment didn't fully succeed") }
+        }
+        DeployCmd::Export { uuids, out, to } => {
+            let r = send(&to, "deployments", "export", json!({ "exportType": "package", "uuids": uuids, "name": base(&out) }), vec![])?;
+            let id = r["uuid"].as_str().unwrap_or("").to_string();
+            let r = wait(&to, "deployments", &id)?;
+            let u = format!("{}/suite/deployment-management/v2/deployments/{id}", to.url.trim_end_matches('/'));
+            if r["status"] != "COMPLETED" { bail!("{}", get(&format!("{u}/log"), Some(&to.key))?.1) }
+            let mut b = vec![];
+            ureq::get(&format!("{u}/package-zip")).set("appian-api-key", &to.key).call()?.into_reader().read_to_end(&mut b)?;
+            std::fs::write(&out, b)?;
+            println!("Saved {}. It follows the package format but hasn't been tried against a live Appian environment, so inspect it there first.", out.display());
+        }
+    }
+    Ok(())
+}

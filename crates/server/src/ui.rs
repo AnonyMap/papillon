@@ -1,0 +1,273 @@
+//! Interactive screens. State lives in PostgreSQL, so any node can handle any click.
+use crate::auth::Level;
+use crate::host::PHost;
+use crate::proc;
+use crate::records;
+use anyhow::{bail, Context, Result};
+use papillon_expr::eval::{Binding, Closure, Target};
+use papillon_expr::value::Fields;
+use papillon_expr::{Ctx, Env, UiState, Value};
+use serde_json::{json, Value as J};
+
+/// What a screen shows and what its form does when submitted.
+struct Screen { expr: String, env: Env, title: String, task: Option<proc::Task>, start: Option<(String, Fields)> }
+
+fn inputs(ctx: &Ctx, env: &Env, dom: &str, v: &Fields) {
+    for (k, v) in v {
+        let key = k.to_lowercase();
+        let cur = ctx.ui.borrow().vars.get(dom).and_then(|s| s.get(&key)).map(|x| x.0.clone()).unwrap_or_else(|| v.clone());
+        ctx.ui.borrow_mut().vars.entry(dom.into()).or_default().insert(key.clone(), (cur.clone(), 1));
+        env.bind(dom, k, Binding { value: cur, target: Some(Target { scope: dom.into(), name: key, path: vec![] }), origin: None });
+    }
+}
+fn saved(ctx: &Ctx, dom: &str, v: &Fields) -> Fields { v.keys().map(|k| (k.clone(), ctx.ui.borrow().vars.get(dom).and_then(|s| s.get(&k.to_lowercase())).map_or(Value::Null, |x| x.0.clone()))).collect() }
+fn s<'a>(j: &'a J, k: &str) -> &'a str { j[k].as_str().unwrap_or("") }
+
+fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
+    let env = Env::root();
+    let mut out = Screen { expr: String::new(), env: env.clone(), title: String::new(), task: None, start: None };
+    match s(src, "kind") {
+        "page" => {
+            let site = h.reg.named_site(s(src, "site")).context("There is no site at this address")?;
+            if h.can(&site) < Level::Viewer { bail!("You don't have permission to see this site") }
+            let p = pages(h, ctx, &site.data["pages"]).into_iter().find(|p| p["url"] == src["page"]).context("There is no such page, or you can't see it")?;
+            let t = h.reg.get(p["target"].as_str().unwrap_or("")).context("This page shows something that isn't here")?;
+            out.title = s(&p, "name").into();
+            match t.kind.as_str() {
+                "recordType" => { if h.can(&t) < Level::Viewer { bail!("You don't have permission to see these records") } out.expr = list_expr(&t) }
+                "processModel" => return start_form(h, ctx, &t, src, out),
+                "interface" | "rule" => out.expr = format!("#\"{}\"()", t.uuid),
+                "report" => out.expr = s(&t.data, "definition").into(),
+                k => bail!("Pages showing a {k} aren't supported yet"),
+            }
+        }
+        "preview" => {
+            if !h.user.designer() { bail!("Only designers can preview") }
+            out.expr = s(src, "expression").into();
+            let mut f = Fields::new();
+            for (k, v) in src["inputs"].as_object().into_iter().flatten() { f.insert(k.clone(), Value::from_json(v)); }
+            inputs(ctx, &env, "ri", &f);
+        }
+        "task" => {
+            let t = proc::task(h, src["id"].as_i64().context("No task given")?)?;
+            let n = t.model.nodes.iter().find(|n| n.id == t.node).context("This task's step is gone")?;
+            for (k, v) in &t.pvs { env.set("pv", k, v.clone()) }
+            env.set("pp", "initiator", Value::obj("user", &t.initiator));
+            env.set("pp", "id", Value::Int(t.process));
+            env.set("tp", "id", Value::Int(t.id));
+            env.set("tp", "owner", Value::obj("user", &h.user.username));
+            inputs(ctx, &env, "ac", &t.inputs);
+            out.expr = n.form.as_ref().map(form_expr).filter(|e| !e.is_empty()).unwrap_or_else(|| "a!formLayout(label: \"Complete this task\", buttons: a!buttonLayout(primaryButtons: a!buttonWidget(label: \"Done\", submit: true)))".into());
+            out.title = t.name.clone();
+            out.task = Some(t);
+        }
+        "start" => { let o = h.reg.get(s(src, "model")).context("This action isn't here")?; return start_form(h, ctx, &o, src, out) }
+        "record" => {
+            let rt = h.reg.get(s(src, "type")).filter(|o| o.kind == "recordType").context("There is no such record type")?;
+            let t = h.record_table(&Value::obj("recordType", &rt.uuid))?;
+            let r = row(h, &rt.uuid, &src["id"])?.context("This record doesn't exist or you can't see it")?;
+            let id = t.cols.iter().find(|c| c.key).and_then(|c| r.field(&c.name)).cloned().unwrap_or(Value::Null);
+            for d in ["rv", "rp"] { for (k, v) in [("record", r.clone()), ("identifier", id.clone()), ("id", id.clone()), ("type", Value::obj("recordType", &rt.uuid))] { env.set(d, k, v) } }
+            for (k, v) in r.fields().into_iter().flatten() { env.set("rf", k, v.clone()) }
+            let views: Vec<J> = rt.data["views"].as_array().cloned().unwrap_or_default();
+            let v = views.iter().find(|v| v["url"] == src["view"]).or(views.first());
+            if let Some(v) = v { if !s(v, "visible").trim().is_empty() && !ctx.run(s(v, "visible"), &env)?.truthy() { bail!("You don't have permission to see this view") } }
+            out.expr = v.map(|v| s(v, "ui").to_string()).filter(|e| !e.trim().is_empty()).unwrap_or_else(|| summary(&t));
+            out.title = ctx.run(s(&rt.data, "titleExpr"), &env).map(|v| v.to_text()).ok().filter(|t| !t.is_empty()).unwrap_or_else(|| format!("{} {}", rt.name, id.to_text()));
+        }
+        k => bail!("Unknown screen {k}"),
+    }
+    Ok(out)
+}
+fn row(h: &PHost, rt: &str, id: &J) -> Result<Option<Value>> {
+    let mut f = Fields::new();
+    f.insert("recordType".into(), Value::obj("recordType", rt));
+    f.insert("identifier".into(), Value::from_json(id));
+    Ok(papillon_expr::Host::query(h, "queryrecordbyidentifier", &f)?.rows.into_iter().next())
+}
+fn form_expr(f: &papillon_process::model::Form) -> String {
+    if !papillon_process::model::clean(&f.expression).is_empty() { return f.expression.clone() }
+    f.interface.as_ref().map(|i| format!("#\"{i}\"({})", f.inputs.iter().map(|(n, v)| format!("{n}: {v}")).collect::<Vec<_>>().join(", "))).unwrap_or_default()
+}
+fn start_form(h: &PHost, ctx: &Ctx, o: &crate::store::Obj, src: &J, mut out: Screen) -> Result<Screen> {
+    if o.kind != "processModel" { bail!("This isn't a process model") }
+    if h.can(o) < Level::Viewer { bail!("You don't have permission to start {}", o.name) }
+    let m = o.model()?;
+    let mut given = Fields::new();
+    // Record actions pass values in through their context expression
+    if let (Some(rt), Some(a)) = (src["recordType"].as_str().and_then(|r| h.reg.get(r)), src["action"].as_str()) {
+        let act = crate::store::list(&rt.data["actions"], "uuid", a).context("This action isn't here")?;
+        if act["target"] != J::String(o.uuid.clone()) { bail!("This action starts something else") }
+        let e = Env::root();
+        if !src["id"].is_null() { let r = row(h, &rt.uuid, &src["id"])?.context("This record doesn't exist or you can't see it")?; e.set("rv", "record", r.clone()); e.set("rv", "identifier", Value::from_json(&src["id"])); e.set("rp", "id", Value::from_json(&src["id"])); }
+        if !s(&act, "visible").is_empty() && !ctx.run(s(&act, "visible"), &e)?.truthy() { bail!("This action isn't available") }
+        if !s(&act, "context").trim().is_empty() { given = ctx.run(s(&act, "context"), &e)?.fields().cloned().unwrap_or_default() }
+        out.title = if act["titleIsExpr"] == true { ctx.run(s(&act, "title"), &e)?.to_text() } else { s(&act, "title").into() };
+    }
+    if out.title.is_empty() { out.title = o.name.clone() }
+    let pvs = papillon_process::Engine::initial_pvs(&m, &given).into_iter().filter(|(k, _)| m.pvs.iter().any(|p| p.name == *k && p.parameter)).collect::<Fields>();
+    inputs(ctx, &out.env, "pv", &pvs);
+    out.expr = m.start_form.as_ref().map(form_expr).filter(|e| !e.is_empty()).unwrap_or_else(|| "a!formLayout(label: \"Start this process?\", buttons: a!buttonLayout(primaryButtons: a!buttonWidget(label: \"Start\", submit: true)))".into());
+    out.start = Some((o.uuid.clone(), pvs));
+    Ok(out)
+}
+fn list_expr(o: &crate::store::Obj) -> String {
+    let t = s(&o.data, "listExpr").trim().to_string();
+    // A designed list shows its own grid, but leaves the data to the platform
+    if let Some(i) = t.find('(').filter(|_| t.contains("recordGridField") || t.starts_with("a!gridField")) {
+        let data = if s(&o.data, "filterExpr").trim().is_empty() { format!("#\"{}{}\"", crate::store::TYPE, o.uuid) } else { format!("a!recordData(recordType: #\"{}{}\", filters: {})", crate::store::TYPE, o.uuid, s(&o.data, "filterExpr").trim().trim_start_matches('=')) };
+        if !t.contains("data:") { return format!("{}(label: \"{}\", showSearchBox: true, data: {data}, {}", &t[..i], o.data["plural"].as_str().unwrap_or("").replace('"', "\"\""), &t[i + 1..]) }
+        return t;
+    }
+    auto_list(o)
+}
+fn fields_of(o: &crate::store::Obj) -> Vec<(String, String, bool)> { o.data["fields"].as_array().into_iter().flatten().filter(|f| f["custom"] != true).map(|f| (s(f, "uuid").into(), if s(f, "label").is_empty() { s(f, "name").into() } else { s(f, "label").into() }, f["key"] == true)).collect() }
+fn auto_list(o: &crate::store::Obj) -> String {
+    let cols: Vec<String> = fields_of(o).iter().take(8).enumerate().map(|(i, (u, l, _))| { let f = format!("#\"{}{}/{u}\"", crate::store::FIELD, o.uuid); let v = if i == 0 { format!("a!linkField(links: a!recordLink(label: fv!row[{f}], recordType: #\"{}{}\", identifier: fv!identifier))", crate::store::TYPE, o.uuid) } else { format!("fv!row[{f}]") }; format!("a!gridColumn(label: \"{}\", sortField: {f}, value: {v})", l.replace('"', "\"\"")) }).collect();
+    format!("a!gridField(label: \"{}\", showSearchBox: true, data: #\"{}{}\", pageSize: 25, columns: {{{}}})", o.data["plural"].as_str().unwrap_or("").replace('"', "\"\""), crate::store::TYPE, o.uuid, cols.join(", "))
+}
+fn summary(t: &records::Table) -> String { format!("a!sectionLayout(contents: a!columnsLayout(columns: {{a!columnLayout(contents: {{{}}})}}))", t.cols.iter().map(|c| format!("a!textField(label: \"{}\", labelPosition: \"ADJACENT\", readOnly: true, value: rv!record[\"{}\"])", c.name.replace('"', ""), c.name.replace('"', ""))).collect::<Vec<_>>().join(", ")) }
+
+/// Pages this person can see, with nested groups flattened.
+pub fn pages(h: &PHost, ctx: &Ctx, list: &J) -> Vec<J> {
+    let mut out = vec![];
+    for p in list.as_array().into_iter().flatten() {
+        let v = s(p, "visible");
+        // A visibility rule that fails hides the page
+        if !v.trim().is_empty() && !ctx.run(v, &Env::root()).is_ok_and(|x| x.truthy()) { continue }
+        let mut p = p.clone();
+        if s(&p, "name").starts_with('=') || s(&p, "name").starts_with("#\"") { p["name"] = json!(ctx.run(s(&p, "name"), &Env::root()).map(|v| v.to_text()).unwrap_or_default()) }
+        if p["children"].as_array().is_some_and(|c| !c.is_empty()) { out.extend(pages(h, ctx, &p["children"])) } else { out.push(p) }
+    }
+    out
+}
+
+/// Turns an evaluated interface into JSON for the browser. Code never leaves the server.
+fn view(h: &PHost, v: &Value) -> J {
+    match v {
+        Value::List(l) => J::Array(l.iter().map(|x| view(h, x)).collect()),
+        Value::Map(m) | Value::Typed(_, m) => J::Object(m.iter().filter(|(k, _)| *k != "#scope").map(|(k, v)| (k.clone(), if let Value::Func(_) = v { json!(true) } else { view(h, v) })).collect()),
+        Value::Obj(o) => {
+            let label = match o.kind.as_str() {
+                "user" => papillon_expr::Host::system(h, "user", &[v.clone(), Value::text("firstName")]).and_then(|r| r.ok()).map(|f| format!("{} {}", f.to_text(), papillon_expr::Host::system(h, "user", &[v.clone(), Value::text("lastName")]).and_then(|r| r.ok()).map(|x| x.to_text()).unwrap_or_default()).trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| o.id.clone()),
+                "document" => papillon_expr::Host::system(h, "document", &[v.clone(), Value::text("name")]).and_then(|r| r.ok()).map(|x| x.to_text()).unwrap_or_default(),
+                _ => h.reg.get(&o.id).map(|x| x.name.clone()).unwrap_or_else(|| o.id.clone()),
+            };
+            json!({ "$obj": o.kind, "id": o.id, "label": label })
+        }
+        v => v.to_json(),
+    }
+}
+fn find(v: &Value, id: &str) -> Option<Value> {
+    match v {
+        Value::List(l) => l.iter().find_map(|x| find(x, id)),
+        Value::Map(m) => if m.get("#id").is_some_and(|x| x.to_text() == id) { Some(v.clone()) } else { m.values().find_map(|x| find(x, id)) },
+        _ => None,
+    }
+}
+fn kind(v: &Value) -> String { v.field("#t").map(|t| t.to_text()).unwrap_or_default() }
+fn on(v: &Value, k: &str) -> bool { v.field(k).is_some_and(|x| x.truthy()) }
+
+/// Problems that stop a form from being submitted.
+fn problems(v: &Value, out: &mut Vec<J>) {
+    match v {
+        Value::List(l) => l.iter().for_each(|x| problems(x, out)),
+        Value::Map(m) => {
+            if let Some(id) = m.get("#id") {
+                let mut say = |t: String| out.push(json!({ "id": id.to_text(), "message": t }));
+                if on(v, "required") && !on(v, "readOnly") && !on(v, "disabled") && m.contains_key("saveInto") && m.get("value").is_none_or(|x| x.is_empty()) { say(m.get("requiredMessage").map(|x| x.to_text()).filter(|x| !x.is_empty()).unwrap_or_else(|| format!("{} is required", m.get("label").map(|l| l.to_text()).filter(|l| !l.is_empty()).unwrap_or("This field".into())))) }
+                for x in m.get("validations").map(|x| x.items()).unwrap_or_default() { let t = x.field("message").cloned().unwrap_or(x).to_text(); if !t.is_empty() { say(t) } }
+            }
+            m.iter().filter(|(k, _)| *k != "validations").for_each(|(_, x)| problems(x, out));
+        }
+        _ => {}
+    }
+}
+/// Reads a browser value as the component's type, refusing choices that weren't offered.
+fn incoming(c: &Value, v: &J) -> Result<Value> {
+    let k = kind(c);
+    let ty = match k.as_str() { "integerField" => "Integer", "floatingPointField" => "Decimal", "dateField" => "Date", "dateTimeField" => "DateTime", "toggleField" | "booleanCheckboxField" => "Boolean", "textField" | "paragraphField" | "encryptedTextField" | "styledTextEditorField" | "barcodeField" => "Text", _ => "" };
+    if !ty.is_empty() { let x = Value::from_json(v); return Ok(if x.is_empty() { Value::Null } else { x.cast(ty)? }) }
+    if k.contains("dropdownField") || k.contains("DropdownField") || k.starts_with("radioButtonField") || k.starts_with("checkboxField") || k == "cardChoiceField" {
+        let n = c.field("choiceValues").or(c.field("data")).map(|v| v.items()).unwrap_or_default();
+        let many = k.starts_with("checkbox") || k.starts_with("multiple");
+        let ix: Vec<i64> = match v { J::Array(a) => a.iter().filter_map(|x| x.as_i64()).collect(), J::Null => vec![], x => x.as_i64().into_iter().collect() };
+        if k.ends_with("ByIndex") { let l = ix.into_iter().map(Value::Int).collect::<Vec<_>>(); return Ok(if many { Value::list(l) } else { l.into_iter().next().unwrap_or(Value::Null) }) }
+        let mut l = vec![];
+        for i in ix { let x = n.get((i - 1).max(0) as usize).cloned().context("That isn't one of the choices")?; l.push(if k == "cardChoiceField" { x.field("id").cloned().unwrap_or(x) } else { x }) }
+        return Ok(if many { if l.is_empty() { Value::Null } else { Value::list(l) } } else { l.into_iter().next().unwrap_or(Value::Null) });
+    }
+    if k.starts_with("pickerField") { let a = v.as_array().cloned().unwrap_or_default(); let l: Vec<Value> = a.iter().map(Value::from_json).filter(|x| matches!(x, Value::Obj(o) if matches!(o.kind.as_str(), "user" | "group" | "document" | "folder"))).collect(); return Ok(if l.is_empty() { Value::Null } else if l.len() == 1 { l.into_iter().next().unwrap() } else { Value::list(l) }) }
+    if k == "fileUploadField" || k == "signatureField" { let l: Vec<Value> = v.as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(|x| Value::obj("document", x)).collect(); return Ok(if l.is_empty() { Value::Null } else if l.len() == 1 { l[0].clone() } else { Value::list(l) }) }
+    if k == "gridField" { return Ok(Value::from_json(v)) }
+    Ok(c.field("value").cloned().unwrap_or(Value::Null))
+}
+
+fn show(h: &PHost, ctx: &Ctx, scr: &Screen) -> Result<(Value, J)> { let v = ctx.run(&scr.expr, &scr.env)?; let j = view(h, &v); Ok((v, j)) }
+
+/// Opens a screen and remembers it. Returns its id, title and contents.
+pub fn open(h: &PHost, src: &J) -> Result<J> {
+    let ctx = Ctx::new(h);
+    let scr = screen(h, &ctx, src)?;
+    let (_, j) = show(h, &ctx, &scr)?;
+    let id = crate::auth::token();
+    h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + interval '12 hours')", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json()])?;
+    Ok(json!({ "screen": id, "title": scr.title, "ui": j, "record": record_meta(h, &ctx, src, &scr.env) }))
+}
+/// Views and actions around a record or record list, limited to what this person may use.
+fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> J {
+    let rt = match s(src, "kind") {
+        "record" => h.reg.get(s(src, "type")),
+        "page" => h.reg.named_site(s(src, "site")).and_then(|o| pages(h, ctx, &o.data["pages"]).into_iter().find(|p| p["url"] == src["page"])).and_then(|p| h.reg.get(p["target"].as_str()?)),
+        _ => None,
+    };
+    let Some(rt) = rt.filter(|o| o.kind == "recordType") else { return J::Null };
+    let list = s(src, "kind") == "page";
+    let show = |e: &str| e.trim().is_empty() || ctx.run(e, env).is_ok_and(|v| v.truthy());
+    let actions: Vec<J> = rt.data["actions"].as_array().into_iter().flatten().filter(|a| (a["list"] == true) == list && a["target"].as_str().and_then(|t| h.reg.get(t)).is_some_and(|o| h.can(&o) >= Level::Viewer) && show(s(a, "visible"))).map(|a| json!({ "uuid": a["uuid"], "target": a["target"], "title": if a["titleIsExpr"] == true { ctx.run(s(a, "title"), env).map(|v| v.to_text()).unwrap_or_default() } else { s(a, "title").into() } })).collect();
+    let views: Vec<J> = rt.data["views"].as_array().into_iter().flatten().filter(|v| !list && show(s(v, "visible"))).map(|v| { let n = s(v, "name"); json!({ "url": v["url"], "name": ctx.run(n, env).map(|x| x.to_text()).ok().filter(|x| !x.is_empty()).unwrap_or_else(|| if n.contains("SummaryViewName") { "Summary".into() } else { s(v, "url").into() }) }) }).collect();
+    json!({ "type": rt.uuid, "actions": actions, "views": views })
+}
+
+/// Handles one click or change: runs its saves, then evaluates the screen again.
+pub fn event(h: &PHost, ev: &J) -> Result<J> {
+    let id = s(ev, "screen");
+    let r = h.c.borrow_mut().query_opt("select source,state from pp_ui where id=$1 and username=$2 and expires > now() for update", &[&id, &h.user.username])?.context("This screen has expired. Reload the page")?;
+    let (src, st): (J, J) = (r.get(0), r.get(1));
+    let ctx = Ctx::with_state(h, UiState::from_json(&st));
+    let scr = screen(h, &ctx, &src)?;
+    let (tree, _) = show(h, &ctx, &scr)?;
+    let c = find(&tree, s(ev, "id")).context("That control is no longer on the screen")?;
+    if on(&c, "disabled") || on(&c, "readOnly") { bail!("This control can't be changed") }
+    let store = |h: &PHost| -> Result<()> { h.c.borrow_mut().execute("update pp_ui set state=$2 where id=$1", &[&id, &ctx.ui.borrow().to_json()])?; Ok(()) };
+    let mut submit = false;
+    if let Some(g) = ev["grid"].as_object() {
+        // Paging, sorting and searching a grid
+        let scope = c.field("#scope").map(|x| x.to_text()).context("That grid can't be changed")?;
+        let mut ui = ctx.ui.borrow_mut();
+        let m = ui.vars.entry(scope).or_default();
+        if let Some(n) = g.get("start").and_then(|x| x.as_i64()) { m.insert("start".into(), (Value::Int(n.max(1)), 1)); }
+        if let Some(t) = g.get("search").and_then(|x| x.as_str()) { m.insert("search".into(), (Value::text(t), 1)); m.insert("start".into(), (Value::Int(1), 1)); }
+        if let Some(i) = g.get("sort").and_then(|x| x.as_i64()) {
+            let col = c.field("columns").map(|v| v.items()).unwrap_or_default().get(i.max(0) as usize).cloned().context("No such column")?;
+            let f: Fields = [("#t".to_string(), Value::text("sortInfo")), ("field".to_string(), col.field("sortField").cloned().context("This column can't be sorted")?), ("ascending".to_string(), Value::Bool(g.get("asc").and_then(|x| x.as_bool()).unwrap_or(true)))].into_iter().collect();
+            m.insert("sort".into(), (Value::map(f), 1));
+        }
+    } else {
+        submit = on(&c, "submit") || kind(&c) == "submitLink";
+        if submit && c.field("validate").is_none_or(|v| v.truthy()) { let mut p = vec![]; problems(&tree, &mut p); if !p.is_empty() { return Ok(json!({ "problems": p })) } }
+        let v = incoming(&c, &ev["value"])?;
+        let which = if kind(&c) == "gridField" { "selectionSaveInto" } else { "saveInto" };
+        if let Some(Value::Func(f)) = c.field(which) { if let Closure::Lazy(e, en) = &**f { ctx.exec_saves(e, en, &v)? } }
+        else if !submit && kind(&c) != "buttonWidget" && kind(&c) != "dynamicLink" { bail!("This control doesn't save anything") }
+    }
+    if submit {
+        if let Some(t) = &scr.task { proc::complete(h, t, saved(&ctx, "ac", &t.inputs))?; }
+        if let Some((m, pv)) = &scr.start { let o = h.reg.get(m).context("This action isn't here")?; proc::start(h, &o, &saved(&ctx, "pv", pv), None)?; }
+        if scr.task.is_some() || scr.start.is_some() { h.c.borrow_mut().execute("delete from pp_ui where id=$1", &[&id])?; return Ok(json!({ "done": true })) }
+    }
+    let (_, j) = show(h, &ctx, &scr)?;
+    store(h)?;
+    Ok(json!({ "ui": j, "title": scr.title }))
+}
+impl crate::store::Registry { pub fn named_site(&self, url: &str) -> Option<crate::store::Obj> { self.of("site").into_iter().find(|o| o.data["urlStub"] == url) } }

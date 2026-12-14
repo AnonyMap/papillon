@@ -3,4 +3,32 @@ name = "papillon-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[[bin]]
+name = "papillon"
+path = "src/main.rs"
+
 [dependencies]
+papillon-expr.workspace = true
+papillon-package.workspace = true
+papillon-process.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+indexmap.workspace = true
+roxmltree.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+argon2 = { version = "0.5", features = ["std"] }
+axum = { version = "0.8", features = ["multipart"] }
+base64 = "0.22"
+chacha20poly1305 = "0.10"
+clap = { version = "4", features = ["derive", "env"] }
+hostname = "0.4"
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "rustls-tls"] }
+postgres = { version = "0.19", features = ["with-serde_json-1", "with-chrono-0_4"] }
+r2d2 = "0.8"
+r2d2_postgres = "0.18"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "time"] }
+ureq = { version = "2", features = ["json"] }

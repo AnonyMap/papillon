@@ -116,7 +116,8 @@ pub trait Host {
     /// Turns a record field or relationship reference into field names to follow.
     fn field_path(&self, _id: &str) -> Option<Vec<String>> { None }
     fn query(&self, _kind: &str, _args: &Fields) -> Result<QueryResult> { Err(ExprError::new("Queries aren't available here")) }
-    fn native(&self, rule: &RuleDef, _args: &Fields) -> Result<Value> { Err(ExprError::new(format!("{} can't run here", rule.name))) }
+    /// Runs an integration. `saving` is false while only displaying something.
+    fn native(&self, rule: &RuleDef, _args: &Fields, _saving: bool) -> Result<Value> { Err(ExprError::new(format!("{} can't run here", rule.name))) }
     /// Runs a smart service such as a!writeRecords or a!startProcess.
     fn service(&self, name: &str, _args: &Fields) -> Result<Value> { Err(ExprError::new(format!("a!{name}() isn't supported yet"))) }
     /// Platform functions such as user() and isusermemberofgroup(). None means unknown.
@@ -379,7 +380,7 @@ impl<'h> Ctx<'h> {
         }
         match &r.body {
             Body::Const(v) => Ok(v.clone()),
-            Body::Native => self.host.native(r, &native),
+            Body::Native => self.host.native(r, &native, self.saving.get()),
             Body::Expr(b) => self.eval(b, &inner).map_err(|x| ExprError { message: if x.message.contains(" [in ") { x.message } else { format!("{} [in {}]", x.message, r.name) }, span: Some((0, 0)) }).map_err(|mut x| { x.span = None; x }),
         }
     }
@@ -398,7 +399,7 @@ impl<'h> Ctx<'h> {
                     native.insert(p.clone(), v.clone());
                     inner.set("ri", p, v);
                 }
-                match &r.body { Body::Const(v) => Ok(v.clone()), Body::Native => self.host.native(&r, &native), Body::Expr(b) => self.eval(b, &inner) }
+                match &r.body { Body::Const(v) => Ok(v.clone()), Body::Native => self.host.native(&r, &native, self.saving.get()), Body::Expr(b) => self.eval(b, &inner) }
             }
             Closure::Builtin(n) => {
                 let a: Vec<Arg> = args.into_iter().map(|v| Arg { name: None, value: lit(v) }).collect();
@@ -601,6 +602,13 @@ impl<'h> Ctx<'h> {
             q.insert("pagingInfo".into(), Value::map(p));
             if let Some(s) = saved("search") { q.insert("searchText".into(), s); }
             q.insert("fetchTotalCount".into(), Value::Bool(true));
+            if !q.contains_key("fields") {
+                let mut want = vec![];
+                for c in f.get("columns").map(|v| v.items()).unwrap_or_default() {
+                    if let Some(Value::Func(c)) = c.field("value") { if let Closure::Lazy(x, _) = &**c { self.record_fields(x, &mut want); } }
+                }
+                q.insert("fields".into(), Value::list(want));
+            }
             self.host.query("queryrecordtype", &q)?
         } else if let (Some(d), Some(t)) = (data.field("data"), data.field("totalCount")) {
             QueryResult { rows: d.items(), total: t.int().unwrap_or(0), start: data.field("startIndex").and_then(|v| v.int()).unwrap_or(1), batch: page_size, ids: data.field("identifiers").map(|v| v.items()).unwrap_or_default(), sort: Value::Null }
@@ -651,6 +659,17 @@ impl<'h> Ctx<'h> {
         f.insert("batch".into(), Value::Int(page_size));
         f.insert("#scope".into(), Value::text(scope));
         Ok(Value::map(f))
+    }
+
+    /// Collects every record field an expression mentions.
+    fn record_fields(&self, e: &Arc<Expr>, out: &mut Vec<Value>) {
+        let mut add = |v: Option<Value>| if let Some(v @ Value::Obj(_)) = v { if matches!(&v, Value::Obj(o) if o.kind == "recordField" || o.kind == "recordRelationship") { out.push(v) } };
+        walk(e, &mut |x| match &x.kind {
+            ExprKind::Ref(id) if id.contains("record-") => add(self.host.stored_ref(id)),
+            ExprKind::Name(d, n) if d == "recordtype" => add(self.host.name_ref(d, n)),
+            ExprKind::Dot(..) => if let Some((d, r)) = record_chain(x) { add(self.host.name_ref(&d, &r)) },
+            _ => {}
+        });
     }
 
     fn run_decision(&self, def: &Value, inputs: &Value, env: &Env) -> Result<Value> {

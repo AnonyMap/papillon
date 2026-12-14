@@ -12,7 +12,7 @@ papillon-expr = { path = "crates/expr" }
 papillon-package = { path = "crates/package" }
 papillon-process = { path = "crates/process" }
 anyhow = "1"
-chrono = "0.4"
+chrono = { version = "0.4", features = ["serde"] }
 indexmap = "2"
 roxmltree = "0.20"
 serde = { version = "1", features = ["derive"] }

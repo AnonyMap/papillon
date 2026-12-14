@@ -1,0 +1,375 @@
+//! HTTP: sign-in, routing, the deployment API, Web APIs and health.
+//! Requests are handled on blocking threads, because the database client is synchronous.
+use crate::auth::{self, Level, Login, User};
+use crate::host::PHost;
+use crate::{admin, deploy, studio, ui, App};
+use anyhow::{anyhow, Context, Result};
+use axum::body::{Body, Bytes};
+use axum::extract::{ConnectInfo, FromRequest, Multipart, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
+use axum::response::Response;
+use papillon_expr::value::Fields;
+use papillon_expr::{Ctx, Env, Value};
+use serde_json::{json, Value as J};
+use std::sync::atomic::Ordering;
+
+#[derive(Debug)]
+pub struct Http(pub u16, pub String);
+impl std::fmt::Display for Http { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str(&self.1) } }
+impl std::error::Error for Http {}
+pub fn deny<T>(code: u16, m: impl Into<String>) -> Result<T> { Err(anyhow!(Http(code, m.into()))) }
+
+pub struct Part { pub name: String, pub file: Option<String>, pub bytes: Bytes }
+pub struct Req { pub method: Method, pub path: String, pub query: String, pub headers: HeaderMap, pub body: Bytes, pub parts: Vec<Part>, pub ip: String }
+impl Req {
+    pub fn header(&self, k: &str) -> &str { self.headers.get(k).and_then(|v| v.to_str().ok()).unwrap_or("") }
+    pub fn json(&self) -> Result<J> { if self.body.is_empty() { return Ok(json!({})) } serde_json::from_slice(&self.body).map_err(|e| anyhow!(Http(400, format!("The request isn't valid JSON: {e}")))) }
+    pub fn q(&self, k: &str) -> Option<String> { query(&self.query).into_iter().find(|(a, _)| a == k).map(|x| x.1) }
+    fn part(&self, n: &str) -> Option<&Part> { self.parts.iter().find(|p| p.name == n) }
+    fn base(&self, app: &App) -> String { let u = app.cfg.get("server.url"); if u.is_empty() { format!("http://{}", self.header("host")) } else { u.trim_end_matches('/').into() } }
+}
+fn unescape(s: &str, plus: bool) -> String {
+    let b = s.as_bytes(); let (mut o, mut i) = (vec![], 0);
+    while i < b.len() { match b[i] { b'%' if i + 2 < b.len() + 0 && s.get(i + 1..i + 3).is_some_and(|h| u8::from_str_radix(h, 16).is_ok()) => { o.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap()); i += 3 } b'+' if plus => { o.push(b' '); i += 1 } c => { o.push(c); i += 1 } } }
+    String::from_utf8_lossy(&o).into_owned()
+}
+fn query(q: &str) -> Vec<(String, String)> { q.split('&').filter(|p| !p.is_empty()).map(|p| { let (k, v) = p.split_once('=').unwrap_or((p, "")); (unescape(k, true), unescape(v, true)) }).collect() }
+
+pub struct Resp { pub code: u16, pub headers: Vec<(String, String)>, pub body: Vec<u8> }
+impl Resp {
+    pub fn json(j: J) -> Self { Resp::bytes("application/json", j.to_string().into_bytes()) }
+    pub fn text(t: impl Into<String>) -> Self { Resp::bytes("text/plain; charset=utf-8", t.into().into_bytes()) }
+    pub fn bytes(ty: &str, body: Vec<u8>) -> Self { Resp { code: 200, headers: vec![("content-type".into(), ty.into())], body } }
+    pub fn with(mut self, k: &str, v: impl Into<String>) -> Self { self.headers.push((k.into(), v.into())); self }
+    pub fn code(mut self, c: u16) -> Self { self.code = c; self }
+    pub fn file(self, name: &str) -> Self { let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "-_. ".contains(c) { c } else { '_' }).collect(); self.with("content-disposition", format!("attachment; filename=\"{safe}\"")) }
+}
+
+const WEB: &[(&str, &str, &str)] = &[
+    ("app.css", "text/css", include_str!("../../../web/app.css")),
+    ("core.js", "text/javascript", include_str!("../../../web/core.js")),
+    ("render.js", "text/javascript", include_str!("../../../web/render.js")),
+    ("run.js", "text/javascript", include_str!("../../../web/run.js")),
+    ("studio.js", "text/javascript", include_str!("../../../web/studio.js")),
+    ("designer.js", "text/javascript", include_str!("../../../web/designer.js")),
+    ("modeler.js", "text/javascript", include_str!("../../../web/modeler.js")),
+    ("admin.js", "text/javascript", include_str!("../../../web/admin.js")),
+    ("logo.svg", "image/svg+xml", include_str!("../../../web/logo.svg")),
+];
+const INDEX: &str = include_str!("../../../web/index.html");
+
+pub async fn serve(app: &'static App, addr: &str) -> Result<()> {
+    let l = tokio::net::TcpListener::bind(addr).await.with_context(|| format!("Can't listen on {addr}. Is something else using it?"))?;
+    app.log.info(&format!("node {} ({}) listening on http://{addr}", app.cfg.node(), app.cfg.get("node.roles")));
+    let max = app.cfg.int("upload.max-mb") as usize * (1 << 20) + (1 << 20);
+    let r = axum::Router::new().fallback(entry).layer(axum::extract::DefaultBodyLimit::max(max)).with_state(app);
+    axum::serve(l, r.into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(stop(app)).await?;
+    Ok(())
+}
+async fn stop(app: &'static App) {
+    let mut t = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
+    tokio::select! { _ = t.recv() => {} _ = tokio::signal::ctrl_c() => {} }
+    let s = app.cfg.int("server.drain-seconds");
+    app.draining.store(true, Ordering::SeqCst);
+    app.log.info(&format!("stopping: reporting not ready for {s} seconds, then finishing open requests"));
+    tokio::time::sleep(std::time::Duration::from_secs(s)).await;
+}
+
+async fn entry(State(app): State<&'static App>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, req: Request) -> Response {
+    let t = std::time::Instant::now();
+    let (method, uri, headers) = (req.method().clone(), req.uri().clone(), req.headers().clone());
+    let path = uri.path().to_string();
+    // Liveness must not depend on the database or on free threads
+    if path == "/health/live" { return build(Resp::json(json!({ "status": "UP" })), false) }
+    let ip = if app.cfg.on("server.trusted-proxy") { headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit(',').next()).map(|s| s.trim().to_string()) } else { None }.unwrap_or_else(|| peer.ip().to_string());
+    let multi = headers.get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|c| c.starts_with("multipart/form-data"));
+    let (mut body, mut parts) = (Bytes::new(), vec![]);
+    let read: std::result::Result<(), String> = async {
+        if multi {
+            let mut m = Multipart::from_request(req, &()).await.map_err(|e| e.to_string())?;
+            while let Some(f) = m.next_field().await.map_err(|e| e.body_text())? { let (name, file) = (f.name().unwrap_or("").to_string(), f.file_name().map(Into::into)); parts.push(Part { name, file, bytes: f.bytes().await.map_err(|e| e.body_text())? }) }
+        } else { body = Bytes::from_request(req, &()).await.map_err(|e| e.body_text())? }
+        Ok(())
+    }.await;
+    let https = app.cfg.get("server.url").starts_with("https");
+    if let Err(e) = read { return build(Resp::json(json!({ "error": format!("Couldn't read the request: {e}") })).code(if e.contains("length limit") { 413 } else { 400 }), https) }
+    let m = method.clone();
+    let p2 = path.clone();
+    let r = tokio::task::spawn_blocking(move || {
+        let r = Req { method, path: unescape(uri.path(), false), query: uri.query().unwrap_or("").into(), headers, body, parts, ip };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| route(app, &r))).unwrap_or_else(|_| Err(anyhow!(Http(500, "Something went wrong. The server log has the details".into()))))
+    }).await.unwrap_or_else(|e| Err(anyhow!("{e}")));
+    let resp = r.unwrap_or_else(|e| failure(app, &p2, e));
+    app.requests.fetch_add(1, Ordering::Relaxed);
+    app.request_ms.fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
+    if t.elapsed().as_secs() >= 5 { app.log.warn(&format!("slow request: {m} {path} took {:.1}s", t.elapsed().as_secs_f32())) }
+    build(resp, https)
+}
+fn failure(app: &App, path: &str, e: anyhow::Error) -> Resp {
+    if let Some(Http(c, m)) = e.downcast_ref::<Http>() { if *c >= 500 { app.log.error(&format!("{path}: {m}")) } return Resp::json(json!({ "error": m })).code(*c) }
+    if e.chain().any(|x| x.is::<postgres::Error>() || x.is::<r2d2::Error>()) {
+        app.log.error(&format!("{path}: {e:#}"));
+        return Resp::json(json!({ "error": "The database had a problem with this request. The server log has the details" })).code(if e.chain().any(|x| x.is::<r2d2::Error>()) { 503 } else { 500 });
+    }
+    Resp::json(json!({ "error": format!("{e:#}"), "at": e.downcast_ref::<papillon_expr::ExprError>().and_then(|x| x.span).map(|s| [s.0, s.1]) })).code(400)
+}
+fn build(r: Resp, https: bool) -> Response {
+    let mut b = Response::builder().status(StatusCode::from_u16(r.code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR));
+    let h = b.headers_mut().unwrap();
+    for (k, v) in &r.headers { if let (Ok(k), Ok(v)) = (axum::http::HeaderName::try_from(k.as_str()), HeaderValue::from_str(v)) { h.append(k, v); } }
+    h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    h.insert("referrer-policy", HeaderValue::from_static("same-origin"));
+    if !h.contains_key("content-security-policy") { h.insert("content-security-policy", HeaderValue::from_static("default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; frame-src https:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'")); }
+    if !h.contains_key("cache-control") { h.insert("cache-control", HeaderValue::from_static("no-store")); }
+    if https { h.insert("strict-transport-security", HeaderValue::from_static("max-age=31536000")); }
+    b.body(Body::from(r.body)).unwrap()
+}
+
+fn cookie(r: &Req) -> Option<String> { r.headers.get_all("cookie").iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).find_map(|p| p.trim().strip_prefix("papillon_session=").map(Into::into)) }
+/// Who is asking, from an API key or a browser session. The second value is the session's CSRF token.
+fn who(app: &App, r: &Req) -> Result<Option<(User, Option<String>)>> {
+    let key = if !r.header("appian-api-key").is_empty() { r.header("appian-api-key") } else { r.header("authorization").strip_prefix("Bearer ").unwrap_or("") };
+    let mut c = app.pool.get()?;
+    if !key.is_empty() { return Ok(auth::api_key(&mut c, key)?.map(|u| (u, None))) }
+    Ok(match cookie(r) { Some(t) => auth::session(&mut c, &t)?.map(|(u, c)| (u, Some(c))), None => None })
+}
+/// Runs `f` in one transaction: everything it does is kept, or nothing is.
+pub fn tx<T>(app: &App, u: &User, f: impl FnOnce(&PHost) -> Result<T>) -> Result<T> { let h = PHost::new(app, app.pool.get()?, u.clone())?; h.begin()?; let r = f(&h)?; h.commit()?; Ok(r) }
+
+fn route(app: &'static App, r: &Req) -> Result<Resp> {
+    let seg: Vec<&str> = r.path.split('/').filter(|s| !s.is_empty()).collect();
+    let get = r.method == Method::GET || r.method == Method::HEAD;
+    match seg.as_slice() {
+        [] => return Ok(Resp::text("").code(302).with("location", "/suite/")),
+        ["health", "ready"] => return Ok(ready(app)),
+        ["metrics"] => return metrics(app),
+        ["suite", "static", f] => return WEB.iter().find(|w| w.0 == *f).map(|w| Resp::bytes(w.1, w.2.into()).with("cache-control", "no-cache")).map_or_else(|| deny(404, "Not found"), Ok),
+        ["suite", "api", "login"] if r.method == Method::POST => return sign_in(app, r),
+        ["suite", "deployment-management", v, rest @ ..] => return deployments(app, r, v, rest),
+        ["suite", "webapi", rest @ ..] => return web_api(app, r, &rest.join("/")),
+        ["suite", "api", ..] => {}
+        ["suite", ..] if get => return Ok(Resp::bytes("text/html; charset=utf-8", INDEX.into())),
+        _ => return deny(404, "Not found"),
+    }
+    let Some((u, csrf)) = who(app, r)? else { return deny(401, "Please sign in") };
+    if let (false, Some(t)) = (get, &csrf) { if r.header("x-csrf") != t { return deny(403, "This page is out of date. Reload it and try again") } }
+    let rest = &seg[2..];
+    if u.must_change && !matches!(rest, ["me"] | ["logout"] | ["password"]) { return deny(403, "Choose a new password first") }
+    let ok = || Ok(Resp::json(json!({ "ok": true })));
+    match (r.method.as_str(), rest) {
+        ("GET", ["me"]) => Ok(Resp::json(json!({ "user": u, "csrf": csrf, "version": env!("CARGO_PKG_VERSION") }))),
+        ("POST", ["logout"]) => { if let Some(t) = cookie(r) { app.pool.get()?.execute("delete from pp_session where hash=$1", &[&auth::sha(&t)])?; } Ok(Resp::json(json!({ "ok": true })).with("set-cookie", "papillon_session=; Path=/suite; Max-Age=0")) }
+        ("POST", ["password"]) => {
+            let j = r.json()?;
+            let mut c = app.pool.get()?;
+            // Goes through the normal sign-in check, so guesses here are limited too
+            let Login::Ok { token, .. } = auth::login(&mut c, &u.username, j["old"].as_str().unwrap_or(""), &r.ip, 1)? else { return deny(400, "The current password isn't right") };
+            if j["old"] == j["new"] { return deny(400, "Choose a password you haven't just used") }
+            let h = auth::hash_password(j["new"].as_str().unwrap_or(""))?;
+            c.execute("update pp_user set password=$2, must_change=false where username=$1", &[&u.username, &h])?;
+            // Sign out everywhere else
+            c.execute("delete from pp_session where username=$1 and (hash=$2 or hash<>$3)", &[&u.username, &auth::sha(&token), &auth::sha(&cookie(r).unwrap_or_default())])?;
+            app.log.audit(&u.username, &r.ip, "password-change", &u.username);
+            ok()
+        }
+        ("GET", ["home"]) => tx(app, &u, |h| {
+            let sites: Vec<J> = h.reg.of("site").iter().filter(|o| h.can(o) >= Level::Viewer).map(|o| json!({ "name": o.data["displayName"], "url": o.data["urlStub"], "description": o.description, "accent": o.data["accentColor"] })).collect();
+            Ok(Resp::json(json!({ "sites": sites, "tasks": tasks(h)? })))
+        }),
+        ("GET", ["tasks"]) => tx(app, &u, |h| Ok(Resp::json(json!(tasks(h)?)))),
+        ("GET", ["site", s]) => tx(app, &u, |h| {
+            let o = h.reg.named_site(s).filter(|o| h.can(o) >= Level::Viewer).ok_or_else(|| anyhow!(Http(404, "There is no site here, or you can't see it".into())))?;
+            let ctx = Ctx::new(h);
+            let pages: Vec<J> = ui::pages(h, &ctx, &o.data["pages"]).iter().map(|p| json!({ "name": p["name"], "url": p["url"] })).collect();
+            Ok(Resp::json(json!({ "name": o.data["displayName"], "pages": pages, "style": o.data })))
+        }),
+        ("POST", ["screen"]) => { let j = r.json()?; Ok(Resp::json(tx(app, &u, |h| ui::open(h, &j))?)) }
+        ("POST", ["event"]) => { let j = r.json()?; Ok(Resp::json(tx(app, &u, |h| ui::event(h, &j))?)) }
+        ("GET", ["people"]) => {
+            let like = format!("%{}%", r.q("q").unwrap_or_default().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+            tx(app, &u, |h| {
+                let mut v: Vec<J> = h.c.borrow_mut().query("select username, trim(first_name || ' ' || last_name) from pp_user where active and (username ilike $1 or first_name || ' ' || last_name ilike $1) order by 1 limit 20", &[&like])?.iter().map(|r| { let (a, b): (String, String) = (r.get(0), r.get(1)); json!({ "$obj": "user", "id": a, "label": if b.is_empty() { a.clone() } else { b } }) }).collect();
+                let q = r.q("q").unwrap_or_default().to_lowercase();
+                v.extend(h.reg.of("group").iter().filter(|g| g.name.to_lowercase().contains(&q)).take(20).map(|g| json!({ "$obj": "group", "id": g.uuid, "label": g.name })));
+                Ok(Resp::json(json!(v)))
+            })
+        }
+        ("POST", ["documents"]) => {
+            let mut ids = vec![];
+            for p in &r.parts {
+                let full = p.file.clone().unwrap_or_else(|| "file".into());
+                let full = full.rsplit(['/', '\\']).next().unwrap_or("file").to_string();
+                let (n, e) = full.rsplit_once('.').unwrap_or((&full, ""));
+                let id = uuid::Uuid::new_v4().to_string();
+                app.pool.get()?.execute("insert into pp_document(id,name,ext,size,bytes,created_by) values ($1,$2,$3,$4,$5,$6)", &[&id, &n, &e, &(p.bytes.len() as i64), &p.bytes.to_vec(), &u.username])?;
+                ids.push(json!({ "id": id, "name": full }));
+            }
+            Ok(Resp::json(json!(ids)))
+        }
+        ("GET", ["documents", id]) => tx(app, &u, |h| {
+            // Documents from packages follow their own security; uploads need their unguessable id
+            if h.reg.get(id).is_some_and(|o| h.can(&o) < Level::Viewer) { return deny(403, "You don't have permission to open this document") }
+            let Some(x) = h.c.borrow_mut().query_opt("select name,ext,bytes from pp_document where id=$1", &[id])? else { return deny(404, "This document doesn't exist") };
+            let e: String = x.get(1);
+            // Only plain image types may open in the page; everything else downloads
+            let t = match e.to_lowercase().as_str() { "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", _ => "application/octet-stream" };
+            let res = Resp::bytes(t, x.get(2));
+            Ok(if t.starts_with("image") { res } else { res.file(&format!("{}.{e}", x.get::<_, String>(0))) })
+        }),
+        (_, ["studio", rest @ ..]) => { if !u.designer() { return deny(403, "Papillon Studio is for designers. Ask an administrator for access") } studio::route(app, r, &u, rest) }
+        (_, ["admin", rest @ ..]) => { if !u.admin() { return deny(403, "Only administrators can open the admin console") } admin::route(app, r, &u, rest) }
+        _ => deny(404, "Not found"),
+    }
+}
+fn tasks(h: &PHost) -> Result<Vec<J>> {
+    let g: Vec<String> = h.user.groups.iter().cloned().collect();
+    Ok(h.c.borrow_mut().query("select t.id,t.name,p.name,t.created_at,p.id from pp_task t join pp_process p on p.id=t.process where t.status in ('assigned','accepted') and exists (select 1 from pp_task_assignee a where a.task=t.id and ((a.kind='user' and lower(a.id)=lower($1)) or (a.kind='group' and a.id=any($2)))) order by t.created_at desc limit 200", &[&h.user.username, &g])?.iter().map(|r| json!({ "id": r.get::<_, i64>(0), "name": r.get::<_, String>(1), "process": r.get::<_, String>(2), "at": r.get::<_, chrono::DateTime<chrono::Utc>>(3) })).collect())
+}
+fn sign_in(app: &App, r: &Req) -> Result<Resp> {
+    // Needing JSON stops other sites from signing people in with a plain form
+    if !r.header("content-type").starts_with("application/json") { return deny(415, "Send JSON") }
+    let j = r.json()?;
+    let name = j["username"].as_str().unwrap_or("").trim().to_string();
+    match auth::login(&mut app.pool.get()?, &name, j["password"].as_str().unwrap_or(""), &r.ip, app.cfg.int("session.hours"))? {
+        Login::Ok { token, csrf, user } => {
+            app.log.audit(&name, &r.ip, "sign-in", "");
+            let sec = if app.cfg.get("server.url").starts_with("https") { "; Secure" } else { "" };
+            Ok(Resp::json(json!({ "user": user, "csrf": csrf })).with("set-cookie", format!("papillon_session={token}; Path=/suite; HttpOnly; SameSite=Lax{sec}")))
+        }
+        Login::Wrong => { app.log.audit(&name, &r.ip, "sign-in-failed", ""); deny(401, "That username and password don't match") }
+        Login::Locked => { app.log.audit(&name, &r.ip, "sign-in-locked", ""); deny(429, "Too many failed attempts. Wait 15 minutes, or ask an administrator to reset the password") }
+    }
+}
+
+fn ready(app: &App) -> Resp {
+    let db = app.pool.get().map_err(|e| e.to_string()).and_then(|mut c| c.simple_query("select 1").map(|_| ()).map_err(|e| e.to_string()));
+    let drain = app.draining.load(Ordering::SeqCst);
+    let up = db.is_ok() && !drain;
+    Resp::json(json!({ "status": if up { "UP" } else { "DOWN" }, "node": app.cfg.node(), "version": env!("CARGO_PKG_VERSION"), "database": if db.is_ok() { "UP" } else { "DOWN" }, "stopping": drain })).code(if up { 200 } else { 503 })
+}
+/// Counts only: nothing here names people, objects or data.
+fn metrics(app: &App) -> Result<Resp> {
+    let mut o = String::new();
+    let mut m = |n: &str, t: &str, h: &str, v: String| o += &format!("# HELP papillon_{n} {h}\n# TYPE papillon_{n} {t}\n{v}");
+    let one = |n: &str, v: i64| format!("papillon_{n} {v}\n");
+    m("requests_total", "counter", "HTTP requests handled by this node", one("requests_total", app.requests.load(Ordering::Relaxed) as i64));
+    m("request_milliseconds_total", "counter", "Time spent on requests", one("request_milliseconds_total", app.request_ms.load(Ordering::Relaxed) as i64));
+    m("log_errors_total", "counter", "Errors written to the server log", one("log_errors_total", app.log.errors.load(Ordering::Relaxed) as i64));
+    let s = app.pool.state();
+    m("db_connections", "gauge", "Open database connections", format!("papillon_db_connections{{state=\"busy\"}} {}\npapillon_db_connections{{state=\"idle\"}} {}\n", s.connections - s.idle_connections, s.idle_connections));
+    let mut c = app.pool.get()?;
+    let mut by = |q: &str, n: &str, l: &str| -> Result<String> { Ok(c.query(q, &[])?.iter().map(|r| format!("papillon_{n}{{{l}=\"{}\"}} {}\n", r.get::<_, String>(0), r.get::<_, i64>(1))).collect()) };
+    let p = by("select s, count(p.id) from unnest(array['active','paused']) s left join pp_process p on p.status=s group by 1", "processes", "status")?;
+    let j = by("select s, count(j.id) from unnest(array['waiting','late','failed']) s left join pp_job j on s = case when j.run_at='infinity' then 'failed' when j.run_at < now() - interval '1 minute' then 'late' else 'waiting' end group by 1", "jobs", "state")?;
+    let n = by("select s, count(n.name) from unnest(array['up','down']) s left join pp_node n on s = case when n.seen_at > now() - interval '30 seconds' then 'up' else 'down' end group by 1", "nodes", "state")?;
+    m("processes", "gauge", "Processes by status, whole cluster", p);
+    m("jobs", "gauge", "Background jobs, whole cluster", j);
+    m("nodes", "gauge", "Cluster nodes", n);
+    Ok(Resp::bytes("text/plain; version=0.0.4", o.into_bytes()))
+}
+
+/// Same addresses, headers and fields as the public deployment API, so existing pipelines work.
+fn deployments(app: &'static App, r: &Req, v: &str, rest: &[&str]) -> Result<Resp> {
+    if !matches!(v, "v1" | "v2" | "v3") { return deny(404, "Use /v1, /v2 or /v3") }
+    let Some((u, csrf)) = who(app, r)? else { return deny(401, "Send an API key in the appian-api-key header, or as a Bearer token") };
+    if !u.admin() { return deny(403, "This API key's user must be an administrator") }
+    let get = r.method == Method::GET;
+    if let (false, Some(t)) = (get, &csrf) { if r.header("x-csrf") != t { return deny(403, "Use an API key") } }
+    let base = format!("{}/suite/deployment-management/{v}", r.base(app));
+    let parse = || -> Result<J> { let p = r.part("json").context("The multipart form needs a part named json")?; serde_json::from_slice(&p.bytes).map_err(|e| anyhow!(Http(400, format!("The json part isn't valid JSON: {e}")))) };
+    // Files are matched by the name given in the json part
+    let file = |j: &J, k: &str| -> Result<Option<Vec<u8>>> { let Some(n) = j[k].as_str().filter(|s| !s.is_empty()) else { return Ok(None) }; r.parts.iter().find(|p| p.file.as_deref() == Some(n) || p.name == n).map(|p| Some(p.bytes.to_vec())).ok_or_else(|| anyhow!(Http(400, format!("{k} names “{n}”, but no file with that name was sent")))) };
+    let text = |b: Option<Vec<u8>>| b.map(|b| String::from_utf8(b).map_err(|_| anyhow!(Http(400, "The customization file must be UTF-8 text".into())))).transpose();
+    let refuse = |j: &J| -> Result<()> {
+        for (k, w) in [("adminConsoleSettingsFileName", "Admin console settings files"), ("pluginsFileName", "Plug-ins"), ("databaseScriptsFileName", "Database scripts"), ("databaseScripts", "Database scripts")] {
+            let given = match &j[k] { J::Null => false, J::String(s) => !s.is_empty(), J::Array(a) => !a.is_empty(), _ => true };
+            if given { return deny(400, if v == "v3" && k == "databaseScripts" { "v3 takes databaseScriptsFileName instead of databaseScripts".to_string() } else { format!("{w} can't be deployed yet. Remove {k} and apply them separately. Nothing was changed") }) }
+        }
+        Ok(())
+    };
+    match (r.method.as_str(), rest) {
+        ("POST", ["inspections"]) => {
+            let j = parse()?; refuse(&j)?;
+            let Some(p) = file(&j, "packageFileName")? else { return deny(400, "packageFileName is required") };
+            let id = deploy::begin(app, "inspection", "Inspection", &u.username, p, text(file(&j, "customizationFileName")?)?)?;
+            Ok(Resp::json(json!({ "uuid": id, "url": format!("{base}/inspections/{id}") })))
+        }
+        ("POST", ["deployments"]) => {
+            let j = parse()?;
+            let name = j["name"].as_str().unwrap_or("").trim().to_string();
+            if name.is_empty() { return deny(400, "name is required") }
+            let id = match r.header("action-type").to_lowercase().as_str() {
+                "" | "import" => {
+                    refuse(&j)?;
+                    let Some(p) = file(&j, "packageFileName")? else { return deny(400, "packageFileName is required") };
+                    deploy::begin(app, "import", &name, &u.username, p, text(file(&j, "customizationFileName")?)?)?
+                }
+                "export" => {
+                    let ids: Vec<String> = j["uuids"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(Into::into)).collect();
+                    if ids.is_empty() { return deny(400, "uuids is required") }
+                    match j["exportType"].as_str() { Some("package") => {} Some("application") => if ids.len() != 1 { return deny(400, "Export one application at a time") }, _ => return deny(400, "exportType must be package or application") }
+                    deploy::begin_export(app, ids, &name, &u.username)?
+                }
+                _ => return deny(400, "Action-Type must be import or export"),
+            };
+            app.log.audit(&u.username, &r.ip, "deployment", &id);
+            Ok(Resp::json(json!({ "uuid": id, "url": format!("{base}/deployments/{id}"), "status": "IN_PROGRESS" })))
+        }
+        ("GET", [w @ ("inspections" | "deployments"), id, more @ ..]) => {
+            let Some(d) = app.pool.get()?.query_opt("select kind,name,status,summary,log,artifact,icf from pp_deployment where id=$1 and (kind='inspection') = $2", &[id, &(*w == "inspections")])? else { return deny(404, "There is no deployment with this UUID") };
+            let (kind, st): (String, String) = (d.get(0), d.get(2));
+            match more {
+                [] if *w == "inspections" => { let mut o = json!({ "status": st }); if st == "FAILED" { o["summary"] = json!({ "problems": { "totalErrors": 1, "totalWarnings": 0, "errors": [{ "errorMessage": d.get::<_, String>(4).trim_start_matches("ERROR").trim() }], "warnings": [] } }) } else { o["summary"] = d.get(3) } Ok(Resp::json(o)) }
+                [] => {
+                    let u = format!("{base}/deployments/{id}");
+                    let mut o = json!({ "status": st, "deploymentLogUrl": format!("{u}/log") });
+                    if kind == "import" { o["summary"] = d.get(3) } else if st == "COMPLETED" { o["packageZip"] = json!(format!("{u}/package-zip")); if !d.get::<_, Option<String>>(6).unwrap_or_default().is_empty() { o["customizationFileTemplate"] = json!(format!("{u}/customization-file-template")) } }
+                    Ok(Resp::json(o))
+                }
+                ["log"] => Ok(Resp::text(d.get::<_, String>(4))),
+                ["package-zip"] if kind == "export" => match d.get::<_, Option<Vec<u8>>>(5) { Some(b) => Ok(Resp::bytes("application/zip", b).file(&format!("{}.zip", d.get::<_, String>(1)))), None => deny(404, "This export has no package") },
+                ["customization-file-template"] if kind == "export" => Ok(Resp::text(d.get::<_, Option<String>>(6).unwrap_or_default()).file("customization.properties")),
+                _ => deny(404, "Not found"),
+            }
+        }
+        _ => deny(404, "Not found"),
+    }
+}
+
+fn web_api(app: &App, r: &Req, path: &str) -> Result<Resp> {
+    let basic = r.header("authorization").strip_prefix("Basic ").and_then(|b| { use base64::Engine; base64::engine::general_purpose::STANDARD.decode(b).ok() }).and_then(|b| String::from_utf8(b).ok());
+    let u = if let Some((n, p)) = basic.as_deref().and_then(|b| b.split_once(':')) {
+        let mut c = app.pool.get()?;
+        match auth::login(&mut c, n, p, &r.ip, 1)? { Login::Ok { token, user, .. } => { c.execute("delete from pp_session where hash=$1", &[&auth::sha(&token)])?; user } Login::Wrong => return deny(401, "That username and password don't match"), Login::Locked => return deny(429, "Too many failed attempts. Try again in 15 minutes") }
+    } else {
+        match who(app, r)? { Some((u, None)) => u, Some((u, Some(t))) => { if r.method != Method::GET && r.header("x-csrf") != t { return deny(401, "Use an API key to call this") } u } None => return deny(401, "Send an API key in the appian-api-key header") }
+    };
+    if u.must_change { return deny(403, "This account must choose a new password first") }
+    tx(app, &u, |h| {
+        // The longest matching address wins; what follows it becomes relativePath
+        let api = h.reg.of("webApi").into_iter().filter(|o| o.data["method"].as_str().unwrap_or("GET").eq_ignore_ascii_case(r.method.as_str())).filter(|o| { let p = o.data["path"].as_str().unwrap_or("").trim_matches('/'); !p.is_empty() && (path == p || path.starts_with(&format!("{p}/"))) }).max_by_key(|o| o.data["path"].as_str().map_or(0, |p| p.len())).filter(|o| h.can(o) >= Level::Viewer);
+        let Some(api) = api else { return deny(404, "There is no Web API at this address") };
+        let env = Env::root();
+        let rel = path[api.data["path"].as_str().unwrap_or("").trim_matches('/').len()..].trim_start_matches('/');
+        let mut q = Fields::new();
+        for (k, v) in query(&r.query) { let x = match q.get(&k) { Some(o) => { let mut l = o.items(); l.push(Value::text(v)); Value::list(l) } None => Value::text(v) }; q.insert(k, x); }
+        let hs: Vec<Value> = r.headers.iter().filter(|(k, _)| !matches!(k.as_str(), "authorization" | "cookie" | "appian-api-key")).map(|(k, v)| Value::map([("name".to_string(), Value::text(k.as_str())), ("value".to_string(), Value::text(v.to_str().unwrap_or("")))].into_iter().collect())).collect();
+        let body = String::from_utf8_lossy(&r.body);
+        for (k, v) in [("method", Value::text(r.method.as_str())), ("body", Value::text(body)), ("relativePath", if rel.is_empty() { Value::Null } else { Value::text(rel) }), ("queryParameters", Value::map(q)), ("headers", Value::list(hs)), ("url", Value::text(format!("{}{}", r.base(app), r.path)))] { env.set("http", &format!("request.{k}"), v.clone()); let mut m = env.get("http", "request").and_then(|b| b.value.fields().cloned()).unwrap_or_default(); m.insert(k.into(), v); env.set("http", "request", Value::map(m)); }
+        let ctx = Ctx::new(h);
+        // Reads must not change anything; other methods may call smart services
+        if r.method != Method::GET { ctx.saving.set(true) }
+        let v = ctx.run(api.data["expression"].as_str().unwrap_or(""), &env).map_err(|e| { app.log.error(&format!("Web API {}: {e}", api.name)); anyhow!(Http(500, "The Web API failed. The server log has the details".into())) })?;
+        if v.field("#t").map(|t| t.to_text()).as_deref() != Some("httpResponse") { app.log.error(&format!("Web API {} didn't return a!httpResponse()", api.name)); return deny(500, "The Web API failed. The server log has the details") }
+        let f = |k: &str| v.field(k).cloned().unwrap_or(Value::Null);
+        let mut res = match f("body") {
+            Value::Obj(o) if o.kind == "document" => { let Some(d) = h.c.borrow_mut().query_opt("select name,ext,bytes from pp_document where id=$1", &[&o.id])? else { return deny(404, "Document not found") }; Resp::bytes("application/octet-stream", d.get(2)).file(&format!("{}.{}", d.get::<_, String>(0), d.get::<_, String>(1))) }
+            b => Resp { code: 200, headers: vec![], body: b.to_text().into_bytes() },
+        };
+        res.code = f("statusCode").int().unwrap_or(200).clamp(200, 599) as u16;
+        for x in f("headers").items() { if let (Some(k), Some(v)) = (x.field("name"), x.field("value")) { res.headers.retain(|h| !h.0.eq_ignore_ascii_case(&k.to_text())); res.headers.push((k.to_text(), v.to_text())) } }
+        // Apps can return HTML, so it must not run with the signed-in person's access
+        res.headers.retain(|h| !matches!(h.0.to_lowercase().as_str(), "set-cookie" | "content-security-policy"));
+        Ok(res.with("content-security-policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: https:"))
+    })
+}

@@ -1,0 +1,146 @@
+//! Running processes: starting, tasks, timers and recovery.
+use crate::auth::User;
+use crate::db::Conn;
+use crate::host::PHost;
+use crate::store::Obj;
+use crate::App;
+use anyhow::{bail, Context, Result};
+use papillon_expr::value::Fields;
+use papillon_expr::{Ctx, Value};
+use papillon_process::{Engine, Flow, Started, State};
+use serde_json::Value as J;
+
+fn fields(j: &J) -> Fields { Value::from_json(j).fields().cloned().unwrap_or_default() }
+fn word(f: Flow) -> &'static str { match f { Flow::Active => "active", Flow::Completed => "completed", Flow::Failed => "paused" } }
+
+/// Starts a process inside the caller's transaction. `parent` is (process, step) for a synchronous subprocess.
+pub fn start(h: &PHost, o: &Obj, given: &Fields, parent: Option<(i64, i64)>) -> Result<Started> {
+    let m = o.model()?;
+    let depth: i64 = match parent { Some((p, _)) => h.c.borrow_mut().query_one("with recursive a(id,n) as (select $1::bigint,1::bigint union all select p.parent,n+1 from pp_process p join a on p.id=a.id where p.parent is not null and n<60) select max(n) from a", &[&p])?.get(0), None => 0 };
+    if depth > 50 { bail!("Subprocesses are nested more than 50 deep. {} may be starting itself", o.name) }
+    let mut pvs = Engine::initial_pvs(&m, given);
+    let initiator = h.user.username.clone();
+    let id: i64 = h.c.borrow_mut().query_one("insert into pp_process(model,model_version,name,status,pvs,state,initiator,parent,parent_token) values ($1,$2,$3,'active','{}','{}',$4,$5,$6) returning id", &[&o.uuid, &o.version, &o.name, &initiator, &parent.map(|p| p.0), &parent.map(|p| p.1)])?.get(0);
+    let outer = h.pid.replace(id);
+    let e = Engine { model: &m, host: h, pid: id, initiator, started: chrono::Utc::now().naive_utc() };
+    let name = if m.process_name.is_empty() { o.name.clone() } else if m.process_name.trim_start().starts_with('=') { Ctx::new(h).run(&m.process_name, &e.env(&pvs, None)).map(|v| v.to_text()).unwrap_or_else(|_| o.name.clone()) } else { m.process_name.clone() };
+    h.c.borrow_mut().execute("update pp_process set name=$2 where id=$1", &[&id, &name.chars().take(500).collect::<String>()])?;
+    let mut s = e.start();
+    let f = e.run(&mut s, &mut pvs);
+    persist(h, id, &s, &pvs, f)?;
+    h.pid.set(outer);
+    Ok(Started { id, finished: (f == Flow::Completed).then_some(pvs) })
+}
+fn persist(h: &PHost, id: i64, s: &State, pvs: &Fields, f: Flow) -> Result<()> {
+    let mut c = h.c.borrow_mut();
+    c.execute("update pp_process set state=$2, pvs=$3, status=$4, ended_at=case when $4='completed' then now() end where id=$1", &[&id, &serde_json::to_value(s)?, &Value::map(pvs.clone()).to_json(), &word(f)])?;
+    // Tasks whose step is gone (terminated or timed out) close with it
+    let open: Vec<i64> = s.tokens.iter().filter(|t| t.state == "task").map(|t| t.id).collect();
+    c.execute("update pp_task set status='cancelled', completed_at=now() where process=$1 and status in ('assigned','accepted') and not (token = any($2))", &[&id, &open])?;
+    Ok(())
+}
+/// Locks a process, lets `act` move it, runs it on, and passes results to a waiting parent.
+fn resume(h: &PHost, id: i64, act: &dyn Fn(&Engine, &mut State, &mut Fields) -> Result<bool>) -> Result<bool> {
+    let r = h.c.borrow_mut().query_opt("select model,model_version,state,pvs,initiator,parent,parent_token,status,started_at from pp_process where id=$1 for update", &[&id])?;
+    let Some(r) = r else { return Ok(false) };
+    if matches!(r.get::<_, String>(7).as_str(), "completed" | "cancelled") { return Ok(false) }
+    let uuid: String = r.get(0);
+    let m = model(h, &uuid, r.get(1))?;
+    let mut s: State = serde_json::from_value(r.get(2))?;
+    let mut pvs = fields(&r.get(3));
+    let outer = h.pid.replace(id);
+    let e = Engine { model: &m, host: h, pid: id, initiator: r.get(4), started: r.get::<_, chrono::DateTime<chrono::Utc>>(8).naive_utc() };
+    if !act(&e, &mut s, &mut pvs)? { h.pid.set(outer); return Ok(false) }
+    let f = e.run(&mut s, &mut pvs);
+    persist(h, id, &s, &pvs, f)?;
+    h.pid.set(outer);
+    if let (Flow::Completed, Some(p), Some(t)) = (f, r.get::<_, Option<i64>>(5), r.get::<_, Option<i64>>(6)) {
+        resume(h, p, &|e, s, v| { let Some(k) = s.tokens.iter().find(|x| x.id == t && x.state == "sub").cloned() else { return Ok(false) }; e.finish(s, v, &k, pvs.clone())?; Ok(true) })?;
+    }
+    Ok(true)
+}
+/// Running processes keep the version of the model they started with.
+fn model(h: &PHost, uuid: &str, v: i32) -> Result<std::sync::Arc<papillon_process::Model>> {
+    if let Some(o) = h.reg.get(uuid).filter(|o| o.version == v) { return o.model() }
+    let r = h.c.borrow_mut().query_opt("select xml from pp_object_version where uuid=$1 and version=$2", &[&uuid, &v])?;
+    match r { Some(r) => Ok(std::sync::Arc::new(papillon_process::parse(r.get(0))?)), None => h.reg.get(uuid).context("This process's model was deleted")?.model() }
+}
+
+pub struct Task { pub id: i64, pub process: i64, pub token: i64, pub node: i64, pub name: String, pub inputs: Fields, pub model: std::sync::Arc<papillon_process::Model>, pub pvs: Fields, pub initiator: String }
+/// Opens a task if it is this person's to do.
+pub fn task(h: &PHost, id: i64) -> Result<Task> {
+    let groups: Vec<String> = h.user.groups.iter().cloned().collect();
+    let r = h.c.borrow_mut().query_opt("select t.process,t.token,t.node,t.name,t.inputs,t.status,p.model,p.model_version,p.pvs,p.initiator,t.owner from pp_task t join pp_process p on p.id=t.process where t.id=$1 and (exists(select 1 from pp_task_assignee a where a.task=t.id and ((a.kind='user' and lower(a.id)=lower($2)) or (a.kind='group' and a.id=any($3)))) or $4)", &[&id, &h.user.username, &groups, &h.user.admin()])?;
+    let Some(r) = r else { bail!("This task doesn't exist or isn't assigned to you") };
+    if !matches!(r.get::<_, String>(5).as_str(), "assigned" | "accepted") { bail!("This task is already finished") }
+    Ok(Task { id, process: r.get(0), token: r.get(1), node: r.get(2), name: r.get(3), inputs: fields(&r.get(4)), model: model(h, r.get(6), r.get(7))?, pvs: fields(&r.get(8)), initiator: r.get(9) })
+}
+pub fn complete(h: &PHost, t: &Task, ac: Fields) -> Result<()> {
+    let n = h.c.borrow_mut().execute("update pp_task set status='completed', completed_at=now(), owner=$2 where id=$1 and status in ('assigned','accepted')", &[&t.id, &h.user.username])?;
+    if n == 0 { bail!("Someone else just finished this task") }
+    let k = t.token;
+    resume(h, t.process, &|e, s, v| { let Some(x) = s.tokens.iter().find(|x| x.id == k && x.state == "task").cloned() else { bail!("This task is no longer open") }; e.finish(s, v, &x, ac.clone())?; Ok(true) })?;
+    Ok(())
+}
+pub fn retry(h: &PHost, id: i64) -> Result<()> { if !resume(h, id, &|e, s, _| { e.retry(s); Ok(true) })? { bail!("This process has already ended") } Ok(()) }
+pub fn cancel(h: &PHost, id: i64) -> Result<()> {
+    let mut c = h.c.borrow_mut();
+    if c.execute("update pp_process set status='cancelled', ended_at=now() where id=$1 and status in ('active','paused')", &[&id])? == 0 { bail!("This process has already ended") }
+    c.execute("update pp_task set status='cancelled', completed_at=now() where process=$1 and status in ('assigned','accepted')", &[&id])?;
+    Ok(())
+}
+
+/// Takes one due job, if any. The row lock makes sure only one node runs it,
+/// and a node that dies mid-job releases it for another.
+pub fn work(app: &App) -> Result<bool> {
+    let mut c = app.pool.get()?;
+    c.batch_execute("begin")?;
+    let row = c.query_opt("select id,kind,payload,attempts from pp_job where run_at <= now() order by run_at limit 1 for update skip locked", &[]);
+    let row = match row { Ok(Some(r)) => r, o => { let _ = c.batch_execute("rollback"); o?; return Ok(false) } };
+    let (id, kind, p, tries): (i64, String, J, i32) = (row.get(0), row.get(1), row.get(2), row.get(3));
+    c.batch_execute("savepoint job")?;
+    let r = run_job(app, &mut c, &kind, &p);
+    match r {
+        Ok(()) => { c.execute("delete from pp_job where id=$1", &[&id])?; }
+        Err(e) => {
+            app.log.error(&format!("job {id} ({kind}) failed: {e:#}"));
+            c.batch_execute("rollback to savepoint job")?;
+            if tries >= 4 { c.execute("update pp_job set attempts=attempts+1, error=$2, run_at='infinity' where id=$1", &[&id, &format!("{e:#}")])?; }
+            else { c.execute("update pp_job set attempts=attempts+1, error=$2, run_at=now() + make_interval(secs => $3) where id=$1", &[&id, &format!("{e:#}"), &(10f64 * 3f64.powi(tries))])?; }
+        }
+    }
+    c.batch_execute("commit")?;
+    Ok(true)
+}
+fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
+    match kind {
+        "timer" => {
+            let id = p["process"].as_i64().context("bad job")?;
+            let Some(r) = c.query_opt("select initiator from pp_process where id=$1", &[&id])? else { return Ok(()) };
+            let name: String = r.get(0);
+            let user = crate::auth::load(c, &name)?.unwrap_or(User { username: name.clone(), name, role: "user".into(), must_change: false, groups: Default::default() });
+            // The process runs on its own connection; this one keeps the job locked
+            let h = PHost::new(app, app.pool.get()?, user)?;
+            h.begin()?;
+            let t = p["token"].as_i64().unwrap_or(-1);
+            resume(&h, id, &|e, s, v| Ok(e.timer(s, v, t)?))?;
+            h.commit()
+        }
+        "email" => {
+            let id = p["id"].as_i64().context("bad job")?;
+            let Some(r) = c.query_opt("select recipients,subject,body,html from pp_outbox where id=$1 and status='queued'", &[&id])? else { return Ok(()) };
+            if app.cfg.get("smtp.host").is_empty() { c.execute("update pp_outbox set status='held' where id=$1", &[&id])?; return Ok(()) }
+            use lettre::{message::header::ContentType, transport::smtp::authentication::Credentials, Message, SmtpTransport, Transport};
+            let mut m = Message::builder().from(app.cfg.get("smtp.from").parse()?).subject(r.get::<_, String>(1)).header(if r.get(3) { ContentType::TEXT_HTML } else { ContentType::TEXT_PLAIN });
+            for a in r.get::<_, String>(0).split(", ") { m = m.to(a.parse()?) }
+            let mut t = SmtpTransport::starttls_relay(app.cfg.get("smtp.host"))?.port(app.cfg.int("smtp.port") as u16);
+            if !app.cfg.get("smtp.user").is_empty() { t = t.credentials(Credentials::new(app.cfg.get("smtp.user").into(), app.cfg.get("smtp.password").into())) }
+            t.build().send(&m.body(r.get::<_, String>(2))?)?;
+            c.execute("update pp_outbox set status='sent' where id=$1", &[&id])?;
+            Ok(())
+        }
+        k => bail!("unknown job {k}"),
+    }
+}
+/// Housekeeping that every engine node may do.
+pub fn cleanup(c: &mut Conn) -> Result<()> { c.batch_execute("delete from pp_session where expires < now(); delete from pp_ui where expires < now(); delete from pp_login where at < now() - interval '90 days';")?; Ok(()) }

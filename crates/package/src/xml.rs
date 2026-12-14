@@ -45,6 +45,13 @@ impl<'s> Edits<'s> {
     }
     pub fn text(&mut self, n: Node, t: &str) { if n.all_text() != t { self.content(n, esc(t)) } }
     pub fn insert(&mut self, at: usize, xml: String) { self.list.push((at, at, xml)) }
+    /// The edited text of one range only.
+    pub fn slice(mut self, start: usize, end: usize) -> String {
+        self.list.sort_by_key(|e| (e.0, e.1));
+        let (mut out, mut at) = (String::new(), start);
+        for (s, e, t) in self.list { if s < at || e > end { continue } out.push_str(&self.src[at..s]); out.push_str(&t); at = e }
+        out + &self.src[at..end]
+    }
     pub fn done(mut self) -> String {
         self.list.sort_by_key(|e| (e.0, e.1));
         let mut out = String::with_capacity(self.src.len());

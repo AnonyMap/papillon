@@ -154,7 +154,7 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
             let filters: Vec<J> = n.kids("fieldCfg").iter().filter(|f| f.txt("isFacet") == "true").map(|f| json!({ "name": f.attr("name"), "field": f.txt("sourceRef"), "expr": f.txt("facetExpr"), "label": f.txt("facetLabelExpr"), "multiple": f.txt("allowMultipleSelections") == "true" })).collect();
             mk(n.attr("uuid").unwrap_or_default(), "recordType", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), json!({
                 "plural": n.txt("pluralName"), "urlStub": n.txt("urlStub"), "entity": n.child("source").and_then(|s| s.attr("uuid")), "source": src.map(|s| s.txt("sourceUuid")), "sourceType": src.map(|s| s.txt("sourceType")),
-                "fields": fields, "relationships": rels, "views": views, "actions": actions, "filters": filters, "listExpr": n.txt("listViewTemplateExpr"), "titleExpr": n.txt("titleExpr"), "filterExpr": n.txt("defaultFiltersExpr"), "recordSecurity": n.child("recordLevelSecurityCfg").is_some() || n.child("recordRowLevelSecurityCfg").is_some(),
+                "fields": fields, "relationships": rels, "views": views, "actions": actions, "filters": filters, "listExpr": n.txt("listViewTemplateExpr"), "titleExpr": n.txt("titleExpr"), "filterExpr": n.txt("defaultFiltersExpr"), "recordSecurity": restricted(n),
             }))
         }
         "siteHaul" => {
@@ -189,7 +189,31 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
         t => bail!("{path} holds “{t}”, which isn't an object Papillon knows"),
     }
 }
+/// True when a record type limits who sees which rows. Anything not clearly open counts as a limit.
+fn restricted(n: Node) -> bool {
+    n.kids("securityCfg").iter().any(|c| {
+        let open = |k: &str, t: &str| serde_json::from_str::<J>(&c.txt(k)).is_ok_and(|j| j["type"] == t);
+        !(open("membershipFilter", "MEMBERSHIP_ALL") && open("dataFilter", "ALLOW_ALL"))
+    }) || n.children().any(|c| c.tag_name().name().contains("LevelSecurity"))
+}
 fn first(v: &[String]) -> String { v.iter().find(|s| !s.is_empty()).cloned().unwrap_or_default() }
+
+/// Replaces the people and groups in an object's role map. Roles keep their other attributes.
+pub fn set_roles(xml: &str, roles: &J) -> Result<String> {
+    let d = doc(xml)?;
+    let Some(rm) = d.root_element().child("roleMap") else { bail!("This object has no security settings of its own") };
+    let rm = rm.child("contentRoleMap").unwrap_or(rm);
+    let mut e = Edits::new(xml);
+    for (name, v) in roles.as_object().into_iter().flatten() {
+        let Some(r) = rm.kids("role").into_iter().find(|r| r.attr("name").as_deref() == Some(name)) else { bail!("This object has no role named {name}") };
+        for (k, tag) in [("users", "userUuid"), ("groups", "groupUuid")] {
+            let Some(l) = v[k].as_array() else { continue };
+            if let Some(n) = r.child(k) { e.content(n, l.iter().filter_map(|x| x.as_str()).map(|x| format!("<{tag}>{}</{tag}>", crate::xml::esc(x))).collect()) }
+        }
+        if let (Some(i), Some(a)) = (v["inherit"].as_bool(), r.attributes().find(|a| a.name() == "inherit")) { let x = a.range_value(); e.replace_range(x.start, x.end, i.to_string()) }
+    }
+    Ok(e.done())
+}
 
 /// Changes to apply to an object's XML. Unset fields are left alone.
 #[derive(Debug, Default, Deserialize)]
@@ -233,7 +257,7 @@ pub fn apply(o: &Object, c: &Change) -> Result<String> {
         if let Some(x) = n.child("name").filter(|_| o.kind != "processModel") { e.text(x, name) }
         else if let Some(a) = n.attributes().find(|a| a.name() == "name") { let r = a.range_value(); e.replace_range(r.start, r.end, crate::xml::esc_attr(name)) }
     }
-    let mut set = |k: &str, v: &str, e: &mut Edits| { if let Some(x) = n.child(k) { e.text(x, v) } };
+    let set = |k: &str, v: &str, e: &mut Edits| { if let Some(x) = n.child(k) { e.text(x, v) } };
     if let Some(v) = &c.description { if o.kind != "processModel" { set("description", v, &mut e) } }
     if let Some(v) = &c.expression { for k in ["definition", "expression", "uiExpr"] { if n.child(k).is_some() { set(k, v, &mut e); break } } }
     for (k, v) in &c.fields { if n.child(k).is_none() { bail!("This object has no setting named {k}") } set(k, v, &mut e) }

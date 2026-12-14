@@ -1,0 +1,39 @@
+create table if not exists pp_setting (key text primary key, value jsonb not null);
+create sequence if not exists pp_rev;
+create table if not exists pp_object (
+  uuid text primary key, kind text not null, name text not null, description text not null default '', parent text,
+  path text not null, xml text not null, data jsonb not null, pkg_version text not null default '',
+  version int not null default 1, rev bigint not null default nextval('pp_rev'), deleted boolean not null default false,
+  updated_at timestamptz not null default now(), updated_by text not null default 'system');
+create index if not exists pp_object_rev on pp_object(rev);
+create table if not exists pp_object_version (uuid text not null, version int not null, name text not null, xml text not null, at timestamptz not null default now(), by text not null, primary key (uuid, version));
+create table if not exists pp_member (app text not null, uuid text not null, primary key (app, uuid));
+create table if not exists pp_override (uuid text not null, key text not null, value text, secret bytea, primary key (uuid, key));
+
+create table if not exists pp_user (username text primary key, password text, first_name text not null default '', last_name text not null default '', email text not null default '',
+  role text not null default 'user' check (role in ('user','designer','admin')), active boolean not null default true, must_change boolean not null default false, created_at timestamptz not null default now());
+create unique index if not exists pp_user_lower on pp_user(lower(username));
+create table if not exists pp_group_member (grp text not null, member text not null, is_group boolean not null, primary key (grp, member, is_group));
+create table if not exists pp_session (hash text primary key, username text not null references pp_user on delete cascade, csrf text not null, expires timestamptz not null);
+create table if not exists pp_login (username text not null, ip text not null, ok boolean not null, at timestamptz not null default now());
+create index if not exists pp_login_at on pp_login(at);
+create table if not exists pp_api_key (id text primary key, name text not null, hash text not null unique, username text not null references pp_user on delete cascade, created_at timestamptz not null default now(), last_used timestamptz);
+
+create table if not exists pp_document (id text primary key, name text not null, ext text not null default '', size bigint not null, folder text, bytes bytea not null, created_by text not null, created_at timestamptz not null default now());
+
+create table if not exists pp_process (id bigserial primary key, model text not null, model_version int not null, name text not null, status text not null, pvs jsonb not null, state jsonb not null,
+  initiator text not null, parent bigint, parent_token bigint, started_at timestamptz not null default now(), ended_at timestamptz);
+create index if not exists pp_process_status on pp_process(status);
+create table if not exists pp_task (id bigserial primary key, process bigint not null references pp_process on delete cascade, token bigint not null, node bigint not null, name text not null, status text not null default 'assigned',
+  owner text, inputs jsonb not null, created_at timestamptz not null default now(), completed_at timestamptz);
+create table if not exists pp_task_assignee (task bigint not null references pp_task on delete cascade, kind text not null, id text not null, primary key (task, kind, id));
+
+create table if not exists pp_job (id bigserial primary key, kind text not null, payload jsonb not null, run_at timestamptz not null, attempts int not null default 0, error text);
+create index if not exists pp_job_run on pp_job(run_at);
+create table if not exists pp_outbox (id bigserial primary key, recipients text not null, subject text not null, body text not null, html boolean not null default false, status text not null default 'queued', error text, at timestamptz not null default now());
+create table if not exists pp_ui (id text primary key, username text not null, source jsonb not null, state jsonb not null, expires timestamptz not null);
+
+create table if not exists pp_deployment (id text primary key, kind text not null, name text not null, status text not null, summary jsonb not null default '{}', log text not null default '', artifact bytea, icf text, by text not null, at timestamptz not null default now(), ended_at timestamptz);
+create table if not exists pp_node (name text primary key, address text not null, roles text not null, version text not null, started_at timestamptz not null, seen_at timestamptz not null);
+create table if not exists pp_audit (id bigserial primary key, at timestamptz not null default now(), username text not null, action text not null, target text not null default '', detail text not null default '');
+create schema if not exists appdata;

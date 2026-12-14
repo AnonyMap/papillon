@@ -1,0 +1,28 @@
+use crate::config::Config;
+use anyhow::{Context, Result};
+use postgres::NoTls;
+use r2d2_postgres::PostgresConnectionManager;
+
+pub type Pool = r2d2::Pool<PostgresConnectionManager<NoTls>>;
+pub type Conn = r2d2::PooledConnection<PostgresConnectionManager<NoTls>>;
+pub const SCHEMA_VERSION: i64 = 1;
+
+pub fn pool(c: &Config) -> Result<Pool> {
+    r2d2::Pool::builder().max_size(c.int("db.pool") as u32).connection_timeout(std::time::Duration::from_secs(10)).build(PostgresConnectionManager::new(c.pg(), NoTls))
+        .with_context(|| format!("Can't connect to PostgreSQL at {}:{}. Check db.host, db.port, db.user and db.password", c.get("db.host"), c.get("db.port")))
+}
+/// Creates or updates tables. Safe to run from several nodes at once.
+pub fn migrate(p: &Pool) -> Result<()> {
+    let mut c = p.get()?;
+    let mut t = c.transaction()?;
+    t.execute("select pg_advisory_xact_lock(7271001)", &[])?;
+    t.batch_execute(include_str!("schema.sql"))?;
+    if let Some(r) = t.query_opt("select value from pp_setting where key='schema'", &[])? {
+        let v = r.get::<_, serde_json::Value>(0).as_i64().unwrap_or(0);
+        if v > SCHEMA_VERSION { anyhow::bail!("This database was used by a newer Papillon (schema {v}; this version knows {SCHEMA_VERSION}). Upgrade Papillon instead") }
+    }
+    t.execute("insert into pp_setting values ('schema', $1) on conflict (key) do update set value=$1", &[&serde_json::json!(SCHEMA_VERSION)])?;
+    t.commit()?;
+    Ok(())
+}
+pub fn ident(s: &str) -> String { format!("\"{}\"", s.replace('"', "\"\"")) }
