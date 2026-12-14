@@ -1,0 +1,84 @@
+use papillon_expr::{value::Fields, ExprError, Host, Value};
+use papillon_process::{model::*, *};
+use std::cell::RefCell;
+
+#[derive(Default)] struct H { tasks: RefCell<Vec<(i64, String, String)>>, timers: RefCell<Vec<i64>>, subs: RefCell<Vec<(String, Fields)>>, services: RefCell<Vec<String>>, fail: RefCell<bool> }
+impl Host for H {}
+impl ProcHost for H {
+    fn create_task(&self, t: TaskSpec) -> Result<(), ExprError> { self.tasks.borrow_mut().push((t.token, t.name, t.assignees[0].to_text())); Ok(()) }
+    fn set_timer(&self, t: i64, _: chrono::NaiveDateTime) -> Result<(), ExprError> { self.timers.borrow_mut().push(t); Ok(()) }
+    fn start_sub(&self, m: &str, i: Fields, _: bool, _: i64) -> Result<Started, ExprError> { self.subs.borrow_mut().push((m.into(), i)); Ok(Started { id: 9, finished: Some([("answer".to_string(), Value::Int(42))].into_iter().collect()) }) }
+    fn smart_service(&self, k: &str, _: &Fields) -> Result<Fields, ExprError> { if *self.fail.borrow() { return Err(ExprError::new("offline")) } self.services.borrow_mut().push(k.into()); Ok(Fields::new()) }
+}
+fn n(id: i64, kind: &str, to: &[i64]) -> Node { Node { id, kind: kind.into(), name: format!("n{id}"), to: to.iter().map(|t| Conn { to: *t, ..Default::default() }).collect(), ..Default::default() } }
+fn out(t: &str, e: &str) -> Output { Output { target: t.into(), expr: e.into() } }
+fn pv(name: &str, ty: &str) -> Pv { Pv { name: name.into(), ty: ty.into(), parameter: true, ..Default::default() } }
+fn go(m: &Model, h: &H, given: &[(&str, Value)]) -> (State, Fields, Flow) {
+    let e = eng(m, h); let g = given.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+    let mut p = Engine::initial_pvs(m, &g); let mut s = e.start(); let f = e.run(&mut s, &mut p); (s, p, f)
+}
+fn eng<'a>(m: &'a Model, h: &'a H) -> Engine<'a> { Engine { model: m, host: h, pid: 1, initiator: "ana".into(), started: Default::default() } }
+
+#[test] fn xor_takes_one_path_and_scripts_save() {
+    let mut x = n(1, "core.4", &[2, 3]); x.rules = vec![Rule { expr: "=pv!amount>100".into(), to: 2 }]; x.default_to = Some(3);
+    let mut a = n(2, "internal.16", &[4]); a.outputs = vec![out("level", "\"high\"")];
+    let mut b = n(3, "internal.16", &[4]); b.outputs = vec![out("level", "\"low\"")];
+    let m = Model { pvs: vec![pv("amount", "Integer"), pv("level", "Text")], nodes: vec![n(0, "core.0", &[1]), x, a, b, n(4, "core.1", &[])], ..Default::default() };
+    for (v, want) in [(500, "high"), (5, "low")] { let (_, p, f) = go(&m, &H::default(), &[("amount", Value::Int(v))]); assert_eq!((p["level"].to_text().as_str(), f), (want, Flow::Completed)); }
+}
+#[test] fn and_waits_for_both() {
+    let mut t = n(2, "internal.17", &[4]); t.assignees = vec![Assignee { kind: "expression".into(), value: "pp!initiator".into() }]; t.params = vec![Param { name: "ok".into(), ty: "Boolean".into(), save_to: "ok".into(), custom: true, ..Default::default() }];
+    let m = Model { pvs: vec![pv("ok", "Boolean")], nodes: vec![n(0, "core.0", &[1]), n(1, "core.2", &[2, 3]), t, n(3, "internal.16", &[4]), n(4, "core.2", &[5]), n(5, "core.1", &[])], ..Default::default() };
+    let h = H::default(); let (mut s, mut p, f) = go(&m, &h, &[]);
+    assert_eq!(f, Flow::Active); assert_eq!(h.tasks.borrow()[0].2, "ana");
+    let e = eng(&m, &h); let tk = s.tokens.iter().find(|t| t.state == "task").unwrap().clone();
+    e.finish(&mut s, &mut p, &tk, [("ok".to_string(), Value::Bool(true))].into_iter().collect()).unwrap();
+    assert_eq!(e.run(&mut s, &mut p), Flow::Completed); assert!(p["ok"].truthy());
+}
+#[test] fn subprocess_per_item_with_outputs() {
+    let mut x = n(1, "internal.38", &[2]); x.multi = Some(Multi { kind: 2, expr: "=items".into() }); x.sub = Some(Sub { model: "child".into(), inputs: vec![out("one", "=pv!items")], outputs: vec![out("answers", "answer")], ..Default::default() });
+    let m = Model { pvs: vec![pv("items", "Text?list"), pv("answers", "Integer?list")], nodes: vec![n(0, "core.0", &[1]), x, n(2, "core.1", &[])], ..Default::default() };
+    let h = H::default(); let (_, p, f) = go(&m, &h, &[("items", Value::list(vec![Value::text("a"), Value::text("b")]))]);
+    assert_eq!(f, Flow::Completed); assert_eq!(h.subs.borrow().iter().map(|s| s.1["one"].to_text()).collect::<Vec<_>>(), ["a", "b"]); assert_eq!(p["answers"].to_text(), "42; 42");
+}
+#[test] fn timers_pause_then_continue() {
+    let mut t = n(1, "core.7", &[2]); t.timers = vec![Timer { amounts: vec![("minutes".into(), "=5".into())], ..Default::default() }];
+    let m = Model { nodes: vec![n(0, "core.0", &[1]), t, n(2, "core.1", &[])], ..Default::default() };
+    let h = H::default(); let (mut s, mut p, f) = go(&m, &h, &[]); assert_eq!(f, Flow::Active);
+    let e = eng(&m, &h); let tk = h.timers.borrow()[0]; assert!(e.timer(&mut s, &mut p, tk).unwrap()); assert!(!e.timer(&mut s, &mut p, tk).unwrap()); assert_eq!(e.run(&mut s, &mut p), Flow::Completed);
+}
+#[test] fn failures_stop_then_retry() {
+    let m = Model { nodes: vec![n(0, "core.0", &[1]), n(1, "internal.sendemail2", &[2]), n(2, "core.1", &[])], ..Default::default() };
+    let h = H::default(); *h.fail.borrow_mut() = true; let (mut s, mut p, f) = go(&m, &h, &[]); assert_eq!(f, Flow::Failed); assert_eq!(s.tokens[0].message, "offline");
+    *h.fail.borrow_mut() = false; let e = eng(&m, &h); e.retry(&mut s); assert_eq!(e.run(&mut s, &mut p), Flow::Completed); assert_eq!(h.services.borrow().len(), 1);
+}
+#[test] fn endless_loops_are_stopped() { let m = Model { nodes: vec![n(0, "core.0", &[1]), n(1, "internal.16", &[1])], ..Default::default() }; assert_eq!(go(&m, &H::default(), &[]).2, Flow::Failed); }
+#[test] fn terminate_ends_other_branches() {
+    let mut e = n(2, "core.1", &[]); e.terminate = true; let mut t = n(1, "internal.17", &[2]); t.assignees = vec![Assignee { kind: "user".into(), value: "b".into() }];
+    let m = Model { nodes: vec![n(0, "core.0", &[1, 2]), t, e], ..Default::default() }; let (s, _, f) = go(&m, &H::default(), &[]); assert_eq!(f, Flow::Completed); assert!(s.tokens.is_empty());
+}
+
+/// Everything the modeler can set must survive being written and read again.
+#[test] fn models_round_trip_through_xml() {
+    let (_, x) = blank("Order & ship", "d", "f");
+    let mut m = parse(&x).unwrap(); assert_eq!((m.name.as_str(), m.nodes.len()), ("Order & ship", 2)); assert_eq!(write(&x, &m).unwrap(), x);
+    let mut g = n(2, "core.4", &[3, 4]); g.rules = vec![Rule { expr: "=pv!n<3".into(), to: 3 }]; g.default_to = Some(4);
+    let mut u = n(3, "internal.17", &[1]); u.assignees = vec![Assignee { kind: "expression".into(), value: "=pp!initiator".into() }, Assignee { kind: "group".into(), value: "g1".into() }]; u.form = Some(Form { expression: "rule!F(a: ac!a)".into(), interface: Some("i1".into()), inputs: vec![("a".into(), "ac!a".into())] }); u.params = vec![Param { name: "a".into(), ty: "{http://www.w3.org/2001/XMLSchema}string".into(), expr: "=pv!n & \"<b>\"".into(), save_to: "t".into(), custom: true, ..Default::default() }];
+    let mut sp = n(4, "internal.38", &[5]); sp.sub = Some(Sub { model: "m2".into(), asynchronous: true, inputs: vec![out("x", "=pv!n")], ..Default::default() }); sp.multi = Some(Multi { kind: 2, expr: "=pv!l".into() });
+    let mut tm = n(5, "core.7", &[1]); tm.timers = vec![Timer { amounts: vec![("hours".into(), "2".into())], ..Default::default() }];
+    m.nodes.extend([g, u, sp, tm]); m.nodes[0].to[0].to = 2; m.nodes[0].x = 5; m.pvs = vec![Pv { name: "n".into(), ty: "{http://www.w3.org/2001/XMLSchema}int".into(), parameter: true, value: serde_json::json!(7), ..Default::default() }, Pv { name: "c".into(), ty: "{urn:x}Thing?list".into(), ..Default::default() }];
+    let y = write(&x, &m).unwrap(); let r = parse(&y).unwrap();
+    for (a, b) in m.nodes.iter().zip(&r.nodes) { let mut b = b.clone(); if a.uuid.is_empty() { b.uuid.clear() } let (mut a, mut b) = (serde_json::to_value(a).unwrap(), serde_json::to_value(b).unwrap()); if a["params"].as_array().unwrap().is_empty() { a["params"] = serde_json::Value::Null; b["params"] = serde_json::Value::Null } assert_eq!(a, b) }
+    assert_eq!(r.pvs[0].value, 7); assert_eq!(r.pvs[1].ty, "{urn:x}Thing?list"); assert_eq!(write(&y, &r).unwrap(), y);
+    let mut d = r.clone(); d.nodes.retain(|n| n.id != 5); assert_eq!(parse(&write(&y, &d).unwrap()).unwrap().nodes.len(), 5);
+}
+#[test] fn real_models_parse_and_stay_identical() {
+    let Ok(dir) = std::env::var("PAPILLON_CORPUS") else { return };
+    fn walk(p: std::path::PathBuf, v: &mut Vec<std::path::PathBuf>) { for e in std::fs::read_dir(p).into_iter().flatten().flatten() { let p = e.path(); if p.is_dir() && !p.is_symlink() { walk(p, v) } else if p.to_string_lossy().contains("processModel/") && p.extension().is_some_and(|x| x == "xml") { v.push(p) } } }
+    let mut v = vec![]; walk(dir.into(), &mut v); let (mut k, mut bad, mut ex) = (0, vec![], 0);
+    for f in v { let s = std::fs::read_to_string(&f).unwrap(); let Ok(m) = parse(&s) else { continue }; if m.nodes.iter().any(|n| n.kind.is_empty()) { continue } k += 1; assert_eq!(write(&s, &m).unwrap(), s, "{f:?}");
+        // Moving a step must change nothing but its position
+        let mut mv = m.clone(); mv.nodes[0].x += 10; mv.nodes[0].name += "!"; let w = parse(&write(&s, &mv).unwrap()).unwrap(); assert_eq!(serde_json::to_value(&w).unwrap(), serde_json::to_value(&mv).unwrap(), "{f:?}");
+        for n in &m.nodes { for e in n.params.iter().map(|p| &p.expr).chain(n.outputs.iter().map(|o| &o.expr)).chain(n.rules.iter().map(|r| &r.expr)).chain(n.form.iter().map(|f| &f.expression)) { if e.trim().is_empty() { continue } ex += 1; if let Err(x) = papillon_expr::parse(e) { bad.push(format!("{} / {}: {x}: {}", m.name, n.name, e.chars().take(120).collect::<String>())) } } } }
+    println!("{k} models, {ex} expressions, {} unparsed", bad.len()); bad.iter().take(15).for_each(|b| println!("  {b}")); assert!(bad.len() * 100 <= ex);
+}

@@ -1,0 +1,65 @@
+//! Helpers for reading XML and replacing parts of it in place.
+use anyhow::{Context, Result};
+use roxmltree::{Document, Node};
+
+pub fn esc(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('\r', "&#13;") }
+pub fn esc_attr(s: &str) -> String { esc(s).replace('"', "&quot;") }
+pub fn doc(s: &str) -> Result<Document<'_>> {
+    Document::parse(s).context("This file isn't valid XML")
+}
+pub trait NodeX<'a, 'i> {
+    fn child(&self, name: &str) -> Option<Node<'a, 'i>>;
+    fn kids(&self, name: &'static str) -> Vec<Node<'a, 'i>>;
+    fn txt(&self, name: &str) -> String;
+    fn all_text(&self) -> String;
+    fn attr(&self, name: &str) -> Option<String>;
+    fn path(&self, names: &[&str]) -> Option<Node<'a, 'i>>;
+}
+impl<'a, 'i> NodeX<'a, 'i> for Node<'a, 'i> {
+    fn child(&self, name: &str) -> Option<Node<'a, 'i>> { self.children().find(|c| c.is_element() && c.tag_name().name() == name) }
+    fn kids(&self, name: &'static str) -> Vec<Node<'a, 'i>> { self.children().filter(|c| c.is_element() && c.tag_name().name() == name).collect() }
+    fn txt(&self, name: &str) -> String { self.child(name).map(|c| c.all_text()).unwrap_or_default() }
+    fn all_text(&self) -> String { self.children().filter(|c| c.is_text()).filter_map(|c| c.text()).collect() }
+    /// Attribute by local name, whatever its namespace.
+    fn attr(&self, name: &str) -> Option<String> { self.attributes().find(|a| a.name() == name).map(|a| a.value().to_string()) }
+    fn path(&self, names: &[&str]) -> Option<Node<'a, 'i>> { names.iter().try_fold(*self, |n, k| n.child(k)) }
+}
+
+/// Edits gathered against one source text, applied together.
+pub struct Edits<'s> { src: &'s str, list: Vec<(usize, usize, String)> }
+impl<'s> Edits<'s> {
+    pub fn new(src: &'s str) -> Self { Self { src, list: vec![] } }
+    pub fn replace(&mut self, n: Node, with: String) { let r = n.range(); self.list.push((r.start, r.end, with)) }
+    /// Replaces an element's content, keeping its tag and attributes.
+    pub fn content(&mut self, n: Node, xml: String) {
+        let r = n.range();
+        let s = &self.src[r.clone()];
+        let open = tag_end(s);
+        if s[..open].ends_with("/>") {
+            let name: String = s[1..].chars().take_while(|c| !c.is_whitespace() && !matches!(c, '/' | '>')).collect();
+            self.list.push((r.start + open - 2, r.end, format!(">{xml}</{name}>")));
+        } else {
+            let close = s.rfind("</").unwrap_or(s.len());
+            self.list.push((r.start + open, r.start + close, xml));
+        }
+    }
+    pub fn text(&mut self, n: Node, t: &str) { if n.all_text() != t { self.content(n, esc(t)) } }
+    pub fn insert(&mut self, at: usize, xml: String) { self.list.push((at, at, xml)) }
+    pub fn done(mut self) -> String {
+        self.list.sort_by_key(|e| (e.0, e.1));
+        let mut out = String::with_capacity(self.src.len());
+        let mut at = 0;
+        for (s, e, t) in self.list { if s < at { continue } out.push_str(&self.src[at..s]); out.push_str(&t); at = e }
+        out.push_str(&self.src[at..]);
+        out
+    }
+}
+/// End of the opening tag, ignoring any > inside attribute values.
+fn tag_end(s: &str) -> usize {
+    let mut q = None;
+    for (i, c) in s.char_indices() {
+        match (q, c) { (Some(x), c) if c == x => q = None, (None, '"' | '\'') => q = Some(c), (None, '>') => return i + 1, _ => {} }
+    }
+    s.len()
+}
+impl Edits<'_> { pub fn replace_range(&mut self, s: usize, e: usize, t: String) { self.list.push((s, e, t)) } }

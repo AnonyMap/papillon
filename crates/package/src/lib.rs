@@ -1,0 +1,91 @@
+//! Reads and writes application packages: a ZIP with one XML file per object.
+//!
+//! The XML is the source of truth. Papillon never rebuilds an imported file:
+//! edits replace only the bytes they change, so everything else survives.
+pub mod icf;
+pub mod new;
+pub mod object;
+pub mod xml;
+
+use anyhow::{bail, Context, Result};
+pub use object::{parse_object, Object};
+use std::collections::{BTreeMap, HashSet};
+use std::io::{Cursor, Read, Write};
+
+/// Package folders that hold objects, in the order they should be imported.
+pub const FOLDERS: &[&str] = &["groupType", "group", "datatype", "connectedSystem", "dataStore", "content", "processModelFolder", "recordType", "processModel", "tempoFeed", "taskReport", "tempoReport", "webApi", "portal", "site", "translationSet", "translationString", "aiSkill", "application"];
+
+#[derive(Debug, Default)]
+pub struct Package {
+    pub objects: Vec<Object>,
+    /// Document contents and anything else in the ZIP, by path.
+    pub files: BTreeMap<String, Vec<u8>>,
+    pub source_version: Option<String>,
+    pub problems: Vec<Problem>,
+}
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Problem { pub error: bool, pub uuid: String, pub name: String, pub message: String }
+
+const MAX_FILE: u64 = 256 << 20;
+const MAX_TOTAL: u64 = 2 << 30;
+
+pub fn read(bytes: &[u8]) -> Result<Package> {
+    let mut z = zip::ZipArchive::new(Cursor::new(bytes)).context("This file isn't a ZIP package")?;
+    if z.len() > 50_000 { bail!("This package has too many files") }
+    let mut all = BTreeMap::new();
+    let mut total = 0;
+    for i in 0..z.len() {
+        let f = z.by_index(i)?;
+        if f.is_dir() { continue }
+        let name = f.name().replace('\\', "/");
+        let mut v = vec![];
+        f.take(MAX_FILE + 1).read_to_end(&mut v)?;
+        total += v.len() as u64;
+        if v.len() as u64 > MAX_FILE || total > MAX_TOTAL { bail!("This package is too large to unpack safely") }
+        all.insert(name, v);
+    }
+    from_files(all)
+}
+
+/// Builds a package from already unpacked files, e.g. a folder under version control.
+pub fn from_files(all: BTreeMap<String, Vec<u8>>) -> Result<Package> {
+    let mut p = Package::default();
+    let mut seen = HashSet::new();
+    for (path, data) in all {
+        let parts: Vec<&str> = path.split('/').collect();
+        let at = parts.iter().position(|x| FOLDERS.contains(x) || *x == "META-INF");
+        let Some(at) = at else { continue };
+        let rel = parts[at..].join("/");
+        if parts[at] == "META-INF" {
+            if rel.ends_with("MANIFEST.MF") {
+                p.source_version = String::from_utf8_lossy(&data).lines().find_map(|l| l.strip_prefix("Appian-Version:").map(|v| v.trim().to_string()));
+            }
+            p.files.insert(rel, data);
+            continue;
+        }
+        if parts.len() - at == 2 && (rel.ends_with(".xml") || rel.ends_with(".xsd")) {
+            let text = match String::from_utf8(data) { Ok(t) => t, Err(_) => { p.problems.push(Problem { error: true, uuid: String::new(), name: rel, message: "This file isn't UTF-8 text".into() }); continue } };
+            match parse_object(&rel, &text) {
+                Ok(o) => if seen.insert(o.uuid.clone()) { p.objects.push(o) } else { p.problems.push(Problem { error: false, uuid: o.uuid, name: o.name, message: "This object is in the package twice; the first one is used".into() }) },
+                Err(e) => p.problems.push(Problem { error: true, uuid: String::new(), name: rel, message: e.to_string() }),
+            }
+        } else { p.files.insert(rel, data); }
+    }
+    if p.objects.is_empty() && p.problems.is_empty() { bail!("This ZIP has no application objects in it") }
+    let order = |o: &Object| FOLDERS.iter().position(|f| o.path.starts_with(&format!("{f}/"))).unwrap_or(99);
+    p.objects.sort_by_key(order);
+    Ok(p)
+}
+
+pub fn write(objects: &[(String, String)], files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
+    let mut z = zip::ZipWriter::new(Cursor::new(vec![]));
+    let opt = zip::write::SimpleFileOptions::default();
+    z.start_file("META-INF/MANIFEST.MF", opt)?;
+    write!(z, "Manifest-Version: 1.0\r\nCreated-On: {}\r\nCreated-By: Papillon {}\r\n\r\n", chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ"), env!("CARGO_PKG_VERSION"))?;
+    z.start_file("META-INF/export.log", opt)?;
+    writeln!(z, "Success ({}):", objects.len())?;
+    for (path, _) in objects { writeln!(z, "{path}")? }
+    for (path, text) in objects { z.start_file(path, opt)?; z.write_all(text.as_bytes())?; }
+    for (path, data) in files { if !path.starts_with("META-INF/") { z.start_file(path, opt)?; z.write_all(data)?; } }
+    Ok(z.finish()?.into_inner())
+}

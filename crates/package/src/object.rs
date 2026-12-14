@@ -1,0 +1,259 @@
+use crate::xml::{doc, Edits, NodeX};
+use anyhow::{bail, Result};
+use papillon_expr::value::{Fields, Value};
+use roxmltree::Node;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value as J};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Object {
+    pub uuid: String,
+    pub kind: String,
+    pub name: String,
+    pub description: String,
+    pub parent: Option<String>,
+    /// Path inside the package, e.g. `content/<uuid>.xml`.
+    pub path: String,
+    pub xml: String,
+    /// What Papillon understood from the XML.
+    pub data: J,
+    pub version: String,
+}
+
+/// Type names appear as `name` + `namespace` elements or `{ns}name`.
+fn type_of(n: Option<Node>) -> String { n.map(|t| { let (name, ns) = (t.txt("name"), t.txt("namespace")); if ns.is_empty() { name } else { format!("{{{ns}}}{name}") } }).unwrap_or_default() }
+fn params(n: Node) -> J { n.kids("namedTypedValue").iter().map(|p| json!({ "name": p.txt("name"), "type": type_of(p.child("type")), "description": p.txt("description") })).collect() }
+
+/// A typed XML value (`xsi:type`) as JSON; expressions become `{"$expr": ".."}`.
+pub fn typed(n: Node) -> J {
+    let t = n.attr("type").unwrap_or_default();
+    let t = t.split(':').next_back().unwrap_or("").to_string();
+    if n.attr("nil").as_deref() == Some("true") { return J::Null }
+    let text = n.all_text();
+    if t == "Expression" { return json!({ "$expr": text }) }
+    let kids: Vec<_> = n.children().filter(|c| c.is_element()).collect();
+    if t.ends_with("?list") { return kids.iter().map(|c| typed(*c)).collect() }
+    if !kids.is_empty() { let mut m = Map::new(); for c in kids { m.insert(c.tag_name().name().to_string(), typed(c)); } return J::Object(m) }
+    match t.as_str() {
+        "boolean" => json!(text == "true"),
+        "int" | "long" | "integer" => text.trim().parse::<i64>().map(|i| json!(i)).unwrap_or(J::Null),
+        "double" | "decimal" => text.trim().parse::<f64>().map(|i| json!(i)).unwrap_or(J::Null),
+        _ => json!(text),
+    }
+}
+
+/// A constant or process value as an expression value.
+pub fn scalar(ty: &str, n: Node) -> Value {
+    let base = ty.trim_end_matches("?list");
+    let text = n.attr("uuid").or_else(|| n.attr("id")).unwrap_or_else(|| n.all_text());
+    if n.attr("nil").as_deref() == Some("true") || text.is_empty() { return Value::Null }
+    let short = base.rsplit('}').next().unwrap_or(base);
+    match short {
+        "Document" | "Folder" | "Group" | "User" | "ProcessModel" | "RecordType" | "DataStoreEntity" | "ConnectedSystem" | "CollaborationDocument" | "CollaborationFolder" | "CollaborationKnowledgeCenter" | "TaskReport" | "TempoReport" => {
+            let k = match short { "CollaborationDocument" => "document", "CollaborationFolder" => "folder", "CollaborationKnowledgeCenter" => "folder", "ProcessModel" => "processModel", "RecordType" => "recordType", "DataStoreEntity" => "entity", "ConnectedSystem" => "connectedSystem", "TaskReport" => "report", "TempoReport" => "report", x => return Value::obj(&x.to_lowercase(), text) };
+            Value::obj(k, text)
+        }
+        "Dictionary" | "Map" => { let mut f = Fields::new(); for c in n.children().filter(|c| c.is_element()) { f.insert(c.tag_name().name().into(), Value::from_json(&typed(c))); } Value::map(f) }
+        "time" | "date" | "dateTime" => Value::text(text.trim_end_matches('Z')).cast(short).unwrap_or(Value::Null),
+        "UserOrGroup" => Value::text(text),
+        _ => Value::text(text.clone()).cast(short).unwrap_or(Value::text(text)),
+    }
+}
+
+fn roles(root: Node) -> J {
+    let Some(rm) = root.child("roleMap") else { return J::Null };
+    let rm = rm.child("contentRoleMap").unwrap_or(rm);
+    let mut m = Map::new();
+    for r in rm.kids("role") {
+        let list = |g: &str, k: &'static str| -> Vec<String> { r.child(g).map(|n| n.kids(k).iter().map(|x| x.all_text()).collect()).unwrap_or_default() };
+        m.insert(r.attr("name").unwrap_or_default(), json!({ "users": list("users", "userUuid"), "groups": list("groups", "groupUuid"), "inherit": r.attr("inherit").as_deref() == Some("true"), "all": r.attr("allowForAll").as_deref() == Some("true") }));
+    }
+    if rm.attr("public").as_deref() == Some("true") { m.insert("public".into(), json!(true)); }
+    J::Object(m)
+}
+
+/// Text of the first non-empty translation of a localized value.
+pub fn localized(n: Option<Node>) -> String {
+    let Some(m) = n.and_then(|n| n.child("string-map")) else { return String::new() };
+    m.kids("pair").iter().map(|p| p.txt("value")).find(|v| !v.trim().is_empty()).unwrap_or_default()
+}
+
+pub fn parse_object(path: &str, text: &str) -> Result<Object> {
+    let d = doc(text)?;
+    let root = d.root_element();
+    let mk = |uuid: String, kind: &str, name: String, description: String, parent: String, mut data: J| {
+        if uuid.is_empty() { bail!("{path} has no UUID") }
+        if let J::Object(m) = &mut data { m.insert("roles".into(), roles(root)); }
+        Ok(Object { uuid, kind: kind.into(), name, description, parent: (!parent.is_empty()).then_some(parent), path: path.into(), xml: text.into(), data, version: root.txt("versionUuid") })
+    };
+    match root.tag_name().name() {
+        "schema" => {
+            let ns = root.attr("targetNamespace").unwrap_or_default();
+            let Some(ct) = root.child("complexType") else { bail!("{path} defines no data type") };
+            let name = ct.attr("name").unwrap_or_default();
+            let note = |n: Node, src: &str| n.child("annotation").map(|a| a.kids("appinfo").iter().filter(|x| x.attr("source").as_deref() == Some(src)).map(|x| x.all_text()).collect::<String>()).unwrap_or_default();
+            let fields: Vec<J> = ct.child("sequence").map(|s| s.kids("element").iter().map(|e| {
+                let t = e.attr("type").unwrap_or_default();
+                let (pre, short) = t.split_once(':').unwrap_or(("", &t));
+                let full = e.lookup_namespace_uri(if pre.is_empty() { None } else { Some(pre) }).map_or(short.to_string(), |u| format!("{{{u}}}{short}"));
+                let jpa = note(*e, "appian.jpa");
+                let col = jpa.split("name=\"").nth(1).and_then(|s| s.split('"').next()).map(str::to_string);
+                json!({ "name": e.attr("name"), "type": full, "list": e.attr("maxOccurs").is_some_and(|m| m != "1"), "key": jpa.contains("@Id"), "generated": jpa.contains("@GeneratedValue"), "column": col })
+            }).collect()).unwrap_or_default();
+            let table = note(ct, "appian.jpa").split("name=\"").nth(1).and_then(|s| s.split('"').next()).map(str::to_string);
+            let desc = ct.child("annotation").map(|a| a.txt("documentation")).unwrap_or_default();
+            mk(format!("{{{ns}}}{name}"), "datatype", name, desc, String::new(), json!({ "fields": fields, "table": table, "namespace": ns }))
+        }
+        "contentHaul" => {
+            let Some(n) = root.children().find(|c| c.is_element() && !matches!(c.tag_name().name(), "versionUuid" | "roleMap" | "history" | "typedValue" | "file" | "mcpEnabled")) else { bail!("{path} is empty") };
+            let kind = n.tag_name().name();
+            let data = match kind {
+                "rule" | "interface" | "decision" | "expressionRule" => json!({ "definition": n.txt("definition"), "params": params(n), "outputs": n.child("outputMetadataList").map(|o| o.kids("outputMetadata").iter().map(|x| x.txt("nameRef")).collect::<Vec<_>>()) }),
+                "constant" => {
+                    let tv = n.child("typedValue");
+                    let ty = type_of(tv.and_then(|t| t.child("type")));
+                    let v = tv.and_then(|t| t.child("value"));
+                    let value = match v { Some(v) if ty.ends_with("?list") => Value::list(v.kids("el").iter().map(|e| scalar(&ty, *e)).collect()), Some(v) => scalar(&ty, v.child("el").unwrap_or(v)), None => Value::Null };
+                    json!({ "type": ty, "value": value.to_json(), "environmentSpecific": n.txt("isEnvironmentSpecific") == "true" })
+                }
+                "outboundIntegration" => {
+                    let dict = |k: &str| n.child(k).and_then(|x| x.child("Dictionary")).map(|d| d.children().filter(|c| c.is_element()).map(|c| (c.tag_name().name().to_string(), typed(c))).collect::<Map<_, _>>()).unwrap_or_default();
+                    json!({ "params": params(n), "connectedSystem": n.txt("connectedSystemUuid"), "type": n.txt("integrationType"), "shared": dict("sharedConfigParameters"), "config": dict("configParameters"), "write": n.txt("isWrite") == "true" })
+                }
+                "document" => json!({ "file": root.txt("file") }),
+                _ => json!({}),
+            };
+            // Older packages store interfaces as plain rules
+            let k = match kind { "rule" if n.txt("preferredEditor") == "interface" => "interface", "expressionRule" => "rule", "outboundIntegration" => "integration", k => k };
+            mk(n.txt("uuid"), k, n.txt("name"), n.txt("description"), n.txt("parentUuid"), data)
+        }
+        "connectedSystemHaul" => {
+            let Some(n) = root.child("connectedSystem") else { bail!("{path} is empty") };
+            let shared: Map<_, _> = n.child("sharedConfigParameters").and_then(|x| x.child("Dictionary")).map(|d| d.children().filter(|c| c.is_element()).map(|c| (c.tag_name().name().to_string(), typed(c))).collect()).unwrap_or_default();
+            mk(n.txt("uuid"), "connectedSystem", n.txt("name"), n.txt("description"), String::new(), json!({ "shared": shared, "type": n.txt("integrationType") }))
+        }
+        "groupHaul" => {
+            let Some(n) = root.child("group") else { bail!("{path} is empty") };
+            let l = |a: &str, g: &str, k: &'static str| -> Vec<String> { root.child(a).and_then(|m| m.child(g)).map(|u| u.kids(k).iter().map(|x| x.all_text()).collect()).unwrap_or_default() };
+            mk(n.txt("uuid"), "group", n.txt("name"), n.txt("description"), n.txt("parentUuid"), json!({ "users": l("members", "users", "userUuid"), "groups": l("members", "groups", "groupUuid"), "adminUsers": l("admins", "users", "userUuid"), "adminGroups": l("admins", "groups", "groupUuid") }))
+        }
+        "processModelHaul" => {
+            let Some(pm) = root.path(&["process_model_port", "pm"]) else { bail!("{path} has no process model in it") };
+            let Some(meta) = pm.child("meta") else { bail!("{path} has no details section") };
+            mk(meta.txt("uuid").trim().to_string(), "processModel", localized(meta.child("name")), localized(meta.child("desc")), root.txt("folderUuid"), json!({ "published": root.txt("isPublished") != "false", "nodes": pm.child("nodes").map_or(0, |n| n.kids("node").len()) }))
+        }
+        "recordTypeHaul" => {
+            let Some(n) = root.child("recordType") else { bail!("{path} is empty") };
+            let src = n.child("sourceConfiguration");
+            let fields: Vec<J> = src.map(|s| s.kids("field").iter().map(|f| json!({ "uuid": f.txt("uuid"), "name": f.txt("fieldName"), "label": f.txt("displayName"), "type": f.txt("type"), "column": f.txt("sourceFieldName"), "columnType": f.txt("sourceFieldType"), "key": f.txt("isRecordId") == "true", "custom": f.txt("isCustomField") == "true", "expr": f.txt("customFieldExpr") })).collect()).unwrap_or_default();
+            let rels: Vec<J> = n.kids("recordRelationshipCfg").iter().map(|r| { let d: J = serde_json::from_str(&r.txt("relationshipData")).unwrap_or(J::Null); json!({ "uuid": r.txt("uuid"), "name": r.txt("relationshipName"), "target": r.txt("targetRecordTypeUuid"), "type": r.txt("relationshipType"), "from": d["sourceRecordTypeFieldUuid"], "to": d["targetRecordTypeFieldUuid"] }) }).collect();
+            let views: Vec<J> = n.kids("detailViewCfg").iter().map(|v| json!({ "name": v.txt("nameExpr"), "ui": v.txt("uiExpr"), "visible": v.txt("visibilityExpr"), "url": v.txt("urlStub"), "header": v.txt("headerExpr") })).collect();
+            let action = |a: &Node, list: bool| json!({ "uuid": a.attr("uuid"), "target": a.child("target").and_then(|t| t.attr("uuid")), "context": a.txt("contextExpr"), "visible": a.txt("visibilityExpr"), "title": first(&[a.txt("staticTitleString"), a.txt("titleExpr")]), "titleIsExpr": a.txt("staticTitleString").is_empty(), "key": a.txt("referenceKey"), "icon": a.txt("iconId"), "list": list, "description": a.txt("staticDescriptionString") });
+            let mut actions: Vec<J> = n.kids("relatedActionCfg").iter().filter(|a| a.attr("uuid").is_some()).map(|a| action(a, false)).collect();
+            actions.extend(n.kids("recordListActionCfg").iter().map(|a| action(a, true)));
+            let filters: Vec<J> = n.kids("fieldCfg").iter().filter(|f| f.txt("isFacet") == "true").map(|f| json!({ "name": f.attr("name"), "field": f.txt("sourceRef"), "expr": f.txt("facetExpr"), "label": f.txt("facetLabelExpr"), "multiple": f.txt("allowMultipleSelections") == "true" })).collect();
+            mk(n.attr("uuid").unwrap_or_default(), "recordType", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), json!({
+                "plural": n.txt("pluralName"), "urlStub": n.txt("urlStub"), "entity": n.child("source").and_then(|s| s.attr("uuid")), "source": src.map(|s| s.txt("sourceUuid")), "sourceType": src.map(|s| s.txt("sourceType")),
+                "fields": fields, "relationships": rels, "views": views, "actions": actions, "filters": filters, "listExpr": n.txt("listViewTemplateExpr"), "titleExpr": n.txt("titleExpr"), "filterExpr": n.txt("defaultFiltersExpr"), "recordSecurity": n.child("recordLevelSecurityCfg").is_some() || n.child("recordRowLevelSecurityCfg").is_some(),
+            }))
+        }
+        "siteHaul" => {
+            let Some(n) = root.child("site") else { bail!("{path} is empty") };
+            fn page(p: Node) -> J { json!({ "uuid": p.attr("uuid"), "name": first(&[p.txt("staticName"), p.txt("nameExpr")]), "url": p.txt("urlStub"), "target": p.child("uiObject").and_then(|u| u.attr("uuid")), "targetType": p.child("uiObject").and_then(|u| u.attr("type")).map(|t| t.split(':').next_back().unwrap_or("").to_string()), "icon": p.txt("iconId"), "visible": p.txt("visibilityExpr"), "width": p.txt("pageWidth"), "children": p.kids("page").into_iter().map(page).collect::<Vec<_>>() }) }
+            mk(n.attr("uuid").unwrap_or_default(), "site", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), json!({ "urlStub": n.txt("urlStub"), "displayName": first(&[n.txt("displayName"), n.attr("name").unwrap_or_default()]), "pages": n.kids("page").into_iter().map(page).collect::<Vec<_>>(), "accent": n.txt("accentColorExpr"), "nav": n.txt("primaryNavLayoutType") }))
+        }
+        "webApiHaul" => {
+            let Some(n) = root.child("webApi") else { bail!("{path} is empty") };
+            mk(n.attr("uuid").unwrap_or_default(), "webApi", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), json!({ "expression": n.txt("expression"), "path": n.txt("urlAlias"), "method": n.txt("httpMethod"), "bodyType": n.txt("requestBodyType") }))
+        }
+        "dataStoreHaul" => {
+            let Some(n) = root.child("dataStore") else { bail!("{path} is empty") };
+            let ent: Vec<J> = n.child("entities").map(|e| e.kids("entity").iter().map(|x| json!({ "uuid": x.txt("uuid"), "name": x.txt("name"), "type": x.txt("type") })).collect()).unwrap_or_default();
+            mk(n.txt("uuid"), "dataStore", n.txt("name"), n.txt("description"), String::new(), json!({ "entities": ent, "source": n.txt("dataSourceKey") }))
+        }
+        "tempoReportHaul" | "taskReportHaul" => {
+            let Some(n) = root.children().find(|c| matches!(c.tag_name().name(), "tempoReport" | "taskReport")) else { bail!("{path} is empty") };
+            mk(n.attr("uuid").unwrap_or_default(), "report", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), json!({ "definition": n.txt("uiExpr"), "urlStub": n.txt("urlStub"), "task": n.tag_name().name() == "taskReport" }))
+        }
+        "applicationHaul" => {
+            let Some(n) = root.child("application") else { bail!("{path} is empty") };
+            let mut objs = vec![];
+            for i in n.path(&["associatedObjects", "globalIdMap"]).map(|m| m.kids("item")).unwrap_or_default() { for u in i.child("uuids").map(|u| u.kids("uuid")).unwrap_or_default() { objs.push(json!({ "type": i.txt("type"), "uuid": u.all_text() })) } }
+            mk(n.txt("uuid"), "application", n.txt("name"), n.txt("description"), String::new(), json!({ "objects": objs, "prefix": n.txt("prefix"), "urlIdentifier": n.txt("urlIdentifier") }))
+        }
+        t if t.ends_with("Haul") => {
+            let Some(n) = root.children().find(|c| c.is_element() && !matches!(c.tag_name().name(), "versionUuid" | "roleMap" | "history")) else { bail!("{path} is empty") };
+            let uuid = first(&[n.txt("uuid"), n.attr("uuid").unwrap_or_default(), path.rsplit('/').next().unwrap_or("").trim_end_matches(".xml").to_string()]);
+            mk(uuid, n.tag_name().name(), first(&[n.txt("name"), n.attr("name").unwrap_or_default()]), n.txt("description"), n.txt("parentUuid"), json!({}))
+        }
+        t => bail!("{path} holds “{t}”, which isn't an object Papillon knows"),
+    }
+}
+fn first(v: &[String]) -> String { v.iter().find(|s| !s.is_empty()).cloned().unwrap_or_default() }
+
+/// Changes to apply to an object's XML. Unset fields are left alone.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Change {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    /// Main expression: rule definition, Web API body, report interface.
+    pub expression: Option<String>,
+    pub params: Option<Vec<Param>>,
+    /// Constant value or values, as text.
+    pub value: Option<Vec<String>>,
+    /// Other elements directly under the object, by tag name.
+    pub fields: std::collections::BTreeMap<String, String>,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct Param { pub name: String, #[serde(rename = "type")] pub ty: String, #[serde(default)] pub description: String }
+
+pub fn split_type(t: &str) -> (String, String) {
+    if let Some((ns, n)) = t.strip_prefix('{').and_then(|r| r.split_once('}')) { return (ns.into(), n.into()) }
+    const X: &str = "http://www.w3.org/2001/XMLSchema"; const A: &str = "http://www.appian.com/ae/types/2009";
+    let (b, l) = t.strip_suffix("?list").map_or((t, ""), |b| (b, "?list"));
+    let (ns, n) = match b { "Text" => (X, "string"), "Integer" => (X, "int"), "Decimal" => (X, "double"), "Boolean" => (X, "boolean"), "Date" => (X, "date"), "DateTime" => (A, "dateTime"), "Time" => (X, "time"), "" | "Any Type" => (A, "Variant"), x => (A, x) };
+    // Lists of simple types use the platform namespace
+    if l.is_empty() { (ns.into(), n.into()) } else { (A.into(), format!("{b}{l}")) }
+}
+pub fn param_xml(p: &Param) -> String {
+    let (ns, n) = split_type(&p.ty);
+    let d = if p.description.is_empty() { String::new() } else { format!("\n            <description>{}</description>", crate::xml::esc(&p.description)) };
+    format!("<namedTypedValue>\n            <name>{}</name>{d}\n            <type>\n                <name>{}</name>\n                <namespace>{}</namespace>\n            </type>\n        </namedTypedValue>", crate::xml::esc(&p.name), crate::xml::esc(&n), crate::xml::esc(&ns))
+}
+
+pub fn apply(o: &Object, c: &Change) -> Result<String> {
+    let d = doc(&o.xml)?;
+    let root = d.root_element();
+    let mut e = Edits::new(&o.xml);
+    if o.kind == "datatype" { bail!("Data types can't be edited yet") }
+    let n = if o.kind == "processModel" { root.path(&["process_model_port", "pm", "meta"]) } else { root.children().find(|c| c.is_element() && !matches!(c.tag_name().name(), "versionUuid" | "roleMap" | "history" | "typedValue" | "file" | "mcpEnabled" | "folderUuid")) };
+    let Some(n) = n else { bail!("This object's XML is incomplete") };
+    if let Some(name) = &c.name {
+        if let Some(x) = n.child("name").filter(|_| o.kind != "processModel") { e.text(x, name) }
+        else if let Some(a) = n.attributes().find(|a| a.name() == "name") { let r = a.range_value(); e.replace_range(r.start, r.end, crate::xml::esc_attr(name)) }
+    }
+    let mut set = |k: &str, v: &str, e: &mut Edits| { if let Some(x) = n.child(k) { e.text(x, v) } };
+    if let Some(v) = &c.description { if o.kind != "processModel" { set("description", v, &mut e) } }
+    if let Some(v) = &c.expression { for k in ["definition", "expression", "uiExpr"] { if n.child(k).is_some() { set(k, v, &mut e); break } } }
+    for (k, v) in &c.fields { if n.child(k).is_none() { bail!("This object has no setting named {k}") } set(k, v, &mut e) }
+    if let Some(ps) = &c.params {
+        let old = n.kids("namedTypedValue");
+        // Unchanged inputs keep their original XML, including details we don't read
+        let body: Vec<String> = ps.iter().map(|p| { let want = split_type(&p.ty); old.iter().find(|x| x.txt("name") == p.name && split_type(&type_of(x.child("type"))) == want).map_or_else(|| param_xml(p), |x| o.xml[x.range()].to_string()) }).collect();
+        let joined = body.join("\n        ");
+        match (old.first(), old.last()) {
+            (Some(a), Some(b)) => e.replace_range(a.range().start, b.range().end, joined),
+            _ => if !ps.is_empty() { if let Some(x) = n.child("definition") { e.insert(x.range().end, format!("\n        {joined}")) } },
+        }
+    }
+    if let Some(vals) = &c.value {
+        let Some(v) = n.path(&["typedValue", "value"]) else { bail!("This constant has no value to change") };
+        let obj = v.child("el").unwrap_or(v).attributes().any(|a| matches!(a.name(), "uuid" | "id"));
+        let list = o.data["type"].as_str().is_some_and(|t| t.ends_with("?list"));
+        if list { e.content(v, vals.iter().map(|x| if obj { format!("\n                <el a:uuid=\"{}\"/>", crate::xml::esc_attr(x)) } else { format!("\n                <el>{}</el>", crate::xml::esc(x)) }).collect::<String>() + "\n            ") }
+        else if let Some(a) = v.attributes().find(|a| matches!(a.name(), "uuid" | "id")) { let r = a.range_value(); e.replace_range(r.start, r.end, crate::xml::esc_attr(vals.first().map_or("", |s| s))) }
+        else { e.text(v, vals.first().map_or("", |s| s)) }
+    }
+    Ok(e.done())
+}

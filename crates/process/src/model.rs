@@ -1,0 +1,281 @@
+use anyhow::{bail, Result};
+use papillon_expr::Value;
+use papillon_package::object::{localized, scalar, split_type};
+use papillon_package::xml::{doc, esc, esc_attr, Edits, NodeX};
+use roxmltree::Node as X;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Model { pub uuid: String, pub name: String, pub description: String, pub process_name: String, pub pvs: Vec<Pv>, pub nodes: Vec<Node>, pub start_form: Option<Form> }
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Pv { pub name: String, #[serde(rename = "type")] pub ty: String, pub parameter: bool, pub required: bool, pub hidden: bool, pub value: serde_json::Value }
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Form { pub expression: String, pub interface: Option<String>, pub inputs: Vec<(String, String)> }
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Param { pub name: String, #[serde(rename = "type")] pub ty: String, pub expr: String, pub value: serde_json::Value, pub save_to: String, pub custom: bool }
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Output { pub target: String, pub expr: String }
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Conn { pub to: i64, pub label: String, pub chained: bool }
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Rule { pub expr: String, pub to: i64 }
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Assignee { pub kind: String, pub value: String }
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Timer { pub amounts: Vec<(String, String)>, pub to: Option<i64>, pub absolute: String }
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Sub { pub model: String, pub asynchronous: bool, pub inputs: Vec<Output>, pub outputs: Vec<Output> }
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Multi { pub kind: i64, pub expr: String }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Node {
+    pub id: i64, pub uuid: String,
+    /// Package id of the node type, e.g. `internal.17` for a user input task.
+    pub kind: String,
+    pub name: String, pub x: i64, pub y: i64,
+    pub params: Vec<Param>, pub outputs: Vec<Output>, pub to: Vec<Conn>,
+    pub rules: Vec<Rule>, pub default_to: Option<i64>,
+    pub assignees: Vec<Assignee>, pub form: Option<Form>, pub sub: Option<Sub>, pub multi: Option<Multi>,
+    pub timers: Vec<Timer>, pub conditions: Vec<String>, pub exceptions: Vec<Timer>, pub terminate: bool,
+}
+
+/// Friendly names for node types, shown in the modeler palette.
+pub fn kind_label(k: &str) -> &str {
+    match k {
+        "core.0" => "Start", "core.1" => "End", "core.2" => "AND gateway", "core.3" => "OR gateway", "core.4" => "XOR gateway", "core.5" => "Complex gateway", "core.7" => "Timer or rule event",
+        "internal.16" => "Script task", "internal.17" => "User input task", "internal.38" => "Subprocess",
+        "internal3.integration" => "Call integration", "internal.sendemail" | "internal.sendemail2" | "internal3.sendemail3" => "Send email",
+        "internal3.write_records_to_source" | "internal3.write_records_to_source_23r3" => "Write records", "internal3.delete_records_from_source" | "internal3.delete_records_from_source_23r4" => "Delete records",
+        "appian.system.smart-services.write-to-data-store" => "Write to data store entity", "appian.system.smart-services.delete-from-data-store" => "Delete from data store entities",
+        "appian.system.smart-services.start-process-2" => "Start process", "appian.system.smart-services.constant-update" => "Update constant", "appian.system.smart-services.complete-task-2" => "Complete task",
+        "internal.19" => "Add group members", "internal3.createGroup" => "Create group", "internal2.deletedocument" => "Delete document", "internal2.movedocument" => "Move document", "internal.9" => "Create folder", "internal2.deletefolder" => "Delete folder", "internal2.deactivateuser" => "Deactivate user", "internal.adduser" => "Create user",
+        k => k,
+    }
+}
+
+/// Removes the leading `=` and the generated-form marker comment.
+pub fn clean(e: &str) -> String { e.trim().trim_start_matches('=').trim().to_string() }
+
+fn params(ac: X, list: &str, custom: bool) -> Vec<Param> {
+    ac.child(list).map(|l| l.kids("acp")).unwrap_or_default().iter().map(|p| {
+        let v = p.child("value");
+        let ty = type_name(v);
+        let val = v.map_or(Value::Null, |v| if ty.ends_with("Bean?list") || ty.ends_with("Bean") { Value::Null } else if ty.ends_with("?list") { Value::list(v.children().filter(|c| c.is_element()).map(|e| scalar(&ty, e)).collect()) } else { scalar(&ty, v) });
+        Param { name: p.attr("name").unwrap_or_default(), ty, expr: p.txt("expr"), value: val.to_json(), save_to: p.txt("assign-to-pv"), custom }
+    }).collect()
+}
+fn type_name(v: Option<X>) -> String {
+    let Some(v) = v else { return String::new() };
+    let t = v.attr("type").unwrap_or_default();
+    let (p, n) = t.split_once(':').unwrap_or(("", &t));
+    v.lookup_namespace_uri(if p.is_empty() { None } else { Some(p) }).map_or(n.to_string(), |u| format!("{{{u}}}{n}"))
+}
+fn find<'a, 'i>(ac: X<'a, 'i>, name: &str) -> Option<X<'a, 'i>> { ac.child("acps")?.kids("acp").into_iter().find(|a| a.attr("name").as_deref() == Some(name)) }
+fn beans<'a, 'i>(p: Option<X<'a, 'i>>) -> Vec<X<'a, 'i>> { p.and_then(|p| p.path(&["value", "acps"])).map(|a| a.kids("acp")).unwrap_or_default() }
+fn bean_field<'a, 'i>(b: X<'a, 'i>, name: &str) -> Option<X<'a, 'i>> { b.path(&["value", "acps"])?.kids("acp").into_iter().find(|a| a.attr("name").as_deref() == Some(name)) }
+
+pub fn form_node<'a, 'i>(fm: Option<X<'a, 'i>>) -> Option<X<'a, 'i>> {
+    let forms: Vec<_> = fm?.kids("pair").iter().filter_map(|p| p.path(&["form-config", "form"])).collect();
+    let has = |f: &&X| !f.path(&["uiExpressionForm", "expression"]).map(|e| e.all_text()).unwrap_or_default().trim().is_empty() || f.child("interfaceInformation").is_some();
+    forms.iter().find(|f| f.txt("enabled") == "true" && has(f)).or_else(|| forms.iter().find(has)).copied()
+}
+fn form(fm: Option<X>) -> Option<Form> {
+    let f = form_node(fm)?;
+    let i = f.child("interfaceInformation");
+    Some(Form { expression: f.child("uiExpressionForm").map(|u| u.txt("expression")).unwrap_or_default(), interface: i.map(|i| i.txt("uuid")).filter(|s| !s.is_empty()), inputs: i.and_then(|i| i.child("ruleInputs")).map(|r| r.kids("ruleInput").iter().map(|x| (x.txt("name"), x.txt("value"))).collect()).unwrap_or_default() })
+}
+fn timer(t: X, to: Option<i64>) -> Timer {
+    let mut amounts = vec![];
+    if let Some(i) = t.path(&["schedule", "interval"]) { for c in i.children().filter(|c| c.is_element()) { amounts.push((c.tag_name().name().trim_end_matches("Expr").to_string(), c.all_text())) } }
+    Timer { amounts, to, absolute: t.child("schedule").map(|s| [s.txt("dateTimeExpr"), s.txt("startDateExpr"), s.txt("dateExpr")].into_iter().find(|x| !x.is_empty()).unwrap_or_default()).unwrap_or_default() }
+}
+
+fn node(n: X) -> Node {
+    let ac = n.child("ac");
+    let int = |s: String| s.trim().parse::<f64>().unwrap_or(0.0) as i64;
+    let mut o = Node { id: int(n.txt("guiId")), uuid: n.attr("uuid").unwrap_or_default(), name: localized(n.child("display")), x: int(n.txt("x")), y: int(n.txt("y")), ..Default::default() };
+    o.to = n.child("connections").map(|c| c.kids("connection")).unwrap_or_default().iter().map(|c| Conn { to: int(c.txt("to")), label: c.txt("flowLabel"), chained: c.txt("chained") == "true" }).collect();
+    o.terminate = n.path(&["event-producers", "terminate-producer"]).is_some();
+    if let Some(p) = n.child("pre-triggers") {
+        o.timers = p.kids("timer-trigger").iter().map(|t| timer(*t, None)).collect();
+        o.conditions = p.kids("rule-trigger").iter().flat_map(|t| t.child("rules").map(|r| r.kids("rule")).unwrap_or_default()).map(|r| r.txt("expression")).filter(|s| !s.is_empty()).collect();
+    }
+    if let Some(x) = n.child("exception-flow") {
+        let conns = x.kids("connection");
+        o.exceptions = x.kids("timer-trigger").iter().enumerate().map(|(i, t)| timer(*t, conns.get(i).or(conns.first()).map(|c| int(c.txt("to"))))).collect();
+    }
+    if let Some(s) = n.path(&["multiple-instance", "spawning", "instances"]) { o.multi = Some(Multi { kind: s.attr("id").and_then(|v| v.parse().ok()).unwrap_or(0), expr: s.txt("expression") }).filter(|m| !m.expr.trim().is_empty()); }
+    for a in n.child("assignments").map(|a| a.kids("assignee")).unwrap_or_default() {
+        let v = a.child("value");
+        let expr = v.and_then(|v| v.child("ac")).and_then(|ac| find(ac, "expression")).map(|e| e.txt("expr"));
+        o.assignees.push(match expr { Some(e) => Assignee { kind: "expression".into(), value: e }, None => Assignee { kind: if a.txt("type") == "5" { "group" } else { "user" }.into(), value: v.map(|v| v.txt("string")).unwrap_or_default() } });
+    }
+    let Some(ac) = ac else { return o };
+    o.kind = ac.txt("local-id");
+    o.params = params(ac, "acps", false);
+    o.params.extend(params(ac, "custom-params", true));
+    o.outputs = ac.child("output-exprs").map(|x| x.kids("el")).unwrap_or_default().iter().filter_map(|e| { let t = e.all_text(); t.split_once(':').map(|(a, b)| Output { target: a.trim().into(), expr: b.trim().into() }) }).collect();
+    o.form = if o.kind == "internal.17" { form(ac.child("form-map")) } else { None };
+    if matches!(o.kind.as_str(), "core.3" | "core.4" | "core.5") {
+        o.default_to = find(ac, "defaultNode").map(|d| int(d.txt("value"))).filter(|d| *d >= 0);
+        o.rules = beans(find(ac, "rules")).iter().map(|b| Rule { expr: bean_field(*b, "expression").map(|e| { let x = e.txt("expr"); if x.is_empty() { e.txt("value") } else { x } }).unwrap_or_default(), to: bean_field(*b, "node").map_or(-1, |d| int(d.txt("value"))) }).collect();
+    }
+    if o.kind == "internal.38" {
+        let id = find(ac, "pmUUID").map(|p| p.txt("value")).filter(|s| !s.is_empty()).or_else(|| find(ac, "pmID").and_then(|p| p.child("value")).and_then(|v| v.attr("id"))).unwrap_or_default();
+        let side = |b: &X, n: &str| bean_field(*b, n).map(|e| { let x = e.txt("expr"); if x.is_empty() { e.child("value").map(|v| match scalar(&type_name(Some(v)), v) { Value::Null => String::new(), Value::Text(t) => format!("\"{}\"", t.replace('"', "\"\"")), v => v.to_text() }).unwrap_or_default() } else { x } }).unwrap_or_default();
+        let name = |b: &X, n: &str| bean_field(*b, n).map(|e| e.txt("value")).unwrap_or_default();
+        o.sub = Some(Sub { model: id, asynchronous: find(ac, "isAsynchronous").is_some_and(|p| p.txt("value") == "true"), inputs: beans(find(ac, "inMap")).iter().map(|b| Output { target: name(b, "sppn"), expr: side(b, "sppv") }).collect(), outputs: beans(find(ac, "outMap")).iter().map(|b| { let f: Vec<String> = b.path(&["value", "acps"]).map(|a| a.kids("acp")).unwrap_or_default().iter().map(|a| { let v = a.txt("value"); if v.is_empty() { clean(&a.txt("expr")) } else { v } }).collect(); Output { target: f.get(1).cloned().unwrap_or_default().trim_start_matches("pv!").into(), expr: f.first().cloned().unwrap_or_default() } }).collect() });
+    }
+    o
+}
+
+pub fn parse(xml: &str) -> Result<Model> {
+    let d = doc(xml)?;
+    let Some(pm) = d.root_element().path(&["process_model_port", "pm"]) else { bail!("This isn't a process model") };
+    let Some(meta) = pm.child("meta") else { bail!("This process model has no details section") };
+    Ok(Model {
+        uuid: meta.txt("uuid").trim().into(), name: localized(meta.child("name")), description: localized(meta.child("desc")), process_name: localized(meta.child("process-name")),
+        pvs: pm.child("pvs").map(|p| p.kids("pv")).unwrap_or_default().iter().map(|p| { let ty = type_name(p.child("value")); let v = p.child("value").map_or(Value::Null, |v| if ty.ends_with("?list") { Value::list(v.children().filter(|c| c.is_element()).map(|e| scalar(&ty, e)).collect()) } else { scalar(&ty, v) }); Pv { name: p.attr("name").unwrap_or_default(), ty, parameter: p.txt("parameter") == "true", required: p.txt("required") == "true", hidden: p.txt("hidden") == "true", value: v.to_json() } }).collect(),
+        nodes: pm.child("nodes").map(|n| n.kids("node")).unwrap_or_default().into_iter().map(node).collect(),
+        start_form: form(pm.child("form-map")),
+    })
+}
+
+// ---- Writing ----------------------------------------------------------
+
+fn loc(v: &str) -> String { format!("<string-map><pair><locale country=\"US\" lang=\"en\" variant=\"\"/><value>{}</value></pair></string-map>", esc(v)) }
+/// `xsi:type` plus the namespace it needs.
+fn xtype(t: &str) -> String {
+    let (ns, n) = split_type(t);
+    match ns.as_str() {
+        "http://www.w3.org/2001/XMLSchema" => format!("xsi:type=\"xsd:{n}\""),
+        "http://www.appian.com/ae/types/2009" => format!("xsi:type=\"a:{n}\""),
+        _ => format!("xmlns:n1=\"{}\" xsi:type=\"n1:{n}\"", esc_attr(&ns)),
+    }
+}
+fn acp(name: &str, ty: &str, value: &str, expr: &str, save: &str, i: usize) -> String {
+    let v = if value.is_empty() { format!("<a:value {} xsi:nil=\"true\"/>", xtype(ty)) } else { format!("<a:value xmlns=\"\" {}>{value}</a:value>", xtype(ty)) };
+    format!("<acp name=\"{}\">{v}<a:local-id>{i}</a:local-id><a:expr>{}</a:expr><a:required>0</a:required><a:editable>1</a:editable><a:assign-to-pv>{}</a:assign-to-pv><a:input-to-activity-class>true</a:input-to-activity-class><a:hidden-from-designer>false</a:hidden-from-designer><a:generated>false</a:generated><a:enumeration/><a:customDisplayReference/></acp>", esc_attr(name), esc(expr), esc(save))
+}
+fn bean(name: &str, fields: &str) -> String { format!("<acp name=\"{name}\"><a:value xsi:type=\"a:Bean\"><acps xmlns=\"http://www.appian.com/ae/types/2009\">{fields}</acps></a:value></acp>") }
+fn bean_list(name: &str, items: Vec<String>, i: usize) -> String {
+    if items.is_empty() { return acp(name, "Bean?list", "", "", "", i) }
+    format!("<acp name=\"{name}\"><a:value xsi:type=\"a:Bean?list\"><acps xmlns=\"http://www.appian.com/ae/types/2009\">{}</acps></a:value><a:local-id>{i}</a:local-id><a:expr/><a:required>0</a:required><a:editable>1</a:editable><a:assign-to-pv/></acp>", items.concat())
+}
+fn rules_xml(n: &Node) -> String { bean_list("rules", n.rules.iter().map(|r| bean("rule", &(acp("expression", "Boolean", "", &r.expr, "", 0) + &acp("node", "Integer", &r.to.to_string(), "", "", 1) + &acp("label", "Text", "", "", "", 2)))).collect(), 1) }
+fn in_map(s: &Sub) -> String { bean_list("inMap", s.inputs.iter().map(|o| bean("oneInputMap", &(acp("sppn", "Text", &esc(&o.target), "", "", 0) + &acp("sppv", "Any Type", "", &o.expr, "", 1)))).collect(), 2) }
+fn conns(n: &Node) -> String {
+    const L: &str = "<label><fontColor>#000000</fontColor><fontFamily>Arial, Helvetica, Sans-Serif</fontFamily><fontSize>12</fontSize><bold>false</bold><italics>false</italics><underline>false</underline></label>";
+    n.to.iter().enumerate().map(|(i, c)| format!("\n            <connection><guiId>{}</guiId><to>{}</to><toObjectType>ap.gui.Node</toObjectType><fromAnchor/><toAnchor/><showArrowhead>true</showArrowhead><flowLabel>{}</flowLabel>{L}<associations/><chained>{}</chained><overridesAssignment>true</overridesAssignment><synchronizeData>false</synchronizeData></connection>", n.id * 100 + i as i64, c.to, esc(&c.label), c.chained)).collect()
+}
+fn assignments(n: &Node) -> String {
+    n.assignees.iter().map(|a| if a.kind == "expression" { format!("<assignee><type>29</type><privilege>3</privilege><value><ac><local-id>assignee-pool.102</local-id><name>Assign To Expression</name><acps>{}{}{}</acps><custom-params/><output-exprs/><requires-user-interaction>true</requires-user-interaction><run-as><performer id=\"0\"/></run-as><helper-class/></ac></value></assignee>", acp("expression", "UserOrGroup?list", "", &a.value, "", 0), acp("outUsers", "User?list", "", "", "", 1), acp("outGroups", "Group?list", "", "", "", 2)) } else { format!("<assignee><type>{}</type><privilege>3</privilege><value><string>{}</string></value></assignee>", if a.kind == "group" { 5 } else { 4 }, esc(&a.value)) }).collect::<String>() + "<assignment-function/><position>0</position><accept-mode>1</accept-mode>"
+}
+fn form_xml(f: &Form) -> String {
+    let info = f.interface.as_ref().map(|u| format!("<interfaceInformation><name/><uuid>{}</uuid><ruleInputs>{}</ruleInputs></interfaceInformation>", esc(u), f.inputs.iter().map(|(n, v)| format!("<ruleInput><name>{}</name><value>{}</value></ruleInput>", esc(n), esc(v))).collect::<String>())).unwrap_or_default();
+    format!("<pair><locale country=\"US\" lang=\"en\" variant=\"\"/><form-config><form><type>3</type><enabled>true</enabled><dynamic-form><form-elements/></dynamic-form><uiExpressionForm><expression>{}</expression></uiExpressionForm>{info}<hiddenSections>16</hiddenSections></form></form-config></pair>", esc(&f.expression))
+}
+fn timers(n: &Node) -> String {
+    n.timers.iter().enumerate().map(|(i, t)| format!("<timer-trigger index=\"{i}\"><persistentId>{}</persistentId><name>Timer_{}</name><desc/><rules/><schedule absoluteDelay=\"false\" isAbsoluteOrRelative=\"true\" isRecurring=\"false\"><interval>{}</interval></schedule></timer-trigger>", papillon_package::new::id(), i + 1, t.amounts.iter().map(|(u, v)| if v.trim().parse::<i64>().is_ok() { format!("<{u}>{}</{u}>", v.trim()) } else { format!("<{u}Expr>{}</{u}Expr>", esc(v)) }).collect::<String>())).collect::<String>()
+        + &n.conditions.iter().enumerate().map(|(i, c)| format!("<rule-trigger index=\"{i}\"><persistentId>{}</persistentId><name>Rule_{}</name><desc/><rules><rule><type>1</type><leftOperand/><operator/><rightOperand/><expression>{}</expression></rule></rules></rule-trigger>", papillon_package::new::id(), i + 1, esc(c))).collect::<String>()
+}
+fn outputs(n: &Node) -> String { n.outputs.iter().map(|o| format!("<el typeFlag=\"{}\">{}:{}</el>", o.expr.to_uppercase().starts_with("AC!") as i32, esc(&o.target), esc(&o.expr))).collect() }
+fn icon(k: &str) -> i32 { match k { "core.0" => 50, "core.1" => 51, "core.4" => 58, "internal.17" => 21, "internal.38" => 60, "core.7" => 76, _ => 155 } }
+
+fn new_node(n: &Node) -> String {
+    let mut a: String = n.params.iter().filter(|p| !p.custom).enumerate().map(|(i, p)| acp(&p.name, &p.ty, &plain(&p.value), &p.expr, &p.save_to, i)).collect();
+    if matches!(n.kind.as_str(), "core.3" | "core.4" | "core.5") { a = acp("defaultNode", "Integer", &n.default_to.unwrap_or(-1).to_string(), "", "", 0) + &rules_xml(n) + &acp("fired", "Integer", "0", "", "", 3) + &acp("arrivedNodes", "Integer?list", "", "", "", 4) }
+    if let Some(s) = &n.sub { a = acp("pmID", "ProcessModel", "", "", "", 1).replace("<a:value ", &format!("<a:value a:id=\"{}\" ", esc_attr(&s.model))).replace(" xsi:nil=\"true\"", "") + &in_map(s) + &bean_list("outMap", vec![], 3) + &acp("pmUUID", "Text", &esc(&s.model), "", "", 6) + &acp("isAsynchronous", "Boolean", &s.asynchronous.to_string(), "", "", 7) }
+    let c: String = n.params.iter().filter(|p| p.custom).enumerate().map(|(i, p)| acp(&p.name, &p.ty, &plain(&p.value), &p.expr, &p.save_to, i)).collect();
+    let multi = n.multi.as_ref().map(multi_xml).unwrap_or_default();
+    let nm = loc(&n.name);
+    format!("<node uuid=\"{}\">\n          <guiId>{}</guiId><owner/><icon id=\"{ic}\"/><picon id=\"{ic}\"/><fname>{nm}</fname><x>{}</x><y>{}</y><display>{nm}</display><desc>{}</desc><notify>false</notify><confirmation-url/><lane/><overrideLaneAssignment>false</overrideLaneAssignment>{}\n          <ac><local-id>{}</local-id><name>{}</name><acps>{a}</acps><custom-params>{c}</custom-params><output-exprs>{}</output-exprs><requires-user-interaction>{}</requires-user-interaction><run-as><performer id=\"0\"/></run-as><form-map>{}</form-map><helper-class/></ac>\n          <multiple-instance>{multi}</multiple-instance><escalations/><connections>{}</connections><associations/><target-completion>5.0</target-completion><target-lag>1.0</target-lag><attachments/><notes/><lingering>false</lingering><on-create-ignore-if-active>false</on-create-ignore-if-active><on-create-delete-previous-active>false</on-create-delete-previous-active><on-complete-delete-previous-completed>false</on-complete-delete-previous-completed><pre-triggers>{}</pre-triggers><post-triggers/><event-producers>{}</event-producers><exception-flow/><label><fontColor>#000000</fontColor><fontFamily>Arial, Helvetica, Sans-Serif</fontFamily><fontSize>12</fontSize><bold>false</bold><italics>false</italics><underline>false</underline></label><deadline><enabled>false</enabled><type>0</type><units>0</units><rex/><aex/></deadline><allowsBack>false</allowsBack><refreshDefaultValues>false</refreshDefaultValues><on-complete-keep-form-data>false</on-complete-keep-form-data><skipNotification>false</skipNotification>\n        </node>",
+        if n.uuid.is_empty() { papillon_package::new::id() } else { n.uuid.clone() }, n.id, n.x, n.y, loc(""), if n.kind == "internal.17" { format!("<assignments>{}</assignments>", assignments(n)) } else { String::new() }, esc(&n.kind), esc(kind_label(&n.kind)), outputs(n), n.kind != "internal.16", n.form.as_ref().map(form_xml).unwrap_or_default(), conns(n), timers(n), if n.terminate { "<terminate-producer index=\"0\"/>" } else { "" }, ic = icon(&n.kind))
+}
+fn multi_xml(m: &Multi) -> String { format!("<spawning><instances id=\"{}\"><next-spawn-new>false</next-spawn-new><expression>{}</expression></instances><execute-in-parallel>true</execute-in-parallel><allow-mni-batching>false</allow-mni-batching><parallel-merge-type>2</parallel-merge-type><complexnode-merge-expression/></spawning>", m.kind, esc(&m.expr)) }
+fn plain(j: &serde_json::Value) -> String { match Value::from_json(j) { Value::Null => String::new(), Value::Bool(b) => b.to_string(), v => esc(&v.to_text()) } }
+fn same<T: Serialize>(a: &T, b: &T) -> bool { serde_json::to_value(a).ok() == serde_json::to_value(b).ok() }
+
+/// Applies an edited model to existing XML. Nodes that didn't change keep their exact text.
+pub fn write(xml: &str, m: &Model) -> Result<String> {
+    let old = parse(xml)?;
+    let d = doc(xml)?;
+    let Some(pm) = d.root_element().path(&["process_model_port", "pm"]) else { bail!("This isn't a process model") };
+    let mut e = Edits::new(xml);
+    let mut ids = std::collections::HashSet::new();
+    if m.nodes.iter().any(|n| !ids.insert(n.id)) { bail!("Two steps have the same id") }
+    let local = |x: Option<X>, v: &str, e: &mut Edits| if let Some(x) = x { if localized(Some(x)) != v { let pair = x.child("string-map").and_then(|s| { let p = s.kids("pair"); p.iter().find(|p| !p.txt("value").trim().is_empty()).or(p.first()).copied() }).and_then(|p| p.child("value")); match pair { Some(p) => e.text(p, v), None => e.content(x, loc(v)) } } };
+    if let Some(meta) = pm.child("meta") { local(meta.child("name"), &m.name, &mut e); local(meta.child("desc"), &m.description, &mut e); local(meta.child("process-name"), &m.process_name, &mut e); }
+    if let Some(p) = pm.child("pvs") {
+        if !same(&m.pvs, &old.pvs) {
+            let body: String = m.pvs.iter().map(|v| match old.pvs.iter().position(|o| same(o, v)) { Some(i) => xml[p.kids("pv")[i].range()].to_string(), None => { let val = plain(&v.value); format!("<pv name=\"{}\">{}<parameter>{}</parameter><required>{}</required><hidden>{}</hidden></pv>", esc_attr(&v.name), if val.is_empty() { format!("<a:value {} xsi:nil=\"true\"/>", xtype(&v.ty)) } else { format!("<a:value xmlns=\"\" {}>{val}</a:value>", xtype(&v.ty)) }, v.parameter, v.required, v.hidden) } }).map(|s| format!("\n        {s}")).collect();
+            e.content(p, body + "\n      ");
+        }
+    }
+    if let (Some(f), false) = (pm.child("form-map"), same(&m.start_form, &old.start_form)) { e.content(f, m.start_form.as_ref().map(form_xml).unwrap_or_default()) }
+    let Some(nodes) = pm.child("nodes") else { bail!("This process model has no steps") };
+    let xs = nodes.kids("node");
+    for (o, x) in old.nodes.iter().zip(&xs) {
+        let Some(n) = m.nodes.iter().find(|n| n.id == o.id) else { e.replace(*x, String::new()); continue };
+        if same(n, o) { continue }
+        if n.kind != o.kind { e.replace(*x, new_node(n)); continue }
+        for (k, v, w) in [("x", n.x, o.x), ("y", n.y, o.y)] { if v != w { if let Some(c) = x.child(k) { e.text(c, &v.to_string()) } } }
+        if n.name != o.name { local(x.child("display"), &n.name, &mut e); }
+        if !same(&n.to, &o.to) { if let Some(c) = x.child("connections") { e.content(c, conns(n)) } }
+        if !same(&n.assignees, &o.assignees) { match x.child("assignments") { Some(c) => e.content(c, assignments(n)), None => if let Some(a) = x.child("ac") { e.insert(a.range().start, format!("<assignments>{}</assignments>", assignments(n))) } } }
+        if !same(&n.timers, &o.timers) || !same(&n.conditions, &o.conditions) { if let Some(c) = x.child("pre-triggers") { e.content(c, timers(n)) } }
+        if !same(&n.multi, &o.multi) { if let Some(c) = x.child("multiple-instance") { e.content(c, n.multi.as_ref().map(multi_xml).unwrap_or_default()) } }
+        if n.terminate != o.terminate { if let Some(c) = x.child("event-producers") { e.content(c, if n.terminate { "<terminate-producer index=\"0\"/>" } else { "" }.into()) } }
+        let Some(ac) = x.child("ac") else { continue };
+        if !same(&n.outputs, &o.outputs) { if let Some(c) = ac.child("output-exprs") { e.content(c, outputs(n)) } }
+        if !same(&n.form, &o.form) { if let (Some(c), Some(f)) = (ac.child("form-map"), &n.form) { e.content(c, form_xml(f)) } }
+        for (list, custom) in [("acps", false), ("custom-params", true)] {
+            let Some(l) = ac.child(list) else { continue };
+            let np: Vec<_> = n.params.iter().filter(|p| p.custom == custom).collect();
+            let op: Vec<_> = o.params.iter().filter(|p| p.custom == custom).collect();
+            let kids = l.kids("acp");
+            for (i, p) in op.iter().enumerate() {
+                match np.iter().find(|q| q.name == p.name) {
+                    None if custom => e.replace(kids[i], String::new()),
+                    Some(q) if !same(*q, *p) => e.replace(kids[i], acp(&q.name, &q.ty, &plain(&q.value), &q.expr, &q.save_to, i)),
+                    _ => {}
+                }
+            }
+            let add: String = np.iter().filter(|q| !op.iter().any(|p| p.name == q.name)).enumerate().map(|(i, q)| acp(&q.name, &q.ty, &plain(&q.value), &q.expr, &q.save_to, op.len() + i)).collect();
+            if !add.is_empty() { match kids.last() { Some(k) => e.insert(k.range().end, add), None => e.content(l, add) } }
+        }
+        if !same(&n.rules, &o.rules) { if let Some(r) = find(ac, "rules") { e.replace(r, rules_xml(n)) } }
+        if n.default_to != o.default_to { if let Some(v) = find(ac, "defaultNode").and_then(|r| r.child("value")) { e.text(v, &n.default_to.unwrap_or(-1).to_string()) } }
+        if let (Some(s), Some(os)) = (&n.sub, &o.sub) {
+            if s.model != os.model { for k in ["pmUUID"] { if let Some(p) = find(ac, k) { e.replace(p, acp(k, "Text", &esc(&s.model), "", "", 6)) } } if let Some(p) = find(ac, "pmID") { e.replace(p, acp("pmID", "ProcessModel", "", "", "", 1).replace("<a:value ", &format!("<a:value a:id=\"{}\" ", esc_attr(&s.model))).replace(" xsi:nil=\"true\"", "")) } }
+            if !same(&s.inputs, &os.inputs) { if let Some(p) = find(ac, "inMap") { e.replace(p, in_map(s)) } }
+            if s.asynchronous != os.asynchronous { if let Some(p) = find(ac, "isAsynchronous") { e.replace(p, acp("isAsynchronous", "Boolean", &s.asynchronous.to_string(), "", "", 7)) } }
+        }
+    }
+    let add: String = m.nodes.iter().filter(|n| !old.nodes.iter().any(|o| o.id == n.id)).map(|n| format!("\n        {}", new_node(n))).collect();
+    if !add.is_empty() { match xs.last() { Some(l) => e.insert(l.range().end, add), None => e.content(nodes, add) } }
+    Ok(e.done())
+}
+
+/// A new model with a start, an end and a line between them.
+pub fn blank(name: &str, description: &str, folder: &str) -> (String, String) {
+    let id = papillon_package::new::id();
+    let s = new_node(&Node { id: 0, kind: "core.0".into(), name: "Start".into(), x: 120, y: 200, to: vec![Conn { to: 1, ..Default::default() }], ..Default::default() });
+    let t = new_node(&Node { id: 1, kind: "core.1".into(), name: "End".into(), x: 720, y: 200, ..Default::default() });
+    let role = ["ADMIN_OWNER", "EDITOR", "EXPLICIT_NONMEMBER", "VIEWER", "MANAGER", "INITIATOR"].map(|r| format!("\n    <role name=\"{r}\"><users/><groups/></role>")).concat();
+    let x = format!("{}<processModelHaul>\n  <versionUuid>{}</versionUuid>\n  <folderUuid>{}</folderUuid>\n  <roleMap>{role}\n  </roleMap>\n  <process_model_port schemaVersion=\"007.000.004\" xmlns=\"http://www.appian.com/ae/types/2009\" xmlns:a=\"http://www.appian.com/ae/types/2009\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">\n    <pm>\n      <meta><uuid>{id}</uuid><name>{}</name><desc>{}</desc><versionStatus>2</versionStatus><process-name>{}</process-name><deadline><enabled>false</enabled><type>0</type><units>0</units><rex/><aex/></deadline><cleanup-action>3</cleanup-action><auto-archive-delay>7</auto-archive-delay><auto-delete-delay>0</auto-delete-delay><timeZoneId>GMT</timeZoneId><useProcessInitiatorTimeZone>true</useProcessInitiatorTimeZone></meta>\n      <pvs>\n      </pvs>\n      <nodes>\n        {s}\n        {t}\n      </nodes>\n      <annotations/><lanes/><attachments/><notes/><priority id=\"1\"/><form-map/><isPublic>false</isPublic><isEPEx>false</isEPEx>\n    </pm>\n  </process_model_port>\n  <isPublished>true</isPublished>\n</processModelHaul>\n", papillon_package::new::HEAD, papillon_package::new::id(), esc(folder), loc(name), loc(description), loc(name));
+    (id, x)
+}

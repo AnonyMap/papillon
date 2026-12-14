@@ -1,0 +1,357 @@
+//! Built-in functions, looked up by lower-case name.
+use crate::eval::{binary, map1, num, soft_field, Closure, Ctx, Env};
+use crate::value::{compare, ms_time, Fields, Value};
+use crate::{ExprError, Result};
+use chrono::{Datelike, NaiveDate, Timelike};
+use std::cmp::Ordering;
+
+const NAMES: &[&str] = &[
+    // lists
+    "append", "index", "property", "insert", "joinarray", "ldrop", "length", "rdrop", "remove", "reverse", "where", "wherecontains", "updatearray", "count", "contains", "union", "intersection", "difference", "symmetricdifference", "enumerate", "repeat", "a!flatten", "a!update", "a!sortlist", "updatedictionary",
+    // loops
+    "apply", "reduce", "filter", "reject", "any", "all", "none", "merge",
+    // text
+    "char", "clean", "code", "concat", "concatenate", "exact", "extract", "extractanswers", "find", "fixed", "initials", "insertkey", "left", "leftb", "len", "lenb", "like", "lower", "mid", "padleft", "padright", "proper", "replace", "right", "rept", "search", "soundex", "split", "strip", "stripwith", "striphtml", "cleanwith", "substitute", "text", "trim", "upper", "value", "datetext", "a!currency",
+    // conversion
+    "toboolean", "todate", "todatetime", "todecimal", "tointeger", "tostring", "totime", "touniformstring", "touser", "togroup", "todocument", "tofolder", "toemailaddress", "toemailrecipient", "cast", "varchar", "displayvalue", "a!tojson", "a!fromjson", "a!toxml", "xpathsnippet",
+    // dates
+    "date", "datetime", "time", "now", "today", "day", "month", "year", "hour", "minute", "second", "milli", "weekday", "weeknum", "dayofyear", "daysinmonth", "edate", "eomonth", "networkdays", "workday", "isleapyear", "days360", "yearfrac", "datevalue", "timevalue", "intervalds", "gmt", "local", "timezoneid", "timezone", "a!adddatetime", "a!subtractdatetime", "lastndays",
+    // information
+    "isnull", "null", "true", "false", "typeof", "typename", "error", "infinity", "isinfinite", "nan", "a!defaultvalue", "a!isnullorempty", "a!isnotnullorempty", "a!keys", "a!listtype", "not", "a!map",
+    // maths
+    "abs", "ceiling", "floor", "even", "odd", "int", "trunc", "mod", "round", "rounddown", "roundup", "mround", "sign", "sqrt", "power", "exp", "ln", "log", "pi", "e", "product", "quotient", "rand", "combin", "fact", "enumerate", "sum", "sumsq", "average", "max", "min", "median", "mode", "stdev", "stdevp", "var", "varp", "rank", "frequency", "harmean", "geomean", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "radians", "degrees",
+    "bin2dec", "bin2hex", "bin2oct", "dec2bin", "dec2hex", "dec2oct", "hex2bin", "hex2dec", "hex2oct", "oct2bin", "oct2dec", "oct2hex",
+    // platform
+    "loggedinuser", "todatasubset", "a!rtd_getdefaultsummaryviewname", "a!returnfirst", "a!util_count", "a!isnullorempty", "a!torecordidentifier", "a!applycomponents", "topaginginfo", "offsetfromgmt", "urlencode", "a!urlforsite",
+];
+
+pub fn known(n: &str) -> bool { NAMES.contains(&n) }
+pub fn names() -> Vec<&'static str> { let mut v = NAMES.to_vec(); v.sort(); v.dedup(); v }
+
+fn days_in_month(y: i32, m: u32) -> u32 {
+    let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+    NaiveDate::from_ymd_opt(ny, nm, 1).and_then(|d| d.pred_opt()).map_or(30, |d| d.day())
+}
+fn add_months(d: NaiveDate, n: i64) -> Option<NaiveDate> {
+    let t = d.year() as i64 * 12 + d.month0() as i64 + n;
+    let (y, m) = (i32::try_from(t.div_euclid(12)).ok()?, t.rem_euclid(12) as u32 + 1);
+    NaiveDate::from_ymd_opt(y, m, d.day().min(days_in_month(y, m)))
+}
+fn round_to(x: f64, places: i32, f: fn(f64) -> f64) -> f64 { let p = 10f64.powi(places); let y = x * p; f(if (y - y.round()).abs() < 1e-9 { y.round() } else { y }) / p }
+fn weekday(d: NaiveDate) -> u32 { d.weekday().num_days_from_sunday() + 1 }
+fn strip_tags(s: &str) -> String { let mut out = String::new(); let mut t = false; for c in s.chars() { match c { '<' => t = true, '>' if t => t = false, _ if !t => out.push(c), _ => {} } } out }
+pub fn group_thousands(s: &str) -> String {
+    let (sign, s) = s.strip_prefix('-').map_or(("", s), |r| ("-", r));
+    let (i, d) = s.split_once('.').map_or((s, None), |(i, d)| (i, Some(d)));
+    let mut o = String::new();
+    for (k, c) in i.chars().enumerate() { if k > 0 && (i.len() - k) % 3 == 0 { o.push(',') } o.push(c) }
+    format!("{sign}{o}{}", d.map_or(String::new(), |d| format!(".{d}")))
+}
+/// Case-insensitive match where `*` is any run of characters and `?` is one.
+fn like(s: &[char], p: &[char]) -> bool {
+    let (mut i, mut j, mut star, mut mark) = (0, 0, None, 0);
+    while i < s.len() {
+        if j < p.len() && (p[j] == '?' || p[j] == s[i]) && p[j] != '*' { i += 1; j += 1 }
+        else if j < p.len() && p[j] == '*' { star = Some(j); mark = i; j += 1 }
+        else if let Some(x) = star { j = x + 1; mark += 1; i = mark }
+        else { return false }
+    }
+    p[j..].iter().all(|c| *c == '*')
+}
+
+/// Formats a value with a spreadsheet-style pattern such as `#,##0.00` or `MMM d, yyyy`.
+pub fn format_text(v: &Value, f: &str) -> String {
+    if let Some(dt) = match v { Value::Date(_) | Value::DateTime(_) => v.datetime(), Value::Time(t) => crate::value::epoch().and_time(*t).into(), _ => None } {
+        let c: Vec<char> = f.chars().collect();
+        let mut o = String::new();
+        let mut i = 0;
+        let twelve = f.to_lowercase().contains("am/pm") || f.contains('a');
+        let mut after_hour = false;
+        while i < c.len() {
+            let mut n = 1;
+            while i + n < c.len() && c[i + n] == c[i] { n += 1 }
+            let h12 = || if dt.hour() % 12 == 0 { 12 } else { dt.hour() % 12 };
+            let p = |x: u32| if n >= 2 { format!("{x:02}") } else { x.to_string() };
+            match c[i] {
+                'y' | 'Y' => o += &if n == 2 { format!("{:02}", dt.year() % 100) } else { dt.year().to_string() },
+                'm' if after_hour => { o += &p(dt.minute()); after_hour = false }
+                'M' | 'm' => o += &match n { 3 => dt.format("%b").to_string(), n if n > 3 => dt.format("%B").to_string(), _ => p(dt.month()) },
+                'd' | 'D' => o += &match n { 3 => dt.format("%a").to_string(), n if n > 3 => dt.format("%A").to_string(), _ => p(dt.day()) },
+                'E' => o += &if n > 3 { dt.format("%A").to_string() } else { dt.format("%a").to_string() },
+                'h' => { o += &p(if twelve { h12() } else { dt.hour() }); after_hour = true }
+                'H' => { o += &p(dt.hour()); after_hour = true }
+                's' => o += &p(dt.second()),
+                'a' | 'A' => { o += if dt.hour() < 12 { "AM" } else { "PM" }; if c[i..].iter().collect::<String>().to_lowercase().starts_with("am/pm") { n = 5 } }
+                'z' => o += "GMT",
+                x => { for _ in 0..n { o.push(x) } }
+            }
+            i += n;
+        }
+        return o;
+    }
+    let Some(x) = (if let Value::Text(_) = v { None } else { v.num() }) else { return v.to_text() };
+    let f = f.split(';').nth(if x < 0.0 && f.contains(';') { 1 } else { 0 }).unwrap_or(f);
+    let is = |c: char| matches!(c, '#' | '0' | ',' | '.');
+    let Some(s) = f.find(is) else { return f.to_string() };
+    let e = f.rfind(is).unwrap() + 1;
+    let (pre, pat, post) = (&f[..s], &f[s..e], &f[e..]);
+    let x = if post.starts_with('%') { x * 100.0 } else { x };
+    let (ip, dp) = pat.split_once('.').unwrap_or((pat, ""));
+    let mut t = format!("{:.*}", dp.len(), if f.contains(';') { x.abs() } else { x });
+    if t.contains('.') { let keep = dp.trim_end_matches('#').len(); while t.len() - t.find('.').unwrap() - 1 > keep && t.ends_with('0') { t.pop(); } if t.ends_with('.') { t.pop(); } }
+    let zeros = ip.chars().filter(|c| *c == '0').count();
+    let il = t.trim_start_matches('-').split('.').next().unwrap().len();
+    if il < zeros { let neg = t.starts_with('-'); t = format!("{}{}{}", if neg { "-" } else { "" }, "0".repeat(zeros - il), t.trim_start_matches('-')); }
+    if ip.contains(',') { t = group_thousands(&t) }
+    format!("{pre}{t}{post}").replace('\'', "")
+}
+
+fn has(l: &[Value], v: &Value) -> bool { l.iter().any(|x| same(x, v)) }
+fn same(a: &Value, b: &Value) -> bool { if let (Value::Text(x), Value::Text(y)) = (a, b) { x == y } else { compare(a, b) == Some(Ordering::Equal) } }
+fn dedupe(v: Vec<Value>) -> Value { let mut o: Vec<Value> = vec![]; for x in v { if !has(&o, &x) { o.push(x) } } Value::list(o) }
+
+pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> Result<Value> {
+    // Named arguments for functions documented with names
+    let order: &[&str] = match n {
+        "a!defaultvalue" => &["value", "default"],
+        "a!isnullorempty" | "a!isnotnullorempty" | "a!tojson" | "a!fromjson" | "a!flatten" | "tostring" | "isnull" => &["value", "removeNullOrEmptyFields"],
+        "a!update" => &["data", "index", "value"],
+        "index" | "property" => &["data", "index", "default"],
+        "text" => &["value", "format"],
+        "joinarray" => &["array", "separator"],
+        "apply" => &["function", "array"],
+        "a!sortlist" => &["value", "field", "ascending"],
+        "append" => &["array", "value"],
+        "wherecontains" => &["values", "array"],
+        "a!keys" => &["value"],
+        _ => &[],
+    };
+    for (k, v) in &named {
+        if let Some(i) = order.iter().position(|o| o.eq_ignore_ascii_case(k)) { while a.len() <= i { a.push(Value::Null) } a[i] = v.clone(); }
+    }
+    let g = |i: usize| a.get(i).cloned().unwrap_or(Value::Null);
+    let t = |i: usize| g(i).to_text();
+    let int = |i: usize, d: i64| if g(i).is_null() { d } else { g(i).int().unwrap_or(d) };
+    let f = |i: usize| num(&g(i));
+    let nums = || a.iter().flat_map(|v| v.items()).filter_map(|v| if v.is_null() { None } else { v.num() }).collect::<Vec<f64>>();
+    let all_int = a.iter().flat_map(|v| v.items()).all(|v| matches!(v, Value::Int(_) | Value::Null | Value::Bool(_)));
+    let n2v = |x: f64| if all_int && x.fract() == 0.0 && x.abs() < 9e15 { Value::Int(x as i64) } else { Value::Dec(x) };
+    let m1 = |g: &dyn Fn(f64) -> f64| map1(&a.first().cloned().unwrap_or(Value::Null), &|v| Ok(if v.is_null() { Value::Null } else { Value::Dec(g(num(v)?)) }));
+    let t1 = |g: &dyn Fn(&str) -> Value| map1(&a.first().cloned().unwrap_or(Value::Null), &|v| Ok(g(&v.to_text())));
+    let d1 = |g: &dyn Fn(chrono::NaiveDateTime) -> Value| map1(&a.first().cloned().unwrap_or(Value::Null), &|v| Ok(v.datetime().map_or(Value::Null, g)));
+    let need_date = |i: usize| g(i).date().ok_or_else(|| ExprError::new(format!("{n}() needs a date")));
+    let cast = |ty: &str| if let Value::List(l) = g(0) { Ok(Value::list(l.iter().map(|v| v.cast(ty)).collect::<Result<_>>()?)) } else { g(0).cast(ty) };
+    let sub = |s: &str, from: usize, len: usize| s.chars().skip(from).take(len).collect::<String>();
+    let radix = |from: u32, to: u32| -> Result<Value> {
+        let x = i64::from_str_radix(t(0).trim(), from).map_err(|_| ExprError::new(format!("{n}() can't read “{}”", t(0))))?;
+        let s = match to { 2 => format!("{x:b}"), 8 => format!("{x:o}"), 16 => format!("{x:X}"), _ => return Ok(Value::Int(x)) };
+        Ok(Value::text(format!("{s:0>w$}", w = int(1, 0).clamp(0, 64) as usize)))
+    };
+    Ok(match n {
+        "true" => Value::Bool(true), "false" => Value::Bool(false), "null" => Value::Null,
+        "not" => map1(&g(0), &|v| Ok(Value::Bool(!v.truthy())))?,
+        "a!map" => Value::map(named),
+        "isnull" => match g(0) { Value::List(l) if l.len() > 1 => Value::list(l.iter().map(|v| Value::Bool(v.is_null())).collect()), v => Value::Bool(v.is_empty() && !matches!(v, Value::Map(_))) },
+        "a!isnullorempty" => Value::Bool(g(0).is_empty()),
+        "a!isnotnullorempty" => Value::Bool(!g(0).is_empty()),
+        "a!defaultvalue" => a.iter().find(|v| !v.is_empty()).cloned().unwrap_or(Value::Null),
+        "a!keys" => Value::list(g(0).fields().map(|f| f.keys().map(Value::text).collect()).unwrap_or_default()),
+        "typeof" | "typename" | "a!listtype" => if let Value::Int(_) = g(0) { if n == "typename" { g(0) } else { Value::text("Number (Integer)") } } else { Value::text(g(0).type_name()) },
+        "error" => return Err(ExprError::new(t(0))),
+        "infinity" => Value::Dec(f64::INFINITY), "nan" => Value::Dec(f64::NAN), "isinfinite" => Value::Bool(f(0)?.is_infinite()),
+
+        "length" => Value::Int(match g(0) { Value::List(l) => l.len() as i64, v if v.is_empty() => 0, _ => 1 }),
+        "count" | "a!util_count" => Value::Int(a.iter().flat_map(|v| v.items()).filter(|v| !v.is_null()).count() as i64),
+        "append" => { let mut v = vec![]; for x in &a { if x.is_null() && a[0].is_null() { continue } if let Value::List(l) = x { v.extend(l.iter().cloned()) } else { v.push(x.clone()) } } Value::list(v) }
+        "a!flatten" => Value::list(a.iter().flat_map(|v| v.items()).collect()),
+        "index" | "property" => {
+            let (def, v) = if a.len() > 2 { (a[a.len() - 1].clone(), &a[..a.len() - 1]) } else { (Value::Null, &a[..]) };
+            let mut cur = v.first().cloned().unwrap_or(Value::Null);
+            for i in v.iter().skip(1) {
+                let one = |i: &Value| ctx.index(&cur, i).unwrap_or(Value::Null);
+                cur = match i { Value::List(l) => Value::list(l.iter().map(|i| { let x = one(i); if x.is_null() { def.clone() } else { x } }).collect()), _ => one(i) };
+            }
+            if cur.is_null() || (matches!(&cur, Value::List(l) if l.is_empty()) && !def.is_null()) { def } else { cur }
+        }
+        "insert" => { let mut l = g(0).items(); let i = (int(2, 1).max(1) as usize - 1).min(l.len()); for (k, x) in g(1).items().into_iter().enumerate() { l.insert(i + k, x) } Value::list(l) }
+        "remove" => { let ix: Vec<i64> = g(1).items().iter().filter_map(|v| v.int()).collect(); Value::list(g(0).items().into_iter().enumerate().filter(|(i, _)| !ix.contains(&(*i as i64 + 1))).map(|x| x.1).collect()) }
+        "ldrop" => Value::list(g(0).items().into_iter().skip(int(1, 0).max(0) as usize).collect()),
+        "rdrop" => { let l = g(0).items(); let k = l.len().saturating_sub(int(1, 0).max(0) as usize); Value::list(l.into_iter().take(k).collect()) }
+        "reverse" => Value::list(g(0).items().into_iter().rev().collect()),
+        "joinarray" => Value::text(g(0).items().iter().map(|v| v.to_text()).collect::<Vec<_>>().join(&t(1))),
+        "where" => Value::list(g(0).items().iter().enumerate().filter(|(_, v)| v.truthy()).map(|(i, _)| Value::Int(i as i64 + 1)).collect()),
+        "wherecontains" => { let w = g(0).items(); Value::list(g(1).items().iter().enumerate().filter(|(_, v)| has(&w, v)).map(|(i, _)| Value::Int(i as i64 + 1)).collect()) }
+        "contains" => { let l = g(0).items(); Value::Bool(g(1).items().iter().all(|v| has(&l, v))) }
+        "union" => dedupe(a.iter().flat_map(|v| v.items()).collect()),
+        "intersection" => { let b = g(1).items(); dedupe(g(0).items().into_iter().filter(|v| has(&b, v)).collect()) }
+        "difference" => { let b = g(1).items(); dedupe(g(0).items().into_iter().filter(|v| !has(&b, v)).collect()) }
+        "symmetricdifference" => { let (x, y) = (g(0).items(), g(1).items()); dedupe(x.iter().filter(|v| !has(&y, v)).chain(y.iter().filter(|v| !has(&x, v))).cloned().collect()) }
+        "enumerate" => Value::list((0..int(0, 0).clamp(0, 1_000_000)).map(Value::Int).collect()),
+        "repeat" => Value::list((0..int(0, 0).clamp(0, 100_000)).flat_map(|_| g(1).items()).collect()),
+        "updatearray" | "a!update" | "updatedictionary" => {
+            let mut cur = g(0);
+            let (ix, vals) = (g(1).items(), g(2));
+            for (k, i) in ix.iter().enumerate() {
+                let v = if ix.len() > 1 { let l = vals.items(); if l.is_empty() { Value::Null } else { l[k % l.len()].clone() } } else { vals.clone() };
+                cur = crate::eval::set_path(&cur, &[i.clone()], &v)?;
+            }
+            cur
+        }
+        "a!sortlist" => { let (k, asc) = (t(1), g(2).is_null() || g(2).truthy()); let mut l = g(0).items(); l.sort_by(|x, y| { let o = if k.is_empty() { compare(x, y) } else { compare(&soft_field(x, &k), &soft_field(y, &k)) }.unwrap_or(Ordering::Equal); if asc { o } else { o.reverse() } }); Value::list(l) }
+        "a!returnfirst" => g(0).items().into_iter().next().unwrap_or(Value::Null),
+        "a!applycomponents" => { let mut o = vec![]; for x in g(1).items() { o.push(ctx.apply(&g(0), vec![x], env)?) } Value::list(o) }
+
+        "apply" => { let mut o = vec![]; for x in g(1).items() { let mut p = vec![x]; p.extend(a.iter().skip(2).cloned()); match ctx.apply(&g(0), p, env)? { Value::List(l) => o.extend(l.iter().cloned()), v => o.push(v) } } Value::list(o) }
+        "filter" | "reject" | "any" | "all" | "none" => {
+            let mut keep = vec![];
+            let mut hits = 0;
+            let l = g(1).items();
+            let total = l.len();
+            for x in l { let mut p = vec![x.clone()]; p.extend(a.iter().skip(2).cloned()); let y = ctx.apply(&g(0), p, env)?.truthy(); hits += y as usize; if y == (n == "filter") { keep.push(x) } }
+            match n { "any" => Value::Bool(hits > 0), "all" => Value::Bool(hits == total), "none" => Value::Bool(hits == 0), _ => Value::list(keep) }
+        }
+        "reduce" => { let mut acc = g(1); for x in g(2).items() { let mut p = vec![acc, x]; p.extend(a.iter().skip(3).cloned()); acc = ctx.apply(&g(0), p, env)? } acc }
+        "merge" => { let ls: Vec<_> = a.iter().map(|v| v.items()).collect(); let m = ls.iter().map(|l| l.len()).max().unwrap_or(0); Value::list((0..m).flat_map(|i| ls.iter().map(move |l| l.get(i).cloned().unwrap_or(Value::Null))).collect()) }
+
+        "concat" | "concatenate" => Value::text(a.iter().flat_map(|v| v.items()).map(|v| v.to_text()).collect::<String>()),
+        "len" | "lenb" => t1(&|s| Value::Int(if n == "len" { s.chars().count() } else { s.len() } as i64))?,
+        "upper" => t1(&|s| Value::text(s.to_uppercase()))?, "lower" => t1(&|s| Value::text(s.to_lowercase()))?,
+        "trim" => t1(&|s| Value::text(s.split(' ').filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ")))?,
+        "clean" => t1(&|s| Value::text(s.chars().filter(|c| !c.is_control()).collect::<String>()))?,
+        "proper" => t1(&|s| { let mut up = true; Value::text(s.chars().map(|c| { let r = if up { c.to_uppercase().to_string() } else { c.to_lowercase().to_string() }; up = !c.is_alphanumeric(); r }).collect::<String>()) })?,
+        "initials" => Value::text(t(0).split_whitespace().filter_map(|w| w.chars().next()).collect::<String>()),
+        "left" | "leftb" => map1(&g(0), &|v| Ok(Value::text(sub(&v.to_text(), 0, int(1, 1).max(0) as usize))))?,
+        "right" => map1(&g(0), &|v| { let s = v.to_text(); let c = s.chars().count(); Ok(Value::text(sub(&s, c.saturating_sub(int(1, 1).max(0) as usize), c))) })?,
+        "mid" => Value::text(sub(&t(0), int(1, 1).max(1) as usize - 1, int(2, 0).max(0) as usize)),
+        "replace" => { let s = t(0); let at = int(1, 1).max(1) as usize - 1; Value::text(sub(&s, 0, at) + &t(3) + &sub(&s, at + int(2, 0).max(0) as usize, usize::MAX)) }
+        "find" | "search" => { let (x, y) = if n == "find" { (t(0), t(1)) } else { (t(0).to_lowercase(), t(1).to_lowercase()) }; let from = int(2, 1).max(1) as usize - 1; let hay = sub(&y, from, usize::MAX); Value::Int(hay.find(&x).map_or(0, |b| (hay[..b].chars().count() + from + 1) as i64)) }
+        "substitute" => { let (x, y) = (t(1), t(2)); map1(&g(0), &|v| Ok(Value::text(if x.is_empty() { v.to_text() } else { v.to_text().replace(&x, &y) })))? }
+        "split" => { let (s, d) = (t(0), t(1)); if d.is_empty() { Value::list(vec![g(0)]) } else { Value::list(s.split(|c| d.contains(c)).map(Value::text).collect()) } }
+        "exact" => Value::Bool(g(0) == g(1)),
+        "like" => map1(&g(0), &|v| { let l = |s: String| s.to_lowercase().chars().collect::<Vec<_>>(); Ok(Value::Bool(like(&l(v.to_text()), &l(t(1))))) })?,
+        "rept" => Value::text(t(0).repeat(int(1, 0).clamp(0, 100_000) as usize)),
+        "padleft" | "padright" => { let (s, w) = (t(0), int(1, 0).clamp(0, 10_000) as usize); let c = if a.len() > 2 { t(2) } else { " ".into() }; let p = c.repeat(w.saturating_sub(s.chars().count())); Value::text(if n == "padleft" { p + &s } else { s + &p }) }
+        "char" => Value::text(char::from_u32(int(0, 0) as u32).map(String::from).unwrap_or_default()),
+        "code" => Value::list(t(0).chars().map(|c| Value::Int(c as i64)).collect()),
+        "stripwith" | "strip" => { let w = if n == "strip" { "0123456789".into() } else { t(1) }; Value::text(t(0).chars().filter(|c| !w.contains(*c)).collect::<String>()) }
+        "cleanwith" => Value::text(t(0).chars().filter(|c| t(1).contains(*c)).collect::<String>()),
+        "striphtml" => Value::text(strip_tags(&t(0))),
+        "extract" => { let (s, o, c) = (t(0), t(1), t(2)); let mut v = vec![]; let mut r = s.as_str(); if !o.is_empty() && !c.is_empty() { while let Some(i) = r.find(&o) { r = &r[i + o.len()..]; let Some(j) = r.find(&c) else { break }; v.push(Value::text(&r[..j])); r = &r[j + c.len()..]; } } if v.len() == 1 { v.remove(0) } else { Value::list(v) } }
+        "fixed" => { if g(0).is_null() { return Ok(Value::Null) } let s = format!("{:.*}", int(1, 2).clamp(0, 15) as usize, round_to(f(0)?, int(1, 2) as i32, f64::round)); Value::text(if g(2).truthy() { s } else { group_thousands(&s) }) }
+        "a!currency" => { let c = named.get("isoCode").map_or("USD".into(), |v| v.to_text()); let s = group_thousands(&format!("{:.2}", named.get("value").map_or(Ok(0.0), num)?)); Value::text(match c.as_str() { "USD" => format!("${s}"), "EUR" => format!("€{s}"), "GBP" => format!("£{s}"), c => format!("{c} {s}") }) }
+        "text" | "datetext" => map1(&g(0), &|v| Ok(Value::text(if v.is_null() { String::new() } else if a.len() < 2 { v.to_text() } else { format_text(v, &t(1)) })))?,
+        "value" | "todecimal" => cast("Decimal")?,
+        "tointeger" => cast("Integer")?, "tostring" | "varchar" => Value::text(t(0)), "touniformstring" => map1(&g(0), &|v| Ok(Value::text(v.to_text())))?,
+        "toboolean" => cast("Boolean")?, "todate" | "datevalue" => cast("Date")?, "todatetime" => cast("DateTime")?, "totime" | "timevalue" => cast("Time")?,
+        "touser" => cast("User")?, "togroup" => cast("Group")?, "todocument" => cast("Document")?, "tofolder" => cast("Folder")?, "toemailaddress" | "toemailrecipient" => cast("Text")?,
+        "cast" => match g(0) { Value::Obj(o) if o.kind == "recordType" || o.kind == "type" => { let id: std::sync::Arc<str> = std::sync::Arc::from(o.id.as_str()); map1(&g(1), &|v| Ok(v.fields().map_or(Value::Null, |f| Value::Typed(id.clone(), std::sync::Arc::new(f.clone())))))? } ty => if let Value::List(_) = g(1) { map1(&g(1), &|v| v.cast(&ty.to_text()))? } else { g(1).cast(&ty.to_text())? } },
+        "displayvalue" => { let k = g(1).items(); let v = g(0); k.iter().position(|x| same(x, &v)).and_then(|i| g(2).items().get(i).cloned()).unwrap_or_else(|| g(3)) }
+        "a!tojson" => { let mut j = g(0).to_plain_json(); if named.get("removeNullOrEmptyFields").is_some_and(|v| v.truthy()) { prune(&mut j) } Value::text(j.to_string()) }
+        "a!fromjson" => Value::from_json(&serde_json::from_str(&t(0)).map_err(|e| ExprError::new(format!("This isn't valid JSON: {e}")))?),
+        "urlencode" => Value::text(t(0).bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>()),
+
+        "now" => Value::DateTime(ctx.host.now()), "today" => Value::Date(ctx.host.now().date()),
+        "date" => NaiveDate::from_ymd_opt(int(0, 0) as i32, 1, 1).and_then(|d| add_months(d, int(1, 1) - 1)).map_or(Value::Null, |d| Value::Date(d + chrono::Duration::days(int(2, 1) - 1))),
+        "datetime" => NaiveDate::from_ymd_opt(int(0, 0) as i32, int(1, 1) as u32, int(2, 1) as u32).and_then(|d| d.and_hms_opt(int(3, 0) as u32, int(4, 0) as u32, int(5, 0) as u32)).map_or(Value::Null, Value::DateTime),
+        "time" => ms_time(((int(0, 0) * 60 + int(1, 0)) * 60 + int(2, 0)) * 1000 + int(3, 0)),
+        "day" => d1(&|d| Value::Int(d.day() as i64))?, "month" => d1(&|d| Value::Int(d.month() as i64))?, "year" => d1(&|d| Value::Int(d.year() as i64))?,
+        "hour" | "minute" | "second" | "milli" => { let p = |x: u32, y: u32, z: u32| Value::Int(match n { "hour" => x, "minute" => y, _ => z } as i64); if let Value::Time(t) = g(0) { p(t.hour(), t.minute(), t.second()) } else { d1(&|d| p(d.hour(), d.minute(), d.second()))? } }
+        "weekday" => { let k = int(1, 1); d1(&|d| { let w = weekday(d.date()) as i64; Value::Int(match k { 2 => (w + 5) % 7 + 1, 3 => (w + 5) % 7, _ => w }) })? }
+        "weeknum" => d1(&|d| { let j = NaiveDate::from_ymd_opt(d.year(), 1, 1).unwrap(); Value::Int(((d.ordinal0() + weekday(j) - 1) / 7 + 1) as i64) })?,
+        "dayofyear" => d1(&|d| Value::Int(d.ordinal() as i64))?,
+        "daysinmonth" => Value::Int(days_in_month(int(1, 2000) as i32, int(0, 1).clamp(1, 12) as u32) as i64),
+        "isleapyear" => Value::Bool(NaiveDate::from_ymd_opt(int(0, 2001) as i32, 2, 29).is_some()),
+        "edate" => add_months(need_date(0)?, int(1, 0)).map_or(Value::Null, Value::Date),
+        "eomonth" => add_months(need_date(0)?, int(1, 0)).map_or(Value::Null, |d| Value::Date(d.with_day(days_in_month(d.year(), d.month())).unwrap())),
+        "networkdays" => { let (x, y) = (need_date(0)?, need_date(1)?); let h: Vec<_> = g(2).items().iter().filter_map(|v| v.date()).collect(); let (lo, hi, s) = if x <= y { (x, y, 1) } else { (y, x, -1) }; Value::Int(s * lo.iter_days().take_while(|d| *d <= hi).take(1_000_000).filter(|d| !matches!(weekday(*d), 1 | 7) && !h.contains(d)).count() as i64) }
+        "workday" => { let mut d = need_date(0)?; let h: Vec<_> = g(2).items().iter().filter_map(|v| v.date()).collect(); let mut k = int(1, 0).clamp(-100_000, 100_000); while k != 0 { d += chrono::Duration::days(k.signum()); if !matches!(weekday(d), 1 | 7) && !h.contains(&d) { k -= k.signum() } } Value::Date(d) }
+        "days360" => { let (x, y) = (need_date(0)?, need_date(1)?); Value::Int((y.year() - x.year()) as i64 * 360 + (y.month() as i64 - x.month() as i64) * 30 + y.day().min(30) as i64 - x.day().min(30) as i64) }
+        "yearfrac" => Value::Dec((need_date(1)? - need_date(0)?).num_days().abs() as f64 / 365.0),
+        "lastndays" => { let d = need_date(1).unwrap_or(ctx.host.now().date()); let x = ctx.host.now().date(); Value::Bool(d <= x && (x - d).num_days() <= int(0, 0)) }
+        "intervalds" => Value::Dec(((f(0)? * 60.0 + f(1)?) * 60.0 + f(2)?) / 86400.0),
+        "gmt" | "local" => cast("DateTime")?, // TODO(timezones): all times are GMT for now
+        "timezoneid" | "timezone" => Value::text("GMT"), "offsetfromgmt" => Value::Int(0),
+        "a!adddatetime" | "a!subtractdatetime" => {
+            let k = |x: &str| named.iter().find(|(n, _)| n.eq_ignore_ascii_case(x)).and_then(|(_, v)| v.int()).unwrap_or(0) * if n == "a!adddatetime" { 1 } else { -1 };
+            let d = named.iter().find(|(n, _)| n.eq_ignore_ascii_case("startDateTime")).and_then(|(_, v)| v.datetime()).or_else(|| g(0).datetime()).ok_or_else(|| ExprError::new("A start date and time is required"))?;
+            let day = add_months(d.date(), k("years") * 12 + k("months")).ok_or_else(|| ExprError::new("That date is out of range"))?;
+            Value::DateTime(day.and_time(d.time()) + chrono::Duration::seconds(((k("days") * 24 + k("hours")) * 60 + k("minutes")) * 60 + k("seconds")))
+        }
+
+        "sum" => n2v(nums().iter().sum()), "product" => n2v(nums().iter().product()), "sumsq" => n2v(nums().iter().map(|x| x * x).sum()),
+        "average" => { let v = nums(); if v.is_empty() { Value::Dec(0.0) } else { Value::Dec(v.iter().sum::<f64>() / v.len() as f64) } }
+        "max" | "min" => { let want = if n == "max" { Ordering::Greater } else { Ordering::Less }; a.iter().flat_map(|v| v.items()).filter(|v| !v.is_null()).reduce(|x, y| if compare(&y, &x) == Some(want) { y } else { x }).unwrap_or(Value::Null) }
+        "median" => { let mut v = nums(); v.sort_by(f64::total_cmp); let k = v.len(); if k == 0 { Value::Null } else if k % 2 == 1 { Value::Dec(v[k / 2]) } else { Value::Dec((v[k / 2 - 1] + v[k / 2]) / 2.0) } }
+        "mode" => { let v = nums(); v.iter().copied().max_by_key(|x| (v.iter().filter(|y| *y == x).count(), std::cmp::Reverse(v.iter().position(|y| y == x)))).map_or(Value::Null, n2v) }
+        "stdev" | "var" | "stdevp" | "varp" => { let v = nums(); let k = v.len() as f64; let m = v.iter().sum::<f64>() / k; let s = v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / if n.ends_with('p') { k } else { k - 1.0 }; Value::Dec(if n.starts_with("st") { s.sqrt() } else { s }) }
+        "rank" => { let x = f(0)?; Value::Int(g(1).items().iter().filter_map(|v| v.num()).filter(|y| if g(2).truthy() { *y < x } else { *y > x }).count() as i64 + 1) }
+        "harmean" => { let v = nums(); Value::Dec(v.len() as f64 / v.iter().map(|x| 1.0 / x).sum::<f64>()) }
+        "geomean" => { let v = nums(); Value::Dec(v.iter().product::<f64>().powf(1.0 / v.len() as f64)) }
+        "abs" => map1(&g(0), &|v| Ok(match v { Value::Int(i) => Value::Int(i.abs()), Value::Null => Value::Null, v => Value::Dec(num(v)?.abs()) }))?,
+        "int" => map1(&g(0), &|v| Ok(if v.is_null() { Value::Null } else { Value::Int(num(v)?.floor() as i64) }))?,
+        "trunc" | "round" | "roundup" | "rounddown" => {
+            let p = int(1, if n == "trunc" { 0 } else if a.len() > 1 { 0 } else if n == "round" { 0 } else { 0 }).clamp(-15, 15) as i32;
+            let r: fn(f64) -> f64 = match n { "round" => f64::round, "roundup" => |x| if x < 0.0 { x.floor() } else { x.ceil() }, _ => f64::trunc };
+            map1(&g(0), &|v| Ok(match v { Value::Null => Value::Null, Value::Int(_) if p >= 0 => v.clone(), v => Value::Dec(round_to(num(v)?, p, r)) }))?
+        }
+        "ceiling" | "floor" | "mround" => { let s = if g(1).is_null() { 1.0 } else { f(1)? }; m1(&|x| { let q = x / s; (match n { "ceiling" => q.ceil(), "floor" => q.floor(), _ => q.round() }) * s })? }
+        "even" => m1(&|x| (x.abs() / 2.0).ceil() * 2.0 * x.signum())?, "odd" => m1(&|x| { let y = x.abs().ceil(); (if y % 2.0 == 1.0 { y } else { y + 1.0 }) * if x < 0.0 { -1.0 } else { 1.0 } })?,
+        "mod" => { let (x, y) = (g(0), g(1)); let k = |x: &Value, y: &Value| -> Result<Value> { if x.is_null() || y.is_null() { return Ok(Value::Null) } let (p, q) = (num(x)?, num(y)?); if q == 0.0 { return Err(ExprError::new("mod() can't divide by zero")) } let r = p - q * (p / q).floor(); Ok(if matches!((x, y), (Value::Int(_), Value::Int(_))) { Value::Int(r as i64) } else { Value::Dec(r) }) }; map1(&x, &|x| k(x, &y))? }
+        "quotient" => { let d = f(1)?; if d == 0.0 { return Err(ExprError::new("Can't divide by zero")) } Value::Int((f(0)? / d).trunc() as i64) }
+        "sign" => map1(&g(0), &|v| Ok(Value::Int(num(v)?.partial_cmp(&0.0).map_or(0, |o| o as i64))))?,
+        "sqrt" => m1(&f64::sqrt)?, "exp" => m1(&f64::exp)?, "ln" => m1(&f64::ln)?, "power" => binary("^", &g(0), &g(1))?,
+        "log" => { let b = if g(1).is_null() { 10.0 } else { f(1)? }; m1(&|x| x.log(b))? }
+        "sin" => m1(&f64::sin)?, "cos" => m1(&f64::cos)?, "tan" => m1(&f64::tan)?, "asin" => m1(&f64::asin)?, "acos" => m1(&f64::acos)?, "atan" => m1(&f64::atan)?, "sinh" => m1(&f64::sinh)?, "cosh" => m1(&f64::cosh)?, "tanh" => m1(&f64::tanh)?, "radians" => m1(&f64::to_radians)?, "degrees" => m1(&f64::to_degrees)?,
+        "pi" => Value::Dec(std::f64::consts::PI), "e" => Value::Dec(std::f64::consts::E),
+        "fact" => Value::Dec((1..=int(0, 0).min(170)).map(|x| x as f64).product()),
+        "combin" => { let (p, q) = (int(0, 0), int(1, 0)); Value::Dec((0..q).fold(1.0, |r, i| r * (p - i) as f64 / (i + 1) as f64).round()) }
+        "rand" => { let one = || { use std::hash::{BuildHasher, Hasher}; let h = std::collections::hash_map::RandomState::new().build_hasher().finish(); Value::Dec((h >> 11) as f64 / (1u64 << 53) as f64) }; if a.is_empty() { one() } else { Value::list((0..int(0, 1).clamp(0, 100_000)).map(|_| one()).collect()) } }
+        "bin2dec" => radix(2, 10)?, "bin2hex" => radix(2, 16)?, "bin2oct" => radix(2, 8)?, "dec2bin" => radix(10, 2)?, "dec2hex" => radix(10, 16)?, "dec2oct" => radix(10, 8)?,
+        "hex2bin" => radix(16, 2)?, "hex2dec" => radix(16, 10)?, "hex2oct" => radix(16, 8)?, "oct2bin" => radix(8, 2)?, "oct2dec" => radix(8, 10)?, "oct2hex" => radix(8, 16)?,
+
+        "loggedinuser" => Value::obj("user", ctx.host.user()),
+        "todatasubset" => {
+            let l = g(0).items(); let p = g(1);
+            let (s, b) = (p.field("startIndex").and_then(|v| v.int()).unwrap_or(1).max(1), p.field("batchSize").and_then(|v| v.int()).unwrap_or(-1));
+            let total = l.len() as i64;
+            let mut l = l;
+            if let Some(k) = p.field("sort").map(|s| s.items()).and_then(|s| s.into_iter().next()) { let (k, asc) = (k.field("field").map(|v| v.to_text()).unwrap_or_default(), k.field("ascending").is_some_and(|v| v.truthy())); l.sort_by(|x, y| { let o = compare(&soft_field(x, &k), &soft_field(y, &k)).unwrap_or(Ordering::Equal); if asc { o } else { o.reverse() } }) }
+            let rows: Vec<_> = l.into_iter().skip(s as usize - 1).take(if b < 0 { usize::MAX } else { b as usize }).collect();
+            crate::eval::subset(crate::QueryResult { rows, total, start: s, batch: b, ids: vec![], sort: p.field("sort").cloned().unwrap_or(Value::Null) })
+        }
+        "a!rtd_getdefaultsummaryviewname" => Value::text("Summary"),
+        "a!torecordidentifier" => named.values().last().cloned().unwrap_or_else(|| g(1)),
+        _ => {
+            if let Some(r) = ctx.host.system(n, &a) { return r }
+            if let Some(s) = n.strip_prefix("a!") {
+                if !ctx.saving.get() { return Err(ExprError::new(format!("a!{s}() isn't supported here. Functions that change data only run when something is saved"))) }
+                return service(ctx, s, named, env);
+            }
+            return Err(ExprError::new(format!("There is no function named {n}")));
+        }
+    })
+}
+
+/// Runs a smart service, then whichever of onSuccess and onError applies.
+fn service(ctx: &Ctx, name: &str, named: Fields, env: &Env) -> Result<Value> {
+    let hook = |k: &str| named.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).and_then(|(_, v)| if let Value::Func(c) = v { if let Closure::Lazy(e, en) = &**c { return Some((e.clone(), en.clone())) } None } else { None });
+    let args: Fields = named.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("onSuccess") && !k.eq_ignore_ascii_case("onError")).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let _ = env;
+    match ctx.host.service(name, &args) {
+        Ok(v) => { if let Some((e, en)) = hook("onSuccess") { let en = en.child(""); if let Some(f) = v.fields() { for (k, x) in f { en.set("fv", k, x.clone()) } } if returns_value(&e) { return ctx.eval(&e, &en) } ctx.exec_saves(&e, &en, &v)? } Ok(v) }
+        Err(x) => { if let Some((e, en)) = hook("onError") { let en = en.child(""); en.set("fv", "error", Value::map([("message".to_string(), Value::text(&x.message))].into_iter().collect())); if returns_value(&e) { return ctx.eval(&e, &en) } ctx.exec_saves(&e, &en, &Value::Null)?; return Ok(Value::Null) } Err(x) }
+    }
+}
+/// In a Web API, onSuccess produces the response instead of saving.
+fn returns_value(e: &crate::Expr) -> bool {
+    use crate::ExprKind::*;
+    if let Call(c, _) = &e.kind { match &c.kind { Name(d, n) => d == "a" && n.eq_ignore_ascii_case("httpResponse"), Ref(id) => crate::eval::sysrule(id) == Some("httpResponse"), _ => false } } else { false }
+}
+fn prune(j: &mut serde_json::Value) {
+    use serde_json::Value as J;
+    match j {
+        J::Object(o) => { for v in o.values_mut() { prune(v) } o.retain(|_, v| !(v.is_null() || v.as_str() == Some("") || v.as_array().is_some_and(|a| a.is_empty()))) }
+        J::Array(a) => a.iter_mut().for_each(prune),
+        _ => {}
+    }
+}

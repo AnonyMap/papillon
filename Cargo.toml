@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = ["crates/expr", "crates/package", "crates/process", "crates/server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+papillon-expr = { path = "crates/expr" }
+papillon-package = { path = "crates/package" }
+papillon-process = { path = "crates/process" }
+anyhow = "1"
+chrono = "0.4"
+indexmap = "2"
+roxmltree = "0.20"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+uuid = { version = "1", features = ["v4"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.dev]
+debug = "line-tables-only"
+[profile.release]
+lto = "thin"
+strip = true

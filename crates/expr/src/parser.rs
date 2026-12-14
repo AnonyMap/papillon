@@ -1,0 +1,210 @@
+use crate::lexer::{lex, Tok, Token};
+use crate::{ExprError, Result, Value};
+use std::sync::Arc;
+
+#[derive(Debug, Clone)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: (usize, usize),
+    /// Stable within one source text; used to key interface state.
+    pub id: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct Arg { pub name: Option<String>, pub value: Arc<Expr> }
+
+#[derive(Debug, Clone)]
+pub enum ExprKind {
+    Lit(Value),
+    List(Vec<Arc<Expr>>),
+    Dict(Vec<(String, Arc<Expr>)>),
+    /// Domain (lower case, may be empty) and name.
+    Name(String, String),
+    Ref(String),
+    Call(Arc<Expr>, Vec<Arg>),
+    Index(Arc<Expr>, Arc<Expr>),
+    Dot(Arc<Expr>, String),
+    Neg(Arc<Expr>),
+    Percent(Arc<Expr>),
+    Bin(&'static str, Arc<Expr>, Arc<Expr>),
+    /// `_` inside a call makes a partially applied function.
+    Blank,
+}
+
+struct P<'a> { t: Vec<Token>, i: usize, id: u32, len: usize, depth: u32, _s: &'a str }
+
+pub fn split_name(n: &str) -> (String, String) {
+    match n.split_once('!') { Some((d, r)) => (d.to_lowercase(), r.to_string()), None => (String::new(), n.to_string()) }
+}
+
+pub fn parse(src: &str) -> Result<Arc<Expr>> {
+    let t: Vec<_> = lex(src)?.into_iter().filter(|t| !matches!(t.tok, Tok::Space | Tok::Comment)).collect();
+    let mut p = P { t, i: 0, id: 0, len: src.len(), depth: 0, _s: src };
+    if p.is("=") { p.i += 1; }
+    if p.i >= p.t.len() { return Ok(p.mk(ExprKind::Lit(Value::Null), 0)); }
+    let e = p.expr(0)?;
+    if let Some(t) = p.t.get(p.i) {
+        return Err(ExprError::at("Unexpected text here. A comma or operator may be missing before it", (t.start, t.end)));
+    }
+    Ok(e)
+}
+
+fn prec(op: &str) -> Option<u8> {
+    Some(match op { "<<" => 1, "=" | "<>" | "<" | ">" | "<=" | ">=" => 2, "&" => 3, "+" | "-" => 4, "*" | "/" => 5, "^" => 6, _ => return None })
+}
+
+impl P<'_> {
+    fn is(&self, op: &str) -> bool { matches!(self.t.get(self.i), Some(Token { tok: Tok::Op(o), .. }) if *o == op) }
+    fn is_at(&self, i: usize, op: &str) -> bool { matches!(self.t.get(i), Some(Token { tok: Tok::Op(o), .. }) if *o == op) }
+    fn pos(&self) -> usize { self.t.get(self.i).map_or(self.len, |t| t.start) }
+    fn prev_end(&self) -> usize { if self.i == 0 { 0 } else { self.t[self.i - 1].end } }
+    fn mk(&mut self, kind: ExprKind, start: usize) -> Arc<Expr> {
+        self.id += 1;
+        Arc::new(Expr { kind, span: (start, self.prev_end().max(start)), id: self.id })
+    }
+    fn want(&mut self, op: &'static str) -> Result<()> {
+        if self.is(op) { self.i += 1; return Ok(()); }
+        let p = self.pos();
+        Err(ExprError::at(format!("Expected {op} here"), (p, (p + 1).min(self.len))))
+    }
+    fn expr(&mut self, min: u8) -> Result<Arc<Expr>> {
+        self.depth += 1;
+        if self.depth > 250 { return Err(ExprError::at("This expression is nested too deeply", (self.pos(), self.len))); }
+        let start = self.pos();
+        let mut l = self.unary()?;
+        while let Some(Token { tok: Tok::Op(o), .. }) = self.t.get(self.i) {
+            let o = *o;
+            let Some(p) = prec(o) else { break };
+            if p <= min { break; }
+            self.i += 1;
+            let r = self.expr(p)?;
+            l = self.mk(ExprKind::Bin(o, l, r), start);
+        }
+        self.depth -= 1;
+        Ok(l)
+    }
+    fn unary(&mut self) -> Result<Arc<Expr>> {
+        let start = self.pos();
+        if self.is("-") { self.i += 1; let e = self.unary()?; return Ok(self.mk(ExprKind::Neg(e), start)); }
+        if self.is("+") { self.i += 1; return self.unary(); }
+        self.postfix()
+    }
+    fn postfix(&mut self) -> Result<Arc<Expr>> {
+        let start = self.pos();
+        let mut e = self.atom()?;
+        loop {
+            if self.is("(") {
+                self.i += 1;
+                let args = self.args()?;
+                e = self.mk(ExprKind::Call(e, args), start);
+            } else if self.is("[") {
+                self.i += 1;
+                let ix = self.expr(0)?;
+                self.want("]")?;
+                e = self.mk(ExprKind::Index(e, ix), start);
+            } else if self.is(".") {
+                self.i += 1;
+                if self.is("[") { continue; } // x.[field] means x[field]
+                let name = match self.t.get(self.i).map(|t| t.tok.clone()) {
+                    Some(Tok::Name(n)) => n,
+                    Some(Tok::Op("{")) => { // .fields.{uuid}name
+                        let s = self.t[self.i].start;
+                        while self.i < self.t.len() && !self.is("}") { self.i += 1; }
+                        if let Some(Token { tok: Tok::Name(_), start, .. }) = self.t.get(self.i + 1) { if *start == self.t[self.i].end { self.i += 1; } }
+                        self._s[s..self.t.get(self.i).map_or(self.len, |t| t.end)].to_string()
+                    }
+                    _ => { let p = self.pos(); return Err(ExprError::at("Expected a field name after the dot", (p, (p + 1).min(self.len)))); }
+                };
+                self.i += 1;
+                e = self.mk(ExprKind::Dot(e, name), start);
+            } else if self.is("%") {
+                self.i += 1;
+                e = self.mk(ExprKind::Percent(e), start);
+            } else { return Ok(e); }
+        }
+    }
+    fn args(&mut self) -> Result<Vec<Arg>> {
+        let mut out = vec![];
+        if self.is(")") { self.i += 1; return Ok(out); }
+        loop {
+            let name = if self.is_at(self.i + 1, ":") {
+                match &self.t[self.i].tok { Tok::Name(n) => Some(n.clone()), Tok::Str(s) | Tok::Ref(s) => Some(s.clone()), _ => None }
+            } else { None };
+            if name.is_some() { self.i += 2; }
+            let value = if self.is(",") || self.is(")") { let p = self.pos(); self.mk(ExprKind::Lit(Value::Null), p) } else { self.expr(0)? };
+            out.push(Arg { name, value });
+            if self.is(",") {
+                self.i += 1;
+                if self.is(")") { self.i += 1; return Ok(out); } // trailing comma
+                continue;
+            }
+            self.want(")")?;
+            return Ok(out);
+        }
+    }
+    fn atom(&mut self) -> Result<Arc<Expr>> {
+        let start = self.pos();
+        let Some(t) = self.t.get(self.i).cloned() else {
+            return Err(ExprError::at("The expression ends too early: something is missing here", (self.len, self.len)));
+        };
+        self.i += 1;
+        let k = match t.tok {
+            Tok::Int(n) => ExprKind::Lit(Value::Int(n)),
+            Tok::Dec(n) => ExprKind::Lit(Value::Dec(n)),
+            Tok::Str(s) => ExprKind::Lit(Value::text(s)),
+            Tok::Ref(r) => ExprKind::Ref(r),
+            Tok::Name(n) => {
+                let call = self.is("(");
+                match n.to_ascii_lowercase().as_str() {
+                    "true" if !call => ExprKind::Lit(Value::Bool(true)),
+                    "false" if !call => ExprKind::Lit(Value::Bool(false)),
+                    "null" if !call => ExprKind::Lit(Value::Null),
+                    "_" => ExprKind::Blank,
+                    _ => { let (d, r) = split_name(&n); ExprKind::Name(d, r) }
+                }
+            }
+            Tok::Op("(") => { let e = self.expr(0)?; self.want(")")?; return Ok(e); }
+            Tok::Op("{") => {
+                if self.is("}") { self.i += 1; return Ok(self.mk(ExprKind::List(vec![]), start)); }
+                let dict = self.is_at(self.i + 1, ":") && matches!(self.t[self.i].tok, Tok::Name(_) | Tok::Str(_) | Tok::Ref(_));
+                if dict {
+                    let mut f = vec![];
+                    loop {
+                        let k = match self.t.get(self.i).map(|t| t.tok.clone()) { Some(Tok::Name(n) | Tok::Str(n) | Tok::Ref(n)) => n, _ => { let p = self.pos(); return Err(ExprError::at("Expected a field name here", (p, (p + 1).min(self.len)))) } };
+                        self.i += 1;
+                        self.want(":")?;
+                        f.push((k, self.expr(0)?));
+                        if self.is(",") { self.i += 1; if !self.is("}") { continue; } }
+                        self.want("}")?;
+                        break;
+                    }
+                    ExprKind::Dict(f)
+                } else {
+                    let mut v = vec![];
+                    loop {
+                        v.push(self.expr(0)?);
+                        if self.is(",") { self.i += 1; if !self.is("}") { continue; } }
+                        self.want("}")?;
+                        break;
+                    }
+                    ExprKind::List(v)
+                }
+            }
+            _ => return Err(ExprError::at("Expected a value here", (t.start, t.end))),
+        };
+        Ok(self.mk(k, start))
+    }
+}
+
+/// Visits every node of an expression tree.
+pub fn walk(e: &Arc<Expr>, f: &mut impl FnMut(&Arc<Expr>)) {
+    f(e);
+    match &e.kind {
+        ExprKind::List(v) => v.iter().for_each(|x| walk(x, f)),
+        ExprKind::Dict(v) => v.iter().for_each(|(_, x)| walk(x, f)),
+        ExprKind::Call(c, a) => { walk(c, f); a.iter().for_each(|x| walk(&x.value, f)) }
+        ExprKind::Index(a, b) | ExprKind::Bin(_, a, b) => { walk(a, f); walk(b, f) }
+        ExprKind::Dot(a, _) | ExprKind::Neg(a) | ExprKind::Percent(a) => walk(a, f),
+        _ => {}
+    }
+}

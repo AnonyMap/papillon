@@ -1,0 +1,897 @@
+use crate::functions;
+use crate::parser::{walk, Arg, Expr, ExprKind};
+use crate::value::{compare, Fields, Value};
+use crate::{ExprError, Result};
+use serde_json::{json, Value as J};
+use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex};
+
+/// Something callable, or an expression held back to run later.
+#[derive(Debug, Clone)]
+pub enum Closure {
+    Rule(String),
+    Builtin(String),
+    Partial(Value, Vec<Option<Value>>),
+    Lazy(Arc<Expr>, Env),
+}
+
+/// Where a save lands: a variable and a path inside it.
+#[derive(Debug, Clone)]
+pub struct Target { pub scope: String, pub name: String, pub path: Vec<Value> }
+
+#[derive(Debug, Clone)]
+pub struct Binding {
+    pub value: Value,
+    pub target: Option<Target>,
+    /// The expression a rule input was given, so saves can pass through rules.
+    pub origin: Option<(Arc<Expr>, Env)>,
+}
+
+#[derive(Debug)]
+pub struct EnvInner {
+    parent: Option<Env>,
+    vars: Mutex<HashMap<(String, String), Binding>>,
+    /// Identifies this point in the interface between evaluations.
+    pub path: String,
+}
+#[derive(Debug, Clone)]
+pub struct Env(pub Arc<EnvInner>);
+
+impl Env {
+    pub fn root() -> Env { Env(Arc::new(EnvInner { parent: None, vars: Default::default(), path: String::new() })) }
+    pub fn child(&self, seg: &str) -> Env {
+        let path = if seg.is_empty() { self.0.path.clone() } else { format!("{}/{}", self.0.path, seg) };
+        Env(Arc::new(EnvInner { parent: Some(self.clone()), vars: Default::default(), path }))
+    }
+    /// A scope that cannot see the caller's variables, for rule bodies.
+    pub fn isolated(&self, seg: &str) -> Env { Env(Arc::new(EnvInner { parent: None, vars: Default::default(), path: format!("{}/{}", self.0.path, seg) })) }
+    pub fn set(&self, domain: &str, name: &str, value: Value) { self.bind(domain, name, Binding { value, target: None, origin: None }) }
+    pub fn bind(&self, domain: &str, name: &str, b: Binding) { self.0.vars.lock().unwrap().insert((domain.into(), name.to_lowercase()), b); }
+    pub fn get(&self, domain: &str, name: &str) -> Option<Binding> {
+        let key = (domain.to_string(), name.to_lowercase());
+        let mut e = Some(self.clone());
+        while let Some(x) = e {
+            {
+                let v = x.0.vars.lock().unwrap();
+                if domain.is_empty() {
+                    if let Some((_, b)) = v.iter().filter(|((_, n), _)| *n == key.1).min_by_key(|((d, _), _)| d.clone()) { return Some(b.clone()); }
+                } else if let Some(b) = v.get(&key) { return Some(b.clone()); }
+            }
+            e = x.0.parent.clone();
+        }
+        None
+    }
+    fn update_target(&self, t: &Target, f: &dyn Fn(&Value) -> Result<Value>) -> Result<()> {
+        let mut e = Some(self.clone());
+        while let Some(x) = e {
+            for b in x.0.vars.lock().unwrap().values_mut() {
+                if let Some(bt) = &b.target {
+                    if bt.scope == t.scope && bt.name == t.name && bt.path.is_empty() { b.value = f(&b.value)?; }
+                }
+            }
+            e = x.0.parent.clone();
+        }
+        Ok(())
+    }
+}
+
+/// Values of local variables and rule inputs kept between interface evaluations.
+#[derive(Debug, Clone, Default)]
+pub struct UiState { pub vars: HashMap<String, HashMap<String, (Value, u64)>> }
+impl UiState {
+    pub fn to_json(&self) -> J {
+        J::Object(self.vars.iter().map(|(s, v)| (s.clone(), J::Object(v.iter().map(|(n, (v, h))| (n.clone(), json!([v.to_json(), h.to_string()]))).collect()))).collect())
+    }
+    pub fn from_json(j: &J) -> Self {
+        let mut s = UiState::default();
+        for (scope, vars) in j.as_object().into_iter().flatten() {
+            for (n, v) in vars.as_object().into_iter().flatten() {
+                s.vars.entry(scope.clone()).or_default().insert(n.clone(), (Value::from_json(&v[0]), v[1].as_str().and_then(|h| h.parse().ok()).unwrap_or(0)));
+            }
+        }
+        s
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Body { Expr(Arc<Expr>), Const(Value), Native }
+
+#[derive(Debug, Clone)]
+pub struct RuleDef { pub uuid: String, pub name: String, pub kind: String, pub params: Vec<(String, String)>, pub body: Body }
+
+#[derive(Debug, Clone, Default)]
+pub struct QueryResult { pub rows: Vec<Value>, pub total: i64, pub start: i64, pub batch: i64, pub ids: Vec<Value>, pub sort: Value }
+
+/// Everything the engine needs from the platform around it.
+pub trait Host {
+    fn rule_by_id(&self, _id: &str) -> Option<Arc<RuleDef>> { None }
+    fn rule_by_name(&self, _name: &str) -> Option<Arc<RuleDef>> { None }
+    /// Resolves `recordType!X.fields.y`, `type!..`, `site!..` and similar.
+    fn name_ref(&self, _domain: &str, _rest: &str) -> Option<Value> { None }
+    /// Resolves a `#"uuid"` reference that is not a rule.
+    fn stored_ref(&self, _id: &str) -> Option<Value> { None }
+    /// Turns a record field or relationship reference into field names to follow.
+    fn field_path(&self, _id: &str) -> Option<Vec<String>> { None }
+    fn query(&self, _kind: &str, _args: &Fields) -> Result<QueryResult> { Err(ExprError::new("Queries aren't available here")) }
+    fn native(&self, rule: &RuleDef, _args: &Fields) -> Result<Value> { Err(ExprError::new(format!("{} can't run here", rule.name))) }
+    /// Runs a smart service such as a!writeRecords or a!startProcess.
+    fn service(&self, name: &str, _args: &Fields) -> Result<Value> { Err(ExprError::new(format!("a!{name}() isn't supported yet"))) }
+    /// Platform functions such as user() and isusermemberofgroup(). None means unknown.
+    fn system(&self, _name: &str, _args: &[Value]) -> Option<Result<Value>> { None }
+    fn user(&self) -> String { "system".into() }
+    fn now(&self) -> chrono::NaiveDateTime { chrono::Utc::now().naive_utc() }
+    fn decision(&self, _id: &str) -> bool { false }
+}
+pub struct NullHost;
+impl Host for NullHost {}
+
+pub struct Ctx<'h> {
+    pub host: &'h dyn Host,
+    pub ui: RefCell<UiState>,
+    depth: Cell<u32>,
+    steps: Cell<u64>,
+    pub saving: Cell<bool>,
+}
+
+/// Interface components. Each call becomes a map whose `#t` entry names the component.
+pub const COMPONENTS: &[&str] = &[
+    "formLayout", "headerContentLayout", "paneLayout", "pane", "wizardLayout", "wizardStep", "headerTemplateFull", "headerTemplateImage", "headerTemplateSidebar", "headerTemplateSimple",
+    "billboardLayout", "barOverlay", "columnOverlay", "fullOverlay", "boxLayout", "cardLayout", "cardGroupLayout", "columnsLayout", "columnLayout", "sectionLayout", "sideBySideLayout", "sideBySideItem", "tabLayout", "tabItem", "dashboardLayout",
+    "barcodeField", "dateField", "dateTimeField", "floatingPointField", "encryptedTextField", "fileUploadField", "integerField", "paragraphField", "signatureField", "styledTextEditorField", "textField",
+    "booleanCheckboxField", "cardChoiceField", "cardTemplateTile", "cardTemplateBarTextStacked", "cardTemplateBarTextJustified", "checkboxField", "checkboxFieldByIndex", "dropdownField", "dropdownFieldByIndex", "multipleDropdownField", "multipleDropdownFieldByIndex", "radioButtonField", "radioButtonFieldByIndex", "toggleField",
+    "documentViewerField", "gaugeField", "gaugeFraction", "gaugeIcon", "gaugePercentage", "headingField", "horizontalLine", "imageField", "documentImage", "webImage", "userImage", "kpiField", "messageBanner", "milestoneField", "progressBarField", "richTextDisplayField", "richTextItem", "richTextIcon", "richTextHeader", "richTextImage", "richTextBulletedList", "richTextNumberedList", "richTextListItem", "stampField", "tagField", "tagItem", "timeDisplayField", "videoField", "webVideo", "webContentField", "iconIndicator", "iconNewsEvent",
+    "buttonArrayLayout", "buttonLayout", "buttonWidget", "buttonWidgetSubmit", "linkField", "recordActionField", "recordActionItem", "authorizationLink", "documentDownloadLink", "dynamicLink", "newsEntryLink", "pageLink", "sitePageLink", "processTaskLink", "recordLink", "reportLink", "safeLink", "startProcessLink", "submitLink", "userRecordLink",
+    "gridLayout", "gridLayoutColumnConfig", "gridLayoutHeaderCell", "gridRowLayout", "gridField", "gridColumn", "gridTextColumn", "gridImageColumn", "gridSelection", "recordGridField", "listViewItem", "eventHistoryListField", "recordGridLayoutColumns", "gridLayoutColumn", "recordGrid_linkField", "recordGrid_textField",
+    "areaChartField", "barChartField", "columnChartField", "lineChartField", "pieChartField", "scatterChartField", "chartSeries", "chartReferenceLine", "colorSchemeCustom", "barChartConfig", "columnChartConfig", "lineChartConfig", "pieChartConfig", "areaChartConfig",
+    "pickerFieldCustom", "pickerFieldDocuments", "pickerFieldDocumentsAndFolders", "pickerFieldFolders", "pickerFieldGroups", "pickerFieldRecords", "pickerFieldUsers", "pickerFieldUsersAndGroups",
+    "orgChartField", "hierarchyBrowserFieldColumns", "hierarchyBrowserFieldTree", "validationMessage", "userFilterList", "recordFilterList", "recordFilterListOption", "recordFilterDateRange",
+];
+
+/// Values assembled by name and read by queries and other functions.
+pub const BUILDERS: &[(&str, &[&str])] = &[
+    ("pagingInfo", &["startIndex", "batchSize", "sort"]),
+    ("sortInfo", &["field", "ascending"]),
+    ("queryFilter", &["field", "operator", "value", "applyWhen"]),
+    ("queryLogicalExpression", &["operator", "logicalExpressions", "filters", "ignoreFiltersWithEmptyValues"]),
+    ("query", &["selection", "aggregation", "logicalExpression", "filter", "pagingInfo"]),
+    ("querySelection", &["columns"]),
+    ("queryColumn", &["field", "alias", "visible"]),
+    ("queryAggregation", &["aggregationColumns"]),
+    ("queryAggregationColumn", &["field", "alias", "visible", "isGrouping", "aggregationFunction", "groupingFunction"]),
+    ("aggregationFields", &["groupings", "measures"]),
+    ("grouping", &["field", "alias", "interval", "formatValue"]),
+    ("measure", &["function", "field", "filters", "alias", "label", "formatValue"]),
+    ("selectionFields", &["allFieldsFromRecordType", "additionalFields"]),
+    ("relatedRecordData", &["relationship", "limit", "sort", "filters"]),
+    ("recordData", &["recordType", "filters", "relatedRecordData", "fields"]),
+    ("httpResponse", &["statusCode", "headers", "body"]),
+    ("httpHeader", &["name", "value"]),
+    ("httpQueryParameter", &["name", "value"]),
+    ("entityData", &["entity", "data"]),
+    ("facet", &["name", "options"]),
+    ("facetOption", &["id", "name", "filter", "dataCount"]),
+    ("dataSubset", &["startIndex", "batchSize", "sort", "totalCount", "data", "identifiers"]),
+];
+
+/// Positional parameter order for components usually called without names.
+fn positional(name: &str) -> &'static [&'static str] {
+    match name {
+        "richtextitem" => &["text", "style", "size", "color", "link"],
+        "richtexticon" => &["icon"],
+        "documentimage" | "documentdownloadlink" => &["document"],
+        "validationmessage" => &["message", "validateAfter"],
+        "safelink" => &["uri", "label"],
+        "dynamiclink" => &["label", "value", "saveInto"],
+        "textfield" => &["label", "instructions", "required", "readOnly", "disabled", "value", "validations", "saveInto"],
+        _ => &["label"],
+    }
+}
+const LAZY_ARGS: &[&str] = &["saveinto", "selectionsaveinto", "onsuccess", "onerror", "recaptchasaveinto", "pagingsaveinto", "selectionvaluesaveinto"];
+
+pub fn component_name(lc: &str) -> Option<&'static str> { COMPONENTS.iter().copied().find(|c| c.eq_ignore_ascii_case(lc)) }
+pub fn builder(lc: &str) -> Option<(&'static str, &'static [&'static str])> { BUILDERS.iter().copied().find(|c| c.0.eq_ignore_ascii_case(lc)) }
+
+/// Removes the platform prefix and version suffix: `SYSTEM_SYSRULES_textField_v1` is `textField`.
+pub fn sysrule(id: &str) -> Option<&str> {
+    let n = id.strip_prefix("SYSTEM_SYSRULES_")?;
+    Some(match n.rfind("_v") { Some(i) if n[i + 2..].chars().all(|c| c.is_ascii_digit()) && i + 2 < n.len() => &n[..i], _ => n })
+}
+
+impl<'h> Ctx<'h> {
+    pub fn new(host: &'h dyn Host) -> Self { Ctx { host, ui: Default::default(), depth: Cell::new(0), steps: Cell::new(0), saving: Cell::new(false) } }
+    pub fn with_state(host: &'h dyn Host, ui: UiState) -> Self { let c = Self::new(host); *c.ui.borrow_mut() = ui; c }
+    /// Runs source text with the given variables.
+    pub fn run(&self, src: &str, env: &Env) -> Result<Value> { self.eval(&crate::parse(src)?, env) }
+
+    pub fn eval(&self, e: &Arc<Expr>, env: &Env) -> Result<Value> {
+        self.steps.set(self.steps.get() + 1);
+        if self.steps.get() > 20_000_000 { return Err(ExprError::at("This expression did too much work and was stopped", e.span)); }
+        if self.depth.get() > 400 { return Err(ExprError::at("Rules are nested too deeply. A rule may be calling itself", e.span)); }
+        self.depth.set(self.depth.get() + 1);
+        let r = self.eval_inner(e, env);
+        self.depth.set(self.depth.get() - 1);
+        r.map_err(|mut x| { if x.span.is_none() { x.span = Some(e.span); } x })
+    }
+
+    fn eval_inner(&self, e: &Arc<Expr>, env: &Env) -> Result<Value> {
+        Ok(match &e.kind {
+            ExprKind::Lit(v) => v.clone(),
+            ExprKind::Blank => return Err(ExprError::new("_ only works as a function argument")),
+            ExprKind::List(v) => {
+                let mut out = Vec::with_capacity(v.len());
+                for x in v { match self.eval(x, env)? { Value::List(l) => out.extend(l.iter().cloned()), x => out.push(x) } }
+                Value::list(out)
+            }
+            ExprKind::Dict(v) => {
+                let mut f = Fields::new();
+                for (k, x) in v { f.insert(self.key_name(k), self.eval(x, env)?); }
+                Value::map(f)
+            }
+            ExprKind::Ref(id) => self.resolve_ref(id)?,
+            ExprKind::Name(d, n) => self.resolve_name(d, n, env)?,
+            ExprKind::Neg(a) => map1(&self.eval(a, env)?, &|v| Ok(match v { Value::Null => Value::Null, Value::Int(i) => Value::Int(-i), v => Value::Dec(-num(v)?) }))?,
+            ExprKind::Percent(a) => map1(&self.eval(a, env)?, &|v| Ok(if v.is_null() { Value::Null } else { Value::Dec(num(v)? / 100.0) }))?,
+            ExprKind::Bin("<<", ..) => Value::Null, // a save; it runs from saveInto
+            ExprKind::Bin(op, a, b) => binary(op, &self.eval(a, env)?, &self.eval(b, env)?)?,
+            ExprKind::Dot(a, n) => {
+                if let Some((d, r)) = record_chain(e) { if let Some(v) = self.host.name_ref(&d, &r) { return Ok(v); } }
+                get_field(&self.eval(a, env)?, n)?
+            }
+            ExprKind::Index(a, i) => { let v = self.eval(a, env)?; self.index(&v, &self.eval(i, env)?)? }
+            ExprKind::Call(c, args) => self.call(e, c, args, env)?,
+        })
+    }
+
+    /// Dictionary keys written as record fields become the field's name.
+    fn key_name(&self, k: &str) -> String {
+        if k.starts_with("urn:appian:record-") { return self.host.stored_ref(k).and_then(|v| if let Value::Obj(o) = v { self.host.field_path(&o.id)?.pop() } else { None }).unwrap_or_else(|| k.to_string()); }
+        if !k.to_lowercase().starts_with("recordtype!") { return k.to_string(); }
+        self.host.name_ref("recordtype", &k[11..]).and_then(|v| if let Value::Obj(o) = v { self.host.field_path(&o.id)?.pop() } else { None }).unwrap_or_else(|| k.to_string())
+    }
+
+    fn resolve_ref(&self, id: &str) -> Result<Value> {
+        if let Some(r) = self.host.rule_by_id(id) {
+            return Ok(match &r.body { Body::Const(v) => v.clone(), _ => Value::Func(Arc::new(Closure::Rule(r.uuid.clone()))) });
+        }
+        if let Some(n) = sysrule(id) { return Ok(Value::Func(Arc::new(Closure::Builtin(format!("a!{}", n.to_lowercase()))))); }
+        self.host.stored_ref(id).ok_or_else(|| ExprError::new(format!("This refers to an object that isn't here: {id}")))
+    }
+
+    fn resolve_name(&self, d: &str, n: &str, env: &Env) -> Result<Value> {
+        match d {
+            "rule" | "cons" => {
+                let r = self.host.rule_by_name(n).ok_or_else(|| ExprError::new(format!("There is no {} named {n}", if d == "cons" { "constant" } else { "rule" })))?;
+                Ok(match &r.body { Body::Const(v) => v.clone(), _ => Value::Func(Arc::new(Closure::Rule(r.uuid.clone()))) })
+            }
+            "fn" | "a" => Ok(Value::Func(Arc::new(Closure::Builtin(if d == "a" { format!("a!{}", n.to_lowercase()) } else { n.to_lowercase() })))),
+            _ => {
+                if let Some(b) = env.get(d, n) { return Ok(b.value); }
+                if let Some(v) = self.host.name_ref(d, n) { return Ok(v); }
+                if d.is_empty() {
+                    if functions::known(&n.to_lowercase()) { return Ok(Value::Func(Arc::new(Closure::Builtin(n.to_lowercase())))); }
+                    if let Some(r) = self.host.rule_by_name(n) { return Ok(match &r.body { Body::Const(v) => v.clone(), _ => Value::Func(Arc::new(Closure::Rule(r.uuid.clone()))) }); }
+                }
+                let full = if d.is_empty() { n.to_string() } else { format!("{d}!{n}") };
+                Err(ExprError::new(format!("{full} isn't defined here")))
+            }
+        }
+    }
+
+    pub fn index(&self, v: &Value, i: &Value) -> Result<Value> {
+        match i {
+            Value::List(ix) => Ok(Value::list(ix.iter().map(|i| self.index(v, i)).collect::<Result<Vec<_>>>()?)),
+            Value::Obj(o) if o.kind.starts_with("record") => {
+                let path = self.host.field_path(&o.id).ok_or_else(|| ExprError::new("This record field no longer exists"))?;
+                let mut cur = v.clone();
+                for p in path { cur = match &cur { Value::Null => Value::Null, c => soft_field(c, &p) }; }
+                Ok(cur)
+            }
+            Value::Text(t) => get_field(v, t),
+            _ => {
+                let n = i.int().ok_or_else(|| ExprError::new("An index must be a number or a field name"))?;
+                match v {
+                    Value::List(l) => l.get((n - 1).max(-1) as usize).filter(|_| n > 0).cloned().ok_or_else(|| ExprError::new(format!("There is no item {n}: the list has {}", l.len()))),
+                    Value::Null => Ok(Value::Null),
+                    x if n == 1 => Ok(x.clone()),
+                    _ => Err(ExprError::new(format!("There is no item {n}: this is a single value"))),
+                }
+            }
+        }
+    }
+
+    fn call(&self, e: &Arc<Expr>, callee: &Arc<Expr>, args: &[Arg], env: &Env) -> Result<Value> {
+        // `_` makes a partial function
+        if args.iter().any(|a| matches!(a.value.kind, ExprKind::Blank)) {
+            let f = self.eval(callee, env)?;
+            let mut given = vec![];
+            let order: Vec<String> = match &f { Value::Func(c) => match &**c { Closure::Rule(id) => self.host.rule_by_id(id).map(|r| r.params.iter().map(|p| p.0.to_lowercase()).collect()).unwrap_or_default(), _ => vec![] }, _ => vec![] };
+            for (i, a) in args.iter().enumerate() {
+                let v = if matches!(a.value.kind, ExprKind::Blank) { None } else { Some(self.eval(&a.value, env)?) };
+                let at = a.name.as_ref().and_then(|n| { let n = crate::parser::split_name(n).1.to_lowercase(); order.iter().position(|o| *o == n) }).unwrap_or(i);
+                while given.len() <= at { given.push(Some(Value::Null)); }
+                given[at] = v;
+            }
+            return Ok(Value::Func(Arc::new(Closure::Partial(f, given))));
+        }
+        let name = match &callee.kind {
+            ExprKind::Name(d, n) if d == "a" => Some(format!("a!{}", n.to_lowercase())),
+            ExprKind::Name(d, n) if d == "fn" || (d.is_empty() && (functions::known(&n.to_lowercase()) || special(&n.to_lowercase()))) => Some(n.to_lowercase()),
+            ExprKind::Ref(id) => sysrule(id).map(|n| format!("a!{}", n.to_lowercase())),
+            _ => None,
+        };
+        if let Some(n) = name { return self.call_named(e, &n, args, env); }
+        // type!X(field: value) builds a typed value
+        if let ExprKind::Name(d, _) = &callee.kind {
+            if d == "type" || d == "recordtype" {
+                let t = self.eval(callee, env)?;
+                let id = if let Value::Obj(o) = &t { o.id.clone() } else { t.to_text() };
+                let mut f = Fields::new();
+                for a in args { if let Some(n) = &a.name { f.insert(self.key_name(n), self.eval(&a.value, env)?); } }
+                return Ok(Value::Typed(Arc::from(id), Arc::new(f)));
+            }
+            if d.is_empty() || d == "rule" || d == "cons" {
+                if let ExprKind::Name(_, n) = &callee.kind {
+                    if env.get(d, n).is_none() && self.host.rule_by_name(n).is_none() {
+                        if d.is_empty() {
+                            let vals = args.iter().map(|a| self.eval(&a.value, env)).collect::<Result<Vec<_>>>()?;
+                            if let Some(r) = self.host.system(&n.to_lowercase(), &vals) { return r; }
+                        }
+                        return Err(ExprError::at(format!("There is no function or rule named {n}"), callee.span));
+                    }
+                }
+            }
+        }
+        if let ExprKind::Ref(id) = &callee.kind {
+            if self.host.rule_by_id(id).is_none() && id.contains("record-type") {
+                let t = self.resolve_ref(id)?;
+                let mut f = Fields::new();
+                for a in args { if let Some(n) = &a.name { f.insert(self.key_name(n), self.eval(&a.value, env)?); } }
+                return Ok(Value::Typed(Arc::from(if let Value::Obj(o) = &t { o.id.as_str() } else { "" }), Arc::new(f)));
+            }
+        }
+        let f = self.eval(callee, env)?;
+        if let Value::Func(c) = &f {
+            if let Closure::Rule(id) = &**c {
+                let r = self.host.rule_by_id(id).ok_or_else(|| ExprError::new("This rule no longer exists"))?;
+                return self.call_rule_expr(&r, args, env, e.id);
+            }
+        }
+        let vals = args.iter().map(|a| self.eval(&a.value, env)).collect::<Result<Vec<_>>>()?;
+        self.apply(&f, vals, env)
+    }
+
+    fn call_rule_expr(&self, r: &Arc<RuleDef>, args: &[Arg], env: &Env, id: u32) -> Result<Value> {
+        let inner = env.isolated(&format!("{id}"));
+        for (p, t) in &r.params { let _ = t; inner.set("ri", p, Value::Null); }
+        let mut native = Fields::new();
+        for (i, a) in args.iter().enumerate() {
+            let pname = match &a.name { Some(n) => crate::parser::split_name(n).1, None => r.params.get(i).map(|p| p.0.clone()).ok_or_else(|| ExprError::new(format!("{} takes {} inputs, but more were given", r.name, r.params.len())))? };
+            let Some((pname, ty)) = r.params.iter().find(|p| p.0.eq_ignore_ascii_case(&pname)) else { return Err(ExprError::at(format!("{} has no input named {pname}", r.name), a.value.span)) };
+            let target = self.target_of(&a.value, env).unwrap_or(None);
+            // A save list can't be evaluated as a value; keep it for later.
+            let v = if is_save(&a.value) || ty.ends_with("Save?list") || ty.ends_with("}Save") { Value::Null } else { self.eval(&a.value, env)? };
+            let v = if ty.is_empty() { v } else { v.cast(ty).unwrap_or(v) };
+            native.insert(pname.clone(), v.clone());
+            inner.bind("ri", pname, Binding { value: v, target, origin: Some((a.value.clone(), env.clone())) });
+        }
+        match &r.body {
+            Body::Const(v) => Ok(v.clone()),
+            Body::Native => self.host.native(r, &native),
+            Body::Expr(b) => self.eval(b, &inner).map_err(|x| ExprError { message: if x.message.contains(" [in ") { x.message } else { format!("{} [in {}]", x.message, r.name) }, span: Some((0, 0)) }).map_err(|mut x| { x.span = None; x }),
+        }
+    }
+
+    /// Calls a function value with ready-made arguments.
+    pub fn apply(&self, f: &Value, args: Vec<Value>, env: &Env) -> Result<Value> {
+        let Value::Func(c) = f else { return Err(ExprError::new(format!("{} is not a function", f.type_name()))) };
+        match &**c {
+            Closure::Rule(id) => {
+                let r = self.host.rule_by_id(id).ok_or_else(|| ExprError::new("This rule no longer exists"))?;
+                let inner = env.isolated(&r.uuid);
+                let mut native = Fields::new();
+                for (i, (p, t)) in r.params.iter().enumerate() {
+                    let v = args.get(i).cloned().unwrap_or(Value::Null);
+                    let v = if t.is_empty() { v } else { v.cast(t).unwrap_or(v) };
+                    native.insert(p.clone(), v.clone());
+                    inner.set("ri", p, v);
+                }
+                match &r.body { Body::Const(v) => Ok(v.clone()), Body::Native => self.host.native(&r, &native), Body::Expr(b) => self.eval(b, &inner) }
+            }
+            Closure::Builtin(n) => {
+                let a: Vec<Arg> = args.into_iter().map(|v| Arg { name: None, value: lit(v) }).collect();
+                self.call_named(&lit(Value::Null), n, &a, env)
+            }
+            Closure::Partial(f, given) => {
+                let mut it = args.into_iter();
+                let mut full: Vec<Value> = given.iter().map(|g| g.clone().unwrap_or_else(|| it.next().unwrap_or(Value::Null))).collect();
+                full.extend(it);
+                self.apply(f, full, env)
+            }
+            Closure::Lazy(e, env) => self.eval(e, env),
+        }
+    }
+
+    fn call_named(&self, e: &Arc<Expr>, n: &str, args: &[Arg], env: &Env) -> Result<Value> {
+        let find = |name: &str, i: usize| args.iter().find(|a| a.name.as_ref().is_some_and(|x| x.eq_ignore_ascii_case(name))).or_else(|| args.get(i).filter(|a| a.name.is_none())).map(|a| &a.value);
+        let ev = |name: &str, i: usize| find(name, i).map_or(Ok(Value::Null), |x| self.eval(x, env));
+        match n {
+            "if" => {
+                let c = ev("condition", 0)?;
+                if let Value::List(l) = &c {
+                    if l.len() != 1 {
+                        let (a, b) = (ev("valueIfTrue", 1)?, ev("valueIfFalse", 2)?);
+                        return Ok(Value::list(l.iter().enumerate().map(|(i, c)| pick(if c.truthy() { &a } else { &b }, i)).collect()));
+                    }
+                }
+                if c.truthy() { ev("valueIfTrue", 1) } else { ev("valueIfFalse", 2) }
+            }
+            "and" | "or" => {
+                let stop = n == "or";
+                for a in args { for v in self.eval(&a.value, env)?.items() { if v.truthy() == stop { return Ok(Value::Bool(stop)); } } }
+                Ok(Value::Bool(!stop))
+            }
+            "choose" => {
+                let k = ev("key", 0)?.int().unwrap_or(0);
+                args.get(k.max(0) as usize).filter(|_| k > 0).map_or_else(|| Err(ExprError::new(format!("choose() has no choice number {k}"))), |a| self.eval(&a.value, env))
+            }
+            "a!localvariables" | "load" | "with" => self.locals(e, n, args, env),
+            "a!refreshvariable" => ev("value", 0),
+            "a!foreach" => {
+                let items = match ev("items", 0)? { v @ (Value::Map(_) | Value::Typed(..)) if v.field("data").is_some() && v.field("totalCount").is_some() => v.field("data").unwrap().items(), v => v.items() };
+                let Some(x) = find("expression", 1) else { return Ok(Value::list(vec![])) };
+                let count = items.len();
+                let mut out = vec![];
+                for (i, it) in items.into_iter().enumerate() {
+                    match self.eval(x, &self.each_env(env, e.id, it, i, count, find("items", 0)))? { Value::List(l) => out.extend(l.iter().cloned()), v => out.push(v) }
+                }
+                Ok(Value::list(out))
+            }
+            "a!match" => {
+                let v = ev("value", 0)?;
+                let inner = env.child("");
+                inner.set("fv", "value", v.clone());
+                let mut hit = false;
+                for a in args {
+                    match a.name.as_deref().map(|s| s.to_lowercase()).as_deref() {
+                        Some("equals") => { let t = self.eval(&a.value, &inner)?; hit = if t.items().len() > 1 { t.items().iter().any(|x| compare(x, &v) == Some(Ordering::Equal)) } else { compare(&t, &v) == Some(Ordering::Equal) }; }
+                        Some("whentrue") => hit = self.eval(&a.value, &inner)?.truthy(),
+                        Some("then") if hit => return self.eval(&a.value, &inner),
+                        Some("default") => return self.eval(&a.value, &inner),
+                        _ => {}
+                    }
+                }
+                Err(ExprError::new("a!match() found no match and has no default"))
+            }
+            "a!save" => Ok(Value::Null),
+            "a!decisiondesigner_cache" => ev("value", 2),
+            "override_exception_appian_internal" => ev("value", 0),
+            "a!dd_exr" => self.run_decision(&ev("decisionDefinition", 0)?, &ev("executionInputs", 1)?, env),
+            _ if n.starts_with("a!dd_") => {
+                let keys: &[&str] = &["value"];
+                self.build(&n[2..], keys, args, env, &[])
+            }
+            "a!gridfield" | "a!recordgridfield" => self.grid(e, args, env),
+            "a!gridcolumn" | "a!gridtextcolumn" | "a!gridimagecolumn" => self.build("gridColumn", &["label", "sortField", "value"], args, env, &["value", "showwhen", "backgroundcolor", "data"]),
+            "a!queryrecordtype" | "a!queryentity" | "a!queryrecordbyidentifier" => {
+                let keys: &[&str] = if n == "a!queryentity" { &["entity", "query", "fetchTotalCount"] } else if n == "a!queryrecordtype" { &["recordType", "fields", "filters", "pagingInfo", "fetchTotalCount", "relatedRecordData"] } else { &["recordType", "identifier", "fields", "relatedRecordData"] };
+                let v = self.build(n, keys, args, env, &[])?;
+                let r = self.host.query(&n[2..], v.fields().unwrap())?;
+                if n == "a!queryrecordbyidentifier" { return Ok(r.rows.into_iter().next().unwrap_or(Value::Null)); }
+                Ok(subset(r))
+            }
+            _ => {
+                if let Some(s) = n.strip_prefix("a!") {
+                    if let Some(c) = component_name(s) { return self.component(e, c, args, env); }
+                    if let Some((b, keys)) = builder(s) { return self.build(b, keys, args, env, &[]); }
+                }
+                let mut pos = vec![];
+                let mut named = Fields::new();
+                for a in args {
+                    let lazy = a.name.as_ref().is_some_and(|x| LAZY_ARGS.contains(&x.to_lowercase().as_str()));
+                    let v = if lazy { Value::Func(Arc::new(Closure::Lazy(a.value.clone(), env.clone()))) } else { self.eval(&a.value, env)? };
+                    if let Some(k) = &a.name { named.insert(self.key_name(k), v) } else { pos.push(v); None };
+                }
+                functions::call(self, n, pos, named, env)
+            }
+        }
+    }
+
+    fn each_env(&self, env: &Env, id: u32, it: Value, i: usize, count: usize, items: Option<&Arc<Expr>>) -> Env {
+        let inner = env.child(&format!("{id}.{i}"));
+        // fv!item keeps a save target, so list items can be edited in place
+        let target = items.and_then(|x| self.target_of(x, env).ok().flatten()).map(|mut t| { t.path.push(Value::Int(i as i64 + 1)); t });
+        inner.bind("fv", "item", Binding { value: it, target, origin: None });
+        inner.set("fv", "index", Value::Int(i as i64 + 1));
+        inner.set("fv", "isfirst", Value::Bool(i == 0));
+        inner.set("fv", "islast", Value::Bool(i + 1 == count));
+        inner.set("fv", "itemcount", Value::Int(count as i64));
+        inner
+    }
+
+    fn locals(&self, e: &Arc<Expr>, n: &str, args: &[Arg], env: &Env) -> Result<Value> {
+        let scope = format!("{}/L{}", env.0.path, e.id);
+        let inner = env.child(&format!("L{}", e.id));
+        let Some((body, decls)) = args.split_last() else { return Ok(Value::Null) };
+        for a in decls {
+            let (name, value) = match &a.name {
+                Some(k) => (crate::parser::split_name(k).1, Some(&a.value)),
+                None => match &a.value.kind { ExprKind::Name(_, k) => (k.clone(), None), _ => return Err(ExprError::at("Expected a variable such as local!name: value", a.value.span)) },
+            };
+            let key = name.to_lowercase();
+            let refresh = value.and_then(|v| match &v.kind {
+                ExprKind::Call(c, ra) => match &c.kind {
+                    ExprKind::Name(d, f) if d == "a" && f.eq_ignore_ascii_case("refreshVariable") => Some(ra),
+                    ExprKind::Ref(id) if sysrule(id).is_some_and(|s| s.eq_ignore_ascii_case("refreshVariable")) => Some(ra),
+                    _ => None,
+                },
+                _ => None,
+            });
+            let flag = |k: &str, d: bool| refresh.and_then(|ra| ra.iter().find(|a| a.name.as_ref().is_some_and(|x| x.eq_ignore_ascii_case(k)))).map_or(d, |a| self.eval(&a.value, &inner).map(|v| v.truthy()).unwrap_or(d));
+            let always = n == "with" || flag("refreshAlways", false);
+            let hash = if n == "load" || !flag("refreshOnReferencedVarChange", true) { 1 } else { value.map_or(1, |v| self.deps_hash(v, &inner)) };
+            let stored = self.ui.borrow().vars.get(&scope).and_then(|s| s.get(&key)).cloned();
+            let v = match stored {
+                Some((v, h)) if !always && h == hash => v,
+                _ => value.map_or(Ok(Value::Null), |x| self.eval(x, &inner))?,
+            };
+            self.ui.borrow_mut().vars.entry(scope.clone()).or_default().insert(key.clone(), (v.clone(), hash));
+            inner.bind("local", &name, Binding { value: v, target: Some(Target { scope: scope.clone(), name: key, path: vec![] }), origin: None });
+        }
+        self.eval(&body.value, &inner)
+    }
+
+    /// A fingerprint of every variable an expression reads, used to decide when to recompute it.
+    fn deps_hash(&self, e: &Arc<Expr>, env: &Env) -> u64 {
+        let mut names = BTreeSet::new();
+        walk(e, &mut |x| if let ExprKind::Name(d, n) = &x.kind { if matches!(d.as_str(), "local" | "ri" | "fv" | "pv" | "ac" | "rv" | "") { names.insert((d.clone(), n.to_lowercase())); } });
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for (d, n) in names { if let Some(b) = env.get(&d, &n) { (&d, &n, b.value.to_json().to_string()).hash(&mut h); } }
+        h.finish() | 1
+    }
+
+    fn build(&self, name: &str, keys: &[&str], args: &[Arg], env: &Env, lazy: &[&str]) -> Result<Value> {
+        let mut f = Fields::new();
+        f.insert("#t".into(), Value::text(name));
+        for (i, a) in args.iter().enumerate() {
+            let k = match &a.name { Some(k) => keys.iter().find(|x| x.eq_ignore_ascii_case(k)).map_or_else(|| k.clone(), |x| x.to_string()), None => keys.get(i).map_or_else(|| format!("arg{i}"), |k| k.to_string()) };
+            let kl = k.to_lowercase();
+            let v = if lazy.contains(&kl.as_str()) || LAZY_ARGS.contains(&kl.as_str()) { Value::Func(Arc::new(Closure::Lazy(a.value.clone(), env.clone()))) } else { self.eval(&a.value, env)? };
+            f.insert(k, v);
+        }
+        Ok(Value::map(f))
+    }
+
+    fn component(&self, e: &Arc<Expr>, c: &str, args: &[Arg], env: &Env) -> Result<Value> {
+        if let Some(a) = args.iter().find(|a| a.name.as_ref().is_some_and(|n| n.eq_ignore_ascii_case("showWhen"))) {
+            let v = self.eval(&a.value, env)?;
+            if !v.is_null() && !v.truthy() { return Ok(Value::Null); }
+        }
+        let (c, submit) = if c == "buttonWidgetSubmit" { ("buttonWidget", true) } else { (c, false) };
+        let v = self.build(c, positional(&c.to_lowercase()), args, env, &[])?;
+        let mut f = v.fields().unwrap().clone();
+        if submit { f.insert("submit".into(), Value::Bool(true)); }
+        f.insert("#id".into(), Value::text(format!("{}:{}", env.0.path, e.id)));
+        f.insert("#span".into(), Value::list(vec![Value::Int(e.span.0 as i64), Value::Int(e.span.1 as i64)]));
+        Ok(Value::map(f))
+    }
+
+    /// Evaluates a read-only grid, running each column once per row with fv!row.
+    fn grid(&self, e: &Arc<Expr>, args: &[Arg], env: &Env) -> Result<Value> {
+        let inner = env.child(&format!("{}", e.id));
+        // Remember the page between evaluations
+        let scope = format!("{}/G", inner.0.path);
+        let g = self.component(e, "gridField", args, env)?;
+        let Some(gf) = g.fields() else { return Ok(Value::Null) };
+        let mut f = gf.clone();
+        let data = f.get("data").cloned().unwrap_or(Value::Null);
+        let saved = |k: &str| self.ui.borrow().vars.get(&scope).and_then(|s| s.get(k)).map(|v| v.0.clone());
+        let page_size = f.get("pageSize").and_then(|v| v.int()).unwrap_or(10).clamp(1, 1000);
+        let start = saved("start").and_then(|v| v.int()).unwrap_or(1).max(1);
+        let sort = saved("sort").or_else(|| f.get("initialSorts").and_then(|v| v.items().into_iter().next()));
+        let is_record = matches!(&data, Value::Obj(o) if o.kind == "recordType") || data.field("#t").is_some_and(|t| t.to_text() == "recordData");
+        let r = if is_record {
+            let mut q = match &data { Value::Obj(_) => { let mut q = Fields::new(); q.insert("recordType".into(), data.clone()); q } d => d.fields().unwrap().clone() };
+            let mut p = Fields::new();
+            p.insert("startIndex".into(), Value::Int(start));
+            p.insert("batchSize".into(), Value::Int(page_size));
+            if let Some(s) = sort { p.insert("sort".into(), s); }
+            q.insert("pagingInfo".into(), Value::map(p));
+            if let Some(s) = saved("search") { q.insert("searchText".into(), s); }
+            q.insert("fetchTotalCount".into(), Value::Bool(true));
+            self.host.query("queryrecordtype", &q)?
+        } else if let (Some(d), Some(t)) = (data.field("data"), data.field("totalCount")) {
+            QueryResult { rows: d.items(), total: t.int().unwrap_or(0), start: data.field("startIndex").and_then(|v| v.int()).unwrap_or(1), batch: page_size, ids: data.field("identifiers").map(|v| v.items()).unwrap_or_default(), sort: Value::Null }
+        } else {
+            let mut rows = data.items();
+            if let Some(s) = sort { if let Some(k) = s.field("field").map(|v| v.to_text()) { let asc = s.field("ascending").is_none_or(|v| v.truthy()); rows.sort_by(|a, b| { let o = compare(&soft_field(a, &k), &soft_field(b, &k)).unwrap_or(Ordering::Equal); if asc { o } else { o.reverse() } }); } }
+            let total = rows.len() as i64;
+            let rows = rows.into_iter().skip(start as usize - 1).take(page_size as usize).collect();
+            QueryResult { rows, total, start, batch: page_size, ids: vec![], sort: Value::Null }
+        };
+        let cols = f.get("columns").map(|v| v.items()).unwrap_or_default();
+        let mut heads = vec![];
+        let mut cells: Vec<Vec<Value>> = vec![vec![]; r.rows.len()];
+        for col in &cols {
+            let Some(cf) = col.fields() else { continue };
+            if let Some(Value::Func(c)) = cf.get("showWhen") { if let Closure::Lazy(x, en) = &**c { if !self.eval(x, en)?.truthy() { continue; } } }
+            let mut h = cf.clone();
+            let val = h.shift_remove("value");
+            h.shift_remove("showWhen");
+            let bg = h.shift_remove("backgroundColor");
+            if let Some(Value::Obj(o)) = h.get("sortField").cloned() { h.insert("sortKey".into(), Value::text(&o.id)); }
+            heads.push(Value::map(h));
+            for (i, row) in r.rows.iter().enumerate() {
+                let v = match &val {
+                    Some(Value::Func(c)) => match &**c {
+                        Closure::Lazy(x, en) => {
+                            let re = en.child(&format!("r{i}.{}", heads.len()));
+                            re.set("fv", "row", row.clone());
+                            re.set("fv", "index", Value::Int(i as i64 + 1));
+                            re.set("fv", "identifier", r.ids.get(i).cloned().unwrap_or(Value::Int(i as i64 + 1)));
+                            let mut v = self.eval(x, &re)?;
+                            if let Some(Value::Func(b)) = &bg { if let Closure::Lazy(b, _) = &**b { let mut m = Fields::new(); m.insert("#t".into(), Value::text("cell")); m.insert("value".into(), v); m.insert("backgroundColor".into(), self.eval(b, &re)?); v = Value::map(m); } }
+                            v
+                        }
+                        _ => Value::Null,
+                    },
+                    _ => Value::Null,
+                };
+                cells[i].push(v);
+            }
+        }
+        f.shift_remove("data");
+        f.insert("columns".into(), Value::list(heads));
+        f.insert("rows".into(), Value::Map(Arc::new([("cells".to_string(), Value::list(cells.into_iter().map(|c| Value::map([("c".to_string(), Value::list(vec![])), ("v".to_string(), wrap(c))].into_iter().collect())).collect()))].into_iter().collect())));
+        f.insert("ids".into(), Value::list(r.ids));
+        f.insert("totalCount".into(), Value::Int(r.total));
+        f.insert("startIndex".into(), Value::Int(r.start));
+        f.insert("batch".into(), Value::Int(page_size));
+        f.insert("#scope".into(), Value::text(scope));
+        Ok(Value::map(f))
+    }
+
+    fn run_decision(&self, def: &Value, inputs: &Value, env: &Env) -> Result<Value> {
+        let get = |v: &Value, k: &str| v.field(k).cloned().unwrap_or(Value::Null);
+        let mut given = HashMap::new();
+        for i in inputs.items() { given.insert(get(&i, "decisionInputId").int(), get(&i, "value")); }
+        let outs = get(def, "outputs").items();
+        let row = |r: &Value| -> Fields {
+            let mut f = Fields::new();
+            for o in &outs { f.insert(get(o, "name").to_text(), r.items().iter().find(|x| get(x, "decisionOutputId").int() == get(o, "id").int()).map_or(Value::Null, |x| get(x, "value"))); }
+            f
+        };
+        let mut hits = vec![];
+        for r in get(def, "rules").items() {
+            let ok = get(&r, "inputs").items().iter().all(|c| {
+                let v = given.get(&get(c, "decisionInputId").int()).cloned().unwrap_or(Value::Null);
+                let op = get(c, "operator");
+                let name = get(&op, "operator"); let name = name.field("value").cloned().unwrap_or(name).to_text();
+                let (a, b) = (get(&op, "value1"), get(&op, "value2"));
+                let c = |x: &Value| compare(&v, x);
+                match name.as_str() {
+                    "" | "ANY" => true,
+                    "EQUALS" | "EQUAL" => c(&a) == Some(Ordering::Equal),
+                    "NOT_EQUALS" | "NOT_EQUAL" => c(&a) != Some(Ordering::Equal),
+                    "LESS_THAN" => c(&a) == Some(Ordering::Less), "GREATER_THAN" => c(&a) == Some(Ordering::Greater),
+                    "LESS_THAN_OR_EQUAL" | "LESS_THAN_EQUALS" => c(&a).is_some_and(|o| o.is_le()), "GREATER_THAN_OR_EQUAL" | "GREATER_THAN_EQUALS" => c(&a).is_some_and(|o| o.is_ge()),
+                    "BETWEEN" => c(&a).is_some_and(|o| o.is_ge()) && c(&b).is_some_and(|o| o.is_le()),
+                    "IN" => a.items().iter().any(|x| compare(x, &v) == Some(Ordering::Equal)),
+                    "IS_NULL" => v.is_empty(), "IS_NOT_NULL" => !v.is_empty(),
+                    _ => false,
+                }
+            });
+            if ok { hits.push(row(&get(&r, "outputs"))); }
+        }
+        let _ = env;
+        let policy = get(def, "hitPolicy"); let policy = policy.field("value").cloned().unwrap_or(policy).to_text();
+        let collect = |h: Vec<Fields>| -> Value { let mut f = Fields::new(); for o in &outs { let n = get(o, "name").to_text(); f.insert(n.clone(), Value::list(h.iter().map(|r| r.get(&n).cloned().unwrap_or(Value::Null)).collect())); } Value::map(f) };
+        Ok(match policy.as_str() {
+            "RULE_ORDER" | "COLLECT" | "OUTPUT_ORDER" => collect(hits),
+            "UNIQUE" if hits.len() > 1 => return Err(ExprError::new("More than one row of this decision matches, but it only allows one")),
+            _ => Value::map(hits.into_iter().next().unwrap_or_else(|| row(&get(def, "defaultOutputs")))),
+        })
+    }
+
+    // ---- Saving -------------------------------------------------------
+
+    /// Finds the variable an expression points at, if it can be saved into.
+    pub fn target_of(&self, e: &Arc<Expr>, env: &Env) -> Result<Option<Target>> {
+        Ok(match &e.kind {
+            ExprKind::Name(d, n) => env.get(d, n).and_then(|b| b.target),
+            ExprKind::Dot(a, n) => self.target_of(a, env)?.map(|mut t| { t.path.push(Value::text(n)); t }),
+            ExprKind::Index(a, i) => match self.target_of(a, env)? {
+                None => None,
+                Some(mut t) => {
+                    let i = self.eval(i, env)?;
+                    match &i { Value::Obj(o) => t.path.extend(self.host.field_path(&o.id).unwrap_or_default().into_iter().map(Value::text)), _ => t.path.push(i) }
+                    Some(t)
+                }
+            },
+            _ => None,
+        })
+    }
+
+    pub fn save_to(&self, t: &Target, v: &Value, env: &Env) -> Result<()> {
+        let new = {
+            let ui = self.ui.borrow();
+            let cur = ui.vars.get(&t.scope).and_then(|s| s.get(&t.name)).map_or(Value::Null, |x| x.0.clone());
+            set_path(&cur, &t.path, v)?
+        };
+        let mut ui = self.ui.borrow_mut();
+        let slot = ui.vars.entry(t.scope.clone()).or_default().entry(t.name.clone()).or_insert((Value::Null, 1));
+        slot.0 = new.clone();
+        drop(ui);
+        env.update_target(t, &|_| Ok(new.clone()))
+    }
+
+    /// Runs a saveInto expression. `value` becomes save!value.
+    pub fn exec_saves(&self, e: &Arc<Expr>, env: &Env, value: &Value) -> Result<()> {
+        match &e.kind {
+            ExprKind::Lit(_) => Ok(()),
+            ExprKind::List(v) => v.iter().try_for_each(|x| self.exec_saves(x, env, value)),
+            ExprKind::Name(d, n) => {
+                let Some(b) = env.get(d, n) else { return Err(ExprError::at(format!("{d}!{n} isn't defined here"), e.span)) };
+                if let Some(t) = &b.target { return self.save_to(t, value, env); }
+                if let Some((x, en)) = &b.origin { return self.exec_saves(x, en, value); }
+                env.bind(d, n, Binding { value: value.clone(), ..b });
+                Ok(())
+            }
+            // target << value is shorthand for a!save(target, value)
+            ExprKind::Bin("<<", t, v) => {
+                let sv = env.child("");
+                sv.set("save", "value", value.clone());
+                let f = matches!(v.kind, ExprKind::Call(..));
+                let mut x = self.eval(v, &sv)?;
+                if f && matches!(&x, Value::Func(_)) { x = self.apply(&x, vec![value.clone()], env)?; }
+                self.exec_saves(t, env, &x)
+            }
+            ExprKind::Dot(..) | ExprKind::Index(..) => match self.target_of(e, env)? { Some(t) => self.save_to(&t, value, env), None => Err(ExprError::at("This can't be saved into", e.span)) },
+            ExprKind::Call(c, args) => {
+                let name = match &c.kind { ExprKind::Name(d, n) if d == "a" => format!("a!{}", n.to_lowercase()), ExprKind::Name(d, n) if d.is_empty() || d == "fn" => n.to_lowercase(), ExprKind::Ref(id) => sysrule(id).map(|n| format!("a!{}", n.to_lowercase())).unwrap_or_default(), _ => String::new() };
+                let find = |name: &str, i: usize| args.iter().find(|a| a.name.as_ref().is_some_and(|x| x.eq_ignore_ascii_case(name))).or_else(|| args.get(i).filter(|a| a.name.is_none())).map(|a| &a.value);
+                let sv = env.child("");
+                sv.set("save", "value", value.clone());
+                match name.as_str() {
+                    "a!save" => {
+                        let v = match find("value", 1) { Some(v) => self.eval(v, &sv)?, None => value.clone() };
+                        find("target", 0).map_or(Ok(()), |t| self.exec_saves(t, env, &v))
+                    }
+                    "if" => {
+                        let c = find("condition", 0).map_or(Ok(Value::Null), |c| self.eval(c, &sv))?;
+                        let b = if c.truthy() { find("valueIfTrue", 1) } else { find("valueIfFalse", 2) };
+                        b.map_or(Ok(()), |b| self.exec_saves(b, env, value))
+                    }
+                    "a!foreach" => {
+                        let items = find("items", 0).map_or(Ok(Value::Null), |c| self.eval(c, &sv))?.items();
+                        let n = items.len();
+                        let Some(x) = find("expression", 1) else { return Ok(()) };
+                        items.into_iter().enumerate().try_for_each(|(i, it)| self.exec_saves(x, &self.each_env(env, e.id, it, i, n, find("items", 0)), value))
+                    }
+                    _ => {
+                        // A smart service: run it, then its onSuccess or onError saves
+                        let was = self.saving.replace(true);
+                        let r = self.eval(e, &sv);
+                        self.saving.set(was);
+                        r.map(|_| ())
+                    }
+                }
+            }
+            _ => Err(ExprError::at("This can't be saved into", e.span)),
+        }
+    }
+}
+
+fn lit(v: Value) -> Arc<Expr> { Arc::new(Expr { kind: ExprKind::Lit(v), span: (0, 0), id: 0 }) }
+fn wrap(cells: Vec<Value>) -> Value {
+    // Lists flatten, so each cell travels as its own entry of a map
+    Value::map(cells.into_iter().enumerate().map(|(i, c)| (i.to_string(), c)).collect())
+}
+fn special(n: &str) -> bool { matches!(n, "if" | "and" | "or" | "choose" | "load" | "with" | "override_exception_appian_internal") }
+fn is_save(e: &Arc<Expr>) -> bool {
+    match &e.kind {
+        ExprKind::Call(c, _) => match &c.kind { ExprKind::Name(d, n) => d == "a" && n.eq_ignore_ascii_case("save"), ExprKind::Ref(id) => sysrule(id) == Some("save"), _ => false },
+        ExprKind::Bin("<<", ..) => true,
+        ExprKind::List(v) => v.iter().any(is_save),
+        _ => false,
+    }
+}
+/// `recordType!Case.fields.title` written with dots, as domain and path.
+fn record_chain(e: &Arc<Expr>) -> Option<(String, String)> {
+    match &e.kind {
+        ExprKind::Name(d, n) if matches!(d.as_str(), "recordtype" | "site" | "portal") => Some((d.clone(), n.clone())),
+        ExprKind::Dot(a, n) => record_chain(a).map(|(d, r)| (d, format!("{r}.{n}"))),
+        _ => None,
+    }
+}
+pub fn subset(r: QueryResult) -> Value {
+    Value::map([("startIndex", Value::Int(r.start)), ("batchSize", Value::Int(r.batch)), ("sort", r.sort), ("totalCount", Value::Int(r.total)), ("data", Value::list(r.rows)), ("identifiers", Value::list(r.ids))].into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
+fn pick(v: &Value, i: usize) -> Value { if let Value::List(l) = v { if l.is_empty() { Value::Null } else { l[i % l.len()].clone() } } else { v.clone() } }
+pub fn num(v: &Value) -> Result<f64> { v.num().ok_or_else(|| ExprError::new(format!("Expected a number, but got {}", if v.is_null() { "null".into() } else { format!("{} “{}”", v.type_name(), v.to_text()) }))) }
+pub fn map1(v: &Value, f: &dyn Fn(&Value) -> Result<Value>) -> Result<Value> {
+    if let Value::List(l) = v { Ok(Value::list(l.iter().map(f).collect::<Result<_>>()?)) } else { f(v) }
+}
+/// A field, or null when it is missing.
+pub fn soft_field(v: &Value, n: &str) -> Value {
+    match v {
+        Value::List(l) => { let mut out = vec![]; for x in l.iter() { match soft_field(x, n) { Value::List(y) => out.extend(y.iter().cloned()), y => out.push(y) } } Value::list(out) }
+        _ => v.field(n).cloned().unwrap_or(Value::Null),
+    }
+}
+pub fn get_field(v: &Value, n: &str) -> Result<Value> {
+    match v {
+        Value::Null => Ok(Value::Null),
+        Value::List(l) => { let mut out = vec![]; for x in l.iter() { match get_field(x, n)? { Value::List(y) => out.extend(y.iter().cloned()), y => out.push(y) } } Ok(Value::list(out)) }
+        Value::Typed(..) => Ok(v.field(n).cloned().unwrap_or(Value::Null)),
+        Value::Map(_) => v.field(n).cloned().ok_or_else(|| ExprError::new(format!("There is no field named {n}"))),
+        _ => Err(ExprError::new(format!("{} has no field named {n}", v.type_name()))),
+    }
+}
+/// Returns a copy with the value at a path replaced. Lists grow when needed.
+pub fn set_path(cur: &Value, path: &[Value], v: &Value) -> Result<Value> {
+    let Some((h, rest)) = path.split_first() else { return Ok(v.clone()) };
+    if let Value::Text(k) = h {
+        let (ty, mut f) = match cur {
+            Value::Typed(t, f) => (Some(t.clone()), f.as_ref().clone()),
+            Value::Map(f) => (None, f.as_ref().clone()),
+            Value::Null => (None, Fields::new()),
+            Value::List(l) if l.len() <= 1 => return Ok(Value::list(vec![set_path(l.first().unwrap_or(&Value::Null), path, v)?])),
+            _ => return Err(ExprError::new(format!("Can't save a field named {k} into {}", cur.type_name()))),
+        };
+        let key = f.keys().find(|x| x.eq_ignore_ascii_case(k)).cloned().unwrap_or_else(|| k.to_string());
+        let nv = set_path(f.get(&key).unwrap_or(&Value::Null), rest, v)?;
+        f.insert(key, nv);
+        return Ok(match ty { Some(t) => Value::Typed(t, Arc::new(f)), None => Value::map(f) });
+    }
+    let i = h.int().filter(|i| *i > 0 && *i < 100_000).ok_or_else(|| ExprError::new("Can't save to this position in a list"))? as usize;
+    let mut l = cur.items();
+    while l.len() < i { l.push(Value::Null); }
+    l[i - 1] = set_path(&l[i - 1], rest, v)?;
+    Ok(Value::list(l))
+}
+
+pub fn binary(op: &str, a: &Value, b: &Value) -> Result<Value> {
+    if op != "&" {
+        if let (Value::List(_), _) | (_, Value::List(_)) = (a, b) {
+            let (x, y) = (a.items(), b.items());
+            if x.is_empty() && y.is_empty() { return Ok(if matches!(op, "=" | "<>" | "<" | ">" | "<=" | ">=") { Value::Bool(op == "=") } else { Value::list(vec![]) }); }
+            if x.is_empty() || y.is_empty() { return Ok(if op == "=" || op == "<>" { Value::Bool((op == "=") == (a.is_empty() && b.is_empty())) } else { Value::list(vec![]) }); }
+            let n = x.len().max(y.len());
+            let v = (0..n).map(|i| binary(op, &x[i % x.len()], &y[i % y.len()])).collect::<Result<Vec<_>>>()?;
+            return Ok(if n == 1 { v.into_iter().next().unwrap() } else { Value::list(v) });
+        }
+    }
+    let nullable = a.is_null() || b.is_null();
+    Ok(match op {
+        "&" => Value::text(a.to_text() + &b.to_text()),
+        "=" => Value::Bool(compare(a, b) == Some(Ordering::Equal)),
+        "<>" => Value::Bool(compare(a, b) != Some(Ordering::Equal)),
+        "<" => Value::Bool(compare(a, b) == Some(Ordering::Less)),
+        ">" => Value::Bool(compare(a, b) == Some(Ordering::Greater)),
+        "<=" => Value::Bool(compare(a, b).is_some_and(|o| o.is_le())),
+        ">=" => Value::Bool(compare(a, b).is_some_and(|o| o.is_ge())),
+        _ if nullable => Value::Null,
+        "+" | "-" => {
+            let sg = if op == "+" { 1.0 } else { -1.0 };
+            match (a, b) {
+                (Value::Int(x), Value::Int(y)) => (if op == "+" { x.checked_add(*y) } else { x.checked_sub(*y) }).map_or(Value::Null, Value::Int),
+                (Value::Date(x), Value::Date(y)) if op == "-" => Value::Int((*x - *y).num_days()),
+                (Value::DateTime(_), Value::DateTime(_) | Value::Date(_)) | (Value::Date(_), Value::DateTime(_)) if op == "-" => Value::Dec(num(a)? - num(b)?),
+                (Value::Date(x), _) => Value::Date(*x + chrono::Duration::days((sg * num(b)?) as i64)),
+                (_, Value::Date(y)) if op == "+" => Value::Date(*y + chrono::Duration::days(num(a)? as i64)),
+                (Value::DateTime(x), _) => Value::DateTime(*x + chrono::Duration::milliseconds((sg * num(b)? * 86_400_000.0).round() as i64)),
+                (_, Value::DateTime(y)) if op == "+" => Value::DateTime(*y + chrono::Duration::milliseconds((num(a)? * 86_400_000.0).round() as i64)),
+                (Value::Time(_), Value::Time(_)) if op == "-" => Value::Int((num(a)? - num(b)?) as i64),
+                (Value::Time(_), _) => crate::value::ms_time((num(a)? + sg * num(b)?) as i64),
+                _ => Value::Dec(num(a)? + sg * num(b)?),
+            }
+        }
+        "*" => match (a, b) { (Value::Int(x), Value::Int(y)) => x.checked_mul(*y).map_or(Value::Null, Value::Int), _ => Value::Dec(num(a)? * num(b)?) },
+        "/" => { let d = num(b)?; if d == 0.0 { return Err(ExprError::new("Can't divide by zero")); } Value::Dec(num(a)? / d) }
+        "^" => Value::Dec(num(a)?.powf(num(b)?)),
+        _ => return Err(ExprError::new(format!("Unknown operator {op}"))),
+    })
+}

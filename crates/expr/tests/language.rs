@@ -1,0 +1,90 @@
+use papillon_expr::*;
+fn run(s: &str) -> Value { Ctx::new(&NullHost).run(s, &Env::root()).unwrap_or_else(|e| panic!("{s}: {e}")) }
+fn is(s: &str, want: &str) { assert_eq!(run(s).to_text(), want, "{s}"); }
+fn fails(s: &str, part: &str) { let e = Ctx::new(&NullHost).run(s, &Env::root()).unwrap_err(); assert!(e.message.contains(part), "{s}: {e}"); }
+
+#[test] fn arithmetic_and_precedence() {
+    is("=1+2*3", "7"); is("(1+2)*3", "9"); is("2^3", "8"); is("-2+5", "3"); is("50%", "0.5"); is("10/4", "2.5");
+    is("1+1&\"x\"", "2x"); is("\"a\"&\"b\"=\"AB\"", "Yes"); is("10-4-3", "3"); fails("1/0", "zero");
+}
+#[test] fn lists() {
+    is("{1,2,3}*10", "10; 20; 30"); is("{1,1,1,1,1}+{1,2}", "2; 3; 2; 3; 2"); is("{{1,2},{3,4}}", "1; 2; 3; 4");
+    is("{10,20,30}[2]", "20"); is("{10,20,30}[{2,3,2}]", "20; 30; 20"); is("1={1,2,3}", "Yes; No; No");
+    is("index({1,2},5,\"none\")", "none"); is("length({})", "0"); is("wherecontains({\"b\"},{\"a\",\"b\"})", "2"); fails("{1}[4]", "no item 4");
+    is("union({1,2},{2,3})", "1; 2; 3"); is("remove({1,2,3},2)", "1; 3"); is("append({1},2)", "1; 2"); is("difference({1,2,3},{2})", "1; 3");
+}
+#[test] fn maps_and_fields() {
+    is("{name: \"Ana\", age: 4}.name", "Ana"); is("a!map(a: a!map(b: 7)).a.b", "7"); is("{a!map(n:1),a!map(n:2)}.n", "1; 2");
+    is("index(a!map(a:1),\"b\",9)", "9"); fails("a!map(a:1).b", "no field named b"); is("a!map(a:1)[\"a\"]", "1");
+}
+#[test] fn text_and_format() {
+    is("\"say \"\"hi\"\"\"", "say \"hi\""); is("text(1234.5,\"#,##0.00\")", "1,234.50"); is("text(date(2026,3,9),\"MMM d, yyyy\")", "Mar 9, 2026");
+    is("text(datetime(2026,3,9,14,5,0),\"h:mm a\")", "2:05 PM"); is("fixed(1234.567,1)", "1,234.6"); is("proper(\"ada lovelace\")", "Ada Lovelace");
+    is("search(\"B\",\"abc\")", "2"); is("exact(\"a\",\"A\")", "No"); is("like(\"Papillon\",\"papi*\")", "Yes"); is("padleft(\"7\",3,\"0\")", "007"); is("split(\"a,b\",\",\")", "a; b");
+    is("round(2.345,2)", "2.35"); is("roundup(1.1,0)", "2"); is("mod(-1,3)", "2"); is("tostring(true)", "Yes");
+}
+#[test] fn dates() {
+    is("date(2026,1,31)+1", "2/1/2026"); is("edate(date(2026,1,31),1)", "2/28/2026"); is("date(2026,3,1)-date(2026,2,1)", "28");
+    is("networkdays(date(2026,12,14),date(2026,12,18))", "5"); is("workday(date(2026,12,18),1)", "12/21/2026"); is("weekday(date(2026,12,14))", "2"); is("eomonth(date(2024,2,5),0)", "2/29/2024");
+    is("tointeger(todecimal(date(2035,1,2)))", "1");
+}
+#[test] fn logic_and_null() {
+    is("if(null,1,2)", "2"); is("and(true,{true,false})", "No"); is("or(false,1=1)", "Yes"); is("null=\"\"", "Yes"); is("a!defaultValue(null,\"x\")", "x");
+    is("a!match(value: 5, equals: 4, then: \"a\", whenTrue: fv!value>4, then: \"b\", default: \"c\")", "b"); is("if({true,false},\"y\",\"n\")", "y; n"); is("choose(2,\"a\",\"b\")", "b");
+}
+#[test] fn loops_and_partials() {
+    is("a!forEach({1,2,3}, fv!item*fv!index)", "1; 4; 9"); is("reduce(fn!sum,0,{1,2,3})", "6"); is("apply(fn!upper,{\"a\",\"b\"})", "A; B");
+    is("reject(fn!isnull,{1,null,2})", "1; 2"); is("apply(fn!left(_,1),{\"ab\",\"cd\"})", "a; c"); is("any(fn!isnull,{1,null})", "Yes");
+}
+#[test] fn locals_comments_unicode() {
+    is("/* note */ a!localVariables(local!a: 2, local!b: local!a*3, local!c, local!b & local!c)", "6"); is("with(local!x:1, local!x+1)", "2"); is("\"ñandú\"&char(33)", "ñandú!");
+    fails("a!localVariables(local!a:1, local!zz)", "local!zz isn't defined"); fails("\"open", "quote is missing"); fails("if(1,2", "Expected )"); fails("nofunc(1)", "no function or rule named nofunc");
+}
+#[test] fn runaway_input_is_stopped() { assert!(parse(&"(".repeat(5000)).is_err()); assert!(parse(&"-".repeat(5000)).is_err()); }
+
+fn find(v: &Value, label: &str) -> Option<Value> {
+    match v { Value::List(l) => l.iter().find_map(|x| find(x, label)), Value::Map(m) => { if m.get("label").is_some_and(|l| l.to_text() == label) && m.contains_key("#id") { return Some(v.clone()) } m.values().find_map(|x| find(x, label)) } _ => None }
+}
+/// Plays a person changing a field: run its saveInto, then evaluate again.
+fn act(ctx: &Ctx, src: &str, env: &Env, label: &str, value: Value) -> Value {
+    let e = parse(src).unwrap();
+    let ui = ctx.eval(&e, env).unwrap();
+    let c = find(&ui, label).unwrap_or_else(|| panic!("no {label}"));
+    if let Some(Value::Func(f)) = c.field("saveInto") { if let eval::Closure::Lazy(x, en) = &**f { ctx.exec_saves(x, en, &value).unwrap() } }
+    ctx.eval(&e, env).unwrap()
+}
+#[test] fn saving_reevaluates_and_keeps_edits() {
+    let src = "a!localVariables(local!n: 1, local!twice: local!n*2, {a!integerField(label:\"N\",value:local!n,saveInto:local!n), a!integerField(label:\"T\",value:local!twice,saveInto:local!twice), a!buttonWidget(label:\"Both\",saveInto:{a!save(local!n, local!n+1), a!save(local!twice, save!value)})})";
+    let c = Ctx::new(&NullHost); let env = Env::root();
+    let v = act(&c, src, &env, "N", Value::Int(5)); assert_eq!(find(&v, "T").unwrap().field("value"), Some(&Value::Int(10)));
+    let v = act(&c, src, &env, "T", Value::Int(99)); assert_eq!(find(&v, "T").unwrap().field("value"), Some(&Value::Int(99)));
+    let v = act(&c, src, &env, "N", Value::Int(6)); assert_eq!(find(&v, "T").unwrap().field("value"), Some(&Value::Int(12)));
+}
+#[test] fn saving_into_list_items_and_state_round_trip() {
+    let src = "a!localVariables(local!p: {a!map(n:\"a\"),a!map(n:\"b\")}, a!forEach(local!p, a!textField(label:\"F\"&fv!index, value:fv!item.n, saveInto:fv!item.n)))";
+    let c = Ctx::new(&NullHost); let env = Env::root();
+    act(&c, src, &env, "F2", Value::text("z"));
+    let saved = UiState::from_json(&c.ui.borrow().to_json());
+    let c2 = Ctx::with_state(&NullHost, saved);
+    let v = c2.run(src, &Env::root()).unwrap();
+    assert_eq!(find(&v, "F2").unwrap().field("value").unwrap().to_text(), "z"); assert_eq!(find(&v, "F1").unwrap().field("value").unwrap().to_text(), "a");
+}
+#[test] fn hidden_components_vanish() { assert!(run("a!textField(label:\"x\",showWhen:false)").is_null()); }
+#[test] fn services_cannot_run_outside_a_save() { fails("a!writeRecords(records:{})", "only run when something is saved"); }
+
+struct N; impl refs::Names for N {
+    fn display(&self, id: &str) -> Option<String> { match id { "u1" => Some("rule!Hello".into()), "urn:appian:record-field:v1:r/f" => Some("recordType!Case.fields.title".into()), "urn:appian:record-type:v1:r" => Some("recordType!Case".into()), _ => None } }
+    fn stored(&self, n: &str) -> Option<String> { match n { "rule!Hello" => Some("u1".into()), "recordType!Case.fields.title" => Some("urn:appian:record-field:v1:r/f".into()), "recordType!Case" => Some("urn:appian:record-type:v1:r".into()), _ => None } }
+}
+#[test] fn stored_and_readable_forms_round_trip() {
+    let s = "#\"SYSTEM_SYSRULES_textField_v1\"( /* keep */\n  label: #\"u1\"(),\n value: ri!r[#\"urn:appian:record-field:v1:r/f\"], x: #\"missing\", y: #\"urn:appian:record-type:v1:r\")";
+    let d = refs::to_display(s, &N).unwrap();
+    assert_eq!(d, "a!textField( /* keep */\n  label: rule!Hello(),\n value: ri!r[recordType!Case.fields.title], x: #\"missing\", y: recordType!Case)");
+    assert_eq!(refs::to_stored(&d, s, &N).unwrap(), s);
+}
+#[test] fn arrow_saves_and_dot_brackets() {
+    let src = "a!localVariables(local!l: {1,2,3}, {a!textField(label:\"Drop\",saveInto: local!l << remove(local!l,_)), a!textField(label:\"L\",value: joinarray(local!l,\",\"))})";
+    let c = Ctx::new(&NullHost); let v = act(&c, src, &Env::root(), "Drop", Value::Int(2));
+    assert_eq!(find(&v, "L").unwrap().field("value").unwrap().to_text(), "1,3");
+    is("a!map(a:{5,6}).[\"a\"].[2]", "6");
+}

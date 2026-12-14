@@ -1,0 +1,259 @@
+use crate::model::{clean, Model, Node, Timer};
+use chrono::{Duration, NaiveDateTime};
+use papillon_expr::value::Fields;
+use papillon_expr::{Ctx, Env, ExprError, Host, Value};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+type R<T> = std::result::Result<T, ExprError>;
+
+/// One active point in a running process.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Token {
+    pub id: i64,
+    pub node: i64,
+    pub from: i64,
+    /// ready, task, timer, rule, sub, or error
+    pub state: String,
+    /// For repeated steps: which instance this is and how many remain together.
+    #[serde(default)] pub instance: Option<(i64, i64)>,
+    #[serde(default)] pub message: String,
+    #[serde(default)] pub item: serde_json::Value,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct State { pub next: i64, pub tokens: Vec<Token>, #[serde(default)] pub arrived: BTreeMap<i64, Vec<i64>>, #[serde(default)] pub done: BTreeMap<i64, i64>, #[serde(default)] pub log: Vec<(i64, String, String)> }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flow { Active, Completed, Failed }
+
+pub struct TaskSpec { pub token: i64, pub node: i64, pub name: String, pub assignees: Vec<Value>, pub inputs: Fields }
+pub struct Started { pub id: i64, pub finished: Option<Fields> }
+
+/// What the engine asks of the platform while a process runs.
+pub trait ProcHost: Host {
+    fn create_task(&self, t: TaskSpec) -> R<()>;
+    fn set_timer(&self, token: i64, due: NaiveDateTime) -> R<()>;
+    fn start_sub(&self, model: &str, inputs: Fields, asynchronous: bool, token: i64) -> R<Started>;
+    /// Runs a smart service node and returns its results by name.
+    fn smart_service(&self, kind: &str, inputs: &Fields) -> R<Fields>;
+    /// Called after a node finishes, so progress survives a later failure.
+    fn checkpoint(&self, _s: &State, _pvs: &Fields) {}
+}
+
+pub struct Engine<'a> { pub model: &'a Model, pub host: &'a dyn ProcHost, pub pid: i64, pub initiator: String, pub started: NaiveDateTime }
+const MAX_STEPS: usize = 10_000;
+
+impl<'a> Engine<'a> {
+    pub fn initial_pvs(model: &Model, given: &Fields) -> Fields {
+        model.pvs.iter().map(|p| {
+            let v = given.iter().find(|(k, _)| k.eq_ignore_ascii_case(&p.name)).map(|(_, v)| v.clone()).unwrap_or_else(|| Value::from_json(&p.value));
+            (p.name.clone(), v.cast(&p.ty).unwrap_or(v))
+        }).collect()
+    }
+    pub fn start(&self) -> State {
+        let mut s = State::default();
+        for n in self.model.nodes.iter().filter(|n| n.kind == "core.0") { self.push(&mut s, n.id, -1); }
+        s
+    }
+    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, state: "ready".into(), instance: None, message: String::new(), item: serde_json::Value::Null }) }
+    fn node(&self, id: i64) -> R<&'a Node> { self.model.nodes.iter().find(|n| n.id == id).ok_or_else(|| ExprError::new("The flow leads to a step that doesn't exist")) }
+
+    pub fn env(&self, pvs: &Fields, t: Option<&Token>) -> Env {
+        let e = Env::root();
+        for (k, v) in pvs { e.set("pv", k, v.clone()); }
+        for (k, v) in vec![("id", Value::Int(self.pid)), ("initiator", Value::obj("user", &self.initiator)), ("name", Value::text(&self.model.name)), ("starttime", Value::DateTime(self.started)), ("priority", Value::text("Normal"))] { e.set("pp", k, v); }
+        for (k, v) in vec![("id", Value::text(&self.model.uuid)), ("uuid", Value::text(&self.model.uuid)), ("name", Value::text(&self.model.name)), ("description", Value::text(&self.model.description)), ("creator", Value::obj("user", &self.initiator))] { e.set("pm", k, v); }
+        if let Some(t) = t {
+            e.set("tp", "id", Value::Int(t.id));
+            e.set("tp", "instanceindex", Value::Int(t.instance.map_or(1, |i| i.0)));
+            e.set("tp", "starttime", Value::DateTime(self.host.now()));
+            // "One per item" steps see the list variable as just their own item
+            if let Ok(n) = self.node(t.node) { if let Some(mu) = n.multi.as_ref().filter(|m| m.kind == 2) { let v = clean(&mu.expr); let v = v.trim_start_matches("pv!"); if pvs.keys().any(|k| k.eq_ignore_ascii_case(v)) && t.instance.is_some() { e.set("pv", v, Value::from_json(&t.item)) } } }
+        }
+        e
+    }
+    fn eval(&self, ctx: &Ctx, src: &str, env: &Env) -> R<Value> { if clean(src).is_empty() { Ok(Value::Null) } else { ctx.run(src, env) } }
+
+    /// Runs every step that can run now. Stops when all tokens wait or the process ends.
+    pub fn run(&self, s: &mut State, pvs: &mut Fields) -> Flow {
+        for _ in 0..MAX_STEPS {
+            let Some(i) = s.tokens.iter().position(|t| t.state == "ready") else {
+                return if s.tokens.is_empty() { Flow::Completed } else if s.tokens.iter().any(|t| t.state == "error") { Flow::Failed } else { Flow::Active };
+            };
+            let t = s.tokens[i].clone();
+            match self.step(s, pvs, &t) {
+                Ok(true) => return Flow::Completed,
+                Ok(false) => self.host.checkpoint(s, pvs),
+                Err(e) => {
+                    let name = self.node(t.node).map(|n| n.name.clone()).unwrap_or_default();
+                    if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) { x.state = "error".into(); x.message = e.message.clone(); }
+                    self.log(s, t.node, "error", &format!("{name}: {}", e.message));
+                    self.host.checkpoint(s, pvs);
+                }
+            }
+        }
+        for t in &mut s.tokens { if t.state == "ready" { t.state = "error".into(); t.message = "Stopped after 10,000 steps without pausing. The flow may loop forever".into(); } }
+        Flow::Failed
+    }
+    fn log(&self, s: &mut State, node: i64, what: &str, msg: &str) { s.log.push((node, what.into(), msg.into())); if s.log.len() > 500 { s.log.remove(0); } }
+    fn incoming(&self, id: i64) -> Vec<i64> { self.model.nodes.iter().filter(|n| n.to.iter().any(|c| c.to == id)).map(|n| n.id).collect() }
+
+    /// Runs one token. True means the whole process ended.
+    fn step(&self, s: &mut State, pvs: &mut Fields, t: &Token) -> R<bool> {
+        let n = self.node(t.node)?;
+        let ctx = Ctx::new(self.host);
+        if t.instance.is_none() {
+            if let Some(m) = &n.multi {
+                let v = self.eval(&ctx, &m.expr, &self.env(pvs, None))?;
+                let items = if m.kind == 4 || (m.kind != 2 && !matches!(v, Value::List(_))) { (1..=v.int().unwrap_or(0).clamp(0, 1000)).map(Value::Int).collect() } else { v.items() };
+                if items.len() > 1000 { return Err(ExprError::new("A step can run at most 1,000 times at once")) }
+                s.tokens.retain(|x| x.id != t.id);
+                if items.is_empty() { return self.leave(s, pvs, n) }
+                let count = items.len() as i64;
+                for (i, it) in items.into_iter().enumerate() { self.push(s, n.id, t.from); let k = s.tokens.last_mut().unwrap(); k.instance = Some((i as i64 + 1, count)); k.item = it.to_json(); }
+                return Ok(false);
+            }
+        }
+        let wait = |s: &mut State, st: &str| if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) { x.state = st.into() };
+        match n.kind.as_str() {
+            "core.1" => {
+                s.tokens.retain(|x| x.id != t.id);
+                *s.done.entry(n.id).or_default() += 1;
+                self.log(s, n.id, "completed", &n.name);
+                if n.terminate { s.tokens.clear(); return Ok(true) }
+                return Ok(false);
+            }
+            "core.2" | "core.5" => {
+                // Wait for one arrival from every incoming line. A complex gateway
+                // with no join setting does the same here; see docs/TODO.md.
+                let need = self.incoming(n.id);
+                let have = s.arrived.entry(n.id).or_default();
+                have.push(t.from);
+                let ready = need.iter().all(|x| have.contains(x)) || need.len() < 2;
+                s.tokens.retain(|x| x.id != t.id);
+                if !ready { return Ok(false) }
+                let a = s.arrived.get_mut(&n.id).unwrap();
+                for x in need { if let Some(i) = a.iter().position(|y| *y == x) { a.remove(i); } }
+                if n.kind == "core.5" && !n.rules.is_empty() { return self.choose(s, pvs, n, &ctx, false) }
+                return self.leave(s, pvs, n);
+            }
+            "core.3" | "core.4" => { s.tokens.retain(|x| x.id != t.id); let r = self.choose(s, pvs, n, &ctx, n.kind == "core.4"); if r.is_err() { s.tokens.push(t.clone()) } return r }
+            "core.7" => {
+                let env = self.env(pvs, Some(t));
+                for c in &n.conditions { if self.eval(&ctx, c, &env)?.truthy() { return self.finish(s, pvs, t, Fields::new()) } }
+                if !n.conditions.is_empty() { self.host.set_timer(t.id, self.host.now() + Duration::seconds(30))?; wait(s, "rule"); return Ok(false) }
+                if let Some(tm) = n.timers.first() { let due = self.due(&ctx, tm, &env)?; self.host.set_timer(t.id, due)?; wait(s, "timer"); return Ok(false) }
+            }
+            "internal.17" => {
+                let env = self.env(pvs, Some(t));
+                let inputs = self.inputs(&ctx, n, &env)?;
+                let mut who = vec![];
+                for a in &n.assignees { match a.kind.as_str() { "expression" => who.extend(self.eval(&ctx, &a.value, &env)?.items()), k => who.push(Value::obj(k, &a.value)) } }
+                who.retain(|v| !v.is_empty());
+                if who.is_empty() { return Err(ExprError::new("This task isn't assigned to anyone")) }
+                let name = if n.name.trim_start().starts_with('=') { self.eval(&ctx, &n.name, &env)?.to_text() } else { n.name.clone() };
+                self.host.create_task(TaskSpec { token: t.id, node: n.id, name, assignees: who, inputs })?;
+                if let Some(x) = n.exceptions.first() { self.host.set_timer(t.id, self.due(&ctx, x, &env)?)?; }
+                wait(s, "task");
+                return Ok(false);
+            }
+            "internal.38" => {
+                let sub = n.sub.as_ref().filter(|x| !x.model.is_empty()).ok_or_else(|| ExprError::new("No process model is chosen for this subprocess"))?;
+                let env = self.env(pvs, Some(t));
+                let mut given = Fields::new();
+                for i in &sub.inputs { given.insert(i.target.clone(), self.eval(&ctx, &i.expr, &env)?); }
+                let r = self.host.start_sub(&sub.model, given, sub.asynchronous, t.id)?;
+                if sub.asynchronous { return self.finish(s, pvs, t, Fields::new()) }
+                match r.finished { Some(f) => return self.finish(s, pvs, t, f), None => { wait(s, "sub"); return Ok(false) } }
+            }
+            _ => {}
+        }
+        let env = self.env(pvs, Some(t));
+        let inputs = self.inputs(&ctx, n, &env)?;
+        let results = if matches!(n.kind.as_str(), "core.0" | "core.7" | "internal.16") { Fields::new() } else { self.host.smart_service(&n.kind, &inputs)? };
+        let mut ac = inputs;
+        ac.extend(results);
+        self.finish(s, pvs, t, ac)
+    }
+
+    fn inputs(&self, ctx: &Ctx, n: &Node, env: &Env) -> R<Fields> {
+        let mut f = Fields::new();
+        for p in &n.params {
+            let v = if clean(&p.expr).is_empty() { Value::from_json(&p.value) } else { ctx.run(&p.expr, env)? };
+            f.insert(p.name.clone(), if p.custom { v.cast(&p.ty).unwrap_or(v) } else { v });
+        }
+        Ok(f)
+    }
+    fn due(&self, ctx: &Ctx, t: &Timer, env: &Env) -> R<NaiveDateTime> {
+        if !t.absolute.is_empty() { if let Some(d) = ctx.run(&t.absolute, env)?.datetime() { return Ok(d) } }
+        let mut secs = 0f64;
+        for (u, x) in &t.amounts { let v = self.eval(ctx, x, env)?.num().unwrap_or(0.0); secs += v * match u.as_str() { "seconds" => 1.0, "minutes" => 60.0, "hours" => 3600.0, "days" => 86400.0, "weeks" => 604800.0, "months" => 2_592_000.0, _ => 0.0 } }
+        Ok(self.host.now() + Duration::seconds(secs.clamp(0.0, 3e9) as i64))
+    }
+    /// Follows gateway rules: the first match for XOR, every match otherwise.
+    fn choose(&self, s: &mut State, pvs: &mut Fields, n: &Node, ctx: &Ctx, one: bool) -> R<bool> {
+        let env = self.env(pvs, None);
+        let mut go = vec![];
+        for r in &n.rules { if self.eval(ctx, &r.expr, &env)?.truthy() { go.push(r.to); if one { break } } }
+        if go.is_empty() { go.extend(n.default_to.or_else(|| n.to.iter().map(|c| c.to).find(|c| !n.rules.iter().any(|r| r.to == *c)))); }
+        if go.is_empty() { return Err(ExprError::new("No path matches and this gateway has no default path")) }
+        *s.done.entry(n.id).or_default() += 1;
+        self.log(s, n.id, "completed", &n.name);
+        for g in go { self.push(s, g, n.id) }
+        Ok(false)
+    }
+
+    /// Completes a waiting or running step with its results, saves outputs and moves on.
+    pub fn finish(&self, s: &mut State, pvs: &mut Fields, t: &Token, ac: Fields) -> R<bool> {
+        let n = self.node(t.node)?;
+        let ctx = Ctx::new(self.host);
+        let env = self.env(pvs, Some(t));
+        for (k, v) in &ac { env.set("ac", k, v.clone()); }
+        env.set("tp", "owner", Value::obj("user", self.host.user()));
+        let mut set = vec![];
+        for p in n.params.iter().filter(|p| !p.save_to.is_empty()) { set.push((p.save_to.clone(), ac.iter().find(|(k, _)| k.eq_ignore_ascii_case(&p.name)).map_or(Value::Null, |x| x.1.clone()))) }
+        for o in &n.outputs { set.push((o.target.clone(), self.eval(&ctx, &o.expr, &env)?)) }
+        if let Some(x) = &n.sub { for o in &x.outputs { set.push((o.target.clone(), ac.iter().find(|(k, _)| k.eq_ignore_ascii_case(&o.expr)).map_or(Value::Null, |x| x.1.clone()))) } }
+        let repeated = t.instance.is_some();
+        for (target, v) in set { self.save(pvs, &target, v, repeated)? }
+        s.tokens.retain(|x| x.id != t.id);
+        // Repeated steps leave together, once the last one finishes
+        if repeated && s.tokens.iter().any(|x| x.node == t.node && x.instance.is_some()) { return Ok(false) }
+        self.leave(s, pvs, n)
+    }
+    fn save(&self, pvs: &mut Fields, target: &str, v: Value, append: bool) -> R<()> {
+        let mut parts = target.trim().trim_start_matches("pv!").split('.');
+        let name = parts.next().unwrap_or("");
+        let Some(p) = self.model.pvs.iter().find(|p| p.name.eq_ignore_ascii_case(name)) else { return Err(ExprError::new(format!("There is no process variable named {name}"))) };
+        let path: Vec<Value> = parts.map(Value::text).collect();
+        let cur = pvs.get(&p.name).cloned().unwrap_or(Value::Null);
+        let new = if append && path.is_empty() && p.ty.ends_with("?list") { let mut l = cur.items(); l.extend(v.items()); Value::list(l) } else { papillon_expr::eval::set_path(&cur, &path, &v)? };
+        let new = new.cast(&p.ty).unwrap_or(new);
+        pvs.insert(p.name.clone(), new);
+        Ok(())
+    }
+    fn leave(&self, s: &mut State, _pvs: &mut Fields, n: &Node) -> R<bool> {
+        *s.done.entry(n.id).or_default() += 1;
+        self.log(s, n.id, "completed", &n.name);
+        for c in &n.to { self.push(s, c.to, n.id) }
+        Ok(false)
+    }
+    /// A timer fired. Returns false if its token has already moved on.
+    pub fn timer(&self, s: &mut State, pvs: &mut Fields, token: i64) -> R<bool> {
+        let Some(t) = s.tokens.iter().find(|t| t.id == token).cloned() else { return Ok(false) };
+        let n = self.node(t.node)?;
+        match t.state.as_str() {
+            "timer" => { self.finish(s, pvs, &t, Fields::new())?; }
+            "rule" => if let Some(x) = s.tokens.iter_mut().find(|x| x.id == token) { x.state = "ready".into() },
+            "task" => { // an exception timer replaces the task's normal exit
+                let Some(to) = n.exceptions.first().and_then(|x| x.to) else { return Ok(false) };
+                s.tokens.retain(|x| x.id != token);
+                self.log(s, n.id, "timed out", &n.name);
+                self.push(s, to, n.id);
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+    /// Puts failed steps back in line.
+    pub fn retry(&self, s: &mut State) { for t in &mut s.tokens { if t.state == "error" { t.state = "ready".into(); t.message.clear(); } } }
+}
