@@ -39,3 +39,14 @@ create table if not exists pp_deployment (id text primary key, kind text not nul
 create table if not exists pp_node (name text primary key, address text not null, roles text not null, version text not null, started_at timestamptz not null, seen_at timestamptz not null);
 create table if not exists pp_audit (id bigserial primary key, at timestamptz not null default now(), username text not null, action text not null, target text not null default '', detail text not null default '');
 create schema if not exists appdata;
+
+-- Design workspace: packages, tags and application settings. They belong to this environment and are never exported
+create table if not exists pp_package (id text primary key, app text not null, name text not null, description text not null default '', ticket text not null default '', release text not null default '',
+  created_at timestamptz not null default now(), created_by text not null, updated_at timestamptz not null default now(), updated_by text not null);
+create unique index if not exists pp_package_name on pp_package(app, lower(name));
+create table if not exists pp_package_object (package text not null references pp_package on delete cascade, uuid text not null, at timestamptz not null default now(), by text not null, primary key (package, uuid));
+create table if not exists pp_tag (id text primary key, name text not null, color text not null default '#3D5A99', description text not null default '', system boolean not null default false);
+create unique index if not exists pp_tag_name on pp_tag(lower(name));
+insert into pp_tag values ('deprecated', 'Deprecated', '#8A5A00', 'Still works, but shouldn’t be used in new work', true) on conflict do nothing;
+create table if not exists pp_object_tag (tag text not null references pp_tag on delete cascade, uuid text not null, primary key (tag, uuid));
+create table if not exists pp_app_setting (app text primary key, data jsonb not null);

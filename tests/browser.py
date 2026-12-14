@@ -36,7 +36,7 @@ with sync_playwright() as p:
     phone = person("ana", width=390, height=844); phone.get_by_role("link", name="Equipment").click(); expect(phone.locator("table")).to_be_visible()
     assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"), "the page is wider than a phone"; shot(phone, "phone"); done("it fits a phone")
 
-    dee = person("dee", width=1500); dee.get_by_role("link", name="Studio").click(); expect(dee.get_by_role("link", name="Equipment Requests")).to_be_visible(); studio(dee, URL, TAG, shot, done); problems.remove("dee: Failed to load resource: the server responded with a status of 400 (Bad Request)")  # The mistake typed on purpose
+    dee = person("dee", width=1500); dee.get_by_role("link", name="Designer").click(); expect(dee.get_by_role("link", name="Equipment Requests")).to_be_visible(); studio(dee, URL, TAG, shot, done); problems.remove("dee: Failed to load resource: the server responded with a status of 400 (Bad Request)")  # The mistake typed on purpose
 
     adm = person("admin")
     for page in "overview users groups keys processes jobs deployments outbox audit logs settings".split():

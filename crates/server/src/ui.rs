@@ -138,7 +138,9 @@ fn auto_list(o: &crate::store::Obj) -> String {
 fn summary(t: &records::Table) -> String { format!("a!sectionLayout(contents: a!columnsLayout(columns: {{a!columnLayout(contents: {{{}}})}}))", t.cols.iter().map(|c| format!("a!textField(label: \"{}\", labelPosition: \"ADJACENT\", readOnly: true, value: rv!record[\"{}\"])", c.name.replace('"', ""), c.name.replace('"', ""))).collect::<Vec<_>>().join(", ")) }
 
 /// Pages this person can see, with nested groups flattened.
-pub fn pages(h: &PHost, ctx: &Ctx, list: &J) -> Vec<J> {
+pub fn pages(h: &PHost, ctx: &Ctx, list: &J) -> Vec<J> { nav(h, ctx, list).into_iter().flat_map(|mut p| match p["children"].take() { J::Array(c) if p["group"] == true => c, _ => vec![p] }).collect() }
+/// The same pages, with page groups kept. Groups without a page to show are left out.
+pub fn nav(h: &PHost, ctx: &Ctx, list: &J) -> Vec<J> {
     let mut out = vec![];
     for p in list.as_array().into_iter().flatten() {
         let v = s(p, "visible");
@@ -146,7 +148,10 @@ pub fn pages(h: &PHost, ctx: &Ctx, list: &J) -> Vec<J> {
         if !v.trim().is_empty() && !ctx.run(v, &Env::root()).is_ok_and(|x| x.truthy()) { continue }
         let mut p = p.clone();
         if s(&p, "name").starts_with('=') || s(&p, "name").starts_with("#\"") { p["name"] = json!(ctx.run(s(&p, "name"), &Env::root()).map(|v| v.to_text()).unwrap_or_default()) }
-        if p["children"].as_array().is_some_and(|c| !c.is_empty()) { out.extend(pages(h, ctx, &p["children"])) } else { out.push(p) }
+        let group = p["group"] == true || p["children"].as_array().is_some_and(|c| !c.is_empty());
+        p["group"] = json!(group);
+        if group { let c = pages(h, ctx, &p["children"]); if c.is_empty() { continue } p["children"] = json!(c) }
+        out.push(p);
     }
     out
 }

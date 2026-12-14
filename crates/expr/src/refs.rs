@@ -1,5 +1,5 @@
 //! Translates expressions between the stored form, where objects are referenced
-//! by UUID, and the readable form shown in Papillon Studio. Only the references
+//! by UUID, and the readable form shown in Papillon Designer. Only the references
 //! change; spacing and comments stay as written.
 use crate::eval::{builder, component_name, sysrule};
 use crate::lexer::{lex, Tok};

@@ -1,5 +1,5 @@
 //! The `papillon` command: server, operations and deployment client in one binary.
-mod admin; mod auth; mod cli; mod config; mod db; mod deploy; mod host; mod http; mod log; mod net; mod proc; mod records; mod store; mod studio; mod ui;
+mod admin; mod auth; mod cli; mod config; mod db; mod deploy; mod design; mod host; mod http; mod log; mod net; mod proc; mod records; mod store; mod studio; mod ui;
 use anyhow::{Context, Result};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 

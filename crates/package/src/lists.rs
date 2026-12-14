@@ -118,14 +118,48 @@ fn action(a: &J) -> String {
 fn ui_type(t: &str) -> &str { match t { "recordType" => "RecordType", "processModel" => "ProcessModel", "report" => "TempoReport", "interface" | "rule" | "" => "Interface", t => t } }
 fn page(p: &J) -> String {
     let t = ui_type(s(p, "targetType"));
-    format!("<page>
+    let head = format!("<page>
       <staticName>{}</staticName>
-      <urlStub>{}</urlStub>
+      <urlStub>{}</urlStub>", esc(s(p, "name")), esc(s(p, "url")));
+    let tail = format!("<iconId>{}</iconId>
+      <visibilityExpr>{}</visibilityExpr>", esc(or(s(p, "icon"), "f0e7")), esc(or(s(p, "visible"), "=true()")));
+    if is_group(p) { return format!("{head}\n      {tail}\n      <pageWidth>WIDE</pageWidth>\n    </page>") }
+    format!("{head}
       <uiObject a:uuid=\"{}\" xsi:type=\"a:{t}\"/>
-      <iconId>{}</iconId>
-      <visibilityExpr>{}</visibilityExpr>
+      {tail}
       <pageWidth>{}</pageWidth>
-    </page>", esc(s(p, "name")), esc(s(p, "url")), esc_attr(s(p, "target")), esc(or(s(p, "icon"), "f0e7")), esc(or(s(p, "visible"), "=true()")), esc(or(s(p, "width"), "WIDE")))
+    </page>", esc_attr(s(p, "target")), esc(or(s(p, "width"), "WIDE")))
+}
+/// A heading in the navigation bar that holds other pages.
+fn is_group(p: &J) -> bool { p["group"] == true || p["children"].as_array().is_some_and(|c| !c.is_empty()) }
+
+/// Site pages and the pages inside page groups. A page keeps its XML wherever it moves to.
+fn pages(xml: &str, items: &[&J], old: &[roxmltree::Node]) -> Vec<String> {
+    items.iter().map(|it| {
+        let Some(n) = old.iter().find(|n| n.txt("urlStub") == s(it, "url")) else {
+            let x = page(it);
+            let kids: Vec<&J> = it["children"].as_array().into_iter().flatten().collect();
+            if kids.is_empty() { return x }
+            let body = pages(xml, &kids, old).join("\n      ");
+            return x.replacen("<pageWidth>WIDE</pageWidth>\n    </page>", &format!("<pageWidth>WIDE</pageWidth>\n      {body}\n    </page>"), 1);
+        };
+        let mut e = Edits::new(xml);
+        for (j, x) in [("name", "staticName"), ("visible", "visibilityExpr"), ("icon", "iconId"), ("width", "pageWidth")] { if let (Some(v), Some(c)) = (it[j].as_str(), n.child(x)) { e.text(c, v) } }
+        if let Some(u) = n.child("uiObject") {
+            if let (Some(v), Some(a)) = (it["target"].as_str(), u.attributes().find(|a| a.name() == "uuid")) { let r = a.range_value(); e.replace_range(r.start, r.end, esc_attr(v)) }
+            if let (Some(v), Some(a)) = (it["targetType"].as_str(), u.attributes().find(|a| a.name() == "type")) { let want = format!("a:{}", ui_type(v)); if a.value() != want { let r = a.range_value(); e.replace_range(r.start, r.end, want) } }
+        }
+        if let Some(k) = it["children"].as_array() {
+            let had = n.kids("page");
+            let body = pages(xml, &k.iter().collect::<Vec<_>>(), old).join("\n      ");
+            match (had.first(), had.last(), n.last_element_child()) {
+                (Some(a), Some(b), _) => { let r = a.range().start..b.range().end; if xml[r.clone()] != body { e.replace_range(r.start, r.end, body) } }
+                (_, _, Some(l)) if !body.is_empty() => e.insert(l.range().end, format!("\n      {body}")),
+                _ => {}
+            }
+        }
+        e.slice(n.range().start, n.range().end)
+    }).collect()
 }
 
 /// Makes one list inside an object match `items`: kept items keep their XML
@@ -164,9 +198,36 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
     let get = |k: &str| c[k].as_array().map(|a| a.iter().collect::<Vec<_>>());
     if kind == "site" {
         if let Some(p) = get("pages") {
+            if p.len() > 10 { bail!("A navigation bar holds up to ten pages and page groups") }
             let mut seen = std::collections::HashSet::new();
-            for i in &p { let u = s(i, "url"); if u.is_empty() || !u.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { bail!("Page addresses can only have letters, numbers, - and _") } if !seen.insert(u) { bail!("Two pages have the address {u}") } }
-            x = sync(&x, &["site"], "page", "url", &p, &[("name", "staticName"), ("visible", "visibilityExpr"), ("icon", "iconId"), ("width", "pageWidth")], &page, &["visibility", "headerBackgroundColor"])?;
+            for i in p.iter().copied().chain(p.iter().flat_map(|i| i["children"].as_array().into_iter().flatten())) {
+                let u = s(i, "url");
+                if u.is_empty() || !u.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { bail!("Page addresses can only have letters, numbers, - and _") }
+                if !seen.insert(u.to_string()) { bail!("Two pages have the address {u}") }
+            }
+            for g in p.iter().filter_map(|i| i["children"].as_array()) { if g.len() > 10 { bail!("A page group holds up to ten pages") } if g.iter().any(is_group) { bail!("A page group can't hold another group") } }
+            let d = doc(&x)?;
+            let Some(site) = d.root_element().child("site") else { bail!("This object has no place for pages") };
+            let old: Vec<roxmltree::Node> = site.descendants().filter(|n| n.is_element() && n.tag_name().name() == "page").collect();
+            let top = site.kids("page");
+            let body = pages(&x, &p, &old).join("\n    ");
+            let mut e = Edits::new(&x);
+            match (top.first(), top.last()) {
+                (Some(a), Some(b)) => e.replace_range(a.range().start, b.range().end, body),
+                _ if body.is_empty() => {}
+                _ => match ["visibility", "headerBackgroundColor"].iter().find_map(|b| site.child(b)) { Some(c) => e.insert(c.range().start, format!("{body}\n    ")), None => match site.last_element_child() { Some(l) => e.insert(l.range().end, format!("\n    {body}")), None => e.content(site, body) } },
+            }
+            let r = e.done();
+            doc(&r)?;
+            x = r;
+        }
+        // Pictures are named by attribute rather than by text
+        for (k, tag) in [("logo", "logoRef"), ("favicon", "faviconRef")] {
+            let Some(v) = c[k].as_str() else { continue };
+            let d = doc(&x)?;
+            let Some(a) = d.root_element().path(&["site", tag]).and_then(|n| n.attributes().find(|a| a.name() == "uuid")) else { bail!("This site has no {k} setting") };
+            let r = a.range_value();
+            let mut e = Edits::new(&x); e.replace_range(r.start, r.end, esc_attr(v)); x = e.done();
         }
         return Ok(x);
     }
@@ -192,6 +253,21 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test] fn pages_and_groups() {
+        let (_, p, x) = crate::new::object(&crate::new::Spec { kind: "site", name: "S", description: "", parent: "", expression: "", ty: "", values: &[], params: &[], url: "s", method: "" }).unwrap();
+        let pg = |u: &str| json!({ "name": u, "url": u, "target": format!("t-{u}"), "targetType": "interface" });
+        let x = update("site", &x, &json!({ "pages": [pg("a"), { "name": "More", "url": "more", "group": true, "children": [pg("b"), pg("c")] }] })).unwrap();
+        let o = crate::parse_object(&p, &x).unwrap();
+        assert_eq!((o.data["pages"][0]["target"].as_str(), o.data["pages"][1]["children"][1]["url"].as_str(), o.data["pages"][1]["group"].as_bool()), (Some("t-a"), Some("c"), Some(true)));
+        assert_eq!(update("site", &x, &o.data).unwrap(), x);
+        // A page moves out of its group, and the group gets a new name
+        let y = update("site", &x, &json!({ "pages": [{ "url": "c" }, { "url": "more", "name": "Other", "children": [{ "url": "b" }, { "url": "a" }] }] })).unwrap();
+        let o = crate::parse_object(&p, &y).unwrap();
+        assert_eq!((o.data["pages"][0]["target"].as_str(), o.data["pages"][1]["name"].as_str(), o.data["pages"][1]["children"][1]["target"].as_str()), (Some("t-c"), Some("Other"), Some("t-a")));
+        assert!(update("site", &x, &json!({ "pages": [pg("a"), { "url": "g", "children": [pg("a")] }] })).is_err());
+        let z = crate::object::apply(&crate::parse_object(&p, &x.replace("        <navigationBarStyle>STYLE1</navigationBarStyle>\n", "")).unwrap(), &crate::object::Change { fields: [("navigationBarStyle".to_string(), "STYLE2".to_string())].into(), ..Default::default() }).unwrap();
+        assert!(z.contains("</buttonShape><navigationBarStyle>STYLE2</navigationBarStyle>"), "{z}");
+    }
     #[test] fn build_and_edit_a_record_type() {
         let (u, p, x) = record_type("Task & co", "Tasks", "d", "task");
         let f = |u: &str, n: &str, k: bool| json!({ "uuid": u, "name": n, "type": "Integer", "key": k });

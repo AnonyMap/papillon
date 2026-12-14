@@ -29,7 +29,7 @@ fn walk(d: &Path, root: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
                 let c = papillon_package::object::Change { name: Some(o.name.clone()), description: Some(o.description.clone()), ..Default::default() };
                 assert_eq!(papillon_package::object::apply(o, &c).unwrap(), o.xml, "{}", o.path);
             }
-            // Studio's editors must be able to write back what they read
+            // Designer's editors must be able to write back what they read
             if o.kind == "decision" {
                 let t = papillon_package::edit::decision(o.data["definition"].as_str().unwrap()).expect("a real decision table can be read");
                 let x = papillon_package::parse_object(&o.path, &papillon_package::edit::set_decision(o, &t).unwrap()).unwrap();

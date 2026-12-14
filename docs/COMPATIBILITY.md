@@ -24,7 +24,7 @@ Survey of those packages with every input left blank, in an environment with no 
 
 The XML is the source of truth. Papillon stores each file as it arrived, and an edit changes only the bytes it must. Parts Papillon doesn't understand are kept and exported again.
 
-| Object | Import, export | Runs | Edit in Studio |
+| Object | Import, export | Runs | Edit in Designer |
 |---|---|---|---|
 | Interface, expression rule, constant | yes | yes | yes |
 | Record type (database) | yes | yes | yes |
@@ -42,7 +42,7 @@ Process steps that run: start, end, AND/OR/XOR gateways, timers, script task, us
 
 ## Deliberate differences
 
-- **Its own look, names and icons.** Papillon follows formats and behaviour, not appearance.
+- **Its own look.** Designer follows the layout, workflow and terms of Appian Designer, so skills carry over. The artwork, colours, icons and help text are Papillon's own.
 - **Record-level security isn't applied yet**, so records that have it are shown to administrators only, rather than to everyone.
 - **Deployments with database scripts, plug-ins or admin console settings are refused**, not partly applied.
 - **Integrations can't call private addresses** unless `integrations.allow-local` is on.
@@ -57,8 +57,9 @@ We couldn't confirm these. If one is wrong, please open an issue with an example
 - A query parameter missing from a Web API request reads as null.
 - A filter with a null value and no `applyWhen` is an error.
 - A step with several incoming flows runs once for each flow that arrives. An AND gateway, and a complex gateway without a join setting, waits for all of them.
-
-- Decisions Studio writes name comparisons `NOT_EQUALS`, `LESS_THAN` and so on. The exports we found used only a few of them.
+- Page groups in a site are written as pages inside a page. No public export has one, so Appian may expect something else.
+- Navigation bar styles `STYLE1`, `STYLE2` and `STYLE3` are taken to be Helium, Mercury and Oxygen, in that order. Only `STYLE1` appears in the exports we found.
+- Decisions Designer writes name comparisons `NOT_EQUALS`, `LESS_THAN` and so on. The exports we found used only a few of them.
 - The order and spelling of settings in new objects follow public exports. Appian may want some that we leave out.
 
 ## Sources

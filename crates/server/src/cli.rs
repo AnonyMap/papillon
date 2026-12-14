@@ -308,7 +308,7 @@ fn check(p: &Path, as_json: bool) -> Result<()> {
     let k = papillon_package::read(&std::fs::read(p).with_context(|| format!("can't read {}", p.display()))?)?;
     let mut kinds = std::collections::BTreeMap::new();
     for o in &k.objects { *kinds.entry(o.kind.clone()).or_insert(0) += 1 }
-    let gaps = deploy::gaps(&k);
+    let gaps = deploy::gaps(&k.objects);
     let bad: std::collections::HashSet<&str> = gaps.iter().map(|g| g.0.uuid.as_str()).collect();
     if as_json { println!("{}", serde_json::to_string_pretty(&json!({ "appianVersion": k.source_version, "objects": kinds, "unreadable": k.problems.iter().filter(|x| x.error).map(|x| json!({ "name": x.name, "message": x.message })).collect::<Vec<_>>(), "gaps": gaps.iter().map(|(o, m)| json!({ "kind": o.kind, "name": o.name, "uuid": o.uuid, "message": m })).collect::<Vec<_>>() }))?); return Ok(()) }
     println!("Package from Appian {}", k.source_version.as_deref().unwrap_or("(unknown version)"));

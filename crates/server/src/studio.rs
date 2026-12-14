@@ -1,4 +1,4 @@
-//! Papillon Studio: browsing, editing and testing design objects.
+//! Papillon Designer: browsing, editing and testing design objects.
 use crate::auth::{Level, User};
 use crate::deploy;
 use crate::host::PHost;
@@ -46,7 +46,7 @@ fn exprs(o: &Obj) -> String {
     walk(&o.data, &mut out);
     out
 }
-fn need(h: &PHost, id: &str, l: Level) -> Result<Obj> {
+pub fn need(h: &PHost, id: &str, l: Level) -> Result<Obj> {
     let o = h.reg.get(id).ok_or_else(|| anyhow!(Http(404, "This object doesn't exist".into())))?;
     let has = level_of(h, &o);
     if has < Level::Viewer { return deny(404, "This object doesn't exist") }
@@ -54,8 +54,8 @@ fn need(h: &PHost, id: &str, l: Level) -> Result<Obj> {
     Ok(o)
 }
 /// Data types have no security of their own, so any designer may read them.
-fn level_of(h: &PHost, o: &Obj) -> Level { let l = h.can(o); if matches!(o.kind.as_str(), "datatype" | "group") { l.max(Level::Viewer) } else { l } }
-fn card(o: &Obj) -> J { json!({ "uuid": o.uuid, "kind": o.kind, "name": o.name, "description": o.description, "parent": o.parent, "version": o.version }) }
+pub fn level_of(h: &PHost, o: &Obj) -> Level { let l = h.can(o); if matches!(o.kind.as_str(), "datatype" | "group") { l.max(Level::Viewer) } else { l } }
+pub fn card(o: &Obj) -> J { json!({ "uuid": o.uuid, "kind": o.kind, "name": o.name, "description": o.description, "parent": o.parent, "version": o.version }) }
 
 fn detail(h: &PHost, o: &Obj) -> Result<J> {
     let show = |s: &str| Ok(refs::to_display(s, &*h.reg).unwrap_or_else(|_| s.into()));
@@ -86,7 +86,9 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let app_id = r.q("app");
             let in_app: Option<std::collections::HashSet<String>> = match &app_id { Some(a) => Some(h.c.borrow_mut().query("select uuid from pp_member where app=$1", &[a])?.iter().map(|r| r.get(0)).collect()), None => None };
             let when: std::collections::HashMap<String, (chrono::DateTime<chrono::Utc>, String)> = h.c.borrow_mut().query("select uuid,updated_at,updated_by from pp_object where not deleted", &[])?.iter().map(|r| (r.get(0), (r.get(1), r.get(2)))).collect();
-            let mut v: Vec<(String, J)> = h.reg.all().filter(|o| in_app.as_ref().is_none_or(|s| s.contains(&o.uuid)) && level_of(h, o) >= Level::Viewer).map(|o| { let mut j = card(o); if let Some((a, b)) = when.get(&o.uuid) { j["updatedAt"] = json!(a); j["updatedBy"] = json!(b) } (o.name.to_lowercase(), j) }).collect();
+            let mut tags: std::collections::HashMap<String, Vec<String>> = Default::default();
+            for r in h.c.borrow_mut().query("select uuid,tag from pp_object_tag", &[])? { tags.entry(r.get(0)).or_default().push(r.get(1)) }
+            let mut v: Vec<(String, J)> = h.reg.all().filter(|o| in_app.as_ref().is_none_or(|s| s.contains(&o.uuid)) && level_of(h, o) >= Level::Viewer).map(|o| { let mut j = card(o); if let Some((a, b)) = when.get(&o.uuid) { j["updatedAt"] = json!(a); j["updatedBy"] = json!(b) } if let Some(t) = tags.get(&o.uuid) { j["tags"] = json!(t) } (o.name.to_lowercase(), j) }).collect();
             v.sort_by(|a, b| a.0.cmp(&b.0));
             js(json!(v.into_iter().map(|x| x.1).collect::<Vec<_>>()))
         }),
@@ -114,12 +116,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         // Reads expressions without running them
         ("POST", ["parse"]) => { let j = r.json()?; tx(app, u, |h| js(j["expressions"].as_array().into_iter().flatten().take(2000).map(|x| { let x = x.as_str().unwrap_or(""); if x.trim().is_empty() { return J::Null }
             match papillon_expr::parse(x) { Err(e) => json!({ "message": e.message, "at": e.span }), Ok(_) => match refs::to_stored(x, "", &*h.reg) { Err(e) => json!({ "message": e.to_string() }), Ok(_) => J::Null } } }).collect())) }
-        ("GET", ["unreferenced"]) => tx(app, u, |h| {
-            // One pass over every object's XML, noting each id it names, rather than searching for every object in every other
-            let mut named = std::collections::HashSet::new();
-            for o in h.reg.all().filter(|o| o.kind != "application") { named.extend(o.xml.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')).filter(|w| w.len() >= 16 && *w != o.uuid)) }
-            js(json!(h.reg.all().filter(|o| !matches!(o.kind.as_str(), "application" | "datatype") && !named.contains(o.uuid.as_str()) && level_of(h, o) >= Level::Viewer).map(|o| &o.uuid).collect::<Vec<_>>()))
-        }),
+        ("GET", ["unreferenced"]) => tx(app, u, |h| js(json!(unreferenced(h)))),
         ("GET", ["deleted"]) => tx(app, u, |h| {
             let rows = h.c.borrow_mut().query("select * from pp_object where deleted order by updated_at desc limit 500", &[])?;
             js(rows.iter().map(|r| (store::ObjInner::from_row(r), r)).filter(|(o, _)| h.can(o) >= Level::Admin).map(|(o, r)| { let mut j = card(&o); j["at"] = json!(r.get::<_, chrono::DateTime<chrono::Utc>>("updated_at")); j }).collect())
@@ -210,7 +207,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("GET", ["deployment", id]) => { if !u.admin() { return deny(403, "Only administrators can see deployments") } let d = app.pool.get()?.query_opt("select status,summary,log from pp_deployment where id=$1", &[id])?.context("No such deployment")?; js(json!({ "status": d.get::<_, String>(0), "summary": d.get::<_, J>(1), "log": d.get::<_, String>(2) })) }
         ("GET", ["export", id]) => tx(app, u, |h| { let o = need(h, id, Level::Viewer)?; let e = deploy::export(&mut h.c.borrow_mut(), &h.reg, &[o.uuid.clone()])?; Ok(Resp::bytes("application/zip", e.zip).file(&format!("{}.zip", o.name))) }),
         ("POST", ["apps", a, "members"]) => { let j = r.json()?; tx(app, u, |h| { need(h, a, Level::Editor)?; let m = j["uuid"].as_str().unwrap_or(""); need(h, m, Level::Viewer)?; if j["remove"] == true { h.c.borrow_mut().execute("delete from pp_member where app=$1 and uuid=$2", &[a, &m])?; } else { h.c.borrow_mut().execute("insert into pp_member values ($1,$2) on conflict do nothing", &[a, &m])?; } Ok(()) })?; js(json!({ "ok": true })) }
-        _ => deny(404, "Not found"),
+        _ => crate::design::route(app, r, u, seg),
     }
 }
 
@@ -265,14 +262,20 @@ fn duplicate(h: &PHost, id: &str, j: &J) -> Result<String> {
     Ok(uuid)
 }
 /// Adds this person to the object's administrators, keeping everyone already there.
-fn own(h: &PHost, o: &Object, xml: &str) -> Result<String> {
+pub fn own(h: &PHost, o: &Object, xml: &str) -> Result<String> {
     let Some((role, v)) = o.data["roles"].as_object().and_then(|m| m.iter().find(|(k, _)| { let k = k.to_lowercase(); k.contains("admin") && !k.starts_with("deny") })) else { return Ok(xml.into()) };
     let mut users: Vec<String> = serde_json::from_value(v["users"].clone()).unwrap_or_default();
     if !users.iter().any(|u| u.eq_ignore_ascii_case(&h.user.username)) { users.push(h.user.username.clone()) }
     object::set_roles(xml, &json!({ role: { "users": users, "groups": v["groups"] } }))
 }
 
-fn refs_of(o: &Obj) -> Vec<String> {
+/// Objects nothing else names. One pass over every object's XML, noting each id it names.
+pub fn unreferenced(h: &PHost) -> Vec<String> {
+    let mut named = std::collections::HashSet::new();
+    for o in h.reg.all().filter(|o| o.kind != "application") { named.extend(o.xml.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')).filter(|w| w.len() >= 16 && *w != o.uuid)) }
+    h.reg.all().filter(|o| !matches!(o.kind.as_str(), "application" | "datatype") && !named.contains(o.uuid.as_str()) && level_of(h, o) >= Level::Viewer).map(|o| o.uuid.clone()).collect()
+}
+pub fn refs_of(o: &Obj) -> Vec<String> {
     let mut v = refs::references(&exprs(o));
     // The raw XML also names process targets, pages and other links
     let x = &o.xml;
@@ -294,7 +297,7 @@ fn check_name(h: &PHost, kind: &str, name: &str, uuid: &str) -> Result<()> {
     Ok(())
 }
 
-fn create(h: &PHost, j: &J) -> Result<String> {
+pub fn create(h: &PHost, j: &J) -> Result<String> {
     let s = |k: &str| j[k].as_str().unwrap_or("").trim();
     let (kind, name, desc) = (s("kind"), s("name"), s("description"));
     check_name(h, kind, name, "")?;
@@ -302,6 +305,8 @@ fn create(h: &PHost, j: &J) -> Result<String> {
     let app_id = s("app");
     if !app_id.is_empty() { need(h, app_id, Level::Editor)?; }
     if !s("parent").is_empty() { need(h, s("parent"), Level::Editor)?; }
+    // Top folders hang under Appian's own roots
+    let parent = match (kind, s("parent")) { ("rulesFolder", "") => "SYSTEM_RULES_ROOT", ("communityKnowledgeCenter", "") => "SYSTEM_COMMUNITY_ROOT", (_, p) => p };
     let expr = refs::to_stored(s("expression"), "", &*h.reg)?;
     let params: Vec<object::Param> = serde_json::from_value(j["params"].clone()).unwrap_or_default();
     let values: Vec<String> = match &j["value"] { J::Array(a) => a.iter().filter_map(|x| x.as_str().map(Into::into)).collect(), J::String(x) => vec![x.clone()], _ => vec![] };
@@ -323,11 +328,12 @@ fn create(h: &PHost, j: &J) -> Result<String> {
         }
         "connectedSystem" => new::object(&new::Spec { kind, name, description: desc, parent: "", expression: "", ty: "", values: &[], params: &[], url: s("baseUrl"), method: "" })?,
         "integration" => { let (u, p, x) = new::object(&new::Spec { kind, name, description: desc, parent: s("parent"), expression: "", ty: "", values: &[], params: &params, url: "", method: "" })?; let cs = s("connectedSystem"); if !cs.is_empty() { need(h, cs, Level::Viewer)?; } let x = edit::integration(&x, &json!({ "connectedSystem": cs }))?; (u, p, x) }
-        _ => new::object(&new::Spec { kind, name, description: desc, parent: s("parent"), expression: &expr, ty: s("type"), values: &values, params: &params, url: s("url"), method: if s("method").is_empty() { "GET" } else { s("method") } })?,
+        _ => new::object(&new::Spec { kind, name, description: desc, parent, expression: &expr, ty: s("type"), values: &values, params: &params, url: s("url"), method: if s("method").is_empty() { "GET" } else { s("method") } })?,
     };
     // Whoever creates something can manage it
     let o = papillon_package::parse_object(&path, &xml)?;
     if !h.user.admin() { xml = own(h, &o, &xml)? }
+    if !app_id.is_empty() && s("parent").is_empty() { xml = crate::design::app_roles(h, app_id, &path, &xml)? }
     let (o, _) = store::save_xml(&mut **h.c.borrow_mut(), &path, &xml, &h.user.username, None)?;
     if !app_id.is_empty() { h.c.borrow_mut().execute("insert into pp_member values ($1,$2) on conflict do nothing", &[&app_id, &u])?; }
     after(h, &o)?;

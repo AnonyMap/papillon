@@ -1,4 +1,4 @@
-// What Studio knows about interface components: palette, settings, and which settings hold other components.
+// What Designer knows about interface components: palette, settings, and which settings hold other components.
 const T = 'text', E = 'expr', B = 'bool', N = 'num', C = 'color', I = 'icon';
 const list = (item, code) => ({ item, code });
 const POS = ['ABOVE', 'ADJACENT', 'COLLAPSED', 'JUSTIFIED'], PAD = ['NONE', 'EVEN_LESS', 'LESS', 'STANDARD', 'MORE', 'EVEN_MORE'], MARGIN = ['NONE', 'EVEN_LESS', 'LESS', 'STANDARD', 'MORE', 'EVEN_MORE'], WIDTH = ['AUTO', 'EXTRA_NARROW', 'NARROW', 'NARROW_PLUS', 'MEDIUM', 'MEDIUM_PLUS', 'WIDE', 'WIDE_PLUS', '1X', '2X', '3X', '4X'], SIZE = ['SMALL', 'STANDARD', 'MEDIUM', 'MEDIUM_PLUS', 'LARGE', 'LARGE_PLUS', 'EXTRA_LARGE'], SHAPE = ['SQUARED', 'SEMI_ROUNDED', 'ROUNDED'];

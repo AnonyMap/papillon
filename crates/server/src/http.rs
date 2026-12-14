@@ -51,6 +51,7 @@ const WEB: &[(&str, &str, &str)] = &[
     ("render.js", "text/javascript", include_str!("../../../web/render.js")),
     ("run.js", "text/javascript", include_str!("../../../web/run.js")),
     ("studio.js", "text/javascript", include_str!("../../../web/studio.js")),
+    ("views.js", "text/javascript", include_str!("../../../web/views.js")),
     ("source.js", "text/javascript", include_str!("../../../web/source.js")),
     ("designer.js", "text/javascript", include_str!("../../../web/designer.js")),
     ("objects.js", "text/javascript", include_str!("../../../web/objects.js")),
@@ -185,10 +186,17 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         ("GET", ["site", s]) => tx(app, &u, |h| {
             let o = h.reg.named_site(s).filter(|o| h.can(o) >= Level::Viewer).ok_or_else(|| anyhow!(Http(404, "There is no site here, or you can't see it".into())))?;
             let ctx = Ctx::new(h);
-            let pages: Vec<J> = ui::pages(h, &ctx, &o.data["pages"]).iter().map(|p| json!({ "name": p["name"], "url": p["url"], "icon": p["icon"], "width": p["width"] })).collect();
+            let one = |p: &J| json!({ "name": p["name"], "url": p["url"], "icon": p["icon"], "width": p["width"] });
+            let pages: Vec<J> = ui::nav(h, &ctx, &o.data["pages"]).iter().map(|p| if p["group"] == true { json!({ "name": p["name"], "url": p["url"], "icon": p["icon"], "children": p["children"].as_array().into_iter().flatten().map(one).collect::<Vec<_>>() }) } else { one(p) }).collect();
             // Only the looks: the rest names hidden pages and who can see them
-            let color = |k: &str| ["", "Expr"].iter().find_map(|x| o.data["settings"][format!("{k}{x}")].as_str().map(|v| v.trim_matches(|c| c == '"' || c == '=')).filter(|v| v.starts_with('#')).map(String::from));
-            Ok(Resp::json(json!({ "name": o.data["displayName"], "pages": pages, "style": { "accentColor": color("accentColor"), "headerBackgroundColor": color("headerBackgroundColor") } })))
+            let set = |k: &str| o.data["settings"][k].as_str().unwrap_or("").to_string();
+            let color = |k: &str| ["", "Expr"].iter().map(|x| set(&format!("{k}{x}"))).find_map(|v| if v.contains('!') || v.contains('(') { ctx.run(&v, &Env::root()).ok().map(|v| v.to_text()) } else { Some(v.trim_matches(|c| c == '"' || c == '=').to_string()) }.filter(|v| v.len() == 7 && v.starts_with('#')));
+            let mut name = o.data["displayName"].as_str().unwrap_or("").to_string();
+            if set("isStaticDisplayName") == "false" { if let Ok(v) = ctx.run(&name, &Env::root()) { name = v.to_text() } }
+            let pic = |k: &str| o.data[k].as_str().filter(|u| h.reg.get(u).is_some_and(|d| h.can(&d) >= Level::Viewer)).map(String::from);
+            let mine = if set("tasksInSitesVisibility") == "HIDDEN" || set("tasksInSitesVisibility").is_empty() { J::Null } else { json!(tasks(h)?.len()) };
+            Ok(Resp::json(json!({ "name": name, "showName": set("showName") != "false", "pages": pages, "logo": pic("logo"), "favicon": pic("favicon"), "tasks": mine,
+                "style": { "accentColor": color("accentColor"), "headerBackgroundColor": color("headerBackgroundColor"), "selectedColor": color("selectedTabBackgroundColor"), "layout": set("primaryNavLayoutType"), "nav": set("navigationBarStyle"), "buttonShape": set("buttonShape"), "inputShape": set("inputShape"), "dialogShape": set("dialogShape"), "buttonCase": set("buttonLabelCase") } })))
         }),
         ("POST", ["screen"]) => { let j = r.json()?; Ok(Resp::json(tx(app, &u, |h| ui::open(h, &j))?)) }
         ("POST", ["event"]) => { let j = r.json()?; Ok(Resp::json(tx(app, &u, |h| ui::event(h, &j))?)) }
@@ -223,7 +231,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             let res = Resp::bytes(t, x.get(2));
             Ok(if t.starts_with("image") { res } else { res.file(&format!("{}.{e}", x.get::<_, String>(0))) })
         }),
-        (_, ["studio", rest @ ..]) => { if !u.designer() { return deny(403, "Papillon Studio is for designers. Ask an administrator for access") } studio::route(app, r, &u, rest) }
+        (_, ["studio", rest @ ..]) => { if !u.designer() { return deny(403, "Papillon Designer is for designers. Ask an administrator for access") } studio::route(app, r, &u, rest) }
         (_, ["admin", rest @ ..]) => { if !u.admin() { return deny(403, "Only administrators can open the admin console") } admin::route(app, r, &u, rest) }
         _ => deny(404, "Not found"),
     }

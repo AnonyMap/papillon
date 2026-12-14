@@ -1,15 +1,18 @@
 // Interface designer: palette, live preview and settings, all editing one expression.
-import { fill, h, api, icon, input, select, toast, dialog, field, undoStack, popMenu, splitter, ICONS, btn } from './core.js';
+import { fill, h, api, icon, input, select, toast, dialog, field, undoStack, popMenu, splitter, ICONS, btn, brand, act as run } from './core.js';
 import { runScreen, text as plainText } from './render.js';
-import { pick, inputsPanel, testBox, defaults, typeName, enc } from './studio.js';
+import { pick, inputsPanel, testBox, defaults, typeName, enc, pane, handle } from './studio.js';
 import { exprEditor, quoted } from './expr.js';
 import { PALETTE, PATTERNS, TEMPLATES, PARAMS, INSIDE, ACROSS, GROUP_NAMES, groupOf, human, title } from './components.js';
 import * as S from './source.js';
 
-const WIDTHS = [['Fit', null], ['Wide desktop', 1600], ['Desktop', 1280], ['Narrow desktop', 1024], ['Tablet, landscape', 960], ['Tablet, portrait', 768], ['Phone', 390]];
+const WIDTHS = [['Fit', null], ['Wide desktop', 1600], ['Desktop', 1280], ['Narrow desktop', 1024], ['Tablet, landscape', 960], ['Tablet, portrait', 768], ['Phone, landscape', 844], ['Phone, portrait', 390]];
 const COLORS = ['ACCENT', 'STANDARD', 'SECONDARY', 'POSITIVE', 'NEGATIVE'];
 const called = cid => cid.split('/').slice(1).some(s => /^\d+$/.test(s.split(':')[0]));
 const isPart = n => PARAMS[n] || /(Layout|Field|Item|Widget|Column|Step|Link|Series|Pane|Banner|Line)$/.test(n);
+
+/** Components that can stand in for each other, keeping the settings they share. */
+const SWAP = [['textField', 'paragraphField', 'integerField', 'floatingPointField', 'dateField', 'dateTimeField', 'styledTextEditorField', 'dropdownField', 'multipleDropdownField', 'radioButtonField', 'checkboxField', 'toggleField', 'pickerFieldUsers', 'pickerFieldGroups'], ['columnChartField', 'barChartField', 'lineChartField', 'areaChartField'], ['cardLayout', 'boxLayout', 'sectionLayout']];
 
 export async function designer(st, body) {
   const { o } = st, ro = !st.can, tests = await defaults(st);
@@ -140,11 +143,11 @@ export async function designer(st, body) {
       if (c && INSIDE[c.name]) { const top = S.components(src).filter(x => x.s >= c.e && !S.components(src).some(y => y !== x && y.name !== 'localVariables' && y.s < x.s && y.e > x.e)); if (!top.length) { to = [c.s, c.e]; how = 'in'; } }
       if (!to && l) { const last = l.items.at(-1); to = [last.s, last.e]; how = 'after'; }
       if (!to && c) { to = [c.s, c.e]; how = 'after'; }
-      if (!to) return toast('Select a component first, so Studio knows where to add this', true);
+      if (!to) return toast('Select a component first, so Designer knows where to add this', true);
     }
     const n = S.callName(src, to); how ??= INSIDE[n] && n !== 'sideBySideItem' ? 'in' : 'after';
     const r = how === 'in' ? S.insertInto(src, to, INSIDE[n], code) : S.insertBeside(src, to, code, how !== 'before');
-    r ? edit(r.src, r.at) : toast('Studio can’t add a component there. Use the expression view', true);
+    r ? edit(r.src, r.at) : toast('Designer can’t add a component there. Use the expression view', true);
   }
   async function newGrid(at) {
     const r = await pick('Show records of', x => x.kind === 'recordType'); if (!r) return;
@@ -156,7 +159,9 @@ export async function designer(st, body) {
   function templates() {
     const use = ([, , , code, cancel]) => { if (cancel && !o.data.params.some(p => p.name.toLowerCase() === 'cancel')) o.data.params.push({ name: 'cancel', type: 'Boolean', description: 'True when the person cancels' }); sel = null; edit(code, 0); drawData(); };
     const tile = (i, n, d, f) => h('button', { type: 'button', onclick: f }, icon(i), h('strong', {}, n), h('span', {}, d));
-    return h('div', { class: 'templates' }, h('h2', {}, 'Start with a template'), h('p', { class: 'muted' }, 'Or drag a component here from the palette.'), h('div', { class: 'tiles' }, tile('database', 'From a record type', 'A form or a read-only view of its fields', () => fromRecord().catch(e => toast(e.message, true))), TEMPLATES.map(t => tile(t[1], t[0], t[2], () => use(t)))));
+    const CATS = { Forms: [0, 1, 2], Pages: [3, 4], Examples: [5] }, box = h('div', { class: 'tiles' }), show = c => { [...bar.children].forEach(b => b.setAttribute('aria-pressed', String(b.textContent === c))); fill(box, c === 'Builders' ? tile('drawer', 'From a record type', 'A form or a read-only view of its fields', () => fromRecord().catch(e => toast(e.message, true))) : CATS[c].map(i => TEMPLATES[i]).map(x => tile(x[1], x[0], x[2], () => use(x)))); };
+    const bar = h('div', { class: 'cfg-tabs', role: 'group', 'aria-label': 'Template categories' }, ['Forms', 'Pages', 'Examples', 'Builders'].map(c => h('button', { type: 'button', onclick: () => show(c) }, c))); show('Forms');
+    return h('div', { class: 'templates' }, h('h2', {}, 'Select a template'), h('p', { class: 'muted' }, 'Or drag a component here from the palette.'), bar, box);
   }
   /** Builds a form or a read-only page from a record type's fields. */
   async function fromRecord() {
@@ -181,7 +186,7 @@ export async function designer(st, body) {
   }
 
   // Settings of the selected component
-  const raw = new Set(), closed = new Set(JSON.parse(localStorage.getItem('pp-groups') || '[]')); let search = '';
+  const raw = new Set(); let search = '', cfgTab = 'Content';
   function bindMenu(at, k, set) {
     const ps = o.data.params, locs = S.locals(src) || [], both = k === 'value' && 'saveInto' in (PARAMS[S.callName(src, sel)] || {}) && sel;
     const use = x => () => both ? edit(S.setArgs(src, sel, { value: x, saveInto: x }), sel[0]) : set(x);
@@ -190,12 +195,12 @@ export async function designer(st, body) {
   }
   function drawProps() {
     const n = sel && S.callName(src, sel);
-    if (!n) return fill(props, h('h2', {}, 'Component'), h('p', { class: 'muted' }, trying ? 'Preview is on. Turn it off to select components.' : 'Select a component to change its settings.'));
+    if (!n) return fill(props, h('p', { class: 'muted' }, trying ? 'Preview is on. Turn it off to select components.' : 'Select a component to change its settings.'));
     const a = S.args(src, sel), def = { ...(PARAMS[n] || { label: 'text' }) }; if (n !== 'columnLayout' || a.showWhen) def.showWhen = 'expr'; if (a.labelPosition == null && def.helpTooltip && a.helpTooltip == null && n === 'gridField') delete def.helpTooltip;
     const ind = t => /^[ \t]*/.exec(src.slice(src.lastIndexOf('\n', t - 1) + 1))[0], pad = '\n' + (Object.values(a).some(x => x.includes('\n')) ? ind(sel[0]) + '  ' : ''), shown = v => (v || '').replaceAll(pad, '\n');
     const set = (k, v) => { if (v != null && v === shown(a[k])) return; edit(S.setArg(src, sel, k, v?.replaceAll('\n', pad)), sel[0]); };
     for (const k of Object.keys(a)) if (!(k in def) && k !== INSIDE[n]) def[k] = 'expr';
-    const crumbs = chain(), filter = input(search, { type: 'search', class: 'slim', placeholder: 'Find a setting', 'aria-label': 'Find a setting', oninput: e => { search = e.target.value; list(); } }), groups = h('div', {});
+    const crumbs = chain().length ? chain() : [{ s: sel[0], e: sel[1], name: n }], filter = input(search, { type: 'search', class: 'slim', placeholder: 'Search parameters', 'aria-label': 'Search parameters', oninput: e => { search = e.target.value; list(); } }), groups = h('div', {});
     const one = ([k, kind]) => {
       const v = a[k], lit = S.literal(v), fx = n + k, plain = v == null || (kind === 'bool' ? typeof lit === 'boolean' : kind === 'num' ? typeof lit === 'number' : typeof lit === 'string'), id = 'p-' + k, name = human(k);
       if (kind?.item) { const l = items(k, kind); if (l) return l; kind = 'expr'; }
@@ -228,12 +233,13 @@ export async function designer(st, body) {
         h('table', { class: 'mini' }, h('thead', {}, h('tr', {}, h('th', {}, 'Label'), h('th', {}, 'Value'), h('th', {}))), h('tbody', {}, L.map((l, i) => h('tr', {}, h('td', {}, input(S.literal(l), { 'aria-label': `Label ${i + 1}`, readonly: ro, onchange: e => put(i, 0, e.target.value) })), h('td', {}, input(String(S.literal(V[i])), { 'aria-label': `Value ${i + 1}`, readonly: ro, onchange: e => put(i, 1, e.target.value) })), h('td', {}, !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove choice ${i + 1}`, onclick: () => write(L.filter((_, q) => q !== i), V.filter((_, q) => q !== i)) }, icon('times'))))))));
     };
     const list = () => {
-      const t = search.toLowerCase(), es = Object.entries(def);
-      fill(groups, GROUP_NAMES.map(g => { const k = es.filter(([p]) => groupOf(p) === g && (!t || human(p).toLowerCase().includes(t) || p.toLowerCase().includes(t))); const rows = k.map(one).filter(Boolean); if (!rows.length) return null; return h('details', { class: 'group', open: !!t || !closed.has(g), ontoggle: e => { if (t) return; e.target.open ? closed.delete(g) : closed.add(g); localStorage.setItem('pp-groups', JSON.stringify([...closed])); } }, h('summary', {}, g), rows); }));
-      if (t && !groups.children.length) fill(groups, h('p', { class: 'muted' }, 'No setting matches.'));
+      const t = search.toLowerCase(), es = Object.entries(def), of = g => es.filter(([p]) => groupOf(p) === g && (!t || human(p).toLowerCase().includes(t) || p.toLowerCase().includes(t))), have = GROUP_NAMES.filter(g => of(g).length);
+      if (t) return fill(groups, have.length ? have.map(g => [h('h3', { class: 'cfg-h' }, g), of(g).map(one)]) : h('p', { class: 'muted' }, 'No parameter matches.'));
+      const on = have.includes(cfgTab) ? cfgTab : have[0]; fill(groups, h('div', { class: 'cfg-tabs', role: 'group', 'aria-label': 'Parameters' }, have.map(g => h('button', { type: 'button', 'aria-pressed': String(g === on), onclick: () => { cfgTab = g; list(); } }, g))), h('div', { class: 'cfg' }, of(on).map(one)));
     };
+    const alike = !ro && SWAP.find(l => l.includes(n)), swap = e => popMenu(e.currentTarget, ['Change to', ...alike.filter(x => x !== n).map(x => [null, title(x), () => { let s = src, at = sel; for (const k of Object.keys(S.args(s, at))) if (!(k in PARAMS[x]) && k !== 'showWhen') { s = S.setArg(s, at, k, null); at = [at[0], S.components(s).find(c => c.s === at[0]).e]; } edit(s.slice(0, at[0]) + s.slice(at[0]).replace('a!' + n, 'a!' + x), at[0]); }])]);
     const active = document.activeElement, back = props.contains(active) && active.closest?.('[data-k]')?.dataset.k, sc = props.parentNode?.scrollTop;
-    fill(props, crumbs.length > 1 && h('nav', { class: 'crumbs', 'aria-label': 'Parents' }, crumbs.slice(0, -1).map(c => [h('button', { type: 'button', onclick: () => choose([c.s, c.e]) }, title(c.name)), ' › '])), h('div', { class: 'row prop-head' }, h('h2', { class: 'grow' }, title(n)), !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Component actions', title: 'Actions', onclick: e => actions(e.currentTarget) }, icon('dots'))), filter, groups);
+    fill(props, h('div', { class: 'cfg-bar' }, h('nav', { 'aria-label': 'Selected component' }, crumbs.slice(-3, -1).map(c => [h('button', { type: 'button', onclick: () => choose([c.s, c.e]) }, title(c.name)), ' / ']), h('strong', {}, title(n))), alike && h('button', { type: 'button', class: 'icon-btn', title: 'Change to a similar component', 'aria-label': 'Change component type', onclick: swap }, icon('swap')), h('button', { type: 'button', class: 'icon-btn', title: 'Edit as expression', 'aria-label': 'Edit as expression', onclick: act.code }, icon('code')), !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Component actions', title: 'Actions', onclick: e => actions(e.currentTarget) }, icon('dots'))), h('div', { class: 'cfg-find' }, h('div', { class: 'find' }, filter, icon('search'))), groups);
     list(); if (sc != null && props.parentNode) props.parentNode.scrollTop = sc; if (back) groups.querySelector(`[data-k="${back}"] :is(input,textarea,select,button)`)?.focus({ preventScroll: true });
   }
   const color = (id, v, set) => { const hex = /^#[0-9a-f]{6}$/i.test(v || ''), pickC = h('input', { type: 'color', value: hex ? v : '#3d5a99', 'aria-label': 'Choose a colour', disabled: ro, onchange: e => set(e.target.value.toUpperCase()) }); return h('div', { class: 'color' }, pickC, input(v ?? '', { id, readonly: ro, placeholder: 'Default', list: 'pp-colors', onchange: e => set(e.target.value.trim()) }), h('datalist', { id: 'pp-colors' }, COLORS.map(c => h('option', { value: c })))); };
@@ -245,7 +251,7 @@ export async function designer(st, body) {
   function drawData() {
     const ls = S.locals(src) || [], has = (d, n) => vars[d]?.[n.toLowerCase()];
     fill(data, inputsPanel(st, { vars: vars.ri || {}, show: val, see: seeValue, changed: (from, to) => { if (from && to && from !== to) { src = S.rename(src, 'ri', from, to); ed.value = src; tests[to] = tests[from]; } keep(); preview(); drawData(); } }),
-      h('section', { class: 'vars' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Local variables'), !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Add local variable', title: 'Add', onclick: () => localBox(null) }, icon('plus'))), ls.length ? h('table', { class: 'mini' }, h('tbody', {}, ls.map(v => h('tr', {}, h('td', {}, h('button', { type: 'button', class: 'linkish', onclick: () => localBox(v) }, v.name)), h('td', {}, h('button', { type: 'button', class: 'val', 'aria-label': `Value of ${v.name}`, onclick: () => seeValue('local!' + v.name, has('local', v.name), h('p', {}, h('code', {}, v.value || 'null'))) }, val(has('local', v.name)))))))) : h('p', { class: 'muted' }, 'None. Use them for values that change while the page is open.')));
+      pane('Local Variables', !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Add local variable', title: 'New local variable', onclick: () => localBox(null) }, icon('plus-circle')), ls.length ? h('table', { class: 'mini' }, h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Value'))), h('tbody', {}, ls.map(v => h('tr', {}, h('td', {}, h('button', { type: 'button', class: 'linkish', onclick: () => localBox(v) }, v.name)), h('td', {}, h('button', { type: 'button', class: 'val', 'aria-label': `Value of ${v.name}`, onclick: () => seeValue('local!' + v.name, has('local', v.name), h('p', {}, h('code', {}, v.value || 'null'))) }, val(has('local', v.name)))))))) : h('p', { class: 'muted' }, 'None. Use them for values that change while the page is open.')));
   }
   function localBox(v) {
     const n = input(v?.name || '', { readonly: ro }), e = exprEditor(v?.value || '', { label: 'Value', height: '180px', readonly: ro, vars: names });
@@ -254,23 +260,32 @@ export async function designer(st, body) {
   const openTest = () => testBox(st, tests, () => { preview(); });
 
   // Frame
-  const search2 = input('', { type: 'search', class: 'slim', placeholder: 'Find a component', 'aria-label': 'Find a component', oninput: () => drawPal() }), pal = h('div', {}); let tab = 'Components', rules = null;
+  const search2 = input('', { type: 'search', class: 'slim', placeholder: 'Search components', 'aria-label': 'Search components', oninput: () => drawPal() }), pal = h('div', {}); let tab = 'Components', rules = null;
   const tile = (name, i, d, payload, f) => h('button', { type: 'button', draggable: !ro && 'true', disabled: ro, title: d || null, onclick: f, ondragstart: e => { drag = payload; e.dataTransfer.setData('text/plain', name); e.dataTransfer.effectAllowed = 'copy'; }, ondragend: () => { drag = null; clear(); } }, icon(i), h('span', {}, name));
   async function drawPal() {
     const t = search2.value.toLowerCase(), hit = n => n.toLowerCase().includes(t); search2.hidden = tab === 'Structure'; tree.hidden = tab !== 'Structure'; pal.hidden = tab === 'Structure'; if (tab === 'Structure') return drawTree();
     if (tab === 'Components') return fill(pal, Object.entries(PALETTE).map(([g, l]) => { const m = l.filter(x => hit(title(x[0])) || hit(g)); return m.length > 0 && h('details', { class: 'group', open: true }, h('summary', {}, g), h('div', { class: 'tiles2' }, m.map(([n, i, code]) => tile(title(n), i, null, code === 'grid' ? { grid: true } : { code }, () => code === 'grid' ? newGrid().catch(e => toast(e.message, true)) : add(code))))); }), t && !Object.entries(PALETTE).some(([g, l]) => hit(g) || l.some(x => hit(title(x[0])))) && h('p', { class: 'muted' }, 'Nothing matches.'));
-    rules ??= (await api('GET', 'studio/names')).filter(x => x.kind === 'interface' && x.uuid !== o.uuid); if (tab !== 'Patterns') return;
-    fill(pal, h('details', { class: 'group', open: true }, h('summary', {}, 'Patterns'), h('div', { class: 'pal' }, PATTERNS.filter(x => hit(x[0])).map(([n, i, d, code]) => tile(n, i, d, { code }, () => add(code))))), h('details', { class: 'group', open: true }, h('summary', {}, 'Your interfaces'), h('div', { class: 'pal' }, rules.filter(x => hit(x.name)).slice(0, 100).map(x => tile(x.name, 'section', x.description, { rule: x }, () => addRule(x).catch(e => toast(e.message, true))))), !rules.length && h('p', { class: 'muted' }, 'Other interfaces appear here, ready to reuse.')));
+    if (tab === 'Patterns') { const l = PATTERNS.filter(x => hit(x[0])); return fill(pal, h('div', { class: 'tiles2 tall' }, l.map(([n, i, d, code]) => tile(n, i, d, { code }, () => add(code)))), !l.length && h('p', { class: 'muted' }, 'Nothing matches.')); }
+    rules ??= (await api('GET', 'studio/names')).filter(x => x.kind === 'interface' && x.uuid !== o.uuid); if (tab !== 'Design Library') return; const l = rules.filter(x => hit(x.name)).slice(0, 100);
+    fill(pal, h('p', { class: 'muted' }, 'Interfaces you can reuse in this one.'), h('div', { class: 'tiles2 names' }, l.map(x => tile(x.name, 'form', x.description, { rule: x }, () => addRule(x).catch(e => toast(e.message, true))))), !l.length && h('p', { class: 'muted' }, rules.length ? 'Nothing matches.' : 'Other interfaces appear here.'));
   }
-  const tabs = h('div', { class: 'tabs2', role: 'group', 'aria-label': 'Palette' }, ['Components', 'Patterns', 'Structure'].map(x => h('button', { type: 'button', 'aria-pressed': String(x === tab), onclick: e => { tab = x; for (const b of tabs.children) b.setAttribute('aria-pressed', String(b === e.currentTarget)); drawPal().catch(() => {}); } }, x)));
-  const left = h('div', { class: 'pane' }, tabs, search2, pal, tree), right = h('div', { class: 'pane' }, data, props), stage = h('div', { class: 'stage' }, problem, frame), code = h('div', { class: 'code-pane', hidden: true }, ed.el), s1 = splitter(left, 'palette', 'right', 170, 420), s2 = splitter(right, 'config', 'left', 240, 620), s3 = splitter(code, 'code', 'right', 320, 1200);
-  const seg = h('div', { class: 'seg head-seg', role: 'group', 'aria-label': 'Mode' }, [['design', 'Design', 'desktop'], ['code', 'Expression', 'code']].map(([m, l, i]) => h('button', { type: 'button', data: { m }, 'aria-pressed': String(m === mode), title: 'Ctrl+M switches', onclick: () => setMode(m) }, icon(i), l)));
-  const tryBtn = h('button', { type: 'button', class: 'btn small toggle', 'aria-pressed': 'false', title: 'Use the interface as a person would', onclick: () => { trying = !trying; tryBtn.setAttribute('aria-pressed', String(trying)); if (trying) sel = null; left.hidden = s1.hidden = trying || mode === 'code'; live ? live.redraw() : null; mark(); drawProps(); } }, icon('eye'), 'Preview');
-  function setMode(m) { mode = m; for (const b of seg.children) b.setAttribute('aria-pressed', String(b.dataset.m === m)); code.hidden = s3.hidden = m !== 'code'; left.hidden = s1.hidden = m === 'code' || trying; live?.redraw(); mark(); drawProps(); if (m === 'code') ed.ta.focus({ preventScroll: true }); }
-  fill(st.center, seg); fill(st.tools, tryBtn, select(WIDTHS.map(([l, w]) => [String(w || ''), l]), '', { 'aria-label': 'Preview width', class: 'slim', onchange: e => { const w = +e.target.value; frame.style.width = w ? w + 'px' : ''; frame.classList.toggle('sized', !!w); mark(); } }), btn('Test', openTest, 'small', { title: 'Set rule inputs (Ctrl+Enter)' }), h('button', { type: 'button', class: 'icon-btn', title: 'Reset to the starting values', 'aria-label': 'Reset the preview', onclick: () => preview() }, icon('refresh')));
-  s3.hidden = true; fill(body, h('div', { class: 'panes' }, left, s1, code, s3, stage, s2, right));
+  const tabs = h('div', { class: 'cfg-tabs', role: 'group', 'aria-label': 'Palette' }), setTab = x => { tab = x; fill(tabs, ['Components', 'Patterns', 'Design Library'].map(y => h('button', { type: 'button', 'aria-pressed': String(y === tab), onclick: () => setTab(y) }, y))); treeBtn.setAttribute('aria-pressed', String(tab === 'Structure')); drawPal().catch(() => {}); };
+  const treeBtn = h('button', { type: 'button', class: 'icon-btn', title: 'Structure of this interface', 'aria-label': 'Structure', onclick: () => setTab(tab === 'Structure' ? 'Components' : 'Structure') }, icon('tree'));
+  const left = h('div', { class: 'pane flush' }, h('div', { class: 'pane-h' }, h('h2', { class: 'grow' }, 'Palette'), treeBtn), tabs, h('div', { class: 'pal-in' }, h('div', { class: 'find' }, search2, icon('search')), pal, tree)), right = h('div', { class: 'pane flush' }, data, pane('Component Configuration', null, props)), stage = h('div', { class: 'stage' }, problem, frame), code = h('div', { class: 'code-pane', hidden: true }, ed.el), s1 = splitter(left, 'palette', 'right', 170, 420), s2 = splitter(right, 'config', 'left', 260, 620), s3 = splitter(code, 'code', 'right', 320, 1200), a1 = handle(left, 'right', 'palette'), a2 = handle(right, 'left', 'configuration');
+  const seg = h('div', { class: 'modes', role: 'group', 'aria-label': 'Mode' }, [['design', 'Design mode', 'cursor'], ['code', 'Expression mode', 'code']].map(([m, l, i]) => h('button', { type: 'button', data: { m }, 'aria-label': l, 'aria-pressed': String(m === mode), title: l + ' (Ctrl+M switches)', onclick: () => setMode(m) }, icon(i))));
+  const left2 = () => { const off = trying || mode === 'code'; left.hidden = s1.hidden = a1.hidden = off; };
+  const tryIn = h('input', { type: 'checkbox', class: 'switch', onchange: () => { trying = tryIn.checked; if (trying) sel = null; left2(); live ? live.redraw() : null; mark(); drawProps(); } }), tryBtn = h('label', { class: 'one try', title: 'Use the interface as a person would' }, tryIn, 'Preview');
+  function setMode(m) { mode = m; for (const b of seg.children) b.setAttribute('aria-pressed', String(b.dataset.m === m)); code.hidden = s3.hidden = m !== 'code'; left2(); live?.redraw(); mark(); drawProps(); if (m === 'code') ed.ta.focus({ preventScroll: true }); }
+  // How it would look: in a site's colours, and on other screens
+  let wide = '', site = ''; const look = s => { const b = brand(s); canvas.className = canvas.className.replace(/ ?br-\S+/g, '') + ' ' + b.cls; for (const k of ['--accent', '--accent-ink']) b.vars[k] ? canvas.style.setProperty(k, b.vars[k]) : canvas.style.removeProperty(k); };
+  const brandMenu = async e => { const at = e.currentTarget, { sites } = await api('GET', 'home'); popMenu(at, ['Preview branding', [site ? null : 'check', 'Papillon’s own', () => { site = ''; look({}); }], ...sites.map(s => [site === s.url ? 'check' : null, s.name, async () => { look((await api('GET', 'site/' + enc(s.url))).style); site = s.url; }])]); };
+  const widthMenu = e => popMenu(e.currentTarget, ['Preview width', ...WIDTHS.map(([l, w]) => [wide === l || (!wide && !w) ? 'check' : null, l + (w ? ` (${w})` : ''), () => { wide = w ? l : ''; frame.style.width = w ? w + 'px' : ''; frame.classList.toggle('sized', !!w); frame.classList.toggle('phone', w === 390 || w === 844); mark(); }])]);
+  const loadCase = c => () => { for (const k of Object.keys(tests)) delete tests[k]; Object.assign(tests, structuredClone(c.inputs)); preview(); }, caseMenu = e => popMenu(e.currentTarget, [['pencil', 'Configure Test Values…', openTest, { key: 'Ctrl+Enter' }], st.tests.cases.length > 0 && null, st.tests.cases.length > 0 && 'Test scenarios', ...st.tests.cases.map(c => ['play', c.name + (c.default ? ' (default)' : ''), loadCase(c)])]);
+  fill(st.center, seg, tryBtn, h('button', { type: 'button', class: 'icon-btn', title: 'Preview branding', 'aria-label': 'Preview branding', 'aria-haspopup': 'menu', onclick: run(brandMenu) }, icon('palette')), h('button', { type: 'button', class: 'icon-btn', title: 'Preview width', 'aria-label': 'Preview width', 'aria-haspopup': 'menu', onclick: widthMenu }, icon('phone')));
+  fill(st.tools, h('span', { class: 'split-btn' }, btn('Test', openTest, '', { title: 'Set rule inputs (Ctrl+Enter)' }), h('button', { type: 'button', class: 'btn', 'aria-label': 'Test scenarios', 'aria-haspopup': 'menu', onclick: caseMenu }, icon('chevron-down'))), h('button', { type: 'button', class: 'btn sq', title: 'Reset to the starting values', 'aria-label': 'Reset the preview', onclick: () => preview() }, icon('reset')));
+  s3.hidden = true; fill(body, h('div', { class: 'panes' }, left, s1, a1, code, s3, stage, a2, s2, right)); setTab('Components');
   stage.addEventListener('scroll', () => mark()); new ResizeObserver(() => mark()).observe(canvas);
-  drawPal(); drawData(); preview();
+  drawData(); preview();
 }
 /** A window with every icon. */
 export function iconPick(set) { const q = input('', { type: 'search', placeholder: 'Find an icon', 'aria-label': 'Find an icon' }), out = h('div', { class: 'icons' }), draw = () => fill(out, ICONS().filter(n => n.includes(q.value.toLowerCase())).map(n => h('button', { type: 'button', title: n, 'aria-label': n, onclick: () => { d.close(); set(n); } }, icon(n), h('span', {}, n)))), d = dialog('Icons', [q, out], [], 'big'); q.oninput = draw; draw(); q.focus(); }

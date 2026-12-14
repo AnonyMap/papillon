@@ -1,4 +1,4 @@
-//! Reading and writing the parts of integrations, connected systems and decisions that Studio edits.
+//! Reading and writing the parts of integrations, connected systems and decisions that Designer edits.
 use crate::object::{param_xml, split_type, typed, Object, Param};
 use crate::xml::{doc, esc, Edits, NodeX};
 use anyhow::{bail, Context, Result};
@@ -38,7 +38,7 @@ fn put(e: &mut Edits, d: Node, tag: &str, v: &J, pairs: bool) -> Result<()> {
     let old = typed(n);
     if old == *v || blank(&old) && blank(v) { return Ok(()) }
     // Multipart bodies and other structures aren't edited here, so they are never flattened
-    if !pairs && (old.is_array() || old.is_object() && old.get("$expr").is_none()) { bail!("The {tag} of this integration has a structure Studio can't edit yet") }
+    if !pairs && (old.is_array() || old.is_object() && old.get("$expr").is_none()) { bail!("The {tag} of this integration has a structure Designer can't edit yet") }
     e.replace(n, if pairs { pairs_xml(tag, v) } else { value_xml(tag, v) });
     Ok(())
 }
@@ -46,7 +46,7 @@ fn dict<'a, 'i>(n: Node<'a, 'i>, k: &str) -> Result<Node<'a, 'i>> { n.child(k).a
 
 pub const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"];
 
-/// Applies Studio's integration settings. Settings left out stay as they are.
+/// Applies Designer's integration settings. Settings left out stay as they are.
 pub fn integration(xml: &str, c: &J) -> Result<String> {
     let d = doc(xml)?;
     let n = d.root_element().child("outboundIntegration").context("This isn't an integration")?;
@@ -199,7 +199,7 @@ mod tests {
         let x = parse_object(&o.path, &set_decision(&o, &t).unwrap()).unwrap();
         let u = decision(x.data["definition"].as_str().unwrap()).unwrap();
         assert_eq!((&u["rules"][0]["inputs"][1]["a"]["expression"], &u["rules"][0]["inputs"][0]["b"]["expression"], &u["rules"][0]["outputs"][0]["expression"]), (&json!("\"a \"\"b\"\" <c>\""), &json!("-2.5"), &json!("cons!Z")));
-        // Restrictions Studio doesn't edit are kept
+        // Restrictions Designer doesn't edit are kept
         assert_eq!(u["inputs"][1]["extra"], t["inputs"][1]["extra"]);
         assert_eq!(x.data["params"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect::<Vec<_>>(), ["cost", "kind"]);
         t["rules"][0]["inputs"][0]["a"]["expression"] = json!("");

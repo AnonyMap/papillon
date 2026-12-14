@@ -58,18 +58,20 @@ Order within a section is roughly by value.
 - [ ] Translation sets
 - [ ] Offline use and native mobile apps
 
-## Studio
+## Designer
 
 - [ ] Creating and editing data stores and data types
 - [ ] Adding user filters to a record type. Existing ones are listed
 - [ ] A query editor, so queries needn't be written as expressions
 - [ ] Integration bodies in several parts, and sign-in with OAuth
-- [ ] Design guidance: warnings about slow or unused parts of an object
+- [ ] More design guidance: slow expressions, and unused inputs and variables. Today it covers missing objects, security, tests, descriptions and unused objects
+- [ ] Record-level security, calculated fields and record events have no editor, because they don't run yet
+- [ ] Response times and performance charts under Monitor
+- [ ] Appian's plug-ins view, portals, reports, feeds and translation sets. They are greyed out under New
+- [ ] A draft of a process model beside its published version. Today saving publishes
+- [ ] Expressions for a site's name, and the remaining site settings
 - [ ] Importing a table's structure from an existing database
-- [ ] Site page groups
 - [ ] Two people editing at once. Today the second save is refused
-- [ ] Running every test case in an application at once
-- [ ] Packages: choosing part of an application to export
 
 ## Probably never
 

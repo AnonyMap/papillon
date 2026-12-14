@@ -127,7 +127,7 @@ export function exprEditor(value, o = {}) {
     if (!(e.ctrlKey || e.metaKey)) return;
     // Ctrl+click opens the object under the pointer
     const at = ta.selectionStart, t = ta.value, m = [...t.matchAll(/'(?:rule|cons|recordType)![^']+'|\b(?:rule|cons|recordType)![\w]+/gi)].find(x => x.index <= at && x.index + x[0].length >= at); if (!m) return;
-    const n = m[0].replace(/'/g, '').toLowerCase(), x = (await allNames()).find(y => { const r = refOf(y).replace(/'/g, '').toLowerCase(); return n === r || n.startsWith(r + '.'); }); if (x) open('/suite/studio/object/' + encodeURIComponent(x.uuid), '_blank', 'noopener');
+    const n = m[0].replace(/'/g, '').toLowerCase(), x = (await allNames()).find(y => { const r = refOf(y).replace(/'/g, '').toLowerCase(); return n === r || n.startsWith(r + '.'); }); if (x) open('/suite/design/object/' + encodeURIComponent(x.uuid), '_blank', 'noopener');
   });
   for (const k of ['keyup', 'click', 'focus']) ta.addEventListener(k, () => help().catch(() => {}));
   let free = false;

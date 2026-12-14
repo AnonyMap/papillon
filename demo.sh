@@ -48,7 +48,7 @@ Papillon is running at http://localhost:$PORT
   Sign in as   Password          To see
   ana          $PW     the application, as someone who asks for equipment
   ben          $PW     the application, as an approver
-  dee          $PW     Studio, as a designer
+  dee          $PW     Designer, as a designer
   admin        $PW     everything, with the admin console
 
 docs/EVALUATE.md has a guided tour. ./demo.sh stop removes it all.

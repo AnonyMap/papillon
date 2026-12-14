@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds examples/equipment-requests.zip by driving Papillon Studio's API.
+"""Builds examples/equipment-requests.zip by driving Papillon Designer's API.
 
 Usage: PAPILLON_URL=http://localhost:8080 PAPILLON_API_KEY=... tools/build_sample.py [output.zip]
 The key's user must be an administrator. Run it against an empty environment.

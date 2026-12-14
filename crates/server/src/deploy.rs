@@ -10,9 +10,9 @@ use serde_json::{json, Value as J};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// Functions and steps a package uses that Papillon can't run yet.
-pub fn gaps(p: &Package) -> Vec<(Object, String)> {
+pub fn gaps(objects: &[Object]) -> Vec<(Object, String)> {
     let mut out = vec![];
-    for o in &p.objects {
+    for o in objects {
         let mut src: Vec<String> = ["definition", "expression", "listExpr"].iter().filter_map(|k| o.data[k].as_str().map(Into::into)).collect();
         let mut miss = BTreeSet::new();
         if o.kind == "processModel" {
@@ -48,7 +48,7 @@ fn unknown(k: &papillon_expr::ExprKind) -> Option<String> {
 }
 fn skip_ref(id: &str) -> bool { id.starts_with("SYSTEM_") || id.is_empty() }
 /// References that nothing in the package or this environment satisfies.
-fn missing(o: &Object, have: &dyn Fn(&str) -> bool) -> Vec<String> {
+pub fn missing(o: &Object, have: &dyn Fn(&str) -> bool) -> Vec<String> {
     let mut v: Vec<String> = ["definition", "expression"].iter().filter_map(|k| o.data[k].as_str()).flat_map(refs::references).map(|r| if r.starts_with("urn:appian:record-") { r.rsplit(':').next().unwrap_or("").split('/').next().unwrap_or("").to_string() } else { r }).collect();
     if let Some(c) = o.data["connectedSystem"].as_str() { v.push(c.into()) }
     if o.kind == "processModel" { if let Ok(m) = papillon_process::parse(&o.xml) { v.extend(m.nodes.iter().filter_map(|n| n.sub.as_ref().map(|s| s.model.clone()))); v.extend(m.nodes.iter().filter_map(|n| n.form.as_ref()?.interface.clone())) } }
@@ -72,7 +72,7 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
         for m in missing(o, &have) { warnings.push(json!({ "warningMessage": format!("Refers to an object that isn't in this package or environment: {m}"), "objectName": o.name, "objectUuid": o.uuid })) }
         if reg.named(&o.kind, &o.name).is_some_and(|x| x.uuid != o.uuid && x.kind == o.kind) && matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "group" | "recordType") { errors.push(json!({ "errorMessage": format!("A different {} named {} already exists here", o.kind, o.name), "objectName": o.name, "objectUuid": o.uuid })); bad.insert(o.uuid.clone()); }
     }
-    for (o, m) in gaps(&p) { warnings.push(json!({ "warningMessage": format!("Not supported yet: {m}"), "objectName": o.name, "objectUuid": o.uuid })) }
+    for (o, m) in gaps(&p.objects) { warnings.push(json!({ "warningMessage": format!("Not supported yet: {m}"), "objectName": o.name, "objectUuid": o.uuid })) }
     let total = p.objects.len() + p.problems.iter().filter(|x| x.error).count();
     let (mut ok, mut skipped) = (0, 0);
     if go { c.batch_execute("begin")? }

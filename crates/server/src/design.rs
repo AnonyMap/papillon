@@ -1,0 +1,330 @@
+//! The design workspace around the objects: applications, packages, tags and monitoring.
+use crate::auth::{Level, User};
+use crate::deploy;
+use crate::host::PHost;
+use crate::http::{deny, tx, Http, Req, Resp};
+use crate::store::{self, Obj};
+use crate::studio::{card, create, level_of, need, refs_of, unreferenced};
+use crate::App;
+use anyhow::{anyhow, bail, Result};
+use papillon_package::{object, Object};
+use serde_json::{json, Map, Value as J};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+type Time = chrono::DateTime<chrono::Utc>;
+
+pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp> {
+    let js = |j: J| Ok(Resp::json(j));
+    match (r.method.as_str(), seg) {
+        ("POST", ["apps"]) => { let j = r.json()?; js(tx(app, u, |h| new_app(h, &j))?) }
+        ("POST", ["documents"]) => {
+            let f = |n: &str| r.parts.iter().find(|p| p.name == n).map(|p| String::from_utf8_lossy(&p.bytes).trim().to_string()).unwrap_or_default();
+            let p = r.parts.iter().find(|p| p.name == "file" && !p.bytes.is_empty()).ok_or_else(|| anyhow!(Http(400, "Choose a file".into())))?;
+            let full = p.file.clone().unwrap_or_default();
+            let (base, ext) = full.rsplit(['/', '\\']).next().and_then(|n| n.rsplit_once('.')).unwrap_or(("file", "txt"));
+            if ext.is_empty() || ext.len() > 10 || !ext.chars().all(|c| c.is_ascii_alphanumeric()) { bail!("The file's name needs an ordinary extension, such as .pdf") }
+            let name = if f("name").is_empty() { base.to_string() } else { f("name") };
+            js(json!({ "uuid": tx(app, u, |h| {
+                let a = f("app"); need(h, &a, Level::Editor)?;
+                let folder = f("parent"); if folder.is_empty() { bail!("Choose a folder to save it in") } need(h, &folder, Level::Editor)?;
+                let (id, path, xml) = papillon_package::new::object(&papillon_package::new::Spec { kind: "document", name: &name, description: &f("description"), parent: &folder, expression: "", ty: "", values: &[], params: &[], url: ext, method: "" })?;
+                store::save_xml(&mut **h.c.borrow_mut(), &path, &xml, &u.username, None)?;
+                let mut c = h.c.borrow_mut();
+                c.execute("insert into pp_document(id,name,ext,size,folder,bytes,created_by) values ($1,$2,$3,$4,$5,$6,$7)", &[&id, &name, &ext, &(p.bytes.len() as i64), &folder, &p.bytes.to_vec(), &u.username])?;
+                c.execute("insert into pp_member values ($1,$2)", &[&a, &id])?;
+                store::audit(&mut **c, &u.username, "create", &id, "")?; Ok(id)
+            })? }))
+        }
+        // Several objects as one package
+        ("GET", ["export"]) => tx(app, u, |h| {
+            let ids: Vec<String> = r.q("ids").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(String::from).collect();
+            if ids.is_empty() { bail!("Choose something to export") }
+            for i in &ids { need(h, i, Level::Viewer)?; }
+            let name = if ids.len() == 1 { h.reg.get(&ids[0]).map_or("objects".into(), |o| o.name.clone()) } else { "objects".to_string() };
+            let e = deploy::export(&mut h.c.borrow_mut(), &h.reg, &ids)?;
+            Ok(Resp::bytes("application/zip", e.zip).file(&format!("{name}.zip")))
+        }),
+        ("GET", ["apps", a, "settings"]) => tx(app, u, |h| { need(h, a, Level::Viewer)?; js(settings(h, a)?) }),
+        ("PUT", ["apps", a, "settings"]) => { let j = r.json()?; tx(app, u, |h| {
+            need(h, a, Level::Editor)?;
+            let mut s = settings(h, a)?;
+            for k in ["usersGroup", "adminsGroup"] { if let Some(g) = j[k].as_str() { if !g.is_empty() && need(h, g, Level::Viewer)?.kind != "group" { bail!("Choose a group") } s[k] = json!(g) } }
+            if let Some(d) = j["docs"].as_array() {
+                if d.len() > 10 { bail!("An application can list up to ten documents and links") }
+                for x in d { let l = x["url"].as_str().unwrap_or(""); if !(l.starts_with("https://") || l.starts_with("http://") || l.starts_with("/suite/")) { bail!("Links must start with https://") } }
+                s["docs"] = d.iter().map(|x| json!({ "name": x["name"].as_str().unwrap_or(""), "url": x["url"] })).collect();
+            }
+            h.c.borrow_mut().execute("insert into pp_app_setting values ($1,$2) on conflict (app) do update set data=$2", &[a, &s])?; Ok(())
+        })?; js(json!({ "ok": true })) }
+        ("GET", ["apps", a, "explore"]) => tx(app, u, |h| { need(h, a, Level::Viewer)?; js(explore(h, a)?) }),
+        ("GET", ["apps", a, "missing"]) => tx(app, u, |h| { need(h, a, Level::Viewer)?; js(missing(h, members(h, a)?)) }),
+        ("GET", ["apps", a, "security"]) => tx(app, u, |h| {
+            need(h, a, Level::Viewer)?;
+            js(members(h, a)?.iter().filter_map(|i| h.reg.get(i)).filter(|o| level_of(h, o) >= Level::Viewer && o.data["roles"].as_object().is_some_and(|r| !r.is_empty())).map(|o| { let mut j = card(&o); j["roles"] = o.data["roles"].clone(); if let Some(r) = j["roles"].as_object_mut() { r.remove("public"); } j }).collect())
+        }),
+        ("GET", ["monitor"]) => { let a = r.q("app"); tx(app, u, |h| { if let Some(a) = &a { need(h, a, Level::Viewer)?; } js(monitor(h, a.as_deref())?) }) }
+        ("GET", ["health"]) => { let (a, one) = (r.q("app"), r.q("object")); tx(app, u, |h| { if let Some(a) = a.as_ref().or(one.as_ref()) { need(h, a, Level::Viewer)?; } js(json!(health(h, a.as_deref(), one.as_deref())?)) }) }
+
+        ("GET", ["packages"]) => { let a = r.q("app"); tx(app, u, |h| js(json!(packages(h, a.as_deref())?))) }
+        ("POST", ["packages"]) => { let j = r.json()?; tx(app, u, |h| {
+            let s = |k: &str| j[k].as_str().unwrap_or("").trim().to_string();
+            need(h, &s("app"), Level::Editor)?;
+            let id = uuid::Uuid::new_v4().to_string();
+            named(h, &s("app"), &s("name"), "")?; ticket(&s("ticket"))?;
+            h.c.borrow_mut().execute("insert into pp_package(id,app,name,description,ticket,release,created_by,updated_by) values ($1,$2,$3,$4,$5,$6,$7,$7)", &[&id, &s("app"), &s("name"), &s("description"), &s("ticket"), &s("release"), &u.username])?;
+            put(h, &id, &j)?;
+            js(json!({ "id": id }))
+        }) }
+        ("PUT", ["packages", id]) => { let j = r.json()?; tx(app, u, |h| {
+            let a = package(h, id, Level::Editor)?;
+            let s = |k: &str| j[k].as_str().map(|x| x.trim().to_string());
+            if let Some(n) = s("name") { named(h, &a, &n, id)? } if let Some(t) = s("ticket") { ticket(&t)? }
+            h.c.borrow_mut().execute("update pp_package set name=coalesce($2,name), description=coalesce($3,description), ticket=coalesce($4,ticket), release=coalesce($5,release), updated_at=now(), updated_by=$6 where id=$1", &[id, &s("name"), &s("description"), &s("ticket"), &s("release"), &u.username])?; Ok(())
+        })?; js(json!({ "ok": true })) }
+        ("DELETE", ["packages", id]) => { tx(app, u, |h| { package(h, id, Level::Editor)?; h.c.borrow_mut().execute("delete from pp_package where id=$1", &[id])?; Ok(()) })?; js(json!({ "ok": true })) }
+        ("POST", ["packages", id, "objects"]) => { let j = r.json()?; tx(app, u, |h| {
+            package(h, id, Level::Editor)?; put(h, id, &j)?;
+            h.c.borrow_mut().execute("update pp_package set updated_at=now(), updated_by=$2 where id=$1", &[id, &u.username])?; Ok(())
+        })?; js(json!({ "ok": true })) }
+        ("GET", ["packages", id, "missing"]) => tx(app, u, |h| { package(h, id, Level::Viewer)?; js(missing(h, inside(h, id)?)) }),
+        ("GET", ["packages", id, "export"]) => tx(app, u, |h| {
+            package(h, id, Level::Viewer)?;
+            let name: String = h.c.borrow_mut().query_one("select name from pp_package where id=$1", &[id])?.get(0);
+            // Built here from what the person may see, so a package can't be used to read other objects
+            let ids: Vec<String> = inside(h, id)?.into_iter().filter(|i| h.reg.get(i).is_some_and(|o| level_of(h, &o) >= Level::Viewer)).collect();
+            if ids.is_empty() { bail!("This package has no objects yet") }
+            let e = deploy::export(&mut h.c.borrow_mut(), &h.reg, &ids)?;
+            store::audit(&mut **h.c.borrow_mut(), &u.username, "package-export", id, &name)?;
+            Ok(Resp::bytes("application/zip", e.zip).file(&format!("{name}.zip")))
+        }),
+
+        ("GET", ["tags"]) => tx(app, u, |h| js(json!(h.c.borrow_mut().query("select t.id,t.name,t.color,t.description,t.system,count(o.uuid) filter (where not o.deleted) from pp_tag t left join pp_object_tag x on x.tag=t.id left join pp_object o on o.uuid=x.uuid group by 1 order by lower(t.name)", &[])?.iter().map(|r| json!({ "id": r.get::<_, String>(0), "name": r.get::<_, String>(1), "color": r.get::<_, String>(2), "description": r.get::<_, String>(3), "system": r.get::<_, bool>(4), "count": r.get::<_, i64>(5) })).collect::<Vec<_>>()))),
+        ("POST", ["tags"]) | ("PUT", ["tags", _]) => { let j = r.json()?; let id = seg.get(1).map_or_else(|| uuid::Uuid::new_v4().to_string(), |s| s.to_string()); tx(app, u, |h| {
+            let s = |k: &str| j[k].as_str().unwrap_or("").trim().to_string();
+            let (n, c) = (s("name"), s("color"));
+            if n.is_empty() || n.chars().count() > 40 { bail!("Give it a name of up to 40 characters") }
+            if c.len() != 7 || !c.starts_with('#') || !c[1..].chars().all(|x| x.is_ascii_hexdigit()) { bail!("Choose a colour") }
+            let mut d = h.c.borrow_mut();
+            if d.query_opt("select 1 from pp_tag where lower(name)=lower($1) and id<>$2", &[&n, &id])?.is_some() { bail!("There is already a tag named {n}") }
+            if seg.len() == 2 { if d.execute("update pp_tag set name=$2,color=$3,description=$4 where id=$1 and not system", &[&id, &n, &c, &s("description")])? == 0 { bail!("Built-in tags can't be changed") } }
+            else { d.execute("insert into pp_tag(id,name,color,description) values ($1,$2,$3,$4)", &[&id, &n, &c, &s("description")])?; }
+            Ok(())
+        })?; js(json!({ "id": id })) }
+        ("DELETE", ["tags", id]) => { tx(app, u, |h| {
+            // Other people's objects may carry it, so a tag in use is only removed by an administrator
+            let used: i64 = h.c.borrow_mut().query_one("select count(*) from pp_object_tag where tag=$1", &[id])?.get(0);
+            if used > 0 && !u.admin() { return deny(403, format!("{used} objects have this tag. Remove it from them first, or ask an administrator")) }
+            if h.c.borrow_mut().execute("delete from pp_tag where id=$1 and not system", &[id])? == 0 { bail!("Built-in tags can't be deleted") } Ok(())
+        })?; js(json!({ "ok": true })) }
+        ("POST", ["tags", id, "objects"]) => { let j = r.json()?; tx(app, u, |h| {
+            for o in j["uuids"].as_array().into_iter().flatten().filter_map(|x| x.as_str()) {
+                need(h, o, Level::Editor)?;
+                if j["remove"] == true { h.c.borrow_mut().execute("delete from pp_object_tag where tag=$1 and uuid=$2", &[id, &o])?; } else { h.c.borrow_mut().execute("insert into pp_object_tag values ($1,$2) on conflict do nothing", &[id, &o])?; }
+            }
+            Ok(())
+        })?; js(json!({ "ok": true })) }
+        _ => deny(404, "Not found"),
+    }
+}
+
+pub fn members(h: &PHost, app: &str) -> Result<Vec<String>> { Ok(h.c.borrow_mut().query("select uuid from pp_member where app=$1 and uuid<>$1", &[&app])?.iter().map(|r| r.get(0)).collect()) }
+fn settings(h: &PHost, app: &str) -> Result<J> { Ok(h.c.borrow_mut().query_opt("select data from pp_app_setting where app=$1", &[&app])?.map_or(json!({}), |r| r.get(0))) }
+
+// ---- Applications ----
+
+/// Creates an application, and with `generate` the groups and folders that organise and secure it.
+fn new_app(h: &PHost, j: &J) -> Result<J> {
+    let s = |k: &str| j[k].as_str().unwrap_or("").trim();
+    let (name, prefix) = (s("name"), s("prefix"));
+    if prefix.chars().count() > 10 || !prefix.chars().all(|c| c.is_alphanumeric()) { bail!("A prefix has up to ten letters and numbers") }
+    let id = create(h, &json!({ "kind": "application", "name": name, "description": s("description"), "url": prefix }))?;
+    let mut made = vec![];
+    if j["generate"] == true {
+        let p = if prefix.is_empty() { name } else { prefix };
+        // Two applications can share a prefix, but two groups can't share a name
+        let taken = |kind: &str, n: &str| h.reg.named(kind, n).is_some();
+        let one = |kind: &str, what: &str, about: &str, parent: &str| -> Result<String> { create_in(h, &id, kind, &format!("{p} {what}"), about, parent) };
+        if h.user.admin() {
+            for w in ["Users", "Administrators"] { if taken("group", &format!("{p} {w}")) { bail!("There is already a group named {p} {w}. Choose another prefix, or don't generate groups") } }
+            let us = one("group", "Users", &format!("People who use {name}"), "")?;
+            let ad = one("group", "Administrators", &format!("People who build and look after {name}"), "")?;
+            h.c.borrow_mut().execute("insert into pp_app_setting values ($1,$2) on conflict (app) do update set data=$2", &[&id, &json!({ "usersGroup": us, "adminsGroup": ad })])?;
+            let x = h.c.borrow_mut().query_one("select path,xml from pp_object where uuid=$1", &[&id])?;
+            let (path, xml): (String, String) = (x.get(0), x.get(1));
+            let new = app_roles(h, &id, &path, &xml)?;
+            h.c.borrow_mut().execute("delete from pp_object_version where uuid=$1", &[&id])?;
+            store::save_xml(&mut **h.c.borrow_mut(), &path, &new, &h.user.username, None)?;
+            made.extend([("group", "Users", us), ("group", "Administrators", ad)]);
+        }
+        for (k, w, d) in [("processModelFolder", "Process Models", "Holds process models"), ("rulesFolder", "Rules & Constants", "Holds rules, interfaces, constants, integrations and decisions"), ("communityKnowledgeCenter", "Knowledge Center", "Holds documents and their folders")] { made.push((k, w, one(k, w, d, match k { "rulesFolder" => "SYSTEM_RULES_ROOT", "communityKnowledgeCenter" => "SYSTEM_COMMUNITY_ROOT", _ => "" })?)) }
+        let kc = made.last().map(|m| m.2.clone()).unwrap_or_default();
+        for (w, d) in [("Artifacts", "Holds pictures and icons the application shows"), ("Application Documentation", "Holds documents about the application")] { made.push(("folder", w, one("folder", w, d, &kc)?)) }
+    }
+    store::audit(&mut **h.c.borrow_mut(), &h.user.username, "create", &id, "")?;
+    Ok(json!({ "uuid": id, "made": made.iter().map(|(k, n, u)| json!({ "kind": k, "name": n, "uuid": u })).collect::<Vec<_>>() }))
+}
+/// An object of an application made in the same step, which the registry can't know yet.
+fn create_in(h: &PHost, app: &str, kind: &str, name: &str, desc: &str, parent: &str) -> Result<String> {
+    let (u, path, mut xml) = papillon_package::new::object(&papillon_package::new::Spec { kind, name, description: desc, parent, expression: "", ty: "", values: &[], params: &[], url: "", method: "" })?;
+    if !h.user.admin() { xml = crate::studio::own(h, &papillon_package::parse_object(&path, &xml)?, &xml)? }
+    if kind != "group" && (parent.is_empty() || parent.starts_with("SYSTEM_")) { xml = app_roles(h, app, &path, &xml)? }
+    store::save_xml(&mut **h.c.borrow_mut(), &path, &xml, &h.user.username, None)?;
+    h.c.borrow_mut().execute("insert into pp_member values ($1,$2) on conflict do nothing", &[&app, &u])?;
+    Ok(u)
+}
+/// Gives an object without a folder the application's own groups: administrators manage it, users see it.
+pub fn app_roles(h: &PHost, app: &str, path: &str, xml: &str) -> Result<String> {
+    let s = settings(h, app)?;
+    let o = papillon_package::parse_object(path, xml)?;
+    let Some(roles) = o.data["roles"].as_object() else { return Ok(xml.into()) };
+    let mut out = Map::new();
+    for (r, v) in roles {
+        let n = r.to_lowercase();
+        if n.starts_with("deny") || n == "explicit_nonmember" || n == "public" { continue }
+        let g = if n.contains("admin") { &s["adminsGroup"] } else if n.contains("viewer") || n.contains("reader") || n == "initiator" { &s["usersGroup"] } else { continue };
+        let Some(g) = g.as_str().filter(|g| !g.is_empty()) else { continue };
+        let mut l: Vec<J> = v["groups"].as_array().cloned().unwrap_or_default();
+        if !l.contains(&json!(g)) { l.push(json!(g)) }
+        out.insert(r.clone(), json!({ "users": v["users"], "groups": l }));
+    }
+    if out.is_empty() { return Ok(xml.into()) }
+    object::set_roles(xml, &J::Object(out))
+}
+
+/// The cards an application opens with, and what each one is connected to.
+fn explore(h: &PHost, app: &str) -> Result<J> {
+    let ids: HashSet<String> = members(h, app)?.into_iter().collect();
+    let mut objs: Vec<Obj> = ids.iter().filter_map(|i| h.reg.get(i)).filter(|o| level_of(h, o) >= Level::Viewer).collect();
+    objs.sort_by_key(|o| o.name.to_lowercase());
+    let refs: HashMap<&str, Vec<String>> = objs.iter().map(|o| (o.uuid.as_str(), refs_of(o))).collect();
+    let mut by: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for (o, l) in &refs { for r in l { if let Some((k, _)) = refs.get_key_value(r.as_str()) { by.entry(k).or_default().insert(o); } } }
+    let runs = metrics(h, &objs)?;
+    let tables = |o: &Obj| crate::records::Table::record(&h.reg, o).ok().map(|t| t.name);
+    let mut cards = vec![];
+    for o in &objs {
+        let d = &o.data;
+        let n = |k: &str| d[k].as_array().map_or(0, |a| a.len());
+        let facts = match o.kind.as_str() {
+            "site" => json!({ "url": d["urlStub"], "pages": n("pages") }),
+            "recordType" => json!({ "fields": n("fields"), "relationships": n("relationships"), "views": n("views"), "actions": n("actions"), "table": tables(o) }),
+            "processModel" => runs.get(o.uuid.as_str()).cloned().unwrap_or(json!({ "active": 0, "paused": 0, "completed": 0 })),
+            "connectedSystem" => json!({ "baseUrl": h.secret(&o.uuid, "baseUrl").map_or(d["shared"]["baseUrl"].clone(), |v| json!(v)), "type": d["type"] }),
+            "webApi" => json!({ "method": d["method"], "path": d["path"] }),
+            _ => continue,
+        };
+        let mut near: Vec<&str> = refs[o.uuid.as_str()].iter().map(|s| s.as_str()).filter(|r| ids.contains(*r)).chain(by.get(o.uuid.as_str()).into_iter().flatten().copied()).collect();
+        near.sort(); near.dedup();
+        let mut j = card(o);
+        j["facts"] = facts; j["related"] = json!(near.len());
+        cards.push(j);
+    }
+    let groups: Vec<J> = objs.iter().filter(|o| o.kind == "group").map(card).collect();
+    Ok(json!({ "cards": cards, "groups": groups, "total": objs.len(), "settings": settings(h, app)?, "packages": packages(h, Some(app))? }))
+}
+
+/// Objects that `ids` need but don't include, with what needs each.
+fn missing(h: &PHost, ids: Vec<String>) -> J {
+    let have: HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
+    let mut out: BTreeMap<String, (Option<Obj>, Vec<String>)> = BTreeMap::new();
+    for o in ids.iter().filter_map(|i| h.reg.get(i)).filter(|o| o.kind != "application" && level_of(h, o) >= Level::Viewer) {
+        let mut refs = refs_of(&o);
+        refs.extend(o.parent.clone());
+        for r in refs {
+            if have.contains(r.as_str()) { continue }
+            if let Some(x) = h.reg.get(&r) { if !x.xml.is_empty() && x.kind != "application" { out.entry(x.uuid.clone()).or_insert((Some(x.clone()), vec![])).1.push(o.name.clone()) } }
+        }
+        for r in deploy::missing(&o.object(), &|r| h.reg.get(r).is_some()) { out.entry(r).or_insert((None, vec![])).1.push(o.name.clone()) }
+    }
+    out.into_iter().map(|(u, (o, mut by))| { by.sort(); by.dedup(); let mut j = match &o { Some(o) if level_of(h, o) >= Level::Viewer => card(o), Some(_) => json!({ "uuid": u, "kind": "", "name": "An object you can't see", "hidden": true }), None => json!({ "uuid": u, "kind": "", "name": "Not in this environment", "absent": true }) }; j["neededBy"] = json!(by); j }).collect()
+}
+
+// ---- Packages ----
+
+fn package(h: &PHost, id: &str, l: Level) -> Result<String> {
+    let a: String = h.c.borrow_mut().query_opt("select app from pp_package where id=$1", &[&id])?.ok_or_else(|| anyhow!(Http(404, "This package doesn't exist".into())))?.get(0);
+    need(h, &a, l)?; Ok(a)
+}
+fn inside(h: &PHost, id: &str) -> Result<Vec<String>> { Ok(h.c.borrow_mut().query("select uuid from pp_package_object where package=$1", &[&id])?.iter().map(|r| r.get(0)).collect()) }
+fn named(h: &PHost, app: &str, name: &str, id: &str) -> Result<()> {
+    if name.is_empty() || name.chars().count() > 120 { bail!("Give the package a name of up to 120 characters") }
+    if h.c.borrow_mut().query_opt("select 1 from pp_package where app=$1 and lower(name)=lower($2) and id<>$3", &[&app, &name, &id])?.is_some() { bail!("This application already has a package named {name}") } Ok(())
+}
+fn ticket(t: &str) -> Result<()> { if !t.is_empty() && !t.starts_with("https://") && !t.starts_with("http://") { bail!("The ticket link must start with https://") } Ok(()) }
+fn put(h: &PHost, id: &str, j: &J) -> Result<()> {
+    for o in j["uuids"].as_array().into_iter().flatten().filter_map(|x| x.as_str()) {
+        if j["remove"] == true { h.c.borrow_mut().execute("delete from pp_package_object where package=$1 and uuid=$2", &[&id, &o])?; continue }
+        need(h, o, Level::Viewer)?;
+        h.c.borrow_mut().execute("insert into pp_package_object(package,uuid,by) values ($1,$2,$3) on conflict do nothing", &[&id, &o, &h.user.username])?;
+    }
+    Ok(())
+}
+fn packages(h: &PHost, app: Option<&str>) -> Result<Vec<J>> {
+    let rows = h.c.borrow_mut().query("select p.*, coalesce((select array_agg(o.uuid) from pp_package_object o join pp_object x on x.uuid=o.uuid and not x.deleted where o.package=p.id), '{}') as objs from pp_package p where $1::text is null or p.app=$1 order by p.updated_at desc", &[&app])?;
+    Ok(rows.iter().filter_map(|r| {
+        let a = h.reg.get(r.get("app")).filter(|a| level_of(h, a) >= Level::Viewer)?;
+        let s = |k: &str| r.get::<_, String>(k);
+        Some(json!({ "id": s("id"), "app": a.uuid, "appName": a.name, "name": s("name"), "description": s("description"), "ticket": s("ticket"), "release": s("release"), "createdAt": r.get::<_, Time>("created_at"), "createdBy": s("created_by"), "updatedAt": r.get::<_, Time>("updated_at"), "updatedBy": s("updated_by"), "objects": r.get::<_, Vec<String>>("objs") }))
+    }).collect())
+}
+
+// ---- Monitoring ----
+
+fn scope(h: &PHost, app: Option<&str>) -> Result<Vec<Obj>> {
+    let mut v: Vec<Obj> = match app { Some(a) => members(h, a)?.iter().filter_map(|i| h.reg.get(i)).collect(), None => h.reg.all().filter(|o| o.kind != "application").cloned().collect() };
+    v.retain(|o| level_of(h, o) >= Level::Viewer); v.sort_by_key(|o| o.name.to_lowercase()); Ok(v)
+}
+/// How often each process model ran, and how it went.
+fn metrics(h: &PHost, objs: &[Obj]) -> Result<HashMap<String, J>> {
+    let ids: Vec<&str> = objs.iter().filter(|o| o.kind == "processModel").map(|o| o.uuid.as_str()).collect();
+    Ok(h.c.borrow_mut().query("select model, count(*) filter (where status='active'), count(*) filter (where status='paused'), count(*) filter (where status='completed'), count(*) filter (where status='cancelled'), max(started_at), avg(extract(epoch from ended_at-started_at)) filter (where status='completed')::float8 from pp_process where model=any($1) group by 1", &[&ids])?.iter()
+        .map(|r| (r.get(0), json!({ "active": r.get::<_, i64>(1), "paused": r.get::<_, i64>(2), "completed": r.get::<_, i64>(3), "cancelled": r.get::<_, i64>(4), "last": r.get::<_, Time>(5), "seconds": r.get::<_, Option<f64>>(6) }))).collect())
+}
+fn monitor(h: &PHost, app: Option<&str>) -> Result<J> {
+    let objs = scope(h, app)?;
+    let m = metrics(h, &objs)?;
+    let pms: Vec<&Obj> = objs.iter().filter(|o| o.kind == "processModel").collect();
+    let ids: Vec<&str> = pms.iter().map(|o| o.uuid.as_str()).collect();
+    let name: HashMap<&str, &str> = pms.iter().map(|o| (o.uuid.as_str(), o.name.as_str())).collect();
+    let runs: Vec<J> = h.c.borrow_mut().query("select id,model,name,status,initiator,started_at,ended_at,(select count(*) from pp_task t where t.process=p.id and t.status in ('assigned','accepted')) from pp_process p where model=any($1) order by (status='paused') desc, started_at desc limit 300", &[&ids])?.iter().map(|r| {
+        let by: String = r.get(4);
+        // Names can hold process data, so they follow the same rule as the process itself
+        let mine = h.user.admin() || by.eq_ignore_ascii_case(&h.user.username);
+        let model: String = r.get(1);
+        json!({ "id": r.get::<_, i64>(0), "model": model, "modelName": name.get(model.as_str()), "name": if mine { json!(r.get::<_, String>(2)) } else { J::Null }, "status": r.get::<_, String>(3), "by": by, "startedAt": r.get::<_, Time>(5), "endedAt": r.get::<_, Option<Time>>(6), "tasks": r.get::<_, i64>(7), "open": mine })
+    }).collect();
+    let models: Vec<J> = pms.iter().map(|o| { let mut j = card(o); j["runs"] = m.get(&o.uuid).cloned().unwrap_or(json!({ "active": 0, "paused": 0, "completed": 0, "cancelled": 0 })); j }).collect();
+    let mut recs = vec![];
+    for o in objs.iter().filter(|o| o.kind == "recordType") {
+        let t = crate::records::Table::record(&h.reg, o).ok().map(|t| t.name);
+        // Planner figures: exact counts of big tables would be slow
+        let (n, size) = match &t { Some(t) => h.c.borrow_mut().query_opt("select coalesce(s.n_live_tup,0), pg_total_relation_size(c.oid) from pg_class c join pg_namespace n on n.oid=c.relnamespace and n.nspname='appdata' left join pg_stat_all_tables s on s.relid=c.oid where c.relname=$1", &[t])?.map_or((None, None), |r| (Some(r.get::<_, i64>(0)), Some(r.get::<_, i64>(1)))), None => (None, None) };
+        let mut j = card(o); j["table"] = json!(t); j["rows"] = json!(n); j["bytes"] = json!(size); recs.push(j);
+    }
+    Ok(json!({ "processes": runs, "models": models, "records": recs }))
+}
+/// Design guidance: what would break, what is risky, and what is untidy.
+fn health(h: &PHost, app: Option<&str>, one: Option<&str>) -> Result<J> {
+    let objs = match one { Some(u) => h.reg.get(u).into_iter().collect(), None => scope(h, app)? };
+    let tested: HashMap<String, i32> = h.c.borrow_mut().query("select uuid, case when jsonb_typeof(data->'cases')='array' then jsonb_array_length(data->'cases') else 0 end from pp_test", &[])?.iter().map(|r| (r.get(0), r.get(1))).collect();
+    let unused: HashSet<String> = unreferenced(h).into_iter().collect();
+    let mut out: Vec<J> = vec![];
+    let mut add = |o: &Obj, level: &str, group: &str, text: String| { let mut j = card(o); j["level"] = json!(level); j["group"] = json!(group); j["text"] = json!(text); out.push(j) };
+    let (mut rules, mut cases) = (0, 0);
+    for o in &objs {
+        if o.xml.is_empty() { continue }
+        for m in deploy::gaps(std::slice::from_ref(&plain(o))) { add(o, "warning", "Not supported", format!("It {}", m.1)) }
+        let lost = deploy::missing(&o.object(), &|r| h.reg.get(r).is_some());
+        if !lost.is_empty() { add(o, "warning", "Missing objects", format!("It refers to {} object{} that {} in this environment", lost.len(), if lost.len() == 1 { "" } else { "s" }, if lost.len() == 1 { "isn't" } else { "aren't" })) }
+        if let Some(r) = o.data["roles"].as_object().filter(|r| !r.is_empty()) {
+            let admin = r.iter().filter(|(k, _)| { let k = k.to_lowercase(); k.contains("admin") && !k.starts_with("deny") });
+            if !admin.clone().any(|(_, v)| v["inherit"] == true || ["users", "groups"].iter().any(|k| v[*k].as_array().is_some_and(|a| !a.is_empty()))) { add(o, "warning", "Security", "No group administers it, so only system administrators can change its security".into()) }
+            if r.values().any(|v| v["users"].as_array().is_some_and(|a| !a.is_empty())) { add(o, "recommendation", "Security", "Its security names individual people. Groups are easier to look after".into()) }
+        }
+        if o.kind == "rule" { rules += 1; if tested.get(&o.uuid).copied().unwrap_or(0) > 0 { cases += 1 } else { add(o, "recommendation", "Tests", "It has no test cases".into()) } }
+        if unused.contains(&o.uuid) && matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "connectedSystem") { add(o, "recommendation", "Unreferenced", "Nothing uses it".into()) }
+        if o.description.trim().is_empty() && !matches!(o.kind.as_str(), "datatype" | "document") { add(o, "recommendation", "Descriptions", "It has no description".into()) }
+    }
+    Ok(json!({ "findings": out, "objects": objs.len(), "rules": rules, "rulesWithTests": cases, "unreferenced": objs.iter().filter(|o| unused.contains(&o.uuid)).map(|o| &o.uuid).collect::<Vec<_>>() }))
+}
+fn plain(o: &Obj) -> Object { o.object() }

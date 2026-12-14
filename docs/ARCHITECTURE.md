@@ -37,7 +37,7 @@ A record type maps to a table in the `appdata` schema. Queries are built with pa
 
 Objects are cached in memory. Every save takes a revision number, and each request asks for anything newer, so a change made on one node is seen by the next request on any other.
 
-## In Studio
+## In Designer
 
 The interface designer edits text. Every component the server draws carries its position in the source, so clicking one finds its code, and changing a property replaces just that argument (`web/source.js`). Comments and layout survive.
 
@@ -45,8 +45,10 @@ Other editors send the server what changed, and it edits the stored XML (`crates
 
 | File in `web/` | Holds |
 |---|---|
-| `studio.js` | Applications, object lists, shared dialogs, the frame around every editor |
+| `studio.js` | The frame around every page and editor, and shared dialogs |
+| `views.js` | Applications, Explore, Build, Packages, Deploy, Monitor and application settings |
 | `designer.js`, `components.js` | Interface designer, and the components and settings it offers |
 | `modeler.js` | Process modeler |
 | `objects.js` | Editors for every other object |
+| `run.js`, `render.js` | Sites, records and tasks as people see them |
 | `expr.js`, `docs.js` | Expression editor, and its help text |

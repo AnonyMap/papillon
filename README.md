@@ -3,7 +3,7 @@
 A self-hosted low-code platform written in Rust. It reads and writes Appian application packages, so the same application can live in both.
 
 - **Apps**: forms, dashboards, records, tasks and processes, described in the same expression language and XML that Appian exports.
-- **Papillon Studio**: build them in the browser. Drag components, draw processes, edit expressions with live preview.
+- **Papillon Designer**, laid out like Appian Designer: build them in the browser. Drag components, draw processes, edit expressions with live preview.
 - **Operations**: one binary and PostgreSQL. Any number of interchangeable nodes, health checks, metrics, backups, and a deployment API that existing Appian pipelines can call.
 
 Papillon is an independent project. It isn't made or endorsed by Appian Corporation, and "Appian" is their trademark. Papillon contains none of their code, artwork or documentation.

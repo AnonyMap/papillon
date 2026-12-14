@@ -32,7 +32,7 @@ impl<'a> PHost<'a> {
         self.depth.set(n - 1);
         r
     }
-    fn secret(&self, uuid: &str, key: &str) -> Option<String> {
+    pub fn secret(&self, uuid: &str, key: &str) -> Option<String> {
         let r = self.c.borrow_mut().query_opt("select value, secret from pp_override where uuid=$1 and key=$2", &[&uuid, &key]).ok()??;
         match r.get::<_, Option<Vec<u8>>>(1) { Some(b) => auth::decrypt(self.app.cfg.get("secret.key"), &b).ok(), None => r.get(0) }
     }

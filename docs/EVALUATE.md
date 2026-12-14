@@ -12,26 +12,32 @@ Run `./demo.sh`, then open http://localhost:8080. Every password is `papillon-de
 
 ## 2. As a designer (30 minutes)
 
-Sign in as **dee** and open **Studio**. **Ctrl+K** goes to any object by name.
+Sign in as **dee** and open **Designer**. It follows Appian Designer: the same views, menus and names, in Papillon's own look. Objects open in a new browser tab. **Ctrl+K** goes to any object by name.
 
-**Change something that exists.** Open **Equipment Requests**, then **EQ_RequestForm**.
+**Look around.** Open **Equipment Requests**.
 
-1. Click a field and change its label on the right. The **fx** button switches a setting between a value and an expression.
-2. Drag a component in from the left, or drag one already on the page. The orange name tag has a menu: duplicate, wrap in a section, move, delete. Ctrl+Z undoes.
-3. **Expression** (Ctrl+M) shows the code beside the form. Ctrl+Space suggests functions, rules and fields.
-4. **Test** fills in the rule inputs. **Preview** lets you use the form without sending anything.
-5. Save. The gear menu has versions, which you can compare and restore, where it's used, security, and the XML an export contains.
+1. **Explore** shows what the application is made of. The button at the right of a card shows what it uses and what uses it.
+2. **Build** lists every object. Select one to see what you can do with it. The buttons at the right switch between a flat list and folders.
+3. **Monitor** shows design guidance, processes and tables. The gear has the application's security summary and test cases.
+
+**Change something that exists.** In **Build**, open **EQ_RequestForm**.
+
+1. Click a field and change its label under **Component Configuration**. The **fx** button switches a setting between a value and an expression.
+2. Drag a component in from the palette, or drag one already on the page. The orange name tag has a menu. Ctrl+Z undoes.
+3. The two buttons beside the name switch between design and expression mode (Ctrl+M). Ctrl+Space suggests functions, rules and fields.
+4. **Test** fills in the rule inputs. **Preview** lets you use the form without sending anything. The buttons after it preview a site's branding and a phone.
+5. Save. The gear has versions, which you can compare and restore, dependents, security, and the XML an export contains.
 
 **Build something small.**
 
-1. **New application**, then **New > Record type**. Add a few fields and save. The table is made for you.
-2. **New > Interface**, choose **From a record type**, and pick yours.
-3. **New > Expression rule**. Add an input and try values on the right. **Test cases** keeps them to run again.
-4. **New > Decision**. Add rows, then test them.
-5. **New > Process model**. With a step selected, choosing another puts it after. Double-click a step for its settings. **Check** lists mistakes. **Start to test** colours each step as it finishes. It runs for real, so anything it saves or sends stays.
-6. **New > Site**. Add your record type as a page, choose its icon, save, and open the site.
+1. In the list of applications, **New Application**. It makes the usual folders, and groups too if you are an administrator. Then **Build > New > Record Type**. Add fields under **Data Model** and save. The table is made for you.
+2. **New > Interface**, choose **Builders > From a record type**, and pick yours.
+3. **New > Expression Rule**. Add an input, and try values under **Ad Hoc Test**. **Test Cases** keeps them to run again.
+4. **New > Process Model**. With a node selected, choosing another puts it after. Double-click a node for its settings. **Tools > Validate** lists mistakes. **File > Start Process for Debugging** colours each node as it finishes. It runs for real, so anything it saves or sends stays.
+5. **New > Site**. Add pages and page groups, then try the navigation bar styles and branding. The preview follows. Save and **Open Site**.
+6. In **Build**, select a few objects and **Add to Package**. **Missing Precedents** finds what you forgot. **Export Package** gives the ZIP to deploy.
 
-What Studio can't do yet is in [TODO.md](TODO.md).
+What Designer can't do yet is in [TODO.md](TODO.md).
 
 ## 3. As the person running it (20 minutes)
 
@@ -45,7 +51,7 @@ Sign in as **admin** for the admin console. In a terminal, `podman` can be `dock
 | `podman exec papillon-demo-a papillon backup /var/lib/papillon/b.tar` | One file with the whole database |
 | Stop a node while ana has a form half filled in | She carries on: form state is in the database, not the node |
 
-Deploy as a pipeline would, using the package you export from Studio:
+Deploy as a pipeline would, using the package you export from Designer:
 
 ```
 podman exec papillon-demo-a papillon key add pipeline --user admin      # prints a key once
@@ -59,8 +65,8 @@ cargo run -- deploy import  ~/Downloads/equipment-requests.zip
 This is the test that matters most, and the one we couldn't do.
 
 1. Export an application from Appian. `cargo run -- check package.zip` lists what is in it and what Papillon can't run. It changes nothing and needs no server.
-2. Import it: **Studio > Import package**. **Inspect** first.
-3. Open its interfaces and processes in Studio. Anything that stops says why.
+2. Import it: as **admin**, **Designer > Import Package**. **Inspect** first.
+3. Open its interfaces and processes in Designer. Anything that stops says why.
 
 Integrations in an imported application call real systems once their passwords are set, so start with a package you know.
 

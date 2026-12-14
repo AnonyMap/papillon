@@ -159,8 +159,8 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
         }
         "siteHaul" => {
             let Some(n) = root.child("site") else { bail!("{path} is empty") };
-            fn page(p: Node) -> J { json!({ "uuid": p.attr("uuid"), "name": first(&[p.txt("staticName"), p.txt("nameExpr")]), "url": p.txt("urlStub"), "target": p.child("uiObject").and_then(|u| u.attr("uuid")), "targetType": p.child("uiObject").and_then(|u| u.attr("type")).map(|t| t.split(':').next_back().unwrap_or("").to_string()), "icon": p.txt("iconId"), "visible": p.txt("visibilityExpr"), "width": p.txt("pageWidth"), "children": p.kids("page").into_iter().map(page).collect::<Vec<_>>() }) }
-            mk(n.attr("uuid").unwrap_or_default(), "site", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), json!({ "urlStub": n.txt("urlStub"), "displayName": first(&[n.txt("displayName"), n.attr("name").unwrap_or_default()]), "pages": n.kids("page").into_iter().map(page).collect::<Vec<_>>(), "accentColor": first(&[n.txt("accentColor"), n.txt("accentColorExpr")]), "headerBackgroundColor": n.txt("headerBackgroundColor"), "nav": n.txt("primaryNavLayoutType"), "settings": n.children().filter(|c| c.is_element() && c.tag_name().name() != "page" && !c.has_children() || c.first_child().is_some_and(|x| x.is_text()) && c.first_element_child().is_none()).map(|c| (c.tag_name().name().to_string(), json!(c.all_text()))).collect::<Map<_, _>>() }))
+            fn page(p: Node) -> J { json!({ "uuid": p.attr("uuid"), "name": first(&[p.txt("staticName"), p.txt("nameExpr")]), "url": p.txt("urlStub"), "target": p.child("uiObject").and_then(|u| u.attr("uuid")), "targetType": p.child("uiObject").and_then(|u| u.attr("type")).map(|t| t.split(':').next_back().unwrap_or("").to_string()), "icon": p.txt("iconId"), "visible": p.txt("visibilityExpr"), "width": p.txt("pageWidth"), "group": p.child("uiObject").is_none(), "children": p.kids("page").into_iter().map(page).collect::<Vec<_>>() }) }
+            mk(n.attr("uuid").unwrap_or_default(), "site", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), json!({ "urlStub": n.txt("urlStub"), "displayName": first(&[n.txt("displayName"), n.attr("name").unwrap_or_default()]), "pages": n.kids("page").into_iter().map(page).collect::<Vec<_>>(), "accentColor": first(&[n.txt("accentColor"), n.txt("accentColorExpr")]), "headerBackgroundColor": n.txt("headerBackgroundColor"), "nav": n.txt("primaryNavLayoutType"), "logo": n.child("logoRef").and_then(|u| u.attr("uuid")), "favicon": n.child("faviconRef").and_then(|u| u.attr("uuid")), "settings": n.children().filter(|c| c.is_element() && c.tag_name().name() != "page" && !c.has_children() || c.first_child().is_some_and(|x| x.is_text()) && c.first_element_child().is_none()).map(|c| (c.tag_name().name().to_string(), json!(c.all_text()))).collect::<Map<_, _>>() }))
         }
         "webApiHaul" => {
             let Some(n) = root.child("webApi") else { bail!("{path} is empty") };
@@ -246,6 +246,8 @@ pub fn param_xml(p: &Param) -> String {
     format!("<namedTypedValue>\n            <name>{}</name>{d}\n            <type>\n                <name>{}</name>\n                <namespace>{}</namespace>\n            </type>\n        </namedTypedValue>", crate::xml::esc(&p.name), crate::xml::esc(&n), crate::xml::esc(&ns))
 }
 
+/// Site settings, in the order exports write them.
+const SITE: &[&str] = &["description", "urlStub", "page", "visibility", "headerBackgroundColorExpr", "selectedTabBackgroundColorExpr", "accentColorExpr", "faviconRef", "logoRef", "showName", "tempoLinkVisibility", "showRecordNews", "tasksInSitesVisibility", "buttonShape", "navigationBarStyle", "inputShape", "isSystem", "displayName", "isStaticDisplayName", "nameExprIsEvaluable", "primaryNavLayoutType", "buttonLabelCase", "dialogShape"];
 pub fn apply(o: &Object, c: &Change) -> Result<String> {
     let d = doc(&o.xml)?;
     let root = d.root_element();
@@ -260,7 +262,12 @@ pub fn apply(o: &Object, c: &Change) -> Result<String> {
     let set = |k: &str, v: &str, e: &mut Edits| { if let Some(x) = n.child(k) { e.text(x, v) } };
     if let Some(v) = &c.description { if o.kind != "processModel" { set("description", v, &mut e) } }
     if let Some(v) = &c.expression { for k in ["definition", "expression", "uiExpr"] { if n.child(k).is_some() { set(k, v, &mut e); break } } }
-    for (k, v) in &c.fields { if n.child(k).is_none() { bail!("This object has no setting named {k}") } set(k, v, &mut e) }
+    for (k, v) in &c.fields { if n.child(k).is_none() && o.kind == "site" { if let Some(i) = SITE.iter().position(|x| x == k) {
+            // Older exports leave out settings that were added later
+            let Some(after) = SITE[..i].iter().rev().find_map(|x| n.kids(x).pop()) else { bail!("This site's XML is incomplete") };
+            e.insert(after.range().end, format!("<{k}>{}</{k}>", crate::xml::esc(v))); continue
+        } }
+        if n.child(k).is_none() { bail!("This object has no setting named {k}") } set(k, v, &mut e) }
     if let Some(ps) = &c.params {
         let old = n.kids("namedTypedValue");
         // Unchanged inputs keep their original XML, including details we don't read

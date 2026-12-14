@@ -160,7 +160,7 @@ def main():
     for g, u in [("EQ Users", "ana"), ("EQ Approvers", "ben")]: eq(f"{u} joins {g}", adm("POST", f"/suite/api/admin/groups/{groups[g]}/members", {"id": u})[0], 200)
     eq("a session works on both nodes", ana("GET", "/suite/api/home", node=b)[0], 200)
     eq("changes need the CSRF token", ana("POST", "/suite/api/logout", x_csrf=None)[0], 403)
-    eq("users can't open Studio", ana("GET", "/suite/api/studio/objects")[0], 403)
+    eq("users can't open Designer", ana("GET", "/suite/api/studio/objects")[0], 403)
     eq("designers can", dee("GET", "/suite/api/studio/objects")[0], 200)
     eq("designers can't administer", dee("GET", "/suite/api/admin/users")[0], 403)
     eq("people outside the group can't see the site", zed("GET", "/suite/api/site/equipment")[0], 404)
@@ -192,7 +192,7 @@ def main():
     eq("the task is gone", ben("GET", "/suite/api/tasks")[1], [])
     d = Screen(ana, kind="page", site="equipment", page="dashboard"); check("the dashboard counts them", find(d.ui, lambda v: v.get("totalCount") == 2), d.r)
 
-    section("Studio")
+    section("Designer")
     rule = next(o for o in apps if o["name"] == "EQ_needsApproval")["uuid"]; o = dee("GET", f"/suite/api/studio/objects/{rule}")
     adm("PUT", f"/suite/api/studio/objects/{rule}", {"version": 1, "change": {"expression": "ri!cost > 5"}})
     v = adm("GET", f"/suite/api/studio/objects/{rule}")[1]["version"]; eq("saving makes a new version", v, 2)
@@ -206,7 +206,7 @@ def main():
     check("and sees the applications they may edit", {o["name"] for o in dee("GET", "/suite/api/studio/objects")[1] if o["kind"] == "application"} == {"Dee's app", "Equipment Requests"}, dee("GET", "/suite/api/studio/objects")[1])
     c, r = Client(a, "ana", "long password ana 1")("PUT", f"/suite/api/studio/objects/{form}", {"version": 2, "change": {"expression": "1"}}); eq("others can't change it", c, 403)
 
-    section("Studio's editing tools")
+    section("Designer's editing tools")
     S = "/suite/api/studio/"; ana2 = Client(a, "ana", "long password ana 1")
     def made(**k): c, r = dee("POST", S + "objects", {"app": mine, **k}); assert c == 200, r; return r["uuid"]
     for m, path in (("GET", "names"), ("GET", "deleted"), ("GET", "unreferenced"), ("GET", f"objects/{form}/versions/1"), ("POST", f"objects/{form}/run"), ("POST", f"objects/{form}/duplicate")): eq(f"users can't reach {m} {path.split('/')[-1]}", ana2(m, S + path, {} if m == "POST" else None)[0], 403)
@@ -225,9 +225,34 @@ def main():
     cs = made(kind="connectedSystem", name="DEE Server", baseUrl="https://one.example/v1"); c, r = dee("PUT", S + "objects/" + cs, {"version": 1, "config": {"authType": "None"}, "secrets": {"apiKeyName": "X-Key", "apiKeyValue": "s3cret-value"}}); check("a connected system takes a key", c == 200, r)
     seen = lambda: dee("GET", S + "objects/" + cs)[1]; check("the key is never sent back", seen()["environment"]["apiKeyValue"] == {"set": True} and "s3cret-value" not in json.dumps(seen()) + json.dumps(dee("GET", f"{S}objects/{cs}/xml")[1]) and b"s3cret-value" not in dee.raw("GET", S + "export/" + cs)[1], seen())
     c, r = dee("PUT", S + "objects/" + cs, {"version": 2, "config": {"baseUrl": "https://two.example/v1"}}); check("a new address forgets the key", c == 200 and "apiKeyValue" not in (seen().get("environment") or {}), (r, seen()))
-    site = next(o["uuid"] for o in apps if o["kind"] == "site"); c, r = ana2("GET", "/suite/api/site/equipment"); check("a site tells people its pages and colours, and nothing else", c == 200 and r["pages"] and set(r["style"]) <= {"accentColor", "headerBackgroundColor"} and "roles" not in json.dumps(r), r)
+    site = next(o["uuid"] for o in apps if o["kind"] == "site"); c, r = ana2("GET", "/suite/api/site/equipment"); check("a site tells people its pages and colours, and nothing else", c == 200 and r["pages"] and set(r) <= {"name", "showName", "pages", "logo", "favicon", "tasks", "style"} and not any(set(p) - {"name", "url", "icon", "width", "children"} for p in r["pages"]) and "roles" not in json.dumps(r), r)
     pm = next(o["uuid"] for o in apps if o["kind"] == "processModel"); c, r = dee("POST", f"{S}objects/{pm}/start", {"inputs": {k: {"expr": v, "type": "Any Type"} for k, v in {"title": '"Debug"', "cost": "1", "quantity": "1", "categoryId": "1"}.items()}}); check("a process is started to test it", c == 200, r)
     if c == 200: check("its starter can watch it", until(lambda: dee("GET", f"{S}process/{r['id']}")[1].get("status") == "completed") or dee("GET", f"{S}process/{r['id']}")); eq("users can't", ana2("GET", f"{S}process/{r['id']}")[0], 403)
+
+    section("Designer's workspace")
+    for m, path in (("POST", "apps"), ("GET", f"apps/{app}/explore"), ("GET", "monitor"), ("GET", "health"), ("GET", "packages"), ("GET", "tags"), ("GET", "export?ids=" + form), ("POST", "documents")): eq(f"users can't reach {m} {path.split('?')[0].split('/')[-1]}", ana2(m, S + path, {} if m == "POST" else None)[0], 403)
+    c, r = adm("POST", S + "apps", {"name": "Workspace", "prefix": "WS", "description": "", "generate": True}); check("a new application gets groups and folders", c == 200 and sorted(x["kind"] for x in r["made"]) == ["communityKnowledgeCenter", "folder", "folder", "group", "group", "processModelFolder", "rulesFolder"], r); ws = r["uuid"]; kit = {"WS " + x["name"]: x["uuid"] for x in r["made"]}
+    eq("a prefix that is too long is refused", adm("POST", S + "apps", {"name": "Long", "prefix": "ABCDEFGHIJK", "description": "", "generate": False})[0], 400)
+    c, r = adm("GET", f"{S}apps/{ws}/settings"); check("and remembers its groups", c == 200 and r["usersGroup"] == kit["WS Users"] and r["adminsGroup"] == kit["WS Administrators"], r)
+    c, r = adm("POST", S + "objects", {"kind": "site", "name": "WS Site", "url": "ws", "app": ws}); wsite = r["uuid"]; o = adm("GET", f"{S}objects/{wsite}")[1]; check("new objects take the application's groups", kit["WS Administrators"] in json.dumps(o["data"]["roles"]) and kit["WS Users"] in json.dumps(o["data"]["roles"]), o["data"]["roles"])
+    eq("a link that isn't a web address is refused", adm("PUT", f"{S}apps/{ws}/settings", {"docs": [{"name": "x", "url": "javascript:alert(1)"}]})[0], 400)
+    for m, path, body in (("GET", f"apps/{ws}/explore", None), ("GET", f"apps/{ws}/security", None), ("GET", f"apps/{ws}/missing", None), ("PUT", f"apps/{ws}/settings", {"docs": []}), ("GET", f"monitor?app={ws}", None), ("GET", f"health?object={wsite}", None), ("GET", f"export?ids={form},{wsite}", None), ("POST", "packages", {"app": ws, "name": "Mine"})): check(f"other designers can't reach {path.split('?')[0].split('/')[-1]}", dee(m, S + path, body)[0] in (403, 404), dee(m, S + path, body))
+    # Two parts: how browsers send a file
+    def send(who, file, **f): b = "wsboundary"; return who("POST", S + "documents", "".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in f.items()).encode() + f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="{file}"\r\n\r\n'.encode() + b"\x89PNG data\r\n" + f"--{b}--\r\n".encode(), content_type=f"multipart/form-data; boundary={b}")
+    c, r = send(adm, "logo.png", name="WS Logo", app=ws, parent=kit["WS Artifacts"]); check("a document is uploaded", c == 200, r); logo = r.get("uuid"); check("and opens", adm.raw("GET", "/suite/api/documents/" + logo)[1] == b"\x89PNG data"); check("but not for people without access", ana2("GET", "/suite/api/documents/" + logo)[0] in (403, 404))
+    check("and not into a folder someone can't edit", send(dee, "x.png", name="X", app=mine, parent=kit["WS Artifacts"])[0] in (403, 404)); eq("nor with a strange extension", send(adm, "x.p g", name="X", app=ws, parent=kit["WS Artifacts"])[0], 400)
+    pg = lambda u, **k: {"name": u.title(), "url": u, "target": form, "targetType": "interface", "visible": "true()", "icon": "f015", "width": "WIDE", **k}
+    c, r = adm("PUT", f"{S}objects/{wsite}", {"version": o["version"], "lists": {"pages": [pg("one"), {"name": "More", "url": "more", "group": True, "visible": "true()", "icon": "f07b", "children": [pg("two"), pg("three", visible="false()")]}], "logo": logo}, "change": {"fields": {"navigationBarStyle": "STYLE2", "primaryNavLayoutType": "SIDEBAR", "tasksInSitesVisibility": "EVERYONE"}}}); check("a site takes a page group, a logo and a style", c == 200, r)
+    c, r = adm("GET", "/suite/api/site/ws"); check("people get them, without hidden pages", c == 200 and [p["name"] for p in r["pages"]] == ["One", "More"] and [p["name"] for p in r["pages"][1]["children"]] == ["Two"] and r["logo"] == logo and r["style"]["layout"] == "SIDEBAR" and r["style"]["nav"] == "STYLE2" and isinstance(r["tasks"], int), r)
+    c, r = adm("POST", S + "packages", {"app": ws, "name": "Change 1", "ticket": "https://tickets.example/1", "uuids": [wsite]}); check("a package is created", c == 200, r); pk = r.get("id"); eq("a second with its name is refused", adm("POST", S + "packages", {"app": ws, "name": "change 1"})[0], 400); eq("and so is a ticket that isn't a web address", adm("PUT", f"{S}packages/{pk}", {"ticket": "javascript:1"})[0], 400)
+    c, r = adm("GET", f"{S}packages/{pk}/missing"); check("it lists what the site needs", c == 200 and form in [x["uuid"] for x in r] and logo in [x["uuid"] for x in r], r); eq("which can be added", adm("POST", f"{S}packages/{pk}/objects", {"uuids": [logo]})[0], 200)
+    for m, path in (("GET", "missing"), ("GET", "export"), ("POST", "objects")): check(f"other designers can't reach a package's {path}", dee(m, f"{S}packages/{pk}/{path}", {"uuids": [form]} if m == "POST" else None)[0] in (403, 404))
+    c, z, _ = adm.raw("GET", f"{S}packages/{pk}/export"); names = zipfile.ZipFile(io.BytesIO(z)).namelist() if c == 200 else []; check("the export has exactly its objects", any(wsite in n for n in names) and any("logo" in n.lower() or logo in n for n in names) and not any(form in n for n in names), names)
+    c, r = adm.form("/suite/deployment-management/v2/deployments", {"name": "Again", "packageFileName": "p.zip"}, [("p.zip", z)]) if c == 200 else (0, None); check("and can be imported", c == 200 and until(lambda: adm("GET", S + "deployment/" + r["uuid"])[1].get("log")), r)
+    eq("deleting the package", adm("DELETE", f"{S}packages/{pk}")[0], 200); eq("leaves its objects", adm("GET", f"{S}objects/{wsite}")[0], 200)
+    c, r = dee("POST", S + "tags", {"name": "Review", "color": "#123456"}); check("a tag is created", c == 200, r); tg = r.get("id"); eq("a made-up colour is refused", dee("POST", S + "tags", {"name": "Bad", "color": "red;x"})[0], 400); eq("it goes on an object", dee("POST", f"{S}tags/{tg}/objects", {"uuids": [form]})[0], 200); check("and shows in the list", tg in next(x for x in dee("GET", S + "objects")[1] if x["uuid"] == form)["tags"]); check("but not on objects someone can't edit", dee("POST", f"{S}tags/{tg}/objects", {"uuids": [wsite]})[0] in (403, 404)); eq("a tag in use stays", dee("DELETE", f"{S}tags/{tg}")[0], 403); eq("built-in tags stay", adm("DELETE", S + "tags/deprecated")[0], 400)
+    c, r = adm("GET", f"{S}apps/{ws}/explore"); check("the overview counts what is there", c == 200 and [x["name"] for x in r["cards"] if x["kind"] == "site"] == ["WS Site"] and len(r["groups"]) == 2, r)
+    c, r = adm("GET", S + "monitor"); check("monitoring lists processes, models and tables", c == 200 and r["processes"] and r["models"] and any(x["table"] == "eq_request" for x in r["records"]), str(r)[:300]); c, r = adm("GET", f"{S}health?app={app}"); check("guidance names rules without tests", c == 200 and any(x["group"] == "Tests" for x in r["findings"]), str(r)[:300])
 
     section("Timers, email and failover")
     def step(i, kind, name, to, **k): return {"id": i, "uuid": "", "kind": kind, "name": name, "x": 100 * i + 60, "y": 100, "params": [], "outputs": [], "to": [{"to": t, "label": "", "chained": False} for t in to], "rules": [], "defaultTo": None, "assignees": [], "form": None, "sub": None, "multi": None, "timers": [], "conditions": [], "exceptions": [], "terminate": False, **k}
