@@ -8,6 +8,8 @@ create table if not exists pp_object (
 create index if not exists pp_object_rev on pp_object(rev);
 create table if not exists pp_object_version (uuid text not null, version int not null, name text not null, xml text not null, at timestamptz not null default now(), by text not null, primary key (uuid, version));
 create table if not exists pp_member (app text not null, uuid text not null, primary key (app, uuid));
+-- Saved test values and test cases. They belong to this environment and are never exported
+create table if not exists pp_test (uuid text primary key, data jsonb not null);
 create table if not exists pp_override (uuid text not null, key text not null, value text, secret bytea, primary key (uuid, key));
 
 create table if not exists pp_user (username text primary key, password text, first_name text not null default '', last_name text not null default '', email text not null default '',

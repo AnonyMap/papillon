@@ -7,12 +7,12 @@ use crate::store::{self, Obj};
 use crate::App;
 use anyhow::{anyhow, bail, Context, Result};
 use papillon_expr::{eval, functions, refs, Ctx, Env, Value};
-use papillon_package::{lists, new, object, Object};
+use papillon_package::{edit, lists, new, object, Object};
 use papillon_process::Model;
 use serde_json::{json, Value as J};
 
 /// Keys that hold expressions inside an object's data.
-const EXPR: &[&str] = &["definition", "expression", "listExpr", "titleExpr", "filterExpr", "ui", "visible", "context", "header"];
+const EXPR: &[&str] = &["definition", "expression", "listExpr", "titleExpr", "filterExpr", "ui", "visible", "context", "header", "$expr"];
 type Conv<'a> = &'a dyn Fn(&str) -> Result<String>;
 fn convert(j: &mut J, f: Conv) -> Result<()> {
     match j {
@@ -65,6 +65,11 @@ fn detail(h: &PHost, o: &Obj) -> Result<J> {
     if let Some(r) = d["roles"].as_object_mut() { r.remove("public"); }
     j["data"] = d;
     j["level"] = json!(format!("{:?}", level_of(h, o)).to_lowercase());
+    if o.kind == "decision" { if let Some(mut t) = o.data["definition"].as_str().and_then(edit::decision) { convert(&mut t, &show)?; j["table"] = t } }
+    if o.kind == "connectedSystem" {
+        // Which environment values are set, never what a secret is
+        for r in h.c.borrow_mut().query("select key, value from pp_override where uuid=$1", &[&o.uuid])? { j["environment"][r.get::<_, String>(0)] = r.get::<_, Option<String>>(1).map_or(json!({ "set": true }), |v| json!(v)) }
+    }
     if o.kind == "processModel" { let mut m = (*o.model()?).clone(); convert_model(&mut m, &|s, _| show(s))?; j["model"] = serde_json::to_value(&m)?; }
     Ok(j)
 }
@@ -100,6 +105,76 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             c.execute("delete from pp_member where uuid=$1 or app=$1", &[id])?;
             store::audit(&mut **c, &u.username, "delete", id, &o.name)
         })?; js(json!({ "ok": true })) }
+        // Names, inputs and fields, for suggestions while typing
+        ("GET", ["names"]) => tx(app, u, |h| js(json!(h.reg.all().filter(|o| matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "recordType") && level_of(h, o) >= Level::Viewer).map(|o| { let mut j = json!({ "uuid": o.uuid, "kind": o.kind, "name": o.name, "description": o.description });
+            if o.kind == "recordType" { j["fields"] = o.data["fields"].as_array().into_iter().flatten().map(|f| json!({ "name": f["name"], "type": records_short(&f["type"]) })).collect(); j["relationships"] = o.data["relationships"].as_array().into_iter().flatten().map(|r| json!({ "name": r["name"], "target": r["target"] })).collect(); }
+            else if o.kind == "constant" { j["type"] = o.data["type"].clone() }
+            else { j["params"] = o.data["params"].as_array().into_iter().flatten().map(|p| json!({ "name": p["name"], "type": records_short(&p["type"]) })).collect() }
+            j }).collect::<Vec<_>>()))),
+        // Reads expressions without running them
+        ("POST", ["parse"]) => { let j = r.json()?; tx(app, u, |h| js(j["expressions"].as_array().into_iter().flatten().take(2000).map(|x| { let x = x.as_str().unwrap_or(""); if x.trim().is_empty() { return J::Null }
+            match papillon_expr::parse(x) { Err(e) => json!({ "message": e.message, "at": e.span }), Ok(_) => match refs::to_stored(x, "", &*h.reg) { Err(e) => json!({ "message": e.to_string() }), Ok(_) => J::Null } } }).collect())) }
+        ("GET", ["unreferenced"]) => tx(app, u, |h| {
+            // One pass over every object's XML, noting each id it names, rather than searching for every object in every other
+            let mut named = std::collections::HashSet::new();
+            for o in h.reg.all().filter(|o| o.kind != "application") { named.extend(o.xml.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')).filter(|w| w.len() >= 16 && *w != o.uuid)) }
+            js(json!(h.reg.all().filter(|o| !matches!(o.kind.as_str(), "application" | "datatype") && !named.contains(o.uuid.as_str()) && level_of(h, o) >= Level::Viewer).map(|o| &o.uuid).collect::<Vec<_>>()))
+        }),
+        ("GET", ["deleted"]) => tx(app, u, |h| {
+            let rows = h.c.borrow_mut().query("select * from pp_object where deleted order by updated_at desc limit 500", &[])?;
+            js(rows.iter().map(|r| (store::ObjInner::from_row(r), r)).filter(|(o, _)| h.can(o) >= Level::Admin).map(|(o, r)| { let mut j = card(&o); j["at"] = json!(r.get::<_, chrono::DateTime<chrono::Utc>>("updated_at")); j }).collect())
+        }),
+        ("POST", ["deleted", id]) => { let j = r.json()?; tx(app, u, |h| {
+            let row = h.c.borrow_mut().query_opt("select * from pp_object where uuid=$1 and deleted", &[id])?;
+            let Some(o) = row.map(|r| store::ObjInner::from_row(&r)).filter(|o| h.can(o) >= Level::Admin) else { return deny(404, "This object isn't among the deleted ones") };
+            check_name(h, &o.kind, &o.name, &o.uuid)?;
+            if o.kind == "site" && h.reg.named_site(o.data["urlStub"].as_str().unwrap_or("")).is_some() { bail!("Another site now uses this site's address") }
+            let a = j["app"].as_str().unwrap_or("");
+            if !a.is_empty() { need(h, a, Level::Editor)?; }
+            let mut c = h.c.borrow_mut();
+            store::save(&mut **c, &o.object(), &u.username, None)?;
+            if !a.is_empty() { c.execute("insert into pp_member values ($1,$2) on conflict do nothing", &[&a, &id])?; }
+            store::audit(&mut **c, &u.username, "undelete", id, &o.name)
+        })?; js(json!({ "ok": true })) }
+        ("POST", ["objects", id, "duplicate"]) => { let j = r.json()?; let v = tx(app, u, |h| duplicate(h, id, &j))?; js(json!({ "uuid": v })) }
+        ("GET", ["objects", id, "versions", v]) => tx(app, u, |h| {
+            let (o, v) = (need(h, id, Level::Viewer)?, v.parse::<i32>().unwrap_or(0));
+            if v == o.version { return js(detail(h, &o)?) }
+            let x: String = h.c.borrow_mut().query_opt("select xml from pp_object_version where uuid=$1 and version=$2", &[id, &v])?.context("That version isn't kept")?.get(0);
+            js(detail(h, &store::ObjInner::of(papillon_package::parse_object(&o.path, &x)?, v))?)
+        }),
+        ("GET", ["objects", id, "tests"]) => tx(app, u, |h| { need(h, id, Level::Viewer)?; js(h.c.borrow_mut().query_opt("select data from pp_test where uuid=$1", &[id])?.map_or(json!({ "cases": [] }), |r| r.get(0))) }),
+        ("PUT", ["objects", id, "tests"]) => { let j = r.json()?; if !j["cases"].is_array() || r.body.len() > 2 << 20 { return deny(400, "Send the test cases as a list") } tx(app, u, |h| { need(h, id, Level::Editor)?; h.c.borrow_mut().execute("insert into pp_test values ($1,$2) on conflict (uuid) do update set data=$2", &[id, &j])?; Ok(()) })?; js(json!({ "ok": true })) }
+        ("POST", ["objects", id, "run"]) => {
+            // Runs the object as it is being edited. Database changes are undone; requests to other systems are not
+            let j = r.json()?;
+            let h = PHost::new(app, app.pool.get()?, u.clone())?;
+            h.begin()?;
+            let o = need(&h, id, Level::Viewer)?;
+            if o.kind == "integration" && level_of(&h, &o) < Level::Editor { return deny(403, "Only people who can edit this integration can send test requests") }
+            let o = if ["change", "lists", "table", "config"].iter().any(|k| j[*k].is_object()) { store::ObjInner::of(edited(&h, &o, &j)?, o.version) } else { o };
+            let args = given(&h, &j["inputs"])?;
+            let t = std::time::Instant::now();
+            let v = if o.kind == "integration" { h.integration(&o, &args)? } else {
+                let env = Env::root();
+                for (k, v) in &args { env.set("ri", k, v.clone()) }
+                Ctx::new(&h).run(o.data["definition"].as_str().or(o.data["expression"].as_str()).context("This object can't be run")?, &env)?
+            };
+            js(json!({ "value": v.to_plain_json(), "text": v.to_text(), "type": v.type_name(), "ms": t.elapsed().as_secs_f64() * 1000.0 }))
+        }
+        ("POST", ["objects", id, "start"]) => { let j = r.json()?; let n = tx(app, u, |h| {
+            let o = need(h, id, Level::Editor)?;
+            if o.kind != "processModel" { bail!("Only process models can be started") }
+            let s = crate::proc::start(h, &o, &given(h, &j["inputs"])?, None)?;
+            store::audit(&mut **h.c.borrow_mut(), &u.username, "debug-start", id, &format!("process {}", s.id))?;
+            Ok(s.id)
+        })?; js(json!({ "id": n })) }
+        ("GET", ["process", id]) => tx(app, u, |h| {
+            let r = h.c.borrow_mut().query_opt("select name,status,state,pvs,model,initiator from pp_process where id=$1", &[&id.parse::<i64>().unwrap_or(0)])?;
+            // Process data can be private, so only whoever started it and administrators can look
+            let Some(r) = r.filter(|r| u.admin() || r.get::<_, String>(5).eq_ignore_ascii_case(&u.username)) else { return deny(404, "This process doesn't exist, or someone else started it") };
+            js(json!({ "name": r.get::<_, String>(0), "status": r.get::<_, String>(1), "state": r.get::<_, J>(2), "variables": r.get::<_, J>(3), "model": r.get::<_, String>(4) }))
+        }),
         ("GET", ["objects", id, "xml"]) => tx(app, u, |h| { let o = need(h, id, Level::Viewer)?; Ok(Resp::text(o.xml.clone())) }),
         ("GET", ["objects", id, "versions"]) => tx(app, u, |h| { need(h, id, Level::Viewer)?; js(json!(h.c.borrow_mut().query("select version,at,by from pp_object_version where uuid=$1 order by version desc limit 100", &[id])?.iter().map(|r| json!({ "version": r.get::<_, i32>(0), "at": r.get::<_, chrono::DateTime<chrono::Utc>>(1), "by": r.get::<_, String>(2) })).collect::<Vec<_>>())) }),
         ("POST", ["objects", id, "restore"]) => { let v = r.json()?["version"].as_i64().unwrap_or(0) as i32; let n = tx(app, u, |h| { let o = need(h, id, Level::Editor)?; let x: String = h.c.borrow_mut().query_opt("select xml from pp_object_version where uuid=$1 and version=$2", &[id, &v])?.context("That version isn't kept")?.get(0); Ok(store::save_xml(&mut **h.c.borrow_mut(), &o.path, &x, &u.username, None)?.1) })?; js(json!({ "version": n })) }
@@ -117,7 +192,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let src = refs::to_stored(j["expression"].as_str().unwrap_or(""), "", &*h.reg)?;
             let env = Env::root();
             let ctx = Ctx::new(&h);
-            for (k, v) in j["inputs"].as_object().into_iter().flatten() { let x = v["expr"].as_str().unwrap_or(""); let x = if x.trim().is_empty() { Value::Null } else { ctx.run(&refs::to_stored(x, "", &*h.reg)?, &Env::root()).map_err(|e| anyhow!("Input {k}: {e}"))? }; env.set("ri", k, x.cast(crate::records::short(v["type"].as_str().unwrap_or("Any Type"))).unwrap_or(x.clone())) }
+            for (k, v) in given(&h, &j["inputs"])? { env.set("ri", &k, v) }
             let t = std::time::Instant::now();
             let v = ctx.run(&src, &env)?;
             js(json!({ "value": v.to_plain_json(), "text": v.to_text(), "type": v.type_name(), "ms": t.elapsed().as_secs_f64() * 1000.0 }))
@@ -137,6 +212,64 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("POST", ["apps", a, "members"]) => { let j = r.json()?; tx(app, u, |h| { need(h, a, Level::Editor)?; let m = j["uuid"].as_str().unwrap_or(""); need(h, m, Level::Viewer)?; if j["remove"] == true { h.c.borrow_mut().execute("delete from pp_member where app=$1 and uuid=$2", &[a, &m])?; } else { h.c.borrow_mut().execute("insert into pp_member values ($1,$2) on conflict do nothing", &[a, &m])?; } Ok(()) })?; js(json!({ "ok": true })) }
         _ => deny(404, "Not found"),
     }
+}
+
+fn records_short(t: &J) -> String { let t = t.as_str().unwrap_or(""); let list = t.ends_with("?list"); let n = crate::records::short(t); let n = match n { "string" => "Text", "int" => "Integer", "double" => "Decimal", "boolean" => "Boolean", "date" => "Date", "dateTime" | "Datetime" => "DateTime", "time" => "Time", "Variant" | "" => "Any Type", n => n }; if list { format!("{n} list") } else { n.into() } }
+/// Test inputs: each value is an expression, cast to the input's type.
+fn given(h: &PHost, j: &J) -> Result<papillon_expr::value::Fields> {
+    let ctx = Ctx::new(h);
+    j.as_object().into_iter().flatten().map(|(k, v)| {
+        let x = v["expr"].as_str().unwrap_or("");
+        let x = if x.trim().is_empty() { Value::Null } else { ctx.run(&refs::to_stored(x, "", &*h.reg)?, &Env::root()).map_err(|e| anyhow!("Input {k}: {e}"))? };
+        Ok((k.clone(), x.cast(crate::records::short(v["type"].as_str().unwrap_or("Any Type"))).unwrap_or(x)))
+    }).collect()
+}
+
+/// Copies the last saved version under a new name, with new UUIDs for it and everything it defines.
+fn duplicate(h: &PHost, id: &str, j: &J) -> Result<String> {
+    let o = need(h, id, Level::Viewer)?;
+    let s = |k: &str| j[k].as_str().unwrap_or("").trim();
+    let (name, app) = (s("name"), s("app"));
+    if !matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "connectedSystem" | "recordType" | "processModel" | "site" | "webApi" | "report") { bail!("This type of object can't be duplicated yet") }
+    check_name(h, &o.kind, name, "")?;
+    if !app.is_empty() { need(h, app, Level::Editor)?; }
+    if let Some(p) = &o.parent { if h.reg.get(p).is_some() { need(h, p, Level::Editor)?; } }
+    let mut old = vec![o.uuid.clone()];
+    if !o.pkg_version.is_empty() { old.push(o.pkg_version.clone()) }
+    for k in ["fields", "relationships", "actions", "pages"] { old.extend(o.data[k].as_array().into_iter().flatten().filter_map(|x| x["uuid"].as_str()).filter(|u| !u.is_empty()).map(String::from)) }
+    if o.kind == "processModel" { old.extend(o.model()?.nodes.iter().map(|n| n.uuid.clone()).filter(|u| !u.is_empty())) }
+    old.sort(); old.dedup();
+    // Longest first, so one id that starts with another isn't cut in half
+    old.sort_by_key(|u| std::cmp::Reverse(u.len()));
+    let mut x = o.xml.clone();
+    let mut uuid = String::new();
+    for u in old { let n = new::id(); x = x.replace(&u, &n); if u == o.uuid { uuid = n } }
+    let path = o.path.replace(&o.uuid, &uuid);
+    let path = if path == o.path { format!("{}/{uuid}.xml", o.path.split('/').next().unwrap_or("content")) } else { path };
+    let copy = papillon_package::parse_object(&path, &x)?;
+    let mut c = object::Change { name: Some(name.into()), ..Default::default() };
+    if j["description"].is_string() { c.description = Some(s("description").into()) }
+    if matches!(o.kind.as_str(), "site" | "webApi") {
+        let u = s("url");
+        if u.is_empty() || !u.chars().all(|c| c.is_ascii_alphanumeric() || "-_/".contains(c)) { bail!("Give the copy its own web address, using letters, numbers and -") }
+        if o.kind == "site" && h.reg.named_site(u).is_some() { bail!("Another site already uses this address") }
+        c.fields.insert(if o.kind == "site" { "urlStub" } else { "urlAlias" }.into(), u.into());
+    }
+    if o.kind == "processModel" { let mut m = papillon_process::parse(&x)?; m.name = name.into(); if let Some(d) = &c.description { m.description = d.clone() } x = papillon_process::write(&x, &m)? } else { x = object::apply(&copy, &c)? }
+    let mut copy = papillon_package::parse_object(&path, &x)?;
+    if copy.uuid != uuid { bail!("This object couldn't be copied safely") }
+    if !h.user.admin() { x = own(h, &copy, &x)?; copy = papillon_package::parse_object(&path, &x)?; }
+    store::save(&mut **h.c.borrow_mut(), &copy, &h.user.username, None)?;
+    if !app.is_empty() { h.c.borrow_mut().execute("insert into pp_member values ($1,$2) on conflict do nothing", &[&app, &uuid])?; }
+    store::audit(&mut **h.c.borrow_mut(), &h.user.username, "duplicate", &uuid, &format!("from {}", o.name))?;
+    Ok(uuid)
+}
+/// Adds this person to the object's administrators, keeping everyone already there.
+fn own(h: &PHost, o: &Object, xml: &str) -> Result<String> {
+    let Some((role, v)) = o.data["roles"].as_object().and_then(|m| m.iter().find(|(k, _)| { let k = k.to_lowercase(); k.contains("admin") && !k.starts_with("deny") })) else { return Ok(xml.into()) };
+    let mut users: Vec<String> = serde_json::from_value(v["users"].clone()).unwrap_or_default();
+    if !users.iter().any(|u| u.eq_ignore_ascii_case(&h.user.username)) { users.push(h.user.username.clone()) }
+    object::set_roles(xml, &json!({ role: { "users": users, "groups": v["groups"] } }))
 }
 
 fn refs_of(o: &Obj) -> Vec<String> {
@@ -188,11 +321,13 @@ fn create(h: &PHost, j: &J) -> Result<String> {
             let x = match first { Some(t) => object::apply(&papillon_package::parse_object(&p, &x)?, &object::Change { fields: [("titleExpr".to_string(), format!("rv!record[#\"{}{u}/{t}\"]", store::FIELD))].into(), ..Default::default() })?, None => x };
             (u, p, x)
         }
+        "connectedSystem" => new::object(&new::Spec { kind, name, description: desc, parent: "", expression: "", ty: "", values: &[], params: &[], url: s("baseUrl"), method: "" })?,
+        "integration" => { let (u, p, x) = new::object(&new::Spec { kind, name, description: desc, parent: s("parent"), expression: "", ty: "", values: &[], params: &params, url: "", method: "" })?; let cs = s("connectedSystem"); if !cs.is_empty() { need(h, cs, Level::Viewer)?; } let x = edit::integration(&x, &json!({ "connectedSystem": cs }))?; (u, p, x) }
         _ => new::object(&new::Spec { kind, name, description: desc, parent: s("parent"), expression: &expr, ty: s("type"), values: &values, params: &params, url: s("url"), method: if s("method").is_empty() { "GET" } else { s("method") } })?,
     };
     // Whoever creates something can manage it
     let o = papillon_package::parse_object(&path, &xml)?;
-    if !h.user.admin() { if let Some(role) = o.data["roles"].as_object().and_then(|m| m.keys().find(|k| { let k = k.to_lowercase(); k.contains("admin") && !k.starts_with("deny") })) { xml = object::set_roles(&xml, &json!({ role: { "users": [h.user.username] } }))? } }
+    if !h.user.admin() { xml = own(h, &o, &xml)? }
     let (o, _) = store::save_xml(&mut **h.c.borrow_mut(), &path, &xml, &h.user.username, None)?;
     if !app_id.is_empty() { h.c.borrow_mut().execute("insert into pp_member values ($1,$2) on conflict do nothing", &[&app_id, &u])?; }
     after(h, &o)?;
@@ -213,8 +348,34 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
     let o = need(h, id, Level::Editor)?;
     if o.xml.is_empty() { bail!("Built-in groups are managed in the admin console") }
     let expect = j["version"].as_i64().context("Send the version you edited")? as i32;
-    if !["change", "lists", "model", "roles"].iter().any(|k| j[*k].is_object()) { bail!("Nothing to save: send a change, lists, model or roles object") }
-    let old = exprs(&o);
+    if !["change", "lists", "model", "roles", "table", "config", "secrets"].iter().any(|k| j[*k].is_object()) { bail!("Nothing to save: send a change, lists, model, table, config or roles object") }
+    let mut obj = edited(h, &o, j)?;
+    if let Some(mut r) = j["roles"].as_object().cloned() {
+        if level_of(h, &o) < Level::Admin { return deny(403, "Only people with administrator rights on this object can change its security") }
+        r.remove("public");
+        let x = object::set_roles(&obj.xml, &J::Object(r))?;
+        obj = papillon_package::parse_object(&obj.path, &x)?;
+    }
+    if obj.uuid != o.uuid { bail!("The object's identity changed unexpectedly, so it wasn't saved") }
+    let v = store::save(&mut **h.c.borrow_mut(), &obj, &h.user.username, Some(expect))?;
+    if o.kind == "connectedSystem" {
+        let key = h.app.cfg.get("secret.key");
+        let mut c = h.c.borrow_mut();
+        // A stored password must not follow the address to another server
+        let host = |u: &J| u["shared"]["baseUrl"].as_str().unwrap_or("").split('/').take(3).collect::<Vec<_>>().join("/").to_lowercase();
+        if host(&o.data) != host(&obj.data) { for k in ["password", "apiKeyValue"] { store::set_override(&mut **c, key, id, k, None)? } }
+        for (k, v) in j["secrets"].as_object().into_iter().flatten() {
+            if !matches!(k.as_str(), "username" | "password" | "apiKeyName" | "apiKeyValue") { bail!("{k} isn't a connected system setting") }
+            store::set_override(&mut **c, key, id, k, v.as_str())?;
+            store::audit(&mut **c, &h.user.username, "connected-system-secret", id, k)?;
+        }
+    }
+    after(h, &obj)?;
+    Ok(v)
+}
+/// Applies an edit without saving it.
+fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
+    let old = exprs(o);
     let conv = |s: &str| -> Result<String> {
         let t = refs::to_stored(s, &old, &*h.reg)?;
         // Text the server can't read stays as it was rather than being saved broken
@@ -226,6 +387,9 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
     if j["change"].is_object() {
         let mut c: object::Change = serde_json::from_value(j["change"].clone()).context("Couldn't read the changes")?;
         if let Some(n) = &c.name { check_name(h, &o.kind, n, &o.uuid)? }
+        if o.kind == "site" { if let Some(u) = c.fields.get("urlStub") { if u.is_empty() || !u.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { bail!("Use letters, numbers and - in the web address") } if h.reg.named_site(u).is_some_and(|x| x.uuid != o.uuid) { bail!("Another site already uses this address") } } }
+        // Moving into a folder can pass its security on, so it needs rights on that folder too
+        if let Some(p) = c.fields.get("parentUuid").filter(|p| o.parent.as_deref() != Some(p.as_str())) { if need(h, p, Level::Editor)?.kind != "rulesFolder" { bail!("Choose a rule folder") } if *p == o.uuid { bail!("A folder can't be inside itself") } }
         if let Some(e) = &mut c.expression { *e = conv(e)? }
         for (k, v) in c.fields.iter_mut() { if k.ends_with("Expr") { *v = conv(v)? } }
         let x = object::apply(&obj, &c)?;
@@ -255,14 +419,22 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
         let x = papillon_process::write(&obj.xml, &m)?;
         reparse(x, &mut obj)?;
     }
-    if let Some(mut r) = j["roles"].as_object().cloned() {
-        if level_of(h, &o) < Level::Admin { return deny(403, "Only people with administrator rights on this object can change its security") }
-        r.remove("public");
-        let x = object::set_roles(&obj.xml, &J::Object(r))?;
+    if j["table"].is_object() {
+        if o.kind != "decision" { bail!("This isn't a decision") }
+        let mut t = j["table"].clone();
+        convert(&mut t, &conv)?;
+        let x = edit::set_decision(&obj, &t)?;
         reparse(x, &mut obj)?;
     }
-    if obj.uuid != o.uuid { bail!("The object's identity changed unexpectedly, so it wasn't saved") }
-    let v = store::save(&mut **h.c.borrow_mut(), &obj, &h.user.username, Some(expect))?;
-    after(h, &obj)?;
-    Ok(v)
+    if j["config"].is_object() {
+        let mut c = j["config"].clone();
+        convert(&mut c, &conv)?;
+        let x = match o.kind.as_str() {
+            "integration" => { if let Some(cs) = c["connectedSystem"].as_str().filter(|c| !c.is_empty() && o.data["connectedSystem"] != **c) { need(h, cs, Level::Viewer)?; } edit::integration(&obj.xml, &c)? }
+            "connectedSystem" => edit::connected_system(&obj.xml, &c)?,
+            _ => bail!("This object has no such settings"),
+        };
+        reparse(x, &mut obj)?;
+    }
+    Ok(obj)
 }

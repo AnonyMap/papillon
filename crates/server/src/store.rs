@@ -13,7 +13,9 @@ pub struct ObjInner { pub uuid: String, pub kind: String, pub name: String, pub 
 pub type Obj = Arc<ObjInner>;
 
 impl ObjInner {
-    fn from_row(r: &postgres::Row) -> Obj { Arc::new(ObjInner { uuid: r.get("uuid"), kind: r.get("kind"), name: r.get("name"), description: r.get("description"), parent: r.get("parent"), data: r.get("data"), xml: r.get("xml"), path: r.get("path"), version: r.get("version"), pkg_version: r.get("pkg_version"), rule: OnceLock::new(), model: OnceLock::new() }) }
+    pub fn from_row(r: &postgres::Row) -> Obj { Arc::new(ObjInner { uuid: r.get("uuid"), kind: r.get("kind"), name: r.get("name"), description: r.get("description"), parent: r.get("parent"), data: r.get("data"), xml: r.get("xml"), path: r.get("path"), version: r.get("version"), pkg_version: r.get("pkg_version"), rule: OnceLock::new(), model: OnceLock::new() }) }
+    /// An object that isn't (or isn't yet) the stored one, such as an older version or an unsaved edit.
+    pub fn of(o: Object, version: i32) -> Obj { Arc::new(ObjInner { uuid: o.uuid, kind: o.kind, name: o.name, description: o.description, parent: o.parent, data: o.data, xml: o.xml, path: o.path, version, pkg_version: o.version, rule: OnceLock::new(), model: OnceLock::new() }) }
     /// Rules, interfaces, constants, decisions and integrations, ready to call.
     pub fn rule(&self) -> Option<Arc<RuleDef>> {
         self.rule.get_or_init(|| {
@@ -170,6 +172,14 @@ pub fn save_xml(c: &mut impl postgres::GenericClient, path: &str, xml: &str, use
     let o = papillon_package::parse_object(path, xml).context("The result wouldn't be a valid object")?;
     let v = save(c, &o, user, expect)?;
     Ok((o, v))
+}
+/// Sets or clears a value that belongs to this environment only. Secrets are encrypted.
+pub fn set_override(c: &mut impl postgres::GenericClient, key: &str, uuid: &str, name: &str, v: Option<&str>) -> Result<()> {
+    let Some(v) = v.filter(|v| !v.is_empty()) else { c.execute("delete from pp_override where uuid=$1 and key=$2", &[&uuid, &name])?; return Ok(()) };
+    let hide = matches!(name, "password" | "apiKeyValue" | "clientSecret");
+    let (plain, sec) = if hide { (None, Some(crate::auth::encrypt(key, v)?)) } else { (Some(v), None) };
+    c.execute("insert into pp_override values ($1,$2,$3,$4) on conflict (uuid,key) do update set value=$3, secret=$4", &[&uuid, &name, &plain, &sec])?;
+    Ok(())
 }
 pub fn audit(c: &mut impl postgres::GenericClient, user: &str, action: &str, target: &str, detail: &str) -> Result<()> { c.execute("insert into pp_audit(username,action,target,detail) values ($1,$2,$3,$4)", &[&user, &action, &target, &detail])?; Ok(()) }
 

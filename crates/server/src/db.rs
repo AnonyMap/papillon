@@ -5,7 +5,7 @@ use r2d2_postgres::PostgresConnectionManager;
 
 pub type Pool = r2d2::Pool<PostgresConnectionManager<NoTls>>;
 pub type Conn = r2d2::PooledConnection<PostgresConnectionManager<NoTls>>;
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 pub fn pool(c: &Config) -> Result<Pool> {
     r2d2::Pool::builder().max_size(c.int("db.pool") as u32).connection_timeout(std::time::Duration::from_secs(10)).build(PostgresConnectionManager::new(c.pg(), NoTls))

@@ -33,9 +33,9 @@ The XML is the source of truth. Papillon stores each file as it arrived, and an 
 | Site, Web API | yes | yes | yes |
 | Group, folder, document, application | yes | yes | yes |
 | Data type, data store | yes | yes | view |
-| Connected system, integration | yes | HTTP only | view |
-| Decision | yes | yes | view |
-| Report | yes | in sites | view |
+| Connected system, integration | yes | HTTP only | HTTP, except bodies in several parts |
+| Decision | yes | yes | yes |
+| Report | yes | in sites | yes |
 | Feed, translation set, portal, AI skill | yes | no | no |
 
 Process steps that run: start, end, AND/OR/XOR gateways, timers, script task, user input task, subprocess, start process, send email, call integration, write and delete records, write to and delete from a data store.
@@ -57,6 +57,9 @@ We couldn't confirm these. If one is wrong, please open an issue with an example
 - A query parameter missing from a Web API request reads as null.
 - A filter with a null value and no `applyWhen` is an error.
 - A step with several incoming flows runs once for each flow that arrives. An AND gateway, and a complex gateway without a join setting, waits for all of them.
+
+- Decisions Studio writes name comparisons `NOT_EQUALS`, `LESS_THAN` and so on. The exports we found used only a few of them.
+- The order and spelling of settings in new objects follow public exports. Appian may want some that we leave out.
 
 ## Sources
 

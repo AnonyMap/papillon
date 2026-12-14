@@ -38,3 +38,40 @@ test('moves and removes', () => {
   const r = S.remove(form, at(form, 'a!sectionLayout(')); assert.ok(!r.includes('sectionLayout')); S.parse(r).forEach(g => assert.ok(g.close >= g.open));
 });
 test('server positions are bytes', () => { const s = 'é😀"x"', i = S.byteIndex(s); assert.equal(s.slice(i(6)), '"x"'); });
+
+test('moving a component keeps everything else', () => {
+  const src = '{\n  a!sectionLayout(\n    label: "A",\n    contents: {\n      a!textField(label: "x"),\n      a!textField(label: "y")\n    }\n  ),\n  a!cardLayout(\n    contents: {}\n  )\n}';
+  const at = t => { const i = src.indexOf(t); return S.components(src).find(c => c.s <= i && c.e > i && S.components(src).every(d => d === c || d.s <= c.s || d.e > c.e || d.s > i)); };
+  const x = S.components(src).find(c => src.slice(c.s, c.e) === 'a!textField(label: "x")'), card = S.components(src).find(c => c.name === 'cardLayout'), y = S.components(src).find(c => src.slice(c.s, c.e) === 'a!textField(label: "y")');
+  const into = S.relocate(src, [x.s, x.e], [card.s, card.e], 'in', 'contents');
+  assert.equal(S.components(into.src).length, 4); assert.equal(into.src.slice(into.at, into.at + 23), 'a!textField(label: "x")'); assert.match(into.src, /a!cardLayout\(\n    contents: \{\n\s+a!textField\(label: "x"\)/);
+  const after = S.relocate(src, [x.s, x.e], [y.s, y.e], 'after'); assert.ok(after.src.indexOf('"y"') < after.src.indexOf('"x"')); assert.equal(after.src.slice(after.at, after.at + 23), 'a!textField(label: "x")');
+  const before = S.relocate(src, [y.s, y.e], [x.s, x.e], 'before'); assert.ok(before.src.indexOf('"y"') < before.src.indexOf('"x"')); assert.equal(before.src.slice(before.at, before.at + 23), 'a!textField(label: "y")');
+  const out = S.relocate(src, [card.s, card.e], [x.s, x.e], 'before'); assert.equal(out.src.slice(out.at, out.at + 12), 'a!cardLayout'); assert.equal(S.components(out.src).length, 4);
+  const sec = S.components(src)[0]; assert.equal(S.relocate(src, [sec.s, sec.e], [x.s, x.e], 'after'), null, 'not into itself');
+  assert.equal(at('"x"').name, 'textField');
+});
+test('local variables', () => {
+  let s = S.setLocal('a!textField(label: "é local!a")', null, 'a', '1'); assert.deepEqual(S.locals(s).map(v => [v.name, v.value]), [['a', '1']]);
+  s = S.setLocal(s, null, 'b', 'local!a + 1'); assert.deepEqual(S.locals(s).map(v => v.name), ['a', 'b']);
+  s = S.setLocal(s, 'a', 'first', '2'); assert.match(s, /local!b: local!first \+ 1/); assert.match(s, /"é local!a"/, 'text is left alone');
+  s = S.setLocal(s, 'b'); assert.deepEqual(S.locals(s).map(v => v.name), ['first']);
+  assert.equal(S.locals('rule!x()'), null);
+});
+test('formatting changes only white space', () => {
+  const strip = s => s.replace(/"(?:[^"]|"")*"|\s+/g, m => m[0] === '"' ? m : '');
+  for (const s of ['if(ri!a=1,-2,{1,2 ,3})', 'a!localVariables(local!a:"x, (y",/* why */ local!b , a!textField(label:local!a&"é",value:ri!rec[\'recordType!A b.fields.c\'],saveInto:{ri!x,a!save(local!b,save!value)},showWhen:and(not(isnull(ri!x)),ri!n>=10%)))', '{}', 'ri!a.b[1].c', '/* only */', '1+2*-3', 'a!map(a: 1, /* note */\n b: 2)', 'fn!sum(_, 2)', 'broken(', '"unclosed', 'a!x(1,)', 'x(a, b) /* end */', 'recordType!{12-a}Case.fields.{3-b}t']) {
+    const f = S.format(s); assert.equal(strip(f), strip(s), s); assert.equal(S.format(f), f, 'settles: ' + s);
+  }
+  assert.equal(S.format('if(ri!a=1,-2,{1,2 ,3})'), 'if(ri!a = 1, -2, {1, 2, 3})');
+  assert.equal(S.format('a!formLayout(label:"A long enough label to wrap",contents:{a!textField(label:"Name of the thing",value:ri!name)})'), 'a!formLayout(\n  label: "A long enough label to wrap",\n  contents: {a!textField(label: "Name of the thing", value: ri!name)}\n)');
+});
+test('finding the call around the cursor', () => {
+  const s = 'a!textField(label: "x", value: upper(ri!a, '; const c = S.callAt(s, s.length); assert.equal(c.name, 'upper'); assert.equal(c.index, 1);
+  const t = 'a!textField(label: "x", val)'; const d = S.callAt(t, t.length - 1); assert.deepEqual([d.name, d.used, d.inName], ['a!textField', ['label'], true]);
+});
+
+test('several arguments are set together', () => {
+  const src = '{a!x(label: "a", value: null, saveInto: {}), a!y(value: 1)}';
+  assert.equal(S.setArgs(src, [1, src.indexOf(', a!y')], { value: 'ri!longName', saveInto: 'ri!longName', extra: '2' }), '{a!x(label: "a", value: ri!longName, saveInto: ri!longName, extra: 2), a!y(value: 1)}');
+});

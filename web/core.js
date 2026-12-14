@@ -54,6 +54,37 @@ export function dialog(title, body, buttons = [], cls = '') {
 }
 export const confirmBox = (title, text, label = 'Continue') => new Promise(ok => { const d = dialog(title, h('p', {}, text), [['Cancel', () => ok(false)], [label, () => ok(true), 'danger']]); d.el.addEventListener('close', () => ok(false)); });
 
+/**
+ * Opens a menu under a button, or at {x, y}. Items: [icon, label, action, options]; null draws a line.
+ * An item without an action can't be chosen. Arrow keys move, Escape closes.
+ */
+export function popMenu(at, items) {
+  document.querySelector('.ctx')?._close();
+  const from = document.activeElement, box = h('div', { class: 'ctx', role: 'menu' }, items.filter(i => i !== false && i !== undefined).map(i => i === null ? h('hr', {}) : typeof i === 'string' ? h('div', { class: 'ctx-h' }, i) : h('button', { type: 'button', role: 'menuitem', disabled: !i[2], class: i[3]?.danger ? 'danger' : '', onclick: e => { close(true); act(i[2])(e); } }, i[0] ? icon(i[0]) : h('span', { class: 'icon' }), h('span', { class: 'grow' }, i[1]), i[3]?.key && h('kbd', {}, i[3].key))));
+  const close = back => { box.remove(); removeEventListener('pointerdown', away, true); removeEventListener('resize', close); if (back === true) from?.focus?.(); };
+  const away = e => { if (!box.contains(e.target)) close(); };
+  box._close = close; (at.closest?.('dialog') || document.body).append(box);
+  const r = at.getBoundingClientRect?.() || { left: at.x, right: at.x, top: at.y, bottom: at.y }, w = box.offsetWidth, t = box.offsetHeight;
+  box.style.left = Math.max(6, Math.min(r.left, innerWidth - w - 8)) + 'px'; box.style.top = (r.bottom + t + 8 > innerHeight && r.top > t ? r.top - t - 4 : Math.min(r.bottom + 4, Math.max(6, innerHeight - t - 8))) + 'px';
+  box.onkeydown = e => { const b = [...box.querySelectorAll('button:not(:disabled)')], i = b.indexOf(document.activeElement); if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); b[(i + (e.key === 'ArrowDown' ? 1 : -1) + b.length) % b.length]?.focus(); } else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); close(true); } };
+  setTimeout(() => addEventListener('pointerdown', away, true)); addEventListener('resize', close); box.querySelector('button:not(:disabled)')?.focus();
+}
+/** A drag handle that changes a pane's width and remembers it. `side` is the edge of the pane it sits on. */
+export function splitter(pane, key, side, min = 180, max = 640) {
+  const set = w => { pane.style.width = Math.max(min, Math.min(max, w)) + 'px'; };
+  const saved = +localStorage.getItem('pp-' + key); if (saved) set(saved);
+  const e = h('div', { class: 'split', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': 'Resize', tabindex: 0 });
+  const keep = () => { localStorage.setItem('pp-' + key, pane.offsetWidth); dispatchEvent(new Event('resize')); };
+  e.onpointerdown = d => { d.preventDefault(); const x = d.clientX, w = pane.offsetWidth; e.setPointerCapture(d.pointerId); e.onpointermove = m => set(w + (m.clientX - x) * (side === 'right' ? 1 : -1)); e.onpointerup = () => { e.onpointermove = null; keep(); }; };
+  e.onkeydown = k => { const d = { ArrowLeft: -20, ArrowRight: 20 }[k.key]; if (d) { k.preventDefault(); set(pane.offsetWidth + d * (side === 'right' ? 1 : -1)); keep(); } };
+  return e;
+}
+/** Undo and redo over text snapshots. `get` reads the state; `put` restores one. */
+export function undoStack(get, put, onchange) {
+  const past = [], future = []; let now = get();
+  const move = (a, b) => { if (!a.length) return; b.push(now); now = a.pop(); put(now); onchange?.(); };
+  return { record() { const s = get(); if (s === now) return; past.push(now); if (past.length > 200) past.shift(); now = s; future.length = 0; onchange?.(); }, undo: () => move(past, future), redo: () => move(future, past), get canUndo() { return past.length > 0; }, get canRedo() { return future.length > 0; } };
+}
 let n = 0;
 export const uid = () => 'i' + ++n;
 /** A labelled control for Papillon's own screens. */
@@ -69,17 +100,21 @@ export function table(heads, rows, empty = 'Nothing here yet.') {
 
 // Line icons drawn for Papillon, 24 x 24
 const I = {
+  external: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6', undo: 'M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3', redo: 'M15 14l5-5-5-5M20 9H10a6 6 0 000 12h3', eye: 'M2 12c3-5 6-7 10-7s7 2 10 7c-3 5-6 7-10 7s-7-2-10-7zM12 9a3 3 0 100 6 3 3 0 000-6z', desktop: 'M3 4h18v12H3zM12 16v4M8 20h8', dots: 'M12 5v.5M12 12v.5M12 19v.5', tag: 'M4 4h8l8 8-8 8-8-8zM8 8v.5', grip: 'M9 5v.5M9 12v.5M9 19v.5M15 5v.5M15 12v.5M15 19v.5', columns: 'M4 5h16v14H4zM12 5v14', section: 'M4 5h16M4 9h10M4 14h16v5H4z', card: 'M4 6h16v12H4zM4 10h16', toggle: 'M8 7h8a5 5 0 010 10H8A5 5 0 018 7zM8 10a2 2 0 100 4 2 2 0 000-4z', radio: 'M12 4a8 8 0 100 16 8 8 0 000-16zM12 10a2 2 0 100 4 2 2 0 000-4z', checkbox: 'M5 5h14v14H5zM9 12l2 2 4-4', text: 'M5 6h14M12 6v13M9 19h6', number: 'M9 4L7 20M17 4l-2 16M4 9h16M3 15h16', database: 'M5 6c0-3 14-3 14 0v12c0 3-14 3-14 0zM5 6c0 3 14 3 14 0M5 12c0 3 14 3 14 0', globe: 'M12 4a8 8 0 100 16 8 8 0 000-16zM4 12h16M12 4c5 5 5 11 0 16M12 4c-5 5-5 11 0 16', key: 'M8 11a4 4 0 100 8 4 4 0 000-8zM11 12l8-8M16 7l3 3', pie: 'M12 4v8h8a8 8 0 11-8-8zM15 3a7 7 0 016 6h-6z', 'line-up': 'M4 19h16M5 15l4-5 4 3 6-8', archive: 'M4 5h16v4H4zM6 9v10h12V9M10 13h4',
   times: 'M6 6l12 12M18 6L6 18', check: 'M5 13l4 4L19 7', plus: 'M12 5v14M5 12h14', minus: 'M5 12h14', search: 'M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l4 4', pencil: 'M4 20l1-4L16 5l3 3L8 19z', trash: 'M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13',
   'arrow-left': 'M19 12H5M11 6l-6 6 6 6', 'arrow-right': 'M5 12h14M13 6l6 6-6 6', 'arrow-up': 'M12 19V5M6 11l6-6 6 6', 'arrow-down': 'M12 5v14M6 13l6 6 6-6', 'chevron-down': 'M6 9l6 6 6-6', 'chevron-right': 'M9 6l6 6-6 6', copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
-  user: 'M12 4a4 4 0 100 8 4 4 0 000-8zM4 21c1-5 4-7 8-7s7 2 8 7', users: 'M9 5a3.5 3.5 0 100 7 3.5 3.5 0 000-7zM2 20c1-4 3-6 7-6s6 2 7 6M16 5a3.5 3.5 0 010 7M18 14c2 1 3 3 4 6', cog: 'M12 9a3 3 0 100 6 3 3 0 000-6zM12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3', file: 'M6 3h8l4 4v14H6zM14 3v4h4', folder: 'M3 6h6l2 2h10v11H3z', calendar: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', clock: 'M12 4a8 8 0 100 16 8 8 0 000-16zM12 8v4l3 2',
+  user: 'M12 4a4 4 0 100 8 4 4 0 000-8zM4 21c1-5 4-7 8-7s7 2 8 7', users: 'M9 5a3.5 3.5 0 100 7 3.5 3.5 0 000-7zM2 20c1-4 3-6 7-6s6 2 7 6M16 5a3.5 3.5 0 010 7M18 14c2 1 3 3 4 6', cog: 'M10.2 5.2L10.4 2.7L13.6 2.7L13.8 5.2L15.5 5.9L17.4 4.3L19.7 6.6L18.1 8.5L18.8 10.2L21.3 10.4L21.3 13.6L18.8 13.8L18.1 15.5L19.7 17.4L17.4 19.7L15.5 18.1L13.8 18.8L13.6 21.3L10.4 21.3L10.2 18.8L8.5 18.1L6.6 19.7L4.3 17.4L5.9 15.5L5.2 13.8L2.7 13.6L2.7 10.4L5.2 10.2L5.9 8.5L4.3 6.6L6.6 4.3L8.5 5.9zM12 9a3 3 0 100 6 3 3 0 000-6z', file: 'M6 3h8l4 4v14H6zM14 3v4h4', folder: 'M3 6h6l2 2h10v11H3z', calendar: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', clock: 'M12 4a8 8 0 100 16 8 8 0 000-16zM12 8v4l3 2',
   envelope: 'M3 6h18v12H3zM3 7l9 7 9-7', bell: 'M6 16V11a6 6 0 0112 0v5l2 2H4zM10 21h4', flag: 'M5 21V4h13l-3 4 3 4H5', home: 'M4 11l8-7 8 7v9h-5v-6H9v6H4z', info: 'M12 4a8 8 0 100 16 8 8 0 000-16zM12 11v5M12 8v.5', warning: 'M12 4l9 16H3zM12 10v4M12 17v.5', download: 'M12 4v11M7 10l5 5 5-5M4 20h16', upload: 'M12 16V5M7 10l5-5 5 5M4 20h16', link: 'M10 14l4-4M8 11l-2 2a3.5 3.5 0 005 5l2-2M16 13l2-2a3.5 3.5 0 00-5-5l-2 2',
   star: 'M12 4l2.4 5 5.6.7-4 3.900 1 5.600-5-2.700-5 2.700 1-5.600-4-3.900 5.600-.7z', heart: 'M12 20C4 14 3 9 6 6.500c2-1.600 5-.7 6 2 1-2.700 4-3.600 6-2 3 2.500 2 7.500-6 13.500z', refresh: 'M19 8a8 8 0 10 1 6M20 4v5h-5', play: 'M7 5l11 7-11 7z', lock: 'M6 11h12v9H6zM9 11V8a3 3 0 016 0v3', list: 'M8 6h12M8 12h12M8 18h12M4 6h.5M4 12h.5M4 18h.5', table: 'M4 5h16v14H4zM4 10h16M10 10v9', sitemap: 'M9 4h6v4H9zM3 16h6v4H3zM15 16h6v4h-6zM12 8v4M6 16v-4h12v4', bolt: 'M13 3L5 14h6l-1 7 8-11h-6z', 'bar-chart': 'M5 20V11M12 20V5M19 20v-7', comment: 'M4 5h16v11H9l-5 4z', code: 'M8 7l-5 5 5 5M16 7l5 5-5 5', 'shopping-cart': 'M3 5h3l2 10h10l2-7H7M9 20h.5M17 20h.5', truck: 'M3 7h11v9H3zM14 10h4l3 3v3h-7M7 19h.5M17 19h.5', building: 'M6 21V4h12v17M10 8h1M14 8h1M10 12h1M14 12h1M10 16h4v5',
 };
-const ALIAS = { edit: 'pencil', remove: 'times', close: 'times', gear: 'cog', 'check-circle': 'check', 'plus-circle': 'plus', 'times-circle': 'times', 'exclamation-triangle': 'warning', 'exclamation-circle': 'info', 'info-circle': 'info', 'question-circle': 'info', save: 'download', 'user-o': 'user', 'envelope-o': 'envelope', 'file-text': 'file', 'file-o': 'file', 'calendar-o': 'calendar', 'clock-o': 'clock', 'external-link': 'link', 'long-arrow-right': 'arrow-right', 'angle-right': 'chevron-right', 'angle-down': 'chevron-down', 'trash-o': 'trash', 'star-o': 'star', comments: 'comment', 'line-chart': 'bar-chart', 'pie-chart': 'bar-chart' };
+const ALIAS = { edit: 'pencil', remove: 'times', close: 'times', gear: 'cog', 'check-circle': 'check', 'plus-circle': 'plus', 'times-circle': 'times', 'exclamation-triangle': 'warning', 'exclamation-circle': 'info', 'info-circle': 'info', 'question-circle': 'info', save: 'download', 'user-o': 'user', 'envelope-o': 'envelope', 'file-text': 'file', 'file-o': 'file', 'calendar-o': 'calendar', 'clock-o': 'clock', 'external-link': 'external', 'long-arrow-right': 'arrow-right', 'angle-right': 'chevron-right', 'angle-down': 'chevron-down', 'trash-o': 'trash', 'star-o': 'star', comments: 'comment', 'line-chart': 'line-up', 'pie-chart': 'pie' };
 export function icon(name, label) {
   const p = I[name] || I[ALIAS[name]];
   return h('svg', { class: 'icon', viewBox: '0 0 24 24', ...(label ? { role: 'img', 'aria-label': label } : { 'aria-hidden': 'true' }) }, h('path', { d: p || 'M12 10a2 2 0 100 4 2 2 0 000-4z' }));
 }
+/** Appian names page and action icons by their Font Awesome code. These are the ones Papillon draws. */
+export const PAGE_ICONS = { f015: 'home', f03a: 'list', f0ce: 'table', f0c0: 'users', f007: 'user', f013: 'cog', f002: 'search', f15b: 'file', f07b: 'folder', f073: 'calendar', f017: 'clock', f0e0: 'envelope', f0f3: 'bell', f024: 'flag', f05a: 'info', f071: 'warning', f019: 'download', f093: 'upload', f0c1: 'link', f005: 'star', f004: 'heart', f021: 'refresh', f04b: 'play', f023: 'lock', f0e8: 'sitemap', f0e7: 'bolt', f080: 'bar-chart', f201: 'line-up', f200: 'pie', f075: 'comment', f121: 'code', f07a: 'shopping-cart', f0d1: 'truck', f1ad: 'building', f040: 'pencil', f1f8: 'trash', f00c: 'check', f067: 'plus', f02b: 'tag', f1c0: 'database', f0ac: 'globe', f084: 'key', f108: 'desktop', f06e: 'eye', f187: 'archive', f08e: 'external' };
+export const pageIcon = code => icon(PAGE_ICONS[code] || 'file');
 
 // Routing
 export function go(path, replace) { if (!canLeave()) return; history[replace ? 'replaceState' : 'pushState']({}, '', path); route(); }
@@ -93,6 +128,7 @@ addEventListener('beforeunload', e => { if (guard?.()) e.preventDefault(); });
 
 export function mount(el, title) { guard = null; $('#app').replaceChildren(...[el].flat()); document.title = title ? `${title} · Papillon` : 'Papillon'; scrollTo(0, 0); }
 /** Papillon's own top bar, used outside sites. */
+export const ICONS = () => Object.keys(I);
 export function shell(active, body, title, cls = '') {
   const u = session.user;
   const tab = (p, l, k) => { const a = link(p, l); if (active === k) a.setAttribute('aria-current', 'page'); return a; };

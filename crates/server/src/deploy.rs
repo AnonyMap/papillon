@@ -2,7 +2,7 @@
 use crate::db::{Conn, Pool};
 use crate::records::Table;
 use crate::store::{self, Registry, Store};
-use crate::{auth, App};
+use crate::App;
 use anyhow::{bail, Context, Result};
 use papillon_expr::refs;
 use papillon_package::{icf, object, Object, Package};
@@ -118,9 +118,7 @@ fn import_one(app: &App, c: &mut Conn, o: &Object, ic: &icf::Icf, p: &Package, u
     }
     if o.kind == "connectedSystem" {
         for (k, v) in ic.entries.get(&("connectedSystem".into(), o.uuid.clone())).into_iter().flatten() {
-            let hide = matches!(k.as_str(), "password" | "apiKeyValue" | "clientSecret");
-            let (plain, sec) = if hide { (None, Some(auth::encrypt(app.cfg.get("secret.key"), v)?)) } else { (Some(v.clone()), None) };
-            c.execute("insert into pp_override values ($1,$2,$3,$4) on conflict (uuid,key) do update set value=$3, secret=$4", &[&o.uuid, k, &plain, &sec])?;
+            store::set_override(&mut **c, app.cfg.get("secret.key"), &o.uuid, k, Some(v))?;
             notes.push(format!("{k} set"));
         }
     }

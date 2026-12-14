@@ -10,13 +10,28 @@ Run `./demo.sh`, then open http://localhost:8080. Every password is `papillon-de
 4. Sign in as **ben**. The request is waiting on the home page. Add a note and approve it.
 5. Back as **ana**, open the request. The decision and note are there.
 
-## 2. As a designer (15 minutes)
+## 2. As a designer (30 minutes)
 
-1. Sign in as **dee**, open **Studio**, then **Equipment Requests**, then **EQ_RequestForm**.
-2. Click a field and change its label on the right. Drag a component in from the left. **Structure** shows the outline, and **Expression** shows the code you just changed.
-3. **Try it** runs the form without sending anything.
-4. Save, then look at **Versions** (restore an old one) and **Uses** (what would break). **XML** is exactly what an export contains.
-5. Open **EQ New Request** to see the process. Select a step and add another after it. Drag from a step's orange dot to draw a flow.
+Sign in as **dee** and open **Studio**. **Ctrl+K** goes to any object by name.
+
+**Change something that exists.** Open **Equipment Requests**, then **EQ_RequestForm**.
+
+1. Click a field and change its label on the right. The **fx** button switches a setting between a value and an expression.
+2. Drag a component in from the left, or drag one already on the page. The orange name tag has a menu: duplicate, wrap in a section, move, delete. Ctrl+Z undoes.
+3. **Expression** (Ctrl+M) shows the code beside the form. Ctrl+Space suggests functions, rules and fields.
+4. **Test** fills in the rule inputs. **Preview** lets you use the form without sending anything.
+5. Save. The gear menu has versions, which you can compare and restore, where it's used, security, and the XML an export contains.
+
+**Build something small.**
+
+1. **New application**, then **New > Record type**. Add a few fields and save. The table is made for you.
+2. **New > Interface**, choose **From a record type**, and pick yours.
+3. **New > Expression rule**. Add an input and try values on the right. **Test cases** keeps them to run again.
+4. **New > Decision**. Add rows, then test them.
+5. **New > Process model**. With a step selected, choosing another puts it after. Double-click a step for its settings. **Check** lists mistakes. **Start to test** colours each step as it finishes. It runs for real, so anything it saves or sends stays.
+6. **New > Site**. Add your record type as a page, choose its icon, save, and open the site.
+
+What Studio can't do yet is in [TODO.md](TODO.md).
 
 ## 3. As the person running it (20 minutes)
 

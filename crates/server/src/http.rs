@@ -53,6 +53,10 @@ const WEB: &[(&str, &str, &str)] = &[
     ("studio.js", "text/javascript", include_str!("../../../web/studio.js")),
     ("source.js", "text/javascript", include_str!("../../../web/source.js")),
     ("designer.js", "text/javascript", include_str!("../../../web/designer.js")),
+    ("objects.js", "text/javascript", include_str!("../../../web/objects.js")),
+    ("components.js", "text/javascript", include_str!("../../../web/components.js")),
+    ("docs.js", "text/javascript", include_str!("../../../web/docs.js")),
+    ("expr.js", "text/javascript", include_str!("../../../web/expr.js")),
     ("modeler.js", "text/javascript", include_str!("../../../web/modeler.js")),
     ("admin.js", "text/javascript", include_str!("../../../web/admin.js")),
     ("logo.svg", "image/svg+xml", include_str!("../../../web/logo.svg")),
@@ -181,8 +185,10 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         ("GET", ["site", s]) => tx(app, &u, |h| {
             let o = h.reg.named_site(s).filter(|o| h.can(o) >= Level::Viewer).ok_or_else(|| anyhow!(Http(404, "There is no site here, or you can't see it".into())))?;
             let ctx = Ctx::new(h);
-            let pages: Vec<J> = ui::pages(h, &ctx, &o.data["pages"]).iter().map(|p| json!({ "name": p["name"], "url": p["url"] })).collect();
-            Ok(Resp::json(json!({ "name": o.data["displayName"], "pages": pages, "style": o.data })))
+            let pages: Vec<J> = ui::pages(h, &ctx, &o.data["pages"]).iter().map(|p| json!({ "name": p["name"], "url": p["url"], "icon": p["icon"], "width": p["width"] })).collect();
+            // Only the looks: the rest names hidden pages and who can see them
+            let color = |k: &str| ["", "Expr"].iter().find_map(|x| o.data["settings"][format!("{k}{x}")].as_str().map(|v| v.trim_matches(|c| c == '"' || c == '=')).filter(|v| v.starts_with('#')).map(String::from));
+            Ok(Resp::json(json!({ "name": o.data["displayName"], "pages": pages, "style": { "accentColor": color("accentColor"), "headerBackgroundColor": color("headerBackgroundColor") } })))
         }),
         ("POST", ["screen"]) => { let j = r.json()?; Ok(Resp::json(tx(app, &u, |h| ui::open(h, &j))?)) }
         ("POST", ["event"]) => { let j = r.json()?; Ok(Resp::json(tx(app, &u, |h| ui::event(h, &j))?)) }

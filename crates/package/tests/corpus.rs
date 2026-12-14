@@ -10,6 +10,7 @@ fn walk(d: &Path, root: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
 }
 #[test] fn real_exports_parse() {
     let Ok(dir) = std::env::var("PAPILLON_CORPUS") else { eprintln!("PAPILLON_CORPUS not set; skipped"); return };
+    let (mut decisions, mut integrations) = (0, 0);
     let (mut n, mut bad, mut exprs, mut badx) = (0, vec![], 0, vec![]);
     for repo in std::fs::read_dir(dir).unwrap().flatten() {
         let mut f = BTreeMap::new();
@@ -28,9 +29,25 @@ fn walk(d: &Path, root: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
                 let c = papillon_package::object::Change { name: Some(o.name.clone()), description: Some(o.description.clone()), ..Default::default() };
                 assert_eq!(papillon_package::object::apply(o, &c).unwrap(), o.xml, "{}", o.path);
             }
+            // Studio's editors must be able to write back what they read
+            if o.kind == "decision" {
+                let t = papillon_package::edit::decision(o.data["definition"].as_str().unwrap()).expect("a real decision table can be read");
+                let x = papillon_package::parse_object(&o.path, &papillon_package::edit::set_decision(o, &t).unwrap()).unwrap();
+                assert_eq!(papillon_package::edit::decision(x.data["definition"].as_str().unwrap()).unwrap(), t, "{}", o.path);
+                decisions += 1;
+            }
+            if o.kind == "integration" && o.data["type"] == "system.http" {
+                let (s, c) = (&o.data["shared"], &o.data["config"]);
+                let mut j = serde_json::json!({ "write": o.data["write"], "connectedSystem": o.data["connectedSystem"] });
+                for (k, from) in [("url", s), ("relativePath", s), ("method", c), ("body", c), ("parameters", c), ("headers", c), ("contentType", c)] { j[k] = from[k].clone(); }
+                let x = papillon_package::edit::integration(&o.xml, &j).unwrap();
+                let y = papillon_package::parse_object(&o.path, &x).unwrap();
+                assert_eq!((&y.data["config"], &y.data["shared"]["url"]), (&o.data["config"], &o.data["shared"]["url"]), "{}", o.path);
+                integrations += 1;
+            }
         }
     }
-    println!("{n} objects, {} unreadable; {exprs} expressions, {} unparsed", bad.len(), badx.len());
+    println!("{n} objects, {} unreadable; {exprs} expressions, {} unparsed; {decisions} decisions and {integrations} integrations rewritten", bad.len(), badx.len());
     bad.iter().chain(&badx).for_each(|b| println!("  {b}"));
     assert!(bad.is_empty() && badx.len() * 100 < exprs);
 }

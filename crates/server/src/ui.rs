@@ -221,7 +221,16 @@ pub fn open(h: &PHost, src: &J) -> Result<J> {
     let (_, j) = show(h, &ctx, &scr)?;
     let id = crate::auth::token();
     h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + interval '12 hours')", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json()])?;
-    Ok(json!({ "screen": id, "title": scr.title, "ui": j, "record": record_meta(h, &ctx, src, &scr.env) }))
+    Ok(json!({ "screen": id, "title": scr.title, "ui": j, "record": record_meta(h, &ctx, src, &scr.env), "vars": vars(h, &ctx, src) }))
+}
+/// Current variables of an interface being designed, leaving out those inside rules it calls.
+fn vars(h: &PHost, ctx: &Ctx, src: &J) -> J {
+    if s(src, "kind") != "preview" { return J::Null }
+    let ui = ctx.ui.borrow();
+    let own = |p: &str| p == "ri" || p.split('/').skip(1).all(|s| s.strip_prefix('L').is_some_and(|n| n.chars().all(|c| c.is_ascii_digit())));
+    let mut out = json!({});
+    for (scope, v) in ui.vars.iter().filter(|(k, _)| own(k)) { let d = if scope == "ri" { "ri" } else { "local" }; for (n, (x, _)) in v { let j = view(h, x); out[d][n] = if j.to_string().len() > 20_000 { json!({ "$long": x.items().len() }) } else { j } } }
+    out
 }
 /// Views and actions around a record or record list, limited to what this person may use.
 fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> J {
@@ -277,6 +286,6 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     }
     let (_, j) = show(h, &ctx, &scr)?;
     store(h)?;
-    Ok(json!({ "ui": j, "title": scr.title }))
+    Ok(json!({ "ui": j, "title": scr.title, "vars": vars(h, &ctx, &src) }))
 }
 impl crate::store::Registry { pub fn named_site(&self, url: &str) -> Option<crate::store::Obj> { self.of("site").into_iter().find(|o| o.data["urlStub"] == url) } }

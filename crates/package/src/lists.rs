@@ -104,26 +104,28 @@ fn action(a: &J) -> String {
       <a:target a:uuid=\"{}\" xsi:type=\"a:ProcessModel\"/>
       <a:contextExpr>{}</a:contextExpr>
       <a:visibilityExpr>{}</a:visibilityExpr>
-      <a:iconId>f0e7</a:iconId>
+      <a:iconId>{}</a:iconId>
       <a:refId>refId-{u}</a:refId>
       <a:staticTitleString>{}</a:staticTitleString>
-      <a:staticDescriptionString/>
+      <a:staticDescriptionString>{}</a:staticDescriptionString>
       <a:referenceKey>{}</a:referenceKey>
-      <a:dialogSize>MEDIUM</a:dialogSize>
+      <a:dialogSize>{}</a:dialogSize>
       <a:showInRecordList>false</a:showInRecordList>
       <a:recordUiSecurityType>EXPRESSION</a:recordUiSecurityType>
-    </a:{tag}>", esc_attr(s(a, "target")), esc(s(a, "context")), esc(or(s(a, "visible"), "=true()")), esc(s(a, "title")), esc(s(a, "key")))
+    </a:{tag}>", esc_attr(s(a, "target")), esc(s(a, "context")), esc(or(s(a, "visible"), "=true()")), esc(or(s(a, "icon"), "f0e7")), esc(s(a, "title")), esc(s(a, "description")), esc(s(a, "key")), esc(or(s(a, "dialogSize"), "MEDIUM")))
 }
+/// The XML type of what a page shows. Types Papillon doesn't know are kept as they are.
+fn ui_type(t: &str) -> &str { match t { "recordType" => "RecordType", "processModel" => "ProcessModel", "report" => "TempoReport", "interface" | "rule" | "" => "Interface", t => t } }
 fn page(p: &J) -> String {
-    let t = match s(p, "targetType") { "recordType" | "RecordType" => "RecordType", "processModel" | "ProcessModel" => "ProcessModel", "report" | "TempoReport" => "TempoReport", _ => "Interface" };
+    let t = ui_type(s(p, "targetType"));
     format!("<page>
       <staticName>{}</staticName>
       <urlStub>{}</urlStub>
       <uiObject a:uuid=\"{}\" xsi:type=\"a:{t}\"/>
-      <iconId>f0e7</iconId>
+      <iconId>{}</iconId>
       <visibilityExpr>{}</visibilityExpr>
-      <pageWidth>WIDE</pageWidth>
-    </page>", esc(s(p, "name")), esc(s(p, "url")), esc_attr(s(p, "target")), esc(or(s(p, "visible"), "=true()")))
+      <pageWidth>{}</pageWidth>
+    </page>", esc(s(p, "name")), esc(s(p, "url")), esc_attr(s(p, "target")), esc(or(s(p, "icon"), "f0e7")), esc(or(s(p, "visible"), "=true()")), esc(or(s(p, "width"), "WIDE")))
 }
 
 /// Makes one list inside an object match `items`: kept items keep their XML
@@ -141,6 +143,7 @@ fn sync(xml: &str, at: &[&str], tag: &'static str, key: &str, items: &[&J], text
         let mut e = Edits::new(xml);
         for (j, x) in texts { if let (Some(v), Some(c)) = (it[*j].as_str(), n.child(x)) { e.text(c, v) } }
         for c in ["target", "uiObject"] { if let (Some(v), Some(a)) = (it["target"].as_str(), n.child(c).and_then(|c| c.attributes().find(|a| a.name() == "uuid"))) { let r = a.range_value(); e.replace_range(r.start, r.end, esc_attr(v)) } }
+        if let (Some(v), Some(a)) = (it["targetType"].as_str(), n.child("uiObject").and_then(|c| c.attributes().find(|a| a.name() == "type"))) { let want = format!("a:{}", ui_type(v)); if a.value() != want { let r = a.range_value(); e.replace_range(r.start, r.end, want) } }
         out.push(e.slice(n.range().start, n.range().end));
     }
     let body = out.join("\n    ");
@@ -163,7 +166,7 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
         if let Some(p) = get("pages") {
             let mut seen = std::collections::HashSet::new();
             for i in &p { let u = s(i, "url"); if u.is_empty() || !u.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { bail!("Page addresses can only have letters, numbers, - and _") } if !seen.insert(u) { bail!("Two pages have the address {u}") } }
-            x = sync(&x, &["site"], "page", "url", &p, &[("name", "staticName"), ("visible", "visibilityExpr")], &page, &["visibility", "headerBackgroundColor"])?;
+            x = sync(&x, &["site"], "page", "url", &p, &[("name", "staticName"), ("visible", "visibilityExpr"), ("icon", "iconId"), ("width", "pageWidth")], &page, &["visibility", "headerBackgroundColor"])?;
         }
         return Ok(x);
     }
@@ -177,7 +180,7 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
     if let Some(r) = get("relationships") { x = sync(&x, &["recordType"], "recordRelationshipCfg", "uuid", &r, &[("name", "relationshipName")], &relationship, &["recordTypeSearchCfg", "sourceConfiguration"])?; }
     if let Some(v) = get("views") { x = sync(&x, &["recordType"], "detailViewCfg", "url", &v, &[("name", "nameExpr"), ("ui", "uiExpr"), ("visible", "visibilityExpr")], &view, &["isSystem", "titleExpr"])?; }
     if let Some(a) = get("actions") {
-        let t = &[("title", "staticTitleString"), ("context", "contextExpr"), ("visible", "visibilityExpr")];
+        let t = &[("title", "staticTitleString"), ("context", "contextExpr"), ("visible", "visibilityExpr"), ("icon", "iconId"), ("description", "staticDescriptionString"), ("dialogSize", "dialogSize")];
         let (l, r): (Vec<&J>, Vec<&J>) = a.into_iter().partition(|a| a["list"] == true);
         x = sync(&x, &["recordType"], "relatedActionCfg", "uuid", &r, t, &action, &["titleExpr"])?;
         x = sync(&x, &["recordType"], "recordListActionCfg", "uuid", &l, t, &action, &["titleExpr"])?;

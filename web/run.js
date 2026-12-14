@@ -1,5 +1,5 @@
 // Where people use apps: home, sites, records, tasks and start forms.
-import { h, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn } from './core.js';
+import { h, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon } from './core.js';
 import { runScreen } from './render.js';
 
 let live = null;
@@ -62,5 +62,5 @@ async function site([stub, ...r]) {
   }
   const hex = c => /^#[0-9a-f]{6}$/i.test(c || '') ? c : null, accent = hex(s.style.accentColor), dark = c => { const [x, y, z] = [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16)); return .299 * x + .587 * y + .114 * z < 150; };
   const head = hex(s.style.headerBackgroundColor);
-  mount(h('div', { style: { display: 'contents', '--accent': accent && dark(accent) ? accent : null } }, h('header', { class: 'top', style: head && dark(head) ? { background: head } : null }, h('a', { class: 'brand', href: '/suite/', title: 'All apps', onclick: e => { e.preventDefault(); go('/suite/'); } }, h('img', { src: '/suite/static/logo.svg', alt: 'Home' }), s.name), h('nav', { 'aria-label': 'Pages' }, s.pages.map(p => { const a = link(`${base}/page/${enc(p.url)}`, p.name); if (p.url === page) a.setAttribute('aria-current', 'page'); return a; })), account()), h('main', {}, body)), title);
+  mount(h('div', { style: { display: 'contents', '--accent': accent && dark(accent) ? accent : null } }, h('header', { class: 'top', style: head && dark(head) ? { background: head } : null }, h('a', { class: 'brand', href: '/suite/', title: 'All apps', onclick: e => { e.preventDefault(); go('/suite/'); } }, h('img', { src: '/suite/static/logo.svg', alt: 'Home' }), s.name), h('nav', { 'aria-label': 'Pages' }, s.pages.map(p => { const a = link(`${base}/page/${enc(p.url)}`, p.icon && pageIcon(p.icon), p.name); if (p.url === page) a.setAttribute('aria-current', 'page'); return a; })), account()), h('main', {}, h('div', { class: 'page-' + (s.pages.find(p => p.url === page)?.width || 'wide').toLowerCase() }, body))), title);
 }

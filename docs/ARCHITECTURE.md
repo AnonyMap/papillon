@@ -40,3 +40,13 @@ Objects are cached in memory. Every save takes a revision number, and each reque
 ## In Studio
 
 The interface designer edits text. Every component the server draws carries its position in the source, so clicking one finds its code, and changing a property replaces just that argument (`web/source.js`). Comments and layout survive.
+
+Other editors send the server what changed, and it edits the stored XML (`crates/package/src/edit.rs`). Testing sends unsaved changes too. The server applies them, runs the object, then undoes any database change. Requests to other systems can't be undone, so only people who can edit an integration can test it.
+
+| File in `web/` | Holds |
+|---|---|
+| `studio.js` | Applications, object lists, shared dialogs, the frame around every editor |
+| `designer.js`, `components.js` | Interface designer, and the components and settings it offers |
+| `modeler.js` | Process modeler |
+| `objects.js` | Editors for every other object |
+| `expr.js`, `docs.js` | Expression editor, and its help text |

@@ -739,7 +739,9 @@ impl<'h> Ctx<'h> {
                     "NOT_EQUALS" | "NOT_EQUAL" => c(&a) != Some(Ordering::Equal),
                     "LESS_THAN" => c(&a) == Some(Ordering::Less), "GREATER_THAN" => c(&a) == Some(Ordering::Greater),
                     "LESS_THAN_OR_EQUAL" | "LESS_THAN_EQUALS" => c(&a).is_some_and(|o| o.is_le()), "GREATER_THAN_OR_EQUAL" | "GREATER_THAN_EQUALS" => c(&a).is_some_and(|o| o.is_ge()),
-                    "BETWEEN" => c(&a).is_some_and(|o| o.is_ge()) && c(&b).is_some_and(|o| o.is_le()),
+                    // Appian's documentation: "from" includes both ends, "between" excludes them
+                    "FROM" => c(&a).is_some_and(|o| o.is_ge()) && c(&b).is_some_and(|o| o.is_le()),
+                    "BETWEEN" => c(&a).is_some_and(|o| o.is_gt()) && c(&b).is_some_and(|o| o.is_lt()),
                     "IN" => a.items().iter().any(|x| compare(x, &v) == Some(Ordering::Equal)),
                     "IS_NULL" => v.is_empty(), "IS_NOT_NULL" => !v.is_empty(),
                     _ => false,

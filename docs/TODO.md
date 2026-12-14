@@ -48,7 +48,7 @@ Order within a section is roughly by value.
 - [ ] Choosing whom each step runs as. Steps run with the rights of whoever moves the process on, and after a timer, of the person who started it
 - [ ] Message events, rule events, escalations, deadlines
 - [ ] Swim lanes are kept but not drawn
-- [ ] Editing exception flows and subprocess results in the modeler. Existing ones run
+- [ ] Editing exception flows in the modeler. Existing ones run
 
 ## Interfaces
 
@@ -60,11 +60,15 @@ Order within a section is roughly by value.
 
 ## Studio
 
-- [ ] Creating and editing connected systems, integrations, data stores, data types and decisions
+- [ ] Creating and editing data stores and data types
+- [ ] Adding user filters to a record type. Existing ones are listed
+- [ ] A query editor, so queries needn't be written as expressions
+- [ ] Integration bodies in several parts, and sign-in with OAuth
+- [ ] Design guidance: warnings about slow or unused parts of an object
+- [ ] Importing a table's structure from an existing database
 - [ ] Site page groups
-- [ ] Restoring a deleted object. Its versions are kept in the database
 - [ ] Two people editing at once. Today the second save is refused
-- [ ] Saved test cases for rules
+- [ ] Running every test case in an application at once
 - [ ] Packages: choosing part of an application to export
 
 ## Probably never

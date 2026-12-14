@@ -1,0 +1,225 @@
+//! Reading and writing the parts of integrations, connected systems and decisions that Studio edits.
+use crate::object::{param_xml, split_type, typed, Object, Param};
+use crate::xml::{doc, esc, Edits, NodeX};
+use anyhow::{bail, Context, Result};
+use papillon_expr::eval::sysrule;
+use papillon_expr::parser::{walk, Arg, Expr, ExprKind};
+use roxmltree::Node;
+use serde_json::{json, Value as J};
+
+fn s<'a>(j: &'a J, k: &str) -> &'a str { j[k].as_str().unwrap_or("") }
+
+// ---- Integrations and connected systems ----
+
+/// A setting as typed XML: plain text, `{"$expr": ".."}`, a number, yes/no, or nothing.
+fn value_xml(tag: &str, v: &J) -> String {
+    let (t, x) = match v {
+        J::Object(m) if m.contains_key("$expr") => ("a:Expression", esc(v["$expr"].as_str().unwrap_or(""))),
+        J::Bool(b) => ("xsd:boolean", b.to_string()),
+        J::Number(n) => ("xsd:int", n.to_string()),
+        J::String(t) => ("xsd:string", esc(t)),
+        _ => ("xsd:string", String::new()),
+    };
+    if x.is_empty() { format!("<{tag} xsi:type=\"{t}\"/>") } else { format!("<{tag} xsi:type=\"{t}\">{x}</{tag}>") }
+}
+fn pairs_xml(tag: &str, v: &J) -> String {
+    let items: String = v.as_array().into_iter().flatten().filter(|p| !s(p, "name").trim().is_empty()).map(|p| format!("\n                    <item>\n                        <a:name>{}</a:name>\n                        {}\n                    </item>", esc(s(p, "name").trim()), value_xml("a:value", &p["value"]))).collect();
+    if items.is_empty() { format!("<{tag} xsi:type=\"a:NameValue?list\"/>") } else { format!("<{tag} xsi:type=\"a:NameValue?list\">{items}\n                </{tag}>") }
+}
+fn blank(v: &J) -> bool { matches!(v, J::Null) || v == "" || v.as_array().is_some_and(|a| a.is_empty()) }
+/// Replaces `tag` inside a settings dictionary when its value differs.
+fn put(e: &mut Edits, d: Node, tag: &str, v: &J, pairs: bool) -> Result<()> {
+    let Some(n) = d.child(tag) else {
+        if blank(v) { return Ok(()) }
+        let at = d.last_element_child().context("These settings are empty")?.range().end;
+        e.insert(at, format!("\n                {}", if pairs { pairs_xml(tag, v) } else { value_xml(tag, v) }));
+        return Ok(());
+    };
+    let old = typed(n);
+    if old == *v || blank(&old) && blank(v) { return Ok(()) }
+    // Multipart bodies and other structures aren't edited here, so they are never flattened
+    if !pairs && (old.is_array() || old.is_object() && old.get("$expr").is_none()) { bail!("The {tag} of this integration has a structure Studio can't edit yet") }
+    e.replace(n, if pairs { pairs_xml(tag, v) } else { value_xml(tag, v) });
+    Ok(())
+}
+fn dict<'a, 'i>(n: Node<'a, 'i>, k: &str) -> Result<Node<'a, 'i>> { n.child(k).and_then(|x| x.child("Dictionary")).with_context(|| format!("This object has no {k}")) }
+
+pub const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"];
+
+/// Applies Studio's integration settings. Settings left out stay as they are.
+pub fn integration(xml: &str, c: &J) -> Result<String> {
+    let d = doc(xml)?;
+    let n = d.root_element().child("outboundIntegration").context("This isn't an integration")?;
+    let (shared, config) = (dict(n, "sharedConfigParameters")?, dict(n, "configParameters")?);
+    let mut e = Edits::new(xml);
+    for k in ["url", "relativePath"] { if let Some(v) = c.get(k) { put(&mut e, shared, k, v, false)? } }
+    if let Some(m) = c["method"].as_str() { if !METHODS.contains(&m) { bail!("{m} isn't an HTTP method") } }
+    if let Some(t) = c.get("timeout") { if !t.as_i64().is_some_and(|t| (1..=60).contains(&t)) { bail!("The timeout must be from 1 to 60 seconds") } }
+    for k in ["method", "timeout", "contentType", "body", "automaticallyConvert"] { if let Some(v) = c.get(k) { put(&mut e, config, k, v, false)? } }
+    for k in ["parameters", "headers"] { if let Some(v) = c.get(k) { put(&mut e, config, k, v, true)? } }
+    if let Some(v) = c["write"].as_bool() { if let Some(x) = n.child("isWrite") { e.text(x, if v { "true" } else { "false" }) } }
+    if let Some(u) = c["connectedSystem"].as_str() {
+        let on = if u.is_empty() { "false" } else { "true" };
+        if let Some(x) = n.child("connectedSystemUuid") { e.text(x, u) }
+        if let Some(x) = n.child("isConnectedSystemConnectionOptionSelected") { e.text(x, on) }
+        if let Some(x) = shared.child("isInheritedUrlOptionSelected") { e.text(x, on) }
+    }
+    Ok(e.done())
+}
+/// Applies a connected system's address and sign-in type. Secrets never go into the XML.
+pub fn connected_system(xml: &str, c: &J) -> Result<String> {
+    let d = doc(xml)?;
+    let n = d.root_element().child("connectedSystem").context("This isn't a connected system")?;
+    let shared = dict(n, "sharedConfigParameters")?;
+    let mut e = Edits::new(xml);
+    if let Some(v) = c.get("baseUrl") { put(&mut e, shared, "baseUrl", v, false)? }
+    if let Some(a) = c["authType"].as_str() {
+        if !matches!(a, "None" | "Basic") { bail!("Choose None or Basic") }
+        if shared.child("authType").is_some_and(|x| x.all_text() != a) {
+            put(&mut e, shared, "authType", &json!(a), false)?;
+            let body = if a == "Basic" { "<authDetails xsi:type=\"a:OutboundIntegrationAuthBasic\">\n                    <a:username xsi:type=\"a:EncryptedText\"/>\n                    <a:password xsi:type=\"a:EncryptedText\"/>\n                    <a:isPreemptive>true</a:isPreemptive>\n                </authDetails>" } else { "<authDetails xsi:type=\"xsd:string\"/>" };
+            if let Some(x) = shared.child("authDetails") { e.replace(x, body.into()) }
+        }
+    }
+    Ok(e.done())
+}
+
+// ---- Decisions ----
+
+/// The arguments of a decision-table call such as `dd_dr`, without its prefix.
+fn call<'e>(e: &'e Expr, want: &str) -> Option<&'e [Arg]> {
+    let ExprKind::Call(f, a) = &e.kind else { return None };
+    let n = match &f.kind { ExprKind::Ref(id) => sysrule(id)?, ExprKind::Name(d, n) if d == "a" => n, _ => return None };
+    n.eq_ignore_ascii_case(want).then_some(a)
+}
+fn arg<'e>(a: &'e [Arg], k: &str) -> Option<&'e Expr> { a.iter().find(|x| x.name.as_deref() == Some(k)).map(|x| &*x.value) }
+fn items(e: Option<&Expr>) -> Vec<&Expr> { match e.map(|e| &e.kind) { Some(ExprKind::List(v)) => v.iter().map(|x| &**x).collect(), Some(_) => vec![e.unwrap()], None => vec![] } }
+
+/// A decision table as data. Cells hold expression text.
+pub fn decision(src: &str) -> Option<J> {
+    let ast = papillon_expr::parse(src).ok()?;
+    let mut table = None;
+    walk(&ast, &mut |e| if table.is_none() && call(e, "dd_dd").is_some() { table = Some(e.clone()) });
+    let table = table?;
+    let a = call(&table, "dd_dd")?;
+    let text = |e: Option<&Expr>| e.map_or("", |e| src.get(e.span.0..e.span.1).unwrap_or("")).to_string();
+    let lit = |e: Option<&Expr>| match e.map(|e| &e.kind) { Some(ExprKind::Lit(v)) => v.to_text(), _ => String::new() };
+    let int = |e: Option<&Expr>| lit(e).parse::<i64>().unwrap_or(0);
+    let word = |e: Option<&Expr>, f: &str| e.and_then(|e| call(e, f)).and_then(|a| a.first()).map_or(String::new(), |x| lit(Some(&x.value)));
+    let ty = |e: Option<&Expr>| text(e).trim_matches('\'').trim_start_matches("type!").rsplit('}').next().unwrap_or("Text").to_string();
+    let extra = |a: &[Arg], known: &[&str]| -> String { a.iter().filter_map(|x| { let n = x.name.as_deref()?; (!known.contains(&n)).then(|| format!(", '{n}': {}", text(Some(&x.value)))) }).collect() };
+    let outs = |e: Option<&Expr>| -> J { items(e).into_iter().filter_map(|o| call(o, "dd_dro")).map(|o| json!({ "output": int(arg(o, "decisionOutputId")), "expression": text(arg(o, "value")) })).collect() };
+    Some(json!({
+        "hitPolicy": word(arg(a, "hitPolicy"), "dd_dhp"),
+        "inputs": items(arg(a, "inputs")).into_iter().filter_map(|i| call(i, "dd_di")).map(|i| json!({ "id": int(arg(i, "id")), "name": lit(arg(i, "name")), "type": ty(arg(i, "type")), "extra": extra(i, &["id", "name", "type"]) })).collect::<Vec<_>>(),
+        "outputs": items(arg(a, "outputs")).into_iter().filter_map(|i| call(i, "dd_do")).map(|i| json!({ "id": int(arg(i, "id")), "name": lit(arg(i, "name")), "type": ty(arg(i, "type")), "list": text(arg(i, "returnListType")).starts_with("true"), "extra": extra(i, &["id", "name", "type", "returnListType"]) })).collect::<Vec<_>>(),
+        "rules": items(arg(a, "rules")).into_iter().filter_map(|r| call(r, "dd_dr")).map(|r| json!({
+            "inputs": items(arg(r, "inputs")).into_iter().filter_map(|i| call(i, "dd_dri")).map(|i| { let op = arg(i, "operator").and_then(|o| call(o, "dd_dop")).unwrap_or(&[]); json!({ "input": int(arg(i, "decisionInputId")), "operator": word(arg(op, "operator"), "dd_dopt"), "a": { "expression": text(arg(op, "value1")) }, "b": { "expression": text(arg(op, "value2")) } }) }).collect::<Vec<_>>(),
+            "outputs": outs(arg(r, "outputs")),
+        })).collect::<Vec<_>>(),
+        "defaults": outs(arg(a, "defaultOutputs")),
+    }))
+}
+const DT: &str = "http://www.appian.com/ae/types/2009";
+/// Writes a decision table back, with its inputs and outputs. The table gets a new version key, as the key names a cached copy.
+pub fn set_decision(o: &Object, t: &J) -> Result<String> {
+    let q = |x: &str| format!("\"{}\"", x.replace('"', "\"\""));
+    let f = |n: &str| format!("#\"SYSTEM_SYSRULES_{n}\"");
+    let (ins, outs) = (t["inputs"].as_array().cloned().unwrap_or_default(), t["outputs"].as_array().cloned().unwrap_or_default());
+    if ins.is_empty() || outs.is_empty() { bail!("A decision needs at least one input and one output") }
+    for l in [&ins, &outs] { let mut seen = std::collections::HashSet::new(); for i in l { let n = s(i, "name"); if n.is_empty() || !n.chars().all(|c| c.is_alphanumeric() || c == '_') || n.starts_with(|c: char| c.is_ascii_digit()) { bail!("Name inputs and outputs with letters, numbers and _") } if !seen.insert(n.to_lowercase()) { bail!("Two columns are named {n}") } } }
+    let policy = s(t, "hitPolicy");
+    if !matches!(policy, "UNIQUE" | "FIRST" | "RULE_ORDER") { bail!("Choose how many rows can match") }
+    let restriction = |i: &J, k: &str| if s(i, "extra").is_empty() { format!(", 'restrictionType': {}(\"NONE\")", f(k)) } else { s(i, "extra").to_string() };
+    let tname = |i: &J| format!("'type!{{{DT}}}{}'", s(i, "type"));
+    // Real exports number input cells, output cells and default cells separately
+    let (mut ni, mut no, mut nd) = (0, 0, 0);
+    let cell = |list: &J, n: &mut i32| -> Result<String> {
+        let mut v = vec![];
+        for o in &outs {
+            let x = list.as_array().into_iter().flatten().find(|x| x["output"] == o["id"]).map_or("", |x| s(x, "expression")).trim().to_string();
+            if !x.is_empty() { papillon_expr::parse(&x).with_context(|| format!("{}: {x}", s(o, "name")))?; }
+            *n += 1;
+            v.push(format!("{}('id': {n}, 'decisionOutputId': {}{})", f("dd_dro"), o["id"], if x.is_empty() { String::new() } else { format!(", 'value': {x}") }));
+        }
+        Ok(v.join(", "))
+    };
+    let mut rules = vec![];
+    for (k, r) in t["rules"].as_array().into_iter().flatten().enumerate() {
+        let mut v = vec![];
+        for i in &ins {
+            let c = r["inputs"].as_array().into_iter().flatten().find(|x| x["input"] == i["id"]).cloned().unwrap_or(json!({}));
+            let op = Some(s(&c, "operator")).filter(|x| !x.is_empty()).unwrap_or("ANY");
+            if !op.chars().all(|c| c.is_ascii_uppercase() || c == '_') { bail!("{op} isn't a comparison") }
+            let mut args = format!("'operator': {}({})", f("dd_dopt"), q(op));
+            for (p, want) in [("a", !matches!(op, "ANY" | "IS_NULL" | "IS_NOT_NULL")), ("b", matches!(op, "BETWEEN" | "FROM"))] {
+                if !want { continue }
+                let x = s(&c[p], "expression").trim();
+                if x.is_empty() { bail!("Row {} needs a value for {}", k + 1, s(i, "name")) }
+                papillon_expr::parse(x).with_context(|| format!("Row {}, {}", k + 1, s(i, "name")))?;
+                args += &format!(", '{}': {x}", if p == "a" { "value1" } else { "value2" });
+            }
+            ni += 1;
+            v.push(format!("{}('id': {ni}, 'decisionInputId': {}, 'operator': {}({args}))", f("dd_dri"), i["id"], f("dd_dop")));
+        }
+        rules.push(format!("{}('id': {}, 'inputs': {{{}}}, 'outputs': {{{}}})", f("dd_dr"), k + 1, v.join(", "), cell(&r["outputs"], &mut no)?));
+    }
+    let def = format!("fn!override_exception_appian_internal(fn!with(local!decisiondefinition: a!decisiondesigner_cache(uuid: \"{}\",versionKey: \"{}\",value: {}('hitPolicy': {}({}), 'inputs': {{{}}}, 'outputs': {{{}}}, 'rules': {{{}}}, 'isUnique': {}, 'defaultOutputs': {{{}}})),{}(decisionDefinition:local!decisiondefinition,executionInputs:{{{}}})))",
+        o.uuid, crate::new::id(), f("dd_dd"), f("dd_dhp"), q(policy),
+        ins.iter().map(|i| format!("{}('name': {}, 'type': {}, 'id': {}{})", f("dd_di"), q(s(i, "name")), tname(i), i["id"], restriction(i, "dd_dirt"))).collect::<Vec<_>>().join(", "),
+        outs.iter().map(|i| format!("{}('id': {}, 'name': {}, 'type': {}{}, 'returnListType': {})", f("dd_do"), i["id"], q(s(i, "name")), tname(i), restriction(i, "dd_dort"), i["list"] == true)).collect::<Vec<_>>().join(", "),
+        rules.join(", "), policy == "UNIQUE", cell(&t["defaults"], &mut nd)?, f("dd_exr"),
+        ins.iter().map(|i| format!("{}(decisionInputId:{},value:'ri!{}')", f("dd_dei"), i["id"], s(i, "name"))).collect::<Vec<_>>().join(","));
+    papillon_expr::parse(&def).context("The table can't be written as an expression")?;
+    let d = doc(&o.xml)?;
+    let n = d.root_element().child("decision").context("This isn't a decision")?;
+    let mut e = Edits::new(&o.xml);
+    let x = n.child("definition").context("This decision has no table")?;
+    e.text(x, &def);
+    let old = n.kids("namedTypedValue");
+    let ps: Vec<String> = ins.iter().map(|i| { let p = Param { name: s(i, "name").into(), ty: s(i, "type").into(), description: String::new() }; old.iter().find(|x| x.txt("name") == p.name && x.child("type").is_some_and(|t| (t.txt("namespace"), t.txt("name")) == split_type(&p.ty))).map_or_else(|| param_xml(&p), |x| o.xml[x.range()].to_string()) }).collect();
+    match (old.first(), old.last()) { (Some(a), Some(b)) => e.replace_range(a.range().start, b.range().end, ps.join("\n        ")), _ => e.insert(x.range().end, format!("\n        {}", ps.join("\n        "))) }
+    if let Some(m) = n.child("outputMetadataList") { e.content(m, outs.iter().map(|i| format!("\n            <outputMetadata>\n                <outputId>{}</outputId>\n                <nameRef>{}</nameRef>\n                <typeName>{{{DT}}}{}{}</typeName>\n            </outputMetadata>", i["id"], esc(s(i, "name")), esc(s(i, "type")), if i["list"] == true { "?list" } else { "" })).collect::<String>() + "\n        ") }
+    if let Some(h) = n.child("hitPolicy") { e.text(h, policy) }
+    Ok(e.done())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{new, parse_object};
+    fn make(kind: &str) -> Object { let (_, p, x) = new::object(&new::Spec { kind, name: "X_y", description: "", parent: "p", expression: "", ty: "", values: &[], params: &[], url: "", method: "GET" }).unwrap(); parse_object(&p, &x).unwrap() }
+
+    #[test] fn decision_table_survives_a_round_trip() {
+        let o = make("decision");
+        let mut t = decision(o.data["definition"].as_str().unwrap()).unwrap();
+        assert_eq!((t["hitPolicy"].as_str(), t["inputs"][0]["type"].as_str()), (Some("UNIQUE"), Some("Text")));
+        t["inputs"] = json!([{ "id": 1, "name": "cost", "type": "Decimal" }, { "id": 2, "name": "kind", "type": "Text", "extra": ", 'restrictionType': #\"SYSTEM_SYSRULES_dd_dirt\"(\"LIST\")" }]);
+        t["rules"] = json!([{ "inputs": [{ "input": 1, "operator": "BETWEEN", "a": { "expression": "1" }, "b": { "expression": "-2.5" } }, { "input": 2, "operator": "EQUALS", "a": { "expression": "\"a \"\"b\"\" <c>\"" } }], "outputs": [{ "output": 1, "expression": "cons!Z" }] }]);
+        let x = parse_object(&o.path, &set_decision(&o, &t).unwrap()).unwrap();
+        let u = decision(x.data["definition"].as_str().unwrap()).unwrap();
+        assert_eq!((&u["rules"][0]["inputs"][1]["a"]["expression"], &u["rules"][0]["inputs"][0]["b"]["expression"], &u["rules"][0]["outputs"][0]["expression"]), (&json!("\"a \"\"b\"\" <c>\""), &json!("-2.5"), &json!("cons!Z")));
+        // Restrictions Studio doesn't edit are kept
+        assert_eq!(u["inputs"][1]["extra"], t["inputs"][1]["extra"]);
+        assert_eq!(x.data["params"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect::<Vec<_>>(), ["cost", "kind"]);
+        t["rules"][0]["inputs"][0]["a"]["expression"] = json!("");
+        assert!(set_decision(&o, &t).unwrap_err().to_string().contains("Row 1"));
+    }
+    #[test] fn integration_settings() {
+        let o = make("integration");
+        let c = json!({ "url": { "$expr": "\"https://a.example/\" & ri!id" }, "method": "POST", "timeout": 20, "headers": [{ "name": "X-A", "value": "1 < 2" }, { "name": "", "value": "dropped" }], "body": { "$expr": "a!toJson(ri!x)" }, "write": true, "connectedSystem": "cs1" });
+        let x = integration(&o.xml, &c).unwrap();
+        let p = parse_object(&o.path, &x).unwrap();
+        assert_eq!((&p.data["shared"]["url"], &p.data["config"]["headers"], &p.data["config"]["body"]), (&c["url"], &json!([{ "name": "X-A", "value": "1 < 2" }]), &c["body"]));
+        assert_eq!((p.data["write"].as_bool(), p.data["connectedSystem"].as_str(), p.data["config"]["timeout"].as_i64()), (Some(true), Some("cs1"), Some(20)));
+        assert_eq!(integration(&x, &c).unwrap().len(), x.len(), "saving again changes nothing");
+        assert!(integration(&x, &json!({ "method": "STEAL" })).is_err());
+    }
+    #[test] fn connected_system_never_holds_a_secret() {
+        let o = make("connectedSystem");
+        let x = connected_system(&o.xml, &json!({ "baseUrl": "https://a.example/v1", "authType": "Basic" })).unwrap();
+        let p = parse_object(&o.path, &x).unwrap();
+        assert_eq!((p.data["shared"]["baseUrl"].as_str(), p.data["shared"]["authType"].as_str()), (Some("https://a.example/v1"), Some("Basic")));
+        assert!(x.contains("<a:password xsi:type=\"a:EncryptedText\"/>"));
+    }
+}

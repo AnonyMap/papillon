@@ -2,8 +2,9 @@
 
 Usage: browser.py [URL] [screenshot folder]
 """
-import re, sys, time
+import sys, time
 from playwright.sync_api import sync_playwright, expect
+from studio import studio
 URL, OUT = (sys.argv + ["http://127.0.0.1:8080", "/tmp"])[1:3] if len(sys.argv) > 2 else ((sys.argv + ["http://127.0.0.1:8080"])[1], None)
 PW, TAG, problems = "papillon-demo", f"T{int(time.time()) % 100000}", []
 
@@ -35,19 +36,7 @@ with sync_playwright() as p:
     phone = person("ana", width=390, height=844); phone.get_by_role("link", name="Equipment").click(); expect(phone.locator("table")).to_be_visible()
     assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"), "the page is wider than a phone"; shot(phone, "phone"); done("it fits a phone")
 
-    dee = person("dee"); dee.get_by_role("link", name="Studio").click(); expect(dee.get_by_role("link", name="Equipment Requests")).to_be_visible()
-    def create(button, name):
-        button.click(); d = dee.get_by_role("dialog"); d.get_by_label("Name", exact=True).fill(name); d.get_by_role("button", name="Create").click()
-    create(dee.get_by_role("button", name="New application"), f"App {TAG}"); expect(dee.get_by_role("heading", name=f"App {TAG}")).to_be_visible(); app = dee.url
-    def new(kind, name): dee.goto(app); dee.locator("summary", has_text="New").click(); create(dee.locator(".menu-list button", has_text=re.compile(f"^{kind}$")), name)
-    new("Interface", TAG + "_Form"); pal = lambda n: dee.locator(".pal button", has_text=n).first
-    expect(dee.locator(".canvas [data-cid]").first).to_be_visible()
-    pal("Text").click(); dee.locator(".canvas input").first.click(); dee.get_by_label("Label", exact=True).fill('A "quoted" é'); dee.keyboard.press("Tab")
-    expect(dee.locator(".canvas").get_by_text('A "quoted" é')).to_be_visible()
-    pal("Paragraph").drag_to(dee.locator(".canvas input").first); expect(dee.locator(".canvas textarea")).to_be_visible(); shot(dee, "designer")
-    dee.get_by_role("button", name="Save", exact=True).click(); expect(dee.get_by_text("Saved")).to_be_visible(); dee.reload(); expect(dee.locator(".canvas textarea")).to_be_visible(); done("an interface is built by dragging and saved")
-    new("Process model", TAG + " Flow"); dee.locator(".node").first.click(); pal("Script task").click(); dee.get_by_label("Name", exact=True).fill("Do it"); dee.keyboard.press("Tab")
-    dee.get_by_role("button", name="Save", exact=True).click(); expect(dee.get_by_text("Saved")).to_be_visible(); dee.reload(); expect(dee.locator(".node")).to_have_count(3); expect(dee.locator(".flow")).to_have_count(2); shot(dee, "modeler"); done("a process is drawn and saved")
+    dee = person("dee", width=1500); dee.get_by_role("link", name="Studio").click(); expect(dee.get_by_role("link", name="Equipment Requests")).to_be_visible(); studio(dee, URL, TAG, shot, done); problems.remove("dee: Failed to load resource: the server responded with a status of 400 (Bad Request)")  # The mistake typed on purpose
 
     adm = person("admin")
     for page in "overview users groups keys processes jobs deployments outbox audit logs settings".split():

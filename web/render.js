@@ -253,7 +253,7 @@ export function runScreen(el, opened, o) {
         if (r.done) { o.done?.(); return; }
         cx.errors = {};
         if (r.problems) { for (const p of r.problems) cx.errors[p.id] ??= p.message; }
-        if (r.ui !== undefined) ui = r.ui;
+        if (r.ui !== undefined) ui = r.ui; if (r.vars) o.vars?.(r.vars);
         soon();
         if (r.problems) requestAnimationFrame(() => (el.querySelector('[aria-invalid]') || el.querySelector('.error'))?.focus?.());
       } catch (e) { if (o.error) o.error(e); else toast(e.message, true); }

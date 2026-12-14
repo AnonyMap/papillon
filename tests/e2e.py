@@ -206,6 +206,29 @@ def main():
     check("and sees the applications they may edit", {o["name"] for o in dee("GET", "/suite/api/studio/objects")[1] if o["kind"] == "application"} == {"Dee's app", "Equipment Requests"}, dee("GET", "/suite/api/studio/objects")[1])
     c, r = Client(a, "ana", "long password ana 1")("PUT", f"/suite/api/studio/objects/{form}", {"version": 2, "change": {"expression": "1"}}); eq("others can't change it", c, 403)
 
+    section("Studio's editing tools")
+    S = "/suite/api/studio/"; ana2 = Client(a, "ana", "long password ana 1")
+    def made(**k): c, r = dee("POST", S + "objects", {"app": mine, **k}); assert c == 200, r; return r["uuid"]
+    for m, path in (("GET", "names"), ("GET", "deleted"), ("GET", "unreferenced"), ("GET", f"objects/{form}/versions/1"), ("POST", f"objects/{form}/run"), ("POST", f"objects/{form}/duplicate")): eq(f"users can't reach {m} {path.split('/')[-1]}", ana2(m, S + path, {} if m == "POST" else None)[0], 403)
+    r1 = made(kind="rule", name="DEE_Twice"); c, r = dee("PUT", S + "objects/" + r1, {"version": 1, "change": {"expression": "ri!n * 2", "params": [{"name": "n", "type": "xsd:int"}]}}); check("a rule with an input is saved", c == 200, r)
+    c, r = dee("POST", f"{S}objects/{r1}/run", {"inputs": {"n": {"expr": "21", "type": "xsd:int"}}}); check("it runs", c == 200 and r["value"] == 42, r)
+    c, r = dee("POST", f"{S}objects/{r1}/run", {"inputs": {"n": {"expr": "21", "type": "xsd:int"}}, "change": {"expression": "ri!n * 3"}}); check("unsaved changes run", c == 200 and r["value"] == 63, r); eq("and aren't saved", dee("GET", S + "objects/" + r1)[1]["version"], 2)
+    c, r = dee("POST", S + "parse", {"expressions": ["1 + 1", "if((", "rule!DEE_Twice(1)"]}); check("mistakes are found", c == 200 and r[0] is None and r[1]["message"] and r[2] is None, r)
+    eq("test cases are kept", (dee("PUT", f"{S}objects/{r1}/tests", {"cases": [{"name": "x"}]})[0], dee("GET", f"{S}objects/{r1}/tests", node=b)[1]), (200, {"cases": [{"name": "x"}]}))
+    check("an old version can be read", "ri!n" not in json.dumps(dee("GET", f"{S}objects/{r1}/versions/1")[1]["data"])); eq("a missing version is refused", dee("GET", f"{S}objects/{r1}/versions/99")[0] >= 400, True)
+    c, r = dee("POST", f"{S}objects/{r1}/duplicate", {"name": "DEE_Copy", "app": mine}); dup = r.get("uuid"); check("a rule is duplicated", c == 200 and dup != r1 and "ri!n * 2" in json.dumps(dee("GET", S + "objects/" + dup)[1]["data"]), r)
+    check("unused objects are listed", r1 in dee("GET", S + "unreferenced")[1]); dee("PUT", S + "objects/" + dup, {"version": 1, "change": {"expression": "rule!DEE_Twice(n: ri!n)"}}); check("and leave the list once used", r1 not in dee("GET", S + "unreferenced")[1])
+    dee("DELETE", S + "objects/" + dup); check("a deleted object can be found", dup in [o["uuid"] for o in dee("GET", S + "deleted")[1]]); eq("and brought back", (dee("POST", S + "deleted/" + dup, {"app": mine})[0], dee("GET", S + "objects/" + dup, node=b)[0]), (200, 200))
+    theirs = made(kind="rulesFolder", name="Dee's other rules"); o = dee("GET", S + "objects/" + r1)[1]; eq("a rule can only move to a folder", dee("PUT", S + "objects/" + r1, {"version": o["version"], "change": {"fields": {"parentUuid": form}}})[0], 400)
+    private = adm("POST", S + "objects", {"kind": "rulesFolder", "name": "Admin only", "app": app})[1]["uuid"]; c, r = dee("PUT", S + "objects/" + r1, {"version": o["version"], "change": {"fields": {"parentUuid": private}}}); check("and not to a folder they can't edit", c in (403, 404), (c, r))
+    eq("but to one they can", dee("PUT", S + "objects/" + r1, {"version": o["version"], "change": {"fields": {"parentUuid": theirs}}})[0], 200)
+    cs = made(kind="connectedSystem", name="DEE Server", baseUrl="https://one.example/v1"); c, r = dee("PUT", S + "objects/" + cs, {"version": 1, "config": {"authType": "None"}, "secrets": {"apiKeyName": "X-Key", "apiKeyValue": "s3cret-value"}}); check("a connected system takes a key", c == 200, r)
+    seen = lambda: dee("GET", S + "objects/" + cs)[1]; check("the key is never sent back", seen()["environment"]["apiKeyValue"] == {"set": True} and "s3cret-value" not in json.dumps(seen()) + json.dumps(dee("GET", f"{S}objects/{cs}/xml")[1]) and b"s3cret-value" not in dee.raw("GET", S + "export/" + cs)[1], seen())
+    c, r = dee("PUT", S + "objects/" + cs, {"version": 2, "config": {"baseUrl": "https://two.example/v1"}}); check("a new address forgets the key", c == 200 and "apiKeyValue" not in (seen().get("environment") or {}), (r, seen()))
+    site = next(o["uuid"] for o in apps if o["kind"] == "site"); c, r = ana2("GET", "/suite/api/site/equipment"); check("a site tells people its pages and colours, and nothing else", c == 200 and r["pages"] and set(r["style"]) <= {"accentColor", "headerBackgroundColor"} and "roles" not in json.dumps(r), r)
+    pm = next(o["uuid"] for o in apps if o["kind"] == "processModel"); c, r = dee("POST", f"{S}objects/{pm}/start", {"inputs": {k: {"expr": v, "type": "Any Type"} for k, v in {"title": '"Debug"', "cost": "1", "quantity": "1", "categoryId": "1"}.items()}}); check("a process is started to test it", c == 200, r)
+    if c == 200: check("its starter can watch it", until(lambda: dee("GET", f"{S}process/{r['id']}")[1].get("status") == "completed") or dee("GET", f"{S}process/{r['id']}")); eq("users can't", ana2("GET", f"{S}process/{r['id']}")[0], 403)
+
     section("Timers, email and failover")
     def step(i, kind, name, to, **k): return {"id": i, "uuid": "", "kind": kind, "name": name, "x": 100 * i + 60, "y": 100, "params": [], "outputs": [], "to": [{"to": t, "label": "", "chained": False} for t in to], "rules": [], "defaultTo": None, "assignees": [], "form": None, "sub": None, "multi": None, "timers": [], "conditions": [], "exceptions": [], "terminate": False, **k}
     c, r = adm("POST", "/suite/api/studio/objects", {"kind": "processModel", "name": "EQ Reminder", "app": app}); assert c == 200, r
@@ -224,11 +247,11 @@ def main():
     b.cli("configure", "--unattended", "--set", "server.drain-seconds=4"); b.cli("restart")
     p = sp.Popen([BIN, "stop"], env=b.env, stdout=sp.DEVNULL); r = until(lambda: Client(b).raw("GET", "/health/ready")[0] == 503, 4); check("a stopping node first tells the load balancer", r); eq("and still answers requests", ana("GET", "/suite/api/home", node=b)[0], 200); p.wait(30)
     b.cli("start")
-    r = a.cli("backup", TMP / "b.tar"); check("backup", r.returncode == 0, r.stdout + r.stderr)
+    before = len(Client(a, key=dk)("GET", "/suite/webapi/equipment-requests")[1]); r = a.cli("backup", TMP / "b.tar"); check("backup", r.returncode == 0, r.stdout + r.stderr)
     dev("POST", "/suite/webapi/equipment-categories", {"name": "After the backup"})
     r = a.cli("restore", TMP / "b.tar"); check("restore asks for --yes", r.returncode != 0, r)
     a.cli("stop"); b.cli("stop"); r = a.cli("restore", TMP / "b.tar", "--yes"); check("restore", r.returncode == 0, r.stdout + r.stderr); a.cli("start")
-    left = len(Client(a, key=dk)("GET", "/suite/webapi/equipment-requests")[1]); eq("data is back", left, 2)
+    left = len(Client(a, key=dk)("GET", "/suite/webapi/equipment-requests")[1]); eq("data is back", left, before)
     logs = "".join(f.read_text() for n in (a, b, prod) for f in n.home.rglob("server.log")); check("no panics or passwords in the logs", "panicked" not in logs and "first admin pw" not in logs and dk not in logs, [l for l in logs.splitlines() if "panick" in l][:3])
     check("audit log records the deployment", "deployment" in (prod.home / "logs/audit.csv").read_text())
     return a, b, prod

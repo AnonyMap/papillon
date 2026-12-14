@@ -1,128 +1,276 @@
-// Interface designer: palette, live preview, structure tree and properties, all editing one expression.
-import { fill, h, api, icon, btn, select, toast, dialog, go } from './core.js';
-import { runScreen } from './render.js';
-import { exprEditor, inputsPanel, testInputs, pick } from './studio.js';
+// Interface designer: palette, live preview and settings, all editing one expression.
+import { fill, h, api, icon, input, select, toast, dialog, field, undoStack, popMenu, splitter, ICONS, btn } from './core.js';
+import { runScreen, text as plainText } from './render.js';
+import { pick, inputsPanel, testBox, defaults, typeName, enc } from './studio.js';
+import { exprEditor, quoted } from './expr.js';
+import { PALETTE, PATTERNS, TEMPLATES, PARAMS, INSIDE, ACROSS, GROUP_NAMES, groupOf, human, title } from './components.js';
 import * as S from './source.js';
 
-const F = (t, x = '') => `a!${t}(\n  label: "${t.replace(/Field$/, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase())}",\n  value: null,\n  saveInto: null${x}\n)`;
-const CH = ',\n  choiceLabels: {"Option 1", "Option 2"},\n  choiceValues: {1, 2}';
-const PALETTE = {
-  Layouts: [['Section', 'list', 'a!sectionLayout(\n  label: "Section",\n  contents: {}\n)'], ['Columns', 'table', 'a!columnsLayout(\n  columns: {\n    a!columnLayout(contents: {}),\n    a!columnLayout(contents: {})\n  }\n)'], ['Card', 'file', 'a!cardLayout(\n  contents: {}\n)'], ['Box', 'folder', 'a!boxLayout(\n  label: "Box",\n  contents: {}\n)'], ['Side by side', 'minus', 'a!sideBySideLayout(\n  items: {\n    a!sideBySideItem(item: a!richTextDisplayField(value: "Left")),\n    a!sideBySideItem(item: a!richTextDisplayField(value: "Right"))\n  }\n)'], ['Tabs', 'folder', 'a!tabLayout(\n  tabs: {\n    a!tabItem(label: "First", contents: {}),\n    a!tabItem(label: "Second", contents: {})\n  }\n)'], ['Form', 'file', 'a!formLayout(\n  label: "Form",\n  contents: {},\n  buttons: a!buttonLayout(\n    primaryButtons: a!buttonWidget(label: "Submit", submit: true, style: "SOLID")\n  )\n)']],
-  Inputs: [['Text', 'pencil', F('textField')], ['Paragraph', 'comment', F('paragraphField')], ['Whole number', 'plus', F('integerField')], ['Decimal', 'plus', F('floatingPointField')], ['Date', 'calendar', F('dateField')], ['Date and time', 'clock', F('dateTimeField')], ['Dropdown', 'chevron-down', F('dropdownField', CH + ',\n  placeholder: "Choose"')], ['Radio buttons', 'check', F('radioButtonField', CH)], ['Checkboxes', 'check', F('checkboxField', CH)], ['Switch', 'check', F('toggleField')], ['Person', 'user', F('pickerFieldUsers')], ['File upload', 'upload', F('fileUploadField')]],
-  Display: [['Rich text', 'pencil', 'a!richTextDisplayField(\n  labelPosition: "COLLAPSED",\n  value: a!richTextItem(text: "Text", style: "STRONG")\n)'], ['Heading', 'flag', 'a!headingField(text: "Heading", size: "MEDIUM")'], ['Link', 'link', 'a!linkField(\n  links: a!safeLink(label: "Link", uri: "https://example.com")\n)'], ['Tag', 'flag', 'a!tagField(\n  tags: a!tagItem(text: "Tag", backgroundColor: "#3D5A99")\n)'], ['Progress bar', 'minus', 'a!progressBarField(label: "Progress", percentage: 40)'], ['Milestones', 'arrow-right', 'a!milestoneField(steps: {"First", "Second", "Third"}, active: 2)'], ['Message', 'info', 'a!messageBanner(primaryText: "Message", backgroundColor: "INFO")'], ['Line', 'minus', 'a!horizontalLine()']],
-  'Data and charts': [['Grid', 'table', null, 'grid'], ['Column chart', 'bar-chart', 'a!columnChartField(\n  label: "Chart",\n  categories: {"A", "B", "C"},\n  series: a!chartSeries(label: "Series", data: {3, 5, 2})\n)'], ['Bar chart', 'bar-chart', 'a!barChartField(\n  label: "Chart",\n  categories: {"A", "B", "C"},\n  series: a!chartSeries(label: "Series", data: {3, 5, 2})\n)'], ['Line chart', 'bar-chart', 'a!lineChartField(\n  label: "Chart",\n  categories: {"A", "B", "C"},\n  series: a!chartSeries(label: "Series", data: {3, 5, 2})\n)'], ['Pie chart', 'bar-chart', 'a!pieChartField(\n  label: "Chart",\n  series: {\n    a!chartSeries(label: "A", data: 3),\n    a!chartSeries(label: "B", data: 5)\n  }\n)']],
-  Buttons: [['Buttons', 'play', 'a!buttonArrayLayout(\n  buttons: {\n    a!buttonWidget(label: "Button", style: "OUTLINE")\n  }\n)'], ['Button', 'play', 'a!buttonWidget(label: "Button", style: "OUTLINE")']],
-};
-/** Which argument holds a container's children. */
-const INSIDE = { sectionLayout: 'contents', cardLayout: 'contents', boxLayout: 'contents', columnLayout: 'contents', formLayout: 'contents', tabItem: 'contents', headerContentLayout: 'contents', pane: 'contents', wizardStep: 'contents', buttonArrayLayout: 'buttons', sideBySideItem: 'item' };
-const POS = ['ABOVE', 'ADJACENT', 'COLLAPSED', 'JUSTIFIED'], T = 'text', E = 'expr', B = 'bool', N = 'num';
-const IN = { label: T, labelPosition: POS, instructions: T, value: E, saveInto: E, required: B, readOnly: B, disabled: B, validations: E }, CHO = { choiceLabels: E, choiceValues: E }, DISP = { label: T, labelPosition: POS, instructions: T };
-const PROPS = {
-  sectionLayout: { label: T, labelColor: T, isCollapsible: B, isInitiallyCollapsed: B }, cardLayout: { style: T, link: E, showShadow: B, showBorder: B, padding: ['NONE', 'EVEN_LESS', 'LESS', 'STANDARD', 'MORE'], decorativeBarPosition: ['NONE', 'TOP', 'BOTTOM', 'START', 'END'], decorativeBarColor: T }, boxLayout: { label: T, style: T }, columnsLayout: { alignVertical: ['TOP', 'MIDDLE', 'BOTTOM'] }, columnLayout: { width: ['AUTO', 'EXTRA_NARROW', 'NARROW', 'MEDIUM', 'WIDE'] }, formLayout: { label: T, instructions: T, validations: E }, sideBySideItem: { width: ['AUTO', 'MINIMIZE'] }, tabItem: { label: T, icon: T },
-  textField: { ...IN, placeholder: T, characterLimit: N }, paragraphField: { ...IN, placeholder: T, height: ['SHORT', 'MEDIUM', 'TALL'], characterLimit: N }, integerField: { ...IN, placeholder: T }, floatingPointField: { ...IN, placeholder: T }, dateField: IN, dateTimeField: IN, toggleField: { ...IN, choiceLabel: T }, dropdownField: { ...IN, ...CHO, placeholder: T }, radioButtonField: { ...IN, ...CHO, choiceLayout: ['STACKED', 'COMPACT'] }, checkboxField: { ...IN, ...CHO, choiceLayout: ['STACKED', 'COMPACT'] }, pickerFieldUsers: { ...IN, maxSelections: N }, fileUploadField: { ...IN, maxSelections: N },
-  richTextDisplayField: { ...DISP, value: E, align: ['LEFT', 'CENTER', 'RIGHT'] }, headingField: { text: T, size: ['SMALL', 'MEDIUM', 'LARGE'], color: T }, linkField: { ...DISP, links: E }, tagField: { ...DISP, tags: E }, progressBarField: { ...DISP, percentage: E, color: T }, milestoneField: { ...DISP, steps: E, active: E }, messageBanner: { primaryText: T, secondaryText: T, backgroundColor: ['INFO', 'SUCCESS', 'WARN', 'ERROR'] },
-  gridField: { label: T, data: E, columns: E, pageSize: N, initialSorts: E, selectable: B, selectionValue: E, selectionSaveInto: E, showSearchBox: B, emptyGridMessage: T }, buttonWidget: { label: T, style: ['SOLID', 'OUTLINE', 'GHOST', 'LINK'], color: T, icon: T, value: E, saveInto: E, submit: B, validate: B, disabled: B, confirmMessage: T }, buttonArrayLayout: { align: ['START', 'CENTER', 'END'] },
-  columnChartField: { ...DISP, categories: E, series: E }, barChartField: { ...DISP, categories: E, series: E }, lineChartField: { ...DISP, categories: E, series: E }, pieChartField: { ...DISP, series: E },
-};
-const NAMES = { value: 'Value', saveInto: 'Save into', showWhen: 'Show when', readOnly: 'Read only', labelPosition: 'Label position' };
-const human = p => NAMES[p] || p.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().replace(/^./, c => c.toUpperCase());
-const fromRule = cid => cid.split('/').slice(1).some(s => /^\d+$/.test(s.split(':')[0]));
+const WIDTHS = [['Fit', null], ['Wide desktop', 1600], ['Desktop', 1280], ['Narrow desktop', 1024], ['Tablet, landscape', 960], ['Tablet, portrait', 768], ['Phone', 390]];
+const COLORS = ['ACCENT', 'STANDARD', 'SECONDARY', 'POSITIVE', 'NEGATIVE'];
+const called = cid => cid.split('/').slice(1).some(s => /^\d+$/.test(s.split(':')[0]));
+const isPart = n => PARAMS[n] || /(Layout|Field|Item|Widget|Column|Step|Link|Series|Pane|Banner|Line)$/.test(n);
 
-export function designer(st, body) {
-  const { o } = st, ro = !st.can, tests = {}, past = [], future = [];
-  let src = o.data.definition || '', sel = null, want = null, mode = 'design', seq = 0, live = null, timer = null, idx = x => x;
-  const canvas = h('div', { class: 'canvas screen' }), props = h('div', {}), tree = h('ul', { class: 'tree' }), problem = h('div', {});
-  const ed = exprEditor(src, { readonly: ro, height: 'calc(100vh - 180px)', vars: () => (o.data.params || []).map(p => 'ri!' + p.name), onchange: v => { src = v; changed(); } });
-  ed.el.hidden = true;
-  const changed = () => { st.change.expression = src; st.touch(); clearTimeout(timer); timer = setTimeout(preview, 350); };
-  st.failed = e => { ed.problem(e.message); };
+export async function designer(st, body) {
+  const { o } = st, ro = !st.can, tests = await defaults(st);
+  o.data.params ??= [];
+  let src = o.data.definition || '', sel = null, want = null, mode = 'design', trying = false, seq = 0, live = null, timer = null, idx = x => x, vars = {}, dead = false;
+  const canvas = h('div', { class: 'canvas screen' }), over = h('div', { class: 'over' }), frame = h('div', { class: 'frame' }, canvas, over), problem = h('div', {});
+  const tree = h('div', { class: 'tree-box' }), props = h('div', { class: 'props' }), data = h('div', { class: 'data-box' });
+  const ed = exprEditor(src, { label: 'Interface expression', readonly: ro, height: '100%', check: false, vars: () => names(), onchange: v => { src = v; keep(); changed(); } });
+  const keep = () => { st.change.expression = src; st.change.params = o.data.params.map(p => ({ name: p.name, type: p.type, description: p.description || '' })); st.touch(); clearTimeout(keep.t); keep.t = setTimeout(() => past.record(), mode === 'code' ? 900 : 0); };
+  const changed = () => { clearTimeout(timer); timer = setTimeout(preview, 350); };
+  const names = () => [...o.data.params.map(p => ['ri!' + p.name, typeName(p.type)]), ...(S.locals(src) || []).map(v => ['local!' + v.name, 'local variable'])];
+  /** What was selected in each state, so undo and redo bring it back. */
+  const selAt = new Map(), state = () => JSON.stringify([src, o.data.params]);
+  const past = undoStack(() => JSON.stringify([src, o.data.params]), s => { [src, o.data.params] = JSON.parse(s); ed.value = src; want = selAt.get(s) ?? null; sel = null; st.change.expression = src; st.change.params = o.data.params; st.touch(); preview(); }, () => st.historyChanged());
+  st.useHistory({ get canUndo() { return past.canUndo; }, get canRedo() { return past.canRedo; }, undo: () => past.undo(), redo: () => past.redo() });
+  st.failed = e => { if (mode !== 'code') toast('The expression has a mistake. Open the expression view to see it', true); ed.problem(e.message); };
+
   /** Applies an edit made through the designer. `at` selects the component that starts there. */
-  const edit = (next, at) => { if (next == null || next === src) return; past.push(src); if (past.length > 100) past.shift(); future.length = 0; src = next; ed.value = src; want = at ?? sel?.[0] ?? null; st.change.expression = src; st.touch(); preview(); };
-  const undo = (a, b) => { if (!a.length) return; b.push(src); src = a.pop(); ed.value = src; sel = null; want = null; st.change.expression = src; st.touch(); preview(); };
+  const edit = (next, at) => { if (next == null || next === src) return; src = next; ed.value = src; want = at ?? sel?.[0] ?? null; keep(); selAt.set(state(), want); preview(); };
 
   async function preview() {
+    if (dead) return; if (!body.isConnected && live) { dead = true; live.stop(); return; }
     const n = ++seq, text = src;
+    if (!text.trim()) { live?.stop(); live = null; sel = null; vars = {}; fill(problem); fill(over); fill(canvas, ro ? h('p', { class: 'empty' }, 'This interface is empty.') : templates()); drawTree(); drawProps(); drawData(); return; }
     try {
-      const r = text.trim() ? await api('POST', 'screen', { kind: 'preview', expression: text, inputs: testInputs(st, tests) }) : { ui: null };
+      const r = await api('POST', 'screen', { kind: 'preview', expression: text, inputs: Object.fromEntries(o.data.params.map(p => [p.name, { expr: tests[p.name]?.expr || '', type: p.type }])) });
       if (n !== seq) return;
-      fill(problem); ed.note('No problems'); live?.stop(); idx = S.byteIndex(text);
-      live = runScreen(canvas, r, { design: true, inspect: () => mode === 'design', go: { to: () => toast('Links don’t leave the preview'), recordPath: () => '#' }, done: () => toast('The form would be submitted'), drawn });
-      if (!canvas.children.length) fill(canvas, h('p', { class: 'empty' }, 'Drag a component here, or choose one from the left.'));
-    } catch (e) { if (n !== seq) return; const p = e.at ? text.slice(0, S.byteIndex(text)(e.at[0])).split('\n').length : null, m = e.message + (p ? ` (line ${p})` : ''); fill(problem, h('p', { class: 'notice' }, 'This can’t be shown: ' + m)); ed.problem(m); }
+      fill(problem); ed.note(''); live?.stop(); idx = S.byteIndex(text); vars = r.vars || {};
+      live = runScreen(canvas, r, { design: true, inspect: () => designing(), go: { to: () => toast('Links don’t leave the preview'), recordPath: () => '#' }, done: () => toast('The form would be submitted'), drawn, vars: v => { vars = v || vars; drawData(); } });
+      if (!canvas.children.length) fill(canvas, h('p', { class: 'empty' }, 'Nothing is shown yet. Drag a component here.'));
+      drawData();
+    } catch (e) {
+      if (n !== seq) return; const line = e.at ? text.slice(0, S.byteIndex(text)(e.at[0])).split('\n').length : null;
+      fill(problem, h('div', { class: 'notice row' }, h('span', { class: 'grow' }, 'The interface can’t be shown: ', e.message, line && ` (line ${line})`), mode !== 'code' && btn('Go to it', () => { setMode('code'); if (line) ed.goto(line); }, 'small'), past.canUndo && btn('Undo', () => past.undo(), 'small')));
+      ed.problem(e.message, line); drawTree(); drawProps();
+    }
   }
-  const spanOf = el => { const [a, b] = el.dataset.span.split(',').map(Number); return [idx(a), idx(b)]; };
-  /** The nearest component written in this interface, not one inside a called rule. */
-  const own = t => { for (let e = t.closest?.('[data-cid]'); e && canvas.contains(e); e = e.parentElement?.closest('[data-cid]')) if (e.dataset.span && !fromRule(e.dataset.cid) && S.callName(src, spanOf(e))) return e; return null; };
+  const designing = () => mode === 'design' && !trying;
+  const spanOf = e => { const [a, b] = e.dataset.span.split(',').map(Number); return [idx(a), idx(b)]; };
+  /** The nearest component written in this interface, not one inside a rule it calls. */
+  const own = t => { for (let e = t.closest?.('[data-cid]'); e && canvas.contains(e); e = e.parentElement?.closest('[data-cid]')) if (e.dataset.span && !called(e.dataset.cid) && S.callName(src, spanOf(e))) return e; return null; };
+  const elsOf = s => s ? [...canvas.querySelectorAll('[data-span]')].filter(x => !called(x.dataset.cid) && spanOf(x)[0] === s[0] && spanOf(x)[1] === s[1]) : [];
+  const chain = () => sel ? S.components(src).filter(c => c.s <= sel[0] && c.e >= sel[1] && isPart(c.name)) : [];
   function drawn() {
-    if (want != null) { const e = [...canvas.querySelectorAll('[data-span]')].find(x => !fromRule(x.dataset.cid) && spanOf(x)[0] === want); if (e) sel = spanOf(e); want = null; }
+    canvas.classList.toggle('designing', designing());
+    if (want != null) { const c = S.components(src).find(x => x.s === want); sel = c ? [c.s, c.e] : null; want = null; }
+    else if (sel && !S.components(src).some(c => c.s === sel[0] && c.e === sel[1])) sel = null;
+    if (designing() && !ro) for (const e of canvas.querySelectorAll('[data-span]')) if (!called(e.dataset.cid)) e.draggable = true;
     mark(); drawTree(); drawProps();
   }
-  const els = () => sel ? [...canvas.querySelectorAll('[data-span]')].filter(x => !fromRule(x.dataset.cid) && spanOf(x)[0] === sel[0] && spanOf(x)[1] === sel[1]) : [];
-  const mark = () => { canvas.querySelectorAll('.picked').forEach(x => x.classList.remove('picked')); els().forEach(x => x.classList.add('picked')); };
-  const choose = s => { sel = s; mark(); drawTree(); drawProps(); };
+  const choose = s => { sel = s; selAt.set(state(), s?.[0]); mark(); drawTree(); drawProps(); if (mode === 'code' && s) { ed.goto(src.slice(0, s[0]).split('\n').length); } };
 
-  canvas.addEventListener('click', e => { if (mode !== 'design') return; e.preventDefault(); e.stopPropagation(); const t = own(e.target); choose(t ? spanOf(t) : null); }, true);
-  let dragged = null, drop = null;
-  const clear = () => canvas.querySelectorAll('.drop-before,.drop-after,.drop-in').forEach(x => x.classList.remove('drop-before', 'drop-after', 'drop-in'));
-  canvas.addEventListener('dragover', e => { if (dragged == null) return; e.preventDefault(); clear(); const t = own(e.target); drop = null; if (!t) return; const r = t.getBoundingClientRect(), y = (e.clientY - r.top) / r.height, n = S.callName(src, spanOf(t)); drop = [t, INSIDE[n] && y > .2 && y < .8 ? 'in' : y < .5 ? 'before' : 'after']; t.classList.add('drop-' + drop[1]); });
-  canvas.addEventListener('dragleave', e => { if (!canvas.contains(e.relatedTarget)) { clear(); drop = null; } });
-  canvas.addEventListener('drop', e => { e.preventDefault(); clear(); if (dragged == null) return; const code = dragged; dragged = null; add(code, drop && spanOf(drop[0]), drop?.[1]); drop = null; });
+  // Outlines and the name tag sit in a layer above the preview, so they never move its contents
+  const box = (e, cls, ...k) => { const r = e.getBoundingClientRect(), f = frame.getBoundingClientRect(); return h('div', { class: cls, style: { left: r.left - f.left - 4 + 'px', top: r.top - f.top - 4 + 'px', width: r.width + 8 + 'px', height: r.height + 8 + 'px' } }, k); };
+  let hover = null;
+  function mark() {
+    if (trying) return fill(over); let els = elsOf(sel);
+    // Parts without a shape of their own, such as grid columns, show the component they belong to
+    if (sel && !els.length) for (const c of chain().reverse()) { els = elsOf([c.s, c.e]); if (els.length) break; }
+    const n = sel && S.callName(src, sel), h1 = hover && !els.includes(hover) && hover.isConnected ? hover : null;
+    fill(over, h1 && box(h1, 'ol hov', h('span', { class: 'ol-tag' }, title(S.callName(src, spanOf(h1)) || ''))), els.map((e, i) => box(e, 'ol sel', i === 0 && designing() && h('span', { class: 'ol-tag' }, title(n), !ro && h('button', { type: 'button', 'aria-label': `Actions for ${title(n)}`, onclick: x => { x.stopPropagation(); actions(x.currentTarget); } }, icon('chevron-down'))))));
+    for (const t of over.querySelectorAll('.ol-tag')) if (t.getBoundingClientRect().top < frame.parentNode.getBoundingClientRect().top + 2) t.classList.add('in');
+  }
+  addEventListener('resize', function r() { if (!body.isConnected) return removeEventListener('resize', r); mark(); });
+  canvas.addEventListener('pointermove', e => { if (!designing()) return; const t = own(e.target); if (t !== hover) { hover = t; mark(); } });
+  canvas.addEventListener('pointerleave', () => { hover = null; mark(); });
+  canvas.addEventListener('click', e => { if (!designing() || e.target.closest('.templates')) return; e.preventDefault(); e.stopPropagation(); const t = own(e.target); choose(t ? spanOf(t) : null); }, true);
+  canvas.addEventListener('contextmenu', e => { if (!designing() || ro) return; const t = own(e.target); if (!t) return; e.preventDefault(); choose(spanOf(t)); actions({ x: e.clientX, y: e.clientY }); });
+
+  // What can be done with the selected component
+  let clip = sessionStorage.getItem('pp-clip');
+  const act = {
+    up: () => { const r = S.move(src, sel, -1); r && edit(r.src, r.at); }, down: () => { const r = S.move(src, sel, 1); r && edit(r.src, r.at); },
+    copy: () => { clip = S.copy(src, sel); sessionStorage.setItem('pp-clip', clip); toast('Copied'); }, cut: () => { act.copy(); act.remove(); },
+    paste: () => { if (clip) add(clip, sel); }, duplicate: () => { const r = S.insertBeside(src, sel, S.copy(src, sel)); r && edit(r.src, r.at); },
+    remove: () => { const s = sel, p = chain().at(-2); sel = null; edit(S.remove(src, s), p ? p.s : -1); },
+    parent: () => { const p = chain().at(-2); if (p) choose([p.s, p.e]); },
+    wrap: (code, into) => { const c = S.copy(src, sel), w = S.insertInto(code, [0, code.length], into, c).src, at = sel[0], ind = /^[ \t]*/.exec(src.slice(src.lastIndexOf('\n', at - 1) + 1))[0]; edit(src.slice(0, at) + w.replace(/\n/g, '\n' + ind) + src.slice(sel[1]), at); },
+    unwrap: () => { const n = S.callName(src, sel), kids = S.listItems(src, sel, INSIDE[n]); if (!kids?.length) return toast('There is nothing inside to keep', true); const at = sel[0], code = kids.map(k => S.copy(src, k)); let s = src, p = sel; for (const c of [...code].reverse()) { const r = S.insertBeside(s, p, c); if (!r) return; s = r.src; } const out = S.remove(s, p); edit(out, at); },
+    code: () => { const s = sel; setMode('code'); sel = s; ed.goto(src.slice(0, s[0]).split('\n').length); ed.ta.setSelectionRange(...s); },
+    save: async () => {
+      const code = S.copy(src, sel), n = input(''), used = [...new Set([...code.matchAll(/\bri!(\w+)/gi)].map(m => m[1].toLowerCase()))], ps = o.data.params.filter(p => used.includes(p.name.toLowerCase())), lost = [...new Set([...code.matchAll(/\b(local|fv)!\w+/g)].map(m => m[0]))];
+      dialog('Save as a new interface', [lost.length > 0 && h('p', { class: 'notice' }, `This uses ${lost.join(', ')}, which won’t exist in the new interface. Pass them in as rule inputs afterwards.`), field('Name', n), h('p', { class: 'muted' }, 'The component is replaced with a call to the new interface.')], [['Cancel', () => {}], ['Create', async () => { const list = await api('GET', 'studio/objects/' + enc(o.uuid)); await api('POST', 'studio/objects', { kind: 'interface', name: n.value, description: '', app: st.app, parent: list.parent || '', expression: code, params: ps.map(p => ({ name: p.name, type: p.type, description: '' })) }); edit(src.slice(0, sel[0]) + `rule!${n.value}(${ps.map(p => `${p.name}: ri!${p.name}`).join(', ')})` + src.slice(sel[1]), -1); toast('Created ' + n.value); }, 'primary']]); n.focus();
+    },
+  };
+  function actions(at) {
+    if (!sel) return; const pos = S.siblings(src, sel), n = S.callName(src, sel), inside = INSIDE[n] && n !== 'sideBySideItem';
+    popMenu(at, [title(n), ['copy', 'Duplicate', act.duplicate, { key: 'Ctrl+D' }], ['copy', 'Copy', act.copy, { key: 'Ctrl+C' }], ['file', inside ? 'Paste inside' : 'Paste after', clip && act.paste, { key: 'Ctrl+V' }], null,
+      ['arrow-up', 'Move earlier', pos?.[0] > 0 && act.up, { key: 'Alt+↑' }], ['arrow-down', 'Move later', pos && pos[0] < pos[1] - 1 && act.down, { key: 'Alt+↓' }], ['chevron-right', 'Select parent', chain().length > 1 && act.parent, { key: 'Esc' }], null,
+      ['section', 'Wrap in a section', () => act.wrap('a!sectionLayout(\n  label: "Section",\n  contents: {}\n)', 'contents')], ['card', 'Wrap in a card', () => act.wrap('a!cardLayout(\n  contents: {}\n)', 'contents')], ['times', 'Remove, but keep what’s inside', inside && n !== 'formLayout' && act.unwrap], null,
+      ['code', 'Show in expression', act.code], ['external', 'Save as a new interface…', act.save], ['trash', 'Delete', act.remove, { danger: true, key: 'Del' }]]);
+  }
+  const key = f => e => { if (!designing() || !sel || e.target.closest?.('input,textarea,select,dialog,.ctx') || getSelection()?.toString()) return false; f(); return true; };
+  if (!ro) Object.assign(st.keys, { 'ctrl+d': key(act.duplicate), delete: key(act.remove), backspace: key(act.remove), 'ctrl+c': key(act.copy), 'ctrl+x': key(act.cut), 'ctrl+v': key(act.paste), 'alt+arrowup': key(act.up), 'alt+arrowdown': key(act.down), 'ctrl+i': () => (data.querySelector('.add-input')?.click(), true) });
+  Object.assign(st.keys, { escape: key(() => chain().length > 1 ? act.parent() : choose(null)), 'ctrl+m': () => (setMode(mode === 'code' ? 'design' : 'code'), true), 'ctrl+enter': () => (openTest(), true) });
+
+  // Dragging from the palette, and moving what is already there
+  let drag = null, drop = null;
+  const line = h('div', { class: 'drop-line', hidden: true }), clear = () => { line.hidden = true; frame.classList.remove('dragging'); canvas.querySelectorAll('.drop-in').forEach(x => x.classList.remove('drop-in')); };
+  frame.append(line);
+  canvas.addEventListener('dragstart', e => { const t = own(e.target); if (!t || ro || !designing()) return; e.stopPropagation(); sel = spanOf(t); drag = { move: [...sel] }; e.dataTransfer.setData('text/plain', title(S.callName(src, sel))); e.dataTransfer.effectAllowed = 'move'; setTimeout(() => { mark(); frame.classList.add('dragging'); }); });
+  canvas.addEventListener('dragend', () => { drag = null; clear(); });
+  frame.addEventListener('dragover', e => {
+    if (!drag) return; e.preventDefault(); clear(); frame.classList.add('dragging'); const t = own(e.target); drop = null; if (!t) { if (S.components(src).length && !drag.move) line.hidden = true; return; }
+    const s = spanOf(t), n = S.callName(src, s); if (drag.move && s[0] >= drag.move[0] && s[1] <= drag.move[1]) return;
+    const r = t.getBoundingClientRect(), up = t.parentElement.closest('[data-span]'), across = up && ACROSS.has(S.callName(src, spanOf(up)) || ''), p = across ? (e.clientX - r.left) / r.width : (e.clientY - r.top) / r.height, can = INSIDE[n], kids = can && S.listItems(src, s, can)?.length, edge = can ? (kids ? .12 : .25) : .5;
+    // Empty containers accept drops almost anywhere; full ones only near the edges or between children
+    const how = p < edge ? 'before' : p > 1 - edge || !can ? 'after' : 'in'; if (n === 'columnLayout' && how !== 'in' && !/^a!columnLayout/.test(drag.code || (drag.move && src.slice(...drag.move)) || '')) { drop = [s, 'in']; t.classList.add('drop-in'); return; }
+    drop = [s, how]; if (how === 'in') return t.classList.add('drop-in');
+    const f = frame.getBoundingClientRect(), x = across ? (how === 'before' ? r.left - 8 : r.right + 4) : r.left, y = across ? r.top : how === 'before' ? r.top - 8 : r.bottom + 4;
+    Object.assign(line.style, { left: x - f.left + 'px', top: y - f.top + 'px', width: across ? '4px' : r.width + 'px', height: across ? r.height + 'px' : '4px' }); line.hidden = false;
+  });
+  frame.addEventListener('dragleave', e => { if (!frame.contains(e.relatedTarget)) { clear(); drop = null; } });
+  frame.addEventListener('drop', e => {
+    e.preventDefault(); const d = drag, p = drop; clear(); drag = drop = null; if (!d) return;
+    if (d.grid) return newGrid(p).catch(x => toast(x.message, true)); if (d.rule) return addRule(d.rule, p).catch(x => toast(x.message, true));
+    if (d.code) return add(d.code, p?.[0], p?.[1]);
+    if (!p) return; const n = S.callName(src, p[0]), r = S.relocate(src, d.move, p[0], p[1], INSIDE[n]); r ? edit(r.src, r.at) : toast('It can’t be moved there', true);
+  });
 
   /** Puts new code into the interface, next to or inside `to`. */
   function add(code, to = sel, how) {
-    if (!src.trim()) return edit('{\n  ' + code.replace(/\n/g, '\n  ') + '\n}', 4);
+    const alone = '{\n  ' + code.replace(/\n/g, '\n  ') + '\n}';
+    if (!src.trim() || /^\{\s*\}$/.test(src.trim())) return edit(/^a!(form|wizard)Layout/.test(code) ? code : alone, /^a!(form|wizard)Layout/.test(code) ? 0 : 4);
     if (!to) {
-      // Nothing chosen: use the form's contents, or the end of the list
-      const g = S.parse(src)[0].items[0], first = g && [g.s, g.e], name = first && S.callName(src, first);
-      if (/^\{\s*\}$/.test(src.trim())) return edit('{\n  ' + code.replace(/\n/g, '\n  ') + '\n}', 4);
-      if (INSIDE[name]) { to = first; how = 'in'; }
-      else if (src.trim()[0] === '{') { const l = S.parse(src).find(x => x.ch === '{'), last = l.items.at(-1); to = [last.s, last.e]; how = 'after'; }
-      else if (name && name !== 'localVariables') { to = first; how = 'after'; }
-      else return toast('Select a component first, so Studio knows where to add this', true);
+      // Nothing chosen: use the form's contents, or the end of the page
+      const c = S.components(src).find(x => x.name !== 'localVariables' && x.name !== 'save'), l = S.parse(src).find(x => x.ch === '{' && (!c || x.open < c.s) && x.items.length);
+      if (c && INSIDE[c.name]) { const top = S.components(src).filter(x => x.s >= c.e && !S.components(src).some(y => y !== x && y.name !== 'localVariables' && y.s < x.s && y.e > x.e)); if (!top.length) { to = [c.s, c.e]; how = 'in'; } }
+      if (!to && l) { const last = l.items.at(-1); to = [last.s, last.e]; how = 'after'; }
+      if (!to && c) { to = [c.s, c.e]; how = 'after'; }
+      if (!to) return toast('Select a component first, so Studio knows where to add this', true);
     }
     const n = S.callName(src, to); how ??= INSIDE[n] && n !== 'sideBySideItem' ? 'in' : 'after';
     const r = how === 'in' ? S.insertInto(src, to, INSIDE[n], code) : S.insertBeside(src, to, code, how !== 'before');
-    if (!r) return toast('Studio can’t add a component there. Use the expression view', true);
-    edit(r.src, r.at);
+    r ? edit(r.src, r.at) : toast('Studio can’t add a component there. Use the expression view', true);
   }
-  async function newGrid() {
+  async function newGrid(at) {
     const r = await pick('Show records of', x => x.kind === 'recordType'); if (!r) return;
-    const d = (await api('GET', 'studio/objects/' + r.uuid)).data, f = n => `'recordType!${r.name}.fields.${n}'`;
-    add(`a!gridField(\n  label: "${d.plural}",\n  data: 'recordType!${r.name}',\n  columns: {\n${d.fields.filter(x => !x.custom).slice(0, 5).map(x => `    a!gridColumn(\n      label: "${x.label || x.name}",\n      sortField: ${f(x.name)},\n      value: fv!row[${f(x.name)}]\n    )`).join(',\n')}\n  },\n  pageSize: 10\n)`);
+    const d = (await api('GET', 'studio/objects/' + enc(r.uuid))).data, fs = d.fields.filter(x => !x.custom), on = new Set(fs.slice(0, 5).map(x => x.name)), f = n => quoted(`recordType!${r.name}.fields.${n}`);
+    const code = () => `a!gridField(\n  label: ${S.quote(d.plural || r.name)},\n  data: ${quoted('recordType!' + r.name)},\n  columns: {\n${fs.filter(x => on.has(x.name)).map(x => `    a!gridColumn(\n      label: ${S.quote(x.label || x.name)},\n      sortField: ${f(x.name)},\n      value: fv!row[${f(x.name)}]\n    )`).join(',\n')}\n  },\n  pageSize: 10\n)`;
+    dialog('Columns', h('div', { class: 'opts' }, fs.map(x => h('label', {}, h('input', { type: 'checkbox', checked: on.has(x.name), onchange: e => e.target.checked ? on.add(x.name) : on.delete(x.name) }), x.label || x.name))), [['Cancel', () => {}], ['Add grid', () => { if (!on.size) throw new Error('Choose at least one column'); add(code(), at?.[0], at?.[1]); }, 'primary']]);
+  }
+  async function addRule(r, at) { const ps = (await api('GET', 'studio/objects/' + enc(r.uuid))).data.params || [], mine = n => o.data.params.find(p => p.name.toLowerCase() === n.toLowerCase()); add(`rule!${r.name}(${ps.map(p => `${p.name}: ${mine(p.name) ? 'ri!' + mine(p.name).name : 'null'}`).join(', ')})`, at?.[0], at?.[1]); }
+  function templates() {
+    const use = ([, , , code, cancel]) => { if (cancel && !o.data.params.some(p => p.name.toLowerCase() === 'cancel')) o.data.params.push({ name: 'cancel', type: 'Boolean', description: 'True when the person cancels' }); sel = null; edit(code, 0); drawData(); };
+    const tile = (i, n, d, f) => h('button', { type: 'button', onclick: f }, icon(i), h('strong', {}, n), h('span', {}, d));
+    return h('div', { class: 'templates' }, h('h2', {}, 'Start with a template'), h('p', { class: 'muted' }, 'Or drag a component here from the palette.'), h('div', { class: 'tiles' }, tile('database', 'From a record type', 'A form or a read-only view of its fields', () => fromRecord().catch(e => toast(e.message, true))), TEMPLATES.map(t => tile(t[1], t[0], t[2], () => use(t)))));
+  }
+  /** Builds a form or a read-only page from a record type's fields. */
+  async function fromRecord() {
+    const r = await pick('Build from a record type', x => x.kind === 'recordType'); if (!r) return;
+    const d = (await api('GET', 'studio/objects/' + enc(r.uuid))).data, fs = d.fields.filter(x => !x.custom), on = new Set(fs.filter(x => !x.key).map(x => x.name)), how = select([['form', 'A form for entering values'], ['view', 'A read-only view']], 'form'), cols = select([['1', 'One column'], ['2', 'Two columns']], '2');
+    dialog('Build from ' + r.name, [h('div', { class: 'two' }, field('Make', how), field('Layout', cols)), h('div', { class: 'lbl' }, 'Fields'), h('div', { class: 'opts cols2' }, fs.map(x => h('label', {}, h('input', { type: 'checkbox', checked: on.has(x.name), onchange: e => e.target.checked ? on.add(x.name) : on.delete(x.name) }), x.label || x.name)))], [['Cancel', () => {}], ['Build', () => {
+      const name = r.name.replace(/\W+/g, '').replace(/^[A-Z]{2,4}(?=[A-Z][a-z])/, '').replace(/^./, c => c.toLowerCase()) || 'record', list = fs.filter(x => on.has(x.name)), edits = how.value === 'form'; if (!list.length) throw new Error('Choose at least one field');
+      const one = x => { const t = typeName(x.type), v = `ri!${name}[${quoted(`recordType!${r.name}.fields.${x.name}`)}]`, l = S.quote(x.label || x.name); if (!edits) return `a!textField(label: ${l}, labelPosition: "ADJACENT", value: ${v}, readOnly: true)`; const c = { Integer: 'integerField', Decimal: 'floatingPointField', Date: 'dateField', DateTime: 'dateTimeField', Boolean: 'toggleField', User: 'pickerFieldUsers', Group: 'pickerFieldGroups' }[t] || 'textField'; return `a!${c}(label: ${l}, value: ${v}, saveInto: ${v}${/^picker/.test(c) ? ', maxSelections: 1' : ''})`; };
+      const n = +cols.value, per = Math.ceil(list.length / n), col = l => `a!columnLayout(contents: {${l.map(one).join(', ')}})`, inner = n === 1 ? list.map(one).join(', ') : `a!columnsLayout(columns: {${Array.from({ length: n }, (_, i) => col(list.slice(i * per, i * per + per))).join(', ')}})`, sec = `a!sectionLayout(label: ${S.quote(r.name)}, contents: {${inner}})`;
+      const code = S.format(edits ? `a!formLayout(label: ${S.quote('New ' + r.name)}, contents: {${sec}}, buttons: a!buttonLayout(primaryButtons: {a!buttonWidget(label: "Submit", submit: true, style: "SOLID")}, secondaryButtons: {a!buttonWidget(label: "Cancel", value: true, saveInto: ri!cancel, submit: true, validate: false, style: "OUTLINE")}))` : `{${sec}}`);
+      const need = [{ name, type: '{urn:com:appian:recordtype:datatype}' + r.uuid, description: '' }, ...(edits ? [{ name: 'cancel', type: 'Boolean', description: 'True when the person cancels' }] : [])]; for (const p of need) if (!o.data.params.some(x => x.name.toLowerCase() === p.name.toLowerCase())) o.data.params.push(p);
+      edit(code, 0); drawData();
+    }, 'primary']]);
   }
 
+  // Structure
+  const shut = new Set();
   function drawTree() {
-    // Built from the source, so hidden components are listed too
-    const groups = S.parse(src), calls = groups.filter(g => g.ch === '(').map(g => { const m = /a!([A-Za-z_]\w*)\s*$/.exec(src.slice(Math.max(0, g.open - 80), g.open)); return m && [g.open - m[0].length, g.close + 1, m[1]]; }).filter(c => c && (PROPS[c[2]] || /Layout$|Field$|Item$|Widget$|Column$/.test(c[2]))).sort((a, b) => a[0] - b[0]);
-    const build = (from, to) => { const out = []; for (let i = 0; i < calls.length; i++) { const c = calls[i]; if (c[0] < from || c[1] > to || out.some(o => c[0] < o[1])) continue; out.push(c); } return out.map(c => { const l = S.literal(S.args(src, c).label ?? S.args(src, c).text), k = build(c[0] + 1, c[1] - 1); return h('li', {}, h('button', { type: 'button', class: sel?.[0] === c[0] ? 'on' : '', 'aria-current': sel?.[0] === c[0] ? 'true' : null, onclick: () => { choose([c[0], c[1]]); els()[0]?.scrollIntoView({ block: 'nearest' }); } }, c[2].replace(/(Layout|Field|Widget)$/, ''), l != null && l !== '' && h('span', { class: 'muted' }, ' ' + l)), k.length > 0 && h('ul', { class: 'tree' }, k)); }); };
-    fill(tree, ...build(0, src.length));
+    if (tree.hidden) return; const all = S.components(src).filter(c => isPart(c.name) && c.name !== 'localVariables');
+    const build = (from, to) => { const out = []; for (const c of all) if (c.s >= from && c.e <= to && !out.some(x => c.s < x.e && c.e <= x.e)) out.push(c); return out.map(c => { const a = S.args(src, [c.s, c.e]), l = S.literal(a.label ?? a.text ?? a.primaryText), k = build(c.s + 1, c.e - 1), key = c.s + c.name, on = sel?.[0] === c.s; return h('li', {}, h('div', { class: 'tree-row' + (on ? ' on' : '') }, k.length ? h('button', { type: 'button', class: 'twist', 'aria-label': shut.has(key) ? 'Expand' : 'Collapse', 'aria-expanded': String(!shut.has(key)), onclick: () => { shut.has(key) ? shut.delete(key) : shut.add(key); drawTree(); } }, icon(shut.has(key) ? 'chevron-right' : 'chevron-down')) : h('span', { class: 'twist' }), h('button', { type: 'button', class: 'tree-name', 'aria-current': on ? 'true' : null, draggable: !ro && 'true', ondragstart: e => { drag = { move: [c.s, c.e] }; e.dataTransfer.setData('text/plain', c.name); }, ondragend: () => { drag = null; clear(); }, onclick: () => { choose([c.s, c.e]); elsOf(sel)[0]?.scrollIntoView({ block: 'nearest' }); }, oncontextmenu: e => { if (ro) return; e.preventDefault(); choose([c.s, c.e]); actions({ x: e.clientX, y: e.clientY }); } }, title(c.name), l != null && l !== '' && h('span', { class: 'muted' }, ' ' + l))), k.length > 0 && !shut.has(key) && h('ul', {}, k)); }); };
+    fill(tree, h('ul', { class: 'tree' }, build(0, src.length)), !all.length && h('p', { class: 'muted' }, 'Components appear here as you add them.')); tree.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
   }
-  const raw = new Set();
+
+  // Settings of the selected component
+  const raw = new Set(), closed = new Set(JSON.parse(localStorage.getItem('pp-groups') || '[]')); let search = '';
+  function bindMenu(at, k, set) {
+    const ps = o.data.params, locs = S.locals(src) || [], both = k === 'value' && 'saveInto' in (PARAMS[S.callName(src, sel)] || {}) && sel;
+    const use = x => () => both ? edit(S.setArgs(src, sel, { value: x, saveInto: x }), sel[0]) : set(x);
+    const recs = ps.filter(p => /recordtype:datatype\}/.test(p.type) && !/\?list$/.test(p.type));
+    popMenu(at, [both ? 'Show and save the same variable' : 'Use a variable', ...ps.filter(p => !recs.includes(p)).map(p => [null, 'ri!' + p.name, use('ri!' + p.name)]), ...locs.map(v => [null, 'local!' + v.name, use('local!' + v.name)]), ...recs.map(p => ['database', `A field of ri!${p.name}…`, async () => { const r = await api('GET', 'studio/objects/' + enc(p.type.split('}')[1])); const d = dialog('Field of ri!' + p.name, h('div', { class: 'pal' }, r.data.fields.map(f => h('button', { type: 'button', onclick: () => { d.close(); use(`ri!${p.name}[${quoted(`recordType!${r.name}.fields.${f.name}`)}]`)(); } }, f.label || f.name, h('span', { class: 'muted' }, typeName(f.type)))))); }]), !ps.length && !locs.length && [null, 'There are no inputs or variables yet', null], null, ['plus', 'New rule input…', () => data.querySelector('.add-input')?.click()], ['plus', 'New local variable…', () => localBox(null)]]);
+  }
   function drawProps() {
     const n = sel && S.callName(src, sel);
-    if (!n) return fill(props, h('h2', {}, 'Interface'), h('p', { class: 'muted' }, 'Select a component to change its properties.'), inputsPanel(st, tests, preview));
-    const a = S.args(src, sel), def = { ...(PROPS[n] || { label: T }), showWhen: E }, at = S.siblings(src, sel);
-    const ind = t => /^[ \t]*/.exec(src.slice(src.lastIndexOf('\n', t - 1) + 1))[0];
-    // Long values are shown without the indentation they have in the source
-    const pad = '\n' + (Object.values(a).some(x => x.includes('\n')) ? ind(sel[0]) + '  ' : ''), shown = v => (v || '').replaceAll(pad, '\n');
+    if (!n) return fill(props, h('h2', {}, 'Component'), h('p', { class: 'muted' }, trying ? 'Preview is on. Turn it off to select components.' : 'Select a component to change its settings.'));
+    const a = S.args(src, sel), def = { ...(PARAMS[n] || { label: 'text' }) }; if (n !== 'columnLayout' || a.showWhen) def.showWhen = 'expr'; if (a.labelPosition == null && def.helpTooltip && a.helpTooltip == null && n === 'gridField') delete def.helpTooltip;
+    const ind = t => /^[ \t]*/.exec(src.slice(src.lastIndexOf('\n', t - 1) + 1))[0], pad = '\n' + (Object.values(a).some(x => x.includes('\n')) ? ind(sel[0]) + '  ' : ''), shown = v => (v || '').replaceAll(pad, '\n');
     const set = (k, v) => { if (v != null && v === shown(a[k])) return; edit(S.setArg(src, sel, k, v?.replaceAll('\n', pad)), sel[0]); };
-    for (const k of Object.keys(a)) if (!(k in def) && k !== INSIDE[n]) def[k] = E;
-    fill(props, h('h2', {}, human(n.replace(/(Layout|Field|Widget)$/, ''))), !ro && h('div', { class: 'row', style: { gap: '4px' } }, [['arrow-up', 'Move up', () => { const r = S.move(src, sel, -1); r && edit(r.src, r.at); }, !at || !at[0]], ['arrow-down', 'Move down', () => { const r = S.move(src, sel, 1); r && edit(r.src, r.at); }, !at || at[0] === at[1] - 1], ['copy', 'Duplicate', () => { const r = S.insertBeside(src, sel, src.slice(...sel).replaceAll('\n' + /^[ \t]*/.exec(src.slice(src.lastIndexOf('\n', sel[0] - 1) + 1))[0], '\n')); r && edit(r.src, r.at); }], ['trash', 'Delete', () => { const s = sel; sel = null; edit(S.remove(src, s), -1); }]].map(([i, l, f, off]) => h('button', { type: 'button', class: 'icon-btn', title: l, 'aria-label': l, disabled: off, onclick: f }, icon(i)))),
-      ...Object.entries(def).map(([k, kind]) => {
-        const v = a[k], lit = S.literal(v), key = n + k, isRaw = kind === E || raw.has(key) || (v != null && (kind === B ? typeof lit !== 'boolean' : kind === N ? typeof lit !== 'number' : typeof lit !== 'string')), id = 'p-' + k;
-        const c = isRaw ? h('textarea', { id, rows: Math.min(8, (v || '').split('\n').length), readonly: ro, value: shown(v), placeholder: 'Expression', spellcheck: 'false', onchange: e => set(k, e.target.value) })
-          : kind === B ? select([['', 'Not set'], ['true', 'Yes'], ['false', 'No']], v == null ? '' : String(lit), { id, disabled: ro, onchange: e => set(k, e.target.value || null) })
-          : Array.isArray(kind) ? select([['', 'Default'], ...new Set([...kind, ...(lit ? [lit] : [])])], lit ?? '', { id, disabled: ro, onchange: e => set(k, e.target.value ? S.quote(e.target.value) : null) })
-          : h('input', { id, type: 'text', readonly: ro, value: lit ?? '', inputmode: kind === N ? 'numeric' : null, onchange: e => { const t = e.target.value; if (kind === N && t && !/^\d+$/.test(t)) return toast('Enter a whole number', true); set(k, t ? (kind === N ? t : S.quote(t)) : null); } });
-        return h('div', { class: 'prop' }, h('div', { class: 'row' }, h('label', { for: id }, human(k)), kind !== E && !ro && h('button', { type: 'button', class: 'fx', 'aria-pressed': String(isRaw), 'aria-label': `Use an expression for ${human(k)}`, onclick: () => { if (isRaw && v != null && !(kind === B ? typeof lit === 'boolean' : lit !== undefined)) return toast('This is an expression. Clear it to use a plain value', true); raw.has(key) ? raw.delete(key) : raw.add(key); drawProps(); document.getElementById(id)?.focus(); } }, 'fx')), c);
-      }));
+    for (const k of Object.keys(a)) if (!(k in def) && k !== INSIDE[n]) def[k] = 'expr';
+    const crumbs = chain(), filter = input(search, { type: 'search', class: 'slim', placeholder: 'Find a setting', 'aria-label': 'Find a setting', oninput: e => { search = e.target.value; list(); } }), groups = h('div', {});
+    const one = ([k, kind]) => {
+      const v = a[k], lit = S.literal(v), fx = n + k, plain = v == null || (kind === 'bool' ? typeof lit === 'boolean' : kind === 'num' ? typeof lit === 'number' : typeof lit === 'string'), id = 'p-' + k, name = human(k);
+      if (kind?.item) { const l = items(k, kind); if (l) return l; kind = 'expr'; }
+      if (k === 'choiceLabels') { const c = choices(a); if (c) return c; } if (k === 'choiceValues' && choices(a)) return null;
+      if (k === 'showWhen') { const always = v == null && !raw.has(fx); return row(id, name, select([['1', 'Always show'], ['', 'Only show when…']], always ? '1' : '', { id, disabled: ro, onchange: e => { if (e.target.value) { raw.delete(fx); v == null ? drawProps() : set(k, null); } else { raw.add(fx); drawProps(); props.querySelector('[data-k=showWhen] textarea')?.focus(); } } }), null, !always && expr(k, v, name, 'ri!total > 100')); }
+      const isRaw = kind === 'expr' || raw.has(fx) || !plain;
+      const c = isRaw ? expr(k, v, name)
+        : kind === 'bool' ? h('div', { class: 'seg', role: 'group', 'aria-labelledby': 'l-' + id }, [['Default', null], ['Yes', 'true'], ['No', 'false']].map(([l, x]) => h('button', { type: 'button', disabled: ro, 'aria-pressed': String((v == null ? null : String(lit)) === x), onclick: () => set(k, x) }, l)))
+        : Array.isArray(kind) ? select([['', 'Default'], ...new Set([...kind, ...(lit ? [lit] : [])])].map(x => Array.isArray(x) ? x : [x, human(x.toLowerCase().replace(/_/g, ' '))]), lit ?? '', { id, disabled: ro, onchange: e => set(k, e.target.value ? S.quote(e.target.value) : null) })
+        : kind === 'color' ? color(id, lit, x => set(k, x ? S.quote(x) : null)) : kind === 'icon' ? iconBox(id, lit, x => set(k, x ? S.quote(x) : null))
+        : input(lit ?? '', { id, readonly: ro, inputmode: kind === 'num' ? 'numeric' : null, onchange: e => { const t = e.target.value; if (kind === 'num' && t && !/^\d+$/.test(t)) return toast('Enter a whole number', true); set(k, t ? (kind === 'num' ? t : S.quote(t)) : null); } });
+      const isData = ['value', 'saveInto', 'selectionValue', 'selectionSaveInto'].includes(k);
+      return row(id, name, c, [isData && !ro && h('button', { type: 'button', class: 'fx plain', title: 'Use a variable', 'aria-label': `Use a variable for ${name}`, onclick: e => bindMenu(e.currentTarget, k, x => set(k, x)) }, icon('link')), kind !== 'expr' && !ro && h('button', { type: 'button', class: 'fx', title: isRaw ? 'Use a plain value' : 'Use an expression', 'aria-pressed': String(isRaw), 'aria-label': `Use an expression for ${name}`, onclick: () => { if (isRaw && !plain) return toast('This is an expression. Clear it to use a plain value', true); raw.has(fx) ? raw.delete(fx) : raw.add(fx); drawProps(); props.querySelector(`[data-k="${k}"] :is(textarea,input,select)`)?.focus(); } }, 'fx')], null, k);
+    };
+    const expr = (k, v, name, hint) => exprEditor(shown(v), { id: 'p-' + k, label: name, compact: true, readonly: ro, placeholder: hint, vars: names, oncommit: x => set(k, x.trim() ? x : null) }).el;
+    const row = (id, name, c, side, more, k) => h('div', { class: 'prop', data: { k: k || id.slice(2), n: name.toLowerCase() } }, h('div', { class: 'row' }, h('label', { for: id, id: 'l-' + id }, name), h('span', { class: 'row tight' }, side)), c, more);
+    /** Columns, buttons, tabs and other parts, each opening its own settings. */
+    const items = (k, kind) => {
+      const l = S.listItems(src, sel, k); if (!l) return null;
+      return h('div', { class: 'prop', data: { k, n: human(k).toLowerCase() } }, h('div', { class: 'row' }, h('span', { class: 'lab' }, human(k)), !ro && h('button', { type: 'button', class: 'fx plain', 'aria-label': `Add to ${human(k)}`, title: 'Add', onclick: () => { const s = sel[0], r = S.insertInto(src, sel, k, kind.code); r && edit(r.src, s); } }, icon('plus'))),
+        h('ul', { class: 'items' }, l.map((s, i) => { const x = S.args(src, s), m = S.callName(src, s), t = S.literal(x.label ?? x.text), go2 = () => choose(s), mv = by => () => { const keepSel = sel[0], r = S.move(src, s, by); r && edit(r.src, keepSel); }; return h('li', {}, h('button', { type: 'button', class: 'item', onclick: go2 }, title(m), ' ', h('span', { class: 'muted' }, t || (x.label ? x.label : i + 1))), !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Actions for ${title(m)} ${t || i + 1}`, onclick: e => popMenu(e.currentTarget, [['pencil', 'Edit', go2], ['copy', 'Duplicate', () => { const k2 = sel[0], r = S.insertBeside(src, s, S.copy(src, s)); r && edit(r.src, k2); }], ['arrow-up', 'Move up', i > 0 && mv(-1)], ['arrow-down', 'Move down', i < l.length - 1 && mv(1)], ['trash', 'Delete', () => edit(S.remove(src, s), sel[0]), { danger: true }]]) }, icon('dots'))); })), !l.length && h('p', { class: 'muted' }, 'None yet.'));
+    };
+    /** Fixed choices as a small table; computed ones stay expressions. */
+    const choices = x => {
+      const lits = t => { const g = t && S.parse(t).find(q => q.ch === '{' && q.open === 0 && q.close === t.length - 1); if (!g) return t == null || /^(null|\{\s*\})$/.test(t) ? [] : null; const v = g.items.map(i => i.name ? undefined : t.slice(i.s, i.e)); return v.every(q => q !== undefined && S.literal(q) !== undefined) ? v : null; };
+      const L = lits(x.choiceLabels), V = lits(x.choiceValues); if (!L || !V || L.length !== V.length || raw.has(n + 'choiceLabels')) return null;
+      const write = (l, v) => edit(S.setArgs(src, sel, { choiceLabels: `{${l.join(', ')}}`, choiceValues: `{${v.join(', ')}}` }), sel[0]), num = V.every(q => typeof S.literal(q) === 'number');
+      const put = (i, j, t) => { const l = [...L], v = [...V]; if (j) v[i] = num && /^-?\d+(\.\d+)?$/.test(t) ? t : S.quote(t); else { if (v[i] === l[i]) v[i] = S.quote(t); l[i] = S.quote(t); } write(l, v); };
+      return h('div', { class: 'prop', data: { k: 'choiceLabels', n: 'choices labels values' } }, h('div', { class: 'row' }, h('span', { class: 'lab' }, 'Choices'), !ro && h('span', { class: 'row tight' }, h('button', { type: 'button', class: 'fx plain', title: 'Add a choice', 'aria-label': 'Add a choice', onclick: () => write([...L, S.quote('Option ' + (L.length + 1))], [...V, num ? String(Math.max(0, ...V.map(Number)) + 1) : S.quote('Option ' + (L.length + 1))]) }, icon('plus')), h('button', { type: 'button', class: 'fx', title: 'Use expressions', 'aria-label': 'Use expressions for the choices', onclick: () => { raw.add(n + 'choiceLabels'); drawProps(); } }, 'fx'))),
+        h('table', { class: 'mini' }, h('thead', {}, h('tr', {}, h('th', {}, 'Label'), h('th', {}, 'Value'), h('th', {}))), h('tbody', {}, L.map((l, i) => h('tr', {}, h('td', {}, input(S.literal(l), { 'aria-label': `Label ${i + 1}`, readonly: ro, onchange: e => put(i, 0, e.target.value) })), h('td', {}, input(String(S.literal(V[i])), { 'aria-label': `Value ${i + 1}`, readonly: ro, onchange: e => put(i, 1, e.target.value) })), h('td', {}, !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove choice ${i + 1}`, onclick: () => write(L.filter((_, q) => q !== i), V.filter((_, q) => q !== i)) }, icon('times'))))))));
+    };
+    const list = () => {
+      const t = search.toLowerCase(), es = Object.entries(def);
+      fill(groups, GROUP_NAMES.map(g => { const k = es.filter(([p]) => groupOf(p) === g && (!t || human(p).toLowerCase().includes(t) || p.toLowerCase().includes(t))); const rows = k.map(one).filter(Boolean); if (!rows.length) return null; return h('details', { class: 'group', open: !!t || !closed.has(g), ontoggle: e => { if (t) return; e.target.open ? closed.delete(g) : closed.add(g); localStorage.setItem('pp-groups', JSON.stringify([...closed])); } }, h('summary', {}, g), rows); }));
+      if (t && !groups.children.length) fill(groups, h('p', { class: 'muted' }, 'No setting matches.'));
+    };
+    const active = document.activeElement, back = props.contains(active) && active.closest?.('[data-k]')?.dataset.k, sc = props.parentNode?.scrollTop;
+    fill(props, crumbs.length > 1 && h('nav', { class: 'crumbs', 'aria-label': 'Parents' }, crumbs.slice(0, -1).map(c => [h('button', { type: 'button', onclick: () => choose([c.s, c.e]) }, title(c.name)), ' › '])), h('div', { class: 'row prop-head' }, h('h2', { class: 'grow' }, title(n)), !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Component actions', title: 'Actions', onclick: e => actions(e.currentTarget) }, icon('dots'))), filter, groups);
+    list(); if (sc != null && props.parentNode) props.parentNode.scrollTop = sc; if (back) groups.querySelector(`[data-k="${back}"] :is(input,textarea,select,button)`)?.focus({ preventScroll: true });
   }
+  const color = (id, v, set) => { const hex = /^#[0-9a-f]{6}$/i.test(v || ''), pickC = h('input', { type: 'color', value: hex ? v : '#3d5a99', 'aria-label': 'Choose a colour', disabled: ro, onchange: e => set(e.target.value.toUpperCase()) }); return h('div', { class: 'color' }, pickC, input(v ?? '', { id, readonly: ro, placeholder: 'Default', list: 'pp-colors', onchange: e => set(e.target.value.trim()) }), h('datalist', { id: 'pp-colors' }, COLORS.map(c => h('option', { value: c })))); };
+  const iconBox = (id, v, set) => h('div', { class: 'color' }, h('span', { class: 'icon-show' }, v && icon(v)), input(v ?? '', { id, readonly: ro, placeholder: 'None', onchange: e => set(e.target.value.trim()) }), !ro && h('button', { type: 'button', class: 'btn small', onclick: () => iconPick(set) }, 'Browse'));
 
-  const pal = h('div', {}, Object.entries(PALETTE).map(([g, l]) => h('div', {}, h('h2', {}, g), h('div', { class: 'pal' }, l.map(([name, i, code, special]) => h('button', { type: 'button', draggable: code ? 'true' : null, disabled: ro, onclick: () => special === 'grid' ? newGrid().catch(e => toast(e.message, true)) : add(code), ondragstart: e => { dragged = code; e.dataTransfer.setData('text/plain', name); e.dataTransfer.effectAllowed = 'copy'; }, ondragend: () => { dragged = null; clear(); } }, icon(i), name))))));
-  const left = h('div', { class: 'pane' }, pal), tabBtn = (l, f, on) => h('button', { type: 'button', 'aria-pressed': String(!!on), onclick: e => { for (const x of e.currentTarget.parentNode.children) x.setAttribute('aria-pressed', String(x === e.currentTarget)); f(); } }, l);
-  left.prepend(h('div', { class: 'ed-tabs', style: { marginBottom: '8px' } }, tabBtn('Components', () => { pal.hidden = false; tree.hidden = true; }, true), tabBtn('Structure', () => { pal.hidden = true; tree.hidden = false; drawTree(); }))); tree.hidden = true; left.append(tree);
-  const show = m => () => { mode = m; canvas.parentNode.hidden = m === 'code'; ed.el.hidden = m !== 'code'; if (m !== 'code') { sel = m === 'try' ? null : sel; mark(); drawProps(); } };
-  const right = h('div', { class: 'pane' }, props);
-  fill(body, h('div', { class: 'panes' }, left, h('div', { class: 'stage' }, h('div', { class: 'row', style: { marginBottom: '12px', justifyContent: 'space-between' } }, h('div', { class: 'ed-tabs' }, tabBtn('Design', show('design'), true), tabBtn('Try it', show('try')), tabBtn('Expression', show('code'))), !ro && h('div', { class: 'row' }, btn('Undo', () => undo(past, future), 'small'), btn('Redo', () => undo(future, past), 'small'))), problem, h('div', {}, canvas), ed.el), right));
-  preview();
+  // Rule inputs and local variables, with their current values
+  const val = v => v == null ? h('i', {}, 'null') : v?.$long != null ? `${v.$long} items` : typeof v === 'object' && !('$obj' in v) && !('$date' in v) && !('$dt' in v) && !('$dec' in v) ? (Array.isArray(v) ? `List, ${v.length} item${v.length === 1 ? '' : 's'}` : 'Map') : plainText(v).slice(0, 80);
+  const seeValue = (n, v, more) => dialog(n, [more, h('pre', { class: 'out' }, JSON.stringify(v, (_, x) => x && typeof x === 'object' && '$obj' in x ? `${x.$obj}: ${x.label}` : x?.$date ?? x?.$dt ?? x?.$dec ?? x, 2) ?? 'null')], []);
+  function drawData() {
+    const ls = S.locals(src) || [], has = (d, n) => vars[d]?.[n.toLowerCase()];
+    fill(data, inputsPanel(st, { vars: vars.ri || {}, show: val, see: seeValue, changed: (from, to) => { if (from && to && from !== to) { src = S.rename(src, 'ri', from, to); ed.value = src; tests[to] = tests[from]; } keep(); preview(); drawData(); } }),
+      h('section', { class: 'vars' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Local variables'), !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Add local variable', title: 'Add', onclick: () => localBox(null) }, icon('plus'))), ls.length ? h('table', { class: 'mini' }, h('tbody', {}, ls.map(v => h('tr', {}, h('td', {}, h('button', { type: 'button', class: 'linkish', onclick: () => localBox(v) }, v.name)), h('td', {}, h('button', { type: 'button', class: 'val', 'aria-label': `Value of ${v.name}`, onclick: () => seeValue('local!' + v.name, has('local', v.name), h('p', {}, h('code', {}, v.value || 'null'))) }, val(has('local', v.name)))))))) : h('p', { class: 'muted' }, 'None. Use them for values that change while the page is open.')));
+  }
+  function localBox(v) {
+    const n = input(v?.name || '', { readonly: ro }), e = exprEditor(v?.value || '', { label: 'Value', height: '180px', readonly: ro, vars: names });
+    const d = dialog(v ? 'local!' + v.name : 'New local variable', [field('Name', n), h('div', { class: 'f' }, h('div', { class: 'lbl' }, 'Value'), e.el)], ro ? [] : [...(v ? [['Delete', () => { if (S.tokensUse(src, 'local', v.name) > 1) throw new Error('This variable is still used. Remove it from the interface first'); edit(S.setLocal(src, v.name), -1); }, 'danger']] : []), ['Cancel', () => {}], [v ? 'Done' : 'Add', () => { if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Use letters, numbers and _'); if ((S.locals(src) || []).some(x => x.name.toLowerCase() === n.value.toLowerCase() && x.name !== v?.name)) throw new Error('That name is taken'); if (!src.trim()) src = '{}'; const keepSel = sel && S.copy(src, sel); edit(S.setLocal(src, v?.name ?? null, n.value, e.value), -1); if (keepSel) sel = null; drawData(); }, 'primary']]); if (!v) n.focus(); return d;
+  }
+  const openTest = () => testBox(st, tests, () => { preview(); });
+
+  // Frame
+  const search2 = input('', { type: 'search', class: 'slim', placeholder: 'Find a component', 'aria-label': 'Find a component', oninput: () => drawPal() }), pal = h('div', {}); let tab = 'Components', rules = null;
+  const tile = (name, i, d, payload, f) => h('button', { type: 'button', draggable: !ro && 'true', disabled: ro, title: d || null, onclick: f, ondragstart: e => { drag = payload; e.dataTransfer.setData('text/plain', name); e.dataTransfer.effectAllowed = 'copy'; }, ondragend: () => { drag = null; clear(); } }, icon(i), h('span', {}, name));
+  async function drawPal() {
+    const t = search2.value.toLowerCase(), hit = n => n.toLowerCase().includes(t); search2.hidden = tab === 'Structure'; tree.hidden = tab !== 'Structure'; pal.hidden = tab === 'Structure'; if (tab === 'Structure') return drawTree();
+    if (tab === 'Components') return fill(pal, Object.entries(PALETTE).map(([g, l]) => { const m = l.filter(x => hit(title(x[0])) || hit(g)); return m.length > 0 && h('details', { class: 'group', open: true }, h('summary', {}, g), h('div', { class: 'tiles2' }, m.map(([n, i, code]) => tile(title(n), i, null, code === 'grid' ? { grid: true } : { code }, () => code === 'grid' ? newGrid().catch(e => toast(e.message, true)) : add(code))))); }), t && !Object.entries(PALETTE).some(([g, l]) => hit(g) || l.some(x => hit(title(x[0])))) && h('p', { class: 'muted' }, 'Nothing matches.'));
+    rules ??= (await api('GET', 'studio/names')).filter(x => x.kind === 'interface' && x.uuid !== o.uuid); if (tab !== 'Patterns') return;
+    fill(pal, h('details', { class: 'group', open: true }, h('summary', {}, 'Patterns'), h('div', { class: 'pal' }, PATTERNS.filter(x => hit(x[0])).map(([n, i, d, code]) => tile(n, i, d, { code }, () => add(code))))), h('details', { class: 'group', open: true }, h('summary', {}, 'Your interfaces'), h('div', { class: 'pal' }, rules.filter(x => hit(x.name)).slice(0, 100).map(x => tile(x.name, 'section', x.description, { rule: x }, () => addRule(x).catch(e => toast(e.message, true))))), !rules.length && h('p', { class: 'muted' }, 'Other interfaces appear here, ready to reuse.')));
+  }
+  const tabs = h('div', { class: 'tabs2', role: 'group', 'aria-label': 'Palette' }, ['Components', 'Patterns', 'Structure'].map(x => h('button', { type: 'button', 'aria-pressed': String(x === tab), onclick: e => { tab = x; for (const b of tabs.children) b.setAttribute('aria-pressed', String(b === e.currentTarget)); drawPal().catch(() => {}); } }, x)));
+  const left = h('div', { class: 'pane' }, tabs, search2, pal, tree), right = h('div', { class: 'pane' }, data, props), stage = h('div', { class: 'stage' }, problem, frame), code = h('div', { class: 'code-pane', hidden: true }, ed.el), s1 = splitter(left, 'palette', 'right', 170, 420), s2 = splitter(right, 'config', 'left', 240, 620), s3 = splitter(code, 'code', 'right', 320, 1200);
+  const seg = h('div', { class: 'seg head-seg', role: 'group', 'aria-label': 'Mode' }, [['design', 'Design', 'desktop'], ['code', 'Expression', 'code']].map(([m, l, i]) => h('button', { type: 'button', data: { m }, 'aria-pressed': String(m === mode), title: 'Ctrl+M switches', onclick: () => setMode(m) }, icon(i), l)));
+  const tryBtn = h('button', { type: 'button', class: 'btn small toggle', 'aria-pressed': 'false', title: 'Use the interface as a person would', onclick: () => { trying = !trying; tryBtn.setAttribute('aria-pressed', String(trying)); if (trying) sel = null; left.hidden = s1.hidden = trying || mode === 'code'; live ? live.redraw() : null; mark(); drawProps(); } }, icon('eye'), 'Preview');
+  function setMode(m) { mode = m; for (const b of seg.children) b.setAttribute('aria-pressed', String(b.dataset.m === m)); code.hidden = s3.hidden = m !== 'code'; left.hidden = s1.hidden = m === 'code' || trying; live?.redraw(); mark(); drawProps(); if (m === 'code') ed.ta.focus({ preventScroll: true }); }
+  fill(st.center, seg); fill(st.tools, tryBtn, select(WIDTHS.map(([l, w]) => [String(w || ''), l]), '', { 'aria-label': 'Preview width', class: 'slim', onchange: e => { const w = +e.target.value; frame.style.width = w ? w + 'px' : ''; frame.classList.toggle('sized', !!w); mark(); } }), btn('Test', openTest, 'small', { title: 'Set rule inputs (Ctrl+Enter)' }), h('button', { type: 'button', class: 'icon-btn', title: 'Reset to the starting values', 'aria-label': 'Reset the preview', onclick: () => preview() }, icon('refresh')));
+  s3.hidden = true; fill(body, h('div', { class: 'panes' }, left, s1, code, s3, stage, s2, right));
+  stage.addEventListener('scroll', () => mark()); new ResizeObserver(() => mark()).observe(canvas);
+  drawPal(); drawData(); preview();
 }
+/** A window with every icon. */
+export function iconPick(set) { const q = input('', { type: 'search', placeholder: 'Find an icon', 'aria-label': 'Find an icon' }), out = h('div', { class: 'icons' }), draw = () => fill(out, ICONS().filter(n => n.includes(q.value.toLowerCase())).map(n => h('button', { type: 'button', title: n, 'aria-label': n, onclick: () => { d.close(); set(n); } }, icon(n), h('span', {}, n)))), d = dialog('Icons', [q, out], [], 'big'); q.oninput = draw; draw(); q.focus(); }

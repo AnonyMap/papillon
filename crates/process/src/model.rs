@@ -150,7 +150,7 @@ fn node(n: X) -> Node {
         let id = find(ac, "pmUUID").map(|p| p.txt("value")).filter(|s| !s.is_empty()).or_else(|| find(ac, "pmID").and_then(|p| p.child("value")).and_then(|v| v.attr("id"))).unwrap_or_default();
         let side = |b: &X, n: &str| bean_field(*b, n).map(|e| { let x = e.txt("expr"); if x.is_empty() { e.child("value").map(|v| match scalar(&type_name(Some(v)), v) { Value::Null => String::new(), Value::Text(t) => format!("\"{}\"", t.replace('"', "\"\"")), v => v.to_text() }).unwrap_or_default() } else { x } }).unwrap_or_default();
         let name = |b: &X, n: &str| bean_field(*b, n).map(|e| e.txt("value")).unwrap_or_default();
-        o.sub = Some(Sub { model: id, asynchronous: find(ac, "isAsynchronous").is_some_and(|p| p.txt("value") == "true"), inputs: beans(find(ac, "inMap")).iter().map(|b| Output { target: name(b, "sppn"), expr: side(b, "sppv") }).collect(), outputs: beans(find(ac, "outMap")).iter().map(|b| { let f: Vec<String> = b.path(&["value", "acps"]).map(|a| a.kids("acp")).unwrap_or_default().iter().map(|a| { let v = a.txt("value"); if v.is_empty() { clean(&a.txt("expr")) } else { v } }).collect(); Output { target: f.get(1).cloned().unwrap_or_default().trim_start_matches("pv!").into(), expr: f.first().cloned().unwrap_or_default() } }).collect() });
+        o.sub = Some(Sub { model: id, asynchronous: find(ac, "isAsynchronous").is_some_and(|p| p.txt("value") == "true"), inputs: beans(find(ac, "inMap")).iter().map(|b| Output { target: name(b, "sppn"), expr: side(b, "sppv") }).collect(), outputs: beans(find(ac, "outMap")).iter().map(|b| { let v = bean_field(*b, "spvv"); let to = v.map(|v| v.txt("assign-to-pv")).filter(|x| !x.is_empty()).or_else(|| v.map(|v| { let x = v.txt("value"); if x.is_empty() { clean(&v.txt("expr")) } else { x } })).unwrap_or_default(); Output { target: to.trim_start_matches("pv!").into(), expr: name(b, "spvn") } }).collect() });
     }
     o
 }
@@ -190,6 +190,7 @@ fn bean_list(name: &str, items: Vec<String>, i: usize) -> String {
 }
 fn rules_xml(n: &Node) -> String { bean_list("rules", n.rules.iter().map(|r| bean("rule", &(acp("expression", "Boolean", "", &r.expr, "", 0) + &acp("node", "Integer", &r.to.to_string(), "", "", 1) + &acp("label", "Text", "", "", "", 2)))).collect(), 1) }
 fn in_map(s: &Sub) -> String { bean_list("inMap", s.inputs.iter().map(|o| bean("oneInputMap", &(acp("sppn", "Text", &esc(&o.target), "", "", 0) + &acp("sppv", "Any Type", "", &o.expr, "", 1)))).collect(), 2) }
+fn out_map(s: &Sub) -> String { bean_list("outMap", s.outputs.iter().map(|o| bean("oneOutputMap", &(acp("spvn", "Text", &esc(&o.expr), "", "", 0) + &acp("spvv", "Any Type", "", "", &o.target, 1)))).collect(), 3) }
 fn conns(n: &Node) -> String {
     const L: &str = "<label><fontColor>#000000</fontColor><fontFamily>Arial, Helvetica, Sans-Serif</fontFamily><fontSize>12</fontSize><bold>false</bold><italics>false</italics><underline>false</underline></label>";
     n.to.iter().enumerate().map(|(i, c)| format!("\n            <connection><guiId>{}</guiId><to>{}</to><toObjectType>ap.gui.Node</toObjectType><fromAnchor/><toAnchor/><showArrowhead>true</showArrowhead><flowLabel>{}</flowLabel>{L}<associations/><chained>{}</chained><overridesAssignment>true</overridesAssignment><synchronizeData>false</synchronizeData></connection>", n.id * 100 + i as i64, c.to, esc(&c.label), c.chained)).collect()
@@ -211,7 +212,7 @@ fn icon(k: &str) -> i32 { match k { "core.0" => 50, "core.1" => 51, "core.4" => 
 fn new_node(n: &Node) -> String {
     let mut a: String = n.params.iter().filter(|p| !p.custom).enumerate().map(|(i, p)| acp(&p.name, &p.ty, &plain(&p.value), &p.expr, &p.save_to, i)).collect();
     if matches!(n.kind.as_str(), "core.3" | "core.4" | "core.5") { a = acp("defaultNode", "Integer", &n.default_to.unwrap_or(-1).to_string(), "", "", 0) + &rules_xml(n) + &acp("fired", "Integer", "0", "", "", 3) + &acp("arrivedNodes", "Integer?list", "", "", "", 4) }
-    if let Some(s) = &n.sub { a = acp("pmID", "ProcessModel", "", "", "", 1).replace("<a:value ", &format!("<a:value a:id=\"{}\" ", esc_attr(&s.model))).replace(" xsi:nil=\"true\"", "") + &in_map(s) + &bean_list("outMap", vec![], 3) + &acp("pmUUID", "Text", &esc(&s.model), "", "", 6) + &acp("isAsynchronous", "Boolean", &s.asynchronous.to_string(), "", "", 7) }
+    if let Some(s) = &n.sub { a = acp("pmID", "ProcessModel", "", "", "", 1).replace("<a:value ", &format!("<a:value a:id=\"{}\" ", esc_attr(&s.model))).replace(" xsi:nil=\"true\"", "") + &in_map(s) + &out_map(s) + &acp("pmUUID", "Text", &esc(&s.model), "", "", 6) + &acp("isAsynchronous", "Boolean", &s.asynchronous.to_string(), "", "", 7) }
     let c: String = n.params.iter().filter(|p| p.custom).enumerate().map(|(i, p)| acp(&p.name, &p.ty, &plain(&p.value), &p.expr, &p.save_to, i)).collect();
     let multi = n.multi.as_ref().map(multi_xml).unwrap_or_default();
     let nm = loc(&n.name);
@@ -275,6 +276,7 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
         if let (Some(s), Some(os)) = (&n.sub, &o.sub) {
             if s.model != os.model { for k in ["pmUUID"] { if let Some(p) = find(ac, k) { e.replace(p, acp(k, "Text", &esc(&s.model), "", "", 6)) } } if let Some(p) = find(ac, "pmID") { e.replace(p, acp("pmID", "ProcessModel", "", "", "", 1).replace("<a:value ", &format!("<a:value a:id=\"{}\" ", esc_attr(&s.model))).replace(" xsi:nil=\"true\"", "")) } }
             if !same(&s.inputs, &os.inputs) { if let Some(p) = find(ac, "inMap") { e.replace(p, in_map(s)) } }
+            if !same(&s.outputs, &os.outputs) { if let Some(p) = find(ac, "outMap") { e.replace(p, out_map(s)) } }
             if s.asynchronous != os.asynchronous { if let Some(p) = find(ac, "isAsynchronous") { e.replace(p, acp("isAsynchronous", "Boolean", &s.asynchronous.to_string(), "", "", 7)) } }
         }
     }
