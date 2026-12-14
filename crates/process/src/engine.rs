@@ -1,6 +1,7 @@
 use crate::model::{clean, Model, Node, Timer};
 use chrono::{Duration, NaiveDateTime};
 use papillon_expr::value::Fields;
+use papillon_expr::eval::{Binding, Target};
 use papillon_expr::{Ctx, Env, ExprError, Host, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -221,12 +222,17 @@ impl<'a> Engine<'a> {
         self.leave(s, pvs, n)
     }
     fn save(&self, pvs: &mut Fields, target: &str, v: Value, append: bool) -> R<()> {
-        let mut parts = target.trim().trim_start_matches("pv!").split('.');
-        let name = parts.next().unwrap_or("");
-        let Some(p) = self.model.pvs.iter().find(|p| p.name.eq_ignore_ascii_case(name)) else { return Err(ExprError::new(format!("There is no process variable named {name}"))) };
-        let path: Vec<Value> = parts.map(Value::text).collect();
+        // Targets can be a variable, a field (pv!order.total) or an index (pv!order[field])
+        let env = Env::root();
+        for p in &self.model.pvs {
+            let t = Target { scope: "pv".into(), name: p.name.clone(), path: vec![] };
+            env.bind("pv", &p.name, Binding { value: pvs.get(&p.name).cloned().unwrap_or(Value::Null), target: Some(t), origin: None });
+        }
+        let t = Ctx::new(self.host).target_of(&papillon_expr::parse(target)?, &env)?;
+        let t = t.ok_or_else(|| ExprError::new(format!("There is no process variable named {target}")))?;
+        let p = self.model.pvs.iter().find(|p| p.name == t.name).expect("bound above");
         let cur = pvs.get(&p.name).cloned().unwrap_or(Value::Null);
-        let new = if append && path.is_empty() && p.ty.ends_with("?list") { let mut l = cur.items(); l.extend(v.items()); Value::list(l) } else { papillon_expr::eval::set_path(&cur, &path, &v)? };
+        let new = if append && t.path.is_empty() && p.ty.ends_with("?list") { let mut l = cur.items(); l.extend(v.items()); Value::list(l) } else { papillon_expr::eval::set_path(&cur, &t.path, &v)? };
         let new = new.cast(&p.ty).unwrap_or(new);
         pvs.insert(p.name.clone(), new);
         Ok(())

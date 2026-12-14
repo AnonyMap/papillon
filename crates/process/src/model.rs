@@ -103,6 +103,19 @@ fn timer(t: X, to: Option<i64>) -> Timer {
     Timer { amounts, to, absolute: t.child("schedule").map(|s| [s.txt("dateTimeExpr"), s.txt("startDateExpr"), s.txt("dateExpr")].into_iter().find(|x| !x.is_empty()).unwrap_or_default()).unwrap_or_default() }
 }
 
+/// Splits `target: expression` at the first colon that isn't inside quotes or brackets.
+fn split_output(t: &str) -> Option<Output> {
+    use papillon_expr::lexer::{lex, Tok};
+    let mut depth = 0;
+    let at = lex(t).ok().and_then(|toks| toks.into_iter().find_map(|k| match k.tok {
+        Tok::Op("[" | "(" | "{") => { depth += 1; None }
+        Tok::Op("]" | ")" | "}") => { depth -= 1; None }
+        Tok::Op(":") if depth == 0 => Some(k.start),
+        _ => None,
+    })).or_else(|| t.find(':'))?;
+    Some(Output { target: t[..at].trim().into(), expr: t[at + 1..].trim().into() })
+}
+
 fn node(n: X) -> Node {
     let ac = n.child("ac");
     let int = |s: String| s.trim().parse::<f64>().unwrap_or(0.0) as i64;
@@ -127,7 +140,7 @@ fn node(n: X) -> Node {
     o.kind = ac.txt("local-id");
     o.params = params(ac, "acps", false);
     o.params.extend(params(ac, "custom-params", true));
-    o.outputs = ac.child("output-exprs").map(|x| x.kids("el")).unwrap_or_default().iter().filter_map(|e| { let t = e.all_text(); t.split_once(':').map(|(a, b)| Output { target: a.trim().into(), expr: b.trim().into() }) }).collect();
+    o.outputs = ac.child("output-exprs").map(|x| x.kids("el")).unwrap_or_default().iter().filter_map(|e| split_output(&e.all_text())).collect();
     o.form = if o.kind == "internal.17" { form(ac.child("form-map")) } else { None };
     if matches!(o.kind.as_str(), "core.3" | "core.4" | "core.5") {
         o.default_to = find(ac, "defaultNode").map(|d| int(d.txt("value"))).filter(|d| *d >= 0);

@@ -84,6 +84,8 @@ impl P<'_> {
         Ok(l)
     }
     fn unary(&mut self) -> Result<Arc<Expr>> {
+        // A leading = is allowed wherever a value is expected
+        while self.is("=") { self.i += 1; }
         let start = self.pos();
         if self.is("-") { self.i += 1; let e = self.unary()?; return Ok(self.mk(ExprKind::Neg(e), start)); }
         if self.is("+") { self.i += 1; return self.unary(); }
