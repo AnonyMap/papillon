@@ -1,0 +1,178 @@
+// Edits expression text in place, keeping comments and layout outside the change.
+
+/** Finds every bracket pair and the comma-separated items inside it. */
+export function parse(src) {
+  const root = { ch: '', open: -1, close: src.length, items: [], from: 0 }, all = [root], stack = [root];
+  let i = 0;
+  const end = at => { const g = stack.at(-1); let s = g.from, e = at; for (;;) { while (s < e && /\s/.test(src[s])) s++; if (src.startsWith('/*', s)) { const c = src.indexOf('*/', s); if (c < 0 || c + 2 > e) break; s = c + 2; } else break; } while (e > s && /\s/.test(src[e - 1])) e--; if (e > s) { const m = /^(?:([A-Za-z_]\w*)|"((?:[^"]|"")*)"|'(?:[^']|'')*'|#"[^"]*")\s*:(?!:)\s*/.exec(src.slice(s, Math.min(e, s + 400))); g.items.push({ s, e, name: g.ch && m ? m[1] ?? m[2] ?? m[0].replace(/\s*:\s*$/, '') : null, vs: g.ch && m ? s + m[0].length : s }); } g.from = at + 1; };
+  while (i < src.length) {
+    const c = src[i];
+    if (src.startsWith('/*', i)) { const e = src.indexOf('*/', i + 2); i = e < 0 ? src.length : e + 2; continue; }
+    if (c === '"' || c === "'") { i++; while (i < src.length) { if (src[i] === c) { if (src[i + 1] === c) { i += 2; continue; } break; } i++; } i++; continue; }
+    if ('([{'.includes(c)) { const g = { ch: c, open: i, close: src.length, items: [], from: i + 1 }; stack.push(g); all.push(g); }
+    else if (')]}'.includes(c) && stack.length > 1) { end(i); stack.pop().close = i; }
+    else if (c === ',') end(i);
+    i++;
+  }
+  while (stack.length) { end(src.length); stack.pop(); }
+  return all;
+}
+/** The server counts bytes; JavaScript counts UTF-16 units. */
+export function byteIndex(src) { if (/^[\x00-\x7f]*$/.test(src)) return x => x; const map = []; let b = 0; for (let i = 0; i < src.length;) { const cp = src.codePointAt(i), n = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4; for (let k = 0; k < n; k++) map[b + k] = i; b += n; i += cp > 0xffff ? 2 : 1; } map[b] = src.length; return x => map[x] ?? src.length; }
+
+const indentAt = (src, i) => /^[ \t]*/.exec(src.slice(src.lastIndexOf('\n', i - 1) + 1))[0];
+const reindent = (code, ind) => code.replace(/\n/g, '\n' + ind);
+const splice = (src, s, e, t) => src.slice(0, s) + t + src.slice(e);
+export function callName(src, [s]) { return /^a!([A-Za-z_]\w*)/.exec(src.slice(s, s + 80))?.[1] ?? null; }
+const argGroup = (src, [s, e]) => parse(src).find(g => g.ch === '(' && g.close === e - 1 && /^[\w!]+\s*$/.test(src.slice(s, g.open)));
+/** Named arguments of the component at `span`: {name: source text}. */
+export function args(src, span) { const g = argGroup(src, span); return Object.fromEntries((g?.items || []).filter(i => i.name).map(i => [i.name, src.slice(i.vs, i.e)])); }
+/** Sets an argument, or removes it when `value` is null. */
+export function setArg(src, span, name, value) {
+  const g = argGroup(src, span); if (!g) return src;
+  const k = g.items.findIndex(i => i.name?.toLowerCase() === name.toLowerCase()), it = g.items[k];
+  if (value == null || value.trim() === '') {
+    if (!it) return src;
+    const next = g.items[k + 1], prev = g.items[k - 1];
+    return next ? splice(src, it.s, next.s, '') : prev ? splice(src, prev.e, it.e, '') : splice(src, it.s, it.e, '');
+  }
+  if (it) return splice(src, it.vs, it.e, value);
+  const multi = src.slice(g.open, g.close).includes('\n'), ind = indentAt(src, g.items[0]?.s ?? span[0]) + (g.items.length ? '' : '  '), last = g.items.at(-1);
+  return last ? splice(src, last.e, last.e, `,${multi ? '\n' + ind : ' '}${name}: ${value}`) : splice(src, g.open + 1, g.close, `${name}: ${value}`);
+}
+/** The list item that is exactly this component, with the group that holds it. */
+function place(src, [s, e]) { for (const g of parse(src)) { const k = g.items.findIndex(i => i.e === e && (i.s === s || i.vs === s)); if (k >= 0) return { g, k, it: g.items[k] }; } return null; }
+export const siblings = (src, span) => { const p = place(src, span); return p?.g.ch === '{' && !p.it.name ? [p.k, p.g.items.length] : null; };
+/** Adds code next to a component. Returns the new text and where the added code starts. */
+export function insertBeside(src, span, code, after = true) {
+  const p = place(src, span), ind = indentAt(src, span[0]); if (!p) return null;
+  if (p.g.ch === '{' && !p.it.name) { const c = reindent(code, ind); return after ? { src: splice(src, p.it.e, p.it.e, ',\n' + ind + c), at: p.it.e + 2 + ind.length } : { src: splice(src, p.it.s, p.it.s, c + ',\n' + ind), at: p.it.s }; }
+  // A single value becomes a list of two
+  const old = reindent(src.slice(...span), '  '), c = reindent(code, ind + '  '), a = after ? old : c, b = after ? c : old;
+  return { src: splice(src, span[0], span[1], `{\n${ind}  ${a},\n${ind}  ${b}\n${ind}}`), at: span[0] + 2 + ind.length + 2 + (after ? a.length + 2 + ind.length + 2 : 0) };
+}
+/** Adds code at the end of a component's list argument. */
+export function insertInto(src, span, name, code) {
+  const g = argGroup(src, span); if (!g) return null;
+  const it = g.items.find(i => i.name === name), ind = indentAt(src, span[0]) + '  ';
+  if (!it || /^(null|\{\s*\})$/.test(src.slice(it.vs, it.e))) { const text = `{\n${ind}  ${reindent(code, ind + '  ')}\n${ind}}`; const out = setArg(src, span, name, text); const at = out.indexOf(text, span[0]); return { src: out, at: at + 2 + ind.length + 2 }; }
+  const l = parse(src).find(x => x.ch === '{' && x.open === it.vs && x.close === it.e - 1);
+  if (l?.items.length) return insertBeside(src, [l.items.at(-1).s, l.items.at(-1).e], code, true);
+  return insertBeside(src, [it.vs, it.e], code, true);
+}
+export function remove(src, span) {
+  const p = place(src, span); if (!p) return src;
+  if (p.g.ch !== '{') return splice(src, span[0], span[1], '{}');
+  const n = p.g.items[p.k + 1], b = p.g.items[p.k - 1];
+  return n ? splice(src, p.it.s, n.s, '') : b ? splice(src, b.e, p.it.e, '') : splice(src, p.g.open, p.g.close + 1, '{}');
+}
+export function move(src, span, by) { const p = place(src, span), o = p?.g.items[p.k + by]; if (!o || p.g.ch !== '{') return null; const [a, b] = by < 0 ? [o, p.it] : [p.it, o], A = src.slice(a.s, a.e), B = src.slice(b.s, b.e), mid = src.slice(a.e, b.s); return { src: src.slice(0, a.s) + B + mid + A + src.slice(b.e), at: by < 0 ? a.s : a.s + B.length + mid.length }; }
+/** Reads a plain literal, or returns undefined when it is a real expression. */
+export function literal(t) { if (t == null) return undefined; const m = /^"((?:[^"]|"")*)"$/.exec(t.trim()); if (m) return m[1].replace(/""/g, '"'); if (/^true(\(\))?$/i.test(t.trim())) return true; if (/^false(\(\))?$/i.test(t.trim())) return false; if (/^-?\d+(\.\d+)?$/.test(t.trim())) return +t; return undefined; }
+export const quote = s => '"' + s.replace(/"/g, '""') + '"';
+
+/** Every component call in the text, outermost first: {s, e, name}. */
+export function components(src) {
+  return parse(src).filter(g => g.ch === '(').map(g => { const m = /a!([A-Za-z_]\w*)\s*$/.exec(src.slice(Math.max(0, g.open - 80), g.open)); return m && { s: g.open - m[0].length, e: g.close + 1, name: m[1] }; }).filter(Boolean).sort((a, b) => a.s - b.s);
+}
+/** The spans inside a list argument. A single value counts as a list of one; anything computed gives null. */
+export function listItems(src, span, name) {
+  const g = argGroup(src, span), it = g?.items.find(i => i.name === name); if (!it) return [];
+  if (/^(null|\{\s*\})$/.test(src.slice(it.vs, it.e))) return [];
+  const l = parse(src).find(x => x.ch === '{' && x.open === it.vs && x.close === it.e - 1);
+  const spans = l ? l.items.map(i => i.name ? null : [i.s, i.e]) : [[it.vs, it.e]];
+  return spans.every(x => x && callName(src, x)) ? spans : null;
+}
+const dedent = (src, span) => src.slice(...span).replaceAll('\n' + indentAt(src, span[0]), '\n');
+/** The component's code, without the indentation it has in the file. */
+export const copy = dedent;
+/** Moves a component next to or into another one. */
+export function relocate(src, from, to, how, into) {
+  if (to[0] >= from[0] && to[1] <= from[1]) return null;
+  // A marker holds the old place while the code goes to the new one
+  const code = dedent(src, from), mark = 'a!papillonMoving()', cut = splice(src, from[0], from[1], mark), by = mark.length - (from[1] - from[0]);
+  const t = [to[0] > from[0] ? to[0] + by : to[0], to[1] > from[0] ? to[1] + by : to[1]];
+  const r = how === 'in' ? insertInto(cut, t, into, code) : insertBeside(cut, t, code, how !== 'before'); if (!r) return null;
+  const m = r.src.indexOf(mark), out = remove(r.src, [m, m + mark.length]);
+  return { src: out, at: m < r.at ? r.at - (r.src.length - out.length) : r.at };
+}
+
+/** Variables declared by the outermost a!localVariables: [{name, value, s, e}], or null when there is none. */
+export function locals(src) {
+  const c = components(src)[0]; if (!c || c.name !== 'localVariables' || src.slice(0, c.s).replace(/\/\*[\s\S]*?\*\//g, '').trim()) return null;
+  return argGroup(src, [c.s, c.e]).items.slice(0, -1).map(i => { const m = /^local!(\w+)\s*(?::\s*)?/.exec(src.slice(i.s, i.e)); return m && { name: m[1], value: src.slice(i.s + m[0].length, i.e), s: i.s, e: i.e }; }).filter(Boolean);
+}
+/** Adds a local variable, or changes or removes (value undefined) the one called `old`. */
+export function setLocal(src, old, name, value) {
+  const have = locals(src), ind = t => t.replace(/\n/g, '\n  '), line = value === undefined ? '' : `local!${name}: ${ind(value.trim() || 'null')}`;
+  if (!have) return value === undefined ? src : `a!localVariables(\n  ${line},\n  ${src.trim() ? ind(src.trim()) : '{}'}\n)`;
+  const cur = have.find(v => v.name === old);
+  if (!cur) { const c = components(src)[0], body = argGroup(src, [c.s, c.e]).items.at(-1); return splice(src, body.s, body.s, line + ',\n' + indentAt(src, body.s)); }
+  if (value === undefined) { const next = /^\s*,\s*/.exec(src.slice(cur.e)); return splice(src, cur.s, cur.e + (next?.[0].length || 0), ''); }
+  const out = splice(src, cur.s, cur.e, cur.value.trim() === value.trim() ? src.slice(cur.s, cur.e).replace(/^local!\w+/, 'local!' + name) : line);
+  return name === old ? out : rename(out, 'local', old, name);
+}
+/** Renames a variable everywhere outside text and comments. */
+export const rename = (src, domain, from, to) => tokens(src).map(t => t.k === 'n' && t.t.toLowerCase().split('.')[0] === `${domain}!${from}`.toLowerCase() ? `${domain}!${to}` + t.t.slice(domain.length + 1 + from.length) : t.t).join('');
+
+const TOKEN = /(\/\*[\s\S]*?(?:\*\/|$))|("(?:[^"]|"")*(?:"|$)|'(?:[^']|'')*(?:'|$)|#"[^"]*(?:"|$))|([A-Za-z_]\w*!(?:\{[^}]*\}|[\w.])+|[A-Za-z_][\w.]*|\d+(?:\.\d+)?)|(\s+)|(<>|<=|>=|\+\+|[\s\S])/g;
+const tokens = src => [...src.matchAll(TOKEN)].map(m => ({ t: m[0], k: m[1] ? 'c' : m[2] ? 's' : m[3] ? 'n' : m[4] ? 'w' : m[0] }));
+/** Lays an expression out with one argument per line where it doesn't fit on one. */
+export function format(src, width = 78) {
+  const raw = tokens(src), toks = raw.filter(t => t.k !== 'w'); let i = 0;
+  // Comments that end a line belong to what they follow
+  raw.forEach((t, k) => { if (t.k === 'c') t.trail = k > 0 && !(raw[k - 1].k === 'w' && raw[k - 1].t.includes('\n')) && !!raw.slice(0, k).some(x => x.k !== 'w'); });
+  const CLOSE = { '(': ')', '[': ']', '{': '}' };
+  // Reads up to a closing bracket: items, each a list of tokens and groups
+  function read(close) {
+    const items = [[]];
+    while (i < toks.length) {
+      const t = toks[i];
+      if (t.k === close) { i++; break; }
+      i++;
+      if (CLOSE[t.k]) items.at(-1).push({ open: t.k, items: read(CLOSE[t.k]) });
+      else if (t.k === ',' && close) { if (toks[i]?.k === 'c' && toks[i].trail) items.at(-1).push({ ...toks[i++], after: true }); items.push([]); }
+      else items.at(-1).push(t);
+    }
+    return items.length === 1 && !items[0].length ? [] : items;
+  }
+  const tree = read(null), BIN = new Set(['+', '-', '*', '/', '^', '=', '<', '>', '<>', '<=', '>=', '&']);
+  const words = new Set(['and', 'or', 'not']);
+  const hasComment = it => it.some(x => x.k === 'c' || x.items?.some(hasComment));
+  function item(it, ind) {
+    let out = '', prev = null;
+    it.forEach((x, n) => {
+      const unary = (x.k === '-' || x.k === '+') && (!prev || BIN.has(prev.k) || prev.k === ':' || prev.k === 'c');
+      let s = x.items ? group(x, ind) : x.t;
+      if (x.k === 'c') { out += prev && x.trail ? ' ' + s : s; if (n < it.length - 1) out += '\n' + ' '.repeat(ind); }
+      else {
+        const tight = !prev || prev.k === 'c' || prev.unary || x.k === ':' || x.k === '%' || x.k === '.' || prev.k === '.' || prev.k === '!' || x.k === '!' || (x.open && x.open !== '{' && !BIN.has(prev.k) && prev.k !== ':' && !words.has(prev.t));
+        if (!tight) out += ' ';
+        out += s;
+      }
+      prev = { ...x, unary };
+    });
+    return out;
+  }
+  function group(g, ind) {
+    const close = CLOSE[g.open]; if (!g.items.length) return g.open + close;
+    if (!g.items.some(hasComment)) { const one = g.open + g.items.map(x => item(x, 0)).join(', ') + close; if (!one.includes('\n') && one.length + ind <= width && one.length < 64) return one; }
+    const pad = ' '.repeat(ind + 2);
+    return g.open + '\n' + g.items.map((x, n) => { const tail = x.at(-1)?.after ? x.at(-1) : null, body = tail ? x.slice(0, -1) : x; return pad + item(body, ind + 2) + (n < g.items.length - 1 ? ',' : '') + (tail ? ' ' + tail.t : ''); }).join('\n') + '\n' + ' '.repeat(ind) + close;
+  }
+  const out = tree.map(x => item(x, 0)).join('');
+  // Never return anything that reads differently from what was given
+  const key = s => tokens(s).filter(t => t.k !== 'w').map(t => t.t).filter(t => t !== ',').join('\u0001');
+  return key(out) === key(src) && (out.match(/,/g) || []).length === (src.match(/,/g) || []).length ? out.replace(/[ \t]+\n/g, '\n') : src;
+}
+/** The call around a position: its name, which argument the position is in, and the names already used. */
+export function callAt(src, at) {
+  const g = parse(src).filter(x => x.ch === '(' && x.open < at && x.close >= at).sort((a, b) => b.open - a.open)[0]; if (!g) return null;
+  const name = /([A-Za-z_][\w!]*)\s*$/.exec(src.slice(Math.max(0, g.open - 120), g.open))?.[1]; if (!name) return null;
+  const n = g.items.findIndex(i => at <= i.e + 1 && at >= i.s), it = g.items[n];
+  return { name, index: n < 0 ? g.items.filter(i => i.e < at).length : n, arg: it?.name ?? null, used: g.items.filter((x, k) => k !== n && x.name).map(i => i.name), inName: !it?.name || at <= it.s + it.name.length };
+}
+/** How many times a variable is named, outside text and comments. */
+export const tokensUse = (src, domain, name) => tokens(src).filter(t => t.k === 'n' && t.t.toLowerCase().split('.')[0] === `${domain}!${name}`.toLowerCase()).length;
+/** Sets several arguments of one call. Each change moves the call's end, so positions are kept up to date. */
+export function setArgs(src, call, values) { let [s, e] = call; for (const [k, v] of Object.entries(values)) { const n = setArg(src, [s, e], k, v); if (n == null) continue; e += n.length - src.length; src = n; } return src; }

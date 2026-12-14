@@ -1,0 +1,77 @@
+// Where people use apps: home, sites, records, tasks and start forms.
+import { h, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
+import { runScreen } from './render.js';
+
+let live = null;
+const enc = encodeURIComponent;
+export async function open(seg) {
+  live?.stop(); live = null;
+  const [a, ...r] = seg;
+  if (a === 'sites') return site(r);
+  if (a === 'tasks' && r[0]) return lone({ kind: 'task', id: +r[0] }, 'home', 'Task finished');
+  if (a === 'start' && r[0]) return lone({ kind: 'start', model: r[0] }, 'home', 'Started');
+  if (a === 'records' && r[1]) return record(r, null);
+  return home();
+}
+const taskList = t => t.length ? h('div', { class: 'scroll' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, ['Task', 'From', 'Waiting since'].map(x => h('th', { scope: 'col' }, x)))), h('tbody', {}, t.map(x => h('tr', {}, h('td', {}, link('/papillon/suite/tasks/' + x.id, x.name)), h('td', {}, x.process), h('td', {}, ago(x.at))))))) : h('p', { class: 'muted' }, 'Nothing is waiting for you.');
+async function home() {
+  const d = await api('GET', 'home');
+  shell('home', [h('div', { class: 'head' }, h('h1', {}, 'Home')),
+    h('section', { class: 'block' }, h('h2', {}, `Your tasks${d.tasks.length ? ` (${d.tasks.length})` : ''}`), taskList(d.tasks)),
+    h('section', { class: 'block' }, h('h2', {}, 'Apps'), d.sites.length ? h('div', { class: 'apps' }, d.sites.map(s => { const a = link('/papillon/suite/sites/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; })) : h('p', { class: 'muted' }, session.user.role === 'user' ? 'You don’t have access to any apps yet. Ask an administrator.' : 'No sites yet. Build or import an application in Designer.'))], 'Home');
+}
+/** Links inside a screen, relative to the site it runs in. */
+const nav = (base, extra = {}) => ({ to: go, recordPath: (t, id) => `${base}/record/${enc(t ?? '')}/${enc(id ?? '')}`.replace('/papillon/suite/records/record/', '/papillon/suite/records/'), ...extra });
+async function lone(src, active, done) {
+  const box = h('div', { class: 'screen' });
+  const o = await api('POST', 'screen', src);
+  shell(active, box, o.title);
+  live = runScreen(box, o, { go: nav('/papillon/suite/records'), done: () => { toast(done); go('/papillon/suite/'); } });
+}
+function actionBar(list, src, after) {
+  return list?.length ? h('div', { class: 'btn-row' }, list.map(a => btn(a.title, async () => {
+    const box = h('div', { class: 'screen' }), o = await api('POST', 'screen', { kind: 'start', model: a.target, action: a.uuid, ...src });
+    const d = dialog(a.title, box, [], 'big'), s = runScreen(box, o, { go: nav('/papillon/suite/records'), done: () => { d.close(); toast(`${a.title}: done`); after(); } });
+    d.el.addEventListener('close', () => s.stop());
+  }, 'primary'))) : null;
+}
+async function record([type, id, view], base) {
+  const b = base || '/papillon/suite/records', key = /^\d+$/.test(id) ? +id : id, box = h('div', { class: 'screen' });
+  const o = await api('POST', 'screen', { kind: 'record', type, id: key, view });
+  const vs = o.record.views, here = `${base ? base + '/record' : b}/${enc(type)}/${enc(id)}`;
+  const body = [h('div', { class: 'head' }, h('h1', {}, o.title), actionBar(o.record.actions, { recordType: type, id: key }, () => go(location.pathname, true))),
+    vs.length > 1 && h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, vs.map((v, i) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view ? v.url === view : !i), onclick: () => go(`${here}/${enc(v.url)}`) }, v.name)))), box];
+  if (!base) shell('home', body, o.title);
+  live = runScreen(box, o, { go: nav(b), done: () => {} });
+  return { body, title: o.title };
+}
+/**
+ * A site's navigation around a page: a header bar in one of three styles, or a sidebar.
+ * `o.page` is the open page, `o.href(url)` its address, and `o.me` the signed-in person's menu.
+ */
+export function siteFrame(s, o, body) {
+  const { hex, dark } = brand(), st = s.style, side = st.layout === 'SIDEBAR', look = side ? 'side' : { STYLE2: 'mercury', STYLE3: 'oxygen' }[st.nav] || 'helium', bg = hex(st.headerBackgroundColor) || { side: '#2a3445', mercury: '#0f203a', oxygen: '#343a40', helium: '#46708c' }[look], on = hex(st.selectedColor) || (look === 'helium' ? '#ffffff' : '#1d659c'), own = s.logo && !/^SYSTEM_/.test(s.logo);
+  const item = p => { const here = p.url === o.page, a = o.href ? h('a', { href: o.href(p.url), title: p.name }) : link(`${o.base}/page/${enc(p.url)}`); fill2(a, p.icon && pageIcon(p.icon), h('span', {}, p.name)); if (here) a.setAttribute('aria-current', 'page'); return a; };
+  const group = p => { const here = p.children.some(c => c.url === o.page), b = h('button', { type: 'button', 'aria-haspopup': side ? null : 'menu', 'aria-expanded': side ? String(here) : null, class: here ? 'here' : '', onclick: () => { if (!side) return popMenu(b, p.children.map(c => [null, c.name, () => go(`${o.base}/page/${enc(c.url)}`)])); const v = sub.hidden; sub.hidden = !v; b.setAttribute('aria-expanded', String(v)); } }, p.icon && pageIcon(p.icon), h('span', {}, p.name), icon('chevron-down')), sub = side && h('div', { class: 'sub-pages', hidden: !here }, p.children.map(item)); return [b, sub]; };
+  const logo = h('img', { src: own ? '/papillon/suite/api/documents/' + enc(s.logo) : '/papillon/suite/static/logo.svg', alt: s.showName ? '' : s.name }), home = o.href ? h('a', { href: '#', class: 'site-logo' }) : link(o.base, ''); home.className = 'site-logo'; fill2(home, logo, s.showName && h('strong', {}, s.name));
+  return h('div', { class: `site s-${look}${dark(bg) ? '' : ' light'}`, style: { '--bar': bg, '--bar-ink': dark(bg) ? '#fff' : '#1c1a27', '--sel': on, '--sel-ink': dark(on) ? '#fff' : '#1c1a27' } }, h('header', { class: 'site-bar' }, home, h('nav', { 'aria-label': 'Pages' }, s.pages.map(p => p.children ? group(p) : item(p))), h('div', { class: 'site-end' }, s.tasks != null && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Tasks: ${s.tasks}`, title: 'Tasks', onclick: o.tasks }, icon('check'), s.tasks > 0 && h('span', { class: 'badge' }, s.tasks)), o.me)), h('div', { class: 'site-body' }, body));
+}
+const fill2 = (e, ...k) => e.replaceChildren(...k.flat().filter(Boolean));
+async function site([stub, ...r]) {
+  const s = await api('GET', 'site/' + enc(stub)), base = '/papillon/suite/sites/' + enc(stub), flat = s.pages.flatMap(p => p.children || [p]), me = flat.find(p => p.url === r[1]);
+  if (r[0] !== 'page' && flat[0]) return go(`${base}/page/${enc(flat[0].url)}`, true);
+  const page = r[0] === 'page' ? r[1] : null; let body, title = s.name;
+  const at = `${base}/page/${enc(page ?? '')}`;
+  if (!page) body = h('p', { class: 'empty' }, 'This site has no pages you can see.');
+  else if (r[2] === 'record') ({ body, title } = await record(r.slice(3), at));
+  else {
+    const box = h('div', { class: 'screen' }), o = await api('POST', 'screen', { kind: 'page', site: stub, page });
+    title = o.title;
+    const bar = o.record && actionBar(o.record.actions, { recordType: o.record.type }, () => go(at, true));
+    body = [bar && h('div', { class: 'head' }, h('h1', {}, o.title), bar), box];
+    live = runScreen(box, o, { go: nav(at, { page: n => { const p = flat.find(x => x.name === n); if (p) go(`${base}/page/${enc(p.url)}`); } }), done: () => { toast('Sent'); go(`${base}/page/${enc(flat.find(p => p.url !== page)?.url ?? page)}`); } });
+  }
+  const b = brand(s.style), tasks = async () => { const d = await api('GET', 'home'); dialog('Tasks', taskList(d.tasks), [], 'mid'); };
+  mount(h('div', { class: 'site-root ' + b.cls, style: b.vars }, siteFrame(s, { page, base, me: account(), tasks: () => tasks().catch(e => toast(e.message, true)) }, h('main', {}, h('div', { class: 'page-' + (me?.width || 'wide').toLowerCase() }, body)))), title);
+  const fav = document.querySelector('link[rel=icon]'); if (fav) fav.href = s.favicon && !/^SYSTEM_/.test(s.favicon) ? '/papillon/suite/api/documents/' + enc(s.favicon) : '/papillon/suite/static/logo.svg';
+}

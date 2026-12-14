@@ -1,0 +1,183 @@
+// Small shared toolkit: DOM building, API calls, routing, dialogs, sign-in.
+export const $ = (s, r = document) => r.querySelector(s);
+
+/** Builds an element. Text is always added as text, never as HTML. */
+export function h(tag, props, ...kids) {
+  const svg = /^(svg|g|path|rect|circle|line|polyline|polygon|text|defs|marker|title)$/.test(tag) && tag !== 'title';
+  const e = svg ? document.createElementNS('http://www.w3.org/2000/svg', tag) : document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'class') e.setAttribute('class', v);
+    else if (k === 'style' && typeof v === 'object') { for (const [a, b] of Object.entries(v)) if (b != null) a.startsWith('--') ? e.style.setProperty(a, b) : (e.style[a] = b); }
+    else if (k === 'value' && !svg) e.value = v;
+    else if (k === 'data') for (const [a, b] of Object.entries(v)) e.dataset[a] = b;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  e.append(...kids.flat(9).filter(k => k != null && k !== false && k !== true).map(k => k instanceof Node ? k : String(k)));
+  return e;
+}
+/** Replaces what an element holds. Skips null and true/false, as h() does. */
+export function fill(el, ...kids) { el.replaceChildren(...kids.flat(9).filter(k => k != null && k !== false && k !== true)); }
+
+export const session = { user: null, csrf: null, version: '' };
+export class ApiError extends Error { constructor(m, code, at) { super(m); this.code = code; this.at = at; } }
+export async function api(method, path, body) {
+  const form = body instanceof FormData;
+  let r;
+  try {
+    r = await fetch('/papillon/suite/api/' + path, { method, headers: { ...(body && !form && { 'content-type': 'application/json' }), ...(session.csrf && { 'x-csrf': session.csrf }) }, body: form ? body : body && JSON.stringify(body) });
+  } catch { throw new ApiError('Papillon isn’t answering. Check your connection and try again.', 0); }
+  const t = await r.text();
+  let j; try { j = JSON.parse(t); } catch { j = t; }
+  if (r.status === 401 && path !== 'login' && path !== 'me') { session.user = null; go(location.pathname + location.search, true); throw new ApiError('Please sign in again', 401); }
+  if (!r.ok) throw new ApiError(j?.error || `Something went wrong (${r.status})`, r.status, j?.at);
+  return j;
+}
+
+export function toast(m, bad) {
+  let t = $('#toasts') || document.body.appendChild(h('div', { id: 'toasts', role: 'status' }));
+  const e = h('div', { class: 'toast' + (bad ? ' bad' : '') }, m);
+  t.append(e); setTimeout(() => e.remove(), bad ? 9000 : 3500);
+}
+/** Runs an action from a button, showing any problem. */
+export const act = f => async ev => { const b = ev?.currentTarget; if (b?.tagName === 'BUTTON') b.disabled = true; try { return await f(ev); } catch (e) { toast(e.message, true); } finally { if (b?.tagName === 'BUTTON') b.disabled = false; } };
+
+export function dialog(title, body, buttons = [], cls = '') {
+  // In a site, dialogs take its branding; in Designer, its denser look
+  const site = document.querySelector('.site-root'), d = h('dialog', { class: `dialog ${cls} ${site ? site.className.replace('site-root', '') : document.querySelector('.dz') ? 'dz-d' : ''}`, style: site && { '--accent': site.style.getPropertyValue('--accent') || null, '--accent-ink': site.style.getPropertyValue('--accent-ink') || null }, 'aria-label': title });
+  const close = () => { d.close(); d.remove(); };
+  d.append(h('header', {}, h('h2', {}, title), h('button', { class: 'icon-btn', 'aria-label': 'Close', onclick: close, type: 'button' }, icon('times'))), h('div', { class: 'dialog-body' }, body),
+    ...(buttons.length ? [h('footer', {}, buttons.map(([label, fn, kind]) => h('button', { type: 'button', class: 'btn ' + (kind || ''), onclick: act(async () => { if (await fn() !== false) close(); }) }, label)))] : []));
+  d.addEventListener('close', () => d.remove());
+  document.body.append(d); d.showModal();
+  return { close, el: d };
+}
+export const confirmBox = (title, text, label = 'Continue') => new Promise(ok => { const d = dialog(title, h('p', {}, text), [['Cancel', () => ok(false)], [label, () => ok(true), 'danger']]); d.el.addEventListener('close', () => ok(false)); });
+
+/**
+ * Opens a menu under a button, or at {x, y}. Items: [icon, label, action, options]; null draws a line.
+ * An item without an action can't be chosen. Arrow keys move, Escape closes.
+ */
+export function popMenu(at, items) {
+  document.querySelector('.ctx')?._close();
+  const from = document.activeElement, box = h('div', { class: 'ctx', role: 'menu' }, items.filter(i => i !== false && i !== undefined).map(i => i === null ? h('hr', {}) : typeof i === 'string' ? h('div', { class: 'ctx-h' }, i) : h('button', { type: 'button', role: 'menuitem', disabled: !i[2], class: i[3]?.danger ? 'danger' : '', onclick: e => { close(true); act(i[2])(e); } }, i[0] ? icon(i[0]) : h('span', { class: 'icon' }), h('span', { class: 'grow' }, i[1]), i[3]?.key && h('kbd', {}, i[3].key))));
+  const close = back => { box.remove(); removeEventListener('pointerdown', away, true); removeEventListener('resize', close); if (back === true) from?.focus?.(); };
+  const away = e => { if (!box.contains(e.target)) close(); };
+  box._close = close; (at.closest?.('dialog') || document.body).append(box);
+  const r = at.getBoundingClientRect?.() || { left: at.x, right: at.x, top: at.y, bottom: at.y }, w = box.offsetWidth, t = box.offsetHeight;
+  box.style.left = Math.max(6, Math.min(r.left, innerWidth - w - 8)) + 'px'; box.style.top = (r.bottom + t + 8 > innerHeight && r.top > t ? r.top - t - 4 : Math.min(r.bottom + 4, Math.max(6, innerHeight - t - 8))) + 'px';
+  box.onkeydown = e => { const b = [...box.querySelectorAll('button:not(:disabled)')], i = b.indexOf(document.activeElement); if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); b[(i + (e.key === 'ArrowDown' ? 1 : -1) + b.length) % b.length]?.focus(); } else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); close(true); } };
+  setTimeout(() => addEventListener('pointerdown', away, true)); addEventListener('resize', close); box.querySelector('button:not(:disabled)')?.focus();
+}
+/** A drag handle that changes a pane's width and remembers it. `side` is the edge of the pane it sits on. */
+export function splitter(pane, key, side, min = 180, max = 640) {
+  const set = w => { pane.style.width = Math.max(min, Math.min(max, w)) + 'px'; };
+  const saved = +localStorage.getItem('pp-' + key); if (saved) set(saved);
+  const e = h('div', { class: 'split', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': 'Resize', tabindex: 0 });
+  const keep = () => { localStorage.setItem('pp-' + key, pane.offsetWidth); dispatchEvent(new Event('resize')); };
+  e.onpointerdown = d => { d.preventDefault(); const x = d.clientX, w = pane.offsetWidth; e.setPointerCapture(d.pointerId); e.onpointermove = m => set(w + (m.clientX - x) * (side === 'right' ? 1 : -1)); e.onpointerup = () => { e.onpointermove = null; keep(); }; };
+  e.onkeydown = k => { const d = { ArrowLeft: -20, ArrowRight: 20 }[k.key]; if (d) { k.preventDefault(); set(pane.offsetWidth + d * (side === 'right' ? 1 : -1)); keep(); } };
+  return e;
+}
+/** Undo and redo over text snapshots. `get` reads the state; `put` restores one. */
+export function undoStack(get, put, onchange) {
+  const past = [], future = []; let now = get();
+  const move = (a, b) => { if (!a.length) return; b.push(now); now = a.pop(); put(now); onchange?.(); };
+  return { record() { const s = get(); if (s === now) return; past.push(now); if (past.length > 200) past.shift(); now = s; future.length = 0; onchange?.(); }, undo: () => move(past, future), redo: () => move(future, past), get canUndo() { return past.length > 0; }, get canRedo() { return future.length > 0; } };
+}
+let n = 0;
+export const uid = () => 'i' + ++n;
+/** A labelled control for Papillon's own screens. */
+export function field(label, control, hint) { const id = control.id || (control.id = uid()); return h('div', { class: 'f' }, h('label', { for: id }, label), control, hint && h('small', {}, hint)); }
+export const input = (value = '', p = {}) => h('input', { type: 'text', value, autocomplete: 'off', ...p });
+export const select = (options, value, p = {}) => h('select', { ...p }, options.map(o => { const [v, l] = Array.isArray(o) ? o : [o, o]; return h('option', { value: v, selected: v === value }, l); }));
+export const btn = (label, fn, cls = '', p = {}) => h('button', { type: 'button', class: 'btn ' + cls, onclick: act(fn), ...p }, label);
+export const ago = t => { if (!t) return 'never'; const s = (Date.now() - new Date(t)) / 1000; return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }); };
+export function table(heads, rows, empty = 'Nothing here yet.') {
+  if (!rows.length) return h('p', { class: 'empty' }, empty);
+  return h('div', { class: 'scroll' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, heads.map(x => h('th', { scope: 'col' }, x)))), h('tbody', {}, rows.map(r => h('tr', {}, r.map(c => h('td', {}, c)))))));
+}
+
+// Line icons drawn for Papillon, 24 x 24
+const I = {
+  save: 'M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6',
+  'plus-circle': 'M12 4a8 8 0 100 16 8 8 0 000-16zM12 8v8M8 12h8',
+  compass: 'M12 3a9 9 0 100 18 9 9 0 000-18zM15.500 8.500l-2 5-5 2 2-5z', shapes: 'M12 3l4 7H8zM4 14h6v6H4zM17 14a3 3 0 100 6 3 3 0 000-6z', package: 'M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8', rocket: 'M9 15c0-6 4-11 11-11 0 7-5 11-11 11zM9 15l-3-3 3-3h3M9 15l3 3 3-3v-3M6 16c-2 1-2 4-2 4s3 0 4-2', gauge: 'M4 18a9 9 0 1116 0zM12 15l4-5', grid: 'M5 5h2v2H5zM11 5h2v2h-2zM17 5h2v2h-2zM5 11h2v2H5zM11 11h2v2h-2zM17 11h2v2h-2zM5 17h2v2H5zM11 17h2v2h-2zM17 17h2v2h-2z', tree: 'M4 4h8v4H4zM12 10h8v4h-8zM12 17h8v4h-8zM7 8v11h5M7 12h5', plug: 'M9 3v5M15 3v5M6 8h12v3a6 6 0 01-12 0zM12 17v4', help: 'M12 3a9 9 0 100 18 9 9 0 000-18zM9.500 9.500a2.500 2.500 0 113.500 2.300c-.7.400-1 .9-1 1.700M12 16.500v.5', palette: 'M12 3a9 9 0 100 18c2 0 2-1.500 1.500-2.500-.6-1.500.5-2.500 2-2.500H18c2 0 3-2 3-4 0-5-4-9-9-9zM7.500 11v.5M10 7.500V8M14.500 7.500V8M17 11v.5', phone: 'M7 3h10v18H7zM11 18h2', reset: 'M5 8a8 8 0 0114 2M19 5v5h-5M19 16a8 8 0 01-14-2M5 19v-5h5', circle: 'M12 5a7 7 0 100 14 7 7 0 000-14z', book: 'M5 4h12a2 2 0 012 2v14H7a2 2 0 01-2-2zM5 18a2 2 0 012-2h12M9 8h6', swap: 'M4 9h15l-4-4M20 15H5l4 4', cursor: 'M6 4l12 7-5 2-2 5z', chevrons: 'M11 6l-6 6 6 6M18 6l-6 6 6 6', shield: 'M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6z', cloud: 'M7 18a4 4 0 010-8 6 6 0 0111-1 4.500 4.500 0 010 9z', server: 'M4 5h16v6H4zM4 13h16v6H4zM7 8h.5M7 16h.5', plan: 'M6 4h12v16H6zM9 8h6M9 12h6M9 16h3',
+  flow: 'M4 15h4v4H4zM10 10h4v4h-4zM18 4a2 2 0 100 4 2 2 0 000-4zM6 15v-3h4M14 12h4V8', form: 'M4 4h16v16H4zM10 4v16M13 9h4M13 13h4M6.500 9H8M6.500 13H8', drawer: 'M4 4h16v16H4zM4 9.500h16M4 14.500h16M11 7h2M11 12h2M11 17h2', window: 'M4 5h16v14H4zM4 9h16M7 7h.5',
+  external: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6', undo: 'M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3', redo: 'M15 14l5-5-5-5M20 9H10a6 6 0 000 12h3', eye: 'M2 12c3-5 6-7 10-7s7 2 10 7c-3 5-6 7-10 7s-7-2-10-7zM12 9a3 3 0 100 6 3 3 0 000-6z', desktop: 'M3 4h18v12H3zM12 16v4M8 20h8', dots: 'M12 5v.5M12 12v.5M12 19v.5', tag: 'M4 4h8l8 8-8 8-8-8zM8 8v.5', grip: 'M9 5v.5M9 12v.5M9 19v.5M15 5v.5M15 12v.5M15 19v.5', columns: 'M4 5h16v14H4zM12 5v14', section: 'M4 5h16M4 9h10M4 14h16v5H4z', card: 'M4 6h16v12H4zM4 10h16', toggle: 'M8 7h8a5 5 0 010 10H8A5 5 0 018 7zM8 10a2 2 0 100 4 2 2 0 000-4z', radio: 'M12 4a8 8 0 100 16 8 8 0 000-16zM12 10a2 2 0 100 4 2 2 0 000-4z', checkbox: 'M5 5h14v14H5zM9 12l2 2 4-4', text: 'M5 6h14M12 6v13M9 19h6', number: 'M9 4L7 20M17 4l-2 16M4 9h16M3 15h16', database: 'M5 6c0-3 14-3 14 0v12c0 3-14 3-14 0zM5 6c0 3 14 3 14 0M5 12c0 3 14 3 14 0', globe: 'M12 4a8 8 0 100 16 8 8 0 000-16zM4 12h16M12 4c5 5 5 11 0 16M12 4c-5 5-5 11 0 16', key: 'M8 11a4 4 0 100 8 4 4 0 000-8zM11 12l8-8M16 7l3 3', pie: 'M12 4v8h8a8 8 0 11-8-8zM15 3a7 7 0 016 6h-6z', 'line-up': 'M4 19h16M5 15l4-5 4 3 6-8', archive: 'M4 5h16v4H4zM6 9v10h12V9M10 13h4',
+  times: 'M6 6l12 12M18 6L6 18', check: 'M5 13l4 4L19 7', plus: 'M12 5v14M5 12h14', minus: 'M5 12h14', search: 'M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l4 4', pencil: 'M4 20l1-4L16 5l3 3L8 19z', trash: 'M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13',
+  'arrow-left': 'M19 12H5M11 6l-6 6 6 6', 'arrow-right': 'M5 12h14M13 6l6 6-6 6', 'arrow-up': 'M12 19V5M6 11l6-6 6 6', 'arrow-down': 'M12 5v14M6 13l6 6 6-6', 'chevron-down': 'M6 9l6 6 6-6', 'chevron-right': 'M9 6l6 6-6 6', 'chevron-left': 'M15 6l-6 6 6 6', copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
+  user: 'M12 4a4 4 0 100 8 4 4 0 000-8zM4 21c1-5 4-7 8-7s7 2 8 7', users: 'M9 5a3.5 3.5 0 100 7 3.5 3.5 0 000-7zM2 20c1-4 3-6 7-6s6 2 7 6M16 5a3.5 3.5 0 010 7M18 14c2 1 3 3 4 6', cog: 'M10.2 5.2L10.4 2.7L13.6 2.7L13.8 5.2L15.5 5.9L17.4 4.3L19.7 6.6L18.1 8.5L18.8 10.2L21.3 10.4L21.3 13.6L18.8 13.8L18.1 15.5L19.7 17.4L17.4 19.7L15.5 18.1L13.8 18.8L13.6 21.3L10.4 21.3L10.2 18.8L8.5 18.1L6.6 19.7L4.3 17.4L5.9 15.5L5.2 13.8L2.7 13.6L2.7 10.4L5.2 10.2L5.9 8.5L4.3 6.6L6.6 4.3L8.5 5.9zM12 9a3 3 0 100 6 3 3 0 000-6z', file: 'M6 3h8l4 4v14H6zM14 3v4h4', folder: 'M3 6h6l2 2h10v11H3z', calendar: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', clock: 'M12 4a8 8 0 100 16 8 8 0 000-16zM12 8v4l3 2',
+  envelope: 'M3 6h18v12H3zM3 7l9 7 9-7', bell: 'M6 16V11a6 6 0 0112 0v5l2 2H4zM10 21h4', flag: 'M5 21V4h13l-3 4 3 4H5', home: 'M4 11l8-7 8 7v9h-5v-6H9v6H4z', info: 'M12 4a8 8 0 100 16 8 8 0 000-16zM12 11v5M12 8v.5', warning: 'M12 4l9 16H3zM12 10v4M12 17v.5', download: 'M12 4v11M7 10l5 5 5-5M4 20h16', upload: 'M12 16V5M7 10l5-5 5 5M4 20h16', link: 'M10 14l4-4M8 11l-2 2a3.5 3.5 0 005 5l2-2M16 13l2-2a3.5 3.5 0 00-5-5l-2 2',
+  star: 'M12 4l2.4 5 5.6.7-4 3.900 1 5.600-5-2.700-5 2.700 1-5.600-4-3.900 5.600-.7z', heart: 'M12 20C4 14 3 9 6 6.500c2-1.600 5-.7 6 2 1-2.700 4-3.600 6-2 3 2.500 2 7.500-6 13.500z', refresh: 'M19 8a8 8 0 10 1 6M20 4v5h-5', play: 'M7 5l11 7-11 7z', lock: 'M6 11h12v9H6zM9 11V8a3 3 0 016 0v3', list: 'M8 6h12M8 12h12M8 18h12M4 6h.5M4 12h.5M4 18h.5', table: 'M4 5h16v14H4zM4 10h16M10 10v9', sitemap: 'M9 4h6v4H9zM3 16h6v4H3zM15 16h6v4h-6zM12 8v4M6 16v-4h12v4', bolt: 'M13 3L5 14h6l-1 7 8-11h-6z', 'bar-chart': 'M5 20V11M12 20V5M19 20v-7', comment: 'M4 5h16v11H9l-5 4z', code: 'M8 7l-5 5 5 5M16 7l5 5-5 5', 'shopping-cart': 'M3 5h3l2 10h10l2-7H7M9 20h.5M17 20h.5', truck: 'M3 7h11v9H3zM14 10h4l3 3v3h-7M7 19h.5M17 19h.5', building: 'M6 21V4h12v17M10 8h1M14 8h1M10 12h1M14 12h1M10 16h4v5',
+};
+const ALIAS = { edit: 'pencil', remove: 'times', close: 'times', gear: 'cog', 'check-circle': 'check', 'times-circle': 'times', 'exclamation-triangle': 'warning', 'exclamation-circle': 'info', 'info-circle': 'info', 'question-circle': 'info', 'user-o': 'user', 'envelope-o': 'envelope', 'file-text': 'file', 'file-o': 'file', 'calendar-o': 'calendar', 'clock-o': 'clock', 'external-link': 'external', 'long-arrow-right': 'arrow-right', 'angle-right': 'chevron-right', 'angle-down': 'chevron-down', 'trash-o': 'trash', 'star-o': 'star', comments: 'comment', 'line-chart': 'line-up', 'pie-chart': 'pie' };
+export function icon(name, label) {
+  const p = I[name] || I[ALIAS[name]];
+  return h('svg', { class: 'icon', viewBox: '0 0 24 24', ...(label ? { role: 'img', 'aria-label': label } : { 'aria-hidden': 'true' }) }, h('path', { d: p || 'M12 10a2 2 0 100 4 2 2 0 000-4z' }));
+}
+/** Appian names page and action icons by their Font Awesome code. These are the ones Papillon draws. */
+export const PAGE_ICONS = { f015: 'home', f03a: 'list', f0ce: 'table', f0c0: 'users', f007: 'user', f013: 'cog', f002: 'search', f15b: 'file', f07b: 'folder', f073: 'calendar', f017: 'clock', f0e0: 'envelope', f0f3: 'bell', f024: 'flag', f05a: 'info', f071: 'warning', f019: 'download', f093: 'upload', f0c1: 'link', f005: 'star', f004: 'heart', f021: 'refresh', f04b: 'play', f023: 'lock', f0e8: 'sitemap', f0e7: 'bolt', f080: 'bar-chart', f201: 'line-up', f200: 'pie', f075: 'comment', f121: 'code', f07a: 'shopping-cart', f0d1: 'truck', f1ad: 'building', f040: 'pencil', f1f8: 'trash', f00c: 'check', f067: 'plus', f02b: 'tag', f1c0: 'database', f0ac: 'globe', f084: 'key', f108: 'desktop', f06e: 'eye', f187: 'archive', f08e: 'external' };
+export const pageIcon = code => icon(PAGE_ICONS[code] || 'file');
+
+const dark = c => { const [x, y, z] = [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16)); return .299 * x + .587 * y + .114 * z < 150; };
+/** A site's branding as CSS variables and classes. */
+export function brand(s = {}) { const hex = c => /^#[0-9a-f]{6}$/i.test(c || '') ? c : null, a = hex(s.accentColor); return { vars: { '--accent': a, '--accent-ink': a && (dark(a) ? '#fff' : '#1c1a27') }, cls: [['b', s.buttonShape], ['i', s.inputShape], ['d', s.dialogShape], ['c', s.buttonCase]].filter(x => x[1]).map(([k, v]) => `br-${k}-${v.toLowerCase()}`).join(' '), hex, dark }; }
+
+// Routing
+export function go(path, replace) { if (!canLeave()) return; history[replace ? 'replaceState' : 'pushState']({}, '', path); route(); }
+let guard = null;
+/** `f` returns true while there are unsaved changes. */
+export const setGuard = f => { guard = f; };
+const canLeave = () => !guard?.() || confirm('You have changes that aren’t saved. Leave anyway?');
+export const link = (path, ...kids) => h('a', { href: path, onclick: e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); go(path); } }, kids);
+addEventListener('popstate', () => { guard = null; route(); });
+addEventListener('beforeunload', e => { if (guard?.()) e.preventDefault(); });
+
+export function mount(el, title) { guard = null; $('#app').replaceChildren(...[el].flat()); document.title = title ? `${title} · Papillon` : 'Papillon'; scrollTo(0, 0); }
+/** Papillon's own top bar, used outside sites. */
+export const ICONS = () => Object.keys(I);
+export function shell(active, body, title, cls = '') {
+  const u = session.user;
+  const tab = (p, l, k) => { const a = link(p, l); if (active === k) a.setAttribute('aria-current', 'page'); return a; };
+  mount([h('header', { class: 'top' }, h('a', { class: 'brand', href: '/papillon/suite/', onclick: e => { e.preventDefault(); go('/papillon/suite/'); } }, h('img', { src: '/papillon/suite/static/logo.svg', alt: '' }), 'Papillon'),
+    h('nav', { 'aria-label': 'Main' }, tab('/papillon/suite/', 'Home', 'home'), u.role !== 'user' && tab('/papillon/suite/design', 'Designer', 'design'), u.role === 'admin' && tab('/papillon/suite/admin', 'Admin console', 'admin')), account()),
+  h('main', { class: cls }, body)], title);
+}
+const initials = n => n.split(/\s+/).filter(Boolean).map(w => w[0]).slice(0, 2).join('').toUpperCase();
+export function account() {
+  const u = session.user;
+  return h('details', { class: 'menu' }, h('summary', { title: u.name }, h('span', { class: 'avatar me', 'aria-hidden': 'true' }, initials(u.name || u.username)), h('span', { class: 'sr' }, 'Your account: ', u.name)), h('div', { class: 'menu-list' }, h('div', { class: 'who' }, h('strong', {}, u.name), h('span', { class: 'muted' }, u.username)), h('button', { type: 'button', onclick: () => passwordBox() }, 'Change password'), h('button', { type: 'button', onclick: act(async () => { if (!canLeave()) return; guard = null; await api('POST', 'logout'); session.user = null; session.csrf = null; go('/papillon/suite/'); }) }, 'Sign out')));
+}
+document.addEventListener('click', e => document.querySelectorAll('details.menu[open]').forEach(d => { if (!d.contains(e.target) || e.target.closest('.menu-list')) d.open = false; }));
+
+function passwordForm(done) {
+  const o = input('', { type: 'password', autocomplete: 'current-password', required: true }), p = input('', { type: 'password', autocomplete: 'new-password', required: true, minlength: 10 }), err = h('p', { class: 'error', role: 'alert' });
+  return h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { await api('POST', 'password', { old: o.value, new: p.value }); await done(); } catch (x) { err.textContent = x.message; } } }, field('Current password', o), field('New password', p, 'At least 10 characters'), err, h('button', { class: 'btn primary' }, 'Change password'));
+}
+function passwordBox() { const d = dialog('Change password', passwordForm(() => { d.close(); toast('Password changed. Other devices were signed out'); })); }
+function signIn() {
+  const u = input('', { autocomplete: 'username', required: true, autofocus: true }), p = input('', { type: 'password', autocomplete: 'current-password', required: true }), err = h('p', { class: 'error', role: 'alert' });
+  mount(h('main', { class: 'signin' }, h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { const r = await api('POST', 'login', { username: u.value, password: p.value }); Object.assign(session, r); await start(); } catch (x) { err.textContent = x.message; p.value = ''; p.focus(); } } },
+    h('img', { src: '/papillon/suite/static/logo.svg', alt: '', width: 56 }), h('h1', {}, 'Papillon'), field('Username', u), field('Password', p), err, h('button', { class: 'btn primary wide' }, 'Sign in'))), 'Sign in');
+  u.focus();
+}
+
+/** The parts of this page's address after /suite. The browser sample has a folder in front of it. */
+export const where = () => location.pathname.replace(/^.*?\/suite(?=\/|$)/, '').split('/').filter(Boolean).map(decodeURIComponent);
+export async function route() {
+  guard = null;
+  if (!session.user) return signIn();
+  if (session.user.must_change) return mount(h('main', { class: 'signin' }, h('div', {}, h('h1', {}, 'Choose a password'), h('p', {}, 'Your current one was made by an administrator.'), passwordForm(async () => { session.user.must_change = false; route(); }))), 'Choose a password');
+  const seg = where();
+  try {
+    // Designer used to be called Studio
+    if (seg[0] === 'studio') { history.replaceState({}, '', location.pathname.replace('/studio', '/design').replace('/design/all', '/design/objects') + location.search); seg[0] = 'design'; if (seg[1] === 'all') seg[1] = 'objects'; }
+    if (seg[0] === 'design') return await (await import('./studio.js')).open(seg.slice(1));
+    if (seg[0] === 'admin') return await (await import('./admin.js')).open(seg.slice(1));
+    return await (await import('./run.js')).open(seg);
+  } catch (e) { if (e.code !== 401) { console.error(e); shell('', h('div', { class: 'oops' }, h('h1', {}, 'This page can’t be shown'), h('p', {}, e.message), btn('Go to Home', () => go('/papillon/suite/'))), 'Problem'); } }
+}
+async function start() { try { Object.assign(session, await api('GET', 'me')); } catch (e) { if (e.code !== 401) toast(e.message, true); session.user = null; } await route(); }
+start();
