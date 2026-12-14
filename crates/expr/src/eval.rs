@@ -196,7 +196,9 @@ pub fn component_name(lc: &str) -> Option<&'static str> { COMPONENTS.iter().copi
 pub fn builder(lc: &str) -> Option<(&'static str, &'static [&'static str])> { BUILDERS.iter().copied().find(|c| c.0.eq_ignore_ascii_case(lc)) }
 
 /// Removes the platform prefix and version suffix: `SYSTEM_SYSRULES_textField_v1` is `textField`.
+/// Newer versions write `urn:appian:function:v1:a:update`, sometimes with `?okey=a!itsOtherName`.
 pub fn sysrule(id: &str) -> Option<&str> {
+    if let Some(n) = id.strip_prefix("urn:appian:function:v1:a:") { return Some(match n.split_once("?okey=a!") { Some((_, o)) => o, None => n.split('?').next().unwrap_or(n) }) }
     let n = id.strip_prefix("SYSTEM_SYSRULES_")?;
     Some(match n.rfind("_v") { Some(i) if n[i + 2..].chars().all(|c| c.is_ascii_digit()) && i + 2 < n.len() => &n[..i], _ => n })
 }
@@ -335,7 +337,8 @@ impl<'h> Ctx<'h> {
             }
             if d.is_empty() || d == "rule" || d == "cons" {
                 if let ExprKind::Name(_, n) = &callee.kind {
-                    if env.get(d, n).is_none() && self.host.rule_by_name(n).is_none() {
+                    // An input named `document` must not hide the document() function
+                    if env.get(d, n).is_none_or(|b| d.is_empty() && !matches!(b.value, Value::Func(_))) && self.host.rule_by_name(n).is_none() {
                         if d.is_empty() {
                             let vals = args.iter().map(|a| self.eval(&a.value, env)).collect::<Result<Vec<_>>>()?;
                             if let Some(r) = self.host.system(&n.to_lowercase(), &vals) { return r; }
@@ -559,7 +562,7 @@ impl<'h> Ctx<'h> {
         for (i, a) in args.iter().enumerate() {
             let k = match &a.name { Some(k) => keys.iter().find(|x| x.eq_ignore_ascii_case(k)).map_or_else(|| k.clone(), |x| x.to_string()), None => keys.get(i).map_or_else(|| format!("arg{i}"), |k| k.to_string()) };
             let kl = k.to_lowercase();
-            let v = if lazy.contains(&kl.as_str()) || LAZY_ARGS.contains(&kl.as_str()) { Value::Func(Arc::new(Closure::Lazy(a.value.clone(), env.clone()))) } else { self.eval(&a.value, env)? };
+            let v = if lazy.contains(&kl.as_str()) || kl == "formatvalue" || LAZY_ARGS.contains(&kl.as_str()) { Value::Func(Arc::new(Closure::Lazy(a.value.clone(), env.clone()))) } else { self.eval(&a.value, env)? };
             f.insert(k, v);
         }
         Ok(Value::map(f))
@@ -574,9 +577,42 @@ impl<'h> Ctx<'h> {
         let v = self.build(c, positional(&c.to_lowercase()), args, env, &[])?;
         let mut f = v.fields().unwrap().clone();
         if submit { f.insert("submit".into(), Value::Bool(true)); }
+        if c.ends_with("ChartField") && f.get("config").is_some_and(|v| v.fields().is_some()) { self.chart(c == "pieChartField", &mut f, env)?; }
         f.insert("#id".into(), Value::text(format!("{}:{}", env.0.path, e.id)));
         f.insert("#span".into(), Value::list(vec![Value::Int(e.span.0 as i64), Value::Int(e.span.1 as i64)]));
         Ok(Value::map(f))
+    }
+
+    /// Turns a chart's record data and configuration into plain categories and series.
+    fn chart(&self, pie: bool, f: &mut Fields, env: &Env) -> Result<()> {
+        let (data, cfg) = (f.shift_remove("data").unwrap_or(Value::Null), f.shift_remove("config").unwrap_or(Value::Null));
+        let mut q = match &data { Value::Obj(_) => [("recordType".to_string(), data.clone())].into_iter().collect(), d => d.fields().cloned().ok_or_else(|| ExprError::new("A chart's data must be a record type or a!recordData()"))? };
+        // Our own aliases, so that repeated or missing ones can't clash
+        let named = |v: &Value, a: String| { let mut m = v.fields().cloned().unwrap_or_default(); m.insert("alias".into(), Value::text(a)); Value::map(m) };
+        let groups: Vec<Value> = ["primaryGrouping", "secondaryGrouping"].iter().filter_map(|k| cfg.field(k).filter(|v| !v.is_null()).cloned()).collect();
+        let measures = cfg.field("measures").map(|v| v.items()).unwrap_or_default();
+        if groups.is_empty() || measures.is_empty() { return Err(ExprError::new("A chart's config needs a primaryGrouping and measures")); }
+        let agg = Value::map([("#t".to_string(), Value::text("aggregationFields")), ("groupings".to_string(), Value::list(groups.iter().enumerate().map(|(i, g)| named(g, format!("g{i}"))).collect())), ("measures".to_string(), Value::list(measures.iter().enumerate().map(|(i, g)| named(g, format!("m{i}"))).collect()))].into_iter().collect());
+        q.insert("fields".into(), agg);
+        q.insert("pagingInfo".into(), Value::map([("startIndex".to_string(), Value::Int(1)), ("batchSize".to_string(), Value::Int(5000))].into_iter().collect()));
+        let rows = self.host.query("queryrecordtype", &q)?.rows;
+        let show = |of: &Value, v: &Value| -> Result<Value> {
+            let Some(Value::Func(c)) = of.field("formatValue") else { return Ok(if v.is_null() { Value::text("None") } else { Value::text(v.to_text()) }) };
+            let Closure::Lazy(x, en) = &**c else { return Ok(v.clone()) };
+            let e = en.child(&env.0.path); e.set("fv", "value", v.clone());
+            let r = self.eval(x, &e)?;
+            Ok(Value::text(r.to_text()))
+        };
+        let distinct = |k: &str| { let mut v: Vec<Value> = vec![]; for r in &rows { let x = r.field(k).cloned().unwrap_or(Value::Null); if !v.iter().any(|y| y.to_text() == x.to_text()) { v.push(x) } } v };
+        let cats = distinct("g0");
+        let at = |g: &Value, s: Option<&Value>, m: usize| rows.iter().find(|r| r.field("g0").is_some_and(|x| x.to_text() == g.to_text()) && s.is_none_or(|s| r.field("g1").is_some_and(|x| x.to_text() == s.to_text()))).and_then(|r| r.field(&format!("m{m}")).cloned()).filter(|v| !v.is_null()).unwrap_or(Value::Int(0));
+        let serie = |label: Value, data: Vec<Value>| Value::map([("label".to_string(), label), ("data".to_string(), Value::list(data))].into_iter().collect());
+        let series: Vec<Value> = if pie { cats.iter().map(|c| Ok(serie(show(&groups[0], c)?, vec![at(c, None, 0)]))).collect::<Result<_>>()? }
+            else if let Some(g) = groups.get(1) { distinct("g1").iter().map(|s| Ok(serie(show(g, s)?, cats.iter().map(|c| at(c, Some(s), 0)).collect()))).collect::<Result<_>>()? }
+            else { measures.iter().enumerate().map(|(i, m)| serie(m.field("label").filter(|l| !l.is_null()).cloned().unwrap_or_else(|| Value::text(m.field("function").map(|v| v.to_text()).unwrap_or_default())), cats.iter().map(|c| at(c, None, i)).collect())).collect() };
+        f.insert("categories".into(), Value::list(cats.iter().map(|c| show(&groups[0], c)).collect::<Result<_>>()?));
+        f.insert("series".into(), Value::list(series));
+        Ok(())
     }
 
     /// Evaluates a read-only grid, running each column once per row with fv!row.

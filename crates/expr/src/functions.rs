@@ -325,9 +325,12 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "a!rtd_getdefaultsummaryviewname" => Value::text("Summary"),
         "a!torecordidentifier" => named.values().last().cloned().unwrap_or_else(|| g(1)),
         _ => {
-            if let Some(r) = ctx.host.system(n, &a) { return r }
+            // Platform functions take their arguments in order, so put named ones in their places
+            let order: &[&str] = match n { "a!isusermemberofgroup" => &["username", "groups", "matchAllGroups"], "a!groupsforuser" => &["username", "isGroupAdministrator", "groupTypes"], "a!groupmembers" => &["group", "direct", "memberType", "pagingInfo"], "a!groupsbyname" => &["groupName"], _ => &[] };
+            let placed: Vec<Value> = if a.is_empty() && !named.is_empty() { order.iter().map(|k| named.iter().find(|(x, _)| x.eq_ignore_ascii_case(k)).map_or(Value::Null, |(_, v)| v.clone())).collect() } else { a.clone() };
+            if let Some(r) = ctx.host.system(n, &placed) { return r }
             if let Some(s) = n.strip_prefix("a!") {
-                if !ctx.saving.get() { return Err(ExprError::new(format!("a!{s}() isn't supported here. Functions that change data only run when something is saved"))) }
+                if !ctx.saving.get() { return Err(ExprError::new(if s.starts_with("query") { format!("a!{s}() isn't supported yet") } else { format!("a!{s}() isn't supported here. Functions that change data only run when something is saved") })) }
                 return service(ctx, s, named, env);
             }
             return Err(ExprError::new(format!("There is no function named {n}")));

@@ -250,6 +250,14 @@ rule("EQ_Dashboard", """a!localVariables(
         )
       )
     ),
+    a!columnChartField(
+      label: "Cost by category",
+      data: 'recordType!EQ Request',
+      config: a!columnChartConfig(
+        primaryGrouping: a!grouping(field: 'recordType!EQ Request.relationships.category.fields.name', alias: "category"),
+        measures: a!measure(function: "SUM", field: 'recordType!EQ Request.fields.cost', label: "Cost", alias: "cost")
+      )
+    ),
     a!gridField(
       label: if(isnull(local!status), "All requests", local!status & " requests"),
       data: a!recordData(

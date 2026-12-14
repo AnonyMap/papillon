@@ -188,8 +188,14 @@ impl Host for PHost<'_> {
                 Ok(match g(1).to_text().to_lowercase().as_str() { "firstname" => Value::text(s(1)), "lastname" => Value::text(s(2)), "email" => Value::text(s(3)), "username" | "" => Value::text(s(0)), "status" => Value::Int(r.get::<_, bool>(4) as i64), _ => Value::Null })
             }
             "group" => Ok(self.reg.get(&id(&g(0))).map_or(Value::Null, |o| Value::text(if g(1).to_text().eq_ignore_ascii_case("description") { &o.description } else { &o.name }))),
-            "isusermemberofgroup" | "a!isusermemberofgroup" => (|| { let u = id(&g(0)); for x in g(1).items() { if self.members(&id(&x))?.iter().any(|m| m.eq_ignore_ascii_case(&u)) { return Ok(Value::Bool(true)) } } Ok(Value::Bool(false)) })(),
+            "isusermemberofgroup" | "a!isusermemberofgroup" => (|| {
+                let (u, groups) = (id(&g(0)), g(1).items());
+                let mut n = 0;
+                for x in &groups { if self.members(&id(x))?.iter().any(|m| m.eq_ignore_ascii_case(&u)) { n += 1 } }
+                Ok(Value::Bool(if g(2).truthy() { n == groups.len() && n > 0 } else { n > 0 }))
+            })(),
             "getdistinctusers" | "a!groupmembers" => (|| { let mut v = vec![]; for x in g(0).items() { match &x { Value::Obj(o) if o.kind == "group" => v.extend(self.members(&o.id)?), v2 => v.push(id(v2)) } } v.sort(); v.dedup(); Ok(Value::list(v.iter().map(|u| Value::obj("user", u)).collect())) })(),
+            "a!groupsforuser" => (|| { let u = id(&g(0)); let mut v = vec![]; for o in self.reg.of("group") { if self.members(&o.uuid)?.iter().any(|m| m.eq_ignore_ascii_case(&u)) { v.push(Value::obj("group", &o.uuid)) } } Ok(Value::list(v)) })(),
             "a!groupsbyname" => Ok(Value::list(self.reg.of("group").iter().filter(|o| o.name.eq_ignore_ascii_case(&g(0).to_text())).map(|o| Value::obj("group", &o.uuid)).collect())),
             "topeople" => Ok(g(0)),
             "isusernametaken" => self.c.borrow_mut().query_opt("select 1 from pp_user where lower(username)=lower($1)", &[&g(0).to_text()]).map(|r| Value::Bool(r.is_some())).map_err(records::db),

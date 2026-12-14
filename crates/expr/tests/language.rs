@@ -88,3 +88,22 @@ struct N; impl refs::Names for N {
     assert_eq!(find(&v, "L").unwrap().field("value").unwrap().to_text(), "1,3");
     is("a!map(a:{5,6}).[\"a\"].[2]", "6");
 }
+
+#[test]
+fn record_fields_can_name_arguments_without_quotes() {
+    for e in ["recordType!A(recordType!A.fields.name: 1, recordType!A.relationships.b.fields.c: 2)", "recordType!A('recordType!A.fields.name': 1)"] {
+        let x = papillon_expr::parse(e).unwrap();
+        let papillon_expr::ExprKind::Call(_, a) = &x.kind else { panic!() };
+        assert_eq!(a[0].name.as_deref(), Some("recordType!A.fields.name"));
+    }
+    // Not a name: the value of a positional argument
+    papillon_expr::parse("f(recordType!A.fields.name, 1)").unwrap();
+}
+
+#[test]
+fn newer_function_references() {
+    use papillon_expr::eval::sysrule;
+    assert_eq!(sysrule("urn:appian:function:v1:a:update"), Some("update"));
+    assert_eq!(sysrule("urn:appian:function:v1:a:isusermemberofgroup?okey=a!isUserMemberOfGroup"), Some("isUserMemberOfGroup"));
+    assert_eq!(sysrule("SYSTEM_SYSRULES_textField_v1"), Some("textField"));
+}

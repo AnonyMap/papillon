@@ -25,6 +25,7 @@ impl Table {
         let cols: Vec<Col> = o.data["fields"].as_array().into_iter().flatten().filter(|f| f["custom"] != true).map(|f| { let s = |k: &str| f[k].as_str().unwrap_or("").to_string(); Col { name: s("name"), column: s("column").to_lowercase(), ty: s("type"), key: f["key"] == true, uuid: s("uuid") } }).collect();
         if !cols.is_empty() {
             let src = o.data["source"].as_str().unwrap_or("");
+            if src.starts_with("urn:appian:record:source:") { return err(format!("{} gets its records from an expression or a connected system, which isn't supported yet", o.name)) }
             let (t, _) = src.split_once('@').unwrap_or((src, ""));
             return Ok(Table { id: o.uuid.clone(), name: if t.is_empty() { o.name.to_lowercase() } else { t.to_lowercase() }, cols, rt: Some(o.clone()) });
         }

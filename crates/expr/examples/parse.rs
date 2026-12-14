@@ -1,0 +1,1 @@
+fn main() { let s = std::fs::read_to_string(std::env::args().nth(1).unwrap()).unwrap(); match papillon_expr::parse(&s) { Ok(_) => println!("ok"), Err(e) => { println!("{e:?}"); let a = e.span.map(|s| s.0 as usize).unwrap_or(0); println!("{}", &s[a.saturating_sub(300)..(a + 80).min(s.len())]) } } }

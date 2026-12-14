@@ -125,13 +125,23 @@ impl P<'_> {
             } else { return Ok(e); }
         }
     }
+    /// `recordType!X.fields.title:` names an argument without quotes. Leaves the last part for the caller to skip.
+    fn dotted_name(&mut self) -> Option<String> {
+        let Tok::Name(n) = &self.t.get(self.i)?.tok else { return None };
+        if !n.to_lowercase().starts_with("recordtype!") { return None }
+        let (mut out, mut i) = (n.clone(), self.i);
+        while self.is_at(i + 1, ".") { let Tok::Name(p) = &self.t.get(i + 2)?.tok else { return None }; out = format!("{out}.{p}"); i += 2; }
+        if i == self.i || !self.is_at(i + 1, ":") { return None }
+        self.i = i;
+        Some(out)
+    }
     fn args(&mut self) -> Result<Vec<Arg>> {
         let mut out = vec![];
         if self.is(")") { self.i += 1; return Ok(out); }
         loop {
             let name = if self.is_at(self.i + 1, ":") {
                 match &self.t[self.i].tok { Tok::Name(n) => Some(n.clone()), Tok::Str(s) | Tok::Ref(s) => Some(s.clone()), _ => None }
-            } else { None };
+            } else { self.dotted_name() };
             if name.is_some() { self.i += 2; }
             let value = if self.is(",") || self.is(")") { let p = self.pos(); self.mk(ExprKind::Lit(Value::Null), p) } else { self.expr(0)? };
             out.push(Arg { name, value });
