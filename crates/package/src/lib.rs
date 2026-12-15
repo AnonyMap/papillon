@@ -40,6 +40,7 @@ pub fn read(bytes: &[u8]) -> Result<Package> {
         let f = z.by_index(i)?;
         if f.is_dir() { continue }
         let name = f.name().replace('\\', "/");
+        if all.contains_key(&name) { bail!("Duplicate package path after normalizing separators") }
         let mut v = vec![];
         f.take(MAX_FILE + 1).read_to_end(&mut v)?;
         total += v.len() as u64;
@@ -47,6 +48,14 @@ pub fn read(bytes: &[u8]) -> Result<Package> {
         all.insert(name, v);
     }
     from_files(all)
+}
+
+#[test]
+fn package_paths_must_stay_distinct() {
+    for other in ["content\\one.xml", "folder/content/one.xml"] {
+        let bytes = write(&[("content/one.xml".into(), String::new()), (other.into(), String::new())], &BTreeMap::new()).unwrap();
+        assert!(read(&bytes).is_err_and(|e| e.to_string().contains("Duplicate package path")), "{other}");
+    }
 }
 
 #[test]
@@ -62,6 +71,7 @@ fn package_names_are_relative_and_printable() {
 pub fn from_files(all: BTreeMap<String, Vec<u8>>) -> Result<Package> {
     let mut p = Package::default();
     let mut seen = HashSet::new();
+    let mut paths = HashSet::new();
     for (path, data) in all {
         if path.chars().any(char::is_control) || path.contains('\\') || path.as_bytes().get(1) == Some(&b':')
             || path.split('/').any(|part| matches!(part, "" | "." | "..")) {
@@ -71,6 +81,7 @@ pub fn from_files(all: BTreeMap<String, Vec<u8>>) -> Result<Package> {
         let at = parts.iter().position(|x| FOLDERS.contains(x) || *x == "META-INF");
         let Some(at) = at else { continue };
         let rel = parts[at..].join("/");
+        if !paths.insert(rel.clone()) { bail!("Duplicate package path after removing enclosing folders: {rel}") }
         if parts[at] == "META-INF" {
             if rel.ends_with("MANIFEST.MF") {
                 p.source_version = String::from_utf8_lossy(&data).lines().find_map(|l| l.strip_prefix("Appian-Version:").map(|v| v.trim().to_string()));
