@@ -56,6 +56,12 @@ fn eng<'a>(m: &'a Model, h: &'a H) -> Engine<'a> { Engine { model: m, host: h, p
     let h = H::default(); let (mut s, mut p, f) = go(&m, &h, &[]); assert_eq!(f, Flow::Active);
     let e = eng(&m, &h); let tk = h.timers.borrow()[0]; assert!(e.timer(&mut s, &mut p, tk).unwrap()); assert!(!e.timer(&mut s, &mut p, tk).unwrap()); assert_eq!(e.run(&mut s, &mut p), Flow::Completed);
 }
+#[test] fn bad_output_leaves_previous_variables_intact() {
+    let mut x = n(1, "internal.16", &[2]); x.outputs = vec![out("amount", "10"), out("missing", "20")];
+    let m = Model { pvs: vec![pv("amount", "Integer")], nodes: vec![n(0, "core.0", &[1]), x, n(2, "core.1", &[])], ..Default::default() };
+    let (_, p, f) = go(&m, &H::default(), &[("amount", Value::Int(5))]);
+    assert_eq!(f, Flow::Failed); assert_eq!(p["amount"].int(), Some(5));
+}
 #[test] fn failures_stop_then_retry() {
     let m = Model { nodes: vec![n(0, "core.0", &[1]), n(1, "internal.sendemail2", &[2]), n(2, "core.1", &[])], ..Default::default() };
     let h = H::default(); *h.fail.borrow_mut() = true; let (mut s, mut p, f) = go(&m, &h, &[]); assert_eq!(f, Flow::Failed); assert_eq!(s.tokens[0].message, "offline");

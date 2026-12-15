@@ -217,7 +217,11 @@ impl<'a> Engine<'a> {
         for o in &n.outputs { set.push((o.target.clone(), self.eval(&ctx, &o.expr, &env)?)) }
         if let Some(x) = &n.sub { for o in &x.outputs { set.push((o.target.clone(), ac.iter().find(|(k, _)| k.eq_ignore_ascii_case(&o.expr)).map_or(Value::Null, |x| x.1.clone()))) } }
         let repeated = t.instance.is_some();
-        for (target, v) in set { self.save(pvs, &target, v, repeated)? }
+        if !set.is_empty() {
+            let mut next = pvs.clone();
+            for (target, v) in set { self.save(&mut next, &target, v, repeated)? }
+            *pvs = next;
+        }
         s.tokens.retain(|x| x.id != t.id);
         // Repeated steps leave together, once the last one finishes
         if repeated && s.tokens.iter().any(|x| x.node == t.node && x.instance.is_some()) { return Ok(false) }
