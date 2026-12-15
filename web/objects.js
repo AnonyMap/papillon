@@ -13,7 +13,7 @@ function tabbed(tabs, first) { const bar = h('div', { class: 'tabs2', role: 'gro
 function track(st, get, put) { const u = undoStack(() => JSON.stringify(get()), s => { put(JSON.parse(s)); st.touch(); }, () => st.historyChanged()); st.useHistory(u); return () => u.record(); }
 
 export async function editObject(st, body) {
-  const f = { rule: ruleEditor, report: ruleEditor, webApi: webApi, decision: decisionEditor, integration, connectedSystem, constant, recordType, site }[st.o.kind];
+  const f = { rule: ruleEditor, report: ruleEditor, webApi: webApi, decision: decisionEditor, integration, connectedSystem, constant, recordType, site, translationSet }[st.o.kind];
   return f ? f(st, body) : other(st, body);
 }
 
@@ -294,4 +294,36 @@ async function other(st, body, note) {
   if (o.kind === 'dataStore') return fill(body, pad(h('p', { class: 'muted sub' }, 'Data stores can be viewed here, but not edited yet.'), table(['Entity', 'Data type'], d.entities.map(e => [e.name, e.type.replace(/^\{.*\}/, '')]))));
   if (o.kind === 'group') return fill(body, pad(h('p', {}, 'Members are managed in the ', h('a', { href: '/suite/admin/groups' }, 'admin console'), ', under Groups.')));
   fill(body, pad(h('p', { class: 'notice' }, note || 'Designer can’t edit this type of object in detail yet. It is kept exactly as imported, and you can change its name, description and security.')));
+}
+
+function translationSet(st, body) {
+  const ro = !st.can, { locales, defaultLocale, strings } = st.o.data;
+  let d = { locales, defaultLocale, strings };
+  const record = track(st, () => d, x => { d = st.extra.translations = x; draw(); });
+  const changed = (redraw = true) => { st.extra.translations = d; st.touch(); record(); if (redraw) draw(); };
+  const addLocale = () => {
+    const box = input('', { placeholder: 'fr_CA' });
+    dialog('Add locale', field('Locale', box), [['Cancel', () => {}], ['Add', () => {
+      const locale = box.value.trim().replaceAll('-', '_');
+      if (!/^[a-z]{2,3}(_[a-z0-9]{2,8})*$/i.test(locale) || locale.length > 35) throw Error('Enter a locale such as fr or fr_CA');
+      if (d.locales.some(l => l.replaceAll('-', '_').toLowerCase() === locale.toLowerCase())) throw Error('This locale is already in the set');
+      d.locales.push(locale); changed();
+    }, 'primary']]);
+  };
+  const remove = l => { d.locales.splice(d.locales.indexOf(l), 1); for (const r of d.strings) delete r.values[l]; changed(); };
+  const cell = (obj, key, label) => input(obj[key] || '', { 'aria-label': label, readonly: ro, oninput: e => { obj[key] = e.target.value; changed(false); } });
+  function draw() {
+    const controls = h('div', { class: 'row' },
+      field('Default locale', select(d.locales, d.defaultLocale, { disabled: ro, onchange: e => { d.defaultLocale = e.target.value; changed(); } })),
+      !ro && btn('Add locale', addLocale), !ro && btn('Add string', () => {
+        d.strings.push({ uuid: crypto.randomUUID(), key: '', values: {} }); changed();
+        body.querySelector('tbody tr:last-child input')?.focus();
+      }, 'primary'));
+    const headers = d.locales.map(l => h('div', { class: 'row' }, l, !ro && l !== d.defaultLocale && btn('Remove', () => remove(l), 'small', { 'aria-label': 'Remove ' + l })));
+    const rows = d.strings.map((r, i) => [cell(r, 'key', 'Key ' + (i + 1)), ...d.locales.map(l => cell(r.values, l, l + ' ' + (i + 1))),
+      !ro && btn('Remove string', () => { d.strings.splice(i, 1); changed(); }, 'small')]);
+    fill(body, pad(sec('Translation strings', 'Enter text for every key in the default locale. Blank translations use that text.', controls,
+      table(['Key', ...headers, ''], rows, h('div', { class: 'row' }, ...headers)))));
+  }
+  draw();
 }

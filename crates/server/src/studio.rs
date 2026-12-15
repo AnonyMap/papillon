@@ -332,7 +332,7 @@ fn check_name(h: &PHost, kind: &str, name: &str, uuid: &str) -> Result<()> {
     if name.trim().is_empty() { bail!("Give it a name") }
     let code = matches!(kind, "rule" | "interface" | "constant" | "integration" | "decision");
     if code && !name.chars().all(|c| c.is_alphanumeric() || c == '_') { bail!("Names of {kind}s can only have letters, numbers and _") }
-    if h.reg.named(kind, name).is_some_and(|o| o.uuid != uuid) && (code || matches!(kind, "recordType" | "group" | "site" | "application" | "webApi")) { bail!("The name {name} is already used") }
+    if h.reg.named(kind, name).is_some_and(|o| o.uuid != uuid) && (code || matches!(kind, "recordType" | "group" | "site" | "application" | "webApi" | "translationSet")) { bail!("The name {name} is already used") }
     Ok(())
 }
 
@@ -470,6 +470,11 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
         let x = object::apply(&obj, &c)?;
         reparse(x, &mut obj)?;
         if o.kind == "processModel" && (c.name.is_some() || c.description.is_some()) && !j["model"].is_object() { let mut m = papillon_process::parse(&obj.xml)?; if let Some(n) = c.name { m.name = n } if let Some(d) = c.description { m.description = d } let x = papillon_process::write(&obj.xml, &m)?; reparse(x, &mut obj)? }
+    }
+    if o.kind == "translationSet" && j["translations"].is_object() {
+        let mut data = j["translations"].clone();
+        ids(&mut data["strings"]);
+        reparse(papillon_package::translations::edit(&obj.xml, &data)?, &mut obj)?;
     }
     if j["lists"].is_object() {
         let mut l = j["lists"].clone();
