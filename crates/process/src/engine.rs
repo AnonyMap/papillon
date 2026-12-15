@@ -31,6 +31,8 @@ pub struct Started { pub id: i64, pub finished: Option<Fields> }
 
 /// What the engine asks of the platform while a process runs.
 pub trait ProcHost: Host {
+    /// Group the service and its output mappings in one database savepoint.
+    fn run_step(&self, step: &mut dyn FnMut() -> R<bool>) -> R<bool> { step() }
     fn create_task(&self, t: TaskSpec) -> R<()>;
     fn set_timer(&self, token: i64, due: NaiveDateTime) -> R<()>;
     fn start_sub(&self, model: &str, inputs: Fields, asynchronous: bool, token: i64) -> R<Started>;
@@ -81,7 +83,7 @@ impl<'a> Engine<'a> {
                 return if s.tokens.is_empty() { Flow::Completed } else if s.tokens.iter().any(|t| t.state == "error") { Flow::Failed } else { Flow::Active };
             };
             let t = s.tokens[i].clone();
-            match self.step(s, pvs, &t) {
+            match self.host.run_step(&mut || self.step(s, pvs, &t)) {
                 Ok(true) => return Flow::Completed,
                 Ok(false) => self.host.checkpoint(s, pvs),
                 Err(e) => {

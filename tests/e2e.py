@@ -282,6 +282,16 @@ def main():
     down = until(lambda: [n["name"] for n in bkey("GET", "/suite/api/admin/overview")[1]["nodes"] if not n["up"]], 45); eq("node a is reported down", down, ["node-a"])
     r = a.cli("start"); check("node a comes back after a crash", r.returncode == 0, r)
 
+    section("Failed step rollback")
+    c, o = adm("GET", f"{S}objects/{pm}"); m = o["model"]
+    m["nodes"][0]["to"][0]["to"] = 2
+    m["nodes"][2]["outputs"] = [{"target": "missing", "expr": "1"}]
+    c, r = adm("PUT", f"{S}objects/{pm}", {"version": o["version"], "model": m}); assert c == 200, r
+    before = len(adm("GET", "/suite/api/admin/outbox")[1])
+    c, r = adm("POST", f"{S}objects/{pm}/start", {"inputs": {}}); assert c == 200, r
+    eq("invalid email output pauses process", adm("GET", f"{S}process/{r['id']}")[1]["status"], "paused")
+    eq("failed step leaves no email queued", len(adm("GET", "/suite/api/admin/outbox")[1]), before)
+
     section("Case Management")
     r = a.cli("deploy", "import", cases_zip, "--name", "Cases", "--url", a.url, "--key", dk)
     check("case management imports", r.returncode == 0 and "FAILED" not in r.stdout, r.stdout + r.stderr)
