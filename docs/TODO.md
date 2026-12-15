@@ -75,7 +75,8 @@ Order within a section is roughly by value.
 - [ ] More design guidance: slow expressions, and unused inputs and variables. Today it covers missing objects, security, tests, descriptions and unused objects
 - [ ] Record-level security, calculated fields and record events have no editor, because they don't run yet
 - [ ] Response times and performance charts under Monitor
-- [ ] Appian's plug-ins view and portals. They are greyed out under New
+- [ ] Appian's plug-ins view. It is greyed out under New
+- [ ] Portals: Appian's own export format (none was available to follow), reCAPTCHA, and file uploads for visitors
 - [ ] News: record tags, @mentions, and posts by people rather than processes
 - [ ] A draft of a process model beside its published version. Today saving publishes
 - [ ] Expressions for a site's name, and the remaining site settings
@@ -88,4 +89,4 @@ Order within a section is roughly by value.
 
 ## Probably never
 
-Portals for anonymous visitors, robotic process automation, process mining and AI skills are separate products in their own right. Their objects are kept in packages but don't run.
+Robotic process automation, process mining and AI skills are separate products in their own right. Their objects are kept in packages but don't run.

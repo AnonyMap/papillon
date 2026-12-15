@@ -24,6 +24,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("session.idle-minutes", "65", "Minutes without activity before people must sign in again"),
     ("session.admin-idle-minutes", "65", "The same, for administrators"),
     ("login.passwords", "true", "Show the username and password form. false shows only the single sign-on buttons, and /suite/?signin=native still has the form"),
+    ("portal.requests-per-minute", "120", "Requests one address may make to public portals each minute, on each node"),
     ("login.max-failures", "5", "Failed sign-ins before an account is locked for a while"),
     ("login.lockout-minutes", "15", "How long a locked account stays locked"),
     ("password.min-length", "10", "Shortest password that Papillon accepts. At least 8"),
@@ -108,7 +109,7 @@ impl Config {
         let c = Config { home: home.into(), map, topology };
         for k in ["server.port", "db.port", "smtp.port"] { c.get(k).parse::<u16>().with_context(|| format!("{k} must be a port number"))?; }
         if c.int("db.pool") < 4 { bail!("db.pool must be at least 4") }
-        for k in ["db.pool", "session.hours", "upload.max-mb", "session.idle-minutes", "session.admin-idle-minutes", "login.max-failures", "login.lockout-minutes"] { if c.int(k) < 1 { bail!("{k} must be a whole number above 0") } }
+        for k in ["db.pool", "session.hours", "upload.max-mb", "session.idle-minutes", "session.admin-idle-minutes", "login.max-failures", "login.lockout-minutes", "portal.requests-per-minute"] { if c.int(k) < 1 { bail!("{k} must be a whole number above 0") } }
         if c.int("upload.max-mb") > 1023 { bail!("upload.max-mb must be at most 1023 MiB") }
         if c.int("password.min-length") < 8 { bail!("password.min-length must be at least 8") }
         if let Some(b) = c.get("node.roles").split(',').find(|r| !matches!(r.trim(), "web" | "engine")) { bail!("node.roles: unknown role “{b}”. Use web, engine or both") }

@@ -332,7 +332,7 @@ fn check_name(h: &PHost, kind: &str, name: &str, uuid: &str) -> Result<()> {
     if name.trim().is_empty() { bail!("Give it a name") }
     let code = matches!(kind, "rule" | "interface" | "constant" | "integration" | "decision");
     if code && !name.chars().all(|c| c.is_alphanumeric() || c == '_') { bail!("Names of {kind}s can only have letters, numbers and _") }
-    if h.reg.named(kind, name).is_some_and(|o| o.uuid != uuid) && (code || matches!(kind, "recordType" | "group" | "site" | "application" | "webApi" | "translationSet" | "dataStore" | "tempoFeed")) { bail!("The name {name} is already used") }
+    if h.reg.named(kind, name).is_some_and(|o| o.uuid != uuid) && (code || matches!(kind, "recordType" | "group" | "site" | "application" | "webApi" | "translationSet" | "dataStore" | "tempoFeed" | "portal")) { bail!("The name {name} is already used") }
     Ok(())
 }
 
@@ -367,6 +367,7 @@ pub fn create(h: &PHost, j: &J) -> Result<String> {
         }
         "connectedSystem" => new::object(&new::Spec { kind, name, description: desc, parent: "", expression: "", ty: "", values: &[], params: &[], url: s("baseUrl"), method: "" })?,
         "tempoFeed" => new::feed(name, desc, j["showInCatalog"] != false),
+        "portal" => { let u = new::id(); let url = s("url"); portal_rules(h, None, &u, &json!({ "urlStub": url }))?; let x = new::portal(&u, name, desc, &json!({ "urlStub": url, "published": false, "pages": [] }))?; (u.clone(), format!("portal/{u}.xml"), x) }
         "dataStore" => { let u = new::id(); let x = new::data_store(&u, name, desc, &j["entities"])?; (u.clone(), new::data_store_path(&u), x) }
         "datatype" => {
             // Appian puts an application's data types in a namespace named after its prefix
@@ -409,7 +410,7 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
     let o = need(h, id, Level::Editor)?;
     if o.xml.is_empty() { bail!("Built-in groups are managed in the admin console") }
     let expect = j["version"].as_i64().context("Send the version you edited")? as i32;
-    if !["change", "lists", "model", "roles", "table", "config", "secrets", "translations"].iter().any(|k| j[*k].is_object()) { bail!("Nothing to save: send a change, lists, model, table, config, translations or roles object") }
+    if !["change", "lists", "model", "roles", "table", "config", "secrets", "translations", "portal"].iter().any(|k| j[*k].is_object()) { bail!("Nothing to save: send a change, lists, model, table, config, translations or roles object") }
     let mut obj = edited(h, &o, j)?;
     if let Some(mut r) = j["roles"].as_object().cloned() {
         if level_of(h, &o) < Level::Admin { return deny(403, "Only people with administrator rights on this object can change its security") }
@@ -436,6 +437,28 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
     after(h, &obj)?;
     Ok(v)
 }
+/// A portal is open to anyone on the internet, running as its service account. So only an administrator
+/// publishes one or chooses its account, and the account must be an active basic user: never a designer or admin.
+fn portal_rules(h: &PHost, old: Option<&Obj>, uuid: &str, p: &J) -> Result<()> {
+    let url = p["urlStub"].as_str().unwrap_or("");
+    if h.reg.of("portal").iter().any(|x| x.uuid != uuid && x.data["urlStub"].as_str() == Some(url)) { bail!("Another portal has the address {url}") }
+    for pg in p["pages"].as_array().into_iter().flatten() {
+        let t = pg["target"].as_str().unwrap_or("");
+        let Some(i) = h.reg.get(t).filter(|i| i.kind == "interface") else { bail!("{} must show an interface", pg["name"].as_str().unwrap_or("A page")) };
+        if level_of(h, &i) < Level::Viewer { return deny(403, format!("You can't see {}, so you can't put it on a portal", i.name)) }
+    }
+    let was = |k: &str| old.map_or(J::Null, |o| o.data[k].clone());
+    let account = p["serviceAccount"].as_str().unwrap_or("").trim();
+    if !h.user.admin() && (p["published"] != was("published") && p["published"] == true || (account != was("serviceAccount").as_str().unwrap_or("") && !account.is_empty())) {
+        return deny(403, "Only an administrator can publish a portal or choose its service account, because visitors act as that account")
+    }
+    if p["published"] == true {
+        if account.is_empty() { bail!("Choose a service account before publishing: the portal's pages run as that person") }
+        let r = h.c.borrow_mut().query_opt("select role, active from pp_user where lower(username)=lower($1)", &[&account])?;
+        match r { Some(r) if r.get::<_, bool>(1) && r.get::<_, String>(0) == "user" => {}, Some(_) => bail!("{account} can't be a service account: it must be an active user, not a designer or administrator"), None => bail!("There is no user named {account}") }
+    }
+    Ok(())
+}
 fn publish(h: &PHost, ds: &Object) -> Result<()> {
     for e in ds.data["entities"].as_array().into_iter().flatten() {
         let (n, ty) = (e["name"].as_str().unwrap_or(""), e["type"].as_str().unwrap_or(""));
@@ -456,6 +479,15 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
         Ok(t)
     };
     let mut obj = o.object();
+    if o.kind == "portal" && j["portal"].is_object() {
+        let c: object::Change = if j["change"].is_object() { serde_json::from_value(j["change"].clone()).context("Couldn't read the changes")? } else { Default::default() };
+        let mut p = o.data.clone();
+        for k in ["urlStub", "serviceAccount", "published", "pages"] { if !j["portal"][k].is_null() { p[k] = j["portal"][k].clone() } }
+        portal_rules(h, Some(o), &o.uuid, &p)?;
+        let x = new::portal(&o.uuid, c.name.as_deref().unwrap_or(&o.name), c.description.as_deref().unwrap_or(&o.description), &p)?;
+        let x = object::set_roles(&x, &o.data["roles"])?;
+        return papillon_package::parse_object(&obj.path, &x);
+    }
     if o.kind == "dataStore" {
         let c: object::Change = if j["change"].is_object() { serde_json::from_value(j["change"].clone()).context("Couldn't read the changes")? } else { Default::default() };
         let ents = if j["lists"]["entities"].is_array() { &j["lists"]["entities"] } else { &o.data["entities"] };

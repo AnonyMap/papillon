@@ -285,7 +285,7 @@ export function runScreen(el, opened, o) {
     queue = queue.then(async () => {
       try {
         if (finished) return;
-        const r = await api('POST', 'event', { screen: opened.screen, revision, id, ...body });
+        const r = await (o.event || (b => api('POST', 'event', b)))({ screen: opened.screen, revision, id, ...body });
         revision = r.revision ?? revision;
         if (r.done) { finished = true; o.done?.(); return; }
         cx.errors = {};

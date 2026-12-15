@@ -41,6 +41,13 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
                 k => bail!("Pages showing a {k} aren't supported yet"),
             }
         }
+        // A public portal page. portal::route has already checked the portal and runs as its service account
+        "portal" => {
+            let p = h.reg.of("portal").into_iter().find(|o| o.data["urlStub"] == src["portal"] && o.data["published"] == true).context("There is no portal here")?;
+            let pg = p.data["pages"].as_array().into_iter().flatten().find(|x| x["url"] == src["page"]).cloned().context("There is no such page")?;
+            out.title = s(&pg, "name").into();
+            out.expr = format!("#\"{}\"()", s(&pg, "target"));
+        }
         // A report on its own page, by its address
         "report" => {
             let t = h.reg.of("report").into_iter().find(|o| o.data["urlStub"] == src["report"] || o.uuid == s(src, "report")).filter(|o| h.can(o) >= Level::Viewer).context("There is no report here, or you can't see it")?;

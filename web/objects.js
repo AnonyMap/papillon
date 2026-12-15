@@ -1,5 +1,5 @@
 // Editors for everything that isn't an interface or a process model.
-import { fill, h, api, icon, input, select, field, btn, toast, dialog, undoStack, popMenu, splitter, table, act, pageIcon, PAGE_ICONS, ago, brand, link } from './core.js';
+import { fill, h, api, session, icon, input, select, field, btn, toast, dialog, undoStack, popMenu, splitter, table, act, pageIcon, PAGE_ICONS, ago, brand, link } from './core.js';
 import { KIND, enc, objects, kindIcon, pick, typeName, defaults, valueRows, inputsPanel, testCases, pane, handle, usesBox, securityBox, propertiesBox } from './studio.js';
 import { exprEditor, quoted } from './expr.js';
 import { siteFrame } from './run.js';
@@ -329,6 +329,34 @@ function feed(st, body) {
       h('div', { class: 'row' }, st.can && btn('Make constant', constant, 'small', { title: 'A constant the steps use to reach this feed' }), h('a', { href: '/suite/news?feed=' + enc(o.uuid), target: '_blank', rel: 'noopener' }, 'See it under News'))))));
 }
 
+// ---- Portals: public pages, run as a service account ----
+
+async function portalEditor(st, body) {
+  const { o } = st, ro = !st.can, admin = session.user?.role === 'admin', faces = (await objects()).filter(x => x.kind === 'interface').sort((a, b) => a.name.localeCompare(b.name));
+  let p = { urlStub: o.data.urlStub || '', serviceAccount: o.data.serviceAccount || '', published: !!o.data.published, pages: structuredClone(o.data.pages || []) };
+  const box = h('div', {}), put = () => { st.extra = { portal: p }; st.touch(); record(); };
+  const record = track(st, () => p, v => { p = v; st.extra = { portal: p }; draw(); });
+  st.reload = true;
+  const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const face = (pg, i) => { const t = select([['', 'Choose an interface…'], ...faces.map(x => [x.uuid, x.name])], pg.target || '', { 'aria-label': `Interface of page ${i + 1}`, disabled: ro }); t.onchange = () => { pg.target = t.value; put(); }; return t; };
+  const draw = () => fill(box,
+    sec('Pages', 'Each page shows one interface. Visitors don’t sign in, so file uploads, user pickers and links into Papillon don’t work on portals.',
+      p.pages.length ? h('table', { class: 'grid dt-fields' }, h('thead', {}, h('tr', {}, ['Name', 'Address', 'Interface', ''].map(x => h('th', {}, x)))), h('tbody', {}, p.pages.map((pg, i) => h('tr', {},
+        h('td', {}, input(pg.name, { 'aria-label': `Name of page ${i + 1}`, readonly: ro, oninput: e => { const was = slug(pg.name); pg.name = e.target.value; if (!pg.url || pg.url === was) { pg.url = slug(pg.name); e.target.closest('tr').querySelector('.pg-url').value = pg.url; } put(); } })),
+        h('td', {}, input(pg.url, { class: 'pg-url', 'aria-label': `Address of page ${i + 1}`, readonly: ro, spellcheck: false, oninput: e => { pg.url = e.target.value.trim(); put(); } })),
+        h('td', {}, face(pg, i)),
+        h('td', { class: 'acts' }, !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${pg.name || 'page'}`, onclick: () => { p.pages.splice(i, 1); put(); draw(); } }, icon('trash'))))))) : h('p', { class: 'muted' }, 'No pages yet.'),
+      !ro && btn('Add page', () => { p.pages.push({ name: '', url: '', target: '' }); put(); draw(); box.querySelector('tbody tr:last-child input')?.focus(); }, 'small')),
+    sec('Who visitors act as', admin ? 'Visitors do exactly what this account can: see what it sees, save what it saves. Use a basic user made for this portal, with only the rights it needs.' : 'Only an administrator chooses the service account, because visitors act as it.',
+      field('Service account', input(p.serviceAccount, { readonly: ro || !admin, placeholder: 'A username', spellcheck: false, oninput: e => { p.serviceAccount = e.target.value.trim(); put(); } }))),
+    sec('Publishing', null,
+      h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: p.published, disabled: ro || (!admin && !p.published), onchange: e => { p.published = e.target.checked; put(); } }), 'Published: anyone with the address can open it'),
+      !admin && !p.published && h('p', { class: 'muted' }, 'Ask an administrator to publish it.'),
+      o.data.published && h('p', {}, h('a', { href: `/suite/portal/${enc(o.data.urlStub)}`, target: '_blank', rel: 'noopener' }, `Open /suite/portal/${o.data.urlStub}`))));
+  draw();
+  fill(body, h('div', { class: 'stage flat alone' }, h('div', { class: 'form-col' }, box)));
+}
+
 // ---- Everything else ----
 
 async function other(st, body, note) {
@@ -337,6 +365,7 @@ async function other(st, body, note) {
   if (o.kind === 'datatype') return datatype(st, body);
   if (o.kind === 'dataStore') return dataStore(st, body);
   if (o.kind === 'tempoFeed') return feed(st, body);
+  if (o.kind === 'portal') return portalEditor(st, body);
   if (o.kind === 'group') return fill(body, pad(h('p', {}, 'Members are managed in the ', h('a', { href: '/suite/admin/groups' }, 'admin console'), ', under Groups.')));
   fill(body, pad(h('p', { class: 'notice' }, note || 'Designer can’t edit this type of object in detail yet. It is kept exactly as imported, and you can change its name, description and security.')));
 }

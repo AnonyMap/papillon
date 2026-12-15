@@ -190,5 +190,8 @@ export async function route() {
     return await (await import('./run.js')).open(seg);
   } catch (e) { if (e.code !== 401) { console.error(e); shell('', h('div', { class: 'oops' }, h('h1', {}, 'This page can’t be shown'), h('p', {}, e.message), btn('Go to Home', () => go('/suite/'))), 'Problem'); } }
 }
-async function start() { try { Object.assign(session, await api('GET', 'me')); } catch (e) { if (e.code !== 401) toast(e.message, true); session.user = null; } await route(); }
+async function start() {
+  // Portals are public: no one signs in
+  if (location.pathname.startsWith('/suite/portal/')) return (await import('./run.js')).portal();
+  try { Object.assign(session, await api('GET', 'me')); } catch (e) { if (e.code !== 401) toast(e.message, true); session.user = null; } await route(); }
 start();

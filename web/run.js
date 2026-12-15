@@ -23,6 +23,25 @@ async function home() {
     d.reports.length > 0 && h('section', { class: 'block' }, h('h2', {}, 'Reports'), h('div', { class: 'apps' }, d.reports.map(s => { const a = link('/suite/reports/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; }))),
     h('section', { class: 'block' }, h('h2', {}, 'Apps'), d.sites.length ? h('div', { class: 'apps' }, d.sites.map(s => { const a = link('/suite/sites/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; })) : h('p', { class: 'muted' }, session.user.role === 'user' ? 'You don’t have access to any apps yet. Ask an administrator.' : 'No sites yet. Build or import an application in Designer.'))], 'Home');
 }
+/** A public portal page. No one signs in: it runs as the portal's service account. */
+export async function portal() {
+  const [, , , stub, page] = location.pathname.split('/').map(decodeURIComponent);
+  const call = async (method, path, body) => {
+    const r = await fetch(`/suite/portal-api/${enc(stub)}${path}`, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body && JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw Object.assign(new Error(j.error || 'This page isn’t available'), { code: r.status });
+    return j;
+  };
+  const oops = m => mount(h('main', { class: 'portal' }, h('div', { class: 'oops' }, h('h1', {}, 'This page isn’t available'), h('p', {}, m))), 'Portal');
+  let info; try { info = await call('GET', ''); } catch (e) { return oops(e.message); }
+  const me = info.pages.find(p => p.url === page) || info.pages[0];
+  if (!me) return oops('This portal has no pages yet.');
+  const box = h('div', { class: 'screen' });
+  mount([h('header', { class: 'top portal-top' }, h('span', { class: 'brand' }, info.name), info.pages.length > 1 && h('nav', { 'aria-label': 'Pages' }, info.pages.map(p => { const a = h('a', { href: `/suite/portal/${enc(stub)}/${enc(p.url)}` }, p.name); if (p === me) a.setAttribute('aria-current', 'page'); return a; }))),
+    h('main', { class: 'portal' }, box)], `${me.name} · ${info.name}`);
+  try { const o = await call('POST', '/screen', { page: me.url }); runScreen(box, o, { event: b => call('POST', '/event', b), go: () => toast('Links to other pages aren’t available here', true), done: () => toast('Done') }); }
+  catch (e) { oops(e.message); }
+}
 /** News: what processes post to feeds, newest first, with comments. */
 async function news() {
   const pickF = h('select', { 'aria-label': 'Feed' }), list = h('div', { class: 'news' }), more = h('div', {});

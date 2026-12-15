@@ -546,6 +546,30 @@ def main():
     c, r = dee("POST", f"{S}objects/{r['uuid']}/run", {"inputs": {}}); check("expressions query it through the constant", c == 200 and r["value"] == 1, r)
     eq("two data stores can't share a name", dee("POST", S + "objects", {"kind": "dataStore", "name": "FLT DS", "app": mine["uuid"]})[0], 400)
 
+    section("Portals")
+    PA, anon = "/suite/portal-api/jobs", Client(a)
+    c, r = dee("POST", S + "objects", {"kind": "interface", "name": "FLT_Welcome", "app": mine["uuid"]}); face = r["uuid"]; o = dee("GET", S + "objects/" + face)[1]
+    c, r = dee("PUT", S + "objects/" + face, {"version": o["version"], "change": {"expression": 'a!localVariables(local!n: 0, {a!richTextDisplayField(value: "Hello " & loggedInUser()), a!buttonWidget(label: "Count", saveInto: a!save(local!n, local!n + 1)), a!textField(label: "Total", value: local!n, readOnly: true)})'}}); assert c == 200, r
+    c, r = dee("POST", S + "objects", {"kind": "portal", "name": "Jobs", "url": "jobs", "app": mine["uuid"]}); check("a designer makes a portal", c == 200, r); po = r.get("uuid")
+    o = dee("GET", S + "objects/" + po)[1]
+    c, r = dee("PUT", S + "objects/" + po, {"version": o["version"], "portal": {"pages": [{"name": "Welcome", "url": "welcome", "target": face}]}}); check("and gives it a page", c == 200, r); o = dee("GET", S + "objects/" + po)[1]
+    eq("but can't publish it", dee("PUT", S + "objects/" + po, {"version": o["version"], "portal": {"published": True}})[0], 403)
+    eq("nor choose who visitors act as", dee("PUT", S + "objects/" + po, {"version": o["version"], "portal": {"serviceAccount": "zed"}})[0], 403)
+    eq("an unpublished portal isn't there", anon("GET", PA)[0], 404)
+    eq("a designer can't be its service account", adm("PUT", S + "objects/" + po, {"version": o["version"], "portal": {"serviceAccount": "dee", "published": True}})[0], 400)
+    c, r = adm("PUT", S + "objects/" + po, {"version": o["version"], "portal": {"serviceAccount": "zed", "published": True}}); check("an administrator publishes it with a basic user", c == 200, r)
+    eq("anyone opens it without signing in", anon("GET", PA)[1].get("pages"), [{"name": "Welcome", "url": "welcome"}])
+    check("and the page is served", anon.raw("GET", "/suite/portal/jobs/welcome")[0] == 200)
+    c, r = anon("POST", PA + "/screen", {"page": "welcome"}); check("its page runs as the service account", c == 200 and "Hello zed" in json.dumps(r["ui"]), r)
+    btn_ = find(r["ui"], labelled("Count")); c, r2 = anon("POST", PA + "/event", {"screen": r["screen"], "revision": r["revision"], "id": btn_["#id"], "value": None})
+    check("and answers clicks", c == 200 and find(r2["ui"], labelled("Total"))["value"] == 1, r2)
+    eq("a screen that isn't the portal's is refused", anon("POST", PA + "/event", {"screen": "not-a-screen", "revision": 0, "id": 1, "value": None})[0], 404)
+    eq("an unknown page is refused", anon("POST", PA + "/screen", {"page": "admin"})[0], 400)
+    adm("PUT", "/suite/api/admin/users/zed", {"role": "designer"})
+    eq("if its account becomes a designer, the portal closes", anon("GET", PA)[0], 503)
+    adm("PUT", "/suite/api/admin/users/zed", {"role": "user"})
+    eq("and opens again when it's a basic user", anon("GET", PA)[0], 200)
+
     section("User filters on record lists")
     rt = next(o for o in adm("GET", S + "objects")[1] if o["name"] == "EQ Request")["uuid"]; o = adm("GET", S + "objects/" + rt)[1]
     status = next(f["uuid"] for f in o["data"]["fields"] if f["name"] == "status")

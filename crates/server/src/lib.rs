@@ -1,7 +1,7 @@
 //! The `papillon` command: server, operations and deployment client in one binary.
 // The sample in a browser leaves some of this unused
 #![cfg_attr(target_arch = "wasm32", allow(unused_imports, unused_variables, dead_code))]
-mod admin; mod auth; mod scim; mod sso; mod config; mod db; mod deploy; mod design; mod host; mod http; mod log; mod proc; mod records; mod store; mod studio; mod ui;
+mod admin; mod auth; mod portal; mod scim; mod sso; mod config; mod db; mod deploy; mod design; mod host; mod http; mod log; mod proc; mod records; mod store; mod studio; mod ui;
 // The sample talks to a PostgreSQL in the same page, through a small stand-in for the postgres crate
 #[cfg(target_arch = "wasm32")]
 extern crate papillon_pglite as postgres;

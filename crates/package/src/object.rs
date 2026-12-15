@@ -193,6 +193,12 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
             for i in n.path(&["associatedObjects", "globalIdMap"]).map(|m| m.kids("item")).unwrap_or_default() { for u in i.child("uuids").map(|u| u.kids("uuid")).unwrap_or_default() { objs.push(json!({ "type": i.txt("type"), "uuid": u.all_text() })) } }
             mk(n.txt("uuid"), "application", n.txt("name"), n.txt("description"), String::new(), json!({ "objects": objs, "prefix": n.txt("prefix"), "urlIdentifier": n.txt("urlIdentifier") }))
         }
+        // Papillon's own format: no Appian portal export was available to follow
+        "portalHaul" => {
+            let Some(n) = root.child("portal") else { bail!("{path} is empty") };
+            let pages: Vec<J> = n.child("pages").map(|p| p.kids("page").iter().map(|x| json!({ "name": x.txt("name"), "url": x.txt("url"), "target": x.child("interface").and_then(|i| i.attr("uuid")) })).collect()).unwrap_or_default();
+            mk(n.attr("uuid").unwrap_or_default(), "portal", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), json!({ "urlStub": n.txt("urlStub"), "serviceAccount": n.txt("serviceAccount"), "published": n.txt("published") == "true", "pages": pages }))
+        }
         "tempoFeedHaul" => {
             let Some(n) = root.child("tempoFeed") else { bail!("{path} is empty") };
             mk(n.txt("uuid"), "tempoFeed", n.txt("name"), n.txt("description"), String::new(), json!({ "showInCatalog": n.txt("showInCatalog") != "false", "system": n.txt("systemFeed") == "true" }))

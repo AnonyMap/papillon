@@ -174,6 +174,37 @@ pub fn feed(name: &str, description: &str, catalog: bool) -> (String, String, St
     let (u, v) = (id(), id());
     (u.clone(), format!("tempoFeed/{u}.xml"), format!("{HEAD}<tempoFeedHaul {A}>\n    <versionUuid>{v}</versionUuid>\n    <tempoFeed>\n        <uuid>{u}</uuid>\n        <name>{}</name>\n        <description>{}</description>\n        <showInCatalog>{catalog}</showInCatalog>\n        <systemFeed>false</systemFeed>\n    </tempoFeed>\n    {}\n    <history>\n        <historyInfo versionUuid=\"{v}\"/>\n    </history>\n</tempoFeedHaul>\n", esc(name), esc(description), roles(&["administrator", "viewer"])))
 }
+/// A portal: public pages that run as one service account. `p` holds urlStub, serviceAccount, published and pages.
+pub fn portal(uuid: &str, name: &str, description: &str, p: &serde_json::Value) -> Result<String> {
+    let slug = |s: &str| !s.is_empty() && s.len() <= 60 && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    let url = p["urlStub"].as_str().unwrap_or("").trim();
+    if !slug(url) { anyhow::bail!("A portal's web address has only lower-case letters, numbers and -") }
+    let mut seen = std::collections::HashSet::new();
+    let mut pages = String::new();
+    for x in p["pages"].as_array().into_iter().flatten() {
+        let (n, u, t) = (x["name"].as_str().unwrap_or("").trim(), x["url"].as_str().unwrap_or("").trim(), x["target"].as_str().unwrap_or("").trim());
+        if n.is_empty() { anyhow::bail!("Each page needs a name") }
+        if !slug(u) { anyhow::bail!("The address of {n} has only lower-case letters, numbers and -") }
+        if !seen.insert(u.to_string()) { anyhow::bail!("Two pages have the address {u}") }
+        if t.is_empty() { anyhow::bail!("Choose the interface {n} shows") }
+        pages.push_str(&format!("\n            <a:page>\n                <a:name>{}</a:name>\n                <a:url>{}</a:url>\n                <a:interface a:uuid=\"{}\"/>\n            </a:page>", esc(n), esc(u), esc_attr(t)));
+    }
+    let pages = if pages.is_empty() { "<a:pages/>".to_string() } else { format!("<a:pages>{pages}\n        </a:pages>") };
+    Ok(format!("{HEAD}<portalHaul {A}>\n    <portal a:uuid=\"{}\" name=\"{}\">\n        <a:description>{}</a:description>\n        <a:urlStub>{}</a:urlStub>\n        <a:serviceAccount>{}</a:serviceAccount>\n        <a:published>{}</a:published>\n        {pages}\n    </portal>\n    {}\n</portalHaul>\n",
+        esc_attr(uuid), esc_attr(name), esc(description), esc(url), esc(p["serviceAccount"].as_str().unwrap_or("").trim()), p["published"] == true, roles(&["portal_administrator", "portal_editor", "portal_viewer"])))
+}
+
+#[test]
+fn portals_round_trip() {
+    let p = serde_json::json!({ "urlStub": "apply", "serviceAccount": "svc", "published": true, "pages": [{ "name": "Apply & go", "url": "form", "target": "i-1" }] });
+    let x = portal("p-1", "Jobs", "For applicants", &p).unwrap();
+    let o = crate::parse_object("portal/p-1.xml", &x).unwrap();
+    assert_eq!((o.kind.as_str(), o.data["urlStub"].as_str(), o.data["serviceAccount"].as_str(), &o.data["published"]), ("portal", Some("apply"), Some("svc"), &serde_json::json!(true)));
+    assert_eq!(o.data["pages"][0], serde_json::json!({ "name": "Apply & go", "url": "form", "target": "i-1" }));
+    assert!(portal("p", "J", "", &serde_json::json!({ "urlStub": "Bad Url" })).is_err());
+    assert!(portal("p", "J", "", &serde_json::json!({ "urlStub": "ok", "pages": [{ "name": "A", "url": "a", "target": "x" }, { "name": "B", "url": "a", "target": "y" }] })).is_err());
+}
+
 pub fn data_store_path(uuid: &str) -> String { format!("dataStore/{uuid}.xml") }
 
 #[test]

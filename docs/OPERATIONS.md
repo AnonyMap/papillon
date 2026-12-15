@@ -81,6 +81,15 @@ For each provider you choose how claims or attributes map to usernames, names an
 
 The rules for Papillon's own passwords are settings: `password.min-length`, `login.max-failures`, `login.lockout-minutes`, `session.idle-minutes` (and `session.admin-idle-minutes`) and `session.hours`. Directories and providers apply their own password rules. `tests/sso.py` runs all of this against Keycloak and OpenLDAP.
 
+## Portals
+
+A published portal is open to anyone who has its address, at `/suite/portal/<address>`, with no sign-in. Its pages run as its **service account**, so visitors can see and save exactly what that account can.
+
+- Only administrators publish a portal or choose its account. The account must be an active basic user: if it's turned off or made a designer or administrator, the portal closes until that's fixed.
+- Give each portal an account of its own, with only the rights its pages need.
+- Each address may make `portal.requests-per-minute` requests a minute on each node (120 by default). Behind a proxy, set `server.trusted-proxy=true` so Papillon sees visitors' addresses, not the proxy's.
+- Visitors can't upload files, pick users, or follow links into Papillon.
+
 ## Before real use
 
 - Put TLS in front and set `server.url=https://...`, which makes cookies HTTPS-only.
