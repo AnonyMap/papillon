@@ -198,7 +198,7 @@ fn problems(v: &Value, out: &mut Vec<J>) {
     }
 }
 /// Reads a browser value as the component's type, refusing choices that weren't offered.
-fn incoming(c: &Value, v: &J) -> Result<Value> {
+fn incoming(h: &PHost, c: &Value, v: &J) -> Result<Value> {
     let k = kind(c);
     let ty = match k.as_str() { "integerField" => "Integer", "floatingPointField" => "Decimal", "dateField" => "Date", "dateTimeField" => "DateTime", "toggleField" | "booleanCheckboxField" => "Boolean", "textField" | "paragraphField" | "encryptedTextField" | "styledTextEditorField" | "barcodeField" => "Text", _ => "" };
     if !ty.is_empty() { let x = Value::from_json(v); return Ok(if x.is_empty() { Value::Null } else { x.cast(ty)? }) }
@@ -212,7 +212,22 @@ fn incoming(c: &Value, v: &J) -> Result<Value> {
         return Ok(if many { if l.is_empty() { Value::Null } else { Value::list(l) } } else { l.into_iter().next().unwrap_or(Value::Null) });
     }
     if k.starts_with("pickerField") { let a = v.as_array().cloned().unwrap_or_default(); let l: Vec<Value> = a.iter().map(Value::from_json).filter(|x| matches!(x, Value::Obj(o) if matches!(o.kind.as_str(), "user" | "group" | "document" | "folder"))).collect(); return Ok(if l.is_empty() { Value::Null } else if l.len() == 1 { l.into_iter().next().unwrap() } else { Value::list(l) }) }
-    if k == "fileUploadField" || k == "signatureField" { let l: Vec<Value> = v.as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(|x| Value::obj("document", x)).collect(); return Ok(if l.is_empty() { Value::Null } else if l.len() == 1 { l[0].clone() } else { Value::list(l) }) }
+    if k == "fileUploadField" || k == "signatureField" {
+        let mut allowed = std::collections::HashSet::new();
+        for item in c.field("value").map(Value::items).unwrap_or_default() {
+            if let Value::Obj(o) = item { if o.kind == "document" { allowed.insert(o.id.clone()); } }
+        }
+        let ids: Vec<String> = v.as_array().context("Expected a list of documents")?.iter()
+            .map(|x| x.as_str().map(String::from).context("Expected a document ID")).collect::<Result<_>>()?;
+        if ids.iter().any(|id| !allowed.contains(id)) {
+            for row in h.c.borrow_mut().query("select id from pp_document where created_by=$1 and id=any($2)", &[&h.user.username, &ids])? {
+                allowed.insert(row.get(0));
+            }
+            if ids.iter().any(|id| !allowed.contains(id)) { bail!("Upload the file yourself before attaching it") }
+        }
+        let l: Vec<Value> = ids.iter().map(|id| Value::obj("document", id)).collect();
+        return Ok(if l.is_empty() { Value::Null } else if l.len() == 1 { l[0].clone() } else { Value::list(l) })
+    }
     if k == "gridField" { return Ok(Value::from_json(v)) }
     Ok(c.field("value").cloned().unwrap_or(Value::Null))
 }
@@ -279,7 +294,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     } else {
         submit = on(&c, "submit") || kind(&c) == "submitLink";
         if submit && c.field("validate").is_none_or(|v| v.truthy()) { let mut p = vec![]; problems(&tree, &mut p); if !p.is_empty() { return Ok(json!({ "problems": p })) } }
-        let v = incoming(&c, &ev["value"])?;
+        let v = incoming(h, &c, &ev["value"])?;
         let which = if kind(&c) == "gridField" { "selectionSaveInto" } else { "saveInto" };
         if let Some(Value::Func(f)) = c.field(which) { if let Closure::Lazy(e, en) = &**f { ctx.exec_saves(e, en, &v)? } }
         else if !submit && kind(&c) != "buttonWidget" && kind(&c) != "dynamicLink" { bail!("This control doesn't save anything") }

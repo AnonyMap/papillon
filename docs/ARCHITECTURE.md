@@ -26,6 +26,8 @@ A saved value can't be a plain value, because `saveInto: ri!cost` must remember 
 
 The server never trusts the browser about what is allowed. A screen's variables are kept in PostgreSQL between steps, so the next click can go to another node.
 
+Upload and signature fields accept only documents uploaded by the signed-in user or already present in that field's server-side value.
+
 Uploaded documents are readable by their uploader and administrators. A typed document reference also grants access through a readable record, a process the reader started, or inputs of an open task assigned to the reader. Package documents use object permissions instead.
 
 ## A process
