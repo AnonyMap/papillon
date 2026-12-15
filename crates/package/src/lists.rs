@@ -218,7 +218,7 @@ fn filters(xml: &str, items: &[&J]) -> Result<String> {
       <a:isExclusiveFacet>true</a:isExclusiveFacet>{}
       <a:facetLabelExpr>{}</a:facetLabelExpr>
       <a:visibilityExpr/>
-      <a:defaultOptionExpr/>
+      {}
       <a:allowMultipleSelections>{}</a:allowMultipleSelections>
     </a:fieldCfg>", esc_attr(&id), esc_attr(s(it, "name").trim()),
             if expr.is_empty() { format!("\n      <a:sourceRef>{}</a:sourceRef>", esc(field)) } else { String::new() },
@@ -226,6 +226,8 @@ fn filters(xml: &str, items: &[&J]) -> Result<String> {
             if expr.is_empty() { String::new() } else { format!("\n      <a:facetExpr>{}</a:facetExpr>", esc(expr)) },
             // A label is an expression; plain text is quoted
             esc(&if s(it, "labelExpr").trim().is_empty() { format!("\"{}\"", s(it, "label").trim().replace('"', "\"\"")) } else { s(it, "labelExpr").trim().to_string() }),
+            // What is chosen before anyone chooses: an expression giving one or more choices
+            if s(it, "default").trim().is_empty() || !expr.is_empty() { "<a:defaultOptionExpr/>".to_string() } else { format!("<a:defaultOptionExpr>{}</a:defaultOptionExpr>", esc(s(it, "default").trim())) },
             it["multiple"] == true)
     };
     // Kept filters are changed in place; removed ones go; new ones follow the last

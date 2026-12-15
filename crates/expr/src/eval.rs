@@ -672,7 +672,25 @@ impl<'h> Ctx<'h> {
                 let mut add = vec![];
                 for uf in self.host.user_filters(&rt, &only)? {
                     let id = uf.field("id").map(|v| v.to_text()).unwrap_or_default();
-                    let picked: Vec<String> = chosen.field(&id).map(|v| v.items().iter().map(|x| x.to_text()).collect()).unwrap_or_default();
+                    // Until someone chooses, the filter's default is chosen
+                    let picked: Vec<String> = chosen.field(&id).unwrap_or_else(|| uf.field("default").unwrap_or(&Value::Null)).items().iter().map(|x| x.to_text()).collect();
+                    let mk = |kv: Vec<(&str, Value)>| Value::map(kv.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+                    if uf.field("kind").is_some_and(|k| k.to_text() == "dateRange") {
+                        // From and to, both included. Dates that aren't dates are ignored
+                        let day = |x: Option<&String>| x.map(|t| t.trim()).filter(|t| chrono::NaiveDate::parse_from_str(t, "%Y-%m-%d").is_ok()).map(String::from);
+                        let (from, to) = (day(picked.first()), day(picked.get(1)));
+                        let fld = uf.field("field").cloned().unwrap_or(Value::Null);
+                        let late = uf.field("dateTime").is_some_and(|v| v.truthy());
+                        if let Some(a) = &from { add.push(mk(vec![("#t", Value::text("queryFilter")), ("field", fld.clone()), ("operator", Value::text(">=")), ("value", Value::text(a))])) }
+                        if let Some(b) = &to { add.push(mk(vec![("#t", Value::text("queryFilter")), ("field", fld.clone()), ("operator", Value::text("<=")), ("value", Value::text(&if late { format!("{b} 23:59:59.999999") } else { b.clone() }))])) }
+                        let mut m = Fields::new();
+                        m.insert("id".into(), Value::text(&id));
+                        m.insert("label".into(), uf.field("label").cloned().unwrap_or(Value::Null));
+                        m.insert("kind".into(), Value::text("dateRange"));
+                        m.insert("selected".into(), Value::list(vec![Value::text(from.unwrap_or_default()), Value::text(to.unwrap_or_default())]));
+                        shown.push(Value::map(m));
+                        continue;
+                    }
                     let opts = uf.field("options").map(|v| v.items()).unwrap_or_default();
                     let hits: Vec<Value> = opts.iter().filter(|o| o.field("id").is_some_and(|i| picked.contains(&i.to_text()))).filter_map(|o| o.field("filter").cloned()).collect();
                     match hits.len() {

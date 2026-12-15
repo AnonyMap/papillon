@@ -447,6 +447,26 @@ def main():
     eq("choosing both of its options shows either", pick({g_["filterChoices"][1]["id"]: ["1", "2"]})["totalCount"], int(sql_one("select count(*) from appdata.eq_request where cost is not null")))
     eq("clearing them shows everything again", pick({f["id"]: [] for f in g_["filterChoices"]})["totalCount"], every)
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"filters": [{"name": "Status", "field": status}, {"name": "status", "field": status}]}}); eq("two filters with one name are refused", c, 400)
+    fname = lambda n: next(f["name"] for f in o["data"]["fields"] if f["name"].lower() == n)
+    needed, created = next(f["uuid"] for f in o["data"]["fields"] if f["name"].lower() == "neededby"), fname("createdon")
+    made = f"""a!recordFilterDateRange(name: "Created", field: 'recordType!EQ Request.fields.{created}', defaultTo: today())"""
+    big2 = big.replace('allowMultipleSelections', 'defaultOption: "Big", allowMultipleSelections') if 'allowMultipleSelections' in big else big[:-1] + ', defaultOption: "Big")'
+    c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"filters": [{"uuid": o["data"]["filters"][0]["uuid"], "name": "Status", "field": status, "label": "Status", "default": f'"{want}"'}, {"uuid": o["data"]["filters"][1]["uuid"], "name": "Size", "expr": big2}, {"name": "Needed by", "field": needed}, {"name": "Created", "expr": made}]}})
+    check("filters are given defaults and date ranges", c == 200, r); o = adm("GET", S + "objects/" + rt)[1]
+    check("the default is kept where Appian keeps it", f'<a:defaultOptionExpr>"{want}"</a:defaultOptionExpr>' in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode())
+    s_ = Screen(adm, kind="page", site="equipment", page="requests"); g_ = find(s_.ui, lambda v: "filterChoices" in v); ids = [f["id"] for f in g_["filterChoices"]]
+    both = int(sql_one(f"select count(*) from appdata.eq_request where status='{want}' and cost >= 1000 and createdon::date <= current_date"))
+    check("until someone chooses, the defaults are chosen", g_["totalCount"] == both and g_["filterChoices"][0]["selected"] == [want] and g_["filterChoices"][1]["selected"] == ["1"], (g_["totalCount"], both, g_["filterChoices"][:2]))
+    check("a date field is chosen as a range", [f.get("kind") for f in g_["filterChoices"]][2:] == ["dateRange", "dateRange"], g_["filterChoices"][2:])
+    today = int(sql_one("select count(*) from appdata.eq_request where createdon::date = current_date"))
+    check("a default range ending today takes in all of today", today == 0 or g_["filterChoices"][3]["selected"][1] != "", today)
+    mid = sql_one("select neededby from appdata.eq_request where neededby is not null order by neededby offset (select count(neededby)/2 from appdata.eq_request) limit 1")
+    none = {i: [] for i in ids}
+    eq("choosing nothing shows everything, defaults and all", pick(none)["totalCount"], every)
+    eq("a range from a date", pick({**none, ids[2]: [mid, ""]})["totalCount"], int(sql_one(f"select count(*) from appdata.eq_request where neededby >= '{mid}'")))
+    eq("a range to a date takes that day in", pick({**none, ids[2]: ["", mid]})["totalCount"], int(sql_one(f"select count(*) from appdata.eq_request where neededby <= '{mid}'")))
+    eq("text that isn't a date is ignored", pick({**none, ids[2]: ["soon", "<script>"]})["totalCount"], every)
+    adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"filters": [{"uuid": f["uuid"], "name": f["name"], "field": f["field"], "label": f["label"].strip('"'), "expr": f["expr"]} for f in o["data"]["filters"][:2]]}})
 
     section("Provisioning with SCIM")
     SC, PO = "/suite/scim/v2", ["urn:ietf:params:scim:api:messages:2.0:PatchOp"]

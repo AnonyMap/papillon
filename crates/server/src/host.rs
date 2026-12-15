@@ -159,7 +159,9 @@ impl Host for PHost<'_> {
                 if v.field("isVisible").is_some_and(|x| !x.is_empty() && !x.truthy()) { continue }
                 let opts: Vec<Value> = v.field("options").map(|x| x.items()).unwrap_or_default().iter().enumerate().map(|(i, x)| m(vec![
                     ("id", Value::text(x.field("id").filter(|v| !v.is_empty()).map_or((i + 1).to_string(), |v| v.to_text()))), ("label", x.field("name").cloned().unwrap_or(Value::Null)), ("filter", x.field("filter").cloned().unwrap_or(Value::Null))])).collect();
-                out.push(m(vec![("id", Value::text(id)), ("label", v.field("name").cloned().unwrap_or_else(|| Value::text(f["name"].as_str().unwrap_or("")))), ("multiple", Value::Bool(v.field("allowMultipleSelections").is_none_or(|x| x.is_empty() || x.truthy()))), ("options", Value::list(opts))]));
+                let names: Vec<String> = v.field("defaultOption").map(|x| x.items().iter().map(|y| y.to_text()).collect()).unwrap_or_default();
+                let default: Vec<Value> = opts.iter().filter(|o| o.field("label").is_some_and(|l| names.contains(&l.to_text()))).filter_map(|o| o.field("id").cloned()).collect();
+                out.push(m(vec![("id", Value::text(id)), ("default", Value::list(default)), ("label", v.field("name").cloned().unwrap_or_else(|| Value::text(f["name"].as_str().unwrap_or("")))), ("multiple", Value::Bool(v.field("allowMultipleSelections").is_none_or(|x| x.is_empty() || x.truthy()))), ("options", Value::list(opts))]));
                 continue;
             }
             // A filter on a field offers the values that field has
@@ -167,16 +169,31 @@ impl Host for PHost<'_> {
             let Some((_, rels, Some(fld))) = self.reg.field(&path) else { continue };
             let owner = match rels.last() { Some(r) => match self.reg.get(r["target"].as_str().unwrap_or("")) { Some(t) => records::Table::record(&self.reg, &t)?, None => continue }, None => records::Table::record(&self.reg, &o)? };
             let Ok(col) = owner.col(fld["uuid"].as_str().unwrap_or("")) else { continue };
+                // a!recordFilterDateRange(name, field, defaultFrom, defaultTo)
+                if v.field("options").is_none() && v.field("field").is_some_and(|x| !x.is_empty()) {
+                    let fld = v.field("field").cloned().unwrap_or(Value::Null);
+                    let dt = match &fld { Value::Obj(o) => self.reg.field(&o.id).and_then(|(_, _, f)| f).is_some_and(|f| records::short(f["type"].as_str().unwrap_or("")).eq_ignore_ascii_case("datetime")), _ => false };
+                    out.push(m(vec![("id", Value::text(id)), ("label", v.field("name").cloned().unwrap_or_else(|| Value::text(f["name"].as_str().unwrap_or("")))), ("kind", Value::text("dateRange")), ("field", fld), ("dateTime", Value::Bool(dt)),
+                        ("default", Value::list(vec![Value::text(iso(v.field("defaultFrom"))), Value::text(iso(v.field("defaultTo")))]))]));
+                    continue;
+                }
             let c = crate::db::ident(&col.column);
             let vals: Vec<String> = self.c.borrow_mut().query(&format!("select distinct {c}::text from {} where {c} is not null order by 1 limit 200", owner.sql()), &[]).map_err(records::db)?.iter().map(|r| r.get(0)).collect();
-            let label = f["label"].as_str().map(str::trim).filter(|l| !l.is_empty()).map(|l| ctx.run(l, &Env::root())).transpose()?.unwrap_or_else(|| Value::text(fld["label"].as_str().filter(|l| !l.is_empty()).or(fld["name"].as_str()).unwrap_or("")));
+            let default: Vec<Value> = match f["default"].as_str().map(str::trim).filter(|d| !d.is_empty()) { Some(d) => ctx.run(d, &Env::root())?.items().iter().map(|x| Value::text(x.to_text())).filter(|x| vals.contains(&x.to_text())).collect(), None => vec![] };
             let opts: Vec<Value> = vals.iter().map(|x| m(vec![("id", Value::text(x)), ("label", Value::text(x)), ("filter", m(vec![("#t", Value::text("queryFilter")), ("field", Value::obj("recordField", &path)), ("operator", Value::text("=")), ("value", Value::text(x))]))])).collect();
-            out.push(m(vec![("id", Value::text(id)), ("label", label), ("multiple", Value::Bool(f["multiple"] == true)), ("options", Value::list(opts))]));
+            out.push(m(vec![("id", Value::text(id)), ("label", label), ("multiple", Value::Bool(f["multiple"] == true)), ("options", Value::list(opts)), ("default", Value::list(default))]));
         }
         Ok(out)
     }
     fn field_path(&self, id: &str) -> Option<Vec<String>> { let (_, rels, f) = self.reg.field(id)?; Some(rels.iter().chain(f.iter()).filter_map(|x| x["name"].as_str().map(Into::into)).collect()) }
     fn user(&self) -> String { self.user.username.clone() }
+            let label = f["label"].as_str().map(str::trim).filter(|l| !l.is_empty()).map(|l| ctx.run(l, &Env::root())).transpose()?.unwrap_or_else(|| Value::text(fld["label"].as_str().filter(|l| !l.is_empty()).or(fld["name"].as_str()).unwrap_or("")));
+            // Dates are chosen as a range, not from a list of every date
+            let ty = records::short(&col.ty).to_lowercase();
+            if ty == "date" || ty == "datetime" {
+                out.push(m(vec![("id", Value::text(id)), ("label", label), ("kind", Value::text("dateRange")), ("field", Value::obj("recordField", &path)), ("dateTime", Value::Bool(ty == "datetime")), ("default", Value::list(vec![]))]));
+                continue;
+            }
     fn query(&self, kind: &str, a: &Fields) -> R<QueryResult> {
         self.step(|| {
             if kind == "queryentity" { let t = self.entity(arg(a, "entity"))?; let q = arg(a, "query").fields().cloned().unwrap_or_default(); return records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q) }
@@ -409,4 +426,9 @@ impl ProcHost for PHost<'_> {
         }));
         match r { Err(e) if pause => Ok(f(vec![("ErrorOccurred", Value::Bool(true)), ("Error", Value::text(e.message))])), r => r }
     }
+}
+
+/// A date as YYYY-MM-DD, for date range filters. Anything else is no date.
+fn iso(v: Option<&Value>) -> String {
+    match v { Some(Value::Date(d)) => d.format("%Y-%m-%d").to_string(), Some(Value::DateTime(d)) => d.date().format("%Y-%m-%d").to_string(), _ => String::new() }
 }
