@@ -237,6 +237,8 @@ fn sees_entry(h: &PHost, v: &Option<J>) -> bool {
 pub fn can_download(h: &PHost, id: &str) -> Result<bool> {
     if let Some(o) = h.reg.get(id) { return Ok(h.can(&o) >= Level::Viewer) }
     if h.user.admin() { return Ok(true) }
+    // Before borrowing the connection: working these out may query
+    let guards = h.guards()?;
     let mut c = h.c.borrow_mut();
     let Some(row) = c.query_opt("select created_by from pp_document where id=$1", &[&id])? else { return deny(404, "This document doesn't exist") };
     if row.get::<_, String>(0).eq_ignore_ascii_case(&h.user.username) { return Ok(true) }
@@ -250,7 +252,7 @@ pub fn can_download(h: &PHost, id: &str) -> Result<bool> {
         and jsonb_path_exists(t.inputs, 'strict $.** ? (@."$obj" == "document" && @.id == $id)', $3, true) limit 1"#, &[&h.user.username, &groups, &vars])?.is_some() { return Ok(true) }
     for o in h.reg.all().filter(|o| o.kind == "recordType") {
         if let Ok(t) = h.record_table(&Value::obj("recordType", &o.uuid)) {
-            if t.references_document(&mut **c, id)? { return Ok(true) }
+            if t.references_document(&mut **c, id, &h.reg, &guards)? { return Ok(true) }
         }
     }
     Ok(false)

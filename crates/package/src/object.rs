@@ -146,6 +146,7 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
             let Some(n) = root.child("recordType") else { bail!("{path} is empty") };
             let src = n.child("sourceConfiguration");
             let mut constraints = J::Null;
+            let row: J = root.children().filter_map(|n| n.pi()).find(|p| p.target == "papillon-row-security").and_then(|p| serde_json::from_str(p.value.unwrap_or_default()).ok()).unwrap_or(json!([]));
             for pi in root.children().filter_map(|n| n.pi()).filter(|p| p.target == "papillon-constraints") {
                 if !constraints.is_null() { bail!("Duplicate record constraints") }
                 constraints = serde_json::from_str(pi.value.unwrap_or_default())?;
@@ -160,7 +161,7 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
             let filters: Vec<J> = n.kids("fieldCfg").iter().filter(|f| f.txt("isFacet") == "true").map(|f| json!({ "uuid": f.attr("uuid"), "name": f.attr("name"), "field": f.txt("sourceRef"), "expr": f.txt("facetExpr"), "label": f.txt("facetLabelExpr"), "default": f.txt("defaultOptionExpr"), "multiple": f.txt("allowMultipleSelections") == "true" })).collect();
             mk(n.attr("uuid").unwrap_or_default(), "recordType", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), json!({
                 "plural": n.txt("pluralName"), "urlStub": n.txt("urlStub"), "entity": n.child("source").and_then(|s| s.attr("uuid")), "source": src.map(|s| s.txt("sourceUuid")), "sourceType": src.map(|s| s.txt("sourceType")),
-                "fields": fields, "constraints": constraints, "relationships": rels, "views": views, "actions": actions, "filters": filters, "listExpr": n.txt("listViewTemplateExpr"), "titleExpr": n.txt("titleExpr"), "filterExpr": n.txt("defaultFiltersExpr"), "recordSecurity": restricted(n),
+                "fields": fields, "constraints": constraints, "rowSecurity": row, "relationships": rels, "views": views, "actions": actions, "filters": filters, "listExpr": n.txt("listViewTemplateExpr"), "titleExpr": n.txt("titleExpr"), "filterExpr": n.txt("defaultFiltersExpr"), "recordSecurity": restricted(n),
             }))
         }
         "siteHaul" => {

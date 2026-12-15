@@ -8,7 +8,7 @@ Order within a section is roughly by value.
 
 - [ ] **Try an export in a real Appian environment**, and correct whatever it rejects
 - [ ] Compare expression results with a real environment, starting with the assumptions in COMPATIBILITY.md
-- [ ] Record-level security rules. Until then those records are for administrators only
+- [ ] Reading Appian's own record-level security rules from imports. Until rules are added in Designer, those records are for administrators only
 - [ ] Time zones. All times are GMT (**quiet**)
 
 ## Operations
@@ -71,7 +71,7 @@ Order within a section is roughly by value.
 - [ ] A query editor, so queries needn't be written as expressions
 - [ ] Integration bodies in several parts, and sign-in with OAuth
 - [ ] More design guidance: slow expressions, and unused inputs and variables. Today it covers missing objects, security, tests, descriptions and unused objects
-- [ ] Record-level security and record events have no editor, because they don't run yet
+- [ ] Record events have no editor, because they don't run yet
 - [ ] Response times and performance charts under Monitor
 - [ ] Appian's plug-ins view. It is greyed out under New
 - [ ] Portals: Appian's own export format (none was available to follow), reCAPTCHA, and file uploads for visitors

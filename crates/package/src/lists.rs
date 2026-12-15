@@ -307,6 +307,23 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
         } else if let Some(n) = root.child("recordType") { edits.insert(n.range().start, format!("{pi}\n  ")) }
         x = edits.done();
     }
+    // Record-level security rules: Papillon's own, as no export with Appian's was available
+    if let Some(rules) = c.get("rowSecurity").filter(|v| v.is_array()) {
+        for r in rules.as_array().into_iter().flatten() {
+            if r["everyone"] != true && r["groups"].as_array().is_none_or(|g| g.is_empty()) { bail!("Each security rule needs a group, or everyone") }
+        }
+        let d = doc(&x)?;
+        let root = d.root_element();
+        let mut edits = Edits::new(&x);
+        let pi = format!("<?papillon-row-security {}?>", rules.to_string().replace('>', "\\u003e"));
+        match root.children().find(|n| n.pi().is_some_and(|p| p.target == "papillon-row-security")) {
+            Some(n) if rules.as_array().is_some_and(|a| a.is_empty()) => edits.replace(n, String::new()),
+            Some(n) => edits.replace(n, pi),
+            None if rules.as_array().is_some_and(|a| a.is_empty()) => {}
+            None => if let Some(n) = root.child("recordType") { edits.insert(n.range().start, format!("{pi}\n  ")) },
+        }
+        x = edits.done();
+    }
     if let Some(f) = get("fields") {
         let mut seen = std::collections::HashSet::new();
         for i in &f { let n = s(i, "name"); if n.is_empty() { bail!("Every field needs a name") } if !seen.insert(n.to_lowercase()) { bail!("Two fields are named {n}") } }

@@ -46,11 +46,14 @@ impl Table {
         Ok(Table { id: t.uuid.clone(), name: t.data["table"].as_str().unwrap_or(&t.name).to_lowercase(), cols, rt: None })
     }
     pub fn sql(&self) -> String { format!("appdata.{}", ident(&self.name)) }
-    pub fn references_document(&self, c: &mut impl GenericClient, id: &str) -> anyhow::Result<bool> {
-        let cols: Vec<_> = self.cols.iter().filter(|f| short(&f.ty).eq_ignore_ascii_case("document")).map(|f| ident(&f.column)).collect();
+    /// True if a record this person can see holds the document.
+    pub fn references_document(&self, c: &mut impl GenericClient, id: &str, reg: &Registry, guards: &Guards) -> anyhow::Result<bool> {
+        let cols: Vec<_> = self.cols.iter().filter(|f| short(&f.ty).eq_ignore_ascii_case("document")).map(|f| format!("t0.{}", ident(&f.column))).collect();
         if cols.is_empty() { return Ok(false) }
-        let sql = format!("select 1 from {} where $1 in ({}) limit 1", self.sql(), cols.join(","));
-        Ok(c.query_opt(&sql, &[&id])?.is_some())
+        let mut q = Q { reg, args: vec![Some(id.to_string())], guards };
+        let g = q.guard_on(self, 0).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let sql = format!("select 1 from {} t0 where $1::text in ({}){g} limit 1", self.sql(), cols.join(","));
+        Ok(!run(c, &sql, &q.args).map_err(|e| anyhow::anyhow!("{e}"))?.is_empty())
     }
     fn key(&self) -> R<&Col> { self.cols.iter().find(|c| c.key).ok_or_else(|| ExprError::new(format!("{} has no primary key", self.name))) }
     pub fn col(&self, name: &str) -> R<&Col> { self.cols.iter().find(|c| c.name.eq_ignore_ascii_case(name) || (!c.uuid.is_empty() && c.uuid == name)).ok_or_else(|| ExprError::new(format!("{} has no field named {name}", self.name))) }
@@ -154,8 +157,26 @@ fn bind(v: &Value, ty: &str) -> R<Option<String>> {
     Ok(Some(match &v { Value::Bool(b) => b.to_string(), Value::Date(d) => d.to_string(), Value::DateTime(d) => d.format("%Y-%m-%d %H:%M:%S%.3f").to_string(), Value::Time(t) => t.format("%H:%M:%S%.3f").to_string(), Value::Dec(d) => d.to_string(), v => v.to_text() }))
 }
 
-struct Q<'a> { reg: &'a Registry, args: Vec<Option<String>> }
+/// What record-level security lets one person see, by record type. A record type that isn't listed shows every record.
+#[derive(Clone, Debug)]
+pub enum Guard { Nothing, Matching(Vec<Value>) }
+pub type Guards = std::collections::HashMap<String, Guard>;
+
+struct Q<'a> { reg: &'a Registry, args: Vec<Option<String>>, guards: &'a Guards }
 impl Q<'_> {
+    /// The condition that keeps a table's rows to those this person may see, for the table at alias `n`.
+    fn guard(&mut self, t: &Table, n: usize) -> R<Option<String>> {
+        let Some(rt) = &t.rt else { return Ok(None) };
+        let Some(g) = self.guards.get(&rt.uuid).cloned() else { return Ok(None) };
+        let sql = match g {
+            Guard::Nothing => "false".to_string(),
+            Guard::Matching(fs) => { let mut v = vec![]; for f in &fs { v.push(self.filter(t, f, false)?.unwrap_or_else(|| "true".into())) } format!("({})", v.join(" or ")) }
+        };
+        if n == 0 { return Ok(Some(sql)) }
+        // An uncorrelated subquery, so the rule's own aliases can't be confused with the outer query's
+        let k = ident(&t.key()?.column);
+        Ok(Some(format!("t{n}.{k} in (select t0.{k} from {} t0 where {sql})", t.sql())))
+    }
     fn arg(&mut self, v: &Value, ty: &str) -> R<String> { self.args.push(bind(v, ty)?); Ok(format!("${}::text::{}", self.args.len(), pg(ty))) }
 
     /// Resolves a field reference to (relationships to follow, column, owning table).
@@ -176,17 +197,21 @@ impl Q<'_> {
         Ok((to, a, b))
     }
     /// One value per row: a column, or a lookup through to-one relationships.
-    fn scalar(&self, t: &Table, alias: usize, rels: &[J], c: &Col) -> R<String> {
+    fn scalar(&mut self, t: &Table, alias: usize, rels: &[J], c: &Col) -> R<String> {
         let Some((r, rest)) = rels.split_first() else { return Ok(format!("t{alias}.{}", ident(&c.column))) };
         if r["type"].as_str().is_some_and(|k| k.ends_with("TO_MANY")) { return err("This needs a single value per row, but the relationship can lead to many records") }
         let (to, a, b) = self.hop(t, r)?;
-        Ok(format!("(select {} from {} t{n} where t{n}.{} = t{alias}.{} limit 1)", self.scalar(&to, alias + 1, rest, c)?, to.sql(), ident(&b), ident(&a), n = alias + 1))
+        let g = self.guard_on(&to, alias + 1)?;
+        Ok(format!("(select {} from {} t{n} where t{n}.{} = t{alias}.{}{g} limit 1)", self.scalar(&to, alias + 1, rest, c)?, to.sql(), ident(&b), ident(&a), n = alias + 1))
     }
+    /// `" and <guard>"`, or nothing
+    fn guard_on(&mut self, t: &Table, n: usize) -> R<String> { Ok(self.guard(t, n)?.map(|g| format!(" and {g}")).unwrap_or_default()) }
     fn cond(&mut self, t: &Table, alias: usize, rels: &[J], f: &mut dyn FnMut(&mut Self, &Table, usize) -> R<String>) -> R<String> {
         let Some((r, rest)) = rels.split_first() else { return f(self, t, alias) };
         let (to, a, b) = self.hop(t, r)?;
+        let g = self.guard_on(&to, alias + 1)?;
         let inner = self.cond(&to, alias + 1, rest, f)?;
-        Ok(format!("exists (select 1 from {} t{n} where t{n}.{} = t{alias}.{} and {inner})", to.sql(), ident(&b), ident(&a), n = alias + 1))
+        Ok(format!("exists (select 1 from {} t{n} where t{n}.{} = t{alias}.{}{g} and {inner})", to.sql(), ident(&b), ident(&a), n = alias + 1))
     }
     fn filter(&mut self, t: &Table, f: &Value, skip_empty: bool) -> R<Option<String>> {
         let get = |k: &str| f.field(k).cloned().unwrap_or(Value::Null);
@@ -238,10 +263,11 @@ fn rows(c: &mut impl GenericClient, t: &Table, tail: &str, args: &[Option<String
     Ok(run(c, &format!("select {} from {} t0 {tail}", cols.join(", "), t.sql()), args)?.iter().map(|r| t.cols.iter().enumerate().map(|(i, x)| (x.name.clone(), read(r.get(i), &x.ty))).collect()).collect())
 }
 
-pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields) -> R<QueryResult> {
+pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, guards: &Guards) -> R<QueryResult> {
     let get = |k: &str| a.get(k).cloned().unwrap_or(Value::Null);
-    let mut q = Q { reg, args: vec![] };
+    let mut q = Q { reg, args: vec![], guards };
     let mut wh = vec![];
+    wh.extend(q.guard(t, 0)?);
     for k in ["filters", "filter", "logicalExpression"] { wh.extend(q.filter(t, &get(k), false)?) }
     let s = get("searchText").to_text();
     if !s.trim().is_empty() {
@@ -321,7 +347,12 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
         let (fc, tc) = (t.col(r["from"].as_str().unwrap_or(""))?.clone(), to.col(r["to"].as_str().unwrap_or(""))?.clone());
         let keys: Vec<String> = rs.iter().map(|x| bind(&x[&fc.name], &fc.ty)).collect::<R<Vec<_>>>()?.into_iter().flatten().collect();
         let cols: Vec<String> = to.cols.iter().map(|x| format!("t0.{}::text", ident(&x.column))).collect();
-        let found = c.query(&format!("select {} from {} t0 where t0.{}::text = any($1) order by 1 limit 10000", cols.join(", "), to.sql(), ident(&b)), &[&keys]).map_err(db)?;
+        // $1 is the keys; the guard's values follow
+        let mut g = Q { reg: q.reg, args: vec![None], guards: q.guards };
+        let gw = g.guard_on(&to, 0)?;
+        let mut p: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&keys];
+        p.extend(g.args.iter().skip(1).map(|a| a as &(dyn postgres::types::ToSql + Sync)));
+        let found = c.query(&format!("select {} from {} t0 where t0.{}::text = any($1){gw} order by 1 limit 10000", cols.join(", "), to.sql(), ident(&b)), &p).map_err(db)?;
         let mut sub: Vec<Fields> = found.iter().map(|r| to.cols.iter().enumerate().map(|(i, x)| (x.name.clone(), read(r.get(i), &x.ty))).collect()).collect();
         let deeper: Vec<Vec<J>> = want.iter().filter(|x| x.len() > depth + 1 && x[depth]["uuid"] == r["uuid"]).cloned().collect();
         related(c, q, &to, &mut sub, &deeper, depth + 1)?;
@@ -368,7 +399,8 @@ pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value
             for r in rt.data["relationships"].as_array().into_iter().flatten().filter(|r| r["type"].as_str().unwrap_or("").starts_with("ONE")) {
                 let rn = r["name"].as_str().unwrap_or("");
                 let Some(kids) = f.get(rn).filter(|v| !v.is_empty()).cloned() else { continue };
-                let q = Q { reg, args: vec![] };
+                let none = Guards::new();
+                let q = Q { reg, args: vec![], guards: &none };
                 let (to, _, _) = q.hop(t, r)?;
                 let (fc, tc) = (t.col(r["from"].as_str().unwrap_or(""))?, to.col(r["to"].as_str().unwrap_or(""))?.name.clone());
                 let pv = f.get(&fc.name).cloned().unwrap_or(Value::Null);
@@ -380,6 +412,13 @@ pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value
         out.push(Value::Typed(Arc::from(t.id.as_str()), Arc::new(f)));
     }
     Ok(out)
+}
+/// The different values of one column, from records this person can see: the choices of a user filter.
+pub fn distinct(c: &mut impl GenericClient, reg: &Registry, t: &Table, col: &Col, guards: &Guards) -> R<Vec<String>> {
+    let mut q = Q { reg, args: vec![], guards };
+    let g = q.guard_on(t, 0)?;
+    let x = format!("t0.{}", ident(&col.column));
+    Ok(run(c, &format!("select distinct {x}::text from {} t0 where {x} is not null{g} order by 1 limit 200", t.sql()), &q.args)?.iter().map(|r| r.get(0)).collect())
 }
 /// Rows to work custom fields out for: the one with this key, or every row (at most `limit`).
 pub fn calc_rows(c: &mut impl GenericClient, t: &Table, id: Option<&Value>, limit: i64) -> R<Vec<Fields>> {

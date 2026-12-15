@@ -651,6 +651,46 @@ def main():
     c, r = adm("POST", "/suite/api/studio/test", {"expression": "a!queryRecordType(recordType: 'recordType!EQ Request', filters: a!queryFilter(field: 'recordType!EQ Request.fields.costBand', operator: \"=\", value: \"High\"), pagingInfo: a!pagingInfo(1, 1), fetchTotalCount: true).totalCount"})
     eq("queries filter by it", str(r.get("value")), high())
 
+    section("Record-level security")
+    o = adm("GET", S + "objects/" + rt)[1]
+    cheap = "a!queryFilter(field: 'recordType!EQ Request.fields.cost', operator: \"<\", value: 1000)"
+    rules = [{"groups": [groups["EQ Users"]], "expr": cheap}, {"groups": [groups["EQ Approvers"]], "expr": ""}]
+    eq("a rule must say whom it's for", adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": [{"expr": cheap}]}})[0], 400)
+    c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": rules}}); check("an administrator sets rules", c == 200, r)
+    check("they're kept with the record type", "<?papillon-row-security" in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode())
+    def seen(who):
+        # With every user filter cleared, as the page's defaults narrow the list
+        x = Screen(who, kind="page", site="equipment", page="requests"); g = find(x.ui, lambda v: "filterChoices" in v)
+        c, r = who("POST", "/suite/api/event", {"screen": x.r["screen"], "revision": x.r.get("revision", 0), "id": g["#id"], "grid": {"filters": {f["id"]: [] for f in g["filterChoices"]}}}); assert c == 200, r
+        return find(r["ui"], lambda v: "filterChoices" in v)
+    every_n, cheap_n = int(sql_one("select count(*) from appdata.eq_request")), int(sql_one("select count(*) from appdata.eq_request where cost < 1000"))
+    g_ana = seen(ana)
+    check("a user sees only the records their rule allows", g_ana["totalCount"] == cheap_n and cheap_n < every_n, (g_ana["totalCount"], cheap_n, every_n))
+    sts = set(sql_one("select string_agg(distinct status, '|') from appdata.eq_request where cost < 1000").split("|"))
+    check("and filter choices come only from those records", set(o_["id"] for o_ in g_ana["filterChoices"][0]["options"]) <= sts, (g_ana["filterChoices"][0]["options"], sts))
+    eq("an approver's rule shows every record", seen(ben)["totalCount"], every_n)
+    eq("administrators see every record", seen(adm)["totalCount"], every_n)
+    o = adm("GET", S + "objects/" + rt)[1]
+    c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": []}}); check("rules are removed", c == 200 and "papillon-row-security" not in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode(), r)
+    eq("and everyone sees every record again", seen(ana)["totalCount"], every_n)
+
+    section("Record-level security through relationships")
+    def made(name, table, fields):
+        c, r = dee("POST", S + "objects", {"kind": "recordType", "name": name, "app": mine["uuid"], "table": table, "fields": fields}); assert c == 200, r
+        return dee("GET", S + "objects/" + r["uuid"])[1]
+    own = made("RLS Owner", "rls_owner", [{"name": "id", "label": "ID", "type": "Integer", "key": True}, {"name": "name", "label": "Name", "type": "Text"}])
+    item = made("RLS Item", "rls_item", [{"name": "id", "label": "ID", "type": "Integer", "key": True}, {"name": "title", "label": "Title", "type": "Text"}, {"name": "ownerId", "label": "Owner", "type": "Integer"}])
+    fu = lambda o_, n: next(f["uuid"] for f in o_["data"]["fields"] if f["name"] == n)
+    c, r = dee("PUT", S + "objects/" + item["uuid"], {"version": item["version"], "lists": {"relationships": [{"name": "owner", "type": "MANY_TO_ONE", "target": own["uuid"], "from": fu(item, "ownerId"), "to": fu(own, "id")}]}}); assert c == 200, r
+    sql_one("insert into appdata.rls_owner(id,name) values (1,'Shown'),(2,'Hidden'); insert into appdata.rls_item(id,title,ownerid) values (1,'mine',1),(2,'theirs',2)")
+    c, r = dee("PUT", S + "objects/" + own["uuid"], {"version": own["version"], "lists": {"rowSecurity": [{"everyone": True, "expr": "a!queryFilter(field: 'recordType!RLS Owner.fields.name', operator: \"=\", value: \"Shown\")"}]}}); check("rules on the related record type", c == 200, r)
+    q = lambda e: dee("POST", "/suite/api/studio/test", {"expression": e})[1]
+    rows = q("a!queryRecordType(recordType: 'recordType!RLS Item', fields: {'recordType!RLS Item.fields.title', 'recordType!RLS Item.relationships.owner.fields.name'}, pagingInfo: a!pagingInfo(1, 10)).data")
+    check("a related record someone can't see comes back empty", "Hidden" not in json.dumps(rows) and "Shown" in json.dumps(rows), rows)
+    n = q("a!queryRecordType(recordType: 'recordType!RLS Item', filters: a!queryFilter(field: 'recordType!RLS Item.relationships.owner.fields.name', operator: \"=\", value: \"Hidden\"), pagingInfo: a!pagingInfo(1, 10), fetchTotalCount: true).totalCount")
+    eq("and can't be found by filtering on it", n.get("value"), 0)
+    eq("they see only their own owners", q("a!queryRecordType(recordType: 'recordType!RLS Owner', pagingInfo: a!pagingInfo(1, 10), fetchTotalCount: true).totalCount").get("value"), 1)
+
     section("Provisioning with SCIM")
     SC, PO = "/suite/scim/v2", ["urn:ietf:params:scim:api:messages:2.0:PatchOp"]
     eq("without a token it's refused", Client(a)("GET", SC + "/Users")[0], 401)

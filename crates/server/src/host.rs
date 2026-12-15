@@ -16,9 +16,43 @@ type R<T> = Result<T, ExprError>;
 fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
 fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 
-pub struct PHost<'a> { pub app: &'a App, pub c: RefCell<Conn>, pub reg: Arc<Registry>, pub user: User, pub pid: Cell<i64>, tx: Cell<bool>, depth: Cell<u32> }
+pub struct PHost<'a> { pub app: &'a App, pub c: RefCell<Conn>, pub reg: Arc<Registry>, pub user: User, pub pid: Cell<i64>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool> }
 impl<'a> PHost<'a> {
-    pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: RefCell::new(c), reg, user, pid: Cell::new(0), tx: Cell::new(false), depth: Cell::new(0) }) }
+    pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: RefCell::new(c), reg, user, pid: Cell::new(0), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false) }) }
+    /// What record-level security lets this person see. Administrators see every record.
+    pub fn guards(&self) -> R<Arc<records::Guards>> {
+        if let Some(g) = self.guards.borrow().as_ref() { return Ok(g.clone()) }
+        if self.guarding.get() { return err("A record-level security rule can't query records") }
+        self.guarding.set(true);
+        let r = self.work_out_guards();
+        self.guarding.set(false);
+        let g = Arc::new(r?);
+        *self.guards.borrow_mut() = Some(g.clone());
+        Ok(g)
+    }
+    fn work_out_guards(&self) -> R<records::Guards> {
+        let mut out = records::Guards::new();
+        if self.user.admin() { return Ok(out) }
+        let ctx = papillon_expr::Ctx::new(self);
+        for o in self.reg.of("recordType") {
+            let rules = o.data["rowSecurity"].as_array().cloned().unwrap_or_default();
+            // Appian's own rules, which Papillon can't read: nobody but administrators sees these records
+            if rules.is_empty() { if o.data["recordSecurity"] == true { out.insert(o.uuid.clone(), records::Guard::Nothing); } continue }
+            let mut matching = vec![];
+            let mut all = false;
+            for r in &rules {
+                let applies = r["everyone"] == true || r["groups"].as_array().into_iter().flatten().filter_map(|g| g.as_str()).any(|g| self.user.groups.contains(g));
+                if !applies { continue }
+                let e = r["expr"].as_str().unwrap_or("").trim();
+                if e.is_empty() { all = true; break }
+                let v = ctx.run(e, &papillon_expr::Env::root()).map_err(|x| ExprError::new(format!("A record-level security rule of {} couldn't be worked out: {x}", o.name)))?;
+                if v.is_empty() { return err(format!("A record-level security rule of {} gives no filter", o.name)) }
+                matching.push(v);
+            }
+            if !all { out.insert(o.uuid.clone(), if matching.is_empty() { records::Guard::Nothing } else { records::Guard::Matching(matching) }); }
+        }
+        Ok(out)
+    }
     pub fn begin(&self) -> Any<()> { self.c.borrow_mut().batch_execute("begin")?; self.tx.set(true); Ok(()) }
     pub fn commit(&self) -> Any<()> { self.c.borrow_mut().batch_execute("commit")?; self.tx.set(false); Ok(()) }
     /// Runs one step so that a database error undoes only that step.
@@ -41,7 +75,7 @@ impl<'a> PHost<'a> {
         let id = if let Value::Obj(o) = v { o.id.clone() } else { v.to_text() };
         let o = self.reg.get(id.split('/').next().unwrap_or("")).filter(|o| o.kind == "recordType").ok_or_else(|| ExprError::new("Choose a record type"))?;
         if level(&self.reg, &self.user, &o) < Level::Viewer { return err(format!("You don't have permission to see {}", o.name)) }
-        if o.data["recordSecurity"] == true && !self.user.admin() && !self.app.cfg.on("records.allow-unenforced-row-security") { return err(format!("{} has record-level security rules that Papillon can't apply yet, so only administrators can see its records", o.name)) }
+        if o.data["recordSecurity"] == true && o.data["rowSecurity"].as_array().is_none_or(|a| a.is_empty()) && !self.user.admin() && !self.app.cfg.on("records.allow-unenforced-row-security") { return err(format!("{} has record-level security rules that Papillon can't apply yet, so only administrators can see its records", o.name)) }
         Table::record(&self.reg, &o)
     }
     fn entity(&self, v: &Value) -> R<Table> { let Value::Obj(o) = v else { return err("Choose a data store entity") };
@@ -251,8 +285,8 @@ impl Host for PHost<'_> {
                 out.push(m(vec![("id", Value::text(id)), ("label", label), ("kind", Value::text("dateRange")), ("field", Value::obj("recordField", &path)), ("dateTime", Value::Bool(ty == "datetime")), ("default", Value::list(vec![]))]));
                 continue;
             }
-            let c = crate::db::ident(&col.column);
-            let vals: Vec<String> = self.c.borrow_mut().query(&format!("select distinct {c}::text from {} where {c} is not null order by 1 limit 200", owner.sql()), &[]).map_err(records::db)?.iter().map(|r| r.get(0)).collect();
+            let g = self.guards()?;
+            let vals: Vec<String> = records::distinct(&mut **self.c.borrow_mut(), &self.reg, &owner, col, &g)?;
             let default: Vec<Value> = match f["default"].as_str().map(str::trim).filter(|d| !d.is_empty()) { Some(d) => ctx.run(d, &Env::root())?.items().iter().map(|x| Value::text(x.to_text())).filter(|x| vals.contains(&x.to_text())).collect(), None => vec![] };
             let opts: Vec<Value> = vals.iter().map(|x| m(vec![("id", Value::text(x)), ("label", Value::text(x)), ("filter", m(vec![("#t", Value::text("queryFilter")), ("field", Value::obj("recordField", &path)), ("operator", Value::text("=")), ("value", Value::text(x))]))])).collect();
             out.push(m(vec![("id", Value::text(id)), ("label", label), ("multiple", Value::Bool(f["multiple"] == true)), ("options", Value::list(opts)), ("default", Value::list(default))]));
@@ -263,7 +297,7 @@ impl Host for PHost<'_> {
     fn user(&self) -> String { self.user.username.clone() }
     fn query(&self, kind: &str, a: &Fields) -> R<QueryResult> {
         self.step(|| {
-            if kind == "queryentity" { let t = self.entity(arg(a, "entity"))?; let q = arg(a, "query").fields().cloned().unwrap_or_default(); return records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q) }
+            if kind == "queryentity" { let t = self.entity(arg(a, "entity"))?; let q = arg(a, "query").fields().cloned().unwrap_or_default(); return records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &records::Guards::new()) }
             let t = self.record_table(arg(a, "recordType"))?;
             let mut q = a.clone();
             if kind == "queryrecordbyidentifier" {
@@ -271,7 +305,8 @@ impl Host for PHost<'_> {
                 let f: Fields = [("#t", Value::text("queryFilter")), ("field", Value::text(&k.name)), ("operator", Value::text("=")), ("value", arg(a, "identifier").clone())].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
                 q.insert("filters".into(), Value::map(f));
             }
-            records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q)
+            let g = self.guards()?;
+            records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &g)
         })
     }
     fn native(&self, rule: &RuleDef, args: &Fields, saving: bool) -> R<Value> {
