@@ -219,7 +219,11 @@ fn incoming(h: &PHost, c: &Value, v: &J) -> Result<Value> {
         for i in ix { let x = n.get((i - 1).max(0) as usize).cloned().context("That isn't one of the choices")?; l.push(if k == "cardChoiceField" { x.field("id").cloned().unwrap_or(x) } else { x }) }
         return Ok(if many { if l.is_empty() { Value::Null } else { Value::list(l) } } else { l.into_iter().next().unwrap_or(Value::Null) });
     }
-    if k.starts_with("pickerField") { let a = v.as_array().cloned().unwrap_or_default(); let l: Vec<Value> = a.iter().map(Value::from_json).filter(|x| matches!(x, Value::Obj(o) if matches!(o.kind.as_str(), "user" | "group" | "document" | "folder"))).collect(); return Ok(if l.is_empty() { Value::Null } else if l.len() == 1 { l.into_iter().next().unwrap() } else { Value::list(l) }) }
+    if k.starts_with("pickerField") { let a = v.as_array().cloned().unwrap_or_default(); let l: Vec<Value> = a.iter().map(Value::from_json).filter(|x| matches!(x, Value::Obj(o) if matches!(o.kind.as_str(), "user" | "group" | "document" | "folder"))).collect();
+        // A document only if it's already in the field or the person may open it, so a picker can't pass someone else's file into a process
+        let had: Vec<String> = c.field("value").map(Value::items).unwrap_or_default().iter().filter_map(|x| if let Value::Obj(o) = x { Some(o.id.clone()) } else { None }).collect();
+        for x in &l { if let Value::Obj(o) = x { if o.kind == "document" && !had.contains(&o.id) && !crate::http::can_download(h, &o.id).unwrap_or(false) { bail!("You can't choose that document") } } }
+        return Ok(if l.is_empty() { Value::Null } else if l.len() == 1 { l.into_iter().next().unwrap() } else { Value::list(l) }) }
     if k == "fileUploadField" || k == "signatureField" {
         let mut allowed = std::collections::HashSet::new();
         for item in c.field("value").map(Value::items).unwrap_or_default() {

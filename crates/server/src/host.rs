@@ -49,11 +49,21 @@ impl<'a> PHost<'a> {
         if self.can(&ds) < Level::Viewer { return err(format!("You don't have permission to use {}", ds.name)) }
         Table::entity(&self.reg, &o.id) }
     pub fn can(&self, o: &Obj) -> Level { level(&self.reg, &self.user, o) }
+    /// Whether the code running may use `o`: whoever runs it can see it, or, in a process, whoever last
+    /// saved the model can. A designer's model can't reach another application's integrations or processes.
+    pub fn may_use(&self, o: &Obj) -> R<()> {
+        if self.can(o) >= Level::Viewer { return Ok(()) }
+        let pid = self.pid.get();
+        let by: Option<String> = if pid == 0 { None } else { self.c.borrow_mut().query_opt("select w.by from pp_process p cross join lateral (select o.updated_by as by from pp_object o where o.uuid=p.model and o.version=p.model_version union all select v.by from pp_object_version v where v.uuid=p.model and v.version=p.model_version limit 1) w where p.id=$1", &[&pid]).map_err(records::db)?.map(|r| r.get(0)) };
+        let ok = match by.as_deref() { None => false, Some("system") => true, Some(b) => crate::auth::load(&mut self.c.borrow_mut(), b).map_err(|e| ExprError::new(e.to_string()))?.is_some_and(|u| level(&self.reg, &u, o) >= Level::Viewer) };
+        if ok { Ok(()) } else { err(format!("You don't have permission to use {}", o.name)) }
+    }
 
     #[cfg(target_arch = "wasm32")]
     pub fn integration(&self, _: &Obj, _: &Fields) -> R<Value> { err("This sample runs in your browser, so it can’t call other systems. An installed Papillon can") }
     #[cfg(not(target_arch = "wasm32"))]
     pub fn integration(&self, o: &Obj, args: &Fields) -> R<Value> {
+        self.may_use(o)?;
         let ctx = Ctx::new(self);
         let env = Env::root();
         for (k, v) in args { env.set("ri", k, v.clone()) }
@@ -157,6 +167,14 @@ impl Host for PHost<'_> {
                 // a!recordFilterList(name, options: a!recordFilterListOption(id, name, filter), allowMultipleSelections, isVisible)
                 let v = ctx.run(expr, &Env::root())?;
                 if v.field("isVisible").is_some_and(|x| !x.is_empty() && !x.truthy()) { continue }
+                // a!recordFilterDateRange(name, field, defaultFrom, defaultTo)
+                if v.field("options").is_none() && v.field("field").is_some_and(|x| !x.is_empty()) {
+                    let fld = v.field("field").cloned().unwrap_or(Value::Null);
+                    let dt = match &fld { Value::Obj(o) => self.reg.field(&o.id).and_then(|(_, _, f)| f).is_some_and(|f| records::short(f["type"].as_str().unwrap_or("")).eq_ignore_ascii_case("datetime")), _ => false };
+                    out.push(m(vec![("id", Value::text(id)), ("label", v.field("name").cloned().unwrap_or_else(|| Value::text(f["name"].as_str().unwrap_or("")))), ("kind", Value::text("dateRange")), ("field", fld), ("dateTime", Value::Bool(dt)),
+                        ("default", Value::list(vec![Value::text(iso(v.field("defaultFrom"))), Value::text(iso(v.field("defaultTo")))]))]));
+                    continue;
+                }
                 let opts: Vec<Value> = v.field("options").map(|x| x.items()).unwrap_or_default().iter().enumerate().map(|(i, x)| m(vec![
                     ("id", Value::text(x.field("id").filter(|v| !v.is_empty()).map_or((i + 1).to_string(), |v| v.to_text()))), ("label", x.field("name").cloned().unwrap_or(Value::Null)), ("filter", x.field("filter").cloned().unwrap_or(Value::Null))])).collect();
                 let names: Vec<String> = v.field("defaultOption").map(|x| x.items().iter().map(|y| y.to_text()).collect()).unwrap_or_default();
@@ -169,14 +187,13 @@ impl Host for PHost<'_> {
             let Some((_, rels, Some(fld))) = self.reg.field(&path) else { continue };
             let owner = match rels.last() { Some(r) => match self.reg.get(r["target"].as_str().unwrap_or("")) { Some(t) => records::Table::record(&self.reg, &t)?, None => continue }, None => records::Table::record(&self.reg, &o)? };
             let Ok(col) = owner.col(fld["uuid"].as_str().unwrap_or("")) else { continue };
-                // a!recordFilterDateRange(name, field, defaultFrom, defaultTo)
-                if v.field("options").is_none() && v.field("field").is_some_and(|x| !x.is_empty()) {
-                    let fld = v.field("field").cloned().unwrap_or(Value::Null);
-                    let dt = match &fld { Value::Obj(o) => self.reg.field(&o.id).and_then(|(_, _, f)| f).is_some_and(|f| records::short(f["type"].as_str().unwrap_or("")).eq_ignore_ascii_case("datetime")), _ => false };
-                    out.push(m(vec![("id", Value::text(id)), ("label", v.field("name").cloned().unwrap_or_else(|| Value::text(f["name"].as_str().unwrap_or("")))), ("kind", Value::text("dateRange")), ("field", fld), ("dateTime", Value::Bool(dt)),
-                        ("default", Value::list(vec![Value::text(iso(v.field("defaultFrom"))), Value::text(iso(v.field("defaultTo")))]))]));
-                    continue;
-                }
+            let label = f["label"].as_str().map(str::trim).filter(|l| !l.is_empty()).map(|l| ctx.run(l, &Env::root())).transpose()?.unwrap_or_else(|| Value::text(fld["label"].as_str().filter(|l| !l.is_empty()).or(fld["name"].as_str()).unwrap_or("")));
+            // Dates are chosen as a range, not from a list of every date
+            let ty = records::short(&col.ty).to_lowercase();
+            if ty == "date" || ty == "datetime" {
+                out.push(m(vec![("id", Value::text(id)), ("label", label), ("kind", Value::text("dateRange")), ("field", Value::obj("recordField", &path)), ("dateTime", Value::Bool(ty == "datetime")), ("default", Value::list(vec![]))]));
+                continue;
+            }
             let c = crate::db::ident(&col.column);
             let vals: Vec<String> = self.c.borrow_mut().query(&format!("select distinct {c}::text from {} where {c} is not null order by 1 limit 200", owner.sql()), &[]).map_err(records::db)?.iter().map(|r| r.get(0)).collect();
             let default: Vec<Value> = match f["default"].as_str().map(str::trim).filter(|d| !d.is_empty()) { Some(d) => ctx.run(d, &Env::root())?.items().iter().map(|x| Value::text(x.to_text())).filter(|x| vals.contains(&x.to_text())).collect(), None => vec![] };
@@ -187,13 +204,6 @@ impl Host for PHost<'_> {
     }
     fn field_path(&self, id: &str) -> Option<Vec<String>> { let (_, rels, f) = self.reg.field(id)?; Some(rels.iter().chain(f.iter()).filter_map(|x| x["name"].as_str().map(Into::into)).collect()) }
     fn user(&self) -> String { self.user.username.clone() }
-            let label = f["label"].as_str().map(str::trim).filter(|l| !l.is_empty()).map(|l| ctx.run(l, &Env::root())).transpose()?.unwrap_or_else(|| Value::text(fld["label"].as_str().filter(|l| !l.is_empty()).or(fld["name"].as_str()).unwrap_or("")));
-            // Dates are chosen as a range, not from a list of every date
-            let ty = records::short(&col.ty).to_lowercase();
-            if ty == "date" || ty == "datetime" {
-                out.push(m(vec![("id", Value::text(id)), ("label", label), ("kind", Value::text("dateRange")), ("field", Value::obj("recordField", &path)), ("dateTime", Value::Bool(ty == "datetime")), ("default", Value::list(vec![]))]));
-                continue;
-            }
     fn query(&self, kind: &str, a: &Fields) -> R<QueryResult> {
         self.step(|| {
             if kind == "queryentity" { let t = self.entity(arg(a, "entity"))?; let q = arg(a, "query").fields().cloned().unwrap_or_default(); return records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q) }
@@ -301,8 +311,16 @@ impl PHost<'_> {
     fn uploaded(&self, d: &Value) -> R<String> {
         let id = oid(d);
         if self.reg.get(&id).is_some() { return err("Documents that come with an application can't be moved or deleted by a process") }
-        if self.c.borrow_mut().query_opt("select 1 from pp_document where id=$1", &[&id]).map_err(records::db)?.is_none() { return err("This document doesn't exist") }
+        let by = self.c.borrow_mut().query_opt("select created_by from pp_document where id=$1", &[&id]).map_err(records::db)?.map(|r| r.get::<_, String>(0));
+        let Some(by) = by else { return err("This document doesn't exist") };
+        if !self.ours(&by)? { return err("A process can only move or delete documents uploaded by whoever runs it or started it") }
         Ok(id)
+    }
+    /// Whether something made by `by` is this process's to change: an administrator runs it, or `by` is whoever runs it or started it.
+    fn ours(&self, by: &str) -> R<bool> {
+        if self.user.admin() || by.eq_ignore_ascii_case(&self.user.username) { return Ok(true) }
+        let pid = self.pid.get();
+        Ok(pid != 0 && self.c.borrow_mut().query_opt("select 1 from pp_process where id=$1 and lower(initiator)=lower($2)", &[&pid, &by]).map_err(records::db)?.is_some())
     }
     fn move_document(&self, d: &Value, to: &Value) -> R<()> {
         let to = oid(to);
@@ -315,7 +333,9 @@ impl PHost<'_> {
     fn delete_folder(&self, id: &str, children: bool, depth: u32) -> R<()> {
         if depth > 100 { return err("These folders are nested too deeply to delete") }
         if self.reg.get(id).is_some() { return err("Folders that come with an application can't be deleted by a process") }
-        if self.c.borrow_mut().query_opt("select 1 from pp_folder where id=$1", &[&id]).map_err(records::db)?.is_none() { return err("This folder doesn't exist") }
+        let by = self.c.borrow_mut().query_opt("select created_by from pp_folder where id=$1", &[&id]).map_err(records::db)?.map(|r| r.get::<_, String>(0));
+        let Some(by) = by else { return err("This folder doesn't exist") };
+        if !self.ours(&by)? { return err("A process can only delete folders made by whoever runs it or started it") }
         let subs: Vec<String> = self.c.borrow_mut().query("select id from pp_folder where parent=$1", &[&id]).map_err(records::db)?.iter().map(|r| r.get(0)).collect();
         let docs: i64 = self.c.borrow_mut().query_one("select count(*) from pp_document where folder=$1", &[&id]).map_err(records::db)?.get(0);
         if !children && (docs > 0 || !subs.is_empty()) { return err("This folder isn't empty. Set DeleteChildren to delete what's in it too") }
@@ -336,7 +356,16 @@ impl PHost<'_> {
         self.pid.set(outer);
         match r?.finished { Some(f) => Ok(f), None => err(format!("{}, the stand-in for the {kind} step, has to finish without waiting for a person or a timer", o.name)) }
     }
-    fn admin_only(&self, what: &str) -> R<()> { if self.user.admin() { Ok(()) } else { err(format!("Only administrators can {what}")) } } }
+    /// Steps that change accounts and groups. They run with the rights of whoever moves the process on, an
+    /// administrator retrying it, say, so the model must also be one an administrator saved. Otherwise a designer
+    /// could build a model that does admin things and wait for an admin to run it.
+    fn admin_only(&self, what: &str) -> R<()> {
+        if !self.user.admin() { return err(format!("Only administrators can {what}")) }
+        let pid = self.pid.get();
+        if pid == 0 { return err(format!("Only process models can {what}, so that an administrator has saved what does it")) }
+        let ok = self.c.borrow_mut().query_opt("select 1 from pp_process p cross join lateral (select o.updated_by as by from pp_object o where o.uuid=p.model and o.version=p.model_version union all select v.by from pp_object_version v where v.uuid=p.model and v.version=p.model_version limit 1) w left join pp_user u on lower(u.username)=lower(w.by) where p.id=$1 and (w.by='system' or (u.role='admin' and u.active))", &[&pid]).map_err(records::db)?.is_some();
+        if ok { Ok(()) } else { err(format!("Only process models last saved by an administrator can {what}")) }
+    } }
 
 impl ProcHost for PHost<'_> {
     fn run_step(&self, step: &mut dyn FnMut() -> R<bool>) -> R<bool> { self.step(step) }
@@ -353,6 +382,7 @@ impl ProcHost for PHost<'_> {
     fn set_timer(&self, token: i64, due: chrono::NaiveDateTime) -> R<()> { self.c.borrow_mut().execute("insert into pp_job(kind,payload,run_at) values ('timer',$1,$2)", &[&json!({ "process": self.pid.get(), "token": token }), &due.and_utc()]).map_err(records::db)?; Ok(()) }
     fn start_sub(&self, model: &str, inputs: Fields, asynchronous: bool, token: i64) -> R<Started> {
         let o = self.reg.get(model).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new("The subprocess's model isn't here"))?;
+        self.may_use(&o)?;
         crate::proc::start(self, &o, &inputs, (!asynchronous).then_some((self.pid.get(), token))).map_err(x)
     }
     fn smart_service(&self, kind: &str, a: &Fields) -> R<Fields> {
@@ -375,8 +405,8 @@ impl ProcHost for PHost<'_> {
                 f(vec![("Success", r.field("success").cloned().unwrap_or(Value::Null)), ("Result", r.field("result").cloned().unwrap_or(Value::Null)), ("Error", r.field("error").cloned().unwrap_or(Value::Null))])
             }
             "internal.sendemail" | "internal.sendemail2" | "internal3.sendemail3" => { let b = ["BodyHTML", "RuntimeBodyTemplate", "BodyTemplate", "BodyText"].iter().map(|k| arg(a, k)).find(|v| !v.is_empty()).cloned().unwrap_or(Value::Null); self.email(arg(a, "To"), arg(a, "Subject"), &b, arg(a, "IsHTML").is_null() || arg(a, "IsHTML").truthy())?; f(vec![]) }
-            "start-process-2" => { let o = self.reg.get(&arg(a, "ProcessModel").to_text()).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new("Choose a process model to start"))?; let g = arg(a, "ProcessParameters").fields().cloned().unwrap_or_default(); let r = crate::proc::start(self, &o, &g, None).map_err(x)?; f(vec![("ProcessInfo", one("pp", one("id", Value::Int(r.id))))]) }
-            "internal.19" => { self.group_edit(arg(a, "Group"), arg(a, "UsersAndGroups"))?; f(vec![]) }
+            "start-process-2" => { let o = self.reg.get(&arg(a, "ProcessModel").to_text()).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new("Choose a process model to start"))?; self.may_use(&o)?; let g = arg(a, "ProcessParameters").fields().cloned().unwrap_or_default(); let r = crate::proc::start(self, &o, &g, None).map_err(x)?; f(vec![("ProcessInfo", one("pp", one("id", Value::Int(r.id))))]) }
+            "internal.19" => { self.admin_only("add people to groups")?; self.group_edit(arg(a, "Group"), arg(a, "UsersAndGroups"))?; f(vec![]) }
             "internal3.createGroup" => {
                 self.admin_only("create groups")?;
                 if !arg(a, "Parent_Group").is_empty() { return err("Papillon doesn't have parent groups yet. Leave Parent_Group empty") }

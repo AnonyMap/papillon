@@ -195,7 +195,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         _ => deny(404, "Not found"),
     }
 }
-fn can_download(h: &PHost, id: &str) -> Result<bool> {
+pub fn can_download(h: &PHost, id: &str) -> Result<bool> {
     if let Some(o) = h.reg.get(id) { return Ok(h.can(&o) >= Level::Viewer) }
     if h.user.admin() { return Ok(true) }
     let mut c = h.c.borrow_mut();
@@ -343,8 +343,13 @@ fn web_api(app: &App, r: &Req, path: &str) -> Result<Resp> {
     if u.must_change { return deny(403, "This account must choose a new password first") }
     tx(app, &u, |h| {
         // The longest matching address wins; what follows it becomes relativePath
-        let api = h.reg.of("webApi").into_iter().filter(|o| o.data["method"].as_str().unwrap_or("GET").eq_ignore_ascii_case(r.method.as_str())).filter(|o| { let p = o.data["path"].as_str().unwrap_or("").trim_matches('/'); !p.is_empty() && (path == p || path.starts_with(&format!("{p}/"))) }).max_by_key(|o| o.data["path"].as_str().map_or(0, |p| p.len())).filter(|o| h.can(o) >= Level::Viewer);
-        let Some(api) = api else { return deny(404, "There is no Web API at this address") };
+        let api = h.reg.of("webApi").into_iter().filter(|o| o.data["method"].as_str().unwrap_or("GET").eq_ignore_ascii_case(r.method.as_str())).filter(|o| { let p = o.data["path"].as_str().unwrap_or("").trim_matches('/'); !p.is_empty() && (path == p || path.starts_with(&format!("{p}/"))) }).collect::<Vec<_>>();
+        let len = |o: &crate::store::Obj| o.data["path"].as_str().map_or(0, |p| p.trim_matches('/').len());
+        let best = api.iter().map(|o| len(o)).max().unwrap_or(0);
+        let api: Vec<_> = api.into_iter().filter(|o| len(o) == best).collect();
+        // Two APIs at one address: answering with either would let one stand in for the other
+        if api.len() > 1 { h.app.log.error(&format!("Web APIs {} share an address, so neither answers", api.iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join(" and "))); return deny(409, "Two Web APIs have this address. An administrator has to give one of them another") }
+        let Some(api) = api.into_iter().next().filter(|o| h.can(o) >= Level::Viewer) else { return deny(404, "There is no Web API at this address") };
         let env = Env::root();
         let rel = path[api.data["path"].as_str().unwrap_or("").trim_matches('/').len()..].trim_start_matches('/');
         let mut q = Fields::new();
@@ -359,6 +364,7 @@ fn web_api(app: &App, r: &Req, path: &str) -> Result<Resp> {
         if v.field("#t").map(|t| t.to_text()).as_deref() != Some("httpResponse") { app.log.error(&format!("Web API {} didn't return a!httpResponse()", api.name)); return deny(500, "The Web API failed. The server log has the details") }
         let f = |k: &str| v.field(k).cloned().unwrap_or(Value::Null);
         let mut res = match f("body") {
+            Value::Obj(o) if o.kind == "document" && !can_download(h, &o.id)? => return deny(404, "Document not found"),
             Value::Obj(o) if o.kind == "document" => { let Some(d) = h.c.borrow_mut().query_opt("select name,ext,bytes from pp_document where id=$1", &[&o.id])? else { return deny(404, "Document not found") }; Resp::bytes("application/octet-stream", d.get(2)).file(&format!("{}.{}", d.get::<_, String>(0), d.get::<_, String>(1))) }
             b => Resp { code: 200, headers: vec![], body: b.to_text().into_bytes() },
         };

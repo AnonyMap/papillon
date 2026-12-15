@@ -99,7 +99,7 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
             let name = exists(&mut c, id)?;
             if j["userName"].as_str().is_some_and(|u| !u.eq_ignore_ascii_case(&name)) { return bad("mutability", "Papillon usernames can't change") }
             let mut t = c.transaction()?;
-            t.execute("update pp_user set first_name=$2, last_name=$3, email=$4 where username=$1", &[&name, &s(&j["name"]["givenName"]), &s(&j["name"]["familyName"]), &email_of(&j)])?;
+            if plain(&mut t, &name)? { t.execute("update pp_user set first_name=$2, last_name=$3, email=$4 where username=$1", &[&name, &s(&j["name"]["givenName"]), &s(&j["name"]["familyName"]), &email_of(&j)])?; }
             set_active(&mut t, &name, j["active"] != false, &by)?;
             crate::store::audit(&mut t, &by, "user-change", &name, "provisioned")?;
             t.commit()?;
@@ -114,8 +114,12 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
                 if kind == "remove" { continue }
                 // With no path, the value holds the attributes to change
                 let pairs: Vec<(String, J)> = match path { Some(p) => vec![(p, v)], None => v.as_object().map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default() };
+                let ok = plain(&mut t, &name)?;
                 for (p, v) in pairs {
-                    match p.to_lowercase().as_str() {
+                    let p = p.to_lowercase();
+                    // Designers' and administrators' details are kept in Papillon; provisioning can only turn them off
+                    if !ok && p != "active" { continue }
+                    match p.as_str() {
                         "active" => set_active(&mut t, &name, truthy(&v), &by)?,
                         "name.givenname" => { t.execute("update pp_user set first_name=$2 where username=$1", &[&name, &s(&v)])?; }
                         "name.familyname" => { t.execute("update pp_user set last_name=$2 where username=$1", &[&name, &s(&v)])?; }
@@ -239,10 +243,13 @@ fn list(total: usize, start: usize, res: Vec<J>) -> Resp { out(200, json!({ "sch
 fn exists(c: &mut Conn, id: &str) -> R<String> {
     c.query_opt("select username from pp_user where lower(username)=lower($1)", &[&id])?.map(|r| r.get(0)).ok_or(Fail(404, format!("There's no user {id}"), None))
 }
+/// Whether provisioning may change this account's details: users only.
+fn plain(t: &mut postgres::Transaction, name: &str) -> R<bool> { Ok(t.query_one("select role from pp_user where username=$1", &[&name])?.get::<_, String>(0) == "user") }
 fn set_active(t: &mut postgres::Transaction, name: &str, on: bool, by: &str) -> R<()> {
     let r = t.query_one("select active, role from pp_user where username=$1", &[&name])?;
     let (was, role): (bool, String) = (r.get(0), r.get(1));
     if was == on { return Ok(()) }
+    if on && role != "user" { return fail(403, format!("{name} is a {role}, so only an administrator can turn the account back on")) }
     if !on && role == "admin" {
         let others: i64 = t.query_one("select count(*) from pp_user where role='admin' and active and username<>$1", &[&name])?.get(0);
         if others == 0 { return fail(409, format!("{name} is the last active administrator, so provisioning can't turn them off")) }

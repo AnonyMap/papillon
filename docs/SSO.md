@@ -111,6 +111,12 @@ Papillon never demotes the last active administrator this way. It notes the atte
 
 **Authentication groups.** Members of a provider's authentication group can only sign in through that provider. Without one, a provider vouches for anyone whose username matches, including administrators who have a password.
 
+### Accounts that already exist
+
+A provider signs someone in to an existing Papillon account with the same username only when the account is its own: one it created, one with no password (made by provisioning, or by an administrator for single sign-on), or one in the provider's sign-in group (`auth-group`). An account that signs in with a password is refused, so a provider that lets people choose their username can't be used to take over `admin` or anyone else.
+
+To move password accounts over to single sign-on, set a sign-in group and put them in it.
+
 ## Provisioning with SCIM
 
 Single sign-on decides who can sign in. **Provisioning** keeps accounts themselves in step: your identity provider creates accounts before people first sign in, updates their names and email, turns accounts off when people leave, and keeps group membership in step. Entra ID, Okta, OneLogin, JumpCloud and others do this with SCIM 2.0.
@@ -126,7 +132,7 @@ What Papillon does with it:
 
 - **Accounts it creates are users.** Roles come from single sign-on groups or the admin console, never from provisioning.
 - **Accounts are turned off, not deleted,** so their work and the audit trail keep their names. Turning an account off signs it out everywhere at once.
-- **The last active administrator can't be turned off** this way.
+- **The last active administrator can't be turned off** this way. Designers and administrators can be turned off, but only an administrator can turn them back on or change their details.
 - **Groups it pushes** are matched to Papillon groups by name, or created if missing. Papillon's own role groups are out of its reach, and it never deletes groups, because applications use them.
 - **Usernames can't be changed** through it.
 - Everything it does is in the audit log as `scim:<token name>`.

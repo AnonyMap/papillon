@@ -410,6 +410,26 @@ def main():
     check("who then can't sign in", next(u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "zoe")["active"] is False)
     eq("it can't deactivate whoever runs it", started(off, {"who": {"expr": 'touser("admin")'}})["status"], "paused")
 
+    section("A designer's process can't borrow an administrator's rights")
+    c, sand = dee("POST", "/suite/api/studio/apps", {"name": "Sandbox", "prefix": "SBX", "description": ""}); assert c == 200, sand
+    def dee_model(name, nodes):
+        c, r = dee("POST", S + "objects", {"kind": "processModel", "name": name, "app": sand["uuid"]}); assert c == 200, r
+        o = dee("GET", S + "objects/" + r["uuid"])[1]; m = o["model"]; m["pvs"] = []; m["nodes"] = nodes
+        c, x = dee("PUT", S + "objects/" + r["uuid"], {"version": o["version"], "model": m}); assert c == 200, x
+        c, r2 = dee("POST", f"{S}objects/{r['uuid']}/start", {"inputs": {}}); assert c == 200, r2
+        return r2["id"]
+    admins = next(g for g in adm("GET", "/suite/api/admin/groups")[1] if "Administrators" in g["name"])
+    pid = dee_model("SBX Promote", [step(0, "core.0", "Start", [1]), step(1, "internal2.changeusertype", "Promote", [2], params=[P_("User", 'touser("ben")'), P_("UserType", "2")]), step(2, "core.1", "End", [])])
+    eq("a designer's process can't make someone an administrator", adm("GET", f"{S}process/{pid}")[1]["status"], "paused")
+    adm("POST", f"/suite/api/admin/processes/{pid}/retry", {})
+    check("not even when an administrator retries it", adm("GET", f"{S}process/{pid}")[1]["status"] == "paused" and next(u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "ben")["role"] == "user")
+    pid = dee_model("SBX Join", [step(0, "core.0", "Start", [1]), step(1, "internal.19", "Join", [2], params=[P_("Group", f'togroup("{admins["uuid"]}")'), P_("UsersAndGroups", 'touser("dee")')]), step(2, "core.1", "End", [])])
+    adm("POST", f"/suite/api/admin/processes/{pid}/retry", {})
+    check("nor add its designer to an administrators group", "dee" not in [m["id"] for m in next(g for g in adm("GET", "/suite/api/admin/groups")[1] if g["uuid"] == admins["uuid"])["members"]])
+    c, up = adm("POST", "/suite/api/documents", b'--up\r\nContent-Disposition: form-data; name="file"; filename="pay.txt"\r\n\r\nsalaries\r\n--up--\r\n', content_type="multipart/form-data; boundary=up"); assert c == 200, up
+    pid = dee_model("SBX Shred", [step(0, "core.0", "Start", [1]), step(1, "internal2.deletedocument", "Shred", [2], params=[P_("Content", f'todocument("{up[0]["id"]}")')]), step(2, "core.1", "End", [])])
+    check("nor delete someone else's document", adm("GET", f"{S}process/{pid}")[1]["status"] == "paused" and adm.raw("GET", f"/suite/api/documents/{up[0]['id']}")[0] == 200)
+
     section("Data types")
     c, mine = dee("POST", "/suite/api/studio/apps", {"name": "Fleet", "prefix": "FLT", "description": ""}); assert c == 200, mine
     c, r = dee("POST", S + "objects", {"kind": "datatype", "name": "FLT_Car", "app": mine["uuid"], "fields": [{"name": "id", "type": "Integer", "key": True}, {"name": "plate", "type": "Text"}]})
@@ -497,6 +517,9 @@ def main():
     c, r = idp("PATCH", SC + "/Users/ben", {"schemas": PO, "Operations": [{"op": "replace", "value": {"active": False}}]})
     check("which signs them out at once", c == 200 and (ben_ is None or ben_("GET", "/suite/api/home")[0] == 401), (c, r))
     idp("PATCH", SC + "/Users/ben", {"schemas": PO, "Operations": [{"op": "replace", "path": "active", "value": True}]})
+    eq("it can turn an administrator off, but not back on", idp("PATCH", SC + "/Users/zoe", {"schemas": PO, "Operations": [{"op": "replace", "path": "active", "value": True}]})[0], 403)
+    idp("PATCH", SC + "/Users/admin", {"schemas": PO, "Operations": [{"op": "replace", "path": "emails[type eq \"work\"].value", "value": "evil@example.com"}]})
+    check("nor change an administrator's details", next(u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "admin")["email"] != "evil@example.com")
     if sql_one("select count(*) from pp_user where role='admin' and active") == "1":
         eq("the last administrator can't be turned off", idp("DELETE", SC + "/Users/admin")[0], 409)
     check("what it does is in the audit log", sql_one("select count(*) from pp_audit where username='scim:Entra'") not in ("", "0"))
