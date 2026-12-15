@@ -206,6 +206,14 @@ impl Host for PHost<'_> {
             })(),
             "getdistinctusers" | "a!groupmembers" => (|| { let mut v = vec![]; for x in g(0).items() { match &x { Value::Obj(o) if o.kind == "group" => v.extend(self.members(&o.id)?), v2 => v.push(id(v2)) } } v.sort(); v.dedup(); Ok(Value::list(v.iter().map(|u| Value::obj("user", u)).collect())) })(),
             "a!groupsforuser" => (|| { let u = id(&g(0)); let mut v = vec![]; for o in self.reg.of("group") { if self.members(&o.uuid)?.iter().any(|m| m.eq_ignore_ascii_case(&u)) { v.push(Value::obj("group", &o.uuid)) } } Ok(Value::list(v)) })(),
+            "folder" => {
+                let f = oid(&g(0));
+                let prop = g(1).to_text().to_lowercase();
+                if let Some(o) = self.reg.get(&f).filter(|o| o.kind == "folder") { return Some(Ok(match prop.as_str() { "name" | "" => Value::text(&o.name), "id" => Value::text(&o.uuid), _ => Value::Null })) }
+                self.c.borrow_mut().query_opt("select name,parent,created_by,created_at from pp_folder where id=$1", &[&f]).map_err(records::db).map(|r| r.map_or(Value::Null, |r| match prop.as_str() {
+                    "name" | "" => Value::text(r.get::<_, String>(0)), "id" => Value::text(&f), "parentfolder" => r.get::<_, Option<String>>(1).map_or(Value::Null, |p| Value::obj("folder", &p)),
+                    "creator" => Value::obj("user", r.get::<_, String>(2)), _ => Value::Null }))
+            }
             "a!doesgroupexist" => Ok(Value::Bool(self.reg.get(&id(&g(0))).is_some_and(|o| o.kind == "group"))),
             "a!urlfortask" => {
                 let base = self.app.cfg.get("server.url").trim_end_matches('/').to_string();
@@ -224,7 +232,50 @@ impl Host for PHost<'_> {
         })
     }
 }
+fn oid(v: &Value) -> String { if let Value::Obj(o) = v { o.id.clone() } else { v.to_text() } }
 impl PHost<'_> {
+    /// A folder from a package (or a knowledge centre), or one made while running.
+    fn folder_exists(&self, id: &str) -> R<bool> {
+        if self.reg.get(id).is_some_and(|o| matches!(o.kind.as_str(), "folder" | "knowledgeCenter" | "communityKnowledgeCenter" | "documentFolder")) { return Ok(true) }
+        Ok(self.c.borrow_mut().query_opt("select 1 from pp_folder where id=$1", &[&id]).map_err(records::db)?.is_some())
+    }
+    fn create_folder(&self, name: &str, parent: Option<&Value>) -> R<Value> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 255 { return err("A new folder needs a name of 1 to 255 characters") }
+        let parent = parent.map(oid);
+        if let Some(p) = &parent { if !self.folder_exists(p)? { return err("The parent folder doesn't exist") } }
+        let id = format!("f-{}", &crate::auth::token()[..20]);
+        self.c.borrow_mut().execute("insert into pp_folder(id,name,parent,created_by) values ($1,$2,$3,$4)", &[&id, &name, &parent, &self.user.username]).map_err(records::db)?;
+        Ok(Value::obj("folder", &id))
+    }
+    /// Only uploaded documents move or go. Documents that packages bring are part of the design.
+    fn uploaded(&self, d: &Value) -> R<String> {
+        let id = oid(d);
+        if self.reg.get(&id).is_some() { return err("Documents that come with an application can't be moved or deleted by a process") }
+        if self.c.borrow_mut().query_opt("select 1 from pp_document where id=$1", &[&id]).map_err(records::db)?.is_none() { return err("This document doesn't exist") }
+        Ok(id)
+    }
+    fn move_document(&self, d: &Value, to: &Value) -> R<()> {
+        let to = oid(to);
+        if !self.folder_exists(&to)? { return err("The destination folder doesn't exist") }
+        for x in d.items() { let id = self.uploaded(&x)?; self.c.borrow_mut().execute("update pp_document set folder=$2 where id=$1", &[&id, &to]).map_err(records::db)?; }
+        Ok(())
+    }
+    fn delete_document(&self, d: &Value) -> R<()> { let id = self.uploaded(d)?; self.c.borrow_mut().execute("delete from pp_document where id=$1", &[&id]).map_err(records::db)?; Ok(()) }
+    /// Only folders made while running can be deleted. Without DeleteChildren, the folder must be empty.
+    fn delete_folder(&self, id: &str, children: bool, depth: u32) -> R<()> {
+        if depth > 100 { return err("These folders are nested too deeply to delete") }
+        if self.reg.get(id).is_some() { return err("Folders that come with an application can't be deleted by a process") }
+        if self.c.borrow_mut().query_opt("select 1 from pp_folder where id=$1", &[&id]).map_err(records::db)?.is_none() { return err("This folder doesn't exist") }
+        let subs: Vec<String> = self.c.borrow_mut().query("select id from pp_folder where parent=$1", &[&id]).map_err(records::db)?.iter().map(|r| r.get(0)).collect();
+        let docs: i64 = self.c.borrow_mut().query_one("select count(*) from pp_document where folder=$1", &[&id]).map_err(records::db)?.get(0);
+        if !children && (docs > 0 || !subs.is_empty()) { return err("This folder isn't empty. Set DeleteChildren to delete what's in it too") }
+        for s in subs { self.delete_folder(&s, true, depth + 1)? }
+        let mut c = self.c.borrow_mut();
+        c.execute("delete from pp_document where folder=$1", &[&id]).map_err(records::db)?;
+        c.execute("delete from pp_folder where id=$1", &[&id]).map_err(records::db)?;
+        Ok(())
+    }
     /// Runs the process model standing in for a plug-in step. It gets the step's inputs by name, must finish
     /// without waiting, and its variables become the step's results.
     fn plugin_step(&self, kind: &str, a: &Fields) -> R<Fields> {
@@ -277,6 +328,10 @@ impl ProcHost for PHost<'_> {
             "internal.sendemail" | "internal.sendemail2" | "internal3.sendemail3" => { let b = ["BodyHTML", "RuntimeBodyTemplate", "BodyTemplate", "BodyText"].iter().map(|k| arg(a, k)).find(|v| !v.is_empty()).cloned().unwrap_or(Value::Null); self.email(arg(a, "To"), arg(a, "Subject"), &b, arg(a, "IsHTML").is_null() || arg(a, "IsHTML").truthy())?; f(vec![]) }
             "start-process-2" => { let o = self.reg.get(&arg(a, "ProcessModel").to_text()).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new("Choose a process model to start"))?; let g = arg(a, "ProcessParameters").fields().cloned().unwrap_or_default(); let r = crate::proc::start(self, &o, &g, None).map_err(x)?; f(vec![("ProcessInfo", one("pp", one("id", Value::Int(r.id))))]) }
             "internal.19" => { self.group_edit(arg(a, "Group"), arg(a, "UsersAndGroups"))?; f(vec![]) }
+            "internal.9" => f(vec![("NewFolder", self.create_folder(&arg(a, "FolderName").to_text(), [arg(a, "ParentFolder"), arg(a, "Knowledgecenter")].into_iter().find(|v| !v.is_empty()))?)]),
+            "internal2.movedocument" => { self.move_document(arg(a, "Content"), arg(a, "Destination"))?; f(vec![]) }
+            "internal2.deletedocument" => { for d in arg(a, "Content").items() { self.delete_document(&d)? } f(vec![]) }
+            "internal2.deletefolder" => { for d in arg(a, "Content").items() { self.delete_folder(&oid(&d), arg(a, "DeleteChildren").truthy(), 0)? } f(vec![]) }
             _ => return self.plugin_step(kind, a),
         }));
         match r { Err(e) if pause => Ok(f(vec![("ErrorOccurred", Value::Bool(true)), ("Error", Value::text(e.message))])), r => r }

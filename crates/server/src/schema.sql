@@ -62,3 +62,5 @@ create table if not exists pp_object_tag (tag text not null references pp_tag on
 create table if not exists pp_app_setting (app text primary key, data jsonb not null);
 -- Plug-in stand-ins: a plug-in function runs an expression rule, a plug-in step runs a process model
 create table if not exists pp_plugin (name text primary key, kind text not null check (kind in ('function', 'step')), target text not null, by text not null, at timestamptz not null default now());
+-- Folders made while applications run, beside the folders that packages bring
+create table if not exists pp_folder (id text primary key, name text not null, parent text, created_by text not null, created_at timestamptz not null default now());

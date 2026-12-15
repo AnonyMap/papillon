@@ -310,6 +310,31 @@ def main():
     p_ = adm("GET", f"{S}process/{r['id']}")[1]
     check("with one, the step runs and its results are saved", p_["status"] == "completed" and "Hello Ana" in json.dumps(p_), p_)
     eq("stand-ins can be removed", adm("DELETE", "/suite/api/admin/plugins/acmeadd")[0], 200)
+
+    section("Document and folder steps")
+    c, up = adm("POST", "/suite/api/documents", b'--up\r\nContent-Disposition: form-data; name="file"; filename="report.txt"\r\n\r\nfigures\r\n--up--\r\n', content_type="multipart/form-data; boundary=up"); assert c == 200, up
+    doc = up[0]["id"]
+    def model(name, pvs, nodes):
+        c, r = adm("POST", S + "objects", {"kind": "processModel", "name": name, "app": app}); assert c == 200, r
+        o = adm("GET", S + "objects/" + r["uuid"])[1]; m = o["model"]
+        m["pvs"] = [{"name": n, "type": t, "parameter": True, "required": False, "hidden": False, "value": None} for n, t in pvs]; m["nodes"] = nodes
+        c, x = adm("PUT", S + "objects/" + r["uuid"], {"version": o["version"], "model": m}); assert c == 200, x
+        return r["uuid"]
+    def started(model_id, inputs):
+        c, r = adm("POST", f"{S}objects/{model_id}/start", {"inputs": inputs}); assert c == 200, r
+        return adm("GET", f"{S}process/{r['id']}")[1]
+    filing = model("DOC File a report", [("doc", "Document"), ("f", "Folder")], [step(0, "core.0", "Start", [1]),
+        step(1, "internal.9", "Make folder", [2], params=[P_("FolderName", '"Reports " & 2026')], outputs=[{"target": "f", "expr": "ac!NewFolder"}]),
+        step(2, "internal2.movedocument", "File it", [3], params=[P_("Content", "pv!doc"), P_("Destination", "pv!f")]), step(3, "core.1", "End", [])])
+    p_ = started(filing, {"doc": {"expr": f'todocument("{doc}")'}})
+    check("a process makes a folder and moves a document into it", p_["status"] == "completed", p_)
+    folder = sql_one(f"select folder from pp_document where id='{doc}'")
+    check("the document is in the new folder", folder.startswith("f-") and sql_one(f"select name from pp_folder where id='{folder}'") == "Reports 2026", folder)
+    tidy = model("DOC Tidy up", [("f", "Folder")], [step(0, "core.0", "Start", [1]), step(1, "internal2.deletefolder", "Delete it", [2], params=[P_("Content", "pv!f")]), step(2, "core.1", "End", [])])
+    eq("a folder that isn't empty isn't deleted", started(tidy, {"f": {"expr": f'tofolder("{folder}")'}})["status"], "paused")
+    tidy2 = model("DOC Tidy up fully", [("f", "Folder")], [step(0, "core.0", "Start", [1]), step(1, "internal2.deletefolder", "Delete it all", [2], params=[P_("Content", "pv!f"), P_("DeleteChildren", "true")]), step(2, "core.1", "End", [])])
+    eq("with DeleteChildren it goes, with its documents", started(tidy2, {"f": {"expr": f'tofolder("{folder}")'}})["status"], "completed")
+    eq("so the document is gone", adm.raw("GET", "/suite/api/documents/" + doc)[0], 404)
     os.kill(a.pid(), signal.SIGKILL); bkey = Client(b, key=dk)
     eq("node b still serves after node a is killed", ana("GET", "/suite/api/home", node=b)[0], 200)
     mail = until(lambda: bkey("GET", "/suite/api/admin/outbox")[1], 40); check("node b runs node a's timer and the email is held", mail and mail[0]["to"] == "ana@example.com" and mail[0]["subject"] == "Reminder 2", mail)
@@ -375,6 +400,7 @@ try:
     def psql(q, database="dev"):
         return sp.run([ENGINE, "exec", name, "psql", "-v", "VERBOSITY=verbose", "-h", "127.0.0.1", "-U", "papillon", "-d", database, "-c", q], capture_output=True, text=True)
     sql = lambda q: psql(q).returncode == 0
+    sql_one = lambda q: sp.run([ENGINE, "exec", name, "psql", "-h", "127.0.0.1", "-U", "papillon", "-d", "dev", "-tAc", q], env={**os.environ, "PGPASSWORD": "test"}, capture_output=True, text=True).stdout.strip()
     if not until(lambda: sql("select 1"), 60): sys.exit("The test database didn't start")
     sql("create database prod")
     # pg_dump comes from the same image, so nothing needs installing
