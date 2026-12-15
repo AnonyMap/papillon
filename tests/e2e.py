@@ -243,7 +243,11 @@ def main():
     ts = until(lambda: ben("GET", "/suite/api/tasks")[1]); check("the approver gets one task", len(ts or []) == 1, ts)
     x = Screen(ana, kind="task", id=ts[0]["id"]); check("the requester can't open it", x.status in (400, 403, 404) and not x.ui, (x.status, x.r))
     t = Screen(ben, kind="task", id=ts[0]["id"]); t.send("Note", "Fine"); c, _ = t.send("Approve", who=ana); check("nor use the approver's screen", c in (400, 403, 404), c)
-    c, r = t.send("Approve", node=b); check("the approver decides", r.get("done"), r)
+    eq("second approver joins", adm("POST", f"/suite/api/admin/groups/{groups['EQ Approvers']}/members", {"id": "zed"})[0], 200)
+    other = Screen(zed, kind="task", id=ts[0]["id"])
+    results = race(a, b, lambda node: (other if node is a else t).send("Approve", node=node))
+    eq("competing task submissions report one conflict", sorted(c for c, _ in results), [200, 409])
+    eq("one approver finishes the task", sum(c == 200 and bool(r.get("done")) for c, r in results), 1)
     rows = until(lambda: (lambda l: l if all(x["status"] == "Approved" for x in l) else None)(dev("GET", "/suite/webapi/equipment-requests")[1])); check("both requests end approved", len(rows or []) == 2, dev("GET", "/suite/webapi/equipment-requests"))
     check("text is stored exactly", {r["title"] for r in rows or []} == {"Small <b>one</b>", "Large'; drop table eq_request;--"}, rows)
     eq("the task is gone", ben("GET", "/suite/api/tasks")[1], [])
@@ -251,11 +255,15 @@ def main():
 
     section("Designer")
     rule = next(o for o in apps if o["name"] == "EQ_needsApproval")["uuid"]; o = dee("GET", f"/suite/api/studio/objects/{rule}")
-    adm("PUT", f"/suite/api/studio/objects/{rule}", {"version": 1, "change": {"expression": "ri!cost > 5"}})
+    edits = ["ri!cost > 5", "ri!cost > 6"]
+    results = race(a, b, lambda node: adm("PUT", f"/suite/api/studio/objects/{rule}", {"version": 1, "change": {"expression": edits[0 if node is a else 1]}}, node=node)[0])
+    eq("two saves of one object version produce one conflict", sorted(results), [200, 409])
     v = adm("GET", f"/suite/api/studio/objects/{rule}")[1]["version"]; eq("saving makes a new version", v, 2)
     eq("saving over someone else's change is refused", adm("PUT", f"/suite/api/studio/objects/{rule}", {"version": 1, "change": {"expression": "true"}})[0], 409)
     eq("a broken expression is refused", adm("PUT", f"/suite/api/studio/objects/{rule}", {"version": 2, "change": {"expression": "if(("}})[0], 400)
-    check("the other node sees the change", "ri!cost > 5" in json.dumps(adm("GET", f"/suite/api/studio/objects/{rule}", node=b)[1]))
+    for node in (a, b):
+        saved = adm("GET", f"/suite/api/studio/objects/{rule}", node=node)[1]
+        check("node sees only the winning edit", [e for e in edits if e in json.dumps(saved["data"])] == [e for e, code in zip(edits, results) if code == 200], saved["data"])
 
     c, r = dee("POST", "/suite/api/studio/objects", {"kind": "application", "name": "Dee's app"}); mine = r.get("uuid"); check("a designer creates an application", c == 200, r)
     c, r = dee("POST", "/suite/api/studio/objects", {"kind": "interface", "name": "DEE_Form", "app": mine}); form = r.get("uuid"); check("and an interface in it", c == 200, r)

@@ -34,6 +34,8 @@ Uploaded documents are readable by their uploader and administrators. A typed do
 
 Running processes are rows with tokens marking where they are. Advancing one takes a row lock, runs steps until everything is waiting, then commits. Each step has a savepoint, so a failing step undoes only its own work and the process stops there until someone retries it. Waiting for a time means adding a job for an engine node.
 
+Opening a task doesn't reserve it. When two assignees submit separate screens, only the first successful submission records the owner and advances the process. The other gets HTTP 409.
+
 ## Records
 
 A record type maps to a table in the `appdata` schema. Queries are built with parameters, and identifiers come only from the record type's definition. Related records load one relationship at a time.

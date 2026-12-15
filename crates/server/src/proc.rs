@@ -73,12 +73,12 @@ pub fn task(h: &PHost, id: i64) -> Result<Task> {
     let groups: Vec<String> = h.user.groups.iter().cloned().collect();
     let r = h.c.borrow_mut().query_opt("select t.process,t.token,t.node,t.name,t.inputs,t.status,p.model,p.model_version,p.pvs,p.initiator,t.owner from pp_task t join pp_process p on p.id=t.process where t.id=$1 and (exists(select 1 from pp_task_assignee a where a.task=t.id and ((a.kind='user' and lower(a.id)=lower($2)) or (a.kind='group' and a.id=any($3)))) or $4)", &[&id, &h.user.username, &groups, &h.user.admin()])?;
     let Some(r) = r else { bail!("This task doesn't exist or isn't assigned to you") };
-    if !matches!(r.get::<_, String>(5).as_str(), "assigned" | "accepted") { bail!("This task is already finished") }
+    if !matches!(r.get::<_, String>(5).as_str(), "assigned" | "accepted") { return crate::http::deny(409, "This task is already finished") }
     Ok(Task { id, process: r.get(0), token: r.get(1), node: r.get(2), name: r.get(3), inputs: fields(&r.get(4)), model: model(h, r.get(6), r.get(7))?, pvs: fields(&r.get(8)), initiator: r.get(9) })
 }
 pub fn complete(h: &PHost, t: &Task, ac: Fields) -> Result<()> {
     let n = h.c.borrow_mut().execute("update pp_task set status='completed', completed_at=now(), owner=$2 where id=$1 and status in ('assigned','accepted')", &[&t.id, &h.user.username])?;
-    if n == 0 { bail!("Someone else just finished this task") }
+    if n == 0 { return crate::http::deny(409, "Someone else just finished this task") }
     let k = t.token;
     resume(h, t.process, &|e, s, v| { let Some(x) = s.tokens.iter().find(|x| x.id == k && x.state == "task").cloned() else { bail!("This task is no longer open") }; e.finish(s, v, &x, ac.clone())?; Ok(true) })?;
     Ok(())
