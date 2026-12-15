@@ -42,6 +42,16 @@ with sync_playwright() as p:
 
     dee = person("dee", width=1500); dee.get_by_role("link", name="Designer").click(); expect(dee.get_by_role("link", name="Equipment Requests")).to_be_visible(); studio(dee, URL, TAG, shot, done); [problems.remove("dee: Failed to load resource: the server responded with a status of 400 (Bad Request)") for _ in range(2)]  # The two mistakes typed on purpose
 
+    # Two people with one object open: each sees the other, and a newer version is announced before more work is lost
+    adm2 = person("admin", width=1500)
+    limit = dee.evaluate("fetch('/suite/api/studio/objects').then(r => r.json()).then(l => l.find(o => o.name === 'EQ_APPROVAL_LIMIT').uuid)")
+    for g in (dee, adm2): g.goto(f"{URL}/suite/design/object/{limit}"); expect(g.get_by_label("Value")).to_be_visible()
+    dee.get_by_label("Value").fill("1234"); adm2.evaluate("dispatchEvent(new Event('focus'))")
+    expect(adm2.locator(".ed-people .chip.warn")).to_contain_text("(editing)"); shot(adm2, "designer-together")
+    dee.keyboard.press("Control+s"); expect(dee.locator(".ed-head .saved")).to_be_visible(); adm2.evaluate("dispatchEvent(new Event('focus'))")
+    expect(adm2.get_by_role("alert")).to_contain_text("saved version"); adm2.get_by_role("button", name="Reload").click(); expect(adm2.get_by_label("Value")).to_have_value("1234")
+    adm2.context.close(); done("people editing one object see each other, and a newer version is announced at once")
+
     adm = person("admin")
     adm.goto(f"{URL}/suite/sites/cases")
     expect(adm.get_by_text("CM Facilities", exact=True)).to_be_visible()

@@ -80,7 +80,7 @@ Order within a section is roughly by value.
 - [ ] A draft of a process model beside its published version. Today saving publishes
 - [ ] Expressions for a site's name, and the remaining site settings
 - [ ] Importing a table's structure from an existing database
-- [ ] Two people editing at once. Today the second save is refused
+- [ ] Two people editing at once: merging their changes. Today each sees the other, a newer version is announced at once, and a save over it is refused
 
 ## Case management
 

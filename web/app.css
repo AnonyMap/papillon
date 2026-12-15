@@ -208,3 +208,7 @@ label.check { display: flex; gap: 8px; align-items: center; margin: 8px 0; } fie
 .user-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; } .user-filters select { width: auto; min-height: 32px; padding: 4px 28px 4px 9px; }
 .user-filters .on, .uf.on summary { border-color: var(--accent); } .uf { position: relative; } .uf summary { list-style: none; cursor: pointer; border: 1px solid var(--line); border-radius: var(--r); padding: 5px 10px; background: var(--card); }
 .uf summary::-webkit-details-marker { display: none; } .uf-pop { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; min-width: 200px; max-height: 320px; overflow: auto; background: var(--card); border: 1px solid var(--line); border-radius: var(--r); box-shadow: 0 6px 20px rgb(28 26 39 / .14); padding: 8px 10px; display: grid; gap: 4px; }
+
+/* Others editing the same object */
+.ed-people { display: inline-flex; gap: 6px; margin-right: 10px; } .ed-people .chip { font-size: .85rem; } .ed-people .chip.warn { background: #fdf0d9; color: #7a4a00; }
+.ed-newer:empty { display: none; } .ed-newer .notice { margin: 8px 16px; align-items: center; gap: 12px; }

@@ -266,11 +266,24 @@ async function editor(id, app) {
   const renamed = () => { title.textContent = o.name; document.title = o.name + ' · Papillon'; st.renamed?.(); status(); };
   const home = app && (await objects()).find(x => x.uuid === app), xml = async () => { const r = await fetch(`/suite/api/studio/objects/${enc(id)}/xml`); dialog('XML of ' + o.name, [h('p', { class: 'muted' }, 'What an export contains, as last saved.'), h('pre', { class: 'out', style: { maxHeight: '65vh', whiteSpace: 'pre' } }, await r.text())], [], 'big'); };
   const settings = () => [...(st.settings?.() || []), ['pencil', 'Properties…', () => propertiesBox(st, renamed)], ['lock', 'Security…', () => securityBox(id, st).then(status)], ['clock', 'Versions…', () => versionsBox(id, again, st)], null, ['tree', 'Dependents…', () => usesBox([o])], ['tree', 'Precedents…', () => usesBox([o], 'uses')], null, st.saveAs !== undefined && ['copy', 'Save As…', st.saveAs], canCopy(o.kind) && ['copy', 'Duplicate…', () => duplicateBox(o, app)], ['download', 'Download', () => { location.href = '/suite/api/studio/export?ids=' + enc(id); }], ['code', 'View as XML', xml], null, o.level === 'admin' && ['trash', 'Delete…', () => removeBox([o], () => { st.dirty = false; go(app ? `/suite/design/app/${app}/build` : '/suite/design/objects'); }), { danger: true }]];
-  const body = h('div', { class: 'ed-body' });
-  frame({ obj: o, app: home, back: home ? [`/suite/design/app/${app}/build`, home.name] : ['/suite/design/objects', 'Objects'], title: h('div', { class: 'dz-title' }, title, st.after = h('span', { class: 'ed-after' })), mark: [st.center, h('span', { class: 'grow' }), mark, !st.can && h('span', { class: 'chip' }, icon('eye'), 'Read only')], tools: [hist, st.tools, st.can && save], settings, full: true, keys: st.keys, body: h('div', { class: 'studio' }, st.bar = h('div', { class: 'ed-bar', hidden: true }), body) });
+  const body = h('div', { class: 'ed-body' }), people = h('span', { class: 'ed-people', role: 'status', 'aria-label': 'Also here' }); st.newer = h('div', { class: 'ed-newer' });
+  frame({ obj: o, app: home, back: home ? [`/suite/design/app/${app}/build`, home.name] : ['/suite/design/objects', 'Objects'], title: h('div', { class: 'dz-title' }, title, st.after = h('span', { class: 'ed-after' })), mark: [st.center, h('span', { class: 'grow' }), people, mark, !st.can && h('span', { class: 'chip' }, icon('eye'), 'Read only')], tools: [hist, st.tools, st.can && save], settings, full: true, keys: st.keys, body: h('div', { class: 'studio' }, st.bar = h('div', { class: 'ed-bar', hidden: true }), st.newer, body) });
   // Design guidance for the saved version, as a button beside the name
   const guide = async () => { const l = (await api('GET', 'studio/health?object=' + enc(id))).findings, w = l.filter(x => x.level === 'warning').length; fill(st.after, l.length > 0 && h('button', { type: 'button', class: 'guide' + (w ? ' warn' : ''), title: 'Design guidance', 'aria-label': `Design guidance: ${l.length}`, onclick: () => dialog('Design Guidance', [['warning', 'Warnings'], ['recommendation', 'Recommendations']].map(([k, n]) => { const s = l.filter(x => x.level === k); return s.length > 0 && h('section', { class: 'guide-list ' + k }, h('h3', {}, n), h('ul', {}, s.map(x => h('li', {}, h('strong', {}, x.group + ': '), x.text + '.')))); })) }, icon(w ? 'warning' : 'info'), l.length)); }, st_save = st.save; st.save = async () => { await st_save(); guide().catch(() => {}); }; guide().catch(() => {});
   setGuard(() => st.dirty); visited(o, app);
+  // Others with this object open, and newer versions they save
+  let told = 0;
+  const here = async () => {
+    if (!document.body.contains(body)) { clearInterval(ping); removeEventListener('focus', seen); api('POST', `studio/objects/${enc(id)}/presence`, { leaving: true }).catch(() => {}); return; }
+    let r; try { r = await api('POST', `studio/objects/${enc(id)}/presence`, { editing: st.dirty }); } catch { return; }
+    fill(people, r.others.map(p => h('span', { class: 'chip' + (p.editing ? ' warn' : ''), title: p.editing ? `${p.name} has unsaved changes here. Only one of you can save: the other will have to reload` : `${p.name} has this open` }, icon('user'), p.name.split(' ')[0], p.editing && ' (editing)')));
+    if (r.version > o.version && r.version !== told && !saving) {
+      told = r.version;
+      fill(st.newer, h('div', { class: 'notice warn row', role: 'alert' }, h('span', { class: 'grow' }, `${r.savedBy} saved version ${r.version}. ` + (st.dirty ? 'Your changes are based on an older version and can’t be saved over it. Copy what you need, then reload.' : 'Reload to see it.')), btn('Reload', () => { setGuard(null); again(); }, st.dirty ? '' : 'primary')));
+    }
+  };
+  const ping = setInterval(here, 20000), seen = () => here(); here(); addEventListener('focus', seen);
+  const touch0 = st.touch; st.touch = () => { const was = st.dirty; touch0(); if (!was && st.dirty) here(); };
   if (o.kind === 'interface') return (await import('./designer.js')).designer(st, body);
   if (o.kind === 'processModel') return (await import('./modeler.js')).modeler(st, body);
   return (await import('./objects.js')).editObject(st, body);

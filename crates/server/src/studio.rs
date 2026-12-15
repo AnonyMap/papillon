@@ -102,6 +102,18 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         }),
         ("POST", ["objects"]) => { let j = r.json()?; let v = tx(app, u, |h| { let o = create(h, &j)?; store::audit(&mut **h.c.borrow_mut(), &u.username, "create", &o, "")?; Ok(o) })?; js(json!({ "uuid": v })) }
         ("GET", ["objects", id]) => tx(app, u, |h| { let o = need(h, id, Level::Viewer)?; js(detail(h, &o)?) }),
+        // Who else has this open, and the version saved now
+        ("POST", ["objects", id, "presence"]) => { let j = r.json()?; tx(app, u, |h| {
+            need(h, id, Level::Viewer)?;
+            let mut c = h.c.borrow_mut();
+            c.execute("delete from pp_presence where seen < now() - interval '2 minutes'", &[])?;
+            if j["leaving"] == true { c.execute("delete from pp_presence where uuid=$1 and username=$2", &[id, &u.username])?; return js(json!({})) }
+            c.execute("insert into pp_presence(uuid,username,editing) values ($1,$2,$3) on conflict (uuid,username) do update set editing=$3, seen=now()", &[id, &u.username, &(j["editing"] == true)])?;
+            let others: Vec<J> = c.query("select p.username, coalesce(nullif(trim(u.first_name || ' ' || u.last_name),''), p.username), p.editing from pp_presence p left join pp_user u on lower(u.username)=lower(p.username) where p.uuid=$1 and p.username<>$2 and p.seen > now() - interval '60 seconds' order by 2", &[id, &u.username])?
+                .iter().map(|r| json!({ "username": r.get::<_, String>(0), "name": r.get::<_, String>(1), "editing": r.get::<_, bool>(2) })).collect();
+            let v = c.query_opt("select version, updated_by from pp_object where uuid=$1", &[id])?;
+            js(json!({ "others": others, "version": v.as_ref().map(|r| r.get::<_, i32>(0)), "savedBy": v.as_ref().map(|r| r.get::<_, String>(1)) }))
+        }) }
         ("PUT", ["objects", id]) => { let j = r.json()?; let v = tx(app, u, |h| save(h, id, &j))?; js(json!({ "version": v })) }
         ("DELETE", ["objects", id]) => { tx(app, u, |h| {
             let o = need(h, id, Level::Admin)?;

@@ -66,3 +66,5 @@ create table if not exists pp_plugin (name text primary key, kind text not null 
 create table if not exists pp_folder (id text primary key, name text not null, parent text, created_by text not null, created_at timestamptz not null default now());
 -- Tokens that identity providers use to provision accounts over SCIM. Only the hash is kept
 create table if not exists pp_scim_token (hash text primary key, name text not null, by text not null, at timestamptz not null default now(), used_at timestamptz);
+-- Who has a design object open in Designer, so people editing the same thing know
+create table if not exists pp_presence (uuid text not null, username text not null, editing boolean not null default false, seen timestamptz not null default now(), primary key (uuid, username));
