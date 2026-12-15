@@ -257,7 +257,7 @@ pub fn can_download(h: &PHost, id: &str) -> Result<bool> {
 }
 fn tasks(h: &PHost) -> Result<Vec<J>> {
     let g: Vec<String> = h.user.groups.iter().cloned().collect();
-    Ok(h.c.borrow_mut().query("select t.id,t.name,p.name,t.created_at,p.id from pp_task t join pp_process p on p.id=t.process where t.status in ('assigned','accepted') and exists (select 1 from pp_task_assignee a where a.task=t.id and ((a.kind='user' and lower(a.id)=lower($1)) or (a.kind='group' and a.id=any($2)))) order by t.created_at desc limit 200", &[&h.user.username, &g])?.iter().map(|r| json!({ "id": r.get::<_, i64>(0), "name": r.get::<_, String>(1), "process": r.get::<_, String>(2), "at": r.get::<_, chrono::DateTime<chrono::Utc>>(3) })).collect())
+    Ok(h.c.borrow_mut().query("select t.id,t.name,p.name,t.created_at,p.id,t.deadline from pp_task t join pp_process p on p.id=t.process where t.status in ('assigned','accepted') and exists (select 1 from pp_task_assignee a where a.task=t.id and ((a.kind='user' and lower(a.id)=lower($1)) or (a.kind='group' and a.id=any($2)))) order by t.created_at desc limit 200", &[&h.user.username, &g])?.iter().map(|r| json!({ "id": r.get::<_, i64>(0), "name": r.get::<_, String>(1), "process": r.get::<_, String>(2), "at": r.get::<_, chrono::DateTime<chrono::Utc>>(3), "deadline": r.get::<_, Option<chrono::DateTime<chrono::Utc>>>(5) })).collect())
 }
 fn sign_in(app: &App, r: &Req) -> Result<Resp> {
     // Needing JSON stops other sites from signing people in with a plain form

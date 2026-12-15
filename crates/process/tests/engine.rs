@@ -121,3 +121,25 @@ fn at_step_limit(last: Node) -> Flow {
         for n in &m.nodes { for e in n.params.iter().map(|p| &p.expr).chain(n.outputs.iter().map(|o| &o.expr)).chain(n.rules.iter().map(|r| &r.expr)).chain(n.form.iter().map(|f| &f.expression)) { if e.trim().is_empty() { continue } ex += 1; if let Err(x) = papillon_expr::parse(e) { bad.push(format!("{} / {}: {x}: {}", m.name, n.name, e.chars().take(120).collect::<String>())) } } } }
     println!("{k} models, {ex} expressions, {} unparsed", bad.len()); bad.iter().take(15).for_each(|b| println!("  {b}")); assert!(bad.len() * 100 <= ex);
 }
+
+#[test]
+fn time_limits_survive_editing_a_saved_task() {
+    use papillon_process::model::{blank, parse, write, Assignee, Deadline, Escalation, Timer};
+    let (_, x) = blank("Limits", "", "");
+    let mut m = parse(&x).unwrap();
+    m.nodes.push(Node { id: 2, kind: "internal.17".into(), name: "Approve".into(), assignees: vec![Assignee { kind: "user".into(), value: "ben".into() }], ..Default::default() });
+    let x = write(&x, &m).unwrap();
+    // Now change the saved task: every limit is written into its existing elements
+    let mut m = parse(&x).unwrap();
+    let t = m.nodes.iter_mut().find(|n| n.id == 2).unwrap();
+    t.notify = true;
+    t.deadline = Some(Deadline { amount: "3".into(), unit: "hours".into(), absolute: String::new() });
+    t.escalations = vec![Escalation { amounts: vec![("days".into(), "pv!wait".into())], reassign: vec![Assignee { kind: "group".into(), value: "g-1".into() }], email: vec![], message: "Late & lost".into() }];
+    t.exceptions = vec![Timer { amounts: vec![("days".into(), "7".into())], to: Some(1), absolute: String::new() }];
+    let y = parse(&write(&x, &m).unwrap()).unwrap();
+    let t = y.nodes.iter().find(|n| n.id == 2).unwrap();
+    assert!(t.notify);
+    assert_eq!(t.deadline, Some(Deadline { amount: "3".into(), unit: "hours".into(), absolute: String::new() }));
+    assert_eq!((t.escalations[0].amounts.clone(), t.escalations[0].reassign[0].value.as_str(), t.escalations[0].message.as_str()), (vec![("days".into(), "pv!wait".into())], "g-1", "Late & lost"));
+    assert_eq!((t.exceptions[0].to, t.exceptions[0].amounts.clone()), (Some(1), vec![("days".into(), "7".into())]));
+}

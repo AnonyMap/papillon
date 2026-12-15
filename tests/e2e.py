@@ -391,6 +391,27 @@ def main():
     c, o = adm("GET", f"/suite/api/studio/objects/{pm}"); check("reads back the same", [(n["name"], [t["to"] for t in n["to"]]) for n in o["model"]["nodes"]] == [("Start", [1]), ("Wait", [2]), ("Tell them", [3]), ("End", [])], o["model"]["nodes"])
     x = Screen(adm, kind="start", model=pm); c, r = x.send("Start"); check("it starts", c == 200 and r.get("done"), r)
 
+    section("Task time limits")
+    c, r = adm("POST", "/suite/api/studio/objects", {"kind": "processModel", "name": "EQ Approval With Limits", "app": app}); assert c == 200, r
+    lim = r["uuid"]; o = adm("GET", f"/suite/api/studio/objects/{lim}")[1]; m = o["model"]
+    form = {"expression": 'a!formLayout(label: "Approve", buttons: a!buttonLayout(primaryButtons: a!buttonWidget(label: "Done", submit: true)))', "interface": None, "inputs": []}
+    m["nodes"] = [step(0, "core.0", "Start", [1]),
+        step(1, "internal.17", "Approve", [2], assignees=[{"kind": "user", "value": "ben"}], form=form, notify=True, deadline={"amount": "2", "unit": "days", "absolute": ""},
+             escalations=[{"amounts": [["minutes", "0.05"]], "reassign": [{"kind": "user", "value": "ana"}], "email": [{"kind": "expression", "value": '"lead@example.com"'}], "message": "Approve it please"}],
+             exceptions=[{"amounts": [["minutes", "0.3"]], "to": 3, "absolute": ""}]),
+        step(2, "core.1", "Approved", []), step(3, "core.1", "Timed out", [])]
+    c, r = adm("PUT", f"/suite/api/studio/objects/{lim}", {"version": o["version"], "model": m}); check("a task with a deadline, an escalation and a time limit is saved", c == 200, r)
+    n1 = adm("GET", f"/suite/api/studio/objects/{lim}")[1]["model"]["nodes"][1]
+    check("and they read back", n1["notify"] and n1["deadline"] == {"amount": "2", "unit": "days", "absolute": ""} and n1["escalations"][0]["reassign"] == [{"kind": "user", "value": "ana"}] and n1["escalations"][0]["message"] == "Approve it please" and n1["exceptions"][0]["to"] == 3 and n1["exceptions"][0]["amounts"] == [["minutes", "0.3"]], n1)
+    c, r = Screen(adm, kind="start", model=lim).send("Start"); assert c == 200, r
+    t = [x for x in ben("GET", "/suite/api/tasks")[1] if x["name"] == "Approve"]
+    check("the assignee's task shows when it's due", len(t) == 1 and t[0]["deadline"], t)
+    check("and they're emailed about it", until(lambda: any(x["subject"] == "New task: Approve" and "ben@example.com" in x["to"] for x in adm("GET", "/suite/api/admin/outbox")[1]), 30))
+    check("when it's left too long, it goes to someone else", until(lambda: any(x["name"] == "Approve" for x in ana("GET", "/suite/api/tasks")[1]), 40))
+    check("and the first assignee no longer has it", not any(x["name"] == "Approve" for x in ben("GET", "/suite/api/tasks")[1]))
+    check("and the lead is emailed", until(lambda: any(x["subject"] == "Overdue: Approve" and "lead@example.com" in x["to"] for x in adm("GET", "/suite/api/admin/outbox")[1]), 30))
+    check("after its time limit the task closes and the process takes the other path", until(lambda: not any(x["name"] == "Approve" for x in ana("GET", "/suite/api/tasks")[1]), 40))
+
     section("Plug-in stand-ins")
     def rule(name, expr, params):
         c, r = adm("POST", S + "objects", {"kind": "rule", "name": name, "app": app}); assert c == 200, r

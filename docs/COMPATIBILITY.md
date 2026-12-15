@@ -68,6 +68,8 @@ We couldn't confirm these. If one is wrong, please open an issue with an example
 - A query parameter missing from a Web API request reads as null.
 - A filter with a null value and no `applyWhen` is an error.
 - A step with several incoming flows runs once for each flow that arrives. An AND gateway, and a complex gateway without a join setting, waits for all of them.
+- A task's escalations are written in Papillon's own form inside `<escalations>`: no export with one was available. A task's deadline uses Appian's `<deadline>` element, reading units 0, 1 and 2 as minutes, hours and days, which is unconfirmed.
+- Only the first time limit on a task (Appian's exception flow) runs.
 - Page groups in a site are written as pages inside a page. No public export has one, so Appian may expect something else.
 - Navigation bar styles `STYLE1`, `STYLE2` and `STYLE3` are taken to be Helium, Mercury and Oxygen, in that order. Only `STYLE1` appears in the exports we found.
 - Decisions Designer writes name comparisons `NOT_EQUALS`, `LESS_THAN` and so on. The exports we found used only a few of them.

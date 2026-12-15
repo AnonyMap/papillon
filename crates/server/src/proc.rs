@@ -127,6 +127,17 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
             resume(&h, id, &|e, s, v| Ok(e.timer(s, v, t)?))?;
             h.commit()
         }
+        "escalation" => {
+            let id = p["process"].as_i64().context("bad job")?;
+            let Some(r) = c.query_opt("select initiator from pp_process where id=$1", &[&id])? else { return Ok(()) };
+            let name: String = r.get(0);
+            let user = crate::auth::load(c, &name)?.unwrap_or(User { username: name.clone(), name, role: "user".into(), must_change: false, locale: String::new(), groups: Default::default() });
+            let h = PHost::new(app, app.pool.get()?, user)?;
+            h.begin()?;
+            let (t, i) = (p["token"].as_i64().unwrap_or(-1), p["index"].as_u64().unwrap_or(0) as usize);
+            resume(&h, id, &|e, s, v| Ok(e.escalate(s, v, t, i)?))?;
+            h.commit()
+        }
         "email" => {
             let id = p["id"].as_i64().context("bad job")?;
             let Some(r) = c.query_opt("select recipients,subject,body,html from pp_outbox where id=$1 and status='queued'", &[&id])? else { return Ok(()) };

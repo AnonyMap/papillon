@@ -53,11 +53,9 @@ Order within a section is roughly by value.
 - [ ] Parent groups (Create Group refuses Parent_Group)
 - [ ] Join settings on OR gateways, and on steps with several incoming flows
 - [ ] Choosing whom each step runs as. Steps run with the rights of whoever moves the process on, and after a timer, of the person who started it
-- [ ] Message events, rule events, escalations, deadlines
-- [ ] Emailing people when they get a task
+- [ ] Message events and rule events
 - [ ] Moving running processes to a newer version of their model. They finish on the version they started with
 - [ ] Swim lanes are kept but not drawn
-- [ ] Editing exception flows in the modeler. Existing ones run
 
 ## Interfaces
 
@@ -69,7 +67,7 @@ Order within a section is roughly by value.
 ## Designer
 
 - [ ] Data type versions: Appian keeps older versions of a changed data type for processes already running; Papillon changes it in place
-- [ ] User filters: default choices, date ranges, and choosing which filters a grid shows in Designer
+- [ ] User filters: choosing which filters a grid shows in Designer
 - [ ] A query editor, so queries needn't be written as expressions
 - [ ] Integration bodies in several parts, and sign-in with OAuth
 - [ ] More design guidance: slow expressions, and unused inputs and variables. Today it covers missing objects, security, tests, descriptions and unused objects

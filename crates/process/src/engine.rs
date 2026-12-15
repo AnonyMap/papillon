@@ -26,7 +26,7 @@ pub struct State { pub next: i64, pub tokens: Vec<Token>, #[serde(default)] pub 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flow { Active, Completed, Failed }
 
-pub struct TaskSpec { pub token: i64, pub node: i64, pub name: String, pub assignees: Vec<Value>, pub inputs: Fields }
+pub struct TaskSpec { pub token: i64, pub node: i64, pub name: String, pub assignees: Vec<Value>, pub inputs: Fields, pub deadline: Option<NaiveDateTime>, pub notify: bool }
 pub struct Started { pub id: i64, pub finished: Option<Fields> }
 
 /// What the engine asks of the platform while a process runs.
@@ -35,6 +35,10 @@ pub trait ProcHost: Host {
     fn run_step(&self, step: &mut dyn FnMut() -> R<bool>) -> R<bool> { step() }
     fn create_task(&self, t: TaskSpec) -> R<()>;
     fn set_timer(&self, token: i64, due: NaiveDateTime) -> R<()>;
+    /// Schedules escalation `index` of the task waiting at `token`.
+    fn set_escalation(&self, _token: i64, _index: usize, _due: NaiveDateTime) -> R<()> { Ok(()) }
+    /// The task at `token` was left too long: give it to `reassign` if that isn't empty, and email `email`.
+    fn escalate(&self, _token: i64, _reassign: Vec<Value>, _email: Vec<Value>, _message: String) -> R<()> { Ok(()) }
     fn start_sub(&self, model: &str, inputs: Fields, asynchronous: bool, token: i64) -> R<Started>;
     /// Runs a smart service node and returns its results by name.
     fn smart_service(&self, kind: &str, inputs: &Fields) -> R<Fields>;
@@ -165,8 +169,14 @@ impl<'a> Engine<'a> {
                 who.retain(|v| !v.is_empty());
                 if who.is_empty() { return Err(ExprError::new("This task isn't assigned to anyone")) }
                 let name = if n.name.trim_start().starts_with('=') { self.eval(&ctx, &n.name, &env)?.to_text() } else { n.name.clone() };
-                self.host.create_task(TaskSpec { token: t.id, node: n.id, name, assignees: who, inputs })?;
+                let deadline = match &n.deadline {
+                    Some(d) if !d.absolute.is_empty() => self.eval(&ctx, &d.absolute, &env)?.datetime(),
+                    Some(d) => Some(self.due(&ctx, &Timer { amounts: vec![(d.unit.clone(), d.amount.clone())], ..Default::default() }, &env)?),
+                    None => None,
+                };
+                self.host.create_task(TaskSpec { token: t.id, node: n.id, name, assignees: who, inputs, deadline, notify: n.notify })?;
                 if let Some(x) = n.exceptions.first() { self.host.set_timer(t.id, self.due(&ctx, x, &env)?)?; }
+                for (i, e) in n.escalations.iter().enumerate() { self.host.set_escalation(t.id, i, self.due(&ctx, &Timer { amounts: e.amounts.clone(), ..Default::default() }, &env)?)?; }
                 wait(s, "task");
                 return Ok(false);
             }
@@ -275,6 +285,19 @@ impl<'a> Engine<'a> {
             }
             _ => return Ok(false),
         }
+        Ok(true)
+    }
+    /// An escalation's time came. Does nothing if the task was finished meanwhile.
+    pub fn escalate(&self, s: &mut State, pvs: &mut Fields, token: i64, index: usize) -> R<bool> {
+        let Some(t) = s.tokens.iter().find(|t| t.id == token && t.state == "task").cloned() else { return Ok(false) };
+        let n = self.node(t.node)?;
+        let Some(e) = n.escalations.get(index) else { return Ok(false) };
+        let (ctx, env) = (Ctx::new(self.host), self.env(pvs, Some(&t)));
+        let people = |l: &[crate::model::Assignee]| -> R<Vec<Value>> { let mut v = vec![]; for a in l { match a.kind.as_str() { "expression" => v.extend(self.eval(&ctx, &a.value, &env)?.items()), k => v.push(Value::obj(k, &a.value)) } } v.retain(|x| !x.is_empty()); Ok(v) };
+        let (reassign, email) = (people(&e.reassign)?, people(&e.email)?);
+        let message = if e.message.trim_start().starts_with('=') { self.eval(&ctx, &e.message, &env)?.to_text() } else { e.message.clone() };
+        self.host.escalate(token, reassign, email, message)?;
+        self.log(s, n.id, "escalated", &n.name);
         Ok(true)
     }
     /// Puts failed steps back in line.

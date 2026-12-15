@@ -162,6 +162,12 @@ def studio(g, url, tag, shot, done):
     step("XOR gateway").click(); g.keyboard.press("Escape"); button("Validate").click(); expect(g.locator(".issues")).to_contain_text("no path for when no condition is true"); g.locator(".modeler").focus(); g.keyboard.press("Control+z"); expect(g.locator(".node")).to_have_count(3); expect(g.locator(".issues")).to_contain_text("No problems")
     keep(); g.locator(".menubar").get_by_role("button", name="File").click(); shot(g, "designer-process-menu"); g.get_by_role("menuitem", name=re.compile("^Start Process for Debugging")).click(); press("Start"); expect(g.locator(".pane .up")).to_have_text("Completed"); expect(g.locator(".pane .val").first).to_have_text("8"); expect(g.locator(".node.done")).to_have_count(3); shot(g, "designer-process"); g.reload(); expect(g.locator(".node")).to_have_count(3); done("a process is drawn, checked, saved and watched while it runs")
 
+    step("User input task").click(); g.locator(".node.on").dblclick(); button("Time limits", dlg()).click()
+    dlg().get_by_label("Deadline", exact=True).select_option("after"); dlg().get_by_label("Deadline: unit").select_option("hours")
+    press("Add escalation"); press("Add a time limit"); dlg().get_by_label("Step to go to").select_option(label="Work it out"); shot(g, "designer-task-limits")
+    press("Done"); expect(g.locator(".toast").last).to_contain_text("Each escalation"); dlg().get_by_role("button", name="Remove escalation").click(); press("Done")
+    expect(g.locator(".flow.exception")).to_have_count(1); done("a task's deadline and time limit are set in the modeler, and the time limit is drawn")
+
     # Constant and site
     create("Constant", f"{tag}_LIMIT", Type="Integer"); g.get_by_label("Value", exact=True).fill("12"); save(); expect(g.get_by_label("Value", exact=True)).to_have_value("12")
     value = g.get_by_label("Value", exact=True)
