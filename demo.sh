@@ -3,21 +3,22 @@
 #   ./demo.sh          start (or update after changing the code)
 #   ./demo.sh stop     stop and delete everything it made, including its data
 # It listens on this computer only. PORT=9000 ./demo.sh picks another port.
+# DEMO_NAME and PAPILLON_IMAGE name its containers and image, so two copies can run side by side.
 set -euo pipefail
 cd "$(dirname "$0")"
 E=${CONTAINER_ENGINE:-$(command -v podman || command -v docker)} || { echo "Podman or Docker is needed."; exit 1; }
-PORT=${PORT:-8080} N=${DEMO_NAME:-papillon-demo} PW=papillon-demo
+PORT=${PORT:-8080} N=${DEMO_NAME:-papillon-demo} PW=papillon-demo IMG=${PAPILLON_IMAGE:-localhost/papillon}
 clean() { $E rm -f $N-lb $N-a $N-b $N-db >/dev/null 2>&1 || true; }
 if [ "${1:-start}" = stop ]; then clean; $E volume rm $N-db >/dev/null 2>&1 || true; $E network rm $N >/dev/null 2>&1 || true; echo "The demo is gone."; exit; fi
 [ "${1:-start}" = start ] || { echo "Use: ./demo.sh [start|stop]"; exit 1; }
 
 echo "Building Papillon (a few minutes the first time)..."
-log=$(mktemp); $E build -f deploy/Containerfile -t localhost/papillon . >"$log" 2>&1 || { tail -30 "$log"; exit 1; }; rm -f "$log"
+log=$(mktemp); $E build -f deploy/Containerfile -t "$IMG" . >"$log" 2>&1 || { tail -30 "$log"; exit 1; }; rm -f "$log"
 clean; $E network inspect $N >/dev/null 2>&1 || $E network create $N >/dev/null
 echo "Starting PostgreSQL, two nodes and a load balancer..."
 $E run -d --name $N-db --network $N --network-alias db -v $N-db:/var/lib/postgresql/data -e POSTGRES_USER=papillon -e POSTGRES_PASSWORD=$PW -e POSTGRES_DB=papillon docker.io/library/postgres:17 >/dev/null
 node() { $E run -d --name $N-$1 --network $N --network-alias node-$1 -e PAPILLON_NODE_NAME=node-$1 -e PAPILLON_DB_HOST=db -e PAPILLON_DB_PASSWORD=$PW -e PAPILLON_ADMIN_PASSWORD=$PW \
-  -e PAPILLON_SECRET_KEY=ZGVtby1vbmx5LWRlbW8tb25seS1kZW1vLW9ubHktISE= -e PAPILLON_SERVER_TRUSTED_PROXY=true localhost/papillon >/dev/null; }
+  -e PAPILLON_SECRET_KEY=ZGVtby1vbmx5LWRlbW8tb25seS1kZW1vLW9ubHktISE= -e PAPILLON_SERVER_TRUSTED_PROXY=true "$IMG" >/dev/null; }
 node a; node b
 ready() { for _ in $(seq 60); do $E exec "$1" papillon health >/dev/null 2>&1 && return; sleep 1; done; $E logs --tail 20 "$1"; echo "$1 didn't start."; exit 1; }
 ready $N-a; ready $N-b

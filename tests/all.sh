@@ -4,6 +4,7 @@
 #   tests/all.sh quick      without the browser
 #   tests/all.sh site       only the sample for GitHub Pages: build it, then use it in a browser
 # PAPILLON_CORPUS=folder also reads every Appian export found in that folder.
+# DEMO_NAME=x PORT=n run the browser tests on their own demo, beside another checkout's.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 E=${CONTAINER_ENGINE:-$(command -v podman || command -v docker)}
@@ -19,7 +20,7 @@ echo "== End to end"; cargo build --quiet; python3 tests/e2e.py
 [ "${1:-}" = quick ] && exit
 echo "== Single sign-on, with Keycloak and OpenLDAP"; python3 tests/sso.py
 echo "== Browser"
-export DEMO_NAME=papillon-test PORT=${PORT:-18095}; trap './demo.sh stop >/dev/null' EXIT; ./demo.sh stop >/dev/null; ./demo.sh >/dev/null
+export DEMO_NAME=${DEMO_NAME:-papillon-test} PORT=${PORT:-18095}; export PAPILLON_IMAGE=localhost/$DEMO_NAME; trap './demo.sh stop >/dev/null' EXIT; ./demo.sh stop >/dev/null; ./demo.sh >/dev/null
 browser_image
 $E run --rm --network host --security-opt label=disable -v "$PWD/tests:/t:ro" -v "$PWD/target/screenshots:/out" localhost/papillon-browser-test python3 /t/browser.py "http://127.0.0.1:$PORT" /out
 echo "All passed. Screenshots are in target/screenshots."
