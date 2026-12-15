@@ -133,7 +133,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         })?; js(json!({ "ok": true })) }
         // Names, inputs and fields, for suggestions while typing
         ("GET", ["names"]) => tx(app, u, |h| js(json!(h.reg.all().filter(|o| matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "recordType") && level_of(h, o) >= Level::Viewer).map(|o| { let mut j = json!({ "uuid": o.uuid, "kind": o.kind, "name": o.name, "description": o.description });
-            if o.kind == "recordType" { j["fields"] = o.data["fields"].as_array().into_iter().flatten().map(|f| json!({ "name": f["name"], "type": records_short(&f["type"]) })).collect(); j["relationships"] = o.data["relationships"].as_array().into_iter().flatten().map(|r| json!({ "name": r["name"], "target": r["target"] })).collect(); }
+            if o.kind == "recordType" { j["fields"] = o.data["fields"].as_array().into_iter().flatten().map(|f| json!({ "name": f["name"], "type": records_short(&f["type"]) })).collect(); j["relationships"] = o.data["relationships"].as_array().into_iter().flatten().map(|r| json!({ "name": r["name"], "target": r["target"] })).collect(); j["filters"] = o.data["filters"].as_array().into_iter().flatten().map(|f| json!({ "name": f["name"], "label": f["label"] })).collect(); }
             else if o.kind == "constant" { j["type"] = o.data["type"].clone() }
             else { j["params"] = o.data["params"].as_array().into_iter().flatten().map(|p| json!({ "name": p["name"], "type": records_short(&p["type"]) })).collect() }
             j }).collect::<Vec<_>>()))),

@@ -64,7 +64,6 @@ Order within a section is roughly by value.
 ## Designer
 
 - [ ] Data type versions: Appian keeps older versions of a changed data type for processes already running; Papillon changes it in place
-- [ ] User filters: choosing which filters a grid shows in Designer
 - [ ] The query editor reads back a query already written, and builds a!queryEntity and aggregations too. Today it writes new a!queryRecordType calls
 - [ ] Integration bodies in several parts, and sign-in with OAuth
 - [ ] More design guidance: slow expressions beyond queries in loops
