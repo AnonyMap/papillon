@@ -255,11 +255,15 @@ def main():
 
     section("Designer")
     rule = next(o for o in apps if o["name"] == "EQ_needsApproval")["uuid"]; o = dee("GET", f"/suite/api/studio/objects/{rule}")
-    adm("PUT", f"/suite/api/studio/objects/{rule}", {"version": 1, "change": {"expression": "ri!cost > 5"}})
+    edits = ["ri!cost > 5", "ri!cost > 6"]
+    results = race(a, b, lambda node: adm("PUT", f"/suite/api/studio/objects/{rule}", {"version": 1, "change": {"expression": edits[0 if node is a else 1]}}, node=node)[0])
+    eq("two saves of one object version produce one conflict", sorted(results), [200, 409])
     v = adm("GET", f"/suite/api/studio/objects/{rule}")[1]["version"]; eq("saving makes a new version", v, 2)
     eq("saving over someone else's change is refused", adm("PUT", f"/suite/api/studio/objects/{rule}", {"version": 1, "change": {"expression": "true"}})[0], 409)
     eq("a broken expression is refused", adm("PUT", f"/suite/api/studio/objects/{rule}", {"version": 2, "change": {"expression": "if(("}})[0], 400)
-    check("the other node sees the change", "ri!cost > 5" in json.dumps(adm("GET", f"/suite/api/studio/objects/{rule}", node=b)[1]))
+    for node in (a, b):
+        saved = adm("GET", f"/suite/api/studio/objects/{rule}", node=node)[1]
+        check("node sees only the winning edit", [e for e in edits if e in json.dumps(saved["data"])] == [e for e, code in zip(edits, results) if code == 200], saved["data"])
 
     c, r = dee("POST", "/suite/api/studio/objects", {"kind": "application", "name": "Dee's app"}); mine = r.get("uuid"); check("a designer creates an application", c == 200, r)
     c, r = dee("POST", "/suite/api/studio/objects", {"kind": "interface", "name": "DEE_Form", "app": mine}); form = r.get("uuid"); check("and an interface in it", c == 200, r)
