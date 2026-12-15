@@ -412,7 +412,7 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
     let o = need(h, id, Level::Editor)?;
     if o.xml.is_empty() { bail!("Built-in groups are managed in the admin console") }
     let expect = j["version"].as_i64().context("Send the version you edited")? as i32;
-    if !["change", "lists", "model", "roles", "table", "config", "secrets", "translations", "portal"].iter().any(|k| j[*k].is_object()) { bail!("Nothing to save: send a change, lists, model, table, config, translations or roles object") }
+    if !["change", "lists", "model", "roles", "table", "config", "secrets", "translations", "portal", "report"].iter().any(|k| j[*k].is_object()) { bail!("Nothing to save: send a change, lists, model, table, config, translations or roles object") }
     let mut obj = edited(h, &o, j)?;
     if o.kind == "recordType" && obj.data["rowSecurity"] != o.data["rowSecurity"] && level_of(h, &o) < Level::Admin { return deny(403, "Only people with administrator rights on this record type can change who sees which records") }
     if let Some(mut r) = j["roles"].as_object().cloned() {
@@ -482,6 +482,18 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
         Ok(t)
     };
     let mut obj = o.object();
+    if o.kind == "processReport" && j["report"].is_object() {
+        let c: object::Change = if j["change"].is_object() { serde_json::from_value(j["change"].clone()).context("Couldn't read the changes")? } else { Default::default() };
+        let cols = if j["report"]["columns"].is_array() { j["report"]["columns"].clone() } else { o.data["columns"].clone() };
+        let open = j["report"]["openOnly"].as_bool().unwrap_or(o.data["openOnly"] != false);
+        let mut cols = cols;
+        convert(&mut cols, &conv)?;
+        let data = new::report_data(&cols, open)?;
+        let x = object::apply(&obj, &c)?;
+        let (a, b) = (x.find("<reportData>"), x.find("</reportData>"));
+        let x = match (a, b) { (Some(a), Some(b)) => format!("{}{data}{}", &x[..a], &x[b + "</reportData>".len()..]), _ => bail!("This report has no report data to change") };
+        return papillon_package::parse_object(&obj.path, &x);
+    }
     if o.kind == "portal" && j["portal"].is_object() {
         let c: object::Change = if j["change"].is_object() { serde_json::from_value(j["change"].clone()).context("Couldn't read the changes")? } else { Default::default() };
         let mut p = o.data.clone();

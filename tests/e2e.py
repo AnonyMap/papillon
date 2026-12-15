@@ -412,6 +412,24 @@ def main():
     check("and the lead is emailed", until(lambda: any(x["subject"] == "Overdue: Approve" and "lead@example.com" in x["to"] for x in adm("GET", "/suite/api/admin/outbox")[1]), 30))
     check("after its time limit the task closes and the process takes the other path", until(lambda: not any(x["name"] == "Approve" for x in ana("GET", "/suite/api/tasks")[1]), 40))
 
+    section("Process reports")
+    c, r = dee("POST", S + "objects", {"kind": "processReport", "name": "EQ Open Tasks", "app": mine}); check("a designer makes a process report", c == 200, r); rep = r.get("uuid")
+    o = dee("GET", S + "objects/" + rep)[1]
+    cols = [{"id": 0, "name": "Task", "expr": "tp!name"}, {"id": 1, "name": "Process", "expr": "pp!name"}, {"id": 2, "name": "Note", "expr": 'upper(pv!note)'}, {"id": 3, "name": "Task ID", "expr": "tp!id"}]
+    c, r = dee("PUT", S + "objects/" + rep, {"version": o["version"], "report": {"columns": cols, "openOnly": True}}); check("and gives it columns", c == 200, r)
+    check("kept in Appian's report form", "<reportData>" in adm.raw("GET", f"{S}objects/{rep}/xml")[1].decode() and "<expression>=upper(pv!note)</expression>" in adm.raw("GET", f"{S}objects/{rep}/xml")[1].decode())
+    c, r = adm("POST", "/suite/api/studio/objects", {"kind": "processModel", "name": "EQ Review", "app": app}); assert c == 200, r
+    rv = r["uuid"]; o = adm("GET", f"{S}objects/{rv}")[1]; m = o["model"]
+    m["pvs"] = [{"name": "note", "type": "Text", "parameter": True, "required": False, "hidden": False, "value": "check the cables"}]
+    m["nodes"] = [step(0, "core.0", "Start", [1]), step(1, "internal.17", "Review it", [2], assignees=[{"kind": "user", "value": "dee"}], form=form), step(2, "core.1", "End", [])]
+    c, r = adm("PUT", f"{S}objects/{rv}", {"version": o["version"], "model": m}); assert c == 200, r
+    c, r = adm("POST", f"{S}objects/{rv}/start", {"inputs": {}}); assert c == 200, r
+    q = lambda flt: dee("POST", "/suite/api/studio/test", {"expression": f'a!queryProcessAnalytics(report: "{rep}", query: a!query({flt}pagingInfo: a!pagingInfo(1, 10, a!sortInfo("c3", false))))'})[1].get("value") or {}
+    v = q('filter: a!queryFilter(field: "c0", operator: "=", value: "Review it"), ')
+    check("a!queryProcessAnalytics lists the person's tasks with the report's columns", v.get("totalCount") == 1 and v["data"][0]["c1"] == "EQ Review" and v["data"][0]["c2"] == "CHECK THE CABLES", v)
+    check("only theirs", all(x["c0"] != "Approve" for x in (q("") .get("data") or [])), q(""))
+    eq("and filters on columns", q('filter: a!queryFilter(field: "c0", operator: "=", value: "Nothing like it"), ').get("totalCount"), 0)
+
     section("Plug-in stand-ins")
     def rule(name, expr, params):
         c, r = adm("POST", S + "objects", {"kind": "rule", "name": name, "app": app}); assert c == 200, r

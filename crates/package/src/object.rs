@@ -121,10 +121,17 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
                     json!({ "params": params(n), "connectedSystem": n.txt("connectedSystemUuid"), "type": n.txt("integrationType"), "shared": dict("sharedConfigParameters"), "config": dict("configParameters"), "write": n.txt("isWrite") == "true" })
                 }
                 "document" => json!({ "file": root.txt("file") }),
+                // A process report: columns worked out for each task or process
+                "report" => {
+                    let md = n.path(&["reportData", "metadata"]);
+                    let cols: Vec<J> = md.and_then(|m| m.child("columns")).map(|c| c.kids("column").iter().map(|c| json!({ "id": c.txt("localId").trim().parse::<i64>().unwrap_or(0), "name": c.txt("name"), "expr": c.txt("expression").trim().trim_start_matches('=').to_string(), "show": c.txt("show") != "false" })).collect()).unwrap_or_default();
+                    let open = md.and_then(|m| m.path(&["baseFilters", "runningFilter", "apply"])).is_none_or(|a| a.all_text().trim() == "true");
+                    json!({ "columns": cols, "openOnly": open, "reportType": md.map(|m| m.txt("type")).unwrap_or_default(), "sortColumn": md.map(|m| m.txt("sortColumnLocalId")).unwrap_or_default(), "ascending": md.is_some_and(|m| m.txt("sortOrder") != "1") })
+                }
                 _ => json!({}),
             };
             // Older packages store interfaces as plain rules
-            let k = match kind { "rule" if n.txt("preferredEditor") == "interface" => "interface", "expressionRule" => "rule", "outboundIntegration" => "integration", k => k };
+            let k = match kind { "rule" if n.txt("preferredEditor") == "interface" => "interface", "expressionRule" => "rule", "outboundIntegration" => "integration", "report" => "processReport", k => k };
             mk(n.txt("uuid"), k, n.txt("name"), n.txt("description"), n.txt("parentUuid"), data)
         }
         "connectedSystemHaul" => {

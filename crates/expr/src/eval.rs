@@ -503,8 +503,8 @@ impl<'h> Ctx<'h> {
                 Ok(Value::map(m))
             }
             "a!gridcolumn" | "a!gridtextcolumn" | "a!gridimagecolumn" => self.build("gridColumn", &["label", "sortField", "value"], args, env, &["value", "showwhen", "backgroundcolor", "data"]),
-            "a!queryrecordtype" | "a!queryentity" | "a!queryrecordbyidentifier" => {
-                let keys: &[&str] = if n == "a!queryentity" { &["entity", "query", "fetchTotalCount"] } else if n == "a!queryrecordtype" { &["recordType", "fields", "filters", "pagingInfo", "fetchTotalCount", "relatedRecordData"] } else { &["recordType", "identifier", "fields", "relatedRecordData"] };
+            "a!queryrecordtype" | "a!queryentity" | "a!queryrecordbyidentifier" | "a!queryprocessanalytics" => {
+                let keys: &[&str] = if n == "a!queryprocessanalytics" { &["report", "query", "contextGroups", "contextProcessIds", "contextProcessModels", "contextUsers"] } else if n == "a!queryentity" { &["entity", "query", "fetchTotalCount"] } else if n == "a!queryrecordtype" { &["recordType", "fields", "filters", "pagingInfo", "fetchTotalCount", "relatedRecordData"] } else { &["recordType", "identifier", "fields", "relatedRecordData"] };
                 let v = self.build(n, keys, args, env, &[])?;
                 let r = self.host.query(&n[2..], v.fields().unwrap())?;
                 if n == "a!queryrecordbyidentifier" { return Ok(r.rows.into_iter().next().unwrap_or(Value::Null)); }

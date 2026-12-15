@@ -30,6 +30,7 @@ pub fn object(s: &Spec) -> Result<(String, String, String)> {
             let (ed, custom) = if s.kind == "interface" { ("interface", "\n        <isCustom>false</isCustom>") } else { ("legacy", "") };
             (u.clone(), format!("content/{u}.xml"), content(s.kind, format!("\n        <definition>{}</definition>{p}\n        <preferredEditor>{ed}</preferredEditor>\n        <offlineEnabled>false</offlineEnabled>{custom}", esc(s.expression))))
         }
+        "processReport" => { let body = format!("\n        {}", report_data(&serde_json::json!([{ "id": 0, "name": "Task", "expr": "tp!name" }, { "id": 1, "name": "Process", "expr": "pp!name" }, { "id": 2, "name": "Received", "expr": "tp!starttime" }, { "id": 3, "name": "Due", "expr": "tp!deadline" }, { "id": 4, "name": "Task ID", "expr": "tp!id" }]), true)?); (u.clone(), format!("content/{u}.xml"), content("report", body)) }
         "constant" => {
             let (ns, t) = split_type(s.ty);
             let val = if t.ends_with("?list") { s.values.iter().map(|x| format!("<el>{}</el>", esc(x))).collect() } else { esc(s.values.first().map_or("", |x| x)) };
@@ -203,6 +204,31 @@ fn portals_round_trip() {
     assert_eq!(o.data["pages"][0], serde_json::json!({ "name": "Apply & go", "url": "form", "target": "i-1" }));
     assert!(portal("p", "J", "", &serde_json::json!({ "urlStub": "Bad Url" })).is_err());
     assert!(portal("p", "J", "", &serde_json::json!({ "urlStub": "ok", "pages": [{ "name": "A", "url": "a", "target": "x" }, { "name": "B", "url": "a", "target": "y" }] })).is_err());
+}
+
+/// A process report's `<reportData>`: a task report with these columns, of open tasks only or of every task.
+/// Columns are `{ id, name, expr }`; they're read back as c0, c1 and so on by their id.
+pub fn report_data(cols: &serde_json::Value, open: bool) -> Result<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut body = String::new();
+    for c in cols.as_array().into_iter().flatten() {
+        let id = c["id"].as_i64().unwrap_or(-1);
+        if id < 0 || !seen.insert(id) { bail!("Each column needs its own number") }
+        let (n, e) = (c["name"].as_str().unwrap_or("").trim(), c["expr"].as_str().unwrap_or("").trim());
+        if n.is_empty() { bail!("Each column needs a name") }
+        if e.is_empty() { bail!("Column {n} needs an expression") }
+        body.push_str(&format!("\n                    <column><drillPath><enabled>false</enabled></drillPath><expression>={}</expression><formatToken>string</formatToken><group>false</group><lastFormatToken>string</lastFormatToken><localId>{id}</localId><name>{}</name><show>{}</show></column>", esc(e), esc(n), c["show"] != false));
+    }
+    if body.is_empty() { bail!("A report needs a column") }
+    Ok(format!("<reportData>\n            <metadata>\n                <baseFilters><runningFilter><apply>{open}</apply></runningFilter></baseFilters>\n                <batchSize>25</batchSize>\n                <columns>{body}\n                </columns>\n                <contextType>0</contextType><quickFilters/><recursive>false</recursive><sortColumnLocalId>0</sortColumnLocalId><sortOrder>1</sortOrder><startIndex>0</startIndex><type>2</type>\n            </metadata>\n            <display><displayType>0</displayType></display>\n        </reportData>"))
+}
+
+#[test]
+fn process_reports_round_trip() {
+    let (u, p, x) = object(&Spec { kind: "processReport", name: "My Tasks", description: "", parent: "", expression: "", ty: "", values: &[], params: &[], url: "", method: "" }).unwrap();
+    let o = crate::parse_object(&p, &x).unwrap();
+    assert_eq!((o.uuid.as_str(), o.kind.as_str(), o.data["columns"][1]["expr"].as_str(), &o.data["openOnly"]), (u.as_str(), "processReport", Some("pp!name"), &serde_json::json!(true)));
+    assert!(report_data(&serde_json::json!([{ "id": 0, "name": "A", "expr": "1" }, { "id": 0, "name": "B", "expr": "2" }]), true).is_err());
 }
 
 pub fn data_store_path(uuid: &str) -> String { format!("dataStore/{uuid}.xml") }

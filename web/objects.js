@@ -393,6 +393,32 @@ async function portalEditor(st, body) {
   fill(body, h('div', { class: 'stage flat alone' }, h('div', { class: 'form-col' }, box)));
 }
 
+// ---- Process reports: tasks, with a column per expression, read with a!queryProcessAnalytics ----
+
+function processReport(st, body) {
+  const { o } = st, ro = !st.can; let rep = { columns: structuredClone(o.data.columns || []), openOnly: o.data.openOnly !== false };
+  const put = () => { st.extra = { report: rep }; st.touch(); record(); }, record = track(st, () => rep, v => { rep = v; st.extra = { report: rep }; draw(); });
+  st.reload = true;
+  const VARS = [['tp!name', 'Task name'], ['tp!id', 'Task ID'], ['tp!status', 'Status: 0 assigned, 1 accepted, 2 completed'], ['tp!assignees', 'Assigned to'], ['tp!owner', 'Accepted by'], ['tp!starttime', 'Received'], ['tp!deadline', 'Due'], ['tp!completedtime', 'Completed'], ['pp!name', 'Process name'], ['pp!id', 'Process ID'], ['pp!initiator', 'Started by'], ['pp!starttime', 'Process started'], ['pv!…', 'A process variable']];
+  const box = h('div', {}), out = h('div', {});
+  const preview = act(async () => { fill(out, h('p', { class: 'muted' }, 'Loading…')); if (st.dirty) { fill(out, h('p', { class: 'muted' }, 'Save to preview the report.')); return; } const r = await api('POST', 'studio/test', { expression: `a!queryProcessAnalytics(report: "${o.uuid}", query: a!query(pagingInfo: a!pagingInfo(1, 10)))` }); const v = r.value || {}, cols = rep.columns; fill(out, (v.data || []).length ? table(cols.map(c => c.name), v.data.map(row => cols.map(c => { const x = row['c' + c.id]; return x == null ? '' : typeof x === 'object' ? JSON.stringify(x) : String(x); }))) : h('p', { class: 'muted' }, 'You have no tasks this report shows.')); });
+  const constant = async () => {
+    const home = st.app ? await api('GET', 'studio/objects/' + enc(st.app)) : null, prefix = home?.data?.prefix || '', n = input(`${prefix ? prefix + '_' : ''}${o.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '')}_REPORT`);
+    dialog('Make a constant for ' + o.name, [field('Name', n, 'Letters, numbers and _'), h('p', { class: 'muted' }, 'Interfaces pass it to a!queryProcessAnalytics as the report.')], [['Cancel', () => {}], ['Make it', async () => {
+      const r = await api('POST', 'studio/objects', { kind: 'constant', name: n.value.trim(), app: st.app || '', type: 'Document', value: [o.uuid] });
+      toast(`Made cons!${n.value.trim()}`); window.open('/suite/design/object/' + enc(r.uuid), '_blank', 'noopener');
+    }, 'primary']]);
+  };
+  const draw = () => fill(box,
+    sec('Tasks', null, h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: rep.openOnly, disabled: ro, onchange: e => { rep.openOnly = e.target.checked; put(); } }), 'Only tasks still open'), h('p', { class: 'muted' }, 'Each person sees the tasks assigned to them or their groups.')),
+    sec('Columns', ['Read as c0, c1 and so on by their number. Use ', VARS.map(([k, l], i) => [i ? ', ' : '', h('code', { title: l }, k)]), '.'],
+      table(['Number', 'Name', 'Expression', ''], rep.columns.map((c, i) => [h('code', {}, 'c' + c.id), input(c.name, { 'aria-label': `Name of column ${i + 1}`, readonly: ro, oninput: e => { c.name = e.target.value; put(); } }), h('div', { class: 'grow' }, exprEditor(c.expr, { label: `Expression of column ${i + 1}`, readonly: ro, compact: true, onchange: v => { c.expr = v; put(); } }).el), !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${c.name || 'column'}`, onclick: () => { rep.columns.splice(i, 1); put(); draw(); } }, icon('trash'))])),
+      !ro && btn('Add column', () => { rep.columns.push({ id: Math.max(-1, ...rep.columns.map(c => c.id)) + 1, name: '', expr: 'tp!name' }); put(); draw(); }, 'small')),
+    sec('Use it', 'In an interface: a!queryProcessAnalytics(report: cons!YOUR_REPORT, query: a!query(…)) returns a page of rows, with filters and sorting on the column numbers.', h('div', { class: 'row' }, st.can && btn('Make constant', constant, 'small'), btn('Preview my tasks', preview, 'small')), out));
+  draw();
+  fill(body, h('div', { class: 'stage flat alone' }, h('div', { class: 'form-col' }, box)));
+}
+
 // ---- Everything else ----
 
 async function other(st, body, note) {
@@ -402,6 +428,7 @@ async function other(st, body, note) {
   if (o.kind === 'dataStore') return dataStore(st, body);
   if (o.kind === 'tempoFeed') return feed(st, body);
   if (o.kind === 'portal') return portalEditor(st, body);
+  if (o.kind === 'processReport') return processReport(st, body);
   if (o.kind === 'group') return fill(body, pad(h('p', {}, 'Members are managed in the ', h('a', { href: '/suite/admin/groups' }, 'admin console'), ', under Groups.')));
   fill(body, pad(h('p', { class: 'notice' }, note || 'Designer can’t edit this type of object in detail yet. It is kept exactly as imported, and you can change its name, description and security.')));
 }

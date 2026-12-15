@@ -176,6 +176,8 @@ def studio(g, url, tag, shot, done):
     g.get_by_role("button", name="Edit swim lanes").click(); press("Add lane"); dlg().get_by_label("Name of lane 1").fill("Managers"); press("Add lane"); dlg().get_by_label("Name of lane 2").fill("Staff"); press("Done")
     expect(g.locator(".lane")).to_have_count(2); expect(g.locator(".lane-label").first).to_contain_text("Managers"); shot(g, "designer-lanes"); done("swim lanes are added and drawn")
 
+    create("Process Report", f"{tag} My Tasks"); expect(g.get_by_label("Expression of column 1").first).to_be_visible(); expect(g.get_by_text("c4", exact=True)).to_be_visible(); shot(g, "designer-process-report"); done("a process report is made with starting columns")
+
     # Constant and site
     create("Constant", f"{tag}_LIMIT", Type="Integer"); g.get_by_label("Value", exact=True).fill("12"); save(); expect(g.get_by_label("Value", exact=True)).to_have_value("12")
     value = g.get_by_label("Value", exact=True)

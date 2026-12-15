@@ -196,6 +196,58 @@ impl<'a> PHost<'a> {
         }
         Ok(rows.len())
     }
+    /// A process report over this person's tasks: one row per task, with the report's columns as c0, c1 and so on.
+    fn process_report(&self, a: &Fields) -> R<QueryResult> {
+        let rid = match arg(a, "report") { Value::Obj(o) => o.id.clone(), v => v.to_text() };
+        let o = self.reg.get(&rid).filter(|o| o.kind == "processReport").ok_or_else(|| ExprError::new("Choose a process report"))?;
+        if level(&self.reg, &self.user, &o) < Level::Viewer { return err(format!("You don't have permission to see {}", o.name)) }
+        let open = o.data["openOnly"] != false;
+        let models: Vec<String> = arg(a, "contextProcessModels").items().iter().map(|m| match m { Value::Obj(x) => x.id.clone(), v => v.to_text() }).filter(|m| !m.is_empty()).collect();
+        let groups: Vec<String> = self.user.groups.iter().cloned().collect();
+        let rows = self.c.borrow_mut().query("select t.id,t.name,t.status,t.created_at,t.deadline,t.owner,t.completed_at,p.id,p.name,p.initiator,p.started_at,p.model,p.pvs,p.status,
+            (select coalesce(array_agg(x.kind||':'||x.id), '{}') from pp_task_assignee x where x.task=t.id)
+            from pp_task t join pp_process p on p.id=t.process
+            where ($3 or t.status in ('assigned','accepted')) and (cardinality($4::text[]) = 0 or p.model = any($4))
+            and (lower(t.owner)=lower($1) or exists (select 1 from pp_task_assignee x where x.task=t.id and ((x.kind='user' and lower(x.id)=lower($1)) or (x.kind='group' and x.id=any($2)))))
+            order by t.id desc limit 5000", &[&self.user.username, &groups, &!open, &models]).map_err(records::db)?;
+        let cols: Vec<(i64, String)> = o.data["columns"].as_array().into_iter().flatten().map(|c| (c["id"].as_i64().unwrap_or(0), c["expr"].as_str().unwrap_or("").to_string())).collect();
+        let ctx = papillon_expr::Ctx::new(self);
+        let at = |t: chrono::DateTime<chrono::Utc>| Value::DateTime(t.naive_utc());
+        let mut data = vec![];
+        for r in &rows {
+            let status = match r.get::<_, String>(2).as_str() { "accepted" => 1, "completed" => 2, "cancelled" => 3, _ => 0 };
+            let people: Vec<Value> = r.get::<_, Vec<String>>(14).iter().filter_map(|x| x.split_once(':')).map(|(k, i)| Value::obj(k, i)).collect();
+            let env = papillon_expr::Env::root();
+            let owner = r.get::<_, Option<String>>(5).map_or(Value::Null, |u| Value::obj("user", u));
+            for (k, v) in [("id", Value::Int(r.get(0))), ("name", Value::text(r.get::<_, String>(1))), ("status", Value::Int(status)), ("starttime", at(r.get(3))), ("deadline", r.get::<_, Option<chrono::DateTime<chrono::Utc>>>(4).map_or(Value::Null, at)), ("owner", owner), ("assignees", Value::list(people)), ("completedtime", r.get::<_, Option<chrono::DateTime<chrono::Utc>>>(6).map_or(Value::Null, at)), ("priority", Value::Int(1))] { env.set("tp", k, v); }
+            for (k, v) in [("id", Value::Int(r.get(7))), ("name", Value::text(r.get::<_, String>(8))), ("initiator", Value::obj("user", r.get::<_, String>(9))), ("starttime", at(r.get(10))), ("pm", Value::obj("processModel", r.get::<_, String>(11))), ("status", Value::text(r.get::<_, String>(13)))] { env.set("pp", k, v); }
+            if let Some(m) = r.get::<_, serde_json::Value>(12).as_object() { for (k, v) in m { env.set("pv", k, Value::from_json(v)); } }
+            let mut f = Fields::new();
+            for (id, e) in &cols {
+                // Appian's task_status() is the task's status code
+                let e = e.replace("task_status()", "tp!status");
+                let v = if e.trim().is_empty() { Value::Null } else { ctx.run(&e, &env).unwrap_or(Value::Null) };
+                f.insert(format!("c{id}"), v);
+            }
+            data.push((r.get::<_, i64>(0), f));
+        }
+        // Filters, sorting and paging from the query, on the columns
+        let q = arg(a, "query").clone();
+        let keep = |f: &Fields, x: &Value| -> bool { report_filter(f, x) };
+        for k in ["logicalExpression", "filter", "filters"] { if let Some(x) = q.field(k).filter(|x| !x.is_empty()).cloned() { data.retain(|(_, f)| keep(f, &x)); } }
+        let p = q.field("pagingInfo").cloned().unwrap_or(Value::Null);
+        let sort = p.field("sort").map(|s| s.items()).unwrap_or_default();
+        let sort = if sort.is_empty() { o.data["sortColumn"].as_str().filter(|c| !c.is_empty()).map(|c| vec![Value::map([("field".to_string(), Value::text(format!("c{c}"))), ("ascending".to_string(), Value::Bool(o.data["ascending"] != false))].into_iter().collect())]).unwrap_or_default() } else { sort };
+        for s_ in sort.iter().rev() {
+            let (fld, up) = (s_.field("field").map(|v| v.to_text()).unwrap_or_default(), s_.field("ascending").is_some_and(|v| v.truthy()));
+            data.sort_by(|x, y| { let o = papillon_expr::value::compare(x.1.get(&fld).unwrap_or(&Value::Null), y.1.get(&fld).unwrap_or(&Value::Null)).unwrap_or(std::cmp::Ordering::Equal); if up { o } else { o.reverse() } });
+        }
+        let total = data.len() as i64;
+        let start = p.field("startIndex").and_then(|v| v.int()).unwrap_or(1).max(1);
+        let batch = p.field("batchSize").and_then(|v| v.int()).unwrap_or(25);
+        let page: Vec<(i64, Fields)> = data.into_iter().skip((start - 1) as usize).take(if batch < 0 { usize::MAX } else { batch as usize }).collect();
+        Ok(QueryResult { ids: page.iter().map(|x| Value::Int(x.0)).collect(), rows: page.into_iter().map(|x| Value::map(x.1)).collect(), total, start, batch, sort: Value::list(sort) })
+    }
     /// Emails people about a task, with a link to it. Nobody with an address is not an error: there's no one to tell.
     fn task_mail(&self, task: i64, to: &[Value], subject: &str, text: &str) -> R<()> {
         let base = self.app.cfg.get("server.url").trim_end_matches('/').to_string();
@@ -297,6 +349,7 @@ impl Host for PHost<'_> {
     fn user(&self) -> String { self.user.username.clone() }
     fn query(&self, kind: &str, a: &Fields) -> R<QueryResult> {
         self.step(|| {
+            if kind == "queryprocessanalytics" { return self.process_report(a) }
             if kind == "queryentity" { let t = self.entity(arg(a, "entity"))?; let q = arg(a, "query").fields().cloned().unwrap_or_default(); return records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &records::Guards::new()) }
             let t = self.record_table(arg(a, "recordType"))?;
             let mut q = a.clone();
@@ -624,4 +677,32 @@ fn translation_locale_and_fallback() {
     assert_eq!(fr.field("hello").unwrap().to_text(), "Salut");
     assert_eq!(fr.field("bye").unwrap().to_text(), "Bye");
     assert_eq!(translations(&data, "").field("hello").unwrap().to_text(), "Hello");
+}
+
+/// Whether a report row passes a query filter or logical expression on its columns.
+fn report_filter(f: &Fields, x: &Value) -> bool {
+    match x {
+        Value::List(l) => l.iter().all(|y| report_filter(f, y)),
+        _ if x.field("#t").map(|t| t.to_text()).as_deref() == Some("queryLogicalExpression") || x.field("operator").is_some() && x.field("field").is_none() => {
+            let skip = x.field("ignoreFiltersWithEmptyValues").is_some_and(|v| v.truthy());
+            let parts: Vec<Value> = ["filters", "logicalExpressions"].iter().flat_map(|k| x.field(k).map(|v| v.items()).unwrap_or_default()).filter(|y| !(skip && y.field("value").is_some_and(|v| v.is_empty()) && y.field("field").is_some())).collect();
+            match x.field("operator").map(|o| o.to_text().to_uppercase()).as_deref() { Some("OR") => parts.is_empty() || parts.iter().any(|y| report_filter(f, y)), Some("NAND") => !parts.iter().all(|y| report_filter(f, y)), _ => parts.iter().all(|y| report_filter(f, y)) }
+        }
+        _ => {
+            if x.field("applyWhen").is_some_and(|w| !w.truthy()) { return true }
+            let col = f.get(&x.field("field").map(|v| v.to_text()).unwrap_or_default()).cloned().unwrap_or(Value::Null);
+            let v = x.field("value").cloned().unwrap_or(Value::Null);
+            let (a, b) = (col.to_text().to_lowercase(), v.to_text().to_lowercase());
+            let cmp = || papillon_expr::value::compare(&col, &v);
+            use std::cmp::Ordering::*;
+            match x.field("operator").map(|o| o.to_text().to_lowercase()).unwrap_or_default().as_str() {
+                "=" => cmp() == Some(Equal), "<>" => cmp() != Some(Equal), "<" => cmp() == Some(Less), ">" => cmp() == Some(Greater), "<=" => matches!(cmp(), Some(Less | Equal)), ">=" => matches!(cmp(), Some(Greater | Equal)),
+                "in" => v.items().iter().any(|y| papillon_expr::value::compare(&col, y) == Some(Equal)), "not in" => !v.items().iter().any(|y| papillon_expr::value::compare(&col, y) == Some(Equal)),
+                "is null" => col.is_empty(), "not null" => !col.is_empty(),
+                "starts with" => a.starts_with(&b), "ends with" => a.ends_with(&b), "includes" | "search" => a.contains(&b), "not includes" => !a.contains(&b),
+                "between" => { let i = v.items(); i.len() == 2 && matches!(papillon_expr::value::compare(&col, &i[0]), Some(Greater | Equal)) && matches!(papillon_expr::value::compare(&col, &i[1]), Some(Less | Equal)) }
+                _ => false,
+            }
+        }
+    }
 }
