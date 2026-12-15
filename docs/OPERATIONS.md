@@ -16,7 +16,7 @@ PostgreSQL is the part to make highly available. Use a managed service or your u
 ## Install
 
 **Containers**: `cd deploy && ./make-secrets.sh && podman compose up -d --build` starts two nodes behind HAProxy with PostgreSQL.
-**Kubernetes**: `deploy/kubernetes.yaml` has web and engine deployments with probes and a disruption budget. The file has been checked for syntax only, not applied to a cluster.
+**Kubernetes**: `deploy/kubernetes.yaml` has web and engine deployments with probes and a disruption budget. `tests/kubernetes.sh` applies it to a local [kind](https://kind.sigs.k8s.io) cluster, deploys an application and rolls out a new version while requests keep arriving. It has not run on a production cluster yet.
 **A server**: `deploy/papillon.service` has the steps in its header. Build with `cargo build --release`.
 
 On a server:
@@ -81,6 +81,8 @@ The rules for Papillon's own passwords are settings: `password.min-length`, `log
 | `/metrics` | Prometheus format |
 
 Logs are in `logs/`: `server.log`, `audit.csv` (sign-ins and administrative actions) and `deployments.csv`. `papillon logs audit -f` follows one. Alert on processes stopped by an error: they wait for someone to press **Try again** in the admin console.
+
+`papillon_nodes` counts nodes as `up`, `stopped` or `down`. Alert on `down`: a node stopped answering without shutting down. A node that shuts down cleanly leaves the list, unless `topology.xml` names it, so it shows as stopped. Nodes that stop answering leave after `node.forget-hours` (24), unless `topology.xml` names them. That keeps Kubernetes, which names every new pod differently, from filling the list.
 
 ## Restart without interruption
 

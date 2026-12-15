@@ -20,7 +20,7 @@ Order within a section is roughly by value.
 - [ ] A trusted certificate authority for LDAP and OpenID providers with private certificates
 - [ ] Database scripts, plug-ins and admin console settings in deployments
 - [ ] Comparing two environments, and deploying straight from one to another
-- [ ] Apply the Kubernetes manifests to a real cluster, then a Helm chart or operator
+- [ ] Run on a production Kubernetes cluster with a real ingress (tested on a local kind cluster so far), then a Helm chart or operator
 - [ ] Documents in object storage instead of the database
 - [ ] Automatic clean-up of finished processes, old screens and old versions
 - [ ] Changing settings from the admin console

@@ -44,7 +44,11 @@ pub fn serve() -> Result<()> {
     let r = rt.block_on(web::serve(app, &addr));
     app.draining.store(true, Ordering::SeqCst);
     for w in workers { let _ = w.join(); }
-    if let Ok(mut c) = app.pool.get() { let _ = c.execute("update pp_node set seen_at='epoch' where name=$1", &[&app.cfg.node()]); }
+    // A node topology.xml expects shows as stopped. Any other leaves the list: Kubernetes never reuses a pod's name.
+    if let Ok(mut c) = app.pool.get() {
+        let q = if app.cfg.topology.nodes.iter().any(|t| t.name == app.cfg.node()) { "update pp_node set seen_at='epoch' where name=$1" } else { "delete from pp_node where name=$1" };
+        let _ = c.execute(q, &[&app.cfg.node()]);
+    }
     app.log.info("stopped");
     r
 }
@@ -73,7 +77,10 @@ fn first_admin(app: &App) -> Result<()> {
     Ok(())
 }
 fn beat(app: &App) -> Result<()> {
-    app.pool.get()?.execute("insert into pp_node values ($1,$2,$3,$4,now(),now()) on conflict (name) do update set address=$2, roles=$3, version=$4, seen_at=now(), started_at=case when $5 then now() else pp_node.started_at end",
+    let mut c = app.pool.get()?;
+    let expected: Vec<&str> = app.cfg.topology.nodes.iter().map(|t| t.name.as_str()).collect();
+    c.execute("delete from pp_node where seen_at > 'epoch' and seen_at < now() - make_interval(hours => $1) and not name = any($2)", &[&(app.cfg.int("node.forget-hours").clamp(1, 100_000) as i32), &expected])?;
+    c.execute("insert into pp_node values ($1,$2,$3,$4,now(),now()) on conflict (name) do update set address=$2, roles=$3, version=$4, seen_at=now(), started_at=case when $5 then now() else pp_node.started_at end",
         &[&app.cfg.node(), &format!("{}:{}", config::hostname(), app.cfg.get("server.port")), &app.cfg.get("node.roles"), &env!("CARGO_PKG_VERSION"), &!STARTED.swap(true, Ordering::SeqCst)])?;
     Ok(())
 }
