@@ -195,6 +195,37 @@ dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; ma
 @media (max-width: 760px) { .site-bar { flex-wrap: wrap; gap: 0 10px; } .site-root .site-bar nav { order: 5; flex: 1 0 100%; justify-content: flex-start; } .site-bar nav :is(a, button) { min-height: 46px; } .site-logo { flex: 1; min-height: 52px; min-width: 0; } .s-side { flex-direction: column; } .site-root .s-side .site-bar { width: auto; height: auto; position: static; flex-direction: row; padding: 0 12px; } .s-side nav { flex-direction: row; } .s-side nav :is(a, button) { width: auto; } .s-side .menu > div { left: auto; right: 0; top: 100%; bottom: auto; } .site-body > main { padding: 16px; } .over-grid { grid-template-columns: 1fr; } }
 .grid-tools .seg2 { margin-left: auto; }
 dialog.dialog[class*=br-] .btn.primary { color: var(--accent-ink, #fff); }
+.signin a.btn { display: flex; justify-content: center; text-decoration: none; margin-bottom: 8px; } .signin .or { text-align: center; margin: 6px 0 4px; }
+label.check { display: flex; gap: 8px; align-items: center; margin: 8px 0; } fieldset { border: 1px solid var(--line); border-radius: var(--r); margin: 12px 0; padding: 8px 12px; } fieldset .checks { max-height: 180px; margin-top: 4px; }
+.gauge { display: inline-flex; align-items: center; gap: 8px; } .gauge-track { fill: none; stroke: var(--line); stroke-width: 9; } .gauge-fill { fill: none; stroke-width: 9; stroke-linecap: round; transition: stroke-dasharray .3s; } .gauge-main { font-size: 17px; font-weight: 600; fill: currentColor; } .gauge-sub { font-size: 9px; fill: var(--muted, #666); } .gauge-icon { font-size: 1.6rem; }
+.sign { display: grid; gap: 8px; max-width: 480px; } .sign-pad { width: 100%; height: auto; border: 1px dashed var(--line); border-radius: 6px; background: #fff; touch-action: none; cursor: crosshair; }
+
+/* Data type fields */
+.dt-fields { width: 100%; border-collapse: collapse; margin-bottom: 10px; } .dt-fields th { text-align: left; font-weight: 560; color: var(--muted); font-size: .85rem; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.dt-fields td { padding: 4px 6px; vertical-align: middle; } .dt-fields td:first-child input, .dt-fields select { width: 100%; } .dt-fields td:nth-child(3), .dt-fields td:nth-child(4) { text-align: center; width: 48px; } .dt-fields .acts { white-space: nowrap; width: 1%; }
+
+/* User filters above record lists */
+.user-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; } .user-filters select { width: auto; min-height: 32px; padding: 4px 28px 4px 9px; }
+.user-filters .on, .uf.on summary { border-color: var(--accent); } .uf { position: relative; } .uf summary { list-style: none; cursor: pointer; border: 1px solid var(--line); border-radius: var(--r); padding: 5px 10px; background: var(--card); }
+.uf summary::-webkit-details-marker { display: none; } .uf-pop { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; min-width: 200px; max-height: 320px; overflow: auto; background: var(--card); border: 1px solid var(--line); border-radius: var(--r); box-shadow: 0 6px 20px rgb(28 26 39 / .14); padding: 8px 10px; display: grid; gap: 4px; }
+
+/* Others editing the same object */
+.ed-people { display: inline-flex; gap: 6px; margin-right: 10px; } .ed-people .chip { font-size: .85rem; } .ed-people .chip.warn { background: #fdf0d9; color: #7a4a00; }
+.ed-newer:empty { display: none; } .ed-newer .notice { margin: 8px 16px; align-items: center; gap: 12px; }
+.uf-range { display: inline-flex; align-items: center; gap: 6px; } .uf-range input { padding: 4px 6px; } .uf-range.on input { border-color: var(--accent, #6b4fbb); }
+.news .entry .msg { white-space: pre-wrap; margin: 8px 0; } .news .comments { list-style: none; padding: 0 0 0 12px; border-left: 3px solid var(--line, #ddd); margin: 8px 0; } .news .comments li { margin: 4px 0; } .news form textarea { flex: 1; }
+.portal { max-width: 1100px; margin: 0 auto; padding: 24px; } .portal-top nav a { margin-left: 16px; }
+.overdue { color: var(--danger, #b42318); font-weight: 600; }
+.flow.exception { stroke-dasharray: 6 4; stroke: #b54708; fill: none; } .card.esc { padding: 10px 12px; margin: 8px 0; }
+.node-box .row.line input.short { width: 90px; flex: none; } .node-box .row.line select { flex: none; width: auto; } .node-box .row.line { white-space: nowrap; }
+.lane-label { font-size: 12px; font-weight: 600; fill: #374151; } .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; vertical-align: middle; } ul.plain { list-style: none; padding: 0; margin: 4px 0; }
+
+.qb h3{margin:14px 0 6px;font-size:14px}
+.qb .row{display:flex;gap:8px;align-items:center;margin:4px 0}
+.qb .row .grow{flex:1}
+.qb-fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:2px 12px;max-height:180px;overflow:auto}
+.qb-code{background:var(--soft);border:1px solid var(--line);padding:8px;border-radius:var(--r);font-size:12px;white-space:pre;overflow:auto;max-height:220px}
+.qb .row input.short{width:90px;flex:none}
 /* Added to Papillon's own styles in the browser sample */
 .sample-start { flex: 1; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; text-align: center; min-height: 100vh; }
 .sample-bar { position: fixed; left: 14px; bottom: 14px; z-index: 60; font-size: 13.5px; }
@@ -202,3 +233,5 @@ dialog.dialog[class*=br-] .btn.primary { color: var(--accent-ink, #fff); }
 .sample-bar > div { position: absolute; left: 0; bottom: calc(100% + 8px); width: min(320px, calc(100vw - 28px)); padding: 14px; display: grid; gap: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 30px rgb(28 26 39 / .25); }
 .sample-bar .who { display: grid; gap: 4px; } .sample-bar .who button { text-align: left; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: none; } .sample-bar .who button:hover { background: var(--soft); } .sample-bar .who [aria-current] { border-color: var(--wing); background: #fdf1e4; }
 .sample-bar footer { display: flex; gap: 16px; align-items: center; } .sample-bar footer button { margin-right: auto; padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; background: none; }
+.sample-bar .who h3 { margin: 8px 0 2px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted, #6b6880); } .sample-bar .who h3:first-child { margin-top: 0; }
+.sample-bar > div { max-height: calc(100vh - 80px); overflow-y: auto; }

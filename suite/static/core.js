@@ -142,13 +142,18 @@ export function shell(active, body, title, cls = '') {
   const u = session.user;
   const tab = (p, l, k) => { const a = link(p, l); if (active === k) a.setAttribute('aria-current', 'page'); return a; };
   mount([h('header', { class: 'top' }, h('a', { class: 'brand', href: '/papillon/suite/', onclick: e => { e.preventDefault(); go('/papillon/suite/'); } }, h('img', { src: '/papillon/suite/static/logo.svg', alt: '' }), 'Papillon'),
-    h('nav', { 'aria-label': 'Main' }, tab('/papillon/suite/', 'Home', 'home'), u.role !== 'user' && tab('/papillon/suite/design', 'Designer', 'design'), u.role === 'admin' && tab('/papillon/suite/admin', 'Admin console', 'admin')), account()),
+    h('nav', { 'aria-label': 'Main' }, tab('/papillon/suite/', 'Home', 'home'), tab('/papillon/suite/news', 'News', 'news'), u.role !== 'user' && tab('/papillon/suite/design', 'Designer', 'design'), u.role === 'admin' && tab('/papillon/suite/admin', 'Admin console', 'admin')), account()),
   h('main', { class: cls }, body)], title);
 }
 const initials = n => n.split(/\s+/).filter(Boolean).map(w => w[0]).slice(0, 2).join('').toUpperCase();
 export function account() {
   const u = session.user;
-  return h('details', { class: 'menu' }, h('summary', { title: u.name }, h('span', { class: 'avatar me', 'aria-hidden': 'true' }, initials(u.name || u.username)), h('span', { class: 'sr' }, 'Your account: ', u.name)), h('div', { class: 'menu-list' }, h('div', { class: 'who' }, h('strong', {}, u.name), h('span', { class: 'muted' }, u.username)), h('button', { type: 'button', onclick: () => passwordBox() }, 'Change password'), h('button', { type: 'button', onclick: act(async () => { if (!canLeave()) return; guard = null; await api('POST', 'logout'); session.user = null; session.csrf = null; go('/papillon/suite/'); }) }, 'Sign out')));
+  return h('details', { class: 'menu' }, h('summary', { title: u.name }, h('span', { class: 'avatar me', 'aria-hidden': 'true' }, initials(u.name || u.username)), h('span', { class: 'sr' }, 'Your account: ', u.name)), h('div', { class: 'menu-list' }, h('div', { class: 'who' }, h('strong', {}, u.name), h('span', { class: 'muted' }, u.username)), h('button', { type: 'button', onclick: () => {
+    const locale = input(u.locale, { placeholder: 'fr_CA' });
+    dialog('Language', field('Locale', locale, 'Leave blank to use each translation set’s default.'), [['Cancel', () => {}], ['Save', async () => {
+      await api('POST', 'locale', { locale: locale.value.trim() }); u.locale = locale.value.trim(); toast('Language saved');
+    }, 'primary']]);
+  } }, 'Language'), h('button', { type: 'button', onclick: () => passwordBox() }, 'Change password'), h('button', { type: 'button', onclick: act(async () => { if (!canLeave()) return; guard = null; const r = await api('POST', 'logout'); session.user = null; session.csrf = null; if (r.redirect) location.href = r.redirect; else go('/papillon/suite/'); }) }, 'Sign out')));
 }
 document.addEventListener('click', e => document.querySelectorAll('details.menu[open]').forEach(d => { if (!d.contains(e.target) || e.target.closest('.menu-list')) d.open = false; }));
 
@@ -157,11 +162,17 @@ function passwordForm(done) {
   return h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { await api('POST', 'password', { old: o.value, new: p.value }); await done(); } catch (x) { err.textContent = x.message; } } }, field('Current password', o), field('New password', p, 'At least 10 characters'), err, h('button', { class: 'btn primary' }, 'Change password'));
 }
 function passwordBox() { const d = dialog('Change password', passwordForm(() => { d.close(); toast('Password changed. Other devices were signed out'); })); }
-function signIn() {
-  const u = input('', { autocomplete: 'username', required: true, autofocus: true }), p = input('', { type: 'password', autocomplete: 'current-password', required: true }), err = h('p', { class: 'error', role: 'alert' });
+async function signIn() {
+  // Single sign-on buttons first. ?signin=native always shows the password form, as in Appian
+  let o = { providers: [], passwords: true }; try { o = await api('GET', 'login/options'); } catch { /* show the form */ }
+  const q = new URLSearchParams(location.search), native = q.get('signin') === 'native', problem = q.get('signin-error'); q.delete('signin-error');
+  const back = location.pathname + (q.size ? '?' + q : ''), form = native || o.passwords || !o.providers.length;
+  if (problem) history.replaceState({}, '', back);
+  const u = input('', { autocomplete: 'username', required: true, autofocus: true }), p = input('', { type: 'password', autocomplete: 'current-password', required: true }), err = h('p', { class: 'error', role: 'alert' }, problem || '');
+  const sso = o.providers.map(x => h('a', { class: 'btn wide' + (form ? '' : ' primary'), href: `/papillon/suite/auth/oidc/${encodeURIComponent(x.id)}?back=${encodeURIComponent(back)}` }, 'Sign in with ' + x.name));
   mount(h('main', { class: 'signin' }, h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { const r = await api('POST', 'login', { username: u.value, password: p.value }); Object.assign(session, r); await start(); } catch (x) { err.textContent = x.message; p.value = ''; p.focus(); } } },
-    h('img', { src: '/papillon/suite/static/logo.svg', alt: '', width: 56 }), h('h1', {}, 'Papillon'), field('Username', u), field('Password', p), err, h('button', { class: 'btn primary wide' }, 'Sign in'))), 'Sign in');
-  u.focus();
+    h('img', { src: '/papillon/suite/static/logo.svg', alt: '', width: 56 }), h('h1', {}, 'Papillon'), sso, sso.length > 0 && form && h('p', { class: 'muted or' }, 'or'), form && [field('Username', u), field('Password', p)], err, form && h('button', { class: 'btn primary wide' }, 'Sign in'))), 'Sign in');
+  if (form) u.focus();
 }
 
 /** The parts of this page's address after /suite. The browser sample has a folder in front of it. */
@@ -179,5 +190,8 @@ export async function route() {
     return await (await import('./run.js')).open(seg);
   } catch (e) { if (e.code !== 401) { console.error(e); shell('', h('div', { class: 'oops' }, h('h1', {}, 'This page can’t be shown'), h('p', {}, e.message), btn('Go to Home', () => go('/papillon/suite/'))), 'Problem'); } }
 }
-async function start() { try { Object.assign(session, await api('GET', 'me')); } catch (e) { if (e.code !== 401) toast(e.message, true); session.user = null; } await route(); }
+async function start() {
+  // Portals are public: no one signs in
+  if (location.pathname.startsWith('/papillon/suite/portal/')) return (await import('./run.js')).portal();
+  try { Object.assign(session, await api('GET', 'me')); } catch (e) { if (e.code !== 401) toast(e.message, true); session.user = null; } await route(); }
 start();

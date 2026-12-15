@@ -2,7 +2,7 @@
 import { fill, h, api, icon, input, select, toast, dialog, field, undoStack, popMenu, splitter, ICONS, btn, brand, act as run } from './core.js';
 import { runScreen, text as plainText } from './render.js';
 import { pick, inputsPanel, testBox, defaults, typeName, enc, pane, handle } from './studio.js';
-import { exprEditor, quoted } from './expr.js';
+import { exprEditor, quoted, allNames } from './expr.js';
 import { PALETTE, PATTERNS, TEMPLATES, PARAMS, INSIDE, ACROSS, GROUP_NAMES, groupOf, human, title } from './components.js';
 import * as S from './source.js';
 
@@ -105,6 +105,9 @@ export async function designer(st, body) {
       ['section', 'Wrap in a section', () => act.wrap('a!sectionLayout(\n  label: "Section",\n  contents: {}\n)', 'contents')], ['card', 'Wrap in a card', () => act.wrap('a!cardLayout(\n  contents: {}\n)', 'contents')], ['times', 'Remove, but keep what’s inside', inside && n !== 'formLayout' && act.unwrap], null,
       ['code', 'Show in expression', act.code], ['external', 'Save as a new interface…', act.save], ['trash', 'Delete', act.remove, { danger: true, key: 'Del' }]]);
   }
+  // Property inputs commit on change. Match clicking Save, which blurs them first.
+  const saveKey = st.keys['ctrl+s'];
+  st.keys['ctrl+s'] = e => { if (props.contains(e.target) && e.target.matches('input')) e.target.blur(); return saveKey(e); };
   const key = f => e => { if (!designing() || !sel || e.target.closest?.('input,textarea,select,dialog,.ctx') || getSelection()?.toString()) return false; f(); return true; };
   if (!ro) Object.assign(st.keys, { 'ctrl+d': key(act.duplicate), delete: key(act.remove), backspace: key(act.remove), 'ctrl+c': key(act.copy), 'ctrl+x': key(act.cut), 'ctrl+v': key(act.paste), 'alt+arrowup': key(act.up), 'alt+arrowdown': key(act.down), 'ctrl+i': () => (data.querySelector('.add-input')?.click(), true) });
   Object.assign(st.keys, { escape: key(() => chain().length > 1 ? act.parent() : choose(null)), 'ctrl+m': () => (setMode(mode === 'code' ? 'design' : 'code'), true), 'ctrl+enter': () => (openTest(), true) });
@@ -204,6 +207,7 @@ export async function designer(st, body) {
     const one = ([k, kind]) => {
       const v = a[k], lit = S.literal(v), fx = n + k, plain = v == null || (kind === 'bool' ? typeof lit === 'boolean' : kind === 'num' ? typeof lit === 'number' : typeof lit === 'string'), id = 'p-' + k, name = human(k);
       if (kind?.item) { const l = items(k, kind); if (l) return l; kind = 'expr'; }
+      if (n === 'gridField' && k === 'userFilters' && !raw.has(fx)) { const p = userFilters(v); if (p) return row(id, name, p, !ro && h('button', { type: 'button', class: 'fx', title: 'Use an expression', 'aria-pressed': 'false', onclick: () => { raw.add(fx); drawProps(); } }, 'fx'), null, k); }
       if (k === 'choiceLabels') { const c = choices(a); if (c) return c; } if (k === 'choiceValues' && choices(a)) return null;
       if (k === 'showWhen') { const always = v == null && !raw.has(fx); return row(id, name, select([['1', 'Always show'], ['', 'Only show when…']], always ? '1' : '', { id, disabled: ro, onchange: e => { if (e.target.value) { raw.delete(fx); v == null ? drawProps() : set(k, null); } else { raw.add(fx); drawProps(); props.querySelector('[data-k=showWhen] textarea')?.focus(); } } }), null, !always && expr(k, v, name, 'ri!total > 100')); }
       const isRaw = kind === 'expr' || raw.has(fx) || !plain;
@@ -222,6 +226,20 @@ export async function designer(st, body) {
       const l = S.listItems(src, sel, k); if (!l) return null;
       return h('div', { class: 'prop', data: { k, n: human(k).toLowerCase() } }, h('div', { class: 'row' }, h('span', { class: 'lab' }, human(k)), !ro && h('button', { type: 'button', class: 'fx plain', 'aria-label': `Add to ${human(k)}`, title: 'Add', onclick: () => { const s = sel[0], r = S.insertInto(src, sel, k, kind.code); r && edit(r.src, s); } }, icon('plus'))),
         h('ul', { class: 'items' }, l.map((s, i) => { const x = S.args(src, s), m = S.callName(src, s), t = S.literal(x.label ?? x.text), go2 = () => choose(s), mv = by => () => { const keepSel = sel[0], r = S.move(src, s, by); r && edit(r.src, keepSel); }; return h('li', {}, h('button', { type: 'button', class: 'item', onclick: go2 }, title(m), ' ', h('span', { class: 'muted' }, t || (x.label ? x.label : i + 1))), !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Actions for ${title(m)} ${t || i + 1}`, onclick: e => popMenu(e.currentTarget, [['pencil', 'Edit', go2], ['copy', 'Duplicate', () => { const k2 = sel[0], r = S.insertBeside(src, s, S.copy(src, s)); r && edit(r.src, k2); }], ['arrow-up', 'Move up', i > 0 && mv(-1)], ['arrow-down', 'Move down', i < l.length - 1 && mv(1)], ['trash', 'Delete', () => edit(S.remove(src, s), sel[0]), { danger: true }]]) }, icon('dots'))); })), !l.length && h('p', { class: 'muted' }, 'None yet.'));
+    };
+    /** A grid of records: tick which of the record type's user filters it shows. Anything else stays an expression. */
+    const userFilters = v => {
+      const rt = /recordType!([^'".,(){}]+)/.exec(a.data || '')?.[1]?.trim(); if (!rt) return null;
+      const t = (v || '').trim(), on = new Set([...t.matchAll(/\.filters\.([^'",}]+?)['"]?\s*(?=[,}]|$)/g)].map(m => m[1].trim().toLowerCase()));
+      if (t && !/^(null|\{\s*\})$/.test(t) && !on.size) return null;
+      const box = h('div', { class: 'uf-pick' }, h('span', { class: 'muted' }, 'Loading…'));
+      allNames().then(all => {
+        const fs = all.find(x => x.kind === 'recordType' && x.name.toLowerCase() === rt.toLowerCase())?.filters || [];
+        if (!fs.length) return fill(box, h('p', { class: 'muted' }, `${rt} has no user filters. Add them on the record type's User Filters page.`));
+        const write = () => { const pick = [...box.querySelectorAll('input:checked')].map(x => quoted(`recordType!${rt}.filters.${x.value}`)); set('userFilters', pick.length ? `{${pick.join(', ')}}` : null); };
+        fill(box, fs.map(f => h('label', { class: 'one' }, h('input', { type: 'checkbox', value: f.name, checked: on.has(String(f.name).toLowerCase()), disabled: ro, onchange: write }), f.name)));
+      });
+      return box;
     };
     /** Fixed choices as a small table; computed ones stay expressions. */
     const choices = x => {

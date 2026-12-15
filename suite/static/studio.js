@@ -3,10 +3,10 @@ import { fill, $, h, api, mount, link, icon, go, dialog, field, input, select, b
 import { exprEditor, catalog, forgetNames } from './expr.js';
 import * as V from './views.js';
 
-export const KIND = { application: 'Application', rule: 'Expression Rule', interface: 'Interface', constant: 'Constant', decision: 'Decision', integration: 'Integration', connectedSystem: 'Connected System', recordType: 'Record Type', processModel: 'Process Model', site: 'Site', webApi: 'Web API', group: 'Group', groupType: 'Group Type', rulesFolder: 'Rule Folder', folder: 'Folder', processModelFolder: 'Process Model Folder', document: 'Document', dataStore: 'Data Store', datatype: 'Data Type', report: 'Report', tempoFeed: 'Feed', communityKnowledgeCenter: 'Knowledge Center' };
-const ICON = { application: 'shapes', rule: 'code', interface: 'form', constant: 'tag', decision: 'table', integration: 'plug', connectedSystem: 'server', recordType: 'drawer', processModel: 'flow', site: 'window', webApi: 'cloud', group: 'users', groupType: 'users', rulesFolder: 'folder', folder: 'folder', processModelFolder: 'folder', communityKnowledgeCenter: 'book', document: 'file', dataStore: 'database', datatype: 'list', report: 'bar-chart', tempoFeed: 'comment' };
+export const KIND = { portal: 'Portal', processReport: 'Process Report', application: 'Application', rule: 'Expression Rule', interface: 'Interface', constant: 'Constant', decision: 'Decision', integration: 'Integration', connectedSystem: 'Connected System', recordType: 'Record Type', processModel: 'Process Model', site: 'Site', webApi: 'Web API', group: 'Group', groupType: 'Group Type', rulesFolder: 'Rule Folder', folder: 'Folder', processModelFolder: 'Process Model Folder', document: 'Document', dataStore: 'Data Store', datatype: 'Data Type', report: 'Report', translationSet: 'Translation Set', tempoFeed: 'Feed', communityKnowledgeCenter: 'Knowledge Center' };
+const ICON = { portal: 'window', processReport: 'list', application: 'shapes', rule: 'code', interface: 'form', constant: 'tag', decision: 'table', integration: 'plug', connectedSystem: 'server', recordType: 'drawer', processModel: 'flow', site: 'window', webApi: 'cloud', group: 'users', groupType: 'users', rulesFolder: 'folder', folder: 'folder', processModelFolder: 'folder', communityKnowledgeCenter: 'book', document: 'file', dataStore: 'database', datatype: 'list', report: 'bar-chart', translationSet: 'table', tempoFeed: 'comment' };
 /** The New menu, in columns. A name without a kind is something Papillon can't create yet. */
-export const MAKE = [[['Data', ['recordType', 'Data Type']], ['Integration', ['connectedSystem', 'integration', 'webApi']]], [['User experience', ['interface', 'site', 'Portal', 'Report']], ['Logic', ['rule', 'decision', 'constant', 'Translation Set']]], [['Workflow', ['processModel']], ['Organization', ['document', 'folder', 'rulesFolder', 'processModelFolder', 'communityKnowledgeCenter', 'group']], ['Other', ['Data Store', 'Feed']]]];
+export const MAKE = [[['Data', ['recordType', 'datatype']], ['Integration', ['connectedSystem', 'integration', 'webApi']]], [['User experience', ['interface', 'site', 'report', 'processReport', 'portal']], ['Logic', ['rule', 'decision', 'constant', 'translationSet']]], [['Workflow', ['processModel']], ['Organization', ['document', 'folder', 'rulesFolder', 'processModelFolder', 'communityKnowledgeCenter', 'group']], ['Other', ['dataStore', 'tempoFeed']]]];
 export const enc = encodeURIComponent;
 export { exprEditor, catalog };
 export const objects = app => api('GET', 'studio/objects' + (app ? '?app=' + enc(app) : ''));
@@ -104,15 +104,22 @@ const HOLDS = { rule: ['rulesFolder'], interface: ['rulesFolder'], constant: ['r
 export async function tagChooser(on) { const all = await api('GET', 'studio/tags'), set = new Set(on), box = h('div', { class: 'row tight-wrap' }), draw = () => fill(box, all.map(t => h('button', { type: 'button', class: 'tag-chip', 'aria-pressed': String(set.has(t.id)), style: { '--tag': t.color }, onclick: () => { set.has(t.id) ? set.delete(t.id) : set.add(t.id); draw(); } }, t.name))); draw(); return { el: h('div', { class: 'f' }, h('div', { class: 'lbl' }, 'Tags'), box), get value() { return [...set]; } }; }
 /** Shown after an application is created: what was generated, and who can do what. */
 function reviewApp(r, p) { if (!r.made.length) return; dialog('Review Application Security', [h('p', {}, r.made.some(m => m.kind === 'group') ? ['Administrators of the application can change and secure everything in it. Users can see and use it. Add people to these groups in ', h('a', { href: '/papillon/suite/admin/groups', target: '_blank' }, 'Users'), '.'] : 'These folders were created. No groups were made, because only administrators can create them.'), table(['Generated', 'Type', 'Purpose'], r.made.map(m => [h('span', { class: 'nm' }, kindIcon(m.kind), `${p} ${m.name}`), KIND[m.kind], { Users: 'Viewer of the application and its objects', Administrators: 'Administrator of the application and its objects', 'Process Models': 'Save process models here', 'Rules & Constants': 'Save rules, interfaces and constants here', 'Knowledge Center': 'Holds document folders', Artifacts: 'Pictures and icons', 'Application Documentation': 'Documents about the application' }[m.name]]))], [['Done', () => {}, 'primary']], 'big'); }
-const SIMPLE = ['Text', 'Integer', 'Decimal', 'Boolean', 'Date', 'DateTime', 'Time', 'User'], REFS = { Group: 'group', Document: 'document', Folder: 'folder', ProcessModel: 'processModel', RecordType: 'recordType' };
+const SIMPLE = ['Text', 'Integer', 'Decimal', 'Boolean', 'Date', 'DateTime', 'Time', 'User'], REFS = { Group: 'group', Document: 'document', Folder: 'folder', ProcessModel: 'processModel', RecordType: 'recordType', TempoFeed: 'tempoFeed' };
 /** Creates an object, then shows its security unless a folder decides it, then opens it. */
 export async function createBox(kind, app, done) {
   const [all, mine, home] = await Promise.all([objects(), app ? objects(app) : [], app ? api('GET', 'studio/objects/' + enc(app)) : null]);
-  const prefix = home ? home.data.prefix || home.name.split(/\s+/).map(w => w[0]).join('').slice(0, 3).toUpperCase() : '', code = ['rule', 'interface', 'constant', 'decision', 'integration'].includes(kind);
+  const prefix = home ? home.data.prefix || home.name.split(/\s+/).map(w => w[0]).join('').slice(0, 3).toUpperCase() : '', code = ['rule', 'interface', 'constant', 'decision', 'integration', 'datatype', 'translationSet'].includes(kind);
   const n = input(prefix && kind !== 'application' ? prefix + (code ? '_' : ' ') : ''), desc = h('textarea', { rows: 2 }), parts = [field('Name', n, code ? 'Letters, numbers and _' : null), field('Description', desc)], get = {};
   const slug = () => n.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), follow = (e, f) => { const s = () => { if (!e.dataset.own) e.value = f(); }; n.addEventListener('input', s); e.addEventListener('input', () => { e.dataset.own = 1; }); s(); };
-  const inside = HOLDS[kind]; let inherits = () => false;
-  if (inside) { const here = all.filter(o => inside.includes(o.kind)), own = mine.filter(o => inside.includes(o.kind)), first = own.find(o => kind === 'document' ? o.kind === 'folder' : true) || own[0], must = kind === 'document', f = select([...(must ? [] : [['', kind === 'folder' ? 'No knowledge center' : 'No folder']]), ...here.map(x => [x.uuid, x.name])], ['rulesFolder'].includes(kind) ? '' : first?.uuid || ''); if (must && !here.length) return toast('Create a folder first. Documents are saved in folders', true); parts.push(field('Save In', f, 'The object gets its security from this folder')); get.parent = () => f.value; inherits = () => !!f.value && kind !== 'processModel'; }
+  const inside = HOLDS[kind]; let inherits = () => false, newFolder = null, madeFolder = null;
+  if (inside) { const here = all.filter(o => inside.includes(o.kind)), own = mine.filter(o => inside.includes(o.kind)), first = own.find(o => kind === 'document' ? o.kind === 'folder' : true) || own[0], must = kind === 'document', f = select([...(must ? [] : [['', kind === 'folder' ? 'No knowledge center' : 'No folder']]), ...here.map(x => [x.uuid, x.name])], ['rulesFolder'].includes(kind) ? '' : first?.uuid || ''); if (must) {
+      // Documents need a folder. If this application has none, one is made with the document
+      const nf = input((prefix ? prefix + ' ' : '') + 'Documents'), nfl = field('New folder', nf, 'Created in this application, with the document');
+      f.append(h('option', { value: '+' }, 'New folder…')); if (!own.length) f.value = '+';
+      const sync = () => { nfl.hidden = f.value !== '+'; }; f.addEventListener('change', sync);
+      parts.push(field('Save In', f, 'The document gets its security from this folder'), nfl); sync();
+      newFolder = () => f.value === '+' ? nf.value.trim() : null; get.parent = () => f.value === '+' ? '' : f.value; inherits = () => f.value !== '+';
+    } else { parts.push(field('Save In', f, 'The object gets its security from this folder')); get.parent = () => f.value; inherits = () => !!f.value && kind !== 'processModel'; } }
   let file = null; if (kind === 'document') { file = h('input', { type: 'file', onchange: () => { if (!n.value.trim() || n.value === prefix + ' ') n.value = (file.files[0]?.name || '').replace(/\.[^.]+$/, ''); } }); parts.unshift(field('File', file)); }
   if (kind === 'application') { const p = input('', { maxlength: 10 }), g = h('input', { type: 'checkbox', checked: true }), admin = session.user.role === 'admin'; follow(p, () => n.value.split(/\s+/).filter(Boolean).map(w => w[0]).join('').replace(/\W/g, '').slice(0, 3).toUpperCase()); parts.splice(1, 0, field('Prefix', p, 'Up to ten characters. Starts the name of every object, such as EQ_RequestForm')); parts.push(h('label', { class: 'one' }, g, admin ? 'Generate groups and folders to secure and organize objects' : 'Generate folders to organize objects'), !admin && h('p', { class: 'muted small' }, 'Only administrators can create groups. Ask one to set the application’s groups afterwards.')); get.prefix = () => p.value; get.generate = () => g.checked; }
   if (kind === 'constant') {
@@ -122,7 +129,7 @@ export async function createBox(kind, app, done) {
     get.type = () => t.value + (many.checked ? '?list' : ''); get.value = () => chosen ? [chosen.uuid] : many.checked ? v.value.split('\n').map(s => s.trim()).filter(Boolean) : v.value;
   }
   if (kind === 'recordType') { const p = input(), t = input(); follow(p, () => n.value.trim() ? n.value.replace(/y$/, 'ie') + 's' : ''); follow(t, () => n.value.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')); parts.push(field('Plural name', p), field('Database table', t, 'An existing table, or a new one to create')); get.plural = () => p.value || n.value + 's'; get.table = () => t.value; }
-  if (kind === 'site' || kind === 'webApi') { const u = input(); follow(u, slug); parts.push(field('Web address', u, kind === 'site' ? 'Follows /suite/sites/' : 'Follows /suite/webapi/')); get.url = () => u.value; }
+  if (kind === 'site' || kind === 'webApi' || kind === 'portal') { const u = input(); follow(u, slug); parts.push(field('Web address', u, kind === 'site' ? 'Follows /suite/sites/' : kind === 'portal' ? 'Follows /suite/portal/. Anyone with the address can open a published portal' : 'Follows /suite/webapi/')); get.url = () => u.value; }
   if (kind === 'webApi') { const m = select(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], 'GET'); parts.push(field('Method', m)); get.method = () => m.value; get.expression = () => 'a!httpResponse(\n  statusCode: 200,\n  headers: a!httpHeader(name: "Content-Type", value: "application/json"),\n  body: a!toJson(a!map(hello: "world"))\n)'; }
   if (kind === 'connectedSystem') { const b = input('', { type: 'url', placeholder: 'https://api.example.com/v1' }); parts.push(field('Base URL', b)); get.baseUrl = () => b.value; }
   if (kind === 'integration') { const c = select([['', 'None, enter an address'], ...all.filter(o => o.kind === 'connectedSystem').map(o => [o.uuid, o.name])], mine.find(o => o.kind === 'connectedSystem')?.uuid || ''); parts.push(field('Connected system', c)); get.connectedSystem = () => c.value; }
@@ -130,11 +137,15 @@ export async function createBox(kind, app, done) {
   dialog('Create ' + (KIND[kind] || kind), h('form', { onsubmit: e => e.preventDefault() }, parts), [['Cancel', () => {}], ['Create', async () => {
     const x = Object.fromEntries(Object.entries(get).map(([k, f]) => [k, f()])); let r;
     if (kind === 'application') { r = await api('POST', 'studio/apps', { name: n.value, description: desc.value, ...x }); forgetNames(); go('/papillon/suite/design/app/' + r.uuid); return void reviewApp(r, x.prefix || n.value); }
-    if (file) { if (!file.files[0]) throw new Error('Choose a file'); const f = new FormData(); f.append('file', file.files[0]); for (const [k, v] of Object.entries({ name: n.value, description: desc.value, app, parent: x.parent })) f.append(k, v); r = await api('POST', 'studio/documents', f); }
+    if (file && !file.files[0]) throw new Error('Choose a file');
+    if (newFolder && newFolder() !== null && !madeFolder) { if (!newFolder()) throw new Error('Name the new folder'); madeFolder = (await api('POST', 'studio/objects', { kind: 'folder', name: newFolder(), description: '', app })).uuid; }
+    if (madeFolder && newFolder() !== null) x.parent = madeFolder;
+    if (file) { const f = new FormData(); f.append('file', file.files[0]); for (const [k, v] of Object.entries({ name: n.value, description: desc.value, app, parent: x.parent })) f.append(k, v); r = await api('POST', 'studio/documents', f); }
     else r = await api('POST', 'studio/objects', { kind, name: n.value, description: desc.value, app, ...x });
     for (const g of tags.value) await api('POST', `studio/tags/${enc(g)}/objects`, { uuids: [r.uuid] });
     forgetNames(); toast(`${n.value} created`); const show = () => { done?.(r.uuid); if (!/older|Center|group|document/i.test(kind)) openObj({ uuid: r.uuid, kind }, app); };
-    if (inherits() || kind === 'group') show(); else securityBox(r.uuid, null, 'Review Object Security', show);
+    // A new folder has no security yet; the document takes the folder's
+    if (madeFolder && newFolder() !== null) securityBox(madeFolder, null, 'Review Folder Security', show); else if (inherits() || kind === 'group' || kind === 'datatype') show(); else securityBox(r.uuid, null, 'Review Object Security', show);
   }, 'primary']]); n.focus(); n.setSelectionRange(n.value.length, n.value.length);
 }
 export function duplicateBox(o, app, done) {
@@ -227,11 +238,24 @@ async function editor(id, app) {
   if (o.kind === 'application') return go('/papillon/suite/design/app/' + enc(id), true);
   const st = { o, app, dirty: false, can: o.level === 'editor' || o.level === 'admin', change: {}, extra: {}, keys: {}, center: h('div', { class: 'ed-center' }), tools: h('div', { class: 'ed-tools' }) }, again = () => editor(id, app);
   const mark = h('span', { class: 'saved', role: 'status' }, `Version ${o.version}`), save = btn(o.kind === 'processModel' ? 'Save & Publish' : 'Save', () => st.save().finally(() => setTimeout(status)), 'primary', { disabled: true, title: 'Ctrl+S' }), hist = h('div', { class: 'row tight' }), title = h('h1', {}, o.name);
-  const status = () => { mark.className = st.dirty ? 'dirty' : 'saved'; mark.textContent = st.dirty ? 'Unsaved changes' : `Version ${o.version}`; save.disabled = !st.dirty || !st.can; };
-  st.touch = () => { if (!st.can) return; st.dirty = true; status(); };
+  const status = () => { mark.className = st.dirty ? 'dirty' : 'saved'; mark.textContent = st.dirty ? (st.drafted ? 'Draft, not published' : 'Unsaved changes') : `Version ${o.version}`; save.disabled = saving || !st.dirty || !st.can; };
+  st.status = () => status(); st.again = () => { setGuard(null); return again(); };
+  let edits = 0, saving = false;
+  st.touch = () => { if (!st.can) return; edits++; st.dirty = true; st.drafted = false; status(); };
   st.save = async () => {
-    let r; try { r = await api('PUT', 'studio/objects/' + enc(id), { version: o.version, ...st.collect() }); } catch (e) { st.failed?.(e); throw e; }
-    o.version = r.version; st.dirty = false; status(); forgetNames(); toast('Saved'); if (st.reload) { setGuard(null); return again(); } st.saved?.();
+    if (saving || !st.dirty || !st.can) return;
+    saving = true; status();
+    const submitted = edits;
+    let r; try { r = await api('PUT', 'studio/objects/' + enc(id), { version: o.version, ...st.collect() }); } catch (e) {
+      if (e.code === 409) {
+        dialog('Changes not saved', [h('p', {}, e.message), h('p', {}, 'Your edits are still in this tab. Copy them before reloading.')], [['Keep editing', () => {}, 'primary']]);
+        return;
+      }
+      st.failed?.(e); throw e;
+    } finally { saving = false; status(); }
+    o.version = r.version; forgetNames();
+    if (edits !== submitted) { toast('Saved, but newer edits are still unsaved'); return; }
+    st.dirty = false; st.drafted = false; status(); toast('Saved'); if (st.reload) { setGuard(null); return again(); } st.saved?.();
   };
   // By default, everything edited in `change` and `extra` is sent
   st.collect = () => ({ ...(Object.keys(st.change).length && { change: st.change }), ...st.extra });
@@ -240,14 +264,27 @@ async function editor(id, app) {
   st.useHistory = x => { past = x; fill(hist, h('button', { type: 'button', class: 'icon-btn', title: 'Undo (Ctrl+Z)', 'aria-label': 'Undo', disabled: true, onclick: () => past.undo() }, icon('undo')), h('button', { type: 'button', class: 'icon-btn', title: 'Redo (Ctrl+Shift+Z)', 'aria-label': 'Redo', disabled: true, onclick: () => past.redo() }, icon('redo'))); };
   const typing = e => e.target.matches?.('input:not([type=checkbox]):not([type=radio]),textarea');
   Object.assign(st.keys, { 'ctrl+s': () => { if (st.dirty && st.can) act(st.save)(); return true; }, 'ctrl+z': e => past && !typing(e) && (past.undo(), true), 'ctrl+shift+z': e => past && !typing(e) && (past.redo(), true), 'ctrl+y': e => past && !typing(e) && (past.redo(), true) });
-  const renamed = () => { title.textContent = o.name; document.title = o.name + ' · Papillon'; status(); };
+  const renamed = () => { title.textContent = o.name; document.title = o.name + ' · Papillon'; st.renamed?.(); status(); };
   const home = app && (await objects()).find(x => x.uuid === app), xml = async () => { const r = await fetch(`/papillon/suite/api/studio/objects/${enc(id)}/xml`); dialog('XML of ' + o.name, [h('p', { class: 'muted' }, 'What an export contains, as last saved.'), h('pre', { class: 'out', style: { maxHeight: '65vh', whiteSpace: 'pre' } }, await r.text())], [], 'big'); };
   const settings = () => [...(st.settings?.() || []), ['pencil', 'Properties…', () => propertiesBox(st, renamed)], ['lock', 'Security…', () => securityBox(id, st).then(status)], ['clock', 'Versions…', () => versionsBox(id, again, st)], null, ['tree', 'Dependents…', () => usesBox([o])], ['tree', 'Precedents…', () => usesBox([o], 'uses')], null, st.saveAs !== undefined && ['copy', 'Save As…', st.saveAs], canCopy(o.kind) && ['copy', 'Duplicate…', () => duplicateBox(o, app)], ['download', 'Download', () => { location.href = '/papillon/suite/api/studio/export?ids=' + enc(id); }], ['code', 'View as XML', xml], null, o.level === 'admin' && ['trash', 'Delete…', () => removeBox([o], () => { st.dirty = false; go(app ? `/papillon/suite/design/app/${app}/build` : '/papillon/suite/design/objects'); }), { danger: true }]];
-  const body = h('div', { class: 'ed-body' });
-  frame({ obj: o, app: home, back: home ? [`/papillon/suite/design/app/${app}/build`, home.name] : ['/papillon/suite/design/objects', 'Objects'], title: h('div', { class: 'dz-title' }, title, st.after = h('span', { class: 'ed-after' })), mark: [st.center, h('span', { class: 'grow' }), mark, !st.can && h('span', { class: 'chip' }, icon('eye'), 'Read only')], tools: [hist, st.tools, st.can && save], settings, full: true, keys: st.keys, body: h('div', { class: 'studio' }, st.bar = h('div', { class: 'ed-bar', hidden: true }), body) });
+  const body = h('div', { class: 'ed-body' }), people = h('span', { class: 'ed-people', role: 'status', 'aria-label': 'Also here' }); st.newer = h('div', { class: 'ed-newer' });
+  frame({ obj: o, app: home, back: home ? [`/papillon/suite/design/app/${app}/build`, home.name] : ['/papillon/suite/design/objects', 'Objects'], title: h('div', { class: 'dz-title' }, title, st.after = h('span', { class: 'ed-after' })), mark: [st.center, h('span', { class: 'grow' }), people, mark, !st.can && h('span', { class: 'chip' }, icon('eye'), 'Read only')], tools: [hist, st.tools, st.can && save], settings, full: true, keys: st.keys, body: h('div', { class: 'studio' }, st.bar = h('div', { class: 'ed-bar', hidden: true }), st.newer, body) });
   // Design guidance for the saved version, as a button beside the name
   const guide = async () => { const l = (await api('GET', 'studio/health?object=' + enc(id))).findings, w = l.filter(x => x.level === 'warning').length; fill(st.after, l.length > 0 && h('button', { type: 'button', class: 'guide' + (w ? ' warn' : ''), title: 'Design guidance', 'aria-label': `Design guidance: ${l.length}`, onclick: () => dialog('Design Guidance', [['warning', 'Warnings'], ['recommendation', 'Recommendations']].map(([k, n]) => { const s = l.filter(x => x.level === k); return s.length > 0 && h('section', { class: 'guide-list ' + k }, h('h3', {}, n), h('ul', {}, s.map(x => h('li', {}, h('strong', {}, x.group + ': '), x.text + '.')))); })) }, icon(w ? 'warning' : 'info'), l.length)); }, st_save = st.save; st.save = async () => { await st_save(); guide().catch(() => {}); }; guide().catch(() => {});
-  setGuard(() => st.dirty); visited(o, app);
+  setGuard(() => st.dirty && !st.drafted); visited(o, app);
+  // Others with this object open, and newer versions they save
+  let told = 0;
+  const here = async () => {
+    if (!document.body.contains(body)) { clearInterval(ping); removeEventListener('focus', seen); api('POST', `studio/objects/${enc(id)}/presence`, { leaving: true }).catch(() => {}); return; }
+    let r; try { r = await api('POST', `studio/objects/${enc(id)}/presence`, { editing: st.dirty }); } catch { return; }
+    fill(people, r.others.map(p => h('span', { class: 'chip' + (p.editing ? ' warn' : ''), title: p.editing ? `${p.name} has unsaved changes here. Only one of you can save: the other will have to reload` : `${p.name} has this open` }, icon('user'), p.name.split(' ')[0], p.editing && ' (editing)')));
+    if (r.version > o.version && r.version !== told && !saving) {
+      told = r.version;
+      fill(st.newer, h('div', { class: 'notice warn row', role: 'alert' }, h('span', { class: 'grow' }, `${r.savedBy} saved version ${r.version}. ` + (st.dirty ? 'Your changes are based on an older version and can’t be saved over it. Copy what you need, then reload.' : 'Reload to see it.')), btn('Reload', () => { setGuard(null); again(); }, st.dirty ? '' : 'primary')));
+    }
+  };
+  const ping = setInterval(here, 20000), seen = () => here(); here(); addEventListener('focus', seen);
+  const touch0 = st.touch; st.touch = () => { const was = st.dirty; touch0(); if (!was && st.dirty) here(); };
   if (o.kind === 'interface') return (await import('./designer.js')).designer(st, body);
   if (o.kind === 'processModel') return (await import('./modeler.js')).modeler(st, body);
   return (await import('./objects.js')).editObject(st, body);

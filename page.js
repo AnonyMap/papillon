@@ -1,6 +1,8 @@
 // Runs before Papillon's own pages in the sample: starts the back end in a worker and sends requests to it instead of the network.
 const BASE = new URL('.', import.meta.url).pathname.replace(/\/$/, ''), SERVED = new RegExp('^' + BASE + '/suite/(api|webapi|deployment-management)/'), KEY = 'papillon-sample-session';
-const PEOPLE = { ana: ['Ana', 'asks for equipment', '/suite/'], ben: ['Ben', 'approves requests', '/suite/'], dee: ['Dee', 'builds the application', '/suite/design'], admin: ['Admin', 'runs the system', '/suite/admin'] };
+const BC = '/suite/sites/compliance', PEOPLE = {
+  ana: ['Ana', 'asks for equipment', '/suite/', 'Equipment Requests'], ben: ['Ben', 'approves requests', '/suite/'], dee: ['Dee', 'builds the applications', '/suite/design'], admin: ['Admin', 'runs the system', '/suite/admin'],
+  carla: ['Carla', 'schedules inspections, checks fixes', BC, 'Building Compliance'], ivan: ['Ivan', 'carries out inspections', BC], sam: ['Sam', 'manages three buildings', BC], erin: ['Erin', 'reviews structural problems', BC], fred: ['Fred', 'reviews fire safety', BC] };
 const el = (t, p, ...c) => { const e = Object.assign(document.createElement(t), p); e.append(...c); return e; };
 
 const waiting = new Map(), status = el('p', { role: 'status', textContent: 'Starting…' }); let port, n = 0;
@@ -46,7 +48,7 @@ async function bar() {
   const reset = el('button', { type: 'button', textContent: 'Start again', title: 'Delete your changes and reload the sample', onclick: () => { if (confirm('Delete everything you changed in this sample?')) send({ reset: true }).catch(() => {}); } });
   const d = el('details', { className: 'sample-bar' }, el('summary', {}, el('b', { textContent: 'Sample' }), me ? ` as ${PEOPLE[me]?.[0] || me}` : ''),
     el('div', {}, el('p', { textContent: 'This is the real Papillon, running inside your browser. Nothing you do leaves it. Email and calls to other systems are off.' }),
-      el('div', { className: 'who' }, ...Object.entries(PEOPLE).map(([k, [name, does]]) => { const b = el('button', { type: 'button', onclick: go(k) }, el('b', { textContent: name }), ' ' + does); if (k === me) b.setAttribute('aria-current', 'true'); return b; })),
+      el('div', { className: 'who' }, ...Object.entries(PEOPLE).flatMap(([k, [name, does, , app]]) => { const b = el('button', { type: 'button', onclick: go(k) }, el('b', { textContent: name }), ' ' + does); if (k === me) b.setAttribute('aria-current', 'true'); return app ? [el('h3', { textContent: app }), b] : [b]; })),
       el('footer', {}, reset, el('a', { href: BASE + '/', textContent: 'About' }), el('a', { href: 'https://github.com/AnonyMap/papillon', textContent: 'Source' }))));
   document.body.append(d);
   document.addEventListener('click', e => { if (!d.contains(e.target)) d.open = false; });

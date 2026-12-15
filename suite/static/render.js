@@ -1,5 +1,5 @@
 // Draws an evaluated interface. Every component arrives as {"#t": type, "#id": id, ...}.
-import { fill, h, icon, api, uid, toast } from './core.js';
+import { fill, h, icon, api, uid, toast, select } from './core.js';
 
 export const list = v => v == null ? [] : Array.isArray(v) ? v : [v];
 /** Reads server values: dates, decimals and references arrive wrapped. */
@@ -95,6 +95,32 @@ function upload(v, cx) {
   const e = h('input', { type: 'file', multiple: v.maxSelections !== 1, disabled: v.disabled, onchange: async () => { const f = new FormData(); for (const x of e.files) f.append('file', x); try { const r = await api('POST', 'documents', f); change(v, cx, [...(v.maxSelections === 1 ? [] : cur.map(d => d.id)), ...r.map(x => x.id)]); } catch (x) { toast(x.message, true); } } });
   return wrap(v, cx, h('div', {}, names, e));
 }
+// A ring filled to the percentage. The middle shows the percentage, a fraction, an icon or text.
+function gauge(v, cx) {
+  const p = Math.max(0, Math.min(100, +plain(v.percentage) || 0)), r = 42, len = 2 * Math.PI * r, pt = v.primaryText, kind = pt?.['#t'];
+  const mid = kind === 'gaugeFraction' ? `${Math.round(p / 100 * (+plain(pt.denominator) || 0))}/${+plain(pt.denominator) || 0}` : kind === 'gaugeIcon' ? null : kind === 'gaugePercentage' || pt == null || pt === '' ? `${Math.round(p)}%` : text(pt);
+  const size = { SMALL: 96, MEDIUM: 140, LARGE: 190 }[v.size] || 140, c = color(v.color) || 'var(--accent)';
+  const svg = h('svg', { viewBox: '0 0 100 100', width: size, height: size, role: 'img', 'aria-label': `${text(v.label) || 'Gauge'}: ${Math.round(p)}%` },
+    h('circle', { cx: 50, cy: 50, r, class: 'gauge-track' }), h('circle', { cx: 50, cy: 50, r, class: 'gauge-fill', style: { stroke: c }, 'stroke-dasharray': `${len * p / 100} ${len}`, transform: 'rotate(-90 50 50)' }),
+    mid != null && h('text', { x: 50, y: v.secondaryText ? 50 : 55, 'text-anchor': 'middle', class: 'gauge-main' }, mid),
+    v.secondaryText && h('text', { x: 50, y: 66, 'text-anchor': 'middle', class: 'gauge-sub' }, text(v.secondaryText)));
+  const ic = kind === 'gaugeIcon' && h('span', { class: 'gauge-icon', style: { color: c } }, icon(text(pt.icon) || 'check'));
+  return wrap(v, cx, h('div', { class: 'gauge', title: text(v.tooltip) || null }, svg, ic));
+}
+// Draw with a mouse, finger or pen. Saving uploads the drawing as a PNG, like a file upload with one file.
+function signature(v, cx) {
+  const cur = list(v.value)[0], shown = cur && h('a', { href: '/papillon/suite/api/documents/' + encodeURIComponent(cur.id) }, cur.label || 'Signature');
+  if (v.readOnly || v.disabled) return wrap(v, cx, shown || h('span', { class: 'muted' }, 'Not signed'));
+  const pad = h('canvas', { class: 'sign-pad', width: 480, height: 160, 'aria-label': (text(v.label) || 'Signature') + '. Draw your signature here' });
+  const g = pad.getContext('2d'); let drawn = false, last = null;
+  const at = e => { const b = pad.getBoundingClientRect(); return [(e.clientX - b.left) * pad.width / b.width, (e.clientY - b.top) * pad.height / b.height]; };
+  pad.onpointerdown = e => { pad.setPointerCapture(e.pointerId); last = at(e); };
+  pad.onpointermove = e => { if (!last) return; const p = at(e); g.lineWidth = 2.5; g.lineCap = 'round'; g.strokeStyle = '#1b1b2f'; g.beginPath(); g.moveTo(...last); g.lineTo(...p); g.stroke(); last = p; drawn = true; };
+  pad.onpointerup = pad.onpointercancel = () => { last = null; };
+  const clear = () => { g.clearRect(0, 0, pad.width, pad.height); drawn = false; };
+  const save = () => { if (!drawn) { toast('Draw your signature first', true); return; } pad.toBlob(async b => { const f = new FormData(); f.append('file', new File([b], 'signature.png', { type: 'image/png' })); try { const r = await api('POST', 'documents', f); change(v, cx, [r[0].id]); } catch (x) { toast(x.message, true); } }, 'image/png'); };
+  return wrap(v, cx, h('div', { class: 'sign' }, shown && h('p', {}, 'Signed: ', shown), pad, h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', onclick: clear }, 'Clear'), h('button', { type: 'button', class: 'btn', onclick: save }, cur ? 'Sign again' : 'Use this signature'))));
+}
 function picker(v, cx) {
   const cur = list(v.value), box = h('div', { class: 'picker' });
   if (v.readOnly) return readonly(v, cx, cur.map(text).join(', '));
@@ -159,7 +185,16 @@ function grid(v, cx) {
   const pick = (k, yes) => { const next = v.selectionStyle === 'ROW_HIGHLIGHT' || v.maxSelections === 1 ? (yes ? [k] : []) : yes ? [...picked, k] : picked.filter(p => !same(p, k)); cx.send(id, { value: next }); };
   const body = cells.map((r, n) => { const k = r.k ?? v.ids?.[n] ?? n + from; return h('tr', {}, can && h('td', {}, h('input', { type: 'checkbox', 'aria-label': 'Select row', checked: picked.some(p => same(p, k)), onchange: e => pick(k, e.target.checked) })), cols.map((c, i) => { const x = r.v?.[i], cell = x?.['#t'] === 'cell', bg = cell && color(x.backgroundColor); return h('td', { style: { ...al(c), background: bg || null, color: bg ? on(bg) : null } }, render(cell ? x.value : x, cx)); })); });
   const search = v.showSearchBox && h('form', { class: 'search', role: 'search', onsubmit: e => { e.preventDefault(); op({ search: e.target.elements[0].value }); } }, h('input', { type: 'search', 'aria-label': 'Search', placeholder: 'Search', value: v.search || '', data: { f: id + '/search' }, onchange: e => op({ search: e.target.value }) }));
-  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label)), search), v.instructions && h('p', { class: 'help' }, text(v.instructions)),
+  // User filters: a dropdown each, or a checklist where several choices are allowed
+  const fl = list(v.filterChoices), now = Object.fromEntries(fl.map(f => [f.id, list(f.selected)])), choose = (fid, ids) => op({ filters: { ...now, [fid]: ids } }), set = f => list(f.selected).some(x => x);
+  const filters = fl.length > 0 && h('div', { class: 'user-filters', role: 'group', 'aria-label': 'Filters' }, fl.map(f => {
+    const opts = list(f.options), sel = now[f.id], name = text(f.label) || 'Filter';
+    // A date range: from and to, either left open
+    if (f.kind === 'dateRange') { const [a = '', b = ''] = sel, d = (val, label, i) => h('input', { type: 'date', value: val, 'aria-label': `${name} ${label}`, onchange: e => { const x = [a, b]; x[i] = e.target.value; choose(f.id, x); } }); return h('span', { class: 'uf-range' + (set(f) ? ' on' : ''), role: 'group', 'aria-label': name }, h('span', {}, name), d(a, 'from', 0), '–', d(b, 'to', 1)); }
+    if (!f.multiple) return select([['', `${name}: All`], ...opts.map(o => [o.id, text(o.label)])], sel[0] || '', { 'aria-label': name, class: sel.length ? 'on' : '', onchange: e => choose(f.id, e.target.value ? [e.target.value] : []) });
+    return h('details', { class: 'uf' + (sel.length ? ' on' : '') }, h('summary', {}, sel.length ? `${name} (${sel.length})` : name), h('div', { class: 'uf-pop' }, opts.length ? opts.map(o => h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: sel.includes(o.id), onchange: e => choose(f.id, e.target.checked ? [...sel, o.id] : sel.filter(x => x !== o.id)) }), text(o.label))) : h('p', { class: 'muted' }, 'No choices'), sel.length > 0 && h('button', { type: 'button', class: 'linkish', onclick: () => choose(f.id, []) }, 'Clear')));
+  }), fl.some(set) && h('button', { type: 'button', class: 'linkish', onclick: () => op({ filters: Object.fromEntries(fl.map(f => [f.id, []])) }) }, 'Clear filters'));
+  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label)), search), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
     h('div', { class: 'scroll' + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, text(c.label), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : text(c.label)); }))),
       h('tbody', {}, body.length ? body : h('tr', {}, h('td', { colspan: cols.length + (can ? 1 : 0), class: 'empty' }, text(v.emptyGridMessage) || 'No items'))))),
     total > size && h('div', { class: 'pager' }, `${from}–${Math.min(from + size - 1, total)} of ${total}`, h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Previous page', disabled: from <= 1, onclick: () => op({ start: Math.max(1, from - size) }) }, icon('arrow-left')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Next page', disabled: from + size > total, onclick: () => op({ start: from + size }) }, icon('arrow-right'))));
@@ -194,9 +229,23 @@ function tabs(v, cx) {
   const t = list(v.tabs), key = v['#id'], cur = Math.min(cx.tabs.get(key) ?? 0, t.length - 1), name = uid();
   return h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, t.map((x, i) => h('button', { type: 'button', role: 'tab', id: name + i, 'aria-selected': String(i === cur), tabindex: i === cur ? 0 : -1, onclick: () => { cx.tabs.set(key, i); cx.redraw(); }, onkeydown: e => { const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (d) { cx.tabs.set(key, (i + d + t.length) % t.length); cx.redraw(); document.querySelector(`[role=tab][aria-selected=true]`)?.focus(); } } }, x.icon && icon(text(x.icon)), text(x.label)))), h('div', { role: 'tabpanel', 'aria-labelledby': name + cur }, kids(t[cur]?.contents, cx)));
 }
+// The components of one wizard step, for checking it before moving on
+const walk = (x, f) => { if (Array.isArray(x)) x.forEach(y => walk(y, f)); else if (x && typeof x === 'object') { if (x['#id']) f(x); for (const [k, y] of Object.entries(x)) if (k !== 'validations' && typeof y === 'object') walk(y, f); } };
+const blank = x => x == null || x === '' || (Array.isArray(x) && !x.length);
 function wizard(v, cx) {
-  const st = list(v.steps), key = v['#id'], cur = Math.min(cx.tabs.get(key) ?? 0, st.length - 1), to = i => () => { cx.tabs.set(key, i); cx.redraw(); };
-  return h('div', { class: 'form' }, v.label && h('h1', {}, text(v.label)), h('ol', { class: 'steps' }, st.map((s, i) => h('li', { class: i < cur ? 'done' : '', 'aria-current': i === cur ? 'step' : null }, text(s.label)))), kids(st[cur]?.contents, cx), h('div', { class: 'buttons' }, h('div', {}, cur > 0 && h('button', { type: 'button', class: 'btn', onclick: to(cur - 1) }, 'Back'), kids(v.secondaryButtons, cx)), h('div', {}, cur < st.length - 1 ? h('button', { type: 'button', class: 'btn primary', onclick: to(cur + 1) }, 'Next') : kids(v.primaryButtons, cx))));
+  const st = list(v.steps), key = v['#id'];
+  // After a submit, problems on another step bring the person back to it
+  const errs = Object.keys(cx.errors || {}), on = s => { let hit = false; walk(s?.contents, x => { if (errs.includes(x['#id'])) hit = true; }); return hit; };
+  if (errs.length && !on(st[cx.tabs.get(key) ?? 0])) { const i = st.findIndex(on); if (i >= 0) cx.tabs.set(key, i); }
+  const cur = Math.min(cx.tabs.get(key) ?? 0, st.length - 1), to = i => () => { cx.tabs.set(key, i); cx.redraw(); };
+  const next = () => {
+    // Validation messages show once a field is tried; required ones are added here
+    const need = {}; let stop = false;
+    walk(st[cur]?.contents, x => { if (x.validationGroup) return; const id = x['#id']; cx.tried?.add(id); if (list(x.validations).some(y => text(y?.message ?? y))) stop = true; else if (x.required && !x.readOnly && !x.disabled && blank(x.value)) { need[id] = text(x.requiredMessage) || `${text(x.label) || 'This field'} is required`; stop = true; } });
+    if (stop) { cx.errors = Object.assign(cx.errors || {}, need); cx.redraw(); requestAnimationFrame(() => document.querySelector('[aria-invalid]')?.focus?.()); return; }
+    to(cur + 1)();
+  };
+  return h('div', { class: 'form' }, v.label && h('h1', {}, text(v.label)), h('ol', { class: 'steps' }, st.map((s, i) => h('li', { class: i < cur ? 'done' : '', 'aria-current': i === cur ? 'step' : null }, text(s.label)))), kids(st[cur]?.contents, cx), h('div', { class: 'buttons' }, h('div', {}, cur > 0 && h('button', { type: 'button', class: 'btn', onclick: to(cur - 1) }, 'Back'), kids(v.secondaryButtons, cx)), h('div', {}, cur < st.length - 1 ? h('button', { type: 'button', class: 'btn primary', onclick: next }, 'Next') : kids(v.primaryButtons, cx))));
 }
 const WIDTH = { AUTO: null, EXTRA_NARROW: 1, NARROW: 2, NARROW_PLUS: 2.5, MEDIUM: 3, MEDIUM_PLUS: 4, WIDE: 5, WIDE_PLUS: 6, MINIMIZE: 0 };
 const progress = (v, cx) => { const p = Math.max(0, Math.min(100, +plain(v.percentage) || 0)); return wrap(v, cx, h('div', { class: 'bar' }, h('div', { role: 'progressbar', 'aria-valuenow': p, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': text(v.label) || 'Progress' }, h('i', { style: { width: p + '%', background: color(v.color) } })), v.showPercentage !== false && h('span', {}, Math.round(p) + '%'))); };
@@ -219,7 +268,7 @@ const C = {
   cardGroupLayout: (v, cx) => h('div', { class: 'cards' }, kids(v.cards, cx)),
   sideBySideLayout: (v, cx) => h('div', { class: 'sbs' + (v.alignVertical === 'MIDDLE' ? ' mid' : '') }, kids(v.items, cx)), sideBySideItem: (v, cx) => h('div', { style: v.width === 'MINIMIZE' ? { flex: '0 0 auto' } : null }, kids(v.item, cx)),
   tabLayout: tabs, wizardLayout: wizard, dashboardLayout: (v, cx) => h('div', { class: 'cols' }, h('div', { class: 'col' }, kids(v.firstColumnContents, cx)), h('div', { class: 'col' }, kids(v.secondColumnContents, cx))),
-  textField: typed('text'), encryptedTextField: typed('password'), barcodeField: typed('text'), signatureField: upload, styledTextEditorField: (v, cx) => C.paragraphField(v, cx),
+  textField: typed('text'), encryptedTextField: typed('password'), barcodeField: typed('text'), signatureField: signature, styledTextEditorField: (v, cx) => C.paragraphField(v, cx),
   integerField: typed('text', s => /^-?[\d,\s]+$/.test(s) ? +s.replace(/[,\s]/g, '') : s, plain, { inputmode: 'numeric' }), floatingPointField: typed('text', s => s.replace(/[,\s]/g, ''), plain, { inputmode: 'decimal' }),
   dateField: typed('date', s => ({ $date: s })), dateTimeField: typed('datetime-local', s => ({ $dt: s + ':00Z' }), v => v && String(plain(v)).slice(0, 16)),
   paragraphField: (v, cx) => { if (v.readOnly) return readonly(v, cx, h('span', { class: 'pre' }, text(v.value))); const e = h('textarea', { rows: { SHORT: 3, MEDIUM: 5, TALL: 9 }[v.height] || 4, disabled: v.disabled, placeholder: v.placeholder, maxlength: v.characterLimit, value: text(v.value), onchange: () => change(v, cx, e.value || null) }); return wrap(v, cx, e); },
@@ -229,7 +278,7 @@ const C = {
   richTextDisplayField: (v, cx) => wrap(v, cx, h('div', { class: 'rich', style: { textAlign: { CENTER: 'center', RIGHT: 'right', END: 'right' }[v.align] } }, rich(v.value, cx))), richTextItem: (v, cx) => h('span', {}, rich(v, cx)), richTextIcon: (v, cx) => h('span', {}, rich(v, cx)), richTextHeader: (v, cx) => h('span', {}, rich(v, cx)), richTextBulletedList: (v, cx) => h('div', {}, rich(v, cx)),
   headingField: v => h({ LARGE_PLUS: 'h1', LARGE: 'h1', MEDIUM_PLUS: 'h2', MEDIUM: 'h2' }[v.size] || 'h3', { style: { color: color(v.color) } }, text(v.text)), horizontalLine: v => h('hr', { style: { borderColor: color(v.color) } }),
   tagField: (v, cx) => { const l = h('span', { class: 'tags' }, list(v.tags).map(tag)); return v.label ? wrap(v, cx, l) : l; }, tagItem: tag, stampField: (v, cx) => wrap(v, cx, h('span', { class: 'stamp', style: { background: color(v.backgroundColor) || 'var(--accent)' } }, v.icon ? icon(text(v.icon), text(v.text)) : text(v.text))),
-  progressBarField: progress, gaugeField: (v, cx) => progress({ ...v, color: v.color }, cx), kpiField: (v, cx) => wrap(v, cx, h('div', { class: 'kpi' }, text(v.primaryMeasure ?? v.value))), milestoneField: (v, cx) => wrap(v, cx, h('ol', { class: 'steps' }, list(v.steps).map((s, i) => { const a = +plain(v.active); return h('li', { class: i + 1 < a || a === -1 ? 'done' : '', 'aria-current': i + 1 === a ? 'step' : null }, text(s)); }))),
+  progressBarField: progress, gaugeField: gauge, kpiField: (v, cx) => wrap(v, cx, h('div', { class: 'kpi' }, text(v.primaryMeasure ?? v.value))), milestoneField: (v, cx) => wrap(v, cx, h('ol', { class: 'steps' }, list(v.steps).map((s, i) => { const a = +plain(v.active); return h('li', { class: i + 1 < a || a === -1 ? 'done' : '', 'aria-current': i + 1 === a ? 'step' : null }, text(s)); }))),
   messageBanner: (v, cx) => h('div', { class: 'banner ' + String(v.backgroundColor || 'INFO').toLowerCase(), role: 'note' }, h('strong', {}, text(v.primaryText)), v.secondaryText && h('div', {}, rich(v.secondaryText, cx))),
   imageField: (v, cx) => wrap(v, cx, h('div', { class: 'imgs ' + (v.size || 'MEDIUM').toLowerCase() }, list(v.images).map(x => x.link ? anchor(x.link, cx, image(x)) : image(x)))), documentImage: image, webImage: image, userImage: image,
   timeDisplayField: (v, cx) => readonly(v, cx, text(v.value)), gridField: grid, gridLayout, recordActionField: (v, cx) => h('div', { class: 'btn-row' }, list(v.actions).map(a => h('button', { type: 'button', class: 'btn', onclick: () => cx.go.action?.(a) }, text(a.label) || 'Run action'))),
@@ -243,14 +292,16 @@ export const drawable = new Set(Object.keys(C));
  * Events go one at a time, so fast typing followed by a click stays in order.
  */
 export function runScreen(el, opened, o) {
-  let ui = opened.ui, errors = {}, queue = Promise.resolve(), held = false, later = null, busy = 0;
+  let ui = opened.ui, revision = opened.revision, finished = false, errors = {}, queue = Promise.resolve(), held = false, later = null, busy = 0;
   const cx = { design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), send: (id, body) => {
     if (o.design && o.inspect?.()) return;
     el.classList.toggle('busy', ++busy > 0);
     queue = queue.then(async () => {
       try {
-        const r = await api('POST', 'event', { screen: opened.screen, id, ...body });
-        if (r.done) { o.done?.(); return; }
+        if (finished) return;
+        const r = await (o.event || (b => api('POST', 'event', b)))({ screen: opened.screen, revision, id, ...body });
+        revision = r.revision ?? revision;
+        if (r.done) { finished = true; o.done?.(); return; }
         cx.errors = {};
         if (r.problems) { for (const p of r.problems) cx.errors[p.id] ??= p.message; }
         if (r.ui !== undefined) ui = r.ui; if (r.vars) o.vars?.(r.vars);
