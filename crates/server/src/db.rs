@@ -15,7 +15,9 @@ mod native {
     pub type Pool = r2d2::Pool<PostgresConnectionManager<NoTls>>;
     pub type Conn = r2d2::PooledConnection<PostgresConnectionManager<NoTls>>;
     pub fn pool(c: &Config) -> Result<Pool> {
-        r2d2::Pool::builder().max_size(c.int("db.pool") as u32).connection_timeout(std::time::Duration::from_secs(10)).build(PostgresConnectionManager::new(c.pg(), NoTls))
+        // Open connections as they're needed and close idle ones, so a rollout's extra pods fit under PostgreSQL's max_connections.
+        r2d2::Pool::builder().max_size(c.int("db.pool") as u32).min_idle(Some(2)).idle_timeout(Some(std::time::Duration::from_secs(300)))
+            .connection_timeout(std::time::Duration::from_secs(10)).build(PostgresConnectionManager::new(c.pg(), NoTls))
             .with_context(|| format!("Can't connect to PostgreSQL at {}:{}. Check db.host, db.port, db.user and db.password", c.get("db.host"), c.get("db.port")))
     }
     /// The status to answer with when the database caused this error: 503 if no connection was free.

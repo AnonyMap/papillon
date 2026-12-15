@@ -85,5 +85,9 @@ key=$(web key add k8s-test-2 --user admin | grep -oE '\S{30,}' | head -1)
 r=""; for _ in $(seq 90); do r=$(nodes 2>/dev/null || true); [ "${r%% *}" = 4 ] && break; sleep 1; done
 [ "${r%% *}" = 4 ] && ok "four nodes up after the rollout" || bad "four nodes up after the rollout" "up, listed: $r"
 [ "$r" = "4 4" ] && ok "replaced pods leave the node list" || bad "replaced pods leave the node list" "up, listed: $r"
+restarts=$(k -n papillon get pods -l app=papillon -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}' | awk '{s+=$1} END {print s+0}')
+[ "$restarts" = 0 ] && ok "no pod restarted" || bad "no pod restarted" "$restarts restarts. kubectl --context kind-$CLUSTER -n papillon logs <pod> --previous shows why"
+conns=$(k -n database exec deploy/postgres -- psql -U papillon -tAc "select count(*) from pg_stat_activity where datname='papillon'")
+[ "$conns" -le 40 ] && ok "idle nodes hold few database connections ($conns)" || bad "idle nodes hold few database connections" "$conns open"
 echo
 [ $fails -eq 0 ] && echo "All passed." || { echo "$fails failed."; exit 1; }

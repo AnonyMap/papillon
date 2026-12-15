@@ -16,7 +16,7 @@ PostgreSQL is the part to make highly available. Use a managed service or your u
 ## Install
 
 **Containers**: `cd deploy && ./make-secrets.sh && podman compose up -d --build` starts two nodes behind HAProxy with PostgreSQL.
-**Kubernetes**: `deploy/kubernetes.yaml` has web and engine deployments with probes and a disruption budget. `tests/kubernetes.sh` applies it to a local [kind](https://kind.sigs.k8s.io) cluster, deploys an application and rolls out a new version while requests keep arriving. It has not run on a production cluster yet.
+**Kubernetes**: `deploy/kubernetes.yaml` has web and engine deployments with probes and a disruption budget. Each node keeps 2 database connections open and opens more as needed, up to `db.pool` (16). Keep `db.pool` times the most pods that run at once, including a rollout's extra pod, under PostgreSQL's `max_connections`. `tests/kubernetes.sh` applies it to a local [kind](https://kind.sigs.k8s.io) cluster, deploys an application and rolls out a new version while requests keep arriving. It has not run on a production cluster yet.
 **A server**: `deploy/papillon.service` has the steps in its header. Build with `cargo build --release`.
 
 On a server:
