@@ -143,6 +143,38 @@ impl Host for PHost<'_> {
         }
     }
     fn stored_ref(&self, id: &str) -> Option<Value> { self.reg.stored(id) }
+    fn user_filters(&self, rt: &str, only: &[String]) -> R<Vec<Value>> {
+        let Some(o) = self.reg.get(rt).filter(|o| o.kind == "recordType") else { return Ok(vec![]) };
+        if self.can(&o) < Level::Viewer { return Ok(vec![]) }
+        let ctx = Ctx::new(self);
+        let mut out = vec![];
+        let m = |kv: Vec<(&str, Value)>| Value::map(kv.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+        for f in o.data["filters"].as_array().into_iter().flatten() {
+            let id = f["uuid"].as_str().unwrap_or_default();
+            if id.is_empty() || (!only.is_empty() && !only.iter().any(|x| x == id)) { continue }
+            let expr = f["expr"].as_str().unwrap_or("").trim().trim_start_matches('=');
+            if !expr.is_empty() {
+                // a!recordFilterList(name, options: a!recordFilterListOption(id, name, filter), allowMultipleSelections, isVisible)
+                let v = ctx.run(expr, &Env::root())?;
+                if v.field("isVisible").is_some_and(|x| !x.is_empty() && !x.truthy()) { continue }
+                let opts: Vec<Value> = v.field("options").map(|x| x.items()).unwrap_or_default().iter().enumerate().map(|(i, x)| m(vec![
+                    ("id", Value::text(x.field("id").filter(|v| !v.is_empty()).map_or((i + 1).to_string(), |v| v.to_text()))), ("label", x.field("name").cloned().unwrap_or(Value::Null)), ("filter", x.field("filter").cloned().unwrap_or(Value::Null))])).collect();
+                out.push(m(vec![("id", Value::text(id)), ("label", v.field("name").cloned().unwrap_or_else(|| Value::text(f["name"].as_str().unwrap_or("")))), ("multiple", Value::Bool(v.field("allowMultipleSelections").is_none_or(|x| x.is_empty() || x.truthy()))), ("options", Value::list(opts))]));
+                continue;
+            }
+            // A filter on a field offers the values that field has
+            let path = format!("{rt}/{}", f["field"].as_str().unwrap_or(""));
+            let Some((_, rels, Some(fld))) = self.reg.field(&path) else { continue };
+            let owner = match rels.last() { Some(r) => match self.reg.get(r["target"].as_str().unwrap_or("")) { Some(t) => records::Table::record(&self.reg, &t)?, None => continue }, None => records::Table::record(&self.reg, &o)? };
+            let Ok(col) = owner.col(fld["uuid"].as_str().unwrap_or("")) else { continue };
+            let c = crate::db::ident(&col.column);
+            let vals: Vec<String> = self.c.borrow_mut().query(&format!("select distinct {c}::text from {} where {c} is not null order by 1 limit 200", owner.sql()), &[]).map_err(records::db)?.iter().map(|r| r.get(0)).collect();
+            let label = f["label"].as_str().map(str::trim).filter(|l| !l.is_empty()).map(|l| ctx.run(l, &Env::root())).transpose()?.unwrap_or_else(|| Value::text(fld["label"].as_str().filter(|l| !l.is_empty()).or(fld["name"].as_str()).unwrap_or("")));
+            let opts: Vec<Value> = vals.iter().map(|x| m(vec![("id", Value::text(x)), ("label", Value::text(x)), ("filter", m(vec![("#t", Value::text("queryFilter")), ("field", Value::obj("recordField", &path)), ("operator", Value::text("=")), ("value", Value::text(x))]))])).collect();
+            out.push(m(vec![("id", Value::text(id)), ("label", label), ("multiple", Value::Bool(f["multiple"] == true)), ("options", Value::list(opts))]));
+        }
+        Ok(out)
+    }
     fn field_path(&self, id: &str) -> Option<Vec<String>> { let (_, rels, f) = self.reg.field(id)?; Some(rels.iter().chain(f.iter()).filter_map(|x| x["name"].as_str().map(Into::into)).collect()) }
     fn user(&self) -> String { self.user.username.clone() }
     fn query(&self, kind: &str, a: &Fields) -> R<QueryResult> {

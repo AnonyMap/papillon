@@ -63,7 +63,6 @@ Order within a section is roughly by value.
 
 - [ ] Validation groups, and checking each wizard step before the next
 - [ ] Components that show a placeholder: organisation chart, hierarchy browser and scatter charts
-- [ ] User filters on record lists
 - [ ] Translation sets
 - [ ] Offline use and native mobile apps
 
@@ -71,7 +70,7 @@ Order within a section is roughly by value.
 
 - [ ] Creating and editing data stores
 - [ ] Data type versions: Appian keeps older versions of a changed data type for processes already running; Papillon changes it in place
-- [ ] Adding user filters to a record type. Existing ones are listed
+- [ ] User filters: default choices, date ranges, and choosing which filters a grid shows in Designer
 - [ ] A query editor, so queries needn't be written as expressions
 - [ ] Integration bodies in several parts, and sign-in with OAuth
 - [ ] More design guidance: slow expressions, and unused inputs and variables. Today it covers missing objects, security, tests, descriptions and unused objects

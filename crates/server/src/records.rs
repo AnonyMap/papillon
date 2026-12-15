@@ -44,7 +44,7 @@ impl Table {
         let cols = t.data["fields"].as_array().into_iter().flatten().filter(|f| f["list"] != true).map(|f| { let n = f["name"].as_str().unwrap_or("").to_string(); Col { column: f["column"].as_str().unwrap_or(&n).to_lowercase(), ty: f["type"].as_str().unwrap_or("").into(), key: f["key"] == true, uuid: String::new(), name: n } }).collect();
         Ok(Table { id: t.uuid.clone(), name: t.data["table"].as_str().unwrap_or(&t.name).to_lowercase(), cols, rt: None })
     }
-    fn sql(&self) -> String { format!("appdata.{}", ident(&self.name)) }
+    pub fn sql(&self) -> String { format!("appdata.{}", ident(&self.name)) }
     pub fn references_document(&self, c: &mut impl GenericClient, id: &str) -> anyhow::Result<bool> {
         let cols: Vec<_> = self.cols.iter().filter(|f| short(&f.ty).eq_ignore_ascii_case("document")).map(|f| ident(&f.column)).collect();
         if cols.is_empty() { return Ok(false) }
@@ -52,7 +52,7 @@ impl Table {
         Ok(c.query_opt(&sql, &[&id])?.is_some())
     }
     fn key(&self) -> R<&Col> { self.cols.iter().find(|c| c.key).ok_or_else(|| ExprError::new(format!("{} has no primary key", self.name))) }
-    fn col(&self, name: &str) -> R<&Col> { self.cols.iter().find(|c| c.name.eq_ignore_ascii_case(name) || (!c.uuid.is_empty() && c.uuid == name)).ok_or_else(|| ExprError::new(format!("{} has no field named {name}", self.name))) }
+    pub fn col(&self, name: &str) -> R<&Col> { self.cols.iter().find(|c| c.name.eq_ignore_ascii_case(name) || (!c.uuid.is_empty() && c.uuid == name)).ok_or_else(|| ExprError::new(format!("{} has no field named {name}", self.name))) }
     /// Creates the table, or adds columns it is missing. Never drops or changes data.
     pub fn ensure(&self, c: &mut impl GenericClient) -> Result<Vec<String>, postgres::Error> {
         let mut did = vec![];

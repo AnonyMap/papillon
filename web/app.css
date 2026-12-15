@@ -203,3 +203,8 @@ label.check { display: flex; gap: 8px; align-items: center; margin: 8px 0; } fie
 /* Data type fields */
 .dt-fields { width: 100%; border-collapse: collapse; margin-bottom: 10px; } .dt-fields th { text-align: left; font-weight: 560; color: var(--muted); font-size: .85rem; padding: 4px 6px; border-bottom: 1px solid var(--line); }
 .dt-fields td { padding: 4px 6px; vertical-align: middle; } .dt-fields td:first-child input, .dt-fields select { width: 100%; } .dt-fields td:nth-child(3), .dt-fields td:nth-child(4) { text-align: center; width: 48px; } .dt-fields .acts { white-space: nowrap; width: 1%; }
+
+/* User filters above record lists */
+.user-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; } .user-filters select { width: auto; min-height: 32px; padding: 4px 28px 4px 9px; }
+.user-filters .on, .uf.on summary { border-color: var(--accent); } .uf { position: relative; } .uf summary { list-style: none; cursor: pointer; border: 1px solid var(--line); border-radius: var(--r); padding: 5px 10px; background: var(--card); }
+.uf summary::-webkit-details-marker { display: none; } .uf-pop { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; min-width: 200px; max-height: 320px; overflow: auto; background: var(--card); border: 1px solid var(--line); border-radius: var(--r); box-shadow: 0 6px 20px rgb(28 26 39 / .14); padding: 8px 10px; display: grid; gap: 4px; }

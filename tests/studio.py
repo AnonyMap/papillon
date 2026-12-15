@@ -55,6 +55,16 @@ def studio(g, url, tag, shot, done):
     tab.value.close(); g.goto(url + g.locator(".xp-card a", has_text="EQ Category").get_attribute("href")); part("Data Preview"); total = g.get_by_text(re.compile(r"^\d+ records? in all$")); expect(total).to_be_visible()
     n = int(total.inner_text().split()[0]); assert n > 1; expect(g.locator(".stage tbody tr")).to_have_count(min(n, 50)); part("Overview"); expect(g.locator(".stat").first).to_contain_text(str(n)); done("objects open in a new tab, and the data preview shows every record")
 
+    # A user filter, added in Designer and used on the live record list
+    g.goto(url + "/suite/design"); g.get_by_role("link", name="Equipment Requests").first.click(); g.goto(url + g.locator(".xp-card a", has_text=re.compile("^EQ Request$")).get_attribute("href"))
+    part("User Filters"); g.get_by_role("button", name="New user filter").click(); dlg().get_by_label("Name", exact=True).fill("Status"); dlg().get_by_label("Field").select_option(label="Status"); press("Add")
+    keep(); expect(g.get_by_role("button", name="Status", exact=True)).to_be_visible(); shot(g, "designer-user-filter")
+    g.goto(url + "/suite/sites/equipment/page/requests"); rows = g.locator("table.table tbody tr"); expect(rows.first).to_be_visible(); every = rows.count()
+    status = g.get_by_label("Status", exact=True); expect(status).to_be_visible(); choice = status.locator("option").nth(1).get_attribute("value"); status.select_option(choice)
+    expect(g.get_by_role("button", name="Clear filters")).to_be_visible(); expect(status).to_have_value(choice); shot(g, "record-list-filtered")
+    for r in rows.all(): expect(r).to_contain_text(choice)
+    g.get_by_role("button", name="Clear filters").click(); expect(rows).to_have_count(every); done("a user filter added in Designer narrows the record list, and clears")
+
     # Interface: template, palette, moving, settings, undo
     create("Interface", f"{tag}_Form"); g.locator(".templates").get_by_role("button", name=re.compile("^Simple form")).click(); expect(field("textField")).to_be_visible()
     field("textField").click(); fill(prop("label").locator("input"), 'A "quoted" é'); expect(canvas.get_by_text('A "quoted" é')).to_be_visible()

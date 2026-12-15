@@ -12,7 +12,7 @@ use papillon_process::Model;
 use serde_json::{json, Value as J};
 
 /// Keys that hold expressions inside an object's data.
-const EXPR: &[&str] = &["definition", "expression", "listExpr", "titleExpr", "filterExpr", "ui", "visible", "context", "header", "$expr"];
+const EXPR: &[&str] = &["definition", "expression", "expr", "listExpr", "titleExpr", "filterExpr", "ui", "visible", "context", "header", "$expr"];
 type Conv<'a> = &'a dyn Fn(&str) -> Result<String>;
 fn convert(j: &mut J, f: Conv) -> Result<()> {
     match j {

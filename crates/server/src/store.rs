@@ -85,6 +85,7 @@ impl Registry {
                 "fields" => { kind = "recordField"; pick(&cur.data["fields"], "name")? }
                 "relationships" => { kind = "recordRelationship"; let r = pick(&cur.data["relationships"], "name")?; cur = self.get(r["target"].as_str()?)?; r }
                 "actions" => { kind = "recordAction"; pick(&cur.data["actions"], "key")? }
+                "filters" => { kind = "recordUserFilter"; pick(&cur.data["filters"], "name")? }
                 _ => return None,
             };
             path = format!("{path}/{}", x["uuid"].as_str()?);

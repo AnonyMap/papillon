@@ -192,6 +192,65 @@ fn sync(xml: &str, at: &[&str], tag: &'static str, key: &str, items: &[&J], text
     Ok(r)
 }
 
+/// User filters are the `fieldCfg` entries marked as facets. Others hold sort and search settings, and stay.
+/// Each filter is on a field (`field`, a field or relationship/field UUID path) or an expression (`expr`, giving a!recordFilterList).
+fn filters(xml: &str, items: &[&J]) -> Result<String> {
+    let d = doc(xml)?;
+    let Some(rt) = d.root_element().path(&["recordType"]) else { bail!("This object has no place for user filters") };
+    let old: Vec<_> = rt.kids("fieldCfg").into_iter().filter(|n| n.txt("isFacet") == "true").collect();
+    let mut e = Edits::new(xml);
+    let mut seen = std::collections::HashSet::new();
+    for it in items {
+        let name = s(it, "name").trim();
+        if name.is_empty() { bail!("Each user filter needs a name") }
+        if !seen.insert(name.to_lowercase()) { bail!("Two user filters are named {name}") }
+        if s(it, "expr").trim().is_empty() && s(it, "field").is_empty() { bail!("The filter {name} needs a field or an expression") }
+    }
+    let new = |it: &J| -> String {
+        let (expr, field) = (s(it, "expr").trim(), s(it, "field"));
+        let id = or(s(it, "uuid"), "").to_string(); let id = if id.is_empty() { crate::new::id() } else { id };
+        format!("<a:fieldCfg a:uuid=\"{}\" name=\"{}\">
+      <a:description/>{}
+      <a:isSortable>false</a:isSortable>
+      <a:isSearchable>false</a:isSearchable>
+      <a:isFacet>true</a:isFacet>
+      <a:facetType>{}</a:facetType>
+      <a:isExclusiveFacet>true</a:isExclusiveFacet>{}
+      <a:facetLabelExpr>{}</a:facetLabelExpr>
+      <a:visibilityExpr/>
+      <a:defaultOptionExpr/>
+      <a:allowMultipleSelections>{}</a:allowMultipleSelections>
+    </a:fieldCfg>", esc_attr(&id), esc_attr(s(it, "name").trim()),
+            if expr.is_empty() { format!("\n      <a:sourceRef>{}</a:sourceRef>", esc(field)) } else { String::new() },
+            if expr.is_empty() { "CUSTOM_BUCKETS_CLOSED" } else { "EXPRESSION" },
+            if expr.is_empty() { String::new() } else { format!("\n      <a:facetExpr>{}</a:facetExpr>", esc(expr)) },
+            // A label is an expression; plain text is quoted
+            esc(&if s(it, "labelExpr").trim().is_empty() { format!("\"{}\"", s(it, "label").trim().replace('"', "\"\"")) } else { s(it, "labelExpr").trim().to_string() }),
+            it["multiple"] == true)
+    };
+    // Kept filters are changed in place; removed ones go; new ones follow the last
+    for n in &old {
+        let id = n.attr("uuid").unwrap_or_default();
+        match items.iter().find(|it| s(it, "uuid") == id) {
+            Some(it) => e.replace(*n, new(it)),
+            None => {
+                // Also takes the line break before it
+                let r = n.range(); let start = xml[..r.start].trim_end_matches([' ', '\t']).trim_end_matches('\n').len();
+                e.replace_range(start, r.end, String::new())
+            }
+        }
+    }
+    let added: Vec<String> = items.iter().filter(|it| !old.iter().any(|n| n.attr("uuid").as_deref() == Some(s(it, "uuid")) && !s(it, "uuid").is_empty())).map(|it| new(it)).collect();
+    if !added.is_empty() {
+        let body = added.join("\n    ");
+        let after = rt.kids("fieldCfg").last().copied().or_else(|| rt.kids("listViewTemplateExpr").last().copied());
+        match after { Some(n) => e.insert(n.range().end, format!("\n    {body}")), None => match rt.child("detailViewCfg") { Some(n) => e.insert(n.range().start, format!("{body}\n    ")), None => bail!("This record type has no place for user filters") } }
+    }
+    let r = e.done();
+    doc(&r)?;
+    Ok(r)
+}
+
 /// Applies edited `fields`, `relationships`, `views`, `actions` or `pages` to the object.
 pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
     let mut x = xml.to_string();
@@ -251,6 +310,7 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
     }
     if let Some(r) = get("relationships") { x = sync(&x, &["recordType"], "recordRelationshipCfg", "uuid", &r, &[("name", "relationshipName")], &relationship, &["recordTypeSearchCfg", "sourceConfiguration"])?; }
     if let Some(v) = get("views") { x = sync(&x, &["recordType"], "detailViewCfg", "url", &v, &[("name", "nameExpr"), ("ui", "uiExpr"), ("visible", "visibilityExpr")], &view, &["isSystem", "titleExpr"])?; }
+    if let Some(f) = get("filters") { x = filters(&x, &f)?; }
     if let Some(a) = get("actions") {
         let t = &[("title", "staticTitleString"), ("context", "contextExpr"), ("visible", "visibilityExpr"), ("icon", "iconId"), ("description", "staticDescriptionString"), ("dialogSize", "dialogSize")];
         let (l, r): (Vec<&J>, Vec<&J>) = a.into_iter().partition(|a| a["list"] == true);
@@ -292,6 +352,15 @@ mod tests {
         let y = update("recordType", &x, &json!({ "fields": [f("f2", "owner2", false), f("f1", "id", true)], "views": [] })).unwrap();
         let o = crate::parse_object(&p, &y).unwrap();
         assert_eq!((o.data["fields"][0]["name"].as_str(), o.data["views"].as_array().unwrap().len()), (Some("owner2"), 0));
+        // User filters: added, changed and removed, leaving other field settings alone
+        let y = update("recordType", &y, &json!({ "filters": [{ "name": "Owner", "field": "f2", "label": "Owner", "multiple": true }, { "name": "Mine", "expr": "a!recordFilterList(name: \"Mine\", options: {})" }] })).unwrap();
+        let o = crate::parse_object("recordType/t.xml", &y).unwrap();
+        let fs = o.data["filters"].as_array().unwrap();
+        assert_eq!((fs.len(), fs[0]["field"].as_str(), fs[0]["multiple"].as_bool(), fs[1]["expr"].as_str().map(|e| e.starts_with("a!recordFilterList")), fs[0]["label"].as_str()), (2, Some("f2"), Some(true), Some(true), Some("\"Owner\"")));
+        let keep = fs[1]["uuid"].as_str().unwrap().to_string();
+        let z = update("recordType", &y, &json!({ "filters": [{ "uuid": keep, "name": "Just mine", "expr": "a!recordFilterList(name: \"Mine\", options: {})" }] })).unwrap();
+        let o = crate::parse_object("recordType/t.xml", &z).unwrap();
+        assert_eq!((o.data["filters"].as_array().unwrap().len(), o.data["filters"][0]["uuid"].as_str(), o.data["filters"][0]["name"].as_str()), (1, Some(keep.as_str()), Some("Just mine")));
         assert!(update("recordType", &x, &json!({ "fields": [f("f1", "id", false)] })).unwrap_err().to_string().contains("primary key"));
     }
 }

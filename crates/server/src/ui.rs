@@ -125,15 +125,17 @@ fn list_expr(o: &crate::store::Obj) -> String {
     // A designed list shows its own grid, but leaves the data to the platform
     if let Some(i) = t.find('(').filter(|_| t.contains("recordGridField") || t.starts_with("a!gridField")) {
         let data = if s(&o.data, "filterExpr").trim().is_empty() { format!("#\"{}{}\"", crate::store::TYPE, o.uuid) } else { format!("a!recordData(recordType: #\"{}{}\", filters: {})", crate::store::TYPE, o.uuid, s(&o.data, "filterExpr").trim().trim_start_matches('=')) };
-        if !t.contains("data:") { return format!("{}(label: \"{}\", showSearchBox: true, data: {data}, {}", &t[..i], o.data["plural"].as_str().unwrap_or("").replace('"', "\"\""), &t[i + 1..]) }
-        return t;
+        let uf = if has_filters(o) && !t.contains("userFilters:") { "userFilters: \"#all\", " } else { "" };
+        if !t.contains("data:") { return format!("{}(label: \"{}\", showSearchBox: true, {uf}data: {data}, {}", &t[..i], o.data["plural"].as_str().unwrap_or("").replace('"', "\"\""), &t[i + 1..]) }
+        return format!("{}({uf}{}", &t[..i], &t[i + 1..]);
     }
     auto_list(o)
 }
+fn has_filters(o: &crate::store::Obj) -> bool { o.data["filters"].as_array().is_some_and(|a| !a.is_empty()) }
 fn fields_of(o: &crate::store::Obj) -> Vec<(String, String, bool)> { o.data["fields"].as_array().into_iter().flatten().filter(|f| f["custom"] != true).map(|f| (s(f, "uuid").into(), if s(f, "label").is_empty() { s(f, "name").into() } else { s(f, "label").into() }, f["key"] == true)).collect() }
 fn auto_list(o: &crate::store::Obj) -> String {
     let cols: Vec<String> = fields_of(o).iter().take(8).enumerate().map(|(i, (u, l, _))| { let f = format!("#\"{}{}/{u}\"", crate::store::FIELD, o.uuid); let v = if i == 0 { format!("a!linkField(links: a!recordLink(label: fv!row[{f}], recordType: #\"{}{}\", identifier: fv!identifier))", crate::store::TYPE, o.uuid) } else { format!("fv!row[{f}]") }; format!("a!gridColumn(label: \"{}\", sortField: {f}, value: {v})", l.replace('"', "\"\"")) }).collect();
-    format!("a!gridField(label: \"{}\", showSearchBox: true, data: #\"{}{}\", pageSize: 25, columns: {{{}}})", o.data["plural"].as_str().unwrap_or("").replace('"', "\"\""), crate::store::TYPE, o.uuid, cols.join(", "))
+    format!("a!gridField(label: \"{}\", showSearchBox: true, {}data: #\"{}{}\", pageSize: 25, columns: {{{}}})", o.data["plural"].as_str().unwrap_or("").replace('"', "\"\""), if has_filters(o) { "userFilters: \"#all\", " } else { "" }, crate::store::TYPE, o.uuid, cols.join(", "))
 }
 fn summary(t: &records::Table) -> String { format!("a!sectionLayout(contents: a!columnsLayout(columns: {{a!columnLayout(contents: {{{}}})}}))", t.cols.iter().map(|c| format!("a!textField(label: \"{}\", labelPosition: \"ADJACENT\", readOnly: true, value: rv!record[\"{}\"])", c.name.replace('"', ""), c.name.replace('"', ""))).collect::<Vec<_>>().join(", ")) }
 
@@ -286,6 +288,11 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         let m = ui.vars.entry(scope).or_default();
         if let Some(n) = g.get("start").and_then(|x| x.as_i64()) { m.insert("start".into(), (Value::Int(n.max(1)), 1)); }
         if let Some(t) = g.get("search").and_then(|x| x.as_str()) { m.insert("search".into(), (Value::text(t), 1)); m.insert("start".into(), (Value::Int(1), 1)); }
+        if let Some(fs) = g.get("filters").and_then(|x| x.as_object()) {
+            // The choices made in each user filter, by filter and option ID
+            let v: Fields = fs.iter().take(50).map(|(k, v)| (k.clone(), Value::list(v.as_array().into_iter().flatten().take(200).map(|x| Value::text(x.as_str().map(String::from).unwrap_or_else(|| x.to_string()))).collect()))).collect();
+            m.insert("filters".into(), (Value::map(v), 1)); m.insert("start".into(), (Value::Int(1), 1));
+        }
         if let Some(i) = g.get("sort").and_then(|x| x.as_i64()) {
             let col = c.field("columns").map(|v| v.items()).unwrap_or_default().get(i.max(0) as usize).cloned().context("No such column")?;
             let f: Fields = [("#t".to_string(), Value::text("sortInfo")), ("field".to_string(), col.field("sortField").cloned().context("This column can't be sorted")?), ("ascending".to_string(), Value::Bool(g.get("asc").and_then(|x| x.as_bool()).unwrap_or(true)))].into_iter().collect();

@@ -109,6 +109,8 @@ pub struct QueryResult { pub rows: Vec<Value>, pub total: i64, pub start: i64, p
 pub trait Host {
     fn rule_by_id(&self, _id: &str) -> Option<Arc<RuleDef>> { None }
     fn rule_by_name(&self, _name: &str) -> Option<Arc<RuleDef>> { None }
+    /// A record type's user filters, or only those named: each {id, label, multiple, options: [{id, label, filter}]}.
+    fn user_filters(&self, _record_type: &str, _only: &[String]) -> Result<Vec<Value>> { Ok(vec![]) }
     /// Resolves `recordType!X.fields.y`, `type!..`, `site!..` and similar.
     fn name_ref(&self, _domain: &str, _rest: &str) -> Option<Value> { None }
     /// Resolves a `#"uuid"` reference that is not a rule.
@@ -660,6 +662,35 @@ impl<'h> Ctx<'h> {
             if let Some(s) = sort { p.insert("sort".into(), s); }
             q.insert("pagingInfo".into(), Value::map(p));
             if let Some(s) = saved("search") { q.insert("searchText".into(), s); }
+            // User filters: the choices people made narrow the query
+            let wanted = f.shift_remove("userFilters").unwrap_or(Value::Null);
+            if !wanted.is_empty() {
+                let rt = match q.get("recordType") { Some(Value::Obj(o)) => o.id.clone(), _ => String::new() };
+                let only: Vec<String> = wanted.items().iter().filter_map(|w| if let Value::Obj(o) = w { o.id.rsplit('/').next().map(String::from) } else { None }).collect();
+                let chosen = saved("filters").unwrap_or(Value::Null);
+                let mut shown = vec![];
+                let mut add = vec![];
+                for uf in self.host.user_filters(&rt, &only)? {
+                    let id = uf.field("id").map(|v| v.to_text()).unwrap_or_default();
+                    let picked: Vec<String> = chosen.field(&id).map(|v| v.items().iter().map(|x| x.to_text()).collect()).unwrap_or_default();
+                    let opts = uf.field("options").map(|v| v.items()).unwrap_or_default();
+                    let hits: Vec<Value> = opts.iter().filter(|o| o.field("id").is_some_and(|i| picked.contains(&i.to_text()))).filter_map(|o| o.field("filter").cloned()).collect();
+                    match hits.len() {
+                        0 => {}
+                        1 => add.push(hits[0].clone()),
+                        _ => add.push(Value::map([("#t".to_string(), Value::text("queryLogicalExpression")), ("operator".to_string(), Value::text("OR")), ("filters".to_string(), Value::list(hits))].into_iter().collect())),
+                    }
+                    let mut m = Fields::new();
+                    m.insert("id".into(), Value::text(&id));
+                    m.insert("label".into(), uf.field("label").cloned().unwrap_or(Value::Null));
+                    m.insert("multiple".into(), Value::Bool(uf.field("multiple").is_some_and(|v| v.truthy())));
+                    m.insert("options".into(), Value::list(opts.iter().map(|o| Value::map([("id".to_string(), Value::text(o.field("id").map(|v| v.to_text()).unwrap_or_default())), ("label".to_string(), o.field("label").cloned().unwrap_or(Value::Null))].into_iter().collect())).collect()));
+                    m.insert("selected".into(), Value::list(picked.into_iter().map(|p| Value::text(&p)).collect()));
+                    shown.push(Value::map(m));
+                }
+                if !add.is_empty() { let before = q.shift_remove("filters").unwrap_or(Value::Null); let mut all = if before.is_empty() { vec![] } else { vec![before] }; all.extend(add); q.insert("filters".into(), Value::list(all)); }
+                if !shown.is_empty() { f.insert("filterChoices".into(), Value::list(shown)); }
+            }
             q.insert("fetchTotalCount".into(), Value::Bool(true));
             if !q.contains_key("fields") {
                 let mut want = vec![];
