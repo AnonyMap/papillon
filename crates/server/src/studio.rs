@@ -63,6 +63,10 @@ pub fn level_of(h: &PHost, o: &Obj) -> Level {
     }
     if matches!(o.kind.as_str(), "datatype" | "group") { l.max(Level::Viewer) } else { l }
 }
+pub fn export(h: &PHost, ids: &[String]) -> Result<deploy::Export> {
+    // Data types always have Viewer. Don't borrow the connection again to check edit rights.
+    deploy::export(&mut h.c.borrow_mut(), &h.reg, ids, |o| o.kind == "datatype" || level_of(h, o) >= Level::Viewer)
+}
 pub fn card(o: &Obj) -> J { json!({ "uuid": o.uuid, "kind": o.kind, "name": o.name, "description": o.description, "parent": o.parent, "version": o.version }) }
 
 fn detail(h: &PHost, o: &Obj) -> Result<J> {
@@ -194,7 +198,20 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         }),
         ("GET", ["objects", id, "xml"]) => tx(app, u, |h| { let o = need(h, id, Level::Viewer)?; Ok(Resp::text(o.xml.clone())) }),
         ("GET", ["objects", id, "versions"]) => tx(app, u, |h| { need(h, id, Level::Viewer)?; js(json!(h.c.borrow_mut().query("select version,at,by from pp_object_version where uuid=$1 order by version desc limit 100", &[id])?.iter().map(|r| json!({ "version": r.get::<_, i32>(0), "at": r.get::<_, chrono::DateTime<chrono::Utc>>(1), "by": r.get::<_, String>(2) })).collect::<Vec<_>>())) }),
-        ("POST", ["objects", id, "restore"]) => { let v = r.json()?["version"].as_i64().unwrap_or(0) as i32; let n = tx(app, u, |h| { let o = need(h, id, Level::Editor)?; let x: String = h.c.borrow_mut().query_opt("select xml from pp_object_version where uuid=$1 and version=$2", &[id, &v])?.context("That version isn't kept")?.get(0); Ok(store::save_xml(&mut **h.c.borrow_mut(), &o.path, &x, &u.username, None)?.1) })?; js(json!({ "version": n })) }
+        ("POST", ["objects", id, "restore"]) => { let v = r.json()?["version"].as_i64().unwrap_or(0) as i32; let n = tx(app, u, |h| {
+            let o = need(h, id, Level::Editor)?;
+            let x: String = h.c.borrow_mut().query_opt("select xml from pp_object_version where uuid=$1 and version=$2", &[id, &v])?.context("That version isn't kept")?.get(0);
+            let old = papillon_package::parse_object(&o.path, &x)?;
+            // Restoring is saving: an old version can't bring back security or a folder the person couldn't set now
+            if level_of(h, &o) < Level::Admin && (old.data["roles"] != o.data["roles"] || old.parent != o.parent) { return deny(403, "That version has different security or folder. Only people with administrator rights on this object can restore it") }
+            let (made, n) = store::save_xml(&mut **h.c.borrow_mut(), &o.path, &x, &u.username, None)?;
+            if o.kind == "connectedSystem" {
+                // A stored password must not follow the address to another server
+                let host = |u: &J| u["shared"]["baseUrl"].as_str().unwrap_or("").split('/').take(3).collect::<Vec<_>>().join("/").to_lowercase();
+                if host(&o.data) != host(&made.data) { let key = h.app.cfg.get("secret.key"); for k in ["password", "apiKeyValue"] { store::set_override(&mut **h.c.borrow_mut(), key, id, k, None)? } }
+            }
+            Ok(n)
+        })?; js(json!({ "version": n })) }
         ("GET", ["objects", id, "uses"]) => tx(app, u, |h| {
             let o = need(h, id, Level::Viewer)?;
             let mut to: Vec<J> = refs_of(&o).iter().filter_map(|r| h.reg.get(r)).filter(|x| level_of(h, x) >= Level::Viewer).map(|x| card(&x)).collect();
@@ -225,8 +242,10 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             js(json!({ "id": id }))
         }
         ("GET", ["deployment", id]) => { if !u.admin() { return deny(403, "Only administrators can see deployments") } let d = app.pool.get()?.query_opt("select status,summary,log from pp_deployment where id=$1", &[id])?.context("No such deployment")?; js(json!({ "status": d.get::<_, String>(0), "summary": d.get::<_, J>(1), "log": d.get::<_, String>(2) })) }
-        ("GET", ["export", id]) => tx(app, u, |h| { let o = need(h, id, Level::Viewer)?; let e = deploy::export(&mut h.c.borrow_mut(), &h.reg, &[o.uuid.clone()])?; Ok(Resp::bytes("application/zip", e.zip).file(&format!("{}.zip", o.name))) }),
-        ("POST", ["apps", a, "members"]) => { let j = r.json()?; tx(app, u, |h| { need(h, a, Level::Editor)?; let m = j["uuid"].as_str().unwrap_or(""); need(h, m, Level::Viewer)?; if j["remove"] == true { h.c.borrow_mut().execute("delete from pp_member where app=$1 and uuid=$2", &[a, &m])?; } else { h.c.borrow_mut().execute("insert into pp_member values ($1,$2) on conflict do nothing", &[a, &m])?; } Ok(()) })?; js(json!({ "ok": true })) }
+        ("GET", ["export", id]) => tx(app, u, |h| { let o = need(h, id, Level::Viewer)?; let e = export(h, std::slice::from_ref(&o.uuid))?; Ok(Resp::bytes("application/zip", e.zip).file(&format!("{}.zip", o.name))) }),
+        ("POST", ["apps", a, "members"]) => { let j = r.json()?; tx(app, u, |h| { need(h, a, Level::Editor)?; let m = j["uuid"].as_str().unwrap_or(""); let mo = need(h, m, Level::Viewer)?;
+            // Rights on a data type come from the applications it's in, so adding one to yours needs them already
+            if mo.kind == "datatype" && j["remove"] != true && level_of(h, &mo) < Level::Editor { return deny(403, "You need editor rights on a data type to add it to an application") } if j["remove"] == true { h.c.borrow_mut().execute("delete from pp_member where app=$1 and uuid=$2", &[a, &m])?; } else { h.c.borrow_mut().execute("insert into pp_member values ($1,$2) on conflict do nothing", &[a, &m])?; } Ok(()) })?; js(json!({ "ok": true })) }
         _ => crate::design::route(app, r, u, seg),
     }
 }
@@ -438,7 +457,14 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
         if let Some(n) = &c.name { check_name(h, &o.kind, n, &o.uuid)? }
         if o.kind == "site" { if let Some(u) = c.fields.get("urlStub") { if u.is_empty() || !u.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { bail!("Use letters, numbers and - in the web address") } if h.reg.named_site(u).is_some_and(|x| x.uuid != o.uuid) { bail!("Another site already uses this address") } } }
         // Moving into a folder can pass its security on, so it needs rights on that folder too
-        if let Some(p) = c.fields.get("parentUuid").filter(|p| o.parent.as_deref() != Some(p.as_str())) { if need(h, p, Level::Editor)?.kind != "rulesFolder" { bail!("Choose a rule folder") } if *p == o.uuid { bail!("A folder can't be inside itself") } }
+        if let Some(p) = c.fields.get("parentUuid").filter(|p| o.parent.as_deref() != Some(p.as_str())) {
+            let f = need(h, p, Level::Editor)?;
+            if f.kind != "rulesFolder" { bail!("Choose a rule folder") } if *p == o.uuid { bail!("A folder can't be inside itself") }
+            // Roles inherited from a folder you have more rights on would raise yours
+            let inherits = o.data["roles"].as_object().is_some_and(|m| m.values().any(|r| r["inherit"] == true));
+            let now = level_of(h, &o);
+            if inherits && now < Level::Admin && level_of(h, &f) > now { return deny(403, "Moving it there would give you more rights on it. Ask someone with administrator rights on it to move it") }
+        }
         if let Some(e) = &mut c.expression { *e = conv(e)? }
         for (k, v) in c.fields.iter_mut() { if k.ends_with("Expr") { *v = conv(v)? } }
         let x = object::apply(&obj, &c)?;

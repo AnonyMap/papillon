@@ -68,3 +68,5 @@ create table if not exists pp_folder (id text primary key, name text not null, p
 create table if not exists pp_scim_token (hash text primary key, name text not null, by text not null, at timestamptz not null default now(), used_at timestamptz);
 -- Who has a design object open in Designer, so people editing the same thing know
 create table if not exists pp_presence (uuid text not null, username text not null, editing boolean not null default false, seen timestamptz not null default now(), primary key (uuid, username));
+-- Who made a tag: only they and administrators change it
+alter table pp_tag add column if not exists created_by text;

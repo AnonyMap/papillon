@@ -155,6 +155,13 @@ pub fn save(c: &mut impl postgres::GenericClient, o: &Object, user: &str, expect
     // One writer at a time keeps revision numbers in commit order for the caches
     c.execute("select pg_advisory_xact_lock(7271002)", &[])?;
     let old = c.query_opt("select version, name, xml, deleted from pp_object where uuid=$1 for update", &[&o.uuid])?;
+    // One Web API per address and method, or one could answer in another's place
+    if o.kind == "webApi" {
+        let (m, p) = (o.data["method"].as_str().unwrap_or("GET").to_uppercase(), o.data["path"].as_str().unwrap_or("").trim_matches('/').to_lowercase());
+        if let Some(r) = c.query_opt("select name from pp_object where kind='webApi' and not deleted and uuid<>$1 and upper(coalesce(data->>'method','GET'))=$2 and lower(trim(both '/' from coalesce(data->>'path','')))=$3", &[&o.uuid, &m, &p])? {
+            anyhow::bail!("The Web API {} already answers {m} at /{p}. Choose another address", r.get::<_, String>(0))
+        }
+    }
     let now = old.as_ref().map(|r| r.get::<_, i32>(0)).unwrap_or(0);
     if let Some(e) = expect { if e != now { return crate::http::deny(409, format!("Someone else saved this while you were editing (now version {now}, you have {e}). Reload to see their changes")) } }
     if let Some(r) = &old { c.execute("insert into pp_object_version(uuid,version,name,xml,by) select uuid,version,name,xml,updated_by from pp_object where uuid=$1 on conflict do nothing", &[&o.uuid]).map(|_| r)?; }

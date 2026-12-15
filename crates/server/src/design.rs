@@ -41,7 +41,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if ids.is_empty() { bail!("Choose something to export") }
             for i in &ids { need(h, i, Level::Viewer)?; }
             let name = if ids.len() == 1 { h.reg.get(&ids[0]).map_or("objects".into(), |o| o.name.clone()) } else { "objects".to_string() };
-            let e = deploy::export(&mut h.c.borrow_mut(), &h.reg, &ids)?;
+            let e = crate::studio::export(h, &ids)?;
             Ok(Resp::bytes("application/zip", e.zip).file(&format!("{name}.zip")))
         }),
         ("GET", ["apps", a, "settings"]) => tx(app, u, |h| { need(h, a, Level::Viewer)?; js(settings(h, a)?) }),
@@ -63,7 +63,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             js(members(h, a)?.iter().filter_map(|i| h.reg.get(i)).filter(|o| level_of(h, o) >= Level::Viewer && o.data["roles"].as_object().is_some_and(|r| !r.is_empty())).map(|o| { let mut j = card(&o); j["roles"] = o.data["roles"].clone(); if let Some(r) = j["roles"].as_object_mut() { r.remove("public"); } j }).collect())
         }),
         ("GET", ["monitor"]) => { let a = r.q("app"); tx(app, u, |h| { if let Some(a) = &a { need(h, a, Level::Viewer)?; } js(monitor(h, a.as_deref())?) }) }
-        ("GET", ["health"]) => { let (a, one) = (r.q("app"), r.q("object")); tx(app, u, |h| { if let Some(a) = a.as_ref().or(one.as_ref()) { need(h, a, Level::Viewer)?; } js(json!(health(h, a.as_deref(), one.as_deref())?)) }) }
+        ("GET", ["health"]) => { let (a, one) = (r.q("app"), r.q("object")); tx(app, u, |h| { for x in [a.as_ref(), one.as_ref()].into_iter().flatten() { need(h, x, Level::Viewer)?; } js(json!(health(h, a.as_deref(), one.as_deref())?)) }) }
 
         ("GET", ["packages"]) => { let a = r.q("app"); tx(app, u, |h| js(json!(packages(h, a.as_deref())?))) }
         ("POST", ["packages"]) => { let j = r.json()?; tx(app, u, |h| {
@@ -93,7 +93,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             // Built here from what the person may see, so a package can't be used to read other objects
             let ids: Vec<String> = inside(h, id)?.into_iter().filter(|i| h.reg.get(i).is_some_and(|o| level_of(h, &o) >= Level::Viewer)).collect();
             if ids.is_empty() { bail!("This package has no objects yet") }
-            let e = deploy::export(&mut h.c.borrow_mut(), &h.reg, &ids)?;
+            let e = crate::studio::export(h, &ids)?;
             store::audit(&mut **h.c.borrow_mut(), &u.username, "package-export", id, &name)?;
             Ok(Resp::bytes("application/zip", e.zip).file(&format!("{name}.zip")))
         }),
@@ -106,14 +106,21 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if c.len() != 7 || !c.starts_with('#') || !c[1..].chars().all(|x| x.is_ascii_hexdigit()) { bail!("Choose a colour") }
             let mut d = h.c.borrow_mut();
             if d.query_opt("select 1 from pp_tag where lower(name)=lower($1) and id<>$2", &[&n, &id])?.is_some() { bail!("There is already a tag named {n}") }
-            if seg.len() == 2 { if d.execute("update pp_tag set name=$2,color=$3,description=$4 where id=$1 and not system", &[&id, &n, &c, &s("description")])? == 0 { bail!("Built-in tags can't be changed") } }
-            else { d.execute("insert into pp_tag(id,name,color,description) values ($1,$2,$3,$4)", &[&id, &n, &c, &s("description")])?; }
+            if seg.len() == 2 {
+                let Some(t) = d.query_opt("select system, created_by from pp_tag where id=$1", &[&id])? else { return deny(404, "There is no such tag") };
+                if t.get::<_, bool>(0) { bail!("Built-in tags can't be changed") }
+                if !u.admin() && !t.get::<_, Option<String>>(1).is_some_and(|b| b.eq_ignore_ascii_case(&u.username)) { return deny(403, "Only whoever made this tag, or an administrator, can change it") }
+                d.execute("update pp_tag set name=$2,color=$3,description=$4 where id=$1", &[&id, &n, &c, &s("description")])?;
+            }
+            else { d.execute("insert into pp_tag(id,name,color,description,created_by) values ($1,$2,$3,$4,$5)", &[&id, &n, &c, &s("description"), &u.username])?; }
             Ok(())
         })?; js(json!({ "id": id })) }
         ("DELETE", ["tags", id]) => { tx(app, u, |h| {
             // Other people's objects may carry it, so a tag in use is only removed by an administrator
             let used: i64 = h.c.borrow_mut().query_one("select count(*) from pp_object_tag where tag=$1", &[id])?.get(0);
             if used > 0 && !u.admin() { return deny(403, format!("{used} objects have this tag. Remove it from them first, or ask an administrator")) }
+            let mine = h.c.borrow_mut().query_opt("select 1 from pp_tag where id=$1 and lower(created_by)=lower($2)", &[id, &u.username])?.is_some();
+            if !u.admin() && !mine { return deny(403, "Only whoever made this tag, or an administrator, can delete it") }
             if h.c.borrow_mut().execute("delete from pp_tag where id=$1 and not system", &[id])? == 0 { bail!("Built-in tags can't be deleted") } Ok(())
         })?; js(json!({ "ok": true })) }
         ("POST", ["tags", id, "objects"]) => { let j = r.json()?; tx(app, u, |h| {
