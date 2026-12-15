@@ -228,10 +228,14 @@ async function editor(id, app) {
   const st = { o, app, dirty: false, can: o.level === 'editor' || o.level === 'admin', change: {}, extra: {}, keys: {}, center: h('div', { class: 'ed-center' }), tools: h('div', { class: 'ed-tools' }) }, again = () => editor(id, app);
   const mark = h('span', { class: 'saved', role: 'status' }, `Version ${o.version}`), save = btn(o.kind === 'processModel' ? 'Save & Publish' : 'Save', () => st.save().finally(() => setTimeout(status)), 'primary', { disabled: true, title: 'Ctrl+S' }), hist = h('div', { class: 'row tight' }), title = h('h1', {}, o.name);
   const status = () => { mark.className = st.dirty ? 'dirty' : 'saved'; mark.textContent = st.dirty ? 'Unsaved changes' : `Version ${o.version}`; save.disabled = !st.dirty || !st.can; };
-  st.touch = () => { if (!st.can) return; st.dirty = true; status(); };
+  let edits = 0;
+  st.touch = () => { if (!st.can) return; edits++; st.dirty = true; status(); };
   st.save = async () => {
+    const submitted = edits;
     let r; try { r = await api('PUT', 'studio/objects/' + enc(id), { version: o.version, ...st.collect() }); } catch (e) { st.failed?.(e); throw e; }
-    o.version = r.version; st.dirty = false; status(); forgetNames(); toast('Saved'); if (st.reload) { setGuard(null); return again(); } st.saved?.();
+    o.version = r.version; forgetNames();
+    if (edits !== submitted) { toast('Saved, but newer edits are still unsaved'); return; }
+    st.dirty = false; status(); toast('Saved'); if (st.reload) { setGuard(null); return again(); } st.saved?.();
   };
   // By default, everything edited in `change` and `extra` is sent
   st.collect = () => ({ ...(Object.keys(st.change).length && { change: st.change }), ...st.extra });

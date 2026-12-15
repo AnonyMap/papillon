@@ -98,6 +98,18 @@ def studio(g, url, tag, shot, done):
 
     # Constant and site
     create("Constant", f"{tag}_LIMIT", Type="Integer"); g.get_by_label("Value", exact=True).fill("12"); save(); expect(g.get_by_label("Value", exact=True)).to_have_value("12")
+    value = g.get_by_label("Value", exact=True)
+    pending = []
+    endpoint = "**/suite/api/studio/objects/" + g.url.split("/")[-1]
+    g.route(endpoint, lambda route: pending.append(route) if route.request.method == "PUT" else route.continue_())
+    value.fill("13")
+    with g.expect_request(lambda r: r.method == "PUT"): button("Save", g.locator(".ed-head")).click()
+    value.fill("14")
+    with g.expect_response(lambda r: r.request.method == "PUT"): pending[0].continue_()
+    g.unroute(endpoint)
+    expect(g.locator(".toast", has_text="newer edits")).to_be_visible()
+    expect(g.locator(".ed-head .dirty")).to_be_visible(); save(); expect(value).to_have_value("14")
+    done("edits made during a save stay unsaved until saved again")
     create("Site", f"{tag} Site"); button("Add Page").click(); dlg().get_by_label("Type").select_option("recordType"); dlg().get_by_label("Title").fill("Jobs"); expect(dlg().get_by_label("Web Address Identifier")).to_have_value("jobs"); dlg().get_by_label("Content").select_option(label=f"{tag} Job"); button("Change", dlg()).click(); dlg().get_by_role("button", name="star").click(); dlg().get_by_label("Width").select_option("FULL"); press("Add")
     button("Add Page Group").click(); dlg().get_by_label("Title").fill("More"); press("Add"); g.get_by_role("button", name="Add page to More").click(); dlg().get_by_label("Type").select_option("interface"); dlg().get_by_label("Title").fill("Form"); dlg().get_by_label("Content").select_option(label=f"{tag}_Form"); press("Add"); expect(g.locator(".brand-box nav")).to_contain_text("More")
     button("Mercury").click(); button("Rounded").first.click(); fill(g.get_by_label("Accent Color", exact=True), "#1B7F5C"); expect(g.locator(".brand-box .s-mercury")).to_be_visible(); shot(g, "designer-site"); save(); expect(g.locator(".cards > li:not(.add)")).to_have_count(3)
