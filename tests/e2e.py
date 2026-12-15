@@ -166,6 +166,17 @@ def main():
     base = "/suite/api/documents"
     c, files = ana("POST", base, b'--up\r\nContent-Disposition: form-data; name="file"; filename="note.txt"\r\n\r\nhello\r\n--up--\r\n', content_type="multipart/form-data; boundary=up")
     eq("upload succeeds", c, 200)
+    c, own = adm("POST", base, b'--up\r\nContent-Disposition: form-data; name="file"; filename="own.txt"\r\n\r\nmine\r\n--up--\r\n', content_type="multipart/form-data; boundary=up")
+    assert c == 200, own
+    for kind in ("fileUploadField", "signatureField"):
+        def attachment(initial):
+            return Screen(adm, kind="preview", expression=f'a!localVariables(local!doc: {initial}, a!{kind}(label: "Attach", value: local!doc, saveInto: local!doc))')
+        form = attachment("null")
+        eq(kind + " accepts own upload", form.send("Attach", [own[0]["id"]])[0], 200)
+        foreign = files[0]["id"]
+        eq(kind + " refuses another uploader's document", form.send("Attach", [own[0]["id"], foreign])[0], 400)
+        eq(kind + " retains existing document", attachment(f'todocument("{foreign}")').send("Attach", [foreign])[0], 200)
+        eq(kind + " can clear", form.send("Attach", [])[0], 200)
     field = b'--up\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n'
     eq("multipart requests stop at 128 fields", ana("POST", base, field * 129 + b'--up--\r\n', content_type="multipart/form-data; boundary=up")[0], 413)
     def two_fields(extra):

@@ -83,6 +83,20 @@ def studio(g, url, tag, shot, done):
     for n in ("Number cards", "Title with a button"): button("Patterns").click(); g.locator(".tiles2 button", has_text=n).click()
     expect(canvas.get_by_text("118")).to_be_visible(); shot(g, "designer-from-record"); save(); done("a form is built from a record type, with patterns added")
 
+    # A valid interface in a stale tab isn't an expression error.
+    other = g.context.new_page(); other.goto(g.url)
+    other.get_by_role("button", name="Expression mode", exact=True).click()
+    draft = other.locator(".code-pane textarea"); draft.fill('a!textField(label: "My draft")')
+    button("Expression mode").click(); editor = g.locator(".code-pane textarea")
+    editor.fill(editor.input_value() + "\n/* saved first */"); keep()
+    with other.expect_response(lambda r: r.request.method == "PUT") as conflict:
+        other.locator(".ed-head .btn.primary").click()
+    assert conflict.value.status == 409
+    expect(other.get_by_role("dialog", name="Changes not saved")).to_contain_text("Copy them before reloading")
+    other.get_by_role("button", name="Keep editing").click()
+    expect(draft).to_have_value('a!textField(label: "My draft")'); expect(other.locator(".ed-head .dirty")).to_be_visible()
+    other.close(); done("two-tab conflict explains how to keep edits without reporting a syntax error")
+
     # Rule with test cases
     rule = create("Expression Rule", f"{tag}_Double"); g.get_by_role("button", name="Add rule input").click(); dlg().get_by_label("Name", exact=True).fill("n"); dlg().get_by_label("Type", exact=True).select_option("Integer"); press("Add")
     g.locator(".stage textarea").fill("ri!n * 2"); g.get_by_role("textbox", name="Test value for n").fill("21"); button("Test Rule").click(); expect(g.locator(".result .out")).to_have_text("42")
@@ -104,6 +118,15 @@ def studio(g, url, tag, shot, done):
     create("Connected System", f"{tag} Server", Base_URL="http://localhost:8080"); g.get_by_label("Method").select_option("key"); g.get_by_label("Key", exact=True).fill("s3cret"); keep(); expect(g.get_by_text("Stored encrypted. It can’t be read back")).to_be_visible(); assert "s3cret" not in g.content(); shot(g, "designer-connected"); done("a connected system keeps its key hidden")
     create("Integration", f"{tag}_Ping", Connected_system=f"{tag} Server"); g.get_by_label("Relative path", exact=True).fill("/suite/api/me"); button("Add parameter").click(); g.get_by_label("Parameter name").fill("q"); g.get_by_label("Parameter value", exact=True).fill("1"); button("Send test request").click(); expect(g.locator(".pane .up, .pane .down, .pane .notice.bad").first).to_be_visible(); shot(g, "designer-integration"); save(); expect(g.get_by_label("Parameter name")).to_have_value("q"); done("an integration is described, and reports what happened")
 
+    # Web API: save from the focused address field, without blurring first.
+    create("Web API", f"{tag} Endpoint")
+    path = tag.lower() + "-changed"
+    address = g.get_by_label("Web address", exact=True)
+    address.fill(path); g.keyboard.press("Control+s")
+    expect(g.locator(".ed-head .saved")).to_have_text("Version 2")
+    expect(g.locator(".pane code").first).to_have_text("/suite/webapi/" + path)
+    g.reload(); expect(address).to_have_value(path); done("Ctrl+S saves the Web API address while typing")
+
     # Process
     create("Process Model", f"{tag} Flow"); expect(g.locator(".node")).to_have_count(2); g.locator(".node").first.click(); step = lambda n: g.locator(".pane .pal button", has_text=n).first
     step("Script task").click(); expect(g.locator(".node")).to_have_count(3); g.locator(".node.on").dblclick(); expect(dlg()).to_be_visible(); button("General", dlg()).click(); dlg().get_by_label("Name", exact=True).fill("Work it out"); press("Done"); expect(g.locator(".node", has_text="Work it out")).to_be_visible()
@@ -114,6 +137,27 @@ def studio(g, url, tag, shot, done):
 
     # Constant and site
     create("Constant", f"{tag}_LIMIT", Type="Integer"); g.get_by_label("Value", exact=True).fill("12"); save(); expect(g.get_by_label("Value", exact=True)).to_have_value("12")
+    value = g.get_by_label("Value", exact=True)
+    pending = []
+    endpoint = "**/suite/api/studio/objects/" + g.url.split("/")[-1]
+    g.route(endpoint, lambda route: pending.append(route) if route.request.method == "PUT" else route.continue_())
+    value.fill("13")
+    with g.expect_request(lambda r: r.method == "PUT"): button("Save", g.locator(".ed-head")).click()
+    value.fill("14")
+    expect(button("Save", g.locator(".ed-head"))).to_be_disabled()
+    g.keyboard.press("Control+s")
+    with g.expect_response(lambda r: r.request.method == "PUT"): pending[0].continue_()
+    assert len(pending) == 1, "Ctrl+S submitted the same version twice"
+    g.unroute(endpoint)
+    expect(g.locator(".toast", has_text="newer edits")).to_be_visible()
+    expect(g.locator(".ed-head .dirty")).to_be_visible(); save(); expect(value).to_have_value("14")
+    done("edits made during a save stay unsaved until saved again")
+    value.fill("15")
+    for suffix in ("CAP", "LIMIT"):
+        menu("Properties"); dlg().get_by_label("Name", exact=True).fill(f"{tag}_{suffix}"); press("Save")
+        expect(g.locator(".stage .kv code")).to_have_text(f"cons!{tag}_{suffix}")
+        expect(value).to_have_value("15"); expect(g.locator(".ed-head .dirty")).to_be_visible()
+    save(); expect(value).to_have_value("15"); done("renaming updates the constant reference without losing edits")
     create("Site", f"{tag} Site"); button("Add Page").click(); dlg().get_by_label("Type").select_option("recordType"); dlg().get_by_label("Title").fill("Jobs"); expect(dlg().get_by_label("Web Address Identifier")).to_have_value("jobs"); dlg().get_by_label("Content").select_option(label=f"{tag} Job"); button("Change", dlg()).click(); dlg().get_by_role("button", name="star").click(); dlg().get_by_label("Width").select_option("FULL"); press("Add")
     button("Add Page Group").click(); dlg().get_by_label("Title").fill("More"); press("Add"); g.get_by_role("button", name="Add page to More").click(); dlg().get_by_label("Type").select_option("interface"); dlg().get_by_label("Title").fill("Form"); dlg().get_by_label("Content").select_option(label=f"{tag}_Form"); press("Add"); expect(g.locator(".brand-box nav")).to_contain_text("More")
     button("Mercury").click(); button("Rounded").first.click(); fill(g.get_by_label("Accent Color", exact=True), "#1B7F5C"); expect(g.locator(".brand-box .s-mercury")).to_be_visible(); shot(g, "designer-site"); save(); expect(g.locator(".cards > li:not(.add)")).to_have_count(3)

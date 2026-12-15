@@ -238,11 +238,23 @@ async function editor(id, app) {
   if (o.kind === 'application') return go('/suite/design/app/' + enc(id), true);
   const st = { o, app, dirty: false, can: o.level === 'editor' || o.level === 'admin', change: {}, extra: {}, keys: {}, center: h('div', { class: 'ed-center' }), tools: h('div', { class: 'ed-tools' }) }, again = () => editor(id, app);
   const mark = h('span', { class: 'saved', role: 'status' }, `Version ${o.version}`), save = btn(o.kind === 'processModel' ? 'Save & Publish' : 'Save', () => st.save().finally(() => setTimeout(status)), 'primary', { disabled: true, title: 'Ctrl+S' }), hist = h('div', { class: 'row tight' }), title = h('h1', {}, o.name);
-  const status = () => { mark.className = st.dirty ? 'dirty' : 'saved'; mark.textContent = st.dirty ? 'Unsaved changes' : `Version ${o.version}`; save.disabled = !st.dirty || !st.can; };
-  st.touch = () => { if (!st.can) return; st.dirty = true; status(); };
+  const status = () => { mark.className = st.dirty ? 'dirty' : 'saved'; mark.textContent = st.dirty ? 'Unsaved changes' : `Version ${o.version}`; save.disabled = saving || !st.dirty || !st.can; };
+  let edits = 0, saving = false;
+  st.touch = () => { if (!st.can) return; edits++; st.dirty = true; status(); };
   st.save = async () => {
-    let r; try { r = await api('PUT', 'studio/objects/' + enc(id), { version: o.version, ...st.collect() }); } catch (e) { st.failed?.(e); throw e; }
-    o.version = r.version; st.dirty = false; status(); forgetNames(); toast('Saved'); if (st.reload) { setGuard(null); return again(); } st.saved?.();
+    if (saving || !st.dirty || !st.can) return;
+    saving = true; status();
+    const submitted = edits;
+    let r; try { r = await api('PUT', 'studio/objects/' + enc(id), { version: o.version, ...st.collect() }); } catch (e) {
+      if (e.code === 409) {
+        dialog('Changes not saved', [h('p', {}, e.message), h('p', {}, 'Your edits are still in this tab. Copy them before reloading.')], [['Keep editing', () => {}, 'primary']]);
+        return;
+      }
+      st.failed?.(e); throw e;
+    } finally { saving = false; status(); }
+    o.version = r.version; forgetNames();
+    if (edits !== submitted) { toast('Saved, but newer edits are still unsaved'); return; }
+    st.dirty = false; status(); toast('Saved'); if (st.reload) { setGuard(null); return again(); } st.saved?.();
   };
   // By default, everything edited in `change` and `extra` is sent
   st.collect = () => ({ ...(Object.keys(st.change).length && { change: st.change }), ...st.extra });
@@ -251,7 +263,7 @@ async function editor(id, app) {
   st.useHistory = x => { past = x; fill(hist, h('button', { type: 'button', class: 'icon-btn', title: 'Undo (Ctrl+Z)', 'aria-label': 'Undo', disabled: true, onclick: () => past.undo() }, icon('undo')), h('button', { type: 'button', class: 'icon-btn', title: 'Redo (Ctrl+Shift+Z)', 'aria-label': 'Redo', disabled: true, onclick: () => past.redo() }, icon('redo'))); };
   const typing = e => e.target.matches?.('input:not([type=checkbox]):not([type=radio]),textarea');
   Object.assign(st.keys, { 'ctrl+s': () => { if (st.dirty && st.can) act(st.save)(); return true; }, 'ctrl+z': e => past && !typing(e) && (past.undo(), true), 'ctrl+shift+z': e => past && !typing(e) && (past.redo(), true), 'ctrl+y': e => past && !typing(e) && (past.redo(), true) });
-  const renamed = () => { title.textContent = o.name; document.title = o.name + ' · Papillon'; status(); };
+  const renamed = () => { title.textContent = o.name; document.title = o.name + ' · Papillon'; st.renamed?.(); status(); };
   const home = app && (await objects()).find(x => x.uuid === app), xml = async () => { const r = await fetch(`/suite/api/studio/objects/${enc(id)}/xml`); dialog('XML of ' + o.name, [h('p', { class: 'muted' }, 'What an export contains, as last saved.'), h('pre', { class: 'out', style: { maxHeight: '65vh', whiteSpace: 'pre' } }, await r.text())], [], 'big'); };
   const settings = () => [...(st.settings?.() || []), ['pencil', 'Properties…', () => propertiesBox(st, renamed)], ['lock', 'Security…', () => securityBox(id, st).then(status)], ['clock', 'Versions…', () => versionsBox(id, again, st)], null, ['tree', 'Dependents…', () => usesBox([o])], ['tree', 'Precedents…', () => usesBox([o], 'uses')], null, st.saveAs !== undefined && ['copy', 'Save As…', st.saveAs], canCopy(o.kind) && ['copy', 'Duplicate…', () => duplicateBox(o, app)], ['download', 'Download', () => { location.href = '/suite/api/studio/export?ids=' + enc(id); }], ['code', 'View as XML', xml], null, o.level === 'admin' && ['trash', 'Delete…', () => removeBox([o], () => { st.dirty = false; go(app ? `/suite/design/app/${app}/build` : '/suite/design/objects'); }), { danger: true }]];
   const body = h('div', { class: 'ed-body' });
