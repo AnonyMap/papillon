@@ -633,6 +633,24 @@ def main():
     eq("text that isn't a date is ignored", pick({**none, ids[2]: ["soon", "<script>"]})["totalCount"], every)
     adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"filters": [{"uuid": f["uuid"], "name": f["name"], "field": f["field"], "label": f["label"].strip('"'), "expr": f["expr"]} for f in o["data"]["filters"][:2]]}})
 
+    section("Custom record fields")
+    o = adm("GET", S + "objects/" + rt)[1]
+    band = {"name": "costBand", "label": "Cost band", "type": "Text", "custom": True, "expr": "if(rv!record['recordType!EQ Request.fields.cost'] >= 1000, \"High\", \"Low\")"}
+    c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"fields": o["data"]["fields"] + [band]}}); check("a designer adds a custom field", c == 200, r)
+    x = adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode()
+    check("it's kept as Appian keeps one", "<isCustomField>true</isCustomField>" in x and "<fieldCalculationType>WRITE_TIME</fieldCalculationType>" in x)
+    eq("a custom field needs an expression", adm("PUT", S + "objects/" + rt, {"version": adm("GET", S + "objects/" + rt)[1]["version"], "lists": {"fields": o["data"]["fields"] + [{**band, "name": "empty", "expr": ""}]}})[0], 400)
+    high = lambda: sql_one("select count(*) from appdata.eq_request where cf_costband = 'High'")
+    check("existing records get it", until(lambda: sql_one("select count(*) from appdata.eq_request where cost is not null and cf_costband is null") == "0" and high() == sql_one("select count(*) from appdata.eq_request where cost >= 1000"), 30))
+    c, r = adm("POST", "/suite/api/studio/objects", {"kind": "processModel", "name": "EQ Add Big Request", "app": app}); assert c == 200, r
+    wpm = r["uuid"]; o2 = adm("GET", f"{S}objects/{wpm}")[1]; m = o2["model"]
+    m["nodes"] = [step(0, "core.0", "Start", [1]), step(1, "internal3.write_records_to_source", "Save it", [2], params=[P_("RecordType", "'recordType!EQ Request'"), P_("Records", 'a!map(title: "Custom field check", cost: 5000, status: "New")')]), step(2, "core.1", "End", [])]
+    c, r = adm("PUT", f"{S}objects/{wpm}", {"version": o2["version"], "model": m}); assert c == 200, r
+    c, r = adm("POST", f"{S}objects/{wpm}/start", {"inputs": {}}); check("a process writes a record", c == 200, r)
+    eq("and its custom field is worked out", sql_one("select cf_costband from appdata.eq_request where title = 'Custom field check'"), "High")
+    c, r = adm("POST", "/suite/api/studio/test", {"expression": "a!queryRecordType(recordType: 'recordType!EQ Request', filters: a!queryFilter(field: 'recordType!EQ Request.fields.costBand', operator: \"=\", value: \"High\"), pagingInfo: a!pagingInfo(1, 1), fetchTotalCount: true).totalCount"})
+    eq("queries filter by it", str(r.get("value")), high())
+
     section("Provisioning with SCIM")
     SC, PO = "/suite/scim/v2", ["urn:ietf:params:scim:api:messages:2.0:PatchOp"]
     eq("without a token it's refused", Client(a)("GET", SC + "/Users")[0], 401)

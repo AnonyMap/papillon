@@ -30,7 +30,6 @@ pub fn gaps_with(objects: &[Object], covered: &HashSet<String>) -> Vec<(Object, 
         }
         if o.kind == "integration" && o.data["type"].as_str().is_some_and(|t| !t.is_empty() && t != "system.http") { miss.insert(format!("calls a {} integration", o.data["type"].as_str().unwrap_or(""))); }
         if o.data["recordSecurity"] == true { miss.insert("has record-level security rules. Papillon doesn't apply them, so it shows these records to administrators only".into()); }
-        for f in o.data["fields"].as_array().into_iter().flatten().filter(|f| f["custom"] == true) { miss.insert(format!("has a calculated field, {}", f["name"].as_str().unwrap_or(""))); }
         for e in src { if e.trim().is_empty() { continue } match papillon_expr::parse(&e) { Err(x) => { miss.insert(format!("has an expression that can't be read: {x}")); } Ok(t) => papillon_expr::parser::walk(&t, &mut |x| if let Some(f) = unknown(&x.kind) { if !covered.contains(&f.trim_end_matches("()").to_lowercase()) { miss.insert(format!("uses {f}")); } }) } }
         out.extend(miss.into_iter().map(|m| (o.clone(), m)));
     }
@@ -94,7 +93,7 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
         }
     }
     if go {
-        if let Err(e) = tables(app, c, &p, &mut log) { let _ = c.batch_execute("rollback"); return Err(e) }
+        if let Err(e) = tables(app, c, &p, &mut log, user) { let _ = c.batch_execute("rollback"); return Err(e) }
         store::audit(&mut **c, user, "import", "", &format!("{ok} imported, {skipped} skipped, {} failed", total - ok - skipped))?;
         c.batch_execute("commit")?;
         app.store.fresh(c)?;
@@ -137,7 +136,7 @@ fn import_one(app: &App, c: &mut Conn, o: &Object, ic: &icf::Icf, p: &Package, u
     Ok(notes)
 }
 /// Creates tables for imported record types and data stores, so apps can run straight away.
-fn tables(_app: &App, c: &mut Conn, p: &Package, log: &mut Vec<String>) -> Result<()> {
+fn tables(_app: &App, c: &mut Conn, p: &Package, log: &mut Vec<String>, user: &str) -> Result<()> {
     let reg = Store::default().fresh(c)?;
     let mut ts: BTreeMap<String, Table> = BTreeMap::new();
     for o in &p.objects {
@@ -148,6 +147,10 @@ fn tables(_app: &App, c: &mut Conn, p: &Package, log: &mut Vec<String>) -> Resul
     for t in ts.values() {
         c.batch_execute("savepoint t")?;
         match t.ensure(&mut **c) { Ok(d) => { c.batch_execute("release savepoint t")?; log.extend(d.into_iter().map(|d| format!("DATABASE {d}"))) } Err(e) => { c.batch_execute("rollback to savepoint t")?; log.push(format!("WARNING  table {}: {e}", t.name)) } }
+    }
+    // Custom record fields are worked out for the records already there, once the import is committed
+    for o in p.objects.iter().filter(|o| o.kind == "recordType" && o.data["fields"].as_array().is_some_and(|f| f.iter().any(|f| f["custom"] == true))) {
+        c.execute("insert into pp_job(kind,payload,run_at) values ('recalc',$1,now())", &[&serde_json::json!({ "recordType": o.uuid, "by": user })])?;
     }
     for o in p.objects.iter().filter(|o| o.kind == "recordType" && !o.data["constraints"].is_null()) {
         if let Some(x) = reg.get(&o.uuid) {

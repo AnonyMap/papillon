@@ -112,7 +112,7 @@ impl<'a> PHost<'a> {
         let mut out = vec![];
         for r in records.items() {
             let t = match (&r, rt) { (_, Some(t)) if !t.is_null() => self.record_table(t)?, (Value::Typed(id, _), _) => self.record_table(&Value::obj("recordType", &**id))?, _ => return err("Papillon can't tell which record type to write to. Build records with recordType!Name(...)") };
-            out.extend(records::write(&mut **self.c.borrow_mut(), &self.reg, &t, &r, 0)?);
+            out.extend(self.store_rows(&t, &r)?);
         }
         Ok(Value::list(out))
     }
@@ -126,6 +126,41 @@ impl<'a> PHost<'a> {
         let id: i64 = c.query_one("insert into pp_outbox(recipients,subject,body,html) values ($1,$2,$3,$4) returning id", &[&a.join(", "), &subject.to_text().replace(['\r', '\n'], " "), &body.to_text(), &html]).map_err(records::db)?.get(0);
         c.execute("insert into pp_job(kind,payload,run_at) values ('email',$1,now())", &[&json!({ "id": id })]).map_err(records::db)?;
         Ok(())
+    }
+    /// Writes rows, then works out the custom record fields of every record type kept in that table.
+    fn store_rows(&self, t: &Table, v: &Value) -> R<Vec<Value>> {
+        let w = records::write(&mut **self.c.borrow_mut(), &self.reg, t, v, 0)?;
+        let Some(key) = t.cols.iter().find(|c| c.key) else { return Ok(w) };
+        for rt in self.calculated(&t.name) {
+            for row in &w { if let Some(id) = row.fields().and_then(|f| f.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key.name)).map(|x| x.1.clone())) { self.recalc(&rt, Some(&id), 1)?; } }
+        }
+        Ok(w)
+    }
+    /// Record types with custom fields whose records are kept in `table`.
+    pub fn calculated(&self, table: &str) -> Vec<Table> {
+        self.reg.of("recordType").iter().filter_map(|o| Table::record(&self.reg, o).ok()).filter(|r| r.name == table && r.cols.iter().any(|c| c.calc.is_some())).collect()
+    }
+    /// Works out custom fields for one record, or for up to `limit` records when `id` is None.
+    pub fn recalc(&self, rt: &Table, id: Option<&Value>, limit: i64) -> R<usize> {
+        let rows = records::calc_rows(&mut **self.c.borrow_mut(), rt, id, limit)?;
+        let ctx = papillon_expr::Ctx::new(self);
+        let key = rt.cols.iter().find(|c| c.key).map(|c| c.name.clone()).unwrap_or_default();
+        for mut f in rows.iter().cloned() {
+            let Some(k) = f.get(&key).cloned() else { continue };
+            let mut vals = vec![];
+            // In field order, so a custom field can use one before it
+            for c in rt.cols.iter().filter(|c| c.calc.is_some()) {
+                let env = papillon_expr::Env::root();
+                let rec = Value::Typed(std::sync::Arc::from(rt.id.as_str()), std::sync::Arc::new(f.clone()));
+                env.set("rv", "record", rec);
+                let v = ctx.run(c.calc.as_deref().unwrap_or(""), &env).map_err(|e| ExprError::new(format!("The custom field {} couldn't be worked out: {e}", c.name)))?;
+                let v = v.cast(&c.ty).unwrap_or(v);
+                f.insert(c.name.clone(), v.clone());
+                vals.push((c, v));
+            }
+            records::set_calc(&mut **self.c.borrow_mut(), rt, &k, &vals)?;
+        }
+        Ok(rows.len())
     }
     /// Emails people about a task, with a link to it. Nobody with an address is not an error: there's no one to tell.
     fn task_mail(&self, task: i64, to: &[Value], subject: &str, text: &str) -> R<()> {
@@ -248,7 +283,7 @@ impl Host for PHost<'_> {
         self.step(|| Ok(match name {
             "writerecords" => one("recordsUpdated", self.write(arg(a, "records"), None)?),
             "deleterecords" => { self.delete(arg(a, "records"))?; one("recordsDeleted", arg(a, "records").clone()) }
-            "writetodatastoreentity" => { let t = self.entity(arg(a, "dataStoreEntity"))?; one("storedValues", Value::list(records::write(&mut **self.c.borrow_mut(), &self.reg, &t, arg(a, "valueToStore"), 0)?)) }
+            "writetodatastoreentity" => { let t = self.entity(arg(a, "dataStoreEntity"))?; one("storedValues", Value::list(self.store_rows(&t, arg(a, "valueToStore"))?)) }
             "deletefromdatastoreentities" => { for d in arg(a, "dataToDelete").items() { let t = self.entity(d.field("entity").unwrap_or(&Value::Null))?; records::delete(&mut **self.c.borrow_mut(), &t, d.field("data").unwrap_or(&Value::Null))?; } Value::Null }
             "startprocess" => {
                 let o = self.reg.get(&arg(a, "processModel").to_text()).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new("Choose a process model to start"))?;
@@ -439,7 +474,7 @@ impl ProcHost for PHost<'_> {
                 let t = self.entity(arg(a, "DataStoreEntity"))?;
                 // The value to store is the node's one added input
                 let v = a.iter().find(|(k, _)| !matches!(k.as_str(), "DataStoreEntity" | "StoredValues" | "PauseOnError")).map(|x| x.1.clone()).unwrap_or(Value::Null);
-                f(vec![("StoredValues", Value::list(records::write(&mut **self.c.borrow_mut(), &self.reg, &t, &v, 0)?))])
+                f(vec![("StoredValues", Value::list(self.store_rows(&t, &v)?))])
             }
             "delete-from-data-store" => { for d in arg(a, "DataToDelete").items() { let t = self.entity(d.field("entity").unwrap_or(&Value::Null))?; records::delete(&mut **self.c.borrow_mut(), &t, d.field("data").unwrap_or(&Value::Null))?; } f(vec![]) }
             "internal3.integration" => {

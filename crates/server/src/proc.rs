@@ -127,6 +127,16 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
             resume(&h, id, &|e, s, v| Ok(e.timer(s, v, t)?))?;
             h.commit()
         }
+        "recalc" => {
+            let name = p["by"].as_str().unwrap_or("").to_string();
+            let Some(user) = crate::auth::load(c, &name)? else { return Ok(()) };
+            let h = PHost::new(app, app.pool.get()?, user)?;
+            let Some(o) = h.reg.get(p["recordType"].as_str().unwrap_or("")) else { return Ok(()) };
+            let t = crate::records::Table::record(&h.reg, &o)?;
+            h.begin()?;
+            h.recalc(&t, None, 1_000_000)?;
+            h.commit()
+        }
         "escalation" => {
             let id = p["process"].as_i64().context("bad job")?;
             let Some(r) = c.query_opt("select initiator from pp_process where id=$1", &[&id])? else { return Ok(()) };

@@ -402,6 +402,8 @@ fn after(h: &PHost, o: &Object) -> Result<()> {
     if let Some(t) = reg.get(&o.uuid).and_then(|o| crate::records::Table::record(&reg, &o).ok()) {
         t.ensure(&mut **c)?;
         t.constrain(&mut **c, &reg)?;
+        // Custom fields are worked out for existing records once this save is committed
+        if t.cols.iter().any(|c| c.calc.is_some()) { c.execute("insert into pp_job(kind,payload,run_at) values ('recalc',$1,now())", &[&json!({ "recordType": o.uuid, "by": h.user.username })])?; }
     }
     Ok(())
 }

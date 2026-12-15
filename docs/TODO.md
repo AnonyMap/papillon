@@ -30,7 +30,7 @@ Order within a section is roughly by value.
 
 ## Data
 
-- [ ] Calculated record fields
+- [ ] Custom record fields that change by themselves: today they are worked out when a record is saved, so one using `today()` keeps the value it had then
 - [ ] Record types backed by an expression, a service or another system
 - [ ] Other databases as data sources (MySQL, Oracle, SQL Server)
 - [ ] Filtering on fields nested inside a data type in `a!queryEntity`
@@ -71,7 +71,7 @@ Order within a section is roughly by value.
 - [ ] A query editor, so queries needn't be written as expressions
 - [ ] Integration bodies in several parts, and sign-in with OAuth
 - [ ] More design guidance: slow expressions, and unused inputs and variables. Today it covers missing objects, security, tests, descriptions and unused objects
-- [ ] Record-level security, calculated fields and record events have no editor, because they don't run yet
+- [ ] Record-level security and record events have no editor, because they don't run yet
 - [ ] Response times and performance charts under Monitor
 - [ ] Appian's plug-ins view. It is greyed out under New
 - [ ] Portals: Appian's own export format (none was available to follow), reCAPTCHA, and file uploads for visitors

@@ -56,25 +56,28 @@ fn field(f: &J) -> String {
     let t = or(s(f, "type"), "Text");
     let t = t.rsplit('}').next().unwrap_or(t);
     let sql = match t { "Integer" => "INTEGER", "Decimal" => "DOUBLE", "Boolean" => "BOOLEAN", "Date" => "DATE", "Datetime" | "DateTime" => "TIMESTAMP", "Time" => "TIME", _ => "VARCHAR(255)" };
-    let key = f["key"] == true;
+    let custom = f["custom"] == true;
+    let key = f["key"] == true && !custom;
+    // A custom record field is worked out from the record when it's written, as Appian's WRITE_TIME fields are
+    let (col, sql, expr, calc) = if custom { (String::new(), "", esc(s(f, "expr")), "WRITE_TIME") } else { (esc(or(s(f, "column"), s(f, "name"))), sql, String::new(), "NA") };
     format!("<field>
         <uuid>{}</uuid>
         <type>{{http://www.appian.com/ae/types/2009}}{}</type>
-        <sourceFieldName>{}</sourceFieldName>
+        <sourceFieldName>{col}</sourceFieldName>
         <sourceFieldType>{sql}</sourceFieldType>
         <fieldName>{}</fieldName>
         <displayName>{}</displayName>
         <isRecordId>{key}</isRecordId>
         <isUnique>{key}</isUnique>
-        <isCustomField>false</isCustomField>
-        <customFieldExpr/>
-        <fieldCalculationType>NA</fieldCalculationType>
+        <isCustomField>{custom}</isCustomField>
+        <customFieldExpr>{expr}</customFieldExpr>
+        <fieldCalculationType>{calc}</fieldCalculationType>
         <fieldTemplateType>NA</fieldTemplateType>
         <subType>NA</subType>
         <displayNameSource>STATIC</displayNameSource>
         <descriptionSource>STATIC</descriptionSource>
         <isHidden>false</isHidden>
-      </field>", s(f, "uuid"), esc(if t == "DateTime" { "Datetime" } else { t }), esc(or(s(f, "column"), s(f, "name"))), esc(s(f, "name")), esc(or(s(f, "label"), s(f, "name"))))
+      </field>", s(f, "uuid"), esc(if t == "DateTime" { "Datetime" } else { t }), esc(s(f, "name")), esc(or(s(f, "label"), s(f, "name"))))
 }
 fn relationship(r: &J) -> String {
     let d = serde_json::json!({ "sourceRecordTypeFieldUuid": r["from"], "targetRecordTypeFieldUuid": r["to"] });
@@ -307,8 +310,9 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
     if let Some(f) = get("fields") {
         let mut seen = std::collections::HashSet::new();
         for i in &f { let n = s(i, "name"); if n.is_empty() { bail!("Every field needs a name") } if !seen.insert(n.to_lowercase()) { bail!("Two fields are named {n}") } }
-        if f.iter().filter(|i| i["key"] == true).count() != 1 { bail!("Choose exactly one field as the primary key") }
-        x = sync(&x, &["recordType", "sourceConfiguration"], "field", "uuid", &f, &[("name", "fieldName"), ("label", "displayName")], &field, &["uuid"])?;
+        for i in f.iter().filter(|i| i["custom"] == true) { if s(i, "expr").trim().is_empty() { bail!("The custom field {} needs an expression", s(i, "name")) } }
+        if f.iter().filter(|i| i["key"] == true && i["custom"] != true).count() != 1 { bail!("Choose exactly one field as the primary key") }
+        x = sync(&x, &["recordType", "sourceConfiguration"], "field", "uuid", &f, &[("name", "fieldName"), ("label", "displayName"), ("expr", "customFieldExpr")], &field, &["uuid"])?;
     }
     if let Some(r) = get("relationships") { x = sync(&x, &["recordType"], "recordRelationshipCfg", "uuid", &r, &[("name", "relationshipName")], &relationship, &["recordTypeSearchCfg", "sourceConfiguration"])?; }
     if let Some(v) = get("views") { x = sync(&x, &["recordType"], "detailViewCfg", "url", &v, &[("name", "nameExpr"), ("ui", "uiExpr"), ("visible", "visibilityExpr")], &view, &["isSystem", "titleExpr"])?; }

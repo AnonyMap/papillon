@@ -12,7 +12,8 @@ pub fn db(e: postgres::Error) -> ExprError { ExprError::new(format!("Database er
 fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
 
 #[derive(Clone, Debug)]
-pub struct Col { pub name: String, pub column: String, pub ty: String, pub key: bool, pub uuid: String }
+/// `calc` is a custom record field's expression: its column is worked out from the rest of the record whenever it is written.
+pub struct Col { pub name: String, pub column: String, pub ty: String, pub key: bool, pub uuid: String, pub calc: Option<String> }
 #[derive(Clone)]
 pub struct Table { pub id: String, pub name: String, pub cols: Vec<Col>, pub rt: Option<Obj> }
 
@@ -22,7 +23,7 @@ fn pg(t: &str) -> &'static str {
 }
 impl Table {
     pub fn record(reg: &Registry, o: &Obj) -> R<Table> {
-        let cols: Vec<Col> = o.data["fields"].as_array().into_iter().flatten().filter(|f| f["custom"] != true).map(|f| { let s = |k: &str| f[k].as_str().unwrap_or("").to_string(); Col { name: s("name"), column: s("column").to_lowercase(), ty: s("type"), key: f["key"] == true, uuid: s("uuid") } }).collect();
+        let cols: Vec<Col> = o.data["fields"].as_array().into_iter().flatten().map(|f| { let s = |k: &str| f[k].as_str().unwrap_or("").to_string(); let custom = f["custom"] == true; Col { name: s("name"), column: if custom { format!("cf_{}", s("name").to_lowercase()) } else { s("column").to_lowercase() }, ty: s("type"), key: f["key"] == true && !custom, uuid: s("uuid"), calc: custom.then(|| s("expr")) } }).collect();
         if !cols.is_empty() {
             let src = o.data["source"].as_str().unwrap_or("");
             if src.starts_with("urn:appian:record:source:") { return err(format!("{} gets its records from an expression or a connected system, which isn't supported yet", o.name)) }
@@ -41,7 +42,7 @@ impl Table {
         Table::datatype(&t)
     }
     pub fn datatype(t: &Obj) -> R<Table> {
-        let cols = t.data["fields"].as_array().into_iter().flatten().filter(|f| f["list"] != true).map(|f| { let n = f["name"].as_str().unwrap_or("").to_string(); Col { column: f["column"].as_str().unwrap_or(&n).to_lowercase(), ty: f["type"].as_str().unwrap_or("").into(), key: f["key"] == true, uuid: String::new(), name: n } }).collect();
+        let cols = t.data["fields"].as_array().into_iter().flatten().filter(|f| f["list"] != true).map(|f| { let n = f["name"].as_str().unwrap_or("").to_string(); Col { column: f["column"].as_str().unwrap_or(&n).to_lowercase(), ty: f["type"].as_str().unwrap_or("").into(), key: f["key"] == true, uuid: String::new(), name: n, calc: None } }).collect();
         Ok(Table { id: t.uuid.clone(), name: t.data["table"].as_str().unwrap_or(&t.name).to_lowercase(), cols, rt: None })
     }
     pub fn sql(&self) -> String { format!("appdata.{}", ident(&self.name)) }
@@ -165,7 +166,7 @@ impl Q<'_> {
             if t.rt.as_ref().is_some_and(|r| r.uuid != root.uuid) { return err(format!("This field belongs to {}, not the record type being queried", root.name)) }
             let owner = match rels.last() { Some(r) => Table::record(self.reg, &self.reg.get(r["target"].as_str().unwrap_or("")).ok_or_else(|| ExprError::new("A related record type is missing"))?)?, None => t.clone() };
             let fu = fld.as_ref().and_then(|x| x["uuid"].as_str()).unwrap_or("");
-            return Ok((rels, owner.col(fu).map_err(|_| ExprError::new("Filtering and sorting by calculated fields isn't supported yet"))?.clone()));
+            return Ok((rels, owner.col(fu).map_err(|_| ExprError::new("This field can't be used to filter or sort"))?.clone()));
         }
         Ok((vec![], t.col(&f.to_text())?.clone()))
     }
@@ -345,7 +346,7 @@ pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value
         let mut args = vec![];
         let mut cols = vec![];
         let given = f.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key.name)).map(|(_, v)| v.clone()).unwrap_or(Value::Null);
-        for x in &t.cols {
+        for x in t.cols.iter().filter(|x| x.calc.is_none()) {
             let Some((_, v)) = f.iter().find(|(k, _)| k.eq_ignore_ascii_case(&x.name)) else { continue };
             if x.key && v.is_empty() { continue }
             args.push(bind(v, &x.ty)?);
@@ -379,6 +380,24 @@ pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value
         out.push(Value::Typed(Arc::from(t.id.as_str()), Arc::new(f)));
     }
     Ok(out)
+}
+/// Rows to work custom fields out for: the one with this key, or every row (at most `limit`).
+pub fn calc_rows(c: &mut impl GenericClient, t: &Table, id: Option<&Value>, limit: i64) -> R<Vec<Fields>> {
+    let k = t.key()?;
+    match id {
+        Some(v) => { let a = vec![bind(v, &k.ty)?]; rows(c, t, &format!("where t0.{} = $1::text::{}", ident(&k.column), pg(&k.ty)), &a) }
+        None => rows(c, t, &format!("order by t0.{} limit {limit}", ident(&k.column)), &[]),
+    }
+}
+/// Stores the custom fields worked out for one row.
+pub fn set_calc(c: &mut impl GenericClient, t: &Table, id: &Value, vals: &[(&Col, Value)]) -> R<()> {
+    if vals.is_empty() { return Ok(()) }
+    let k = t.key()?;
+    let mut args = vec![bind(id, &k.ty)?];
+    let mut set = vec![];
+    for (col, v) in vals { args.push(bind(v, &col.ty).unwrap_or(None)); set.push(format!("{} = ${}::text::{}", ident(&col.column), args.len(), pg(&col.ty))) }
+    run(c, &format!("update {} set {} where {} = $1::text::{}", t.sql(), set.join(", "), ident(&k.column), pg(&k.ty)), &args)?;
+    Ok(())
 }
 pub fn delete(c: &mut impl GenericClient, t: &Table, data: &Value) -> R<i64> {
     let key = t.key()?;
