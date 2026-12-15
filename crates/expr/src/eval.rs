@@ -192,6 +192,8 @@ fn positional(name: &str) -> &'static [&'static str] {
 }
 const LAZY_ARGS: &[&str] = &["saveinto", "selectionsaveinto", "onsuccess", "onerror", "recaptchasaveinto", "pagingsaveinto", "selectionvaluesaveinto"];
 
+/// Smart service functions that Appian has published under numbered names.
+const VERSIONED: &[&str] = &["startProcess", "writeRecords", "deleteRecords", "writeToDataStoreEntity", "writeToMultipleDataStoreEntities", "deleteFromDataStoreEntities", "queryEntity", "queryRecordType", "queryRecordByIdentifier"];
 pub fn component_name(lc: &str) -> Option<&'static str> { COMPONENTS.iter().copied().find(|c| c.eq_ignore_ascii_case(lc)) }
 pub fn builder(lc: &str) -> Option<(&'static str, &'static [&'static str])> { BUILDERS.iter().copied().find(|c| c.0.eq_ignore_ascii_case(lc)) }
 
@@ -200,7 +202,10 @@ pub fn builder(lc: &str) -> Option<(&'static str, &'static [&'static str])> { BU
 pub fn sysrule(id: &str) -> Option<&str> {
     if let Some(n) = id.strip_prefix("urn:appian:function:v1:a:") { return Some(match n.split_once("?okey=a!") { Some((_, o)) => o, None => n.split('?').next().unwrap_or(n) }) }
     let n = id.strip_prefix("SYSTEM_SYSRULES_")?;
-    Some(match n.rfind("_v") { Some(i) if n[i + 2..].chars().all(|c| c.is_ascii_digit()) && i + 2 < n.len() => &n[..i], _ => n })
+    let n = match n.rfind("_v") { Some(i) if n[i + 2..].chars().all(|c| c.is_ascii_digit()) && i + 2 < n.len() => &n[..i], _ => n };
+    // Some versions add a bare number instead, like startProcess3. Drop it only for names Papillon knows.
+    let base = n.trim_end_matches(|c: char| c.is_ascii_digit());
+    Some(if base.len() < n.len() && (component_name(base).is_some() || builder(base).is_some() || VERSIONED.iter().any(|v| v.eq_ignore_ascii_case(base))) { base } else { n })
 }
 
 impl<'h> Ctx<'h> {
@@ -478,6 +483,16 @@ impl<'h> Ctx<'h> {
                 self.build(&n[2..], keys, args, env, &[])
             }
             "a!gridfield" | "a!recordgridfield" => self.grid(e, args, env),
+            // An early form of a section: a label and columns, which later versions put in a columns layout
+            "a!sectionlayoutcolumns" => {
+                let mut v = self.build("sectionLayoutColumns", &["label", "columns", "validations", "validationGroup", "isCollapsible", "isInitiallyCollapsed"], args, env, &[])?;
+                let Value::Map(f) = &mut v else { unreachable!() };
+                let mut m = (**f).clone();
+                let cols = m.shift_remove("columns").unwrap_or(Value::Null);
+                m.insert("#t".into(), Value::text("sectionLayout"));
+                m.insert("contents".into(), Value::map([("#t".to_string(), Value::text("columnsLayout")), ("columns".to_string(), cols)].into_iter().collect()));
+                Ok(Value::map(m))
+            }
             "a!gridcolumn" | "a!gridtextcolumn" | "a!gridimagecolumn" => self.build("gridColumn", &["label", "sortField", "value"], args, env, &["value", "showwhen", "backgroundcolor", "data"]),
             "a!queryrecordtype" | "a!queryentity" | "a!queryrecordbyidentifier" => {
                 let keys: &[&str] = if n == "a!queryentity" { &["entity", "query", "fetchTotalCount"] } else if n == "a!queryrecordtype" { &["recordType", "fields", "filters", "pagingInfo", "fetchTotalCount", "relatedRecordData"] } else { &["recordType", "identifier", "fields", "relatedRecordData"] };
