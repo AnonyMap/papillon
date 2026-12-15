@@ -199,6 +199,15 @@ def studio(g, url, tag, shot, done):
     expect(dlg()).to_contain_text("Everything it needs is included")
     g.unroute("**/studio/apps/*/missing"); g.unroute("**/studio/packages/*/missing")
     press("Cancel"); done("a slow application check cannot replace the package result")
-    g.get_by_role("link", name="Monitor").click(); expect(g.get_by_text("Design Guidance")).to_be_visible(); shot(g, "designer-health"); button("Process Activity").last.click(); expect(g.locator(".dz-scroll tbody tr").first).to_contain_text("Completed"); button("Process Model Metrics").click(); expect(g.get_by_role("link", name=f"{tag} Flow")).to_be_visible(); button("Record Types").last.click(); expect(g.get_by_role("link", name=f"{tag} Job")).to_be_visible(); done("monitoring shows guidance, processes and tables")
+    def many_findings(route):
+        data = route.fetch().json()
+        data["findings"] = [dict(data["findings"][0], text=f"Finding {i}") for i in range(1, 302)]
+        route.fulfill(json=data)
+    g.route("**/studio/health?app=*", many_findings)
+    g.get_by_role("link", name="Monitor").click()
+    expect(g.locator(".block tbody tr")).to_have_count(300)
+    button("Show more guidance").click(); expect(g.get_by_text("Finding 301", exact=True)).to_be_visible()
+    expect(button("Show more guidance")).to_have_count(0); done("guidance beyond row 300 is reachable")
+    g.unroute("**/studio/health?app=*"); g.reload(); expect(g.get_by_text("Design Guidance")).to_be_visible(); shot(g, "designer-health"); button("Process Activity").last.click(); expect(g.locator(".dz-scroll tbody tr").first).to_contain_text("Completed"); button("Process Model Metrics").click(); expect(g.get_by_role("link", name=f"{tag} Flow")).to_be_visible(); button("Record Types").last.click(); expect(g.get_by_role("link", name=f"{tag} Job")).to_be_visible(); done("monitoring shows guidance, processes and tables")
     gear = lambda n: (button("Application settings").click(), g.get_by_role("menuitem", name=re.compile("^" + n)).click()); gear("Application Documentation"); button("Add Link", dlg()).click(); dlg().get_by_label("Name 1").fill("Plan"); dlg().get_by_label("Link 1").fill("https://example.com/plan"); press("Save"); g.wait_for_timeout(300); g.get_by_role("link", name="Explore").click(); expect(g.get_by_role("link", name="Plan")).to_be_visible(); shot(g, "designer-explored"); gear("Security Summary"); expect(dlg()).to_contain_text(f"{tag} Job"); g.keyboard.press("Escape"); gear("Manage Test Cases"); button("Run All", dlg()).click(); expect(dlg()).to_contain_text("1 of 2 passed"); g.keyboard.press("Escape"); done("an application lists its documents, security and test results")
     g.keyboard.press("Control+k"); dlg().get_by_label("Find an object").fill(f"{tag}_lim"); g.keyboard.press("Enter"); expect(g.locator(".ed-head h1")).to_have_text(f"{tag}_LIMIT"); done("an object is found by name")
