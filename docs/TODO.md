@@ -43,7 +43,7 @@ Order within a section is roughly by value.
 - [ ] `a!queryProcessAnalytics` and process reports
 - [ ] `rf!`, used by older record filters
 - [ ] Less common functions. `papillon check` names the ones your package needs
-- [ ] Plug-in functions, such as the Excel readers many applications use
+- [ ] More plug-in functions built in, such as the Excel readers many applications use. Until then an administrator can give any plug-in a stand-in (see COMPATIBILITY.md)
 
 ## Processes
 

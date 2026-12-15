@@ -1,6 +1,6 @@
 // Admin console, for whoever runs the servers.
 import { fill, h, api, shell, where, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, icon, act } from './core.js';
-const enc = encodeURIComponent, PAGES = { overview: 'Overview', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
+const enc = encodeURIComponent, PAGES = { overview: 'Overview', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
 export async function open([p = 'overview', x]) {
   const f = V[p]; if (!f) throw new Error('There is no such page.');
   const body = await f(x);
@@ -64,6 +64,24 @@ const V = {
       table(['Identity provider', 'Kind', 'Authentication group', 'Creates accounts', ''], d.providers.map((x, i) => [h('div', {}, h('strong', {}, x.name), !x.enabled && h('span', { class: 'muted' }, ' (off)')), kinds[x.kind], x.config.authGroup ? gname(x.config.authGroup) : h('span', { class: 'muted' }, 'None'), x.config.createUsers ? 'Yes' : 'No',
         h('div', { class: 'row' }, btn('Edit', () => edit(x)), btn('Test', () => test(x)), i > 0 && btn('Move up', async () => { await api('POST', `admin/idps/${enc(x.id)}/up`); reload(); }), btn('Delete', async () => { if (await confirmBox(`Delete ${x.name}?`, 'People in its authentication group can’t sign in until another provider or a password is set up for them.', 'Delete')) { await api('DELETE', 'admin/idps/' + enc(x.id)); reload(); } }))]), 'No identity providers. Everyone uses a Papillon password.'),
       h('section', { class: 'block' }, h('h2', {}, 'Rules'), kv([['Password form', p.passwords ? 'Shown' : 'Hidden. /suite/?signin=native shows it'], ['Shortest password', `${p.minPassword} characters`], ['Locked after', `${p.maxFailures} failed attempts, for ${p.lockoutMinutes} minutes`], ['Signed out after', `${p.idle} idle minutes (administrators ${p.adminIdle}), and after ${p.hours} hours in any case`]]), h('p', { class: 'muted' }, 'Change these with the login.*, password.* and session.* settings. A directory or provider applies its own password rules to its people.'))];
+  },
+  async plugins() {
+    const d = await api('GET', 'admin/plugins'), kinds = { function: 'Function', step: 'Smart service' };
+    const add = (kind = 'function', name = '') => {
+      const k = select([['function', 'Function: runs an expression rule'], ['step', 'Smart service: runs a process model']], kind), n = input(name), t = h('span');
+      const targets = () => fill(t, select(k.value === 'function' ? d.rules.map(r => [r.uuid, r.name]) : d.models.map(m => [m.uuid, m.name]), '', { 'aria-label': 'Stand-in' }));
+      k.onchange = targets; targets();
+      dialog('Add a stand-in', [h('p', {}, 'Papillon can’t run Appian plug-ins, which are written in Java. A stand-in is something you build here that does the same job, so applications that use the plug-in run unchanged.'),
+        field('Plug-in', k), field('Function name or step type', n, 'As the application uses it, for example regexsearch or Acme.SendText'),
+        field('Runs', t, k.value === 'function' ? 'The function’s inputs go to the rule’s inputs in order.' : 'The step’s inputs go to process variables with the same names, and its outputs are read from them. The model has to finish without waiting.')],
+        [['Add', async () => { const s = t.querySelector('select'); if (!s?.value) { toast('There is nothing to choose. Make the rule or process model first'); return false; } await api('POST', 'admin/plugins', { kind: k.value, name: n.value, target: s.value }); toast('Stand-in added'); reload(); }, 'primary']]);
+    };
+    const remove = async x => { if (await confirmBox(`Remove the stand-in for ${x.name}?`, 'Applications that use it stop where they call it.', 'Remove')) { await api('DELETE', 'admin/plugins/' + enc(x.name)); reload(); } };
+    return [head('Plug-ins', 'Appian plug-ins are Java, which Papillon doesn’t run. Give a plug-in function or smart service a stand-in built in Papillon, and applications that call it work as they are.', btn('Add stand-in', () => add(), 'primary')),
+      table(['Plug-in', 'Kind', 'Stand-in', 'Added', ''], d.standins.map(x => [h('code', {}, x.name), kinds[x.kind], x.targetName || h('span', { class: 'down' }, 'Missing. Choose another'), `${ago(x.at)} by ${x.by}`, btn('Remove', () => remove(x))]), 'No stand-ins yet.'),
+      h('section', { class: 'block' }, h('h2', {}, 'Used by applications here, without a stand-in'),
+        d.needed.length ? table(['Plug-in', 'Kind', 'Used by', ''], d.needed.map(x => [h('code', {}, x.name), kinds[x.kind], x.usedBy.slice(0, 3).join(', ') + (x.usedBy.length > 3 ? ` and ${x.usedBy.length - 3} more` : ''), btn('Add stand-in', () => add(x.kind, x.name))]))
+          : h('p', { class: 'muted' }, 'Nothing. Every plug-in that applications here use has a stand-in, or none is used.'))];
   },
   async keys() {
     const l = await api('GET', 'admin/keys');

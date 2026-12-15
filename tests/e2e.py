@@ -276,6 +276,40 @@ def main():
     c, r = adm("PUT", f"/suite/api/studio/objects/{pm}", {"version": o["version"], "model": m}); check("a process saved from the modeler", c == 200, r)
     c, o = adm("GET", f"/suite/api/studio/objects/{pm}"); check("reads back the same", [(n["name"], [t["to"] for t in n["to"]]) for n in o["model"]["nodes"]] == [("Start", [1]), ("Wait", [2]), ("Tell them", [3]), ("End", [])], o["model"]["nodes"])
     x = Screen(adm, kind="start", model=pm); c, r = x.send("Start"); check("it starts", c == 200 and r.get("done"), r)
+
+    section("Plug-in stand-ins")
+    def rule(name, expr, params):
+        c, r = adm("POST", S + "objects", {"kind": "rule", "name": name, "app": app}); assert c == 200, r
+        c, r2 = adm("PUT", S + "objects/" + r["uuid"], {"version": 1, "change": {"expression": expr, "params": [{"name": n, "type": "xsd:int"} for n in params]}}); assert c == 200, r2
+        return r["uuid"]
+    stand, uses = rule("PLG_Add", "ri!a * 10 + ri!b", ["a", "b"]), rule("PLG_UsesPlugin", "acmeadd(ri!n, 5) & \"/\" & acmeadd(b: 1, a: 2)", ["n"])
+    run = lambda: adm("POST", f"{S}objects/{uses}/run", {"inputs": {"n": {"expr": "2", "type": "xsd:int"}}})
+    c, r = run(); check("an unknown plug-in function stops with a message", c != 200 and "acmeadd" in json.dumps(r), r)
+    need = adm("GET", "/suite/api/admin/plugins")[1]["needed"]
+    check("the admin console lists the plug-in an application needs", any(x["name"] == "acmeadd" and "PLG_UsesPlugin" in x["usedBy"] for x in need), need)
+    eq("designers can't add stand-ins", dee("POST", "/suite/api/admin/plugins", {"kind": "function", "name": "acmeadd", "target": stand})[0], 403)
+    eq("a stand-in must be a rule that exists", adm("POST", "/suite/api/admin/plugins", {"kind": "function", "name": "acmeadd", "target": pm})[0], 400)
+    eq("an administrator adds a stand-in", adm("POST", "/suite/api/admin/plugins", {"kind": "function", "name": "AcmeAdd", "target": stand})[0], 200)
+    c, r = run(); check("the application runs it, with inputs in order or by name", c == 200 and r["value"] == "25/21", r)
+    check("it no longer counts as needed", not any(x["name"] == "acmeadd" for x in adm("GET", "/suite/api/admin/plugins")[1]["needed"]))
+    # A plug-in smart service: the step's inputs become variables of the stand-in model, and its variables the step's results
+    c, r = adm("POST", S + "objects", {"kind": "processModel", "name": "PLG Greeting stand-in", "app": app}); assert c == 200, r
+    sm = r["uuid"]; o = adm("GET", S + "objects/" + sm)[1]; m = o["model"]
+    m["pvs"] = [{"name": "Name", "type": "Text", "parameter": True, "required": False, "hidden": False, "value": None}, {"name": "Greeting", "type": "Text", "parameter": False, "required": False, "hidden": False, "value": None}]
+    m["nodes"] = [step(0, "core.0", "Start", [1]), step(1, "internal.16", "Greet", [2], outputs=[{"target": "Greeting", "expr": '"Hello " & pv!Name'}]), step(2, "core.1", "End", [])]
+    c, r = adm("PUT", S + "objects/" + sm, {"version": o["version"], "model": m}); assert c == 200, r
+    c, r = adm("POST", S + "objects", {"kind": "processModel", "name": "PLG Uses a plug-in step", "app": app}); assert c == 200, r
+    um = r["uuid"]; o = adm("GET", S + "objects/" + um)[1]; m = o["model"]
+    m["pvs"] = [{"name": "msg", "type": "Text", "parameter": False, "required": False, "hidden": False, "value": None}]
+    m["nodes"] = [step(0, "core.0", "Start", [1]), step(1, "Acme.Greeting", "Greet with a plug-in", [2], params=[P_("Name", '"Ana"')], outputs=[{"target": "msg", "expr": "ac!Greeting"}]), step(2, "core.1", "End", [])]
+    c, r = adm("PUT", S + "objects/" + um, {"version": o["version"], "model": m}); assert c == 200, r
+    c, r = adm("POST", f"{S}objects/{um}/start", {"inputs": {}}); assert c == 200, r
+    eq("a plug-in step without a stand-in stops the process", adm("GET", f"{S}process/{r['id']}")[1]["status"], "paused")
+    eq("an administrator adds a step stand-in", adm("POST", "/suite/api/admin/plugins", {"kind": "step", "name": "Acme.Greeting", "target": sm})[0], 200)
+    c, r = adm("POST", f"{S}objects/{um}/start", {"inputs": {}}); assert c == 200, r
+    p_ = adm("GET", f"{S}process/{r['id']}")[1]
+    check("with one, the step runs and its results are saved", p_["status"] == "completed" and "Hello Ana" in json.dumps(p_), p_)
+    eq("stand-ins can be removed", adm("DELETE", "/suite/api/admin/plugins/acmeadd")[0], 200)
     os.kill(a.pid(), signal.SIGKILL); bkey = Client(b, key=dk)
     eq("node b still serves after node a is killed", ana("GET", "/suite/api/home", node=b)[0], 200)
     mail = until(lambda: bkey("GET", "/suite/api/admin/outbox")[1], 40); check("node b runs node a's timer and the email is held", mail and mail[0]["to"] == "ana@example.com" and mail[0]["subject"] == "Reminder 2", mail)

@@ -38,6 +38,8 @@ The XML is the source of truth. Papillon stores each file as it arrived, and an 
 | Report | yes | in sites | yes |
 | Feed, translation set, portal, AI skill | yes | no | no |
 
+**Plug-in stand-ins.** Appian plug-ins are Java, which Papillon doesn't run. Under **Admin console > Plug-ins**, an administrator gives a plug-in function an expression rule to run in its place, and a plug-in smart service a process model. The page lists the plug-ins that installed applications use without one. A function's inputs go to the rule's inputs in order, or by name. A step's inputs go to the model's process variables of the same names, the model must finish without waiting, and its variables become the step's results. Deployments and design guidance stop reporting a plug-in once it has a stand-in. This is Papillon's own design.
+
 Plug-in functions that run: `regexmatch`, `regexfirstmatch`, `regexallmatches` and `regexreplaceall` from the Regular Expression Functions plug-in. Patterns use Java's syntax, including lookahead and back-references. A pattern that backtracks too much stops with an error. Flags are `i`, `m`, `s` and `x`, or `true` to ignore case. These were written from how applications call them, not checked against the plug-in.
 
 Process steps that run: start, end, AND/OR/XOR gateways, timers, script task, user input task, subprocess, start process, send email, call integration, write and delete records, write to and delete from a data store.

@@ -10,7 +10,11 @@ use serde_json::{json, Value as J};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// Functions and steps a package uses that Papillon can't run yet.
-pub fn gaps(objects: &[Object]) -> Vec<(Object, String)> {
+pub fn gaps(objects: &[Object]) -> Vec<(Object, String)> { gaps_with(objects, &HashSet::new()) }
+/// Plug-in functions (lower case) and steps that have stand-ins here, so they aren't gaps.
+pub fn standins(c: &mut Conn) -> Result<HashSet<String>> { Ok(c.query("select name from pp_plugin", &[])?.iter().map(|r| r.get(0)).collect()) }
+/// What the objects use that Papillon can't run, apart from plug-ins with a stand-in.
+pub fn gaps_with(objects: &[Object], covered: &HashSet<String>) -> Vec<(Object, String)> {
     let mut out = vec![];
     for o in objects {
         let mut src: Vec<String> = ["definition", "expression", "listExpr"].iter().filter_map(|k| o.data[k].as_str().map(Into::into)).collect();
@@ -18,7 +22,7 @@ pub fn gaps(objects: &[Object]) -> Vec<(Object, String)> {
         if o.kind == "processModel" {
             match papillon_process::parse(&o.xml) {
                 Ok(m) => for n in &m.nodes {
-                    if !STEPS.contains(&n.kind.as_str()) { miss.insert(format!("uses the “{}” step ({})", papillon_process::model::kind_label(&n.kind), n.kind)); }
+                    if !STEPS.contains(&n.kind.as_str()) && !covered.contains(&n.kind) { miss.insert(format!("uses the “{}” step ({})", papillon_process::model::kind_label(&n.kind), n.kind)); }
                     src.extend(n.params.iter().map(|p| p.expr.clone()).chain(n.outputs.iter().map(|x| x.expr.clone())).chain(n.form.iter().map(|f| f.expression.clone())));
                 },
                 Err(e) => { miss.insert(e.to_string()); }
@@ -27,7 +31,7 @@ pub fn gaps(objects: &[Object]) -> Vec<(Object, String)> {
         if o.kind == "integration" && o.data["type"].as_str().is_some_and(|t| !t.is_empty() && t != "system.http") { miss.insert(format!("calls a {} integration", o.data["type"].as_str().unwrap_or(""))); }
         if o.data["recordSecurity"] == true { miss.insert("has record-level security rules. Papillon doesn't apply them, so it shows these records to administrators only".into()); }
         for f in o.data["fields"].as_array().into_iter().flatten().filter(|f| f["custom"] == true) { miss.insert(format!("has a calculated field, {}", f["name"].as_str().unwrap_or(""))); }
-        for e in src { if e.trim().is_empty() { continue } match papillon_expr::parse(&e) { Err(x) => { miss.insert(format!("has an expression that can't be read: {x}")); } Ok(t) => papillon_expr::parser::walk(&t, &mut |x| if let Some(f) = unknown(&x.kind) { miss.insert(format!("uses {f}")); }) } }
+        for e in src { if e.trim().is_empty() { continue } match papillon_expr::parse(&e) { Err(x) => { miss.insert(format!("has an expression that can't be read: {x}")); } Ok(t) => papillon_expr::parser::walk(&t, &mut |x| if let Some(f) = unknown(&x.kind) { if !covered.contains(&f.trim_end_matches("()").to_lowercase()) { miss.insert(format!("uses {f}")); } }) } }
         out.extend(miss.into_iter().map(|m| (o.clone(), m)));
     }
     out
@@ -72,7 +76,7 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
         for m in missing(o, &have) { warnings.push(json!({ "warningMessage": format!("Refers to an object that isn't in this package or environment: {m}"), "objectName": o.name, "objectUuid": o.uuid })) }
         if reg.named(&o.kind, &o.name).is_some_and(|x| x.uuid != o.uuid && x.kind == o.kind) && matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "group" | "recordType") { errors.push(json!({ "errorMessage": format!("A different {} named {} already exists here", o.kind, o.name), "objectName": o.name, "objectUuid": o.uuid })); bad.insert(o.uuid.clone()); }
     }
-    for (o, m) in gaps(&p.objects) { warnings.push(json!({ "warningMessage": format!("Not supported yet: {m}"), "objectName": o.name, "objectUuid": o.uuid })) }
+    for (o, m) in gaps_with(&p.objects, &standins(c)?) { warnings.push(json!({ "warningMessage": format!("Not supported yet: {m}"), "objectName": o.name, "objectUuid": o.uuid })) }
     let total = p.objects.len() + p.problems.iter().filter(|x| x.error).count();
     let (mut ok, mut skipped) = (0, 0);
     if go { c.batch_execute("begin")? }
@@ -208,4 +212,18 @@ pub fn begin_export(app: &'static App, ids: Vec<String>, name: &str, by: &str) -
         app.log.deployment(&i, &name, st, &by);
     });
     Ok(id)
+}
+
+/// Plug-in functions and steps that objects use and Papillon can't run: candidates for stand-ins.
+/// Functions in the a! namespace are Appian's own, not plug-ins, so they are left out.
+pub fn plugin_needs(objects: &[Object]) -> std::collections::BTreeMap<(String, String), Vec<String>> {
+    let mut out: std::collections::BTreeMap<(String, String), Vec<String>> = Default::default();
+    for (o, m) in gaps(objects) {
+        let key = if let Some(f) = m.strip_prefix("uses ").and_then(|f| f.strip_suffix("()")).filter(|f| !f.starts_with("a!") && !f.contains(' ')) { ("function".to_string(), f.to_lowercase()) }
+            else if let Some(k) = m.strip_suffix(')').and_then(|m| m.rsplit_once(" step (")).map(|x| x.1) { ("step".to_string(), k.to_string()) }
+            else { continue };
+        let v = out.entry(key).or_default();
+        if !v.contains(&o.name) { v.push(o.name.clone()) }
+    }
+    out
 }

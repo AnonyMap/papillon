@@ -183,6 +183,10 @@ impl Host for PHost<'_> {
             _ => return err(format!("a!{name}() isn't supported yet")),
         }))
     }
+    fn plugin_rule(&self, name: &str) -> Option<String> {
+        let id: String = self.c.borrow_mut().query_opt("select target from pp_plugin where name=$1 and kind='function'", &[&name.to_lowercase()]).ok()??.get(0);
+        self.reg.get(&id).filter(|o| o.kind == "rule").map(|o| o.uuid.clone())
+    }
     fn system(&self, name: &str, a: &[Value]) -> Option<R<Value>> {
         let g = |i: usize| a.get(i).cloned().unwrap_or(Value::Null);
         let id = |v: &Value| if let Value::Obj(o) = v { o.id.clone() } else { v.to_text() };
@@ -220,7 +224,19 @@ impl Host for PHost<'_> {
         })
     }
 }
-impl PHost<'_> { fn admin_only(&self, what: &str) -> R<()> { if self.user.admin() { Ok(()) } else { err(format!("Only administrators can {what}")) } } }
+impl PHost<'_> {
+    /// Runs the process model standing in for a plug-in step. It gets the step's inputs by name, must finish
+    /// without waiting, and its variables become the step's results.
+    fn plugin_step(&self, kind: &str, a: &Fields) -> R<Fields> {
+        let none = || err(format!("The “{}” step isn't supported yet ({kind})", papillon_process::model::kind_label(kind)));
+        let Some(id) = self.c.borrow_mut().query_opt("select target from pp_plugin where name=$1 and kind='step'", &[&kind]).map_err(records::db)?.map(|r| r.get::<_, String>(0)) else { return none() };
+        let o = self.reg.get(&id).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new(format!("The stand-in for the {kind} step no longer exists")))?;
+        let outer = self.pid.get();
+        let r = crate::proc::start(self, &o, a, None).map_err(x);
+        self.pid.set(outer);
+        match r?.finished { Some(f) => Ok(f), None => err(format!("{}, the stand-in for the {kind} step, has to finish without waiting for a person or a timer", o.name)) }
+    }
+    fn admin_only(&self, what: &str) -> R<()> { if self.user.admin() { Ok(()) } else { err(format!("Only administrators can {what}")) } } }
 
 impl ProcHost for PHost<'_> {
     fn run_step(&self, step: &mut dyn FnMut() -> R<bool>) -> R<bool> { self.step(step) }
@@ -261,7 +277,7 @@ impl ProcHost for PHost<'_> {
             "internal.sendemail" | "internal.sendemail2" | "internal3.sendemail3" => { let b = ["BodyHTML", "RuntimeBodyTemplate", "BodyTemplate", "BodyText"].iter().map(|k| arg(a, k)).find(|v| !v.is_empty()).cloned().unwrap_or(Value::Null); self.email(arg(a, "To"), arg(a, "Subject"), &b, arg(a, "IsHTML").is_null() || arg(a, "IsHTML").truthy())?; f(vec![]) }
             "start-process-2" => { let o = self.reg.get(&arg(a, "ProcessModel").to_text()).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new("Choose a process model to start"))?; let g = arg(a, "ProcessParameters").fields().cloned().unwrap_or_default(); let r = crate::proc::start(self, &o, &g, None).map_err(x)?; f(vec![("ProcessInfo", one("pp", one("id", Value::Int(r.id))))]) }
             "internal.19" => { self.group_edit(arg(a, "Group"), arg(a, "UsersAndGroups"))?; f(vec![]) }
-            _ => return err(format!("The “{}” step isn't supported yet ({kind})", papillon_process::model::kind_label(kind))),
+            _ => return self.plugin_step(kind, a),
         }));
         match r { Err(e) if pause => Ok(f(vec![("ErrorOccurred", Value::Bool(true)), ("Error", Value::text(e.message))])), r => r }
     }
