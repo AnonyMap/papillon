@@ -128,7 +128,9 @@ def studio(g, url, tag, shot, done):
     g.reload(); expect(address).to_have_value(path); done("Ctrl+S saves the Web API address while typing")
 
     # Process
-    create("Process Model", f"{tag} Flow"); expect(g.locator(".node")).to_have_count(2); g.locator(".node").first.click(); step = lambda n: g.locator(".pane .pal button", has_text=n).first
+    create("Process Model", f"{tag} Flow"); expect(g.locator(".node")).to_have_count(2); g.locator(".node").first.press("Space")
+    expect(g.locator(".node.on")).to_be_focused()
+    step = lambda n: g.locator(".pane .pal button", has_text=n).first
     step("Script task").click(); expect(g.locator(".node")).to_have_count(3); g.locator(".node.on").dblclick(); expect(dlg()).to_be_visible(); button("General", dlg()).click(); dlg().get_by_label("Name", exact=True).fill("Work it out"); press("Done"); expect(g.locator(".node", has_text="Work it out")).to_be_visible()
     g.get_by_role("button", name="Edit variables").click(); press("Add variable"); dlg().get_by_label("Name", exact=True).fill("total"); dlg().get_by_label("Type", exact=True).select_option("Integer"); press("Add"); press("Done"); expect(g.locator(".pane td", has_text="total")).to_be_visible()
     g.locator(".node", has_text="Work it out").dblclick(); button("Data", dlg()).click(); dlg().get_by_role("button", name="Add value").last.click(); dlg().get_by_label("Variable").select_option("total"); dlg().get_by_label("Value", exact=True).fill(f"rule!{tag}_Twice(n: 4)"); shot(g, "designer-step"); press("Done"); expect(g.locator(".flow")).to_have_count(2)

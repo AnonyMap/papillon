@@ -65,7 +65,7 @@ export async function modeler(st, body) {
   function keys(e, n) {
     const d = { ArrowLeft: [-10, 0], ArrowRight: [10, 0], ArrowUp: [0, -10], ArrowDown: [0, 10] }[e.key];
     if (e.key === 'Enter') { e.preventDefault(); sel = new Set([n.id]); flow = null; draw(); panel(); nodeBox(n); }
-    else if (e.key === ' ') { e.preventDefault(); sel = new Set([n.id]); flow = null; draw(); panel(); }
+    else if (e.key === ' ') { e.preventDefault(); sel = new Set([n.id]); flow = null; draw(); panel(); svg.querySelector('.node.on')?.focus({ preventScroll: true }); }
     else if (d && !ro) { e.preventDefault(); if (!sel.has(n.id)) sel = new Set([n.id]); for (const k of [...sel].map(node)) { k.x = Math.max(0, k.x + d[0]); k.y = Math.max(0, k.y + d[1]); } touch(); draw(); svg.querySelector(`.node[data-id="${n.id}"]`)?.focus(); }
   }
   svg.addEventListener('pointerdown', e => {
