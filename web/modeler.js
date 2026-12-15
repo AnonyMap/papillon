@@ -13,6 +13,9 @@ const PARAMS = { 'appian.system.smart-services.post-custom-event-to-feed-5': [['
 let seq = 0, clip = null;
 
 export async function modeler(st, body) {
+  // An unpublished draft opens in place of the published model, as in Appian
+  const draft = st.o.draft && await api('GET', `studio/objects/${enc(st.o.uuid)}/draft`).catch(() => null);
+  if (draft) st.o.model = draft.model;
   const m = st.o.model, ro = !st.can, [cat, all] = await Promise.all([catalog(), objects()]), known = new Set(cat.steps.map(s => s.kind));
   const label = k => cat.steps.find(s => s.kind === k)?.label || ({ 'internal3.write_records_to_source': 'Write records', 'appian.system.smart-services.write-to-data-store': 'Write to data store entity', 'core.5': 'Complex gateway' })[k] || k.split('.').at(-1).replace(/[-_]/g, ' ');
   let sel = new Set(), flow = null, view = null, live = null, issues = null;
@@ -21,6 +24,16 @@ export async function modeler(st, body) {
   // Lanes are bands from the top; a step is in the lane its centre is over, as in Appian
   const laneAt = y => { if (!m.lanes.length) return null; let top = 0; for (let i = 0; i < m.lanes.length; i++) { top += Math.max(40, +m.lanes[i].size || 200); if (y < top) return i; } return m.lanes.length - 1; };
   const laneOf = n => n.lane != null && m.lanes[n.lane] ? m.lanes[n.lane] : null;
+  async function saveDraft() {
+    if (!st.dirty) return toast('There are no changes to keep as a draft');
+    await api('PUT', `studio/objects/${enc(st.o.uuid)}/draft`, st.collect());
+    st.o.draft = true; st.drafted = true; st.status(); toast(`Draft saved. Processes still start from version ${st.o.version}`); draftNote({ by: 'you', at: new Date().toISOString(), base: st.o.version });
+  }
+  function discardDraft() {
+    dialog('Discard the draft?', h('p', {}, `The model goes back to version ${st.o.version}, the one processes start from.`), [['Cancel', () => {}], ['Discard', async () => { await api('DELETE', `studio/objects/${enc(st.o.uuid)}/draft`); toast('Draft discarded'); st.again(); }, 'danger']]);
+  }
+  const draftNote = d => fill(st.newer, h('div', { class: 'notice info row', role: 'status' }, h('span', { class: 'grow' }, `This is a draft saved by ${d.by} on ${new Date(d.at).toLocaleString()}. Processes start from version ${st.o.version} until it’s published.` + (d.base !== st.o.version ? ` Version ${st.o.version} was published after the draft was started from version ${d.base}; publishing the draft replaces it.` : '')), !ro && btn('Discard Draft', discardDraft, 'small')));
+  if (draft) { draftNote(draft); st.dirty = true; st.drafted = true; st.status(); }
   st.collect = () => { m.nodes.forEach(n => { n.lane = laneAt(n.y); }); return { model: m }; }; st.failed = () => validate().catch(() => {});
   const past = undoStack(() => JSON.stringify(m), s => { for (const k of Object.keys(m)) delete m[k]; Object.assign(m, JSON.parse(s)); sel = new Set([...sel].filter(node)); flow = null; st.touch(); draw(); panel(); if (issues) validate(true).catch(() => {}); }, () => st.historyChanged()); st.useHistory(past);
   const touch = () => { st.touch(); past.record(); if (issues) validate(true).catch(() => {}); }, node = id => m.nodes.find(n => n.id === id), only = () => sel.size === 1 ? node([...sel][0]) : null;
@@ -271,7 +284,7 @@ export async function modeler(st, body) {
   const reset = () => { view = null; draw(); }, cut = () => { copy(); remove(); }, n1 = () => only(), leave = () => document.querySelector('.dz-top a')?.click(), box_ = k => () => settingsBox(k);
   const settingsBox = k => k === 'sec' ? securityBox(st.o.uuid, st) : k === 'ver' ? versionsBox(st.o.uuid, () => location.reload(), st) : propertiesBox(st, () => { document.querySelector('.dz-title h1').textContent = st.o.name; tabName(); });
   const MENUS = {
-    File: () => [['plus', 'New…', () => createBox('processModel', st.app || '')], ['folder', 'Open…', act(async () => { const p = await pick('Open a process model', x => x.kind === 'processModel'); if (p) openObj(p, st.app); })], ['times', 'Close', leave], null, ['save', 'Save & Publish', !ro && act(() => st.dirty && st.save()), { key: 'Ctrl+S' }], ['copy', 'Save As…', () => duplicateBox(st.o, st.app)], null, ['clock', 'Versions…', box_('ver')], ['lock', 'Security…', box_('sec')], ['pencil', 'Name and Description…', box_('prop')], null, ['play', 'Start Process for Debugging…', !ro && act(start), { key: 'Ctrl+Alt+D' }], null, ['file', 'Print…', () => print()], ['cog', 'Properties…', () => props()]],
+    File: () => [['plus', 'New…', () => createBox('processModel', st.app || '')], ['folder', 'Open…', act(async () => { const p = await pick('Open a process model', x => x.kind === 'processModel'); if (p) openObj(p, st.app); })], ['times', 'Close', leave], null, ['file', 'Save Draft', !ro && act(saveDraft)], ['save', 'Save & Publish', !ro && act(() => st.dirty && st.save()), { key: 'Ctrl+S' }], st.o.draft && ['trash', 'Discard Draft…', !ro && discardDraft], ['copy', 'Save As…', () => duplicateBox(st.o, st.app)], null, ['clock', 'Versions…', box_('ver')], ['lock', 'Security…', box_('sec')], ['pencil', 'Name and Description…', box_('prop')], null, ['play', 'Start Process for Debugging…', !ro && act(start), { key: 'Ctrl+Alt+D' }], null, ['file', 'Print…', () => print()], ['cog', 'Properties…', () => props()]],
     Edit: () => [['undo', 'Undo', past.canUndo && (() => past.undo()), { key: 'Ctrl+Z' }], ['redo', 'Redo', past.canRedo && (() => past.redo()), { key: 'Ctrl+Y' }], null, ['minus', 'Cut', !ro && sel.size > 0 && cut, { key: 'Ctrl+X' }], ['copy', 'Copy', sel.size > 0 && copy, { key: 'Ctrl+C' }], ['file', 'Paste', !ro && clip && (() => paste()), { key: 'Ctrl+V' }], ['copy', 'Duplicate', !ro && sel.size > 0 && (() => { copy(); paste(); }), { key: 'Ctrl+D' }], ['trash', 'Delete', !ro && (sel.size > 0 || flow) && remove, { key: 'Del' }], null, ['grip', 'Select All', all_, { key: 'Ctrl+A' }]],
     View: () => [['plus', 'Zoom In', () => zoom(.8)], ['minus', 'Zoom Out', () => zoom(1.25)], ['desktop', 'Fit in Window', reset], null, [left.classList.contains('gone') ? null : 'check', 'Palette', () => a1.click()], [side.classList.contains('gone') ? null : 'check', 'Details', () => a2.click()], [bottom.hidden ? null : 'check', 'Messages', () => bottom.hidden ? validate(true) : (bottom.hidden = true)]],
     Tools: () => [['check', 'Validate', () => validate()], ['columns', 'Line Up in a Row', !ro && sel.size > 1 && (() => align('y'))], ['columns', 'Line Up in a Column', !ro && sel.size > 1 && (() => align('x'))], null, ['pencil', 'Configure Node…', n1() && (() => nodeBox(n1())), { key: 'Enter' }], ['cog', 'Process Variables…', () => props(1)], ['form', 'Process Start Form…', () => props(2)]],

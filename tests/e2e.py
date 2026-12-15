@@ -437,6 +437,19 @@ def main():
     check("only theirs", all(x["c0"] != "Approve" for x in (q("") .get("data") or [])), q(""))
     eq("and filters on columns", q('filter: a!queryFilter(field: "c0", operator: "=", value: "Nothing like it"), ').get("totalCount"), 0)
 
+    section("Process model drafts")
+    o = adm("GET", f"{S}objects/{rv}")[1]; v0 = o["version"]; dm = o["model"]; dm["nodes"][1]["name"] = "Review it again"
+    c, r = adm("PUT", f"{S}objects/{rv}/draft", {"model": dm}); check("a designer saves a draft of a process model", c == 200, r)
+    o = adm("GET", f"{S}objects/{rv}")[1]
+    check("it isn't published", o["version"] == v0 and o["model"]["nodes"][1]["name"] == "Review it" and o["draft"]["base"] == v0, o.get("draft"))
+    eq("and the draft is kept", adm("GET", f"{S}objects/{rv}/draft")[1]["model"]["nodes"][1]["name"], "Review it again")
+    bad = json.loads(json.dumps(dm)); bad["nodes"][1]["outputs"] = [{"target": "pv!note", "expr": "1 +"}]
+    eq("a draft that couldn't be published isn't saved", adm("PUT", f"{S}objects/{rv}/draft", {"model": bad})[0], 400)
+    check("people who can't edit it can't save drafts", dee("PUT", f"{S}objects/{rv}/draft", {"model": dm})[0] in (403, 404))
+    c, r = adm("PUT", f"{S}objects/{rv}", {"version": v0, "model": dm}); assert c == 200, r
+    o = adm("GET", f"{S}objects/{rv}")[1]
+    check("publishing it makes a version and clears the draft", o["version"] == v0 + 1 and "draft" not in o and adm("GET", f"{S}objects/{rv}/draft")[0] == 404, o.get("draft"))
+
     section("Plug-in stand-ins")
     def rule(name, expr, params):
         c, r = adm("POST", S + "objects", {"kind": "rule", "name": name, "app": app}); assert c == 200, r

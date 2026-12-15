@@ -82,7 +82,10 @@ fn detail(h: &PHost, o: &Obj) -> Result<J> {
         // Which environment values are set, never what a secret is
         for r in h.c.borrow_mut().query("select key, value from pp_override where uuid=$1", &[&o.uuid])? { j["environment"][r.get::<_, String>(0)] = r.get::<_, Option<String>>(1).map_or(json!({ "set": true }), |v| json!(v)) }
     }
-    if o.kind == "processModel" { let mut m = (*o.model()?).clone(); convert_model(&mut m, &|s, _| show(s))?; j["model"] = serde_json::to_value(&m)?; }
+    if o.kind == "processModel" {
+        let mut m = (*o.model()?).clone(); convert_model(&mut m, &|s, _| show(s))?; j["model"] = serde_json::to_value(&m)?;
+        if let Some(r) = h.c.borrow_mut().query_opt("select by_user, at, base from pp_draft where uuid=$1", &[&o.uuid])? { j["draft"] = json!({ "by": r.get::<_, String>(0), "at": r.get::<_, chrono::DateTime<chrono::Utc>>(1), "base": r.get::<_, i32>(2) }) }
+    }
     Ok(j)
 }
 
@@ -129,6 +132,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             c.execute("insert into pp_object_version(uuid,version,name,xml,by) select uuid,version,name,xml,updated_by from pp_object where uuid=$1 on conflict do nothing", &[id])?;
             c.execute("update pp_object set deleted=true, rev=nextval('pp_rev'), version=version+1 where uuid=$1", &[id])?;
             c.execute("delete from pp_member where uuid=$1 or app=$1", &[id])?;
+            c.execute("delete from pp_draft where uuid=$1", &[id])?;
             store::audit(&mut **c, &u.username, "delete", id, &o.name)
         })?; js(json!({ "ok": true })) }
         // Names, inputs and fields, for suggestions while typing
@@ -196,6 +200,22 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let Some(r) = r.filter(|r| u.admin() || r.get::<_, String>(5).eq_ignore_ascii_case(&u.username)) else { return deny(404, "This process doesn't exist, or someone else started it") };
             js(json!({ "name": r.get::<_, String>(0), "status": r.get::<_, String>(1), "state": r.get::<_, J>(2), "variables": r.get::<_, J>(3), "model": r.get::<_, String>(4) }))
         }),
+        // A process model's draft: saved, checked, but not what processes start from until it's published
+        ("GET", ["objects", id, "draft"]) => tx(app, u, |h| {
+            let o = need(h, id, Level::Viewer)?;
+            let r = h.c.borrow_mut().query_opt("select model, by_user, at, base from pp_draft where uuid=$1", &[&o.uuid])?;
+            match r { Some(r) => js(json!({ "model": r.get::<_, J>(0), "by": r.get::<_, String>(1), "at": r.get::<_, chrono::DateTime<chrono::Utc>>(2), "base": r.get::<_, i32>(3) })), None => deny(404, "There is no draft") }
+        }),
+        ("PUT", ["objects", id, "draft"]) => { let j = r.json()?; tx(app, u, |h| {
+            let o = need(h, id, Level::Editor)?;
+            if o.kind != "processModel" { bail!("Only process models have drafts") }
+            if !j["model"].is_object() { bail!("Send the model") }
+            // The same checks as publishing, so a draft can always be published later
+            edited(h, &o, &json!({ "model": j["model"] }))?;
+            h.c.borrow_mut().execute("insert into pp_draft (uuid, model, base, by_user) values ($1, $2, $3, $4) on conflict (uuid) do update set model=$2, base=$3, by_user=$4, at=now()", &[&o.uuid, &j["model"], &o.version, &h.user.username])?;
+            js(json!({ "saved": true }))
+        }) }
+        ("DELETE", ["objects", id, "draft"]) => tx(app, u, |h| { let o = need(h, id, Level::Editor)?; h.c.borrow_mut().execute("delete from pp_draft where uuid=$1", &[&o.uuid])?; js(json!({ "deleted": true })) }),
         ("GET", ["objects", id, "xml"]) => tx(app, u, |h| { let o = need(h, id, Level::Viewer)?; Ok(Resp::text(o.xml.clone())) }),
         ("GET", ["objects", id, "versions"]) => tx(app, u, |h| { need(h, id, Level::Viewer)?; js(json!(h.c.borrow_mut().query("select version,at,by from pp_object_version where uuid=$1 order by version desc limit 100", &[id])?.iter().map(|r| json!({ "version": r.get::<_, i32>(0), "at": r.get::<_, chrono::DateTime<chrono::Utc>>(1), "by": r.get::<_, String>(2) })).collect::<Vec<_>>())) }),
         ("POST", ["objects", id, "restore"]) => { let v = r.json()?["version"].as_i64().unwrap_or(0) as i32; let n = tx(app, u, |h| {
@@ -423,6 +443,8 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
     }
     if obj.uuid != o.uuid { bail!("The object's identity changed unexpectedly, so it wasn't saved") }
     let v = store::save(&mut **h.c.borrow_mut(), &obj, &h.user.username, Some(expect))?;
+    // Publishing a process model replaces its draft
+    if obj.kind == "processModel" && j["model"].is_object() { h.c.borrow_mut().execute("delete from pp_draft where uuid=$1", &[&obj.uuid])?; }
     if o.kind == "connectedSystem" {
         let key = h.app.cfg.get("secret.key");
         let mut c = h.c.borrow_mut();

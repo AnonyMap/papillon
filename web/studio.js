@@ -238,9 +238,10 @@ async function editor(id, app) {
   if (o.kind === 'application') return go('/suite/design/app/' + enc(id), true);
   const st = { o, app, dirty: false, can: o.level === 'editor' || o.level === 'admin', change: {}, extra: {}, keys: {}, center: h('div', { class: 'ed-center' }), tools: h('div', { class: 'ed-tools' }) }, again = () => editor(id, app);
   const mark = h('span', { class: 'saved', role: 'status' }, `Version ${o.version}`), save = btn(o.kind === 'processModel' ? 'Save & Publish' : 'Save', () => st.save().finally(() => setTimeout(status)), 'primary', { disabled: true, title: 'Ctrl+S' }), hist = h('div', { class: 'row tight' }), title = h('h1', {}, o.name);
-  const status = () => { mark.className = st.dirty ? 'dirty' : 'saved'; mark.textContent = st.dirty ? 'Unsaved changes' : `Version ${o.version}`; save.disabled = saving || !st.dirty || !st.can; };
+  const status = () => { mark.className = st.dirty ? 'dirty' : 'saved'; mark.textContent = st.dirty ? (st.drafted ? 'Draft, not published' : 'Unsaved changes') : `Version ${o.version}`; save.disabled = saving || !st.dirty || !st.can; };
+  st.status = () => status(); st.again = () => { setGuard(null); return again(); };
   let edits = 0, saving = false;
-  st.touch = () => { if (!st.can) return; edits++; st.dirty = true; status(); };
+  st.touch = () => { if (!st.can) return; edits++; st.dirty = true; st.drafted = false; status(); };
   st.save = async () => {
     if (saving || !st.dirty || !st.can) return;
     saving = true; status();
@@ -254,7 +255,7 @@ async function editor(id, app) {
     } finally { saving = false; status(); }
     o.version = r.version; forgetNames();
     if (edits !== submitted) { toast('Saved, but newer edits are still unsaved'); return; }
-    st.dirty = false; status(); toast('Saved'); if (st.reload) { setGuard(null); return again(); } st.saved?.();
+    st.dirty = false; st.drafted = false; status(); toast('Saved'); if (st.reload) { setGuard(null); return again(); } st.saved?.();
   };
   // By default, everything edited in `change` and `extra` is sent
   st.collect = () => ({ ...(Object.keys(st.change).length && { change: st.change }), ...st.extra });
@@ -270,7 +271,7 @@ async function editor(id, app) {
   frame({ obj: o, app: home, back: home ? [`/suite/design/app/${app}/build`, home.name] : ['/suite/design/objects', 'Objects'], title: h('div', { class: 'dz-title' }, title, st.after = h('span', { class: 'ed-after' })), mark: [st.center, h('span', { class: 'grow' }), people, mark, !st.can && h('span', { class: 'chip' }, icon('eye'), 'Read only')], tools: [hist, st.tools, st.can && save], settings, full: true, keys: st.keys, body: h('div', { class: 'studio' }, st.bar = h('div', { class: 'ed-bar', hidden: true }), st.newer, body) });
   // Design guidance for the saved version, as a button beside the name
   const guide = async () => { const l = (await api('GET', 'studio/health?object=' + enc(id))).findings, w = l.filter(x => x.level === 'warning').length; fill(st.after, l.length > 0 && h('button', { type: 'button', class: 'guide' + (w ? ' warn' : ''), title: 'Design guidance', 'aria-label': `Design guidance: ${l.length}`, onclick: () => dialog('Design Guidance', [['warning', 'Warnings'], ['recommendation', 'Recommendations']].map(([k, n]) => { const s = l.filter(x => x.level === k); return s.length > 0 && h('section', { class: 'guide-list ' + k }, h('h3', {}, n), h('ul', {}, s.map(x => h('li', {}, h('strong', {}, x.group + ': '), x.text + '.')))); })) }, icon(w ? 'warning' : 'info'), l.length)); }, st_save = st.save; st.save = async () => { await st_save(); guide().catch(() => {}); }; guide().catch(() => {});
-  setGuard(() => st.dirty); visited(o, app);
+  setGuard(() => st.dirty && !st.drafted); visited(o, app);
   // Others with this object open, and newer versions they save
   let told = 0;
   const here = async () => {

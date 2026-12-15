@@ -182,6 +182,10 @@ def studio(g, url, tag, shot, done):
     expect(g.locator(".flow.exception")).to_have_count(1); done("a task's deadline and time limit are set in the modeler, and the time limit is drawn")
     g.get_by_role("button", name="Edit swim lanes").click(); press("Add lane"); dlg().get_by_label("Name of lane 1").fill("Managers"); press("Add lane"); dlg().get_by_label("Name of lane 2").fill("Staff"); press("Done")
     expect(g.locator(".lane")).to_have_count(2); expect(g.locator(".lane-label").first).to_contain_text("Managers"); shot(g, "designer-lanes"); done("swim lanes are added and drawn")
+    file_ = lambda n: (g.locator(".menubar").get_by_role("button", name="File").click(), g.get_by_role("menuitem", name=re.compile("^" + n)).click())
+    file_("Save Draft"); expect(g.locator(".ed-head .dirty")).to_have_text("Draft, not published"); g.reload()
+    expect(g.locator(".ed-newer")).to_contain_text("This is a draft saved by"); expect(g.locator(".lane")).to_have_count(2); shot(g, "designer-draft")
+    button("Discard Draft").click(); press("Discard"); expect(g.locator(".ed-newer")).not_to_contain_text("draft"); expect(g.locator(".lane")).to_have_count(0); done("a process model's draft is saved, opens again and is discarded")
 
     create("Process Report", f"{tag} My Tasks"); expect(g.get_by_label("Expression of column 1").first).to_be_visible(); expect(g.get_by_text("c4", exact=True)).to_be_visible(); shot(g, "designer-process-report"); done("a process report is made with starting columns")
 
