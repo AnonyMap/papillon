@@ -407,7 +407,7 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
     let o = need(h, id, Level::Editor)?;
     if o.xml.is_empty() { bail!("Built-in groups are managed in the admin console") }
     let expect = j["version"].as_i64().context("Send the version you edited")? as i32;
-    if !["change", "lists", "model", "roles", "table", "config", "secrets"].iter().any(|k| j[*k].is_object()) { bail!("Nothing to save: send a change, lists, model, table, config or roles object") }
+    if !["change", "lists", "model", "roles", "table", "config", "secrets", "translations"].iter().any(|k| j[*k].is_object()) { bail!("Nothing to save: send a change, lists, model, table, config, translations or roles object") }
     let mut obj = edited(h, &o, j)?;
     if let Some(mut r) = j["roles"].as_object().cloned() {
         if level_of(h, &o) < Level::Admin { return deny(403, "Only people with administrator rights on this object can change its security") }
