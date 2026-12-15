@@ -128,13 +128,15 @@ impl<'a> Engine<'a> {
                 // with no join setting does the same here; see docs/TODO.md.
                 let need = self.incoming(n.id);
                 let have = s.arrived.entry(n.id).or_default();
-                have.push(t.from);
-                let ready = need.iter().all(|x| have.contains(x)) || need.len() < 2;
+                let ready = need.iter().all(|x| *x == t.from || have.contains(x)) || need.len() < 2;
+                if !ready { have.push(t.from); s.tokens.retain(|x| x.id != t.id); return Ok(false) }
+                // Keep the token and earlier arrivals intact if routing fails.
+                let complex = n.kind == "core.5" && !n.rules.is_empty();
+                if complex { self.choose(s, pvs, n, &ctx, false)?; }
                 s.tokens.retain(|x| x.id != t.id);
-                if !ready { return Ok(false) }
                 let a = s.arrived.get_mut(&n.id).unwrap();
-                for x in need { if let Some(i) = a.iter().position(|y| *y == x) { a.remove(i); } }
-                if n.kind == "core.5" && !n.rules.is_empty() { return self.choose(s, pvs, n, &ctx, false) }
+                for x in need.into_iter().filter(|x| *x != t.from) { if let Some(i) = a.iter().position(|y| *y == x) { a.remove(i); } }
+                if complex { return Ok(false) }
                 return self.leave(s, pvs, n);
             }
             "core.3" | "core.4" => { s.tokens.retain(|x| x.id != t.id); let r = self.choose(s, pvs, n, &ctx, n.kind == "core.4"); if r.is_err() { s.tokens.push(t.clone()) } return r }

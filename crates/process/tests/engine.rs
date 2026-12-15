@@ -26,6 +26,15 @@ fn eng<'a>(m: &'a Model, h: &'a H) -> Engine<'a> { Engine { model: m, host: h, p
     let m = Model { pvs: vec![pv("amount", "Integer"), pv("level", "Text")], nodes: vec![n(0, "core.0", &[1]), x, a, b, n(4, "core.1", &[])], ..Default::default() };
     for (v, want) in [(500, "high"), (5, "low")] { let (_, p, f) = go(&m, &H::default(), &[("amount", Value::Int(v))]); assert_eq!((p["level"].to_text().as_str(), f), (want, Flow::Completed)); }
 }
+#[test] fn complex_gateway_keeps_join_arrivals_for_retry() {
+    let mut x = n(3, "core.5", &[4]); x.rules = vec![Rule { expr: "=pv!ok".into(), to: 4 }];
+    let m = Model { pvs: vec![pv("ok", "Boolean")], nodes: vec![n(0, "core.0", &[1, 2]), n(1, "internal.16", &[3]), n(2, "internal.16", &[3]), x, n(4, "core.1", &[])], ..Default::default() };
+    let h = H::default(); let (mut s, mut p, f) = go(&m, &h, &[("ok", Value::Bool(false))]);
+    assert_eq!(f, Flow::Failed);
+    let e = eng(&m, &h); e.retry(&mut s); p.insert("ok".into(), Value::Bool(true));
+    assert_eq!(e.run(&mut s, &mut p), Flow::Completed);
+    assert_eq!(s.done.get(&4), Some(&1)); assert!(s.arrived[&3].is_empty());
+}
 #[test] fn and_waits_for_both() {
     let mut t = n(2, "internal.17", &[4]); t.assignees = vec![Assignee { kind: "expression".into(), value: "pp!initiator".into() }]; t.params = vec![Param { name: "ok".into(), ty: "Boolean".into(), save_to: "ok".into(), custom: true, ..Default::default() }];
     let m = Model { pvs: vec![pv("ok", "Boolean")], nodes: vec![n(0, "core.0", &[1]), n(1, "core.2", &[2, 3]), t, n(3, "internal.16", &[4]), n(4, "core.2", &[5]), n(5, "core.1", &[])], ..Default::default() };
