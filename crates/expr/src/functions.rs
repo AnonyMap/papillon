@@ -23,7 +23,7 @@ const NAMES: &[&str] = &[
     "bin2dec", "bin2hex", "bin2oct", "dec2bin", "dec2hex", "dec2oct", "hex2bin", "hex2dec", "hex2oct", "oct2bin", "oct2dec", "oct2hex",
     // platform
     "loggedinuser", "todatasubset", "a!rtd_getdefaultsummaryviewname", "a!returnfirst", "a!util_count", "a!isnullorempty", "a!torecordidentifier", "a!applycomponents", "topaginginfo", "offsetfromgmt", "urlencode", "a!urlforsite",
-    "validateemailaddress", "a!groupsforuser", "a!doesgroupexist", "a!urlfortask",
+    "validateemailaddress", "folder", "a!groupsforuser", "a!doesgroupexist", "a!urlfortask",
     // the Regular Expression Functions plug-in, with Java's pattern syntax
     "regexmatch", "regexfirstmatch", "regexallmatches", "regexreplaceall",
 ];
@@ -340,6 +340,14 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             if let Some(s) = n.strip_prefix("a!") {
                 if !ctx.saving.get() { return Err(ExprError::new(if s.starts_with("query") { format!("a!{s}() isn't supported yet") } else { format!("a!{s}() isn't supported here. Functions that change data only run when something is saved") })) }
                 return service(ctx, s, named, env);
+            }
+            // A plug-in Papillon can't run may have a stand-in rule. Inputs go in order, or by name.
+            if let Some(id) = ctx.host.plugin_rule(n) {
+                let r = ctx.host.rule_by_id(&id).ok_or_else(|| ExprError::new(format!("The stand-in for {n}() no longer exists")))?;
+                let mut args = a;
+                for (k, v) in named { let i = r.params.iter().position(|p| p.0.eq_ignore_ascii_case(&k)).ok_or_else(|| ExprError::new(format!("{} has no input named {k}", r.name)))?; while args.len() <= i { args.push(Value::Null) } args[i] = v }
+                if args.len() > r.params.len() { return Err(ExprError::new(format!("{n}() was given {} inputs, but its stand-in {} takes {}", args.len(), r.name, r.params.len()))) }
+                return ctx.apply(&Value::Func(std::sync::Arc::new(Closure::Rule(id))), args, env);
             }
             return Err(ExprError::new(format!("There is no function named {n}")));
         }

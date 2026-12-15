@@ -311,9 +311,10 @@ fn health(h: &PHost, app: Option<&str>, one: Option<&str>) -> Result<J> {
     let mut out: Vec<J> = vec![];
     let mut add = |o: &Obj, level: &str, group: &str, text: String| { let mut j = card(o); j["level"] = json!(level); j["group"] = json!(group); j["text"] = json!(text); out.push(j) };
     let (mut rules, mut cases) = (0, 0);
+    let covered = deploy::standins(&mut h.c.borrow_mut())?;
     for o in &objs {
         if o.xml.is_empty() { continue }
-        for m in deploy::gaps(std::slice::from_ref(&plain(o))) { add(o, "warning", "Not supported", format!("It {}", m.1)) }
+        for m in deploy::gaps_with(std::slice::from_ref(&plain(o)), &covered) { add(o, "warning", "Not supported", format!("It {}", m.1)) }
         let lost = deploy::missing(&o.object(), &|r| h.reg.get(r).is_some());
         if !lost.is_empty() { add(o, "warning", "Missing objects", format!("It refers to {} object{} that {} in this environment", lost.len(), if lost.len() == 1 { "" } else { "s" }, if lost.len() == 1 { "isn't" } else { "aren't" })) }
         if let Some(r) = o.data["roles"].as_object().filter(|r| !r.is_empty()) {

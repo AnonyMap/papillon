@@ -43,13 +43,13 @@ Order within a section is roughly by value.
 - [ ] `a!queryProcessAnalytics` and process reports
 - [ ] `rf!`, used by older record filters
 - [ ] Less common functions. `papillon check` names the ones your package needs
-- [ ] Plug-in functions, such as the Excel readers many applications use
+- [ ] More plug-in functions built in, such as the Excel readers many applications use. Until then an administrator can give any plug-in a stand-in (see COMPATIBILITY.md)
 
 ## Processes
 
 - [ ] Starting a process when an email arrives
 - [ ] A business calendar: working days, hours and holidays, and the `cal…` functions that use it
-- [ ] The remaining smart services: documents, groups and users, PDF and Word generation, and more
+- [ ] The remaining smart services: groups and users, PDF and Word generation, and more. Plug-in steps can have a stand-in
 - [ ] Join settings on OR gateways, and on steps with several incoming flows
 - [ ] Choosing whom each step runs as. Steps run with the rights of whoever moves the process on, and after a timer, of the person who started it
 - [ ] Message events, rule events, escalations, deadlines
@@ -61,7 +61,7 @@ Order within a section is roughly by value.
 ## Interfaces
 
 - [ ] Validation groups, and checking each wizard step before the next
-- [ ] Components that show a placeholder: organisation chart, hierarchy browser, signature, scatter and gauge charts
+- [ ] Components that show a placeholder: organisation chart, hierarchy browser and scatter charts
 - [ ] User filters on record lists
 - [ ] Translation sets
 - [ ] Offline use and native mobile apps

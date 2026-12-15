@@ -44,8 +44,11 @@ with sync_playwright() as p:
     adm.get_by_role("link", name="Case Types").click()
     expect(adm.get_by_text("CM Maintenance", exact=True)).to_be_visible()
     done("case categories and types show their groups")
-    for page in "overview users groups signin keys processes jobs deployments outbox audit logs settings".split():
+    for page in "overview users groups signin keys plugins processes jobs deployments outbox audit logs settings".split():
         adm.goto(f"{URL}/suite/admin/{page}"); expect(adm.locator(".side-nav")).to_be_visible(); expect(adm.locator("h1")).to_be_visible(); shot(adm, "admin-" + page)
+    adm.goto(f"{URL}/suite/admin/plugins"); adm.get_by_role("button", name="Add stand-in").first.click()
+    expect(adm.get_by_role("dialog")).to_contain_text("Function name or step type"); adm.keyboard.press("Escape")
+    done("the plug-ins page offers stand-ins")
     done("every admin page opens")
     b.close()
 for x in problems: print("  FAIL ", x)

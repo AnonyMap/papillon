@@ -92,6 +92,10 @@ Logs are in `logs/`: `server.log`, `audit.csv` (sign-ins and administrative acti
 
 `papillon_nodes` counts nodes as `up`, `stopped` or `down`. Alert on `down`: a node stopped answering without shutting down. A node that shuts down cleanly leaves the list, unless `topology.xml` names it, so it shows as stopped. Nodes that stop answering leave after `node.forget-hours` (24), unless `topology.xml` names them. That keeps Kubernetes, which names every new pod differently, from filling the list.
 
+## Plug-ins
+
+Appian plug-ins can't be installed. When an application uses one, **Admin console > Plug-ins** lists it. Build an expression rule or process model that does the same job, and add it there as the plug-in's stand-in. Stand-ins belong to the environment, like Appian's plug-ins, so add them in each environment.
+
 ## Restart without interruption
 
 `papillon stop` (or SIGTERM) first reports "not ready" for `server.drain-seconds`, then finishes open requests. Restart one node at a time. Set the drain longer than your load balancer takes to notice.

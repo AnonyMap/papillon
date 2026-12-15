@@ -120,6 +120,8 @@ pub trait Host {
     fn native(&self, rule: &RuleDef, _args: &Fields, _saving: bool) -> Result<Value> { Err(ExprError::new(format!("{} can't run here", rule.name))) }
     /// Runs a smart service such as a!writeRecords or a!startProcess.
     fn service(&self, name: &str, _args: &Fields) -> Result<Value> { Err(ExprError::new(format!("a!{name}() isn't supported yet"))) }
+    /// The expression rule standing in for a plug-in function, by lower-case name.
+    fn plugin_rule(&self, _name: &str) -> Option<String> { None }
     /// Platform functions such as user() and isusermemberofgroup(). None means unknown.
     fn system(&self, _name: &str, _args: &[Value]) -> Option<Result<Value>> { None }
     fn user(&self) -> String { "system".into() }
@@ -344,6 +346,11 @@ impl<'h> Ctx<'h> {
                 if let ExprKind::Name(_, n) = &callee.kind {
                     // An input named `document` must not hide the document() function
                     if env.get(d, n).is_none_or(|b| d.is_empty() && !matches!(b.value, Value::Func(_))) && self.host.rule_by_name(n).is_none() {
+                        if d.is_empty() && self.host.plugin_rule(&n.to_lowercase()).is_some() {
+                            let (mut pos, mut named) = (vec![], Fields::new());
+                            for a in args { let v = self.eval(&a.value, env)?; match &a.name { Some(k) => { named.insert(crate::parser::split_name(k).1, v); } None => pos.push(v) } }
+                            return crate::functions::call(self, &n.to_lowercase(), pos, named, env);
+                        }
                         if d.is_empty() {
                             let vals = args.iter().map(|a| self.eval(&a.value, env)).collect::<Result<Vec<_>>>()?;
                             if let Some(r) = self.host.system(&n.to_lowercase(), &vals) { return r; }

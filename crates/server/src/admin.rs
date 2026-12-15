@@ -105,6 +105,30 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("GET", ["outbox"]) => js(json!(c.query("select id,recipients,subject,body,status,at from pp_outbox order by id desc limit 100", &[])?.iter().map(|x| json!({ "id": x.get::<_, i64>(0), "to": x.get::<_, String>(1), "subject": x.get::<_, String>(2), "body": x.get::<_, String>(3), "status": x.get::<_, String>(4), "at": x.get::<_, Time>(5) })).collect::<Vec<_>>())),
         ("GET", ["audit"]) => { let reg = app.store.fresh(&mut c)?; js(json!(c.query("select at,username,action,target,detail from pp_audit order by id desc limit 200", &[])?.iter().map(|x| json!({ "at": x.get::<_, Time>(0), "user": x.get::<_, String>(1), "action": x.get::<_, String>(2), "target": x.get::<_, String>(3), "name": reg.get(&x.get::<_, String>(3)).map(|o| o.name.clone()), "detail": x.get::<_, String>(4) })).collect::<Vec<_>>())) },
         ("GET", ["logs", f]) => match app.log.tail(f, 500) { Some(l) => js(json!(l)), None => deny(404, "No such log") },
+        ("GET", ["plugins"]) => {
+            let reg = app.store.fresh(&mut c)?;
+            let label = |id: &str| reg.get(id).map(|o| o.name.clone());
+            let standins: Vec<J> = c.query("select name,kind,target,by,at from pp_plugin order by kind,name", &[])?.iter().map(|x| { let t: String = x.get(2); json!({ "name": x.get::<_, String>(0), "kind": x.get::<_, String>(1), "target": t, "targetName": label(&t), "by": x.get::<_, String>(3), "at": x.get::<_, Time>(4) }) }).collect();
+            let objs: Vec<_> = reg.all().filter(|o| !o.xml.is_empty()).map(|o| o.object()).collect();
+            let have = crate::deploy::standins(&mut c)?;
+            let needed: Vec<J> = crate::deploy::plugin_needs(&objs).into_iter().filter(|((_, n), _)| !have.contains(n)).map(|((kind, name), by)| json!({ "kind": kind, "name": name, "usedBy": by })).collect();
+            let pick = |k: &str| { let mut v: Vec<J> = reg.of(k).iter().map(|o| json!({ "uuid": o.uuid, "name": o.name })).collect(); v.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str())); v };
+            js(json!({ "standins": standins, "needed": needed, "rules": pick("rule"), "models": pick("processModel") }))
+        }
+        ("POST", ["plugins"]) => {
+            let j = r.json()?;
+            let (kind, target) = (j["kind"].as_str().unwrap_or(""), j["target"].as_str().unwrap_or(""));
+            let name = j["name"].as_str().unwrap_or("").trim();
+            // Function names are matched without case, as Appian does; step kinds exactly
+            let name = if kind == "function" { name.to_lowercase() } else { name.to_string() };
+            let want = match kind { "function" => "rule", "step" => "processModel", _ => bail!("Choose a plug-in function or a plug-in step") };
+            if name.is_empty() || name.len() > 200 || name.starts_with("a!") || !name.chars().all(|c| c.is_alphanumeric() || "._-".contains(c)) { bail!("Give the plug-in's function name or step type, as the application uses it") }
+            let reg = app.store.fresh(&mut c)?;
+            if !reg.get(target).is_some_and(|o| o.kind == want) { bail!("Choose an existing {}", if want == "rule" { "expression rule" } else { "process model" }) }
+            c.execute("insert into pp_plugin(name,kind,target,by) values ($1,$2,$3,$4) on conflict (name) do update set kind=$2, target=$3, by=$4, at=now()", &[&name, &kind, &target, &u.username])?;
+            note("plugin-standin", &format!("{kind} {name} -> {target}")); ok()
+        }
+        ("DELETE", ["plugins", name]) => { c.execute("delete from pp_plugin where name=$1", &[name])?; note("plugin-standin-remove", name); ok() }
         ("GET", ["settings"]) => js(json!(config::SETTINGS.iter().map(|(k, d, h)| json!({ "name": k, "value": app.cfg.get(k), "default": d, "help": h })).chain(config::SECRETS.iter().map(|(k, h)| json!({ "name": k, "value": if app.cfg.get(k).is_empty() { "not set" } else { "set" }, "default": "", "help": h }))).collect::<Vec<_>>())),
         _ => deny(404, "Not found"),
     }

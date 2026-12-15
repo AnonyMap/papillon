@@ -60,3 +60,7 @@ create unique index if not exists pp_tag_name on pp_tag(lower(name));
 insert into pp_tag values ('deprecated', 'Deprecated', '#8A5A00', 'Still works, but shouldn’t be used in new work', true) on conflict do nothing;
 create table if not exists pp_object_tag (tag text not null references pp_tag on delete cascade, uuid text not null, primary key (tag, uuid));
 create table if not exists pp_app_setting (app text primary key, data jsonb not null);
+-- Plug-in stand-ins: a plug-in function runs an expression rule, a plug-in step runs a process model
+create table if not exists pp_plugin (name text primary key, kind text not null check (kind in ('function', 'step')), target text not null, by text not null, at timestamptz not null default now());
+-- Folders made while applications run, beside the folders that packages bring
+create table if not exists pp_folder (id text primary key, name text not null, parent text, created_by text not null, created_at timestamptz not null default now());

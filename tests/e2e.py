@@ -283,6 +283,65 @@ def main():
     c, r = adm("PUT", f"/suite/api/studio/objects/{pm}", {"version": o["version"], "model": m}); check("a process saved from the modeler", c == 200, r)
     c, o = adm("GET", f"/suite/api/studio/objects/{pm}"); check("reads back the same", [(n["name"], [t["to"] for t in n["to"]]) for n in o["model"]["nodes"]] == [("Start", [1]), ("Wait", [2]), ("Tell them", [3]), ("End", [])], o["model"]["nodes"])
     x = Screen(adm, kind="start", model=pm); c, r = x.send("Start"); check("it starts", c == 200 and r.get("done"), r)
+
+    section("Plug-in stand-ins")
+    def rule(name, expr, params):
+        c, r = adm("POST", S + "objects", {"kind": "rule", "name": name, "app": app}); assert c == 200, r
+        c, r2 = adm("PUT", S + "objects/" + r["uuid"], {"version": 1, "change": {"expression": expr, "params": [{"name": n, "type": "xsd:int"} for n in params]}}); assert c == 200, r2
+        return r["uuid"]
+    stand, uses = rule("PLG_Add", "ri!a * 10 + ri!b", ["a", "b"]), rule("PLG_UsesPlugin", "acmeadd(ri!n, 5) & \"/\" & acmeadd(b: 1, a: 2)", ["n"])
+    run = lambda: adm("POST", f"{S}objects/{uses}/run", {"inputs": {"n": {"expr": "2", "type": "xsd:int"}}})
+    c, r = run(); check("an unknown plug-in function stops with a message", c != 200 and "acmeadd" in json.dumps(r), r)
+    need = adm("GET", "/suite/api/admin/plugins")[1]["needed"]
+    check("the admin console lists the plug-in an application needs", any(x["name"] == "acmeadd" and "PLG_UsesPlugin" in x["usedBy"] for x in need), need)
+    eq("designers can't add stand-ins", dee("POST", "/suite/api/admin/plugins", {"kind": "function", "name": "acmeadd", "target": stand})[0], 403)
+    eq("a stand-in must be a rule that exists", adm("POST", "/suite/api/admin/plugins", {"kind": "function", "name": "acmeadd", "target": pm})[0], 400)
+    eq("an administrator adds a stand-in", adm("POST", "/suite/api/admin/plugins", {"kind": "function", "name": "AcmeAdd", "target": stand})[0], 200)
+    c, r = run(); check("the application runs it, with inputs in order or by name", c == 200 and r["value"] == "25/21", r)
+    check("it no longer counts as needed", not any(x["name"] == "acmeadd" for x in adm("GET", "/suite/api/admin/plugins")[1]["needed"]))
+    # A plug-in smart service: the step's inputs become variables of the stand-in model, and its variables the step's results
+    c, r = adm("POST", S + "objects", {"kind": "processModel", "name": "PLG Greeting stand-in", "app": app}); assert c == 200, r
+    sm = r["uuid"]; o = adm("GET", S + "objects/" + sm)[1]; m = o["model"]
+    m["pvs"] = [{"name": "Name", "type": "Text", "parameter": True, "required": False, "hidden": False, "value": None}, {"name": "Greeting", "type": "Text", "parameter": False, "required": False, "hidden": False, "value": None}]
+    m["nodes"] = [step(0, "core.0", "Start", [1]), step(1, "internal.16", "Greet", [2], outputs=[{"target": "Greeting", "expr": '"Hello " & pv!Name'}]), step(2, "core.1", "End", [])]
+    c, r = adm("PUT", S + "objects/" + sm, {"version": o["version"], "model": m}); assert c == 200, r
+    c, r = adm("POST", S + "objects", {"kind": "processModel", "name": "PLG Uses a plug-in step", "app": app}); assert c == 200, r
+    um = r["uuid"]; o = adm("GET", S + "objects/" + um)[1]; m = o["model"]
+    m["pvs"] = [{"name": "msg", "type": "Text", "parameter": False, "required": False, "hidden": False, "value": None}]
+    m["nodes"] = [step(0, "core.0", "Start", [1]), step(1, "Acme.Greeting", "Greet with a plug-in", [2], params=[P_("Name", '"Ana"')], outputs=[{"target": "msg", "expr": "ac!Greeting"}]), step(2, "core.1", "End", [])]
+    c, r = adm("PUT", S + "objects/" + um, {"version": o["version"], "model": m}); assert c == 200, r
+    c, r = adm("POST", f"{S}objects/{um}/start", {"inputs": {}}); assert c == 200, r
+    eq("a plug-in step without a stand-in stops the process", adm("GET", f"{S}process/{r['id']}")[1]["status"], "paused")
+    eq("an administrator adds a step stand-in", adm("POST", "/suite/api/admin/plugins", {"kind": "step", "name": "Acme.Greeting", "target": sm})[0], 200)
+    c, r = adm("POST", f"{S}objects/{um}/start", {"inputs": {}}); assert c == 200, r
+    p_ = adm("GET", f"{S}process/{r['id']}")[1]
+    check("with one, the step runs and its results are saved", p_["status"] == "completed" and "Hello Ana" in json.dumps(p_), p_)
+    eq("stand-ins can be removed", adm("DELETE", "/suite/api/admin/plugins/acmeadd")[0], 200)
+
+    section("Document and folder steps")
+    c, up = adm("POST", "/suite/api/documents", b'--up\r\nContent-Disposition: form-data; name="file"; filename="report.txt"\r\n\r\nfigures\r\n--up--\r\n', content_type="multipart/form-data; boundary=up"); assert c == 200, up
+    doc = up[0]["id"]
+    def model(name, pvs, nodes):
+        c, r = adm("POST", S + "objects", {"kind": "processModel", "name": name, "app": app}); assert c == 200, r
+        o = adm("GET", S + "objects/" + r["uuid"])[1]; m = o["model"]
+        m["pvs"] = [{"name": n, "type": t, "parameter": True, "required": False, "hidden": False, "value": None} for n, t in pvs]; m["nodes"] = nodes
+        c, x = adm("PUT", S + "objects/" + r["uuid"], {"version": o["version"], "model": m}); assert c == 200, x
+        return r["uuid"]
+    def started(model_id, inputs):
+        c, r = adm("POST", f"{S}objects/{model_id}/start", {"inputs": inputs}); assert c == 200, r
+        return adm("GET", f"{S}process/{r['id']}")[1]
+    filing = model("DOC File a report", [("doc", "Document"), ("f", "Folder")], [step(0, "core.0", "Start", [1]),
+        step(1, "internal.9", "Make folder", [2], params=[P_("FolderName", '"Reports " & 2026')], outputs=[{"target": "f", "expr": "ac!NewFolder"}]),
+        step(2, "internal2.movedocument", "File it", [3], params=[P_("Content", "pv!doc"), P_("Destination", "pv!f")]), step(3, "core.1", "End", [])])
+    p_ = started(filing, {"doc": {"expr": f'todocument("{doc}")'}})
+    check("a process makes a folder and moves a document into it", p_["status"] == "completed", p_)
+    folder = sql_one(f"select folder from pp_document where id='{doc}'")
+    check("the document is in the new folder", folder.startswith("f-") and sql_one(f"select name from pp_folder where id='{folder}'") == "Reports 2026", folder)
+    tidy = model("DOC Tidy up", [("f", "Folder")], [step(0, "core.0", "Start", [1]), step(1, "internal2.deletefolder", "Delete it", [2], params=[P_("Content", "pv!f")]), step(2, "core.1", "End", [])])
+    eq("a folder that isn't empty isn't deleted", started(tidy, {"f": {"expr": f'tofolder("{folder}")'}})["status"], "paused")
+    tidy2 = model("DOC Tidy up fully", [("f", "Folder")], [step(0, "core.0", "Start", [1]), step(1, "internal2.deletefolder", "Delete it all", [2], params=[P_("Content", "pv!f"), P_("DeleteChildren", "true")]), step(2, "core.1", "End", [])])
+    eq("with DeleteChildren it goes, with its documents", started(tidy2, {"f": {"expr": f'tofolder("{folder}")'}})["status"], "completed")
+    eq("so the document is gone", adm.raw("GET", "/suite/api/documents/" + doc)[0], 404)
     os.kill(a.pid(), signal.SIGKILL); bkey = Client(b, key=dk)
     eq("node b still serves after node a is killed", ana("GET", "/suite/api/home", node=b)[0], 200)
     mail = until(lambda: bkey("GET", "/suite/api/admin/outbox")[1], 40); check("node b runs node a's timer and the email is held", mail and mail[0]["to"] == "ana@example.com" and mail[0]["subject"] == "Reminder 2", mail)
@@ -348,6 +407,7 @@ try:
     def psql(q, database="dev"):
         return sp.run([ENGINE, "exec", name, "psql", "-v", "VERBOSITY=verbose", "-h", "127.0.0.1", "-U", "papillon", "-d", database, "-c", q], capture_output=True, text=True)
     sql = lambda q: psql(q).returncode == 0
+    sql_one = lambda q: sp.run([ENGINE, "exec", name, "psql", "-h", "127.0.0.1", "-U", "papillon", "-d", "dev", "-tAc", q], env={**os.environ, "PGPASSWORD": "test"}, capture_output=True, text=True).stdout.strip()
     if not until(lambda: sql("select 1"), 60): sys.exit("The test database didn't start")
     sql("create database prod")
     # pg_dump comes from the same image, so nothing needs installing
