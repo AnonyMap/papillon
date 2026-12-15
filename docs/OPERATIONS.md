@@ -1,5 +1,9 @@
 # Operations
 
+## HTTP request limits
+
+Multipart requests accept up to 128 fields, including files. Larger field counts return HTTP 413.
+
 ## Package import limits
 
 ZIP imports allow 50,000 entries and 2 GiB unpacked. Each object XML or XSD file is limited to 16 MiB, other files to 256 MiB.

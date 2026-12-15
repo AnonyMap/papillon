@@ -163,6 +163,8 @@ def main():
     base = "/suite/api/documents"
     c, files = ana("POST", base, b'--up\r\nContent-Disposition: form-data; name="file"; filename="note.txt"\r\n\r\nhello\r\n--up--\r\n', content_type="multipart/form-data; boundary=up")
     eq("upload succeeds", c, 200)
+    field = b'--up\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n'
+    eq("multipart requests stop at 128 fields", ana("POST", base, field * 129 + b'--up--\r\n', content_type="multipart/form-data; boundary=up")[0], 413)
     url = base + "/" + files[0]["id"]
     eq("uploader can download on another node", ana.raw("GET", url, node=b)[1], b"hello")
     eq("administrator can download", adm.raw("GET", url)[1], b"hello")
