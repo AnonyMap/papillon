@@ -108,8 +108,16 @@ impl<'a> Engine<'a> {
         if t.instance.is_none() {
             if let Some(m) = &n.multi {
                 let v = self.eval(&ctx, &m.expr, &self.env(pvs, None))?;
-                let items = if m.kind == 4 || (m.kind != 2 && !matches!(v, Value::List(_))) { (1..=v.int().unwrap_or(0).clamp(0, 1000)).map(Value::Int).collect() } else { v.items() };
-                if items.len() > 1000 { return Err(ExprError::new("A step can run at most 1,000 times at once")) }
+                let too_many = || ExprError::new("A step can run at most 1,000 times at once");
+                let items = if m.kind == 4 || (m.kind != 2 && !matches!(v, Value::List(_))) {
+                    let count = v.int().unwrap_or(0);
+                    if count > 1000 { return Err(too_many()) }
+                    (1..=count).map(Value::Int).collect()
+                } else {
+                    let items = v.items();
+                    if items.len() > 1000 { return Err(too_many()) }
+                    items
+                };
                 s.tokens.retain(|x| x.id != t.id);
                 if items.is_empty() { return self.leave(s, pvs, n) }
                 let count = items.len() as i64;

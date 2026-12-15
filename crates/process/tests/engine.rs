@@ -44,6 +44,18 @@ fn eng<'a>(m: &'a Model, h: &'a H) -> Engine<'a> { Engine { model: m, host: h, p
     e.finish(&mut s, &mut p, &tk, [("ok".to_string(), Value::Bool(true))].into_iter().collect()).unwrap();
     assert_eq!(e.run(&mut s, &mut p), Flow::Completed); assert!(p["ok"].truthy());
 }
+#[test] fn repeated_step_count_is_not_truncated() {
+    for count in [1000, 1001] {
+        let mut x = n(1, "service", &[2]); x.multi = Some(Multi { kind: 4, expr: format!("={count}") });
+        let m = Model { nodes: vec![n(0, "core.0", &[1]), x, n(2, "core.1", &[])], ..Default::default() };
+        let h = H::default(); let (s, _, f) = go(&m, &h, &[]);
+        if count == 1000 { assert_eq!(f, Flow::Completed); assert_eq!(h.services.borrow().len(), 1000); }
+        else {
+            assert_eq!(f, Flow::Failed); assert!(h.services.borrow().is_empty());
+            assert_eq!(s.tokens[0].message, "A step can run at most 1,000 times at once");
+        }
+    }
+}
 #[test] fn subprocess_per_item_with_outputs() {
     let mut x = n(1, "internal.38", &[2]); x.multi = Some(Multi { kind: 2, expr: "=items".into() }); x.sub = Some(Sub { model: "child".into(), inputs: vec![out("one", "=pv!items")], outputs: vec![out("answers", "answer")], ..Default::default() });
     let m = Model { pvs: vec![pv("items", "Text?list"), pv("answers", "Integer?list")], nodes: vec![n(0, "core.0", &[1]), x, n(2, "core.1", &[])], ..Default::default() };
