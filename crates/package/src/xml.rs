@@ -3,7 +3,15 @@ use anyhow::{Context, Result};
 use roxmltree::{Document, Node};
 
 pub fn esc(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('\r', "&#13;") }
-pub fn esc_attr(s: &str) -> String { esc(s).replace('"', "&quot;") }
+pub fn esc_attr(s: &str) -> String { esc(s).replace('"', "&quot;").replace('\'', "&apos;").replace('\n', "&#10;").replace('\t', "&#9;") }
+#[test]
+fn attribute_values_round_trip_in_both_quote_styles() {
+    let value = "O'Brien & \"Co\"\nEast\tWest\r";
+    for quote in ['\'', '"'] {
+        let xml = format!("<site name={quote}{}{quote}/>", esc_attr(value));
+        assert_eq!(doc(&xml).unwrap().root_element().attribute("name"), Some(value));
+    }
+}
 pub fn doc(s: &str) -> Result<Document<'_>> {
     Document::parse(s).context("This file isn't valid XML")
 }

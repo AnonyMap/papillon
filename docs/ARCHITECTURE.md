@@ -26,6 +26,8 @@ A saved value can't be a plain value, because `saveInto: ri!cost` must remember 
 
 The server never trusts the browser about what is allowed. A screen's variables are kept in PostgreSQL between steps, so the next click can go to another node.
 
+Uploaded documents are readable by their uploader and administrators. A typed document reference also grants access through a readable record, a process the reader started, or inputs of an open task assigned to the reader. Package documents use object permissions instead.
+
 ## A process
 
 Running processes are rows with tokens marking where they are. Advancing one takes a row lock, runs steps until everything is waiting, then commits. Each step has a savepoint, so a failing step undoes only its own work and the process stops there until someone retries it. Waiting for a time means adding a job for an engine node.

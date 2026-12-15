@@ -36,7 +36,6 @@ Order within a section is roughly by value.
 - [ ] Filtering on fields nested inside a data type in `a!queryEntity`
 - [ ] Stored procedures
 - [ ] Record events and change history
-- [ ] Who may open an uploaded document. Today, anyone signed in who knows its random ID can (**quiet**)
 - [ ] Document versions. A new upload replaces the file
 
 ## Expressions

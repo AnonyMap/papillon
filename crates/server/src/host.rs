@@ -217,6 +217,7 @@ impl Host for PHost<'_> {
 impl PHost<'_> { fn admin_only(&self, what: &str) -> R<()> { if self.user.admin() { Ok(()) } else { err(format!("Only administrators can {what}")) } } }
 
 impl ProcHost for PHost<'_> {
+    fn run_step(&self, step: &mut dyn FnMut() -> R<bool>) -> R<bool> { self.step(step) }
     fn create_task(&self, t: TaskSpec) -> R<()> {
         let mut c = self.c.borrow_mut();
         let id: i64 = c.query_one("insert into pp_task(process,token,node,name,inputs) values ($1,$2,$3,$4,$5) returning id", &[&self.pid.get(), &t.token, &t.node, &t.name, &Value::map(t.inputs).to_json()]).map_err(records::db)?.get(0);

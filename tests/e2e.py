@@ -160,6 +160,16 @@ def main():
         if n == "ana": eq("a one-time password only allows changing it", x("GET", "/suite/api/home")[0], 403)
         x("POST", "/suite/api/password", {"old": r["password"], "new": f"long password {n} 1"}); P[n] = Client(a, n, f"long password {n} 1")
     ana, ben, dee, zed = (P[n] for n in ("ana", "ben", "dee", "zed"))
+    base = "/suite/api/documents"
+    c, files = ana("POST", base, b'--up\r\nContent-Disposition: form-data; name="file"; filename="note.txt"\r\n\r\nhello\r\n--up--\r\n', content_type="multipart/form-data; boundary=up")
+    eq("upload succeeds", c, 200)
+    url = base + "/" + files[0]["id"]
+    eq("uploader can download on another node", ana.raw("GET", url, node=b)[1], b"hello")
+    eq("administrator can download", adm.raw("GET", url)[1], b"hello")
+    eq("unrelated user cannot download upload", ben.raw("GET", url)[0], 403)
+    refs = json.dumps({"attachments": [{"$obj": "document", "id": files[0]["id"]}]})
+    assert sql(f"insert into pp_process(model,model_version,name,status,pvs,state,initiator) values ('upload-test',1,'Upload','completed','{refs}','{{}}','ben')")
+    eq("process initiator can download nested attachment", ben.raw("GET", url)[0], 200)
     groups = {g["name"]: g["uuid"] for g in adm("GET", "/suite/api/admin/groups")[1]}
     for g, u in [("EQ Users", "ana"), ("EQ Approvers", "ben")]: eq(f"{u} joins {g}", adm("POST", f"/suite/api/admin/groups/{groups[g]}/members", {"id": u})[0], 200)
     eq("a session works on both nodes", ana("GET", "/suite/api/home", node=b)[0], 200)
@@ -271,6 +281,16 @@ def main():
     mail = until(lambda: bkey("GET", "/suite/api/admin/outbox")[1], 40); check("node b runs node a's timer and the email is held", mail and mail[0]["to"] == "ana@example.com" and mail[0]["subject"] == "Reminder 2", mail)
     down = until(lambda: [n["name"] for n in bkey("GET", "/suite/api/admin/overview")[1]["nodes"] if not n["up"]], 45); eq("node a is reported down", down, ["node-a"])
     r = a.cli("start"); check("node a comes back after a crash", r.returncode == 0, r)
+
+    section("Failed step rollback")
+    c, o = adm("GET", f"{S}objects/{pm}"); m = o["model"]
+    m["nodes"][0]["to"][0]["to"] = 2
+    m["nodes"][2]["outputs"] = [{"target": "missing", "expr": "1"}]
+    c, r = adm("PUT", f"{S}objects/{pm}", {"version": o["version"], "model": m}); assert c == 200, r
+    before = len(adm("GET", "/suite/api/admin/outbox")[1])
+    c, r = adm("POST", f"{S}objects/{pm}/start", {"inputs": {}}); assert c == 200, r
+    eq("invalid email output pauses process", adm("GET", f"{S}process/{r['id']}")[1]["status"], "paused")
+    eq("failed step leaves no email queued", len(adm("GET", "/suite/api/admin/outbox")[1]), before)
 
     section("Case Management")
     r = a.cli("deploy", "import", cases_zip, "--name", "Cases", "--url", a.url, "--key", dk)

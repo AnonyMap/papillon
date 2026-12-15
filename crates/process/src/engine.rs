@@ -31,6 +31,8 @@ pub struct Started { pub id: i64, pub finished: Option<Fields> }
 
 /// What the engine asks of the platform while a process runs.
 pub trait ProcHost: Host {
+    /// Group the service and its output mappings in one database savepoint.
+    fn run_step(&self, step: &mut dyn FnMut() -> R<bool>) -> R<bool> { step() }
     fn create_task(&self, t: TaskSpec) -> R<()>;
     fn set_timer(&self, token: i64, due: NaiveDateTime) -> R<()>;
     fn start_sub(&self, model: &str, inputs: Fields, asynchronous: bool, token: i64) -> R<Started>;
@@ -81,7 +83,7 @@ impl<'a> Engine<'a> {
                 return if s.tokens.is_empty() { Flow::Completed } else if s.tokens.iter().any(|t| t.state == "error") { Flow::Failed } else { Flow::Active };
             };
             let t = s.tokens[i].clone();
-            match self.step(s, pvs, &t) {
+            match self.host.run_step(&mut || self.step(s, pvs, &t)) {
                 Ok(true) => return Flow::Completed,
                 Ok(false) => self.host.checkpoint(s, pvs),
                 Err(e) => {
@@ -128,13 +130,15 @@ impl<'a> Engine<'a> {
                 // with no join setting does the same here; see docs/TODO.md.
                 let need = self.incoming(n.id);
                 let have = s.arrived.entry(n.id).or_default();
-                have.push(t.from);
-                let ready = need.iter().all(|x| have.contains(x)) || need.len() < 2;
+                let ready = need.iter().all(|x| *x == t.from || have.contains(x)) || need.len() < 2;
+                if !ready { have.push(t.from); s.tokens.retain(|x| x.id != t.id); return Ok(false) }
+                // Keep the token and earlier arrivals intact if routing fails.
+                let complex = n.kind == "core.5" && !n.rules.is_empty();
+                if complex { self.choose(s, pvs, n, &ctx, false)?; }
                 s.tokens.retain(|x| x.id != t.id);
-                if !ready { return Ok(false) }
                 let a = s.arrived.get_mut(&n.id).unwrap();
-                for x in need { if let Some(i) = a.iter().position(|y| *y == x) { a.remove(i); } }
-                if n.kind == "core.5" && !n.rules.is_empty() { return self.choose(s, pvs, n, &ctx, false) }
+                for x in need.into_iter().filter(|x| *x != t.from) { if let Some(i) = a.iter().position(|y| *y == x) { a.remove(i); } }
+                if complex { return Ok(false) }
                 return self.leave(s, pvs, n);
             }
             "core.3" | "core.4" => { s.tokens.retain(|x| x.id != t.id); let r = self.choose(s, pvs, n, &ctx, n.kind == "core.4"); if r.is_err() { s.tokens.push(t.clone()) } return r }
@@ -215,7 +219,11 @@ impl<'a> Engine<'a> {
         for o in &n.outputs { set.push((o.target.clone(), self.eval(&ctx, &o.expr, &env)?)) }
         if let Some(x) = &n.sub { for o in &x.outputs { set.push((o.target.clone(), ac.iter().find(|(k, _)| k.eq_ignore_ascii_case(&o.expr)).map_or(Value::Null, |x| x.1.clone()))) } }
         let repeated = t.instance.is_some();
-        for (target, v) in set { self.save(pvs, &target, v, repeated)? }
+        if !set.is_empty() {
+            let mut next = pvs.clone();
+            for (target, v) in set { self.save(&mut next, &target, v, repeated)? }
+            *pvs = next;
+        }
         s.tokens.retain(|x| x.id != t.id);
         // Repeated steps leave together, once the last one finishes
         if repeated && s.tokens.iter().any(|x| x.node == t.node && x.instance.is_some()) { return Ok(false) }
