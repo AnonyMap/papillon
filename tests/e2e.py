@@ -502,6 +502,23 @@ def main():
     c, r = dee("POST", f"{S}objects/{r['uuid']}/run", {"inputs": {}}); check("expressions make one with type!", c == 200 and r["value"] == 4, r)
     eq("people who can't edit the application can't change it", ana("PUT", S + "objects/" + enc(car), {"version": o["version"], "lists": {"fields": fields}})[0] in (403, 404), True)
 
+    section("Data stores")
+    c, r = dee("POST", S + "objects", {"kind": "dataStore", "name": "FLT DS", "app": mine["uuid"]}); check("a designer makes a data store", c == 200, r); ds = r.get("uuid")
+    o = dee("GET", S + "objects/" + ds)[1]
+    eq("an entity needs a data type", dee("PUT", S + "objects/" + ds, {"version": o["version"], "lists": {"entities": [{"name": "cars", "type": ""}]}})[0], 400)
+    eq("and a name that can be one", dee("PUT", S + "objects/" + ds, {"version": o["version"], "lists": {"entities": [{"name": "my cars", "type": car}]}})[0], 400)
+    c, r = dee("PUT", S + "objects/" + ds, {"version": o["version"], "lists": {"entities": [{"name": "cars", "type": car}]}}); check("it gets an entity", c == 200, r)
+    check("saving publishes it: the table is made", sql_one("select count(*) from information_schema.columns where table_schema='appdata' and table_name='flt_car' and column_name in ('id','plate','seats')") == "3")
+    o = dee("GET", S + "objects/" + ds)[1]; ent = o["data"]["entities"][0]["uuid"]
+    c, r = dee("PUT", S + "objects/" + ds, {"version": o["version"], "change": {"description": "Cars"}, "lists": {"entities": o["data"]["entities"]}})
+    check("entities keep their IDs when it's saved again", c == 200 and dee("GET", S + "objects/" + ds)[1]["data"]["entities"][0]["uuid"] == ent, r)
+    c, r = dee("POST", S + "objects", {"kind": "constant", "name": "FLT_DSE_cars", "app": mine["uuid"], "type": "DataStoreEntity", "value": [f"{ent}@{ds}"]}); check("a constant points at the entity", c == 200, r)
+    check("written the way Appian writes it", f'a:id="{ent}@{ds}"' in dee.raw("GET", f"{S}objects/{r['uuid']}/xml")[1].decode())
+    sql_one("insert into appdata.flt_car(id, plate, seats) values (1, 'AB 123', 5)")
+    c, r = dee("POST", S + "objects", {"kind": "rule", "name": "FLT_carCount", "app": mine["uuid"], "expression": "a!queryEntity(entity: cons!FLT_DSE_cars, query: a!query(pagingInfo: a!pagingInfo(1, 10)), fetchTotalCount: true).totalCount"}); assert c == 200, r
+    c, r = dee("POST", f"{S}objects/{r['uuid']}/run", {"inputs": {}}); check("expressions query it through the constant", c == 200 and r["value"] == 1, r)
+    eq("two data stores can't share a name", dee("POST", S + "objects", {"kind": "dataStore", "name": "FLT DS", "app": mine["uuid"]})[0], 400)
+
     section("User filters on record lists")
     rt = next(o for o in adm("GET", S + "objects")[1] if o["name"] == "EQ Request")["uuid"]; o = adm("GET", S + "objects/" + rt)[1]
     status = next(f["uuid"] for f in o["data"]["fields"] if f["name"] == "status")

@@ -332,7 +332,7 @@ fn check_name(h: &PHost, kind: &str, name: &str, uuid: &str) -> Result<()> {
     if name.trim().is_empty() { bail!("Give it a name") }
     let code = matches!(kind, "rule" | "interface" | "constant" | "integration" | "decision");
     if code && !name.chars().all(|c| c.is_alphanumeric() || c == '_') { bail!("Names of {kind}s can only have letters, numbers and _") }
-    if h.reg.named(kind, name).is_some_and(|o| o.uuid != uuid) && (code || matches!(kind, "recordType" | "group" | "site" | "application" | "webApi" | "translationSet")) { bail!("The name {name} is already used") }
+    if h.reg.named(kind, name).is_some_and(|o| o.uuid != uuid) && (code || matches!(kind, "recordType" | "group" | "site" | "application" | "webApi" | "translationSet" | "dataStore")) { bail!("The name {name} is already used") }
     Ok(())
 }
 
@@ -366,6 +366,7 @@ pub fn create(h: &PHost, j: &J) -> Result<String> {
             (u, p, x)
         }
         "connectedSystem" => new::object(&new::Spec { kind, name, description: desc, parent: "", expression: "", ty: "", values: &[], params: &[], url: s("baseUrl"), method: "" })?,
+        "dataStore" => { let u = new::id(); let x = new::data_store(&u, name, desc, &j["entities"])?; (u.clone(), new::data_store_path(&u), x) }
         "datatype" => {
             // Appian puts an application's data types in a namespace named after its prefix
             let prefix: String = h.reg.get(app_id).map(|a| a.data["prefix"].as_str().filter(|p| !p.is_empty()).unwrap_or(&a.name).chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect()).unwrap_or_default();
@@ -429,8 +430,20 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
             store::audit(&mut **c, &h.user.username, "connected-system-secret", id, k)?;
         }
     }
+    // Saving a data store publishes it, as in Appian: each entity's table is made, or given the columns it lacks
+    if obj.kind == "dataStore" { publish(h, &obj)?; }
     after(h, &obj)?;
     Ok(v)
+}
+fn publish(h: &PHost, ds: &Object) -> Result<()> {
+    for e in ds.data["entities"].as_array().into_iter().flatten() {
+        let (n, ty) = (e["name"].as_str().unwrap_or(""), e["type"].as_str().unwrap_or(""));
+        let t = h.reg.get(ty).filter(|t| t.kind == "datatype").with_context(|| format!("The data type of {n} isn't here"))?;
+        let table = crate::records::Table::datatype(&t).map_err(|e| anyhow::anyhow!("{n}: {e}"))?;
+        if !table.cols.iter().any(|c| c.key) { bail!("{} has no primary key, so {n} can't store it. Mark one field as the key", t.name) }
+        table.ensure(&mut **h.c.borrow_mut()).with_context(|| format!("Couldn't make the table for {n}"))?;
+    }
+    Ok(())
 }
 /// Applies an edit without saving it.
 fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
@@ -442,6 +455,14 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
         Ok(t)
     };
     let mut obj = o.object();
+    if o.kind == "dataStore" {
+        let c: object::Change = if j["change"].is_object() { serde_json::from_value(j["change"].clone()).context("Couldn't read the changes")? } else { Default::default() };
+        let ents = if j["lists"]["entities"].is_array() { &j["lists"]["entities"] } else { &o.data["entities"] };
+        let x = new::data_store(&o.uuid, c.name.as_deref().unwrap_or(&o.name), c.description.as_deref().unwrap_or(&o.description), ents)?;
+        // Kept as it was: who may use it
+        let x = object::set_roles(&x, &o.data["roles"])?;
+        return papillon_package::parse_object(&obj.path, &x);
+    }
     if o.kind == "datatype" {
         // A data type is rewritten from its fields. Its name is its identity, so it stays
         let c: object::Change = if j["change"].is_object() { serde_json::from_value(j["change"].clone()).context("Couldn't read the changes")? } else { Default::default() };

@@ -285,13 +285,40 @@ async function datatype(st, body) {
     sec('Use it', null, h('dl', { class: 'kv' }, h('dt', {}, 'Make one'), h('dd', {}, h('code', {}, `type!${o.name}(${fields.filter(f => !f.key).slice(0, 2).map(f => f.name + ': …').join(', ')})`)), h('dt', {}, 'Namespace'), h('dd', {}, h('code', {}, o.data.namespace || '')), o.data.table && [h('dt', {}, 'Table'), h('dd', {}, h('code', {}, o.data.table))])))));
 }
 
+// ---- Data stores: entities, each storing a data type in its own table ----
+
+async function dataStore(st, body) {
+  const { o } = st, ro = !st.can, types = (await objects()).filter(x => x.kind === 'datatype').sort((a, b) => a.name.localeCompare(b.name));
+  let ents = (o.data.entities || []).map(e => ({ ...e })), saved = new Set(ents.map(e => e.uuid));
+  const box = h('div', {}), put = () => { st.extra = { lists: { entities: ents } }; st.touch(); record(); };
+  const record = track(st, () => ents, v => { ents = v; st.extra = { lists: { entities: ents } }; draw(); });
+  st.reload = true;
+  const typeSel = (e, i) => { const t = select([['', 'Choose a data type…'], ...types.map(x => [x.uuid, x.name]), ...(e.type && !types.some(x => x.uuid === e.type) ? [[e.type, typeName(e.type) + ' (missing)']] : [])], e.type || '', { 'aria-label': `Data type of entity ${i + 1}`, disabled: ro }); t.onchange = () => { e.type = t.value; put(); }; return t; };
+  // A constant is how expressions and process steps point at an entity
+  const constant = async e => {
+    const home = st.app ? await api('GET', 'studio/objects/' + enc(st.app)) : null, prefix = home?.data?.prefix || '', n = input(`${prefix ? prefix + '_' : ''}DSE_${e.name}`);
+    dialog('Make a constant for ' + e.name, [field('Name', n, 'Letters, numbers and _'), h('p', { class: 'muted' }, 'Expressions and Write to Data Store Entity steps use it to reach this entity.')], [['Cancel', () => {}], ['Make it', async () => {
+      const r = await api('POST', 'studio/objects', { kind: 'constant', name: n.value.trim(), app: st.app || '', type: 'DataStoreEntity', value: [`${e.uuid}@${o.uuid}`] });
+      toast(`Made cons!${n.value.trim()}`); window.open('/suite/design/object/' + enc(r.uuid), '_blank', 'noopener');
+    }, 'primary']]);
+  };
+  const draw = () => fill(box, ents.length ? h('table', { class: 'grid dt-fields' }, h('thead', {}, h('tr', {}, ['Entity', 'Data type', ''].map(x => h('th', {}, x)))), h('tbody', {}, ents.map((e, i) => h('tr', {},
+    h('td', {}, input(e.name || '', { 'aria-label': `Name of entity ${i + 1}`, readonly: ro || saved.has(e.uuid), title: saved.has(e.uuid) ? 'Constants point at entities by ID, but process steps show the name. Make a new entity to rename one' : '', spellcheck: false, oninput: ev => { e.name = ev.target.value.trim(); put(); } })),
+    h('td', {}, typeSel(e, i)),
+    h('td', { class: 'acts' }, saved.has(e.uuid) && st.can && btn('Make constant', () => constant(e), 'small', { title: 'A constant expressions use to reach this entity' }),
+      !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${e.name || 'entity'}`, title: 'Remove. Its table and data stay in the database', onclick: () => { ents.splice(i, 1); put(); draw(); } }, icon('trash'))))))) : h('p', { class: 'muted' }, 'No entities yet.'),
+    !ro && btn('Add entity', () => { ents.push({ name: '', type: '' }); put(); draw(); box.querySelector('tbody tr:last-child input')?.focus(); }, 'small'));
+  draw();
+  fill(body, h('div', { class: 'stage flat alone' }, h('div', { class: 'form-col' }, sec('Entities', ro ? 'You can view this data store. To change it, you need editor rights on it.' : 'Each entity keeps one data type in its own database table. Saving publishes the data store: tables are made, and columns added for new fields. Nothing is ever dropped.', box))));
+}
+
 // ---- Everything else ----
 
 async function other(st, body, note) {
   const { o } = st, d = o.data;
   if (['rulesFolder', 'folder', 'processModelFolder', 'communityKnowledgeCenter'].includes(o.kind)) { const l = (await objects()).filter(x => x.parent === o.uuid); return fill(body, pad(table(['Name', 'Type', 'Description', 'Last modified'], l.map(x => [h('span', { class: 'nm' }, kindIcon(x.kind), h('a', { href: '/suite/design/object/' + enc(x.uuid), target: '_blank', rel: 'noopener' }, x.name)), KIND[x.kind] || x.kind, x.description, ago(x.updatedAt)]), 'This folder is empty. Choose it under “Save in” when you create an object.'))); }
   if (o.kind === 'datatype') return datatype(st, body);
-  if (o.kind === 'dataStore') return fill(body, pad(h('p', { class: 'muted sub' }, 'Data stores can be viewed here, but not edited yet.'), table(['Entity', 'Data type'], d.entities.map(e => [e.name, e.type.replace(/^\{.*\}/, '')]))));
+  if (o.kind === 'dataStore') return dataStore(st, body);
   if (o.kind === 'group') return fill(body, pad(h('p', {}, 'Members are managed in the ', h('a', { href: '/suite/admin/groups' }, 'admin console'), ', under Groups.')));
   fill(body, pad(h('p', { class: 'notice' }, note || 'Designer can’t edit this type of object in detail yet. It is kept exactly as imported, and you can change its name, description and security.')));
 }

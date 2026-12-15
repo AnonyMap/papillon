@@ -34,7 +34,7 @@ pub fn object(s: &Spec) -> Result<(String, String, String)> {
             let (ns, t) = split_type(s.ty);
             let val = if t.ends_with("?list") { s.values.iter().map(|x| format!("<el>{}</el>", esc(x))).collect() } else { esc(s.values.first().map_or("", |x| x)) };
             let one = s.values.first().map_or("", |x| x);
-            let val = if matches!(t.as_str(), "Document" | "Folder" | "Group" | "ProcessModel" | "RecordType" | "DataStoreEntity") { format!("<value a:uuid=\"{}\"/>", esc_attr(one)) } else { format!("<value>{val}</value>") };
+            let val = if t == "DataStoreEntity" { format!("<value a:id=\"{}\"/>", esc_attr(one)) } else if matches!(t.as_str(), "Document" | "Folder" | "Group" | "ProcessModel" | "RecordType") { format!("<value a:uuid=\"{}\"/>", esc_attr(one)) } else { format!("<value>{val}</value>") };
             (u.clone(), format!("content/{u}.xml"), content("constant", format!("\n        <typedValue>\n            <type>\n                <name>{}</name>\n                <namespace>{}</namespace>\n            </type>\n            {val}\n        </typedValue>\n        <isEnvironmentSpecific>false</isEnvironmentSpecific>", esc(&t), esc(&ns))))
         }
         "decision" => {
@@ -151,6 +151,37 @@ fn norm(t: &str) -> String {
     }
 }
 /// The package path of a data type.
+/// A data store: entities, each a name and the data type stored in its table. Entities keep their UUIDs,
+/// because constants and expressions point at them. New ones get one.
+pub fn data_store(uuid: &str, name: &str, description: &str, entities: &serde_json::Value) -> Result<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut body = String::new();
+    for e in entities.as_array().into_iter().flatten() {
+        let n = e["name"].as_str().unwrap_or("").trim();
+        if n.is_empty() || n.len() > 60 || !n.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) || !n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { anyhow::bail!("An entity name must start with a letter and have only letters, numbers and _ (up to 60)") }
+        if !seen.insert(n.to_lowercase()) { anyhow::bail!("Two entities are named {n}") }
+        let ty = e["type"].as_str().unwrap_or("").trim();
+        if !ty.starts_with('{') || !ty.contains('}') { anyhow::bail!("Choose the data type {n} stores") }
+        let u = e["uuid"].as_str().map(str::trim).filter(|u| !u.is_empty()).map(String::from).unwrap_or_else(id);
+        body.push_str(&format!("\n            <entity>\n                <uuid>{}</uuid>\n                <name>{}</name>\n                <type>{}</type>\n            </entity>", esc(&u), esc(n), esc(ty)));
+    }
+    let ents = if body.is_empty() { "<entities/>".to_string() } else { format!("<entities>{body}\n        </entities>") };
+    Ok(format!("{HEAD}<dataStoreHaul {A}>\n    <dataStore>\n        <uuid>{}</uuid>\n        <name>{}</name>\n        <description>{}</description>\n        <dataSourceKey>jdbc/Papillon</dataSourceKey>\n        <adaptingExplicitSqlNames>false</adaptingExplicitSqlNames>\n        {ents}\n    </dataStore>\n    <isPublished>true</isPublished>\n    {}\n</dataStoreHaul>\n",
+        esc(uuid), esc(name), esc(description), roles(&["administrators", "authors", "denyAdministrators", "denyAuthors", "denyReaders", "readers"])))
+}
+pub fn data_store_path(uuid: &str) -> String { format!("dataStore/{uuid}.xml") }
+
+#[test]
+fn data_stores_round_trip() {
+    let x = data_store("_a-1", "EQ DS", "Orders & more", &serde_json::json!([{ "name": "orders", "type": "{urn:com:appian:types:EQ}EQ_Order" }, { "uuid": "keep-me", "name": "lines", "type": "{urn:com:appian:types:EQ}EQ_Line" }])).unwrap();
+    let o = crate::parse_object(&data_store_path("_a-1"), &x).unwrap();
+    assert_eq!((o.kind.as_str(), o.name.as_str(), o.description.as_str()), ("dataStore", "EQ DS", "Orders & more"));
+    assert_eq!(o.data["entities"][1]["uuid"], "keep-me");
+    assert_eq!(o.data["entities"][0]["type"], "{urn:com:appian:types:EQ}EQ_Order");
+    assert!(data_store("_a-1", "X", "", &serde_json::json!([{ "name": "a", "type": "{u}T" }, { "name": "A", "type": "{u}T" }])).is_err());
+    assert!(data_store("_a-1", "X", "", &serde_json::json!([{ "name": "1a", "type": "{u}T" }])).is_err());
+}
+
 pub fn datatype_path(ns: &str, name: &str) -> String { format!("datatype/%7B{}%7D{name}.xsd", enc(ns)) }
 fn enc(s: &str) -> String { s.chars().map(|c| match c { 'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' => c.to_string(), c => c.to_string().bytes().map(|b| format!("%{b:02X}")).collect() }).collect() }
 

@@ -68,7 +68,6 @@ Order within a section is roughly by value.
 
 ## Designer
 
-- [ ] Creating and editing data stores
 - [ ] Data type versions: Appian keeps older versions of a changed data type for processes already running; Papillon changes it in place
 - [ ] User filters: default choices, date ranges, and choosing which filters a grid shows in Designer
 - [ ] A query editor, so queries needn't be written as expressions
