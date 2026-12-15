@@ -37,11 +37,14 @@ async fn entry(State(app): State<&'static App>, ConnectInfo(peer): ConnectInfo<s
     let (mut body, mut parts) = (Bytes::new(), vec![]);
     let read: std::result::Result<(), String> = async {
         if multi {
+            let mut remaining = (app.cfg.int("upload.max-mb") as usize) << 20;
             let mut m = Multipart::from_request(req, &()).await.map_err(|e| e.to_string())?;
             while let Some(f) = m.next_field().await.map_err(|e| e.body_text())? {
                 if parts.len() >= 128 { return Err("Multipart length limit: at most 128 fields".into()) }
                 let (name, file) = (f.name().unwrap_or("").to_string(), f.file_name().map(Into::into));
-                parts.push(Part { name, file, bytes: f.bytes().await.map_err(|e| e.body_text())? });
+                let bytes = f.bytes().await.map_err(|e| e.body_text())?;
+                remaining = remaining.checked_sub(bytes.len()).ok_or("Multipart length limit: fields exceed upload.max-mb")?;
+                parts.push(Part { name, file, bytes });
             }
         } else { body = Bytes::from_request(req, &()).await.map_err(|e| e.body_text())? }
         Ok(())

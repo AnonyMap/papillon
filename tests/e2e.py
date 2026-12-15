@@ -96,6 +96,7 @@ def main():
     section("Setting up a cluster")
     a, b, prod = Node("node-a", "dev"), Node("node-b", "dev"), Node("prod", "prod")
     r = a.cli("configure", "--unattended", "--set", "server.prot=1"); check("a misspelled setting is refused", r.returncode and "server.prot" in r.stderr, r)
+    b.set["upload.max-mb"] = "1"
     for n in (a, b, prod):
         if n is b: n.set["secret.key"] = re.search(r"secret\.key=(.+)", (a.home / "conf/passwords.properties").read_text())[1]
         r = n.configure(); check(f"{n.home.name}: configure", r.returncode == 0, r.stderr)
@@ -165,6 +166,11 @@ def main():
     eq("upload succeeds", c, 200)
     field = b'--up\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n'
     eq("multipart requests stop at 128 fields", ana("POST", base, field * 129 + b'--up--\r\n', content_type="multipart/form-data; boundary=up")[0], 413)
+    def two_fields(extra):
+        data = (field[:-2] + b'a' * ((1 << 19) - 1) + b'\r\n') * 2
+        return ana("POST", base, data + extra + b'--up--\r\n', node=b, content_type="multipart/form-data; boundary=up")[0]
+    eq("multipart framing does not count against payload", two_fields(b''), 200)
+    eq("multipart fields share upload budget", two_fields(field), 413)
     url = base + "/" + files[0]["id"]
     eq("uploader can download on another node", ana.raw("GET", url, node=b)[1], b"hello")
     eq("administrator can download", adm.raw("GET", url)[1], b"hello")
