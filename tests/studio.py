@@ -57,7 +57,10 @@ def studio(g, url, tag, shot, done):
 
     # Interface: template, palette, moving, settings, undo
     create("Interface", f"{tag}_Form"); g.locator(".templates").get_by_role("button", name=re.compile("^Simple form")).click(); expect(field("textField")).to_be_visible()
-    field("textField").click(); fill(prop("label").locator("input"), 'A "quoted" é'); expect(canvas.get_by_text('A "quoted" é')).to_be_visible()
+    field("textField").click(); prop("label").locator("input").fill('A "quoted" é'); g.keyboard.press("Control+s")
+    expect(g.locator(".ed-head .saved")).to_have_text("Version 2")
+    g.reload(); expect(canvas.get_by_text('A "quoted" é')).to_be_visible(); field("textField").click()
+    done("Ctrl+S includes the focused interface property")
     pal("Paragraph").click(); expect(field("paragraphField")).to_be_visible(); pal("Columns").drag_to(field("textField"), target_position={"x": 60, "y": 3}); expect(field("columnLayout")).to_have_count(2)
     field("paragraphField").drag_to(field("columnLayout").first); expect(field("columnLayout").first.locator("[data-t=paragraphField]")).to_be_visible(); done("components are added, and dragged into columns")
     g.keyboard.press("Control+z"); expect(field("columnLayout").first.locator("[data-t=paragraphField]")).to_have_count(0); g.keyboard.press("Control+Shift+z"); expect(field("columnLayout").first.locator("[data-t=paragraphField]")).to_be_visible()

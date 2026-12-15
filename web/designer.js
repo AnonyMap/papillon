@@ -105,6 +105,9 @@ export async function designer(st, body) {
       ['section', 'Wrap in a section', () => act.wrap('a!sectionLayout(\n  label: "Section",\n  contents: {}\n)', 'contents')], ['card', 'Wrap in a card', () => act.wrap('a!cardLayout(\n  contents: {}\n)', 'contents')], ['times', 'Remove, but keep what’s inside', inside && n !== 'formLayout' && act.unwrap], null,
       ['code', 'Show in expression', act.code], ['external', 'Save as a new interface…', act.save], ['trash', 'Delete', act.remove, { danger: true, key: 'Del' }]]);
   }
+  // Property inputs commit on change. Match clicking Save, which blurs them first.
+  const saveKey = st.keys['ctrl+s'];
+  st.keys['ctrl+s'] = e => { if (props.contains(e.target) && e.target.matches('input')) e.target.blur(); return saveKey(e); };
   const key = f => e => { if (!designing() || !sel || e.target.closest?.('input,textarea,select,dialog,.ctx') || getSelection()?.toString()) return false; f(); return true; };
   if (!ro) Object.assign(st.keys, { 'ctrl+d': key(act.duplicate), delete: key(act.remove), backspace: key(act.remove), 'ctrl+c': key(act.copy), 'ctrl+x': key(act.cut), 'ctrl+v': key(act.paste), 'alt+arrowup': key(act.up), 'alt+arrowdown': key(act.down), 'ctrl+i': () => (data.querySelector('.add-input')?.click(), true) });
   Object.assign(st.keys, { escape: key(() => chain().length > 1 ? act.parent() : choose(null)), 'ctrl+m': () => (setMode(mode === 'code' ? 'design' : 'code'), true), 'ctrl+enter': () => (openTest(), true) });
