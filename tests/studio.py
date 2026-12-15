@@ -67,7 +67,10 @@ def studio(g, url, tag, shot, done):
 
     # Interface: template, palette, moving, settings, undo
     create("Interface", f"{tag}_Form"); g.locator(".templates").get_by_role("button", name=re.compile("^Simple form")).click(); expect(field("textField")).to_be_visible()
-    field("textField").click(); fill(prop("label").locator("input"), 'A "quoted" é'); expect(canvas.get_by_text('A "quoted" é')).to_be_visible()
+    field("textField").click(); prop("label").locator("input").fill('A "quoted" é'); g.keyboard.press("Control+s")
+    expect(g.locator(".ed-head .saved")).to_have_text("Version 2")
+    g.reload(); expect(canvas.get_by_text('A "quoted" é')).to_be_visible(); field("textField").click()
+    done("Ctrl+S includes the focused interface property")
     pal("Paragraph").click(); expect(field("paragraphField")).to_be_visible(); pal("Columns").drag_to(field("textField"), target_position={"x": 60, "y": 3}); expect(field("columnLayout")).to_have_count(2)
     field("paragraphField").drag_to(field("columnLayout").first); expect(field("columnLayout").first.locator("[data-t=paragraphField]")).to_be_visible(); done("components are added, and dragged into columns")
     g.keyboard.press("Control+z"); expect(field("columnLayout").first.locator("[data-t=paragraphField]")).to_have_count(0); g.keyboard.press("Control+Shift+z"); expect(field("columnLayout").first.locator("[data-t=paragraphField]")).to_be_visible()
@@ -127,6 +130,10 @@ def studio(g, url, tag, shot, done):
     # Connected system and integration
     create("Connected System", f"{tag} Server", Base_URL="http://localhost:8080"); g.get_by_label("Method").select_option("key"); g.get_by_label("Key", exact=True).fill("s3cret"); keep(); expect(g.get_by_text("Stored encrypted. It can’t be read back")).to_be_visible(); assert "s3cret" not in g.content(); shot(g, "designer-connected"); done("a connected system keeps its key hidden")
     create("Integration", f"{tag}_Ping", Connected_system=f"{tag} Server"); g.get_by_label("Relative path", exact=True).fill("/suite/api/me"); button("Add parameter").click(); g.get_by_label("Parameter name").fill("q"); g.get_by_label("Parameter value", exact=True).fill("1"); button("Send test request").click(); expect(g.locator(".pane .up, .pane .down, .pane .notice.bad").first).to_be_visible(); shot(g, "designer-integration"); save(); expect(g.get_by_label("Parameter name")).to_have_value("q"); done("an integration is described, and reports what happened")
+    timeout = g.get_by_label("Timeout in seconds")
+    timeout.fill("21"); expect(button("Save", g.locator(".ed-head"))).to_be_enabled()
+    g.keyboard.press("Control+s"); expect(g.locator(".ed-head .saved")).to_have_text("Version 3")
+    g.reload(); expect(timeout).to_have_value("21"); done("integration timeout saves without leaving the field")
 
     # Web API: save from the focused address field, without blurring first.
     create("Web API", f"{tag} Endpoint")
@@ -138,7 +145,9 @@ def studio(g, url, tag, shot, done):
     g.reload(); expect(address).to_have_value(path); done("Ctrl+S saves the Web API address while typing")
 
     # Process
-    create("Process Model", f"{tag} Flow"); expect(g.locator(".node")).to_have_count(2); g.locator(".node").first.click(); step = lambda n: g.locator(".pane .pal button", has_text=n).first
+    create("Process Model", f"{tag} Flow"); expect(g.locator(".node")).to_have_count(2); g.locator(".node").first.press("Space")
+    expect(g.locator(".node.on")).to_be_focused()
+    step = lambda n: g.locator(".pane .pal button", has_text=n).first
     step("Script task").click(); expect(g.locator(".node")).to_have_count(3); g.locator(".node.on").dblclick(); expect(dlg()).to_be_visible(); button("General", dlg()).click(); dlg().get_by_label("Name", exact=True).fill("Work it out"); press("Done"); expect(g.locator(".node", has_text="Work it out")).to_be_visible()
     g.get_by_role("button", name="Edit variables").click(); press("Add variable"); dlg().get_by_label("Name", exact=True).fill("total"); dlg().get_by_label("Type", exact=True).select_option("Integer"); press("Add"); press("Done"); expect(g.locator(".pane td", has_text="total")).to_be_visible()
     g.locator(".node", has_text="Work it out").dblclick(); button("Data", dlg()).click(); dlg().get_by_role("button", name="Add value").last.click(); dlg().get_by_label("Variable").select_option("total"); dlg().get_by_label("Value", exact=True).fill(f"rule!{tag}_Twice(n: 4)"); shot(g, "designer-step"); press("Done"); expect(g.locator(".flow")).to_have_count(2)
@@ -169,6 +178,10 @@ def studio(g, url, tag, shot, done):
         expect(value).to_have_value("15"); expect(g.locator(".ed-head .dirty")).to_be_visible()
     save(); expect(value).to_have_value("15"); done("renaming updates the constant reference without losing edits")
     create("Site", f"{tag} Site"); button("Add Page").click(); dlg().get_by_label("Type").select_option("recordType"); dlg().get_by_label("Title").fill("Jobs"); expect(dlg().get_by_label("Web Address Identifier")).to_have_value("jobs"); dlg().get_by_label("Content").select_option(label=f"{tag} Job"); button("Change", dlg()).click(); dlg().get_by_role("button", name="star").click(); dlg().get_by_label("Width").select_option("FULL"); press("Add")
+    g.locator(".card-row .grow", has_text="Jobs").click()
+    dlg().get_by_label("Type").select_option("interface")
+    expect(dlg().get_by_label("Content").locator("option:checked")).not_to_have_text("Missing object")
+    press("Cancel"); done("changing page type selects content of the new type")
     button("Add Page Group").click(); dlg().get_by_label("Title").fill("More"); press("Add"); g.get_by_role("button", name="Add page to More").click(); dlg().get_by_label("Type").select_option("interface"); dlg().get_by_label("Title").fill("Form"); dlg().get_by_label("Content").select_option(label=f"{tag}_Form"); press("Add"); expect(g.locator(".brand-box nav")).to_contain_text("More")
     button("Mercury").click(); button("Rounded").first.click(); fill(g.get_by_label("Accent Color", exact=True), "#1B7F5C"); expect(g.locator(".brand-box .s-mercury")).to_be_visible(); shot(g, "designer-site"); save(); expect(g.locator(".cards > li:not(.add)")).to_have_count(3)
     g.goto(url + "/suite/"); g.get_by_role("link", name=f"{tag} Site").click(); expect(g.locator(".site-bar nav a[aria-current] .icon")).to_be_visible(); assert "#1b7f5c" in g.locator(".site-root").get_attribute("style").lower()
@@ -184,6 +197,27 @@ def studio(g, url, tag, shot, done):
     g.reload(); pick("JobForm"); button("Add to Package").click(); g.get_by_role("menuitem", name="New package…").click(); dlg().get_by_label("Name", exact=True).fill(f"{tag} release"); press("Create"); expect(g.locator(".objects tbody tr")).to_have_count(1); button("Missing Precedents").click(); expect(dlg()).to_contain_text(f"{tag} Job"); press("Add to package"); expect(g.locator(".objects tbody tr")).not_to_have_count(1); shot(g, "designer-package")
     with g.expect_download() as d: button("Export Package").click()
     assert d.value.suggested_filename.endswith(".zip"); g.get_by_role("link", name="Packages").click(); expect(g.get_by_role("button", name=f"{tag} release")).to_be_visible(); done("a package finds what it lacks, and exports")
-    g.get_by_role("link", name="Monitor").click(); expect(g.get_by_text("Design Guidance")).to_be_visible(); shot(g, "designer-health"); button("Process Activity").last.click(); expect(g.locator(".dz-scroll tbody tr").first).to_contain_text("Completed"); button("Process Model Metrics").click(); expect(g.get_by_role("link", name=f"{tag} Flow")).to_be_visible(); button("Record Types").last.click(); expect(g.get_by_role("link", name=f"{tag} Job")).to_be_visible(); done("monitoring shows guidance, processes and tables")
+    g.get_by_role("link", name="Deploy").click()
+    checks = []
+    g.route("**/studio/apps/*/missing", lambda r: checks.append(r))
+    g.route("**/studio/packages/*/missing", lambda r: r.fulfill(json=[]))
+    with g.expect_request("**/studio/apps/*/missing"): button("Compare and Deploy").click()
+    dlg().get_by_label("Deploy", exact=True).select_option(label=f"Package {tag} release")
+    expect(dlg()).to_contain_text("Everything it needs is included")
+    with g.expect_request_finished(lambda r: r.url == checks[0].request.url): checks[0].fulfill(json=[{"name": "App only"}])
+    g.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    expect(dlg()).to_contain_text("Everything it needs is included")
+    g.unroute("**/studio/apps/*/missing"); g.unroute("**/studio/packages/*/missing")
+    press("Cancel"); done("a slow application check cannot replace the package result")
+    def many_findings(route):
+        data = route.fetch().json()
+        data["findings"] = [dict(data["findings"][0], text=f"Finding {i}") for i in range(1, 302)]
+        route.fulfill(json=data)
+    g.route("**/studio/health?app=*", many_findings)
+    g.get_by_role("link", name="Monitor").click()
+    expect(g.locator(".block tbody tr")).to_have_count(300)
+    button("Show more guidance").click(); expect(g.get_by_text("Finding 301", exact=True)).to_be_visible()
+    expect(button("Show more guidance")).to_have_count(0); done("guidance beyond row 300 is reachable")
+    g.unroute("**/studio/health?app=*"); g.reload(); expect(g.get_by_text("Design Guidance")).to_be_visible(); shot(g, "designer-health"); button("Process Activity").last.click(); expect(g.locator(".dz-scroll tbody tr").first).to_contain_text("Completed"); button("Process Model Metrics").click(); expect(g.get_by_role("link", name=f"{tag} Flow")).to_be_visible(); button("Record Types").last.click(); expect(g.get_by_role("link", name=f"{tag} Job")).to_be_visible(); done("monitoring shows guidance, processes and tables")
     gear = lambda n: (button("Application settings").click(), g.get_by_role("menuitem", name=re.compile("^" + n)).click()); gear("Application Documentation"); button("Add Link", dlg()).click(); dlg().get_by_label("Name 1").fill("Plan"); dlg().get_by_label("Link 1").fill("https://example.com/plan"); press("Save"); g.wait_for_timeout(300); g.get_by_role("link", name="Explore").click(); expect(g.get_by_role("link", name="Plan")).to_be_visible(); shot(g, "designer-explored"); gear("Security Summary"); expect(dlg()).to_contain_text(f"{tag} Job"); g.keyboard.press("Escape"); gear("Manage Test Cases"); button("Run All", dlg()).click(); expect(dlg()).to_contain_text("1 of 2 passed"); g.keyboard.press("Escape"); done("an application lists its documents, security and test results")
     g.keyboard.press("Control+k"); dlg().get_by_label("Find an object").fill(f"{tag}_lim"); g.keyboard.press("Enter"); expect(g.locator(".ed-head h1")).to_have_text(f"{tag}_LIMIT"); done("an object is found by name")
