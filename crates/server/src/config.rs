@@ -19,6 +19,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("db.pool", "16", "Most database connections per node"),
     ("node.name", "", "Name of this node. Defaults to the host name"),
     ("node.roles", "web,engine", "What this node does: web, engine, or both"),
+    ("node.forget-hours", "24", "Hours before a node that stopped answering leaves the node list, unless topology.xml names it"),
     ("session.hours", "8", "Hours before people must sign in again, however active they are"),
     ("session.idle-minutes", "65", "Minutes without activity before people must sign in again"),
     ("session.admin-idle-minutes", "65", "The same, for administrators"),

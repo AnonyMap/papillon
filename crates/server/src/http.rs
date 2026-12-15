@@ -255,7 +255,7 @@ fn metrics(app: &App) -> Result<Resp> {
     let mut by = |q: &str, n: &str, l: &str| -> Result<String> { Ok(c.query(q, &[])?.iter().map(|r| format!("papillon_{n}{{{l}=\"{}\"}} {}\n", r.get::<_, String>(0), r.get::<_, i64>(1))).collect()) };
     let p = by("select s, count(p.id) from unnest(array['active','paused']) s left join pp_process p on p.status=s group by 1", "processes", "status")?;
     let j = by("select s, count(j.id) from unnest(array['waiting','late','failed']) s left join pp_job j on s = case when j.run_at='infinity' then 'failed' when j.run_at < now() - interval '1 minute' then 'late' else 'waiting' end group by 1", "jobs", "state")?;
-    let n = by("select s, count(n.name) from unnest(array['up','down']) s left join pp_node n on s = case when n.seen_at > now() - interval '30 seconds' then 'up' else 'down' end group by 1", "nodes", "state")?;
+    let n = by("select s, count(n.name) from unnest(array['up','stopped','down']) s left join pp_node n on s = case when n.seen_at > now() - interval '30 seconds' then 'up' when n.seen_at = 'epoch' then 'stopped' else 'down' end group by 1", "nodes", "state")?;
     m("processes", "gauge", "Processes by status, whole cluster", p);
     m("jobs", "gauge", "Background jobs, whole cluster", j);
     m("nodes", "gauge", "Cluster nodes", n);
