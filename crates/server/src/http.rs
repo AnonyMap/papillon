@@ -180,8 +180,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             Ok(Resp::json(json!(ids)))
         }
         ("GET", ["documents", id]) => tx(app, &u, |h| {
-            // Documents from packages follow their own security; uploads need their unguessable id
-            if h.reg.get(id).is_some_and(|o| h.can(&o) < Level::Viewer) { return deny(403, "You don't have permission to open this document") }
+            if !can_download(h, id)? { return deny(403, "You don't have permission to open this document") }
             let Some(x) = h.c.borrow_mut().query_opt("select name,ext,bytes from pp_document where id=$1", &[id])? else { return deny(404, "This document doesn't exist") };
             let e: String = x.get(1);
             // Only plain image types may open in the page; everything else downloads
@@ -193,6 +192,27 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         (_, ["admin", rest @ ..]) => { if !u.admin() { return deny(403, "Only administrators can open the admin console") } admin::route(app, r, &u, rest) }
         _ => deny(404, "Not found"),
     }
+}
+fn can_download(h: &PHost, id: &str) -> Result<bool> {
+    if let Some(o) = h.reg.get(id) { return Ok(h.can(&o) >= Level::Viewer) }
+    if h.user.admin() { return Ok(true) }
+    let mut c = h.c.borrow_mut();
+    let Some(row) = c.query_opt("select created_by from pp_document where id=$1", &[&id])? else { return deny(404, "This document doesn't exist") };
+    if row.get::<_, String>(0).eq_ignore_ascii_case(&h.user.username) { return Ok(true) }
+    // Match typed references, not arbitrary text containing the same UUID.
+    let groups: Vec<_> = h.user.groups.iter().cloned().collect();
+    let vars = json!({"id": id});
+    if c.query_opt(r#"select 1 from pp_process where lower(initiator)=lower($1)
+        and jsonb_path_exists(pvs, 'strict $.** ? (@."$obj" == "document" && @.id == $id)', $2, true) limit 1"#, &[&h.user.username, &vars])?.is_some() { return Ok(true) }
+    if c.query_opt(r#"select 1 from pp_task t join pp_task_assignee a on a.task=t.id
+        where t.status in ('assigned','accepted') and ((a.kind='user' and lower(a.id)=lower($1)) or (a.kind='group' and a.id=any($2)))
+        and jsonb_path_exists(t.inputs, 'strict $.** ? (@."$obj" == "document" && @.id == $id)', $3, true) limit 1"#, &[&h.user.username, &groups, &vars])?.is_some() { return Ok(true) }
+    for o in h.reg.all().filter(|o| o.kind == "recordType") {
+        if let Ok(t) = h.record_table(&Value::obj("recordType", &o.uuid)) {
+            if t.references_document(&mut **c, id)? { return Ok(true) }
+        }
+    }
+    Ok(false)
 }
 fn tasks(h: &PHost) -> Result<Vec<J>> {
     let g: Vec<String> = h.user.groups.iter().cloned().collect();

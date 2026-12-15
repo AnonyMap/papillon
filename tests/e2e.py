@@ -160,6 +160,16 @@ def main():
         if n == "ana": eq("a one-time password only allows changing it", x("GET", "/suite/api/home")[0], 403)
         x("POST", "/suite/api/password", {"old": r["password"], "new": f"long password {n} 1"}); P[n] = Client(a, n, f"long password {n} 1")
     ana, ben, dee, zed = (P[n] for n in ("ana", "ben", "dee", "zed"))
+    base = "/suite/api/documents"
+    c, files = ana("POST", base, b'--up\r\nContent-Disposition: form-data; name="file"; filename="note.txt"\r\n\r\nhello\r\n--up--\r\n', content_type="multipart/form-data; boundary=up")
+    eq("upload succeeds", c, 200)
+    url = base + "/" + files[0]["id"]
+    eq("uploader can download on another node", ana.raw("GET", url, node=b)[1], b"hello")
+    eq("administrator can download", adm.raw("GET", url)[1], b"hello")
+    eq("unrelated user cannot download upload", ben.raw("GET", url)[0], 403)
+    refs = json.dumps({"attachments": [{"$obj": "document", "id": files[0]["id"]}]})
+    assert sql(f"insert into pp_process(model,model_version,name,status,pvs,state,initiator) values ('upload-test',1,'Upload','completed','{refs}','{{}}','ben')")
+    eq("process initiator can download nested attachment", ben.raw("GET", url)[0], 200)
     groups = {g["name"]: g["uuid"] for g in adm("GET", "/suite/api/admin/groups")[1]}
     for g, u in [("EQ Users", "ana"), ("EQ Approvers", "ben")]: eq(f"{u} joins {g}", adm("POST", f"/suite/api/admin/groups/{groups[g]}/members", {"id": u})[0], 200)
     eq("a session works on both nodes", ana("GET", "/suite/api/home", node=b)[0], 200)

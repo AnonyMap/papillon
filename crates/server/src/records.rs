@@ -45,6 +45,12 @@ impl Table {
         Ok(Table { id: t.uuid.clone(), name: t.data["table"].as_str().unwrap_or(&t.name).to_lowercase(), cols, rt: None })
     }
     fn sql(&self) -> String { format!("appdata.{}", ident(&self.name)) }
+    pub fn references_document(&self, c: &mut impl GenericClient, id: &str) -> anyhow::Result<bool> {
+        let cols: Vec<_> = self.cols.iter().filter(|f| short(&f.ty).eq_ignore_ascii_case("document")).map(|f| ident(&f.column)).collect();
+        if cols.is_empty() { return Ok(false) }
+        let sql = format!("select 1 from {} where $1 in ({}) limit 1", self.sql(), cols.join(","));
+        Ok(c.query_opt(&sql, &[&id])?.is_some())
+    }
     fn key(&self) -> R<&Col> { self.cols.iter().find(|c| c.key).ok_or_else(|| ExprError::new(format!("{} has no primary key", self.name))) }
     fn col(&self, name: &str) -> R<&Col> { self.cols.iter().find(|c| c.name.eq_ignore_ascii_case(name) || (!c.uuid.is_empty() && c.uuid == name)).ok_or_else(|| ExprError::new(format!("{} has no field named {name}", self.name))) }
     /// Creates the table, or adds columns it is missing. Never drops or changes data.
