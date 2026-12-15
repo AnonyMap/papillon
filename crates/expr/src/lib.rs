@@ -3,6 +3,7 @@
 pub mod eval;
 pub mod functions;
 pub mod lexer;
+pub mod lint;
 pub mod parser;
 pub mod refs;
 pub mod value;

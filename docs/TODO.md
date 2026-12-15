@@ -67,7 +67,7 @@ Order within a section is roughly by value.
 - [ ] User filters: choosing which filters a grid shows in Designer
 - [ ] A query editor, so queries needn't be written as expressions
 - [ ] Integration bodies in several parts, and sign-in with OAuth
-- [ ] More design guidance: slow expressions, and unused inputs and variables. Today it covers missing objects, security, tests, descriptions and unused objects
+- [ ] More design guidance: slow expressions beyond queries in loops
 - [ ] Record events have no editor, because they don't run yet
 - [ ] Response times and performance charts under Monitor
 - [ ] Appian's plug-ins view. It is greyed out under New

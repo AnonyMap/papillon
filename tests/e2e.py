@@ -367,6 +367,13 @@ def main():
     c, r = dee("POST", S + "tags", {"name": "Review", "color": "#123456"}); check("a tag is created", c == 200, r); tg = r.get("id"); eq("a made-up colour is refused", dee("POST", S + "tags", {"name": "Bad", "color": "red;x"})[0], 400); eq("it goes on an object", dee("POST", f"{S}tags/{tg}/objects", {"uuids": [form]})[0], 200); check("and shows in the list", tg in next(x for x in dee("GET", S + "objects")[1] if x["uuid"] == form)["tags"]); check("but not on objects someone can't edit", dee("POST", f"{S}tags/{tg}/objects", {"uuids": [wsite]})[0] in (403, 404)); eq("a tag in use stays", dee("DELETE", f"{S}tags/{tg}")[0], 403); eq("built-in tags stay", adm("DELETE", S + "tags/deprecated")[0], 400)
     c, r = adm("GET", f"{S}apps/{ws}/explore"); check("the overview counts what is there", c == 200 and [x["name"] for x in r["cards"] if x["kind"] == "site"] == ["WS Site"] and len(r["groups"]) == 2, r)
     c, r = adm("GET", S + "monitor"); check("monitoring lists processes, models and tables", c == 200 and r["processes"] and r["models"] and any(x["table"] == "eq_request" for x in r["records"]), str(r)[:300]); c, r = adm("GET", f"{S}health?app={app}"); check("guidance names rules without tests", c == 200 and any(x["group"] == "Tests" for x in r["findings"]), str(r)[:300])
+    c, r = adm("POST", S + "objects", {"kind": "rule", "name": "EQ_lookupEach", "app": app, "params": [{"name": "ids", "type": "Number (Integer)"}, {"name": "spare", "type": "Text"}],
+        "expression": 'a!localVariables(local!unused: 1, local!rows: a!forEach(ri!ids, a!queryRecordType(recordType: "EQ Request", fields: {}, pagingInfo: a!pagingInfo(1, 1)).data), local!rows)'}); assert c == 200, r
+    lk = r["uuid"]; f = [x["text"] for x in adm("GET", f"{S}health?object={lk}")[1]["findings"]]
+    check("guidance names inputs and variables nobody uses", "Its rule input spare is never used" in f and "local!unused is never used" in f and not any("ids" in x or "rows" in x for x in f), f)
+    check("and a query run for every item of a loop", any(x.startswith("a!queryRecordType() runs once for every item") for x in f), f)
+    c, r = adm("POST", S + "objects", {"kind": "rule", "name": "EQ_lookupMany", "app": app, "params": [{"name": "ids", "type": "Number (Integer)"}], "expression": f'a!forEach(ri!ids, rule!EQ_lookupEach(ids: fv!item))'}); assert c == 200, r
+    check("even through a rule", any(x["text"].startswith("A rule that queries data runs once") for x in adm("GET", f"{S}health?object={r['uuid']}")[1]["findings"]))
 
     section("Timers, email and failover")
     api = {"kind": "webApi", "name": "DEE_Get", "app": mine, "url": "shared/path"}

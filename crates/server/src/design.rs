@@ -319,6 +319,8 @@ fn health(h: &PHost, app: Option<&str>, one: Option<&str>) -> Result<J> {
     let mut add = |o: &Obj, level: &str, group: &str, text: String| { let mut j = card(o); j["level"] = json!(level); j["group"] = json!(group); j["text"] = json!(text); out.push(j) };
     let (mut rules, mut cases) = (0, 0);
     let covered = deploy::standins(&mut h.c.borrow_mut())?;
+    let slow = slow_rules(h);
+    let is_slow = |id: &str| slow.contains(id);
     for o in &objs {
         if o.xml.is_empty() { continue }
         for m in deploy::gaps_with(std::slice::from_ref(&plain(o)), &covered) { add(o, "warning", "Not supported", format!("It {}", m.1)) }
@@ -331,8 +333,60 @@ fn health(h: &PHost, app: Option<&str>, one: Option<&str>) -> Result<J> {
         }
         if o.kind == "rule" { rules += 1; if tested.get(&o.uuid).copied().unwrap_or(0) > 0 { cases += 1 } else { add(o, "recommendation", "Tests", "It has no test cases".into()) } }
         if unused.contains(&o.uuid) && matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "connectedSystem") { add(o, "recommendation", "Unreferenced", "Nothing uses it".into()) }
+        for t in expression_findings(o, &is_slow) { add(o, t.0, t.1, t.2) }
         if o.description.trim().is_empty() && !matches!(o.kind.as_str(), "datatype" | "document") { add(o, "recommendation", "Descriptions", "It has no description".into()) }
     }
     Ok(json!({ "findings": out, "objects": objs.len(), "rules": rules, "rulesWithTests": cases, "unreferenced": objs.iter().filter(|o| unused.contains(&o.uuid)).map(|o| &o.uuid).collect::<Vec<_>>() }))
 }
 fn plain(o: &Obj) -> Object { o.object() }
+
+/// Rules and interfaces that run a query, themselves or through rules they call.
+fn slow_rules(h: &PHost) -> HashSet<String> {
+    let defs: Vec<(String, String)> = h.reg.all().filter(|o| matches!(o.kind.as_str(), "rule" | "interface")).filter_map(|o| o.data["definition"].as_str().map(|d| (o.uuid.clone(), d.to_string()))).collect();
+    let mut slow = HashSet::new();
+    // Each round finds rules one call further away from a query
+    for _ in 0..6 {
+        let more: Vec<String> = defs.iter().filter(|(u, d)| !slow.contains(u) && papillon_expr::lint::queries(d, &|id| slow.contains(id))).map(|x| x.0.clone()).collect();
+        if more.is_empty() { break }
+        slow.extend(more);
+    }
+    slow
+}
+
+/// Checks that read an object's expressions: variables nobody uses, and queries run for every item of a loop.
+fn expression_findings(o: &Obj, slow: &dyn Fn(&str) -> bool) -> Vec<(&'static str, &'static str, String)> {
+    let mut out = vec![];
+    let mut exprs: Vec<String> = vec![];
+    match o.kind.as_str() {
+        "rule" | "interface" => {
+            let def = o.data["definition"].as_str().unwrap_or("");
+            exprs.push(def.to_string());
+            if let Ok(e) = papillon_expr::parse(def) {
+                let mut used = HashSet::new();
+                papillon_expr::lint::names(&e, "ri", &mut used);
+                for p in o.data["params"].as_array().into_iter().flatten() {
+                    let n = p["name"].as_str().unwrap_or("");
+                    if !n.is_empty() && !used.contains(&n.to_lowercase()) { out.push(("recommendation", "Unused variables", format!("Its rule input {n} is never used"))) }
+                }
+            }
+        }
+        "processModel" => {
+            if let Ok(m) = papillon_process::model::parse(&o.xml) {
+                let xml = o.xml.to_lowercase();
+                let read = |n: &str| { let k = format!("pv!{}", n.to_lowercase()); xml.match_indices(&k).any(|(i, _)| !xml[i + k.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')) };
+                for v in m.pvs.iter().filter(|v| !v.parameter && !read(&v.name)) { out.push(("recommendation", "Unused variables", format!("Its process variable {} is never used", v.name))) }
+                for n in &m.nodes {
+                    exprs.extend(n.params.iter().map(|p| p.expr.clone()).chain(n.outputs.iter().map(|x| x.expr.clone())));
+                }
+            }
+        }
+        _ => {}
+    }
+    for e in exprs.iter().filter(|e| !e.trim().is_empty()) {
+        for f in papillon_expr::lint::check(e.trim().trim_start_matches('='), slow) {
+            let (level, group) = if f.text.contains("never used") { ("recommendation", "Unused variables") } else { ("warning", "Performance") };
+            if !out.iter().any(|x: &(&str, &str, String)| x.2 == f.text) { out.push((level, group, f.text)) }
+        }
+    }
+    out
+}
