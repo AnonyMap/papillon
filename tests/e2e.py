@@ -466,6 +466,33 @@ def main():
     check("who then can't sign in", next(u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "zoe")["active"] is False)
     eq("it can't deactivate whoever runs it", started(off, {"who": {"expr": 'touser("admin")'}})["status"], "paused")
 
+    section("Feeds and News")
+    c, r = adm("POST", S + "objects", {"kind": "tempoFeed", "name": "Request News", "app": app}); check("a feed is made", c == 200, r); fd = r.get("uuid")
+    c, staff = adm("POST", S + "objects", {"kind": "group", "name": "News Readers"}); assert c == 200, staff
+    for who_ in ("ana", "ben"): assert adm("POST", f"/suite/api/admin/groups/{staff['uuid']}/members", {"id": who_})[0] == 200
+    o = adm("GET", S + "objects/" + fd)[1]; eq("its viewers are chosen", adm("PUT", S + "objects/" + fd, {"version": o["version"], "roles": {"viewer": {"groups": [staff["uuid"]]}}})[0], 200)
+    c, r = adm("POST", S + "objects", {"kind": "constant", "name": "EQ_NEWS_FEED", "app": app, "type": "TempoFeed", "value": [fd]}); check("and a constant for it", c == 200, r)
+    check("written the way Appian writes it", f'a:id="{fd}"' in adm.raw("GET", f"{S}objects/{r['uuid']}/xml")[1].decode())
+    poster = model("EQ Announce", [("entry", "Text")], [step(0, "core.0", "Start", [1]),
+        step(1, "appian.system.smart-services.post-custom-event-to-feed-5", "Announce", [2], params=[P_("FeedId", "cons!EQ_NEWS_FEED"), P_("Message", '"A new request came in: " & 42')], outputs=[{"target": "entry", "expr": "ac!EntryId"}]),
+        step(2, "appian.system.smart-services.post-comment-to-feed-2", "Follow up", [3], params=[P_("EntryId", "pv!entry"), P_("Message", '"Approved"')]), step(3, "core.1", "End", [])])
+    eq("a process posts an entry and a comment", started(poster, {})["status"], "completed")
+    quiet = model("EQ Whisper", [], [step(0, "core.0", "Start", [1]), step(1, "appian.system.smart-services.post-custom-event-to-feed-5", "Whisper", [2], params=[P_("FeedId", "cons!EQ_NEWS_FEED"), P_("Message", '"Only for Ben"'), P_("Viewers", 'touser("ben")')]), step(2, "core.1", "End", [])])
+    eq("and one only Ben should see", started(quiet, {})["status"], "completed")
+    seen = lambda who: [e["message"] for e in who("GET", "/suite/api/news")[1]["entries"]]
+    n = ben("GET", "/suite/api/news")[1]
+    check("people who can see the feed see its news, newest first", seen(ben)[:2] == ["Only for Ben", "A new request came in: 42"], n)
+    e1 = next(e for e in n["entries"] if e["message"].startswith("A new request"))
+    check("with its comments", [c_["message"] for c_ in e1["comments"]] == ["Approved"], e1)
+    check("an entry that names its viewers is hidden from others", "Only for Ben" not in seen(ana2) and "A new request came in: 42" in seen(ana2))
+    check("someone who can't see the feed sees none of it", not any("request came in" in m_ for m_ in seen(zed)))
+    eq("people comment", ana2("POST", f"/suite/api/news/{e1['id']}/comments", {"message": "Thanks!"})[0], 200)
+    pid_ = next(e["id"] for e in n["entries"] if e["message"] == "Only for Ben")
+    eq("but not on what they can't see", ana2("POST", f"/suite/api/news/{pid_}/comments", {"message": "hi"})[0], 404)
+    eq("nor on a feed hidden from them", zed("POST", f"/suite/api/news/{e1['id']}/comments", {"message": "hi"})[0], 404)
+    o = adm("GET", S + "objects/" + fd)[1]
+    c, r = adm("PUT", S + "objects/" + fd, {"version": o["version"], "change": {"fields": {"showInCatalog": "false"}}}); check("a feed can be left out of the list", c == 200 and not any(f["uuid"] == fd for f in ben("GET", "/suite/api/news")[1]["feeds"]), r)
+
     section("A designer's process can't borrow an administrator's rights")
     c, sand = dee("POST", "/suite/api/studio/apps", {"name": "Sandbox", "prefix": "SBX", "description": ""}); assert c == 200, sand
     def dee_model(name, nodes):

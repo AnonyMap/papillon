@@ -34,7 +34,7 @@ pub fn object(s: &Spec) -> Result<(String, String, String)> {
             let (ns, t) = split_type(s.ty);
             let val = if t.ends_with("?list") { s.values.iter().map(|x| format!("<el>{}</el>", esc(x))).collect() } else { esc(s.values.first().map_or("", |x| x)) };
             let one = s.values.first().map_or("", |x| x);
-            let val = if t == "DataStoreEntity" { format!("<value a:id=\"{}\"/>", esc_attr(one)) } else if matches!(t.as_str(), "Document" | "Folder" | "Group" | "ProcessModel" | "RecordType") { format!("<value a:uuid=\"{}\"/>", esc_attr(one)) } else { format!("<value>{val}</value>") };
+            let val = if t == "DataStoreEntity" { format!("<value a:id=\"{}\"/>", esc_attr(one)) } else if t == "TempoFeed" { format!("<value a:id=\"{}\"/>", esc_attr(one)) } else if matches!(t.as_str(), "Document" | "Folder" | "Group" | "ProcessModel" | "RecordType") { format!("<value a:uuid=\"{}\"/>", esc_attr(one)) } else { format!("<value>{val}</value>") };
             (u.clone(), format!("content/{u}.xml"), content("constant", format!("\n        <typedValue>\n            <type>\n                <name>{}</name>\n                <namespace>{}</namespace>\n            </type>\n            {val}\n        </typedValue>\n        <isEnvironmentSpecific>false</isEnvironmentSpecific>", esc(&t), esc(&ns))))
         }
         "decision" => {
@@ -168,6 +168,11 @@ pub fn data_store(uuid: &str, name: &str, description: &str, entities: &serde_js
     let ents = if body.is_empty() { "<entities/>".to_string() } else { format!("<entities>{body}\n        </entities>") };
     Ok(format!("{HEAD}<dataStoreHaul {A}>\n    <dataStore>\n        <uuid>{}</uuid>\n        <name>{}</name>\n        <description>{}</description>\n        <dataSourceKey>jdbc/Papillon</dataSourceKey>\n        <adaptingExplicitSqlNames>false</adaptingExplicitSqlNames>\n        {ents}\n    </dataStore>\n    <isPublished>true</isPublished>\n    {}\n</dataStoreHaul>\n",
         esc(uuid), esc(name), esc(description), roles(&["administrators", "authors", "denyAdministrators", "denyAuthors", "denyReaders", "readers"])))
+}
+/// A feed processes post news to.
+pub fn feed(name: &str, description: &str, catalog: bool) -> (String, String, String) {
+    let (u, v) = (id(), id());
+    (u.clone(), format!("tempoFeed/{u}.xml"), format!("{HEAD}<tempoFeedHaul {A}>\n    <versionUuid>{v}</versionUuid>\n    <tempoFeed>\n        <uuid>{u}</uuid>\n        <name>{}</name>\n        <description>{}</description>\n        <showInCatalog>{catalog}</showInCatalog>\n        <systemFeed>false</systemFeed>\n    </tempoFeed>\n    {}\n    <history>\n        <historyInfo versionUuid=\"{v}\"/>\n    </history>\n</tempoFeedHaul>\n", esc(name), esc(description), roles(&["administrator", "viewer"])))
 }
 pub fn data_store_path(uuid: &str) -> String { format!("dataStore/{uuid}.xml") }
 

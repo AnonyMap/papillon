@@ -1,5 +1,5 @@
 // Where people use apps: home, sites, records, tasks and start forms.
-import { h, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
+import { h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
 import { runScreen } from './render.js';
 
 let live = null;
@@ -8,6 +8,7 @@ export async function open(seg) {
   live?.stop(); live = null;
   const [a, ...r] = seg;
   if (a === 'sites') return site(r);
+  if (a === 'news') return news();
   if (a === 'reports' && r[0]) return lone({ kind: 'report', report: r[0] }, 'home', 'Done');
   if (a === 'tasks' && r[0]) return lone({ kind: 'task', id: +r[0] }, 'home', 'Task finished');
   if (a === 'start' && r[0]) return lone({ kind: 'start', model: r[0] }, 'home', 'Started');
@@ -21,6 +22,27 @@ async function home() {
     h('section', { class: 'block' }, h('h2', {}, `Your tasks${d.tasks.length ? ` (${d.tasks.length})` : ''}`), taskList(d.tasks)),
     d.reports.length > 0 && h('section', { class: 'block' }, h('h2', {}, 'Reports'), h('div', { class: 'apps' }, d.reports.map(s => { const a = link('/suite/reports/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; }))),
     h('section', { class: 'block' }, h('h2', {}, 'Apps'), d.sites.length ? h('div', { class: 'apps' }, d.sites.map(s => { const a = link('/suite/sites/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; })) : h('p', { class: 'muted' }, session.user.role === 'user' ? 'You don’t have access to any apps yet. Ask an administrator.' : 'No sites yet. Build or import an application in Designer.'))], 'Home');
+}
+/** News: what processes post to feeds, newest first, with comments. */
+async function news() {
+  const pickF = h('select', { 'aria-label': 'Feed' }), list = h('div', { class: 'news' }), more = h('div', {});
+  let feed = new URLSearchParams(location.search).get('feed') || '', last = null;
+  const entry = e => { const c = h('textarea', { rows: 1, placeholder: 'Write a comment', 'aria-label': 'Comment on this entry' });
+    return h('article', { class: 'block entry' }, h('div', { class: 'row muted' }, h('strong', {}, e.author), h('span', {}, '·'), h('span', {}, e.feed), h('span', { class: 'grow' }), h('time', { datetime: e.at, title: new Date(e.at).toLocaleString() }, ago(e.at))),
+      h('p', { class: 'msg' }, e.message),
+      e.comments.length > 0 && h('ul', { class: 'comments' }, e.comments.map(x => h('li', {}, h('strong', {}, x.author), ' ', x.message, ' ', h('span', { class: 'muted' }, ago(x.at))))),
+      h('form', { class: 'row', onsubmit: async ev => { ev.preventDefault(); if (!c.value.trim()) return; try { await api('POST', `news/${e.id}/comments`, { message: c.value }); toast('Comment added'); await load(true); } catch (x) { toast(x.message, true); } } }, c, h('button', { type: 'submit', class: 'btn small' }, 'Comment'))); };
+  const load = async (fresh) => {
+    if (fresh) last = null;
+    const d = await api('GET', 'news?' + new URLSearchParams({ ...(feed && { feed }), ...(last && { before: last }) }));
+    if (!last) fill(pickF, h('option', { value: '' }, 'All feeds'), d.feeds.map(f => h('option', { value: f.uuid, selected: f.uuid === feed }, f.name)));
+    const items = d.entries.map(entry);
+    if (fresh || !last) fill(list, items.length ? items : h('p', { class: 'muted' }, 'Nothing here yet. Processes post news to feeds as work happens.')); else list.append(...items);
+    last = d.entries.at(-1)?.id || last; fill(more, d.more && d.entries.length > 0 && btn('Show older', () => load(false), 'small'));
+  };
+  pickF.onchange = () => { feed = pickF.value; history.replaceState({}, '', '/suite/news' + (feed ? '?feed=' + enc(feed) : '')); load(true); };
+  shell('news', [h('div', { class: 'head row' }, h('h1', { class: 'grow' }, 'News'), pickF), list, more], 'News');
+  await load(true);
 }
 /** Links inside a screen, relative to the site it runs in. */
 const nav = (base, extra = {}) => ({ to: go, recordPath: (t, id) => `${base}/record/${enc(t ?? '')}/${enc(id ?? '')}`.replace('/suite/records/record/', '/suite/records/'), ...extra });

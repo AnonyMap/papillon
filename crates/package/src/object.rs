@@ -49,8 +49,8 @@ pub fn scalar(ty: &str, n: Node) -> Value {
     if n.attr("nil").as_deref() == Some("true") || text.is_empty() { return Value::Null }
     let short = base.rsplit('}').next().unwrap_or(base);
     match short {
-        "Document" | "Folder" | "Group" | "User" | "ProcessModel" | "RecordType" | "DataStoreEntity" | "ConnectedSystem" | "CollaborationDocument" | "CollaborationFolder" | "CollaborationKnowledgeCenter" | "TaskReport" | "TempoReport" => {
-            let k = match short { "CollaborationDocument" => "document", "CollaborationFolder" => "folder", "CollaborationKnowledgeCenter" => "folder", "ProcessModel" => "processModel", "RecordType" => "recordType", "DataStoreEntity" => "entity", "ConnectedSystem" => "connectedSystem", "TaskReport" => "report", "TempoReport" => "report", x => return Value::obj(&x.to_lowercase(), text) };
+        "Document" | "Folder" | "Group" | "User" | "ProcessModel" | "RecordType" | "DataStoreEntity" | "ConnectedSystem" | "CollaborationDocument" | "CollaborationFolder" | "CollaborationKnowledgeCenter" | "TaskReport" | "TempoReport" | "TempoFeed" => {
+            let k = match short { "TempoFeed" => "tempoFeed", "CollaborationDocument" => "document", "CollaborationFolder" => "folder", "CollaborationKnowledgeCenter" => "folder", "ProcessModel" => "processModel", "RecordType" => "recordType", "DataStoreEntity" => "entity", "ConnectedSystem" => "connectedSystem", "TaskReport" => "report", "TempoReport" => "report", x => return Value::obj(&x.to_lowercase(), text) };
             Value::obj(k, text)
         }
         "Dictionary" | "Map" => { let mut f = Fields::new(); for c in n.children().filter(|c| c.is_element()) { f.insert(c.tag_name().name().into(), Value::from_json(&typed(c))); } Value::map(f) }
@@ -192,6 +192,10 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
             let mut objs = vec![];
             for i in n.path(&["associatedObjects", "globalIdMap"]).map(|m| m.kids("item")).unwrap_or_default() { for u in i.child("uuids").map(|u| u.kids("uuid")).unwrap_or_default() { objs.push(json!({ "type": i.txt("type"), "uuid": u.all_text() })) } }
             mk(n.txt("uuid"), "application", n.txt("name"), n.txt("description"), String::new(), json!({ "objects": objs, "prefix": n.txt("prefix"), "urlIdentifier": n.txt("urlIdentifier") }))
+        }
+        "tempoFeedHaul" => {
+            let Some(n) = root.child("tempoFeed") else { bail!("{path} is empty") };
+            mk(n.txt("uuid"), "tempoFeed", n.txt("name"), n.txt("description"), String::new(), json!({ "showInCatalog": n.txt("showInCatalog") != "false", "system": n.txt("systemFeed") == "true" }))
         }
         t if t.ends_with("Haul") => {
             let Some(n) = root.children().find(|c| c.is_element() && !matches!(c.tag_name().name(), "versionUuid" | "roleMap" | "history")) else { bail!("{path} is empty") };

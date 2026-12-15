@@ -312,6 +312,23 @@ async function dataStore(st, body) {
   fill(body, h('div', { class: 'stage flat alone' }, h('div', { class: 'form-col' }, sec('Entities', ro ? 'You can view this data store. To change it, you need editor rights on it.' : 'Each entity keeps one data type in its own database table. Saving publishes the data store: tables are made, and columns added for new fields. Nothing is ever dropped.', box))));
 }
 
+// ---- Feeds: news that processes post, which people read under News ----
+
+function feed(st, body) {
+  const { o } = st, ro = !st.can, shown = h('input', { type: 'checkbox', checked: o.data.showInCatalog !== false, disabled: ro, onchange: e => { st.change.fields = { ...st.change.fields, showInCatalog: String(e.target.checked) }; st.touch(); } });
+  const constant = async () => {
+    const home = st.app ? await api('GET', 'studio/objects/' + enc(st.app)) : null, prefix = home?.data?.prefix || '', n = input(`${prefix ? prefix + '_' : ''}${o.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '')}_FEED`);
+    dialog('Make a constant for ' + o.name, [field('Name', n, 'Letters, numbers and _'), h('p', { class: 'muted' }, 'Post event to feed steps use it as their FeedId.')], [['Cancel', () => {}], ['Make it', async () => {
+      const r = await api('POST', 'studio/objects', { kind: 'constant', name: n.value.trim(), app: st.app || '', type: 'TempoFeed', value: [o.uuid] });
+      toast(`Made cons!${n.value.trim()}`); window.open('/suite/design/object/' + enc(r.uuid), '_blank', 'noopener');
+    }, 'primary']]);
+  };
+  fill(body, h('div', { class: 'stage flat alone' }, h('div', { class: 'form-col' },
+    sec('Feed', null, h('label', { class: 'one f' }, shown, 'List it under News, so people can choose to see only this feed')),
+    sec('Post to it', 'A process posts an entry with the Post event to feed step, and comments with Post comment to feed. Entries can name who sees them; otherwise everyone who can see the feed does.',
+      h('div', { class: 'row' }, st.can && btn('Make constant', constant, 'small', { title: 'A constant the steps use to reach this feed' }), h('a', { href: '/suite/news?feed=' + enc(o.uuid), target: '_blank', rel: 'noopener' }, 'See it under News'))))));
+}
+
 // ---- Everything else ----
 
 async function other(st, body, note) {
@@ -319,6 +336,7 @@ async function other(st, body, note) {
   if (['rulesFolder', 'folder', 'processModelFolder', 'communityKnowledgeCenter'].includes(o.kind)) { const l = (await objects()).filter(x => x.parent === o.uuid); return fill(body, pad(table(['Name', 'Type', 'Description', 'Last modified'], l.map(x => [h('span', { class: 'nm' }, kindIcon(x.kind), h('a', { href: '/suite/design/object/' + enc(x.uuid), target: '_blank', rel: 'noopener' }, x.name)), KIND[x.kind] || x.kind, x.description, ago(x.updatedAt)]), 'This folder is empty. Choose it under “Save in” when you create an object.'))); }
   if (o.kind === 'datatype') return datatype(st, body);
   if (o.kind === 'dataStore') return dataStore(st, body);
+  if (o.kind === 'tempoFeed') return feed(st, body);
   if (o.kind === 'group') return fill(body, pad(h('p', {}, 'Members are managed in the ', h('a', { href: '/suite/admin/groups' }, 'admin console'), ', under Groups.')));
   fill(body, pad(h('p', { class: 'notice' }, note || 'Designer can’t edit this type of object in detail yet. It is kept exactly as imported, and you can change its name, description and security.')));
 }

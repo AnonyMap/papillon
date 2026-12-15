@@ -75,7 +75,8 @@ Order within a section is roughly by value.
 - [ ] More design guidance: slow expressions, and unused inputs and variables. Today it covers missing objects, security, tests, descriptions and unused objects
 - [ ] Record-level security, calculated fields and record events have no editor, because they don't run yet
 - [ ] Response times and performance charts under Monitor
-- [ ] Appian's plug-ins view, portals and feeds. They are greyed out under New
+- [ ] Appian's plug-ins view and portals. They are greyed out under New
+- [ ] News: record tags, @mentions, and posts by people rather than processes
 - [ ] A draft of a process model beside its published version. Today saving publishes
 - [ ] Expressions for a site's name, and the remaining site settings
 - [ ] Importing a table's structure from an existing database

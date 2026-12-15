@@ -71,3 +71,7 @@ create table if not exists pp_scim_token (hash text primary key, name text not n
 create table if not exists pp_presence (uuid text not null, username text not null, editing boolean not null default false, seen timestamptz not null default now(), primary key (uuid, username));
 -- Who made a tag: only they and administrators change it
 alter table pp_tag add column if not exists created_by text;
+-- News: entries that processes post to feeds, and people's comments on them
+create table if not exists pp_feed_entry (id bigserial primary key, feed text not null, author text not null, message text not null, viewers jsonb, tags jsonb not null default '[]', process bigint, at timestamptz not null default now());
+create index if not exists pp_feed_entry_feed on pp_feed_entry (feed, id desc);
+create table if not exists pp_feed_comment (id bigserial primary key, entry bigint not null references pp_feed_entry on delete cascade, author text not null, message text not null, at timestamptz not null default now());

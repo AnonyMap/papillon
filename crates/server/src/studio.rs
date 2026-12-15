@@ -91,7 +91,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
     match (r.method.as_str(), seg) {
         ("GET", ["catalog"]) => js(json!({
             "functions": functions::names(), "components": eval::COMPONENTS, "builders": eval::BUILDERS.iter().map(|b| json!({ "name": b.0, "params": b.1 })).collect::<Vec<_>>(),
-            "steps": (["core.0", "core.1", "core.4", "core.2", "core.3", "core.7", "internal.17", "internal.16", "internal.38", "internal3.write_records_to_source_23r3", "internal3.delete_records_from_source_23r4", "internal3.integration", "internal3.sendemail3"].map(|k| json!({ "kind": k, "label": papillon_process::model::kind_label(k) }))),
+            "steps": (["core.0", "core.1", "core.4", "core.2", "core.3", "core.7", "internal.17", "internal.16", "internal.38", "internal3.write_records_to_source_23r3", "internal3.delete_records_from_source_23r4", "internal3.integration", "internal3.sendemail3", "appian.system.smart-services.post-custom-event-to-feed-5", "appian.system.smart-services.post-comment-to-feed-2"].map(|k| json!({ "kind": k, "label": papillon_process::model::kind_label(k) }))),
             "types": ["Text", "Integer", "Decimal", "Boolean", "Date", "DateTime", "Time", "User", "Group", "Document", "Any Type"],
         })),
         ("GET", ["objects"]) => tx(app, u, |h| {
@@ -332,7 +332,7 @@ fn check_name(h: &PHost, kind: &str, name: &str, uuid: &str) -> Result<()> {
     if name.trim().is_empty() { bail!("Give it a name") }
     let code = matches!(kind, "rule" | "interface" | "constant" | "integration" | "decision");
     if code && !name.chars().all(|c| c.is_alphanumeric() || c == '_') { bail!("Names of {kind}s can only have letters, numbers and _") }
-    if h.reg.named(kind, name).is_some_and(|o| o.uuid != uuid) && (code || matches!(kind, "recordType" | "group" | "site" | "application" | "webApi" | "translationSet" | "dataStore")) { bail!("The name {name} is already used") }
+    if h.reg.named(kind, name).is_some_and(|o| o.uuid != uuid) && (code || matches!(kind, "recordType" | "group" | "site" | "application" | "webApi" | "translationSet" | "dataStore" | "tempoFeed")) { bail!("The name {name} is already used") }
     Ok(())
 }
 
@@ -366,6 +366,7 @@ pub fn create(h: &PHost, j: &J) -> Result<String> {
             (u, p, x)
         }
         "connectedSystem" => new::object(&new::Spec { kind, name, description: desc, parent: "", expression: "", ty: "", values: &[], params: &[], url: s("baseUrl"), method: "" })?,
+        "tempoFeed" => new::feed(name, desc, j["showInCatalog"] != false),
         "dataStore" => { let u = new::id(); let x = new::data_store(&u, name, desc, &j["entities"])?; (u.clone(), new::data_store_path(&u), x) }
         "datatype" => {
             // Appian puts an application's data types in a namespace named after its prefix

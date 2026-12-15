@@ -213,3 +213,4 @@ label.check { display: flex; gap: 8px; align-items: center; margin: 8px 0; } fie
 .ed-people { display: inline-flex; gap: 6px; margin-right: 10px; } .ed-people .chip { font-size: .85rem; } .ed-people .chip.warn { background: #fdf0d9; color: #7a4a00; }
 .ed-newer:empty { display: none; } .ed-newer .notice { margin: 8px 16px; align-items: center; gap: 12px; }
 .uf-range { display: inline-flex; align-items: center; gap: 6px; } .uf-range input { padding: 4px 6px; } .uf-range.on input { border-color: var(--accent, #6b4fbb); }
+.news .entry .msg { white-space: pre-wrap; margin: 8px 0; } .news .comments { list-style: none; padding: 0 0 0 12px; border-left: 3px solid var(--line, #ddd); margin: 8px 0; } .news .comments li { margin: 4px 0; } .news form textarea { flex: 1; }

@@ -422,6 +422,30 @@ impl ProcHost for PHost<'_> {
             }
             "internal.sendemail" | "internal.sendemail2" | "internal3.sendemail3" => { let b = ["BodyHTML", "RuntimeBodyTemplate", "BodyTemplate", "BodyText"].iter().map(|k| arg(a, k)).find(|v| !v.is_empty()).cloned().unwrap_or(Value::Null); self.email(arg(a, "To"), arg(a, "Subject"), &b, arg(a, "IsHTML").is_null() || arg(a, "IsHTML").truthy())?; f(vec![]) }
             "start-process-2" => { let o = self.reg.get(&arg(a, "ProcessModel").to_text()).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new("Choose a process model to start"))?; self.may_use(&o)?; let g = arg(a, "ProcessParameters").fields().cloned().unwrap_or_default(); let r = crate::proc::start(self, &o, &g, None).map_err(x)?; f(vec![("ProcessInfo", one("pp", one("id", Value::Int(r.id))))]) }
+            // News: an entry on a feed, and comments on it. Viewers narrow who sees an entry; empty means everyone who can see the feed
+            k if k.starts_with("post-") && k.contains("event-to-feed") => {
+                let fid = oid(arg(a, "FeedId"));
+                let feed = self.reg.get(&fid).filter(|o| o.kind == "tempoFeed").ok_or_else(|| ExprError::new("Choose a feed to post to"))?;
+                self.may_use(&feed)?;
+                let msg = arg(a, "Message").to_text();
+                if msg.trim().is_empty() { return err("A feed entry needs a message") }
+                let (mut users, mut groups) = (vec![], vec![]);
+                for v in arg(a, "Viewers").items() { match &v { Value::Obj(o) if o.kind == "group" => groups.push(o.id.clone()), v => users.push(oid(v)) } }
+                let viewers = (!users.is_empty() || !groups.is_empty()).then(|| serde_json::json!({ "users": users, "groups": groups }));
+                let tags = Value::list(arg(a, "RecordTags").items()).to_json();
+                let id: i64 = self.c.borrow_mut().query_one("insert into pp_feed_entry(feed,author,message,viewers,tags,process) values ($1,$2,$3,$4,$5,nullif($6::bigint,0)) returning id", &[&feed.uuid, &self.user.username, &msg.chars().take(10000).collect::<String>(), &viewers, &tags, &self.pid.get()]).map_err(records::db)?.get(0);
+                f(vec![("EntryId", Value::text(id.to_string()))])
+            }
+            k if k.starts_with("post-comment-to-feed") => {
+                let id: i64 = arg(a, "EntryId").to_text().trim().parse().map_err(|_| ExprError::new("EntryId must be the ID of a feed entry"))?;
+                let msg = arg(a, "Message").to_text();
+                if msg.trim().is_empty() { return err("A comment needs a message") }
+                let feed: Option<String> = self.c.borrow_mut().query_opt("select feed from pp_feed_entry where id=$1", &[&id]).map_err(records::db)?.map(|r| r.get(0));
+                let feed = feed.and_then(|f| self.reg.get(&f)).ok_or_else(|| ExprError::new("There is no such feed entry"))?;
+                self.may_use(&feed)?;
+                let c: i64 = self.c.borrow_mut().query_one("insert into pp_feed_comment(entry,author,message) values ($1,$2,$3) returning id", &[&id, &self.user.username, &msg.chars().take(10000).collect::<String>()]).map_err(records::db)?.get(0);
+                f(vec![("CommentId", Value::text(c.to_string()))])
+            }
             "internal.19" => { self.admin_only("add people to groups")?; self.group_edit(arg(a, "Group"), arg(a, "UsersAndGroups"))?; f(vec![]) }
             "internal3.createGroup" => {
                 self.admin_only("create groups")?;

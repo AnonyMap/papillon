@@ -142,7 +142,7 @@ export function shell(active, body, title, cls = '') {
   const u = session.user;
   const tab = (p, l, k) => { const a = link(p, l); if (active === k) a.setAttribute('aria-current', 'page'); return a; };
   mount([h('header', { class: 'top' }, h('a', { class: 'brand', href: '/suite/', onclick: e => { e.preventDefault(); go('/suite/'); } }, h('img', { src: '/suite/static/logo.svg', alt: '' }), 'Papillon'),
-    h('nav', { 'aria-label': 'Main' }, tab('/suite/', 'Home', 'home'), u.role !== 'user' && tab('/suite/design', 'Designer', 'design'), u.role === 'admin' && tab('/suite/admin', 'Admin console', 'admin')), account()),
+    h('nav', { 'aria-label': 'Main' }, tab('/suite/', 'Home', 'home'), tab('/suite/news', 'News', 'news'), u.role !== 'user' && tab('/suite/design', 'Designer', 'design'), u.role === 'admin' && tab('/suite/admin', 'Admin console', 'admin')), account()),
   h('main', { class: cls }, body)], title);
 }
 const initials = n => n.split(/\s+/).filter(Boolean).map(w => w[0]).slice(0, 2).join('').toUpperCase();
