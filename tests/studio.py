@@ -34,6 +34,22 @@ def studio(g, url, tag, shot, done):
     keep(); expect(g.locator(".ed-head .saved")).to_have_text("Version 2"); expect(g.get_by_text("due_date").or_(g.locator("code", has_text=re.compile("^dueDate$")))).to_be_visible()
     part("Data Preview"); expect(g.get_by_text("There are no records yet")).to_be_visible(); expect(g.get_by_text("0 records in all")).to_be_visible(); shot(g, "designer-record"); done("a record type gains a field, and its table follows")
 
+    # A data type: fields are added, typed, saved and still there after a reload
+    create("Data Type", f"{tag}_Part".replace(" ", "")); rows = g.locator(".dt-fields tbody tr"); expect(rows).to_have_count(1)
+    g.get_by_role("button", name="Add field").click(); rows.nth(1).get_by_label("Name of field 2").fill("label")
+    g.get_by_role("button", name="Add field").click(); rows.nth(2).get_by_label("Name of field 3").fill("weight"); rows.nth(2).get_by_label("Type").select_option("Decimal")
+    rows.nth(2).get_by_label("weight is a list").check(); save(); expect(rows).to_have_count(3)
+    expect(rows.nth(2).get_by_label("Type")).to_have_value("Decimal"); expect(rows.nth(2).get_by_label("weight is a list")).to_be_checked(); shot(g, "designer-datatype")
+    rows.nth(1).get_by_label("Name of field 2").fill("bad name"); g.locator(".ed-head .btn.primary", has_text="Save").click(); expect(g.get_by_text(re.compile("Field names start with a letter"))).to_be_visible()
+    g.keyboard.press("Control+z"); g.wait_for_timeout(300); done("a data type is made, given fields and saved; a bad field name is explained")
+
+    # A document in an imported application without folders: the folder is made with it
+    g.goto(url + "/suite/design"); g.get_by_role("link", name="Equipment Requests").first.click(); g.get_by_role("link", name="Build").click(); button("New").click(); g.locator(".mega").get_by_role("menuitem", name="Document", exact=True).click()
+    expect(dlg().get_by_label("New folder")).to_have_value(re.compile("Documents$")); dlg().get_by_label("File").set_input_files({"name": "notes.txt", "mimeType": "text/plain", "buffer": b"hello"})
+    expect(dlg().get_by_label("Name", exact=True)).to_have_value("notes"); press("Create"); review()
+    expect(g.get_by_text("notes created")).to_have_count(1); done("a document can be added before any folder exists, and the folder is made too")
+    g.get_by_role("link", name="Explore").click(); expect(g.locator(".xp-card").first).to_be_visible()  # Designer remembers the view for next time
+
     g.goto(url + "/suite/design"); g.get_by_role("link", name="Equipment Requests").click()
     with g.context.expect_page() as tab: g.locator(".xp-card a", has_text="EQ Category").click()
     tab.value.close(); g.goto(url + g.locator(".xp-card a", has_text="EQ Category").get_attribute("href")); part("Data Preview"); total = g.get_by_text(re.compile(r"^\d+ records? in all$")); expect(total).to_be_visible()

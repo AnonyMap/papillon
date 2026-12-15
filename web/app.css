@@ -199,3 +199,7 @@ dialog.dialog[class*=br-] .btn.primary { color: var(--accent-ink, #fff); }
 label.check { display: flex; gap: 8px; align-items: center; margin: 8px 0; } fieldset { border: 1px solid var(--line); border-radius: var(--r); margin: 12px 0; padding: 8px 12px; } fieldset .checks { max-height: 180px; margin-top: 4px; }
 .gauge { display: inline-flex; align-items: center; gap: 8px; } .gauge-track { fill: none; stroke: var(--line); stroke-width: 9; } .gauge-fill { fill: none; stroke-width: 9; stroke-linecap: round; transition: stroke-dasharray .3s; } .gauge-main { font-size: 17px; font-weight: 600; fill: currentColor; } .gauge-sub { font-size: 9px; fill: var(--muted, #666); } .gauge-icon { font-size: 1.6rem; }
 .sign { display: grid; gap: 8px; max-width: 480px; } .sign-pad { width: 100%; height: auto; border: 1px dashed var(--line); border-radius: 6px; background: #fff; touch-action: none; cursor: crosshair; }
+
+/* Data type fields */
+.dt-fields { width: 100%; border-collapse: collapse; margin-bottom: 10px; } .dt-fields th { text-align: left; font-weight: 560; color: var(--muted); font-size: .85rem; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.dt-fields td { padding: 4px 6px; vertical-align: middle; } .dt-fields td:first-child input, .dt-fields select { width: 100%; } .dt-fields td:nth-child(3), .dt-fields td:nth-child(4) { text-align: center; width: 48px; } .dt-fields .acts { white-space: nowrap; width: 1%; }

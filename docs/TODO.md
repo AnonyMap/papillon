@@ -69,7 +69,8 @@ Order within a section is roughly by value.
 
 ## Designer
 
-- [ ] Creating and editing data stores and data types
+- [ ] Creating and editing data stores
+- [ ] Data type versions: Appian keeps older versions of a changed data type for processes already running; Papillon changes it in place
 - [ ] Adding user filters to a record type. Existing ones are listed
 - [ ] A query editor, so queries needn't be written as expressions
 - [ ] Integration bodies in several parts, and sign-in with OAuth

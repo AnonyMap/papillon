@@ -238,12 +238,35 @@ async function site(st, body) {
   fill(st.tools, btn('Open Site', () => window.open('/suite/sites/' + enc(d.urlStub), '_blank', 'noopener'))); fill(body, h('div', { class: 'panes' }, left, splitter(left, 'site2', 'right', 300, 620), handle(left, 'right', 'settings'), right)); draw();
 }
 
+// ---- Data types ----
+
+const DT_SIMPLE = { string: 'Text', int: 'Integer', long: 'Integer', integer: 'Integer', double: 'Decimal', decimal: 'Decimal', boolean: 'Boolean', date: 'Date', dateTime: 'DateTime', time: 'Time', User: 'User', Group: 'Group', CollaborationDocument: 'Document' };
+async function datatype(st, body) {
+  const { o } = st, ro = !st.can, others = (await objects()).filter(x => x.kind === 'datatype').sort((a, b) => a.name.localeCompare(b.name));
+  const simple = t => { const m = /^\{(http:\/\/www\.w3\.org\/2001\/XMLSchema|http:\/\/www\.appian\.com\/ae\/types\/2009)\}(.+)$/.exec(t || ''); return m && DT_SIMPLE[m[2]] || t; };
+  let fields = (o.data.fields || []).map(f => ({ name: f.name || '', type: simple(f.type), list: !!f.list, key: !!f.key, column: f.column || undefined }));
+  const box = h('div', {}), put = () => { st.extra = { lists: { fields } }; st.touch(); record(); };
+  const record = track(st, () => fields, v => { fields = v; st.extra = { lists: { fields } }; draw(); });
+  const types = cur => select([...F_TYPES.map(t => [t, t]), ...others.map(x => [x.uuid, x.name + (x.uuid === o.uuid ? ' (this one)' : '')]), ...(F_TYPES.includes(cur) || others.some(x => x.uuid === cur) ? [] : [[cur, typeName(cur)]])], cur, { 'aria-label': 'Type', disabled: ro });
+  const move = (i, by) => { const j = i + by; if (j < 0 || j >= fields.length) return; [fields[i], fields[j]] = [fields[j], fields[i]]; put(); draw(); };
+  const draw = () => fill(box, h('table', { class: 'grid dt-fields' }, h('thead', {}, h('tr', {}, ['Name', 'Type', 'List', 'Key', ''].map(x => h('th', {}, x)))), h('tbody', {}, fields.map((f, i) => h('tr', {},
+    h('td', {}, input(f.name, { 'aria-label': `Name of field ${i + 1}`, readonly: ro, spellcheck: false, oninput: e => { f.name = e.target.value.trim(); put(); } })),
+    h('td', {}, (() => { const t = types(f.type); t.onchange = () => { f.type = t.value; if (!['Integer', 'Text'].includes(f.type)) f.key = false; put(); draw(); }; return t; })()),
+    h('td', {}, h('input', { type: 'checkbox', 'aria-label': `${f.name || 'Field'} is a list`, checked: f.list, disabled: ro, onchange: e => { f.list = e.target.checked; if (f.list) f.key = false; put(); draw(); } })),
+    h('td', {}, h('input', { type: 'radio', name: 'dt-key', 'aria-label': `${f.name || 'Field'} is the key`, title: 'The key identifies each item when it is written to a database. An Integer key is numbered for you', checked: f.key, disabled: ro || f.list || !['Integer', 'Text'].includes(f.type), onchange: () => { fields.forEach(g => { g.key = g === f; }); put(); } })),
+    h('td', { class: 'acts' }, !ro && [h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Move ${f.name || 'field'} up`, disabled: i === 0, onclick: () => move(i, -1) }, icon('arrow-up')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Move ${f.name || 'field'} down`, disabled: i === fields.length - 1, onclick: () => move(i, 1) }, icon('arrow-down')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${f.name || 'field'}`, disabled: fields.length === 1, onclick: () => { fields.splice(i, 1); put(); draw(); } }, icon('times'))])))),
+  ), !ro && btn('Add field', () => { fields.push({ name: '', type: 'Text', list: false, key: false }); put(); draw(); box.querySelector('tbody tr:last-child input')?.focus(); }, 'small'));
+  draw();
+  fill(body, h('div', { class: 'stage flat alone' }, h('div', { class: 'form-col' }, sec('Fields', ro ? 'You can view this data type. To change it, you need to be able to edit an application it belongs to.' : 'Names start with a letter and have only letters, numbers and _. Changes apply to processes and interfaces as soon as you save.', box),
+    sec('Use it', null, h('dl', { class: 'kv' }, h('dt', {}, 'Make one'), h('dd', {}, h('code', {}, `type!${o.name}(${fields.filter(f => !f.key).slice(0, 2).map(f => f.name + ': …').join(', ')})`)), h('dt', {}, 'Namespace'), h('dd', {}, h('code', {}, o.data.namespace || '')), o.data.table && [h('dt', {}, 'Table'), h('dd', {}, h('code', {}, o.data.table))])))));
+}
+
 // ---- Everything else ----
 
 async function other(st, body, note) {
   const { o } = st, d = o.data;
   if (['rulesFolder', 'folder', 'processModelFolder', 'communityKnowledgeCenter'].includes(o.kind)) { const l = (await objects()).filter(x => x.parent === o.uuid); return fill(body, pad(table(['Name', 'Type', 'Description', 'Last modified'], l.map(x => [h('span', { class: 'nm' }, kindIcon(x.kind), h('a', { href: '/suite/design/object/' + enc(x.uuid), target: '_blank', rel: 'noopener' }, x.name)), KIND[x.kind] || x.kind, x.description, ago(x.updatedAt)]), 'This folder is empty. Choose it under “Save in” when you create an object.'))); }
-  if (o.kind === 'datatype') return fill(body, pad(h('p', { class: 'muted sub' }, 'Data types can be viewed here, but not edited yet.'), table(['Field', 'Type', 'Column'], d.fields.map(f => [f.name + (f.key ? ' (key)' : ''), typeName(f.type) + (f.list ? ' (list)' : ''), f.column]))));
+  if (o.kind === 'datatype') return datatype(st, body);
   if (o.kind === 'dataStore') return fill(body, pad(h('p', { class: 'muted sub' }, 'Data stores can be viewed here, but not edited yet.'), table(['Entity', 'Data type'], d.entities.map(e => [e.name, e.type.replace(/^\{.*\}/, '')]))));
   if (o.kind === 'group') return fill(body, pad(h('p', {}, 'Members are managed in the ', h('a', { href: '/suite/admin/groups' }, 'admin console'), ', under Groups.')));
   fill(body, pad(h('p', { class: 'notice' }, note || 'Designer can’t edit this type of object in detail yet. It is kept exactly as imported, and you can change its name, description and security.')));

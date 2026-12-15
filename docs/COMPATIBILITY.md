@@ -32,7 +32,8 @@ The XML is the source of truth. Papillon stores each file as it arrived, and an 
 | Process model | yes | common steps | yes |
 | Site, Web API | yes | yes | yes |
 | Group, folder, document, application | yes | yes | yes |
-| Data type, data store | yes | yes | view |
+| Data type | yes | yes | create and edit fields |
+| Data store | yes | yes | view |
 | Connected system, integration | yes | HTTP only | HTTP, except bodies in several parts |
 | Decision | yes | yes | yes |
 | Report | yes | in sites | yes |

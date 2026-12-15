@@ -54,7 +54,15 @@ pub fn need(h: &PHost, id: &str, l: Level) -> Result<Obj> {
     Ok(o)
 }
 /// Data types have no security of their own, so any designer may read them.
-pub fn level_of(h: &PHost, o: &Obj) -> Level { let l = h.can(o); if matches!(o.kind.as_str(), "datatype" | "group") { l.max(Level::Viewer) } else { l } }
+pub fn level_of(h: &PHost, o: &Obj) -> Level {
+    let l = h.can(o);
+    // Data types have no security of their own: designers who can edit an application can edit its data types
+    if o.kind == "datatype" && l < Level::Editor && h.user.designer() {
+        let apps: Vec<String> = h.c.borrow_mut().query("select app from pp_member where uuid=$1", &[&o.uuid]).map(|r| r.iter().map(|r| r.get(0)).collect()).unwrap_or_default();
+        if apps.iter().any(|a| h.reg.get(a).is_some_and(|a| h.can(&a) >= Level::Editor)) { return Level::Editor }
+    }
+    if matches!(o.kind.as_str(), "datatype" | "group") { l.max(Level::Viewer) } else { l }
+}
 pub fn card(o: &Obj) -> J { json!({ "uuid": o.uuid, "kind": o.kind, "name": o.name, "description": o.description, "parent": o.parent, "version": o.version }) }
 
 fn detail(h: &PHost, o: &Obj) -> Result<J> {
@@ -327,13 +335,24 @@ pub fn create(h: &PHost, j: &J) -> Result<String> {
             (u, p, x)
         }
         "connectedSystem" => new::object(&new::Spec { kind, name, description: desc, parent: "", expression: "", ty: "", values: &[], params: &[], url: s("baseUrl"), method: "" })?,
+        "datatype" => {
+            // Appian puts an application's data types in a namespace named after its prefix
+            let prefix: String = h.reg.get(app_id).map(|a| a.data["prefix"].as_str().filter(|p| !p.is_empty()).unwrap_or(&a.name).chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect()).unwrap_or_default();
+            let ns = if prefix.is_empty() { "urn:com:appian:types".to_string() } else { format!("urn:com:appian:types:{prefix}") };
+            let u = format!("{{{ns}}}{name}");
+            if h.reg.get(&u).is_some() { bail!("The name {name} is already used by another data type") }
+            let mut f = j["fields"].clone();
+            if f.as_array().is_none_or(|a| a.is_empty()) { f = json!([{ "name": "id", "type": "Integer", "key": true }]) }
+            let x = new::datatype(&ns, name, desc, &f, None)?;
+            (u, new::datatype_path(&ns, name), x)
+        }
         "integration" => { let (u, p, x) = new::object(&new::Spec { kind, name, description: desc, parent: s("parent"), expression: "", ty: "", values: &[], params: &params, url: "", method: "" })?; let cs = s("connectedSystem"); if !cs.is_empty() { need(h, cs, Level::Viewer)?; } let x = edit::integration(&x, &json!({ "connectedSystem": cs }))?; (u, p, x) }
         _ => new::object(&new::Spec { kind, name, description: desc, parent, expression: &expr, ty: s("type"), values: &values, params: &params, url: s("url"), method: if s("method").is_empty() { "GET" } else { s("method") } })?,
     };
     // Whoever creates something can manage it
     let o = papillon_package::parse_object(&path, &xml)?;
     if !h.user.admin() { xml = own(h, &o, &xml)? }
-    if !app_id.is_empty() && s("parent").is_empty() { xml = crate::design::app_roles(h, app_id, &path, &xml)? }
+    if !app_id.is_empty() && s("parent").is_empty() && kind != "datatype" { xml = crate::design::app_roles(h, app_id, &path, &xml)? }
     let (o, _) = store::save_xml(&mut **h.c.borrow_mut(), &path, &xml, &h.user.username, None)?;
     if !app_id.is_empty() { h.c.borrow_mut().execute("insert into pp_member values ($1,$2) on conflict do nothing", &[&app_id, &u])?; }
     after(h, &o)?;
@@ -392,6 +411,15 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
         Ok(t)
     };
     let mut obj = o.object();
+    if o.kind == "datatype" {
+        // A data type is rewritten from its fields. Its name is its identity, so it stays
+        let c: object::Change = if j["change"].is_object() { serde_json::from_value(j["change"].clone()).context("Couldn't read the changes")? } else { Default::default() };
+        if c.name.as_ref().is_some_and(|n| *n != o.name) { bail!("A data type's name can't change. Duplicate it under the new name instead") }
+        let ns = o.data["namespace"].as_str().unwrap_or("");
+        let fields = if j["lists"]["fields"].is_array() { &j["lists"]["fields"] } else { &o.data["fields"] };
+        let x = new::datatype(ns, &o.name, c.description.as_deref().unwrap_or(&o.description), fields, o.data["table"].as_str())?;
+        return papillon_package::parse_object(&obj.path, &x);
+    }
     let reparse = |x: String, obj: &mut Object| -> Result<()> { *obj = papillon_package::parse_object(&obj.path, &x)?; Ok(()) };
     if j["change"].is_object() {
         let mut c: object::Change = serde_json::from_value(j["change"].clone()).context("Couldn't read the changes")?;

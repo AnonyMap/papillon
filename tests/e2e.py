@@ -5,6 +5,8 @@ Usage: tests/e2e.py [path to papillon binary]     Set KEEP=1 to leave everything
 Needs only Python's standard library. It touches nothing outside its own temporary folder and container.
 """
 import io, json, os, re, shutil, signal, socket, subprocess as sp, sys, tempfile, time, urllib.error, urllib.request, zipfile
+from urllib.parse import quote
+enc = lambda x: quote(x, safe="")
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -366,6 +368,22 @@ def main():
     eq("a process deactivates a user", started(off, {"who": {"expr": 'touser("zoe")'}})["status"], "completed")
     check("who then can't sign in", next(u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "zoe")["active"] is False)
     eq("it can't deactivate whoever runs it", started(off, {"who": {"expr": 'touser("admin")'}})["status"], "paused")
+
+    section("Data types")
+    c, mine = dee("POST", "/suite/api/studio/apps", {"name": "Fleet", "prefix": "FLT", "description": ""}); assert c == 200, mine
+    c, r = dee("POST", S + "objects", {"kind": "datatype", "name": "FLT_Car", "app": mine["uuid"], "fields": [{"name": "id", "type": "Integer", "key": True}, {"name": "plate", "type": "Text"}]})
+    check("a designer makes a data type in their application", c == 200 and r["uuid"] == "{urn:com:appian:types:FLT}FLT_Car", r)
+    car = r["uuid"]; o = dee("GET", S + "objects/" + enc(car))[1]
+    eq("it has the fields given", [f["name"] for f in o["data"]["fields"]], ["id", "plate"])
+    fields = o["data"]["fields"] + [{"name": "seats", "type": "Integer"}, {"name": "drivers", "type": "User", "list": True}]
+    c, r = dee("PUT", S + "objects/" + enc(car), {"version": o["version"], "lists": {"fields": fields}}); check("and adds fields", c == 200, r)
+    o = dee("GET", S + "objects/" + enc(car))[1]
+    eq("which are saved, with their types", [(f["name"], f["type"].split("}")[-1], f["list"]) for f in o["data"]["fields"]], [("id", "int", False), ("plate", "string", False), ("seats", "int", False), ("drivers", "User", True)])
+    eq("a rename is refused", dee("PUT", S + "objects/" + enc(car), {"version": o["version"], "change": {"name": "FLT_Auto"}})[0], 400)
+    eq("so are two fields with one name", dee("PUT", S + "objects/" + enc(car), {"version": o["version"], "lists": {"fields": fields + [{"name": "Plate", "type": "Text"}]}})[0], 400)
+    c, r = dee("POST", S + "objects", {"kind": "rule", "name": "FLT_seatsLeft", "app": mine["uuid"], "expression": 'type!FLT_Car(plate: "AB 123", seats: 5).seats - 1'}); assert c == 200, r
+    c, r = dee("POST", f"{S}objects/{r['uuid']}/run", {"inputs": {}}); check("expressions make one with type!", c == 200 and r["value"] == 4, r)
+    eq("people who can't edit the application can't change it", ana("PUT", S + "objects/" + enc(car), {"version": o["version"], "lists": {"fields": fields}})[0] in (403, 404), True)
     os.kill(a.pid(), signal.SIGKILL); bkey = Client(b, key=dk)
     eq("node b still serves after node a is killed", ana("GET", "/suite/api/home", node=b)[0], 200)
     mail = until(lambda: bkey("GET", "/suite/api/admin/outbox")[1], 40); check("node b runs node a's timer and the email is held", mail and mail[0]["to"] == "ana@example.com" and mail[0]["subject"] == "Reminder 2", mail)

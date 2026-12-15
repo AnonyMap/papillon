@@ -6,7 +6,7 @@ import * as V from './views.js';
 export const KIND = { application: 'Application', rule: 'Expression Rule', interface: 'Interface', constant: 'Constant', decision: 'Decision', integration: 'Integration', connectedSystem: 'Connected System', recordType: 'Record Type', processModel: 'Process Model', site: 'Site', webApi: 'Web API', group: 'Group', groupType: 'Group Type', rulesFolder: 'Rule Folder', folder: 'Folder', processModelFolder: 'Process Model Folder', document: 'Document', dataStore: 'Data Store', datatype: 'Data Type', report: 'Report', tempoFeed: 'Feed', communityKnowledgeCenter: 'Knowledge Center' };
 const ICON = { application: 'shapes', rule: 'code', interface: 'form', constant: 'tag', decision: 'table', integration: 'plug', connectedSystem: 'server', recordType: 'drawer', processModel: 'flow', site: 'window', webApi: 'cloud', group: 'users', groupType: 'users', rulesFolder: 'folder', folder: 'folder', processModelFolder: 'folder', communityKnowledgeCenter: 'book', document: 'file', dataStore: 'database', datatype: 'list', report: 'bar-chart', tempoFeed: 'comment' };
 /** The New menu, in columns. A name without a kind is something Papillon can't create yet. */
-export const MAKE = [[['Data', ['recordType', 'Data Type']], ['Integration', ['connectedSystem', 'integration', 'webApi']]], [['User experience', ['interface', 'site', 'Portal', 'Report']], ['Logic', ['rule', 'decision', 'constant', 'Translation Set']]], [['Workflow', ['processModel']], ['Organization', ['document', 'folder', 'rulesFolder', 'processModelFolder', 'communityKnowledgeCenter', 'group']], ['Other', ['Data Store', 'Feed']]]];
+export const MAKE = [[['Data', ['recordType', 'datatype']], ['Integration', ['connectedSystem', 'integration', 'webApi']]], [['User experience', ['interface', 'site', 'Portal', 'Report']], ['Logic', ['rule', 'decision', 'constant', 'Translation Set']]], [['Workflow', ['processModel']], ['Organization', ['document', 'folder', 'rulesFolder', 'processModelFolder', 'communityKnowledgeCenter', 'group']], ['Other', ['Data Store', 'Feed']]]];
 export const enc = encodeURIComponent;
 export { exprEditor, catalog };
 export const objects = app => api('GET', 'studio/objects' + (app ? '?app=' + enc(app) : ''));
@@ -108,11 +108,18 @@ const SIMPLE = ['Text', 'Integer', 'Decimal', 'Boolean', 'Date', 'DateTime', 'Ti
 /** Creates an object, then shows its security unless a folder decides it, then opens it. */
 export async function createBox(kind, app, done) {
   const [all, mine, home] = await Promise.all([objects(), app ? objects(app) : [], app ? api('GET', 'studio/objects/' + enc(app)) : null]);
-  const prefix = home ? home.data.prefix || home.name.split(/\s+/).map(w => w[0]).join('').slice(0, 3).toUpperCase() : '', code = ['rule', 'interface', 'constant', 'decision', 'integration'].includes(kind);
+  const prefix = home ? home.data.prefix || home.name.split(/\s+/).map(w => w[0]).join('').slice(0, 3).toUpperCase() : '', code = ['rule', 'interface', 'constant', 'decision', 'integration', 'datatype'].includes(kind);
   const n = input(prefix && kind !== 'application' ? prefix + (code ? '_' : ' ') : ''), desc = h('textarea', { rows: 2 }), parts = [field('Name', n, code ? 'Letters, numbers and _' : null), field('Description', desc)], get = {};
   const slug = () => n.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), follow = (e, f) => { const s = () => { if (!e.dataset.own) e.value = f(); }; n.addEventListener('input', s); e.addEventListener('input', () => { e.dataset.own = 1; }); s(); };
-  const inside = HOLDS[kind]; let inherits = () => false;
-  if (inside) { const here = all.filter(o => inside.includes(o.kind)), own = mine.filter(o => inside.includes(o.kind)), first = own.find(o => kind === 'document' ? o.kind === 'folder' : true) || own[0], must = kind === 'document', f = select([...(must ? [] : [['', kind === 'folder' ? 'No knowledge center' : 'No folder']]), ...here.map(x => [x.uuid, x.name])], ['rulesFolder'].includes(kind) ? '' : first?.uuid || ''); if (must && !here.length) return toast('Create a folder first. Documents are saved in folders', true); parts.push(field('Save In', f, 'The object gets its security from this folder')); get.parent = () => f.value; inherits = () => !!f.value && kind !== 'processModel'; }
+  const inside = HOLDS[kind]; let inherits = () => false, newFolder = null, madeFolder = null;
+  if (inside) { const here = all.filter(o => inside.includes(o.kind)), own = mine.filter(o => inside.includes(o.kind)), first = own.find(o => kind === 'document' ? o.kind === 'folder' : true) || own[0], must = kind === 'document', f = select([...(must ? [] : [['', kind === 'folder' ? 'No knowledge center' : 'No folder']]), ...here.map(x => [x.uuid, x.name])], ['rulesFolder'].includes(kind) ? '' : first?.uuid || ''); if (must) {
+      // Documents need a folder. If this application has none, one is made with the document
+      const nf = input((prefix ? prefix + ' ' : '') + 'Documents'), nfl = field('New folder', nf, 'Created in this application, with the document');
+      f.append(h('option', { value: '+' }, 'New folder…')); if (!own.length) f.value = '+';
+      const sync = () => { nfl.hidden = f.value !== '+'; }; f.addEventListener('change', sync);
+      parts.push(field('Save In', f, 'The document gets its security from this folder'), nfl); sync();
+      newFolder = () => f.value === '+' ? nf.value.trim() : null; get.parent = () => f.value === '+' ? '' : f.value; inherits = () => f.value !== '+';
+    } else { parts.push(field('Save In', f, 'The object gets its security from this folder')); get.parent = () => f.value; inherits = () => !!f.value && kind !== 'processModel'; } }
   let file = null; if (kind === 'document') { file = h('input', { type: 'file', onchange: () => { if (!n.value.trim() || n.value === prefix + ' ') n.value = (file.files[0]?.name || '').replace(/\.[^.]+$/, ''); } }); parts.unshift(field('File', file)); }
   if (kind === 'application') { const p = input('', { maxlength: 10 }), g = h('input', { type: 'checkbox', checked: true }), admin = session.user.role === 'admin'; follow(p, () => n.value.split(/\s+/).filter(Boolean).map(w => w[0]).join('').replace(/\W/g, '').slice(0, 3).toUpperCase()); parts.splice(1, 0, field('Prefix', p, 'Up to ten characters. Starts the name of every object, such as EQ_RequestForm')); parts.push(h('label', { class: 'one' }, g, admin ? 'Generate groups and folders to secure and organize objects' : 'Generate folders to organize objects'), !admin && h('p', { class: 'muted small' }, 'Only administrators can create groups. Ask one to set the application’s groups afterwards.')); get.prefix = () => p.value; get.generate = () => g.checked; }
   if (kind === 'constant') {
@@ -130,11 +137,15 @@ export async function createBox(kind, app, done) {
   dialog('Create ' + (KIND[kind] || kind), h('form', { onsubmit: e => e.preventDefault() }, parts), [['Cancel', () => {}], ['Create', async () => {
     const x = Object.fromEntries(Object.entries(get).map(([k, f]) => [k, f()])); let r;
     if (kind === 'application') { r = await api('POST', 'studio/apps', { name: n.value, description: desc.value, ...x }); forgetNames(); go('/suite/design/app/' + r.uuid); return void reviewApp(r, x.prefix || n.value); }
-    if (file) { if (!file.files[0]) throw new Error('Choose a file'); const f = new FormData(); f.append('file', file.files[0]); for (const [k, v] of Object.entries({ name: n.value, description: desc.value, app, parent: x.parent })) f.append(k, v); r = await api('POST', 'studio/documents', f); }
+    if (file && !file.files[0]) throw new Error('Choose a file');
+    if (newFolder && newFolder() !== null && !madeFolder) { if (!newFolder()) throw new Error('Name the new folder'); madeFolder = (await api('POST', 'studio/objects', { kind: 'folder', name: newFolder(), description: '', app })).uuid; }
+    if (madeFolder && newFolder() !== null) x.parent = madeFolder;
+    if (file) { const f = new FormData(); f.append('file', file.files[0]); for (const [k, v] of Object.entries({ name: n.value, description: desc.value, app, parent: x.parent })) f.append(k, v); r = await api('POST', 'studio/documents', f); }
     else r = await api('POST', 'studio/objects', { kind, name: n.value, description: desc.value, app, ...x });
     for (const g of tags.value) await api('POST', `studio/tags/${enc(g)}/objects`, { uuids: [r.uuid] });
     forgetNames(); toast(`${n.value} created`); const show = () => { done?.(r.uuid); if (!/older|Center|group|document/i.test(kind)) openObj({ uuid: r.uuid, kind }, app); };
-    if (inherits() || kind === 'group') show(); else securityBox(r.uuid, null, 'Review Object Security', show);
+    // A new folder has no security yet; the document takes the folder's
+    if (madeFolder && newFolder() !== null) securityBox(madeFolder, null, 'Review Folder Security', show); else if (inherits() || kind === 'group' || kind === 'datatype') show(); else securityBox(r.uuid, null, 'Review Object Security', show);
   }, 'primary']]); n.focus(); n.setSelectionRange(n.value.length, n.value.length);
 }
 export function duplicateBox(o, app, done) {

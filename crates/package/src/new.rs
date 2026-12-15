@@ -82,3 +82,95 @@ pub fn set_members(app: &crate::Object, members: &[(String, String)]) -> Result<
     e.content(m, format!("{body}\n            "));
     Ok(e.done())
 }
+
+/// Writes a data type (an XSD, as Appian exports them) from its fields.
+/// Each field has a name, a type (a simple type such as Text, or another data type as {namespace}Name), and may be a list or the key.
+pub fn datatype(ns: &str, name: &str, description: &str, fields: &serde_json::Value, table: Option<&str>) -> Result<String> {
+    let ident = |s: &str| s.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && s.len() <= 100;
+    if !ident(name) { bail!("Names of data types start with a letter and have only letters, numbers and _") }
+    let fields = fields.as_array().map(|a| a.as_slice()).unwrap_or_default();
+    if fields.is_empty() { bail!("A data type needs at least one field") }
+    if fields.len() > 500 { bail!("A data type can have at most 500 fields") }
+    if fields.iter().filter(|f| f["key"] == true).count() > 1 { bail!("Only one field can be the key") }
+    let mut seen = std::collections::HashSet::new();
+    let (mut spaces, mut includes, mut body) = (vec![], vec![], String::new());
+    for f in fields {
+        let n = f["name"].as_str().unwrap_or("").trim();
+        if !ident(n) { bail!("Field names start with a letter and have only letters, numbers and _: {n:?} doesn't") }
+        if !seen.insert(n.to_lowercase()) { bail!("Two fields are named {n}") }
+        let list = f["list"] == true;
+        let key = f["key"] == true;
+        let t = norm(f["type"].as_str().unwrap_or("Text").trim_end_matches("?list"));
+        let t = t.as_str();
+        let ty = match t {
+            "Text" => "xsd:string".to_string(), "Integer" => "xsd:int".into(), "Decimal" => "xsd:double".into(), "Boolean" => "xsd:boolean".into(),
+            "Date" => "xsd:date".into(), "DateTime" => "xsd:dateTime".into(), "Time" => "xsd:time".into(),
+            "User" => "a:User".into(), "Group" => "a:Group".into(), "Document" => "a:CollaborationDocument".into(),
+            t => {
+                let Some((tns, tn)) = t.strip_prefix('{').and_then(|r| r.split_once('}')) else { bail!("Unknown type {t} for {n}") };
+                if !ident(tn) || tns.is_empty() || tns.contains(['"', '<', '>', '&']) { bail!("Unknown type {t} for {n}") }
+                if tns.contains("recordtype") { bail!("{n}: data types can't hold record types. Use a data type, or the record's key") }
+                if tns == ns {
+                    if tn == name && !list { bail!("{n} can't hold a {name} inside a {name}; make it a list") }
+                    let loc = format!("%7B{}%7D{tn}.xsd", enc(ns));
+                    if tn != name && !includes.contains(&loc) { includes.push(loc) }
+                    format!("tns:{tn}")
+                } else {
+                    let i = spaces.iter().position(|s| s == tns).unwrap_or_else(|| { spaces.push(tns.to_string()); spaces.len() - 1 });
+                    format!("n{i}:{tn}")
+                }
+            }
+        };
+        if key && (list || !matches!(t, "Integer" | "Text")) { bail!("The key must be a single Integer or Text field") }
+        // Keeps the column an imported data type was mapped to
+        let col = f["column"].as_str().filter(|c| ident(c)).map(|c| format!("name=\"{c}\""));
+        let column = |len: bool| { let a: Vec<String> = col.iter().cloned().chain(len.then(|| "length=255".to_string())).collect(); if a.is_empty() { String::new() } else { format!("@Column({})", a.join(", ")) } };
+        let jpa = if key { if t == "Integer" { format!("@Id @GeneratedValue {}", column(false)) } else { format!("@Id {}", column(true)) } } else { column(t == "Text" && !list) };
+        let jpa = jpa.trim();
+        let occurs = if list { " maxOccurs=\"unbounded\" minOccurs=\"0\"" } else { " nillable=\"true\"" };
+        let note = if jpa.is_empty() { "/>".to_string() } else { format!(">\n        <xsd:annotation>\n          <xsd:appinfo source=\"appian.jpa\">{jpa}</xsd:appinfo>\n        </xsd:annotation>\n      </xsd:element>") };
+        body.push_str(&format!("\n      <xsd:element{occurs} name=\"{n}\" type=\"{ty}\"{note}"));
+    }
+    let xmlns: String = spaces.iter().enumerate().map(|(i, s)| format!(" xmlns:n{i}=\"{}\"", esc_attr(s))).collect();
+    let imports: String = spaces.iter().map(|s| format!("\n  <xsd:import namespace=\"{}\"/>", esc_attr(s))).collect();
+    let incl: String = includes.iter().map(|l| format!("\n  <xsd:include schemaLocation=\"{l}\"/>")).collect();
+    let table = table.filter(|t| ident(t)).map_or(String::new(), |t| format!("\n      <xsd:appinfo source=\"appian.jpa\">@Table(name=\"{t}\")</xsd:appinfo>"));
+    let doc = if description.is_empty() { String::new() } else { format!("\n      <xsd:documentation><![CDATA[{}]]></xsd:documentation>", description.replace("]]>", "]] >")) };
+    Ok(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xsd:schema targetNamespace=\"{ns}\"\n  xmlns:a=\"http://www.appian.com/ae/types/2009\"\n  xmlns:tns=\"{ns}\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\"{xmlns}>{imports}{incl}\n  <xsd:complexType name=\"{name}\">\n    <xsd:annotation>{doc}\n      <xsd:appinfo source=\"http://www.appian.com/ae/types/2009\">\n        <ns2:Metadata xmlns:ns2=\"http://www.appian.com/ae/types/2009\">\n          <ns2:versionUuid>{}</ns2:versionUuid>\n        </ns2:Metadata>\n      </xsd:appinfo>{table}\n    </xsd:annotation>\n    <xsd:sequence>{body}\n    </xsd:sequence>\n  </xsd:complexType>\n</xsd:schema>\n", id(), ns = esc_attr(ns)))
+}
+/// Field types as the reader gives them ({namespace}name) become the names Designer uses.
+fn norm(t: &str) -> String {
+    match t.strip_prefix("{http://www.w3.org/2001/XMLSchema}").or_else(|| t.strip_prefix("{http://www.appian.com/ae/types/2009}")) {
+        Some("string") => "Text".into(), Some("int" | "long" | "integer" | "short") => "Integer".into(), Some("double" | "decimal" | "float") => "Decimal".into(),
+        Some("boolean") => "Boolean".into(), Some("date") => "Date".into(), Some("dateTime") => "DateTime".into(), Some("time") => "Time".into(),
+        Some("User") => "User".into(), Some("Group") => "Group".into(), Some("CollaborationDocument") => "Document".into(), _ => t.into(),
+    }
+}
+/// The package path of a data type.
+pub fn datatype_path(ns: &str, name: &str) -> String { format!("datatype/%7B{}%7D{name}.xsd", enc(ns)) }
+fn enc(s: &str) -> String { s.chars().map(|c| match c { 'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' => c.to_string(), c => c.to_string().bytes().map(|b| format!("%{b:02X}")).collect() }).collect() }
+
+#[test]
+fn datatypes_round_trip() {
+    let f = serde_json::json!([{ "name": "id", "type": "Integer", "key": true }, { "name": "title", "type": "Text" }, { "name": "tags", "type": "Text", "list": true },
+        { "name": "lines", "type": "{urn:com:appian:types:EQ}EQ_Line", "list": true }, { "name": "owner", "type": "User" }, { "name": "other", "type": "{urn:x}Thing" }]);
+    let x = datatype("urn:com:appian:types:EQ", "EQ_Order", "An order & more", &f, Some("eq_order")).unwrap();
+    let o = crate::parse_object(&datatype_path("urn:com:appian:types:EQ", "EQ_Order"), &x).unwrap();
+    assert_eq!(o.uuid, "{urn:com:appian:types:EQ}EQ_Order");
+    assert_eq!(o.description, "An order & more");
+    let fs = o.data["fields"].as_array().unwrap();
+    assert_eq!(fs.len(), 6);
+    assert_eq!(fs[0]["key"], true); assert_eq!(fs[0]["generated"], true);
+    assert_eq!(fs[1]["type"], "{http://www.w3.org/2001/XMLSchema}string");
+    assert_eq!(fs[2]["list"], true);
+    assert_eq!(fs[3]["type"], "{urn:com:appian:types:EQ}EQ_Line");
+    assert_eq!(fs[4]["type"], "{http://www.appian.com/ae/types/2009}User");
+    assert_eq!(fs[5]["type"], "{urn:x}Thing");
+    assert_eq!(o.data["table"], "eq_order");
+    // What the reader gives can be written back unchanged
+    let again = datatype("urn:com:appian:types:EQ", "EQ_Order", &o.description, &o.data["fields"], o.data["table"].as_str()).unwrap();
+    assert_eq!(crate::parse_object("x.xsd", &again).unwrap().data, o.data);
+    for bad in [serde_json::json!([]), serde_json::json!([{ "name": "a b" }]), serde_json::json!([{ "name": "a" }, { "name": "A" }]), serde_json::json!([{ "name": "me", "type": "{urn:com:appian:types:EQ}EQ_Order" }])] {
+        assert!(datatype("urn:com:appian:types:EQ", "EQ_Order", "", &bad, None).is_err(), "{bad}");
+    }
+}
