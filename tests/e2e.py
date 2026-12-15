@@ -317,6 +317,26 @@ def main():
     c, r = adm("GET", f"{S}apps/{ws}/settings"); check("and remembers its groups", c == 200 and r["usersGroup"] == kit["WS Users"] and r["adminsGroup"] == kit["WS Administrators"], r)
     c, r = adm("POST", S + "objects", {"kind": "site", "name": "WS Site", "url": "ws", "app": ws}); wsite = r["uuid"]; o = adm("GET", f"{S}objects/{wsite}")[1]; check("new objects take the application's groups", kit["WS Administrators"] in json.dumps(o["data"]["roles"]) and kit["WS Users"] in json.dumps(o["data"]["roles"]), o["data"]["roles"])
     eq("a link that isn't a web address is refused", adm("PUT", f"{S}apps/{ws}/settings", {"docs": [{"name": "x", "url": "javascript:alert(1)"}]})[0], 400)
+    c, r = adm("POST", S + "objects", {"kind": "translationSet", "name": "WS_Messages"})
+    check("create a translation set", c == 200, r)
+    messages = r["uuid"]
+    data = {"defaultLocale": "en_US", "locales": ["en_US", "fr_CA"], "strings": [
+        {"key": "welcome", "values": {"en_US": "Welcome", "fr_CA": "Bienvenue"}},
+        {"key": "bye", "values": {"en_US": "Goodbye"}}]}
+    eq("edit a translation set", adm("PUT", S + "objects/" + messages, {"version": 1, "translations": data})[0], 200)
+    c, r = adm("POST", S + "objects", {"kind": "rule", "name": "WS_Greeting", "expression": '{translation!WS_Messages.welcome, a!translationText(translationSet: "WS_Messages", key: "bye")}'})
+    check("save translation references", c == 200, r)
+    run_greeting = S + "objects/" + r["uuid"] + "/run"
+    for locale, greeting in [("fr-CA", "Bienvenue"), ("de", "Welcome"), ("", "Welcome")]:
+        eq("set preferred locale", adm("POST", "/suite/api/locale", {"locale": locale})[0], 200)
+        eq("localized text with fallback", adm("POST", run_greeting, {"inputs": {}}, node=b)[1]["value"], [greeting, "Goodbye"])
+    c, package, _ = adm.raw("GET", S + "export/" + messages)
+    files = objects(zipfile.ZipFile(io.BytesIO(package)))
+    check("export separate strings", len([p for p in files if p.startswith("translationString/")]) == 2, list(files))
+    c, job = pr.form(f"{DEP}/deployments", {"name": "Translations", "packageFileName": "t.zip"}, [("t.zip", package)])
+    check("import translations", c == 200 and wait_for(pr, "deployments", job["uuid"])["status"] == "COMPLETED", job)
+    imported = pr("GET", S + "objects/" + messages)[1]["data"]["strings"]
+    eq("import retains both locales", {r["key"]: r["values"] for r in imported}, {r["key"]: r["values"] for r in data["strings"]})
     c, r = adm("POST", S + "objects", {"kind": "report", "name": "WS Weekly", "app": ws}); check("a report is made", c == 200, r); rep = r.get("uuid")
     o = adm("GET", f"{S}objects/{rep}")[1]; stub = o["data"]["urlStub"]
     c, r = adm("PUT", f"{S}objects/{rep}", {"version": o["version"], "change": {"expression": 'a!richTextDisplayField(value: "Weekly totals")'}}); check("and edited", c == 200, r)

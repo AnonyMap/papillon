@@ -63,7 +63,7 @@ Order within a section is roughly by value.
 
 - [ ] Validation groups, and checking each wizard step before the next
 - [ ] Components that show a placeholder: organisation chart, hierarchy browser and scatter charts
-- [ ] Translation sets
+- [ ] Verify translation set XML and stored references against a populated Appian export
 - [ ] Offline use and native mobile apps
 
 ## Designer
@@ -76,7 +76,7 @@ Order within a section is roughly by value.
 - [ ] More design guidance: slow expressions, and unused inputs and variables. Today it covers missing objects, security, tests, descriptions and unused objects
 - [ ] Record-level security, calculated fields and record events have no editor, because they don't run yet
 - [ ] Response times and performance charts under Monitor
-- [ ] Appian's plug-ins view, portals, reports, feeds and translation sets. They are greyed out under New
+- [ ] Appian's plug-ins view, portals and feeds. They are greyed out under New
 - [ ] A draft of a process model beside its published version. Today saving publishes
 - [ ] Expressions for a site's name, and the remaining site settings
 - [ ] Importing a table's structure from an existing database

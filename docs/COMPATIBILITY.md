@@ -37,7 +37,8 @@ The XML is the source of truth. Papillon stores each file as it arrived, and an 
 | Connected system, integration | yes | HTTP only | HTTP, except bodies in several parts |
 | Decision | yes | yes | yes |
 | Report | yes | in sites, on Home and at /suite/reports/<address> | yes |
-| Feed, translation set, portal, AI skill | yes | no | no |
+| Translation set | provisional XML | yes | yes |
+| Feed, portal, AI skill | yes | no | no |
 
 **Plug-in stand-ins.** Appian plug-ins are Java, which Papillon doesn't run. Under **Admin console > Plug-ins**, an administrator gives a plug-in function an expression rule to run in its place, and a plug-in smart service a process model. The page lists the plug-ins that installed applications use without one. A function's inputs go to the rule's inputs in order, or by name. A step's inputs go to the model's process variables of the same names, the model must finish without waiting, and its variables become the step's results. Deployments and design guidance stop reporting a plug-in once it has a stand-in. This is Papillon's own design.
 
@@ -88,3 +89,9 @@ Behaviour comes from Appian's public documentation at docs.appian.com, read in D
 [Web APIs](https://docs.appian.com/suite/help/26.9/Web_APIs.html),
 [deployment API](https://docs.appian.com/suite/help/26.9/Deployment_Rest_API.html).
 Appian's self-managed installation guides wouldn't load, so `configure`, `doctor`, `topology.xml` and the rest are Papillon's own design, based on general knowledge of how such platforms are run.
+
+### Translation sets
+
+In Designer, choose **New → Translation Set**. Add locales and strings, then choose the default locale. Each key needs text in the default column. In the account menu, **Language** sets a preferred locale such as `fr_CA`. Missing or blank translations use the set default. Locale matching ignores case and treats hyphens and underscores alike.
+
+Use `translation!Messages.hello` for a named string or `a!translationText(translationSet: "Messages", key: "hello")` for a dynamic lookup. The latter also works with spaces in names. Papillon versions the strings with their set and writes separate XML files under `translationSet/` and `translationString/`. The XML layout and stored references are provisional. Round trips have only been tested with synthetic packages.
