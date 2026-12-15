@@ -173,6 +173,8 @@ def studio(g, url, tag, shot, done):
     press("Add escalation"); press("Add a time limit"); dlg().get_by_label("Step to go to").select_option(label="Work it out"); shot(g, "designer-task-limits")
     press("Done"); expect(g.locator(".toast").last).to_contain_text("Each escalation"); dlg().get_by_role("button", name="Remove escalation").click(); press("Done")
     expect(g.locator(".flow.exception")).to_have_count(1); done("a task's deadline and time limit are set in the modeler, and the time limit is drawn")
+    g.get_by_role("button", name="Edit swim lanes").click(); press("Add lane"); dlg().get_by_label("Name of lane 1").fill("Managers"); press("Add lane"); dlg().get_by_label("Name of lane 2").fill("Staff"); press("Done")
+    expect(g.locator(".lane")).to_have_count(2); expect(g.locator(".lane-label").first).to_contain_text("Managers"); shot(g, "designer-lanes"); done("swim lanes are added and drawn")
 
     # Constant and site
     create("Constant", f"{tag}_LIMIT", Type="Integer"); g.get_by_label("Value", exact=True).fill("12"); save(); expect(g.get_by_label("Value", exact=True)).to_have_value("12")

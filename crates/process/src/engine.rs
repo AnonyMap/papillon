@@ -165,7 +165,9 @@ impl<'a> Engine<'a> {
                 let env = self.env(pvs, Some(t));
                 let inputs = self.inputs(&ctx, n, &env)?;
                 let mut who = vec![];
-                for a in &n.assignees { match a.kind.as_str() { "expression" => who.extend(self.eval(&ctx, &a.value, &env)?.items()), k => who.push(Value::obj(k, &a.value)) } }
+                // A lane that assigns its tasks wins, unless the step keeps its own assignees
+                let lane = n.lane.and_then(|l| self.model.lanes.get(l.max(0) as usize)).filter(|l| l.assign && !l.assignees.is_empty() && (!n.own_assignees || n.assignees.is_empty()));
+                for a in lane.map_or(&n.assignees, |l| &l.assignees) { match a.kind.as_str() { "expression" => who.extend(self.eval(&ctx, &a.value, &env)?.items()), k => who.push(Value::obj(k, &a.value)) } }
                 who.retain(|v| !v.is_empty());
                 if who.is_empty() { return Err(ExprError::new("This task isn't assigned to anyone")) }
                 let name = if n.name.trim_start().starts_with('=') { self.eval(&ctx, &n.name, &env)?.to_text() } else { n.name.clone() };

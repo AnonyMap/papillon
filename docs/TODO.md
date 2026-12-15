@@ -54,7 +54,6 @@ Order within a section is roughly by value.
 - [ ] Choosing whom each step runs as. Steps run with the rights of whoever moves the process on, and after a timer, of the person who started it
 - [ ] Message events and rule events
 - [ ] Moving running processes to a newer version of their model. They finish on the version they started with
-- [ ] Swim lanes are kept but not drawn
 
 ## Interfaces
 

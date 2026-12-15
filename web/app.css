@@ -218,3 +218,4 @@ label.check { display: flex; gap: 8px; align-items: center; margin: 8px 0; } fie
 .overdue { color: var(--danger, #b42318); font-weight: 600; }
 .flow.exception { stroke-dasharray: 6 4; stroke: #b54708; fill: none; } .card.esc { padding: 10px 12px; margin: 8px 0; }
 .node-box .row.line input.short { width: 90px; flex: none; } .node-box .row.line select { flex: none; width: auto; } .node-box .row.line { white-space: nowrap; }
+.lane-label { font-size: 12px; font-weight: 600; fill: #374151; } .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; vertical-align: middle; } ul.plain { list-style: none; padding: 0; margin: 4px 0; }

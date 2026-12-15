@@ -143,3 +143,29 @@ fn time_limits_survive_editing_a_saved_task() {
     assert_eq!((t.escalations[0].amounts.clone(), t.escalations[0].reassign[0].value.as_str(), t.escalations[0].message.as_str()), (vec![("days".into(), "pv!wait".into())], "g-1", "Late & lost"));
     assert_eq!((t.exceptions[0].to, t.exceptions[0].amounts.clone()), (Some(1), vec![("days".into(), "7".into())]));
 }
+
+#[test]
+fn a_lane_gives_its_tasks_to_its_people() {
+    use papillon_process::model::{blank, parse, write, Assignee, Lane};
+    let who = |v: &str| Assignee { kind: "user".into(), value: v.into() };
+    let lane = Lane { label: "Managers".into(), size: 200, color: "#3B82F6".into(), assign: true, assignees: vec![who("mia")] };
+    let mut task = n(1, "internal.17", &[2]);
+    task.lane = Some(0);
+    let mut own = n(2, "internal.17", &[3]);
+    own.lane = Some(0); own.assignees = vec![who("ola")]; own.own_assignees = true;
+    let m = Model { nodes: vec![n(0, "core.0", &[1]), task, own, n(3, "core.1", &[])], lanes: vec![lane.clone()], ..Default::default() };
+    let h = H::default();
+    let (mut s, mut pvs, _) = go(&m, &h, &[]);
+    assert_eq!(h.tasks.borrow()[0].2, "mia", "a task with no assignees of its own goes to its lane's people");
+    let t = s.tokens[0].clone();
+    eng(&m, &h).finish(&mut s, &mut pvs, &t, Default::default()).unwrap();
+    eng(&m, &h).run(&mut s, &mut pvs);
+    assert_eq!(h.tasks.borrow()[1].2, "ola", "a task that keeps its own assignees ignores the lane");
+    // Lanes survive saving
+    let (_, x) = blank("Lanes", "", "");
+    let mut b = parse(&x).unwrap();
+    b.lanes = vec![lane.clone(), Lane { label: "Staff".into(), size: 160, ..Default::default() }];
+    b.nodes[1].lane = Some(1);
+    let y = parse(&write(&x, &b).unwrap()).unwrap();
+    assert_eq!((y.lanes[0].clone(), y.lanes[1].label.as_str(), y.lanes[1].size, y.nodes[1].lane), (lane, "Staff", 160, Some(1)));
+}
