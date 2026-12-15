@@ -2,6 +2,8 @@
 
 Run `./demo.sh`, then open http://localhost:8080. Every password is `papillon-demo`. Use a private window per person to be signed in as several at once.
 
+For a much larger application, run `./demo.sh advanced` and follow [Building Compliance](COMPLIANCE.md).
+
 ## 1. As someone using an application (10 minutes)
 
 1. Sign in as **ana** and open **Equipment**. Click a card to filter the list. Click a column heading to sort.

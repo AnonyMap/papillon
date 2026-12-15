@@ -96,7 +96,9 @@ class Screen:
         s.c = c; s.status, s.r = c("POST", "/suite/api/screen", k); s.ui = s.r.get("ui") if s.status == 200 else None
     def send(s, label, value=None, node=None, who=None):
         n = find(s.ui, labelled(label) if isinstance(label, str) else label); assert n, f"no component {label}: {json.dumps(s.ui)[:400]}"
-        code, r = (who or s.c)("POST", "/suite/api/event", {"screen": s.r["screen"], "revision": s.r.get("revision", 0), "id": n["#id"], "value": value}, node=node)
+        return s.event(n["#id"], value, node, who)
+    def event(s, id_, value=None, node=None, who=None):
+        code, r = (who or s.c)("POST", "/suite/api/event", {"screen": s.r["screen"], "revision": s.r.get("revision", 0), "id": id_, "value": value}, node=node)
         if code == 200 and r.get("ui"): s.ui = r["ui"]; s.r["revision"] = r.get("revision", 0)
         return code, r
 DEP = "/suite/deployment-management/v2"
@@ -397,6 +399,13 @@ def main():
     c, r = adm("PUT", f"/suite/api/studio/objects/{pm}", {"version": o["version"], "model": m}); check("a process saved from the modeler", c == 200, r)
     c, o = adm("GET", f"/suite/api/studio/objects/{pm}"); check("reads back the same", [(n["name"], [t["to"] for t in n["to"]]) for n in o["model"]["nodes"]] == [("Start", [1]), ("Wait", [2]), ("Tell them", [3]), ("End", [])], o["model"]["nodes"])
     x = Screen(adm, kind="start", model=pm); c, r = x.send("Start"); check("it starts", c == 200 and r.get("done"), r)
+    c, r = adm("POST", S + "objects", {"kind": "interface", "name": "EQ_PickTwo", "app": app, "params": [{"name": "a", "type": "Integer"}, {"name": "b", "type": "Integer"}],
+        "expression": 'a!formLayout(contents: {a!dropdownField(label: "Pick", choiceLabels: {"x", "y"}, choiceValues: {10, 20}, value: ri!a, saveInto: {ri!a, a!save(ri!b, ri!a * 2)}), a!integerField(label: "Twice", value: ri!b, saveInto: ri!b)})'}); assert c == 200, r
+    c, r = adm("POST", S + "objects", {"kind": "processModel", "name": "EQ Pick Two", "app": app}); pk = r["uuid"]; o = adm("GET", S + "objects/" + pk)[1]; m = o["model"]
+    m["pvs"] = [{"name": n, "type": "Integer", "parameter": True, "required": False, "hidden": False, "value": None} for n in ("a", "b")]; m["startForm"] = {"expression": "rule!EQ_PickTwo(a: pv!a, b: pv!b)", "interface": None, "inputs": []}
+    assert adm("PUT", S + "objects/" + pk, {"version": o["version"], "model": m})[0] == 200
+    x = Screen(adm, kind="start", model=pk); x.send("Pick", 2)
+    eq("a start form shows what was just saved into its variables", (find(x.ui, labelled("Pick"))["value"], find(x.ui, labelled("Twice"))["value"]), (20, 40))
 
     section("Task time limits")
     c, r = adm("POST", "/suite/api/studio/objects", {"kind": "processModel", "name": "EQ Approval With Limits", "app": app}); assert c == 200, r
@@ -518,6 +527,9 @@ def main():
         step(4, "core.1", "End", [])])
     p_ = started(people, {}); check("a process makes a group and a user, and changes the user's type", p_["status"] == "completed", p_)
     check("the group exists", any(g["name"] == "Night Shift" for g in adm("GET", "/suite/api/admin/groups")[1]))
+    c, r = adm("POST", S + "objects", {"kind": "group", "name": "Night Shift Medics", "parent": next(g["uuid"] for g in adm("GET", "/suite/api/admin/groups")[1] if g["name"] == "Night Shift")}); check("Designer makes a group inside another", c == 200, r)
+    check("so its members are members of the parent", "<parentUuid>" in adm.raw("GET", f"{S}objects/{r.get('uuid')}/xml")[1].decode() and any(m.get("group") and m.get("id") == r.get("uuid") for g in adm("GET", "/suite/api/admin/groups")[1] if g["name"] == "Night Shift" for m in g.get("members", [])), adm("GET", "/suite/api/admin/groups")[1][:3])
+    eq("a group's parent must be a group", adm("POST", S + "objects", {"kind": "group", "name": "Odd Group", "parent": app})[0], 400)
     eq("a group made with a parent is one of the parent's members", sql_one("select count(*) from pp_group_member m join pp_object p on p.uuid=m.grp join pp_object k on k.uuid=m.member where p.name='Night Shift' and k.name='Night Shift Leads' and m.is_group"), "1")
     zoe = next((u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "zoe"), None)
     check("the user exists as an administrator", zoe and zoe["role"] == "admin" and zoe["email"] == "zoe@example.com", zoe)
@@ -824,6 +836,48 @@ def main():
         check(f"case {page} list", screen.status == 200 and all(label in json.dumps(screen.ui) for label in labels), str(screen.r)[:400])
     violation("a field cannot target both a category and a type", "update appdata.cm_field set categoryid=(select id from appdata.cm_category where name='Buildings') where label='Fault'", "23514", "cm_field_scope")
     violation("a scoped field needs a target", "update appdata.cm_field set categoryid=null where label='Building'", "23514", "cm_field_scope")
+
+
+    section("Building Compliance, the advanced example")
+    r = a.cli("deploy", "import", ROOT / "examples/building-compliance.zip", "--name", "Building Compliance", "--url", a.url, "--key", dk)
+    check("it imports", r.returncode == 0 and "FAILED" not in r.stdout, r.stdout + r.stderr)
+    team = [("carla", "BC Compliance Officers"), ("ivan", "BC Inspectors"), ("sam", "BC Site Managers"), ("mia", "BC Site Managers"), ("erin", "BC Structural Engineers"), ("fred", "BC Fire Safety")]
+    for n, g in team: a.cli("user", "add", n, "--first-name", n.title(), "--last-name", "Test", "--email", f"{n}@example.com", "--group", g, "--password-stdin", stdin="a long password 9\n")
+    check("its sample data loads", sql((ROOT / "examples/building-compliance.sql").read_text()))
+    bc = {n: Client(a, n, "a long password 9") for n, _ in team}
+    task_ = lambda who, name: until(lambda: next((x for x in bc[who]("GET", "/suite/api/tasks")[1] if x["name"] == name), None), 30)
+    for page in ("dashboard", "buildings", "inspections", "findings", "schedule"):
+        x = Screen(bc["carla"], kind="page", site="compliance", page=page); check(f"its {page} page opens", x.status == 200, x.r)
+    check("groups inside groups reach the site, whatever order they were imported in", Screen(bc["erin"], kind="page", site="compliance", page="dashboard").status == 200)
+    seen = lambda who: find(Screen(bc[who], kind="page", site="compliance", page="buildings").ui, lambda v: "totalCount" in v)["totalCount"]
+    eq("a site manager sees only their buildings, a compliance officer sees all", (seen("sam"), seen("mia"), seen("carla")), (3, 3, 6))
+    check("the risk tier comes from the decision table", until(lambda: sql_one("select string_agg(cf_risktier, ',' order by id) from appdata.bc_site") == "High,High,Moderate,High,Moderate,Low", 20), sql_one("select string_agg(cf_risktier, ',' order by id) from appdata.bc_site"))
+    x = Screen(bc["carla"], kind="page", site="compliance", page="schedule")
+    x.send("Building", find(x.ui, labelled("Building"))["choiceLabels"].index("St Agnes Clinic") + 1)
+    gear = find(x.ui, labelled("Equipment"))["choiceLabels"]; check("equipment follows from the building at once", "Boiler (Plant room)" in gear, gear)
+    x.send("Equipment", gear.index("Boiler (Plant room)") + 1); x.send("Requirement", 1); x.send("Date", time.strftime("%Y-%m-%d")); x.send("Inspector", [{"$obj": "user", "id": "ivan"}])
+    c, r = x.send("Schedule"); check("an inspection is scheduled", c == 200 and r.get("done"), r)
+    t_ = task_("ivan", "Carry out the inspection"); check("the inspector gets it", t_)
+    x = Screen(bc["ivan"], kind="task", id=t_["id"])
+    radios = [q for q in re.findall(r'"#id": "([^"]+)"', json.dumps(x.ui)) if find(x.ui, lambda v, q=q: v.get("#id") == q and v.get("#t") == "radioButtonField")]
+    eq("one question per checklist item", len(radios), 4)
+    for i, q in enumerate(radios): x.event(q, 2 if i == 0 else 1)
+    x.send("Add a finding")
+    row_ = find(x.ui, lambda v: v.get("#t") == "gridLayout")["rows"][0]["contents"]
+    x.event(row_[0]["#id"], "Carbon monoxide by the boiler"); x.event(row_[1]["#id"], 4)
+    c, r = x.send("Submit inspection"); check("the inspection is submitted with a critical finding", c == 200 and r.get("done"), r)
+    st_, fs_ = task_("erin", "Structural review"), task_("fred", "Fire safety review"); check("both reviews start at once", st_ and fs_)
+    x = Screen(bc["erin"], kind="task", id=st_["id"]); x.send("Recommendation", 1); x.send("Send recommendation")
+    x = Screen(bc["fred"], kind="task", id=fs_["id"]); x.send("Recommendation", 2); x.send("Reasons", "No CO detection"); c, r = x.send("Send recommendation"); check("and both are sent", c == 200 and r.get("done"), r)
+    check("the building is restricted", until(lambda: sql_one("select status from appdata.bc_site where id=2") == "Restricted", 20), sql_one("select status from appdata.bc_site where id=2"))
+    p_ = task_("sam", "Plan the corrective action"); check("the site manager gets the corrective action", p_)
+    x = Screen(bc["sam"], kind="task", id=p_["id"]); x.send("What will be done", "New flue and detectors"); x.send("Done by", time.strftime("%Y-%m-%d")); x.send("Send for verification")
+    v_ = task_("carla", "Verify the fix"); x = Screen(bc["carla"], kind="task", id=v_["id"]); c, r = x.send("Send it back"); check("sending a fix back needs a note", c == 200 and r.get("problems"), r)
+    x.send("Note", "Photos please"); x.send("Send it back"); p_ = task_("sam", "Plan the corrective action"); check("so it goes back to the site manager", p_)
+    x = Screen(bc["sam"], kind="task", id=p_["id"]); x.send("What will be done", "Photos attached"); x.send("Done by", time.strftime("%Y-%m-%d")); x.send("Send for verification")
+    v_ = task_("carla", "Verify the fix"); x = Screen(bc["carla"], kind="task", id=v_["id"]); x.send("Accept the fix")
+    check("and once accepted the finding is closed", until(lambda: sql_one("select status from appdata.bc_finding where description like 'Carbon monoxide by%'") == "Closed", 20), sql_one("select status from appdata.bc_finding order by id desc limit 1"))
+    eq("no process stopped on an error", sql_one("select count(*) from pp_process p join pp_object o on o.uuid=p.model where o.name like 'BC %' and p.status not in ('completed', 'active')"), "0")
 
     section("Stopping, backup and restore")
     b.cli("configure", "--unattended", "--set", "server.drain-seconds=4"); b.cli("restart")

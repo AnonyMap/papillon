@@ -55,11 +55,14 @@ You need [Podman](https://podman.io) or Docker. The first build takes a few minu
 
 ```sh
 git clone https://github.com/AnonyMap/papillon && cd papillon
-./demo.sh          # start at http://localhost:8080
-./demo.sh stop     # delete everything it made
+./demo.sh            # the simple demo, at http://localhost:8080
+./demo.sh advanced   # the simple demo plus Building Compliance, a much larger application
+./demo.sh stop       # delete everything it made
 ```
 
 It starts PostgreSQL, two nodes and a load balancer, with Equipment Requests, the [Case Management example](docs/CASES.md) and four people. Their password is `papillon-demo`.
+
+`./demo.sh advanced` adds [Building Compliance](docs/COMPLIANCE.md): inspections of the safety equipment in six buildings, findings with deadlines set by their severity, structural and fire reviews that run at once, corrective actions that go back and forth until they're accepted, and certificates. Site managers see only their own buildings. It comes with seven more people and a year and a half of history. It can be added to a running simple demo.
 
 | Sign in as | To see |
 |---|---|

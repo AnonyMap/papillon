@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Starts a complete Papillon to try out: PostgreSQL, two nodes, a load balancer, a sample application and four people.
-#   ./demo.sh          start (or update after changing the code)
-#   ./demo.sh stop     stop and delete everything it made, including its data
+# Starts a complete Papillon to try out: PostgreSQL, two nodes, a load balancer, sample applications and people to sign in as.
+#   ./demo.sh            the simple demo: Equipment Requests and Case Management (or update after changing the code)
+#   ./demo.sh advanced   adds Building Compliance: inspections, findings and certificates for buildings, with its own people
+#   ./demo.sh stop       stop and delete everything it made, including its data
 # It listens on this computer only. PORT=9000 ./demo.sh picks another port.
 # DEMO_NAME and PAPILLON_IMAGE name its containers and image, so two copies can run side by side.
 set -euo pipefail
@@ -10,7 +11,7 @@ E=${CONTAINER_ENGINE:-$(command -v podman || command -v docker)} || { echo "Podm
 PORT=${PORT:-8080} N=${DEMO_NAME:-papillon-demo} PW=papillon-demo IMG=${PAPILLON_IMAGE:-localhost/papillon}
 clean() { $E rm -f $N-lb $N-a $N-b $N-db >/dev/null 2>&1 || true; }
 if [ "${1:-start}" = stop ]; then clean; $E volume rm $N-db >/dev/null 2>&1 || true; $E network rm $N >/dev/null 2>&1 || true; echo "The demo is gone."; exit; fi
-[ "${1:-start}" = start ] || { echo "Use: ./demo.sh [start|stop]"; exit 1; }
+case "${1:-start}" in start|simple) ADVANCED=;; advanced) ADVANCED=1;; *) echo "Use: ./demo.sh [simple|advanced|stop]"; exit 1;; esac
 
 echo "Building Papillon (a few minutes the first time)..."
 log=$(mktemp); $E build -f deploy/Containerfile -t "$IMG" . >"$log" 2>&1 || { tail -30 "$log"; exit 1; }; rm -f "$log"
@@ -24,17 +25,30 @@ ready() { for _ in $(seq 60); do $E exec "$1" papillon health >/dev/null 2>&1 &&
 ready $N-a; ready $N-b
 $E run -d --name $N-lb --network $N -p 127.0.0.1:"$PORT":8080 -v "$PWD/deploy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro,z" docker.io/library/haproxy:3.2-alpine >/dev/null
 
+person() { echo $PW | $E exec -i $N-a papillon user add "$@" --password-stdin >/dev/null; }
 if ! $E exec $N-a papillon user list | grep -q '^ana'; then
   echo "Deploying the sample applications..."
   KEY=$($E exec $N-a papillon key add demo-setup --user admin | grep -oE '\S{30,}' | head -1)
   $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/equipment-requests.zip --name "Equipment Requests" | grep -E "FAILED|COMPLETED"
   $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/case-management.zip --name "Case Management" | grep COMPLETED
-  person() { echo $PW | $E exec -i $N-a papillon user add "$@" --password-stdin >/dev/null; }
   person ana --first-name Ana --last-name Moreau --email ana@example.com --group "EQ Users"
   person ben --first-name Ben --last-name Okafor --email ben@example.com --group "EQ Approvers" --group "EQ Users"
   person dee --first-name Dee --last-name Larsen --email dee@example.com --role designer
   $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/equipment-requests.sql
   $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/case-management.sql
+fi
+if [ -n "$ADVANCED" ] && ! $E exec $N-a papillon user list | grep -q '^carla'; then
+  echo "Deploying Building Compliance..."
+  KEY=$($E exec $N-a papillon key add demo-advanced --user admin | grep -oE '\S{30,}' | head -1)
+  $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/building-compliance.zip --name "Building Compliance" | grep -E "FAILED|COMPLETED"
+  person carla --first-name Carla --last-name Mendes --email carla@example.com --group "BC Compliance Officers"
+  person ivan --first-name Ivan --last-name Petrov --email ivan@example.com --group "BC Inspectors"
+  person nora --first-name Nora --last-name Quinn --email nora@example.com --group "BC Inspectors"
+  person sam --first-name Sam --last-name Adeyemi --email sam@example.com --group "BC Site Managers"
+  person mia --first-name Mia --last-name Novak --email mia@example.com --group "BC Site Managers"
+  person erin --first-name Erin --last-name Walsh --email erin@example.com --group "BC Structural Engineers"
+  person fred --first-name Fred --last-name Lund --email fred@example.com --group "BC Fire Safety"
+  $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/building-compliance.sql >/dev/null
 fi
 cat <<T
 
@@ -47,5 +61,14 @@ Papillon is running at http://localhost:$PORT
   admin        $PW     everything, with the admin console
 
 Case Management (admin): http://localhost:$PORT/suite/sites/cases
-docs/EVALUATE.md has a guided tour. ./demo.sh stop removes it all.
 T
+if $E exec $N-a papillon user list | grep -q '^carla'; then cat <<T
+Building Compliance: http://localhost:$PORT/suite/sites/compliance (docs/COMPLIANCE.md walks through it)
+
+  carla        compliance officer: sees every building, schedules inspections, verifies fixes
+  ivan, nora   inspectors: carry out inspections
+  sam, mia     site managers: see only their own buildings, fix what's found
+  erin, fred   structural engineer and fire safety: review critical findings
+T
+else echo "./demo.sh advanced adds Building Compliance, a much larger example."; fi
+echo "docs/EVALUATE.md has a guided tour. ./demo.sh stop removes it all."
