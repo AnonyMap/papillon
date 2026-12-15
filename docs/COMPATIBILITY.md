@@ -47,6 +47,7 @@ Process steps that run: start, end, AND/OR/XOR gateways, timers, script task, us
 - **Deployments with database scripts, plug-ins or admin console settings are refused**, not partly applied.
 - **Integrations can't call private addresses** unless `integrations.allow-local` is on.
 - **Email is held** until a mail server is set.
+- **Sign-in.** OpenID Connect and LDAP work as in Appian, with authentication groups, account creation and group synchronisation. Groups are matched by name, where Appian matches a group type attribute. SAML isn't built yet. Sign-ins started by the identity provider aren't supported, as in Appian. Wrong directory passwords count towards Papillon's lockout too.
 
 ## Assumptions
 

@@ -40,7 +40,7 @@ with sync_playwright() as p:
     assert zipfile.ZipFile(d.value.path()).namelist(), "the package is empty"; done(f"a package downloads ({d.value.suggested_filename})")
     if not QUICK: g.goto(URL + "/suite/design"); ready(g); studio(g, URL, TAG, shot, done)
     become(g, "Admin")
-    for x in "overview users groups keys processes jobs deployments outbox audit logs settings".split(): g.goto(f"{URL}/suite/admin/{x}"); ready(g); expect(g.locator("h1")).to_be_visible()
+    for x in "overview users groups signin keys processes jobs deployments outbox audit logs settings".split(): g.goto(f"{URL}/suite/admin/{x}"); ready(g); expect(g.locator("h1")).to_be_visible()
     shot(g, "admin"); done("every admin page opens")
     phone = page(b.new_context(viewport={"width": 390, "height": 844}), "phone"); phone.goto(URL + "/"); assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"), "the first page is wider than a phone"; shot(phone, "phone-landing")
     phone.goto(URL + "/suite/?as=ana"); ready(phone); phone.get_by_role("link", name="Equipment").click(); expect(phone.locator("table")).to_be_visible(); assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"); shot(phone, "phone"); done("it fits a phone")

@@ -14,7 +14,10 @@ Order within a section is roughly by value.
 ## Operations
 
 - [ ] TLS to PostgreSQL
-- [ ] Single sign-on: SAML, OpenID Connect, LDAP
+- [ ] SAML single sign-on. OpenID Connect and LDAP work
+- [ ] Two-step verification for Papillon's own passwords. People who sign in through a provider get whatever it asks for
+- [ ] Warning people five minutes before an idle session ends, as Appian does
+- [ ] A trusted certificate authority for LDAP and OpenID providers with private certificates
 - [ ] Database scripts, plug-ins and admin console settings in deployments
 - [ ] Comparing two environments, and deploying straight from one to another
 - [ ] Apply the Kubernetes manifests to a real cluster, then a Helm chart or operator
@@ -43,6 +46,8 @@ Order within a section is roughly by value.
 
 ## Processes
 
+- [ ] Starting a process when an email arrives
+- [ ] A business calendar: working days, hours and holidays, and the `cal…` functions that use it
 - [ ] The remaining smart services: documents, groups and users, PDF and Word generation, and more
 - [ ] Join settings on OR gateways, and on steps with several incoming flows
 - [ ] Choosing whom each step runs as. Steps run with the rights of whoever moves the process on, and after a timer, of the person who started it
@@ -72,6 +77,10 @@ Order within a section is roughly by value.
 - [ ] Expressions for a site's name, and the remaining site settings
 - [ ] Importing a table's structure from an existing database
 - [ ] Two people editing at once. Today the second save is refused
+
+## Case management
+
+- [ ] A case management application, like Appian's Case Management Studio: case types and categories, a workspace for case workers, a control panel for case managers, reusable task blocks, service levels, routing, and cases from email. Built from ordinary Papillon objects
 
 ## Probably never
 

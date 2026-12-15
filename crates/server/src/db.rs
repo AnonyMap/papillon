@@ -4,7 +4,7 @@ pub use postgres::{Conn, Pool};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::*;
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {

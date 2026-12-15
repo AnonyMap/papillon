@@ -17,6 +17,7 @@ echo "== Rust tests"; cargo test --workspace --quiet
 echo "== Expression editing"; node --test tests/ | grep -E "^. (pass|fail) "
 echo "== End to end"; cargo build --quiet; python3 tests/e2e.py
 [ "${1:-}" = quick ] && exit
+echo "== Single sign-on, with Keycloak and OpenLDAP"; python3 tests/sso.py
 echo "== Browser"
 export DEMO_NAME=papillon-test PORT=${PORT:-18095}; trap './demo.sh stop >/dev/null' EXIT; ./demo.sh stop >/dev/null; ./demo.sh >/dev/null
 browser_image

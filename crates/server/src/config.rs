@@ -19,7 +19,13 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("db.pool", "16", "Most database connections per node"),
     ("node.name", "", "Name of this node. Defaults to the host name"),
     ("node.roles", "web,engine", "What this node does: web, engine, or both"),
-    ("session.hours", "8", "Hours before people must sign in again"),
+    ("session.hours", "8", "Hours before people must sign in again, however active they are"),
+    ("session.idle-minutes", "65", "Minutes without activity before people must sign in again"),
+    ("session.admin-idle-minutes", "65", "The same, for administrators"),
+    ("login.passwords", "true", "Show the username and password form. false shows only the single sign-on buttons, and /suite/?signin=native still has the form"),
+    ("login.max-failures", "5", "Failed sign-ins before an account is locked for a while"),
+    ("login.lockout-minutes", "15", "How long a locked account stays locked"),
+    ("password.min-length", "10", "Shortest password that Papillon accepts. At least 8"),
     ("log.dir", "logs", "Log folder, relative to PAPILLON_HOME"),
     ("log.stdout", "true", "Also write the server log to standard output"),
     ("upload.max-mb", "75", "Largest upload"),
@@ -70,7 +76,7 @@ impl Topology {
 }
 impl Config {
     pub fn home() -> PathBuf { std::env::var_os("PAPILLON_HOME").map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default().join("run")) }
-    pub fn load() -> Result<Self> { Self::from_dir(&Self::home()) }
+    pub fn load() -> Result<Self> { let c = Self::from_dir(&Self::home())?; crate::auth::configure(&c); Ok(c) }
     pub fn from_dir(home: &Path) -> Result<Self> {
         let mut map: BTreeMap<String, String> = SETTINGS.iter().map(|(k, d, _)| (k.to_string(), d.to_string())).collect();
         for f in ["custom.properties", "passwords.properties"] {
@@ -90,7 +96,8 @@ impl Config {
         let c = Config { home: home.into(), map, topology };
         for k in ["server.port", "db.port", "smtp.port"] { c.get(k).parse::<u16>().with_context(|| format!("{k} must be a port number"))?; }
         if c.int("db.pool") < 4 { bail!("db.pool must be at least 4") }
-        for k in ["db.pool", "session.hours", "upload.max-mb"] { if c.int(k) < 1 { bail!("{k} must be a whole number above 0") } }
+        for k in ["db.pool", "session.hours", "upload.max-mb", "session.idle-minutes", "session.admin-idle-minutes", "login.max-failures", "login.lockout-minutes"] { if c.int(k) < 1 { bail!("{k} must be a whole number above 0") } }
+        if c.int("password.min-length") < 8 { bail!("password.min-length must be at least 8") }
         if let Some(b) = c.get("node.roles").split(',').find(|r| !matches!(r.trim(), "web" | "engine")) { bail!("node.roles: unknown role “{b}”. Use web, engine or both") }
         Ok(c)
     }

@@ -1,6 +1,6 @@
 // Admin console, for whoever runs the servers.
 import { fill, h, api, shell, where, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, icon, act } from './core.js';
-const enc = encodeURIComponent, PAGES = { overview: 'Overview', users: 'Users', groups: 'Groups', keys: 'API keys', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
+const enc = encodeURIComponent, PAGES = { overview: 'Overview', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
 export async function open([p = 'overview', x]) {
   const f = V[p]; if (!f) throw new Error('There is no such page.');
   const body = await f(x);
@@ -28,6 +28,42 @@ const V = {
     const set = async (g, id, group, remove) => { await api('POST', `admin/groups/${enc(g)}/members`, { id, group, remove }); reload(); };
     const add = g => { const q = input('', { placeholder: 'Type a name' }), out = h('div', { class: 'pal' }), d = dialog('Add to ' + g.name, [field('Person or group', q), out]); q.oninput = act(async () => { const r = q.value ? await api('GET', 'people?q=' + enc(q.value)) : []; fill(out, ...r.map(x => h('button', { type: 'button', onclick: act(async () => { await set(g.uuid, x.id, x.$obj === 'group'); d.close(); }) }, icon(x.$obj === 'group' ? 'users' : 'user'), x.label))); }); q.focus(); };
     return [head('Groups', 'Members are kept per environment: importing a package adds members but never removes any.'), table(['Group', 'Members', ''], l.map(g => [h('div', {}, h('strong', {}, g.name), h('div', { class: 'muted' }, g.description)), h('div', { class: 'row' }, g.members.map(m => h('span', { class: 'chip' }, icon(m.group ? 'users' : 'user'), m.label, h('button', { type: 'button', 'aria-label': `Remove ${m.label}`, onclick: act(() => set(g.uuid, m.id, m.group, true)) }, icon('times'))))), btn('Add', () => add(g), 'small')]))];
+  },
+  async signin() {
+    const [d, groups] = await Promise.all([api('GET', 'admin/idps'), api('GET', 'admin/groups')]), p = d.policy, gname = id => groups.find(g => g.uuid === id)?.name || id;
+    const kinds = { oidc: 'OpenID Connect', ldap: 'LDAP directory' };
+    const edit = (x, kind = x.kind) => {
+      const c = x?.config || {}, f = {}, t = (k, label, hint, dflt = '', p = {}) => { f[k] = input(c[k] ?? dflt, p); return field(label, f[k], hint); }, on = (k, label, dflt) => { f[k] = h('input', { type: 'checkbox', checked: c[k] ?? dflt }); return h('label', { class: 'check' }, f[k], ' ', label); };
+      const name = input(x?.name || ''), secret = input('', { type: 'password', autocomplete: 'new-password', placeholder: x?.hasSecret ? 'Unchanged' : '' }), enabled = h('input', { type: 'checkbox', checked: x ? x.enabled : true });
+      const auth = select([['', 'None: anyone it vouches for, who has no other'], ...groups.map(g => [g.uuid, g.name])], c.authGroup || '');
+      const managed = h('div', { class: 'checks' }, groups.map(g => h('label', { class: 'check' }, h('input', { type: 'checkbox', value: g.uuid, checked: (c.managedGroups || []).includes(g.uuid) }), ' ', g.name)));
+      const body = kind === 'oidc' ? [
+        h('p', { class: 'muted' }, 'Register Papillon with your provider as a web application, with this redirect address:'), h('p', { class: 'out code' }, d.callback),
+        t('issuer', 'Issuer', 'Its discovery document is read from here, plus /.well-known/openid-configuration', '', { placeholder: 'https://login.example.com/realms/staff' }), t('clientId', 'Client ID'), field('Client secret', secret, 'Stored encrypted. Leave empty for a public client'),
+        t('scopes', 'Scopes', 'Must start with openid', 'openid profile email'), t('usernameClaim', 'Username claim', 'Matched to Papillon usernames. preferred_username, email or upn are common', 'preferred_username'),
+        h('div', { class: 'two' }, t('firstNameClaim', 'First name claim', '', 'given_name'), t('lastNameClaim', 'Last name claim', '', 'family_name')), t('emailClaim', 'Email claim', '', 'email'), t('groupsClaim', 'Groups claim', 'A list of group names. Leave empty to manage groups by hand'),
+        on('useUserInfo', 'Also read the user info endpoint', false), on('endSession', 'Sign out at the provider too, when it offers that. Register ' + d.signOutTo + ' as a sign-out address', true)]
+      : [t('url', 'Address', 'ldaps:// is encrypted. ldap:// needs StartTLS, except on this machine', '', { placeholder: 'ldaps://ldap.example.com' }), on('startTls', 'Use StartTLS', false),
+        t('bindDn', 'Papillon’s own account', 'Used to look people up. Leave empty if the directory allows anonymous searches', '', { placeholder: 'cn=papillon,ou=services,dc=example,dc=com' }), field('Its password', secret, 'Stored encrypted'),
+        t('baseDn', 'Where people are', '', '', { placeholder: 'ou=people,dc=example,dc=com' }), t('filter', 'Filter', 'Active Directory: (sAMAccountName={username})', '(uid={username})'),
+        h('div', { class: 'two' }, t('usernameAttribute', 'Username attribute', '', 'uid'), t('emailAttribute', 'Email attribute', '', 'mail')), h('div', { class: 'two' }, t('firstNameAttribute', 'First name attribute', '', 'givenName'), t('lastNameAttribute', 'Last name attribute', '', 'sn')),
+        t('groupsAttribute', 'Groups attribute', 'Usually memberOf. Each group’s first part, such as its cn, is matched to Papillon group names')];
+      dialog(x ? 'Edit ' + x.name : 'Add ' + kinds[kind], [field('Name', name, 'People see “Sign in with” this name'), ...body,
+        field('Authentication group', auth, 'Its members sign in only through this provider. Keep one administrator outside every authentication group'),
+        on('createUsers', 'Create an account the first time someone signs in. They need a username, first name, last name and email', false),
+        h('fieldset', {}, h('legend', {}, 'Groups it manages'), h('p', { class: 'muted small' }, 'Each sign-in adds or removes these groups to match what the provider says. Other groups are left alone.'), managed),
+        h('label', { class: 'check' }, enabled, ' Turned on')],
+      [['Cancel', () => {}], ['Save', async () => {
+        const config = Object.fromEntries(Object.entries(f).map(([k, e]) => [k, e.type === 'checkbox' ? e.checked : e.value.trim()]));
+        config.authGroup = auth.value; config.managedGroups = [...managed.querySelectorAll('input:checked')].map(e => e.value);
+        await api(x ? 'PUT' : 'POST', 'admin/idps' + (x ? '/' + enc(x.id) : ''), { kind, name: name.value, enabled: enabled.checked, config, secret: secret.value }); reload();
+      }, 'primary']], 'mid');
+    };
+    const test = x => { const u = input(), pw = input('', { type: 'password', autocomplete: 'off' }), out = h('p', { class: 'out', role: 'status' }); dialog('Test ' + x.name, [x.kind === 'ldap' && [field('Username to look up', u), field('Their password', pw, 'Optional. Checks it without signing in')], out], [['Close', () => {}], ['Test', async () => { out.textContent = 'Testing…'; try { out.textContent = (await api('POST', `admin/idps/${enc(x.id)}/test`, { username: u.value, password: pw.value })).message; } catch (e) { out.textContent = e.message; } return false; }, 'primary']]); };
+    return [head('Sign-in', 'How people prove who they are. Papillon keeps its own passwords, and can also use OpenID Connect providers and LDAP directories.', btn('Add OpenID Connect', () => edit(null, 'oidc'), 'primary'), btn('Add LDAP directory', () => edit(null, 'ldap'))),
+      table(['Identity provider', 'Kind', 'Authentication group', 'Creates accounts', ''], d.providers.map((x, i) => [h('div', {}, h('strong', {}, x.name), !x.enabled && h('span', { class: 'muted' }, ' (off)')), kinds[x.kind], x.config.authGroup ? gname(x.config.authGroup) : h('span', { class: 'muted' }, 'None'), x.config.createUsers ? 'Yes' : 'No',
+        h('div', { class: 'row' }, btn('Edit', () => edit(x)), btn('Test', () => test(x)), i > 0 && btn('Move up', async () => { await api('POST', `admin/idps/${enc(x.id)}/up`); reload(); }), btn('Delete', async () => { if (await confirmBox(`Delete ${x.name}?`, 'People in its authentication group can’t sign in until another provider or a password is set up for them.', 'Delete')) { await api('DELETE', 'admin/idps/' + enc(x.id)); reload(); } }))]), 'No identity providers. Everyone uses a Papillon password.'),
+      h('section', { class: 'block' }, h('h2', {}, 'Rules'), kv([['Password form', p.passwords ? 'Shown' : 'Hidden. /suite/?signin=native shows it'], ['Shortest password', `${p.minPassword} characters`], ['Locked after', `${p.maxFailures} failed attempts, for ${p.lockoutMinutes} minutes`], ['Signed out after', `${p.idle} idle minutes (administrators ${p.adminIdle}), and after ${p.hours} hours in any case`]]), h('p', { class: 'muted' }, 'Change these with the login.*, password.* and session.* settings. A directory or provider applies its own password rules to its people.'))];
   },
   async keys() {
     const l = await api('GET', 'admin/keys');

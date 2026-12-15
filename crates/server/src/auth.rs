@@ -10,14 +10,28 @@ use std::collections::HashSet;
 
 pub fn token() -> String { format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple()) }
 pub fn sha(s: &str) -> String { Sha256::digest(s).iter().map(|b| format!("{b:02x}")).collect() }
+
+/// The sign-in rules from the configuration. `configure` sets them when a node starts.
+#[derive(Clone, Debug)]
+pub struct Policy { pub min_password: usize, pub max_failures: i64, pub lockout_minutes: i32, pub hours: i32, pub idle: i32, pub admin_idle: i32 }
+impl Default for Policy { fn default() -> Self { Policy { min_password: 10, max_failures: 5, lockout_minutes: 15, hours: 8, idle: 65, admin_idle: 65 } } }
+static POLICY: std::sync::OnceLock<Policy> = std::sync::OnceLock::new();
+pub fn configure(c: &crate::config::Config) {
+    let n = |k: &str| c.int(k) as i32;
+    crate::sso::set_key(c.get("secret.key"));
+    let _ = POLICY.set(Policy { min_password: c.int("password.min-length") as usize, max_failures: c.int("login.max-failures") as i64, lockout_minutes: n("login.lockout-minutes"), hours: n("session.hours"), idle: n("session.idle-minutes"), admin_idle: n("session.admin-idle-minutes") });
+}
+pub fn policy() -> Policy { POLICY.get().cloned().unwrap_or_default() }
+
 pub fn hash_password(p: &str) -> Result<String> {
-    if p.chars().count() < 10 { bail!("Use a password with at least 10 characters") }
+    let min = policy().min_password;
+    if p.chars().count() < min { bail!("Use a password with at least {min} characters") }
     Ok(argon2::Argon2::default().hash_password(p.as_bytes(), &SaltString::generate(&mut OsRng)).map_err(|e| anyhow::anyhow!("{e}"))?.to_string())
 }
 fn verify(p: &str, h: Option<&str>) -> bool {
     // Do the same work for unknown users, so timing doesn't reveal who exists
     static DUMMY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let d = DUMMY.get_or_init(|| hash_password("no such person here").unwrap());
+    let d = DUMMY.get_or_init(|| argon2::Argon2::default().hash_password(b"no such person here", &SaltString::generate(&mut OsRng)).unwrap().to_string());
     PasswordHash::new(h.unwrap_or(d)).is_ok_and(|x| argon2::Argon2::default().verify_password(p.as_bytes(), &x).is_ok()) && h.is_some()
 }
 
@@ -40,23 +54,39 @@ pub fn load(c: &mut Conn, name: &str) -> Result<Option<User>> {
     Ok(Some(User { name: if full.is_empty() { username.clone() } else { full }, username, role: r.get(3), must_change: r.get(4), groups }))
 }
 
-pub enum Login { Ok { token: String, csrf: String, user: User }, Wrong, Locked }
-pub fn login(c: &mut Conn, name: &str, pw: &str, ip: &str, hours: u64) -> Result<Login> {
-    let fails: i64 = c.query_one("select count(*) from pp_login where not ok and at > now() - interval '15 minutes' and (lower(username)=lower($1) or (ip=$2 and $2 <> ''))", &[&name, &ip])?.get(0);
-    let mine: i64 = c.query_one("select count(*) from pp_login where not ok and at > now() - interval '15 minutes' and lower(username)=lower($1)", &[&name])?.get(0);
-    if mine >= 5 || fails >= 50 { return Ok(Login::Locked) }
-    let row = c.query_opt("select password from pp_user where lower(username)=lower($1) and active", &[&name])?;
-    let ok = verify(pw, row.as_ref().and_then(|r| r.get::<_, Option<String>>(0)).as_deref());
+pub enum Login { Ok { token: String, csrf: String, user: User }, Wrong, Locked, Elsewhere(String) }
+/// Checks a username and password: against Papillon's own passwords, or against the directory
+/// that this person signs in with. A successful check starts a session.
+pub fn login(c: &mut Conn, name: &str, pw: &str, ip: &str) -> Result<Login> {
+    let p = policy();
+    let since = "at > now() - make_interval(mins => $3)";
+    let fails: i64 = c.query_one(&format!("select count(*) from pp_login where not ok and {since} and (lower(username)=lower($1) or (ip=$2 and $2 <> ''))"), &[&name, &ip, &p.lockout_minutes])?.get(0);
+    let mine: i64 = c.query_one(&format!("select count(*) from pp_login where not ok and {since} and lower(username)=lower($1) and $2=$2"), &[&name, &ip, &p.lockout_minutes])?.get(0);
+    if mine >= p.max_failures || fails >= p.max_failures * 10 { return Ok(Login::Locked) }
+    let ok = match crate::sso::password(c, name, pw)? {
+        crate::sso::Pass::Local => { let row = c.query_opt("select password from pp_user where lower(username)=lower($1) and active", &[&name])?; verify(pw, row.as_ref().and_then(|r| r.get::<_, Option<String>>(0)).as_deref()) }
+        crate::sso::Pass::Checked(ok) => ok,
+        // Not a failed attempt: the password was never checked
+        crate::sso::Pass::Elsewhere(idp) => return Ok(Login::Elsewhere(idp)),
+    };
     c.execute("insert into pp_login(username,ip,ok) values ($1,$2,$3)", &[&name, &ip, &ok])?;
     if !ok { return Ok(Login::Wrong) }
     c.execute("delete from pp_login where lower(username)=lower($1) and not ok", &[&name])?;
-    let user = load(c, name)?.expect("just checked");
-    let (token, csrf) = (token(), token());
-    c.execute("insert into pp_session values ($1,$2,$3, now() + make_interval(hours => $4))", &[&sha(&token), &user.username, &csrf, &(hours as i32)])?;
+    let Some(user) = load(c, name)? else { return Ok(Login::Wrong) };
+    let (token, csrf) = start(c, &user, None)?;
     Ok(Login::Ok { token, csrf, user })
 }
+/// Starts a session. `idp` is the provider and ID token to sign out of with it, if any.
+pub fn start(c: &mut Conn, user: &User, idp: Option<(&str, &str)>) -> Result<(String, String)> {
+    let (token, csrf) = (token(), token());
+    c.execute("insert into pp_session(hash,username,csrf,expires,idp,id_token) values ($1,$2,$3, now() + make_interval(hours => $4),$5,$6)", &[&sha(&token), &user.username, &csrf, &policy().hours, &idp.map(|x| x.0), &idp.map(|x| x.1)])?;
+    Ok((token, csrf))
+}
+/// The person a session belongs to, unless it has expired or sat unused too long.
 pub fn session(c: &mut Conn, token: &str) -> Result<Option<(User, String)>> {
-    let Some(r) = c.query_opt("select username, csrf from pp_session where hash=$1 and expires > now()", &[&sha(token)])? else { return Ok(None) };
+    let p = policy();
+    let Some(r) = c.query_opt("select s.username, s.csrf, s.seen < now() - interval '30 seconds' from pp_session s join pp_user u on lower(u.username)=lower(s.username) where s.hash=$1 and s.expires > now() and s.seen > now() - make_interval(mins => case when u.role='admin' then $2::int else $3::int end)", &[&sha(token), &p.admin_idle, &p.idle])? else { return Ok(None) };
+    if r.get(2) { c.execute("update pp_session set seen=now() where hash=$1", &[&sha(token)])?; }
     let csrf: String = r.get(1);
     Ok(load(c, r.get(0))?.map(|u| (u, csrf)))
 }

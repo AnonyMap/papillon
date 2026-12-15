@@ -56,6 +56,40 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             }
             note("group-change", &format!("{g} {j}")); ok()
         }
+        ("GET", ["idps"]) => {
+            let l = crate::sso::all(&mut c, app.cfg.get("secret.key"))?;
+            let p = auth::policy();
+            js(json!({ "providers": l.iter().map(|i| json!({ "id": i.id, "kind": i.kind, "name": i.name, "enabled": i.enabled, "config": i.cfg, "hasSecret": i.secret.is_some() })).collect::<Vec<_>>(),
+                "callback": format!("{}/suite/auth/oidc/callback", r.base(app)), "signOutTo": format!("{}/suite/", r.base(app)),
+                "policy": { "passwords": app.cfg.on("login.passwords"), "minPassword": p.min_password, "maxFailures": p.max_failures, "lockoutMinutes": p.lockout_minutes, "hours": p.hours, "idle": p.idle, "adminIdle": p.admin_idle } }))
+        }
+        ("POST", ["idps"]) | ("PUT", ["idps", _]) => {
+            let j = r.json()?;
+            let kind = j["kind"].as_str().unwrap_or("");
+            if !matches!(kind, "oidc" | "ldap") { bail!("Choose OpenID Connect or LDAP") }
+            let name = j["name"].as_str().unwrap_or("").trim().to_string();
+            if name.is_empty() { bail!("Give it a name. People see it on the sign-in page") }
+            let cfg = j["config"].clone();
+            let s = |k: &str| cfg[k].as_str().unwrap_or("").trim().to_string();
+            if kind == "oidc" && (s("issuer").is_empty() || s("clientId").is_empty()) { bail!("An OpenID provider needs its issuer address and a client ID") }
+            if kind == "ldap" && (s("url").is_empty() || s("baseDn").is_empty()) { bail!("A directory needs its address and where to look for people") }
+            if !s("filter").is_empty() && !s("filter").contains("{username}") { bail!("The filter must contain {{username}}") }
+            for g in cfg["managedGroups"].as_array().into_iter().flatten().chain(std::iter::once(&cfg["authGroup"])).filter_map(|g| g.as_str()).filter(|g| !g.is_empty()) {
+                if c.query_opt("select 1 from pp_object where uuid=$1 and kind='group' and not deleted", &[&g])?.is_none() { bail!("There's no group with the ID {g}") }
+            }
+            let secret = match j["secret"].as_str() { Some(x) if !x.is_empty() => Some(auth::encrypt(app.cfg.get("secret.key"), x)?), _ => None };
+            let id = match seg { ["idps", id] => id.to_string(), _ => uuid::Uuid::new_v4().to_string() };
+            c.execute("insert into pp_idp(id,kind,name,enabled,config,secret,position) values ($1,$2,$3,$4,$5,$6,(select coalesce(max(position),0)+1 from pp_idp)) on conflict (id) do update set name=$3, enabled=$4, config=$5, secret=coalesce($6, pp_idp.secret)",
+                &[&id, &kind, &name, &(j["enabled"] != false), &cfg, &secret])?;
+            note("identity-provider-change", &name); js(json!({ "id": id }))
+        }
+        ("POST", ["idps", id, "test"]) => {
+            let j = r.json()?;
+            let i = crate::sso::all(&mut c, app.cfg.get("secret.key"))?.into_iter().find(|i| i.id == *id).context("Save it first")?;
+            js(json!({ "message": crate::sso::test(&i, j["username"].as_str().unwrap_or(""), j["password"].as_str().unwrap_or(""))? }))
+        }
+        ("POST", ["idps", id, "up"]) => { c.execute("with o as (select id, row_number() over (order by position, name) * 2 as n from pp_idp) update pp_idp p set position = case when p.id=$1 then o.n - 3 else o.n end from o where o.id=p.id", &[id])?; ok() }
+        ("DELETE", ["idps", id]) => { c.execute("delete from pp_idp where id=$1", &[id])?; c.execute("update pp_user set idp=null where idp=$1", &[id])?; note("identity-provider-delete", id); ok() }
         ("GET", ["keys"]) => js(json!(c.query("select id,name,username,created_at,last_used from pp_api_key order by created_at desc", &[])?.iter().map(|x| json!({ "id": x.get::<_, String>(0), "name": x.get::<_, String>(1), "username": x.get::<_, String>(2), "createdAt": x.get::<_, Time>(3), "lastUsed": x.get::<_, Option<Time>>(4) })).collect::<Vec<_>>())),
         ("POST", ["keys"]) => { let j = r.json()?; let k = add_key(&mut c, j["name"].as_str().unwrap_or(""), j["username"].as_str().unwrap_or(""))?; note("api-key-create", j["name"].as_str().unwrap_or("")); js(json!({ "key": k })) }
         ("DELETE", ["keys", id]) => { c.execute("delete from pp_api_key where id=$1", &[id])?; note("api-key-delete", id); ok() }

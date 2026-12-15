@@ -52,6 +52,19 @@ Environment variables win over files: `db.host` is `PAPILLON_DB_HOST`. Adding `_
 
 **`secret.key` must be the same on every node.** It encrypts stored credentials. Keep a copy away from the database backup.
 
+## Sign-in
+
+Papillon keeps its own passwords, and can also use identity providers. Add them in the admin console under **Sign-in**, much as in Appian's admin console:
+
+- **OpenID Connect**, for Entra ID, Okta, Google, Keycloak, Auth0 and others. Register Papillon as a web application with the redirect address the dialog shows. Papillon reads the provider's discovery document, uses the authorization code flow with PKCE, and checks every ID token's signature, issuer, audience, expiry and nonce. Signing out also signs out at the provider when it offers that.
+- **LDAP**, for Active Directory and OpenLDAP. Papillon looks the person up with its own account, then checks their password by signing in to the directory as them. Use `ldaps://` or StartTLS.
+
+For each provider you choose how claims or attributes map to usernames, names and email, whether to create accounts the first time someone signs in, and which groups it keeps in step with what it says about each person. Groups match by name. Groups it doesn't manage are never changed.
+
+**Authentication groups.** Members of a provider's authentication group can only sign in through that provider. Without one, a provider vouches for anyone whose username matches, including administrators. Set one for each provider, and keep one administrator outside them all. That administrator can always sign in with a password at `/suite/?signin=native`, even with `login.passwords=false`.
+
+The rules for Papillon's own passwords are settings: `password.min-length`, `login.max-failures`, `login.lockout-minutes`, `session.idle-minutes` (and `session.admin-idle-minutes`) and `session.hours`. Directories and providers apply their own password rules. `tests/sso.py` runs all of this against Keycloak and OpenLDAP.
+
 ## Before real use
 
 - Put TLS in front and set `server.url=https://...`, which makes cookies HTTPS-only.

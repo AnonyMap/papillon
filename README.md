@@ -35,6 +35,7 @@ Papillon runs business applications made of forms, records, tasks and processes.
 | **Processes** | User tasks, gateways, timers, subprocesses and record writes. Running processes survive restarts. One that fails stops at that step, and continues when someone has fixed the cause. |
 | **Packages** | Imports Appian ZIP packages and exports them again. Objects you didn't change come back byte for byte. |
 | **Deployment** | Inspect, import and export from the command line, or through an API with the addresses and fields that Appian documents. |
+| **Sign-in** | Single sign-on through OpenID Connect (Entra ID, Okta, Google, Keycloak…) and LDAP directories, with authentication groups, accounts created on first sign-in, and groups kept in step. Password lockout and idle timeouts. |
 | **Operations** | Any number of interchangeable nodes, rolling restarts, health checks, Prometheus metrics, audit logs, backup and restore. |
 
 <table>

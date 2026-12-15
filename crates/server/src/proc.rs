@@ -147,4 +147,4 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
     }
 }
 /// Housekeeping that every engine node may do.
-pub fn cleanup(c: &mut Conn) -> Result<()> { c.batch_execute("delete from pp_session where expires < now(); delete from pp_ui where expires < now(); delete from pp_login where at < now() - interval '90 days';")?; Ok(()) }
+pub fn cleanup(c: &mut Conn) -> Result<()> { c.batch_execute("delete from pp_session where expires < now(); delete from pp_auth_state where expires < now(); delete from pp_ui where expires < now(); delete from pp_login where at < now() - interval '90 days';")?; Ok(()) }

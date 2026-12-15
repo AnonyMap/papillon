@@ -17,6 +17,16 @@ create table if not exists pp_user (username text primary key, password text, fi
 create unique index if not exists pp_user_lower on pp_user(lower(username));
 create table if not exists pp_group_member (grp text not null, member text not null, is_group boolean not null, primary key (grp, member, is_group));
 create table if not exists pp_session (hash text primary key, username text not null references pp_user on delete cascade, csrf text not null, expires timestamptz not null);
+alter table pp_session add column if not exists seen timestamptz not null default now();
+-- The identity provider a session came from, to sign out there too
+alter table pp_session add column if not exists idp text;
+alter table pp_session add column if not exists id_token text;
+-- Which identity provider made this account, if any
+alter table pp_user add column if not exists idp text;
+-- Identity providers: OpenID Connect and LDAP. The secret is encrypted with secret.key
+create table if not exists pp_idp (id text primary key, kind text not null check (kind in ('oidc','ldap')), name text not null, position int not null default 0, enabled boolean not null default true, config jsonb not null, secret bytea);
+-- Sign-ins on their way through an OpenID provider
+create table if not exists pp_auth_state (hash text primary key, idp text not null, verifier text not null, nonce text not null, back text not null, expires timestamptz not null);
 create table if not exists pp_login (username text not null, ip text not null, ok boolean not null, at timestamptz not null default now());
 create index if not exists pp_login_at on pp_login(at);
 create table if not exists pp_api_key (id text primary key, name text not null, hash text not null unique, username text not null references pp_user on delete cascade, created_at timestamptz not null default now(), last_used timestamptz);

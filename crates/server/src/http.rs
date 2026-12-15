@@ -24,7 +24,7 @@ impl Req {
     pub fn json(&self) -> Result<J> { if self.body.is_empty() { return Ok(json!({})) } serde_json::from_slice(&self.body).map_err(|e| anyhow!(Http(400, format!("The request isn't valid JSON: {e}")))) }
     pub fn q(&self, k: &str) -> Option<String> { query(&self.query).into_iter().find(|(a, _)| a == k).map(|x| x.1) }
     fn part(&self, n: &str) -> Option<&Part> { self.parts.iter().find(|p| p.name == n) }
-    fn base(&self, app: &App) -> String { let u = app.cfg.get("server.url"); if u.is_empty() { format!("http://{}", self.header("host")) } else { u.trim_end_matches('/').into() } }
+    pub fn base(&self, app: &App) -> String { let u = app.cfg.get("server.url"); if u.is_empty() { format!("http://{}", self.header("host")) } else { u.trim_end_matches('/').into() } }
 }
 pub fn unescape(s: &str, plus: bool) -> String {
     let b = s.as_bytes(); let (mut o, mut i) = (vec![], 0);
@@ -95,6 +95,9 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         ["metrics"] => return metrics(app),
         ["suite", "static", f] => return WEB.iter().find(|w| w.0 == *f).map(|w| Resp::bytes(w.1, w.2.into()).with("cache-control", "no-cache")).map_or_else(|| deny(404, "Not found"), Ok),
         ["suite", "api", "login"] if r.method == Method::POST => return sign_in(app, r),
+        ["suite", "api", "login", "options"] if get => return Ok(Resp::json(crate::sso::options(&mut app.pool.get()?, app.cfg.on("login.passwords"))?)),
+        #[cfg(not(target_arch = "wasm32"))]
+        ["suite", "auth", rest @ ..] if get => return crate::sso::route(app, r, rest),
         ["suite", "deployment-management", v, rest @ ..] => return deployments(app, r, v, rest),
         ["suite", "webapi", rest @ ..] => return web_api(app, r, &rest.join("/")),
         ["suite", "api", ..] => {}
@@ -108,12 +111,23 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
     let ok = || Ok(Resp::json(json!({ "ok": true })));
     match (r.method.as_str(), rest) {
         ("GET", ["me"]) => Ok(Resp::json(json!({ "user": u, "csrf": csrf, "version": env!("CARGO_PKG_VERSION") }))),
-        ("POST", ["logout"]) => { if let Some(t) = cookie(r) { app.pool.get()?.execute("delete from pp_session where hash=$1", &[&auth::sha(&t)])?; } Ok(Resp::json(json!({ "ok": true })).with("set-cookie", "papillon_session=; Path=/suite; Max-Age=0")) }
+        ("POST", ["logout"]) => {
+            let mut c = app.pool.get()?;
+            let mut away: Option<String> = None;
+            if let Some(t) = cookie(r) {
+                // Signing out of Papillon also signs out of the identity provider, when it offers that
+                #[cfg(not(target_arch = "wasm32"))]
+                { away = crate::sso::sign_out(app, r, &mut c, &t).unwrap_or_else(|e| { app.log.warn(&format!("signing out at the identity provider: {e:#}")); None }); }
+                c.execute("delete from pp_session where hash=$1", &[&auth::sha(&t)])?;
+            }
+            Ok(Resp::json(json!({ "ok": true, "redirect": away })).with("set-cookie", "papillon_session=; Path=/suite; Max-Age=0"))
+        }
         ("POST", ["password"]) => {
             let j = r.json()?;
             let mut c = app.pool.get()?;
             // Goes through the normal sign-in check, so guesses here are limited too
-            let Login::Ok { token, .. } = auth::login(&mut c, &u.username, j["old"].as_str().unwrap_or(""), &r.ip, 1)? else { return deny(400, "The current password isn't right") };
+            if c.query_opt("select 1 from pp_user where username=$1 and password is null", &[&u.username])?.is_some() { return deny(400, "Your password is kept by your organisation’s sign-in, so change it there") }
+            let Login::Ok { token, .. } = auth::login(&mut c, &u.username, j["old"].as_str().unwrap_or(""), &r.ip)? else { return deny(400, "The current password isn't right") };
             if j["old"] == j["new"] { return deny(400, "Choose a password you haven't just used") }
             let h = auth::hash_password(j["new"].as_str().unwrap_or(""))?;
             c.execute("update pp_user set password=$2, must_change=false where username=$1", &[&u.username, &h])?;
@@ -189,14 +203,15 @@ fn sign_in(app: &App, r: &Req) -> Result<Resp> {
     if !r.header("content-type").starts_with("application/json") { return deny(415, "Send JSON") }
     let j = r.json()?;
     let name = j["username"].as_str().unwrap_or("").trim().to_string();
-    match auth::login(&mut app.pool.get()?, &name, j["password"].as_str().unwrap_or(""), &r.ip, app.cfg.int("session.hours"))? {
+    match auth::login(&mut app.pool.get()?, &name, j["password"].as_str().unwrap_or(""), &r.ip)? {
         Login::Ok { token, csrf, user } => {
             app.log.audit(&name, &r.ip, "sign-in", "");
             let sec = if app.cfg.get("server.url").starts_with("https") { "; Secure" } else { "" };
             Ok(Resp::json(json!({ "user": user, "csrf": csrf })).with("set-cookie", format!("papillon_session={token}; Path=/suite; HttpOnly; SameSite=Lax{sec}")))
         }
         Login::Wrong => { app.log.audit(&name, &r.ip, "sign-in-failed", ""); deny(401, "That username and password don't match") }
-        Login::Locked => { app.log.audit(&name, &r.ip, "sign-in-locked", ""); deny(429, "Too many failed attempts. Wait 15 minutes, or ask an administrator to reset the password") }
+        Login::Locked => { app.log.audit(&name, &r.ip, "sign-in-locked", ""); deny(429, format!("Too many failed attempts. Wait {} minutes, or ask an administrator to reset the password", auth::policy().lockout_minutes)) }
+        Login::Elsewhere(idp) => deny(401, format!("Sign in with {idp} instead")),
     }
 }
 
@@ -299,7 +314,7 @@ fn web_api(app: &App, r: &Req, path: &str) -> Result<Resp> {
     let basic = r.header("authorization").strip_prefix("Basic ").and_then(|b| { use base64::Engine; base64::engine::general_purpose::STANDARD.decode(b).ok() }).and_then(|b| String::from_utf8(b).ok());
     let u = if let Some((n, p)) = basic.as_deref().and_then(|b| b.split_once(':')) {
         let mut c = app.pool.get()?;
-        match auth::login(&mut c, n, p, &r.ip, 1)? { Login::Ok { token, user, .. } => { c.execute("delete from pp_session where hash=$1", &[&auth::sha(&token)])?; user } Login::Wrong => return deny(401, "That username and password don't match"), Login::Locked => return deny(429, "Too many failed attempts. Try again in 15 minutes") }
+        match auth::login(&mut c, n, p, &r.ip)? { Login::Ok { token, user, .. } => { c.execute("delete from pp_session where hash=$1", &[&auth::sha(&token)])?; user } Login::Wrong => return deny(401, "That username and password don't match"), Login::Locked => return deny(429, "Too many failed attempts. Try again later"), Login::Elsewhere(_) => return deny(401, "This account signs in through single sign-on. Use an API key to call this") }
     } else {
         match who(app, r)? { Some((u, None)) => u, Some((u, Some(t))) => { if r.method != Method::GET && r.header("x-csrf") != t { return deny(401, "Use an API key to call this") } u } None => return deny(401, "Send an API key in the appian-api-key header") }
     };
