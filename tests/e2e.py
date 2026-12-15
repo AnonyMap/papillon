@@ -108,6 +108,10 @@ def main():
     prod.cli("user", "add", "admin", "--role", "admin", "--password-stdin", stdin="first admin pw 1\n")
     def key(n): r = n.cli("key", "add", "e2e", "--user", "admin"); return re.search(r"\S{30,}", r.stdout)[0]
     dk, pk = key(a), key(prod)
+    cases_zip = Path(os.environ.get("CASES_OUT", ROOT / "examples/case-management.zip"))
+    if "CASES_OUT" in os.environ:
+        sp.run([sys.executable, ROOT / "tools/build_cases.py", cases_zip], check=True,
+               env={**os.environ, "PAPILLON_URL": prod.url, "PAPILLON_API_KEY": pk})
     r = a.cli("doctor"); check("doctor finds nothing wrong", r.returncode == 0, r.stdout + r.stderr)
     until(lambda: len(Client(a, key=dk)("GET", "/suite/api/admin/overview")[1]["nodes"]) == 2)
     eq("both nodes are up", [n["up"] for n in Client(a, key=dk)("GET", "/suite/api/admin/overview")[1]["nodes"]], [True, True])
@@ -268,6 +272,33 @@ def main():
     down = until(lambda: [n["name"] for n in bkey("GET", "/suite/api/admin/overview")[1]["nodes"] if not n["up"]], 45); eq("node a is reported down", down, ["node-a"])
     r = a.cli("start"); check("node a comes back after a crash", r.returncode == 0, r)
 
+    section("Case Management")
+    r = a.cli("deploy", "import", cases_zip, "--name", "Cases", "--url", a.url, "--key", dk)
+    check("case management imports", r.returncode == 0 and "FAILED" not in r.stdout, r.stdout + r.stderr)
+    def violation(label, query, code, constraint, database="dev"):
+        result = psql(query, database)
+        check(label, result.returncode == 1 and f"ERROR:  {code}:" in result.stderr and
+              f"CONSTRAINT NAME:  {constraint}\n" in result.stderr, result.stderr)
+    violation("plain import enforces field scope", "insert into appdata.cm_field(scope) values ('Type')", "23514", "cm_field_scope")
+    violation("case types require a real category", "insert into appdata.cm_case_type(categoryid, defaultteam) values (-1, 'test')", "23503", "cm_case_type_categoryid_fkey")
+    catalog = {(o["kind"], o["name"]): o["uuid"] for o in dev("GET", S + "objects")[1]}
+    for record, field in [("CM Category", "managerGroup"), ("CM Case Type", "defaultTeam")]:
+        obj = dev("GET", S + "objects/" + catalog["recordType", record])[1]
+        eq(f"{record}.{field} is a Group", next(f["type"] for f in obj["data"]["fields"] if f["name"] == field).split("}")[-1], "Group")
+    cm = catalog["application", "Case Management"]
+    r = a.cli("deploy", "export", cm, "--out", TMP / "cases.zip", "--url", a.url, "--key", dk)
+    check("export case management", r.returncode == 0, r.stderr)
+    c, r = pr.form(f"{DEP}/deployments", {"name": "Cases", "packageFileName": "cases.zip"}, [("cases.zip", (TMP / "cases.zip").read_bytes())])
+    check("reimport exported case management", c == 200 and wait_for(pr, "deployments", r["uuid"])["status"] == "COMPLETED", r)
+    violation("export preserves field scope", "insert into appdata.cm_field(scope) values ('Category')", "23514", "cm_field_scope", "prod")
+    check("load sample case configuration", sql((ROOT / "examples/case-management.sql").read_text()))
+    for page, labels in [("categories", ["Buildings", "Technology", "CM Facilities", "CM IT Managers"]), ("types", ["Repair", "Room booking", "Account access", "CM Maintenance", "CM IT Support"]),
+                         ("fields", ["Contact number", "Building", "Fault"])]:
+        screen = Screen(adm, kind="page", site="cases", page=page)
+        check(f"case {page} list", screen.status == 200 and all(label in json.dumps(screen.ui) for label in labels), str(screen.r)[:400])
+    violation("a field cannot target both a category and a type", "update appdata.cm_field set categoryid=(select id from appdata.cm_category where name='Buildings') where label='Fault'", "23514", "cm_field_scope")
+    violation("a scoped field needs a target", "update appdata.cm_field set categoryid=null where label='Building'", "23514", "cm_field_scope")
+
     section("Stopping, backup and restore")
     b.cli("configure", "--unattended", "--set", "server.drain-seconds=4"); b.cli("restart")
     p = sp.Popen([BIN, "stop"], env=b.env, stdout=sp.DEVNULL); r = until(lambda: Client(b).raw("GET", "/health/ready")[0] == 503, 4); check("a stopping node first tells the load balancer", r); eq("and still answers requests", ana("GET", "/suite/api/home", node=b)[0], 200); p.wait(30)
@@ -287,7 +318,9 @@ try:
     if not ENGINE: sys.exit("Podman or Docker is needed for the test database")
     sp.run([ENGINE, "run", "-d", "--rm", "--name", name, "-e", "POSTGRES_USER=papillon", "-e", "POSTGRES_PASSWORD=test", "-e", "POSTGRES_DB=dev", "-p", "127.0.0.1::5432", IMAGE], check=True, stdout=sp.DEVNULL)
     DBPORT = int(sp.run([ENGINE, "port", name, "5432"], check=True, capture_output=True, text=True).stdout.split(":")[-1])
-    sql = lambda q: sp.run([ENGINE, "exec", name, "psql", "-h", "127.0.0.1", "-U", "papillon", "-d", "dev", "-c", q], env={**os.environ, "PGPASSWORD": "test"}, capture_output=True).returncode == 0
+    def psql(q, database="dev"):
+        return sp.run([ENGINE, "exec", name, "psql", "-v", "VERBOSITY=verbose", "-h", "127.0.0.1", "-U", "papillon", "-d", database, "-c", q], capture_output=True, text=True)
+    sql = lambda q: psql(q).returncode == 0
     if not until(lambda: sql("select 1"), 60): sys.exit("The test database didn't start")
     sql("create database prod")
     # pg_dump comes from the same image, so nothing needs installing

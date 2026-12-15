@@ -346,7 +346,10 @@ fn after(h: &PHost, o: &Object) -> Result<()> {
     if o.kind != "recordType" { return Ok(()) }
     let mut c = h.c.borrow_mut();
     let reg = store::Store::default().fresh(&mut c)?;
-    if let Some(t) = reg.get(&o.uuid).and_then(|o| crate::records::Table::record(&reg, &o).ok()) { t.ensure(&mut **c)?; }
+    if let Some(t) = reg.get(&o.uuid).and_then(|o| crate::records::Table::record(&reg, &o).ok()) {
+        t.ensure(&mut **c)?;
+        t.constrain(&mut **c, &reg)?;
+    }
     Ok(())
 }
 

@@ -24,14 +24,16 @@ ready $N-a; ready $N-b
 $E run -d --name $N-lb --network $N -p 127.0.0.1:"$PORT":8080 -v "$PWD/deploy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro,z" docker.io/library/haproxy:3.2-alpine >/dev/null
 
 if ! $E exec $N-a papillon user list | grep -q '^ana'; then
-  echo "Deploying the sample application..."
+  echo "Deploying the sample applications..."
   KEY=$($E exec $N-a papillon key add demo-setup --user admin | grep -oE '\S{30,}' | head -1)
   $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/equipment-requests.zip --name "Equipment Requests" | grep -E "FAILED|COMPLETED"
+  $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/case-management.zip --name "Case Management" | grep COMPLETED
   person() { echo $PW | $E exec -i $N-a papillon user add "$@" --password-stdin >/dev/null; }
   person ana --first-name Ana --last-name Moreau --email ana@example.com --group "EQ Users"
   person ben --first-name Ben --last-name Okafor --email ben@example.com --group "EQ Approvers" --group "EQ Users"
   person dee --first-name Dee --last-name Larsen --email dee@example.com --role designer
   $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/equipment-requests.sql
+  $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/case-management.sql
 fi
 cat <<T
 
@@ -43,5 +45,6 @@ Papillon is running at http://localhost:$PORT
   dee          $PW     Designer, as a designer
   admin        $PW     everything, with the admin console
 
+Case Management (admin): http://localhost:$PORT/suite/sites/cases
 docs/EVALUATE.md has a guided tour. ./demo.sh stop removes it all.
 T

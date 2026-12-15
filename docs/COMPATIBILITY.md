@@ -42,6 +42,7 @@ Process steps that run: start, end, AND/OR/XOR gateways, timers, script task, us
 
 ## Deliberate differences
 
+- **Database constraints.** Papillon can carry required fields, foreign keys and conditional field requirements in a `papillon-constraints` XML processing instruction on record types. It adds these after creating the tables. Reimport does not drop or replace existing constraints. Papillon exports retain the instruction, not executable SQL. It is not an Appian feature: arrange equivalent constraints in the target database before using an export outside Papillon.
 - **Its own look.** Designer follows the layout, workflow and terms of Appian Designer, so skills carry over. The artwork, colours, icons and help text are Papillon's own.
 - **Record-level security isn't applied yet**, so records that have it are shown to administrators only, rather than to everyone.
 - **Deployments with database scripts, plug-ins or admin console settings are refused**, not partly applied.

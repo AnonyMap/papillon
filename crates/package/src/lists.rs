@@ -232,6 +232,17 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
         return Ok(x);
     }
     if kind != "recordType" { return Ok(x) }
+    // Keep database declarations in the exported XML without adding Appian elements.
+    if let Some(rules) = c.get("constraints").filter(|v| !v.is_null()) {
+        let d = doc(&x)?;
+        let root = d.root_element();
+        let mut edits = Edits::new(&x);
+        let pi = format!("<?papillon-constraints {}?>", rules.to_string().replace('>', "\\u003e"));
+        if let Some(n) = root.children().find(|n| n.pi().is_some_and(|p| p.target == "papillon-constraints")) {
+            edits.replace(n, pi);
+        } else if let Some(n) = root.child("recordType") { edits.insert(n.range().start, format!("{pi}\n  ")) }
+        x = edits.done();
+    }
     if let Some(f) = get("fields") {
         let mut seen = std::collections::HashSet::new();
         for i in &f { let n = s(i, "name"); if n.is_empty() { bail!("Every field needs a name") } if !seen.insert(n.to_lowercase()) { bail!("Two fields are named {n}") } }

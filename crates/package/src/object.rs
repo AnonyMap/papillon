@@ -145,6 +145,12 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
         "recordTypeHaul" => {
             let Some(n) = root.child("recordType") else { bail!("{path} is empty") };
             let src = n.child("sourceConfiguration");
+            let mut constraints = J::Null;
+            for pi in root.children().filter_map(|n| n.pi()).filter(|p| p.target == "papillon-constraints") {
+                if !constraints.is_null() { bail!("Duplicate record constraints") }
+                constraints = serde_json::from_str(pi.value.unwrap_or_default())?;
+                if !constraints.is_object() { bail!("Expected a record constraints object") }
+            }
             let fields: Vec<J> = src.map(|s| s.kids("field").iter().map(|f| json!({ "uuid": f.txt("uuid"), "name": f.txt("fieldName"), "label": f.txt("displayName"), "type": f.txt("type"), "column": f.txt("sourceFieldName"), "columnType": f.txt("sourceFieldType"), "key": f.txt("isRecordId") == "true", "custom": f.txt("isCustomField") == "true", "expr": f.txt("customFieldExpr") })).collect()).unwrap_or_default();
             let rels: Vec<J> = n.kids("recordRelationshipCfg").iter().map(|r| { let d: J = serde_json::from_str(&r.txt("relationshipData")).unwrap_or(J::Null); json!({ "uuid": r.txt("uuid"), "name": r.txt("relationshipName"), "target": r.txt("targetRecordTypeUuid"), "type": r.txt("relationshipType"), "from": d["sourceRecordTypeFieldUuid"], "to": d["targetRecordTypeFieldUuid"] }) }).collect();
             let views: Vec<J> = n.kids("detailViewCfg").iter().map(|v| json!({ "name": v.txt("nameExpr"), "ui": v.txt("uiExpr"), "visible": v.txt("visibilityExpr"), "url": v.txt("urlStub"), "header": v.txt("headerExpr") })).collect();
@@ -154,7 +160,7 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
             let filters: Vec<J> = n.kids("fieldCfg").iter().filter(|f| f.txt("isFacet") == "true").map(|f| json!({ "name": f.attr("name"), "field": f.txt("sourceRef"), "expr": f.txt("facetExpr"), "label": f.txt("facetLabelExpr"), "multiple": f.txt("allowMultipleSelections") == "true" })).collect();
             mk(n.attr("uuid").unwrap_or_default(), "recordType", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), json!({
                 "plural": n.txt("pluralName"), "urlStub": n.txt("urlStub"), "entity": n.child("source").and_then(|s| s.attr("uuid")), "source": src.map(|s| s.txt("sourceUuid")), "sourceType": src.map(|s| s.txt("sourceType")),
-                "fields": fields, "relationships": rels, "views": views, "actions": actions, "filters": filters, "listExpr": n.txt("listViewTemplateExpr"), "titleExpr": n.txt("titleExpr"), "filterExpr": n.txt("defaultFiltersExpr"), "recordSecurity": restricted(n),
+                "fields": fields, "constraints": constraints, "relationships": rels, "views": views, "actions": actions, "filters": filters, "listExpr": n.txt("listViewTemplateExpr"), "titleExpr": n.txt("titleExpr"), "filterExpr": n.txt("defaultFiltersExpr"), "recordSecurity": restricted(n),
             }))
         }
         "siteHaul" => {

@@ -64,6 +64,70 @@ impl Table {
     }
 }
 
+// Only declarative rules travel with a record type. Never run SQL from a package.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Constraints {
+    #[serde(default)] required: Vec<String>,
+    #[serde(default)] foreign_keys: Vec<String>,
+    discriminator: Option<Discriminator>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Discriminator {
+    field: String,
+    // Each tag selects exactly one non-null reference, or none.
+    targets: std::collections::BTreeMap<String, Option<String>>,
+}
+
+impl Table {
+    /// Called after all referenced tables exist, including on a repeat import.
+    pub fn constrain(&self, c: &mut impl GenericClient, reg: &Registry) -> anyhow::Result<()> {
+        let Some(rt) = &self.rt else { return Ok(()) };
+        let spec = &rt.data["constraints"];
+        if spec.is_null() { return Ok(()) }
+        let rules: Constraints = serde_json::from_value(spec.clone())?;
+        let table = self.sql();
+        let column = |field: &str| self.col(field).map(|f| ident(&f.column));
+        for field in rules.required {
+            c.batch_execute(&format!("alter table {table} alter column {} set not null", column(&field)?))?;
+        }
+        let mut add = |suffix: &str, clause: String| -> anyhow::Result<()> {
+            let name = format!("{}_{suffix}", self.name);
+            anyhow::ensure!(name.len() <= 63, "Constraint name too long: {name}");
+            if c.query_opt("select 1 from pg_constraint where conrelid=$1::text::regclass and conname=$2", &[&table, &name])?.is_none() {
+                c.batch_execute(&format!("alter table {table} add constraint {} {clause}", ident(&name)))?;
+            }
+            Ok(())
+        };
+        for link in rules.foreign_keys {
+            let r = list(&rt.data["relationships"], "name", &link).ok_or_else(|| anyhow::anyhow!("Unknown relationship {link}"))?;
+            let target = reg.get(r["target"].as_str().unwrap_or_default()).filter(|o| o.kind == "recordType").ok_or_else(|| anyhow::anyhow!("Missing target for {link}"))?;
+            let other = Table::record(reg, &target)?;
+            let from = self.col(r["from"].as_str().unwrap_or_default())?;
+            let to = other.col(r["to"].as_str().unwrap_or_default())?;
+            add(&format!("{}_fkey", from.column), format!("foreign key ({}) references {} ({})", ident(&from.column), other.sql(), ident(&to.column)))?;
+        }
+        if let Some(d) = rules.discriminator {
+            let tag = column(&d.field)?;
+            let fields: std::collections::BTreeSet<_> = d.targets.values().flatten().collect();
+            anyhow::ensure!(!fields.is_empty(), "Missing discriminator targets");
+            let mut cases = vec![];
+            for (value, selected) in &d.targets {
+                anyhow::ensure!(!value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'), "Invalid discriminator tag");
+                let mut tests = vec![format!("{tag} = '{value}'")];
+                for field in &fields {
+                    let op = if selected.as_ref() == Some(*field) { "is not null" } else { "is null" };
+                    tests.push(format!("{} {op}", column(field)?));
+                }
+                cases.push(format!("({})", tests.join(" and ")));
+            }
+            add(&self.col(&d.field)?.column, format!("check ({tag} is not null and ({}))", cases.join(" or ")))?;
+        }
+        Ok(())
+    }
+}
+
 /// A database value arrives as text and becomes the field's type.
 fn read(s: Option<String>, ty: &str) -> Value {
     let Some(s) = s else { return Value::Null };

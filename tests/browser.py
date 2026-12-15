@@ -39,6 +39,11 @@ with sync_playwright() as p:
     dee = person("dee", width=1500); dee.get_by_role("link", name="Designer").click(); expect(dee.get_by_role("link", name="Equipment Requests")).to_be_visible(); studio(dee, URL, TAG, shot, done); problems.remove("dee: Failed to load resource: the server responded with a status of 400 (Bad Request)")  # The mistake typed on purpose
 
     adm = person("admin")
+    adm.goto(f"{URL}/suite/sites/cases")
+    expect(adm.get_by_text("CM Facilities", exact=True)).to_be_visible()
+    adm.get_by_role("link", name="Case Types").click()
+    expect(adm.get_by_text("CM Maintenance", exact=True)).to_be_visible()
+    done("case categories and types show their groups")
     for page in "overview users groups signin keys processes jobs deployments outbox audit logs settings".split():
         adm.goto(f"{URL}/suite/admin/{page}"); expect(adm.locator(".side-nav")).to_be_visible(); expect(adm.locator("h1")).to_be_visible(); shot(adm, "admin-" + page)
     done("every admin page opens")

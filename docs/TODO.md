@@ -80,7 +80,7 @@ Order within a section is roughly by value.
 
 ## Case management
 
-- [ ] A case management application, like Appian's Case Management Studio: case types and categories, a workspace for case workers, a control panel for case managers, reusable task blocks, service levels, routing, and cases from email. Built from ordinary Papillon objects
+- [ ] Finish the [case management application](CASES.md): case records and intake, a workspace for case workers, a control panel for case managers, reusable task blocks, service levels, routing, and cases from email. Built from ordinary Papillon objects
 
 ## Probably never
 

@@ -145,6 +145,11 @@ fn tables(_app: &App, c: &mut Conn, p: &Package, log: &mut Vec<String>) -> Resul
         c.batch_execute("savepoint t")?;
         match t.ensure(&mut **c) { Ok(d) => { c.batch_execute("release savepoint t")?; log.extend(d.into_iter().map(|d| format!("DATABASE {d}"))) } Err(e) => { c.batch_execute("rollback to savepoint t")?; log.push(format!("WARNING  table {}: {e}", t.name)) } }
     }
+    for o in p.objects.iter().filter(|o| o.kind == "recordType" && !o.data["constraints"].is_null()) {
+        if let Some(x) = reg.get(&o.uuid) {
+            Table::record(&reg, &x)?.constrain(&mut **c, &reg).with_context(|| format!("Constraints for {}", x.name))?;
+        }
+    }
     Ok(())
 }
 

@@ -59,14 +59,14 @@ git clone https://github.com/AnonyMap/papillon && cd papillon
 ./demo.sh stop     # delete everything it made
 ```
 
-It starts PostgreSQL, two nodes and a load balancer, with a sample application and four people. Their password is `papillon-demo`.
+It starts PostgreSQL, two nodes and a load balancer, with Equipment Requests, the [Case Management example](docs/CASES.md) and four people. Their password is `papillon-demo`.
 
 | Sign in as | To see |
 |---|---|
 | `ana` | The application, as someone who asks for equipment |
 | `ben` | The application, as an approver |
 | `dee` | Designer |
-| `admin` | Everything, with the admin console |
+| `admin` | Everything, including [Case Management](http://localhost:8080/suite/sites/cases) and the admin console |
 
 [docs/EVALUATE.md](docs/EVALUATE.md) is a guided tour. The demo is for trying things out. Its password and key are public, so don't put it on a network.
 
