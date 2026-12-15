@@ -148,7 +148,12 @@ export function shell(active, body, title, cls = '') {
 const initials = n => n.split(/\s+/).filter(Boolean).map(w => w[0]).slice(0, 2).join('').toUpperCase();
 export function account() {
   const u = session.user;
-  return h('details', { class: 'menu' }, h('summary', { title: u.name }, h('span', { class: 'avatar me', 'aria-hidden': 'true' }, initials(u.name || u.username)), h('span', { class: 'sr' }, 'Your account: ', u.name)), h('div', { class: 'menu-list' }, h('div', { class: 'who' }, h('strong', {}, u.name), h('span', { class: 'muted' }, u.username)), h('button', { type: 'button', onclick: () => passwordBox() }, 'Change password'), h('button', { type: 'button', onclick: act(async () => { if (!canLeave()) return; guard = null; const r = await api('POST', 'logout'); session.user = null; session.csrf = null; if (r.redirect) location.href = r.redirect; else go('/suite/'); }) }, 'Sign out')));
+  return h('details', { class: 'menu' }, h('summary', { title: u.name }, h('span', { class: 'avatar me', 'aria-hidden': 'true' }, initials(u.name || u.username)), h('span', { class: 'sr' }, 'Your account: ', u.name)), h('div', { class: 'menu-list' }, h('div', { class: 'who' }, h('strong', {}, u.name), h('span', { class: 'muted' }, u.username)), h('button', { type: 'button', onclick: () => {
+    const locale = input(u.locale, { placeholder: 'fr_CA' });
+    dialog('Language', field('Locale', locale, 'Leave blank to use each translation set’s default.'), [['Cancel', () => {}], ['Save', async () => {
+      await api('POST', 'locale', { locale: locale.value.trim() }); u.locale = locale.value.trim(); toast('Language saved');
+    }, 'primary']]);
+  } }, 'Language'), h('button', { type: 'button', onclick: () => passwordBox() }, 'Change password'), h('button', { type: 'button', onclick: act(async () => { if (!canLeave()) return; guard = null; const r = await api('POST', 'logout'); session.user = null; session.csrf = null; if (r.redirect) location.href = r.redirect; else go('/suite/'); }) }, 'Sign out')));
 }
 document.addEventListener('click', e => document.querySelectorAll('details.menu[open]').forEach(d => { if (!d.contains(e.target) || e.target.closest('.menu-list')) d.open = false; }));
 

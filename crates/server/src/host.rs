@@ -146,13 +146,29 @@ impl Host for PHost<'_> {
     fn rule_by_name(&self, n: &str) -> Option<Arc<RuleDef>> { self.reg.named("rule", n)?.rule() }
     fn name_ref(&self, d: &str, rest: &str) -> Option<Value> {
         match d {
+            "translation" => {
+                let (name,key) = rest.split_once('.').unwrap_or((rest,""));
+                let set = self.reg.named("translationSet", name)?;
+                if self.can(&set) < Level::Viewer { return None }
+                let values = translations(&set.data, &self.user.locale);
+                if key.is_empty() { Some(values) } else { values.field(key).cloned() }
+            }
             "recordtype" => self.reg.record_name(rest),
             "type" => Some(Value::obj("type", rest)),
             "site" => self.reg.named("site", rest).map(|o| Value::obj("site", &o.uuid)),
             _ => None,
         }
     }
-    fn stored_ref(&self, id: &str) -> Option<Value> { self.reg.stored(id) }
+    fn stored_ref(&self, id: &str) -> Option<Value> {
+        if let Some(path) = id.strip_prefix(crate::store::TRANSLATION) {
+            let (set,row) = path.split_once('/')?;
+            let o = self.reg.get(set)?;
+            if o.kind != "translationSet" || self.can(&o) < Level::Viewer { return None }
+            let r = crate::store::list(&o.data["strings"], "uuid", row)?;
+            return translated(&o.data, &r, &self.user.locale);
+        }
+        self.reg.stored(id)
+    }
     fn user_filters(&self, rt: &str, only: &[String]) -> R<Vec<Value>> {
         let Some(o) = self.reg.get(rt).filter(|o| o.kind == "recordType") else { return Ok(vec![]) };
         if self.can(&o) < Level::Viewer { return Ok(vec![]) }
@@ -461,4 +477,26 @@ impl ProcHost for PHost<'_> {
 /// A date as YYYY-MM-DD, for date range filters. Anything else is no date.
 fn iso(v: Option<&Value>) -> String {
     match v { Some(Value::Date(d)) => d.format("%Y-%m-%d").to_string(), Some(Value::DateTime(d)) => d.date().format("%Y-%m-%d").to_string(), _ => String::new() }
+}
+
+fn translated(set: &J, row: &J, locale: &str) -> Option<Value> {
+    let matches = |l: &str| l.replace('-', "_").eq_ignore_ascii_case(&locale.replace('-', "_"));
+    let values = row["values"].as_object()?;
+    let local = values.iter().find(|(l, _)| matches(l)).and_then(|(_, v)| v.as_str()).filter(|s| !s.is_empty());
+    local.or_else(|| values.get(set["defaultLocale"].as_str()?)?.as_str()).map(Value::text)
+}
+
+fn translations(set: &J, locale: &str) -> Value {
+    Value::map(set["strings"].as_array().into_iter().flatten().filter_map(|r| {
+        Some((r["key"].as_str()?.to_owned(), translated(set, r, locale)?))
+    }).collect())
+}
+
+#[test]
+fn translation_locale_and_fallback() {
+    let data = serde_json::json!({"defaultLocale":"en_US","strings":[{"key":"hello","values":{"fr_CA":"Salut","en_US":"Hello"}},{"key":"bye","values":{"en_US":"Bye"}}]});
+    let fr = translations(&data, "fr-ca");
+    assert_eq!(fr.field("hello").unwrap().to_text(), "Salut");
+    assert_eq!(fr.field("bye").unwrap().to_text(), "Bye");
+    assert_eq!(translations(&data, "").field("hello").unwrap().to_text(), "Hello");
 }

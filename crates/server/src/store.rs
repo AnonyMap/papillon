@@ -41,6 +41,7 @@ impl ObjInner {
 #[derive(Default, Clone)]
 pub struct Registry { by_id: HashMap<String, Obj>, by_name: HashMap<String, String>, pub rev: i64 }
 pub const FIELD: &str = "urn:appian:record-field:v1:";
+pub const TRANSLATION: &str = "urn:appian:translation-string:v1:";
 pub const TYPE: &str = "urn:appian:record-type:v1:";
 pub const REL: &str = "urn:appian:record-relationship:v1:";
 pub const ACTION: &str = "urn:appian:record-action:v1:";
@@ -103,6 +104,14 @@ fn split_dots(s: &str) -> Vec<String> { let (mut out, mut cur, mut d) = (vec![],
 fn plain_name(n: &str) -> bool { !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_') }
 impl refs::Names for Registry {
     fn display(&self, id: &str) -> Option<String> {
+        if let Some(path) = id.strip_prefix(TRANSLATION) {
+            let (set, row) = path.split_once('/')?;
+            let o = self.get(set)?;
+            let r = list(&o.data["strings"], "uuid", row)?;
+            let key = r["key"].as_str()?;
+            let name = format!("translation!{}.{key}", o.name);
+            return (plain_name(key) && plain_name(&o.name)).then_some(name);
+        }
         if let Some(rest) = [FIELD, REL, ACTION, TYPE].iter().find_map(|p| id.strip_prefix(p)) {
             let mut parts = rest.split('/');
             let mut cur = self.get(parts.next()?)?;
@@ -122,6 +131,12 @@ impl refs::Names for Registry {
     }
     fn stored(&self, name: &str) -> Option<String> {
         let (d, n) = name.split_once('!')?;
+        if d.eq_ignore_ascii_case("translation") {
+            let (set,key) = n.split_once('.')?;
+            let o = self.named("translationSet",set)?;
+            let r = o.data["strings"].as_array()?.iter().find(|r| r["key"].as_str().is_some_and(|k| k.eq_ignore_ascii_case(key)))?;
+            return Some(format!("{TRANSLATION}{}/{}",o.uuid,r["uuid"].as_str()?));
+        }
         if d.eq_ignore_ascii_case("recordType") {
             let Value::Obj(o) = self.record_name(n)? else { return None };
             return Some(format!("{}{}", match o.kind.as_str() { "recordType" => TYPE, "recordField" => FIELD, "recordRelationship" => REL, _ => ACTION }, o.id));
@@ -203,4 +218,15 @@ pub fn seed(p: &Pool) -> Result<()> {
     }
     t.commit()?;
     Ok(())
+}
+
+#[test]
+fn translation_references_keep_both_ids() {
+    let reg = Registry::test(vec![ObjInner::test("Messages", "translationSet", None,
+        serde_json::json!({"strings":[{"key":"hello","uuid":"row"}]}))]);
+    let src = "a!translationText(translation!Messages.hello)";
+    let stored = refs::to_stored(src, "", &reg).unwrap();
+    assert!(stored.contains("Messages/row"));
+    assert_eq!(refs::references(&stored), vec!["Messages"]);
+    assert_eq!(refs::to_display(&stored, &reg).unwrap(), src);
 }

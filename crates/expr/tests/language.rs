@@ -135,3 +135,18 @@ fn newer_function_references() {
     assert_eq!(papillon_expr::eval::sysrule("SYSTEM_SYSRULES_textField_v1"), Some("textField"));
     assert_eq!(papillon_expr::eval::sysrule("SYSTEM_SYSRULES_log10"), Some("log10"));
 }
+
+#[test]
+fn translation_strings() {
+    struct Language;
+    impl Host for Language {
+        fn name_ref(&self, domain: &str, name: &str) -> Option<Value> {
+            (domain == "translation" && name == "Messages").then(|| Value::map([("hello".into(), Value::text("Bonjour"))].into()))
+        }
+    }
+    let ctx = Ctx::new(&Language);
+    for src in ["translation!Messages.hello", "a!translationText(translation!Messages.hello)",
+                r#"a!translationText(translationSet: "Messages", key: "hello")"#] {
+        assert_eq!(ctx.run(src, &Env::root()).unwrap().to_text(), "Bonjour");
+    }
+}

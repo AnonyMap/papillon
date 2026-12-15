@@ -123,6 +123,13 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             }
             Ok(Resp::json(json!({ "ok": true, "redirect": away })).with("set-cookie", "papillon_session=; Path=/suite; Max-Age=0"))
         }
+        ("POST", ["locale"]) => {
+            let j = r.json()?;
+            let Some(locale) = j["locale"].as_str() else { return deny(400, "Expected a locale") };
+            if !locale.is_empty() && !papillon_package::translations::locale(locale) { return deny(400, "Enter a locale such as en_US or fr") }
+            app.pool.get()?.execute("update pp_user set locale=$1 where username=$2", &[&locale, &u.username])?;
+            Ok(Resp::json(json!({"ok":true})))
+        }
         ("POST", ["password"]) => {
             let j = r.json()?;
             let mut c = app.pool.get()?;

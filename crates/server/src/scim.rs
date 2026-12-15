@@ -162,7 +162,7 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
             if groups(&mut c)?.iter().any(|(_, x)| x.eq_ignore_ascii_case(&n)) { return Err(Fail(409, format!("There's already a group {n}"), Some("uniqueness"))) }
             drop(c);
             // Groups are design objects, so they're made the way Designer makes them
-            let system = crate::auth::User { username: by.clone(), name: "Provisioning".into(), role: "admin".into(), must_change: false, groups: Default::default() };
+            let system = crate::auth::User { username: by.clone(), name: "Provisioning".into(), role: "admin".into(), must_change: false, locale: String::new(), groups: Default::default() };
             let u = crate::http::tx(app, &system, |h| crate::studio::create(h, &json!({ "kind": "group", "name": n, "description": "Made by provisioning" })))?;
             let mut c = app.pool.get().map_err(|e| Fail(503, e.to_string(), None))?;
             let mut t = c.transaction()?;

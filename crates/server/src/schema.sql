@@ -23,6 +23,7 @@ alter table pp_session add column if not exists idp text;
 alter table pp_session add column if not exists id_token text;
 -- Which identity provider made this account, if any
 alter table pp_user add column if not exists idp text;
+alter table pp_user add column if not exists locale text not null default '';
 -- Identity providers: OpenID Connect and LDAP. The secret is encrypted with secret.key
 create table if not exists pp_idp (id text primary key, kind text not null check (kind in ('oidc','ldap')), name text not null, position int not null default 0, enabled boolean not null default true, config jsonb not null, secret bytea);
 -- Sign-ins on their way through an OpenID provider

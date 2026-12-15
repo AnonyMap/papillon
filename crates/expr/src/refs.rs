@@ -31,7 +31,7 @@ pub fn to_display(src: &str, names: &dyn Names) -> Result<String> {
     }
     Ok(out)
 }
-const NAMED: &[&str] = &["forEach", "save", "toJson", "fromJson", "queryRecordType", "queryEntity", "queryRecordByIdentifier", "startProcess", "writeRecords", "deleteRecords", "writeToDataStoreEntity", "deleteFromDataStoreEntities", "isNullOrEmpty", "refreshVariable", "localVariables", "submitUploadedFiles", "map", "match", "defaultValue", "flatten", "update"];
+const NAMED: &[&str] = &["translationText", "forEach", "save", "toJson", "fromJson", "queryRecordType", "queryEntity", "queryRecordByIdentifier", "startProcess", "writeRecords", "deleteRecords", "writeToDataStoreEntity", "deleteFromDataStoreEntities", "isNullOrEmpty", "refreshVariable", "localVariables", "submitUploadedFiles", "map", "match", "defaultValue", "flatten", "update"];
 
 /// Converts back to the stored form. `previous` is the old stored text: names it
 /// already used keep their exact stored spelling, including version suffixes.
@@ -52,7 +52,7 @@ pub fn to_stored(src: &str, previous: &str, names: &dyn Names) -> Result<String>
                 if let Some(id) = sys.get(f) { out.push_str(&format!("#\"{id}\"")); i += 1; continue; }
             } else if lc.starts_with("rule!") || lc.starts_with("cons!") {
                 if let Some(id) = names.stored(n) { out.push_str(&format!("#\"{id}\"")); i += 1; continue; }
-            } else if lc.starts_with("recordtype!") && !raw.contains('{') {
+            } else if (lc.starts_with("recordtype!") || lc.starts_with("translation!")) && !raw.contains('{') {
                 // Take the longest dotted chain that resolves
                 let mut full = n.clone();
                 let mut best = names.stored(&full).map(|id| (id, i));
@@ -77,6 +77,7 @@ pub fn references(src: &str) -> Vec<String> {
     let mut v = vec![];
     for t in lex(src).unwrap_or_default() {
         match t.tok {
+            Tok::Ref(id) if id.starts_with("urn:appian:translation-string:v1:") => v.push(id.trim_start_matches("urn:appian:translation-string:v1:").split('/').next().unwrap_or("").into()),
             Tok::Ref(id) if sysrule(&id).is_none() => v.push(id),
             Tok::Name(n) if n.to_lowercase().starts_with("recordtype!{") => { if let Some(u) = n[12..].split('}').next() { v.push(format!("urn:appian:record-type:v1:{u}")) } }
             _ => {}
