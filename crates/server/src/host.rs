@@ -546,8 +546,12 @@ impl ProcHost for PHost<'_> {
             "internal.19" => { self.admin_only("add people to groups")?; self.group_edit(arg(a, "Group"), arg(a, "UsersAndGroups"))?; f(vec![]) }
             "internal3.createGroup" => {
                 self.admin_only("create groups")?;
-                if !arg(a, "Parent_Group").is_empty() { return err("Papillon doesn't have parent groups yet. Leave Parent_Group empty") }
+                // A parent group has the new group as a member, so its members count as the parent's too
+                let parent = match arg(a, "Parent_Group") { Value::Null => None, Value::Obj(o) => Some(o.id.clone()), v if v.is_empty() => None, v => Some(v.to_text()) };
+                // Checked in the database: a group made earlier in this process isn't in the registry yet
+                if let Some(p) = &parent { if self.c.borrow_mut().query_opt("select 1 from pp_object where uuid=$1 and kind='group' and not deleted", &[p]).map_err(records::db)?.is_none() { return err("Parent_Group isn't a group") } }
                 let u = crate::studio::create(self, &serde_json::json!({ "kind": "group", "name": arg(a, "Name").to_text(), "description": arg(a, "Description").to_text() })).map_err(x)?;
+                if let Some(p) = parent { self.c.borrow_mut().execute("insert into pp_group_member values ($1,$2,true) on conflict do nothing", &[&p, &u]).map_err(records::db)?; }
                 f(vec![("Group", Value::obj("group", &u))])
             }
             "internal.adduser" => {

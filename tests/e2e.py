@@ -473,12 +473,14 @@ def main():
 
     section("User and group steps")
     people = model("USR Onboard", [("who", "User"), ("team", "Group")], [step(0, "core.0", "Start", [1]),
-        step(1, "internal3.createGroup", "Make team", [2], params=[P_("Name", '"Night Shift"'), P_("Description", '"Made by a process"')], outputs=[{"target": "team", "expr": "ac!Group"}]),
+        step(1, "internal3.createGroup", "Make team", [5], params=[P_("Name", '"Night Shift"'), P_("Description", '"Made by a process"')], outputs=[{"target": "team", "expr": "ac!Group"}]),
+        step(5, "internal3.createGroup", "Make leads", [2], params=[P_("Name", '"Night Shift Leads"'), P_("Description", '""'), P_("Parent_Group", "pv!team")]),
         step(2, "internal.adduser", "Add Zoe", [3], params=[P_("UserName", '"zoe"'), P_("FirstName", '"Zoe"'), P_("LastName", '"Kim"'), P_("Email", '"zoe@example.com"'), P_("Password", '"a long password 9"')], outputs=[{"target": "who", "expr": "ac!NewUsername"}]),
         step(3, "internal2.changeusertype", "Make admin", [4], params=[P_("User", "pv!who"), P_("UserType", "2")]),
         step(4, "core.1", "End", [])])
     p_ = started(people, {}); check("a process makes a group and a user, and changes the user's type", p_["status"] == "completed", p_)
     check("the group exists", any(g["name"] == "Night Shift" for g in adm("GET", "/suite/api/admin/groups")[1]))
+    eq("a group made with a parent is one of the parent's members", sql_one("select count(*) from pp_group_member m join pp_object p on p.uuid=m.grp join pp_object k on k.uuid=m.member where p.name='Night Shift' and k.name='Night Shift Leads' and m.is_group"), "1")
     zoe = next((u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "zoe"), None)
     check("the user exists as an administrator", zoe and zoe["role"] == "admin" and zoe["email"] == "zoe@example.com", zoe)
     check("and can sign in with the password", Client(a, "zoe", "a long password 9")("GET", "/suite/api/home")[0] == 200)

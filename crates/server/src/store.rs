@@ -186,6 +186,8 @@ pub fn save(c: &mut impl postgres::GenericClient, o: &Object, user: &str, expect
         &[&o.uuid, &o.kind, &o.name, &o.description, &o.parent, &o.path, &o.xml, &o.data, &o.version, &v, &user])?;
     if o.kind == "group" {
         for (k, g) in [("users", false), ("groups", true)] { for m in o.data[k].as_array().into_iter().flatten().filter_map(|m| m.as_str()) { c.execute("insert into pp_group_member values ($1,$2,$3) on conflict do nothing", &[&o.uuid, &m, &g])?; } }
+        // Appian's parent group: this group is one of its members
+        if let Some(p) = o.parent.as_ref().filter(|p| !p.is_empty() && **p != o.uuid) { c.execute("insert into pp_group_member select uuid,$2,true from pp_object where uuid=$1 and kind='group' on conflict do nothing", &[p, &o.uuid])?; }
     }
     if o.kind == "application" { for m in o.data["objects"].as_array().into_iter().flatten().filter_map(|m| m["uuid"].as_str()) { c.execute("insert into pp_member values ($1,$2) on conflict do nothing", &[&o.uuid, &m])?; } }
     Ok(v)
