@@ -8,6 +8,8 @@ Multipart requests accept up to 128 fields, including files. All field contents 
 
 ## Package import limits
 
+Each server process accepts two simultaneous background imports or inspections combined. Further submissions return HTTP 429; retry after a job finishes. This limit does not cover exports or local CLI jobs.
+
 ZIP imports allow 50,000 entries and 2 GiB unpacked. Each object XML or XSD file is limited to 16 MiB, other files to 256 MiB.
 
 Use relative ZIP file names without drive letters, `..` segments or control characters. ZIP backslashes count as separators. Import ignores `.` and repeated separators, so `./content//x.xml` becomes `content/x.xml`. Keep names distinct after normalization and removal of enclosing folders.

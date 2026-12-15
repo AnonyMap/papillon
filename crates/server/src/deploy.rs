@@ -182,8 +182,36 @@ pub fn export(c: &mut Conn, reg: &Registry, ids: &[String]) -> Result<Export> {
     Ok(Export { zip: papillon_package::write(&list, &files)?, icf: icf::template(&objs), count: objs.len() })
 }
 
+// Hold a slot from submission through the background job, even on early errors.
+static ACTIVE_IMPORTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+struct ImportSlot;
+impl ImportSlot {
+    fn take() -> Result<Self> {
+        use std::sync::atomic::Ordering::Relaxed;
+        if ACTIVE_IMPORTS.try_update(Relaxed, Relaxed, |n| (n < 2).then_some(n + 1)).is_err() {
+            return Err(crate::http::Http(429, "This node is already importing or inspecting two packages. Try again shortly".into()).into())
+        }
+        Ok(Self)
+    }
+}
+impl Drop for ImportSlot {
+    fn drop(&mut self) { ACTIVE_IMPORTS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed); }
+}
+
+#[test]
+fn import_slots_are_shared_with_workers_and_released() {
+    let first = ImportSlot::take().unwrap();
+    let _second = ImportSlot::take().unwrap();
+    std::thread::spawn(move || {
+        assert!(matches!(ImportSlot::take().err().unwrap().downcast_ref(), Some(crate::http::Http(429, _))));
+        drop(first);
+    }).join().unwrap();
+    assert!(ImportSlot::take().is_ok());
+}
+
 /// Records a deployment and runs it in the background.
 pub fn begin(app: &'static App, kind: &str, name: &str, by: &str, pkg: Vec<u8>, custom: Option<String>) -> Result<String> {
+    let slot = ImportSlot::take()?;
     let id = uuid::Uuid::new_v4().to_string();
     let mut c = app.pool.get()?;
     let running: i64 = c.query_one("select count(*) from pp_deployment where status='IN_PROGRESS' and at > now() - interval '1 hour'", &[])?.get(0);
@@ -191,6 +219,7 @@ pub fn begin(app: &'static App, kind: &str, name: &str, by: &str, pkg: Vec<u8>, 
     c.execute("insert into pp_deployment(id,kind,name,status,by,artifact) values ($1,$2,$3,'IN_PROGRESS',$4,$5)", &[&id, &kind, &name, &by, &pkg])?;
     let (i, go, by, name) = (id.clone(), kind == "import", by.to_string(), name.to_string());
     crate::db::background(move || {
+        let _slot = slot;
         let r = app.pool.get().map_err(anyhow::Error::from).and_then(|mut c| run(app, &mut c, &pkg, custom.as_deref(), &by, go));
         let (st, sum, log) = match &r { Ok(o) if o.failed > 0 && go => ("COMPLETED_WITH_IMPORT_ERRORS", o.summary.clone(), o.log.clone()), Ok(o) => ("COMPLETED", o.summary.clone(), o.log.clone()), Err(e) => ("FAILED", json!({}), format!("ERROR    {e:#}")) };
         finish(&app.pool, &i, st, &sum, &log);
