@@ -8,6 +8,7 @@ export async function open(seg) {
   live?.stop(); live = null;
   const [a, ...r] = seg;
   if (a === 'sites') return site(r);
+  if (a === 'reports' && r[0]) return lone({ kind: 'report', report: r[0] }, 'home', 'Done');
   if (a === 'tasks' && r[0]) return lone({ kind: 'task', id: +r[0] }, 'home', 'Task finished');
   if (a === 'start' && r[0]) return lone({ kind: 'start', model: r[0] }, 'home', 'Started');
   if (a === 'records' && r[1]) return record(r, null);
@@ -18,6 +19,7 @@ async function home() {
   const d = await api('GET', 'home');
   shell('home', [h('div', { class: 'head' }, h('h1', {}, 'Home')),
     h('section', { class: 'block' }, h('h2', {}, `Your tasks${d.tasks.length ? ` (${d.tasks.length})` : ''}`), taskList(d.tasks)),
+    d.reports.length > 0 && h('section', { class: 'block' }, h('h2', {}, 'Reports'), h('div', { class: 'apps' }, d.reports.map(s => { const a = link('/suite/reports/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; }))),
     h('section', { class: 'block' }, h('h2', {}, 'Apps'), d.sites.length ? h('div', { class: 'apps' }, d.sites.map(s => { const a = link('/suite/sites/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; })) : h('p', { class: 'muted' }, session.user.role === 'user' ? 'You don’t have access to any apps yet. Ask an administrator.' : 'No sites yet. Build or import an application in Designer.'))], 'Home');
 }
 /** Links inside a screen, relative to the site it runs in. */

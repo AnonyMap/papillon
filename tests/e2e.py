@@ -293,6 +293,13 @@ def main():
     c, r = adm("GET", f"{S}apps/{ws}/settings"); check("and remembers its groups", c == 200 and r["usersGroup"] == kit["WS Users"] and r["adminsGroup"] == kit["WS Administrators"], r)
     c, r = adm("POST", S + "objects", {"kind": "site", "name": "WS Site", "url": "ws", "app": ws}); wsite = r["uuid"]; o = adm("GET", f"{S}objects/{wsite}")[1]; check("new objects take the application's groups", kit["WS Administrators"] in json.dumps(o["data"]["roles"]) and kit["WS Users"] in json.dumps(o["data"]["roles"]), o["data"]["roles"])
     eq("a link that isn't a web address is refused", adm("PUT", f"{S}apps/{ws}/settings", {"docs": [{"name": "x", "url": "javascript:alert(1)"}]})[0], 400)
+    c, r = adm("POST", S + "objects", {"kind": "report", "name": "WS Weekly", "app": ws}); check("a report is made", c == 200, r); rep = r.get("uuid")
+    o = adm("GET", f"{S}objects/{rep}")[1]; stub = o["data"]["urlStub"]
+    c, r = adm("PUT", f"{S}objects/{rep}", {"version": o["version"], "change": {"expression": 'a!richTextDisplayField(value: "Weekly totals")'}}); check("and edited", c == 200, r)
+    check("it's on Home for people who can see it", any(x["url"] == stub for x in adm("GET", "/suite/api/home")[1]["reports"]))
+    c, r = adm("POST", "/suite/api/screen", {"kind": "report", "report": stub}); check("and opens at its own address", c == 200 and r["title"] == "WS Weekly" and "Weekly totals" in json.dumps(r["ui"]), r)
+    check("but not for others", not any(x["url"] == stub for x in ana2("GET", "/suite/api/home")[1]["reports"]) and ana2("POST", "/suite/api/screen", {"kind": "report", "report": stub})[0] != 200)
+    check("its export is an Appian report", "<tempoReportHaul" in adm.raw("GET", f"{S}objects/{rep}/xml")[1].decode())
     for m, path, body in (("GET", f"apps/{ws}/explore", None), ("GET", f"apps/{ws}/security", None), ("GET", f"apps/{ws}/missing", None), ("PUT", f"apps/{ws}/settings", {"docs": []}), ("GET", f"monitor?app={ws}", None), ("GET", f"health?object={wsite}", None), ("GET", f"export?ids={form},{wsite}", None), ("POST", "packages", {"app": ws, "name": "Mine"})): check(f"other designers can't reach {path.split('?')[0].split('/')[-1]}", dee(m, S + path, body)[0] in (403, 404), dee(m, S + path, body))
     # Two parts: how browsers send a file
     def send(who, file, **f): b = "wsboundary"; return who("POST", S + "documents", "".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in f.items()).encode() + f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="{file}"\r\n\r\n'.encode() + b"\x89PNG data\r\n" + f"--{b}--\r\n".encode(), content_type=f"multipart/form-data; boundary={b}")

@@ -139,7 +139,8 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         }
         ("GET", ["home"]) => tx(app, &u, |h| {
             let sites: Vec<J> = h.reg.of("site").iter().filter(|o| h.can(o) >= Level::Viewer).map(|o| json!({ "name": o.data["displayName"], "url": o.data["urlStub"], "description": o.description, "accent": o.data["accentColor"] })).collect();
-            Ok(Resp::json(json!({ "sites": sites, "tasks": tasks(h)? })))
+            let reports: Vec<J> = h.reg.of("report").iter().filter(|o| h.can(o) >= Level::Viewer && o.data["task"] != true).map(|o| json!({ "name": o.name, "url": o.data["urlStub"], "description": o.description })).collect();
+            Ok(Resp::json(json!({ "sites": sites, "reports": reports, "tasks": tasks(h)? })))
         }),
         ("GET", ["tasks"]) => tx(app, &u, |h| Ok(Resp::json(json!(tasks(h)?)))),
         ("GET", ["site", s]) => tx(app, &u, |h| {

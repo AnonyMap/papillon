@@ -41,6 +41,12 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
                 k => bail!("Pages showing a {k} aren't supported yet"),
             }
         }
+        // A report on its own page, by its address
+        "report" => {
+            let t = h.reg.of("report").into_iter().find(|o| o.data["urlStub"] == src["report"] || o.uuid == s(src, "report")).filter(|o| h.can(o) >= Level::Viewer).context("There is no report here, or you can't see it")?;
+            out.title = t.name.clone();
+            out.expr = s(&t.data, "definition").into();
+        }
         "preview" => {
             if !h.user.designer() { bail!("Only designers can preview") }
             out.expr = s(src, "expression").into();

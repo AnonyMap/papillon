@@ -36,7 +36,7 @@ The XML is the source of truth. Papillon stores each file as it arrived, and an 
 | Data store | yes | yes | view |
 | Connected system, integration | yes | HTTP only | HTTP, except bodies in several parts |
 | Decision | yes | yes | yes |
-| Report | yes | in sites | yes |
+| Report | yes | in sites, on Home and at /suite/reports/<address> | yes |
 | Feed, translation set, portal, AI skill | yes | no | no |
 
 **Plug-in stand-ins.** Appian plug-ins are Java, which Papillon doesn't run. Under **Admin console > Plug-ins**, an administrator gives a plug-in function an expression rule to run in its place, and a plug-in smart service a process model. The page lists the plug-ins that installed applications use without one. A function's inputs go to the rule's inputs in order, or by name. A step's inputs go to the model's process variables of the same names, the model must finish without waiting, and its variables become the step's results. Deployments and design guidance stop reporting a plug-in once it has a stand-in. This is Papillon's own design.
