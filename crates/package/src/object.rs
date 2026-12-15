@@ -181,6 +181,12 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
             let Some(n) = root.children().find(|c| matches!(c.tag_name().name(), "tempoReport" | "taskReport")) else { bail!("{path} is empty") };
             mk(n.attr("uuid").unwrap_or_default(), "report", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), json!({ "definition": n.txt("uiExpr"), "urlStub": n.txt("urlStub"), "task": n.tag_name().name() == "taskReport" }))
         }
+        "translationSetHaul" | "translationStringHaul" => {
+            let k = root.tag_name().name().trim_end_matches("Haul");
+            let Some(n) = root.child(k) else { bail!("{path} is empty") };
+            let f = |key| crate::translations::field(n,key);
+            mk(f("uuid"), k, first(&[f("name"), f("key")]), f("description"), f("translationSetUuid"), crate::translations::read(n))
+        }
         "applicationHaul" => {
             let Some(n) = root.child("application") else { bail!("{path} is empty") };
             let mut objs = vec![];

@@ -8,6 +8,7 @@ pub mod lists;
 pub mod new;
 pub mod object;
 pub mod xml;
+pub mod translations;
 
 use anyhow::{bail, Context, Result};
 pub use object::{parse_object, Object};
@@ -148,11 +149,18 @@ fn from_normalized_files(all: BTreeMap<String, Vec<u8>>) -> Result<Package> {
     }
     if p.objects.is_empty() && p.problems.is_empty() { bail!("This ZIP has no application objects in it") }
     let order = |o: &Object| FOLDERS.iter().position(|f| o.path.starts_with(&format!("{f}/"))).unwrap_or(99);
+    translations::join(&mut p.objects)?;
     p.objects.sort_by_key(order);
     Ok(p)
 }
 
 pub fn write(objects: &[(String, String)], files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
+    let mut expanded = vec![];
+    for (path, xml) in objects {
+        if path.starts_with("translationSet/") { let (set, strings) = translations::split(xml)?; expanded.push((path.clone(),set)); expanded.extend(strings); }
+        else { expanded.push((path.clone(),xml.clone())); }
+    }
+    let objects = &expanded;
     let mut z = zip::ZipWriter::new(Cursor::new(vec![]));
     let opt = zip::write::SimpleFileOptions::default();
     z.start_file("META-INF/MANIFEST.MF", opt)?;
