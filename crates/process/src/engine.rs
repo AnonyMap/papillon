@@ -78,10 +78,11 @@ impl<'a> Engine<'a> {
 
     /// Runs every step that can run now. Stops when all tokens wait or the process ends.
     pub fn run(&self, s: &mut State, pvs: &mut Fields) -> Flow {
-        for _ in 0..MAX_STEPS {
+        for steps in 0..=MAX_STEPS {
             let Some(i) = s.tokens.iter().position(|t| t.state == "ready") else {
                 return if s.tokens.is_empty() { Flow::Completed } else if s.tokens.iter().any(|t| t.state == "error") { Flow::Failed } else { Flow::Active };
             };
+            if steps == MAX_STEPS { break }
             let t = s.tokens[i].clone();
             match self.host.run_step(&mut || self.step(s, pvs, &t)) {
                 Ok(true) => return Flow::Completed,

@@ -67,6 +67,18 @@ fn eng<'a>(m: &'a Model, h: &'a H) -> Engine<'a> { Engine { model: m, host: h, p
     let h = H::default(); *h.fail.borrow_mut() = true; let (mut s, mut p, f) = go(&m, &h, &[]); assert_eq!(f, Flow::Failed); assert_eq!(s.tokens[0].message, "offline");
     *h.fail.borrow_mut() = false; let e = eng(&m, &h); e.retry(&mut s); assert_eq!(e.run(&mut s, &mut p), Flow::Completed); assert_eq!(h.services.borrow().len(), 1);
 }
+// Start + 4,999 script/gateway pairs put the final node at step 10,000.
+fn at_step_limit(last: Node) -> Flow {
+    let mut inc = n(1, "internal.16", &[2]); inc.outputs = vec![out("count", "=pv!count+1")];
+    let mut route = n(2, "core.4", &[1, 3]); route.rules = vec![Rule { expr: "=pv!count<4999".into(), to: 1 }]; route.default_to = Some(3);
+    let m = Model { pvs: vec![pv("count", "Integer")], nodes: vec![n(0, "core.0", &[1]), inc, route, last], ..Default::default() };
+    go(&m, &H::default(), &[("count", Value::Int(0))]).2
+}
+#[test] fn step_limit_allows_completion() { assert_eq!(at_step_limit(n(3, "core.1", &[])), Flow::Completed); }
+#[test] fn step_limit_allows_waiting() {
+    let mut t = n(3, "core.7", &[]); t.timers = vec![Timer { amounts: vec![("minutes".into(), "=5".into())], ..Default::default() }];
+    assert_eq!(at_step_limit(t), Flow::Active);
+}
 #[test] fn endless_loops_are_stopped() { let m = Model { nodes: vec![n(0, "core.0", &[1]), n(1, "internal.16", &[1])], ..Default::default() }; assert_eq!(go(&m, &H::default(), &[]).2, Flow::Failed); }
 #[test] fn terminate_ends_other_branches() {
     let mut e = n(2, "core.1", &[]); e.terminate = true; let mut t = n(1, "internal.17", &[2]); t.assignees = vec![Assignee { kind: "user".into(), value: "b".into() }];
