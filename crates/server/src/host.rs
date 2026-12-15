@@ -202,6 +202,12 @@ impl Host for PHost<'_> {
             })(),
             "getdistinctusers" | "a!groupmembers" => (|| { let mut v = vec![]; for x in g(0).items() { match &x { Value::Obj(o) if o.kind == "group" => v.extend(self.members(&o.id)?), v2 => v.push(id(v2)) } } v.sort(); v.dedup(); Ok(Value::list(v.iter().map(|u| Value::obj("user", u)).collect())) })(),
             "a!groupsforuser" => (|| { let u = id(&g(0)); let mut v = vec![]; for o in self.reg.of("group") { if self.members(&o.uuid)?.iter().any(|m| m.eq_ignore_ascii_case(&u)) { v.push(Value::obj("group", &o.uuid)) } } Ok(Value::list(v)) })(),
+            "a!doesgroupexist" => Ok(Value::Bool(self.reg.get(&id(&g(0))).is_some_and(|o| o.kind == "group"))),
+            "a!urlfortask" => {
+                let base = self.app.cfg.get("server.url").trim_end_matches('/').to_string();
+                let url = |v: &Value| v.int().map_or(Value::Null, |n| Value::text(format!("{base}/suite/tasks/{n}")));
+                Ok(match g(0) { Value::List(l) => Value::list(l.iter().map(url).collect()), v => url(&v) })
+            }
             "a!groupsbyname" => Ok(Value::list(self.reg.of("group").iter().filter(|o| o.name.eq_ignore_ascii_case(&g(0).to_text())).map(|o| Value::obj("group", &o.uuid)).collect())),
             "topeople" => Ok(g(0)),
             "isusernametaken" => self.c.borrow_mut().query_opt("select 1 from pp_user where lower(username)=lower($1)", &[&g(0).to_text()]).map(|r| Value::Bool(r.is_some())).map_err(records::db),

@@ -23,6 +23,9 @@ const NAMES: &[&str] = &[
     "bin2dec", "bin2hex", "bin2oct", "dec2bin", "dec2hex", "dec2oct", "hex2bin", "hex2dec", "hex2oct", "oct2bin", "oct2dec", "oct2hex",
     // platform
     "loggedinuser", "todatasubset", "a!rtd_getdefaultsummaryviewname", "a!returnfirst", "a!util_count", "a!isnullorempty", "a!torecordidentifier", "a!applycomponents", "topaginginfo", "offsetfromgmt", "urlencode", "a!urlforsite",
+    "validateemailaddress", "a!groupsforuser", "a!doesgroupexist", "a!urlfortask",
+    // the Regular Expression Functions plug-in, with Java's pattern syntax
+    "regexmatch", "regexfirstmatch", "regexallmatches", "regexreplaceall",
 ];
 
 pub fn known(n: &str) -> bool { NAMES.contains(&n) }
@@ -323,10 +326,15 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             crate::eval::subset(crate::QueryResult { rows, total, start: s, batch: b, ids: vec![], sort: p.field("sort").cloned().unwrap_or(Value::Null) })
         }
         "a!rtd_getdefaultsummaryviewname" => Value::text("Summary"),
+        "validateemailaddress" => map1(&g(0), &|v| Ok(Value::Bool(valid_email(&v.to_text()))))?,
+        "regexmatch" => Value::Bool(regex(&g(0), &g(2))?.is_match(&g(1).to_text()).map_err(regex_err)?),
+        "regexfirstmatch" => { let r = regex(&g(0), &g(2))?; let t = g(1).to_text(); Value::text(r.find(&t).map_err(regex_err)?.map_or("", |m| m.as_str())) }
+        "regexallmatches" => { let r = regex(&g(0), &g(2))?; let t = g(1).to_text(); let mut v = vec![]; for m in r.find_iter(&t) { v.push(Value::text(m.map_err(regex_err)?.as_str())) } Value::list(v) }
+        "regexreplaceall" => { let r = regex(&g(0), &g(3))?; let (t, w) = (g(1).to_text(), g(2).to_text()); Value::text(replace_all(&r, &t, &w)?) }
         "a!torecordidentifier" => named.values().last().cloned().unwrap_or_else(|| g(1)),
         _ => {
             // Platform functions take their arguments in order, so put named ones in their places
-            let order: &[&str] = match n { "a!isusermemberofgroup" => &["username", "groups", "matchAllGroups"], "a!groupsforuser" => &["username", "isGroupAdministrator", "groupTypes"], "a!groupmembers" => &["group", "direct", "memberType", "pagingInfo"], "a!groupsbyname" => &["groupName"], _ => &[] };
+            let order: &[&str] = match n { "a!doesgroupexist" => &["groupId"], "a!urlfortask" => &["taskIds"], "a!isusermemberofgroup" => &["username", "groups", "matchAllGroups"], "a!groupsforuser" => &["username", "isGroupAdministrator", "groupTypes"], "a!groupmembers" => &["group", "direct", "memberType", "pagingInfo"], "a!groupsbyname" => &["groupName"], _ => &[] };
             let placed: Vec<Value> = if a.is_empty() && !named.is_empty() { order.iter().map(|k| named.iter().find(|(x, _)| x.eq_ignore_ascii_case(k)).map_or(Value::Null, |(_, v)| v.clone())).collect() } else { a.clone() };
             if let Some(r) = ctx.host.system(n, &placed) { return r }
             if let Some(s) = n.strip_prefix("a!") {
@@ -360,4 +368,34 @@ fn prune(j: &mut serde_json::Value) {
         J::Array(a) => a.iter_mut().for_each(prune),
         _ => {}
     }
+}
+
+/// The address part before @ and a domain with a dot, without spaces or a second @.
+fn valid_email(s: &str) -> bool {
+    let Some((local, domain)) = s.trim().split_once('@') else { return false };
+    let ok = |c: char| !c.is_whitespace() && !"@,;:<>()[]\\\"".contains(c);
+    !local.is_empty() && local.len() <= 64 && domain.len() <= 253 && local.chars().all(ok) && domain.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '.')
+        && domain.contains('.') && !domain.starts_with(['.', '-']) && !domain.ends_with(['.', '-']) && !domain.contains("..") && !local.starts_with('.') && !local.ends_with('.') && !local.contains("..")
+}
+/// Compiles a pattern with optional flags (i, m, s, x, or true for ignoring case).
+/// Patterns come from applications, so backtracking is capped instead of running away.
+fn regex(p: &Value, flags: &Value) -> Result<fancy_regex::Regex> {
+    let f = match flags { Value::Bool(true) => "i".to_string(), Value::Bool(false) => String::new(), v => v.to_text().to_lowercase() };
+    if let Some(c) = f.chars().find(|c| !"imsx".contains(*c)) { return Err(ExprError::new(format!("Unknown regular expression flag “{c}”. Use i, m, s or x"))) }
+    let pat = if f.is_empty() { p.to_text() } else { format!("(?{f}){}", p.to_text()) };
+    fancy_regex::RegexBuilder::new(&pat).backtrack_limit(200_000).delegate_size_limit(1 << 20).build().map_err(|e| ExprError::new(format!("This regular expression can't be read: {e}")))
+}
+fn regex_err(e: fancy_regex::Error) -> ExprError { ExprError::new(format!("The regular expression gave up: {e}")) }
+/// Replaces every match, with $1 or ${name} for groups. Errors instead of panicking when a pattern gives up.
+fn replace_all(r: &fancy_regex::Regex, t: &str, with: &str) -> Result<String> {
+    let (mut out, mut last) = (String::new(), 0);
+    for c in r.captures_iter(t) {
+        let c = c.map_err(regex_err)?;
+        let m = c.get(0).expect("group 0 always matches");
+        out.push_str(&t[last..m.start()]);
+        fancy_regex::Expander::default().append_expansion(&mut out, with, &c);
+        last = m.end();
+    }
+    out.push_str(&t[last..]);
+    Ok(out)
 }

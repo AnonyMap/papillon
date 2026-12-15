@@ -107,3 +107,31 @@ fn newer_function_references() {
     assert_eq!(sysrule("urn:appian:function:v1:a:isusermemberofgroup?okey=a!isUserMemberOfGroup"), Some("isUserMemberOfGroup"));
     assert_eq!(sysrule("SYSTEM_SYSRULES_textField_v1"), Some("textField"));
 }
+#[test] fn regular_expression_plugin() {
+    // Java syntax that Rust's own regex lacks, as a real application uses it
+    is(r#"regexallmatches("PF([0-9])(?![0-9])|PF([0-9]{2})(?![0-9])", "PF1 + PF23 - PF456")"#, "PF1; PF23");
+    is(r#"regexmatch("^[A-Z]{3}-\d+$", "ABC-12")"#, "Yes");
+    is(r#"regexmatch("abc", "xABCx")"#, "No");
+    is(r#"regexmatch("abc", "xABCx", "i")"#, "Yes");
+    is(r#"regexmatch("abc", "xABCx", true)"#, "Yes");
+    is(r#"regexfirstmatch("\d+", "a12b345")"#, "12");
+    is(r#"regexfirstmatch("\d+", "none")"#, "");
+    is(r#"regexreplaceall("(\w+)@(\w+)", "ana@one ben@two", "$2:$1")"#, "one:ana two:ben");
+    fails(r#"regexmatch("(", "x")"#, "can't be read");
+    fails(r#"regexmatch("a", "x", "q")"#, "Unknown regular expression flag");
+    // Catastrophic backtracking stops with an error instead of hanging or panicking
+    fails(r#"regexreplaceall("(a+)+\1b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "x")"#, "gave up");
+}
+#[test] fn email_addresses() {
+    is(r#"validateemailaddress("ana.moreau@example.com")"#, "Yes");
+    is(r#"validateemailaddress({"a@b.co", "no at sign", "a@b", "a b@c.de", "a@@b.de", ".a@b.de"})"#, "Yes; No; No; No; No; No");
+}
+#[test] fn older_names_for_components_and_services() {
+    let v = run(r#"#"SYSTEM_SYSRULES_sectionLayoutColumns"(label: "Details", columns: {a!columnLayout(contents: {})})"#);
+    assert_eq!(v.field("#t").unwrap().to_text(), "sectionLayout");
+    assert_eq!(v.field("label").unwrap().to_text(), "Details");
+    assert_eq!(v.field("contents").unwrap().field("#t").unwrap().to_text(), "columnsLayout");
+    assert_eq!(papillon_expr::eval::sysrule("SYSTEM_SYSRULES_startProcess3"), Some("startProcess"));
+    assert_eq!(papillon_expr::eval::sysrule("SYSTEM_SYSRULES_textField_v1"), Some("textField"));
+    assert_eq!(papillon_expr::eval::sysrule("SYSTEM_SYSRULES_log10"), Some("log10"));
+}
