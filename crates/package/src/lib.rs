@@ -49,11 +49,24 @@ pub fn read(bytes: &[u8]) -> Result<Package> {
     from_files(all)
 }
 
+#[test]
+fn package_names_are_relative_and_printable() {
+    for name in ["/content/a.xml", "C:/content/a.xml", "content/../a.xml", "content/a\n.xml", "content//a.xml"] {
+        let result = from_files(BTreeMap::from([(name.into(), vec![])]));
+        assert!(result.is_err_and(|e| e.to_string().contains("Invalid package path")), "{name:?}");
+    }
+    assert!(from_files(BTreeMap::from([("folder/content/été 1.xml".into(), vec![])])).is_ok());
+}
+
 /// Builds a package from already unpacked files, e.g. a folder under version control.
 pub fn from_files(all: BTreeMap<String, Vec<u8>>) -> Result<Package> {
     let mut p = Package::default();
     let mut seen = HashSet::new();
     for (path, data) in all {
+        if path.chars().any(char::is_control) || path.contains('\\') || path.as_bytes().get(1) == Some(&b':')
+            || path.split('/').any(|part| matches!(part, "" | "." | "..")) {
+            bail!("Invalid package path: use relative names without empty parts, dot segments or control characters")
+        }
         let parts: Vec<&str> = path.split('/').collect();
         let at = parts.iter().position(|x| FOLDERS.contains(x) || *x == "META-INF");
         let Some(at) = at else { continue };

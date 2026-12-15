@@ -2,6 +2,8 @@
 
 ## Package import limits
 
+Use relative ZIP file names without empty segments, `.` or `..` segments, or control characters. ZIP backslashes count as separators.
+
 Object XML allows up to 128 nested elements, counting the root. For malformed XML, the error gives the line and column.
 
 ## What runs where
