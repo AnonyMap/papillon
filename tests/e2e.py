@@ -344,6 +344,22 @@ def main():
     tidy2 = model("DOC Tidy up fully", [("f", "Folder")], [step(0, "core.0", "Start", [1]), step(1, "internal2.deletefolder", "Delete it all", [2], params=[P_("Content", "pv!f"), P_("DeleteChildren", "true")]), step(2, "core.1", "End", [])])
     eq("with DeleteChildren it goes, with its documents", started(tidy2, {"f": {"expr": f'tofolder("{folder}")'}})["status"], "completed")
     eq("so the document is gone", adm.raw("GET", "/suite/api/documents/" + doc)[0], 404)
+
+    section("User and group steps")
+    people = model("USR Onboard", [("who", "User"), ("team", "Group")], [step(0, "core.0", "Start", [1]),
+        step(1, "internal3.createGroup", "Make team", [2], params=[P_("Name", '"Night Shift"'), P_("Description", '"Made by a process"')], outputs=[{"target": "team", "expr": "ac!Group"}]),
+        step(2, "internal.adduser", "Add Zoe", [3], params=[P_("UserName", '"zoe"'), P_("FirstName", '"Zoe"'), P_("LastName", '"Kim"'), P_("Email", '"zoe@example.com"'), P_("Password", '"a long password 9"')], outputs=[{"target": "who", "expr": "ac!NewUsername"}]),
+        step(3, "internal2.changeusertype", "Make admin", [4], params=[P_("User", "pv!who"), P_("UserType", "2")]),
+        step(4, "core.1", "End", [])])
+    p_ = started(people, {}); check("a process makes a group and a user, and changes the user's type", p_["status"] == "completed", p_)
+    check("the group exists", any(g["name"] == "Night Shift" for g in adm("GET", "/suite/api/admin/groups")[1]))
+    zoe = next((u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "zoe"), None)
+    check("the user exists as an administrator", zoe and zoe["role"] == "admin" and zoe["email"] == "zoe@example.com", zoe)
+    check("and can sign in with the password", Client(a, "zoe", "a long password 9")("GET", "/suite/api/home")[0] == 200)
+    off = model("USR Offboard", [("who", "User")], [step(0, "core.0", "Start", [1]), step(1, "internal2.deactivateuser", "Deactivate", [2], params=[P_("User", "pv!who")]), step(2, "core.1", "End", [])])
+    eq("a process deactivates a user", started(off, {"who": {"expr": 'touser("zoe")'}})["status"], "completed")
+    check("who then can't sign in", next(u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "zoe")["active"] is False)
+    eq("it can't deactivate whoever runs it", started(off, {"who": {"expr": 'touser("admin")'}})["status"], "paused")
     os.kill(a.pid(), signal.SIGKILL); bkey = Client(b, key=dk)
     eq("node b still serves after node a is killed", ana("GET", "/suite/api/home", node=b)[0], 200)
     mail = until(lambda: bkey("GET", "/suite/api/admin/outbox")[1], 40); check("node b runs node a's timer and the email is held", mail and mail[0]["to"] == "ana@example.com" and mail[0]["subject"] == "Reminder 2", mail)

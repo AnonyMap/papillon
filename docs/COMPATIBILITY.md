@@ -42,7 +42,7 @@ The XML is the source of truth. Papillon stores each file as it arrived, and an 
 
 Plug-in functions that run: `regexmatch`, `regexfirstmatch`, `regexallmatches` and `regexreplaceall` from the Regular Expression Functions plug-in. Patterns use Java's syntax, including lookahead and back-references. A pattern that backtracks too much stops with an error. Flags are `i`, `m`, `s` and `x`, or `true` to ignore case. These were written from how applications call them, not checked against the plug-in.
 
-Process steps that run: start, end, AND/OR/XOR gateways, timers, script task, user input task, subprocess, start process, send email, create folder, move document, delete document, delete folder, call integration, write and delete records, write to and delete from a data store.
+Process steps that run: start, end, AND/OR/XOR gateways, timers, script task, user input task, subprocess, start process, send email, create group, create user, deactivate user, change user type, create folder, move document, delete document, delete folder, call integration, write and delete records, write to and delete from a data store. Group and user steps need the process to be moved on by an administrator, and refuse to deactivate or change whoever runs them.
 
 ## Deliberate differences
 

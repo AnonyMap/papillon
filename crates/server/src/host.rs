@@ -328,6 +328,47 @@ impl ProcHost for PHost<'_> {
             "internal.sendemail" | "internal.sendemail2" | "internal3.sendemail3" => { let b = ["BodyHTML", "RuntimeBodyTemplate", "BodyTemplate", "BodyText"].iter().map(|k| arg(a, k)).find(|v| !v.is_empty()).cloned().unwrap_or(Value::Null); self.email(arg(a, "To"), arg(a, "Subject"), &b, arg(a, "IsHTML").is_null() || arg(a, "IsHTML").truthy())?; f(vec![]) }
             "start-process-2" => { let o = self.reg.get(&arg(a, "ProcessModel").to_text()).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new("Choose a process model to start"))?; let g = arg(a, "ProcessParameters").fields().cloned().unwrap_or_default(); let r = crate::proc::start(self, &o, &g, None).map_err(x)?; f(vec![("ProcessInfo", one("pp", one("id", Value::Int(r.id))))]) }
             "internal.19" => { self.group_edit(arg(a, "Group"), arg(a, "UsersAndGroups"))?; f(vec![]) }
+            "internal3.createGroup" => {
+                self.admin_only("create groups")?;
+                if !arg(a, "Parent_Group").is_empty() { return err("Papillon doesn't have parent groups yet. Leave Parent_Group empty") }
+                let u = crate::studio::create(self, &serde_json::json!({ "kind": "group", "name": arg(a, "Name").to_text(), "description": arg(a, "Description").to_text() })).map_err(x)?;
+                f(vec![("Group", Value::obj("group", &u))])
+            }
+            "internal.adduser" => {
+                self.admin_only("create user accounts")?;
+                let (name, pw) = (arg(a, "UserName").to_text(), arg(a, "Password").to_text());
+                // Without a password the person gets a temporary one and must change it
+                crate::admin::add_user(&mut self.c.borrow_mut(), name.trim(), &arg(a, "FirstName").to_text(), &arg(a, "LastName").to_text(), &arg(a, "Email").to_text(), "user", (!pw.is_empty()).then_some(pw.as_str())).map_err(x)?;
+                self.app.log.audit(&self.user.username, "", "user-create", name.trim());
+                f(vec![("NewUsername", Value::obj("user", name.trim()))])
+            }
+            "internal2.deactivateuser" => {
+                self.admin_only("deactivate user accounts")?;
+                for u in arg(a, "User").items() {
+                    let n = oid(&u);
+                    if n.eq_ignore_ascii_case(&self.user.username) { return err("A process can't deactivate the account of whoever runs it") }
+                    let mut c = self.c.borrow_mut();
+                    if c.execute("update pp_user set active=false where lower(username)=lower($1)", &[&n]).map_err(records::db)? == 0 { return err(format!("There is no user named {n}")) }
+                    c.execute("delete from pp_session where lower(username)=lower($1)", &[&n]).map_err(records::db)?;
+                    drop(c); self.app.log.audit(&self.user.username, "", "user-deactivate", &n);
+                }
+                f(vec![])
+            }
+            "internal2.changeusertype" => {
+                self.admin_only("change user types")?;
+                let n = oid(arg(a, "User"));
+                if n.eq_ignore_ascii_case(&self.user.username) { return err("A process can't change the user type of whoever runs it") }
+                let cur: String = self.c.borrow_mut().query_opt("select role from pp_user where lower(username)=lower($1)", &[&n]).map_err(records::db)?.map(|r| r.get(0)).ok_or_else(|| ExprError::new(format!("There is no user named {n}")))?;
+                // Appian's user types: 1 is a basic user, 2 a system administrator. Designers stay designers.
+                let role = match arg(a, "UserType").int() {
+                    Some(2) => "admin".to_string(),
+                    Some(1) => if cur == "admin" { if self.members("SYSTEM_GROUP_ROLE_DESIGNERS")?.iter().any(|m| m.eq_ignore_ascii_case(&n)) { "designer".into() } else { "user".into() } } else { cur.clone() },
+                    _ => return err("UserType must be 1 (basic user) or 2 (system administrator)"),
+                };
+                self.c.borrow_mut().execute("update pp_user set role=$2 where lower(username)=lower($1)", &[&n, &role]).map_err(records::db)?;
+                self.app.log.audit(&self.user.username, "", "user-change", &format!("{n} role {role}"));
+                f(vec![])
+            }
             "internal.9" => f(vec![("NewFolder", self.create_folder(&arg(a, "FolderName").to_text(), [arg(a, "ParentFolder"), arg(a, "Knowledgecenter")].into_iter().find(|v| !v.is_empty()))?)]),
             "internal2.movedocument" => { self.move_document(arg(a, "Content"), arg(a, "Destination"))?; f(vec![]) }
             "internal2.deletedocument" => { for d in arg(a, "Content").items() { self.delete_document(&d)? } f(vec![]) }
