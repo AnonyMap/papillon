@@ -276,15 +276,16 @@ export const drawable = new Set(Object.keys(C));
  * Events go one at a time, so fast typing followed by a click stays in order.
  */
 export function runScreen(el, opened, o) {
-  let ui = opened.ui, revision = opened.revision, errors = {}, queue = Promise.resolve(), held = false, later = null, busy = 0;
+  let ui = opened.ui, revision = opened.revision, finished = false, errors = {}, queue = Promise.resolve(), held = false, later = null, busy = 0;
   const cx = { design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), send: (id, body) => {
     if (o.design && o.inspect?.()) return;
     el.classList.toggle('busy', ++busy > 0);
     queue = queue.then(async () => {
       try {
+        if (finished) return;
         const r = await api('POST', 'event', { screen: opened.screen, revision, id, ...body });
         revision = r.revision ?? revision;
-        if (r.done) { o.done?.(); return; }
+        if (r.done) { finished = true; o.done?.(); return; }
         cx.errors = {};
         if (r.problems) { for (const p of r.problems) cx.errors[p.id] ??= p.message; }
         if (r.ui !== undefined) ui = r.ui; if (r.vars) o.vars?.(r.vars);
