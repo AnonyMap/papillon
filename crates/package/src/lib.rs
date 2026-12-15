@@ -155,20 +155,23 @@ fn from_normalized_files(all: BTreeMap<String, Vec<u8>>) -> Result<Package> {
 }
 
 pub fn write(objects: &[(String, String)], files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
-    let mut expanded = vec![];
-    for (path, xml) in objects {
-        if path.starts_with("translationSet/") { let (set, strings) = translations::split(xml)?; expanded.push((path.clone(),set)); expanded.extend(strings); }
-        else { expanded.push((path.clone(),xml.clone())); }
+    use std::borrow::Cow;
+    let mut expanded = Vec::with_capacity(objects.len());
+    for object in objects {
+        if object.0.starts_with("translationSet/") {
+            let (set, strings) = translations::split(&object.1)?;
+            expanded.push(Cow::Owned((object.0.clone(), set)));
+            expanded.extend(strings.into_iter().map(Cow::Owned));
+        } else { expanded.push(Cow::Borrowed(object)); }
     }
-    let objects = &expanded;
     let mut z = zip::ZipWriter::new(Cursor::new(vec![]));
     let opt = zip::write::SimpleFileOptions::default();
     z.start_file("META-INF/MANIFEST.MF", opt)?;
     write!(z, "Manifest-Version: 1.0\r\nCreated-On: {}\r\nCreated-By: Papillon {}\r\n\r\n", chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ"), env!("CARGO_PKG_VERSION"))?;
     z.start_file("META-INF/export.log", opt)?;
-    writeln!(z, "Success ({}):", objects.len())?;
-    for (path, _) in objects { writeln!(z, "{path}")? }
-    for (path, text) in objects { z.start_file(path, opt)?; z.write_all(text.as_bytes())?; }
+    writeln!(z, "Success ({}):", expanded.len())?;
+    for (path, _) in expanded.iter().map(|o| o.as_ref()) { writeln!(z, "{path}")? }
+    for (path, text) in expanded.iter().map(|o| o.as_ref()) { z.start_file(path, opt)?; z.write_all(text.as_bytes())?; }
     for (path, data) in files { if !path.starts_with("META-INF/") { z.start_file(path, opt)?; z.write_all(data)?; } }
     Ok(z.finish()?.into_inner())
 }

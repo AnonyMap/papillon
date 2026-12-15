@@ -11,12 +11,12 @@ pub(crate) fn field(n: Node, key: &str) -> String {
 pub fn read(n: Node) -> J {
     let default = field(n, "defaultLocale");
     let mut locales: Vec<String> = n
-        .path(&["locales"])
+        .child("locales")
         .into_iter()
         .flat_map(|l| l.kids("locale"))
         .map(|l| l.all_text())
         .collect();
-    if !locales.contains(&default) {
+    if !default.is_empty() && !locales.contains(&default) {
         locales.insert(0, default.clone());
     }
     let mut rows = vec![];
@@ -108,7 +108,13 @@ pub fn edit(xml: &str, data: &J) -> Result<String> {
         ("locales", locales),
         ("translationStrings", rows),
     ] {
-        if let Some(n) = set.child(tag) {
+        if let Some(attr) = set
+            .attributes()
+            .find(|a| a.name() == tag && tag == "defaultLocale")
+        {
+            let range = attr.range_value();
+            e.replace_range(range.start, range.end, value);
+        } else if let Some(n) = set.child(tag) {
             e.content(n, value);
         } else {
             e.insert(
@@ -132,7 +138,12 @@ pub fn join(objects: &mut Vec<crate::Object>) -> Result<()> {
             .child("translationString")
             .context("Missing string")?;
         let id = field(n, "translationSetUuid");
-        *groups.entry(id).or_default() += &o.xml[n.range()];
+        let rows = groups.entry(id).or_default();
+        ensure!(
+            rows.len() + n.range().len() <= crate::MAX_OBJECT as usize,
+            "Translation set exceeds 16 MiB"
+        );
+        *rows += &o.xml[n.range()];
     }
     for o in objects.iter_mut().filter(|o| o.kind == "translationSet") {
         if let Some(rows) = groups.remove(&o.uuid) {
