@@ -1,5 +1,5 @@
 //! Helpers for reading XML and replacing parts of it in place.
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Result};
 use roxmltree::{Document, Node};
 
 pub fn esc(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('\r', "&#13;") }
@@ -13,7 +13,12 @@ fn attribute_values_round_trip_in_both_quote_styles() {
     }
 }
 pub fn doc(s: &str) -> Result<Document<'_>> {
-    Document::parse(s).context("This file isn't valid XML")
+    Document::parse(s).map_err(|e| anyhow!("This file isn't valid XML at {}", e.pos()))
+}
+#[test]
+fn malformed_xml_reports_position() {
+    let message = doc("<site>\n</sites>").unwrap_err().to_string();
+    assert!(message.contains("2:"), "{message}");
 }
 pub trait NodeX<'a, 'i> {
     fn child(&self, name: &str) -> Option<Node<'a, 'i>>;
