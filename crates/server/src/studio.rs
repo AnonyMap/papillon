@@ -366,6 +366,7 @@ pub fn create(h: &PHost, j: &J) -> Result<String> {
     if !s("parent").is_empty() { need(h, s("parent"), Level::Editor)?; }
     // Top folders hang under Appian's own roots
     let parent = match (kind, s("parent")) { ("rulesFolder", "") => "SYSTEM_RULES_ROOT", ("communityKnowledgeCenter", "") => "SYSTEM_COMMUNITY_ROOT", (_, p) => p };
+    if kind == "group" && !parent.is_empty() && h.reg.get(parent).is_none_or(|o| o.kind != "group") { bail!("A group's parent must be a group") }
     let expr = refs::to_stored(s("expression"), "", &*h.reg)?;
     let params: Vec<object::Param> = serde_json::from_value(j["params"].clone()).unwrap_or_default();
     let values: Vec<String> = match &j["value"] { J::Array(a) => a.iter().filter_map(|x| x.as_str().map(Into::into)).collect(), J::String(x) => vec![x.clone()], _ => vec![] };

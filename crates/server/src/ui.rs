@@ -338,6 +338,8 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         if let Some((m, pv)) = &scr.start { let o = h.reg.get(m).context("This action isn't here")?; proc::start(h, &o, &saved(&ctx, "pv", pv), None)?; }
         if scr.task.is_some() || scr.start.is_some() { h.c.borrow_mut().execute("delete from pp_ui where id=$1", &[&id])?; return Ok(json!({ "done": true })) }
     }
+    // Inputs bound from the screen's state (a start form's pv!, a task's ac!) are bound again, so what was just saved shows at once
+    let scr = screen(h, &ctx, &src)?;
     let (_, j) = show(h, &ctx, &scr)?;
     let mut state = ctx.ui.borrow().to_json();
     state["#revision"] = json!(revision + 1);
