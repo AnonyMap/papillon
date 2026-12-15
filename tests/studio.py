@@ -67,6 +67,20 @@ def studio(g, url, tag, shot, done):
     for n in ("Number cards", "Title with a button"): button("Patterns").click(); g.locator(".tiles2 button", has_text=n).click()
     expect(canvas.get_by_text("118")).to_be_visible(); shot(g, "designer-from-record"); save(); done("a form is built from a record type, with patterns added")
 
+    # A valid interface in a stale tab isn't an expression error.
+    other = g.context.new_page(); other.goto(g.url)
+    other.get_by_role("button", name="Expression mode", exact=True).click()
+    draft = other.locator(".code-pane textarea"); draft.fill('a!textField(label: "My draft")')
+    button("Expression mode").click(); editor = g.locator(".code-pane textarea")
+    editor.fill(editor.input_value() + "\n/* saved first */"); keep()
+    with other.expect_response(lambda r: r.request.method == "PUT") as conflict:
+        other.locator(".ed-head .btn.primary").click()
+    assert conflict.value.status == 409
+    expect(other.get_by_role("dialog", name="Changes not saved")).to_contain_text("Copy them before reloading")
+    other.get_by_role("button", name="Keep editing").click()
+    expect(draft).to_have_value('a!textField(label: "My draft")'); expect(other.locator(".ed-head .dirty")).to_be_visible()
+    other.close(); done("two-tab conflict explains how to keep edits without reporting a syntax error")
+
     # Rule with test cases
     rule = create("Expression Rule", f"{tag}_Double"); g.get_by_role("button", name="Add rule input").click(); dlg().get_by_label("Name", exact=True).fill("n"); dlg().get_by_label("Type", exact=True).select_option("Integer"); press("Add")
     g.locator(".stage textarea").fill("ri!n * 2"); g.get_by_role("textbox", name="Test value for n").fill("21"); button("Test Rule").click(); expect(g.locator(".result .out")).to_have_text("42")

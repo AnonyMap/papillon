@@ -234,8 +234,13 @@ async function editor(id, app) {
     if (saving || !st.dirty || !st.can) return;
     saving = true; status();
     const submitted = edits;
-    let r; try { r = await api('PUT', 'studio/objects/' + enc(id), { version: o.version, ...st.collect() }); } catch (e) { st.failed?.(e); throw e; }
-    finally { saving = false; status(); }
+    let r; try { r = await api('PUT', 'studio/objects/' + enc(id), { version: o.version, ...st.collect() }); } catch (e) {
+      if (e.code === 409) {
+        dialog('Changes not saved', [h('p', {}, e.message), h('p', {}, 'Your edits are still in this tab. Copy them before reloading.')], [['Keep editing', () => {}, 'primary']]);
+        return;
+      }
+      st.failed?.(e); throw e;
+    } finally { saving = false; status(); }
     o.version = r.version; forgetNames();
     if (edits !== submitted) { toast('Saved, but newer edits are still unsaved'); return; }
     st.dirty = false; status(); toast('Saved'); if (st.reload) { setGuard(null); return again(); } st.saved?.();
