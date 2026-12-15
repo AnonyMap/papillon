@@ -64,3 +64,5 @@ create table if not exists pp_app_setting (app text primary key, data jsonb not 
 create table if not exists pp_plugin (name text primary key, kind text not null check (kind in ('function', 'step')), target text not null, by text not null, at timestamptz not null default now());
 -- Folders made while applications run, beside the folders that packages bring
 create table if not exists pp_folder (id text primary key, name text not null, parent text, created_by text not null, created_at timestamptz not null default now());
+-- Tokens that identity providers use to provision accounts over SCIM. Only the hash is kept
+create table if not exists pp_scim_token (hash text primary key, name text not null, by text not null, at timestamptz not null default now(), used_at timestamptz);

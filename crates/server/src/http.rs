@@ -100,6 +100,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         ["suite", "auth", rest @ ..] if get => return crate::sso::route(app, r, rest),
         ["suite", "deployment-management", v, rest @ ..] => return deployments(app, r, v, rest),
         ["suite", "webapi", rest @ ..] => return web_api(app, r, &rest.join("/")),
+        ["suite", "scim", "v2", rest @ ..] => return crate::scim::route(app, r, rest),
         ["suite", "api", ..] => {}
         ["suite", ..] if get => return Ok(Resp::bytes("text/html; charset=utf-8", INDEX.into())),
         _ => return deny(404, "Not found"),

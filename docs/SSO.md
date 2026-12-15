@@ -111,9 +111,32 @@ Papillon never demotes the last active administrator this way. It notes the atte
 
 **Authentication groups.** Members of a provider's authentication group can only sign in through that provider. Without one, a provider vouches for anyone whose username matches, including administrators who have a password.
 
+## Provisioning with SCIM
+
+Single sign-on decides who can sign in. **Provisioning** keeps accounts themselves in step: your identity provider creates accounts before people first sign in, updates their names and email, turns accounts off when people leave, and keeps group membership in step. Entra ID, Okta, OneLogin, JumpCloud and others do this with SCIM 2.0.
+
+1. In the admin console, under **Sign-in > Provisioning**, choose **New token**. Copy the token: it's shown once.
+2. In your provider, set up SCIM provisioning for the Papillon application:
+   - the **tenant URL** (or base URL) is `https://apps.example.com/suite/scim/v2`;
+   - the **secret token** (bearer token) is the token you copied.
+3. Map the provider's username to `userName`. It must match what single sign-on gives as the username claim, usually the same value.
+4. Assign the people and groups who should have Papillon.
+
+What Papillon does with it:
+
+- **Accounts it creates are users.** Roles come from single sign-on groups or the admin console, never from provisioning.
+- **Accounts are turned off, not deleted,** so their work and the audit trail keep their names. Turning an account off signs it out everywhere at once.
+- **The last active administrator can't be turned off** this way.
+- **Groups it pushes** are matched to Papillon groups by name, or created if missing. Papillon's own role groups are out of its reach, and it never deletes groups, because applications use them.
+- **Usernames can't be changed** through it.
+- Everything it does is in the audit log as `scim:<token name>`.
+
+A provisioning token can't sign in, build or administer. But adding people to groups gives them whatever those groups give in applications, so keep it as safe as an administrator's password. Revoke it under **Provisioning** if it leaks.
+
 ## When people leave
 
-- Accounts made by a provider stop working when the provider stops letting that person sign in.
+- With provisioning, the provider turns their account off, which also signs them out at once.
+- Without it, accounts made by a provider stop working when the provider stops letting that person sign in.
 - Their Papillon session ends at the latest after `session.idle-minutes` without use, and after `session.hours` in any case.
 - To end it at once, turn the account off under **Users** in the admin console. That also signs them out everywhere.
 - Signing out of Papillon also signs out at the provider, when the provider offers that.

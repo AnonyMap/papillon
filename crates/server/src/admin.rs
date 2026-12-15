@@ -56,6 +56,17 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             }
             note("group-change", &format!("{g} {j}")); ok()
         }
+        // Tokens for SCIM provisioning. The token is shown once; only its hash is kept
+        ("GET", ["scim"]) => js(json!({ "url": format!("{}/suite/scim/v2", r.base(app)), "tokens": c.query("select substr(hash,1,12),name,by,at,used_at from pp_scim_token order by at", &[])?.iter().map(|x| json!({ "id": x.get::<_, String>(0), "name": x.get::<_, String>(1), "by": x.get::<_, String>(2), "at": x.get::<_, chrono::DateTime<chrono::Utc>>(3), "usedAt": x.get::<_, Option<chrono::DateTime<chrono::Utc>>>(4) })).collect::<Vec<_>>() })),
+        ("POST", ["scim"]) => {
+            let j = r.json()?;
+            let name = j["name"].as_str().unwrap_or("").trim().to_string();
+            if name.is_empty() || name.len() > 100 { bail!("Name the token after what uses it, such as Entra ID") }
+            let t = auth::token();
+            c.execute("insert into pp_scim_token(hash,name,by) values ($1,$2,$3)", &[&auth::sha(&t), &name, &u.username])?;
+            note("scim-token-create", &name); js(json!({ "token": t }))
+        }
+        ("DELETE", ["scim", id]) => { let n = c.execute("delete from pp_scim_token where substr(hash,1,12)=$1", &[id])?; if n == 0 { return deny(404, "No such token") } note("scim-token-delete", id); ok() }
         ("GET", ["idps"]) => {
             let l = crate::sso::all(&mut c, app.cfg.get("secret.key"))?;
             let p = auth::policy();

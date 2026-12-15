@@ -416,6 +416,41 @@ def main():
     eq("choosing both of its options shows either", pick({g_["filterChoices"][1]["id"]: ["1", "2"]})["totalCount"], int(sql_one("select count(*) from appdata.eq_request where cost is not null")))
     eq("clearing them shows everything again", pick({f["id"]: [] for f in g_["filterChoices"]})["totalCount"], every)
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"filters": [{"name": "Status", "field": status}, {"name": "status", "field": status}]}}); eq("two filters with one name are refused", c, 400)
+
+    section("Provisioning with SCIM")
+    SC, PO = "/suite/scim/v2", ["urn:ietf:params:scim:api:messages:2.0:PatchOp"]
+    eq("without a token it's refused", Client(a)("GET", SC + "/Users")[0], 401)
+    bogus = Client(a); bogus.h["authorization"] = "Bearer not-a-real-token"; eq("so is a wrong token", bogus("GET", SC + "/Users")[0], 401)
+    c, r = adm("POST", "/suite/api/admin/scim", {"name": "Entra"}); check("an administrator makes a token", c == 200 and len(r["token"]) > 40, r)
+    idp = Client(a); idp.h["authorization"] = "Bearer " + r["token"]
+    check("it can't be used to sign in or build", idp("GET", "/suite/api/home")[0] == 401 and idp("GET", S + "objects")[0] == 401)
+    check("the provider can read what Papillon supports", idp("GET", SC + "/ServiceProviderConfig")[1].get("patch", {}).get("supported") is True)
+    eq("it looks someone up before making them", idp("GET", SC + '/Users?filter=userName%20eq%20%22pat%22')[1]["totalResults"], 0)
+    pat = {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "userName": "pat", "active": True, "name": {"givenName": "Pat", "familyName": "Ng"}, "emails": [{"value": "pat@example.com", "type": "work", "primary": True}]}
+    c, r = idp("POST", SC + "/Users", pat); check("it makes an account", c == 201 and r["id"] == "pat" and r["active"] is True, r)
+    u = next(x for x in adm("GET", "/suite/api/admin/users")[1] if x["username"] == "pat"); check("as a user, with the details sent", u["role"] == "user" and u["email"] == "pat@example.com", u)
+    eq("twice is refused", idp("POST", SC + "/Users", pat)[0], 409)
+    c, r = idp("PATCH", SC + "/Users/pat", {"schemas": PO, "Operations": [{"op": "Replace", "path": "name.familyName", "value": "Lee"}]}); check("it changes details, as Entra ID sends them", c == 200 and r["name"]["familyName"] == "Lee", r)
+    eq("but not the username", idp("PATCH", SC + "/Users/pat", {"schemas": PO, "Operations": [{"op": "replace", "path": "userName", "value": "pat2"}]})[0], 400)
+    g = idp("GET", SC + '/Groups?filter=displayName%20eq%20%22EQ%20Approvers%22')[1]["Resources"]; check("it finds a group by name", len(g) == 1, g); gid = g[0]["id"]
+    c, r = idp("PATCH", SC + f"/Groups/{gid}", {"schemas": PO, "Operations": [{"op": "add", "path": "members", "value": [{"value": "pat"}]}]})
+    check("it adds a member", c == 200 and "pat" in [m["value"] for m in r["members"]], r)
+    c, r = idp("PATCH", SC + f"/Groups/{gid}", {"schemas": PO, "Operations": [{"op": "remove", "path": 'members[value eq "pat"]'}]}); check("and removes one", c == 200 and "pat" not in [m["value"] for m in r["members"]], r)
+    eq("someone it doesn't know can't be added", idp("PATCH", SC + f"/Groups/{gid}", {"schemas": PO, "Operations": [{"op": "add", "path": "members", "value": [{"value": "nobody-here"}]}]})[0], 400)
+    check("Papillon's own role groups are out of its reach", all(not x["id"].startswith("SYSTEM_") for x in idp("GET", SC + "/Groups")[1]["Resources"]))
+    c, r = idp("POST", SC + "/Groups", {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"], "displayName": "Night Crew", "members": [{"value": "pat"}]})
+    check("it makes a group", c == 201 and any(x["name"] == "Night Crew" and "pat" in [m["id"] for m in x["members"]] for x in adm("GET", "/suite/api/admin/groups")[1]), r)
+    eq("but doesn't delete groups, which applications use", idp("DELETE", SC + f"/Groups/{r['id']}")[0], 405)
+    ben_ = Client(a, "ben", "long password ben 1"); assert ben_("GET", "/suite/api/home")[0] == 200
+    c, r = idp("PATCH", SC + "/Users/pat", {"schemas": PO, "Operations": [{"op": "Replace", "path": "active", "value": "False"}]}); check("it turns someone off", c == 200 and r["active"] is False, r)
+    c, r = idp("PATCH", SC + "/Users/ben", {"schemas": PO, "Operations": [{"op": "replace", "value": {"active": False}}]})
+    check("which signs them out at once", c == 200 and (ben_ is None or ben_("GET", "/suite/api/home")[0] == 401), (c, r))
+    idp("PATCH", SC + "/Users/ben", {"schemas": PO, "Operations": [{"op": "replace", "path": "active", "value": True}]})
+    if sql_one("select count(*) from pp_user where role='admin' and active") == "1":
+        eq("the last administrator can't be turned off", idp("DELETE", SC + "/Users/admin")[0], 409)
+    check("what it does is in the audit log", sql_one("select count(*) from pp_audit where username='scim:Entra'") not in ("", "0"))
+    tid = adm("GET", "/suite/api/admin/scim")[1]["tokens"][0]["id"]; adm("DELETE", f"/suite/api/admin/scim/{tid}")
+    eq("a revoked token stops working", idp("GET", SC + "/Users")[0], 401)
     os.kill(a.pid(), signal.SIGKILL); bkey = Client(b, key=dk)
     eq("node b still serves after node a is killed", ana("GET", "/suite/api/home", node=b)[0], 200)
     mail = until(lambda: bkey("GET", "/suite/api/admin/outbox")[1], 40); check("node b runs node a's timer and the email is held", mail and mail[0]["to"] == "ana@example.com" and mail[0]["subject"] == "Reminder 2", mail)
