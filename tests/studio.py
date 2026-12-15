@@ -105,7 +105,10 @@ def studio(g, url, tag, shot, done):
     value.fill("13")
     with g.expect_request(lambda r: r.method == "PUT"): button("Save", g.locator(".ed-head")).click()
     value.fill("14")
+    expect(button("Save", g.locator(".ed-head"))).to_be_disabled()
+    g.keyboard.press("Control+s")
     with g.expect_response(lambda r: r.request.method == "PUT"): pending[0].continue_()
+    assert len(pending) == 1, "Ctrl+S submitted the same version twice"
     g.unroute(endpoint)
     expect(g.locator(".toast", has_text="newer edits")).to_be_visible()
     expect(g.locator(".ed-head .dirty")).to_be_visible(); save(); expect(value).to_have_value("14")
