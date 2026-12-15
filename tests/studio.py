@@ -88,6 +88,15 @@ def studio(g, url, tag, shot, done):
     create("Connected System", f"{tag} Server", Base_URL="http://localhost:8080"); g.get_by_label("Method").select_option("key"); g.get_by_label("Key", exact=True).fill("s3cret"); keep(); expect(g.get_by_text("Stored encrypted. It can’t be read back")).to_be_visible(); assert "s3cret" not in g.content(); shot(g, "designer-connected"); done("a connected system keeps its key hidden")
     create("Integration", f"{tag}_Ping", Connected_system=f"{tag} Server"); g.get_by_label("Relative path", exact=True).fill("/suite/api/me"); button("Add parameter").click(); g.get_by_label("Parameter name").fill("q"); g.get_by_label("Parameter value", exact=True).fill("1"); button("Send test request").click(); expect(g.locator(".pane .up, .pane .down, .pane .notice.bad").first).to_be_visible(); shot(g, "designer-integration"); save(); expect(g.get_by_label("Parameter name")).to_have_value("q"); done("an integration is described, and reports what happened")
 
+    # Web API: save from the focused address field, without blurring first.
+    create("Web API", f"{tag} Endpoint")
+    path = tag.lower() + "-changed"
+    address = g.get_by_label("Web address", exact=True)
+    address.fill(path); g.keyboard.press("Control+s")
+    expect(g.locator(".ed-head .saved")).to_have_text("Version 2")
+    expect(g.locator(".pane code").first).to_have_text("/suite/webapi/" + path)
+    g.reload(); expect(address).to_have_value(path); done("Ctrl+S saves the Web API address while typing")
+
     # Process
     create("Process Model", f"{tag} Flow"); expect(g.locator(".node")).to_have_count(2); g.locator(".node").first.click(); step = lambda n: g.locator(".pane .pal button", has_text=n).first
     step("Script task").click(); expect(g.locator(".node")).to_have_count(3); g.locator(".node.on").dblclick(); expect(dlg()).to_be_visible(); button("General", dlg()).click(); dlg().get_by_label("Name", exact=True).fill("Work it out"); press("Done"); expect(g.locator(".node", has_text="Work it out")).to_be_visible()
