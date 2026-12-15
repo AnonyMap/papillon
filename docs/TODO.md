@@ -22,6 +22,7 @@ Order within a section is roughly by value.
 - [ ] Comparing two environments, and deploying straight from one to another
 - [ ] Run on a production Kubernetes cluster with a real ingress (tested on a local kind cluster so far), then a Helm chart or operator
 - [ ] Documents in object storage instead of the database
+- [ ] Group membership rules, filled from people's profile fields
 - [ ] Automatic clean-up of finished processes, old screens and old versions
 - [ ] Changing settings from the admin console
 - [ ] Load testing. Nobody has measured how many people a node can serve
@@ -36,6 +37,7 @@ Order within a section is roughly by value.
 - [ ] Stored procedures
 - [ ] Record events and change history
 - [ ] Who may open an uploaded document. Today, anyone signed in who knows its random ID can (**quiet**)
+- [ ] Document versions. A new upload replaces the file
 
 ## Expressions
 
@@ -52,6 +54,8 @@ Order within a section is roughly by value.
 - [ ] Join settings on OR gateways, and on steps with several incoming flows
 - [ ] Choosing whom each step runs as. Steps run with the rights of whoever moves the process on, and after a timer, of the person who started it
 - [ ] Message events, rule events, escalations, deadlines
+- [ ] Emailing people when they get a task
+- [ ] Moving running processes to a newer version of their model. They finish on the version they started with
 - [ ] Swim lanes are kept but not drawn
 - [ ] Editing exception flows in the modeler. Existing ones run
 
