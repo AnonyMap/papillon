@@ -70,7 +70,7 @@ Environment variables win over files: `db.host` is `PAPILLON_DB_HOST`. Adding `_
 
 ## Sign-in
 
-Papillon keeps its own passwords, and can also use identity providers. Add them in the admin console under **Sign-in**, much as in Appian's admin console:
+Papillon keeps its own passwords, and can also use identity providers. [SSO.md](SSO.md) explains setting it up for an organisation, including with environment variables only. Add them in the admin console under **Sign-in**, much as in Appian's admin console:
 
 - **OpenID Connect**, for Entra ID, Okta, Google, Keycloak, Auth0 and others. Register Papillon as a web application with the redirect address the dialog shows. Papillon reads the provider's discovery document, uses the authorization code flow with PKCE, and checks every ID token's signature, issuer, audience, expiry and nonce. Signing out also signs out at the provider when it offers that.
 - **LDAP**, for Active Directory and OpenLDAP. Papillon looks the person up with its own account, then checks their password by signing in to the directory as them. Use `ldaps://` or StartTLS.

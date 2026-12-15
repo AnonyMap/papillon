@@ -31,6 +31,7 @@ pub fn serve() -> Result<()> {
     let pool = wait_for_db(&cfg, &log)?;
     db::migrate(&pool)?;
     store::seed(&pool)?;
+    { let mut c = pool.get()?; sso::from_config(&cfg, &mut c).context("Single sign-on settings")?; }
     let app: &'static App = Box::leak(Box::new(App { cfg, pool, store: Default::default(), log, draining: AtomicBool::new(false), requests: AtomicU64::new(0), request_ms: AtomicU64::new(0) }));
     first_admin(app)?;
     { let mut c = app.pool.get()?; let r = app.store.fresh(&mut c)?; app.log.info(&format!("{} design objects loaded", r.all().count())); }

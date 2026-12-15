@@ -1,0 +1,125 @@
+# Single sign-on and identity management
+
+Papillon keeps its own passwords, and can also let people sign in through your organisation's identity provider:
+
+- **OpenID Connect**: Microsoft Entra ID, Okta, Google Workspace, Keycloak, Auth0, Ping, Authentik and others.
+- **LDAP**: Active Directory and OpenLDAP, when you can't use OpenID Connect.
+
+You can set a provider up in two ways:
+
+- **In the admin console**, under **Sign-in**. This is quickest for a trial, and the only way to add LDAP directories or more than one provider.
+- **In configuration**, with the `sso.oidc.*` settings, as environment variables or in `custom.properties`. This is for deployments you script, such as Kubernetes or Ansible. Every node reads the settings when it starts. The admin console shows that provider, marked *Set in configuration*, and won't change it.
+
+## Before you start
+
+1. Put Papillon behind HTTPS, and set `server.url` to its public address, for example `https://apps.example.com`. Providers only send people back to an `https` address, except on `localhost`.
+2. Keep one administrator who signs in with a password, as a way in when the provider is down or set up wrong. They can always use `/suite/?signin=native`, even when the password form is hidden. Keep them out of every authentication group.
+
+## Register Papillon with your provider
+
+Register it as a **web application** (a confidential client) using the authorization code flow. Two addresses:
+
+| What the provider asks for | Address |
+|---|---|
+| Redirect (callback) URI | `https://apps.example.com/suite/auth/oidc/callback` |
+| Sign-out redirect URI, if it asks | `https://apps.example.com/suite/` |
+
+Then note the **issuer**, the **client ID** and the **client secret**.
+
+### Microsoft Entra ID
+
+- Under **App registrations**, add a registration with a **Web** redirect URI.
+- Create a client secret under **Certificates & secrets**.
+- The issuer is `https://login.microsoftonline.com/<tenant ID>/v2.0`.
+- For roles from groups, add a **groups claim** under **Token configuration**. Entra sends group **object IDs**, so use those IDs in `sso.oidc.admin-groups` and `sso.oidc.designer-groups`.
+- `preferred_username` gives the sign-in name, such as `kim@example.com`.
+
+### Okta
+
+- Create an **OIDC Web Application** app integration.
+- The issuer is your Okta domain, such as `https://example.okta.com`, or an authorization server's address, such as `https://example.okta.com/oauth2/default`.
+- For roles, add a **groups claim**, named `groups`, with a filter that matches the groups Papillon should see.
+
+### Google Workspace
+
+- Create an **OAuth client ID** of type *Web application*.
+- The issuer is `https://accounts.google.com`.
+- Set `sso.oidc.username-claim=email`.
+- Google sends no groups, so set roles in Papillon's admin console.
+
+### Keycloak
+
+- Create a confidential OpenID Connect client in your realm.
+- The issuer is `https://<host>/realms/<realm>`.
+- For groups, add a **Group Membership** mapper named `groups`, with *Full group path* off.
+- Papillon's own tests run against Keycloak.
+
+## Settings
+
+As environment variables, `sso.oidc.client-id` becomes `PAPILLON_SSO_OIDC_CLIENT_ID`. `PAPILLON_SSO_OIDC_CLIENT_SECRET_FILE` reads the secret from a mounted file.
+
+| Setting | Default | Use |
+|---|---|---|
+| `sso.oidc.issuer` | | The provider's issuer. Setting it turns single sign-on on |
+| `sso.oidc.client-id` | | The client ID |
+| `sso.oidc.client-secret` | | The client secret. It's a secret, so it belongs in `passwords.properties` or a secret store |
+| `sso.oidc.name` | Single sign-on | What the sign-in button says |
+| `sso.oidc.scopes` | openid profile email | Scopes to ask for. Some providers need `groups` added |
+| `sso.oidc.username-claim` | preferred_username | The claim matched to Papillon usernames |
+| `sso.oidc.groups-claim` | | The claim that lists a person's groups |
+| `sso.oidc.create-users` | true | Create an account the first time someone signs in |
+| `sso.oidc.admin-groups` | | Provider groups whose members are administrators |
+| `sso.oidc.designer-groups` | | Provider groups whose members are designers |
+| `sso.oidc.managed-groups` | | Papillon groups, by name, kept in step with the provider's groups |
+| `sso.oidc.auth-group` | | A Papillon group, by name, whose members may only sign in this way |
+| `login.passwords` | true | `false` hides the password form, leaving the single sign-on button |
+
+Lists are separated by commas. Papillon won't start if a setting names a Papillon group that doesn't exist, so a mistake can't quietly leave a rule off. Import the application with that group first, or create the group.
+
+A Kubernetes example:
+
+```yaml
+# In the ConfigMap
+PAPILLON_SSO_OIDC_ISSUER: https://login.microsoftonline.com/TENANT-ID/v2.0
+PAPILLON_SSO_OIDC_CLIENT_ID: 00000000-0000-0000-0000-000000000000
+PAPILLON_SSO_OIDC_NAME: Example login
+PAPILLON_SSO_OIDC_GROUPS_CLAIM: groups
+PAPILLON_SSO_OIDC_ADMIN_GROUPS: 11111111-1111-1111-1111-111111111111
+PAPILLON_SSO_OIDC_DESIGNER_GROUPS: 22222222-2222-2222-2222-222222222222
+PAPILLON_LOGIN_PASSWORDS: "false"
+```
+
+```sh
+kubectl -n papillon create secret generic papillon ... --from-literal=oidc-client-secret=...
+```
+
+`deploy/kubernetes.yaml` already reads `oidc-client-secret` from the secret when it's there.
+
+## Who can do what
+
+Every Papillon account has a **role**:
+
+- **users** use applications;
+- **designers** also build them;
+- **administrators** also run Papillon.
+
+With admin or designer groups set, each sign-in sets the role from the provider's groups. Without them, roles are set by hand in the admin console.
+
+Papillon never demotes the last active administrator this way. It notes the attempt in the audit log instead. Every role change is in the audit log, with the provider that caused it.
+
+**Groups.** Applications give access to Papillon groups, such as *EQ Approvers*. A provider can keep these in step with its own groups when they share a name: these are the *managed groups*. Papillon only changes the groups you list, and never removes members that were added by hand to any other group.
+
+**Authentication groups.** Members of a provider's authentication group can only sign in through that provider. Without one, a provider vouches for anyone whose username matches, including administrators who have a password.
+
+## When people leave
+
+- Accounts made by a provider stop working when the provider stops letting that person sign in.
+- Their Papillon session ends at the latest after `session.idle-minutes` without use, and after `session.hours` in any case.
+- To end it at once, turn the account off under **Users** in the admin console. That also signs them out everywhere.
+- Signing out of Papillon also signs out at the provider, when the provider offers that.
+
+## Checking it works
+
+- **Test** next to a provider in the admin console reads its discovery document and keys.
+- Sign-in failures are shown on the sign-in page, and written to `logs/audit.csv` and the server log.
+- `tests/sso.py` runs everything here against Keycloak and OpenLDAP in containers.

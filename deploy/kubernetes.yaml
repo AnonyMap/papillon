@@ -12,6 +12,14 @@ data:
   PAPILLON_SERVER_URL: https://apps.example.com
   PAPILLON_SERVER_TRUSTED_PROXY: "true"
   PAPILLON_SERVER_DRAIN_SECONDS: "10"
+  # Single sign-on with OpenID Connect (docs/SSO.md). Put the client secret in the secret as oidc-client-secret
+  # PAPILLON_SSO_OIDC_ISSUER: https://login.microsoftonline.com/TENANT-ID/v2.0
+  # PAPILLON_SSO_OIDC_CLIENT_ID: "..."
+  # PAPILLON_SSO_OIDC_NAME: Company login
+  # PAPILLON_SSO_OIDC_GROUPS_CLAIM: groups
+  # PAPILLON_SSO_OIDC_ADMIN_GROUPS: "..."
+  # PAPILLON_SSO_OIDC_DESIGNER_GROUPS: "..."
+  # PAPILLON_LOGIN_PASSWORDS: "false"
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -37,6 +45,7 @@ spec:
             - { name: PAPILLON_DB_PASSWORD, valueFrom: { secretKeyRef: { name: papillon, key: db-password } } }
             - { name: PAPILLON_SECRET_KEY, valueFrom: { secretKeyRef: { name: papillon, key: secret-key } } }
             - { name: PAPILLON_ADMIN_PASSWORD, valueFrom: { secretKeyRef: { name: papillon, key: admin-password } } }
+            - { name: PAPILLON_SSO_OIDC_CLIENT_SECRET, valueFrom: { secretKeyRef: { name: papillon, key: oidc-client-secret, optional: true } } }
           startupProbe: { httpGet: { path: /health/live, port: http }, periodSeconds: 2, failureThreshold: 60 }
           livenessProbe: { httpGet: { path: /health/live, port: http }, periodSeconds: 10 }
           readinessProbe: { httpGet: { path: /health/ready, port: http }, periodSeconds: 3 }
@@ -68,6 +77,7 @@ spec:
             - { name: PAPILLON_DB_PASSWORD, valueFrom: { secretKeyRef: { name: papillon, key: db-password } } }
             - { name: PAPILLON_SECRET_KEY, valueFrom: { secretKeyRef: { name: papillon, key: secret-key } } }
             - { name: PAPILLON_ADMIN_PASSWORD, valueFrom: { secretKeyRef: { name: papillon, key: admin-password } } }
+            - { name: PAPILLON_SSO_OIDC_CLIENT_SECRET, valueFrom: { secretKeyRef: { name: papillon, key: oidc-client-secret, optional: true } } }
           startupProbe: { httpGet: { path: /health/live, port: http }, periodSeconds: 2, failureThreshold: 60 }
           livenessProbe: { httpGet: { path: /health/live, port: http }, periodSeconds: 10 }
           resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { memory: 1Gi } }

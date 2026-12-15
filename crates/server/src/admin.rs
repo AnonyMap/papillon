@@ -63,6 +63,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 "callback": format!("{}/suite/auth/oidc/callback", r.base(app)), "signOutTo": format!("{}/suite/", r.base(app)),
                 "policy": { "passwords": app.cfg.on("login.passwords"), "minPassword": p.min_password, "maxFailures": p.max_failures, "lockoutMinutes": p.lockout_minutes, "hours": p.hours, "idle": p.idle, "adminIdle": p.admin_idle } }))
         }
+        ("PUT" | "DELETE", ["idps", id]) if *id == crate::sso::CONFIGURED => bail!("This provider is set in the server's configuration, with the sso.oidc settings. Change it there"),
         ("POST", ["idps"]) | ("PUT", ["idps", _]) => {
             let j = r.json()?;
             let kind = j["kind"].as_str().unwrap_or("");
@@ -74,6 +75,8 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if kind == "oidc" && (s("issuer").is_empty() || s("clientId").is_empty()) { bail!("An OpenID provider needs its issuer address and a client ID") }
             if kind == "ldap" && (s("url").is_empty() || s("baseDn").is_empty()) { bail!("A directory needs its address and where to look for people") }
             if !s("filter").is_empty() && !s("filter").contains("{username}") { bail!("The filter must contain {{username}}") }
+            for k in ["adminGroups", "designerGroups"] { if !cfg[k].is_null() && !cfg[k].is_array() { bail!("{k} must be a list of group names") } }
+            if (cfg["adminGroups"].as_array().is_some_and(|a| !a.is_empty()) || cfg["designerGroups"].as_array().is_some_and(|a| !a.is_empty())) && s(if kind == "oidc" { "groupsClaim" } else { "groupsAttribute" }).is_empty() { bail!("Roles follow the provider's groups, so set the groups {} too", if kind == "oidc" { "claim" } else { "attribute" }) }
             for g in cfg["managedGroups"].as_array().into_iter().flatten().chain(std::iter::once(&cfg["authGroup"])).filter_map(|g| g.as_str()).filter(|g| !g.is_empty()) {
                 if c.query_opt("select 1 from pp_object where uuid=$1 and kind='group' and not deleted", &[&g])?.is_none() { bail!("There's no group with the ID {g}") }
             }

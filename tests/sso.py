@@ -129,9 +129,33 @@ def main():
     c, sess, info = keycloak_sign_in(app, idp, "newbie", PW); check("an account isn't made without the details it needs", sess is None and "email" in urllib.parse.unquote_plus(str(info[0])), info)
     app("PUT", f"/suite/api/admin/idps/{idp}", {"kind": "oidc", "name": "Staff login", "config": cfg})
     c, sess, info = keycloak_sign_in(app, idp, "admin", PW); check("without an authentication group, a provider vouches for matching usernames", sess is not None)
+    role = lambda u: next(x["role"] for x in app("GET", "/suite/api/admin/users")[1] if x["username"] == u)
+    app("PUT", f"/suite/api/admin/idps/{idp}", {"kind": "oidc", "name": "Staff login", "config": {**cfg, "designerGroups": ["EQ Approvers"]}})
+    keycloak_sign_in(app, idp, "kim", PW); check("a role follows the provider's groups", role("kim") == "designer", role("kim"))
+    app("PUT", f"/suite/api/admin/idps/{idp}", {"kind": "oidc", "name": "Staff login", "config": {**cfg, "adminGroups": ["Other"]}})
+    keycloak_sign_in(app, idp, "kim", PW); check("and goes when they leave the group", role("kim") == "user", role("kim"))
+    c, r = app("PUT", f"/suite/api/admin/idps/{idp}", {"kind": "oidc", "name": "Staff login", "config": {**cfg, "groupsClaim": "", "adminGroups": ["Other"]}}); check("roles from groups need the groups claim", c == 400, r)
+    app("PUT", f"/suite/api/admin/idps/{idp}", {"kind": "oidc", "name": "Staff login", "config": cfg})
     app("PUT", f"/suite/api/admin/idps/{idp}", {"kind": "oidc", "name": "Staff login", "config": {"issuer": iss, "clientId": "papillon", "groupsClaim": "groups", "createUsers": True, "authGroup": groups["EQ Users"], "managedGroups": [groups["EQ Approvers"]]}})
     c, sess, info = keycloak_sign_in(app, idp, "admin", PW); check("with one, it can't sign in as someone outside it", sess is None and "allowed" in urllib.parse.unquote_plus(str(info[0])), info)
     c, b = app("GET", "/suite/api/admin/idps"); check("the client secret never comes back", "client-secret-123" not in json.dumps(b) and b["providers"][0]["hasSecret"])
+
+    section("Single sign-on set in configuration")
+    (TMP / "client-secret").write_text("client-secret-123\n")
+    sso_env = {"PAPILLON_SSO_OIDC_ISSUER": iss, "PAPILLON_SSO_OIDC_CLIENT_ID": "papillon", "PAPILLON_SSO_OIDC_CLIENT_SECRET_FILE": str(TMP / "client-secret"), "PAPILLON_SSO_OIDC_NAME": "Company login",
+        "PAPILLON_SSO_OIDC_GROUPS_CLAIM": "groups", "PAPILLON_SSO_OIDC_ADMIN_GROUPS": "Nobody Here", "PAPILLON_SSO_OIDC_DESIGNER_GROUPS": "EQ Approvers", "PAPILLON_SSO_OIDC_MANAGED_GROUPS": "EQ Approvers"}
+    restart = lambda extra: (sp.run([BIN, "stop"], env=env, capture_output=True), sp.run([BIN, "start"], env={**env, **extra}, capture_output=True, text=True))[1]
+    r = restart({**sso_env, "PAPILLON_SSO_OIDC_AUTH_GROUP": "No Such Group"}); check("a group named in the settings must exist, or Papillon won't start", r.returncode != 0 and "No Such Group" in (r.stdout + r.stderr + (home / "logs/server.log").read_text()), r.stdout + r.stderr)
+    r = restart(sso_env); check("Papillon starts with single sign-on from environment variables", r.returncode == 0, r.stdout + r.stderr)
+    until(lambda: call(f"{app.url}/health/ready")[0] == 200, 60)
+    c, o = Papillon(app.url)("GET", "/suite/api/login/options"); check("the sign-in page offers it first", o["providers"][0]["name"] == "Company login", o)
+    c, b = app("GET", "/suite/api/admin/idps"); x = next(p for p in b["providers"] if p["name"] == "Company login")
+    check("the admin console shows it as set in configuration, with no secret", x["config"].get("configured") is True and "client-secret-123" not in json.dumps(b) and x["hasSecret"], x)
+    eq_ = lambda a_, b_: a_ == b_
+    check("and won't change it", app("PUT", f"/suite/api/admin/idps/{x['id']}", {"kind": "oidc", "name": "Mine now", "config": {"issuer": iss, "clientId": "x"}})[0] == 400 and app("DELETE", f"/suite/api/admin/idps/{x['id']}")[0] == 400)
+    c, sess, info = keycloak_sign_in(app, x["id"], "kim", PW); check("people sign in with it, with the role their groups give", sess is not None and role("kim") == "designer", (info, role("kim")))
+    r = restart({}); until(lambda: call(f"{app.url}/health/ready")[0] == 200, 60)
+    c, b = app("GET", "/suite/api/admin/idps"); check("removing the settings removes the provider", r.returncode == 0 and not any(p["name"] == "Company login" for p in b["providers"]), b)
 
     section("LDAP with OpenLDAP")
     c, r = app("POST", "/suite/api/admin/idps", {"kind": "ldap", "name": "Directory", "secret": "ldap-admin-pw", "config": {"url": f"ldap://127.0.0.1:{ldp}", "bindDn": "cn=admin,dc=example,dc=org", "baseDn": "ou=people,dc=example,dc=org", "groupsAttribute": "departmentNumber", "createUsers": True, "managedGroups": [groups["EQ Users"], groups["EQ Approvers"]]}})

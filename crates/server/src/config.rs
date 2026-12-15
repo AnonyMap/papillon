@@ -36,8 +36,19 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("smtp.port", "587", "Mail server port"),
     ("smtp.user", "", "Mail server user"),
     ("smtp.from", "papillon@localhost", "Sender address"),
+    ("sso.oidc.issuer", "", "Single sign-on with OpenID Connect, set here rather than in the admin console: the provider's issuer address. Needs sso.oidc.client-id"),
+    ("sso.oidc.client-id", "", "The client ID Papillon is registered under. The client secret goes in sso.oidc.client-secret"),
+    ("sso.oidc.name", "Single sign-on", "What the sign-in button says"),
+    ("sso.oidc.scopes", "openid profile email", "Scopes to ask for. Must start with openid"),
+    ("sso.oidc.username-claim", "preferred_username", "Claim matched to Papillon usernames: preferred_username, email or upn are common"),
+    ("sso.oidc.groups-claim", "", "Claim with the person's groups, for the settings below"),
+    ("sso.oidc.create-users", "true", "Create an account the first time someone signs in"),
+    ("sso.oidc.admin-groups", "", "Provider groups, separated by commas, whose members are Papillon administrators"),
+    ("sso.oidc.designer-groups", "", "Provider groups, separated by commas, whose members are designers. Everyone else is a user"),
+    ("sso.oidc.managed-groups", "", "Papillon groups, by name and separated by commas, kept in step with the groups claim"),
+    ("sso.oidc.auth-group", "", "A Papillon group, by name, whose members can only sign in this way"),
 ];
-pub const SECRETS: &[(&str, &str)] = &[("db.password", "Database password"), ("smtp.password", "Mail server password"), ("secret.key", "Encrypts stored credentials. Must be the same on every node. Back it up")];
+pub const SECRETS: &[(&str, &str)] = &[("db.password", "Database password"), ("sso.oidc.client-secret", "OpenID Connect client secret. Empty for a public client"), ("smtp.password", "Mail server password"), ("secret.key", "Encrypts stored credentials. Must be the same on every node. Back it up")];
 
 #[derive(Clone, Debug)]
 pub struct Config { pub home: PathBuf, map: BTreeMap<String, String>, pub topology: Topology }

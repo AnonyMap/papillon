@@ -23,6 +23,26 @@ pub fn all(c: &mut Conn, key: &str) -> Result<Vec<Idp>> {
         secret: r.get::<_, Option<Vec<u8>>>(5).and_then(|b| auth::decrypt(key, &b).ok()),
     }).collect())
 }
+/// The provider set in configuration (`sso.oidc.*`) rather than the admin console.
+pub const CONFIGURED: &str = "configured-oidc";
+/// Brings the configured provider in step with the settings, at start-up. Without an issuer, it goes.
+pub fn from_config(cfg: &crate::config::Config, c: &mut Conn) -> Result<()> {
+    let g = |k: &str| cfg.get(&format!("sso.oidc.{k}")).trim().to_string();
+    let csv = |k: &str| -> Vec<String> { g(k).split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect() };
+    if g("issuer").is_empty() { c.execute("delete from pp_idp where id=$1", &[&CONFIGURED])?; return Ok(()) }
+    if g("client-id").is_empty() { bail!("sso.oidc.issuer is set, so sso.oidc.client-id must be too") }
+    if !g("scopes").split_whitespace().next().is_some_and(|s| s == "openid") { bail!("sso.oidc.scopes must start with openid") }
+    // Papillon groups are named in settings, and kept by ID
+    let group = |n: &str, c: &mut Conn| -> Result<String> { c.query_opt("select uuid from pp_object where kind='group' and not deleted and lower(name)=lower($1)", &[&n])?.map(|r| r.get(0)).with_context(|| format!("sso.oidc names the group {n}, which doesn't exist. Create it or import the application that has it first")) };
+    let managed = csv("managed-groups").iter().map(|n| group(n, c)).collect::<Result<Vec<_>>>()?;
+    let auth = if g("auth-group").is_empty() { String::new() } else { group(&g("auth-group"), c)? };
+    let conf = json!({ "issuer": g("issuer"), "clientId": g("client-id"), "scopes": g("scopes"), "usernameClaim": g("username-claim"), "groupsClaim": g("groups-claim"),
+        "createUsers": cfg.on("sso.oidc.create-users"), "adminGroups": csv("admin-groups"), "designerGroups": csv("designer-groups"), "managedGroups": managed, "authGroup": auth, "endSession": true, "configured": true });
+    if (!conf["adminGroups"].as_array().unwrap().is_empty() || !conf["designerGroups"].as_array().unwrap().is_empty() || !managed.is_empty()) && g("groups-claim").is_empty() { bail!("sso.oidc.groups-claim must be set for the group settings to work") }
+    let secret = match cfg.get("sso.oidc.client-secret") { "" => None, s => Some(auth::encrypt(cfg.get("secret.key"), s)?) };
+    c.execute("insert into pp_idp(id,kind,name,enabled,config,secret,position) values ($1,'oidc',$2,true,$3,$4,0) on conflict (id) do update set name=$2, enabled=true, config=$3, secret=$4", &[&CONFIGURED, &g("name"), &conf, &secret])?;
+    Ok(())
+}
 static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// Keeps the key that stored secrets are encrypted with. `auth::configure` calls this.
 pub fn set_key(k: &str) { let _ = KEY.set(k.to_string()); }
@@ -76,6 +96,25 @@ pub fn sync(c: &mut Conn, i: &Idp, p: &Person, may_create: bool) -> Result<User>
             c.execute("insert into pp_group_member values ('SYSTEM_GROUP_ROLE_APPLICATION_USERS',$1,false) on conflict do nothing", &[&u])?;
             if let Some(g) = i.auth_group() { c.execute("insert into pp_group_member values ($1,$2,false) on conflict do nothing", &[&g, &u])?; }
             crate::store::audit(&mut **c, "system", "user-create", u, &format!("by {}", i.name))?;
+        }
+    }
+    // Roles can follow the provider's groups: administrator, designer, or neither
+    let list = |k: &str| -> Vec<String> { i.cfg[k].as_array().into_iter().flatten().filter_map(|g| g.as_str()).map(|g| g.trim().to_lowercase()).filter(|g| !g.is_empty()).collect() };
+    let (admins, designers) = (list("adminGroups"), list("designerGroups"));
+    if let (Some(have), false) = (&p.groups, admins.is_empty() && designers.is_empty()) {
+        let have: Vec<String> = have.iter().map(|g| g.trim().to_lowercase()).collect();
+        let want = if have.iter().any(|g| admins.contains(g)) { "admin" } else if have.iter().any(|g| designers.contains(g)) { "designer" } else { "user" };
+        let r = c.query_one("select username, role from pp_user where lower(username)=lower($1)", &[&u])?;
+        let (name, cur): (String, String) = (r.get(0), r.get(1));
+        if cur != want {
+            // Never leaves Papillon without an active administrator
+            let others: i64 = c.query_one("select count(*) from pp_user where role='admin' and active and lower(username)<>lower($1)", &[&name])?.get(0);
+            if cur == "admin" && others == 0 {
+                crate::store::audit(&mut **c, "system", "user-change", &name, &format!("kept as administrator: {} would remove the last one", i.name))?;
+            } else {
+                c.execute("update pp_user set role=$2 where username=$1", &[&name, &want])?;
+                crate::store::audit(&mut **c, "system", "user-change", &name, &format!("role {cur} to {want}, from {}", i.name))?;
+            }
         }
     }
     // Only the groups this provider manages change. Members added by hand elsewhere stay
