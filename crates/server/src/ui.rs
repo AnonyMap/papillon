@@ -198,16 +198,18 @@ fn kind(v: &Value) -> String { v.field("#t").map(|t| t.to_text()).unwrap_or_defa
 fn on(v: &Value, k: &str) -> bool { v.field(k).is_some_and(|x| x.truthy()) }
 
 /// Problems that stop a form from being submitted.
-fn problems(v: &Value, out: &mut Vec<J>) {
+/// Required fields left empty and failed validations, among the components in validation `group` ("" for those in none).
+fn problems(v: &Value, group: &str, out: &mut Vec<J>) {
     match v {
-        Value::List(l) => l.iter().for_each(|x| problems(x, out)),
+        Value::List(l) => l.iter().for_each(|x| problems(x, group, out)),
         Value::Map(m) => {
-            if let Some(id) = m.get("#id") {
+            let mine = m.get("validationGroup").map(|g| g.to_text()).unwrap_or_default().trim().eq_ignore_ascii_case(group);
+            if let (Some(id), true) = (m.get("#id"), mine) {
                 let mut say = |t: String| out.push(json!({ "id": id.to_text(), "message": t }));
                 if on(v, "required") && !on(v, "readOnly") && !on(v, "disabled") && m.contains_key("saveInto") && m.get("value").is_none_or(|x| x.is_empty()) { say(m.get("requiredMessage").map(|x| x.to_text()).filter(|x| !x.is_empty()).unwrap_or_else(|| format!("{} is required", m.get("label").map(|l| l.to_text()).filter(|l| !l.is_empty()).unwrap_or("This field".into())))) }
                 for x in m.get("validations").map(|x| x.items()).unwrap_or_default() { let t = x.field("message").cloned().unwrap_or(x).to_text(); if !t.is_empty() { say(t) } }
             }
-            m.iter().filter(|(k, _)| *k != "validations").for_each(|(_, x)| problems(x, out));
+            m.iter().filter(|(k, _)| *k != "validations").for_each(|(_, x)| problems(x, group, out));
         }
         _ => {}
     }
@@ -321,7 +323,11 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         }
     } else {
         submit = on(&c, "submit") || kind(&c) == "submitLink";
-        if submit && c.field("validate").is_none_or(|v| v.truthy()) { let mut p = vec![]; problems(&tree, &mut p); if !p.is_empty() { return Ok(json!({ "problems": p })) } }
+        // A button in a validation group checks only that group's components; otherwise submitting (or validate: true) checks those in none
+        let button = kind(&c) == "buttonWidget";
+        let group = if button { c.field("validationGroup").map(|g| g.to_text()).unwrap_or_default().trim().to_string() } else { String::new() };
+        let check = !group.is_empty() || if submit { c.field("validate").is_none_or(|v| v.truthy()) } else { button && on(&c, "validate") };
+        if check { let mut p = vec![]; problems(&tree, &group, &mut p); if !p.is_empty() { return Ok(json!({ "problems": p })) } }
         let v = incoming(h, &c, &ev["value"])?;
         let which = if kind(&c) == "gridField" { "selectionSaveInto" } else { "saveInto" };
         if let Some(Value::Func(f)) = c.field(which) { if let Closure::Lazy(e, en) = &**f { ctx.exec_saves(e, en, &v)? } }

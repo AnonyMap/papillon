@@ -58,7 +58,6 @@ Order within a section is roughly by value.
 
 ## Interfaces
 
-- [ ] Validation groups, and checking each wizard step before the next
 - [ ] Components that show a placeholder: organisation chart, hierarchy browser and scatter charts
 - [ ] Verify translation set XML and stored references against a populated Appian export
 - [ ] Offline use and native mobile apps

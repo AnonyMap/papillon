@@ -569,6 +569,20 @@ def main():
     c, r = dee("POST", f"{S}objects/{r['uuid']}/run", {"inputs": {}}); check("expressions query it through the constant", c == 200 and r["value"] == 1, r)
     eq("two data stores can't share a name", dee("POST", S + "objects", {"kind": "dataStore", "name": "FLT DS", "app": mine["uuid"]})[0], 400)
 
+    section("Validation groups")
+    form = Screen(adm, kind="preview", expression="""a!localVariables(local!name, local!email, local!step: 1, {
+      a!textField(label: "Name", value: local!name, saveInto: local!name, required: true, validationGroup: "first"),
+      a!textField(label: "Email", value: local!email, saveInto: local!email, required: true, validations: if(and(a!isNotNullOrEmpty(local!email), find("@", local!email) = 0), "Enter an email address", null)),
+      a!richTextDisplayField(label: "Step", value: local!step),
+      a!buttonWidget(label: "Next", saveInto: a!save(local!step, 2), validationGroup: "first"),
+      a!buttonWidget(label: "Check", saveInto: {}, validate: true),
+      a!buttonWidget(label: "Finish", submit: true)})""")
+    c, r = form.send("Next"); check("a button checks only its own validation group", c == 200 and [p_["message"] for p_ in r.get("problems", [])] == ["Name is required"], r)
+    form.send("Name", "Ana"); c, r = form.send("Next"); check("and goes on once that group is valid, whatever else is empty", c == 200 and not r.get("problems") and find(r["ui"], labelled("Step"))["value"] == 2, r)
+    c, r = form.send("Check"); check("validate: true checks the rest without submitting", len(r.get("problems", [])) == 1, r)
+    form.send("Email", "not an address"); c, r = form.send("Finish"); check("submitting checks fields in no group", any("email address" in p_["message"] for p_ in r.get("problems", [])), r)
+    form.send("Email", "ana@example.com"); c, r = form.send("Finish"); check("and goes through when they pass", c == 200 and not r.get("problems"), r)
+
     section("Portals")
     PA, anon = "/suite/portal-api/jobs", Client(a)
     c, r = dee("POST", S + "objects", {"kind": "interface", "name": "FLT_Welcome", "app": mine["uuid"]}); face = r["uuid"]; o = dee("GET", S + "objects/" + face)[1]

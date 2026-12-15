@@ -229,9 +229,23 @@ function tabs(v, cx) {
   const t = list(v.tabs), key = v['#id'], cur = Math.min(cx.tabs.get(key) ?? 0, t.length - 1), name = uid();
   return h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, t.map((x, i) => h('button', { type: 'button', role: 'tab', id: name + i, 'aria-selected': String(i === cur), tabindex: i === cur ? 0 : -1, onclick: () => { cx.tabs.set(key, i); cx.redraw(); }, onkeydown: e => { const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (d) { cx.tabs.set(key, (i + d + t.length) % t.length); cx.redraw(); document.querySelector(`[role=tab][aria-selected=true]`)?.focus(); } } }, x.icon && icon(text(x.icon)), text(x.label)))), h('div', { role: 'tabpanel', 'aria-labelledby': name + cur }, kids(t[cur]?.contents, cx)));
 }
+// The components of one wizard step, for checking it before moving on
+const walk = (x, f) => { if (Array.isArray(x)) x.forEach(y => walk(y, f)); else if (x && typeof x === 'object') { if (x['#id']) f(x); for (const [k, y] of Object.entries(x)) if (k !== 'validations' && typeof y === 'object') walk(y, f); } };
+const blank = x => x == null || x === '' || (Array.isArray(x) && !x.length);
 function wizard(v, cx) {
-  const st = list(v.steps), key = v['#id'], cur = Math.min(cx.tabs.get(key) ?? 0, st.length - 1), to = i => () => { cx.tabs.set(key, i); cx.redraw(); };
-  return h('div', { class: 'form' }, v.label && h('h1', {}, text(v.label)), h('ol', { class: 'steps' }, st.map((s, i) => h('li', { class: i < cur ? 'done' : '', 'aria-current': i === cur ? 'step' : null }, text(s.label)))), kids(st[cur]?.contents, cx), h('div', { class: 'buttons' }, h('div', {}, cur > 0 && h('button', { type: 'button', class: 'btn', onclick: to(cur - 1) }, 'Back'), kids(v.secondaryButtons, cx)), h('div', {}, cur < st.length - 1 ? h('button', { type: 'button', class: 'btn primary', onclick: to(cur + 1) }, 'Next') : kids(v.primaryButtons, cx))));
+  const st = list(v.steps), key = v['#id'];
+  // After a submit, problems on another step bring the person back to it
+  const errs = Object.keys(cx.errors || {}), on = s => { let hit = false; walk(s?.contents, x => { if (errs.includes(x['#id'])) hit = true; }); return hit; };
+  if (errs.length && !on(st[cx.tabs.get(key) ?? 0])) { const i = st.findIndex(on); if (i >= 0) cx.tabs.set(key, i); }
+  const cur = Math.min(cx.tabs.get(key) ?? 0, st.length - 1), to = i => () => { cx.tabs.set(key, i); cx.redraw(); };
+  const next = () => {
+    // Validation messages show once a field is tried; required ones are added here
+    const need = {}; let stop = false;
+    walk(st[cur]?.contents, x => { if (x.validationGroup) return; const id = x['#id']; cx.tried?.add(id); if (list(x.validations).some(y => text(y?.message ?? y))) stop = true; else if (x.required && !x.readOnly && !x.disabled && blank(x.value)) { need[id] = text(x.requiredMessage) || `${text(x.label) || 'This field'} is required`; stop = true; } });
+    if (stop) { cx.errors = Object.assign(cx.errors || {}, need); cx.redraw(); requestAnimationFrame(() => document.querySelector('[aria-invalid]')?.focus?.()); return; }
+    to(cur + 1)();
+  };
+  return h('div', { class: 'form' }, v.label && h('h1', {}, text(v.label)), h('ol', { class: 'steps' }, st.map((s, i) => h('li', { class: i < cur ? 'done' : '', 'aria-current': i === cur ? 'step' : null }, text(s.label)))), kids(st[cur]?.contents, cx), h('div', { class: 'buttons' }, h('div', {}, cur > 0 && h('button', { type: 'button', class: 'btn', onclick: to(cur - 1) }, 'Back'), kids(v.secondaryButtons, cx)), h('div', {}, cur < st.length - 1 ? h('button', { type: 'button', class: 'btn primary', onclick: next }, 'Next') : kids(v.primaryButtons, cx))));
 }
 const WIDTH = { AUTO: null, EXTRA_NARROW: 1, NARROW: 2, NARROW_PLUS: 2.5, MEDIUM: 3, MEDIUM_PLUS: 4, WIDE: 5, WIDE_PLUS: 6, MINIMIZE: 0 };
 const progress = (v, cx) => { const p = Math.max(0, Math.min(100, +plain(v.percentage) || 0)); return wrap(v, cx, h('div', { class: 'bar' }, h('div', { role: 'progressbar', 'aria-valuenow': p, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': text(v.label) || 'Progress' }, h('i', { style: { width: p + '%', background: color(v.color) } })), v.showPercentage !== false && h('span', {}, Math.round(p) + '%'))); };
