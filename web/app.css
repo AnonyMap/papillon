@@ -219,3 +219,10 @@ label.check { display: flex; gap: 8px; align-items: center; margin: 8px 0; } fie
 .flow.exception { stroke-dasharray: 6 4; stroke: #b54708; fill: none; } .card.esc { padding: 10px 12px; margin: 8px 0; }
 .node-box .row.line input.short { width: 90px; flex: none; } .node-box .row.line select { flex: none; width: auto; } .node-box .row.line { white-space: nowrap; }
 .lane-label { font-size: 12px; font-weight: 600; fill: #374151; } .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; vertical-align: middle; } ul.plain { list-style: none; padding: 0; margin: 4px 0; }
+
+.qb h3{margin:14px 0 6px;font-size:14px}
+.qb .row{display:flex;gap:8px;align-items:center;margin:4px 0}
+.qb .row .grow{flex:1}
+.qb-fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:2px 12px;max-height:180px;overflow:auto}
+.qb-code{background:var(--soft);border:1px solid var(--line);padding:8px;border-radius:var(--r);font-size:12px;white-space:pre;overflow:auto;max-height:220px}
+.qb .row input.short{width:90px;flex:none}
