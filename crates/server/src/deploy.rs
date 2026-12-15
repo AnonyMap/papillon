@@ -159,7 +159,7 @@ fn tables(_app: &App, c: &mut Conn, p: &Package, log: &mut Vec<String>) -> Resul
 
 pub struct Export { pub zip: Vec<u8>, pub icf: String, pub count: usize }
 /// Packs applications (with their members) or single objects.
-pub fn export(c: &mut Conn, reg: &Registry, ids: &[String]) -> Result<Export> {
+pub fn export(c: &mut Conn, reg: &Registry, ids: &[String], visible: impl Fn(&store::Obj) -> bool) -> Result<Export> {
     let mut want: Vec<String> = vec![];
     for i in ids {
         let o = reg.get(i).with_context(|| format!("There is no object with UUID {i}"))?;
@@ -171,9 +171,15 @@ pub fn export(c: &mut Conn, reg: &Registry, ids: &[String]) -> Result<Export> {
     let mut files = BTreeMap::new();
     for u in &want {
         let Some(o) = reg.get(u) else { continue };
-        if o.xml.is_empty() { continue } // built-in groups exist everywhere
+        if o.xml.is_empty() || !visible(&o) { continue } // built-in groups exist everywhere
         let mut x = o.object();
-        if o.kind == "application" { let m: Vec<(String, String)> = c.query("select uuid from pp_member where app=$1 order by uuid", &[u])?.iter().filter_map(|r| reg.get(r.get(0)).map(|o| (if o.xml.contains("taskReportHaul") { "taskReport".into() } else { o.kind.clone() }, o.uuid.clone()))).collect(); let had: BTreeSet<&str> = o.data["objects"].as_array().into_iter().flatten().filter_map(|v| v["uuid"].as_str()).collect(); if m.iter().any(|(_, u)| !had.contains(u.as_str())) { x.xml = papillon_package::new::set_members(&x, &m)? } }
+        if o.kind == "application" {
+            let m: Vec<(String, String)> = c.query("select uuid from pp_member where app=$1 order by uuid", &[u])?.iter()
+                .filter_map(|r| reg.get(r.get(0))).filter(&visible)
+                .map(|o| (if o.xml.contains("taskReportHaul") { "taskReport".into() } else { o.kind.clone() }, o.uuid.clone())).collect();
+            let had: BTreeSet<&str> = o.data["objects"].as_array().into_iter().flatten().filter_map(|v| v["uuid"].as_str()).collect();
+            if m.len() != had.len() || m.iter().any(|(_, u)| !had.contains(u.as_str())) { x.xml = papillon_package::new::set_members(&x, &m)? }
+        }
         if o.kind == "document" { if let Some(r) = c.query_opt("select ext,bytes from pp_document where id=$1", &[u])? { files.insert(format!("content/{u}/file.{}", r.get::<_, String>(0)), r.get::<_, Vec<u8>>(1)); } }
         objs.push(x);
     }
@@ -235,7 +241,7 @@ pub fn begin_export(app: &'static App, ids: Vec<String>, name: &str, by: &str) -
     app.pool.get()?.execute("insert into pp_deployment(id,kind,name,status,by) values ($1,'export',$2,'IN_PROGRESS',$3)", &[&id, &name, &by])?;
     let (i, by, name) = (id.clone(), by.to_string(), name.to_string());
     crate::db::background(move || {
-        let r = (|| -> Result<Export> { let mut c = app.pool.get()?; let reg = app.store.fresh(&mut c)?; let e = export(&mut c, &reg, &ids)?; c.execute("update pp_deployment set artifact=$2, icf=$3 where id=$1", &[&i, &e.zip, &e.icf])?; Ok(e) })();
+        let r = (|| -> Result<Export> { let mut c = app.pool.get()?; let reg = app.store.fresh(&mut c)?; let e = export(&mut c, &reg, &ids, |_| true)?; c.execute("update pp_deployment set artifact=$2, icf=$3 where id=$1", &[&i, &e.zip, &e.icf])?; Ok(e) })();
         let (st, sum, log) = match r { Ok(e) => ("COMPLETED", json!({ "objects": { "total": e.count, "exported": e.count, "failed": 0 } }), format!("EXPORTED {} objects\nNOTE     Papillon writes the package format it learned from real exports, but this has not been tried against a live Appian environment. Inspect the package there before importing it.", e.count)), Err(e) => ("FAILED", json!({}), format!("ERROR    {e:#}")) };
         finish(&app.pool, &i, st, &sum, &log);
         app.log.deployment(&i, &name, st, &by);

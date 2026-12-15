@@ -287,10 +287,26 @@ def main():
     theirs = made(kind="rulesFolder", name="Dee's other rules"); o = dee("GET", S + "objects/" + r1)[1]; eq("a rule can only move to a folder", dee("PUT", S + "objects/" + r1, {"version": o["version"], "change": {"fields": {"parentUuid": form}}})[0], 400)
     private = adm("POST", S + "objects", {"kind": "rulesFolder", "name": "Admin only", "app": app})[1]["uuid"]; c, r = dee("PUT", S + "objects/" + r1, {"version": o["version"], "change": {"fields": {"parentUuid": private}}}); check("and not to a folder they can't edit", c in (403, 404), (c, r))
     eq("but to one they can", dee("PUT", S + "objects/" + r1, {"version": o["version"], "change": {"fields": {"parentUuid": theirs}}})[0], 200)
+    eq("admin adds a private member", adm("POST", f"{S}apps/{mine}/members", {"uuid": private})[0], 200)
+    pack = dee("POST", S + "packages", {"app": mine, "name": "Shared", "uuids": [mine]})[1]["id"]
+    for path in ("export/" + mine, "export?ids=" + mine, f"packages/{pack}/export"):
+        c, data, _ = dee.raw("GET", S + path)
+        xml = objects(zipfile.ZipFile(io.BytesIO(data))) if c == 200 else {}
+        check(f"{path} filters members and manifest", any(form in n for n in xml) and not any(private in n or private.encode() in x for n, x in xml.items()))
+    shared = S + "objects/" + made(kind="rule", name="DEE_Shared")
+    editor = {"administrators": {"users": ["admin"]}, "authors": {"users": ["dee"]}}
+    eq("admin changes security", adm("PUT", shared, {"version": 1, "roles": editor})[0], 200)
+    eq("editor cannot restore old grants", dee("POST", shared + "/restore", {"version": 1})[0], 403)
     cs = made(kind="connectedSystem", name="DEE Server", baseUrl="https://one.example/v1"); c, r = dee("PUT", S + "objects/" + cs, {"version": 1, "config": {"authType": "None"}, "secrets": {"apiKeyName": "X-Key", "apiKeyValue": "s3cret-value"}}); check("a connected system takes a key", c == 200, r)
     seen = lambda: dee("GET", S + "objects/" + cs)[1]; check("the key is never sent back", seen()["environment"]["apiKeyValue"] == {"set": True} and "s3cret-value" not in json.dumps(seen()) + json.dumps(dee("GET", f"{S}objects/{cs}/xml")[1]) and b"s3cret-value" not in dee.raw("GET", S + "export/" + cs)[1], seen())
     c, r = dee("PUT", S + "objects/" + cs, {"version": 2, "config": {"baseUrl": "https://two.example/v1"}}); check("a new address forgets the key", c == 200 and "apiKeyValue" not in (seen().get("environment") or {}), (r, seen()))
+    eq("set a key for the new host", dee("PUT", S + "objects/" + cs, {"version": 3, "secrets": {"apiKeyValue": "test-value"}})[0], 200)
+    eq("restore old host", dee("POST", f"{S}objects/{cs}/restore", {"version": 1})[0], 200)
+    check("restore forgets the other host's key", "apiKeyValue" not in (seen().get("environment") or {}))
     site = next(o["uuid"] for o in apps if o["kind"] == "site"); c, r = ana2("GET", "/suite/api/site/equipment"); check("a site tells people its pages and colours, and nothing else", c == 200 and r["pages"] and set(r) <= {"name", "showName", "pages", "logo", "favicon", "tasks", "style"} and not any(set(p) - {"name", "url", "icon", "width", "children"} for p in r["pages"]) and "roles" not in json.dumps(r), r)
+    movable = S + "objects/" + made(kind="rule", name="DEE_Movable")
+    eq("grant edit without admin", adm("PUT", movable, {"version": 1, "roles": editor})[0], 200)
+    eq("editor cannot move into own folder", dee("PUT", movable, {"version": 2, "change": {"fields": {"parentUuid": theirs}}})[0], 403)
     pm = next(o["uuid"] for o in apps if o["kind"] == "processModel"); c, r = dee("POST", f"{S}objects/{pm}/start", {"inputs": {k: {"expr": v, "type": "Any Type"} for k, v in {"title": '"Debug"', "cost": "1", "quantity": "1", "categoryId": "1"}.items()}}); check("a process is started to test it", c == 200, r)
     if c == 200: check("its starter can watch it", until(lambda: dee("GET", f"{S}process/{r['id']}")[1].get("status") == "completed") or dee("GET", f"{S}process/{r['id']}")); eq("users can't", ana2("GET", f"{S}process/{r['id']}")[0], 403)
 
@@ -310,6 +326,9 @@ def main():
     check("its export is an Appian report", "<tempoReportHaul" in adm.raw("GET", f"{S}objects/{rep}/xml")[1].decode())
     for m, path, body in (("GET", f"apps/{ws}/explore", None), ("GET", f"apps/{ws}/security", None), ("GET", f"apps/{ws}/missing", None), ("PUT", f"apps/{ws}/settings", {"docs": []}), ("GET", f"monitor?app={ws}", None), ("GET", f"health?object={wsite}", None), ("GET", f"export?ids={form},{wsite}", None), ("POST", "packages", {"app": ws, "name": "Mine"})): check(f"other designers can't reach {path.split('?')[0].split('/')[-1]}", dee(m, S + path, body)[0] in (403, 404), dee(m, S + path, body))
     # Two parts: how browsers send a file
+    dt = adm("POST", S + "objects", {"kind": "datatype", "name": "WS_Shared", "app": ws, "fields": [{"name": "id", "type": "Integer", "key": True}]})[1]["uuid"]
+    eq("shared type is readable", dee("GET", S + "objects/" + dt)[1]["level"], "viewer")
+    eq("membership requires edit already", dee("POST", f"{S}apps/{mine}/members", {"uuid": dt})[0], 403)
     def send(who, file, **f): b = "wsboundary"; return who("POST", S + "documents", "".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in f.items()).encode() + f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="{file}"\r\n\r\n'.encode() + b"\x89PNG data\r\n" + f"--{b}--\r\n".encode(), content_type=f"multipart/form-data; boundary={b}")
     c, r = send(adm, "logo.png", name="WS Logo", app=ws, parent=kit["WS Artifacts"]); check("a document is uploaded", c == 200, r); logo = r.get("uuid"); check("and opens", adm.raw("GET", "/suite/api/documents/" + logo)[1] == b"\x89PNG data"); check("but not for people without access", ana2("GET", "/suite/api/documents/" + logo)[0] in (403, 404))
     check("and not into a folder someone can't edit", send(dee, "x.png", name="X", app=mine, parent=kit["WS Artifacts"])[0] in (403, 404)); eq("nor with a strange extension", send(adm, "x.p g", name="X", app=ws, parent=kit["WS Artifacts"])[0], 400)
@@ -322,11 +341,28 @@ def main():
     c, z, _ = adm.raw("GET", f"{S}packages/{pk}/export"); names = zipfile.ZipFile(io.BytesIO(z)).namelist() if c == 200 else []; check("the export has exactly its objects", any(wsite in n for n in names) and any("logo" in n.lower() or logo in n for n in names) and not any(form in n for n in names), names)
     c, r = adm.form("/suite/deployment-management/v2/deployments", {"name": "Again", "packageFileName": "p.zip"}, [("p.zip", z)]) if c == 200 else (0, None); check("and can be imported", c == 200 and until(lambda: adm("GET", S + "deployment/" + r["uuid"])[1].get("log")), r)
     eq("deleting the package", adm("DELETE", f"{S}packages/{pk}")[0], 200); eq("leaves its objects", adm("GET", f"{S}objects/{wsite}")[0], 200)
+    eq("health checks object even with app", dee("GET", f"{S}health?app={mine}&object={wsite}")[0], 404)
+    tag = adm("POST", S + "tags", {"name": "Private label", "color": "#123123"})[1]["id"]
+    eq("only owner or admin may edit tag", dee("PUT", f"{S}tags/{tag}", {"name": "Changed", "color": "#123456"})[0], 403)
     c, r = dee("POST", S + "tags", {"name": "Review", "color": "#123456"}); check("a tag is created", c == 200, r); tg = r.get("id"); eq("a made-up colour is refused", dee("POST", S + "tags", {"name": "Bad", "color": "red;x"})[0], 400); eq("it goes on an object", dee("POST", f"{S}tags/{tg}/objects", {"uuids": [form]})[0], 200); check("and shows in the list", tg in next(x for x in dee("GET", S + "objects")[1] if x["uuid"] == form)["tags"]); check("but not on objects someone can't edit", dee("POST", f"{S}tags/{tg}/objects", {"uuids": [wsite]})[0] in (403, 404)); eq("a tag in use stays", dee("DELETE", f"{S}tags/{tg}")[0], 403); eq("built-in tags stay", adm("DELETE", S + "tags/deprecated")[0], 400)
     c, r = adm("GET", f"{S}apps/{ws}/explore"); check("the overview counts what is there", c == 200 and [x["name"] for x in r["cards"] if x["kind"] == "site"] == ["WS Site"] and len(r["groups"]) == 2, r)
     c, r = adm("GET", S + "monitor"); check("monitoring lists processes, models and tables", c == 200 and r["processes"] and r["models"] and any(x["table"] == "eq_request" for x in r["records"]), str(r)[:300]); c, r = adm("GET", f"{S}health?app={app}"); check("guidance names rules without tests", c == 200 and any(x["group"] == "Tests" for x in r["findings"]), str(r)[:300])
 
     section("Timers, email and failover")
+    api = {"kind": "webApi", "name": "DEE_Get", "app": mine, "url": "shared/path"}
+    get_api = made(**api)
+    post_api = made(**{**api, "name": "DEE_Post", "method": "POST"})
+    eq("same GET address refused", dee("POST", S + "objects", {**api, "name": "DEE_Second"})[0], 400)
+    eq("copy needs another address", dee("POST", f"{S}objects/{get_api}/duplicate", {"app": mine, "name": "DEE_CopyApi", "url": api["url"]})[0], 400)
+    eq("edit cannot reuse GET address", dee("PUT", S + "objects/" + post_api, {"version": 1, "change": {"fields": {"httpMethod": "GET"}}})[0], 400)
+    original = dee.raw("GET", S + "export/" + get_api)[1]
+    other = io.BytesIO()
+    with zipfile.ZipFile(other, "w") as z:
+        for n, x in objects(zipfile.ZipFile(io.BytesIO(original))).items():
+            uid = "00000000-0000-4000-8000-000000000012"
+            z.writestr(n.replace(get_api, uid), x.replace(get_api.encode(), uid.encode()).replace(b"DEE_Get", b"DEE_Imported"))
+    c, r = dev.form(f"{DEP}/deployments", meta, [("p.zip", other.getvalue())])
+    eq("import cannot reuse GET address", wait_for(dev, "deployments", r["uuid"])["status"], "COMPLETED_WITH_IMPORT_ERRORS")
     def step(i, kind, name, to, **k): return {"id": i, "uuid": "", "kind": kind, "name": name, "x": 100 * i + 60, "y": 100, "params": [], "outputs": [], "to": [{"to": t, "label": "", "chained": False} for t in to], "rules": [], "defaultTo": None, "assignees": [], "form": None, "sub": None, "multi": None, "timers": [], "conditions": [], "exceptions": [], "terminate": False, **k}
     c, r = adm("POST", "/suite/api/studio/objects", {"kind": "processModel", "name": "EQ Reminder", "app": app}); assert c == 200, r
     pm = r["uuid"]; o = adm("GET", f"/suite/api/studio/objects/{pm}")[1]; m = o["model"]; P_ = lambda n, e: {"name": n, "type": "Any Type", "expr": e, "value": None, "saveTo": "", "custom": False}
