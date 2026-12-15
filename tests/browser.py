@@ -27,7 +27,11 @@ with sync_playwright() as p:
     title = f"Desks {TAG} <i>"
     ana.get_by_label("Title").fill(title); ana.get_by_label("Category").select_option(index=1); ana.get_by_label("Quantity").fill("4"); ana.get_by_label("Estimated cost").fill("2400"); ana.get_by_label("Reason").fill("New room")
     expect(ana.get_by_text("This request will need approval")).to_be_visible(); done("the form reacts while being filled in")
-    ana.get_by_role("button", name="Send request").click(); ana.get_by_role("link", name=title).click()
+    submits = []
+    ana.on("request", lambda r: submits.append(r) if r.url.endswith("/suite/api/event") and r.post_data_json.get("submit") else None)
+    ana.get_by_role("button", name="Send request").evaluate("b => { b.click(); b.click(); }")
+    ana.get_by_role("link", name=title).click()
+    assert len(submits) == 1, f"double click sent {len(submits)} submissions"; done("double click submits once")
     expect(ana.get_by_role("heading", name=title)).to_be_visible(); expect(ana.get_by_text("Submitted")).to_be_visible(); shot(ana, "record"); done("the request becomes a record")
 
     ben = person("ben"); ben.get_by_role("link", name="Approve request").last.click(); ben.get_by_label("Note").fill("Good idea"); ben.get_by_role("button", name="Approve").click()
