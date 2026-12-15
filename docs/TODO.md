@@ -61,7 +61,7 @@ Order within a section is roughly by value.
 ## Interfaces
 
 - [ ] Validation groups, and checking each wizard step before the next
-- [ ] Components that show a placeholder: organisation chart, hierarchy browser, signature, scatter and gauge charts
+- [ ] Components that show a placeholder: organisation chart, hierarchy browser and scatter charts
 - [ ] User filters on record lists
 - [ ] Translation sets
 - [ ] Offline use and native mobile apps
