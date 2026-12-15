@@ -165,7 +165,14 @@ export async function packages(app) {
 /** Compare and Deploy: what is missing, then how to take it to another environment. */
 async function deployBox(app, pack, packs) {
   const what = select([['', `The whole application, ${app.name}`], ...packs.map(p => [p.id, `Package ${p.name}`])], pack?.id || ''), out = h('div', {}), path = () => what.value ? 'packages/' + what.value : 'apps/' + enc(app.uuid);
-  const look = async () => { fill(out, h('p', { class: 'muted' }, 'Checking…')); const l = await api('GET', `studio/${path()}/missing`); fill(out, l.length ? h('div', { class: 'notice' }, h('strong', {}, `${many(l.length, 'object')} it needs ${l.length === 1 ? 'isn’t' : 'aren’t'} included. `), 'Make sure the other environment has them: ', l.slice(0, 8).map(x => x.name).join(', '), l.length > 8 && ` and ${l.length - 8} more`) : h('p', { class: 'up' }, 'Everything it needs is included.')); };
+  let check = 0;
+  const look = async () => {
+    const current = ++check; fill(out, h('p', { class: 'muted' }, 'Checking…'));
+    let l;
+    try { l = await api('GET', `studio/${path()}/missing`); }
+    catch (e) { if (current === check) fill(out, h('p', { class: 'error' }, e.message)); return; }
+    if (current !== check) return;
+    fill(out, l.length ? h('div', { class: 'notice' }, h('strong', {}, `${many(l.length, 'object')} it needs ${l.length === 1 ? 'isn’t' : 'aren’t'} included. `), 'Make sure the other environment has them: ', l.slice(0, 8).map(x => x.name).join(', '), l.length > 8 && ` and ${l.length - 8} more`) : h('p', { class: 'up' }, 'Everything it needs is included.')); };
   what.onchange = act(look); dialog('Compare and Deploy', [field('Deploy', what), out, h('ol', { class: 'steps-list' }, h('li', {}, 'Download the package here.'), h('li', {}, 'In the other environment, choose Import Package and Inspect. It compares the package with what is there, object by object.'), h('li', {}, 'Import it. The result is kept under Deploy.')), h('p', { class: 'muted' }, 'Pipelines can do the same with the deployment API and an API key.')], [['Cancel', () => {}], ['Download Package', () => download(what.value ? `packages/${what.value}/export` : 'export/' + enc(app.uuid)), 'primary']], 'mid'); await look();
 }
 export async function deploy(app) {
