@@ -20,7 +20,7 @@ A saved value can't be a plain value, because `saveInto: ri!cost` must remember 
 ## A screen
 
 1. The server evaluates the interface into a tree of components and sends it as JSON. Code never reaches the browser.
-2. You type. The browser sends the component's ID and the new value.
+2. You type. The browser queues events and sends the component's ID, the new value and the last screen revision it received. Under the screen row lock, the server rejects stale revisions with HTTP 409 before running any saves. A missing revision counts as zero.
 3. The server checks that this component exists on this screen, isn't disabled, and offered this choice. Then it runs the save and evaluates everything again.
 4. The browser redraws what changed.
 

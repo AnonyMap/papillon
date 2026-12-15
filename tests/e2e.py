@@ -5,6 +5,8 @@ Usage: tests/e2e.py [path to papillon binary]     Set KEEP=1 to leave everything
 Needs only Python's standard library. It touches nothing outside its own temporary folder and container.
 """
 import io, json, os, re, shutil, signal, socket, subprocess as sp, sys, tempfile, time, urllib.error, urllib.request, zipfile
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from urllib.parse import quote
 enc = lambda x: quote(x, safe="")
 from pathlib import Path
@@ -80,14 +82,22 @@ def find(v, f):
             if r: return r
 def labelled(l): return lambda v: v.get("label") == l and "#id" in v
 
+def race(a, b, run):
+    start = Barrier(2)
+    def worker(node):
+        start.wait(timeout=5)
+        return run(node)
+    with ThreadPoolExecutor(2) as pool:
+        return list(pool.map(worker, (a, b)))
+
 class Screen:
     """Drives a screen the way the browser does."""
     def __init__(s, c, **k):
         s.c = c; s.status, s.r = c("POST", "/suite/api/screen", k); s.ui = s.r.get("ui") if s.status == 200 else None
     def send(s, label, value=None, node=None, who=None):
         n = find(s.ui, labelled(label) if isinstance(label, str) else label); assert n, f"no component {label}: {json.dumps(s.ui)[:400]}"
-        code, r = (who or s.c)("POST", "/suite/api/event", {"screen": s.r["screen"], "id": n["#id"], "value": value}, node=node)
-        if code == 200 and r.get("ui"): s.ui = r["ui"]
+        code, r = (who or s.c)("POST", "/suite/api/event", {"screen": s.r["screen"], "revision": s.r.get("revision", 0), "id": n["#id"], "value": value}, node=node)
+        if code == 200 and r.get("ui"): s.ui = r["ui"]; s.r["revision"] = r.get("revision", 0)
         return code, r
 DEP = "/suite/deployment-management/v2"
 
@@ -223,7 +233,12 @@ def main():
         return s
     s = Screen(ana, kind="page", site="equipment", page="new"); c, r = s.send("Send request"); check("required fields are checked on the server", c == 200 and len(r.get("problems", [])) >= 4, r)
     c, r = s.send("Category", 99); check("a choice that wasn't offered is refused", c == 400, (c, r))
-    c, r = ask("Small <b>one</b>", 300).send("Send request"); check("a form filled in on alternating nodes is sent", r.get("done"), r)
+    edit = {"screen": s.r["screen"], "revision": 0, "id": find(s.ui, labelled("Title"))["#id"]}
+    results = race(a, b, lambda node: ana("POST", "/suite/api/event", dict(edit, value="first" if node is a else "second"), node=node)[0])
+    eq("only one edit wins from the same screen revision", sorted(results), [200, 409])
+    small = ask("Small <b>one</b>", 300)
+    results = race(a, b, lambda node: small.send("Send request", node=node))
+    eq("a form filled in on alternating nodes is sent once", sum(c == 200 and bool(r.get("done")) for c, r in results), 1)
     ask("Large'; drop table eq_request;--", 1500).send("Send request", node=b)
     ts = until(lambda: ben("GET", "/suite/api/tasks")[1]); check("the approver gets one task", len(ts or []) == 1, ts)
     x = Screen(ana, kind="task", id=ts[0]["id"]); check("the requester can't open it", x.status in (400, 403, 404) and not x.ui, (x.status, x.r))
@@ -408,7 +423,8 @@ def main():
     want = sql_one("select status from appdata.eq_request group by status order by count(*) desc limit 1"); n = int(sql_one(f"select count(*) from appdata.eq_request where status='{want}'")); every = g_["totalCount"]
     eq("the status filter offers the statuses there are", sorted(o_["label"] for o_ in g_["filterChoices"][0]["options"]), sorted(sql_one("select distinct status from appdata.eq_request where status is not null").split("\n")))
     def pick(filters):
-        c, r = adm("POST", "/suite/api/event", {"screen": s_.r["screen"], "id": g_["#id"], "grid": {"filters": filters}}); assert c == 200, r
+        c, r = adm("POST", "/suite/api/event", {"screen": s_.r["screen"], "revision": s_.r.get("revision", 0), "id": g_["#id"], "grid": {"filters": filters}}); assert c == 200, r
+        s_.r["revision"] = r.get("revision", 0)
         return find(r["ui"], lambda v: "filterChoices" in v)
     eq("choosing a status shows only those records", pick({g_["filterChoices"][0]["id"]: [want]})["totalCount"], n)
     big_n = int(sql_one("select count(*) from appdata.eq_request where cost >= 1000"))

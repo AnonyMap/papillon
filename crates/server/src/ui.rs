@@ -243,7 +243,7 @@ pub fn open(h: &PHost, src: &J) -> Result<J> {
     let (_, j) = show(h, &ctx, &scr)?;
     let id = crate::auth::token();
     h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + interval '12 hours')", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json()])?;
-    Ok(json!({ "screen": id, "title": scr.title, "ui": j, "record": record_meta(h, &ctx, src, &scr.env), "vars": vars(h, &ctx, src) }))
+    Ok(json!({ "screen": id, "revision": 0, "title": scr.title, "ui": j, "record": record_meta(h, &ctx, src, &scr.env), "vars": vars(h, &ctx, src) }))
 }
 /// Current variables of an interface being designed, leaving out those inside rules it calls.
 fn vars(h: &PHost, ctx: &Ctx, src: &J) -> J {
@@ -274,12 +274,16 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     let id = s(ev, "screen");
     let r = h.c.borrow_mut().query_opt("select source,state from pp_ui where id=$1 and username=$2 and expires > now() for update", &[&id, &h.user.username])?.context("This screen has expired. Reload the page")?;
     let (src, st): (J, J) = (r.get(0), r.get(1));
+    // The row lock orders writes; the revision also catches edits based on an older render.
+    let revision = st["#revision"].as_u64().unwrap_or(0);
+    if ev.get("revision").map_or(Some(0), J::as_u64) != Some(revision) {
+        return crate::http::deny(409, "This screen changed. Reload before continuing")
+    }
     let ctx = Ctx::with_state(h, UiState::from_json(&st));
     let scr = screen(h, &ctx, &src)?;
     let (tree, _) = show(h, &ctx, &scr)?;
     let c = find(&tree, s(ev, "id")).context("That control is no longer on the screen")?;
     if on(&c, "disabled") || on(&c, "readOnly") { bail!("This control can't be changed") }
-    let store = |h: &PHost| -> Result<()> { h.c.borrow_mut().execute("update pp_ui set state=$2 where id=$1", &[&id, &ctx.ui.borrow().to_json()])?; Ok(()) };
     let mut submit = false;
     if let Some(g) = ev["grid"].as_object() {
         // Paging, sorting and searching a grid
@@ -312,7 +316,9 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         if scr.task.is_some() || scr.start.is_some() { h.c.borrow_mut().execute("delete from pp_ui where id=$1", &[&id])?; return Ok(json!({ "done": true })) }
     }
     let (_, j) = show(h, &ctx, &scr)?;
-    store(h)?;
-    Ok(json!({ "ui": j, "title": scr.title, "vars": vars(h, &ctx, &src) }))
+    let mut state = ctx.ui.borrow().to_json();
+    state["#revision"] = json!(revision + 1);
+    h.c.borrow_mut().execute("update pp_ui set state=$2 where id=$1", &[&id, &state])?;
+    Ok(json!({ "ui": j, "revision": revision + 1, "title": scr.title, "vars": vars(h, &ctx, &src) }))
 }
 impl crate::store::Registry { pub fn named_site(&self, url: &str) -> Option<crate::store::Obj> { self.of("site").into_iter().find(|o| o.data["urlStub"] == url) } }
