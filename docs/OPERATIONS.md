@@ -1,5 +1,9 @@
 # Operations
 
+## Package import limits
+
+Object XML allows up to 128 nested elements, counting the root. For malformed XML, the error gives the line and column.
+
 ## What runs where
 
 ```

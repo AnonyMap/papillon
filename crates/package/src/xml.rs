@@ -13,7 +13,21 @@ fn attribute_values_round_trip_in_both_quote_styles() {
     }
 }
 pub fn doc(s: &str) -> Result<Document<'_>> {
-    Document::parse(s).map_err(|e| anyhow!("This file isn't valid XML at {}", e.pos()))
+    let d = Document::parse(s).map_err(|e| anyhow!("This file isn't valid XML at {}", e.pos()))?;
+    // Descendants arrive in document order. Keep only the current element path.
+    let mut path = Vec::new();
+    for node in d.descendants().filter(Node::is_element) {
+        while path.last().copied() != node.parent_element() { path.pop(); }
+        if path.len() == 128 { return Err(anyhow!("XML elements may nest at most 128 levels deep")) }
+        path.push(node);
+    }
+    Ok(d)
+}
+#[test]
+fn xml_depth_boundary() {
+    let nested = |n| format!("{}{}", "<x>".repeat(n), "</x>".repeat(n));
+    assert!(doc(&nested(128)).is_ok());
+    assert!(doc(&nested(129)).is_err_and(|e| e.to_string().contains("128 levels")));
 }
 #[test]
 fn malformed_xml_reports_position() {
