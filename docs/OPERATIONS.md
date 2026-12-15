@@ -4,7 +4,7 @@
 
 Use relative ZIP file names without empty segments, `.` or `..` segments, or control characters. ZIP backslashes count as separators. Keep file names distinct after separator conversion and removal of enclosing folders.
 
-Object XML allows up to 128 nested elements, counting the root. For malformed XML, the error gives the line and column.
+Object XML allows up to 128 nested elements, counting the root, and 250,000 nodes per document (including text and the document node). For malformed XML, the error gives the line and column.
 
 ## What runs where
 

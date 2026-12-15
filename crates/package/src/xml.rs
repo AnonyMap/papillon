@@ -13,7 +13,11 @@ fn attribute_values_round_trip_in_both_quote_styles() {
     }
 }
 pub fn doc(s: &str) -> Result<Document<'_>> {
-    let d = Document::parse(s).map_err(|e| anyhow!("This file isn't valid XML at {}", e.pos()))?;
+    let options = roxmltree::ParsingOptions { nodes_limit: 250_000, ..Default::default() };
+    let d = Document::parse_with_options(s, options).map_err(|e| match e {
+        roxmltree::Error::NodesLimitReached => anyhow!("XML exceeds 250,000 nodes; split this object"),
+        _ => anyhow!("This file isn't valid XML at {}", e.pos()),
+    })?;
     // Descendants arrive in document order. Keep only the current element path.
     let mut path = Vec::new();
     for node in d.descendants().filter(Node::is_element) {
@@ -22,6 +26,11 @@ pub fn doc(s: &str) -> Result<Document<'_>> {
         path.push(node);
     }
     Ok(d)
+}
+#[test]
+fn xml_node_budget() {
+    let text = format!("<items>{}</items>", "<item/>".repeat(250_000));
+    assert!(doc(&text).is_err_and(|e| e.to_string().contains("250,000")));
 }
 #[test]
 fn xml_depth_boundary() {
