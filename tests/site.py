@@ -38,7 +38,22 @@ with sync_playwright() as p:
     become(g, "Dee"); app = next(o for o in g.evaluate(f"async () => {{ const r = await (await fetch('{URL}/suite/api/studio/objects')).json(); return r.objects || r }}") if o["kind"] == "application")["uuid"]
     with g.expect_download() as d: g.evaluate(f"location.href = '{URL}/suite/api/studio/export?ids={app}'")
     assert zipfile.ZipFile(d.value.path()).namelist(), "the package is empty"; done(f"a package downloads ({d.value.suggested_filename})")
-    if not QUICK: g.goto(URL + "/suite/design"); ready(g); studio(g, URL, TAG, shot, done)
+    if not QUICK: g.goto(URL + "/suite/design"); ready(g); studio(g, URL, TAG, shot, done, network=False)
+    bc = page(b.new_context(viewport={"width": 1500, "height": 900}), "compliance"); bc.goto(URL + "/"); bc.locator("a[href*='as=carla']").click(); ready(bc)
+    expect(bc.get_by_text("Open findings").first).to_be_visible(timeout=30000); shot(bc, "compliance"); done("Building Compliance opens from the first page")
+    bc.get_by_role("link", name="Schedule").click(); bc.get_by_label("Building").select_option(label="St Agnes Clinic")
+    expect(bc.get_by_label("Equipment").locator("option", has_text="Boiler")).to_have_count(1); bc.get_by_label("Equipment").select_option(label="Boiler (Plant room)")
+    bc.get_by_label("Requirement").select_option(index=1); expect(bc.get_by_label("Requirement")).not_to_have_value("")
+    for _ in range(3):  # a redraw from the last choice can clear what's being typed
+        bc.get_by_placeholder("Type a name").fill("Ivan")
+        try: bc.locator(".picker .pop li", has_text="Ivan").first.click(timeout=4000); break
+        except Exception: pass
+    expect(bc.locator(".picker .chip", has_text="Ivan")).to_be_visible(); bc.get_by_label("Date").fill(time.strftime("%Y-%m-%d")); bc.get_by_label("Date").blur()
+    bc.get_by_role("button", name="Schedule").click()
+    expect(bc.get_by_role("button", name="Schedule")).to_have_count(0); done("an inspection is scheduled, choosing equipment that depends on the building")
+    become(bc, "Ivan"); bc.goto(URL + "/suite/sites/compliance/page/dashboard"); ready(bc); expect(bc.get_by_role("link", name="Carry out the inspection").first).to_be_visible(timeout=30000); done("the inspector gets it")
+    become(bc, "Sam"); bc.goto(URL + "/suite/sites/compliance/page/buildings"); ready(bc); expect(bc.locator("table tbody tr")).to_have_count(3); done("a site manager sees only their three buildings")
+    bc.close()
     become(g, "Admin")
     for x in "overview users groups signin keys processes jobs deployments outbox audit logs settings".split(): g.goto(f"{URL}/suite/admin/{x}"); ready(g); expect(g.locator("h1")).to_be_visible()
     shot(g, "admin"); done("every admin page opens")

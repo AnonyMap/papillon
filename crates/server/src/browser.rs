@@ -8,12 +8,19 @@ use serde_json::{json, Value as J};
 use std::sync::OnceLock;
 
 static APP: OnceLock<App> = OnceLock::new();
-const PACKAGE: &[u8] = include_bytes!("../../../examples/equipment-requests.zip");
-const DATA: &str = include_str!("../../../examples/equipment-requests.sql");
-/// The same people as demo.sh: name, first name, last name, role, groups
-const PEOPLE: &[(&str, &str, &str, &str, &[&str])] = &[
-    ("admin", "", "", "admin", &[]), ("ana", "Ana", "Moreau", "user", &["EQ Users"]),
-    ("ben", "Ben", "Okafor", "user", &["EQ Approvers", "EQ Users"]), ("dee", "Dee", "Larsen", "designer", &[])];
+/// A sample application: its name, package, data, and its people: name, first name, last name, role, groups.
+/// The first person tells whether a browser already has it, so one added later reaches people who visited before.
+type Sample = (&'static str, &'static [u8], &'static str, &'static [(&'static str, &'static str, &'static str, &'static str, &'static [&'static str])]);
+const SAMPLES: &[Sample] = &[
+    ("Equipment Requests", include_bytes!("../../../examples/equipment-requests.zip"), include_str!("../../../examples/equipment-requests.sql"), &[
+        ("ana", "Ana", "Moreau", "user", &["EQ Users"]), ("ben", "Ben", "Okafor", "user", &["EQ Approvers", "EQ Users"]),
+        ("dee", "Dee", "Larsen", "designer", &[]), ("admin", "", "", "admin", &[])]),
+    ("Building Compliance", include_bytes!("../../../examples/building-compliance.zip"), include_str!("../../../examples/building-compliance.sql"), &[
+        ("carla", "Carla", "Mendes", "user", &["BC Compliance Officers"]), ("ivan", "Ivan", "Petrov", "user", &["BC Inspectors"]),
+        ("nora", "Nora", "Quinn", "user", &["BC Inspectors"]), ("sam", "Sam", "Adeyemi", "user", &["BC Site Managers"]),
+        ("mia", "Mia", "Novak", "user", &["BC Site Managers"]), ("erin", "Erin", "Walsh", "user", &["BC Structural Engineers"]),
+        ("fred", "Fred", "Lund", "user", &["BC Fire Safety"])]),
+];
 
 fn app() -> Result<&'static App> {
     if let Some(a) = APP.get() { return Ok(a) }
@@ -25,23 +32,29 @@ fn app() -> Result<&'static App> {
     crate::beat(a)?;
     Ok(a)
 }
-/// Adds the sample application, unless this browser already has it.
+/// Adds each sample application this browser doesn't have yet.
 fn sample(a: &'static App) -> Result<()> {
     let mut c = a.pool.get()?;
-    if c.query_one("select count(*) from pp_user", &[])?.get::<_, i64>(0) > 0 { return Ok(()) }
-    c.batch_execute("begin")?;
-    let r = (|| {
-        let o = deploy::run(a, &mut c, PACKAGE, None, "admin", true)?;
-        if o.failed > 0 { bail!("the sample application didn't import: {}", o.log) }
-        for (name, first, last, role, groups) in PEOPLE {
-            let email = if first.is_empty() { String::new() } else { format!("{name}@example.com") };
-            admin::add_user(&mut c, name, first, last, &email, role, Some("papillon-demo"))?;
-            for g in *groups { c.execute("insert into pp_group_member select uuid,$2,false from pp_object where kind='group' and name=$1 on conflict do nothing", &[g, name])?; }
-        }
-        Ok(c.batch_execute(&format!("{DATA}; reset search_path"))?)
-    })();
-    c.batch_execute(if r.is_ok() { "commit" } else { "rollback" })?;
-    r
+    for (app, package, data, people) in SAMPLES {
+        if c.query_one("select count(*) from pp_user where username=$1", &[&people[0].0])?.get::<_, i64>(0) > 0 { continue }
+        // Each file has its own transaction or none; this one holds the whole sample
+        let data = data.lines().filter(|l| !matches!(l.trim(), "begin;" | "commit;")).collect::<Vec<_>>().join("\n");
+        c.batch_execute("begin")?;
+        let r = (|| {
+            let o = deploy::run(a, &mut c, package, None, "admin", true)?;
+            if o.failed > 0 { bail!("{app} didn't import: {}", o.log) }
+            for (name, first, last, role, groups) in *people {
+                if c.query_one("select count(*) from pp_user where username=$1", &[name])?.get::<_, i64>(0) > 0 { continue }
+                let email = if first.is_empty() { String::new() } else { format!("{name}@example.com") };
+                admin::add_user(&mut c, name, first, last, &email, role, Some("papillon-demo"))?;
+                for g in *groups { c.execute("insert into pp_group_member select uuid,$2,false from pp_object where kind='group' and name=$1 on conflict do nothing", &[g, name])?; }
+            }
+            Ok(c.batch_execute(&format!("{data}; reset search_path"))?)
+        })();
+        c.batch_execute(if r.is_ok() { "commit" } else { "rollback" })?;
+        r?;
+    }
+    Ok(())
 }
 
 /// Gives the page memory to write a request into. `request` takes it back.

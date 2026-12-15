@@ -5,3 +5,5 @@
 .sample-bar > div { position: absolute; left: 0; bottom: calc(100% + 8px); width: min(320px, calc(100vw - 28px)); padding: 14px; display: grid; gap: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 30px rgb(28 26 39 / .25); }
 .sample-bar .who { display: grid; gap: 4px; } .sample-bar .who button { text-align: left; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: none; } .sample-bar .who button:hover { background: var(--soft); } .sample-bar .who [aria-current] { border-color: var(--wing); background: #fdf1e4; }
 .sample-bar footer { display: flex; gap: 16px; align-items: center; } .sample-bar footer button { margin-right: auto; padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; background: none; }
+.sample-bar .who h3 { margin: 8px 0 2px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted, #6b6880); } .sample-bar .who h3:first-child { margin-top: 0; }
+.sample-bar > div { max-height: calc(100vh - 80px); overflow-y: auto; }

@@ -24,7 +24,7 @@ Papillon runs business applications made of forms, records, tasks and processes.
 
 ## Try it without installing anything
 
-**[anonymap.github.io/papillon](https://anonymap.github.io/papillon/)** is the real server and a real PostgreSQL, both compiled to WebAssembly and running inside your browser tab. Build screens, draw processes and approve requests as four different people. What you change stays in your browser. Only email and calls to other systems are off.
+**[anonymap.github.io/papillon](https://anonymap.github.io/papillon/)** is the real server and a real PostgreSQL, both compiled to WebAssembly and running inside your browser tab. Build screens, draw processes and approve requests as four different people, or try [Building Compliance](docs/COMPLIANCE.md) as its inspectors, engineers and site managers. What you change stays in your browser. Only email and calls to other systems are off.
 
 ## What it does
 

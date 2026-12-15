@@ -3,7 +3,8 @@ import re
 from playwright.sync_api import expect
 
 
-def studio(g, url, tag, shot, done):
+def studio(g, url, tag, shot, done, network=True):
+    """network=False for the sample on GitHub Pages: its requests never reach the network, so they can't be held back or changed."""
     dlg = lambda: g.locator("dialog[open]").last
     button = lambda n, within=None: (within or g).get_by_role("button", name=n, exact=True)
     press = lambda n: button(n, dlg()).click()
@@ -52,7 +53,7 @@ def studio(g, url, tag, shot, done):
     g.keyboard.press("Control+z"); g.wait_for_timeout(300); done("a data type is made, given fields and saved; a bad field name is explained")
 
     # A document in an imported application without folders: the folder is made with it
-    g.goto(url + "/suite/design"); g.get_by_role("link", name="Equipment Requests").first.click(); g.get_by_role("link", name="Build").click(); button("New").click(); g.locator(".mega").get_by_role("menuitem", name="Document", exact=True).click()
+    g.goto(url + "/suite/design"); g.get_by_role("link", name="Equipment Requests").first.click(); expect(g.get_by_text("Explore Your Application")).to_be_visible(); g.get_by_role("link", name="Build").click(); button("New").click(); g.locator(".mega").get_by_role("menuitem", name="Document", exact=True).click()
     expect(dlg().get_by_label("New folder")).to_have_value(re.compile("Documents$")); dlg().get_by_label("File").set_input_files({"name": "notes.txt", "mimeType": "text/plain", "buffer": b"hello"})
     expect(dlg().get_by_label("Name", exact=True)).to_have_value("notes"); press("Create"); review()
     expect(g.get_by_text("notes created")).to_have_count(1); done("a document can be added before any folder exists, and the folder is made too")
@@ -107,7 +108,7 @@ def studio(g, url, tag, shot, done):
     box.fill('a!localVariables(local!n, local!e, a!wizardLayout(label: "Join", steps: {a!wizardStep(label: "You", contents: a!textField(label: "Your name", value: local!n, saveInto: local!n, required: true)), a!wizardStep(label: "Contact", contents: a!textField(label: "Your email", value: local!e, saveInto: local!e, required: true))}, primaryButtons: a!buttonWidget(label: "Join now", submit: true)))')
     g.get_by_label("Preview", exact=True).check(); canvas.get_by_role("button", name="Next").click()
     expect(canvas.get_by_text("Your name is required")).to_be_visible(); expect(canvas.get_by_label("Your email")).to_have_count(0)
-    canvas.get_by_label("Your name").fill("Ana"); canvas.get_by_label("Your name").blur(); canvas.get_by_role("button", name="Next").click(); expect(canvas.get_by_label("Your email")).to_be_visible(); shot(g, "designer-wizard-step")
+    canvas.get_by_label("Your name").fill("Ana"); canvas.get_by_label("Your name").blur(); expect(canvas.get_by_text("Your name is required")).to_have_count(0); canvas.get_by_role("button", name="Next").click(); expect(canvas.get_by_label("Your email")).to_be_visible(); shot(g, "designer-wizard-step")
     g.get_by_label("Preview", exact=True).uncheck(); box.fill(good); button("Design mode").click(); done("a wizard checks each step before the next")
     create("Interface", f"{tag}_JobForm"); g.locator(".templates").get_by_role("button", name="Builders").click(); g.locator(".templates").get_by_role("button", name=re.compile("^From a record type")).click(); dlg().get_by_role("button", name=re.compile(f"^{tag} Job")).click(); press("Build"); expect(field("dateField")).to_be_visible(); expect(canvas.get_by_text("Title", exact=True)).to_be_visible()
     for n in ("Number cards", "Title with a button"): button("Patterns").click(); g.locator(".tiles2 button", has_text=n).click()
@@ -119,9 +120,8 @@ def studio(g, url, tag, shot, done):
     draft = other.locator(".code-pane textarea"); draft.fill('a!textField(label: "My draft")')
     button("Expression mode").click(); editor = g.locator(".code-pane textarea")
     editor.fill(editor.input_value() + "\n/* saved first */"); keep()
-    with other.expect_response(lambda r: r.request.method == "PUT") as conflict:
-        other.locator(".ed-head .btn.primary").click()
-    assert conflict.value.status == 409
+    # The sample on GitHub Pages answers inside the page, so the conflict shows only in what it says
+    other.locator(".ed-head .btn.primary").click()
     expect(other.get_by_role("dialog", name="Changes not saved")).to_contain_text("Copy them before reloading")
     other.get_by_role("button", name="Keep editing").click()
     expect(draft).to_have_value('a!textField(label: "My draft")'); expect(other.locator(".ed-head .dirty")).to_be_visible()
@@ -162,7 +162,7 @@ def studio(g, url, tag, shot, done):
     address = g.get_by_label("Web address", exact=True)
     address.fill(path); g.keyboard.press("Control+s")
     expect(g.locator(".ed-head .saved")).to_have_text("Version 2")
-    expect(g.locator(".pane code").first).to_have_text("/suite/webapi/" + path)
+    expect(g.locator(".pane code").first).to_have_text(re.compile("/suite/webapi/" + re.escape(path) + "$"))
     g.reload(); expect(address).to_have_value(path); done("Ctrl+S saves the Web API address while typing")
 
     # Process
@@ -192,20 +192,21 @@ def studio(g, url, tag, shot, done):
     # Constant and site
     create("Constant", f"{tag}_LIMIT", Type="Integer"); g.get_by_label("Value", exact=True).fill("12"); save(); expect(g.get_by_label("Value", exact=True)).to_have_value("12")
     value = g.get_by_label("Value", exact=True)
-    pending = []
-    endpoint = "**/suite/api/studio/objects/" + g.url.split("/")[-1]
-    g.route(endpoint, lambda route: pending.append(route) if route.request.method == "PUT" else route.continue_())
-    value.fill("13")
-    with g.expect_request(lambda r: r.method == "PUT"): button("Save", g.locator(".ed-head")).click()
-    value.fill("14")
-    expect(button("Save", g.locator(".ed-head"))).to_be_disabled()
-    g.keyboard.press("Control+s")
-    with g.expect_response(lambda r: r.request.method == "PUT"): pending[0].continue_()
-    assert len(pending) == 1, "Ctrl+S submitted the same version twice"
-    g.unroute(endpoint)
-    expect(g.locator(".toast", has_text="newer edits")).to_be_visible()
-    expect(g.locator(".ed-head .dirty")).to_be_visible(); save(); expect(value).to_have_value("14")
-    done("edits made during a save stay unsaved until saved again")
+    if network:
+        pending = []
+        endpoint = "**/suite/api/studio/objects/" + g.url.split("/")[-1]
+        g.route(endpoint, lambda route: pending.append(route) if route.request.method == "PUT" else route.continue_())
+        value.fill("13")
+        with g.expect_request(lambda r: r.method == "PUT"): button("Save", g.locator(".ed-head")).click()
+        value.fill("14")
+        expect(button("Save", g.locator(".ed-head"))).to_be_disabled()
+        g.keyboard.press("Control+s")
+        with g.expect_response(lambda r: r.request.method == "PUT"): pending[0].continue_()
+        assert len(pending) == 1, "Ctrl+S submitted the same version twice"
+        g.unroute(endpoint)
+        expect(g.locator(".toast", has_text="newer edits")).to_be_visible()
+        expect(g.locator(".ed-head .dirty")).to_be_visible(); save(); expect(value).to_have_value("14")
+        done("edits made during a save stay unsaved until saved again")
     value.fill("15")
     for suffix in ("CAP", "LIMIT"):
         menu("Properties"); dlg().get_by_label("Name", exact=True).fill(f"{tag}_{suffix}"); press("Save")
@@ -221,7 +222,7 @@ def studio(g, url, tag, shot, done):
     button("Mercury").click(); button("Rounded").first.click(); fill(g.get_by_label("Accent Color", exact=True), "#1B7F5C"); expect(g.locator(".brand-box .s-mercury")).to_be_visible(); shot(g, "designer-site"); save(); expect(g.locator(".cards > li:not(.add)")).to_have_count(3)
     g.goto(url + "/suite/"); g.get_by_role("link", name=f"{tag} Site").click(); expect(g.locator(".site-bar nav a[aria-current] .icon")).to_be_visible(); assert "#1b7f5c" in g.locator(".site-root").get_attribute("style").lower()
     g.locator(".site-bar nav").get_by_role("button", name="More").click(); g.get_by_role("menuitem", name="Form").click(); expect(g.get_by_text("A \"quoted\" é")).to_be_visible(); shot(g, "site-mercury"); done("a site gets pages, a page group and branding, and people can open it")
-    g.goto(app); g.goto(url + g.get_by_role("link", name=f"{tag} Site", exact=True).get_attribute("href")); button("Sidebar").click(); save(); button("Pages").count(); g.goto(url + g.evaluate("'/suite/sites/' + document.querySelector('.acc input[value], .acc input').closest('.pane').querySelectorAll('input')[1].value")); expect(g.locator(".s-side nav")).to_be_visible(); shot(g, "site-sidebar"); done("its pages can be in a sidebar")
+    g.goto(app); g.goto(url + g.get_by_role("link", name=f"{tag} Site", exact=True).get_attribute("href")); button("Sidebar").click(); save(); expect(g.locator(".acc input").first).to_be_attached(); g.goto(url + g.evaluate("'/suite/sites/' + document.querySelector('.acc input[value], .acc input').closest('.pane').querySelectorAll('input')[1].value")); expect(g.locator(".s-side nav")).to_be_visible(); shot(g, "site-sidebar"); done("its pages can be in a sidebar")
 
     # The grid, and going straight to an object
     g.goto(app); g.locator(".filters label", has_text="Interface").locator("input").check(); expect(g.locator(".objects tbody tr")).to_have_count(2); button("Clear Filters").click(); button("Unreferenced Objects").click(); expect(g.get_by_role("link", name=f"{tag}_Level")).to_be_visible(); expect(g.get_by_role("link", name=f"{tag}_Twice", exact=True)).to_have_count(0); button("All Objects").click()
@@ -233,26 +234,29 @@ def studio(g, url, tag, shot, done):
     with g.expect_download() as d: button("Export Package").click()
     assert d.value.suggested_filename.endswith(".zip"); g.get_by_role("link", name="Packages").click(); expect(g.get_by_role("button", name=f"{tag} release")).to_be_visible(); done("a package finds what it lacks, and exports")
     g.get_by_role("link", name="Deploy").click()
-    checks = []
-    g.route("**/studio/apps/*/missing", lambda r: checks.append(r))
-    g.route("**/studio/packages/*/missing", lambda r: r.fulfill(json=[]))
-    with g.expect_request("**/studio/apps/*/missing"): button("Compare and Deploy").click()
-    dlg().get_by_label("Deploy", exact=True).select_option(label=f"Package {tag} release")
-    expect(dlg()).to_contain_text("Everything it needs is included")
-    with g.expect_request_finished(lambda r: r.url == checks[0].request.url): checks[0].fulfill(json=[{"name": "App only"}])
-    g.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
-    expect(dlg()).to_contain_text("Everything it needs is included")
-    g.unroute("**/studio/apps/*/missing"); g.unroute("**/studio/packages/*/missing")
-    press("Cancel"); done("a slow application check cannot replace the package result")
-    def many_findings(route):
-        data = route.fetch().json()
-        data["findings"] = [dict(data["findings"][0], text=f"Finding {i}") for i in range(1, 302)]
-        route.fulfill(json=data)
-    g.route("**/studio/health?app=*", many_findings)
-    g.get_by_role("link", name="Monitor").click()
-    expect(g.locator(".block tbody tr")).to_have_count(300)
-    button("Show more guidance").click(); expect(g.get_by_text("Finding 301", exact=True)).to_be_visible()
-    expect(button("Show more guidance")).to_have_count(0); done("guidance beyond row 300 is reachable")
-    g.unroute("**/studio/health?app=*"); g.reload(); expect(g.get_by_text("Design Guidance")).to_be_visible(); shot(g, "designer-health"); button("Process Activity").last.click(); expect(g.locator(".dz-scroll tbody tr").first).to_contain_text("Completed"); button("Process Model Metrics").click(); expect(g.get_by_role("link", name=f"{tag} Flow")).to_be_visible(); button("Record Types").last.click(); expect(g.get_by_role("link", name=f"{tag} Job")).to_be_visible(); done("monitoring shows guidance, processes and tables")
+    if network:
+        checks = []
+        g.route("**/studio/apps/*/missing", lambda r: checks.append(r))
+        g.route("**/studio/packages/*/missing", lambda r: r.fulfill(json=[]))
+        with g.expect_request("**/studio/apps/*/missing"): button("Compare and Deploy").click()
+        dlg().get_by_label("Deploy", exact=True).select_option(label=f"Package {tag} release")
+        expect(dlg()).to_contain_text("Everything it needs is included")
+        with g.expect_request_finished(lambda r: r.url == checks[0].request.url): checks[0].fulfill(json=[{"name": "App only"}])
+        g.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        expect(dlg()).to_contain_text("Everything it needs is included")
+        g.unroute("**/studio/apps/*/missing"); g.unroute("**/studio/packages/*/missing")
+        press("Cancel"); done("a slow application check cannot replace the package result")
+        def many_findings(route):
+            data = route.fetch().json()
+            data["findings"] = [dict(data["findings"][0], text=f"Finding {i}") for i in range(1, 302)]
+            route.fulfill(json=data)
+        g.route("**/studio/health?app=*", many_findings)
+        g.get_by_role("link", name="Monitor").click()
+        expect(g.locator(".block tbody tr")).to_have_count(300)
+        button("Show more guidance").click(); expect(g.get_by_text("Finding 301", exact=True)).to_be_visible()
+        expect(button("Show more guidance")).to_have_count(0); done("guidance beyond row 300 is reachable")
+    if network: g.unroute("**/studio/health?app=*")
+    else: g.get_by_role("link", name="Monitor").click()
+    g.reload(); expect(g.get_by_text("Design Guidance")).to_be_visible(); shot(g, "designer-health"); button("Process Activity").last.click(); expect(g.locator(".dz-scroll tbody tr").first).to_contain_text("Completed"); button("Process Model Metrics").click(); expect(g.get_by_role("link", name=f"{tag} Flow")).to_be_visible(); button("Record Types").last.click(); expect(g.get_by_role("link", name=f"{tag} Job")).to_be_visible(); done("monitoring shows guidance, processes and tables")
     gear = lambda n: (button("Application settings").click(), g.get_by_role("menuitem", name=re.compile("^" + n)).click()); gear("Application Documentation"); button("Add Link", dlg()).click(); dlg().get_by_label("Name 1").fill("Plan"); dlg().get_by_label("Link 1").fill("https://example.com/plan"); press("Save"); g.wait_for_timeout(300); g.get_by_role("link", name="Explore").click(); expect(g.get_by_role("link", name="Plan")).to_be_visible(); shot(g, "designer-explored"); gear("Security Summary"); expect(dlg()).to_contain_text(f"{tag} Job"); g.keyboard.press("Escape"); gear("Manage Test Cases"); button("Run All", dlg()).click(); expect(dlg()).to_contain_text("1 of 2 passed"); g.keyboard.press("Escape"); done("an application lists its documents, security and test results")
     g.keyboard.press("Control+k"); dlg().get_by_label("Find an object").fill(f"{tag}_lim"); g.keyboard.press("Enter"); expect(g.locator(".ed-head h1")).to_have_text(f"{tag}_LIMIT"); done("an object is found by name")

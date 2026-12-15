@@ -6,6 +6,10 @@ It's built to use as much of Papillon as a real application would. Read it in De
 
 ## Start it
 
+The quickest way is in your browser, with nothing to install: [open it as Carla](https://anonymap.github.io/papillon/suite/sites/compliance?as=carla) and use the orange **Sample** button to become someone else. Email is off there, but everything else works.
+
+To run it yourself:
+
 ```sh
 ./demo.sh advanced
 ```
