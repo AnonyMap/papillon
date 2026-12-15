@@ -32,6 +32,21 @@ const MAX_FILE: u64 = 256 << 20;
 const MAX_TOTAL: u64 = 2 << 30;
 const MAX_OBJECT: u64 = 16 << 20;
 
+fn package_path(path: &str) -> Result<String> {
+    let mut name = String::new();
+    if !path.starts_with('/') && !path.contains('\\') && !path.chars().any(char::is_control) {
+        for part in path.split('/').filter(|s| !matches!(*s, "" | ".")) {
+            if part == ".." || part.as_bytes().get(1) == Some(&b':') {
+                bail!("Invalid package path: parent or drive component")
+            }
+            if !name.is_empty() { name.push('/'); }
+            name.push_str(part);
+        }
+    }
+    if name.is_empty() { bail!("Invalid package path: use relative, printable file names") }
+    Ok(name)
+}
+
 fn object_path(path: &str) -> bool {
     if !path.ends_with(".xml") && !path.ends_with(".xsd") { return false }
     let mut parts = path.split('/');
@@ -47,8 +62,8 @@ pub fn read(bytes: &[u8]) -> Result<Package> {
     for i in 0..z.len() {
         let f = z.by_index(i)?;
         if f.is_dir() { continue }
-        let name = f.name().replace('\\', "/");
-        if all.contains_key(&name) { bail!("Duplicate package path after normalizing separators") }
+        let name = package_path(&f.name().replace('\\', "/"))?;
+        if all.contains_key(&name) { bail!("Duplicate package path after normalization") }
         let limit = if object_path(&name) { MAX_OBJECT } else { MAX_FILE };
         let budget = limit.min(MAX_TOTAL - total);
         let mut v = vec![];
@@ -60,7 +75,7 @@ pub fn read(bytes: &[u8]) -> Result<Package> {
         total += v.len() as u64;
         all.insert(name, v);
     }
-    from_files(all)
+    from_normalized_files(all)
 }
 
 #[test]
@@ -71,8 +86,17 @@ fn object_size_limit_reports_the_file() {
 }
 
 #[test]
+fn zip_accepts_dot_and_empty_parts() {
+    let bytes = write(&[("./content//note.txt".into(), "hello".into()),
+        ("./content/./x.xml".into(), "not XML".into())], &BTreeMap::new()).unwrap();
+    let p = read(&bytes).unwrap();
+    assert_eq!(p.files["content/note.txt"], b"hello");
+    assert_eq!(p.problems[0].name, "content/x.xml");
+}
+
+#[test]
 fn package_paths_must_stay_distinct() {
-    for other in ["content\\one.xml", "folder/content/one.xml"] {
+    for other in ["content\\one.xml", "folder/content/one.xml", "./content//one.xml"] {
         let bytes = write(&[("content/one.xml".into(), String::new()), (other.into(), String::new())], &BTreeMap::new()).unwrap();
         assert!(read(&bytes).is_err_and(|e| e.to_string().contains("Duplicate package path")), "{other}");
     }
@@ -80,7 +104,7 @@ fn package_paths_must_stay_distinct() {
 
 #[test]
 fn package_names_are_relative_and_printable() {
-    for name in ["/content/a.xml", "C:/content/a.xml", "content/../a.xml", "content/a\n.xml", "content//a.xml"] {
+    for name in ["/content/a.xml", "C:/content/a.xml", "content/../a.xml", "content/a\n.xml", "./C:/content/a.xml", "./../content/a.xml"] {
         let result = from_files(BTreeMap::from([(name.into(), vec![])]));
         assert!(result.is_err_and(|e| e.to_string().contains("Invalid package path")), "{name:?}");
     }
@@ -89,14 +113,18 @@ fn package_names_are_relative_and_printable() {
 
 /// Builds a package from already unpacked files, e.g. a folder under version control.
 pub fn from_files(all: BTreeMap<String, Vec<u8>>) -> Result<Package> {
+    let mut files = BTreeMap::new();
+    for (path, data) in all {
+        if files.insert(package_path(&path)?, data).is_some() { bail!("Duplicate package path after normalization") }
+    }
+    from_normalized_files(files)
+}
+
+fn from_normalized_files(all: BTreeMap<String, Vec<u8>>) -> Result<Package> {
     let mut p = Package::default();
     let mut seen = HashSet::new();
     let mut paths = HashSet::new();
     for (path, data) in all {
-        if path.chars().any(char::is_control) || path.contains('\\') || path.as_bytes().get(1) == Some(&b':')
-            || path.split('/').any(|part| matches!(part, "" | "." | "..")) {
-            bail!("Invalid package path: use relative names without empty parts, dot segments or control characters")
-        }
         let parts: Vec<&str> = path.split('/').collect();
         let at = parts.iter().position(|x| FOLDERS.contains(x) || *x == "META-INF");
         let Some(at) = at else { continue };

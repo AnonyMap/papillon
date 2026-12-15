@@ -4,7 +4,7 @@
 
 ZIP imports allow 50,000 entries and 2 GiB unpacked. Each object XML or XSD file is limited to 16 MiB, other files to 256 MiB.
 
-Use relative ZIP file names without empty segments, `.` or `..` segments, or control characters. ZIP backslashes count as separators. Keep file names distinct after separator conversion and removal of enclosing folders.
+Use relative ZIP file names without drive letters, `..` segments or control characters. ZIP backslashes count as separators. Import ignores `.` and repeated separators, so `./content//x.xml` becomes `content/x.xml`. Keep names distinct after normalization and removal of enclosing folders.
 
 Object XML allows up to 128 nested elements, counting the root, and 250,000 nodes per document (including text and the document node). For malformed XML, the error gives the line and column.
 
