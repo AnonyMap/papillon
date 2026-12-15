@@ -117,6 +117,10 @@ def studio(g, url, tag, shot, done):
     # Connected system and integration
     create("Connected System", f"{tag} Server", Base_URL="http://localhost:8080"); g.get_by_label("Method").select_option("key"); g.get_by_label("Key", exact=True).fill("s3cret"); keep(); expect(g.get_by_text("Stored encrypted. It can’t be read back")).to_be_visible(); assert "s3cret" not in g.content(); shot(g, "designer-connected"); done("a connected system keeps its key hidden")
     create("Integration", f"{tag}_Ping", Connected_system=f"{tag} Server"); g.get_by_label("Relative path", exact=True).fill("/suite/api/me"); button("Add parameter").click(); g.get_by_label("Parameter name").fill("q"); g.get_by_label("Parameter value", exact=True).fill("1"); button("Send test request").click(); expect(g.locator(".pane .up, .pane .down, .pane .notice.bad").first).to_be_visible(); shot(g, "designer-integration"); save(); expect(g.get_by_label("Parameter name")).to_have_value("q"); done("an integration is described, and reports what happened")
+    timeout = g.get_by_label("Timeout in seconds")
+    timeout.fill("21"); expect(button("Save", g.locator(".ed-head"))).to_be_enabled()
+    g.keyboard.press("Control+s"); expect(g.locator(".ed-head .saved")).to_have_text("Version 3")
+    g.reload(); expect(timeout).to_have_value("21"); done("integration timeout saves without leaving the field")
 
     # Web API: save from the focused address field, without blurring first.
     create("Web API", f"{tag} Endpoint")
