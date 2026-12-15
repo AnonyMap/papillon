@@ -222,7 +222,15 @@ pub fn set_roles(xml: &str, roles: &J) -> Result<String> {
             let Some(l) = v[k].as_array() else { continue };
             if let Some(n) = r.child(k) { e.content(n, l.iter().filter_map(|x| x.as_str()).map(|x| format!("<{tag}>{}</{tag}>", crate::xml::esc(x))).collect()) }
         }
-        if let (Some(i), Some(a)) = (v["inherit"].as_bool(), r.attributes().find(|a| a.name() == "inherit")) { let x = a.range_value(); e.replace_range(x.start, x.end, i.to_string()) }
+        // Everyone (allowForAll) and inheriting from the folder: changed where they are, added where they aren't yet
+        for (k, attr) in [("all", "allowForAll"), ("inherit", "inherit")] {
+            let Some(b) = v[k].as_bool() else { continue };
+            match r.attributes().find(|a| a.name() == attr) {
+                Some(a) => { let x = a.range_value(); e.replace_range(x.start, x.end, b.to_string()) }
+                None if b => e.insert(r.range().start + "<role".len(), format!(" {attr}=\"true\"")),
+                None => {}
+            }
+        }
     }
     Ok(e.done())
 }
@@ -299,4 +307,14 @@ pub fn apply(o: &Object, c: &Change) -> Result<String> {
         else { e.text(v, vals.first().map_or("", |s| s)) }
     }
     Ok(e.done())
+}
+
+#[test]
+fn roles_can_open_to_everyone() {
+    let x = "<?xml version=\"1.0\"?>\n<tempoFeedHaul><tempoFeed><uuid>f</uuid><name>N</name></tempoFeed><roleMap>\n<role name=\"viewer\">\n<users/>\n<groups/>\n</role>\n<role allowForAll=\"true\" inherit=\"false\" name=\"administrator\"><users/><groups/></role></roleMap></tempoFeedHaul>";
+    let y = set_roles(x, &serde_json::json!({ "viewer": { "all": true, "users": ["ana"] }, "administrator": { "all": false, "inherit": true } })).unwrap();
+    let o = crate::parse_object("tempoFeed/f.xml", &y).unwrap();
+    assert_eq!(o.data["roles"]["viewer"]["all"], true);
+    assert_eq!(o.data["roles"]["viewer"]["users"][0], "ana");
+    assert_eq!((&o.data["roles"]["administrator"]["all"], &o.data["roles"]["administrator"]["inherit"]), (&serde_json::json!(false), &serde_json::json!(true)));
 }
