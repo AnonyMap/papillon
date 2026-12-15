@@ -98,6 +98,7 @@ impl Config {
         for k in ["server.port", "db.port", "smtp.port"] { c.get(k).parse::<u16>().with_context(|| format!("{k} must be a port number"))?; }
         if c.int("db.pool") < 4 { bail!("db.pool must be at least 4") }
         for k in ["db.pool", "session.hours", "upload.max-mb", "session.idle-minutes", "session.admin-idle-minutes", "login.max-failures", "login.lockout-minutes"] { if c.int(k) < 1 { bail!("{k} must be a whole number above 0") } }
+        if c.int("upload.max-mb") > 1023 { bail!("upload.max-mb must be at most 1023 MiB") }
         if c.int("password.min-length") < 8 { bail!("password.min-length must be at least 8") }
         if let Some(b) = c.get("node.roles").split(',').find(|r| !matches!(r.trim(), "web" | "engine")) { bail!("node.roles: unknown role “{b}”. Use web, engine or both") }
         Ok(c)
@@ -130,7 +131,7 @@ mod tests {
     }
     #[test] fn unknown_and_bad_settings_are_refused() {
         let d = std::env::temp_dir().join(format!("pp-{}", uuid::Uuid::new_v4())); std::fs::create_dir_all(d.join("conf")).unwrap();
-        for (t, m) in [("db.prot=1", "Unknown setting"), ("db.port=abc", "port number"), ("nonsense", "mistake")] { std::fs::write(d.join("conf/custom.properties"), t).unwrap(); let e = format!("{:#}", Config::from_dir(&d).unwrap_err()); assert!(e.contains(m), "{e}"); }
+        for (t, m) in [("upload.max-mb=1024", "upload.max-mb"), ("upload.max-mb=18446744073709551615", "upload.max-mb"), ("db.prot=1", "Unknown setting"), ("db.port=abc", "port number"), ("nonsense", "mistake")] { std::fs::write(d.join("conf/custom.properties"), t).unwrap(); let e = format!("{:#}", Config::from_dir(&d).unwrap_err()); assert!(e.contains(m), "{e}"); }
         std::fs::write(d.join("conf/custom.properties"), "papillon.server.port=9001\n# note\n").unwrap(); assert_eq!(Config::from_dir(&d).unwrap().int("server.port"), 9001);
         std::fs::remove_dir_all(d).unwrap();
     }

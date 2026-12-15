@@ -2,6 +2,8 @@
 
 ## HTTP request limits
 
+Set `upload.max-mb` to 1–1023 MiB (default 75). The server reserves another MiB for request framing, keeping the body limit at or below 1 GiB.
+
 Multipart requests accept up to 128 fields, including files. Larger field counts return HTTP 413.
 
 ## Package import limits
