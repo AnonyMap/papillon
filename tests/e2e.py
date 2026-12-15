@@ -167,6 +167,13 @@ def main():
     eq("uploader can download on another node", ana.raw("GET", url, node=b)[1], b"hello")
     eq("administrator can download", adm.raw("GET", url)[1], b"hello")
     eq("unrelated user cannot download upload", ben.raw("GET", url)[0], 403)
+    record = json.dumps({"source": "upload_test", "roles": {"viewer": {"users": ["zed"]}},
+                         "fields": [{"name": "attachment", "column": "attachment", "type": "Document"}]})
+    assert sql(f"""create table appdata.upload_test (attachment text);
+        insert into appdata.upload_test values ('{files[0]['id']}');
+        insert into pp_object(uuid,kind,name,path,xml,data) values ('upload-test','recordType','Uploads','uploads.xml','','{record}')""")
+    eq("hidden record type cannot grant document access", ben.raw("GET", url)[0], 403)
+    eq("record type viewer can download attachment", zed.raw("GET", url)[1], b"hello")
     refs = json.dumps({"attachments": [{"$obj": "document", "id": files[0]["id"]}]})
     assert sql(f"insert into pp_process(model,model_version,name,status,pvs,state,initiator) values ('upload-test',1,'Upload','completed','{refs}','{{}}','ben')")
     eq("process initiator can download nested attachment", ben.raw("GET", url)[0], 200)
