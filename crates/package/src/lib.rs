@@ -30,6 +30,14 @@ pub struct Problem { pub error: bool, pub uuid: String, pub name: String, pub me
 
 const MAX_FILE: u64 = 256 << 20;
 const MAX_TOTAL: u64 = 2 << 30;
+const MAX_OBJECT: u64 = 16 << 20;
+
+fn object_path(path: &str) -> bool {
+    if !path.ends_with(".xml") && !path.ends_with(".xsd") { return false }
+    let mut parts = path.split('/');
+    let folder = parts.find(|x| FOLDERS.contains(x) || *x == "META-INF");
+    folder.is_some_and(|f| f != "META-INF") && parts.count() == 1
+}
 
 pub fn read(bytes: &[u8]) -> Result<Package> {
     let mut z = zip::ZipArchive::new(Cursor::new(bytes)).context("This file isn't a ZIP package")?;
@@ -41,13 +49,25 @@ pub fn read(bytes: &[u8]) -> Result<Package> {
         if f.is_dir() { continue }
         let name = f.name().replace('\\', "/");
         if all.contains_key(&name) { bail!("Duplicate package path after normalizing separators") }
+        let limit = if object_path(&name) { MAX_OBJECT } else { MAX_FILE };
+        let budget = limit.min(MAX_TOTAL - total);
         let mut v = vec![];
-        f.take(MAX_FILE + 1).read_to_end(&mut v)?;
+        let declared = f.size();
+        if declared <= budget { f.take(budget + 1).read_to_end(&mut v)?; }
+        let size = declared.max(v.len() as u64);
+        if size > limit { bail!("{} exceeds {} MiB", name.escape_debug(), limit >> 20) }
+        if size > budget { bail!("This package exceeds 2 GiB unpacked") }
         total += v.len() as u64;
-        if v.len() as u64 > MAX_FILE || total > MAX_TOTAL { bail!("This package is too large to unpack safely") }
         all.insert(name, v);
     }
     from_files(all)
+}
+
+#[test]
+fn object_size_limit_reports_the_file() {
+    let name = "content/large.xml";
+    let bytes = write(&[(name.into(), " ".repeat((16 << 20) + 1))], &BTreeMap::new()).unwrap();
+    assert!(read(&bytes).is_err_and(|e| e.to_string().contains("large.xml exceeds 16 MiB")));
 }
 
 #[test]
@@ -89,7 +109,8 @@ pub fn from_files(all: BTreeMap<String, Vec<u8>>) -> Result<Package> {
             p.files.insert(rel, data);
             continue;
         }
-        if parts.len() - at == 2 && (rel.ends_with(".xml") || rel.ends_with(".xsd")) {
+        if object_path(&rel) {
+            if data.len() as u64 > MAX_OBJECT { bail!("{rel} exceeds 16 MiB") }
             let text = match String::from_utf8(data) { Ok(t) => t, Err(_) => { p.problems.push(Problem { error: true, uuid: String::new(), name: rel, message: "This file isn't UTF-8 text".into() }); continue } };
             match parse_object(&rel, &text) {
                 Ok(o) => if seen.insert(o.uuid.clone()) { p.objects.push(o) } else { p.problems.push(Problem { error: false, uuid: o.uuid, name: o.name, message: "This object is in the package twice; the first one is used".into() }) },
