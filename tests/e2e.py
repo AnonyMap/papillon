@@ -1159,6 +1159,35 @@ def main():
     c, r = dee("POST", f"{S}objects/{r['uuid']}/run", {"inputs": {}}); check("expressions query it through the constant", c == 200 and r["value"] == 1, r)
     eq("two data stores can't share a name", dee("POST", S + "objects", {"kind": "dataStore", "name": "FLT DS", "app": mine["uuid"]})[0], 400)
 
+    section("Data type versions")
+    plate = 'type!FLT_Car(1, "old", "7").plate'
+    count_cols = 'count(a!keys(a!queryEntity(entity: cons!FLT_DSE_cars, query: a!query(pagingInfo: a!pagingInfo(1, 1))).data[1]))'
+    versioned = model("FLT Version check", [("result","Text")], [
+        step(0, "core.0", "Start", [1]),
+        step(1, "internal.17", "Check type", [2], assignees=[{"kind":"user","value":"admin"}],
+             form={"expression": 'a!formLayout(label: '+plate+', buttons: a!buttonLayout(primaryButtons: a!buttonWidget(label: "Done", submit: true)))', "interface":None, "inputs":[]}),
+        step(2, "internal.16", "Read", [3], runAsDesigner=True,
+             outputs=[{"target":"result", "expr": plate + ' & "/" & ' + count_cols}]),
+        step(3, "core.1", "End", [])])
+    def wait_for_type():
+        pid = adm("POST", f"{S}objects/{versioned}/start", {"inputs":{}})[1]["id"]
+        return pid, int(sql_one(f"select id from pp_task where process={pid}"))
+    def save_car(cols):
+        path = S+"objects/"+enc(car)
+        v = dee("GET", path)[1]["version"]
+        c, r = dee("PUT", path, {"version":v, "lists":{"fields":cols}}, node=b)
+        assert c == 200, r
+    old_car = wait_for_type()
+    save_car([fields[0], fields[3], fields[1]])
+    new_car = wait_for_type()
+    save_car(fields)
+    for (pid, tid), label, result in [(old_car,"old","old/3"), (new_car,"7","7/2")]:
+        task_form = Screen(adm, kind="task", id=tid)
+        eq("task sees the field order from process start", task_form.ui["label"], label)
+        eq("finish with an archived data type", task_form.send("Done")[0], 200)
+        run = adm("GET", f"{S}process/{pid}")[1]
+        eq("resumed designer step uses the matching entity columns", (run["status"],run["variables"]["result"]), ("completed",result))
+
     section("Validation groups")
     form = Screen(adm, kind="preview", expression="""a!localVariables(local!name, local!email, local!step: 1, {
       a!textField(label: "Name", value: local!name, saveInto: local!name, required: true, validationGroup: "first"),

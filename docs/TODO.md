@@ -49,7 +49,6 @@ Order within a section is roughly by value.
 
 ## Designer
 
-- [ ] Data type versions: Appian keeps older versions of a changed data type for processes already running; Papillon changes it in place
 - [ ] The query editor reads back a query already written, and builds a!queryEntity and aggregations too. Today it writes new a!queryRecordType calls
 - [ ] More design guidance: slow expressions beyond queries in loops
 - [ ] Appian's plug-ins view. It is greyed out under New

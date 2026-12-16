@@ -118,6 +118,8 @@ pub trait Host {
     fn user_filters(&self, _record_type: &str, _only: &[String]) -> Result<Vec<Value>> { Ok(vec![]) }
     /// Resolves `recordType!X.fields.y`, `type!..`, `site!..` and similar.
     fn name_ref(&self, _domain: &str, _rest: &str) -> Option<Value> { None }
+    /// Field order and types for custom data type constructors.
+    fn type_fields(&self, _id: &str) -> Vec<(String, String)> { vec![] }
     /// Resolves a `#"uuid"` reference that is not a rule.
     fn stored_ref(&self, _id: &str) -> Option<Value> { None }
     /// Turns a record field or relationship reference into field names to follow.
@@ -384,7 +386,19 @@ impl<'h> Ctx<'h> {
                 let t = self.eval(callee, env)?;
                 let id = if let Value::Obj(o) = &t { o.id.clone() } else { t.to_text() };
                 let mut f = Fields::new();
-                for a in args { if let Some(n) = &a.name { f.insert(self.key_name(n), self.eval(&a.value, env)?); } }
+                let fields = if d == "type" { self.host.type_fields(&id) } else { vec![] };
+                for (i, a) in args.iter().enumerate() {
+                    if fields.is_empty() {
+                        if let Some(n) = &a.name { f.insert(self.key_name(n), self.eval(&a.value, env)?); }
+                        continue;
+                    }
+                    let field = match &a.name {
+                        Some(n) => fields.iter().find(|(name, _)| name.eq_ignore_ascii_case(n)),
+                        None => fields.get(i),
+                    };
+                    let (name, ty) = field.ok_or_else(|| ExprError::new(format!("Unknown field in {id} at argument {}", i + 1)))?;
+                    f.insert(name.clone(), self.eval(&a.value, env)?.cast(ty)?);
+                }
                 return Ok(Value::Typed(Arc::from(id), Arc::new(f)));
             }
             if d.is_empty() || d == "rule" || d == "cons" {

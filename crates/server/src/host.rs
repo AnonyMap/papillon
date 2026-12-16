@@ -19,9 +19,16 @@ type R<T> = Result<T, ExprError>;
 fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
 fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 
-pub struct PHost<'a> { pub app: &'a App, pub c: Rc<RefCell<Conn>>, pub reg: Arc<Registry>, pub user: User, pub pid: Cell<i64>, pub portal_screen: RefCell<Option<String>>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, calendar: RefCell<std::collections::HashMap<String, Arc<Calendar>>> }
+pub struct PHost<'a> { pub app: &'a App, pub c: Rc<RefCell<Conn>>, pub reg: Arc<Registry>, pub current: Arc<Registry>, pub user: User, pub pid: Cell<i64>, pub portal_screen: RefCell<Option<String>>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, calendar: RefCell<std::collections::HashMap<String, Arc<Calendar>>> }
 impl<'a> PHost<'a> {
-    pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: Rc::new(RefCell::new(c)), reg, user, pid: Cell::new(0), portal_screen: RefCell::new(None), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), calendar: Default::default() }) }
+    pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: Rc::new(RefCell::new(c)), current: reg.clone(), reg, user, pid: Cell::new(0), portal_screen: RefCell::new(None), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), calendar: Default::default() }) }
+    // Share the transaction, never cached permissions. A nested process starts
+    // against the current registry even when its caller uses old data types.
+    pub fn scoped(&self, reg: Arc<Registry>, user: User) -> Self {
+        Self { app: self.app, c: self.c.clone(), reg, current: self.current.clone(), user,
+            pid: self.pid.clone(), portal_screen: self.portal_screen.clone(), tx: self.tx.clone(), depth: self.depth.clone(),
+            guards: Default::default(), guarding: Cell::new(false), calendar: Default::default() }
+    }
     /// What record-level security lets this person see. Administrators see every record.
     pub fn guards(&self) -> R<Arc<records::Guards>> {
         if let Some(g) = self.guards.borrow().as_ref() { return Ok(g.clone()) }
@@ -361,6 +368,7 @@ fn one(k: &str, v: Value) -> Value { Value::map([(k.to_string(), v)].into_iter()
 struct Reader<'a>(&'a dyn Host, chrono::NaiveDateTime);
 impl Host for Reader<'_> {
     fn now(&self) -> chrono::NaiveDateTime { self.1 }
+    fn type_fields(&self, id: &str) -> Vec<(String, String)> { self.0.type_fields(id) }
     fn user(&self) -> String { self.0.user() }
     fn rule_by_id(&self, id: &str) -> Option<Arc<RuleDef>> { self.0.rule_by_id(id) }
     fn rule_by_name(&self, n: &str) -> Option<Arc<RuleDef>> { self.0.rule_by_name(n) }
@@ -382,6 +390,14 @@ impl Host for PHost<'_> {
     }
     fn rule_by_id(&self, id: &str) -> Option<Arc<RuleDef>> { self.reg.get(id)?.rule() }
     fn rule_by_name(&self, n: &str) -> Option<Arc<RuleDef>> { self.reg.named("rule", n)?.rule() }
+    fn type_fields(&self, id: &str) -> Vec<(String, String)> {
+        let Some(o) = self.reg.get(id).or_else(|| self.reg.named("datatype", id)).filter(|o| o.kind == "datatype") else { return vec![] };
+        o.data["fields"].as_array().into_iter().flatten().filter_map(|f| {
+            let mut ty = f["type"].as_str()?.to_string();
+            if f["list"] == true && !ty.ends_with("?list") { ty.push_str("?list") }
+            Some((f["name"].as_str()?.to_string(), ty))
+        }).collect()
+    }
     fn name_ref(&self, d: &str, rest: &str) -> Option<Value> {
         match d {
             "translation" => {
@@ -718,10 +734,7 @@ impl ProcHost for PHost<'_> {
         let name = self.model_designer()?.ok_or_else(|| ExprError::new("Missing process model version"))?;
         let user = auth::load(&mut self.c.borrow_mut(), &name).map_err(x)?
             .ok_or_else(|| ExprError::new(format!("Process designer {name} is missing or inactive")))?;
-        // Share the transaction and its savepoint, never the caller's record permissions.
-        Ok(Box::new(Self { app: self.app, c: self.c.clone(), reg: self.reg.clone(), user,
-            pid: self.pid.clone(), portal_screen: self.portal_screen.clone(), tx: self.tx.clone(), depth: self.depth.clone(),
-            guards: Default::default(), guarding: Cell::new(false), calendar: Default::default() }))
+        Ok(Box::new(self.scoped(self.reg.clone(), user)))
     }
     fn run_step(&self, step: &mut dyn FnMut() -> R<bool>) -> R<bool> { self.step(step) }
     fn create_task(&self, t: TaskSpec) -> R<()> {

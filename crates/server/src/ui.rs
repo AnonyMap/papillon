@@ -468,8 +468,11 @@ pub fn open(h: &PHost, src: &J) -> Result<J> {
     open_screen(h, src)
 }
 fn open_screen(h: &PHost, src: &J) -> Result<J> {
-    let ctx = Ctx::new(h);
+    let mut ctx = Ctx::new(h);
     let scr = screen(h, &ctx, src)?;
+    let task_host = scr.task.as_ref().map(|t| proc::with_types(h, &t.types)).transpose()?;
+    let h = task_host.as_ref().unwrap_or(h);
+    ctx.host = h;
     let (_, j) = show(h, &ctx, &scr)?;
     let id = crate::auth::token();
     let mut src = src.clone();
@@ -518,8 +521,11 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     if ev.get("revision").map_or(Some(0), J::as_u64) != Some(revision) {
         return crate::http::deny(409, "This screen changed. Reload before continuing")
     }
-    let ctx = Ctx::with_state(h, UiState::from_json(&st));
+    let mut ctx = Ctx::with_state(h, UiState::from_json(&st));
     let scr = screen(h, &ctx, &src)?;
+    let task_host = scr.task.as_ref().map(|t| proc::with_types(h, &t.types)).transpose()?;
+    let h = task_host.as_ref().unwrap_or(h);
+    ctx.host = h;
     if let Some(task) = &scr.task {
         if src["#taskVersion"] != task.version { return crate::http::deny(409, "The process was upgraded. Reopen the task") }
     }
