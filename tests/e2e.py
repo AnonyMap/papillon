@@ -184,7 +184,16 @@ def main():
     dev, pr = Client(a, key=dk), Client(prod, key=pk)
     apps = dev("GET", "/suite/api/studio/objects")[1]; app = next(o for o in apps if o["kind"] == "application")["uuid"]
     r = a.cli("deploy", "export", app, "--out", TMP / "dev.zip", "--url", b.url, "--key", dk); check("export from the other node", r.returncode == 0, r.stderr)
-    r = a.cli("check", TMP / "dev.zip"); check("check finds no gaps in our own package", r.returncode == 0 and "EQ" not in r.stdout.split("Not supported")[-1] or "can run" in r.stdout, r.stdout)
+    r = a.cli("check", TMP / "dev.zip")
+    check("check finds no gaps in our own package", r.returncode == 0 and "Not supported yet" not in r.stdout and "ERROR" not in r.stdout, r.stdout)
+    def check_package(path):
+        r = a.cli("check", path, "--json")
+        assert r.returncode == 0, r.stderr
+        report = json.loads(r.stdout)
+        check(f"check reads {path.name}", report["objects"] and not report["unreadable"], report)
+        return report["gaps"]
+    for package in sorted((ROOT / "examples").glob("*.zip")):
+        eq(f"check finds no gaps in {package.name}", check_package(package), [])
     zip1 = (TMP / "dev.zip").read_bytes()
     before = len(pr("GET", "/suite/api/studio/objects")[1])
     r = a.cli("deploy", "inspect", TMP / "dev.zip", "--url", prod.url, "--key", pk); check("inspection passes", r.returncode == 0 and "0 unchanged" in r.stdout, r.stdout + r.stderr)
@@ -1026,6 +1035,12 @@ def main():
         c, r2 = adm("PUT", S + "objects/" + r["uuid"], {"version": 1, "change": {"expression": expr, "params": [{"name": n, "type": "xsd:int"} for n in params]}}); assert c == 200, r2
         return r["uuid"]
     stand, uses = rule("PLG_Add", "ri!a * 10 + ri!b", ["a", "b"]), rule("PLG_UsesPlugin", "acmeadd(ri!n, 5) & \"/\" & acmeadd(b: 1, a: 2)", ["n"])
+    plugin_zip = TMP / "plugin.zip"
+    c, data, _ = adm.raw("GET", S + "export/" + uses)
+    assert c == 200, c
+    plugin_zip.write_bytes(data)
+    eq("check names the missing function once for its calling rule",
+       [(g["uuid"], g["message"]) for g in check_package(plugin_zip)], [(uses, "uses acmeadd()")])
     run = lambda: adm("POST", f"{S}objects/{uses}/run", {"inputs": {"n": {"expr": "2", "type": "xsd:int"}}})
     c, r = run(); check("an unknown plug-in function stops with a message", c != 200 and "acmeadd" in json.dumps(r), r)
     need = adm("GET", "/suite/api/admin/plugins")[1]["needed"]
