@@ -17,7 +17,7 @@ fn inputs(ctx: &Ctx, env: &Env, dom: &str, v: &Fields) {
         let key = k.to_lowercase();
         let cur = ctx.ui.borrow().vars.get(dom).and_then(|s| s.get(&key)).map(|x| x.0.clone()).unwrap_or_else(|| v.clone());
         ctx.ui.borrow_mut().vars.entry(dom.into()).or_default().insert(key.clone(), (cur.clone(), 1));
-        env.bind(dom, k, Binding { value: cur, target: Some(Target { scope: dom.into(), name: key, path: vec![] }), origin: None });
+        env.bind(dom, k, Binding { value: cur, target: Some(Target { scope: dom.into(), name: key, path: vec![], ty: None }), origin: None });
     }
 }
 fn saved(ctx: &Ctx, dom: &str, v: &Fields) -> Fields { v.keys().map(|k| (k.clone(), ctx.ui.borrow().vars.get(dom).and_then(|s| s.get(&k.to_lowercase())).map_or(Value::Null, |x| x.0.clone()))).collect() }

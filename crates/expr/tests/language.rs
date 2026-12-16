@@ -150,3 +150,21 @@ fn translation_strings() {
         assert_eq!(ctx.run(src, &Env::root()).unwrap().to_text(), "Bonjour");
     }
 }
+
+#[test]
+fn saving_into_a_field_of_an_empty_record_input_makes_that_record() {
+    struct Form;
+    impl Host for Form {
+        fn rule_by_id(&self, id: &str) -> Option<std::sync::Arc<eval::RuleDef>> { self.rule_by_name(if id == "f" { "F" } else { id }) }
+        fn rule_by_name(&self, name: &str) -> Option<std::sync::Arc<eval::RuleDef>> {
+            (name == "F").then(|| std::sync::Arc::new(eval::RuleDef { uuid: "f".into(), name: "F".into(), kind: "interface".into(),
+                params: vec![("r".into(), "{urn:com:appian:recordtype:datatype}rt1".into())],
+                body: eval::Body::Expr(parse("{a!textField(label: \"Name\", value: ri!r.name, saveInto: ri!r.name), a!textField(label: \"Id\", value: ri!r.id)}").unwrap()) }))
+        }
+    }
+    let c = Ctx::new(&Form); let env = Env::root();
+    // ri!r.id would fail on a plain map without an id, as it did before
+    let v = act(&c, "a!localVariables(local!r, rule!F(r: local!r))", &env, "Name", Value::text("Ann"));
+    assert_eq!(find(&v, "Name").unwrap().field("value").unwrap().to_text(), "Ann");
+    assert!(find(&v, "Id").unwrap().field("value").is_none_or(|x| x.is_null()));
+}
