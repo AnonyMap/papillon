@@ -1733,6 +1733,23 @@ def main():
     eq("the old claim form doesn't reopen it", sql_one(f"select status || ' ' || coalesce(owner,'-') from appdata.cm_case where id={c4}"), "Cancelled -")
     for t in ("CM Maintenance", "CM Workers"):
         eq(f"{t} works cases", Screen(adm, kind="preview", expression=f'rule!CM_isTeam(a!groupsByName("{t}"))').ui, t != "CM Workers")
+    section("Case Management: going back to a block")
+    sql("insert into appdata.cm_block(name, categoryid, description) values ('Inspect', 1, 'Check the work')")
+    bid = sql_one("select id from appdata.cm_block where name='Inspect'")
+    sql(f"insert into appdata.cm_step(blockid, position, kind, name, choices, onlywhen) values ({bid},1,'Confirm','Do the fix',null,null),({bid},2,'Decision','Did it pass','Passed|Failed',null),({bid},3,'Go back','Try again','Inspect','Did it pass = Failed')")
+    sql("insert into appdata.cm_case_type(name, categoryid, prefix, defaultteam, businessdays, active, description) select 'Loop test', categoryid, 'LOOP', defaultteam, false, true, 'x' from appdata.cm_case_type where name='Repair'")
+    lt = sql_one("select id from appdata.cm_case_type where name='Loop test'"); sql(f"insert into appdata.cm_placement(casetypeid, position, blockid) values ({lt},1,{bid})")
+    x = Screen(U["rita"], kind="page", site="requests", page="new"); kinds = find(x.ui, labelled("Kind of case"))["choiceLabels"]
+    x.send("Kind of case", kinds.index("Buildings: Loop test") + 1); x.send("Title", "Loop me"); x.send("Building", 1); code, r = x.send("Open case"); check("a loop case opens", code == 200 and r.get("done"), r)
+    lc = until(lambda: sql_one("select id from appdata.cm_case where title='Loop me'"))
+    for answer in (2, 1):
+        t = task("wendy", "Do the fix"); check("the fix task", t)
+        if t: Screen(U["wendy"], kind="task", id=t["id"]).send("Done")
+        t = task("wendy", "Did it pass"); check("the check", t)
+        if t: f = Screen(U["wendy"], kind="task", id=t["id"]); f.send("Decision", answer); f.send("Record decision")
+    check("then it closes", until(lambda: sql_one(f"select status from appdata.cm_case where id={lc}") == "Closed"))
+    eq("a failed check repeats the block once", sql_one(f"select string_agg(name || ':' || status || ':' || coalesce(outcome,''), ' | ' order by position) from appdata.cm_task where caseid={lc}"),
+       "Do the fix:Done:Confirmed | Did it pass:Done:Failed | Try again:Done:Went back to Inspect | Do the fix:Done:Confirmed | Did it pass:Done:Passed | Try again:Skipped:Skipped: only when Did it pass = Failed")
     section("Case Management: rating a closed case")
     acts_of = lambda who, i: {x["title"]: x for x in (Screen(U[who], kind="record", type=CASE, id=int(i)).r.get("record") or {}).get("actions", [])}
     eq("the first case is closed", sql_one(f"select status from appdata.cm_case where id={cid}"), "Closed")

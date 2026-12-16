@@ -28,7 +28,7 @@ A walk through it:
 | Setup | `CM Category`, `CM Case Type`, `CM Field`, `CM Block` (task block), `CM Step` (a task in a block), `CM Placement` (a block's place in a type's workflow), `CM Routing Rule` |
 | Cases | `CM Case`, `CM Value` (one answer), `CM Task` (one task, copied from the workflow when the case opened), `CM Note` (notes and documents), `CM Event` (history) |
 | Opening | `CM New Case` shows the form and calls `CM Create Case`, which numbers the case, saves its answers, picks the team with `CM_route`, copies its tasks with `CM_plan`, and starts `CM Run Case` |
-| Running | `CM Run Case` takes the next task, works out its due date with `CM_dueOn`, and calls the process for its kind: `CM Task Confirm`, `CM Task Decision`, `CM Task Upload`, `CM Task Open Case` or `CM Task Email`. When nothing is left it closes the case |
+| Running | `CM Run Case` takes the next task, works out its due date with `CM_dueOn`, and calls the process for its kind: `CM Task Confirm`, `CM Task Decision`, `CM Task Upload`, `CM Task Open Case`, `CM Task Email` or `CM Task Go Back`. When nothing is left it closes the case |
 | Email | `CM Case From Email`, started by a mailbox from the admin console |
 | Case actions | `CM Rate Case`, `CM Claim Case`, `CM Change Case` (owner or priority), `CM Add Note`, `CM Cancel Case`, offered on the case page to the people allowed |
 | Setup actions | `CM Save Category`, `CM Save Case Type`, `CM Save Field`, `CM Save Task Block`, each checking again who is asking before it saves |
@@ -47,13 +47,15 @@ A walk through it:
 
 **Cancelling** marks the case's waiting tasks Cancelled. A task that was already open can still be submitted, but nothing is saved from it. Claim, Change and Cancel work from the case as it is when they're submitted, so a form left open can't reopen a finished case or take one someone else has claimed.
 
+**Going back.** A *Go back* step names a block of the case's workflow. When the case reaches it, and its *Only when* holds, a fresh copy of that block's tasks comes next: for example, a failed inspection sends the repair round again (`Did it pass = Failed`). Decisions in the copy replace the earlier ones for later conditions. A step goes back at most three times.
+
 **Linked cases.** An *Open case* step opens a case of another type in the manager's own categories. A chain of linked cases stops at three: a fourth step is marked as not opened, so types that open each other can't go on for ever.
 
 **Routing rules** compare one answer with a value (is, is not, contains, is more than, is less than). They're records the control panel edits, worked out by the rule `CM_route`, rather than a decision object, so managers change them without Designer.
 
 On another Papillon server, run `papillon deploy import examples/case-management.zip`, then optionally `examples/case-management.sql` once against the same database for the sample setup. The SQL looks groups up by name. Import creates the tables' constraints (Papillon exports keep the [constraint declarations](COMPATIBILITY.md#deliberate-differences); don't assume Appian applies them). To rebuild the package, run `CASES_OUT=target/new-cases.zip tests/all.sh quick` with an unused output path.
 
-**Not yet:** jumping to another block of the workflow, and checking that an email really comes from its sender. Papillon doesn't yet read the mail server's SPF and DKIM results, so anyone can send mail that names an employee as the sender. Use the mailbox for requests where that doesn't matter, or have staff check before acting.
+**Not yet:** checking that an email really comes from its sender. Papillon doesn't yet read the mail server's SPF and DKIM results, so anyone can send mail that names an employee as the sender. Use the mailbox for requests where that doesn't matter, or have staff check before acting.
 
 ## Application plan
 

@@ -128,7 +128,7 @@ def rule(name, expr, params=(), kind="rule", description="", tests=()):
 
 make("constant", "CM_STATUSES", parent=RULES, type="Text?list", value=["Open", "In progress", "Closed", "Cancelled"], description="Every status a case can have")
 make("constant", "CM_PRIORITIES", parent=RULES, type="Text?list", value=["Low", "Normal", "High", "Urgent"], description="Every priority a case can have, lowest first")
-make("constant", "CM_TASK_KINDS", parent=RULES, type="Text?list", value=["Confirm", "Decision", "Upload", "Open case", "Email"],
+make("constant", "CM_TASK_KINDS", parent=RULES, type="Text?list", value=["Confirm", "Decision", "Upload", "Open case", "Email", "Go back"],
      description="The kinds of task a step can be. Each has its own reusable process")
 make("constant", "CM_DATA_TYPES", parent=RULES, type="Text?list", value=["Text", "Long text", "Number", "Date", "Yes or no", "Choice"], description="The kinds of answer a field takes")
 make("constant", "CM_EMAIL_PREFIX", parent=RULES, type="Text", value="REP", description="The case type for email whose subject names none: its prefix. Write [ROOM] in a subject for another type")
@@ -246,7 +246,8 @@ rule("CM_plan", f"""a!localVariables(
           items: index(local!steps, wherecontains(tointeger(fv!item.blockId), tointeger(index(local!steps, "blockId", {{}}))), {{}}),
           expression: {R("Task")}(
             {TK("caseId")}: ri!caseId,
-            {TK("position")}: local!place * 100 + fv!index,
+            /* Room between tasks for blocks a Go back step repeats */
+            {TK("position")}: local!place * 10000 + fv!index * 100,
             {TK("block")}: local!block.name,
             {TK("kind")}: fv!item.kind,
             {TK("name")}: fv!item.name,
@@ -976,6 +977,44 @@ KIND_MODEL["Email"] = model("CM Task Email", "Emails the person the case is for:
     end(1, "Done", 1040, 100)],
     process_name=f'="Email: " & pv!task[{TK("name")}]')
 
+# Go back: a fresh copy of an earlier block's tasks comes next. The first copy of the block in the case is the pattern
+KIND_MODEL["Go back"] = model("CM Task Go Back", "Repeats a block of the case's workflow, such as doing a repair again after a failed check", task_pvs + [pv("again", T(TASK) + "?list")], [
+    start(),
+    script(2, "Copy the block", 200, 100, [(3, "")], [("again", f"""a!localVariables(
+  local!all: {q("Task", [("caseId", "=", 'pv!case[' + C("id") + ']')], sort="position", size=5000)}.data,
+  local!times: length(where(a!forEach(local!all, and(fv!item[{TK("name")}] = pv!task[{TK("name")}], fv!item[{TK("status")}] = "Done", left(a!defaultValue(fv!item[{TK("outcome")}], ""), 10) = "Went back "), false))),
+  local!inBlock: index(local!all, where(a!forEach(local!all, fv!item[{TK("block")}] = pv!task[{TK("choices")}]), {{}}), {{}}),
+  local!first: if(length(local!inBlock) = 0, 0, tointeger(index(local!inBlock, 1, {{}})[{TK("position")}] / 10000)),
+  local!pattern: index(local!inBlock, where(a!forEach(local!inBlock, tointeger(fv!item[{TK("position")}] / 10000) = local!first), {{}}), {{}}),
+  if(
+    or(local!times >= 3, length(local!pattern) = 0, length(local!pattern) > 30),
+    {{}},
+    a!forEach(
+      items: local!pattern,
+      expression: {R("Task")}(
+        {TK("caseId")}: pv!case[{C("id")}],
+        {TK("position")}: pv!task[{TK("position")}] + fv!index,
+        {TK("block")}: fv!item[{TK("block")}],
+        {TK("kind")}: fv!item[{TK("kind")}],
+        {TK("name")}: fv!item[{TK("name")}],
+        {TK("instructions")}: fv!item[{TK("instructions")}],
+        {TK("choices")}: fv!item[{TK("choices")}],
+        {TK("daysAllowed")}: fv!item[{TK("daysAllowed")}],
+        {TK("childTypeId")}: fv!item[{TK("childTypeId")}],
+        {TK("onlyWhen")}: fv!item[{TK("onlyWhen")}],
+        {TK("blockWhen")}: fv!item[{TK("blockWhen")}],
+        {TK("status")}: "Pending"
+      )
+    )
+  )
+)""")]),
+    script(3, "Mark it done", 340, 100, [(4, "")], [("task", done(f'if(length(pv!again) = 0, "Not repeated: " & pv!task[{TK("choices")}] & " has been repeated three times, or isn\'t in this case", "Went back to " & pv!task[{TK("choices")}])'))]),
+    write(4, "Save the task", 480, 100, [(5, "")], "pv!task", "task"),
+    write(5, "Add the repeated tasks", 620, 100, [(6, "")], "pv!again"),
+    event(6, 760, 100, [(1, "")], f'pv!task[{TK("name")}] & ": " & pv!task[{TK("outcome")}]', internal="true"),
+    end(1, "Done", 900, 100)],
+    process_name=f'="Go back: " & pv!task[{TK("name")}]')
+
 # Run Case: next task, start it, hand it to its kind's process, repeat; close the case when nothing is left
 m = call("GET", f"objects/{RUN}")["model"]
 m["pvs"] = [pv("caseId", "Integer", True), pv("case", T(CASE)), pv("task", T(TASK)), pv("type", T(CTYPE))]
@@ -1338,6 +1377,7 @@ SAVE_FIELD = model("CM Save Field", "A case manager creates or changes a field. 
 rule("CM_BlockForm", f"""a!localVariables(
   local!categories: rule!CM_myCategories(),
   local!types: if(length(local!categories) = 0, {{}}, {q("Case Type", [("categoryId", "in", 'index(local!categories, "id", {})'), ("active", "=", "true")], sort="name")}.data),
+  local!blockNames: if(length(local!categories) = 0, {{}}, index({q("Block", [("categoryId", "in", 'index(local!categories, "id", {})')], sort="name")}.data, "name", {{}})),
   a!formLayout(
     label: if(a!isNullOrEmpty(ri!block.id), "New task block", "Edit " & ri!block.name),
     instructions: "A chain of tasks that case types can reuse in their workflows. Changes apply to cases opened afterwards. Only when names an earlier decision or a question asked when the case was opened, then = or <> and a value, like Building <> North Hall.",
@@ -1351,7 +1391,7 @@ rule("CM_BlockForm", f"""a!localVariables(
         label: "Tasks",
         headerCells: {{
           a!gridLayoutHeaderCell(label: "Kind"), a!gridLayoutHeaderCell(label: "Name"), a!gridLayoutHeaderCell(label: "Instructions"),
-          a!gridLayoutHeaderCell(label: "Choices or case type"), a!gridLayoutHeaderCell(label: "Days"), a!gridLayoutHeaderCell(label: "Only when"), a!gridLayoutHeaderCell(label: "")
+          a!gridLayoutHeaderCell(label: "Choices, case type or block"), a!gridLayoutHeaderCell(label: "Days"), a!gridLayoutHeaderCell(label: "Only when"), a!gridLayoutHeaderCell(label: "")
         }},
         rows: a!forEach(
           items: ri!steps,
@@ -1364,6 +1404,8 @@ rule("CM_BlockForm", f"""a!localVariables(
               if(
                 fv!item.kind = "Open case",
                 a!dropdownField(placeholder: "Choose", choiceLabels: index(local!types, "name", {{}}), choiceValues: index(local!types, "id", {{}}), value: fv!item.childTypeId, saveInto: fv!item.childTypeId, required: true),
+                fv!item.kind = "Go back",
+                a!dropdownField(placeholder: "Block to repeat", choiceLabels: local!blockNames, choiceValues: local!blockNames, value: if(contains(local!blockNames, fv!item.choices), fv!item.choices, null), saveInto: fv!item.choices, required: true),
                 a!textField(value: fv!item.choices, saveInto: fv!item.choices, readOnly: fv!item.kind <> "Decision", placeholder: if(fv!item.kind = "Decision", "Approve|Reject", ""))
               ),
               a!integerField(value: fv!item.daysAllowed, saveInto: fv!item.daysAllowed),
