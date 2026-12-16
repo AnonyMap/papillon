@@ -726,7 +726,22 @@ impl ProcHost for PHost<'_> {
                 f(vec![("CommentId", Value::text(c.to_string()))])
             }
             "internal.19" => { self.admin_only("add people to groups")?; self.group_edit(arg(a, "Group"), arg(a, "UsersAndGroups"), false)?; f(vec![]) }
-            "papillon.remove-group-members" => { self.admin_only("remove people from groups")?; self.group_edit(arg(a, "Group"), arg(a, "UsersAndGroups"), true)?; f(vec![]) }
+            "papillon.remove-group-members" => {
+                self.admin_only("remove people from groups")?;
+                let (group, members) = (arg(a, "Group"), arg(a, "UsersAndGroups"));
+                self.group_edit(group, members, true)?;
+                // Check after all removals. A nested group removed in this same step no longer grants membership.
+                let users: Vec<_> = members.items().iter().filter(|v| !matches!(v, Value::Obj(o) if o.kind == "group")).map(oid).collect();
+                let retained: Vec<String> = self.c.borrow_mut().query("with recursive sub(grp) as (
+                    select $1::text union select m.member from pp_group_member m join sub s on m.grp=s.grp where m.is_group
+                ) select u.username from pp_user u where u.active and lower(u.username) in (select lower(x) from unnest($2::text[]) x)
+                    and exists (select 1 from pp_rule_groups(u.username,u.department,u.supervisor) g(id) join sub on sub.grp=g.id)
+                    order by u.username", &[&oid(group), &users]).map_err(records::db)?.iter().map(|r| r.get(0)).collect();
+                let warning = if retained.is_empty() { Value::Null } else {
+                    Value::text(format!("Still in the group through a membership rule: {}", retained.join(", ")))
+                };
+                f(vec![("Warning", warning), ("StillMembers", Value::list(retained.iter().map(|u| Value::obj("user", u)).collect()))])
+            }
             "internal3.createGroup" => {
                 self.admin_only("create groups")?;
                 // A parent group has the new group as a member, so its members count as the parent's too

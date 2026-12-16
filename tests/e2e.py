@@ -899,10 +899,16 @@ def main():
     eq("the nested group keeps its own members", group_members(subgroup), ["ana"])
     eq("removing absent members is safe", started(remove, {})["status"], "completed")
     assert rule("department", "delivery") == 200
-    direct = model("USR Remove direct assignment", [], remove_steps('touser("kelly")', medics.split("/")[-1]))
-    eq("remove a direct assignment that also matches a rule", started(direct, {})["status"], "completed")
+    steps = remove_steps('touser("kelly")', medics.split("/")[-1])
+    steps[1]["outputs"] = [{"target":"warning","expr":"ac!Warning"}, {"target":"remaining","expr":"length(ac!StillMembers)"}]
+    direct = model("USR Remove direct assignment", [("warning","Text"),("remaining","Integer")], steps)
+    run = started(direct, {})
+    eq("remove a direct assignment that also matches a rule", run["status"], "completed")
+    eq("step warns who remains through a rule", (run["variables"]["warning"],run["variables"]["remaining"]), ("Still in the group through a membership rule: kelly",1))
     eq("the rule still grants membership", [(x["id"], x["direct"], x["byRule"]) for x in roster()], [("kelly", False, True)])
     assert adm("PUT", medics + "/rules", {"rules":[]})[0] == 200
+
+    eq("no warning after rule removal", started(direct, {})["variables"]["remaining"], 0)
 
     section("Feeds and News")
     c, r = adm("POST", S + "objects", {"kind": "tempoFeed", "name": "Request News", "app": app}); check("a feed is made", c == 200, r); fd = r.get("uuid")

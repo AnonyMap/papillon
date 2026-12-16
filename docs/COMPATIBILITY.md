@@ -48,7 +48,7 @@ Plug-in functions that run: `regexmatch`, `regexfirstmatch`, `regexallmatches` a
 
 Process steps that run: start, end, AND/OR/XOR gateways, timers, script task, user input task, subprocess, start process, send email, create group, add and remove group members, create user, deactivate user, change user type, create folder, move document, delete document, delete folder, call integration, write and delete records, write to and delete from a data store. Group and user steps need the process to be moved on by an administrator, and refuse to deactivate or change whoever runs them.
 
-**Remove group members** removes direct users or nested groups from one group. Members of a nested group stay in that group. Membership rules still apply. The process must be saved and run by an administrator. The step uses Papillon’s own ID `papillon.remove-group-members` and the `UsersAndGroups` and `Group` inputs seen in Add Members to Group exports. We have no export of the removal step to check its Appian ID or input names.
+**Remove group members** removes direct users or nested groups from one group. Members of a nested group stay in that group. Membership rules still apply. Save `ac!Warning` for a message naming people retained by a rule, or `ac!StillMembers` for the User list. This includes rules on nested groups that remain attached. No matches give a null warning and an empty list. The process must be saved and run by an administrator. The step uses Papillon’s own ID `papillon.remove-group-members` and the `UsersAndGroups` and `Group` inputs seen in Add Members to Group exports. We have no export of the removal step to check its Appian ID or input names.
 
 ## Interface media and actions
 

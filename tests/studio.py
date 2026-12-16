@@ -217,6 +217,7 @@ def studio(g, url, tag, shot, done, network=True):
     keep(); g.locator(".menubar").get_by_role("button", name="File").click(); shot(g, "designer-process-menu"); g.get_by_role("menuitem", name=re.compile("^Start Process for Debugging")).click(); press("Start"); expect(g.locator(".pane .up")).to_have_text("Completed"); expect(g.locator(".pane .val").first).to_have_text("8"); expect(g.locator(".node.done")).to_have_count(3); shot(g, "designer-process"); g.reload(); expect(g.locator(".node")).to_have_count(3); done("a process is drawn, checked, saved and watched while it runs")
 
     step("Remove group members").click(); g.locator(".node.on").dblclick(); button("Data", dlg()).click()
+    expect(dlg()).to_contain_text("ac!StillMembers")
     expect(dlg().get_by_label("UsersAndGroups", exact=True)).to_be_visible()
     expect(dlg().get_by_label("Group", exact=True)).to_be_visible()
     press("Cancel"); g.locator(".modeler").focus(); g.keyboard.press("Control+z"); expect(g.locator(".node")).to_have_count(3)
