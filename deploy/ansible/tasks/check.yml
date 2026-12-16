@@ -1,0 +1,17 @@
+---
+- name: Validate inventory and credentials before changing hosts
+  ansible.builtin.assert:
+    that:
+      - groups.web | length >= 2
+      - groups.engine | length > 0
+      - groups.balancers | length > 0
+      - not haproxy_vip or groups.balancers | length == 2
+      - papillon_managed_db is boolean
+      - papillon_managed_db or groups.primary | length == 1
+      - not papillon_managed_db or papillon_db_host | length > 0
+      - vault_db_password | length > 0
+      - vault_admin_password | length >= 16
+      - vault_secret_key | length >= 32
+      - papillon_managed_db or not groups.get('standby') or vault_replication_password is match('^[a-zA-Z0-9+/=]{24,}$')
+      - inventory_hostname is match('^[A-Za-z0-9_-]+$')
+    fail_msg: Check inventory groups and vault entries against docs/ANSIBLE.md

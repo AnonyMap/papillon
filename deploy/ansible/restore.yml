@@ -1,0 +1,45 @@
+---
+- name: Recover onto a fresh isolated primary before running site
+  hosts: primary
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Require local database and explicit backup name
+      ansible.builtin.assert:
+        that:
+          - not papillon_managed_db
+          - backup_id is match('^[a-zA-Z0-9_-]+$')
+          - groups.primary | length == 1
+
+    - name: Check destination before provisioning
+      ansible.builtin.stat:
+        path: /var/lib/postgresql/papillon
+      register: destination
+
+    - name: Never replace an existing cluster
+      ansible.builtin.assert:
+        that: not destination.stat.exists
+
+    - name: Install PostgreSQL without initializing it
+      ansible.builtin.import_role:
+        name: postgres
+        tasks_from: packages
+
+    - name: Verify staged backup before copying
+      become: true
+      become_user: postgres
+      ansible.builtin.command:
+        cmd: /usr/lib/postgresql/17/bin/pg_verifybackup /var/lib/postgresql/backups/{{ backup_id }}
+      changed_when: false
+
+    - name: Restore the complete data directory
+      become: true
+      become_user: postgres
+      ansible.builtin.command:
+        cmd: cp -a /var/lib/postgresql/backups/{{ backup_id }}/. /var/lib/postgresql/papillon/
+      changed_when: true
+
+    - name: Bring recovered primary online
+      ansible.builtin.include_role:
+        name: postgres

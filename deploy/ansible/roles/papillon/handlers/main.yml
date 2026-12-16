@@ -1,0 +1,6 @@
+---
+- name: Restart Papillon
+  ansible.builtin.systemd_service:
+    name: papillon
+    daemon_reload: true
+    state: restarted

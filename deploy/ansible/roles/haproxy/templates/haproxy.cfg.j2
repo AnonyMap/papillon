@@ -1,0 +1,31 @@
+# Any node can serve any request, so there is no need for sticky sessions.
+global
+  user haproxy
+  group haproxy
+  stats socket /run/haproxy/papillon.sock mode 600 level admin
+  maxconn 2000
+  log stdout format raw local0
+defaults
+  mode http
+  log global
+  option httplog
+  option forwardfor
+  option redispatch
+  option http-server-close
+  retries 3
+  timeout connect 3s
+  timeout client 60s
+  timeout server 60s
+frontend web
+  bind :8080
+  # Only Papillon's own addresses are public: not /metrics
+  http-request deny if { path /metrics }
+  default_backend papillon
+backend papillon
+  balance leastconn
+  option httpchk GET /health/ready
+  http-check expect status 200
+  default-server check inter 2s fall 2 rise 1
+{% for node in groups.web %}
+  server {{ node }} {{ hostvars[node].papillon_address }}:8080
+{% endfor %}

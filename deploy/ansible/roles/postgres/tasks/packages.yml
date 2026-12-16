@@ -1,0 +1,30 @@
+---
+- name: Install Debian cluster tooling
+  ansible.builtin.apt:
+    name: [postgresql-common, python3-psycopg, acl, sudo]
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Suppress creation of the distribution cluster on dedicated hosts
+  ansible.builtin.lineinfile:
+    path: /etc/postgresql-common/createcluster.conf
+    regexp: '^#?create_main_cluster\s*='
+    line: create_main_cluster = false
+
+- name: Install database server
+  ansible.builtin.apt:
+    name: postgresql-17
+
+- name: Install dedicated service
+  ansible.builtin.copy:
+    src: papillon-db.service
+    dest: /etc/systemd/system/papillon-db.service
+    mode: "0644"
+
+- name: Create database directory
+  ansible.builtin.file:
+    path: /var/lib/postgresql/papillon
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: "0700"

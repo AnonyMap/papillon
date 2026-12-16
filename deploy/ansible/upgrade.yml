@@ -1,0 +1,26 @@
+---
+- name: Upgrade one application node at a time
+  hosts: web:engine
+  serial: 1
+  any_errors_fatal: true
+  become: true
+  gather_facts: false
+  pre_tasks:
+    - name: Check configuration
+      ansible.builtin.import_tasks: tasks/check.yml
+
+    - name: Disable web backend and wait for sessions and queues to empty
+      ansible.builtin.script: "backend.py {{ inventory_hostname }} maint"
+      delegate_to: "{{ item }}"
+      loop: "{{ groups.balancers }}"
+      when: "'web' in group_names"
+      changed_when: true
+  roles:
+    - papillon
+  post_tasks:
+    - name: Restore web backend and require a successful proxy health check
+      ansible.builtin.script: "backend.py {{ inventory_hostname }} ready"
+      delegate_to: "{{ item }}"
+      loop: "{{ groups.balancers }}"
+      when: "'web' in group_names"
+      changed_when: true

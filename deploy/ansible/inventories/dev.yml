@@ -1,0 +1,29 @@
+---
+all:
+  vars:
+    papillon_env: dev
+    papillon_address: "{{ ansible_host }}"
+    papillon_url: https://dev.example.org
+    papillon_managed_db: false
+    haproxy_vip: ''
+    haproxy_interface: eth0
+    haproxy_router_id: 51
+  children:
+    balancers:
+      hosts:
+        lb1:
+          ansible_host: 10.42.1.11
+    web:
+      hosts:
+        web1:
+          ansible_host: 10.42.1.21
+        web2:
+          ansible_host: 10.42.1.22
+    engine:
+      hosts:
+        worker1:
+          ansible_host: 10.42.1.31
+    primary:
+      hosts:
+        db1:
+          ansible_host: 10.42.1.41

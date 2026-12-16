@@ -1,0 +1,92 @@
+---
+- name: Prepare dedicated host
+  ansible.builtin.import_tasks: packages.yml
+
+- name: Initialize primary only on empty storage
+  become_user: postgres
+  become: true
+  ansible.builtin.command:
+    cmd: /usr/lib/postgresql/17/bin/initdb --auth-local=peer --auth-host=scram-sha-256 -E UTF8 -D /var/lib/postgresql/papillon
+    creates: /var/lib/postgresql/papillon/PG_VERSION
+  when: "'primary' in group_names"
+
+- name: Configure standby credentials for seed and reconnect
+  ansible.builtin.copy:
+    content: "{{ hostvars[groups.primary[0]].ansible_host }}:5432:replication:replicator:{{ vault_replication_password }}\n"
+    dest: /var/lib/postgresql/.pgpass
+    owner: postgres
+    mode: "0600"
+  no_log: true
+  when: "'standby' in group_names"
+
+- name: Seed standby from primary
+  become: true
+  become_user: postgres
+  ansible.builtin.command:
+    cmd: >-
+      /usr/lib/postgresql/17/bin/pg_basebackup -w -R -X stream -c fast
+      -h {{ hostvars[groups.primary[0]].ansible_host }} -U replicator -D /var/lib/postgresql/papillon
+    creates: /var/lib/postgresql/papillon/PG_VERSION
+  when: "'standby' in group_names"
+
+- name: Inspect recovery marker
+  ansible.builtin.stat:
+    path: /var/lib/postgresql/papillon/standby.signal
+  register: postgres_marker
+
+- name: Refuse to start a database in the wrong role
+  ansible.builtin.assert:
+    that: postgres_marker.stat.exists == ('standby' in group_names)
+
+- name: Restrict remote connections to application and replication hosts
+  ansible.builtin.template:
+    src: pg_hba.conf.j2
+    dest: /var/lib/postgresql/papillon/pg_hba.conf
+    owner: postgres
+    mode: "0600"
+  notify: Reload PostgreSQL
+
+- name: Start dedicated cluster
+  ansible.builtin.systemd_service:
+    name: papillon-db
+    enabled: true
+    daemon_reload: true
+    state: started
+
+- name: Apply access rules
+  ansible.builtin.meta: flush_handlers
+
+- name: Configure primary
+  become: true
+  become_user: postgres
+  when: "'primary' in group_names"
+  block:
+    - name: Provision database owner
+      community.postgresql.postgresql_user:
+        name: papillon
+        password: "{{ vault_db_password }}"
+      no_log: true
+
+    - name: Create application database
+      community.postgresql.postgresql_db:
+        name: papillon
+        owner: papillon
+
+    - name: Provision streaming user
+      community.postgresql.postgresql_user:
+        name: replicator
+        role_attr_flags: REPLICATION,LOGIN
+        password: "{{ vault_replication_password }}"
+      no_log: true
+      when: groups.get('standby', []) | length > 0
+
+- name: Confirm active streaming
+  become: true
+  become_user: postgres
+  community.postgresql.postgresql_query:
+    query: SELECT pg_is_in_recovery() AND EXISTS (SELECT FROM pg_stat_wal_receiver WHERE status = 'streaming') AS streaming
+  register: postgres_receiver
+  until: postgres_receiver.query_result[0].streaming
+  retries: 30
+  delay: 2
+  when: "'standby' in group_names"

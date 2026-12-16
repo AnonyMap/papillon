@@ -1,0 +1,43 @@
+---
+- name: Install proxy packages
+  ansible.builtin.apt:
+    name: "{{ ['haproxy'] + (['keepalived'] if haproxy_vip else []) }}"
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Install validated proxy configuration
+  ansible.builtin.template:
+    src: haproxy.cfg.j2
+    dest: /etc/haproxy/haproxy.cfg
+    mode: "0644"
+    validate: /usr/sbin/haproxy -c -f %s
+  notify: Reload HAProxy
+
+- name: Configure floating address
+  ansible.builtin.template:
+    src: keepalived.conf.j2
+    dest: /etc/keepalived/keepalived.conf
+    mode: "0600"
+    validate: /usr/sbin/keepalived -t -f %s
+  when: haproxy_vip | length > 0
+  notify: Restart Keepalived
+
+- name: Apply proxy configuration
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable proxy services
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop: "{{ ['haproxy'] + (['keepalived'] if haproxy_vip else []) }}"
+
+- name: Verify proxy routing
+  ansible.builtin.uri:
+    url: http://127.0.0.1:8080/health/ready
+    use_proxy: false
+    follow_redirects: none
+  register: haproxy_probe
+  until: haproxy_probe.status | default(0) == 200
+  retries: 15
+  delay: 2

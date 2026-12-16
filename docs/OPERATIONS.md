@@ -1,5 +1,7 @@
 # Operations
 
+For dev, test and production VM inventories, rolling upgrades, database recovery and the Helm playbook, see [Deploy Papillon with Ansible](ANSIBLE.md).
+
 ## HTTP request limits
 
 Set `upload.max-mb` to 1–1023 MiB (default 75). The server reserves another MiB for request framing, keeping the body limit at or below 1 GiB.
