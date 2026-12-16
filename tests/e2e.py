@@ -1131,6 +1131,9 @@ def main():
         case when name='Team review' then '{team}' else 'ben' end from t""")
     def tasks_for(client, context):
         return client("POST", S+"test", {"expression":f'a!queryProcessAnalytics(report:"{rep}", contextProcessModels: "{rv}", {context})'}, node=b)
+    eq("context selects parent process of visible tasks",tasks_for(dee,f"contextProcessIds: {{{review_pid},{review_pid}}}")[1]["value"]["totalCount"],1)
+    eq("context removes tasks for other processes",tasks_for(dee,f"contextProcessIds: {review_pid+1}")[1]["value"]["totalCount"],0)
+    eq("bad context fails closed",tasks_for(dee,'contextProcessIds: "oops"')[0],400)
     def names_for(client, context):
         c, out = tasks_for(client, context)
         assert c == 200, out
@@ -1167,6 +1170,8 @@ def main():
     eq("task contexts cannot broaden process reports", tasks_for(adm, user_ctx)[0], 400)
     eq("task assignee cannot read another initiator's process", q("")["totalCount"], 0)
     report = lambda: adm("POST", S+"test", {"expression":f'a!queryProcessAnalytics(report: "{rep}")'}, node=b)[1]["value"]
+    eq("process context cannot grant access",tasks_for(dee,f"contextProcessIds: {review_pid}")[1]["value"]["totalCount"],0)
+    eq("process context narrows model",tasks_for(adm,f"contextProcessIds: {review_pid+1}")[1]["value"]["totalCount"],0)
     result = report()
     eq("one process with saved filters on another node", (result["totalCount"], result["data"][0]["c2"]), (1, "CHECK THE CABLES"))
     eq("process identifier matches pp!id", result["identifiers"], [result["data"][0]["c3"]])
@@ -1186,6 +1191,18 @@ def main():
         eq("reload date ranges", adm("GET", S+"objects/"+rep, node=b)[1]["data"]["dates"], dates)
         def page(start, flt=""):
             return adm("POST", S+"test", {"expression":f'a!queryProcessAnalytics(report:"{rep}",query:a!query({flt}pagingInfo:a!pagingInfo({start}, 3, a!sortInfo("c0",true))))'}, node=b)[1]["value"]
+        selection = 'selection:a!querySelection(a!queryColumn("c0","number")),'
+        projected = page(5001,selection)
+        eq("select report columns after global sort",projected["data"],[dict(number=5001),dict(number=5002)])
+        summary = """aggregation:a!queryAggregation({
+            a!queryAggregationColumn(field:"c1",isGrouping:true),
+            a!queryAggregationColumn(field:"c0",alias:"n",aggregationFunction:"COUNT"),
+            a!queryAggregationColumn(field:"c0",alias:"high",aggregationFunction:"MAX")}),"""
+        report_groups = page(1,summary)
+        eq("group across report chunks before paging", (report_groups["totalCount"],[(x["n"],x["high"]) for x in report_groups["data"]]), (2,[(1,1),(5001,5002)]))
+        filtered = page(1,'filter:a!queryFilter("c0","<=",3),'+summary.replace('"MAX"','"SUM"'))
+        eq("filter before report SUM",[x["high"] for x in filtered["data"]],[1,5])
+        eq("late report page retains group count",page(3,summary)["totalCount"],2)
         v = page(5001)
         eq("both endpoints included and globally sorted beyond 5000", (v["totalCount"], [row["c0"] for row in v["data"]]), (5002, [5001,5002]))
         eq("oldest candidate survives query filtering", page(1, 'filter:a!queryFilter(field:"c0",operator:"=",value:1), ')["totalCount"], 1)

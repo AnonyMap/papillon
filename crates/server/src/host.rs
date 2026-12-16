@@ -420,15 +420,24 @@ impl<'a> PHost<'a> {
         if level(&self.reg, &self.user, &o) < Level::Viewer { return err(format!("You don't have permission to see {}", o.name)) }
         let open = o.data["openOnly"] != false;
         let models: Vec<String> = arg(a, "contextProcessModels").items().iter().map(|m| match m { Value::Obj(x) => x.id.clone(), v => v.to_text() }).filter(|m| !m.is_empty()).collect();
+        let ids = arg(a, "contextProcessIds").items().iter().map(|v| {
+            v.to_text().parse::<i64>().ok().filter(|id| *id > 0)
+                .ok_or_else(|| ExprError::new("Choose positive integer process IDs"))
+        }).collect::<R<Vec<_>>>()?;
         let processes = o.data["processes"] == true;
         let (users, groups) = self.task_context(a, processes)?;
         let cols: Vec<(i64, String)> = o.data["columns"].as_array().into_iter().flatten().map(|c| (c["id"].as_i64().unwrap_or(0), c["expr"].as_str().unwrap_or("").to_string())).collect();
         let ctx = papillon_expr::Ctx::new(self);
         let at = |t: chrono::DateTime<chrono::Utc>| Value::DateTime(t.naive_utc());
         let q = arg(a, "query").clone();
+        let aggregates = q.field("aggregation").filter(|v| !v.is_empty())
+            .map(|v| report_columns(v,"aggregationColumns",&cols)).transpose()?;
+        let selection = q.field("selection").filter(|v| !v.is_empty())
+            .map(|v| report_columns(v,"columns",&cols)).transpose()?;
+        if aggregates.is_some() && selection.is_some() { return err("Choose either report selection or aggregation") }
         let p = q.field("pagingInfo").cloned().unwrap_or(Value::Null);
         let sort = p.field("sort").map(|s| s.items()).unwrap_or_default();
-        let sort = if sort.is_empty() { o.data["sortColumn"].as_str().filter(|c| !c.is_empty()).map(|c| vec![Value::map([("field".to_string(), Value::text(format!("c{c}"))), ("ascending".to_string(), Value::Bool(o.data["ascending"] != false))].into_iter().collect())]).unwrap_or_default() } else { sort };
+        let sort = if sort.is_empty() && aggregates.is_none() { o.data["sortColumn"].as_str().filter(|c| !c.is_empty()).map(|c| vec![Value::map([("field".to_string(), Value::text(format!("c{c}"))), ("ascending".to_string(), Value::Bool(o.data["ascending"] != false))].into_iter().collect())]).unwrap_or_default() } else { sort };
         let start = p.field("startIndex").and_then(|v| v.int()).unwrap_or(1).max(1);
         let batch = p.field("batchSize").and_then(|v| v.int()).unwrap_or(25);
         let bound = |key: &str, end: bool| -> R<Option<chrono::DateTime<chrono::Utc>>> {
@@ -452,10 +461,11 @@ impl<'a> PHost<'a> {
                 self.c.borrow_mut().query("select p.id,p.name,p.initiator,p.started_at,p.model,p.pvs,p.status,p.ended_at
                     from pp_process p where ($1 or lower(initiator)=lower($2))
                     and ($3 or status in ('active','paused')) and (cardinality($4::text[]) = 0 or model = any($4))
+                    and (cardinality($10::bigint[]) = 0 or p.id = any($10))
                     and ($5::bigint is null or p.id < $5)
                     and ($6::timestamptz is null or p.started_at >= $6) and ($7::timestamptz is null or p.started_at < $7)
                     and ($8::timestamptz is null or p.ended_at >= $8) and ($9::timestamptz is null or p.ended_at < $9)
-                    order by p.id desc limit 512", &[&self.user.admin(), &self.user.username, &!open, &models, &before, &sf, &st, &cf, &ct])
+                    order by p.id desc limit 512", &[&self.user.admin(), &self.user.username, &!open, &models, &before, &sf, &st, &cf, &ct, &ids])
             } else {
                 self.c.borrow_mut().query("with targets as (select lower(n) as name from unnest($1::text[]) n)
                 select p.id,p.name,p.initiator,p.started_at,p.model,p.pvs,p.status,p.ended_at,
@@ -465,10 +475,11 @@ impl<'a> PHost<'a> {
                 where ($3 or t.status in ('assigned','accepted')) and (cardinality($4::text[]) = 0 or p.model = any($4))
                 and (lower(t.owner) in (select name from targets) or exists (select 1 from pp_task_assignee x where x.task=t.id
                     and ((x.kind='user' and lower(x.id) in (select name from targets)) or (x.kind='group' and x.id=any($2)))))
+                    and (cardinality($10::bigint[]) = 0 or p.id = any($10))
                     and ($5::bigint is null or t.id < $5)
                     and ($6::timestamptz is null or t.created_at >= $6) and ($7::timestamptz is null or t.created_at < $7)
                     and ($8::timestamptz is null or t.completed_at >= $8) and ($9::timestamptz is null or t.completed_at < $9)
-                    order by t.id desc limit 512", &[&users, &groups, &!open, &models, &before, &sf, &st, &cf, &ct])
+                    order by t.id desc limit 512", &[&users, &groups, &!open, &models, &before, &sf, &st, &cf, &ct, &ids])
             }.map_err(records::db)?;
             before = rows.last().map(|last| last.get(if processes { 0 } else { 8 }));
             let mut chunk = Vec::with_capacity(rows.len());
@@ -513,16 +524,35 @@ impl<'a> PHost<'a> {
             data.extend(chunk);
             // Avoid repeatedly sorting a large page or an unpaged result.
             scanned += rows.len();
+            if let Some(columns) = &aggregates {
+                if rows.len() == 512 {
+                    if scanned >= 50_000 { return err("Narrow the report before aggregating more than 50000 candidates") }
+                    continue
+                }
+                data = report_groups(data, columns)?;
+                total = data.len() as i64;
+            }
             if rows.len() == 512 && scanned < 50_000 && data.len() < prefix.saturating_mul(2) { continue }
             for s_ in sort.iter().rev() {
                 let (fld, up) = (s_.field("field").map(|v| v.to_text()).unwrap_or_default(), s_.field("ascending").is_some_and(|v| v.truthy()));
+                let fld = if let Some(columns) = &aggregates {
+                    columns.iter().find(|c| c.alias.eq_ignore_ascii_case(&fld)).or_else(|| columns.iter().find(|c| c.field.eq_ignore_ascii_case(&fld)))
+                        .ok_or_else(|| x("Sort by a selected report column"))?.alias.clone()
+                } else if let Some(column) = selection.iter().flatten().find(|c| c.alias.eq_ignore_ascii_case(&fld)) {
+                    column.field.clone()
+                } else { fld };
                 data.sort_by(|x, y| { let o = papillon_expr::value::compare(x.1.get(&fld).unwrap_or(&Value::Null), y.1.get(&fld).unwrap_or(&Value::Null)).unwrap_or(std::cmp::Ordering::Equal); if up { o } else { o.reverse() } });
             }
             data.truncate(prefix);
             if rows.len() < 512 || scanned >= 50_000 { break }
         }
         let page: Vec<(i64, Fields)> = data.into_iter().skip((start - 1) as usize).take(if batch < 0 { usize::MAX } else { batch as usize }).collect();
-        Ok(QueryResult { ids: page.iter().map(|x| Value::Int(x.0)).collect(), rows: page.into_iter().map(|x| Value::map(x.1)).collect(), total, start, batch, sort: Value::list(sort) })
+        let ids = if aggregates.is_some() { vec![] } else { page.iter().map(|x| Value::Int(x.0)).collect() };
+        let rows = page.into_iter().map(|(_,row)| match &selection {
+            Some(columns) => Value::map(columns.iter().map(|c| (c.alias.clone(),row[&c.field].clone())).collect()),
+            None => Value::map(row),
+        }).collect();
+        Ok(QueryResult { ids, rows, total, start, batch, sort: Value::list(sort) })
     }
     /// Resolve the actual assignment, including nested groups. A person may be
     /// listed several ways. Keep other recipients' addresses out of each email.
@@ -1423,6 +1453,78 @@ fn translation_locale_and_fallback() {
     assert_eq!(fr.field("bye").unwrap().to_text(), "Bye");
     assert_eq!(translations(&data, "").field("hello").unwrap().to_text(), "Hello");
 }
+
+// Analytic report expressions are evaluated as the caller. Group only those
+// evaluated rows that survived both the saved filters and the caller's query.
+struct ReportColumn {
+    field: String,
+    alias: String,
+    function: String,
+}
+
+fn report_columns(selection: &Value, key: &str, cols: &[(i64,String)]) -> R<Vec<ReportColumn>> {
+    let mut names = std::collections::HashSet::new();
+    let mut out = vec![];
+    for column in selection.field(key).map(Value::items).unwrap_or_default() {
+        if column.field("visible").is_some_and(|v| !v.truthy()) { continue }
+        let text = |name| column.field(name).map(Value::to_text).unwrap_or_default();
+        let field = text("field").to_lowercase();
+        if !cols.iter().any(|(id,_)| field == format!("c{id}")) { return err(format!("Unknown report column {field}")) }
+        let mut alias = text("alias");
+        if alias.is_empty() { alias = field.clone() }
+        if !names.insert(alias.to_lowercase()) { return err(format!("Duplicate report alias {alias}")) }
+        let function = text("aggregationFunction").to_uppercase();
+        if !matches!(function.as_str(), ""|"COUNT"|"DISTINCT_COUNT"|"SUM"|"AVG"|"MIN"|"MAX") {
+            return err(format!("Unknown report aggregation {function}"))
+        }
+        if !text("groupingFunction").is_empty() { return err("Group by a report column without an interval") }
+        out.push(ReportColumn { field, alias, function });
+    }
+    if out.is_empty() { return err("Choose at least one report column") }
+    Ok(out)
+}
+
+fn report_groups(data: Vec<(i64, Fields)>, columns: &[ReportColumn]) -> R<Vec<(i64, Fields)>> {
+    let mut groups = std::collections::BTreeMap::<String,Vec<Fields>>::new();
+    if columns.iter().all(|c| !c.function.is_empty()) { groups.insert("[]".into(), vec![]); }
+    for (_, row) in data {
+        let key = columns.iter().filter(|c| c.function.is_empty())
+            .map(|c| row[&c.field].to_json()).collect::<Vec<_>>();
+        groups.entry(J::Array(key).to_string()).or_default().push(row);
+    }
+    groups.into_values().map(|rows| {
+        let mut fields = Fields::new();
+        for c in columns {
+            let values = rows.iter().map(|r| &r[&c.field]).filter(|v| !v.is_null());
+            let result = match c.function.as_str() {
+                "" => rows[0][&c.field].clone(),
+                "COUNT" => Value::Int(values.count() as i64),
+                "DISTINCT_COUNT" => Value::Int(values.map(|v| v.to_json().to_string()).collect::<std::collections::HashSet<_>>().len() as i64),
+                "AVG" | "SUM" => {
+                    let (mut sum, mut n) = (0.0, 0);
+                    for v in values {
+                        if !matches!(v, Value::Int(_) | Value::Dec(_)) { return err(format!("{} needs a numeric column", c.function)) }
+                        sum += v.num().unwrap();
+                        n += 1;
+                    }
+                    if n == 0 { Value::Null } else { Value::Dec(if c.function == "AVG" { sum / f64::from(n) } else { sum }) }
+                }
+                _ => {
+                    let mut best = Value::Null;
+                    for value in values {
+                        if best.is_null() { best = value.clone(); continue }
+                        let order = papillon_expr::value::compare(value, &best).ok_or_else(|| x("Incomparable report values"))?;
+                        if (c.function == "MIN" && order.is_lt()) || (c.function == "MAX" && order.is_gt()) { best = value.clone() }
+                    }
+                    best
+                }
+            };
+            fields.insert(c.alias.clone(), result);
+        }
+        Ok((0, fields))
+    }).collect()
+}
+
 
 /// Whether a report row passes a query filter or logical expression on its columns.
 fn report_filter(f: &Fields, x: &Value) -> bool {
