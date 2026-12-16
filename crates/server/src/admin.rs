@@ -249,7 +249,37 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             note("plugin-standin", &format!("{kind} {name} -> {target}")); ok()
         }
         ("DELETE", ["plugins", name]) => { c.execute("delete from pp_plugin where name=$1", &[name])?; note("plugin-standin-remove", name); ok() }
-        ("GET", ["settings"]) => js(json!(config::SETTINGS.iter().map(|(k, d, h)| json!({ "name": k, "value": app.cfg.get(k), "default": d, "help": h })).chain(config::SECRETS.iter().map(|(k, h)| json!({ "name": k, "value": if app.cfg.get(k).is_empty() { "not set" } else { "set" }, "default": "", "help": h }))).collect::<Vec<_>>())),
+        ("GET", ["settings"]) => {
+            let mut rows = vec![];
+            for &(k, d, help) in config::SETTINGS {
+                let saved = app.cfg.saved(&mut c, k)?;
+                let mut source = app.cfg.source(k);
+                let mut value = app.cfg.get(k);
+                if source == "Default" {
+                    if let Some(v) = &saved { value = v; source = "Database"; }
+                }
+                rows.push(json!({"name":k, "value":value, "source":source, "default":d, "help":help, "editable":config::editable(k), "saved":saved}));
+            }
+            for &(k, help) in config::SECRETS {
+                rows.push(json!({"name":k, "value":if app.cfg.get(k).is_empty() { "not set" } else { "set" }, "default":"", "help":help, "source":app.cfg.source(k)}));
+            }
+            js(json!(rows))
+        }
+        ("PUT" | "DELETE", ["settings", key]) => {
+            if !config::editable(key) { bail!("This setting cannot be changed in the console") }
+            let storage = format!("config.{key}");
+            if r.method == "PUT" {
+                let j = r.json()?;
+                let value = j["value"].as_str().context("Enter a value")?;
+                config::validate_default(key, value)?;
+                c.execute("insert into pp_setting values ($1,$2) on conflict (key) do update set value=excluded.value", &[&storage,&json!(value)])?;
+                note("setting.change", key);
+            } else {
+                c.execute("delete from pp_setting where key=$1", &[&storage])?;
+                note("setting.reset", key);
+            }
+            ok()
+        }
         _ => deny(404, "Not found"),
     }
 }

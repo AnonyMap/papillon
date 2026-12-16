@@ -57,7 +57,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
 pub const SECRETS: &[(&str, &str)] = &[("db.password", "Database password"), ("sso.oidc.client-secret", "OpenID Connect client secret. Empty for a public client"), ("smtp.password", "Mail server password"), ("secret.key", "Encrypts stored credentials. Must be the same on every node. Back it up")];
 
 #[derive(Clone, Debug)]
-pub struct Config { pub home: PathBuf, map: BTreeMap<String, String>, pub topology: Topology }
+pub struct Config { pub home: PathBuf, map: BTreeMap<String, String>, sources: BTreeMap<String, &'static str>, pub topology: Topology }
 #[derive(Clone, Debug, Default)]
 pub struct Topology { pub nodes: Vec<TopoNode> }
 #[derive(Clone, Debug)]
@@ -92,26 +92,61 @@ impl Topology {
         Ok(t)
     }
 }
+/// Only these non-secret defaults can be changed from the console. Read them at
+/// the point of use so a second node sees a committed change on its next request.
+pub fn editable(k: &str) -> bool {
+    matches!(k, "tasks.email" | "export.max-rows" | "cleanup.screen-hours" | "node.forget-hours")
+}
+pub fn validate_default(k: &str, value: &str) -> Result<()> {
+    let max = match k {
+        "tasks.email" => return if matches!(value, "true" | "false") { Ok(()) } else { bail!("Choose true or false") },
+        "export.max-rows" => 1_000_000,
+        "cleanup.screen-hours" => 365_000,
+        "node.forget-hours" => 100_000,
+        _ => bail!("This setting cannot be changed in the console"),
+    };
+    if !value.parse::<u32>().is_ok_and(|n| (1..=max).contains(&n)) { bail!("Enter a whole number between 1 and {max}") }
+    Ok(())
+}
+
 impl Config {
+    pub fn source(&self, k: &str) -> &'static str { self.sources.get(k).copied().unwrap_or("Default") }
+    pub fn saved(&self, c: &mut crate::db::Conn, k: &str) -> Result<Option<String>> {
+        if !editable(k) { return Ok(None) }
+        Ok(c.query_opt("select value from pp_setting where key=$1", &[&format!("config.{k}")])?
+            .and_then(|r| r.get::<_, serde_json::Value>(0).as_str().map(str::to_owned))
+            .filter(|s| validate_default(k, s).is_ok()))
+    }
+    pub fn effective(&self, c: &mut crate::db::Conn, k: &str) -> Result<String> {
+        if !self.sources.contains_key(k) {
+            if let Some(v) = self.saved(c, k)? { return Ok(v) }
+        }
+        Ok(self.get(k).to_owned())
+    }
     pub fn home() -> PathBuf { std::env::var_os("PAPILLON_HOME").map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default().join("run")) }
     pub fn load() -> Result<Self> { let c = Self::from_dir(&Self::home())?; crate::auth::configure(&c); Ok(c) }
     pub fn from_dir(home: &Path) -> Result<Self> {
         let mut map: BTreeMap<String, String> = SETTINGS.iter().map(|(k, d, _)| (k.to_string(), d.to_string())).collect();
+        let mut sources = BTreeMap::new();
         for f in ["custom.properties", "passwords.properties"] {
             let p = home.join("conf").join(f);
-            if p.exists() { map.extend(parse_props(&std::fs::read_to_string(&p)?).with_context(|| format!("{} has a mistake", p.display()))?) }
+            if p.exists() {
+                let props = parse_props(&std::fs::read_to_string(&p)?).with_context(|| format!("{} has a mistake", p.display()))?;
+                sources.extend(props.keys().map(|k| (k.clone(), f)));
+                map.extend(props);
+            }
         }
         let known = |k: &str| SETTINGS.iter().any(|s| s.0 == k) || SECRETS.iter().any(|s| s.0 == k);
         if let Some(k) = map.keys().find(|k| !known(k)) { bail!("Unknown setting “{k}”. Run `papillon settings` to list them all") }
         for k in SETTINGS.iter().map(|s| s.0).chain(SECRETS.iter().map(|s| s.0)) {
             // db.pool becomes PAPILLON_DB_POOL; PAPILLON_DB_PASSWORD_FILE reads a mounted secret
             let e = format!("PAPILLON_{}", k.to_uppercase().replace(['.', '-'], "_"));
-            if let Ok(f) = std::env::var(format!("{e}_FILE")) { map.insert(k.into(), std::fs::read_to_string(&f).with_context(|| format!("can't read {f}, named by {e}_FILE"))?.trim().into()); }
-            if let Ok(v) = std::env::var(&e) { map.insert(k.into(), v); }
+            if let Ok(f) = std::env::var(format!("{e}_FILE")) { sources.insert(k.to_string(), "Environment"); map.insert(k.into(), std::fs::read_to_string(&f).with_context(|| format!("can't read {f}, named by {e}_FILE"))?.trim().into()); }
+            if let Ok(v) = std::env::var(&e) { sources.insert(k.to_string(), "Environment"); map.insert(k.into(), v); }
         }
         let tp = home.join("conf/topology.xml");
         let topology = if tp.exists() { Topology::parse(&std::fs::read_to_string(&tp)?).with_context(|| format!("{} has a mistake", tp.display()))? } else { Topology::default() };
-        let c = Config { home: home.into(), map, topology };
+        let c = Config { home: home.into(), map, sources, topology };
         for k in ["server.port", "db.port", "smtp.port"] { c.get(k).parse::<u16>().with_context(|| format!("{k} must be a port number"))?; }
         if c.int("db.pool") < 4 { bail!("db.pool must be at least 4") }
         for k in ["db.pool", "session.hours", "upload.max-mb", "session.idle-minutes", "session.admin-idle-minutes", "login.max-failures", "login.lockout-minutes", "portal.requests-per-minute", "export.max-rows"] { if c.int(k) < 1 { bail!("{k} must be a whole number above 0") } }

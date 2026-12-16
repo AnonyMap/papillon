@@ -255,7 +255,7 @@ impl<'a> PHost<'a> {
     /// Resolve the actual assignment, including nested groups. A person may be
     /// listed several ways. Keep other recipients' addresses out of each email.
     pub fn assignment_mail(&self, task: i64, name: &str) -> R<()> {
-        if !self.app.cfg.on("tasks.email") { return Ok(()) }
+        if self.app.cfg.effective(&mut self.c.borrow_mut(), "tasks.email").map_err(x)? != "true" { return Ok(()) }
         let people = self.c.borrow_mut().query("with recursive assignees(is_group,id) as (
             select a.kind='group',a.id from pp_task_assignee a join pp_task t on t.id=a.task where t.id=$1 and t.notify
             union select m.is_group,m.member from pp_group_member m join assignees a on a.is_group and a.id=m.grp)

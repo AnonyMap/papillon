@@ -165,6 +165,7 @@ pub fn export(h: &PHost, id: &str, screen_id: Option<String>) -> Result<crate::h
     let env = Env::root();
     let mut grid = ctx.run(&expr, &env)?;
     let scope = grid.field("#scope").context("Expected a record grid")?.to_text();
+    let max: u64 = h.app.cfg.effective(&mut h.c.borrow_mut(), "export.max-rows")?.parse()?;
     let mut csv = String::from("\u{feff}");
     let mut start = 1;
     loop {
@@ -177,7 +178,7 @@ pub fn export(h: &PHost, id: &str, screen_id: Option<String>) -> Result<crate::h
         let n = records::csv_page(&mut csv, &page, start == 1)?;
         start += n;
         let total = page["totalCount"].as_i64().context("Missing list count")?;
-        if total as u64 > h.app.cfg.int("export.max-rows") { bail!("This list has {total} rows, more than the {} an export may have (export.max-rows). Filter it first", h.app.cfg.int("export.max-rows")) }
+        if total as u64 > max { bail!("This list has {total} rows, more than the {max} an export may have (export.max-rows). Filter it first") }
         if start > total { break }
         if n == 0 { bail!("Incomplete record list") }
     }
@@ -354,7 +355,8 @@ fn open_screen(h: &PHost, src: &J) -> Result<J> {
     let id = crate::auth::token();
     let mut src = src.clone();
     if let Some(task) = &scr.task { src["#taskVersion"] = json!(task.version); }
-    h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + make_interval(hours => $5))", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json(), &(h.app.cfg.int("cleanup.screen-hours") as i32)])?;
+    let hours: i32 = h.app.cfg.effective(&mut h.c.borrow_mut(), "cleanup.screen-hours")?.parse()?;
+    h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + make_interval(hours => $5))", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json(), &hours])?;
     Ok(json!({ "screen": id, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"shared":t.shared, "reassign":!t.shared || h.user.admin(), "return":t.can_return})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src) }))
 }
 /// Current variables of an interface being designed, leaving out those inside rules it calls.

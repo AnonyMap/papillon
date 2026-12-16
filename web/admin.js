@@ -215,5 +215,22 @@ const V = {
   async outbox() { const l = await api('GET', 'admin/outbox'); return [head('Email', 'Everything apps sent. Without a mail server (smtp.host), messages are held here and never leave.'), table(['To', 'Subject', 'Status', 'When', ''], l.map(m => [m.to, m.subject, m.status, ago(m.at), btn('Read', () => dialog(m.subject || 'Message', h('p', { class: 'pre' }, m.body)), 'small')]), 'No messages.')]; },
   async audit() { const l = await api('GET', 'admin/audit'); return [head('Design changes', 'Imports, creations and deletions. Sign-ins and admin actions are in the audit log.'), table(['When', 'User', 'Action', 'Object', 'Detail'], l.map(a => [new Date(a.at).toLocaleString(), a.user, a.action, a.name ? link('/suite/design/object/' + enc(a.target), a.name) : a.target, a.detail]))]; },
   async logs(f = 'server.log') { const l = await api('GET', 'admin/logs/' + f); return [head('Logs', 'The last 500 lines from the node that answered. Each node keeps its own files.', select([['server.log', 'Server'], ['audit.csv', 'Audit'], ['deployments.csv', 'Deployments']], f, { 'aria-label': 'Log', onchange: e => { history.replaceState({}, '', '/suite/admin/logs/' + e.target.value); reload(); } }), btn('Refresh', reload)), h('pre', { class: 'log', tabindex: 0 }, l.join('\n') || 'Empty')]; },
-  async settings() { const l = await api('GET', 'admin/settings'); return [head('Settings', 'Set in custom.properties or the environment on each node, then restart it. They can’t be changed here.'), table(['Setting', 'Value', 'Meaning'], l.map(s => [h('code', {}, s.name), h('code', {}, s.value || '(empty)'), s.help]))]; },
+  async settings() {
+    const rows = await api('GET', 'admin/settings');
+    const edit = s => {
+      const current = s.saved ?? s.default, control = s.name === 'tasks.email' ? select(['true', 'false'], current) : input(current, { type: 'number', min: 1 });
+      const save = async reset => {
+        await api(reset ? 'DELETE' : 'PUT', 'admin/settings/' + enc(s.name), reset ? undefined : { value: control.value });
+        toast(reset ? 'Database setting removed' : 'Setting saved'); reload();
+      };
+      dialog('Change ' + s.name, [
+        field('Database value', control, s.help), h('p', {}, 'Default value is ', h('code', {}, s.default), '.'),
+        !['Default', 'Database'].includes(s.source) && h('p', { class: 'notice' }, 'This node will keep using ', s.value, ' from ', s.source, '. Other nodes may use the database value.')
+      ], [['Cancel', () => {}], ...(s.saved == null ? [] : [['Restore default', () => save(true)]]), ['Save', () => save(false), 'primary']]);
+    };
+    return [head('Settings', 'Changes apply immediately across the cluster. Environment variables and configuration files take priority on each node. Restart a node after changing its files.'),
+      table(['Setting', 'Value on this node', 'Source', 'Meaning', ''], rows.map(s => [
+        h('code', {}, s.name), h('code', {}, s.value || '(empty)'), s.source, s.help, s.editable && btn('Change', () => edit(s), 'small')
+      ]))];
+  },
 };

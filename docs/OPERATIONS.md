@@ -70,6 +70,19 @@ Environment variables win over files: `db.host` is `PAPILLON_DB_HOST`. Adding `_
 
 **`secret.key` must be the same on every node.** It encrypts stored credentials. Keep a copy away from the database backup.
 
+### Changing settings in the admin console
+
+**Admin console → Settings** shows the effective value and source on the node serving the page. Secrets show only whether they are set. Choose **Change** to save a cluster default in PostgreSQL. **Restore default** removes that value.
+
+| Setting | Console values | Takes effect |
+|---|---|---|
+| `tasks.email` | true or false | Next task assignment |
+| `export.max-rows` | 1 to 1,000,000 | Next CSV export |
+| `cleanup.screen-hours` | 1 to 365,000 | Newly opened screens |
+| `node.forget-hours` | 1 to 100,000 | Next node heartbeat |
+
+Each node uses its environment first, then explicit file entries, then the database, then built-in defaults. An explicit file entry wins even when it matches the built-in default. Commented examples have no effect. Restart a node after changing files or environment variables. Console changes need no restart. Use `papillon settings` on each node to check its values.
+
 ## Sign-in
 
 Papillon keeps its own passwords, and can also use identity providers. [SSO.md](SSO.md) explains setting it up for an organisation, including with environment variables only. Add them in the admin console under **Sign-in**, much as in Appian's admin console:

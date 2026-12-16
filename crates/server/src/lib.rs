@@ -84,7 +84,8 @@ fn first_admin(app: &App) -> Result<()> {
 fn beat(app: &App) -> Result<()> {
     let mut c = app.pool.get()?;
     let expected: Vec<&str> = app.cfg.topology.nodes.iter().map(|t| t.name.as_str()).collect();
-    c.execute("delete from pp_node where seen_at > 'epoch' and seen_at < now() - make_interval(hours => $1) and not name = any($2)", &[&(app.cfg.int("node.forget-hours").clamp(1, 100_000) as i32), &expected])?;
+    let forget = app.cfg.effective(&mut c, "node.forget-hours")?.parse::<u64>().unwrap_or(0).clamp(1, 100_000) as i32;
+    c.execute("delete from pp_node where seen_at > 'epoch' and seen_at < now() - make_interval(hours => $1) and not name = any($2)", &[&forget, &expected])?;
     c.execute("insert into pp_node values ($1,$2,$3,$4,now(),now()) on conflict (name) do update set address=$2, roles=$3, version=$4, seen_at=now(), started_at=case when $5 then now() else pp_node.started_at end",
         &[&app.cfg.node(), &format!("{}:{}", config::hostname(), app.cfg.get("server.port")), &app.cfg.get("node.roles"), &env!("CARGO_PKG_VERSION"), &!STARTED.swap(true, Ordering::SeqCst)])?;
     Ok(())

@@ -921,6 +921,12 @@ def main():
     eq("clearing them shows everything again", pick({f["id"]: [] for f in g_["filterChoices"]})["totalCount"], every)
     assert sql("insert into appdata.eq_request(title) select 'CSV test '||n from generate_series(1,31) n")
     try:
+        key = "/suite/api/admin/settings/export.max-rows"
+        eq("lower export limit", adm("PUT", key, {"value":"30"})[0], 200)
+        eq("reject an invalid replacement", adm("PUT", key, {"value":"0"})[0], 400)
+        c, r = adm("GET", export, node=b)
+        check("other node enforces the saved export limit", c == 400 and "export.max-rows" in str(r), r)
+        eq("restore export default", adm("DELETE", key)[0], 200)
         data = exported()
         eq("export covers every page exactly once", (len(data), len({r["ID"] for r in data})), (every+31, every+31))
     finally:
@@ -1303,6 +1309,28 @@ def main():
     check("and once accepted the finding is closed", until(lambda: sql_one("select status from appdata.bc_finding where description like 'Carbon monoxide by%'") == "Closed", 20), sql_one("select status from appdata.bc_finding order by id desc limit 1"))
     eq("no process stopped on an error", sql_one("select count(*) from pp_process p join pp_object o on o.uuid=p.model where o.name like 'BC %' and p.status not in ('completed', 'active')"), "0")
 
+    section("Admin settings")
+    settings = "/suite/api/admin/settings"
+    def setting(key, node=a):
+        return next(x for x in adm("GET", settings, node=node)[1] if x["name"] == key)
+    def change(key, value):
+        return adm("PUT", settings + "/" + key, {"value":value})[0]
+    eq("only admins can change settings", dee("PUT", settings + "/tasks.email", {"value":"true"})[0], 403)
+    for k, bad in [("secret.key","bad"), ("integrations.allow-local","true"), ("foo","1"), ("tasks.email","yes"), ("cleanup.screen-hours","0"), ("node.forget-hours","100001")]:
+        eq("reject setting or value for " + k, change(k, bad), 400)
+    eq("secret values remain masked", setting("secret.key")["value"], "set")
+    eq("save screen lifetime", change("cleanup.screen-hours","3"), 200)
+    eq("change the environment task email default", change("tasks.email","true"), 200)
+    eq("an explicit property still wins", (setting("tasks.email", b)["value"],setting("tasks.email", b)["source"]), ("false","custom.properties"))
+    eq("environment overrides the stored value in the CLI", "cleanup.screen-hours = 5 " in a.cli("settings", PAPILLON_CLEANUP_SCREEN_HOURS="5").stdout, True)
+    eq("CLI reads the database too", "cleanup.screen-hours = 3 " in a.cli("settings").stdout, True)
+    eq("other node sees the screen lifetime", setting("cleanup.screen-hours", b)["value"], "3")
+    def lifetime(node):
+        c, screen = adm("POST", "/suite/api/screen", {"kind":"preview", "expression":"1"}, node=node)
+        assert c == 200, screen
+        return sql_one(f"select round(extract(epoch from expires-now())/60) from pp_ui where id='{screen['screen']}'")
+    eq("new screens last three hours", lifetime(b), "180")
+
     section("Automatic clean-up")
     assert sql("""insert into pp_process(model,model_version,name,status,pvs,state,initiator,ended_at)
         select 'cleanup-test',v,'Test',s,'{}','{}','admin',now()-d*interval '1 day'
@@ -1314,6 +1342,10 @@ def main():
     models = "select string_agg(model_version::text,',' order by model_version) from pp_process where model='cleanup-test'"
     versions = "select string_agg(version::text,',' order by version) from pp_object_version where uuid='cleanup-test'"
     assert a.cli("restart").returncode == 0
+    eq("stored screen lifetime survives a restart", lifetime(a), "180")
+    eq("remove database setting", adm("DELETE", settings + "/cleanup.screen-hours")[0], 200)
+    eq("original default applies to new screens", lifetime(a), "720")
+    eq("reset task email default", adm("DELETE", settings + "/tasks.email")[0], 200)
     check("expired screens are removed", until(lambda: sql_one("select count(*) from pp_ui where id='cleanup-test'") == "0"))
     eq("process history stays by default", sql_one(models), "1,2,3,4,5")
     eq("object history stays by default", sql_one(versions), "1,2,3,4")

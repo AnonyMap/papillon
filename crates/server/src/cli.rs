@@ -150,7 +150,15 @@ fn ask(q: &str) -> Result<String> { print!("{q}"); std::io::stdout().flush()?; l
 fn secret(q: &str) -> Result<String> { let off = Command::new("stty").arg("-echo").stdin(Stdio::inherit()).status().is_ok_and(|s| s.success()); let r = ask(q); if off { let _ = Command::new("stty").arg("echo").stdin(Stdio::inherit()).status(); println!() } r }
 fn settings() -> Result<()> {
     let c = Config::load()?;
-    for (k, d, h) in SETTINGS { let v = c.get(k); println!("{k} = {}{}\n    {h}", if v.is_empty() { "(empty)" } else { v }, if v == *d { "" } else { "   (changed)" }) }
+    let mut db = db::pool(&c).and_then(|p| Ok(p.get()?)).ok();
+    if db.is_none() { eprintln!("Database unavailable. Showing file, environment and built-in settings only.") }
+    for (k, d, h) in SETTINGS {
+        let v = match &mut db {
+            Some(conn) => c.effective(conn, k).unwrap_or_else(|_| c.get(k).into()),
+            None => c.get(k).into(),
+        };
+        println!("{k} = {}{}\n    {h}", if v.is_empty() { "(empty)" } else { &v }, if v == *d { "" } else { "   (changed)" })
+    }
     for (k, h) in SECRETS { println!("{k} = {}\n    {h}", if c.get(k).is_empty() { "(not set)" } else { "(set)" }) }
     println!("\nAs environment variables: PAPILLON_DB_HOST=..., or PAPILLON_DB_PASSWORD_FILE=/run/secrets/... to read a file");
     Ok(())
