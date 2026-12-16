@@ -11,7 +11,7 @@ Start `./demo.sh` and sign in with password `papillon-demo`:
 | rita | a requester | [Requests](http://localhost:8080/suite/sites/requests): New Request, and My Requests to follow hers |
 | nate | a case worker on the North team | [Case Workspace](http://localhost:8080/suite/sites/cases): Overview, My Cases, Team Cases, All Cases, New Case |
 | wendy | a case worker on the Maintenance team | the same workspace, with her team's cases |
-| maria | a case manager for Buildings | [Case Control Panel](http://localhost:8080/suite/sites/case-setup): categories, case types, fields and task blocks |
+| maria | a case manager for Buildings | [Case Control Panel](http://localhost:8080/suite/sites/case-setup): dashboard, categories, case types, fields and task blocks |
 
 A walk through it:
 
@@ -62,6 +62,8 @@ On another Papillon server, run `papillon deploy import examples/case-management
 Build one example application in `examples/`, packaged like Equipment Requests. Use ordinary Papillon record types, interfaces, groups, a decision, process models and sites. Managers change the way cases run by editing records, not by editing process models. Export to Appian remains untested.
 
 ## 1. People and screens
+
+**Case managers — Dashboard.** The control panel opens on a dashboard of the case types the manager looks after: open, unclaimed and overdue cases, cases closed in the last 90 days, the average days to close and rating for each type, and how many open cases each person holds. Managers can read the cases of their own categories (not their notes, tasks or answers), so they can follow up.
 
 **Case workers — Workspace.** Overview counts open, unclaimed and overdue cases, the average rating, and charts open cases by kind and average days to close, all over the cases the person can see. My Cases lists cases I own. Team Cases also shows unclaimed work and cases owned by teammates. Both lists show number, title, status, priority, owner and next deadline. A worker can claim an unowned case or open **New Case**, choose a type and fill in the fields that apply.
 

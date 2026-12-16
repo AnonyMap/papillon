@@ -773,6 +773,74 @@ OVERVIEW = rule("CM_Overview", f"""{{
     )
   )
 }}""", kind="interface", description="Workspace: how many cases are open, unclaimed, overdue and recently closed, for the teams the person can see")
+DASHBOARD = rule("CM_Dashboard", f"""a!localVariables(
+  local!types: a!localVariables(local!cats: rule!CM_myCategories(), if(length(local!cats) = 0, {{}}, {q("Case Type", [("categoryId", "in", 'index(local!cats, "id", {})')], sort="name", size=1000)}.data)),
+  local!cases: if(
+    length(local!types) = 0,
+    {{}},
+    a!queryRecordType(
+      recordType: {R("Case")},
+      fields: {{{C("caseTypeId")}, {C("status")}, {C("owner")}, {C("nextDue")}, {C("openedAt")}, {C("closedAt")}, {C("rating")}}},
+      filters: a!queryLogicalExpression(operator: "AND", filters: {{
+        a!queryFilter(field: {C("caseTypeId")}, operator: "in", value: tointeger(index(local!types, "id", {{}}))),
+        a!queryLogicalExpression(operator: "OR", filters: {{{not_closed}, a!queryFilter(field: {C("closedAt")}, operator: ">=", value: now() - 90)}})
+      }}),
+      pagingInfo: a!pagingInfo(1, 5000)
+    ).data
+  ),
+  local!open: index(local!cases, where(a!forEach(local!cases, not(contains({{"Closed", "Cancelled"}}, fv!item[{C("status")}])))), {{}}),
+  local!rows: a!forEach(
+    items: local!types,
+    expression: a!localVariables(
+      local!mine: index(local!cases, wherecontains(tointeger(fv!item.id), tointeger(index(local!cases, {C("caseTypeId")}, {{}}))), {{}}),
+      local!openHere: index(local!mine, where(a!forEach(local!mine, not(contains({{"Closed", "Cancelled"}}, fv!item[{C("status")}])))), {{}}),
+      local!closedHere: index(local!mine, where(a!forEach(local!mine, fv!item[{C("status")}] = "Closed")), {{}}),
+      local!rated: index(local!closedHere, where(a!forEach(local!closedHere, a!isNotNullOrEmpty(fv!item[{C("rating")}]))), {{}}),
+      a!map(
+        kind: fv!item.name,
+        open: length(local!openHere),
+        unclaimed: length(where(a!forEach(local!openHere, a!isNullOrEmpty(fv!item[{C("owner")}])))),
+        overdue: length(where(a!forEach(local!openHere, and(a!isNotNullOrEmpty(fv!item[{C("nextDue")}]), fv!item[{C("nextDue")}] < today())))),
+        closed: length(local!closedHere),
+        days: if(length(local!closedHere) = 0, "", fixed(average(a!forEach(local!closedHere, todecimal(fv!item[{C("closedAt")}] - fv!item[{C("openedAt")}]))), 1)),
+        rating: if(length(local!rated) = 0, "", fixed(average(a!forEach(local!rated, fv!item[{C("rating")}])), 1))
+      )
+    )
+  ),
+  local!owners: a!flatten(a!forEach(local!open, if(a!isNullOrEmpty(fv!item[{C("owner")}]), {{}}, tostring(fv!item[{C("owner")}])))),
+  local!people: union(local!owners, local!owners),
+  {{
+    a!columnsLayout(columns: {{
+      {kpi("Open", "length(local!open)", "#3D5A99")},
+      {kpi("Nobody has claimed", 'length(where(a!forEach(local!open, a!isNullOrEmpty(fv!item[' + C("owner") + ']))))', "#9A5B00")},
+      {kpi("Overdue", 'sum(index(local!rows, "overdue", {}))', "#B3261E")},
+      {kpi("Closed, last 90 days", 'sum(index(local!rows, "closed", {}))', "#1B7F5C")}
+    }}),
+    a!gridField(
+      label: "By case type",
+      instructions: "Open cases now; closed cases, days to close and ratings over the last 90 days",
+      data: local!rows,
+      emptyGridMessage: "You don't manage any case types",
+      columns: {{
+        a!gridColumn(label: "Case type", value: fv!row.kind),
+        a!gridColumn(label: "Open", value: fv!row.open, align: "END"),
+        a!gridColumn(label: "Unclaimed", value: fv!row.unclaimed, align: "END"),
+        a!gridColumn(label: "Overdue", value: if(fv!row.overdue = 0, "0", a!richTextDisplayField(value: a!richTextItem(text: fv!row.overdue, color: "NEGATIVE", style: "STRONG"))), align: "END"),
+        a!gridColumn(label: "Closed", value: fv!row.closed, align: "END"),
+        a!gridColumn(label: "Average days to close", value: fv!row.days, align: "END"),
+        a!gridColumn(label: "Rating", value: fv!row.rating, align: "END")
+      }},
+      pageSize: 50
+    ),
+    a!barChartField(
+      label: "Open cases per person",
+      showWhen: length(local!people) > 0,
+      categories: a!forEach(local!people, user(fv!item, "firstName") & " " & user(fv!item, "lastName")),
+      series: a!chartSeries(label: "Cases", data: a!forEach(local!people, length(where(local!owners = fv!item)))),
+      height: "SHORT"
+    )
+  }}
+)""", kind="interface", description="Control panel: open, unclaimed and overdue cases, time to close and ratings for each case type the person manages, and who holds the open work")
 REQ_LIST = rule("CM_MyRequests", f"""{{
   a!gridField(
     label: "My requests",
@@ -1528,7 +1596,8 @@ mine_or = lambda path: f'a!queryLogicalExpression(operator: "OR", filters: {{a!q
 team_or_owner = lambda path: f'a!queryLogicalExpression(operator: "OR", filters: {{a!queryFilter(field: {path("team")}, operator: "in", value: a!groupsForUser(loggedInUser())), a!queryFilter(field: {path("owner")}, operator: "=", value: loggedInUser())}})'
 for u, path in [(CASE, C), (VALUE, lambda f: RL("Value", "case", f)), (TASK, lambda f: RL("Task", "case", f)), (EVENT, lambda f: RL("Event", "case", f))]:
     mine = mine_or(path) if u != EVENT else f'a!queryLogicalExpression(operator: "AND", filters: {{a!queryFilter(field: {F("Event", "internal")}, operator: "=", value: false), {mine_or(path)}}})'
-    update(u, lists=dict(rowSecurity=[dict(groups=[ADMINS], expr=""), dict(groups=[WORKERS], expr=team_or_owner(path)), dict(groups=[REQUESTERS, WORKERS], expr=mine)]))
+    managed = [dict(groups=[MANAGERS], expr='a!queryFilter(field: \'recordType!CM Case.relationships.caseType.relationships.category.fields.managerGroup\', operator: "in", value: a!groupsForUser(loggedInUser()))')] if u == CASE else []
+    update(u, lists=dict(rowSecurity=[dict(groups=[ADMINS], expr=""), dict(groups=[WORKERS], expr=team_or_owner(path)), dict(groups=[REQUESTERS, WORKERS], expr=mine)] + managed))
 note_path = lambda f: RL("Note", "case", f)
 update(NOTE, lists=dict(rowSecurity=[dict(groups=[ADMINS], expr=""), dict(groups=[WORKERS], expr=team_or_owner(note_path)),
     dict(groups=[REQUESTERS, WORKERS], expr=f'a!queryLogicalExpression(operator: "AND", filters: {{a!queryFilter(field: {F("Note", "shared")}, operator: "=", value: true), {mine_or(note_path)}}})')]))
@@ -1543,6 +1612,7 @@ update(WS, lists=dict(pages=[
     dict(name="New Case", url="new", target=NEW, targetType="processModel", visible="", icon="f067")]), change=dict(tasksInSitesVisibility="EVERYONE"))
 CP = make("site", "Case Control Panel", url="case-setup", description="For case managers: categories, case types, fields, task blocks, workflows and routing")
 update(CP, lists=dict(pages=[
+    dict(name="Dashboard", url="dashboard", target=DASHBOARD, targetType="interface", visible="", icon="f080"),
     dict(name="Categories", url="categories", target=CATEGORY, targetType="recordType", visible="", icon="f07b"),
     dict(name="Case Types", url="types", target=CTYPE, targetType="recordType", visible="", icon="f15c"),
     dict(name="Fields", url="fields", target=FIELD, targetType="recordType", visible="", icon="f0ca"),

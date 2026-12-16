@@ -1818,6 +1818,13 @@ def main():
     check("then it closes", until(lambda: sql_one(f"select status from appdata.cm_case where id={lc}") == "Closed"))
     eq("a failed check repeats the block once", sql_one(f"select string_agg(name || ':' || status || ':' || coalesce(outcome,''), ' | ' order by position) from appdata.cm_task where caseid={lc}"),
        "Do the fix:Done:Confirmed | Did it pass:Done:Failed | Try again:Done:Went back to Inspect | Do the fix:Done:Confirmed | Did it pass:Done:Passed | Try again:Skipped:Skipped: only when Did it pass = Failed")
+    section("Case Management: the managers' dashboard")
+    d = Screen(U["maria"], kind="page", site="case-setup", page="dashboard"); check("maria's dashboard opens", d.status == 200, d.r)
+    check("it lists her case types with their numbers", "By case type" in d.text() and "Repair" in d.text() and "Average days to close" in d.text(), d.text()[:800])
+    o = Screen(U["otto"], kind="page", site="case-setup", page="dashboard"); check("otto's shows only his", o.status == 200 and "Repair" not in o.text() and "Account access" in o.text(), o.text()[:800])
+    check("a manager can read his category's cases, not others'", Screen(U["otto"], kind="record", type=CASE, id=int(cid)).status in (400, 403, 404))
+    check("nor their notes", "Spoke to Rita" not in Screen(U["maria"], kind="record", type=CASE, id=int(cid)).text())
+    check("workers can't open the dashboard", Screen(U["wendy"], kind="page", site="case-setup", page="dashboard").status in (403, 404))
     section("Case Management: rating a closed case")
     acts_of = lambda who, i: {x["title"]: x for x in (Screen(U[who], kind="record", type=CASE, id=int(i)).r.get("record") or {}).get("actions", [])}
     eq("the first case is closed", sql_one(f"select status from appdata.cm_case where id={cid}"), "Closed")
