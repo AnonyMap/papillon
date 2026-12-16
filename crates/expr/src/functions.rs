@@ -297,7 +297,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "workday" => { let mut d = need_date(0)?; let h: Vec<_> = g(2).items().iter().filter_map(|v| v.date()).collect(); let mut k = int(1, 0).clamp(-100_000, 100_000); while k != 0 { d += chrono::Duration::days(k.signum()); if !matches!(weekday(d), 1 | 7) && !h.contains(&d) { k -= k.signum() } } Value::Date(d) }
         "days360" => { let (x, y) = (need_date(0)?, need_date(1)?); Value::Int((y.year() - x.year()) as i64 * 360 + (y.month() as i64 - x.month() as i64) * 30 + y.day().min(30) as i64 - x.day().min(30) as i64) }
         "yearfrac" => Value::Dec((need_date(1)? - need_date(0)?).num_days().abs() as f64 / 365.0),
-        "lastndays" => { let d = need_date(1).unwrap_or(ctx.host.now().date()); let x = ctx.host.now().date(); Value::Bool(d <= x && (x - d).num_days() <= int(0, 0)) }
+        "lastndays" => { let x = crate::zone::wall(ctx.host.now(), zone()?)?.date(); let d = need_date(1).unwrap_or(x); Value::Bool(d <= x && (x - d).num_days() <= int(0, 0)) }
         "intervalds" => Value::Dec(((f(0)? * 60.0 + f(1)?) * 60.0 + f(2)?) / 86400.0),
         "timezoneid" => Value::text(ctx.host.zone()),
         "timezone" => Value::Int(crate::zone::minutes(ctx.host.now(), zone()?, true)),

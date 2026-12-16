@@ -129,7 +129,8 @@ fn from_normalized_files(all: BTreeMap<String, Vec<u8>>) -> Result<Package> {
     for (path, data) in all {
         let parts: Vec<&str> = path.split('/').collect();
         let at = parts.iter().position(|x| FOLDERS.contains(x) || *x == "META-INF");
-        if let Some(i) = parts.iter().position(|x| matches!(*x, "databaseScripts" | "scripts" | "sql")).filter(|i| at.is_none_or(|j| *i < j)) {
+        // Only the package's own top-level databaseScripts folder runs. SQL a vendor ships elsewhere (examples, rollbacks) is left alone
+        if let Some(i) = (parts.first() == Some(&"databaseScripts") && parts.len() > 1).then_some(0).filter(|i| at.is_none_or(|j| *i < j)) {
             if path.to_ascii_lowercase().ends_with(".sql") {
                 let name = parts[i+1..].join("/");
                 if data.len() as u64 > MAX_OBJECT { bail!("{name} exceeds 16 MiB") }

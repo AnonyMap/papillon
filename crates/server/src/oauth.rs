@@ -258,6 +258,10 @@ pub fn route(h: &PHost, r: &Req, path: &[&str], csrf: Option<&str>) -> Result<Re
         ("POST", [id]) => {
             let client = load(id)?;
             let mut auth_url = client.authorize.unwrap();
+            // The address the provider sends people back to mustn't come from a request header
+            if h.app.cfg.get("server.url").is_empty() && !h.app.cfg.on("integrations.allow-local") {
+                return Err(anyhow::anyhow!(crate::http::Http(400, "Set server.url to this server's public HTTPS address before connecting with OAuth".into())));
+            }
             let redirect = format!(
                 "{}/suite/api/oauth/callback",
                 r.base(h.app).trim_end_matches('/')

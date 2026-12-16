@@ -78,6 +78,10 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
     for (o, m) in gaps_with(&p.objects, &standins(c)?) { warnings.push(json!({ "warningMessage": format!("Not supported yet: {m}"), "objectName": o.name, "objectUuid": o.uuid })) }
     let total = p.objects.len() + p.problems.iter().filter(|x| x.error).count();
     let (mut ok, mut skipped) = (0, 0);
+    // Scripts commit before the objects. Don't change the database for a package that can't import cleanly
+    if go && !errors.is_empty() && !(p.scripts.is_empty() && extra.is_empty()) {
+        anyhow::bail!("This package has errors, so its database scripts were not run. Fix the errors and deploy again")
+    }
     let scripts = crate::scripts::apply(c, id, user, go, &p.scripts, extra)?;
     for row in &scripts {
         log.push(format!("SQL      {}  {}  {}", row["status"].as_str().unwrap(), row["fileName"].as_str().unwrap(), row["sha256"].as_str().unwrap()));
