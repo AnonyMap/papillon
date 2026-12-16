@@ -83,7 +83,7 @@ For each provider you choose how claims or attributes map to usernames, names an
 
 **Sign out of other devices** in the account menu ends all other Papillon sessions for that user. API keys and sessions at identity providers are unaffected.
 
-On **Users**, choose **Unlock** to clear a locked account’s failed attempts. Its password, active sessions and enabled status stay the same.
+On **Users**, a lock appears when the account or any address it used during the lockout window would block sign-in. A blocked sign-in also identifies the address. **Unlock** clears the account’s failed attempts and those address locks. Other accounts keep their own failure counts. Its password, active sessions and enabled status stay the same.
 
 **Membership rules.** Set Department under Users, then open Groups and choose Rules. An active person joins when any rule matches their profile exactly, ignoring case and outer spaces. Rules use only Department, Username and Supervisor, which only administrators set: names and email can come from an identity provider, where people may be able to change them. Rule members don’t count for an identity provider’s sign-in group, and SCIM sees only members added directly. Enter a username for Supervisor. Rules apply to existing and new accounts, including nested group access, on the next request. They stay in this environment. Removing a rule leaves direct assignments intact. A rule on an authentication group also changes who must use that provider.
 

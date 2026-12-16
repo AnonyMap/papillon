@@ -294,6 +294,20 @@ def main():
     eq("a user cannot unlock their account", zed("POST", unlock)[0], 403)
     eq("an administrator can unlock it", adm("POST", unlock)[0], 200)
     eq("unlock keeps the password", Client(b, "zed", passwords["zed"]).status, 200)
+    def locked(user): return next(u["locked"] for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == user)
+    assert sql("""insert into pp_login(username,ip,ok)
+        select 'ana','127.0.0.1',false from generate_series(1,50);
+        insert into pp_login(username,ip,ok) values ('other','192.0.2.1',false)""")
+    eq("a shared address locks a recent user", locked("zed"), True)
+    assert sql("update pp_login set at=now()-interval '1 hour' where lower(username)='zed'")
+    eq("no current address on file", locked("zed"), False)
+    eq("even correct credentials are blocked", Client(b, "zed", passwords["zed"]).status, 429)
+    eq("a blocked attempt identifies the address", locked("zed"), True)
+    eq("unlock a shared address", adm("POST", unlock)[0], 200)
+    eq("the console and login agree", (locked("zed"), Client(b, "zed", passwords["zed"]).status), (False, 200))
+    eq("another account keeps its own lock", locked("ana"), True)
+    eq("unrelated addresses stay unchanged", sql_one("select count(*) from pp_login where ip='192.0.2.1' and not address_cleared"), "1")
+    assert adm("POST", "/suite/api/admin/users/ana/unlock")[0] == 200
     for node, secure in ((a, False), (prod, True)):
         c, _, login = Client(node).raw("POST", "/suite/api/login", {"username":"admin", "password":"first console pw 1"})
         eq("password sign-in issues a session", c, 200)
