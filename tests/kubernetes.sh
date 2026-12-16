@@ -47,7 +47,7 @@ metadata: { name: postgres }
 spec: { selector: { app: postgres }, ports: [{ port: 5432 }] }
 Y
 k -n papillon create secret generic papillon --from-literal=db-password=k8s-test-pw \
-  --from-literal=secret-key="$(head -c32 /dev/urandom | base64)" --from-literal=admin-password=k8s-admin-pw-1 >/dev/null
+  --from-literal=secret-key="$(head -c32 /dev/urandom | base64)" --from-literal=admin-password=k8s-console-pw-1 >/dev/null
 k -n database rollout status deploy/postgres --timeout=180s >/dev/null
 
 echo "Applying deploy/kubernetes.yaml"

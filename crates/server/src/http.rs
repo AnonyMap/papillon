@@ -149,11 +149,13 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             // Goes through the normal sign-in check, so guesses here are limited too
             if c.query_opt("select 1 from pp_user where username=$1 and password is null", &[&u.username])?.is_some() { return deny(400, "Your password is kept by your organisation’s sign-in, so change it there") }
             let Login::Ok { token, .. } = auth::login(&mut c, &u.username, j["old"].as_str().unwrap_or(""), &r.ip)? else { return deny(400, "The current password isn't right") };
+            // Drop the verification session even if the proposed password fails validation.
+            c.execute("delete from pp_session where hash=$1", &[&auth::sha(&token)])?;
             if j["old"] == j["new"] { return deny(400, "Choose a password you haven't just used") }
-            let h = auth::hash_password(j["new"].as_str().unwrap_or(""))?;
+            let h = auth::hash_password(&u.username, j["new"].as_str().unwrap_or(""))?;
             c.execute("update pp_user set password=$2, must_change=false where username=$1", &[&u.username, &h])?;
             // Sign out everywhere else
-            c.execute("delete from pp_session where username=$1 and (hash=$2 or hash<>$3)", &[&u.username, &auth::sha(&token), &auth::sha(&cookie(r).unwrap_or_default())])?;
+            c.execute("delete from pp_session where username=$1 and hash<>$2", &[&u.username, &auth::sha(&cookie(r).unwrap_or_default())])?;
             app.log.audit(&u.username, &r.ip, "password-change", &u.username);
             ok()
         }

@@ -192,7 +192,7 @@ document.addEventListener('click', e => document.querySelectorAll('details.menu[
 
 function passwordForm(done) {
   const o = input('', { type: 'password', autocomplete: 'current-password', required: true }), p = input('', { type: 'password', autocomplete: 'new-password', required: true, minlength: 10 }), err = h('p', { class: 'error', role: 'alert' });
-  return h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { await api('POST', 'password', { old: o.value, new: p.value }); await done(); } catch (x) { err.textContent = x.message; } } }, field('Current password', o), field('New password', p, 'At least 10 characters'), err, h('button', { class: 'btn primary' }, 'Change password'));
+  return h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { await api('POST', 'password', { old: o.value, new: p.value }); await done(); } catch (x) { err.textContent = x.message; } } }, field('Current password', o), field('New password', p, 'Avoid common passwords and your username.'), err, h('button', { class: 'btn primary' }, 'Change password'));
 }
 function passwordBox() { const d = dialog('Change password', passwordForm(() => { d.close(); toast('Password changed. Other devices were signed out'); })); }
 async function signIn() {

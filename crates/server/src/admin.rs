@@ -175,21 +175,30 @@ pub fn nodes(c: &mut crate::db::Conn, app: &App) -> Result<Vec<J>> {
     for t in &app.cfg.topology.nodes { if !v.iter().any(|n| n["name"] == t.name.as_str()) { v.push(json!({ "name": t.name, "address": format!("{}:{}", t.host, t.port), "roles": t.roles, "up": false })) } }
     Ok(v)
 }
-fn random() -> String { auth::token()[..16].to_string() }
+fn random(name: &str) -> String {
+    // Even a one-character username must not occur in a temporary password.
+    let first = name.to_ascii_lowercase().chars().next();
+    let length = auth::policy().min_password.max(16);
+    let mut p = String::new();
+    while p.len() < length {
+        p.extend(auth::token().chars().filter(|ch| Some(*ch) != first).take(length - p.len()));
+    }
+    p
+}
 pub fn add_user(c: &mut crate::db::Conn, name: &str, first: &str, last: &str, email: &str, role: &str, pw: Option<&str>) -> Result<String> {
     if name.is_empty() || name.len() > 100 || !name.chars().all(|c| c.is_alphanumeric() || "._-@+".contains(c)) { bail!("Usernames can have letters, numbers and . _ - @ +") }
     if !matches!(role, "user" | "designer" | "admin") { bail!("The role must be user, designer or admin") }
     if c.query_opt("select 1 from pp_user where lower(username)=lower($1)", &[&name])?.is_some() { bail!("{name} already exists") }
-    let p = pw.map(Into::into).unwrap_or_else(random);
-    c.execute("insert into pp_user(username,password,first_name,last_name,email,role,must_change) values ($1,$2,$3,$4,$5,$6,$7)", &[&name, &auth::hash_password(&p)?, &first, &last, &email, &role, &pw.is_none()])?;
+    let p = pw.map(Into::into).unwrap_or_else(|| random(name));
+    c.execute("insert into pp_user(username,password,first_name,last_name,email,role,must_change) values ($1,$2,$3,$4,$5,$6,$7)", &[&name, &auth::hash_password(name, &p)?, &first, &last, &email, &role, &pw.is_none()])?;
     let grp = if role == "user" { "SYSTEM_GROUP_ROLE_APPLICATION_USERS" } else { "SYSTEM_GROUP_ROLE_DESIGNERS" };
     c.execute("insert into pp_group_member values ($1,$2,false) on conflict do nothing", &[&grp, &name])?;
     store::audit(&mut **c, "system", "user-create", name, role)?;
     Ok(p)
 }
 pub fn reset(c: &mut crate::db::Conn, name: &str, pw: Option<&str>) -> Result<String> {
-    let p = pw.map(Into::into).unwrap_or_else(random);
-    if c.execute("update pp_user set password=$2, must_change=$3 where lower(username)=lower($1)", &[&name, &auth::hash_password(&p)?, &pw.is_none()])? == 0 { bail!("There is no user named {name}") }
+    let p = pw.map(Into::into).unwrap_or_else(|| random(name));
+    if c.execute("update pp_user set password=$2, must_change=$3 where lower(username)=lower($1)", &[&name, &auth::hash_password(name, &p)?, &pw.is_none()])? == 0 { bail!("There is no user named {name}") }
     c.execute("delete from pp_session where lower(username)=lower($1)", &[&name])?;
     unlock(c, name)?;
     Ok(p)

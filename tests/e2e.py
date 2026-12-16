@@ -120,8 +120,8 @@ def main():
     r = a.cli("start"); check("node a starts", r.returncode == 0, r)
     r = b.cli("start"); check("node b joins", r.returncode == 0, r)
     r = prod.cli("start"); check("the second environment starts", r.returncode == 0, r)
-    r = a.cli("user", "add", "admin", "--role", "admin", "--password-stdin", stdin="first admin pw 1\n"); check("first administrator", r.returncode == 0, r)
-    prod.cli("user", "add", "admin", "--role", "admin", "--password-stdin", stdin="first admin pw 1\n")
+    r = a.cli("user", "add", "admin", "--role", "admin", "--password-stdin", stdin="first console pw 1\n"); check("first administrator", r.returncode == 0, r)
+    prod.cli("user", "add", "admin", "--role", "admin", "--password-stdin", stdin="first console pw 1\n")
     def key(n): r = n.cli("key", "add", "e2e", "--user", "admin"); return re.search(r"\S{30,}", r.stdout)[0]
     dk, pk = key(a), key(prod)
     short = a.cli("key", "add", "short", "--user", "admin", "--days", "2")
@@ -180,16 +180,20 @@ def main():
     pr.form(f"{DEP}/inspections", {"packageFileName": "p.zip"}, [("p.zip", evil.getvalue())]); check("paths in a ZIP can't escape", not os.path.exists("/tmp/papillon-evil.xml"))
 
     section("People and permissions")
-    adm = Client(a, "admin", "first admin pw 1"); eq("administrator signs in", adm.status, 200)
-    if adm("GET", "/suite/api/home")[0] == 403: adm("POST", "/suite/api/password", {"old": "first admin pw 1", "new": "second admin pw 2"}); adm = Client(a, "admin", "second admin pw 2")
+    adm = Client(a, "admin", "first console pw 1"); eq("administrator signs in", adm.status, 200)
+    if adm("GET", "/suite/api/home")[0] == 403: adm("POST", "/suite/api/password", {"old": "first console pw 1", "new": "second console pw 2"}); adm = Client(a, "admin", "second console pw 2")
     P = {}
+    passwords = {"ana": "long passphrase 1", "ben": "long passphrase 2", "dee": "long passphrase 3", "zed": "long passphrase 4"}
     for n, role in [("ana", "user"), ("ben", "user"), ("dee", "designer"), ("zed", "user")]:
         c, r = adm("POST", "/suite/api/admin/users", {"username": n, "firstName": n.title(), "lastName": "T", "email": f"{n}@example.com", "role": role}); assert c == 200, r
         x = Client(a, n, r["password"])
         if n == "ana": eq("a one-time password only allows changing it", x("GET", "/suite/api/home")[0], 403)
-        x("POST", "/suite/api/password", {"old": r["password"], "new": f"long password {n} 1"}); P[n] = Client(a, n, f"long password {n} 1")
+        x("POST", "/suite/api/password", {"old": r["password"], "new": passwords[n]}); P[n] = Client(a, n, passwords[n])
     ana, ben, dee, zed = (P[n] for n in ("ana", "ben", "dee", "zed"))
-    other = Client(b, "ana", "long password ana 1")
+    before_sessions = sql_one("select count(*) from pp_session where username='ana'")
+    eq("reject a password containing the username", ana("POST", "/suite/api/password", {"old":passwords["ana"], "new":"the-ANA-account"})[0], 400)
+    eq("rejection leaves sessions alone", sql_one("select count(*) from pp_session where username='ana'"), before_sessions)
+    other = Client(b, "ana", passwords["ana"])
     eq("second device is signed in", other("GET", "/suite/api/me")[0], 200)
     others = "/suite/api/logout/others"
     eq("a key cannot sign out sessions", dev("POST", others)[0], 403)
@@ -253,14 +257,14 @@ def main():
     eq("people outside the group can't see the site", zed("GET", "/suite/api/site/equipment")[0], 404)
     eq("or its Web API", zed("GET", "/suite/webapi/equipment-requests")[0], 404)
     for _ in range(12): code = Client(a, "zed", "guess").status
-    check("guessing passwords locks the account", code == 429 and Client(b, "zed", "long password zed 1").status == 429, code)
+    check("guessing passwords locks the account", code == 429 and Client(b, "zed", passwords["zed"]).status == 429, code)
     eq("sign-in history is private", dee("GET", "/suite/api/admin/logins")[0], 403)
     attempts = adm("GET", "/suite/api/admin/logins")[1]
     eq("last five attempts failed", [(x["username"], x["ok"]) for x in attempts[:5]], [("zed", False)] * 5)
     unlock = "/suite/api/admin/users/ZED/unlock"
     eq("a user cannot unlock their account", zed("POST", unlock)[0], 403)
     eq("an administrator can unlock it", adm("POST", unlock)[0], 200)
-    eq("unlock keeps the password", Client(b, "zed", "long password zed 1").status, 200)
+    eq("unlock keeps the password", Client(b, "zed", passwords["zed"]).status, 200)
     _, _, h = Client(a).raw("GET", "/suite/"); check("pages send a content security policy", "default-src 'self'" in h.get("content-security-policy", "") and h.get("x-content-type-options") == "nosniff", dict(h))
     eq("static files can't be used to read others", b"secret.key" in b"".join(Client(a).raw("GET", "/suite/static/" + x)[1] for x in ("../../conf/passwords.properties", "..%2f..%2fconf%2fpasswords.properties", "%2e%2e/conf/passwords.properties")), False)
 
@@ -323,10 +327,10 @@ def main():
     c, r = dee("POST", "/suite/api/studio/objects", {"kind": "interface", "name": "DEE_Form", "app": mine}); form = r.get("uuid"); check("and an interface in it", c == 200, r)
     c, r = dee("PUT", f"/suite/api/studio/objects/{form}", {"version": 1, "change": {"expression": 'a!textField(label: "Hi", value: ri!a)'}}); check("and can save it", c == 200, r)
     check("and sees the applications they may edit", {o["name"] for o in dee("GET", "/suite/api/studio/objects")[1] if o["kind"] == "application"} == {"Dee's app", "Equipment Requests"}, dee("GET", "/suite/api/studio/objects")[1])
-    c, r = Client(a, "ana", "long password ana 1")("PUT", f"/suite/api/studio/objects/{form}", {"version": 2, "change": {"expression": "1"}}); eq("others can't change it", c, 403)
+    c, r = Client(a, "ana", passwords["ana"])("PUT", f"/suite/api/studio/objects/{form}", {"version": 2, "change": {"expression": "1"}}); eq("others can't change it", c, 403)
 
     section("Designer's editing tools")
-    S = "/suite/api/studio/"; ana2 = Client(a, "ana", "long password ana 1")
+    S = "/suite/api/studio/"; ana2 = Client(a, "ana", passwords["ana"])
     def made(**k): c, r = dee("POST", S + "objects", {"app": mine, **k}); assert c == 200, r; return r["uuid"]
     for m, path in (("GET", "names"), ("GET", "deleted"), ("GET", "unreferenced"), ("GET", f"objects/{form}/versions/1"), ("POST", f"objects/{form}/run"), ("POST", f"objects/{form}/duplicate")): eq(f"users can't reach {m} {path.split('/')[-1]}", ana2(m, S + path, {} if m == "POST" else None)[0], 403)
     r1 = made(kind="rule", name="DEE_Twice"); c, r = dee("PUT", S + "objects/" + r1, {"version": 1, "change": {"expression": "ri!n * 2", "params": [{"name": "n", "type": "xsd:int"}]}}); check("a rule with an input is saved", c == 200, r)
@@ -893,7 +897,7 @@ def main():
     c, r = idp("POST", SC + "/Groups", {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"], "displayName": "Night Crew", "members": [{"value": "pat"}]})
     check("it makes a group", c == 201 and any(x["name"] == "Night Crew" and "pat" in [m["id"] for m in x["members"]] for x in adm("GET", "/suite/api/admin/groups")[1]), r)
     eq("but doesn't delete groups, which applications use", idp("DELETE", SC + f"/Groups/{r['id']}")[0], 405)
-    ben_ = Client(a, "ben", "long password ben 1"); assert ben_("GET", "/suite/api/home")[0] == 200
+    ben_ = Client(a, "ben", passwords["ben"]); assert ben_("GET", "/suite/api/home")[0] == 200
     c, r = idp("PATCH", SC + "/Users/pat", {"schemas": PO, "Operations": [{"op": "Replace", "path": "active", "value": "False"}]}); check("it turns someone off", c == 200 and r["active"] is False, r)
     c, r = idp("PATCH", SC + "/Users/ben", {"schemas": PO, "Operations": [{"op": "replace", "value": {"active": False}}]})
     check("which signs them out at once", c == 200 and (ben_ is None or ben_("GET", "/suite/api/home")[0] == 401), (c, r))
@@ -1000,7 +1004,7 @@ def main():
     r = a.cli("restore", TMP / "b.tar"); check("restore asks for --yes", r.returncode != 0, r)
     a.cli("stop"); b.cli("stop"); r = a.cli("restore", TMP / "b.tar", "--yes"); check("restore", r.returncode == 0, r.stdout + r.stderr); a.cli("start")
     left = len(Client(a, key=dk)("GET", "/suite/webapi/equipment-requests")[1]); eq("data is back", left, before)
-    logs = "".join(f.read_text() for n in (a, b, prod) for f in n.home.rglob("server.log")); check("no panics or passwords in the logs", "panicked" not in logs and "first admin pw" not in logs and dk not in logs, [l for l in logs.splitlines() if "panick" in l][:3])
+    logs = "".join(f.read_text() for n in (a, b, prod) for f in n.home.rglob("server.log")); check("no panics or passwords in the logs", "panicked" not in logs and "first console pw" not in logs and dk not in logs, [l for l in logs.splitlines() if "panick" in l][:3])
     check("audit log records the deployment", "deployment" in (prod.home / "logs/audit.csv").read_text())
     return a, b, prod
 
