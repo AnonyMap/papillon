@@ -66,6 +66,9 @@ def studio(g, url, tag, shot, done, network=True):
 
     # A user filter, added in Designer and used on the live record list
     g.goto(url + "/suite/design"); g.get_by_role("link", name="Equipment Requests").first.click(); g.goto(url + g.locator(".xp-card a", has_text=re.compile("^EQ Request$")).get_attribute("href"))
+    part("Record Events"); track = g.get_by_label("Track record events")
+    expect(track).not_to_be_checked(); track.check(); save(); part("Record Events"); expect(track).to_be_checked()
+    done("record event tracking is saved with the type")
     part("User Filters"); g.get_by_role("button", name="New user filter").click(); dlg().get_by_label("Name", exact=True).fill("Status"); dlg().get_by_label("Field").select_option(label="Status"); press("Add")
     keep(); expect(g.get_by_role("button", name="Status", exact=True)).to_be_visible(); shot(g, "designer-user-filter")
     g.goto(url + "/suite/sites/equipment/page/requests"); rows = g.locator("table.table tbody tr"); expect(rows.first).to_be_visible(); every = rows.count()

@@ -40,6 +40,8 @@ Opening a task doesn't reserve it. When two assignees submit separate screens, o
 
 A record type maps to a table in the `appdata` schema. Queries are built with parameters, and identifiers come only from the record type's definition. Related records load one relationship at a time.
 
+In Designer, Record Events enables a history table per record type. The setting travels in a Papillon XML processing instruction. Write Records and Delete Records (including steps run by actions) log the acting user, time and operation in the same transaction. The record view shows the latest 100 events for that key after checking row access. Disabling tracking keeps existing history. Direct SQL and data store entity writes are outside this history.
+
 ## The same design on every node
 
 Objects are cached in memory. Every save takes a revision number, and each request asks for anything newer, so a change made on one node is seen by the next request on any other.

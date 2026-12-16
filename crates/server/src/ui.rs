@@ -305,7 +305,7 @@ pub fn open(h: &PHost, src: &J) -> Result<J> {
     let (_, j) = show(h, &ctx, &scr)?;
     let id = crate::auth::token();
     h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + interval '12 hours')", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json()])?;
-    Ok(json!({ "screen": id, "revision": 0, "title": scr.title, "ui": j, "record": record_meta(h, &ctx, src, &scr.env), "vars": vars(h, &ctx, src) }))
+    Ok(json!({ "screen": id, "revision": 0, "title": scr.title, "ui": j, "record": record_meta(h, &ctx, src, &scr.env)?, "vars": vars(h, &ctx, src) }))
 }
 /// Current variables of an interface being designed, leaving out those inside rules it calls.
 fn vars(h: &PHost, ctx: &Ctx, src: &J) -> J {
@@ -317,18 +317,22 @@ fn vars(h: &PHost, ctx: &Ctx, src: &J) -> J {
     out
 }
 /// Views and actions around a record or record list, limited to what this person may use.
-fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> J {
+fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> Result<J> {
     let rt = match s(src, "kind") {
         "record" => h.reg.get(s(src, "type")),
         "page" => h.reg.named_site(s(src, "site")).and_then(|o| pages(h, &o.data["pages"]).into_iter().find(|p| p["url"] == src["page"])).and_then(|p| h.reg.get(p["target"].as_str()?)),
         _ => None,
     };
-    let Some(rt) = rt.filter(|o| o.kind == "recordType") else { return J::Null };
+    let Some(rt) = rt.filter(|o| o.kind == "recordType") else { return Ok(J::Null) };
     let list = s(src, "kind") == "page";
     let show = |e: &str| e.trim().is_empty() || ctx.run(e, env).is_ok_and(|v| v.truthy());
     let actions: Vec<J> = rt.data["actions"].as_array().into_iter().flatten().filter(|a| (a["list"] == true) == list && a["target"].as_str().and_then(|t| h.reg.get(t)).is_some_and(|o| h.can(&o) >= Level::Viewer) && show(s(a, "visible"))).map(|a| json!({ "uuid": a["uuid"], "target": a["target"], "title": if a["titleIsExpr"] == true { ctx.run(s(a, "title"), env).map(|v| v.to_text()).unwrap_or_default() } else { s(a, "title").into() } })).collect();
     let views: Vec<J> = rt.data["views"].as_array().into_iter().flatten().filter(|v| !list && show(s(v, "visible"))).map(|v| { let n = s(v, "name"); json!({ "url": v["url"], "name": ctx.run(n, env).map(|x| x.to_text()).ok().filter(|x| !x.is_empty()).unwrap_or_else(|| if n.contains("SummaryViewName") { "Summary".into() } else { s(v, "url").into() }) }) }).collect();
-    json!({ "type": rt.uuid, "actions": actions, "views": views })
+    let history = if !list && rt.data["events"] == true {
+        let id = env.get("rv", "identifier").context("Missing record identifier")?;
+        records::Table::record(&h.reg, &rt)?.history(&mut **h.c.borrow_mut(), &id.value)?
+    } else { J::Null };
+    Ok(json!({ "type": rt.uuid, "actions": actions, "views": views, "history": history }))
 }
 
 /// Handles one click or change: runs its saves, then evaluates the screen again.

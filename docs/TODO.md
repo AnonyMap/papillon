@@ -35,7 +35,7 @@ Order within a section is roughly by value.
 - [ ] Other databases as data sources (MySQL, Oracle, SQL Server)
 - [ ] Filtering on fields nested inside a data type in `a!queryEntity`
 - [ ] Stored procedures
-- [ ] Record events and change history
+- [ ] Custom record event labels and field changes in history
 - [ ] Document versions. A new upload replaces the file
 
 ## Expressions
@@ -68,7 +68,6 @@ Order within a section is roughly by value.
 - [ ] The query editor reads back a query already written, and builds a!queryEntity and aggregations too. Today it writes new a!queryRecordType calls
 - [ ] Integration bodies in several parts, and sign-in with OAuth
 - [ ] More design guidance: slow expressions beyond queries in loops
-- [ ] Record events have no editor, because they don't run yet
 - [ ] Response times and performance charts under Monitor
 - [ ] Appian's plug-ins view. It is greyed out under New
 - [ ] Portals: Appian's own export format (none was available to follow), reCAPTCHA, and file uploads for visitors

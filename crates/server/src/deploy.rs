@@ -142,7 +142,7 @@ fn tables(_app: &App, c: &mut Conn, p: &Package, log: &mut Vec<String>, user: &s
     for o in &p.objects {
         let Some(x) = reg.get(&o.uuid) else { continue };
         let found: Vec<Table> = match o.kind.as_str() { "recordType" => Table::record(&reg, &x).into_iter().collect(), "dataStore" => x.data["entities"].as_array().into_iter().flatten().filter_map(|e| Table::entity(&reg, &format!("{}@{}", e["uuid"].as_str()?, x.uuid)).ok()).collect(), _ => vec![] };
-        for t in found { ts.entry(t.name.clone()).and_modify(|h| for k in &t.cols { if !h.cols.iter().any(|y| y.column == k.column) { h.cols.push(k.clone()) } }).or_insert(t); }
+        for t in found { t.ensure_events(&mut **c)?; ts.entry(t.name.clone()).and_modify(|h| for k in &t.cols { if !h.cols.iter().any(|y| y.column == k.column) { h.cols.push(k.clone()) } }).or_insert(t); }
     }
     for t in ts.values() {
         c.batch_execute("savepoint t")?;

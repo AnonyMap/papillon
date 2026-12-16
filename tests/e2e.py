@@ -702,7 +702,7 @@ def main():
     section("Custom record fields")
     o = adm("GET", S + "objects/" + rt)[1]
     band = {"name": "costBand", "label": "Cost band", "type": "Text", "custom": True, "expr": "if(rv!record['recordType!EQ Request.fields.cost'] >= 1000, \"High\", \"Low\")"}
-    c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"fields": o["data"]["fields"] + [band]}}); check("a designer adds a custom field", c == 200, r)
+    c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"events": True, "fields": o["data"]["fields"] + [band]}}); check("a designer adds a custom field", c == 200, r)
     x = adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode()
     check("it's kept as Appian keeps one", "<isCustomField>true</isCustomField>" in x and "<fieldCalculationType>WRITE_TIME</fieldCalculationType>" in x)
     eq("a custom field needs an expression", adm("PUT", S + "objects/" + rt, {"version": adm("GET", S + "objects/" + rt)[1]["version"], "lists": {"fields": o["data"]["fields"] + [{**band, "name": "empty", "expr": ""}]}})[0], 400)
@@ -717,6 +717,23 @@ def main():
     c, r = adm("POST", "/suite/api/studio/test", {"expression": "a!queryRecordType(recordType: 'recordType!EQ Request', filters: a!queryFilter(field: 'recordType!EQ Request.fields.costBand', operator: \"=\", value: \"High\"), pagingInfo: a!pagingInfo(1, 1), fetchTotalCount: true).totalCount"})
     eq("queries filter by it", str(r.get("value")), high())
 
+    section("Record events")
+    event_id = int(sql_one("select id from appdata.eq_request where title = 'Custom field check'"))
+    def detail(who): return Screen(who, kind="record", type=rt, id=event_id)
+    def history(): return detail(adm).r["record"]["history"]
+    eq("write records logs creation", [(e["operation"], e["actor"]) for e in history()], [("Created", "admin")])
+    change = model("EQ Assign request", [("key", "Integer")], [step(0, "core.0", "Start", [1]),
+        step(1, "internal3.write_records_to_source", "Update", [2], params=[P_("RecordType", "'recordType!EQ Request'"), P_("Records", 'a!map(id: pv!key, status: "Assigned")')]), step(2, "core.1", "End", [])])
+    o = adm("GET", S + "objects/" + rt)[1]
+    act = dict(key="assign", title="Assign", target=change, context="a!map(key: rv!identifier)")
+    c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"actions": o["data"]["actions"] + [act]}}); assert c == 200, r
+    action = next(x for x in detail(adm).r["record"]["actions"] if x["target"] == change)
+    for _ in range(2):
+        x = Screen(adm, kind="start", model=change, recordType=rt, id=event_id, action=action["uuid"])
+        eq("submit a record action", x.send("Start")[0], 200)
+    eq("an unchanged write adds no history", [e["operation"] for e in history()], ["Updated", "Created"])
+    check("history records who and when", all(e["at"] and e["actor"] == "admin" for e in history()))
+
     section("Record-level security")
     o = adm("GET", S + "objects/" + rt)[1]
     cheap = "a!queryFilter(field: 'recordType!EQ Request.fields.cost', operator: \"<\", value: 1000)"
@@ -724,6 +741,8 @@ def main():
     eq("a rule must say whom it's for", adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": [{"expr": cheap}]}})[0], 400)
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": rules}}); check("an administrator sets rules", c == 200, r)
     check("they're kept with the record type", "<?papillon-row-security" in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode())
+    check("hidden records give no history", detail(ana).status != 200 and "history" not in detail(ana).r)
+    eq("a reader sees history", detail(ben).r["record"]["history"], history())
     def seen(who):
         # With every user filter cleared, as the page's defaults narrow the list
         x = Screen(who, kind="page", site="equipment", page="requests"); g = find(x.ui, lambda v: "filterChoices" in v)
