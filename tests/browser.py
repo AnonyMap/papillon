@@ -1,4 +1,4 @@
-"""Drives the demo in a real browser, as four people. tests/all.sh runs this in a container.
+"""Drives the demo in a real browser, as applicants, reviewers, designers and administrators. tests/all.sh runs this in a container.
 
 Usage: browser.py [URL] [screenshot folder]
 """
@@ -20,6 +20,110 @@ with sync_playwright() as p:
     def shot(g, n):
         if OUT: g.screenshot(path=f"{OUT}/{n}.png")
     def done(t): print("  ok   ", t)
+
+    # Common Ground. Historical projects total $42,000, of which 60% is materials.
+    visitor = b.new_page(viewport={"width": 390, "height": 844})
+    visitor.goto(URL + "/suite/portal/fund")
+    expect(visitor.get_by_role("heading", name="Make room for each other.")).to_be_visible()
+    assert visitor.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    expect(visitor.locator(".portal-root")).to_have_css("font-family", re.compile("^serif"))
+    shot(visitor, "grant-phone")
+    visitor.get_by_role("link", name="Start a proposal").click()
+    expect(visitor.get_by_label("Project name")).to_be_visible()
+    val = person("val")
+    desk = URL + "/suite/sites/grants/page/"
+    val.goto(desk + "overview")
+    expect(val.locator(".kpi")).to_have_text(["8", "5", "63%"])
+    expect(val.locator(".kpi svg")).to_have_count(3)
+    expect(val.locator('svg rect[fill="#24735E"]').first).to_be_visible()
+    expect(val.get_by_text("Materials: 25,200")).to_be_visible()
+    shot(val, "grants")
+    jo, lou = person("jo"), person("lou")
+
+    def propose(title):
+        visitor.goto(URL + "/suite/portal/fund/apply")
+        for field, value in [("Project name", title), ("Organization", "Garden club"), ("Who benefits", "Open to all"),
+                             ("Materials", "600"), ("Labor", "9401")]:
+            visitor.get_by_label(field).fill(value)
+        visitor.keyboard.press("Tab")
+        send = visitor.get_by_role("button", name="Send proposal")
+        expect(send).to_be_disabled()
+        expect(visitor.get_by_text("Keep the total", exact=False)).to_be_visible()
+        visitor.get_by_label("Labor").fill("200")
+        visitor.keyboard.press("Tab")
+        expect(visitor.get_by_text("Total requested: $800", exact=True)).to_be_visible()
+        send.click()
+        expect(visitor.get_by_text("Thank you. Your proposal is in review.")).to_be_visible()
+
+    def score(g, task, title, rating):
+        g.goto(URL + "/suite/")
+        g.get_by_role("row").filter(has_text=title).get_by_role("link", name=task).click()
+        expect(g.get_by_role("row").filter(has_text="Materials")).to_contain_text("600")
+        expect(g.get_by_role("row").filter(has_text="Labor")).to_contain_text("200")
+        g.get_by_text(rating).click()
+        g.get_by_role("button", name="Send score").click()
+        expect(g.get_by_role("heading", name="Home")).to_be_visible()
+
+    title = "Garden " + TAG
+    propose(title)
+    score(jo, "Community impact", title, "Strong")
+    val.goto(URL + "/suite/")
+    expect(val.get_by_text("Nothing is waiting for you.")).to_be_visible()
+    score(lou, "Value for money", title, "Sound")
+    val.reload()
+    val.get_by_role("link", name="Trustee decision").click()
+    expect(val.get_by_text("Impact 4/5 • Value 3/5")).to_be_visible()
+    val.get_by_role("button", name="Award grant").click()
+    expect(val.get_by_role("heading", name="Home")).to_be_visible()
+    val.goto(desk + "portfolio")
+    val.get_by_role("link", name=title).click()
+    val.get_by_text("Issue award letter").click()
+    val.get_by_role("button", name="Start", exact=True).click()
+    expect(val.get_by_role("dialog")).to_have_count(0)
+    val.reload()
+    letter = val.get_by_role("link", name="Award letter")
+    pdf = val.request.get(letter.evaluate("e => e.href"))
+    assert pdf.ok and pdf.body().startswith(b"%PDF") and ("$800 for " + title).encode().hex().upper().encode() in pdf.body()
+    expect(val.get_by_text("Issue award letter")).to_have_count(0)
+    declined = "Pier " + TAG
+    propose(declined)
+    score(lou, "Value for money", declined, "Weak")
+    score(jo, "Community impact", declined, "Strong")
+    val.goto(desk + "proposals")
+    expect(val.get_by_role("row").filter(has_text=declined)).to_contain_text("Declined")
+    val.goto(desk + "overview")
+    expect(val.locator(".kpi")).to_have_text(["10", "6", "60%"])
+    expect(val.get_by_text("All caught up.", exact=False)).to_be_visible()
+    # A paper application at the ceiling can reach the board and still be declined.
+    paper = "Market " + TAG
+    val.goto(desk + "proposals")
+    val.get_by_text("New proposal", exact=True).click()
+    for field, value in [("Project name", paper), ("Organization", "Co-op"), ("Who benefits", "Open stalls"),
+                         ("Materials", "600"), ("Labor", "9400")]:
+        val.get_by_label(field).fill(value)
+    val.keyboard.press("Tab")
+    val.get_by_role("button", name="Enter proposal").click()
+    expect(val.get_by_role("dialog")).to_have_count(0)
+    for reviewer, task in [(jo, "Community impact"), (lou, "Value for money")]:
+        reviewer.goto(desk + "overview")
+        reviewer.get_by_role("link", name=task).click()
+        expect(reviewer.get_by_role("row").filter(has_text="Labor")).to_contain_text("9400")
+        reviewer.get_by_text("Exceptional").click()
+        reviewer.get_by_role("button", name="Send score").click()
+        expect(reviewer.get_by_role("button", name="Send score")).to_have_count(0)
+    val.goto(URL + "/suite/")
+    val.get_by_role("link", name="Trustee decision").click()
+    val.get_by_role("button", name="Decline", exact=True).click()
+    expect(val.get_by_role("heading", name="Home")).to_be_visible()
+    val.goto(desk + "proposals")
+    val.get_by_placeholder("Search", exact=False).first.fill(paper)
+    val.keyboard.press("Enter")
+    val.get_by_role("link", name=paper).click()
+    expect(val.get_by_text("Co-op / $10000", exact=True)).to_be_visible()
+    expect(val.get_by_text("Declined", exact=True)).to_be_visible()
+    expect(val.get_by_text("Issue award letter")).to_have_count(0)
+    done("public grants, parallel scoring, trustee award PDF, low score and portfolio totals")
+    for g in (visitor, val, jo, lou): g.context.close()
 
     setup = person("ana")
     for value, button in [("Europe/Paris", "Cancel"), ("Asia/Tokyo", "Save"), ("", "Save")]:

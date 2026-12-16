@@ -1,8 +1,9 @@
 // Runs before Papillon's own pages in the sample: starts the back end in a worker and sends requests to it instead of the network.
-const BASE = new URL('.', import.meta.url).pathname.replace(/\/$/, ''), SERVED = new RegExp('^' + BASE + '/suite/(api|webapi|deployment-management)/'), KEY = 'papillon-sample-session';
+const BASE = new URL('.', import.meta.url).pathname.replace(/\/$/, ''), SERVED = new RegExp('^' + BASE + '/suite/(api|portal-api|webapi|deployment-management)/'), KEY = 'papillon-sample-session';
 const BC = '/suite/sites/compliance', CM = '/suite/sites/cases', PEOPLE = {
   ana: ['Ana', 'asks for equipment', '/suite/', 'Equipment Requests'], ben: ['Ben', 'approves requests', '/suite/'], dee: ['Dee', 'builds the applications', '/suite/design'], admin: ['Admin', 'runs the system', '/suite/admin'],
   carla: ['Carla', 'schedules inspections, checks fixes', BC, 'Building Compliance'], ivan: ['Ivan', 'carries out inspections', BC], sam: ['Sam', 'manages three buildings', BC], erin: ['Erin', 'reviews structural problems', BC], fred: ['Fred', 'reviews fire safety', BC],
+  val: ['Val', 'awards grants', '/suite/sites/grants', 'Common Ground'], jo: ['Jo', 'scores public benefit', '/suite/'], lou: ['Lou', 'reviews budgets', '/suite/'],
   rita: ['Rita', 'opens cases', '/suite/sites/requests', 'Case Management'], nate: ['Nate', 'works cases, North team', CM], wendy: ['Wendy', 'works cases, Maintenance', CM], maria: ['Maria', 'sets up Buildings cases', '/suite/sites/case-setup'] };
 const el = (t, p, ...c) => { const e = Object.assign(document.createElement(t), p); e.append(...c); return e; };
 
