@@ -115,6 +115,7 @@ def main():
     a, b, prod = Node("node-a", "dev"), Node("node-b", "dev"), Node("prod", "prod")
     r = a.cli("configure", "--unattended", "--set", "server.prot=1"); check("a misspelled setting is refused", r.returncode and "server.prot" in r.stderr, r)
     b.set["tasks.email"] = "false"  # exercise the environment switch on this node
+    b.set["branding.logo-requests-per-minute"] = "2"
     b.set["upload.max-mb"] = "1"
     prod.set["server.url"] = "https://apps.example.test"
     for n in (a, b, prod):
@@ -130,6 +131,12 @@ def main():
     digest = hashlib.sha256(image).hexdigest()
     eq("existing logos migrate to a hash", Client(a)("GET", "/suite/api/branding")[1], {"logoHash": digest})
     eq("the new node serves the original bytes", Client(b).raw("GET", "/suite/api/branding/logo/" + digest)[1], image)
+    logo_path = "/suite/api/branding/logo/"
+    eq("missing logos count too", Client(b).raw("GET", logo_path + "0"*64)[0], 404)
+    status, _, headers = Client(b).raw("HEAD", logo_path + digest)
+    eq("logo limit covers HEAD across hashes", (status, headers.get("retry-after")), (429, "60"))
+    eq("each node has its own logo budget", Client(a).raw("GET", logo_path + digest)[0], 200)
+    eq("portal requests have a separate budget", Client(b).raw("GET", "/suite/portal-api/absent")[0], 404)
     r = prod.cli("start"); check("the second environment starts", r.returncode == 0, r)
     r = a.cli("user", "add", "admin", "--role", "admin", "--password-stdin", stdin="first console pw 1\n"); check("first administrator", r.returncode == 0, r)
     prod.cli("user", "add", "admin", "--role", "admin", "--password-stdin", stdin="first console pw 1\n")

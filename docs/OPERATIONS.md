@@ -112,6 +112,7 @@ A published portal is open to anyone who has its address, at `/suite/portal/<add
 
 - Only administrators publish a portal or choose its account. The account must be an active basic user: if it's turned off or made a designer or administrator, the portal closes until that's fixed.
 - Give each portal an account of its own, with only the rights its pages need.
+- Public logo requests have a separate allowance of `branding.logo-requests-per-minute` per address per node (120 by default). GET and HEAD share it across all hashes, including misses. A 429 response asks clients to retry after 60 seconds.
 - Each address may make `portal.requests-per-minute` requests a minute on each node (120 by default). Behind a proxy, set `server.trusted-proxy=true` so Papillon sees visitors' addresses, not the proxy's.
 - Visitors can't upload files, pick users, or follow links into Papillon.
 
