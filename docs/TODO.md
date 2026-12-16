@@ -78,7 +78,7 @@ Order within a section is roughly by value.
 
 ## Case management
 
-- [ ] [Case management](CASES.md): cases from email, holidays in deadlines, branching on a decision, and a dashboard for managers
+- [ ] [Case management](CASES.md): cases from email, branching beyond "only when", and a dashboard for managers
 
 ## Probably never
 

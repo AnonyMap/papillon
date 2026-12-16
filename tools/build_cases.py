@@ -139,8 +139,8 @@ rule("CM_statusColor", 'a!match(\n  value: ri!status,\n  equals: "Open", then: "
      [("status", "Text")], description="Colour for a status tag", tests=[("open", {"status": '"Open"'}, '"#3D5A99"'), ("closed", {"status": '"Closed"'}, '"#1B7F5C"')])
 rule("CM_priorityColor", 'a!match(\n  value: ri!priority,\n  equals: "Urgent", then: "#7A1F1F",\n  equals: "High", then: "#B3261E",\n  equals: "Low", then: "#5D6475",\n  default: "#3D5A99"\n)',
      [("priority", "Text")], description="Colour for a priority tag", tests=[("urgent", {"priority": '"Urgent"'}, '"#7A1F1F"'), ("normal", {"priority": '"Normal"'}, '"#3D5A99"')])
-rule("CM_dueOn", "if(\n  a!isNullOrEmpty(ri!days),\n  null,\n  if(a!defaultValue(ri!businessDays, false), workday(ri!from, ri!days), ri!from + ri!days)\n)",
-     [("from", "Date"), ("days", "Integer"), ("businessDays", "Boolean")], description="When a task is due: so many days after it starts, counting only working days when the case type says so",
+rule("CM_dueOn", "if(\n  a!isNullOrEmpty(ri!days),\n  null,\n  if(a!defaultValue(ri!businessDays, false), caladddays(ri!from, ri!days), ri!from + ri!days)\n)",
+     [("from", "Date"), ("days", "Integer"), ("businessDays", "Boolean")], description="When a task is due: so many days after it starts, counting only working days of the business calendar when the case type says so",
      tests=[("calendar days", {"from": "date(2026, 12, 18)", "days": "3", "businessDays": "false"}, "date(2026, 12, 21)"),
             ("working days skip the weekend", {"from": "date(2026, 12, 18)", "days": "3", "businessDays": "true"}, "date(2026, 12, 23)"),
             ("no limit", {"from": "date(2026, 12, 18)", "days": "null", "businessDays": "true"}, "null")])
@@ -635,6 +635,53 @@ TEAM = rule("CM_TeamCases", f"""a!localVariables(
     )
   }}
 )""", kind="interface", description="Workspace: open cases routed to the person's teams, claimed or not")
+kpi = lambda label, value, color: f"""a!columnLayout(
+        contents: a!cardLayout(
+          decorativeBarPosition: "START",
+          decorativeBarColor: "{color}",
+          contents: a!richTextDisplayField(
+            labelPosition: "COLLAPSED",
+            value: {{a!richTextItem(text: "{label}", color: "SECONDARY"), char(10), a!richTextItem(text: tostring({value}), size: "LARGE", style: "STRONG")}}
+          )
+        )
+      )"""
+count = lambda filters: f"""a!queryRecordType(recordType: {R("Case")}, filters: a!queryLogicalExpression(operator: "AND", filters: {{{filters}}}), pagingInfo: a!pagingInfo(1, 1), fetchTotalCount: true).totalCount"""
+OVERVIEW = rule("CM_Overview", f"""{{
+  a!columnsLayout(
+    columns: {{
+      {kpi("Open", count(not_closed), "#3D5A99")},
+      {kpi("Nobody has claimed", count(not_closed + f', a!queryFilter(field: {C("owner")}, operator: "is null")'), "#9A5B00")},
+      {kpi("Overdue", count(not_closed + f', a!queryFilter(field: {C("nextDue")}, operator: "<", value: today())'), "#B3261E")},
+      {kpi("Closed in the last 7 days", count(f'a!queryFilter(field: {C("status")}, operator: "=", value: "Closed"), a!queryFilter(field: {C("closedAt")}, operator: ">=", value: now() - 7)'), "#1B7F5C")}
+    }}
+  ),
+  a!columnsLayout(
+    columns: {{
+      a!columnLayout(
+        contents: a!columnChartField(
+          label: "Open cases by kind",
+          data: a!recordData(recordType: {R("Case")}, filters: {not_closed}),
+          config: a!columnChartConfig(
+            primaryGrouping: a!grouping(field: 'recordType!CM Case.relationships.caseType.fields.name', alias: "kind"),
+            secondaryGrouping: a!grouping(field: {C("priority")}, alias: "priority"),
+            measures: a!measure(function: "COUNT", field: {C("id")}, label: "Cases", alias: "count")
+          ),
+          stacking: "NORMAL"
+        )
+      ),
+      a!columnLayout(
+        contents: a!pieChartField(
+          label: "Every case by status",
+          data: {R("Case")},
+          config: a!pieChartConfig(
+            primaryGrouping: a!grouping(field: {C("status")}, alias: "status"),
+            measures: a!measure(function: "COUNT", field: {C("id")}, alias: "count")
+          )
+        )
+      )
+    }}
+  )
+}}""", kind="interface", description="Workspace: how many cases are open, unclaimed, overdue and recently closed, for the teams the person can see")
 REQ_LIST = rule("CM_MyRequests", f"""{{
   a!gridField(
     label: "My requests",
@@ -731,7 +778,9 @@ NEW = model("CM New Case", "Opens a case from a form", [
     pv("typeId", "Integer", True), pv("title", "Text", True), pv("priority", "Text", True), pv("requester", "User", True),
     pv("fieldIds", "Integer?list", True), pv("values", "Text?list", True), pv("description", "Text", True)], [
     start(),
-    sub(2, "Create the case", 200, 100, [(1, "")], CREATE, [(n, f"pv!{n}") for n in ("typeId", "title", "priority", "requester", "fieldIds", "values", "description")] + [("openedBy", "pp!initiator")]),
+    sub(2, "Create the case", 200, 100, [(1, "")], CREATE, [(n, f"pv!{n}") for n in ("typeId", "title", "priority", "fieldIds", "values", "description")] + [("openedBy", "pp!initiator"),
+        # Only workers open cases for someone else; the form's read-only field isn't the guard
+        ("requester", "if(a!isUserMemberOfGroup(pp!initiator, {cons!CM_WORKERS, cons!CM_ADMINISTRATORS}), pv!requester, pp!initiator)")]),
     end(1, "Opened", 340, 100)],
     process_name='="Open case: " & pv!title',
     start_form="rule!CM_NewCaseForm(typeId: pv!typeId, title: pv!title, priority: pv!priority, requester: pv!requester, fieldIds: pv!fieldIds, values: pv!values, description: pv!description)")
@@ -1202,6 +1251,7 @@ update(NOTE, lists=dict(rowSecurity=[dict(groups=[ADMINS], expr=""), dict(groups
 # ---- Sites ----
 WS = make("site", "Case Workspace", url="cases", description="For case workers: my cases, my teams' cases, and every case I can see")
 update(WS, lists=dict(pages=[
+    dict(name="Overview", url="overview", target=OVERVIEW, targetType="interface", visible="", icon="f080"),
     dict(name="My Cases", url="my-cases", target=MY, targetType="interface", visible="", icon="f007"),
     dict(name="Team Cases", url="team-cases", target=TEAM, targetType="interface", visible="", icon="f0c0"),
     dict(name="All Cases", url="all", target=CASE, targetType="recordType", visible="", icon="f03a"),

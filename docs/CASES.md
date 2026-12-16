@@ -34,13 +34,15 @@ A walk through it:
 
 **Who sees what.** Groups under `CM Everyone`: `CM Administrators`, `CM Managers` (one group per set of categories, such as `CM Facilities`), `CM Workers` (one group per team) and `CM Requesters`. Record-level security on cases and everything belonging to them lets workers see their teams' cases and the ones they own, requesters the ones they opened or that are for them, and only shared notes. Managers set up only categories their group owns, and only administrators change fields every case shares. Being a manager doesn't open any case.
 
-**Service levels.** A step can allow a number of days. The task is due that many days after it starts, counting only working days (Monday to Friday) when the case type says so. Overdue tasks show in red in the workspace and on the case, and at the due time the team is emailed.
+**Service levels.** A step can allow a number of days. The task is due that many days after it starts, counting only working days of the business calendar (Admin console > Business calendar: weekdays, hours and holidays) when the case type says so. Overdue tasks show in red in the workspace and on the case, and at the due time the team is emailed.
+
+**Tasks that depend on a decision.** A step can say *Only when*, such as `Choose who fixes it = A contractor`. When the case gets there, the step runs only if that earlier decision had that answer; otherwise it's marked Skipped and the case moves on. In the sample, *Get a contractor quote* runs only when a contractor does the repair.
 
 **Routing rules** compare one answer with a value (is, is not, contains, is more than, is less than). They're records the control panel edits, worked out by the rule `CM_route`, rather than a decision object, so managers change them without Designer.
 
 On another Papillon server, run `papillon deploy import examples/case-management.zip`, then optionally `examples/case-management.sql` once against the same database for the sample setup. The SQL looks groups up by name. Import creates the tables' constraints (Papillon exports keep the [constraint declarations](COMPATIBILITY.md#deliberate-differences); don't assume Appian applies them). To rebuild the package, run `CASES_OUT=target/new-cases.zip tests/all.sh quick` with an unused output path.
 
-**Not yet:** cases from email, business calendars with holidays (working days are Monday to Friday), branching on a decision, and a dashboard for managers.
+**Not yet:** cases from email, branching beyond "only when", and a dashboard for managers.
 
 ## Application plan
 
