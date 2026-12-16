@@ -167,6 +167,11 @@ fill only the inputs each page lists (see OPERATIONS.md).
 
 ### Site branding
 
+Select Ocean, Grove, Plum or Slate under Branding to preview the header,
+accent and page background together. This replaces those three expressions.
+Undo restores all three in one step. Packages store the individual colours,
+so you can customise them and keep the same navigation layout.
+
 In Designer, use Display name expression and Test to try a name such as
 `"Welcome " & loggedInUser()`. Home and the site evaluate it for the viewer.
 Blank results and errors fall back to the object name. Use fixed name starts

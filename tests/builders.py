@@ -239,6 +239,22 @@ def branding(g, url):
     assert next(s["name"] for s in api(g, "GET", "home")["sites"] if s["url"] == tag).startswith("admin")
     g.reload()
     expect(g.locator(".branding-errors")).to_contain_text("six-digit colour")
+    grove = g.get_by_role("button", name="Grove", exact=True)
+    grove.click()
+    expect(g.locator(".brand-box .site")).to_have_css("background-color", "rgb(240, 247, 242)")
+    expect(g.locator(".brand-box .site-bar")).to_have_css("background-color", "rgb(24, 59, 50)")
+    expect(g.get_by_label("Accent Color", exact=True)).to_have_value("#14664D")
+    g.get_by_role("button", name="Undo", exact=True).click()
+    expect(g.get_by_label("Accent Color", exact=True)).to_have_value("oops")
+    expect(g.get_by_label("Page Background Color", exact=True)).to_have_value("#e1eef3")
+    grove.click()
+    g.keyboard.press("Control+s")
+    expect(g.locator(".ed-head .saved")).to_have_text("Version 6")
+    g.reload()
+    expect(grove).to_have_attribute("aria-pressed", "true")
+    style = api(g, "GET", "site/" + tag)["style"]
+    assert [style[k] for k in ["headerBackgroundColor","accentColor","pageBackground"]] == ["#183B32","#14664D","#F0F7F2"]
+    assert style["pageCase"] == "UPPERCASE"
 
 
 def environment(g, url):
