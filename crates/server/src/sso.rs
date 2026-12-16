@@ -1,5 +1,5 @@
 //! Signing in through an identity provider: OpenID Connect (Entra ID, Okta, Google, Keycloak and
-//! others) and LDAP directories (Active Directory, OpenLDAP). Set up in the admin console.
+//! others), SAML and LDAP directories (Active Directory, OpenLDAP). Set up in the admin console.
 //!
 //! As in Appian, each provider can have an authentication group. Its members sign in only through
 //! that provider. A provider can create accounts on first sign-in, and keep the groups it manages
@@ -63,7 +63,7 @@ pub fn password(c: &mut Conn, name: &str, pw: &str) -> Result<Pass> {
     };
     let (username, made_by): (String, Option<String>) = (user.get(0), user.get(1));
     let Some(i) = owner(c, &idps, &username, made_by.as_deref())? else { return Ok(Pass::Local) };
-    if i.kind == "oidc" { return Ok(Pass::Elsewhere(i.name.clone())) }
+    if i.kind != "ldap" { return Ok(Pass::Elsewhere(i.name.clone())) }
     let Some(found) = ldap::find(i, &username)? else { return Ok(Pass::Checked(false)) };
     Ok(Pass::Checked(ldap::check(i, &found.dn, pw)? && sync(c, i, &found.person, false).is_ok()))
 }
@@ -157,6 +157,7 @@ mod stub {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
+    pub mod saml;
     use super::*;
     use crate::http::{deny, Req, Resp};
     use std::collections::HashMap;
@@ -195,6 +196,11 @@ mod native {
     pub fn route(app: &App, r: &Req, rest: &[&str]) -> Result<Resp> {
         let mut c = app.pool.get()?;
         match rest {
+            ["saml", "metadata"] => saml::metadata(app, r),
+            ["saml", id] => Ok(saml::route(app, r, &mut c, id).unwrap_or_else(|e| {
+                app.log.audit("", &r.ip, "sign-in-failed", &format!("{e:#}"));
+                to_signin("SAML sign-in failed. Try again or ask an administrator to check the audit log")
+            })),
             ["oidc", "callback"] => Ok(finish(app, r, &mut c).unwrap_or_else(|e| { app.log.audit("", &r.ip, "sign-in-failed", &format!("{e:#}")); to_signin(&format!("{e:#}")) })),
             ["oidc", id] => {
                 let i = all(&mut c, app.cfg.get("secret.key"))?.into_iter().find(|i| i.id == *id && i.enabled && i.kind == "oidc");
@@ -222,7 +228,7 @@ mod native {
         if state.is_empty() || cookie(r, "papillon_sso").as_deref() != Some(state.as_str()) { bail!("This sign-in started in another browser, or took too long. Try again") }
         let s = c.query_opt("delete from pp_auth_state where hash=$1 and expires > now() returning idp,verifier,nonce,back", &[&auth::sha(&state)])?.context("This sign-in took too long. Try again")?;
         let (idp, verifier, nonce, back): (String, String, String, String) = (s.get(0), s.get(1), s.get(2), s.get(3));
-        let i = all(c, app.cfg.get("secret.key"))?.into_iter().find(|i| i.id == idp && i.enabled).context("That identity provider was turned off")?;
+        let i = all(c, app.cfg.get("secret.key"))?.into_iter().find(|i| i.id == idp && i.enabled && i.kind == "oidc").context("That identity provider was turned off")?;
         let d = discover(&i)?;
         let code = r.q("code").context("The identity provider sent no code")?;
         let mut form = vec![("grant_type", "authorization_code".to_string()), ("code", code), ("redirect_uri", callback(app, r)), ("code_verifier", verifier), ("client_id", i.s("clientId"))];
@@ -247,7 +253,10 @@ mod native {
         let claim = |k: &str, dflt: &str| { let n = i.s(k); let n = if n.is_empty() { dflt.to_string() } else { n }; match &claims[&n] { J::String(s) => s.clone(), J::Null => String::new(), v => v.to_string() } };
         let groups = Some(i.s("groupsClaim")).filter(|g| !g.is_empty()).map(|g| match &claims[&g] { J::Array(a) => a.iter().filter_map(|x| x.as_str().map(Into::into)).collect(), J::String(s) => vec![s.clone()], _ => vec![] });
         let p = Person { username: claim("usernameClaim", "preferred_username"), first: claim("firstNameClaim", "given_name"), last: claim("lastNameClaim", "family_name"), email: claim("emailClaim", "email"), groups };
-        let user = sync(c, &i, &p, true)?;
+        signed_in(app, r, c, &i, &p, idt, back)
+    }
+    fn signed_in(app: &App, r: &Req, c: &mut Conn, i: &Idp, p: &Person, idt: &str, back: String) -> Result<Resp> {
+        let user = sync(c, i, p, true)?;
         if user.must_change { c.execute("update pp_user set must_change=false where username=$1", &[&user.username])?; }
         let (token, _) = auth::start(c, &user, Some((&i.id, idt)))?;
         c.execute("insert into pp_login(username,ip,ok) values ($1,$2,true)", &[&user.username, &r.ip])?;
@@ -327,6 +336,7 @@ mod native {
     /// For the admin console: checks the settings, and for a directory, looks someone up.
     pub fn test(i: &Idp, username: &str, pw: &str) -> Result<String> {
         match i.kind.as_str() {
+            "saml" => saml::test(i),
             "oidc" => { let d = discover(i)?; Ok(format!("Found {}. It signs ID tokens with {}.", d["issuer"].as_str().unwrap_or(""), d["id_token_signing_alg_values_supported"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default())) }
             _ => match ldap::find(i, username)? {
                 None => Ok(format!("Connected, but there's no one called {username} under {}", i.s("baseDn"))),
@@ -339,5 +349,5 @@ mod native {
 /// What the sign-in page offers.
 pub fn options(c: &mut Conn, passwords: bool) -> Result<J> {
     let l: Vec<J> = c.query("select id,name,kind from pp_idp where enabled order by position, name", &[])?.iter().map(|r| json!({ "id": r.get::<_, String>(0), "name": r.get::<_, String>(1), "kind": r.get::<_, String>(2) })).collect();
-    Ok(json!({ "providers": l.iter().filter(|x| x["kind"] == "oidc").collect::<Vec<_>>(), "passwords": passwords || l.iter().all(|x| x["kind"] != "oidc"), "directory": l.iter().any(|x| x["kind"] == "ldap") }))
+    Ok(json!({ "providers": l.iter().filter(|x| x["kind"] != "ldap").collect::<Vec<_>>(), "passwords": passwords || l.iter().all(|x| x["kind"] == "ldap"), "directory": l.iter().any(|x| x["kind"] == "ldap") }))
 }

@@ -8,7 +8,7 @@ RUN cargo build --release --locked --bin papillon
 
 FROM docker.io/library/debian:trixie-slim
 # The client tools are for `papillon backup` and `papillon restore`. Match them to your server's major version.
-RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client-17 ca-certificates && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client-17 ca-certificates xmlsec1 && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 10001 --home-dir /var/lib/papillon --create-home papillon
 COPY --from=build /src/target/release/papillon /usr/local/bin/papillon
 COPY examples/equipment-requests.zip examples/case-management.zip examples/building-compliance.zip /usr/share/papillon/examples/

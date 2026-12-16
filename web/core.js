@@ -284,7 +284,7 @@ async function signIn() {
   const back = location.pathname + (q.size ? '?' + q : ''), form = native || o.passwords || !o.providers.length;
   if (problem) history.replaceState({}, '', back);
   const u = input('', { autocomplete: 'username', required: true, autofocus: true }), p = input('', { type: 'password', autocomplete: 'current-password', required: true }), err = h('p', { class: 'error', role: 'alert' }, problem || '');
-  const sso = o.providers.map(x => h('a', { class: 'btn wide' + (form ? '' : ' primary'), href: `/suite/auth/oidc/${encodeURIComponent(x.id)}?back=${encodeURIComponent(back)}` }, 'Sign in with ' + x.name));
+  const sso = o.providers.map(x => h('a', { class: 'btn wide' + (form ? '' : ' primary'), href: `/suite/auth/${x.kind}/${encodeURIComponent(x.id)}?back=${encodeURIComponent(back)}` }, 'Sign in with ' + x.name));
   mount(h('main', { class: 'signin' + (style['--env-bg'] ? ' branded' : ''), style }, h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { await authenticate({ username: u.value, password: p.value }); } catch (x) { err.textContent = x.message; p.value = ''; p.focus(); } } },
     h('img', { src: environmentLogo(b), alt: '', height: 56 }), h('h1', {}, b.name || 'Papillon'), sso, sso.length > 0 && form && h('p', { class: 'muted or' }, 'or'), form && [field('Username', u), field('Password', p)], err, form && h('button', { class: 'btn primary wide' }, 'Sign in'))), 'Sign in');
   if (b.name) document.title = 'Sign in · ' + b.name;

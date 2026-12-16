@@ -231,6 +231,8 @@ def main():
     section("People and permissions")
     adm = Client(a, "admin", "first console pw 1"); eq("administrator signs in", adm.status, 200)
     if adm("GET", "/suite/api/home")[0] == 403: adm("POST", "/suite/api/password", {"old": "first console pw 1", "new": "second console pw 2"}); adm = Client(a, "admin", "second console pw 2")
+    import saml
+    saml.exercise(adm, Client(a), TMP, eq, sql_one)
     P = {}
     passwords = {"ana": "long passphrase 1", "ben": "long passphrase 2", "dee": "long passphrase 3", "zed": "long passphrase 4"}
     for n, role in [("ana", "user"), ("ben", "user"), ("dee", "designer"), ("zed", "user")]:
@@ -754,6 +756,41 @@ def main():
     check("only theirs", all(x["c0"] != "Approve" for x in (q("") .get("data") or [])), q(""))
     eq("and filters on columns", q('filter: a!queryFilter(field: "c0", operator: "=", value: "Nothing like it"), ').get("totalCount"), 0)
 
+    # Test the assignment union against a private task and a shared queue.
+    group_api = "/suite/api/admin/groups/"
+    team, other_team = [adm("POST", S+"objects", {"kind":"group", "name":n})[1]["uuid"] for n in ("Review team", "Other team")]
+    assert adm("POST", group_api+team+"/members", {"id":"ben"})[0] == 200
+    review_pid = int(sql_one(f"select id from pp_process where model='{rv}'"))
+    assert sql(f"""with t as (insert into pp_task(process,token,node,name,inputs)
+        values ({review_pid},1,1,'Private review','{{}}'), ({review_pid},2,1,'Team review','{{}}')
+        returning id,name)
+        insert into pp_task_assignee select id,case when name='Team review' then 'group' else 'user' end,
+        case when name='Team review' then '{team}' else 'ben' end from t""")
+    def tasks_for(client, context):
+        return client("POST", S+"test", {"expression":f'a!queryProcessAnalytics(report:"{rep}", contextProcessModels: "{rv}", {context})'}, node=b)
+    def names_for(client, context):
+        c, out = tasks_for(client, context)
+        assert c == 200, out
+        return sorted(row["c0"] for row in out["value"]["data"])
+    user_ctx, group_ctx = 'contextUsers:"BEN"', f'contextGroups:"{team}"'
+    supervisor = "/suite/api/admin/users/ben"
+    try:
+        eq("designer cannot select a colleague", tasks_for(dee, user_ctx)[0], 400)
+        eq("designer cannot select a queue", tasks_for(dee, group_ctx)[0], 400)
+        eq("administrator sees the selected user's shared and private tasks", names_for(adm, user_ctx), ["Private review", "Team review"])
+        eq("group alone has no private tasks", names_for(adm, group_ctx), ["Team review"])
+        assert adm("PUT", supervisor, {"supervisor":"dee"})[0] == 200
+        eq("direct supervisor can select a report", names_for(dee, user_ctx), ["Private review", "Team review"])
+        eq("supervisor can see the shared queue", names_for(dee, group_ctx), ["Team review"])
+        eq("context union counts each task once", names_for(dee, user_ctx+", "+group_ctx), ["Private review", "Team review"])
+        eq("one unrelated user rejects the request", tasks_for(dee, 'contextUsers:{"ben","ana"}')[0], 400)
+        eq("supervisor cannot see another queue", tasks_for(dee, f'contextGroups:"{other_team}"')[0], 400)
+        eq("default still selects the supervisor's own tasks", names_for(dee, 'contextUsers:{}'), ["Review it"])
+    finally:
+        assert adm("PUT", supervisor, {"supervisor":""})[0] == 200
+        assert sql(f"delete from pp_task where process={review_pid} and name in ('Team review','Private review')")
+    eq("previous supervisor loses access immediately", tasks_for(dee, user_ctx)[0], 400)
+
     def save_report(settings):
         ver = dee("GET", S+"objects/"+rep)[1]["version"]
         return dee("PUT", S+"objects/"+rep, {"version":ver, "report":settings})[0]
@@ -763,11 +800,35 @@ def main():
     eq("query cannot widen a saved task filter", q('filter: a!queryFilter(field:"c1",operator:"<>",value:"EQ Review"), ')["totalCount"], 0)
     pcols = [cols[1], cols[2], dict(cols[3], expr="pp!id", name="ID")]
     eq("switch to processes and keep filters", save_report({"columns":pcols, "processes":True}), 200)
+    eq("task contexts cannot broaden process reports", tasks_for(adm, user_ctx)[0], 400)
     eq("task assignee cannot read another initiator's process", q("")["totalCount"], 0)
     report = lambda: adm("POST", S+"test", {"expression":f'a!queryProcessAnalytics(report: "{rep}")'}, node=b)[1]["value"]
     result = report()
     eq("one process with saved filters on another node", (result["totalCount"], result["data"][0]["c2"]), (1, "CHECK THE CABLES"))
     eq("process identifier matches pp!id", result["identifiers"], [result["data"][0]["c3"]])
+
+    dates = dict(startedFrom="2025-12-31", startedTo="2025-12-31", completedFrom="2026-01-01", completedTo="2026-01-01")
+    eq("reject reversed dates", save_report({"dates":dict(startedFrom="2026-01-01", startedTo="2025-12-31")}), 400)
+    eq("reject completion dates with open only", save_report({"dates":dates}), 400)
+    assert sql(f"""insert into pp_process(model,model_version,name,status,pvs,state,initiator,started_at,ended_at)
+        select '{rv}',1,'Range fixture','completed',jsonb_build_object('number',n),'{{}}','admin',
+        case when n=5003 then '2026-01-01 UTC' when n=1 then '2025-12-31 UTC' else '2025-12-31 23:59:59.999999 UTC' end::timestamptz,
+        case when n=5004 then '2026-01-02 UTC' else '2026-01-01 18:00 UTC' end::timestamptz
+        from generate_series(1,5004) n""")
+    try:
+        settings = dict(openOnly=False, dates=dates, columns=[dict(id=0,name="Number",expr="pv!number"), dict(id=1,name="Started",expr="pp!starttime")],
+                        filters=[dict(field="c1",operator="<=",value="2025-12-31")])
+        eq("save date ranges", save_report(settings), 200)
+        eq("reload date ranges", adm("GET", S+"objects/"+rep, node=b)[1]["data"]["dates"], dates)
+        def page(start, flt=""):
+            return adm("POST", S+"test", {"expression":f'a!queryProcessAnalytics(report:"{rep}",query:a!query({flt}pagingInfo:a!pagingInfo({start}, 3, a!sortInfo("c0",true))))'}, node=b)[1]["value"]
+        v = page(5001)
+        eq("both endpoints included and globally sorted beyond 5000", (v["totalCount"], [row["c0"] for row in v["data"]]), (5002, [5001,5002]))
+        eq("oldest candidate survives query filtering", page(1, 'filter:a!queryFilter(field:"c0",operator:"=",value:1), ')["totalCount"], 1)
+        eq("date between includes the last evening", page(1, 'filter:a!queryFilter(field:"c1",operator:"between",value:{date(2025,12,31),date(2025,12,31)}), ')["totalCount"], 5002)
+    finally:
+        assert sql("delete from pp_process where name='Range fixture'")
+        assert save_report(dict(openOnly=True, dates={}, columns=pcols, filters=filters)) == 200
 
     section("Process model drafts")
     o = adm("GET", f"{S}objects/{rv}")[1]; v0 = o["version"]; dm = o["model"]; dm["nodes"][1]["name"] = "Review it again"
@@ -1847,13 +1908,20 @@ def main():
     section("Case Management: cases from email")
     a.cli("user", "add", "ada", "--first-name", "Ada", "--last-name", "Test", "--email", "ada@example.org", "--group", "CM Requesters", "--password-stdin", stdin=PW + "\n")
     a.cli("user", "add", "casemail", "--first-name", "Case", "--last-name", "Mail", "--group", "CM Email Intake", "--password-stdin", stdin=PW + "\n")
-    mcfg = dict(host="127.0.0.1", port=port(), username="testuser", password="testpass", tls=False, enabled=True, model=objs["processModel", "CM Case From Email"], runAs="casemail")
+    mcfg = dict(host="127.0.0.1", port=port(), username="testuser", password="testpass", tls=False, enabled=True, model=objs["processModel", "CM Case From Email"], runAs="casemail", authservId="mx.example.org")
     with inbox(ENGINE, mcfg["port"]) as send_mail:
-        send_mail("[ROOM] Projector for Friday", [("plan.txt", b"layout")]); send_mail("Door sticks")
+        passed_mail = "mx.example.org; spf=pass smtp.mailfrom=example.org; dkim=pass; dmarc=pass header.from=example.org"
+        send_mail("[ROOM] Projector for Friday", [("plan.txt", b"layout")], [passed_mail])
+        send_mail("Door sticks")
+        send_mail("Failed check", results=[passed_mail.replace("dmarc=pass", "dmarc=fail"), passed_mail])
+        send_mail("Other gateway", results=[passed_mail.replace("mx.", "other.")])
         c, out = adm("POST", "/suite/api/admin/mailboxes", mcfg); check("a mailbox opens cases", c == 200, out)
         got = lambda t: sql_one(f"select t.name || ' ' || c.requester || ' ' || c.openedby from appdata.cm_case c join appdata.cm_case_type t on t.id=c.casetypeid where c.title='{t}'")
         eq("[ROOM] in the subject picks the type; the sender's address finds the requester", until(lambda: got("Projector for Friday"), 90), "Room booking ada casemail")
-        eq("without one, the default type", until(lambda: got("Door sticks"), 60), "Repair ada casemail")
+        for title in ("Door sticks", "Failed check", "Other gateway"):
+            eq("mailbox retains unverified case: " + title, until(lambda: got(title), 60), "Repair casemail casemail")
+        results = json.loads(sql_one("select pvs->'authenticationResults' from pp_process where name='Email: Failed check'"))
+        eq("pass flags reach the process independently", results, dict(spf=True, dkim=True, dmarc=False, fromAuthenticated=False))
         pc = sql_one("select id from appdata.cm_case where title='Projector for Friday'")
         notes = sql_one(f"select string_agg(coalesce(text, '') || ':' || (document is not null)::text, '|' order by id) from appdata.cm_note where caseid={pc}")
         check("the email and its attachment are notes", notes.startswith("From ada@example.org\n\nFirst line\nRésumé") and notes.endswith("|plan:true"), notes)

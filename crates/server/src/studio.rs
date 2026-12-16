@@ -611,7 +611,8 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
         convert(&mut cols, &conv)?;
         let processes = j["report"]["processes"].as_bool().unwrap_or(o.data["processes"] == true);
         let filters = j["report"].get("filters").unwrap_or(&o.data["filters"]);
-        let data = new::report_settings(&cols, open, processes, filters)?;
+        let dates = j["report"].get("dates").unwrap_or(&o.data["dates"]);
+        let data = new::report_settings(&cols, open, processes, filters, dates)?;
         let x = object::apply(&obj, &c)?;
         let (a, b) = (x.find("<reportData>"), x.find("</reportData>"));
         let x = match (a, b) { (Some(a), Some(b)) => format!("{}{data}{}", &x[..a], &x[b + "</reportData>".len()..]), _ => bail!("This report has no report data to change") };

@@ -266,12 +266,14 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("POST", ["idps"]) | ("PUT", ["idps", _]) => {
             let j = r.json()?;
             let kind = j["kind"].as_str().unwrap_or("");
-            if !matches!(kind, "oidc" | "ldap") { bail!("Choose OpenID Connect or LDAP") }
+            if !matches!(kind, "oidc" | "ldap" | "saml") { bail!("Choose OpenID Connect, SAML or LDAP") }
             let name = j["name"].as_str().unwrap_or("").trim().to_string();
             if name.is_empty() { bail!("Give it a name. People see it on the sign-in page") }
             let cfg = j["config"].clone();
             let s = |k: &str| cfg[k].as_str().unwrap_or("").trim().to_string();
             if kind == "oidc" && (s("issuer").is_empty() || s("clientId").is_empty()) { bail!("An OpenID provider needs its issuer address and a client ID") }
+            #[cfg(not(target_arch = "wasm32"))]
+            if kind == "saml" { crate::sso::saml::validate(&cfg)?; }
             if kind == "ldap" && (s("url").is_empty() || s("baseDn").is_empty()) { bail!("A directory needs its address and where to look for people") }
             if !s("filter").is_empty() && !s("filter").contains("{username}") { bail!("The filter must contain {{username}}") }
             for k in ["adminGroups", "designerGroups"] { if !cfg[k].is_null() && !cfg[k].is_array() { bail!("{k} must be a list of group names") } }

@@ -1852,6 +1852,7 @@ dependencies = [
  "chrono",
  "clap",
  "data-encoding",
+ "flate2",
  "hostname",
  "http",
  "imap",

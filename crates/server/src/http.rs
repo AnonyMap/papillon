@@ -105,7 +105,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         ["suite", "api", "branding"] if get => return Ok(Resp::json(admin::branding(&mut app.pool.get()?)?)),
         ["suite", "api", "login", "options"] if get => return Ok(Resp::json(crate::sso::options(&mut app.pool.get()?, app.cfg.on("login.passwords"))?)),
         #[cfg(not(target_arch = "wasm32"))]
-        ["suite", "auth", rest @ ..] if get => return crate::sso::route(app, r, rest),
+        ["suite", "auth", rest @ ..] if get || (r.method == Method::POST && rest == ["saml", "acs"]) => return crate::sso::route(app, r, rest),
         ["suite", "deployment-management", v, rest @ ..] => return deployments(app, r, v, rest),
         ["suite", "webapi", rest @ ..] => return web_api(app, r, &rest.join("/")),
         ["suite", "scim", "v2", rest @ ..] => return crate::scim::route(app, r, rest),

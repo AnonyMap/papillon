@@ -33,6 +33,7 @@ sha2 = "0.10"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 axum = { version = "0.8", features = ["multipart"] }
 ring = "0.17"
+flate2 = "1"
 url = "2"
 rusty-s3 = { version = "0.12", default-features = false, features = ["rustcrypto"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }

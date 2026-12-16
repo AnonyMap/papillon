@@ -31,7 +31,7 @@ pub fn route(app: &App, r: &Req, u: &auth::User, path: &[&str], c: &mut Conn) ->
         ("GET", []) => {
             let models: Vec<_> = app.store.fresh(c)?.of("processModel").iter().map(|o| json!({"id":o.uuid,"name":o.name})).collect();
             let boxes: Vec<serde_json::Value> = c.query("select jsonb_build_object('id',id,'host',host,'port',port,'tls',tls,'username',username,
-                'model',model,'runAs',run_as,'enabled',enabled,'checked',checked,'error',error,'lastUid',last_uid) from pp_mailbox order by host,username", &[])?
+                'model',model,'runAs',run_as,'enabled',enabled,'checked',checked,'error',error,'lastUid',last_uid,'authservId',authserv_id) from pp_mailbox order by host,username", &[])?
                 .iter().map(|r| r.get(0)).collect();
             return Ok(Resp::json(json!({"mailboxes": boxes, "models": models})))
         }
@@ -41,13 +41,15 @@ pub fn route(app: &App, r: &Req, u: &auth::User, path: &[&str], c: &mut Conn) ->
             let (model, name) = (get("model"), get("runAs"));
             let (user, _) = target(app, c, model, name)?;
             let enabled = j["enabled"].as_bool().context("Choose whether to poll")?;
+            let verifier = get("authservId");
+            ensure!(verifier.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)), "Use the mail server's Authentication-Results identifier");
             let pw = j["password"].as_str().unwrap_or("");
             ensure!(!pw.contains(['\r','\n','\0']), "Invalid password");
             let secret = (!pw.is_empty()).then(|| auth::encrypt(app.cfg.get("secret.key"), pw)).transpose()?;
             if let [id] = path {
                 // A saved password and UID cursor belong to one endpoint only.
-                ensure!(c.execute("update pp_mailbox set secret=coalesce($2,secret),model=$3,run_as=$4,enabled=$5,
-                    due=now(),revision=revision+1,error=null,checked=null where id=$1", &[id,&secret,&model,&user.username,&enabled])? == 1, "Mailbox no longer exists");
+                ensure!(c.execute("update pp_mailbox set secret=coalesce($2,secret),model=$3,run_as=$4,enabled=$5,authserv_id=$6,
+                    due=now(),revision=revision+1,error=null,checked=null where id=$1", &[id,&secret,&model,&user.username,&enabled,&verifier])? == 1, "Mailbox no longer exists");
                 note("mailbox.change", id);
             } else {
                 let host = get("host").to_ascii_lowercase();
@@ -58,8 +60,8 @@ pub fn route(app: &App, r: &Req, u: &auth::User, path: &[&str], c: &mut Conn) ->
                 ensure!(tls || host.parse::<IpAddr>().is_ok_and(|a| a.is_loopback()), "Use TLS except on a loopback address");
                 let id = uuid::Uuid::new_v4().to_string();
                 let secret = secret.context("Enter the mailbox password")?;
-                ensure!(c.execute("insert into pp_mailbox(id,host,port,tls,username,secret,model,run_as,enabled)
-                    values($1,$2,$3,$4,$5,$6,$7,$8,$9) on conflict do nothing", &[&id,&host,&port,&tls,&login,&secret,&model,&user.username,&enabled])? == 1, "That mailbox is already configured");
+                ensure!(c.execute("insert into pp_mailbox(id,host,port,tls,username,secret,model,run_as,enabled,authserv_id)
+                    values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) on conflict do nothing", &[&id,&host,&port,&tls,&login,&secret,&model,&user.username,&enabled,&verifier])? == 1, "That mailbox is already configured");
                 note("mailbox.add", &id);
                 return Ok(Resp::json(json!({"id": id})))
             }
@@ -87,7 +89,7 @@ pub fn worker(app: &App) {
 fn work(app: &App) -> Result<bool> {
     let Some(row) = app.pool.get()?.query_opt("update pp_mailbox set due=now()+interval '1 minute',revision=revision+1
         where id=(select id from pp_mailbox where enabled and due<=now() order by due limit 1 for update skip locked)
-        returning id,revision,host,port,tls,username,secret,model,run_as,validity,last_uid", &[])? else { return Ok(false) };
+        returning id,revision,host,port,tls,username,secret,model,run_as,validity,last_uid,authserv_id", &[])? else { return Ok(false) };
     let (id, rev): (&str, i64) = (row.get(0), row.get(1));
     // Only publish fixed messages. IMAP errors can quote credentials or message contents.
     let error = poll(app, &row).err().map(|e| e.to_string());
@@ -184,12 +186,82 @@ fn deliver(app: &App, row: &postgres::Row, validity: i64, uid: i64, raw: &[u8]) 
     }
     let sender = mail.from().and_then(|a| a.first()).and_then(|a| a.address()).unwrap_or_default();
     let text = |v: &str| Value::text(v.replace('\0', ""));
-    let inputs = Fields::from([
+    let mut inputs = Fields::from([
         ("sender".into(), text(sender)),
         ("subject".into(), text(mail.subject().unwrap_or_default())),
         ("body".into(), text(&mail.body_text(0).unwrap_or_default())),
         ("attachments".into(), Value::list(docs)),
     ]);
+    if o.model()?.pvs.iter().any(|p| p.parameter && p.name.eq_ignore_ascii_case("authenticationResults")) {
+        let results = authentication_results(&mail, row.get(11), sender);
+        inputs.insert("authenticationResults".into(), Value::from_json(&results));
+    }
     proc::start(&h, &o, &inputs, None)?;
     h.commit()
+}
+
+// Read only the topmost result. The configured gateway must remove inbound
+// claims bearing its own ID. Never search lower headers for a better result.
+fn authentication_results(mail: &mail_parser::Message, trusted: &str, sender: &str) -> serde_json::Value {
+    let empty = json!({"spf":false,"dkim":false,"dmarc":false,"fromAuthenticated":false});
+    if trusted.is_empty() { return empty }
+    // header_raw searches in reverse order. Select the first field before
+    // decoding so a malformed first value cannot expose a lower one.
+    let Some(h) = mail.headers().iter().find(|h| h.name.as_str().eq_ignore_ascii_case("Authentication-Results")) else { return empty };
+    let Ok(raw) = std::str::from_utf8(&mail.raw_message[h.offset_start as usize..h.offset_end as usize]) else { return empty };
+    // Semicolons inside comments or quoted properties do not start checks.
+    let mut clean = String::new();
+    let (mut depth, mut quoted, mut escaped) = (0, false, false);
+    for ch in raw.chars() {
+        if escaped { escaped = false; continue }
+        match ch {
+            '\\' if quoted || depth > 0 => escaped = true,
+            '"' if depth == 0 => { quoted = !quoted; clean.push('"'); }
+            '(' if !quoted => { depth += 1; clean.push(' '); }
+            ')' if !quoted && depth > 0 => depth -= 1,
+            ')' if !quoted => return empty,
+            _ if depth == 0 && !quoted => clean.push(ch.to_ascii_lowercase()),
+            _ => (),
+        }
+    }
+    if depth != 0 || quoted { return empty }
+    let mut parts = clean.split(';');
+    if !parts.next().unwrap_or("").trim().eq_ignore_ascii_case(trusted) { return empty }
+    let (mut spf, mut dkim, mut dmarc, mut aligned) = (false, false, None, false);
+    for part in parts {
+        let Some((method, value)) = part.split_once('=') else { continue };
+        let mut tokens = value.split_ascii_whitespace();
+        let pass = tokens.next() == Some("pass");
+        match method.trim() {
+            "spf" => spf |= pass,
+            "dkim" => dkim |= pass,
+            "dmarc" => {
+                if dmarc.replace(pass).is_some() { return empty }
+                let mut domains = tokens.filter_map(|v| v.strip_prefix("header.from="));
+                if let (Some(domain), Some((_, from))) = (domains.next(), sender.rsplit_once('@')) {
+                    aligned = !domain.is_empty() && domain.eq_ignore_ascii_case(from) && domains.next().is_none();
+                }
+            }
+            _ => (),
+        }
+    }
+    let single = mail.headers().iter().filter(|h| h.name.as_str().eq_ignore_ascii_case("From")).count() == 1
+        && mail.from().is_some_and(|from| from.iter().count() == 1);
+    let dmarc = dmarc.unwrap_or(false);
+    json!({"spf":spf,"dkim":dkim,"dmarc":dmarc,"fromAuthenticated":dmarc && aligned && single})
+}
+
+#[test]
+fn trusted_from_domain() {
+    let conflict = b"From: a@example.org\r\nAuthentication-Results: mx; dmarc=fail\r\nAuthentication-Results: mx; dmarc=pass header.from=example.org\r\n\r\n";
+    let message = MessageParser::default().parse(conflict).unwrap();
+    assert_eq!(authentication_results(&message, "mx", "a@example.org")["dmarc"], false);
+    let raw = b"From: a@example.org\r\nAuthentication-Results: mx; SPF = pass;\r\n DKIM=pass; dmarc=pass (policy) header.from=example.org\r\n\r\nbody";
+    let mail = MessageParser::default().parse(raw).unwrap();
+    assert_eq!(authentication_results(&mail, "MX", "a@example.org")["fromAuthenticated"], true);
+    for (id, sender) in [("", "a@example.org"), ("other", "a@example.org"), ("mx", "a@other.org")] {
+        assert_eq!(authentication_results(&mail, id, sender)["fromAuthenticated"], false);
+    }
+    let mail = MessageParser::default().parse(b"From: a@example.org\r\nAuthentication-Results: mx; spf=pass (x; dmarc=pass header.from=example.org )\r\n\r\n").unwrap();
+    assert_eq!(authentication_results(&mail, "mx", "a@example.org")["fromAuthenticated"], false);
 }
