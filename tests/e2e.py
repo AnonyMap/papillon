@@ -468,6 +468,20 @@ def main():
     S = "/suite/api/studio/"; ana2 = Client(a, "ana", passwords["ana"])
     def made(**k): c, r = dee("POST", S + "objects", {"app": mine, **k}); assert c == 200, r; return r["uuid"]
     for m, path in (("GET", "names"), ("GET", "deleted"), ("GET", "unreferenced"), ("GET", f"objects/{form}/versions/1"), ("POST", f"objects/{form}/run"), ("POST", f"objects/{form}/duplicate")): eq(f"users can't reach {m} {path.split('/')[-1]}", ana2(m, S + path, {} if m == "POST" else None)[0], 403)
+    section("Rule-backed records")
+    source = made(kind="rule", name="DEE_Catalog", params=[dict(name=n, type="Variant") for n in ["filters","pagingInfo","identifier","searchText"]],
+        expression='''todatasubset(if(a!isNullOrEmpty(ri!filters),
+          {a!map(id:1,title:"Lamp"),a!map(id:2,title:"Desk")}, {a!map(id:2,title:"Desk")}),ri!pagingInfo)''')
+    catalog = made(kind="recordType", name="DEE Catalog", sourceRule=source)
+    page = Screen(dee, kind="recordList", type=catalog)
+    check("rule supplies the list and links", page.status == 200 and "Lamp" in page.text() and "Desk" in page.text() and "recordLink" in page.text(), page.r)
+    eq("rule supplies a single record", Screen(dee, kind="record", type=catalog, id=2).r.get("title"), "Desk")
+    check("wrong key from a rule never opens", Screen(dee, kind="record", type=catalog, id=7).status >= 400)
+    for paging, flt in [('2,1', ''), ('1,1', '''filters:a!queryFilter(field:'recordType!DEE Catalog.fields.id',operator:"=",value:2),''')]:
+        c,r = dee("POST", S+"test", dict(expression=f"""a!queryRecordType(recordType:'recordType!DEE Catalog',{flt}pagingInfo:a!pagingInfo({paging})).identifiers"""))
+        check("source handles paging and filters", c == 200 and r["value"] == [2], r)
+    eq("rule source made no table", sql_one("select count(*) from pg_tables where schemaname='appdata' and tablename like '%catalog%'"), "0")
+
     brand = S + "objects/" + made(kind="site", name="DEE Welcome", url="dee-welcome")
     fields = {"isStaticDisplayName":"false", "displayName":'loggedInUser() & rand()', "accentColorExpr":'if(loggedInUser() = "dee", "#112233", "#abcdef")'}
     assert dee("PUT", brand, {"version":1, "change":{"fields":fields}})[0] == 200

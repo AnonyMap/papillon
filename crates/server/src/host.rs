@@ -19,15 +19,15 @@ type R<T> = Result<T, ExprError>;
 fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
 fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 
-pub struct PHost<'a> { pub app: &'a App, pub c: Rc<RefCell<Conn>>, pub reg: Arc<Registry>, pub current: Arc<Registry>, pub user: User, pub pid: Cell<i64>, pub portal_screen: RefCell<Option<String>>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, calendar: RefCell<std::collections::HashMap<String, Arc<Calendar>>> }
+pub struct PHost<'a> { pub app: &'a App, pub c: Rc<RefCell<Conn>>, pub reg: Arc<Registry>, pub current: Arc<Registry>, pub user: User, pub pid: Cell<i64>, pub portal_screen: RefCell<Option<String>>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, in_source: Cell<bool>, calendar: RefCell<std::collections::HashMap<String, Arc<Calendar>>> }
 impl<'a> PHost<'a> {
-    pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: Rc::new(RefCell::new(c)), current: reg.clone(), reg, user, pid: Cell::new(0), portal_screen: RefCell::new(None), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), calendar: Default::default() }) }
+    pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: Rc::new(RefCell::new(c)), current: reg.clone(), reg, user, pid: Cell::new(0), portal_screen: RefCell::new(None), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), in_source: Cell::new(false), calendar: Default::default() }) }
     // Share the transaction, never cached permissions. A nested process starts
     // against the current registry even when its caller uses old data types.
     pub fn scoped(&self, reg: Arc<Registry>, user: User) -> Self {
         Self { app: self.app, c: self.c.clone(), reg, current: self.current.clone(), user,
             pid: self.pid.clone(), portal_screen: self.portal_screen.clone(), tx: self.tx.clone(), depth: self.depth.clone(),
-            guards: Default::default(), guarding: Cell::new(false), calendar: Default::default() }
+            guards: Default::default(), guarding: Cell::new(false), in_source: Cell::new(false), calendar: Default::default() }
     }
     /// What record-level security lets this person see. Administrators see every record.
     pub fn guards(&self) -> R<Arc<records::Guards>> {
@@ -82,11 +82,84 @@ impl<'a> PHost<'a> {
     }
     /// The table behind a record type, after checking this person may use it.
     pub fn record_table(&self, v: &Value) -> R<Table> {
+        Table::record(&self.reg, &self.readable_record(v)?)
+    }
+    pub fn readable_record(&self, v: &Value) -> R<Obj> {
         let id = if let Value::Obj(o) = v { o.id.clone() } else { v.to_text() };
         let o = self.reg.get(id.split('/').next().unwrap_or("")).filter(|o| o.kind == "recordType").ok_or_else(|| ExprError::new("Choose a record type"))?;
         if level(&self.reg, &self.user, &o) < Level::Viewer { return err(format!("You don't have permission to see {}", o.name)) }
         if o.data["recordSecurity"] == true && o.data["rowSecurity"].as_array().is_none_or(|a| a.is_empty()) && !self.user.admin() && !self.app.cfg.on("records.allow-unenforced-row-security") { return err(format!("{} has record-level security rules that Papillon can't apply yet, so only administrators can see its records", o.name)) }
-        Table::record(&self.reg, &o)
+        Ok(o)
+    }
+    // Let the source page the result. Keep field references usable by rules
+    // forwarding filters and sorts to a different type or to todatasubset.
+    fn rule_page(&self, t: &Table, id: &str, q: &Fields) -> R<QueryResult> {
+        fn names(t: &Table, v: &Value) -> R<Value> {
+            Ok(match v {
+                Value::Obj(f) if f.kind == "recordField" => {
+                    let Some((root, field)) = f.id.split_once('/') else { return err("Invalid source field") };
+                    if root != t.id { return err("Choose a field on this record type") }
+                    Value::text(&t.col(field)?.name)
+                }
+                Value::List(v) => Value::list(v.iter().map(|x| names(t, x)).collect::<R<_>>()?),
+                Value::Map(m) => Value::map(m.iter().map(|(k, x)| Ok((k.clone(), names(t, x)?))).collect::<R<_>>()?),
+                _ => v.clone(),
+            })
+        }
+        if self.in_source.replace(true) { return err("A record source cannot query another rule-backed source") }
+        let result = (|| {
+            let rule = self.reg.get(id).filter(|r| r.kind == "rule" && self.can(r) >= Level::Viewer)
+                .and_then(|r| r.rule()).ok_or_else(|| ExprError::new("The expression source rule is unavailable"))?;
+            let key = t.cols.iter().find(|c| c.key).ok_or_else(|| ExprError::new("The source needs a primary key"))?;
+            if arg(q, "fields").field("#t").is_some_and(|v| v.to_text() == "aggregationFields") || t.cols.iter().any(|c| c.calc.is_some()) {
+                return err("Rule-backed records don't support aggregations or calculated fields")
+            }
+            let identifier = arg(q, "identifier");
+            if q.contains_key("identifier") && identifier.is_empty() { return err("Choose a record identifier") }
+            let p = arg(q, "pagingInfo");
+            let start = p.field("startIndex").and_then(Value::int).unwrap_or(1).max(1);
+            let batch = if !identifier.is_null() { 1 } else { p.field("batchSize").and_then(Value::int).unwrap_or(50) };
+            let limit = if batch < 0 { 10000 } else { batch.min(10000) };
+            let sort = p.field("sort").cloned().unwrap_or(Value::Null);
+            let paging = Value::map([("startIndex".into(), Value::Int(start)), ("batchSize".into(), Value::Int(limit)), ("sort".into(), names(t, &sort)?)].into());
+            let filters = names(t, arg(q, "filters"))?;
+            let accepts = |k: &str| rule.params.iter().any(|(name, _)| name.eq_ignore_ascii_case(k));
+            if !filters.is_empty() && !accepts("filters") && (identifier.is_null() || !accepts("identifier")) {
+                return err("The source rule needs a filters input")
+            }
+            if !arg(q, "searchText").is_empty() && !accepts("searchText") { return err("The source rule needs a searchText input") }
+            let args = rule.params.iter().map(|(k, _)| match k.to_lowercase().as_str() {
+                "paginginfo" => paging.clone(), "filters" => filters.clone(),
+                "identifier" | "searchtext" | "fetchtotalcount" => arg(q, k).clone(),
+                _ => Value::Null,
+            }).collect();
+            let func = Value::Func(Arc::new(papillon_expr::eval::Closure::Rule(rule.uuid.clone())));
+            let result = Ctx::new(self).apply(&func, args, &Env::root())?;
+            let data = result.field("data").ok_or_else(|| ExprError::new("Return a data subset with data and totalCount"))?.items();
+            let total = result.field("totalCount").and_then(Value::int).filter(|n| *n >= 0)
+                .ok_or_else(|| ExprError::new("The source needs a nonnegative totalCount"))?;
+            if data.len() as i64 > limit || (!data.is_empty() && total.saturating_sub(start - 1) < data.len() as i64)
+                || result.field("startIndex").and_then(Value::int).is_some_and(|n| n != start) {
+                return err("The source returned the wrong page size, start or count")
+            }
+            let (mut rows, mut ids) = (vec![], vec![]);
+            let mut seen = std::collections::HashSet::new();
+            for item in data {
+                let mut fields = Fields::new();
+                for col in &t.cols {
+                    let v = item.field(&col.column).or_else(|| item.field(&col.name)).unwrap_or(&Value::Null);
+                    fields.insert(col.name.clone(), v.cast(&col.ty)?);
+                }
+                let k = &fields[&key.name];
+                if k.is_empty() || !seen.insert(k.to_text()) { return err("Each source row needs a distinct key") }
+                if !identifier.is_null() && k.to_text() != identifier.to_text() { return err("The source returned a different record") }
+                ids.push(k.clone());
+                rows.push(Value::Typed(Arc::from(t.id.as_str()), Arc::new(fields)));
+            }
+            Ok(QueryResult { rows, ids, total, start, batch, sort })
+        })();
+        self.in_source.set(false);
+        result
     }
     fn entity(&self, v: &Value) -> R<Table> { let Value::Obj(o) = v else { return err("Choose a data store entity") };
         let ds = self.reg.get(o.id.split_once('@').map_or("", |x| x.1)).ok_or_else(|| ExprError::new("This data store isn't here"))?;
@@ -524,7 +597,7 @@ impl Host for PHost<'_> {
             // A filter on a field offers the values that field has
             let path = format!("{rt}/{}", f["field"].as_str().unwrap_or(""));
             let Some((_, rels, Some(fld))) = self.reg.field(&path) else { continue };
-            let owner = match rels.last() { Some(r) => match self.reg.get(r["target"].as_str().unwrap_or("")) { Some(t) => records::Table::record(&self.reg, &t)?, None => continue }, None => records::Table::record(&self.reg, &o)? };
+            let owner = match rels.last() { Some(r) => match self.reg.get(r["target"].as_str().unwrap_or("")) { Some(t) => records::Table::record(&self.reg, &t)?, None => continue }, None => Table::shape(&self.reg, &o)? };
             let Ok(col) = owner.col(fld["uuid"].as_str().unwrap_or("")) else { continue };
             let label = f["label"].as_str().map(str::trim).filter(|l| !l.is_empty()).map(|l| ctx.run(l, &Env::root())).transpose()?.unwrap_or_else(|| Value::text(fld["label"].as_str().filter(|l| !l.is_empty()).or(fld["name"].as_str()).unwrap_or("")));
             // Dates are chosen as a range, not from a list of every date
@@ -534,7 +607,13 @@ impl Host for PHost<'_> {
                 continue;
             }
             let g = self.guards()?;
-            let vals: Vec<String> = records::distinct(&mut **self.c.borrow_mut(), &self.reg, &owner, col, &g)?;
+            let vals: Vec<String> = if Table::source_rule(&o).is_some() {
+                let page = m(vec![("startIndex", Value::Int(1)), ("batchSize", Value::Int(10000))]);
+                let args = [("recordType".into(), Value::obj("recordType", rt)), ("pagingInfo".into(), page)].into();
+                let data = self.query("queryrecordtype", &args)?;
+                if data.total > data.rows.len() as i64 { return err("Use an expression filter with explicit options for this large source") }
+                data.rows.iter().filter_map(|r| r.field(&col.name)).filter(|v| !v.is_null()).map(Value::to_text).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+            } else { records::distinct(&mut **self.c.borrow_mut(), &self.reg, &owner, col, &g)? };
             let default: Vec<Value> = match f["default"].as_str().map(str::trim).filter(|d| !d.is_empty()) { Some(d) => ctx.run(d, &Env::root())?.items().iter().map(|x| Value::text(x.to_text())).filter(|x| vals.contains(&x.to_text())).collect(), None => vec![] };
             let opts: Vec<Value> = vals.iter().map(|x| m(vec![("id", Value::text(x)), ("label", Value::text(x)), ("filter", m(vec![("#t", Value::text("queryFilter")), ("field", Value::obj("recordField", &path)), ("operator", Value::text("=")), ("value", Value::text(x))]))])).collect();
             out.push(m(vec![("id", Value::text(id)), ("label", label), ("multiple", Value::Bool(f["multiple"] == true)), ("options", Value::list(opts)), ("default", Value::list(default))]));
@@ -579,7 +658,8 @@ impl Host for PHost<'_> {
         self.step(|| {
             if kind == "queryprocessanalytics" { return self.process_report(a) }
             if kind == "queryentity" { let t = self.entity(arg(a, "entity"))?; let q = arg(a, "query").fields().cloned().unwrap_or_default(); return records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &records::Guards::new(), self) }
-            let t = self.record_table(arg(a, "recordType"))?;
+            let o = self.readable_record(arg(a, "recordType"))?;
+            let t = Table::shape(&self.reg, &o)?;
             let mut q = a.clone();
             if kind == "queryrecordbyidentifier" {
                 let k = t.cols.iter().find(|c| c.key).ok_or_else(|| ExprError::new("This record type has no primary key"))?;
@@ -587,6 +667,10 @@ impl Host for PHost<'_> {
                 q.insert("filters".into(), Value::map(f));
             }
             let g = self.guards()?;
+            if let Some(id) = Table::source_rule(&o) {
+                if g.contains_key(&o.uuid) { return err("A rule-backed source cannot enforce this row restriction") }
+                return self.rule_page(&t, id, &q)
+            }
             records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &g, &Reader(self, self.now()))
         })
     }

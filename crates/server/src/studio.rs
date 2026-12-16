@@ -446,9 +446,16 @@ pub fn create(h: &PHost, j: &J) -> Result<String> {
         "processModel" => { let (u, x) = papillon_process::blank(name, desc, s("parent")); let p = format!("processModel/{u}.xml"); (u, p, x) }
         "recordType" => {
             let table: String = s("table").chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
-            if table.is_empty() { bail!("Name the database table") }
-            let (u, p, x) = lists::record_type(name, s("plural"), desc, &table);
-            let mut f = if j["importTable"] == true {
+            let rule = s("sourceRule");
+            let (u, p, x) = if !rule.is_empty() {
+                let r = need(h, rule, Level::Viewer)?;
+                if r.kind != "rule" || j["importTable"] == true { bail!("Choose an expression rule as the only source") }
+                lists::expression_record(name, s("plural"), desc, &r.uuid, &r.name)
+            } else {
+                if table.is_empty() { bail!("Name the database table") }
+                lists::record_type(name, s("plural"), desc, &table)
+            };
+            let mut f = if !rule.is_empty() { j["fields"].clone() } else if j["importTable"] == true {
                 if table != s("table") { bail!("Choose an existing table by its exact name") }
                 let fields = table_fields(h, &table, true)?;
                 if !j["fields"].is_null() && fields != j["fields"] { bail!("The table changed. Choose it again to review its fields") }

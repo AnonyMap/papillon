@@ -9,6 +9,15 @@ fn or<'a>(a: &'a str, b: &'a str) -> &'a str { if a.is_empty() { b } else { a } 
 
 /// A new record type backed by a table, with no fields yet. `update` adds them.
 pub fn record_type(name: &str, plural: &str, description: &str, table: &str) -> (String, String, String) {
+    record_source(name, plural, description, &format!("{table}@jdbc/Appian"), "RDBMS_TABLE", table)
+}
+
+pub const RULE_SOURCE: &str = "urn:appian:record:source:expression:";
+pub fn expression_record(name: &str, plural: &str, description: &str, rule: &str, label: &str) -> (String, String, String) {
+    record_source(name, plural, description, &format!("{RULE_SOURCE}{rule}"), "EXPRESSION", label)
+}
+
+fn record_source(name: &str, plural: &str, description: &str, source: &str, kind: &str, label: &str) -> (String, String, String) {
     let (u, v) = (id(), id());
     let e = esc;
     (u.clone(), format!("recordType/{u}.xml"), format!("{HEAD}<recordTypeHaul xmlns:a=\"http://www.appian.com/ae/types/2009\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">
@@ -25,8 +34,8 @@ pub fn record_type(name: &str, plural: &str, description: &str, table: &str) -> 
     <a:layoutType>GRID</a:layoutType>
     <a:isExportable>true</a:isExportable>
     <a:sourceConfiguration>
-      <sourceUuid>{}@jdbc/Appian</sourceUuid>
-      <sourceType>RDBMS_TABLE</sourceType>
+      <sourceUuid>{}</sourceUuid>
+      <sourceType>{kind}</sourceType>
       <sourceSubType>NONE</sourceSubType>
       <friendlyName>{}</friendlyName>
       <sourceFilterExpr/>
@@ -49,7 +58,7 @@ pub fn record_type(name: &str, plural: &str, description: &str, table: &str) -> 
     <historyInfo versionUuid=\"{v}\"/>
   </history>
 </recordTypeHaul>
-", esc_attr(name), e(or(plural, name)), e(description), &u[..6], e(table), e(table), id()))
+", esc_attr(name), e(or(plural, name)), e(description), &u[..6], e(source), e(label), id()))
 }
 
 fn field(f: &J) -> String {

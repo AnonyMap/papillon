@@ -79,11 +79,21 @@ impl Table {
         }
         Ok(())
     }
+    // Only physical records may reach SQL, including via relationships and writes.
     pub fn record(reg: &Registry, o: &Obj) -> R<Table> {
+        if Self::source_rule(o).is_some() { return err(format!("{} is backed by a read-only expression rule", o.name)) }
+        Self::shape(reg, o)
+    }
+    pub fn source_rule(o: &Obj) -> Option<&str> {
+        o.data["source"].as_str()?.strip_prefix(papillon_package::lists::RULE_SOURCE)
+    }
+    pub fn shape(reg: &Registry, o: &Obj) -> R<Table> {
         let cols: Vec<Col> = o.data["fields"].as_array().into_iter().flatten().map(|f| { let s = |k: &str| f[k].as_str().unwrap_or("").to_string(); let custom = f["custom"] == true; Col { name: s("name"), column: if custom { format!("cf_{}", s("name").to_lowercase()) } else { s("column").to_lowercase() }, ty: s("type"), key: f["key"] == true && !custom, uuid: s("uuid"), live: custom.then(|| papillon_expr::parse(&s("expr")).ok()).flatten().filter(|e| papillon_expr::lint::uses_clock(e)), calc: custom.then(|| s("expr")) } }).collect();
+        if Self::source_rule(o).is_some() && cols.is_empty() { return err("Define fields for the expression source") }
         if !cols.is_empty() {
             let src = o.data["source"].as_str().unwrap_or("");
-            if src.starts_with("urn:appian:record:source:") { return err(format!("{} gets its records from an expression or a connected system, which isn't supported yet", o.name)) }
+            if Self::source_rule(o).is_some() { return Ok(Table { id: o.uuid.clone(), name: o.name.clone(), cols, rt: Some(o.clone()) }) }
+            if o.data["sourceType"] == "EXPRESSION" || src.starts_with("urn:appian:record:source:") { return err(format!("{} gets its records from an expression or a connected system, which isn't supported yet", o.name)) }
             let (t, _) = src.split_once('@').unwrap_or((src, ""));
             return Ok(Table { id: o.uuid.clone(), name: if t.is_empty() { o.name.to_lowercase() } else { t.to_lowercase() }, cols, rt: Some(o.clone()) });
         }

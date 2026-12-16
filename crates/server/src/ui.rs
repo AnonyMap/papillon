@@ -94,7 +94,7 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
         }
         "record" => {
             let rt = h.reg.get(s(src, "type")).filter(|o| o.kind == "recordType").context("There is no such record type")?;
-            let t = h.record_table(&Value::obj("recordType", &rt.uuid))?;
+            let t = records::Table::shape(&h.reg, &h.readable_record(&Value::obj("recordType", &rt.uuid))?)?;
             let views: Vec<J> = rt.data["views"].as_array().cloned().unwrap_or_default();
             let v = views.iter().find(|v| v["url"] == src["view"]).or(views.first());
             // Load the related data the view uses along with the record
@@ -133,7 +133,7 @@ fn start_form(h: &PHost, ctx: &Ctx, o: &crate::store::Obj, src: &J, mut out: Scr
     // Record actions pass values in through their context expression
     if let (Some(rt), Some(a)) = (src["recordType"].as_str().and_then(|r| h.reg.get(r)), src["action"].as_str()) {
         let act = crate::store::list(&rt.data["actions"], "uuid", a).context("This action isn't here")?;
-        h.record_table(&Value::obj("recordType", &rt.uuid))?;
+        h.readable_record(&Value::obj("recordType", &rt.uuid))?;
         if (act["list"] == true) != src["id"].is_null() { bail!("Choose the appropriate record for this action") }
         if act["target"] != J::String(o.uuid.clone()) { bail!("This action starts something else") }
         let e = Env::root();
@@ -200,7 +200,10 @@ fn has_filters(o: &crate::store::Obj) -> bool { o.data["filters"].as_array().is_
 fn fields_of(o: &crate::store::Obj) -> Vec<(String, String, bool)> { o.data["fields"].as_array().into_iter().flatten().filter(|f| f["custom"] != true).map(|f| (s(f, "uuid").into(), if s(f, "label").is_empty() { s(f, "name").into() } else { s(f, "label").into() }, f["key"] == true)).collect() }
 fn auto_list(o: &crate::store::Obj) -> String {
     let cols: Vec<String> = fields_of(o).iter().take(8).enumerate().map(|(i, (u, l, _))| { let f = format!("#\"{}{}/{u}\"", crate::store::FIELD, o.uuid); let v = if i == 0 { format!("a!linkField(links: a!recordLink(label: fv!row[{f}], recordType: #\"{}{}\", identifier: fv!identifier))", crate::store::TYPE, o.uuid) } else { format!("fv!row[{f}]") }; format!("a!gridColumn(label: \"{}\", sortField: {f}, value: {v})", l.replace('"', "\"\"")) }).collect();
-    format!("a!gridField(label: \"{}\", showSearchBox: true, {}data: #\"{}{}\", pageSize: 25, columns: {{{}}})", o.data["plural"].as_str().unwrap_or("").replace('"', "\"\""), if has_filters(o) { "userFilters: \"#all\", " } else { "" }, crate::store::TYPE, o.uuid, cols.join(", "))
+    let data = format!("#\"{}{}\"", crate::store::TYPE, o.uuid);
+    let filter = s(&o.data, "filterExpr").trim().trim_start_matches('=');
+    let data = if filter.is_empty() { data } else { format!("a!recordData(recordType: {data}, filters: {filter})") };
+    format!("a!gridField(label: \"{}\", showSearchBox: true, {}data: {data}, pageSize: 25, columns: {{{}}})", o.data["plural"].as_str().unwrap_or("").replace('"', "\"\""), if has_filters(o) { "userFilters: \"#all\", " } else { "" }, cols.join(", "))
 }
 fn summary(t: &records::Table) -> String { format!("a!sectionLayout(contents: a!columnsLayout(columns: {{a!columnLayout(contents: {{{}}})}}))", t.cols.iter().map(|c| format!("a!textField(label: \"{}\", labelPosition: \"ADJACENT\", readOnly: true, value: rv!record[\"{}\"])", c.name.replace('"', ""), c.name.replace('"', ""))).collect::<Vec<_>>().join(", ")) }
 

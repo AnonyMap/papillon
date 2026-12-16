@@ -28,7 +28,8 @@ The XML is the source of truth. Papillon stores each file as it arrived, and an 
 |---|---|---|---|
 | Interface, expression rule, constant | yes | yes | yes |
 | Record type (database) | yes | yes | yes |
-| Record type (expression or service) | yes | no | partly |
+| Record type (live expression rule) | yes | read only | partly |
+| Record type (service or batch sync) | yes | no | partly |
 | Process model | yes | common steps | yes |
 | Site, Web API | yes | yes | yes |
 | Group, folder, document, application | yes | yes | yes |

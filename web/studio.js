@@ -133,7 +133,11 @@ export async function createBox(kind, app, done) {
     follow(p, () => n.value.trim() ? n.value.replace(/y$/, 'ie') + 's' : '');
     follow(t, () => n.value.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''));
     const manual = field('Database table', t, 'An existing table, or a new one to create');
-    parts.push(field('Plural name', p), manual);
+    const source = select([['', 'Database table'], ...all.filter(o => o.kind === 'rule').map(o => [o.uuid, o.name])], '');
+    const database = h('div', {}, manual);
+    source.onchange = () => { database.hidden = !!source.value; };
+    parts.push(field('Plural name', p), field('Data source', source, 'Choose an expression rule returning data and totalCount. Start with id and title fields.'), database);
+    get.sourceRule = () => source.value;
     get.plural = () => p.value || n.value + 's';
     get.table = () => t.value;
     if (session.user.role === 'admin') {
@@ -153,10 +157,10 @@ export async function createBox(kind, app, done) {
             table(['Column', 'Type', 'Key'], fields.map(f => [f.name, f.type, f.key ? 'Primary' : ''])));
         } catch (e) { if (id === revision) fill(preview, h('p', { class: 'error' }, e.message)); }
       };
-      parts.push(field('Import from appdata', pick), preview);
-      get.importTable = () => !!pick.value;
+      database.append(field('Import from appdata', pick), preview);
+      get.importTable = () => !source.value && !!pick.value;
       get.table = () => pick.value || t.value;
-      get.fields = () => { if (pick.value && !fields) throw new Error('Choose a supported table and review its fields'); return fields; };
+      get.fields = () => { if (source.value) return; if (pick.value && !fields) throw new Error('Choose a supported table and review its fields'); return fields; };
     }
   }
   if (kind === 'site' || kind === 'webApi' || kind === 'portal') { const u = input(); follow(u, slug); parts.push(field('Web address', u, kind === 'site' ? 'Follows /suite/sites/' : kind === 'portal' ? 'Follows /suite/portal/. Anyone with the address can open a published portal' : 'Follows /suite/webapi/')); get.url = () => u.value; }
