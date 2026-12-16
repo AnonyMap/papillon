@@ -1128,7 +1128,7 @@ def main():
     check("they're kept with the record type", "<?papillon-row-security" in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode())
     check("hidden records give no history", detail(ana).status != 200 and "history" not in detail(ana).r)
     eq("a hidden row gives no interface events", events_screen(dee, event_id).ui["events"], [])
-    eq("a portal using an approver sees the same history", visitor_list(), history())
+    eq("a portal never shows record history: its visitors are anonymous", visitor_list(), [])
     version = adm("GET", S + "objects/" + po)[1]["version"]
     assert adm("PUT", S + "objects/" + po, {"version": version, "portal": {"serviceAccount": "ana"}})[0] == 200
     eq("a visitor using a restricted account gets no history", visitor_list(), [])

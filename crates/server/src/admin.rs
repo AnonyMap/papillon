@@ -133,8 +133,11 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             note("user-change", &format!("{n} {j}")); ok()
         }
         ("POST", ["users", n, "unlock"]) => {
+            let p = auth::policy();
+            let addresses: Vec<String> = c.query("select pp_user_locks($1,$2,$3)", &[&n, &p.lockout_minutes, &p.max_failures])?.iter().filter_map(|r| r.get::<_, Option<String>>(0)).collect();
             unlock(&mut c, n)?;
-            note("user-unlock", n);
+            // Clearing an address lets everyone at it try again, so say which
+            note("user-unlock", &if addresses.is_empty() { n.to_string() } else { format!("{n}, clearing addresses {}", addresses.join(" ")) });
             ok()
         }
         ("POST", ["users", n, "reset"]) => { let pw = reset(&mut c, n, None)?; note("password-reset", n); js(json!({ "password": pw })) }
@@ -349,8 +352,6 @@ fn unlock(c: &mut crate::db::Conn, name: &str) -> Result<()> {
     c.execute("with cleared as (
         update pp_login set address_cleared=true where not ok and not blocked and not address_cleared
           and lower(username)<>lower($1) and ip<>'' and ip in (select pp_user_locks($1,$2,$3))
-          -- Only addresses this person really tried from: one spraying usernames from a blocked address stays blocked
-          and ip in (select ip from pp_login where lower(username)=lower($1) and not ok and not blocked)
           and at > now() - make_interval(mins => $2)
     ) delete from pp_login where lower(username)=lower($1) and not ok", &[&name, &p.lockout_minutes, &p.max_failures])?;
     Ok(())
