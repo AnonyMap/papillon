@@ -103,8 +103,12 @@ networkPolicy:
 
 Provide a TLS Secret in the same namespace or enable the cert-manager
 annotation with your issuer. Configure HTTPS redirect at the edge. Only
-`/suite` and its subpaths are published. Set `trustedProxy: true` only when
-all callers are trusted proxies that sanitize forwarding headers. For an
+`/suite` and its subpaths are published. `trustedProxy: auto` (the default) trusts forwarding headers when the
+chart's ingress is on, since its NetworkPolicy lets only the ingress reach
+the pods. Without that, every client shares the ingress's address, and failed
+sign-ins from anyone lock out password sign-in for everyone. With another
+gateway, set `true` only when all callers are trusted proxies that sanitize
+forwarding headers. For an
 external gateway disable `ingress.enabled`, set `serverURL` to the public
 HTTPS origin and allow the gateway namespace.
 
