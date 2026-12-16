@@ -123,7 +123,13 @@ def main():
     eq("passwords are only readable by their owner", oct((a.home / "conf/passwords.properties").stat().st_mode & 0o777), "0o600")
     r = a.cli("doctor", PAPILLON_DB_PASSWORD="wrong"); check("doctor explains a wrong password", r.returncode and "password" in (r.stdout + r.stderr).lower(), r)
     r = a.cli("start"); check("node a starts", r.returncode == 0, r)
+    assert sql("""insert into pp_setting values ('branding','{"logo":"data:image/png;base64,iVBORw0KGgo="}')""")
     r = b.cli("start"); check("node b joins", r.returncode == 0, r)
+    import hashlib
+    image = bytes.fromhex("89504e470d0a1a0a")
+    digest = hashlib.sha256(image).hexdigest()
+    eq("existing logos migrate to a hash", Client(a)("GET", "/suite/api/branding")[1], {"logoHash": digest})
+    eq("the new node serves the original bytes", Client(b).raw("GET", "/suite/api/branding/logo/" + digest)[1], image)
     r = prod.cli("start"); check("the second environment starts", r.returncode == 0, r)
     r = a.cli("user", "add", "admin", "--role", "admin", "--password-stdin", stdin="first console pw 1\n"); check("first administrator", r.returncode == 0, r)
     prod.cli("user", "add", "admin", "--role", "admin", "--password-stdin", stdin="first console pw 1\n")

@@ -181,11 +181,14 @@ function environment(b) {
   const { vars, hex, dark } = brand(b), bar = hex(b.headerBackgroundColor);
   return { ...vars, '--env-bg': hex(b.backgroundColor), '--env-bar': bar, '--env-ink': bar && (dark(bar) ? '#fff' : '#1c1a27'), '--wing': hex(b.accentColor) };
 }
+export function environmentLogo(b) {
+  return b.logoHash ? '/suite/api/branding/logo/' + encodeURIComponent(b.logoHash) : '/suite/static/logo.svg';
+}
 export function shell(active, body, title, cls = '', b = {}) {
   const u = session.user;
   const tab = (p, l, k) => { const a = link(p, l); if (active === k) a.setAttribute('aria-current', 'page'); return a; };
   const style = environment(b);
-  mount([h('header', { class: 'top' + (style['--env-bar'] ? ' branded' : ''), style }, h('a', { class: 'brand', href: '/suite/', onclick: e => { e.preventDefault(); go('/suite/'); } }, h('img', { src: b.logo || '/suite/static/logo.svg', alt: '' }), b.name || 'Papillon'),
+  mount([h('header', { class: 'top' + (style['--env-bar'] ? ' branded' : ''), style }, h('a', { class: 'brand', href: '/suite/', onclick: e => { e.preventDefault(); go('/suite/'); } }, h('img', { src: environmentLogo(b), alt: '' }), b.name || 'Papillon'),
     h('nav', { 'aria-label': 'Main' }, tab('/suite/', 'Home', 'home'), tab('/suite/news', 'News', 'news'), u.role !== 'user' && tab('/suite/design', 'Designer', 'design'), u.role === 'admin' && tab('/suite/admin', 'Admin console', 'admin')), account()),
   h('main', { class: cls, style }, body)], title);
   if (b.name) document.title = title + ' · ' + b.name;
@@ -229,7 +232,7 @@ async function signIn() {
   const u = input('', { autocomplete: 'username', required: true, autofocus: true }), p = input('', { type: 'password', autocomplete: 'current-password', required: true }), err = h('p', { class: 'error', role: 'alert' }, problem || '');
   const sso = o.providers.map(x => h('a', { class: 'btn wide' + (form ? '' : ' primary'), href: `/suite/auth/oidc/${encodeURIComponent(x.id)}?back=${encodeURIComponent(back)}` }, 'Sign in with ' + x.name));
   mount(h('main', { class: 'signin' + (style['--env-bg'] ? ' branded' : ''), style }, h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { const r = await api('POST', 'login', { username: u.value, password: p.value }); Object.assign(session, r); await start(); } catch (x) { err.textContent = x.message; p.value = ''; p.focus(); } } },
-    h('img', { src: b.logo || '/suite/static/logo.svg', alt: '', height: 56 }), h('h1', {}, b.name || 'Papillon'), sso, sso.length > 0 && form && h('p', { class: 'muted or' }, 'or'), form && [field('Username', u), field('Password', p)], err, form && h('button', { class: 'btn primary wide' }, 'Sign in'))), 'Sign in');
+    h('img', { src: environmentLogo(b), alt: '', height: 56 }), h('h1', {}, b.name || 'Papillon'), sso, sso.length > 0 && form && h('p', { class: 'muted or' }, 'or'), form && [field('Username', u), field('Password', p)], err, form && h('button', { class: 'btn primary wide' }, 'Sign in'))), 'Sign in');
   if (b.name) document.title = 'Sign in · ' + b.name;
   if (form) u.focus();
 }

@@ -206,6 +206,9 @@ colours for Home and sign-in. Upload a PNG or JPEG up to 256 KiB. Use
 **Restore defaults** then **Save branding** to clear the overrides.
 
 These settings are public, including the uploaded copy of the logo. They
-live in PostgreSQL in `pp_setting` under `branding`. All nodes use them on
+live in PostgreSQL in `pp_setting` under `branding`, with image bytes in `pp_logo`.
+Home and sign-in receive only the SHA-256 hash for the logo. Browsers can cache
+`/suite/api/branding/logo/<hash>` for a year. Replacing the logo changes its
+address. Removing it cannot recall cached copies. All nodes use changes on
 the next page load. Deploying an application leaves them alone. Each site
 keeps its own branding.

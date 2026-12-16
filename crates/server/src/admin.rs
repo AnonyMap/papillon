@@ -12,7 +12,21 @@ pub fn branding(c: &mut crate::db::Conn) -> Result<J> {
         .map_or_else(|| json!({}), |r| r.get(0)))
 }
 
-fn read_branding(j: &J) -> Result<J> {
+fn image_type(bytes: &[u8]) -> Result<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") { Ok("image/png") }
+    else if bytes.starts_with(b"\xff\xd8\xff") { Ok("image/jpeg") }
+    else { bail!("Upload a PNG or JPEG logo") }
+}
+
+pub fn logo(c: &mut crate::db::Conn, hash: &str) -> Result<Resp> {
+    let Some(row) = c.query_opt("select image from pp_logo where hash=$1", &[&hash])? else { return deny(404, "No such logo") };
+    let bytes: Vec<u8> = row.get(0);
+    Ok(Resp::bytes(image_type(&bytes)?, bytes).with("x-content-type-options", "nosniff")
+        .with("cache-control", "public, max-age=31536000, immutable"))
+}
+
+fn save_branding(c: &mut crate::db::Conn, j: &J) -> Result<()> {
+    use sha2::{Digest, Sha256};
     use base64::Engine;
     let get = |k: &str| j[k].as_str().unwrap_or("").trim();
     let name = get("name");
@@ -25,20 +39,29 @@ fn read_branding(j: &J) -> Result<J> {
         }
         out[key] = json!(v);
     }
+    let mut t = c.transaction()?;
+    t.execute("select pg_advisory_xact_lock(7271004)", &[])?;
     let logo = get("logo");
     if !logo.is_empty() {
         let (kind, data) = logo.split_once(',').context("Upload a PNG or JPEG logo")?;
         if data.len() > 350_000 { bail!("Use a logo up to 256 KiB") }
         let bytes = base64::engine::general_purpose::STANDARD.decode(data).context("Invalid image data")?;
         if bytes.len() > 256 * 1024 { bail!("Use a logo up to 256 KiB") }
-        match kind {
-            "data:image/png;base64" if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => (),
-            "data:image/jpeg;base64" if bytes.starts_with(b"\xff\xd8\xff") => (),
-            _ => bail!("Upload a PNG or JPEG logo"),
-        }
-        out["logo"] = json!(logo);
+        if kind != format!("data:{};base64", image_type(&bytes)?) { bail!("The logo has the wrong image type") }
+        let hash = format!("{:x}", Sha256::digest(&bytes));
+        t.execute("delete from pp_logo", &[])?;
+        t.execute("insert into pp_logo values ($1,$2)", &[&hash, &bytes])?;
+        out["logoHash"] = json!(hash);
+    } else if !get("logoHash").is_empty() {
+        let hash = get("logoHash");
+        if t.query_opt("select hash from pp_logo where hash=$1", &[&hash])?.is_none() { return deny(409, "The logo changed. Reload before saving") }
+        out["logoHash"] = json!(hash);
+    } else {
+        t.execute("delete from pp_logo", &[])?;
     }
-    Ok(out)
+    t.execute("insert into pp_setting(key,value) values ('branding',$1) on conflict (key) do update set value=excluded.value", &[&out])?;
+    t.commit()?;
+    Ok(())
 }
 
 type Time = chrono::DateTime<chrono::Utc>;
@@ -63,8 +86,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             ok()
         }
         ("PUT", ["branding"]) => {
-            let value = read_branding(&r.json()?)?;
-            c.execute("insert into pp_setting(key,value) values ('branding',$1) on conflict (key) do update set value=excluded.value", &[&value])?;
+            save_branding(&mut c, &r.json()?)?;
             note("branding-change", "environment");
             ok()
         }

@@ -204,7 +204,7 @@ def branding(g, url):
 
 
 def environment(g, url):
-    import base64
+    import base64, hashlib
     old = api(g, "GET", "branding")
     g.goto(url + "/suite/admin/branding")
     logo = g.evaluate("document.createElement('canvas').toDataURL()")
@@ -221,17 +221,33 @@ def environment(g, url):
         g.get_by_role("link", name="Home", exact=True).click()
         expect(g.locator(".top .brand")).to_have_text("North office")
         expect(g.locator(".top")).to_have_css("background-color", "rgb(17, 51, 85)")
-        expect(g.locator(".brand img")).to_have_attribute("src", logo)
+        image = base64.b64decode(logo.split(",")[1])
+        digest = hashlib.sha256(image).hexdigest()
+        path = "/suite/api/branding/logo/" + digest
+        b = api(g, "GET", "branding")
+        assert b["logoHash"] == digest and "logo" not in b and api(g, "GET", "home")["branding"] == b
+        expect(g.locator(".brand img")).to_have_attribute("src", path)
+        api(g, "PUT", "admin/branding", b)
         visitor = g.context.browser.new_page()
         visitor.goto(url + "/suite/")
         expect(visitor.locator(".signin h1")).to_have_text("North office")
-        expect(visitor.locator(".signin img")).to_have_attribute("src", logo)
+        expect(visitor.locator(".signin img")).to_have_attribute("src", path)
+        res = visitor.request.get(url + path)
+        assert res.body() == image and res.headers["content-type"] == "image/png"
+        assert res.headers["x-content-type-options"] == "nosniff" and "immutable" in res.headers["cache-control"]
         expect(visitor.locator(".signin .primary")).to_have_css("background-color", "rgb(18, 58, 188)")
         assert visitor.request.put(url + "/suite/api/admin/branding", data={}).status == 401
         visitor.close()
         rejected = g.request.put(url + "/suite/api/admin/branding", data={"logo": "data:text/html;base64,AA=="},
                                  headers={"x-csrf": api(g, "GET", "me")["csrf"]})
         assert rejected.status == 400 and api(g, "GET", "branding")["name"] == "North office"
+        jpeg = g.evaluate("document.createElement('canvas').toDataURL('image/jpeg')")
+        api(g, "PUT", "admin/branding", {"logo": jpeg})
+        assert g.request.get(url + path).status == 404
+        new_path = "/suite/api/branding/logo/" + api(g, "GET", "branding")["logoHash"]
+        assert g.request.get(url + new_path).headers["content-type"] == "image/jpeg"
+        api(g, "PUT", "admin/branding", {})
+        assert g.request.get(url + new_path).status == 404
     finally:
         api(g, "PUT", "admin/branding", old)
 
