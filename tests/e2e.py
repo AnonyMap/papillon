@@ -1188,6 +1188,14 @@ def main():
     eq("designer cannot install a component",install(dee,stars())[0],403)
     eq("invalid component rejected",install(adm,b"not a zip")[0],400)
     eq("administrator installs stars",install(adm,stars())[0],200)
+    def renamed(name):
+        src = zipfile.ZipFile(io.BytesIO(stars())); out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as z:
+            for i in src.infolist(): z.writestr(i.filename.replace("starRating/", name + "/"), src.read(i).replace(b'rule-name="starRating"', f'rule-name="{name}"'.encode()))
+        return out.getvalue()
+    for name in ("isUserMemberOfGroup", "user", "groupsForUser"):
+        eq(f"a component can't take the name of the built-in {name}", install(adm, renamed(name))[0], 400)
+    eq("removing a component that isn't there says so", adm("DELETE", endpoint + "/nothere")[0], 404)
     catalog = dee("GET",S+"plugins")[1]
     check("designer sees all three kinds without admin targets",any(k=="People Functions" for k,_ in catalog["builtins"]) and any(x["name"]=="starrating" for x in catalog["components"]) and {"name":"acmeadd","kind":"function"} in catalog["standins"],catalog)
     eq("basic user cannot read Designer catalog",ben("GET",S+"plugins")[0],403)

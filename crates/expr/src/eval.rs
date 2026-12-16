@@ -524,6 +524,8 @@ impl<'h> Ctx<'h> {
                 if let Some(expr) = hook {
                     let scope = env.child("");
                     for key in ["result", "error"] { scope.set("fv", key, response.field(key).cloned().unwrap_or(Value::Null)) }
+                    // In a Web API, a!httpResponse in the hook is the answer
+                    if crate::functions::returns_value(expr) { return self.eval(expr, &scope) }
                     self.exec_saves(expr, &scope, &response)?;
                 }
                 Ok(response)

@@ -398,8 +398,9 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             js(json!({"installed":names}))
         }
         ("DELETE", ["plugins","components",name]) => {
-            c.execute("delete from pp_component where name=$1",&[name])?;
-            note("component-remove",name);
+            let name = name.to_ascii_lowercase();
+            if c.execute("delete from pp_component where name=$1",&[&name])? == 0 { return deny(404, "There is no component with that name") }
+            note("component-remove",&name);
             ok()
         }
         ("GET", ["plugins"]) => {

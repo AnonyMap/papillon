@@ -313,3 +313,20 @@ fn integration_callbacks_only_run_on_save_and_only_for_the_matching_outcome() {
         assert!(ctx.run("rule!Echo(onSuccess:a!save(local!note,1))", &Env::root()).is_err());
     }
 }
+
+#[test]
+fn integration_callbacks_answer_a_web_api() {
+    struct Echo;
+    impl Host for Echo {
+        fn rule_by_id(&self, id: &str) -> Option<std::sync::Arc<RuleDef>> { self.rule_by_name(id) }
+        fn rule_by_name(&self, name: &str) -> Option<std::sync::Arc<RuleDef>> {
+            Some(std::sync::Arc::new(RuleDef { uuid: name.into(), name: name.into(), kind: "integration".into(), params: vec![], body: eval::Body::Native }))
+        }
+        fn native(&self, _: &RuleDef, _: &value::Fields, _: bool) -> Result<Value> { Ok(run("a!map(success:true,result:a!map(text:\"answer\"))")) }
+    }
+    let ctx = Ctx::new(&Echo);
+    ctx.saving.set(true);
+    let r = ctx.run(r#"rule!Echo(onSuccess:a!httpResponse(statusCode:201,body:fv!result.text),onError:a!httpResponse(statusCode:502))"#, &Env::root()).unwrap();
+    assert_eq!(r.field("statusCode").unwrap().to_text(), "201");
+    assert_eq!(r.field("body").unwrap().to_text(), "answer");
+}
