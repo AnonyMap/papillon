@@ -80,4 +80,5 @@ backup:
   enabled: false
   existingClaim: ""
   schedule: "15 2 * * *"
+  deadlineSeconds: 3600 # a run still going after this is stopped and counts as failed
   suspend: false

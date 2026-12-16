@@ -183,6 +183,7 @@ def main():
     metrics = Client(a, key=dk).raw("GET", "/metrics")[1].decode()
     available = set(re.findall(r"^# TYPE (papillon_\w+)", metrics, re.M))
     check("metrics", available)
+    eq("metrics only on its exact path, which proxies block", [Client(a).raw("GET", p)[0] for p in ("/metrics/", "//metrics", "/%6detrics")], [404, 404, 404])
     dashboard = json.loads((ROOT / "deploy/grafana-dashboard.json").read_text())
     used = set(re.findall(r"papillon_\w+", json.dumps(dashboard)))
     check("dashboard uses six published metrics", len(used) == 6 and used <= available, used - available)

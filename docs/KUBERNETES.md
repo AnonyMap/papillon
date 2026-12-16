@@ -399,8 +399,11 @@ Keep manually installed releases separate.
 Enable `serviceMonitor.enabled` and `prometheusRule.enabled` with the
 Prometheus Operator. Match both label maps to its selectors. Verify targets
 carry `namespace` and `service=<release>-metrics`. The rules watch missing
-scrapes, down nodes, paused processes and busy connections against each
-pod's configured pool size. A saturated pool can itself block a scrape.
+scrapes, fewer live nodes than the replicas asked for, paused processes and
+busy connections against each pod's configured pool size. A scrape never
+waits for a database connection: with the pool full it still reports the
+pool, and `papillon_cluster_metrics_available` is 0. The rules need
+`serviceMonitor.enabled`.
 
 Papillon counts requests without status codes and terminates no ingress TLS.
 For an existing ingress-nginx installation set `prometheusRule.ingressNginx`
@@ -415,7 +418,12 @@ Prometheus data source and a distinct scrape job per environment.
 
 ## Scheduled backup and one-shot restore
 
-Provision a private, encrypted PVC in the release namespace. Set
+Provision a private, encrypted PVC in the release namespace. The dump is
+staged on the PVC itself (`.tmp`), so size it for the database twice. A run
+longer than `backup.deadlineSeconds` (default 3600) is stopped and fails,
+so a hung dump can't block later runs; alert on Job failures and on the
+CronJob's last successful time (kube-state-metrics). Nothing prunes
+archives on the PVC: the uploader below must, or it fills up. Set
 `backup.enabled=true`, `backup.existingClaim=archives` and optionally
 `backup.schedule` (default 02:15 in the controller's time zone). Use a release
 name up to 45 characters. Allow UID 10001 to write and reserve temporary
@@ -434,7 +442,8 @@ For recovery block traffic and outbound delivery, pause reconciliation,
 suspend the CronJob (`backup.suspend=true`), disable the HPA and set both
 replica counts to zero. Wait for all pods and active Jobs to finish and
 heartbeats to expire (30 seconds). Confirm the target writer and recovery
-point. Stage the trusted archive on the PVC. For release `papillon`:
+point, and that `kubectl config current-context` is the cluster you mean:
+nothing else ties the restore to an environment. Stage the trusted archive on the PVC. For release `papillon`:
 
 ```sh
 kubectl -n "$ns" get cronjob papillon-backup -o json |

@@ -1,4 +1,5 @@
 {{- if .Values.prometheusRule.enabled }}
+{{- if not .Values.serviceMonitor.enabled }}{{ fail "prometheusRule needs serviceMonitor.enabled, or every alert reads an absent target" }}{{ end }}
 {{- $target := printf "namespace=%q,service=%q" .Release.Namespace (printf "%s-metrics" .Release.Name) }}
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
@@ -10,10 +11,12 @@ spec:
     - name: {{ .Release.Namespace }}.{{ .Release.Name }}
       rules:
         - alert: PapillonNodeDown
-          expr: max(papillon_nodes{ {{ $target }},state="down"}) > 0
-          for: 2m
+          # Pods that die without stopping leave rows that stay "down" for node.forget-hours, and their
+          # replacements have new names, so compare live nodes with the replicas asked for instead
+          expr: max(papillon_nodes{ {{ $target }},state="up"}) < {{ add .Values.web.replicas .Values.engine.replicas }}
+          for: 5m
           labels: &warning { severity: warning, namespace: {{ .Release.Namespace | quote }}, release: {{ .Release.Name | quote }} }
-          annotations: { summary: "A Papillon node stopped sending heartbeats" }
+          annotations: { summary: "Fewer Papillon nodes are sending heartbeats than the replicas asked for" }
         - alert: PapillonProcessPaused
           expr: max(papillon_processes{ {{ $target }},status="paused"}) > 0
           for: 5m
@@ -41,6 +44,7 @@ spec:
           annotations: { summary: "Over 5% of ingress requests return 5xx" }
         - alert: PapillonUnavailable
           expr: sum(increase(nginx_ingress_controller_requests{host={{ $host }},status="503"}[5m])) >= 3
+          for: 5m
           labels: *warning
           annotations: { summary: "Repeated 503s at ingress, check endpoints and database pools" }
         - alert: PapillonCertificateExpiring

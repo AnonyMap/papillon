@@ -382,7 +382,12 @@ fn metrics(app: &App) -> Result<Resp> {
     m("log_errors_total", "counter", "Errors written to the server log", one("log_errors_total", app.log.errors.load(Ordering::Relaxed) as i64));
     let s = app.pool.state();
     m("db_connections", "gauge", "Open database connections", format!("papillon_db_connections{{state=\"busy\"}} {}\npapillon_db_connections{{state=\"idle\"}} {}\n", s.connections - s.idle_connections, s.idle_connections));
-    let mut c = app.pool.get()?;
+    // A full pool is what the gauge above is for: report it rather than waiting for a connection
+    let Ok(mut c) = app.pool.get_timeout(std::time::Duration::from_millis(500)) else {
+        m("cluster_metrics_available", "gauge", "1 when this scrape could read the cluster counts below", one("cluster_metrics_available", 0));
+        return Ok(Resp::bytes("text/plain; version=0.0.4", o.into_bytes()));
+    };
+    m("cluster_metrics_available", "gauge", "1 when this scrape could read the cluster counts below", one("cluster_metrics_available", 1));
     let mut by = |q: &str, n: &str, l: &str| -> Result<String> { Ok(c.query(q, &[])?.iter().map(|r| format!("papillon_{n}{{{l}=\"{}\"}} {}\n", r.get::<_, String>(0), r.get::<_, i64>(1))).collect()) };
     let p = by("select s, count(p.id) from unnest(array['active','paused']) s left join pp_process p on p.status=s group by 1", "processes", "status")?;
     let j = by("select s, count(j.id) from unnest(array['waiting','late','failed']) s left join pp_job j on s = case when j.run_at='infinity' then 'failed' when j.run_at < now() - interval '1 minute' then 'late' else 'waiting' end group by 1", "jobs", "state")?;

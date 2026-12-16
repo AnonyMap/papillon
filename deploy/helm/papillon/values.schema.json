@@ -334,6 +334,10 @@
         "existingClaim": {
           "type": "string"
         },
+        "deadlineSeconds": {
+          "type": "integer",
+          "minimum": 60
+        },
         "schedule": {
           "type": "string"
         },

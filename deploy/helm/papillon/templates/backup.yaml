@@ -19,6 +19,8 @@ spec:
   jobTemplate:
     spec:
       backoffLimit: 0
+      # A hung dump would otherwise stay active, and Forbid would skip every later backup
+      activeDeadlineSeconds: {{ .Values.backup.deadlineSeconds }}
       template:
         metadata:
           labels: { papillon-backup: {{ .Release.Name | quote }}, role: backup }
@@ -41,6 +43,8 @@ spec:
               command: ["/bin/sh", "-ec"]
               args:
                 - |
+                  # Stage the dump on the claim, not the node's disk (it would need the space twice)
+                  export TMPDIR=/backups/.tmp; mkdir -p "$TMPDIR"; rm -f /backups/*.partial
                   file="/backups/papillon-$(date -u +%Y%m%d-%H%M%S)-$HOSTNAME.tar"
                   papillon backup "$file.partial"
                   mv "$file.partial" "$file"

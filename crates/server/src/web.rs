@@ -69,6 +69,11 @@ async fn entry(State(app): State<&'static App>, ConnectInfo(peer): ConnectInfo<s
     let portal_upload = matches!(decoded.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().as_slice(),
         ["suite", "portal-api", _, "upload"]);
     let https = app.cfg.get("server.url").starts_with("https");
+    // Proxies block /metrics by its exact path. Serve it only there, so /metrics/, //metrics or
+    // /%6detrics can't slip past a proxy's rule and still reach it.
+    if path != "/metrics" && decoded.split('/').filter(|s| !s.is_empty()).eq(["metrics"]) {
+        return build(Resp::json(json!({"error": "Not found"})).code(404), https)
+    }
     let req = if portal_upload {
         // Allow small multipart headers in addition to the file. Limit the
         // stream even when there is no Content-Length.
