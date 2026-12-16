@@ -944,7 +944,12 @@ impl Host for PHost<'_> {
                 if let Some(fields) = params.fields() {
                     for (k, v) in fields {
                         if matches!(v, Value::Null) { continue }
-                        let val = match v { Value::Bool(b) => b.to_string(), Value::Date(d) => d.to_string(), _ => oid(v) };
+                        let val = match v {
+                            Value::Bool(b) => b.to_string(), Value::Date(d) => d.to_string(),
+                            Value::DateTime(d) if !portal => d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+                            Value::Time(t) if !portal => t.format("%H:%M:%S%.3f").to_string(),
+                            _ => oid(v),
+                        };
                         pairs.push(format!("{}={}", url_encode(k), url_encode(&val)));
                     }
                 } else if !params.is_empty() { return err("urlParameters must be a map") }

@@ -900,8 +900,8 @@ def main():
     c, r = adm("GET", "/suite/api/site/ws"); check("people get them, without hidden pages", c == 200 and [p["name"] for p in r["pages"]] == ["One", "More"] and [p["name"] for p in r["pages"][1]["children"]] == ["Two"] and r["logo"] == logo and r["favicon"] == logo and r["style"]["layout"] == "SIDEBAR" and r["style"]["nav"] == "STYLE2" and isinstance(r["tasks"], int), r)
     eq("assigned profile overrides default", r["style"]["cssProfile"], {"labelColor": "#012345"})
     check("site XML carries only the name", "<cssProfile>Public &amp; Co</cssProfile>" in adm.raw("GET", f"{S}objects/{wsite}/xml")[1].decode())
-    c, r = adm("POST", S + "objects", {"kind": "interface", "name": "WS_Hello", "params": [{"name": "who", "type": "Text"}, {"name": "n", "type": "Integer"}, {"name": "on", "type": "Boolean"}, {"name": "day", "type": "Date"}],
-        "expression": 'a!textField(label: "Got", readOnly: true, value: joinarray({ri!who, ri!n + 1, if(ri!on, "yes", "no"), text(ri!day, "yyyy-mm-dd")}, "|"))'}); hello = r["uuid"]
+    c, r = adm("POST", S + "objects", {"kind": "interface", "name": "WS_Hello", "params": [{"name": "who", "type": "Text"}, {"name": "n", "type": "Integer"}, {"name": "on", "type": "Boolean"}, {"name": "day", "type": "Date"}, {"name":"instant","type":"DateTime"}, {"name":"clock","type":"Time"}],
+        "expression": 'a!textField(label: "Got", readOnly: true, value: if(isnull(ri!instant),joinarray({ri!who, ri!n + 1, if(ri!on, "yes", "no"), text(ri!day, "yyyy-mm-dd")}, "|"),hour(ri!instant) & "/" & minute(ri!clock)))'}); hello = r["uuid"]
     c, r = adm("POST", S + "objects", {"kind": "site", "name": "WS Hello", "url": "ws-hello"}); hs = r["uuid"]; o2 = adm("GET", f"{S}objects/{hs}")[1]
     adm("PUT", f"{S}objects/{hs}", {"version": o2["version"], "lists": {"pages": [{**pg("hi"), "target": hello}]}})
     got = lambda params: find(adm("POST", "/suite/api/screen", {"kind": "page", "site": "ws-hello", "page": "hi", "params": params})[1]["ui"], labelled("Got"))["value"]
@@ -911,6 +911,8 @@ def main():
     from urllib.parse import urlsplit, parse_qsl
     eq("site links escape typed inputs", urlsplit(url).path, "/suite/sites/ws-hello/page/hi")
     eq("generated inputs reach the page", got(dict(parse_qsl(urlsplit(url).query))), "R&D +||yes|2026-12-16")
+    timed = link_value(f'a!urlForSite({page_ref},a!map(instant:datetime(2026,12,16,14,3,0),clock:time(9,37,0)))')
+    eq("site link carries date-time and time",got(dict(parse_qsl(urlsplit(timed).query))),"14/37")
     record_ref = "'recordType!EQ Request'"
     list_url = link_value(f'a!urlForRecord({record_ref}, "TEMPO")')[0]
     eq("record list opens", Screen(adm, kind="recordList", type=list_url.split("/")[-1]).status, 200)

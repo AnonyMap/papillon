@@ -326,6 +326,10 @@ fn url_inputs(data: &J, src: &J) -> String {
             "double" | "decimal" => v.trim().parse::<f64>().ok().filter(|n| n.is_finite()).map(|n| format!("{n:?}")),
             "boolean" => match v.trim().to_lowercase().as_str() { "true" => Some("true()".into()), "false" => Some("false()".into()), _ => None },
             "date" => chrono::NaiveDate::parse_from_str(v.trim(), "%Y-%m-%d").ok().map(|d| format!("date({}, {}, {})", d.format("%Y"), d.format("%-m"), d.format("%-d"))),
+            "datetime" | "timestamp" => chrono::DateTime::parse_from_rfc3339(v.trim()).ok()
+                .map(|d| format!("todatetime({})", text(&d.to_rfc3339()))),
+            "time" => chrono::NaiveTime::parse_from_str(v.trim(), "%H:%M:%S%.f").ok()
+                .map(|t| format!("time({},{})", t.format("%H,%M,%S"), t.format("%3f"))),
             "user" | "username" => Some(format!("touser({})", text(v))),
             _ => None,
         };
