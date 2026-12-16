@@ -261,3 +261,34 @@ fn builder_compatibility() {
     is(r#"a!httpFormPart(name:"file", contentType:"text/plain", value:"hello").value"#, "hello");
     is(r#"a!recordFilterChoices({"Open","Closed"},{1,2}).choiceValues[2]"#, "2");
 }
+
+#[test]
+fn integration_callbacks_only_run_on_save_and_only_for_the_matching_outcome() {
+    struct Echo;
+    impl Host for Echo {
+        fn rule_by_id(&self, id: &str) -> Option<std::sync::Arc<RuleDef>> { self.rule_by_name(id) }
+        fn rule_by_name(&self, name: &str) -> Option<std::sync::Arc<RuleDef>> {
+            Some(std::sync::Arc::new(RuleDef { uuid: name.into(), name: name.into(), kind: "integration".into(),
+                params: vec![("mode".into(), "Text".into())], body: eval::Body::Native }))
+        }
+        fn native(&self, _: &RuleDef, args: &value::Fields, saving: bool) -> Result<Value> {
+            assert!(saving);
+            assert_eq!(args.len(), 1);
+            match args["mode"].to_text().as_str() {
+                "yes" => Ok(run("a!map(success:true,result:a!map(text:\"answer\"))")),
+                "no" => Ok(run("a!map(success:false,error:a!map(title:\"Rejected\",message:\"declined\"))")),
+                _ => Err(ExprError::new("offline")),
+            }
+        }
+    }
+    for (mode, expected) in [("yes","answer"), ("no","Rejected: declined"), ("down","Integration unavailable: offline")] {
+        let src = r#"a!localVariables(local!note,{
+            a!textField(label:"Note",value:local!note),
+            a!buttonWidget(label:"Ask",saveInto:rule!Echo(mode:save!value,
+                onSuccess:a!save(local!note,fv!result.text),onError:a!save(local!note,fv!error.title & ": " & fv!error.message)))})"#;
+        let ctx = Ctx::new(&Echo);
+        let result = act(&ctx, src, &Env::root(), "Ask", Value::text(mode));
+        assert_eq!(find(&result, "Note").unwrap().field("value").unwrap().to_text(), expected);
+        assert!(ctx.run("rule!Echo(onSuccess:a!save(local!note,1))", &Env::root()).is_err());
+    }
+}
