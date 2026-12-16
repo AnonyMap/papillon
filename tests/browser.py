@@ -174,6 +174,8 @@ with sync_playwright() as p:
     expect(adm.get_by_role("dialog")).to_contain_text("Function name or step type"); adm.keyboard.press("Escape")
     done("the plug-ins page offers stand-ins")
     done("every admin page opens")
+    builders.upgrade(adm, URL); done("cancel an upgrade in Admin and confirm it in Monitor")
+    builders.membership(adm, URL); done("group rules add and remove matches while keeping direct members")
     builders.charts(adm, URL); done("scatter, organisation and hierarchy browsers render and save")
     builders.visibility(adm, URL); done("page and group rules apply to links and open screens")
     builders.branding(adm, URL); done("site name, colours and account options persist")

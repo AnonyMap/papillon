@@ -85,6 +85,8 @@ For each provider you choose how claims or attributes map to usernames, names an
 
 On **Users**, choose **Unlock** to clear a locked account’s failed attempts. Its password, active sessions and enabled status stay the same.
 
+**Membership rules.** Set Department under Users, then open Groups and choose Rules. An active person joins when any rule matches their profile exactly, ignoring case and outer spaces. Rules use only Department, Username and Supervisor, which only administrators set: names and email can come from an identity provider, where people may be able to change them. Rule members don’t count for an identity provider’s sign-in group, and SCIM sees only members added directly. Enter a username for Supervisor. Rules apply to existing and new accounts, including nested group access, on the next request. They stay in this environment. Removing a rule leaves direct assignments intact. A rule on an authentication group also changes who must use that provider.
+
 **Authentication groups.** Members of a provider's authentication group can only sign in through that provider. Without one, a provider vouches for anyone whose username matches, including administrators. Set one for each provider, and keep one administrator outside them all. That administrator can always sign in with a password at `/suite/?signin=native`, even with `login.passwords=false`.
 
 New local passwords must avoid the username and a list of common passwords. Both checks ignore case. Existing passwords continue to work.
@@ -106,6 +108,12 @@ A published portal is open to anyone who has its address, at `/suite/portal/<add
 - Set `server.trusted-proxy=true` behind your own proxy, and only there.
 - Don't expose `/metrics`. The supplied HAProxy configuration blocks it.
 - Papillon's connection to PostgreSQL isn't encrypted yet. Keep it on a private network.
+
+## Upgrade a running process
+
+Publishing leaves existing processes on their original version. Administrators can choose **Upgrade** in Monitor → Process Activity or Admin → Processes for an active or paused instance. Confirm the version before continuing. The change is audited. A paused process still needs a retry.
+
+Current steps must retain their IDs, UUIDs and types. Waiting settings, open task input names and types, pending gateway inputs and existing variable names and types must remain compatible. New variables start with their defaults. Existing assignments and scheduled jobs stay in place. Reopen any task already on screen. Review changes to forms, expressions and downstream paths before upgrading.
 
 ## Watch
 

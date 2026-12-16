@@ -67,7 +67,51 @@ fn model(h: &PHost, uuid: &str, v: i32) -> Result<std::sync::Arc<papillon_proces
     match r { Some(r) => Ok(std::sync::Arc::new(papillon_process::parse(r.get(0))?)), None => h.reg.get(uuid).context("This process's model was deleted")?.model() }
 }
 
-pub struct Task { pub shared: bool, pub can_return: bool, pub id: i64, pub process: i64, pub token: i64, pub node: i64, pub name: String, pub inputs: Fields, pub model: std::sync::Arc<papillon_process::Model>, pub pvs: Fields, pub initiator: String }
+/// Move a waiting instance without replaying steps, replacing tasks, or rescheduling jobs.
+pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
+    if !h.user.admin() { return crate::http::deny(403, "Only administrators can upgrade processes") }
+    let mut c = h.c.borrow_mut();
+    let row = c.query_opt("select model,model_version,status,state,pvs from pp_process where id=$1 for update", &[&id])?.context("No such process")?;
+    let uuid: String = row.get(0);
+    let version: i32 = row.get(1);
+    if !matches!(row.get::<_, String>(2).as_str(), "active" | "paused") { bail!("This process has already ended") }
+    let latest = c.query_opt("select version,xml from pp_object where uuid=$1 and kind='processModel' and not deleted and data->>'published' is distinct from 'false' for share", &[&uuid])?.context("The model is missing or unpublished")?;
+    let target: i32 = latest.get(0);
+    if expected.is_some_and(|v| v != target) { return crate::http::deny(409, "The model changed. Refresh before upgrading") }
+    if version >= target { bail!("This process already uses the latest version") }
+    let original = c.query_opt("select xml from pp_object_version where uuid=$1 and version=$2", &[&uuid, &version])?.context("The original model version is unavailable")?;
+    let old = papillon_process::parse(original.get(0))?;
+    let new = papillon_process::parse(latest.get(1))?;
+    let state: State = serde_json::from_value(row.get(3))?;
+    let check = |step: i64| -> Result<()> {
+        let before = old.nodes.iter().find(|n| n.id == step).context("Unknown step in the running process")?;
+        let after = new.nodes.iter().find(|n| n.id == step).with_context(|| format!("Step {step} ({}) is missing from version {target}", before.name))?;
+        if before.kind != after.kind || before.uuid != after.uuid { bail!("Step {step} ({}) was replaced", before.name) }
+        // Pending jobs reference these settings by index. They cannot safely be reinterpreted.
+        let waiting = |n: &papillon_process::model::Node| serde_json::json!([n.multi, n.escalations, n.exceptions, n.timers, n.sub]);
+        if waiting(before) != waiting(after) { bail!("Waiting settings changed for step {step} ({})", before.name) }
+        if before.kind == "internal.17" {
+            let inputs = |n: &papillon_process::model::Node| n.params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect::<Vec<_>>();
+            if inputs(before) != inputs(after) { bail!("Task inputs changed for step {step} ({})", before.name) }
+        }
+        if matches!(before.kind.as_str(), "core.2" | "core.5") {
+            let incoming = |m: &papillon_process::Model| m.nodes.iter().filter(|n| n.to.iter().any(|c| c.to == step)).map(|n| (n.id, n.uuid.clone())).collect::<std::collections::BTreeSet<_>>();
+            if incoming(&old) != incoming(&new) { bail!("Incoming paths changed for waiting gateway {step}") }
+        }
+        Ok(())
+    };
+    for token in &state.tokens { check(token.node)? }
+    for (step, arrivals) in &state.arrived { if !arrivals.is_empty() { check(*step)? } }
+    for pv in &old.pvs {
+        if !new.pvs.iter().any(|p| p.name == pv.name && p.ty == pv.ty) { bail!("Process variable {} was removed or changed type", pv.name) }
+    }
+    let mut vars = fields(&row.get(4));
+    for (name, value) in Engine::initial_pvs(&new, &Fields::new()) { vars.entry(name).or_insert(value); }
+    c.execute("update pp_process set model_version=$2,pvs=$3 where id=$1", &[&id, &target, &Value::map(vars).to_json()])?;
+    crate::store::audit(&mut **c, &h.user.username, "process-upgrade", &id.to_string(), &format!("Version {version} to {target}"))
+}
+
+pub struct Task { pub version: i32, pub shared: bool, pub can_return: bool, pub id: i64, pub process: i64, pub token: i64, pub node: i64, pub name: String, pub inputs: Fields, pub model: std::sync::Arc<papillon_process::Model>, pub pvs: Fields, pub initiator: String }
 /// Opens a task if it is this person's to do.
 pub fn task(h: &PHost, id: i64) -> Result<Task> {
     // Read assignees only after taking the same lock used by handoffs and completion.
@@ -78,7 +122,7 @@ pub fn task(h: &PHost, id: i64) -> Result<Task> {
         cardinality(t.return_groups)>0 from pp_task t join pp_process p on p.id=t.process where t.id=$1 and (exists(select 1 from pp_task_assignee a where a.task=t.id and ((a.kind='user' and lower(a.id)=lower($2)) or (a.kind='group' and a.id=any($3)))) or $4)", &[&id, &h.user.username, &groups, &h.user.admin()])?;
     let Some(r) = r else { bail!("This task doesn't exist or isn't assigned to you") };
     if !matches!(r.get::<_, String>(5).as_str(), "assigned" | "accepted") { return crate::http::deny(409, "This task is already finished") }
-    Ok(Task { shared: r.get(10), can_return: r.get(11), id, process: r.get(0), token: r.get(1), node: r.get(2), name: r.get(3), inputs: fields(&r.get(4)), model: model(h, r.get(6), r.get(7))?, pvs: fields(&r.get(8)), initiator: r.get(9) })
+    Ok(Task { version: r.get(7), shared: r.get(10), can_return: r.get(11), id, process: r.get(0), token: r.get(1), node: r.get(2), name: r.get(3), inputs: fields(&r.get(4)), model: model(h, r.get(6), r.get(7))?, pvs: fields(&r.get(8)), initiator: r.get(9) })
 }
 pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
     use crate::http::deny;
@@ -112,6 +156,8 @@ pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
     Ok(())
 }
 pub fn complete(h: &PHost, t: &Task, ac: Fields) -> Result<()> {
+    let version: i32 = h.c.borrow_mut().query_one("select model_version from pp_process where id=$1 for update", &[&t.process])?.get(0);
+    if version != t.version { return crate::http::deny(409, "The process was upgraded. Reopen the task") }
     let n = h.c.borrow_mut().execute("update pp_task set status='completed', completed_at=now(), owner=$2 where id=$1 and status in ('assigned','accepted')", &[&t.id, &h.user.username])?;
     if n == 0 { return crate::http::deny(409, "Someone else just finished this task") }
     let k = t.token;

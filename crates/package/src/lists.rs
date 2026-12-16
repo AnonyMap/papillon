@@ -312,6 +312,16 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
         } else if let Some(n) = root.child("recordType") { edits.insert(n.range().start, format!("{pi}\n  ")) }
         x = edits.done();
     }
+    if let Some(on) = c["events"].as_bool() {
+        let d = doc(&x)?;
+        let root = d.root_element();
+        let mut edits = Edits::new(&x);
+        for n in root.children().filter(|n| n.pi().is_some_and(|p| p.target == "papillon-record-events")) { edits.replace(n, String::new()); }
+        if on {
+            if let Some(n) = root.child("recordType") { edits.insert(n.range().start, "<?papillon-record-events?>".into()); }
+        }
+        x = edits.done();
+    }
     // Record-level security rules: Papillon's own, as no export with Appian's was available
     if let Some(rules) = c.get("rowSecurity").filter(|v| v.is_array()) {
         for r in rules.as_array().into_iter().flatten() {

@@ -217,6 +217,10 @@ def main():
     eq("upload succeeds", c, 200)
     c, own = adm("POST", base, b'--up\r\nContent-Disposition: form-data; name="file"; filename="own.txt"\r\n\r\nmine\r\n--up--\r\n', content_type="multipart/form-data; boundary=up")
     assert c == 200, own
+    text_url = base + "/" + own[0]["id"]
+    eq("text viewer uses plain text", adm.raw("GET", text_url + "?preview=1")[2]["content-type"], "text/plain; charset=utf-8")
+    eq("the viewer checks the same permissions", ana.raw("GET", text_url + "?preview=1")[0], 403)
+    check("ordinary text downloads stay attachments", "attachment" in adm.raw("GET", text_url)[2]["content-disposition"])
     for kind in ("fileUploadField", "signatureField"):
         def attachment(initial):
             return Screen(adm, kind="preview", expression=f'a!localVariables(local!doc: {initial}, a!{kind}(label: "Attach", value: local!doc, saveInto: local!doc))')
@@ -530,6 +534,10 @@ def main():
     assert ben("POST", "/suite/api/task-email", {"enabled":True})[0] == 200
     group_mail(b, [])
 
+    link = Screen(adm, kind="preview", expression=f'a!startProcessLink(label: "Pick values", processModel: "{pk}", processParameters: a!map(b: 42))')
+    c, r = link.send("Pick values", {"b": 666}); assert c == 200, r
+    eq("a process link passes the evaluated inputs", find(r["start"]["ui"], labelled("Twice"))["value"], 42)
+    eq("a direct open cannot supply link parameters", adm("POST", "/suite/api/screen", {"kind": "start", "model": pk, "#parameters": {"b": 666}})[0], 400)
     section("Task time limits")
     c, r = adm("POST", "/suite/api/studio/objects", {"kind": "processModel", "name": "EQ Approval With Limits", "app": app}); assert c == 200, r
     lim = r["uuid"]; o = adm("GET", f"/suite/api/studio/objects/{lim}")[1]; m = o["model"]
@@ -628,6 +636,46 @@ def main():
     def started(model_id, inputs):
         c, r = adm("POST", f"{S}objects/{model_id}/start", {"inputs": inputs}); assert c == 200, r
         return adm("GET", f"{S}process/{r['id']}")[1]
+    section("Upgrade running processes")
+    flow = model("REV Waiting", [("result", "Text")], [step(0, "core.0", "Start", [1]),
+        step(1, "internal.17", "Review revision", [2], assignees=[{"kind": "user", "value": "ben"}]), step(2, "core.1", "End", [])])
+    def waiting():
+        c, x = adm("POST", f"{S}objects/{flow}/start", {"inputs": {"result": {"expr": '"Original"'}}}); assert c == 200, x
+        return x["id"], int(sql_one(f"select id from pp_task where process={x['id']}"))
+    pid_new, task_new = waiting()
+    pid_old, task_old = waiting()
+    stale = Screen(ben, kind="task", id=task_new)
+    path = S + "objects/" + flow
+    rev = adm("GET", path)[1]
+    v1, graph = rev["version"], rev["model"]
+    def publish(graph, version):
+        c, x = adm("PUT", path, {"version": version, "model": graph}); assert c == 200, x
+        return adm("GET", path)[1]["version"]
+    missing = json.loads(json.dumps(graph))
+    missing["nodes"].pop(1)
+    missing["nodes"][0]["to"][0]["to"] = 2
+    v2 = publish(missing, v1)
+    upgrade = f"/suite/api/admin/processes/{pid_new}/upgrade"
+    eq("only admins upgrade", dee("POST", upgrade, {})[0], 403)
+    c, x = adm("POST", upgrade, {})
+    check("a missing waiting step is explained", c == 400 and "Review revision" in str(x), x)
+    eq("failure leaves the version alone", sql_one(f"select model_version from pp_process where id={pid_new}"), str(v1))
+    graph["nodes"][1]["to"][0]["to"] = 3
+    graph["nodes"].append(step(3, "internal.16", "New path", [2], outputs=[{"target": "result", "expr": 'pv!result & " changed"'}]))
+    v3 = publish(graph, v2)
+    eq("a newer publication requires reconfirmation", adm("POST", upgrade + f"?version={v2}", {})[0], 409)
+    for endpoint in ("admin/processes", "studio/monitor"):
+        data = adm("GET", "/suite/api/" + endpoint)[1]
+        row_ = next(x for x in (data if isinstance(data, list) else data["processes"]) if x["id"] == pid_new)
+        eq(endpoint + " offers the upgrade", (row_["version"], row_["latest"]), (v1, v3))
+    c, x = adm("POST", upgrade + f"?version={v3}", {}); eq("upgrade while waiting", (c, x.get("ok")), (200, True))
+    eq("stale form must be reopened", stale.send("Done")[0], 409)
+    for pid_, task_, result_ in [(pid_new, task_new, "Original changed"), (pid_old, task_old, "Original")]:
+        eq("finish the existing task", Screen(ben, kind="task", id=task_).send("Done")[0], 200)
+        run_ = adm("GET", f"{S}process/{pid_}")[1]
+        eq("only the chosen process follows the new path", (run_["status"], run_["variables"]["result"]), ("completed", result_))
+    eq("ended processes cannot upgrade", adm("POST", upgrade, {})[0], 400)
+
     filing = model("DOC File a report", [("doc", "Document"), ("f", "Folder")], [step(0, "core.0", "Start", [1]),
         step(1, "internal.9", "Make folder", [2], params=[P_("FolderName", '"Reports " & 2026')], outputs=[{"target": "f", "expr": "ac!NewFolder"}]),
         step(2, "internal2.movedocument", "File it", [3], params=[P_("Content", "pv!doc"), P_("Destination", "pv!f")]), step(3, "core.1", "End", [])])
@@ -661,6 +709,26 @@ def main():
     eq("a process deactivates a user", started(off, {"who": {"expr": 'touser("zoe")'}})["status"], "completed")
     check("who then can't sign in", next(u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "zoe")["active"] is False)
     eq("it can't deactivate whoever runs it", started(off, {"who": {"expr": 'touser("admin")'}})["status"], "paused")
+
+    section("Group membership rules")
+    users_url = "/suite/api/admin/users"
+    groups_url = "/suite/api/admin/groups"
+    medics = groups_url + "/" + r["uuid"]
+    def rule(field, value): return adm("PUT", medics + "/rules", {"rules": [{"field": field, "value": value}]})[0]
+    def roster(): return next(g for g in adm("GET", groups_url, node=b)[1] if g["name"] == "Night Shift Medics")["members"]
+    eq("unknown fields are refused", rule("unknown", "sales"), 400)
+    eq("rules on fields an identity provider may set are refused", rule("email", "kelly@example.com"), 400)
+    eq("a department rule", rule("department", " Sales "), 200)
+    eq("create a matching person", adm("POST", users_url, dict(username="kelly", department="sales", role="user"))[0], 200)
+    eq("joins automatically", [(x["id"], x["byRule"]) for x in roster()], [("kelly", True)])
+    eq("edit the profile", adm("PUT", users_url + "/kelly", {"department": "Delivery"})[0], 200)
+    eq("no longer a match", roster(), [])
+    eq("edit the rule", rule("department", "delivery"), 200)
+    eq("matches again", [x["id"] for x in roster()], ["kelly"])
+    eq("also add by hand", adm("POST", medics + "/members", {"id": "kelly"})[0], 200)
+    eq("one person with both sources", [(x["direct"], x["byRule"]) for x in roster()], [(True, True)])
+    eq("clear rules", adm("PUT", medics + "/rules", {"rules": []})[0], 200)
+    eq("the direct assignment survives", [(x["id"], x["byRule"]) for x in roster()], [("kelly", False)])
 
     section("Feeds and News")
     c, r = adm("POST", S + "objects", {"kind": "tempoFeed", "name": "Request News", "app": app}); check("a feed is made", c == 200, r); fd = r.get("uuid")
@@ -839,7 +907,7 @@ def main():
     section("Custom record fields")
     o = adm("GET", S + "objects/" + rt)[1]
     band = {"name": "costBand", "label": "Cost band", "type": "Text", "custom": True, "expr": "if(rv!record['recordType!EQ Request.fields.cost'] >= 1000, \"High\", \"Low\")"}
-    c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"fields": o["data"]["fields"] + [band]}}); check("a designer adds a custom field", c == 200, r)
+    c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"events": True, "fields": o["data"]["fields"] + [band]}}); check("a designer adds a custom field", c == 200, r)
     x = adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode()
     check("it's kept as Appian keeps one", "<isCustomField>true</isCustomField>" in x and "<fieldCalculationType>WRITE_TIME</fieldCalculationType>" in x)
     eq("a custom field needs an expression", adm("PUT", S + "objects/" + rt, {"version": adm("GET", S + "objects/" + rt)[1]["version"], "lists": {"fields": o["data"]["fields"] + [{**band, "name": "empty", "expr": ""}]}})[0], 400)
@@ -854,6 +922,29 @@ def main():
     c, r = adm("POST", "/suite/api/studio/test", {"expression": "a!queryRecordType(recordType: 'recordType!EQ Request', filters: a!queryFilter(field: 'recordType!EQ Request.fields.costBand', operator: \"=\", value: \"High\"), pagingInfo: a!pagingInfo(1, 1), fetchTotalCount: true).totalCount"})
     eq("queries filter by it", str(r.get("value")), high())
 
+    section("Record events")
+    event_id = int(sql_one("select id from appdata.eq_request where title = 'Custom field check'"))
+    def detail(who): return Screen(who, kind="record", type=rt, id=event_id)
+    def history(): return detail(adm).r["record"]["history"]
+    eq("write records logs creation", [(e["operation"], e["actor"]) for e in history()], [("Created", "admin")])
+    change = model("EQ Assign request", [("key", "Integer")], [step(0, "core.0", "Start", [1]),
+        step(1, "internal3.write_records_to_source", "Update", [2], params=[P_("RecordType", "'recordType!EQ Request'"), P_("Records", 'a!map(id: pv!key, status: "Assigned")')]), step(2, "core.1", "End", [])])
+    o = adm("GET", S + "objects/" + rt)[1]
+    act = dict(key="assign", title="Assign", target=change, context="a!map(key: rv!identifier)")
+    c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"actions": o["data"]["actions"] + [act]}}); assert c == 200, r
+    action = next(x for x in detail(adm).r["record"]["actions"] if x["target"] == change)
+    for _ in range(2):
+        x = Screen(adm, kind="start", model=change, recordType=rt, id=event_id, action=action["uuid"])
+        eq("submit a record action", x.send("Start")[0], 200)
+    def action_item(identifier):
+        return Screen(adm, kind="preview", expression=f"""a!recordActionField(actions: a!recordActionItem(action: 'recordType!EQ Request.actions.assign', identifier: {identifier}))""")
+    item = lambda v: v.get("#t") == "recordActionItem"
+    c, r = action_item(event_id).send(item); assert c == 200, r
+    eq("the interface opens the related action", r["start"]["title"], "Assign")
+    eq("a missing record cannot open a related action", action_item(-111).send(item)[0], 400)
+    eq("an unchanged write adds no history", [e["operation"] for e in history()], ["Updated", "Created"])
+    check("history records who and when", all(e["at"] and e["actor"] == "admin" for e in history()))
+
     section("Record-level security")
     o = adm("GET", S + "objects/" + rt)[1]
     cheap = "a!queryFilter(field: 'recordType!EQ Request.fields.cost', operator: \"<\", value: 1000)"
@@ -861,6 +952,8 @@ def main():
     eq("a rule must say whom it's for", adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": [{"expr": cheap}]}})[0], 400)
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": rules}}); check("an administrator sets rules", c == 200, r)
     check("they're kept with the record type", "<?papillon-row-security" in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode())
+    check("hidden records give no history", detail(ana).status != 200 and "history" not in detail(ana).r)
+    eq("a reader sees history", detail(ben).r["record"]["history"], history())
     def seen(who):
         # With every user filter cleared, as the page's defaults narrow the list
         x = Screen(who, kind="page", site="equipment", page="requests"); g = find(x.ui, lambda v: "filterChoices" in v)

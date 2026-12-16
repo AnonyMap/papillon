@@ -94,10 +94,17 @@ async function record([type, id, view], base) {
   const b = base || '/suite/records', key = /^\d+$/.test(id) ? +id : id, box = h('div', { class: 'screen' });
   const o = await api('POST', 'screen', { kind: 'record', type, id: key, view });
   const vs = o.record.views, here = `${base ? base + '/record' : b}/${enc(type)}/${enc(id)}`;
+  const history = h('section', {}), update = record => {
+    history.hidden = !record.history;
+    fill(history, record.history && h('h2', {}, 'History'), record.history?.length
+      ? h('ol', {}, record.history.map(e => h('li', {}, e.operation + ' by ', h('strong', {}, e.actor), ' · ' + e.at + ' GMT')))
+      : h('p', { class: 'muted' }, 'No events yet.'));
+  };
+  update(o.record);
   const body = [h('div', { class: 'head' }, h('h1', {}, o.title), actionBar(o.record.actions, { recordType: type, id: key }, () => go(location.pathname, true))),
-    vs.length > 1 && h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, vs.map((v, i) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view ? v.url === view : !i), onclick: () => go(`${here}/${enc(v.url)}`) }, v.name)))), box];
+    vs.length > 1 && h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, vs.map((v, i) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view ? v.url === view : !i), onclick: () => go(`${here}/${enc(v.url)}`) }, v.name)))), box, history];
   if (!base) shell('home', body, o.title);
-  live = runScreen(box, o, { go: nav(b), done: () => {} });
+  live = runScreen(box, o, { go: nav(b), record: update, done: () => {} });
   return { body, title: o.title };
 }
 /**

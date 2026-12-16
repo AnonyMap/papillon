@@ -48,6 +48,12 @@ Plug-in functions that run: `regexmatch`, `regexfirstmatch`, `regexallmatches` a
 
 Process steps that run: start, end, AND/OR/XOR gateways, timers, script task, user input task, subprocess, start process, send email, create group, create user, deactivate user, change user type, create folder, move document, delete document, delete folder, call integration, write and delete records, write to and delete from a data store. Group and user steps need the process to be moved on by an administrator, and refuse to deactivate or change whoever runs them.
 
+## Interface media and actions
+
+Use `a!imageField(isGallery: true)` for an expandable gallery. Linked images keep their own links. Video fields and billboards accept `a!webVideo` with a direct HTTPS source or a YouTube or Vimeo URL. Document viewers use the browser's own PDF, plain text or image handling and include a download link. Other formats require downloading.
+
+Submit links support saves and validation groups. On signed-in screens, start process links and record action items open a start form in a dialog. The server reads parameters from the evaluated link and resolves the action and its record context again. The parent interface refreshes on submission. These are Papillon behaviors, unverified against Appian.
+
 ## Deliberate differences
 
 - **Database constraints.** Papillon can carry required fields, foreign keys and conditional field requirements in a `papillon-constraints` XML processing instruction on record types. It adds these after creating the tables. Reimport does not drop or replace existing constraints. Papillon exports retain the instruction, not executable SQL. It is not an Appian feature: arrange equivalent constraints in the target database before using an export outside Papillon.

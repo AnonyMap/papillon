@@ -17,6 +17,22 @@ def preview(g, expression):
     return g.locator(".builder-preview")
 
 
+def membership(g, url):
+    g.goto(url + "/suite/admin/groups")
+    group = g.get_by_role("row").filter(has=g.get_by_text("EQ Approvers", exact=True))
+    group.get_by_role("button", name="Rules (0)").click()
+    g.get_by_role("button", name="Add rule").click()
+    g.get_by_label("Profile field").select_option("username")
+    g.get_by_label("Equals").fill("ana")
+    g.get_by_role("dialog").get_by_role("button", name="Save").click()
+    expect(group).to_contain_text("ana (rule)")
+    group.get_by_role("button", name="Rules (1)").click()
+    g.get_by_role("dialog").get_by_role("button", name="Remove").click()
+    g.get_by_role("dialog").get_by_role("button", name="Save").click()
+    expect(group).not_to_contain_text("ana (rule)")
+    expect(group).to_contain_text("ben")
+
+
 def charts(g, url):
     g.goto(url + "/suite/admin/users")
     change = g.get_by_role("row").filter(has_text="ana").get_by_role("button", name="Change", exact=True)
@@ -73,6 +89,36 @@ def application(g):
         return api(g, "POST", "studio/objects", dict(app=app["uuid"], kind=kind, name=tag + "_" + kind, **fields))["uuid"]
 
     return tag, create, next(x["uuid"] for x in app["made"] if x["kind"] == "group" and x["name"] == "Users")
+
+
+def upgrade(g, url):
+    tag, create, _ = application(g)
+    path = "studio/objects/" + create("processModel")
+    o = api(g, "GET", path)
+    m = o["model"]
+    m["nodes"][0]["to"][0]["to"] = 2
+    m["nodes"].append(dict(id=2, kind="internal.17", name="Review", x=300, y=200,
+                           assignees=[dict(kind="user", value="admin")], to=[dict(to=1)]))
+    api(g, "PUT", path, dict(version=o["version"], model=m))
+    pid = api(g, "POST", path + "/start", dict(inputs={}))["id"]
+    o = api(g, "GET", path)
+    o["model"]["nodes"][1]["name"] = "Revised ending"
+    api(g, "PUT", path, dict(version=o["version"], model=o["model"]))
+    g.goto(url + "/suite/admin/processes")
+    button = g.get_by_role("row").filter(has_text=tag).get_by_role("button", name="Upgrade")
+    button.click()
+    g.keyboard.press("Escape")
+    expect(button).to_be_visible()
+    g.goto(url + "/suite/design/monitor")
+    g.get_by_role("button", name="Process Activity", exact=True).last.click()
+    button.click()
+    with g.expect_response(lambda r: f"/processes/{pid}/upgrade" in r.url) as res:
+        g.get_by_role("button", name="Upgrade process", exact=True).click()
+    assert res.value.ok, res.value.text()
+    expect(button).to_have_count(0)
+    run = next(p for p in api(g, "GET", "admin/processes") if p["id"] == pid)
+    assert run["version"] == run["latest"] and run["status"] == "active"
+    api(g, "POST", f"admin/processes/{pid}/cancel", {})
 
 
 def site(g, url):
@@ -248,6 +294,31 @@ def layout(g, url):
     expect(img).to_have_css("border-radius", "50%")
     expect(ui.get_by_role("link")).to_have_attribute("href", "https://example.org/")
     img.evaluate("e => e.decode()")
+    ui = preview(g, f"""{{a!imageField(isGallery: true, images: {{
+      a!documentImage(document: "{doc}", caption: "Front"), a!documentImage(document: "{doc}", caption: "Back")}}),
+      a!documentViewerField(document: "{doc}", label: "Preview"),
+      a!videoField(videos: a!webVideo(source: "https://example.org/clip.mp4", caption: "Tour")),
+      a!videoField(videos: a!webVideo(source: "javascript:bad")),
+      a!richTextDisplayField(value: a!richTextIcon(icon: "check-circle", altText: "Approved", link: a!safeLink(uri: "https://example.org/")))}}""")
+    expect(ui.locator("video")).to_have_count(1)
+    expect(ui.locator("video")).to_have_attribute("src", "https://example.org/clip.mp4")
+    expect(ui.get_by_role("link", name="Approved")).to_be_visible()
+    ui.evaluate("e => e.style.width = '350px'")
+    assert ui.evaluate("e => e.scrollWidth <= e.clientWidth")
+    expect(ui.frame_locator("iframe").locator("img")).to_be_visible()
+    ui.get_by_role("button", name="Front").click()
+    g.keyboard.press("ArrowRight"); expect(g.get_by_role("dialog")).to_contain_text("2 / 2 Back")
+    g.keyboard.press("Escape")
+    ui = preview(g, """a!localVariables(local!x, {
+      a!textField(label: "Unrelated", required: true, value: local!x, saveInto: local!x),
+      a!linkField(links: a!submitLink(label: "Use default", validationGroup: "other", value: "Done", saveInto: local!x))})""")
+    ui.get_by_role("button", name="Use default").click()
+    expect(ui.get_by_label("Unrelated")).to_have_value("Done")
+    ui = preview(g, """a!gridField(data: {1}, columns: a!gridColumn(label: "Test", value: fv!row),
+      recordActions: {a!recordActionItem(action: 'recordType!EQ Request.actions.newRequest')})""")
+    ui.get_by_role("button", name="New request").click()
+    expect(g.get_by_role("dialog").get_by_label("Title")).to_be_visible()
+    g.keyboard.press("Escape")
 
 
 def portal(g, url):

@@ -53,7 +53,7 @@ pub fn load(c: &mut Conn, name: &str) -> Result<Option<User>> {
     let Some(r) = c.query_opt("select username, first_name, last_name, role, must_change, locale from pp_user where lower(username)=lower($1) and active", &[&name])? else { return Ok(None) };
     let username: String = r.get(0);
     // Every group the person is in, directly or through nested groups
-    let groups = c.query("with recursive g(id) as (select grp from pp_group_member where not is_group and lower(member)=lower($1) union select m.grp from pp_group_member m join g on m.is_group and m.member=g.id) select id from g", &[&username])?.iter().map(|r| r.get(0)).collect();
+    let groups = c.query("with recursive g(id) as (select grp from pp_members where not is_group and lower(member)=lower($1) union select m.grp from pp_members m join g on m.is_group and m.member=g.id) select id from g", &[&username])?.iter().map(|r| r.get(0)).collect();
     let full = format!("{} {}", r.get::<_, String>(1), r.get::<_, String>(2)).trim().to_string();
     Ok(Some(User { name: if full.is_empty() { username.clone() } else { full }, username, role: r.get(3), must_change: r.get(4), locale: r.get(5), groups }))
 }

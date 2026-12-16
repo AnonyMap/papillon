@@ -1,5 +1,5 @@
 // Draws an evaluated interface. Every component arrives as {"#t": type, "#id": id, ...}.
-import { fill, h, icon, api, uid, toast, select } from './core.js';
+import { fill, h, icon, api, uid, toast, select, dialog } from './core.js';
 
 export const list = v => v == null ? [] : Array.isArray(v) ? v : [v];
 /** Reads server values: dates, decimals and references arrive wrapped. */
@@ -163,11 +163,11 @@ function anchor(v, cx, ...content) {
     case 'recordLink': { const id = plain(v.identifier), p = cx.go.recordPath(v.recordType?.id, id, v.dashboard); return nav(p, () => cx.go.to(p)); }
     case 'userRecordLink': return h('span', {}, content);
     case 'processTaskLink': { const p = `/suite/tasks/${encodeURIComponent(plain(v.task))}`; return nav(p, () => cx.go.to(p)); }
-    case 'startProcessLink': { const p = `/suite/start/${encodeURIComponent(v.processModel?.id ?? '')}`; return nav(p, () => cx.go.to(p)); }
+    case 'startProcessLink': return h('button', { type: 'button', class: 'linkish', disabled: v.disabled, onclick: () => cx.send(v['#id'], {}) }, content);
     case 'sitePageLink': case 'pageLink': return nav('#', () => cx.go.page?.(text(v.label)));
     case 'documentDownloadLink': return h('a', { href: '/suite/api/documents/' + encodeURIComponent(v.document?.id ?? '') }, content);
     case 'safeLink': { const u = SAFE(text(v.uri)); return u ? h('a', { href: u, target: v.openLinkIn === 'SAME_TAB' ? null : '_blank', rel: 'noopener noreferrer' }, content) : h('span', {}, content); }
-    case 'dynamicLink': case 'submitLink': return h('button', { type: 'button', class: 'linkish', onclick: e => { e.stopPropagation(); cx.send(v['#id'], { value: null, submit: v['#t'] === 'submitLink' }); } }, content);
+    case 'dynamicLink': case 'submitLink': return h('button', { type: 'button', class: 'linkish', disabled: v.disabled, onclick: e => { e.stopPropagation(); cx.send(v['#id'], { value: null, submit: v['#t'] === 'submitLink' }); } }, content);
     default: return h('span', {}, content);
   }
 }
@@ -181,7 +181,7 @@ function rich(v, cx) {
     const size = x.size || styles.find(s => ['SMALL', 'MEDIUM', 'LARGE'].includes(s)) || 'STANDARD';
     switch (x['#t']) {
       case 'richTextItem': { let e = h('span', { class: ['t-' + size.toLowerCase(), ...styles.map(s => 's-' + String(s).toLowerCase())].join(' '), style: sty }, rich(x.text, cx)); return [x.link ? anchor(x.link, cx, e) : e]; }
-      case 'richTextIcon': { const e = h('span', { class: 't-' + (x.size || 'STANDARD').toLowerCase(), style: sty, title: x.caption }, icon(text(x.icon), text(x.altText) || null)); return [x.link ? anchor(x.link, cx, e) : e]; }
+      case 'richTextIcon': { const e = h('span', { class: 't-' + (x.size || 'STANDARD').toLowerCase(), style: { ...sty, display: 'inline-flex', verticalAlign: 'middle', marginInline: x.linkStyle === 'STANDALONE' ? '.3em' : null }, title: x.caption }, icon(text(x.icon), text(x.altText) || null)); return [x.link ? anchor(x.link, cx, e) : e]; }
       case 'richTextHeader': return [h('strong', { class: 't-' + (x.size || 'MEDIUM').toLowerCase(), style: { ...sty, display: 'block' } }, rich(x.text, cx))];
       case 'richTextBulletedList': return [h('ul', {}, visibleItems(x.items).map(i => h('li', {}, rich(i, cx))))];
       case 'richTextNumberedList': return [h('ol', {}, visibleItems(x.items).map(i => h('li', {}, rich(i, cx))))];
@@ -193,6 +193,17 @@ function rich(v, cx) {
 }
 function tag(x) { const c = color(x.backgroundColor) || '#e7e8ee'; return h('span', { class: 'tag', style: { background: c, color: color(x.textColor) || on(c.startsWith('#') ? c : '#c2540a') } }, text(x.text)); }
 
+function actions(v, cx) {
+  const items = visibleItems(v.actions), menu = v.style === 'MENU';
+  const buttons = items.map(a => {
+    const label = text(a.label || a.action?.label) || 'Run action';
+    return h('button', { type: 'button', disabled: a.disabled || !a.action, class: menu || v.style === 'LINKS' ? 'linkish' : v.style === 'CARDS' ? 'btn wide' : 'btn',
+      'aria-label': label, title: label, onclick: () => cx.send(a['#id'], {}) },
+    v.display !== 'LABEL' && icon('bolt'), v.display !== 'ICON' && label);
+  });
+  const row = h('div', { class: 'btn-row', style: { justifyContent: align(v.align) } }, buttons);
+  return menu ? h('details', {}, h('summary', {}, 'Actions'), row) : row;
+}
 function grid(v, cx) {
   const cols = list(v.columns), cells = v.rows?.cells || [], id = v['#id'], size = v.batch > 0 ? v.batch : cells.length, from = v.startIndex || 1, total = v.totalCount ?? cells.length;
   const sort = list(v.sort)[0], op = g => cx.send(id, { grid: g });
@@ -210,7 +221,7 @@ function grid(v, cx) {
     if (!f.multiple) return select([['', `${name}: All`], ...opts.map(o => [o.id, text(o.label)])], sel[0] || '', { 'aria-label': name, class: sel.length ? 'on' : '', onchange: e => choose(f.id, e.target.value ? [e.target.value] : []) });
     return h('details', { class: 'uf' + (sel.length ? ' on' : '') }, h('summary', {}, sel.length ? `${name} (${sel.length})` : name), h('div', { class: 'uf-pop' }, opts.length ? opts.map(o => h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: sel.includes(o.id), onchange: e => choose(f.id, e.target.checked ? [...sel, o.id] : sel.filter(x => x !== o.id)) }), text(o.label))) : h('p', { class: 'muted' }, 'No choices'), sel.length > 0 && h('button', { type: 'button', class: 'linkish', onclick: () => choose(f.id, []) }, 'Clear')));
   }), fl.some(set) && h('button', { type: 'button', class: 'linkish', onclick: () => op({ filters: Object.fromEntries(fl.map(f => [f.id, []])) }) }, 'Clear filters'));
-  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label)), search), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
+  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label)), v.recordActions && actions({ actions: v.recordActions }, cx), search), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
     h('div', { class: 'scroll' + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, text(c.label), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : text(c.label)); }))),
       h('tbody', {}, body.length ? body : h('tr', {}, h('td', { colspan: cols.length + (can ? 1 : 0), class: 'empty' }, text(v.emptyGridMessage) || 'No items'))))),
     total > size && h('div', { class: 'pager' }, `${from}–${Math.min(from + size - 1, total)} of ${total}`, h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Previous page', disabled: from <= 1, onclick: () => op({ start: Math.max(1, from - size) }) }, icon('arrow-left')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Next page', disabled: from + size > total, onclick: () => op({ start: from + size }) }, icon('arrow-right'))));
@@ -393,7 +404,50 @@ function picture(x, cx, options = {}) {
   const img = image(x, options), link = options.link || x.link;
   return img && link ? anchor(link, cx, img) : img;
 }
+function images(v, cx) {
+  const items = visibleItems(v.images), gallery = v.isGallery || v.style === 'GALLERY';
+  const open = i => {
+    const body = h('div', { style: { textAlign: 'center' } });
+    const move = delta => {
+      i = (i + delta + items.length) % items.length;
+      const item = items[i], img = image(item, { size: 'FIT' });
+      if (img) img.style.maxHeight = '60vh';
+      fill(body, img, h('p', { 'aria-live': 'polite' }, (i + 1) + ' / ' + items.length + '  ' + text(item.caption || item.altText)));
+    };
+    move(0);
+    const d = dialog(text(v.label) || 'Gallery', body, items.length > 1 ? [['Previous', () => { move(-1); return false; }], ['Next', () => { move(1); return false; }]] : [], 'big');
+    d.el.onkeydown = e => { if (e.key === 'ArrowLeft') move(-1); if (e.key === 'ArrowRight') move(1); };
+  };
+  return wrap(v, cx, h('div', { class: 'imgs', style: { justifyContent: align(v.align) } }, items.map((x, i) => {
+    const img = picture(x, cx, { size: v.size || x.size || 'MEDIUM', style: v.style });
+    const tile = gallery && !x.link ? h('button', { type: 'button', class: 'linkish', 'aria-label': text(x.altText || x.caption) || 'Image ' + (i + 1), onclick: () => open(i) }, img) : img;
+    return v.showCaption && x.caption ? h('div', {}, tile, h('div', { class: 'muted' }, text(x.caption))) : tile;
+  })));
+}
+function video(x, size) {
+  const src = (x.source || x.url) && SAFE(text(x.source || x.url));
+  if (!src || !/^https:/i.test(src)) return h('span', { class: 'muted' }, 'Choose an HTTPS video');
+  const style = { width: '100%', maxWidth: ({ SMALL: '320px', MEDIUM: '480px', LARGE: '720px' })[size], aspectRatio: '16/9', border: '0' };
+  const title = text(x.altText || x.caption) || 'Video';
+  const u = new URL(src), yt = /^(www\.)?(youtube\.com|youtu\.be|youtube-nocookie\.com)$/.test(u.hostname);
+  const id = yt && (u.searchParams.get('v') || u.pathname.split('/').pop());
+  const embed = id && /^[\w-]{11}$/.test(id) ? 'https://www.youtube-nocookie.com/embed/' + id
+    : /^(www\.|player\.)?vimeo\.com$/.test(u.hostname) && /^\/(video\/)?\d+$/.test(u.pathname) ? 'https://player.vimeo.com/video/' + u.pathname.split('/').pop() : null;
+  return h('div', { style: { width: style.maxWidth || '100%', maxWidth: '100%' } },
+    embed ? h('iframe', { src: embed, title, style, loading: 'lazy', allowfullscreen: true, referrerpolicy: 'strict-origin' })
+      : h('video', { src, controls: true, playsinline: true, preload: 'none', style, 'aria-label': title }),
+    x.caption && h('div', { class: 'muted' }, text(x.caption)));
+}
+function viewer(v, cx) {
+  const id = v.document?.id ?? v.document;
+  if (!id) return wrap(v, cx, h('span', { class: 'muted' }, 'Choose a document'));
+  const url = '/suite/api/documents/' + encodeURIComponent(id);
+  return wrap(v, cx, h('div', {}, h('iframe', { src: url + '?preview=1', title: text(v.label || v.document?.label) || 'Document',
+    style: { width: '100%', border: '0', height: HEIGHT[v.height] || '420px' } }), h('a', { href: url, download: true }, 'Download document')));
+}
 function billboard(v, cx) {
+  if (v.backgroundMedia?.['#t'] === 'webVideo') return h('div', { class: 'hero', style: { position: 'relative' } }, video(v.backgroundMedia, 'FIT'),
+    v.overlay && h('div', { style: { position: 'absolute', inset: '0 0 auto' } }, render(v.overlay, cx)));
   const src = imageSource(v.backgroundMedia);
   const style = { ...surface(v.backgroundColor), minHeight: HEIGHT[v.height], backgroundSize: 'cover', backgroundPosition: 'center' };
   if (src) style.backgroundImage = 'url("' + src.replaceAll('"', '%22') + '")';
@@ -429,10 +483,11 @@ const C = {
   tagField: (v, cx) => { const l = h('span', { class: 'tags' }, visibleItems(v.tags).map(tag)); return v.label ? wrap(v, cx, l) : l; }, tagItem: tag, stampField: stamp,
   progressBarField: progress, gaugeField: gauge, kpiField: (v, cx) => wrap(v, cx, h('div', { class: 'kpi' }, text(v.primaryMeasure ?? v.value))), milestoneField: (v, cx) => wrap(v, cx, h('ol', { class: 'steps' }, list(v.steps).map((s, i) => { const a = +plain(v.active); return h('li', { class: i + 1 < a || a === -1 ? 'done' : '', 'aria-current': i + 1 === a ? 'step' : null }, text(s)); }))),
   messageBanner: (v, cx) => h('div', { class: 'banner ' + String(v.backgroundColor || 'INFO').toLowerCase(), role: 'note' }, h('strong', {}, text(v.primaryText)), v.secondaryText && h('div', {}, rich(v.secondaryText, cx))),
-  imageField: (v, cx) => wrap(v, cx, h('div', { class: 'imgs', style: { justifyContent: align(v.align) } },
-    visibleItems(v.images).map(x => picture(x, cx, { size: v.size || x.size || 'MEDIUM', style: v.style })))),
+  imageField: images, documentViewerField: viewer, webVideo: v => video(v),
+  videoField: (v, cx) => wrap(v, cx, h('div', { class: 'imgs', style: { justifyContent: align(v.align) } }, visibleItems(v.videos || v.video).map(x => video(x, v.size)))),
+  richTextIcon: (v, cx) => rich(v, cx)[0],
   richTextImage: (v, cx) => rich(v, cx)[0], documentImage: picture, webImage: picture, userImage: picture,
-  timeDisplayField: (v, cx) => readonly(v, cx, text(v.value)), gridField: grid, gridLayout, recordActionField: (v, cx) => h('div', { class: 'btn-row' }, visibleItems(v.actions).map(a => h('button', { type: 'button', class: 'btn', onclick: () => cx.go.action?.(a) }, text(a.label) || 'Run action'))),
+  timeDisplayField: (v, cx) => readonly(v, cx, text(v.value)), gridField: grid, gridLayout, recordActionField: actions, recordActionItem: (a, cx) => actions({ actions: [a] }, cx),
   validationMessage: v => h('p', { class: 'error' }, text(v.message)),
 };
 for (const k of ['bar', 'column', 'line', 'area', 'pie']) C[k + 'ChartField'] = chart;
@@ -452,9 +507,16 @@ export function runScreen(el, opened, o) {
         if (finished) return;
         const r = await (o.event || (b => api('POST', 'event', b)))({ screen: opened.screen, revision, id, ...body });
         revision = r.revision ?? revision;
+        if (r.start) {
+          const box = h('div', { class: 'screen' }), d = dialog(r.start.title, box, [], 'big');
+          const child = runScreen(box, r.start, { go: o.go, done: () => { d.close(); toast('Started'); cx.send(id, { refresh: true }); } });
+          d.el.addEventListener('close', () => child.stop());
+          return;
+        }
         if (r.done) { finished = true; o.done?.(); return; }
         cx.errors = {};
         if (r.problems) { for (const p of r.problems) cx.errors[p.id] ??= p.message; }
+        if (r.record) o.record?.(r.record);
         if (r.ui !== undefined) ui = r.ui; if (r.vars) o.vars?.(r.vars);
         soon();
         if (r.problems) requestAnimationFrame(() => (el.querySelector('[aria-invalid]') || el.querySelector('.error'))?.focus?.());
