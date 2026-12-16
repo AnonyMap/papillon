@@ -751,6 +751,7 @@ def main():
     c, r = run_skill(); v = r.get("value", {})
     check("Designer's test asks the service", c == 200 and v.get("success") is True, r)
     eq("the answer comes back as declared fields only, as text", v["result"]["data"], {"category": "Roof", "summary": "about loose tiles"})
+    check("result.text leaves out what wasn't declared", "ignored" not in v["result"]["text"] and "Roof" in v["result"]["text"], v["result"]["text"])
     eq("with the model and token counts", (v["result"]["model"], v["result"]["inputTokens"], v["result"]["outputTokens"]), ("test-model", 40, 9))
     sent = AI_SEEN[-1]
     check("the instructions and fields go as the system message", sent["messages"][0]["role"] == "system" and "Sort inspection notes." in sent["messages"][0]["content"] and "category: Roof, Fire or Lift" in sent["messages"][0]["content"], sent)
