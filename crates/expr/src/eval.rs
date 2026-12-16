@@ -194,8 +194,13 @@ fn positional(name: &str) -> &'static [&'static str] {
         "orgchartfield" => &["label", "labelPosition", "instructions", "value", "saveInto", "showAllAncestors"],
         "scatterchartfield" => &["data", "label", "instructions", "xAxisTitle", "yAxisTitle"],
         "richtextitem" => &["text", "style", "size", "color", "link"],
+        "columnlayout" => &["contents", "width", "showWhen"],
+        "richtextimage" => &["image", "altText", "caption", "size", "link"],
+        "webimage" => &["source", "altText", "caption", "link", "showWhen"],
+        "userimage" => &["user", "altText", "caption", "link", "showWhen"],
         "richtexticon" => &["icon"],
-        "documentimage" | "documentdownloadlink" => &["document"],
+        "documentimage" => &["document", "altText", "caption", "link", "showWhen"],
+        "documentdownloadlink" => &["document"],
         "validationmessage" => &["message", "validateAfter"],
         "safelink" => &["uri", "label"],
         "dynamiclink" => &["label", "value", "saveInto"],
@@ -602,15 +607,26 @@ impl<'h> Ctx<'h> {
     }
 
     fn component(&self, e: &Arc<Expr>, c: &str, args: &[Arg], env: &Env) -> Result<Value> {
-        if let Some(a) = args.iter().find(|a| a.name.as_ref().is_some_and(|n| n.eq_ignore_ascii_case("showWhen"))) {
-            let v = self.eval(&a.value, env)?;
-            if !v.is_null() && !v.truthy() { return Ok(Value::Null); }
-        }
         let (c, submit) = if c == "buttonWidgetSubmit" { ("buttonWidget", true) } else { (c, false) };
         let browser = matches!(c, "hierarchyBrowserFieldTree" | "hierarchyBrowserFieldColumns");
-        let lazy: &[&str] = if browser { &["nodeconfigs", "nextlevelvalues", "nextcolumnvalues"] } else { &[] };
-        let v = self.build(c, positional(&c.to_lowercase()), args, env, lazy)?;
+        let keys = positional(&c.to_lowercase());
+        // Check visibility once, before any child or other argument is evaluated.
+        let mut visibility = None;
+        for (i, a) in args.iter().enumerate() {
+            let key = a.name.as_deref().or_else(|| keys.get(i).copied()).unwrap_or("");
+            if key.eq_ignore_ascii_case("showWhen") {
+                let v = self.eval(&a.value, env)?;
+                if !v.is_null() && !v.truthy() { return Ok(Value::Null); }
+                visibility = Some(v);
+            }
+        }
+        let lazy: &[&str] = if browser { &["showwhen", "nodeconfigs", "nextlevelvalues", "nextcolumnvalues"] } else { &["showwhen"] };
+        let v = self.build(c, keys, args, env, lazy)?;
         let mut f = v.fields().unwrap().clone();
+        if let Some(v) = visibility {
+            f.retain(|k, _| !k.eq_ignore_ascii_case("showWhen"));
+            f.insert("showWhen".into(), v);
+        }
         if browser { self.hierarchy(&mut f, c.ends_with("Tree"), e.id, env)?; }
         if c == "orgChartField" {
             let user = match f.get("value") { Some(Value::Obj(o)) => o.id.clone(), Some(v) if !v.is_empty() => v.to_text(), _ => self.host.user() };

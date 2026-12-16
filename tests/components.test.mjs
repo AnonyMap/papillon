@@ -1,0 +1,28 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { PARAMS, PALETTE, groupOf } from '../web/components.js';
+import { components, setArg, args } from '../web/source.js';
+
+test('Designer offers the layout settings it writes into a nested column', () => {
+  const src = 'a!columnsLayout(columns: a!columnLayout(contents: a!cardLayout(contents: {})))';
+  const column = components(src).find(c => c.name === 'columnLayout');
+  const width = PARAMS.columnLayout.width.at(-1);
+  assert.equal(width, '10X');
+  const result = setArg(src, [column.s, column.e], 'width', '"' + width + '"');
+  const changed = components(result).find(c => c.name === 'columnLayout');
+  const values = args(result, [changed.s, changed.e]);
+  assert.equal(values.width, '"10X"');
+  assert.equal(values.contents, 'a!cardLayout(contents: {})');
+  for (const key of ['marginAbove', 'marginBelow']) {
+    assert.equal(groupOf(key), 'Styling');
+    for (const field of ['cardLayout', 'richTextDisplayField', 'stampField', 'imageField']) assert.ok(PARAMS[field][key].includes('NONE'));
+  }
+});
+
+test('chart and browser palette entries are editable components', () => {
+  for (const type of ['scatterChartField', 'orgChartField', 'hierarchyBrowserFieldTree', 'hierarchyBrowserFieldColumns']) {
+    const entry = Object.values(PALETTE).flat().find(([name]) => name === type);
+    assert.ok(PARAMS[type]);
+    assert.equal(components(entry[2])[0].name, type);
+  }
+});

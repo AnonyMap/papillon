@@ -1,4 +1,5 @@
 """Exercise the same evaluated screens, saves and renderer as Designer preview."""
+import time
 from playwright.sync_api import expect
 
 
@@ -64,12 +65,18 @@ def api(g, method, path, data=None):
     return g.evaluate("""async args => (await import('/suite/static/core.js')).api(...args)""", [method, path, data])
 
 
-def site(g, url):
-    import time
+def application(g):
     tag = "B" + str(time.time_ns())[-7:]
     app = api(g, "POST", "studio/apps", dict(name=tag, prefix=tag, generate=True))
+
     def create(kind, **fields):
         return api(g, "POST", "studio/objects", dict(app=app["uuid"], kind=kind, name=tag + "_" + kind, **fields))["uuid"]
+
+    return tag, create, next(x["uuid"] for x in app["made"] if x["kind"] == "group" and x["name"] == "Users")
+
+
+def site(g, url):
+    tag, create, group = application(g)
     target = create("interface")
     site = create("site", url=tag)
     def page(name):
@@ -77,7 +84,7 @@ def site(g, url):
     pages = [page("Start"), page("Secret"), dict(url="Group", name="Group", group=True, children=[page("Child")])]
     api(g, "PUT", "studio/objects/" + site, dict(version=1, lists=dict(pages=pages)))
     g.goto(url + "/suite/design/object/" + site)
-    return tag, next(x["uuid"] for x in app["made"] if x["kind"] == "group" and x["name"] == "Users")
+    return tag, group
 
 
 def visibility(g, url):
@@ -181,3 +188,86 @@ def environment(g, url):
         assert rejected.status == 400 and api(g, "GET", "branding")["name"] == "North office"
     finally:
         api(g, "PUT", "admin/branding", old)
+
+
+def layout(g, url):
+    g.goto(url + "/suite/")
+    expect(g.get_by_role("heading", name="Home")).to_be_visible()
+    ui = preview(g, """a!headerContentLayout(backgroundColor: "#eef1ff", contentsPadding: "NONE", contents: {
+      a!columnsLayout(spacing: "NONE", columns: {
+        a!columnLayout(width: "1X", contents: a!stampField(text: "A", size: "TINY", contentColor: "#123456")),
+        a!columnLayout(showWhen: false(), contents: 1/0),
+        a!columnLayout(width: "3X", contents: a!cardLayout(style: "STANDARD", showBorder: false(),
+          decorativeBarPosition: "END", shape: "ROUNDED", padding: "MORE", marginBelow: "NONE",
+          contents: a!richTextDisplayField(value: {
+            a!richTextItem(text: "Combined", style: {"UNDERLINE", "STRIKETHROUGH", "EMPHASIS"}),
+            a!richTextImage(image: a!webImage(source: "/suite/static/logo.svg", altText: "Inline"), size: "MEDIUM")
+          })))
+      }),
+      a!cardLayout(style: "#123456", marginBelow: "NONE", contents: a!headingField(text: "Dark")),
+      a!imageField(size: "ICON_PLUS", align: "END", images: {
+        a!webImage(showWhen: false(), source: "not-here"),
+        a!webImage(source: "/suite/static/logo.svg", altText: "Badge")
+      }),
+      a!billboardLayout(backgroundMedia: a!webImage(source: "/suite/static/logo.svg"),
+        overlay: a!fullOverlay(contents: a!headingField(text: "Welcome")))
+    })""")
+    columns = ui.locator(".col")
+    expect(columns).to_have_count(2)
+    w = lambda el: el.bounding_box()["width"]
+    assert abs(w(columns.last) - 3 * w(columns.first)) < 2
+    expect(ui.locator(".stamp")).to_have_css("color", "rgb(18, 52, 86)")
+    assert w(ui.locator(".stamp")) < 40
+    card = ui.locator(".card-l").first
+    expect(card).to_have_css("padding", "24px")
+    expect(card).to_have_css("border-left-width", "0px")
+    expect(card).to_have_css("border-right-width", "5px")
+    expect(ui.get_by_text("Combined")).to_have_css("text-decoration-line", "underline line-through")
+    expect(ui.get_by_alt_text("Inline")).to_be_visible()
+    expect(ui.get_by_text("Dark")).to_have_css("color", "rgb(255, 255, 255)")
+    expect(ui.locator(".imgs img")).to_have_count(1)
+    badge = ui.get_by_alt_text("Badge")
+    expect(badge).to_have_css("height", "32px")
+    assert badge.evaluate("e => Math.abs(e.getBoundingClientRect().right - e.parentElement.getBoundingClientRect().right) < 1")
+    expect(ui.locator(".imgs").locator("..").locator("..")).to_have_css("margin-top", "0px")
+    assert "logo.svg" in ui.locator(".hero").evaluate("e => getComputedStyle(e).backgroundImage")
+    ui.evaluate("e => e.style.width = '350px'")
+    assert abs(w(columns.first) - w(columns.last)) < 2
+    assert ui.evaluate("e => e.scrollWidth <= e.clientWidth")
+    # Use a real uploaded document as well as a URL.
+    doc = g.evaluate("""async () => {
+        const {api} = await import('/suite/static/core.js');
+        const f = new FormData(), canvas = document.createElement('canvas');
+        f.append('file', await new Promise(resolve => canvas.toBlob(resolve)), 'test.png');
+        return (await api('POST', 'documents', f))[0].id;
+    }""")
+    ui = preview(g, f'''a!imageField(images: a!documentImage(document: "{doc}", altText: "Uploaded",
+       link: a!safeLink(uri: "https://example.org/")), size: "SMALL", style: "AVATAR")''')
+    img = ui.get_by_alt_text("Uploaded")
+    expect(img).to_have_css("width", "100px")
+    expect(img).to_have_css("border-radius", "50%")
+    expect(ui.get_by_role("link")).to_have_attribute("href", "https://example.org/")
+    img.evaluate("e => e.decode()")
+
+
+def portal(g, url):
+    tag, create, _ = application(g)
+    tag = tag.lower()
+    face = create("interface")
+    expr = '''a!localVariables(local!seen: false(), a!cardLayout(style: "NAVY_SCHEME", padding: "LESS",
+        contents: {a!stampField(text: "Go", link: a!dynamicLink(saveInto: a!save(local!seen, true()))),
+        a!headingField(text: "Opened", showWhen: local!seen)}))'''
+    api(g, "PUT", "studio/objects/" + face, dict(version=1, change=dict(expression=expr)))
+    path = "studio/objects/" + create("portal", url=tag)
+    page = dict(name="Start", url="start", target=face)
+    api(g, "PUT", path, dict(version=1, portal=dict(pages=[page], serviceAccount="ana", published=True)))
+    visitor = g.context.browser.new_page()
+    try:
+        visitor.goto(url + "/suite/portal/" + tag + "/start")
+        expect(visitor.locator(".portal .card-l")).to_have_css("padding", "8px")
+        expect(visitor.get_by_text("Opened")).to_have_count(0)
+        visitor.get_by_text("Go", exact=True).click()
+        expect(visitor.get_by_text("Opened")).to_be_visible()
+    finally:
+        visitor.close()
+        api(g, "PUT", path, dict(version=2, portal=dict(published=False)))

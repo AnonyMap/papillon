@@ -57,7 +57,8 @@ Order within a section is roughly by value.
 
 ## Interfaces
 
-- [ ] Organisation chart total counts and scatter chart reference lines
+- [ ] **Quiet** Organisation chart total counts and scatter chart reference lines
+- [ ] **Quiet** Layout options still missing include configurable column stacking breakpoints, image galleries, billboard video and overlay positioning, and full-width header templates
 - [ ] Verify translation set XML and stored references against a populated Appian export
 - [ ] Offline use and native mobile apps
 
@@ -72,7 +73,7 @@ Order within a section is roughly by value.
 - [ ] Appian's plug-ins view. It is greyed out under New
 - [ ] Portals: Appian's own export format (none was available to follow), reCAPTCHA, and file uploads for visitors
 - [ ] News: record tags, @mentions, and posts by people rather than processes
-- [ ] Site CSS profiles, named colour schemes and interface inputs from URL parameters
+- [ ] **Quiet** Site CSS profiles, named colour schemes and interface inputs from URL parameters
 - [ ] Importing a table's structure from an existing database
 - [ ] Two people editing at once: merging their changes. Today each sees the other, a newer version is announced at once, and a save over it is refused
 

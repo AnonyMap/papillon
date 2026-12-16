@@ -135,3 +135,18 @@ menu can offer a profile, settings and a Home link. These options only change
 that site's menu. Loading bar and page background colours, page title case
 and account menu options use Papillon XML extensions. Their interchange with
 Appian has not been tested.
+
+### Interface layout
+
+Columns share available space by weight (`1X` through `10X`) after fixed
+widths. They stack when their container is at most 540 pixels wide.
+Side-by-side items stay in a row. Named sizes, padding, shapes and colours
+use Papillon's own measurements and palette. An explicit margin below
+replaces the usual gap before the next component.
+
+Cards support decorative bars, borders, shadows, heights and background
+styles. Use `backgroundMedia` on a billboard for a cover image. Rich text
+supports inline images and combined text styles. Image fields accept web
+and document images, including linked images and circular avatars. Visitors
+still need permission to read a document. Use a public web image for an
+anonymous portal.

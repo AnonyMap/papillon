@@ -69,6 +69,12 @@ fn act(ctx: &Ctx, src: &str, env: &Env, label: &str, value: Value) -> Value {
     let v = c2.run(src, &Env::root()).unwrap();
     assert_eq!(find(&v, "F2").unwrap().field("value").unwrap().to_text(), "z"); assert_eq!(find(&v, "F1").unwrap().field("value").unwrap().to_text(), "a");
 }
+#[test] fn layout_visibility_and_images() {
+    assert!(run(r#"a!columnLayout(1/0, "1X", false())"#).is_null());
+    assert!(run("a!cardLayout(contents: 1/0, showWhen: false())").is_null());
+    is(r#"a!richTextImage(a!webImage("https://example.org/logo.png")).image.source"#, "https://example.org/logo.png");
+    is(r#"a!documentImage(42, "Badge").altText"#, "Badge");
+}
 #[test] fn hidden_components_vanish() { assert!(run("a!textField(label:\"x\",showWhen:false)").is_null()); }
 #[test] fn services_cannot_run_outside_a_save() { fails("a!writeRecords(records:{})", "only run when something is saved"); }
 

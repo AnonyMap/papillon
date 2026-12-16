@@ -70,6 +70,8 @@ with sync_playwright() as p:
     builders.visibility(adm, URL); done("page and group rules apply to links and open screens")
     builders.branding(adm, URL); done("site name, colours and account options persist")
     builders.environment(adm, URL); done("public sign-in and Home use the saved branding")
+    builders.layout(adm, URL); done("responsive layout, card, stamp and image styling")
+    builders.portal(adm, URL); done("a signed-out visitor follows a stamp link on a portal")
     b.close()
 for x in problems: print("  FAIL ", x)
 sys.exit(bool(problems))
