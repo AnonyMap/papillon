@@ -121,3 +121,7 @@ grep -Fq 'helm.sh/hook: test' "$work/prod.yaml"
 grep -Fq '"papillon", "health", "--url", "http://papillon.papillon-prod.svc"' "$work/prod.yaml"
 grep -Fq 'serviceAccountName: blue-ready' "$work/mesh.yaml"
 grep -Fq 'paths: ["/health/ready"]' "$work/mesh.yaml"
+grep -Fq '"holdApplicationUntilProxyStarts":true' "$work/mesh.yaml"
+grep -Fq 'sidecar.istio.io/nativeSidecar: "false"' "$work/mesh.yaml"
+grep -Fq 'POST /quitquitquit' "$work/mesh.yaml"
+if grep -q 'quitquitquit' "$work/prod.yaml"; then exit 1; fi

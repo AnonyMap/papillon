@@ -479,5 +479,9 @@ runs `papillon health --url` against the Service, which checks
 `/health/ready`. It requires DNS and Service access. The web policy admits
 same-namespace pods labelled `papillon-ready=<release>` on port 8080.
 Restrict pod creation and labelling to trusted operators in this namespace.
-Istio limits the hook identity to GET on the readiness path. Use mesh
-injection that permits short-lived pods to start and exit.
+Istio limits the hook identity to GET on the readiness path. With `istio.enabled`,
+keep namespace injection enabled. The hook requests a classic proxy and waits
+for it to start so the request uses STRICT mTLS as the ready service account.
+After either probe result the hook posts to the local Istio agent at
+`127.0.0.1:15020/quitquitquit` so the Pod can exit. A failed probe or shutdown
+fails the test. Custom images need Bash with TCP redirection for this hook.
