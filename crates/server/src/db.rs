@@ -4,7 +4,7 @@ pub use postgres::{Conn, Pool};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::*;
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -43,10 +43,10 @@ pub fn migrate(p: &Pool) -> Result<()> {
     let mut t = c.transaction()?;
     t.execute("select pg_advisory_xact_lock(7271001)", &[])?;
     t.batch_execute(include_str!("schema.sql"))?;
-    if let Some(r) = t.query_opt("select value from pp_setting where key='schema'", &[])? {
-        let v = r.get::<_, serde_json::Value>(0).as_i64().unwrap_or(0);
-        if v > SCHEMA_VERSION { anyhow::bail!("This database was used by a newer Papillon (schema {v}; this version knows {SCHEMA_VERSION}). Upgrade Papillon instead") }
-    }
+    let v = t.query_opt("select value from pp_setting where key='schema'", &[])?
+        .and_then(|r| r.get::<_, serde_json::Value>(0).as_i64()).unwrap_or(0);
+    if v > SCHEMA_VERSION { anyhow::bail!("This database was used by a newer Papillon (schema {v}; this version knows {SCHEMA_VERSION}). Upgrade Papillon instead") }
+    if v < 6 { crate::records::migrate_embedded(&mut t)?; }
     crate::pins::backfill(&mut t)?;
     // Never guess ownership and replay a previously applied migration.
     for row in t.query("select distinct deployment from pp_database_script where scope=''", &[])? {

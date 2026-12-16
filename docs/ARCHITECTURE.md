@@ -62,7 +62,7 @@ In Designer, **Record Events** lets you replace the Created and Updated labels f
 
 For a data store entity, use a dotted field in a filter, for example `a!queryFilter(field: "garage.site.bays", operator: ">", value: 9)`. Each part must name a single-valued field. A `type!` constructor rejects a list in a single-valued field. Entity selections and aggregations require distinct output names, ignoring case and including implicit field names. Papillon checks each field against the data type, then compares the leaf using its declared type before counting and paging. A missing parent gives a null leaf.
 
-Entity writes store embedded values as JSON in the existing text column. Old display strings still read as text. Re-save from structured source data to make those values searchable. Nested filters treat unstructured values as missing. This does not infer joins to other tables.
+Entity writes store embedded values as JSON in the existing text column. Schema 6 converts legacy display strings such as `[site=[city=Old, bays=20]]` in published entity tables. Back up before upgrading. The old format had no escaping. Blank values become null, comma-space separates fields, and semicolon-space separates list items. Check text containing those separators against the source. Unrecognized fields, malformed values and lossy casts leave the original text intact. Nested filters treat those rows as missing until re-saved from structured data. This does not infer joins to other tables.
 
 ## The same design on every node
 

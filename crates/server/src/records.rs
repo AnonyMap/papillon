@@ -267,6 +267,98 @@ impl Table {
     }
 }
 
+#[test]
+fn legacy_embedded_fields() {
+    let obj = crate::store::ObjInner::test;
+    let ty = obj("Entry","datatype",None,serde_json::json!({"fields":[
+        {"name":"a","type":"Integer"},{"name":"b","type":"Boolean"},{"name":"children","type":"Entry","list":true}
+    ]}));
+    let reg = Registry::test(vec![ty.clone()]);
+    let parse = |s| legacy_value(&reg,&ty,s,0).map(|v| v.to_plain_json());
+    assert_eq!(parse("[A=1, b=No, children=[a=2]; [b=Yes]]"), Some(serde_json::json!({"a":1,"b":false,"children":[{"a":2},{"b":true}]})));
+    for bad in ["[a=1, A=2]", "[a=12x]", "[b=perhaps]", "[x=3]", "[children=[a=3]"] {
+        assert_eq!(parse(bad), None);
+    }
+}
+
+// The old display format has no escaping. Split only at the current nesting
+// level, require known fields, and reject lossy casts (e.g. "12x" to 12).
+fn legacy_parts(s: &str, separator: char) -> Option<Vec<&str>> {
+    let (mut depth, mut at) = (0usize, 0);
+    let mut parts = vec![];
+    for (i,ch) in s.char_indices() {
+        match ch {
+            '[' => depth += 1,
+            ']' => depth = depth.checked_sub(1)?,
+            c if c == separator && depth == 0 && s[i+1..].starts_with(' ') => {
+                parts.push(&s[at..i]);
+                at = i+2;
+            }
+            _ => {}
+        }
+    }
+    if !s.is_empty() { parts.push(&s[at..]); }
+    (depth == 0).then_some(parts)
+}
+
+fn legacy_value(reg: &Registry, ty: &Obj, s: &str, depth: usize) -> Option<Value> {
+    if depth >= 16 { return None }
+    let mut out = Fields::new();
+    for pair in legacy_parts(s.strip_prefix('[')?.strip_suffix(']')?, ',')? {
+        let (key, raw) = pair.split_once('=')?;
+        let f = ty.data["fields"].as_array()?.iter().find(|f| f["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(key)))?;
+        let kind = f["type"].as_str()?;
+        let one = |v: &str| {
+            if v.is_empty() { return Some(Value::Null) }
+            if let Some(sub) = reg.get(kind).filter(|o| o.kind == "datatype") {
+                return legacy_value(reg, &sub, v, depth+1)
+            }
+            let cast = Value::text(v).cast(kind).ok()?;
+            (cast.to_text() == v).then_some(cast)
+        };
+        let value = if f["list"] == true {
+            Value::list(legacy_parts(raw, ';')?.into_iter().map(one).collect::<Option<_>>()?)
+        } else { one(raw)? };
+        if out.insert(f["name"].as_str()?.into(), value).is_some() { return None }
+    }
+    Some(Value::map(out))
+}
+
+// Run once under the schema migration lock. A cursor bounds the batch and
+// identifies the exact row even for tables without a usable entity key.
+pub fn migrate_embedded(c: &mut impl GenericClient) -> anyhow::Result<()> {
+    let mut reg = Registry::default();
+    for row in c.query("select * from pp_object where not deleted and kind in ('datatype','dataStore')", &[])? {
+        reg.put(crate::store::ObjInner::from_row(&row))
+    }
+    let mut seen = std::collections::HashSet::new();
+    for ds in reg.of("dataStore") {
+        for e in ds.data["entities"].as_array().into_iter().flatten() {
+            let Some(root) = e["type"].as_str().and_then(|id| reg.get(id)) else { continue };
+            let t = Table::datatype(&root)?;
+            for col in &t.cols {
+                let Some(ty) = reg.get(&col.ty).filter(|o| o.kind == "datatype") else { continue };
+                if !seen.insert((t.name.clone(), col.column.clone(), ty.uuid.clone())) { continue }
+                if c.query_opt("select 1 from information_schema.columns where table_schema='appdata' and table_name=$1 and column_name=$2 and data_type='text' and is_generated='NEVER'", &[&t.name,&col.column])?.is_none() { continue }
+                let (table, field) = (t.sql(), ident(&col.column));
+                c.batch_execute(&format!("declare legacy_values cursor for select tableoid::text,ctid::text,{field} from {table} where {field} like '[%' for update"))?;
+                let update = format!("update {table} set {field}=$3 where tableoid=$1::text::oid and ctid=$2::text::tid");
+                loop {
+                    let rows = c.query("fetch 100 from legacy_values", &[])?;
+                    if rows.is_empty() { break }
+                    for row in rows {
+                        if let Some(value) = legacy_value(&reg, &ty, row.get(2), 0) {
+                            c.execute(&update, &[&row.get::<_,String>(0), &row.get::<_,String>(1), &value.to_plain_json().to_string()])?;
+                        }
+                    }
+                }
+                c.batch_execute("close legacy_values")?;
+            }
+        }
+    }
+    Ok(())
+}
+
 // Store a single embedded data type as plain JSON in its existing text column.
 // Use schema spelling for names so writes from maps and type! agree with filters.
 fn embedded(reg: &Registry, ty: &Obj, v: &Value, depth: usize, reading: bool) -> R<Value> {

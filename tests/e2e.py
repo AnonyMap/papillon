@@ -1500,8 +1500,14 @@ def main():
     eq("literal underscore in nested search",depot_query("garage.site.city","includes",'"_"')[1]["value"]["identifiers"],[11])
     eq("absent parent is null",depot_query("garage.site.city","is null","null")[1]["value"]["identifiers"],[13])
     eq("filter runs before paging",depot_query("garage.site.bays","in","{2,12}")[1]["value"]["totalCount"],2)
-    assert sql("insert into appdata.flt_depot(id,garage) values (14,'[site=[city=Old]]')")
-    eq("old display text still reads without inventing fields",depot_query("garage.site.city","is null","null")[1]["value"]["totalCount"],2)
+    assert sql("insert into appdata.flt_depot(id,garage) values (14,'[site=[city=Old, bays=20], tags=A; B]'),(15,'[site=[city=Unreadable, bays=bad]]')")
+    assert sql("update pp_setting set value='5' where key='schema'")
+    assert a.cli("migrate").returncode == 0
+    eq("legacy nested number counted before paging",depot_query("garage.site.bays",">","9")[1]["value"]["totalCount"],2)
+    eq("legacy embedded row matches by city",depot_query("garage.site.city","=",'"Old"')[1]["value"]["identifiers"],[14])
+    eq("malformed display text is left alone",sql_one("select garage from appdata.flt_depot where id=15"),"[site=[city=Unreadable, bays=bad]]")
+    eq("malformed and absent parents still count as missing",depot_query("garage.site.city","is null","null")[1]["value"]["totalCount"],2)
+    eq("legacy lists survive a second migration",a.cli("migrate").returncode == 0 and sql_one("select garage::json #>> '{tags,1}' from appdata.flt_depot where id=14"),"B")
     eq("storage uses schema keys",sql_one("select garage::json #>> '{site,city}' from appdata.flt_depot where id=11"),"A_1")
     for bad in ["garage.site.missing", "garage.tags", "id.city", "garage..city"]:
         eq("invalid nested filter "+bad, depot_query(bad,"=","1")[0],400)
