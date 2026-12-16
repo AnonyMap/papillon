@@ -206,7 +206,7 @@ papillon deploy import  app.zip --customization prod.properties
 papillon deploy export  <application UUID> -o app.zip
 ```
 
-Use `--days` or **Expires after (days)** in **API keys** to set a lifetime of 1 to 36500 days. Existing keys and keys created without a lifetime remain valid until revoked. `papillon key list` shows expiry times.
+Use `--days` or **Expires after (days)** in **API keys** to set a lifetime of 1 to 36500 days. Existing keys and keys created without a lifetime remain valid until revoked. `papillon key list` shows expiry times and marks expired keys. Cleanup removes keys more than 90 days past expiry.
 
 The same API is at `/suite/deployment-management/v2`, with the addresses, headers and fields that Appian documents, so a pipeline written for it needs only a new address and key. `v1` and `v3` addresses also answer.
 

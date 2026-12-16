@@ -251,7 +251,7 @@ fn key(cmd: KeyCmd) -> Result<()> {
     let (_, p) = pool()?;
     let mut c = p.get()?;
     match cmd {
-        KeyCmd::List => for r in c.query("select id,name,username,coalesce(last_used::text,'never used'),coalesce(expires::text,'never') from pp_api_key order by created_at", &[])? { println!("{}  {:<24}{:<20}{}  expires: {}", r.get::<_, String>(0), r.get::<_, String>(1), r.get::<_, String>(2), r.get::<_, String>(3), r.get::<_, String>(4)) },
+        KeyCmd::List => for r in c.query("select id,name,username,coalesce(last_used::text,'never used'),coalesce(expires::text,'never') || case when expires <= now() then ' (expired)' else '' end from pp_api_key order by created_at", &[])? { println!("{}  {:<24}{:<20}{}  expires: {}", r.get::<_, String>(0), r.get::<_, String>(1), r.get::<_, String>(2), r.get::<_, String>(3), r.get::<_, String>(4)) },
         KeyCmd::Add { name, user, days } => println!("{}", admin::add_key(&mut c, &name, &user, days)?),
         KeyCmd::Revoke { id } => if c.execute("delete from pp_api_key where id=$1", &[&id])? == 0 { bail!("There is no key with that id") } else { println!("Revoked") },
     }

@@ -141,6 +141,8 @@ def main():
     eq("CLI lifetime is two days", sql_one("select expires-created_at from pp_api_key where name='short'"), "2 days")
     assert sql("update pp_api_key set expires=now() where name='short'")
     eq("expired key fails on another node", limited("GET", "/suite/api/me", node=b)[0], 401)
+    listing = a.cli("key", "list").stdout.splitlines()
+    eq("only the expired key is marked", [line.split()[1] for line in listing if "(expired)" in line], ["short"])
     keys = "/suite/api/admin/keys"
     issuer = Client(a, key=dk)
     for days in (0, -1, 1.5, "7"):
@@ -1383,6 +1385,7 @@ def main():
     eq("no process stopped on an error", sql_one("select count(*) from pp_process p join pp_object o on o.uuid=p.model where o.name like 'BC %' and p.status not in ('completed', 'active')"), "0")
 
     section("Automatic clean-up")
+    assert sql("update pp_api_key set expires=now()-interval '91 days' where name='short'; update pp_api_key set expires=now()-interval '89 days' where name='dated'")
     assert sql("""insert into pp_process(model,model_version,name,status,pvs,state,initiator,ended_at)
         select 'cleanup-test',v,'Test',s,'{}','{}','admin',now()-d*interval '1 day'
         from (values (1,'active',null),(2,'paused',null),(3,'completed',8),(4,'cancelled',8),(5,'completed',6)) t(v,s,d);
@@ -1394,6 +1397,7 @@ def main():
     versions = "select string_agg(version::text,',' order by version) from pp_object_version where uuid='cleanup-test'"
     assert a.cli("restart").returncode == 0
     check("expired screens are removed", until(lambda: sql_one("select count(*) from pp_ui where id='cleanup-test'") == "0"))
+    eq("cleanup keeps permanent and recently expired keys", sql_one("select string_agg(distinct name, ',' order by name) from pp_api_key where name in ('short','dated','e2e')"), "dated,e2e")
     eq("process history stays by default", sql_one(models), "1,2,3,4,5")
     eq("object history stays by default", sql_one(versions), "1,2,3,4")
     assert b.cli("configure", "--unattended", "--set", "cleanup.process-days=7", "--set", "cleanup.version-days=14", "--set", "cleanup.screen-hours=2").returncode == 0
