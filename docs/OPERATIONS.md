@@ -116,7 +116,7 @@ A published portal is open to anyone who has its address, at `/suite/portal/<add
 - Public logo requests have a separate allowance of `branding.logo-requests-per-minute` per address per node (120 by default). GET and HEAD share it across all hashes, including misses. A 429 response asks clients to retry after 60 seconds.
 - Each address may make `portal.requests-per-minute` requests a minute on each node (120 by default). Behind a proxy, set `server.trusted-proxy=true` so Papillon sees visitors' addresses, not the proxy's.
 - Visitors cannot pick users or follow links into Papillon.
-- In Visitor forms an administrator can enable uploads. Use a file upload field and pass its Document value to a process. A screen accepts five files total, each up to 5 MiB, subject to the environment upload limit. Papillon checks the extension and header for PDF, JPEG or PNG. Treat the contents as untrusted. Only processes started on that screen and their subprocesses can read the bytes, for example in a multipart integration. Cleanup removes the document rows once the screen and those processes are gone.
+- In Visitor forms an administrator can enable uploads. Use a file upload field and pass its Document value to a process. A screen accepts five files total, each up to 5 MiB. The browser sends one request per file with up to 16 KiB for multipart headers, subject to the environment upload limit. Papillon checks the extension and header for PDF, JPEG or PNG. Treat the contents as untrusted. Only processes started on that screen and their subprocesses can read the bytes, for example in a multipart integration. Cleanup removes the document rows once the screen and those processes are gone.
 - To require hCaptcha before opening each page, register the portal hostname and enter the site key and secret. The server checks the response with hCaptcha before creating the screen. Allow outbound HTTPS to api.hcaptcha.com. The encrypted secret stays in this environment. Enter it again after importing elsewhere. Clear the site key to disable the challenge. Protected forms require a server and network access.
 
 ### Build a public website
@@ -214,6 +214,8 @@ PostgreSQL holds metadata, permissions and version history. It also holds the fi
 4. To return to PostgreSQL, change storage to `database`, keep the credentials, restart and run `papillon migrate-documents --to-database`.
 
 **Back up the bucket separately.** The tar archive contains database references. Keep the same bucket or restore its contents before starting a restored environment. Files use SHA-256 keys and may be shared between versions. Deletion and failed transactions can leave unreferenced objects. Papillon never removes bucket objects automatically.
+
+Use a dedicated bucket per environment. Upgrade every writer first. Give the maintenance account ListBucket on the `documents/` prefix and DeleteObject there. Preview with `papillon documents sweep --dry-run`, then run `papillon documents sweep` to delete the listed kinds of objects. Each run lists the bucket anew, checks only Papillon’s SHA-256 keys and protects both current and archived versions under a lock shared with uploads and migrations. Expired visitor files become eligible after cleanup deletes their document rows. A failed run may have deleted some files already. Repeat it after correcting the error. Older database backups need their own matching bucket backup. Bucket version retention still applies.
 
 ## Back up and restore
 

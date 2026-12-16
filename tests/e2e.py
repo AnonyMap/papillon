@@ -1357,6 +1357,19 @@ def main():
     eq("an unknown page is refused", anon("POST", PA + "/screen", {"page": "admin"})[0], 400)
     def visitor_upload(data):
         return anon("POST", PA+"/upload", b'--up\r\nContent-Disposition: form-data; name="file"; filename="cv.pdf"\r\n\r\n'+data+b'\r\n--up--\r\n', content_type="multipart/form-data; boundary=up", x_portal_screen=r["screen"])
+    import http.client
+    conn = http.client.HTTPConnection("127.0.0.1", a.port, timeout=5)
+    conn.putrequest("POST", PA+"/%75pload")
+    conn.putheader("Content-Length", str(5*1024*1024+1))
+    conn.endheaders()
+    eq("portal rejects oversized request before reading the body", conn.getresponse().status, 413)
+    conn.close()
+    conn = http.client.HTTPConnection("127.0.0.1", a.port, timeout=5)
+    conn.request("POST", PA+"/upload", iter([b"x"*65536]*81), encode_chunked=True)
+    eq("portal also caps chunked requests", conn.getresponse().status, 413)
+    conn.close()
+    eq("reject a portal file one byte over", visitor_upload(b"%PDF-"+b"x"*(5*1024*1024-4))[0], 413)
+    eq("accept exactly 5 MiB plus multipart headers", visitor_upload(b"%PDF-"+b"x"*(5*1024*1024-5))[0], 200)
     eq("reject a mismatched file", visitor_upload(b"hello")[0], 400)
     c, files = visitor_upload(b"%PDF-1.7")
     assert c == 200, files

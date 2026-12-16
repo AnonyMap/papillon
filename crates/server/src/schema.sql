@@ -179,6 +179,8 @@ create index if not exists pp_document_portal on pp_document(portal_screen) wher
 create index if not exists pp_process_portal on pp_process(portal_screen) where portal_screen is not null;
 alter table pp_document add column if not exists object_key text;
 alter table pp_document_version add column if not exists object_key text;
+create index if not exists pp_document_key on pp_document(object_key) where object_key is not null;
+create index if not exists pp_document_version_key on pp_document_version(object_key) where object_key is not null;
 
 create table if not exists pp_database_script (
     name text primary key, sha256 text not null, deployment text not null, by text not null, at timestamptz not null default now()

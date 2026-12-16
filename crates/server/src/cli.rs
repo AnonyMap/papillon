@@ -25,6 +25,8 @@ enum Cmd {
     Migrate,
     /// Move current and archived document bytes to S3, or back to PostgreSQL
     MigrateDocuments { #[arg(long)] to_database: bool },
+    /// Maintain the document store
+    Documents { #[command(subcommand)] cmd: DocumentsCmd },
     /// Run in the foreground
     Serve,
     /// Run in the background
@@ -58,6 +60,11 @@ enum UserCmd { List, /// Add someone. Prints a one-time password unless --passwo
         #[arg(long)] group: Vec<String> },
     /// Set a new password, clear lockouts and sign them out everywhere
     Reset { name: String, #[arg(long)] password_stdin: bool } }
+#[derive(Subcommand)]
+enum DocumentsCmd {
+    /// Delete unreferenced Papillon objects from this environment's dedicated S3 bucket
+    Sweep { #[arg(long)] dry_run: bool },
+}
 #[derive(Subcommand)]
 enum KeyCmd { List, /// Create a key that acts as a user. The key is shown once
     Add { name: String, #[arg(long)] user: String, /// Expire after this many days (default: never)
@@ -94,6 +101,7 @@ pub fn run() -> Result<()> {
         Cmd::Settings => settings(),
         Cmd::Doctor => doctor(),
         Cmd::Migrate => { let c = Config::load()?; let p = db::pool(&c)?; db::migrate(&p)?; crate::store::seed(&p)?; println!("The database is up to date (schema {})", db::SCHEMA_VERSION); Ok(()) }
+        Cmd::Documents { cmd: DocumentsCmd::Sweep { dry_run } } => crate::s3::sweep(&Config::load()?, dry_run),
         Cmd::MigrateDocuments { to_database } => crate::s3::migrate(&Config::load()?, to_database),
         Cmd::Serve => crate::serve(),
         Cmd::Start => start(),
