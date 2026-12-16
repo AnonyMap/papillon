@@ -44,7 +44,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("s3.region", "us-east-1", "S3 signing region"),
     ("upload.max-mb", "75", "Largest upload"),
     ("export.max-rows", "100000", "Most rows a record list exports to a spreadsheet"),
-    ("records.allow-unenforced-row-security", "false", "Papillon can't apply imported record-level security rules yet, so those records are hidden from everyone but administrators. true shows them to everyone who can see the record type"),
+    ("records.allow-unenforced-row-security", "false", "Suppress the error for unreadable imported row rules. The row guard still hides those records"),
     ("integrations.allow-local", "false", "Let integrations call this machine, private networks and cloud metadata addresses"),
     ("tasks.email", "true", "Email active assignees when they receive a task"),
     ("smtp.host", "", "Mail server. Empty keeps emails in the outbox without sending them"),

@@ -46,7 +46,7 @@ impl<'a> PHost<'a> {
         let ctx = papillon_expr::Ctx::new(self);
         for o in self.reg.of("recordType") {
             let rules = o.data["rowSecurity"].as_array().cloned().unwrap_or_default();
-            // Appian's own rules, which Papillon can't read: nobody but administrators sees these records
+            // Unknown or inactive imported policy.
             if rules.is_empty() { if o.data["recordSecurity"] == true { out.insert(o.uuid.clone(), records::Guard::Nothing); } continue }
             let mut matching = vec![];
             let mut all = false;

@@ -29,7 +29,7 @@ pub fn gaps_with(objects: &[Object], covered: &HashSet<String>) -> Vec<(Object, 
             }
         }
         if o.kind == "integration" && o.data["type"].as_str().is_some_and(|t| !t.is_empty() && t != "system.http") { miss.insert(format!("calls a {} integration", o.data["type"].as_str().unwrap_or(""))); }
-        if o.data["recordSecurity"] == true { miss.insert("has record-level security rules. Papillon can't read them, so it shows these records to administrators only until rules are added under Record-Level Security".into()); }
+        if o.data["recordSecurity"] == true && o.data["rowSecurity"].as_array().is_none_or(|a| a.is_empty()) { miss.insert("has record-level security rules. Papillon can't read them, so it shows these records to administrators only until rules are added under Record-Level Security".into()); }
         for e in src { if e.trim().is_empty() { continue } match papillon_expr::parse(&e) { Err(x) => { miss.insert(format!("has an expression that can't be read: {x}")); } Ok(t) => papillon_expr::parser::walk(&t, &mut |x| if let Some(f) = unknown(&x.kind) { if !covered.contains(&f.trim_end_matches("()").to_lowercase()) { miss.insert(format!("uses {f}")); } }) } }
         out.extend(miss.into_iter().map(|m| (o.clone(), m)));
     }
@@ -92,6 +92,10 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
         let settings = ic.entries.keys().any(|(_, u)| *u == o.uuid);
         // The override row, not the text, tells us about an earlier customized import
         let mut same = reg.get(&o.uuid).is_some_and(|x| x.xml == o.xml || (!o.version.is_empty() && x.pkg_version == o.version && x.version == 1));
+        // Re-importing the same XML upgrades a previously unreadable policy.
+        if same && o.kind == "recordType" {
+            same = reg.get(&o.uuid).is_some_and(|x| x.data["rowSecurity"] == o.data["rowSecurity"] && x.data["recordSecurity"] == o.data["recordSecurity"]);
+        }
         if same && o.kind == "document" {
             let dir = format!("content/{}/", o.uuid);
             if let Some((path, bytes)) = p.files.iter().find(|(k, _)| k.starts_with(&dir)) {

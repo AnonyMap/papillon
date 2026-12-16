@@ -495,6 +495,36 @@ def main():
     eq("both edits survive reload and conflicts", (current["description"],current["data"]["definition"],current["version"]), ("checked","4 +\n2 +\n5",4))
     eq("version history keeps the old expression", dee("GET", joint+"/versions/1")[1]["data"]["definition"], "1 +\n2 +\n3")
 
+    section("Imported record rules")
+    secured = made(kind="recordType", name="DEE Loans", table="b9_loan", fields=[
+        dict(name="id", type="Integer", key=True), dict(name="owner", type="User")])
+    path = S+"objects/"+secured
+    definition = adm("GET", path)[1]
+    key, owner = [f["uuid"] for f in definition["data"]["fields"]]
+    xml = adm.raw("GET", path+"/xml")[1].decode().replace('name="record_type_viewer"', 'name="record_type_viewer" allowForAll="true"')
+    def grant(membership, data):
+        return f'<a:recordRowLevelSecurityCfg><membershipFilter>{json.dumps(membership)}</membershipFilter><dataFilter>{json.dumps(data).replace("<","&lt;")}</dataFilter><isActive>true</isActive></a:recordRowLevelSecurityCfg>'
+    own_rule = grant(dict(type="FIELDS",config=dict(fields=[dict(type="USER",uuid=owner)])), dict(type="ALLOW_ALL",config={"#v":[],"#t":"Variant?list"}))
+    low_rule = grant(dict(type="GROUPS",config=dict(uuids=[groups["EQ Approvers"]])), dict(type="ALLOW_WHEN",config=dict(target=key,operator="<",value=dict(type="LITERAL",value={"#v":3,"#t":"int"}))))
+    def import_rules(body):
+        package = io.BytesIO()
+        with zipfile.ZipFile(package,"w") as z:
+            z.writestr("recordType/"+secured+".xml",xml.replace("</recordType>",body+"</recordType>"))
+        c,r = dev.form(DEP+"/deployments",meta,[("p.zip",package.getvalue())])
+        assert c == 200,r
+        eq("import native rules",wait_for(dev,"deployments",r["uuid"])["status"],"COMPLETED")
+    import_rules(own_rule + low_rule)
+    assert sql("insert into appdata.b9_loan values(1,'ana'),(2,'zed'),(3,'ben'),(4,'zed')")
+    def loans(who): return [i for i in range(1,5) if Screen(who,kind="record",type=secured,id=i).status == 200]
+    eq("owner sees own records", loans(ana), [1])
+    eq("group condition adds to personal access", loans(ben), [1,2,3])
+    eq("administrators retain access", loans(adm), [1,2,3,4])
+    check("Designer reads imported filters", "loggedInUser" in str(adm("GET",path)[1]["data"]["rowSecurity"]))
+    import_rules(own_rule + low_rule.replace("ALLOW_WHEN","UNKNOWN"))
+    eq("a partly unknown policy stays closed", loans(ana), [])
+    import_rules(own_rule + low_rule)
+    eq("known policy restored", loans(ana), [1])
+
     brand = S + "objects/" + made(kind="site", name="DEE Welcome", url="dee-welcome")
     fields = {"isStaticDisplayName":"false", "displayName":'loggedInUser() & rand()', "accentColorExpr":'if(loggedInUser() = "dee", "#112233", "#abcdef")'}
     assert dee("PUT", brand, {"version":1, "change":{"fields":fields}})[0] == 200

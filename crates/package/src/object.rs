@@ -169,6 +169,9 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
                 if !constraints.is_object() { bail!("Expected a record constraints object") }
             }
             let fields: Vec<J> = src.map(|s| s.kids("field").iter().map(|f| json!({ "uuid": f.txt("uuid"), "name": f.txt("fieldName"), "label": f.txt("displayName"), "type": f.txt("type"), "column": f.txt("sourceFieldName"), "columnType": f.txt("sourceFieldType"), "key": f.txt("isRecordId") == "true", "custom": f.txt("isCustomField") == "true", "expr": f.txt("customFieldExpr") })).collect()).unwrap_or_default();
+            let native = crate::row_security::rules(n, &fields);
+            let restricted = native.is_none();
+            let row = if row.as_array().is_some_and(|a| !a.is_empty()) { row } else { J::Array(native.unwrap_or_default()) };
             let rels: Vec<J> = n.kids("recordRelationshipCfg").iter().map(|r| { let d: J = serde_json::from_str(&r.txt("relationshipData")).unwrap_or(J::Null); json!({ "uuid": r.txt("uuid"), "name": r.txt("relationshipName"), "target": r.txt("targetRecordTypeUuid"), "type": r.txt("relationshipType"), "from": d["sourceRecordTypeFieldUuid"], "to": d["targetRecordTypeFieldUuid"] }) }).collect();
             let views: Vec<J> = n.kids("detailViewCfg").iter().map(|v| json!({ "name": v.txt("nameExpr"), "ui": v.txt("uiExpr"), "visible": v.txt("visibilityExpr"), "url": v.txt("urlStub"), "header": v.txt("headerExpr") })).collect();
             let action = |a: &Node, list: bool| json!({ "uuid": a.attr("uuid"), "target": a.child("target").and_then(|t| t.attr("uuid")), "context": a.txt("contextExpr"), "visible": a.txt("visibilityExpr"), "title": first(&[a.txt("staticTitleString"), a.txt("titleExpr")]), "titleIsExpr": a.txt("staticTitleString").is_empty(), "key": a.txt("referenceKey"), "icon": a.txt("iconId"), "list": list, "description": a.txt("staticDescriptionString"), "dialogSize": a.txt("dialogSize") });
@@ -177,7 +180,7 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
             let filters: Vec<J> = n.kids("fieldCfg").iter().filter(|f| f.txt("isFacet") == "true").map(|f| json!({ "uuid": f.attr("uuid"), "name": f.attr("name"), "field": f.txt("sourceRef"), "expr": f.txt("facetExpr"), "label": f.txt("facetLabelExpr"), "default": f.txt("defaultOptionExpr"), "multiple": f.txt("allowMultipleSelections") == "true" })).collect();
             mk(n.attr("uuid").unwrap_or_default(), "recordType", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), json!({
                 "plural": n.txt("pluralName"), "urlStub": n.txt("urlStub"), "entity": n.child("source").and_then(|s| s.attr("uuid")), "source": src.map(|s| s.txt("sourceUuid")), "sourceType": src.map(|s| s.txt("sourceType")),
-                "eventLabels": labels, "events": root.children().any(|n| n.pi().is_some_and(|p| p.target == "papillon-record-events")), "fields": fields, "constraints": constraints, "rowSecurity": row, "relationships": rels, "views": views, "actions": actions, "filters": filters, "listExpr": n.txt("listViewTemplateExpr"), "titleExpr": n.txt("titleExpr"), "filterExpr": n.txt("defaultFiltersExpr"), "recordSecurity": restricted(n),
+                "eventLabels": labels, "events": root.children().any(|n| n.pi().is_some_and(|p| p.target == "papillon-record-events")), "fields": fields, "constraints": constraints, "rowSecurity": row, "relationships": rels, "views": views, "actions": actions, "filters": filters, "listExpr": n.txt("listViewTemplateExpr"), "titleExpr": n.txt("titleExpr"), "filterExpr": n.txt("defaultFiltersExpr"), "recordSecurity": restricted,
             }))
         }
         "siteHaul" => {
@@ -235,13 +238,6 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
         }
         t => bail!("{path} holds “{t}”, which isn't an object Papillon knows"),
     }
-}
-/// True when a record type limits who sees which rows. Anything not clearly open counts as a limit.
-fn restricted(n: Node) -> bool {
-    n.kids("securityCfg").iter().any(|c| {
-        let open = |k: &str, t: &str| serde_json::from_str::<J>(&c.txt(k)).is_ok_and(|j| j["type"] == t);
-        !(open("membershipFilter", "MEMBERSHIP_ALL") && open("dataFilter", "ALLOW_ALL"))
-    }) || n.children().any(|c| c.tag_name().name().contains("LevelSecurity"))
 }
 fn first(v: &[String]) -> String { v.iter().find(|s| !s.is_empty()).cloned().unwrap_or_default() }
 

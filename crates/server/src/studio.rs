@@ -543,7 +543,7 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
         &rebased
     };
     let mut obj = edited(h, &o, j)?;
-    if o.kind == "recordType" && obj.data["rowSecurity"] != o.data["rowSecurity"] && level_of(h, &o) < Level::Admin { return deny(403, "Only people with administrator rights on this record type can change who sees which records") }
+    if o.kind == "recordType" && (obj.data["rowSecurity"] != o.data["rowSecurity"] || obj.data["recordSecurity"] != o.data["recordSecurity"]) && level_of(h, &o) < Level::Admin { return deny(403, "Only people with administrator rights on this record type can change who sees which records") }
     if let Some(mut r) = j["roles"].as_object().cloned() {
         if level_of(h, &o) < Level::Admin { return deny(403, "Only people with administrator rights on this object can change its security") }
         r.remove("public");

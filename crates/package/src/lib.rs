@@ -7,6 +7,7 @@ pub mod icf;
 pub mod lists;
 pub mod new;
 pub mod object;
+mod row_security;
 pub mod xml;
 pub mod translations;
 

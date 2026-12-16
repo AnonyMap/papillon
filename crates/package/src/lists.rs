@@ -371,7 +371,7 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
         }
         x = edits.done();
     }
-    // Record-level security rules: Papillon's own, as no export with Appian's was available
+    // Designer overrides leave imported security XML intact. Clearing them restores that policy.
     if let Some(rules) = c.get("rowSecurity").filter(|v| v.is_array()) {
         for r in rules.as_array().into_iter().flatten() {
             if r["everyone"] != true && r["groups"].as_array().is_none_or(|g| g.is_empty()) { bail!("Each security rule needs a group, or everyone") }
