@@ -33,6 +33,8 @@ Papillon runs business applications made of forms, records, tasks and processes.
 | **Designer** | Laid out like Appian Designer. Drag-and-drop interfaces, a process modeler, record types, decision tables, sites, integrations, Web APIs, expression rules with saved test cases. Every edit has a live preview, versions and undo. |
 | **Applications** | Sites with your branding, dashboards, charts, record lists and views, tasks and forms. They work on a phone. |
 | **Processes** | User tasks, gateways, timers, subprocesses and record writes. Running processes survive restarts. One that fails stops at that step, and continues when someone has fixed the cause. |
+| **AI** | AI skills, like Appian's: a prompt built from rule inputs, an answer in named fields, PDFs, pictures and Word files as input. Run by Amazon Bedrock (GovCloud included, signed with the platform's AWS role), the Anthropic API or a model you host. Designer drafts and explains expressions. Off until an administrator turns it on, limited per person and audited. |
+| **Plug-ins** | Built-in versions of popular AppMarket plug-ins (People Functions, Content Tools, Excel Tools and more), and component plug-ins in an isolated frame. |
 | **Packages** | Imports Appian ZIP packages and exports them again. Objects you didn't change come back byte for byte. |
 | **Deployment** | Inspect, import and export from the command line, or through an API with the addresses and fields that Appian documents. |
 | **Sign-in** | Single sign-on through OpenID Connect (Entra ID, Okta, Google, Keycloak…), SAML 2.0 and LDAP directories, with authentication groups, accounts created on first sign-in, and groups kept in step. Password lockout and idle timeouts. |
@@ -60,7 +62,7 @@ git clone https://github.com/AnonyMap/papillon && cd papillon
 ./demo.sh stop       # delete everything it made
 ```
 
-It starts PostgreSQL, two nodes and a load balancer, with Equipment Requests, [Case Management](docs/CASES.md), [Common Ground](docs/EVALUATE.md#common-ground--neighborhood-grants) and [Northline](docs/EVALUATE.md#northline--service-status). The demo password is `papillon-demo`.
+It starts PostgreSQL, two nodes and a load balancer, with Equipment Requests, [Case Management](docs/CASES.md), [Common Ground](docs/EVALUATE.md#common-ground--neighborhood-grants), [Northline](docs/EVALUATE.md#northline--service-status) and [Pressroom](docs/EVALUATE.md#pressroom--print-shop-board). The demo password is `papillon-demo`.
 
 `./demo.sh advanced` adds [Building Compliance](docs/COMPLIANCE.md): inspections of the safety equipment in six buildings, findings with deadlines set by their severity, structural and fire reviews that run at once, corrective actions that go back and forth until they're accepted, and certificates. Site managers see only their own buildings. It comes with seven more people and a year and a half of history. It can be added to a running simple demo.
 
@@ -156,6 +158,7 @@ All state is in PostgreSQL, so any node can answer any request and you can lose 
 
 | | |
 |---|---|
+| [TUTORIAL](docs/TUTORIAL.md) | Build a field notebook in Designer in 30 minutes |
 | [EVALUATE](docs/EVALUATE.md) | A guided tour, for users, designers and operators |
 | [OPERATIONS](docs/OPERATIONS.md) | Install, configure, cluster, upgrade, back up, monitor, deploy |
 | [SSO](docs/SSO.md) | Single sign-on, provisioning and roles from your identity provider |

@@ -70,6 +70,8 @@ Then note the **issuer**, the **client ID** and the **client secret**.
 - For roles from groups, add a **groups claim** under **Token configuration**. Entra sends group **object IDs**, so use those IDs in `sso.oidc.admin-groups` and `sso.oidc.designer-groups`.
 - `preferred_username` gives the sign-in name, such as `kim@example.com`.
 
+A provider signs in to an existing account only when the account is its own, has no password, or is in the provider's sign-in group. The first time it claims an account with no password, the email address it gives must match the account's, when both have one.
+
 ### Okta
 
 - Create an **OIDC Web Application** app integration.
@@ -107,7 +109,7 @@ As environment variables, `sso.oidc.client-id` becomes `PAPILLON_SSO_OIDC_CLIENT
 | `sso.oidc.client-auth` | client_secret | `private_key_jwt` signs in to the provider with a private key instead of a shared secret (see below) |
 | `sso.oidc.name` | Single sign-on | What the sign-in button says |
 | `sso.oidc.scopes` | openid profile email | Scopes to ask for. Some providers need `groups` added |
-| `sso.oidc.username-claim` | preferred_username | The claim matched to Papillon usernames |
+| `sso.oidc.username-claim` | preferred_username | The claim matched to Papillon usernames. Use a claim people can't change themselves (in Keycloak, turn off editing usernames) |
 | `sso.oidc.groups-claim` | | The claim that lists a person's groups |
 | `sso.oidc.create-users` | true | Create an account the first time someone signs in |
 | `sso.oidc.admin-groups` | | Provider groups whose members are administrators |

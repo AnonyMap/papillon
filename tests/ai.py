@@ -61,6 +61,9 @@ class Fake(http.server.BaseHTTPRequestHandler):
         elif self.path.endswith("/converse"):
             out = {"output": {"message": {"role": "assistant", "content": [{"text": "ready from bedrock"}]}}, "stopReason": "end_turn", "usage": {"inputTokens": 9, "outputTokens": 3}}
             code = 200
+        elif self.path == "/v1/chat/completions" and body["model"] == "new-model" and "max_tokens" in body:
+            out = {"error": {"message": "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.", "type": "invalid_request_error"}}
+            code = 400
         elif self.path == "/v1/chat/completions":
             out = {"model": body["model"], "choices": [{"message": {"content": "ready from vllm"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 7, "completion_tokens": 3}}
             code = 200
@@ -154,6 +157,8 @@ with tempfile.TemporaryDirectory() as home, http.server.HTTPServer(("127.0.0.1",
     r = ai(**bedrock, AWS_EC2_METADATA_SERVICE_ENDPOINT=base + "/imds")
     check("bedrock: EC2 instance role through IMDSv2", r.returncode == 0 and signed("AKIDEC2", "ec2-session"), (r.stderr, [x[0] for x in seen]))
 
+    r = ai(PAPILLON_AI_PROVIDER="openai", PAPILLON_AI_URL=base + "/v1", PAPILLON_AI_MODEL="new-model")
+    check("openai: newer models get max_completion_tokens when they ask for it", r.returncode == 0 and len(seen) == 2 and seen[1][2].get("max_completion_tokens") == 256 and "max_tokens" not in seen[1][2], (r.stderr, [x[2] for x in seen]))
     # OpenAI-compatible, as served by vLLM or Ollama
     r = ai("Say ready", PAPILLON_AI_PROVIDER="openai", PAPILLON_AI_URL=base + "/v1/", PAPILLON_AI_MODEL="llama-4")
     check("openai: answer", r.returncode == 0 and r.stdout.strip() == "ready from vllm", r)

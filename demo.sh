@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Starts a complete Papillon to try out: PostgreSQL, two nodes, a load balancer, sample applications and people to sign in as.
-#   ./demo.sh            the simple demo: Equipment Requests, Case Management, Common Ground and Northline (or update after changing the code)
+#   ./demo.sh            the simple demo: Equipment Requests, Case Management, Common Ground, Northline and Pressroom (or update after changing the code)
 #   ./demo.sh advanced   adds Building Compliance: inspections, findings and certificates for buildings, with its own people
 #   ./demo.sh stop       stop and delete everything it made, including its data
 # It listens on this computer only. PORT=9000 ./demo.sh picks another port.
@@ -72,6 +72,13 @@ if ! $E exec $N-a papillon user list | grep -q '^bulletin'; then
   $E exec $N-a papillon user add bulletin --group "NL Readers" >/dev/null
   NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 PAPILLON_URL="http://localhost:$PORT" PAPILLON_API_KEY="$KEY" python3 tools/open_grants.py rail
 fi
+if ! $E exec $N-a papillon user list | grep -q '^printer'; then
+  echo "Deploying Pressroom..."
+  KEY=$($E exec $N-a papillon key add demo-press --user admin | grep -oE '\S{30,}' | head -1)
+  $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/pressroom.zip --name Pressroom | grep COMPLETED
+  $E exec $N-a papillon user add printer --group "PR Readers" >/dev/null
+  NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 PAPILLON_URL="http://localhost:$PORT" PAPILLON_API_KEY="$KEY" python3 tools/open_grants.py press
+fi
 if [ -n "$ADVANCED" ] && ! $E exec $N-a papillon user list | grep -q '^carla'; then
   echo "Deploying Building Compliance..."
   KEY=$($E exec $N-a papillon key add demo-advanced --user admin | grep -oE '\S{30,}' | head -1)
@@ -95,6 +102,7 @@ Papillon is running at http://localhost:$PORT
   dee          $PW     Designer, as a designer
   admin        $PW     everything, with the admin console
 
+Pressroom: http://localhost:$PORT/suite/portal/press (print shop board)
 Northline: http://localhost:$PORT/suite/portal/rail (public transit status)
 Common Ground: http://localhost:$PORT/suite/portal/fund (public application)
   jo, lou      score impact and value respectively

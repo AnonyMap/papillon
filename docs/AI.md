@@ -112,9 +112,9 @@ The result is a map:
 
 ## For builders: draft expressions
 
-When AI is on, Designer's larger expression editors have a **Draft** button. Describe what the expression or interface should do, or how to change the current one, and the AI service drafts it. Papillon checks that the draft parses and shows it next to the token counts. **Use this draft** replaces the editor's text; nothing is saved until you save the object, so review it the way you would review a colleague's change. With an expression in the editor, **Explain** describes what it does and points out parts that look wrong or fragile; it changes nothing.
+When AI is on, Designer's larger expression editors have a **Draft** button. Describe what the expression or interface should do, or how to change the current one, and the AI service drafts it. Papillon checks that the draft parses and shows it next to the token counts. **Use this draft** replaces the editor's text; nothing is saved until you save the object, so review it the way you would review a colleague's change. To rebuild a paper or PDF form, attach a picture or PDF of it: the draft keeps its fields, labels and order (PDFs need Anthropic or Bedrock). With an expression in the editor, **Explain** describes what it does and points out parts that look wrong or fragile; it changes nothing.
 
-A draft request sends your description, the current expression, and the names (with inputs or fields) of the rules, interfaces, constants, integrations and record types you can see. It counts toward your `ai.calls-per-user-hour` and is in the audit log as `Designer draft`. Only designers can draft.
+A draft request sends your description, the current expression, any file you attach, and the names (with inputs or fields) of the rules, interfaces, constants, integrations and record types you can see. It counts toward your `ai.calls-per-user-hour` and is in the audit log as `Designer draft`. Only designers can draft.
 
 ## Not supported yet
 

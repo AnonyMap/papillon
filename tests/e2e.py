@@ -463,6 +463,15 @@ def main():
         eq(kind + " refuses another uploader's document", form.send("Attach", [own[0]["id"], foreign])[0], 400)
         eq(kind + " retains existing document", attachment(f'todocument("{foreign}")').send("Attach", [foreign])[0], 200)
         eq(kind + " can clear", form.send("Attach", [])[0], 200)
+    # A grid selection is rows the grid showed, as plain keys
+    pick = Screen(adm, kind="preview", expression='a!localVariables(local!sel: {}, {a!gridField(label: "Pick", data: {a!map(id: 1, n: "a"), a!map(id: 2, n: "b"), a!map(id: 3, n: "c")}, columns: a!gridColumn(label: "N", value: fv!row.n), selectable: true, maxSelections: 2, selectionValue: local!sel, selectionSaveInto: local!sel), a!textField(label: "Got", value: joinarray(local!sel, ","), readOnly: true)})')
+    grid = find(pick.ui, labelled("Pick")); keys = grid.get("ids") or [1, 2, 3]
+    c, r = pick.send("Pick", [keys[1]])
+    check("a shown row can be selected", c == 200 and find(pick.ui, labelled("Got"))["value"] == str(keys[1]), (c, r, keys))
+    eq("a row the grid didn't show can't", pick.send("Pick", [999])[0], 400)
+    eq("a selection can't carry a document reference", pick.send("Pick", [{"$obj": "document", "id": "x"}])[0], 400)
+    eq("maxSelections holds", pick.send("Pick", keys[:3])[0], 400)
+    eq("a grid without selection takes none", Screen(adm, kind="preview", expression='a!gridField(label: "Plain", data: {a!map(id: 1)}, columns: a!gridColumn(label: "I", value: fv!row.id))').send("Plain", [1])[0], 400)
     field = b'--up\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n'
     eq("multipart requests stop at 128 fields", ana("POST", base, field * 129 + b'--up--\r\n', content_type="multipart/form-data; boundary=up")[0], 413)
     def two_fields(extra):
@@ -808,6 +817,12 @@ def main():
     c, r = dee("POST", f"{S}ai/draft", {"mode": "explain", "current": "a!forEach(ri!items, fv!item.name)"}, node=b)
     check("Designer explains an expression", c == 200 and r["explanation"].startswith("Plain answer to: The expression:\na!forEach") and "You explain" in AI_SEEN[-1]["messages"][0]["content"], r)
     eq("nothing to explain", dee("POST", f"{S}ai/draft", {"mode": "explain", "current": " "}, node=b)[0], 400)
+    import base64 as b64mod
+    form_png = b64mod.b64encode(b"\x89PNG\r\n\x1a\nform").decode()
+    c, r = dee("POST", f"{S}ai/draft", {"prompt": "build this form", "kind": "interface", "document": {"name": "intake.png", "data": form_png}}, node=b)
+    parts = AI_SEEN[-1]["messages"][-1]["content"]
+    check("a draft can start from a picture of a form", c == 200 and r["error"] is None and parts[0]["type"] == "image_url" and "form or screen to build from" in parts[-1]["text"], (c, r))
+    eq("only pictures and documents", dee("POST", f"{S}ai/draft", {"prompt": "x", "document": {"name": "run.exe", "data": form_png}}, node=b)[0], 400)
     check("each call is in the audit log with its tokens, not its prompt", "dee|DEE_Classify|openai test-model: 40 tokens in, 9 out" in rows and "loose tiles" not in rows, rows)
 
     c, r = dee("POST", S + "parse", {"expressions": ["1 + 1", "if((", "rule!DEE_Twice(1)"]}); check("mistakes are found", c == 200 and r[0] is None and r[1]["message"] and r[2] is None, r)
@@ -1270,8 +1285,10 @@ def main():
     validated = Screen(dee,kind="preview",expression='{a!starRating(maximum:5,ratingValue:1),a!buttonWidget(label:"Check",validate:true)}')
     field, button = validated.ui
     def validate(messages):
-        return dee("POST","/suite/api/event",dict(screen=validated.r["screen"],id=button["#id"],componentValidations=messages),node=b)[1]
-    eq("missing component validation blocks a validated button",validate({})["problems"][0]["id"],field["#id"])
+        r = dee("POST","/suite/api/event",dict(screen=validated.r["screen"],revision=validated.r.get("revision",0),id=button["#id"],componentValidations=messages),node=b)[1]
+        if "revision" in r: validated.r["revision"] = r["revision"]
+        return r
+    check("a component that hasn't reported (another tab or step) doesn't block",'ui' in validate({}))
     eq("component message blocks the save on another node",validate({field["#id"]:"Choose a rating"})["problems"][0]["message"],"Choose a rating")
     check("cleared component can pass validation","ui" in validate({field["#id"]:""}))
     path = "/suite/api/components/"+rating.ui["revision"]
@@ -2310,6 +2327,14 @@ def main():
     assert doc
     eq("generated PDF inherits visitor scope",sql_one(f"select portal_screen from pp_document where id='{doc}'"),r["screen"])
     eq("another visitor cannot attach the receipt",attach(anon("POST", PA+"/screen", {"page":"welcome"})[1],0),400)
+    # A form opened behind a solved hCaptcha check changes data once
+    c, once = anon("POST", PA+"/screen", {"page":"welcome"})
+    assert sql(f"update pp_ui set once=true where id='{once['screen']}'")
+    press = lambda rev: anon("POST", PA+"/event", {"screen":once["screen"], "revision":rev, "id":find(once["ui"], labelled("Send"))["#id"], "value":None})
+    processes = lambda: sql_one("select count(*) from pp_process")
+    before = processes(); c1 = press(0)[0]; after = processes()
+    c2 = press(1)[0]
+    check("a checked form sends once", (c1, c2) == (200, 409) and int(after) == int(before) + 1 and processes() == after, (c1, c2, before, after, processes()))
     eq("no direct receipt download",adm("GET","/suite/api/documents/"+doc)[0],403)
     eq("no receipt version download",adm("GET","/suite/api/documents/"+doc+"/versions")[0],404)
     # Two charged files. A rejected part and a generated receipt cost nothing.

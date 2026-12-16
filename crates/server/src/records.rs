@@ -942,7 +942,10 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
         let mut p: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&keys];
         p.extend(g.args.iter().skip(1).map(|a| a as &(dyn postgres::types::ToSql + Sync)));
         // Cast the parameter array instead of the indexed target column.
-        let found = c.query(&format!("select {} from {} t0 where t0.{} = any($1::text[]::{}[]){gw} order by 1 limit 10000", cols.join(", "), to.sql(), ident(&b), pg(&tc.ty)), &p).map_err(db)?;
+        // Cast the keys to the target's type so its index is used, when both sides share a type. Otherwise a
+        // key that can't be cast (text pointing at a number) would fail the whole query instead of matching nothing
+        let matches = if pg(&fc.ty) == pg(&tc.ty) { format!("t0.{} = any($1::text[]::{}[])", ident(&b), pg(&tc.ty)) } else { format!("t0.{}::text = any($1::text[])", ident(&b)) };
+        let found = c.query(&format!("select {} from {} t0 where {matches}{gw} order by 1 limit 10000", cols.join(", "), to.sql()), &p).map_err(db)?;
         let mut sub: Vec<Fields> = found.iter().map(|r| to.cols.iter().enumerate().map(|(i, x)| (x.name.clone(), read(r.get(i), &x.ty))).collect()).collect();
         let deeper: Vec<Vec<J>> = want.iter().filter(|x| x.len() > depth + 1 && x[depth]["uuid"] == r["uuid"]).cloned().collect();
         to.refresh(ctx, &mut sub)?;

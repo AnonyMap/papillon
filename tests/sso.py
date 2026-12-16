@@ -149,6 +149,9 @@ def main():
     c, sess, info = keycloak_sign_in(app, idp, "newbie", PW); check("an account isn't made without the details it needs", sess is None and "email" in urllib.parse.unquote_plus(str(info[0])), info)
     app("PUT", f"/suite/api/admin/idps/{idp}", {"kind": "oidc", "name": "Staff login", "config": cfg})
     c, sess, info = keycloak_sign_in(app, idp, "admin", PW); check("a provider can't sign in to an account that has a password, such as admin", sess is None and "password" in urllib.parse.unquote_plus(str(info[0])), info)
+    app("POST", "/suite/api/admin/users", {"username": "newbie", "firstName": "Someone", "lastName": "Else", "email": "someone.else@example.org", "role": "user"})
+    run("exec", TAG + "-db", "psql", "-U", "papillon", "-c", "update pp_user set password = null where username = 'newbie'")  # as SCIM provisioning leaves it
+    c, sess, info = keycloak_sign_in(app, idp, "newbie", PW); check("a provider can't claim an account given to someone with another email", sess is None and "different email" in urllib.parse.unquote_plus(str(info[0])), info)
     role = lambda u: next(x["role"] for x in app("GET", "/suite/api/admin/users")[1] if x["username"] == u)
     app("PUT", f"/suite/api/admin/idps/{idp}", {"kind": "oidc", "name": "Staff login", "config": {**cfg, "designerGroups": ["EQ Approvers"]}})
     keycloak_sign_in(app, idp, "kim", PW); check("a role follows the provider's groups", role("kim") == "designer", role("kim"))
