@@ -109,7 +109,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("GET", ["logins"]) => js(json!(c.query("select case when ok or exists (select 1 from pp_user u where lower(u.username)=lower(l.username)) then l.username else '(no such account)' end,ip,ok,at from pp_login l order by at desc limit 100", &[])?.iter().map(|x| json!({
             "username": x.get::<_, String>(0), "ip": x.get::<_, String>(1), "ok": x.get::<_, bool>(2), "at": x.get::<_, Time>(3)
         })).collect::<Vec<_>>())),
-        ("GET", ["users"]) => js(json!(c.query("select username,first_name,last_name,email,role,active,created_at,(select max(at) from pp_login l where lower(l.username)=lower(u.username) and ok), (select count(*) from pp_login l where lower(l.username)=lower(u.username) and not ok and at > now() - make_interval(mins => $1)) >= $2::bigint, supervisor, department from pp_user u order by lower(username)", &[&auth::policy().lockout_minutes, &auth::policy().max_failures])?.iter().map(|x| json!({ "username": x.get::<_, String>(0), "firstName": x.get::<_, String>(1), "lastName": x.get::<_, String>(2), "email": x.get::<_, String>(3), "role": x.get::<_, String>(4), "active": x.get::<_, bool>(5), "lastLogin": x.get::<_, Option<Time>>(7), "locked": x.get::<_, bool>(8), "supervisor": x.get::<_, Option<String>>(9), "department": x.get::<_, String>(10) })).collect::<Vec<_>>())),
+        ("GET", ["users"]) => js(json!(c.query("select username,first_name,last_name,email,role,active,created_at,(select max(at) from pp_login l where lower(l.username)=lower(u.username) and ok), exists(select 1 from pp_user_locks(u.username,$1,$2)), supervisor, department from pp_user u order by lower(username)", &[&auth::policy().lockout_minutes, &auth::policy().max_failures])?.iter().map(|x| json!({ "username": x.get::<_, String>(0), "firstName": x.get::<_, String>(1), "lastName": x.get::<_, String>(2), "email": x.get::<_, String>(3), "role": x.get::<_, String>(4), "active": x.get::<_, bool>(5), "lastLogin": x.get::<_, Option<Time>>(7), "locked": x.get::<_, bool>(8), "supervisor": x.get::<_, Option<String>>(9), "department": x.get::<_, String>(10) })).collect::<Vec<_>>())),
         ("POST", ["users"]) => {
             let j = r.json()?;
             let s = |k: &str| j[k].as_str().unwrap_or("").trim().to_string();
@@ -340,11 +340,19 @@ pub fn reset(c: &mut crate::db::Conn, name: &str, pw: Option<&str>) -> Result<St
     let p = pw.map(Into::into).unwrap_or_else(|| random(name));
     if c.execute("update pp_user set password=$2, must_change=$3 where lower(username)=lower($1)", &[&name, &auth::hash_password(name, &p)?, &pw.is_none()])? == 0 { bail!("There is no user named {name}") }
     c.execute("delete from pp_session where lower(username)=lower($1)", &[&name])?;
-    unlock(c, name)?;
+    c.execute("delete from pp_login where lower(username)=lower($1) and not ok", &[&name])?;
     Ok(p)
 }
 fn unlock(c: &mut crate::db::Conn, name: &str) -> Result<()> {
-    c.execute("delete from pp_login where lower(username)=lower($1) and not ok", &[&name])?;
+    let p = auth::policy();
+    // Clear address counts atomically with the account, retaining other users' own failures.
+    c.execute("with cleared as (
+        update pp_login set address_cleared=true where not ok and not blocked and not address_cleared
+          and lower(username)<>lower($1) and ip<>'' and ip in (select pp_user_locks($1,$2,$3))
+          -- Only addresses this person really tried from: one spraying usernames from a blocked address stays blocked
+          and ip in (select ip from pp_login where lower(username)=lower($1) and not ok and not blocked)
+          and at > now() - make_interval(mins => $2)
+    ) delete from pp_login where lower(username)=lower($1) and not ok", &[&name, &p.lockout_minutes, &p.max_failures])?;
     Ok(())
 }
 pub fn add_key(c: &mut crate::db::Conn, name: &str, user: &str, days: Option<i32>) -> Result<String> {

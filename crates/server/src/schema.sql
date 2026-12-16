@@ -12,6 +12,16 @@ update pp_setting set value=(value - 'logo') || jsonb_build_object('logoHash', m
 from moved where key='branding';
 -- A stored logo that isn't an image is dropped rather than shown broken
 update pp_setting set value=value - 'logo' where key='branding' and value ? 'logo';
+-- Existing histories keep their operation, time and actor. Only new writes have field changes.
+do $$
+declare history text;
+begin
+  for history in select tablename from pg_tables where schemaname=current_schema() and tablename ~ '^pp_events_[0-9a-f]{40}$'
+    and not exists (select 1 from information_schema.columns where table_schema=current_schema() and table_name=tablename and column_name='changes')
+  loop
+    execute format('alter table %I add column if not exists changes jsonb', history);
+  end loop;
+end $$;
 create sequence if not exists pp_rev;
 create table if not exists pp_object (
   uuid text primary key, kind text not null, name text not null, description text not null default '', parent text,
@@ -40,11 +50,14 @@ alter table pp_user add column if not exists supervisor text references pp_user(
 alter table pp_user add column if not exists department text not null default '';
 -- A user's effective memberships include both explicit assignments and live profile matches.
 create table if not exists pp_group_rules (grp text primary key, rules jsonb not null);
+create or replace function pp_rule_groups(text, text, text) returns setof text language sql stable as $$
+  select distinct g.grp from pp_group_rules g cross join lateral jsonb_array_elements(g.rules) r
+  where lower(r->>'value') = lower(trim(case r->>'field'
+    when 'username' then $1 when 'department' then $2 when 'supervisor' then $3 end))
+$$;
 create or replace view pp_rule_member as
-  select distinct g.grp, u.username as member
-  from pp_group_rules g cross join lateral jsonb_array_elements(g.rules) r cross join pp_user u
-  where u.active and lower(r->>'value') = lower(trim(case r->>'field'
-    when 'department' then u.department when 'username' then u.username when 'supervisor' then u.supervisor end));
+  select m.grp, u.username as member from pp_user u
+  cross join lateral pp_rule_groups(u.username, u.department, u.supervisor) m(grp) where u.active;
 create or replace view pp_members as
   select grp, member, is_group from pp_group_member
   union select grp, member, false from pp_rule_member;
@@ -55,6 +68,21 @@ create table if not exists pp_idp (id text primary key, kind text not null check
 create table if not exists pp_auth_state (hash text primary key, idp text not null, verifier text not null, nonce text not null, back text not null, expires timestamptz not null);
 create table if not exists pp_login (username text not null, ip text not null, ok boolean not null, at timestamptz not null default now());
 create index if not exists pp_login_at on pp_login(at);
+alter table pp_login add column if not exists blocked boolean not null default false;
+alter table pp_login add column if not exists address_cleared boolean not null default false;
+-- Count a failure matching both the username and the address only once.
+create or replace function pp_login_locks(text, text, int, bigint)
+returns table(account boolean, address boolean) language sql stable as $$
+  select count(*) filter (where lower(username)=lower($1)) >= $4, count(*) >= $4 * 10
+  from pp_login where not ok and not blocked and at > now() - make_interval(mins => $3)
+    and (lower(username)=lower($1) or (not address_cleared and ip=$2 and $2 <> ''))
+$$;
+-- Users has no incoming address for this person. Check each address seen in the lockout window.
+create or replace function pp_user_locks(text, int, bigint) returns setof text language sql stable as $$
+  select case when l.address then a.ip end from (
+    select distinct ip from pp_login where lower(username)=lower($1) and at > now() - make_interval(mins => $2)
+  ) a cross join lateral pp_login_locks($1,a.ip,$2,$3) l where l.account or l.address
+$$;
 create table if not exists pp_api_key (id text primary key, name text not null, hash text not null unique, username text not null references pp_user on delete cascade, created_at timestamptz not null default now(), last_used timestamptz);
 alter table pp_api_key add column if not exists expires timestamptz;
 

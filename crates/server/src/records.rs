@@ -94,22 +94,55 @@ impl Table {
             c.batch_execute(&format!("create table if not exists {table} (
                 record_id text not null, seq bigint generated always as identity,
                 actor text not null, operation text not null, at timestamptz not null default clock_timestamp(),
-                primary key(record_id, seq))"))?;
+                changes jsonb, primary key(record_id, seq))"))?;
         }
         Ok(())
     }
-    fn log(&self, c: &mut impl GenericClient, id: &str, actor: &str, operation: &str) -> R<()> {
+    // An entity has no record type of its own. A table can back several views of the same records.
+    fn tracked(&self, reg: &Registry) -> Vec<Table> {
+        reg.all().filter(|o| o.kind == "recordType" && o.data["events"] == true)
+            .filter_map(|o| Table::record(reg, o).ok()).filter(|t| t.name == self.name).collect()
+    }
+    fn log(&self, c: &mut impl GenericClient, id: &str, actor: &str, operation: &str, old: &J, new: &J) -> R<()> {
         if let Some(table) = self.events() {
-            c.execute(&format!("insert into {table}(record_id,actor,operation) values ($1,$2,$3)"), &[&id, &actor, &operation]).map_err(db)?;
+            // Store only the fields mapped by this type. A sibling type can expose different columns.
+            let mut changes = serde_json::json!({});
+            for col in self.cols.iter().filter(|f| !f.key && f.calc.is_none()) {
+                let name = col.column.as_str();
+                if new[name] != old[name] {
+                    changes[name] = serde_json::json!({"uuid": col.uuid, "old": old[name], "new": new[name]});
+                }
+            }
+            c.execute(&format!("insert into {table}(record_id,actor,operation,changes) values ($1,$2,$3,$4)"), &[&id, &actor, &operation, &changes]).map_err(db)?;
         }
         Ok(())
     }
-    pub fn history(&self, c: &mut impl GenericClient, id: &Value) -> anyhow::Result<J> {
+    pub fn history(&self, c: &mut impl GenericClient, id: &Value, reg: &Registry, guards: &Guards) -> R<J> {
         let Some(table) = self.events() else { return Ok(J::Null) };
-        let rows = c.query(&format!("select actor, operation, to_char(at at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS') from {table}
-            where record_id=$1 and seq > coalesce((select max(seq) from {table} where record_id=$1 and operation='Deleted'), 0)
-            order by seq desc limit 100"), &[&id.to_text()])?;
-        Ok(J::Array(rows.iter().map(|r| serde_json::json!({"actor": r.get::<_, String>(0), "operation": r.get::<_, String>(1), "at": r.get::<_, String>(2)})).collect()))
+        let rt = self.rt.as_ref().unwrap();
+        let key = self.key()?;
+        let mut q = Q { reg, args: vec![], guards };
+        let param = q.arg(id, &key.ty)?;
+        let guard = q.guard_on(self, 0)?;
+        let k = ident(&key.column);
+        // Check the current row in the same snapshot as the history, even after a save changes access.
+        let rows = run(c, &format!("select actor, operation, to_char(at at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS'), changes
+            from {table} where record_id=({param})::text and exists (select 1 from {} t0 where t0.{k}={param}{guard})
+            and seq > coalesce((select max(seq) from {table} where record_id=({param})::text and operation='Deleted'), 0)
+            order by seq desc limit 100", self.sql()), &q.args)?;
+        Ok(J::Array(rows.iter().map(|r| {
+            let op: String = r.get(1);
+            let label = rt.data["eventLabels"][&op].as_str().unwrap_or(&op);
+            let saved = r.get::<_, Option<J>>(3).unwrap_or_default();
+            // Use today's readable fields and labels. Removed and remapped fields stay private.
+            let changes: Vec<_> = self.cols.iter().filter_map(|col| {
+                let change = &saved[&col.column];
+                if col.key || col.calc.is_some() || change["uuid"] != col.uuid { return None }
+                let label = list(&rt.data["fields"], "uuid", &col.uuid).and_then(|f| f["label"].as_str().filter(|s| !s.is_empty()).map(String::from));
+                Some(serde_json::json!({"field": col.name, "label": label.as_deref().unwrap_or(&col.name), "old": change["old"], "new": change["new"]}))
+            }).collect();
+            serde_json::json!({"actor": r.get::<_, String>(0), "operation": op, "label": label, "at": r.get::<_, String>(2), "changes": changes})
+        }).collect()))
     }
     pub fn sql(&self) -> String { format!("appdata.{}", ident(&self.name)) }
     /// True if a record this person can see holds the document.
@@ -435,6 +468,7 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
 
 /// Inserts rows without a key and updates rows with one. Returns the saved rows.
 pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str, depth: usize) -> R<Vec<Value>> {
+    let tracked = t.tracked(reg);
     let key = t.key()?.clone();
     let mut out = vec![];
     for row in data.items() {
@@ -452,25 +486,50 @@ pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value
         let names: Vec<_> = cols.iter().map(|c| c.0.clone()).collect();
         let vals: Vec<_> = cols.iter().map(|c| c.1.clone()).collect();
         let k = ident(&key.column);
-        let insert = if cols.is_empty() { format!("insert into {} default values", t.sql()) } else { format!("insert into {} as current_row ({}) values ({})", t.sql(), names.join(", "), vals.join(", ")) };
+        let insert = if cols.is_empty() { format!("insert into {} as current_row default values", t.sql()) } else { format!("insert into {} as current_row ({}) values ({})", t.sql(), names.join(", "), vals.join(", ")) };
         let set: Vec<String> = cols.iter().filter(|c| !c.2).map(|c| format!("{} = {}", c.0, c.1)).collect();
-        let mut sql = insert;
+        let mut sql = insert.clone();
         if !given.is_empty() {
             let changes = if set.is_empty() { format!("{k} = excluded.{k}") } else { set.join(", ") };
             sql.push_str(&format!(" on conflict ({k}) do update set {changes}"));
-            if t.events().is_some() {
+            if !tracked.is_empty() {
                 // A repeated save with identical values should not make a history entry.
                 let diff: Vec<_> = names.iter().map(|n| format!("current_row.{n} is distinct from excluded.{n}")).collect();
                 sql.push_str(&format!(" where {}", diff.join(" or ")));
             }
         }
-        // PostgreSQL leaves xmax zero on insert and locks the tuple on conflict update.
-        let rows = run(c, &format!("{sql} returning {k}::text, xmax = 0"), &args)?;
+        let mut old = J::Null;
+        let rows = if tracked.is_empty() {
+            run(c, &format!("{sql} returning {k}::text"), &args)?
+        } else {
+            let returning = format!("returning {k}::text, to_jsonb(current_row)");
+            if given.is_empty() {
+                run(c, &format!("{insert} {returning}"), &args)?
+            } else {
+                // Lock the previous values before updating. If a concurrent insert wins a new
+                // key, read and lock its values too before attempting the update.
+                let select = format!("select to_jsonb(t) from {} t where {k}=$1::text::{} for update", t.sql(), pg(&key.ty));
+                let mut attempts = 0;
+                loop {
+                    attempts += 1;
+                    if attempts > 3 { return err("The record changed repeatedly during the save. Try again") }
+                    if let Some(row) = run(c, &select, &[bind(&given, &key.ty)?])?.first() {
+                        old = row.get(0);
+                        break run(c, &format!("{sql} {returning}"), &args)?
+                    }
+                    let created = run(c, &format!("{insert} on conflict ({k}) do nothing {returning}"), &args)?;
+                    if !created.is_empty() { break created }
+                }
+            }
+        };
         let id = if let Some(row) = rows.first() {
-            let id = read(row.get(0), &key.ty);
-            t.log(c, &id.to_text(), actor, if row.get(1) { "Created" } else { "Updated" })?;
-            id
-        } else { given.clone() };
+            let id: String = row.get(0);
+            if !tracked.is_empty() {
+                let new: J = row.get(1);
+                for rt in &tracked { rt.log(c, &id, actor, if old.is_null() { "Created" } else { "Updated" }, &old, &new)?; }
+            }
+            read(Some(id), &key.ty)
+        } else { read(bind(&given, &key.ty)?, &key.ty) };
         if !given.is_empty() && pg(&key.ty) == "bigint" { // keep generated numbers ahead of ones chosen by hand
             c.execute(&format!("select setval(s::regclass, greatest((select max({k}) from {}), 1)) from pg_get_serial_sequence($1, $2) s where s is not null", t.sql()), &[&t.sql(), &key.column]).map_err(db)?;
         }
@@ -519,11 +578,13 @@ pub fn set_calc(c: &mut impl GenericClient, t: &Table, id: &Value, vals: &[(&Col
     run(c, &format!("update {} set {} where {} = $1::text::{}", t.sql(), set.join(", "), ident(&k.column), pg(&k.ty)), &args)?;
     Ok(())
 }
-pub fn delete(c: &mut impl GenericClient, t: &Table, data: &Value, actor: &str) -> R<i64> {
+pub fn delete(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str) -> R<i64> {
     let key = t.key()?;
     let ids: Vec<String> = data.items().iter().map(|v| bind(v.field(&key.name).unwrap_or(v), &key.ty)).collect::<R<Vec<_>>>()?.into_iter().flatten().collect();
     let k = ident(&key.column);
     let rows = c.query(&format!("delete from {} where {k}::text = any($1) returning {k}::text", t.sql()), &[&ids]).map_err(db)?;
-    for row in &rows { t.log(c, &row.get::<_, String>(0), actor, "Deleted")? }
+    for rt in t.tracked(reg) {
+        for row in &rows { rt.log(c, &row.get::<_, String>(0), actor, "Deleted", &J::Null, &J::Null)? }
+    }
     Ok(rows.len() as i64)
 }

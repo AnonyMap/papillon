@@ -44,7 +44,11 @@ On engine nodes a separate worker in `mailbox.rs` claims a due IMAP mailbox for 
 
 A record type maps to a table in the `appdata` schema. Queries are built with parameters, and identifiers come only from the record type's definition. Related records load one relationship at a time. Export CSV replays all pages of the record list in one database snapshot using the saved search, filters, sort and visible columns. Text starting with a spreadsheet formula marker gets a leading apostrophe.
 
-In Designer, Record Events enables a history table per record type. The setting travels in a Papillon XML processing instruction. Write Records and Delete Records (including steps run by actions) log the acting user, time and operation in the same transaction. The record view shows the latest 100 events for that key after checking row access. Disabling tracking keeps existing history. Direct SQL and data store entity writes are outside this history.
+In Designer, Record Events enables a history table per record type. The setting travels in a Papillon XML processing instruction. Write Records and Delete Records (including steps run by actions) log the acting user, time and operation in the same transaction. The record view shows the latest 100 events for that key after checking row access. Disabling tracking keeps existing history. Record and data store entity writes and deletes log once for each enabled type backed by the table. Direct SQL is outside this history.
+
+On a tracked update, the writer locks the previous row before saving. History stores old and new values for mapped source fields, excluding keys and calculated fields. Reads check the current row rules and match each field by column and field ID. Papillon grants field access through the record type. A narrower type on the same table has its own history. Keep sensitive fields out of types whose readers should never see their previous values. Old events from before this feature have no field changes.
+
+In Designer, **Record Events** lets you replace the Created and Updated labels for a type, including earlier entries. The labels travel in the package. Deleting a record ends its visible history, even if the key is later reused.
 
 ## The same design on every node
 

@@ -50,10 +50,14 @@ impl User {
     pub fn designer(&self) -> bool { self.role != "user" }
 }
 pub fn load(c: &mut Conn, name: &str) -> Result<Option<User>> {
-    let Some(r) = c.query_opt("select username, first_name, last_name, role, must_change, locale from pp_user where lower(username)=lower($1) and active", &[&name])? else { return Ok(None) };
+    let Some(r) = c.query_opt("select username, first_name, last_name, role, must_change, locale, department, supervisor from pp_user where lower(username)=lower($1) and active", &[&name])? else { return Ok(None) };
     let username: String = r.get(0);
     // Every group the person is in, directly or through nested groups
-    let groups = c.query("with recursive g(id) as (select grp from pp_members where not is_group and lower(member)=lower($1) union select m.grp from pp_members m join g on m.is_group and m.member=g.id) select id from g", &[&username])?.iter().map(|r| r.get(0)).collect();
+    let groups = c.query("with recursive g(id) as (
+        select grp from pp_group_member where not is_group and lower(member)=lower($1)
+        union select pp_rule_groups($1,$2,$3)
+        union select m.grp from pp_group_member m join g on m.is_group and m.member=g.id
+    ) select id from g", &[&username, &r.get::<_, String>(6), &r.get::<_, Option<String>>(7)])?.iter().map(|r| r.get(0)).collect();
     let full = format!("{} {}", r.get::<_, String>(1), r.get::<_, String>(2)).trim().to_string();
     Ok(Some(User { name: if full.is_empty() { username.clone() } else { full }, username, role: r.get(3), must_change: r.get(4), locale: r.get(5), groups }))
 }
@@ -63,10 +67,17 @@ pub enum Login { Ok { token: String, csrf: String, user: User }, Wrong, Locked, 
 /// that this person signs in with. A successful check starts a session.
 pub fn login(c: &mut Conn, name: &str, pw: &str, ip: &str) -> Result<Login> {
     let p = policy();
-    let since = "at > now() - make_interval(mins => $3)";
-    let fails: i64 = c.query_one(&format!("select count(*) from pp_login where not ok and {since} and (lower(username)=lower($1) or (ip=$2 and $2 <> ''))"), &[&name, &ip, &p.lockout_minutes])?.get(0);
-    let mine: i64 = c.query_one(&format!("select count(*) from pp_login where not ok and {since} and lower(username)=lower($1) and $2=$2"), &[&name, &ip, &p.lockout_minutes])?.get(0);
-    if mine >= p.max_failures || fails >= p.max_failures * 10 { return Ok(Login::Locked) }
+    let locks = c.query_one("select account,address from pp_login_locks($1,$2,$3,$4)", &[&name, &ip, &p.lockout_minutes, &p.max_failures])?;
+    if locks.get(1) {
+        // Remember a blocked user's address even if they never mistyped a password there.
+        // Blocked requests must not count as failures or extend the lockout.
+        c.execute("insert into pp_login(username,ip,ok,blocked)
+            select username,$2,false,true from pp_user where lower(username)=lower($1)
+            and not exists (select 1 from pp_login where lower(username)=lower($1) and ip=$2 and blocked
+                and at > now() - make_interval(mins => $3))", &[&name, &ip, &p.lockout_minutes])?;
+        return Ok(Login::Locked)
+    }
+    if locks.get(0) { return Ok(Login::Locked) }
     let ok = match crate::sso::password(c, name, pw)? {
         crate::sso::Pass::Local => { let row = c.query_opt("select password from pp_user where lower(username)=lower($1) and active", &[&name])?; verify(pw, row.as_ref().and_then(|r| r.get::<_, Option<String>>(0)).as_deref()) }
         crate::sso::Pass::Checked(ok) => ok,

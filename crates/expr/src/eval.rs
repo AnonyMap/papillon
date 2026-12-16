@@ -156,7 +156,7 @@ pub const COMPONENTS: &[&str] = &[
     "gridLayout", "gridLayoutColumnConfig", "gridLayoutHeaderCell", "gridRowLayout", "gridField", "gridColumn", "gridTextColumn", "gridImageColumn", "gridSelection", "recordGridField", "listViewItem", "eventHistoryListField", "recordGridLayoutColumns", "gridLayoutColumn", "recordGrid_linkField", "recordGrid_textField",
     "areaChartField", "barChartField", "columnChartField", "lineChartField", "pieChartField", "scatterChartField", "chartSeries", "chartReferenceLine", "colorSchemeCustom", "barChartConfig", "columnChartConfig", "lineChartConfig", "pieChartConfig", "areaChartConfig",
     "pickerFieldCustom", "pickerFieldDocuments", "pickerFieldDocumentsAndFolders", "pickerFieldFolders", "pickerFieldGroups", "pickerFieldRecords", "pickerFieldUsers", "pickerFieldUsersAndGroups",
-    "orgChartField", "hierarchyBrowserFieldColumns", "hierarchyBrowserFieldTree", "hierarchyBrowserFieldTreeNode", "hierarchyBrowserFieldColumnsNode", "validationMessage", "userFilterList", "recordFilterList", "recordFilterListOption", "recordFilterDateRange",
+    "eventHistoryList", "eventHistoryListField", "orgChartField", "hierarchyBrowserFieldColumns", "hierarchyBrowserFieldTree", "hierarchyBrowserFieldTreeNode", "hierarchyBrowserFieldColumnsNode", "validationMessage", "userFilterList", "recordFilterList", "recordFilterListOption", "recordFilterDateRange",
 ];
 
 /// Values assembled by name and read by queries and other functions.
@@ -192,6 +192,7 @@ fn positional(name: &str) -> &'static [&'static str] {
         "hierarchybrowserfieldcolumnsnode" => &["id", "label", "image", "link", "isSelectable", "isDrillable", "nextColumnCount", "showWhen"],
         "hierarchybrowserfieldtree" => &["label", "labelPosition", "instructions", "helpTooltip", "pathValue", "pathSaveInto", "nodeConfigs", "nextLevelValues"],
         "hierarchybrowserfieldcolumns" => &["label", "labelPosition", "instructions", "helpTooltip", "firstColumnValues", "nodeConfigs", "pathValue", "pathSaveInto", "nextColumnValues", "selectionValue", "selectionSaveInto"],
+        "eventhistorylist" | "eventhistorylistfield" => &["recordType", "identifier", "label", "labelPosition", "instructions", "showWhen", "recordIdentifier"],
         "orgchartfield" => &["label", "labelPosition", "instructions", "value", "saveInto", "showAllAncestors"],
         "scatterchartfield" => &["data", "label", "instructions", "xAxisTitle", "yAxisTitle"],
         "richtextitem" => &["text", "style", "size", "color", "link"],

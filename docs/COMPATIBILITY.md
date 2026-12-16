@@ -56,6 +56,20 @@ Use `a!imageField(isGallery: true)` for an expandable gallery. Linked images kee
 
 Submit links support saves and validation groups. On signed-in screens, start process links and record action items open a start form in a dialog. The server reads parameters from the evaluated link and resolves the action and its record context again. The parent interface refreshes on submission. These are Papillon behaviors, unverified against Appian.
 
+### Event history lists
+
+Enable **Record Events** on a record type. In an interface, add **Event history list** from Display and supply the record type and identifier. For example, on a request view use
+
+```text
+a!eventHistoryList(
+  label: "Request history",
+  recordType: 'recordType!EQ Request',
+  identifier: rv!identifier
+)
+```
+
+The list shows the latest 100 events, newest first, including custom labels and changes to fields mapped by this type. An inaccessible or missing record, or disabled tracking, gives an empty list. A public portal uses the service account's permissions, so anyone visiting the page can see the actors and previous values it can read. Papillon also accepts `a!eventHistoryListField` and `recordIdentifier`. Appian compatibility is unverified.
+
 ## Deliberate differences
 
 - **Database constraints.** Papillon can carry required fields, foreign keys and conditional field requirements in a `papillon-constraints` XML processing instruction on record types. It adds these after creating the tables. Reimport does not drop or replace existing constraints. Papillon exports retain the instruction, not executable SQL. It is not an Appian feature: arrange equivalent constraints in the target database before using an export outside Papillon.

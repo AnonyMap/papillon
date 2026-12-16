@@ -141,6 +141,8 @@ def main():
     eq("CLI lifetime is two days", sql_one("select expires-created_at from pp_api_key where name='short'"), "2 days")
     assert sql("update pp_api_key set expires=now() where name='short'")
     eq("expired key fails on another node", limited("GET", "/suite/api/me", node=b)[0], 401)
+    listing = a.cli("key", "list").stdout.splitlines()
+    eq("only the expired key is marked", [line.split()[1] for line in listing if "(expired)" in line], ["short"])
     keys = "/suite/api/admin/keys"
     issuer = Client(a, key=dk)
     for days in (0, -1, 1.5, "7"):
@@ -277,6 +279,12 @@ def main():
     eq("designers can't administer", dee("GET", "/suite/api/admin/users")[0], 403)
     eq("people outside the group can't see the site", zed("GET", "/suite/api/site/equipment")[0], 404)
     eq("or its Web API", zed("GET", "/suite/webapi/equipment-requests")[0], 404)
+    site_rules = "/suite/api/admin/groups/" + groups["EQ Users"] + "/rules"
+    assert adm("PUT", site_rules, {"rules": [{"field": "username", "value": "ZED"}]})[0] == 200
+    eq("session gains rule access across nodes", zed("GET", "/suite/api/site/equipment", node=b)[0], 200)
+    assert adm("PUT", site_rules, {"rules": []})[0] == 200
+    eq("session loses rule access immediately", zed("GET", "/suite/api/site/equipment")[0], 404)
+
     for _ in range(12): code = Client(a, "zed", "guess").status
     check("guessing passwords locks the account", code == 429 and Client(b, "zed", passwords["zed"]).status == 429, code)
     eq("sign-in history is private", dee("GET", "/suite/api/admin/logins")[0], 403)
@@ -286,6 +294,20 @@ def main():
     eq("a user cannot unlock their account", zed("POST", unlock)[0], 403)
     eq("an administrator can unlock it", adm("POST", unlock)[0], 200)
     eq("unlock keeps the password", Client(b, "zed", passwords["zed"]).status, 200)
+    def locked(user): return next(u["locked"] for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == user)
+    assert sql("""insert into pp_login(username,ip,ok)
+        select 'ana','127.0.0.1',false from generate_series(1,50);
+        insert into pp_login(username,ip,ok) values ('other','192.0.2.1',false)""")
+    eq("a shared address locks a recent user", locked("zed"), True)
+    assert sql("update pp_login set at=now()-interval '1 hour' where lower(username)='zed'")
+    eq("no current address on file", locked("zed"), False)
+    eq("even correct credentials are blocked", Client(b, "zed", passwords["zed"]).status, 429)
+    eq("a blocked attempt identifies the address", locked("zed"), True)
+    eq("unlock a shared address", adm("POST", unlock)[0], 200)
+    eq("the console and login agree", (locked("zed"), Client(b, "zed", passwords["zed"]).status), (False, 200))
+    eq("another account keeps its own lock", locked("ana"), True)
+    eq("unrelated addresses stay unchanged", sql_one("select count(*) from pp_login where ip='192.0.2.1' and not address_cleared"), "1")
+    assert adm("POST", "/suite/api/admin/users/ana/unlock")[0] == 200
     for node, secure in ((a, False), (prod, True)):
         c, _, login = Client(node).raw("POST", "/suite/api/login", {"username":"admin", "password":"first console pw 1"})
         eq("password sign-in issues a session", c, 200)
@@ -1045,7 +1067,7 @@ def main():
     section("Custom record fields")
     o = adm("GET", S + "objects/" + rt)[1]
     band = {"name": "costBand", "label": "Cost band", "type": "Text", "custom": True, "expr": "if(rv!record['recordType!EQ Request.fields.cost'] >= 1000, \"High\", \"Low\")"}
-    c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"events": True, "fields": o["data"]["fields"] + [band]}}); check("a designer adds a custom field", c == 200, r)
+    c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"events": True, "eventLabels": {"Updated": "Assigned ?> reviewed"}, "fields": o["data"]["fields"] + [band]}}); check("a designer adds a custom field", c == 200, r)
     x = adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode()
     check("it's kept as Appian keeps one", "<isCustomField>true</isCustomField>" in x and "<fieldCalculationType>WRITE_TIME</fieldCalculationType>" in x)
     eq("a custom field needs an expression", adm("PUT", S + "objects/" + rt, {"version": adm("GET", S + "objects/" + rt)[1]["version"], "lists": {"fields": o["data"]["fields"] + [{**band, "name": "empty", "expr": ""}]}})[0], 400)
@@ -1081,7 +1103,21 @@ def main():
     eq("the interface opens the related action", r["start"]["title"], "Assign")
     eq("a missing record cannot open a related action", action_item(-111).send(item)[0], 400)
     eq("an unchanged write adds no history", [e["operation"] for e in history()], ["Updated", "Created"])
+    eq("a custom label survives XML and later edits", [x["label"] for x in history()], ["Assigned ?> reviewed", "Created"])
+    eq("only changed fields show old and new values", [(x["field"], x["old"], x["new"]) for x in history()[0]["changes"]], [("status", "New", "Assigned")])
     check("history records who and when", all(e["at"] and e["actor"] == "admin" for e in history()))
+
+    def events_screen(client, key):
+        return Screen(client, kind="preview", expression=f"""a!eventHistoryList(label: "Changes",
+            recordType: 'recordType!EQ Request', identifier: {key})""")
+    eq("an interface shows the same history", events_screen(adm, event_id).ui["events"], history())
+    eq("a missing record has no events", events_screen(adm, -123).ui["events"], [])
+    open_list = events_screen(dee, event_id)
+    eq("a designer can read the open record", open_list.ui["events"], history())
+    portal_history = f"""a!eventHistoryListField(recordType: 'recordType!EQ Request', recordIdentifier: {event_id})"""
+    version = adm("GET", S + "objects/" + face)[1]["version"]
+    assert adm("PUT", S + "objects/" + face, {"version": version, "change": {"expression": portal_history}})[0] == 200
+    def visitor_list(): return anon("POST", PA + "/screen", {"page": "welcome"})[1]["ui"]["events"]
 
     section("Record-level security")
     o = adm("GET", S + "objects/" + rt)[1]
@@ -1091,6 +1127,13 @@ def main():
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": rules}}); check("an administrator sets rules", c == 200, r)
     check("they're kept with the record type", "<?papillon-row-security" in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode())
     check("hidden records give no history", detail(ana).status != 200 and "history" not in detail(ana).r)
+    eq("a hidden row gives no interface events", events_screen(dee, event_id).ui["events"], [])
+    eq("a portal using an approver sees the same history", visitor_list(), history())
+    version = adm("GET", S + "objects/" + po)[1]["version"]
+    assert adm("PUT", S + "objects/" + po, {"version": version, "portal": {"serviceAccount": "ana"}})[0] == 200
+    eq("a visitor using a restricted account gets no history", visitor_list(), [])
+    code, refreshed = dee("POST", "/suite/api/event", {"screen": open_list.r["screen"], "refresh": True, "revision": 0}, node=b)
+    eq("the open list rechecks access after a rule change", (code, refreshed["ui"]["events"]), (200, []))
     eq("a reader sees history", detail(ben).r["record"]["history"], history())
     def seen(who):
         # With every user filter cleared, as the page's defaults narrow the list
@@ -1112,6 +1155,61 @@ def main():
     def made(name, table, fields):
         c, r = dee("POST", S + "objects", {"kind": "recordType", "name": name, "app": mine["uuid"], "table": table, "fields": fields}); assert c == 200, r
         return dee("GET", S + "objects/" + r["uuid"])[1]
+    car_types = []
+    for label in ("Car", "Registration"):
+        car_rt = made("FLT " + label, "flt_car", [{"name": "id", "type": "Integer", "key": True}, {"name": "plate", "type": "Text"}])
+        car_types.append(car_rt["uuid"])
+        c, r = dee("PUT", S + "objects/" + car_rt["uuid"], {"version": car_rt["version"], "lists": {"events": True}})
+        assert c == 200, r
+    def car_events(uid): return Screen(dee, kind="record", type=uid, id=2).r["record"]["history"]
+    def car_step(kind, params):
+        pm = model("FLT " + kind, [], [step(0, "core.0", "Start", [1]),
+            step(1, "appian.system.smart-services." + kind, "Cars", [2], params=params), step(2, "core.1", "End", [])])
+        p = started(pm, {})
+        check(kind, p["status"] == "completed", p)
+    entity = "cons!FLT_DSE_cars"
+    remove = f"a!map(entity: {entity}, data: 2)"
+    def add_car(): car_step("write-to-data-store", [P_("DataStoreEntity", entity), P_("ValueToStore", 'a!map(id: 2, plate: "Old")')])
+    def car_save(expr):
+        form = Screen(dee, kind="preview", expression=f'a!buttonWidget(label: "Save", saveInto: {expr})')
+        c, r = form.send("Save")
+        check("entity save", c == 200, r)
+    add_car()
+    update_car = f'a!writeToDataStoreEntity(dataStoreEntity: {entity}, valueToStore: a!map(id: 2, plate: "New", seats: 7))'
+    car_save(update_car)
+    car_save(update_car)
+    for uid in car_types:
+        eq("each type tracks real changes by step and function", [(x["actor"], x["operation"]) for x in car_events(uid)], [("dee", "Updated"), ("admin", "Created")])
+        eq("unmapped seats stay out of record history", [(x["field"], x["old"], x["new"]) for x in car_events(uid)[0]["changes"]], [("plate", "Old", "New")])
+    unchanged = Screen(dee, kind="preview", expression="""a!localVariables(local!id,
+        {a!buttonWidget(label: "Repeat", saveInto: a!writeToDataStoreEntity(dataStoreEntity: cons!FLT_DSE_cars,
+            valueToStore: a!map(id: "2", plate: "New"), onSuccess: a!save(local!id, fv!storedValues[1].id))),
+         a!textField(label: "Key", value: local!id)})""")
+    assert unchanged.send("Repeat")[0] == 200
+    eq("an unchanged save returns the integer key", find(unchanged.ui, labelled("Key"))["value"], 2)
+    def changing(plate):
+        expr = update_car.replace('"New"', f'"{plate}"')
+        return Screen(dee, kind="preview", expression=f'a!buttonWidget(label: "Change", saveInto: {expr})')
+    edits = {a: changing("First"), b: changing("Second")}
+    eq("both writers can save", race(a, b, lambda node: edits[node].send("Change", node=node)[0]), [200, 200])
+    for uid in car_types:
+        recent = [x["changes"][0] for x in car_events(uid)[:2]]
+        eq("each update starts at the last committed value", [recent[1]["old"], recent[0]["old"], recent[0]["new"]],
+           ["New", recent[1]["new"], sql_one("select plate from appdata.flt_car where id=2")])
+    car_step("delete-from-data-store", [P_("DataToDelete", remove)])
+    car_save(update_car)
+    for uid in car_types: eq("reuse after step deletion", [x["operation"] for x in car_events(uid)], ["Created"])
+    car_save(f"a!deleteFromDataStoreEntities(dataToDelete: {remove})")
+    car_save(update_car)
+    for uid in car_types: eq("reuse after function deletion", [x["operation"] for x in car_events(uid)], ["Created"])
+
+    narrower = S + "objects/" + car_types[1]
+    current = dee("GET", narrower)[1]
+    c, r = dee("PUT", narrower, {"version": current["version"], "lists": {"fields": current["data"]["fields"][:1]}})
+    assert c == 200, r
+    eq("removing a field also hides its historical values", car_events(car_types[1])[0]["changes"], [])
+    eq("the other type still has its field", car_events(car_types[0])[0]["changes"][0]["new"], "New")
+
     own = made("RLS Owner", "rls_owner", [{"name": "id", "label": "ID", "type": "Integer", "key": True}, {"name": "name", "label": "Name", "type": "Text"}])
     item = made("RLS Item", "rls_item", [{"name": "id", "label": "ID", "type": "Integer", "key": True}, {"name": "title", "label": "Title", "type": "Text"}, {"name": "ownerId", "label": "Owner", "type": "Integer"}])
     fu = lambda o_, n: next(f["uuid"] for f in o_["data"]["fields"] if f["name"] == n)
@@ -1469,6 +1567,7 @@ def main():
     eq("new screens last three hours", lifetime(b), "180")
 
     section("Automatic clean-up")
+    assert sql("update pp_api_key set expires=now()-interval '91 days' where name='short'; update pp_api_key set expires=now()-interval '89 days' where name='dated'")
     assert sql("""insert into pp_process(model,model_version,name,status,pvs,state,initiator,ended_at)
         select 'cleanup-test',v,'Test',s,'{}','{}','admin',now()-d*interval '1 day'
         from (values (1,'active',null),(2,'paused',null),(3,'completed',8),(4,'cancelled',8),(5,'completed',6)) t(v,s,d);
@@ -1478,12 +1577,16 @@ def main():
         insert into pp_ui values ('cleanup-test','admin','{}','{}',now()-interval '1 second')""")
     models = "select string_agg(model_version::text,',' order by model_version) from pp_process where model='cleanup-test'"
     versions = "select string_agg(version::text,',' order by version) from pp_object_version where uuid='cleanup-test'"
+    legacy_table = "pp_events_" + hashlib.sha256(rt.encode()).hexdigest()[:40]
+    assert sql(f"alter table {legacy_table} drop column changes")
     assert a.cli("restart").returncode == 0
     eq("stored screen lifetime survives a restart", lifetime(a), "180")
     eq("remove database setting", adm("DELETE", settings + "/cleanup.screen-hours")[0], 200)
     eq("original default applies to new screens", lifetime(a), "720")
     eq("reset task email default", adm("DELETE", settings + "/tasks.email")[0], 200)
+    eq("upgrade keeps historical operations without invented changes", [(x["operation"], x["changes"]) for x in history()], [("Updated", []), ("Created", [])])
     check("expired screens are removed", until(lambda: sql_one("select count(*) from pp_ui where id='cleanup-test'") == "0"))
+    eq("cleanup keeps permanent and recently expired keys", sql_one("select string_agg(distinct name, ',' order by name) from pp_api_key where name in ('short','dated','e2e')"), "dated,e2e")
     eq("process history stays by default", sql_one(models), "1,2,3,4,5")
     eq("object history stays by default", sql_one(versions), "1,2,3,4")
     assert b.cli("configure", "--unattended", "--set", "cleanup.process-days=7", "--set", "cleanup.version-days=14", "--set", "cleanup.screen-hours=2").returncode == 0

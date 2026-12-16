@@ -312,6 +312,25 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
         } else if let Some(n) = root.child("recordType") { edits.insert(n.range().start, format!("{pi}\n  ")) }
         x = edits.done();
     }
+    if let Some(labels) = c.get("eventLabels") {
+        use serde_json::json;
+        if !labels.is_object() { bail!("Expected record event labels") }
+        let mut values = json!({});
+        for op in ["Created", "Updated"] {
+            let label = labels[op].as_str().unwrap_or("").trim();
+            if label.chars().count() > 120 { bail!("Use at most 120 characters for an event label") }
+            if !label.is_empty() { values[op] = json!(label); }
+        }
+        let d = doc(&x)?;
+        let root = d.root_element();
+        let mut edits = Edits::new(&x);
+        for n in root.children().filter(|n| n.pi().is_some_and(|p| p.target == "papillon-event-labels")) { edits.replace(n, String::new()); }
+        if values != json!({}) {
+            let pi = format!("<?papillon-event-labels {}?>", values.to_string().replace('>', "\\u003e"));
+            if let Some(n) = root.child("recordType") { edits.insert(n.range().start, pi); }
+        }
+        x = edits.done();
+    }
     if let Some(on) = c["events"].as_bool() {
         let d = doc(&x)?;
         let root = d.root_element();
@@ -391,6 +410,17 @@ mod tests {
         assert!(update("site", &x, &json!({ "pages": [pg("a"), { "url": "g", "children": [pg("a")] }] })).is_err());
         let z = crate::object::apply(&crate::parse_object(&p, &x.replace("        <navigationBarStyle>STYLE1</navigationBarStyle>\n", "")).unwrap(), &crate::object::Change { fields: [("navigationBarStyle".to_string(), "STYLE2".to_string())].into(), ..Default::default() }).unwrap();
         assert!(z.contains("</buttonShape><navigationBarStyle>STYLE2</navigationBarStyle>"), "{z}");
+    }
+    #[test] fn event_labels() {
+        let (_, p, x) = record_type("Task", "Tasks", "", "task");
+        let labels = json!({"Created":"Opened", "Updated":"Reviewed ?> <ok>"});
+        let x = update("recordType", &x, &json!({"events":true, "eventLabels":labels})).unwrap();
+        let x = update("recordType", &x, &json!({"events":false})).unwrap();
+        let data = crate::parse_object(&p, &x).unwrap().data;
+        assert_eq!(data["eventLabels"], labels);
+        assert_eq!(data["events"], false);
+        assert!(update("recordType", &x, &json!({"eventLabels":{"Updated":"x".repeat(121)}})).is_err());
+        assert!(!update("recordType", &x, &json!({"eventLabels":{}})).unwrap().contains("papillon-event-labels"));
     }
     #[test] fn build_and_edit_a_record_type() {
         let (u, p, x) = record_type("Task & co", "Tasks", "d", "task");

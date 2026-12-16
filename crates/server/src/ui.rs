@@ -305,10 +305,34 @@ pub fn nav(h: &PHost, list: &J) -> Vec<J> {
     out
 }
 
+// Resolve history at display time. A component kept in screen state must never cache an
+// earlier viewer's history or bypass a later change to the record's access rules.
+fn event_list(h: &PHost, fields: &Fields) -> J {
+    let mut out = J::Object(fields.iter()
+        .filter(|(k, _)| matches!(k.as_str(), "#t" | "#id" | "#span" | "label" | "labelPosition" | "instructions" | "marginAbove" | "marginBelow"))
+        .map(|(k, v)| (k.clone(), view(h, v))).collect());
+    out["events"] = json!([]);
+    // A portal's visitors are anonymous: its service account never shows record history, which holds every field and the staff who changed it
+    if h.reg.of("portal").iter().any(|p| p.data["serviceAccount"].as_str().is_some_and(|a| a.eq_ignore_ascii_case(&h.user.username))) { return out }
+    let Some(rt) = fields.get("recordType") else { return out };
+    let Some(id) = fields.get("identifier").or_else(|| fields.get("recordIdentifier")).filter(|v| !v.is_empty()) else { return out };
+    let Ok(table) = h.record_table(rt) else { return out };
+    let events = h.step(|| {
+        let guards = h.guards()?;
+        table.history(&mut **h.c.borrow_mut(), id, &h.reg, &guards)
+    });
+    match events {
+        Ok(events) if events.is_array() => out["events"] = events,
+        Err(_) => out["unavailable"] = json!(true),
+        _ => {}
+    }
+    out
+}
 /// Turns an evaluated interface into JSON for the browser. Code never leaves the server.
 fn view(h: &PHost, v: &Value) -> J {
     match v {
         Value::List(l) => J::Array(l.iter().map(|x| view(h, x)).collect()),
+        Value::Map(m) if matches!(m.get("#t"), Some(Value::Text(k)) if matches!(&**k, "eventHistoryList" | "eventHistoryListField")) => event_list(h, m),
         Value::Map(m) | Value::Typed(_, m) => J::Object(m.iter().filter(|(k, _)| *k != "#scope" && *k != "#choices").map(|(k, v)| (k.clone(), if let Value::Func(_) = v { json!(true) } else { view(h, v) })).collect()),
         Value::Obj(o) => {
             let label = match o.kind.as_str() {
@@ -454,7 +478,8 @@ fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> Result<J> {
     let views: Vec<J> = rt.data["views"].as_array().into_iter().flatten().filter(|v| !list && show(s(v, "visible"))).map(|v| { let n = s(v, "name"); json!({ "url": v["url"], "name": ctx.run(n, env).map(|x| x.to_text()).ok().filter(|x| !x.is_empty()).unwrap_or_else(|| if n.contains("SummaryViewName") { "Summary".into() } else { s(v, "url").into() }) }) }).collect();
     let history = if !list && rt.data["events"] == true {
         let id = env.get("rv", "identifier").context("Missing record identifier")?;
-        records::Table::record(&h.reg, &rt)?.history(&mut **h.c.borrow_mut(), &id.value)?
+        let guards = h.guards()?;
+        records::Table::record(&h.reg, &rt)?.history(&mut **h.c.borrow_mut(), &id.value, &h.reg, &guards)?
     } else { J::Null };
     Ok(json!({ "type": rt.uuid, "actions": actions, "views": views, "history": history }))
 }
@@ -540,6 +565,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     let mut state = ctx.ui.borrow().to_json();
     state["#revision"] = json!(revision + 1);
     h.c.borrow_mut().execute("update pp_ui set state=$2 where id=$1", &[&id, &state])?;
-    Ok(json!({ "ui": j, "revision": revision + 1, "title": scr.title, "vars": vars(h, &ctx, &src) }))
+    let record = if src["kind"] == "record" { record_meta(h, &ctx, &src, &scr.env)? } else { J::Null };
+    Ok(json!({ "ui": j, "revision": revision + 1, "title": scr.title, "vars": vars(h, &ctx, &src), "record": record }))
 }
 impl crate::store::Registry { pub fn named_site(&self, url: &str) -> Option<crate::store::Obj> { self.of("site").into_iter().find(|o| o.data["urlStub"] == url) } }
