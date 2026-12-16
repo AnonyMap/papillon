@@ -1037,6 +1037,38 @@ def main():
     def made(name, table, fields):
         c, r = dee("POST", S + "objects", {"kind": "recordType", "name": name, "app": mine["uuid"], "table": table, "fields": fields}); assert c == 200, r
         return dee("GET", S + "objects/" + r["uuid"])[1]
+    car_types = []
+    for label in ("Car", "Registration"):
+        car_rt = made("FLT " + label, "flt_car", [{"name": "id", "type": "Integer", "key": True}, {"name": "plate", "type": "Text"}])
+        car_types.append(car_rt["uuid"])
+        c, r = dee("PUT", S + "objects/" + car_rt["uuid"], {"version": car_rt["version"], "lists": {"events": True}})
+        assert c == 200, r
+    def car_events(uid): return Screen(dee, kind="record", type=uid, id=2).r["record"]["history"]
+    def car_step(kind, params):
+        pm = model("FLT " + kind, [], [step(0, "core.0", "Start", [1]),
+            step(1, "appian.system.smart-services." + kind, "Cars", [2], params=params), step(2, "core.1", "End", [])])
+        p = started(pm, {})
+        check(kind, p["status"] == "completed", p)
+    entity = "cons!FLT_DSE_cars"
+    remove = f"a!map(entity: {entity}, data: 2)"
+    def add_car(): car_step("write-to-data-store", [P_("DataStoreEntity", entity), P_("ValueToStore", 'a!map(id: 2, plate: "Old")')])
+    def car_save(expr):
+        form = Screen(dee, kind="preview", expression=f'a!buttonWidget(label: "Save", saveInto: {expr})')
+        c, r = form.send("Save")
+        check("entity save", c == 200, r)
+    add_car()
+    update_car = f'a!writeToDataStoreEntity(dataStoreEntity: {entity}, valueToStore: a!map(id: 2, plate: "New", seats: 7))'
+    car_save(update_car)
+    car_save(update_car)
+    for uid in car_types:
+        eq("each type tracks real changes by step and function", [(x["actor"], x["operation"]) for x in car_events(uid)], [("dee", "Updated"), ("admin", "Created")])
+    car_step("delete-from-data-store", [P_("DataToDelete", remove)])
+    car_save(update_car)
+    for uid in car_types: eq("reuse after step deletion", [x["operation"] for x in car_events(uid)], ["Created"])
+    car_save(f"a!deleteFromDataStoreEntities(dataToDelete: {remove})")
+    car_save(update_car)
+    for uid in car_types: eq("reuse after function deletion", [x["operation"] for x in car_events(uid)], ["Created"])
+
     own = made("RLS Owner", "rls_owner", [{"name": "id", "label": "ID", "type": "Integer", "key": True}, {"name": "name", "label": "Name", "type": "Text"}])
     item = made("RLS Item", "rls_item", [{"name": "id", "label": "ID", "type": "Integer", "key": True}, {"name": "title", "label": "Title", "type": "Text"}, {"name": "ownerId", "label": "Owner", "type": "Integer"}])
     fu = lambda o_, n: next(f["uuid"] for f in o_["data"]["fields"] if f["name"] == n)

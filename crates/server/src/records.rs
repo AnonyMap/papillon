@@ -98,6 +98,11 @@ impl Table {
         }
         Ok(())
     }
+    // An entity has no record type of its own. A table can back several views of the same records.
+    fn tracked(&self, reg: &Registry) -> Vec<Table> {
+        reg.all().filter(|o| o.kind == "recordType" && o.data["events"] == true)
+            .filter_map(|o| Table::record(reg, o).ok()).filter(|t| t.name == self.name).collect()
+    }
     fn log(&self, c: &mut impl GenericClient, id: &str, actor: &str, operation: &str) -> R<()> {
         if let Some(table) = self.events() {
             c.execute(&format!("insert into {table}(record_id,actor,operation) values ($1,$2,$3)"), &[&id, &actor, &operation]).map_err(db)?;
@@ -435,6 +440,7 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
 
 /// Inserts rows without a key and updates rows with one. Returns the saved rows.
 pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str, depth: usize) -> R<Vec<Value>> {
+    let tracked = t.tracked(reg);
     let key = t.key()?.clone();
     let mut out = vec![];
     for row in data.items() {
@@ -458,7 +464,7 @@ pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value
         if !given.is_empty() {
             let changes = if set.is_empty() { format!("{k} = excluded.{k}") } else { set.join(", ") };
             sql.push_str(&format!(" on conflict ({k}) do update set {changes}"));
-            if t.events().is_some() {
+            if !tracked.is_empty() {
                 // A repeated save with identical values should not make a history entry.
                 let diff: Vec<_> = names.iter().map(|n| format!("current_row.{n} is distinct from excluded.{n}")).collect();
                 sql.push_str(&format!(" where {}", diff.join(" or ")));
@@ -468,7 +474,7 @@ pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value
         let rows = run(c, &format!("{sql} returning {k}::text, xmax = 0"), &args)?;
         let id = if let Some(row) = rows.first() {
             let id = read(row.get(0), &key.ty);
-            t.log(c, &id.to_text(), actor, if row.get(1) { "Created" } else { "Updated" })?;
+            for rt in &tracked { rt.log(c, &id.to_text(), actor, if row.get(1) { "Created" } else { "Updated" })?; }
             id
         } else { given.clone() };
         if !given.is_empty() && pg(&key.ty) == "bigint" { // keep generated numbers ahead of ones chosen by hand
@@ -519,11 +525,13 @@ pub fn set_calc(c: &mut impl GenericClient, t: &Table, id: &Value, vals: &[(&Col
     run(c, &format!("update {} set {} where {} = $1::text::{}", t.sql(), set.join(", "), ident(&k.column), pg(&k.ty)), &args)?;
     Ok(())
 }
-pub fn delete(c: &mut impl GenericClient, t: &Table, data: &Value, actor: &str) -> R<i64> {
+pub fn delete(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str) -> R<i64> {
     let key = t.key()?;
     let ids: Vec<String> = data.items().iter().map(|v| bind(v.field(&key.name).unwrap_or(v), &key.ty)).collect::<R<Vec<_>>>()?.into_iter().flatten().collect();
     let k = ident(&key.column);
     let rows = c.query(&format!("delete from {} where {k}::text = any($1) returning {k}::text", t.sql()), &[&ids]).map_err(db)?;
-    for row in &rows { t.log(c, &row.get::<_, String>(0), actor, "Deleted")? }
+    for rt in t.tracked(reg) {
+        for row in &rows { rt.log(c, &row.get::<_, String>(0), actor, "Deleted")? }
+    }
     Ok(rows.len() as i64)
 }

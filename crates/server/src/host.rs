@@ -151,7 +151,7 @@ impl<'a> PHost<'a> {
         }
         Ok(Value::list(out))
     }
-    fn delete(&self, records: &Value) -> R<i64> { let mut n = 0; for r in records.items() { let Value::Typed(id, _) = &r else { return err("Pass the records to delete, not only their ids") }; let t = self.record_table(&Value::obj("recordType", &**id))?; n += records::delete(&mut **self.c.borrow_mut(), &t, &r, &self.user.username)? } Ok(n) }
+    fn delete(&self, records: &Value) -> R<i64> { let mut n = 0; for r in records.items() { let Value::Typed(id, _) = &r else { return err("Pass the records to delete, not only their ids") }; let t = self.record_table(&Value::obj("recordType", &**id))?; n += records::delete(&mut **self.c.borrow_mut(), &self.reg, &t, &r, &self.user.username)? } Ok(n) }
     fn email(&self, to: &Value, subject: &Value, body: &Value, html: bool) -> R<()> {
         let mut a = vec![];
         for p in to.items() { match &p { Value::Obj(o) if o.kind == "group" => for u in self.members(&o.id)? { a.extend(self.email_of(&u)) }, Value::Obj(o) => a.extend(self.email_of(&o.id)), v => { let t = v.to_text(); if t.contains('@') { a.push(t) } else { a.extend(self.email_of(&t)) } } } }
@@ -414,7 +414,7 @@ impl Host for PHost<'_> {
             "writerecords" => one("recordsUpdated", self.write(arg(a, "records"), None)?),
             "deleterecords" => { self.delete(arg(a, "records"))?; one("recordsDeleted", arg(a, "records").clone()) }
             "writetodatastoreentity" => { let t = self.entity(arg(a, "dataStoreEntity"))?; one("storedValues", Value::list(self.store_rows(&t, arg(a, "valueToStore"))?)) }
-            "deletefromdatastoreentities" => { for d in arg(a, "dataToDelete").items() { let t = self.entity(d.field("entity").unwrap_or(&Value::Null))?; records::delete(&mut **self.c.borrow_mut(), &t, d.field("data").unwrap_or(&Value::Null), &self.user.username)?; } Value::Null }
+            "deletefromdatastoreentities" => { for d in arg(a, "dataToDelete").items() { let t = self.entity(d.field("entity").unwrap_or(&Value::Null))?; records::delete(&mut **self.c.borrow_mut(), &self.reg, &t, d.field("data").unwrap_or(&Value::Null), &self.user.username)?; } Value::Null }
             "startprocess" => {
                 let o = self.reg.get(&arg(a, "processModel").to_text()).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new("Choose a process model to start"))?;
                 if self.can(&o) < Level::Viewer { return err(format!("You don't have permission to start {}", o.name)) }
@@ -606,7 +606,7 @@ impl ProcHost for PHost<'_> {
                 let v = a.iter().find(|(k, _)| !matches!(k.as_str(), "DataStoreEntity" | "StoredValues" | "PauseOnError")).map(|x| x.1.clone()).unwrap_or(Value::Null);
                 f(vec![("StoredValues", Value::list(self.store_rows(&t, &v)?))])
             }
-            "delete-from-data-store" => { for d in arg(a, "DataToDelete").items() { let t = self.entity(d.field("entity").unwrap_or(&Value::Null))?; records::delete(&mut **self.c.borrow_mut(), &t, d.field("data").unwrap_or(&Value::Null), &self.user.username)?; } f(vec![]) }
+            "delete-from-data-store" => { for d in arg(a, "DataToDelete").items() { let t = self.entity(d.field("entity").unwrap_or(&Value::Null))?; records::delete(&mut **self.c.borrow_mut(), &self.reg, &t, d.field("data").unwrap_or(&Value::Null), &self.user.username)?; } f(vec![]) }
             "internal3.integration" => {
                 let o = self.reg.get(&arg(a, "Integration").to_text()).ok_or_else(|| ExprError::new("Choose an integration to call"))?;
                 let r = self.integration(&o, a)?;
