@@ -991,7 +991,7 @@ EMAIL = model("CM Case From Email", "Opens a case from an email. Point a mailbox
 # the portal's account is the requester, and the team answers by email
 PORTAL_PM = model("CM Case From Portal", "Opens a case from the public request portal", [
     pv("name", "Text", True), pv("email", "Text", True), pv("typeId", "Integer", True), pv("title", "Text", True), pv("details", "Text", True),
-    pv("ok", "Boolean")], [
+    pv("fieldIds", "Integer?list", True), pv("values", "Text?list", True), pv("ok", "Boolean")], [
     start(),
     # Check again here: the form's choices are only what the visitor was shown
     script(2, "Check the request", 200, 100, [(3, "")], [("ok", f"""a!localVariables(
@@ -1007,14 +1007,18 @@ PORTAL_PM = model("CM Case From Portal", "Opens a case from the public request p
 )""")]),
     gateway(3, "Can it be opened?", 340, 100, 4, 5, "pv!ok"),
     sub(4, "Create the case", 480, 60, [(1, "")], CREATE, [("typeId", "pv!typeId"), ("title", "left(trim(pv!title), 200)"), ("priority", '"Normal"'), ("requester", "null"), ("openedBy", "pp!initiator"),
-        ("fieldIds", "{}"), ("values", "{}"), ("documents", "{}"),
+        # Only the questions of the chosen type, whatever the form sent
+        ("fieldIds", "a!localVariables(local!ok: index(rule!CM_fieldsFor(typeId: pv!typeId), \"id\", {}), a!flatten(a!forEach(items: a!defaultValue(pv!fieldIds, {}), expression: if(contains(local!ok, fv!item), fv!item, {}))))"),
+        ("values", "a!localVariables(local!ok: index(rule!CM_fieldsFor(typeId: pv!typeId), \"id\", {}), a!flatten(a!forEach(items: a!defaultValue(pv!fieldIds, {}), expression: if(contains(local!ok, fv!item), left(tostring(index(pv!values, fv!index, \"\")), 4000), {}))))"),
+        ("documents", "{}"),
         ("description", '"From the public request form: " & left(trim(pv!name), 100) & " <" & left(trim(pv!email), 200) & ">" & char(10) & char(10) & left(a!defaultValue(pv!details, ""), 20000)')]),
     end(5, "Not opened", 480, 160),
     end(1, "Opened", 620, 60)],
     process_name='="Public request: " & left(pv!title, 80)')
 PUBLIC_FORM = rule("CM_PublicRequest", f"""a!localVariables(
   local!types: {q("Case Type", [("active", "=", "true"), ("public", "=", "true")], sort="name")}.data,
-  local!name, local!email, local!typeId, local!title, local!details,
+  local!name, local!email, local!typeId, local!title, local!details, local!fieldIds: {{}}, local!values: {{}},
+  local!fields: rule!CM_fieldsFor(typeId: local!typeId),
   local!sent: false,
   local!emailOk: regexmatch("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", trim(a!defaultValue(local!email, ""))),
   if(
@@ -1029,18 +1033,21 @@ PUBLIC_FORM = rule("CM_PublicRequest", f"""a!localVariables(
           a!textField(label: "Your name", value: local!name, saveInto: local!name, required: true, characterLimit: 100),
           a!textField(label: "Your email", instructions: "We answer here", value: local!email, saveInto: local!email, required: true, characterLimit: 200,
             validations: if(or(a!isNullOrEmpty(local!email), local!emailOk), {{}}, "Enter an email address like name@example.com")),
-          a!dropdownField(label: "What do you need?", placeholder: "Choose", choiceLabels: index(local!types, "name", {{}}), choiceValues: index(local!types, "id", {{}}), value: local!typeId, saveInto: local!typeId, required: true),
+          a!dropdownField(label: "What do you need?", placeholder: "Choose", choiceLabels: index(local!types, "name", {{}}), choiceValues: index(local!types, "id", {{}}), value: local!typeId,
+            saveInto: {{local!typeId, a!save(local!fieldIds, index(rule!CM_fieldsFor(typeId: save!value), "id", {{}})), a!save(local!values, a!forEach(rule!CM_fieldsFor(typeId: save!value), ""))}}, required: true),
           a!textField(label: "Subject", value: local!title, saveInto: local!title, required: true, characterLimit: 200),
+          a!forEach(items: local!fields, expression: rule!CM_FieldInput(field: fv!item, value: local!values[fv!index], readOnly: false)),
           a!paragraphField(label: "Details", value: local!details, saveInto: local!details, characterLimit: 4000)
         }}
       ),
       buttons: a!buttonLayout(primaryButtons: a!buttonWidget(
         label: "Send request",
         style: "SOLID",
+        validate: true,
         disabled: or(length(local!types) = 0, a!isNullOrEmpty(trim(a!defaultValue(local!name, ""))), not(local!emailOk), a!isNullOrEmpty(local!typeId), a!isNullOrEmpty(trim(a!defaultValue(local!title, "")))),
         saveInto: a!startProcess(
           processModel: "{PORTAL_PM}",
-          processParameters: a!map(name: local!name, email: local!email, typeId: local!typeId, title: local!title, details: local!details),
+          processParameters: a!map(name: local!name, email: local!email, typeId: local!typeId, title: local!title, details: local!details, fieldIds: local!fieldIds, values: local!values),
           onSuccess: a!save(local!sent, true)
         )
       ))

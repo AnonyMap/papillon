@@ -48,7 +48,7 @@ Order within a section is roughly by value.
 
 ## Case management
 
-- [ ] [Case management](CASES.md): the case type's own questions on the public request form, and attachments from visitors
+- [ ] [Case management](CASES.md): attachments from visitors on the public request form
 
 ## Probably never
 

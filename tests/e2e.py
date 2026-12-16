@@ -2499,18 +2499,23 @@ def main():
     PQ, visitor = "/suite/portal-api/case-requests", Client(a)
     c, scr = visitor("POST", PQ + "/screen", {"page": "ask"}); assert c == 200, scr
     eq("only public, open case types are offered", find(scr["ui"], labelled("What do you need?"))["choiceLabels"], ["Repair"])
-    rev = [scr["revision"]]
+    rev, ui = [scr["revision"]], [scr["ui"]]
     def fill(label, value):
-        c, out = visitor("POST", PQ + "/event", {"screen": scr["screen"], "revision": rev[0], "id": find(scr["ui"], labelled(label))["#id"], "value": value})
-        assert c == 200, (label, out); rev[0] = out["revision"]; return out
+        c, out = visitor("POST", PQ + "/event", {"screen": scr["screen"], "revision": rev[0], "id": find(ui[0], labelled(label))["#id"], "value": value})
+        assert c == 200, (label, out); rev[0] = out.get("revision", rev[0]); ui[0] = out.get("ui", ui[0]); return out
     fill("Your name", "Pat Visitor"); fill("Your email", "not an address")
     check("a bad email address keeps the button off", find(fill("Subject", "Window by the north door")["ui"], labelled("Send request")).get("disabled") is True)
     fill("Your email", "pat@example.org"); fill("What do you need?", 1); fill("Details", "Ground floor, by the door")
+    check("the type's questions follow", find(ui[0], labelled("Building")) is not None and find(ui[0], labelled("Fault")) is not None)
+    held = fill("Send request", None)
+    check("a required question must be answered first", "received your request" not in json.dumps(held), held)
+    fill("Building", 2); fill("Fault", "Cracked pane")
     done = fill("Send request", None)
     check("the visitor is thanked", "received your request" in json.dumps(done["ui"]), done)
     got = until(lambda: sql_one("select c.requester || ' ' || c.openedby || ' ' || t.name from appdata.cm_case c join appdata.cm_case_type t on t.id=c.casetypeid where c.title='Window by the north door'"))
     eq("a case opens under the portal's account", got, "casepublic casepublic Repair")
     pc = sql_one("select id from appdata.cm_case where title='Window by the north door'")
+    eq("the answers are kept", sql_one(f"select string_agg(v.value, '|' order by f.position) from appdata.cm_value v join appdata.cm_field f on f.id=v.fieldid where v.caseid={pc} and v.value <> ''"), "South Hall|Cracked pane")
     check("the visitor's name and address are on the case", "Pat Visitor <pat@example.org>" in (sql_one(f"select string_agg(coalesce(text, ''), '|') from appdata.cm_note where caseid={pc}") or ""))
     room = sql_one("select id from appdata.cm_case_type where name='Room booking'")
     sneak = {"name": '"X"', "email": '"x@example.org"', "typeId": room, "title": '"Sneaked in"', "details": '""'}
