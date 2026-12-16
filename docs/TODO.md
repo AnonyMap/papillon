@@ -36,8 +36,7 @@ Order within a section is roughly by value.
 
 ## Interfaces
 
-- [ ] More rich text icons, document formats beyond PDF, images and plain text, and video providers beyond direct HTTPS files, YouTube and Vimeo
-- [ ] Additional interface controls including the sidebar header template
+- [ ] More rich text icons, full Office layout and spreadsheet previews, and video providers beyond direct HTTPS files, YouTube and Vimeo
 
 - [ ] Verify translation set XML and stored references against a populated Appian export
 - [ ] Offline use and native mobile apps
@@ -47,7 +46,7 @@ Order within a section is roughly by value.
 - [ ] More design guidance: slow expressions beyond queries in loops
 - [ ] Appian's plug-ins view. It is greyed out under New
 - [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian portal export compatibility remains unverified.
-- [ ] **Quiet** Site CSS profiles
+- [ ] Verify CSS profile references in real Appian exports. Papillon supports named profiles with a subset of CSS properties
 
 ## Case management
 

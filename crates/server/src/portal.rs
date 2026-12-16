@@ -120,6 +120,7 @@ pub fn route(app: &'static App, r: &Req, seg: &[&str]) -> Result<Resp> {
                 page
             }).collect();
             Ok(Resp::json(json!({ "name": p.name, "pages": pages, "uploads": p.data["uploads"], "captchaSite": p.data["captchaSite"], "logoUrl": p.data["logoUrl"],
+                "cssProfile": crate::admin::profile(&mut app.pool.get()?, p.data["cssProfile"].as_str().unwrap_or(""))?,
                 "accentColor": p.data["accentColor"], "headerBackgroundColor": p.data["headerBackgroundColor"], "backgroundColor": p.data["backgroundColor"] })))
         }
         (true, ["screen"]) => {

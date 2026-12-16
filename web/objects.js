@@ -279,7 +279,13 @@ async function recordType(st, body) {
 
 /** An icon chooser for pages and actions. Read `.value`. */
 function iconField(value, ro, put) { const r = { value }, show = h('span', { class: 'icon-show' }), draw = () => fill(show, pageIcon(r.value)); draw(); const b = h('button', { type: 'button', class: 'btn small', disabled: ro, onclick: () => { const out = h('div', { class: 'icons' }, Object.entries(PAGE_ICONS).map(([c, n]) => h('button', { type: 'button', title: n, 'aria-label': n, 'aria-pressed': String(c === r.value), onclick: () => { d.close(); r.value = c; draw(); put?.(c); } }, icon(n), h('span', {}, n)))), d = dialog('Icons', out, [], 'big'); } }, 'Change'); b.id = 'ic' + Math.random().toString(36).slice(2); r.el = h('div', { class: 'row', id: b.id + 'x' }, show, b); r.set = c => { r.value = c; draw(); }; return r; }
+function profileField(all, name, ro, change) {
+  const options = [['', 'Environment default' + (all.default ? ' (' + all.default + ')' : '')], ...all.profiles.map(p => [p.name, p.name])];
+  if (name && !all.profiles.some(p => p.name === name)) options.push([name, name + ' (missing here)']);
+  return field('CSS profile', select(options, name || '', { disabled: ro, onchange: e => change(e.target.value) }));
+}
 async function site(st, body) {
+  const profiles = await api('GET', 'studio/css-profiles');
   const { o } = st, ro = !st.can, all = await objects(), t = all.filter(x => ['interface', 'recordType', 'processModel', 'report'].includes(x.kind)), docs = all.filter(x => x.kind === 'document'); let d = o.data, dragged = null; const names = { RecordType: 'recordType', ProcessModel: 'processModel', TempoReport: 'report', Interface: 'interface' }, S = d.settings || {}, pics = { logo: d.logo, favicon: d.favicon }, TYPES = { interface: 'Interface', processModel: 'Action', recordType: 'Record List', report: 'Report' };
   const sent = () => { st.extra.lists = { ...st.extra.lists, pages: d.pages }; st.touch(); };
   const record = track(st, () => [d.pages, S, pics], x => { const was = structuredClone(S); d.pages = x[0]; for (const k of Object.keys(S)) if (!(k in x[1])) S[k] = ''; Object.assign(S, x[1]); Object.assign(pics, x[2]); sent(); (st.change.fields ??= {}); for (const k of Object.keys(S)) if (S[k] !== was[k]) st.change.fields[k] = S[k]; st.extra.lists = { ...st.extra.lists, ...pics }; draw(); });
@@ -402,8 +408,8 @@ async function site(st, body) {
         choice('pageLabelCase', 'Page titles', [['SENTENCE_CASE', 'As written'], ['UPPERCASE', 'Uppercase']], S.pageLabelCase || 'SENTENCE_CASE'),
         bool('showProfile', 'Show profile in account menu', null, true), bool('showSettings', 'Show account settings', 'Language and password', true),
         h('label', { class: 'one f' }, h('input', { type: 'checkbox', disabled: ro, checked: S.tempoLinkVisibility === 'EVERYONE', onchange: e => setting('tempoLinkVisibility', e.target.checked ? 'EVERYONE' : 'HIDDEN') }), 'Link to Home in account menu')),
-      pane('Branding', null, schemePicker(), colour('accentColor', 'Accent Color', 'Buttons, links and selections', '#1D659C'), colour('loadingBarColor', 'Loading Bar Color', null, '#1D659C'), colour('pageBackgroundColor', 'Page Background Color', null, '#FFFFFF'), shapes('buttonShape', 'Button Shape'), shapes('inputShape', 'Input Shape'), shapes('dialogShape', 'Dialog Shape'), choice('buttonLabelCase', 'Button Labels', [['SENTENCE_CASE', 'As written'], ['UPPERCASE', 'Uppercase']], S.buttonLabelCase || 'SENTENCE_CASE')));
-    const style = { accentColor: hexOf('accentColor'), headerBackgroundColor: hexOf('headerBackgroundColor'), selectedColor: hexOf('selectedTabBackgroundColor'), layout: S.primaryNavLayoutType, nav: nav(), buttonShape: S.buttonShape, inputShape: S.inputShape, dialogShape: S.dialogShape, buttonCase: S.buttonLabelCase, pageCase: S.pageLabelCase, pageBackground: hexOf('pageBackgroundColor') }, b = brand(style);
+      pane('Branding', null, profileField(profiles, S.cssProfile, ro, v => setting('cssProfile', v)), schemePicker(), colour('accentColor', 'Accent Color', 'Buttons, links and selections', '#1D659C'), colour('loadingBarColor', 'Loading Bar Color', null, '#1D659C'), colour('pageBackgroundColor', 'Page Background Color', null, '#FFFFFF'), shapes('buttonShape', 'Button Shape'), shapes('inputShape', 'Input Shape'), shapes('dialogShape', 'Dialog Shape'), choice('buttonLabelCase', 'Button Labels', [['SENTENCE_CASE', 'As written'], ['UPPERCASE', 'Uppercase']], S.buttonLabelCase || 'SENTENCE_CASE')));
+    const style = { cssProfile: profiles.profiles.find(p => p.name === (S.cssProfile || profiles.default)), accentColor: hexOf('accentColor'), headerBackgroundColor: hexOf('headerBackgroundColor'), selectedColor: hexOf('selectedTabBackgroundColor'), layout: S.primaryNavLayoutType, nav: nav(), buttonShape: S.buttonShape, inputShape: S.inputShape, dialogShape: S.dialogShape, buttonCase: S.buttonLabelCase, pageCase: S.pageLabelCase, pageBackground: hexOf('pageBackgroundColor') }, b = brand(style);
     fill(right, h('h2', {}, 'Branding Preview'), h('div', { class: 'brand-box ' + b.cls, inert: true, style: b.vars }, siteFrame({ name: S.isStaticDisplayName === 'false' ? o.name : S.displayName || d.displayName, showName: S.showName !== 'false', logo: pics.logo, pages: preview(d.pages), style, tasks: (S.tasksInSitesVisibility || 'HIDDEN') === 'HIDDEN' ? null : 2 }, { page: flat().find(p => !isGroup(p) && !p.hidden)?.url, href: () => '#', me: h('span', { class: 'avatar' }, 'JD') }, h('div', { class: 'sample canvas' }, h('h2', {}, flat().find(p => !isGroup(p) && !p.hidden)?.name || 'Page'), field('Text', input('Value')), h('div', { class: 'two' }, field('Choice', select(['Option 1', 'Option 2'], 'Option 1')), field('Date', h('input', { type: 'date' }))), h('p', {}, 'Text with ', h('a', { href: '#' }, 'a link'), '.'), h('div', { class: 'row' }, h('span', { class: 'grow' }), btn('Cancel', () => {}), btn('Submit', () => {}, 'primary'))))));
     left.scrollTop = at;
   };
@@ -488,7 +494,8 @@ function feed(st, body) {
 
 async function portalEditor(st, body) {
   const { o } = st, ro = !st.can, admin = session.user?.role === 'admin', faces = (await objects()).filter(x => x.kind === 'interface').sort((a, b) => a.name.localeCompare(b.name));
-  let p = { uploads: !!o.data.uploads, captchaSite: o.data.captchaSite || "", accentColor: o.data.accentColor, headerBackgroundColor: o.data.headerBackgroundColor, backgroundColor: o.data.backgroundColor, logoUrl: o.data.logoUrl,
+  const profiles = await api('GET', 'studio/css-profiles');
+  let p = { cssProfile: o.data.cssProfile || '', uploads: !!o.data.uploads, captchaSite: o.data.captchaSite || "", accentColor: o.data.accentColor, headerBackgroundColor: o.data.headerBackgroundColor, backgroundColor: o.data.backgroundColor, logoUrl: o.data.logoUrl,
     urlStub: o.data.urlStub || '', serviceAccount: o.data.serviceAccount || '', published: !!o.data.published, pages: structuredClone(o.data.pages || []) };
   const box = h('div', {}), put = () => { st.extra.portal = p; st.touch(); record(); };
   const record = track(st, () => p, v => { p = v; st.extra.portal = p; draw(); });
@@ -535,6 +542,7 @@ async function portalEditor(st, body) {
         h('td', { class: 'acts' }, actions(pg, i)))))) : h('p', { class: 'muted' }, 'No pages yet.'),
       !ro && btn('Add page', () => { p.pages.push({ name: '', url: '', target: '' }); put(); draw(); box.querySelector('tbody tr:last-child input')?.focus(); }, 'small')),
     sec('Branding', 'Leave blank to use the defaults. Use a public HTTPS image for the logo.',
+      profileField(profiles, p.cssProfile, ro, v => { p.cssProfile = v; put(); }),
       h('div', { class: 'two' }, appearance('logoUrl', 'Logo address'), appearance('accentColor', 'Accent colour'),
         appearance('headerBackgroundColor', 'Header colour'), appearance('backgroundColor', 'Background colour'))),
     sec('Visitor forms', 'Administrators can allow PDF, JPEG and PNG uploads (5 MiB each, five per form). Only processes started from the form can read them.',

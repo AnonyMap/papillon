@@ -30,6 +30,50 @@ pub fn read(cfg: &Config, row: &postgres::Row, i: usize) -> Result<Vec<u8>> {
     Ok(row.get(i))
 }
 
+/// Only read the document body or first slide. Never follow relationships,
+/// render embedded markup, or extract files to disk.
+pub fn excerpt(ext: &str, bytes: &[u8]) -> Option<String> {
+    use std::io::{Cursor, Read};
+    let part = match ext {
+        "docx" => "word/document.xml",
+        "pptx" => "ppt/slides/slide1.xml",
+        "odt" | "odp" => "content.xml",
+        _ => return None,
+    };
+    const MAX_XML: u64 = 1 << 20;
+    if bytes.len() > 8 << 20 { return None }
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
+    if archive.len() > 2048 { return None }
+    let file = archive.by_name(part).ok()?;
+    if file.size() > MAX_XML { return None }
+    let mut xml = String::new();
+    file.take(MAX_XML + 1).read_to_string(&mut xml).ok()?;
+    if xml.len() as u64 > MAX_XML { return None }
+    let options = roxmltree::ParsingOptions { nodes_limit: 50_000, allow_dtd: false };
+    let doc = roxmltree::Document::parse_with_options(&xml, options).ok()?;
+    let mut out = String::new();
+    let open_document = part == "content.xml";
+    for n in doc.descendants() {
+        match n.tag_name().name() {
+            "p" | "h" if !out.is_empty() => out.push('\n'),
+            "tab" => out.push('\t'),
+            "br" | "line-break" => out.push('\n'),
+            _ if n.is_text() && n.parent_element().is_some_and(|p| {
+                let name = p.tag_name().name();
+                if open_document { matches!(name, "p" | "h" | "span" | "a") } else { name == "t" }
+            }) => out.push_str(n.text()?),
+            _ => {}
+        }
+        if out.len() > 8192 {
+            out.truncate(out.floor_char_boundary(8192));
+            out.push('…');
+            break;
+        }
+    }
+    let text = out.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
 pub fn insert(cfg: &Config, c: &mut Conn, id: &str, name: &str, ext: &str, folder: Option<&str>, bytes: &[u8], user: &str) -> Result<u64> {
     // A document already here isn't uploaded again
     if c.query_opt("select 1 from pp_document where id=$1", &[&id])?.is_some() { return Ok(0) }

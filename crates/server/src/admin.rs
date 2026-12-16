@@ -65,6 +65,59 @@ fn save_branding(c: &mut crate::db::Conn, j: &J) -> Result<()> {
     Ok(())
 }
 
+// Profiles are local to this environment. Packages only carry the chosen name.
+pub fn profiles(c: &mut crate::db::Conn) -> Result<J> {
+    Ok(c.query_opt("select value from pp_setting where key='css-profiles'", &[])?
+        .map_or_else(|| json!({"revision":0, "default":"", "profiles":[]}), |r| r.get(0)))
+}
+
+pub fn profile(c: &mut crate::db::Conn, name: &str) -> Result<J> {
+    let all = profiles(c)?;
+    let selected = if name.is_empty() { all["default"].as_str().unwrap_or("") } else { name };
+    let mut profile = all["profiles"].as_array().into_iter().flatten().find(|p| p["name"] == selected).cloned().unwrap_or_default();
+    // The public portal only needs the resolved styles, without any internal names.
+    if let Some(fields) = profile.as_object_mut() { fields.remove("name"); }
+    Ok(profile)
+}
+
+fn save_profiles(c: &mut crate::db::Conn, j: &J) -> Result<()> {
+    let list = j["profiles"].as_array().context("Expected a list of CSS profiles")?;
+    if list.len() > 100 { bail!("Use up to 100 CSS profiles") }
+    let mut names = std::collections::HashSet::new();
+    for p in list {
+        let name = p["name"].as_str().context("Give the profile a name")?;
+        if name.is_empty() || name.len() > 64 || name.trim() != name || name.chars().any(char::is_control) {
+            bail!("Use a short profile name without leading or trailing space")
+        }
+        if !names.insert(name.to_lowercase()) { bail!("Choose a different name for each profile") }
+        for (k, v) in p.as_object().unwrap() {
+            let s = v.as_str().context("Use text for profile settings")?;
+            let valid = match k.as_str() {
+                "name" => true,
+                "font" => matches!(s, "" | "system-ui" | "serif" | "sans-serif" | "monospace" | "Georgia" | "Verdana" | "Arial"),
+                "size" => matches!(s, "" | "14px" | "15px" | "16px" | "18px" | "20px"),
+                "headingWeight" | "labelWeight" => matches!(s, "" | "400" | "500" | "600" | "700" | "800"),
+                "headingColor" | "labelColor" | "helpColor" | "linkColor" => s.is_empty()
+                    || s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit()),
+                _ => false,
+            };
+            if !valid { bail!("Unsupported CSS profile setting or value for {k}") }
+        }
+    }
+    let default = j["default"].as_str().context("Select a default CSS profile or leave it blank")?;
+    if !default.is_empty() && !list.iter().any(|p| p["name"] == default) { bail!("The default profile is missing") }
+    let revision = j["revision"].as_u64().context("Reload CSS profiles before saving")?;
+    let mut t = c.transaction()?;
+    // Initialize once and compare revisions under the row lock.
+    t.execute("insert into pp_setting(key,value) values ('css-profiles',$1) on conflict do nothing", &[&json!({"revision":0})])?;
+    let current: J = t.query_one("select value from pp_setting where key='css-profiles' for update", &[])?.get(0);
+    if current["revision"] != revision { return deny(409, "CSS profiles changed. Reload before saving") }
+    let value = json!({"revision":revision+1, "default":default, "profiles":list});
+    t.execute("update pp_setting set value=$1 where key='css-profiles'", &[&value])?;
+    t.commit()?;
+    Ok(())
+}
+
 type Time = chrono::DateTime<chrono::Utc>;
 pub fn calendar_key(name: &str) -> Result<String> {
     let name = name.trim();
@@ -127,6 +180,12 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 else { "insert into pp_setting values ($1,$2) on conflict (key) do update set value=$2" };
             if c.execute(sql, &[&key, &value])? == 0 { return deny(409, "That calendar already exists") }
             note("calendar", if key == "calendar" { "Default" } else { name });
+            ok()
+        }
+        ("GET", ["css-profiles"]) => js(profiles(&mut c)?),
+        ("PUT", ["css-profiles"]) => {
+            save_profiles(&mut c, &r.json()?)?;
+            note("css-profiles", "environment");
             ok()
         }
         ("PUT", ["branding"]) => {

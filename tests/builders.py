@@ -329,6 +329,57 @@ def visibility(g, url):
     expect(g.get_by_text("This page isn’t available.")).to_be_visible()
 
 
+def profiles(g, url):
+    admin = url + "/suite/admin/profiles"
+    g.goto(admin)
+    dlg = g.locator("dialog[open]").last
+    new = g.get_by_role("button", name="New CSS profile")
+    new.click()
+    dlg.get_by_label("Profile name").fill("Discard")
+    dlg.get_by_role("button", name="Cancel").click()
+    expect(g.get_by_text("Discard")).to_have_count(0)
+    new.click()
+    dlg.get_by_label("Profile name").fill("Readers")
+    dlg.get_by_label("Typeface").select_option("serif")
+    dlg.get_by_label("Heading colour").fill("#135724")
+    dlg.get_by_label("Heading weight").select_option("800")
+    dlg.get_by_role("button", name="Save profile").click()
+    row = g.get_by_role("row").filter(has_text="Readers")
+    expect(row).to_contain_text("serif")
+    tag, _ = site(g, url)
+    editor = g.url
+    picker = g.get_by_label("CSS profile", exact=True)
+    picker.select_option("Readers")
+    sample = g.locator(".brand-box .sample h2")
+    expect(sample).to_have_css("color", "rgb(19, 87, 36)")
+    g.keyboard.press("Control+z")
+    expect(picker).to_have_value("")
+    expect(sample).not_to_have_css("color", "rgb(19, 87, 36)")
+    picker.select_option("Readers")
+    g.keyboard.press("Control+s")
+    expect(g.locator(".ed-head .saved")).to_have_text("Version 3")
+    g.reload()
+    expect(picker).to_have_value("Readers")
+    g.goto(url + "/suite/sites/" + tag)
+    heading = g.get_by_role("heading", name="Topic")
+    expect(heading).to_have_css("font-weight", "800")
+    expect(heading).to_have_css("color", "rgb(19, 87, 36)")
+    g.goto(admin)
+    row.get_by_role("button", name="Edit").click()
+    dlg.get_by_label("Heading colour").fill("#124578")
+    dlg.get_by_role("button", name="Save profile").click()
+    expect(g.get_by_text("CSS profiles saved")).to_be_visible()
+    g.goto(url + "/suite/sites/" + tag)
+    expect(heading).to_have_css("color", "rgb(18, 69, 120)")
+    g.goto(admin)
+    row.get_by_role("button", name="Delete").click()
+    dlg.get_by_role("button", name="Delete profile").click()
+    expect(row).to_have_count(0)
+    g.goto(editor)
+    expect(picker).to_have_value("Readers")
+    expect(picker).to_contain_text("missing here")
+
+
 def branding(g, url):
     tag, _ = site(g, url)
     editor = g.url
@@ -502,6 +553,28 @@ def layout(g, url):
     ui = preview(g, 'a!formLayout(titleBar:a!headerTemplateFull(title:"New", secondaryText:"Details", stampIcon:"home"))')
     expect(ui.locator(".full-header")).to_contain_text("Details")
     assert w(ui.locator(".full-header")) == w(ui)
+    ui = preview(g, """a!wizardLayout(style: "DOT_VERTICAL", titleBar: a!sidebarTemplate(
+      "Register", "Two steps", backgroundColor: "#123456", width: "MEDIUM_PLUS",
+      image: a!webImage(source: "/suite/static/logo.svg", altText: "Badge"),
+      additionalContents: a!richTextNumberedList({a!richTextListItem("Read the terms")})),
+      steps: {a!wizardStep(label: "One", contents: a!headingField(text: "Begin")),
+              a!wizardStep(label: "Two", contents: a!headingField(text: "Finish"))})""")
+    bar = ui.locator(".sidebar-header")
+    body = ui.locator(".form")
+    ui.evaluate("e => e.style.width = '960px'")
+    assert w(bar) == 300 and body.bounding_box()["x"] > bar.bounding_box()["x"]
+    expect(bar.get_by_alt_text("Badge")).to_be_visible()
+    expect(bar.locator("[aria-current]")).to_have_text("One")
+    expect(bar.locator(".steps + .sidebar-extra")).to_contain_text("Read the terms")
+    ui.evaluate("e => e.style.width = '350px'")
+    expect(bar.get_by_alt_text("Badge")).to_be_hidden()
+    expect(bar.get_by_text("Read the terms")).to_be_visible()
+    assert body.bounding_box()["y"] > bar.bounding_box()["y"] and w(bar) == w(ui)
+    ui.get_by_role("button", name="Next").click()
+    expect(bar.locator("[aria-current]")).to_have_text("Two")
+    expect(body).to_contain_text("Finish")
+    ui.get_by_role("button", name="Back").click()
+    expect(body).to_contain_text("Begin")
     # Use a real uploaded document as well as a URL.
     doc = g.evaluate("""async () => {
         const {api} = await import('/suite/static/core.js');
@@ -531,6 +604,30 @@ def layout(g, url):
     ui.get_by_role("button", name="Front").click()
     g.keyboard.press("ArrowRight"); expect(g.get_by_role("dialog")).to_contain_text("2 / 2 Back")
     g.keyboard.press("Escape")
+    import io, zipfile
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("word/document.xml", "<p><t>Review &amp; sign</t></p>")
+    ids = g.evaluate("""async bytes => {
+        const {api} = await import('/suite/static/core.js');
+        const files = new FormData();
+        files.append('file', new Blob([new Uint8Array(bytes)]), 'Draft.docx');
+        files.append('file', new Blob(['legacy']), 'Accounts.xls');
+        return (await api('POST', 'documents', files)).map(f => f.id);
+    }""", list(data.getvalue()))
+    ui = preview(g, f"""{{a!documentViewerField(document: "{ids[0]}"),
+      a!documentViewerField(document: "{ids[1]}"),
+      a!richTextDisplayField(value: {{a!richTextIcon("file-word-o", "Word"),
+        a!richTextIcon("calendar-check", "Booked"), a!richTextIcon("paper-plane", "Sent")}})}}""")
+    expect(ui.frame_locator("iframe").locator("body")).to_contain_text("Review & sign")
+    expect(ui.locator(".document-card").last).to_contain_text("Accounts.xls")
+    expect(ui.locator("iframe")).to_have_count(1)
+    with g.expect_download() as download:
+        ui.get_by_role("link", name="Download document").first.click()
+    assert download.value.suggested_filename == "Draft.docx"
+    assert download.value.path().read_bytes() == data.getvalue()
+    paths = [ui.get_by_role("img", name=name).locator("path").get_attribute("d") for name in ("Word", "Booked", "Sent")]
+    assert len(set(paths)) == 3 and all(not path.startswith("M12 10a2") for path in paths)
     ui = preview(g, """a!formLayout(titleBar: a!headerTemplateImage(title: "Apply", image: a!webImage(source: "/suite/static/logo.svg", altText: "Logo")),
       contents: {a!newsEntryLink("Announcement", 42), a!newsEntryLink("Missing", null),
         a!webContentField(source: "javascript:bad"), a!webContentField(source: "/suite/tasks")})""")
@@ -550,6 +647,8 @@ def layout(g, url):
 
 
 def portal(g, url):
+    styles = api(g, "GET", "admin/css-profiles")
+    api(g, "PUT", "admin/css-profiles", {**styles, "profiles": styles["profiles"] + [dict(name="Visitor", labelColor="#476abc")]})
     tag, create, _ = application(g)
     tag = tag.lower()
     face = create("interface")
@@ -558,6 +657,9 @@ def portal(g, url):
         contents: a!cardLayout(style: "NAVY_SCHEME", padding: "LESS",
         contents: {a!stampField(text: "Go", link: a!dynamicLink(saveInto: a!save(local!seen, true()))),
         a!headingField(text: "Opened", showWhen: local!seen),
+        a!imageField(size:"ICON", images:{
+          a!documentImage(document:a!iconIndicator("STATUS_OK"), altText:"Running"),
+          a!documentImage(document:a!iconNewsEvent("FILE_DOCX","PURPLE"), altText:"Instructions")}),
         a!newsEntryLink(label: "Internal", entry: 42),
         a!webContentField(source: "https://example.org/map", altText: "Office map", height: "SHORT"),
         a!portalPageLink(label: "Find jobs", page: "results", parameters: a!map(q: "R&D + café", count: 41))})))'''
@@ -568,9 +670,10 @@ def portal(g, url):
     # The settings dialog opts individual inputs in. The other input stays private.
     detail = create("interface", name=tag + "_Detail")
     params = [dict(name="q", type="Text"), dict(name="privateField", type="Text"), dict(name="count", type="Integer")]
-    expr = '''{a!textField(label: "Search", value: ri!q, saveInto: ri!q),
+    expr = '''a!formLayout(titleBar: a!headerTemplateSidebar(title: "Search jobs"),
+      contents: {a!textField(label: "Search", value: ri!q, saveInto: ri!q),
       a!headingField(text: "Results for " & ri!q & ri!privateField),
-      a!headingField(text: "Next " & (ri!count + 1))}'''
+      a!headingField(text: "Next " & (ri!count + 1))})'''
     api(g, "PUT", "studio/objects/" + detail, dict(version=1, change=dict(expression=expr, params=params)))
     g.goto(url + "/suite/design/object/" + path.split("/")[-1])
     g.get_by_role("button", name="Add page").click()
@@ -592,6 +695,7 @@ def portal(g, url):
     dlg.get_by_label("Use full page width").check()
     dlg.get_by_role("button", name="Apply").click()
     g.get_by_label("Header colour").fill("#123456")
+    g.get_by_label("CSS profile").select_option("Visitor")
     g.keyboard.press("Control+s")
     expect(g.locator(".ed-head .saved")).to_have_text("Version 3")
     settings.click()
@@ -601,10 +705,15 @@ def portal(g, url):
     try:
         link = api(g, "POST", "studio/test", dict(expression=f'a!urlForPortal(portal!{tag}_portal.pages.results, a!map(q: "C++", count: 8))'))["value"]
         visitor.goto(url + link)
+        expect(visitor.locator(".sidebar-header")).to_have_text("Search jobs")
         expect(visitor.get_by_label("Search")).to_have_value("C++")
+        expect(visitor.locator(".sidebar-form .lbl")).to_have_css("color", "rgb(71, 106, 188)")
         expect(visitor.get_by_text("Next 9")).to_be_visible()
         visitor.goto(url + "/suite/portal/" + tag + "/start")
         expect(visitor.get_by_text("Internal", exact=True)).to_be_visible()
+        expect(visitor.get_by_role("img", name="Running")).to_have_css("width", "24px")
+        expect(visitor.get_by_role("img", name="Instructions")).to_have_css("color", "rgb(118, 68, 138)")
+        expect(visitor.locator(".imgs img")).to_have_count(0)
         expect(visitor.locator('a[href*="news"]')).to_have_count(0)
         frame = visitor.locator('iframe[title="Office map"]')
         expect(frame).to_have_attribute("sandbox", "allow-scripts")
@@ -646,6 +755,7 @@ def portal(g, url):
     finally:
         visitor.close()
         api(g, "PUT", path, dict(version=3, portal=dict(published=False)))
+        api(g, "PUT", "admin/css-profiles", {**styles, "revision": styles["revision"] + 1})
     api(g, "PUT", "studio/objects/" + detail, dict(version=2, change=dict(params=params[:-1])))
     g.reload()
     g.locator(".guide.warn").click()

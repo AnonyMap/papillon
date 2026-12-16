@@ -223,8 +223,9 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             let name = ui::site_name(h, &o);
             let pic = |k: &str| o.data[k].as_str().filter(|u| h.reg.get(u).is_some_and(|d| h.can(&d) >= Level::Viewer)).map(String::from);
             let mine = if set("tasksInSitesVisibility") == "HIDDEN" || set("tasksInSitesVisibility").is_empty() { J::Null } else { json!(tasks(h)?.len()) };
+            let profile = admin::profile(&mut h.c.borrow_mut(), &set("cssProfile"))?;
             let mut site = json!({ "name": name, "showName": set("showName") != "false", "pages": pages, "logo": pic("logo"), "favicon": pic("favicon"), "tasks": mine,
-                "style": { "accentColor": color("accentColor"), "headerBackgroundColor": color("headerBackgroundColor"), "selectedColor": color("selectedTabBackgroundColor"), "layout": set("primaryNavLayoutType"), "nav": set("navigationBarStyle"), "buttonShape": set("buttonShape"), "inputShape": set("inputShape"), "dialogShape": set("dialogShape"), "buttonCase": set("buttonLabelCase"),
+                "style": { "cssProfile": profile, "accentColor": color("accentColor"), "headerBackgroundColor": color("headerBackgroundColor"), "selectedColor": color("selectedTabBackgroundColor"), "layout": set("primaryNavLayoutType"), "nav": set("navigationBarStyle"), "buttonShape": set("buttonShape"), "inputShape": set("inputShape"), "dialogShape": set("dialogShape"), "buttonCase": set("buttonLabelCase"),
                     "pageCase": set("pageLabelCase"), "showProfile": set("showProfile") != "false", "showSettings": set("showSettings") != "false",
                     "homeLink": set("tempoLinkVisibility") == "EVERYONE", "loadingColor": color("loadingBarColor"), "pageBackground": color("pageBackgroundColor") } });
             if !unlisted.is_empty() { site["unlisted"] = json!(unlisted) }
@@ -257,13 +258,23 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         ("GET", ["documents", id, "versions", n]) => tx(app, &u, |h| crate::documents::versions(h, id, r, Some(n))),
         ("GET", ["documents", id]) => tx(app, &u, |h| {
             if !can_download(h, id)? { return deny(403, "You don't have permission to open this document") }
+            if r.q("preview").as_deref() == Some("card") {
+                let Some(row) = h.c.borrow_mut().query_opt("select name,ext,size from pp_document where id=$1", &[id])? else { return deny(404, "This document doesn't exist") };
+                return Ok(Resp::json(json!({"name":row.get::<_, String>(0), "ext":row.get::<_, String>(1), "size":row.get::<_, i64>(2)})))
+            }
             let Some(x) = h.c.borrow_mut().query_opt("select name,ext,bytes,object_key,size from pp_document where id=$1", &[id])? else { return deny(404, "This document doesn't exist") };
             let e: String = x.get(1);
             let bytes = crate::documents::read(&app.cfg, &x, 2)?;
-            // Only the viewer opts into inline PDF or plain text. Regular downloads stay attachments.
+            // Never serve Office files as active content. Regular downloads stay attachments.
             if r.q("preview").as_deref() == Some("1") {
                 if e.eq_ignore_ascii_case("pdf") && bytes.starts_with(b"%PDF-") { return Ok(Resp::bytes("application/pdf", bytes)) }
-                if e.eq_ignore_ascii_case("txt") { return Ok(Resp::bytes("text/plain; charset=utf-8", bytes)) }
+                let ext = e.to_ascii_lowercase();
+                if matches!(ext.as_str(), "txt" | "md" | "csv" | "tsv" | "json" | "log") {
+                    return Ok(Resp::bytes("text/plain; charset=utf-8", bytes))
+                }
+                if let Some(text) = crate::documents::excerpt(&ext, &bytes) {
+                    return Ok(Resp::bytes("text/plain; charset=utf-8", text.into_bytes()))
+                }
             }
             let t = match e.to_lowercase().as_str() { "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", "ico" => "image/x-icon", _ => "application/octet-stream" };
             if t == "application/octet-stream" && r.q("preview").as_deref() == Some("1") {

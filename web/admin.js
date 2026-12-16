@@ -1,6 +1,6 @@
 // Admin console, for whoever runs the servers.
 import { go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, upgradeButton, icon, act } from './core.js';
-const enc = encodeURIComponent, PAGES = { overview: 'Overview', branding: 'Branding', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', mailboxes: 'Incoming mail', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
+const enc = encodeURIComponent, PAGES = { overview: 'Overview', branding: 'Branding', profiles: 'CSS profiles', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', mailboxes: 'Incoming mail', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
 export async function open([p = 'overview', x]) {
   const f = V[p]; if (!f) throw new Error('There is no such page.');
   const body = await f(x);
@@ -17,6 +17,48 @@ const V = {
     return [head('Overview'), warn.length ? h('ul', { class: 'notice', style: { paddingLeft: '30px' } }, warn.map(([t, l]) => h('li', {}, link('/suite/admin/' + l.split('?')[0], t)))) : h('p', { class: 'up' }, 'No problems found.'),
       h('section', { class: 'block' }, h('h2', {}, 'Nodes'), table(['Name', 'Address', 'Roles', 'Version', 'Started', 'State'], d.nodes.map(n => [n.name, n.address, n.roles, n.version || '–', ago(n.startedAt), h('span', { class: n.up ? 'up' : 'down' }, n.up ? 'Up' : n.seenAt ? (n.seenAt < '1971' ? 'Stopped' : `Down since ${ago(n.seenAt)}`) : 'Never started')]))),
       h('section', { class: 'block' }, h('h2', {}, 'System'), kv([['Papillon', d.version], ['PostgreSQL', d.postgres], ['Database size', `${(d.dbBytes / 1048576).toFixed(1)} MB`], ['Active users', d.users], ['Design objects', d.objects], ['Running processes', d.active]]))];
+  },
+  async profiles() {
+    const data = await api('GET', 'admin/css-profiles'), list = data.profiles;
+    const save = async (profiles, selected) => {
+      await api('PUT', 'admin/css-profiles', { revision: data.revision, profiles, default: selected });
+      toast('CSS profiles saved');
+      await reload();
+    };
+    const edit = old => {
+      const name = input(old?.name || '', { maxlength: 64, readonly: !!old });
+      const makeDefault = h('input', { type: 'checkbox', checked: !!old && old.name === data.default });
+      const values = {};
+      const choice = (k, label, options) => field(label, values[k] = select([['', 'Inherit'], ...options], old?.[k] || ''));
+      const colour = (k, label) => field(label, values[k] = input(old?.[k] || '', { maxlength: 7, placeholder: '#174F80' }));
+      const weights = ['400', '500', '600', '700', '800'];
+      dialog(old ? 'Edit CSS profile' : 'New CSS profile', [
+        field('Profile name', name, 'Use the same name in each environment.'),
+        h('div', { class: 'two' },
+          choice('font', 'Typeface', ['system-ui', 'serif', 'sans-serif', 'monospace', 'Georgia', 'Verdana', 'Arial']),
+          choice('size', 'Base text size', ['14px', '15px', '16px', '18px', '20px']),
+          choice('headingWeight', 'Heading weight', weights), choice('labelWeight', 'Label weight', weights)),
+        h('p', { class: 'muted' }, 'Leave colours blank to inherit, or enter a six-digit hex colour.'),
+        h('div', { class: 'two' }, colour('headingColor', 'Heading colour'), colour('labelColor', 'Label colour'),
+          colour('helpColor', 'Help text colour'), colour('linkColor', 'Link colour')),
+        h('label', { class: 'one' }, makeDefault, 'Use as the environment default')
+      ], [['Cancel', () => {}], ['Save profile', async () => {
+        const entry = { name: name.value.trim() };
+        for (const [k, v] of Object.entries(values)) if (v.value) entry[k] = v.value;
+        await save(old ? list.map(p => p === old ? entry : p) : [...list, entry],
+          makeDefault.checked ? entry.name : old?.name === data.default ? '' : data.default);
+      }, 'primary']], 'mid');
+    };
+    const remove = async p => {
+      if (await confirmBox('Delete CSS profile', 'Sites and portals using ' + p.name + ' will revert to Papillon styling. Their saved selection will remain.', 'Delete profile')) {
+        await save(list.filter(x => x !== p), data.default === p.name ? '' : data.default);
+      }
+    };
+    return [head('CSS profiles', 'The default applies to sites and portals without a selection. Visitors see changes on reload.',
+      btn('New CSS profile', () => edit(), 'primary')),
+      table(['Profile', 'Typeface', 'Base size', 'Actions'], list.map(p => [
+        p.name + (p.name === data.default ? ' (default)' : ''), p.font || 'Inherit', p.size || 'Inherit',
+        h('div', { class: 'row' }, btn('Edit', () => edit(p), 'small'), btn('Delete', () => remove(p), 'small'))]))];
   },
   async branding() {
     const saved = await api('GET', 'branding'), name = input(saved.name, { maxlength: 100, placeholder: 'Papillon' });

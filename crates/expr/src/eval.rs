@@ -170,7 +170,7 @@ pub struct Ctx<'h> {
 
 /// Interface components. Each call becomes a map whose `#t` entry names the component.
 pub const COMPONENTS: &[&str] = &[
-    "formLayout", "headerContentLayout", "paneLayout", "pane", "wizardLayout", "wizardStep", "headerTemplateFull", "headerTemplateImage", "headerTemplateSidebar", "headerTemplateSimple",
+    "formLayout", "headerContentLayout", "paneLayout", "pane", "wizardLayout", "wizardStep", "headerTemplateFull", "headerTemplateImage", "headerTemplateSidebar", "sidebarTemplate", "headerTemplateSimple",
     "billboardLayout", "barOverlay", "columnOverlay", "fullOverlay", "boxLayout", "cardLayout", "cardGroupLayout", "columnsLayout", "columnLayout", "sectionLayout", "sideBySideLayout", "sideBySideItem", "tabLayout", "tabItem", "dashboardLayout",
     "barcodeField", "dateField", "dateTimeField", "floatingPointField", "encryptedTextField", "fileUploadField", "integerField", "paragraphField", "signatureField", "styledTextEditorField", "textField",
     "booleanCheckboxField", "cardChoiceField", "cardTemplateTile", "cardTemplateBarTextStacked", "cardTemplateBarTextJustified", "checkboxField", "checkboxFieldByIndex", "dropdownField", "dropdownFieldByIndex", "multipleDropdownField", "multipleDropdownFieldByIndex", "radioButtonField", "radioButtonFieldByIndex", "toggleField",
@@ -223,6 +223,11 @@ fn positional(name: &str) -> &'static [&'static str] {
         "columnslayout" => &["columns", "alignVertical", "showWhen", "marginBelow", "stackWhen", "showDividers", "spacing", "marginAbove"],
         "sidebysidelayout" => &["items", "alignVertical", "showWhen", "spacing", "marginBelow", "stackWhen", "marginAbove"],
         "headercontentlayout" => &["header", "contents", "contentsWidth", "showWhen", "backgroundColor", "contentsPadding", "isHeaderFixed", "footer"],
+        "wizardlayout" => &["titleBar", "isTitleBarFixed", "showTitleBarDivider", "backgroundColor", "style", "showWhen", "steps", "contentsWidth", "showStepHeadings", "focusOnFirstInput", "primaryButtons", "secondaryButtons", "showButtonDivider", "isButtonFooterFixed"],
+        "sidebartemplate" | "headertemplatesidebar" => &["title", "secondaryText", "titleColor", "secondaryTextColor", "backgroundColor", "image", "imageSize", "width", "additionalContents"],
+        "headertemplatesimple" => &["title", "secondaryText"],
+        "richtextbulletedlist" | "richtextnumberedlist" => &["items", "showWhen"],
+        "richtextlistitem" => &["text", "nestedList", "showWhen"],
         "headertemplatefull" => &["title", "secondaryText", "titleColor", "secondaryTextColor", "backgroundColor", "stampIcon", "stampColor"],
         "billboardlayout" => &["backgroundMedia", "backgroundColor", "showWhen", "height", "marginBelow", "overlay", "accessibilityText", "marginAbove", "backgroundMediaPositionHorizontal", "backgroundMediaPositionVertical"],
         "baroverlay" => &["position", "contents", "showWhen", "style", "padding"],
@@ -232,6 +237,8 @@ fn positional(name: &str) -> &'static [&'static str] {
         "richtextimage" => &["image", "altText", "caption", "size", "link"],
         "webimage" => &["source", "altText", "caption", "link", "showWhen"],
         "userimage" => &["user", "altText", "caption", "link", "showWhen"],
+        "iconindicator" => &["icon"],
+        "iconnewsevent" => &["icon", "color"],
         "richtexticon" => &["icon", "altText", "caption", "size", "color", "link", "linkStyle", "showWhen"],
         "webcontentfield" => &["label", "labelPosition", "instructions", "helpTooltip", "showWhen", "source", "showBorder", "height", "altText", "disabled", "accessibilityText", "marginAbove", "marginBelow"],
         "newsentrylink" => &["label", "entry", "showWhen"],

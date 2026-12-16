@@ -221,6 +221,23 @@ that site's menu. Loading bar and page background colours, page title case
 and account menu options use Papillon XML extensions. Their interchange with
 Appian has not been tested.
 
+### CSS profiles
+
+In **Admin console → CSS profiles**, create a named profile. Choose a local
+typeface and base text size, heading and field label weights, and colours
+for headings, labels, help and links. Leave an option blank to inherit it.
+Check contrast against the backgrounds in your interfaces. Explicit
+component colours take precedence. Raw stylesheets and web fonts are
+unsupported.
+
+Choose a profile under **Branding** in a site or portal. A blank selection
+follows the current environment default, including on existing pages.
+Changes take effect on reload. Site Designer previews the selected style.
+The package stores the exact name in a Papillon `cssProfile` element.
+Create the profile separately in each environment. A missing name is
+marked in Designer and uses plain Papillon styling until restored.
+Interchange with Appian has not been tested.
+
 ### Interface layout
 
 Columns share available space by weight (`1X` through `10X`) after fixed
@@ -228,7 +245,14 @@ widths. By default columns stack at page widths up to 480 pixels and
 side-by-side items stay in a row. Pick the page widths for either layout
 under Stack when, or set `stackWhen` to a list of width names or `"NEVER"`.
 A header content layout spans its page, with separate body width and padding.
-Forms and wizards accept `a!headerTemplateFull` as their title bar. Named sizes, padding, shapes and colours
+Forms and wizards accept `a!headerTemplateFull`, `a!headerTemplateImage`,
+`a!headerTemplateSimple` and `a!sidebarTemplate` (also `a!headerTemplateSidebar`).
+The sidebar moves above the form at 768 pixels or less. Its image hides
+while `additionalContents` and vertical wizard steps remain available.
+Vertical wizard styles (the default with a sidebar) place the steps
+before any additional content. Papillon uses the same step markers for
+dot, line and chevron styles.
+Named sizes, padding, shapes and colours
 use Papillon's own measurements and palette. An explicit margin below
 replaces the usual gap before the next component.
 
@@ -238,6 +262,24 @@ supports inline images and combined text styles. Image fields accept web
 and document images, including linked images and circular avatars. Visitors
 still need permission to read a document. Use a public web image for an
 anonymous portal.
+
+### Documents and icons
+
+Document Viewer shows a file card with a download link. PDF, common raster
+images and plain text can open inline. Markdown, JSON, CSV, TSV and logs
+display as plain text. DOCX, ODT, ODP and the first numbered PPTX slide
+can show an unformatted text excerpt (8 KiB). The archive must fit in
+8 MiB with at most 2,048 files and the selected XML in 1 MiB and 50,000 nodes.
+Other formats, including legacy Office files and spreadsheets, have a
+download card. The viewer requires the same permissions as the download.
+It never sends a document to a third-party viewer.
+
+Find icons by name in Designer, including `file-word`, `file-excel`,
+`calendar-check` and `paper-plane`. Some names such as `file-word-o`
+share the same drawing. Set `altText` for meaningful icons.
+Within `a!documentImage`, common `a!iconIndicator` and `a!iconNewsEvent`
+keys draw local icons, including on public portals. These are display
+symbols only. There is no corresponding downloadable file.
 
 ### Message events
 
