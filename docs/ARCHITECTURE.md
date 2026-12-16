@@ -126,3 +126,9 @@ Use lowercase names with letters, digits and underscores and a single primary ke
 ## Chart details
 
 On a scatter chart, referenceLines accepts a list of a!chartReferenceLine values. Each visible threshold uses the Y scale and can have a label, color and style. Explicit axis limits clip thresholds outside the plot. An organisation chart shows active direct reports by default. Set showTotalCounts to true to include indirect reports. Each person counts once per supervisor.
+
+## Common Ground
+
+Run `python3 tools/build_grants.py` from the repository root with an empty environment, PAPILLON_URL and an administrator's PAPILLON_API_KEY. The builder creates the interfaces, decision, records, groups and models in Designer and exports the ZIP. The demo loads historical data separately and sets the portal account and CSS profiles with `tools/open_grants.py`.
+
+GF_Welcome uses an EXTRA_LARGE heading in a billboard. It scales with the viewport. GF_Desk uses the icon on a!kpiField. On column, bar, line, area and pie charts, colorScheme accepts a!colorSchemeCustom(colors: {"#ED9069", "#24735E"}). Explicit series colors take precedence. The palette repeats when there are more series than colors.

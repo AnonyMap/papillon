@@ -176,8 +176,42 @@ apply = face("Apply", f"""a!localVariables(
       buttons: a!buttonLayout(primaryButtons: a!buttonWidget(label: "Send proposal", style: "SOLID", validate: true,
         disabled: {invalid("local")}, saveInto: a!startProcess(processModel: "{PM}",
           processParameters: a!map({args("local")}), onSuccess: a!save(local!sent,true)))))))""")
+landing = face("Welcome", """a!headerContentLayout(
+  backgroundColor: "#F7F4E9", contentsWidth: "WIDE", contentsPadding: "EVEN_MORE",
+  header: a!billboardLayout(backgroundColor: "#153E36", height: "TALL",
+    overlay: a!fullOverlay(style: "NONE", padding: "EVEN_MORE", alignVertical: "MIDDLE", contents: {
+      a!richTextDisplayField(align: "CENTER", value: a!richTextItem(text: "NEIGHBORHOOD GRANTS    /    OPEN CALL", style: "STRONG", color: "#D9F79B", size: "SMALL")),
+      a!headingField(text: "Make room for each other.", size: "EXTRA_LARGE", align: "CENTER", color: "#FFF9E9"),
+      a!richTextDisplayField(align: "CENTER", value: a!richTextItem(text: "Up to $10,000 for the places we share.", size: "MEDIUM_PLUS", color: "#FFF9E9")),
+      a!richTextDisplayField(align: "CENTER", value: a!richTextItem(text: "Start a proposal  →", size: "MEDIUM_PLUS", color: "#D9F79B",
+        style: "STRONG", link: a!portalPageLink(label: "Start a proposal", page: "apply")))
+    })),
+  contents: {
+    a!headingField(text: "What could change on your block?", size: "LARGE_PLUS", color: "#153E36"),
+    a!columnsLayout(spacing: "NONE", columns: {
+      a!columnLayout(width: "5X", contents: a!cardLayout(style: "#D9F79B", showBorder: false, padding: "EVEN_MORE", contents: {
+        a!richTextDisplayField(value: {a!richTextIcon(icon: "map-marker", size: "MEDIUM_PLUS"), "    EASTBANK    /    $8,400"}),
+        a!headingField(text: "The night orchard", size: "LARGE", color: "#153E36"),
+        a!richTextDisplayField(value: "Solar lanterns keep the orchard open for neighbors coming home from the late shift.")
+      })),
+      a!columnLayout(width: "5X", contents: a!cardLayout(style: "#FFB394", showBorder: false, padding: "EVEN_MORE", contents: {
+        a!richTextDisplayField(value: {a!richTextIcon(icon: "map-marker", size: "MEDIUM_PLUS"), "    WEST PIER    /    $3,600"}),
+        a!headingField(text: "A longer table", size: "LARGE", color: "#153E36"),
+        a!richTextDisplayField(value: "Once a month the pier turns into an outdoor dining room. Everyone gets a seat.")
+      }))
+    }),
+    a!horizontalLine(color: "#A5B9AB"),
+    a!columnsLayout(columns: {
+      a!columnLayout(width: "3X", contents: a!headingField(text: "Before you apply", color: "#153E36", size: "MEDIUM_PLUS")),
+      a!columnLayout(width: "5X", contents: a!richTextDisplayField(value: "Tell us who will use the space. Estimate materials and paid hours separately. Two reviewers score public benefit and value before trustees vote.")),
+      a!columnLayout(width: "2X", contents: a!cardLayout(style: "#153E36", showBorder: false, shape: "SEMI_ROUNDED",
+        link: a!portalPageLink(label: "Apply now", page: "apply"),
+        contents: a!richTextDisplayField(align: "CENTER", value: a!richTextItem(text: "Apply now  →", style: "STRONG", color: "#FFFFFF"))))
+    })
+  }
+)""")
 portal = make("portal","Common Ground Fund",url="fund")
-update(portal,portal=dict(pages=[dict(name="Apply",url="apply",target=apply)]))
+update(portal,portal=dict(cssProfile="Ground Editorial", accentColor="#153E36", headerBackgroundColor="#153E36", backgroundColor="#F7F4E9", pages=[dict(name="Welcome",url="welcome",fullWidth=True,target=landing),dict(name="Apply",url="apply",target=apply)]))
 
 # Public process documents stay in the visitor session. Issue letters from a staff action.
 follow = make("processModel","GF Issue Letter",parent=RULES)
@@ -211,21 +245,67 @@ update(GRANT,change=dict(fields=dict(listViewTemplateExpr="""a!gridField(columns
   a!gridColumn(label: "Impact", value: fv!row['recordType!GF Proposal.fields.impact']),
   a!gridColumn(label: "Value", value: fv!row['recordType!GF Proposal.fields.cost'])
 })""")))
-report = face("Portfolio","""a!columnsLayout(columns: {
-  a!columnLayout(contents: a!columnChartField(label: "Requested dollars by stage", data: 'recordType!GF Proposal',
+report = face("Charts","""a!columnsLayout(columns: {
+  a!columnLayout(contents: a!columnChartField(label: "Requested dollars by stage", colorScheme: a!colorSchemeCustom(colors: {"#24735E"}), data: 'recordType!GF Proposal',
     config: a!columnChartConfig(primaryGrouping: a!grouping(field: 'recordType!GF Proposal.fields.status', alias: "stage"),
       measures: a!measure(function: "SUM", field: 'recordType!GF Proposal.fields.amount', label: "USD", alias: "usd")))),
-  a!columnLayout(contents: a!pieChartField(label: "Budget mix", data: 'recordType!GF Budget',
+  a!columnLayout(contents: a!pieChartField(label: "Budget mix", colorScheme: a!colorSchemeCustom(colors: {"#ED9069","#24735E"}), data: 'recordType!GF Budget',
     config: a!pieChartConfig(primaryGrouping: a!grouping(field: 'recordType!GF Budget.fields.category', alias: "category"),
       measures: a!measure(function: "SUM", field: 'recordType!GF Budget.fields.amount', alias: "usd"))))
 })""")
+portfolio = face("Portfolio", """{
+  a!headingField(text: "Where the money goes", size: "LARGE"),
+  rule!GF_Charts(),
+  a!gridField(label: "Award register",
+    data: a!recordData(recordType: 'recordType!GF Proposal', filters: a!queryFilter(
+      field: 'recordType!GF Proposal.fields.status', operator: "=", value: "Awarded")),
+    columns: {
+      a!gridColumn(label: "Project", value: a!linkField(links: a!recordLink(label: fv!row['recordType!GF Proposal.fields.title'],
+        recordType: 'recordType!GF Proposal', identifier: fv!row['recordType!GF Proposal.fields.id']))),
+      a!gridColumn(label: "Purpose", value: fv!row['recordType!GF Proposal.fields.plan']),
+      a!gridColumn(label: "USD", value: fv!row['recordType!GF Proposal.fields.amount'])
+    })
+}""")
+tasks = make("processReport", "GF Panel inbox", parent=RULES)
+update(tasks, report=dict(openOnly=True, columns=[dict(id=0, name="Task", expr="tp!name"),
+    dict(id=1, name="Project", expr="pp!name"), dict(id=2, name="Due", expr="tp!deadline"), dict(id=3, name="ID", expr="tp!id")]))
+make("constant", "GF_INBOX", parent=RULES, type="Document", value=tasks)
+dashboard = face("Desk", """a!localVariables(
+  local!all: a!queryRecordType(recordType: 'recordType!GF Proposal', pagingInfo: a!pagingInfo(1,1), fetchTotalCount: true).totalCount,
+  local!funded: a!queryRecordType(recordType: 'recordType!GF Proposal', pagingInfo: a!pagingInfo(1,1), fetchTotalCount: true,
+    filters: a!queryFilter(field: 'recordType!GF Proposal.fields.status', operator: "=", value: "Awarded")).totalCount,
+  local!queue: a!queryProcessAnalytics(report: cons!GF_INBOX, query: a!query(pagingInfo: a!pagingInfo(1,10))),
+  a!headerContentLayout(backgroundColor: "#F2F5F1", contentsWidth: "WIDE", contentsPadding: "EVEN_MORE", contents: {
+    a!richTextDisplayField(value: a!richTextItem(text: "COMMON GROUND    /    PROGRAM OFFICE", size: "SMALL", style: "STRONG", color: "#336856")),
+    a!headingField(text: "Funding overview", size: "LARGE_PLUS", color: "#153E36"),
+    a!columnsLayout(spacing: "NONE", columns: {
+      a!columnLayout(contents: a!cardLayout(style: "#153E36", showBorder: false, padding: "MORE", contents:
+        a!kpiField(label: "Proposals received", icon: "paper-plane", primaryMeasure: local!all))),
+      a!columnLayout(contents: a!cardLayout(style: "#D9F79B", showBorder: false, padding: "MORE", contents:
+        a!kpiField(label: "Grants awarded", icon: "check-circle", primaryMeasure: local!funded))),
+      a!columnLayout(contents: a!cardLayout(style: "#FFB394", showBorder: false, padding: "MORE", contents:
+        a!kpiField(label: "Award rate", icon: "star", primaryMeasure: if(local!all = 0, "—", round(100*local!funded/local!all,0) & "%"))))
+    }),
+    a!cardLayout(style: "#FFFFFF", padding: "MORE", showBorder: false, contents: rule!GF_Charts()),
+    a!cardLayout(style: "#FFFFFF", padding: "MORE", showBorder: false, contents: {
+      a!headingField(text: "My desk", size: "MEDIUM_PLUS", color: "#153E36"),
+      if(a!isNullOrEmpty(local!queue.data), a!richTextDisplayField(value: "All caught up. New reviews will appear here."),
+        a!gridField(data: local!queue.data, columns: {
+          a!gridColumn(label: "Task", value: a!linkField(links: a!processTaskLink(label: fv!row.c0, task: fv!row.c3))),
+          a!gridColumn(label: "Project", value: fv!row.c1),
+          a!gridColumn(label: "Due", value: fv!row.c2)
+        }))
+    })
+  })
+)""")
 site = make("site","Common Ground",url="grants")
-pages = [("Portfolio","portfolio",report,"interface"),("Proposals","proposals",GRANT,"recordType"),("Budget","budget",LINE,"recordType")]
-update(site,lists=dict(pages=[dict(name=n,url=url,target=u,targetType=t,visible="") for n,url,u,t in pages]))
+pages = [("Overview","overview",dashboard,"interface"),("Portfolio","portfolio",portfolio,"interface"),("Proposals","proposals",GRANT,"recordType"),("Budget","budget",LINE,"recordType")]
+update(site,change=dict(fields=dict(cssProfile="Ground Office", accentColorExpr='"#156653"', headerBackgroundColorExpr='"#153E36"', selectedTabBackgroundColorExpr='"#276657"')),lists=dict(pages=[dict(name=n,url=url,target=u,targetType=t,visible="",icon={"overview":"f080","portfolio":"f200","proposals":"f15c","budget":"f155"}[url]) for n,url,u,t in pages]))
 
 staff = dict(groups=[IMPACT,COST,BOARD])
 all_users = dict(groups=[IMPACT,COST,BOARD,PUBLIC])
 edit = dict(groups=["SYSTEM_GROUP_ROLE_DESIGNERS"])
+update(tasks,roles={"readers":staff,"administrators":edit})
 update(APP,roles={"administrators":edit})
 update(RULES,roles={"readers":all_users,"administrators":edit})
 for u in (GRANT,LINE):

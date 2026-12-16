@@ -75,7 +75,7 @@ Papillon is running at http://localhost:$PORT
   dee          $PW     Designer, as a designer
   admin        $PW     everything, with the admin console
 
-Common Ground: http://localhost:$PORT/suite/portal/fund/apply (public application)
+Common Ground: http://localhost:$PORT/suite/portal/fund (public application)
   jo, lou      score impact and value respectively
   val          trustee: awards grants and issues letters   http://localhost:$PORT/suite/sites/grants
 
