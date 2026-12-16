@@ -5,6 +5,9 @@ metadata:
   namespace: papillon-dev
 spec:
   instances: 1
+  # Papillon's connection pool never disconnects on its own, so a smart shutdown of the primary would
+  # wait the full default 180 seconds before failing over. Go to a fast shutdown after 5.
+  smartShutdownTimeout: 5
   imageName: ghcr.io/cloudnative-pg/postgresql:17
   bootstrap:
     initdb:

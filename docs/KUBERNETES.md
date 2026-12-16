@@ -290,6 +290,9 @@ Dev has one instance, test two and prod three. These are examples with
 asynchronous replication. Recent commits can be lost on promotion. Before
 production size storage and connections, pin an approved PostgreSQL 17
 build, enforce independent failure domains and test backups and recovery.
+Keep `smartShutdownTimeout` short in your own Cluster: Papillon's connection
+pool stays connected, so with the default a deleted or drained primary waits
+180 seconds before CloudNativePG fails over.
 
 Run `CLUSTER=papillon-cnpg tests/kubernetes-envs.sh cnpg` on a **disposable**
 kind cluster. It installs the operator cluster-wide and recreates the three
