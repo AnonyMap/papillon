@@ -108,11 +108,7 @@ fn poll(app: &App, row: &postgres::Row) -> Result<()> {
     socket.set_write_timeout(Some(timeout))?;
     if row.get::<_, bool>(4) {
         let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        // Use the same ring provider as the other network clients.
-        #[allow(deprecated)]
-        let provider = rustls::crypto::ring::default_provider();
-        let config = rustls::ClientConfig::builder_with_provider(provider.into())
-            .with_safe_default_protocol_versions()?.with_root_certificates(roots).with_no_client_auth();
+        let config = crate::tls::builder()?.with_root_certificates(roots).with_no_client_auth();
         let tls = rustls::ClientConnection::new(config.into(), host.to_owned().try_into().context("Invalid TLS hostname")?)?;
         receive(app, row, rustls::StreamOwned::new(tls, socket))
     } else {

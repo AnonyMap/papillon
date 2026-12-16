@@ -100,6 +100,8 @@ enum DeployCmd {
 }
 
 pub fn run() -> Result<()> {
+    #[cfg(feature = "fips")]
+    crate::tls::install_fips()?;
     match Cli::parse().cmd {
         Cmd::Configure { unattended, set } => configure(unattended, set),
         Cmd::Settings => settings(),
