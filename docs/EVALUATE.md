@@ -2,6 +2,8 @@
 
 Run `./demo.sh`, then open http://localhost:8080. Every password is `papillon-demo`. Use a private window per person to be signed in as several at once.
 
+To build your own application from scratch, try the [30-minute Field Desk tutorial](TUTORIAL.md).
+
 For a much larger application, run `./demo.sh advanced` and follow [Building Compliance](COMPLIANCE.md).
 
 ## 1. As someone using an application (10 minutes)
@@ -11,6 +13,13 @@ For a much larger application, run `./demo.sh advanced` and follow [Building Com
 3. Fill it in with a cost over $500. A note appears saying it needs approval. Send it.
 4. Sign in as **ben**. The request is waiting on the home page. Add a note and approve it.
 5. Back as **ana**, open the request. The decision and note are there.
+
+### Pressroom · print shop board
+
+Open the [day board](http://localhost:8080/suite/portal/press) without signing in. Choose **Print 01** on Night market, then **Finish 01**. The job moves from Queued through Printing to Ready, bringing the pickup count to three. **Back 01** returns it to Printing. On a phone, scroll down for the next lane. Each visitor has a separate practice board. Reload to reset all six jobs.
+
+[![Pressroom with two print jobs in each lane](images/pressroom.png)](http://localhost:8080/suite/portal/press)
+[Phone view](images/pressroom-phone.png)
 
 ### Northline · service status
 

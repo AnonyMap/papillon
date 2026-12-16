@@ -17,6 +17,8 @@ def api(path, data=None):
 
 if sys.argv[1:] == ["rail"]:
     name, account = "Northline", "bulletin"
+elif sys.argv[1:] == ["press"]:
+    name, account = "Pressroom", "printer"
 else:
     name, account = "Common Ground Fund", "intake"
     styles = api("admin/css-profiles")
