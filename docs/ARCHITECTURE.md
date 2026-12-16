@@ -38,6 +38,8 @@ Running processes are rows with tokens marking where they are. Advancing one tak
 
 On a node’s General tab, Run as defaults to whoever advances the process (the initiator after a timer). Choose Whoever designed this process model to use the current permissions of the account that saved this model version, including when retrying or evaluating outputs after a wait. On import that is the importing account. Review designer-run steps before deploying with a privileged account. A missing or inactive designer blocks execution. The process initiator, task assignment, form user and submitter stay unchanged. Subprocess and Start Process steps ignore the choice: the process they start runs as whoever moved this one on, so editing the other model never borrows this designer's rights. The choice travels as papillonRunAsDesigner in package XML.
 
+A process pins the custom data type versions visible when it starts. Task forms, named and positional type constructors and data store operations reuse those definitions after a wait or retry. A model upgrade keeps these versions. New processes, including subprocesses, take a fresh snapshot. Existing installations pin running instances at migration. Keep physical database columns compatible while old instances run. Data store mappings, rules and permissions remain current.
+
 Opening a task doesn't reserve it. A shared task can be accepted to make it private. A sole assignee or an administrator can reassign it to an active user, or return it to its original groups. Clear **Allow reassignment to another person** on the step’s Assignment tab to prevent manual reassignment, including by administrators. Accept, return and automatic escalations still work. This uses the running process version and a Papillon XML extension (`papillonDisableReassignment`). Older models allow reassignment. An escalation replaces that assignment. Changing the assignment reopens the form without unsent edits. When two assignees submit separate screens, only the first successful submission records the owner and advances the process. The other gets HTTP 409.
 
 On engine nodes a separate worker in `mailbox.rs` claims a due IMAP mailbox for a minute. It releases the database connection before network I/O. Each delivery advances the UID, saves documents and starts the process in one transaction. A new claim or configuration change increments the revision, so an old worker cannot commit another delivery.
@@ -60,7 +62,9 @@ Objects are cached in memory. Every save takes a revision number, and each reque
 
 The interface designer edits text. Every component the server draws carries its position in the source, so clicking one finds its code, and changing a property replaces just that argument (`web/source.js`). Comments and layout survive.
 
-Place the caret in a generated a!queryRecordType call and choose Query to edit it. The editor only replaces queries it can reproduce. Add measures to count, sum or average a field. Checked fields then become grouping keys. Leave them clear for one total.
+Place the caret in an a!queryRecordType or a!queryEntity call and choose Query. Choose a record type or a visible Data Store Entity constant. Checked fields select columns, or group rows when you add measures. Leave them clear for a single total. Preview runs the expression. Update replaces just the call and keeps whether it returns the full result or .data.
+
+The editor reads named arguments in any order, literal first-page paging, a single sort and simple filters. Keep using the expression editor for comments inside the query, dynamic paging, nested logic, custom grouping aliases or other unsupported arguments.
 
 Other editors send the server what changed, and it edits the stored XML (`crates/package/src/edit.rs`). Testing sends unsaved changes too. The server applies them, runs the object, then undoes any database change. Requests to other systems can't be undone, so only people who can edit an integration can test it.
 
@@ -88,6 +92,8 @@ The sample on GitHub Pages has no server behind it. `tools/build_site.sh` compil
 ## Landing pages
 
 Start with Header Content Layout in Designer. The header and footer span the page. Set contentsWidth and contentsPadding for the body and isHeaderFixed to pin the header. Use a billboard with a barOverlay, columnOverlay or fullOverlay. On forms and wizards set titleBar to a!headerTemplateFull(title: "Welcome").
+
+Use a!headerTemplateImage with a web or document image on a form or wizard. Web Content displays external HTTPS pages in a sandboxed frame, including on public portals. The embedded site receives requests from each visitor. Only use trusted sources. Scripts can run, but forms, popups and access to the parent page are blocked. Some sites refuse embedding. News Entry Link opens a post under the signed-in reader’s permissions. Portal visitors see only its label.
 
 Columns stack on phones by default. Side by side items stay in a row. Set stackWhen to "NEVER" or list each page width, for example {"PHONE", "TABLET_PORTRAIT"}. The ranges end at 480, 768, 1024 (TABLET_LANDSCAPE), 1280 (DESKTOP_NARROW) and 1680 (DESKTOP) pixels. Larger pages are DESKTOP_WIDE.
 

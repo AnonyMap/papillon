@@ -118,6 +118,8 @@ pub trait Host {
     fn user_filters(&self, _record_type: &str, _only: &[String]) -> Result<Vec<Value>> { Ok(vec![]) }
     /// Resolves `recordType!X.fields.y`, `type!..`, `site!..` and similar.
     fn name_ref(&self, _domain: &str, _rest: &str) -> Option<Value> { None }
+    /// Field order and types for custom data type constructors.
+    fn type_fields(&self, _id: &str) -> Vec<(String, String)> { vec![] }
     /// Resolves a `#"uuid"` reference that is not a rule.
     fn stored_ref(&self, _id: &str) -> Option<Value> { None }
     /// Turns a record field or relationship reference into field names to follow.
@@ -218,6 +220,9 @@ fn positional(name: &str) -> &'static [&'static str] {
         "webimage" => &["source", "altText", "caption", "link", "showWhen"],
         "userimage" => &["user", "altText", "caption", "link", "showWhen"],
         "richtexticon" => &["icon", "altText", "caption", "size", "color", "link", "linkStyle", "showWhen"],
+        "webcontentfield" => &["label", "labelPosition", "instructions", "helpTooltip", "showWhen", "source", "showBorder", "height", "altText", "disabled", "accessibilityText", "marginAbove", "marginBelow"],
+        "newsentrylink" => &["label", "entry", "showWhen"],
+        "headertemplateimage" => &["title", "secondaryText", "titleColor", "secondaryTextColor", "backgroundColor", "image", "imageSize"],
         "webvideo" => &["source", "altText", "caption", "showWhen"],
         "videofield" => &["label", "labelPosition", "instructions", "videos", "size", "align", "showWhen"],
         "documentviewerfield" => &["label", "labelPosition", "instructions", "document", "height", "showWhen"],
@@ -287,7 +292,7 @@ impl<'h> Ctx<'h> {
             ExprKind::Neg(a) => map1(&self.eval(a, env)?, &|v| Ok(match v { Value::Null => Value::Null, Value::Int(i) => Value::Int(-i), v => Value::Dec(-num(v)?) }))?,
             ExprKind::Percent(a) => map1(&self.eval(a, env)?, &|v| Ok(if v.is_null() { Value::Null } else { Value::Dec(num(v)? / 100.0) }))?,
             ExprKind::Bin("<<", ..) => Value::Null, // a save; it runs from saveInto
-            ExprKind::Bin(op, a, b) => binary(op, &self.eval(a, env)?, &self.eval(b, env)?)?,
+            ExprKind::Bin(op, a, b) => binary_in(op, &self.eval(a, env)?, &self.eval(b, env)?, self.host.zone())?,
             ExprKind::Dot(a, n) => {
                 if let Some((d, r)) = record_chain(e) { if let Some(v) = self.host.name_ref(&d, &r) { return Ok(v); } }
                 get_field(&self.eval(a, env)?, n)?
@@ -381,7 +386,19 @@ impl<'h> Ctx<'h> {
                 let t = self.eval(callee, env)?;
                 let id = if let Value::Obj(o) = &t { o.id.clone() } else { t.to_text() };
                 let mut f = Fields::new();
-                for a in args { if let Some(n) = &a.name { f.insert(self.key_name(n), self.eval(&a.value, env)?); } }
+                let fields = if d == "type" { self.host.type_fields(&id) } else { vec![] };
+                for (i, a) in args.iter().enumerate() {
+                    if fields.is_empty() {
+                        if let Some(n) = &a.name { f.insert(self.key_name(n), self.eval(&a.value, env)?); }
+                        continue;
+                    }
+                    let field = match &a.name {
+                        Some(n) => fields.iter().find(|(name, _)| name.eq_ignore_ascii_case(n)),
+                        None => fields.get(i),
+                    };
+                    let (name, ty) = field.ok_or_else(|| ExprError::new(format!("Unknown field in {id} at argument {}", i + 1)))?;
+                    f.insert(name.clone(), self.eval(&a.value, env)?.cast(ty)?);
+                }
                 return Ok(Value::Typed(Arc::from(id), Arc::new(f)));
             }
             if d.is_empty() || d == "rule" || d == "cons" {
@@ -1129,20 +1146,21 @@ pub fn set_path(cur: &Value, path: &[Value], v: &Value) -> Result<Value> {
     Ok(Value::list(l))
 }
 
-pub fn binary(op: &str, a: &Value, b: &Value) -> Result<Value> {
+pub fn binary(op: &str, a: &Value, b: &Value) -> Result<Value> { binary_in(op, a, b, "GMT") }
+fn binary_in(op: &str, a: &Value, b: &Value, zone: &str) -> Result<Value> {
     if op != "&" {
         if let (Value::List(_), _) | (_, Value::List(_)) = (a, b) {
             let (x, y) = (a.items(), b.items());
             if x.is_empty() && y.is_empty() { return Ok(if matches!(op, "=" | "<>" | "<" | ">" | "<=" | ">=") { Value::Bool(op == "=") } else { Value::list(vec![]) }); }
             if x.is_empty() || y.is_empty() { return Ok(if op == "=" || op == "<>" { Value::Bool((op == "=") == (a.is_empty() && b.is_empty())) } else { Value::list(vec![]) }); }
             let n = x.len().max(y.len());
-            let v = (0..n).map(|i| binary(op, &x[i % x.len()], &y[i % y.len()])).collect::<Result<Vec<_>>>()?;
+            let v = (0..n).map(|i| binary_in(op, &x[i % x.len()], &y[i % y.len()], zone)).collect::<Result<Vec<_>>>()?;
             return Ok(if n == 1 { v.into_iter().next().unwrap() } else { Value::list(v) });
         }
     }
     let nullable = a.is_null() || b.is_null();
     Ok(match op {
-        "&" => Value::text(a.to_text() + &b.to_text()),
+        "&" => Value::text(functions::display_in(a, None, zone)? + &functions::display_in(b, None, zone)?),
         "=" => Value::Bool(compare(a, b) == Some(Ordering::Equal)),
         "<>" => Value::Bool(compare(a, b) != Some(Ordering::Equal)),
         "<" => Value::Bool(compare(a, b) == Some(Ordering::Less)),

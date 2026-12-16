@@ -49,7 +49,7 @@ fn callable(k: &str) -> bool { matches!(k, "rule" | "interface" | "constant" | "
 
 impl Registry {
     #[cfg(test)] pub fn test(v: Vec<Obj>) -> Self { let mut r = Self::default(); for o in v { r.put(o) } r }
-    fn put(&mut self, o: Obj) {
+    pub(crate) fn put(&mut self, o: Obj) {
         self.remove(&o.uuid);
         let k = if callable(&o.kind) { "rule" } else { &o.kind };
         self.by_name.insert(format!("{k}/{}", o.name.to_lowercase()), o.uuid.clone());

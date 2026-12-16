@@ -177,45 +177,137 @@ export const tokensUse = (src, domain, name) => tokens(src).filter(t => t.k === 
 /** Sets several arguments of one call. Each change moves the call's end, so positions are kept up to date. */
 export function setArgs(src, call, values) { let [s, e] = call; for (const [k, v] of Object.entries(values)) { const n = setArg(src, [s, e], k, v); if (n == null) continue; e += n.length - src.length; src = n; } return src; }
 
-// Keep the reader and writer together. Only replace calls we can reproduce.
+// Keep the reader and writer together. Leave unsupported calls untouched.
+export const measureName = (m, i) => m.alias || m.fn.toLowerCase() + (i + 1);
 export function queryText(q) {
-  const ref = s => /^[\w!.]+$/.test(s) ? s : `'${s}'`;
-  const fref = f => ref(`recordType!${q.type}.fields.${f}`);
-  let fs = q.fields.length ? `,\n  fields: {${q.fields.map(fref).join(', ')}}` : '';
-  if (q.measures.length) {
-    const groups = q.fields.map(f => `a!grouping(field: ${fref(f)}, alias: ${quote(f)})`);
-    const measures = q.measures.map(({fn, field}, i) => `a!measure(function: "${fn}", field: ${fref(field)}, alias: "${fn.toLowerCase()}${i + 1}")`);
-    fs = `,\n  fields: a!aggregationFields(\n    groupings: {${groups.join(', ')}},\n    measures: {${measures.join(', ')}}\n  )`;
+  const ref = s => /^[\w!.]+$/.test(s) ? s : "'" + s.replaceAll("'", "''") + "'";
+  const field = f => q.entity ? quote(f) : ref(`recordType!${q.type}.fields.${f}`);
+  const agg = q.measures.length > 0;
+  const body = [];
+  if (agg) {
+    const groups = q.fields.map(f => q.entity
+      ? `a!queryAggregationColumn(field: ${field(f)}, isGrouping: true)`
+      : `a!grouping(field: ${field(f)}, alias: ${quote(f)})`);
+    const measures = q.measures.map((m, i) => {
+      const args = `field: ${field(m.field)}, alias: ${quote(measureName(m, i))}`;
+      return q.entity ? `a!queryAggregationColumn(${args}, aggregationFunction: ${quote(m.fn)})` : `a!measure(function: ${quote(m.fn)}, ${args})`;
+    });
+    body.push(q.entity ? `aggregation: a!queryAggregation(aggregationColumns: {${[...groups, ...measures].join(', ')}})`
+      : `fields: a!aggregationFields(\n  groupings: {${groups.join(', ')}},\n  measures: {${measures.join(', ')}}\n)`);
+  } else if (q.fields.length) {
+    body.push(q.entity ? `selection: a!querySelection(columns: {${q.fields.map(f => `a!queryColumn(field: ${field(f)})`).join(', ')}})`
+      : `fields: {${q.fields.map(field).join(', ')}}`);
   }
-  const one = f => `a!queryFilter(field: ${fref(f.field)}, operator: "${f.op}"${/null/.test(f.op) ? '' : `, value: ${f.value.trim() || 'null'}`})`;
-  const flt = q.filters.filter(f => f.field);
-  const filters = flt.length ? `,\n  filters: a!queryLogicalExpression(\n    operator: "${q.any ? 'OR' : 'AND'}",\n    filters: {\n      ${flt.map(one).join(',\n      ')}\n    },\n    ignoreFiltersWithEmptyValues: true\n  )` : '';
-  const sort = q.sort ? `,\n    sort: a!sortInfo(field: ${q.measures.length ? quote(q.sort) : fref(q.sort)}, ascending: ${q.up})` : '';
-  return `a!queryRecordType(\n  recordType: ${ref('recordType!' + q.type)}${fs}${filters},\n  pagingInfo: a!pagingInfo(\n    startIndex: 1,\n    batchSize: ${Number(q.batch) || 25}${sort}\n  )\n).data`;
+  const filters = q.filters.filter(f => f.field).map(f => `a!queryFilter(field: ${field(f.field)}, operator: ${quote(f.op)}${/null/.test(f.op) ? '' : `, value: ${f.value.trim() || 'null'}`})`);
+  if (filters.length) {
+    const logic = `a!queryLogicalExpression(\n  operator: "${q.any ? 'OR' : 'AND'}",\n  filters: {\n    ${filters.join(',\n    ')}\n  },\n  ignoreFiltersWithEmptyValues: ${q.ignoreEmpty !== false}\n)`;
+    body.push(`${q.entity ? 'logicalExpression' : 'filters'}: ${logic}`);
+  }
+  const sort = q.sort ? `,\n  sort: a!sortInfo(field: ${agg ? quote(q.sort) : field(q.sort)}, ascending: ${q.up})` : '';
+  body.push(`pagingInfo: a!pagingInfo(\n  startIndex: 1,\n  batchSize: ${Number(q.batch) || 25}${sort}\n)`);
+  const indent = a => a.join(',\n').replaceAll('\n', '\n  ');
+  const source = q.entity ? `queryEntity(\n  entity: ${ref('cons!' + q.type)},\n  query: a!query(\n    ${indent(body).replaceAll('\n', '\n  ')}\n  )`
+    : `queryRecordType(\n  recordType: ${ref('recordType!' + q.type)},\n  ${indent(body)}`;
+  return `a!${source}${q.total == null ? '' : ',\n  fetchTotalCount: ' + q.total}\n)${q.whole ? '' : '.data'}`;
 }
 
-/** Locate a generated query under the caret, including its .data suffix. */
+// Recognize the supported grammar independent of whitespace and named argument order.
+// Never drop a custom argument, comment, alias or dynamic paging expression on update.
 export function queryAt(src, start, end) {
-  const call = components(src).reverse().find(c => c.name === 'queryRecordType' && c.s <= start && end <= c.e + (src.startsWith('.data', c.e) ? 5 : 0));
+  const suffix = e => /^\.data\b/i.test(src.slice(e)) ? 5 : 0;
+  const call = components(src).reverse().find(c => /^query(RecordType|Entity)$/i.test(c.name) && c.s <= start && end <= c.e + suffix(c.e));
   if (!call) return null;
-  const {s, e} = call, hit = {s, e: e + 5};
-  if (!src.startsWith('.data', e)) return hit;
-  const read = t => args(t, [0, t.length]);
-  const list = t => !t ? [] : parse(t)[1].items.map(i => t.slice(i.s, i.e));
-  const unquote = t => t.replace(/^'|'$/g, '');
+  const {s, e} = call, hit = {s, e: e + suffix(e)};
+  const check = ok => { if (!ok) throw Error('Custom query'); };
+  const read = (t, name, keys) => {
+    const g = parse(t)[1], a = Object.create(null);
+    check(g?.ch === '(' && g.close === t.length - 1 && t.slice(0, g.open).trim().toLowerCase() === 'a!' + name.toLowerCase());
+    const allowed = keys.split(' ');
+    g.items.forEach((x, i) => {
+      const k = x.name ?? allowed[i];
+      check(k && allowed.includes(k) && !(k in a) && x.vs < x.e);
+      a[k] = t.slice(x.vs, x.e);
+    });
+    return a;
+  };
+  const list = t => {
+    if (!t) return [];
+    if (!t.startsWith('{')) return [t];
+    const g = parse(t)[1];
+    check(g.close === t.length - 1);
+    return g.items.map(x => t.slice(x.s, x.e));
+  };
+  const unquote = t => t.startsWith("'") && t.endsWith("'") ? t.slice(1, -1).replaceAll("''", "'") : t;
+  const str = t => { const v = literal(t); check(typeof v === 'string' && v.length); return v; };
+  const bool = t => { const v = literal(t); check(typeof v === 'boolean'); return v; };
   try {
-    const a = args(src, [s, e]), root = unquote(a.recordType);
-    const field = t => unquote(t).slice(root.length + '.fields.'.length);
-    const agg = a.fields?.startsWith('a!aggregationFields(') && read(a.fields);
-    const fields = agg ? list(agg.groupings).map(t => field(read(t).field)) : list(a.fields).map(field);
-    const measures = agg ? list(agg.measures).map(read).map(m => ({fn: literal(m.function), field: field(m.field)})) : [];
-    const logic = a.filters ? read(a.filters) : {};
-    const filters = list(logic.filters).map(read).map(f => ({field: field(f.field), op: literal(f.operator), value: f.value || ''}));
-    const pg = read(a.pagingInfo), sort = pg.sort && read(pg.sort);
-    const q = {type: root.slice(11), fields, measures, filters, any: literal(logic.operator) === 'OR',
-      sort: sort ? (agg ? literal(sort.field) : field(sort.field)) : '', up: sort ? literal(sort.ascending) : true, batch: literal(pg.batchSize)};
-    const compact = t => t.replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\s+/g, m => m.trim());
-    if (compact(queryText(q)) === compact(src.slice(s, hit.e))) hit.query = q;
+    const source = src.slice(s, e), entity = /^queryEntity$/i.test(call.name);
+    check(e <= src.length && !source.includes('/*') && source.endsWith(')'));
+    const a = read(source, call.name, entity ? 'entity query fetchTotalCount' : 'recordType fields filters pagingInfo fetchTotalCount');
+    const root = unquote(entity ? a.entity : a.recordType), prefix = entity ? 'cons!' : 'recordType!';
+    check(root.startsWith(prefix) && root.length > prefix.length);
+    const body = entity ? read(a.query, 'query', 'selection aggregation logicalExpression filter pagingInfo') : a;
+    check(!(body.selection && body.aggregation) && !(body.logicalExpression && body.filter));
+    const field = t => {
+      if (entity) return str(t);
+      const ref = unquote(t), base = root + '.fields.';
+      check(ref.startsWith(base) && ref.length > base.length);
+      return ref.slice(base.length);
+    };
+    const fields = [], measures = [];
+    function measure(m) {
+      const fn = str(m.aggregationFunction ?? m.function).toUpperCase(), f = field(m.field);
+      check(['COUNT','SUM','AVG','MIN','MAX','DISTINCT_COUNT'].includes(fn));
+      const item = {fn, field:f}, alias = m.alias ? str(m.alias) : f;
+      if (alias !== measureName(item, measures.length)) item.alias = alias;
+      measures.push(item);
+    }
+    function group(m) {
+      const f = field(m.field);
+      check(!measures.length && (!m.alias || str(m.alias) === f));
+      fields.push(f);
+    }
+    if (body.aggregation) {
+      for (const col of list(read(body.aggregation, 'queryAggregation', 'aggregationColumns').aggregationColumns)) {
+        const m = read(col, 'queryAggregationColumn', 'field alias visible isGrouping aggregationFunction');
+        check(!m.visible || bool(m.visible));
+        if (m.isGrouping && bool(m.isGrouping)) { check(!m.aggregationFunction); group(m); }
+        else measure(m);
+      }
+      check(measures.length);
+    } else if (body.selection) {
+      for (const col of list(read(body.selection, 'querySelection', 'columns').columns)) group(read(col, 'queryColumn', 'field alias'));
+      check(fields.length);
+    } else if (/^a!aggregationFields\b/i.test(body.fields)) {
+      const agg = read(body.fields, 'aggregationFields', 'groupings measures');
+      for (const g of list(agg.groupings)) group(read(g, 'grouping', 'field alias'));
+      for (const m of list(agg.measures)) {
+        const item = read(m, 'measure', 'function field filters alias');
+        check(!item.filters);
+        measure(item);
+      }
+      check(measures.length);
+    } else fields.push(...list(body.fields).map(field));
+    const filter = body.logicalExpression || body.filter || body.filters;
+    const logic = /^a!queryLogicalExpression\b/i.test(filter) ? read(filter, 'queryLogicalExpression', 'operator logicalExpressions filters ignoreFiltersWithEmptyValues') : null;
+    if (logic) check(!logic.logicalExpressions && ['AND','OR'].includes(str(logic.operator)));
+    const filters = list(logic ? logic.filters : filter).map(t => {
+      const f = read(t, 'queryFilter', 'field operator value'), op = str(f.operator);
+      check(['=', '<>', '>', '>=', '<', '<=', 'between', 'in', 'not in', 'is null', 'not null', 'starts with', 'includes'].includes(op));
+      check(/null/.test(op) ? !f.value : !!f.value);
+      return {field:field(f.field), op, value:f.value || ''};
+    });
+    if (filter) check(filters.length);
+    const pg = read(body.pagingInfo, 'pagingInfo', 'startIndex batchSize sort'), batch = literal(pg.batchSize);
+    check(literal(pg.startIndex) === 1 && Number.isInteger(batch) && batch !== 0 && batch >= -1);
+    const sort = pg.sort && read(pg.sort, 'sortInfo', 'field ascending');
+    const q = {type:root.slice(prefix.length), fields, measures, filters, any:literal(logic?.operator) === 'OR',
+      sort:sort ? (measures.length ? str(sort.field) : field(sort.field)) : '', up:sort ? bool(sort.ascending) : true, batch};
+    if (entity) q.entity = true;
+    if (hit.e === e) q.whole = true;
+    if (a.fetchTotalCount) q.total = bool(a.fetchTotalCount);
+    if (filter && (!logic?.ignoreFiltersWithEmptyValues || !bool(logic.ignoreFiltersWithEmptyValues))) q.ignoreEmpty = false;
+    hit.query = q;
   } catch { /* A custom argument or incomplete call stays untouched. */ }
   return hit;
 }

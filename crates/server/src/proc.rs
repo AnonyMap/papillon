@@ -15,12 +15,15 @@ fn word(f: Flow) -> &'static str { match f { Flow::Active => "active", Flow::Com
 
 /// Starts a process inside the caller's transaction. `parent` is (process, step) for a synchronous subprocess.
 pub fn start(h: &PHost, o: &Obj, given: &Fields, parent: Option<(i64, i64)>) -> Result<Started> {
+    let current = h.scoped(h.current.clone(), h.user.clone());
+    let h = &current;
+    let versions: J = h.reg.all().filter(|o| o.kind == "datatype").map(|o| (o.uuid.clone(), J::from(o.version))).collect();
     let m = o.model()?;
     let depth: i64 = match parent { Some((p, _)) => h.c.borrow_mut().query_one("with recursive a(id,n) as (select $1::bigint,1::bigint union all select p.parent,n+1 from pp_process p join a on p.id=a.id where p.parent is not null and n<60) select max(n) from a", &[&p])?.get(0), None => 0 };
     if depth > 50 { bail!("Subprocesses are nested more than 50 deep. {} may be starting itself", o.name) }
     let mut pvs = Engine::initial_pvs(&m, given);
     let initiator = h.user.username.clone();
-    let id: i64 = h.c.borrow_mut().query_one("insert into pp_process(model,model_version,name,status,pvs,state,initiator,parent,parent_token,portal_screen) values ($1,$2,$3,'active','{}','{}',$4,$5,$6,case when $7::bigint=0 then $8::text else (select portal_screen from pp_process where id=$7) end) returning id", &[&o.uuid, &o.version, &o.name, &initiator, &parent.map(|p| p.0), &parent.map(|p| p.1), &h.pid.get(), &*h.portal_screen.borrow()])?.get(0);
+    let id: i64 = h.c.borrow_mut().query_one("insert into pp_process(model,model_version,name,status,pvs,state,initiator,parent,parent_token,portal_screen,type_versions) values ($1,$2,$3,'active','{}','{}',$4,$5,$6,case when $7::bigint=0 then $8::text else (select portal_screen from pp_process where id=$7) end,$9) returning id", &[&o.uuid, &o.version, &o.name, &initiator, &parent.map(|p| p.0), &parent.map(|p| p.1), &h.pid.get(), &*h.portal_screen.borrow(), &versions])?.get(0);
     let outer = h.pid.replace(id);
     let e = Engine { model: &m, host: h, pid: id, initiator, started: chrono::Utc::now().naive_utc() };
     let name = if m.process_name.is_empty() { o.name.clone() } else if m.process_name.trim_start().starts_with('=') { Ctx::new(h).run(&m.process_name, &e.env(&pvs, None)).map(|v| v.to_text()).unwrap_or_else(|_| o.name.clone()) } else { m.process_name.clone() };
@@ -57,11 +60,29 @@ pub fn send_message(h: &PHost, model: &str, key: &str, body: &Value) -> Result<i
     Ok(count as i64)
 }
 
+/// Overlay only the changed types. Permissions, rules and other objects stay live.
+/// Missing history must never silently change the meaning of a waiting step.
+pub fn with_types<'a>(h: &PHost<'a>, versions: &J) -> Result<PHost<'a>> {
+    let mut reg = h.current.clone();
+    for (id, v) in versions.as_object().into_iter().flatten() {
+        let Some(o) = reg.get(id).filter(|o| o.kind == "datatype" && v != o.version) else { continue };
+        let version = v.as_i64().context("Invalid data type version")? as i32;
+        let row = h.c.borrow_mut().query_opt("select xml from pp_object_version where uuid=$1 and version=$2", &[id, &version])?
+            .with_context(|| format!("Missing version {version} of {}", o.name))?;
+        let old = papillon_package::parse_object(&o.path, row.get(0))?;
+        anyhow::ensure!(old.uuid == *id && old.kind == "datatype", "Invalid history for {}", o.name);
+        std::sync::Arc::make_mut(&mut reg).put(crate::store::ObjInner::of(old, version));
+    }
+    Ok(h.scoped(reg, h.user.clone()))
+}
+
 /// Locks a process, lets `act` move it, runs it on, and passes results to a waiting parent.
 fn resume(h: &PHost, id: i64, act: &dyn Fn(&Engine, &mut State, &mut Fields) -> Result<bool>) -> Result<bool> {
-    let r = h.c.borrow_mut().query_opt("select model,model_version,state,pvs,initiator,parent,parent_token,status,started_at from pp_process where id=$1 for update", &[&id])?;
+    let r = h.c.borrow_mut().query_opt("select model,model_version,state,pvs,initiator,parent,parent_token,status,started_at,type_versions from pp_process where id=$1 for update", &[&id])?;
     let Some(r) = r else { return Ok(false) };
     if matches!(r.get::<_, String>(7).as_str(), "completed" | "cancelled") { return Ok(false) }
+    let scoped = with_types(h, &r.get(9))?;
+    let h = &scoped;
     let uuid: String = r.get(0);
     let m = model(h, &uuid, r.get(1))?;
     let mut s: State = serde_json::from_value(r.get(2))?;
@@ -129,7 +150,7 @@ pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
     crate::store::audit(&mut **c, &h.user.username, "process-upgrade", &id.to_string(), &format!("Version {version} to {target}"))
 }
 
-pub struct Task { pub version: i32, pub shared: bool, pub can_return: bool, pub id: i64, pub process: i64, pub token: i64, pub node: i64, pub name: String, pub inputs: Fields, pub model: std::sync::Arc<papillon_process::Model>, pub pvs: Fields, pub initiator: String }
+pub struct Task { pub types: J, pub version: i32, pub shared: bool, pub can_return: bool, pub id: i64, pub process: i64, pub token: i64, pub node: i64, pub name: String, pub inputs: Fields, pub model: std::sync::Arc<papillon_process::Model>, pub pvs: Fields, pub initiator: String }
 impl Task {
     pub fn can_reassign(&self, user: &User) -> bool {
         (!self.shared || user.admin()) && self.model.nodes.iter().any(|n| n.id == self.node && !n.disable_reassignment)
@@ -142,10 +163,10 @@ pub fn task(h: &PHost, id: i64) -> Result<Task> {
     let groups: Vec<String> = h.user.groups.iter().cloned().collect();
     let r = h.c.borrow_mut().query_opt("select t.process,t.token,t.node,t.name,t.inputs,t.status,p.model,p.model_version,p.pvs,p.initiator,
         (select count(*)>1 or coalesce(bool_or(kind='group'),false) from pp_task_assignee where task=t.id),
-        cardinality(t.return_groups)>0 from pp_task t join pp_process p on p.id=t.process where t.id=$1 and (exists(select 1 from pp_task_assignee a where a.task=t.id and ((a.kind='user' and lower(a.id)=lower($2)) or (a.kind='group' and a.id=any($3)))) or $4)", &[&id, &h.user.username, &groups, &h.user.admin()])?;
+        cardinality(t.return_groups)>0,p.type_versions from pp_task t join pp_process p on p.id=t.process where t.id=$1 and (exists(select 1 from pp_task_assignee a where a.task=t.id and ((a.kind='user' and lower(a.id)=lower($2)) or (a.kind='group' and a.id=any($3)))) or $4)", &[&id, &h.user.username, &groups, &h.user.admin()])?;
     let Some(r) = r else { bail!("This task doesn't exist or isn't assigned to you") };
     if !matches!(r.get::<_, String>(5).as_str(), "assigned" | "accepted") { return crate::http::deny(409, "This task is already finished") }
-    Ok(Task { version: r.get(7), shared: r.get(10), can_return: r.get(11), id, process: r.get(0), token: r.get(1), node: r.get(2), name: r.get(3), inputs: fields(&r.get(4)), model: model(h, r.get(6), r.get(7))?, pvs: fields(&r.get(8)), initiator: r.get(9) })
+    Ok(Task { types: r.get(12), version: r.get(7), shared: r.get(10), can_return: r.get(11), id, process: r.get(0), token: r.get(1), node: r.get(2), name: r.get(3), inputs: fields(&r.get(4)), model: model(h, r.get(6), r.get(7))?, pvs: fields(&r.get(8)), initiator: r.get(9) })
 }
 pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
     use crate::http::deny;
@@ -316,6 +337,8 @@ pub fn cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
             select v.uuid,v.version from pp_object_version v where v.at < now() - make_interval(days => $1)
             and not exists (select 1 from pp_process p where p.model=v.uuid and p.model_version=v.version
                 and p.status in ('active','paused'))
+            and not exists (select 1 from pp_process p where p.status in ('active','paused')
+                and p.type_versions @> jsonb_build_object(v.uuid,v.version))
             order by v.at limit 1000 for update skip locked)", &[&versions])? == 1000 && start.elapsed().as_secs() < 60 {}
     }
     Ok(())

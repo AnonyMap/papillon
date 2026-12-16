@@ -40,15 +40,13 @@ Order within a section is roughly by value.
 ## Interfaces
 
 - [ ] More rich text icons, document formats beyond PDF, images and plain text, and video providers beyond direct HTTPS files, YouTube and Vimeo
-- [ ] Additional interface controls including news links and embedded web content
+- [ ] Additional interface controls including the sidebar header template
 
 - [ ] Verify translation set XML and stored references against a populated Appian export
 - [ ] Offline use and native mobile apps
 
 ## Designer
 
-- [ ] Data type versions: Appian keeps older versions of a changed data type for processes already running; Papillon changes it in place
-- [ ] The query editor reads back a query already written, and builds a!queryEntity and aggregations too. Today it writes new a!queryRecordType calls
 - [ ] More design guidance: slow expressions beyond queries in loops
 - [ ] Appian's plug-ins view. It is greyed out under New
 - [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian portal export compatibility remains unverified.

@@ -187,7 +187,7 @@ Engine nodes run cleanup at startup and about every ten minutes. Use the same se
 | Setting | Default | What it controls |
 |---|---|---|
 | `cleanup.process-days` | 0 (keep indefinitely) | Days after completion or cancellation. Removing a process removes its tasks and assignments and can affect reports and access to attachments. |
-| `cleanup.version-days` | 0 (keep indefinitely) | Days since an object XML version was archived. Active and paused processes keep their model versions. Current objects and document files are unaffected. |
+| `cleanup.version-days` | 0 (keep indefinitely) | Days since an object XML version was archived. Active and paused processes keep their model and data type versions. Current objects and document files are unaffected. |
 | `cleanup.screen-hours` | 12 | Lifetime of a newly opened screen, in hours. Existing screens keep their original expiry. Reload an expired screen to continue. |
 
 Use whole numbers up to 365000. Screen lifetime must be at least one hour. Each pass removes up to 1000 eligible processes and 1000 archived versions per engine, plus expired screens.
@@ -308,7 +308,7 @@ Each server keeps the current hour and five previous hours in memory. The chart 
 
 Set the environment default in Admin console → Users → Default time zone. Choose a zone when creating or changing a user, or use Time zone in your account menu. Environment default follows subsequent changes. The initial default is GMT. Reload open pages after an administrator changes your zone.
 
-Date and time fields show and accept local wall time. A skipped hour is rejected and a repeated hour uses its first occurrence. Instants remain UTC, including JSON and database values. Dates alone and times alone do not shift. Portal pages use the service account. Business calendars use their own time zones.
+Date and time fields show and accept local wall time. A skipped hour is rejected and a repeated hour uses its first occurrence. DateTime values use the acting user’s zone in text(), tostring(), touniformstring(), concatenation and lists. Instants remain UTC, including JSON and database values. Dates alone and times alone do not shift. Portal pages use the service account. Business calendars use their own time zones.
 
 ### Database scripts in deployments
 

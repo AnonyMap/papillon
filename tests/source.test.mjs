@@ -86,3 +86,29 @@ test('query editor recognizes its own nested calls and leaves other code alone',
     assert.equal(S.queryAt(src, 0, 0), null);
   }
 });
+
+test('handwritten queries keep their result shape and custom arguments stay untouched', () => {
+  const query = 'a!queryEntity(query:a!query(pagingInfo:a!pagingInfo(1, 8), selection:a!querySelection(columns:a!queryColumn(field:"code"))), entity:cons!Items, fetchTotalCount:true())';
+  const src = 'if(true, ' + query + '.totalCount, 0)';
+  const hit = S.queryAt(src, 12, 12);
+  assert.equal(src.slice(hit.s, hit.e), query);
+  assert.deepEqual(hit.query.fields, ['code']);
+  assert.equal(hit.query.whole, true);
+  assert.deepEqual(S.queryAt(S.queryText(hit.query), 4, 4).query, hit.query);
+  for (const extra of ['custom: 1, ', '/* keep */ ', 'entity: cons!More, '])
+    assert.equal(S.queryAt(query.replace('query:', extra + 'query:'), 4, 4).query, undefined);
+  const r = 'a!queryRecordType(pagingInfo: a!pagingInfo(1,20), filters: a!queryFilter(field: recordType!Car.fields.cost, operator: ">", value: max(1, ri!cost)), recordType: recordType!Car).data';
+  const q = S.queryAt(r, 6, 6).query;
+  assert.equal(q.filters[0].value, 'max(1, ri!cost)');
+  assert.equal(q.ignoreEmpty, false);
+  assert.deepEqual(S.queryAt(S.queryText(q), 0, 0).query, q);
+});
+
+test('entity selection, filtering and grouped aggregation round trip', () => {
+  for (const measures of [[], [{fn:'MAX', field:'cost', alias:'highest'}]]) {
+    const q = {entity:true, type:'Items', fields:['code'], measures, filters:[{field:'code',op:'=',value:'"AB"'}], any:false, up:true, sort:measures.length ? 'highest' : 'code', batch:10};
+    const text = S.queryText(q);
+    assert.ok(text.includes(measures.length ? 'a!queryAggregationColumn(' : 'a!querySelection('));
+    assert.deepEqual(S.queryAt(text, 0, text.length).query, q);
+  }
+});

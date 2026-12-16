@@ -130,6 +130,43 @@ def application(g):
     return tag, create, next(x["uuid"] for x in app["made"] if x["kind"] == "group" and x["name"] == "Users")
 
 
+def entity_query(g, url):
+    tag, create, _ = application(g)
+    dt = create("datatype", fields=[dict(name="id", type="Integer", key=True), dict(name="code", type="Text")])
+    store = create("dataStore")
+    path = "studio/objects/" + store
+    api(g, "PUT", path, dict(version=1, lists=dict(entities=[dict(name="items", type=dt)])))
+    entity = api(g, "GET", path)["data"]["entities"][0]["uuid"]
+    create("constant", type="DataStoreEntity", value=[entity + "@" + store])
+    rule = create("rule", expression="1")
+    g.goto(url + "/suite/design/object/" + rule)
+    area = g.locator(".stage textarea")
+    area.fill("")
+    query = g.get_by_role("button", name="Query", exact=True)
+    dialog = g.locator("dialog[open]").last
+    query.click()
+    dialog.get_by_label("Query source").select_option("entity")
+    dialog.get_by_label("Entity constant").select_option(tag + "_constant")
+    dialog.get_by_role("button", name="Add measure").click()
+    dialog.get_by_role("button", name="Preview").click()
+    expect(dialog.locator(".qb-out")).to_contain_text("count1")
+    expect(dialog.locator(".qb-out td")).to_have_text("0")
+    dialog.get_by_role("button", name="Insert").click()
+    original = area.input_value()
+    assert original.startswith("a!queryEntity(")
+    query.click()
+    expect(dialog.get_by_label("Function of measure 1")).to_have_value("COUNT")
+    dialog.get_by_label("Rows to return").fill("3")
+    dialog.get_by_role("button", name="Cancel").click()
+    expect(area).to_have_value(original)
+    query.click()
+    dialog.get_by_label("Rows to return").fill("4")
+    dialog.get_by_role("button", name="Update").click()
+    assert "batchSize: 4" in area.input_value()
+    area.press("Control+z")
+    expect(area).to_have_value(original)
+
+
 def import_table(g, url):
     tag, create, _ = application(g)
     table = tag.lower() + "_stock"
@@ -494,6 +531,12 @@ def layout(g, url):
     ui.get_by_role("button", name="Front").click()
     g.keyboard.press("ArrowRight"); expect(g.get_by_role("dialog")).to_contain_text("2 / 2 Back")
     g.keyboard.press("Escape")
+    ui = preview(g, """a!formLayout(titleBar: a!headerTemplateImage(title: "Apply", image: a!webImage(source: "/suite/static/logo.svg", altText: "Logo")),
+      contents: {a!newsEntryLink("Announcement", 42), a!newsEntryLink("Missing", null),
+        a!webContentField(source: "javascript:bad"), a!webContentField(source: "/suite/tasks")})""")
+    expect(ui.get_by_alt_text("Logo")).to_be_visible()
+    expect(ui.get_by_role("link")).to_have_attribute("href", "/suite/news?entry=42")
+    expect(ui.locator("iframe")).to_have_count(0)
     ui = preview(g, """a!localVariables(local!x, {
       a!textField(label: "Unrelated", required: true, value: local!x, saveInto: local!x),
       a!linkField(links: a!submitLink(label: "Use default", validationGroup: "other", value: "Done", saveInto: local!x))})""")
@@ -515,6 +558,8 @@ def portal(g, url):
         contents: a!cardLayout(style: "NAVY_SCHEME", padding: "LESS",
         contents: {a!stampField(text: "Go", link: a!dynamicLink(saveInto: a!save(local!seen, true()))),
         a!headingField(text: "Opened", showWhen: local!seen),
+        a!newsEntryLink(label: "Internal", entry: 42),
+        a!webContentField(source: "https://example.org/map", altText: "Office map", height: "SHORT"),
         a!portalPageLink(label: "Find jobs", page: "results", parameters: a!map(q: "R&D + café", count: 41))})))'''
     api(g, "PUT", "studio/objects/" + face, dict(version=1, change=dict(expression=expr)))
     path = "studio/objects/" + create("portal", url=tag)
@@ -559,6 +604,12 @@ def portal(g, url):
         expect(visitor.get_by_label("Search")).to_have_value("C++")
         expect(visitor.get_by_text("Next 9")).to_be_visible()
         visitor.goto(url + "/suite/portal/" + tag + "/start")
+        expect(visitor.get_by_text("Internal", exact=True)).to_be_visible()
+        expect(visitor.locator('a[href*="news"]')).to_have_count(0)
+        frame = visitor.locator('iframe[title="Office map"]')
+        expect(frame).to_have_attribute("sandbox", "allow-scripts")
+        expect(frame).to_have_attribute("src", "https://example.org/map")
+        expect(frame).to_have_css("height", "200px")
         expect(visitor.locator(".portal .card-l")).to_have_css("padding", "8px")
         for viewport in [390, 1200]:
             visitor.set_viewport_size({"width": viewport, "height": 820})

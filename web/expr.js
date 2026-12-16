@@ -175,22 +175,34 @@ async function objectsMenu(_, use) {
 const OPS = { text: ['=', '<>', 'in', 'not in', 'starts with', 'includes', 'is null', 'not null'], other: ['=', '<>', '>', '>=', '<', '<=', 'between', 'in', 'not in', 'is null', 'not null'], bool: ['=', '<>', 'is null', 'not null'] };
 const opsFor = t => /text|string/i.test(t || '') ? OPS.text : /bool/i.test(t || '') ? OPS.bool : OPS.other;
 
-/** Builds an a!queryRecordType() call: a record type, its fields, filters, sorting and page size, with a preview. */
+/** Edit a record or data store entity query, with a live expression and optional preview. */
 export async function queryBuilder(ta, put) {
   const src = ta.value, start = ta.selectionStart, end = ta.selectionEnd;
   const hit = S.queryAt(src, start, end);
   if (hit && !hit.query) return toast('This query has custom code. Edit it in the expression editor.', 'bad');
-  const types = (await allNames()).filter(n => n.kind === 'recordType').sort((a, b) => a.name.localeCompare(b.name));
-  if (!types.length) return toast('There are no record types you can see.', 'bad');
-  const q = hit?.query || { type: types[0].name, measures: [], fields: [], filters: [], any: false, sort: '', up: true, batch: 25 };
-  const rt = () => types.find(t => t.name === q.type);
-  if (!rt()) return toast('This record type is unavailable.', 'bad');
+  const objects = (await allNames()).slice().sort((a, b) => a.name.localeCompare(b.name));
+  const records = objects.filter(n => n.kind === 'recordType');
+  const entities = objects.filter(n => n.entityFields).map(n => ({...n, fields:n.entityFields}));
+  if (!records.length && !entities.length) return toast('No record types or data store entity constants are available.', 'bad');
+  const q = hit?.query || { entity: !records.length, type: (records[0] || entities[0]).name, measures: [], fields: [], filters: [], any: false, sort: '', up: true, batch: 25 };
+  const types = () => q.entity ? entities : records;
+  const rt = () => types().find(t => t.name === q.type);
+  if (!rt()) return toast('This query source is unavailable.', 'bad');
+  const sorts = names => q.measures.length ? [...q.fields, ...q.measures.map(S.measureName)] : names;
+  const available = (rt().fields || []).map(f => f.name);
+  if ([...q.fields, ...q.measures.map(m => m.field), ...q.filters.map(f => f.field)].some(f => !available.includes(f))
+    || (q.sort && !sorts(available).includes(q.sort)) || q.filters.some(f => !opsFor(rt().fields.find(x => x.name === f.field).type).includes(f.op)))
+    return toast('Edit these fields or filters in the expression editor.', 'bad');
+  function changeType(type) {
+    Object.assign(q, {type, fields: [], measures: [], filters: [], sort: ''});
+    draw();
+  }
   const box = h('div', { class: 'qb' }), out = h('div', { class: 'qb-out' }), code = h('pre', { class: 'qb-code' });
   const text = () => S.queryText(q);
   const draw = () => {
     const fs = rt().fields || [], names = fs.map(f => f.name), opts = ['', ...names];
     const aggregate = q.measures.length > 0;
-    const sortNames = aggregate ? [...q.fields, ...q.measures.map((m, i) => m.fn.toLowerCase() + (i + 1))] : names;
+    const sortNames = sorts(names);
     if (!sortNames.includes(q.sort)) q.sort = '';
     const pick = h('div', { class: 'qb-fields' }, fs.map(f => h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: q.fields.includes(f.name), onchange: e => { q.fields = e.target.checked ? [...q.fields, f.name] : q.fields.filter(x => x !== f.name); aggregate ? draw() : show(); } }), f.name, h('span', { class: 'muted' }, ' ' + (f.type || '')))));
     const rows = q.filters.map((f, i) => {
@@ -201,10 +213,13 @@ export async function queryBuilder(ta, put) {
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove filter ${i + 1}`, onclick: () => { q.filters.splice(i, 1); draw(); } }, icon('trash')));
     });
     fill(box,
-      field('Record type', select(types.map(t => t.name), q.type, { onchange: e => { Object.assign(q, { type: e.target.value, fields: [], measures: [], filters: [], sort: '' }); draw(); } })),
+      records.length && entities.length ? field('Query source', select([['record','Record type'], ['entity','Data store entity']], q.entity ? 'entity' : 'record',
+        { onchange: e => { q.entity = e.target.value === 'entity'; changeType(types()[0].name); } })) : null,
+      field(q.entity ? 'Entity constant' : 'Record type', select(types().map(t => t.name), q.type, { onchange: e => changeType(e.target.value) })),
       h('h3', {}, aggregate ? 'Group by' : 'Fields'), h('p', { class: 'muted' }, aggregate ? 'Leave all unchecked for a single total.' : 'None ticked returns every field.'), pick,
       h('h3', {}, 'Measures'), q.measures.map((m, i) => h('div', { class: 'row' },
-        select([['COUNT','Count'], ['SUM','Sum'], ['AVG','Average']], m.fn, { 'aria-label': `Function of measure ${i + 1}`, onchange: e => { m.fn = e.target.value; draw(); } }),
+        select([['COUNT','Count'], ['SUM','Sum'], ['AVG','Average'], ['MIN','Minimum'], ['MAX','Maximum'], ['DISTINCT_COUNT','Distinct count']], m.fn, { 'aria-label': `Function of measure ${i + 1}`, onchange: e => { m.fn = e.target.value; draw(); } }),
+        m.alias && h('span', {}, m.alias),
         select(names, m.field, { 'aria-label': `Field of measure ${i + 1}`, onchange: e => { m.field = e.target.value; show(); } }),
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove measure ${i + 1}`, onclick: () => { q.measures.splice(i, 1); draw(); } }, icon('trash')))),
       h('button', { type: 'button', class: 'btn small', disabled: !names.length, onclick: () => { q.measures.push({ fn: 'COUNT', field: names[0] }); draw(); } }, 'Add measure'),
@@ -216,17 +231,22 @@ export async function queryBuilder(ta, put) {
       h('h3', {}, 'Expression'), code, h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn small', onclick: preview }, 'Preview')), out);
     show();
   };
-  const show = () => fill(code, text());
+  let revision = 0;
+  const show = () => { revision++; fill(code, text()); fill(out); };
   async function preview() {
+    const started = ++revision;
     fill(out, h('p', { class: 'muted' }, 'Running…'));
     try {
-      const r = await api('POST', 'studio/test', { expression: text() }), rows = Array.isArray(r.value) ? r.value : r.value == null ? [] : [r.value];
+      const r = await api('POST', 'studio/test', { expression: S.queryText({...q, whole:false}) }), rows = Array.isArray(r.value) ? r.value : r.value == null ? [] : [r.value];
+      if (started !== revision) return;
       const cols = !q.measures.length && q.fields.length ? q.fields : [...new Set(rows.flatMap(x => x && typeof x === 'object' ? Object.keys(x) : []))].slice(0, 12);
       const cell = v => v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
       fill(out, h('p', { class: 'muted' }, `${rows.length} row${rows.length === 1 ? '' : 's'}`), rows.length ? table(cols, rows.map(x => cols.map(c => cell(x?.[c] ?? x?.[Object.keys(x || {}).find(k => k.endsWith('.' + c) || k === c)])))) : null);
-    } catch (e) { fill(out, h('p', { class: 'notice bad' }, e.message)); }
+    } catch (e) { if (started === revision) fill(out, h('p', { class: 'notice bad' }, e.message)); }
   }
   // Close first so the textarea can take focus and record one native undo.
-  const d = dialog('Query records', [box], [['Cancel', () => {}], [hit ? 'Update' : 'Insert', () => { d.close(); put(hit?.s ?? start, hit?.e ?? end, text()); return false; }, 'primary']], 'big');
+  const d = dialog('Query records', [box], [['Cancel', () => {}], [hit ? 'Update' : 'Insert', () => {
+    if (ta.value !== src) { toast('The expression changed. Reopen Query.', 'bad'); return false; }
+    d.close(); put(hit?.s ?? start, hit?.e ?? end, text()); return false; }, 'primary']], 'big');
   draw();
 }
