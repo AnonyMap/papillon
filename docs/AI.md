@@ -33,7 +33,7 @@ serviceAccount:
   annotations: { eks.amazonaws.com/role-arn: "arn:aws-us-gov:iam::123456789012:role/papillon-bedrock" }
 ```
 
-The role needs `bedrock:InvokeModel` on the model or inference profile. Papillon keeps the role's temporary keys and fetches new ones five minutes before they expire. On EC2 without Kubernetes, the instance role works the same way (IMDSv2). Through a proxy, the STS and metadata addresses must stay reachable.
+The role needs `bedrock:InvokeModel` on the model or inference profile. Papillon keeps the role's temporary keys and fetches new ones five minutes before they expire. On EC2 without Kubernetes, the instance role works the same way (IMDSv2). The pods must be able to reach the credentials too: the Pod Identity agent at 169.254.170.23, or STS for IRSA. Allow them in the chart's NetworkPolicy egress rules and leave them out of any HTTP proxy.
 
 With the chart's NetworkPolicy egress rules on, allow the pods to reach the service. With Ansible, put the settings in `papillon_settings` and the key in `papillon_secrets` from the vault ([Other settings](ANSIBLE.md#other-settings)).
 
