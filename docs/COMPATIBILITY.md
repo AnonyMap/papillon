@@ -1,5 +1,7 @@
 # Compatibility with Appian
 
+Use `papillon check app.zip --json` before deployment. Each entry under `gaps` names the object, describes the unsupported feature in `message` and suggests a replacement in `advice`. Deployment inspection includes the suggestion in the warning.
+
 ## What has and hasn't been checked
 
 | Claim | Evidence |
@@ -43,11 +45,40 @@ The XML is the source of truth. Papillon stores each file as it arrived, and an 
 | Portal | Papillon's own format | yes, [public pages, navigation and typed URL inputs](OPERATIONS.md#build-a-public-website) run as a service account | yes |
 | AI skill | yes | no | no |
 
-**Plug-in stand-ins.** Appian plug-ins are Java, which Papillon doesn't run. Under **Admin console > Plug-ins**, an administrator gives a plug-in function an expression rule to run in its place, and a plug-in smart service a process model. The page lists the plug-ins that installed applications use without one. A function's inputs go to the rule's inputs in order, or by name. A step's inputs go to the model's process variables of the same names, the model must finish without waiting, and its variables become the step's results. Deployments and design guidance stop reporting a plug-in once it has a stand-in. This is Papillon's own design.
+**Plug-in stand-ins.** Papillon doesn't run Java plug-ins directly. Under **Admin console > Plug-ins**, an administrator gives a plug-in function an expression rule to run in its place, and a plug-in smart service a process model. The page lists the plug-ins that installed applications use without one. A function's inputs go to the rule's inputs in order, or by name. A step's inputs go to the model's process variables of the same names, the model must finish without waiting, and its variables become the step's results. Deployments and design guidance stop reporting a plug-in once it has a stand-in. This is Papillon's own design.
 
 **AI skills.** Appian's AI skill objects in a package are kept, not run. Papillon's own [AI skills](AI.md) cover the prompt builder's job: instructions and a prompt with inputs, a text or field answer, token counts and the model, called from a process's Call Integration step or a saveInto, like Appian's Execute Generative AI Skill smart service. The service is the administrator's choice: Anthropic, Amazon Bedrock or a self-hosted model.
 
-Plug-in functions that run: `regexmatch`, `regexfirstmatch`, `regexallmatches` and `regexreplaceall` from the Regular Expression Functions plug-in. Patterns use Java's syntax, including lookahead and back-references. A pattern that backtracks too much stops with an error. Flags are `i`, `m`, `s` and `x`, or `true` to ignore case. These were written from how applications call them, not checked against the plug-in.
+**Built-in AppMarket functions and steps.** These are independent implementations. Names and argument conventions vary across plug-in versions. Each entry below is written from how apps call it, not checked against the plug-in.
+
+| Family | Calls supported | Verification |
+|---|---|---|
+| [People Functions](https://appmarket.appian.com/listings/people-functions) | `getgroupbyname`, `getgroupnames`, `getusersingroup`, `getgroupmembers`, `getmembergroups`, `getparentsofgroups`, `getgroupsformemberuser`, `getgroupsforuser`, `doesgroupexist`, `isuseractive`, `isusersystemadministrator` | written from how apps call it, not checked against the plug-in |
+| [Content Tools](https://appmarket.appian.com/listings/content-tools) | `getdocumentsfromfolder`, `getdocumentinternalidsfromfolder`, `getsubfoldersfromfolder`, `finddocumentsbyname`, `findfoldersbyname` | written from how apps call it, not checked against the plug-in |
+| [Excel Tools](https://appmarket.appian.com/listings/excel-tools) | `readexcelcellbyname`, both sheet readers below, Import CSV to Database, Import Excel to Database, Merge Excel Documents | written from how apps call it, not checked against the plug-in |
+| [Personalization Utilities](https://appmarket.appian.com/listings/personalizationutilities) | `getusersby`, `getactiveusersby`, `getdeactivatedusersby`, `usersearch`, `getuserbyemail`, `isusernameavailablefornewaccount`, Deactivate Users, Reactivate Users | written from how apps call it, not checked against the plug-in |
+| Text utilities | `reversestring`, `striphtml` | written from how apps call it, not checked against the plug-in |
+| JSON utilities | `tojson`, `fromjson`, `validatejson`, `isvalidjson`, `jsonpath`, `jsonpathifexists` | written from how apps call it, not checked against the plug-in |
+| [Base64 Expressions](https://appmarket.appian.com/listings/base64-expressions) | `encodebase64string`, `decodebase64string`, `encodebase64`, `decodebase64`, `base64encode`, `base64decode`, `decodehexstring`, `hex2base64` | written from how apps call it, not checked against the plug-in |
+| Hash utilities | `sha256`, `sha512`, `hashvalue(text, algorithm)` with SHA-256 (default) or SHA-512 | written from how apps call it, not checked against the plug-in |
+
+Group membership uses the native group functions. Pass true as the second argument to get only direct members. `getparentsofgroups` lists direct containing groups. To search a folder and its descendants, use `finddocumentsbyname(ri!folder, "invoice", true)`. Matching ignores case and accepts partial names. Listings accept a folder and an optional recursive flag (default false). Searches visit up to 10,000 entries. Package objects use Viewer access, runtime folders use the owner check and individual documents use download permissions. Internal IDs are Papillon document IDs.
+
+Use `getusersby("email", "@example.org", 2)` or `usersearch({"username", "department"}, {1, 2}, {"ana", "Support"})`. Each field must match. Operator 1 tests equality and 2 tests for a substring. Fields are username, firstName, lastName, email and department. Results stop at 1,000 people. The account steps take Users and require an administrator running an administrator-saved model. They refuse administrator targets.
+
+JSON validation checks syntax only. JSONPath returns JSON text with the same limits as a!jsonPath. The third argument to jsonpathifexists is the fallback for no match. Text encoding is UTF-8. Digests are lowercase hexadecimal.
+
+**Excel Tools steps.** `readexcelcellbyname(ri!book, "Total")` resolves a single-cell workbook name. A1 addresses work too, as in `readexcelcellbyname(ri!book, "B3", "Sales")`.
+
+Import CSV to DB and Import Excel to DB (also ImportCSVtoDB and ImportExceltoDB) accept Document and a RecordType or DataStoreEntity. To choose an appdata TableName directly, use an administrator-saved model running as an administrator. Unmapped tables must meet Designer’s table import requirements. CSV is UTF-8 with comma separators. SheetNumber and StartRow count from zero. The first remaining row supplies column names unless Columns gives them explicitly. Inserts use the normal field conversion, history and recalculation paths. A duplicate key or bad row rolls back the batch. External data sources and custom formats are unsupported.
+
+MergeExcelDocuments accepts Documents, optional Name and optional Folder. NewDocument and MergedDocument reference the same output. It combines 2–16 workbooks, at most 64 sheets, in input order. Duplicate sheet names get numeric suffixes. Output contains cached values as text. Formulas, styles and macros are discarded.
+
+**Component plug-ins.** On an installed server use [Admin console > Plug-ins](OPERATIONS.md#plug-ins) to upload a ZIP following the [component manifest format](https://docs.appian.com/suite/help/25.2/reference-manifest.html). Papillon supports the input-only, input-output and event categories. For an input-output parameter named rating, write `a!starRating(maximum: 5, ratingValue: local!stars, ratingSaveInto: local!stars)`. The component receives rating and maximum. Its call to `Appian.Component.saveValue("rating", 4)` runs the usual save expression. A parameter named value also accepts value and saveInto. Event parameters accept a save expression under their own name.
+
+The bridge supports onNewValue, saveValue, setValidations, setHeight and getAllowedDomains (empty). Saves carry plain JSON up to 64 KiB. The frame reloads on redraw, so keep state in interface variables. Validation messages are client-side hints. Validate important values in the application. Use bundled scripts and styles with quoted relative paths, data images and no external dependencies. Multiple versions of one rule in a ZIP, remote services, modules with relative imports, localization bundles and the full SDK are unsupported. The [test fixture](../tests/stars) is Papillon’s own. No Appian component was used for verification.
+
+Regular expression functions include `regexmatch`, `regexfirstmatch`, `regexallmatches` and `regexreplaceall` from the Regular Expression Functions plug-in. Patterns use Java's syntax, including lookahead and back-references. A pattern that backtracks too much stops with an error. Flags are `i`, `m`, `s` and `x`, or `true` to ignore case. These were written from how applications call them, not checked against the plug-in.
 
 **Excel readers.** Upload an .xlsx file or use a readable Document constant. `readexcelsheet(excelDocument: ri!book, sheetNumber: 0, startRow: 1).result` skips the first row. Sheets and startRow count from zero. A sheet name also works. Each row contains a `values` list of text with nulls for missing cells. The unpaged result includes `success: true`. Invalid input raises an expression error.
 
@@ -66,6 +97,12 @@ A related process may also generate or move a document into an existing runtime 
 
 **Remove group members** removes direct users or nested groups from one group. Members of a nested group stay in that group. An administrator can attach or detach a subgroup that includes administrators. This changes inherited access but leaves direct memberships and sign-in groups intact. Adding a subgroup requires an existing group that does not already contain the target. A step can remove a direct membership left by an absent account. Adding a user still requires an account. Membership rules still apply. Save `ac!Warning` for a message naming people retained by a rule, or `ac!StillMembers` for the User list. This includes rules on nested groups that remain attached. No matches give a null warning and an empty list. The process must be saved and run by an administrator. The step uses Papillon’s own ID `papillon.remove-group-members` and the `UsersAndGroups` and `Group` inputs seen in Add Members to Group exports. We have no export of the removal step to check its Appian ID or input names.
 
+## Nested entity queries
+
+In `a!queryEntity`, group or aggregate a scalar field such as `garage.site.city` or `garage.site.bays`. Use distinct aliases when two paths end with the same field name. Aggregation through a list is refused because one parent could contribute several values.
+
+When a filter crosses a list, `<>` and `not in` require that no child match. Use `is null` to find parents with no non-null child value, including missing or empty lists. A positive filter matches once per parent, even if several children qualify.
+
 ## Stored procedures
 
 Publish a PostgreSQL routine in `appdata` and list its lowercase name in `custom.properties` on every node. Restart the nodes. Both settings default to empty. Use comma-separated names. Restrict the lists to routines suitable for all designers and callers of their screens. They use the Papillon database account and bypass record rules. Review permissions, side effects and any SQL inside each routine.
@@ -75,7 +112,7 @@ procedures.query=lookup_customer
 procedures.save=change_address
 ```
 
-Use the literal routine name in a direct call, and supply each named input exactly once. Inputs are bound in catalog order. The data source is `jdbc/Papillon` (alias `appdata`). Query calls take stable or immutable functions only. PostgreSQL doesn't enforce that a stable function only reads: one can call a volatile function that writes, and it runs as Papillon's database account, outside record security. Allow only routines you have reviewed, and review them again when a database script changes them, because query calls run whenever a screen is shown, including on public portals. Expect a map with `success`, `results` (one list of up to 10,000 rows inside a list), and `parameters`, or `success: false` and `error`.
+Use the literal routine name in a direct call, and supply each named input exactly once. Input names ignore case and bind in catalog order. Database failures leave the reason in server.log and give the caller a generic error. The data source is `jdbc/Papillon` (alias `appdata`). Query calls take stable or immutable functions only. PostgreSQL doesn't enforce that a stable function only reads: one can call a volatile function that writes, and it runs as Papillon's database account, outside record security. Allow only routines you have reviewed, and review them again when a database script changes them, because query calls run whenever a screen is shown, including on public portals. Expect a map with `success`, `results` (one list of up to 10,000 rows inside a list), and `parameters`, or `success: false` and `error`.
 
 ```text
 a!executeStoredProcedureForQuery(
@@ -90,12 +127,15 @@ Use unique, non-variadic routines. Inputs support standard integer and floating-
 
 ## Expression helpers
 
+- For an assignment picker, `a!groupMembers(group: ri!team, pagingInfo: a!pagingInfo(1, 25))` returns a subset with `data` and `totalCount`. Omit paging for the full list. Users sort by username before groups sorted by ID. Custom sorts are unsupported.
+- `displayvalue({2,3,1}, {1,2}, {"Open","Closed"}, "Deleted")` returns Closed, Deleted, Open in selection order. A scalar key gives a scalar answer.
+
 - `a!jsonPath(value, expression)` returns JSON text. A single child keeps JSON quoting, while a wildcard or filter produces an array. Supports RFC 9535 paths through serde_json_path, with a 1 MiB input limit, 512-byte path limit and restrictions on recursive scans, unions and nesting.
 - `xpathdocument(docId, expression, prefix)` uses the download permission check and PostgreSQL XPath 1.0 on uploaded UTF-8 XML up to 16 MiB. Returns the XPath string value. `xpathsnippet` returns a text list from inline XML. No URL fetching. The prefix for a default namespace is `ns` unless specified. DTDs are refused.
 - `a!isPageWidth` uses the browser viewport at screen open, then follows the screen container as it resizes. Outside a screen it returns false. `a!isNativeMobile()` is false in Papillon’s web client.
-- `gcd`, `lcm`, `factdouble`, `sqrtpi`, `multinomial`, `isnegativeinfinity` and `ispositiveinfinity` support numeric expressions. `a!distanceBetween` estimates metres on a sphere of radius 6,371 km.
-- `a!userRecordIdentifier` returns User identifiers keyed by username. `supervisor` reads the assigned manager. `a!documentFolderForRecordType` gives a virtual folder for a readable type with a Document field. Moving an upload there requires Editor access and ordinary upload ownership checks.
-- `a!recordFilterChoices` and `a!httpFormPart` construct named values. For multipart HTTP requests, use the integration designer’s existing parts editor. Passing the constructed list as a body is pending.
+- `gcd`, `lcm`, `factdouble`, `sqrtpi`, `multinomial`, `isnegativeinfinity` and `ispositiveinfinity` support numeric expressions. GCD, LCM and multinomial return integers. Fractional inputs to multinomial and factdouble truncate toward zero after checking for negative numbers. `a!distanceBetween` estimates metres on a sphere of radius 6,371 km.
+- `a!userRecordIdentifier` returns User identifiers keyed by username. Pass the returned recordType and identifier to `a!queryRecordByIdentifier` or `a!urlForRecord`. The built-in summary exposes username, firstName and lastName. Use `a!userRecordLink(label: "Owner", user: ri!owner)` in a signed-in screen. `supervisor` reads the assigned manager. `a!documentFolderForRecordType` gives a virtual folder for a readable type with a Document field. Moving an upload there requires Editor access and ordinary upload ownership checks.
+- `a!recordFilterChoices` and `a!httpFormPart` construct named values. The [multipart Body expression](OPERATIONS.md#oauth-2-and-multipart-integrations) accepts one part or a list.
 
 ## Interface media and actions
 

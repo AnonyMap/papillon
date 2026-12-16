@@ -28,16 +28,15 @@ Order within a section is roughly by value.
 
 ## Data
 
+- [ ] Excel imports with custom mappings and formats, plus merges preserving styles and formulas
 - [ ] Offline review of legacy embedded values before upgrading. [Schema 6](ARCHITECTURE.md#records) reports conversion counts, but separators inside old text can look like extra fields or list items.
 - [ ] Custom fields with indirect clock dependencies and SQL filtering, ordering and aggregation on fields calculated at read time
 - [ ] Record sources using a service, batch synchronization or another system. Live expression rules can supply read-only pages
 - [ ] Other databases as data sources (MySQL, Oracle, SQL Server)
-- [ ] Top-level list columns and dotted aggregation fields in `a!queryEntity`. Embedded lists support filtering, sorting and selection.
+- [ ] Top-level list columns and aggregation through lists in `a!queryEntity`. Dotted scalar fields support grouping and measures.
 - [ ] Overloaded procedures, cursor results and additional parameter types beyond the [PostgreSQL subset](COMPATIBILITY.md#stored-procedures)
 
 ## Expressions
-
-- [ ] Send multipart integration bodies built with `a!httpFormPart`.
 
 - [ ] Less common functions in other packages. Run `papillon check app.zip --json` and look under `gaps`. The bundled examples have no known function gaps
 - [ ] Excel display formats, encrypted files and legacy .xls workbooks. The built-in readers currently accept .xlsx
@@ -56,13 +55,12 @@ Order within a section is roughly by value.
 ## Designer
 
 - [ ] Detect slow expressions beyond queries in loops. Monitor already flags unused rule inputs and local variables
-- [ ] Appian's plug-ins view. It is greyed out under New
 - [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian portal export compatibility remains unverified. Compare Northline and the Common Ground portal and dashboard in a real environment, including billboard heading sizes, KPI icons, custom chart colors and CSS profile references.
 - [ ] Verify CSS profile references in real Appian exports. Papillon supports named profiles with a subset of CSS properties
 
 ## AI
 
-- [ ] [AI skills](AI.md): PDFs for OpenAI-compatible services, streaming answers, Bedrock with instance roles or workload identity, and Appian's AI skill objects from packages
+- [ ] [AI skills](AI.md#plan): Appian's AI skill objects and the Execute Generative AI Skill smart service from packages, Azure and Google Cloud identities, streaming answers, more Designer help, and asking about records in words
 
 ## Case management
 

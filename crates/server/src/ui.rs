@@ -92,6 +92,12 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
             out.title = rt.name.clone();
             out.expr = list_expr(&rt);
         }
+        "record" if src["type"] == "papillon-user" => {
+            let user = h.user_record(&Value::from_json(&src["id"]).to_text())?.context("Unknown user")?;
+            out.title = user.field("username").unwrap().to_text();
+            env.set("rv", "record", user);
+            out.expr = r#"a!textField(label: "Name", value: trim(rv!record.firstName & " " & rv!record.lastName), readOnly: true)"#.into();
+        }
         "record" => {
             let rt = h.reg.get(s(src, "type")).filter(|o| o.kind == "recordType").context("There is no such record type")?;
             let t = records::Table::shape(&h.reg, &h.readable_record(&Value::obj("recordType", &rt.uuid))?)?;
@@ -399,6 +405,18 @@ fn problems(v: &Value, group: &str, out: &mut Vec<J>) {
 /// Reads a browser value as the component's type, refusing choices that weren't offered.
 fn incoming(h: &PHost, c: &Value, v: &J) -> Result<Value> {
     let k = kind(c);
+    if k == "pluginField" {
+        // Never turn plug-in JSON into typed document references or UI nodes.
+        fn plain(v:&J) -> bool {
+            match v {
+                J::Array(a) => a.iter().all(plain),
+                J::Object(m) => m.iter().all(|(key,v)| !key.starts_with(['#','$']) && plain(v)),
+                _ => true,
+            }
+        }
+        if !plain(v) || v.to_string().len()>65536 { bail!("Invalid component value") }
+        return Ok(Value::from_json(v))
+    }
     if k == "orgChartField" {
         return ["ancestors", "reports"].iter().filter_map(|key| c.field(key)).flat_map(Value::items)
             .find(|p| matches!(p, Value::Obj(o) if v.as_str() == Some(&o.id))).context("Choose someone on this chart")
@@ -497,6 +515,9 @@ fn vars(h: &PHost, ctx: &Ctx, src: &J) -> J {
 }
 /// Views and actions around a record or record list, limited to what this person may use.
 fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> Result<J> {
+    if src["kind"] == "record" && src["type"] == "papillon-user" {
+        return Ok(json!({"views": [], "actions": []}))
+    }
     let rt = match s(src, "kind") {
         "record" => h.reg.get(s(src, "type")),
         "page" => h.reg.named_site(s(src, "site")).and_then(|o| pages(h, &o.data["pages"]).into_iter().find(|p| p["url"] == src["page"])).and_then(|p| h.reg.get(p["target"].as_str()?)),
@@ -592,7 +613,12 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         let check = (button || submit) && c.field("validate").filter(|v| !v.is_null()).map_or(submit || !group.is_empty(), Value::truthy);
         if check { let mut p = vec![]; problems(&tree, &group, &mut p); if !p.is_empty() { return Ok(json!({ "problems": p })) } }
         let v = incoming(h, &c, &ev["value"])?;
+        let target;
         let which = match kind(&c).as_str() {
+            "pluginField" => {
+                target = format!("#save:{}",s(ev,"parameter"));
+                target.as_str()
+            }
             "gridField" => "selectionSaveInto",
             "hierarchyBrowserFieldColumns" if ev["value"]["select"] == true => "selectionSaveInto",
             "hierarchyBrowserFieldColumns" | "hierarchyBrowserFieldTree" => "pathSaveInto",

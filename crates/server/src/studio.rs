@@ -109,6 +109,7 @@ fn detail(h: &PHost, o: &Obj) -> Result<J> {
 pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp> {
     let js = |j: J| Ok(Resp::json(j));
     match (r.method.as_str(), seg) {
+        ("GET", ["plugins"]) => js(crate::components::list(&mut app.pool.get()?)?),
         ("GET", ["css-profiles"]) => js(crate::admin::profiles(&mut app.pool.get()?)?),
         ("GET", ["catalog"]) => js(json!({
             "functions": functions::names(), "components": eval::COMPONENTS, "builders": eval::BUILDERS.iter().map(|b| json!({ "name": b.0, "params": b.1 })).collect::<Vec<_>>(),
@@ -178,10 +179,12 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let j = r.json()?;
             if !u.designer() { return deny(403, "Only designers can draft expressions") }
             if !crate::ai::enabled(&app.cfg) { return deny(409, "AI is turned off. An administrator can set it up with the ai.* settings") }
-            let want = j["prompt"].as_str().unwrap_or("").trim().to_string();
-            if want.is_empty() || want.len() > 4000 { return deny(400, "Describe what the expression should do, in up to 4,000 characters") }
+            let explain = j["mode"] == "explain";
+            let want = if explain { "Explain it.".to_string() } else { j["prompt"].as_str().unwrap_or("").trim().to_string() };
+            if want.is_empty() || want.chars().count() > 4000 { return deny(400, "Describe what the expression should do, in up to 4,000 characters") }
             let current = j["current"].as_str().unwrap_or("");
             if current.len() > 20000 { return deny(400, "The current expression is too long to send") }
+            if explain && current.trim().is_empty() { return deny(400, "There is nothing to explain yet") }
             let kind = if j["kind"] == "interface" { "an interface (a!... components, laid out with a!localVariables where state is needed)" } else { "an expression" };
             // Names the designer can see, so the draft can use the application's own rules and records
             let names: Vec<String> = tx(app, u, |h| Ok(h.reg.all().filter(|o| matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "recordType" | "integration") && level_of(h, o) >= Level::Viewer).take(300).map(|o| {
@@ -190,12 +193,14 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                     else { o.data["params"].as_array().into_iter().flatten().filter_map(|f| f["name"].as_str()).collect::<Vec<_>>().join(", ") };
                 format!("{p}{} ({extra})", o.name) }).collect()))?;
             let system = format!("You write expressions for Papillon, which runs Appian SAIL expressions: a! functions and components, rule!, cons!, recordType! references, local!, ri! and fv! variables. Write {kind}. Answer with the expression only: no explanation, no Markdown fences. Use only functions that exist in Appian. Never invent rules, constants or record types: use only these, if any fit:\n{}", names.join("\n"));
-            let prompt = if current.trim().is_empty() { want.clone() } else { format!("The current expression:\n{current}\n\nChange it: {want}") };
+            let system = if explain { format!("You explain Papillon expressions, which are Appian SAIL expressions, to the designer who is working on one. In plain words and a few short paragraphs or a list: what it does, what each part is for, and anything that looks wrong or fragile (null handling, paging, performance, a save that can't work). Don't rewrite it. These are the objects the designer can see:\n{}", names.join("\n")) } else { system };
+            let prompt = if explain { format!("The expression:\n{current}") } else if current.trim().is_empty() { want.clone() } else { format!("The current expression:\n{current}\n\nChange it: {want}") };
             let ask = crate::ai::Ask { system, prompt, fields: vec![], max_tokens: 4096, docs: vec![] };
-            match crate::ai::metered(app, &u.username, "Designer draft", &ask) {
-                Err((title, m)) => deny(429, format!("{title}. {m}")),
+            match crate::ai::metered(app, &u.username, if explain { "Designer explanation" } else { "Designer draft" }, &ask) {
+                Err((title, m)) => deny(if title == "Too many AI requests" || title == "The AI service is busy" { 429 } else { 503 }, format!("{title}. {m}")),
                 Ok(Err(e)) => deny(502, format!("The AI service couldn't answer: {e}")),
                 Ok(Ok(a)) => {
+                    if explain { return js(json!({ "explanation": a.text.trim(), "model": a.model, "inputTokens": a.input_tokens, "outputTokens": a.output_tokens })) }
                     let mut x = a.text.trim();
                     if let Some(rest) = x.strip_prefix("```") { x = rest.split_once('\n').map_or(rest, |(_, b)| b); x = x.trim_end().trim_end_matches("```").trim() }
                     let error = papillon_expr::parse(x).err().map(|e| json!({ "message": e.message, "at": e.span }));
@@ -438,7 +443,7 @@ fn check_name(h: &PHost, kind: &str, name: &str, uuid: &str) -> Result<()> {
 
 // Discover the structure again at creation. Never accept a submitted column mapping
 // as the database definition, or run the usual add-missing-columns path on import.
-fn table_fields(h: &PHost, name: &str, lock: bool) -> Result<J> {
+pub(crate) fn table_fields(h: &PHost, name: &str, lock: bool) -> Result<J> {
     if !h.user.admin() { return deny(403, "Only administrators can browse database tables") }
     let supported = |s: &str| !s.is_empty() && s.len() <= 63 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
     if !supported(name) { bail!("Use a table with a lowercase name containing letters, digits and underscores") }

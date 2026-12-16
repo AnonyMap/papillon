@@ -291,6 +291,15 @@ with sync_playwright() as p:
     phone = person("ana", width=390, height=844); phone.get_by_role("link", name="Equipment").click(); expect(phone.locator("table")).to_be_visible()
     assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"), "the page is wider than a phone"; shot(phone, "phone"); done("it fits a phone")
 
+    from star_plugin import stars
+    installer = person("admin")
+    installer.goto(URL + "/suite/admin/plugins")
+    installer.get_by_role("button", name="Upload component").click()
+    installer.get_by_label("Component ZIP").set_input_files({"name":"stars.zip", "mimeType":"application/zip", "buffer":stars()})
+    installer.get_by_role("button", name="Upload", exact=True).click()
+    expect(installer.get_by_role("cell", name="starrating")).to_be_visible()
+    installer.close()
+    done("administrator uploads a component")
     dee = person("dee", width=1500); dee.get_by_role("link", name="Designer").click(); expect(dee.get_by_role("link", name="Equipment Requests")).to_be_visible(); studio(dee, URL, TAG, shot, done); [problems.remove("dee: Failed to load resource: the server responded with a status of 400 (Bad Request)") for _ in range(2)]  # The two mistakes typed on purpose
 
     # Two people with one object open: each sees the other, and a newer version is announced before more work is lost

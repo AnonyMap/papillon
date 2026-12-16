@@ -249,13 +249,30 @@ const V = {
       const k = select([['function', 'Function: runs an expression rule'], ['step', 'Smart service: runs a process model']], kind), n = input(name), t = h('span');
       const targets = () => fill(t, select(k.value === 'function' ? d.rules.map(r => [r.uuid, r.name]) : d.models.map(m => [m.uuid, m.name]), '', { 'aria-label': 'Stand-in' }));
       k.onchange = targets; targets();
-      dialog('Add a stand-in', [h('p', {}, 'Papillon can’t run Appian plug-ins, which are written in Java. A stand-in is something you build here that does the same job, so applications that use the plug-in run unchanged.'),
+      dialog('Add a stand-in', [h('p', {}, 'Papillon can’t run Java plug-ins directly. A stand-in is something you build here that does the same job, so applications that use the plug-in run unchanged.'),
         field('Plug-in', k), field('Function name or step type', n, 'As the application uses it, for example regexsearch or Acme.SendText'),
         field('Runs', t, k.value === 'function' ? 'The function’s inputs go to the rule’s inputs in order.' : 'The step’s inputs go to process variables with the same names, and its outputs are read from them. The model has to finish without waiting.')],
         [['Add', async () => { const s = t.querySelector('select'); if (!s?.value) { toast('There is nothing to choose. Make the rule or process model first'); return false; } await api('POST', 'admin/plugins', { kind: k.value, name: n.value, target: s.value }); toast('Stand-in added'); reload(); }, 'primary']]);
     };
     const remove = async x => { if (await confirmBox(`Remove the stand-in for ${x.name}?`, 'Applications that use it stop where they call it.', 'Remove')) { await api('DELETE', 'admin/plugins/' + enc(x.name)); reload(); } };
-    return [head('Plug-ins', 'Appian plug-ins are Java, which Papillon doesn’t run. Give a plug-in function or smart service a stand-in built in Papillon, and applications that call it work as they are.', btn('Add stand-in', () => add(), 'primary')),
+    const catalog = await api('GET', 'studio/plugins');
+    const upload = () => {
+      const file = h('input', { type: 'file', accept: '.zip' });
+      dialog('Upload component', [field('Component ZIP', file), h('p', {}, 'Use a trusted package. The component can read its inputs. Matching rule names will be replaced.')],
+        [['Upload', async () => {
+          if (!file.files.length) { toast('Choose a ZIP'); return false; }
+          const body = new FormData(); body.append('file', file.files[0]);
+          await api('POST', 'admin/plugins/components', body); reload();
+        }, 'primary']]);
+    };
+    const uninstall = async name => {
+      if (!await confirmBox('Remove ' + name + '?', 'Interfaces using this component will stop working.', 'Remove')) return;
+      await api('DELETE', 'admin/plugins/components/' + enc(name)); reload();
+    };
+    return [head('Plug-ins', 'Upload a component or give a Java function or smart service a stand-in.', btn('Upload component', upload, 'primary'), btn('Add stand-in', () => add())),
+      h('h2', {}, 'Components'),
+      table(['Rule', 'Version', 'Parameters', ''], catalog.components.map(x => [x.name, x.version, Object.keys(x.parameters).join(', '), btn('Remove', () => uninstall(x.name))]), 'No uploaded components.'),
+      h('h2', {}, 'Stand-ins'),
       table(['Plug-in', 'Kind', 'Stand-in', 'Added', ''], d.standins.map(x => [h('code', {}, x.name), kinds[x.kind], x.targetName || h('span', { class: 'down' }, 'Missing. Choose another'), `${ago(x.at)} by ${x.by}`, btn('Remove', () => remove(x))]), 'No stand-ins yet.'),
       h('section', { class: 'block' }, h('h2', {}, 'Used by applications here, without a stand-in'),
         d.needed.length ? table(['Plug-in', 'Kind', 'Used by', ''], d.needed.map(x => [h('code', {}, x.name), kinds[x.kind], x.usedBy.slice(0, 3).join(', ') + (x.usedBy.length > 3 ? ` and ${x.usedBy.length - 3} more` : ''), btn('Add stand-in', () => add(x.kind, x.name))]))

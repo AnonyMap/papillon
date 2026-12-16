@@ -16,8 +16,40 @@ mode = {"refuse": False, "status": 200}
 class Fake(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
+    def send(self, code, data, kind="application/json"):
+        data = data if isinstance(data, bytes) else json.dumps(data).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    # The platform's AWS credentials: container (EKS Pod Identity, ECS) and the EC2 instance metadata service
+    def do_GET(self):
+        seen.append((self.path, dict(self.headers), None))
+        keys = lambda who: {"AccessKeyId": "AKID" + who, "SecretAccessKey": "s3cret", "Token": who.lower() + "-session", "Expiration": "2099-01-01T00:00:00Z"}
+        if self.path == "/creds" and self.headers.get("authorization") == "pod-token": return self.send(200, keys("POD"))
+        if self.headers.get("x-aws-ec2-metadata-token") == "imds-token":
+            if self.path == "/imds/latest/meta-data/iam/security-credentials/": return self.send(200, b"papillon-node\n", "text/plain")
+            if self.path == "/imds/latest/meta-data/iam/security-credentials/papillon-node": return self.send(200, keys("EC2"))
+        self.send(404, {})
+
+    def do_PUT(self):
+        seen.append((self.path, dict(self.headers), None))
+        if self.path == "/imds/latest/api/token" and self.headers.get("x-aws-ec2-metadata-token-ttl-seconds"): return self.send(200, b"imds-token", "text/plain")
+        self.send(404, {})
+
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path.startswith("/sts"):
+            from urllib.parse import parse_qs
+            form = {k: v[0] for k, v in parse_qs(raw.decode()).items()}
+            seen.append((self.path, dict(self.headers), form))
+            if form.get("WebIdentityToken") != "k8s-token" or self.path != "/sts": return self.send(403, b"<Error/>", "text/xml")
+            return self.send(200, b"""<AssumeRoleWithWebIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleWithWebIdentityResult>
+<Credentials><AccessKeyId>AKIDIRSA</AccessKeyId><SecretAccessKey>s3cret</SecretAccessKey><SessionToken>irsa-session</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials>
+</AssumeRoleWithWebIdentityResult></AssumeRoleWithWebIdentityResponse>""", "text/xml")
+        body = json.loads(raw)
         seen.append((self.path, dict(self.headers), body))
         if mode["status"] != 200:
             out = {"error": {"message": "model not found"}}
@@ -104,8 +136,23 @@ with tempfile.TemporaryDirectory() as home, http.server.HTTPServer(("127.0.0.1",
     check("addresses with passwords are refused", r.returncode != 0 and "user name or password" in r.stderr and "pw" not in r.stderr, r.stderr)
     r = ai(PAPILLON_AI_PROVIDER="bedrock", PAPILLON_AI_URL=base, PAPILLON_AI_REGION="us-east-1", PAPILLON_AI_MODEL="m", PAPILLON_AI_API_KEY="bedrock-api-key")
     check("bedrock: API key as a bearer token", seen and seen[0][1].get("authorization") == "Bearer bedrock-api-key", seen)
-    r = ai(PAPILLON_AI_PROVIDER="bedrock", PAPILLON_AI_REGION="us-east-1", PAPILLON_AI_MODEL="m")
-    check("bedrock: credentials are required", r.returncode != 0 and "ai.aws-access-key" in r.stderr, r.stderr)
+    bedrock = dict(PAPILLON_AI_PROVIDER="bedrock", PAPILLON_AI_URL=base, PAPILLON_AI_REGION="us-east-1", PAPILLON_AI_MODEL="m")
+    r = ai(**bedrock, AWS_EC2_METADATA_SERVICE_ENDPOINT=base + "/nothing")
+    check("bedrock: without keys or a role, says what to set", r.returncode != 0 and "ai.aws-access-key" in r.stderr and "EKS Pod Identity" in r.stderr, r.stderr)
+    r = ai(**bedrock, PAPILLON_AI_AWS_ACCESS_KEY="AKIDTEST")
+    check("bedrock: an access key needs its secret", r.returncode != 0 and "ai.aws-secret-key" in r.stderr, r.stderr)
+    signed = lambda who, token: (lambda h: h.get("authorization", "").startswith(f"AWS4-HMAC-SHA256 Credential={who}/") and h.get("x-amz-security-token") == token)([x for x in seen if x[0].endswith("/converse")][0][1]) if any(x[0].endswith("/converse") for x in seen) else False
+    r = ai(**bedrock, AWS_CONTAINER_CREDENTIALS_FULL_URI=base + "/creds", AWS_CONTAINER_AUTHORIZATION_TOKEN="pod-token")
+    check("bedrock: EKS Pod Identity credentials", r.returncode == 0 and signed("AKIDPOD", "pod-session"), (r.stderr, seen))
+    with tempfile.NamedTemporaryFile("w", suffix=".jwt") as jwt:
+        jwt.write("k8s-token\n"); jwt.flush()
+        r = ai(**bedrock, AWS_WEB_IDENTITY_TOKEN_FILE=jwt.name, AWS_ROLE_ARN="arn:aws:iam::123456789012:role/papillon", AWS_ENDPOINT_URL_STS=base + "/sts")
+        sts = [x[2] for x in seen if x[0] == "/sts"]
+        check("bedrock: IRSA web identity through STS", r.returncode == 0 and signed("AKIDIRSA", "irsa-session") and sts and sts[0]["RoleArn"] == "arn:aws:iam::123456789012:role/papillon" and sts[0]["Action"] == "AssumeRoleWithWebIdentity", (r.stderr, sts))
+        r = ai(**bedrock, AWS_WEB_IDENTITY_TOKEN_FILE=jwt.name, AWS_ROLE_ARN="arn:aws:iam::123456789012:role/other", AWS_ENDPOINT_URL_STS=base + "/sts-refuses")
+        check("bedrock: a refused web identity says what to check", r.returncode != 0 and "AWS_ROLE_ARN" in r.stderr, r.stderr)
+    r = ai(**bedrock, AWS_EC2_METADATA_SERVICE_ENDPOINT=base + "/imds")
+    check("bedrock: EC2 instance role through IMDSv2", r.returncode == 0 and signed("AKIDEC2", "ec2-session"), (r.stderr, [x[0] for x in seen]))
 
     # OpenAI-compatible, as served by vLLM or Ollama
     r = ai("Say ready", PAPILLON_AI_PROVIDER="openai", PAPILLON_AI_URL=base + "/v1/", PAPILLON_AI_MODEL="llama-4")

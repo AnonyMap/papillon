@@ -20,6 +20,9 @@ fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
 fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 
 
+/// Names the host answers itself, which an uploaded component must not take. host_system_names_are_listed checks it.
+pub const SYSTEM_NAMES: &[&str] = &["a!documentfolderforrecordtype", "a!doesgroupexist", "a!groupmembers", "a!groupsbyname", "a!groupsforuser", "a!isusermemberofgroup", "a!urlforportal", "a!urlforrecord", "a!urlforsite", "a!urlfortask", "a!userrecordidentifier", "document", "doesgroupexist", "finddocumentsbyname", "findfoldersbyname", "folder", "getactiveusersby", "getdeactivatedusersby", "getdistinctusers", "getdocumentinternalidsfromfolder", "getdocumentsfromfolder", "getgroupbyname", "getgroupmembers", "getgroupnames", "getgroupsformemberuser", "getgroupsforuser", "getmembergroups", "getparentsofgroups", "getsubfoldersfromfolder", "getuserbyemail", "getusersby", "getusersingroup", "group", "isuseractive", "isusermemberofgroup", "isusernameavailablefornewaccount", "isusernametaken", "isusersystemadministrator", "readexcelcellbyname", "readexcelsheet", "readexcelsheetpaging", "supervisor", "topeople", "user", "usersearch", "xpathdocument", "xpathsnippet"];
+
 pub struct PHost<'a> { pub app: &'a App, pub c: Rc<RefCell<Conn>>, pub reg: Arc<Registry>, pub current: Arc<Registry>, pub user: User, pub pid: Cell<i64>, pub portal_screen: RefCell<Option<String>>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, in_source: Cell<bool>, calendar: RefCell<std::collections::HashMap<String, Arc<Calendar>>> }
 impl<'a> PHost<'a> {
     pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: Rc::new(RefCell::new(c)), current: reg.clone(), reg, user, pid: Cell::new(0), portal_screen: RefCell::new(None), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), in_source: Cell::new(false), calendar: Default::default() }) }
@@ -84,6 +87,11 @@ impl<'a> PHost<'a> {
     /// The table behind a record type, after checking this person may use it.
     pub fn record_table(&self, v: &Value) -> R<Table> {
         Table::record(&self.reg, &self.readable_record(v)?)
+    }
+    pub(crate) fn user_record(&self, username: &str) -> R<Option<Value>> {
+        let row = self.c.borrow_mut().query_opt("select username,first_name,last_name from pp_user where lower(username)=lower($1)", &[&username]).map_err(records::db)?;
+        Ok(row.map(|r| Value::map(["username","firstName","lastName"].iter().enumerate()
+            .map(|(i,k)| (k.to_string(), Value::text(r.get::<_,String>(i)))).collect())))
     }
     pub fn readable_record(&self, v: &Value) -> R<Obj> {
         let id = if let Value::Obj(o) = v { o.id.clone() } else { v.to_text() };
@@ -224,7 +232,7 @@ impl<'a> PHost<'a> {
         if let Some(t) = d["config"]["contentType"].as_str().filter(|t| !t.is_empty()) { if r.header("Content-Type").is_none() && method != "GET" { r = r.set("Content-Type", t) } }
         let res = if matches!(method.as_str(), "GET" | "HEAD") { r.call() }
         else if multipart {
-            let (content_type, data) = crate::multipart::encode(self, &pairs("parts"), ev).map_err(x)?;
+            let (content_type, data) = crate::multipart::encode(self, &pairs("parts"), &d["config"]["body"], ev).map_err(x)?;
             r.set("Content-Type", &content_type).send_bytes(&data)
         } else if body.is_empty() { r.call() } else { r.send_string(&if let Value::Text(t) = &body { t.to_string() } else { body.to_plain_json().to_string() }) };
         let map = |v: Vec<(&str, Value)>| Value::map(v.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
@@ -256,18 +264,23 @@ impl<'a> PHost<'a> {
         if !crate::ai::enabled(cfg) { return fail("AI is turned off", "An administrator can set it up with the ai.* settings".into()) }
         let fields = d["config"]["fields"].as_array().into_iter().flatten().filter(|f| !f["name"].as_str().unwrap_or("").trim().is_empty()).map(|f| Ok((f["name"].as_str().unwrap_or("").trim().to_string(), ev(&f["value"])?))).collect::<R<Vec<_>>>()?;
         // Documents the person (or the process's account) may download, read as the model can take them
-        let wanted = match d["config"]["documents"]["$expr"].as_str() { Some(e) if !e.trim().is_empty() => ctx.run(e, env)?, _ => Value::Null };
-        let mut docs = vec![];
-        for v in wanted.items() {
-            if v.is_null() { continue }
-            let id = v.to_text();
-            if !crate::http::can_download(self, &id).map_err(x)? { return fail("Can't read a document", format!("{} can't open document {id}", self.user.username)) }
+        let given = &d["config"]["documents"];
+        let wanted = match given["$expr"].as_str() { Some(e) if !e.trim().is_empty() => ctx.run(e, env)?, Some(_) => Value::Null, None => Value::from_json(given) };
+        // Each document once, and the limits checked on stored sizes before anything is read
+        let mut ids: Vec<String> = vec![];
+        for v in wanted.items() { let id = v.to_text(); if !v.is_null() && !id.is_empty() && !ids.contains(&id) { ids.push(id) } if ids.len() > 20 { return fail("Too many documents", "An AI skill can send at most 20 documents at once".into()) } }
+        let (mut docs, mut total, allowed) = (vec![], 0i64, (cfg.int("ai.max-document-mb") as i64) << 20);
+        for id in ids {
+            if !crate::http::can_download(self, &id).unwrap_or(false) { return fail("Can't read a document", format!("{} can't open document {id}", self.user.username)) }
+            let size: Option<i64> = self.c.borrow_mut().query_opt("select size::int8 from pp_document where id=$1", &[&id]).map_err(records::db)?.map(|r| r.get(0));
+            total += size.unwrap_or(0);
+            if total > allowed { return fail("The documents are too large", format!("The documents add up to more than ai.max-document-mb allows ({} MiB)", allowed >> 20)) }
             let row = self.c.borrow_mut().query_opt("select name,ext,bytes,object_key,size from pp_document where id=$1 and size <= 16777216", &[&id]).map_err(records::db)?;
-            let Some(row) = row else { return fail("Can't read a document", format!("Document {id} doesn't exist or is over 16 MiB")) };
+            let Some(row) = row else { return fail("Can't read a document", format!("Document {id} is over 16 MiB")) };
             let bytes = crate::documents::read(&cfg, &row, 2).map_err(x)?;
             match crate::ai::Doc::new(&row.get::<_, String>(0), &row.get::<_, String>(1).to_ascii_lowercase(), bytes) { Ok(doc) => docs.push(doc), Err(e) => return fail("Can't read a document", e.to_string()) }
         }
-        let ask = crate::ai::Ask { system: ev(&d["config"]["instructions"])?, prompt: ev(&d["config"]["prompt"])?, fields, max_tokens: d["config"]["maxTokens"].as_u64().unwrap_or(1024).clamp(1, 128_000) as u32, docs };
+        let ask = crate::ai::Ask { system: ev(&d["config"]["instructions"])?, prompt: ev(&d["config"]["prompt"])?, fields, max_tokens: d["config"]["maxTokens"].as_u64().unwrap_or(4096).clamp(1, 128_000) as u32, docs };
         let r = match crate::ai::metered(self.app, &self.user.username, &o.name, &ask) { Ok(r) => r, Err((title, detail)) => return fail(title, detail) };
         match r {
             Ok(a) => Ok(map(vec![("success", Value::Bool(true)), ("result", map(vec![
@@ -303,6 +316,13 @@ impl<'a> PHost<'a> {
     /// Writes rows, then works out the custom record fields of every record type kept in that table.
     fn store_rows(&self, t: &Table, v: &Value) -> R<Vec<Value>> {
         let w = records::write(&mut **self.c.borrow_mut(), &self.reg, t, v, &self.user.username, 0)?;
+        self.refresh_rows(t, w)
+    }
+    pub(crate) fn insert_rows(&self, t: &Table, v: &Value) -> R<Vec<Value>> {
+        let w = records::insert(&mut **self.c.borrow_mut(), &self.reg, t, v, &self.user.username)?;
+        self.refresh_rows(t, w)
+    }
+    fn refresh_rows(&self, t: &Table, w: Vec<Value>) -> R<Vec<Value>> {
         let Some(key) = t.cols.iter().find(|c| c.key) else { return Ok(w) };
         for rt in self.calculated(&t.name) {
             for row in &w { if let Some(id) = row.fields().and_then(|f| f.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key.name)).map(|x| x.1.clone())) { self.recalc(&rt, Some(&id), 1)?; } }
@@ -739,6 +759,10 @@ impl Host for PHost<'_> {
         let query = || self.step(|| {
             if kind == "queryprocessanalytics" { return self.process_report(a) }
             if kind == "queryentity" { let t = self.entity(arg(a, "entity"))?; let q = arg(a, "query").fields().cloned().unwrap_or_default(); return records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &records::Guards::new(), self) }
+            if kind == "queryrecordbyidentifier" && oid(arg(a, "recordType")) == "papillon-user" {
+                let rows: Vec<_> = self.user_record(&oid(arg(a, "identifier")))?.into_iter().collect();
+                return Ok(QueryResult { total: rows.len() as i64, rows, start: 1, batch: 1, ids: vec![], sort: Value::Null })
+            }
             let o = self.readable_record(arg(a, "recordType"))?;
             let t = Table::shape(&self.reg, &o)?;
             let mut q = a.clone();
@@ -771,7 +795,7 @@ impl Host for PHost<'_> {
                 if !self.tx.get() { return err("A stored procedure needs a transaction") }
                 let save = name.ends_with("onsave");
                 let allowed = self.app.cfg.get(if save { "procedures.save" } else { "procedures.query" });
-                crate::procedures::execute(&mut self.c.borrow_mut(), allowed, save, a)?
+                crate::procedures::execute(&mut self.c.borrow_mut(), allowed, save, a, &self.app.log)?
             }
             "writerecords" => one("recordsUpdated", self.write(arg(a, "records"), None)?),
             "deleterecords" => { self.delete(arg(a, "records"))?; one("recordsDeleted", arg(a, "records").clone()) }
@@ -792,6 +816,10 @@ impl Host for PHost<'_> {
             _ => return err(format!("a!{name}() isn't supported yet")),
         }))
     }
+    fn component_plugin(&self, name:&str) -> R<Option<(String,J)>> {
+        Ok(self.c.borrow_mut().query_opt("select revision,parameters from pp_component where name=$1",&[&name]).map_err(records::db)?
+            .map(|r| (r.get(0),r.get(1))))
+    }
     fn plugin_rule(&self, name: &str) -> Option<String> {
         let id: String = self.c.borrow_mut().query_opt("select target from pp_plugin where name=$1 and kind='function'", &[&name.to_lowercase()]).ok()??.get(0);
         self.reg.get(&id).filter(|o| o.kind == "rule").map(|o| o.uuid.clone())
@@ -806,6 +834,23 @@ impl Host for PHost<'_> {
                 let s = |i: usize| r.get::<_, String>(i);
                 Ok(match g(1).to_text().to_lowercase().as_str() { "firstname" => Value::text(s(1)), "lastname" => Value::text(s(2)), "email" => Value::text(s(3)), "department" => Value::text(s(5)), "timezone" | "timezoneid" => Value::text(s(6)), "username" | "" => Value::text(s(0)), "status" => Value::Int(r.get::<_, bool>(4) as i64), _ => Value::Null })
             }
+            "getdocumentsfromfolder" | "getdocumentinternalidsfromfolder" | "getsubfoldersfromfolder" | "finddocumentsbyname" | "findfoldersbyname" => crate::plugins::content(self,name,a).map_err(x),
+            "getgroupbyname" => self.system("a!groupsbyname",a)?.map(|v| v.items().into_iter().next().unwrap_or(Value::Null)),
+            "getgroupnames" => Ok(Value::list(g(0).items().iter().filter_map(|v| self.reg.get(&id(v)).filter(|o| o.kind=="group").map(|o| Value::text(&o.name))).collect())),
+            "getgroupsforuser" | "getgroupsformemberuser" => return self.system("a!groupsforuser", a),
+            "getgroupmembers" | "getusersingroup" | "getmembergroups" => return self.system("a!groupmembers", &[g(0),g(1),Value::text(if name=="getmembergroups" {"GROUP"} else {"USER"})]),
+            "doesgroupexist" => return self.system("a!doesgroupexist",a),
+            "isuseractive" | "isusersystemadministrator" => self.c.borrow_mut().query_opt("select active,role='admin' from pp_user where lower(username)=lower($1)", &[&id(&g(0))])
+                .map(|r| Value::Bool(r.is_some_and(|r| r.get(if name=="isuseractive" {0} else {1})))).map_err(records::db),
+            "getuserbyemail" => self.c.borrow_mut().query_opt("select username from pp_user where email<>'' and lower(email)=lower($1) order by username limit 1", &[&g(0).to_text()])
+                .map(|r| r.map_or(Value::Null, |r| Value::obj("user",r.get::<_,String>(0)))).map_err(records::db),
+            "isusernameavailablefornewaccount" => self.system("isusernametaken",a)?.map(|v| Value::Bool(!g(0).to_text().trim().is_empty() && !v.truthy())),
+            "usersearch" | "getusersby" | "getdeactivatedusersby" | "getactiveusersby" => crate::plugins::users(self,name,a).map_err(x),
+            "getparentsofgroups" => (|| {
+                let groups:Vec<String> = g(0).items().iter().map(id).collect();
+                let rows = self.c.borrow_mut().query("select distinct grp from pp_members where is_group and member=any($1) order by grp",&[&groups]).map_err(records::db)?;
+                Ok(Value::list(rows.iter().map(|r| Value::obj("group",r.get::<_,String>(0))).collect()))
+            })(),
             "group" => Ok(self.reg.get(&id(&g(0))).map_or(Value::Null, |o| Value::text(if g(1).to_text().eq_ignore_ascii_case("description") { &o.description } else { &o.name }))),
             "isusermemberofgroup" | "a!isusermemberofgroup" => (|| {
                 let (u, groups) = (id(&g(0)), g(1).items());
@@ -827,7 +872,16 @@ impl Host for PHost<'_> {
                     .filter(|(is_group, _)| match kind.as_str() { "GROUP" => *is_group, "ALL" => true, _ => !*is_group }).collect();
                 out.sort_by(|a, b| (a.0, a.1.to_lowercase()).cmp(&(b.0, b.1.to_lowercase())));
                 out.dedup_by(|a, b| a.0 == b.0 && a.1.eq_ignore_ascii_case(&b.1));
-                Ok(Value::list(out.into_iter().map(|(is_group, m)| Value::obj(if is_group { "group" } else { "user" }, &m)).collect()))
+                let page = g(3);
+                let start = page.field("startIndex").and_then(Value::int).unwrap_or(1);
+                let batch = page.field("batchSize").and_then(Value::int).unwrap_or(-1);
+                if start < 1 || batch < -1 || batch == 0 { return err("Use a positive start index and batch size, or -1 for all members") }
+                if page.field("sort").is_some_and(|s| !s.is_empty()) { return err("Group members use name order. Omit the paging sort") }
+                let total = out.len() as i64;
+                let rows = out.into_iter().skip((start-1) as usize).take(if batch == -1 { usize::MAX } else { batch as usize })
+                    .map(|(is_group, m)| Value::obj(if is_group { "group" } else { "user" }, &m)).collect();
+                if page.is_null() { return Ok(Value::list(rows)) }
+                Ok(papillon_expr::eval::subset(QueryResult { rows, start, batch, total, ids: vec![], sort: Value::Null }))
             })(),
             "getdistinctusers" => (|| { let mut v = vec![]; for x in g(0).items() { match &x { Value::Obj(o) if o.kind == "group" => v.extend(self.members(&o.id)?), v2 => v.push(id(v2)) } } v.sort(); v.dedup(); Ok(Value::list(v.iter().map(|u| Value::obj("user", u)).collect())) })(),
             "a!groupsforuser" => (|| { let u = id(&g(0)); let mut v = vec![]; for o in self.reg.of("group") { if self.members(&o.uuid)?.iter().any(|m| m.eq_ignore_ascii_case(&u)) { v.push(Value::obj("group", &o.uuid)) } } Ok(Value::list(v)) })(),
@@ -862,12 +916,18 @@ impl Host for PHost<'_> {
                 Ok(Value::text(url))
             })(),
             "a!urlforrecord" => (|| {
-                let rt = self.reg.get(&id(&g(0))).filter(|o| o.kind == "recordType" && self.can(o) >= Level::Viewer)
-                    .ok_or_else(|| ExprError::new("Choose a record type"))?;
+                let rt = id(&g(0));
+                let rt = if rt == "papillon-user" {
+                    if g(2).is_empty() || !g(3).is_empty() { return err("Choose a user identifier without a custom view") }
+                    rt
+                } else {
+                    self.reg.get(&rt).filter(|o| o.kind == "recordType" && self.can(o) >= Level::Viewer)
+                        .ok_or_else(|| ExprError::new("Choose a record type"))?.uuid.clone()
+                };
                 let tempo = g(1).to_text().eq_ignore_ascii_case("TEMPO");
                 let base = if tempo { format!("{}/suite/records", self.app.cfg.get("server.url").trim_end_matches('/')) }
                     else { format!("{}/record", self.page_url("site", &g(1))?) };
-                let list = format!("{base}/{}", url_encode(&rt.uuid));
+                let list = format!("{base}/{}", url_encode(&rt));
                 if g(2).is_empty() {
                     if !tempo { return err("Choose a record identifier for a site page") }
                     return Ok(Value::list(vec![Value::text(list)]))
@@ -891,7 +951,7 @@ impl Host for PHost<'_> {
                 for user in g(0).items() {
                     let row = self.c.borrow_mut().query_opt("select username from pp_user where lower(username)=lower($1)", &[&id(&user)])
                         .map_err(records::db)?.ok_or_else(|| x("Unknown user"))?;
-                    out.push(Value::map([("recordType".into(), Value::obj("recordType", "User")),
+                    out.push(Value::map([("recordType".into(), Value::obj("recordType", "papillon-user")),
                         ("identifier".into(), Value::text(row.get::<_, String>(0)))].into()));
                 }
                 Ok(Value::list(out))
@@ -932,6 +992,7 @@ impl Host for PHost<'_> {
                 }
                 Ok(if single { values.pop().unwrap_or(Value::Null) } else { Value::list(values) })
             })(),
+            "readexcelcellbyname" => crate::excel::named_cell(self,a).map_err(x),
             "readexcelsheet" | "readexcelsheetpaging" => crate::excel::read(self, a, name.ends_with("paging")).map_err(x),
             "document" => {
                 let d = id(&g(0));
@@ -944,7 +1005,7 @@ impl Host for PHost<'_> {
 }
 fn oid(v: &Value) -> String { if let Value::Obj(o) = v { o.id.clone() } else { v.to_text() } }
 impl PHost<'_> {
-    fn record_folder(&self, rt: &Value) -> R<Obj> {
+    pub(crate) fn record_folder(&self, rt: &Value) -> R<Obj> {
         let o = self.readable_record(rt)?;
         if !o.data["fields"].as_array().into_iter().flatten().any(|f|
             records::short(f["type"].as_str().unwrap_or("")).eq_ignore_ascii_case("document")) {
@@ -995,7 +1056,7 @@ impl PHost<'_> {
         Ok(id)
     }
     /// Whether something made by `by` is this process's to change: an administrator runs it, or `by` is whoever runs it or started it.
-    fn ours(&self, by: &str) -> R<bool> {
+    pub(crate) fn ours(&self, by: &str) -> R<bool> {
         if self.user.admin() || by.eq_ignore_ascii_case(&self.user.username) { return Ok(true) }
         let pid = self.pid.get();
         Ok(pid != 0 && self.c.borrow_mut().query_opt("select 1 from pp_process where id=$1 and lower(initiator)=lower($2)", &[&pid, &by]).map_err(records::db)?.is_some())
@@ -1078,7 +1139,7 @@ impl ProcHost for PHost<'_> {
     }
     fn set_escalation(&self, token: i64, index: usize, due: chrono::NaiveDateTime) -> R<()> { self.c.borrow_mut().execute("insert into pp_job(kind,payload,run_at) values ('escalation',$1,$2)", &[&json!({ "process": self.pid.get(), "token": token, "index": index }), &due.and_utc()]).map_err(records::db)?; Ok(()) }
     fn escalate(&self, token: i64, reassign: Vec<Value>, email: Vec<Value>, message: String) -> R<()> {
-        let r = self.c.borrow_mut().query_opt("select id,name,coalesce(deadline < now(), false) from pp_task where process=$1 and token=$2 and status in ('assigned','accepted') order by id desc limit 1 for update", &[&self.pid.get(), &token]).map_err(records::db)?;
+        let r = self.c.borrow_mut().query_opt("select id,name,coalesce(deadline <= now(), false) from pp_task where process=$1 and token=$2 and status in ('assigned','accepted') order by id desc limit 1 for update", &[&self.pid.get(), &token]).map_err(records::db)?;
         let Some(r) = r else { return Ok(()) };
         let (id, name): (i64, String) = (r.get(0), r.get(1));
         if !reassign.is_empty() {
@@ -1105,7 +1166,7 @@ impl ProcHost for PHost<'_> {
     }
     fn smart_service(&self, kind: &str, a: &Fields) -> R<Fields> {
         let f = |v: Vec<(&str, Value)>| v.into_iter().map(|(k, v)| (k.to_string(), v)).collect::<Fields>();
-        let k = kind.split(".smart-services.").last().unwrap_or(kind);
+        let k = crate::plugins::step(kind).unwrap_or_else(|| kind.rsplit(".smart-services.").next().unwrap_or(kind));
         let pause = !arg(a, "PauseOnError").is_null() && !arg(a, "PauseOnError").truthy();
         let r = self.step(|| Ok(match k {
             "internal3.write_records_to_source" | "internal3.write_records_to_source_23r3" => f(vec![("RecordsUpdated", self.write(arg(a, "Records"), Some(arg(a, "RecordType")))?), ("ErrorOccurred", Value::Bool(false))]),
@@ -1220,9 +1281,18 @@ impl ProcHost for PHost<'_> {
                 self.app.log.audit(&self.user.username, "", "user-create", name.trim());
                 f(vec![("NewUsername", Value::obj("user", name.trim()))])
             }
-            "internal2.deactivateuser" => {
+            "ReactivateUsers" => {
+                self.admin_only("reactivate user accounts")?;
+                for user in arg(a,"Users").items() {
+                    let (n,_) = self.editable_account(&oid(&user))?;
+                    self.c.borrow_mut().execute("update pp_user set active=true where username=$1", &[&n]).map_err(records::db)?;
+                    self.app.log.audit(&self.user.username, "", "user-reactivate", &n);
+                }
+                f(vec![])
+            }
+            "internal2.deactivateuser" | "DeactivateUsers" => {
                 self.admin_only("deactivate user accounts")?;
-                for u in arg(a, "User").items() {
+                for u in arg(a, if k=="internal2.deactivateuser" {"User"} else {"Users"}).items() {
                     let n = oid(&u);
                     if n.eq_ignore_ascii_case(&self.user.username) { return err("A process can't deactivate the account of whoever runs it") }
                     let (n,_) = self.editable_account(&n)?;
@@ -1252,6 +1322,33 @@ impl ProcHost for PHost<'_> {
             "internal2.movedocument" => { self.move_document(arg(a, "Content"), arg(a, "Destination"))?; f(vec![]) }
             "internal2.deletedocument" => { for d in arg(a, "Content").items() { self.delete_document(&d)? } f(vec![]) }
             "internal2.deletefolder" => { for d in arg(a, "Content").items() { self.delete_folder(&oid(&d), arg(a, "DeleteChildren").truthy(), 0)? } f(vec![]) }
+            "ImportCSVtoDB" | "ImportExceltoDB" => {
+                let csv = k.contains("CSV");
+                let pick = |keys:&[&str]| keys.iter().map(|key| arg(a,key)).find(|v| !v.is_empty()).unwrap_or(&Value::Null);
+                let table = if !arg(a,"DataStoreEntity").is_empty() { self.entity(arg(a,"DataStoreEntity"))? }
+                    else if !arg(a,"RecordType").is_empty() { self.record_table(arg(a,"RecordType"))? }
+                    else {
+                        self.admin_only("import by table name")?;
+                        let name = pick(&["TableName","Table"]).to_text();
+                        let mut tables = self.reg.of("recordType").into_iter().filter_map(|o| Table::record(&self.reg,&o).ok()).filter(|t| t.name.eq_ignore_ascii_case(&name));
+                        let t = match tables.next() {
+                            Some(t) => t,
+                            None => Table::import_table(self, &name).map_err(x)?,
+                        };
+                        if tables.next().is_some() { return err("Choose the record type explicitly") }
+                        t
+                    };
+                let count = crate::excel::import(self,&table,pick(&["Document","CSVDocument","ExcelDocument","File"]),csv,arg(a,"SheetNumber").clone(),arg(a,"StartRow").clone(),pick(&["Columns","ColumnNames"])).map_err(x)?;
+                f(vec![("RowsImported",count.clone()),("NumberOfRowsImported",count)])
+            }
+            "MergeExcelDocuments" => {
+                let folder = arg(a,"Folder").to_text();
+                if !folder.is_empty() { self.can_add_to(&folder,true)?; }
+                let docs = if arg(a,"Documents").is_empty() { arg(a,"ExcelDocuments") } else { arg(a,"Documents") };
+                let name = arg(a,"Name").to_text();
+                let doc = crate::excel::merge(self,docs,if name.is_empty() {"Merged"} else {&name},(!folder.is_empty()).then_some(folder.as_str())).map_err(x)?;
+                f(vec![("NewDocument",doc.clone()),("MergedDocument",doc)])
+            }
             _ => return self.plugin_step(kind, a),
         }));
         match r { Err(e) if pause => Ok(f(vec![("ErrorOccurred", Value::Bool(true)), ("Error", Value::text(e.message))])), r => r }
@@ -1323,6 +1420,21 @@ fn report_filter(f: &Fields, x: &Value) -> bool {
                 "starts with" => a.starts_with(&b), "ends with" => a.ends_with(&b), "includes" | "search" => a.contains(&b), "not includes" => !a.contains(&b),
                 "between" => { let i = v.items(); i.len() == 2 && matches!(compare(&i[0]), Some(Greater | Equal)) && matches!(compare(&i[1]), Some(Less | Equal)) }
                 _ => false,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod system_names {
+    #[test]
+    fn host_system_names_are_listed() {
+        let src = include_str!("host.rs");
+        let start = src.find("    fn system(&self, name: &str").unwrap();
+        let body = &src[start..start + src[start + 10..].find("\n    fn ").unwrap() + 10];
+        for line in body.lines().filter(|l| l.starts_with("            \"")) {
+            for name in line.split("=>").next().unwrap().split('|').map(|n| n.trim().trim_matches('"')) {
+                assert!(super::SYSTEM_NAMES.contains(&name), "{name} is missing from SYSTEM_NAMES");
             }
         }
     }

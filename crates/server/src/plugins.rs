@@ -1,0 +1,157 @@
+//! AppMarket-compatible operations. Keep access checks in the native host.
+use crate::{auth::Level, host::PHost};
+use anyhow::{ensure, Result};
+use papillon_expr::Value;
+use std::collections::HashSet;
+
+pub fn content(h: &PHost, name: &str, args: &[Value]) -> Result<Value> {
+    let folders = matches!(name, "getsubfoldersfromfolder" | "findfoldersbyname");
+    let find = name.starts_with("find");
+    let reverse = find && matches!(args.get(1), Some(Value::Obj(o)) if o.kind == "folder");
+    let (root_key, name_key) = if reverse { (1, 0) } else { (0, 1) };
+    let root = args.get(root_key).map(Value::to_text).unwrap_or_default();
+    let needle =
+        if find { args.get(name_key).map(Value::to_text).unwrap_or_default().to_lowercase() } else { String::new() };
+    let recursive = args.get(if find { 2 } else { 1 }).is_some_and(Value::truthy);
+    let mut queue = vec![root];
+    let mut seen = HashSet::new();
+    let mut found = vec![];
+    let mut budget = 10000;
+    while let Some(id) = queue.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let visible = if let Some(rt) = id.strip_prefix("record:") {
+            h.record_folder(&Value::text(rt)).is_ok()
+        } else if let Some(o) = h.reg.get(&id) {
+            matches!(o.kind.as_str(), "folder" | "documentFolder" | "communityKnowledgeCenter" | "knowledgeCenter")
+                && h.can(&o) >= Level::Viewer
+        } else {
+            let row = h.c.borrow_mut().query_opt("select created_by from pp_folder where id=$1", &[&id])?;
+            match row {
+                Some(r) => h.ours(r.get(0))?,
+                None => false,
+            }
+        };
+        if !visible {
+            continue;
+        }
+        let mut children = vec![];
+        if folders || recursive {
+            for row in
+                h.c.borrow_mut().query("select id,name,created_by from pp_folder where parent=$1 limit 10001", &[&id])?
+            {
+                children.push((true, row.get::<_, String>(0), row.get::<_, String>(1), Some(row.get::<_, String>(2))));
+            }
+        }
+        if !folders {
+            for row in h.c.borrow_mut().query("select id,name from pp_document where folder=$1 limit 10001", &[&id])? {
+                children.push((false, row.get(0), row.get(1), None));
+            }
+        }
+        for o in h.reg.all().filter(|o| o.parent.as_deref() == Some(&id)) {
+            if matches!(o.kind.as_str(), "folder" | "documentFolder" | "document") && h.can(&o) >= Level::Viewer {
+                children.push((o.kind != "document", o.uuid.clone(), o.name.clone(), None));
+            }
+        }
+        for (folder, child, label, owner) in children {
+            budget -= 1;
+            ensure!(budget >= 0, "Folder search exceeds 10000 entries");
+            if let Some(by) = owner {
+                if !h.ours(&by)? {
+                    continue;
+                }
+            }
+            if folder && recursive {
+                queue.push(child.clone());
+            }
+            if folder != folders || !label.to_lowercase().contains(&needle) {
+                continue;
+            }
+            if !folder && !crate::http::can_download(h, &child)? {
+                continue;
+            }
+            found.push((label.to_lowercase(), child));
+        }
+    }
+    found.sort();
+    let mut ids = HashSet::new();
+    Ok(Value::list(
+        found
+            .into_iter()
+            .filter(|(_, id)| ids.insert(id.clone()))
+            .map(|(_, id)| {
+                if name == "getdocumentinternalidsfromfolder" {
+                    Value::text(id)
+                } else {
+                    Value::obj(if folders { "folder" } else { "document" }, id)
+                }
+            })
+            .collect(),
+    ))
+}
+
+pub const STEPS: &[&str] =
+    &["Import CSV to Database", "Import Excel to Database", "Merge Excel Documents", "Deactivate Users", "Reactivate Users"];
+
+pub fn step(kind: &str) -> Option<&'static str> {
+    let key = kind.rsplit(".smart-services.").next()?.to_ascii_lowercase().replace([' ', '-', '_'], "");
+    match key.as_str() {
+        "importcsvtodatabase" | "importcsvtodb" => Some("ImportCSVtoDB"),
+        "importexceltodatabase" | "importexceltodb" => Some("ImportExceltoDB"),
+        "mergeexceldocuments" => Some("MergeExcelDocuments"),
+        "deactivateusers" => Some("DeactivateUsers"),
+        "reactivateusers" => Some("ReactivateUsers"),
+        _ => None,
+    }
+}
+
+// User profile fields mirror user(). SQL identifiers come from this fixed list.
+pub fn users(h: &PHost, name: &str, args: &[Value]) -> Result<Value> {
+    let get = |i: usize| args.get(i).map(Value::items).unwrap_or_default();
+    let (fields, ops, values) = if name == "usersearch" || args.len() == 1 {
+        (get(0), get(1), get(2))
+    } else if matches!(args.get(1), Some(Value::Int(3))) {
+        (vec![Value::text("email")], get(2), get(0))
+    } else {
+        (get(0), get(2), get(1))
+    };
+    let active = name != "getdeactivatedusersby";
+    let mut sql = "select username from pp_user where active=$1".to_string();
+    let mut terms = vec![];
+    if ops.is_empty() && values.is_empty() {
+        ensure!(fields.len() <= 1, "Choose a search string");
+        sql.push_str(" and strpos(lower(username||' '||first_name||' '||last_name||' '||email),lower($2))>0");
+        terms.push(fields.first().map(Value::to_text).unwrap_or_default());
+    } else {
+        ensure!(
+            fields.len() <= 16 && fields.len() == ops.len() && fields.len() == values.len(),
+            "Match each user property with one operator and value"
+        );
+        for (i, field) in fields.iter().enumerate() {
+            let col = match field.to_text().to_lowercase().as_str() {
+                "username" => "username",
+                "firstname" => "first_name",
+                "lastname" => "last_name",
+                "department" => "department",
+                "email" => "email",
+                _ => anyhow::bail!("Unknown user property"),
+            };
+            let bind = i + 2;
+            match ops[i].to_text().as_str() {
+                "1" => sql.push_str(&format!(" and lower({col})=lower(${bind})")),
+                "2" => sql.push_str(&format!(" and strpos(lower({col}),lower(${bind}))>0")),
+                _ => anyhow::bail!("Use 1 for equals or 2 for contains"),
+            }
+            terms.push(values[i].to_text());
+        }
+    }
+    sql.push_str(" order by username limit 1000");
+    let mut params: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&active];
+    for term in &terms {
+        params.push(term);
+    }
+    Ok(Value::list(
+        h.c.borrow_mut().query(&sql, &params)?.iter().map(|r| Value::obj("user", r.get::<_, String>(0))).collect(),
+    ))
+}

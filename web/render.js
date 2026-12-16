@@ -161,20 +161,25 @@ function cards(v, cx) {
 function button(v, cx) {
   const st = (v.style || 'OUTLINE').toUpperCase(), c = v.color && color(v.color);
   return h('button', { type: 'button', class: `btn ${({ SOLID: 'primary', PRIMARY: 'primary', LINK: 'ghost', GHOST: '', DESTRUCTIVE: 'danger' })[st] ?? ''} ${v.color === 'NEGATIVE' ? 'danger' : ''} ${v.width === 'FILL' ? 'wide' : ''}`, style: c && v.color !== 'NEGATIVE' && st === 'SOLID' ? { background: c, borderColor: c, color: on(c) } : null, disabled: v.disabled, title: v.tooltip,
-    onclick: () => { if (v.confirmMessage && !cx.design && !confirm([text(v.confirmHeader), text(v.confirmMessage)].filter(Boolean).join('\n\n'))) return; cx.send(v['#id'], { value: null, submit: !!v.submit }); } }, v.icon && icon(text(v.icon)), text(v.label));
+    onclick: () => { if (v.confirmMessage && !cx.design && !confirm([text(v.confirmHeader), text(v.confirmMessage)].filter(Boolean).join('\n\n'))) return; cx.send(v['#id'], { value: null, submit: !!v.submit, validate: v.validate }); } }, v.icon && icon(text(v.icon)), text(v.label));
 }
 /** Wraps content in whatever the link component does. */
 function anchor(v, cx, ...content) {
   const nav = (href, f) => h('a', { href, onclick: e => { if (e.ctrlKey || e.metaKey || e.button) return; e.preventDefault(); if (!cx.design) f(); } }, content);
   if (!v) return h('span', {}, content);
-  if (cx.go?.portalPage && ['newsEntryLink', 'recordLink', 'processTaskLink', 'startProcessLink', 'documentDownloadLink'].includes(v['#t'])) return h('span', {}, content);
+  if (cx.go?.portalPage && ['newsEntryLink', 'recordLink', 'userRecordLink', 'processTaskLink', 'startProcessLink', 'documentDownloadLink'].includes(v['#t'])) return h('span', {}, content);
   switch (v['#t']) {
     case 'newsEntryLink': {
       const id = String(v.entry?.id ?? plain(v.entry)), path = '/suite/news?entry=' + id;
       return /^[1-9]\d*$/.test(id) ? nav(path, () => cx.go.to(path)) : h('span', {}, content);
     }
     case 'recordLink': { const id = plain(v.identifier), p = cx.go.recordPath(v.recordType?.id, id, v.dashboard); return nav(p, () => cx.go.to(p)); }
-    case 'userRecordLink': return h('span', {}, content);
+    case 'userRecordLink': {
+      const user = v.user?.id ?? plain(v.user);
+      if (!user || !cx.go?.recordPath) return h('span', {}, content);
+      const p = cx.go.recordPath('papillon-user', user);
+      return nav(p, () => cx.go.to(p));
+    }
     case 'processTaskLink': { const p = `/suite/tasks/${encodeURIComponent(plain(v.task))}`; return nav(p, () => cx.go.to(p)); }
     case 'startProcessLink': return h('button', { type: 'button', class: 'linkish', disabled: v.disabled, onclick: () => cx.send(v['#id'], {}) }, content);
     case 'portalPageLink': case 'sitePageLink': case 'pageLink': {
@@ -560,6 +565,45 @@ function headerPage(v, cx) {
     h('div', { class: 'pad', style: { maxWidth, margin: 'auto', padding: SPACE[v.contentsPadding] || SPACE.STANDARD } }, kids(v.contents, cx)),
     kids(v.footer, cx));
 }
+// A sandbox has an opaque origin. Match its actual window once, then
+// communicate only over the private port created by our bootstrap.
+const pluginFrames = new WeakMap();
+if (typeof window !== 'undefined') window.addEventListener('message', e => {
+  if (e.origin !== 'null' || e.data !== 'papillon-component' || e.ports.length !== 1) return;
+  for (const frame of document.querySelectorAll('iframe[data-component]')) {
+    if (e.source !== frame.contentWindow || !pluginFrames.has(frame)) continue;
+    const connect = pluginFrames.get(frame);
+    pluginFrames.delete(frame);
+    connect(e.ports[0]);
+    return;
+  }
+});
+function pluginField(v, cx) {
+  const frame = h('iframe', {
+    title: text(v.label) || v.rule, sandbox: 'allow-scripts', referrerpolicy: 'no-referrer',
+    inert: v.disabled || v.readOnly, data: { component: v.rule },
+    src: '/suite/api/components/' + encodeURIComponent(v.revision),
+    style: { width: '100%', height: '150px', border: 'none' }
+  });
+  const errors = h('div', { class: 'error', role: 'alert' });
+  pluginFrames.set(frame, port => {
+    port.onmessage = ({ data: m }) => {
+      if (!frame.isConnected) { port.close(); return; }
+      if (m?.kind === 'height' && Number.isFinite(m.height)) frame.style.height = Math.max(24, Math.min(1200, m.height)) + 'px';
+      if (m?.kind === 'validate' && Array.isArray(m.messages)) {
+        errors.textContent = m.messages.slice(0, 10).filter(x => typeof x === 'string').join(' ').slice(0, 2000);
+      }
+      if (m?.kind === 'save' && !v.disabled && !v.readOnly && typeof m.name === 'string' && v['#save:' + m.name] === true) {
+        let encoded;
+        try { encoded = JSON.stringify(m.value); } catch { return; }
+        if (encoded && encoded.length <= 65536) cx.send(v['#id'], { parameter: m.name, value: JSON.parse(encoded) });
+      }
+    };
+    port.postMessage(JSON.parse(v.parameters));
+  });
+  return wrap(v, cx, h('div', {}, frame, errors));
+}
+
 function webContent(v, cx) {
   const source = text(v.source).trim(), title = text(v.altText || v.accessibilityText || v.label) || 'Web content';
   let url;
@@ -600,7 +644,7 @@ const C = {
   scatterChartField: scatter, orgChartField: hierarchy, hierarchyBrowserFieldTree: hierarchy, hierarchyBrowserFieldColumns: hierarchy,
   sidebarTemplate: sidebar, headerTemplateSidebar: sidebar,
   formLayout: (v, cx) => form(v, cx, null, v.instructions && h('p', { class: 'help' }, text(v.instructions)), kids(v.contents, cx), list(v.validations).map(x => h('p', { class: 'error' }, text(x?.message ?? x))), render(v.buttons, cx)),
-  headerContentLayout: headerPage, headerTemplateFull: fullHeader, headerTemplateImage: fullHeader, webContentField: webContent,
+  pluginField, headerContentLayout: headerPage, headerTemplateFull: fullHeader, headerTemplateImage: fullHeader, webContentField: webContent,
   headerTemplateSimple: v => h('div', { class: 'hero' }, h('h1', {}, text(v.title)), v.secondaryText && h('p', {}, text(v.secondaryText))),
   billboardLayout: billboard, fullOverlay: overlay, barOverlay: overlay, columnOverlay: overlay,
   paneLayout: (v, cx) => h('div', { class: 'cols' }, kids(v.panes, cx)), pane: (v, cx) => h('div', { class: 'col', style: { flexGrow: WIDTH[v.width] ?? 3 } }, kids(v.contents, cx)),
@@ -666,6 +710,7 @@ export function runScreen(el, opened, o) {
   }
   const cx = { design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), send: (id, body) => {
     if (o.design && o.inspect?.()) return;
+    if (body.submit && body.validate !== false && [...el.querySelectorAll('iframe[data-component]:not([inert])')].some(f => f.nextElementSibling?.textContent)) return;
     el.classList.toggle('busy', ++busy > 0);
     queue = queue.then(async () => {
       try {

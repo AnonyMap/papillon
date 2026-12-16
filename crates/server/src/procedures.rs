@@ -4,9 +4,12 @@ use crate::db::{ident, Conn};
 use papillon_expr::{value::Fields, ExprError, Result, Value};
 use serde_json::Value as J;
 
-fn error(_: postgres::Error) -> ExprError { ExprError::new("Stored procedure execution failed") }
-
-pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields) -> Result<Value> {
+pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &crate::log::Log) -> Result<Value> {
+    let error = |e: postgres::Error| {
+        let detail = e.as_db_error().map_or_else(|| e.to_string(), |db| db.message().to_owned());
+        log.warn(&format!("Stored procedure failed: {detail:?}"));
+        ExprError::new("Stored procedure execution failed")
+    };
     let arg = |k: &str| args.get(k).unwrap_or(&Value::Null);
     let name = arg("procedureName").to_text();
     if !matches!(arg("dataSource").to_text().as_str(), "jdbc/Papillon" | "appdata")
@@ -37,7 +40,7 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields) -> Result
     for input in arg("inputs").items() {
         let key = input.field("name").map(Value::to_text).unwrap_or_default();
         let value = input.field("value").ok_or_else(|| ExprError::new("Missing procedure value"))?;
-        if key.is_empty() || inputs.insert(key, value.clone()).is_some() {
+        if key.is_empty() || inputs.insert(key.to_lowercase(), value.clone()).is_some() {
             return Err(ExprError::new("Each procedure input needs a unique name"))
         }
     }
@@ -60,7 +63,7 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields) -> Result
             outputs.push((key, ty))
         }
         if mode == "o" { params.push(format!("null::pg_catalog.{ty}")); continue }
-        let v = inputs.shift_remove(key).ok_or_else(|| ExprError::new(format!("Missing procedure input {key}")))?;
+        let v = inputs.shift_remove(&key.to_lowercase()).ok_or_else(|| ExprError::new(format!("Missing procedure input {key}")))?;
         values.push((!v.is_null()).then(|| match v {
             Value::Bool(b) => b.to_string(), Value::Date(d) => d.to_string(),
             Value::DateTime(d) => d.to_string(), _ => v.to_text(),

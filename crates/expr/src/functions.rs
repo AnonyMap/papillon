@@ -30,13 +30,24 @@ const NAMES: &[&str] = &[
     "readexcelsheet", "readexcelsheetpaging",
     // platform
     "a!translationtext", "loggedinuser", "todatasubset", "a!rtd_getdefaultsummaryviewname", "a!returnfirst", "a!util_count", "a!isnullorempty", "a!torecordidentifier", "a!applycomponents", "topaginginfo", "offsetfromgmt", "urlencode", "a!urlforsite", "a!urlforrecord", "a!urlforportal",
-    "validateemailaddress", "folder", "a!groupsforuser", "a!doesgroupexist", "a!urlfortask",
+    "a!groupmembers", "validateemailaddress", "folder", "a!groupsforuser", "a!doesgroupexist", "a!urlfortask",
     // the Regular Expression Functions plug-in, with Java's pattern syntax
     "regexmatch", "regexfirstmatch", "regexallmatches", "regexreplaceall",
 ];
 
-pub fn known(n: &str) -> bool { NAMES.contains(&n) }
-pub fn names() -> Vec<&'static str> { let mut v = NAMES.to_vec(); v.sort(); v.dedup(); v }
+pub const PLUGINS: &[(&str, &[&str])] = &[
+    ("People Functions", &["getgroupbyname", "getgroupnames", "getmembergroups", "getparentsofgroups", "getgroupsformemberuser", "getgroupsforuser", "getgroupmembers", "getusersingroup", "doesgroupexist", "isuseractive", "isusersystemadministrator"]),
+    ("Content Tools", &["getdocumentsfromfolder", "getdocumentinternalidsfromfolder", "getsubfoldersfromfolder", "finddocumentsbyname", "findfoldersbyname"]),
+    ("Personalization Utilities", &["isusernameavailablefornewaccount", "usersearch", "getusersby", "getdeactivatedusersby", "getactiveusersby", "getuserbyemail"]),
+    ("Excel Tools", &["readexcelsheet", "readexcelsheetpaging", "readexcelcellbyname"]),
+    ("Text utilities", &["reversestring", "striphtml"]),
+    ("JSON utilities", &["tojson", "fromjson", "validatejson", "isvalidjson", "jsonpath", "jsonpathifexists"]),
+    ("Base64 Expressions", &["encodebase64string", "decodebase64string", "decodehexstring", "hex2base64", "base64encode", "base64decode", "encodebase64", "decodebase64"]),
+    ("Hash utilities", &["sha256", "sha512", "hashvalue"]),
+    ("Regular Expression Functions", &["regexmatch", "regexfirstmatch", "regexallmatches", "regexreplaceall"]),
+];
+pub fn known(n: &str) -> bool { NAMES.contains(&n) || PLUGINS.iter().any(|(_, fs)| fs.contains(&n)) }
+pub fn names() -> Vec<&'static str> { let mut v = NAMES.to_vec(); for (_, fs) in PLUGINS { v.extend_from_slice(fs) } v.sort(); v.dedup(); v }
 
 fn days_in_month(y: i32, m: u32) -> u32 {
     let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
@@ -135,6 +146,24 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "xpathdocument" => &["docId", "expression", "prefix"],
         "a!userrecordidentifier" => &["users"],
         "a!documentfolderforrecordtype" => &["recordType"],
+        "getgroupbyname" => &["groupName"],
+        "getgroupnames" | "getparentsofgroups" => &["groups"],
+        "isusernameavailablefornewaccount" => &["username"],
+        "usersearch" => &["property","operator","value"],
+        "getusersby" | "getdeactivatedusersby" | "getactiveusersby" => &["field","value","operator"],
+        "encodebase64string" => &["stringToEncode"],
+        "decodebase64string" => &["base64String"],
+        "decodehexstring" | "hex2base64" => &["hexString"],
+        "validatejson" | "isvalidjson" => &["json"],
+        "jsonpath" | "jsonpathifexists" => &["json","path","defaultValue"],
+        "getmembergroups" | "getgroupmembers" | "getusersingroup" | "doesgroupexist" => &["group", "direct"],
+        "getgroupsformemberuser" | "getgroupsforuser" | "isuseractive" | "isusersystemadministrator" => &["user"],
+        "getuserbyemail" => &["email"],
+        "getdocumentsfromfolder" | "getdocumentinternalidsfromfolder" | "getsubfoldersfromfolder" => &["folder", "recursive"],
+        "finddocumentsbyname" | "findfoldersbyname" => &["folder", "name", "recursive"],
+        "readexcelcellbyname" => &["excelDocument", "cellName", "sheetNumber"],
+        "base64encode" | "base64decode" | "encodebase64" | "decodebase64" | "sha256" | "sha512" | "hashvalue" | "reversestring" | "striphtml" => &["text", "algorithm"],
+        "tojson" | "fromjson" => &["value"],
         "readexcelsheet" => &["excelDocument", "sheetNumber", "startRow", "numberOfColumns", "password", "stopReadingAtFirstBlankRow"],
         "readexcelsheetpaging" => &["excelDocument", "sheetNumber", "pagingInfo", "numberOfColumns", "password", "stopReadingAtFirstBlankRow"],
         "calisworkday" | "calisworktime" => &["datetime", "calendar_name"],
@@ -152,6 +181,8 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "joinarray" => &["array", "separator"],
         "apply" => &["function", "array"],
         "a!sortlist" => &["value", "field", "ascending"],
+        "a!groupmembers" => &["group", "direct", "memberType", "pagingInfo"],
+        "displayvalue" => &["value", "inArray", "replacement", "default"],
         "append" => &["array", "value"],
         "wherecontains" => &["values", "array"],
         "a!keys" => &["value"],
@@ -209,22 +240,23 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         })?,
         "multinomial" => {
             // Multiply successive binomial coefficients without large intermediate factorials.
-            let (mut total, mut answer) = (0_u64, 1.0_f64);
+            let (mut total, mut answer) = (0_u64, 1_i64);
             for v in a.iter().flat_map(Value::items) {
                 let x = num(&v)?;
-                if !(0.0..=1_000_000.0).contains(&x) || x.fract() != 0.0 {
+                if !(0.0..1_000_001.0).contains(&x) {
                     return Err(ExprError::new("multinomial expects non-negative integers up to 1000000"))
                 }
                 let x = x as u64;
                 for i in 1..=x.min(total) {
-                    answer *= (x.max(total) + i) as f64 / i as f64;
-                    if !answer.is_finite() { return Err(ExprError::new("multinomial overflow")) }
+                    answer = i64::try_from(answer as u128 * (x.max(total) + i) as u128 / i as u128)
+                        .map_err(|_| ExprError::new("multinomial overflow"))?;
                 }
                 total += x;
             }
-            Value::Dec(answer.round())
+            Value::Int(answer)
         }
-        "a!jsonpath" => {
+        "validatejson" | "isvalidjson" => Value::Bool(serde_json::from_str::<serde_json::Value>(&t(0)).is_ok()),
+        "jsonpath" | "jsonpathifexists" | "a!jsonpath" => {
             let (input, path) = (t(0), t(1));
             if input.len() > 1_048_576 || path.len() > 512 { return Err(ExprError::new("JSONPath input too large")) }
             // Ignore operator characters inside quoted keys and filter literals.
@@ -247,6 +279,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             let query = serde_json_path::JsonPath::parse(&path).map_err(|_| ExprError::new("Invalid JSONPath"))?;
             let data = serde_json::from_str(&input).map_err(|_| ExprError::new("Invalid JSON"))?;
             let nodes = query.query(&data).all();
+            if n=="jsonpathifexists" && nodes.is_empty() { return Ok(g(2)) }
             let plural = syntax.contains("..") || syntax.contains(['*', ',', ':', '?']);
             Value::text(if plural { serde_json::to_string(&nodes).unwrap() }
                 else { nodes.first().map_or_else(String::new, |v| v.to_string()) })
@@ -263,7 +296,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "sqrtpi" => m1(&|x| (x * std::f64::consts::PI).sqrt())?,
         "factdouble" => map1(&g(0), &|v| {
             let x = num(v)?;
-            if !(0.0..=300.0).contains(&x) || x.fract() != 0. { return Err(ExprError::new("factdouble needs an integer from 0 to 300")) }
+            if !(0.0..301.0).contains(&x) { return Err(ExprError::new("factdouble needs an integer from 0 to 300")) }
             Ok(Value::Dec((1..=x as i64).rev().step_by(2).map(|i| i as f64).product()))
         })?,
         "gcd" | "lcm" => {
@@ -278,7 +311,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
                     (result / d).checked_mul(y).ok_or_else(|| ExprError::new("lcm overflow"))?
                 };
             }
-            Value::Dec(result as f64)
+            Value::Int(result)
         }
         "isnull" => match g(0) { Value::List(l) if l.len() > 1 => Value::list(l.iter().map(|v| Value::Bool(v.is_null())).collect()), v => Value::Bool(v.is_empty() && !matches!(v, Value::Map(_))) },
         "a!isnullorempty" => Value::Bool(g(0).is_empty()),
@@ -392,9 +425,41 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "toboolean" => cast("Boolean")?, "todate" | "datevalue" => cast("Date")?, "todatetime" => cast("DateTime")?, "totime" | "timevalue" => cast("Time")?,
         "touser" => cast("User")?, "togroup" => cast("Group")?, "todocument" => cast("Document")?, "tofolder" => cast("Folder")?, "toemailaddress" | "toemailrecipient" => cast("Text")?,
         "cast" => match g(0) { Value::Obj(o) if o.kind == "recordType" || o.kind == "type" => { let id: std::sync::Arc<str> = std::sync::Arc::from(o.id.as_str()); map1(&g(1), &|v| Ok(v.fields().map_or(Value::Null, |f| Value::Typed(id.clone(), std::sync::Arc::new(f.clone())))))? } ty => if let Value::List(_) = g(1) { map1(&g(1), &|v| v.cast(&ty.to_text()))? } else { g(1).cast(&ty.to_text())? } },
-        "displayvalue" => { let k = g(1).items(); let v = g(0); k.iter().position(|x| same(x, &v)).and_then(|i| g(2).items().get(i).cloned()).unwrap_or_else(|| g(3)) }
-        "a!tojson" => { let mut j = g(0).to_plain_json(); if named.get("removeNullOrEmptyFields").is_some_and(|v| v.truthy()) { prune(&mut j) } Value::text(j.to_string()) }
-        "a!fromjson" => Value::from_json(&serde_json::from_str(&t(0)).map_err(|e| ExprError::new(format!("This isn't valid JSON: {e}")))?),
+        "displayvalue" => {
+            let keys = g(1).items();
+            let labels = g(2).items();
+            map1(&g(0), &|v| Ok(keys.iter().position(|x| same(x, v))
+                .and_then(|i| labels.get(i).cloned()).unwrap_or_else(|| g(3))))?
+        }
+        "reversestring" => Value::text(t(0).chars().rev().collect::<String>()),
+        "hex2base64" | "decodehexstring" => {
+            use base64::Engine;
+            let hex = t(0);
+            if hex.len()%2!=0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) { return Err(ExprError::new("Invalid hex string")) }
+            let bytes:Vec<_> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i+2],16).unwrap()).collect();
+            Value::text(if n=="hex2base64" { base64::engine::general_purpose::STANDARD.encode(bytes) }
+                else { String::from_utf8(bytes).map_err(|_| ExprError::new("Expected UTF-8 text"))? })
+        }
+        "encodebase64string" | "base64encode" | "encodebase64" => {
+            use base64::Engine;
+            Value::text(base64::engine::general_purpose::STANDARD.encode(t(0)))
+        }
+        "decodebase64string" | "base64decode" | "decodebase64" => {
+            use base64::Engine;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(t(0)).map_err(|_| ExprError::new("Invalid Base64"))?;
+            Value::text(String::from_utf8(bytes).map_err(|_| ExprError::new("Expected UTF-8 text"))?)
+        }
+        "sha256" | "sha512" | "hashvalue" => {
+            use sha2::{Digest, Sha256, Sha512};
+            let algorithm = if n == "hashvalue" { t(1).to_lowercase().replace('-', "") } else { n.into() };
+            Value::text(match algorithm.as_str() {
+                "" | "sha256" => format!("{:x}", Sha256::digest(t(0))),
+                "sha512" => format!("{:x}", Sha512::digest(t(0))),
+                _ => return Err(ExprError::new("Choose SHA-256 or SHA-512")),
+            })
+        }
+        "tojson" | "a!tojson" => { let mut j = g(0).to_plain_json(); if named.get("removeNullOrEmptyFields").is_some_and(|v| v.truthy()) { prune(&mut j) } Value::text(j.to_string()) }
+        "fromjson" | "a!fromjson" => Value::from_json(&serde_json::from_str(&t(0)).map_err(|e| ExprError::new(format!("This isn't valid JSON: {e}")))?),
         "urlencode" => Value::text(url_encode(&t(0))),
 
         "now" => Value::DateTime(ctx.host.now()), "today" => Value::Date(crate::zone::wall(ctx.host.now(), zone()?)?.date()),
@@ -510,7 +575,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
                 "a!urlforsite" => &["sitePage", "urlParameters"],
                 "a!urlforportal" => &["portalPage", "urlParameters", "locale"],
                 "a!urlforrecord" => &["recordType", "targetLocation", "identifier", "view"],
-                "a!doesgroupexist" => &["groupId"], "a!urlfortask" => &["taskIds"], "a!isusermemberofgroup" => &["username", "groups", "matchAllGroups"], "a!groupsforuser" => &["username", "isGroupAdministrator", "groupTypes"], "a!groupmembers" => &["group", "direct", "memberType", "pagingInfo"], "a!groupsbyname" => &["groupName"], _ => &[] };
+                "a!doesgroupexist" => &["groupId"], "a!urlfortask" => &["taskIds"], "a!isusermemberofgroup" => &["username", "groups", "matchAllGroups"], "a!groupsforuser" => &["username", "isGroupAdministrator", "groupTypes"], "a!groupsbyname" => &["groupName"], _ => &[] };
             let placed: Vec<Value> = if a.is_empty() && !named.is_empty() { order.iter().map(|k| named.iter().find(|(x, _)| x.eq_ignore_ascii_case(k)).map_or(Value::Null, |(_, v)| v.clone())).collect() } else { a.clone() };
             if let Some(r) = ctx.host.system(n, &placed) { return r }
             if let Some(s) = n.strip_prefix("a!") {
@@ -541,7 +606,7 @@ pub(crate) fn service(ctx: &Ctx, name: &str, named: Fields, env: &Env) -> Result
     }
 }
 /// In a Web API, onSuccess produces the response instead of saving.
-fn returns_value(e: &crate::Expr) -> bool {
+pub(crate) fn returns_value(e: &crate::Expr) -> bool {
     use crate::ExprKind::*;
     if let Call(c, _) = &e.kind { match &c.kind { Name(d, n) => d == "a" && n.eq_ignore_ascii_case("httpResponse"), Ref(id) => crate::eval::sysrule(id) == Some("httpResponse"), _ => false } } else { false }
 }

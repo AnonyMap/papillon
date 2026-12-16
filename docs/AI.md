@@ -11,7 +11,7 @@ AI is off until `ai.provider` is set. Settings come from `conf/custom.properties
 | Service | Settings |
 |---|---|
 | Anthropic API | `ai.provider=anthropic`, `ai.api-key`. The model defaults to `claude-opus-5-5` |
-| Amazon Bedrock, including GovCloud | `ai.provider=bedrock`, `ai.region` (such as `us-gov-west-1`), `ai.model` (a Bedrock model or inference profile ID), and either a Bedrock API key in `ai.api-key` or `ai.aws-access-key` and `ai.aws-secret-key` (and `ai.aws-session-token` for temporary credentials). Uses the Converse API, so any model Bedrock offers works |
+| Amazon Bedrock, including GovCloud | `ai.provider=bedrock`, `ai.region` (such as `us-gov-west-1`), `ai.model` (a Bedrock model or inference profile ID), and credentials: the platform's AWS role (EKS Pod Identity, IRSA or the EC2 instance role, found the way AWS's own tools find them, so no key is stored), a Bedrock API key in `ai.api-key`, or `ai.aws-access-key` and `ai.aws-secret-key` (and `ai.aws-session-token` for temporary credentials). Uses the Converse API, so any model Bedrock offers works |
 | Self-hosted or other services | `ai.provider=openai`, `ai.url` and `ai.model`, for anything that speaks the OpenAI chat completions API: vLLM, Ollama, LM Studio, LiteLLM, Azure OpenAI through a gateway, or OpenAI itself. `ai.api-key` is optional |
 
 On Kubernetes, put the settings in the chart's `extraEnv`, with the key from a Secret:
@@ -25,9 +25,19 @@ extraEnv:
     valueFrom: { secretKeyRef: { name: papillon-ai, key: api-key } }
 ```
 
+On EKS, leave the key out and give the pods a role instead. Set `serviceAccount.create: true` in the chart, then either associate the account with an IAM role through EKS Pod Identity, or for IRSA annotate it:
+
+```yaml
+serviceAccount:
+  create: true
+  annotations: { eks.amazonaws.com/role-arn: "arn:aws-us-gov:iam::123456789012:role/papillon-bedrock" }
+```
+
+The role needs `bedrock:InvokeModel` on the model or inference profile. Papillon keeps the role's temporary keys and fetches new ones five minutes before they expire. On EC2 without Kubernetes, the instance role works the same way (IMDSv2). The pods must be able to reach the credentials too: the Pod Identity agent at 169.254.170.23, or STS for IRSA. Allow them in the chart's NetworkPolicy egress rules and leave them out of any HTTP proxy.
+
 With the chart's NetworkPolicy egress rules on, allow the pods to reach the service. With Ansible, put the settings in `papillon_settings` and the key in `papillon_secrets` from the vault ([Other settings](ANSIBLE.md#other-settings)).
 
-Check it from any node with `papillon ai`, which asks the service to reply "ready" and prints the model and token counts. The admin console lists the settings under Settings, and Designer shows builders which service and model their skills use.
+Check it from any node with `papillon ai`, which asks the service to reply "ready" and prints the model and token counts. `papillon ai "<text>" --field category="Roof, Plumbing or Other" --field summary` asks for a structured answer the way a skill with fields does. The admin console lists the settings under Settings, and Designer shows builders which service and model their skills use.
 
 Other settings:
 
@@ -58,9 +68,9 @@ In Designer, choose **New > AI Skill**. A skill has:
 - **Inputs**, like an expression rule's.
 - **Instructions**: what the model should do, the same every time. Plain text or an expression.
 - **Prompt**: what to ask each time, usually an expression built from the inputs, such as `"Inspection notes: " & ri!notes`.
-- **Documents** (optional): an expression for documents to read along with the prompt, such as `ri!attachments`. PDFs and pictures (PNG, JPEG, GIF, WebP) go as they are to Anthropic and Bedrock; Word, OpenDocument and text files go as their text. OpenAI-compatible services get text and pictures, not PDFs. Only documents the person using the skill may open are sent, up to 20 and `ai.max-document-mb` in all.
+- **Documents** (optional): an expression for documents to read along with the prompt, such as `ri!attachments`. PDFs and pictures (PNG, JPEG, GIF, WebP) go as they are to Anthropic and Bedrock; Word, OpenDocument and text files go as their text. OpenAI-compatible services get text and pictures, not PDFs. Only documents the person using the skill may open are sent, each once, up to 20 and `ai.max-document-mb` in all (counted on the stored files, before any is read). PowerPoint isn't read yet. On a portal, documents are opened as the portal's service account, so don't pass a document id a visitor can choose unless the service account may only open that visitor's files.
 - **Answer**: leave the fields empty for a text answer. Add fields (a name and what it holds) to get a map back, such as `category` and `summary`. Fields are always text; convert them with `tointeger()` and the like.
-- **Most tokens in an answer**, up to the administrator's `ai.max-tokens`.
+- **Most tokens in an answer**, 4096 at first, up to the administrator's `ai.max-tokens`. Models that reason before they answer, as many self-hosted ones do, count that reasoning toward the limit: a three-field answer from a small local model took about 1,500 tokens.
 
 Press **Ask** to try it with test values. That sends a real request.
 
@@ -102,7 +112,7 @@ The result is a map:
 
 ## For builders: draft expressions
 
-When AI is on, Designer's larger expression editors have a **Draft** button. Describe what the expression or interface should do, or how to change the current one, and the AI service drafts it. Papillon checks that the draft parses and shows it next to the token counts. **Use this draft** replaces the editor's text; nothing is saved until you save the object, so review it the way you would review a colleague's change.
+When AI is on, Designer's larger expression editors have a **Draft** button. Describe what the expression or interface should do, or how to change the current one, and the AI service drafts it. Papillon checks that the draft parses and shows it next to the token counts. **Use this draft** replaces the editor's text; nothing is saved until you save the object, so review it the way you would review a colleague's change. With an expression in the editor, **Explain** describes what it does and points out parts that look wrong or fragile; it changes nothing.
 
 A draft request sends your description, the current expression, and the names (with inputs or fields) of the rules, interfaces, constants, integrations and record types you can see. It counts toward your `ai.calls-per-user-hour` and is in the audit log as `Designer draft`. Only designers can draft.
 
@@ -110,4 +120,15 @@ A draft request sends your description, the current expression, and the names (w
 
 - Streaming answers into an interface, and conversations over several turns.
 - Running Appian's AI skill objects from imported packages, Appian's document classification and extraction skills, and Appian's Execute Generative AI Skill smart service by its own ID.
-- Instance-role and workload-identity credentials for Bedrock: use a Bedrock API key, access keys from your secret store, or a gateway such as LiteLLM.
+
+## Plan
+
+What comes next, in order. Each step keeps the rules above: AI runs only when someone saves or a process step runs, a person decides what is kept, and every request is limited and audited.
+
+1. **Appian packages.** Import Appian's generative AI skill objects as AI skills (the prompt, instructions and fields map directly), and run the Execute Generative AI Skill smart service by its own ID, so imported processes need no changes. Document extraction and classification skills become AI skills with documents and fields, with a review task for low-confidence answers.
+2. **Other clouds' credentials.** Bedrock already uses the platform's AWS role. Next: Azure OpenAI and Google Vertex through their own identity (managed identity, workload identity) and endpoints, checked against each.
+3. **Answers that arrive as they are written.** Streaming into an interface for long answers, with a Stop button, and conversations over several turns kept in a local variable.
+4. **Designer help beyond drafts and explanations.** Explain a failed test, suggest test cases, and draft a record type or interface from a description, always shown as a change to review.
+5. **Asking about records.** A person asks a question in words; the model writes an `a!queryRecordType` the person's own record security still applies to, shows the query and the rows, and never reads rows itself. Searching documents by meaning (embeddings in PostgreSQL with pgvector) would come after that, and only if people need it.
+
+Agents that act on their own, choosing steps and writing records without a person deciding, are left out on purpose. A process model already says who decides what; an AI skill fills in a step, it doesn't replace the model.

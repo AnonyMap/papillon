@@ -224,3 +224,184 @@ fn worksheet_boundaries() {
     assert!(scan(&format!("{open}<x:row><x:c></x:row>{end}")).is_err());
     assert!(scan(&format!("<!DOCTYPE worksheet>{open}{end}")).is_err());
 }
+
+pub fn named_cell(h: &PHost, args: &[Value]) -> Result<Value> {
+    let (ext, bytes) = office::input(h, args.first().context("Choose a workbook")?)?;
+    ensure!(ext == "xlsx", "Choose an .xlsx workbook");
+    let files = office::unpack(&bytes)?;
+    let book = xml(files.get("xl/workbook.xml").context("Missing workbook")?)?;
+    let mut address = args.get(1).context("Choose a cell")?.to_text();
+    let mut tab = args.get(2).cloned().unwrap_or_default();
+    if matches!(tab, Value::Text(_)) && matches!(args[1], Value::Int(_)) {
+        address = tab.to_text();
+        tab = args[1].clone();
+    }
+    if let Some(n) = book
+        .descendants()
+        .find(|n| n.has_tag_name("definedName") && n.attribute("name").is_some_and(|s| s.eq_ignore_ascii_case(&address)))
+    {
+        address = n.text().context("Empty named cell")?.into();
+    }
+    if let Some((name, cell)) = address.rsplit_once('!') {
+        tab = Value::text(name.trim_matches('\'').replace("''", "'"));
+        address = cell.into();
+    }
+    let address = address.replace('$', "");
+    let row: usize = address.trim_start_matches(|c: char| c.is_ascii_alphabetic()).parse()?;
+    ensure!((1..=1048576).contains(&row), "Invalid cell row");
+    let col = column(&address, row)?;
+    let data = sheet(
+        &files,
+        &[
+            Value::Null,
+            tab,
+            Value::map([("startIndex".into(), Value::Int(row as i64)), ("batchSize".into(), Value::Int(1))].into()),
+        ],
+        true,
+    )?;
+    Ok(data
+        .field("data")
+        .and_then(|v| v.items().into_iter().next())
+        .and_then(|v| v.field("values")?.items().get(col).cloned())
+        .unwrap_or(Value::Null))
+}
+
+fn matrix(files: &Parts, tab: Value, start: Value) -> Result<Vec<Vec<Value>>> {
+    let data = sheet(files, &[Value::Null, tab, start], false)?;
+    Ok(data.field("result").unwrap().items().iter().map(|v| v.field("values").unwrap().items()).collect())
+}
+
+pub fn import(
+    h: &PHost,
+    t: &crate::records::Table,
+    doc: &Value,
+    csv: bool,
+    tab: Value,
+    start: Value,
+    columns: &Value,
+) -> Result<Value> {
+    let (ext, bytes) = office::input(h, doc)?;
+    let rows = if csv {
+        ensure!(ext == "csv", "Choose a CSV document");
+        let mut reader = csv::ReaderBuilder::new().has_headers(false).from_reader(bytes.as_slice());
+        let mut rows = vec![];
+        for row in reader.records().skip(usize::try_from(integer(Some(&start), 0)?)?) {
+            let row = row?;
+            check_page(rows.len() + 1, row.len())?;
+            rows.push(row.iter().map(Value::text).collect());
+        }
+        rows
+    } else {
+        ensure!(ext == "xlsx", "Choose an .xlsx workbook");
+        matrix(&office::unpack(&bytes)?, tab, start)?
+    };
+    let mut rows = rows.into_iter();
+    let headers = if columns.is_empty() { rows.next().context("Missing column headers")? } else { columns.items() };
+    let mut keys = vec![];
+    for header in headers {
+        let label = header.to_text();
+        let col = t
+            .cols
+            .iter()
+            .find(|c| {
+                c.calc.is_none()
+                    && (c.name.eq_ignore_ascii_case(label.trim()) || c.column.eq_ignore_ascii_case(label.trim()))
+            })
+            .context("Unknown import column")?;
+        ensure!(!keys.contains(&col.name), "Duplicate column");
+        keys.push(col.name.clone());
+    }
+    let mut data = vec![];
+    for row in rows {
+        ensure!(row.len() == keys.len(), "Wrong number of columns");
+        if row.iter().all(Value::is_empty) {
+            continue;
+        }
+        data.push(Value::map(keys.iter().cloned().zip(row).collect()));
+    }
+    ensure!(!data.is_empty(), "No data rows");
+    Ok(Value::Int(h.insert_rows(t, &Value::list(data))?.len() as i64))
+}
+
+// Rebuild sheets as inline strings. No external links, formulas or macros travel.
+pub fn merge(h: &PHost, docs: &Value, name: &str, folder: Option<&str>) -> Result<Value> {
+    use std::io::{Cursor, Write};
+    let docs = docs.items();
+    ensure!((2..=16).contains(&docs.len()), "Choose 2 to 16 workbooks");
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut write = |path: &str, s: &str| -> Result<()> {
+        zip.start_file(path, zip::write::SimpleFileOptions::default())?;
+        zip.write_all(s.as_bytes())?;
+        Ok(())
+    };
+    let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let rels = "http://schemas.openxmlformats.org/package/2006/relationships";
+    let mime = "application/vnd.openxmlformats-officedocument.spreadsheetml";
+    let mut types = format!(
+        r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="{mime}.sheet.main+xml"/>"#
+    );
+    write(
+        "_rels/.rels",
+        &format!(
+            r#"<Relationships xmlns="{rels}"><Relationship Id="rId1" Type="{rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+        ),
+    )?;
+    let mut links = format!(r#"<Relationships xmlns="{rels}">"#);
+    let mut book = format!(r#"<workbook xmlns="{ns}" xmlns:r="{rel}"><sheets>"#);
+    let mut count = 0;
+    let mut size = 0;
+    let mut used = std::collections::HashSet::new();
+    for doc in docs {
+        let (ext, bytes) = office::input(h, &doc)?;
+        ensure!(ext == "xlsx", "Choose .xlsx workbooks");
+        let files = office::unpack(&bytes)?;
+        let source = xml(files.get("xl/workbook.xml").context("Missing workbook")?)?;
+        for (i, node) in source.descendants().filter(|n| n.has_tag_name("sheet")).enumerate() {
+            count += 1;
+            ensure!(count <= 64, "Too many worksheets");
+            let raw = node.attribute("name").context("Missing sheet name")?;
+            ensure!(
+                !raw.is_empty() && raw.encode_utf16().count() <= 31 && !raw.contains(['[', ']', ':', '*', '?', '/', '\\']),
+                "Invalid sheet name"
+            );
+            let mut title = raw.to_owned();
+            let mut suffix = 1;
+            while !used.insert(title.to_lowercase()) {
+                suffix += 1;
+                title = format!("{} ({suffix})", raw.chars().take(12).collect::<String>());
+            }
+            let title = quick_xml::escape::escape(&title);
+            book.push_str(&format!(r#"<sheet name="{title}" sheetId="{count}" r:id="rId{count}"/>"#));
+            let path = format!("worksheets/sheet{count}.xml");
+            links.push_str(&format!(r#"<Relationship Id="rId{count}" Type="{rel}/worksheet" Target="{path}"/>"#));
+            types.push_str(&format!(r#"<Override PartName="/xl/{path}" ContentType="{mime}.worksheet+xml"/>"#));
+            let mut body = format!(r#"<worksheet xmlns="{ns}"><sheetData>"#);
+            for row in matrix(&files, Value::Int(i as i64), Value::Null)? {
+                body.push_str("<row>");
+                for v in row {
+                    if v.is_null() {
+                        body.push_str("<c/>");
+                    } else {
+                        body.push_str(&format!(
+                            r#"<c t="inlineStr"><is><t xml:space="preserve">{}</t></is></c>"#,
+                            quick_xml::escape::escape(v.to_text())
+                        ));
+                    }
+                    ensure!(size + body.len() <= 30 << 20, "Merged workbook too large");
+                }
+                body.push_str("</row>");
+            }
+            body.push_str("</sheetData></worksheet>");
+            size += body.len();
+            write(&format!("xl/{path}"), &body)?;
+        }
+    }
+    ensure!(count > 0, "Missing worksheets");
+    write("[Content_Types].xml", &(types + "</Types>"))?;
+    write("xl/workbook.xml", &(book + "</sheets></workbook>"))?;
+    write("xl/_rels/workbook.xml.rels", &(links + "</Relationships>"))?;
+    let bytes = zip.finish()?.into_inner();
+    ensure!(bytes.len() <= 16 << 20, "Merged workbook too large");
+    office::save(h, "xlsx", name, folder, &bytes)
+}

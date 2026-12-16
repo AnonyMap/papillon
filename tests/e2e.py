@@ -247,6 +247,24 @@ def main():
 
     section("Deployment API")
     pk_zip = [("p.zip", zip1)]; meta = {"name": "x", "packageFileName": "p.zip"}
+    # Replace one rule in an exported Appian-style package. Both reports should
+    # identify each call once and provide a usable alternative on the same line.
+    unsupported = TMP / "unsupported.zip"
+    with zipfile.ZipFile(io.BytesIO(zip1)) as source, zipfile.ZipFile(unsupported,"w") as out:
+        for k in source.namelist():
+            xml = source.read(k)
+            if k.startswith("content/") and b"<name>EQ_statusColor</name>" in xml:
+                xml = re.sub(b"<definition>.*?</definition>",
+                    b"<definition>={a!mapField(),regexextract(),a!exportDataStoreEntityToExcel(),a!mapField()}</definition>",xml,flags=re.S)
+            out.writestr(k,xml)
+    gaps = check_package(unsupported)
+    c, inspection = pr.form(f"{DEP}/inspections",meta,[("p.zip",unsupported.read_bytes())])
+    assert c == 200, inspection
+    warnings = wait_for(pr,"inspections",inspection["uuid"])["summary"]["problems"]["warnings"]
+    for call, alternative in [("a!mapField()", "a!safeLink()"), ("regexextract()", "regexfirstmatch()"), ("a!exportDataStoreEntityToExcel()", "CSV")]:
+        for title, entries, key, message in [("check",gaps,"name","message"),("inspection",warnings,"objectName","warningMessage")]:
+            lines = [x[message] + " " + x.get("advice","") for x in entries if x[key]=="EQ_statusColor" and call in x[message]]
+            check(title+" explains "+call, len(lines)==1 and alternative in lines[0], entries)
     partial = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(zip1)) as source, zipfile.ZipFile(partial,"w") as out:
         fields = [k for k in source.namelist() if k.startswith("content/") and k.endswith(".xml")]
@@ -351,7 +369,8 @@ def main():
     query = """a!executeStoredProcedureForQuery(dataSource:"jdbc/Papillon", procedureName:"preview_note",
         inputs:{a!storedProcedureInput("copies",2),a!storedProcedureInput(name:"note", value:"O'Brien")})"""
     eq("function inputs bound by name", routine(query)[1]["value"]["results"], [[{"message":"O'BrienO'Brien"}]])
-    for invalid in [query.replace("preview_note","absent"), query.replace("jdbc/Papillon","other"),
+    eq("routine ignores input case", routine(query.replace("copies","CoPiEs"))[1]["value"]["results"], [[{"message":"O'BrienO'Brien"}]])
+    for invalid in [query.replace("copies","NOTE"), query.replace("preview_note","absent"), query.replace("jdbc/Papillon","other"),
                     query.replace("copies","note"), query.replace("copies","extra"), query.replace("preview_note","log_note")]:
         eq("invalid routine or input rejected",routine(invalid)[1]["value"]["success"],False)
     eq("routine disabled on a different node",adm("POST","/suite/api/studio/test",{"expression":query},node=b)[1]["value"]["success"], False)
@@ -369,6 +388,7 @@ def main():
     eq("output reaches callback",find(form.ui,labelled("Result"))["value"],42)
     eq("procedure error handled",form.send("Note","reject")[0],200)
     eq("error reaches callback",find(form.ui,labelled("Result"))["value"],"Stored procedure execution failed")
+    check("server log retains database reason", 'Stored procedure failed: "rejected"' in a.cli("logs","server").stdout)
     eq("only the successful call persists",sql_one("select note from appdata.call_log"),note)
     assert sql("drop procedure appdata.log_note; drop function appdata.preview_note; drop table appdata.call_log")
     import saml
@@ -485,6 +505,9 @@ def main():
     eq("a user cannot unlock their account", zed("POST", unlock)[0], 403)
     eq("an administrator can unlock it", adm("POST", unlock)[0], 200)
     eq("unlock keeps the password", Client(b, "zed", passwords["zed"]).status, 200)
+    with ThreadPoolExecutor(24) as pool: codes = list(pool.map(lambda i: Client((a, b)[i % 2], "zed", "guess").status, range(24)))
+    check("guesses sent at once still stop at the limit", sum(c != 429 for c in codes) <= 5 and codes.count(429) >= 19, codes)
+    assert adm("POST", unlock)[0] == 200
     def locked(user): return next(u["locked"] for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == user)
     assert sql("""insert into pp_login(username,ip,ok)
         select 'ana','127.0.0.1',false from generate_series(1,50);
@@ -742,6 +765,11 @@ def main():
     eq("text and pictures go with the prompt", [p["type"] for p in parts], ["text", "image_url", "text"])
     check("with the document's name and text", parts[0]["text"] == "Document: site notes\n\nGutter leaks at the east wall", parts[0])
     check("pictures as data", parts[1]["image_url"]["url"].startswith("data:image/png;base64,"), parts[1])
+    sql_one("with d as (delete from pp_audit where username='admin' and action='ai skill' returning 1) select count(*) from d")
+    c, r = ask_docs(f'{{"{notes}", "{notes}", "{notes}"}}')
+    eq("a document named twice is sent once", len(AI_SEEN[-1]["messages"][-1]["content"]), 2)
+    seen = len(AI_SEEN); c, r = ask_docs("{" + ", ".join(f'"doc{i}"' for i in range(21)) + "}")
+    check("more than 20 documents are refused before anything is sent", r["value"]["success"] is False and "20" in r["value"]["error"]["message"] and len(AI_SEEN) == seen, r)
     c, r = ask_docs(f'"{theirs}"', dee)
     check("documents the person can't open are refused", r["value"]["success"] is False and "can't open document" in str(r["value"]["error"]), r)
     c, r = ask_docs(f'"{pdf}"')
@@ -758,6 +786,9 @@ def main():
     check("only designers draft", c in (403, 404), (c, r))
     c, r = dee("POST", f"{S}ai/draft", {"prompt": " "}, node=b)
     eq("an empty description is refused", c, 400)
+    c, r = dee("POST", f"{S}ai/draft", {"mode": "explain", "current": "a!forEach(ri!items, fv!item.name)"}, node=b)
+    check("Designer explains an expression", c == 200 and r["explanation"].startswith("Plain answer to: The expression:\na!forEach") and "You explain" in AI_SEEN[-1]["messages"][0]["content"], r)
+    eq("nothing to explain", dee("POST", f"{S}ai/draft", {"mode": "explain", "current": " "}, node=b)[0], 400)
     check("each call is in the audit log with its tokens, not its prompt", "dee|DEE_Classify|openai test-model: 40 tokens in, 9 out" in rows and "loose tiles" not in rows, rows)
 
     c, r = dee("POST", S + "parse", {"expressions": ["1 + 1", "if((", "rule!DEE_Twice(1)"]}); check("mistakes are found", c == 200 and r[0] is None and r[1]["message"] and r[2] is None, r)
@@ -1176,6 +1207,54 @@ def main():
     eq("an administrator adds a stand-in", adm("POST", "/suite/api/admin/plugins", {"kind": "function", "name": "AcmeAdd", "target": stand})[0], 200)
     c, r = run(); check("the application runs it, with inputs in order or by name", c == 200 and r["value"] == "25/21", r)
     check("it no longer counts as needed", not any(x["name"] == "acmeadd" for x in adm("GET", "/suite/api/admin/plugins")[1]["needed"]))
+    from star_plugin import stars
+    endpoint = "/suite/api/admin/plugins/components"
+    def install(who, data):
+        return who("POST", endpoint, b'--up\r\nContent-Disposition: form-data; name="file"; filename="stars.zip"\r\n\r\n'+data+b'\r\n--up--\r\n',content_type="multipart/form-data; boundary=up")
+    eq("designer cannot install a component",install(dee,stars())[0],403)
+    eq("invalid component rejected",install(adm,b"not a zip")[0],400)
+    eq("administrator installs stars",install(adm,stars())[0],200)
+    def renamed(name):
+        src = zipfile.ZipFile(io.BytesIO(stars())); out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as z:
+            for i in src.infolist(): z.writestr(i.filename.replace("starRating/", name + "/"), src.read(i).replace(b'rule-name="starRating"', f'rule-name="{name}"'.encode()))
+        return out.getvalue()
+    for name in ("isUserMemberOfGroup", "user", "groupsForUser"):
+        eq(f"a component can't take the name of the built-in {name}", install(adm, renamed(name))[0], 400)
+    eq("removing a component that isn't there says so", adm("DELETE", endpoint + "/nothere")[0], 404)
+    catalog = dee("GET",S+"plugins")[1]
+    check("designer sees all three kinds without admin targets",any(k=="People Functions" for k,_ in catalog["builtins"]) and any(x["name"]=="starrating" for x in catalog["components"]) and {"name":"acmeadd","kind":"function"} in catalog["standins"],catalog)
+    eq("basic user cannot read Designer catalog",ben("GET",S+"plugins")[0],403)
+    expression = 'a!localVariables(local!stars: 1,a!starRating(maximum: 5, ratingValue: local!stars, ratingSaveInto: a!save(local!stars,save!value+1), private: "secret"))'
+    rating = Screen(dee,kind="preview",expression=expression)
+    assert rating.status==200, rating.r
+    eq("only declared parameters reach the frame",json.loads(rating.ui["parameters"]),{"maximum":5,"rating":1})
+    path = "/suite/api/components/"+rating.ui["revision"]
+    status,body,headers = dee.raw("GET",path,node=b)
+    policy = headers.get("content-security-policy","")
+    check("second node serves sandboxed component",status==200 and "sandbox allow-scripts;" in policy and "default-src 'none'" in policy and "allow-same-origin" not in policy and b"secret" not in body,policy)
+    def rate(key,value):
+        return dee("POST","/suite/api/event",{"screen":rating.r["screen"],"revision":rating.r.get("revision",0),"id":rating.ui["#id"],"parameter":key,"value":value})
+    eq("input-only cannot be saved",rate("maximum",3)[0],400)
+    eq("unknown output cannot be saved",rate("other",3)[0],400)
+    eq("no typed references from frame",rate("rating",{"$obj":"document","id":"other"})[0],400)
+    eq("output uses the normal save expression",json.loads(rate("rating",3)[1]["ui"]["parameters"])["rating"],4)
+    eq("stale component event rejected",rate("rating",2)[0],409)
+    eq("designer cannot remove a component",dee("DELETE",endpoint+"/starrating")[0],403)
+    bad = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(stars())) as valid, zipfile.ZipFile(bad,"w") as archive:
+        for entry in valid.namelist():
+            data = valid.read(entry)
+            if entry=="appian-component-plugin.xml":
+                data = data.replace(b"</appian-component-plugin>",b'<component rule-name="broken" version="1"/></appian-component-plugin>')
+            archive.writestr(entry,data)
+    eq("invalid second component rejects package",install(adm,bad.getvalue())[0],400)
+    eq("failed replacement keeps the old revision",dee.raw("GET",path)[0],200)
+    eq("reinstall component",install(adm,stars())[0],200)
+    eq("old frame revision cannot load replacement code",dee.raw("GET",path)[0],404)
+    path = "/suite/api/components/"+Screen(dee,kind="preview",expression=expression).ui["revision"]
+    eq("administrator removes component",adm("DELETE",endpoint+"/starrating")[0],200)
+    eq("removed frame no longer served",dee.raw("GET",path)[0],404)
     # A plug-in smart service: the step's inputs become variables of the stand-in model, and its variables the step's results
     c, r = adm("POST", S + "objects", {"kind": "processModel", "name": "PLG Greeting stand-in", "app": app}); assert c == 200, r
     sm = r["uuid"]; o = adm("GET", S + "objects/" + sm)[1]; m = o["model"]
@@ -1348,6 +1427,17 @@ def main():
     check("a process makes a folder and moves a document into it", p_["status"] == "completed", p_)
     folder = sql_one(f"select folder from pp_document where id='{doc}'")
     check("the document is in the new folder", folder.startswith("f-") and sql_one(f"select name from pp_folder where id='{folder}'") == "Reports 2026", folder)
+    listing = {"expression": f'getdocumentinternalidsfromfolder(tofolder("{folder}"))'}
+    eq("Content Tools returns the filed document", adm("POST", S+"test", listing)[1]["value"], [doc])
+    eq("Content Tools hides another user's folder", dee("POST", S+"test", listing)[1]["value"], [])
+    eq("folder search ignores case",adm("POST",S+"test",{"expression":f'length(finddocumentsbyname(tofolder("{folder}"),"REPORT"))'})[1]["value"],1)
+    eq("a non-matching document is omitted",adm("POST",S+"test",{"expression":f'length(finddocumentsbyname(tofolder("{folder}"),"other"))'})[1]["value"],0)
+    assert sql(f"insert into pp_folder(id,name,parent,created_by) values ('stars-child','Year end','{folder}','admin'),('stars-deep','Archive','stars-child','admin')")
+    eq("only direct child folders by default",adm("POST",S+"test",{"expression":f'length(getsubfoldersfromfolder(tofolder("{folder}")))'})[1]["value"],1)
+    eq("recursive folder search",adm("POST",S+"test",{"expression":f'folder(findfoldersbyname(tofolder("{folder}"),"arch",true)[1],"name")'})[1]["value"],"Archive")
+    assert sql(f"insert into pp_folder(id,name,created_by) values ('stars-shared','Shared','dee'); update pp_document set folder='stars-shared' where id='{doc}'")
+    eq("owning a folder does not grant download access",dee("POST",S+"test",{"expression":'getdocumentsfromfolder(tofolder("stars-shared"))'})[1]["value"],[])
+    assert sql(f"update pp_document set folder='{folder}' where id='{doc}'")
     tidy = model("DOC Tidy up", [("f", "Folder")], [step(0, "core.0", "Start", [1]), step(1, "internal2.deletefolder", "Delete it", [2], params=[P_("Content", "pv!f")]), step(2, "core.1", "End", [])])
     eq("a folder that isn't empty isn't deleted", started(tidy, {"f": {"expr": f'tofolder("{folder}")'}})["status"], "paused")
     tidy2 = model("DOC Tidy up fully", [("f", "Folder")], [step(0, "core.0", "Start", [1]), step(1, "internal2.deletefolder", "Delete it all", [2], params=[P_("Content", "pv!f"), P_("DeleteChildren", "true")]), step(2, "core.1", "End", [])])
@@ -1697,7 +1787,7 @@ def main():
     section("Excel readers")
     book = io.BytesIO()
     with zipfile.ZipFile(book,"w",zipfile.ZIP_DEFLATED) as z:
-        z.writestr("xl/workbook.xml", '<workbook xmlns:r="urn:rels"><sheets><sheet name="Sales" r:id="r2"/><sheet name="Other" r:id="r1"/></sheets></workbook>')
+        z.writestr("xl/workbook.xml", '<workbook xmlns:r="urn:rels"><sheets><sheet name="Sales" r:id="r2"/><sheet name="Other" r:id="r1"/></sheets><definedNames><definedName name="total">Sales!$B$3</definedName></definedNames></workbook>')
         z.writestr("xl/_rels/workbook.xml.rels", '<Relationships><Relationship Id="r1" Target="/xl/worksheets/sheet1.xml"/><Relationship Id="r2" Target="worksheets/sheet2.xml"/></Relationships>')
         z.writestr("xl/sharedStrings.xml", '<sst><si><r><t>A &amp; </t></r><r><t>B</t></r></si></sst>')
         z.writestr("xl/worksheets/sheet1.xml", '<worksheet><sheetData><row><c t="inlineStr"><is><t>Other</t></is></c></row></sheetData></worksheet>')
@@ -1711,8 +1801,69 @@ def main():
     eq("XPath does not accept DTDs",excel('xpathsnippet("<!DOCTYPE r><r/>", "/r")')[0],400)
     eq("XPath respects document access", excel(xp, dee)[0], 400)
     eq("user identifiers retain order", excel('a!userRecordIdentifier(users: {"ben","ana"})[2].identifier')[1]["value"], "ana")
+    user_id = 'a!userRecordIdentifier("ANA")[1]'
+    eq("query user identifier", excel(f'a!queryRecordByIdentifier({user_id}.recordType,{user_id}.identifier).username')[1]["value"], "ana")
+    link = excel(f'a!urlForRecord({user_id}.recordType,"TEMPO",{user_id}.identifier)[1]')[1]["value"]
+    rt, username = link.split("/suite/records/")[1].split("/")
+    eq("open user record",adm("POST","/suite/api/screen",dict(kind="record",type=rt,id=username))[1]["title"],"ana")
+    eq("absent user has no summary",adm("POST","/suite/api/screen",dict(kind="record",type=rt,id="no_such_user"))[0],400)
     eq("unknown user rejected", excel('a!userRecordIdentifier("no_such_user")')[0], 400)
     eq("record document folder", excel('folder(a!documentFolderForRecordType("upload-test"), "name")')[1]["value"], "Uploads Folder")
+    eq("People Functions group lookup",excel('doesgroupexist(getgroupbyname("'+admins["name"]+'"))')[1]["value"],True)
+    eq("grid displays labels in selection order", excel('displayvalue(value:{2,3,1,2},inArray:{1,2},replacement:{"Open","Closed"},default:"Deleted")')[1]["value"], ["Closed","Deleted","Open","Closed"])
+    group = 'getgroupbyname("EQ Approvers")'
+    members = excel(f'a!groupMembers({group})')[1]["value"]
+    page = excel(f'a!groupMembers(group:{group},pagingInfo:a!pagingInfo(2,1))')[1]["value"]
+    eq("assignment picker users",members,["ben","zed"])
+    eq("assignment picker pages after ordering", (page["totalCount"], page["data"]), (len(members), members[1:2]))
+    eq("assignment picker beyond last page", excel(f'a!groupMembers({group},pagingInfo:a!pagingInfo(1000,1)).data')[1]["value"], [])
+    eq("People Functions membership",excel('contains(getusersingroup(getgroupbyname("EQ Users")),touser("ana"))')[1]["value"],True)
+    eq("People Functions group relationship",excel('contains(getgroupsformemberuser("ana"),getgroupbyname("EQ Users"))')[1]["value"],True)
+    eq("People Functions active user",excel('isuseractive("ana")')[1]["value"],True)
+    eq("Personalization search",excel('contains(getactiveusersby("ana"),touser("ana"))')[1]["value"],True)
+    eq("Personalization inactive search",excel('contains(getdeactivatedusersby("ana"),touser("ana"))')[1]["value"],False)
+    eq("read workbook defined name",excel(f'readexcelcellbyname({xlsx},"total")')[1]["value"],"3")
+    eq("read cell by address",excel(f'readexcelcellbyname({xlsx},"B3","Sales")')[1]["value"],"3")
+    eq("cell access denied",excel(f'readexcelcellbyname({xlsx},"B3")',dee)[0],400)
+    def plugin_step(kind,params):
+        return started(model("PLG "+kind, [], [step(0,"core.0","Start",[1]),step(1,kind,kind,[2],params=[P_(k,v) for k,v in params.items()]),step(2,"core.1","End",[])]),{})
+    eq("personalization profile search",excel('contains(usersearch({"username","email"},{1,2},{"ana","@"}),touser("ana"))')[1]["value"],True)
+    eq("personalization property search",excel('contains(getusersby(field:"username",value:"Ana",operator:1),touser("ana"))')[1]["value"],True)
+    eq("unknown user field",excel('getusersby("other","abc",1)')[0],400)
+    eq("existing username unavailable",excel('isusernameavailablefornewaccount("ana")')[1]["value"],False)
+    assert adm("POST","/suite/api/admin/users",{"username":"plugtest","firstName":"Test","lastName":"User","role":"user"})[0]==200
+    for action,active in [("Deactivate Users",False),("ReactivateUsers",True)]:
+        run = plugin_step(action,{"Users":'touser("plugtest")'})
+        check(action+" completes",run["status"]=="completed",run)
+        eq(action+" account status",excel('isuseractive("plugtest")')[1]["value"],active)
+        eq(action+" inactive profile search",excel('contains(getdeactivatedusersby("username","plugtest",1),touser("plugtest"))')[1]["value"],not active)
+    merged = plugin_step("MergeExcelDocuments",{"Documents":"{"+xlsx+","+xlsx+"}","Name":'"Combined"'})
+    check("merge workbooks",merged["status"]=="completed",merged)
+    combined = sql_one("select id from pp_document where name='Combined'")
+    with zipfile.ZipFile(io.BytesIO(adm.raw("GET","/suite/api/documents/"+combined)[1])) as archive:
+        sheet_names = [sheet.attrib["name"] for sheet in ET.fromstring(archive.read("xl/workbook.xml")).findall(".//{*}sheet")]
+        eq("independent merged workbook sheet order",sheet_names,["Sales","Other","Sales (2)","Other (2)"])
+        eq("cached results become text",ET.fromstring(archive.read("xl/worksheets/sheet1.xml")).findall(".//{*}t")[-1].text,"3")
+    eq("merged sheet and escaped text",excel(f'readexcelcellbyname(todocument("{combined}"),"A1","Sales (2)")')[1]["value"],"A & B")
+    shape = json.dumps({"source":"plugin_rows","fields":[{"name":"id","column":"id","key":True,"type":"Integer"},{"name":"label","column":"label","type":"Text"}]})
+    assert sql(f"""create table appdata.plugin_rows(id serial primary key,label text unique);
+        insert into pp_object(uuid,kind,name,path,xml,data) values ('plugin-rows','recordType','Plugin Rows','plugin-rows.xml','','{shape}')""")
+    for kind,document,status in [("ImportCSVtoDB",'todocument("'+adm.upload("rows.csv",b'label\n"Red, blue"\n')+'")',"completed"),("Import Excel to Database",xlsx,"completed"),("Import CSV to DB",'todocument("'+adm.upload("bad.csv",b'label\nDuplicate\nDuplicate\n')+'")',"paused")]:
+        params = {"Document":document,"TableName":'"plugin_rows"'}
+        if document==xlsx: params.update(SheetNumber="1",Columns='{"label"}')
+        run = plugin_step(kind,params)
+        check(kind+" process status",run["status"]==status,run)
+    eq("imports preserve quoted commas and roll back a failed batch",sql_one("select string_agg(label,'|' order by id) from appdata.plugin_rows"),"Red, blue|Other")
+    assert sql("create table appdata.unmapped_rows(id int primary key,label text)")
+    for title,data,status in [("Import CSV to Database",b"id,label\n5,original\n","completed"),("ImportCSVToDatabase",b"id,label\n6,extra\n5,replaced\n","paused")]:
+        csvdoc = adm.upload("direct.csv",data)
+        run = plugin_step(title,{"Document":f'todocument("{csvdoc}")',"TableName":'"unmapped_rows"'})
+        check(title+" on unmapped table",run["status"]==status,run)
+    eq("duplicate keys leave original data unchanged",sql_one("select string_agg(label,',') from appdata.unmapped_rows"),"original")
+    csvdoc = dee.upload("own.csv",b"id,label\n7,denied\n")
+    denied = dee_model("PLG Restricted import",[step(0,"core.0","Start",[1]),step(1,"Import CSV to DB","Import",[2],params=[P_("Document",f'todocument("{csvdoc}")'),P_("TableName",'"unmapped_rows"')]),step(2,"core.1","End",[])])
+    eq("designer cannot import by physical table name",adm("GET",f"{S}process/{denied}")[1]["status"],"paused")
+    eq("denied import changed nothing",sql_one("select count(*) from appdata.unmapped_rows"),"1")
     full = f'readexcelsheet({xlsx},0,0)'
     eq("Excel rows include sparse cells and skipped lines",excel(full)[1]["value"],{"success":True,"result":[{"values":["A & B",None,"TRUE"]},{"values":[None]*3},{"values":[None,"3",None]}]})
     eq("startRow and sheetNumber are zero based",excel(f'readexcelsheet({xlsx},1,0).result[1].values[1]')[1]["value"],"Other")
@@ -1809,6 +1960,16 @@ def main():
     eq("numeric nested comparison and round trip", (subset["totalCount"],subset["data"][0]["garage"]["site"]["bays"]), (1,12))
     eq("literal underscore in nested search",depot_query("garage.site.city","includes",'"_"')[1]["value"]["identifiers"],[11])
     eq("absent parent is null",depot_query("garage.site.city","is null","null")[1]["value"]["identifiers"],[13])
+    for op, value in [("<>", '"East"'), ("not in", '{"West","North"}'), ("is null", "null"), ("not starts with", '"Eas"'), ("not includes", '"ast"')]:
+        eq("exclude whole list " + op, depot_query("garage.sites.city",op,value)[1]["value"]["totalCount"],2)
+    totals = """a!queryEntity(cons!FLT_DEPOTS, a!query(aggregation:a!queryAggregation({
+        a!queryAggregationColumn(field:"garage.site.CITY",isGrouping:true),
+        a!queryAggregationColumn(field:"garage.site.bays",alias:"total",aggregationFunction:"SUM")}),
+        filter:a!queryFilter("garage.site.bays",">",0),
+        pagingInfo:a!pagingInfo(1,1,a!sortInfo("total",false))))"""
+    result = dee("POST",S+"test",dict(expression=totals))[1]["value"]
+    eq("group and total scalar leaves before paging",(result["totalCount"],result["data"]),(2,[{"city":"A_1","total":12}]))
+    eq("refuse ambiguous list aggregate",dee("POST",S+"test",dict(expression=totals.replace("garage.site.bays","garage.sites.bays")))[0],400)
     eq("filter runs before paging",depot_query("garage.site.bays","in","{2,12}")[1]["value"]["totalCount"],2)
     assert sql("insert into appdata.flt_depot(id,garage) values (14,'[site=[city=Old, bays=20], tags=A; B]'),(15,'[site=[city=Unreadable, bays=bad]]')")
     # Count statements independently, including the final partial batch.

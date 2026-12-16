@@ -231,7 +231,11 @@ Use whole numbers up to 365000. Screen lifetime must be at least one hour. Each 
 
 ## Plug-ins
 
-Appian plug-ins can't be installed. When an application uses one, **Admin console > Plug-ins** lists it. Build an expression rule or process model that does the same job, and add it there as the plug-in's stand-in. Stand-ins belong to the environment, like Appian's plug-ins, so add them in each environment.
+In Designer open **Build > New > Plug-ins** to see [built-in functions and steps](COMPATIBILITY.md), uploaded components and stand-ins. The catalog is read-only. For missing Java functions or steps, an administrator can add an expression rule or process model as a stand-in under **Admin console > Plug-ins**.
+
+For a component, choose **Upload component** there. Use only trusted packages. The code receives the declared inputs and can submit values to bound outputs. It runs in a sandboxed frame. The frame can't reach Papillon, cookies or other parts of the page, but a component's script can still send the values it was given to another website by navigating its own frame, whatever `getAllowedDomains()` says. Treat a component as trusted code. Review the code before passing it private data. Keep the original ZIP for rollback. Installing the same rule name replaces that component across the environment and invalidates its old frame URL. Remove disables the component for all callers. Reload open screens after changes.
+
+Put appian-component-plugin.xml at the ZIP root with each entry point under its rule name and major version, for example starRating/v1/index.html. Package up to 32 components in 8 MiB compressed and 32 MiB expanded. Each self-contained HTML page has a 16 MiB limit before conversion of inline scripts. Install separately in each environment. Deployment attachments containing plug-ins are still refused.
 
 ## Restart without interruption
 
@@ -397,3 +401,14 @@ A separate pool of up to eight connections per node handles cached token lookups
 The code flow uses PKCE. Papillon encrypts tokens and client secrets with `secret.key` and refreshes expired grants when a refresh token is available. Client settings stay in the environment. Re-enter the secret when changing endpoints or client ID. The sign-in method travels in the package. Use the generated customization template for environment settings. Restrict who can edit these objects. Only loopback test providers may use HTTP, with `integrations.allow-local=true`.
 
 In an integration, choose a body method such as POST, select multipart/form-data and add named parts. A Document expression sends the file with its filename and binary bytes if the acting user can download it. Other values become text. Papillon supplies the boundary and limits the request to `upload.max-mb`.
+
+To compute parts, leave the part rows empty and switch Body to expression mode. For example, send a note and an uploaded PDF together.
+
+```
+{
+  a!httpFormPart(name: "note", contentType: "text/plain", value: ri!note),
+  a!httpFormPart(name: "file", contentType: "application/pdf", value: ri!attachment)
+}
+```
+
+The expression must return at least one part. Parts keep their order and may repeat names. If the integration has any part rows, Papillon uses those rows and skips the Body expression.

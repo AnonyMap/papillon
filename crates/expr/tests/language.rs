@@ -160,6 +160,27 @@ fn newer_function_references() {
     assert_eq!(sysrule("urn:appian:function:v1:a:isusermemberofgroup?okey=a!isUserMemberOfGroup"), Some("isUserMemberOfGroup"));
     assert_eq!(sysrule("SYSTEM_SYSRULES_textField_v1"), Some("textField"));
 }
+
+#[test]
+fn utility_plugins() {
+    is(r#"reversestring("café")"#, "éfac");
+    is(r#"striphtml("<p>Hello</p>")"#, "Hello");
+    is(r#"fromjson(tojson(a!map(x: 42))).x"#, "42");
+    is(r#"base64encode("café")"#, "Y2Fmw6k=");
+    is(r#"decodebase64("Y2Fmw6k=")"#, "café");
+    is(r#"encodebase64string(stringToEncode: "abc")"#,"YWJj");
+    is(r#"decodebase64string(base64String: "YWJj")"#,"abc");
+    is(r#"decodehexstring("636166c3a9")"#,"café");
+    is(r#"hex2base64("616263")"#,"YWJj");
+    fails(r#"decodehexstring("é")"#,"Invalid hex");
+    is(r#"isvalidjson("{")"#,"No");
+    is(r#"jsonpath("[1,2]","$[1]")"#,"2");
+    is(r#"jsonpathifexists("[1]","$[2]","missing")"#,"missing");
+    fails(r#"base64decode("!")"#, "Base64");
+    is(r#"hashvalue("abc","SHA-256")"#, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    fails(r#"hashvalue("abc","unknown")"#, "Choose");
+}
+
 #[test] fn regular_expression_plugin() {
     // Java syntax that Rust's own regex lacks, as a real application uses it
     is(r#"regexallmatches("PF([0-9])(?![0-9])|PF([0-9]{2})(?![0-9])", "PF1 + PF23 - PF456")"#, "PF1; PF23");
@@ -242,7 +263,13 @@ fn builder_compatibility() {
     is("lcm(0, 0)", "0");
     fails("gcd(3, -1)", "non-negative");
     fails("factdouble(-1)", "integer");
-    fails("factdouble(1.5)", "integer");
+    is("factdouble(5.5)", "15");
+    for expr in ["gcd(12,18)", "lcm(2,3)", "multinomial(2.9,2)"] {
+        assert!(matches!(run(expr), Value::Int(6)), "{expr}");
+    }
+    fails("multinomial(40,40)", "overflow");
+    fails("multinomial(-0.5,2)", "non-negative");
+    fails("factdouble(-0.5)", "integer");
     is("factdouble({0, 5, 6})", "1; 15; 48");
     is("round(sqrtpi(pi()), 4)", "3.1416");
     is("round(a!distanceBetween(0,0,0,1), 0)", "111195");
@@ -291,4 +318,21 @@ fn integration_callbacks_only_run_on_save_and_only_for_the_matching_outcome() {
         assert_eq!(find(&result, "Note").unwrap().field("value").unwrap().to_text(), expected);
         assert!(ctx.run("rule!Echo(onSuccess:a!save(local!note,1))", &Env::root()).is_err());
     }
+}
+
+#[test]
+fn integration_callbacks_answer_a_web_api() {
+    struct Echo;
+    impl Host for Echo {
+        fn rule_by_id(&self, id: &str) -> Option<std::sync::Arc<RuleDef>> { self.rule_by_name(id) }
+        fn rule_by_name(&self, name: &str) -> Option<std::sync::Arc<RuleDef>> {
+            Some(std::sync::Arc::new(RuleDef { uuid: name.into(), name: name.into(), kind: "integration".into(), params: vec![], body: eval::Body::Native }))
+        }
+        fn native(&self, _: &RuleDef, _: &value::Fields, _: bool) -> Result<Value> { Ok(run("a!map(success:true,result:a!map(text:\"answer\"))")) }
+    }
+    let ctx = Ctx::new(&Echo);
+    ctx.saving.set(true);
+    let r = ctx.run(r#"rule!Echo(onSuccess:a!httpResponse(statusCode:201,body:fv!result.text),onError:a!httpResponse(statusCode:502))"#, &Env::root()).unwrap();
+    assert_eq!(r.field("statusCode").unwrap().to_text(), "201");
+    assert_eq!(r.field("body").unwrap().to_text(), "answer");
 }

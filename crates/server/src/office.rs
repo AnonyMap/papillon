@@ -38,8 +38,6 @@ pub fn xml(bytes: &[u8]) -> Result<roxmltree::Document<'_>> {
 }
 
 pub fn generate(h: &PHost, ext: &str, name: &str, folder: Option<&str>, template: &Value, data: &Value, interface: &Value) -> Result<Value> {
-    let name = name.trim();
-    ensure!(!name.is_empty() && name.len() <= 255 && !name.contains(['/', '\\']) && !name.chars().any(char::is_control), "Give the document a file name");
     let bytes = if !interface.is_null() {
         ensure!(template.is_empty() && ext == "pdf", "Use either a PDF interface or a template");
         let mut out = String::new();
@@ -53,13 +51,19 @@ pub fn generate(h: &PHost, ext: &str, name: &str, folder: Option<&str>, template
             _ => bail!("Choose a Word (.docx) template, or a text file for PDF")
         }
     };
+    save(h,ext,name,folder,&bytes)
+}
+
+pub fn save(h: &PHost, ext:&str, name:&str, folder:Option<&str>, bytes:&[u8]) -> Result<Value> {
+    let name = name.trim();
+    ensure!(!name.is_empty() && name.len() <= 255 && !name.contains(['/', '\\']) && !name.chars().any(char::is_control), "Give the document a file name");
     let id = uuid::Uuid::new_v4().to_string();
     // A resumed process can run outside the visitor's original HTTP request.
     let mut c = h.c.borrow_mut();
     // Only a file the visitor keeps is the visitor's. One filed in a folder belongs to the application,
     // and mustn't be cleaned up with the screen or count against the portal's upload limit
     let screen: Option<String> = if folder.is_some() { None } else { c.query_one("select portal_screen from pp_process where id=$1", &[&h.pid.get()])?.get(0) };
-    documents::insert_scoped(&h.app.cfg, &mut c, &id, name, ext, folder, &bytes, &h.user.username, screen.as_deref())?;
+    documents::insert_scoped(&h.app.cfg, &mut c, &id, name, ext, folder, bytes, &h.user.username, screen.as_deref())?;
     Ok(Value::obj("document", id))
 }
 

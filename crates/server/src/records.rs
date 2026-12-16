@@ -80,6 +80,16 @@ impl Table {
         Ok(())
     }
     // Only physical records may reach SQL, including via relationships and writes.
+    /// The same checked PostgreSQL shape that Designer previews before mapping a table.
+    pub fn import_table(h: &crate::host::PHost, name: &str) -> anyhow::Result<Table> {
+        let fields = crate::studio::table_fields(h, name, true)?;
+        let cols = fields.as_array().unwrap().iter().map(|field| Col {
+            name: field["name"].as_str().unwrap().into(), column: field["column"].as_str().unwrap().into(),
+            ty: field["type"].as_str().unwrap().into(), key: field["key"] == true,
+            uuid: String::new(), calc: None, live: None,
+        }).collect();
+        Ok(Table { id: String::new(), name: name.into(), cols, rt: None })
+    }
     pub fn record(reg: &Registry, o: &Obj) -> R<Table> {
         if Self::source_rule(o).is_some() { return err(format!("{} is backed by a read-only expression rule", o.name)) }
         Self::shape(reg, o)
@@ -469,6 +479,9 @@ impl EntityPath {
         }
         Ok(Self { root, steps, ty })
     }
+    fn leaf(&self) -> &str {
+        self.steps.last().map_or(&self.root.name, |(name, _)| name)
+    }
     fn project(&self, row: &Fields) -> Value {
         let mut values = vec![row.get(&self.root.name).cloned().unwrap_or(Value::Null)];
         let mut many = false;
@@ -570,9 +583,9 @@ impl Q<'_> {
                 let v = get("value");
                 let unary = matches!(op.as_str(), "is null" | "not null");
                 if v.is_empty() && !unary { if skip_empty { return Ok(None) } return err(format!("The filter on {} has no value. Use applyWhen, or “is null”", if let Value::Obj(_) = get("field") { "this record field".into() } else { get("field").to_text() })) }
-                let test = |q: &mut Self, x: String, ty: &str| -> R<String> {
+                let compare = |q: &mut Self, x: String, ty: &str, op: &str| -> R<String> {
                     let like = |q: &mut Self, pre: &str, post: &str| -> R<String> { let e = v.to_text().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"); q.args.push(Some(format!("{pre}{e}{post}"))); Ok(format!("{x}::text ilike ${}::text", q.args.len())) };
-                    Ok(match op.as_str() {
+                    Ok(match op {
                         "=" | "<>" | "<" | ">" | "<=" | ">=" => { let a = q.arg(&v, ty)?; if op == "<>" { format!("{x} is distinct from {a}") } else { format!("{x} {op} {a}") } }
                         "in" | "not in" => { let mut a = vec![]; for i in v.items() { a.push(q.arg(&i, ty)?) } format!("({x} {op} ({}){})", a.join(", "), if op == "not in" { format!(" or {x} is null") } else { String::new() }) }
                         "between" => { let i = v.items(); if i.len() != 2 { return err("“between” needs exactly two values") } format!("{x} between {} and {}", q.arg(&i[0], ty)?, q.arg(&i[1], ty)?) }
@@ -582,12 +595,20 @@ impl Q<'_> {
                         o => return err(format!("Unknown filter operator “{o}”")),
                     })
                 };
+                let test = |q: &mut Self, x, ty: &str| compare(q, x, ty, &op);
                 let field = get("field");
                 if t.rt.is_none() && matches!(&field,Value::Text(s) if s.contains('.')) {
                     let path = EntityPath::resolve(self.reg, t, &field.to_text())?;
                     let (x, from) = path.sql(self)?;
-                    let predicate = test(self, x, &path.ty)?;
-                    return Ok(Some(if from.is_empty() { predicate } else { format!("exists (select 1 from {from} where {predicate})") }))
+                    if from.is_empty() { return test(self, x, &path.ty).map(Some) }
+                    let (neg, inner) = match op.as_str() {
+                        // "None of the elements", the same for every negative operator
+                        "<>" => ("not ", "="), "not in" => ("not ", "in"), "is null" => ("not ", "not null"),
+                        "not starts with" => ("not ", "starts with"), "not ends with" => ("not ", "ends with"), "not includes" => ("not ", "includes"),
+                        other => ("", other),
+                    };
+                    let predicate = compare(self, x, &path.ty, inner)?;
+                    return Ok(Some(format!("{neg}exists (select 1 from {from} where {predicate})")))
                 }
                 let (rels, col) = self.field(t, &field)?;
                 if rels.iter().all(|r| !r["type"].as_str().unwrap_or("").ends_with("TO_MANY")) { let x = self.scalar(t, 0, &rels, &col)?; return test(self, x, &col.ty).map(Some) }
@@ -636,20 +657,28 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
         let items: Vec<Value> = ["aggregationColumns", "groupings", "measures"].iter().flat_map(|k| g.field(k).map(|v| v.items()).unwrap_or_default()).collect();
         for (i, x) in items.iter().enumerate() {
             let f = |k: &str| x.field(k).cloned().unwrap_or(Value::Null);
-            let (rels, col) = q.field(t, &f("field"))?;
-            let e = q.scalar(t, 0, &rels, &col)?;
-            let alias = if f("alias").is_empty() { col.name.clone() } else { f("alias").to_text() };
+            let field = f("field");
+            let (e, ty, name) = if t.rt.is_none() && field.to_text().contains('.') {
+                let path = EntityPath::resolve(reg, t, &field.to_text())?;
+                let (e, from) = path.sql(&mut q)?;
+                if !from.is_empty() { return err("Aggregate a scalar field. A list can contribute several values per row") }
+                (e, path.ty.clone(), path.leaf().to_owned())
+            } else {
+                let (rels, col) = q.field(t, &field)?;
+                (q.scalar(t, 0, &rels, &col)?, col.ty, col.name)
+            };
+            let alias = if f("alias").is_empty() { name } else { f("alias").to_text() };
             if t.rt.is_none() && !aliases.insert(alias.to_lowercase()) { return err(format!("Duplicate entity alias {alias}")) }
             let fun = [f("function"), f("aggregationFunction")].into_iter().find(|v| !v.is_empty()).map(|v| v.to_text().to_uppercase());
             let (e, ty) = match fun.as_deref() {
                 None => {
                     let iv = [f("interval"), f("groupingFunction")].into_iter().find(|v| !v.is_empty()).map(|v| v.to_text().to_uppercase()).unwrap_or_default();
-                    let (e, ty) = match iv.as_str() { "" | "AUTO" => (e, col.ty.clone()), "YEAR" => (format!("extract(year from {e})::bigint"), "Integer".into()), "MONTH" | "MONTH_DATE" | "MONTH_TEXT" | "MONTH_SHORT_TEXT" => (format!("to_char({e}, 'YYYY-MM')"), "Text".into()), "MONTH_OF_YEAR" => (format!("extract(month from {e})::bigint"), "Integer".into()), "DATE" | "DATE_SHORT_TEXT" => (format!("({e})::date"), "Date".into()), o => return err(format!("Grouping by {o} isn't supported yet")) };
+                    let (e, ty) = match iv.as_str() { "" | "AUTO" => (e, ty), "YEAR" => (format!("extract(year from {e})::bigint"), "Integer".into()), "MONTH" | "MONTH_DATE" | "MONTH_TEXT" | "MONTH_SHORT_TEXT" => (format!("to_char({e}, 'YYYY-MM')"), "Text".into()), "MONTH_OF_YEAR" => (format!("extract(month from {e})::bigint"), "Integer".into()), "DATE" | "DATE_SHORT_TEXT" => (format!("({e})::date"), "Date".into()), o => return err(format!("Grouping by {o} isn't supported yet")) };
                     groups.push((sel.len() + 1).to_string());
                     (e, ty)
                 }
                 Some("COUNT") => (format!("count({e})"), "Integer".into()), Some("DISTINCT_COUNT") => (format!("count(distinct {e})"), "Integer".into()),
-                Some(x @ ("SUM" | "AVG")) => (format!("{}({e})::double precision", x.to_lowercase()), "Decimal".into()), Some(x @ ("MIN" | "MAX")) => (format!("{}({e})", x.to_lowercase()), col.ty.clone()),
+                Some(x @ ("SUM" | "AVG")) => (format!("{}({e})::double precision", x.to_lowercase()), "Decimal".into()), Some(x @ ("MIN" | "MAX")) => (format!("{}({e})", x.to_lowercase()), ty),
                 Some(x) => return err(format!("Unknown aggregation {x}")),
             };
             sel.push(format!("({e})::text as a{i}"));
@@ -702,7 +731,7 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
             let path = EntityPath::resolve(reg, t, &item.field("field").unwrap_or(&Value::Null).to_text())?;
             if item.field("visible").is_some_and(|v| !v.truthy()) { continue }
             let alias = item.field("alias").filter(|v| !v.is_empty()).map_or_else(||
-                path.steps.last().map_or(&path.root.name, |(name, _)| name).clone(), Value::to_text);
+                path.leaf().to_owned(), Value::to_text);
             if !aliases.insert(alias.to_lowercase()) { return err(format!("Duplicate entity alias {alias}")) }
             selected.push((alias, path));
         }
@@ -749,6 +778,15 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
 
 /// Inserts rows without a key and updates rows with one. Returns the saved rows.
 pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str, depth: usize) -> R<Vec<Value>> {
+    write_rows(c, reg, t, data, actor, depth, false)
+}
+
+/// An import must never replace an existing row just because a file supplies its key.
+pub fn insert(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str) -> R<Vec<Value>> {
+    write_rows(c, reg, t, data, actor, 0, true)
+}
+
+fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str, depth: usize, insert_only: bool) -> R<Vec<Value>> {
     let tracked = t.tracked(reg);
     let key = t.key()?.clone();
     let mut out = vec![];
@@ -772,7 +810,7 @@ pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value
         let insert = if cols.is_empty() { format!("insert into {} as current_row default values", t.sql()) } else { format!("insert into {} as current_row ({}) values ({})", t.sql(), names.join(", "), vals.join(", ")) };
         let set: Vec<String> = cols.iter().filter(|c| !c.2).map(|c| format!("{} = {}", c.0, c.1)).collect();
         let mut sql = insert.clone();
-        if !given.is_empty() {
+        if !insert_only && !given.is_empty() {
             let changes = if set.is_empty() { format!("{k} = excluded.{k}") } else { set.join(", ") };
             sql.push_str(&format!(" on conflict ({k}) do update set {changes}"));
             if !tracked.is_empty() {
@@ -800,7 +838,7 @@ pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value
             run(c, &format!("{sql} returning {k}::text"), &args)?
         } else {
             let returning = format!("returning {k}::text, to_jsonb(current_row)");
-            if given.is_empty() {
+            if insert_only || given.is_empty() {
                 run(c, &format!("{insert} {returning}"), &args)?
             } else {
                 // Lock the previous values before updating. If a concurrent insert wins a new
@@ -834,7 +872,7 @@ pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value
         }
         let name = f.keys().find(|n| n.eq_ignore_ascii_case(&key.name)).cloned().unwrap_or(key.name.clone());
         f.insert(name, id);
-        if let (Some(rt), true) = (&t.rt, depth < 5) {
+        if let (Some(rt), true) = (&t.rt, !insert_only && depth < 5) {
             for r in rt.data["relationships"].as_array().into_iter().flatten().filter(|r| r["type"].as_str().unwrap_or("").starts_with("ONE")) {
                 let rn = r["name"].as_str().unwrap_or("");
                 let Some(kids) = f.get(rn).filter(|v| !v.is_empty()).cloned() else { continue };
