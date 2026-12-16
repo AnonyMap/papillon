@@ -87,6 +87,11 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
             out.task = Some(t);
         }
         "start" => { let o = h.reg.get(s(src, "model")).context("This action isn't here")?; return start_form(h, ctx, &o, src, out) }
+        "recordList" => {
+            let rt = h.reg.get(s(src, "type")).filter(|o| o.kind == "recordType" && h.can(o) >= Level::Viewer).context("Record type unavailable")?;
+            out.title = rt.name.clone();
+            out.expr = list_expr(&rt);
+        }
         "record" => {
             let rt = h.reg.get(s(src, "type")).filter(|o| o.kind == "recordType").context("There is no such record type")?;
             let t = h.record_table(&Value::obj("recordType", &rt.uuid))?;

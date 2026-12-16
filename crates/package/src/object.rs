@@ -126,7 +126,8 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
                     let md = n.path(&["reportData", "metadata"]);
                     let cols: Vec<J> = md.and_then(|m| m.child("columns")).map(|c| c.kids("column").iter().map(|c| json!({ "id": c.txt("localId").trim().parse::<i64>().unwrap_or(0), "name": c.txt("name"), "expr": c.txt("expression").trim().trim_start_matches('=').to_string(), "show": c.txt("show") != "false" })).collect()).unwrap_or_default();
                     let open = md.and_then(|m| m.path(&["baseFilters", "runningFilter", "apply"])).is_none_or(|a| a.all_text().trim() == "true");
-                    json!({ "columns": cols, "openOnly": open, "reportType": md.map(|m| m.txt("type")).unwrap_or_default(), "sortColumn": md.map(|m| m.txt("sortColumnLocalId")).unwrap_or_default(), "ascending": md.is_some_and(|m| m.txt("sortOrder") != "1") })
+                    let filters: Vec<J> = md.map(|m| m.kids("papillonFilter").iter().map(|f| json!({"field": f.txt("field"), "operator": f.txt("operator"), "value": f.txt("value")})).collect()).unwrap_or_default();
+                    json!({ "processes": md.is_some_and(|m| m.txt("papillonProcesses") == "true"), "filters": filters, "columns": cols, "openOnly": open, "reportType": md.map(|m| m.txt("type")).unwrap_or_default(), "sortColumn": md.map(|m| m.txt("sortColumnLocalId")).unwrap_or_default(), "ascending": md.is_some_and(|m| m.txt("sortOrder") != "1") })
                 }
                 _ => json!({}),
             };

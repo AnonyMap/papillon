@@ -317,6 +317,26 @@ fn health(h: &PHost, app: Option<&str>, one: Option<&str>) -> Result<J> {
     let unused: HashSet<String> = unreferenced(h).into_iter().collect();
     let mut out: Vec<J> = vec![];
     let mut add = |o: &Obj, level: &str, group: &str, text: String| { let mut j = card(o); j["level"] = json!(level); j["group"] = json!(group); j["text"] = json!(text); out.push(j) };
+    // Check saved mappings again when either editor opens or saves, and in Monitor.
+    let scope_ids: HashSet<_> = objs.iter().map(|o| o.uuid.as_str()).collect();
+    for portal in h.reg.of("portal") {
+        if level_of(h, &portal) < Level::Viewer { continue }
+        for pg in portal.data["pages"].as_array().into_iter().flatten() {
+            let Some(names) = pg["parameters"].as_array().filter(|a| !a.is_empty()) else { continue };
+            let id = pg["target"].as_str().unwrap_or("");
+            let face = h.reg.get(id).filter(|o| o.kind == "interface");
+            let owner = if scope_ids.contains(portal.uuid.as_str()) { &portal }
+                else if let Some(i) = face.as_ref().filter(|i| scope_ids.contains(id) && level_of(h, i) >= Level::Viewer) { i }
+                else { continue };
+            let reason = match face.as_ref() {
+                Some(i) if level_of(h, i) < Level::Viewer => continue,
+                Some(i) => match crate::portal::parameters(pg, i, &J::Null) { Ok(_) => continue, Err(e) => e.to_string() },
+                None => "The page interface is missing".into(),
+            };
+            let params = names.iter().filter_map(J::as_str).collect::<Vec<_>>().join(", ");
+            add(owner, "warning", "Portal URL parameters", format!("{} / {} ({params}). {reason}. Review the page settings", portal.name, pg["url"].as_str().unwrap_or("")));
+        }
+    }
     let (mut rules, mut cases) = (0, 0);
     let covered = deploy::standins(&mut h.c.borrow_mut())?;
     let slow = slow_rules(h);

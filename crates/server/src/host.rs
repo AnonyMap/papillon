@@ -5,6 +5,7 @@ use crate::records::{self, Table};
 use crate::store::{Obj, Registry};
 use crate::App;
 use anyhow::Result as Any;
+use papillon_expr::functions::url_encode;
 use papillon_expr::calendar::Calendar;
 use papillon_expr::value::Fields;
 use papillon_expr::{Ctx, Env, ExprError, Host, QueryResult, RuleDef, Value};
@@ -200,7 +201,22 @@ impl<'a> PHost<'a> {
         }
         Ok(rows.len())
     }
-    /// A process report over this person's tasks: one row per task, with the report's columns as c0, c1 and so on.
+    fn page_url(&self, domain: &str, page: &Value) -> R<String> {
+        let key = oid(page);
+        let (id, stub) = key.split_once('/').ok_or_else(|| ExprError::new("Choose a page reference"))?;
+        let o = self.reg.get(id).filter(|o| o.kind == domain && self.can(o) >= Level::Viewer && (domain != "portal" || o.data["published"] == true))
+            .ok_or_else(|| ExprError::new("Page unavailable"))?;
+        let pages = &o.data["pages"];
+        if !pages.as_array().into_iter().flatten().any(|p| {
+            (p["url"] == stub && p["group"] != true) || crate::store::list(&p["children"], "url", stub).is_some()
+        }) { return err("Page unavailable") }
+        let route = if domain == "site" { "sites" } else { "portal" };
+        let sep = if domain == "site" { "/page/" } else { "/" };
+        let base = self.app.cfg.get("server.url");
+        Ok(format!("{}/suite/{route}/{}{sep}{}", base.trim_end_matches('/'), url_encode(o.data["urlStub"].as_str().unwrap_or("")), url_encode(stub)))
+    }
+
+    /// One row per visible task or process, with the report columns as c0, c1 and so on.
     fn process_report(&self, a: &Fields) -> R<QueryResult> {
         let rid = match arg(a, "report") { Value::Obj(o) => o.id.clone(), v => v.to_text() };
         let o = self.reg.get(&rid).filter(|o| o.kind == "processReport").ok_or_else(|| ExprError::new("Choose a process report"))?;
@@ -208,24 +224,35 @@ impl<'a> PHost<'a> {
         let open = o.data["openOnly"] != false;
         let models: Vec<String> = arg(a, "contextProcessModels").items().iter().map(|m| match m { Value::Obj(x) => x.id.clone(), v => v.to_text() }).filter(|m| !m.is_empty()).collect();
         let groups: Vec<String> = self.user.groups.iter().cloned().collect();
-        let rows = self.c.borrow_mut().query("select t.id,t.name,t.status,t.created_at,t.deadline,t.owner,t.completed_at,p.id,p.name,p.initiator,p.started_at,p.model,p.pvs,p.status,
+        let processes = o.data["processes"] == true;
+        let rows = if processes {
+            self.c.borrow_mut().query("select p.id,p.name,p.initiator,p.started_at,p.model,p.pvs,p.status,p.ended_at
+                from pp_process p where ($1 or lower(initiator)=lower($2))
+                and ($3 or status in ('active','paused')) and (cardinality($4::text[]) = 0 or model = any($4))
+                order by p.id desc limit 5000", &[&self.user.admin(), &self.user.username, &!open, &models])
+        } else {
+            self.c.borrow_mut().query("select p.id,p.name,p.initiator,p.started_at,p.model,p.pvs,p.status,p.ended_at,
+            t.id,t.name,t.status,t.created_at,t.deadline,t.owner,t.completed_at,
             (select coalesce(array_agg(x.kind||':'||x.id), '{}') from pp_task_assignee x where x.task=t.id)
             from pp_task t join pp_process p on p.id=t.process
             where ($3 or t.status in ('assigned','accepted')) and (cardinality($4::text[]) = 0 or p.model = any($4))
             and (lower(t.owner)=lower($1) or exists (select 1 from pp_task_assignee x where x.task=t.id and ((x.kind='user' and lower(x.id)=lower($1)) or (x.kind='group' and x.id=any($2)))))
-            order by t.id desc limit 5000", &[&self.user.username, &groups, &!open, &models]).map_err(records::db)?;
+            order by t.id desc limit 5000", &[&self.user.username, &groups, &!open, &models])
+        }.map_err(records::db)?;
         let cols: Vec<(i64, String)> = o.data["columns"].as_array().into_iter().flatten().map(|c| (c["id"].as_i64().unwrap_or(0), c["expr"].as_str().unwrap_or("").to_string())).collect();
         let ctx = papillon_expr::Ctx::new(self);
         let at = |t: chrono::DateTime<chrono::Utc>| Value::DateTime(t.naive_utc());
         let mut data = vec![];
         for r in &rows {
-            let status = match r.get::<_, String>(2).as_str() { "accepted" => 1, "completed" => 2, "cancelled" => 3, _ => 0 };
-            let people: Vec<Value> = r.get::<_, Vec<String>>(14).iter().filter_map(|x| x.split_once(':')).map(|(k, i)| Value::obj(k, i)).collect();
             let env = papillon_expr::Env::root();
-            let owner = r.get::<_, Option<String>>(5).map_or(Value::Null, |u| Value::obj("user", u));
-            for (k, v) in [("id", Value::Int(r.get(0))), ("name", Value::text(r.get::<_, String>(1))), ("status", Value::Int(status)), ("starttime", at(r.get(3))), ("deadline", r.get::<_, Option<chrono::DateTime<chrono::Utc>>>(4).map_or(Value::Null, at)), ("owner", owner), ("assignees", Value::list(people)), ("completedtime", r.get::<_, Option<chrono::DateTime<chrono::Utc>>>(6).map_or(Value::Null, at)), ("priority", Value::Int(1))] { env.set("tp", k, v); }
-            for (k, v) in [("id", Value::Int(r.get(7))), ("name", Value::text(r.get::<_, String>(8))), ("initiator", Value::obj("user", r.get::<_, String>(9))), ("starttime", at(r.get(10))), ("pm", Value::obj("processModel", r.get::<_, String>(11))), ("status", Value::text(r.get::<_, String>(13)))] { env.set("pp", k, v); }
-            if let Some(m) = r.get::<_, serde_json::Value>(12).as_object() { for (k, v) in m { env.set("pv", k, Value::from_json(v)); } }
+            if !processes {
+                let status = match r.get::<_, String>(10).as_str() { "accepted" => 1, "completed" => 2, "cancelled" => 3, _ => 0 };
+                let people: Vec<Value> = r.get::<_, Vec<String>>(15).iter().filter_map(|x| x.split_once(':')).map(|(k, i)| Value::obj(k, i)).collect();
+                let owner = r.get::<_, Option<String>>(13).map_or(Value::Null, |u| Value::obj("user", u));
+                for (k, v) in [("id", Value::Int(r.get(8))), ("name", Value::text(r.get::<_, String>(9))), ("status", Value::Int(status)), ("starttime", at(r.get(11))), ("deadline", r.get::<_, Option<chrono::DateTime<chrono::Utc>>>(12).map_or(Value::Null, at)), ("owner", owner), ("assignees", Value::list(people)), ("completedtime", r.get::<_, Option<chrono::DateTime<chrono::Utc>>>(14).map_or(Value::Null, at)), ("priority", Value::Int(1))] { env.set("tp", k, v); }
+            }
+            for (k, v) in [("id", Value::Int(r.get(0))), ("name", Value::text(r.get::<_, String>(1))), ("initiator", Value::obj("user", r.get::<_, String>(2))), ("starttime", at(r.get(3))), ("pm", Value::obj("processModel", r.get::<_, String>(4))), ("status", Value::text(r.get::<_, String>(6))), ("endtime", r.get::<_, Option<chrono::DateTime<chrono::Utc>>>(7).map_or(Value::Null, at))] { env.set("pp", k, v); }
+            if let Some(m) = r.get::<_, serde_json::Value>(5).as_object() { for (k, v) in m { env.set("pv", k, Value::from_json(v)); } }
             let mut f = Fields::new();
             for (id, e) in &cols {
                 // Appian's task_status() is the task's status code
@@ -233,7 +260,23 @@ impl<'a> PHost<'a> {
                 let v = if e.trim().is_empty() { Value::Null } else { ctx.run(&e, &env).unwrap_or(Value::Null) };
                 f.insert(format!("c{id}"), v);
             }
-            data.push((r.get::<_, i64>(0), f));
+            data.push((r.get::<_, i64>(if processes { 0 } else { 8 }), f));
+        }
+        // Saved filters are literal values. Compare numeric columns numerically.
+        for filter in o.data["filters"].as_array().into_iter().flatten() {
+            let col = filter["field"].as_str().unwrap_or("");
+            let v = filter["value"].as_str().unwrap_or("");
+            let test = Value::from_json(filter);
+            data.retain(|(_, f)| match f.get(col) {
+                Some(Value::Int(_) | Value::Dec(_)) if !matches!(filter["operator"].as_str(), Some("is null" | "not null" | "includes" | "starts with")) => {
+                    let Ok(n) = serde_json::from_str::<J>(v) else { return false };
+                    if !n.is_number() { return false }
+                    let mut typed = filter.clone();
+                    typed["value"] = n;
+                    report_filter(f, &Value::from_json(&typed))
+                }
+                _ => report_filter(f, &test),
+            });
         }
         // Filters, sorting and paging from the query, on the columns
         let q = arg(a, "query").clone();
@@ -316,7 +359,12 @@ impl Host for PHost<'_> {
             }
             "recordtype" => self.reg.record_name(rest),
             "type" => Some(Value::obj("type", rest)),
-            "site" => self.reg.named("site", rest).map(|o| Value::obj("site", &o.uuid)),
+            "site" | "portal" => {
+                let (name, page) = rest.rsplit_once(".pages.").unwrap_or((rest, ""));
+                let o = self.reg.named(d, name)?;
+                if page.is_empty() { Some(Value::obj(d, &o.uuid)) }
+                else { Some(Value::obj(d, format!("{}/{page}", o.uuid))) }
+            }
             _ => None,
         }
     }
@@ -472,6 +520,36 @@ impl Host for PHost<'_> {
                     "creator" => Value::obj("user", r.get::<_, String>(2)), _ => Value::Null }))
             }
             "a!doesgroupexist" => Ok(Value::Bool(self.reg.get(&id(&g(0))).is_some_and(|o| o.kind == "group"))),
+            "a!urlforsite" | "a!urlforportal" => (|| {
+                let portal = name == "a!urlforportal";
+                let mut url = self.page_url(if portal { "portal" } else { "site" }, &g(0))?;
+                let mut pairs = vec![];
+                let params = g(1);
+                if let Some(fields) = params.fields() {
+                    for (k, v) in fields {
+                        if matches!(v, Value::Null) { continue }
+                        let val = match v { Value::Bool(b) => b.to_string(), Value::Date(d) => d.to_string(), _ => oid(v) };
+                        pairs.push(format!("{}={}", url_encode(k), url_encode(&val)));
+                    }
+                } else if !params.is_empty() { return err("urlParameters must be a map") }
+                if portal && !g(2).is_empty() { pairs.push(format!("locale={}", url_encode(&g(2).to_text()))) }
+                if !pairs.is_empty() { url.push('?'); url.push_str(&pairs.join("&")); }
+                Ok(Value::text(url))
+            })(),
+            "a!urlforrecord" => (|| {
+                let rt = self.reg.get(&id(&g(0))).filter(|o| o.kind == "recordType" && self.can(o) >= Level::Viewer)
+                    .ok_or_else(|| ExprError::new("Choose a record type"))?;
+                let tempo = g(1).to_text().eq_ignore_ascii_case("TEMPO");
+                let base = if tempo { format!("{}/suite/records", self.app.cfg.get("server.url").trim_end_matches('/')) }
+                    else { format!("{}/record", self.page_url("site", &g(1))?) };
+                let list = format!("{base}/{}", url_encode(&rt.uuid));
+                if g(2).is_empty() {
+                    if !tempo { return err("Choose a record identifier for a site page") }
+                    return Ok(Value::list(vec![Value::text(list)]))
+                }
+                let view = if g(3).is_empty() { String::new() } else { format!("/{}", url_encode(&g(3).to_text())) };
+                Ok(Value::list(g(2).items().iter().map(|v| Value::text(format!("{list}/{}{view}", url_encode(&oid(v))))).collect()))
+            })(),
             "a!urlfortask" => {
                 let base = self.app.cfg.get("server.url").trim_end_matches('/').to_string();
                 let url = |v: &Value| v.int().map_or(Value::Null, |n| Value::text(format!("{base}/suite/tasks/{n}")));
@@ -657,7 +735,22 @@ impl ProcHost for PHost<'_> {
             }
             "internal.19" => { self.admin_only("add people to groups")?; self.group_edit(arg(a, "Group"), arg(a, "UsersAndGroups"), false)?; f(vec![]) }
             "papillon.send-message" => f(vec![("Matched", Value::Int(self.send_message(a)?))]),
-            "papillon.remove-group-members" => { self.admin_only("remove people from groups")?; self.group_edit(arg(a, "Group"), arg(a, "UsersAndGroups"), true)?; f(vec![]) }
+            "papillon.remove-group-members" => {
+                self.admin_only("remove people from groups")?;
+                let (group, members) = (arg(a, "Group"), arg(a, "UsersAndGroups"));
+                self.group_edit(group, members, true)?;
+                // Check after all removals. A nested group removed in this same step no longer grants membership.
+                let users: Vec<_> = members.items().iter().filter(|v| !matches!(v, Value::Obj(o) if o.kind == "group")).map(oid).collect();
+                let retained: Vec<String> = self.c.borrow_mut().query("with recursive sub(grp) as (
+                    select $1::text union select m.member from pp_group_member m join sub s on m.grp=s.grp where m.is_group
+                ) select u.username from pp_user u where u.active and lower(u.username) in (select lower(x) from unnest($2::text[]) x)
+                    and exists (select 1 from pp_rule_groups(u.username,u.department,u.supervisor) g(id) join sub on sub.grp=g.id)
+                    order by u.username", &[&oid(group), &users]).map_err(records::db)?.iter().map(|r| r.get(0)).collect();
+                let warning = if retained.is_empty() { Value::Null } else {
+                    Value::text(format!("Still in the group through a membership rule: {}", retained.join(", ")))
+                };
+                f(vec![("Warning", warning), ("StillMembers", Value::list(retained.iter().map(|u| Value::obj("user", u)).collect()))])
+            }
             "internal3.createGroup" => {
                 self.admin_only("create groups")?;
                 // A parent group has the new group as a member, so its members count as the parent's too

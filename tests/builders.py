@@ -44,6 +44,10 @@ def event_history(g, url):
     expect(events).to_contain_text("Request changed by admin")
     expect(events).to_contain_text("Approved → Reopened")
     rt = g.evaluate("fetch('/suite/api/studio/objects').then(r => r.json()).then(l => l.find(o => o.name === 'EQ Request').uuid)")
+    records = api(g, "POST", "studio/test", dict(expression="""a!urlForRecord('recordType!EQ Request', "TEMPO")"""))["value"]
+    assert records == ["/suite/records/" + rt]
+    g.goto(url + records[0])
+    expect(g.locator("table.table tbody tr").first).to_be_visible()
     g.goto(f"{url}/suite/records/{rt}/1")
     expect(g.locator(".event-history")).to_contain_text("Approved → Reopened")
 
@@ -142,8 +146,13 @@ def site(g, url):
     site = create("site", url=tag)
     def page(name):
         return dict(url=name, name=name, targetType="interface", target=target)
+    api(g, "PUT", "studio/objects/" + target, dict(version=1, change=dict(params=[dict(name="topic", type="Text")],
+        expression='a!headingField(text: "Topic " & ri!topic)')))
     pages = [page("Start"), page("Secret"), dict(url="Group", name="Group", group=True, children=[page("Child")])]
     api(g, "PUT", "studio/objects/" + site, dict(version=1, lists=dict(pages=pages)))
+    address = api(g, "POST", "studio/test", dict(expression=f'a!urlForSite(site!{tag}_site.pages.Child, a!map(topic: "Café & Tea"))'))["value"]
+    g.goto(url + address)
+    expect(g.get_by_text("Topic Café & Tea", exact=True)).to_be_visible()
     g.goto(url + "/suite/design/object/" + site)
     return tag, group
 
@@ -230,6 +239,22 @@ def branding(g, url):
     assert next(s["name"] for s in api(g, "GET", "home")["sites"] if s["url"] == tag).startswith("admin")
     g.reload()
     expect(g.locator(".branding-errors")).to_contain_text("six-digit colour")
+    grove = g.get_by_role("button", name="Grove", exact=True)
+    grove.click()
+    expect(g.locator(".brand-box .site")).to_have_css("background-color", "rgb(240, 247, 242)")
+    expect(g.locator(".brand-box .site-bar")).to_have_css("background-color", "rgb(24, 59, 50)")
+    expect(g.get_by_label("Accent Color", exact=True)).to_have_value("#14664D")
+    g.get_by_role("button", name="Undo", exact=True).click()
+    expect(g.get_by_label("Accent Color", exact=True)).to_have_value("oops")
+    expect(g.get_by_label("Page Background Color", exact=True)).to_have_value("#e1eef3")
+    grove.click()
+    g.keyboard.press("Control+s")
+    expect(g.locator(".ed-head .saved")).to_have_text("Version 6")
+    g.reload()
+    expect(grove).to_have_attribute("aria-pressed", "true")
+    style = api(g, "GET", "site/" + tag)["style"]
+    assert [style[k] for k in ["headerBackgroundColor","accentColor","pageBackground"]] == ["#183B32","#14664D","#F0F7F2"]
+    assert style["pageCase"] == "UPPERCASE"
 
 
 def environment(g, url):
@@ -412,6 +437,10 @@ def portal(g, url):
     dlg.get_by_role("button", name="Cancel").click()
     visitor = g.context.browser.new_page()
     try:
+        link = api(g, "POST", "studio/test", dict(expression=f'a!urlForPortal(portal!{tag}_portal.pages.results, a!map(q: "C++", count: 8))'))["value"]
+        visitor.goto(url + link)
+        expect(visitor.get_by_label("Search")).to_have_value("C++")
+        expect(visitor.get_by_text("Next 9")).to_be_visible()
         visitor.goto(url + "/suite/portal/" + tag + "/start")
         expect(visitor.locator(".portal .card-l")).to_have_css("padding", "8px")
         expect(visitor.get_by_text("Opened")).to_have_count(0)
@@ -444,3 +473,9 @@ def portal(g, url):
     finally:
         visitor.close()
         api(g, "PUT", path, dict(version=3, portal=dict(published=False)))
+    api(g, "PUT", "studio/objects/" + detail, dict(version=2, change=dict(params=params[:-1])))
+    g.reload()
+    g.locator(".guide.warn").click()
+    expect(dlg).to_contain_text("URL parameter count has no matching interface input")
+    g.keyboard.press("Escape")
+    api(g, "PUT", "studio/objects/" + detail, dict(version=3, change=dict(params=params)))

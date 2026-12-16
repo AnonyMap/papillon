@@ -31,7 +31,7 @@ Order within a section is roughly by value.
 
 ## Expressions
 
-- [ ] Process reports over processes rather than tasks, filters saved in a report, and reports of other people's tasks (contextUsers, contextGroups)
+- [ ] Reports of other people's tasks (contextUsers, contextGroups)
 - [ ] `rf!`, used by older record filters
 - [ ] Less common functions. `papillon check` names the ones your package needs
 - [ ] More plug-in functions built in, such as the Excel readers many applications use. Until then an administrator can give any plug-in a stand-in (see COMPATIBILITY.md)
@@ -56,13 +56,13 @@ Order within a section is roughly by value.
 ## Designer
 
 - [ ] Data type versions: Appian keeps older versions of a changed data type for processes already running; Papillon changes it in place
-- [ ] The query editor reads back a query already written, and builds a!queryEntity and aggregations too. Today it writes new a!queryRecordType calls
+- [ ] Build a!queryEntity calls in the query editor
 - [ ] Integration bodies in several parts, and sign-in with OAuth
 - [ ] More design guidance: slow expressions beyond queries in loops
 - [ ] Appian's plug-ins view. It is greyed out under New
 - [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian export compatibility, reCAPTCHA and visitor uploads are still missing.
 - [ ] News: record tags, @mentions, and posts by people rather than processes
-- [ ] **Quiet** Site CSS profiles and named colour schemes
+- [ ] **Quiet** Site CSS profiles
 - [ ] Importing a table's structure from an existing database
 - [ ] Two people editing at once: merging their changes. Today each sees the other, a newer version is announced at once, and a save over it is refused
 

@@ -31,6 +31,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("session.idle-minutes", "65", "Minutes without activity before people must sign in again"),
     ("session.admin-idle-minutes", "65", "The same, for administrators"),
     ("login.passwords", "true", "Show the username and password form. false shows only the single sign-on buttons, and /suite/?signin=native still has the form"),
+    ("branding.logo-requests-per-minute", "120", "Logo requests one address may make each minute, on each node"),
     ("portal.requests-per-minute", "120", "Requests one address may make to public portals each minute, on each node"),
     ("login.max-failures", "5", "Failed sign-ins before an account is locked for a while"),
     ("login.lockout-minutes", "15", "How long a locked account stays locked"),
@@ -155,7 +156,7 @@ impl Config {
         if !matches!(c.get("db.tls"), "off" | "require" | "verify") { bail!("db.tls must be off, require or verify") }
         if c.get("db.tls") == "verify" && c.get("db.ca-file").is_empty() { bail!("db.tls=verify needs db.ca-file") }
         if c.int("db.pool") < 4 { bail!("db.pool must be at least 4") }
-        for k in ["db.pool", "session.hours", "upload.max-mb", "session.idle-minutes", "session.admin-idle-minutes", "login.max-failures", "login.lockout-minutes", "portal.requests-per-minute", "export.max-rows"] { if c.int(k) < 1 { bail!("{k} must be a whole number above 0") } }
+        for k in ["db.pool", "session.hours", "upload.max-mb", "session.idle-minutes", "session.admin-idle-minutes", "login.max-failures", "login.lockout-minutes", "portal.requests-per-minute", "branding.logo-requests-per-minute", "export.max-rows"] { if c.int(k) < 1 { bail!("{k} must be a whole number above 0") } }
         for k in ["cleanup.process-days", "cleanup.version-days", "cleanup.screen-hours"] {
             let min = if k == "cleanup.screen-hours" { 1 } else { 0 };
             if !c.get(k).parse::<u32>().is_ok_and(|n| (min..=365000).contains(&n)) { bail!("{k} must be a whole number between {min} and 365000") }

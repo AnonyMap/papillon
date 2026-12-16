@@ -95,7 +95,13 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         ["metrics"] => return metrics(app),
         ["suite", "static", f] => return WEB.iter().find(|w| w.0 == *f).map(|w| Resp::bytes(w.1, w.2.into()).with("cache-control", "no-cache")).map_or_else(|| deny(404, "Not found"), Ok),
         ["suite", "api", "login"] if r.method == Method::POST => return sign_in(app, r),
-        ["suite", "api", "branding", "logo", hash] if get => return admin::logo(&mut app.pool.get()?, hash),
+        ["suite", "api", "branding", "logo", hash] if get => {
+            static LOGOS: crate::portal::RequestLimit = crate::portal::RequestLimit::new();
+            if LOGOS.busy(&r.ip, app.cfg.int("branding.logo-requests-per-minute").max(1) as u32) {
+                return Ok(Resp::json(json!({"error":"Too many logo requests. Try again in a minute"})).code(429).with("retry-after", "60"))
+            }
+            return admin::logo(&mut app.pool.get()?, hash)
+        }
         ["suite", "api", "branding"] if get => return Ok(Resp::json(admin::branding(&mut app.pool.get()?)?)),
         ["suite", "api", "login", "options"] if get => return Ok(Resp::json(crate::sso::options(&mut app.pool.get()?, app.cfg.on("login.passwords"))?)),
         #[cfg(not(target_arch = "wasm32"))]

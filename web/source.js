@@ -176,3 +176,46 @@ export function callAt(src, at) {
 export const tokensUse = (src, domain, name) => tokens(src).filter(t => t.k === 'n' && t.t.toLowerCase().split('.')[0] === `${domain}!${name}`.toLowerCase()).length;
 /** Sets several arguments of one call. Each change moves the call's end, so positions are kept up to date. */
 export function setArgs(src, call, values) { let [s, e] = call; for (const [k, v] of Object.entries(values)) { const n = setArg(src, [s, e], k, v); if (n == null) continue; e += n.length - src.length; src = n; } return src; }
+
+// Keep the reader and writer together. Only replace calls we can reproduce.
+export function queryText(q) {
+  const ref = s => /^[\w!.]+$/.test(s) ? s : `'${s}'`;
+  const fref = f => ref(`recordType!${q.type}.fields.${f}`);
+  let fs = q.fields.length ? `,\n  fields: {${q.fields.map(fref).join(', ')}}` : '';
+  if (q.measures.length) {
+    const groups = q.fields.map(f => `a!grouping(field: ${fref(f)}, alias: ${quote(f)})`);
+    const measures = q.measures.map(({fn, field}, i) => `a!measure(function: "${fn}", field: ${fref(field)}, alias: "${fn.toLowerCase()}${i + 1}")`);
+    fs = `,\n  fields: a!aggregationFields(\n    groupings: {${groups.join(', ')}},\n    measures: {${measures.join(', ')}}\n  )`;
+  }
+  const one = f => `a!queryFilter(field: ${fref(f.field)}, operator: "${f.op}"${/null/.test(f.op) ? '' : `, value: ${f.value.trim() || 'null'}`})`;
+  const flt = q.filters.filter(f => f.field);
+  const filters = flt.length ? `,\n  filters: a!queryLogicalExpression(\n    operator: "${q.any ? 'OR' : 'AND'}",\n    filters: {\n      ${flt.map(one).join(',\n      ')}\n    },\n    ignoreFiltersWithEmptyValues: true\n  )` : '';
+  const sort = q.sort ? `,\n    sort: a!sortInfo(field: ${q.measures.length ? quote(q.sort) : fref(q.sort)}, ascending: ${q.up})` : '';
+  return `a!queryRecordType(\n  recordType: ${ref('recordType!' + q.type)}${fs}${filters},\n  pagingInfo: a!pagingInfo(\n    startIndex: 1,\n    batchSize: ${Number(q.batch) || 25}${sort}\n  )\n).data`;
+}
+
+/** Locate a generated query under the caret, including its .data suffix. */
+export function queryAt(src, start, end) {
+  const call = components(src).reverse().find(c => c.name === 'queryRecordType' && c.s <= start && end <= c.e + (src.startsWith('.data', c.e) ? 5 : 0));
+  if (!call) return null;
+  const {s, e} = call, hit = {s, e: e + 5};
+  if (!src.startsWith('.data', e)) return hit;
+  const read = t => args(t, [0, t.length]);
+  const list = t => !t ? [] : parse(t)[1].items.map(i => t.slice(i.s, i.e));
+  const unquote = t => t.replace(/^'|'$/g, '');
+  try {
+    const a = args(src, [s, e]), root = unquote(a.recordType);
+    const field = t => unquote(t).slice(root.length + '.fields.'.length);
+    const agg = a.fields?.startsWith('a!aggregationFields(') && read(a.fields);
+    const fields = agg ? list(agg.groupings).map(t => field(read(t).field)) : list(a.fields).map(field);
+    const measures = agg ? list(agg.measures).map(read).map(m => ({fn: literal(m.function), field: field(m.field)})) : [];
+    const logic = a.filters ? read(a.filters) : {};
+    const filters = list(logic.filters).map(read).map(f => ({field: field(f.field), op: literal(f.operator), value: f.value || ''}));
+    const pg = read(a.pagingInfo), sort = pg.sort && read(pg.sort);
+    const q = {type: root.slice(11), fields, measures, filters, any: literal(logic.operator) === 'OR',
+      sort: sort ? (agg ? literal(sort.field) : field(sort.field)) : '', up: sort ? literal(sort.ascending) : true, batch: literal(pg.batchSize)};
+    const compact = t => t.replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\s+/g, m => m.trim());
+    if (compact(queryText(q)) === compact(src.slice(s, hit.e))) hit.query = q;
+  } catch { /* A custom argument or incomplete call stays untouched. */ }
+  return hit;
+}

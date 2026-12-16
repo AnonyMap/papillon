@@ -13,18 +13,31 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-static HITS: Mutex<Option<HashMap<String, (Instant, u32)>>> = Mutex::new(None);
+pub struct RequestLimit(Mutex<Option<HashMap<String, (Instant, u32)>>>);
+static HITS: RequestLimit = RequestLimit::new();
 
-/// True when this address has made too many requests this minute.
-fn busy(ip: &str, limit: u32) -> bool {
-    let mut m = HITS.lock().unwrap_or_else(|e| e.into_inner());
-    let m = m.get_or_insert_with(HashMap::new);
-    let now = Instant::now();
-    if m.len() > 100_000 { m.retain(|_, (t, _)| now.duration_since(*t) < Duration::from_secs(60)) }
-    let e = m.entry(ip.to_string()).or_insert((now, 0));
-    if now.duration_since(e.0) >= Duration::from_secs(60) { *e = (now, 0) }
-    e.1 += 1;
-    e.1 > limit
+impl RequestLimit {
+    pub const fn new() -> Self { Self(Mutex::new(None)) }
+
+
+    /// True when this address has made too many requests this minute.
+    pub fn busy(&self, ip: &str, limit: u32) -> bool {
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let m = m.get_or_insert_with(HashMap::new);
+        let now = Instant::now();
+        // One IPv6 network holds countless addresses, so count each /64 as one visitor
+        let key = match ip.parse::<std::net::IpAddr>() {
+            Ok(std::net::IpAddr::V6(a)) if a.to_ipv4_mapped().is_none() => { let s = a.segments(); format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3]) }
+            _ => ip.to_string(),
+        };
+        if m.len() > 100_000 { m.retain(|_, (t, _)| now.duration_since(*t) < Duration::from_secs(60)) }
+        // Still full of recent visitors: refuse new ones rather than grow without bound
+        if m.len() > 100_000 && !m.contains_key(&key) { return true }
+        let e = m.entry(key).or_insert((now, 0));
+        if now.duration_since(e.0) >= Duration::from_secs(60) { *e = (now, 0) }
+        e.1 = e.1.saturating_add(1);
+        e.1 > limit
+    }
 }
 
 /// Only explicitly selected, scalar interface inputs can come from the address.
@@ -54,13 +67,16 @@ pub fn parameters(page: &J, interface: &crate::store::Obj, values: &J) -> Result
             args.push(format!("ri!{slot}"));
             fields.insert(slot, value);
         }
+        if let Some(missing) = names.iter().filter_map(J::as_str).find(|name| !rule.params.iter().any(|(n, _)| n == name)) {
+            bail!("URL parameter {missing} has no matching interface input")
+        }
         if fields.len() != names.len() { bail!("Check the URL parameters against the page's interface inputs") }
     }
     Ok((args.join(", "), fields))
 }
 
 pub fn route(app: &'static App, r: &Req, seg: &[&str]) -> Result<Resp> {
-    if busy(&r.ip, app.cfg.int("portal.requests-per-minute").max(1) as u32) { return Ok(Resp::json(json!({ "error": "Too many requests. Wait a minute and try again" })).code(429).with("retry-after", "60")) }
+    if HITS.busy(&r.ip, app.cfg.int("portal.requests-per-minute").max(1) as u32) { return Ok(Resp::json(json!({ "error": "Too many requests. Wait a minute and try again" })).code(429).with("retry-after", "60")) }
     let Some(stub) = seg.first() else { return deny(404, "There is no portal here") };
     let reg = app.store.fresh(&mut app.pool.get()?)?;
     let Some(p) = reg.of("portal").into_iter().find(|o| o.data["urlStub"].as_str() == Some(*stub) && o.data["published"] == true) else { return deny(404, "There is no portal here") };
@@ -110,8 +126,8 @@ mod tests {
     #[test]
     fn each_address_gets_its_own_allowance() {
         let ip = "test-portal-limit";
-        assert!((0..3).all(|_| !super::busy(ip, 3)));
-        assert!(super::busy(ip, 3));
-        assert!(!super::busy("another-address", 3));
+        assert!((0..3).all(|_| !super::HITS.busy(ip, 3)));
+        assert!(super::HITS.busy(ip, 3));
+        assert!(!super::HITS.busy("another-address", 3));
     }
 }

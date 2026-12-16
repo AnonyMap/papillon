@@ -48,7 +48,7 @@ Plug-in functions that run: `regexmatch`, `regexfirstmatch`, `regexallmatches` a
 
 Process steps that run: start, end, AND/OR/XOR gateways, timers, script task, user input task, subprocess, start process, receive and send message, send email, create group, add and remove group members, create user, deactivate user, change user type, create folder, move document, delete document, delete folder, call integration, write and delete records, write to and delete from a data store. Group and user steps need the process to be moved on by an administrator, and refuse to deactivate or change whoever runs them.
 
-**Remove group members** removes direct users or nested groups from one group. Members of a nested group stay in that group. Membership rules still apply. The process must be saved and run by an administrator. The step uses Papillon’s own ID `papillon.remove-group-members` and the `UsersAndGroups` and `Group` inputs seen in Add Members to Group exports. We have no export of the removal step to check its Appian ID or input names.
+**Remove group members** removes direct users or nested groups from one group. Members of a nested group stay in that group. Membership rules still apply. Save `ac!Warning` for a message naming people retained by a rule, or `ac!StillMembers` for the User list. This includes rules on nested groups that remain attached. No matches give a null warning and an empty list. The process must be saved and run by an administrator. The step uses Papillon’s own ID `papillon.remove-group-members` and the `UsersAndGroups` and `Group` inputs seen in Add Members to Group exports. We have no export of the removal step to check its Appian ID or input names.
 
 ## Interface media and actions
 
@@ -92,7 +92,7 @@ We couldn't confirm these. If one is wrong, please open an issue with an example
 - OR gateways and steps with several incoming paths have **General → Incoming flows**. Existing models run once per arrival. **Wait for all paths** consumes one arrival from every incoming step before running. An unused branch can leave the process waiting. **Run on the first arrival** runs once for each round and ignores later arrivals for that round. Each predecessor’s nth arrival belongs to round n. AND and complex gateways keep their fixed wait for all. The setting uses Papillon’s own `papillonJoin` XML extension.
 - Record-level security rules made in Papillon are kept in a `papillon-row-security` processing instruction, as no export with Appian's own rules was available. Each rule names groups (or everyone) and an optional filter worked out for each person; people see the records of every rule that applies to them, through relationships too. Administrators see every record.
 - A process model's draft (Save Draft in the modeler) stays in Papillon's database and isn't exported; an export has the published version.
-- `a!queryProcessAnalytics` runs task reports: one row per task assigned to the person or their groups, with each column worked out from `tp!`, `pp!` and `pv!`. A report's own column filters and its context settings are ignored.
+- `a!queryProcessAnalytics` returns tasks assigned to the person or their groups, or processes started by the person (all processes for administrators). Process reports use `pp!` and `pv!`. Task reports also have `tp!`. Open processes are active or paused. The latest 5,000 matching candidates are considered. Saved filters and query filters both apply before paging. The process option and saved filters use Papillon XML extensions. Imported Appian filter and context settings are unverified.
 - Custom record fields are worked out whenever a record is written, and kept in a column named `cf_<field>`, like Appian's write-time fields. Real-time ones are treated the same way.
 - A task's escalations are written in Papillon's own form inside `<escalations>`: no export with one was available. A task's deadline uses Appian's `<deadline>` element, reading units 0, 1 and 2 as minutes, hours and days, which is unconfirmed.
 - Only the first time limit on a task (Appian's exception flow) runs.
@@ -167,6 +167,11 @@ fill only the inputs each page lists (see OPERATIONS.md).
 
 ### Site branding
 
+Select Ocean, Grove, Plum or Slate under Branding to preview the header,
+accent and page background together. This replaces those three expressions.
+Undo restores all three in one step. Packages store the individual colours,
+so you can customise them and keep the same navigation layout.
+
 In Designer, use Display name expression and Test to try a name such as
 `"Welcome " & loggedInUser()`. Home and the site evaluate it for the viewer.
 Blank results and errors fall back to the object name. Use fixed name starts
@@ -210,3 +215,15 @@ a!sendMessage(
 ```
 
 This follows [Appian's active listener behavior](https://docs.appian.com/suite/help/25.1/Java_Messaging_Service.html). Only already waiting events in active processes match. Each listener takes one message. The key is compared as exact text (1–512 bytes) and evaluated when the wait begins. The sender needs model access and can address processes they started. Administrators can address all initiators. Up to 1,000 matching listeners get jobs in the sender's transaction. The body is limited to 64 KiB of stored JSON. The result (`ac!Matched` or `fv!matched`) counts jobs queued. Delivery runs as the recipient process initiator and skips ended or paused processes. These intermediate events use Papillon step IDs. Message start events and arbitrary Appian message filters are outside this subset.
+
+### Links from expressions
+
+Use `a!urlForSite('site!Shop.pages.product', a!map(id: 12))` or
+`a!urlForPortal('portal!Jobs.pages.job', a!map(topic: "Sales"))`.
+Page references use the object name and page address. Parameters are plain
+text in the address. Never include secrets. A portal locale travels as a
+query parameter and does not change the service account's locale.
+`a!urlForRecord('recordType!EQ Request', "TEMPO", {1, 2}, "summary")`
+returns a list of addresses. Omit identifiers for the standalone list or
+replace "TEMPO" with a site page to open records there. Links use server.url
+when configured and otherwise start at /suite/. Access is checked on opening.

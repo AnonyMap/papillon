@@ -310,7 +310,28 @@ async function site(st, body) {
       !ro && btn('Display name expression', () => expression('displayName', 'Display name expression'), 'small'),
       dynamic && !ro && btn('Use fixed name', () => configure({ displayName: o.name, isStaticDisplayName: 'true' }), 'small'));
   };
-  const colour = (k, l, hint, dflt) => { const tag = k + 'Expr' in S || !(k in S) ? k + 'Expr' : k, raw = S[tag] || '', m = /#[0-9a-f]{6}/i.exec(raw)?.[0], put = v => setting(tag, v ? (tag.endsWith('Expr') ? `"${v}"` : v) : ''), tx = input(m || raw.replace(/"/g, ''), { 'aria-label': l, readonly: ro, placeholder: dflt, onchange: e => { const v = e.target.value.trim(); if (v && !/^#[0-9a-f]{6}$/i.test(v)) return toast('Write colors like ' + dflt, true); put(v); } }); return field(l, h('div', { class: 'color' }, h('input', { type: 'color', value: m || dflt, 'aria-label': 'Choose ' + l.toLowerCase(), disabled: ro, onchange: e => put(e.target.value) }), tx, !ro && tag.endsWith('Expr') && btn('fx', () => expression(tag, l + ' expression'), 'small', { 'aria-label': l + ' expression' })), hint); };
+  const colourTag = k => k + 'Expr' in S || !(k in S) ? k + 'Expr' : k;
+  const schemeFields = ['headerBackgroundColor', 'accentColor', 'pageBackgroundColor'];
+  const schemes = [
+    ['Ocean', '#153754', '#09679C', '#EFF7FC'],
+    ['Grove', '#183B32', '#14664D', '#F0F7F2'],
+    ['Plum', '#462749', '#873760', '#FCF3F8'],
+    ['Slate', '#293441', '#425873', '#F3F5F7']
+  ];
+  const schemePicker = () => h('div', { class: 'f' },
+    h('div', { class: 'lbl' }, 'Colour scheme'),
+    h('div', { class: 'choice', role: 'group', 'aria-label': 'Colour scheme' }, schemes.map(([name, ...colours]) => {
+      const values = schemeFields.map((key, i) => {
+        const tag = colourTag(key);
+        return [tag, tag.endsWith('Expr') ? `"${colours[i]}"` : colours[i]];
+      });
+      const selected = values.every(([tag, value]) => S[tag]?.toUpperCase() === value);
+      return h('button', { type: 'button', disabled: ro, 'aria-pressed': String(selected),
+        onclick: () => { if (!selected) configure(Object.fromEntries(values)); } },
+        h('span', { style: {display: 'flex', border: '1px solid #c3c4d0', borderRadius: '3px', overflow: 'hidden'} },
+          colours.map(backgroundColor => h('span', {style: {width: '14px', height: '14px', backgroundColor}}))), name);
+    })), h('small', {}, 'Replaces the header, accent and page background colours, including expressions. You can adjust each colour afterwards.'));
+  const colour = (k, l, hint, dflt) => { const tag = colourTag(k), raw = S[tag] || '', m = /#[0-9a-f]{6}/i.exec(raw)?.[0], put = v => setting(tag, v ? (tag.endsWith('Expr') ? `"${v}"` : v) : ''), tx = input(m || raw.replace(/"/g, ''), { 'aria-label': l, readonly: ro, placeholder: dflt, onchange: e => { const v = e.target.value.trim(); if (v && !/^#[0-9a-f]{6}$/i.test(v)) return toast('Write colors like ' + dflt, true); put(v); } }); return field(l, h('div', { class: 'color' }, h('input', { type: 'color', value: m || dflt, 'aria-label': 'Choose ' + l.toLowerCase(), disabled: ro, onchange: e => put(e.target.value) }), tx, !ro && tag.endsWith('Expr') && btn('fx', () => expression(tag, l + ' expression'), 'small', { 'aria-label': l + ' expression' })), hint); };
   const hexOf = k => /#[0-9a-f]{6}/i.exec(S[k + 'Expr'] || S[k] || '')?.[0], choice = (k, l, opts, now) => h('div', { class: 'f' }, h('div', { class: 'lbl' }, l), h('div', { class: 'choice', role: 'group', 'aria-label': l }, opts.map(([v, n, pic]) => h('button', { type: 'button', disabled: ro, 'aria-pressed': String(v === now), onclick: () => setting(k, v) }, pic, n)))), bool = (k, l, hint, fallback = false) => h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: S[k] ? S[k] === 'true' : fallback, disabled: ro, onchange: e => setting(k, String(e.target.checked)) }), h('span', {}, l, hint && h('small', { class: 'block-s muted' }, hint)));
   const picture = (k, l) => field(l, select([['', 'Papillon’s own'], ...docs.map(x => [x.uuid, x.name]), ...(pics[k] && !/^SYSTEM_/.test(pics[k]) && !docs.some(x => x.uuid === pics[k]) ? [[pics[k], 'A document that isn’t here']] : [])], /^SYSTEM_/.test(pics[k] || '') ? '' : pics[k] || '', { disabled: ro, onchange: e => { pics[k] = e.target.value || `SYSTEM_CONTENT_SITES_DEFAULT_${k.toUpperCase()}`; st.extra.lists = { ...st.extra.lists, [k]: pics[k] }; st.touch(); record(); draw(); } }), docs.length ? null : 'Upload a picture as a Document to use it here');
   const shapes = (k, l) => choice(k, l, [['SQUARED', 'Squared', h('i', { class: 'shape-s' })], ['SEMI_ROUNDED', 'Semi-rounded', h('i', { class: 'shape-s semi' })], ['ROUNDED', 'Rounded', h('i', { class: 'shape-s full' })]], S[k] || 'SQUARED');
@@ -323,7 +344,7 @@ async function site(st, body) {
         choice('pageLabelCase', 'Page titles', [['SENTENCE_CASE', 'As written'], ['UPPERCASE', 'Uppercase']], S.pageLabelCase || 'SENTENCE_CASE'),
         bool('showProfile', 'Show profile in account menu', null, true), bool('showSettings', 'Show account settings', 'Language and password', true),
         h('label', { class: 'one f' }, h('input', { type: 'checkbox', disabled: ro, checked: S.tempoLinkVisibility === 'EVERYONE', onchange: e => setting('tempoLinkVisibility', e.target.checked ? 'EVERYONE' : 'HIDDEN') }), 'Link to Home in account menu')),
-      pane('Branding', null, colour('accentColor', 'Accent Color', 'Buttons, links and selections', '#1D659C'), colour('loadingBarColor', 'Loading Bar Color', null, '#1D659C'), colour('pageBackgroundColor', 'Page Background Color', null, '#FFFFFF'), shapes('buttonShape', 'Button Shape'), shapes('inputShape', 'Input Shape'), shapes('dialogShape', 'Dialog Shape'), choice('buttonLabelCase', 'Button Labels', [['SENTENCE_CASE', 'As written'], ['UPPERCASE', 'Uppercase']], S.buttonLabelCase || 'SENTENCE_CASE')));
+      pane('Branding', null, schemePicker(), colour('accentColor', 'Accent Color', 'Buttons, links and selections', '#1D659C'), colour('loadingBarColor', 'Loading Bar Color', null, '#1D659C'), colour('pageBackgroundColor', 'Page Background Color', null, '#FFFFFF'), shapes('buttonShape', 'Button Shape'), shapes('inputShape', 'Input Shape'), shapes('dialogShape', 'Dialog Shape'), choice('buttonLabelCase', 'Button Labels', [['SENTENCE_CASE', 'As written'], ['UPPERCASE', 'Uppercase']], S.buttonLabelCase || 'SENTENCE_CASE')));
     const style = { accentColor: hexOf('accentColor'), headerBackgroundColor: hexOf('headerBackgroundColor'), selectedColor: hexOf('selectedTabBackgroundColor'), layout: S.primaryNavLayoutType, nav: nav(), buttonShape: S.buttonShape, inputShape: S.inputShape, dialogShape: S.dialogShape, buttonCase: S.buttonLabelCase, pageCase: S.pageLabelCase, pageBackground: hexOf('pageBackgroundColor') }, b = brand(style);
     fill(right, h('h2', {}, 'Branding Preview'), h('div', { class: 'brand-box ' + b.cls, inert: true, style: b.vars }, siteFrame({ name: S.isStaticDisplayName === 'false' ? o.name : S.displayName || d.displayName, showName: S.showName !== 'false', logo: pics.logo, pages: d.pages.map(p => ({ ...p, children: isGroup(p) ? p.children || [] : null })), style, tasks: (S.tasksInSitesVisibility || 'HIDDEN') === 'HIDDEN' ? null : 2 }, { page: flat().find(p => !isGroup(p))?.url, href: () => '#', me: h('span', { class: 'avatar' }, 'JD') }, h('div', { class: 'sample canvas' }, h('h2', {}, flat().find(p => !isGroup(p))?.name || 'Page'), field('Text', input('Value')), h('div', { class: 'two' }, field('Choice', select(['Option 1', 'Option 2'], 'Option 1')), field('Date', h('input', { type: 'date' }))), h('p', {}, 'Text with ', h('a', { href: '#' }, 'a link'), '.'), h('div', { class: 'row' }, h('span', { class: 'grow' }), btn('Cancel', () => {}), btn('Submit', () => {}, 'primary'))))));
     left.scrollTop = at;
@@ -471,12 +492,12 @@ async function portalEditor(st, body) {
 // ---- Process reports: tasks, with a column per expression, read with a!queryProcessAnalytics ----
 
 function processReport(st, body) {
-  const { o } = st, ro = !st.can; let rep = { columns: structuredClone(o.data.columns || []), openOnly: o.data.openOnly !== false };
+  const { o } = st, ro = !st.can; let rep = { processes: !!o.data.processes, filters: structuredClone(o.data.filters || []), columns: structuredClone(o.data.columns || []), openOnly: o.data.openOnly !== false };
   const put = () => { st.extra = { report: rep }; st.touch(); record(); }, record = track(st, () => rep, v => { rep = v; st.extra = { report: rep }; draw(); });
   st.reload = true;
-  const VARS = [['tp!name', 'Task name'], ['tp!id', 'Task ID'], ['tp!status', 'Status: 0 assigned, 1 accepted, 2 completed'], ['tp!assignees', 'Assigned to'], ['tp!owner', 'Accepted by'], ['tp!starttime', 'Received'], ['tp!deadline', 'Due'], ['tp!completedtime', 'Completed'], ['pp!name', 'Process name'], ['pp!id', 'Process ID'], ['pp!initiator', 'Started by'], ['pp!starttime', 'Process started'], ['pv!…', 'A process variable']];
+  const VARS = [['tp!name', 'Task name'], ['tp!id', 'Task ID'], ['tp!status', 'Status: 0 assigned, 1 accepted, 2 completed'], ['tp!assignees', 'Assigned to'], ['tp!owner', 'Accepted by'], ['tp!starttime', 'Received'], ['tp!deadline', 'Due'], ['tp!completedtime', 'Completed'], ['pp!status', 'Process status'], ['pp!endtime', 'Process ended'], ['pp!name', 'Process name'], ['pp!id', 'Process ID'], ['pp!initiator', 'Started by'], ['pp!starttime', 'Process started'], ['pv!…', 'A process variable']];
   const box = h('div', {}), out = h('div', {});
-  const preview = act(async () => { fill(out, h('p', { class: 'muted' }, 'Loading…')); if (st.dirty) { fill(out, h('p', { class: 'muted' }, 'Save to preview the report.')); return; } const r = await api('POST', 'studio/test', { expression: `a!queryProcessAnalytics(report: "${o.uuid}", query: a!query(pagingInfo: a!pagingInfo(1, 10)))` }); const v = r.value || {}, cols = rep.columns; fill(out, (v.data || []).length ? table(cols.map(c => c.name), v.data.map(row => cols.map(c => { const x = row['c' + c.id]; return x == null ? '' : typeof x === 'object' ? JSON.stringify(x) : String(x); }))) : h('p', { class: 'muted' }, 'You have no tasks this report shows.')); });
+  const preview = act(async () => { fill(out, h('p', { class: 'muted' }, 'Loading…')); if (st.dirty) { fill(out, h('p', { class: 'muted' }, 'Save to preview the report.')); return; } const r = await api('POST', 'studio/test', { expression: `a!queryProcessAnalytics(report: "${o.uuid}", query: a!query(pagingInfo: a!pagingInfo(1, 10)))` }); const v = r.value || {}, cols = rep.columns; fill(out, (v.data || []).length ? table(cols.map(c => c.name), v.data.map(row => cols.map(c => { const x = row['c' + c.id]; return x == null ? '' : typeof x === 'object' ? JSON.stringify(x) : String(x); }))) : h('p', { class: 'muted' }, 'No matching rows.')); });
   const constant = async () => {
     const home = st.app ? await api('GET', 'studio/objects/' + enc(st.app)) : null, prefix = home?.data?.prefix || '', n = input(`${prefix ? prefix + '_' : ''}${o.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '')}_REPORT`);
     dialog('Make a constant for ' + o.name, [field('Name', n, 'Letters, numbers and _'), h('p', { class: 'muted' }, 'Interfaces pass it to a!queryProcessAnalytics as the report.')], [['Cancel', () => {}], ['Make it', async () => {
@@ -485,11 +506,27 @@ function processReport(st, body) {
     }, 'primary']]);
   };
   const draw = () => fill(box,
-    sec('Tasks', null, h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: rep.openOnly, disabled: ro, onchange: e => { rep.openOnly = e.target.checked; put(); } }), 'Only tasks still open'), h('p', { class: 'muted' }, 'Each person sees the tasks assigned to them or their groups.')),
-    sec('Columns', ['Read as c0, c1 and so on by their number. Use ', VARS.map(([k, l], i) => [i ? ', ' : '', h('code', { title: l }, k)]), '.'],
+    sec('Report on', null, select([['tasks', 'Tasks'], ['processes', 'Processes']], rep.processes ? 'processes' : 'tasks', {
+      'aria-label': 'Report on', disabled: ro, onchange: e => {
+        rep.processes = e.target.value === 'processes';
+        if (rep.processes && rep.columns.map(c => c.expr).join() === 'tp!name,pp!name,tp!starttime,tp!deadline,tp!id' && !rep.filters.length) {
+          rep.columns = [['Process', 'pp!name'], ['Started by', 'pp!initiator'], ['Started', 'pp!starttime'], ['Status', 'pp!status'], ['Process ID', 'pp!id']].map(([name, expr], id) => ({id, name, expr}));
+        }
+        put(); draw();
+      }
+    }), h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: rep.openOnly, disabled: ro, onchange: e => { rep.openOnly = e.target.checked; put(); } }), rep.processes ? 'Only active and paused processes' : 'Only tasks still open'),
+    h('p', { class: 'muted' }, rep.processes ? 'People see processes they started. Administrators see all. Replace any task columns (tp!) with process columns.' : 'Each person sees the tasks assigned to them or their groups.')),
+    sec('Columns', ['Read as c0, c1 and so on by their number. Use ', VARS.filter(([k]) => !rep.processes || !k.startsWith('tp!')).map(([k, l], i) => [i ? ', ' : '', h('code', { title: l }, k)]), '.'],
       table(['Number', 'Name', 'Expression', ''], rep.columns.map((c, i) => [h('code', {}, 'c' + c.id), input(c.name, { 'aria-label': `Name of column ${i + 1}`, readonly: ro, oninput: e => { c.name = e.target.value; put(); } }), h('div', { class: 'grow' }, exprEditor(c.expr, { label: `Expression of column ${i + 1}`, readonly: ro, compact: true, onchange: v => { c.expr = v; put(); } }).el), !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${c.name || 'column'}`, onclick: () => { rep.columns.splice(i, 1); put(); draw(); } }, icon('trash'))])),
-      !ro && btn('Add column', () => { rep.columns.push({ id: Math.max(-1, ...rep.columns.map(c => c.id)) + 1, name: '', expr: 'tp!name' }); put(); draw(); }, 'small')),
-    sec('Use it', 'In an interface: a!queryProcessAnalytics(report: cons!YOUR_REPORT, query: a!query(…)) returns a page of rows, with filters and sorting on the column numbers.', h('div', { class: 'row' }, st.can && btn('Make constant', constant, 'small'), btn('Preview my tasks', preview, 'small')), out));
+      !ro && btn('Add column', () => { rep.columns.push({ id: Math.max(-1, ...rep.columns.map(c => c.id)) + 1, name: '', expr: rep.processes ? 'pp!name' : 'tp!name' }); put(); draw(); }, 'small')),
+    sec('Saved filters', 'Rows must match all filters. Enter literal values without quotes.',
+      rep.filters.map((f, i) => h('div', { class: 'row' },
+        select([['','Choose column'], ...rep.columns.map(c => ['c' + c.id, 'c' + c.id + ' ' + c.name])], f.field, { 'aria-label': `Column of filter ${i+1}`, disabled: ro, onchange: e => { f.field = e.target.value; put(); } }),
+        select(['=', '<>', '>', '>=', '<', '<=', 'includes', 'starts with', 'is null', 'not null'], f.operator, { 'aria-label': `Operator of filter ${i+1}`, disabled: ro, onchange: e => { f.operator = e.target.value; put(); draw(); } }),
+        !f.operator.includes('null') && input(f.value, { 'aria-label': `Value of filter ${i+1}`, readonly: ro, oninput: e => { f.value = e.target.value; put(); } }),
+        !ro && btn('Remove filter', () => { rep.filters.splice(i, 1); put(); draw(); }, 'small'))),
+      !ro && btn('Add filter', () => { rep.filters.push({field: rep.columns.length ? 'c'+rep.columns[0].id : '', operator: '=', value: ''}); put(); draw(); }, 'small')),
+    sec('Use it', 'In an interface: a!queryProcessAnalytics(report: cons!YOUR_REPORT, query: a!query(…)) returns a page of rows, with filters and sorting on the column numbers.', h('div', { class: 'row' }, st.can && btn('Make constant', constant, 'small'), btn(rep.processes ? 'Preview processes' : 'Preview my tasks', preview, 'small')), out));
   draw();
   fill(body, h('div', { class: 'stage flat alone' }, h('div', { class: 'form-col' }, box)));
 }
