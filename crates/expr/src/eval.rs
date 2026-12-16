@@ -33,6 +33,8 @@ pub struct Binding {
 #[derive(Debug)]
 pub struct EnvInner {
     parent: Option<Env>,
+    // Legacy field context, read-only and unavailable to unqualified names.
+    rf: Option<Value>,
     vars: Mutex<HashMap<(String, String), Binding>>,
     /// Identifies this point in the interface between evaluations.
     pub path: String,
@@ -41,13 +43,20 @@ pub struct EnvInner {
 pub struct Env(pub Arc<EnvInner>);
 
 impl Env {
-    pub fn root() -> Env { Env(Arc::new(EnvInner { parent: None, vars: Default::default(), path: String::new() })) }
+    pub fn root() -> Env { Self::with_fields(None) }
+    pub fn with_fields(rf: Option<Value>) -> Env { Env(Arc::new(EnvInner { parent: None, rf, vars: Default::default(), path: String::new() })) }
     pub fn child(&self, seg: &str) -> Env {
         let path = if seg.is_empty() { self.0.path.clone() } else { format!("{}/{}", self.0.path, seg) };
-        Env(Arc::new(EnvInner { parent: Some(self.clone()), vars: Default::default(), path }))
+        Env(Arc::new(EnvInner { parent: Some(self.clone()), rf: self.0.rf.clone(), vars: Default::default(), path }))
     }
     /// A scope that cannot see the caller's variables, for rule bodies.
-    pub fn isolated(&self, seg: &str) -> Env { Env(Arc::new(EnvInner { parent: None, vars: Default::default(), path: format!("{}/{}", self.0.path, seg) })) }
+    pub fn isolated(&self, seg: &str) -> Env {
+        let rf = self.record_context();
+        Env(Arc::new(EnvInner { parent: None, rf, vars: Default::default(), path: format!("{}/{}", self.0.path, seg) }))
+    }
+    fn record_context(&self) -> Option<Value> {
+        self.get("rv", "record").map(|b| b.value).or_else(|| self.0.rf.clone())
+    }
     pub fn set(&self, domain: &str, name: &str, value: Value) { self.bind(domain, name, Binding { value, target: None, origin: None }) }
     pub fn bind(&self, domain: &str, name: &str, b: Binding) { self.0.vars.lock().unwrap().insert((domain.into(), name.to_lowercase()), b); }
     pub fn get(&self, domain: &str, name: &str) -> Option<Binding> {
@@ -61,6 +70,10 @@ impl Env {
                 } else if let Some(b) = v.get(&key) { return Some(b.clone()); }
             }
             e = x.0.parent.clone();
+        }
+        if domain == "rf" {
+            let value = self.record_context()?.field(name)?.clone();
+            return Some(Binding { value, target: None, origin: None })
         }
         None
     }
@@ -643,7 +656,7 @@ impl<'h> Ctx<'h> {
     /// A fingerprint of every variable an expression reads, used to decide when to recompute it.
     fn deps_hash(&self, e: &Arc<Expr>, env: &Env) -> u64 {
         let mut names = BTreeSet::new();
-        walk(e, &mut |x| if let ExprKind::Name(d, n) = &x.kind { if matches!(d.as_str(), "local" | "ri" | "fv" | "pv" | "ac" | "rv" | "") { names.insert((d.clone(), n.to_lowercase())); } });
+        walk(e, &mut |x| if let ExprKind::Name(d, n) = &x.kind { if matches!(d.as_str(), "local" | "ri" | "fv" | "pv" | "ac" | "rv" | "rf" | "") { names.insert((d.clone(), n.to_lowercase())); } });
         let mut h = std::collections::hash_map::DefaultHasher::new();
         for (d, n) in names { if let Some(b) = env.get(&d, &n) { (&d, &n, b.value.to_json().to_string()).hash(&mut h); } }
         h.finish() | 1

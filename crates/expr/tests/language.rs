@@ -13,6 +13,34 @@ fn fails(s: &str, part: &str) { let e = Ctx::new(&NullHost).run(s, &Env::root())
     is("index({1,2},5,\"none\")", "none"); is("length({})", "0"); is("wherecontains({\"b\"},{\"a\",\"b\"})", "2"); fails("{1}[4]", "no item 4");
     is("union({1,2},{2,3})", "1; 2; 3"); is("remove({1,2,3},2)", "1; 3"); is("append({1},2)", "1; 2"); is("difference({1,2,3},{2})", "1; 3");
 }
+#[test]
+fn legacy_record_filter_reads_only_the_current_record() {
+    struct Filters;
+    impl Host for Filters {
+        fn rule_by_id(&self, id: &str) -> Option<std::sync::Arc<eval::RuleDef>> { self.rule_by_name(id) }
+        fn rule_by_name(&self, name: &str) -> Option<std::sync::Arc<eval::RuleDef>> {
+            let src = match name {
+                "Open" => "and(rf!STATUS = \"Open\", rf!amount > 10)",
+                "Outer" => "rule!Open()",
+                "Private" => "local!private",
+                _ => return None,
+            };
+            Some(std::sync::Arc::new(eval::RuleDef { uuid: name.into(), name: name.into(), kind: "rule".into(),
+                params: vec![], body: eval::Body::Expr(parse(src).unwrap()) }))
+        }
+    }
+    let ctx = Ctx::new(&Filters);
+    let env = Env::root();
+    env.set("local", "private", Value::Int(7));
+    assert!(ctx.run("rule!Open()", &env).is_err());
+    for (amount, expected) in [(11, true), (10, false)] {
+        env.set("rv", "record", Value::from_json(&serde_json::json!({"status":"Open","amount":amount})));
+        assert_eq!(ctx.run("rule!Outer()", &env).unwrap().truthy(), expected);
+    }
+    assert!(ctx.run("rule!Private()", &env).is_err());
+    assert!(ctx.run("rf!missing", &env).is_err());
+}
+
 #[test] fn maps_and_fields() {
     is("{name: \"Ana\", age: 4}.name", "Ana"); is("a!map(a: a!map(b: 7)).a.b", "7"); is("{a!map(n:1),a!map(n:2)}.n", "1; 2");
     is("index(a!map(a:1),\"b\",9)", "9"); fails("a!map(a:1).b", "no field named b"); is("a!map(a:1)[\"a\"]", "1");

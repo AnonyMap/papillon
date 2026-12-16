@@ -498,13 +498,18 @@ impl Host for PHost<'_> {
         let ctx = Ctx::new(self);
         let mut out = vec![];
         let m = |kv: Vec<(&str, Value)>| Value::map(kv.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+        let fields = o.data["fields"].as_array().into_iter().flatten().filter_map(|f| {
+            let id = f["uuid"].as_str()?;
+            Some((f["name"].as_str()?.to_owned(), Value::obj("recordField", &format!("{rt}/{id}"))))
+        }).collect();
+        let filters = Env::with_fields(Some(Value::map(fields)));
         for f in o.data["filters"].as_array().into_iter().flatten() {
             let id = f["uuid"].as_str().unwrap_or_default();
             if id.is_empty() || (!only.is_empty() && !only.iter().any(|x| x == id)) { continue }
             let expr = f["expr"].as_str().unwrap_or("").trim().trim_start_matches('=');
             if !expr.is_empty() {
                 // a!recordFilterList(name, options: a!recordFilterListOption(id, name, filter), allowMultipleSelections, isVisible)
-                let v = ctx.run(expr, &Env::root())?;
+                let v = ctx.run(expr, &filters)?;
                 if v.field("isVisible").is_some_and(|x| !x.is_empty() && !x.truthy()) { continue }
                 // a!recordFilterDateRange(name, field, defaultFrom, defaultTo)
                 if v.field("options").is_none() && v.field("field").is_some_and(|x| !x.is_empty()) {

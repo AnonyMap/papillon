@@ -1414,7 +1414,7 @@ def main():
     section("User filters on record lists")
     rt = next(o for o in adm("GET", S + "objects")[1] if o["name"] == "EQ Request")["uuid"]; o = adm("GET", S + "objects/" + rt)[1]
     status = next(f["uuid"] for f in o["data"]["fields"] if f["name"] == "status")
-    big = """a!recordFilterList(name: "Size", options: {a!recordFilterListOption(id: 1, name: "Big", filter: a!queryFilter(field: 'recordType!EQ Request.fields.cost', operator: ">=", value: 1000)), a!recordFilterListOption(id: 2, name: "Small", filter: a!queryFilter(field: 'recordType!EQ Request.fields.cost', operator: "<", value: 1000))})"""
+    big = """a!recordFilterList(name: "Size", options: {a!recordFilterListOption(id: 1, name: "Big", filter: a!queryFilter(field: 'recordType!EQ Request.fields.cost', operator: ">=", value: 1000)), a!recordFilterListOption(id: 2, name: "Small", filter: a!queryFilter(field: rf!cost, operator: "<", value: 1000))})"""
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"filters": [{"name": "Status", "field": status, "label": "Status"}, {"name": "Size", "expr": big}]}}); check("a designer adds two user filters", c == 200, r)
     o = adm("GET", S + "objects/" + rt)[1]; eq("they are saved", [f["name"] for f in o["data"]["filters"]], ["Status", "Size"])
     check("expressions in them are shown with names", "EQ Request.fields.cost" in o["data"]["filters"][1]["expr"], o["data"]["filters"][1]["expr"])
@@ -1437,6 +1437,7 @@ def main():
     data = exported()
     check("CSV preserves the chosen status", len(data) == n and all(x["Status"] == want for x in data), data[:1])
     eq("an expression filter narrows by its own query", pick({g_["filterChoices"][1]["id"]: ["1"]})["totalCount"], big_n)
+    eq("legacy rf! filter selects the small requests", pick({g_["filterChoices"][1]["id"]: ["2"]})["totalCount"], int(sql_one("select count(*) from appdata.eq_request where cost < 1000")))
     eq("choosing both of its options shows either", pick({g_["filterChoices"][1]["id"]: ["1", "2"]})["totalCount"], int(sql_one("select count(*) from appdata.eq_request where cost is not null")))
     eq("clearing them shows everything again", pick({f["id"]: [] for f in g_["filterChoices"]})["totalCount"], every)
     assert sql("insert into appdata.eq_request(title) select 'CSV test '||n from generate_series(1,31) n")

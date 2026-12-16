@@ -70,6 +70,10 @@ a!eventHistoryList(
 
 The list shows the latest 100 events, newest first, including custom labels and changes to fields mapped by this type. An inaccessible or missing record, or disabled tracking, gives an empty list. A public portal uses the service account's permissions, so anyone visiting the page can see the actors and previous values it can read. Papillon also accepts `a!eventHistoryListField` and `recordIdentifier`. Appian compatibility is unverified.
 
+### Older record filters
+
+In a record type’s user filter definition, `rf!cost` identifies the current type’s cost field for `a!queryFilter`. When evaluating a record, it reads the current row’s cost. Nested rules inherit this read-only field context. Names ignore case. Unknown fields are errors.
+
 ## Deliberate differences
 
 - **Database constraints.** Papillon can carry required fields, foreign keys and conditional field requirements in a `papillon-constraints` XML processing instruction on record types. It adds these after creating the tables. Reimport does not drop or replace existing constraints. Papillon exports retain the instruction, not executable SQL. It is not an Appian feature: arrange equivalent constraints in the target database before using an export outside Papillon.
