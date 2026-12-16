@@ -274,7 +274,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let p = f("package").context("Choose a package file")?;
             let custom = f("customization").map(|c| String::from_utf8_lossy(&c.bytes).into_owned());
             let go = r.q("go").is_some();
-            let id = deploy::begin(app, if go { "import" } else { "inspection" }, p.file.as_deref().unwrap_or("Package"), &u.username, p.bytes.to_vec(), custom)?;
+            let id = deploy::begin(app, if go { "import" } else { "inspection" }, p.file.as_deref().unwrap_or("Package"), &u.username, p.bytes.to_vec(), custom, vec![])?;
             js(json!({ "id": id }))
         }
         ("GET", ["deployment", id]) => { if !u.admin() { return deny(403, "Only administrators can see deployments") } let d = app.pool.get()?.query_opt("select status,summary,log from pp_deployment where id=$1", &[id])?.context("No such deployment")?; js(json!({ "status": d.get::<_, String>(0), "summary": d.get::<_, J>(1), "log": d.get::<_, String>(2) })) }

@@ -44,7 +44,7 @@ fn sample(a: &'static App) -> Result<()> {
         let data = data.lines().filter(|l| !matches!(l.trim(), "begin;" | "commit;")).collect::<Vec<_>>().join("\n");
         c.batch_execute("begin")?;
         let r = (|| {
-            let o = deploy::run(a, &mut c, package, None, "admin", true)?;
+            let o = deploy::run(a, &mut c, package, None, "admin", true, "sample", vec![])?;
             if o.failed > 0 { bail!("{app} didn't import: {}", o.log) }
             for (name, first, last, role, groups) in *people {
                 if c.query_one("select count(*) from pp_user where username=$1", &[name])?.get::<_, i64>(0) > 0 { continue }

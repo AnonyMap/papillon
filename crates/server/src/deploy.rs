@@ -62,7 +62,7 @@ pub fn missing(o: &Object, have: &dyn Fn(&str) -> bool) -> Vec<String> {
 pub struct Outcome { pub summary: J, pub log: String, pub failed: usize }
 
 /// Checks a package, and with `go` also imports it. Each object succeeds or fails on its own.
-pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str, go: bool) -> Result<Outcome> {
+pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str, go: bool, id: &str, extra: Vec<(String,String)>) -> Result<Outcome> {
     let p = papillon_package::read(pkg)?;
     let ic = match custom { Some(t) => icf::parse(t).map_err(|b| anyhow::anyhow!("The customization file has mistakes: {}", b.join("; ")))?, None => icf::Icf::default() };
     let reg = app.store.fresh(c)?;
@@ -78,6 +78,10 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
     for (o, m) in gaps_with(&p.objects, &standins(c)?) { warnings.push(json!({ "warningMessage": format!("Not supported yet: {m}"), "objectName": o.name, "objectUuid": o.uuid })) }
     let total = p.objects.len() + p.problems.iter().filter(|x| x.error).count();
     let (mut ok, mut skipped) = (0, 0);
+    let scripts = crate::scripts::apply(c, id, user, go, &p.scripts, extra)?;
+    for row in &scripts {
+        log.push(format!("SQL      {}  {}  {}", row["status"].as_str().unwrap(), row["fileName"].as_str().unwrap(), row["sha256"].as_str().unwrap()));
+    }
     if go { c.batch_execute("begin")? }
     for o in &p.objects {
         if bad.contains(&o.uuid) { log.push(format!("FAILED   {:<16} {}: the name is already used by another object", o.kind, o.name)); continue }
@@ -111,7 +115,8 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
     let count = json!({ "total": total, "imported": ok, "failed": failed, "skipped": skipped });
     let problems = json!({ "totalErrors": errors.len(), "totalWarnings": warnings.len(), "errors": errors, "warnings": warnings });
     let zero = json!({ "total": 0, "imported": 0, "failed": 0, "skipped": 0 });
-    let summary = if go { json!({ "objects": count, "adminConsoleSettings": zero, "problems": problems }) } else { json!({ "objectsExpected": count, "adminConsoleSettingsExpected": zero, "problems": problems }) };
+    let mut summary = if go { json!({ "objects": count, "adminConsoleSettings": zero, "problems": problems }) } else { json!({ "objectsExpected": count, "adminConsoleSettingsExpected": zero, "problems": problems }) };
+    summary["databaseScripts"] = json!(scripts);
     Ok(Outcome { summary, log: log.join("\n"), failed })
 }
 fn import_one(app: &App, c: &mut Conn, o: &Object, ic: &icf::Icf, p: &Package, user: &str) -> Result<Vec<String>> {
@@ -226,7 +231,7 @@ fn import_slots_are_shared_with_workers_and_released() {
 }
 
 /// Records a deployment and runs it in the background.
-pub fn begin(app: &'static App, kind: &str, name: &str, by: &str, pkg: Vec<u8>, custom: Option<String>) -> Result<String> {
+pub fn begin(app: &'static App, kind: &str, name: &str, by: &str, pkg: Vec<u8>, custom: Option<String>, scripts: Vec<(String,String)>) -> Result<String> {
     let slot = ImportSlot::take()?;
     let id = uuid::Uuid::new_v4().to_string();
     let mut c = app.pool.get()?;
@@ -236,7 +241,7 @@ pub fn begin(app: &'static App, kind: &str, name: &str, by: &str, pkg: Vec<u8>, 
     let (i, go, by, name) = (id.clone(), kind == "import", by.to_string(), name.to_string());
     crate::db::background(move || {
         let _slot = slot;
-        let r = app.pool.get().map_err(anyhow::Error::from).and_then(|mut c| run(app, &mut c, &pkg, custom.as_deref(), &by, go));
+        let r = app.pool.get().map_err(anyhow::Error::from).and_then(|mut c| run(app, &mut c, &pkg, custom.as_deref(), &by, go, &i, scripts));
         let (st, sum, log) = match &r { Ok(o) if o.failed > 0 && go => ("COMPLETED_WITH_IMPORT_ERRORS", o.summary.clone(), o.log.clone()), Ok(o) => ("COMPLETED", o.summary.clone(), o.log.clone()), Err(e) => ("FAILED", json!({}), format!("ERROR    {e:#}")) };
         finish(&app.pool, &i, st, &sum, &log);
         app.log.deployment(&i, &name, st, &by);

@@ -160,3 +160,13 @@ alter table pp_user add column if not exists zone text not null default '';
 
 alter table pp_document add column if not exists object_key text;
 alter table pp_document_version add column if not exists object_key text;
+
+create table if not exists pp_database_script (
+    name text primary key, sha256 text not null, deployment text not null, by text not null, at timestamptz not null default now()
+);
+-- Run as the calling database user. A script cannot commit outside the importer's transaction.
+create or replace function pp_run_script(script text) returns void language plpgsql as $$
+begin
+    execute script;
+end
+$$;

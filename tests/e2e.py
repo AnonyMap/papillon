@@ -189,7 +189,28 @@ def main():
     eq("Bearer keys work", Client(prod)("GET", f"{DEP}/deployments/nope", authorization=f"Bearer {pk}")[0], 404)
     eq("no package", pr.form(f"{DEP}/deployments", {"name": "x"})[0], 400)
     eq("no name", pr.form(f"{DEP}/deployments", {"packageFileName": "p.zip"}, pk_zip)[0], 400)
-    c, r = pr.form(f"{DEP}/deployments", {**meta, "databaseScripts": [{"fileName": "a.sql", "orderId": "1"}]}, pk_zip + [("a.sql", b"drop table x")]); check("database scripts are refused, not ignored", c == 400 and "can't be deployed yet" in json.dumps(r), r)
+    def migrate(files, kind="deployments", extra=()):
+        zipfile_data = io.BytesIO(zip1)
+        with zipfile.ZipFile(zipfile_data, "a") as z:
+            for n, data in files: z.writestr("databaseScripts/"+n, data)
+        body = {**meta, "databaseScripts":[{"fileName":n,"orderId":str(i)} for i,n,_ in extra]}
+        c, r = pr.form(f"{DEP}/{kind}", body, [("p.zip",zipfile_data.getvalue())]+[(n,d) for _,n,d in extra])
+        assert c == 200, r
+        return wait_for(pr, kind, r["uuid"])
+    scripts = [("02-seed.sql", "insert into appdata.migrations values (2)"),
+               ("01-init.sql", "create table appdata.migrations(i int); insert into appdata.migrations values(1)")]
+    def report(d): return [(s["fileName"],s["status"]) for s in d["summary"]["databaseScripts"]]
+    eq("inspection orders SQL without applying", report(migrate(scripts,"inspections")), [("01-init.sql","PENDING"),("02-seed.sql","PENDING")])
+    check("inspection left schema alone", psql("select * from appdata.migrations", "prod").returncode != 0)
+    eq("failed script fails import", migrate(scripts+[("03.sql","commit")])["status"], "FAILED")
+    check("failed batch rolls back DDL", psql("select * from appdata.migrations", "prod").returncode != 0)
+    eq("scripts apply in order", report(migrate(scripts)), [("01-init.sql","APPLIED"),("02-seed.sql","APPLIED")])
+    extra = [(10,"a.sql",b"insert into appdata.migrations values(4)"),(2,"b.sql",b"insert into appdata.migrations values(3)")]
+    eq("skip old files and order attachments numerically", report(migrate(scripts,extra=extra)),
+        [("01-init.sql","SKIPPED"),("02-seed.sql","SKIPPED"),("b.sql","APPLIED"),("a.sql","APPLIED")])
+    eq("changed script refused", migrate([("01-init.sql","select 42")])["status"],"FAILED")
+    eq("each insert ran once", psql("select string_agg(i::text,',' order by ctid) from appdata.migrations","prod").stdout.splitlines()[2].strip(),"1,2,3,4")
+
     c, r = pr.form(f"{DEP}/inspections", {"packageFileName": "p.zip"}, [("p.zip", b"not a zip")]); r = wait_for(pr, "inspections", r["uuid"]) if c == 200 else r; check("a broken package is reported", c == 400 or r["status"] == "FAILED", r)
     for v in ("v1", "v3"): c, r = pr.form(f"/suite/deployment-management/{v}/inspections", {"packageFileName": "p.zip"}, pk_zip); check(f"{v} inspection", c == 200 and wait_for(pr, "inspections", r["uuid"], f"/suite/deployment-management/{v}")["status"] == "COMPLETED", r)
     objs = {o["name"]: o for o in pr("GET", "/suite/api/studio/objects")[1]}; lim = objs["EQ_APPROVAL_LIMIT"]["uuid"]

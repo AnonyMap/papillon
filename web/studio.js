@@ -163,7 +163,7 @@ export function importBox(done) {
     const s = d.summary, n = s.objects || s.objectsExpected, pr = s.problems;
     if (!n) return fill(out, h('p', { class: 'error' }, d.log));
     const msgs = (l, k, cls) => l.length > 0 && h('details', { open: cls === 'error' || l.length < 12 }, h('summary', {}, `${l.length} ${cls === 'error' ? 'errors' : 'warnings'}`), h('ul', {}, l.slice(0, 300).map(x => h('li', { class: cls === 'error' ? 'error' : '' }, h('strong', {}, x.objectName), ': ', x[k]))));
-    fill(out, h('p', {}, h('strong', {}, go ? `${n.imported} imported, ${n.skipped} unchanged, ${n.failed} failed` : `${n.total} objects: ${n.imported} to import, ${n.skipped} unchanged, ${n.failed} with errors`)), msgs(pr.errors, 'errorMessage', 'error') || '', msgs(pr.warnings, 'warningMessage', 'warn') || '');
+    fill(out, h('p', {}, h('strong', {}, go ? `${n.imported} imported, ${n.skipped} unchanged, ${n.failed} failed` : `${n.total} objects: ${n.imported} to import, ${n.skipped} unchanged, ${n.failed} with errors`)), s.databaseScripts?.length > 0 && table(['Database script', 'Status', 'SHA-256'], s.databaseScripts.map(x => [x.fileName, x.status, h('code', {}, x.sha256)])), msgs(pr.errors, 'errorMessage', 'error') || '', msgs(pr.warnings, 'warningMessage', 'warn') || '');
     go1.disabled = go; if (go) { forgetNames(); toast('Import finished'); done?.(); }
   };
   go1.onclick = act(() => run(true));

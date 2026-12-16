@@ -301,3 +301,11 @@ Each server keeps the current hour and five previous hours in memory. The chart 
 Set the environment default in Admin console → Users → Default time zone. Choose a zone when creating or changing a user, or use Time zone in your account menu. Environment default follows subsequent changes. The initial default is GMT. Reload open pages after an administrator changes your zone.
 
 Date and time fields show and accept local wall time. A skipped hour is rejected and a repeated hour uses its first occurrence. Instants remain UTC, including JSON and database values. Dates alone and times alone do not shift. Portal pages use the service account. The business calendar still runs in GMT.
+
+### Database scripts in deployments
+
+Only import trusted packages. Scripts run with the database rights of the Papillon server. Review the SQL before importing. Inspection lists pending and skipped files without running SQL or validating its syntax.
+
+Add UTF-8 PostgreSQL files under `databaseScripts/` in the ZIP, for example `databaseScripts/001-invoices.sql` then `databaseScripts/002-index.sql`. The importer also recognises `scripts/` and `sql/`. It sorts relative paths lexically, then runs additional multipart files listed in `databaseScripts` by numeric `orderId` (each entry has a `fileName` and a distinct order). Files are limited to 16 MiB each.
+
+Use unique names across the environment. A matching name and SHA-256 skips a file. A changed checksum fails the deployment. Give corrections new names. The scripts commit together before object import. A script failure rolls the scripts back and stops the deployment. Leave transaction control out of the SQL. Object failures later do not undo committed migrations. The deployment log and summary show the results. PostgreSQL keeps the original deployment, actor and timestamp in `pp_database_script`. Keep migration sources with your release package, since object exports do not include them.

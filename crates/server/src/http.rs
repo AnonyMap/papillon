@@ -364,9 +364,9 @@ fn deployments(app: &'static App, r: &Req, v: &str, rest: &[&str]) -> Result<Res
     let file = |j: &J, k: &str| -> Result<Option<Vec<u8>>> { let Some(n) = j[k].as_str().filter(|s| !s.is_empty()) else { return Ok(None) }; r.parts.iter().find(|p| p.file.as_deref() == Some(n) || p.name == n).map(|p| Some(p.bytes.to_vec())).ok_or_else(|| anyhow!(Http(400, format!("{k} names “{n}”, but no file with that name was sent")))) };
     let text = |b: Option<Vec<u8>>| b.map(|b| String::from_utf8(b).map_err(|_| anyhow!(Http(400, "The customization file must be UTF-8 text".into())))).transpose();
     let refuse = |j: &J| -> Result<()> {
-        for (k, w) in [("adminConsoleSettingsFileName", "Admin console settings files"), ("pluginsFileName", "Plug-ins"), ("databaseScriptsFileName", "Database scripts"), ("databaseScripts", "Database scripts")] {
+        for (k, w) in [("adminConsoleSettingsFileName", "Admin console settings files"), ("pluginsFileName", "Plug-ins"), ("databaseScriptsFileName", "Database scripts")] {
             let given = match &j[k] { J::Null => false, J::String(s) => !s.is_empty(), J::Array(a) => !a.is_empty(), _ => true };
-            if given { return deny(400, if v == "v3" && k == "databaseScripts" { "v3 takes databaseScriptsFileName instead of databaseScripts".to_string() } else { format!("{w} can't be deployed yet. Remove {k} and apply them separately. Nothing was changed") }) }
+            if given { return deny(400, format!("{w} can't be deployed yet. Remove {k} and apply them separately. Nothing was changed")) }
         }
         Ok(())
     };
@@ -374,7 +374,7 @@ fn deployments(app: &'static App, r: &Req, v: &str, rest: &[&str]) -> Result<Res
         ("POST", ["inspections"]) => {
             let j = parse()?; refuse(&j)?;
             let Some(p) = file(&j, "packageFileName")? else { return deny(400, "packageFileName is required") };
-            let id = deploy::begin(app, "inspection", "Inspection", &u.username, p, text(file(&j, "customizationFileName")?)?)?;
+            let id = deploy::begin(app, "inspection", "Inspection", &u.username, p, text(file(&j, "customizationFileName")?)?, crate::scripts::attachments(&j, r)?)?;
             Ok(Resp::json(json!({ "uuid": id, "url": format!("{base}/inspections/{id}") })))
         }
         ("POST", ["deployments"]) => {
@@ -385,7 +385,7 @@ fn deployments(app: &'static App, r: &Req, v: &str, rest: &[&str]) -> Result<Res
                 "" | "import" => {
                     refuse(&j)?;
                     let Some(p) = file(&j, "packageFileName")? else { return deny(400, "packageFileName is required") };
-                    deploy::begin(app, "import", &name, &u.username, p, text(file(&j, "customizationFileName")?)?)?
+                    deploy::begin(app, "import", &name, &u.username, p, text(file(&j, "customizationFileName")?)?, crate::scripts::attachments(&j, r)?)?
                 }
                 "export" => {
                     let ids: Vec<String> = j["uuids"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(Into::into)).collect();

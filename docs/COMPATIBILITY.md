@@ -76,7 +76,7 @@ The list shows the latest 100 events, newest first, including custom labels and 
 - **Its own look.** Designer follows the layout, workflow and terms of Appian Designer, so skills carry over. The artwork, colours, icons and help text are Papillon's own.
 - **User filters** on a field or an expression (`a!recordFilterList`) appear above record lists and narrow them. Default choices and date-range filters are ignored for now.
 - **Record-level security isn't applied yet**, so records that have it are shown to administrators only, rather than to everyone.
-- **Deployments with database scripts, plug-ins or admin console settings are refused**, not partly applied.
+- **Deployments with plug-ins or admin console settings are refused**. PostgreSQL migrations use the Papillon package convention in OPERATIONS.md or ordered databaseScripts attachments. The v3 databaseScriptsFileName archive format is unsupported.
 - **Integrations can't call private addresses** unless `integrations.allow-local` is on.
 - **Email is held** until a mail server is set.
 - **Sign-in.** OpenID Connect and LDAP work as in Appian, with authentication groups, account creation and group synchronisation. Groups are matched by name, where Appian matches a group type attribute. SAML isn't built yet. Sign-ins started by the identity provider aren't supported, as in Appian. Wrong directory passwords count towards Papillon's lockout too.
