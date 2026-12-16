@@ -1,6 +1,7 @@
 """Publish the demo portal after import. Only for demo.sh's disposable environment."""
 import json
 import os
+import sys
 from urllib.request import Request, urlopen
 
 
@@ -14,13 +15,17 @@ def api(path, data=None):
         return json.load(response)
 
 
-styles = api("admin/css-profiles")
-for profile in [dict(name="Ground Editorial", font="Georgia", size="18px", headingWeight="700"),
-                dict(name="Ground Office", font="system-ui", size="16px", headingWeight="700")]:
-    if not any(p["name"].lower() == profile["name"].lower() for p in styles["profiles"]):
-        styles["profiles"].append(profile)
-api("admin/css-profiles", styles)
+if sys.argv[1:] == ["rail"]:
+    name, account = "Northline", "bulletin"
+else:
+    name, account = "Common Ground Fund", "intake"
+    styles = api("admin/css-profiles")
+    for profile in [dict(name="Ground Editorial", font="Georgia", size="18px", headingWeight="700"),
+                    dict(name="Ground Office", font="system-ui", size="16px", headingWeight="700")]:
+        if not any(p["name"].lower() == profile["name"].lower() for p in styles["profiles"]):
+            styles["profiles"].append(profile)
+    api("admin/css-profiles", styles)
 
-portal = next(o for o in api("studio/objects") if o["kind"] == "portal" and o["name"] == "Common Ground Fund")
+portal = next(o for o in api("studio/objects") if o["kind"] == "portal" and o["name"] == name)
 path = "studio/objects/" + portal["uuid"]
-api(path, {"version": api(path)["version"], "portal": {"serviceAccount": "intake", "published": True}})
+api(path, {"version": api(path)["version"], "portal": {"serviceAccount": account, "published": True}})

@@ -1,17 +1,7 @@
 #!/usr/bin/env python3
 """Run against an empty Designer with PAPILLON_URL and an admin PAPILLON_API_KEY."""
-import json, os, sys, urllib.request, urllib.error
-
-URL, KEY = os.environ.get("PAPILLON_URL", "http://localhost:8080"), os.environ["PAPILLON_API_KEY"]
-
-def call(method, path, body=None, raw=False):
-    r = urllib.request.Request(f"{URL}/suite/api/studio/{path}", method=method, data=None if body is None else json.dumps(body).encode(),
-                               headers={"appian-api-key": KEY, "content-type": "application/json"})
-    try:
-        d = urllib.request.urlopen(r, timeout=60).read()
-    except urllib.error.HTTPError as e:
-        sys.exit(f"{method} {path}: {e.read().decode()}")
-    return d if raw else json.loads(d)
+import sys
+from demo_api import call
 
 def make(kind, name, **k): return call("POST", "objects", dict(kind=kind, name=name, app=APP, **k))["uuid"]
 def update(u, **k): return call("PUT", f"objects/{u}", dict(version=call("GET", f"objects/{u}")["version"], **k))

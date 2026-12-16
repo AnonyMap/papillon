@@ -24,6 +24,8 @@ const SAMPLES: &[Sample] = &[
         ("nora", "Nora", "Quinn", "user", &["BC Inspectors"]), ("sam", "Sam", "Adeyemi", "user", &["BC Site Managers"]),
         ("mia", "Mia", "Novak", "user", &["BC Site Managers"]), ("erin", "Erin", "Walsh", "user", &["BC Structural Engineers"]),
         ("fred", "Fred", "Lund", "user", &["BC Fire Safety"])]),
+    ("Northline", include_bytes!("../../../examples/northline.zip"), include_str!("../../../examples/northline.sql"), &[
+        ("bulletin", "", "", "user", &["NL Readers"])]),
     ("Common Ground", include_bytes!("../../../examples/common-ground.zip"), include_str!("../../../examples/common-ground.sql"), &[
         ("val", "Val", "Singh", "user", &["GF Trustees"]), ("jo", "Jo", "Park", "user", &["GF Neighbors"]),
         ("lou", "Lou", "Silva", "user", &["GF Finance"]), ("intake", "", "", "user", &["GF Intake"])]),
@@ -60,13 +62,16 @@ fn sample(a: &'static App) -> Result<()> {
                 for g in *groups { c.execute("insert into pp_group_member select uuid,$2,false from pp_object where kind='group' and name=$1 on conflict do nothing", &[g, name])?; }
             }
             // Only on first import into this browser. Leave subsequent Designer edits alone.
-            if *app == "Common Ground" {
-                let row = c.query_one("select uuid,path,data,version from pp_object where kind='portal' and name='Common Ground Fund' and not deleted", &[])?;
+            if matches!(*app, "Common Ground" | "Northline") {
+                let (name, account) = if *app == "Northline" { ("Northline", "bulletin") } else { ("Common Ground Fund", "intake") };
+                let row = c.query_one("select uuid,path,data,version from pp_object where kind='portal' and name=$1 and not deleted", &[&name])?;
                 let mut portal: J = row.get(2);
                 portal["published"] = json!(true);
-                portal["serviceAccount"] = json!("intake");
-                let xml = papillon_package::new::portal(&row.get::<_, String>(0), "Common Ground Fund", "", &portal)?;
+                portal["serviceAccount"] = json!(account);
+                let xml = papillon_package::new::portal(&row.get::<_, String>(0), name, "", &portal)?;
                 store::save_xml(&mut *c, &row.get::<_, String>(1), &xml, "admin", Some(row.get(3)))?;
+            }
+            if *app == "Common Ground" {
                 let profiles = json!({"revision":1, "default":"", "profiles":[
                     {"name":"Ground Editorial", "font":"Georgia", "size":"18px", "headingWeight":"700"},
                     {"name":"Ground Office", "font":"system-ui", "size":"16px", "headingWeight":"700"}

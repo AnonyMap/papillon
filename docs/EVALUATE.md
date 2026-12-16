@@ -12,6 +12,13 @@ For a much larger application, run `./demo.sh advanced` and follow [Building Com
 4. Sign in as **ben**. The request is waiting on the home page. Add a note and approve it.
 5. Back as **ana**, open the request. The decision and note are there.
 
+### Northline · service status
+
+Open the [rail bulletin](http://localhost:8080/suite/portal/rail) without signing in. Choose **Alerts only**, open **Bay Loop** for a detour and switch to **East Ridge**. **All lines** restores the six routes. The morning snapshot uses fictional NL Line records.
+
+[![Northline service board](images/rail.png)](http://localhost:8080/suite/portal/rail)
+[Phone view with travel advice](images/rail-phone.png)
+
 ### Common Ground · neighborhood grants
 
 [![The public grant portal](images/fund.png)](http://localhost:8080/suite/portal/fund)

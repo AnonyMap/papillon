@@ -21,6 +21,25 @@ with sync_playwright() as p:
         if OUT: g.screenshot(path=f"{OUT}/{n}.png")
     def done(t): print("  ok   ", t)
 
+    rail = b.new_page(viewport={"width": 390, "height": 844})
+    rail.goto(URL + "/suite/portal/rail")
+    expect(rail.get_by_text("2 of 6 lines affected", exact=False)).to_be_visible()
+    rail.get_by_role("button", name="Alerts only").click()
+    expect(rail.get_by_text("Airport Express")).to_have_count(0)
+    rail.get_by_role("button", name="Bay Loop").click()
+    expect(rail.get_by_text("Allow 15 extra minutes", exact=False)).to_be_visible()
+    assert rail.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    shot(rail, "rail-phone")
+    rail.get_by_role("button", name="East Ridge").click()
+    expect(rail.get_by_text("Allow 15 extra minutes", exact=False)).to_have_count(0)
+    expect(rail.get_by_text("Track work until noon", exact=False)).to_be_visible()
+    rail.get_by_role("button", name="All lines").click()
+    expect(rail.get_by_role("button", name="Airport Express")).to_be_visible()
+    rail.set_viewport_size({"width": 1360, "height": 960})
+    shot(rail, "rail")
+    rail.close()
+    done("Northline filters and switches travel advice on a phone")
+
     # Common Ground. Historical projects total $42,000, of which 60% is materials.
     visitor = b.new_page(viewport={"width": 390, "height": 844})
     visitor.goto(URL + "/suite/portal/fund")
@@ -38,8 +57,8 @@ with sync_playwright() as p:
     expect(val.locator('svg rect[fill="#24735E"]').first).to_be_visible()
     expect(val.get_by_text("Materials: 25,200")).to_be_visible()
     trend = val.locator("svg.area")
-    assert re.findall(r": (\d+)", trend.get_attribute("aria-label")) == ["1","2","1","3","1","0"]
-    expect(val.locator("svg.bar")).to_have_attribute("aria-label", re.compile("Eastbank: 9600"))
+    assert re.findall(r" (\d+)", trend.get_attribute("aria-label")) == ["1","2","1","3","1","0"]
+    expect(val.locator("svg.bar")).to_have_attribute("aria-label", re.compile("Eastbank 9600"))
     expect(val.locator("tbody tr").first).to_contain_text("Dancing on clay")
     expect(val.locator("tbody tr").first.locator(".tag")).to_have_text("Declined")
     if OUT: val.screenshot(path=f"{OUT}/grants.png", full_page=True)
@@ -100,8 +119,8 @@ with sync_playwright() as p:
     val.goto(desk + "overview")
     expect(val.locator(".kpi")).to_have_text(["10", "6", "60%"])
     expect(val.locator("tbody tr").first).to_contain_text(declined)
-    expect(val.locator("svg.bar")).to_have_attribute("aria-label", re.compile("Canal: 8800"))
-    expect(trend).to_have_attribute("aria-label", re.compile(": 2$"))
+    expect(val.locator("svg.bar")).to_have_attribute("aria-label", re.compile("Canal 8800"))
+    expect(trend).to_have_attribute("aria-label", re.compile(" 2$"))
     expect(val.get_by_text("All caught up.", exact=False)).to_be_visible()
     # A paper application at the ceiling can reach the board and still be declined.
     paper = "Market " + TAG
