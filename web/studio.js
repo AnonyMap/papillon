@@ -106,7 +106,7 @@ export async function tagChooser(on) { const all = await api('GET', 'studio/tags
 function reviewApp(r, p) { if (!r.made.length) return; dialog('Review Application Security', [h('p', {}, r.made.some(m => m.kind === 'group') ? ['Administrators of the application can change and secure everything in it. Users can see and use it. Add people to these groups in ', h('a', { href: '/suite/admin/groups', target: '_blank' }, 'Users'), '.'] : 'These folders were created. No groups were made, because only administrators can create them.'), table(['Generated', 'Type', 'Purpose'], r.made.map(m => [h('span', { class: 'nm' }, kindIcon(m.kind), `${p} ${m.name}`), KIND[m.kind], { Users: 'Viewer of the application and its objects', Administrators: 'Administrator of the application and its objects', 'Process Models': 'Save process models here', 'Rules & Constants': 'Save rules, interfaces and constants here', 'Knowledge Center': 'Holds document folders', Artifacts: 'Pictures and icons', 'Application Documentation': 'Documents about the application' }[m.name]]))], [['Done', () => {}, 'primary']], 'big'); }
 const SIMPLE = ['Text', 'Integer', 'Decimal', 'Boolean', 'Date', 'DateTime', 'Time', 'User'], REFS = { Group: 'group', Document: 'document', Folder: 'folder', ProcessModel: 'processModel', RecordType: 'recordType', TempoFeed: 'tempoFeed' };
 /** Creates an object, then shows its security unless a folder decides it, then opens it. */
-export async function createBox(kind, app, done) {
+export async function createBox(kind, app, done, opener) {
   const [all, mine, home] = await Promise.all([objects(), app ? objects(app) : [], app ? api('GET', 'studio/objects/' + enc(app)) : null]);
   const prefix = home ? home.data.prefix || home.name.split(/\s+/).map(w => w[0]).join('').slice(0, 3).toUpperCase() : '', code = ['rule', 'interface', 'constant', 'decision', 'integration', 'aiSkill', 'datatype', 'translationSet'].includes(kind);
   const n = input(prefix && kind !== 'application' ? prefix + (code ? '_' : ' ') : ''), desc = h('textarea', { rows: 2 }), parts = [field('Name', n, code ? 'Letters, numbers and _' : null), field('Description', desc)], get = {};
@@ -121,7 +121,8 @@ export async function createBox(kind, app, done) {
       newFolder = () => f.value === '+' ? nf.value.trim() : null; get.parent = () => f.value === '+' ? '' : f.value; inherits = () => f.value !== '+';
     } else { parts.push(field('Save In', f, 'The object gets its security from this folder')); get.parent = () => f.value; inherits = () => !!f.value && kind !== 'processModel'; } }
   let file = null; if (kind === 'document') { file = h('input', { type: 'file', onchange: () => { if (!n.value.trim() || n.value === prefix + ' ') n.value = (file.files[0]?.name || '').replace(/\.[^.]+$/, ''); } }); parts.unshift(field('File', file)); }
-  if (kind === 'application') { const p = input('', { maxlength: 10 }), g = h('input', { type: 'checkbox', checked: true }), admin = session.user.role === 'admin'; follow(p, () => n.value.split(/\s+/).filter(Boolean).map(w => w[0]).join('').replace(/\W/g, '').slice(0, 3).toUpperCase()); parts.splice(1, 0, field('Prefix', p, 'Up to ten characters. Starts the name of every object, such as EQ_RequestForm')); parts.push(h('label', { class: 'one' }, g, admin ? 'Generate groups and folders to secure and organize objects' : 'Generate folders to organize objects'), !admin && h('p', { class: 'muted small' }, 'Only administrators can create groups. Ask one to set the application’s groups afterwards.')); get.prefix = () => p.value; get.generate = () => g.checked; }
+  let appPrefix;
+  if (kind === 'application') { const p = input('', { maxlength: 10 }), g = h('input', { type: 'checkbox', checked: true }), admin = session.user.role === 'admin'; appPrefix = p; follow(p, () => n.value.split(/\s+/).filter(Boolean).map(w => w[0]).join('').replace(/[^a-z0-9]/gi, '').slice(0, 3).toUpperCase()); parts.splice(1, 0, field('Prefix', p, 'Up to ten letters or numbers. Designer suggests this at the start of object names, as in EQ_RequestForm.')); parts.push(h('label', { class: 'one' }, g, admin ? 'Generate groups and folders to secure and organize objects' : 'Generate folders to organize objects'), !admin && h('p', { class: 'muted small' }, 'Only administrators can create groups. Ask one to set the application’s groups afterwards.')); get.prefix = () => p.value; get.generate = () => g.checked; }
   if (kind === 'constant') {
     const t = select([...SIMPLE, ...Object.keys(REFS).map(k => [k, k.replace(/([a-z])([A-Z])/g, '$1 $2')])], 'Text'), many = h('input', { type: 'checkbox' }), v = h('textarea', { rows: 1 }), ref = h('div', {}); let chosen = null;
     const draw = () => { const k = REFS[t.value]; many.disabled = !!k; if (k) many.checked = false; v.parentNode && (v.parentNode.hidden = !!k); fill(ref, k && h('div', { class: 'row' }, h('span', {}, chosen?.name || 'Nothing chosen'), btn('Choose…', async () => { chosen = await pick('Choose', x => x.kind === k || (k === 'folder' && /older/.test(x.kind))) || chosen; draw(); }, 'small'))); };
@@ -168,9 +169,23 @@ export async function createBox(kind, app, done) {
   if (kind === 'connectedSystem') { const b = input('', { type: 'url', placeholder: 'https://api.example.com/v1' }); parts.push(field('Base URL', b)); get.baseUrl = () => b.value; }
   if (kind === 'integration') { const c = select([['', 'None, enter an address'], ...all.filter(o => o.kind === 'connectedSystem').map(o => [o.uuid, o.name])], mine.find(o => o.kind === 'connectedSystem')?.uuid || ''); parts.push(field('Connected system', c)); get.connectedSystem = () => c.value; }
   const tags = kind !== 'application' && await tagChooser([]); if (tags) parts.push(tags.el);
-  dialog('Create ' + (KIND[kind] || kind), h('form', { onsubmit: e => e.preventDefault() }, parts), [['Cancel', () => {}], ['Create', async () => {
+  const problem = h('div', { class: 'error', role: 'alert' });
+  const invalid = (control, message) => {
+    problem.textContent = message;
+    control.focus();
+    problem.scrollIntoView({ block: 'nearest' });
+    return false;
+  };
+  const created = dialog('Create ' + (KIND[kind] || kind), h('form', { onsubmit: e => e.preventDefault() }, parts, problem), [['Cancel', () => {}], ['Create', async () => {
+    if (!n.value.trim()) return invalid(n, 'Enter a name for this ' + (KIND[kind] || kind).toLowerCase() + '.');
+    if (appPrefix && /[^\p{L}\p{N}]/u.test(appPrefix.value.trim())) return invalid(appPrefix, 'Use only letters and numbers in the prefix, for example FD.');
     const x = Object.fromEntries(Object.entries(get).map(([k, f]) => [k, f()])); let r;
-    if (kind === 'application') { r = await api('POST', 'studio/apps', { name: n.value, description: desc.value, ...x }); forgetNames(); go('/suite/design/app/' + r.uuid); return void reviewApp(r, x.prefix || n.value); }
+    if (kind === 'application') {
+      try { r = await api('POST', 'studio/apps', { name: n.value, description: desc.value, ...x }); }
+      catch (e) { return invalid(n, e.message); }
+      sessionStorage.removeItem('pp-apps');
+      forgetNames(); go('/suite/design/app/' + r.uuid); return void reviewApp(r, x.prefix || n.value);
+    }
     if (file && !file.files[0]) throw new Error('Choose a file');
     if (newFolder && newFolder() !== null && !madeFolder) { if (!newFolder()) throw new Error('Name the new folder'); madeFolder = (await api('POST', 'studio/objects', { kind: 'folder', name: newFolder(), description: '', app })).uuid; }
     if (madeFolder && newFolder() !== null) x.parent = madeFolder;
@@ -180,7 +195,11 @@ export async function createBox(kind, app, done) {
     forgetNames(); toast(`${n.value} created`); const show = () => { done?.(r.uuid); if (!/older|Center|group|document/i.test(kind)) openObj({ uuid: r.uuid, kind: kind === 'aiSkill' ? 'integration' : kind }, app); };
     // A new folder has no security yet; the document takes the folder's
     if (madeFolder && newFolder() !== null) securityBox(madeFolder, null, 'Review Folder Security', show); else if (inherits() || kind === 'group' || kind === 'datatype') show(); else securityBox(r.uuid, null, 'Review Object Security', show);
-  }, 'primary']]); n.focus(); n.setSelectionRange(n.value.length, n.value.length);
+  }, 'primary']]);
+  if (opener) created.el.addEventListener('close', () => {
+    if (opener.isConnected && !document.querySelector('dialog[open]')) opener.focus();
+  });
+  n.focus(); n.setSelectionRange(n.value.length, n.value.length);
 }
 export function duplicateBox(o, app, done) {
   const web = ['site', 'webApi'].includes(o.kind), n = input(o.name + (/\W/.test(o.name) ? ' copy' : '_copy')), d = input(o.description), u = input(n.value.toLowerCase().replace(/[^a-z0-9]+/g, '-'));
