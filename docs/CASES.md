@@ -29,7 +29,7 @@ A walk through it:
 | Cases | `CM Case`, `CM Value` (one answer), `CM Task` (one task, copied from the workflow when the case opened), `CM Note` (notes and documents), `CM Event` (history) |
 | Opening | `CM New Case` shows the form and calls `CM Create Case`, which numbers the case, saves its answers, picks the team with `CM_route`, copies its tasks with `CM_plan`, and starts `CM Run Case` |
 | Running | `CM Run Case` takes the next task, works out its due date with `CM_dueOn`, and calls the process for its kind: `CM Task Confirm`, `CM Task Decision`, `CM Task Upload`, `CM Task Open Case` or `CM Task Email`. When nothing is left it closes the case |
-| Case actions | `CM Claim Case`, `CM Add Note`, `CM Cancel Case`, offered on the case page to the people allowed |
+| Case actions | `CM Claim Case`, `CM Change Case` (owner or priority), `CM Add Note`, `CM Cancel Case`, offered on the case page to the people allowed |
 | Setup actions | `CM Save Category`, `CM Save Case Type`, `CM Save Field`, `CM Save Task Block`, each checking again who is asking before it saves |
 
 **Who sees what.** Groups under `CM Everyone`: `CM Administrators`, `CM Managers` (one group per set of categories, such as `CM Facilities`), `CM Workers` (one group per team) and `CM Requesters`. Record-level security on cases and everything belonging to them lets workers see their teams' cases and the ones they own, requesters the ones they opened or that are for them, and only shared notes. Managers set up only categories their group owns, and only administrators change fields every case shares. Being a manager doesn't open any case.
@@ -84,7 +84,7 @@ Each record has an ID. References below point to records, users, groups or exist
 
 **Open case.** Combine fields from all three scopes, validate input and assign a number. A decision object evaluates ordered routing rules against the submitted values. First match wins; otherwise use the type’s default team. Save the case as Open with no individual owner. Pin the published workflow and its block revisions so later edits affect only new cases.
 
-**Run case.** One process walks the blocks and steps in order. Each step calls one reusable process: confirm work, record a decision, collect a document, open a linked child case or send an email. Save the outcome before advancing. A decision records the choice; the first version has no branching. Claiming sets the owner and status to In progress. After the last successful step, set Closed and record the time.
+**Run case.** One process walks the blocks and steps in order. Each step calls one reusable process: confirm work, record a decision, collect a document, open a linked child case or send an email. Save the outcome before advancing. A decision records the choice, and later tasks can depend on it (see below). Claiming sets the owner and status to In progress. **Change owner or priority** gives the case to someone else on its team, or back to the team: tasks that start afterwards go to the new owner, while an open task stays with whoever has it (they can reassign it from the task). After the last successful step, set Closed and record the time.
 
 **Watch deadlines.** Calculate due time when a task starts. Use the business calendar for types counting working days. A timer checks whether the task is still open, flags it overdue in Workspace and notifies the escalation group once if configured.
 

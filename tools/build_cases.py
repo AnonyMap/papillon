@@ -903,6 +903,59 @@ NOTE_PM = model("CM Add Note", "Adds a note or a document to a case", [pv("case"
     buttons: a!buttonLayout(primaryButtons: a!buttonWidget(label: "Add", submit: true, style: "SOLID"))
   )
 )""")
+CHANGE = model("CM Change Case", "Gives a case to someone else on its team, or changes its priority", [pv("case", T(CASE), True), pv("owner", "User", True), pv("priority", "Text", True), pv("why", "Text", True), pv("before", T(CASE))], [
+    start(),
+    # Checked again here: the form isn't the only way to start a process
+    script(2, "Make the change", 200, 100, [(3, "")], [("before", "pv!case"), ("case", f"""a!update(
+  a!update(
+    pv!case,
+    {C("owner")},
+    if(or(a!isNullOrEmpty(pv!owner), a!isUserMemberOfGroup(pv!owner, pv!case[{C("team")}])), pv!owner, pv!case[{C("owner")}])
+  ),
+  {C("priority")},
+  if(contains(cons!CM_PRIORITIES, pv!priority), pv!priority, pv!case[{C("priority")}])
+)""")]),
+    write(3, "Save the case", 340, 100, [(4, "")], "pv!case", "case"),
+    event(4, 480, 100, [(1, "")], f"""joinarray(
+  {{
+    if(
+      tostring(pv!before[{C("owner")}]) = tostring(pv!case[{C("owner")}]),
+      {{}},
+      if(a!isNullOrEmpty(pv!case[{C("owner")}]), "Given back to the team", "Given to " & user(pv!case[{C("owner")}], "firstName") & " " & user(pv!case[{C("owner")}], "lastName"))
+    ),
+    if(pv!before[{C("priority")}] = pv!case[{C("priority")}], {{}}, "Priority " & pv!case[{C("priority")}]),
+    if(a!isNullOrEmpty(pv!why), {{}}, pv!why)
+  }},
+  ". "
+)"""),
+    end(1, "Changed", 620, 100)],
+    process_name=f'="Change " & pv!case[{C("number")}]',
+    start_form=f"""a!localVariables(
+  local!owner: a!defaultValue(pv!owner, pv!case[{C("owner")}]),
+  local!priority: a!defaultValue(pv!priority, pv!case[{C("priority")}]),
+  a!formLayout(
+    label: "Change " & pv!case[{C("number")}],
+    instructions: "Tasks that start from now on go to the new owner. Someone already working on an open task keeps it.",
+    contents: {{
+      a!pickerFieldUsers(
+        label: "Owner",
+        instructions: "Someone on " & group(pv!case[{C("team")}], "groupName") & ". Leave empty to give it back to the team.",
+        groupFilter: pv!case[{C("team")}],
+        maxSelections: 1,
+        value: local!owner,
+        saveInto: {{local!owner, pv!owner}},
+        validations: if(
+          or(a!isNullOrEmpty(local!owner), a!isUserMemberOfGroup(local!owner, pv!case[{C("team")}])),
+          null,
+          "Choose someone on the case's team"
+        )
+      ),
+      a!dropdownField(label: "Priority", choiceLabels: cons!CM_PRIORITIES, choiceValues: cons!CM_PRIORITIES, value: local!priority, saveInto: {{local!priority, pv!priority}}, required: true),
+      a!textField(label: "Why", instructions: "Shown in the case's history", value: pv!why, saveInto: pv!why)
+    }},
+    buttons: a!buttonLayout(primaryButtons: a!buttonWidget(label: "Save", submit: true, style: "SOLID"))
+  )
+)""")
 CANCEL = model("CM Cancel Case", "Closes a case without finishing its tasks", [pv("case", T(CASE), True), pv("reason", "Text", True)], [
     start(),
     script(2, "Cancel it", 200, 100, [(3, "")], [("case", f'a!update(a!update(a!update(pv!case, {C("status")}, "Cancelled"), {C("closedAt")}, now()), {C("nextDue")}, null)')]),
@@ -1228,6 +1281,7 @@ update(CASE, change=dict(fields=dict(titleExpr=f'rv!record[{C("number")}] & ": "
                   actions=[dict(key="new", title="New case", target=NEW, context="", visible="true()", list=True),
                            dict(key="claim", title="Claim", target=CLAIM, context="a!map(case: rv!record)", list=False, visible=f"and({is_open}, a!isNullOrEmpty(rv!record.owner), {on_team})"),
                            dict(key="note", title="Add a note or document", target=NOTE_PM, context="a!map(case: rv!record)", list=False, visible=is_open),
+                           dict(key="change", title="Change owner or priority", target=CHANGE, context="a!map(case: rv!record, owner: rv!record.owner, priority: rv!record.priority)", list=False, visible=f"and({is_open}, {on_team})"),
                            dict(key="cancel", title="Cancel case", target=CANCEL, context="a!map(case: rv!record)", list=False, visible=f"and({is_open}, {on_team})")],
                   filters=[dict(name="Status", field=ids[CASE]["status"], label="Status"), dict(name="Priority", field=ids[CASE]["priority"], label="Priority")]))
 
@@ -1268,7 +1322,7 @@ update(WS, roles={"site_viewer": dict(groups=[WORKERS, ADMINS]), "site_administr
 update(CP, roles={"site_viewer": dict(groups=[MANAGERS, ADMINS]), "site_administrator": edit})
 update(HELP, roles={"site_viewer": everyone, "site_administrator": edit})
 for u in (NEW, CREATE, RUN, NOTE_PM, *KIND_MODEL.values()): update(u, roles={"INITIATOR": everyone, "ADMIN_OWNER": edit})
-for u in (CLAIM, CANCEL): update(u, roles={"INITIATOR": dict(groups=[WORKERS, ADMINS]), "ADMIN_OWNER": edit})
+for u in (CLAIM, CANCEL, CHANGE): update(u, roles={"INITIATOR": dict(groups=[WORKERS, ADMINS]), "ADMIN_OWNER": edit})
 for u in (SAVE_CATEGORY, SAVE_TYPE, SAVE_FIELD, SAVE_BLOCK): update(u, roles={"INITIATOR": dict(groups=[MANAGERS, ADMINS]), "ADMIN_OWNER": edit})
 update(RULES, roles={"readers": everyone, "administrators": edit})
 
