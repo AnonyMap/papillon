@@ -6,8 +6,9 @@ import time
 from urllib.parse import urlsplit, parse_qs
 import hashlib
 
-def exercise(a, prod, client, sql_one, eq, check):
+def exercise(a, prod, client, sql_one, psql, eq, check):
     marker = "/bucket/documents/.papillon-environment"
+    def etag(data): return '"' + hashlib.sha256(data).hexdigest() + '"'
     competing = []
     objects, blocked = {}, set()
     written, release = Event(), Event()
@@ -27,7 +28,8 @@ def exercise(a, prod, client, sql_one, eq, check):
             for part in scope.split("/"):
                 key=hmac.digest(key,part.encode(),"sha256")
             headers = args["X-Amz-SignedHeaders"][0]
-            assert headers == ("host;if-none-match" if url.path==marker and self.command=="PUT" else "host")
+            expected = "host;if-match" if "If-Match" in self.headers else "host;if-none-match"
+            assert headers == (expected if url.path==marker and self.command=="PUT" else "host")
             canonical = "".join(f"{h}:{self.headers[h]}\n" for h in headers.split(";"))
             msg="\n".join([self.command,url.path,query,canonical,headers,"UNSIGNED-PAYLOAD"])
             signed="\n".join(["AWS4-HMAC-SHA256",args["X-Amz-Date"][0],scope,hashlib.sha256(msg.encode()).hexdigest()])
@@ -57,14 +59,20 @@ def exercise(a, prod, client, sql_one, eq, check):
             if key in blocked: return self.send_error(503)
             data = objects.get(key)
             if data is None: return self.send_error(404)
-            self.send_response(200); self.end_headers(); self.wfile.write(data)
+            self.send_response(200)
+            self.send_header("ETag", etag(data))
+            self.end_headers()
+            self.wfile.write(data)
         def do_PUT(self):
             data = self.rfile.read(int(self.headers["Content-Length"]))
             key = self.key()
             if key == marker:
-                assert self.headers["If-None-Match"] == "*"
                 if competing: objects[key] = competing.pop()
-                if key in objects: return self.send_error(412)
+                if "If-Match" in self.headers:
+                    if key not in objects or self.headers["If-Match"] != etag(objects[key]): return self.send_error(412)
+                else:
+                    assert self.headers["If-None-Match"] == "*"
+                    if key in objects: return self.send_error(412)
             else:
                 assert key == "/bucket/documents/" + hashlib.sha256(data).hexdigest()
             objects[key] = data
@@ -76,7 +84,8 @@ def exercise(a, prod, client, sql_one, eq, check):
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         Thread(target=server.serve_forever, daemon=True).start()
         path = "/suite/api/documents/" + client.upload("old.txt", b"original")
-        settings = {"s3.endpoint":f"http://127.0.0.1:{server.server_port}", "s3.access-key":"example-key",
+        env = "98c0e688-48af-42f8-a58b-761edb7ce19d"
+        settings = {"s3.environment-id":env, "s3.endpoint":f"http://127.0.0.1:{server.server_port}", "s3.access-key":"example-key",
                     "s3.secret-key":"example-secret", "s3.bucket":"bucket", "documents.storage":"s3"}
         assert a.cli("configure", "--unattended", *[item for k,v in settings.items() for item in ("--set", k+"="+v)]).returncode == 0
         assert prod.cli("configure", "--unattended", *[item for k,v in settings.items() for item in ("--set", k+"="+v)]).returncode == 0
@@ -89,7 +98,8 @@ def exercise(a, prod, client, sql_one, eq, check):
         body = b'--up\r\nContent-Disposition: form-data; name="file"; filename="next.txt"\r\n\r\nsecond\r\n--up--\r\n'
         eq("new version to S3", client("POST", path+"/versions", body, content_type="multipart/form-data; boundary=up")[0], 200)
         owner = objects[marker]
-        eq("first writer marks the bucket",owner.decode(),"papillon:"+sql_one("select value #>> '{}' from pp_setting where key='document-environment'"))
+        db_id = sql_one("select value #>> '{}' from pp_setting where key='document-environment'")
+        eq("first writer marks the bucket", owner.decode(), f"papillon:{db_id}:{env}")
         eq("S3 download", client.raw("GET", path)[1], b"second")
         result = a.cli("migrate-documents")
         check("move current and archived documents", result.returncode == 0, result.stderr)
@@ -109,13 +119,31 @@ def exercise(a, prod, client, sql_one, eq, check):
         before = objects.copy()
         check("second environment cannot sweep",prod.cli("documents","sweep").returncode != 0 and objects == before)
         check("second environment cannot claim or write",prod.cli("migrate-documents").returncode != 0 and objects == before)
+        # A restored database carries the same pp_setting, but its node has a fresh UUID.
+        assert psql(f"update pp_setting set value=to_jsonb('{db_id}'::uuid) where key='document-environment'", "prod").returncode == 0
+        clone = {"PAPILLON_S3_ENVIRONMENT_ID":"86e32010-5448-4712-9cd1-819758e49cc5"}
+        for args in [("documents","sweep","--dry-run"), ("documents","sweep"), ("migrate-documents","--adopt")]:
+            check("clone refused: "+" ".join(args), prod.cli(*args, **clone).returncode != 0 and objects == before)
+        check("no database-only fallback", prod.cli("documents","sweep", PAPILLON_S3_ENVIRONMENT_ID="").returncode != 0 and objects == before)
         blocked.add(marker)
         check("marker read failure stops sweep",a.cli("documents","sweep").returncode != 0 and objects == before)
         blocked.clear()
         del objects[marker]
         check("no sweep without a marker",a.cli("documents","sweep").returncode != 0 and orphan in objects and marker not in objects)
+        check("uploads work without claiming a populated bucket",client.upload("another.txt", b"second") and marker not in objects)
         check("no adoption with unknown files",a.cli("migrate-documents").returncode != 0 and marker not in objects)
+        check("adoption cannot run in reverse",a.cli("migrate-documents","--to-database","--adopt").returncode != 0 and marker not in objects)
+        check("explicit adoption keeps orphan until sweep",a.cli("migrate-documents","--adopt").returncode == 0 and objects == before)
+        legacy = f"papillon:{db_id}".encode()
+        objects[marker] = legacy
+        check("database-only marker cannot authorize sweep",a.cli("documents","sweep").returncode != 0 and orphan in objects)
+        check("upgrade requires explicit adoption",a.cli("migrate-documents").returncode != 0 and objects[marker] == legacy)
+        competing.append(b"concurrent change")
+        check("upgrade loses to concurrent marker change",a.cli("migrate-documents","--adopt").returncode != 0 and objects[marker] == b"concurrent change")
+        objects[marker] = legacy
+        check("upgrade matching legacy marker", a.cli("migrate-documents","--adopt").returncode == 0 and objects == before)
         objects[marker] = owner + b"extra"
+        check("cannot adopt a damaged marker",a.cli("migrate-documents","--adopt").returncode != 0 and objects[marker] == owner+b"extra")
         check("no sweep with a damaged marker",a.cli("documents","sweep").returncode != 0 and orphan in objects)
         objects[marker] = owner
         preview = a.cli("documents","sweep","--dry-run")

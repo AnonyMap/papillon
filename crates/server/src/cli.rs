@@ -24,7 +24,11 @@ enum Cmd {
     /// Create or update database tables, then exit
     Migrate,
     /// Move current and archived document bytes to S3, or back to PostgreSQL
-    MigrateDocuments { #[arg(long)] to_database: bool },
+    MigrateDocuments {
+        #[arg(long)] to_database: bool,
+        /// Claim a dedicated bucket even with orphaned keys, or upgrade its matching legacy marker
+        #[arg(long, conflicts_with = "to_database")] adopt: bool,
+    },
     /// Maintain the document store
     Documents { #[command(subcommand)] cmd: DocumentsCmd },
     /// Run in the foreground
@@ -102,7 +106,7 @@ pub fn run() -> Result<()> {
         Cmd::Doctor => doctor(),
         Cmd::Migrate => { let c = Config::load()?; let p = db::pool(&c)?; db::migrate(&p)?; crate::store::seed(&p)?; println!("The database is up to date (schema {})", db::SCHEMA_VERSION); Ok(()) }
         Cmd::Documents { cmd: DocumentsCmd::Sweep { dry_run } } => crate::s3::sweep(&Config::load()?, dry_run),
-        Cmd::MigrateDocuments { to_database } => crate::s3::migrate(&Config::load()?, to_database),
+        Cmd::MigrateDocuments { to_database, adopt } => crate::s3::migrate(&Config::load()?, to_database, adopt),
         Cmd::Serve => crate::serve(),
         Cmd::Start => start(),
         Cmd::Stop => stop(),
