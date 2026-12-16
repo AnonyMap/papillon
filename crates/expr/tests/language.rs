@@ -160,6 +160,27 @@ fn newer_function_references() {
     assert_eq!(sysrule("urn:appian:function:v1:a:isusermemberofgroup?okey=a!isUserMemberOfGroup"), Some("isUserMemberOfGroup"));
     assert_eq!(sysrule("SYSTEM_SYSRULES_textField_v1"), Some("textField"));
 }
+
+#[test]
+fn utility_plugins() {
+    is(r#"reversestring("café")"#, "éfac");
+    is(r#"striphtml("<p>Hello</p>")"#, "Hello");
+    is(r#"fromjson(tojson(a!map(x: 42))).x"#, "42");
+    is(r#"base64encode("café")"#, "Y2Fmw6k=");
+    is(r#"decodebase64("Y2Fmw6k=")"#, "café");
+    is(r#"encodebase64string(stringToEncode: "abc")"#,"YWJj");
+    is(r#"decodebase64string(base64String: "YWJj")"#,"abc");
+    is(r#"decodehexstring("636166c3a9")"#,"café");
+    is(r#"hex2base64("616263")"#,"YWJj");
+    fails(r#"decodehexstring("é")"#,"Invalid hex");
+    is(r#"isvalidjson("{")"#,"No");
+    is(r#"jsonpath("[1,2]","$[1]")"#,"2");
+    is(r#"jsonpathifexists("[1]","$[2]","missing")"#,"missing");
+    fails(r#"base64decode("!")"#, "Base64");
+    is(r#"hashvalue("abc","SHA-256")"#, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    fails(r#"hashvalue("abc","unknown")"#, "Choose");
+}
+
 #[test] fn regular_expression_plugin() {
     // Java syntax that Rust's own regex lacks, as a real application uses it
     is(r#"regexallmatches("PF([0-9])(?![0-9])|PF([0-9]{2})(?![0-9])", "PF1 + PF23 - PF456")"#, "PF1; PF23");
