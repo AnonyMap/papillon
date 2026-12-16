@@ -112,6 +112,7 @@ def main():
     r = a.cli("configure", "--unattended", "--set", "server.prot=1"); check("a misspelled setting is refused", r.returncode and "server.prot" in r.stderr, r)
     b.set["tasks.email"] = "false"  # exercise the environment switch on this node
     b.set["upload.max-mb"] = "1"
+    prod.set["server.url"] = "https://apps.example.test"
     for n in (a, b, prod):
         if n is b: n.set["secret.key"] = re.search(r"secret\.key=(.+)", (a.home / "conf/passwords.properties").read_text())[1]
         r = n.configure(); check(f"{n.home.name}: configure", r.returncode == 0, r.stderr)
@@ -265,7 +266,17 @@ def main():
     eq("a user cannot unlock their account", zed("POST", unlock)[0], 403)
     eq("an administrator can unlock it", adm("POST", unlock)[0], 200)
     eq("unlock keeps the password", Client(b, "zed", passwords["zed"]).status, 200)
-    _, _, h = Client(a).raw("GET", "/suite/"); check("pages send a content security policy", "default-src 'self'" in h.get("content-security-policy", "") and h.get("x-content-type-options") == "nosniff", dict(h))
+    for node, secure in ((a, False), (prod, True)):
+        c, _, login = Client(node).raw("POST", "/suite/api/login", {"username":"admin", "password":"first console pw 1"})
+        eq("password sign-in issues a session", c, 200)
+        cookie = login.get("set-cookie", "").split("; ")
+        check("session cookie is private and SameSite=Lax", cookie[0].startswith("papillon_session=") and "HttpOnly" in cookie and "SameSite=Lax" in cookie)
+        eq("Secure follows the public URL", "Secure" in cookie, secure)
+        for h in (login, Client(node).raw("GET", "/suite/")[2], Client(node).raw("GET", "/suite/api/me")[2]):
+            check("content security policy", "default-src 'self'" in h.get("content-security-policy", ""))
+            eq("no MIME sniffing", h.get("x-content-type-options"), "nosniff")
+            eq("same-origin referrers", h.get("referrer-policy"), "same-origin")
+            eq("HSTS follows the public URL", h.get("strict-transport-security"), "max-age=31536000" if secure else None)
     eq("static files can't be used to read others", b"secret.key" in b"".join(Client(a).raw("GET", "/suite/static/" + x)[1] for x in ("../../conf/passwords.properties", "..%2f..%2fconf%2fpasswords.properties", "%2e%2e/conf/passwords.properties")), False)
 
     section("Running the application across both nodes")
