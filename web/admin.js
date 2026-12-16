@@ -1,5 +1,5 @@
 // Admin console, for whoever runs the servers.
-import { fill, h, api, shell, where, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, upgradeButton, icon, act } from './core.js';
+import { environmentLogo, fill, h, api, shell, where, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, upgradeButton, icon, act } from './core.js';
 const enc = encodeURIComponent, PAGES = { overview: 'Overview', branding: 'Branding', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
 export async function open([p = 'overview', x]) {
   const f = V[p]; if (!f) throw new Error('There is no such page.');
@@ -23,11 +23,11 @@ const V = {
     const file = h('input', { type: 'file', accept: 'image/png,image/jpeg' }), preview = h('img', { alt: 'Logo preview', height: 56 });
     const colours = { accentColor: 'Accent colour', headerBackgroundColor: 'Header colour', backgroundColor: 'Background colour' };
     const inputs = Object.fromEntries(Object.keys(colours).map(k => [k, input(saved[k], { placeholder: '#46708C', maxlength: 7 })]));
-    let logo = saved.logo || '';
-    const show = () => { preview.src = logo || '/suite/static/logo.svg'; };
+    let logo;
+    const show = () => { preview.src = logo === undefined ? environmentLogo(saved) : logo || '/suite/static/logo.svg'; };
     show();
     const save = btn('Save branding', async () => {
-      const data = { name: name.value, logo };
+      const data = { name: name.value, logo, logoHash: logo === undefined ? saved.logoHash : undefined };
       for (const [k, el] of Object.entries(inputs)) data[k] = el.value;
       await api('PUT', 'admin/branding', data);
       toast('Branding saved'); await reload();

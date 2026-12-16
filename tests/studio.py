@@ -191,7 +191,15 @@ def studio(g, url, tag, shot, done, network=True):
     step("XOR gateway").click(); g.keyboard.press("Escape"); button("Validate").click(); expect(g.locator(".issues")).to_contain_text("no path for when no condition is true"); g.locator(".modeler").focus(); g.keyboard.press("Control+z"); expect(g.locator(".node")).to_have_count(3); expect(g.locator(".issues")).to_contain_text("No problems")
     keep(); g.locator(".menubar").get_by_role("button", name="File").click(); shot(g, "designer-process-menu"); g.get_by_role("menuitem", name=re.compile("^Start Process for Debugging")).click(); press("Start"); expect(g.locator(".pane .up")).to_have_text("Completed"); expect(g.locator(".pane .val").first).to_have_text("8"); expect(g.locator(".node.done")).to_have_count(3); shot(g, "designer-process"); g.reload(); expect(g.locator(".node")).to_have_count(3); done("a process is drawn, checked, saved and watched while it runs")
 
-    step("User input task").click(); g.locator(".node.on").dblclick(); button("Time limits", dlg()).click()
+    step("User input task").click()
+    def assignment():
+        g.locator(".node.on").dblclick()
+        button("Assignment", dlg()).click()
+        return dlg().get_by_label("Allow reassignment to another person")
+    assignment().uncheck(); press("Cancel")
+    expect(assignment()).to_be_checked()
+    dlg().get_by_label("Allow reassignment to another person").uncheck()
+    button("Time limits", dlg()).click()
     dlg().get_by_label("Deadline", exact=True).select_option("after"); dlg().get_by_label("Deadline: unit").select_option("hours")
     press("Add escalation"); press("Add a time limit"); dlg().get_by_label("Step to go to").select_option(label="Work it out"); shot(g, "designer-task-limits")
     press("Done"); expect(g.locator(".toast").last).to_contain_text("Each escalation"); dlg().get_by_role("button", name="Remove escalation").click(); press("Done")
@@ -201,6 +209,8 @@ def studio(g, url, tag, shot, done, network=True):
     file_ = lambda n: (g.locator(".menubar").get_by_role("button", name="File").click(), g.get_by_role("menuitem", name=re.compile("^" + n)).click())
     file_("Save Draft"); expect(g.locator(".ed-head .dirty")).to_have_text("Draft, not published"); g.reload()
     expect(g.locator(".ed-newer")).to_contain_text("This is a draft saved by"); expect(g.locator(".lane")).to_have_count(2); shot(g, "designer-draft")
+    g.locator(".node", has_text="User input task").dblclick(); button("Assignment", dlg()).click()
+    expect(dlg().get_by_label("Allow reassignment to another person")).not_to_be_checked(); press("Cancel")
     button("Discard Draft").click(); press("Discard"); expect(g.locator(".ed-newer")).not_to_contain_text("draft"); expect(g.locator(".lane")).to_have_count(0); done("a process model's draft is saved, opens again and is discarded")
 
     create("Process Report", f"{tag} My Tasks"); expect(g.get_by_label("Expression of column 1").first).to_be_visible(); expect(g.get_by_text("c4", exact=True)).to_be_visible(); shot(g, "designer-process-report"); done("a process report is made with starting columns")

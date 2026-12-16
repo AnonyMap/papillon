@@ -6,8 +6,9 @@
 use crate::auth::User;
 use crate::http::{deny, tx, Req, Resp};
 use crate::App;
-use anyhow::Result;
-use serde_json::json;
+use anyhow::{bail, Context, Result};
+use papillon_expr::Value;
+use serde_json::{json, Value as J};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -26,6 +27,38 @@ fn busy(ip: &str, limit: u32) -> bool {
     e.1 > limit
 }
 
+/// Only explicitly selected, scalar interface inputs can come from the address.
+pub fn parameters(page: &J, interface: &crate::store::Obj, values: &J) -> Result<(String, papillon_expr::value::Fields)> {
+    let mut args = Vec::new();
+    let mut fields = papillon_expr::value::Fields::new();
+    let names = page["parameters"].as_array();
+    if let Some(names) = names.filter(|v| !v.is_empty()) {
+        let rule = interface.rule().context("Choose a page interface")?;
+        for (index, (name, ty)) in rule.params.iter().enumerate() {
+            if !names.iter().any(|n| n == name) { args.push("null()".to_string()); continue }
+            let kind = ty.rsplit(['}', ':']).next().unwrap_or("").to_ascii_lowercase();
+            let raw = values[name].as_str().unwrap_or("");
+            if raw.len() > 2048 { bail!("URL parameter {name} is too long") }
+            let bad = || anyhow::anyhow!("Invalid {kind} URL parameter {name}");
+            let value = match kind.as_str() {
+                "string" | "text" | "int" | "integer" | "long" | "double" | "decimal" | "boolean" | "date" if raw.is_empty() => Value::Null,
+                "string" | "text" => Value::text(raw),
+                "int" | "integer" | "long" => Value::Int(raw.parse().map_err(|_| bad())?),
+                "double" | "decimal" => Value::Dec(raw.parse::<f64>().ok().filter(|v| v.is_finite()).ok_or_else(bad)?),
+                "boolean" => Value::Bool(raw.to_ascii_lowercase().parse().map_err(|_| bad())?),
+                "date" => Value::Date(raw.parse().map_err(|_| bad())?),
+                _ => bail!("Choose a Text, Integer, Decimal, Boolean or Date input for {name}"),
+            };
+            // Generate only positional slots. Neither visitor text nor input names become code.
+            let slot = format!("p{index}");
+            args.push(format!("ri!{slot}"));
+            fields.insert(slot, value);
+        }
+        if fields.len() != names.len() { bail!("Check the URL parameters against the page's interface inputs") }
+    }
+    Ok((args.join(", "), fields))
+}
+
 pub fn route(app: &'static App, r: &Req, seg: &[&str]) -> Result<Resp> {
     if busy(&r.ip, app.cfg.int("portal.requests-per-minute").max(1) as u32) { return Ok(Resp::json(json!({ "error": "Too many requests. Wait a minute and try again" })).code(429).with("retry-after", "60")) }
     let Some(stub) = seg.first() else { return deny(404, "There is no portal here") };
@@ -37,8 +70,27 @@ pub fn route(app: &'static App, r: &Req, seg: &[&str]) -> Result<Resp> {
     let Some(user) = user else { app.log.error(&format!("Portal {} has no usable service account ({account}), so it's closed", p.name)); return deny(503, "This portal isn't available right now") };
     let post = r.method == http::Method::POST;
     match (post, &seg[1..]) {
-        (false, []) => Ok(Resp::json(json!({ "name": p.name, "pages": p.data["pages"].as_array().into_iter().flatten().map(|x| json!({ "name": x["name"], "url": x["url"] })).collect::<Vec<_>>() }))),
-        (true, ["screen"]) => { let j = r.json()?; let page = j["page"].as_str().unwrap_or("").to_string(); Ok(Resp::json(tx(app, &user, |h| crate::ui::open(h, &json!({ "kind": "portal", "portal": stub, "page": page })))?)) }
+        (false, []) => {
+            let pages: Vec<_> = p.data["pages"].as_array().into_iter().flatten().map(|pg| {
+                let mut page = json!({ "name": pg["name"], "url": pg["url"] });
+                for k in ["parameters", "hidden", "fullWidth"] { if !pg[k].is_null() { page[k] = pg[k].clone() } }
+                page
+            }).collect();
+            Ok(Resp::json(json!({ "name": p.name, "pages": pages, "logoUrl": p.data["logoUrl"],
+                "accentColor": p.data["accentColor"], "headerBackgroundColor": p.data["headerBackgroundColor"], "backgroundColor": p.data["backgroundColor"] })))
+        }
+        (true, ["screen"]) => {
+            let j = r.json()?;
+            let page = j["page"].as_str().unwrap_or("");
+            let pg = crate::store::list(&p.data["pages"], "url", page).context("There is no such page")?;
+            let face = reg.get(pg["target"].as_str().unwrap_or("")).context("The page interface is missing")?;
+            let mut values = json!({});
+            for name in pg["parameters"].as_array().into_iter().flatten().filter_map(J::as_str) {
+                if let Some(v) = r.q(name) { values[name] = json!(v) }
+            }
+            Ok(Resp::json(tx(app, &user, |h| crate::ui::open(h, &json!({ "kind": "portal", "portal": stub,
+                "page": page, "parameters": values, "portalVersion": p.version, "interfaceVersion": face.version })))?))
+        }
         (true, ["event"]) => {
             let j = r.json()?;
             Ok(Resp::json(tx(app, &user, |h| {

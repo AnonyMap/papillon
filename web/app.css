@@ -214,7 +214,20 @@ label.check { display: flex; gap: 8px; align-items: center; margin: 8px 0; } fie
 .ed-newer:empty { display: none; } .ed-newer .notice { margin: 8px 16px; align-items: center; gap: 12px; }
 .uf-range { display: inline-flex; align-items: center; gap: 6px; } .uf-range input { padding: 4px 6px; } .uf-range.on input { border-color: var(--accent, #6b4fbb); }
 .news .entry .msg { white-space: pre-wrap; margin: 8px 0; } .news .comments { list-style: none; padding: 0 0 0 12px; border-left: 3px solid var(--line, #ddd); margin: 8px 0; } .news .comments li { margin: 4px 0; } .news form textarea { flex: 1; }
-.portal { max-width: 1100px; margin: 0 auto; padding: 24px; } .portal-top nav a { margin-left: 16px; }
+.portal { max-width: 1100px; margin: 0 auto; padding: 24px; }
+.portal-root { min-height: 100vh; }
+.portal-pages td:nth-child(3) { width: 30%; }
+.portal-pages input, .portal-pages select { width: 100%; min-width: 0; max-width: 220px; }
+.portal.full { max-width: none; padding: 0; }
+.portal-top .brand { max-width: 100%; white-space: normal; }
+.portal-top nav a[aria-current] { border-bottom-color: var(--accent); }
+@media (max-width: 640px) {
+  .portal-top { gap: 0; padding: 0 12px; }
+  .portal-top .brand { min-height: 48px; }
+  .portal-top nav { flex-basis: 100%; }
+  .portal-top nav a { padding: 0 10px; min-height: 44px; }
+  .portal { padding: 12px; }
+}
 .overdue { color: var(--danger, #b42318); font-weight: 600; }
 .flow.exception { stroke-dasharray: 6 4; stroke: #b54708; fill: none; } .card.esc { padding: 10px 12px; margin: 8px 0; }
 .node-box .row.line input.short { width: 90px; flex: none; } .node-box .row.line select { flex: none; width: auto; } .node-box .row.line { white-space: nowrap; }

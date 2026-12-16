@@ -159,12 +159,19 @@ function button(v, cx) {
 function anchor(v, cx, ...content) {
   const nav = (href, f) => h('a', { href, onclick: e => { if (e.ctrlKey || e.metaKey || e.button) return; e.preventDefault(); if (!cx.design) f(); } }, content);
   if (!v) return h('span', {}, content);
+  if (cx.go?.portalPage && ['recordLink', 'processTaskLink', 'startProcessLink', 'documentDownloadLink'].includes(v['#t'])) return h('span', {}, content);
   switch (v['#t']) {
     case 'recordLink': { const id = plain(v.identifier), p = cx.go.recordPath(v.recordType?.id, id, v.dashboard); return nav(p, () => cx.go.to(p)); }
     case 'userRecordLink': return h('span', {}, content);
     case 'processTaskLink': { const p = `/suite/tasks/${encodeURIComponent(plain(v.task))}`; return nav(p, () => cx.go.to(p)); }
     case 'startProcessLink': return h('button', { type: 'button', class: 'linkish', disabled: v.disabled, onclick: () => cx.send(v['#id'], {}) }, content);
-    case 'sitePageLink': case 'pageLink': return nav('#', () => cx.go.page?.(text(v.label)));
+    case 'portalPageLink': case 'sitePageLink': case 'pageLink': {
+      if (cx.go?.portalPage) {
+        const href = cx.go.portalPage(text(v.page || v.label), v.parameters || {});
+        return href ? h('a', { href }, content) : h('span', {}, content);
+      }
+      return nav('#', () => cx.go.page?.(text(v.label)));
+    }
     case 'documentDownloadLink': return h('a', { href: '/suite/api/documents/' + encodeURIComponent(v.document?.id ?? '') }, content);
     case 'safeLink': { const u = SAFE(text(v.uri)); return u ? h('a', { href: u, target: v.openLinkIn === 'SAME_TAB' ? null : '_blank', rel: 'noopener noreferrer' }, content) : h('span', {}, content); }
     case 'dynamicLink': case 'submitLink': return h('button', { type: 'button', class: 'linkish', disabled: v.disabled, onclick: e => { e.stopPropagation(); cx.send(v['#id'], { value: null, submit: v['#t'] === 'submitLink' }); } }, content);

@@ -123,7 +123,13 @@ def main():
     eq("passwords are only readable by their owner", oct((a.home / "conf/passwords.properties").stat().st_mode & 0o777), "0o600")
     r = a.cli("doctor", PAPILLON_DB_PASSWORD="wrong"); check("doctor explains a wrong password", r.returncode and "password" in (r.stdout + r.stderr).lower(), r)
     r = a.cli("start"); check("node a starts", r.returncode == 0, r)
+    assert sql("""insert into pp_setting values ('branding','{"logo":"data:image/png;base64,iVBORw0KGgo="}')""")
     r = b.cli("start"); check("node b joins", r.returncode == 0, r)
+    import hashlib
+    image = bytes.fromhex("89504e470d0a1a0a")
+    digest = hashlib.sha256(image).hexdigest()
+    eq("existing logos migrate to a hash", Client(a)("GET", "/suite/api/branding")[1], {"logoHash": digest})
+    eq("the new node serves the original bytes", Client(b).raw("GET", "/suite/api/branding/logo/" + digest)[1], image)
     r = prod.cli("start"); check("the second environment starts", r.returncode == 0, r)
     r = a.cli("user", "add", "admin", "--role", "admin", "--password-stdin", stdin="first console pw 1\n"); check("first administrator", r.returncode == 0, r)
     prod.cli("user", "add", "admin", "--role", "admin", "--password-stdin", stdin="first console pw 1\n")
@@ -358,6 +364,17 @@ def main():
     S = "/suite/api/studio/"; ana2 = Client(a, "ana", passwords["ana"])
     def made(**k): c, r = dee("POST", S + "objects", {"app": mine, **k}); assert c == 200, r; return r["uuid"]
     for m, path in (("GET", "names"), ("GET", "deleted"), ("GET", "unreferenced"), ("GET", f"objects/{form}/versions/1"), ("POST", f"objects/{form}/run"), ("POST", f"objects/{form}/duplicate")): eq(f"users can't reach {m} {path.split('/')[-1]}", ana2(m, S + path, {} if m == "POST" else None)[0], 403)
+    brand = S + "objects/" + made(kind="site", name="DEE Welcome", url="dee-welcome")
+    fields = {"isStaticDisplayName":"false", "displayName":'loggedInUser() & rand()', "accentColorExpr":'if(loggedInUser() = "dee", "#112233", "#abcdef")'}
+    assert dee("PUT", brand, {"version":1, "change":{"fields":fields}})[0] == 200
+    for viewer, name, accent in [(dee, "dee", "#112233"), (adm, "admin", "#abcdef")]:
+        card = next(s for s in viewer("GET", "/suite/api/home")[1]["sites"] if s["url"] == "dee-welcome")
+        opened = viewer("GET", "/suite/api/site/dee-welcome")[1]
+        check("Home and site share a cached name for " + name, card["name"].startswith(name) and opened["name"] == card["name"], card)
+        eq("the viewer gets their own colour", (card["accent"], opened["style"]["accentColor"]), (accent, accent))
+    assert dee("PUT", brand, {"version":2, "change":{"fields":{"displayName":'error("Broken greeting")'}}}, node=b)[0] == 200
+    eq("another node's edit replaces the cached name", dee("GET", "/suite/api/site/dee-welcome")[1]["name"], "DEE Welcome")
+    check("Designer explains the name failure", "Broken greeting" in str(dee("GET", brand)[1]["brandingErrors"]))
     r1 = made(kind="rule", name="DEE_Twice"); c, r = dee("PUT", S + "objects/" + r1, {"version": 1, "change": {"expression": "ri!n * 2", "params": [{"name": "n", "type": "xsd:int"}]}}); check("a rule with an input is saved", c == 200, r)
     c, r = dee("POST", f"{S}objects/{r1}/run", {"inputs": {"n": {"expr": "21", "type": "xsd:int"}}}); check("it runs", c == 200 and r["value"] == 42, r)
     c, r = dee("POST", f"{S}objects/{r1}/run", {"inputs": {"n": {"expr": "21", "type": "xsd:int"}}, "change": {"expression": "ri!n * 3"}}); check("unsaved changes run", c == 200 and r["value"] == 63, r); eq("and aren't saved", dee("GET", S + "objects/" + r1)[1]["version"], 2)
@@ -545,6 +562,29 @@ def main():
     c, r = link.send("Pick values", {"b": 666}); assert c == 200, r
     eq("a process link passes the evaluated inputs", find(r["start"]["ui"], labelled("Twice"))["value"], 42)
     eq("a direct open cannot supply link parameters", adm("POST", "/suite/api/screen", {"kind": "start", "model": pk, "#parameters": {"b": 666}})[0], 400)
+
+    section("Step reassignment permissions")
+    def set_reassignment(disabled):
+        obj = adm("GET", S+"objects/"+mid)[1]
+        task = next(n for n in obj["model"]["nodes"] if n["kind"] == "internal.17")
+        task["disableReassignment"] = disabled
+        assert adm("PUT", S+"objects/"+mid, {"version":obj["version"], "model":obj["model"]})[0] == 200
+    set_reassignment(True)
+    assert Screen(adm, kind="start", model=mid).send("Start")[0] == 200
+    tid = next(t["id"] for t in ben("GET", "/suite/api/tasks")[1] if t["name"] == "Group mail")
+    path = f"/suite/api/tasks/{tid}/"
+    eq("accept is still allowed", ben("POST", path+"accept")[0], 200)
+    set_reassignment(False)
+    for actor in [ben, adm]:
+        eq("the running version hides Reassign", Screen(actor, kind="task", id=tid).r["task"]["reassign"], False)
+        eq("a direct handoff is also refused", actor("POST", path+"reassign", {"username":"ana"}, node=b)[0], 403)
+    eq("return to the original group is still allowed", ben("POST", path+"return")[0], 200)
+    eq("a group member can finish it", Screen(zed, kind="task", id=tid).send("Done")[0], 200)
+    assert Screen(adm, kind="start", model=mid).send("Start")[0] == 200
+    tid = next(t["id"] for t in ben("GET", "/suite/api/tasks")[1] if t["name"] == "Group mail")
+    eq("new processes use the re-enabled setting", adm("POST", f"/suite/api/tasks/{tid}/reassign", {"username":"ben"})[0], 200)
+    assert Screen(ben, kind="task", id=tid).send("Done")[0] == 200
+
     section("Task time limits")
     c, r = adm("POST", "/suite/api/studio/objects", {"kind": "processModel", "name": "EQ Approval With Limits", "app": app}); assert c == 200, r
     lim = r["uuid"]; o = adm("GET", f"/suite/api/studio/objects/{lim}")[1]; m = o["model"]
@@ -850,6 +890,22 @@ def main():
     check("and answers clicks", c == 200 and find(r2["ui"], labelled("Total"))["value"] == 1, r2)
     eq("a screen that isn't the portal's is refused", anon("POST", PA + "/event", {"screen": "not-a-screen", "revision": 0, "id": 1, "value": None})[0], 404)
     eq("an unknown page is refused", anon("POST", PA + "/screen", {"page": "admin"})[0], 400)
+    detail = adm("POST", S+"objects", {"kind":"interface", "name":"FLT_Jobs", "app":mine["uuid"]})[1]["uuid"]
+    params = [{"name":n, "type":t} for n, t in [("topic","Text"), ("secret","Text"), ("id","Integer"), ("file","Document")]]
+    expr = 'a!textField(label: "Job", value: ri!topic & ri!secret & (ri!id + 1), readOnly: true)'
+    assert adm("PUT", S+"objects/"+detail, {"version":1, "change":{"params":params, "expression":expr}})[0] == 200
+    saved = adm("GET", S+"objects/"+po)[1]
+    def publish(names):
+        pages = saved["data"]["pages"] + [{"name":"Job", "url":"job", "target":detail, "parameters":names}]
+        return adm("PUT", S+"objects/"+po, {"version":saved["version"], "portal":{"pages":pages}})[0]
+    eq("only declared scalar inputs can be public", publish(["file"]), 400)
+    eq("typos are caught on save", publish(["missing"]), 400)
+    eq("publish a second page", publish(["topic","id"]), 200)
+    eq("a previous page must reload after publication", anon("POST", PA+"/event", {"screen":r["screen"], "revision":1, "refresh":True})[0], 409)
+    c, job = anon("POST", PA+"/screen?topic=R%26D+%2B+&id=41&secret=no", {"page":"job", "parameters":{"secret":"no"}}, node=b)
+    eq("only selected URL inputs reach the interface", find(job["ui"], labelled("Job"))["value"], "R&D + 42")
+    eq("fractional IDs are rejected", anon("POST", PA+"/screen?id=1.2", {"page":"job"})[0], 400)
+    eq("oversize URL inputs are rejected", anon("POST", PA+"/screen?topic="+"x"*2049, {"page":"job"})[0], 400)
     adm("PUT", "/suite/api/admin/users/zed", {"role": "designer"})
     eq("if its account becomes a designer, the portal closes", anon("GET", PA)[0], 503)
     adm("PUT", "/suite/api/admin/users/zed", {"role": "user"})

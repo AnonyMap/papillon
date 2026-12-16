@@ -188,10 +188,31 @@ pub fn portal(uuid: &str, name: &str, description: &str, p: &serde_json::Value) 
         if !slug(u) { anyhow::bail!("The address of {n} has only lower-case letters, numbers and -") }
         if !seen.insert(u.to_string()) { anyhow::bail!("Two pages have the address {u}") }
         if t.is_empty() { anyhow::bail!("Choose the interface {n} shows") }
-        pages.push_str(&format!("\n            <a:page>\n                <a:name>{}</a:name>\n                <a:url>{}</a:url>\n                <a:interface a:uuid=\"{}\"/>\n            </a:page>", esc(n), esc(u), esc_attr(t)));
+        let mut options = String::new();
+        for key in ["hidden", "fullWidth"] {
+            if x[key] == true { options.push_str(&format!("\n                <a:{key}>true</a:{key}>")); }
+        }
+        let mut names = std::collections::HashSet::new();
+        for v in x["parameters"].as_array().into_iter().flatten() {
+            let name = v.as_str().unwrap_or("");
+            if name.is_empty() || !names.insert(name.to_lowercase()) { bail!("Choose each URL parameter once on {n}") }
+            options.push_str(&format!("\n                <a:parameter>{}</a:parameter>", esc(name)));
+        }
+        pages.push_str(&format!("\n            <a:page>\n                <a:name>{}</a:name>\n                <a:url>{}</a:url>\n                <a:interface a:uuid=\"{}\"/>{options}\n            </a:page>", esc(n), esc(u), esc_attr(t)));
     }
     let pages = if pages.is_empty() { "<a:pages/>".to_string() } else { format!("<a:pages>{pages}\n        </a:pages>") };
-    Ok(format!("{HEAD}<portalHaul {A}>\n    <portal a:uuid=\"{}\" name=\"{}\">\n        <a:description>{}</a:description>\n        <a:urlStub>{}</a:urlStub>\n        <a:serviceAccount>{}</a:serviceAccount>\n        <a:published>{}</a:published>\n        {pages}\n    </portal>\n    {}\n</portalHaul>\n",
+    let mut look = String::new();
+    for key in ["accentColor", "headerBackgroundColor", "backgroundColor", "logoUrl"] {
+        let value = p[key].as_str().unwrap_or("").trim();
+        if value.is_empty() { continue }
+        if key == "logoUrl" {
+            if !value.starts_with("https://") { bail!("Use an HTTPS address for the portal logo") }
+        } else if !(value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit())) {
+            bail!("Use six-digit colours such as #46708C")
+        }
+        look.push_str(&format!("\n        <a:{key}>{}</a:{key}>", esc(value)));
+    }
+    Ok(format!("{HEAD}<portalHaul {A}>\n    <portal a:uuid=\"{}\" name=\"{}\">\n        <a:description>{}</a:description>\n        <a:urlStub>{}</a:urlStub>\n        <a:serviceAccount>{}</a:serviceAccount>\n        <a:published>{}</a:published>{look}\n        {pages}\n    </portal>\n    {}\n</portalHaul>\n",
         esc_attr(uuid), esc_attr(name), esc(description), esc(url), esc(p["serviceAccount"].as_str().unwrap_or("").trim()), p["published"] == true, roles(&["portal_administrator", "portal_editor", "portal_viewer"])))
 }
 
@@ -202,6 +223,13 @@ fn portals_round_trip() {
     let o = crate::parse_object("portal/p-1.xml", &x).unwrap();
     assert_eq!((o.kind.as_str(), o.data["urlStub"].as_str(), o.data["serviceAccount"].as_str(), &o.data["published"]), ("portal", Some("apply"), Some("svc"), &serde_json::json!(true)));
     assert_eq!(o.data["pages"][0], serde_json::json!({ "name": "Apply & go", "url": "form", "target": "i-1" }));
+    let mut multi = p.clone();
+    multi["pages"].as_array_mut().unwrap().push(serde_json::json!({"name":"Details", "url":"details", "target":"i-2", "parameters":["topic", "id"], "hidden":true, "fullWidth":true}));
+    multi["accentColor"] = serde_json::json!("#123456");
+    let xml = portal("p-1", "Jobs", "", &multi).unwrap();
+    let data = crate::parse_object("portal/p-1.xml", &xml).unwrap().data;
+    assert_eq!(data["pages"], multi["pages"]);
+    assert_eq!(data["accentColor"], "#123456");
     assert!(portal("p", "J", "", &serde_json::json!({ "urlStub": "Bad Url" })).is_err());
     assert!(portal("p", "J", "", &serde_json::json!({ "urlStub": "ok", "pages": [{ "name": "A", "url": "a", "target": "x" }, { "name": "B", "url": "a", "target": "y" }] })).is_err());
 }
