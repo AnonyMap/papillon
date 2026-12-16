@@ -105,6 +105,23 @@ with sync_playwright() as p:
     done("case categories and types show their groups")
     for page in "overview users groups signin keys plugins processes jobs deployments outbox audit logs settings".split():
         adm.goto(f"{URL}/suite/admin/{page}"); expect(adm.locator(".side-nav")).to_be_visible(); expect(adm.locator("h1")).to_be_visible(); shot(adm, "admin-" + page)
+    login = URL + "/suite/api/login"
+    for _ in range(5):
+        assert adm.request.post(login, data={"username": "ben", "password": "wrong"}).status == 401
+    adm.goto(f"{URL}/suite/admin/signin")
+    failures = adm.get_by_role("row").filter(has_text="ben").filter(has_text="Failed")
+    expect(failures).to_have_count(5)
+    adm.goto(f"{URL}/suite/admin/users")
+    unlock = adm.get_by_role("row").filter(has_text="ben").get_by_role("button", name="Unlock")
+    unlock.click()
+    adm.get_by_role("button", name="Cancel").click()
+    unlock.click()
+    adm.get_by_role("dialog").get_by_role("button", name="Unlock").click()
+    expect(unlock).to_have_count(0)
+    adm.goto(f"{URL}/suite/admin/signin")
+    expect(adm.get_by_role("row").filter(has_text="ben").filter(has_text="Success").first).to_be_visible()
+    expect(failures).to_have_count(0)
+    done("recent sign-ins retain successes when an administrator clears failures")
     adm.goto(f"{URL}/suite/admin/calendar")
     adm.get_by_label("Friday").uncheck()
     adm.get_by_label("Opening time").fill("08:30")

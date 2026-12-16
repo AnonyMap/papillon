@@ -38,6 +38,9 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 "postgres": c.query_one("show server_version", &[])?.get::<_, String>(0), "version": env!("CARGO_PKG_VERSION"), "smtp": !app.cfg.get("smtp.host").is_empty(),
             }))
         }
+        ("GET", ["logins"]) => js(json!(c.query("select username,ip,ok,at from pp_login order by at desc limit 100", &[])?.iter().map(|x| json!({
+            "username": x.get::<_, String>(0), "ip": x.get::<_, String>(1), "ok": x.get::<_, bool>(2), "at": x.get::<_, Time>(3)
+        })).collect::<Vec<_>>())),
         ("GET", ["users"]) => js(json!(c.query("select username,first_name,last_name,email,role,active,created_at,(select max(at) from pp_login l where lower(l.username)=lower(u.username) and ok), (select count(*) from pp_login l where lower(l.username)=lower(u.username) and not ok and at > now() - make_interval(mins => $1)) >= $2::bigint from pp_user u order by lower(username)", &[&auth::policy().lockout_minutes, &auth::policy().max_failures])?.iter().map(|x| json!({ "username": x.get::<_, String>(0), "firstName": x.get::<_, String>(1), "lastName": x.get::<_, String>(2), "email": x.get::<_, String>(3), "role": x.get::<_, String>(4), "active": x.get::<_, bool>(5), "lastLogin": x.get::<_, Option<Time>>(7), "locked": x.get::<_, bool>(8) })).collect::<Vec<_>>())),
         ("POST", ["users"]) => {
             let j = r.json()?;

@@ -232,6 +232,9 @@ def main():
     eq("or its Web API", zed("GET", "/suite/webapi/equipment-requests")[0], 404)
     for _ in range(12): code = Client(a, "zed", "guess").status
     check("guessing passwords locks the account", code == 429 and Client(b, "zed", "long password zed 1").status == 429, code)
+    eq("sign-in history is private", dee("GET", "/suite/api/admin/logins")[0], 403)
+    attempts = adm("GET", "/suite/api/admin/logins")[1]
+    eq("last five attempts failed", [(x["username"], x["ok"]) for x in attempts[:5]], [("zed", False)] * 5)
     unlock = "/suite/api/admin/users/ZED/unlock"
     eq("a user cannot unlock their account", zed("POST", unlock)[0], 403)
     eq("an administrator can unlock it", adm("POST", unlock)[0], 200)
