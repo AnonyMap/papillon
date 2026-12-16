@@ -34,7 +34,7 @@ PostgreSQL is the part to make highly available. Use a managed service or your u
 ## Install
 
 **Containers**: `cd deploy && ./make-secrets.sh && podman compose up -d --build` starts two nodes behind HAProxy with PostgreSQL.
-**Kubernetes**: `deploy/kubernetes.yaml` has web and engine deployments with probes and a disruption budget. Each node keeps 2 database connections open and opens more as needed, up to `db.pool` (16). OAuth token rotation can open two additional connections per node. Keep `(db.pool + 2)` times the most pods that run at once, including a rollout's extra pod, under PostgreSQL's `max_connections`. `tests/kubernetes.sh` applies it to a local [kind](https://kind.sigs.k8s.io) cluster, deploys an application and rolls out a new version while requests keep arriving. It has not run on a production cluster yet.
+**Kubernetes**: `deploy/kubernetes.yaml` has web and engine deployments with probes and a disruption budget. Each node keeps 2 database connections open and opens more as needed, up to `db.pool` (16). OAuth token lookups and rotation can open two additional connections per node. Keep `(db.pool + 2)` times the most pods that run at once, including a rollout's extra pod, under PostgreSQL's `max_connections`. `tests/kubernetes.sh` applies it to a local [kind](https://kind.sigs.k8s.io) cluster, deploys an application and rolls out a new version while requests keep arriving. It has not run on a production cluster yet.
 **A server**: `deploy/papillon.service` has the steps in its header. Build with `cargo build --release`.
 
 On a server:
@@ -208,14 +208,18 @@ Back up, then replace the binary one node at a time. The first new node updates 
 
 PostgreSQL holds metadata, permissions and version history. It also holds the files by default. To move them to a private, path-style S3 bucket, upgrade every node first and pause writes.
 
-1. Set `s3.endpoint` (HTTPS), `s3.bucket` and `s3.region` (default `us-east-1`). Supply `s3.access-key` and `s3.secret-key` in passwords.properties or through `PAPILLON_S3_ACCESS_KEY_FILE` and `PAPILLON_S3_SECRET_KEY_FILE`. Grant read and write to `documents/`.
+1. Set `s3.endpoint` (HTTPS), `s3.bucket` and `s3.region` (default `us-east-1`). Supply `s3.access-key` and `s3.secret-key` in passwords.properties or through `PAPILLON_S3_ACCESS_KEY_FILE` and `PAPILLON_S3_SECRET_KEY_FILE`. Grant read and write to `documents/`. Initialization also needs ListBucket for this prefix and support for conditional PUT with `If-None-Match: *`.
 2. Set `documents.storage=s3` on every node and restart. Existing database files remain readable.
 3. Run `papillon migrate-documents` once. It verifies each upload before removing the database bytes, including earlier versions. Retry after interruptions.
 4. To return to PostgreSQL, change storage to `database`, keep the credentials, restart and run `papillon migrate-documents --to-database`.
 
 **Back up the bucket separately.** The tar archive contains database references. Keep the same bucket or restore its contents before starting a restored environment. Files use SHA-256 keys and may be shared between versions. Deletion and failed transactions can leave unreferenced objects. Papillon never removes bucket objects automatically.
 
-Use a dedicated bucket per environment. Upgrade every writer first. Give the maintenance account ListBucket on the `documents/` prefix and DeleteObject there. Preview with `papillon documents sweep --dry-run`, then run `papillon documents sweep` to delete the listed kinds of objects. Each run lists the bucket anew, checks only Papillon’s SHA-256 keys and protects both current and archived versions under a lock shared with uploads and migrations. Expired visitor files become eligible after cleanup deletes their document rows. A failed run may have deleted some files already. Repeat it after correcting the error. Older database backups need their own matching bucket backup. Bucket version retention still applies.
+**Use a dedicated bucket per environment.** Each database stores a random UUID in `pp_setting` under `document-environment`. The first upload to an empty document store or `papillon migrate-documents` creates `documents/.papillon-environment` without overwriting an existing marker. Writers check the marker. Both preview and deletion refuse to sweep without a match. Never edit or remove the marker. Database copies inherit the same identity, so keep clones away from the original bucket.
+
+For an existing store, pause all writers, back up both stores, upgrade every node and run `papillon migrate` followed by `papillon migrate-documents` before resuming writes. Papillon will mark an existing unmarked store only if every document key is referenced by the database. If unknown keys prevent adoption, check for another environment or orphaned files. Restore or copy just the referenced files into a dedicated bucket before retrying.
+
+Give the maintenance account ListBucket on the `documents/` prefix and DeleteObject there. Preview with `papillon documents sweep --dry-run`, then run `papillon documents sweep` to delete the listed kinds of objects. Each run lists the bucket anew, checks only Papillon’s SHA-256 keys and protects both current and archived versions under a lock shared with uploads and migrations. Expired visitor files become eligible after cleanup deletes their document rows. A failed run may have deleted some files already. Repeat it after correcting the error. Older database backups need their own matching bucket backup. Bucket version retention still applies.
 
 ## Back up and restore
 
@@ -345,7 +349,7 @@ In Designer, open an HTTP connected system. Enter the HTTPS base URL and choose 
 - Client credentials uses one grant for this connected system.
 - Authorization code uses a separate grant for each acting account. Enter the authorization URL and register the redirect shown in Designer (`/suite/api/oauth/callback` under the public server URL). Public clients may leave the secret blank. Set `server.url` consistently on all nodes. Give users Viewer access to the connected system. They choose Connected systems → Connect in their account menu. Disconnect drops the local grant. Revoke it at the provider too if necessary.
 
-Cached tokens use the request connection. A separate pool of up to two connections per node coordinates token rotation across nodes. A slow provider can delay another refresh of the same grant. Disconnecting or reconnecting during the call invalidates its result. The original request can still hold a regular connection while waiting.
+A separate pool of up to two connections per node handles cached token lookups and coordinates rotation across nodes. Even during a CSV export, a new lookup sees a committed disconnect. Requests already sent to the provider may still complete. A slow provider can delay another refresh of the same grant. Disconnecting or reconnecting during the call invalidates its result. The original request can still hold a regular connection while waiting.
 
 The code flow uses PKCE. Papillon encrypts tokens and client secrets with `secret.key` and refreshes expired grants when a refresh token is available. Client settings stay in the environment. Re-enter the secret when changing endpoints or client ID. The sign-in method travels in the package. Use the generated customization template for environment settings. Restrict who can edit these objects. Only loopback test providers may use HTTP, with `integrations.allow-local=true`.
 

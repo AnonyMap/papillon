@@ -7,6 +7,26 @@ use std::{io::Read, time::Duration};
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 
+const MARKER: &str = "documents/.papillon-environment";
+
+fn environment(c: &mut impl postgres::GenericClient) -> Result<String> {
+    let row = c.query_one(
+        "select value #>> '{}' from pp_setting where key='document-environment'",
+        &[],
+    )?;
+    let id = uuid::Uuid::parse_str(row.try_get(0)?)?;
+    Ok(format!("papillon:{id}"))
+}
+
+fn referenced(c: &mut impl postgres::GenericClient, key: &str) -> Result<bool> {
+    Ok(c.query_one(
+        "select exists(select 1 from pp_document where object_key=$1)
+         or exists(select 1 from pp_document_version where object_key=$1)",
+        &[&key],
+    )?
+    .get(0))
+}
+
 pub struct Store {
     bucket: Bucket,
     keys: Credentials,
@@ -73,8 +93,83 @@ impl Store {
         Ok(data)
     }
 
+    // Only a definite 404 can initiate a claim. A malformed marker, a read
+    // error or another database's marker must never be overwritten.
+    fn marked(&self, owner: &str) -> Result<bool> {
+        let url = self
+            .bucket
+            .get_object(Some(&self.keys), MARKER)
+            .sign(TIMEOUT);
+        let response = match self.http.get(url.as_str()).call() {
+            Err(ureq::Error::Status(404, _)) => return Ok(false),
+            r => Self::response(r)?,
+        };
+        let mut data = Vec::new();
+        response
+            .into_reader()
+            .take(owner.len() as u64 + 1)
+            .read_to_end(&mut data)?;
+        ensure!(
+            data == owner.as_bytes(),
+            "S3 bucket has a different or invalid environment marker"
+        );
+        Ok(true)
+    }
+
+    fn require_marker(&self, owner: &str) -> Result<()> {
+        ensure!(
+            self.marked(owner)?,
+            "Missing S3 environment marker. Check the bucket and run migrate-documents"
+        );
+        Ok(())
+    }
+
+    // Writers can initialize a new bucket. Only migrate-documents may adopt
+    // an existing one, and only if every Papillon key belongs to this database.
+    fn claim(&self, c: &mut impl postgres::GenericClient, migrate: bool) -> Result<()> {
+        let owner = environment(c)?;
+        if self.marked(&owner)? {
+            return Ok(());
+        }
+        let mut token = None;
+        loop {
+            let (keys, next) = self.page(token.as_deref())?;
+            for key in keys {
+                ensure!(
+                    migrate,
+                    "Unmarked S3 bucket contains documents. Check it and run migrate-documents"
+                );
+                ensure!(
+                    referenced(c, &key)?,
+                    "Cannot mark S3 bucket with unknown document {key}"
+                );
+            }
+            if next.is_none() {
+                break;
+            }
+            token = next;
+        }
+        // Conditional creation arbitrates even between unrelated databases.
+        let mut request = self.bucket.put_object(Some(&self.keys), MARKER);
+        request.headers_mut().insert("if-none-match", "*");
+        let url = request.sign(TIMEOUT);
+        match self
+            .http
+            .put(url.as_str())
+            .set("If-None-Match", "*")
+            .send_bytes(owner.as_bytes())
+        {
+            Err(ureq::Error::Status(412, _)) => {} // Another writer got there first.
+            r => {
+                Self::response(r)?;
+            }
+        }
+        self.require_marker(&owner)
+    }
+
     /// The caller's transaction holds this lock through the metadata write.
     pub fn put(&self, tx: &mut impl postgres::GenericClient, bytes: &[u8]) -> Result<String> {
+        self.claim(tx, false)?;
         let key = path(bytes);
         tx.query_one(
             "select pg_advisory_xact_lock_shared(hashtextextended($1,7271003))",
@@ -94,6 +189,9 @@ pub fn path(bytes: &[u8]) -> String {
 pub fn migrate(cfg: &Config, to_db: bool) -> Result<()> {
     let store = Store::new(cfg)?;
     let mut c = crate::db::pool(cfg)?.get()?;
+    if !to_db {
+        store.claim(&mut *c, true)?;
+    }
     let mut count = 0;
     for table in ["pp_document", "pp_document_version"] {
         let condition = if to_db { "is not null" } else { "is null" };
@@ -183,6 +281,8 @@ impl Store {
 pub fn sweep(cfg: &Config, dry_run: bool) -> Result<()> {
     let store = Store::new(cfg)?;
     let mut c = crate::db::pool(cfg)?.get()?;
+    let owner = environment(&mut *c)?;
+    store.require_marker(&owner)?;
     let mut token = None;
     let mut count = 0;
     loop {
@@ -195,17 +295,11 @@ pub fn sweep(cfg: &Config, dry_run: bool) -> Result<()> {
                 "select pg_advisory_xact_lock(hashtextextended($1,7271003))",
                 &[&key],
             )?;
-            let used: bool = tx
-                .query_one(
-                    "select exists(select 1 from pp_document where object_key=$1)
-                or exists(select 1 from pp_document_version where object_key=$1)",
-                    &[&key],
-                )?
-                .get(0);
-            if !used {
+            if !referenced(&mut tx, &key)? {
                 if dry_run {
                     println!("Would delete {key}");
                 } else {
+                    store.require_marker(&owner)?;
                     let url = store
                         .bucket
                         .delete_object(Some(&store.keys), &key)

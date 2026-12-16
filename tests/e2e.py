@@ -1073,6 +1073,32 @@ def main():
     eq("message start rejects a different body", send(b"skip"), (200,b"0"))
     eq("matching start", send(b"take"), (200,b"1"))
     eq("only matching message starts a process and maps body", sql_one(f"select status,pvs->>'answer' from pp_process where model='{incoming}'"), "completed|take")
+    # One self-addressed model exercises depth and total fan-out independently.
+    loop_id = model("MSG Loop", [], [step(0,"core.0","Start",[1]),step(1,"core.1","End",[])])
+    path = S+"objects/"+loop_id
+    obj = adm("GET",path)[1]
+    def again(i, body, **opts):
+        return step(i,"papillon.send-message","Send again",[i+1],params=[
+            P_("ProcessModel",json.dumps(loop_id)),P_("Correlation",'"B"'),P_("Body",json.dumps(body))],**opts)
+    obj["model"]["nodes"] = [
+        step(0,"core.0","Deep",[1],messageStart=True,messageFilter='ac!Body="deep"'),
+        again(1,"deep"),step(2,"core.1","End",[]),
+        step(3,"core.0","Wide",[4],messageStart=True,messageFilter='ac!Body="wide"'),
+        again(4,"leaf",multi={"kind":4,"expr":"200"}),step(5,"core.1","End",[]),
+        step(6,"core.0","Leaf",[7],messageStart=True,messageFilter='ac!Body="leaf"'),step(7,"core.1","End",[])]
+    c, saved = adm("PUT",path,dict(version=obj["version"],model=obj["model"]))
+    assert c == 200, saved
+    loop_send = reply(loop_id,"loop")
+    for body, limit, reason in [(b"deep",10,"10 deep"),(b"wide",200,"200 processes")]:
+        last_id = int(sql_one("select coalesce(max(id),0) from pp_process"))
+        eq("accept first message "+reason,loop_send(body),(200,b"1"))
+        created = f"from pp_process where model='{loop_id}' and id>{last_id}"
+        eq("stop at "+reason,sql_one(f"select count(*),count(*) filter(where status='completed'),count(*) filter(where status='paused') {created}"),f"{limit}|{limit-1}|1")
+        failure = sql_one(f"select state->'tokens'->0->>'message' {created} and status='paused'")
+        check("report message limit "+reason,reason in failure,failure)
+    eq("a fresh request can start again",loop_send(b"leaf"),(200,b"1"))
+    eq("no queued self-deliveries",sql_one(f"select count(*) from pp_job j join pp_process p on p.id=(j.payload->>'process')::bigint where j.kind='message' and p.model='{loop_id}'"),"0")
+
     filtered = model("MSG Filtered", [("answer","Text")], [
         step(0,"core.0","Start",[1]),step(1,"papillon.receive-message","Wait",[2],
              params=[P_("Correlation",'"B"')],messageFilter='ac!Body=pv!answer'),step(2,"core.1","End",[])])
@@ -1146,7 +1172,9 @@ def main():
     section("Document generation")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello {{na</w:t></w:r><w:r><w:t>me}}</w:t></w:r></w:p></w:body></w:document>')
+        z.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello {{na</w:t></w:r><w:r><w:t>me}}</w:t></w:r><w:r><w:txbxContent><w:p><w:r><w:t>{{ignored}}</w:t></w:r></w:p></w:txbxContent></w:r></w:p></w:body></w:document>')
+        z.writestr("word/header1.xml", '<w:hdr xmlns:w="urn:w"><w:p><w:r><w:t>{{na</w:t></w:r><w:r><w:t>me}}</w:t></w:r></w:p></w:hdr>')
+        z.writestr("word/footer2.xml", '<w:ftr xmlns:w="urn:w"><w:p><w:r><w:t>###name###</w:t></w:r></w:p></w:ftr>')
         z.writestr("word/media/picture.png", b"image")
     template = adm.upload("letter.docx", buf.getvalue())
     def generate(ext, title, args):
@@ -1164,7 +1192,9 @@ def main():
     args = [P_("Template", f'todocument("{template}")'), P_("Data", 'a!map(name: "A & <B>")')]
     import xml.etree.ElementTree as ET
     with zipfile.ZipFile(io.BytesIO(generated(generate("docx","Letter",args)))) as z:
-        eq("Word substitutes across runs and escapes XML", "".join(ET.fromstring(z.read("word/document.xml")).itertext()), "Hello A & <B>")
+        eq("Word merges runs and skips nested text boxes", "".join(ET.fromstring(z.read("word/document.xml")).itertext()), "Hello A & <B>{{ignored}}")
+        for part in ["header1","footer2"]:
+            eq("Word fills "+part, "".join(ET.fromstring(z.read("word/"+part+".xml")).itertext()), "A & <B>")
         eq("other Word parts survive", z.read("word/media/picture.png"), b"image")
     for title, params, want in [("Printed",args,"Hello A & <B>"), ("Snapshot",[P_("Interface",'a!formLayout(label: "Status", contents: {a!textField(value: "Sent"), a!textField(value: "Hidden", showWhen: false)})')],"Sent")]:
         pdf = generated(generate("pdf",title,params))
@@ -1242,11 +1272,29 @@ def main():
         change = model("USR "+title, [], [step(0,"core.0","Start",[1]),
             step(1,"papillon."+kind,title,[2], params=[P_("User",'touser("zoe")')]+params), step(2,"core.1","End",[])])
         return started(change,{})["status"]
-    eq("update a profile",edit_zoe("update-user-profile","Transfer",[P_("Department",'"Dispatch"'),P_("Supervisor",'touser("admin")')]),"completed")
-    eq("omitted fields stay unchanged",sql_one("select department,supervisor,email,role from pp_user where username='zoe'"),"Dispatch|admin|zoe@example.com|admin")
-    eq("supervisor loop refused",edit_zoe("update-user-profile","Loop",[P_("Supervisor",'touser("zoe")')]),"paused")
     team = P_("AddGroups",f'togroup("{r["uuid"]}")')
     membership = f"select count(*) from pp_group_member where member='zoe' and grp='{r['uuid']}'"
+    eq("cannot edit another administrator",edit_zoe("update-user-profile","Administrator",[P_("Email",'"new@example.com"')]),"paused")
+    eq("cannot change admin groups",edit_zoe("change-user-groups","Admin join",[team]),"paused")
+    def protected(title,kind,params):
+        mid = model("USR "+title,[],[step(0,"core.0","Start",[1]), step(1,kind,title,[2],params=params),step(2,"core.1","End",[])])
+        eq(title,started(mid,{})["status"],"paused")
+    target = P_("User",'touser("ZOE")')
+    protected("cannot demote admin","internal2.changeusertype",[target,P_("UserType","1")])
+    protected("cannot disable admin","internal2.deactivateuser",[target])
+    grp = P_("Group",team["expr"])
+    protected("cannot add admin in a batch","internal.19",[grp,P_("UsersAndGroups",'{touser("ben"),touser("ZOE")}')])
+    eq("failed batch rolled back",sql_one(f"select count(*) from pp_group_member where grp='{r['uuid']}'"),"0")
+    assert adm("POST",f"/suite/api/admin/groups/{r['uuid']}/members",{"id":"zoe"})[0] == 200
+    protected("cannot remove admin","papillon.remove-group-members",[grp,P_("UsersAndGroups",'touser("ZOE")')])
+    protected("cannot add a subgroup containing admin","internal.19",[P_("Group",'togroup("SYSTEM_GROUP_ROLE_APPLICATION_USERS")'),P_("UsersAndGroups",team["expr"])])
+    eq("admin membership kept",sql_one(membership),"1")
+    eq("admin account kept",sql_one("select email,active,role from pp_user where username='zoe'"),"zoe@example.com|t|admin")
+    assert adm("PUT","/suite/api/admin/users/zoe",{"role":"user"})[0] == 200
+    eq("remove former admin",edit_zoe("change-user-groups","Remove former admin",[dict(team,name="RemoveGroups")]),"completed")
+    eq("update a profile",edit_zoe("update-user-profile","Transfer",[P_("Email",'" "'),P_("Department",'"Dispatch"'),P_("Supervisor",'touser("admin")')]),"completed")
+    eq("blank and omitted fields stay unchanged",sql_one("select department,supervisor,email,role from pp_user where username='zoe'"),"Dispatch|admin|zoe@example.com|user")
+    eq("supervisor loop refused",edit_zoe("update-user-profile","Loop",[P_("Supervisor",'touser("zoe")')]),"paused")
     eq("bad group pauses the whole change",edit_zoe("change-user-groups","Unknown",[team,P_("RemoveGroups",'"missing"')]),"paused")
     eq("no partial membership",sql_one(membership),"0")
     eq("add membership",edit_zoe("change-user-groups","Join",[team]),"completed")
@@ -1258,6 +1306,9 @@ def main():
     eq("a process deactivates a user", started(off, {"who": {"expr": 'touser("zoe")'}})["status"], "completed")
     check("who then can't sign in", next(u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "zoe")["active"] is False)
     eq("it can't deactivate whoever runs it", started(off, {"who": {"expr": 'touser("admin")'}})["status"], "paused")
+
+    # SCIM below tests reactivation of a disabled administrator.
+    assert adm("PUT","/suite/api/admin/users/zoe",{"role":"admin"})[0] == 200
 
     section("Group membership rules")
     users_url = "/suite/api/admin/users"
@@ -1398,6 +1449,23 @@ def main():
     pid = dee_model("SBX Print", [step(0,"core.0","Start",[1]),step(1,"papillon.generate-pdf","Print",[2],
         params=[P_("Template",f'todocument("{up[0]["id"]}")'),P_("Name",'"Pay report"')]), step(2,"core.1","End",[])])
     eq("private template refused",adm("GET",f"{S}process/{pid}")[1]["status"],"paused")
+    own_doc = dee.upload("own.txt",b"Mine")
+    make = model("DOC Private folder", [], [step(0,"core.0","Start",[1]),
+        step(1,"internal.9","Folder",[2],params=[P_("FolderName",'"A9 private"')]),step(2,"core.1","End",[])])
+    eq("runtime destination created",started(make,{})["status"],"completed")
+    runtime = sql_one("select id from pp_folder where name='A9 private'")
+    assert runtime
+    for label, dest in [("Package",kit["WS Artifacts"]),("Runtime",runtime)]:
+        ref = f'tofolder("{dest}")'
+        for op, kind, params in [
+            ("Generate","papillon.generate-pdf",[P_("Name",'"Denied"'),P_("Interface",'"test"'),P_("Folder",ref)]),
+            ("Subfolder","internal.9",[P_("FolderName",'"Denied"'),P_("ParentFolder",ref)]),
+            ("Move","internal2.movedocument",[P_("Content",f'todocument("{own_doc}")'),P_("Destination",ref)])]:
+            pid = dee_model("SBX "+op+label,[step(0,"core.0","Start",[1]),step(1,kind,op,[2],params=params),step(2,"core.1","End",[])])
+            eq(op+" requires access to "+label+" folder",adm("GET",f"{S}process/{pid}")[1]["status"],"paused")
+        eq("no partial files in "+label,sql_one(f"select count(*) from pp_document where folder='{dest}' and (name='Denied' or id='{own_doc}')"),"0")
+    eq("admin can generate in runtime folder",generate("pdf","Filed",[P_("Folder",ref),P_("Interface",'"Filed"')])["status"],"completed")
+    eq("file saved to chosen folder",sql_one("select folder from pp_document where name='Filed'"),runtime)
     pid = dee_model("SBX Profile", [step(0,"core.0","Start",[1]),step(1,"papillon.update-user-profile","Edit",[2],
         params=[P_("User",'touser("ben")'),P_("Department",'"Dispatch"')]), step(2,"core.1","End",[])])
     adm("POST",f"/suite/api/admin/processes/{pid}/retry",{})
@@ -1425,6 +1493,18 @@ def main():
     eq("Excel past end",excel(f'readexcelsheet({xlsx},0,3).result')[1]["value"],[])
     eq("no such sheet",excel(f'readexcelsheet({xlsx},2,0)')[0],400)
     eq("private workbook refused",excel(full,dee)[0],400)
+    # Over 500,000 XML nodes, with the widest row after the requested page.
+    large = io.BytesIO()
+    with zipfile.ZipFile(large,"w",zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/workbook.xml", '<workbook xmlns:r="urn:rels"><sheets><sheet name="Big" r:id="r1"/></sheets></workbook>')
+        z.writestr("xl/_rels/workbook.xml.rels", '<Relationships><Relationship Id="r1" Target="worksheets/big.xml"/></Relationships>')
+        z.writestr("xl/worksheets/big.xml", '<worksheet><sheetData>'+'<row><c><v>1</v></c></row>'*125000+
+                   '<row><c t="inlineStr"><is><r><t>A &amp; </t></r><rPh><t>skip</t></rPh><r><t>&#66;</t></r></is></c></row><row><c/><c/></row></sheetData></worksheet>')
+    big = 'todocument("'+adm.upload("big.xlsx",large.getvalue())+'")'
+    c, r = excel(f'readexcelsheetpaging({big},0,a!pagingInfo(125001,1))')
+    assert c == 200, r
+    eq("stream large sheet through last page", (r["value"]["totalCount"],r["value"]["data"]), (125002,[{"values":["A & B",None]}]))
+    eq("large unpaged result refused",excel(f'readexcelsheet({big},0,0)')[0],400)
     eq("malformed workbook refused",excel('readexcelsheet(todocument("'+adm.upload("bad.xlsx",b"no")+'"),0,0)')[0],400)
 
     section("Data types")
@@ -1500,8 +1580,14 @@ def main():
     eq("literal underscore in nested search",depot_query("garage.site.city","includes",'"_"')[1]["value"]["identifiers"],[11])
     eq("absent parent is null",depot_query("garage.site.city","is null","null")[1]["value"]["identifiers"],[13])
     eq("filter runs before paging",depot_query("garage.site.bays","in","{2,12}")[1]["value"]["totalCount"],2)
-    assert sql("insert into appdata.flt_depot(id,garage) values (14,'[site=[city=Old]]')")
-    eq("old display text still reads without inventing fields",depot_query("garage.site.city","is null","null")[1]["value"]["totalCount"],2)
+    assert sql("insert into appdata.flt_depot(id,garage) values (14,'[site=[city=Old, bays=20], tags=A; B]'),(15,'[site=[city=Unreadable, bays=bad]]')")
+    assert sql("update pp_setting set value='5' where key='schema'")
+    assert a.cli("migrate").returncode == 0
+    eq("legacy nested number counted before paging",depot_query("garage.site.bays",">","9")[1]["value"]["totalCount"],2)
+    eq("legacy embedded row matches by city",depot_query("garage.site.city","=",'"Old"')[1]["value"]["identifiers"],[14])
+    eq("malformed display text is left alone",sql_one("select garage from appdata.flt_depot where id=15"),"[site=[city=Unreadable, bays=bad]]")
+    eq("malformed and absent parents still count as missing",depot_query("garage.site.city","is null","null")[1]["value"]["totalCount"],2)
+    eq("legacy lists survive a second migration",a.cli("migrate").returncode == 0 and sql_one("select garage::json #>> '{tags,1}' from appdata.flt_depot where id=14"),"B")
     eq("storage uses schema keys",sql_one("select garage::json #>> '{site,city}' from appdata.flt_depot where id=11"),"A_1")
     for bad in ["garage.site.missing", "garage.tags", "id.city", "garage..city"]:
         eq("invalid nested filter "+bad, depot_query(bad,"=","1")[0],400)
@@ -1557,6 +1643,15 @@ def main():
         step(2,"internal.16","Read",[3],outputs=[dict(target="count",expr='a!queryEntity(entity: cons!FLT_DEPOTS, query: a!query(pagingInfo: a!pagingInfo(1,1))).totalCount')]),
         step(3,"core.1","End",[])])
     eq("entity constant excludes other entities in its store",sorted(pins(launch(by_entity))),sorted([depot,garage,place]))
+    c, api = dee("POST",S+"objects",dict(kind="integration",name="FLT_Outbound",app=mine["uuid"]))
+    assert c == 200, api
+    config = {"relativePath":{"$expr":"type!FLT_Place().city"}, "headers":[{"name":"x-test","value":{"$expr":"type!FLT_Archive().amount"}}], "body":"type!FLT_Spare()"}
+    c, r = dee("PUT",S+"objects/"+api["uuid"],dict(version=1,config=config))
+    assert c == 200, r
+    by_call = model("FLT By call", [], [step(0,"core.0","Start",[1]),
+        step(1,"papillon.receive-message","Wait",[2],params=[P_("Correlation",'"outbound"')]),
+        step(2,"internal3.integration","Call",[3],params=[P_("Integration",json.dumps(api["uuid"]))]),step(3,"core.1","End",[])])
+    eq("pin expressions inside integration settings only",pins(launch(by_call)),{old_type:1,place:1})
     c, rule = dee("POST",S+"objects",dict(kind="rule",name="FLT_archivedAmount",app=mine["uuid"],expression='type!FLT_Archive("42").amount'))
     assert c == 200, rule
     archived = model("FLT Archived", [("answer","Integer")], [step(0,"core.0","Start",[1]),
@@ -1578,6 +1673,7 @@ def main():
     eq("upgrade pins today's types",pins(pid),{old_type:2,place:1})
     eq("delete the pinned type",adm("DELETE",S+"objects/"+enc(old_type)+"?force=1",node=b)[0],200)
     eq("finish after deleting a pinned type",Screen(adm,kind="task",id=kept_task).send("Done")[0],200)
+    eq("upgraded instance is still waiting with its own pins",pins(pid),{old_type:2,place:1})
     eq("deleted positional constructor still uses its archived fields",adm("GET",f"{S}process/{kept}")[1]["variables"]["answer"],42)
     eq("completion releases type history",pins(kept),None)
 
@@ -1602,7 +1698,9 @@ def main():
     obj = adm("GET", S+"objects/"+reader)[1]
     graph = obj["model"]
     graph["pvs"] = [dict(name=k, type=t, parameter=True, required=False, hidden=False, value=None) for k,t in [("file","Document"),("size","Integer")]]
-    graph["nodes"] = [step(0,"core.0","Start",[1]), step(1,"internal.16","Read",[2],outputs=[dict(target="size",expr='document(pv!file,"size")')]), step(2,"core.1","End",[])]
+    graph["nodes"] = [step(0,"core.0","Start",[1]), step(1,"internal.16","Read",[2],outputs=[dict(target="size",expr='document(pv!file,"size")')]),
+        step(2,"papillon.generate-pdf","Receipt",[3],params=[P_("Name",'"Visitor receipt"'),P_("Interface",'"Submitted"')]),
+        step(3,"core.1","End",[])]
     assert adm("PUT", S+"objects/"+reader, {"version":obj["version"], "model":graph, "roles":{"INITIATOR":{"users":["zed"]}}})[0] == 200
     welcome = f"""a!localVariables(local!n: 0, local!doc: null(), {{
         a!fileUploadField(label: "CV", value: local!doc, saveInto: local!doc),
@@ -1658,6 +1756,12 @@ def main():
     check("a process on this form reads the file size", c == 200 and find(sent["ui"], labelled("Total"))["value"] == 8, sent)
     eq("no direct download", adm("GET", "/suite/api/documents/"+doc)[0], 403)
     eq("no version download", adm("GET", "/suite/api/documents/"+doc+"/versions")[0], 404)
+    doc = sql_one("select id from pp_document where name='Visitor receipt'")
+    assert doc
+    eq("generated PDF inherits visitor scope",sql_one(f"select portal_screen from pp_document where id='{doc}'"),r["screen"])
+    eq("another visitor cannot attach the receipt",attach(anon("POST", PA+"/screen", {"page":"welcome"})[1],0),400)
+    eq("no direct receipt download",adm("GET","/suite/api/documents/"+doc)[0],403)
+    eq("no receipt version download",adm("GET","/suite/api/documents/"+doc+"/versions")[0],404)
     def protection(site):
         version = adm("GET", S+"objects/"+po)[1]["version"]
         return adm("PUT", S+"objects/"+po, {"version":version, "portal":{"captchaSite":site}, "captchaSecret":"test-secret" if site else ""})[0]
@@ -2431,7 +2535,7 @@ def main():
 
     section("S3 documents")
     import storage
-    storage.exercise(a, Client(a, key=dk), sql_one, eq, check)
+    storage.exercise(a, prod, Client(a, key=dk), sql_one, eq, check)
 
     section("Stopping, backup and restore")
     b.cli("configure", "--unattended", "--set", "server.drain-seconds=4"); b.cli("restart")

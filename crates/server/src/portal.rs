@@ -165,8 +165,7 @@ pub fn route(app: &'static App, r: &Req, seg: &[&str]) -> Result<Resp> {
                 for part in &r.parts {
                     let (name, ext) = visitor_file(part.file.as_deref().unwrap_or(""), &part.bytes)?;
                     let doc = uuid::Uuid::new_v4().to_string();
-                    crate::documents::insert(&app.cfg, &mut c, &doc, &name, &ext, None, &part.bytes, &user.username)?;
-                    c.execute("update pp_document set portal_screen=$2 where id=$1", &[&doc, &id])?;
+                    crate::documents::insert_scoped(&app.cfg, &mut c, &doc, &name, &ext, None, &part.bytes, &user.username, Some(id))?;
                     files.push(json!({"id": doc, "name": part.file}));
                 }
                 Ok(json!(files))

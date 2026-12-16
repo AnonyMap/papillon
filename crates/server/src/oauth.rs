@@ -185,8 +185,8 @@ pub fn bearer(h: &PHost, system: &Obj, base: &str, url: &str) -> Result<String> 
         Url::parse(base)?.origin() == Url::parse(url)?.origin(),
         "OAuth request left the connected system"
     );
-    // Cached reads need only the request connection. Use a separate, bounded
-    // pool for rotation so a preview rollback cannot lose a new refresh token.
+    // Even a cache hit must see disconnects committed after a request's
+    // REPEATABLE READ snapshot. Rotation must also survive preview rollback.
     let keys: &[&(dyn postgres::types::ToSql + Sync)] = &[&system.uuid, &client.user, &client.fingerprint];
     let lookup = "select tokens,expires>clock_timestamp()+interval '5 seconds' from pp_oauth
                   where system_id=$1 and username=$2 and fingerprint=$3";
@@ -196,14 +196,14 @@ pub fn bearer(h: &PHost, system: &Obj, base: &str, url: &str) -> Result<String> 
     let access = |saved: &J| -> Result<String> {
         Ok(saved[0].as_str().context("Invalid saved token")?.into())
     };
-    if let Some(row) = h.c.borrow_mut().query_opt(lookup, keys)? {
-        if row.get::<_, bool>(1) { return access(&decode(&row)?) }
-    }
     let mut c = h
         .app
         .oauth_pool
         .get_timeout(Duration::from_secs(2))
         .context("No free connection for OAuth. Retry shortly")?;
+    if let Some(row) = c.query_opt(lookup, keys)? {
+        if row.get::<_, bool>(1) { return access(&decode(&row)?) }
+    }
     let mut tx = c.transaction()?;
     // Serialize rotations across nodes, without locking the grant row.
     // Disconnect and replacement grants must remain possible during exchange.

@@ -32,6 +32,10 @@ pub fn versions(reg: &Registry, model: &Model, vars: &Fields) -> Result<J> {
                     if let Some(t) = p["type"].as_str() { walk.ty(t) }
                 }
                 if let Some(s) = o.data["definition"].as_str() { walk.expr(s) }
+                if o.kind == "integration" {
+                    walk.config(&o.data["shared"]);
+                    walk.config(&o.data["config"]);
+                }
             }
             "recordType" => if let Some(id) = o.data["entity"].as_str() { walk.entity(id) },
             _ => {}
@@ -62,28 +66,67 @@ impl Dependencies<'_> {
             if let Some(t) = ent["type"].as_str() { self.ty(t) }
         }
     }
+    // Nested HTTP parameters, headers and multipart parts may contain
+    // expressions. Ordinary strings, including URL and body text, are literals.
+    fn config(&mut self, j: &J) {
+        match j {
+            J::Array(items) => for item in items { self.config(item) },
+            J::Object(fields) => {
+                if let Some(expr) = j["$expr"].as_str() { self.expr(expr) }
+                else { for field in fields.values() { self.config(field) } }
+            }
+            _ => {}
+        }
+    }
+    fn record(&mut self, path: &str) {
+        // Pin only the path used, even when the root was already visited.
+        self.add(self.reg.get(path.split('/').next().unwrap_or("")));
+        if let Some((_, rels, _)) = self.reg.field(path) {
+            for rel in rels { self.add(rel["target"].as_str().and_then(|id| self.reg.get(id))) }
+        }
+    }
     fn value(&mut self, v: &Value) {
         match v {
             Value::Obj(o) if o.kind == "entity" => self.entity(&o.id),
-            Value::Obj(o) if matches!(o.kind.as_str(),"processModel"|"recordType") => self.add(self.reg.get(&o.id)),
-            Value::Typed(t,_) => self.ty(t),
+            Value::Obj(o) if matches!(o.kind.as_str(),"processModel"|"integration") => self.add(self.reg.get(&o.id)),
+            Value::Obj(o) if o.kind.starts_with("record") => self.record(&o.id),
+            Value::Typed(_,fields) | Value::Map(fields) => {
+                if let Value::Typed(t,_) = v {
+                    if let Some(rt) = self.reg.get(t).filter(|o| o.kind == "recordType") { self.add(Some(rt)) }
+                    else { self.ty(t) }
+                }
+                for item in fields.values() { self.value(item) }
+            }
             Value::List(items) => for item in items.iter() { self.value(item) },
             _ => {}
         }
     }
     fn expr(&mut self, s: &str) {
         if !s.contains(['!', '#']) { return }
-        for token in lex(s).unwrap_or_default() {
-            match token.tok {
-                Tok::Ref(id) => self.add(self.reg.get(&id)),
+        let tokens: Vec<_> = lex(s).unwrap_or_default().into_iter().map(|t| t.tok)
+            .filter(|t| !matches!(t, Tok::Space | Tok::Comment)).collect();
+        for (i, token) in tokens.iter().enumerate() {
+            match token {
+                Tok::Ref(id) => {
+                    if let Some(obj) = self.reg.get(id) { self.add(Some(obj)) }
+                    else if let Some(v) = self.reg.stored(id) { self.value(&v) }
+                }
                 Tok::Name(n) => {
-                    let (domain, name) = papillon_expr::parser::split_name(&n);
+                    let (domain, name) = papillon_expr::parser::split_name(n);
                     match domain.as_str() {
                         "type" => self.ty(&name),
                         "rule" | "cons" => self.add(self.reg.named("rule",&name)),
-                        "recordtype" => if let Some(Value::Obj(r)) = self.reg.record_name(&name) {
-                            self.add(self.reg.get(r.id.split('/').next().unwrap_or("")))
-                        },
+                        "recordtype" => {
+                            // Quoted paths are one token. Unquoted paths have a token per dot and name.
+                            let mut path = name;
+                            for part in tokens[i+1..].chunks_exact(4) {
+                                let [Tok::Op("."),Tok::Name(section),Tok::Op("."),Tok::Name(rel)] = part else { break };
+                                if !section.eq_ignore_ascii_case("relationships") { break }
+                                path.push_str(".relationships.");
+                                path.push_str(rel);
+                            }
+                            if let Some(r) = self.reg.record_name(&path) { self.value(&r) }
+                        }
                         _ => {}
                     }
                 }
@@ -108,8 +151,10 @@ impl Dependencies<'_> {
                 self.ty(&p.ty);
                 self.expr(&p.expr);
                 self.value(&Value::from_json(&p.value));
-                if p.name.eq_ignore_ascii_case("ProcessModel") && n.kind.ends_with("start-process-2") {
-                    self.add(self.reg.get(p.expr.trim().trim_start_matches('=').trim().trim_matches('"')))
+                if (p.name.eq_ignore_ascii_case("ProcessModel") && n.kind.ends_with("start-process-2"))
+                    || (p.name.eq_ignore_ascii_case("Integration") && n.kind == "internal3.integration") {
+                    let id = p.expr.trim().trim_start_matches('=').trim().trim_matches('"');
+                    self.add(self.reg.get(if id.is_empty() { p.value.as_str().unwrap_or("") } else { id }))
                 }
             }
             for p in &n.outputs { self.expr(&p.expr) }
@@ -178,4 +223,33 @@ fn cyclic_rules_and_types_are_walked_once() {
     ]);
     let m = Model { process_name: "=rule!First()".into(), pvs:vec![Pv { ty:"Text".into(),value:json!("type!Unused"),..Default::default() }],..Default::default() };
     assert_eq!(versions(&r,&m,&Fields::new()).unwrap(), json!({"X":1,"Y":1}));
+}
+
+#[test]
+fn integration_paths_and_typed_inputs() {
+    use papillon_process::model::{Node,Param};
+    use serde_json::json;
+    let obj = store::ObjInner::test;
+    let mut objects: Vec<_> = ["Body","Url","Root","Child","Grandchild","Outer","Inner","Unused"].iter()
+        .map(|t| obj(t,"datatype",None,J::Null)).collect();
+    objects.extend([
+        obj("Send","integration",None,json!({
+            "shared":{"relativePath":{"$expr":"rule!Path()"}},
+            "config":{"parts":[{"value":{"$expr":"type!Body()"}},{"value":"type!Unused()"}]}
+        })),
+        obj("Path","rule",None,json!({"definition":"type!Url()"})),
+        obj("Store","dataStore",None,json!({"entities":[{"uuid":"a","type":"Root"},{"uuid":"b","type":"Child"},{"uuid":"c","type":"Grandchild"},{"uuid":"d","type":"Unused"}]})),
+        obj("A","recordType",None,json!({"entity":"a@Store","relationships":[{"uuid":"ab","name":"child","target":"B"},{"uuid":"ad","name":"other","target":"D"}]})),
+        obj("B","recordType",None,json!({"entity":"b@Store","relationships":[{"uuid":"bc","name":"next","target":"C"}]})),
+        obj("C","recordType",None,json!({"entity":"c@Store","fields":[{"uuid":"f","name":"title"}]})),
+        obj("D","recordType",None,json!({"entity":"d@Store"})),
+    ]);
+    let reg = Registry::test(objects);
+    let step = Node { kind:"internal3.integration".into(), params:vec![Param{name:"Integration".into(),expr:"\"Send\"".into(),..Default::default()}],..Default::default() };
+    let vars = Value::from_json(&json!({"x":{"m":[{"$type":"Outer","$v":{"y":{"$type":"Inner","$v":{}}}}]}}));
+    let pins = |m| versions(&reg,&m,vars.fields().unwrap()).unwrap();
+    assert_eq!(pins(Model{nodes:vec![step],..Default::default()}),json!({"Body":1,"Url":1,"Outer":1,"Inner":1}));
+    for name in ["'recordType!A.relationships.child.relationships.next.fields.title'", "#\"urn:appian:record-field:v1:A/ab/bc/f\"", "recordType!A.relationships.child.relationships.next"] {
+        assert_eq!(pins(Model{process_name:format!("={name}"),..Default::default()}),json!({"Root":1,"Child":1,"Grandchild":1,"Outer":1,"Inner":1}));
+    }
 }

@@ -483,10 +483,34 @@ impl<'a> PHost<'a> {
     }
     fn email_of(&self, u: &str) -> Option<String> { self.c.borrow_mut().query_opt("select email from pp_user where lower(username)=lower($1) and active and email <> ''", &[&u]).ok()?.map(|r| r.get(0)) }
     pub fn members(&self, g: &str) -> R<Vec<String>> { Ok(self.c.borrow_mut().query("with recursive s(id) as (select $1::text union select m.member from pp_members m join s on m.grp=s.id where m.is_group) select distinct m.member from pp_members m join s on m.grp=s.id where not m.is_group order by 1", &[&g]).map_err(records::db)?.iter().map(|r| r.get(0)).collect()) }
+    // Rules supplying the target stay live even for administrator-saved models.
+    // Check the actual account at execution and hold its role through the write.
+    fn editable_account(&self, name: &str) -> R<(String,String)> {
+        let row = self.c.borrow_mut().query_opt("select username,role from pp_user where lower(username)=lower($1) for update", &[&name])
+            .map_err(records::db)?.ok_or_else(|| ExprError::new("Choose an existing user"))?;
+        let role: String = row.get(1);
+        if role == "admin" { return err("Processes can't change administrator accounts") }
+        Ok((row.get(0),role))
+    }
     fn group_edit(&self, g: &Value, who: &Value, remove: bool) -> R<()> {
         let id = if let Value::Obj(o) = g { o.id.clone() } else { g.to_text() };
         let o = self.reg.get(&id).filter(|o| o.kind == "group").ok_or_else(|| ExprError::new("That group isn't here"))?;
-        for w in who.items() {
+        let members = who.items();
+        for w in &members {
+            if matches!(w, Value::Obj(o) if o.kind == "group") {
+                // Adding or detaching a subgroup also changes inherited membership.
+                let rows = self.c.borrow_mut().query("with recursive sub(id) as (
+                    select uuid from pp_object where kind='group' and lower(uuid)=lower($1)
+                    union select m.member from pp_group_member m join sub on sub.id=m.grp where m.is_group)
+                    select u.role from pp_user u where lower(u.username) in
+                    (select lower(m.member) from pp_members m join sub on sub.id=m.grp where not m.is_group)
+                    order by u.username for share", &[&oid(w)]).map_err(records::db)?;
+                if rows.iter().any(|r| r.get::<_,String>(0) == "admin") { return err("Processes can't change administrator group memberships") }
+            } else {
+                self.editable_account(&oid(w))?;
+            }
+        }
+        for w in members {
             let (m, is_group) = if let Value::Obj(o) = &w { (o.id.clone(), o.kind == "group") } else { (w.to_text(), false) };
             let sql = if remove {
                 "delete from pp_group_member where grp=$1 and lower(member)=lower($2) and is_group=$3"
@@ -809,15 +833,22 @@ impl Host for PHost<'_> {
 fn oid(v: &Value) -> String { if let Value::Obj(o) = v { o.id.clone() } else { v.to_text() } }
 impl PHost<'_> {
     /// A folder from a package (or a knowledge centre), or one made while running.
-    fn folder_exists(&self, id: &str) -> R<bool> {
-        if self.reg.get(id).is_some_and(|o| matches!(o.kind.as_str(), "folder" | "knowledgeCenter" | "communityKnowledgeCenter" | "documentFolder")) { return Ok(true) }
-        Ok(self.c.borrow_mut().query_opt("select 1 from pp_folder where id=$1", &[&id]).map_err(records::db)?.is_some())
+    fn can_add_to(&self, id: &str) -> R<()> {
+        let allowed = if let Some(o) = self.reg.get(id) {
+            matches!(o.kind.as_str(), "folder" | "knowledgeCenter" | "communityKnowledgeCenter" | "documentFolder")
+                && self.can(&o) >= Level::Editor
+        } else {
+            let row = self.c.borrow_mut().query_opt("select created_by from pp_folder where id=$1 for key share", &[&id]).map_err(records::db)?;
+            match row { Some(r) => self.ours(r.get(0))?, None => false }
+        };
+        if !allowed { return err("Choose a folder you can add to") }
+        Ok(())
     }
     fn create_folder(&self, name: &str, parent: Option<&Value>) -> R<Value> {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 255 { return err("A new folder needs a name of 1 to 255 characters") }
         let parent = parent.map(oid);
-        if let Some(p) = &parent { if !self.folder_exists(p)? { return err("The parent folder doesn't exist") } }
+        if let Some(p) = &parent { self.can_add_to(p)? }
         let id = format!("f-{}", &crate::auth::token()[..20]);
         self.c.borrow_mut().execute("insert into pp_folder(id,name,parent,created_by) values ($1,$2,$3,$4)", &[&id, &name, &parent, &self.user.username]).map_err(records::db)?;
         Ok(Value::obj("folder", &id))
@@ -839,7 +870,7 @@ impl PHost<'_> {
     }
     fn move_document(&self, d: &Value, to: &Value) -> R<()> {
         let to = oid(to);
-        if !self.folder_exists(&to)? { return err("The destination folder doesn't exist") }
+        self.can_add_to(&to)?;
         for x in d.items() { let id = self.uploaded(&x)?; self.c.borrow_mut().execute("update pp_document set folder=$2 where id=$1", &[&id, &to]).map_err(records::db)?; }
         Ok(())
     }
@@ -848,7 +879,7 @@ impl PHost<'_> {
     fn delete_folder(&self, id: &str, children: bool, depth: u32) -> R<()> {
         if depth > 100 { return err("These folders are nested too deeply to delete") }
         if self.reg.get(id).is_some() { return err("Folders that come with an application can't be deleted by a process") }
-        let by = self.c.borrow_mut().query_opt("select created_by from pp_folder where id=$1", &[&id]).map_err(records::db)?.map(|r| r.get::<_, String>(0));
+        let by = self.c.borrow_mut().query_opt("select created_by from pp_folder where id=$1 for update", &[&id]).map_err(records::db)?.map(|r| r.get::<_, String>(0));
         let Some(by) = by else { return err("This folder doesn't exist") };
         if !self.ours(&by)? { return err("A process can only delete folders made by whoever runs it or started it") }
         let subs: Vec<String> = self.c.borrow_mut().query("select id from pp_folder where parent=$1", &[&id]).map_err(records::db)?.iter().map(|r| r.get(0)).collect();
@@ -863,7 +894,8 @@ impl PHost<'_> {
     /// Runs the process model standing in for a plug-in step. It gets the step's inputs by name, must finish
     /// without waiting, and its variables become the step's results.
     fn send_message(&self, args: &Fields) -> R<i64> {
-        if self.depth.get() > 8 { return err("Too many nested message starts") }
+        // proc::send_message counts actual starts and nesting in this transaction.
+        // self.depth counts savepoints, including ordinary step execution.
         let model = self.reg.get(&arg(args, "processModel").to_text())
             .filter(|o| o.kind == "processModel" && self.can(o) >= Level::Viewer)
             .ok_or_else(|| ExprError::new("Choose a process model you can access"))?;
@@ -1013,8 +1045,7 @@ impl ProcHost for PHost<'_> {
                 self.admin_only("edit user accounts")?;
                 let name = oid(arg(a, "User"));
                 if name.eq_ignore_ascii_case(&self.user.username) { return err("A process can't edit the account of whoever runs it") }
-                let name: String = self.c.borrow_mut().query_opt("select username from pp_user where lower(username)=lower($1) for update", &[&name])
-                    .map_err(records::db)?.ok_or_else(|| ExprError::new("Choose an existing user"))?.get(0);
+                let (name,_) = self.editable_account(&name)?;
                 let user = Value::obj("user", &name);
                 if k == "papillon.update-user-profile" {
                     let mut changes = json!({});
@@ -1039,7 +1070,7 @@ impl ProcHost for PHost<'_> {
                 let ext = if k == "papillon.generate-docx" { "docx" } else { "pdf" };
                 let folder = arg(a, "Folder");
                 let dest = (!folder.is_empty()).then(|| oid(folder));
-                if let Some(id) = &dest { if !self.folder_exists(id)? { return err("The destination folder doesn't exist") } }
+                if let Some(id) = &dest { self.can_add_to(id)? }
                 let doc = crate::office::generate(self, ext, &arg(a, "Name").to_text(), dest.as_deref(),
                     arg(a, "Template"), arg(a, "Data"), arg(a, "Interface")).map_err(x)?;
                 f(vec![("NewDocument", doc)])
@@ -1057,8 +1088,9 @@ impl ProcHost for PHost<'_> {
                 for u in arg(a, "User").items() {
                     let n = oid(&u);
                     if n.eq_ignore_ascii_case(&self.user.username) { return err("A process can't deactivate the account of whoever runs it") }
+                    let (n,_) = self.editable_account(&n)?;
                     let mut c = self.c.borrow_mut();
-                    if c.execute("update pp_user set active=false where lower(username)=lower($1)", &[&n]).map_err(records::db)? == 0 { return err(format!("There is no user named {n}")) }
+                    c.execute("update pp_user set active=false where username=$1", &[&n]).map_err(records::db)?;
                     c.execute("delete from pp_session where lower(username)=lower($1)", &[&n]).map_err(records::db)?;
                     drop(c); self.app.log.audit(&self.user.username, "", "user-deactivate", &n);
                 }
@@ -1068,11 +1100,11 @@ impl ProcHost for PHost<'_> {
                 self.admin_only("change user types")?;
                 let n = oid(arg(a, "User"));
                 if n.eq_ignore_ascii_case(&self.user.username) { return err("A process can't change the user type of whoever runs it") }
-                let cur: String = self.c.borrow_mut().query_opt("select role from pp_user where lower(username)=lower($1)", &[&n]).map_err(records::db)?.map(|r| r.get(0)).ok_or_else(|| ExprError::new(format!("There is no user named {n}")))?;
+                let (n,cur) = self.editable_account(&n)?;
                 // Appian's user types: 1 is a basic user, 2 a system administrator. Designers stay designers.
                 let role = match arg(a, "UserType").int() {
                     Some(2) => "admin".to_string(),
-                    Some(1) => if cur == "admin" { if self.members("SYSTEM_GROUP_ROLE_DESIGNERS")?.iter().any(|m| m.eq_ignore_ascii_case(&n)) { "designer".into() } else { "user".into() } } else { cur.clone() },
+                    Some(1) => cur,
                     _ => return err("UserType must be 1 (basic user) or 2 (system administrator)"),
                 };
                 self.c.borrow_mut().execute("update pp_user set role=$2 where lower(username)=lower($1)", &[&n, &role]).map_err(records::db)?;

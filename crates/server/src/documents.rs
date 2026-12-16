@@ -75,11 +75,15 @@ pub fn excerpt(ext: &str, bytes: &[u8]) -> Option<String> {
 }
 
 pub fn insert(cfg: &Config, c: &mut Conn, id: &str, name: &str, ext: &str, folder: Option<&str>, bytes: &[u8], user: &str) -> Result<u64> {
+    insert_scoped(cfg, c, id, name, ext, folder, bytes, user, None)
+}
+
+pub fn insert_scoped(cfg: &Config, c: &mut Conn, id: &str, name: &str, ext: &str, folder: Option<&str>, bytes: &[u8], user: &str, screen: Option<&str>) -> Result<u64> {
     // A document already here isn't uploaded again
     if c.query_opt("select 1 from pp_document where id=$1", &[&id])?.is_some() { return Ok(0) }
     let (data, key) = store(cfg, c, bytes)?;
-    Ok(c.execute("insert into pp_document(id,name,ext,size,folder,bytes,created_by,object_key) values ($1,$2,$3,$4,$5,$6,$7,$8)
-        on conflict (id) do nothing", &[&id, &name, &ext, &(bytes.len() as i64), &folder, &data, &user, &key])?)
+    Ok(c.execute("insert into pp_document(id,name,ext,size,folder,bytes,created_by,object_key,portal_screen) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+        on conflict (id) do nothing", &[&id, &name, &ext, &(bytes.len() as i64), &folder, &data, &user, &key, &screen])?)
 }
 
 /// The caller holds the document row lock until commit.
