@@ -37,6 +37,7 @@ def exercise(client, other, eq, check, sql):
                 assert self.path == "/submit"
                 assert self.headers["Authorization"] == "Bearer access-"+grants[-1]
                 msg = BytesParser(policy=default).parsebytes(b'Content-Type: '+self.headers["Content-Type"].encode()+b'\r\n\r\n'+data)
+                self.server.types = [p.get_content_type() for p in msg.iter_parts()]
                 uploads.append([(p.get_param("name",header="content-disposition"),p.get_filename(),p.get_payload(decode=True)) for p in msg.iter_parts()])
                 if not released.is_set():
                     exporting.set()
@@ -75,6 +76,17 @@ def exercise(client, other, eq, check, sql):
         check("OAuth client credentials",ok,r)
         eq("multipart binary and UTF-8 round trip",uploads,[[("note",None,"café".encode()),("file","note.bin",data)]])
         check("cached credentials",run()[0] and grants==["client_credentials"])
+        def body(version, expr):
+            c,r = client("PUT",integration,{"version":version,"config":dict(config,parts=[],body={"$expr":expr})})
+            assert c==200,r
+        body(2,'{a!httpFormPart("note","text/csv","café"),a!httpFormPart(name:"file",contentType:"image/png",value:todocument("'+doc+'"))}')
+        check("expression multipart request",run()[0])
+        eq("computed parts preserve order and bytes",uploads[-1],uploads[0])
+        eq("computed part types",server.types,["text/csv","image/png"])
+        count = len(uploads)
+        body(3,'a!httpFormPart("x","text/plain" & char(10) & "X: bad","x")')
+        check("invalid part header never sent",not run()[0] and len(uploads)==count)
+        body(4,'a!httpFormPart("note","text/plain","ok")')
         configure(2,"OAuthAuthorizationCode")
         check("code grant requires consent",not run()[0])
         c,r = client("POST",oauth+"/"+cs,{})

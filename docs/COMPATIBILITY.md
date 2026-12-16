@@ -133,7 +133,7 @@ Use unique, non-variadic routines. Inputs support standard integer and floating-
 - `a!isPageWidth` uses the browser viewport at screen open, then follows the screen container as it resizes. Outside a screen it returns false. `a!isNativeMobile()` is false in Papillon’s web client.
 - `gcd`, `lcm`, `factdouble`, `sqrtpi`, `multinomial`, `isnegativeinfinity` and `ispositiveinfinity` support numeric expressions. GCD, LCM and multinomial return integers. Fractional inputs to multinomial and factdouble truncate toward zero after checking for negative numbers. `a!distanceBetween` estimates metres on a sphere of radius 6,371 km.
 - `a!userRecordIdentifier` returns User identifiers keyed by username. Pass the returned recordType and identifier to `a!queryRecordByIdentifier` or `a!urlForRecord`. The built-in summary exposes username, firstName and lastName. Use `a!userRecordLink(label: "Owner", user: ri!owner)` in a signed-in screen. `supervisor` reads the assigned manager. `a!documentFolderForRecordType` gives a virtual folder for a readable type with a Document field. Moving an upload there requires Editor access and ordinary upload ownership checks.
-- `a!recordFilterChoices` and `a!httpFormPart` construct named values. For multipart HTTP requests, use the integration designer’s existing parts editor. Passing the constructed list as a body is pending.
+- `a!recordFilterChoices` and `a!httpFormPart` construct named values. The [multipart Body expression](OPERATIONS.md#oauth-2-and-multipart-integrations) accepts one part or a list.
 
 ## Interface media and actions
 

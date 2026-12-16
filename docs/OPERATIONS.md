@@ -401,3 +401,14 @@ A separate pool of up to eight connections per node handles cached token lookups
 The code flow uses PKCE. Papillon encrypts tokens and client secrets with `secret.key` and refreshes expired grants when a refresh token is available. Client settings stay in the environment. Re-enter the secret when changing endpoints or client ID. The sign-in method travels in the package. Use the generated customization template for environment settings. Restrict who can edit these objects. Only loopback test providers may use HTTP, with `integrations.allow-local=true`.
 
 In an integration, choose a body method such as POST, select multipart/form-data and add named parts. A Document expression sends the file with its filename and binary bytes if the acting user can download it. Other values become text. Papillon supplies the boundary and limits the request to `upload.max-mb`.
+
+To compute parts, leave the part rows empty and switch Body to expression mode. For example, send a note and an uploaded PDF together.
+
+```
+{
+  a!httpFormPart(name: "note", contentType: "text/plain", value: ri!note),
+  a!httpFormPart(name: "file", contentType: "application/pdf", value: ri!attachment)
+}
+```
+
+The expression must return at least one part. Parts keep their order and may repeat names. If the integration has any part rows, Papillon uses those rows and skips the Body expression.

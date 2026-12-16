@@ -229,7 +229,7 @@ impl<'a> PHost<'a> {
         if let Some(t) = d["config"]["contentType"].as_str().filter(|t| !t.is_empty()) { if r.header("Content-Type").is_none() && method != "GET" { r = r.set("Content-Type", t) } }
         let res = if matches!(method.as_str(), "GET" | "HEAD") { r.call() }
         else if multipart {
-            let (content_type, data) = crate::multipart::encode(self, &pairs("parts"), ev).map_err(x)?;
+            let (content_type, data) = crate::multipart::encode(self, &pairs("parts"), &d["config"]["body"], ev).map_err(x)?;
             r.set("Content-Type", &content_type).send_bytes(&data)
         } else if body.is_empty() { r.call() } else { r.send_string(&if let Value::Text(t) = &body { t.to_string() } else { body.to_plain_json().to_string() }) };
         let map = |v: Vec<(&str, Value)>| Value::map(v.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
