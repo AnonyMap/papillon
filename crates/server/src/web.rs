@@ -26,13 +26,43 @@ async fn stop(app: &'static App) {
     tokio::time::sleep(std::time::Duration::from_secs(s)).await;
 }
 
+/// The client address from X-Forwarded-For, written by `hops` proxies of our own: each appends the
+/// address it received from, so the entries to their left are the client's to invent. All header
+/// lines count, in order. Anything that isn't an address is ignored.
+fn forwarded(headers: &axum::http::HeaderMap, hops: usize) -> Option<String> {
+    let entries: Vec<&str> = headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).map(str::trim).collect();
+    let pick = entries.get(entries.len().checked_sub(hops.max(1)).unwrap_or(0))?;
+    pick.parse::<std::net::IpAddr>().ok().map(|a| a.to_string())
+}
+
+#[cfg(test)]
+mod forwarded_tests {
+    use super::forwarded;
+    fn h(lines: &[&str]) -> axum::http::HeaderMap {
+        let mut m = axum::http::HeaderMap::new();
+        for l in lines { m.append("x-forwarded-for", l.parse().unwrap()); }
+        m
+    }
+    #[test]
+    fn picks_by_hops() {
+        assert_eq!(forwarded(&h(&["6.6.6.6, 10.0.0.5"]), 1).as_deref(), Some("10.0.0.5"));
+        assert_eq!(forwarded(&h(&["6.6.6.6, 203.0.113.9, 10.0.0.5"]), 2).as_deref(), Some("203.0.113.9"));
+        assert_eq!(forwarded(&h(&["6.6.6.6", "203.0.113.9"]), 1).as_deref(), Some("203.0.113.9"));
+        // Fewer entries than proxies: the request skipped an outer one, so the first is what ours saw
+        assert_eq!(forwarded(&h(&["203.0.113.9"]), 2).as_deref(), Some("203.0.113.9"));
+        assert_eq!(forwarded(&h(&["6.6.6.6, not-an-address"]), 1), None);
+        assert_eq!(forwarded(&h(&[]), 1), None);
+        assert_eq!(forwarded(&h(&["2001:db8::1"]), 1).as_deref(), Some("2001:db8::1"));
+    }
+}
+
 async fn entry(State(app): State<&'static App>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, req: Request) -> Response {
     let t = std::time::Instant::now();
     let (method, uri, headers) = (req.method().clone(), req.uri().clone(), req.headers().clone());
     let path = uri.path().to_string();
     // Liveness must not depend on the database or on free threads
     if path == "/health/live" { return build(Resp::json(json!({ "status": "UP" })), false) }
-    let ip = if app.cfg.on("server.trusted-proxy") { headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit(',').next()).map(|s| s.trim().to_string()) } else { None }.unwrap_or_else(|| peer.ip().to_string());
+    let ip = if app.cfg.on("server.trusted-proxy") { forwarded(&headers, app.cfg.int("server.trusted-proxy-hops") as usize) } else { None }.unwrap_or_else(|| peer.ip().to_string());
     let multi = headers.get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|c| c.starts_with("multipart/form-data"));
     // Match the same decoded segments as the HTTP router, including repeated slashes.
     let decoded = unescape(&path, false);

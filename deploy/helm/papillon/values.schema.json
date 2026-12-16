@@ -191,6 +191,11 @@
     "serverURL": {
       "type": "string"
     },
+    "trustedProxyHops": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10
+    },
     "trustedProxy": {
       "enum": [
         "auto",

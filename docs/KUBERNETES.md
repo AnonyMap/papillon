@@ -330,7 +330,8 @@ istiod (`istio-system`, ports 15012 and 15017).
 Papillon takes the client's address from the last X-Forwarded-For entry,
 which the gateway adds. Give the gateway's Service
 `externalTrafficPolicy: Local` (or proxy protocol from the load balancer), so
-that entry is the client and not a node or the load balancer. Otherwise
+that entry is the client and not a node or the load balancer. Behind an HTTP
+load balancer that adds the client itself, set `trustedProxyHops: 2` instead. Otherwise
 everyone shares one address, and failed sign-ins lock everyone out. Check other ALLOW
 policies and test that direct callers cannot reach the app.
 

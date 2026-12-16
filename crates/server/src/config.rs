@@ -1,6 +1,6 @@
 //! Configuration: `custom.properties`, `passwords.properties`, `topology.xml`,
 //! then environment variables, which win.
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use papillon_package::xml::{doc, NodeX};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("server.port", "8080", "HTTP port. Put a TLS proxy in front of it for real use"),
     ("server.url", "", "Public address, e.g. https://apps.example.com. Turns on secure cookies when it starts with https"),
     ("server.trusted-proxy", "false", "Trust X-Forwarded-For for audit logs and login limits. Only turn on behind your own proxy"),
+    ("server.trusted-proxy-hops", "1", "How many of your own proxies add to X-Forwarded-For. The client is that many entries from the right"),
     ("server.drain-seconds", "3", "How long to keep serving after a stop request, so a load balancer can move traffic away"),
     ("db.host", "localhost", "PostgreSQL host. Several, separated by commas, for a primary and its standbys: Papillon uses whichever accepts writes"),
     ("db.port", "5432", "PostgreSQL port"),
@@ -188,6 +189,7 @@ impl Config {
         }
         let c = Config { home: home.into(), map, sources, topology };
         for k in ["server.port", "db.port", "smtp.port"] { c.get(k).parse::<u16>().with_context(|| format!("{k} must be a port number"))?; }
+        ensure!(matches!(c.get("server.trusted-proxy-hops").parse::<u8>(), Ok(1..=10)), "server.trusted-proxy-hops must be 1 to 10");
         if !matches!(c.get("documents.storage"), "database" | "s3") { bail!("documents.storage must be database or s3") }
         #[cfg(not(target_arch = "wasm32"))]
         if c.get("documents.storage") == "s3" { crate::s3::Store::new(&c)?; }

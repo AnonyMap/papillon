@@ -41,6 +41,9 @@ serverURL: "" # defaults to https://<ingress.host>
 # auto: trusted when the chart's ingress is on, since only it can reach the pods. Without it,
 # every client shares the ingress's address and failed sign-ins lock everyone out
 trustedProxy: auto
+# How many of your proxies add to X-Forwarded-For: 1 for the ingress or gateway alone, 2 with an
+# HTTP load balancer in front of it that adds the client too
+trustedProxyHops: 1
 istio:
   enabled: false # replaces Ingress, uses ingress.host
   gatewayNamespace: istio-system

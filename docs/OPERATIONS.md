@@ -159,7 +159,7 @@ previous version open must reload before interacting again.
 ## Before real use
 
 - Put TLS in front and set `server.url=https://...`, which makes cookies HTTPS-only.
-- Set `server.trusted-proxy=true` behind your own proxy, and only there.
+- Set `server.trusted-proxy=true` behind your own proxy, and only there. Papillon takes the client's address from the right of X-Forwarded-For. When more than one of your proxies adds to it (for example a cloud load balancer, then an ingress or Istio gateway), set `server.trusted-proxy-hops` to how many do (default 1).
 - Don't expose `/metrics`. The supplied HAProxy configuration blocks it.
 - Set `db.tls=verify` and `db.ca-file=/path/to/ca.pem` to require TLS and check the PostgreSQL certificate against these authorities and `db.host`. The default `off` is plaintext. `require` enforces encryption alone and cannot establish the server's identity. Backup and restore pass the corresponding libpq modes to the PostgreSQL tools.
 - Set `https.ca-file` or `PAPILLON_HTTPS_CA_FILE` to a PEM bundle to add authorities alongside public roots for outbound HTTPS. This includes integrations, OAuth, OIDC, S3, tracing, hCaptcha and the deployment and health clients. Paths are absolute or relative to PAPILLON_HOME. Restart after changes. PostgreSQL, LDAP, IMAP and SMTP trust are separate.

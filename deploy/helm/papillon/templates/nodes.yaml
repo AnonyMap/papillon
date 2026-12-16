@@ -73,6 +73,7 @@ spec:
             - { name: PAPILLON_DB_POOL, value: {{ $db.pool | quote }} }
             - { name: PAPILLON_DB_TLS, value: {{ $db.tls | quote }} }
             - { name: PAPILLON_SERVER_URL, value: {{ default (printf "https://%s" $.Values.ingress.host) $.Values.serverURL | quote }} }
+            - { name: PAPILLON_SERVER_TRUSTED_PROXY_HOPS, value: {{ $.Values.trustedProxyHops | quote }} }
             - { name: PAPILLON_SERVER_TRUSTED_PROXY, value: {{ if eq (toString $.Values.trustedProxy) "auto" }}{{ and (or $.Values.ingress.enabled $.Values.istio.enabled) (not $.Values.networkPolicy.ingressCIDR) | quote }}{{ else }}{{ $.Values.trustedProxy | quote }}{{ end }} }
             - { name: PAPILLON_SERVER_DRAIN_SECONDS, value: "10" }
             {{- $envNames := dict }}
