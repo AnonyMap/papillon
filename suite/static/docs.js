@@ -83,6 +83,12 @@ weeknum|Dates|date|Week of the year
 daysinmonth|Dates|month, year|How many days a month has
 edate|Dates|date, months|The same day some months later
 eomonth|Dates|date, months|Last day of the month, some months later
+calisworkday|Dates|datetime, calendar_name|Does the calendar include this date?
+calisworktime|Dates|datetime, calendar_name|Is the calendar open at this time?
+caladddays|Dates|start_datetime, number, calendar_name|Move by working days
+caladdhours|Dates|start_datetime, number, calendar_name|Move by working hours
+calworkdays|Dates|start_datetime, end_datetime, calendar_name|Count working dates including both ends
+calworkhours|Dates|start_datetime, end_datetime, calendar_name|Count whole working hours
 workday|Dates|date, days, holidays|The date some working days later
 networkdays|Dates|startDate, endDate, holidays|Working days between two dates
 a!addDateTime|Dates|startDateTime, years, months, days, hours, minutes, seconds|Adds time to a date and time
@@ -116,7 +122,13 @@ sqrt|Numbers|number|Square root
 rand|Numbers|count|Random numbers from 0 to 1
 a!map|Data|name: value|Makes a map of named values
 a!keys|Data|map|The names in a map
+a!urlForSite|Links|sitePage, urlParameters|Address of a site page, e.g. 'site!My Site.pages.home'
+a!urlForPortal|Links|portalPage, urlParameters, locale|Address of a public portal page
+a!urlForRecord|Links|recordType, targetLocation, identifier, view|Record addresses for a site page or "TEMPO"
+readexcelsheet|Data|excelDocument, sheetNumber, startRow, numberOfColumns, password, stopReadingAtFirstBlankRow|Read .xlsx rows into .result. Sheet and row numbers start at zero. Use .values for the cells
+readexcelsheetpaging|Data|excelDocument, sheetNumber, pagingInfo, numberOfColumns, password, stopReadingAtFirstBlankRow|Read an .xlsx page into .data. Sheet numbers start at zero and paging starts at one
 a!queryRecordType|Data|recordType, fields, filters, pagingInfo, fetchTotalCount, relatedRecordData|Reads records. The rows are in .data
+a!eventHistoryList|Interface|recordType, identifier, label, labelPosition, instructions, showWhen|Shows up to 100 events for a readable record, most recent first
 a!recordData|Data|recordType, filters, relatedRecordData|Records for a grid or chart
 a!queryFilter|Data|field, operator, value, applyWhen|One condition, such as field = value
 a!queryLogicalExpression|Data|operator, filters, logicalExpressions, ignoreFiltersWithEmptyValues|Combines conditions with AND or OR

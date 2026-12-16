@@ -21,6 +21,28 @@ export function h(tag, props, ...kids) {
 export function fill(el, ...kids) { el.replaceChildren(...kids.flat(9).filter(k => k != null && k !== false && k !== true)); }
 
 export const session = { user: null, csrf: null, version: '' };
+let idleTimer, warning;
+function idleWarning(minutes) {
+  clearTimeout(idleTimer);
+  warning?.close();
+  warning = null;
+  if (!minutes) return;
+  // For short idle limits, warn halfway through the session.
+  const delay = (minutes > 5 ? minutes - 5 : minutes / 2) * 60000;
+  // Browsers limit a single timeout to a signed 32-bit millisecond count.
+  const warn = remaining => {
+    if (remaining > 2147483647) {
+      idleTimer = setTimeout(() => warn(remaining - 2147483647), 2147483647);
+      return;
+    }
+    idleTimer = setTimeout(() => {
+      warning = dialog('Still there?', 'Your session will end soon because of inactivity.', [
+        ['Stay signed in', async () => { await api('GET', 'me'); }, 'primary']
+      ]);
+    }, remaining);
+  };
+  warn(delay);
+}
 export class ApiError extends Error { constructor(m, code, at) { super(m); this.code = code; this.at = at; } }
 export async function api(method, path, body) {
   const form = body instanceof FormData;
@@ -30,8 +52,11 @@ export async function api(method, path, body) {
   } catch { throw new ApiError('Papillon isn’t answering. Check your connection and try again.', 0); }
   const t = await r.text();
   let j; try { j = JSON.parse(t); } catch { j = t; }
-  if (r.status === 401 && path !== 'login' && path !== 'me') { session.user = null; go(location.pathname + location.search, true); throw new ApiError('Please sign in again', 401); }
+  if (r.status === 401 && path !== 'login' && session.user) { idleWarning(); session.user = null; session.csrf = null; go(location.pathname + location.search, true); throw new ApiError('Please sign in again', 401); }
   if (!r.ok) throw new ApiError(j?.error || `Something went wrong (${r.status})`, r.status, j?.at);
+  if (path === 'me') idleWarning(j.idleMinutes);
+  else if (path === 'logout') idleWarning();
+  else if (session.user) idleWarning(session.idleMinutes);
   return j;
 }
 
@@ -45,7 +70,12 @@ export const act = f => async ev => { const b = ev?.currentTarget; if (b?.tagNam
 
 export function dialog(title, body, buttons = [], cls = '') {
   // In a site, dialogs take its branding; in Designer, its denser look
-  const site = document.querySelector('.site-root'), d = h('dialog', { class: `dialog ${cls} ${site ? site.className.replace('site-root', '') : document.querySelector('.dz') ? 'dz-d' : ''}`, style: site && { '--accent': site.style.getPropertyValue('--accent') || null, '--accent-ink': site.style.getPropertyValue('--accent-ink') || null }, 'aria-label': title });
+  const site = document.querySelector('.site-root, .portal-root');
+  const classes = site ? [...site.classList].filter(k => k.startsWith('br-') || k.startsWith('pf-')).join(' ') : document.querySelector('.dz') ? 'dz-d' : '';
+  const d = h('dialog', { class: `dialog ${cls} ${classes}`, 'aria-label': title });
+  if (site) for (const key of site.style) {
+    if (key === '--accent' || key === '--accent-ink' || key.startsWith('--profile-')) d.style.setProperty(key, site.style.getPropertyValue(key));
+  }
   const close = () => { d.close(); d.remove(); };
   d.append(h('header', {}, h('h2', {}, title), h('button', { class: 'icon-btn', 'aria-label': 'Close', onclick: close, type: 'button' }, icon('times'))), h('div', { class: 'dialog-body' }, body),
     ...(buttons.length ? [h('footer', {}, buttons.map(([label, fn, kind]) => h('button', { type: 'button', class: 'btn ' + (kind || ''), onclick: act(async () => { if (await fn() !== false) close(); }) }, label)))] : []));
@@ -53,6 +83,15 @@ export function dialog(title, body, buttons = [], cls = '') {
   document.body.append(d); d.showModal();
   return { close, el: d };
 }
+export function upgradeButton(p, reload) {
+  if (!['active', 'paused'].includes(p.status) || !(p.latest > p.version)) return null;
+  return btn('Upgrade', async () => {
+    if (!await confirmBox('Upgrade process ' + p.id + '?', 'Move from version ' + p.version + ' to ' + p.latest + '. Existing tasks stay assigned. Anyone with a task open will need to reopen it.', 'Upgrade process')) return;
+    await api('POST', 'admin/processes/' + p.id + '/upgrade?version=' + p.latest);
+    reload();
+  }, 'small');
+}
+
 export const confirmBox = (title, text, label = 'Continue') => new Promise(ok => { const d = dialog(title, h('p', {}, text), [['Cancel', () => ok(false)], [label, () => ok(true), 'danger']]); d.el.addEventListener('close', () => ok(false)); });
 
 /**
@@ -93,7 +132,13 @@ export function field(label, control, hint) { const id = control.id || (control.
 export const input = (value = '', p = {}) => h('input', { type: 'text', value, autocomplete: 'off', ...p });
 export const select = (options, value, p = {}) => h('select', { ...p }, options.map(o => { const [v, l] = Array.isArray(o) ? o : [o, o]; return h('option', { value: v, selected: v === value }, l); }));
 export const btn = (label, fn, cls = '', p = {}) => h('button', { type: 'button', class: 'btn ' + cls, onclick: act(fn), ...p }, label);
-export const ago = t => { if (!t) return 'never'; const s = (Date.now() - new Date(t)) / 1000; return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }); };
+export const timeZone = () => session.portalZone || session.user?.zone || 'GMT';
+export function zonePicker(value = '', inherit = true) {
+  const ids = new Set(['GMT', 'UTC', ...Intl.supportedValuesOf('timeZone')]);
+  if (value) ids.add(value);
+  return select([...(inherit ? [['', 'Environment default']] : []), ...ids], value);
+}
+export const ago = t => { if (!t) return 'never'; const s = (Date.now() - new Date(t)) / 1000; return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : new Date(t).toLocaleDateString(undefined, { timeZone: timeZone(), day: 'numeric', month: 'short', year: 'numeric' }); };
 export function table(heads, rows, empty = 'Nothing here yet.') {
   if (!rows.length) return h('p', { class: 'empty' }, empty);
   return h('div', { class: 'scroll' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, heads.map(x => h('th', { scope: 'col' }, x)))), h('tbody', {}, rows.map(r => h('tr', {}, r.map(c => h('td', {}, c)))))));
@@ -101,6 +146,45 @@ export function table(heads, rows, empty = 'Nothing here yet.') {
 
 // Line icons drawn for Papillon, 24 x 24
 const I = {
+  pause: 'M6 4h4v16H6zM14 4h4v16h-4z', stop: 'M5 5h14v14H5z',
+  smile: 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M9 9v1M15 9v1M8 14q4 6 8 0',
+  meh: 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M9 9v1M15 9v1M8 15h8',
+  frown: 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M9 9v1M15 9v1M8 17q4-6 8 0',
+  'file-word': 'M4 2h11l5 5v15H4zM15 2v5h5M7 11l2 7 3-5 3 5 2-7',
+  'file-excel': 'M4 2h11l5 5v15H4zM15 2v5h5M9 11l6 7M15 11l-6 7',
+  'file-powerpoint': 'M4 2h11l5 5v15H4zM15 2v5h5M10 18v-8h3a2.5 2.5 0 010 5h-3',
+  'file-image': 'M4 2h11l5 5v15H4zM15 2v5h5M5 18l5-6 4 5 2-3 4 5M9 7v1',
+  'file-text': 'M4 2h11l5 5v15H4zM15 2v5h5M8 10h8M8 14h8M8 18h4',
+  'paper-plane': 'M2 10l20-7-5 18-6-7-4 4v-6zM7 12L22 3 11 14',
+  paperclip: 'M7 13l8-8a4 4 0 116 6l-9 9a6 6 0 01-9-9l9-9M9 11l-2 2a2 2 0 103 3l8-8',
+  print: 'M6 8V3h12v5M6 17H3V8h18v9h-3M6 13h12v8H6zM17 10h1',
+  camera: 'M3 7h5l2-3h4l2 3h5v13H3zM16 13a4 4 0 11-8 0 4 4 0 018 0',
+  'credit-card': 'M2 5h20v14H2zM2 10h20M6 15h4',
+  dollar: 'M17 7q-1-2-5-2c-7 0-7 7 0 7s7 7 0 7q-4 0-6-2M12 2v20',
+  briefcase: 'M3 7h18v13H3zM9 7V4h6v3M3 12q9 4 18 0M12 13v3',
+  university: 'M2 8l10-6 10 6zM5 11v7M10 11v7M14 11v7M19 11v7M2 21h20',
+  'user-plus': 'M8 4a4 4 0 100 8 4 4 0 000-8M2 21q1-10 12-5l1 5M18 6v8M14 10h8',
+  'user-circle': 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M15 9a3 3 0 11-6 0 3 3 0 016 0M6 18q6-9 12 0',
+  'sign-out': 'M10 4H4v16h6M9 12h12l-5-5M21 12l-5 5',
+  'sign-in': 'M15 4h5v16h-5M3 12h12l-5-5M15 12l-5 5',
+  unlock: 'M5 11h14v10H5zM9 11V7a4 4 0 018 0M12 15v2',
+  'minus-circle': 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M8 12h8',
+  'exclamation-circle': 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M12 7v6M12 16v.5',
+  'thumbs-down': 'M4 14h4V4H4zM8 14l5 7q3 0 1-6h5q2 0 1-4l-2-7H8',
+  ban: 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M6 6l12 12',
+  'chevron-up': 'M6 15l6-6 6 6', bars: 'M3 6h18M3 12h18M3 18h18',
+  filter: 'M2 4h20l-8 9v6l-4 2v-8z', sort: 'M7 9l5-6 5 6zM7 15l5 6 5-6z',
+  'ellipsis-h': 'M5 12h.5M12 12h.5M19 12h.5',
+  'calendar-check': 'M3 5h18v16H3zM3 10h18M8 3v4M16 3v4M8 15l3 3 5-5',
+  history: 'M4 11a8 8 0 118 9q-5 0-7-4M4 5v6h6M12 8v5l3 2',
+  hourglass: 'M5 3h14M5 21h14M7 3q0 7 5 9 5-2 5-9M7 21q0-7 5-9 5 2 5 9',
+  map: 'M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15',
+  car: 'M3 11l3-6h12l3 6v7H3zM3 11h18M6 14h2M16 14h2M5 18v2M19 18v2',
+  'check-circle': 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M8 12l3 3 5-6',
+  'times-circle': 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M9 9l6 6M9 15l6-6',
+  'thumbs-up': 'M4 10h4v10H4zM8 10l5-7q3 0 1 6h5q2 0 1 4l-2 7H8',
+  'file-pdf-o': 'M5 3h10l4 4v14H5zM14 3v5h5M8 17q6-12 4-6t4 5q-6-3-8 1',
+  'map-marker': 'M12 22Q4 13 5 9a7 7 0 1114 0q0 5-7 13M15 9a3 3 0 11-6 0 3 3 0 016 0',
   save: 'M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6',
   'plus-circle': 'M12 4a8 8 0 100 16 8 8 0 000-16zM12 8v8M8 12h8',
   compass: 'M12 3a9 9 0 100 18 9 9 0 000-18zM15.500 8.500l-2 5-5 2 2-5z', shapes: 'M12 3l4 7H8zM4 14h6v6H4zM17 14a3 3 0 100 6 3 3 0 000-6z', package: 'M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8', rocket: 'M9 15c0-6 4-11 11-11 0 7-5 11-11 11zM9 15l-3-3 3-3h3M9 15l3 3 3-3v-3M6 16c-2 1-2 4-2 4s3 0 4-2', gauge: 'M4 18a9 9 0 1116 0zM12 15l4-5', grid: 'M5 5h2v2H5zM11 5h2v2h-2zM17 5h2v2h-2zM5 11h2v2H5zM11 11h2v2h-2zM17 11h2v2h-2zM5 17h2v2H5zM11 17h2v2h-2zM17 17h2v2h-2z', tree: 'M4 4h8v4H4zM12 10h8v4h-8zM12 17h8v4h-8zM7 8v11h5M7 12h5', plug: 'M9 3v5M15 3v5M6 8h12v3a6 6 0 01-12 0zM12 17v4', help: 'M12 3a9 9 0 100 18 9 9 0 000-18zM9.500 9.500a2.500 2.500 0 113.500 2.300c-.7.400-1 .9-1 1.700M12 16.500v.5', palette: 'M12 3a9 9 0 100 18c2 0 2-1.500 1.500-2.500-.6-1.500.5-2.500 2-2.500H18c2 0 3-2 3-4 0-5-4-9-9-9zM7.500 11v.5M10 7.500V8M14.500 7.500V8M17 11v.5', phone: 'M7 3h10v18H7zM11 18h2', reset: 'M5 8a8 8 0 0114 2M19 5v5h-5M19 16a8 8 0 01-14-2M5 19v-5h5', circle: 'M12 5a7 7 0 100 14 7 7 0 000-14z', book: 'M5 4h12a2 2 0 012 2v14H7a2 2 0 01-2-2zM5 18a2 2 0 012-2h12M9 8h6', swap: 'M4 9h15l-4-4M20 15H5l4 4', cursor: 'M6 4l12 7-5 2-2 5z', chevrons: 'M11 6l-6 6 6 6M18 6l-6 6 6 6', shield: 'M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6z', cloud: 'M7 18a4 4 0 010-8 6 6 0 0111-1 4.500 4.500 0 010 9z', server: 'M4 5h16v6H4zM4 13h16v6H4zM7 8h.5M7 16h.5', plan: 'M6 4h12v16H6zM9 8h6M9 12h6M9 16h3',
@@ -112,9 +196,16 @@ const I = {
   envelope: 'M3 6h18v12H3zM3 7l9 7 9-7', bell: 'M6 16V11a6 6 0 0112 0v5l2 2H4zM10 21h4', flag: 'M5 21V4h13l-3 4 3 4H5', home: 'M4 11l8-7 8 7v9h-5v-6H9v6H4z', info: 'M12 4a8 8 0 100 16 8 8 0 000-16zM12 11v5M12 8v.5', warning: 'M12 4l9 16H3zM12 10v4M12 17v.5', download: 'M12 4v11M7 10l5 5 5-5M4 20h16', upload: 'M12 16V5M7 10l5-5 5 5M4 20h16', link: 'M10 14l4-4M8 11l-2 2a3.5 3.5 0 005 5l2-2M16 13l2-2a3.5 3.5 0 00-5-5l-2 2',
   star: 'M12 4l2.4 5 5.6.7-4 3.900 1 5.600-5-2.700-5 2.700 1-5.600-4-3.900 5.600-.7z', heart: 'M12 20C4 14 3 9 6 6.500c2-1.600 5-.7 6 2 1-2.700 4-3.600 6-2 3 2.500 2 7.500-6 13.500z', refresh: 'M19 8a8 8 0 10 1 6M20 4v5h-5', play: 'M7 5l11 7-11 7z', lock: 'M6 11h12v9H6zM9 11V8a3 3 0 016 0v3', list: 'M8 6h12M8 12h12M8 18h12M4 6h.5M4 12h.5M4 18h.5', table: 'M4 5h16v14H4zM4 10h16M10 10v9', sitemap: 'M9 4h6v4H9zM3 16h6v4H3zM15 16h6v4h-6zM12 8v4M6 16v-4h12v4', bolt: 'M13 3L5 14h6l-1 7 8-11h-6z', 'bar-chart': 'M5 20V11M12 20V5M19 20v-7', comment: 'M4 5h16v11H9l-5 4z', code: 'M8 7l-5 5 5 5M16 7l5 5-5 5', 'shopping-cart': 'M3 5h3l2 10h10l2-7H7M9 20h.5M17 20h.5', truck: 'M3 7h11v9H3zM14 10h4l3 3v3h-7M7 19h.5M17 19h.5', building: 'M6 21V4h12v17M10 8h1M14 8h1M10 12h1M14 12h1M10 16h4v5',
 };
-const ALIAS = { edit: 'pencil', remove: 'times', close: 'times', gear: 'cog', 'check-circle': 'check', 'times-circle': 'times', 'exclamation-triangle': 'warning', 'exclamation-circle': 'info', 'info-circle': 'info', 'question-circle': 'info', 'user-o': 'user', 'envelope-o': 'envelope', 'file-text': 'file', 'file-o': 'file', 'calendar-o': 'calendar', 'clock-o': 'clock', 'external-link': 'external', 'long-arrow-right': 'arrow-right', 'angle-right': 'chevron-right', 'angle-down': 'chevron-down', 'trash-o': 'trash', 'star-o': 'star', comments: 'comment', 'line-chart': 'line-up', 'pie-chart': 'pie' };
+const ALIAS = {
+  'smile-o': 'smile', 'meh-o': 'meh', 'frown-o': 'frown',
+  'file-word-o': 'file-word', 'file-excel-o': 'file-excel', 'file-powerpoint-o': 'file-powerpoint', 'file-image-o': 'file-image', 'file-text-o': 'file-text',
+  'paper-plane-o': 'paper-plane', send: 'paper-plane', 'calendar-check-o': 'calendar-check', 'credit-card-alt': 'credit-card', bank: 'university', usd: 'dollar',
+  'angle-left': 'chevron-left', 'angle-up': 'chevron-up', 'ellipsis-v': 'dots', 'thumbs-up-o': 'thumbs-up', 'thumbs-down-o': 'thumbs-down', 'user-circle-o': 'user-circle',
+  'heart-o': 'heart', 'bell-o': 'bell', 'building-o': 'building', 'comment-o': 'comment', 'circle-o': 'circle', 'floppy-o': 'save',
+  edit: 'pencil', remove: 'times', close: 'times', gear: 'cog', 'check-circle-o': 'check-circle', 'times-circle-o': 'times-circle', 'file-pdf': 'file-pdf-o', 'map-marker-alt': 'map-marker', 'exclamation-triangle': 'warning', 'info-circle': 'info', 'question-circle': 'help', 'user-o': 'user', 'envelope-o': 'envelope', 'file-o': 'file', 'calendar-o': 'calendar', 'clock-o': 'clock', 'external-link': 'external', 'long-arrow-right': 'arrow-right', 'angle-right': 'chevron-right', 'angle-down': 'chevron-down', 'trash-o': 'trash', 'star-o': 'star', comments: 'comment', 'line-chart': 'line-up', 'pie-chart': 'pie' };
 export function icon(name, label) {
-  const p = I[name] || I[ALIAS[name]];
+  const key = String(name).toLowerCase().replace(/^fa-/, '');
+  const p = Object.hasOwn(I, key) ? I[key] : I[ALIAS[key]];
   return h('svg', { class: 'icon', viewBox: '0 0 24 24', ...(label ? { role: 'img', 'aria-label': label } : { 'aria-hidden': 'true' }) }, h('path', { d: p || 'M12 10a2 2 0 100 4 2 2 0 000-4z' }));
 }
 /** Appian names page and action icons by their Font Awesome code. These are the ones Papillon draws. */
@@ -123,7 +214,18 @@ export const pageIcon = code => icon(PAGE_ICONS[code] || 'file');
 
 const dark = c => { const [x, y, z] = [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16)); return .299 * x + .587 * y + .114 * z < 150; };
 /** A site's branding as CSS variables and classes. */
-export function brand(s = {}) { const hex = c => /^#[0-9a-f]{6}$/i.test(c || '') ? c : null, a = hex(s.accentColor); return { vars: { '--accent': a, '--accent-ink': a && (dark(a) ? '#fff' : '#1c1a27') }, cls: [['b', s.buttonShape], ['i', s.inputShape], ['d', s.dialogShape], ['c', s.buttonCase]].filter(x => x[1]).map(([k, v]) => `br-${k}-${v.toLowerCase()}`).join(' '), hex, dark }; }
+export function brand(s = {}) {
+  const hex = c => /^#[0-9a-f]{6}$/i.test(c || '') ? c : null, a = hex(s.accentColor);
+  const vars = { '--accent': a, '--accent-ink': a && (dark(a) ? '#fff' : '#1c1a27') };
+  const classes = [['b', s.buttonShape], ['i', s.inputShape], ['d', s.dialogShape], ['c', s.buttonCase]].filter(x => x[1]).map(([k, v]) => `br-${k}-${v.toLowerCase()}`);
+  const p = s.cssProfile;
+  for (const key of ['font', 'size', 'headingWeight', 'labelWeight', 'headingColor', 'labelColor', 'helpColor', 'linkColor']) {
+    if (!p?.[key]) continue;
+    vars['--profile-' + key] = p[key];
+    classes.push('pf-' + key);
+  }
+  return { vars, cls: classes.join(' '), hex, dark };
+}
 
 // Routing
 export function go(path, replace) { if (!canLeave()) return; history[replace ? 'replaceState' : 'pushState']({}, '', path); route(); }
@@ -135,43 +237,114 @@ export const link = (path, ...kids) => h('a', { href: path, onclick: e => { if (
 addEventListener('popstate', () => { guard = null; route(); });
 addEventListener('beforeunload', e => { if (guard?.()) e.preventDefault(); });
 
-export function mount(el, title) { guard = null; $('#app').replaceChildren(...[el].flat()); document.title = title ? `${title} · Papillon` : 'Papillon'; scrollTo(0, 0); }
+export function mount(el, title) {
+  const favicon = $('link[rel=icon]');
+  if (favicon && favicon.getAttribute('href') !== '/papillon/suite/static/logo.svg') favicon.href = '/papillon/suite/static/logo.svg';
+  guard = null; $('#app').style.backgroundColor = ''; $('#app').replaceChildren(...[el].flat()); document.title = title ? `${title} · Papillon` : 'Papillon'; scrollTo(0, 0); }
 /** Papillon's own top bar, used outside sites. */
 export const ICONS = () => Object.keys(I);
-export function shell(active, body, title, cls = '') {
+function environment(b) {
+  const { vars, hex, dark } = brand(b), bar = hex(b.headerBackgroundColor);
+  return { ...vars, '--env-bg': hex(b.backgroundColor), '--env-bar': bar, '--env-ink': bar && (dark(bar) ? '#fff' : '#1c1a27'), '--wing': hex(b.accentColor) };
+}
+export function environmentLogo(b) {
+  return b.logoHash ? '/papillon/suite/api/branding/logo/' + encodeURIComponent(b.logoHash) : '/papillon/suite/static/logo.svg';
+}
+export function shell(active, body, title, cls = '', b = {}) {
   const u = session.user;
   const tab = (p, l, k) => { const a = link(p, l); if (active === k) a.setAttribute('aria-current', 'page'); return a; };
-  mount([h('header', { class: 'top' }, h('a', { class: 'brand', href: '/papillon/suite/', onclick: e => { e.preventDefault(); go('/papillon/suite/'); } }, h('img', { src: '/papillon/suite/static/logo.svg', alt: '' }), 'Papillon'),
+  const style = environment(b);
+  mount([h('header', { class: 'top' + (style['--env-bar'] ? ' branded' : ''), style }, h('a', { class: 'brand', href: '/papillon/suite/', onclick: e => { e.preventDefault(); go('/papillon/suite/'); } }, h('img', { src: environmentLogo(b), alt: '' }), b.name || 'Papillon'),
     h('nav', { 'aria-label': 'Main' }, tab('/papillon/suite/', 'Home', 'home'), tab('/papillon/suite/news', 'News', 'news'), u.role !== 'user' && tab('/papillon/suite/design', 'Designer', 'design'), u.role === 'admin' && tab('/papillon/suite/admin', 'Admin console', 'admin')), account()),
-  h('main', { class: cls }, body)], title);
+  h('main', { class: cls, style }, body)], title);
+  if (b.name) document.title = title + ' · ' + b.name;
+  $('#app').style.backgroundColor = style['--env-bg'] || '';
 }
 const initials = n => n.split(/\s+/).filter(Boolean).map(w => w[0]).slice(0, 2).join('').toUpperCase();
-export function account() {
+export function account(options = {}) {
   const u = session.user;
-  return h('details', { class: 'menu' }, h('summary', { title: u.name }, h('span', { class: 'avatar me', 'aria-hidden': 'true' }, initials(u.name || u.username)), h('span', { class: 'sr' }, 'Your account: ', u.name)), h('div', { class: 'menu-list' }, h('div', { class: 'who' }, h('strong', {}, u.name), h('span', { class: 'muted' }, u.username)), h('button', { type: 'button', onclick: () => {
+  return h('details', { class: 'menu' }, h('summary', { title: u.name }, h('span', { class: 'avatar me', 'aria-hidden': 'true' }, initials(u.name || u.username)), h('span', { class: 'sr' }, 'Your account: ', u.name)), h('div', { class: 'menu-list' }, h('div', { class: 'who' }, h('strong', {}, u.name), h('span', { class: 'muted' }, u.username)),
+    options.homeLink && link('/papillon/suite/', 'Home'),
+    options.showProfile && h('button', { type: 'button', onclick: () => dialog('Profile', [h('strong', {}, u.name), h('p', {}, u.username), h('p', {}, u.locale || 'Default language')]) }, 'Profile'),
+    options.showSettings !== false && h('button', { type: 'button', onclick: () => {
     const locale = input(u.locale, { placeholder: 'fr_CA' });
     dialog('Language', field('Locale', locale, 'Leave blank to use each translation set’s default.'), [['Cancel', () => {}], ['Save', async () => {
       await api('POST', 'locale', { locale: locale.value.trim() }); u.locale = locale.value.trim(); toast('Language saved');
     }, 'primary']]);
-  } }, 'Language'), h('button', { type: 'button', onclick: () => passwordBox() }, 'Change password'), h('button', { type: 'button', onclick: act(async () => { if (!canLeave()) return; guard = null; const r = await api('POST', 'logout'); session.user = null; session.csrf = null; if (r.redirect) location.href = r.redirect; else go('/papillon/suite/'); }) }, 'Sign out')));
+  } }, 'Language'),
+    options.showSettings !== false && h('button', { type: 'button', onclick: () => {
+      const z = zonePicker(u.zone_override);
+      dialog('Time zone', field('Time zone', z, 'Currently ' + timeZone()), [['Cancel', () => {}], ['Save', async () => {
+        if (!canLeave()) return false;
+        await api('POST', 'zone', { zone: z.value }); guard = null; location.reload();
+      }, 'primary']]);
+    } }, 'Time zone'),
+    options.showSettings !== false && session.oauth && h('button', { type: 'button', onclick: act(async () => {
+      const systems = await api('GET', 'oauth');
+      const panel = dialog('Connected systems', table(['System', 'Provider', 'Access'], systems.map(x => [x.name, x.provider,
+        btn(x.connected ? 'Disconnect' : 'Connect', async () => {
+          const path = 'oauth/' + encodeURIComponent(x.id);
+          if (x.connected) { await api('DELETE', path); panel.close(); toast('Disconnected'); return; }
+          if (canLeave()) location.assign((await api('POST', path, {})).url);
+        })]), 'No systems available to connect.'));
+    }) }, 'Connected systems'), h('button', { type: 'button', onclick: act(async () => {
+    const enabled = h('input', { type: 'checkbox', checked: (await api('GET', 'task-email')).enabled });
+    dialog('Task emails', h('label', { class: 'one' }, enabled, 'Email me when I get a task'), [['Cancel', () => {}], ['Save', async () => {
+      await api('POST', 'task-email', { enabled: enabled.checked }); toast('Task email preference saved');
+    }, 'primary']]);
+  }) }, 'Task emails'), options.showSettings !== false && h('button', { type: 'button', onclick: () => passwordBox() }, 'Change password'), options.showSettings !== false && session.twoStep && h('button', { type: 'button', onclick: setup }, 'Two-step sign-in'), h('button', { type: 'button', onclick: act(async () => {
+    if (!await confirmBox('Sign out of other devices?', 'Only this browser session will stay signed in to Papillon.', 'Sign out others')) return;
+    await api('POST', 'logout/others'); toast('Signed out of other devices');
+  }) }, 'Sign out of other devices'), h('button', { type: 'button', onclick: act(async () => { if (!canLeave()) return; guard = null; const r = await api('POST', 'logout'); session.user = null; session.csrf = null; if (r.redirect) location.href = r.redirect; else go('/papillon/suite/'); }) }, 'Sign out')));
 }
 document.addEventListener('click', e => document.querySelectorAll('details.menu[open]').forEach(d => { if (!d.contains(e.target) || e.target.closest('.menu-list')) d.open = false; }));
 
 function passwordForm(done) {
   const o = input('', { type: 'password', autocomplete: 'current-password', required: true }), p = input('', { type: 'password', autocomplete: 'new-password', required: true, minlength: 10 }), err = h('p', { class: 'error', role: 'alert' });
-  return h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { await api('POST', 'password', { old: o.value, new: p.value }); await done(); } catch (x) { err.textContent = x.message; } } }, field('Current password', o), field('New password', p, 'At least 10 characters'), err, h('button', { class: 'btn primary' }, 'Change password'));
+  return h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { await api('POST', 'password', { old: o.value, new: p.value }); await done(); } catch (x) { err.textContent = x.message; } } }, field('Current password', o), field('New password', p, 'Avoid common passwords and your username.'), err, h('button', { class: 'btn primary' }, 'Change password'));
 }
 function passwordBox() { const d = dialog('Change password', passwordForm(() => { d.close(); toast('Password changed. Other devices were signed out'); })); }
+function setup() {
+  const p = input('', { type: 'password', autocomplete: 'current-password' });
+  dialog('Two-step sign-in', [h('p', {}, 'Use an authenticator app with your Papillon password. Setup signs out other devices.'), field('Current password', p)], [
+    ['Cancel', () => {}], ['Set up', () => authenticate({ username: session.user.username, password: p.value, enroll: true }), 'primary']
+  ]);
+}
+async function authenticate(credentials) {
+  const finish = async ({ user, csrf, recovery }) => {
+    Object.assign(session, { user, csrf });
+    if (recovery?.length) {
+      const d = dialog('Save your recovery codes', [h('p', {}, 'Keep these somewhere safe. Each works once and won’t be shown again.'), h('pre', {}, recovery.join('\n'))], [['Done', () => {}]]);
+      d.el.addEventListener('close', () => start(), { once: true });
+    } else await start();
+  };
+  const r = await api('POST', 'login', credentials);
+  if (!r.challenge) return finish(r);
+  if (credentials.enroll && !r.seed) return toast('Already set up. Contact an administrator to reset it.');
+  const code = input('', { autocomplete: 'one-time-code', required: true }), err = h('p', { class: 'error', role: 'alert' });
+  const d = dialog('Two-step sign-in', h('form', { onsubmit: async e => {
+    e.preventDefault();
+    try {
+      const result = await api('POST', 'login', { ...credentials, code: code.value });
+      if (!result.challenge) { d.close(); await finish(result); }
+    } catch (x) { err.textContent = x.message; code.select(); }
+  } }, r.seed && [h('p', {}, 'Scan this QR code or enter the key in your authenticator app.'),
+    h('img', { src: 'data:image/svg+xml;base64,' + r.qr, width: 240, alt: 'Authenticator QR code' }), h('p', {}, h('code', {}, r.seed))],
+    field(r.seed ? 'Authenticator code' : 'Authenticator or recovery code', code), err, h('button', { class: 'btn primary' }, 'Verify')));
+  code.focus();
+}
 async function signIn() {
   // Single sign-on buttons first. ?signin=native always shows the password form, as in Appian
-  let o = { providers: [], passwords: true }; try { o = await api('GET', 'login/options'); } catch { /* show the form */ }
+  const [o, b] = await Promise.all([api('GET', 'login/options').catch(() => ({ providers: [], passwords: true })), api('GET', 'branding').catch(() => ({}))]);
+  const style = environment(b);
   const q = new URLSearchParams(location.search), native = q.get('signin') === 'native', problem = q.get('signin-error'); q.delete('signin-error');
   const back = location.pathname + (q.size ? '?' + q : ''), form = native || o.passwords || !o.providers.length;
   if (problem) history.replaceState({}, '', back);
   const u = input('', { autocomplete: 'username', required: true, autofocus: true }), p = input('', { type: 'password', autocomplete: 'current-password', required: true }), err = h('p', { class: 'error', role: 'alert' }, problem || '');
-  const sso = o.providers.map(x => h('a', { class: 'btn wide' + (form ? '' : ' primary'), href: `/papillon/suite/auth/oidc/${encodeURIComponent(x.id)}?back=${encodeURIComponent(back)}` }, 'Sign in with ' + x.name));
-  mount(h('main', { class: 'signin' }, h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { const r = await api('POST', 'login', { username: u.value, password: p.value }); Object.assign(session, r); await start(); } catch (x) { err.textContent = x.message; p.value = ''; p.focus(); } } },
-    h('img', { src: '/papillon/suite/static/logo.svg', alt: '', width: 56 }), h('h1', {}, 'Papillon'), sso, sso.length > 0 && form && h('p', { class: 'muted or' }, 'or'), form && [field('Username', u), field('Password', p)], err, form && h('button', { class: 'btn primary wide' }, 'Sign in'))), 'Sign in');
+  const sso = o.providers.map(x => h('a', { class: 'btn wide' + (form ? '' : ' primary'), href: `/papillon/suite/auth/${x.kind}/${encodeURIComponent(x.id)}?back=${encodeURIComponent(back)}` }, 'Sign in with ' + x.name));
+  mount(h('main', { class: 'signin' + (style['--env-bg'] ? ' branded' : ''), style }, h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { await authenticate({ username: u.value, password: p.value }); } catch (x) { err.textContent = x.message; p.value = ''; p.focus(); } } },
+    h('img', { src: environmentLogo(b), alt: '', height: 56 }), h('h1', {}, b.name || 'Papillon'), sso, sso.length > 0 && form && h('p', { class: 'muted or' }, 'or'), form && [field('Username', u), field('Password', p)], err, form && h('button', { class: 'btn primary wide' }, 'Sign in'))), 'Sign in');
+  if (b.name) document.title = 'Sign in · ' + b.name;
   if (form) u.focus();
 }
 
@@ -192,6 +365,7 @@ export async function route() {
 }
 async function start() {
   // Portals are public: no one signs in
+  session.portalZone = null;
   if (location.pathname.startsWith('/papillon/suite/portal/')) return (await import('./run.js')).portal();
   try { Object.assign(session, await api('GET', 'me')); } catch (e) { if (e.code !== 401) toast(e.message, true); session.user = null; } await route(); }
 start();

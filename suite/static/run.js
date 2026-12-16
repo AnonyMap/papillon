@@ -1,6 +1,6 @@
 // Where people use apps: home, sites, records, tasks and start forms.
-import { h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
-import { runScreen } from './render.js';
+import { timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
+import { plain, runScreen, eventHistory } from './render.js';
 
 let live = null;
 const enc = encodeURIComponent;
@@ -13,54 +13,121 @@ export async function open(seg) {
   if (a === 'tasks' && r[0]) return lone({ kind: 'task', id: +r[0] }, 'home', 'Task finished');
   if (a === 'start' && r[0]) return lone({ kind: 'start', model: r[0] }, 'home', 'Started');
   if (a === 'records' && r[1]) return record(r, null);
+  if (a === 'records' && r[0]) return lone({ kind: 'recordList', type: r[0] }, 'home', 'Done');
   return home();
 }
-const taskList = t => t.length ? h('div', { class: 'scroll' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, ['Task', 'From', 'Waiting since', ...(t.some(x => x.deadline) ? ['Due'] : [])].map(x => h('th', { scope: 'col' }, x)))), h('tbody', {}, t.map(x => h('tr', {}, h('td', {}, link('/papillon/suite/tasks/' + x.id, x.name)), h('td', {}, x.process), h('td', {}, ago(x.at)), t.some(y => y.deadline) && h('td', {}, x.deadline ? h('span', { class: new Date(x.deadline) < new Date() ? 'overdue' : '', title: new Date(x.deadline).toLocaleString() }, new Date(x.deadline) < new Date() ? 'Overdue' : new Date(x.deadline).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })) : '–')))))) : h('p', { class: 'muted' }, 'Nothing is waiting for you.');
+const taskList = t => t.length ? h('div', { class: 'scroll' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, ['Task', 'From', 'Waiting since', ...(t.some(x => x.deadline) ? ['Due'] : [])].map(x => h('th', { scope: 'col' }, x)))), h('tbody', {}, t.map(x => h('tr', {}, h('td', {}, link('/papillon/suite/tasks/' + x.id, x.name)), h('td', {}, x.process), h('td', {}, ago(x.at)), t.some(y => y.deadline) && h('td', {}, x.deadline ? h('span', { class: new Date(x.deadline) < new Date() ? 'overdue' : '', title: new Date(x.deadline).toLocaleString(undefined, { timeZone: timeZone() }) }, new Date(x.deadline) < new Date() ? 'Overdue' : new Date(x.deadline).toLocaleString(undefined, { timeZone: timeZone(), dateStyle: 'medium', timeStyle: 'short' })) : '–')))))) : h('p', { class: 'muted' }, 'Nothing is waiting for you.');
 async function home() {
   const d = await api('GET', 'home');
   shell('home', [h('div', { class: 'head' }, h('h1', {}, 'Home')),
+    d.mentions.map(m => h('div', { class: 'row block' }, link('/papillon/suite/news?entry=' + m.entry, 'You were mentioned in ' + m.feed),
+      btn('Dismiss', async ev => { await api('POST', 'mentions/' + m.id + '/dismiss', {}); ev.target.closest('.block').remove(); }, 'small'))),
     h('section', { class: 'block' }, h('h2', {}, `Your tasks${d.tasks.length ? ` (${d.tasks.length})` : ''}`), taskList(d.tasks)),
     d.reports.length > 0 && h('section', { class: 'block' }, h('h2', {}, 'Reports'), h('div', { class: 'apps' }, d.reports.map(s => { const a = link('/papillon/suite/reports/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; }))),
-    h('section', { class: 'block' }, h('h2', {}, 'Apps'), d.sites.length ? h('div', { class: 'apps' }, d.sites.map(s => { const a = link('/papillon/suite/sites/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; })) : h('p', { class: 'muted' }, session.user.role === 'user' ? 'You don’t have access to any apps yet. Ask an administrator.' : 'No sites yet. Build or import an application in Designer.'))], 'Home');
+    h('section', { class: 'block' }, h('h2', {}, 'Apps'), d.sites.length ? h('div', { class: 'apps' }, d.sites.map(s => { const a = link('/papillon/suite/sites/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; })) : h('p', { class: 'muted' }, session.user.role === 'user' ? 'You don’t have access to any apps yet. Ask an administrator.' : 'No sites yet. Build or import an application in Designer.'))], 'Home', '', d.branding);
 }
 /** A public portal page. No one signs in: it runs as the portal's service account. */
 export async function portal() {
-  const [, , , stub, page] = location.pathname.split('/').map(decodeURIComponent);
-  const call = async (method, path, body) => {
-    const r = await fetch(`/papillon/suite/portal-api/${enc(stub)}${path}`, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body && JSON.stringify(body) });
+  const [, , , stub, page, ...rest] = location.pathname.split('/');
+  const call = async (method, path, body, screen) => {
+    const r = await fetch(`/papillon/suite/portal-api/${enc(stub)}${path}`, { method, headers: screen ? { 'x-portal-screen': screen } : body ? { 'content-type': 'application/json' } : {}, body: screen ? body : body && JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw Object.assign(new Error(j.error || 'This page isn’t available'), { code: r.status });
     return j;
   };
   const oops = m => mount(h('main', { class: 'portal' }, h('div', { class: 'oops' }, h('h1', {}, 'This page isn’t available'), h('p', {}, m))), 'Portal');
   let info; try { info = await call('GET', ''); } catch (e) { return oops(e.message); }
-  const me = info.pages.find(p => p.url === page) || info.pages[0];
-  if (!me) return oops('This portal has no pages yet.');
-  const box = h('div', { class: 'screen' });
-  mount([h('header', { class: 'top portal-top' }, h('span', { class: 'brand' }, info.name), info.pages.length > 1 && h('nav', { 'aria-label': 'Pages' }, info.pages.map(p => { const a = h('a', { href: `/papillon/suite/portal/${enc(stub)}/${enc(p.url)}` }, p.name); if (p === me) a.setAttribute('aria-current', 'page'); return a; }))),
-    h('main', { class: 'portal' }, box)], `${me.name} · ${info.name}`);
-  try { const o = await call('POST', '/screen', { page: me.url }); runScreen(box, o, { event: b => call('POST', '/event', b), go: () => toast('Links to other pages aren’t available here', true), done: () => toast('Done') }); }
-  catch (e) { oops(e.message); }
+  const me = page ? info.pages.find(p => p.url === page) : info.pages[0];
+  if (!me || rest.some(Boolean)) return oops(info.pages.length ? 'There is no page at this address.' : 'This portal has no pages yet.');
+  const base = '/papillon/suite/portal/' + enc(stub), box = h('div', { class: 'screen' });
+  const query = (p, params) => {
+    const q = new URLSearchParams();
+    for (const k of p.parameters || []) {
+      const value = params instanceof URLSearchParams ? params.get(k) : Object.hasOwn(params, k) ? plain(params[k]) : null;
+      if (value != null) q.set(k, String(value));
+    }
+    return q.size ? '?' + q : '';
+  };
+  const href = (p, params = {}) => base + '/' + enc(p.url) + query(p, params);
+  const portalPage = (key, params) => {
+    const dest = info.pages.find(p => p.url === key) || info.pages.find(p => p.name === key);
+    return dest && href(dest, params);
+  };
+  const pages = info.pages.filter(p => !p.hidden);
+  const { vars, cls, hex, dark } = brand(info), bar = hex(info.headerBackgroundColor);
+  const logo = /^https:\/\//.test(info.logoUrl) && h('img', { src: info.logoUrl, alt: '', referrerpolicy: 'no-referrer' });
+  mount(h('div', { class: 'portal-root ' + cls, style: { ...vars, backgroundColor: hex(info.backgroundColor) } },
+    h('header', { class: 'top portal-top' + (bar ? ' branded' : ''), style: { '--env-bar': bar, '--env-ink': bar && (dark(bar) ? '#fff' : '#1c1a27') } },
+      h('a', { class: 'brand', href: base }, logo, info.name),
+      pages.length > 0 && info.pages.length > 1 && h('nav', { 'aria-label': 'Pages' }, pages.map(p =>
+        h('a', { href: href(p), 'aria-current': p === me ? 'page' : null }, p.name)))),
+    h('main', { class: 'portal' + (me.fullWidth ? ' full' : '') }, box)), me.name);
+  document.title = me.name + ' · ' + info.name;
+  try {
+    let captcha;
+    if (info.captchaSite) {
+      const widget = h('div', {});
+      fill(box, widget);
+      captcha = await new Promise((resolve, reject) => {
+        window.portalChallenge = () => window.hcaptcha.render(widget, { sitekey: info.captchaSite, callback: resolve });
+        const script = h('script', { src: 'https://js.hcaptcha.com/1/api.js?render=explicit&onload=portalChallenge',
+          onerror: () => reject(new Error('Could not load hCaptcha. Reload to try again.')) });
+        document.head.append(script);
+      });
+    }
+    const o = await call('POST', '/screen' + query(me, new URLSearchParams(location.search)), { page: me.url, captcha });
+    const upload = info.uploads && (async files => {
+      const uploaded = [];
+      for (const file of files.getAll('file')) {
+        const part = new FormData();
+        part.append('file', file);
+        uploaded.push(...await call('POST', '/upload', part, o.screen));
+      }
+      return uploaded;
+    });
+    session.portalZone = o.zone;
+    live?.stop();
+    live = runScreen(box, o, { event: b => call('POST', '/event', b), go: { portalPage, upload }, done: () => toast('Done') });
+  } catch (e) { oops(e.message); }
 }
-/** News: what processes post to feeds, newest first, with comments. */
-async function news() {
+async function news(record = null, panel = null) {
+  const query = new URLSearchParams(location.search), target = !record && query.get('entry');
+  const prompt = h('p', { class: 'muted', hidden: true }, 'Choose a feed to write a post.');
+  const message = h('textarea', { rows: 3, maxlength: 10000, placeholder: 'Write a post. Mention someone with @username', 'aria-label': 'New post' });
+  const send = h('button', { class: 'btn primary', type: 'submit' }, 'Post');
+  const composer = h('form', { class: 'block', hidden: true, onsubmit: async ev => {
+    ev.preventDefault();
+    if (!feed || !message.value.trim() || send.disabled) return;
+    send.disabled = true;
+    try {
+      await api('POST', 'news', { feed, message: message.value, tags: record ? [{ recordType: record.type, identifier: record.id }] : [] });
+      message.value = '';
+      await load(true);
+    } catch (e) { toast(e.message, true); } finally { send.disabled = false; }
+  } }, message, send);
   const pickF = h('select', { 'aria-label': 'Feed' }), list = h('div', { class: 'news' }), more = h('div', {});
-  let feed = new URLSearchParams(location.search).get('feed') || '', last = null;
+  let feed = record ? '' : query.get('feed') || '', last = null, revision = 0;
   const entry = e => { const c = h('textarea', { rows: 1, placeholder: 'Write a comment', 'aria-label': 'Comment on this entry' });
-    return h('article', { class: 'block entry' }, h('div', { class: 'row muted' }, h('strong', {}, e.author), h('span', {}, '·'), h('span', {}, e.feed), h('span', { class: 'grow' }), h('time', { datetime: e.at, title: new Date(e.at).toLocaleString() }, ago(e.at))),
+    return h('article', { class: 'block entry' }, h('div', { class: 'row muted' }, h('strong', {}, e.author), h('span', {}, '·'), h('span', {}, e.feed), h('span', { class: 'grow' }), h('time', { datetime: e.at, title: new Date(e.at).toLocaleString(undefined, { timeZone: timeZone() }) }, ago(e.at))),
       h('p', { class: 'msg' }, e.message),
+      e.tags.map(t => link('/papillon/suite/records/' + enc(t.recordType) + '/' + enc(t.identifier), 'Record ' + t.identifier)),
       e.comments.length > 0 && h('ul', { class: 'comments' }, e.comments.map(x => h('li', {}, h('strong', {}, x.author), ' ', x.message, ' ', h('span', { class: 'muted' }, ago(x.at))))),
       h('form', { class: 'row', onsubmit: async ev => { ev.preventDefault(); if (!c.value.trim()) return; try { await api('POST', `news/${e.id}/comments`, { message: c.value }); toast('Comment added'); await load(true); } catch (x) { toast(x.message, true); } } }, c, h('button', { type: 'submit', class: 'btn small' }, 'Comment'))); };
   const load = async (fresh) => {
     if (fresh) last = null;
-    const d = await api('GET', 'news?' + new URLSearchParams({ ...(feed && { feed }), ...(last && { before: last }) }));
+    const current = ++revision;
+    const d = await api('GET', 'news?' + new URLSearchParams({ ...record, ...(target && { entry: target }), ...(feed && { feed }), ...(last && { before: last }) }));
+    if (revision !== current) return;
+    prompt.hidden = !!feed || !d.feeds.length;
+    composer.hidden = !feed || !d.feeds.some(f => f.uuid === feed);
     if (!last) fill(pickF, h('option', { value: '' }, 'All feeds'), d.feeds.map(f => h('option', { value: f.uuid, selected: f.uuid === feed }, f.name)));
     const items = d.entries.map(entry);
-    if (fresh || !last) fill(list, items.length ? items : h('p', { class: 'muted' }, 'Nothing here yet. Processes post news to feeds as work happens.')); else list.append(...items);
-    last = d.entries.at(-1)?.id || last; fill(more, d.more && d.entries.length > 0 && btn('Show older', () => load(false), 'small'));
+    if (fresh || !last) fill(list, items.length ? items : h('p', { class: 'muted' }, 'No posts here.')); else list.append(...items);
+    last = d.next; fill(more, d.more && btn('Show older', () => load(false), 'small'));
   };
-  pickF.onchange = () => { feed = pickF.value; history.replaceState({}, '', '/papillon/suite/news' + (feed ? '?feed=' + enc(feed) : '')); load(true); };
-  shell('news', [h('div', { class: 'head row' }, h('h1', { class: 'grow' }, 'News'), pickF), list, more], 'News');
+  pickF.onchange = () => { feed = pickF.value; if (!record) history.replaceState({}, '', '/papillon/suite/news' + (feed ? '?feed=' + enc(feed) : '')); load(true); };
+  const body = [h('div', { class: 'head row' }, h(record ? 'h2' : 'h1', { class: 'grow' }, 'News'), target ? link('/papillon/suite/news', 'All news') : pickF), !target && prompt, !target && composer, list, more];
+  if (panel) fill(panel, body); else shell('news', body, 'News');
   await load(true);
 }
 /** Links inside a screen, relative to the site it runs in. */
@@ -68,7 +135,19 @@ const nav = (base, extra = {}) => ({ to: go, recordPath: (t, id) => `${base}/rec
 async function lone(src, active, done) {
   const box = h('div', { class: 'screen' });
   const o = await api('POST', 'screen', src);
-  shell(active, box, o.title);
+  const change = async (action, username) => {
+    await api('POST', 'tasks/' + src.id + '/' + action, { username });
+    go(action === 'accept' ? location.pathname : '/papillon/suite/', true);
+  };
+  const reassign = () => {
+    const user = h('input', { autofocus: true });
+    dialog('Reassign task', h('label', {}, 'Username', user), [['Cancel', () => {}], ['Reassign', () => change('reassign', user.value), 'primary']]);
+  };
+  const actions = o.task && h('div', { class: 'head' }, h('h1', {}, o.title),
+    o.task.shared && btn('Accept task', () => change('accept')),
+    o.task.reassign && btn('Reassign', reassign),
+    o.task.return && btn('Return to group', () => change('return')));
+  shell(active, [actions, box], o.title);
   live = runScreen(box, o, { go: nav('/papillon/suite/records'), done: () => { toast(done); go('/papillon/suite/'); } });
 }
 function actionBar(list, src, after) {
@@ -82,10 +161,18 @@ async function record([type, id, view], base) {
   const b = base || '/papillon/suite/records', key = /^\d+$/.test(id) ? +id : id, box = h('div', { class: 'screen' });
   const o = await api('POST', 'screen', { kind: 'record', type, id: key, view });
   const vs = o.record.views, here = `${base ? base + '/record' : b}/${enc(type)}/${enc(id)}`;
+  const history = h('section', {}), update = record => {
+    history.hidden = !record.history;
+    fill(history, record.history && h('h2', {}, 'History'), record.history && eventHistory(record.history));
+  };
+  update(o.record);
+  const panel = h('div', {}), discussion = h('details', { ontoggle: () => {
+    if (discussion.open && !panel.children.length) news({ type, id }, panel).catch(e => fill(panel, e.message));
+  } }, h('summary', {}, 'News'), panel);
   const body = [h('div', { class: 'head' }, h('h1', {}, o.title), actionBar(o.record.actions, { recordType: type, id: key }, () => go(location.pathname, true))),
-    vs.length > 1 && h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, vs.map((v, i) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view ? v.url === view : !i), onclick: () => go(`${here}/${enc(v.url)}`) }, v.name)))), box];
+    vs.length > 1 && h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, vs.map((v, i) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view ? v.url === view : !i), onclick: () => go(`${here}/${enc(v.url)}`) }, v.name)))), box, history, discussion];
   if (!base) shell('home', body, o.title);
-  live = runScreen(box, o, { go: nav(b), done: () => {} });
+  live = runScreen(box, o, { go: nav(b), record: update, done: () => {} });
   return { body, title: o.title };
 }
 /**
@@ -94,27 +181,48 @@ async function record([type, id, view], base) {
  */
 export function siteFrame(s, o, body) {
   const { hex, dark } = brand(), st = s.style, side = st.layout === 'SIDEBAR', look = side ? 'side' : { STYLE2: 'mercury', STYLE3: 'oxygen' }[st.nav] || 'helium', bg = hex(st.headerBackgroundColor) || { side: '#2a3445', mercury: '#0f203a', oxygen: '#343a40', helium: '#46708c' }[look], on = hex(st.selectedColor) || (look === 'helium' ? '#ffffff' : '#1d659c'), own = s.logo && !/^SYSTEM_/.test(s.logo);
-  const item = p => { const here = p.url === o.page, a = o.href ? h('a', { href: o.href(p.url), title: p.name }) : link(`${o.base}/page/${enc(p.url)}`); fill2(a, p.icon && pageIcon(p.icon), h('span', {}, p.name)); if (here) a.setAttribute('aria-current', 'page'); return a; };
-  const group = p => { const here = p.children.some(c => c.url === o.page), b = h('button', { type: 'button', 'aria-haspopup': side ? null : 'menu', 'aria-expanded': side ? String(here) : null, class: here ? 'here' : '', onclick: () => { if (!side) return popMenu(b, p.children.map(c => [null, c.name, () => go(`${o.base}/page/${enc(c.url)}`)])); const v = sub.hidden; sub.hidden = !v; b.setAttribute('aria-expanded', String(v)); } }, p.icon && pageIcon(p.icon), h('span', {}, p.name), icon('chevron-down')), sub = side && h('div', { class: 'sub-pages', hidden: !here }, p.children.map(item)); return [b, sub]; };
+  const title = p => st.pageCase === 'UPPERCASE' ? p.name.toUpperCase() : p.name;
+  const item = p => { const here = p.url === o.page, a = o.href ? h('a', { href: o.href(p.url), title: p.name }) : link(`${o.base}/page/${enc(p.url)}`); fill2(a, p.icon && pageIcon(p.icon), h('span', {}, title(p))); if (here) a.setAttribute('aria-current', 'page'); return a; };
+  const contains = p => p.children ? p.children.some(contains) : p.url === o.page;
+  const group = p => {
+    const here = contains(p);
+    // Keep the menu at the header button so deep groups fit on narrow screens.
+    const menu = (current, parents) => popMenu(b, [
+      ...(parents.length ? [['arrow-left', 'Back to ' + title(parents.at(-1)), () => menu(parents.at(-1), parents.slice(0, -1))], null] : []),
+      ...current.children.map(c => c.children ? ['folder', title(c), () => menu(c, [...parents, current])]
+        : [contains(c) ? 'check' : null, title(c), () => go(o.base + '/page/' + enc(c.url))])
+    ]);
+    const b = h('button', { type: 'button', 'aria-haspopup': side ? null : 'menu', 'aria-expanded': side ? String(here) : null,
+      class: here ? 'here' : '', onclick: () => {
+        if (!side) return menu(p, []);
+        sub.hidden = !sub.hidden;
+        b.setAttribute('aria-expanded', String(!sub.hidden));
+      } }, p.icon && pageIcon(p.icon), h('span', {}, title(p)), icon('chevron-down'));
+    const sub = side && h('div', { class: 'sub-pages', hidden: !here }, p.children.map(child => child.children ? group(child) : item(child)));
+    return [b, sub];
+  };
   const logo = h('img', { src: own ? '/papillon/suite/api/documents/' + enc(s.logo) : '/papillon/suite/static/logo.svg', alt: s.showName ? '' : s.name }), home = o.href ? h('a', { href: '#', class: 'site-logo' }) : link(o.base, ''); home.className = 'site-logo'; fill2(home, logo, s.showName && h('strong', {}, s.name));
-  return h('div', { class: `site s-${look}${dark(bg) ? '' : ' light'}`, style: { '--bar': bg, '--bar-ink': dark(bg) ? '#fff' : '#1c1a27', '--sel': on, '--sel-ink': dark(on) ? '#fff' : '#1c1a27' } }, h('header', { class: 'site-bar' }, home, h('nav', { 'aria-label': 'Pages' }, s.pages.map(p => p.children ? group(p) : item(p))), h('div', { class: 'site-end' }, s.tasks != null && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Tasks: ${s.tasks}`, title: 'Tasks', onclick: o.tasks }, icon('check'), s.tasks > 0 && h('span', { class: 'badge' }, s.tasks)), o.me)), h('div', { class: 'site-body' }, body));
+  return h('div', { class: `site s-${look}${dark(bg) ? '' : ' light'}`, style: { backgroundColor: hex(st.pageBackground), '--loading': hex(st.loadingColor), '--bar': bg, '--bar-ink': dark(bg) ? '#fff' : '#1c1a27', '--sel': on, '--sel-ink': dark(on) ? '#fff' : '#1c1a27' } }, h('header', { class: 'site-bar' }, home, h('nav', { 'aria-label': 'Pages' }, s.pages.map(p => p.children ? group(p) : item(p))), h('div', { class: 'site-end' }, s.tasks != null && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Tasks: ${s.tasks}`, title: 'Tasks', onclick: o.tasks }, icon('check'), s.tasks > 0 && h('span', { class: 'badge' }, s.tasks)), o.me)), h('div', { class: 'site-body' }, body));
 }
 const fill2 = (e, ...k) => e.replaceChildren(...k.flat().filter(Boolean));
 async function site([stub, ...r]) {
-  const s = await api('GET', 'site/' + enc(stub)), base = '/papillon/suite/sites/' + enc(stub), flat = s.pages.flatMap(p => p.children || [p]), me = flat.find(p => p.url === r[1]);
+  const s = await api('GET', 'site/' + enc(stub)), base = '/papillon/suite/sites/' + enc(stub), leaves = pages => pages.flatMap(p => p.children ? leaves(p.children) : [p]);
+  const flat = leaves(s.pages), all = flat.concat(s.unlisted || []), me = all.find(p => p.url === r[1]);
   if (r[0] !== 'page' && flat[0]) return go(`${base}/page/${enc(flat[0].url)}`, true);
   const page = r[0] === 'page' ? r[1] : null; let body, title = s.name;
   const at = `${base}/page/${enc(page ?? '')}`;
   if (!page) body = h('p', { class: 'empty' }, 'This site has no pages you can see.');
+  else if (!me) body = h('p', { class: 'empty' }, 'This page isn’t available.');
   else if (r[2] === 'record') ({ body, title } = await record(r.slice(3), at));
   else {
-    const box = h('div', { class: 'screen' }), o = await api('POST', 'screen', { kind: 'page', site: stub, page });
+    const box = h('div', { class: 'screen' }), o = await api('POST', 'screen', { kind: 'page', site: stub, page, params: Object.fromEntries(new URLSearchParams(location.search)) });
     title = o.title;
     const bar = o.record && actionBar(o.record.actions, { recordType: o.record.type }, () => go(at, true));
-    body = [bar && h('div', { class: 'head' }, h('h1', {}, o.title), bar), box];
-    live = runScreen(box, o, { go: nav(at, { page: n => { const p = flat.find(x => x.name === n); if (p) go(`${base}/page/${enc(p.url)}`); } }), done: () => { toast('Sent'); go(`${base}/page/${enc(flat.find(p => p.url !== page)?.url ?? page)}`); } });
+    const download = o.record && h('a', { class: 'btn', download: '', href: '/papillon/suite/api/records/' + enc(o.record.type) + '/export?screen=' + enc(o.screen) }, icon('download'), 'Export CSV');
+    body = [o.record && h('div', { class: 'head' }, h('h1', {}, o.title), bar, download), box];
+    live = runScreen(box, o, { go: nav(at, { page: n => { const p = all.find(x => x.name === n || x.url === n); if (p) go(`${base}/page/${enc(p.url)}`); } }), done: () => { toast('Sent'); go(`${base}/page/${enc(flat.find(p => p.url !== page)?.url ?? page)}`); } });
   }
   const b = brand(s.style), tasks = async () => { const d = await api('GET', 'home'); dialog('Tasks', taskList(d.tasks), [], 'mid'); };
-  mount(h('div', { class: 'site-root ' + b.cls, style: b.vars }, siteFrame(s, { page, base, me: account(), tasks: () => tasks().catch(e => toast(e.message, true)) }, h('main', {}, h('div', { class: 'page-' + (me?.width || 'wide').toLowerCase() }, body)))), title);
+  mount(h('div', { class: 'site-root ' + b.cls, style: b.vars }, siteFrame(s, { page, base, me: account(s.style), tasks: () => tasks().catch(e => toast(e.message, true)) }, h('main', {}, h('div', { class: 'page-' + (me?.width || 'wide').toLowerCase() }, body)))), title === s.name ? title : title + ' · ' + s.name);
   const fav = document.querySelector('link[rel=icon]'); if (fav) fav.href = s.favicon && !/^SYSTEM_/.test(s.favicon) ? '/papillon/suite/api/documents/' + enc(s.favicon) : '/papillon/suite/static/logo.svg';
 }

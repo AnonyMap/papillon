@@ -1,5 +1,5 @@
 // Draws an evaluated interface. Every component arrives as {"#t": type, "#id": id, ...}.
-import { fill, h, icon, api, uid, toast, select } from './core.js';
+import { timeZone, fill, h, icon, api, uid, toast, select, dialog } from './core.js';
 
 export const list = v => v == null ? [] : Array.isArray(v) ? v : [v];
 /** Reads server values: dates, decimals and references arrive wrapped. */
@@ -9,17 +9,34 @@ export function text(v) {
   if (Array.isArray(v)) return v.map(text).join(', ');
   if (typeof v === 'object') {
     if ('$date' in v) return new Date(v.$date + 'T00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
-    if ('$dt' in v) return new Date(v.$dt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    if ('$dt' in v) return new Date(v.$dt).toLocaleString(undefined, { timeZone: timeZone(), dateStyle: 'medium', timeStyle: 'short' });
     const p = plain(v); if (p !== v) return String(p);
     if (v['#t']) return ''; return JSON.stringify(v);
   }
   return v === true ? 'Yes' : v === false ? 'No' : String(v);
 }
+export function eventHistory(events) {
+  const value = v => v == null ? '—' : v === '' ? '“”' : text(v);
+  if (!events?.length) return h('p', { class: 'muted' }, 'No events yet.');
+  return h('ol', { class: 'event-history' }, events.map(e => h('li', {},
+    h('strong', {}, e.label || e.operation), ' by ', e.actor, h('span', { class: 'muted' }, ' · ' + new Date(e.at.replace(' ', 'T') + 'Z').toLocaleString(undefined, { timeZone: timeZone() })),
+    e.changes?.length ? h('ul', {}, e.changes.map(c => h('li', {}, h('strong', {}, c.label), ' ', value(c.old), ' → ', value(c.new)))) : null)));
+}
+const historyList = (v, cx) => wrap(v, cx, v.unavailable ? h('p', { class: 'muted' }, 'History unavailable.') : eventHistory(v.events));
 const same = (a, b) => JSON.stringify(plain(a)) === JSON.stringify(plain(b));
-const NAMED = { ACCENT: 'var(--accent)', POSITIVE: 'var(--good)', NEGATIVE: 'var(--bad)', SECONDARY: 'var(--muted)', STANDARD: 'var(--ink)', WARN: 'var(--warn)', INFO: 'var(--info)', SUCCESS: 'var(--good)', ERROR: 'var(--bad)' };
-const color = c => typeof c === 'string' ? NAMED[c.toUpperCase()] || (/^#[0-9a-f]{3,8}$/i.test(c) ? c : null) : null;
+const NAMED = { WHITE: '#ffffff', BLACK: '#000000', TRANSPARENT: 'transparent', ACCENT: 'var(--accent)', POSITIVE: 'var(--good)', NEGATIVE: 'var(--bad)', SECONDARY: 'var(--muted)', STANDARD: 'var(--ink)', WARN: 'var(--warn)', INFO: 'var(--info)', SUCCESS: 'var(--good)', ERROR: 'var(--bad)' };
+const color = c => typeof c === 'string' ? NAMED[c.toUpperCase()] || (/^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(c) ? c : null) : null;
 /** Black or white, whichever reads better on a background. */
-const on = c => { const m = /^#([0-9a-f]{6})/i.exec(c || ''); if (!m) return '#fff'; const [r, g, b] = [0, 2, 4].map(i => { const x = parseInt(m[1].slice(i, i + 2), 16) / 255; return x <= .04 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4; }); return .2126 * r + .7152 * g + .0722 * b > .36 ? '#1c1a27' : '#fff'; };
+const on = c => {
+  if (!c?.startsWith('#')) return '#fff';
+  const hex = c.length <= 5 ? [...c.slice(1)].map(d => d + d).join('') : c.slice(1);
+  const alpha = hex.length === 8 ? parseInt(hex.slice(6), 16) / 255 : 1;
+  const [r, g, b] = [0, 2, 4].map(i => {
+    const x = 1 - alpha + alpha * parseInt(hex.slice(i, i + 2), 16) / 255;
+    return x <= .04 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4;
+  });
+  return .2126 * r + .7152 * g + .0722 * b > .21 ? '#1c1a27' : '#fff';
+};
 const SAFE = u => { try { const x = new URL(u, location.href); return ['http:', 'https:', 'mailto:', 'tel:'].includes(x.protocol) ? x.href : null; } catch { return null; } };
 const SERIES = ['#c2540a', '#3d5a99', '#1b7f5c', '#8a4f9e', '#9a6a00', '#5d6475'];
 
@@ -27,13 +44,17 @@ const SERIES = ['#c2540a', '#3d5a99', '#1b7f5c', '#8a4f9e', '#9a6a00', '#5d6475'
  * cx: { send(id, body), errors: {id: message}, go: {record, task, start, page}, design }
  */
 export function render(v, cx) {
-  if (v == null || v === '') return null;
+  if (v == null || v === '' || v.showWhen === false) return null;
   if (Array.isArray(v)) return v.map(x => render(x, cx));
   if (typeof v !== 'object') return document.createTextNode(text(v));
   const t = v['#t'];
   if (!t) return document.createTextNode(text(v));
   const f = C[t] || C[t.replace(/ByIndex$/, '')] || (/^pickerField/.test(t) && C.pickerField) || (/Link$/.test(t) && (x => anchor(x, cx, text(x.label) || 'Link'))) || unknown;
   const e = f(v, cx);
+  if (e instanceof Element) {
+    if (SPACE[v.marginAbove]) e.style.marginTop = SPACE[v.marginAbove];
+    if (SPACE[v.marginBelow]) { e.style.marginBottom = SPACE[v.marginBelow]; e.dataset.marginBelow = v.marginBelow; }
+  }
   if (cx.design && e instanceof Element && v['#id']) { e.dataset.cid = v['#id']; e.dataset.t = t; if (v['#span']) e.dataset.span = v['#span']; }
   return e;
 }
@@ -90,9 +111,9 @@ function toggle(v, cx) {
 }
 function upload(v, cx) {
   const cur = list(v.value);
-  const names = h('ul', { class: 'files' }, cur.map(d => h('li', {}, icon('file'), h('a', { href: '/papillon/suite/api/documents/' + encodeURIComponent(d.id) }, d.label || 'Document'))));
-  if (v.readOnly) return wrap(v, cx, names);
-  const e = h('input', { type: 'file', multiple: v.maxSelections !== 1, disabled: v.disabled, onchange: async () => { const f = new FormData(); for (const x of e.files) f.append('file', x); try { const r = await api('POST', 'documents', f); change(v, cx, [...(v.maxSelections === 1 ? [] : cur.map(d => d.id)), ...r.map(x => x.id)]); } catch (x) { toast(x.message, true); } } });
+  const names = h('ul', { class: 'files' }, cur.map(d => h('li', {}, icon('file'), cx.go?.portalPage ? 'Uploaded file' : h('a', { href: '/papillon/suite/api/documents/' + encodeURIComponent(d.id) }, d.label || 'Document'))));
+  if (v.readOnly || cx.go?.portalPage && !cx.go.upload) return wrap(v, cx, names);
+  const e = h('input', { type: 'file', accept: cx.go?.portalPage ? '.pdf,.png,.jpg,.jpeg' : null, multiple: v.maxSelections !== 1, disabled: v.disabled, onchange: async () => { const f = new FormData(); for (const x of e.files) f.append('file', x); try { const r = cx.go?.portalPage ? await cx.go.upload(f) : await api('POST', 'documents', f); change(v, cx, [...(v.maxSelections === 1 ? [] : cur.map(d => d.id)), ...r.map(x => x.id)]); } catch (x) { toast(x.message, true); } } });
   return wrap(v, cx, h('div', {}, names, e));
 }
 // A ring filled to the percentage. The middle shows the percentage, a fraction, an icon or text.
@@ -109,8 +130,8 @@ function gauge(v, cx) {
 }
 // Draw with a mouse, finger or pen. Saving uploads the drawing as a PNG, like a file upload with one file.
 function signature(v, cx) {
-  const cur = list(v.value)[0], shown = cur && h('a', { href: '/papillon/suite/api/documents/' + encodeURIComponent(cur.id) }, cur.label || 'Signature');
-  if (v.readOnly || v.disabled) return wrap(v, cx, shown || h('span', { class: 'muted' }, 'Not signed'));
+  const cur = list(v.value)[0], shown = cur && (cx.go?.portalPage ? 'Signature' : h('a', { href: '/papillon/suite/api/documents/' + encodeURIComponent(cur.id) }, cur.label || 'Signature'));
+  if (v.readOnly || v.disabled || cx.go?.portalPage && !cx.go.upload) return wrap(v, cx, shown || h('span', { class: 'muted' }, 'Not signed'));
   const pad = h('canvas', { class: 'sign-pad', width: 480, height: 160, 'aria-label': (text(v.label) || 'Signature') + '. Draw your signature here' });
   const g = pad.getContext('2d'); let drawn = false, last = null;
   const at = e => { const b = pad.getBoundingClientRect(); return [(e.clientX - b.left) * pad.width / b.width, (e.clientY - b.top) * pad.height / b.height]; };
@@ -118,7 +139,7 @@ function signature(v, cx) {
   pad.onpointermove = e => { if (!last) return; const p = at(e); g.lineWidth = 2.5; g.lineCap = 'round'; g.strokeStyle = '#1b1b2f'; g.beginPath(); g.moveTo(...last); g.lineTo(...p); g.stroke(); last = p; drawn = true; };
   pad.onpointerup = pad.onpointercancel = () => { last = null; };
   const clear = () => { g.clearRect(0, 0, pad.width, pad.height); drawn = false; };
-  const save = () => { if (!drawn) { toast('Draw your signature first', true); return; } pad.toBlob(async b => { const f = new FormData(); f.append('file', new File([b], 'signature.png', { type: 'image/png' })); try { const r = await api('POST', 'documents', f); change(v, cx, [r[0].id]); } catch (x) { toast(x.message, true); } }, 'image/png'); };
+  const save = () => { if (!drawn) { toast('Draw your signature first', true); return; } pad.toBlob(async b => { const f = new FormData(); f.append('file', new File([b], 'signature.png', { type: 'image/png' })); try { const r = cx.go?.portalPage ? await cx.go.upload(f) : await api('POST', 'documents', f); change(v, cx, [r[0].id]); } catch (x) { toast(x.message, true); } }, 'image/png'); };
   return wrap(v, cx, h('div', { class: 'sign' }, shown && h('p', {}, 'Signed: ', shown), pad, h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', onclick: clear }, 'Clear'), h('button', { type: 'button', class: 'btn', onclick: save }, cur ? 'Sign again' : 'Use this signature'))));
 }
 function picker(v, cx) {
@@ -146,37 +167,62 @@ function button(v, cx) {
 function anchor(v, cx, ...content) {
   const nav = (href, f) => h('a', { href, onclick: e => { if (e.ctrlKey || e.metaKey || e.button) return; e.preventDefault(); if (!cx.design) f(); } }, content);
   if (!v) return h('span', {}, content);
+  if (cx.go?.portalPage && ['newsEntryLink', 'recordLink', 'processTaskLink', 'startProcessLink', 'documentDownloadLink'].includes(v['#t'])) return h('span', {}, content);
   switch (v['#t']) {
+    case 'newsEntryLink': {
+      const id = String(v.entry?.id ?? plain(v.entry)), path = '/papillon/suite/news?entry=' + id;
+      return /^[1-9]\d*$/.test(id) ? nav(path, () => cx.go.to(path)) : h('span', {}, content);
+    }
     case 'recordLink': { const id = plain(v.identifier), p = cx.go.recordPath(v.recordType?.id, id, v.dashboard); return nav(p, () => cx.go.to(p)); }
     case 'userRecordLink': return h('span', {}, content);
     case 'processTaskLink': { const p = `/papillon/suite/tasks/${encodeURIComponent(plain(v.task))}`; return nav(p, () => cx.go.to(p)); }
-    case 'startProcessLink': { const p = `/papillon/suite/start/${encodeURIComponent(v.processModel?.id ?? '')}`; return nav(p, () => cx.go.to(p)); }
-    case 'sitePageLink': case 'pageLink': return nav('#', () => cx.go.page?.(text(v.label)));
+    case 'startProcessLink': return h('button', { type: 'button', class: 'linkish', disabled: v.disabled, onclick: () => cx.send(v['#id'], {}) }, content);
+    case 'portalPageLink': case 'sitePageLink': case 'pageLink': {
+      if (cx.go?.portalPage) {
+        const href = cx.go.portalPage(text(v.page || v.label), v.parameters || {});
+        return href ? h('a', { href }, content) : h('span', {}, content);
+      }
+      return nav('#', () => cx.go.page?.(text(v.label)));
+    }
     case 'documentDownloadLink': return h('a', { href: '/papillon/suite/api/documents/' + encodeURIComponent(v.document?.id ?? '') }, content);
     case 'safeLink': { const u = SAFE(text(v.uri)); return u ? h('a', { href: u, target: v.openLinkIn === 'SAME_TAB' ? null : '_blank', rel: 'noopener noreferrer' }, content) : h('span', {}, content); }
-    case 'dynamicLink': case 'submitLink': return h('button', { type: 'button', class: 'linkish', onclick: e => { e.stopPropagation(); cx.send(v['#id'], { value: null, submit: v['#t'] === 'submitLink' }); } }, content);
+    case 'dynamicLink': case 'submitLink': return h('button', { type: 'button', class: 'linkish', disabled: v.disabled, onclick: e => { e.stopPropagation(); cx.send(v['#id'], { value: null, submit: v['#t'] === 'submitLink' }); } }, content);
     default: return h('span', {}, content);
   }
 }
 function rich(v, cx) {
   return list(v).flatMap(x => {
-    if (x == null) return [];
+    if (x == null || x.showWhen === false) return [];
     if (typeof x !== 'object' || !x['#t']) return String(text(x)).split('\n').flatMap((s, i) => i ? [h('br'), s] : [s]);
-    const sty = { color: color(x.color) };
+    const styles = list(x.style).map(s => String(s).toUpperCase());
+    const decoration = [styles.includes('UNDERLINE') && 'underline', (styles.includes('STRIKETHROUGH') || styles.includes('STRIKE')) && 'line-through'].filter(Boolean).join(' ');
+    const sty = { color: color(x.color) || color(styles.find(c => NAMED[c])), textDecorationLine: decoration || null, backgroundColor: color(x.highlightColor) };
+    const size = x.size || styles.find(s => ['SMALL', 'MEDIUM', 'LARGE'].includes(s)) || 'STANDARD';
     switch (x['#t']) {
-      case 'richTextItem': { let e = h('span', { class: ['t-' + (x.size || 'STANDARD').toLowerCase(), ...list(x.style).map(s => 's-' + String(s).toLowerCase())].join(' '), style: sty }, rich(x.text, cx)); return [x.link ? anchor(x.link, cx, e) : e]; }
-      case 'richTextIcon': { const e = h('span', { class: 't-' + (x.size || 'STANDARD').toLowerCase(), style: sty, title: x.caption }, icon(text(x.icon), text(x.altText) || null)); return [x.link ? anchor(x.link, cx, e) : e]; }
-      case 'richTextHeader': return [h('strong', { class: 't-' + (x.size || 'MEDIUM').toLowerCase(), style: { display: 'block' } }, rich(x.text, cx))];
-      case 'richTextBulletedList': return [h('ul', {}, list(x.items).map(i => h('li', {}, rich(i, cx))))];
-      case 'richTextNumberedList': return [h('ol', {}, list(x.items).map(i => h('li', {}, rich(i, cx))))];
+      case 'richTextItem': { let e = h('span', { class: ['t-' + size.toLowerCase(), ...styles.map(s => 's-' + String(s).toLowerCase())].join(' '), style: sty }, rich(x.text, cx)); return [x.link ? anchor(x.link, cx, e) : e]; }
+      case 'richTextIcon': { const e = h('span', { class: 't-' + (x.size || 'STANDARD').toLowerCase(), style: { ...sty, display: 'inline-flex', verticalAlign: 'middle', marginInline: x.linkStyle === 'STANDALONE' ? '.3em' : null }, title: x.caption }, icon(text(x.icon), text(x.altText) || null)); return [x.link ? anchor(x.link, cx, e) : e]; }
+      case 'richTextHeader': return [h('strong', { class: 't-' + (x.size || 'MEDIUM').toLowerCase(), style: { ...sty, display: 'block' } }, rich(x.text, cx))];
+      case 'richTextBulletedList': return [h('ul', {}, visibleItems(x.items).map(i => h('li', {}, rich(i, cx))))];
+      case 'richTextNumberedList': return [h('ol', {}, visibleItems(x.items).map(i => h('li', {}, rich(i, cx))))];
       case 'richTextListItem': return [...rich(x.text, cx), ...rich(x.nestedList, cx)];
-      case 'richTextImage': return [render(x.image, cx)];
+      case 'richTextImage': return [picture(x.image ?? x, cx, { ...x, inline: true })];
       default: return [render(x, cx)];
     }
   });
 }
 function tag(x) { const c = color(x.backgroundColor) || '#e7e8ee'; return h('span', { class: 'tag', style: { background: c, color: color(x.textColor) || on(c.startsWith('#') ? c : '#c2540a') } }, text(x.text)); }
 
+function actions(v, cx) {
+  const items = visibleItems(v.actions), menu = v.style === 'MENU';
+  const buttons = items.map(a => {
+    const label = text(a.label || a.action?.label) || 'Run action';
+    return h('button', { type: 'button', disabled: a.disabled || !a.action, class: menu || v.style === 'LINKS' ? 'linkish' : v.style === 'CARDS' ? 'btn wide' : 'btn',
+      'aria-label': label, title: label, onclick: () => cx.send(a['#id'], {}) },
+    v.display !== 'LABEL' && icon('bolt'), v.display !== 'ICON' && label);
+  });
+  const row = h('div', { class: 'btn-row', style: { justifyContent: align(v.align) } }, buttons);
+  return menu ? h('details', {}, h('summary', {}, 'Actions'), row) : row;
+}
 function grid(v, cx) {
   const cols = list(v.columns), cells = v.rows?.cells || [], id = v['#id'], size = v.batch > 0 ? v.batch : cells.length, from = v.startIndex || 1, total = v.totalCount ?? cells.length;
   const sort = list(v.sort)[0], op = g => cx.send(id, { grid: g });
@@ -194,7 +240,7 @@ function grid(v, cx) {
     if (!f.multiple) return select([['', `${name}: All`], ...opts.map(o => [o.id, text(o.label)])], sel[0] || '', { 'aria-label': name, class: sel.length ? 'on' : '', onchange: e => choose(f.id, e.target.value ? [e.target.value] : []) });
     return h('details', { class: 'uf' + (sel.length ? ' on' : '') }, h('summary', {}, sel.length ? `${name} (${sel.length})` : name), h('div', { class: 'uf-pop' }, opts.length ? opts.map(o => h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: sel.includes(o.id), onchange: e => choose(f.id, e.target.checked ? [...sel, o.id] : sel.filter(x => x !== o.id)) }), text(o.label))) : h('p', { class: 'muted' }, 'No choices'), sel.length > 0 && h('button', { type: 'button', class: 'linkish', onclick: () => choose(f.id, []) }, 'Clear')));
   }), fl.some(set) && h('button', { type: 'button', class: 'linkish', onclick: () => op({ filters: Object.fromEntries(fl.map(f => [f.id, []])) }) }, 'Clear filters'));
-  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label)), search), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
+  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label)), v.recordActions && actions({ actions: v.recordActions }, cx), search), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
     h('div', { class: 'scroll' + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, text(c.label), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : text(c.label)); }))),
       h('tbody', {}, body.length ? body : h('tr', {}, h('td', { colspan: cols.length + (can ? 1 : 0), class: 'empty' }, text(v.emptyGridMessage) || 'No items'))))),
     total > size && h('div', { class: 'pager' }, `${from}–${Math.min(from + size - 1, total)} of ${total}`, h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Previous page', disabled: from <= 1, onclick: () => op({ start: Math.max(1, from - size) }) }, icon('arrow-left')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Next page', disabled: from + size > total, onclick: () => op({ start: from + size }) }, icon('arrow-right'))));
@@ -206,9 +252,83 @@ function gridLayout(v, cx) {
   const t = h('table', { class: 'table edit' }, h('thead', {}, h('tr', {}, heads.map(x => h('th', { scope: 'col' }, text(x.label))))), h('tbody', {}, rows));
   return wrap(v, cx, h('div', {}, h('div', { class: 'scroll' }, t), v.addRowLink && h('p', {}, anchor(v.addRowLink, cx, icon('plus'), ' ', text(v.addRowLink.label)))), { group: 'group' });
 }
+function scatter(v, cx) {
+  const groups = new Map(), points = [];
+  function add(x, y, label, group, c) {
+    if ([x, y].some(a => a == null || a === '' || !Number.isFinite(+plain(a)))) return;
+    const name = text(group);
+    if (!groups.has(name)) groups.set(name, color(c) || SERIES[groups.size % SERIES.length]);
+    points.push({ x: +plain(x), y: +plain(y), label: text(label), name, fill: groups.get(name) });
+  }
+  list(v.data?.data ?? v.data).forEach(p => add(p?.x, p?.y, p?.label, p?.series, p?.color));
+  for (const s of list(v.series).filter(Boolean)) list(s.data).forEach((p, i) => add(p?.x ?? list(s.xValues ?? v.categories)[i], p?.y ?? p, p?.label, s.label, s.color));
+  if (!points.length) return wrap(v, cx, h('p', { class: 'muted' }, 'No data'));
+  const lines = visibleItems(v.referenceLines).filter(r => r.value != null && r.value !== '' && Number.isFinite(+plain(r.value)));
+  const marks = [], fmt = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 2 });
+  function axis(k, start, end) {
+    const xs = points.map(p => p[k]);
+    if (k === 'y') xs.push(...lines.map(r => +plain(r.value)));
+    const lo = +(plain(v[k + 'AxisMin']) ?? Math.min(0, ...xs)), hi = +(plain(v[k + 'AxisMax']) ?? Math.max(0, ...xs));
+    const span = hi > lo ? hi - lo : 1, at = n => start + (n - lo) / span * (end - start);
+    for (let i = 0; i <= 4; i++) {
+      const n = lo + i * span / 4, p = at(n), x = k === 'x';
+      marks.push(h('line', { class: 'axis', x1: x ? p : 60, x2: x ? p : 530, y1: x ? 15 : p, y2: x ? 200 : p }),
+        h('text', { x: x ? p : 54, y: x ? 216 : p + 4, 'text-anchor': x ? 'middle' : 'end' }, fmt.format(n)));
+    }
+    return at;
+  }
+  const X = axis('x', 60, 530), Y = axis('y', 200, 15);
+  marks.push(h('text', { x: 295, y: 236, 'text-anchor': 'middle' }, text(v.xAxisTitle)),
+    h('text', { transform: 'translate(11 108) rotate(-90)', 'text-anchor': 'middle' }, text(v.yAxisTitle)));
+  const labels = [];
+  const hues = { BLUEGRAY: '#607d8b', GREEN: '#178451', GOLD: '#b18414', ORANGE: '#cb6000', PURPLE: '#8251aa',
+    RED: '#bf2941', SKYBLUE: '#038fc9', LIMEGREEN: '#63a72d', YELLOW: '#ecc900', AMBER: '#ffa000', PINK: '#d45295', VIOLETRED: '#a42d70' };
+  const dashes = { SOLID: 'none', DOT: '2 3', DASHDOT: '8 3 2 3', SHORTDASH: '4 3' };
+  for (const r of lines) {
+    const value = +plain(r.value), y = Y(value), label = text(r.label);
+    if (y < 15 || y > 200) continue;
+    const stroke = color(r.color) || hues[r.color] || 'var(--accent)';
+    labels.push((label || 'Reference') + ': ' + value);
+    marks.push(h('line', { class: 'reference', x1: 60, x2: 530, y1: y, y2: y, stroke, 'stroke-width': 1.5, 'stroke-dasharray': dashes[r.style] || '8 4' }));
+    if (label) marks.push(h('text', { x: 526, y: y - 4, 'text-anchor': 'end', style: { fill: stroke } }, label));
+  }
+  for (const p of points) {
+    const x = X(p.x), y = Y(p.y);
+    if (x < 60 || x > 530 || y < 15 || y > 200) continue;
+    const label = [p.name, p.label, `(${p.x}, ${p.y})`].filter(Boolean).join(' ');
+    labels.push(label);
+    const dot = h('circle', { cx: x, cy: y, r: 4.5, fill: p.fill, 'aria-label': label });
+    if (v.showTooltips !== false) dot.appendChild(document.createElementNS(dot.namespaceURI, 'title')).textContent = label;
+    marks.push(dot);
+    if (v.showDataLabels) marks.push(h('text', { x, y: y - 7, 'text-anchor': 'middle' }, p.label || p.y));
+  }
+  return wrap(v, cx, h('figure', { class: 'chart' }, h('svg', { class: 'scatter', role: 'img', viewBox: '0 0 560 240', 'aria-label': labels.join('; ') }, marks),
+    v.showLegend !== false && h('figcaption', {}, [...groups].filter(([name]) => name).map(([name, background]) => h('span', {}, h('i', { style: { background } }), name)))));
+}
+
+function hierarchy(v, cx) {
+  const org = v['#t'] === 'orgChartField', columns = v['#t'] === 'hierarchyBrowserFieldColumns';
+  const person = (user, current, i) => {
+    const n = v.reportCounts?.[i];
+    return { label: user, image: { user }, current, details: n != null && n + (v.showTotalCounts ? ' total' : ' direct') + (n === 1 ? ' report' : ' reports') };
+  };
+  const levels = org ? [...v.ancestors.map((u, i, all) => [person(u, i === all.length - 1, i)]), v.reports.map((u, i) => person(u, false, v.ancestors.length + i))] : v.levels;
+  return wrap(v, cx, h('div', { class: 'hierarchy' + (columns ? ' across' : '') }, levels.map((nodes, level) =>
+    nodes.length > 0 && h('div', { class: 'branch' }, nodes.map((n, index) => {
+      const drill = org ? v.saveInto : v.pathSaveInto && (!columns || n.isDrillable !== false);
+      const select = columns && v.selectionSaveInto && n.isSelectable !== false;
+      const label = text(n.label), count = n.nextLevelCount ?? n.nextColumnCount;
+      return h('div', { class: 'branch-node', 'aria-current': n.current && 'true' },
+        select && h('button', { type: 'button', 'aria-label': 'Select ' + label, 'aria-pressed': String(same(v.selectionValue, n.id)), onclick: () => change(v, cx, { level, index, select: true }) }, icon('check')),
+        h(drill ? 'button' : 'div', drill ? { type: 'button', onclick: () => change(v, cx, org ? n.label.id : { level, index }) } : {},
+          n.image && image(n.image), h('span', {}, h('strong', {}, label), [n.description, n.details].map(t => t && h('small', {}, text(t))), count != null && h('small', {}, text(count)))),
+        n.link && anchor(n.link, cx, text(n.link.label) || 'Open'));
+    })))));
+}
+
 function chart(v, cx) {
   const kind = v['#t'].replace('ChartField', ''), num = x => +plain(x) || 0;
-  const series = kind === 'pie' ? list(v.series) : list(v.series).map(s => ({ label: text(s.label), data: list(s.data).map(num), color: color(s.color) }));
+  const series = kind === 'pie' ? visibleItems(v.series) : visibleItems(v.series).map(s => ({ label: text(s.label), data: list(s.data).map(num), color: color(s.color) }));
   const cats = list(v.categories).map(text), hue = (c, i) => c || SERIES[i % SERIES.length];
   const W = 560, H = 240, L = 46, B = 26;
   let g = [], key = series.map((s, i) => [text(s.label), hue(s.color && color(s.color) || s.color, i)]);
@@ -226,14 +346,14 @@ function chart(v, cx) {
   return wrap(v, cx, h('figure', { class: 'chart' }, h('svg', { viewBox: kind === 'pie' ? '0 0 240 240' : `0 0 ${W} ${H}`, class: kind, role: 'img', 'aria-label': says }, g.flat(9).filter(Boolean)), (key.length > 1 || kind === 'pie') && h('figcaption', {}, key.map(([l, c]) => h('span', {}, h('i', { style: { background: c } }), l)))));
 }
 function tabs(v, cx) {
-  const t = list(v.tabs), key = v['#id'], cur = Math.min(cx.tabs.get(key) ?? 0, t.length - 1), name = uid();
+  const t = visibleItems(v.tabs), key = v['#id'], cur = Math.min(cx.tabs.get(key) ?? 0, t.length - 1), name = uid();
   return h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, t.map((x, i) => h('button', { type: 'button', role: 'tab', id: name + i, 'aria-selected': String(i === cur), tabindex: i === cur ? 0 : -1, onclick: () => { cx.tabs.set(key, i); cx.redraw(); }, onkeydown: e => { const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (d) { cx.tabs.set(key, (i + d + t.length) % t.length); cx.redraw(); document.querySelector(`[role=tab][aria-selected=true]`)?.focus(); } } }, x.icon && icon(text(x.icon)), text(x.label)))), h('div', { role: 'tabpanel', 'aria-labelledby': name + cur }, kids(t[cur]?.contents, cx)));
 }
 // The components of one wizard step, for checking it before moving on
 const walk = (x, f) => { if (Array.isArray(x)) x.forEach(y => walk(y, f)); else if (x && typeof x === 'object') { if (x['#id']) f(x); for (const [k, y] of Object.entries(x)) if (k !== 'validations' && typeof y === 'object') walk(y, f); } };
 const blank = x => x == null || x === '' || (Array.isArray(x) && !x.length);
 function wizard(v, cx) {
-  const st = list(v.steps), key = v['#id'];
+  const st = visibleItems(v.steps), key = v['#id'];
   // After a submit, problems on another step bring the person back to it
   const errs = Object.keys(cx.errors || {}), on = s => { let hit = false; walk(s?.contents, x => { if (errs.includes(x['#id'])) hit = true; }); return hit; };
   if (errs.length && !on(st[cx.tabs.get(key) ?? 0])) { const i = st.findIndex(on); if (i >= 0) cx.tabs.set(key, i); }
@@ -241,47 +361,283 @@ function wizard(v, cx) {
   const next = () => {
     // Validation messages show once a field is tried; required ones are added here
     const need = {}; let stop = false;
-    walk(st[cur]?.contents, x => { if (x.validationGroup) return; const id = x['#id']; cx.tried?.add(id); if (list(x.validations).some(y => text(y?.message ?? y))) stop = true; else if (x.required && !x.readOnly && !x.disabled && blank(x.value)) { need[id] = text(x.requiredMessage) || `${text(x.label) || 'This field'} is required`; stop = true; } });
+    walk(st[cur]?.contents, x => { if (text(x.validationGroup).trim()) return; const id = x['#id']; cx.tried?.add(id); if (list(x.validations).some(y => text(y?.message ?? y))) stop = true; else if (x.required && !x.readOnly && !x.disabled && blank(x.value)) { need[id] = text(x.requiredMessage) || `${text(x.label) || 'This field'} is required`; stop = true; } });
     if (stop) { cx.errors = Object.assign(cx.errors || {}, need); cx.redraw(); requestAnimationFrame(() => document.querySelector('[aria-invalid]')?.focus?.()); return; }
     to(cur + 1)();
   };
-  return h('div', { class: 'form' }, v.label && h('h1', {}, text(v.label)), h('ol', { class: 'steps' }, st.map((s, i) => h('li', { class: i < cur ? 'done' : '', 'aria-current': i === cur ? 'step' : null }, text(s.label)))), kids(st[cur]?.contents, cx), h('div', { class: 'buttons' }, h('div', {}, cur > 0 && h('button', { type: 'button', class: 'btn', onclick: to(cur - 1) }, 'Back'), kids(v.secondaryButtons, cx)), h('div', {}, cur < st.length - 1 ? h('button', { type: 'button', class: 'btn primary', onclick: next }, 'Next') : kids(v.primaryButtons, cx))));
+  const steps = v.style !== 'MINIMAL' && h('ol', { class: 'steps' }, st.map((s, i) => h('li', { class: i < cur ? 'done' : '', 'aria-current': i === cur ? 'step' : null }, text(s.label))));
+  return form(v, cx, steps, kids(st[cur]?.contents, cx), h('div', { class: 'buttons' }, h('div', {}, cur > 0 && h('button', { type: 'button', class: 'btn', onclick: to(cur - 1) }, 'Back'), kids(v.secondaryButtons, cx)), h('div', {}, cur < st.length - 1 ? h('button', { type: 'button', class: 'btn primary', disabled: st[cur]?.disableNextButton, onclick: next }, 'Next') : kids(v.primaryButtons, cx))));
 }
 const WIDTH = { AUTO: null, EXTRA_NARROW: 1, NARROW: 2, NARROW_PLUS: 2.5, MEDIUM: 3, MEDIUM_PLUS: 4, WIDE: 5, WIDE_PLUS: 6, MINIMIZE: 0 };
 const progress = (v, cx) => { const p = Math.max(0, Math.min(100, +plain(v.percentage) || 0)); return wrap(v, cx, h('div', { class: 'bar' }, h('div', { role: 'progressbar', 'aria-valuenow': p, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': text(v.label) || 'Progress' }, h('i', { style: { width: p + '%', background: color(v.color) } })), v.showPercentage !== false && h('span', {}, Math.round(p) + '%'))); };
-function image(x) {
-  const src = x['#t'] === 'documentImage' ? '/papillon/suite/api/documents/' + encodeURIComponent(x.document?.id ?? '') : x['#t'] === 'webImage' ? SAFE(text(x.source)) : null;
-  return src ? h('img', { src, alt: text(x.altText) || text(x.caption) || '' }) : h('span', { class: 'avatar', title: text(x.user) }, (text(x.user) || '?').slice(0, 1).toUpperCase());
+// Layout measurements are CSS pixels. Relative columns share what's left after fixed ones.
+const SPACE = { NONE: '0px', EVEN_LESS: '4px', LESS: '8px', STANDARD: '16px', MORE: '24px', EVEN_MORE: '32px' };
+const GAP = { NONE: '0px', DENSE: '8px', STANDARD: '16px', SPARSE: '24px' };
+const RADIUS = { SQUARED: '0', SEMI_ROUNDED: '6px', ROUNDED: '16px' };
+const HEIGHT = { SHORT_PLUS: '200px', MEDIUM_PLUS: '280px', TALL_PLUS: '400px', EXTRA_SHORT: '80px', SHORT: '160px', MEDIUM: '240px', TALL: '320px', EXTRA_TALL: '480px' };
+const FIXED = { EXTRA_NARROW: 100, NARROW: 160, NARROW_PLUS: 200, MEDIUM: 240, MEDIUM_PLUS: 300, WIDE: 360, WIDE_PLUS: 420, EXTRA_WIDE: 480 };
+const align = a => ({ END: 'flex-end', RIGHT: 'flex-end', CENTER: 'center', START: 'flex-start', LEFT: 'flex-start' })[a];
+const visibleItems = v => list(v).filter(x => x != null && x.showWhen !== false);
+function width(w) {
+  if (w === 'MINIMIZE') return { flex: '0 0 auto' };
+  if (FIXED[w]) return { flex: '0 1 ' + FIXED[w] + 'px' };
+  return { flex: (/^(10|[1-9])X$/.test(w) ? parseInt(w, 10) : 1) + ' 1 0px' };
+}
+function columns(v, cx) {
+  const side = v['#t'] === 'sideBySideLayout';
+  const stack = list(v.stackWhen ?? (side ? 'NEVER' : 'PHONE')).filter(x => /^[A-Z_]+$/.test(x)).map(x => ' stack-' + x).join('');
+  return h('div', { class: (side ? 'sbs' : 'cols responsive') + stack + (v.showDividers ? ' divided' : ''),
+    style: { gap: GAP[v.spacing], alignItems: { TOP: 'flex-start', MIDDLE: 'center', BOTTOM: 'flex-end' }[v.alignVertical] } }, kids(side ? v.items : v.columns, cx));
+}
+const SURFACES = {
+  NONE: 'var(--card)', STANDARD: 'var(--soft)', TRANSPARENT: 'transparent', WHITE: '#ffffff',
+  CHARCOAL_SCHEME: '#30333a', NAVY_SCHEME: '#102e53', PLUM_SCHEME: '#482948',
+};
+function surface(name) {
+  const k = String(name || '').toUpperCase(), bg = SURFACES[k] || color(k);
+  if (!bg || bg === 'transparent') return { backgroundColor: bg };
+  const ink = bg.startsWith('#') ? on(bg) : k === 'ACCENT' ? 'var(--accent-ink)' : ['NONE', 'STANDARD'].includes(k) ? 'var(--ink)' : '#fff';
+  return { backgroundColor: bg, color: ink };
+}
+function card(v, cx) {
+  const edge = { TOP: 'borderTop', BOTTOM: 'borderBottom', START: 'borderInlineStart', END: 'borderInlineEnd' }[v.decorativeBarPosition];
+  const style = { ...surface(v.style || 'NONE'), padding: SPACE[v.padding], borderRadius: RADIUS[v.shape || 'SQUARED'],
+    border: v.showBorder === false ? 'none' : null, height: HEIGHT[v.height], overflow: HEIGHT[v.height] && 'auto' };
+  if (edge) style[edge] = '5px solid ' + (color(v.decorativeBarColor) || 'var(--accent)');
+  const e = h('div', { class: 'card-l' + (v.link ? ' click' : '') + (v.showShadow ? ' shadow' : ''), style }, kids(v.contents, cx));
+  if (v.link) { const a = anchor(v.link, cx, text(v.link.label) || 'Open'); a.classList.add('cover'); e.append(a); }
+  return e;
+}
+function stamp(v, cx) {
+  const size = { TINY: 24, EXTRA_SMALL: 32, SMALL: 40, MEDIUM: 56, LARGE: 80, EXTRA_LARGE: 112 }[v.size] || 56;
+  const style = { ...surface(v.backgroundColor || 'ACCENT'), width: size + 'px', height: size + 'px', fontSize: size * (v.icon ? .46 : .35) + 'px',
+    borderRadius: RADIUS[v.shape], border: v.borderColor && '1px solid ' + color(v.borderColor) };
+  if (color(v.contentColor)) style.color = color(v.contentColor);
+  const e = h('span', { class: 'stamp', style, title: text(v.tooltip || v.caption) || null }, v.icon ? icon(text(v.icon), text(v.altText || v.text || v.icon)) : text(v.text));
+  return wrap(v, cx, h('div', { style: { display: 'flex', justifyContent: align(v.align) } }, v.link ? anchor(v.link, cx, e) : e));
+}
+
+const IMAGE_SIZE = { ICON_SMALL: 16, ICON: 24, ICON_PLUS: 32, TINY: 40, EXTRA_SMALL: 64, SMALL: 100, SMALL_PLUS: 150, MEDIUM: 200, MEDIUM_PLUS: 250, LARGE: 300, LARGE_PLUS: 400, EXTRA_LARGE: 500 };
+// System icon references in document images have no file to fetch.
+function systemIcon(x) {
+  const ref = x?.document ?? x;
+  return ['iconIndicator', 'iconNewsEvent'].includes(ref?.['#t']) ? ref : null;
+}
+const SYSTEM_ICONS = {
+  ADD: 'plus-circle', REMOVE: 'minus-circle', PREVIEW: 'eye', DOC_GENERIC: 'file', FACE_HAPPY: 'smile', FACE_INDIFFERENT: 'meh', FACE_SAD: 'frown',
+  STATUS_OK: 'check-circle', STATUS_WARN: 'warning', STATUS_ERROR: 'times-circle', STATUS_NOTDONE: 'circle',
+  PRIORITY_HIGH: 'arrow-up', PRIORITY_LOW: 'arrow-down', WAIT_CLOCK: 'clock', PROGRESS_RUNNING: 'play', PROGRESS_PAUSED: 'pause', PROGRESS_STOPPED: 'stop',
+  TREND_UP_GOOD: 'arrow-up', TREND_UP_BAD: 'arrow-up', TREND_DOWN_GOOD: 'arrow-down', TREND_DOWN_BAD: 'arrow-down', TREND_FLAT: 'arrow-right',
+  MOVE_LEFT: 'arrow-left', MOVE_RIGHT: 'arrow-right', MOVE_UP: 'arrow-up', MOVE_DOWN: 'arrow-down',
+  ADD_PERSON: 'user-plus', PERSON: 'user', PEOPLE_2: 'users', PEOPLE_3: 'users', PEOPLE_4: 'users', ATTACHMENT: 'paperclip', CURRENCY_DOLLAR: 'dollar',
+  CLIPBOARD: 'plan', COMPOSE: 'pencil', CONVERSATION: 'comment', DELETE: 'trash', DOCUMENT: 'file', EXIT: 'sign-out', PROCESS: 'flow',
+  FILE_DOC: 'file-word', FILE_DOCX: 'file-word', FILE_XLS: 'file-excel', FILE_XLSX: 'file-excel', FILE_PPT: 'file-powerpoint', FILE_PPTX: 'file-powerpoint',
+};
+function systemImage(ref, alt, height) {
+  const key = text(ref.icon).toUpperCase(), name = key.replace(/_DISABLED$/, '');
+  const palette = { BLUE: 'var(--info)', ORANGE: '#b75008', GREEN: 'var(--good)', PURPLE: '#76448a', GREY: 'var(--muted)', RED: 'var(--bad)' };
+  const tone = ref['#t'] === 'iconNewsEvent' ? palette[ref.color] || palette.BLUE
+    : key.endsWith('_DISABLED') ? palette.GREY : ['STATUS_OK', 'TREND_UP_GOOD', 'TREND_DOWN_GOOD'].includes(key) ? palette.GREEN
+    : ['STATUS_ERROR', 'PRIORITY_HIGH', 'TREND_UP_BAD', 'TREND_DOWN_BAD'].includes(key) ? palette.RED : key === 'STATUS_WARN' ? palette.ORANGE : null;
+  const label = alt || key.replaceAll('_', ' ').toLowerCase();
+  const ball = /^HARVEY_(0|25|50|75|100)$/.exec(key);
+  const size = height || '24px', style = { width: size, height: size, maxWidth: '100%', color: tone };
+  if (ball) return h('span', { role: 'img', 'aria-label': label, style: { ...style, display: 'inline-block', borderRadius: '50%', border: '2px solid', background: 'conic-gradient(currentColor ' + ball[1] + '%, transparent 0)' } });
+  const svg = icon(SYSTEM_ICONS[name] || name.replaceAll('_', '-'), label);
+  Object.assign(svg.style, style);
+  return svg;
+}
+function imageSource(x) {
+  if (!x) return null;
+  if (systemIcon(x)) return null;
+  if (x['#t'] === 'documentImage' || x.$obj === 'document' || x.document) {
+    const id = x.document?.id ?? x.document ?? x.id;
+    return id == null ? null : '/papillon/suite/api/documents/' + encodeURIComponent(id);
+  }
+  const url = x.source && SAFE(text(x.source));
+  return url && /^https?:/i.test(url) ? url : null;
+}
+function image(x, options = {}) {
+  const src = imageSource(x), size = options.size ?? x.size, avatar = options.style === 'AVATAR';
+  const height = options.inline ? ({ SMALL: '.9em', STANDARD: '1.15em', MEDIUM: '1.5em', MEDIUM_PLUS: '2em', LARGE: '2.5em', LARGE_PLUS: '3em', EXTRA_LARGE: '4em' }[size] || '1.15em')
+    : IMAGE_SIZE[size] ? IMAGE_SIZE[size] + 'px' : null;
+  const ref = systemIcon(x);
+  if (ref) return systemImage(ref, text(options.altText || x.altText || x.caption), height);
+  const style = { height, width: avatar || x.user ? height : size === 'FIT' ? '100%' : null, maxWidth: '100%',
+    borderRadius: avatar ? '50%' : null, objectFit: avatar ? 'cover' : 'contain', verticalAlign: 'middle' };
+  if (x.user) return h('span', { class: 'avatar', style, title: text(x.user) }, text(x.user).slice(0, 1).toUpperCase());
+  const title = text(options.caption || x.caption);
+  return src && h('img', { src, style, alt: text(options.altText || x.altText) || title, title: title || null });
+}
+function picture(x, cx, options = {}) {
+  if (!x) return null;
+  const img = image(x, options), link = options.link || x.link;
+  return img && link ? anchor(link, cx, img) : img;
+}
+function images(v, cx) {
+  const items = visibleItems(v.images), gallery = v.isGallery || v.style === 'GALLERY';
+  const open = i => {
+    const body = h('div', { style: { textAlign: 'center' } });
+    const move = delta => {
+      i = (i + delta + items.length) % items.length;
+      const item = items[i], img = image(item, { size: 'FIT' });
+      if (img) img.style.maxHeight = '60vh';
+      fill(body, img, h('p', { 'aria-live': 'polite' }, (i + 1) + ' / ' + items.length + '  ' + text(item.caption || item.altText)));
+    };
+    move(0);
+    const d = dialog(text(v.label) || 'Gallery', body, items.length > 1 ? [['Previous', () => { move(-1); return false; }], ['Next', () => { move(1); return false; }]] : [], 'big');
+    d.el.onkeydown = e => { if (e.key === 'ArrowLeft') move(-1); if (e.key === 'ArrowRight') move(1); };
+  };
+  return wrap(v, cx, h('div', { class: 'imgs', style: { justifyContent: align(v.align) } }, items.map((x, i) => {
+    const img = picture(x, cx, { size: v.size || x.size || 'MEDIUM', style: v.style });
+    const tile = gallery && !x.link ? h('button', { type: 'button', class: 'linkish', 'aria-label': text(x.altText || x.caption) || 'Image ' + (i + 1), onclick: () => open(i) }, img) : img;
+    return v.showCaption && x.caption ? h('div', {}, tile, h('div', { class: 'muted' }, text(x.caption))) : tile;
+  })));
+}
+function video(x, size) {
+  const src = (x.source || x.url) && SAFE(text(x.source || x.url));
+  if (!src || !/^https:/i.test(src)) return h('span', { class: 'muted' }, 'Choose an HTTPS video');
+  const style = { width: '100%', maxWidth: ({ SMALL: '320px', MEDIUM: '480px', LARGE: '720px' })[size], aspectRatio: '16/9', border: '0' };
+  const title = text(x.altText || x.caption) || 'Video';
+  const u = new URL(src), yt = /^(www\.)?(youtube\.com|youtu\.be|youtube-nocookie\.com)$/.test(u.hostname);
+  const id = yt && (u.searchParams.get('v') || u.pathname.split('/').pop());
+  const embed = id && /^[\w-]{11}$/.test(id) ? 'https://www.youtube-nocookie.com/embed/' + id
+    : /^(www\.|player\.)?vimeo\.com$/.test(u.hostname) && /^\/(video\/)?\d+$/.test(u.pathname) ? 'https://player.vimeo.com/video/' + u.pathname.split('/').pop() : null;
+  return h('div', { style: { width: style.maxWidth || '100%', maxWidth: '100%' } },
+    embed ? h('iframe', { src: embed, title, style, loading: 'lazy', allowfullscreen: true, referrerpolicy: 'strict-origin' })
+      : h('video', { src, controls: true, playsinline: true, preload: 'none', style, 'aria-label': title }),
+    x.caption && h('div', { class: 'muted' }, text(x.caption)));
+}
+function viewer(v, cx) {
+  const id = v.document?.id ?? v.document;
+  if (!id) return wrap(v, cx, h('span', { class: 'muted' }, 'Choose a document'));
+  const url = '/papillon/suite/api/documents/' + encodeURIComponent(id);
+  const card = h('div', { class: 'document-card', 'aria-live': 'polite' }, 'Loading document…');
+  api('GET', 'documents/' + encodeURIComponent(id) + '?preview=card').then(({ name, ext, size }) => {
+    const kind = ext.toLowerCase(), file = ext ? name + '.' + ext : name;
+    const office = ['docx', 'pptx', 'odt', 'odp'].includes(kind);
+    const inline = office || ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'txt', 'md', 'csv', 'tsv', 'json', 'log'].includes(kind);
+    const symbol = { doc: 'file-word', docx: 'file-word', xls: 'file-excel', xlsx: 'file-excel', ppt: 'file-powerpoint', pptx: 'file-powerpoint', pdf: 'file-pdf' }[kind] || 'file';
+    fill(card, h('div', {}, icon(symbol), ' ', h('strong', {}, file), h('span', { class: 'muted' }, ' · ' + size.toLocaleString() + ' bytes')),
+      office && h('div', { class: 'muted' }, kind === 'pptx' ? 'Text preview of slide 1' : 'Text preview'),
+      inline && h('iframe', { src: url + '?preview=1', title: text(v.label) || file,
+        style: { width: '100%', border: '0', height: HEIGHT[v.height] || '420px' } }),
+      h('a', { href: url, download: true }, icon('download'), ' Download document'));
+  }).catch(e => fill(card, h('span', { class: 'muted' }, e.message)));
+  return wrap(v, cx, card);
+}
+function overlay(v, cx) {
+  const bar = v['#t'] === 'barOverlay', column = v['#t'] === 'columnOverlay';
+  const vertical = { TOP: 'start', MIDDLE: 'center', BOTTOM: 'end' };
+  const tone = v.style || 'DARK';
+  const style = {
+    backgroundColor: { DARK: '#000b', SEMI_DARK: '#0006', LIGHT: '#fffd', SEMI_LIGHT: '#fff8' }[tone],
+    color: tone.endsWith('LIGHT') ? '#171821' : tone.endsWith('DARK') ? '#fff' : null,
+    padding: SPACE[v.padding] || SPACE.STANDARD,
+    alignSelf: bar ? vertical[v.position] || 'end' : 'stretch',
+    justifyContent: vertical[v.alignVertical],
+    justifySelf: column ? align(v.position) || 'start' : 'stretch',
+    width: column ? ({ NARROW: '30%', WIDE: '65%' }[v.width] || '45%') : 'auto',
+  };
+  return h('div', { class: 'billboard-overlay pad', style }, kids(v.contents, cx));
+}
+function billboard(v, cx) {
+  const film = v.backgroundMedia?.['#t'] === 'webVideo';
+  const src = !film && imageSource(v.backgroundMedia);
+  const x = { LEFT: 'left', RIGHT: 'right' }[v.backgroundMediaPositionHorizontal] || 'center';
+  const y = { TOP: 'top', BOTTOM: 'bottom' }[v.backgroundMediaPositionVertical] || 'center';
+  const style = { ...surface(v.backgroundColor || '#f0f0f0'), minHeight: v.height === 'AUTO' ? null : HEIGHT[v.height] || HEIGHT.MEDIUM, backgroundSize: 'cover', backgroundPosition: x + ' ' + y };
+  if (src) style.backgroundImage = 'url("' + src.replaceAll('"', '%22') + '")';
+  return h('div', { class: 'hero billboard', style }, film && video(v.backgroundMedia, 'FIT'), render(v.overlay, cx));
+}
+function headerPage(v, cx) {
+  const panes = list(v.contents).some(x => x?.['#t'] === 'paneLayout');
+  const maxWidth = panes ? null : { EXTRA_NARROW: '480px', NARROW: '640px', MEDIUM: '860px', WIDE: '1120px', EXTRA_WIDE: '1440px' }[v.contentsWidth];
+  return h('div', { class: 'header-page', style: surface(v.backgroundColor || 'WHITE') },
+    h('div', { class: v.isHeaderFixed && !panes ? 'fixed-header' : '' }, kids(v.header, cx)),
+    h('div', { class: 'pad', style: { maxWidth, margin: 'auto', padding: SPACE[v.contentsPadding] || SPACE.STANDARD } }, kids(v.contents, cx)),
+    kids(v.footer, cx));
+}
+function webContent(v, cx) {
+  const source = text(v.source).trim(), title = text(v.altText || v.accessibilityText || v.label) || 'Web content';
+  let url;
+  try { url = new URL(source); } catch {}
+  if (url?.protocol !== 'https:' || url.username || url.password || url.origin === location.origin)
+    return wrap(v, cx, h('span', { class: 'muted' }, 'Choose an external HTTPS address'));
+  return wrap(v, cx, h('iframe', {
+    title, sandbox: 'allow-scripts', referrerpolicy: 'no-referrer', loading: 'lazy', inert: v.disabled,
+    style: { width: '100%', height: ({ SHORT: 200, TALL: 600 }[v.height] || 400) + 'px', border: v.showBorder ? '1px solid' : 'none' },
+    src: url.href,
+  }));
+}
+function fullHeader(v, cx) {
+  return h('div', { class: 'full-header', style: surface(v.backgroundColor || 'ACCENT') },
+    v.image && picture(v.image, cx, { size: v.imageSize || 'SMALL' }),
+    v.stampIcon && stamp({ icon: v.stampIcon, backgroundColor: v.stampColor }, cx),
+    h('div', {}, h('h1', { style: { color: color(v.titleColor) } }, text(v.title)),
+      v.secondaryText && h('p', { style: { color: color(v.secondaryTextColor) } }, text(v.secondaryText))));
+}
+function sidebar(v, cx) {
+  return h('div', { class: 'sidebar-header pad', style: surface(v.backgroundColor || 'STANDARD') },
+    v.image && h('div', { class: 'sidebar-image' }, picture(v.image, cx, { size: v.imageSize || 'SMALL' })),
+    h('h1', { style: { color: color(v.titleColor) } }, text(v.title)),
+    v.secondaryText && h('p', { style: { color: color(v.secondaryTextColor) } }, text(v.secondaryText)),
+    v.additionalContents && h('div', { class: 'sidebar-extra pad' }, kids(v.additionalContents, cx)));
+}
+function form(v, cx, steps, ...body) {
+  const bar = v.titleBar ? render(v.titleBar, cx) : v.label && h('h1', {}, text(v.label));
+  if (!bar?.classList?.contains('sidebar-header')) return h('div', { class: 'form' }, bar, steps, body);
+  const vertical = steps && ['DOT_VERTICAL', 'CHEVRON_VERTICAL', 'LINE_VERTICAL'].includes(v.style || 'DOT_VERTICAL');
+  if (vertical) bar.insertBefore(steps, bar.querySelector(':scope > .sidebar-extra'));
+  const width = { NARROW_PLUS: '200px', MEDIUM_PLUS: '300px' }[v.titleBar.width] || '240px';
+  return h('div', { class: 'sidebar-form', style: { '--sidebar-width': width } }, bar,
+    h('div', { class: 'form' }, !vertical && steps, body));
 }
 
 const C = {
-  formLayout: (v, cx) => h('div', { class: 'form' }, (v.label || v.titleBar) && h('h1', {}, text(v.label) || render(v.titleBar, cx)), v.instructions && h('p', { class: 'help' }, text(v.instructions)), kids(v.contents, cx), list(v.validations).map(x => h('p', { class: 'error' }, text(x?.message ?? x))), render(v.buttons, cx)),
-  headerContentLayout: (v, cx) => h('div', {}, kids(v.header, cx), h('div', { class: 'pad' }, kids(v.contents, cx))),
+  scatterChartField: scatter, orgChartField: hierarchy, hierarchyBrowserFieldTree: hierarchy, hierarchyBrowserFieldColumns: hierarchy,
+  sidebarTemplate: sidebar, headerTemplateSidebar: sidebar,
+  formLayout: (v, cx) => form(v, cx, null, v.instructions && h('p', { class: 'help' }, text(v.instructions)), kids(v.contents, cx), list(v.validations).map(x => h('p', { class: 'error' }, text(x?.message ?? x))), render(v.buttons, cx)),
+  headerContentLayout: headerPage, headerTemplateFull: fullHeader, headerTemplateImage: fullHeader, webContentField: webContent,
   headerTemplateSimple: v => h('div', { class: 'hero' }, h('h1', {}, text(v.title)), v.secondaryText && h('p', {}, text(v.secondaryText))),
-  billboardLayout: (v, cx) => h('div', { class: 'hero', style: { background: color(v.backgroundColor) } }, render(v.overlay, cx)), fullOverlay: (v, cx) => h('div', {}, kids(v.contents, cx)), barOverlay: (v, cx) => h('div', {}, kids(v.contents, cx)), columnOverlay: (v, cx) => h('div', {}, kids(v.contents, cx)),
+  billboardLayout: billboard, fullOverlay: overlay, barOverlay: overlay, columnOverlay: overlay,
   paneLayout: (v, cx) => h('div', { class: 'cols' }, kids(v.panes, cx)), pane: (v, cx) => h('div', { class: 'col', style: { flexGrow: WIDTH[v.width] ?? 3 } }, kids(v.contents, cx)),
-  columnsLayout: (v, cx) => h('div', { class: 'cols' + (v.alignVertical === 'MIDDLE' ? ' mid' : '') }, kids(v.columns, cx)),
-  columnLayout: (v, cx) => { const w = WIDTH[v.width]; return h('div', { class: 'col', style: w === 0 ? { flex: '0 0 auto' } : w ? { flexGrow: w } : null }, kids(v.contents, cx)); },
+  columnsLayout: columns,
+  columnLayout: (v, cx) => h('div', { class: 'col', style: width(v.width) }, kids(v.contents, cx)),
   sectionLayout: (v, cx) => h(v.isCollapsible ? 'details' : 'section', { class: 'section', open: v.isCollapsible && !v.isInitiallyCollapsed }, v.label && h(v.isCollapsible ? 'summary' : 'h2', { class: 'section-title', style: { color: color(v.labelColor) } }, v.labelIcon && icon(text(v.labelIcon)), text(v.label)), kids(v.contents, cx)),
-  boxLayout: (v, cx) => h('section', { class: 'box' }, v.label && h('h2', { style: { background: color(v.style), color: color(v.style)?.startsWith('#') ? on(color(v.style)) : null } }, text(v.label)), h('div', {}, kids(v.contents, cx))),
-  cardLayout: (v, cx) => { const bg = color(v.style), bar = v.decorativeBarPosition && v.decorativeBarPosition !== 'NONE' && (color(v.decorativeBarColor) || 'var(--accent)'); const e = h('div', { class: 'card-l' + (v.link ? ' click' : '') + (v.showShadow ? ' shadow' : '') + (v.padding === 'NONE' ? ' flush' : ''), style: { background: bg, color: bg?.startsWith('#') && on(bg) === '#fff' ? '#fff' : null, ['border' + ({ START: 'Left', END: 'Right', TOP: 'Top', BOTTOM: 'Bottom' }[v.decorativeBarPosition] || 'Left')]: bar ? `5px solid ${bar}` : null } }, kids(v.contents, cx)); if (v.link) { const a = anchor(v.link, cx, text(v.link.label) || 'Open'); a.classList.add('cover'); e.append(a); } return e; },
-  cardGroupLayout: (v, cx) => h('div', { class: 'cards' }, kids(v.cards, cx)),
-  sideBySideLayout: (v, cx) => h('div', { class: 'sbs' + (v.alignVertical === 'MIDDLE' ? ' mid' : '') }, kids(v.items, cx)), sideBySideItem: (v, cx) => h('div', { style: v.width === 'MINIMIZE' ? { flex: '0 0 auto' } : null }, kids(v.item, cx)),
+  boxLayout: (v, cx) => h(v.isCollapsible ? 'details' : 'section', { class: 'box', open: v.isCollapsible && !v.isInitiallyCollapsed, style: { borderRadius: RADIUS[v.shape] } },
+    v.label && h(v.isCollapsible ? 'summary' : 'h2', { style: surface(v.style || 'STANDARD') }, text(v.label)),
+    h('div', { style: { padding: SPACE[v.padding] } }, kids(v.contents, cx))),
+  cardLayout: card,
+  cardGroupLayout: (v, cx) => h('div', { class: 'cards card-group', style: { gap: GAP[v.spacing], '--card-width': { NARROW: '160px', MEDIUM: '230px', WIDE: '320px' }[v.cardWidth] } }, kids(v.cards, cx)),
+  sideBySideLayout: columns, sideBySideItem: (v, cx) => h('div', { style: width(v.width) }, kids(v.item, cx)),
   tabLayout: tabs, wizardLayout: wizard, dashboardLayout: (v, cx) => h('div', { class: 'cols' }, h('div', { class: 'col' }, kids(v.firstColumnContents, cx)), h('div', { class: 'col' }, kids(v.secondColumnContents, cx))),
   textField: typed('text'), encryptedTextField: typed('password'), barcodeField: typed('text'), signatureField: signature, styledTextEditorField: (v, cx) => C.paragraphField(v, cx),
   integerField: typed('text', s => /^-?[\d,\s]+$/.test(s) ? +s.replace(/[,\s]/g, '') : s, plain, { inputmode: 'numeric' }), floatingPointField: typed('text', s => s.replace(/[,\s]/g, ''), plain, { inputmode: 'decimal' }),
-  dateField: typed('date', s => ({ $date: s })), dateTimeField: typed('datetime-local', s => ({ $dt: s + ':00Z' }), v => v && String(plain(v)).slice(0, 16)),
+  dateField: typed('date', s => ({ $date: s })), dateTimeField: typed('datetime-local', s => ({ $wall: s, $zone: timeZone() }), v => {
+    if (!v) return '';
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: timeZone(), hourCycle: 'h23',
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+    const p = Object.fromEntries(parts.formatToParts(new Date(plain(v))).map(x => [x.type, x.value]));
+    return p.year + '-' + p.month + '-' + p.day + 'T' + p.hour + ':' + p.minute;
+  }),
   paragraphField: (v, cx) => { if (v.readOnly) return readonly(v, cx, h('span', { class: 'pre' }, text(v.value))); const e = h('textarea', { rows: { SHORT: 3, MEDIUM: 5, TALL: 9 }[v.height] || 4, disabled: v.disabled, placeholder: v.placeholder, maxlength: v.characterLimit, value: text(v.value), onchange: () => change(v, cx, e.value || null) }); return wrap(v, cx, e); },
   dropdownField: dropdown, multipleDropdownField: dropdown, checkboxField: boxes, radioButtonField: radio, toggleField: toggle, booleanCheckboxField: toggle, cardChoiceField: cards, fileUploadField: upload, pickerField: picker,
   buttonLayout: (v, cx) => h('div', { class: 'buttons' }, h('div', {}, kids(v.secondaryButtons, cx)), h('div', {}, kids(v.primaryButtons, cx))), buttonArrayLayout: (v, cx) => h('div', { class: 'btn-row', style: { justifyContent: { END: 'flex-end', CENTER: 'center' }[v.align] } }, kids(v.buttons, cx)), buttonWidget: button, buttonWidgetSubmit: (v, cx) => button({ ...v, submit: true }, cx),
-  linkField: (v, cx) => { const l = list(v.links).map(x => anchor(x, cx, text(x.label) || 'Link')); return v.label ? wrap(v, cx, h('div', {}, l)) : h('span', {}, l.flatMap((x, i) => i ? [', ', x] : [x])); },
-  richTextDisplayField: (v, cx) => wrap(v, cx, h('div', { class: 'rich', style: { textAlign: { CENTER: 'center', RIGHT: 'right', END: 'right' }[v.align] } }, rich(v.value, cx))), richTextItem: (v, cx) => h('span', {}, rich(v, cx)), richTextIcon: (v, cx) => h('span', {}, rich(v, cx)), richTextHeader: (v, cx) => h('span', {}, rich(v, cx)), richTextBulletedList: (v, cx) => h('div', {}, rich(v, cx)),
-  headingField: v => h({ LARGE_PLUS: 'h1', LARGE: 'h1', MEDIUM_PLUS: 'h2', MEDIUM: 'h2' }[v.size] || 'h3', { style: { color: color(v.color) } }, text(v.text)), horizontalLine: v => h('hr', { style: { borderColor: color(v.color) } }),
-  tagField: (v, cx) => { const l = h('span', { class: 'tags' }, list(v.tags).map(tag)); return v.label ? wrap(v, cx, l) : l; }, tagItem: tag, stampField: (v, cx) => wrap(v, cx, h('span', { class: 'stamp', style: { background: color(v.backgroundColor) || 'var(--accent)' } }, v.icon ? icon(text(v.icon), text(v.text)) : text(v.text))),
+  linkField: (v, cx) => { const l = visibleItems(v.links).map(x => anchor(x, cx, text(x.label) || 'Link')); return v.label ? wrap(v, cx, h('div', {}, l)) : h('span', {}, l.flatMap((x, i) => i ? [', ', x] : [x])); },
+  richTextDisplayField: (v, cx) => wrap(v, cx, h('div', { class: 'rich', style: { textAlign: { CENTER: 'center', RIGHT: 'right', END: 'right' }[v.align], whiteSpace: v.preventWrapping ? 'nowrap' : null } }, rich(v.value, cx))), richTextItem: (v, cx) => h('span', {}, rich(v, cx)), richTextIcon: (v, cx) => h('span', {}, rich(v, cx)), richTextHeader: (v, cx) => h('span', {}, rich(v, cx)), richTextBulletedList: (v, cx) => h('div', {}, rich(v, cx)),
+  headingField: v => h({ LARGE_PLUS: 'h1', LARGE: 'h1', MEDIUM_PLUS: 'h2', MEDIUM: 'h2' }[v.size] || 'h3', { style: { color: color(v.color), textAlign: { START: 'start', CENTER: 'center', END: 'end' }[v.align] }, class: v.size && 't-' + v.size.toLowerCase() }, text(v.text)), horizontalLine: v => h('hr', { style: { borderColor: color(v.color), borderTopWidth: { THIN: '1px', MEDIUM: '2px', THICK: '4px' }[v.weight], borderTopStyle: { SOLID: 'solid', DOT: 'dotted', DASH: 'dashed' }[v.style] } }),
+  tagField: (v, cx) => { const l = h('span', { class: 'tags' }, visibleItems(v.tags).map(tag)); return v.label ? wrap(v, cx, l) : l; }, tagItem: tag, stampField: stamp,
   progressBarField: progress, gaugeField: gauge, kpiField: (v, cx) => wrap(v, cx, h('div', { class: 'kpi' }, text(v.primaryMeasure ?? v.value))), milestoneField: (v, cx) => wrap(v, cx, h('ol', { class: 'steps' }, list(v.steps).map((s, i) => { const a = +plain(v.active); return h('li', { class: i + 1 < a || a === -1 ? 'done' : '', 'aria-current': i + 1 === a ? 'step' : null }, text(s)); }))),
   messageBanner: (v, cx) => h('div', { class: 'banner ' + String(v.backgroundColor || 'INFO').toLowerCase(), role: 'note' }, h('strong', {}, text(v.primaryText)), v.secondaryText && h('div', {}, rich(v.secondaryText, cx))),
-  imageField: (v, cx) => wrap(v, cx, h('div', { class: 'imgs ' + (v.size || 'MEDIUM').toLowerCase() }, list(v.images).map(x => x.link ? anchor(x.link, cx, image(x)) : image(x)))), documentImage: image, webImage: image, userImage: image,
-  timeDisplayField: (v, cx) => readonly(v, cx, text(v.value)), gridField: grid, gridLayout, recordActionField: (v, cx) => h('div', { class: 'btn-row' }, list(v.actions).map(a => h('button', { type: 'button', class: 'btn', onclick: () => cx.go.action?.(a) }, text(a.label) || 'Run action'))),
+  imageField: images, documentViewerField: viewer, webVideo: v => video(v),
+  videoField: (v, cx) => wrap(v, cx, h('div', { class: 'imgs', style: { justifyContent: align(v.align) } }, visibleItems(v.videos || v.video).map(x => video(x, v.size)))),
+  richTextIcon: (v, cx) => rich(v, cx)[0],
+  richTextNumberedList: (v, cx) => rich(v, cx)[0],
+  iconIndicator: picture, iconNewsEvent: picture,
+  richTextImage: (v, cx) => rich(v, cx)[0], documentImage: picture, webImage: picture, userImage: picture,
+  eventHistoryList: historyList, eventHistoryListField: historyList,
+  timeDisplayField: (v, cx) => readonly(v, cx, text(v.value)), gridField: grid, gridLayout, recordActionField: actions, recordActionItem: (a, cx) => actions({ actions: [a] }, cx),
   validationMessage: v => h('p', { class: 'error' }, text(v.message)),
 };
 for (const k of ['bar', 'column', 'line', 'area', 'pie']) C[k + 'ChartField'] = chart;
@@ -292,6 +648,7 @@ export const drawable = new Set(Object.keys(C));
  * Events go one at a time, so fast typing followed by a click stays in order.
  */
 export function runScreen(el, opened, o) {
+  el.classList.add('screen');
   let ui = opened.ui, revision = opened.revision, finished = false, errors = {}, queue = Promise.resolve(), held = false, later = null, busy = 0;
   const cx = { design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), send: (id, body) => {
     if (o.design && o.inspect?.()) return;
@@ -301,9 +658,16 @@ export function runScreen(el, opened, o) {
         if (finished) return;
         const r = await (o.event || (b => api('POST', 'event', b)))({ screen: opened.screen, revision, id, ...body });
         revision = r.revision ?? revision;
+        if (r.start) {
+          const box = h('div', { class: 'screen' }), d = dialog(r.start.title, box, [], 'big');
+          const child = runScreen(box, r.start, { go: o.go, done: () => { d.close(); toast('Started'); cx.send(id, { refresh: true }); } });
+          d.el.addEventListener('close', () => child.stop());
+          return;
+        }
         if (r.done) { finished = true; o.done?.(); return; }
         cx.errors = {};
         if (r.problems) { for (const p of r.problems) cx.errors[p.id] ??= p.message; }
+        if (r.record) o.record?.(r.record);
         if (r.ui !== undefined) ui = r.ui; if (r.vars) o.vars?.(r.vars);
         soon();
         if (r.problems) requestAnimationFrame(() => (el.querySelector('[aria-invalid]') || el.querySelector('.error'))?.focus?.());

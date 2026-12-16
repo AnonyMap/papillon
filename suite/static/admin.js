@@ -1,6 +1,6 @@
 // Admin console, for whoever runs the servers.
-import { fill, h, api, shell, where, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, icon, act } from './core.js';
-const enc = encodeURIComponent, PAGES = { overview: 'Overview', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
+import { go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, upgradeButton, icon, act } from './core.js';
+const enc = encodeURIComponent, PAGES = { overview: 'Overview', branding: 'Branding', profiles: 'CSS profiles', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', mailboxes: 'Incoming mail', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
 export async function open([p = 'overview', x]) {
   const f = V[p]; if (!f) throw new Error('There is no such page.');
   const body = await f(x);
@@ -18,24 +18,128 @@ const V = {
       h('section', { class: 'block' }, h('h2', {}, 'Nodes'), table(['Name', 'Address', 'Roles', 'Version', 'Started', 'State'], d.nodes.map(n => [n.name, n.address, n.roles, n.version || '–', ago(n.startedAt), h('span', { class: n.up ? 'up' : 'down' }, n.up ? 'Up' : n.seenAt ? (n.seenAt < '1971' ? 'Stopped' : `Down since ${ago(n.seenAt)}`) : 'Never started')]))),
       h('section', { class: 'block' }, h('h2', {}, 'System'), kv([['Papillon', d.version], ['PostgreSQL', d.postgres], ['Database size', `${(d.dbBytes / 1048576).toFixed(1)} MB`], ['Active users', d.users], ['Design objects', d.objects], ['Running processes', d.active]]))];
   },
+  async profiles() {
+    const data = await api('GET', 'admin/css-profiles'), list = data.profiles;
+    const save = async (profiles, selected) => {
+      await api('PUT', 'admin/css-profiles', { revision: data.revision, profiles, default: selected });
+      toast('CSS profiles saved');
+      await reload();
+    };
+    const edit = old => {
+      const name = input(old?.name || '', { maxlength: 64, readonly: !!old });
+      const makeDefault = h('input', { type: 'checkbox', checked: !!old && old.name === data.default });
+      const values = {};
+      const choice = (k, label, options) => field(label, values[k] = select([['', 'Inherit'], ...options], old?.[k] || ''));
+      const colour = (k, label) => field(label, values[k] = input(old?.[k] || '', { maxlength: 7, placeholder: '#174F80' }));
+      const weights = ['400', '500', '600', '700', '800'];
+      dialog(old ? 'Edit CSS profile' : 'New CSS profile', [
+        field('Profile name', name, 'Use the same name in each environment.'),
+        h('div', { class: 'two' },
+          choice('font', 'Typeface', ['system-ui', 'serif', 'sans-serif', 'monospace', 'Georgia', 'Verdana', 'Arial']),
+          choice('size', 'Base text size', ['14px', '15px', '16px', '18px', '20px']),
+          choice('headingWeight', 'Heading weight', weights), choice('labelWeight', 'Label weight', weights)),
+        h('p', { class: 'muted' }, 'Leave colours blank to inherit, or enter a six-digit hex colour.'),
+        h('div', { class: 'two' }, colour('headingColor', 'Heading colour'), colour('labelColor', 'Label colour'),
+          colour('helpColor', 'Help text colour'), colour('linkColor', 'Link colour')),
+        h('label', { class: 'one' }, makeDefault, 'Use as the environment default')
+      ], [['Cancel', () => {}], ['Save profile', async () => {
+        const entry = { name: name.value.trim() };
+        for (const [k, v] of Object.entries(values)) if (v.value) entry[k] = v.value;
+        await save(old ? list.map(p => p === old ? entry : p) : [...list, entry],
+          makeDefault.checked ? entry.name : old?.name === data.default ? '' : data.default);
+      }, 'primary']], 'mid');
+    };
+    const remove = async p => {
+      if (await confirmBox('Delete CSS profile', 'Sites and portals using ' + p.name + ' will revert to Papillon styling. Their saved selection will remain.', 'Delete profile')) {
+        await save(list.filter(x => x !== p), data.default === p.name ? '' : data.default);
+      }
+    };
+    return [head('CSS profiles', 'The default applies to sites and portals without a selection. Visitors see changes on reload.',
+      btn('New CSS profile', () => edit(), 'primary')),
+      table(['Profile', 'Typeface', 'Base size', 'Actions'], list.map(p => [
+        p.name + (p.name === data.default ? ' (default)' : ''), p.font || 'Inherit', p.size || 'Inherit',
+        h('div', { class: 'row' }, btn('Edit', () => edit(p), 'small'), btn('Delete', () => remove(p), 'small'))]))];
+  },
+  async branding() {
+    const saved = await api('GET', 'branding'), name = input(saved.name, { maxlength: 100, placeholder: 'Papillon' });
+    const file = h('input', { type: 'file', accept: 'image/png,image/jpeg' }), preview = h('img', { alt: 'Logo preview', height: 56 });
+    const colours = { accentColor: 'Accent colour', headerBackgroundColor: 'Header colour', backgroundColor: 'Background colour' };
+    const inputs = Object.fromEntries(Object.keys(colours).map(k => [k, input(saved[k], { placeholder: '#46708C', maxlength: 7 })]));
+    let logo;
+    const show = () => { preview.src = logo === undefined ? environmentLogo(saved) : logo || '/papillon/suite/static/logo.svg'; };
+    show();
+    const save = btn('Save branding', async () => {
+      const data = { name: name.value, logo, logoHash: logo === undefined ? saved.logoHash : undefined };
+      for (const [k, el] of Object.entries(inputs)) data[k] = el.value;
+      await api('PUT', 'admin/branding', data);
+      toast('Branding saved'); await reload();
+    }, 'primary');
+    file.onchange = act(async () => {
+      const f = file.files[0]; if (!f) return;
+      if (f.size > 256 * 1024 || !['image/png', 'image/jpeg'].includes(f.type)) { file.value = ''; throw new Error('Choose a PNG or JPEG up to 256 KiB'); }
+      save.disabled = true;
+      try {
+        const src = await new Promise((resolve, reject) => {
+          const r = new FileReader(); r.onload = () => resolve(r.result); r.onerror = () => reject(r.error); r.readAsDataURL(f);
+        });
+        const img = new Image(); img.src = src; await img.decode();
+        if (file.files[0] === f) { logo = src; show(); }
+      } finally { save.disabled = false; }
+    });
+    const clear = () => { logo = ''; file.value = ''; show(); };
+    return [head('Branding', 'Home and sign-in. The name, colours and logo are public.'),
+      h('section', { class: 'block', style: { maxWidth: '540px' } }, field('Environment name', name),
+        field('Logo', file, 'PNG or JPEG up to 256 KiB'), h('div', { class: 'row' }, preview, btn('Remove logo', clear, 'small')),
+        Object.entries(colours).map(([k, label]) => field(label, inputs[k], 'Six-digit hex or blank for the default')),
+        h('div', { class: 'row' }, save, btn('Cancel', reload), btn('Restore defaults', () => {
+          name.value = ''; for (const e of Object.values(inputs)) e.value = ''; clear();
+        })))];
+  },
   async users() {
     const l = await api('GET', 'admin/users');
-    const edit = u => { const f = input(u?.firstName), s = input(u?.lastName), e = input(u?.email, { type: 'email' }), n = input(u?.username, { readonly: !!u }), r = select([['user', 'User: uses apps'], ['designer', 'Designer: builds apps in Designer'], ['admin', 'Administrator: everything']], u?.role || 'user'); dialog(u ? 'Change ' + u.username : 'New user', [field('Username', n), field('First name', f), field('Last name', s), field('Email', e), field('Role', r)], [['Save', async () => { const b = { username: n.value, firstName: f.value, lastName: s.value, email: e.value, role: r.value }; if (u) await api('PUT', 'admin/users/' + enc(u.username), b); else { const x = await api('POST', 'admin/users', b); secret('User created', `Give ${n.value} this one-time password. It isn’t shown again.`, x.password); } reload(); }, 'primary']]); };
-    return [head('Users', null, btn('New user', () => edit(), 'primary')), table(['Username', 'Name', 'Email', 'Role', 'Last sign-in', ''], l.map(u => [u.username, `${u.firstName} ${u.lastName}`, u.email, u.active ? u.role : h('span', { class: 'down' }, 'Turned off'), ago(u.lastLogin), h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, btn('Change', () => edit(u), 'small'), btn('Reset password', async () => { if (!await confirmBox(`Reset ${u.username}’s password?`, 'They are signed out everywhere and get a new one-time password.', 'Reset')) return; const r = await api('POST', `admin/users/${enc(u.username)}/reset`); secret('Password reset', `Give ${u.username} this one-time password. It isn’t shown again.`, r.password); }, 'small'), btn(u.active ? 'Turn off' : 'Turn on', async () => { await api('PUT', 'admin/users/' + enc(u.username), { active: !u.active }); reload(); }, 'small'))]))];
+    const edit = u => { const zone = zonePicker(u?.zone), supervisor = select([['', 'None'], ...l.filter(x => x.username !== u?.username && (x.active || x.username === u?.supervisor)).map(x => x.username)], u?.supervisor || ''), department = input(u?.department), f = input(u?.firstName), s = input(u?.lastName), e = input(u?.email, { type: 'email' }), n = input(u?.username, { readonly: !!u }), r = select([['user', 'User: uses apps'], ['designer', 'Designer: builds apps in Designer'], ['admin', 'Administrator: everything']], u?.role || 'user'); dialog(u ? 'Change ' + u.username : 'New user', [field('Username', n), field('First name', f), field('Last name', s), field('Email', e), field('Department', department), field('Time zone', zone), field('Role', r), u && field('Supervisor', supervisor)], [['Save', async () => { const b = { username: n.value, firstName: f.value, lastName: s.value, email: e.value, department: department.value, zone: zone.value, role: r.value, supervisor: supervisor.value }; if (u) await api('PUT', 'admin/users/' + enc(u.username), b); else { const x = await api('POST', 'admin/users', b); secret('User created', `Give ${n.value} this one-time password. It isn’t shown again.`, x.password); } reload(); }, 'primary']]); };
+    return [head('Users', null, btn('Default time zone', async () => {
+      const zone = zonePicker(await api('GET', 'admin/zone'), false);
+      dialog('Default time zone', field('Time zone', zone), [['Cancel', () => {}], ['Save', async () => {
+        await api('PUT', 'admin/zone', { zone: zone.value }); location.reload();
+      }, 'primary']]);
+    }), btn('New user', () => edit(), 'primary')), table(['Username', 'Name', 'Email', 'Role', 'Last sign-in', ''], l.map(u => [u.username, `${u.firstName} ${u.lastName}`, u.email, u.active ? u.role : h('span', { class: 'down' }, 'Turned off'), ago(u.lastLogin), h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, u.locked && btn('Unlock', async () => {
+      if (!await confirmBox(`Unlock ${u.username}?`, 'This clears the account lock and any shared address locks from recent sign-ins. The password stays the same.', 'Unlock')) return;
+      await api('POST', `admin/users/${enc(u.username)}/unlock`); toast('Account unlocked'); reload();
+    }, 'small'), btn('Change', () => edit(u), 'small'), session.twoStep && btn('Reset two-step', async () => {
+      if (!await confirmBox('Reset two-step sign-in for ' + u.username + '?', 'This signs them out and removes their authenticator and recovery codes.', 'Reset')) return;
+      await api('POST', 'admin/users/' + enc(u.username) + '/reset-two-step'); toast('Two-step sign-in reset');
+    }, 'small'), btn('Reset password', async () => { if (!await confirmBox(`Reset ${u.username}’s password?`, 'They are signed out everywhere and get a new one-time password.', 'Reset')) return; const r = await api('POST', `admin/users/${enc(u.username)}/reset`); secret('Password reset', `Give ${u.username} this one-time password. It isn’t shown again.`, r.password); }, 'small'), btn(u.active ? 'Turn off' : 'Turn on', async () => { await api('PUT', 'admin/users/' + enc(u.username), { active: !u.active }); reload(); }, 'small'))]))];
   },
   async groups() {
     const l = await api('GET', 'admin/groups');
     const set = async (g, id, group, remove) => { await api('POST', `admin/groups/${enc(g)}/members`, { id, group, remove }); reload(); };
     const add = g => { const q = input('', { placeholder: 'Type a name' }), out = h('div', { class: 'pal' }), d = dialog('Add to ' + g.name, [field('Person or group', q), out]); q.oninput = act(async () => { const r = q.value ? await api('GET', 'people?q=' + enc(q.value)) : []; fill(out, ...r.map(x => h('button', { type: 'button', onclick: act(async () => { await set(g.uuid, x.id, x.$obj === 'group'); d.close(); }) }, icon(x.$obj === 'group' ? 'users' : 'user'), x.label))); }); q.focus(); };
-    return [head('Groups', 'Members are kept per environment: importing a package adds members but never removes any. A group added to another is its subgroup: its members count as members of both.'), table(['Group', 'Members', ''], l.map(g => [h('div', {}, h('strong', {}, g.name), h('div', { class: 'muted' }, g.description), (() => { const up = l.filter(p => p.members.some(m => m.group && m.id === g.uuid)); return up.length > 0 && h('div', { class: 'muted' }, 'Part of ', up.map(p => p.name).join(', ')); })()), h('div', { class: 'row' }, g.members.map(m => h('span', { class: 'chip' }, icon(m.group ? 'users' : 'user'), m.label, h('button', { type: 'button', 'aria-label': `Remove ${m.label}`, onclick: act(() => set(g.uuid, m.id, m.group, true)) }, icon('times'))))), btn('Add', () => add(g), 'small')]))];
+    const rules = g => {
+      const fields = [['department', 'Department'], ['username', 'Username'], ['supervisor', 'Supervisor']];
+      const rows = h('div', {}), addRule = (r = {}) => {
+        const f = select(fields, r.field || 'department', { 'aria-label': 'Profile field' }), v = input(r.value || '', { 'aria-label': 'Equals' });
+        const row = h('div', { class: 'row' }, f, 'equals', v, btn('Remove', () => row.remove(), 'small'));
+        rows.append(row);
+      };
+      g.rules.forEach(addRule);
+      dialog('Membership rules for ' + g.name, [h('p', {}, 'Active people matching any rule join automatically. Case is ignored. Removing a rule keeps direct assignments.'), rows, btn('Add rule', () => addRule())],
+        [['Cancel', () => {}], ['Save', async () => {
+          const rules = [...rows.children].map(row => ({ field: row.querySelector('select').value, value: row.querySelector('input').value }));
+          await api('PUT', 'admin/groups/' + enc(g.uuid) + '/rules', { rules }); reload();
+        }, 'primary']], 'mid');
+    };
+    return [head('Groups', 'Members are kept per environment: importing a package adds members but never removes any. A group added to another is its subgroup: its members count as members of both.'), table(['Group', 'Members', ''], l.map(g => [h('div', {}, h('strong', {}, g.name), h('div', { class: 'muted' }, g.description), (() => { const up = l.filter(p => p.members.some(m => m.group && m.id === g.uuid)); return up.length > 0 && h('div', { class: 'muted' }, 'Part of ', up.map(p => p.name).join(', ')); })()), h('div', { class: 'row' }, g.members.map(m => h('span', { class: 'chip' }, icon(m.group ? 'users' : 'user'), m.label, m.byRule && ' (rule)', m.direct && h('button', { type: 'button', 'aria-label': `Remove ${m.label}`, onclick: act(() => set(g.uuid, m.id, m.group, true)) }, icon('times'))))), h('div', { class: 'row' }, btn('Add', () => add(g), 'small'), btn('Rules (' + g.rules.length + ')', () => rules(g), 'small'))]))];
   },
   async signin() {
-    const [d, groups, sc] = await Promise.all([api('GET', 'admin/idps'), api('GET', 'admin/groups'), api('GET', 'admin/scim')]), p = d.policy, gname = id => groups.find(g => g.uuid === id)?.name || id;
+    const [d, groups, sc, logins] = await Promise.all([api('GET', 'admin/idps'), api('GET', 'admin/groups'), api('GET', 'admin/scim'), api('GET', 'admin/logins')]), p = d.policy, gname = id => groups.find(g => g.uuid === id)?.name || id;
+    const roles = await api('GET', 'admin/two-step');
+    const checks = ['user', 'designer', 'admin'].map(role => input(role, { type: 'checkbox', checked: roles.includes(role) }));
     const newToken = () => { const n = input('', { placeholder: 'Entra ID' }); dialog('New provisioning token', [field('Name', n, 'What will use it'), h('p', { class: 'muted' }, 'The token is shown once. Anyone who has it can create accounts, turn them off and change group membership.')], [['Cancel', () => {}], ['Create', async () => { const r = await api('POST', 'admin/scim', { name: n.value }); dialog('Provisioning token', [h('p', {}, 'Give your identity provider this address and token. Copy the token now: it won’t be shown again.'), field('Tenant URL', h('p', { class: 'out code' }, sc.url)), field('Token', h('p', { class: 'out code', style: { wordBreak: 'break-all' } }, r.token))], [['Done', () => reload()]]); }, 'primary']]); };
     const scim = h('section', { class: 'block' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Provisioning'), btn('New token', newToken)),
       h('p', { class: 'muted' }, 'Identity providers such as Entra ID and Okta can create accounts, turn off people who leave, and keep group membership in step, using SCIM at ', h('code', {}, sc.url), '. Accounts they make are users; roles come from single sign-on or this console. The last administrator is never turned off.'),
-      sc.tokens.length ? table(['Token', 'Made', 'Last used', ''], sc.tokens.map(t => [t.name, `${new Date(t.at).toLocaleString()} by ${t.by}`, t.usedAt ? new Date(t.usedAt).toLocaleString() : 'Never', btn('Revoke', async () => { if (await confirmBox(`Revoke ${t.name}?`, 'Provisioning with it stops at once.', 'Revoke')) { await api('DELETE', 'admin/scim/' + enc(t.id)); reload(); } })])) : h('p', { class: 'muted' }, 'No tokens.'));
-    const kinds = { oidc: 'OpenID Connect', ldap: 'LDAP directory' };
+      sc.tokens.length ? table(['Token', 'Made', 'Last used', ''], sc.tokens.map(t => [t.name, `${new Date(t.at).toLocaleString(undefined, { timeZone: timeZone() })} by ${t.by}`, t.usedAt ? new Date(t.usedAt).toLocaleString(undefined, { timeZone: timeZone() }) : 'Never', btn('Revoke', async () => { if (await confirmBox(`Revoke ${t.name}?`, 'Provisioning with it stops at once.', 'Revoke')) { await api('DELETE', 'admin/scim/' + enc(t.id)); reload(); } })])) : h('p', { class: 'muted' }, 'No tokens.'));
+    const kinds = { oidc: 'OpenID Connect', saml: 'SAML', ldap: 'LDAP directory' };
     const edit = (x, kind = x.kind) => {
       const c = x?.config || {}, f = {}, t = (k, label, hint, dflt = '', p = {}) => { f[k] = input(c[k] ?? dflt, p); return field(label, f[k], hint); }, on = (k, label, dflt) => { f[k] = h('input', { type: 'checkbox', checked: c[k] ?? dflt }); return h('label', { class: 'check' }, f[k], ' ', label); };
       const name = input(x?.name || ''), secret = input('', { type: 'password', autocomplete: 'new-password', placeholder: x?.hasSecret ? 'Unchanged' : '' }), enabled = h('input', { type: 'checkbox', checked: x ? x.enabled : true });
@@ -48,6 +152,13 @@ const V = {
         t('scopes', 'Scopes', 'Must start with openid', 'openid profile email'), t('usernameClaim', 'Username claim', 'Matched to Papillon usernames. preferred_username, email or upn are common', 'preferred_username'),
         h('div', { class: 'two' }, t('firstNameClaim', 'First name claim', '', 'given_name'), t('lastNameClaim', 'Last name claim', '', 'family_name')), t('emailClaim', 'Email claim', '', 'email'), t('groupsClaim', 'Groups claim', 'A list of group names. Leave empty to manage groups by hand'),
         on('useUserInfo', 'Also read the user info endpoint', false), on('endSession', 'Sign out at the provider too, when it offers that. Register ' + d.signOutTo + ' as a sign-out address', true)]
+      : kind === 'saml' ? [
+        h('a', { href: '/papillon/suite/auth/saml/metadata', target: '_blank' }, 'Service provider metadata'),
+        t('issuer', 'Identity provider entity ID'), t('url', 'Sign-in URL (HTTP Redirect)'),
+        field('Signing certificate (PEM)', f.certificate = h('textarea', { rows: 5, value: c.certificate || '' })),
+        t('usernameAttribute', 'Username attribute', 'Leave empty to use NameID'),
+        h('div', { class: 'two' }, t('firstNameAttribute', 'First name attribute', '', 'givenName'), t('lastNameAttribute', 'Last name attribute', '', 'sn')),
+        t('emailAttribute', 'Email attribute', '', 'mail'), t('groupsAttribute', 'Groups attribute', 'One value per group')]
       : [t('url', 'Address', 'ldaps:// is encrypted. ldap:// needs StartTLS, except on this machine', '', { placeholder: 'ldaps://ldap.example.com' }), on('startTls', 'Use StartTLS', false),
         t('bindDn', 'Papillon’s own account', 'Used to look people up. Leave empty if the directory allows anonymous searches', '', { placeholder: 'cn=papillon,ou=services,dc=example,dc=com' }), field('Its password', secret, 'Stored encrypted'),
         t('baseDn', 'Where people are', '', '', { placeholder: 'ou=people,dc=example,dc=com' }), t('filter', 'Filter', 'Active Directory: (sAMAccountName={username})', '(uid={username})'),
@@ -66,11 +177,59 @@ const V = {
       }, 'primary']], 'mid');
     };
     const test = x => { const u = input(), pw = input('', { type: 'password', autocomplete: 'off' }), out = h('p', { class: 'out', role: 'status' }); dialog('Test ' + x.name, [x.kind === 'ldap' && [field('Username to look up', u), field('Their password', pw, 'Optional. Checks it without signing in')], out], [['Close', () => {}], ['Test', async () => { out.textContent = 'Testing…'; try { out.textContent = (await api('POST', `admin/idps/${enc(x.id)}/test`, { username: u.value, password: pw.value })).message; } catch (e) { out.textContent = e.message; } return false; }, 'primary']]); };
-    return [head('Sign-in', 'How people prove who they are. Papillon keeps its own passwords, and can also use OpenID Connect providers and LDAP directories.', btn('Add OpenID Connect', () => edit(null, 'oidc'), 'primary'), btn('Add LDAP directory', () => edit(null, 'ldap'))),
+    return [head('Sign-in', 'How people prove who they are. Papillon keeps its own passwords, and can also use OpenID Connect, SAML and LDAP directories.', btn('Add OpenID Connect', () => edit(null, 'oidc'), 'primary'), btn('Add SAML', () => edit(null, 'saml')), btn('Add LDAP directory', () => edit(null, 'ldap'))),
       table(['Identity provider', 'Kind', 'Authentication group', 'Creates accounts', ''], d.providers.map((x, i) => [h('div', {}, h('strong', {}, x.name), !x.enabled && h('span', { class: 'muted' }, ' (off)')), kinds[x.kind], x.config.authGroup ? gname(x.config.authGroup) : h('span', { class: 'muted' }, 'None'), x.config.createUsers ? 'Yes' : 'No',
         x.config.configured ? h('div', { class: 'row' }, h('span', { class: 'muted', title: 'Change it with the sso.oidc settings' }, 'Set in configuration'), btn('Test', () => test(x))) : h('div', { class: 'row' }, btn('Edit', () => edit(x)), btn('Test', () => test(x)), i > 0 && btn('Move up', async () => { await api('POST', `admin/idps/${enc(x.id)}/up`); reload(); }), btn('Delete', async () => { if (await confirmBox(`Delete ${x.name}?`, 'People in its authentication group can’t sign in until another provider or a password is set up for them.', 'Delete')) { await api('DELETE', 'admin/idps/' + enc(x.id)); reload(); } }))]), 'No identity providers. Everyone uses a Papillon password.'),
+      h('section', { class: 'block' }, h('h2', {}, 'Recent sign-ins'),
+        table(['Username', 'Address', 'Result', 'When'], logins.map(x => [x.username, x.ip, x.ok ? 'Success' : 'Failed', new Date(x.at).toLocaleString(undefined, { timeZone: timeZone() })]), 'No sign-ins yet.')),
       scim,
+      session.twoStep && h('section', { class: 'block' }, h('h2', {}, 'Require two-step sign-in'), h('p', {}, 'Applies at the next Papillon password sign-in. Single sign-on is unchanged.'),
+        h('div', { class: 'row' }, checks.map(x => h('label', {}, x, ' ' + x.value)), btn('Save roles', async () => {
+          await api('PUT', 'admin/two-step', checks.filter(x => x.checked).map(x => x.value)); toast('Roles saved');
+        }))),
       h('section', { class: 'block' }, h('h2', {}, 'Rules'), kv([['Password form', p.passwords ? 'Shown' : 'Hidden. /suite/?signin=native shows it'], ['Shortest password', `${p.minPassword} characters`], ['Locked after', `${p.maxFailures} failed attempts, for ${p.lockoutMinutes} minutes`], ['Signed out after', `${p.idle} idle minutes (administrators ${p.adminIdle}), and after ${p.hours} hours in any case`]]), h('p', { class: 'muted' }, 'Change these with the login.*, password.* and session.* settings. A directory or provider applies its own password rules to its people.'))];
+  },
+  async calendar() {
+    const names = await api('GET', 'admin/calendars');
+    const name = new URLSearchParams(location.search).get('name') || 'Default';
+    const address = n => '/papillon/suite/admin/calendar?name=' + enc(n);
+    const path = 'admin/calendar?name=' + enc(name), cal = await api('GET', path);
+    const zone = zonePicker(cal.zone || 'GMT', false);
+    const create = () => {
+      const title = input('');
+      dialog('New calendar', field('Calendar name', title, 'Copies the saved hours, holidays and time zone of ' + name), [
+        ['Cancel', () => {}], ['Create', async () => {
+          const next = title.value.trim();
+          if (!next) throw new Error('Enter a name');
+          await api('POST', 'admin/calendar?name=' + enc(next), cal);
+          go(address(next));
+        }, 'primary']]);
+    };
+    const remove = async () => {
+      if (!await confirmBox('Delete ' + name + '?', 'Expressions using this calendar will fail.')) return;
+      await api('DELETE', path);
+      go(address('Default'));
+    };
+    const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    const checks = days.map((_, i) => h('input', { type: 'checkbox', checked: cal.days.includes(i + 1) }));
+    const start = input(cal.start.slice(0, 5), { type: 'time' }), end = input(cal.end.slice(0, 5), { type: 'time' });
+    const holidays = h('textarea', { rows: 6, placeholder: '2026-12-25', value: cal.holidays.join('\n') });
+    const save = async () => {
+      const selected = checks.flatMap((c, i) => c.checked ? [i + 1] : []);
+      if (!selected.length) return toast('Choose at least one working day', true);
+      if (!start.value || !end.value || start.value >= end.value) return toast('Close after opening on the same day', true);
+      await api('PUT', path, { zone: zone.value, days: selected, start: start.value + ':00', end: end.value + ':00', holidays: holidays.value.split(/\s+/).filter(Boolean) });
+      toast('Business calendar saved');
+      await reload();
+    };
+    return [head('Business calendar', 'Use the calendar name as the last argument to functions such as caladdhours.', btn('New calendar', create)),
+      h('div', { class: 'row' }, field('Calendar', select(names, name, { onchange: e => go(address(e.target.value)) })), field('Time zone', zone),
+        name.toLowerCase() !== 'default' && btn('Delete calendar', remove, 'small danger')),
+      h('section', { class: 'block' }, h('h2', {}, 'Working days'),
+        h('div', { class: 'row' }, days.map((day, i) => h('label', { class: 'one' }, checks[i], day))),
+        h('div', { class: 'row' }, field('Opening time', start), field('Closing time', end)),
+        field('Holidays', holidays, 'Enter one date per line in YYYY-MM-DD format.'),
+        h('div', { class: 'btn-row' }, btn('Cancel', reload), btn('Save calendar', save, 'primary')))];
   },
   async plugins() {
     const d = await api('GET', 'admin/plugins'), kinds = { function: 'Function', step: 'Smart service' };
@@ -92,19 +251,71 @@ const V = {
   },
   async keys() {
     const l = await api('GET', 'admin/keys');
-    return [head('API keys', 'For deployment pipelines and Web API callers. A key can do whatever its user can. Deployments need an administrator.', btn('New key', () => { const n = input(), u = input(); dialog('New API key', [field('Name', n, 'What will use it'), field('Acts as user', u)], [['Create', async () => { const r = await api('POST', 'admin/keys', { name: n.value, username: u.value }); secret('API key', 'Copy it now. It isn’t shown again.', r.key); reload(); }, 'primary']]); }, 'primary')), table(['Name', 'User', 'Created', 'Last used', ''], l.map(k => [k.name, k.username, ago(k.createdAt), ago(k.lastUsed), btn('Revoke', async () => { if (await confirmBox(`Revoke ${k.name}?`, 'Anything using this key stops working at once.', 'Revoke')) { await api('DELETE', 'admin/keys/' + k.id); reload(); } }, 'small danger')]), 'No keys yet.')];
+    return [head('API keys', 'For deployment pipelines and Web API callers. A key can do whatever its user can. Deployments need an administrator.', btn('New key', () => { const n = input(), u = input(), days = input('', { type: 'number', min: 1, max: 36500 }); dialog('New API key', [field('Name', n, 'What will use it'), field('Acts as user', u), field('Expires after (days)', days, 'Leave empty for no expiry')], [['Create', async () => { if (!days.reportValidity()) return false; const r = await api('POST', 'admin/keys', { name: n.value, username: u.value, days: days.value ? days.valueAsNumber : null }); secret('API key', 'Copy it now. It isn’t shown again.', r.key); reload(); }, 'primary']]); }, 'primary')), table(['Name', 'User', 'Created', 'Last used', 'Expires', ''], l.map(k => [k.name, k.username, ago(k.createdAt), ago(k.lastUsed), k.expires ? new Date(k.expires).toLocaleString(undefined, { timeZone: timeZone() }) : 'Never', btn('Revoke', async () => { if (await confirmBox(`Revoke ${k.name}?`, 'Anything using this key stops working at once.', 'Revoke')) { await api('DELETE', 'admin/keys/' + k.id); reload(); } }, 'small danger')]), 'No keys yet.')];
   },
   async processes(id) {
     if (id) { const d = await api('GET', 'admin/processes/' + id); return [head(d.name, `Process ${id}, ${d.status}`), h('h2', {}, 'Steps so far'), table(['Step', 'Result'], (d.state.log || []).map(x => [String(x[2]).split(':')[0], x[1] === 'error' ? h('span', { class: 'down' }, String(x[2])) : x[1]])), h('section', { class: 'block' }, h('h2', {}, 'Variables'), h('pre', { class: 'out' }, JSON.stringify(d.variables, null, 2)))]; }
     const q = new URLSearchParams(location.search).get('status') || '', l = await api('GET', 'admin/processes?status=' + enc(q));
     const s = select([['', 'All'], ['active', 'Active'], ['paused', 'Stopped on an error'], ['completed', 'Completed'], ['cancelled', 'Cancelled']], q, { 'aria-label': 'Status', onchange: () => { history.replaceState({}, '', '/papillon/suite/admin/processes?status=' + s.value); reload(); } });
     const go = (p, a) => async () => { if (a === 'cancel' && !await confirmBox(`Cancel ${p.name}?`, 'Its tasks close too. This can’t be undone.', 'Cancel process')) return; await api('POST', `admin/processes/${p.id}/${a}`); reload(); };
-    return [head('Processes', null, s), table(['Process', 'Status', 'Started', ''], l.map(p => [h('div', {}, link('/papillon/suite/admin/processes/' + p.id, p.name), h('div', { class: 'muted' }, p.model || 'Deleted model')), h('div', {}, h('span', { class: { paused: 'down', completed: 'up' }[p.status] || '' }, p.status === 'paused' ? 'Stopped' : p.status), (p.tokens || []).filter(t => t.state === 'error').map(t => h('div', { class: 'error' }, t.message))), `${ago(p.startedAt)} by ${p.initiator}`, h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, p.status === 'paused' && btn('Try again', go(p, 'retry'), 'small'), ['active', 'paused'].includes(p.status) && btn('Cancel', go(p, 'cancel'), 'small danger'))]), 'No processes.')];
+    return [head('Processes', null, s), table(['Process', 'Status', 'Started', ''], l.map(p => [h('div', {}, link('/papillon/suite/admin/processes/' + p.id, p.name), h('div', { class: 'muted' }, p.model ? p.model + ' · v' + p.version : 'Deleted model')), h('div', {}, h('span', { class: { paused: 'down', completed: 'up' }[p.status] || '' }, p.status === 'paused' ? 'Stopped' : p.status), (p.tokens || []).filter(t => t.state === 'error').map(t => h('div', { class: 'error' }, t.message))), `${ago(p.startedAt)} by ${p.initiator}`, h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, upgradeButton(p, reload), p.status === 'paused' && btn('Try again', go(p, 'retry'), 'small'), ['active', 'paused'].includes(p.status) && btn('Cancel', go(p, 'cancel'), 'small danger'))]), 'No processes.')];
   },
-  async jobs() { const l = await api('GET', 'admin/jobs'); return [head('Background jobs', 'Timers and emails waiting for an engine node. A failing job is tried five times, then kept here.'), table(['Job', 'Runs', 'Tries', 'Last error', ''], l.map(j => [j.kind, j.runAt ? new Date(j.runAt).toLocaleString() : h('span', { class: 'down' }, 'Gave up'), String(j.attempts), j.error, j.error && btn('Run now', async () => { await api('POST', `admin/jobs/${j.id}/retry`); reload(); }, 'small')]), 'Nothing is waiting.')]; },
+  async jobs() { const l = await api('GET', 'admin/jobs'); return [head('Background jobs', 'Timers and emails waiting for an engine node. A failing job is tried five times, then kept here.'), table(['Job', 'Runs', 'Tries', 'Last error', ''], l.map(j => [j.kind, j.runAt ? new Date(j.runAt).toLocaleString(undefined, { timeZone: timeZone() }) : h('span', { class: 'down' }, 'Gave up'), String(j.attempts), j.error, j.error && btn('Run now', async () => { await api('POST', `admin/jobs/${j.id}/retry`); reload(); }, 'small')]), 'Nothing is waiting.')]; },
   async deployments() { const l = await api('GET', 'admin/deployments'); return [head('Deployments'), table(['Name', 'Type', 'Result', 'When', ''], l.map(d => [d.name, d.kind, h('span', { class: d.status === 'COMPLETED' ? 'up' : d.status === 'IN_PROGRESS' ? '' : 'down' }, d.status.replace(/_/g, ' ').toLowerCase()), `${ago(d.at)} by ${d.by}`, btn('Log', async () => { const x = await api('GET', 'studio/deployment/' + d.id); dialog(d.name, h('pre', { class: 'log' }, x.log || 'Empty'), [], 'big'); }, 'small')]), 'No deployments yet.')]; },
+  async mailboxes() {
+    const { mailboxes, models, unavailable } = await api('GET', 'admin/mailboxes');
+    if (unavailable) return [head('Incoming mail', 'Install Papillon on a server to poll IMAP mailboxes.')];
+    const edit = m => {
+      const host = input(m?.host, { readonly: !!m }), port = input(m?.port ?? 993, { type: 'number', readonly: !!m });
+      const tls = select([['tls', 'TLS'], ['local', 'Plain IMAP on loopback only']], m?.tls === false ? 'local' : 'tls', { disabled: !!m });
+      const login = input(m?.username, { readonly: !!m }), password = input('', { type: 'password', autocomplete: 'new-password' });
+      const model = select([['', 'Choose a model'], ...models.map(x => [x.id, x.name])], m?.model);
+      const verifier = input(m?.authservId), run = input(m?.runAs), enabled = h('input', { type: 'checkbox', checked: m?.enabled ?? true });
+      dialog(m ? 'Change mailbox' : 'New mailbox', [
+        field('IMAP server', host), field('Port', port), field('Connection', tls), field('Mailbox username', login),
+        field('Password', password, m && 'Leave empty to keep the current password.'),
+        field('Process model', model, 'Set up four parameters in Designer. Use Text for sender, subject and body, and a list of Document for attachments.'),
+        field('Trusted mail server ID', verifier, 'Leave blank to ignore Authentication-Results. Only trust a gateway that removes forged headers. Add authenticationResults (Any Type) to receive the checks.'),
+        field('Run as', run, 'Use a dedicated Papillon username with access to the model. Anyone who can email this address can trigger it.'),
+        h('label', { class: 'one' }, enabled, 'Poll INBOX, including existing messages')
+      ], [['Cancel', () => {}], ['Save', async () => {
+        await api(m ? 'PUT' : 'POST', 'admin/mailboxes' + (m ? '/' + enc(m.id) : ''), {
+          host: host.value, port: +port.value, tls: tls.value === 'tls', username: login.value, password: password.value,
+          model: model.value, authservId: verifier.value, runAs: run.value, enabled: enabled.checked
+        });
+        reload();
+      }, 'primary']]);
+    };
+    return [head('Incoming mail', 'Each message starts a process. Messages stay in INBOX with their read status unchanged.',
+      btn('Refresh', reload), btn('New mailbox', () => edit(), 'primary')),
+    table(['Mailbox', 'Process model', 'Run as', 'Last check', 'Status', ''], mailboxes.map(m => [
+      m.username + ' on ' + m.host, models.find(x => x.id === m.model)?.name || m.model, m.runAs, ago(m.checked),
+      !m.enabled ? 'Off' : m.error ? h('span', { class: 'down' }, m.error) : m.checked ? 'Polling' : 'Waiting',
+      h('div', { class: 'row' }, btn('Change', () => edit(m), 'small'), btn('Delete', async () => {
+        if (!await confirmBox('Delete mailbox?', 'Processes and mail stay in place. Adding the mailbox again will process everything still in INBOX.', 'Delete')) return;
+        await api('DELETE', 'admin/mailboxes/' + enc(m.id)); reload();
+      }, 'small'))
+    ]), 'No mailboxes.')];
+  },
   async outbox() { const l = await api('GET', 'admin/outbox'); return [head('Email', 'Everything apps sent. Without a mail server (smtp.host), messages are held here and never leave.'), table(['To', 'Subject', 'Status', 'When', ''], l.map(m => [m.to, m.subject, m.status, ago(m.at), btn('Read', () => dialog(m.subject || 'Message', h('p', { class: 'pre' }, m.body)), 'small')]), 'No messages.')]; },
-  async audit() { const l = await api('GET', 'admin/audit'); return [head('Design changes', 'Imports, creations and deletions. Sign-ins and admin actions are in the audit log.'), table(['When', 'User', 'Action', 'Object', 'Detail'], l.map(a => [new Date(a.at).toLocaleString(), a.user, a.action, a.name ? link('/papillon/suite/design/object/' + enc(a.target), a.name) : a.target, a.detail]))]; },
+  async audit() { const l = await api('GET', 'admin/audit'); return [head('Design changes', 'Imports, creations and deletions. Sign-ins and admin actions are in the audit log.'), table(['When', 'User', 'Action', 'Object', 'Detail'], l.map(a => [new Date(a.at).toLocaleString(undefined, { timeZone: timeZone() }), a.user, a.action, a.name ? link('/papillon/suite/design/object/' + enc(a.target), a.name) : a.target, a.detail]))]; },
   async logs(f = 'server.log') { const l = await api('GET', 'admin/logs/' + f); return [head('Logs', 'The last 500 lines from the node that answered. Each node keeps its own files.', select([['server.log', 'Server'], ['audit.csv', 'Audit'], ['deployments.csv', 'Deployments']], f, { 'aria-label': 'Log', onchange: e => { history.replaceState({}, '', '/papillon/suite/admin/logs/' + e.target.value); reload(); } }), btn('Refresh', reload)), h('pre', { class: 'log', tabindex: 0 }, l.join('\n') || 'Empty')]; },
-  async settings() { const l = await api('GET', 'admin/settings'); return [head('Settings', 'Set in custom.properties or the environment on each node, then restart it. They can’t be changed here.'), table(['Setting', 'Value', 'Meaning'], l.map(s => [h('code', {}, s.name), h('code', {}, s.value || '(empty)'), s.help]))]; },
+  async settings() {
+    const rows = await api('GET', 'admin/settings');
+    const edit = s => {
+      const current = s.saved ?? s.default, control = s.name === 'tasks.email' ? select(['true', 'false'], current) : input(current, { type: 'number', min: 1 });
+      const save = async reset => {
+        await api(reset ? 'DELETE' : 'PUT', 'admin/settings/' + enc(s.name), reset ? undefined : { value: control.value });
+        toast(reset ? 'Database setting removed' : 'Setting saved'); reload();
+      };
+      dialog('Change ' + s.name, [
+        field('Database value', control, s.help), h('p', {}, 'Default value is ', h('code', {}, s.default), '.'),
+        !['Default', 'Database'].includes(s.source) && h('p', { class: 'notice' }, 'This node will keep using ', s.value, ' from ', s.source, '. Other nodes may use the database value.')
+      ], [['Cancel', () => {}], ...(s.saved == null ? [] : [['Restore default', () => save(true)]]), ['Save', () => save(false), 'primary']]);
+    };
+    return [head('Settings', 'Changes apply immediately across the cluster. Environment variables and configuration files take priority on each node. Restart a node after changing its files.'),
+      table(['Setting', 'Value on this node', 'Source', 'Meaning', ''], rows.map(s => [
+        h('code', {}, s.name), h('code', {}, s.value || '(empty)'), s.source, s.help, s.editable && btn('Change', () => edit(s), 'small')
+      ]))];
+  },
 };

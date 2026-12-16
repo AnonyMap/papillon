@@ -91,11 +91,17 @@ function textOr(value, label, ro, vars, put, o = {}) {
 async function integration(st, body) {
   const { o } = st, ro = !st.can, d = o.data, sh = d.shared || {}, cf = d.config || {}, all = await objects(), cs = all.filter(x => x.kind === 'connectedSystem'), tests = await defaults(st);
   if (d.type && d.type !== 'system.http') return other(st, body, `This is a ${d.type.replace(/^system\./, '')} integration. Papillon runs HTTP integrations only, so this one is kept exactly as it was imported.`);
-  const c = { connectedSystem: d.connectedSystem || '', url: sh.url ?? '', relativePath: sh.relativePath ?? '', method: cf.method || 'GET', timeout: +cf.timeout || 10, parameters: structuredClone(cf.parameters || []), headers: structuredClone(cf.headers || []), contentType: cf.contentType || '', body: cf.body ?? '', automaticallyConvert: cf.automaticallyConvert ?? true, write: !!d.write };
+  const c = { connectedSystem: d.connectedSystem || '', url: sh.url ?? '', relativePath: sh.relativePath ?? '', method: cf.method || 'GET', timeout: +cf.timeout || 10, parameters: structuredClone(cf.parameters || []), headers: structuredClone(cf.headers || []), parts: structuredClone(cf.parts || []), contentType: cf.contentType || '', body: cf.body ?? '', automaticallyConvert: cf.automaticallyConvert ?? true, write: !!d.write };
   const sent = {}, set = (k, v) => { c[k] = v; sent[k] = v; st.extra.config = sent; st.touch(); }, vars = () => (d.params || []).map(p => ['ri!' + p.name, typeName(p.type)]);
   const conn = h('div', {}), bodyBox = h('div', {}), odd = cf.body && typeof cf.body === 'object' && cf.body.$expr == null;
   const drawConn = async () => { const x = c.connectedSystem && all.find(y => y.uuid === c.connectedSystem); let base = ''; if (x) try { const s = await api('GET', 'studio/objects/' + enc(x.uuid)); base = s.environment?.baseUrl || s.data.shared?.baseUrl || ''; } catch { /* shown without its address */ } fill(conn, c.connectedSystem ? labelled('Relative path', textOr(c.relativePath, 'Relative path', ro, vars, v => set('relativePath', v), { placeholder: '/orders' }), base && `Added to ${base}`) : labelled('URL', textOr(c.url, 'URL', ro, vars, v => set('url', v), { placeholder: 'https://api.example.com/orders' }))); };
-  const drawBody = () => fill(bodyBox, c.method === 'GET' || c.method === 'HEAD' ? h('p', { class: 'muted' }, `${c.method} requests have no body.`) : odd ? h('p', { class: 'muted' }, 'This body has several parts. Designer keeps it, but can’t edit it yet.') : [field('Content type', select([['', 'None'], 'application/json', 'application/xml', 'application/x-www-form-urlencoded', 'text/plain', ...(c.contentType && !['application/json', 'application/xml', 'application/x-www-form-urlencoded', 'text/plain'].includes(c.contentType) ? [c.contentType] : [])], c.contentType, { disabled: ro, onchange: e => set('contentType', e.target.value) })), textOr(c.body, 'Body', ro, vars, v => set('body', v), { tall: true })]);
+  const types = ['', 'application/json', 'application/xml', 'application/x-www-form-urlencoded', 'text/plain', 'multipart/form-data'];
+  if (!types.includes(c.contentType)) types.push(c.contentType);
+  const drawBody = () => fill(bodyBox, c.method === 'GET' || c.method === 'HEAD' ? h('p', { class: 'muted' }, c.method + ' requests have no body.')
+    : odd ? h('p', { class: 'muted' }, 'Designer preserves this imported body structure but cannot edit it.')
+    : [field('Content type', select(types.map(t => t || ['', 'None']), c.contentType, { disabled: ro, onchange: e => { set('contentType', e.target.value); drawBody(); } })),
+      c.contentType === 'multipart/form-data' ? [h('p', { class: 'muted' }, 'Use text or an expression returning a Document for each part.'), pairs('parts', 'Part')]
+        : textOr(c.body, 'Body', ro, vars, v => set('body', v), { tall: true })]);
   const pairs = (k, n) => { const box = h('div', {}), draw = () => fill(box, table(['Name', 'Value', ''], c[k].map((p, i) => [input(p.name, { 'aria-label': `${n} name`, readonly: ro, oninput: e => { p.name = e.target.value; set(k, c[k]); } }), textOr(p.value, `${n} value`, ro, vars, v => { p.value = v; set(k, c[k]); }), !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${p.name || n}`, onclick: () => { c[k].splice(i, 1); set(k, c[k]); draw(); } }, icon('times'))]), `No ${n.toLowerCase()}s.`), !ro && h('div', { style: { marginTop: '8px' } }, btn(`Add ${n.toLowerCase()}`, () => { c[k].push({ name: '', value: '' }); draw(); }, 'small'))); draw(); return box; };
   const rows = h('div', {}), out = h('div', {}), inputs = h('div', {}), drawIn = () => { fill(inputs, inputsPanel(st, { changed: () => { st.change.params = d.params.map(p => ({ name: p.name, type: p.type, description: p.description || '' })); st.touch(); drawIn(); } })); fill(rows, valueRows(st, tests)); };
   const test = async () => {
@@ -116,12 +122,21 @@ async function integration(st, body) {
 async function connectedSystem(st, body) {
   const { o } = st, ro = !st.can, sh = o.data.shared || {}, env = o.environment || {}, conf = {}, secrets = {};
   if (o.data.type && o.data.type !== 'system.http') return other(st, body, `This is a ${o.data.type} connected system. It is kept as imported, but Papillon can only use HTTP ones.`);
-  const set = (k, v) => { conf[k] = v; st.extra.config = conf; st.touch(); }, secret = (k, v) => { secrets[k] = v; st.extra.secrets = secrets; st.touch(); }, box = h('div', {}); let auth = env.apiKeyValue ? 'key' : env.password || env.username || sh.authType === 'Basic' ? 'Basic' : 'None'; st.reload = true;
+  const set = (k, v) => { conf[k] = v; st.extra.config = conf; st.touch(); }, secret = (k, v) => { secrets[k] = v; st.extra.secrets = secrets; st.touch(); }, box = h('div', {}); let auth = sh.authType?.startsWith('OAuth') ? sh.authType : env.apiKeyValue ? 'key' : env.password || env.username || sh.authType === 'Basic' ? 'Basic' : 'None'; st.reload = true;
   const hidden = (k, l) => { const e = h('input', { type: 'password', autocomplete: 'new-password', readonly: ro, placeholder: env[k]?.set ? 'Set. Type to replace it' : '', oninput: x => secret(k, x.target.value || null) }); return field(l, e, env[k]?.set ? 'Stored encrypted. It can’t be read back' : 'Stored encrypted in this environment. It isn’t in exports'); };
-  const draw = () => fill(box, auth === 'Basic' ? [field('Username', input(env.username || sh.authDetails?.username || '', { autocomplete: 'off', readonly: ro, oninput: e => secret('username', e.target.value || null) })), hidden('password', 'Password')] : auth === 'key' ? [field('Header name', input(env.apiKeyName || 'Authorization', { readonly: ro, oninput: e => secret('apiKeyName', e.target.value || null) })), hidden('apiKeyValue', 'Key')] : null);
+  const setting = (k, label) => field(label, input(k in secrets ? secrets[k] : env[k] || '', { readonly: ro, oninput: e => secret(k, e.target.value || null) }));
+  const draw = () => fill(box, auth.startsWith('OAuth') ? [
+    setting('clientId', 'Client ID'), hidden('clientSecret', 'Client secret'),
+    field('Client authentication', select([['basic', 'HTTP Basic'], ['post', 'Request body']], secrets.clientAuth || env.clientAuth || 'basic', { disabled: ro, onchange: e => secret('clientAuth', e.target.value) })),
+    setting('tokenUrl', 'Token URL'), setting('scope', 'Scopes (space separated)'),
+    auth === 'OAuthAuthorizationCode' && [setting('authorizationUrl', 'Authorization URL'),
+      h('p', {}, 'Register this redirect URL with your provider ', h('code', {}, location.origin + '/papillon/suite/api/oauth/callback')),
+      h('p', {}, 'After saving, open Connected systems in your account menu to authorize access.')],
+    h('p', { class: 'muted' }, 'These settings stay in this environment. Re-enter the secret after changing the client ID or endpoint. Changes disconnect existing grants.')
+  ] : auth === 'Basic' ? [field('Username', input(env.username || sh.authDetails?.username || '', { autocomplete: 'off', readonly: ro, oninput: e => secret('username', e.target.value || null) })), hidden('password', 'Password')] : auth === 'key' ? [field('Header name', input(env.apiKeyName || 'Authorization', { readonly: ro, oninput: e => secret('apiKeyName', e.target.value || null) })), hidden('apiKeyValue', 'Key')] : null);
   const users = h('div', {}); api('GET', `studio/objects/${enc(o.uuid)}/uses`).then(r => fill(users, table(['Name', 'Type'], r.usedBy.map(x => [h('span', { class: 'nm' }, kindIcon(x.kind), h('a', { href: '/papillon/suite/design/object/' + enc(x.uuid), target: '_blank', rel: 'noopener' }, x.name)), KIND[x.kind]]), 'No integration uses it yet.'))).catch(() => {});
   draw(); fill(body, h('div', { class: 'stage flat alone' }, h('div', { class: 'form-col' }, sec('Connection', null, field('Base URL', input(sh.baseUrl || '', { type: 'url', readonly: ro, oninput: e => set('baseUrl', e.target.value) }), 'Changing to another server clears the stored password and key'), env.baseUrl && h('p', { class: 'notice' }, 'This environment uses ', h('code', {}, env.baseUrl), ' instead. An import customization file set it.')),
-    sec('Signing in', null, field('Method', select([['None', 'None'], ['Basic', 'Username and password'], ['key', 'API key in a header']], auth, { disabled: ro, onchange: e => { const was = auth; auth = e.target.value; set('authType', auth === 'Basic' ? 'Basic' : 'None'); if (was === 'Basic') { secret('username', null); secret('password', null); } if (was === 'key') { secret('apiKeyName', null); secret('apiKeyValue', null); } draw(); } })), box), sec('Integrations', null, users))));
+    sec('Signing in', null, field('Method', select([['None', 'None'], ['Basic', 'Username and password'], ['key', 'API key in a header'], ['OAuthClientCredentials', 'OAuth 2.0 client credentials'], ['OAuthAuthorizationCode', 'OAuth 2.0 authorization code']], auth, { disabled: ro, onchange: e => { const was = auth; auth = e.target.value; set('authType', auth === 'key' ? 'None' : auth); if (was.startsWith('OAuth') && !auth.startsWith('OAuth')) secret('clientSecret', null); if (was === 'Basic') { secret('username', null); secret('password', null); } if (was === 'key') { secret('apiKeyName', null); secret('apiKeyValue', null); } draw(); } })), box), sec('Integrations', null, users))));
 }
 
 // ---- Constants ----
@@ -144,7 +159,10 @@ const F_TYPES = ['Text', 'Integer', 'Decimal', 'Boolean', 'Date', 'DateTime', 'T
 function leftNav(st, body, pages, right) { const nav = h('nav', { class: 'rail in', 'aria-label': 'Parts of this object' }), box = h('div', { class: 'stage flat' }), key = 'pp-part-' + st.o.uuid, show = n => { sessionStorage.setItem(key, n); [...nav.querySelectorAll('button')].forEach(b => b.dataset.n === n ? b.setAttribute('aria-current', 'true') : b.removeAttribute('aria-current')); fill(box); pages.find(p => p[1] === n)[2](box); }; fill(nav, pages.map(p => typeof p === 'string' ? h('h3', {}, p) : h('button', { type: 'button', data: { n: p[1] }, onclick: () => show(p[1]) }, icon(p[0]), h('span', { class: 'grow' }, p[1]), p[3] && h('span', { class: 'count' })))); fill(body, h('div', { class: 'panes' }, nav, box, right)); const first = sessionStorage.getItem(key); show(pages.some(p => typeof p !== 'string' && p[1] === first) ? first : pages.find(p => typeof p !== 'string')[1]); return { show, count: (n, c) => { const e = nav.querySelector(`[data-n="${n}"] .count`); if (e) e.textContent = c; } }; }
 async function recordType(st, body) {
   const { o } = st, ro = !st.can, all = await objects(), recs = all.filter(x => x.kind === 'recordType'), pms = all.filter(x => x.kind === 'processModel'); let d = o.data, at = null, boxNow = null;
-  const KEYS = ['fields', 'relationships', 'views', 'actions', 'filters', 'rowSecurity'], TAGS = { listExpr: 'listViewTemplateExpr', titleExpr: 'titleExpr', filterExpr: 'defaultFiltersExpr', plural: 'pluralName', urlStub: 'urlStub' };
+  const ruleSource = d.sourceType === 'EXPRESSION' || d.source?.startsWith('urn:appian:record:source:expression:');
+  const ruleName = ruleSource && (all.find(r => d.source?.endsWith(':' + r.uuid))?.name || d.source);
+  d.eventLabels ??= {};
+  const KEYS = ['eventLabels', 'fields', 'relationships', 'views', 'actions', 'filters', 'rowSecurity', 'events'], TAGS = { listExpr: 'listViewTemplateExpr', titleExpr: 'titleExpr', filterExpr: 'defaultFiltersExpr', plural: 'pluralName', urlStub: 'urlStub' };
   const snap = () => Object.fromEntries([...KEYS, ...Object.keys(TAGS)].map(k => [k, d[k]])), record = track(st, snap, x => { Object.assign(d, x); st.extra.lists = Object.fromEntries(KEYS.map(k => [k, d[k]])); redraw(); });
   const touch = (k, again) => { if (KEYS.includes(k)) { st.extra.lists = { ...st.extra.lists, [k]: d[k] }; st.reload = true; } else (st.change.fields ??= {})[TAGS[k]] = d[k]; st.touch(); counts(); record(); if (again) redraw(); };
   const redraw = () => boxNow && at(boxNow), page = f => b => { boxNow = b; at = f; f(b); }, vars = () => d.fields.map(f => [`rv!record[${quoted(`recordType!${o.name}.fields.${f.name}`)}]`, f.label || f.name]);
@@ -155,7 +173,7 @@ async function recordType(st, body) {
     const n = h('strong', {}, '…'), deps = h('div', {}, h('p', { class: 'muted' }, 'Loading…')), own = (d.source || d.entity || '?').split('@')[0], keyF = d.fields.find(f => f.key);
     const card = (i, v, l, to) => h('button', { type: 'button', class: 'stat', onclick: () => nav.show(to) }, icon(i), v, h('span', {}, l));
     fill(b, head('Overview', o.description || null), h('div', { class: 'stat-row' }, card('table', n, 'Records', 'Data Preview'), card('list', h('strong', {}, d.fields.length), 'Fields', 'Data Model'), card('link', h('strong', {}, d.relationships.length), 'Relationships', 'Data Model'), card('desktop', h('strong', {}, d.views.length), 'Views', 'Views'), card('bolt', h('strong', {}, d.actions.length), 'Record actions', 'Record Actions')),
-      h('div', { class: 'over-grid' }, h('section', { class: 'mon-card' }, h('h3', {}, 'Data Source'), h('dl', {}, h('dt', {}, 'Kind'), h('dd', {}, 'Database table'), h('dt', {}, 'Table'), h('dd', {}, h('code', {}, own)), h('dt', {}, 'Primary key'), h('dd', {}, keyF?.name || 'None'))), h('section', { class: 'mon-card' }, h('h3', {}, 'Object Security'), h('dl', {}, Object.entries(d.roles || {}).filter(([k, v]) => !/^deny/i.test(k) && (v.groups.length || v.users.length || v.all)).map(([k, v]) => [h('dt', {}, k.replace(/^.*_/, '').replace(/^./, c => c.toUpperCase())), h('dd', {}, v.all ? 'Everyone' : [...v.groups.map(g => all.find(x => x.uuid === g)?.name || 'A missing group'), ...v.users].join(', '))])), btn('Manage Security', () => securityBox(o.uuid, st), 'small')), h('section', { class: 'mon-card wide' }, h('h3', {}, 'Dependent Objects'), deps)));
+      h('div', { class: 'over-grid' }, h('section', { class: 'mon-card' }, h('h3', {}, 'Data Source'), h('dl', {}, h('dt', {}, 'Kind'), h('dd', {}, ruleSource ? 'Expression rule' : 'Database table'), h('dt', {}, ruleSource ? 'Rule' : 'Table'), h('dd', {}, h('code', {}, ruleSource ? ruleName : own)), h('dt', {}, 'Primary key'), h('dd', {}, keyF?.name || 'None'))), h('section', { class: 'mon-card' }, h('h3', {}, 'Object Security'), h('dl', {}, Object.entries(d.roles || {}).filter(([k, v]) => !/^deny/i.test(k) && (v.groups.length || v.users.length || v.all)).map(([k, v]) => [h('dt', {}, k.replace(/^.*_/, '').replace(/^./, c => c.toUpperCase())), h('dd', {}, v.all ? 'Everyone' : [...v.groups.map(g => all.find(x => x.uuid === g)?.name || 'A missing group'), ...v.users].join(', '))])), btn('Manage Security', () => securityBox(o.uuid, st), 'small')), h('section', { class: 'mon-card wide' }, h('h3', {}, 'Dependent Objects'), deps)));
     api('POST', 'studio/test', { expression: `a!queryRecordType(recordType: ${quoted('recordType!' + o.name)}, pagingInfo: a!pagingInfo(1, 1), fetchTotalCount: true).totalCount` }).then(r => { n.textContent = Number(r.value).toLocaleString(); }).catch(() => { n.textContent = '–'; });
     api('GET', `studio/objects/${enc(o.uuid)}/uses`).then(r => fill(deps, table(['Name', 'Type'], r.usedBy.slice(0, 12).map(x => [h('span', { class: 'nm' }, kindIcon(x.kind), h('a', { href: '/papillon/suite/design/object/' + enc(x.uuid), target: '_blank', rel: 'noopener' }, x.name)), KIND[x.kind] || x.kind]), 'Nothing uses it yet.'), r.usedBy.length > 12 && btn(`See All (${r.usedBy.length})`, () => usesBox([o]), 'small'))).catch(() => {});
   };
@@ -166,15 +184,15 @@ async function recordType(st, body) {
         !lock && select([['', 'Add a group…'], ...groups.filter(x => !(r.groups || []).includes(x.uuid)).map(x => [x.uuid, x.name])], '', { 'aria-label': 'Add a group', onchange: e => { if (e.target.value) { (r.groups ??= []).push(e.target.value); touch('rowSecurity', true); } } })]);
     const sees = (r, i) => [h('div', { class: 'row line' }, select([['all', 'Every record'], ['some', 'Records that match a filter']], r.expr ? 'some' : 'all', { 'aria-label': `What rule ${i + 1} lets them see`, disabled: lock, onchange: e => { r.expr = e.target.value === 'some' ? `a!queryFilter(\n  field: ${quoted(`recordType!${o.name}.fields.${d.fields.find(f => !f.key && !f.custom)?.name || d.fields[0]?.name}`)},\n  operator: "=",\n  value: loggedInUser()\n)` : ''; touch('rowSecurity', true); } })),
       r.expr && labelled('Filter', exprEditor(r.expr, { label: `Filter of rule ${i + 1}`, readonly: lock, height: 120, onchange: v => { r.expr = v; touch('rowSecurity'); } }).el, 'An a!queryFilter or a!queryLogicalExpression. It’s worked out for each person, so it can use loggedInUser().')];
-    fill(b, head('Record-Level Security', 'Which records each person can see. With no rules, everyone who can open the record type sees every record. With rules, people see the records of every rule that applies to them, and nothing else. Administrators see everything.', !lock && btn('New rule', () => { rules.push({ everyone: false, groups: [], expr: '' }); touch('rowSecurity', true); }, 'primary small')),
+    fill(b, ruleSource && h('p', { class: 'notice' }, 'Apply visibility filters in the source rule. Readers who need an additional row filter cannot open this list.'), head('Record-Level Security', 'Which records each person can see. With no rules, everyone who can open the record type sees every record. With rules, people see the records of every rule that applies to them, and nothing else. Administrators see everything.', !lock && btn('New rule', () => { rules.push({ everyone: false, groups: [], expr: '' }); touch('rowSecurity', true); }, 'primary small')),
       d.recordSecurity && !rules.length && h('p', { class: 'notice' }, 'This record type came with Appian rules that Papillon can’t read. To be safe, only administrators see its records until you add rules here.'),
       !admin && h('p', { class: 'muted' }, 'Only people with administrator rights on this record type can change these rules.'),
       rules.length ? rules.map((r, i) => h('section', { class: 'card esc' }, h('div', { class: 'row line' }, h('strong', { class: 'grow' }, `Rule ${i + 1}`), !lock && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove rule ${i + 1}`, onclick: () => { rules.splice(i, 1); touch('rowSecurity', true); } }, icon('trash'))), field('Applies to', who(r)), sees(r, i))) : h('p', { class: 'muted' }, 'No rules.'),
       h('div', { style: { height: '20px' } }), head('Object Security', 'Who can open, edit and administer the record type itself.', btn('Manage Security', () => securityBox(o.uuid, st), 'small')));
   };
-  const model = b => fill(b, d.recordSecurity && !d.rowSecurity?.length && h('p', { class: 'notice' }, 'This record type came with Appian record-level security rules that Papillon can’t read. To be safe, only administrators see its records until you add rules under Record-Level Security.'), head('Fields', ['Table ', h('code', {}, (d.source || d.entity || '?').split('@')[0]), '. Saving adds missing columns, and never removes any.'], !ro && [btn('New custom field', () => customField(), 'small'), ' ', btn('New field', addField, 'primary small')]),
+  const model = b => fill(b, d.recordSecurity && !d.rowSecurity?.length && h('p', { class: 'notice' }, 'This record type came with Appian record-level security rules that Papillon can’t read. To be safe, only administrators see its records until you add rules under Record-Level Security.'), head('Fields', ruleSource ? ['Read-only expression rule ', h('code', {}, ruleName)] : ['Table ', h('code', {}, (d.source || d.entity || '?').split('@')[0]), '. Saving adds missing columns, and never removes any.'], !ro && [!ruleSource && btn('New custom field', () => customField(), 'small'), ' ', btn('New field', addField, 'primary small')]),
     table(['Name', 'Display name', 'Type', 'Column', ''], d.fields.map((f, i) => [h('span', { class: 'nm' }, f.key && icon('key', 'Primary key'), inp(f, 'name', 'fields', 'Name')), inp(f, 'label', 'fields', 'Display name'), typeName(f.type) + (f.custom ? ', custom' : ''), f.custom ? h('button', { type: 'button', class: 'link', title: f.expr, onclick: () => customField(f) }, 'Worked out from the record') : h('code', {}, f.column || ''), menu('fields', i, f.name, f.custom ? [['pencil', 'Edit expression', () => customField(f)]] : [])])),
-    h('div', { style: { marginTop: '32px' } }), head('Relationships', 'Links to other record types, for showing and filtering by their data.', !ro && btn('New relationship', () => addRel(), 'primary small')), table(['Name', 'Kind', 'Related record type', 'Matches', ''], d.relationships.map((r, i) => [inp(r, 'name', 'relationships', 'Name'), REL[r.type] || r.type, (() => { const t = recs.find(x => x.uuid === r.target); return t ? h('a', { href: '/papillon/suite/design/object/' + enc(t.uuid), target: '_blank', rel: 'noopener' }, t.name) : 'Missing record type'; })(), d.fields.find(f => f.uuid === r.from)?.name || '', menu('relationships', i, r.name)]), 'None yet.'));
+    h('div', { style: { marginTop: '32px' } }), head('Relationships', 'Links to other record types, for showing and filtering by their data.', !ro && !ruleSource && btn('New relationship', () => addRel(), 'primary small')), table(['Name', 'Kind', 'Related record type', 'Matches', ''], d.relationships.map((r, i) => [inp(r, 'name', 'relationships', 'Name'), REL[r.type] || r.type, (() => { const t = recs.find(x => x.uuid === r.target); return t ? h('a', { href: '/papillon/suite/design/object/' + enc(t.uuid), target: '_blank', rel: 'noopener' }, t.name) : 'Missing record type'; })(), d.fields.find(f => f.uuid === r.from)?.name || '', menu('relationships', i, r.name)]), 'None yet.'));
   function addField() { const l = input(), n = input(), t = select(F_TYPES, 'Text'); l.oninput = () => { if (!n.dataset.own) n.value = l.value.trim().replace(/[^A-Za-z0-9 ]/g, '').split(/\s+/).map((w, i) => i ? w[0]?.toUpperCase() + w.slice(1) : w.toLowerCase()).join(''); }; n.oninput = () => { n.dataset.own = 1; }; const add = again => () => { if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Name it with letters, numbers and _'); if (d.fields.some(f => f.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken'); d.fields.push({ name: n.value, label: l.value || n.value, type: t.value, isNew: true }); touch('fields', true); if (again) setTimeout(addField); }; dialog('New field', [field('Display name', l), field('Name', n, 'Used in expressions, and as the column’s name'), field('Type', t)], [['Add and add another', add(true)], ['Cancel', () => {}], ['Add', add(false), 'primary']]); l.focus(); }
   // A custom record field: worked out from the rest of the record each time one is saved, so lists can show, sort and filter by it
   function customField(f) {
@@ -191,7 +209,7 @@ async function recordType(st, body) {
     const ed = exprEditor(expr, { label: 'Expression', vars, onchange: v => { expr = v; } });
     kind.onchange = () => { const x = TPL[kind.value]; t.value = x[1]; expr = x[2](); ed.value = expr; };
     l.oninput = () => { if (!f && !n.dataset.own) n.value = l.value.trim().replace(/[^A-Za-z0-9 ]/g, '').split(/\s+/).map((w, i) => i ? w[0]?.toUpperCase() + w.slice(1) : w.toLowerCase()).join(''); }; n.oninput = () => { n.dataset.own = 1; };
-    dialog(f ? `Custom field: ${f.name}` : 'New custom field', [h('p', { class: 'muted' }, 'Worked out from the record whenever it’s saved, so lists can show, sort and filter by it. Saving the record type works it out for existing records.'), !f && field('Start from', kind), h('div', { class: 'two' }, field('Display name', l), field('Name', n, 'Used in expressions')), field('Type', t), labelled('Expression', ed.el, 'Use rv!record[…] for the record’s other fields.')],
+    dialog(f ? `Custom field: ${f.name}` : 'New custom field', [h('p', { class: 'muted' }, 'Fields with a direct today() or now() call refresh on read. Use row values and pure functions only. Filtering and sorting require stored fields. Other expressions, including clocks hidden in a rule, update on save.'), !f && field('Start from', kind), h('div', { class: 'two' }, field('Display name', l), field('Name', n, 'Used in expressions')), field('Type', t), labelled('Expression', ed.el, 'Use rv!record[…] for the record’s other fields.')],
       [['Cancel', () => {}], [f ? 'Done' : 'Add', () => {
         if (!expr.trim()) throw new Error('Write the expression');
         if (f) { Object.assign(f, { label: l.value || f.name, expr }); touch('fields', true); return; }
@@ -209,7 +227,7 @@ async function recordType(st, body) {
   }
   const preview = async b => {
     const out = h('div', {}, h('p', { class: 'muted' }, 'Loading…')); fill(b, head('Data Preview', 'The first 50 records, as you are allowed to see them. Shows the saved version.', btn('Refresh', () => load(), 'small')), out); let seq = 0;
-    const load = async () => { const n = ++seq, fs = d.fields.filter(f => f.uuid && !f.custom), rt = quoted('recordType!' + o.name); const r = await api('POST', 'studio/test', { expression: `a!localVariables(local!r: a!queryRecordType(recordType: ${rt}, pagingInfo: a!pagingInfo(startIndex: 1, batchSize: 50), fetchTotalCount: true), {n: local!r.totalCount, d: a!forEach(items: local!r.data, expression: {${fs.map((f, i) => `c${i}: touniformstring(fv!item[${quoted(`recordType!${o.name}.fields.${f.name}`)}])`).join(', ')}})})` }); if (n !== seq) return; const rows = [r.value.d ?? []].flat().map(x => fs.map((_, i) => x['c' + i] ?? null)); fill(out, table(fs.map(f => f.label || f.name), rows.map(x => x.map(v => v === null || v === '' ? h('span', { class: 'muted' }, '–') : h('span', { class: 'clip' }, v))), 'There are no records yet.'), h('p', { class: 'muted' }, `${r.value.n} record${r.value.n === 1 ? '' : 's'} in all`)); };
+    const load = async () => { const n = ++seq, fs = d.fields.filter(f => f.uuid), rt = quoted('recordType!' + o.name); const r = await api('POST', 'studio/test', { expression: `a!localVariables(local!r: a!queryRecordType(recordType: ${rt}, pagingInfo: a!pagingInfo(startIndex: 1, batchSize: 50), fetchTotalCount: true), {n: local!r.totalCount, d: a!forEach(items: local!r.data, expression: {${fs.map((f, i) => `c${i}: touniformstring(fv!item[${quoted(`recordType!${o.name}.fields.${f.name}`)}])`).join(', ')}})})` }); if (n !== seq) return; const rows = [r.value.d ?? []].flat().map(x => fs.map((_, i) => x['c' + i] ?? null)); fill(out, table(fs.map(f => f.label || f.name), rows.map(x => x.map(v => v === null || v === '' ? h('span', { class: 'muted' }, '–') : h('span', { class: 'clip' }, v))), 'There are no records yet.'), h('p', { class: 'muted' }, `${r.value.n} record${r.value.n === 1 ? '' : 's'} in all`)); };
     try { await load(); } catch (e) { fill(out, h('p', { class: 'notice bad' }, e.message)); }
   };
   const listPage = b => fill(b, head('List', 'What people see when they open this record type.'), h('p', { class: 'muted' }, d.listExpr?.trim() ? null : 'No expression is set, so the list shows the first eight fields.'), ex(d, 'listExpr', 'listExpr', 'Grid', { height: '340px', hint: 'An a!gridField. Use fv!row for each record.' }), ex(d, 'filterExpr', 'filterExpr', 'Always filter by', { hint: 'One or more a!queryFilter values. Empty shows every record.' }), !ro && !d.listExpr?.trim() && btn('Build a grid from the fields', () => buildList(), 'small'));
@@ -248,53 +266,160 @@ async function recordType(st, body) {
       if (i == null) d.filters.push(x); else d.filters[i] = x; touch('filters', true);
     }, 'primary']]);
   }
+  const events = b => ruleSource ? fill(b, head('Record Events', 'Read-only expression rules have no record history.')) : fill(b, h('div', { class: 'form-col' },
+    head('Record Events', 'Readers can see who changed the record, when, and the old and new field values. Turning this off hides history and stops logging.'),
+    h('label', {}, h('input', { type: 'checkbox', checked: !!d.events, disabled: ro, onchange: e => { d.events = e.target.checked; touch('events', true); } }), 'Track record events'),
+    d.events && ['Created', 'Updated'].map(op => field(op + ' label', inp(d.eventLabels, op, 'eventLabels', op + ' label', { maxlength: 120, placeholder: op })))));
   const settings = b => fill(b, h('div', { class: 'form-col' }, head('Names'), field('Plural name', inp(d, 'plural', 'plural', 'Plural name')), ex(d, 'titleExpr', 'titleExpr', 'Record title', { hint: 'Names one record, at the top of its page and in links' })));
   const counts = () => { for (const [n, k] of [['Data Model', 'fields'], ['Views', 'views'], ['Record Actions', 'actions'], ['User Filters', 'filters']]) nav?.count(n, d[k].length); };
-  let nav = null; nav = leftNav(st, body, ['Data', ['gauge', 'Overview', page(overview)], ['tree', 'Data Model', page(model), true], ['table', 'Data Preview', page(preview)], 'User Experience', ['list', 'List', page(listPage)], ['search', 'User Filters', page(filters), true], ['desktop', 'Views', page(views), true], ['bolt', 'Record Actions', page(actions), true], ['tag', 'Title and Names', page(settings)], 'Security', ['shield', 'Security', page(secure)]]); counts();
+  let nav = null; nav = leftNav(st, body, ['Data', ['gauge', 'Overview', page(overview)], ['tree', 'Data Model', page(model), true], ['table', 'Data Preview', page(preview)], 'User Experience', ['list', 'List', page(listPage)], ['search', 'User Filters', page(filters), true], ['desktop', 'Views', page(views), true], ['bolt', 'Record Actions', page(actions), true], ['list', 'Record Events', page(events)], ['tag', 'Title and Names', page(settings)], 'Security', ['shield', 'Security', page(secure)]]); counts();
 }
 
 // ---- Sites ----
 
 /** An icon chooser for pages and actions. Read `.value`. */
 function iconField(value, ro, put) { const r = { value }, show = h('span', { class: 'icon-show' }), draw = () => fill(show, pageIcon(r.value)); draw(); const b = h('button', { type: 'button', class: 'btn small', disabled: ro, onclick: () => { const out = h('div', { class: 'icons' }, Object.entries(PAGE_ICONS).map(([c, n]) => h('button', { type: 'button', title: n, 'aria-label': n, 'aria-pressed': String(c === r.value), onclick: () => { d.close(); r.value = c; draw(); put?.(c); } }, icon(n), h('span', {}, n)))), d = dialog('Icons', out, [], 'big'); } }, 'Change'); b.id = 'ic' + Math.random().toString(36).slice(2); r.el = h('div', { class: 'row', id: b.id + 'x' }, show, b); r.set = c => { r.value = c; draw(); }; return r; }
+function profileField(all, name, ro, change) {
+  const options = [['', 'Environment default' + (all.default ? ' (' + all.default + ')' : '')], ...all.profiles.map(p => [p.name, p.name])];
+  if (name && !all.profiles.some(p => p.name === name)) options.push([name, name + ' (missing here)']);
+  return field('CSS profile', select(options, name || '', { disabled: ro, onchange: e => change(e.target.value) }));
+}
 async function site(st, body) {
+  const profiles = await api('GET', 'studio/css-profiles');
   const { o } = st, ro = !st.can, all = await objects(), t = all.filter(x => ['interface', 'recordType', 'processModel', 'report'].includes(x.kind)), docs = all.filter(x => x.kind === 'document'); let d = o.data, dragged = null; const names = { RecordType: 'recordType', ProcessModel: 'processModel', TempoReport: 'report', Interface: 'interface' }, S = d.settings || {}, pics = { logo: d.logo, favicon: d.favicon }, TYPES = { interface: 'Interface', processModel: 'Action', recordType: 'Record List', report: 'Report' };
   const sent = () => { st.extra.lists = { ...st.extra.lists, pages: d.pages }; st.touch(); };
   const record = track(st, () => [d.pages, S, pics], x => { const was = structuredClone(S); d.pages = x[0]; for (const k of Object.keys(S)) if (!(k in x[1])) S[k] = ''; Object.assign(S, x[1]); Object.assign(pics, x[2]); sent(); (st.change.fields ??= {}); for (const k of Object.keys(S)) if (S[k] !== was[k]) st.change.fields[k] = S[k]; st.extra.lists = { ...st.extra.lists, ...pics }; draw(); });
-  const touch = () => { sent(); record(); draw(); }, setting = (k, v) => { if (S[k] === v) return; S[k] = v; (st.change.fields ??= {})[k] = v; st.touch(); record(); draw(); }, isGroup = p => p.group || p.children?.length > 0, flat = () => d.pages.flatMap(p => [p, ...(p.children || [])]);
-  const kindOf = p => names[p.targetType] || p.targetType, pageCard = (p, l, i) => h('li', { class: isGroup(p) ? 'group-card' : '', draggable: !ro && 'true', ondragstart: e => { e.stopPropagation(); dragged = [l, i]; e.dataTransfer.setData('text/plain', p.name); }, ondragover: e => { if (dragged) { e.preventDefault(); e.stopPropagation(); } }, ondrop: e => { e.preventDefault(); e.stopPropagation(); if (!dragged) return; const [from, n] = dragged, x = from[n]; dragged = null; if (x === p) return; if (l !== d.pages && isGroup(x)) return toast('A group can’t hold another group', true); if (from !== l && l.length >= 10) return toast('There is room for ten', true); from.splice(n, 1); l.splice(i, 0, x); touch(); } },
-    h('div', { class: 'card-row' }, pageIcon(p.icon), h('button', { type: 'button', class: 'grow', onclick: act(() => isGroup(p) ? groupBox(p) : pageBox(p)) }, h('strong', {}, p.name), h('small', {}, isGroup(p) ? `${p.children?.length || 0} pages` : `${TYPES[kindOf(p)] || 'Page'}: ${t.find(x => x.uuid === p.target)?.name || 'a missing object'}`)), !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Actions for ${p.name}`, onclick: e => popMenu(e.currentTarget, [['pencil', 'Edit…', () => isGroup(p) ? groupBox(p) : pageBox(p)], !isGroup(p) && p.target && ['external', 'Open its content', () => window.open('/papillon/suite/design/object/' + enc(p.target), '_blank', 'noopener')], null, ['arrow-up', 'Move up', i > 0 && (() => { l.splice(i - 1, 0, ...l.splice(i, 1)); touch(); })], ['arrow-down', 'Move down', i < l.length - 1 && (() => { l.splice(i + 1, 0, ...l.splice(i, 1)); touch(); })], l !== d.pages && ['minus', 'Take out of the group', d.pages.length < 10 && (() => { l.splice(i, 1); d.pages.splice(d.pages.findIndex(g => g.children === l) + 1, 0, p); touch(); })], ...(l === d.pages && !isGroup(p) ? d.pages.filter(isGroup).map(g => ['folder', 'Move into ' + g.name, (g.children ??= []).length < 10 && (() => { l.splice(i, 1); g.children.push(p); touch(); })]) : []), null, ['trash', 'Remove', () => { l.splice(i, 1); touch(); }, { danger: true }]]) }, icon('dots'))),
-    isGroup(p) && h('ul', { class: 'cards' }, (p.children || []).map((c, n) => pageCard(c, p.children, n)), !ro && h('li', { class: 'add' }, h('button', { type: 'button', class: 'linkish', disabled: (p.children || []).length >= 10, onclick: act(() => pageBox(null, p.children ??= [])) }, icon('plus'), ' Add page to ' + p.name))));
+  const touch = () => { sent(); record(); draw(); }, setting = (k, v) => { if (S[k] === v) return; S[k] = v; (st.change.fields ??= {})[k] = v; st.touch(); record(); draw(); }, isGroup = p => p.group || p.children?.length > 0, flat = (pages = d.pages) => pages.flatMap(p => [p, ...flat(p.children || [])]);
+  const preview = pages => pages.flatMap(p => {
+    if (!isGroup(p)) return p.hidden ? [] : [{ ...p, children: null }];
+    const children = preview(p.children || []);
+    return children.length ? [{ ...p, children }] : [];
+  });
+  const kindOf = p => names[p.targetType] || p.targetType;
+  const move = (p, from, into, at) => {
+    if (from !== into && into.length >= 10) return toast('There is room for ten', true);
+    if (isGroup(p) && flat([p]).some(g => g.children === into)) return toast('A group cannot contain itself', true);
+    const i = from.indexOf(p);
+    if (i < 0) return;
+    from.splice(i, 1);
+    into.splice(at, 0, p);
+    touch();
+  };
+  const pageCard = (p, list, i) => {
+    const group = isGroup(p), edit = () => group ? groupBox(p) : pageBox(p);
+    const children = p.children ??= [];
+    const actions = () => [
+      ['pencil', 'Edit…', edit],
+      !group && p.target && ['external', 'Open its content', () => window.open('/papillon/suite/design/object/' + enc(p.target), '_blank', 'noopener')],
+      null, ['arrow-up', 'Move up', i > 0 && (() => move(p, list, list, i - 1))],
+      ['arrow-down', 'Move down', i < list.length - 1 && (() => move(p, list, list, i + 1))],
+      list !== d.pages && ['minus', 'Take out of the group', d.pages.length < 10 && (() => move(p, list, d.pages, d.pages.length))],
+      ...flat().filter(g => isGroup(g) && g.children !== list && !flat([p]).includes(g)).map(g =>
+        ['folder', 'Move into ' + g.name, g.children.length < 10 && (() => move(p, list, g.children, g.children.length))]),
+      null, ['trash', 'Remove', () => { list.splice(i, 1); touch(); }, { danger: true }]
+    ];
+    return h('li', { class: group ? 'group-card' : '', draggable: !ro && 'true',
+      ondragstart: e => { e.stopPropagation(); dragged = [p, list]; e.dataTransfer.setData('text/plain', p.name); },
+      ondragend: () => { dragged = null; },
+      ondragover: e => { if (dragged) { e.preventDefault(); e.stopPropagation(); } },
+      ondrop: e => { e.preventDefault(); e.stopPropagation(); if (dragged && dragged[0] !== p) move(...dragged, list, i); dragged = null; } },
+      h('div', { class: 'card-row' }, pageIcon(p.icon),
+        h('button', { type: 'button', class: 'grow', onclick: act(edit) }, h('strong', {}, p.name),
+          h('small', {}, group ? children.length + ' items' : (p.hidden ? 'Hidden from navigation · ' : '') + (TYPES[kindOf(p)] || 'Page') + ' · ' + (t.find(x => x.uuid === p.target)?.name || 'a missing object'))),
+        !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Actions for ' + p.name, onclick: e => popMenu(e.currentTarget, actions()) }, icon('dots'))),
+      group && h('ul', { class: 'cards' }, children.map((c, n) => pageCard(c, children, n)),
+        !ro && h('li', { class: 'add' },
+          btn('Add page to ' + p.name, () => pageBox(null, children), 'small', { disabled: children.length >= 10 }),
+          btn('Add group to ' + p.name, () => groupBox(null, children), 'small', { disabled: children.length >= 10 }))));
+  };
   const address = n => { let u = n.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'page', i = 2; while (flat().some(p => p.url === u)) u = u.replace(/-\d+$/, '') + '-' + i++; return u; };
-  const vis = (x, box) => labelled('Visibility', exprEditor(x.visible, { label: 'Visibility', readonly: ro, onchange: v => { x.visible = v; } }).el, 'True shows it. What it contains has its own security too');
+  const vis = x => labelled('Visibility', exprEditor(x.visible, { label: 'Visibility', readonly: ro, onchange: v => { x.visible = v; } }).el, 'Leave blank to show it to everyone with site access. False or an error hides it from the site and its links. It only tidies navigation: secure what the page shows on the object itself.');
   function pageBox(p, into = d.pages) {
     if (!p && into.length >= 10) throw new Error('There is room for ten'); if (!p && !t.length) throw new Error('Create an interface, record type or process model first');
     const x = p ? structuredClone(p) : { name: '', url: '', target: '', targetType: t.some(y => y.kind === 'interface') ? 'interface' : t[0].kind, visible: 'true()', width: 'WIDE', icon: '', isNew: true }, n = input(x.name, { readonly: ro }), u = input(x.url, { readonly: ro || !x.isNew }), box = h('div', {}); let own = !!p;
     n.oninput = () => { if (!own) u.value = address(n.value); }; u.oninput = () => { own = true; }; const ic = iconField(x.icon || 'f015', ro, c => { x.icon = c; });
     const target = () => { const k = names[x.targetType] || x.targetType, l = t.filter(y => y.kind === k); if (!l.some(y => y.uuid === x.target) && !(p && kindOf(p) === k && x.target === p.target)) x.target = l[0]?.uuid || ''; fill(box, l.length || x.target ? field('Content', select([...l.map(y => [y.uuid, y.name]), ...(l.some(y => y.uuid === x.target) ? [] : [[x.target, 'Missing object']])], x.target, { disabled: ro, onchange: e => { x.target = e.target.value; } })) : h('p', { class: 'notice' }, `There is no ${KIND[k].toLowerCase()} yet. Create one first.`)); }; target();
-    dialog(p ? 'Edit Page' : 'Add Page', [h('div', { class: 'two' }, field('Title', n), field('Web Address Identifier', u, x.isNew ? 'Can’t change once saved' : 'Fixed, so bookmarks keep working')), h('div', { class: 'two' }, field('Type', select(Object.entries(TYPES), names[x.targetType] || x.targetType, { disabled: ro, onchange: e => { x.targetType = e.target.value; if (!x.iconOwn && !p) { x.icon = { recordType: 'f0ce', processModel: 'f0e7', report: 'f080', interface: 'f015' }[x.targetType]; ic.set(x.icon); } target(); } })), box), h('div', { class: 'two' }, field('Width', select([['NARROW', 'Narrow'], ['MEDIUM', 'Medium'], ['WIDE', 'Wide'], ['FULL', 'Full'], ...(x.width && !['NARROW', 'MEDIUM', 'WIDE', 'FULL'].includes(x.width) ? [x.width] : [])], x.width || 'WIDE', { disabled: ro, onchange: e => { x.width = e.target.value; } })), field('Icon', ic.el)), vis(x)], ro ? [] : [['Cancel', () => {}], [p ? 'OK' : 'Add', () => { if (!n.value.trim()) throw new Error('Give it a title'); if (!x.target) throw new Error('Choose what it shows'); if (!/^[\w-]+$/.test(u.value)) throw new Error('Use letters, numbers and - in the address'); if (flat().some(y => y !== p && y.url === u.value)) throw new Error('Another page has that address'); Object.assign(x, { name: n.value, url: u.value, icon: ic.value }); p ? Object.assign(p, x) : into.push(x); touch(); }, 'primary']], 'mid'); n.focus();
+    dialog(p ? 'Edit Page' : 'Add Page', [h('div', { class: 'two' }, field('Title', n), field('Web Address Identifier', u, x.isNew ? 'Can’t change once saved' : 'Fixed, so bookmarks keep working')), h('div', { class: 'two' }, field('Type', select(Object.entries(TYPES), names[x.targetType] || x.targetType, { disabled: ro, onchange: e => { x.targetType = e.target.value; if (!x.iconOwn && !p) { x.icon = { recordType: 'f0ce', processModel: 'f0e7', report: 'f080', interface: 'f015' }[x.targetType]; ic.set(x.icon); } target(); } })), box), h('div', { class: 'two' }, field('Width', select([['NARROW', 'Narrow'], ['MEDIUM', 'Medium'], ['WIDE', 'Wide'], ['FULL', 'Full'], ...(x.width && !['NARROW', 'MEDIUM', 'WIDE', 'FULL'].includes(x.width) ? [x.width] : [])], x.width || 'WIDE', { disabled: ro, onchange: e => { x.width = e.target.value; } })), field('Icon', ic.el)),
+      h('label', { class: 'one f' }, h('input', { type: 'checkbox', disabled: ro, checked: x.hidden, onchange: e => { x.hidden = e.target.checked; } }), 'Hide from navigation'),
+      h('small', {}, 'The page still opens at its address when Visibility allows it.'), vis(x)], ro ? [] : [['Cancel', () => {}], [p ? 'OK' : 'Add', () => { if (!n.value.trim()) throw new Error('Give it a title'); if (!x.target) throw new Error('Choose what it shows'); if (!/^[\w-]+$/.test(u.value)) throw new Error('Use letters, numbers and - in the address'); if (flat().some(y => y !== p && y.url === u.value)) throw new Error('Another page has that address'); Object.assign(x, { name: n.value, url: u.value, icon: ic.value }); p ? Object.assign(p, x) : into.push(x); touch(); }, 'primary']], 'mid'); n.focus();
   }
-  function groupBox(p) {
-    if (!p && d.pages.length >= 10) throw new Error('There is room for ten'); const x = p ? { name: p.name, icon: p.icon, visible: p.visible } : { name: '', icon: 'f07b', visible: 'true()' }, n = input(x.name, { readonly: ro }), ic = iconField(x.icon, ro);
-    dialog(p ? 'Edit Page Group' : 'Add Page Group', [h('p', { class: 'muted' }, 'A heading in the navigation bar that opens a list of up to ten pages.'), h('div', { class: 'two' }, field('Title', n), field('Icon', ic.el)), vis(x)], ro ? [] : [['Cancel', () => {}], [p ? 'OK' : 'Add', () => { if (!n.value.trim()) throw new Error('Give it a title'); Object.assign(x, { name: n.value, icon: ic.value }); p ? Object.assign(p, x) : d.pages.push({ ...x, url: address(n.value), group: true, children: [], isNew: true }); touch(); }, 'primary']], 'mid'); n.focus();
+  function groupBox(p, into = d.pages) {
+    if (!p && into.length >= 10) throw new Error('There is room for ten'); const x = p ? { name: p.name, icon: p.icon, visible: p.visible } : { name: '', icon: 'f07b', visible: 'true()' }, n = input(x.name, { readonly: ro }), ic = iconField(x.icon, ro);
+    dialog(p ? 'Edit Page Group' : 'Add Page Group', [h('p', { class: 'muted' }, 'A heading in the navigation bar that opens a list of up to ten pages or groups.'), h('div', { class: 'two' }, field('Title', n), field('Icon', ic.el)), vis(x)], ro ? [] : [['Cancel', () => {}], [p ? 'OK' : 'Add', () => { if (!n.value.trim()) throw new Error('Give it a title'); Object.assign(x, { name: n.value, icon: ic.value }); p ? Object.assign(p, x) : into.push({ ...x, url: address(n.value), group: true, children: [], isNew: true }); touch(); }, 'primary']], 'mid'); n.focus();
   }
   // ---- Settings ----
-  const colour = (k, l, hint, dflt) => { const tag = k + 'Expr' in S || !(k in S) ? k + 'Expr' : k, raw = S[tag] || '', m = /#[0-9a-f]{6}/i.exec(raw)?.[0], put = v => setting(tag, v ? (tag.endsWith('Expr') ? `"${v}"` : v) : ''), tx = input(m || raw.replace(/"/g, ''), { 'aria-label': l, readonly: ro, placeholder: dflt, onchange: e => { const v = e.target.value.trim(); if (v && !/^#[0-9a-f]{6}$/i.test(v)) return toast('Write colors like ' + dflt, true); put(v); } }); return field(l, h('div', { class: 'color' }, h('input', { type: 'color', value: m || dflt, 'aria-label': 'Choose ' + l.toLowerCase(), disabled: ro, onchange: e => put(e.target.value) }), tx), hint); };
-  const hexOf = k => /#[0-9a-f]{6}/i.exec(S[k + 'Expr'] || S[k] || '')?.[0], choice = (k, l, opts, now) => h('div', { class: 'f' }, h('div', { class: 'lbl' }, l), h('div', { class: 'choice', role: 'group', 'aria-label': l }, opts.map(([v, n, pic]) => h('button', { type: 'button', disabled: ro, 'aria-pressed': String(v === now), onclick: () => setting(k, v) }, pic, n)))), bool = (k, l, hint) => h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: S[k] === 'true', disabled: ro, onchange: e => setting(k, String(e.target.checked)) }), h('span', {}, l, hint && h('small', { class: 'block-s muted' }, hint)));
+  const configure = changes => {
+    Object.assign(st.change.fields ??= {}, changes);
+    Object.assign(S, changes); st.touch(); record(); draw();
+  };
+  const expression = (key, label) => {
+    const name = key === 'displayName', literal = name && S.isStaticDisplayName !== 'false';
+    const initial = literal ? '"' + (S[key] || d.displayName).replaceAll('"', '""') + '"' : S[key];
+    const ed = exprEditor(initial, { label, height: 160 }), out = h('p', { role: 'status' });
+    dialog(label, [ed.el, out], [['Cancel', () => {}], ['Test', async () => {
+      out.textContent = (await api('POST', 'studio/test', { expression: ed.value })).text;
+      return false;
+    }], ['Apply', () => {
+      if (name && !ed.value.trim()) throw new Error('Enter an expression');
+      configure({ [key]: ed.value, ...(name && { isStaticDisplayName: 'false', nameExprIsEvaluable: 'true' }) });
+    }, 'primary']], 'mid');
+  };
+  const warnings = h('div', { role: 'status', class: 'branding-errors' });
+  const report = errors => fill(warnings, errors?.length > 0 && h('div', { class: 'notice' },
+    h('strong', {}, 'Saved branding expressions for your account'), errors.map(e => h('p', {}, e))));
+  report(o.brandingErrors);
+  const displayName = () => {
+    const dynamic = S.isStaticDisplayName === 'false';
+    return h('div', {}, field('Display Name', input(S.displayName ?? d.displayName, { readonly: ro || dynamic, onchange: e => setting('displayName', e.target.value) })),
+      !ro && btn('Display name expression', () => expression('displayName', 'Display name expression'), 'small'),
+      dynamic && !ro && btn('Use fixed name', () => configure({ displayName: o.name, isStaticDisplayName: 'true' }), 'small'));
+  };
+  const colourTag = k => k + 'Expr' in S || !(k in S) ? k + 'Expr' : k;
+  const schemeFields = ['headerBackgroundColor', 'accentColor', 'pageBackgroundColor'];
+  const schemes = [
+    ['Ocean', '#153754', '#09679C', '#EFF7FC'],
+    ['Grove', '#183B32', '#14664D', '#F0F7F2'],
+    ['Plum', '#462749', '#873760', '#FCF3F8'],
+    ['Slate', '#293441', '#425873', '#F3F5F7']
+  ];
+  const schemePicker = () => h('div', { class: 'f' },
+    h('div', { class: 'lbl' }, 'Colour scheme'),
+    h('div', { class: 'choice', role: 'group', 'aria-label': 'Colour scheme' }, schemes.map(([name, ...colours]) => {
+      const values = schemeFields.map((key, i) => {
+        const tag = colourTag(key);
+        return [tag, tag.endsWith('Expr') ? `"${colours[i]}"` : colours[i]];
+      });
+      const selected = values.every(([tag, value]) => S[tag]?.toUpperCase() === value);
+      return h('button', { type: 'button', disabled: ro, 'aria-pressed': String(selected),
+        onclick: () => { if (!selected) configure(Object.fromEntries(values)); } },
+        h('span', { style: {display: 'flex', border: '1px solid #c3c4d0', borderRadius: '3px', overflow: 'hidden'} },
+          colours.map(backgroundColor => h('span', {style: {width: '14px', height: '14px', backgroundColor}}))), name);
+    })), h('small', {}, 'Replaces the header, accent and page background colours, including expressions. You can adjust each colour afterwards.'));
+  const colour = (k, l, hint, dflt) => { const tag = colourTag(k), raw = S[tag] || '', m = /#[0-9a-f]{6}/i.exec(raw)?.[0], put = v => setting(tag, v ? (tag.endsWith('Expr') ? `"${v}"` : v) : ''), tx = input(m || raw.replace(/"/g, ''), { 'aria-label': l, readonly: ro, placeholder: dflt, onchange: e => { const v = e.target.value.trim(); if (v && !/^#[0-9a-f]{6}$/i.test(v)) return toast('Write colors like ' + dflt, true); put(v); } }); return field(l, h('div', { class: 'color' }, h('input', { type: 'color', value: m || dflt, 'aria-label': 'Choose ' + l.toLowerCase(), disabled: ro, onchange: e => put(e.target.value) }), tx, !ro && tag.endsWith('Expr') && btn('fx', () => expression(tag, l + ' expression'), 'small', { 'aria-label': l + ' expression' })), hint); };
+  const hexOf = k => /#[0-9a-f]{6}/i.exec(S[k + 'Expr'] || S[k] || '')?.[0], choice = (k, l, opts, now) => h('div', { class: 'f' }, h('div', { class: 'lbl' }, l), h('div', { class: 'choice', role: 'group', 'aria-label': l }, opts.map(([v, n, pic]) => h('button', { type: 'button', disabled: ro, 'aria-pressed': String(v === now), onclick: () => setting(k, v) }, pic, n)))), bool = (k, l, hint, fallback = false) => h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: S[k] ? S[k] === 'true' : fallback, disabled: ro, onchange: e => setting(k, String(e.target.checked)) }), h('span', {}, l, hint && h('small', { class: 'block-s muted' }, hint)));
   const picture = (k, l) => field(l, select([['', 'Papillon’s own'], ...docs.map(x => [x.uuid, x.name]), ...(pics[k] && !/^SYSTEM_/.test(pics[k]) && !docs.some(x => x.uuid === pics[k]) ? [[pics[k], 'A document that isn’t here']] : [])], /^SYSTEM_/.test(pics[k] || '') ? '' : pics[k] || '', { disabled: ro, onchange: e => { pics[k] = e.target.value || `SYSTEM_CONTENT_SITES_DEFAULT_${k.toUpperCase()}`; st.extra.lists = { ...st.extra.lists, [k]: pics[k] }; st.touch(); record(); draw(); } }), docs.length ? null : 'Upload a picture as a Document to use it here');
   const shapes = (k, l) => choice(k, l, [['SQUARED', 'Squared', h('i', { class: 'shape-s' })], ['SEMI_ROUNDED', 'Semi-rounded', h('i', { class: 'shape-s semi' })], ['ROUNDED', 'Rounded', h('i', { class: 'shape-s full' })]], S[k] || 'SQUARED');
   const left = h('div', { class: 'pane flush site-pane' }), right = h('div', { class: 'stage' }), side = () => S.primaryNavLayoutType === 'SIDEBAR', nav = () => S.navigationBarStyle || 'STYLE1';
   const draw = () => {
     const at = left.scrollTop;
-    fill(left, pane('Configurations', null, field('Display Name', input(S.displayName || d.displayName, { readonly: ro, onchange: e => setting('displayName', e.target.value) })), field('Web Address Identifier', input(S.urlStub ?? d.urlStub, { readonly: ro, onchange: e => { if (!/^[\w-]+$/.test(e.target.value)) return toast('Use letters, numbers and -', true); setting('urlStub', e.target.value); } }), 'Follows /suite/sites/. Changing it breaks saved links'), h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: (S.tasksInSitesVisibility || 'HIDDEN') !== 'HIDDEN', disabled: ro, onchange: e => setting('tasksInSitesVisibility', e.target.checked ? 'EVERYONE' : 'HIDDEN') }), 'Show tasks in the site')),
+    fill(left, warnings, pane('Configurations', null, displayName(), field('Web Address Identifier', input(S.urlStub ?? d.urlStub, { readonly: ro, onchange: e => { if (!/^[\w-]+$/.test(e.target.value)) return toast('Use letters, numbers and -', true); setting('urlStub', e.target.value); } }), 'Follows /suite/sites/. Changing it breaks saved links'), h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: (S.tasksInSitesVisibility || 'HIDDEN') !== 'HIDDEN', disabled: ro, onchange: e => setting('tasksInSitesVisibility', e.target.checked ? 'EVERYONE' : 'HIDDEN') }), 'Show tasks in the site')),
       pane('Pages', null, h('ul', { class: 'cards' }, d.pages.map((p, i) => pageCard(p, d.pages, i))), !d.pages.length && h('p', { class: 'muted' }, 'Pages show an interface, a record list, an action or a report.'), !ro && h('div', { class: 'row' }, btn('Add Page', () => pageBox(null), 'small', { disabled: d.pages.length >= 10 }), btn('Add Page Group', () => groupBox(null), 'small', { disabled: d.pages.length >= 10 }))),
-      pane('Navigation Bar', null, choice('primaryNavLayoutType', 'Layout', [['TOPBAR', 'Header Bar'], ['SIDEBAR', 'Sidebar']], side() ? 'SIDEBAR' : 'TOPBAR'), !side() && choice('navigationBarStyle', 'Style', [['STYLE1', 'Helium'], ['STYLE2', 'Mercury'], ['STYLE3', 'Oxygen']], nav()), colour('headerBackgroundColor', 'Background Color', null, side() ? '#2A3445' : { STYLE2: '#0F203A', STYLE3: '#343A40' }[nav()] || '#46708C'), colour('selectedTabBackgroundColor', 'Selected Color', 'The page that is open', '#1D659C'), picture('logo', 'Logo'), picture('favicon', 'Browser Icon'), bool('showName', 'Show the display name')),
-      pane('Branding', null, colour('accentColor', 'Accent Color', 'Buttons, links and selections', '#1D659C'), shapes('buttonShape', 'Button Shape'), shapes('inputShape', 'Input Shape'), shapes('dialogShape', 'Dialog Shape'), choice('buttonLabelCase', 'Button Labels', [['SENTENCE_CASE', 'As written'], ['UPPERCASE', 'Uppercase']], S.buttonLabelCase || 'SENTENCE_CASE')));
-    const style = { accentColor: hexOf('accentColor'), headerBackgroundColor: hexOf('headerBackgroundColor'), selectedColor: hexOf('selectedTabBackgroundColor'), layout: S.primaryNavLayoutType, nav: nav(), buttonShape: S.buttonShape, inputShape: S.inputShape, dialogShape: S.dialogShape, buttonCase: S.buttonLabelCase }, b = brand(style);
-    fill(right, h('h2', {}, 'Branding Preview'), h('div', { class: 'brand-box ' + b.cls, inert: true, style: b.vars }, siteFrame({ name: S.displayName || d.displayName, showName: S.showName !== 'false', logo: pics.logo, pages: d.pages.map(p => ({ ...p, children: isGroup(p) ? p.children || [] : null })), style, tasks: (S.tasksInSitesVisibility || 'HIDDEN') === 'HIDDEN' ? null : 2 }, { page: flat().find(p => !isGroup(p))?.url, href: () => '#', me: h('span', { class: 'avatar' }, 'JD') }, h('div', { class: 'sample canvas' }, h('h2', {}, flat().find(p => !isGroup(p))?.name || 'Page'), field('Text', input('Value')), h('div', { class: 'two' }, field('Choice', select(['Option 1', 'Option 2'], 'Option 1')), field('Date', h('input', { type: 'date' }))), h('p', {}, 'Text with ', h('a', { href: '#' }, 'a link'), '.'), h('div', { class: 'row' }, h('span', { class: 'grow' }), btn('Cancel', () => {}), btn('Submit', () => {}, 'primary'))))));
+      pane('Navigation Bar', null, choice('primaryNavLayoutType', 'Layout', [['TOPBAR', 'Header Bar'], ['SIDEBAR', 'Sidebar']], side() ? 'SIDEBAR' : 'TOPBAR'), !side() && choice('navigationBarStyle', 'Style', [['STYLE1', 'Helium'], ['STYLE2', 'Mercury'], ['STYLE3', 'Oxygen']], nav()), colour('headerBackgroundColor', 'Background Color', null, side() ? '#2A3445' : { STYLE2: '#0F203A', STYLE3: '#343A40' }[nav()] || '#46708C'), colour('selectedTabBackgroundColor', 'Selected Color', 'The page that is open', '#1D659C'), picture('logo', 'Logo'), picture('favicon', 'Browser Icon (favicon)'), bool('showName', 'Show the display name', null, true),
+        choice('pageLabelCase', 'Page titles', [['SENTENCE_CASE', 'As written'], ['UPPERCASE', 'Uppercase']], S.pageLabelCase || 'SENTENCE_CASE'),
+        bool('showProfile', 'Show profile in account menu', null, true), bool('showSettings', 'Show account settings', 'Language and password', true),
+        h('label', { class: 'one f' }, h('input', { type: 'checkbox', disabled: ro, checked: S.tempoLinkVisibility === 'EVERYONE', onchange: e => setting('tempoLinkVisibility', e.target.checked ? 'EVERYONE' : 'HIDDEN') }), 'Link to Home in account menu')),
+      pane('Branding', null, profileField(profiles, S.cssProfile, ro, v => setting('cssProfile', v)), schemePicker(), colour('accentColor', 'Accent Color', 'Buttons, links and selections', '#1D659C'), colour('loadingBarColor', 'Loading Bar Color', null, '#1D659C'), colour('pageBackgroundColor', 'Page Background Color', null, '#FFFFFF'), shapes('buttonShape', 'Button Shape'), shapes('inputShape', 'Input Shape'), shapes('dialogShape', 'Dialog Shape'), choice('buttonLabelCase', 'Button Labels', [['SENTENCE_CASE', 'As written'], ['UPPERCASE', 'Uppercase']], S.buttonLabelCase || 'SENTENCE_CASE')));
+    const style = { cssProfile: profiles.profiles.find(p => p.name === (S.cssProfile || profiles.default)), accentColor: hexOf('accentColor'), headerBackgroundColor: hexOf('headerBackgroundColor'), selectedColor: hexOf('selectedTabBackgroundColor'), layout: S.primaryNavLayoutType, nav: nav(), buttonShape: S.buttonShape, inputShape: S.inputShape, dialogShape: S.dialogShape, buttonCase: S.buttonLabelCase, pageCase: S.pageLabelCase, pageBackground: hexOf('pageBackgroundColor') }, b = brand(style);
+    fill(right, h('h2', {}, 'Branding Preview'), h('div', { class: 'brand-box ' + b.cls, inert: true, style: b.vars }, siteFrame({ name: S.isStaticDisplayName === 'false' ? o.name : S.displayName || d.displayName, showName: S.showName !== 'false', logo: pics.logo, pages: preview(d.pages), style, tasks: (S.tasksInSitesVisibility || 'HIDDEN') === 'HIDDEN' ? null : 2 }, { page: flat().find(p => !isGroup(p) && !p.hidden)?.url, href: () => '#', me: h('span', { class: 'avatar' }, 'JD') }, h('div', { class: 'sample canvas' }, h('h2', {}, flat().find(p => !isGroup(p) && !p.hidden)?.name || 'Page'), field('Text', input('Value')), h('div', { class: 'two' }, field('Choice', select(['Option 1', 'Option 2'], 'Option 1')), field('Date', h('input', { type: 'date' }))), h('p', {}, 'Text with ', h('a', { href: '#' }, 'a link'), '.'), h('div', { class: 'row' }, h('span', { class: 'grow' }), btn('Cancel', () => {}), btn('Submit', () => {}, 'primary'))))));
     left.scrollTop = at;
   };
-  st.saved = () => { for (const p of flat()) delete p.isNew; if (S.urlStub) d.urlStub = S.urlStub; draw(); };
+  st.saved = act(async () => {
+    for (const p of flat()) delete p.isNew;
+    if (S.urlStub) d.urlStub = S.urlStub;
+    draw();
+    const saved = await api('GET', 'studio/objects/' + enc(o.uuid));
+    if (saved.version === o.version) report(saved.brandingErrors);
+  });
   fill(st.tools, btn('Open Site', () => window.open('/papillon/suite/sites/' + enc(d.urlStub), '_blank', 'noopener'))); fill(body, h('div', { class: 'panes' }, left, splitter(left, 'site2', 'right', 300, 620), handle(left, 'right', 'settings'), right)); draw();
 }
 
@@ -369,20 +494,62 @@ function feed(st, body) {
 
 async function portalEditor(st, body) {
   const { o } = st, ro = !st.can, admin = session.user?.role === 'admin', faces = (await objects()).filter(x => x.kind === 'interface').sort((a, b) => a.name.localeCompare(b.name));
-  let p = { urlStub: o.data.urlStub || '', serviceAccount: o.data.serviceAccount || '', published: !!o.data.published, pages: structuredClone(o.data.pages || []) };
-  const box = h('div', {}), put = () => { st.extra = { portal: p }; st.touch(); record(); };
-  const record = track(st, () => p, v => { p = v; st.extra = { portal: p }; draw(); });
+  const profiles = await api('GET', 'studio/css-profiles');
+  let p = { cssProfile: o.data.cssProfile || '', uploads: !!o.data.uploads, captchaSite: o.data.captchaSite || "", accentColor: o.data.accentColor, headerBackgroundColor: o.data.headerBackgroundColor, backgroundColor: o.data.backgroundColor, logoUrl: o.data.logoUrl,
+    urlStub: o.data.urlStub || '', serviceAccount: o.data.serviceAccount || '', published: !!o.data.published, pages: structuredClone(o.data.pages || []) };
+  const box = h('div', {}), put = () => { st.extra.portal = p; st.touch(); record(); };
+  const record = track(st, () => p, v => { p = v; st.extra.portal = p; draw(); });
   st.reload = true;
   const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-  const face = (pg, i) => { const t = select([['', 'Choose an interface…'], ...faces.map(x => [x.uuid, x.name])], pg.target || '', { 'aria-label': `Interface of page ${i + 1}`, disabled: ro }); t.onchange = () => { pg.target = t.value; put(); }; return t; };
+  const face = (pg, i) => { const t = select([['', 'Choose an interface…'], ...faces.map(x => [x.uuid, x.name])], pg.target || '', { 'aria-label': `Interface of page ${i + 1}`, disabled: ro }); t.onchange = () => { pg.target = t.value; pg.parameters = []; put(); draw(); }; return t; };
+  const settings = async pg => {
+    const face = await api('GET', 'studio/objects/' + enc(pg.target));
+    const visible = h('input', { type: 'checkbox', checked: !pg.hidden, disabled: ro });
+    const full = h('input', { type: 'checkbox', checked: pg.fullWidth, disabled: ro });
+    const choices = (face.data.params || []).map(({ name, type }) => {
+      const kind = typeName(type), enabled = ['Text', 'Integer', 'Decimal', 'Boolean', 'Date'].includes(kind);
+      const check = h('input', { type: 'checkbox', checked: enabled && pg.parameters?.includes(name), disabled: ro || !enabled });
+      return { name, check, row: h('label', { class: 'one f' }, check, name + ' (' + kind + ')') };
+    });
+    dialog(pg.name || 'Page settings', [
+      h('label', { class: 'one f' }, visible, 'Show in navigation'),
+      h('p', { class: 'muted' }, 'Anyone with the address can still open a page hidden from navigation.'),
+      h('label', { class: 'one f' }, full, 'Use full page width'),
+      h('h3', {}, 'URL parameters'),
+      h('p', {}, 'Visitors can set the selected inputs in the address. Use only values that may be public.'),
+      choices.length ? choices.map(c => c.row) : h('p', { class: 'muted' }, 'Add inputs to the interface to use URL parameters.'),
+      h('code', {}, '/papillon/suite/portal/' + enc(p.urlStub) + '/' + enc(pg.url) + (choices.length ? '?' + enc(choices[0].name) + '=example' : ''))
+    ], ro ? [] : [['Cancel', () => {}], ['Apply', () => {
+      pg.parameters = choices.filter(c => c.check.checked).map(c => c.name);
+      pg.hidden = !visible.checked; pg.fullWidth = full.checked;
+      put(); draw();
+    }, 'primary']]);
+  };
+  const move = (i, by) => { p.pages.splice(i + by, 0, ...p.pages.splice(i, 1)); put(); draw(); };
+  const actions = (pg, i) => h('div', { class: 'row' },
+    btn('Settings', () => settings(pg), 'small', { disabled: !pg.target, 'aria-label': 'Settings for page ' + (i + 1) }),
+    !ro && [-1, 1].map(by => btn(icon(by < 0 ? 'arrow-up' : 'arrow-down'), () => move(i, by), 'icon-btn',
+      { disabled: !p.pages[i + by], 'aria-label': 'Move page ' + (i + 1) + (by < 0 ? ' up' : ' down') })),
+    !ro && btn(icon('trash'), () => { p.pages.splice(i, 1); put(); draw(); }, 'icon-btn', { 'aria-label': 'Remove ' + (pg.name || 'page') }));
+  const appearance = (k, label) => field(label, input(p[k], { readonly: ro, placeholder: k === 'logoUrl' ? 'https://…' : '#46708C',
+    oninput: e => { p[k] = e.target.value.trim(); put(); } }));
   const draw = () => fill(box,
-    sec('Pages', 'Each page shows one interface. Visitors don’t sign in, so file uploads, user pickers and links into Papillon don’t work on portals.',
-      p.pages.length ? h('table', { class: 'grid dt-fields' }, h('thead', {}, h('tr', {}, ['Name', 'Address', 'Interface', ''].map(x => h('th', {}, x)))), h('tbody', {}, p.pages.map((pg, i) => h('tr', {},
+    sec('Pages', 'The first page opens at the portal address. Use Settings to choose URL parameters. Use public web images. User pickers and links requiring sign-in are unavailable.',
+      p.pages.length ? h('table', { class: 'grid dt-fields portal-pages' }, h('thead', {}, h('tr', {}, ['Name', 'Address', 'Interface', ''].map(x => h('th', {}, x)))), h('tbody', {}, p.pages.map((pg, i) => h('tr', {},
         h('td', {}, input(pg.name, { 'aria-label': `Name of page ${i + 1}`, readonly: ro, oninput: e => { const was = slug(pg.name); pg.name = e.target.value; if (!pg.url || pg.url === was) { pg.url = slug(pg.name); e.target.closest('tr').querySelector('.pg-url').value = pg.url; } put(); } })),
         h('td', {}, input(pg.url, { class: 'pg-url', 'aria-label': `Address of page ${i + 1}`, readonly: ro, spellcheck: false, oninput: e => { pg.url = e.target.value.trim(); put(); } })),
         h('td', {}, face(pg, i)),
-        h('td', { class: 'acts' }, !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${pg.name || 'page'}`, onclick: () => { p.pages.splice(i, 1); put(); draw(); } }, icon('trash'))))))) : h('p', { class: 'muted' }, 'No pages yet.'),
+        h('td', { class: 'acts' }, actions(pg, i)))))) : h('p', { class: 'muted' }, 'No pages yet.'),
       !ro && btn('Add page', () => { p.pages.push({ name: '', url: '', target: '' }); put(); draw(); box.querySelector('tbody tr:last-child input')?.focus(); }, 'small')),
+    sec('Branding', 'Leave blank to use the defaults. Use a public HTTPS image for the logo.',
+      profileField(profiles, p.cssProfile, ro, v => { p.cssProfile = v; put(); }),
+      h('div', { class: 'two' }, appearance('logoUrl', 'Logo address'), appearance('accentColor', 'Accent colour'),
+        appearance('headerBackgroundColor', 'Header colour'), appearance('backgroundColor', 'Background colour'))),
+    sec('Visitor forms', 'Administrators can allow PDF, JPEG and PNG uploads (5 MiB each, five per form). Only processes started from the form can read them.',
+      h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: p.uploads, disabled: ro || !admin, onchange: e => { p.uploads = e.target.checked; put(); } }), 'Allow visitor uploads'),
+      field('hCaptcha site key', input(p.captchaSite, { readonly: ro || !admin, oninput: e => { p.captchaSite = e.target.value.trim(); put(); } }), 'Leave blank to turn off the challenge before opening each page.'),
+      admin && field('hCaptcha secret', h('input', { type: 'password', autocomplete: 'new-password', readonly: ro, value: st.extra.captchaSecret,
+        placeholder: o.environment?.captchaSecret?.set ? 'Set. Type to replace it' : '', oninput: e => { st.extra.captchaSecret = e.target.value; put(); } }), 'Encrypted in this environment. Excluded from packages.')),
     sec('Who visitors act as', admin ? 'Visitors do exactly what this account can: see what it sees, save what it saves. Use a basic user made for this portal, with only the rights it needs.' : 'Only an administrator chooses the service account, because visitors act as it.',
       field('Service account', input(p.serviceAccount, { readonly: ro || !admin, placeholder: 'A username', spellcheck: false, oninput: e => { p.serviceAccount = e.target.value.trim(); put(); } }))),
     sec('Publishing', null,
@@ -396,12 +563,12 @@ async function portalEditor(st, body) {
 // ---- Process reports: tasks, with a column per expression, read with a!queryProcessAnalytics ----
 
 function processReport(st, body) {
-  const { o } = st, ro = !st.can; let rep = { columns: structuredClone(o.data.columns || []), openOnly: o.data.openOnly !== false };
+  const { o } = st, ro = !st.can; let rep = { dates: { ...o.data.dates }, processes: !!o.data.processes, filters: structuredClone(o.data.filters || []), columns: structuredClone(o.data.columns || []), openOnly: o.data.openOnly !== false };
   const put = () => { st.extra = { report: rep }; st.touch(); record(); }, record = track(st, () => rep, v => { rep = v; st.extra = { report: rep }; draw(); });
   st.reload = true;
-  const VARS = [['tp!name', 'Task name'], ['tp!id', 'Task ID'], ['tp!status', 'Status: 0 assigned, 1 accepted, 2 completed'], ['tp!assignees', 'Assigned to'], ['tp!owner', 'Accepted by'], ['tp!starttime', 'Received'], ['tp!deadline', 'Due'], ['tp!completedtime', 'Completed'], ['pp!name', 'Process name'], ['pp!id', 'Process ID'], ['pp!initiator', 'Started by'], ['pp!starttime', 'Process started'], ['pv!…', 'A process variable']];
+  const VARS = [['tp!name', 'Task name'], ['tp!id', 'Task ID'], ['tp!status', 'Status: 0 assigned, 1 accepted, 2 completed'], ['tp!assignees', 'Assigned to'], ['tp!owner', 'Accepted by'], ['tp!starttime', 'Received'], ['tp!deadline', 'Due'], ['tp!completedtime', 'Completed'], ['pp!status', 'Process status'], ['pp!endtime', 'Process ended'], ['pp!name', 'Process name'], ['pp!id', 'Process ID'], ['pp!initiator', 'Started by'], ['pp!starttime', 'Process started'], ['pv!…', 'A process variable']];
   const box = h('div', {}), out = h('div', {});
-  const preview = act(async () => { fill(out, h('p', { class: 'muted' }, 'Loading…')); if (st.dirty) { fill(out, h('p', { class: 'muted' }, 'Save to preview the report.')); return; } const r = await api('POST', 'studio/test', { expression: `a!queryProcessAnalytics(report: "${o.uuid}", query: a!query(pagingInfo: a!pagingInfo(1, 10)))` }); const v = r.value || {}, cols = rep.columns; fill(out, (v.data || []).length ? table(cols.map(c => c.name), v.data.map(row => cols.map(c => { const x = row['c' + c.id]; return x == null ? '' : typeof x === 'object' ? JSON.stringify(x) : String(x); }))) : h('p', { class: 'muted' }, 'You have no tasks this report shows.')); });
+  const preview = act(async () => { fill(out, h('p', { class: 'muted' }, 'Loading…')); if (st.dirty) { fill(out, h('p', { class: 'muted' }, 'Save to preview the report.')); return; } const r = await api('POST', 'studio/test', { expression: `a!queryProcessAnalytics(report: "${o.uuid}", query: a!query(pagingInfo: a!pagingInfo(1, 10)))` }); const v = r.value || {}, cols = rep.columns; fill(out, (v.data || []).length ? table(cols.map(c => c.name), v.data.map(row => cols.map(c => { const x = row['c' + c.id]; return x == null ? '' : typeof x === 'object' ? JSON.stringify(x) : String(x); }))) : h('p', { class: 'muted' }, 'No matching rows.')); });
   const constant = async () => {
     const home = st.app ? await api('GET', 'studio/objects/' + enc(st.app)) : null, prefix = home?.data?.prefix || '', n = input(`${prefix ? prefix + '_' : ''}${o.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '')}_REPORT`);
     dialog('Make a constant for ' + o.name, [field('Name', n, 'Letters, numbers and _'), h('p', { class: 'muted' }, 'Interfaces pass it to a!queryProcessAnalytics as the report.')], [['Cancel', () => {}], ['Make it', async () => {
@@ -410,11 +577,32 @@ function processReport(st, body) {
     }, 'primary']]);
   };
   const draw = () => fill(box,
-    sec('Tasks', null, h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: rep.openOnly, disabled: ro, onchange: e => { rep.openOnly = e.target.checked; put(); } }), 'Only tasks still open'), h('p', { class: 'muted' }, 'Each person sees the tasks assigned to them or their groups.')),
-    sec('Columns', ['Read as c0, c1 and so on by their number. Use ', VARS.map(([k, l], i) => [i ? ', ' : '', h('code', { title: l }, k)]), '.'],
+    sec('Report on', null, select([['tasks', 'Tasks'], ['processes', 'Processes']], rep.processes ? 'processes' : 'tasks', {
+      'aria-label': 'Report on', disabled: ro, onchange: e => {
+        rep.processes = e.target.value === 'processes';
+        if (rep.processes && rep.columns.map(c => c.expr).join() === 'tp!name,pp!name,tp!starttime,tp!deadline,tp!id' && !rep.filters.length) {
+          rep.columns = [['Process', 'pp!name'], ['Started by', 'pp!initiator'], ['Started', 'pp!starttime'], ['Status', 'pp!status'], ['Process ID', 'pp!id']].map(([name, expr], id) => ({id, name, expr}));
+        }
+        put(); draw();
+      }
+    }), h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: rep.openOnly, disabled: ro, onchange: e => { rep.openOnly = e.target.checked; put(); draw(); } }), rep.processes ? 'Only active and paused processes' : 'Only tasks still open'),
+    h('p', { class: 'muted' }, rep.processes ? 'People see processes they started. Administrators see all. Replace any task columns (tp!) with process columns.' : 'By default each person sees their own tasks and shared group tasks. In a!queryProcessAnalytics supervisors can use contextUsers for direct reports and contextGroups for their groups. Administrators can select any team.')),
+    sec('Columns', ['Read as c0, c1 and so on by their number. Use ', VARS.filter(([k]) => !rep.processes || !k.startsWith('tp!')).map(([k, l], i) => [i ? ', ' : '', h('code', { title: l }, k)]), '.'],
       table(['Number', 'Name', 'Expression', ''], rep.columns.map((c, i) => [h('code', {}, 'c' + c.id), input(c.name, { 'aria-label': `Name of column ${i + 1}`, readonly: ro, oninput: e => { c.name = e.target.value; put(); } }), h('div', { class: 'grow' }, exprEditor(c.expr, { label: `Expression of column ${i + 1}`, readonly: ro, compact: true, onchange: v => { c.expr = v; put(); } }).el), !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${c.name || 'column'}`, onclick: () => { rep.columns.splice(i, 1); put(); draw(); } }, icon('trash'))])),
-      !ro && btn('Add column', () => { rep.columns.push({ id: Math.max(-1, ...rep.columns.map(c => c.id)) + 1, name: '', expr: 'tp!name' }); put(); draw(); }, 'small')),
-    sec('Use it', 'In an interface: a!queryProcessAnalytics(report: cons!YOUR_REPORT, query: a!query(…)) returns a page of rows, with filters and sorting on the column numbers.', h('div', { class: 'row' }, st.can && btn('Make constant', constant, 'small'), btn('Preview my tasks', preview, 'small')), out));
+      !ro && btn('Add column', () => { rep.columns.push({ id: Math.max(-1, ...rep.columns.map(c => c.id)) + 1, name: '', expr: rep.processes ? 'pp!name' : 'tp!name' }); put(); draw(); }, 'small')),
+    sec('Date ranges', 'Both dates are inclusive (UTC). Clear either end for an open range. Include closed rows to filter by completion.',
+      ['started', 'completed'].map(key => h('div', { class: 'two' }, ['From', 'To'].map(end => {
+        const name = key + end, label = (key === 'started' ? 'Started' : 'Completed') + (end === 'From' ? ' from' : ' through');
+        return field(label, input(rep.dates[name] || '', { type: 'date', disabled: ro || (key === 'completed' && rep.openOnly && !rep.dates[name]), onchange: e => { rep.dates[name] = e.target.value; put(); } }));
+      })))),
+    sec('Saved filters', 'Rows must match all filters. Enter literal values without quotes.',
+      rep.filters.map((f, i) => h('div', { class: 'row' },
+        select([['','Choose column'], ...rep.columns.map(c => ['c' + c.id, 'c' + c.id + ' ' + c.name])], f.field, { 'aria-label': `Column of filter ${i+1}`, disabled: ro, onchange: e => { f.field = e.target.value; put(); } }),
+        select(['=', '<>', '>', '>=', '<', '<=', 'includes', 'starts with', 'is null', 'not null'], f.operator, { 'aria-label': `Operator of filter ${i+1}`, disabled: ro, onchange: e => { f.operator = e.target.value; put(); draw(); } }),
+        !f.operator.includes('null') && input(f.value, { 'aria-label': `Value of filter ${i+1}`, readonly: ro, oninput: e => { f.value = e.target.value; put(); } }),
+        !ro && btn('Remove filter', () => { rep.filters.splice(i, 1); put(); draw(); }, 'small'))),
+      !ro && btn('Add filter', () => { rep.filters.push({field: rep.columns.length ? 'c'+rep.columns[0].id : '', operator: '=', value: ''}); put(); draw(); }, 'small')),
+    sec('Use it', 'In an interface: a!queryProcessAnalytics(report: cons!YOUR_REPORT, query: a!query(…)) returns a page of rows, with filters and sorting on the column numbers.', h('div', { class: 'row' }, st.can && btn('Make constant', constant, 'small'), btn(rep.processes ? 'Preview processes' : 'Preview my tasks', preview, 'small')), out));
   draw();
   fill(body, h('div', { class: 'stage flat alone' }, h('div', { class: 'form-col' }, box)));
 }

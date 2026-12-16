@@ -1,5 +1,5 @@
 // Papillon Designer: the frame around every page, object editors, and the windows objects share.
-import { fill, $, h, api, mount, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, confirmBox, session, setGuard, uid, popMenu, account } from './core.js';
+import { timeZone, fill, $, h, api, mount, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, confirmBox, session, setGuard, uid, popMenu, account } from './core.js';
 import { exprEditor, catalog, forgetNames } from './expr.js';
 import * as V from './views.js';
 
@@ -128,7 +128,41 @@ export async function createBox(kind, app, done) {
     t.onchange = () => { chosen = null; draw(); }; parts.push(field('Type', t), h('label', { class: 'one f' }, many, 'List'), field('Value', v, 'For a list, put each item on its own line'), ref); draw();
     get.type = () => t.value + (many.checked ? '?list' : ''); get.value = () => chosen ? [chosen.uuid] : many.checked ? v.value.split('\n').map(s => s.trim()).filter(Boolean) : v.value;
   }
-  if (kind === 'recordType') { const p = input(), t = input(); follow(p, () => n.value.trim() ? n.value.replace(/y$/, 'ie') + 's' : ''); follow(t, () => n.value.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')); parts.push(field('Plural name', p), field('Database table', t, 'An existing table, or a new one to create')); get.plural = () => p.value || n.value + 's'; get.table = () => t.value; }
+  if (kind === 'recordType') {
+    const p = input(), t = input();
+    follow(p, () => n.value.trim() ? n.value.replace(/y$/, 'ie') + 's' : '');
+    follow(t, () => n.value.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''));
+    const manual = field('Database table', t, 'An existing table, or a new one to create');
+    const source = select([['', 'Database table'], ...all.filter(o => o.kind === 'rule').map(o => [o.uuid, o.name])], '');
+    const database = h('div', {}, manual);
+    source.onchange = () => { database.hidden = !!source.value; };
+    parts.push(field('Plural name', p), field('Data source', source, 'Choose an expression rule returning data and totalCount. Start with id and title fields.'), database);
+    get.sourceRule = () => source.value;
+    get.plural = () => p.value || n.value + 's';
+    get.table = () => t.value;
+    if (session.user.role === 'admin') {
+      const tables = await api('GET', 'studio/tables'), pick = select([['', 'Define fields manually'], ...tables], ''), preview = h('div', {});
+      let fields, revision = 0;
+      pick.onchange = async () => {
+        const id = ++revision;
+        manual.hidden = !!pick.value;
+        fields = null;
+        fill(preview);
+        if (!pick.value) return;
+        try {
+          const data = await api('GET', 'studio/tables/' + enc(pick.value));
+          if (id !== revision) return;
+          fields = data;
+          fill(preview, h('p', {}, 'This type will use existing rows. Review its security before sharing.'),
+            table(['Column', 'Type', 'Key'], fields.map(f => [f.name, f.type, f.key ? 'Primary' : ''])));
+        } catch (e) { if (id === revision) fill(preview, h('p', { class: 'error' }, e.message)); }
+      };
+      database.append(field('Import from appdata', pick), preview);
+      get.importTable = () => !source.value && !!pick.value;
+      get.table = () => pick.value || t.value;
+      get.fields = () => { if (source.value) return; if (pick.value && !fields) throw new Error('Choose a supported table and review its fields'); return fields; };
+    }
+  }
   if (kind === 'site' || kind === 'webApi' || kind === 'portal') { const u = input(); follow(u, slug); parts.push(field('Web address', u, kind === 'site' ? 'Follows /suite/sites/' : kind === 'portal' ? 'Follows /suite/portal/. Anyone with the address can open a published portal' : 'Follows /suite/webapi/')); get.url = () => u.value; }
   if (kind === 'webApi') { const m = select(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], 'GET'); parts.push(field('Method', m)); get.method = () => m.value; get.expression = () => 'a!httpResponse(\n  statusCode: 200,\n  headers: a!httpHeader(name: "Content-Type", value: "application/json"),\n  body: a!toJson(a!map(hello: "world"))\n)'; }
   if (kind === 'connectedSystem') { const b = input('', { type: 'url', placeholder: 'https://api.example.com/v1' }); parts.push(field('Base URL', b)); get.baseUrl = () => b.value; }
@@ -163,7 +197,7 @@ export function importBox(done) {
     const s = d.summary, n = s.objects || s.objectsExpected, pr = s.problems;
     if (!n) return fill(out, h('p', { class: 'error' }, d.log));
     const msgs = (l, k, cls) => l.length > 0 && h('details', { open: cls === 'error' || l.length < 12 }, h('summary', {}, `${l.length} ${cls === 'error' ? 'errors' : 'warnings'}`), h('ul', {}, l.slice(0, 300).map(x => h('li', { class: cls === 'error' ? 'error' : '' }, h('strong', {}, x.objectName), ': ', x[k]))));
-    fill(out, h('p', {}, h('strong', {}, go ? `${n.imported} imported, ${n.skipped} unchanged, ${n.failed} failed` : `${n.total} objects: ${n.imported} to import, ${n.skipped} unchanged, ${n.failed} with errors`)), msgs(pr.errors, 'errorMessage', 'error') || '', msgs(pr.warnings, 'warningMessage', 'warn') || '');
+    fill(out, h('p', {}, h('strong', {}, go ? `${n.imported} imported, ${n.skipped} unchanged, ${n.failed} failed` : `${n.total} objects: ${n.imported} to import, ${n.skipped} unchanged, ${n.failed} with errors`)), s.databaseScripts?.length > 0 && table(['Database script', 'Status', 'SHA-256'], s.databaseScripts.map(x => [x.fileName, x.status, h('code', {}, x.sha256)])), msgs(pr.errors, 'errorMessage', 'error') || '', msgs(pr.warnings, 'warningMessage', 'warn') || '');
     go1.disabled = go; if (go) { forgetNames(); toast('Import finished'); done?.(); }
   };
   go1.onclick = act(() => run(true));
@@ -191,6 +225,14 @@ export async function propertiesBox(st, done) {
   const { o } = st, ro = !st.can, n = input(o.name, { readonly: ro }), d = h('textarea', { rows: 3, value: o.description, readonly: ro }), code = ['rule', 'interface', 'constant', 'decision', 'integration'].includes(o.kind), all = code || o.kind === 'rulesFolder' ? (await objects()).filter(x => x.kind === 'rulesFolder' && x.uuid !== o.uuid) : [], had = /^SYSTEM_/.test(o.parent || '') ? '' : o.parent || '', f = select([['', 'No folder'], ...all.map(x => [x.uuid, x.name]), ...(had && !all.some(x => x.uuid === had) ? [[had, 'A folder that isn’t here']] : [])], had, { disabled: ro });
   dialog(`${KIND[o.kind] || o.kind} Properties`, [field('Name', n, code && !ro ? 'Objects that use it follow the new name' : null), field('Description', d), all.length > 0 && field('Save In', f), h('p', { class: 'muted small' }, 'UUID ', h('code', {}, o.uuid))], ro ? [] : [['Cancel', () => {}], ['Save', async () => {
     const r = await api('PUT', 'studio/objects/' + enc(o.uuid), { version: o.version, change: { name: n.value, description: d.value, ...(f.value && f.value !== had ? { fields: { parentUuid: f.value } } : {}) } });
+    if (r.merged) {
+      forgetNames();
+      if (!st.dirty) { toast('Saved and merged'); return (st.again || done)?.(); }
+      // This tab doesn't hold the merged version: saving from it again could undo either change
+      st.stale = true;
+      toast('Properties merged. Copy your other edits and reload this tab to keep working on it.');
+      return;
+    }
     Object.assign(o, { version: r.version, name: n.value, description: d.value, parent: f.value || had }); if (o.model) Object.assign(o.model, { name: n.value, description: d.value }); if (o.kind === 'recordType') typeNames.set(o.uuid, o.name); forgetNames(); toast('Saved'); done?.();
   }, 'primary']]);
 }
@@ -227,7 +269,7 @@ export async function versionsBox(id, done, st) {
     if (!near.some(Boolean)) return fill(out, h('p', { class: 'empty' }, 'No differences in what Designer reads. Security may have changed.'));
     const rows = []; let gap = 0; l.forEach((x, i) => { if (!near[i]) { gap++; return; } if (gap) rows.push(h('div', { class: 'skip' }, `${gap} unchanged line${gap === 1 ? '' : 's'}`)); gap = 0; rows.push(h('div', { class: x[0] === '+' ? 'add' : x[0] === '-' ? 'del' : '' }, x[0] + ' ' + x[1])); }); if (gap) rows.push(h('div', { class: 'skip' }, `${gap} unchanged line${gap === 1 ? '' : 's'}`)); fill(out, h('pre', { class: 'diff' }, rows));
   };
-  const d = dialog('Versions of ' + o.name, [table(['Version', 'Replaced', 'Saved by', ''], all.map(v => [v.version === o.version ? h('strong', {}, `${v.version}, latest`) : String(v.version), v.at ? new Date(v.at).toLocaleString() : '–', v.by, v.version !== o.version && o.level !== 'viewer' && btn('Restore', async () => { if (!await confirmBox('Restore version ' + v.version + '?', (st?.dirty ? 'Your unsaved changes will be lost. ' : '') + 'It becomes the newest version. The current one stays in this list.', 'Restore')) return; await api('POST', u + '/restore', { version: v.version }); d.close(); setGuard(null); forgetNames(); toast('Restored'); done?.(); }, 'small')])), all.length > 1 && h('section', { class: 'block' }, h('div', { class: 'row' }, h('strong', {}, 'Compare'), from, 'with', to, btn('Compare', compare, 'small')), h('div', { style: { marginTop: '12px' } }, out))], [], 'big');
+  const d = dialog('Versions of ' + o.name, [table(['Version', 'Replaced', 'Saved by', ''], all.map(v => [v.version === o.version ? h('strong', {}, `${v.version}, latest`) : String(v.version), v.at ? new Date(v.at).toLocaleString(undefined, { timeZone: timeZone() }) : '–', v.by, v.version !== o.version && o.level !== 'viewer' && btn('Restore', async () => { if (!await confirmBox('Restore version ' + v.version + '?', (st?.dirty ? 'Your unsaved changes will be lost. ' : '') + 'It becomes the newest version. The current one stays in this list.', 'Restore')) return; await api('POST', u + '/restore', { version: v.version }); d.close(); setGuard(null); forgetNames(); toast('Restored'); done?.(); }, 'small')])), all.length > 1 && h('section', { class: 'block' }, h('div', { class: 'row' }, h('strong', {}, 'Compare'), from, 'with', to, btn('Compare', compare, 'small')), h('div', { style: { marginTop: '12px' } }, out))], [], 'big');
 }
 
 // ---- Object editor ----
@@ -244,6 +286,10 @@ async function editor(id, app) {
   st.touch = () => { if (!st.can) return; edits++; st.dirty = true; st.drafted = false; status(); };
   st.save = async () => {
     if (saving || !st.dirty || !st.can) return;
+    if (st.stale) {
+      dialog('Reload before saving again', [h('p', {}, 'Your last save was merged with someone else\'s, and this tab doesn\'t show their changes yet. Saving from it again could undo theirs or yours.'), h('p', {}, 'Copy the edits you still need, then reload.')], [['Keep editing', () => {}, 'primary']]);
+      return;
+    }
     saving = true; status();
     const submitted = edits;
     let r; try { r = await api('PUT', 'studio/objects/' + enc(id), { version: o.version, ...st.collect() }); } catch (e) {
@@ -253,7 +299,12 @@ async function editor(id, app) {
       }
       st.failed?.(e); throw e;
     } finally { saving = false; status(); }
-    o.version = r.version; forgetNames();
+    forgetNames();
+    if (r.merged && edits === submitted) {
+      st.dirty = false; setGuard(null); toast('Saved and merged'); return again();
+    }
+    if (!r.merged) o.version = r.version;
+    if (r.merged) { st.stale = true; toast('Saved and merged. Copy your newer edits and reload this tab before saving them.'); return; }
     if (edits !== submitted) { toast('Saved, but newer edits are still unsaved'); return; }
     st.dirty = false; st.drafted = false; status(); toast('Saved'); if (st.reload) { setGuard(null); return again(); } st.saved?.();
   };
@@ -277,14 +328,32 @@ async function editor(id, app) {
   const here = async () => {
     if (!document.body.contains(body)) { clearInterval(ping); removeEventListener('focus', seen); api('POST', `studio/objects/${enc(id)}/presence`, { leaving: true }).catch(() => {}); return; }
     let r; try { r = await api('POST', `studio/objects/${enc(id)}/presence`, { editing: st.dirty }); } catch { return; }
-    fill(people, r.others.map(p => h('span', { class: 'chip' + (p.editing ? ' warn' : ''), title: p.editing ? `${p.name} has unsaved changes here. Only one of you can save: the other will have to reload` : `${p.name} has this open` }, icon('user'), p.name.split(' ')[0], p.editing && ' (editing)')));
+    fill(people, r.others.map(p => h('span', { class: 'chip' + (p.editing ? ' warn' : ''), title: p.editing ? `${p.name} has unsaved changes here. Separate edits can be merged on save` : `${p.name} has this open` }, icon('user'), p.name.split(' ')[0], p.editing && ' (editing)')));
     if (r.version > o.version && r.version !== told && !saving) {
       told = r.version;
-      fill(st.newer, h('div', { class: 'notice warn row', role: 'alert' }, h('span', { class: 'grow' }, `${r.savedBy} saved version ${r.version}. ` + (st.dirty ? 'Your changes are based on an older version and can’t be saved over it. Copy what you need, then reload.' : 'Reload to see it.')), btn('Reload', () => { setGuard(null); again(); }, st.dirty ? '' : 'primary')));
+      fill(st.newer, h('div', { class: 'notice warn row', role: 'alert' }, h('span', { class: 'grow' }, `${r.savedBy} saved version ${r.version}. ` + (st.dirty ? 'Save to merge separate edits. Conflicting changes will stay in this tab.' : 'Reload to see it.')), btn('Reload', () => { setGuard(null); again(); }, st.dirty ? '' : 'primary')));
     }
   };
   const ping = setInterval(here, 20000), seen = () => here(); here(); addEventListener('focus', seen);
   const touch0 = st.touch; st.touch = () => { const was = st.dirty; touch0(); if (!was && st.dirty) here(); };
+  if (o.kind === 'document') {
+    const path = 'documents/' + enc(id) + '/versions';
+    const draw = async () => {
+      const versions = await api('GET', path), file = h('input', { type: 'file', 'aria-label': 'New version' });
+      const upload = async () => {
+        if (!file.files.length) return toast('Choose a file first', true);
+        const data = new FormData(); data.append('file', file.files[0]);
+        await api('POST', path + '?version=' + versions[0].version, data);
+        await draw(); toast('Version uploaded');
+      };
+      fill(body, h('div', { class: 'ed-pad' }, h('h2', {}, 'File versions'),
+        st.can && h('div', { class: 'row' }, file, btn('Upload new version', upload, 'primary')),
+        table(['Version', 'Uploaded by', 'When', 'Bytes'], versions.map(v => [
+          h('a', { href: '/papillon/suite/api/' + path + '/' + v.version, download: '' }, 'Download version ' + v.version),
+          v.by, ago(v.at), v.size]))));
+    };
+    return draw();
+  }
   if (o.kind === 'interface') return (await import('./designer.js')).designer(st, body);
   if (o.kind === 'processModel') return (await import('./modeler.js')).modeler(st, body);
   return (await import('./objects.js')).editObject(st, body);
