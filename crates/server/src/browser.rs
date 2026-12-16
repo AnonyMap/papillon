@@ -24,6 +24,8 @@ const SAMPLES: &[Sample] = &[
         ("nora", "Nora", "Quinn", "user", &["BC Inspectors"]), ("sam", "Sam", "Adeyemi", "user", &["BC Site Managers"]),
         ("mia", "Mia", "Novak", "user", &["BC Site Managers"]), ("erin", "Erin", "Walsh", "user", &["BC Structural Engineers"]),
         ("fred", "Fred", "Lund", "user", &["BC Fire Safety"])]),
+    ("Pressroom", include_bytes!("../../../examples/pressroom.zip"), "", &[
+        ("printer", "", "", "user", &["PR Readers"])]),
     ("Northline", include_bytes!("../../../examples/northline.zip"), include_str!("../../../examples/northline.sql"), &[
         ("bulletin", "", "", "user", &["NL Readers"])]),
     ("Common Ground", include_bytes!("../../../examples/common-ground.zip"), include_str!("../../../examples/common-ground.sql"), &[
@@ -62,8 +64,12 @@ fn sample(a: &'static App) -> Result<()> {
                 for g in *groups { c.execute("insert into pp_group_member select uuid,$2,false from pp_object where kind='group' and name=$1 on conflict do nothing", &[g, name])?; }
             }
             // Only on first import into this browser. Leave subsequent Designer edits alone.
-            if matches!(*app, "Common Ground" | "Northline") {
-                let (name, account) = if *app == "Northline" { ("Northline", "bulletin") } else { ("Common Ground Fund", "intake") };
+            if let Some((name, account)) = match *app {
+                "Northline" => Some(("Northline", "bulletin")),
+                "Pressroom" => Some(("Pressroom", "printer")),
+                "Common Ground" => Some(("Common Ground Fund", "intake")),
+                _ => None,
+            } {
                 let row = c.query_one("select uuid,path,data,version from pp_object where kind='portal' and name=$1 and not deleted", &[&name])?;
                 let mut portal: J = row.get(2);
                 portal["published"] = json!(true);

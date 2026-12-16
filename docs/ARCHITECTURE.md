@@ -138,3 +138,7 @@ GF_ReviewDraft and CM_Briefing are ordinary AI skill objects. An integration in 
 ## Northline
 
 Run `python3 tools/build_transit.py` against an empty Designer with the same settings as Common Ground. The NL_Board interface reads NL Line records and keeps the route selection and filter in the visitor’s screen. The demo loads `examples/northline.sql` and calls `python3 tools/open_grants.py rail` to publish the portal with the bulletin account. The browser sample creates the same account and data on first import.
+
+## Pressroom
+
+Run `python3 tools/build_pressroom.py` against an empty Designer with the same settings as Common Ground. PR_Board uses a column per stage and one local list of stage numbers indexed by job. Each status button updates a single list entry. Moving a card leaves the other jobs in order. The demo and browser sample publish the portal at `/suite/portal/press` under the printer account. The board stores no shared job data.
