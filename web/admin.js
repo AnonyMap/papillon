@@ -1,5 +1,5 @@
 // Admin console, for whoever runs the servers.
-import { timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, upgradeButton, icon, act } from './core.js';
+import { go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, upgradeButton, icon, act } from './core.js';
 const enc = encodeURIComponent, PAGES = { overview: 'Overview', branding: 'Branding', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', mailboxes: 'Incoming mail', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
 export async function open([p = 'overview', x]) {
   const f = V[p]; if (!f) throw new Error('There is no such page.');
@@ -141,7 +141,26 @@ const V = {
       h('section', { class: 'block' }, h('h2', {}, 'Rules'), kv([['Password form', p.passwords ? 'Shown' : 'Hidden. /suite/?signin=native shows it'], ['Shortest password', `${p.minPassword} characters`], ['Locked after', `${p.maxFailures} failed attempts, for ${p.lockoutMinutes} minutes`], ['Signed out after', `${p.idle} idle minutes (administrators ${p.adminIdle}), and after ${p.hours} hours in any case`]]), h('p', { class: 'muted' }, 'Change these with the login.*, password.* and session.* settings. A directory or provider applies its own password rules to its people.'))];
   },
   async calendar() {
-    const path = 'admin/calendar', cal = await api('GET', path);
+    const names = await api('GET', 'admin/calendars');
+    const name = new URLSearchParams(location.search).get('name') || 'Default';
+    const address = n => '/suite/admin/calendar?name=' + enc(n);
+    const path = 'admin/calendar?name=' + enc(name), cal = await api('GET', path);
+    const zone = zonePicker(cal.zone || 'GMT', false);
+    const create = () => {
+      const title = input('');
+      dialog('New calendar', field('Calendar name', title, 'Copies the saved hours, holidays and time zone of ' + name), [
+        ['Cancel', () => {}], ['Create', async () => {
+          const next = title.value.trim();
+          if (!next) throw new Error('Enter a name');
+          await api('POST', 'admin/calendar?name=' + enc(next), cal);
+          go(address(next));
+        }, 'primary']]);
+    };
+    const remove = async () => {
+      if (!await confirmBox('Delete ' + name + '?', 'Expressions using this calendar will fail.')) return;
+      await api('DELETE', path);
+      go(address('Default'));
+    };
     const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
     const checks = days.map((_, i) => h('input', { type: 'checkbox', checked: cal.days.includes(i + 1) }));
     const start = input(cal.start.slice(0, 5), { type: 'time' }), end = input(cal.end.slice(0, 5), { type: 'time' });
@@ -150,11 +169,13 @@ const V = {
       const selected = checks.flatMap((c, i) => c.checked ? [i + 1] : []);
       if (!selected.length) return toast('Choose at least one working day', true);
       if (!start.value || !end.value || start.value >= end.value) return toast('Close after opening on the same day', true);
-      await api('PUT', path, { days: selected, start: start.value + ':00', end: end.value + ':00', holidays: holidays.value.split(/\s+/).filter(Boolean) });
+      await api('PUT', path, { zone: zone.value, days: selected, start: start.value + ':00', end: end.value + ':00', holidays: holidays.value.split(/\s+/).filter(Boolean) });
       toast('Business calendar saved');
       await reload();
     };
-    return [head('Business calendar', 'Default calendar for this environment. All times are GMT.'),
+    return [head('Business calendar', 'Use the calendar name as the last argument to functions such as caladdhours.', btn('New calendar', create)),
+      h('div', { class: 'row' }, field('Calendar', select(names, name, { onchange: e => go(address(e.target.value)) })), field('Time zone', zone),
+        name.toLowerCase() !== 'default' && btn('Delete calendar', remove, 'small danger')),
       h('section', { class: 'block' }, h('h2', {}, 'Working days'),
         h('div', { class: 'row' }, days.map((day, i) => h('label', { class: 'one' }, checks[i], day))),
         h('div', { class: 'row' }, field('Opening time', start), field('Closing time', end)),

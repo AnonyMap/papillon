@@ -652,6 +652,22 @@ def main():
     c, result = adm("POST", "/suite/api/screen", {"kind":"preview","expression":expr}, node=b)
     eq("Thursday to Tuesday skips Friday, the weekend and a holiday without changing workday", result.get("ui"),
         [False, False, {"$date":"2026-12-22"}, 2, {"$dt":"2026-12-22T11:00:00.000Z"}, 2, {"$date":"2026-12-18"}])
+    ny = cal+"?name=New%20York"
+    zone_cal = {**schedule, "days":[1,2,3,4,5], "zone":"America/New_York"}
+    eq("refuse unknown time zone", adm("POST", ny, {**zone_cal, "zone":"Nowhere"})[0], 400)
+    eq("add another calendar", adm("POST", ny, zone_cal)[0], 200)
+    eq("calendar names ignore case", adm("POST", ny.lower(), schedule)[0], 409)
+    eq("the second node sees both calendars", adm("GET", "/suite/api/admin/calendars", node=b)[1], ["Default","New York"])
+    # Friday 15:00 EST + two hours is Monday 11:00 EDT, or 15:00 UTC.
+    expr = """{calisworktime(datetime(2026,3,6,20),"NEW YORK"),calisworktime(datetime(2026,3,6,20)),
+        caladdhours(datetime(2026,3,6,20),2,"New York"),calworkhours(datetime(2026,3,6,20),datetime(2026,3,9,15),"New York"),
+        caladddays(date(2026,12,18),1,"New York"),calworkdays(date(2026,12,18),date(2026,12,22),"New York"),
+        calisworkday(datetime: datetime(2026,12,19,1),calendar_name: "New York")}"""
+    eq("calendar-local hours, holiday and date boundary", adm("POST", "/suite/api/screen", {"kind":"preview","expression":expr}, node=b)[1].get("ui"),
+       [True,False,{"$dt":"2026-03-09T15:00:00.000Z"},2,{"$date":"2026-12-22"},2,True])
+    eq("keep Default", adm("DELETE", cal)[0], 400)
+    eq("remove named calendar", adm("DELETE", ny)[0], 200)
+    eq("never fall back to Default for a missing name", adm("POST", "/suite/api/screen", {"kind":"preview","expression":expr})[0], 400)
     assert adm("PUT", cal, original_cal)[0] == 200
 
     section("Task email preferences")

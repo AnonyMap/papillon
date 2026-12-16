@@ -19,7 +19,7 @@ type R<T> = Result<T, ExprError>;
 fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
 fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 
-pub struct PHost<'a> { pub app: &'a App, pub c: Rc<RefCell<Conn>>, pub reg: Arc<Registry>, pub user: User, pub pid: Cell<i64>, pub portal_screen: RefCell<Option<String>>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, calendar: std::cell::OnceCell<Arc<Calendar>> }
+pub struct PHost<'a> { pub app: &'a App, pub c: Rc<RefCell<Conn>>, pub reg: Arc<Registry>, pub user: User, pub pid: Cell<i64>, pub portal_screen: RefCell<Option<String>>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, calendar: RefCell<std::collections::HashMap<String, Arc<Calendar>>> }
 impl<'a> PHost<'a> {
     pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: Rc::new(RefCell::new(c)), reg, user, pid: Cell::new(0), portal_screen: RefCell::new(None), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), calendar: Default::default() }) }
     /// What record-level security lets this person see. Administrators see every record.
@@ -367,16 +367,17 @@ impl Host for Reader<'_> {
     fn name_ref(&self, d: &str, n: &str) -> Option<Value> { self.0.name_ref(d, n) }
     fn stored_ref(&self, id: &str) -> Option<Value> { self.0.stored_ref(id) }
     fn field_path(&self, id: &str) -> Option<Vec<String>> { self.0.field_path(id) }
-    fn calendar(&self) -> R<Arc<Calendar>> { err("Calendars are unavailable in fields calculated on read") }
+    fn calendar(&self, _: &str) -> R<Arc<Calendar>> { err("Calendars are unavailable in fields calculated on read") }
 }
 
 impl Host for PHost<'_> {
     fn rule_time(&self, id: &str, elapsed: std::time::Duration) { crate::timings::record(id, elapsed, false); }
     fn zone(&self) -> &str { &self.user.zone }
-    fn calendar(&self) -> R<Arc<Calendar>> {
-        if let Some(cal) = self.calendar.get() { return Ok(cal.clone()) }
-        let cal = Arc::new(crate::admin::calendar(&mut self.c.borrow_mut()).map_err(x)?);
-        let _ = self.calendar.set(cal.clone());
+    fn calendar(&self, name: &str) -> R<Arc<Calendar>> {
+        let key = crate::admin::calendar_key(name).map_err(x)?;
+        if let Some(cal) = self.calendar.borrow().get(&key) { return Ok(cal.clone()) }
+        let cal = Arc::new(crate::admin::calendar(&mut self.c.borrow_mut(), &key).map_err(x)?);
+        self.calendar.borrow_mut().insert(key, cal.clone());
         Ok(cal)
     }
     fn rule_by_id(&self, id: &str) -> Option<Arc<RuleDef>> { self.reg.get(id)?.rule() }

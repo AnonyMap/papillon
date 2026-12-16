@@ -1,4 +1,4 @@
-//! The default business calendar. Times are GMT, as elsewhere in the evaluator.
+//! Working days and hours use the calendar’s local clock. DateTime values enter and leave in UTC.
 use crate::{ExprError, Result, Value};
 use chrono::{Datelike, Days, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use serde::{Deserialize, Serialize};
@@ -11,10 +11,14 @@ pub struct Calendar {
     start: NaiveTime,
     end: NaiveTime,
     holidays: BTreeSet<NaiveDate>,
+    #[serde(default = "gmt", skip_serializing_if = "is_gmt")]
+    zone: String,
 }
+fn gmt() -> String { "GMT".into() }
+fn is_gmt(z: &str) -> bool { z == "GMT" }
 impl Default for Calendar {
     fn default() -> Self {
-        Self { days: (1..=5).collect(), start: NaiveTime::from_hms_opt(9,0,0).unwrap(),
+        Self { zone: gmt(), days: (1..=5).collect(), start: NaiveTime::from_hms_opt(9,0,0).unwrap(),
             end: NaiveTime::from_hms_opt(17,0,0).unwrap(), holidays: BTreeSet::new() }
     }
 }
@@ -22,6 +26,7 @@ fn range_error() -> ExprError { ExprError::new("Date outside the calendar range"
 
 impl Calendar {
     pub fn validate(&self) -> Result<()> {
+        crate::zone::parse(&self.zone)?;
         if self.days.is_empty() || self.days.iter().any(|n| !(1..=7).contains(n)) {
             return Err(ExprError::new("Choose at least one working day"))
         }
@@ -80,12 +85,13 @@ impl Calendar {
         let day = self.shift(d, if forward { days } else { -days })?;
         Ok(edge(day) + offset(left - (days - 1) * self.span()))
     }
-    pub(crate) fn eval(&self, name: &str, a: &Value, b: &Value, c: &Value) -> Result<Value> {
-        let calendar = if name.starts_with("calis") { b } else { c };
-        if !calendar.is_empty() && !calendar.to_text().eq_ignore_ascii_case("default") {
-            return Err(ExprError::new("Only the Default calendar is available"))
-        }
-        let date = |v: &Value| v.datetime().ok_or_else(|| ExprError::new("Expected a date or date and time"));
+    pub(crate) fn eval(&self, name: &str, a: &Value, b: &Value) -> Result<Value> {
+        let zone = crate::zone::parse(&self.zone)?;
+        let date = |v: &Value| {
+            let dt = v.datetime().ok_or_else(|| ExprError::new("Expected a date or date and time"))?;
+            if matches!(v, Value::Date(_)) { Ok(dt) } else { crate::zone::wall(dt, zone) }
+        };
+        let instant = |dt| crate::zone::utc(dt, zone).map(Value::DateTime);
         let number = || b.num().filter(|x| !b.is_null() && x.is_finite()).ok_or_else(|| ExprError::new("Expected a number"));
         let t = date(a)?;
         let d = t.date();
@@ -94,7 +100,7 @@ impl Calendar {
             "calisworktime" => Value::Bool(self.working(d) && (self.start..self.end).contains(&t.time())),
             "calworkdays" => Value::Int(self.count(d, date(b)?.date())),
             "calworkhours" => Value::Int(self.millis(t, date(b)?) / 3_600_000),
-            "caladdhours" => Value::DateTime(self.add_hours(t, number()?)?),
+            "caladdhours" => instant(self.add_hours(t, number()?)?)?,
             "caladddays" => {
                 let n = number()?;
                 if n.fract() != 0.0 { return Err(ExprError::new("Enter a whole number of days")) }
@@ -102,7 +108,7 @@ impl Calendar {
                 else {
                     // Outside working time, count from the next opening, so a later start never ends earlier
                     let (from, at) = if !self.working(d) || t.time() >= self.end { (self.shift(d, 1)?, self.start) } else { (d, t.time().max(self.start)) };
-                    Value::DateTime(self.shift(from, n as i64)?.and_time(at))
+                    instant(self.shift(from, n as i64)?.and_time(at))?
                 }
             }
             _ => unreachable!(),
