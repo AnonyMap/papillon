@@ -237,10 +237,10 @@ fn portals_round_trip() {
 /// New reports default to open tasks.
 /// Columns are `{ id, name, expr }`; they're read back as c0, c1 and so on by their id.
 pub fn report_data(cols: &serde_json::Value, open: bool) -> Result<String> {
-    report_settings(cols, open, false, &serde_json::json!([]))
+    report_settings(cols, open, false, &serde_json::json!([]), &serde_json::Value::Null)
 }
 
-pub fn report_settings(cols: &serde_json::Value, open: bool, processes: bool, filters: &serde_json::Value) -> Result<String> {
+pub fn report_settings(cols: &serde_json::Value, open: bool, processes: bool, filters: &serde_json::Value, dates: &serde_json::Value) -> Result<String> {
     let mut seen = std::collections::HashSet::new();
     let mut body = String::new();
     for c in cols.as_array().into_iter().flatten() {
@@ -254,6 +254,19 @@ pub fn report_settings(cols: &serde_json::Value, open: bool, processes: bool, fi
     if body.is_empty() { bail!("A report needs a column") }
     let mut options = String::new();
     if processes { options.push_str("<papillonProcesses>true</papillonProcesses>") }
+    let mut bounds = String::new();
+    for (from, to) in [("startedFrom", "startedTo"), ("completedFrom", "completedTo")] {
+        let mut lower = None;
+        for key in [from, to] {
+            let Some(s) = dates[key].as_str().filter(|s| !s.is_empty()) else { continue };
+            let date = s.parse::<chrono::NaiveDate>().map_err(|_| anyhow::anyhow!("Use YYYY-MM-DD for {key}"))?;
+            if lower.is_some_and(|d| date < d) { bail!("The end of a date range must be on or after its start") }
+            if open && key.starts_with("completed") { bail!("Include closed rows to filter by completion date") }
+            lower = Some(date);
+            bounds.push_str(&format!("<{key}>{date}</{key}>"));
+        }
+    }
+    if !bounds.is_empty() { options.push_str(&format!("<papillonDates>{bounds}</papillonDates>")); }
     for f in filters.as_array().ok_or_else(|| anyhow::anyhow!("Expected report filters"))? {
         let field = f["field"].as_str().unwrap_or("");
         let op = f["operator"].as_str().unwrap_or("");

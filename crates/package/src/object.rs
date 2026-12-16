@@ -127,7 +127,13 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
                     let cols: Vec<J> = md.and_then(|m| m.child("columns")).map(|c| c.kids("column").iter().map(|c| json!({ "id": c.txt("localId").trim().parse::<i64>().unwrap_or(0), "name": c.txt("name"), "expr": c.txt("expression").trim().trim_start_matches('=').to_string(), "show": c.txt("show") != "false" })).collect()).unwrap_or_default();
                     let open = md.and_then(|m| m.path(&["baseFilters", "runningFilter", "apply"])).is_none_or(|a| a.all_text().trim() == "true");
                     let filters: Vec<J> = md.map(|m| m.kids("papillonFilter").iter().map(|f| json!({"field": f.txt("field"), "operator": f.txt("operator"), "value": f.txt("value")})).collect()).unwrap_or_default();
-                    json!({ "processes": md.is_some_and(|m| m.txt("papillonProcesses") == "true"), "filters": filters, "columns": cols, "openOnly": open, "reportType": md.map(|m| m.txt("type")).unwrap_or_default(), "sortColumn": md.map(|m| m.txt("sortColumnLocalId")).unwrap_or_default(), "ascending": md.is_some_and(|m| m.txt("sortOrder") != "1") })
+                    let mut dates = Map::new();
+                    if let Some(d) = md.and_then(|m| m.child("papillonDates")) {
+                        for key in ["startedFrom", "startedTo", "completedFrom", "completedTo"] {
+                            if let Some(v) = d.child(key) { dates.insert(key.to_string(), J::String(v.all_text())); }
+                        }
+                    }
+                    json!({ "dates": dates, "processes": md.is_some_and(|m| m.txt("papillonProcesses") == "true"), "filters": filters, "columns": cols, "openOnly": open, "reportType": md.map(|m| m.txt("type")).unwrap_or_default(), "sortColumn": md.map(|m| m.txt("sortColumnLocalId")).unwrap_or_default(), "ascending": md.is_some_and(|m| m.txt("sortOrder") != "1") })
                 }
                 _ => json!({}),
             };

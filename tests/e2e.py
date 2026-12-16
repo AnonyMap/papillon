@@ -755,6 +755,29 @@ def main():
     eq("one process with saved filters on another node", (result["totalCount"], result["data"][0]["c2"]), (1, "CHECK THE CABLES"))
     eq("process identifier matches pp!id", result["identifiers"], [result["data"][0]["c3"]])
 
+    dates = dict(startedFrom="2025-12-31", startedTo="2025-12-31", completedFrom="2026-01-01", completedTo="2026-01-01")
+    eq("reject reversed dates", save_report({"dates":dict(startedFrom="2026-01-01", startedTo="2025-12-31")}), 400)
+    eq("reject completion dates with open only", save_report({"dates":dates}), 400)
+    assert sql(f"""insert into pp_process(model,model_version,name,status,pvs,state,initiator,started_at,ended_at)
+        select '{rv}',1,'Range fixture','completed',jsonb_build_object('number',n),'{{}}','admin',
+        case when n=5003 then '2026-01-01 UTC' when n=1 then '2025-12-31 UTC' else '2025-12-31 23:59:59.999999 UTC' end::timestamptz,
+        case when n=5004 then '2026-01-02 UTC' else '2026-01-01 18:00 UTC' end::timestamptz
+        from generate_series(1,5004) n""")
+    try:
+        settings = dict(openOnly=False, dates=dates, columns=[dict(id=0,name="Number",expr="pv!number"), dict(id=1,name="Started",expr="pp!starttime")],
+                        filters=[dict(field="c1",operator="<=",value="2025-12-31")])
+        eq("save date ranges", save_report(settings), 200)
+        eq("reload date ranges", adm("GET", S+"objects/"+rep, node=b)[1]["data"]["dates"], dates)
+        def page(start, flt=""):
+            return adm("POST", S+"test", {"expression":f'a!queryProcessAnalytics(report:"{rep}",query:a!query({flt}pagingInfo:a!pagingInfo({start}, 3, a!sortInfo("c0",true))))'}, node=b)[1]["value"]
+        v = page(5001)
+        eq("both endpoints included and globally sorted beyond 5000", (v["totalCount"], [row["c0"] for row in v["data"]]), (5002, [5001,5002]))
+        eq("oldest candidate survives query filtering", page(1, 'filter:a!queryFilter(field:"c0",operator:"=",value:1), ')["totalCount"], 1)
+        eq("date between includes the last evening", page(1, 'filter:a!queryFilter(field:"c1",operator:"between",value:{date(2025,12,31),date(2025,12,31)}), ')["totalCount"], 5002)
+    finally:
+        assert sql("delete from pp_process where name='Range fixture'")
+        assert save_report(dict(openOnly=True, dates={}, columns=pcols, filters=filters)) == 200
+
     section("Process model drafts")
     o = adm("GET", f"{S}objects/{rv}")[1]; v0 = o["version"]; dm = o["model"]; dm["nodes"][1]["name"] = "Review it again"
     c, r = adm("PUT", f"{S}objects/{rv}/draft", {"model": dm}); check("a designer saves a draft of a process model", c == 200, r)

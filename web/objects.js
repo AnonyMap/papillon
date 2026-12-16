@@ -507,7 +507,7 @@ async function portalEditor(st, body) {
 // ---- Process reports: tasks, with a column per expression, read with a!queryProcessAnalytics ----
 
 function processReport(st, body) {
-  const { o } = st, ro = !st.can; let rep = { processes: !!o.data.processes, filters: structuredClone(o.data.filters || []), columns: structuredClone(o.data.columns || []), openOnly: o.data.openOnly !== false };
+  const { o } = st, ro = !st.can; let rep = { dates: { ...o.data.dates }, processes: !!o.data.processes, filters: structuredClone(o.data.filters || []), columns: structuredClone(o.data.columns || []), openOnly: o.data.openOnly !== false };
   const put = () => { st.extra = { report: rep }; st.touch(); record(); }, record = track(st, () => rep, v => { rep = v; st.extra = { report: rep }; draw(); });
   st.reload = true;
   const VARS = [['tp!name', 'Task name'], ['tp!id', 'Task ID'], ['tp!status', 'Status: 0 assigned, 1 accepted, 2 completed'], ['tp!assignees', 'Assigned to'], ['tp!owner', 'Accepted by'], ['tp!starttime', 'Received'], ['tp!deadline', 'Due'], ['tp!completedtime', 'Completed'], ['pp!status', 'Process status'], ['pp!endtime', 'Process ended'], ['pp!name', 'Process name'], ['pp!id', 'Process ID'], ['pp!initiator', 'Started by'], ['pp!starttime', 'Process started'], ['pv!…', 'A process variable']];
@@ -529,11 +529,16 @@ function processReport(st, body) {
         }
         put(); draw();
       }
-    }), h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: rep.openOnly, disabled: ro, onchange: e => { rep.openOnly = e.target.checked; put(); } }), rep.processes ? 'Only active and paused processes' : 'Only tasks still open'),
+    }), h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: rep.openOnly, disabled: ro, onchange: e => { rep.openOnly = e.target.checked; put(); draw(); } }), rep.processes ? 'Only active and paused processes' : 'Only tasks still open'),
     h('p', { class: 'muted' }, rep.processes ? 'People see processes they started. Administrators see all. Replace any task columns (tp!) with process columns.' : 'Each person sees the tasks assigned to them or their groups.')),
     sec('Columns', ['Read as c0, c1 and so on by their number. Use ', VARS.filter(([k]) => !rep.processes || !k.startsWith('tp!')).map(([k, l], i) => [i ? ', ' : '', h('code', { title: l }, k)]), '.'],
       table(['Number', 'Name', 'Expression', ''], rep.columns.map((c, i) => [h('code', {}, 'c' + c.id), input(c.name, { 'aria-label': `Name of column ${i + 1}`, readonly: ro, oninput: e => { c.name = e.target.value; put(); } }), h('div', { class: 'grow' }, exprEditor(c.expr, { label: `Expression of column ${i + 1}`, readonly: ro, compact: true, onchange: v => { c.expr = v; put(); } }).el), !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${c.name || 'column'}`, onclick: () => { rep.columns.splice(i, 1); put(); draw(); } }, icon('trash'))])),
       !ro && btn('Add column', () => { rep.columns.push({ id: Math.max(-1, ...rep.columns.map(c => c.id)) + 1, name: '', expr: rep.processes ? 'pp!name' : 'tp!name' }); put(); draw(); }, 'small')),
+    sec('Date ranges', 'Both dates are inclusive (UTC). Clear either end for an open range. Include closed rows to filter by completion.',
+      ['started', 'completed'].map(key => h('div', { class: 'two' }, ['From', 'To'].map(end => {
+        const name = key + end, label = (key === 'started' ? 'Started' : 'Completed') + (end === 'From' ? ' from' : ' through');
+        return field(label, input(rep.dates[name] || '', { type: 'date', disabled: ro || (key === 'completed' && rep.openOnly && !rep.dates[name]), onchange: e => { rep.dates[name] = e.target.value; put(); } }));
+      })))),
     sec('Saved filters', 'Rows must match all filters. Enter literal values without quotes.',
       rep.filters.map((f, i) => h('div', { class: 'row' },
         select([['','Choose column'], ...rep.columns.map(c => ['c' + c.id, 'c' + c.id + ' ' + c.name])], f.field, { 'aria-label': `Column of filter ${i+1}`, disabled: ro, onchange: e => { f.field = e.target.value; put(); } }),
