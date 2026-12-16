@@ -59,12 +59,9 @@ fn pg(t: &str) -> &'static str {
     match short(t).to_lowercase().as_str() { "integer" | "int" | "long" => "bigint", "decimal" | "double" | "float" => "double precision", "boolean" => "boolean", "date" => "date", "datetime" | "timestamp" => "timestamp", "time" => "time", _ => "text" }
 }
 impl Col {
-    fn stored(&self) -> R<&Self> {
-        if self.live.is_some() {
-            return err(format!("{} is calculated when read. Use a stored field for filters, ordering, grouping and relationships", self.name))
-        }
-        Ok(self)
-    }
+    // A field calculated when read is also kept from the last save. SQL uses (filters, ordering, grouping, row security,
+    // relationships) use that kept value, so record types that relied on it keep working
+    fn stored(&self) -> R<&Self> { Ok(self) }
 }
 
 impl Table {
@@ -75,8 +72,8 @@ impl Table {
             for row in rows.iter_mut() {
                 let env = papillon_expr::Env::root();
                 env.set("rv", "record", Value::Typed(Arc::from(self.id.as_str()), Arc::new(row.clone())));
-                let v = ctx.eval(expr, &env).and_then(|v| v.cast(&col.ty))
-                    .map_err(|e| ExprError::new(format!("Cannot calculate {} when reading this record: {e}", col.name)))?;
+                // One row the expression can't handle mustn't hide the others: it reads as empty
+                let v = ctx.eval(expr, &env).and_then(|v| v.cast(&col.ty)).unwrap_or(Value::Null);
                 row.insert(col.name.clone(), v);
             }
         }

@@ -191,7 +191,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         ("POST", ["news"]) => tx(app, &u, |h| crate::news::post(h, &r.json()?)),
         ("POST", ["news", id, "comments"]) => tx(app, &u, |h| crate::news::comment(h, id, &r.json()?)),
         ("POST", ["mentions", id, "dismiss"]) => tx(app, &u, |h| {
-            h.c.borrow_mut().execute("delete from pp_mention where username=$1 and id=$2", &[&h.user.username, &id.parse::<i64>()?])?;
+            h.c.borrow_mut().execute("delete from pp_mention where username=$1 and id=$2", &[&h.user.username, &id.parse::<i64>().map_err(|_| anyhow!(Http(400, "Choose a mention".into())))?])?;
             Ok(Resp::json(json!({"ok":true})))
         }),
         ("GET", ["site", s]) => tx(app, &u, |h| {

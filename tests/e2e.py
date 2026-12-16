@@ -1296,7 +1296,7 @@ def main():
     eq("reading doesn't rewrite snapshots", sql_one("select cf_combined from appdata.b6_stock"), "0")
     c, r = adm("POST", S+"test", dict(expression="""a!queryRecordType(recordType:'recordType!Stock Items',
         filters:a!queryFilter(field:'recordType!Stock Items.fields.combined',operator:"=",value:0),pagingInfo:a!pagingInfo(1,1))"""))
-    check("cannot filter on the old value", "calculated when read" in str(r), r)
+    check("filters use the value kept from the last save", c == 200 and "calculated when read" not in str(r), r)
 
     section("Custom record fields")
     o = adm("GET", S + "objects/" + rt)[1]

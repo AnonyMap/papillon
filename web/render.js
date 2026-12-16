@@ -498,7 +498,7 @@ function billboard(v, cx) {
   const src = !film && imageSource(v.backgroundMedia);
   const x = { LEFT: 'left', RIGHT: 'right' }[v.backgroundMediaPositionHorizontal] || 'center';
   const y = { TOP: 'top', BOTTOM: 'bottom' }[v.backgroundMediaPositionVertical] || 'center';
-  const style = { ...surface(v.backgroundColor || '#f0f0f0'), minHeight: HEIGHT[v.height] || HEIGHT.MEDIUM, backgroundSize: 'cover', backgroundPosition: x + ' ' + y };
+  const style = { ...surface(v.backgroundColor || '#f0f0f0'), minHeight: v.height === 'AUTO' ? null : HEIGHT[v.height] || HEIGHT.MEDIUM, backgroundSize: 'cover', backgroundPosition: x + ' ' + y };
   if (src) style.backgroundImage = 'url("' + src.replaceAll('"', '%22') + '")';
   return h('div', { class: 'hero billboard', style }, film && video(v.backgroundMedia, 'FIT'), render(v.overlay, cx));
 }
