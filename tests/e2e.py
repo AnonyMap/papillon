@@ -176,6 +176,15 @@ def main():
         if n == "ana": eq("a one-time password only allows changing it", x("GET", "/suite/api/home")[0], 403)
         x("POST", "/suite/api/password", {"old": r["password"], "new": f"long password {n} 1"}); P[n] = Client(a, n, f"long password {n} 1")
     ana, ben, dee, zed = (P[n] for n in ("ana", "ben", "dee", "zed"))
+    other = Client(b, "ana", "long password ana 1")
+    eq("second device is signed in", other("GET", "/suite/api/me")[0], 200)
+    others = "/suite/api/logout/others"
+    eq("a key cannot sign out sessions", dev("POST", others)[0], 403)
+    eq("signing out other devices needs CSRF", ana("POST", others, x_csrf=None)[0], 403)
+    eq("sign out other devices", ana("POST", others)[0], 200)
+    eq("second device is signed out", other("GET", "/suite/api/me")[0], 401)
+    eq("current session stays signed in", ana("GET", "/suite/api/me", node=b)[0], 200)
+    eq("another user stays signed in", ben("GET", "/suite/api/me")[0], 200)
     base = "/suite/api/documents"
     c, files = ana("POST", base, b'--up\r\nContent-Disposition: form-data; name="file"; filename="note.txt"\r\n\r\nhello\r\n--up--\r\n', content_type="multipart/form-data; boundary=up")
     eq("upload succeeds", c, 200)

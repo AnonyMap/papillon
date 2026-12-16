@@ -79,6 +79,8 @@ For each provider you choose how claims or attributes map to usernames, names an
 
 **Sign-in** shows up to 100 recent attempts, newest first. Successful sign-in, unlock and password reset clear that username’s failed attempts. Entries age out after 90 days.
 
+**Sign out of other devices** in the account menu ends all other Papillon sessions for that user. API keys and sessions at identity providers are unaffected.
+
 On **Users**, choose **Unlock** to clear a locked account’s failed attempts. Its password, active sessions and enabled status stay the same.
 
 **Authentication groups.** Members of a provider's authentication group can only sign in through that provider. Without one, a provider vouches for anyone whose username matches, including administrators. Set one for each provider, and keep one administrator outside them all. That administrator can always sign in with a password at `/suite/?signin=native`, even with `login.passwords=false`.

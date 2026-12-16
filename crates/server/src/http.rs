@@ -113,6 +113,12 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
     let ok = || Ok(Resp::json(json!({ "ok": true })));
     match (r.method.as_str(), rest) {
         ("GET", ["me"]) => Ok(Resp::json(json!({ "user": u, "csrf": csrf, "idleMinutes": if u.admin() { auth::policy().admin_idle } else { auth::policy().idle }, "version": env!("CARGO_PKG_VERSION") }))),
+        ("POST", ["logout", "others"]) => {
+            let (Some(_), Some(token)) = (csrf, cookie(r)) else { return deny(403, "Sign in with a browser session") };
+            app.pool.get()?.execute("delete from pp_session where lower(username)=lower($1) and hash<>$2", &[&u.username, &auth::sha(&token)])?;
+            app.log.audit(&u.username, &r.ip, "logout-others", &u.username);
+            ok()
+        }
         ("POST", ["logout"]) => {
             let mut c = app.pool.get()?;
             let mut away: Option<String> = None;

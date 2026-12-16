@@ -36,10 +36,17 @@ with sync_playwright() as p:
     expect(stay).to_have_count(0)
     idle.clock.fast_forward(int(delay) + 1000)
     expect(stay).to_be_visible()
-    idle.context.close()
     done("idle warning renews the session and warns again")
 
     ana = person("ana")
+    for choice in ("Cancel", "Sign out others"):
+        ana.locator("details.menu summary").first.click()
+        ana.get_by_role("button", name="Sign out of other devices").click()
+        ana.get_by_role("dialog").get_by_role("button", name=choice).click()
+        expect(ana.get_by_role("dialog")).to_have_count(0)
+        assert idle.request.get(URL + "/suite/api/me").status == (200 if choice == "Cancel" else 401)
+    idle.context.close()
+    done("signing out other devices requires confirmation")
     ana.get_by_role("link", name="Equipment").click(); expect(ana.locator("table tbody tr").first).to_be_visible(); shot(ana, "dashboard")
     ana.get_by_role("link", name="New request").click(); ana.get_by_role("button", name="Send request").click()
     expect(ana.get_by_text("Title is required")).to_be_visible(); expect(ana.get_by_label("Title")).to_be_focused(); done("an empty form shows what is missing")
