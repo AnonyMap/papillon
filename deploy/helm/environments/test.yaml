@@ -1,0 +1,9 @@
+ingress:
+  host: test.apps.example.com
+database:
+  host: postgres.papillon-test.svc
+  pool: 8
+web:
+  replicas: 2
+engine:
+  replicas: 2

@@ -25,7 +25,7 @@ pub fn start(app: &'static App) -> anyhow::Result<()> {
     if url.is_empty() { return Ok(()) }
     let (tx, rx) = sync_channel(2048);
     std::thread::Builder::new().name("otlp".into()).spawn(move || {
-        let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(3)).build();
+        let agent = crate::tls::http().redirects(0).timeout(Duration::from_secs(3)).build();
         let resource = json!({"attributes":[
             {"key":"service.name","value":{"stringValue":"papillon"}},
             {"key":"service.instance.id","value":{"stringValue":app.cfg.node()}}

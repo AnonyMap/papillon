@@ -7,6 +7,7 @@ use rustls::{client::danger::{HandshakeSignatureValid, ServerCertVerified, Serve
 use std::sync::{Arc, OnceLock};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
+static HTTPS: OnceLock<Arc<ClientConfig>> = OnceLock::new();
 pub static OIDC: OnceLock<Arc<ClientConfig>> = OnceLock::new();
 pub static LDAP: OnceLock<Arc<ClientConfig>> = OnceLock::new();
 
@@ -26,14 +27,35 @@ fn builder() -> Result<rustls::ConfigBuilder<ClientConfig, rustls::WantsVerifier
     Ok(ClientConfig::builder_with_provider(provider().into()).with_safe_default_protocol_versions()?)
 }
 
+pub fn http() -> ureq::AgentBuilder {
+    let agent = ureq::AgentBuilder::new();
+    match HTTPS.get() { Some(c) => agent.tls_config(c.clone()), None => agent }
+}
+
+/// Load the trust bundle for commands that make HTTPS requests. Local operations
+/// such as stop and logs must still work when the bundle is missing.
+pub fn load_config() -> Result<Config> {
+    let cfg = Config::load()?;
+    if !cfg.get("https.ca-file").is_empty() {
+        let mut store = roots(&cfg, "https.ca-file")?;
+        store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let _ = HTTPS.set(Arc::new(builder()?.with_root_certificates(store).with_no_client_auth()));
+    }
+    Ok(cfg)
+}
+
 pub fn providers(cfg: &Config) -> Result<()> {
     for (setting, slot) in [("sso.oidc.ca-file",&OIDC), ("sso.ldap.ca-file",&LDAP)] {
         if !cfg.get(setting).is_empty() {
             let mut store = roots(cfg, setting)?;
+            if setting == "sso.oidc.ca-file" && !cfg.get("https.ca-file").is_empty() {
+                store.roots.extend(roots(cfg, "https.ca-file")?.roots);
+            }
             store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
             let _ = slot.set(Arc::new(builder()?.with_root_certificates(store).with_no_client_auth()));
         }
     }
+    if let Some(c) = HTTPS.get() { let _ = OIDC.set(c.clone()); }
     Ok(())
 }
 

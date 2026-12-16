@@ -1,0 +1,50 @@
+image:
+  repository: registry.example.com/papillon
+  tag: "0.1.0"
+  digest: "" # sha256:... takes precedence over tag
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+existingSecret: papillon
+extraEnv: []
+httpsCAConfigMap: "" # key ca.pem
+database:
+  host: postgres.database.svc
+  port: 5432
+  name: papillon
+  user: papillon
+  pool: 16
+  tls: "off"
+  caConfigMap: "" # key ca.pem, required for verify
+web:
+  replicas: 2
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { memory: 1Gi }
+  autoscaling:
+    enabled: false
+    maxReplicas: 8
+    targetCPU: 70
+engine:
+  replicas: 2
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { memory: 1Gi }
+spread: ScheduleAnyway
+serverURL: "" # defaults to https://<ingress.host>
+trustedProxy: false
+ingress:
+  enabled: true
+  className: ""
+  annotations: {}
+  host: apps.example.com
+  tlsSecret: papillon-tls
+serviceMonitor:
+  enabled: false
+  labels: {}
+  interval: 30s
+networkPolicy:
+  enabled: true
+  ingressNamespace: ingress-nginx
+  monitoringNamespace: monitoring
+  # Omit to leave outbound traffic to site policy. [] denies all egress.
+  # egress: []

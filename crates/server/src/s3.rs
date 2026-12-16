@@ -74,7 +74,7 @@ impl Store {
             environment_id,
             bucket,
             keys: Credentials::new(cfg.get("s3.access-key"), cfg.get("s3.secret-key")),
-            http: ureq::AgentBuilder::new()
+            http: crate::tls::http()
                 .redirects(0)
                 .timeout(TIMEOUT)
                 .build(),

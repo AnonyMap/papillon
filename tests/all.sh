@@ -22,7 +22,14 @@ else
 fi
 echo "== Rust tests"; cargo test --workspace --quiet
 echo "== Expression editing"; node --test tests/ | grep -E "^. (pass|fail) "
-echo "== End to end"; cargo build --quiet; python3 tests/e2e.py
+if command -v helm >/dev/null && command -v kubeconform >/dev/null; then
+  tests/helm.sh
+else
+  echo "Skipping chart checks (install helm and kubeconform)"
+fi
+echo "== End to end"; cargo build --quiet
+if command -v openssl >/dev/null; then python3 tests/https-ca.py; fi
+python3 tests/e2e.py
 [ "${1:-}" = quick ] && exit
 echo "== Single sign-on, with Keycloak and OpenLDAP"; python3 tests/sso.py
 echo "== Browser"

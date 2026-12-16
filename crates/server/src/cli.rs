@@ -112,26 +112,26 @@ pub fn run() -> Result<()> {
             println!("The database is up to date (schema {})", db::SCHEMA_VERSION);
             Ok(())
         }
-        Cmd::Documents { cmd: DocumentsCmd::Sweep { dry_run } } => crate::s3::sweep(&Config::load()?, dry_run),
-        Cmd::MigrateDocuments { to_database, adopt } => crate::s3::migrate(&Config::load()?, to_database, adopt),
+        Cmd::Documents { cmd: DocumentsCmd::Sweep { dry_run } } => crate::s3::sweep(&crate::tls::load_config()?, dry_run),
+        Cmd::MigrateDocuments { to_database, adopt } => crate::s3::migrate(&crate::tls::load_config()?, to_database, adopt),
         Cmd::Serve => crate::serve(),
         Cmd::Start => start(),
         Cmd::Stop => stop(),
         Cmd::Restart => { stop()?; start() }
         Cmd::Status => status(),
-        Cmd::Health { url } => { let u = match url { Some(u) => u, None => local(&Config::load()?) }; let (code, j) = get(&format!("{}/health/ready", u.trim_end_matches('/')), None)?; println!("{j}"); if code == 200 { Ok(()) } else { bail!("not ready") } }
+        Cmd::Health { url } => { let c = crate::tls::load_config()?; let u = url.unwrap_or_else(|| local(&c)); let (code, j) = get(&format!("{}/health/ready", u.trim_end_matches('/')), None)?; println!("{j}"); if code == 200 { Ok(()) } else { bail!("not ready") } }
         Cmd::Logs { name, follow, lines } => logs(&name, follow, lines),
         Cmd::User { cmd } => user(cmd),
         Cmd::Key { cmd } => key(cmd),
         Cmd::Backup { file } => backup(file),
         Cmd::Restore { file, yes } => restore(&file, yes),
         Cmd::Check { package, json } => check(&package, json),
-        Cmd::Deploy { cmd } => deploy_cmd(cmd),
+        Cmd::Deploy { cmd } => { crate::tls::load_config()?; deploy_cmd(cmd) }
     }
 }
 fn local(c: &Config) -> String { let h = c.get("server.host"); format!("http://{}:{}", if h == "0.0.0.0" { "127.0.0.1" } else { h }, c.get("server.port")) }
 fn get(url: &str, key: Option<&str>) -> Result<(u16, String)> {
-    let mut r = ureq::AgentBuilder::new().redirects(0).build().get(url).timeout(std::time::Duration::from_secs(10));
+    let mut r = crate::tls::http().redirects(0).build().get(url).timeout(std::time::Duration::from_secs(10));
     if let Some(k) = key { r = r.set("appian-api-key", k) }
     match r.call() { Ok(r) | Err(ureq::Error::Status(_, r)) => Ok((r.status(), r.into_string()?)), Err(e) => bail!("Can't reach {url}: {e}") }
 }
@@ -218,7 +218,7 @@ fn doctor() -> Result<()> {
             say(v >= 130000, format!("PostgreSQL {}", v / 10000));
             let max: i32 = d.query_one("select current_setting('max_connections')::int", &[])?.get(0);
             let want = c.int("db.pool") as i32 * c.topology.nodes.len().max(1) as i32;
-            say(want < max, format!("{want} connections for the cluster fit in PostgreSQL's limit of {max}"));
+            say(want < max, format!("{want} regular connections for configured nodes, PostgreSQL limit {max}. Budget separately for OAuth, additional replicas and rollouts"));
             match d.query_opt("select value from pp_setting where key='schema'", &[]) { Ok(Some(_)) => { say(true, "database tables exist".into()); let j: i64 = d.query_one("select count(*) from pp_job where run_at='infinity'", &[])?.get(0); say(j == 0, format!("{j} background jobs have given up")); } _ => say(false, "database tables are missing. Run `papillon migrate`".into()) }
         }
     }
@@ -373,7 +373,7 @@ fn send(to: &Target, path: &str, action: &str, j: J, files: &[(&str, Vec<u8>)]) 
     let mut body = format!("--{b}\r\nContent-Disposition: form-data; name=\"json\"\r\nContent-Type: application/json\r\n\r\n{j}\r\n").into_bytes();
     for (i, (n, d)) in files.iter().enumerate() { body.extend(format!("--{b}\r\nContent-Disposition: form-data; name=\"file{i}\"; filename=\"{n}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes()); body.extend_from_slice(d); body.extend(b"\r\n") }
     body.extend(format!("--{b}--\r\n").as_bytes());
-    let r = ureq::AgentBuilder::new().redirects(0).build().post(&format!("{}/suite/deployment-management/v2/{path}", to.url.trim_end_matches('/'))).set("appian-api-key", &to.key).set("Action-Type", action).set("Content-Type", &format!("multipart/form-data; boundary={b}")).send_bytes(&body);
+    let r = crate::tls::http().redirects(0).build().post(&format!("{}/suite/deployment-management/v2/{path}", to.url.trim_end_matches('/'))).set("appian-api-key", &to.key).set("Action-Type", action).set("Content-Type", &format!("multipart/form-data; boundary={b}")).send_bytes(&body);
     match r { Ok(r) => Ok(serde_json::from_str(&r.into_string()?)?), Err(ureq::Error::Status(c, r)) => { let t = r.into_string().unwrap_or_default(); bail!("{} refused ({c}): {}", to.url, serde_json::from_str::<J>(&t).ok().and_then(|j| j["error"].as_str().map(Into::into)).unwrap_or(t)) } Err(e) => bail!("Can't reach {}: {e}", to.url) }
 }
 fn wait(to: &Target, what: &str, id: &str) -> Result<J> {
@@ -392,7 +392,7 @@ fn download(to: &Target, uuids: Vec<String>, name: String) -> Result<Vec<u8>> {
     let u = format!("{}/suite/deployment-management/v2/deployments/{id}", to.url.trim_end_matches('/'));
     if r["status"] != "COMPLETED" { bail!("{}", get(&format!("{u}/log"), Some(&to.key))?.1) }
     let mut b = vec![];
-    ureq::AgentBuilder::new().redirects(0).build().get(&format!("{u}/package-zip")).set("appian-api-key", &to.key).call()?.into_reader().read_to_end(&mut b)?;
+    crate::tls::http().redirects(0).build().get(&format!("{u}/package-zip")).set("appian-api-key", &to.key).call()?.into_reader().read_to_end(&mut b)?;
     Ok(b)
 }
 fn inspect(to: &Target, j: J, f: &[(&str, Vec<u8>)]) -> Result<()> {

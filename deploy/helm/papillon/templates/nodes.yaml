@@ -1,0 +1,137 @@
+{{- $image := .Values.image }}
+{{- $ref := printf "%s:%s" $image.repository $image.tag }}
+{{- if $image.digest }}
+  {{- if not (regexMatch "^sha256:[a-f0-9]{64}$" $image.digest) }}{{ fail "invalid image.digest" }}{{ end }}
+  {{- $ref = printf "%s@%s" $image.repository $image.digest }}
+{{- end }}
+{{- $db := .Values.database }}
+{{- if and (eq $db.tls "verify") (not $db.caConfigMap) }}{{ fail "database.caConfigMap required for verify" }}{{ end }}
+{{- $hpa := .Values.web.autoscaling }}
+{{- if and $hpa.enabled (lt (int $hpa.maxReplicas) (int .Values.web.replicas)) }}{{ fail "web.autoscaling.maxReplicas below web.replicas" }}{{ end }}
+{{- range $role := list "web" "engine" }}
+{{- $node := index $.Values $role }}
+{{- $labels := dict "app.kubernetes.io/instance" $.Release.Name "role" $role }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $.Release.Name }}-{{ $role }}
+spec:
+  {{- if not (and (eq $role "web") $hpa.enabled) }}
+  replicas: {{ $node.replicas }}
+  {{- end }}
+  minReadySeconds: 5
+  selector:
+    matchLabels: {{ $labels | toJson }}
+  strategy:
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  template:
+    metadata:
+      labels: {{ $labels | toJson }}
+    spec:
+      terminationGracePeriodSeconds: 45
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets: {{ toJson . }}
+      {{- end }}
+      topologySpreadConstraints:
+        {{- range $key := list "kubernetes.io/hostname" "topology.kubernetes.io/zone" }}
+        - topologyKey: {{ $key }}
+          maxSkew: 1
+          whenUnsatisfiable: {{ $.Values.spread }}
+          labelSelector:
+            matchLabels: {{ $labels | toJson }}
+        {{- end }}
+      containers:
+        - name: papillon
+          image: {{ $ref | quote }}
+          imagePullPolicy: {{ $image.pullPolicy }}
+          ports: [{ name: http, containerPort: 8080 }]
+          env:
+            - { name: PAPILLON_NODE_ROLES, value: {{ $role }} }
+            - { name: PAPILLON_NODE_NAME, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
+            - { name: PAPILLON_DB_HOST, value: {{ $db.host | quote }} }
+            - { name: PAPILLON_DB_PORT, value: {{ $db.port | quote }} }
+            - { name: PAPILLON_DB_NAME, value: {{ $db.name | quote }} }
+            - { name: PAPILLON_DB_USER, value: {{ $db.user | quote }} }
+            - { name: PAPILLON_DB_POOL, value: {{ $db.pool | quote }} }
+            - { name: PAPILLON_DB_TLS, value: {{ $db.tls | quote }} }
+            - { name: PAPILLON_SERVER_URL, value: {{ default (printf "https://%s" $.Values.ingress.host) $.Values.serverURL | quote }} }
+            - { name: PAPILLON_SERVER_TRUSTED_PROXY, value: {{ $.Values.trustedProxy | quote }} }
+            - { name: PAPILLON_SERVER_DRAIN_SECONDS, value: "10" }
+            {{- range $name, $key := dict "DB_PASSWORD" "db-password" "SECRET_KEY" "secret-key" "ADMIN_PASSWORD" "admin-password" "SSO_OIDC_CLIENT_SECRET" "oidc-client-secret" }}
+            - name: PAPILLON_{{ $name }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.existingSecret | quote }}
+                  key: {{ $key }}
+                  optional: {{ eq $key "oidc-client-secret" }}
+            {{- end }}
+            {{- if $db.caConfigMap }}
+            - { name: PAPILLON_DB_CA_FILE, value: /etc/papillon/db/ca.pem }
+            {{- end }}
+            {{- if $.Values.httpsCAConfigMap }}
+            - { name: PAPILLON_HTTPS_CA_FILE, value: /etc/papillon/https/ca.pem }
+            {{- end }}
+            {{- with $.Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          startupProbe: { httpGet: { path: /health/live, port: http }, periodSeconds: 2, failureThreshold: 60 }
+          livenessProbe: { httpGet: { path: /health/live, port: http }, periodSeconds: 10 }
+          readinessProbe: { httpGet: { path: /health/ready, port: http }, periodSeconds: 3 }
+          resources:
+            {{- toYaml $node.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: home, mountPath: /var/lib/papillon }
+            - { name: tmp, mountPath: /tmp }
+            {{- if $db.caConfigMap }}
+            - { name: db-ca, mountPath: /etc/papillon/db, readOnly: true }
+            {{- end }}
+            {{- if $.Values.httpsCAConfigMap }}
+            - { name: https-ca, mountPath: /etc/papillon/https, readOnly: true }
+            {{- end }}
+      volumes:
+        - { name: home, emptyDir: {} }
+        - { name: tmp, emptyDir: {} }
+        {{- with $db.caConfigMap }}
+        - { name: db-ca, configMap: { name: {{ . | quote }} } }
+        {{- end }}
+        {{- with $.Values.httpsCAConfigMap }}
+        - { name: https-ca, configMap: { name: {{ . | quote }} } }
+        {{- end }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $.Release.Name }}-{{ $role }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{ $labels | toJson }}
+{{- end }}
+{{- if $hpa.enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ .Release.Name }}-web
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: {{ .Release.Name }}-web }
+  minReplicas: {{ .Values.web.replicas }}
+  maxReplicas: {{ $hpa.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: {{ $hpa.targetCPU }} }
+{{- end }}

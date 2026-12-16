@@ -45,7 +45,7 @@ pub struct App { pub cfg: config::Config, pub pool: db::Pool, #[cfg(not(target_a
 /// Runs this node until it is told to stop.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn serve() -> Result<()> {
-    let cfg = config::Config::load()?;
+    let cfg = tls::load_config()?;
     if cfg.get("secret.key").len() < 16 { anyhow::bail!("secret.key is missing or too short. Run `papillon configure`, or set PAPILLON_SECRET_KEY") }
     let log = log::Log::new(&cfg.log_dir(), cfg.on("log.stdout"));
     log.info(&format!("Papillon {} starting, home {}", env!("CARGO_PKG_VERSION"), cfg.home.display()));

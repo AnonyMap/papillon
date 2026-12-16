@@ -1,0 +1,23 @@
+# Substitute the managed PostgreSQL writer hostname and registry digest at install.
+ingress:
+  host: apps.example.com
+database:
+  host: writer.prod.db.example.com
+  tls: verify
+  caConfigMap: postgres-ca
+  pool: 16
+spread: DoNotSchedule
+web:
+  replicas: 3
+  autoscaling:
+    enabled: true
+    maxReplicas: 8
+    targetCPU: 70
+  resources:
+    requests: { cpu: 500m, memory: 512Mi }
+    limits: { cpu: "2", memory: 1Gi }
+engine:
+  replicas: 2
+  resources:
+    requests: { cpu: 500m, memory: 512Mi }
+    limits: { cpu: "2", memory: 2Gi }
