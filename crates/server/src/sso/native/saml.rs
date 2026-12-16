@@ -439,7 +439,15 @@ fn decrypt(i: &Idp, wrapper: Node) -> Result<String> {
         cipher(data)?
     );
     let output = with_dir(|dir| {
-        fs::write(dir.join("key.pem"), private)?;
+        // Only the server's user may read the decrypted key, even briefly
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        std::io::Write::write_all(&mut opts.open(dir.join("key.pem"))?, private.as_bytes())?;
         fs::write(dir.join("cipher.xml"), input)?;
         let out = Command::new("xmlsec1")
             .current_dir(dir)

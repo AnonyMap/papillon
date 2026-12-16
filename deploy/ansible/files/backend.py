@@ -33,9 +33,16 @@ def change(node, action):
 
 
 def transition(node, state):
-    rows = servers()
+    # A balancer the haproxy play hasn't configured yet sends this node no traffic: nothing to gate
+    try:
+        rows = servers()
+    except (FileNotFoundError, ConnectionRefusedError):
+        print(f"No HAProxy socket here yet; {node} gets no traffic from this balancer")
+        return
     if node not in rows:
-        sys.exit(f"Missing backend {node}")
+        # A new web node isn't in haproxy.cfg until the haproxy play runs, so it has no traffic to drain
+        print(f"{node} isn't a backend here yet")
+        return
     if state == "maint" and not any(healthy(r) for n, r in rows.items() if n != node):
         sys.exit(f"Cannot take {node} offline without another healthy server")
     if state == "maint":

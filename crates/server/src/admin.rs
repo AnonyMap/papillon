@@ -363,6 +363,10 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let secret = match j["secret"].as_str() { Some(x) if !x.is_empty() => Some(auth::encrypt(app.cfg.get("secret.key"), x)?), _ => None };
             c.execute("insert into pp_idp(id,kind,name,enabled,config,secret,position) values ($1,$2,$3,$4,$5,$6,(select coalesce(max(position),0)+1 from pp_idp)) on conflict (id) do update set name=$3, enabled=$4, config=$5, secret=coalesce($6, pp_idp.secret)",
                 &[&id, &kind, &name, &(j["enabled"] != false), &cfg, &secret])?;
+            // Clearing the SP certificate turns signing and decryption off: drop the private key with it
+            if kind == "saml" && cfg["spCertificate"].as_str().unwrap_or("").is_empty() {
+                c.execute("update pp_idp set secret=null where id=$1", &[&id])?;
+            }
             note("identity-provider-change", &name); js(json!({ "id": id }))
         }
         ("POST", ["idps", id, "test"]) => {
