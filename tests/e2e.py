@@ -719,6 +719,14 @@ def main():
     def started(model_id, inputs):
         c, r = adm("POST", f"{S}objects/{model_id}/start", {"inputs": inputs}); assert c == 200, r
         return adm("GET", f"{S}process/{r['id']}")[1]
+    section("Incoming flows")
+    for mode in ("all", "first", "each"):
+        flow = model("JOIN " + mode, [], [
+            step(0, "core.0", "Start", [1,2]), step(1, "internal.16", "Left", [3]), step(2, "internal.16", "Right", [3]),
+            step(3, "core.3", "Join", [4], join=mode, defaultTo=4), step(4, "core.1", "End", [])])
+        run = started(flow,{})
+        eq("OR join " + mode, (run["status"],run["state"]["done"].get("4")), ("completed",2 if mode == "each" else 1))
+
     section("Message events")
     receiver = model("MSG Wait", [("ticket","Text"), ("answer","Text")], [
         step(0,"core.0","Start",[1]), step(1,"papillon.receive-message","Wait",[2],

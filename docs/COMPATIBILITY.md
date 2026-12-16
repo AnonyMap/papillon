@@ -75,7 +75,7 @@ We couldn't confirm these. If one is wrong, please open an issue with an example
 - Comparing with null: `null = null` is true, and ordering against null is false.
 - A query parameter missing from a Web API request reads as null.
 - A filter with a null value and no `applyWhen` is an error.
-- A step with several incoming flows runs once for each flow that arrives. An AND gateway, and a complex gateway without a join setting, waits for all of them.
+- OR gateways and steps with several incoming paths have **General → Incoming flows**. Existing models run once per arrival. **Wait for all paths** consumes one arrival from every incoming step before running. An unused branch can leave the process waiting. **Run on the first arrival** runs once for each round and ignores later arrivals for that round. Each predecessor’s nth arrival belongs to round n. AND and complex gateways keep their fixed wait for all. The setting uses Papillon’s own `papillonJoin` XML extension.
 - Record-level security rules made in Papillon are kept in a `papillon-row-security` processing instruction, as no export with Appian's own rules was available. Each rule names groups (or everyone) and an optional filter worked out for each person; people see the records of every rule that applies to them, through relationships too. Administrators see every record.
 - A process model's draft (Save Draft in the modeler) stays in Papillon's database and isn't exported; an export has the published version.
 - `a!queryProcessAnalytics` runs task reports: one row per task assigned to the person or their groups, with each column worked out from `tp!`, `pp!` and `pv!`. A report's own column filters and its context settings are ignored.

@@ -191,6 +191,18 @@ def studio(g, url, tag, shot, done, network=True):
     step("XOR gateway").click(); g.keyboard.press("Escape"); button("Validate").click(); expect(g.locator(".issues")).to_contain_text("no path for when no condition is true"); g.locator(".modeler").focus(); g.keyboard.press("Control+z"); expect(g.locator(".node")).to_have_count(3); expect(g.locator(".issues")).to_contain_text("No problems")
     keep(); g.locator(".menubar").get_by_role("button", name="File").click(); shot(g, "designer-process-menu"); g.get_by_role("menuitem", name=re.compile("^Start Process for Debugging")).click(); press("Start"); expect(g.locator(".pane .up")).to_have_text("Completed"); expect(g.locator(".pane .val").first).to_have_text("8"); expect(g.locator(".node.done")).to_have_count(3); shot(g, "designer-process"); g.reload(); expect(g.locator(".node")).to_have_count(3); done("a process is drawn, checked, saved and watched while it runs")
 
+    g.locator(".pane .pal").get_by_text("OR gateway", exact=True).click()
+    def incoming():
+        g.locator(".node.on").dblclick(); button("General", dlg()).click()
+        return dlg().get_by_label("Incoming flows")
+    incoming().select_option("all"); press("Cancel")
+    expect(incoming()).to_have_value("each")
+    dlg().get_by_label("Incoming flows").select_option("first"); press("Done")
+    expect(incoming()).to_have_value("first"); press("Cancel")
+    g.locator(".modeler").focus(); g.keyboard.press("Control+z")
+    expect(incoming()).to_have_value("each"); press("Cancel")
+    g.locator(".modeler").focus(); g.keyboard.press("Control+z"); expect(g.locator(".node")).to_have_count(3)
+    done("OR join settings can be cancelled and undone")
     for label, inputs in [("Receive message", ["Correlation"]), ("Send message", ["ProcessModel", "Correlation", "Body"])]:
         step(label).click(); g.locator(".node.on").dblclick(); button("Data", dlg()).click()
         for name in inputs: expect(dlg().get_by_label(name, exact=True)).to_be_visible()

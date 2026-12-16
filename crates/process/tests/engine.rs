@@ -169,3 +169,57 @@ fn a_lane_gives_its_tasks_to_its_people() {
     let y = parse(&write(&x, &b).unwrap()).unwrap();
     assert_eq!((y.lanes[0].clone(), y.lanes[1].label.as_str(), y.lanes[1].size, y.nodes[1].lane), (lane, "Staff", 160, Some(1)));
 }
+
+#[test]
+fn joins_on_services_and_or_gateways_survive_a_delayed_path() {
+    for kind in ["core.3", "service"] {
+        for join in [Join::Each, Join::First, Join::All] {
+            let mut gate = n(3, kind, &[4]);
+            gate.join = join;
+            gate.default_to = Some(4);
+            let mut late = n(2, "core.7", &[3]);
+            late.timers.push(Timer { amounts: vec![("minutes".into(), "1".into())], ..Default::default() });
+            let m = Model { nodes: vec![n(0,"core.0",&[1,2]), n(1,"internal.16",&[3]), late, gate, n(4,"core.1",&[])], ..Default::default() };
+            let h = H::default();
+            let (s, mut p, f) = go(&m, &h, &[]);
+            assert_eq!(f, Flow::Active);
+            assert_eq!(s.done.contains_key(&4), join != Join::All);
+            let mut s: State = serde_json::from_value(serde_json::to_value(s).unwrap()).unwrap();
+            let e = eng(&m,&h);
+            e.timer(&mut s,&mut p,h.timers.borrow()[0]).unwrap();
+            assert_eq!(e.run(&mut s,&mut p),Flow::Completed);
+            assert_eq!(s.done[&4], if join == Join::Each { 2 } else { 1 });
+        }
+    }
+}
+
+#[test]
+fn join_waits_even_if_no_other_tokens_remain_and_retries_once() {
+    let mut service = n(3,"service",&[4]);
+    service.join = Join::All;
+    let mut m = Model { nodes: vec![n(0,"core.0",&[1]), n(1,"internal.16",&[3]), n(2,"internal.16",&[3]), service, n(4,"core.1",&[])], ..Default::default() };
+    let h = H::default();
+    assert_eq!(go(&m,&h,&[]).2,Flow::Active);
+    m.nodes[0] = n(0,"core.0",&[1,2]);
+    h.fail.replace(true);
+    let (mut s,mut p,f) = go(&m,&h,&[]);
+    assert_eq!(f, Flow::Failed);
+    h.fail.replace(false);
+    let e = eng(&m,&h);
+    e.retry(&mut s);
+    assert_eq!(e.run(&mut s,&mut p), Flow::Completed);
+    assert_eq!(h.services.borrow().len(),1);
+}
+
+#[test]
+fn join_on_new_and_saved_nodes_round_trips() {
+    let (_,mut xml) = blank("Join","","");
+    let mut m = parse(&xml).unwrap();
+    m.nodes.push(n(2, "core.3", &[1]));
+    for join in [Join::All,Join::First,Join::Each] {
+        m.nodes[2].join = join;
+        xml = write(&xml,&m).unwrap();
+        m = parse(&xml).unwrap();
+        assert_eq!(m.nodes[2].join,join);
+    }
+}

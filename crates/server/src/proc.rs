@@ -105,19 +105,20 @@ pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
         let after = new.nodes.iter().find(|n| n.id == step).with_context(|| format!("Step {step} ({}) is missing from version {target}", before.name))?;
         if before.kind != after.kind || before.uuid != after.uuid { bail!("Step {step} ({}) was replaced", before.name) }
         // Pending jobs reference these settings by index. They cannot safely be reinterpreted.
-        let waiting = |n: &papillon_process::model::Node| serde_json::json!([n.multi, n.escalations, n.exceptions, n.timers, n.sub, (n.kind == "papillon.receive-message").then_some(&n.params)]);
+        let waiting = |n: &papillon_process::model::Node| serde_json::json!([n.join, n.multi, n.escalations, n.exceptions, n.timers, n.sub, (n.kind == "papillon.receive-message").then_some(&n.params)]);
         if waiting(before) != waiting(after) { bail!("Waiting settings changed for step {step} ({})", before.name) }
         if before.kind == "internal.17" {
             let inputs = |n: &papillon_process::model::Node| n.params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect::<Vec<_>>();
             if inputs(before) != inputs(after) { bail!("Task inputs changed for step {step} ({})", before.name) }
         }
-        if matches!(before.kind.as_str(), "core.2" | "core.5") {
+        if before.join != papillon_process::model::Join::Each || matches!(before.kind.as_str(), "core.2" | "core.5") {
             let incoming = |m: &papillon_process::Model| m.nodes.iter().filter(|n| n.to.iter().any(|c| c.to == step)).map(|n| (n.id, n.uuid.clone())).collect::<std::collections::BTreeSet<_>>();
             if incoming(&old) != incoming(&new) { bail!("Incoming paths changed for waiting gateway {step}") }
         }
         Ok(())
     };
     for token in &state.tokens { check(token.node)? }
+    for step in state.first.keys() { check(*step)? }
     for (step, arrivals) in &state.arrived { if !arrivals.is_empty() { check(*step)? } }
     for pv in &old.pvs {
         if !new.pvs.iter().any(|p| p.name == pv.name && p.ty == pv.ty) { bail!("Process variable {} was removed or changed type", pv.name) }

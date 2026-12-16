@@ -1,4 +1,4 @@
-use crate::model::{clean, Model, Node, Timer};
+use crate::model::{clean, Join, Model, Node, Timer};
 use chrono::{Duration, NaiveDateTime};
 use papillon_expr::value::Fields;
 use papillon_expr::eval::{Binding, Target};
@@ -14,6 +14,8 @@ pub struct Token {
     pub id: i64,
     pub node: i64,
     pub from: i64,
+    /// A retry or rule poll must not count as another arrival.
+    #[serde(default)] pub joined: bool,
     /// ready, task, timer, rule, message, sub, or error
     pub state: String,
     /// For repeated steps: which instance this is and how many remain together.
@@ -23,7 +25,10 @@ pub struct Token {
     #[serde(default)] pub item: serde_json::Value,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct State { pub next: i64, pub tokens: Vec<Token>, #[serde(default)] pub arrived: BTreeMap<i64, Vec<i64>>, #[serde(default)] pub done: BTreeMap<i64, i64>, #[serde(default)] pub log: Vec<(i64, String, String)> }
+pub struct State {
+    /// Per predecessor arrival counts for first-of-each-round joins.
+    #[serde(default)] pub first: BTreeMap<i64, BTreeMap<i64, u64>>,
+    pub next: i64, pub tokens: Vec<Token>, #[serde(default)] pub arrived: BTreeMap<i64, Vec<i64>>, #[serde(default)] pub done: BTreeMap<i64, i64>, #[serde(default)] pub log: Vec<(i64, String, String)> }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flow { Active, Completed, Failed }
 
@@ -62,7 +67,7 @@ impl<'a> Engine<'a> {
         for n in self.model.nodes.iter().filter(|n| n.kind == "core.0") { self.push(&mut s, n.id, -1); }
         s
     }
-    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, state: "ready".into(), instance: None, correlation: String::new(), message: String::new(), item: serde_json::Value::Null }) }
+    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, joined: false, state: "ready".into(), instance: None, correlation: String::new(), message: String::new(), item: serde_json::Value::Null }) }
     fn node(&self, id: i64) -> R<&'a Node> { self.model.nodes.iter().find(|n| n.id == id).ok_or_else(|| ExprError::new("The flow leads to a step that doesn't exist")) }
 
     pub fn env(&self, pvs: &Fields, t: Option<&Token>) -> Env {
@@ -85,9 +90,11 @@ impl<'a> Engine<'a> {
     pub fn run(&self, s: &mut State, pvs: &mut Fields) -> Flow {
         for steps in 0..=MAX_STEPS {
             let Some(i) = s.tokens.iter().position(|t| t.state == "ready") else {
-                return if s.tokens.is_empty() { Flow::Completed } else if s.tokens.iter().any(|t| t.state == "error") { Flow::Failed } else { Flow::Active };
+                let waiting = s.arrived.iter().any(|(id,a)| !a.is_empty() && self.node(*id).is_ok_and(|n| n.join == Join::All));
+                return if s.tokens.is_empty() && !waiting { Flow::Completed } else if s.tokens.iter().any(|t| t.state == "error") { Flow::Failed } else { Flow::Active };
             };
             if steps == MAX_STEPS { break }
+            if !self.admit(s, i) { continue }
             let t = s.tokens[i].clone();
             match self.host.run_step(&mut || self.step(s, pvs, &t)) {
                 Ok(true) => return Flow::Completed,
@@ -105,6 +112,35 @@ impl<'a> Engine<'a> {
     }
     fn log(&self, s: &mut State, node: i64, what: &str, msg: &str) { s.log.push((node, what.into(), msg.into())); if s.log.len() > 500 { s.log.remove(0); } }
     fn incoming(&self, id: i64) -> Vec<i64> { self.model.nodes.iter().filter(|n| n.to.iter().any(|c| c.to == id)).map(|n| n.id).collect() }
+
+    // Synchronize before spawning repeated instances or running any side effects.
+    // AND and complex gateways have their own fixed join below.
+    fn admit(&self, s: &mut State, i: usize) -> bool {
+        let t = &s.tokens[i];
+        if t.joined || t.instance.is_some() { return true }
+        let Ok(n) = self.node(t.node) else { return true };
+        if n.join == Join::Each || matches!(n.kind.as_str(), "core.2" | "core.5") { return true }
+        let need = self.incoming(n.id);
+        if need.len() < 2 { return true }
+        let ready = if n.join == Join::First {
+            // The first path to reach round N wins. Other paths can lag by several rounds.
+            let counts = s.first.entry(n.id).or_default();
+            let round = counts.values().copied().max().unwrap_or(0);
+            let count = counts.entry(t.from).or_default();
+            *count += 1;
+            *count > round
+        } else {
+            let have = s.arrived.entry(n.id).or_default();
+            have.push(t.from);
+            if need.iter().all(|from| have.contains(from)) {
+                for from in need { have.swap_remove(have.iter().position(|x| *x == from).unwrap()); }
+                true
+            } else { false }
+        };
+        if ready { s.tokens[i].joined = true; }
+        else { s.tokens.remove(i); }
+        ready
+    }
 
     /// Runs one token. True means the whole process ended.
     fn step(&self, s: &mut State, pvs: &mut Fields, t: &Token) -> R<bool> {
