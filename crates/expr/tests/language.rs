@@ -263,7 +263,13 @@ fn builder_compatibility() {
     is("lcm(0, 0)", "0");
     fails("gcd(3, -1)", "non-negative");
     fails("factdouble(-1)", "integer");
-    fails("factdouble(1.5)", "integer");
+    is("factdouble(5.5)", "15");
+    for expr in ["gcd(12,18)", "lcm(2,3)", "multinomial(2.9,2)"] {
+        assert!(matches!(run(expr), Value::Int(6)), "{expr}");
+    }
+    fails("multinomial(40,40)", "overflow");
+    fails("multinomial(-0.5,2)", "non-negative");
+    fails("factdouble(-0.5)", "integer");
     is("factdouble({0, 5, 6})", "1; 15; 48");
     is("round(sqrtpi(pi()), 4)", "3.1416");
     is("round(a!distanceBetween(0,0,0,1), 0)", "111195");

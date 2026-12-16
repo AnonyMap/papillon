@@ -1,5 +1,7 @@
 # Compatibility with Appian
 
+Use `papillon check app.zip --json` before deployment. Each entry under `gaps` names the object, describes the unsupported feature in `message` and suggests a replacement in `advice`. Deployment inspection includes the suggestion in the warning.
+
 ## What has and hasn't been checked
 
 | Claim | Evidence |
@@ -95,6 +97,12 @@ A related process may also generate or move a document into an existing runtime 
 
 **Remove group members** removes direct users or nested groups from one group. Members of a nested group stay in that group. An administrator can attach or detach a subgroup that includes administrators. This changes inherited access but leaves direct memberships and sign-in groups intact. Adding a subgroup requires an existing group that does not already contain the target. A step can remove a direct membership left by an absent account. Adding a user still requires an account. Membership rules still apply. Save `ac!Warning` for a message naming people retained by a rule, or `ac!StillMembers` for the User list. This includes rules on nested groups that remain attached. No matches give a null warning and an empty list. The process must be saved and run by an administrator. The step uses Papillon’s own ID `papillon.remove-group-members` and the `UsersAndGroups` and `Group` inputs seen in Add Members to Group exports. We have no export of the removal step to check its Appian ID or input names.
 
+## Nested entity queries
+
+In `a!queryEntity`, group or aggregate a scalar field such as `garage.site.city` or `garage.site.bays`. Use distinct aliases when two paths end with the same field name. Aggregation through a list is refused because one parent could contribute several values.
+
+When a filter crosses a list, `<>` and `not in` require that no child match. Use `is null` to find parents with no non-null child value, including missing or empty lists. A positive filter matches once per parent, even if several children qualify.
+
 ## Stored procedures
 
 Publish a PostgreSQL routine in `appdata` and list its lowercase name in `custom.properties` on every node. Restart the nodes. Both settings default to empty. Use comma-separated names. Restrict the lists to routines suitable for all designers and callers of their screens. They use the Papillon database account and bypass record rules. Review permissions, side effects and any SQL inside each routine.
@@ -104,7 +112,7 @@ procedures.query=lookup_customer
 procedures.save=change_address
 ```
 
-Use the literal routine name in a direct call, and supply each named input exactly once. Inputs are bound in catalog order. The data source is `jdbc/Papillon` (alias `appdata`). Query calls take stable or immutable functions only. PostgreSQL doesn't enforce that a stable function only reads: one can call a volatile function that writes, and it runs as Papillon's database account, outside record security. Allow only routines you have reviewed, and review them again when a database script changes them, because query calls run whenever a screen is shown, including on public portals. Expect a map with `success`, `results` (one list of up to 10,000 rows inside a list), and `parameters`, or `success: false` and `error`.
+Use the literal routine name in a direct call, and supply each named input exactly once. Input names ignore case and bind in catalog order. Database failures leave the reason in server.log and give the caller a generic error. The data source is `jdbc/Papillon` (alias `appdata`). Query calls take stable or immutable functions only. PostgreSQL doesn't enforce that a stable function only reads: one can call a volatile function that writes, and it runs as Papillon's database account, outside record security. Allow only routines you have reviewed, and review them again when a database script changes them, because query calls run whenever a screen is shown, including on public portals. Expect a map with `success`, `results` (one list of up to 10,000 rows inside a list), and `parameters`, or `success: false` and `error`.
 
 ```text
 a!executeStoredProcedureForQuery(
@@ -119,12 +127,15 @@ Use unique, non-variadic routines. Inputs support standard integer and floating-
 
 ## Expression helpers
 
+- For an assignment picker, `a!groupMembers(group: ri!team, pagingInfo: a!pagingInfo(1, 25))` returns a subset with `data` and `totalCount`. Omit paging for the full list. Users sort by username before groups sorted by ID. Custom sorts are unsupported.
+- `displayvalue({2,3,1}, {1,2}, {"Open","Closed"}, "Deleted")` returns Closed, Deleted, Open in selection order. A scalar key gives a scalar answer.
+
 - `a!jsonPath(value, expression)` returns JSON text. A single child keeps JSON quoting, while a wildcard or filter produces an array. Supports RFC 9535 paths through serde_json_path, with a 1 MiB input limit, 512-byte path limit and restrictions on recursive scans, unions and nesting.
 - `xpathdocument(docId, expression, prefix)` uses the download permission check and PostgreSQL XPath 1.0 on uploaded UTF-8 XML up to 16 MiB. Returns the XPath string value. `xpathsnippet` returns a text list from inline XML. No URL fetching. The prefix for a default namespace is `ns` unless specified. DTDs are refused.
 - `a!isPageWidth` uses the browser viewport at screen open, then follows the screen container as it resizes. Outside a screen it returns false. `a!isNativeMobile()` is false in Papillon’s web client.
-- `gcd`, `lcm`, `factdouble`, `sqrtpi`, `multinomial`, `isnegativeinfinity` and `ispositiveinfinity` support numeric expressions. `a!distanceBetween` estimates metres on a sphere of radius 6,371 km.
-- `a!userRecordIdentifier` returns User identifiers keyed by username. `supervisor` reads the assigned manager. `a!documentFolderForRecordType` gives a virtual folder for a readable type with a Document field. Moving an upload there requires Editor access and ordinary upload ownership checks.
-- `a!recordFilterChoices` and `a!httpFormPart` construct named values. For multipart HTTP requests, use the integration designer’s existing parts editor. Passing the constructed list as a body is pending.
+- `gcd`, `lcm`, `factdouble`, `sqrtpi`, `multinomial`, `isnegativeinfinity` and `ispositiveinfinity` support numeric expressions. GCD, LCM and multinomial return integers. Fractional inputs to multinomial and factdouble truncate toward zero after checking for negative numbers. `a!distanceBetween` estimates metres on a sphere of radius 6,371 km.
+- `a!userRecordIdentifier` returns User identifiers keyed by username. Pass the returned recordType and identifier to `a!queryRecordByIdentifier` or `a!urlForRecord`. The built-in summary exposes username, firstName and lastName. Use `a!userRecordLink(label: "Owner", user: ri!owner)` in a signed-in screen. `supervisor` reads the assigned manager. `a!documentFolderForRecordType` gives a virtual folder for a readable type with a Document field. Moving an upload there requires Editor access and ordinary upload ownership checks.
+- `a!recordFilterChoices` and `a!httpFormPart` construct named values. The [multipart Body expression](OPERATIONS.md#oauth-2-and-multipart-integrations) accepts one part or a list.
 
 ## Interface media and actions
 

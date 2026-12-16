@@ -88,6 +88,11 @@ impl<'a> PHost<'a> {
     pub fn record_table(&self, v: &Value) -> R<Table> {
         Table::record(&self.reg, &self.readable_record(v)?)
     }
+    pub(crate) fn user_record(&self, username: &str) -> R<Option<Value>> {
+        let row = self.c.borrow_mut().query_opt("select username,first_name,last_name from pp_user where lower(username)=lower($1)", &[&username]).map_err(records::db)?;
+        Ok(row.map(|r| Value::map(["username","firstName","lastName"].iter().enumerate()
+            .map(|(i,k)| (k.to_string(), Value::text(r.get::<_,String>(i)))).collect())))
+    }
     pub fn readable_record(&self, v: &Value) -> R<Obj> {
         let id = if let Value::Obj(o) = v { o.id.clone() } else { v.to_text() };
         let o = self.reg.get(id.split('/').next().unwrap_or("")).filter(|o| o.kind == "recordType").ok_or_else(|| ExprError::new("Choose a record type"))?;
@@ -227,7 +232,7 @@ impl<'a> PHost<'a> {
         if let Some(t) = d["config"]["contentType"].as_str().filter(|t| !t.is_empty()) { if r.header("Content-Type").is_none() && method != "GET" { r = r.set("Content-Type", t) } }
         let res = if matches!(method.as_str(), "GET" | "HEAD") { r.call() }
         else if multipart {
-            let (content_type, data) = crate::multipart::encode(self, &pairs("parts"), ev).map_err(x)?;
+            let (content_type, data) = crate::multipart::encode(self, &pairs("parts"), &d["config"]["body"], ev).map_err(x)?;
             r.set("Content-Type", &content_type).send_bytes(&data)
         } else if body.is_empty() { r.call() } else { r.send_string(&if let Value::Text(t) = &body { t.to_string() } else { body.to_plain_json().to_string() }) };
         let map = |v: Vec<(&str, Value)>| Value::map(v.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
@@ -754,6 +759,10 @@ impl Host for PHost<'_> {
         let query = || self.step(|| {
             if kind == "queryprocessanalytics" { return self.process_report(a) }
             if kind == "queryentity" { let t = self.entity(arg(a, "entity"))?; let q = arg(a, "query").fields().cloned().unwrap_or_default(); return records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &records::Guards::new(), self) }
+            if kind == "queryrecordbyidentifier" && oid(arg(a, "recordType")) == "papillon-user" {
+                let rows: Vec<_> = self.user_record(&oid(arg(a, "identifier")))?.into_iter().collect();
+                return Ok(QueryResult { total: rows.len() as i64, rows, start: 1, batch: 1, ids: vec![], sort: Value::Null })
+            }
             let o = self.readable_record(arg(a, "recordType"))?;
             let t = Table::shape(&self.reg, &o)?;
             let mut q = a.clone();
@@ -786,7 +795,7 @@ impl Host for PHost<'_> {
                 if !self.tx.get() { return err("A stored procedure needs a transaction") }
                 let save = name.ends_with("onsave");
                 let allowed = self.app.cfg.get(if save { "procedures.save" } else { "procedures.query" });
-                crate::procedures::execute(&mut self.c.borrow_mut(), allowed, save, a)?
+                crate::procedures::execute(&mut self.c.borrow_mut(), allowed, save, a, &self.app.log)?
             }
             "writerecords" => one("recordsUpdated", self.write(arg(a, "records"), None)?),
             "deleterecords" => { self.delete(arg(a, "records"))?; one("recordsDeleted", arg(a, "records").clone()) }
@@ -863,7 +872,16 @@ impl Host for PHost<'_> {
                     .filter(|(is_group, _)| match kind.as_str() { "GROUP" => *is_group, "ALL" => true, _ => !*is_group }).collect();
                 out.sort_by(|a, b| (a.0, a.1.to_lowercase()).cmp(&(b.0, b.1.to_lowercase())));
                 out.dedup_by(|a, b| a.0 == b.0 && a.1.eq_ignore_ascii_case(&b.1));
-                Ok(Value::list(out.into_iter().map(|(is_group, m)| Value::obj(if is_group { "group" } else { "user" }, &m)).collect()))
+                let page = g(3);
+                let start = page.field("startIndex").and_then(Value::int).unwrap_or(1);
+                let batch = page.field("batchSize").and_then(Value::int).unwrap_or(-1);
+                if start < 1 || batch < -1 || batch == 0 { return err("Use a positive start index and batch size, or -1 for all members") }
+                if page.field("sort").is_some_and(|s| !s.is_empty()) { return err("Group members use name order. Omit the paging sort") }
+                let total = out.len() as i64;
+                let rows = out.into_iter().skip((start-1) as usize).take(if batch == -1 { usize::MAX } else { batch as usize })
+                    .map(|(is_group, m)| Value::obj(if is_group { "group" } else { "user" }, &m)).collect();
+                if page.is_null() { return Ok(Value::list(rows)) }
+                Ok(papillon_expr::eval::subset(QueryResult { rows, start, batch, total, ids: vec![], sort: Value::Null }))
             })(),
             "getdistinctusers" => (|| { let mut v = vec![]; for x in g(0).items() { match &x { Value::Obj(o) if o.kind == "group" => v.extend(self.members(&o.id)?), v2 => v.push(id(v2)) } } v.sort(); v.dedup(); Ok(Value::list(v.iter().map(|u| Value::obj("user", u)).collect())) })(),
             "a!groupsforuser" => (|| { let u = id(&g(0)); let mut v = vec![]; for o in self.reg.of("group") { if self.members(&o.uuid)?.iter().any(|m| m.eq_ignore_ascii_case(&u)) { v.push(Value::obj("group", &o.uuid)) } } Ok(Value::list(v)) })(),
@@ -898,12 +916,18 @@ impl Host for PHost<'_> {
                 Ok(Value::text(url))
             })(),
             "a!urlforrecord" => (|| {
-                let rt = self.reg.get(&id(&g(0))).filter(|o| o.kind == "recordType" && self.can(o) >= Level::Viewer)
-                    .ok_or_else(|| ExprError::new("Choose a record type"))?;
+                let rt = id(&g(0));
+                let rt = if rt == "papillon-user" {
+                    if g(2).is_empty() || !g(3).is_empty() { return err("Choose a user identifier without a custom view") }
+                    rt
+                } else {
+                    self.reg.get(&rt).filter(|o| o.kind == "recordType" && self.can(o) >= Level::Viewer)
+                        .ok_or_else(|| ExprError::new("Choose a record type"))?.uuid.clone()
+                };
                 let tempo = g(1).to_text().eq_ignore_ascii_case("TEMPO");
                 let base = if tempo { format!("{}/suite/records", self.app.cfg.get("server.url").trim_end_matches('/')) }
                     else { format!("{}/record", self.page_url("site", &g(1))?) };
-                let list = format!("{base}/{}", url_encode(&rt.uuid));
+                let list = format!("{base}/{}", url_encode(&rt));
                 if g(2).is_empty() {
                     if !tempo { return err("Choose a record identifier for a site page") }
                     return Ok(Value::list(vec![Value::text(list)]))
@@ -927,7 +951,7 @@ impl Host for PHost<'_> {
                 for user in g(0).items() {
                     let row = self.c.borrow_mut().query_opt("select username from pp_user where lower(username)=lower($1)", &[&id(&user)])
                         .map_err(records::db)?.ok_or_else(|| x("Unknown user"))?;
-                    out.push(Value::map([("recordType".into(), Value::obj("recordType", "User")),
+                    out.push(Value::map([("recordType".into(), Value::obj("recordType", "papillon-user")),
                         ("identifier".into(), Value::text(row.get::<_, String>(0)))].into()));
                 }
                 Ok(Value::list(out))

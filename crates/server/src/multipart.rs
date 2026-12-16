@@ -16,19 +16,54 @@ fn quoted(s: &str) -> Result<String> {
 pub fn encode(
     h: &PHost,
     parts: &[J],
+    expression: &J,
     ev: impl Fn(&J) -> papillon_expr::Result<Value>,
 ) -> Result<(String, Vec<u8>)> {
-    ensure!(!parts.is_empty(), "Add at least one multipart field");
+    // Existing Designer rows take precedence over a body retained from a different content type.
+    let dynamic = if parts.is_empty() {
+        ev(expression)?.items()
+    } else {
+        vec![]
+    };
+    ensure!(
+        !parts.is_empty() || !dynamic.is_empty(),
+        "Add at least one multipart field"
+    );
     let boundary = format!("papillon{}", uuid::Uuid::new_v4().simple());
     let limit = h.app.cfg.int("upload.max-mb") as usize * 1024 * 1024;
     let mut body = vec![];
-    for part in parts {
-        let name = quoted(part["name"].as_str().unwrap_or(""))?;
+    let rows = parts.iter().map(|p| {
+        Ok((
+            p["name"].as_str().unwrap_or("").to_owned(),
+            String::new(),
+            ev(&p["value"])?,
+        ))
+    });
+    let computed = dynamic.iter().map(|p| -> Result<_> {
+        ensure!(
+            p.field("#t").is_some_and(|v| v.to_text() == "httpFormPart"),
+            "Body must return a!httpFormPart values"
+        );
+        let text = |key| p.field(key).map(Value::to_text).unwrap_or_default();
+        Ok((
+            text("name"),
+            text("contentType"),
+            p.field("value").context("Missing multipart value")?.clone(),
+        ))
+    });
+    for part in rows.chain(computed) {
+        let (name, mime, value) = part?;
+        let name = quoted(&name)?;
+        ensure!(
+            mime.is_empty()
+                || (mime.contains('/') && mime.is_ascii() && !mime.chars().any(char::is_control)),
+            "Invalid multipart content type"
+        );
         write!(
             body,
             "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\""
         )?;
-        let value = ev(&part["value"])?;
+
         if let Value::Obj(o) = &value {
             ensure!(
                 o.kind == "document" && http::can_download(h, &o.id)?,
@@ -52,12 +87,20 @@ pub fn encode(
                 file.push_str(&ext);
             }
             let file = quoted(&file.replace(['/', '\\'], "_"))?;
+            let mime = if mime.is_empty() {
+                "application/octet-stream"
+            } else {
+                &mime
+            };
             write!(
                 body,
-                "; filename=\"{file}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+                "; filename=\"{file}\"\r\nContent-Type: {mime}\r\n\r\n"
             )?;
             body.extend(documents::read(&h.app.cfg, &row, 2)?);
         } else {
+            if !mime.is_empty() {
+                write!(body, "\r\nContent-Type: {mime}")?;
+            }
             write!(body, "\r\n\r\n{}", value.to_text())?;
         }
         body.extend_from_slice(b"\r\n");

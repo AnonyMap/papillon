@@ -33,12 +33,10 @@ Order within a section is roughly by value.
 - [ ] Custom fields with indirect clock dependencies and SQL filtering, ordering and aggregation on fields calculated at read time
 - [ ] Record sources using a service, batch synchronization or another system. Live expression rules can supply read-only pages
 - [ ] Other databases as data sources (MySQL, Oracle, SQL Server)
-- [ ] Top-level list columns and dotted aggregation fields in `a!queryEntity`. Embedded lists support filtering, sorting and selection.
+- [ ] Top-level list columns and aggregation through lists in `a!queryEntity`. Dotted scalar fields support grouping and measures.
 - [ ] Overloaded procedures, cursor results and additional parameter types beyond the [PostgreSQL subset](COMPATIBILITY.md#stored-procedures)
 
 ## Expressions
-
-- [ ] Send multipart integration bodies built with `a!httpFormPart`.
 
 - [ ] Less common functions in other packages. Run `papillon check app.zip --json` and look under `gaps`. The bundled examples have no known function gaps
 - [ ] Excel display formats, encrypted files and legacy .xls workbooks. The built-in readers currently accept .xlsx

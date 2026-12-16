@@ -247,6 +247,24 @@ def main():
 
     section("Deployment API")
     pk_zip = [("p.zip", zip1)]; meta = {"name": "x", "packageFileName": "p.zip"}
+    # Replace one rule in an exported Appian-style package. Both reports should
+    # identify each call once and provide a usable alternative on the same line.
+    unsupported = TMP / "unsupported.zip"
+    with zipfile.ZipFile(io.BytesIO(zip1)) as source, zipfile.ZipFile(unsupported,"w") as out:
+        for k in source.namelist():
+            xml = source.read(k)
+            if k.startswith("content/") and b"<name>EQ_statusColor</name>" in xml:
+                xml = re.sub(b"<definition>.*?</definition>",
+                    b"<definition>={a!mapField(),regexextract(),a!exportDataStoreEntityToExcel(),a!mapField()}</definition>",xml,flags=re.S)
+            out.writestr(k,xml)
+    gaps = check_package(unsupported)
+    c, inspection = pr.form(f"{DEP}/inspections",meta,[("p.zip",unsupported.read_bytes())])
+    assert c == 200, inspection
+    warnings = wait_for(pr,"inspections",inspection["uuid"])["summary"]["problems"]["warnings"]
+    for call, alternative in [("a!mapField()", "a!safeLink()"), ("regexextract()", "regexfirstmatch()"), ("a!exportDataStoreEntityToExcel()", "CSV")]:
+        for title, entries, key, message in [("check",gaps,"name","message"),("inspection",warnings,"objectName","warningMessage")]:
+            lines = [x[message] + " " + x.get("advice","") for x in entries if x[key]=="EQ_statusColor" and call in x[message]]
+            check(title+" explains "+call, len(lines)==1 and alternative in lines[0], entries)
     partial = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(zip1)) as source, zipfile.ZipFile(partial,"w") as out:
         fields = [k for k in source.namelist() if k.startswith("content/") and k.endswith(".xml")]
@@ -351,7 +369,8 @@ def main():
     query = """a!executeStoredProcedureForQuery(dataSource:"jdbc/Papillon", procedureName:"preview_note",
         inputs:{a!storedProcedureInput("copies",2),a!storedProcedureInput(name:"note", value:"O'Brien")})"""
     eq("function inputs bound by name", routine(query)[1]["value"]["results"], [[{"message":"O'BrienO'Brien"}]])
-    for invalid in [query.replace("preview_note","absent"), query.replace("jdbc/Papillon","other"),
+    eq("routine ignores input case", routine(query.replace("copies","CoPiEs"))[1]["value"]["results"], [[{"message":"O'BrienO'Brien"}]])
+    for invalid in [query.replace("copies","NOTE"), query.replace("preview_note","absent"), query.replace("jdbc/Papillon","other"),
                     query.replace("copies","note"), query.replace("copies","extra"), query.replace("preview_note","log_note")]:
         eq("invalid routine or input rejected",routine(invalid)[1]["value"]["success"],False)
     eq("routine disabled on a different node",adm("POST","/suite/api/studio/test",{"expression":query},node=b)[1]["value"]["success"], False)
@@ -369,6 +388,7 @@ def main():
     eq("output reaches callback",find(form.ui,labelled("Result"))["value"],42)
     eq("procedure error handled",form.send("Note","reject")[0],200)
     eq("error reaches callback",find(form.ui,labelled("Result"))["value"],"Stored procedure execution failed")
+    check("server log retains database reason", 'Stored procedure failed: "rejected"' in a.cli("logs","server").stdout)
     eq("only the successful call persists",sql_one("select note from appdata.call_log"),note)
     assert sql("drop procedure appdata.log_note; drop function appdata.preview_note; drop table appdata.call_log")
     import saml
@@ -1778,9 +1798,22 @@ def main():
     eq("XPath does not accept DTDs",excel('xpathsnippet("<!DOCTYPE r><r/>", "/r")')[0],400)
     eq("XPath respects document access", excel(xp, dee)[0], 400)
     eq("user identifiers retain order", excel('a!userRecordIdentifier(users: {"ben","ana"})[2].identifier')[1]["value"], "ana")
+    user_id = 'a!userRecordIdentifier("ANA")[1]'
+    eq("query user identifier", excel(f'a!queryRecordByIdentifier({user_id}.recordType,{user_id}.identifier).username')[1]["value"], "ana")
+    link = excel(f'a!urlForRecord({user_id}.recordType,"TEMPO",{user_id}.identifier)[1]')[1]["value"]
+    rt, username = link.split("/suite/records/")[1].split("/")
+    eq("open user record",adm("POST","/suite/api/screen",dict(kind="record",type=rt,id=username))[1]["title"],"ana")
+    eq("absent user has no summary",adm("POST","/suite/api/screen",dict(kind="record",type=rt,id="no_such_user"))[0],400)
     eq("unknown user rejected", excel('a!userRecordIdentifier("no_such_user")')[0], 400)
     eq("record document folder", excel('folder(a!documentFolderForRecordType("upload-test"), "name")')[1]["value"], "Uploads Folder")
     eq("People Functions group lookup",excel('doesgroupexist(getgroupbyname("'+admins["name"]+'"))')[1]["value"],True)
+    eq("grid displays labels in selection order", excel('displayvalue(value:{2,3,1,2},inArray:{1,2},replacement:{"Open","Closed"},default:"Deleted")')[1]["value"], ["Closed","Deleted","Open","Closed"])
+    group = 'getgroupbyname("EQ Approvers")'
+    members = excel(f'a!groupMembers({group})')[1]["value"]
+    page = excel(f'a!groupMembers(group:{group},pagingInfo:a!pagingInfo(2,1))')[1]["value"]
+    eq("assignment picker users",members,["ben","zed"])
+    eq("assignment picker pages after ordering", (page["totalCount"], page["data"]), (len(members), members[1:2]))
+    eq("assignment picker beyond last page", excel(f'a!groupMembers({group},pagingInfo:a!pagingInfo(1000,1)).data')[1]["value"], [])
     eq("People Functions membership",excel('contains(getusersingroup(getgroupbyname("EQ Users")),touser("ana"))')[1]["value"],True)
     eq("People Functions group relationship",excel('contains(getgroupsformemberuser("ana"),getgroupbyname("EQ Users"))')[1]["value"],True)
     eq("People Functions active user",excel('isuseractive("ana")')[1]["value"],True)
@@ -1924,6 +1957,16 @@ def main():
     eq("numeric nested comparison and round trip", (subset["totalCount"],subset["data"][0]["garage"]["site"]["bays"]), (1,12))
     eq("literal underscore in nested search",depot_query("garage.site.city","includes",'"_"')[1]["value"]["identifiers"],[11])
     eq("absent parent is null",depot_query("garage.site.city","is null","null")[1]["value"]["identifiers"],[13])
+    for op, value in [("<>", '"East"'), ("not in", '{"West","North"}'), ("is null", "null")]:
+        eq("exclude whole list " + op, depot_query("garage.sites.city",op,value)[1]["value"]["totalCount"],2)
+    totals = """a!queryEntity(cons!FLT_DEPOTS, a!query(aggregation:a!queryAggregation({
+        a!queryAggregationColumn(field:"garage.site.CITY",isGrouping:true),
+        a!queryAggregationColumn(field:"garage.site.bays",alias:"total",aggregationFunction:"SUM")}),
+        filter:a!queryFilter("garage.site.bays",">",0),
+        pagingInfo:a!pagingInfo(1,1,a!sortInfo("total",false))))"""
+    result = dee("POST",S+"test",dict(expression=totals))[1]["value"]
+    eq("group and total scalar leaves before paging",(result["totalCount"],result["data"]),(2,[{"city":"A_1","total":12}]))
+    eq("refuse ambiguous list aggregate",dee("POST",S+"test",dict(expression=totals.replace("garage.site.bays","garage.sites.bays")))[0],400)
     eq("filter runs before paging",depot_query("garage.site.bays","in","{2,12}")[1]["value"]["totalCount"],2)
     assert sql("insert into appdata.flt_depot(id,garage) values (14,'[site=[city=Old, bays=20], tags=A; B]'),(15,'[site=[city=Unreadable, bays=bad]]')")
     # Count statements independently, including the final partial batch.
