@@ -12,7 +12,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("server.url", "", "Public address, e.g. https://apps.example.com. Turns on secure cookies when it starts with https"),
     ("server.trusted-proxy", "false", "Trust X-Forwarded-For for audit logs and login limits. Only turn on behind your own proxy"),
     ("server.drain-seconds", "3", "How long to keep serving after a stop request, so a load balancer can move traffic away"),
-    ("db.host", "localhost", "PostgreSQL host"),
+    ("db.host", "localhost", "PostgreSQL host. Several, separated by commas, for a primary and its standbys: Papillon uses whichever accepts writes"),
     ("db.port", "5432", "PostgreSQL port"),
     ("db.tls", "off", "PostgreSQL TLS: off, require (encryption only), verify (check CA and host)"),
     ("db.ca-file", "", "PEM certificate authorities for db.tls=verify"),
@@ -201,6 +201,8 @@ impl Config {
     pub fn get(&self, k: &str) -> &str { self.map.get(k).map_or("", |s| s.as_str()) }
     pub fn int(&self, k: &str) -> u64 { self.get(k).parse().unwrap_or(0) }
     pub fn on(&self, k: &str) -> bool { self.get(k) == "true" }
+    /// The PostgreSQL hosts in `db.host`, in order.
+    pub fn db_hosts(&self) -> Vec<String> { self.get("db.host").split(',').map(|h| h.trim().to_string()).filter(|h| !h.is_empty()).collect() }
     pub fn role(&self, r: &str) -> bool { self.get("node.roles").split(',').any(|x| x.trim() == r) }
     pub fn node(&self) -> String { let n = self.get("node.name"); if n.is_empty() { hostname() } else { n.into() } }
     pub fn log_dir(&self) -> PathBuf { self.home.join(self.get("log.dir")) }
@@ -209,7 +211,11 @@ impl Config {
         let mut c = postgres::Config::new();
         use postgres::config::SslMode;
         c.ssl_mode(if self.get("db.tls") == "off" { SslMode::Disable } else { SslMode::Require });
-        c.host(self.get("db.host")).port(self.int("db.port") as u16).dbname(self.get("db.name")).user(self.get("db.user")).password(self.get("db.password")).application_name(&format!("papillon {}", self.node())).connect_timeout(std::time::Duration::from_secs(5));
+        let hosts = self.db_hosts();
+        for h in &hosts { c.host(h); }
+        // With standbys listed too, only the primary will do: after a failover, new connections find the promoted one
+        if hosts.len() > 1 { c.target_session_attrs(postgres::config::TargetSessionAttrs::ReadWrite); }
+        c.port(self.int("db.port") as u16).dbname(self.get("db.name")).user(self.get("db.user")).password(self.get("db.password")).application_name(&format!("papillon {}", self.node())).connect_timeout(std::time::Duration::from_secs(5));
         c
     }
 }

@@ -307,7 +307,8 @@ fn pg_tool(c: &Config, t: &str) -> Result<Command> {
     let mut x = Command::new(t);
     x.env("PGSSLMODE", match c.get("db.tls") { "off" => "disable", "require" => "require", _ => "verify-full" });
     if c.get("db.tls") == "verify" { x.env("PGSSLROOTCERT", c.home.join(c.get("db.ca-file"))); }
-    x.env("PGPASSWORD", c.get("db.password")).args(["-h", c.get("db.host"), "-p", c.get("db.port"), "-U", c.get("db.user")]);
+    // libpq takes the same list of hosts, and with it the primary
+    x.env("PGPASSWORD", c.get("db.password")).env("PGTARGETSESSIONATTRS", if c.db_hosts().len() > 1 { "read-write" } else { "any" }).args(["-h", c.db_hosts().join(",").as_str(), "-p", c.get("db.port"), "-U", c.get("db.user")]);
     Ok(x)
 }
 fn backup(file: Option<PathBuf>) -> Result<()> {
