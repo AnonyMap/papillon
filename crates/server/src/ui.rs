@@ -144,6 +144,39 @@ fn list_expr(o: &crate::store::Obj) -> String {
     }
     auto_list(o)
 }
+/// Replay the list against one snapshot. Only the private copy of the paging state changes.
+pub fn export(h: &PHost, id: &str, screen_id: Option<String>) -> Result<crate::http::Resp> {
+    h.c.borrow_mut().batch_execute("set transaction isolation level repeatable read")?;
+    let rt = h.reg.get(id).filter(|o| o.kind == "recordType" && h.can(o) >= Level::Viewer).context("Record type unavailable")?;
+    let ctx = if let Some(key) = screen_id {
+        let r = h.c.borrow_mut().query_opt("select source,state from pp_ui where id=$1 and username=$2 and expires>now()", &[&key, &h.user.username])?.context("Reload this list")?;
+        let src: J = r.get(0);
+        let ctx = Ctx::with_state(h, UiState::from_json(&r.get(1)));
+        if src["kind"] != "page" || record_meta(h, &ctx, &src, &screen(h, &ctx, &src)?.env)["type"] != id {
+            bail!("Reload this list")
+        }
+        ctx
+    } else { Ctx::new(h) };
+    let expr = list_expr(&rt);
+    let env = Env::root();
+    let mut grid = ctx.run(&expr, &env)?;
+    let scope = grid.field("#scope").context("Expected a record grid")?.to_text();
+    let mut csv = String::from("\u{feff}");
+    let mut start = 1;
+    loop {
+        if grid.field("startIndex").and_then(Value::int) != Some(start) {
+            ctx.ui.borrow_mut().vars.entry(scope.clone()).or_default().insert("start".into(), (Value::Int(start), 1));
+            grid = ctx.run(&expr, &env)?;
+        }
+        if grid.field("startIndex").and_then(Value::int) != Some(start) { bail!("Unable to page this list") }
+        let page = view(h, &grid);
+        let n = records::csv_page(&mut csv, &page, start == 1)?;
+        start += n;
+        if start > page["totalCount"].as_i64().context("Missing list count")? { break }
+        if n == 0 { bail!("Incomplete record list") }
+    }
+    Ok(crate::http::Resp::bytes("text/csv; charset=utf-8", csv.into_bytes()).file(&format!("{}.csv", rt.name)))
+}
 fn has_filters(o: &crate::store::Obj) -> bool { o.data["filters"].as_array().is_some_and(|a| !a.is_empty()) }
 fn fields_of(o: &crate::store::Obj) -> Vec<(String, String, bool)> { o.data["fields"].as_array().into_iter().flatten().filter(|f| f["custom"] != true).map(|f| (s(f, "uuid").into(), if s(f, "label").is_empty() { s(f, "name").into() } else { s(f, "label").into() }, f["key"] == true)).collect() }
 fn auto_list(o: &crate::store::Obj) -> String {
@@ -262,7 +295,7 @@ pub fn open(h: &PHost, src: &J) -> Result<J> {
     let (_, j) = show(h, &ctx, &scr)?;
     let id = crate::auth::token();
     h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + interval '12 hours')", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json()])?;
-    Ok(json!({ "screen": id, "revision": 0, "title": scr.title, "ui": j, "record": record_meta(h, &ctx, src, &scr.env), "vars": vars(h, &ctx, src) }))
+    Ok(json!({ "screen": id, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"shared":t.shared, "reassign":!t.shared || h.user.admin(), "return":t.can_return})), "ui": j, "record": record_meta(h, &ctx, src, &scr.env), "vars": vars(h, &ctx, src) }))
 }
 /// Current variables of an interface being designed, leaving out those inside rules it calls.
 fn vars(h: &PHost, ctx: &Ctx, src: &J) -> J {

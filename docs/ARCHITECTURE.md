@@ -30,15 +30,17 @@ Upload and signature fields accept only documents uploaded by the signed-in user
 
 Uploaded documents are readable by their uploader and administrators. A typed document reference also grants access through a readable record, a process the reader started, or inputs of an open task assigned to the reader. Package documents use object permissions instead.
 
+Designer lists file versions separately from object XML history. Uploading a file with the same extension keeps its ID and locks the document until the previous bytes are archived. Packages carry only the current file. Importing changed bytes creates a local version even when the XML matches. For standalone uploads only the uploader and administrators can use the versions API. Access through a record or process grants the current file only.
+
 ## A process
 
 Running processes are rows with tokens marking where they are. Advancing one takes a row lock, runs steps until everything is waiting, then commits. Each step has a savepoint, so a failing step undoes only its own work and the process stops there until someone retries it. Waiting for a time means adding a job for an engine node.
 
-Opening a task doesn't reserve it. When two assignees submit separate screens, only the first successful submission records the owner and advances the process. The other gets HTTP 409.
+Opening a task doesn't reserve it. A shared task can be accepted to make it private. A sole assignee or an administrator can reassign it to an active user, or return it to its original groups. An escalation replaces that assignment. Changing the assignment reopens the form without unsent edits. When two assignees submit separate screens, only the first successful submission records the owner and advances the process. The other gets HTTP 409.
 
 ## Records
 
-A record type maps to a table in the `appdata` schema. Queries are built with parameters, and identifiers come only from the record type's definition. Related records load one relationship at a time.
+A record type maps to a table in the `appdata` schema. Queries are built with parameters, and identifiers come only from the record type's definition. Related records load one relationship at a time. Export CSV replays all pages of the record list in one database snapshot using the saved search, filters, sort and visible columns. Text starting with a spreadsheet formula marker gets a leading apostrophe.
 
 ## The same design on every node
 

@@ -153,7 +153,12 @@ export function account() {
     dialog('Language', field('Locale', locale, 'Leave blank to use each translation set’s default.'), [['Cancel', () => {}], ['Save', async () => {
       await api('POST', 'locale', { locale: locale.value.trim() }); u.locale = locale.value.trim(); toast('Language saved');
     }, 'primary']]);
-  } }, 'Language'), h('button', { type: 'button', onclick: () => passwordBox() }, 'Change password'), h('button', { type: 'button', onclick: act(async () => { if (!canLeave()) return; guard = null; const r = await api('POST', 'logout'); session.user = null; session.csrf = null; if (r.redirect) location.href = r.redirect; else go('/suite/'); }) }, 'Sign out')));
+  } }, 'Language'), h('button', { type: 'button', onclick: act(async () => {
+    const enabled = h('input', { type: 'checkbox', checked: (await api('GET', 'task-email')).enabled });
+    dialog('Task emails', h('label', { class: 'one' }, enabled, 'Email me when I get a task'), [['Cancel', () => {}], ['Save', async () => {
+      await api('POST', 'task-email', { enabled: enabled.checked }); toast('Task email preference saved');
+    }, 'primary']]);
+  }) }, 'Task emails'), h('button', { type: 'button', onclick: () => passwordBox() }, 'Change password'), h('button', { type: 'button', onclick: act(async () => { if (!canLeave()) return; guard = null; const r = await api('POST', 'logout'); session.user = null; session.csrf = null; if (r.redirect) location.href = r.redirect; else go('/suite/'); }) }, 'Sign out')));
 }
 document.addEventListener('click', e => document.querySelectorAll('details.menu[open]').forEach(d => { if (!d.contains(e.target) || e.target.closest('.menu-list')) d.open = false; }));
 

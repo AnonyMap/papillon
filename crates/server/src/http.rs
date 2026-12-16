@@ -124,6 +124,12 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             }
             Ok(Resp::json(json!({ "ok": true, "redirect": away })).with("set-cookie", "papillon_session=; Path=/suite; Max-Age=0"))
         }
+        ("GET", ["task-email"]) => Ok(Resp::json(json!({"enabled":app.pool.get()?.query_one("select task_email from pp_user where username=$1", &[&u.username])?.get::<_, bool>(0)}))),
+        ("POST", ["task-email"]) => {
+            let enabled = r.json()?["enabled"].as_bool().context("Choose whether to receive task emails")?;
+            app.pool.get()?.execute("update pp_user set task_email=$1 where username=$2", &[&enabled, &u.username])?;
+            ok()
+        }
         ("POST", ["locale"]) => {
             let j = r.json()?;
             let Some(locale) = j["locale"].as_str() else { return deny(400, "Expected a locale") };
@@ -150,6 +156,12 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             let reports: Vec<J> = h.reg.of("report").iter().filter(|o| h.can(o) >= Level::Viewer && o.data["task"] != true).map(|o| json!({ "name": o.name, "url": o.data["urlStub"], "description": o.description })).collect();
             Ok(Resp::json(json!({ "sites": sites, "reports": reports, "tasks": tasks(h)? })))
         }),
+        ("POST", ["tasks", id, action @ ("accept" | "reassign" | "return")]) => tx(app, &u, |h| {
+            let data = if *action == "reassign" { r.json()? } else { J::Null };
+            crate::proc::handoff(h, id.parse()?, action, data["username"].as_str().unwrap_or(""))?;
+            ok()
+        }),
+        ("GET", ["records", rt, "export"]) => tx(app, &u, |h| ui::export(h, rt, r.q("screen"))),
         ("GET", ["tasks"]) => tx(app, &u, |h| Ok(Resp::json(json!(tasks(h)?)))),
         ("GET", ["news"]) => tx(app, &u, |h| {
             let feeds: Vec<_> = h.reg.of("tempoFeed").into_iter().filter(|f| h.can(f) >= Level::Viewer).collect();
@@ -215,6 +227,8 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             }
             Ok(Resp::json(json!(ids)))
         }
+        ("GET" | "POST", ["documents", id, "versions"]) => tx(app, &u, |h| crate::documents::versions(h, id, r, None)),
+        ("GET", ["documents", id, "versions", n]) => tx(app, &u, |h| crate::documents::versions(h, id, r, Some(n))),
         ("GET", ["documents", id]) => tx(app, &u, |h| {
             if !can_download(h, id)? { return deny(403, "You don't have permission to open this document") }
             let Some(x) = h.c.borrow_mut().query_opt("select name,ext,bytes from pp_document where id=$1", &[id])? else { return deny(404, "This document doesn't exist") };

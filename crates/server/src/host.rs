@@ -5,6 +5,7 @@ use crate::records::{self, Table};
 use crate::store::{Obj, Registry};
 use crate::App;
 use anyhow::Result as Any;
+use papillon_expr::calendar::Calendar;
 use papillon_expr::value::Fields;
 use papillon_expr::{Ctx, Env, ExprError, Host, QueryResult, RuleDef, Value};
 use papillon_process::{ProcHost, Started, TaskSpec};
@@ -16,9 +17,9 @@ type R<T> = Result<T, ExprError>;
 fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
 fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 
-pub struct PHost<'a> { pub app: &'a App, pub c: RefCell<Conn>, pub reg: Arc<Registry>, pub user: User, pub pid: Cell<i64>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool> }
+pub struct PHost<'a> { pub app: &'a App, pub c: RefCell<Conn>, pub reg: Arc<Registry>, pub user: User, pub pid: Cell<i64>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, calendar: std::cell::OnceCell<Arc<Calendar>> }
 impl<'a> PHost<'a> {
-    pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: RefCell::new(c), reg, user, pid: Cell::new(0), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false) }) }
+    pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: RefCell::new(c), reg, user, pid: Cell::new(0), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), calendar: Default::default() }) }
     /// What record-level security lets this person see. Administrators see every record.
     pub fn guards(&self) -> R<Arc<records::Guards>> {
         if let Some(g) = self.guards.borrow().as_ref() { return Ok(g.clone()) }
@@ -156,8 +157,11 @@ impl<'a> PHost<'a> {
         for p in to.items() { match &p { Value::Obj(o) if o.kind == "group" => for u in self.members(&o.id)? { a.extend(self.email_of(&u)) }, Value::Obj(o) => a.extend(self.email_of(&o.id)), v => { let t = v.to_text(); if t.contains('@') { a.push(t) } else { a.extend(self.email_of(&t)) } } } }
         a.sort(); a.dedup();
         if a.is_empty() { return err("This email has no recipients with an email address") }
+        self.queue_mail(&a.join(", "), &subject.to_text(), &body.to_text(), html)
+    }
+    fn queue_mail(&self, recipients: &str, subject: &str, body: &str, html: bool) -> R<()> {
         let mut c = self.c.borrow_mut();
-        let id: i64 = c.query_one("insert into pp_outbox(recipients,subject,body,html) values ($1,$2,$3,$4) returning id", &[&a.join(", "), &subject.to_text().replace(['\r', '\n'], " "), &body.to_text(), &html]).map_err(records::db)?.get(0);
+        let id: i64 = c.query_one("insert into pp_outbox(recipients,subject,body,html) values ($1,$2,$3,$4) returning id", &[&recipients, &subject.replace(['\r', '\n'], " "), &body, &html]).map_err(records::db)?.get(0);
         c.execute("insert into pp_job(kind,payload,run_at) values ('email',$1,now())", &[&json!({ "id": id })]).map_err(records::db)?;
         Ok(())
     }
@@ -248,6 +252,20 @@ impl<'a> PHost<'a> {
         let page: Vec<(i64, Fields)> = data.into_iter().skip((start - 1) as usize).take(if batch < 0 { usize::MAX } else { batch as usize }).collect();
         Ok(QueryResult { ids: page.iter().map(|x| Value::Int(x.0)).collect(), rows: page.into_iter().map(|x| Value::map(x.1)).collect(), total, start, batch, sort: Value::list(sort) })
     }
+    /// Resolve the actual assignment, including nested groups. A person may be
+    /// listed several ways. Keep other recipients' addresses out of each email.
+    pub fn assignment_mail(&self, task: i64, name: &str) -> R<()> {
+        if !self.app.cfg.on("tasks.email") { return Ok(()) }
+        let people = self.c.borrow_mut().query("with recursive assignees(is_group,id) as (
+            select a.kind='group',a.id from pp_task_assignee a join pp_task t on t.id=a.task where t.id=$1 and t.notify
+            union select m.is_group,m.member from pp_group_member m join assignees a on a.is_group and a.id=m.grp)
+            select email from pp_user u where active and task_email and trim(email)<>'' and exists
+            (select 1 from assignees a where not a.is_group and lower(a.id)=lower(u.username))", &[&task]).map_err(records::db)?;
+        let base = self.app.cfg.get("server.url").trim_end_matches('/');
+        let body = format!("You have a new task.\n\n{base}/suite/tasks/{task}");
+        for person in people { self.queue_mail(person.get(0), &format!("New task: {name}"), &body, false)?; }
+        Ok(())
+    }
     /// Emails people about a task, with a link to it. Nobody with an address is not an error: there's no one to tell.
     fn task_mail(&self, task: i64, to: &[Value], subject: &str, text: &str) -> R<()> {
         let base = self.app.cfg.get("server.url").trim_end_matches('/').to_string();
@@ -269,6 +287,12 @@ fn arg<'v>(f: &'v Fields, k: &str) -> &'v Value { static N: Value = Value::Null;
 fn one(k: &str, v: Value) -> Value { Value::map([(k.to_string(), v)].into_iter().collect()) }
 
 impl Host for PHost<'_> {
+    fn calendar(&self) -> R<Arc<Calendar>> {
+        if let Some(cal) = self.calendar.get() { return Ok(cal.clone()) }
+        let cal = Arc::new(crate::admin::calendar(&mut self.c.borrow_mut()).map_err(x)?);
+        let _ = self.calendar.set(cal.clone());
+        Ok(cal)
+    }
     fn rule_by_id(&self, id: &str) -> Option<Arc<RuleDef>> { self.reg.get(id)?.rule() }
     fn rule_by_name(&self, n: &str) -> Option<Arc<RuleDef>> { self.reg.named("rule", n)?.rule() }
     fn name_ref(&self, d: &str, rest: &str) -> Option<Value> {
@@ -516,31 +540,31 @@ impl ProcHost for PHost<'_> {
     fn run_step(&self, step: &mut dyn FnMut() -> R<bool>) -> R<bool> { self.step(step) }
     fn create_task(&self, t: TaskSpec) -> R<()> {
         let mut c = self.c.borrow_mut();
-        let id: i64 = c.query_one("insert into pp_task(process,token,node,name,inputs,deadline) values ($1,$2,$3,$4,$5,$6) returning id", &[&self.pid.get(), &t.token, &t.node, &t.name, &Value::map(t.inputs).to_json(), &t.deadline.map(|d| d.and_utc())]).map_err(records::db)?.get(0);
-        let notify = t.notify.then(|| t.assignees.clone());
+        let id: i64 = c.query_one("insert into pp_task(process,token,node,name,inputs,deadline,notify) values ($1,$2,$3,$4,$5,$6,$7) returning id", &[&self.pid.get(), &t.token, &t.node, &t.name, &Value::map(t.inputs).to_json(), &t.deadline.map(|d| d.and_utc()), &t.notify]).map_err(records::db)?.get(0);
         for a in t.assignees {
             // Plain text can name a user or a group
             let (k, i) = match &a { Value::Obj(o) => (o.kind.clone(), o.id.clone()), v => { let s = v.to_text(); (if self.reg.get(&s).is_some_and(|o| o.kind == "group") { "group" } else { "user" }.into(), s) } };
             c.execute("insert into pp_task_assignee values ($1,$2,$3) on conflict do nothing", &[&id, &k, &i]).map_err(records::db)?;
         }
         drop(c);
-        if let Some(to) = notify { self.task_mail(id, &to, &format!("New task: {}", t.name), "You have a new task.")?; }
-        Ok(())
+        self.assignment_mail(id, &t.name)
     }
     fn set_escalation(&self, token: i64, index: usize, due: chrono::NaiveDateTime) -> R<()> { self.c.borrow_mut().execute("insert into pp_job(kind,payload,run_at) values ('escalation',$1,$2)", &[&json!({ "process": self.pid.get(), "token": token, "index": index }), &due.and_utc()]).map_err(records::db)?; Ok(()) }
     fn escalate(&self, token: i64, reassign: Vec<Value>, email: Vec<Value>, message: String) -> R<()> {
-        let r = self.c.borrow_mut().query_opt("select id,name from pp_task where process=$1 and token=$2 and status in ('assigned','accepted') order by id desc limit 1", &[&self.pid.get(), &token]).map_err(records::db)?;
+        let r = self.c.borrow_mut().query_opt("select id,name from pp_task where process=$1 and token=$2 and status in ('assigned','accepted') order by id desc limit 1 for update", &[&self.pid.get(), &token]).map_err(records::db)?;
         let Some(r) = r else { return Ok(()) };
         let (id, name): (i64, String) = (r.get(0), r.get(1));
         if !reassign.is_empty() {
             let mut c = self.c.borrow_mut();
             c.execute("delete from pp_task_assignee where task=$1", &[&id]).map_err(records::db)?;
             // Back in the new people's lists, for anyone to accept
-            c.execute("update pp_task set status='assigned' where id=$1", &[&id]).map_err(records::db)?;
+            c.execute("update pp_task set status='assigned',owner=null,return_groups='{}' where id=$1", &[&id]).map_err(records::db)?;
             for a in &reassign {
                 let (k, i) = match a { Value::Obj(o) => (o.kind.clone(), o.id.clone()), v => { let s = v.to_text(); (if self.reg.get(&s).is_some_and(|o| o.kind == "group") { "group" } else { "user" }.into(), s) } };
                 c.execute("insert into pp_task_assignee values ($1,$2,$3) on conflict do nothing", &[&id, &k, &i]).map_err(records::db)?;
             }
+            drop(c);
+            self.assignment_mail(id, &name)?;
         }
         if !email.is_empty() { self.task_mail(id, &email, &format!("Overdue: {name}"), if message.is_empty() { "This task is waiting for someone to finish it." } else { &message })?; }
         Ok(())

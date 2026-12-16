@@ -2,7 +2,7 @@
 
 Usage: browser.py [URL] [screenshot folder]
 """
-import re, sys, time
+import csv, re, sys, time
 from playwright.sync_api import sync_playwright, expect
 from studio import studio
 URL, OUT = (sys.argv + ["http://127.0.0.1:8080", "/tmp"])[1:3] if len(sys.argv) > 2 else ((sys.argv + ["http://127.0.0.1:8080"])[1], None)
@@ -34,8 +34,33 @@ with sync_playwright() as p:
     assert len(submits) == 1, f"double click sent {len(submits)} submissions"; done("double click submits once")
     expect(ana.get_by_role("heading", name=title)).to_be_visible(); expect(ana.get_by_text("Submitted")).to_be_visible(); shot(ana, "record"); done("the request becomes a record")
 
-    ben = person("ben"); ben.get_by_role("link", name="Approve request").last.click(); ben.get_by_label("Note").fill("Good idea"); ben.get_by_role("button", name="Approve").click()
+    ben = person("ben"); ben.get_by_role("link", name="Approve request").last.click()
+    ben.get_by_role("button", name="Accept task").click()
+    ben.get_by_role("button", name="Reassign").click()
+    ben.get_by_role("dialog").get_by_role("button", name="Cancel").click()
+    ben.get_by_role("button", name="Return to group").click()
+    ben.get_by_role("link", name="Approve request").last.click()
+    ben.get_by_label("Note").fill("Good idea"); ben.get_by_role("button", name="Approve").click()
     expect(ben.get_by_role("heading", name="Home")).to_be_visible(); ana.reload(); expect(ana.get_by_text("Good idea")).to_be_visible(); done("the approver's decision reaches the requester")
+
+    ana.get_by_role("link", name="Requests", exact=True).click()
+    with ana.expect_download() as download:
+        ana.get_by_role("link", name="Export CSV").click()
+    with download.value.path().open(encoding="utf-8-sig", newline="") as f:
+        data = list(csv.DictReader(f))
+    assert any(row["Title"] == title and row["Status"] == "Approved" for row in data), data
+    done("the Requests list downloads as CSV")
+
+    for enabled in (True, False):
+        ben.locator("details.menu summary").first.click()
+        ben.get_by_role("button", name="Task emails").click()
+        preference = ben.get_by_label("Email me when I get a task")
+        expect(preference).to_be_checked(checked=enabled)
+        preference.click()
+        ben.get_by_role("dialog").get_by_role("button", name="Save").click()
+        expect(ben.get_by_role("dialog")).to_have_count(0)
+        ben.reload()
+    done("the task email preference survives a reload")
 
     phone = person("ana", width=390, height=844); phone.get_by_role("link", name="Equipment").click(); expect(phone.locator("table")).to_be_visible()
     assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"), "the page is wider than a phone"; shot(phone, "phone"); done("it fits a phone")
@@ -69,6 +94,20 @@ with sync_playwright() as p:
     adm = person("admin")
     for page in "overview users groups signin keys plugins processes jobs deployments outbox audit logs settings".split():
         adm.goto(f"{URL}/suite/admin/{page}"); expect(adm.locator(".side-nav")).to_be_visible(); expect(adm.locator("h1")).to_be_visible(); shot(adm, "admin-" + page)
+    adm.goto(f"{URL}/suite/admin/calendar")
+    adm.get_by_label("Friday").uncheck()
+    adm.get_by_label("Opening time").fill("08:30")
+    adm.get_by_label("Holidays").fill("2026-12-25")
+    adm.get_by_role("button", name="Save calendar").click()
+    expect(adm.get_by_text("Business calendar saved")).to_be_visible()
+    adm.reload()
+    expect(adm.get_by_label("Friday")).not_to_be_checked()
+    expect(adm.get_by_label("Opening time")).to_have_value("08:30")
+    expect(adm.get_by_label("Holidays")).to_have_value("2026-12-25")
+    adm.get_by_label("Friday").check()
+    adm.get_by_role("button", name="Cancel").click()
+    expect(adm.get_by_label("Friday")).not_to_be_checked()
+    done("the business calendar survives reload and cancels unsaved edits")
     adm.goto(f"{URL}/suite/admin/plugins"); adm.get_by_role("button", name="Add stand-in").first.click()
     expect(adm.get_by_role("dialog")).to_contain_text("Function name or step type"); adm.keyboard.press("Escape")
     done("the plug-ins page offers stand-ins")

@@ -68,7 +68,19 @@ const nav = (base, extra = {}) => ({ to: go, recordPath: (t, id) => `${base}/rec
 async function lone(src, active, done) {
   const box = h('div', { class: 'screen' });
   const o = await api('POST', 'screen', src);
-  shell(active, box, o.title);
+  const change = async (action, username) => {
+    await api('POST', 'tasks/' + src.id + '/' + action, { username });
+    go(action === 'accept' ? location.pathname : '/suite/', true);
+  };
+  const reassign = () => {
+    const user = h('input', { autofocus: true });
+    dialog('Reassign task', h('label', {}, 'Username', user), [['Cancel', () => {}], ['Reassign', () => change('reassign', user.value), 'primary']]);
+  };
+  const actions = o.task && h('div', { class: 'head' }, h('h1', {}, o.title),
+    o.task.shared && btn('Accept task', () => change('accept')),
+    o.task.reassign && btn('Reassign', reassign),
+    o.task.return && btn('Return to group', () => change('return')));
+  shell(active, [actions, box], o.title);
   live = runScreen(box, o, { go: nav('/suite/records'), done: () => { toast(done); go('/suite/'); } });
 }
 function actionBar(list, src, after) {
@@ -111,7 +123,8 @@ async function site([stub, ...r]) {
     const box = h('div', { class: 'screen' }), o = await api('POST', 'screen', { kind: 'page', site: stub, page });
     title = o.title;
     const bar = o.record && actionBar(o.record.actions, { recordType: o.record.type }, () => go(at, true));
-    body = [bar && h('div', { class: 'head' }, h('h1', {}, o.title), bar), box];
+    const download = o.record && h('a', { class: 'btn', download: '', href: '/suite/api/records/' + enc(o.record.type) + '/export?screen=' + enc(o.screen) }, icon('download'), 'Export CSV');
+    body = [o.record && h('div', { class: 'head' }, h('h1', {}, o.title), bar, download), box];
     live = runScreen(box, o, { go: nav(at, { page: n => { const p = flat.find(x => x.name === n); if (p) go(`${base}/page/${enc(p.url)}`); } }), done: () => { toast('Sent'); go(`${base}/page/${enc(flat.find(p => p.url !== page)?.url ?? page)}`); } });
   }
   const b = brand(s.style), tasks = async () => { const d = await api('GET', 'home'); dialog('Tasks', taskList(d.tasks), [], 'mid'); };

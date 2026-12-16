@@ -154,3 +154,13 @@ Each object imports or fails on its own. Unchanged objects are skipped. Group me
 | Emails don't arrive | Admin console > Email. Without `smtp.host` they are held |
 | Someone is locked out | `papillon user reset <name>` |
 | Nobody can sign in as administrator | `papillon user add <name> --role admin` on any node |
+
+## Business calendar
+
+Use Admin console > Business calendar to choose working weekdays, one opening and closing time in GMT, and holidays by date. The initial schedule is Monday through Friday from 09:00 to 17:00. Save applies to new requests on every node. The calendar lives in the database and stays local to the environment.
+
+## Task emails
+
+New user input steps default to emailing each active assignee with an address, including members of nested groups. Existing steps keep their saved checkbox. Accepting a task sends no mail. Reassignments and returns use the new assignment. Set `server.url` to the public base URL for absolute task links.
+
+People can opt out under Your account > Task emails. Set `tasks.email=false` on every node to disable assignment notifications for the environment. Explicit Send Email steps and escalation messages still run.

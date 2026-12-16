@@ -79,6 +79,16 @@ We couldn't confirm these. If one is wrong, please open an issue with an example
 - Decisions Designer writes name comparisons `NOT_EQUALS`, `LESS_THAN` and so on. The exports we found used only a few of them.
 - The order and spelling of settings in new objects follow public exports. Appian may want some that we leave out.
 
+### Business calendar
+
+Papillon supports one calendar, called `Default`. Omit the last name argument or pass that name. These conventions have not been checked against a running Appian environment.
+
+- `calisworkday` checks weekdays and holidays. `calisworktime` includes opening time and excludes closing time.
+- `calworkdays` counts both dates. `calworkhours` adds up working time before truncating to whole hours. Reversing either range negates the result.
+- `caladddays` shifts by whole working days, skipping the starting day. A Date stays a Date. A Date and Time keeps its time where possible, moving forward to opening time when outside working hours.
+- `caladdhours` accepts fractional and negative hours. An interval that ends exactly at closing time returns that time. The next positive increment starts at the next opening.
+- `workday` and `networkdays` keep their own weekend and holiday rules.
+
 ## Sources
 
 Behaviour comes from Appian's public documentation at docs.appian.com, read in December 2026 and described here in our own words, and from the structure of public exports. Main pages (under `/suite/help/26.9/`):

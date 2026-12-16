@@ -116,7 +116,7 @@ export async function modeler(st, body) {
   function align(k) { const l = [...sel].map(node), v = Math.round(l.reduce((s, n) => s + n[k], 0) / l.length / 10) * 10; l.forEach(n => { n[k] = v; }); touch(); draw(); }
   function add(kind, pos, extra = {}) {
     const from = only(), id = Math.max(...m.nodes.map(n => n.id)) + 1, [x, y] = pos || (from ? [from.x + 180, from.y] : [view[0] + view[2] / 2, view[1] + view[3] / 2]);
-    const n = { id, uuid: '', kind, name: label(kind), x: snap(x), y: snap(y), params: [], outputs: [], to: [], rules: [], defaultTo: null, assignees: [], form: null, sub: null, multi: null, timers: [], conditions: [], exceptions: [], terminate: false, notify: false, deadline: null, escalations: [], lane: null, ownAssignees: false };
+    const n = { id, uuid: '', kind, name: label(kind), x: snap(x), y: snap(y), params: [], outputs: [], to: [], rules: [], defaultTo: null, assignees: [], form: null, sub: null, multi: null, timers: [], conditions: [], exceptions: [], terminate: false, notify: kind === 'internal.17', deadline: null, escalations: [], lane: null, ownAssignees: false };
     if (kind === TASK) { n.assignees = [{ kind: 'expression', value: 'pp!initiator' }]; n.form = { expression: '', interface: null, inputs: [] }; }
     if (kind === SUB) n.sub = { model: '', asynchronous: false, inputs: [], outputs: [] };
     if (kind === 'core.7') n.timers = [{ amounts: [['minutes', '5']], to: null, absolute: '' }];

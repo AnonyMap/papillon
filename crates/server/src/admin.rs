@@ -7,12 +7,26 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value as J};
 
 type Time = chrono::DateTime<chrono::Utc>;
+pub fn calendar(c: &mut crate::db::Conn) -> Result<papillon_expr::calendar::Calendar> {
+    let Some(row) = c.query_opt("select value from pp_setting where key='calendar'", &[])? else { return Ok(Default::default()) };
+    let cal: papillon_expr::calendar::Calendar = serde_json::from_value(row.get(0))?;
+    cal.validate()?;
+    Ok(cal)
+}
 pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp> {
     let js = |j: J| Ok(Resp::json(j));
     let ok = || Ok(Resp::json(json!({ "ok": true })));
     let mut c = app.pool.get()?;
     let note = |a: &str, t: &str| app.log.audit(&u.username, &r.ip, a, t);
     match (r.method.as_str(), seg) {
+        ("GET", ["calendar"]) => js(json!(calendar(&mut c)?)),
+        ("PUT", ["calendar"]) => {
+            let cal: papillon_expr::calendar::Calendar = serde_json::from_value(r.json()?).context("Check weekdays, hours and holiday dates")?;
+            cal.validate()?;
+            c.execute("insert into pp_setting values ('calendar',$1) on conflict (key) do update set value=$1", &[&json!(cal)])?;
+            note("calendar", "Default");
+            ok()
+        }
         ("GET", ["overview"]) => {
             let n = |c: &mut crate::db::Conn, q: &str| -> Result<i64> { Ok(c.query_one(q, &[])?.get(0)) };
             let nodes = nodes(&mut c, app)?;

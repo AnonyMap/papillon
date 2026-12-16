@@ -28,6 +28,22 @@ fn fails(s: &str, part: &str) { let e = Ctx::new(&NullHost).run(s, &Env::root())
     is("networkdays(date(2026,12,14),date(2026,12,18))", "5"); is("workday(date(2026,12,18),1)", "12/21/2026"); is("weekday(date(2026,12,14))", "2"); is("eomonth(date(2024,2,5),0)", "2/29/2024");
     is("tointeger(todecimal(date(2035,1,2)))", "1");
 }
+#[test] fn calendar() {
+    is("calisworkday(date(2026,12,19))", "No");
+    is("calworkdays(date(2026,12,18),date(2026,12,21))", "2");
+    is("calworkdays(date(2026,12,21),date(2026,12,14))", "-6");
+    is("caladddays(start_datetime: date(2026,12,21), number: -1)", "12/18/2026");
+    is("caladddays(datetime(2026,12,18,12),1)", "12/21/2026 12:00 PM GMT");
+    is("calisworktime(datetime(2026,12,18,9))", "Yes");
+    is("calisworktime(datetime(2026,12,18,17))", "No");
+    is("caladdhours(datetime(2026,12,18,16,30),1)", "12/21/2026 9:30 AM GMT");
+    is("caladdhours(datetime(2026,12,21,9),-8)", "12/18/2026 9:00 AM GMT");
+    is("caladdhours(datetime(2026,12,19,9),8)", "12/21/2026 5:00 PM GMT");
+    is("calworkhours(datetime(2026,12,18,16,30),datetime(2026,12,21,9,30))", "1");
+    is("calworkhours(datetime(2026,12,21,11),datetime(2026,12,18,16))", "-3");
+    fails("caladddays(today(), 1000000000)", "range");
+    fails("calisworkday(today(), \"missing\")", "Default");
+}
 #[test] fn logic_and_null() {
     is("if(null,1,2)", "2"); is("and(true,{true,false})", "No"); is("or(false,1=1)", "Yes"); is("null=\"\"", "Yes"); is("a!defaultValue(null,\"x\")", "x");
     is("a!match(value: 5, equals: 4, then: \"a\", whenTrue: fv!value>4, then: \"b\", default: \"c\")", "b"); is("if({true,false},\"y\",\"n\")", "y; n"); is("choose(2,\"a\",\"b\")", "b");

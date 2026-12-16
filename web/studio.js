@@ -285,6 +285,24 @@ async function editor(id, app) {
   };
   const ping = setInterval(here, 20000), seen = () => here(); here(); addEventListener('focus', seen);
   const touch0 = st.touch; st.touch = () => { const was = st.dirty; touch0(); if (!was && st.dirty) here(); };
+  if (o.kind === 'document') {
+    const path = 'documents/' + enc(id) + '/versions';
+    const draw = async () => {
+      const versions = await api('GET', path), file = h('input', { type: 'file', 'aria-label': 'New version' });
+      const upload = async () => {
+        if (!file.files.length) return toast('Choose a file first', true);
+        const data = new FormData(); data.append('file', file.files[0]);
+        await api('POST', path + '?version=' + versions[0].version, data);
+        await draw(); toast('Version uploaded');
+      };
+      fill(body, h('div', { class: 'ed-pad' }, h('h2', {}, 'File versions'),
+        st.can && h('div', { class: 'row' }, file, btn('Upload new version', upload, 'primary')),
+        table(['Version', 'Uploaded by', 'When', 'Bytes'], versions.map(v => [
+          h('a', { href: '/suite/api/' + path + '/' + v.version, download: '' }, 'Download version ' + v.version),
+          v.by, ago(v.at), v.size]))));
+    };
+    return draw();
+  }
   if (o.kind === 'interface') return (await import('./designer.js')).designer(st, body);
   if (o.kind === 'processModel') return (await import('./modeler.js')).modeler(st, body);
   return (await import('./objects.js')).editObject(st, body);

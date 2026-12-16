@@ -4,7 +4,7 @@
 Usage: tests/e2e.py [path to papillon binary]     Set KEEP=1 to leave everything running afterwards.
 Needs only Python's standard library. It touches nothing outside its own temporary folder and container.
 """
-import io, json, os, re, shutil, signal, socket, subprocess as sp, sys, tempfile, time, urllib.error, urllib.request, zipfile
+import csv, io, json, os, re, shutil, signal, socket, subprocess as sp, sys, tempfile, time, urllib.error, urllib.request, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from urllib.parse import quote
@@ -114,6 +114,7 @@ def main():
     section("Setting up a cluster")
     a, b, prod = Node("node-a", "dev"), Node("node-b", "dev"), Node("prod", "prod")
     r = a.cli("configure", "--unattended", "--set", "server.prot=1"); check("a misspelled setting is refused", r.returncode and "server.prot" in r.stderr, r)
+    b.set["tasks.email"] = "false"  # exercise the environment switch on this node
     b.set["upload.max-mb"] = "1"
     for n in (a, b, prod):
         if n is b: n.set["secret.key"] = re.search(r"secret\.key=(.+)", (a.home / "conf/passwords.properties").read_text())[1]
@@ -214,6 +215,16 @@ def main():
     refs = json.dumps({"attachments": [{"$obj": "document", "id": files[0]["id"]}]})
     assert sql(f"insert into pp_process(model,model_version,name,status,pvs,state,initiator) values ('upload-test',1,'Upload','completed','{refs}','{{}}','ben')")
     eq("process initiator can download nested attachment", ben.raw("GET", url)[0], 200)
+    def version(client, path, filename, data, expected=1):
+        body = f'--up\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n\r\n'.encode() + data + b"\r\n--up--\r\n"
+        return client("POST", path + "/versions?version=" + str(expected), body, content_type="multipart/form-data; boundary=up")
+    eq("a record viewer cannot replace an attachment", version(zed, url, "note.txt", b"oops")[0], 403)
+    eq("upload a second version with the same ID", version(ana, url, "new.txt", b"second"), (200, {"id": files[0]["id"], "version": 2}))
+    eq("stale upload is refused", version(ana, url, "new.txt", b"stale")[0], 409)
+    eq("a record sees the current version", zed.raw("GET", url)[1], b"second")
+    eq("history stays private", zed.raw("GET", url+"/versions/1")[0], 403)
+    eq("both versions are downloadable across nodes", [ana.raw("GET", url+"/versions/"+str(i), node=b)[1] for i in [1,2]], [b"hello", b"second"])
+    eq("missing version", ana.raw("GET", url+"/versions/3")[0], 404)
     groups = {g["name"]: g["uuid"] for g in adm("GET", "/suite/api/admin/groups")[1]}
     for g, u in [("EQ Users", "ana"), ("EQ Approvers", "ben")]: eq(f"{u} joins {g}", adm("POST", f"/suite/api/admin/groups/{groups[g]}/members", {"id": u})[0], 200)
     eq("a session works on both nodes", ana("GET", "/suite/api/home", node=b)[0], 200)
@@ -248,6 +259,18 @@ def main():
     ask("Large'; drop table eq_request;--", 1500).send("Send request", node=b)
     ts = until(lambda: ben("GET", "/suite/api/tasks")[1]); check("the approver gets one task", len(ts or []) == 1, ts)
     x = Screen(ana, kind="task", id=ts[0]["id"]); check("the requester can't open it", x.status in (400, 403, 404) and not x.ui, (x.status, x.r))
+    path = f"/suite/api/tasks/{ts[0]['id']}/"
+    eq("a group member must first accept", ben("POST", path+"reassign", {"username":"zed"})[0], 403)
+    eq("accept a group task", ben("POST", path+"accept", {})[0], 200)
+    eq("unknown handoff leaves the task alone", ben("POST", path+"reassign", {"username":"absent"})[0], 400)
+    stale = Screen(ben, kind="task", id=ts[0]["id"])
+    eq("hand it to another person", ben("POST", path+"reassign", {"username":"zed"})[0], 200)
+    eq("new owner sees the same task", zed("GET", "/suite/api/tasks")[1], ts)
+    eq("old owner loses it", ben("GET", "/suite/api/tasks")[1], [])
+    check("old screen cannot finish it", stale.send("Approve")[0] >= 400)
+    check("old owner cannot return it", ben("POST", path+"return", {})[0] >= 400)
+    eq("owner returns to the original group", zed("POST", path+"return", {})[0], 200)
+    eq("group sees it again", ben("GET", "/suite/api/tasks")[1], ts)
     t = Screen(ben, kind="task", id=ts[0]["id"]); t.send("Note", "Fine"); c, _ = t.send("Approve", who=ana); check("nor use the approver's screen", c in (400, 403, 404), c)
     eq("second approver joins", adm("POST", f"/suite/api/admin/groups/{groups['EQ Approvers']}/members", {"id": "zed"})[0], 200)
     other = Screen(zed, kind="task", id=ts[0]["id"])
@@ -364,6 +387,16 @@ def main():
     c, r = adm("POST", S + "packages", {"app": ws, "name": "Change 1", "ticket": "https://tickets.example/1", "uuids": [wsite]}); check("a package is created", c == 200, r); pk = r.get("id"); eq("a second with its name is refused", adm("POST", S + "packages", {"app": ws, "name": "change 1"})[0], 400); eq("and so is a ticket that isn't a web address", adm("PUT", f"{S}packages/{pk}", {"ticket": "javascript:1"})[0], 400)
     c, r = adm("GET", f"{S}packages/{pk}/missing"); check("it lists what the site needs", c == 200 and form in [x["uuid"] for x in r] and logo in [x["uuid"] for x in r], r); eq("which can be added", adm("POST", f"{S}packages/{pk}/objects", {"uuids": [logo]})[0], 200)
     for m, path in (("GET", "missing"), ("GET", "export"), ("POST", "objects")): check(f"other designers can't reach a package's {path}", dee(m, f"{S}packages/{pk}/{path}", {"uuids": [form]} if m == "POST" else None)[0] in (403, 404))
+    logo_url = "/suite/api/documents/"+logo
+    old_zip = adm.raw("GET", S+"export/"+logo)[1]
+    eq("another designer cannot change this file", version(dee, logo_url, "x.png", b"no")[0], 403)
+    eq("replace the file in Designer", version(adm, logo_url, "logo.png", b"updated")[0], 200)
+    eq("package contains newest bytes", zipfile.ZipFile(io.BytesIO(adm.raw("GET", S+"export/"+logo)[1])).read(f"content/{logo}/file.png"), b"updated")
+    c, deploy_doc = dev.form(DEP+"/deployments", meta, [("p.zip", old_zip)])
+    assert c == 200, deploy_doc
+    wait_for(dev, "deployments", deploy_doc["uuid"])
+    eq("reimporting changed bytes with identical XML creates version 3", [x["version"] for x in adm("GET", logo_url+"/versions")[1]], [3,2,1])
+    eq("the imported file is current", adm.raw("GET", logo_url)[1], b"\x89PNG data")
     c, z, _ = adm.raw("GET", f"{S}packages/{pk}/export"); names = zipfile.ZipFile(io.BytesIO(z)).namelist() if c == 200 else []; check("the export has exactly its objects", any(wsite in n for n in names) and any("logo" in n.lower() or logo in n for n in names) and not any(form in n for n in names), names)
     c, r = adm.form("/suite/deployment-management/v2/deployments", {"name": "Again", "packageFileName": "p.zip"}, [("p.zip", z)]) if c == 200 else (0, None); check("and can be imported", c == 200 and until(lambda: adm("GET", S + "deployment/" + r["uuid"])[1].get("log")), r)
     eq("deleting the package", adm("DELETE", f"{S}packages/{pk}")[0], 200); eq("leaves its objects", adm("GET", f"{S}objects/{wsite}")[0], 200)
@@ -410,6 +443,42 @@ def main():
     assert adm("PUT", S + "objects/" + pk, {"version": o["version"], "model": m})[0] == 200
     x = Screen(adm, kind="start", model=pk); x.send("Pick", 2)
     eq("a start form shows what was just saved into its variables", (find(x.ui, labelled("Pick"))["value"], find(x.ui, labelled("Twice"))["value"]), (20, 40))
+
+    section("Business calendar")
+    cal = "/suite/api/admin/calendar"
+    original_cal = adm("GET", cal)[1]
+    schedule = {"days":[1,2,3,4], "start":"10:00:00", "end":"16:00:00", "holidays":["2026-12-21"]}
+    eq("only administrators can set the calendar", dee("PUT", cal, schedule)[0], 403)
+    eq("set shorter hours and a Monday holiday", adm("PUT", cal, schedule)[0], 200)
+    for bad in ({"days":[]}, {"end":"08:00:00"}, {"holidays":["2026-02-29"]}):
+        eq("invalid calendar is refused", adm("PUT", cal, {**schedule, **bad})[0], 400)
+    eq("the other node sees the last valid schedule", adm("GET", cal, node=b)[1], schedule)
+    expr = """{calisworkday(date(2026,12,18)), calisworktime(datetime(2026,12,17,16)),
+        caladddays(date(2026,12,17),1), calworkdays(date(2026,12,17),date(2026,12,22)),
+        caladdhours(datetime(2026,12,17,15),2), calworkhours(datetime(2026,12,17,15),datetime(2026,12,22,11)),
+        workday(date(2026,12,17),1)}"""
+    c, result = adm("POST", "/suite/api/screen", {"kind":"preview","expression":expr}, node=b)
+    eq("Thursday to Tuesday skips Friday, the weekend and a holiday without changing workday", result.get("ui"),
+        [False, False, {"$date":"2026-12-22"}, 2, {"$dt":"2026-12-22T11:00:00.000Z"}, 2, {"$date":"2026-12-18"}])
+    assert adm("PUT", cal, original_cal)[0] == 200
+
+    section("Task email preferences")
+    mid = adm("POST", S+"objects", {"kind":"processModel", "name":"EQ Group Mail", "app":app})[1]["uuid"]
+    obj = adm("GET", S+"objects/"+mid)[1]
+    obj["model"]["nodes"] = [step(0, "core.0", "Start", [1]), step(1, "internal.17", "Group mail", [2],
+        assignees=[{"kind":"group","value":groups["EQ Approvers"]}, {"kind":"user","value":"ben"}]), step(2, "core.1", "End", [])]
+    assert adm("PUT", S+"objects/"+mid, {"version":obj["version"], "model":obj["model"]})[0] == 200
+    def group_mail(node, addresses):
+        assert Screen(adm, kind="start", model=mid).send("Start", node=node)[0] == 200
+        task = next(t for t in ben("GET", "/suite/api/tasks")[1] if t["name"] == "Group mail")
+        mail = [x["to"] for x in adm("GET", "/suite/api/admin/outbox")[1] if x["subject"] == "New task: Group mail" and x["body"].endswith(f"/suite/tasks/{task['id']}")]
+        eq("one private notification per eligible person", sorted(mail), addresses)
+        assert Screen(ben, kind="task", id=task["id"]).send("Done")[0] == 200
+    group_mail(a, ["ben@example.com", "zed@example.com"])
+    assert ben("POST", "/suite/api/task-email", {"enabled":False})[0] == 200
+    group_mail(a, ["zed@example.com"])
+    assert ben("POST", "/suite/api/task-email", {"enabled":True})[0] == 200
+    group_mail(b, [])
 
     section("Task time limits")
     c, r = adm("POST", "/suite/api/studio/objects", {"kind": "processModel", "name": "EQ Approval With Limits", "app": app}); assert c == 200, r
@@ -678,9 +747,23 @@ def main():
         return find(r["ui"], lambda v: "filterChoices" in v)
     eq("choosing a status shows only those records", pick({g_["filterChoices"][0]["id"]: [want]})["totalCount"], n)
     big_n = int(sql_one("select count(*) from appdata.eq_request where cost >= 1000"))
+    export = f"/suite/api/records/{s_.r['record']['type']}/export?screen={s_.r['screen']}"
+    check("another user cannot export that screen", ana("GET", export)[0] >= 400)
+    def exported():
+        code, body, _ = adm.raw("GET", export, node=b)
+        assert code == 200, body
+        return list(csv.DictReader(io.StringIO(body.decode("utf-8-sig"))))
+    data = exported()
+    check("CSV preserves the chosen status", len(data) == n and all(x["Status"] == want for x in data), data[:1])
     eq("an expression filter narrows by its own query", pick({g_["filterChoices"][1]["id"]: ["1"]})["totalCount"], big_n)
     eq("choosing both of its options shows either", pick({g_["filterChoices"][1]["id"]: ["1", "2"]})["totalCount"], int(sql_one("select count(*) from appdata.eq_request where cost is not null")))
     eq("clearing them shows everything again", pick({f["id"]: [] for f in g_["filterChoices"]})["totalCount"], every)
+    assert sql("insert into appdata.eq_request(title) select 'CSV test '||n from generate_series(1,31) n")
+    try:
+        data = exported()
+        eq("export covers every page exactly once", (len(data), len({r["ID"] for r in data})), (every+31, every+31))
+    finally:
+        assert sql("delete from appdata.eq_request where title like 'CSV test %'")
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"filters": [{"name": "Status", "field": status}, {"name": "status", "field": status}]}}); eq("two filters with one name are refused", c, 400)
     fname = lambda n: next(f["name"] for f in o["data"]["fields"] if f["name"].lower() == n)
     needed, created = next(f["uuid"] for f in o["data"]["fields"] if f["name"].lower() == "neededby"), fname("createdon")
@@ -800,7 +883,7 @@ def main():
     eq("a revoked token stops working", idp("GET", SC + "/Users")[0], 401)
     os.kill(a.pid(), signal.SIGKILL); bkey = Client(b, key=dk)
     eq("node b still serves after node a is killed", ana("GET", "/suite/api/home", node=b)[0], 200)
-    mail = until(lambda: bkey("GET", "/suite/api/admin/outbox")[1], 40); check("node b runs node a's timer and the email is held", mail and mail[0]["to"] == "ana@example.com" and mail[0]["subject"] == "Reminder 2", mail)
+    mail = until(lambda: [x for x in bkey("GET", "/suite/api/admin/outbox")[1] if x["subject"] == "Reminder 2" and x["status"] == "held"], 40); check("node b runs node a's timer and the email is held", mail and mail[0]["to"] == "ana@example.com" and mail[0]["subject"] == "Reminder 2", mail)
     down = until(lambda: [n["name"] for n in bkey("GET", "/suite/api/admin/overview")[1]["nodes"] if not n["up"]], 45); eq("node a is reported down", down, ["node-a"])
     r = a.cli("start"); check("node a comes back after a crash", r.returncode == 0, r)
 
