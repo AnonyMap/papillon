@@ -185,25 +185,35 @@ pub fn bearer(h: &PHost, system: &Obj, base: &str, url: &str) -> Result<String> 
         Url::parse(base)?.origin() == Url::parse(url)?.origin(),
         "OAuth request left the connected system"
     );
-    // Token rotation must survive rollback of a preview or failed process step.
+    // Cached reads need only the request connection. Use a separate, bounded
+    // pool for rotation so a preview rollback cannot lose a new refresh token.
+    let keys: &[&(dyn postgres::types::ToSql + Sync)] = &[&system.uuid, &client.user, &client.fingerprint];
+    let lookup = "select tokens,expires>clock_timestamp()+interval '5 seconds' from pp_oauth
+                  where system_id=$1 and username=$2 and fingerprint=$3";
+    let decode = |row: &postgres::Row| -> Result<J> {
+        Ok(serde_json::from_str(&auth::decrypt(h.app.cfg.get("secret.key"), row.get(0))?)?)
+    };
+    let access = |saved: &J| -> Result<String> {
+        Ok(saved[0].as_str().context("Invalid saved token")?.into())
+    };
+    if let Some(row) = h.c.borrow_mut().query_opt(lookup, keys)? {
+        if row.get::<_, bool>(1) { return access(&decode(&row)?) }
+    }
     let mut c = h
         .app
-        .pool
+        .oauth_pool
         .get_timeout(Duration::from_secs(2))
         .context("No free connection for OAuth. Retry shortly")?;
     let mut tx = c.transaction()?;
+    // Serialize rotations across nodes, without locking the grant row.
+    // Disconnect and replacement grants must remain possible during exchange.
     tx.execute(
         "select pg_advisory_xact_lock(hashtext($1),hashtext($2))",
         &[&system.uuid, &client.user],
     )?;
-    let row = tx.query_opt("select tokens,expires>clock_timestamp()+interval '5 seconds' from pp_oauth where system_id=$1 and username=$2 and fingerprint=$3 for update",&[&system.uuid,&client.user,&client.fingerprint])?;
-    let mut saved = J::Null;
-    if let Some(row) = row {
-        saved = serde_json::from_str(&auth::decrypt(h.app.cfg.get("secret.key"), row.get(0))?)?;
-        if row.get::<_, bool>(1) {
-            return Ok(saved[0].as_str().context("Invalid saved token")?.into());
-        }
-    }
+    let row = tx.query_opt(lookup, keys)?;
+    let saved = row.as_ref().map(decode).transpose()?.unwrap_or(J::Null);
+    if row.as_ref().is_some_and(|r| r.get::<_, bool>(1)) { return access(&saved) }
     let refresh = saved[1].as_str();
     let mut fields = if client.authorize.is_none() {
         vec![("grant_type", "client_credentials")]
@@ -216,7 +226,18 @@ pub fn bearer(h: &PHost, system: &Obj, base: &str, url: &str) -> Result<String> 
         fields.push(("scope", &client.scope));
     }
     let (token, data, seconds) = client.exchange(h.app, fields, refresh)?;
-    client.save(&mut tx, &data, seconds)?;
+    if let Some(old) = row {
+        let previous: &[u8] = old.get(0);
+        let updated = tx.execute(
+            "update pp_oauth set tokens=$4,expires=clock_timestamp()+make_interval(secs=>$5::int)
+             where system_id=$1 and username=$2 and fingerprint=$3 and tokens=$6",
+            &[&system.uuid, &client.user, &client.fingerprint, &data, &seconds, &previous],
+        )?;
+        ensure!(updated == 1, "OAuth grant changed during refresh. Retry or reconnect");
+    } else {
+        // Only client credentials can start without an existing grant.
+        client.save(&mut tx, &data, seconds)?;
+    }
     tx.commit()?;
     Ok(token)
 }

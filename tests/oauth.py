@@ -1,6 +1,7 @@
 """A loopback provider and resource server, independent of Papillon's OAuth client."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
+from threading import Thread, Event
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urlsplit
 from email.parser import BytesParser
 from email.policy import default
@@ -9,6 +10,7 @@ import hashlib, json
 
 def exercise(client, other, eq, check, sql):
     grants, uploads = [], []
+    pending, resume = Event(), Event()
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *args): pass
         def do_POST(self):
@@ -24,6 +26,9 @@ def exercise(client, other, eq, check, sql):
                     digest = hashlib.sha256(form["code_verifier"][0].encode()).digest()
                     assert urlsafe_b64encode(digest).decode().rstrip("=") == query["code_challenge"][0]
                 else: assert grant == "refresh_token" and form["refresh_token"] == ["refresh"]
+                if grant == "refresh_token" and not resume.is_set():
+                    pending.set()
+                    assert resume.wait(12)
                 grants.append(grant)
                 response = {"token_type":"Bearer","access_token":"access-"+grant,"refresh_token":"refresh","expires_in":300}
             else:
@@ -77,9 +82,28 @@ def exercise(client, other, eq, check, sql):
         ok,r = run()
         check("user access token",ok,r)
         assert sql("update pp_oauth set expires=now()")
-        check("refresh on expiry",run()[0] and grants==["client_credentials","authorization_code","refresh_token"],grants)
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(run)
+            try:
+                assert pending.wait(8)
+                second = pool.submit(run)
+                check("a slow provider holds no token row lock",sql("select 1 from pp_oauth for update nowait"))
+            finally:
+                resume.set()
+            check("refresh on expiry",first.result()[0] and second.result()[0] and grants==["client_credentials","authorization_code","refresh_token"],grants)
         eq("account lists an active connection",client("GET",oauth)[1][0]["connected"],True)
-        eq("disconnect",client("DELETE",oauth+"/"+cs)[0],200)
+        pending.clear()
+        resume.clear()
+        assert sql("update pp_oauth set expires=now()")
+        with ThreadPoolExecutor(2) as pool:
+            inflight = pool.submit(run)
+            try:
+                assert pending.wait(8)
+                disconnect = pool.submit(client,"DELETE",oauth+"/"+cs)
+                eq("disconnect",disconnect.result(timeout=5)[0],200)
+            finally:
+                resume.set()
+            check("a pending refresh cannot restore a disconnected grant",not inflight.result()[0])
         check("disconnect removes the grant",not run()[0])
         eq("account reports disconnected",client("GET",oauth)[1][0]["connected"],False)
         eq("edit token endpoint",client("PUT",system,{"version":3,"secrets":{"tokenUrl":url+"/new"}})[0],200)

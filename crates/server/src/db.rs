@@ -15,8 +15,15 @@ mod native {
     pub type Pool = r2d2::Pool<PostgresConnectionManager<MakeRustlsConnect>>;
     pub type Conn = r2d2::PooledConnection<PostgresConnectionManager<MakeRustlsConnect>>;
     pub fn pool(c: &Config) -> Result<Pool> {
+        limited_pool(c, c.int("db.pool") as u32, 2)
+    }
+    pub fn oauth_pool(c: &Config) -> Result<Pool> {
+        // Rotation must commit independently even if every request is in a transaction.
+        limited_pool(c, 2, 0)
+    }
+    fn limited_pool(c: &Config, max: u32, idle: u32) -> Result<Pool> {
         // Open connections as they're needed and close idle ones, so a rollout's extra pods fit under PostgreSQL's max_connections.
-        r2d2::Pool::builder().max_size(c.int("db.pool") as u32).min_idle(Some(2)).idle_timeout(Some(std::time::Duration::from_secs(300)))
+        r2d2::Pool::builder().max_size(max).min_idle(Some(idle)).idle_timeout(Some(std::time::Duration::from_secs(300)))
             .connection_timeout(std::time::Duration::from_secs(10)).build(PostgresConnectionManager::new(c.pg(), crate::tls::postgres(c)?))
             .with_context(|| format!("Can't connect to PostgreSQL at {}:{}. Check db.host, db.port, db.user and db.password", c.get("db.host"), c.get("db.port")))
     }
