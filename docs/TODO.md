@@ -32,7 +32,7 @@ Order within a section is roughly by value.
 
 ## Processes
 
-- [ ] The remaining smart services: editing users, PDF and Word generation, and more. Plug-in steps can have a stand-in
+- [ ] Full visual PDF rendering, Word header and footer merges, and verification of the new smart service IDs with an export. Plug-in steps can have a stand-in
 
 ## Interfaces
 

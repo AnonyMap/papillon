@@ -1113,6 +1113,39 @@ def main():
     eq("with DeleteChildren it goes, with its documents", started(tidy2, {"f": {"expr": f'tofolder("{folder}")'}})["status"], "completed")
     eq("so the document is gone", adm.raw("GET", "/suite/api/documents/" + doc)[0], 404)
 
+    section("Document generation")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello {{na</w:t></w:r><w:r><w:t>me}}</w:t></w:r></w:p></w:body></w:document>')
+        z.writestr("word/media/picture.png", b"image")
+    template = adm.upload("letter.docx", buf.getvalue())
+    def generate(ext, title, args):
+        make = model("DOC "+title, [("file","Document")], [step(0,"core.0","Start",[1]),
+            step(1,"papillon.generate-"+ext,"Generate",[2], params=[P_("Name", '"'+title+'"')]+args,
+                outputs=[{"target":"file","expr":"ac!NewDocument"}]), step(2,"core.1","End",[])])
+        return started(make,{})
+    def generated(run):
+        assert run["status"] == "completed", run
+        file = run["variables"]["file"]
+        eq("typed document output", file["$obj"], "document")
+        path = "/suite/api/documents/"+file["id"]
+        eq("generated file is private", ana2.raw("GET",path)[0],403)
+        return adm.raw("GET",path,node=b)[1]
+    args = [P_("Template", f'todocument("{template}")'), P_("Data", 'a!map(name: "A & <B>")')]
+    import xml.etree.ElementTree as ET
+    with zipfile.ZipFile(io.BytesIO(generated(generate("docx","Letter",args)))) as z:
+        eq("Word substitutes across runs and escapes XML", "".join(ET.fromstring(z.read("word/document.xml")).itertext()), "Hello A & <B>")
+        eq("other Word parts survive", z.read("word/media/picture.png"), b"image")
+    for title, params, want in [("Printed",args,"Hello A & <B>"), ("Snapshot",[P_("Interface",'a!formLayout(label: "Status", contents: {a!textField(value: "Sent"), a!textField(value: "Hidden", showWhen: false)})')],"Sent")]:
+        pdf = generated(generate("pdf",title,params))
+        check("PDF text "+title, pdf.startswith(b"%PDF-") and want.encode().hex().upper().encode() in pdf and b"48696464656E" not in pdf)
+    text_id = adm.upload("letter.txt","For ###name### — €5".encode())
+    text_pdf = generated(generate("pdf","Text letter",[P_("Template",f'todocument("{text_id}")'),args[1]]))
+    check("text template prints punctuation", "For A & <B> — €5".encode("cp1252").hex().upper().encode() in text_pdf)
+    before = sql_one("select count(*) from pp_document")
+    eq("missing marker pauses",generate("docx","Incomplete",args[:1])["status"],"paused")
+    eq("no partial document", sql_one("select count(*) from pp_document"), before)
+
     section("Incoming mail")
     from imap_fixture import inbox
     incoming = model("Mail Intake", [(k, "Text") for k in ("sender", "subject", "body")] + [("attachments", "Document?list")],
@@ -1175,6 +1208,22 @@ def main():
     zoe = next((u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "zoe"), None)
     check("the user exists as an administrator", zoe and zoe["role"] == "admin" and zoe["email"] == "zoe@example.com", zoe)
     check("and can sign in with the password", Client(a, "zoe", "a long password 9")("GET", "/suite/api/home")[0] == 200)
+    def edit_zoe(kind, title, params):
+        change = model("USR "+title, [], [step(0,"core.0","Start",[1]),
+            step(1,"papillon."+kind,title,[2], params=[P_("User",'touser("zoe")')]+params), step(2,"core.1","End",[])])
+        return started(change,{})["status"]
+    eq("update a profile",edit_zoe("update-user-profile","Transfer",[P_("Department",'"Dispatch"'),P_("Supervisor",'touser("admin")')]),"completed")
+    eq("omitted fields stay unchanged",sql_one("select department,supervisor,email,role from pp_user where username='zoe'"),"Dispatch|admin|zoe@example.com|admin")
+    eq("supervisor loop refused",edit_zoe("update-user-profile","Loop",[P_("Supervisor",'touser("zoe")')]),"paused")
+    team = P_("AddGroups",f'togroup("{r["uuid"]}")')
+    membership = f"select count(*) from pp_group_member where member='zoe' and grp='{r['uuid']}'"
+    eq("bad group pauses the whole change",edit_zoe("change-user-groups","Unknown",[team,P_("RemoveGroups",'"missing"')]),"paused")
+    eq("no partial membership",sql_one(membership),"0")
+    eq("add membership",edit_zoe("change-user-groups","Join",[team]),"completed")
+    eq("membership saved",sql_one(membership),"1")
+    eq("remove membership",edit_zoe("change-user-groups","Leave",[dict(team,name="RemoveGroups")]),"completed")
+    eq("membership removed",sql_one(membership),"0")
+    eq("other memberships stay intact",sql_one("select grp from pp_group_member where member='zoe'"),"SYSTEM_GROUP_ROLE_APPLICATION_USERS")
     off = model("USR Offboard", [("who", "User")], [step(0, "core.0", "Start", [1]), step(1, "internal2.deactivateuser", "Deactivate", [2], params=[P_("User", "pv!who")]), step(2, "core.1", "End", [])])
     eq("a process deactivates a user", started(off, {"who": {"expr": 'touser("zoe")'}})["status"], "completed")
     check("who then can't sign in", next(u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "zoe")["active"] is False)
@@ -1316,6 +1365,13 @@ def main():
     adm("POST", f"/suite/api/admin/processes/{pid}/retry", {})
     check("nor add its designer to an administrators group", "dee" not in [m["id"] for m in next(g for g in adm("GET", "/suite/api/admin/groups")[1] if g["uuid"] == admins["uuid"])["members"]])
     c, up = adm("POST", "/suite/api/documents", b'--up\r\nContent-Disposition: form-data; name="file"; filename="pay.txt"\r\n\r\nsalaries\r\n--up--\r\n', content_type="multipart/form-data; boundary=up"); assert c == 200, up
+    pid = dee_model("SBX Print", [step(0,"core.0","Start",[1]),step(1,"papillon.generate-pdf","Print",[2],
+        params=[P_("Template",f'todocument("{up[0]["id"]}")'),P_("Name",'"Pay report"')]), step(2,"core.1","End",[])])
+    eq("private template refused",adm("GET",f"{S}process/{pid}")[1]["status"],"paused")
+    pid = dee_model("SBX Profile", [step(0,"core.0","Start",[1]),step(1,"papillon.update-user-profile","Edit",[2],
+        params=[P_("User",'touser("ben")'),P_("Department",'"Dispatch"')]), step(2,"core.1","End",[])])
+    adm("POST",f"/suite/api/admin/processes/{pid}/retry",{})
+    eq("designer profile edit refused even on admin retry",adm("GET",f"{S}process/{pid}")[1]["status"],"paused")
     pid = dee_model("SBX Shred", [step(0, "core.0", "Start", [1]), step(1, "internal2.deletedocument", "Shred", [2], params=[P_("Content", f'todocument("{up[0]["id"]}")')]), step(2, "core.1", "End", [])])
     check("nor delete someone else's document", adm("GET", f"{S}process/{pid}")[1]["status"] == "paused" and adm.raw("GET", f"/suite/api/documents/{up[0]['id']}")[0] == 200)
 
