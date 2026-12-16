@@ -31,7 +31,9 @@ its matching unencrypted PEM private key. The admin API accepts the public
 certificate as `config.spCertificate` and the private key as the top-level
 `secret`. Never put the private key in `config`. It is stored encrypted.
 Leave the key blank on edits to retain it. Clear the certificate to disable
-these features. Rotate both together and reimport metadata at the IdP.
+these features; that also deletes the stored key. Tick **Refuse assertions
+that aren't encrypted** (`config.requireEncryption`) once the IdP encrypts,
+so a misconfigured IdP can't fall back to sending attributes in the clear. Rotate both together and reimport metadata at the IdP.
 
 Save first, then open **Service provider metadata** in the editor. The
 `?provider=<id>` link selects this provider's signing and encryption

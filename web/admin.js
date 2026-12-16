@@ -166,6 +166,7 @@ const V = {
         field('Signing certificate (PEM)', f.certificate = h('textarea', { rows: 5, value: c.certificate || '' })),
         field('Optional SP certificate (PEM)', f.spCertificate = h('textarea', { rows: 5, value: c.spCertificate || '' }), 'Signs requests and enables encrypted assertions. Save before importing metadata.'),
         field('SP private key (PEM)', privateKey, 'Stored encrypted. Leave blank to keep the saved key.'),
+        on('requireEncryption', 'Refuse assertions that aren’t encrypted (needs the SP certificate)', false),
         t('usernameAttribute', 'Username attribute', 'Leave empty to use NameID'),
         h('div', { class: 'two' }, t('firstNameAttribute', 'First name attribute', '', 'givenName'), t('lastNameAttribute', 'Last name attribute', '', 'sn')),
         t('emailAttribute', 'Email attribute', '', 'mail'), t('groupsAttribute', 'Groups attribute', 'One value per group')]

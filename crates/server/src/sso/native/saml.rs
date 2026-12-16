@@ -58,6 +58,10 @@ pub fn validate(cfg: &J) -> Result<()> {
         )),
         "Reserved SAML query parameter"
     );
+    ensure!(
+        cfg["requireEncryption"] != true || !get("spCertificate").is_empty(),
+        "Encrypted assertions need the SP certificate and key"
+    );
     let cert = get("certificate");
     ensure!(
         cert.starts_with("-----BEGIN CERTIFICATE-----")
@@ -511,6 +515,8 @@ fn read(i: &Idp, xml: &str, request: &str, sp: &str, acs: &str) -> Result<Person
         inner = roxmltree::Document::parse(&decrypted)?;
         (decrypted.as_str(), inner.root_element())
     } else {
+        // Attributes would have crossed the browser in the clear
+        ensure!(i.cfg["requireEncryption"] != true, "The provider sent an unencrypted assertion, and this provider requires encryption");
         (xml, root)
     };
     ensure!(

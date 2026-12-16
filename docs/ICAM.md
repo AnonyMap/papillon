@@ -50,7 +50,7 @@ Start at the DAF ICAM site (`https://usaf.dps.mil/sites/DAF-ICAM/`, reachable on
 | Scopes | `openid profile email`, plus whatever carries groups |
 | Claims Papillon reads | A unique, stable username (see below), given name, family name, email, and optionally groups |
 | Provisioning | SCIM 2.0 at `https://apps.example.mil/suite/scim/v2`, bearer token, `userName eq` filters, PATCH |
-| SAML, if OIDC isn't offered | Metadata at `https://apps.example.mil/suite/auth/saml/metadata` |
+| SAML, if OIDC isn't offered | Metadata at `https://apps.example.mil/suite/auth/saml/metadata`. With an SP certificate, requests are signed and assertions can be encrypted; set `requireEncryption` to refuse plaintext ones |
 
 `configured-oidc` is the provider set with the `sso.oidc.*` settings. A provider added in the admin console has its own ID instead, shown in its address.
 

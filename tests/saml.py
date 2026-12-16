@@ -123,7 +123,13 @@ def exercise(admin, client, tmp, eq, sql_one):
     sign_in("")
     for case in ("unsigned","wrong key","changed","expired","wrong request","wrong audience","mixed","wrong recipient key",""):
         sign_in(case, True)
+    cfg.update(requireEncryption=True)
+    assert admin("PUT",api+"/"+provider,dict(kind="saml",name="Staff",config=cfg))[0] == 200
+    sign_in("plaintext when encryption is required")
+    sign_in("", True)
     cfg.update(spCertificate="")
+    assert admin("PUT",api+"/"+provider,dict(kind="saml",name="Staff",config=cfg))[0] != 200
+    cfg.update(requireEncryption=False)
     assert admin("PUT",api+"/"+provider,dict(kind="saml",name="Staff",config=cfg))[0] == 200
     eq("clearing the SP certificate drops its key", sql_one("select secret is null from pp_idp where id='"+provider.replace("'","''")+"'"), "t")
     conn.close()
