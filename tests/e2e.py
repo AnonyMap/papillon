@@ -358,17 +358,28 @@ def main():
         create table appdata.call_log(note text);
         create function appdata.preview_note(note text, copies int) returns table(message text)
             language sql stable as $$ select repeat(note,copies) $$;
-        create procedure appdata.log_note(in note text, out saved int)
+        create function appdata.preview_note(note int, copies int) returns table(message int)
+            language sql stable as $$ select note*copies $$;
+        create procedure appdata.log_note(in note text, out saved int, out amount float8, out small smallint, out day_saved date, out balance numeric, out token uuid, out details refcursor)
             language plpgsql as $$ begin
                 insert into appdata.call_log values(note);
+                details := 'note "detail"';
+                if note='large' then
+                    open details for select generate_series(1,10001) as points;
+                else
+                    open details for select 7 as points, note as message;
+                end if;
                 if note='reject' then raise exception 'rejected'; end if;
-                saved := 42;
+                saved := 42; amount := 2.5; small := 4; day_saved := date '2026-01-03';
+                balance := -10002.125; token := '12345678-1234-1234-1234-123456789abc';
             end $$;
     """)
     def routine(expr): return adm("POST", "/suite/api/studio/test", {"expression":expr})
     query = """a!executeStoredProcedureForQuery(dataSource:"jdbc/Papillon", procedureName:"preview_note",
         inputs:{a!storedProcedureInput("copies",2),a!storedProcedureInput(name:"note", value:"O'Brien")})"""
     eq("function inputs bound by name", routine(query)[1]["value"]["results"], [[{"message":"O'BrienO'Brien"}]])
+    eq("select integer overload", routine(query.replace('"O\'Brien"', '7'))[1]["value"]["results"], [[{"message":14}]])
+    eq("null cannot choose overload", routine(query.replace('"O\'Brien"', 'null'))[1]["value"]["success"], False)
     eq("routine ignores input case", routine(query.replace("copies","CoPiEs"))[1]["value"]["results"], [[{"message":"O'BrienO'Brien"}]])
     for invalid in [query.replace("copies","NOTE"), query.replace("preview_note","absent"), query.replace("jdbc/Papillon","other"),
                     query.replace("copies","note"), query.replace("copies","extra"), query.replace("preview_note","log_note")]:
@@ -376,7 +387,7 @@ def main():
     eq("routine disabled on a different node",adm("POST","/suite/api/studio/test",{"expression":query},node=b)[1]["value"]["success"], False)
     eq("dynamic procedure name refused",routine(query.replace('"preview_note"', '"preview" & "_note"'))[0],400)
     save_note = """a!executeStoredProcedureOnSave(dataSource:"appdata",procedureName:"log_note",
-        inputs:a!storedProcedureInput("note",save!value),onSuccess:a!save(local!result,fv!parameters.saved),
+        inputs:a!storedProcedureInput("note",save!value),onSuccess:a!save(local!result,fv!parameters.saved+fv!parameters.amount+fv!parameters.small+day(fv!parameters.day_saved)+fv!parameters.balance+len(fv!parameters.token)+fv!resultSets[1][1].points),
         onError:a!save(local!result,fv!errorMessage))"""
     eq("procedure not run on render", routine(save_note)[0],400)
     form = Screen(adm, kind="preview", expression=f'''a!localVariables(local!result,
@@ -385,12 +396,15 @@ def main():
     eq("opening a screen does not write",sql_one("select count(*) from appdata.call_log"),"0")
     note = "O'Brien; $1"
     eq("execute on save",form.send("Note",note)[0],200)
-    eq("output reaches callback",find(form.ui,labelled("Result"))["value"],42)
+    eq("output reaches callback",find(form.ui,labelled("Result"))["value"],{"$dec":-9907.625})
     eq("procedure error handled",form.send("Note","reject")[0],200)
     eq("error reaches callback",find(form.ui,labelled("Result"))["value"],"Stored procedure execution failed")
-    check("server log retains database reason", 'Stored procedure failed: "rejected"' in a.cli("logs","server").stdout)
+    log = a.cli("logs","server").stdout
+    check("log SQLSTATE without procedure text", "Stored procedure failed: P0001" in log and 'Stored procedure failed: "rejected"' not in log)
+    eq("oversized procedure cursor handled",form.send("Note","large")[0],200)
+    eq("cursor overflow reaches error callback",find(form.ui,labelled("Result"))["value"],"Cursor returned more than 10000 rows")
     eq("only the successful call persists",sql_one("select note from appdata.call_log"),note)
-    assert sql("drop procedure appdata.log_note; drop function appdata.preview_note; drop table appdata.call_log")
+    assert sql("drop procedure appdata.log_note; drop function appdata.preview_note(text,int), appdata.preview_note(int,int); drop table appdata.call_log")
     import saml
     saml.exercise(adm, Client(a), TMP, eq, sql_one)
     P = {}
@@ -902,8 +916,8 @@ def main():
     c, r = adm("GET", "/suite/api/site/ws"); check("people get them, without hidden pages", c == 200 and [p["name"] for p in r["pages"]] == ["One", "More"] and [p["name"] for p in r["pages"][1]["children"]] == ["Two"] and r["logo"] == logo and r["favicon"] == logo and r["style"]["layout"] == "SIDEBAR" and r["style"]["nav"] == "STYLE2" and isinstance(r["tasks"], int), r)
     eq("assigned profile overrides default", r["style"]["cssProfile"], {"labelColor": "#012345"})
     check("site XML carries only the name", "<cssProfile>Public &amp; Co</cssProfile>" in adm.raw("GET", f"{S}objects/{wsite}/xml")[1].decode())
-    c, r = adm("POST", S + "objects", {"kind": "interface", "name": "WS_Hello", "params": [{"name": "who", "type": "Text"}, {"name": "n", "type": "Integer"}, {"name": "on", "type": "Boolean"}, {"name": "day", "type": "Date"}],
-        "expression": 'a!textField(label: "Got", readOnly: true, value: joinarray({ri!who, ri!n + 1, if(ri!on, "yes", "no"), text(ri!day, "yyyy-mm-dd")}, "|"))'}); hello = r["uuid"]
+    c, r = adm("POST", S + "objects", {"kind": "interface", "name": "WS_Hello", "params": [{"name": "who", "type": "Text"}, {"name": "n", "type": "Integer"}, {"name": "on", "type": "Boolean"}, {"name": "day", "type": "Date"}, {"name":"instant","type":"DateTime"}, {"name":"clock","type":"Time"}],
+        "expression": 'a!textField(label: "Got", readOnly: true, value: if(isnull(ri!instant),joinarray({ri!who, ri!n + 1, if(ri!on, "yes", "no"), text(ri!day, "yyyy-mm-dd")}, "|"),hour(ri!instant) & "/" & minute(ri!clock)))'}); hello = r["uuid"]
     c, r = adm("POST", S + "objects", {"kind": "site", "name": "WS Hello", "url": "ws-hello"}); hs = r["uuid"]; o2 = adm("GET", f"{S}objects/{hs}")[1]
     adm("PUT", f"{S}objects/{hs}", {"version": o2["version"], "lists": {"pages": [{**pg("hi"), "target": hello}]}})
     got = lambda params: find(adm("POST", "/suite/api/screen", {"kind": "page", "site": "ws-hello", "page": "hi", "params": params})[1]["ui"], labelled("Got"))["value"]
@@ -913,6 +927,8 @@ def main():
     from urllib.parse import urlsplit, parse_qsl
     eq("site links escape typed inputs", urlsplit(url).path, "/suite/sites/ws-hello/page/hi")
     eq("generated inputs reach the page", got(dict(parse_qsl(urlsplit(url).query))), "R&D +||yes|2026-12-16")
+    timed = link_value(f'a!urlForSite({page_ref},a!map(instant:datetime(2026,12,16,14,3,0),clock:time(9,37,0)))')
+    eq("site link carries date-time and time",got(dict(parse_qsl(urlsplit(timed).query))),"14/37")
     record_ref = "'recordType!EQ Request'"
     list_url = link_value(f'a!urlForRecord({record_ref}, "TEMPO")')[0]
     eq("record list opens", Screen(adm, kind="recordList", type=list_url.split("/")[-1]).status, 200)
@@ -1131,6 +1147,9 @@ def main():
         case when name='Team review' then '{team}' else 'ben' end from t""")
     def tasks_for(client, context):
         return client("POST", S+"test", {"expression":f'a!queryProcessAnalytics(report:"{rep}", contextProcessModels: "{rv}", {context})'}, node=b)
+    eq("context selects parent process of visible tasks",tasks_for(dee,f"contextProcessIds: {{{review_pid},{review_pid}}}")[1]["value"]["totalCount"],1)
+    eq("context removes tasks for other processes",tasks_for(dee,f"contextProcessIds: {review_pid+1}")[1]["value"]["totalCount"],0)
+    eq("bad context fails closed",tasks_for(dee,'contextProcessIds: "oops"')[0],400)
     def names_for(client, context):
         c, out = tasks_for(client, context)
         assert c == 200, out
@@ -1167,6 +1186,8 @@ def main():
     eq("task contexts cannot broaden process reports", tasks_for(adm, user_ctx)[0], 400)
     eq("task assignee cannot read another initiator's process", q("")["totalCount"], 0)
     report = lambda: adm("POST", S+"test", {"expression":f'a!queryProcessAnalytics(report: "{rep}")'}, node=b)[1]["value"]
+    eq("process context cannot grant access",tasks_for(dee,f"contextProcessIds: {review_pid}")[1]["value"]["totalCount"],0)
+    eq("process context narrows model",tasks_for(adm,f"contextProcessIds: {review_pid+1}")[1]["value"]["totalCount"],0)
     result = report()
     eq("one process with saved filters on another node", (result["totalCount"], result["data"][0]["c2"]), (1, "CHECK THE CABLES"))
     eq("process identifier matches pp!id", result["identifiers"], [result["data"][0]["c3"]])
@@ -1186,6 +1207,18 @@ def main():
         eq("reload date ranges", adm("GET", S+"objects/"+rep, node=b)[1]["data"]["dates"], dates)
         def page(start, flt=""):
             return adm("POST", S+"test", {"expression":f'a!queryProcessAnalytics(report:"{rep}",query:a!query({flt}pagingInfo:a!pagingInfo({start}, 3, a!sortInfo("c0",true))))'}, node=b)[1]["value"]
+        selection = 'selection:a!querySelection(a!queryColumn("c0","number")),'
+        projected = page(5001,selection)
+        eq("select report columns after global sort",projected["data"],[dict(number=5001),dict(number=5002)])
+        summary = """aggregation:a!queryAggregation({
+            a!queryAggregationColumn(field:"c1",isGrouping:true),
+            a!queryAggregationColumn(field:"c0",alias:"n",aggregationFunction:"COUNT"),
+            a!queryAggregationColumn(field:"c0",alias:"high",aggregationFunction:"MAX")}),"""
+        report_groups = page(1,summary)
+        eq("group across report chunks before paging", (report_groups["totalCount"],[(x["n"],x["high"]) for x in report_groups["data"]]), (2,[(1,1),(5001,5002)]))
+        filtered = page(1,'filter:a!queryFilter("c0","<=",3),'+summary.replace('"MAX"','"SUM"'))
+        eq("filter before report SUM",[x["high"] for x in filtered["data"]],[1,5])
+        eq("late report page retains group count",page(3,summary)["totalCount"],2)
         v = page(5001)
         eq("both endpoints included and globally sorted beyond 5000", (v["totalCount"], [row["c0"] for row in v["data"]]), (5002, [5001,5002]))
         eq("oldest candidate survives query filtering", page(1, 'filter:a!queryFilter(field:"c0",operator:"=",value:1), ')["totalCount"], 1)
@@ -1890,6 +1923,7 @@ def main():
     eq("unknown user rejected", excel('a!userRecordIdentifier("no_such_user")')[0], 400)
     eq("record document folder", excel('folder(a!documentFolderForRecordType("upload-test"), "name")')[1]["value"], "Uploads Folder")
     eq("People Functions group lookup",excel('doesgroupexist(getgroupbyname("'+admins["name"]+'"))')[1]["value"],True)
+    eq("empty displayvalue uses fallback", excel('displayvalue({}, {1}, {"One"}, "Missing")')[1]["value"], "Missing")
     eq("grid displays labels in selection order", excel('displayvalue(value:{2,3,1,2},inArray:{1,2},replacement:{"Open","Closed"},default:"Deleted")')[1]["value"], ["Closed","Deleted","Open","Closed"])
     group = 'getgroupbyname("EQ Approvers")'
     members = excel(f'a!groupMembers({group})')[1]["value"]
@@ -1916,6 +1950,8 @@ def main():
         run = plugin_step(action,{"Users":'touser("plugtest")'})
         check(action+" completes",run["status"]=="completed",run)
         eq(action+" account status",excel('isuseractive("plugtest")')[1]["value"],active)
+        eq(action+" user identifier",excel('a!userRecordIdentifier("plugtest")')[0],200 if active else 400)
+        eq(action+" user record",adm("POST","/suite/api/screen",dict(kind="record",type="papillon-user",id="plugtest"))[0],200 if active else 400)
         eq(action+" inactive profile search",excel('contains(getdeactivatedusersby("username","plugtest",1),touser("plugtest"))')[1]["value"],not active)
     merged = plugin_step("MergeExcelDocuments",{"Documents":"{"+xlsx+","+xlsx+"}","Name":'"Combined"'})
     check("merge workbooks",merged["status"]=="completed",merged)
@@ -2020,14 +2056,14 @@ def main():
         return result["uuid"]
     place = fleet_type("Place",[dict(name="city",type="Text"),dict(name="bays",type="Integer")])
     garage = fleet_type("Garage",[dict(name="site",type=place),dict(name="tags",type="Text",list=True),dict(name="sites",type=place,list=True)])
-    depot = fleet_type("Depot",[dict(name="id",type="Integer",key=True),dict(name="garage",type=garage)])
+    depot = fleet_type("Depot",[dict(name="id",type="Integer",key=True),dict(name="garage",type=garage),dict(name="stops",type=place,list=True),dict(name="nums",type="Integer",list=True)])
     stores = dee("GET",S+"objects/"+ds)[1]
     c, result = dee("PUT",S+"objects/"+ds,dict(version=stores["version"],lists=dict(entities=stores["data"]["entities"]+[dict(name="depots",type=depot)])))
     assert c == 200, result
     depot_id = next(e["uuid"] for e in dee("GET",S+"objects/"+ds)[1]["data"]["entities"] if e["name"]=="depots")
     c, const = dee("POST",S+"objects",dict(kind="constant",name="FLT_DEPOTS",app=mine["uuid"],type="DataStoreEntity",value=[depot_id+"@"+ds]))
     assert c == 200, const
-    val = '{type!FLT_Depot(id: 11, garage: type!FLT_Garage(site: type!FLT_Place(city: "A_1", bays: 12), sites: {type!FLT_Place(city:"East",bays:20),type!FLT_Place(city:"West",bays:11)})), a!map(id: 12, garage: a!map(site: a!map(city: "Ax1", bays: 2))), a!map(id: 13)}'
+    val = '{type!FLT_Depot(id: 11, garage: type!FLT_Garage(site: type!FLT_Place(city: "A_1", bays: 12), sites: {type!FLT_Place(city:"East",bays:20),type!FLT_Place(city:"West",bays:11)})), a!map(id: 12, nums:{2,10}, stops:{a!map(city:"North",bays:7)}, garage: a!map(site: a!map(city: "Ax1", bays: 2))), a!map(id: 13)}'
     save = model("FLT Depots", [], [step(0,"core.0","Start",[1]), step(1,"appian.system.smart-services.write-to-data-store","Save",[2],
         params=[P_("DataStoreEntity","cons!FLT_DEPOTS"),P_("ValueToStore",val)]), step(2,"core.1","End",[])])
     eq("write nested values",started(save,{})["status"],"completed")
@@ -2049,7 +2085,15 @@ def main():
         pagingInfo:a!pagingInfo(1,1,a!sortInfo("total",false))))"""
     result = dee("POST",S+"test",dict(expression=totals))[1]["value"]
     eq("group and total scalar leaves before paging",(result["totalCount"],result["data"]),(2,[{"city":"A_1","total":12}]))
-    eq("refuse ambiguous list aggregate",dee("POST",S+"test",dict(expression=totals.replace("garage.site.bays","garage.sites.bays")))[0],400)
+    result = dee("POST",S+"test",dict(expression=totals.replace("garage.site.bays","garage.sites.bays")))[1]
+    eq("sum nested collection",result["value"]["data"],[dict(city="A_1",total=31)])
+    eq("filter and read typed top-level lists",depot_query("stops.bays","=","7")[1]["value"]["data"][0]["nums"],[2,10])
+    eq("compare primitive list numerically",depot_query("nums",">","9")[1]["value"]["identifiers"],[12])
+    eq("sum primitive list",dee("POST",S+"test",dict(expression=totals.replace("garage.site.bays","nums")))[1]["value"]["data"],[dict(city="Ax1",total=12)])
+    by_city = totals.replace("garage.site.CITY","garage.sites.city").replace("garage.site.bays","garage.sites.bays")
+    grouped = dee("POST",S+"test",dict(expression=by_city))[1]["value"]
+    eq("group and measure siblings from one list",(grouped["totalCount"],grouped["data"]),(2,[dict(city="East",total=20)]))
+    eq("refuse unrelated list expansion",dee("POST",S+"test",dict(expression=by_city.replace("garage.sites.bays","nums")))[0],400)
     eq("filter runs before paging",depot_query("garage.site.bays","in","{2,12}")[1]["value"]["totalCount"],2)
     assert sql("insert into appdata.flt_depot(id,garage) values (14,'[site=[city=Old, bays=20], tags=A; B]'),(15,'[site=[city=Unreadable, bays=bad]]')")
     # Count statements independently, including the final partial batch.
@@ -2060,9 +2104,11 @@ def main():
         begin insert into migration_updates select count(*) from changed; return null; end $$;
         create trigger count_updates after update on appdata.flt_depot
         referencing new table as changed for each statement execute function count_batch();
+        alter table appdata.flt_car drop column drivers;
         update pp_setting set value='5' where key='schema'""")
     migrated = a.cli("migrate")
     assert migrated.returncode == 0, migrated.stderr
+    eq("schema 7 adds the missing list to existing entities",sql_one("select count(*) from appdata.flt_car where drivers is null"),"1")
     summary = "appdata.flt_depot.garage converted 251, skipped 1"
     check("migration reports converted and skipped values",summary in migrated.stdout, migrated.stdout)
     check("server log warns about skipped values",any("WARN" in line and summary in line for line in a.cli("logs","server").stdout.splitlines()))
@@ -2117,7 +2163,7 @@ def main():
     save_car([fields[0], fields[3], fields[1]])
     new_car = wait_for_type()
     save_car(fields)
-    for (pid, tid), label, result in [(old_car,"old","old/3"), (new_car,"7","7/2")]:
+    for (pid, tid), label, result in [(old_car,"old","old/4"), (new_car,"7","7/3")]:
         task_form = Screen(adm, kind="task", id=tid)
         eq("task sees the field order from process start", task_form.ui["label"], label)
         eq("finish with an archived data type", task_form.send("Done")[0], 200)
@@ -2251,8 +2297,8 @@ def main():
     check("and answers clicks", c == 200 and find(r2["ui"], labelled("Total"))["value"] == 1, r2)
     eq("a screen that isn't the portal's is refused", anon("POST", PA + "/event", {"screen": "not-a-screen", "revision": 0, "id": 1, "value": None})[0], 404)
     eq("an unknown page is refused", anon("POST", PA + "/screen", {"page": "admin"})[0], 400)
-    def visitor_upload(data):
-        return anon("POST", PA+"/upload", b'--up\r\nContent-Disposition: form-data; name="file"; filename="cv.pdf"\r\n\r\n'+data+b'\r\n--up--\r\n', content_type="multipart/form-data; boundary=up", x_portal_screen=r["screen"])
+    def visitor_upload(data, screen=r["screen"], node=a):
+        return anon("POST", PA+"/upload", b'--up\r\nContent-Disposition: form-data; name="file"; filename="cv.pdf"\r\n\r\n'+data+b'\r\n--up--\r\n', content_type="multipart/form-data; boundary=up", x_portal_screen=screen, node=node)
     import http.client
     conn = http.client.HTTPConnection("127.0.0.1", a.port, timeout=5)
     conn.putrequest("POST", PA+"/%75pload")
@@ -2292,6 +2338,18 @@ def main():
     check("a checked form sends once", (c1, c2) == (200, 409) and int(after) == int(before) + 1 and processes() == after, (c1, c2, before, after, processes()))
     eq("no direct receipt download",adm("GET","/suite/api/documents/"+doc)[0],403)
     eq("no receipt version download",adm("GET","/suite/api/documents/"+doc+"/versions")[0],404)
+    # Two charged files. A rejected part and a generated receipt cost nothing.
+    eq("only accepted uploads are charged",sql_one("select sum(files) from pp_portal_upload where portal='jobs'"),"2")
+    screens = [anon("POST", PA+"/screen", {"page":"welcome"})[1]["screen"] for _ in range(2)]
+    assert sql("update pp_portal_upload set files=files+17 where ctid=(select ctid from pp_portal_upload where portal='jobs' limit 1)")
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda pair: visitor_upload(b"%PDF-1.7",*pair),zip(screens,[a,b])))
+    eq("last address slot shared across nodes",sorted(x[0] for x in results),[200,429])
+    orphan = next(files[0]["id"] for code,files in results if code==200)
+    assert sql("update pp_portal_upload set visitor='another' where portal='jobs'")
+    eq("another address has its own allowance",visitor_upload(b"%PDF-1.7",screens[0])[0],200)
+    assert sql("insert into pp_portal_upload values ('jobs','other',179,now())")
+    eq("portal limit across addresses",visitor_upload(b"%PDF-1.7",screens[1])[0],429)
     def protection(site):
         version = adm("GET", S+"objects/"+po)[1]["version"]
         return adm("PUT", S+"objects/"+po, {"version":version, "portal":{"captchaSite":site}, "captchaSecret":"test-secret" if site else ""})[0]
@@ -2312,6 +2370,11 @@ def main():
     eq("publish a second page", publish(["topic","id"]), 200)
     eq("portal page address", link_value('a!urlForPortal(portalPage: portal!Jobs.pages.job, urlParameters: a!map(topic: "A+B"), locale: "en")'), "/suite/portal/jobs/job?topic=A%2BB&locale=en")
     eq("a previous page must reload after publication", anon("POST", PA+"/event", {"screen":r["screen"], "revision":3, "refresh":True})[0], 409)
+    assert sql(f"""update pp_ui set expires=now()-interval '1 minute' where id in ('{screens[0]}','{screens[1]}','{r["screen"]}');
+        update pp_portal_upload set uploaded=now()-interval '61 minutes' where portal='jobs'""")
+    assert b.cli("restart").returncode == 0
+    check("cleanup removes abandoned files and old charges",until(lambda: sql_one(f"select count(*) from pp_document where id='{orphan}'")=="0" and sql_one("select count(*) from pp_portal_upload where portal='jobs'")=="0"))
+    eq("cleanup retains submitted files and receipt",sql_one(f"select count(*) from pp_document where portal_screen='{r['screen']}'"),"3")
     c, job = anon("POST", PA+"/screen?topic=R%26D+%2B+&id=41&secret=no", {"page":"job", "parameters":{"secret":"no"}}, node=b)
     eq("only selected URL inputs reach the interface", find(job["ui"], labelled("Job"))["value"], "R&D + 42")
     eq("fractional IDs are rejected", anon("POST", PA+"/screen?id=1.2", {"page":"job"})[0], 400)
@@ -2353,6 +2416,17 @@ def main():
     big_n = int(sql_one("select count(*) from appdata.eq_request where cost >= 1000"))
     export = f"/suite/api/records/{s_.r['record']['type']}/export?screen={s_.r['screen']}"
     check("another user cannot export that screen", ana("GET", export)[0] >= 400)
+    def custom_export(allow):
+        grid = Screen(adm,kind="preview",expression=f"""a!gridField(showExportButton:{allow},pageSize:1,
+            data:{{a!map(item:"=1+1"),a!map(item:"A&B")}},
+            columns:{{a!gridColumn(label:"Item",value:fv!row.item),a!gridColumn(label:"Hidden",showWhen:false(),value:"private")}})""")
+        assert grid.status == 200,grid.r
+        return "/suite/api/grids/export?screen="+enc(grid.r["screen"])+"&id="+enc(grid.ui["#id"])
+    grid_url = custom_export("true()")
+    eq("custom grid cannot be exported by another user",ana("GET",grid_url)[0],400)
+    eq("custom grid can disable export",adm("GET",custom_export("false()"))[0],400)
+    code, body, _ = adm.raw("GET",grid_url,node=b)
+    eq("custom grid exports visible columns across pages",(code,list(csv.reader(io.StringIO(body.decode("utf-8-sig"))))),(200,[["Item"],["'=1+1"],["A&B"]]))
     def exported():
         code, body, _ = adm.raw("GET", export, node=b)
         assert code == 200, body
@@ -2370,8 +2444,17 @@ def main():
         eq("reject an invalid replacement", adm("PUT", key, {"value":"0"})[0], 400)
         c, r = adm("GET", export, node=b)
         check("other node enforces the saved export limit", c == 400 and "export.max-rows" in str(r), r)
+        eq("workbook shares row limit",adm("GET",export+"&format=xlsx")[0],400)
         eq("restore export default", adm("DELETE", key)[0], 200)
         data = exported()
+        import xml.etree.ElementTree as ET
+        code, body, _ = adm.raw("GET", export+"&format=xlsx", node=b)
+        assert code == 200, body[:200]
+        with zipfile.ZipFile(io.BytesIO(body)) as book:
+            sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+            values = [[c.findtext(".//{*}t") or "" for c in row] for row in sheet.findall(".//{*}row")]
+            eq("workbook headers and all pages match CSV", [dict(zip(values[0],row)) for row in values[1:]], data)
+            eq("grid exports no formulas",sheet.findall(".//{*}f"),[])
         eq("export covers every page exactly once", (len(data), len({r["ID"] for r in data})), (every+31, every+31))
     finally:
         assert sql("delete from appdata.eq_request where title like 'CSV test %'")
@@ -2463,9 +2546,17 @@ def main():
     change = model("EQ Assign request", [("key", "Integer")], [step(0, "core.0", "Start", [1]),
         step(1, "internal3.write_records_to_source", "Update", [2], params=[P_("RecordType", "'recordType!EQ Request'"), P_("Records", 'a!map(id: pv!key, status: "Assigned")')]), step(2, "core.1", "End", [])])
     o = adm("GET", S + "objects/" + rt)[1]
-    act = dict(key="assign", title="Assign", target=change, context="a!map(key: rv!identifier)")
-    c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"actions": o["data"]["actions"] + [act]}}); assert c == 200, r
-    action = next(x for x in detail(adm).r["record"]["actions"] if x["target"] == change)
+    act = dict(key="assign", title="Assign", target=change, visible="rp!identifier = rv!id", context="a!map(key: rp!record.id)")
+    dynamic = dict(act,key="assignLabel",titleIsExpr=True,title='="Assign " & rv!identifier',dialogSize="LARGE")
+    create = dict(key="newAssign",list=True,title="Add assignment",target=change)
+    c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"actions": o["data"]["actions"] + [act,dynamic,create]}}); assert c == 200, r
+    action = next(x for x in detail(adm).r["record"]["actions"] if x["title"] == "Assign")
+    labeled = next(x for x in detail(adm).r["record"]["actions"] if x["title"] == f"Assign {event_id}")
+    eq("dynamic action keeps dialog size",labeled["dialogSize"],"LARGE")
+    eq("start title uses canonical record key",Screen(adm,kind="start",model=change,recordType=rt,id=str(event_id),action=labeled["uuid"]).r["title"],labeled["title"])
+    list_actions = Screen(adm,kind="recordList",type=rt).r["record"]["actions"]
+    eq("standalone list shows only list actions for model",[x["title"] for x in list_actions if x["target"]==change],["Add assignment"])
+    eq("related action needs a record",Screen(adm,kind="start",model=change,recordType=rt,action=labeled["uuid"]).status,400)
     for _ in range(2):
         x = Screen(adm, kind="start", model=change, recordType=rt, id=event_id, action=action["uuid"])
         eq("submit a record action", x.send("Start")[0], 200)
@@ -2638,6 +2729,9 @@ def main():
         return find(listing.ui,lambda v: "totalCount" in v)["totalCount"]
     eq("list search ignores case, treats wildcards literally and clears",[search_list(x) for x in [" MiNe ","%","_",""]],[1,0,0,2])
 
+    eq("filter standalone list for export",search_list("mine"),1)
+    code, body, _ = dee.raw("GET",f"/suite/api/records/{item['uuid']}/export?screen={listing.r['screen']}",node=b)
+    eq("standalone export keeps search across nodes",(code,len(list(csv.reader(io.StringIO(body.decode("utf-8-sig")))))),(200,2))
     current = dee("GET",S+"objects/"+own["uuid"])[1]
     link = dict(name="items",type="ONE_TO_MANY",target=item["uuid"],**{"from":fu(own,"id"),"to":fu(item,"ownerId")})
     c,r = dee("PUT",S+"objects/"+own["uuid"],dict(version=current["version"],lists=dict(relationships=[link])))
@@ -2647,10 +2741,37 @@ def main():
         expr = f"""a!queryRecordType(recordType:'recordType!RLS Owner',pagingInfo:a!pagingInfo(1,-1,
             a!sortInfo('recordType!RLS Owner.relationships.items.fields.title',{asc}))).identifiers"""
         eq("sort by first child in requested direction "+asc,adm("POST",S+"test",dict(expression=expr))[1].get("value"),expected)
-    for operator, expected in [("=", [1]),("<>",[2,3]),("not in",[2,3]),("not includes",[2,3]),("is null",[3])]:
+    for operator, expected in [("=", [1]),("<>",[2,3]),("not in",[2,3]),("not includes",[2,3]),("not starts with",[2,3]),("not ends with",[2,3]),("is null",[3])]:
         expr = f"""a!queryRecordType(recordType:'recordType!RLS Owner',pagingInfo:a!pagingInfo(1,-1),
             filters:a!queryFilter('recordType!RLS Owner.relationships.items.fields.title',"{operator}","mine")).identifiers"""
         eq("filter through many children "+operator,adm("POST",S+"test",dict(expression=expr))[1].get("value"),expected)
+
+    child = "'recordType!RLS Owner.relationships.items.fields.id'"
+    parent = "'recordType!RLS Owner.fields.id'"
+    measures = f"""a!queryRecordType(recordType:'recordType!RLS Owner',fields:a!aggregationFields(
+        groupings:a!grouping(field:{parent},alias:"owner"),
+        measures:{{a!measure(function:"COUNT",field:{child},alias:"n"),
+        a!measure(function:"SUM",field:{child},alias:"total"),
+        a!measure(function:"COUNT",field:{parent},alias:"parents")}}),pagingInfo:a!pagingInfo(1,-1)).data"""
+    eq("count children without duplicating parents",adm("POST",S+"test",dict(expression=measures))[1].get("value"),
+       [dict(owner=1,n=2,total=4,parents=1),dict(owner=2,n=1,total=2,parents=1),dict(owner=3,n=0,total=None,parents=1)])
+
+    grouped = measures.replace("field:"+parent+',alias:"owner"', "field:"+child+',alias:"owner"')
+    eq("group by visible child",adm("POST",S+"test",dict(expression=grouped))[1]["value"],
+       [dict(owner=i,n=1,total=i,parents=1) for i in [1,2,3]])
+    distinct = measures.replace(f'groupings:a!grouping(field:{parent},alias:"owner"),','').replace('function:"COUNT",field:'+child,'function:"DISTINCT_COUNT",field:'+child.replace(".id'",".ownerId'"))
+    eq("distinct related keys across all parents",adm("POST",S+"test",dict(expression=distinct))[1]["value"],
+       [dict(n=2,total=6,parents=3)])
+
+    current = dee("GET",S+"objects/"+item["uuid"])[1]
+    visible = """a!queryFilter(field:'recordType!RLS Item.fields.title',operator:"=",value:"mine")"""
+    c,r = dee("PUT",S+"objects/"+item["uuid"],dict(version=current["version"],lists=dict(rowSecurity=[dict(everyone=True,expr=visible)])))
+    assert c == 200,r
+    for aggregate in [measures,grouped]:
+        eq("both parent and child guards apply to measures",q(aggregate).get("value"),[dict(owner=1,n=1,total=1,parents=1)])
+    negative = """a!queryRecordType(recordType:'recordType!RLS Owner',pagingInfo:a!pagingInfo(1,-1),
+        filters:a!queryFilter('recordType!RLS Owner.relationships.items.fields.title',"not includes","other")).identifiers"""
+    eq("hidden child cannot veto a parent",q(negative).get("value"),[1])
 
     section("Provisioning with SCIM")
     SC, PO = "/suite/scim/v2", ["urn:ietf:params:scim:api:messages:2.0:PatchOp"]

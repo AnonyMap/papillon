@@ -117,11 +117,13 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
             // Load the related data the view uses along with the record
             let mut want = vec![];
             if let Ok(e) = papillon_expr::parse(v.map_or("", |v| s(v, "ui"))) { ctx.record_fields(&e, &mut want, &mut Default::default()) }
+            for action in rt.data["actions"].as_array().into_iter().flatten().filter(|a| a["list"] != true) {
+                action_fields(ctx, action, &mut want);
+            }
             want.retain(|f| matches!(f, Value::Obj(o) if o.id.starts_with(&rt.uuid)));
             let r = row(h, &rt.uuid, &src["id"], want)?.context("This record doesn't exist or you can't see it")?;
             let id = t.cols.iter().find(|c| c.key).and_then(|c| r.field(&c.name)).cloned().unwrap_or(Value::Null);
-            for d in ["rv", "rp"] { for (k, v) in [("record", r.clone()), ("identifier", id.clone()), ("id", id.clone()), ("type", Value::obj("recordType", &rt.uuid))] { env.set(d, k, v) } }
-            for (k, v) in r.fields().into_iter().flatten() { env.set("rf", k, v.clone()) }
+            record_values(&env, &rt, &r, &id);
             if let Some(v) = v { if !s(v, "visible").trim().is_empty() && !ctx.run(s(v, "visible"), &env)?.truthy() { return crate::http::deny(403, "You don't have permission to see this view") } }
             out.expr = v.map(|v| s(v, "ui").to_string()).filter(|e| !e.trim().is_empty()).unwrap_or_else(|| summary(&t));
             out.title = ctx.run(s(&rt.data, "titleExpr"), &env).map(|v| v.to_text()).ok().filter(|t| !t.is_empty()).unwrap_or_else(|| format!("{} {}", rt.name, id.to_text()));
@@ -129,6 +131,10 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
         k => bail!("Unknown screen {k}"),
     }
     Ok(out)
+}
+fn record_values(env: &Env, rt: &crate::store::Obj, r: &Value, id: &Value) {
+    for d in ["rv", "rp"] { for (k, v) in [("record", r.clone()), ("identifier", id.clone()), ("id", id.clone()), ("type", Value::obj("recordType", &rt.uuid))] { env.set(d, k, v) } }
+    for (k, v) in r.fields().into_iter().flatten() { env.set("rf", k, v.clone()) }
 }
 pub(crate) fn row(h: &PHost, rt: &str, id: &J, fields: Vec<Value>) -> Result<Option<Value>> {
     let mut f = Fields::new();
@@ -141,6 +147,15 @@ fn form_expr(f: &papillon_process::model::Form) -> String {
     if !papillon_process::model::clean(&f.expression).is_empty() { return f.expression.clone() }
     f.interface.as_ref().map(|i| format!("#\"{i}\"({})", f.inputs.iter().map(|(n, v)| format!("{n}: {v}")).collect::<Vec<_>>().join(", "))).unwrap_or_default()
 }
+fn action_fields(ctx: &Ctx, action: &J, want: &mut Vec<Value>) {
+    for key in ["context", "visible", "title"] {
+        if key == "title" && action["titleIsExpr"] != true { continue }
+        if let Ok(expr) = papillon_expr::parse(s(action,key)) {
+            ctx.record_fields(&expr, want, &mut Default::default())
+        }
+    }
+}
+
 fn start_form(h: &PHost, ctx: &Ctx, o: &crate::store::Obj, src: &J, mut out: Screen) -> Result<Screen> {
     if o.kind != "processModel" { bail!("This isn't a process model") }
     if h.can(o) < Level::Viewer { return crate::http::deny(403, format!("You don't have permission to start {}", o.name)) }
@@ -154,7 +169,15 @@ fn start_form(h: &PHost, ctx: &Ctx, o: &crate::store::Obj, src: &J, mut out: Scr
         if (act["list"] == true) != src["id"].is_null() { bail!("Choose the appropriate record for this action") }
         if act["target"] != J::String(o.uuid.clone()) { bail!("This action starts something else") }
         let e = Env::root();
-        if !src["id"].is_null() { let r = row(h, &rt.uuid, &src["id"], vec![])?.context("This record doesn't exist or you can't see it")?; e.set("rv", "record", r.clone()); e.set("rv", "identifier", Value::from_json(&src["id"])); e.set("rp", "id", Value::from_json(&src["id"])); }
+        if !src["id"].is_null() {
+            let mut want = vec![];
+            action_fields(ctx, &act, &mut want);
+            want.retain(|f| matches!(f, Value::Obj(o) if o.id.starts_with(&rt.uuid)));
+            let r = row(h, &rt.uuid, &src["id"], want)?.context("This record doesn't exist or you can't see it")?;
+            let table = records::Table::shape(&h.reg, &rt)?;
+            let id = table.cols.iter().find(|c| c.key).and_then(|c| r.field(&c.name)).context("Missing record identifier")?;
+            record_values(&e, &rt, &r, id);
+        }
         if !s(&act, "visible").is_empty() && !ctx.run(s(&act, "visible"), &e)?.truthy() { bail!("This action isn't available") }
         if !s(&act, "context").trim().is_empty() { given = ctx.run(s(&act, "context"), &e)?.fields().cloned().unwrap_or_default() }
         out.title = if act["titleIsExpr"] == true { ctx.run(s(&act, "title"), &e)?.to_text() } else { s(&act, "title").into() };
@@ -178,7 +201,7 @@ fn list_expr(o: &crate::store::Obj) -> String {
     auto_list(o)
 }
 /// Replay the list against one snapshot. Only the private copy of the paging state changes.
-pub fn export(h: &PHost, id: &str, screen_id: Option<String>) -> Result<crate::http::Resp> {
+pub fn export(h: &PHost, id: &str, screen_id: Option<String>, format: Option<String>) -> Result<crate::http::Resp> {
     h.c.borrow_mut().batch_execute("set transaction isolation level repeatable read")?;
     let rt = h.reg.get(id).filter(|o| o.kind == "recordType" && h.can(o) >= Level::Viewer).context("Record type unavailable")?;
     let ctx = if let Some(key) = screen_id {
@@ -186,33 +209,69 @@ pub fn export(h: &PHost, id: &str, screen_id: Option<String>) -> Result<crate::h
         let src: J = r.get(0);
         let mut ctx = Ctx::with_state(h, UiState::from_json(&r.get(1)));
         ctx.page_width = src["pageWidth"].as_u64();
-        if src["kind"] != "page" || record_meta(h, &ctx, &src, &screen(h, &ctx, &src)?.env)?["type"] != id {
+        if !matches!(s(&src,"kind"), "page" | "recordList") || record_meta(h, &ctx, &src, &screen(h, &ctx, &src)?.env)?["type"] != id {
             bail!("Reload this list")
         }
         ctx
     } else { Ctx::new(h) };
     let expr = list_expr(&rt);
     let env = Env::root();
-    let mut grid = ctx.run(&expr, &env)?;
+    download_grid(h, &ctx, &rt.name, format, || Ok(ctx.run(&expr, &env)?))
+}
+
+/// Re-evaluate the selected grid in private UI state. Export never advances
+/// the live page or applies a save. The caller supplies no expressions.
+pub fn export_grid(h: &PHost, screen_id: &str, id: &str, format: Option<String>) -> Result<crate::http::Resp> {
+    h.c.borrow_mut().batch_execute("set transaction isolation level repeatable read")?;
+    let row = h.c.borrow_mut().query_opt("select source,state from pp_ui where id=$1 and username=$2 and expires>now()",
+        &[&screen_id, &h.user.username])?.context("Reload this screen")?;
+    let src: J = row.get(0);
+    if !matches!(s(&src,"kind"), "preview" | "report" | "page" | "record" | "recordList") { bail!("Open a signed-in page or report") }
+    let mut ctx = Ctx::with_state(h, UiState::from_json(&row.get(1)));
+    ctx.page_width = src["pageWidth"].as_u64();
+    let scr = screen(h, &ctx, &src)?;
+    download_grid(h, &ctx, "Grid", format, || {
+        let tree = h.rendering(|| ctx.run(&scr.expr, &scr.env))?;
+        find(&tree,id).filter(|g| kind(g) == "gridField" && on(g,"showExportButton")).context("This grid is not available for export")
+    })
+}
+
+fn download_grid(h: &PHost, ctx: &Ctx, name: &str, format: Option<String>, render: impl Fn() -> Result<Value>) -> Result<crate::http::Resp> {
+    let xlsx = match format.as_deref() {
+        None | Some("csv") => false,
+        Some("xlsx") => true,
+        _ => bail!("Choose csv or xlsx"),
+    };
+    let mut grid = render()?;
+    let total = grid.field("totalCount").and_then(Value::int).filter(|n| *n >= 0).context("Missing list count")?;
     let scope = grid.field("#scope").context("Expected a record grid")?.to_text();
     let max: u64 = h.app.cfg.effective(&mut h.c.borrow_mut(), "export.max-rows")?.parse()?;
-    let mut csv = String::from("\u{feff}");
+    if total as u64 > max { bail!("This list has {total} rows, more than the {max} an export may have (export.max-rows). Filter it first") }
+    let mut headings = None;
+    let mut output = if xlsx { String::new() } else { String::from("\u{feff}") };
     let mut start = 1;
     loop {
         if grid.field("startIndex").and_then(Value::int) != Some(start) {
             ctx.ui.borrow_mut().vars.entry(scope.clone()).or_default().insert("start".into(), (Value::Int(start), 1));
-            grid = ctx.run(&expr, &env)?;
+            grid = render()?;
         }
         if grid.field("startIndex").and_then(Value::int) != Some(start) { bail!("Unable to page this list") }
         let page = view(h, &grid);
-        let n = records::csv_page(&mut csv, &page, start == 1)?;
+        let labels = page["columns"].as_array().context("Missing grid columns")?.iter().map(|c| c["label"].clone()).collect::<Vec<_>>();
+        if headings.get_or_insert_with(|| labels.clone()) != &labels || page["totalCount"] != total || grid.field("#scope").map(Value::to_text).as_deref() != Some(scope.as_str()) {
+            bail!("The grid changed during export")
+        }
+        let n = records::export_page(&mut output, &page, start == 1, xlsx)?;
         start += n;
-        let total = page["totalCount"].as_i64().context("Missing list count")?;
-        if total as u64 > max { bail!("This list has {total} rows, more than the {max} an export may have (export.max-rows). Filter it first") }
+        if start - 1 > total { bail!("Inconsistent grid count") }
         if start > total { break }
         if n == 0 { bail!("Incomplete record list") }
     }
-    Ok(crate::http::Resp::bytes("text/csv; charset=utf-8", csv.into_bytes()).file(&format!("{}.csv", rt.name)))
+    if xlsx {
+        return Ok(crate::http::Resp::bytes("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            crate::excel::grid(output)?).file(&format!("{name}.xlsx")))
+    }
+    Ok(crate::http::Resp::bytes("text/csv; charset=utf-8", output.into_bytes()).file(&format!("{name}.csv")))
 }
 fn has_filters(o: &crate::store::Obj) -> bool { o.data["filters"].as_array().is_some_and(|a| !a.is_empty()) }
 fn fields_of(o: &crate::store::Obj) -> Vec<(String, String, bool)> { o.data["fields"].as_array().into_iter().flatten().filter(|f| f["custom"] != true).map(|f| (s(f, "uuid").into(), if s(f, "label").is_empty() { s(f, "name").into() } else { s(f, "label").into() }, f["key"] == true)).collect() }
@@ -303,6 +362,10 @@ fn url_inputs(data: &J, src: &J) -> String {
             "double" | "decimal" => v.trim().parse::<f64>().ok().filter(|n| n.is_finite()).map(|n| format!("{n:?}")),
             "boolean" => match v.trim().to_lowercase().as_str() { "true" => Some("true()".into()), "false" => Some("false()".into()), _ => None },
             "date" => chrono::NaiveDate::parse_from_str(v.trim(), "%Y-%m-%d").ok().map(|d| format!("date({}, {}, {})", d.format("%Y"), d.format("%-m"), d.format("%-d"))),
+            "datetime" | "timestamp" => chrono::DateTime::parse_from_rfc3339(v.trim()).ok()
+                .map(|d| format!("todatetime({})", text(&d.to_rfc3339()))),
+            "time" => chrono::NaiveTime::parse_from_str(v.trim(), "%H:%M:%S%.f").ok()
+                .map(|t| format!("time({},{})", t.format("%H,%M,%S"), t.format("%3f"))),
             "user" | "username" => Some(format!("touser({})", text(v))),
             _ => None,
         };
@@ -560,14 +623,14 @@ fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> Result<J> {
         return Ok(json!({"views": [], "actions": []}))
     }
     let rt = match s(src, "kind") {
-        "record" => h.reg.get(s(src, "type")),
+        "record" | "recordList" => h.reg.get(s(src, "type")),
         "page" => h.reg.named_site(s(src, "site")).and_then(|o| pages(h, &o.data["pages"]).into_iter().find(|p| p["url"] == src["page"])).and_then(|p| h.reg.get(p["target"].as_str()?)),
         _ => None,
     };
     let Some(rt) = rt.filter(|o| o.kind == "recordType") else { return Ok(J::Null) };
-    let list = s(src, "kind") == "page";
+    let list = s(src, "kind") != "record";
     let show = |e: &str| e.trim().is_empty() || ctx.run(e, env).is_ok_and(|v| v.truthy());
-    let actions: Vec<J> = rt.data["actions"].as_array().into_iter().flatten().filter(|a| (a["list"] == true) == list && a["target"].as_str().and_then(|t| h.reg.get(t)).is_some_and(|o| h.can(&o) >= Level::Viewer) && show(s(a, "visible"))).map(|a| json!({ "uuid": a["uuid"], "target": a["target"], "title": if a["titleIsExpr"] == true { ctx.run(s(a, "title"), env).map(|v| v.to_text()).unwrap_or_default() } else { s(a, "title").into() } })).collect();
+    let actions: Vec<J> = rt.data["actions"].as_array().into_iter().flatten().filter(|a| (a["list"] == true) == list && a["target"].as_str().and_then(|t| h.reg.get(t)).is_some_and(|o| h.can(&o) >= Level::Viewer) && show(s(a, "visible"))).map(|a| json!({ "uuid": a["uuid"], "target": a["target"], "description": a["description"], "icon": a["icon"], "dialogSize": a["dialogSize"], "title": if a["titleIsExpr"] == true { ctx.run(s(a, "title"), env).map(|v| v.to_text()).unwrap_or_default() } else { s(a, "title").into() } })).collect();
     let views: Vec<J> = rt.data["views"].as_array().into_iter().flatten().filter(|v| !list && show(s(v, "visible"))).map(|v| { let n = s(v, "name"); json!({ "url": v["url"], "name": ctx.run(n, env).map(|x| x.to_text()).ok().filter(|x| !x.is_empty()).unwrap_or_else(|| if n.contains("SummaryViewName") { "Summary".into() } else { s(v, "url").into() }) }) }).collect();
     let history = if !list && rt.data["events"] == true {
         let id = env.get("rv", "identifier").context("Missing record identifier")?;

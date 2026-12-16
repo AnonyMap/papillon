@@ -16,6 +16,17 @@ use std::time::{Duration, Instant};
 pub struct RequestLimit(Mutex<Option<HashMap<String, (Instant, u32)>>>);
 static HITS: RequestLimit = RequestLimit::new();
 
+// Count a native IPv6 /64 together. IPv4-mapped addresses share the IPv4 bucket.
+fn visitor(ip: &str) -> String {
+    match ip.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V6(a)) => a.to_ipv4_mapped().map_or_else(|| {
+            let s = a.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+        }, |v| v.to_string()),
+        _ => ip.to_string(),
+    }
+}
+
 impl RequestLimit {
     pub const fn new() -> Self { Self(Mutex::new(None)) }
 
@@ -25,11 +36,7 @@ impl RequestLimit {
         let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let m = m.get_or_insert_with(HashMap::new);
         let now = Instant::now();
-        // One IPv6 network holds countless addresses, so count each /64 as one visitor
-        let key = match ip.parse::<std::net::IpAddr>() {
-            Ok(std::net::IpAddr::V6(a)) if a.to_ipv4_mapped().is_none() => { let s = a.segments(); format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3]) }
-            _ => ip.to_string(),
-        };
+        let key = visitor(ip);
         if m.len() > 100_000 { m.retain(|_, (t, _)| now.duration_since(*t) < Duration::from_secs(60)) }
         // Still full of recent visitors: refuse new ones rather than grow without bound
         if m.len() > 100_000 && !m.contains_key(&key) { return true }
@@ -157,10 +164,16 @@ pub fn route(app: &'static App, r: &Req, seg: &[&str]) -> Result<Resp> {
                 }
                 let count: i64 = c.query_one("select count(*) from pp_document where portal_screen=$1", &[&id])?.get(0);
                 if r.parts.is_empty() || count + r.parts.len() as i64 > 5 { bail!("Upload up to five files per form") }
-                // Every visitor together: a portal takes at most 200 files an hour, so nobody can fill the storage
-                let recent: i64 = c.query_one("select count(*) from pp_document d join pp_ui u on u.id=d.portal_screen
-                    where u.source->>'portal' = $1 and d.created_at > now() - interval '1 hour'", &[&stub])?.get(0);
-                if recent + r.parts.len() as i64 > 200 { return deny(429, "This form is receiving a lot of files. Try again later") }
+                // Serialize admission across nodes, including concurrent screens.
+                // The charge rolls back with the upload if any part fails.
+                let visitor = visitor(&r.ip);
+                let files = r.parts.len() as i32;
+                c.execute("select pg_advisory_xact_lock(7271019,hashtext($1))", &[&stub])?;
+                let usage = c.query_one("select coalesce(sum(files),0), coalesce(sum(files) filter(where visitor=$2),0)
+                    from pp_portal_upload where portal=$1 and uploaded > clock_timestamp()-interval '1 hour'", &[&stub,&visitor])?;
+                if usage.get::<_,i64>(1) + i64::from(files) > 20 { return deny(429, "Upload up to 20 files per address per hour") }
+                if usage.get::<_,i64>(0) + i64::from(files) > 200 { return deny(429, "This form is receiving a lot of files. Try again later") }
+                c.execute("insert into pp_portal_upload(portal,visitor,files) values ($1,$2,$3)", &[&stub,&visitor,&files])?;
                 let mut files = vec![];
                 for part in &r.parts {
                     let (name, ext) = visitor_file(part.file.as_deref().unwrap_or(""), &part.bytes)?;
@@ -198,6 +211,8 @@ mod tests {
     }
     #[test]
     fn each_address_gets_its_own_allowance() {
+        assert_eq!(super::visitor("::ffff:127.0.0.1"), super::visitor("127.0.0.1"));
+        assert_eq!(super::visitor("2001:db8::a"), super::visitor("2001:db8::b"));
         let ip = "test-portal-limit";
         assert!((0..3).all(|_| !super::HITS.busy(ip, 3)));
         assert!(super::HITS.busy(ip, 3));
