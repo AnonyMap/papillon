@@ -114,6 +114,8 @@ def main():
     section("Setting up a cluster")
     a, b, prod = Node("node-a", "dev"), Node("node-b", "dev"), Node("prod", "prod")
     r = a.cli("configure", "--unattended", "--set", "server.prot=1"); check("a misspelled setting is refused", r.returncode and "server.prot" in r.stderr, r)
+    a.set["procedures.query"] = "preview_note,log_note"
+    a.set["procedures.save"] = "log_note"
     b.set["integrations.allow-local"] = "true"
     b.set["tasks.email"] = "false"  # exercise the environment switch on this node
     b.set["branding.logo-requests-per-minute"] = "2"
@@ -312,6 +314,42 @@ def main():
     section("People and permissions")
     adm = Client(a, "admin", "first console pw 1"); eq("administrator signs in", adm.status, 200)
     if adm("GET", "/suite/api/home")[0] == 403: adm("POST", "/suite/api/password", {"old": "first console pw 1", "new": "second console pw 2"}); adm = Client(a, "admin", "second console pw 2")
+    section("Stored procedures")
+    assert sql("""
+        create table appdata.call_log(note text);
+        create function appdata.preview_note(note text, copies int) returns table(message text)
+            language sql stable as $$ select repeat(note,copies) $$;
+        create procedure appdata.log_note(in note text, out saved int)
+            language plpgsql as $$ begin
+                insert into appdata.call_log values(note);
+                if note='reject' then raise exception 'rejected'; end if;
+                saved := 42;
+            end $$;
+    """)
+    def routine(expr): return adm("POST", "/suite/api/studio/test", {"expression":expr})
+    query = """a!executeStoredProcedureForQuery(dataSource:"jdbc/Papillon", procedureName:"preview_note",
+        inputs:{a!storedProcedureInput("copies",2),a!storedProcedureInput(name:"note", value:"O'Brien")})"""
+    eq("function inputs bound by name", routine(query)[1]["value"]["results"], [[{"message":"O'BrienO'Brien"}]])
+    for invalid in [query.replace("preview_note","absent"), query.replace("jdbc/Papillon","other"),
+                    query.replace("copies","note"), query.replace("copies","extra"), query.replace("preview_note","log_note")]:
+        eq("invalid routine or input rejected",routine(invalid)[1]["value"]["success"],False)
+    eq("routine disabled on a different node",adm("POST","/suite/api/studio/test",{"expression":query},node=b)[1]["value"]["success"], False)
+    eq("dynamic procedure name refused",routine(query.replace('"preview_note"', '"preview" & "_note"'))[0],400)
+    save_note = """a!executeStoredProcedureOnSave(dataSource:"appdata",procedureName:"log_note",
+        inputs:a!storedProcedureInput("note",save!value),onSuccess:a!save(local!result,fv!parameters.saved),
+        onError:a!save(local!result,fv!errorMessage))"""
+    eq("procedure not run on render", routine(save_note)[0],400)
+    form = Screen(adm, kind="preview", expression=f'''a!localVariables(local!result,
+        {{a!textField(label:"Note",saveInto:{save_note}),a!textField(label:"Result",readOnly:true,value:local!result)}})''')
+    assert form.status == 200, form.r
+    eq("opening a screen does not write",sql_one("select count(*) from appdata.call_log"),"0")
+    note = "O'Brien; $1"
+    eq("execute on save",form.send("Note",note)[0],200)
+    eq("output reaches callback",find(form.ui,labelled("Result"))["value"],42)
+    eq("procedure error handled",form.send("Note","reject")[0],200)
+    eq("error reaches callback",find(form.ui,labelled("Result"))["value"],"Stored procedure execution failed")
+    eq("only the successful call persists",sql_one("select note from appdata.call_log"),note)
+    assert sql("drop procedure appdata.log_note; drop function appdata.preview_note; drop table appdata.call_log")
     import saml
     saml.exercise(adm, Client(a), TMP, eq, sql_one)
     P = {}

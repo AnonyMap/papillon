@@ -33,7 +33,7 @@ Order within a section is roughly by value.
 - [ ] Record sources using a service, batch synchronization or another system. Live expression rules can supply read-only pages
 - [ ] Other databases as data sources (MySQL, Oracle, SQL Server)
 - [ ] Filtering through lists, nested sorting and nested field selection in `a!queryEntity`
-- [ ] Stored procedures
+- [ ] Overloaded procedures, cursor results and additional parameter types beyond the [PostgreSQL subset](COMPATIBILITY.md#stored-procedures)
 
 ## Expressions
 

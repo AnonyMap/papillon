@@ -64,6 +64,28 @@ A related process may also generate or move a document into an existing runtime 
 
 **Remove group members** removes direct users or nested groups from one group. Members of a nested group stay in that group. An administrator can attach or detach a subgroup that includes administrators. This changes inherited access but leaves direct memberships and sign-in groups intact. Adding a subgroup requires an existing group that does not already contain the target. A step can remove a direct membership left by an absent account. Adding a user still requires an account. Membership rules still apply. Save `ac!Warning` for a message naming people retained by a rule, or `ac!StillMembers` for the User list. This includes rules on nested groups that remain attached. No matches give a null warning and an empty list. The process must be saved and run by an administrator. The step uses Papillon’s own ID `papillon.remove-group-members` and the `UsersAndGroups` and `Group` inputs seen in Add Members to Group exports. We have no export of the removal step to check its Appian ID or input names.
 
+## Stored procedures
+
+Publish a PostgreSQL routine in `appdata` and list its lowercase name in `custom.properties` on every node. Restart the nodes. Both settings default to empty. Use comma-separated names. Restrict the lists to routines suitable for all designers and callers of their screens. They use the Papillon database account and bypass record rules. Review permissions, side effects and any SQL inside each routine.
+
+```properties
+procedures.query=lookup_customer
+procedures.save=change_address
+```
+
+Use the literal routine name in a direct call, and supply each named input exactly once. Inputs are bound in catalog order. The data source is `jdbc/Papillon` (alias `appdata`). Query calls take stable or immutable functions only. Expect a map with `success`, `results` (one list of up to 10,000 rows inside a list), and `parameters`, or `success: false` and `error`.
+
+```text
+a!executeStoredProcedureForQuery(
+  dataSource: "jdbc/Papillon", procedureName: "lookup_customer",
+  inputs: a!storedProcedureInput(name: "customer_id", value: ri!id)
+)
+```
+
+Inside saveInto, use `a!executeStoredProcedureOnSave` with the same arguments for a function or procedure. Read function rows from `fv!resultSets` or procedure outputs from `fv!parameters` in onSuccess. An error rolls back the call before onError runs with `fv!errorMessage`. The surrounding transaction controls commit. Leave autoCommit false and use timeout values of 1 to 30 seconds.
+
+Use unique, non-variadic routines. Inputs support standard integer and floating-point types, numeric, boolean, text, varchar, date, timestamp without time zone and UUID. Procedure OUT and INOUT values support integer, bigint, boolean, text and varchar. Cursor results and independent commits are unsupported.
+
 ## Expression helpers
 
 - `a!jsonPath(value, expression)` returns JSON text. A single child keeps JSON quoting, while a wildcard or filter produces an array. Supports RFC 9535 paths through serde_json_path, with a 1 MiB input limit, 512-byte path limit and restrictions on recursive scans, unions and nesting.

@@ -730,6 +730,12 @@ impl Host for PHost<'_> {
     }
     fn service(&self, name: &str, a: &Fields) -> R<Value> {
         self.step(|| Ok(match name {
+            "executestoredprocedureforquery" | "executestoredprocedureonsave" => {
+                if !self.tx.get() { return err("A stored procedure needs a transaction") }
+                let save = name.ends_with("onsave");
+                let allowed = self.app.cfg.get(if save { "procedures.save" } else { "procedures.query" });
+                crate::procedures::execute(&mut self.c.borrow_mut(), allowed, save, a)?
+            }
             "writerecords" => one("recordsUpdated", self.write(arg(a, "records"), None)?),
             "deleterecords" => { self.delete(arg(a, "records"))?; one("recordsDeleted", arg(a, "records").clone()) }
             "writetodatastoreentity" => { let t = self.entity(arg(a, "dataStoreEntity"))?; one("storedValues", Value::list(self.store_rows(&t, arg(a, "valueToStore"))?)) }

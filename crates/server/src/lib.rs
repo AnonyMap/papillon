@@ -1,6 +1,7 @@
 //! The `papillon` command: server, operations and deployment client in one binary.
 // The sample in a browser leaves some of this unused
 #![cfg_attr(target_arch = "wasm32", allow(unused_imports, unused_variables, dead_code))]
+mod procedures;
 mod documents;
 mod office;
 mod excel;

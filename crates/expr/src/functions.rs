@@ -21,6 +21,7 @@ const NAMES: &[&str] = &[
     // information
     "isnull", "null", "true", "false", "typeof", "typename", "error", "infinity", "isinfinite", "nan", "a!defaultvalue", "a!isnullorempty", "a!isnotnullorempty", "a!keys", "a!listtype", "not", "a!map",
     // maths
+    "a!executestoredprocedureforquery", "a!executestoredprocedureonsave",
     "supervisor", "multinomial", "isnegativeinfinity", "ispositiveinfinity",
     "a!jsonpath", "a!ispagewidth", "a!isnativemobile", "a!distancebetween", "gcd", "lcm", "factdouble", "sqrtpi",
     "xpathdocument", "a!userrecordidentifier", "a!documentfolderforrecordtype",
@@ -530,13 +531,13 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
 }
 
 /// Runs a smart service, then whichever of onSuccess and onError applies.
-fn service(ctx: &Ctx, name: &str, named: Fields, env: &Env) -> Result<Value> {
+pub(crate) fn service(ctx: &Ctx, name: &str, named: Fields, env: &Env) -> Result<Value> {
     let hook = |k: &str| named.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).and_then(|(_, v)| if let Value::Func(c) = v { if let Closure::Lazy(e, en) = &**c { return Some((e.clone(), en.clone())) } None } else { None });
     let args: Fields = named.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("onSuccess") && !k.eq_ignore_ascii_case("onError")).map(|(k, v)| (k.clone(), v.clone())).collect();
     let _ = env;
     match ctx.host.service(name, &args) {
         Ok(v) => { if let Some((e, en)) = hook("onSuccess") { let en = en.child(""); if let Some(f) = v.fields() { for (k, x) in f { en.set("fv", k, x.clone()) } } if returns_value(&e) { return ctx.eval(&e, &en) } ctx.exec_saves(&e, &en, &v)? } Ok(v) }
-        Err(x) => { if let Some((e, en)) = hook("onError") { let en = en.child(""); en.set("fv", "error", Value::map([("message".to_string(), Value::text(&x.message))].into_iter().collect())); if returns_value(&e) { return ctx.eval(&e, &en) } ctx.exec_saves(&e, &en, &Value::Null)?; return Ok(Value::Null) } Err(x) }
+        Err(x) => { if let Some((e, en)) = hook("onError") { let en = en.child(""); en.set("fv", "errorMessage", Value::text(&x.message)); en.set("fv", "error", Value::map([("message".to_string(), Value::text(&x.message))].into_iter().collect())); if returns_value(&e) { return ctx.eval(&e, &en) } ctx.exec_saves(&e, &en, &Value::Null)?; return Ok(Value::Null) } Err(x) }
     }
 }
 /// In a Web API, onSuccess produces the response instead of saving.
