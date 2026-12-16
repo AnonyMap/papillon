@@ -150,6 +150,8 @@ All state is in PostgreSQL, so any node can answer any request and you can lose 
 |---|---|
 | [EVALUATE](docs/EVALUATE.md) | A guided tour, for users, designers and operators |
 | [OPERATIONS](docs/OPERATIONS.md) | Install, configure, cluster, upgrade, back up, monitor, deploy |
+| [SSO](docs/SSO.md) | Single sign-on, provisioning and roles from your identity provider |
+| [ICAM](docs/ICAM.md) | DAF and DoD ICAM: CAC sign-in, automated provisioning, the sign-in notice |
 | [COMPATIBILITY](docs/COMPATIBILITY.md) | What works with Appian packages, how we know, and what we assumed |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | How it works inside |
 | [TODO](docs/TODO.md) | What is missing |
