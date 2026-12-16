@@ -26,7 +26,7 @@ with sync_playwright() as p:
     visitor.goto(URL + "/suite/portal/fund")
     expect(visitor.get_by_role("heading", name="Make room for each other.")).to_be_visible()
     assert visitor.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    expect(visitor.locator(".portal-root")).to_have_css("font-family", re.compile("^serif"))
+    expect(visitor.locator(".portal-root")).to_have_css("font-family", re.compile("^Georgia"))
     shot(visitor, "grant-phone")
     visitor.get_by_role("link", name="Start a proposal").click()
     expect(visitor.get_by_label("Project name")).to_be_visible()
@@ -37,7 +37,12 @@ with sync_playwright() as p:
     expect(val.locator(".kpi svg")).to_have_count(3)
     expect(val.locator('svg rect[fill="#24735E"]').first).to_be_visible()
     expect(val.get_by_text("Materials: 25,200")).to_be_visible()
-    shot(val, "grants")
+    trend = val.locator("svg.area")
+    assert re.findall(r": (\d+)", trend.get_attribute("aria-label")) == ["1","2","1","3","1","0"]
+    expect(val.locator("svg.bar")).to_have_attribute("aria-label", re.compile("Eastbank: 9600"))
+    expect(val.locator("tbody tr").first).to_contain_text("Dancing on clay")
+    expect(val.locator("tbody tr").first.locator(".tag")).to_have_text("Declined")
+    if OUT: val.screenshot(path=f"{OUT}/grants.png", full_page=True)
     jo, lou = person("jo"), person("lou")
 
     def propose(title):
@@ -45,6 +50,7 @@ with sync_playwright() as p:
         for field, value in [("Project name", title), ("Organization", "Garden club"), ("Who benefits", "Open to all"),
                              ("Materials", "600"), ("Labor", "9401")]:
             visitor.get_by_label(field).fill(value)
+        visitor.get_by_label("Neighborhood").select_option(label="Canal")
         visitor.keyboard.press("Tab")
         send = visitor.get_by_role("button", name="Send proposal")
         expect(send).to_be_disabled()
@@ -93,6 +99,9 @@ with sync_playwright() as p:
     expect(val.get_by_role("row").filter(has_text=declined)).to_contain_text("Declined")
     val.goto(desk + "overview")
     expect(val.locator(".kpi")).to_have_text(["10", "6", "60%"])
+    expect(val.locator("tbody tr").first).to_contain_text(declined)
+    expect(val.locator("svg.bar")).to_have_attribute("aria-label", re.compile("Canal: 8800"))
+    expect(trend).to_have_attribute("aria-label", re.compile(": 2$"))
     expect(val.get_by_text("All caught up.", exact=False)).to_be_visible()
     # A paper application at the ceiling can reach the board and still be declined.
     paper = "Market " + TAG

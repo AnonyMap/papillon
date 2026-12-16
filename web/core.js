@@ -222,7 +222,7 @@ export function brand(s = {}) {
   const p = s.cssProfile;
   for (const key of ['font', 'size', 'headingWeight', 'labelWeight', 'headingColor', 'labelColor', 'helpColor', 'linkColor']) {
     if (!p?.[key]) continue;
-    vars['--profile-' + key] = p[key];
+    vars['--profile-' + key] = key === 'font' && p.font === 'Georgia' ? 'Georgia, Cambria, "Liberation Serif", serif' : p[key];
     classes.push('pf-' + key);
   }
   return { vars, cls: classes.join(' '), hex, dark };

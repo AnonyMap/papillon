@@ -68,7 +68,7 @@ fn sample(a: &'static App) -> Result<()> {
                 let xml = papillon_package::new::portal(&row.get::<_, String>(0), "Common Ground Fund", "", &portal)?;
                 store::save_xml(&mut *c, &row.get::<_, String>(1), &xml, "admin", Some(row.get(3)))?;
                 let profiles = json!({"revision":1, "default":"", "profiles":[
-                    {"name":"Ground Editorial", "font":"serif", "size":"18px", "headingWeight":"700"},
+                    {"name":"Ground Editorial", "font":"Georgia", "size":"18px", "headingWeight":"700"},
                     {"name":"Ground Office", "font":"system-ui", "size":"16px", "headingWeight":"700"}
                 ]});
                 c.execute("insert into pp_setting(key,value) values('css-profiles',$1) on conflict do nothing", &[&profiles])?;

@@ -347,3 +347,11 @@ main.portal:has(> .screen > .header-page:only-child, > .screen > .form > .full-h
 .cards.card-group { grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--card-width, 230px)), 1fr)); }
 .box > summary { cursor: pointer; font-size: 1.15rem; font-weight: 650; }
 .kpi .icon { margin-inline-end: .4em; vertical-align: -.08em; }
+
+.chart:has(> .pie) { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 12px; }
+.chart:has(> .pie) figcaption { display: grid; gap: 12px; overflow-wrap: anywhere; }
+.site-body:has(> main > div > .screen > .header-page:only-child),
+.site-body > main:has(> div > .screen > .header-page:only-child),
+.site-body > main > div:has(> .screen > .header-page:only-child),
+.site-body > main > div > .screen:has(> .header-page:only-child) { display: grid; grid-template-columns: minmax(0, 1fr); }
+.site-body > main:has(> div > .screen > .header-page:only-child) { max-width: none; margin: 0; }

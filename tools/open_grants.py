@@ -15,7 +15,7 @@ def api(path, data=None):
 
 
 styles = api("admin/css-profiles")
-for profile in [dict(name="Ground Editorial", font="serif", size="18px", headingWeight="700"),
+for profile in [dict(name="Ground Editorial", font="Georgia", size="18px", headingWeight="700"),
                 dict(name="Ground Office", font="system-ui", size="16px", headingWeight="700")]:
     if not any(p["name"].lower() == profile["name"].lower() for p in styles["profiles"]):
         styles["profiles"].append(profile)
