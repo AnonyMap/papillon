@@ -229,6 +229,40 @@ impl<'a> PHost<'a> {
         Ok(format!("{}/suite/{route}/{}{sep}{}", base.trim_end_matches('/'), url_encode(o.data["urlStub"].as_str().unwrap_or("")), url_encode(stub)))
     }
 
+    /// A user context includes shared assignments the selected people could see.
+    /// A group context selects assignments to the group, never its members' private work.
+    fn task_context(&self, a: &Fields, processes: bool) -> R<(Vec<String>, Vec<String>)> {
+        let ids = |key: &str| arg(a, key).items().iter().map(oid).collect::<Vec<_>>();
+        let users = ids("contextUsers");
+        let groups = ids("contextGroups");
+        if users.is_empty() && groups.is_empty() {
+            return Ok((vec![self.user.username.clone()], self.user.groups.iter().cloned().collect()))
+        }
+        if processes { return err("contextUsers and contextGroups require a task report") }
+
+        // Resolve every requested person and group before reading any tasks.
+        // Use the current supervisor, nested groups and profile rules. A mixed
+        // request fails as a whole if even one target is outside the team.
+        let row = self.c.borrow_mut().query_one("with recursive
+            requested(name) as (select distinct lower(n) from unnest($1::text[]) n),
+            people(name,selected) as (
+                select lower(username), lower(username) in (select name from requested)
+                from pp_user where active and (case when $3 then lower(username) in (select name from requested)
+                    else supervisor=$4 and username<>$4 end)),
+            membership(grp,selected) as (
+                select m.grp,p.selected from pp_members m join people p on not m.is_group and lower(m.member)=p.name
+                union select m.grp,g.selected from pp_group_member m join membership g on m.is_group and m.member=g.grp)
+            select not exists (select name from requested except select name from people),
+                not exists (select unnest($2::text[]) except select uuid from pp_object where kind='group'
+                    and not deleted and ($3 or uuid in (select grp from membership))),
+                array(select unnest($2::text[]) union select grp from membership where selected)",
+            &[&users, &groups, &self.user.admin(), &self.user.username]).map_err(records::db)?;
+        if !row.get::<_, bool>(0) || !row.get::<_, bool>(1) {
+            return err("Choose active direct reports or groups they belong to. Only administrators can report on other teams")
+        }
+        Ok((users, row.get(2)))
+    }
+
     /// One row per visible task or process, with the report columns as c0, c1 and so on.
     fn process_report(&self, a: &Fields) -> R<QueryResult> {
         let rid = match arg(a, "report") { Value::Obj(o) => o.id.clone(), v => v.to_text() };
@@ -236,8 +270,8 @@ impl<'a> PHost<'a> {
         if level(&self.reg, &self.user, &o) < Level::Viewer { return err(format!("You don't have permission to see {}", o.name)) }
         let open = o.data["openOnly"] != false;
         let models: Vec<String> = arg(a, "contextProcessModels").items().iter().map(|m| match m { Value::Obj(x) => x.id.clone(), v => v.to_text() }).filter(|m| !m.is_empty()).collect();
-        let groups: Vec<String> = self.user.groups.iter().cloned().collect();
         let processes = o.data["processes"] == true;
+        let (users, groups) = self.task_context(a, processes)?;
         let cols: Vec<(i64, String)> = o.data["columns"].as_array().into_iter().flatten().map(|c| (c["id"].as_i64().unwrap_or(0), c["expr"].as_str().unwrap_or("").to_string())).collect();
         let ctx = papillon_expr::Ctx::new(self);
         let at = |t: chrono::DateTime<chrono::Utc>| Value::DateTime(t.naive_utc());
@@ -271,16 +305,18 @@ impl<'a> PHost<'a> {
                     and ($8::timestamptz is null or p.ended_at >= $8) and ($9::timestamptz is null or p.ended_at < $9)
                     order by p.id desc limit 512", &[&self.user.admin(), &self.user.username, &!open, &models, &before, &sf, &st, &cf, &ct])
             } else {
-                self.c.borrow_mut().query("select p.id,p.name,p.initiator,p.started_at,p.model,p.pvs,p.status,p.ended_at,
+                self.c.borrow_mut().query("with targets as (select lower(n) as name from unnest($1::text[]) n)
+                select p.id,p.name,p.initiator,p.started_at,p.model,p.pvs,p.status,p.ended_at,
                 t.id,t.name,t.status,t.created_at,t.deadline,t.owner,t.completed_at,
                 (select coalesce(array_agg(x.kind||':'||x.id), '{}') from pp_task_assignee x where x.task=t.id)
                 from pp_task t join pp_process p on p.id=t.process
                 where ($3 or t.status in ('assigned','accepted')) and (cardinality($4::text[]) = 0 or p.model = any($4))
-                and (lower(t.owner)=lower($1) or exists (select 1 from pp_task_assignee x where x.task=t.id and ((x.kind='user' and lower(x.id)=lower($1)) or (x.kind='group' and x.id=any($2)))))
+                and (lower(t.owner) in (select name from targets) or exists (select 1 from pp_task_assignee x where x.task=t.id
+                    and ((x.kind='user' and lower(x.id) in (select name from targets)) or (x.kind='group' and x.id=any($2)))))
                     and ($5::bigint is null or t.id < $5)
                     and ($6::timestamptz is null or t.created_at >= $6) and ($7::timestamptz is null or t.created_at < $7)
                     and ($8::timestamptz is null or t.completed_at >= $8) and ($9::timestamptz is null or t.completed_at < $9)
-                    order by t.id desc limit 512", &[&self.user.username, &groups, &!open, &models, &before, &sf, &st, &cf, &ct])
+                    order by t.id desc limit 512", &[&users, &groups, &!open, &models, &before, &sf, &st, &cf, &ct])
             }.map_err(records::db)?;
             before = rows.last().map(|last| last.get(if processes { 0 } else { 8 }));
             let mut chunk = Vec::with_capacity(rows.len());

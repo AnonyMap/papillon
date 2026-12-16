@@ -740,6 +740,41 @@ def main():
     check("only theirs", all(x["c0"] != "Approve" for x in (q("") .get("data") or [])), q(""))
     eq("and filters on columns", q('filter: a!queryFilter(field: "c0", operator: "=", value: "Nothing like it"), ').get("totalCount"), 0)
 
+    # Test the assignment union against a private task and a shared queue.
+    group_api = "/suite/api/admin/groups/"
+    team, other_team = [adm("POST", S+"objects", {"kind":"group", "name":n})[1]["uuid"] for n in ("Review team", "Other team")]
+    assert adm("POST", group_api+team+"/members", {"id":"ben"})[0] == 200
+    review_pid = int(sql_one(f"select id from pp_process where model='{rv}'"))
+    assert sql(f"""with t as (insert into pp_task(process,token,node,name,inputs)
+        values ({review_pid},1,1,'Private review','{{}}'), ({review_pid},2,1,'Team review','{{}}')
+        returning id,name)
+        insert into pp_task_assignee select id,case when name='Team review' then 'group' else 'user' end,
+        case when name='Team review' then '{team}' else 'ben' end from t""")
+    def tasks_for(client, context):
+        return client("POST", S+"test", {"expression":f'a!queryProcessAnalytics(report:"{rep}", contextProcessModels: "{rv}", {context})'}, node=b)
+    def names_for(client, context):
+        c, out = tasks_for(client, context)
+        assert c == 200, out
+        return sorted(row["c0"] for row in out["value"]["data"])
+    user_ctx, group_ctx = 'contextUsers:"BEN"', f'contextGroups:"{team}"'
+    supervisor = "/suite/api/admin/users/ben"
+    try:
+        eq("designer cannot select a colleague", tasks_for(dee, user_ctx)[0], 400)
+        eq("designer cannot select a queue", tasks_for(dee, group_ctx)[0], 400)
+        eq("administrator sees the selected user's shared and private tasks", names_for(adm, user_ctx), ["Private review", "Team review"])
+        eq("group alone has no private tasks", names_for(adm, group_ctx), ["Team review"])
+        assert adm("PUT", supervisor, {"supervisor":"dee"})[0] == 200
+        eq("direct supervisor can select a report", names_for(dee, user_ctx), ["Private review", "Team review"])
+        eq("supervisor can see the shared queue", names_for(dee, group_ctx), ["Team review"])
+        eq("context union counts each task once", names_for(dee, user_ctx+", "+group_ctx), ["Private review", "Team review"])
+        eq("one unrelated user rejects the request", tasks_for(dee, 'contextUsers:{"ben","ana"}')[0], 400)
+        eq("supervisor cannot see another queue", tasks_for(dee, f'contextGroups:"{other_team}"')[0], 400)
+        eq("default still selects the supervisor's own tasks", names_for(dee, 'contextUsers:{}'), ["Review it"])
+    finally:
+        assert adm("PUT", supervisor, {"supervisor":""})[0] == 200
+        assert sql(f"delete from pp_task where process={review_pid} and name in ('Team review','Private review')")
+    eq("previous supervisor loses access immediately", tasks_for(dee, user_ctx)[0], 400)
+
     def save_report(settings):
         ver = dee("GET", S+"objects/"+rep)[1]["version"]
         return dee("PUT", S+"objects/"+rep, {"version":ver, "report":settings})[0]
@@ -749,6 +784,7 @@ def main():
     eq("query cannot widen a saved task filter", q('filter: a!queryFilter(field:"c1",operator:"<>",value:"EQ Review"), ')["totalCount"], 0)
     pcols = [cols[1], cols[2], dict(cols[3], expr="pp!id", name="ID")]
     eq("switch to processes and keep filters", save_report({"columns":pcols, "processes":True}), 200)
+    eq("task contexts cannot broaden process reports", tasks_for(adm, user_ctx)[0], 400)
     eq("task assignee cannot read another initiator's process", q("")["totalCount"], 0)
     report = lambda: adm("POST", S+"test", {"expression":f'a!queryProcessAnalytics(report: "{rep}")'}, node=b)[1]["value"]
     result = report()
