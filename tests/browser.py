@@ -51,6 +51,17 @@ with sync_playwright() as p:
     assert any(row["Title"] == title and row["Status"] == "Approved" for row in data), data
     done("the Requests list downloads as CSV")
 
+    for enabled in (True, False):
+        ben.locator("details.menu summary").first.click()
+        ben.get_by_role("button", name="Task emails").click()
+        preference = ben.get_by_label("Email me when I get a task")
+        expect(preference).to_be_checked(checked=enabled)
+        preference.click()
+        ben.get_by_role("dialog").get_by_role("button", name="Save").click()
+        expect(ben.get_by_role("dialog")).to_have_count(0)
+        ben.reload()
+    done("the task email preference survives a reload")
+
     phone = person("ana", width=390, height=844); phone.get_by_role("link", name="Equipment").click(); expect(phone.locator("table")).to_be_visible()
     assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"), "the page is wider than a phone"; shot(phone, "phone"); done("it fits a phone")
 

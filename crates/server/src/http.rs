@@ -124,6 +124,12 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             }
             Ok(Resp::json(json!({ "ok": true, "redirect": away })).with("set-cookie", "papillon_session=; Path=/suite; Max-Age=0"))
         }
+        ("GET", ["task-email"]) => Ok(Resp::json(json!({"enabled":app.pool.get()?.query_one("select task_email from pp_user where username=$1", &[&u.username])?.get::<_, bool>(0)}))),
+        ("POST", ["task-email"]) => {
+            let enabled = r.json()?["enabled"].as_bool().context("Choose whether to receive task emails")?;
+            app.pool.get()?.execute("update pp_user set task_email=$1 where username=$2", &[&enabled, &u.username])?;
+            ok()
+        }
         ("POST", ["locale"]) => {
             let j = r.json()?;
             let Some(locale) = j["locale"].as_str() else { return deny(400, "Expected a locale") };

@@ -71,6 +71,8 @@ create table if not exists pp_scim_token (hash text primary key, name text not n
 create table if not exists pp_presence (uuid text not null, username text not null, editing boolean not null default false, seen timestamptz not null default now(), primary key (uuid, username));
 -- Who made a tag: only they and administrators change it
 alter table pp_tag add column if not exists created_by text;
+alter table pp_user add column if not exists task_email boolean not null default true;
+alter table pp_task add column if not exists notify boolean not null default true;
 alter table pp_task add column if not exists return_groups text[] not null default '{}';
 alter table pp_task add column if not exists deadline timestamptz;
 -- News: entries that processes post to feeds, and people's comments on them

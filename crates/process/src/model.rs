@@ -66,10 +66,13 @@ pub struct Node {
     pub assignees: Vec<Assignee>, pub form: Option<Form>, pub sub: Option<Sub>, pub multi: Option<Multi>,
     pub timers: Vec<Timer>, pub conditions: Vec<String>, pub exceptions: Vec<Timer>, pub terminate: bool,
     /// Email the assignees when the task is created
+    #[serde(default = "notify_default")]
     pub notify: bool,
     /// Which lane the step is in, and whether its own assignees win over the lane's
     pub lane: Option<i64>, pub own_assignees: bool, pub deadline: Option<Deadline>, pub escalations: Vec<Escalation>,
 }
+
+fn notify_default() -> bool { true }
 
 /// Friendly names for node types, shown in the modeler palette.
 pub fn kind_label(k: &str) -> &str {
@@ -159,7 +162,7 @@ fn node(n: X) -> Node {
     }
     if let Some(s) = n.path(&["multiple-instance", "spawning", "instances"]) { o.multi = Some(Multi { kind: s.attr("id").and_then(|v| v.parse().ok()).unwrap_or(0), expr: s.txt("expression") }).filter(|m| !m.expr.trim().is_empty()); }
     o.assignees = assignees_of(n.child("assignments"));
-    o.notify = n.txt("notify") == "true";
+    o.notify = n.txt("notify") != "false";
     o.lane = n.txt("lane").trim().parse().ok();
     o.own_assignees = n.txt("overrideLaneAssignment") == "true";
     if let Some(d) = n.child("deadline").filter(|d| d.txt("enabled") == "true") {
@@ -312,7 +315,7 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
         if !same(&n.exceptions, &o.exceptions) { if let Some(c) = x.child("exception-flow") { e.content(c, exception_xml(n)) } }
         if !same(&n.escalations, &o.escalations) { if let Some(c) = x.child("escalations") { e.content(c, escalations_xml(n)) } }
         if n.deadline != o.deadline { if let Some(c) = x.child("deadline") { e.content(c, deadline_xml(&n.deadline)) } }
-        if n.notify != o.notify { if let Some(c) = x.child("notify") { e.text(c, &n.notify.to_string()) } }
+        if n.notify != o.notify { if let Some(c) = x.child("notify") { e.text(c, &n.notify.to_string()) } else if let Some(c) = x.child("ac") { e.insert(c.range().start, format!("<notify>{}</notify>", n.notify)) } }
         if n.lane != o.lane { if let Some(c) = x.child("lane") { e.text(c, &n.lane.map(|l| l.to_string()).unwrap_or_default()) } }
         if n.own_assignees != o.own_assignees { if let Some(c) = x.child("overrideLaneAssignment") { e.text(c, &n.own_assignees.to_string()) } }
         if !same(&n.multi, &o.multi) { if let Some(c) = x.child("multiple-instance") { e.content(c, n.multi.as_ref().map(multi_xml).unwrap_or_default()) } }

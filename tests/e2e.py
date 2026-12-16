@@ -110,6 +110,7 @@ def main():
     section("Setting up a cluster")
     a, b, prod = Node("node-a", "dev"), Node("node-b", "dev"), Node("prod", "prod")
     r = a.cli("configure", "--unattended", "--set", "server.prot=1"); check("a misspelled setting is refused", r.returncode and "server.prot" in r.stderr, r)
+    b.set["tasks.email"] = "false"  # exercise the environment switch on this node
     b.set["upload.max-mb"] = "1"
     for n in (a, b, prod):
         if n is b: n.set["secret.key"] = re.search(r"secret\.key=(.+)", (a.home / "conf/passwords.properties").read_text())[1]
@@ -418,6 +419,24 @@ def main():
     assert adm("PUT", S + "objects/" + pk, {"version": o["version"], "model": m})[0] == 200
     x = Screen(adm, kind="start", model=pk); x.send("Pick", 2)
     eq("a start form shows what was just saved into its variables", (find(x.ui, labelled("Pick"))["value"], find(x.ui, labelled("Twice"))["value"]), (20, 40))
+
+    section("Task email preferences")
+    mid = adm("POST", S+"objects", {"kind":"processModel", "name":"EQ Group Mail", "app":app})[1]["uuid"]
+    obj = adm("GET", S+"objects/"+mid)[1]
+    obj["model"]["nodes"] = [step(0, "core.0", "Start", [1]), step(1, "internal.17", "Group mail", [2],
+        assignees=[{"kind":"group","value":groups["EQ Approvers"]}, {"kind":"user","value":"ben"}]), step(2, "core.1", "End", [])]
+    assert adm("PUT", S+"objects/"+mid, {"version":obj["version"], "model":obj["model"]})[0] == 200
+    def group_mail(node, addresses):
+        assert Screen(adm, kind="start", model=mid).send("Start", node=node)[0] == 200
+        task = next(t for t in ben("GET", "/suite/api/tasks")[1] if t["name"] == "Group mail")
+        mail = [x["to"] for x in adm("GET", "/suite/api/admin/outbox")[1] if x["subject"] == "New task: Group mail" and x["body"].endswith(f"/suite/tasks/{task['id']}")]
+        eq("one private notification per eligible person", sorted(mail), addresses)
+        assert Screen(ben, kind="task", id=task["id"]).send("Done")[0] == 200
+    group_mail(a, ["ben@example.com", "zed@example.com"])
+    assert ben("POST", "/suite/api/task-email", {"enabled":False})[0] == 200
+    group_mail(a, ["zed@example.com"])
+    assert ben("POST", "/suite/api/task-email", {"enabled":True})[0] == 200
+    group_mail(b, [])
 
     section("Task time limits")
     c, r = adm("POST", "/suite/api/studio/objects", {"kind": "processModel", "name": "EQ Approval With Limits", "app": app}); assert c == 200, r
@@ -822,7 +841,7 @@ def main():
     eq("a revoked token stops working", idp("GET", SC + "/Users")[0], 401)
     os.kill(a.pid(), signal.SIGKILL); bkey = Client(b, key=dk)
     eq("node b still serves after node a is killed", ana("GET", "/suite/api/home", node=b)[0], 200)
-    mail = until(lambda: bkey("GET", "/suite/api/admin/outbox")[1], 40); check("node b runs node a's timer and the email is held", mail and mail[0]["to"] == "ana@example.com" and mail[0]["subject"] == "Reminder 2", mail)
+    mail = until(lambda: [x for x in bkey("GET", "/suite/api/admin/outbox")[1] if x["subject"] == "Reminder 2" and x["status"] == "held"], 40); check("node b runs node a's timer and the email is held", mail and mail[0]["to"] == "ana@example.com" and mail[0]["subject"] == "Reminder 2", mail)
     down = until(lambda: [n["name"] for n in bkey("GET", "/suite/api/admin/overview")[1]["nodes"] if not n["up"]], 45); eq("node a is reported down", down, ["node-a"])
     r = a.cli("start"); check("node a comes back after a crash", r.returncode == 0, r)
 

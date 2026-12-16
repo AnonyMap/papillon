@@ -33,6 +33,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("upload.max-mb", "75", "Largest upload"),
     ("records.allow-unenforced-row-security", "false", "Papillon can't apply imported record-level security rules yet, so those records are hidden from everyone but administrators. true shows them to everyone who can see the record type"),
     ("integrations.allow-local", "false", "Let integrations call this machine, private networks and cloud metadata addresses"),
+    ("tasks.email", "true", "Email active assignees when they receive a task"),
     ("smtp.host", "", "Mail server. Empty keeps emails in the outbox without sending them"),
     ("smtp.port", "587", "Mail server port"),
     ("smtp.user", "", "Mail server user"),

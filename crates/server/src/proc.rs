@@ -107,6 +107,8 @@ pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
         c.execute("insert into pp_task_assignee values ($1,'user',$2)", &[&id, &owner])?;
         c.execute("update pp_task set owner=$2,status='accepted' where id=$1", &[&id, &owner])?;
     }
+    drop(c);
+    if action != "accept" { h.assignment_mail(id, &t.name)?; }
     Ok(())
 }
 pub fn complete(h: &PHost, t: &Task, ac: Fields) -> Result<()> {
