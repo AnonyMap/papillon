@@ -1,12 +1,12 @@
 // Designer's own pages: applications, Explore, Build, Packages, Deploy, Monitor, and application settings.
-import { fill, h, api, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, confirmBox, upgradeButton, session, popMenu } from './core.js';
+import { timeZone, fill, h, api, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, confirmBox, upgradeButton, session, popMenu } from './core.js';
 import { KIND, MAKE, enc, objects, kindIcon, canCopy, pathOf, openObj, objLink, frame, createBox, duplicateBox, importBox, removeBox, usesBox, propertiesBox, securityBox, versionsBox, tagChooser } from './studio.js';
 import { forgetNames } from './expr.js';
 
 const admin = () => session.user.role === 'admin', label = k => KIND[k] || k, download = p => { location.href = '/suite/api/studio/' + p; };
 const tool = (i, l, f, p = {}) => h('button', { type: 'button', class: 'btn sq', title: l, 'aria-label': l, onclick: act(f), ...p }, icon(i));
 const drop = (l, f, p = {}) => h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'menu', onclick: f, ...p }, l, icon('chevron-down'));
-const when = t => t ? new Date(t).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : '–';
+const when = t => t ? new Date(t).toLocaleString(undefined, { timeZone: timeZone(), dateStyle: 'short', timeStyle: 'short' }) : '–';
 const title = t => h('h1', {}, t), many = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 /** A page heading inside the workspace, with buttons on its right. */
 const banner = (t, hint, ...b) => h('div', { class: 'dz-banner' }, h('div', { class: 'grow' }, h('div', { class: 'row tight-wrap' }, t), hint && h('p', {}, hint)), b);
@@ -196,7 +196,7 @@ export async function monitor(app) {
         table(['Name', 'Calls', 'Average', 'Slowest'], rows.map(x => [x.uuid ? objLink(x, id) : x.name, x.calls, ms(x.mean), ms(x.max)]), 'No measurements yet.'));
       fill(box, h('section', { class: 'block' }, h('h2', {}, 'Average response time'),
         h('p', { class: 'muted' }, 'All requests on this server since restart, up to six hours. The last hour is in progress.'),
-        hours.map(x => h('div', { class: 'row' }, h('time', {}, new Date(x.hour * 3600000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })),
+        hours.map(x => h('div', { class: 'row' }, h('time', {}, new Date(x.hour * 3600000).toLocaleTimeString([], { timeZone: timeZone(), hour: '2-digit', minute: '2-digit' })),
           h('div', { class: 'grow' }, h('div', { style: { width: (100 * x.mean / max) + '%', background: 'var(--accent, #2874ba)', height: '14px' } })),
           h('span', {}, x.calls ? ms(x.mean) + ' · ' + x.calls + ' requests' : 'No requests')))),
         ranked('Slowest routes', routes), ranked('Slowest expressions and interfaces', rules));

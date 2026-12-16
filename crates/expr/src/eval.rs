@@ -132,6 +132,7 @@ pub trait Host {
         Ok((vec![Value::obj("user", user)], vec![]))
     }
     fn user(&self) -> String { "system".into() }
+    fn zone(&self) -> &str { "GMT" }
     fn now(&self) -> chrono::NaiveDateTime { chrono::Utc::now().naive_utc() }
     fn decision(&self, _id: &str) -> bool { false }
 }

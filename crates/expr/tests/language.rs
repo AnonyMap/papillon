@@ -193,3 +193,13 @@ fn saving_into_a_field_of_an_empty_record_input_makes_that_record() {
     assert_eq!(find(&v, "Name").unwrap().field("value").unwrap().to_text(), "Ann");
     assert!(find(&v, "Id").unwrap().field("value").is_none_or(|x| x.is_null()));
 }
+
+#[test]
+fn time_zones() {
+    is(r#"offsetFromGMT(date(2025,1,1),"America/New_York")"#, "-300");
+    is(r#"offsetFromGMT(date(2025,7,1),"America/New_York")"#, "-240");
+    is(r#"hour(gmt(datetime(2025,11,2,1,30),"America/New_York"))"#, "5");
+    fails(r#"gmt(datetime(2025,3,9,2,30),"America/New_York")"#, "does not exist");
+    is(r#"minute(local(datetime(2025,1,1),"GMT+05:45"))"#, "45");
+    is("hour(gmt(datetime(2025,1,1),-120))", "2");
+}

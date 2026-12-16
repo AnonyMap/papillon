@@ -34,7 +34,7 @@ The XML is the source of truth. Papillon stores each file as it arrived, and an 
 | Group, folder, document, application | yes | yes | yes |
 | Data type | yes | yes | create and edit fields |
 | Data store | yes | yes | yes: entities, publishing makes tables, constants for entities |
-| Connected system, integration | yes | HTTP only | HTTP, except bodies in several parts |
+| Connected system, integration | yes | HTTP only | HTTP including multipart/form-data (Papillon parts format) |
 | Decision | yes | yes | yes |
 | Report | yes | in sites, on Home and at /suite/reports/<address> | yes |
 | Translation set | provisional XML | yes | yes |
@@ -76,7 +76,7 @@ The list shows the latest 100 events, newest first, including custom labels and 
 - **Its own look.** Designer follows the layout, workflow and terms of Appian Designer, so skills carry over. The artwork, colours, icons and help text are Papillon's own.
 - **User filters** on a field or an expression (`a!recordFilterList`) appear above record lists and narrow them. Default choices and date-range filters are ignored for now.
 - **Record-level security isn't applied yet**, so records that have it are shown to administrators only, rather than to everyone.
-- **Deployments with database scripts, plug-ins or admin console settings are refused**, not partly applied.
+- **Deployments with plug-ins or admin console settings are refused**. PostgreSQL migrations use the Papillon package convention in OPERATIONS.md or ordered databaseScripts attachments. The v3 databaseScriptsFileName archive format is unsupported.
 - **Integrations can't call private addresses** unless `integrations.allow-local` is on.
 - **Email is held** until a mail server is set.
 - **Sign-in.** OpenID Connect and LDAP work as in Appian, with authentication groups, account creation and group synchronisation. Groups are matched by name, where Appian matches a group type attribute. SAML isn't built yet. Sign-ins started by the identity provider aren't supported, as in Appian. Wrong directory passwords count towards Papillon's lockout too.
@@ -227,3 +227,7 @@ query parameter and does not change the service account's locale.
 returns a list of addresses. Omit identifiers for the standalone list or
 replace "TEMPO" with a site page to open records there. Links use server.url
 when configured and otherwise start at /suite/. Access is checked on opening.
+
+### Time zones
+
+The acting user's zone supplies timezoneid(), today(), text() on datetimes and the default for gmt() and local(). datetime() constructs UTC components. local() shifts those components to wall time and gmt() reverses it. Both accept IANA zone names, numeric minutes, GMT±HH:MM and common US abbreviations. timezone() gives standard minutes east of GMT. offsetFromGMT(date, zone) includes daylight saving. Process evaluations use the acting account, with no separate process zone.

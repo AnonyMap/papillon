@@ -22,6 +22,21 @@ with sync_playwright() as p:
     def done(t): print("  ok   ", t)
 
     setup = person("ana")
+    for value, button in [("Europe/Paris", "Cancel"), ("Asia/Tokyo", "Save"), ("", "Save")]:
+        setup.locator("details.menu summary").first.click()
+        setup.get_by_role("button", name="Time zone", exact=True).click()
+        box = setup.get_by_role("dialog")
+        expect(box.locator("select")).to_have_value("Asia/Tokyo" if not value else "")
+        box.locator("select").select_option(value)
+        if button == "Save":
+            with setup.expect_navigation():
+                box.get_by_role("button", name=button).click()
+            expect(setup.get_by_role("heading", name="Home")).to_be_visible()
+        else:
+            box.get_by_role("button", name=button).click()
+        zone = setup.request.get(URL+"/suite/api/me").json()["user"]["zone"]
+        assert zone == ("Asia/Tokyo" if value=="Asia/Tokyo" else "GMT")
+    done("cancel, save and reset an account time zone")
     setup.locator("details.menu summary").first.click()
     setup.get_by_role("button", name="Two-step sign-in").click()
     setup.get_by_label("Current password").fill(PW)

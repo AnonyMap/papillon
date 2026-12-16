@@ -157,3 +157,28 @@ alter table pp_user add column if not exists otp_last bigint not null default 0;
 -- One pending delivery per listener. A delivery that failed for good is parked at 'infinity' and no longer blocks a new one
 drop index if exists pp_message_delivery;
 create unique index if not exists pp_message_due on pp_job ((payload->>'process'),(payload->>'token')) where kind='message' and run_at <> 'infinity';
+
+alter table pp_user add column if not exists zone text not null default '';
+
+alter table pp_document add column if not exists object_key text;
+alter table pp_document_version add column if not exists object_key text;
+
+create table if not exists pp_database_script (
+    name text primary key, sha256 text not null, deployment text not null, by text not null, at timestamptz not null default now()
+);
+-- Run as the calling database user. A script cannot commit outside the importer's transaction.
+create or replace function pp_run_script(script text) returns void language plpgsql as $$
+begin
+    execute script;
+end
+$$;
+
+create table if not exists pp_oauth (
+    system_id text, username text, fingerprint text not null, tokens bytea not null,
+    expires timestamptz not null, primary key(system_id,username)
+);
+create table if not exists pp_oauth_state (
+    state text primary key, session_id text not null, system_id text not null,
+    verifier text not null, redirect text not null, fingerprint text not null,
+    expires timestamptz not null default now()+interval '10 minutes'
+);

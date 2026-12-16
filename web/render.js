@@ -1,5 +1,5 @@
 // Draws an evaluated interface. Every component arrives as {"#t": type, "#id": id, ...}.
-import { fill, h, icon, api, uid, toast, select, dialog } from './core.js';
+import { timeZone, fill, h, icon, api, uid, toast, select, dialog } from './core.js';
 
 export const list = v => v == null ? [] : Array.isArray(v) ? v : [v];
 /** Reads server values: dates, decimals and references arrive wrapped. */
@@ -9,7 +9,7 @@ export function text(v) {
   if (Array.isArray(v)) return v.map(text).join(', ');
   if (typeof v === 'object') {
     if ('$date' in v) return new Date(v.$date + 'T00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
-    if ('$dt' in v) return new Date(v.$dt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    if ('$dt' in v) return new Date(v.$dt).toLocaleString(undefined, { timeZone: timeZone(), dateStyle: 'medium', timeStyle: 'short' });
     const p = plain(v); if (p !== v) return String(p);
     if (v['#t']) return ''; return JSON.stringify(v);
   }
@@ -19,7 +19,7 @@ export function eventHistory(events) {
   const value = v => v == null ? '—' : v === '' ? '“”' : text(v);
   if (!events?.length) return h('p', { class: 'muted' }, 'No events yet.');
   return h('ol', { class: 'event-history' }, events.map(e => h('li', {},
-    h('strong', {}, e.label || e.operation), ' by ', e.actor, h('span', { class: 'muted' }, ' · ' + e.at + ' GMT'),
+    h('strong', {}, e.label || e.operation), ' by ', e.actor, h('span', { class: 'muted' }, ' · ' + new Date(e.at.replace(' ', 'T') + 'Z').toLocaleString(undefined, { timeZone: timeZone() })),
     e.changes?.length ? h('ul', {}, e.changes.map(c => h('li', {}, h('strong', {}, c.label), ' ', value(c.old), ' → ', value(c.new)))) : null)));
 }
 const historyList = (v, cx) => wrap(v, cx, v.unavailable ? h('p', { class: 'muted' }, 'History unavailable.') : eventHistory(v.events));
@@ -488,7 +488,13 @@ const C = {
   tabLayout: tabs, wizardLayout: wizard, dashboardLayout: (v, cx) => h('div', { class: 'cols' }, h('div', { class: 'col' }, kids(v.firstColumnContents, cx)), h('div', { class: 'col' }, kids(v.secondColumnContents, cx))),
   textField: typed('text'), encryptedTextField: typed('password'), barcodeField: typed('text'), signatureField: signature, styledTextEditorField: (v, cx) => C.paragraphField(v, cx),
   integerField: typed('text', s => /^-?[\d,\s]+$/.test(s) ? +s.replace(/[,\s]/g, '') : s, plain, { inputmode: 'numeric' }), floatingPointField: typed('text', s => s.replace(/[,\s]/g, ''), plain, { inputmode: 'decimal' }),
-  dateField: typed('date', s => ({ $date: s })), dateTimeField: typed('datetime-local', s => ({ $dt: s + ':00Z' }), v => v && String(plain(v)).slice(0, 16)),
+  dateField: typed('date', s => ({ $date: s })), dateTimeField: typed('datetime-local', s => ({ $wall: s, $zone: timeZone() }), v => {
+    if (!v) return '';
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: timeZone(), hourCycle: 'h23',
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+    const p = Object.fromEntries(parts.formatToParts(new Date(plain(v))).map(x => [x.type, x.value]));
+    return p.year + '-' + p.month + '-' + p.day + 'T' + p.hour + ':' + p.minute;
+  }),
   paragraphField: (v, cx) => { if (v.readOnly) return readonly(v, cx, h('span', { class: 'pre' }, text(v.value))); const e = h('textarea', { rows: { SHORT: 3, MEDIUM: 5, TALL: 9 }[v.height] || 4, disabled: v.disabled, placeholder: v.placeholder, maxlength: v.characterLimit, value: text(v.value), onchange: () => change(v, cx, e.value || null) }); return wrap(v, cx, e); },
   dropdownField: dropdown, multipleDropdownField: dropdown, checkboxField: boxes, radioButtonField: radio, toggleField: toggle, booleanCheckboxField: toggle, cardChoiceField: cards, fileUploadField: upload, pickerField: picker,
   buttonLayout: (v, cx) => h('div', { class: 'buttons' }, h('div', {}, kids(v.secondaryButtons, cx)), h('div', {}, kids(v.primaryButtons, cx))), buttonArrayLayout: (v, cx) => h('div', { class: 'btn-row', style: { justifyContent: { END: 'flex-end', CENTER: 'center' }[v.align] } }, kids(v.buttons, cx)), buttonWidget: button, buttonWidgetSubmit: (v, cx) => button({ ...v, submit: true }, cx),

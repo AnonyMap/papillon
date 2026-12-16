@@ -44,13 +44,13 @@ pub fn encrypt(key: &str, text: &str) -> Result<Vec<u8>> { let n = ChaCha20Poly1
 pub fn decrypt(key: &str, b: &[u8]) -> Result<String> { if b.len() < 13 { bail!("Damaged secret") } Ok(String::from_utf8(cipher(key)?.decrypt(b[..12].into(), &b[12..]).map_err(|_| anyhow::anyhow!("Can't decrypt a stored credential. Is secret.key the same as before?"))?)?) }
 
 #[derive(Clone, Debug, serde::Serialize)]
-pub struct User { pub username: String, pub name: String, pub role: String, pub must_change: bool, pub locale: String, #[serde(skip)] pub groups: HashSet<String> }
+pub struct User { pub username: String, pub name: String, pub role: String, pub must_change: bool, pub locale: String, pub zone: String, pub zone_override: String, #[serde(skip)] pub groups: HashSet<String> }
 impl User {
     pub fn admin(&self) -> bool { self.role == "admin" }
     pub fn designer(&self) -> bool { self.role != "user" }
 }
 pub fn load(c: &mut Conn, name: &str) -> Result<Option<User>> {
-    let Some(r) = c.query_opt("select username, first_name, last_name, role, must_change, locale, department, supervisor from pp_user where lower(username)=lower($1) and active", &[&name])? else { return Ok(None) };
+    let Some(r) = c.query_opt("select username, first_name, last_name, role, must_change, locale, department, supervisor, zone, coalesce(nullif(zone,''), (select value #>> '{}' from pp_setting where key='time.zone'), 'GMT') from pp_user where lower(username)=lower($1) and active", &[&name])? else { return Ok(None) };
     let username: String = r.get(0);
     // Every group the person is in, directly or through nested groups
     let groups = c.query("with recursive g(id) as (
@@ -59,7 +59,7 @@ pub fn load(c: &mut Conn, name: &str) -> Result<Option<User>> {
         union select m.grp from pp_group_member m join g on m.is_group and m.member=g.id
     ) select id from g", &[&username, &r.get::<_, String>(6), &r.get::<_, Option<String>>(7)])?.iter().map(|r| r.get(0)).collect();
     let full = format!("{} {}", r.get::<_, String>(1), r.get::<_, String>(2)).trim().to_string();
-    Ok(Some(User { name: if full.is_empty() { username.clone() } else { full }, username, role: r.get(3), must_change: r.get(4), locale: r.get(5), groups }))
+    Ok(Some(User { name: if full.is_empty() { username.clone() } else { full }, username, role: r.get(3), must_change: r.get(4), locale: r.get(5), zone: r.get(9), zone_override: r.get(8), groups }))
 }
 
 pub enum Login { Ok { token: String, csrf: String, user: User, recovery: Vec<String> }, Challenge(J), Verified, Wrong, Locked, Elsewhere(String) }
@@ -173,7 +173,7 @@ mod tests {
     #[test] fn roles_inherit_and_deny_wins() {
         let o = |u: &str, p: Option<&str>, r: J| crate::store::ObjInner::test(u, "rule", p, serde_json::json!({ "roles": r }));
         let reg = Registry::test(vec![o("f", None, serde_json::json!({ "authors": { "groups": ["g"] } })), o("a", Some("f"), serde_json::json!({ "readers": { "inherit": true } })), o("b", Some("f"), serde_json::json!({ "readers": { "inherit": true }, "denyReaders": { "users": ["ana"] } })), o("c", Some("f"), serde_json::json!({ "site_viewer": { "users": ["Ana"] } })), o("d", Some("f"), serde_json::json!({ "readers": {} }))]);
-        let u = User { username: "ana".into(), name: String::new(), role: "user".into(), must_change: false, locale: String::new(), groups: ["g".to_string()].into() };
+        let u = User { username: "ana".into(), name: String::new(), role: "user".into(), must_change: false, locale: String::new(), zone: "GMT".into(), zone_override: String::new(), groups: ["g".to_string()].into() };
         let l = |x: &str| level(&reg, &u, &reg.get(x).unwrap());
         assert_eq!((l("a"), l("b"), l("c"), l("d")), (Level::Editor, Level::None, Level::Viewer, Level::None));
     }

@@ -32,7 +32,7 @@ pub fn template(objects: &[crate::Object]) -> String {
     for o in objects {
         match o.kind.as_str() {
             "constant" if o.data["environmentSpecific"] == true => s += &format!("\n## Constant: {}\n## Type: {}\n#content.{}.VALUE=\n", o.name, o.data["type"].as_str().unwrap_or("").rsplit('}').next().unwrap_or(""), o.uuid),
-            "connectedSystem" => s += &format!("\n## Connected system: {}\n#connectedSystem.{u}.baseUrl=\n#connectedSystem.{u}.username=\n#connectedSystem.{u}.password=\n#connectedSystem.{u}.apiKeyValue=\n", o.name, u = o.uuid),
+            "connectedSystem" => s += &format!("\n## Connected system: {}\n#connectedSystem.{u}.baseUrl=\n#connectedSystem.{u}.username=\n#connectedSystem.{u}.password=\n#connectedSystem.{u}.apiKeyValue=\n#connectedSystem.{u}.clientId=\n#connectedSystem.{u}.clientSecret=\n#connectedSystem.{u}.authorizationUrl=\n#connectedSystem.{u}.tokenUrl=\n#connectedSystem.{u}.scope=\n", o.name, u = o.uuid),
             _ => {}
         }
     }

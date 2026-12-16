@@ -127,7 +127,13 @@ export function field(label, control, hint) { const id = control.id || (control.
 export const input = (value = '', p = {}) => h('input', { type: 'text', value, autocomplete: 'off', ...p });
 export const select = (options, value, p = {}) => h('select', { ...p }, options.map(o => { const [v, l] = Array.isArray(o) ? o : [o, o]; return h('option', { value: v, selected: v === value }, l); }));
 export const btn = (label, fn, cls = '', p = {}) => h('button', { type: 'button', class: 'btn ' + cls, onclick: act(fn), ...p }, label);
-export const ago = t => { if (!t) return 'never'; const s = (Date.now() - new Date(t)) / 1000; return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }); };
+export const timeZone = () => session.portalZone || session.user?.zone || 'GMT';
+export function zonePicker(value = '', inherit = true) {
+  const ids = new Set(['GMT', 'UTC', ...Intl.supportedValuesOf('timeZone')]);
+  if (value) ids.add(value);
+  return select([...(inherit ? [['', 'Environment default']] : []), ...ids], value);
+}
+export const ago = t => { if (!t) return 'never'; const s = (Date.now() - new Date(t)) / 1000; return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : new Date(t).toLocaleDateString(undefined, { timeZone: timeZone(), day: 'numeric', month: 'short', year: 'numeric' }); };
 export function table(heads, rows, empty = 'Nothing here yet.') {
   if (!rows.length) return h('p', { class: 'empty' }, empty);
   return h('div', { class: 'scroll' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, heads.map(x => h('th', { scope: 'col' }, x)))), h('tbody', {}, rows.map(r => h('tr', {}, r.map(c => h('td', {}, c)))))));
@@ -205,7 +211,23 @@ export function account(options = {}) {
     dialog('Language', field('Locale', locale, 'Leave blank to use each translation set’s default.'), [['Cancel', () => {}], ['Save', async () => {
       await api('POST', 'locale', { locale: locale.value.trim() }); u.locale = locale.value.trim(); toast('Language saved');
     }, 'primary']]);
-  } }, 'Language'), h('button', { type: 'button', onclick: act(async () => {
+  } }, 'Language'),
+    options.showSettings !== false && h('button', { type: 'button', onclick: () => {
+      const z = zonePicker(u.zone_override);
+      dialog('Time zone', field('Time zone', z, 'Currently ' + timeZone()), [['Cancel', () => {}], ['Save', async () => {
+        if (!canLeave()) return false;
+        await api('POST', 'zone', { zone: z.value }); guard = null; location.reload();
+      }, 'primary']]);
+    } }, 'Time zone'),
+    options.showSettings !== false && session.oauth && h('button', { type: 'button', onclick: act(async () => {
+      const systems = await api('GET', 'oauth');
+      const panel = dialog('Connected systems', table(['System', 'Provider', 'Access'], systems.map(x => [x.name, x.provider,
+        btn(x.connected ? 'Disconnect' : 'Connect', async () => {
+          const path = 'oauth/' + encodeURIComponent(x.id);
+          if (x.connected) { await api('DELETE', path); panel.close(); toast('Disconnected'); return; }
+          if (canLeave()) location.assign((await api('POST', path, {})).url);
+        })]), 'No systems available to connect.'));
+    }) }, 'Connected systems'), h('button', { type: 'button', onclick: act(async () => {
     const enabled = h('input', { type: 'checkbox', checked: (await api('GET', 'task-email')).enabled });
     dialog('Task emails', h('label', { class: 'one' }, enabled, 'Email me when I get a task'), [['Cancel', () => {}], ['Save', async () => {
       await api('POST', 'task-email', { enabled: enabled.checked }); toast('Task email preference saved');
@@ -283,6 +305,7 @@ export async function route() {
 }
 async function start() {
   // Portals are public: no one signs in
+  session.portalZone = null;
   if (location.pathname.startsWith('/suite/portal/')) return (await import('./run.js')).portal();
   try { Object.assign(session, await api('GET', 'me')); } catch (e) { if (e.code !== 401) toast(e.message, true); session.user = null; } await route(); }
 start();

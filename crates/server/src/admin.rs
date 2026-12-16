@@ -82,6 +82,15 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         (_, ["mailboxes", path @ ..]) => crate::mailbox::route(app, r, u, path, &mut c),
         #[cfg(target_arch = "wasm32")]
         ("GET", ["mailboxes"]) => js(json!({"unavailable":true})),
+        ("GET", ["zone"]) => js(c.query_opt("select value from pp_setting where key='time.zone'", &[])?.map_or(json!("GMT"), |r| r.get(0))),
+        ("PUT", ["zone"]) => {
+            let j = r.json()?;
+            let z = j["zone"].as_str().context("Choose a time zone")?;
+            papillon_expr::zone::parse(z)?;
+            c.execute("insert into pp_setting values ('time.zone',$1) on conflict (key) do update set value=$1", &[&json!(z)])?;
+            note("time.zone", z);
+            ok()
+        }
         ("GET", ["calendar"]) => js(json!(calendar(&mut c)?)),
         ("PUT", ["calendar"]) => {
             let cal: papillon_expr::calendar::Calendar = serde_json::from_value(r.json()?).context("Check weekdays, hours and holiday dates")?;
@@ -125,11 +134,11 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("GET", ["logins"]) => js(json!(c.query("select case when ok or exists (select 1 from pp_user u where lower(u.username)=lower(l.username)) then l.username else '(no such account)' end,ip,ok,at from pp_login l order by at desc limit 100", &[])?.iter().map(|x| json!({
             "username": x.get::<_, String>(0), "ip": x.get::<_, String>(1), "ok": x.get::<_, bool>(2), "at": x.get::<_, Time>(3)
         })).collect::<Vec<_>>())),
-        ("GET", ["users"]) => js(json!(c.query("select username,first_name,last_name,email,role,active,created_at,(select max(at) from pp_login l where lower(l.username)=lower(u.username) and ok), exists(select 1 from pp_user_locks(u.username,$1,$2)), supervisor, department from pp_user u order by lower(username)", &[&auth::policy().lockout_minutes, &auth::policy().max_failures])?.iter().map(|x| json!({ "username": x.get::<_, String>(0), "firstName": x.get::<_, String>(1), "lastName": x.get::<_, String>(2), "email": x.get::<_, String>(3), "role": x.get::<_, String>(4), "active": x.get::<_, bool>(5), "lastLogin": x.get::<_, Option<Time>>(7), "locked": x.get::<_, bool>(8), "supervisor": x.get::<_, Option<String>>(9), "department": x.get::<_, String>(10) })).collect::<Vec<_>>())),
+        ("GET", ["users"]) => js(json!(c.query("select username,first_name,last_name,email,role,active,created_at,(select max(at) from pp_login l where lower(l.username)=lower(u.username) and ok), exists(select 1 from pp_user_locks(u.username,$1,$2)), supervisor, department, zone from pp_user u order by lower(username)", &[&auth::policy().lockout_minutes, &auth::policy().max_failures])?.iter().map(|x| json!({ "username": x.get::<_, String>(0), "firstName": x.get::<_, String>(1), "lastName": x.get::<_, String>(2), "email": x.get::<_, String>(3), "role": x.get::<_, String>(4), "active": x.get::<_, bool>(5), "lastLogin": x.get::<_, Option<Time>>(7), "locked": x.get::<_, bool>(8), "supervisor": x.get::<_, Option<String>>(9), "department": x.get::<_, String>(10), "zone": x.get::<_, String>(11) })).collect::<Vec<_>>())),
         ("POST", ["users"]) => {
             let j = r.json()?;
             let s = |k: &str| j[k].as_str().unwrap_or("").trim().to_string();
-            let pw = create_user(&mut c, &s("username"), &s("firstName"), &s("lastName"), &s("email"), &s("role"), None, &s("department"))?;
+            let pw = create_user(&mut c, &s("username"), &s("firstName"), &s("lastName"), &s("email"), &s("role"), None, &s("department"), &s("zone"))?;
             note("user-create", &s("username"));
             js(json!({ "password": pw }))
         }
@@ -143,7 +152,8 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 if c.query_opt("select 1 from pp_user where username=$1 and (active or username=(select supervisor from pp_user where username=$2))", &[&parent, n])?.is_none() { bail!("Choose an active supervisor") }
                 if c.query_opt("with recursive chain as (select username,supervisor from pp_user where username=$1 union select u.username,u.supervisor from pp_user u join chain c on u.username=c.supervisor) select 1 from chain where username=$2", &[&parent, n])?.is_some() { bail!("That would create a loop in the organisation chart") }
             }
-            let k = c.execute("update pp_user set first_name=coalesce($2,first_name), last_name=coalesce($3,last_name), email=coalesce($4,email), role=coalesce($5,role), active=coalesce($6,active), supervisor=case when $7::text is null then supervisor else nullif($7,'') end, department=coalesce($8,department) where username=$1", &[n, &s("firstName"), &s("lastName"), &s("email"), &s("role"), &j["active"].as_bool(), &s("supervisor"), &s("department")])?;
+            if let Some(z) = s("zone").filter(|z| !z.is_empty()) { papillon_expr::zone::parse(&z)?; }
+            let k = c.execute("update pp_user set first_name=coalesce($2,first_name), last_name=coalesce($3,last_name), email=coalesce($4,email), role=coalesce($5,role), active=coalesce($6,active), supervisor=case when $7::text is null then supervisor else nullif($7,'') end, department=coalesce($8,department), zone=coalesce($9,zone) where username=$1", &[n, &s("firstName"), &s("lastName"), &s("email"), &s("role"), &j["active"].as_bool(), &s("supervisor"), &s("department"), &s("zone")])?;
             if k == 0 { return deny(404, "No such person") }
             if j["active"] == false { c.execute("delete from pp_session where username=$1", &[n])?; }
             note("user-change", &format!("{n} {j}")); ok()
@@ -342,14 +352,15 @@ fn random(name: &str) -> String {
     p
 }
 pub fn add_user(c: &mut crate::db::Conn, name: &str, first: &str, last: &str, email: &str, role: &str, pw: Option<&str>) -> Result<String> {
-    create_user(c, name, first, last, email, role, pw, "")
+    create_user(c, name, first, last, email, role, pw, "", "")
 }
-fn create_user(c: &mut crate::db::Conn, name: &str, first: &str, last: &str, email: &str, role: &str, pw: Option<&str>, department: &str) -> Result<String> {
+fn create_user(c: &mut crate::db::Conn, name: &str, first: &str, last: &str, email: &str, role: &str, pw: Option<&str>, department: &str, zone: &str) -> Result<String> {
+    if !zone.is_empty() { papillon_expr::zone::parse(zone)?; }
     if name.is_empty() || name.len() > 100 || !name.chars().all(|c| c.is_alphanumeric() || "._-@+".contains(c)) { bail!("Usernames can have letters, numbers and . _ - @ +") }
     if !matches!(role, "user" | "designer" | "admin") { bail!("The role must be user, designer or admin") }
     if c.query_opt("select 1 from pp_user where lower(username)=lower($1)", &[&name])?.is_some() { bail!("{name} already exists") }
     let p = pw.map(Into::into).unwrap_or_else(|| random(name));
-    c.execute("insert into pp_user(username,password,first_name,last_name,email,role,must_change,department) values ($1,$2,$3,$4,$5,$6,$7,$8)", &[&name, &auth::hash_password(name, &p)?, &first, &last, &email, &role, &pw.is_none(), &department])?;
+    c.execute("insert into pp_user(username,password,first_name,last_name,email,role,must_change,department,zone) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)", &[&name, &auth::hash_password(name, &p)?, &first, &last, &email, &role, &pw.is_none(), &department, &zone])?;
     let grp = if role == "user" { "SYSTEM_GROUP_ROLE_APPLICATION_USERS" } else { "SYSTEM_GROUP_ROLE_DESIGNERS" };
     c.execute("insert into pp_group_member values ($1,$2,false) on conflict do nothing", &[&grp, &name])?;
     store::audit(&mut **c, "system", "user-create", name, role)?;

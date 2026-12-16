@@ -21,6 +21,7 @@ pub const FOLDERS: &[&str] = &["groupType", "group", "datatype", "connectedSyste
 #[derive(Debug, Default)]
 pub struct Package {
     pub objects: Vec<Object>,
+    pub scripts: BTreeMap<String, String>,
     /// Document contents and anything else in the ZIP, by path.
     pub files: BTreeMap<String, Vec<u8>>,
     pub source_version: Option<String>,
@@ -128,6 +129,15 @@ fn from_normalized_files(all: BTreeMap<String, Vec<u8>>) -> Result<Package> {
     for (path, data) in all {
         let parts: Vec<&str> = path.split('/').collect();
         let at = parts.iter().position(|x| FOLDERS.contains(x) || *x == "META-INF");
+        if let Some(i) = parts.iter().position(|x| matches!(*x, "databaseScripts" | "scripts" | "sql")).filter(|i| at.is_none_or(|j| *i < j)) {
+            if path.to_ascii_lowercase().ends_with(".sql") {
+                let name = parts[i+1..].join("/");
+                if data.len() as u64 > MAX_OBJECT { bail!("{name} exceeds 16 MiB") }
+                let sql = String::from_utf8(data).with_context(|| format!("{name} must be UTF-8"))?;
+                if p.scripts.insert(name.clone(), sql).is_some() { bail!("Duplicate database script {name}") }
+                continue
+            }
+        }
         let Some(at) = at else { continue };
         let rel = parts[at..].join("/");
         if !paths.insert(rel.clone()) { bail!("Duplicate package path after removing enclosing folders: {rel}") }
@@ -147,7 +157,7 @@ fn from_normalized_files(all: BTreeMap<String, Vec<u8>>) -> Result<Package> {
             }
         } else { p.files.insert(rel, data); }
     }
-    if p.objects.is_empty() && p.problems.is_empty() { bail!("This ZIP has no application objects in it") }
+    if p.objects.is_empty() && p.scripts.is_empty() && p.problems.is_empty() { bail!("This ZIP has no application objects in it") }
     let order = |o: &Object| FOLDERS.iter().position(|f| o.path.starts_with(&format!("{f}/"))).unwrap_or(99);
     translations::join(&mut p.objects)?;
     p.objects.sort_by_key(order);

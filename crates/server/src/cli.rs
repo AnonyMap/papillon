@@ -23,6 +23,8 @@ enum Cmd {
     Doctor,
     /// Create or update database tables, then exit
     Migrate,
+    /// Move current and archived document bytes to S3, or back to PostgreSQL
+    MigrateDocuments { #[arg(long)] to_database: bool },
     /// Run in the foreground
     Serve,
     /// Run in the background
@@ -79,6 +81,7 @@ pub fn run() -> Result<()> {
         Cmd::Settings => settings(),
         Cmd::Doctor => doctor(),
         Cmd::Migrate => { let c = Config::load()?; let p = db::pool(&c)?; db::migrate(&p)?; crate::store::seed(&p)?; println!("The database is up to date (schema {})", db::SCHEMA_VERSION); Ok(()) }
+        Cmd::MigrateDocuments { to_database } => crate::s3::migrate(&Config::load()?, to_database),
         Cmd::Serve => crate::serve(),
         Cmd::Start => start(),
         Cmd::Stop => stop(),
@@ -321,8 +324,9 @@ fn check(p: &Path, as_json: bool) -> Result<()> {
     for o in &k.objects { *kinds.entry(o.kind.clone()).or_insert(0) += 1 }
     let gaps = deploy::gaps(&k.objects);
     let bad: std::collections::HashSet<&str> = gaps.iter().map(|g| g.0.uuid.as_str()).collect();
-    if as_json { println!("{}", serde_json::to_string_pretty(&json!({ "appianVersion": k.source_version, "objects": kinds, "unreadable": k.problems.iter().filter(|x| x.error).map(|x| json!({ "name": x.name, "message": x.message })).collect::<Vec<_>>(), "gaps": gaps.iter().map(|(o, m)| json!({ "kind": o.kind, "name": o.name, "uuid": o.uuid, "message": m })).collect::<Vec<_>>() }))?); return Ok(()) }
+    if as_json { println!("{}", serde_json::to_string_pretty(&json!({ "appianVersion": k.source_version, "databaseScripts": k.scripts.keys().collect::<Vec<_>>(), "objects": kinds, "unreadable": k.problems.iter().filter(|x| x.error).map(|x| json!({ "name": x.name, "message": x.message })).collect::<Vec<_>>(), "gaps": gaps.iter().map(|(o, m)| json!({ "kind": o.kind, "name": o.name, "uuid": o.uuid, "message": m })).collect::<Vec<_>>() }))?); return Ok(()) }
     println!("Package from Appian {}", k.source_version.as_deref().unwrap_or("(unknown version)"));
+    for name in k.scripts.keys() { println!("  SQL    {name}") }
     for (a, n) in &kinds { println!("  {n:>5}  {a}") }
     for x in &k.problems { println!("  {}  {}: {}", if x.error { "ERROR" } else { "note " }, x.name, x.message) }
     println!("\n{} of {} objects use nothing that Papillon is known to lack.", k.objects.len() - bad.len(), k.objects.len());
@@ -358,6 +362,7 @@ fn deploy_cmd(cmd: DeployCmd) -> Result<()> {
             let r = wait(&to, "inspections", r["uuid"].as_str().unwrap_or(""))?;
             let s = &r["summary"];
             println!("{}: {} objects, {} unchanged", r["status"].as_str().unwrap_or(""), s["objectsExpected"]["total"], s["objectsExpected"]["skipped"]);
+            for row in s["databaseScripts"].as_array().into_iter().flatten() { println!("  SQL    {} {}", row["status"], row["fileName"]) }
             for (k, m) in [("errors", "errorMessage"), ("warnings", "warningMessage")] { for e in s["problems"][k].as_array().into_iter().flatten() { println!("  {:<8} {}: {}", &k[..k.len() - 1], e["objectName"].as_str().unwrap_or(""), e[m].as_str().unwrap_or("")) } }
             if s["problems"]["totalErrors"].as_i64().unwrap_or(1) > 0 { bail!("The package has errors") }
         }

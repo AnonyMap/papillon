@@ -120,7 +120,9 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
     if u.must_change && !matches!(rest, ["me"] | ["logout"] | ["password"]) { return deny(403, "Choose a new password first") }
     let ok = || Ok(Resp::json(json!({ "ok": true })));
     match (r.method.as_str(), rest) {
-        ("GET", ["me"]) => Ok(Resp::json(json!({ "user": u, "csrf": csrf, "twoStep": cfg!(not(target_arch = "wasm32")), "idleMinutes": if u.admin() { auth::policy().admin_idle } else { auth::policy().idle }, "version": env!("CARGO_PKG_VERSION") }))),
+        #[cfg(not(target_arch = "wasm32"))]
+        (_, ["oauth", path @ ..]) => crate::oauth::route(&PHost::new(app, app.pool.get()?, u.clone())?, r, path, csrf.as_deref()),
+        ("GET", ["me"]) => Ok(Resp::json(json!({ "user": u, "csrf": csrf, "twoStep": cfg!(not(target_arch = "wasm32")), "oauth": cfg!(not(target_arch = "wasm32")), "idleMinutes": if u.admin() { auth::policy().admin_idle } else { auth::policy().idle }, "version": env!("CARGO_PKG_VERSION") }))),
         ("POST", ["logout", "others"]) => {
             let (Some(_), Some(token)) = (csrf, cookie(r)) else { return deny(403, "Sign in with a browser session") };
             app.pool.get()?.execute("delete from pp_session where lower(username)=lower($1) and hash<>$2", &[&u.username, &auth::sha(&token)])?;
@@ -143,6 +145,13 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         ("POST", ["task-email"]) => {
             let enabled = r.json()?["enabled"].as_bool().context("Choose whether to receive task emails")?;
             app.pool.get()?.execute("update pp_user set task_email=$1 where username=$2", &[&enabled, &u.username])?;
+            ok()
+        }
+        ("POST", ["zone"]) => {
+            let j = r.json()?;
+            let z = j["zone"].as_str().context("Choose a time zone")?;
+            if !z.is_empty() { papillon_expr::zone::parse(z)?; }
+            app.pool.get()?.execute("update pp_user set zone=$1 where username=$2", &[&z, &u.username])?;
             ok()
         }
         ("POST", ["locale"]) => {
@@ -237,7 +246,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
                 let full = full.rsplit(['/', '\\']).next().unwrap_or("file").to_string();
                 let (n, e) = full.rsplit_once('.').unwrap_or((&full, ""));
                 let id = uuid::Uuid::new_v4().to_string();
-                app.pool.get()?.execute("insert into pp_document(id,name,ext,size,bytes,created_by) values ($1,$2,$3,$4,$5,$6)", &[&id, &n, &e, &(p.bytes.len() as i64), &p.bytes.to_vec(), &u.username])?;
+                crate::documents::insert(&app.cfg, &mut app.pool.get()?, &id, n, e, None, &p.bytes, &u.username)?;
                 ids.push(json!({ "id": id, "name": full }));
             }
             Ok(Resp::json(json!(ids)))
@@ -246,9 +255,9 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         ("GET", ["documents", id, "versions", n]) => tx(app, &u, |h| crate::documents::versions(h, id, r, Some(n))),
         ("GET", ["documents", id]) => tx(app, &u, |h| {
             if !can_download(h, id)? { return deny(403, "You don't have permission to open this document") }
-            let Some(x) = h.c.borrow_mut().query_opt("select name,ext,bytes from pp_document where id=$1", &[id])? else { return deny(404, "This document doesn't exist") };
+            let Some(x) = h.c.borrow_mut().query_opt("select name,ext,bytes,object_key,size from pp_document where id=$1", &[id])? else { return deny(404, "This document doesn't exist") };
             let e: String = x.get(1);
-            let bytes: Vec<u8> = x.get(2);
+            let bytes = crate::documents::read(&app.cfg, &x, 2)?;
             // Only the viewer opts into inline PDF or plain text. Regular downloads stay attachments.
             if r.q("preview").as_deref() == Some("1") {
                 if e.eq_ignore_ascii_case("pdf") && bytes.starts_with(b"%PDF-") { return Ok(Resp::bytes("application/pdf", bytes)) }
@@ -363,9 +372,9 @@ fn deployments(app: &'static App, r: &Req, v: &str, rest: &[&str]) -> Result<Res
     let file = |j: &J, k: &str| -> Result<Option<Vec<u8>>> { let Some(n) = j[k].as_str().filter(|s| !s.is_empty()) else { return Ok(None) }; r.parts.iter().find(|p| p.file.as_deref() == Some(n) || p.name == n).map(|p| Some(p.bytes.to_vec())).ok_or_else(|| anyhow!(Http(400, format!("{k} names “{n}”, but no file with that name was sent")))) };
     let text = |b: Option<Vec<u8>>| b.map(|b| String::from_utf8(b).map_err(|_| anyhow!(Http(400, "The customization file must be UTF-8 text".into())))).transpose();
     let refuse = |j: &J| -> Result<()> {
-        for (k, w) in [("adminConsoleSettingsFileName", "Admin console settings files"), ("pluginsFileName", "Plug-ins"), ("databaseScriptsFileName", "Database scripts"), ("databaseScripts", "Database scripts")] {
+        for (k, w) in [("adminConsoleSettingsFileName", "Admin console settings files"), ("pluginsFileName", "Plug-ins"), ("databaseScriptsFileName", "Database scripts")] {
             let given = match &j[k] { J::Null => false, J::String(s) => !s.is_empty(), J::Array(a) => !a.is_empty(), _ => true };
-            if given { return deny(400, if v == "v3" && k == "databaseScripts" { "v3 takes databaseScriptsFileName instead of databaseScripts".to_string() } else { format!("{w} can't be deployed yet. Remove {k} and apply them separately. Nothing was changed") }) }
+            if given { return deny(400, format!("{w} can't be deployed yet. Remove {k} and apply them separately. Nothing was changed")) }
         }
         Ok(())
     };
@@ -373,7 +382,7 @@ fn deployments(app: &'static App, r: &Req, v: &str, rest: &[&str]) -> Result<Res
         ("POST", ["inspections"]) => {
             let j = parse()?; refuse(&j)?;
             let Some(p) = file(&j, "packageFileName")? else { return deny(400, "packageFileName is required") };
-            let id = deploy::begin(app, "inspection", "Inspection", &u.username, p, text(file(&j, "customizationFileName")?)?)?;
+            let id = deploy::begin(app, "inspection", "Inspection", &u.username, p, text(file(&j, "customizationFileName")?)?, crate::scripts::attachments(&j, r)?)?;
             Ok(Resp::json(json!({ "uuid": id, "url": format!("{base}/inspections/{id}") })))
         }
         ("POST", ["deployments"]) => {
@@ -384,7 +393,7 @@ fn deployments(app: &'static App, r: &Req, v: &str, rest: &[&str]) -> Result<Res
                 "" | "import" => {
                     refuse(&j)?;
                     let Some(p) = file(&j, "packageFileName")? else { return deny(400, "packageFileName is required") };
-                    deploy::begin(app, "import", &name, &u.username, p, text(file(&j, "customizationFileName")?)?)?
+                    deploy::begin(app, "import", &name, &u.username, p, text(file(&j, "customizationFileName")?)?, crate::scripts::attachments(&j, r)?)?
                 }
                 "export" => {
                     let ids: Vec<String> = j["uuids"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(Into::into)).collect();
@@ -451,7 +460,7 @@ fn web_api(app: &App, r: &Req, path: &str) -> Result<Resp> {
         let f = |k: &str| v.field(k).cloned().unwrap_or(Value::Null);
         let mut res = match f("body") {
             Value::Obj(o) if o.kind == "document" && !can_download(h, &o.id)? => return deny(404, "Document not found"),
-            Value::Obj(o) if o.kind == "document" => { let Some(d) = h.c.borrow_mut().query_opt("select name,ext,bytes from pp_document where id=$1", &[&o.id])? else { return deny(404, "Document not found") }; Resp::bytes("application/octet-stream", d.get(2)).file(&format!("{}.{}", d.get::<_, String>(0), d.get::<_, String>(1))) }
+            Value::Obj(o) if o.kind == "document" => { let Some(d) = h.c.borrow_mut().query_opt("select name,ext,bytes,object_key,size from pp_document where id=$1", &[&o.id])? else { return deny(404, "Document not found") }; Resp::bytes("application/octet-stream", crate::documents::read(&h.app.cfg, &d, 2)?).file(&format!("{}.{}", d.get::<_, String>(0), d.get::<_, String>(1))) }
             b => Resp { code: 200, headers: vec![], body: b.to_text().into_bytes() },
         };
         res.code = f("statusCode").int().unwrap_or(200).clamp(200, 599) as u16;

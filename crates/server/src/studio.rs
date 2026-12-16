@@ -73,7 +73,7 @@ pub fn level_of(h: &PHost, o: &Obj) -> Level {
 }
 pub fn export(h: &PHost, ids: &[String]) -> Result<deploy::Export> {
     // Data types always have Viewer. Don't borrow the connection again to check edit rights.
-    deploy::export(&mut h.c.borrow_mut(), &h.reg, ids, |o| o.kind == "datatype" || level_of(h, o) >= Level::Viewer)
+    deploy::export(&h.app.cfg, &mut h.c.borrow_mut(), &h.reg, ids, |o| o.kind == "datatype" || level_of(h, o) >= Level::Viewer)
 }
 pub fn card(o: &Obj) -> J { json!({ "uuid": o.uuid, "kind": o.kind, "name": o.name, "description": o.description, "parent": o.parent, "version": o.version }) }
 
@@ -244,7 +244,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if o.kind == "connectedSystem" {
                 // A stored password must not follow the address to another server
                 let host = |u: &J| u["shared"]["baseUrl"].as_str().unwrap_or("").split('/').take(3).collect::<Vec<_>>().join("/").to_lowercase();
-                if host(&o.data) != host(&made.data) { let key = h.app.cfg.get("secret.key"); for k in ["password", "apiKeyValue"] { store::set_override(&mut **h.c.borrow_mut(), key, id, k, None)? } }
+                if host(&o.data) != host(&made.data) { let key = h.app.cfg.get("secret.key"); for k in ["password", "apiKeyValue", "clientSecret"] { store::set_override(&mut **h.c.borrow_mut(), key, id, k, None)? } }
             }
             Ok(n)
         })?; js(json!({ "version": n })) }
@@ -274,7 +274,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let p = f("package").context("Choose a package file")?;
             let custom = f("customization").map(|c| String::from_utf8_lossy(&c.bytes).into_owned());
             let go = r.q("go").is_some();
-            let id = deploy::begin(app, if go { "import" } else { "inspection" }, p.file.as_deref().unwrap_or("Package"), &u.username, p.bytes.to_vec(), custom)?;
+            let id = deploy::begin(app, if go { "import" } else { "inspection" }, p.file.as_deref().unwrap_or("Package"), &u.username, p.bytes.to_vec(), custom, vec![])?;
             js(json!({ "id": id }))
         }
         ("GET", ["deployment", id]) => { if !u.admin() { return deny(403, "Only administrators can see deployments") } let d = app.pool.get()?.query_opt("select status,summary,log from pp_deployment where id=$1", &[id])?.context("No such deployment")?; js(json!({ "status": d.get::<_, String>(0), "summary": d.get::<_, J>(1), "log": d.get::<_, String>(2) })) }
@@ -468,9 +468,16 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
         let mut c = h.c.borrow_mut();
         // A stored password must not follow the address to another server
         let host = |u: &J| u["shared"]["baseUrl"].as_str().unwrap_or("").split('/').take(3).collect::<Vec<_>>().join("/").to_lowercase();
-        if host(&o.data) != host(&obj.data) { for k in ["password", "apiKeyValue"] { store::set_override(&mut **c, key, id, k, None)? } }
+        if host(&o.data) != host(&obj.data) { for k in ["password", "apiKeyValue", "clientSecret"] { store::set_override(&mut **c, key, id, k, None)? } }
+        if ["clientId", "tokenUrl", "authorizationUrl"].iter().any(|k| j["secrets"].get(*k).is_some()) {
+            store::set_override(&mut **c, key, id, "clientSecret", None)?;
+        }
+        if j["secrets"].is_object() || o.data["shared"] != obj.data["shared"] {
+            c.execute("delete from pp_oauth where system_id=$1", &[&id])?;
+            c.execute("delete from pp_oauth_state where system_id=$1", &[&id])?;
+        }
         for (k, v) in j["secrets"].as_object().into_iter().flatten() {
-            if !matches!(k.as_str(), "username" | "password" | "apiKeyName" | "apiKeyValue") { bail!("{k} isn't a connected system setting") }
+            if !matches!(k.as_str(), "username" | "password" | "apiKeyName" | "apiKeyValue" | "clientId" | "clientSecret" | "tokenUrl" | "authorizationUrl" | "scope" | "clientAuth") { bail!("{k} isn't a connected system setting") }
             store::set_override(&mut **c, key, id, k, v.as_str())?;
             store::audit(&mut **c, &h.user.username, "connected-system-secret", id, k)?;
         }

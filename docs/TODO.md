@@ -9,15 +9,13 @@ Order within a section is roughly by value.
 - [ ] **Try an export in a real Appian environment**, and correct whatever it rejects
 - [ ] Compare expression results with a real environment, starting with the assumptions in COMPATIBILITY.md
 - [ ] Reading Appian's own record-level security rules from imports. Until rules are added in Designer, those records are for administrators only
-- [ ] Time zones. All times are GMT (**quiet**)
 
 ## Operations
 
 - [ ] SAML single sign-on. OpenID Connect and LDAP work
-- [ ] Database scripts, plug-ins and admin console settings in deployments
+- [ ] Plug-ins and admin console settings in deployments
 - [ ] Comparing two environments, and deploying straight from one to another
 - [ ] Run on a production Kubernetes cluster with a real ingress (tested on a local kind cluster so far), then a Helm chart or operator
-- [ ] Documents in object storage instead of the database
 - [ ] Load testing. Nobody has measured how many people a node can serve
 - [ ] Tracing
 
@@ -56,8 +54,7 @@ Order within a section is roughly by value.
 ## Designer
 
 - [ ] Data type versions: Appian keeps older versions of a changed data type for processes already running; Papillon changes it in place
-- [ ] Build a!queryEntity calls in the query editor
-- [ ] Integration bodies in several parts, and sign-in with OAuth
+- [ ] The query editor reads back a query already written, and builds a!queryEntity and aggregations too. Today it writes new a!queryRecordType calls
 - [ ] More design guidance: slow expressions beyond queries in loops
 - [ ] Appian's plug-ins view. It is greyed out under New
 - [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian export compatibility, reCAPTCHA and visitor uploads are still missing.

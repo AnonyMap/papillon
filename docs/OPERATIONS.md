@@ -202,6 +202,17 @@ Appian plug-ins can't be installed. When an application uses one, **Admin consol
 
 Back up, then replace the binary one node at a time. The first new node updates the database tables. Going back to an older version after that means restoring the backup.
 
+## Document storage
+
+PostgreSQL holds metadata, permissions and version history. It also holds the files by default. To move them to a private, path-style S3 bucket, upgrade every node first and pause writes.
+
+1. Set `s3.endpoint` (HTTPS), `s3.bucket` and `s3.region` (default `us-east-1`). Supply `s3.access-key` and `s3.secret-key` in passwords.properties or through `PAPILLON_S3_ACCESS_KEY_FILE` and `PAPILLON_S3_SECRET_KEY_FILE`. Grant read and write to `documents/`.
+2. Set `documents.storage=s3` on every node and restart. Existing database files remain readable.
+3. Run `papillon migrate-documents` once. It verifies each upload before removing the database bytes, including earlier versions. Retry after interruptions.
+4. To return to PostgreSQL, change storage to `database`, keep the credentials, restart and run `papillon migrate-documents --to-database`.
+
+**Back up the bucket separately.** The tar archive contains database references. Keep the same bucket or restore its contents before starting a restored environment. Files use SHA-256 keys and may be shared between versions. Deletion and failed transactions can leave unreferenced objects. Papillon never removes bucket objects automatically.
+
 ## Back up and restore
 
 ```
@@ -286,3 +297,28 @@ In Admin → Sign-in, select the roles that must enroll at next local sign-in. R
 ### Monitor → Response Times
 
 Each server keeps the current hour and five previous hours in memory. The chart and routes cover the node. Dynamic paths are grouped under * and query strings are omitted. The two tables list up to 20 entries each by average duration. Rule times include nested calls and follow the selected application and object permissions. Each hour tracks up to 2,048 distinct rules and 2,048 route groups. Restart clears the data.
+
+## Time zones
+
+Set the environment default in Admin console → Users → Default time zone. Choose a zone when creating or changing a user, or use Time zone in your account menu. Environment default follows subsequent changes. The initial default is GMT. Reload open pages after an administrator changes your zone.
+
+Date and time fields show and accept local wall time. A skipped hour is rejected and a repeated hour uses its first occurrence. Instants remain UTC, including JSON and database values. Dates alone and times alone do not shift. Portal pages use the service account. The business calendar still runs in GMT.
+
+### Database scripts in deployments
+
+Only import trusted packages. Scripts run with the database rights of the Papillon server. Review the SQL before importing. Inspection lists pending and skipped files without running SQL or validating its syntax.
+
+Add UTF-8 PostgreSQL files under `databaseScripts/` in the ZIP, for example `databaseScripts/001-invoices.sql` then `databaseScripts/002-index.sql`. The importer also recognises `scripts/` and `sql/`. It sorts relative paths lexically, then runs additional multipart files listed in `databaseScripts` by numeric `orderId` (each entry has a `fileName` and a distinct order). Files are limited to 16 MiB each.
+
+Use unique names across the environment. A matching name and SHA-256 skips a file. A changed checksum fails the deployment. Give corrections new names. The scripts commit together before object import. A script failure rolls the scripts back and stops the deployment. Leave transaction control out of the SQL. Object failures later do not undo committed migrations. The deployment log and summary show the results. PostgreSQL keeps the original deployment, actor and timestamp in `pp_database_script`. Keep migration sources with your release package, since object exports do not include them.
+
+## OAuth 2 and multipart integrations
+
+In Designer, open an HTTP connected system. Enter the HTTPS base URL and choose an OAuth method. Set the token URL, client ID, scopes and client secret. The default sends client credentials with HTTP Basic. Choose Request body for providers expecting the credentials in form fields.
+
+- Client credentials uses one grant for this connected system.
+- Authorization code uses a separate grant for each acting account. Enter the authorization URL and register the redirect shown in Designer (`/suite/api/oauth/callback` under the public server URL). Public clients may leave the secret blank. Set `server.url` consistently on all nodes. Give users Viewer access to the connected system. They choose Connected systems → Connect in their account menu. Disconnect drops the local grant. Revoke it at the provider too if necessary.
+
+The code flow uses PKCE. Papillon encrypts tokens and client secrets with `secret.key` and refreshes expired grants when a refresh token is available. Client settings stay in the environment. Re-enter the secret when changing endpoints or client ID. The sign-in method travels in the package. Use the generated customization template for environment settings. Restrict who can edit these objects. Only loopback test providers may use HTTP, with `integrations.allow-local=true`.
+
+In an integration, choose a body method such as POST, select multipart/form-data and add named parts. A Document expression sends the file with its filename and binary bytes if the acting user can download it. Other values become text. Papillon supplies the boundary and limits the request to `upload.max-mb`.

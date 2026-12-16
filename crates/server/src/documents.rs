@@ -1,4 +1,5 @@
-//! Current bytes stay in pp_document for existing links, processes and exports.
+//! Metadata and version history stay in PostgreSQL in either storage mode.
+use crate::config::Config;
 use crate::auth::Level;
 use crate::db::Conn;
 use crate::host::PHost;
@@ -6,22 +7,56 @@ use crate::http::{deny, Req, Resp};
 use anyhow::{Context, Result};
 use serde_json::json;
 
-const HISTORY: &str = "select version,name,ext,size,coalesce(version_by,created_by) as by,coalesce(version_at,created_at) as at,bytes
-    from pp_document where id=$1 union all select version,name,ext,size,by,at,bytes from pp_document_version where id=$1";
+const HISTORY: &str = "select version,name,ext,size,coalesce(version_by,created_by) as by,coalesce(version_at,created_at) as at,bytes,object_key
+    from pp_document where id=$1 union all select version,name,ext,size,by,at,bytes,object_key from pp_document_version where id=$1";
 
-/// The caller holds the document row lock until commit.
-fn replace(c: &mut Conn, id: &str, name: &str, ext: &str, bytes: &[u8], user: &str) -> Result<i32> {
-    c.execute("insert into pp_document_version select id,version,name,ext,size,bytes,coalesce(version_by,created_by),coalesce(version_at,created_at)
-        from pp_document where id=$1", &[&id])?;
-    Ok(c.query_one("update pp_document set version=version+1,version_at=now(),version_by=$2,name=$3,ext=$4,size=$5,bytes=$6
-        where id=$1 returning version", &[&id, &user, &name, &ext, &(bytes.len() as i64), &bytes])?.get(0))
+
+fn store<'a>(cfg: &Config, bytes: &'a [u8]) -> Result<(&'a [u8], Option<String>)> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if cfg.get("documents.storage") == "s3" {
+        return Ok((&[], Some(crate::s3::Store::new(cfg)?.put(bytes)?)))
+    }
+    Ok((bytes, None))
 }
 
-pub fn import(c: &mut Conn, o: &papillon_package::Object, ext: &str, bytes: &[u8], user: &str) -> Result<()> {
-    if c.execute("insert into pp_document(id,name,ext,size,folder,bytes,created_by) values ($1,$2,$3,$4,$5,$6,$7)
-        on conflict (id) do nothing", &[&o.uuid, &o.name, &ext, &(bytes.len() as i64), &o.parent, &bytes, &user])? == 0 {
-        let changed: bool = c.query_one("select ext<>$2 or bytes<>$3 from pp_document where id=$1 for update", &[&o.uuid, &ext, &bytes])?.get(0);
-        if changed { replace(c, &o.uuid, &o.name, ext, bytes, user)?; }
+/// Queries select bytes, object_key, size in adjacent columns.
+pub fn read(cfg: &Config, row: &postgres::Row, i: usize) -> Result<Vec<u8>> {
+    if let Some(key) = row.get::<_, Option<String>>(i + 1) {
+        #[cfg(not(target_arch = "wasm32"))]
+        return crate::s3::Store::new(cfg)?.get(&key, row.get(i + 2));
+        #[cfg(target_arch = "wasm32")]
+        anyhow::bail!("The browser sample cannot read S3 documents")
+    }
+    Ok(row.get(i))
+}
+
+pub fn insert(cfg: &Config, c: &mut Conn, id: &str, name: &str, ext: &str, folder: Option<&str>, bytes: &[u8], user: &str) -> Result<u64> {
+    let (data, key) = store(cfg, bytes)?;
+    Ok(c.execute("insert into pp_document(id,name,ext,size,folder,bytes,created_by,object_key) values ($1,$2,$3,$4,$5,$6,$7,$8)
+        on conflict (id) do nothing", &[&id, &name, &ext, &(bytes.len() as i64), &folder, &data, &user, &key])?)
+}
+
+/// The caller holds the document row lock until commit.
+fn replace(cfg: &Config, c: &mut Conn, id: &str, name: &str, ext: &str, bytes: &[u8], user: &str) -> Result<i32> {
+    let (data, key) = store(cfg, bytes)?;
+    c.execute("insert into pp_document_version(id,version,name,ext,size,bytes,by,at,object_key)
+        select id,version,name,ext,size,bytes,coalesce(version_by,created_by),coalesce(version_at,created_at),object_key
+        from pp_document where id=$1", &[&id])?;
+    Ok(c.query_one("update pp_document set version=version+1,version_at=now(),version_by=$2,name=$3,ext=$4,size=$5,bytes=$6,object_key=$7
+        where id=$1 returning version", &[&id, &user, &name, &ext, &(bytes.len() as i64), &data, &key])?.get(0))
+}
+
+pub fn matches(c: &mut Conn, id: &str, ext: &str, bytes: &[u8]) -> Result<bool> {
+    use sha2::{Digest, Sha256};
+    let key = format!("documents/{:x}", Sha256::digest(bytes));
+    Ok(c.query_opt("select 1 from pp_document where id=$1 and ext=$2 and (object_key=$3 or (object_key is null and bytes=$4))",
+        &[&id, &ext, &key, &bytes])?.is_some())
+}
+
+pub fn import(cfg: &Config, c: &mut Conn, o: &papillon_package::Object, ext: &str, bytes: &[u8], user: &str) -> Result<()> {
+    if insert(cfg, c, &o.uuid, &o.name, ext, o.parent.as_deref(), bytes, user)? == 0 {
+        c.query_one("select 1 from pp_document where id=$1 for update", &[&o.uuid])?;
+        if !matches(c, &o.uuid, ext, bytes)? { replace(cfg, c, &o.uuid, &o.name, ext, bytes, user)?; }
         c.execute("update pp_document set name=$2,folder=$3 where id=$1", &[&o.uuid, &o.name, &o.parent])?;
     }
     Ok(())
@@ -50,14 +85,14 @@ pub fn versions(h: &PHost, id: &str, r: &Req, number: Option<&str>) -> Result<Re
         if let Some(v) = r.q("version") {
             if v.parse::<i32>()? != doc.get::<_, i32>(2) { return deny(409, "A newer version was uploaded. Reload before continuing") }
         }
-        let version = replace(&mut c, id, doc.get(0), &ext, &part.bytes, &h.user.username)?;
+        let version = replace(&h.app.cfg, &mut c, id, doc.get(0), &ext, &part.bytes, &h.user.username)?;
         crate::store::audit(&mut **c, &h.user.username, "document-version", id, &version.to_string())?;
         return Ok(Resp::json(json!({"id":id, "version":version})))
     }
     if let Some(n) = number {
-        let sql = format!("select name,ext,bytes from ({HISTORY}) d where version=$2");
+        let sql = format!("select name,ext,bytes,object_key,size from ({HISTORY}) d where version=$2");
         let Some(row) = c.query_opt(&sql, &[&id, &n.parse::<i32>()?])? else { return deny(404, "Version not found") };
-        return Ok(Resp::bytes("application/octet-stream", row.get(2)).file(&format!("{}.{}", row.get::<_, String>(0), row.get::<_, String>(1))))
+        return Ok(Resp::bytes("application/octet-stream", read(&h.app.cfg, &row, 2)?).file(&format!("{}.{}", row.get::<_, String>(0), row.get::<_, String>(1))))
     }
     let sql = format!("select version,size,by,at from ({HISTORY}) d order by version desc");
     Ok(Resp::json(json!(c.query(&sql, &[&id])?.iter().map(|x| json!({
