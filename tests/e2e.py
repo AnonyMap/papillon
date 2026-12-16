@@ -1146,7 +1146,9 @@ def main():
     section("Document generation")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello {{na</w:t></w:r><w:r><w:t>me}}</w:t></w:r></w:p></w:body></w:document>')
+        z.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello {{na</w:t></w:r><w:r><w:t>me}}</w:t></w:r><w:r><w:txbxContent><w:p><w:r><w:t>{{ignored}}</w:t></w:r></w:p></w:txbxContent></w:r></w:p></w:body></w:document>')
+        z.writestr("word/header1.xml", '<w:hdr xmlns:w="urn:w"><w:p><w:r><w:t>{{na</w:t></w:r><w:r><w:t>me}}</w:t></w:r></w:p></w:hdr>')
+        z.writestr("word/footer2.xml", '<w:ftr xmlns:w="urn:w"><w:p><w:r><w:t>###name###</w:t></w:r></w:p></w:ftr>')
         z.writestr("word/media/picture.png", b"image")
     template = adm.upload("letter.docx", buf.getvalue())
     def generate(ext, title, args):
@@ -1164,7 +1166,9 @@ def main():
     args = [P_("Template", f'todocument("{template}")'), P_("Data", 'a!map(name: "A & <B>")')]
     import xml.etree.ElementTree as ET
     with zipfile.ZipFile(io.BytesIO(generated(generate("docx","Letter",args)))) as z:
-        eq("Word substitutes across runs and escapes XML", "".join(ET.fromstring(z.read("word/document.xml")).itertext()), "Hello A & <B>")
+        eq("Word merges runs and skips nested text boxes", "".join(ET.fromstring(z.read("word/document.xml")).itertext()), "Hello A & <B>{{ignored}}")
+        for part in ["header1","footer2"]:
+            eq("Word fills "+part, "".join(ET.fromstring(z.read("word/"+part+".xml")).itertext()), "A & <B>")
         eq("other Word parts survive", z.read("word/media/picture.png"), b"image")
     for title, params, want in [("Printed",args,"Hello A & <B>"), ("Snapshot",[P_("Interface",'a!formLayout(label: "Status", contents: {a!textField(value: "Sent"), a!textField(value: "Hidden", showWhen: false)})')],"Sent")]:
         pdf = generated(generate("pdf",title,params))
@@ -1425,6 +1429,18 @@ def main():
     eq("Excel past end",excel(f'readexcelsheet({xlsx},0,3).result')[1]["value"],[])
     eq("no such sheet",excel(f'readexcelsheet({xlsx},2,0)')[0],400)
     eq("private workbook refused",excel(full,dee)[0],400)
+    # Over 500,000 XML nodes, with the widest row after the requested page.
+    large = io.BytesIO()
+    with zipfile.ZipFile(large,"w",zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/workbook.xml", '<workbook xmlns:r="urn:rels"><sheets><sheet name="Big" r:id="r1"/></sheets></workbook>')
+        z.writestr("xl/_rels/workbook.xml.rels", '<Relationships><Relationship Id="r1" Target="worksheets/big.xml"/></Relationships>')
+        z.writestr("xl/worksheets/big.xml", '<worksheet><sheetData>'+'<row><c><v>1</v></c></row>'*125000+
+                   '<row><c t="inlineStr"><is><r><t>A &amp; </t></r><rPh><t>skip</t></rPh><r><t>&#66;</t></r></is></c></row><row><c/><c/></row></sheetData></worksheet>')
+    big = 'todocument("'+adm.upload("big.xlsx",large.getvalue())+'")'
+    c, r = excel(f'readexcelsheetpaging({big},0,a!pagingInfo(125001,1))')
+    assert c == 200, r
+    eq("stream large sheet through last page", (r["value"]["totalCount"],r["value"]["data"]), (125002,[{"values":["A & B",None]}]))
+    eq("large unpaged result refused",excel(f'readexcelsheet({big},0,0)')[0],400)
     eq("malformed workbook refused",excel('readexcelsheet(todocument("'+adm.upload("bad.xlsx",b"no")+'"),0,0)')[0],400)
 
     section("Data types")

@@ -111,15 +111,42 @@ fn merge(text: &str, data: &Value) -> Result<String> {
 fn word(bytes: &[u8], data: &Value, as_pdf: bool) -> Result<Vec<u8>> {
     let mut parts = unpack(bytes)?;
     let body = parts.get_mut("word/document.xml").context("Missing Word document body")?;
+    let result = word_part(body, "document", data, as_pdf)?;
+    if as_pdf { return Ok(result) }
+    *body = result;
+    let mut total = 0;
+    for (path, bytes) in &mut parts {
+        // Word stores default, even-page and first-page variants separately.
+        if let Some(name) = path.strip_prefix("word/").and_then(|n| n.strip_suffix(".xml")).filter(|n| !n.contains('/')) {
+            for (prefix, root) in [("header","hdr"),("footer","ftr")] {
+                if name.strip_prefix(prefix).is_some_and(|n| n.bytes().all(|c| c.is_ascii_digit())) {
+                    *bytes = word_part(bytes,root,data,false)?;
+                }
+            }
+        }
+        total += bytes.len();
+        ensure!(total <= 32 << 20, "Generated document is too large");
+    }
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, part) in parts {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())?;
+        zip.write_all(&part)?;
+    }
+    Ok(zip.finish()?.into_inner())
+}
+
+fn word_part(body: &[u8], root: &str, data: &Value, as_pdf: bool) -> Result<Vec<u8>> {
     let doc = xml(body)?;
-    ensure!(doc.root_element().has_tag_name("document"), "Invalid Word document body");
+    ensure!(doc.root_element().has_tag_name(root), "Invalid Word {root}");
     let src = doc.input_text();
     let mut out = String::new();
     let mut at = 0;
     for p in doc.descendants().filter(|n| n.has_tag_name("p")) {
         // Word can split a marker across runs. Keep ordinary paragraphs byte-for-byte.
-        ensure!(!p.ancestors().skip(1).any(|n| n.has_tag_name("p")), "Nested Word paragraphs aren't supported");
-        let nodes: Vec<_> = p.descendants().filter(|n| n.has_tag_name("t")).filter_map(|n| n.first_child().filter(|t| t.is_text())).collect();
+        if p.ancestors().skip(1).any(|n| n.has_tag_name("p") || n.has_tag_name("txbxContent")) { continue }
+        let nodes: Vec<_> = p.descendants().filter(|n| n.has_tag_name("t"))
+            .filter(|n| !n.ancestors().take_while(|a| *a != p).any(|a| a.has_tag_name("p") || a.has_tag_name("txbxContent")))
+            .filter_map(|n| n.first_child().filter(|t| t.is_text())).collect();
         let text: String = nodes.iter().filter_map(|n| n.text()).collect();
         if as_pdf {
             out.push_str(&merge(&text, data)?);
@@ -149,13 +176,7 @@ fn word(bytes: &[u8], data: &Value, as_pdf: bool) -> Result<Vec<u8>> {
     if as_pdf { return pdf(&out) }
     out.push_str(&src[at..]);
     xml(out.as_bytes())?;
-    *body = out.into_bytes();
-    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, part) in parts {
-        zip.start_file(name, zip::write::SimpleFileOptions::default())?;
-        zip.write_all(&part)?;
-    }
-    Ok(zip.finish()?.into_inner())
+    Ok(out.into_bytes())
 }
 
 // Courier at 10pt fits 84 characters between the margins. Hex strings keep all
