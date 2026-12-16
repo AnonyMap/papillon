@@ -88,6 +88,9 @@ pub fn sync(c: &mut Conn, i: &Idp, p: &Person, may_create: bool) -> Result<User>
             // provisioning or for single sign-on), or one in its sign-in group. Otherwise anyone the provider lets
             // pick a username, such as admin, could take over a local account
             let (mine, password) = (r.get::<_, Option<String>>(2).as_deref() == Some(i.id.as_str()), r.get::<_, bool>(3));
+            // An account another provider made belongs to that provider
+            let other = r.get::<_, Option<String>>(2).is_some_and(|x| x != i.id);
+            if i.auth_group().is_none() && other { bail!("{name} signs in with another provider. An administrator can let it use {} by putting it in the provider's sign-in group", i.name) }
             if i.auth_group().is_none() && !mine && password { bail!("{name} signs in with a password. An administrator can let it use {} by putting it in the provider's sign-in group", i.name) }
             if !mine && i.auth_group().is_none() { c.execute("update pp_user set idp=$2 where username=$1 and idp is null", &[&name, &i.id])?; }
             if let Some(g) = i.auth_group() { if c.query_opt("select 1 from pp_group_member where grp=$1 and lower(member)=lower($2) and not is_group", &[&g, &name])?.is_none() { bail!("{name} isn't allowed to sign in with {}. Ask an administrator", i.name) } }

@@ -781,8 +781,8 @@ def main():
         eq("group alone has no private tasks", names_for(adm, group_ctx), ["Team review"])
         assert adm("PUT", supervisor, {"supervisor":"dee"})[0] == 200
         eq("direct supervisor can select a report", names_for(dee, user_ctx), ["Private review", "Team review"])
-        eq("supervisor can see the shared queue", names_for(dee, group_ctx), ["Team review"])
-        eq("context union counts each task once", names_for(dee, user_ctx+", "+group_ctx), ["Private review", "Team review"])
+        eq("a supervisor outside the queue's group can't see the queue", tasks_for(dee, group_ctx)[0], 400)
+        eq("nor with a report alongside", tasks_for(dee, user_ctx+", "+group_ctx)[0], 400)
         eq("one unrelated user rejects the request", tasks_for(dee, 'contextUsers:{"ben","ana"}')[0], 400)
         eq("supervisor cannot see another queue", tasks_for(dee, f'contextGroups:"{other_team}"')[0], 400)
         eq("default still selects the supervisor's own tasks", names_for(dee, 'contextUsers:{}'), ["Review it"])

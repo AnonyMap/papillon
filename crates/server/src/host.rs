@@ -252,6 +252,8 @@ impl<'a> PHost<'a> {
         }
         if processes { return err("contextUsers and contextGroups require a task report") }
 
+        // A group's queue is shared work: a supervisor sees it only when they're in the group themselves
+        let mine: Vec<String> = self.user.groups.iter().cloned().collect();
         // Resolve every requested person and group before reading any tasks.
         // Use the current supervisor, nested groups and profile rules. A mixed
         // request fails as a whole if even one target is outside the team.
@@ -266,11 +268,11 @@ impl<'a> PHost<'a> {
                 union select m.grp,g.selected from pp_group_member m join membership g on m.is_group and m.member=g.grp)
             select not exists (select name from requested except select name from people),
                 not exists (select unnest($2::text[]) except select uuid from pp_object where kind='group'
-                    and not deleted and ($3 or uuid in (select grp from membership))),
+                    and not deleted and ($3 or (uuid in (select grp from membership) and uuid = any($5)))),
                 array(select unnest($2::text[]) union select grp from membership where selected)",
-            &[&users, &groups, &self.user.admin(), &self.user.username]).map_err(records::db)?;
+            &[&users, &groups, &self.user.admin(), &self.user.username, &mine]).map_err(records::db)?;
         if !row.get::<_, bool>(0) || !row.get::<_, bool>(1) {
-            return err("Choose active direct reports or groups they belong to. Only administrators can report on other teams")
+            return err("Choose active direct reports, or groups you and they both belong to. Only administrators can report on other teams")
         }
         Ok((users, row.get(2)))
     }
@@ -307,6 +309,8 @@ impl<'a> PHost<'a> {
         let mut before: Option<i64> = None;
         let mut total = 0;
         let mut data = vec![];
+        // A report reads at most this many rows, so one request can't walk a whole history
+        let mut scanned = 0usize;
         loop {
             let rows = if processes {
                 self.c.borrow_mut().query("select p.id,p.name,p.initiator,p.started_at,p.model,p.pvs,p.status,p.ended_at
@@ -372,13 +376,14 @@ impl<'a> PHost<'a> {
             total += chunk.len() as i64;
             data.extend(chunk);
             // Avoid repeatedly sorting a large page or an unpaged result.
-            if rows.len() == 512 && data.len() < prefix.saturating_mul(2) { continue }
+            scanned += rows.len();
+            if rows.len() == 512 && scanned < 50_000 && data.len() < prefix.saturating_mul(2) { continue }
             for s_ in sort.iter().rev() {
                 let (fld, up) = (s_.field("field").map(|v| v.to_text()).unwrap_or_default(), s_.field("ascending").is_some_and(|v| v.truthy()));
                 data.sort_by(|x, y| { let o = papillon_expr::value::compare(x.1.get(&fld).unwrap_or(&Value::Null), y.1.get(&fld).unwrap_or(&Value::Null)).unwrap_or(std::cmp::Ordering::Equal); if up { o } else { o.reverse() } });
             }
             data.truncate(prefix);
-            if rows.len() < 512 { break }
+            if rows.len() < 512 || scanned >= 50_000 { break }
         }
         let page: Vec<(i64, Fields)> = data.into_iter().skip((start - 1) as usize).take(if batch < 0 { usize::MAX } else { batch as usize }).collect();
         Ok(QueryResult { ids: page.iter().map(|x| Value::Int(x.0)).collect(), rows: page.into_iter().map(|x| Value::map(x.1)).collect(), total, start, batch, sort: Value::list(sort) })

@@ -333,16 +333,18 @@ fn read(i: &Idp, xml: &str, request: &str, sp: &str, acs: &str) -> Result<Person
     );
     let conditions = one(a, A, "Conditions")?;
     let now = Utc::now();
+    // Allow for an identity provider whose clock is a little off
+    let skew = chrono::Duration::minutes(2);
     for node in [conditions, data] {
         ensure!(
             DateTime::parse_from_rfc3339(
                 node.attribute("NotOnOrAfter").context("Missing expiry")?
-            )? > now,
+            )? > now - skew,
             "Expired assertion"
         );
         if let Some(t) = node.attribute("NotBefore") {
             ensure!(
-                DateTime::parse_from_rfc3339(t)? <= now,
+                DateTime::parse_from_rfc3339(t)? <= now + skew,
                 "Assertion not yet valid"
             );
         }

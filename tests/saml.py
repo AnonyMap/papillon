@@ -34,7 +34,7 @@ def exercise(admin, client, tmp, eq, sql_one):
         request = ET.fromstring(zlib.decompress(base64.b64decode(params["SAMLRequest"][0]), -15))
         assert request.attrib["AssertionConsumerServiceURL"] == acs and request[0].text == sp
         nonce = request.attrib["ID"]
-        expires = (datetime.now(timezone.utc)+timedelta(minutes=-1 if case=="expired" else 5)).isoformat()
+        expires = (datetime.now(timezone.utc)+timedelta(minutes=-5 if case=="expired" else 5)).isoformat()
         audience = sp+"other" if case=="wrong audience" else sp
         ref = "_wrong" if case=="wrong request" else nonce
         assertion = f"""<Assertion xmlns="urn:oasis:names:tc:SAML:2.0:assertion" ID="_a" Version="2.0">
