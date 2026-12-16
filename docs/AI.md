@@ -111,3 +111,15 @@ A draft request sends your description, the current expression, and the names (w
 - Streaming answers into an interface, and conversations over several turns.
 - Running Appian's AI skill objects from imported packages, Appian's document classification and extraction skills, and Appian's Execute Generative AI Skill smart service by its own ID.
 - Instance-role and workload-identity credentials for Bedrock: use a Bedrock API key, access keys from your secret store, or a gateway such as LiteLLM.
+
+## Plan
+
+What comes next, in order. Each step keeps the rules above: AI runs only when someone saves or a process step runs, a person decides what is kept, and every request is limited and audited.
+
+1. **Appian packages.** Import Appian's generative AI skill objects as AI skills (the prompt, instructions and fields map directly), and run the Execute Generative AI Skill smart service by its own ID, so imported processes need no changes. Document extraction and classification skills become AI skills with documents and fields, with a review task for low-confidence answers.
+2. **Credentials from the platform.** Bedrock through the instance role or a Kubernetes workload identity, so no key is stored. Azure OpenAI and Google Vertex through their OpenAI- and Anthropic-compatible endpoints, checked against each.
+3. **Answers that arrive as they are written.** Streaming into an interface for long answers, with a Stop button, and conversations over several turns kept in a local variable.
+4. **Designer help beyond drafts.** Explain an expression or a failed test, suggest test cases, and draft a record type or interface from a description, always shown as a change to review.
+5. **Asking about records.** A person asks a question in words; the model writes an `a!queryRecordType` the person's own record security still applies to, shows the query and the rows, and never reads rows itself. Searching documents by meaning (embeddings in PostgreSQL with pgvector) would come after that, and only if people need it.
+
+Agents that act on their own, choosing steps and writing records without a person deciding, are left out on purpose. A process model already says who decides what; an AI skill fills in a step, it doesn't replace the model.
