@@ -128,8 +128,9 @@ impl<'a> PHost<'a> {
             let identifier = arg(q, "identifier");
             if q.contains_key("identifier") && identifier.is_empty() { return err("Choose a record identifier") }
             let p = arg(q, "pagingInfo");
-            let start = p.field("startIndex").and_then(Value::int).unwrap_or(1).max(1);
+            let start = p.field("startIndex").and_then(Value::int).unwrap_or(1);
             let batch = if !identifier.is_null() { 1 } else { p.field("batchSize").and_then(Value::int).unwrap_or(50) };
+            if start < 1 || batch < -1 || batch == 0 { return err("Use a positive startIndex and batchSize, or -1 for all rows") }
             let limit = if batch < 0 { 10000 } else { batch.min(10000) };
             let sort = p.field("sort").cloned().unwrap_or(Value::Null);
             let paging = Value::map([("startIndex".into(), Value::Int(start)), ("batchSize".into(), Value::Int(limit)), ("sort".into(), names(t, &sort)?)].into());
@@ -167,6 +168,7 @@ impl<'a> PHost<'a> {
                 ids.push(k.clone());
                 rows.push(Value::Typed(Arc::from(t.id.as_str()), Arc::new(fields)));
             }
+            let total = if matches!(arg(q, "fetchTotalCount"), Value::Bool(false)) { -1 } else { total };
             Ok(QueryResult { rows, ids, total, start, batch, sort })
         })();
         self.in_source.set(false);
@@ -802,6 +804,7 @@ impl Host for PHost<'_> {
                 let k = t.cols.iter().find(|c| c.key).ok_or_else(|| ExprError::new("This record type has no primary key"))?;
                 let f: Fields = [("#t", Value::text("queryFilter")), ("field", Value::text(&k.name)), ("operator", Value::text("=")), ("value", arg(a, "identifier").clone())].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
                 q.insert("filters".into(), Value::map(f));
+                q.insert("fetchTotalCount".into(), Value::Bool(false));
             }
             let g = self.guards()?;
             if let Some(id) = Table::source_rule(&o) {

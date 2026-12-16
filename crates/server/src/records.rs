@@ -548,13 +548,17 @@ impl Q<'_> {
         let (a, b) = (from.col(r["from"].as_str().unwrap_or(""))?.stored()?.column.clone(), to.col(r["to"].as_str().unwrap_or(""))?.stored()?.column.clone());
         Ok((to, a, b))
     }
-    /// One value per row: a column, or a lookup through to-one relationships.
-    fn scalar(&mut self, t: &Table, alias: usize, rels: &[J], c: &Col) -> R<String> {
+    /// A sort can take the first visible child in sort order. Other
+    /// scalar contexts require a to-one relationship at every hop.
+    fn scalar(&mut self, t: &Table, alias: usize, rels: &[J], c: &Col, order: Option<&str>) -> R<String> {
         let Some((r, rest)) = rels.split_first() else { return Ok(format!("t{alias}.{}", ident(&c.column))) };
-        if r["type"].as_str().is_some_and(|k| k.ends_with("TO_MANY")) { return err("This needs a single value per row, but the relationship can lead to many records") }
+        let sort = if r["type"].as_str().is_some_and(|k| k.ends_with("TO_MANY")) {
+            let direction = order.ok_or_else(|| ExprError::new("This needs a single value per row, but the relationship can lead to many records"))?;
+            format!(" order by 1 {direction}")
+        } else { String::new() };
         let (to, a, b) = self.hop(t, r)?;
         let g = self.guard_on(&to, alias + 1)?;
-        Ok(format!("(select {} from {} t{n} where t{n}.{} = t{alias}.{}{g} limit 1)", self.scalar(&to, alias + 1, rest, c)?, to.sql(), ident(&b), ident(&a), n = alias + 1))
+        Ok(format!("(select {} from {} t{n} where t{n}.{} = t{alias}.{}{g}{sort} limit 1)", self.scalar(&to, alias + 1, rest, c, order)?, to.sql(), ident(&b), ident(&a), n = alias + 1))
     }
     /// `" and <guard>"`, or nothing
     fn guard_on(&mut self, t: &Table, n: usize) -> R<String> { Ok(self.guard(t, n)?.map(|g| format!(" and {g}")).unwrap_or_default()) }
@@ -597,21 +601,34 @@ impl Q<'_> {
                 };
                 let test = |q: &mut Self, x, ty: &str| compare(q, x, ty, &op);
                 let field = get("field");
-                if t.rt.is_none() && matches!(&field,Value::Text(s) if s.contains('.')) {
+                let embedded = if t.rt.is_none() && matches!(&field,Value::Text(s) if s.contains('.')) {
                     let path = EntityPath::resolve(self.reg, t, &field.to_text())?;
                     let (x, from) = path.sql(self)?;
                     if from.is_empty() { return test(self, x, &path.ty).map(Some) }
+                    Some((x, from, path.ty))
+                } else { None };
+                let condition = {
                     let (neg, inner) = match op.as_str() {
+                        // "None of the elements", the same for every negative operator
                         "<>" => ("not ", "="), "not in" => ("not ", "in"), "is null" => ("not ", "not null"),
+                        "not starts with" => ("not ", "starts with"), "not ends with" => ("not ", "ends with"), "not includes" => ("not ", "includes"),
                         other => ("", other),
                     };
-                    let predicate = compare(self, x, &path.ty, inner)?;
-                    return Ok(Some(format!("{neg}exists (select 1 from {from} where {predicate})")))
-                }
-                let (rels, col) = self.field(t, &field)?;
-                if rels.iter().all(|r| !r["type"].as_str().unwrap_or("").ends_with("TO_MANY")) { let x = self.scalar(t, 0, &rels, &col)?; return test(self, x, &col.ty).map(Some) }
-                let c = ident(&col.column);
-                self.cond(t, 0, &rels, &mut |q, _, n| test(q, format!("t{n}.{c}"), &col.ty)).map(Some)
+                    let exists = if let Some((x, from, ty)) = embedded {
+                        let predicate = compare(self, x, &ty, inner)?;
+                        format!("exists (select 1 from {from} where {predicate})")
+                    } else {
+                        let (rels, col) = self.field(t, &field)?;
+                        if rels.iter().all(|r| !r["type"].as_str().unwrap_or("").ends_with("TO_MANY")) {
+                            let x = self.scalar(t, 0, &rels, &col, None)?;
+                            return test(self, x, &col.ty).map(Some)
+                        }
+                        let c = ident(&col.column);
+                        self.cond(t, 0, &rels, &mut |q, _, n| compare(q, format!("t{n}.{c}"), &col.ty, inner))?
+                    };
+                    format!("{neg}{exists}")
+                };
+                Ok(Some(condition))
             }
         }
     }
@@ -638,12 +655,15 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
         q.args.push(Some(format!("%{}%", s.trim().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))));
         let n = q.args.len();
         let v: Vec<String> = t.cols.iter().filter(|x| x.live.is_none() && matches!(pg(&x.ty), "text" | "bigint")).map(|x| format!("t0.{}::text ilike ${n}::text", ident(&x.column))).collect();
-        wh.push(format!("({})", v.join(" or ")));
+        wh.push(if v.is_empty() { "false".into() } else { format!("({})", v.join(" or ")) });
     }
     let wh = if wh.is_empty() { String::new() } else { format!("where {}", wh.join(" and ")) };
     let p = get("pagingInfo");
-    let start = p.field("startIndex").and_then(|v| v.int()).unwrap_or(1).max(1);
+    let start = p.field("startIndex").and_then(|v| v.int()).unwrap_or(1);
     let batch = p.field("batchSize").and_then(|v| v.int()).unwrap_or(50);
+    if t.rt.is_some() && (start < 1 || batch < -1 || batch == 0) { return err("Use a positive startIndex and batchSize, or -1 for all rows") }
+    let start = start.max(1);
+    let count = !matches!(get("fetchTotalCount"), Value::Bool(false));
     let limit = if batch < 0 { 10_000 } else { batch.min(10_000) };
     let sorts = p.field("sort").map(|v| v.items()).unwrap_or_default();
     let dir = |s: &Value| if s.field("ascending").is_some_and(|v| v.truthy()) { "asc nulls first" } else { "desc nulls last" };
@@ -663,11 +683,15 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
                 (e, path.ty.clone(), path.leaf().to_owned())
             } else {
                 let (rels, col) = q.field(t, &field)?;
-                (q.scalar(t, 0, &rels, &col)?, col.ty, col.name)
+                (q.scalar(t, 0, &rels, &col, None)?, col.ty, col.name)
             };
             let alias = if f("alias").is_empty() { name } else { f("alias").to_text() };
-            if t.rt.is_none() && !aliases.insert(alias.to_lowercase()) { return err(format!("Duplicate entity alias {alias}")) }
+            if !aliases.insert(alias.to_lowercase()) {
+                return err(format!("Duplicate {} alias {alias}", if t.rt.is_none() { "entity" } else { "record" }))
+            }
             let fun = [f("function"), f("aggregationFunction")].into_iter().find(|v| !v.is_empty()).map(|v| v.to_text().to_uppercase());
+            let filter = if fun.is_some() { q.filter(t, &f("filters"), false)?
+                .map(|condition| format!(" filter (where {condition})")).unwrap_or_default() } else { String::new() };
             let (e, ty) = match fun.as_deref() {
                 None => {
                     let iv = [f("interval"), f("groupingFunction")].into_iter().find(|v| !v.is_empty()).map(|v| v.to_text().to_uppercase()).unwrap_or_default();
@@ -675,20 +699,36 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
                     groups.push((sel.len() + 1).to_string());
                     (e, ty)
                 }
-                Some("COUNT") => (format!("count({e})"), "Integer".into()), Some("DISTINCT_COUNT") => (format!("count(distinct {e})"), "Integer".into()),
-                Some(x @ ("SUM" | "AVG")) => (format!("{}({e})::double precision", x.to_lowercase()), "Decimal".into()), Some(x @ ("MIN" | "MAX")) => (format!("{}({e})", x.to_lowercase()), ty),
+                Some("COUNT") => (format!("count({e}){filter}"), "Integer".into()), Some("DISTINCT_COUNT") => (format!("count(distinct {e}){filter}"), "Integer".into()),
+                Some(x @ ("SUM" | "AVG")) => (format!("({}({e}){filter})::double precision", x.to_lowercase()), "Decimal".into()), Some(x @ ("MIN" | "MAX")) => (format!("{}({e}){filter}", x.to_lowercase()), ty),
                 Some(x) => return err(format!("Unknown aggregation {x}")),
             };
             sel.push(format!("({e})::text as a{i}"));
             names.push((alias, ty));
         }
         if sel.is_empty() { return err("This aggregation has no fields") }
-        let ob: Vec<String> = sorts.iter().filter_map(|s| { let n = s.field("field").map(|v| v.to_text())?; let i = names.iter().position(|(a, _)| a.eq_ignore_ascii_case(&n))?; Some(format!("{} {}", if matches!(pg(&names[i].1), "bigint" | "double precision") { format!("a{i}::double precision") } else { format!("a{i}") }, dir(s))) }).collect();
+        let mut ob = vec![];
+        let mut ordered = std::collections::HashSet::new();
+        for sort in &sorts {
+            let Some(field) = sort.field("field") else { continue };
+            let name = field.to_text();
+            let i = names.iter().position(|(alias, _)| alias.eq_ignore_ascii_case(&name))
+                .or_else(|| items.iter().position(|x| x.field("field").is_some_and(|v| v.to_text() == name)))
+                .ok_or_else(|| ExprError::new("Sort by a selected grouping or measure alias"))?;
+            ordered.insert(i);
+            ob.push(format!("a{i}::{} {}", pg(&names[i].1), dir(sort)));
+        }
+        // A tied measure must not shuffle groups across page boundaries.
+        for (i, (_, ty)) in names.iter().enumerate() {
+            if !ordered.contains(&i) && groups.contains(&(i+1).to_string()) { ob.push(format!("a{i}::{}",pg(ty))); }
+        }
         let inner = format!("select {} from {} t0 {wh} {}", sel.join(", "), t.sql(), if groups.is_empty() { String::new() } else { format!("group by {}", groups.join(", ")) });
         let ob = if ob.is_empty() { "a0".into() } else { ob.join(", ") };
         // Count groups in the same pass. Only an empty late page needs a second query.
-        let r = run(c, &format!("select x.*, count(*) over () from ({inner}) x order by {ob} limit {limit} offset {}", start - 1), &q.args)?;
+        let extra = if count { ", count(*) over ()" } else { "" };
+        let r = run(c, &format!("select x.*{extra} from ({inner}) x order by {ob} limit {limit} offset {}", start - 1), &q.args)?;
         let total = match r.first() {
+            _ if !count => -1,
             Some(row) => row.get(names.len()),
             None if start == 1 && limit > 0 => 0,
             None => run(c, &format!("select count(*) from ({inner}) x"), &q.args)?[0].get(0),
@@ -708,13 +748,13 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
             if from.is_empty() { x } else { format!("(select {x} from {from} order by 1 {order} limit 1)") }
         } else {
             let (rels, col) = q.field(t, f)?;
-            q.scalar(t, 0, &rels, &col)?
+            q.scalar(t, 0, &rels, &col, Some(order))?
         };
         ob.push(format!("{expr} {order}"));
     }
     // A final sort by key keeps pages stable
     if let Ok(k) = t.key() { ob.push(format!("t0.{}", ident(&k.column))) }
-    let total = run(c, &format!("select count(*) from {} t0 {wh}", t.sql()), &q.args[..filter_args])?[0].get(0);
+    let total = if count { run(c, &format!("select count(*) from {} t0 {wh}", t.sql()), &q.args[..filter_args])?[0].get(0) } else { -1 };
     let tail = format!("{wh} {} limit {limit} offset {}", if ob.is_empty() { String::new() } else { format!("order by {}", ob.join(", ")) }, start - 1);
     let mut rs = if limit == 0 { vec![] } else { rows(c, t, &tail, &q.args)? };
     if t.rt.is_none() { decode_embedded(reg, t, &mut rs)?; }

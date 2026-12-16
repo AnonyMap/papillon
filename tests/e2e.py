@@ -2528,6 +2528,51 @@ def main():
     eq("and can't be found by filtering on it", n.get("value"), 0)
     eq("they see only their own owners", q("a!queryRecordType(recordType: 'recordType!RLS Owner', pagingInfo: a!pagingInfo(1, 10), fetchTotalCount: true).totalCount").get("value"), 1)
 
+    section("Record paging, relationships and aggregates")
+    def records(args, suffix=""):
+        return q(f"a!queryRecordType(recordType:'recordType!RLS Item',{args}){suffix}").get("value")
+    related = "'recordType!RLS Item.relationships.owner.fields.name'"
+    field = "'recordType!RLS Item.fields.id'"
+    eq("sort on a guarded relationship", records(f"pagingInfo:a!pagingInfo(1,-1,a!sortInfo({related},true))",".identifiers"),[2,1])
+    eq("related filters keep only visible matches", records(f'filters:a!queryFilter({related},"=","Shown"),pagingInfo:a!pagingInfo(1,2)',".identifiers"),[1])
+    late = records("pagingInfo:a!pagingInfo(20,3),fetchTotalCount:true")
+    eq("empty late page retains count and offset", [late[k] for k in ("startIndex","totalCount","data","identifiers")],[20,2,[],[]])
+    eq("skip count explicitly",records("pagingInfo:a!pagingInfo(1,1),fetchTotalCount:false",".totalCount"),-1)
+    for page in ["0,1","1,-2","1,0"]:
+        eq("invalid record paging "+page,records(f"pagingInfo:a!pagingInfo({page})"),None)
+    agg = f"""fields:a!aggregationFields(groupings:a!grouping(field:{related},alias:"owner"),
+        measures:{{a!measure(function:"COUNT",field:{field},alias:"n"),
+        a!measure(function:"SUM",field:{field},alias:"amount",filters:a!queryFilter({field},">",1))}})"""
+    ordered = f'{agg},pagingInfo:a!pagingInfo(1,-1,a!sortInfo("amount",false))'
+    groups = records(ordered)
+    eq("guarded grouping and independently filtered measure",groups["data"],[dict(owner=None,n=1,amount=2),dict(owner="Shown",n=1,amount=None)])
+    eq("group count beyond end",records(agg+",pagingInfo:a!pagingInfo(4,1)",".totalCount"),2)
+    eq("skip aggregate count",records(ordered+",fetchTotalCount:false",".totalCount"),-1)
+    eq("duplicate aliases rejected",records(ordered.replace('alias:"amount"','alias:"N"')),None)
+    listing = Screen(dee,kind="recordList",type=item["uuid"])
+    def search_list(term):
+        grid = find(listing.ui,lambda v: "totalCount" in v)
+        c, result = dee("POST","/suite/api/event",dict(screen=listing.r["screen"],revision=listing.r.get("revision",0),id=grid["#id"],grid=dict(search=term)))
+        assert c == 200,result
+        listing.r.update(result)
+        listing.ui = result["ui"]
+        return find(listing.ui,lambda v: "totalCount" in v)["totalCount"]
+    eq("list search ignores case, treats wildcards literally and clears",[search_list(x) for x in [" MiNe ","%","_",""]],[1,0,0,2])
+
+    current = dee("GET",S+"objects/"+own["uuid"])[1]
+    link = dict(name="items",type="ONE_TO_MANY",target=item["uuid"],**{"from":fu(own,"id"),"to":fu(item,"ownerId")})
+    c,r = dee("PUT",S+"objects/"+own["uuid"],dict(version=current["version"],lists=dict(relationships=[link])))
+    assert c == 200,r
+    assert sql("insert into appdata.rls_item(id,title,ownerid) values (3,'other',1); insert into appdata.rls_owner values (3,'Empty')")
+    for asc,expected in [("true",[3,1,2]),("false",[2,1,3])]:
+        expr = f"""a!queryRecordType(recordType:'recordType!RLS Owner',pagingInfo:a!pagingInfo(1,-1,
+            a!sortInfo('recordType!RLS Owner.relationships.items.fields.title',{asc}))).identifiers"""
+        eq("sort by first child in requested direction "+asc,adm("POST",S+"test",dict(expression=expr))[1].get("value"),expected)
+    for operator, expected in [("=", [1]),("<>",[2,3]),("not in",[2,3]),("not includes",[2,3]),("is null",[3])]:
+        expr = f"""a!queryRecordType(recordType:'recordType!RLS Owner',pagingInfo:a!pagingInfo(1,-1),
+            filters:a!queryFilter('recordType!RLS Owner.relationships.items.fields.title',"{operator}","mine")).identifiers"""
+        eq("filter through many children "+operator,adm("POST",S+"test",dict(expression=expr))[1].get("value"),expected)
+
     section("Provisioning with SCIM")
     SC, PO = "/suite/scim/v2", ["urn:ietf:params:scim:api:messages:2.0:PatchOp"]
     eq("without a token it's refused", Client(a)("GET", SC + "/Users")[0], 401)
