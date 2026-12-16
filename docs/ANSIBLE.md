@@ -13,6 +13,24 @@ and [papillon.service](../deploy/papillon.service) with a systemd drop-in.
 | test | 1 | 2 | 1 | Primary and streaming standby |
 | prod | 2 with Keepalived | 2 | 2 | Primary and streaming standby |
 
+## Dev, test, prod on VMs
+
+Start with `inventories/dev.yml`, then repeat with `test.yml` and finally
+`prod.yml`. Follow [First install](#first-install) to build the binary and
+prepare each private inventory and vault. From `deploy/ansible` in Bash:
+
+```bash
+env=dev  # Change to test or prod and rebuild the play array each time.
+play=(ansible-playbook -i "$HOME/papillon/$env.yml" --ask-vault-pass -e "@$HOME/papillon/$env.vault")
+"${play[@]}" site.yml
+"${play[@]}" backup.yml -e backup_id=initial
+```
+
+Check for zero failed or unreachable hosts and HTTP 200 from `/health/ready`
+through the balancer before moving on. Use a fresh backup ID on repeats.
+`tests/ansible.sh containers` rehearses test with a second engine. It checks
+readiness during a same-schema upgrade. Rehearse production VIP takeover separately.
+
 ## Network and inventory
 
 - Give each VM a stable private IPv4 address in `ansible_host`. For SSH via a different address set `papillon_address` on that host to its private service IP. Use simple alphanumeric aliases with hyphens or underscores. Keep one writer in `primary`. Only `web` nodes receive requests. Both web and engine nodes need PostgreSQL. Budget at least 18 connections per application node plus headroom for maintenance and replication.
@@ -191,7 +209,7 @@ in namespace `papillon-test`. Pass dev or prod for the other environments.
 From the repository root run `tests/ansible.sh` for production lint and
 syntax checks. Run `tests/ansible.sh containers` on Linux with Podman,
 systemd support, containers.podman, OpenSSL and curl. It builds the binary,
-boots six disposable hosts, installs test, promotes and rejoins, takes a backup and forces binary
+boots seven disposable hosts, installs test, backs up, promotes and rejoins, then forces binary
 replacement during continuous readiness requests. It also checks refusal to
 withdraw the last healthy web node. This exercises a restart with the same
 schema. Rehearse real version changes and VIP failover separately.
@@ -312,8 +330,10 @@ papillon_siem_ca: /secure/collector-ca.pem
 Use a controller CA bundle and a collector certificate matching that DNS
 name. Accept RFC 5424 with octet framing over server-authenticated TLS.
 Preinstall rsyslog and rsyslog-gnutls offline. Permit outbound TCP and
-authorize the selected port, log reads and spool writes in site SELinux
-policy. Keep log.stdout enabled. The dedicated papillon-siem unit reads
+authorize the selected port in site SELinux policy. On EL9 the role labels
+`/var/lib/papillon-siem` as `syslogd_var_lib_t` and `/var/lib/papillon/logs`
+as `var_log_t`, including existing files. It checks that the unit is active
+after startup. Keep log.stdout enabled. The dedicated papillon-siem unit reads
 audit.csv as the service user (including the current file on first use)
 and has supplementary journal access. It forwards only papillon.service
 journal events from first start onward and tags CSV lines papillon-audit.
@@ -356,8 +376,10 @@ For dev to test use dev and test entries and only `-e promote_to=test`
 for the destination. Keep confirm_prod out of persistent variables.
 The play exports once, records compare output (including stderr) in a
 unique 0600 file, stops on comparison errors or diagnostics, inspects and
-imports that same ZIP, then removes the temporary directory. The log may
-contain sensitive object names. Check deployment history before retrying
+imports that same ZIP, then removes the temporary directory. On failure the play
+shows the failed step and CLI stderr. It redacts both API keys from
+the diagnostic and the comparison log. Both can contain sensitive object
+names. Check deployment history before retrying
 an interrupted import. Serialize jobs for a destination.
 
 ## VM monitoring
@@ -381,7 +403,8 @@ For HAProxy stats set `papillon_prometheus_source: 10.42.3.50` in all.vars
 to the collector's actual source IPv4. Use HAProxy with PROMEX support
 (check `haproxy -vv`). On EL9 the play opens firewalld to that IP alone:
 TCP 8080 on application nodes and 8405 on balancers. On Debian permit the
-same in site rules. Assign 8405 an allowed HTTP SELinux type on EL9. Run site.yml,
+same in site rules. On EL9 the role labels TCP 8405 as `http_port_t`
+when the listener is enabled. Run site.yml,
 then regenerate the snippet. Each balancer serves only /metrics on its
 private address at that port, restricted by source. Omit the variable to
 disable this listener and job. The administrative socket remains local.

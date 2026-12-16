@@ -29,6 +29,24 @@
         owner: papillon
         mode: "0700"
 
+    - name: Label forwarding state and audit input on Enterprise Linux
+      when: papillon_el and not (papillon_container_test | default(false) | bool)
+      block:
+        - name: Persist queue and log labels
+          community.general.sefcontext:
+            target: "{{ item.path }}(/.*)?"
+            setype: "{{ item.type }}"
+            state: present
+          loop:
+            - { path: /var/lib/papillon-siem, type: syslogd_var_lib_t }
+            - { path: /var/lib/papillon/logs, type: var_log_t }
+
+        - name: Apply labels before starting the forwarder
+          ansible.builtin.command: restorecon -Rv /var/lib/papillon-siem /var/lib/papillon/logs
+          register: papillon_siem_labels
+          changed_when: papillon_siem_labels.stdout | length > 0
+          notify: Restart Papillon forwarder
+
     - name: Validate and install standalone rsyslog configuration
       ansible.builtin.template:
         src: siem.conf.j2
@@ -69,6 +87,11 @@
         name: papillon-siem
         enabled: true
         state: started
+
+    # systemd_service returns the status from before the start.
+    - name: Verify the forwarder is active
+      ansible.builtin.command: systemctl is-active papillon-siem.service  # noqa: command-instead-of-module
+      changed_when: false
 
 - name: Retire managed forwarder
   when: not (papillon_siem_enabled | bool)

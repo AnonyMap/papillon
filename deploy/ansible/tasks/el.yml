@@ -83,10 +83,10 @@
         state: true
         persistent: true
 
-    - name: Label proxy listener as HTTP
+    - name: Label proxy and optional metrics listeners as HTTP
       when: not (papillon_container_test | default(false) | bool)
       community.general.seport:
-        ports: "8080"
+        ports: "{{ ['8080', '8405'] if papillon_prometheus_source | default('') else ['8080'] }}"
         proto: tcp
         setype: http_port_t
         state: present
