@@ -61,7 +61,6 @@ Order within a section is roughly by value.
 - [ ] The query editor reads back a query already written, and builds a!queryEntity and aggregations too. Today it writes new a!queryRecordType calls
 - [ ] Integration bodies in several parts, and sign-in with OAuth
 - [ ] More design guidance: slow expressions beyond queries in loops
-- [ ] Response times and performance charts under Monitor
 - [ ] Appian's plug-ins view. It is greyed out under New
 - [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian export compatibility, reCAPTCHA and visitor uploads are still missing.
 - [ ] News: record tags, @mentions, and posts by people rather than processes

@@ -280,3 +280,7 @@ running would show the default logo, and saving branding there undoes the move.
 Under your account menu choose **Two-step sign-in**, enter your local password and scan the QR code in an authenticator app. Enter a six-digit code to activate it, then save the eight single-use recovery codes offline. Setup expires after ten minutes and replaces other sessions on confirmation. Keep clocks synchronized. Papillon accepts a 30-second step either side of the current time and rejects reused steps. The seed is encrypted with secret.key.
 
 In Admin → Sign-in, select the roles that must enroll at next local sign-in. Removing a role leaves existing authenticators active. After verifying someone's identity, use Admin → Users → Reset two-step to sign them out and remove the factor. Required users enroll again. Directory and OpenID sign-ins follow their provider. For Web APIs use an API key instead of Basic authentication for protected accounts.
+
+### Monitor → Response Times
+
+Each server keeps the current hour and five previous hours in memory. The chart and routes cover the node. Dynamic paths are grouped under * and query strings are omitted. The two tables list up to 20 entries each by average duration. Rule times include nested calls and follow the selected application and object permissions. Each hour tracks up to 2,048 distinct rules and 2,048 route groups. Restart clears the data.

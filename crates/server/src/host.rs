@@ -296,6 +296,7 @@ fn arg<'v>(f: &'v Fields, k: &str) -> &'v Value { static N: Value = Value::Null;
 fn one(k: &str, v: Value) -> Value { Value::map([(k.to_string(), v)].into_iter().collect()) }
 
 impl Host for PHost<'_> {
+    fn rule_time(&self, id: &str, elapsed: std::time::Duration) { crate::timings::record(id, elapsed, false); }
     fn calendar(&self) -> R<Arc<Calendar>> {
         if let Some(cal) = self.calendar.get() { return Ok(cal.clone()) }
         let cal = Arc::new(crate::admin::calendar(&mut self.c.borrow_mut()).map_err(x)?);
