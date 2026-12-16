@@ -34,3 +34,10 @@ backend papillon
 {% for node in groups.web %}
   server {{ node }} {{ hostvars[node].papillon_address }}:8080
 {% endfor %}
+{% if papillon_prometheus_source | default('') %}
+frontend private_stats
+  bind {{ papillon_address }}:8405
+  http-request deny unless { src {{ papillon_prometheus_source }} }
+  http-request use-service prometheus-exporter if { path /metrics }
+  http-request deny
+{% endif %}

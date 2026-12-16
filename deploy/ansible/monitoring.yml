@@ -1,0 +1,20 @@
+---
+- name: Generate private Prometheus scrape jobs on the controller
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Require an output path and inventory
+      ansible.builtin.assert:
+        that:
+          - prometheus_output is match('^/')
+          - groups.web | length > 0
+          - groups.engine | length > 0
+          - groups.balancers | length > 0
+          - papillon_env is match('^[a-zA-Z0-9_-]+$')
+
+    - name: Write inventory-specific scrape configuration
+      ansible.builtin.template:
+        src: prometheus.yml.j2
+        dest: "{{ prometheus_output }}"
+        mode: "0600"

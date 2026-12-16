@@ -23,6 +23,15 @@ for play in failover rejoin; do
     fi
     grep -F "groups.get('standby'" "$work/pair.log" || { cat "$work/pair.log"; exit 1; }
 done
+monitoring=(ansible-playbook -e "ansible_remote_tmp=$work/remote")
+"${monitoring[@]}" -i inventories/prod.yml monitoring.yml -e "prometheus_output=$work/jobs.yml" -e papillon_prometheus_source=10.42.3.50
+for target in 21:8080 22:8080 31:8080 32:8080 11:8405 12:8405; do
+    grep -F "10.42.3.$target" "$work/jobs.yml"
+done
+if command -v promtool >/dev/null; then promtool check config "$work/jobs.yml"; fi
+"${monitoring[@]}" -i inventories/dev.yml monitoring.yml -e "prometheus_output=$work/jobs.yml"
+[[ $(grep -c 'targets:' "$work/jobs.yml") == 3 ]]
+if grep -q '8405' "$work/jobs.yml"; then exit 1; fi
 if [[ ${1:-} != containers ]]; then exit; fi
 
 prefix="pp-${work##*.}"

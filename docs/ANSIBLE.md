@@ -359,3 +359,34 @@ unique 0600 file, stops on comparison errors or diagnostics, inspects and
 imports that same ZIP, then removes the temporary directory. The log may
 contain sensitive object names. Check deployment history before retrying
 an interrupted import. Serialize jobs for a destination.
+
+## VM monitoring
+
+Run from deploy/ansible with your private inventory. The controller
+writes a standalone snippet, replacing the named output file.
+
+```sh
+ansible-playbook -i inventories/prod.yml monitoring.yml -e prometheus_output="$PWD/scrape.yml"
+promtool check config scrape.yml
+```
+
+Merge the entries under scrape_configs into Prometheus, validate the
+combined configuration and reload it. Regenerate after inventory changes.
+Each distinct web or engine node serves /metrics on private TCP 8080.
+Allow only trusted collectors through site firewalls alongside existing
+service peers. This port also serves application traffic. Use an isolated
+management network. Never scrape the VIP or expose metrics at the edge.
+
+For HAProxy stats set `papillon_prometheus_source: 10.42.3.50` in all.vars
+to the collector's actual source IPv4. Use HAProxy with PROMEX support
+(check `haproxy -vv`). Permit TCP 8405 only from that IP on each balancer
+and assign the port an allowed HTTP SELinux type on EL9. Run site.yml,
+then regenerate the snippet. Each balancer serves only /metrics on its
+private address at that port, restricted by source. Omit the variable to
+disable this listener and job. The administrative socket remains local.
+
+Check the Targets page for four application and two proxy targets in
+production with stats enabled. Alert on up == 0 and backend server
+availability. Sum rates of papillon_requests_total across nodes. Use max
+by environment and state for papillon_jobs because each node reports
+the same cluster totals.
