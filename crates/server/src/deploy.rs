@@ -82,7 +82,7 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
     if go && !errors.is_empty() && !(p.scripts.is_empty() && extra.is_empty()) {
         anyhow::bail!("This package has errors, so its database scripts were not run. Fix the errors and deploy again")
     }
-    let scripts = crate::scripts::apply(c, id, user, go, &p.scripts, extra)?;
+    let scripts = crate::scripts::apply(c, id, user, go, &p, extra)?;
     for row in &scripts {
         log.push(format!("SQL      {}  {}  {}", row["status"].as_str().unwrap(), row["fileName"].as_str().unwrap(), row["sha256"].as_str().unwrap()));
     }

@@ -183,8 +183,19 @@ create index if not exists pp_document_key on pp_document(object_key) where obje
 create index if not exists pp_document_version_key on pp_document_version(object_key) where object_key is not null;
 
 create table if not exists pp_database_script (
-    name text primary key, sha256 text not null, deployment text not null, by text not null, at timestamptz not null default now()
+    scope text not null, name text not null, sha256 text not null, deployment text not null, by text not null,
+    at timestamptz not null default now(), primary key(scope,name)
 );
+-- The migration recovers each old scope from its original deployment ZIP.
+do $$
+begin
+  if not exists (select 1 from information_schema.columns where table_schema=current_schema() and table_name='pp_database_script' and column_name='scope') then
+    alter table pp_database_script add column scope text not null default '';
+    alter table pp_database_script alter column scope drop default;
+    alter table pp_database_script drop constraint pp_database_script_pkey;
+    alter table pp_database_script add primary key(scope,name);
+  end if;
+end $$;
 -- Run as the calling database user. A script cannot commit outside the importer's transaction.
 create or replace function pp_run_script(script text) returns void language plpgsql as $$
 begin

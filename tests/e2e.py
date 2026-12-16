@@ -214,8 +214,8 @@ def main():
     eq("Bearer keys work", Client(prod)("GET", f"{DEP}/deployments/nope", authorization=f"Bearer {pk}")[0], 404)
     eq("no package", pr.form(f"{DEP}/deployments", {"name": "x"})[0], 400)
     eq("no name", pr.form(f"{DEP}/deployments", {"packageFileName": "p.zip"}, pk_zip)[0], 400)
-    def migrate(files, kind="deployments", extra=()):
-        zipfile_data = io.BytesIO(zip1)
+    def migrate(files, kind="deployments", extra=(), package=zip1):
+        zipfile_data = io.BytesIO(package)
         with zipfile.ZipFile(zipfile_data, "a") as z:
             for n, data in files: z.writestr("databaseScripts/"+n, data)
         body = {**meta, "databaseScripts":[{"fileName":n,"orderId":str(i)} for i,n,_ in extra]}
@@ -233,6 +233,33 @@ def main():
     extra = [(10,"a.sql",b"insert into appdata.migrations values(4)"),(2,"b.sql",b"insert into appdata.migrations values(3)")]
     eq("skip old files and order attachments numerically", report(migrate(scripts,extra=extra)),
         [("01-init.sql","SKIPPED"),("02-seed.sql","SKIPPED"),("b.sql","APPLIED"),("a.sql","APPLIED")])
+    # Recreate the earlier filename-only ledger with real deployment artifacts.
+    legacy = """alter table pp_database_script drop constraint pp_database_script_pkey;
+        alter table pp_database_script drop column scope;
+        alter table pp_database_script add primary key(name)"""
+    assert psql(legacy, "prod").returncode == 0
+    result = prod.cli("migrate")
+    check("upgrade filename-only SQL history", result.returncode == 0, result.stderr)
+    eq("upgrade preserves previous executions", report(migrate(scripts)), [("01-init.sql","SKIPPED"),("02-seed.sql","SKIPPED")])
+    other_id = "04fd11ce-a663-4040-8c06-5524270ebeaa"
+    second = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(zip1)) as source, zipfile.ZipFile(second,"w") as dest:
+        path = f"application/{app}.xml"
+        dest.writestr(path.replace(app,other_id),source.read(path).replace(app.encode(),other_id.encode()))
+    other_sql = [("01-init.sql","create table appdata.other_migrations(i int)")]
+    eq("other application has a pending script with the same name", report(migrate(other_sql,"inspections",package=second.getvalue())), [("01-init.sql","PENDING")])
+    eq("second application applies its own script", report(migrate(other_sql,package=second.getvalue())), [("01-init.sql","APPLIED")])
+    eq("second application also skips a repeat", report(migrate(other_sql,package=second.getvalue())), [("01-init.sql","SKIPPED")])
+    eq("attachment history also survives upgrade", report(migrate([],extra=extra)), [("b.sql","SKIPPED"),("a.sql","SKIPPED")])
+    def named_package(name):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z: z.writestr("META-INF/papillon-package-id", name)
+        return buf.getvalue()
+    for name, expected in (("billing","APPLIED"),("orders","APPLIED"),("billing","SKIPPED")):
+        eq("SQL-only package "+name, report(migrate([("01-init.sql","select 1")],package=named_package(name))), [("01-init.sql",expected)])
+    assert psql("insert into pp_database_script(scope,name,sha256,deployment,by) values ('','unknown.sql','legacy','lost','admin')","prod").returncode == 0
+    eq("missing legacy artifact blocks replay", migrate([("unknown.sql","create table appdata.unsafe(i int)")])["status"],"FAILED")
+    check("ambiguous migration never ran", psql("select * from appdata.unsafe","prod").returncode != 0)
     eq("changed script refused", migrate([("01-init.sql","select 42")])["status"],"FAILED")
     eq("each insert ran once", psql("select string_agg(i::text,',' order by ctid) from appdata.migrations","prod").stdout.splitlines()[2].strip(),"1,2,3,4")
 

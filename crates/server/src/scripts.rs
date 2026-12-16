@@ -1,4 +1,4 @@
-//! Ordered, environment-wide PostgreSQL migrations supplied by an administrator.
+//! Ordered, application-scoped PostgreSQL migrations supplied by an administrator.
 use crate::{
     db::Conn,
     http::{deny, Req},
@@ -52,20 +52,51 @@ pub fn attachments(j: &J, request: &Req) -> Result<Vec<(String, String)>> {
     Ok(by_order.into_values().collect())
 }
 
+/// A release label or ZIP filename can change between inspection and import.
+pub fn scope(pkg: &papillon_package::Package) -> Result<String> {
+    let mut apps: Vec<_> = pkg
+        .objects
+        .iter()
+        .filter(|o| o.kind == "application")
+        .map(|o| o.uuid.as_str())
+        .collect();
+    apps.sort_unstable();
+    if let [id] = apps.as_slice() {
+        return Ok(format!("app:{id}"));
+    }
+    if let Some(data) = pkg.files.get("META-INF/papillon-package-id") {
+        let id = std::str::from_utf8(data)?.trim();
+        if id.is_empty() || id.len() > 200 || id.chars().any(char::is_control) {
+            bail!("Give META-INF/papillon-package-id a stable package identifier of 1 to 200 bytes")
+        }
+        return Ok(format!("package:{id}"));
+    }
+    if apps.is_empty() {
+        // Preserve the history of legacy, unnamed, SQL-only packages.
+        return Ok("unnamed".into());
+    }
+    Ok(format!(
+        "apps:{:x}",
+        Sha256::digest(serde_json::to_vec(&apps)?)
+    ))
+}
+
 pub fn apply(
     c: &mut Conn,
     id: &str,
     user: &str,
     go: bool,
-    embedded: &BTreeMap<String, String>,
+    pkg: &papillon_package::Package,
     extra: Vec<(String, String)>,
 ) -> Result<Vec<J>> {
+    let embedded = &pkg.scripts;
     if embedded.is_empty() && extra.is_empty() {
         return Ok(vec![]);
     }
     if let Some((name, _)) = extra.iter().find(|(name, _)| embedded.contains_key(name)) {
         bail!("Duplicate database script {name}")
     }
+    let scope = scope(pkg)?;
     let mut tx = c.transaction()?;
     if go {
         tx.batch_execute("set local lock_timeout='30s'; set local statement_timeout='5min'; select pg_advisory_xact_lock(7271002)")?;
@@ -74,10 +105,13 @@ pub fn apply(
     for (name, sql) in embedded.iter().chain(extra.iter().map(|(n, s)| (n, s))) {
         let hash = format!("{:x}", Sha256::digest(sql.as_bytes()));
         let prior = tx.query_opt(
-            "select sha256,deployment from pp_database_script where name=$1",
-            &[name],
+            "select sha256,deployment,scope from pp_database_script where name=$1 and scope in ($2,'') order by scope limit 1",
+            &[name, &scope],
         )?;
         let (status, deployment) = if let Some(row) = prior {
+            if row.get::<_, String>(2).is_empty() {
+                bail!("Cannot determine the application for {name} from deployment {}. Restore the original package and run papillon migrate", row.get::<_, String>(1))
+            }
             if row.get::<_, String>(0) != hash {
                 bail!(
                     "{name} differs from the applied script. Give the new migration a new filename"
@@ -90,15 +124,15 @@ pub fn apply(
                     format!("Database script {name} failed. This batch of scripts was rolled back")
                 })?;
             tx.execute(
-                "insert into pp_database_script(name,sha256,deployment,by) values ($1,$2,$3,$4)",
-                &[name, &hash, &id, &user],
+                "insert into pp_database_script(name,sha256,deployment,by,scope) values ($1,$2,$3,$4,$5)",
+                &[name, &hash, &id, &user, &scope],
             )?;
             ("APPLIED", id.to_owned())
         } else {
             ("PENDING", String::new())
         };
         rows.push(
-            json!({"fileName":name, "sha256":hash, "status":status, "deployment":deployment}),
+            json!({"scope":scope,"fileName":name, "sha256":hash, "status":status, "deployment":deployment}),
         );
     }
     tx.commit()?;
