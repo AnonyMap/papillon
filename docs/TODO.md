@@ -44,7 +44,6 @@ Order within a section is roughly by value.
 
 ## Processes
 
-- [ ] Distinguish reminders before a deadline from overdue tasks in escalation email subjects. Common Ground sends a reminder after 36 hours, twelve hours before its deadline.
 - [ ] Full visual PDF rendering, markers inside Word text boxes, and verification of the new smart service IDs with an export. Plug-in steps can have a stand-in
 
 ## Interfaces
@@ -58,7 +57,7 @@ Order within a section is roughly by value.
 
 - [ ] Detect slow expressions beyond queries in loops. Monitor already flags unused rule inputs and local variables
 - [ ] Appian's plug-ins view. It is greyed out under New
-- [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian portal export compatibility remains unverified. Compare the Common Ground portal and dashboard in a real environment, including billboard heading sizes, KPI icons, custom chart colors and CSS profile references.
+- [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian portal export compatibility remains unverified. Compare Northline and the Common Ground portal and dashboard in a real environment, including billboard heading sizes, KPI icons, custom chart colors and CSS profile references.
 - [ ] Verify CSS profile references in real Appian exports. Papillon supports named profiles with a subset of CSS properties
 
 ## AI
@@ -71,4 +70,4 @@ Order within a section is roughly by value.
 
 ## Probably never
 
-Robotic process automation, process mining and AI skills are separate products in their own right. Their objects are kept in packages but don't run.
+Imported Appian robotic process automation, process mining and AI skill objects are kept in packages but don't run. Papillon has its own [AI skills](AI.md).

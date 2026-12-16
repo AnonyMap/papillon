@@ -2482,7 +2482,7 @@ def main():
     f = Screen(U["nate"], kind="task", id=t["id"]); code, r = f.send("Record decision"); check("a decision needs an answer", code == 200 and r.get("problems"), r)
     f.send("Decision", 1); code, r = f.send("Record decision"); check("decided", code == 200 and r.get("done"), r)
     t = task("nate", "Photo of the repair"); check("then the upload", t)
-    doc = U["nate"].upload("tap.jpg", b"pretend photo")
+    doc = U["nate"].upload("tap.jpg", b"\xff\xd8pretend photo")
     f = Screen(U["nate"], kind="task", id=t["id"]); f.send("Document", [doc]); code, r = f.send("Attach and finish"); check("attached", code == 200 and r.get("done"), r)
     check("the case closes after the email", until(lambda: sql_one(f"select status from appdata.cm_case where id={cid}") == "Closed", 20), sql_one(f"select status from appdata.cm_case where id={cid}"))
     eq("each task's outcome is kept", sql_one(f"select string_agg(outcome, ' | ' order by position) from appdata.cm_task where caseid={cid}"), "Confirmed | Our team | Skipped: only when Choose who fixes it = A contractor | tap | Sent to rita@example.com")
@@ -2490,9 +2490,19 @@ def main():
     v = Screen(U["nate"], kind="record", type=CASE, id=int(cid)); check("documents tab has the photo", "documentDownloadLink" in v.text() and "\"label\": \"tap\"" in v.text())
     check("history has every step", int(sql_one(f"select count(*) from appdata.cm_event where caseid={cid}")) >= 6, sql_one(f"select string_agg(what, ' / ' order by id) from appdata.cm_event where caseid={cid}"))
 
+    before_notes = sql_one("select count(*) from appdata.cm_note")
+    code, result = v.send("Summarize case")
+    check("AI off leaves a useful case", code == 200 and "AI is off." in v.text(), result)
+    code, result = v.send("Summarize case", node=b)
+    check("team sees an on-demand briefing", code == 200 and "Plain answer to:" in v.text(), result)
+    sent = str(AI_SEEN[-1]["messages"][-1])
+    check("only this case's notes and document reach the skill", all(x in sent for x in ["Leaking tap","Tap in room 2 drips","Spoke to Rita","data:image/jpeg;base64,"]), sent)
+    v.send("Dismiss summary")
+    check("the summary goes away without writing a note", "Plain answer to:" not in v.text() and sql_one("select count(*) from appdata.cm_note") == before_notes)
     section("Case Management: Requesters")
     r_ = Screen(U["rita"], kind="page", site="requests", page="mine"); check("My Requests lists her case", "Leaking tap" in r_.text(), r_.r)
     v = Screen(U["rita"], kind="record", type=CASE, id=int(cid)); check("she can open it", v.status == 200, v.r)
+    check("the requester has no briefing action", "Summarize case" not in v.text())
     check("she sees her shared note but not the team's", "Since Monday" in v.text() and "Spoke to Rita" not in v.text(), v.text()[:300])
     check("she can't claim or cancel", not {"Claim", "Cancel case"} & set(actions(v)), actions(v))
     check("nor download the team's upload", '"label": "tap"' not in v.text())
@@ -2839,6 +2849,46 @@ def main():
     c, screen = dev("POST", "/suite/api/screen", {"kind":"preview", "expression":"1"}, node=b)
     assert c == 200, screen
     eq("a new screen lasts two hours", sql_one(f"select round(extract(epoch from expires-now())/60) from pp_ui where id='{screen['screen']}'"), "120")
+
+    section("Common Ground: reviewer controls AI suggestions")
+    r = a.cli("deploy", "import", ROOT / "examples/common-ground.zip", "--name", "Grants", "--url", a.url, "--key", dk)
+    check("Common Ground imports", r.returncode == 0 and "FAILED" not in r.stdout, r.stdout + r.stderr)
+    for n, group in [("jo","GF Neighbors"),("lou","GF Finance"),("val","GF Trustees")]:
+        a.cli("user", "add", n, "--group", group, "--password-stdin", stdin=PW + "\n")
+        U[n] = Client(a, n, PW)
+    selection = next(o["uuid"] for o in dev("GET", S + "objects")[1] if o["name"] == "GF Selection")
+    paper = Screen(U["val"], kind="start", model=selection)
+    for field, value in [("Project name","Library garden"), ("Organization","Readers"), ("Who benefits and how?","Story hour outside"),
+                         ("Materials (USD)",600), ("Labor (USD)",200),
+                         ("Supporting document",[U["val"].upload("plan.txt", b"Six raised beds")]),
+                         ("Estimate",[U["val"].upload("estimate.txt", b"Two benches")])]:
+        code, result = paper.send(field, value)
+        check("paper intake " + field, code == 200, result)
+    code, result = paper.send("Enter proposal")
+    check("staff submits with two files", code == 200 and result.get("done"), result)
+    for who, title in [("jo","Community impact"), ("lou","Value for money")]:
+        count = len(AI_SEEN)
+        panel = Screen(U[who], kind="task", id=task(who,title)["id"])
+        eq("opening a review never calls AI", len(AI_SEEN), count)
+        code, result = panel.send("Draft summary and risks", node=b)
+        check("draft is a suggestion", code == 200 and "Plain answer to:" in panel.text(), result)
+        sent = str(AI_SEEN[-1]["messages"][-1])
+        check("both documents and proposal sent", all(x in sent for x in ["Six raised beds","Two benches","Story hour outside",title]), sent)
+        check("manual notes remain blank", not find(panel.ui,labelled("Reviewer notes")).get("value"))
+        if who == "jo":
+            panel.send("AI suggestion · check against the originals", "Check the benches")
+            panel.send("Use suggestion")
+            eq("the reviewer accepts an edited version", find(panel.ui,labelled("Reviewer notes"))["value"], "Check the benches")
+            panel.send("Reviewer notes", "Verified seating")
+        else:
+            panel.send("Discard")
+            check("discard clears the suggestion", "Plain answer to:" not in panel.text())
+            panel.send("Draft summary and risks", node=b)
+        eq("neither draft nor accepted text saves itself", sql_one("select count(*) from appdata.gf_proposal where impactnote is not null or costnote is not null"), "0")
+        panel.send("Score", 4)
+        code, result = panel.send("Send score")
+        check("score submitted", code == 200 and result.get("done"), result)
+    eq("only approved notes reach the proposal", sql_one("select impactnote || '/' || coalesce(costnote,'') from appdata.gf_proposal"), "Verified seating/")
 
     section("OAuth and multipart")
     import oauth

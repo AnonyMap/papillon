@@ -15,13 +15,23 @@ case "${1:-start}" in start|simple) ADVANCED=;; advanced) ADVANCED=1;; *) echo "
 
 command -v python3 >/dev/null || { echo "Install Python 3 to set up the demo portals."; exit 1; }
 
+# Only pass AI settings to the two disposable nodes when explicitly requested.
+ai=()
+if [ "${DEMO_AI:-}" = 1 ]; then
+  : "${PAPILLON_AI_PROVIDER:?Set PAPILLON_AI_PROVIDER for DEMO_AI=1}"
+  for key in PROVIDER MODEL URL API_KEY REGION; do
+    var=PAPILLON_AI_$key
+    if [ -n "${!var:-}" ]; then ai+=(-e "$var"); fi
+  done
+fi
+
 echo "Building Papillon (a few minutes the first time)..."
 log=$(mktemp); $E build -f deploy/Containerfile -t "$IMG" . >"$log" 2>&1 || { tail -30 "$log"; exit 1; }; rm -f "$log"
 clean; $E network inspect $N >/dev/null 2>&1 || $E network create $N >/dev/null
 echo "Starting PostgreSQL, two nodes and a load balancer..."
 $E run -d --name $N-db --network $N --network-alias db -v $N-db:/var/lib/postgresql/data -e POSTGRES_USER=papillon -e POSTGRES_PASSWORD=$PW -e POSTGRES_DB=papillon docker.io/library/postgres:17 >/dev/null
 node() { $E run -d --name $N-$1 --network $N --network-alias node-$1 -e PAPILLON_NODE_NAME=node-$1 -e PAPILLON_DB_HOST=db -e PAPILLON_DB_PASSWORD=$PW -e PAPILLON_ADMIN_PASSWORD=$PW \
-  -e PAPILLON_SECRET_KEY=ZGVtby1vbmx5LWRlbW8tb25seS1kZW1vLW9ubHktISE= -e PAPILLON_SERVER_TRUSTED_PROXY=true "$IMG" >/dev/null; }
+  -e PAPILLON_SECRET_KEY=ZGVtby1vbmx5LWRlbW8tb25seS1kZW1vLW9ubHktISE= -e PAPILLON_SERVER_TRUSTED_PROXY=true "${ai[@]}" "$IMG" >/dev/null; }
 node a; node b
 ready() { for _ in $(seq 60); do $E exec "$1" papillon health >/dev/null 2>&1 && return; sleep 1; done; $E logs --tail 20 "$1"; echo "$1 didn't start."; exit 1; }
 ready $N-a; ready $N-b
