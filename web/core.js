@@ -358,8 +358,12 @@ async function signIn() {
 
 /** The parts of this page's address after /suite. The browser sample has a folder in front of it. */
 export const where = () => location.pathname.replace(/^.*?\/suite(?=\/|$)/, '').split('/').filter(Boolean).map(decodeURIComponent);
+let routing = 0, leaving = false;
+addEventListener('pagehide', () => { leaving = true; });
+addEventListener('pageshow', () => { leaving = false; });
 export async function route() {
   guard = null;
+  const mine = ++routing;
   if (!session.user) return signIn();
   if (session.user.must_change) return mount(h('main', { class: 'signin' }, h('div', {}, h('h1', {}, 'Choose a password'), h('p', {}, 'Your current one was made by an administrator.'), passwordForm(async () => { session.user.must_change = false; route(); }))), 'Choose a password');
   const seg = where();
@@ -369,7 +373,10 @@ export async function route() {
     if (seg[0] === 'design') return await (await import('./studio.js')).open(seg.slice(1));
     if (seg[0] === 'admin') return await (await import('./admin.js')).open(seg.slice(1));
     return await (await import('./run.js')).open(seg);
-  } catch (e) { if (e.code !== 401) { console.error(e); shell('', h('div', { class: 'oops' }, h('h1', {}, 'This page can’t be shown'), h('p', {}, e.message), btn('Go to Home', () => go('/suite/'))), 'Problem'); } }
+  } catch (e) {
+    // A page left before it finished loading: its error belongs to no one
+    if (mine !== routing || leaving) return;
+    if (e.code !== 401) { console.error(e); shell('', h('div', { class: 'oops' }, h('h1', {}, 'This page can’t be shown'), h('p', {}, e.message), btn('Go to Home', () => go('/suite/'))), 'Problem'); } }
 }
 async function start() {
   // Portals are public: no one signs in
