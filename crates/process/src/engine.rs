@@ -22,6 +22,7 @@ pub struct Token {
     #[serde(default)] pub instance: Option<(i64, i64)>,
     #[serde(default)] pub message: String,
     #[serde(default, skip_serializing_if = "String::is_empty")] pub correlation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub deadline: Option<NaiveDateTime>,
     #[serde(default)] pub item: serde_json::Value,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -65,10 +66,15 @@ impl<'a> Engine<'a> {
     }
     pub fn start(&self) -> State {
         let mut s = State::default();
-        for n in self.model.nodes.iter().filter(|n| n.kind == "core.0") { self.push(&mut s, n.id, -1); }
+        for n in self.model.nodes.iter().filter(|n| n.kind == "core.0" && !n.message_start) { self.push(&mut s, n.id, -1); }
         s
     }
-    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, joined: false, state: "ready".into(), instance: None, correlation: String::new(), message: String::new(), item: serde_json::Value::Null }) }
+    pub fn message_entry(&self, node: i64) -> State {
+        let mut s = State::default();
+        self.push(&mut s, node, -1);
+        s
+    }
+    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, joined: false, deadline: None, state: "ready".into(), instance: None, correlation: String::new(), message: String::new(), item: serde_json::Value::Null }) }
     fn node(&self, id: i64) -> R<&'a Node> { self.model.nodes.iter().find(|n| n.id == id).ok_or_else(|| ExprError::new("The flow leads to a step that doesn't exist")) }
 
     pub fn env(&self, pvs: &Fields, t: Option<&Token>) -> Env {
@@ -214,8 +220,24 @@ impl<'a> Engine<'a> {
             "core.7" => {
                 let env = self.env(pvs, Some(t));
                 for c in &n.conditions { if self.eval(&ctx, c, &env)?.truthy() { return self.outputs(s, pvs, t, &self.host.user(), Fields::new()) } }
-                if !n.conditions.is_empty() { self.host.set_timer(t.id, self.host.now() + Duration::seconds(30))?; wait(s, "rule"); return Ok(false) }
-                if let Some(tm) = n.timers.first() { let due = self.due(&ctx, tm, &env)?; self.host.set_timer(t.id, due)?; wait(s, "timer"); return Ok(false) }
+                // A rule poll must never reset a relative timeout.
+                let mut deadline = t.deadline;
+                if deadline.is_none() {
+                    for tm in &n.timers {
+                        let due = self.due(&ctx, tm, &env)?;
+                        deadline = Some(deadline.map_or(due, |d| d.min(due)));
+                    }
+                }
+                if !n.conditions.is_empty() {
+                    let now = self.host.now();
+                    if deadline.is_some_and(|d| d <= now) { return self.outputs(s, pvs, t, &self.host.user(), Fields::new()) }
+                    let poll = now + Duration::seconds(30);
+                    self.host.set_timer(t.id, deadline.map_or(poll, |d| d.min(poll)))?;
+                    if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) { x.deadline = deadline }
+                    wait(s, "rule");
+                    return Ok(false)
+                }
+                if let Some(due) = deadline { self.host.set_timer(t.id, due)?; wait(s, "timer"); return Ok(false) }
             }
             "internal.17" => {
                 let env = self.env(pvs, Some(t));

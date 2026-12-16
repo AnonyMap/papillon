@@ -80,6 +80,8 @@ pub struct Node {
     pub notify: bool,
     /// Papillon extension. Missing in older packages, which allow handoffs.
     pub disable_reassignment: bool,
+    pub message_start: bool,
+    pub message_filter: String,
     pub run_as_designer: bool,
     /// Which lane the step is in, and whether its own assignees win over the lane's
     pub lane: Option<i64>, pub own_assignees: bool, pub deadline: Option<Deadline>, pub escalations: Vec<Escalation>,
@@ -165,6 +167,8 @@ fn node(n: X) -> Node {
     let int = |s: String| s.trim().parse::<f64>().unwrap_or(0.0) as i64;
     let mut o = Node { id: int(n.txt("guiId")), uuid: n.attr("uuid").unwrap_or_default(), name: localized(n.child("display")), x: int(n.txt("x")), y: int(n.txt("y")), ..Default::default() };
     o.to = n.child("connections").map(|c| c.kids("connection")).unwrap_or_default().iter().map(|c| Conn { to: int(c.txt("to")), label: c.txt("flowLabel"), chained: c.txt("chained") == "true" }).collect();
+    o.message_start = n.txt("papillonMessageStart") == "true";
+    o.message_filter = n.txt("papillonMessageFilter");
     o.terminate = n.path(&["event-producers", "terminate-producer"]).is_some();
     if let Some(p) = n.child("pre-triggers") {
         o.timers = p.kids("timer-trigger").iter().map(|t| timer(*t, None)).collect();
@@ -293,10 +297,12 @@ fn new_node(n: &Node) -> String {
     let c: String = n.params.iter().filter(|p| p.custom).enumerate().map(|(i, p)| acp(&p.name, &p.ty, &plain(&p.value), &p.expr, &p.save_to, i)).collect();
     let multi = n.multi.as_ref().map(multi_xml).unwrap_or_default();
     let join = if n.join == Join::Each { String::new() } else { format!("<papillonJoin>{}</papillonJoin>", n.join.xml()) };
+    let start = if n.message_start { "<papillonMessageStart>true</papillonMessageStart>" } else { "" };
+    let filter = if n.message_filter.is_empty() { String::new() } else { format!("<papillonMessageFilter>{}</papillonMessageFilter>", esc(&n.message_filter)) };
     let actor = if n.run_as_designer { "<papillonRunAsDesigner>true</papillonRunAsDesigner>" } else { "" };
     let handoff = if n.disable_reassignment { "<papillonDisableReassignment>true</papillonDisableReassignment>" } else { "" };
     let nm = loc(&n.name);
-    format!("<node uuid=\"{}\">\n          <guiId>{}</guiId><owner/><icon id=\"{ic}\"/><picon id=\"{ic}\"/><fname>{nm}</fname><x>{}</x><y>{}</y><display>{nm}</display><desc>{}</desc><notify>{notify}</notify>{join}{handoff}{actor}<confirmation-url/><lane>{lane}</lane><overrideLaneAssignment>{own}</overrideLaneAssignment>{}\n          <ac><local-id>{}</local-id><name>{}</name><acps>{a}</acps><custom-params>{c}</custom-params><output-exprs>{}</output-exprs><requires-user-interaction>{}</requires-user-interaction><run-as><performer id=\"0\"/></run-as><form-map>{}</form-map><helper-class/></ac>\n          <multiple-instance>{multi}</multiple-instance><escalations>{escal}</escalations><connections>{}</connections><associations/><target-completion>5.0</target-completion><target-lag>1.0</target-lag><attachments/><notes/><lingering>false</lingering><on-create-ignore-if-active>false</on-create-ignore-if-active><on-create-delete-previous-active>false</on-create-delete-previous-active><on-complete-delete-previous-completed>false</on-complete-delete-previous-completed><pre-triggers>{}</pre-triggers><post-triggers/><event-producers>{}</event-producers><exception-flow>{excf}</exception-flow><label><fontColor>#000000</fontColor><fontFamily>Arial, Helvetica, Sans-Serif</fontFamily><fontSize>12</fontSize><bold>false</bold><italics>false</italics><underline>false</underline></label><deadline>{dl}</deadline><allowsBack>false</allowsBack><refreshDefaultValues>false</refreshDefaultValues><on-complete-keep-form-data>false</on-complete-keep-form-data><skipNotification>false</skipNotification>\n        </node>",
+    format!("<node uuid=\"{}\">\n          <guiId>{}</guiId><owner/><icon id=\"{ic}\"/><picon id=\"{ic}\"/><fname>{nm}</fname><x>{}</x><y>{}</y><display>{nm}</display><desc>{}</desc><notify>{notify}</notify>{join}{handoff}{actor}{start}{filter}<confirmation-url/><lane>{lane}</lane><overrideLaneAssignment>{own}</overrideLaneAssignment>{}\n          <ac><local-id>{}</local-id><name>{}</name><acps>{a}</acps><custom-params>{c}</custom-params><output-exprs>{}</output-exprs><requires-user-interaction>{}</requires-user-interaction><run-as><performer id=\"0\"/></run-as><form-map>{}</form-map><helper-class/></ac>\n          <multiple-instance>{multi}</multiple-instance><escalations>{escal}</escalations><connections>{}</connections><associations/><target-completion>5.0</target-completion><target-lag>1.0</target-lag><attachments/><notes/><lingering>false</lingering><on-create-ignore-if-active>false</on-create-ignore-if-active><on-create-delete-previous-active>false</on-create-delete-previous-active><on-complete-delete-previous-completed>false</on-complete-delete-previous-completed><pre-triggers>{}</pre-triggers><post-triggers/><event-producers>{}</event-producers><exception-flow>{excf}</exception-flow><label><fontColor>#000000</fontColor><fontFamily>Arial, Helvetica, Sans-Serif</fontFamily><fontSize>12</fontSize><bold>false</bold><italics>false</italics><underline>false</underline></label><deadline>{dl}</deadline><allowsBack>false</allowsBack><refreshDefaultValues>false</refreshDefaultValues><on-complete-keep-form-data>false</on-complete-keep-form-data><skipNotification>false</skipNotification>\n        </node>",
         if n.uuid.is_empty() { papillon_package::new::id() } else { n.uuid.clone() }, n.id, n.x, n.y, loc(""), if n.kind == "internal.17" { format!("<assignments>{}</assignments>", assignments(n)) } else { String::new() }, esc(&n.kind), esc(kind_label(&n.kind)), outputs(n), n.kind != "internal.16", n.form.as_ref().map(form_xml).unwrap_or_default(), conns(n), timers(n), if n.terminate { "<terminate-producer index=\"0\"/>" } else { "" }, ic = icon(&n.kind), notify = n.notify, escal = escalations_xml(n), excf = exception_xml(n), dl = deadline_xml(&n.deadline), lane = n.lane.map(|l| l.to_string()).unwrap_or_default(), own = n.own_assignees)
 }
 fn multi_xml(m: &Multi) -> String { format!("<spawning><instances id=\"{}\"><next-spawn-new>false</next-spawn-new><expression>{}</expression></instances><execute-in-parallel>true</execute-in-parallel><allow-mni-batching>false</allow-mni-batching><parallel-merge-type>2</parallel-merge-type><complexnode-merge-expression/></spawning>", m.kind, esc(&m.expr)) }
@@ -338,6 +344,14 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
         if n.join != o.join {
             if let Some(c) = x.child("papillonJoin") { e.text(c, n.join.xml()) }
             else if let Some(c) = x.child("ac") { e.insert(c.range().start, format!("<papillonJoin>{}</papillonJoin>", n.join.xml())) }
+        }
+        if n.message_start != o.message_start {
+            if let Some(c) = x.child("papillonMessageStart") { e.text(c, &n.message_start.to_string()) }
+            else if let Some(c) = x.child("ac") { e.insert(c.range().start, "<papillonMessageStart>true</papillonMessageStart>".into()) }
+        }
+        if n.message_filter != o.message_filter {
+            if let Some(c) = x.child("papillonMessageFilter") { e.text(c, &n.message_filter) }
+            else if let Some(c) = x.child("ac") { e.insert(c.range().start, format!("<papillonMessageFilter>{}</papillonMessageFilter>", esc(&n.message_filter))) }
         }
         if n.run_as_designer != o.run_as_designer {
             if let Some(c) = x.child("papillonRunAsDesigner") { e.text(c, &n.run_as_designer.to_string()) }

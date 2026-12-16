@@ -931,6 +931,35 @@ def main():
     eq("Web API queues reply", adm.raw("POST","/suite/webapi/msg-reply",b"from API")[:2], (200,b"1"))
     check("reply resumes the process", until(lambda: other()["variables"]["answer"] == "from API"))
     eq("completed listeners do not receive again", adm.raw("POST","/suite/webapi/msg-reply",b"again")[:2], (200,b"0"))
+    incoming = model("MSG Incoming", [("answer","Text")], [
+        step(0,"core.0","Start",[1],messageStart=True,messageFilter='and(ac!Correlation="B", ac!Body="take")',
+             outputs=[{"target":"answer","expr":"ac!Body"}]), step(1,"core.1","End",[])])
+    check("manual start cannot bypass filter", adm("POST", f"{S}objects/{incoming}/start", {"inputs":{}})[0] >= 400)
+    def reply(model_id, name):
+        c, x = adm("POST", S+"objects", {"kind":"webApi", "app":app, "name":"MSG_"+name, "url":"msg-"+name, "method":"POST", "expression":expression.replace(receiver, model_id)})
+        assert c == 200, x
+        return lambda body: adm.raw("POST","/suite/webapi/msg-"+name,body)[:2]
+    send = reply(incoming, "incoming")
+    eq("message start rejects a different body", send(b"skip"), (200,b"0"))
+    eq("matching start", send(b"take"), (200,b"1"))
+    eq("only matching message starts a process and maps body", sql_one(f"select status,pvs->>'answer' from pp_process where model='{incoming}'"), "completed|take")
+    filtered = model("MSG Filtered", [("answer","Text")], [
+        step(0,"core.0","Start",[1]),step(1,"papillon.receive-message","Wait",[2],
+             params=[P_("Correlation",'"B"')],messageFilter='ac!Body=pv!answer'),step(2,"core.1","End",[])])
+    started(filtered, {"answer":{"expr":'"yes"'}})
+    send = reply(filtered, "filtered")
+    eq("rejected message leaves subscription open", send(b"no"), (200,b"0"))
+    eq("listener checks variables and body", send(b"yes"), (200,b"1"))
+    rule = model("MSG Rule", [], [step(0,"core.0","Start",[1]), step(1,"core.7","Wait",[2],
+        conditions=["false"], timers=[{"amounts":[["minutes","0.03"]],"to":None,"absolute":""}]), step(2,"core.1","End",[])])
+    eq("false rule waits", started(rule,{})["status"], "active")
+    check("timer can win against a rule", until(lambda: sql_one(f"select status from pp_process where model='{rule}'") == "completed"))
+    poll = model("MSG Poll", [("approved","Boolean")], [step(0,"core.0","Start",[1]),
+        step(1,"core.7","Rule",[2],conditions=["pv!approved"]),step(2,"core.1","End",[])])
+    eq("rule event waits for a true condition", started(poll,{})["status"], "active")
+    assert sql(f"""update pp_process set pvs='{{"approved":true}}' where model='{poll}';
+        update pp_job set run_at=now() where kind='timer' and payload->>'process'=(select id::text from pp_process where model='{poll}')""")
+    check("rule event rechecks on a later poll", until(lambda: sql_one(f"select status from pp_process where model='{poll}'") == "completed"))
     section("Upgrade running processes")
     flow = model("REV Waiting", [("result", "Text")], [step(0, "core.0", "Start", [1]),
         step(1, "internal.17", "Review revision", [2], assignees=[{"kind": "user", "value": "ben"}]), step(2, "core.1", "End", [])])

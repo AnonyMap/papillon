@@ -768,6 +768,7 @@ impl PHost<'_> {
     /// Runs the process model standing in for a plug-in step. It gets the step's inputs by name, must finish
     /// without waiting, and its variables become the step's results.
     fn send_message(&self, args: &Fields) -> R<i64> {
+        if self.depth.get() > 8 { return err("Too many nested message starts") }
         let model = self.reg.get(&arg(args, "processModel").to_text())
             .filter(|o| o.kind == "processModel" && self.can(o) >= Level::Viewer)
             .ok_or_else(|| ExprError::new("Choose a process model you can access"))?;

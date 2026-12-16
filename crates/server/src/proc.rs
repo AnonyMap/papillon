@@ -15,6 +15,9 @@ fn word(f: Flow) -> &'static str { match f { Flow::Active => "active", Flow::Com
 
 /// Starts a process inside the caller's transaction. `parent` is (process, step) for a synchronous subprocess.
 pub fn start(h: &PHost, o: &Obj, given: &Fields, parent: Option<(i64, i64)>) -> Result<Started> {
+    start_at(h, o, given, parent, None)
+}
+fn start_at(h: &PHost, o: &Obj, given: &Fields, parent: Option<(i64, i64)>, message: Option<(i64, Fields)>) -> Result<Started> {
     let current = h.scoped(h.current.clone(), h.user.clone());
     let h = &current;
     let versions: J = h.reg.all().filter(|o| o.kind == "datatype").map(|o| (o.uuid.clone(), J::from(o.version))).collect();
@@ -28,7 +31,16 @@ pub fn start(h: &PHost, o: &Obj, given: &Fields, parent: Option<(i64, i64)>) -> 
     let e = Engine { model: &m, host: h, pid: id, initiator, started: chrono::Utc::now().naive_utc() };
     let name = if m.process_name.is_empty() { o.name.clone() } else if m.process_name.trim_start().starts_with('=') { Ctx::new(h).run(&m.process_name, &e.env(&pvs, None)).map(|v| v.to_text()).unwrap_or_else(|_| o.name.clone()) } else { m.process_name.clone() };
     h.c.borrow_mut().execute("update pp_process set name=$2 where id=$1", &[&id, &name.chars().take(500).collect::<String>()])?;
-    let mut s = e.start();
+    let mut s = if let Some((node, ac)) = message {
+        let mut s = e.message_entry(node);
+        let token = s.tokens[0].clone();
+        e.finish(&mut s, &mut pvs, &token, ac)?;
+        s
+    } else {
+        let s = e.start();
+        if s.tokens.is_empty() { bail!("This model needs a message start event") }
+        s
+    };
     let f = e.run(&mut s, &mut pvs);
     persist(h, id, &s, &pvs, f)?;
     h.pid.set(outer);
@@ -49,14 +61,42 @@ pub fn send_message(h: &PHost, model: &str, key: &str, body: &Value) -> Result<i
     if key.trim().is_empty() || key.len() > 512 { bail!("A message needs a correlation value of 1 to 512 bytes") }
     let body = body.to_json();
     if serde_json::to_vec(&body)?.len() > 65536 { bail!("A message is limited to 64 KiB") }
-    let count = h.c.borrow_mut().execute("insert into pp_job(kind,payload,run_at)
-        select 'message',jsonb_build_object('process',p.id,'token',t->'id','body',$5::jsonb),now()
+    let inputs: Fields = [("Body".into(), Value::from_json(&body)), ("Correlation".into(), Value::text(key)),
+        ("Sender".into(), Value::obj("user", &h.user.username))].into_iter().collect();
+    let candidates = h.c.borrow_mut().query("select p.id,p.model_version,p.initiator,p.started_at,p.pvs,p.type_versions,t
         from pp_process p cross join lateral jsonb_array_elements(p.state->'tokens') t
         where p.model=$1 and p.status='active' and ($2 or lower(p.initiator)=lower($3))
           and t->>'state'='message' and t->>'correlation'=$4
-        order by p.id,t->>'id' limit 1001 on conflict do nothing",
-        &[&model, &h.user.admin(), &h.user.username, &key, &body])?;
-    if count > 1000 { bail!("More than 1,000 listeners match this message") }
+        order by p.id,t->>'id' limit 1001", &[&model, &h.user.admin(), &h.user.username, &key])?;
+    if candidates.len() > 1000 { bail!("More than 1,000 listeners match this message key") }
+    let mut count = 0;
+    for r in candidates {
+        let pid: i64 = r.get(0);
+        let m = self::model(h, model, r.get(1))?;
+        let t: papillon_process::engine::Token = serde_json::from_value(r.get(6))?;
+        let n = m.nodes.iter().find(|n| n.id == t.node).context("Missing listener")?;
+        if !n.message_filter.trim().is_empty() {
+            let scoped = with_types(h, &r.get(5))?;
+            scoped.pid.set(pid);
+            let e = Engine { model: &m, host: &scoped, pid, initiator: r.get(2), started: r.get::<_, chrono::DateTime<chrono::Utc>>(3).naive_utc() };
+            let env = e.env(&fields(&r.get(4)), Some(&t));
+            for (k, v) in &inputs { env.set("ac", k, v.clone()) }
+            if !Ctx::new(&scoped).run(&n.message_filter, &env)?.truthy() { continue }
+        }
+        let payload = serde_json::json!({"process":pid,"token":t.id,"body":body,"sender":h.user.username});
+        count += h.c.borrow_mut().execute("insert into pp_job(kind,payload,run_at) values('message',$1,now()) on conflict do nothing", &[&payload])?;
+    }
+    let o = h.current.get(model).context("Missing receiving model")?;
+    let m = o.model()?;
+    for n in m.nodes.iter().filter(|n| n.kind == "core.0" && n.message_start) {
+        if !n.message_filter.trim().is_empty() {
+            let env = papillon_expr::Env::root();
+            for (k, v) in &inputs { env.set("ac", k, v.clone()) }
+            if !Ctx::new(h).run(&n.message_filter, &env)?.truthy() { continue }
+        }
+        start_at(h, &o, &Fields::new(), None, Some((n.id, inputs.clone())))?;
+        count += 1;
+    }
     Ok(count as i64)
 }
 
@@ -126,7 +166,7 @@ pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
         let after = new.nodes.iter().find(|n| n.id == step).with_context(|| format!("Step {step} ({}) is missing from version {target}", before.name))?;
         if before.kind != after.kind || before.uuid != after.uuid { bail!("Step {step} ({}) was replaced", before.name) }
         // Pending jobs reference these settings by index. They cannot safely be reinterpreted.
-        let waiting = |n: &papillon_process::model::Node| serde_json::json!([n.join, n.multi, n.escalations, n.exceptions, n.timers, n.sub, (n.kind == "papillon.receive-message").then_some(&n.params)]);
+        let waiting = |n: &papillon_process::model::Node| serde_json::json!([n.join, n.multi, n.escalations, n.exceptions, n.timers, n.conditions, n.message_filter, n.sub, (n.kind == "papillon.receive-message").then_some(&n.params)]);
         if waiting(before) != waiting(after) { bail!("Waiting settings changed for step {step} ({})", before.name) }
         if before.kind == "internal.17" {
             let inputs = |n: &papillon_process::model::Node| n.params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect::<Vec<_>>();
@@ -256,7 +296,7 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
             if h.c.borrow_mut().query_opt("select 1 from pp_process where id=$1 and status='active' for update", &[&id])?.is_some() {
                 resume(&h, id, &|e, s, v| {
                     let Some(t) = s.tokens.iter().find(|x| x.id == token && x.state == "message").cloned() else { return Ok(false) };
-                    let inputs = [("Body".into(), Value::from_json(&p["body"])), ("Correlation".into(), Value::text(&t.correlation))];
+                    let inputs = [("Sender".into(), p["sender"].as_str().map(|u| Value::obj("user", u)).unwrap_or(Value::Null)), ("Body".into(), Value::from_json(&p["body"])), ("Correlation".into(), Value::text(&t.correlation))];
                     e.finish(s, v, &t, inputs.into_iter().collect())?;
                     Ok(true)
                 })?;

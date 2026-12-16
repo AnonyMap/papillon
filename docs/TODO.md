@@ -35,7 +35,6 @@ Order within a section is roughly by value.
 ## Processes
 
 - [ ] The remaining smart services: editing users, PDF and Word generation, and more. Plug-in steps can have a stand-in
-- [ ] Message start events, advanced message filters and rule events
 
 ## Interfaces
 
