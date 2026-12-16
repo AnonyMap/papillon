@@ -1375,6 +1375,28 @@ def main():
     pid = dee_model("SBX Shred", [step(0, "core.0", "Start", [1]), step(1, "internal2.deletedocument", "Shred", [2], params=[P_("Content", f'todocument("{up[0]["id"]}")')]), step(2, "core.1", "End", [])])
     check("nor delete someone else's document", adm("GET", f"{S}process/{pid}")[1]["status"] == "paused" and adm.raw("GET", f"/suite/api/documents/{up[0]['id']}")[0] == 200)
 
+    section("Excel readers")
+    book = io.BytesIO()
+    with zipfile.ZipFile(book,"w",zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/workbook.xml", '<workbook xmlns:r="urn:rels"><sheets><sheet name="Sales" r:id="r2"/><sheet name="Other" r:id="r1"/></sheets></workbook>')
+        z.writestr("xl/_rels/workbook.xml.rels", '<Relationships><Relationship Id="r1" Target="/xl/worksheets/sheet1.xml"/><Relationship Id="r2" Target="worksheets/sheet2.xml"/></Relationships>')
+        z.writestr("xl/sharedStrings.xml", '<sst><si><r><t>A &amp; </t></r><r><t>B</t></r></si></sst>')
+        z.writestr("xl/worksheets/sheet1.xml", '<worksheet><sheetData><row><c t="inlineStr"><is><t>Other</t></is></c></row></sheetData></worksheet>')
+        z.writestr("xl/worksheets/sheet2.xml", '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="b"><v>1</v></c></row><row r="3"><c r="B3"><f>1+2</f><v>3</v></c></row></sheetData></worksheet>')
+    xlsx = 'todocument("'+adm.upload("sales.xlsx",book.getvalue())+'")'
+    def excel(expr, who=adm): return who("POST",S+"test",{"expression":expr},node=b)
+    full = f'readexcelsheet({xlsx},0,0)'
+    eq("Excel rows include sparse cells and skipped lines",excel(full)[1]["value"],{"success":True,"result":[{"values":["A & B",None,"TRUE"]},{"values":[None]*3},{"values":[None,"3",None]}]})
+    eq("startRow and sheetNumber are zero based",excel(f'readexcelsheet({xlsx},1,0).result[1].values[1]')[1]["value"],"Other")
+    page = f'readexcelsheetpaging(sheetNumber: "Sales", excelDocument: {xlsx}, pagingInfo: a!pagingInfo(3,1), numberOfColumns: 2)'
+    data = excel(page)[1]["value"]
+    eq("Excel paging before projection", (data["totalCount"],data["startIndex"],data["data"]),(3,3,[{"values":[None,"3"]}]))
+    eq("Excel stop at blank row",excel(f'readexcelsheetpaging({xlsx},0,a!pagingInfo(1,-1),0,"",true).totalCount')[1]["value"],1)
+    eq("Excel past end",excel(f'readexcelsheet({xlsx},0,3).result')[1]["value"],[])
+    eq("no such sheet",excel(f'readexcelsheet({xlsx},2,0)')[0],400)
+    eq("private workbook refused",excel(full,dee)[0],400)
+    eq("malformed workbook refused",excel('readexcelsheet(todocument("'+adm.upload("bad.xlsx",b"no")+'"),0,0)')[0],400)
+
     section("Data types")
     c, mine = dee("POST", "/suite/api/studio/apps", {"name": "Fleet", "prefix": "FLT", "description": ""}); assert c == 200, mine
     c, r = dee("POST", S + "objects", {"kind": "datatype", "name": "FLT_Car", "app": mine["uuid"], "fields": [{"name": "id", "type": "Integer", "key": True}, {"name": "plate", "type": "Text"}]})

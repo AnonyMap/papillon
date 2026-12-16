@@ -28,7 +28,7 @@ Order within a section is roughly by value.
 ## Expressions
 
 - [ ] Less common functions. `papillon check` names the ones your package needs
-- [ ] More plug-in functions built in, such as the Excel readers many applications use. Until then an administrator can give any plug-in a stand-in (see COMPATIBILITY.md)
+- [ ] Excel display formats, encrypted files and legacy .xls workbooks. The built-in readers currently accept .xlsx
 
 ## Processes
 
