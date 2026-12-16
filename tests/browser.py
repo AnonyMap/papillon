@@ -150,6 +150,21 @@ with sync_playwright() as p:
     expect(adm2.locator(".ed-people .chip.warn")).to_contain_text("(editing)"); shot(adm2, "designer-together")
     dee.keyboard.press("Control+s"); expect(dee.locator(".ed-head .saved")).to_be_visible(); adm2.evaluate("dispatchEvent(new Event('focus'))")
     expect(adm2.get_by_role("alert")).to_contain_text("saved version"); adm2.get_by_role("button", name="Reload").click(); expect(adm2.get_by_label("Value")).to_have_value("1234")
+    adm2.get_by_role("button", name="Object settings").click()
+    adm2.get_by_role("menuitem", name=re.compile("^Properties")).click()
+    props = adm2.get_by_role("dialog")
+    props.get_by_label("Description").fill("Updated while Dee edits the value")
+    props.get_by_role("button", name="Save", exact=True).click()
+    expect(props).not_to_be_visible()
+    dee.get_by_label("Value").fill("1235")
+    with dee.expect_response(lambda r: r.request.method=="PUT" and r.url.endswith(limit)) as saved:
+        dee.keyboard.press("Control+s")
+    assert saved.value.json()["merged"]
+    expect(dee.locator(".ed-head .saved")).to_be_visible()
+    dee.reload()
+    expect(dee.get_by_label("Value")).to_have_value("1235")
+    assert dee.request.get(URL+"/suite/api/studio/objects/"+limit).json()["description"] == "Updated while Dee edits the value"
+    done("two editors save separate properties and see the merged version after reload")
     adm2.context.close(); done("people editing one object see each other, and a newer version is announced at once")
 
     rita = person("rita"); rita.goto(f"{URL}/suite/sites/requests/page/new")

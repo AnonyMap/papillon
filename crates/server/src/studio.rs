@@ -144,7 +144,14 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let v = c.query_opt("select version, updated_by from pp_object where uuid=$1", &[id])?;
             js(json!({ "others": others, "version": v.as_ref().map(|r| r.get::<_, i32>(0)), "savedBy": v.as_ref().map(|r| r.get::<_, String>(1)) }))
         }) }
-        ("PUT", ["objects", id]) => { let j = r.json()?; let v = tx(app, u, |h| save(h, id, &j))?; js(json!({ "version": v })) }
+        ("PUT", ["objects", id]) => { let j = r.json()?; let v = tx(app, u, |h| {
+            // Refresh after waiting for another node. Check permissions again
+            // under the same writer lock as store::save.
+            h.c.borrow_mut().execute("select pg_advisory_xact_lock(7271002)", &[])?;
+            let reg = app.store.fresh(&mut h.c.borrow_mut())?;
+            save(&h.scoped(reg, u.clone()), id, &j)
+        })?;
+        js(json!({ "version": v, "merged": j["version"].as_i64() != Some(i64::from(v)-1) })) }
         ("DELETE", ["objects", id]) => { tx(app, u, |h| {
             let o = need(h, id, Level::Admin)?;
             if o.data["system"] == true { bail!("Built-in groups can't be deleted") }
@@ -523,8 +530,18 @@ fn after(h: &PHost, o: &Object) -> Result<()> {
 fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
     let o = need(h, id, Level::Editor)?;
     if o.xml.is_empty() { bail!("Built-in groups are managed in the admin console") }
-    let expect = j["version"].as_i64().context("Send the version you edited")? as i32;
+    let expect = j["version"].as_i64().and_then(|v| i32::try_from(v).ok()).context("Send the version you edited")?;
     if !["change", "lists", "model", "roles", "table", "config", "secrets", "translations", "portal", "report"].iter().any(|k| j[*k].is_object()) { bail!("Nothing to save: send a change, lists, model, table, config, translations or roles object") }
+    let rebased;
+    let j = if expect == o.version { j } else {
+        if expect < 1 || expect >= o.version { return crate::merge::conflict() }
+        let Some(row) = h.c.borrow_mut().query_opt("select xml from pp_object_version where uuid=$1 and version=$2", &[&id, &expect])? else { return crate::merge::conflict() };
+        let base = papillon_package::parse_object(&o.path, row.get(0))?;
+        if base.kind != o.kind || base.uuid != o.uuid { return crate::merge::conflict() }
+        let base = store::ObjInner::of(base, expect);
+        rebased = crate::merge::rebase(&detail(h, &base)?, &detail(h, &o)?, j)?;
+        &rebased
+    };
     let mut obj = edited(h, &o, j)?;
     if o.kind == "recordType" && obj.data["rowSecurity"] != o.data["rowSecurity"] && level_of(h, &o) < Level::Admin { return deny(403, "Only people with administrator rights on this record type can change who sees which records") }
     if let Some(mut r) = j["roles"].as_object().cloned() {
@@ -534,7 +551,7 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
         obj = papillon_package::parse_object(&obj.path, &x)?;
     }
     if obj.uuid != o.uuid { bail!("The object's identity changed unexpectedly, so it wasn't saved") }
-    let v = store::save(&mut **h.c.borrow_mut(), &obj, &h.user.username, Some(expect))?;
+    let v = store::save(&mut **h.c.borrow_mut(), &obj, &h.user.username, Some(o.version))?;
     if o.kind == "portal" {
         let secret = j["captchaSecret"].as_str().map(str::trim).filter(|v| !v.is_empty());
         // Older saved portal data lacks both settings. Opening and saving it keeps them off.

@@ -482,6 +482,19 @@ def main():
         check("source handles paging and filters", c == 200 and r["value"] == [2], r)
     eq("rule source made no table", sql_one("select count(*) from pg_tables where schemaname='appdata' and tablename like '%catalog%'"), "0")
 
+    section("Merging independent edits")
+    joint = S + "objects/" + made(kind="rule", name="DEE_MergeEdits", expression="1 +\n2 +\n3")
+    changes = [dict(description="checked"), dict(expression="4 +\n2 +\n3")]
+    results = race(a, b, lambda node: (dee if node is a else adm)("PUT", joint, dict(version=1, change=changes[0 if node is a else 1]), node=node)[0])
+    eq("two editors can save independent changes", results, [200, 200])
+    c, r = dee("PUT", joint, dict(version=1, change=dict(expression="1 +\n2 +\n5")))
+    check("separate lines merge from the original version", c == 200 and r.get("merged") and r["version"] == 4, r)
+    eq("overlapping lines conflict", adm("PUT", joint, dict(version=1, change=dict(expression="9 +\n2 +\n3")))[0], 409)
+    eq("no base means no merge", adm("PUT", joint, dict(version=99, change=dict(name="bad")))[0], 409)
+    current = dee("GET", joint, node=b)[1]
+    eq("both edits survive reload and conflicts", (current["description"],current["data"]["definition"],current["version"]), ("checked","4 +\n2 +\n5",4))
+    eq("version history keeps the old expression", dee("GET", joint+"/versions/1")[1]["data"]["definition"], "1 +\n2 +\n3")
+
     brand = S + "objects/" + made(kind="site", name="DEE Welcome", url="dee-welcome")
     fields = {"isStaticDisplayName":"false", "displayName":'loggedInUser() & rand()', "accentColorExpr":'if(loggedInUser() = "dee", "#112233", "#abcdef")'}
     assert dee("PUT", brand, {"version":1, "change":{"fields":fields}})[0] == 200
