@@ -46,7 +46,7 @@ pub fn from_config(cfg: &crate::config::Config, c: &mut Conn) -> Result<()> {
 static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// Keeps the key that stored secrets are encrypted with. `auth::configure` calls this.
 pub fn set_key(k: &str) { let _ = KEY.set(k.to_string()); }
-fn key() -> String { KEY.get().cloned().unwrap_or_default() }
+pub(crate) fn key() -> String { KEY.get().cloned().unwrap_or_default() }
 
 pub enum Pass { Local, Checked(bool), Elsewhere(String) }
 /// Decides who checks a password, and checks it if that is a directory.
@@ -163,7 +163,11 @@ mod native {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
-    fn agent() -> ureq::Agent { ureq::AgentBuilder::new().timeout(Duration::from_secs(10)).build() }
+    fn agent() -> ureq::Agent {
+        let mut a = ureq::AgentBuilder::new().timeout(Duration::from_secs(10));
+        if let Some(c) = crate::tls::OIDC.get() { a = a.tls_config(c.clone()); }
+        a.build()
+    }
     /// Discovery documents and signing keys, kept for an hour
     static CACHE: Mutex<Option<HashMap<String, (Instant, J)>>> = Mutex::new(None);
     fn fetch(url: &str, fresh: bool) -> Result<J> {
@@ -286,7 +290,9 @@ mod native {
             let url = i.s("url");
             let tls = i.on("startTls");
             if !tls { secure(&url, &["ldaps://"], "ldap://")?; } else if !url.starts_with("ldap://") { bail!("StartTLS needs an ldap:// address") }
-            LdapConn::with_settings(LdapConnSettings::new().set_conn_timeout(Duration::from_secs(10)).set_starttls(tls), &url).with_context(|| format!("Can't reach the directory {}", i.name))
+            let mut settings = LdapConnSettings::new().set_conn_timeout(Duration::from_secs(10)).set_starttls(tls);
+            if let Some(c) = crate::tls::LDAP.get() { settings = settings.set_config(c.clone()); }
+            LdapConn::with_settings(settings, &url).with_context(|| format!("Can't reach the directory {}", i.name))
         }
         fn attr(e: &SearchEntry, k: &str) -> String { e.attrs.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).and_then(|(_, v)| v.first().cloned()).unwrap_or_default() }
         /// Looks someone up with the provider's own account.

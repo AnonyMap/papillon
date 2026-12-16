@@ -155,7 +155,8 @@ previous version open must reload before interacting again.
 - Put TLS in front and set `server.url=https://...`, which makes cookies HTTPS-only.
 - Set `server.trusted-proxy=true` behind your own proxy, and only there.
 - Don't expose `/metrics`. The supplied HAProxy configuration blocks it.
-- Papillon's connection to PostgreSQL isn't encrypted yet. Keep it on a private network.
+- Set `db.tls=verify` and `db.ca-file=/path/to/ca.pem` to require TLS and check the PostgreSQL certificate against these authorities and `db.host`. The default `off` is plaintext. `require` enforces encryption alone and cannot establish the server's identity. Backup and restore pass the corresponding libpq modes to the PostgreSQL tools.
+- For private identity providers set `sso.ldap.ca-file` and/or `sso.oidc.ca-file`. Each adds PEM authorities for all providers of that kind alongside public web roots. Use LDAPS or StartTLS. Paths are absolute or relative to PAPILLON_HOME. Install files on each node and restart after changes.
 
 ## Upgrade a running process
 
@@ -275,3 +276,13 @@ keeps its own branding.
 Upgrading from a version that kept the logo inside the settings moves it to
 `pp_logo` when the first new node starts. Stop every old node first: one still
 running would show the default logo, and saving branding there undoes the move.
+
+### Two-step sign-in
+
+Under your account menu choose **Two-step sign-in**, enter your local password and scan the QR code in an authenticator app. Enter a six-digit code to activate it, then save the eight single-use recovery codes offline. Setup expires after ten minutes and replaces other sessions on confirmation. Keep clocks synchronized. Papillon accepts a 30-second step either side of the current time and rejects reused steps. The seed is encrypted with secret.key.
+
+In Admin → Sign-in, select the roles that must enroll at next local sign-in. Removing a role leaves existing authenticators active. After verifying someone's identity, use Admin → Users → Reset two-step to sign them out and remove the factor. Required users enroll again. Directory and OpenID sign-ins follow their provider. For Web APIs use an API key instead of Basic authentication for protected accounts.
+
+### Monitor → Response Times
+
+Each server keeps the current hour and five previous hours in memory. The chart and routes cover the node. Dynamic paths are grouped under * and query strings are omitted. The two tables list up to 20 entries each by average duration. Rule times include nested calls and follow the selected application and object permissions. Each hour tracks up to 2,048 distinct rules and 2,048 route groups. Restart clears the data.

@@ -94,7 +94,7 @@ papillon start
 
 **Kubernetes**: [deploy/kubernetes.yaml](deploy/kubernetes.yaml) is a starting point. Its syntax has been checked, but it hasn't been applied to a cluster.
 
-Settings come from files or from environment variables such as `PAPILLON_DB_HOST`, and `papillon settings` lists them all. Read [Before real use](docs/OPERATIONS.md#before-real-use) first: you need TLS in front, and the connection to PostgreSQL isn't encrypted yet.
+Settings come from files or from environment variables such as `PAPILLON_DB_HOST`, and `papillon settings` lists them all. Read [Before real use](docs/OPERATIONS.md#before-real-use) first: you need TLS in front, and PostgreSQL TLS is off by default.
 
 ## Move applications
 

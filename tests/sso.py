@@ -108,6 +108,7 @@ def main():
     check("an idle session ends", idle("GET", "/suite/api/me")[0] == 401)
 
     section("OpenID Connect with Keycloak")
+    check("require two-step for all local non-admin passwords", app("PUT", "/suite/api/admin/two-step", ["user", "designer"])[0] == 200)
     iss = f"http://127.0.0.1:{kcp}/realms/staff"
     c, r = app("POST", "/suite/api/admin/idps", {"kind": "oidc", "name": "Staff login", "secret": "client-secret-123", "config": {"issuer": iss, "clientId": "papillon", "groupsClaim": "groups", "createUsers": True, "managedGroups": [groups["EQ Approvers"], groups["EQ Users"]]}})
     check("an administrator adds a provider", c == 200, r); idp = r["id"]

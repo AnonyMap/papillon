@@ -142,7 +142,7 @@ fn configure(unattended: bool, set: Vec<String>) -> Result<()> {
     let cfg = Config::load()?;
     println!("Wrote {}", conf.display());
     if new_key { println!("Made a new secret.key. Copy passwords.properties to every node, and keep a backup: stored credentials can't be read without it.") }
-    match cfg.pg().connect(postgres::NoTls) { Ok(_) => println!("The database connection works."), Err(e) => println!("Couldn't connect to the database yet: {e}") }
+    match cfg.pg().connect(crate::tls::postgres(&cfg)?) { Ok(_) => println!("The database connection works."), Err(e) => println!("Couldn't connect to the database yet: {e}") }
     println!("Next: papillon migrate, papillon user add admin --role admin, papillon start");
     Ok(())
 }
@@ -175,7 +175,7 @@ fn doctor() -> Result<()> {
     if !c.topology.nodes.is_empty() { say(c.topology.nodes.iter().any(|n| n.name == c.node()), format!("this node ({}) is listed in topology.xml", c.node())) }
     if !c.get("server.url").starts_with("https") { println!("note  server.url isn't https, so sign-in cookies work over plain HTTP") }
     if c.on("records.allow-unenforced-row-security") { println!("note  record-level security rules from packages are being ignored") }
-    match c.pg().connect(postgres::NoTls) {
+    match c.pg().connect(crate::tls::postgres(&c)?) {
         Err(e) => say(false, format!("PostgreSQL at {}:{}: {e}", c.get("db.host"), c.get("db.port"))),
         Ok(mut d) => {
             let v: i32 = d.query_one("select current_setting('server_version_num')::int", &[])?.get(0);
@@ -221,7 +221,7 @@ fn stop() -> Result<()> {
     for _ in 0..(c.int("server.drain-seconds") + 60) * 2 { std::thread::sleep(std::time::Duration::from_millis(500)); if running(&c).is_none() { let _ = std::fs::remove_file(pidfile(&c)); println!("Stopped"); return Ok(()) } }
     bail!("Process {p} is still finishing its work")
 }
-fn pool() -> Result<(Config, db::Pool)> { let c = Config::load()?; c.pg().connect(postgres::NoTls).with_context(|| format!("Can't connect to PostgreSQL at {}:{}", c.get("db.host"), c.get("db.port")))?; let p = db::pool(&c)?; Ok((c, p)) }
+fn pool() -> Result<(Config, db::Pool)> { let c = Config::load()?; c.pg().connect(crate::tls::postgres(&c)?).with_context(|| format!("Can't connect to PostgreSQL at {}:{}", c.get("db.host"), c.get("db.port")))?; let p = db::pool(&c)?; Ok((c, p)) }
 fn status() -> Result<()> {
     let (c, p) = pool()?;
     println!("This node: {} ({})", c.node(), match get(&format!("{}/health/ready", local(&c)), None) { Ok((200, _)) => "ready".into(), Ok((s, _)) => format!("answers {s}"), Err(_) => "not running".to_string() });
@@ -269,6 +269,8 @@ fn key(cmd: KeyCmd) -> Result<()> {
 fn pg_tool(c: &Config, t: &str) -> Result<Command> {
     if Command::new(t).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() { bail!("{t} isn't installed. Install PostgreSQL's client tools, or run this inside the Papillon container, which has them") }
     let mut x = Command::new(t);
+    x.env("PGSSLMODE", match c.get("db.tls") { "off" => "disable", "require" => "require", _ => "verify-full" });
+    if c.get("db.tls") == "verify" { x.env("PGSSLROOTCERT", c.home.join(c.get("db.ca-file"))); }
     x.env("PGPASSWORD", c.get("db.password")).args(["-h", c.get("db.host"), "-p", c.get("db.port"), "-U", c.get("db.user")]);
     Ok(x)
 }
@@ -298,7 +300,7 @@ fn restore(file: &Path, yes: bool) -> Result<()> {
     let c = Config::load()?;
     if !file.exists() { bail!("{} doesn't exist", file.display()) }
     if !yes { bail!("This replaces everything in database {} on {}. Stop all nodes, then run it again with --yes", c.get("db.name"), c.get("db.host")) }
-    let mut d = c.pg().connect(postgres::NoTls)?;
+    let mut d = c.pg().connect(crate::tls::postgres(&c)?)?;
     if d.query_opt("select name from pp_node where seen_at > now() - interval '30 seconds' limit 1", &[]).ok().flatten().is_some() { bail!("A node is still running. Stop every node first") }
     let t = std::env::temp_dir().join(format!("papillon-restore-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&t)?; std::fs::set_permissions(&t, std::fs::Permissions::from_mode(0o700))?;

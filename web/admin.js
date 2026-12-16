@@ -1,5 +1,5 @@
 // Admin console, for whoever runs the servers.
-import { environmentLogo, fill, h, api, shell, where, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, upgradeButton, icon, act } from './core.js';
+import { session, environmentLogo, fill, h, api, shell, where, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, upgradeButton, icon, act } from './core.js';
 const enc = encodeURIComponent, PAGES = { overview: 'Overview', branding: 'Branding', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', mailboxes: 'Incoming mail', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
 export async function open([p = 'overview', x]) {
   const f = V[p]; if (!f) throw new Error('There is no such page.');
@@ -59,7 +59,10 @@ const V = {
     return [head('Users', null, btn('New user', () => edit(), 'primary')), table(['Username', 'Name', 'Email', 'Role', 'Last sign-in', ''], l.map(u => [u.username, `${u.firstName} ${u.lastName}`, u.email, u.active ? u.role : h('span', { class: 'down' }, 'Turned off'), ago(u.lastLogin), h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, u.locked && btn('Unlock', async () => {
       if (!await confirmBox(`Unlock ${u.username}?`, 'This clears the account lock and any shared address locks from recent sign-ins. The password stays the same.', 'Unlock')) return;
       await api('POST', `admin/users/${enc(u.username)}/unlock`); toast('Account unlocked'); reload();
-    }, 'small'), btn('Change', () => edit(u), 'small'), btn('Reset password', async () => { if (!await confirmBox(`Reset ${u.username}’s password?`, 'They are signed out everywhere and get a new one-time password.', 'Reset')) return; const r = await api('POST', `admin/users/${enc(u.username)}/reset`); secret('Password reset', `Give ${u.username} this one-time password. It isn’t shown again.`, r.password); }, 'small'), btn(u.active ? 'Turn off' : 'Turn on', async () => { await api('PUT', 'admin/users/' + enc(u.username), { active: !u.active }); reload(); }, 'small'))]))];
+    }, 'small'), btn('Change', () => edit(u), 'small'), session.twoStep && btn('Reset two-step', async () => {
+      if (!await confirmBox('Reset two-step sign-in for ' + u.username + '?', 'This signs them out and removes their authenticator and recovery codes.', 'Reset')) return;
+      await api('POST', 'admin/users/' + enc(u.username) + '/reset-two-step'); toast('Two-step sign-in reset');
+    }, 'small'), btn('Reset password', async () => { if (!await confirmBox(`Reset ${u.username}’s password?`, 'They are signed out everywhere and get a new one-time password.', 'Reset')) return; const r = await api('POST', `admin/users/${enc(u.username)}/reset`); secret('Password reset', `Give ${u.username} this one-time password. It isn’t shown again.`, r.password); }, 'small'), btn(u.active ? 'Turn off' : 'Turn on', async () => { await api('PUT', 'admin/users/' + enc(u.username), { active: !u.active }); reload(); }, 'small'))]))];
   },
   async groups() {
     const l = await api('GET', 'admin/groups');
@@ -83,6 +86,8 @@ const V = {
   },
   async signin() {
     const [d, groups, sc, logins] = await Promise.all([api('GET', 'admin/idps'), api('GET', 'admin/groups'), api('GET', 'admin/scim'), api('GET', 'admin/logins')]), p = d.policy, gname = id => groups.find(g => g.uuid === id)?.name || id;
+    const roles = await api('GET', 'admin/two-step');
+    const checks = ['user', 'designer', 'admin'].map(role => input(role, { type: 'checkbox', checked: roles.includes(role) }));
     const newToken = () => { const n = input('', { placeholder: 'Entra ID' }); dialog('New provisioning token', [field('Name', n, 'What will use it'), h('p', { class: 'muted' }, 'The token is shown once. Anyone who has it can create accounts, turn them off and change group membership.')], [['Cancel', () => {}], ['Create', async () => { const r = await api('POST', 'admin/scim', { name: n.value }); dialog('Provisioning token', [h('p', {}, 'Give your identity provider this address and token. Copy the token now: it won’t be shown again.'), field('Tenant URL', h('p', { class: 'out code' }, sc.url)), field('Token', h('p', { class: 'out code', style: { wordBreak: 'break-all' } }, r.token))], [['Done', () => reload()]]); }, 'primary']]); };
     const scim = h('section', { class: 'block' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Provisioning'), btn('New token', newToken)),
       h('p', { class: 'muted' }, 'Identity providers such as Entra ID and Okta can create accounts, turn off people who leave, and keep group membership in step, using SCIM at ', h('code', {}, sc.url), '. Accounts they make are users; roles come from single sign-on or this console. The last administrator is never turned off.'),
@@ -124,6 +129,10 @@ const V = {
       h('section', { class: 'block' }, h('h2', {}, 'Recent sign-ins'),
         table(['Username', 'Address', 'Result', 'When'], logins.map(x => [x.username, x.ip, x.ok ? 'Success' : 'Failed', new Date(x.at).toLocaleString()]), 'No sign-ins yet.')),
       scim,
+      session.twoStep && h('section', { class: 'block' }, h('h2', {}, 'Require two-step sign-in'), h('p', {}, 'Applies at the next Papillon password sign-in. Single sign-on is unchanged.'),
+        h('div', { class: 'row' }, checks.map(x => h('label', {}, x, ' ' + x.value)), btn('Save roles', async () => {
+          await api('PUT', 'admin/two-step', checks.filter(x => x.checked).map(x => x.value)); toast('Roles saved');
+        }))),
       h('section', { class: 'block' }, h('h2', {}, 'Rules'), kv([['Password form', p.passwords ? 'Shown' : 'Hidden. /suite/?signin=native shows it'], ['Shortest password', `${p.minPassword} characters`], ['Locked after', `${p.maxFailures} failed attempts, for ${p.lockoutMinutes} minutes`], ['Signed out after', `${p.idle} idle minutes (administrators ${p.adminIdle}), and after ${p.hours} hours in any case`]]), h('p', { class: 'muted' }, 'Change these with the login.*, password.* and session.* settings. A directory or provider applies its own password rules to its people.'))];
   },
   async calendar() {

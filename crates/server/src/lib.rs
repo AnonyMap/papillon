@@ -2,6 +2,7 @@
 // The sample in a browser leaves some of this unused
 #![cfg_attr(target_arch = "wasm32", allow(unused_imports, unused_variables, dead_code))]
 mod documents;
+mod timings;
 mod admin; mod auth; mod portal; mod scim; mod sso; mod config; mod db; mod deploy; mod design; mod host; mod http; mod log; mod proc; mod records; mod store; mod studio; mod ui;
 // The sample talks to a PostgreSQL in the same page, through a small stand-in for the postgres crate
 #[cfg(target_arch = "wasm32")]
@@ -15,6 +16,10 @@ mod cli;
 mod net;
 #[cfg(not(target_arch = "wasm32"))]
 mod mailbox;
+#[cfg(not(target_arch = "wasm32"))]
+mod totp;
+#[cfg(not(target_arch = "wasm32"))]
+mod tls;
 #[cfg(not(target_arch = "wasm32"))]
 mod web;
 #[cfg(not(target_arch = "wasm32"))]
@@ -31,6 +36,7 @@ pub fn serve() -> Result<()> {
     if cfg.get("secret.key").len() < 16 { anyhow::bail!("secret.key is missing or too short. Run `papillon configure`, or set PAPILLON_SECRET_KEY") }
     let log = log::Log::new(&cfg.log_dir(), cfg.on("log.stdout"));
     log.info(&format!("Papillon {} starting, home {}", env!("CARGO_PKG_VERSION"), cfg.home.display()));
+    tls::providers(&cfg)?;
     let pool = wait_for_db(&cfg, &log)?;
     db::migrate(&pool)?;
     store::seed(&pool)?;
@@ -61,7 +67,7 @@ pub fn serve() -> Result<()> {
 #[cfg(not(target_arch = "wasm32"))]
 fn wait_for_db(cfg: &config::Config, log: &log::Log) -> Result<db::Pool> {
     for i in 1.. {
-        match cfg.pg().connect(postgres::NoTls) {
+        match cfg.pg().connect(tls::postgres(cfg)?) {
             Ok(_) => break,
             // A wrong password or missing database won't fix itself
             Err(e) if e.as_db_error().is_some_and(|d| d.code() != &postgres::error::SqlState::CANNOT_CONNECT_NOW) || i >= 30 => return Err(e).with_context(|| format!("Can't use PostgreSQL at {}:{} as {}", cfg.get("db.host"), cfg.get("db.port"), cfg.get("db.user"))),

@@ -14,6 +14,10 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("server.drain-seconds", "3", "How long to keep serving after a stop request, so a load balancer can move traffic away"),
     ("db.host", "localhost", "PostgreSQL host"),
     ("db.port", "5432", "PostgreSQL port"),
+    ("db.tls", "off", "PostgreSQL TLS: off, require (encryption only), verify (check CA and host)"),
+    ("db.ca-file", "", "PEM certificate authorities for db.tls=verify"),
+    ("sso.ldap.ca-file", "", "Additional PEM certificate authorities for LDAP"),
+    ("sso.oidc.ca-file", "", "Additional PEM certificate authorities for OpenID Connect"),
     ("db.name", "papillon", "Database name"),
     ("db.user", "papillon", "Database user"),
     ("db.pool", "16", "Most database connections per node"),
@@ -149,6 +153,8 @@ impl Config {
         let topology = if tp.exists() { Topology::parse(&std::fs::read_to_string(&tp)?).with_context(|| format!("{} has a mistake", tp.display()))? } else { Topology::default() };
         let c = Config { home: home.into(), map, sources, topology };
         for k in ["server.port", "db.port", "smtp.port"] { c.get(k).parse::<u16>().with_context(|| format!("{k} must be a port number"))?; }
+        if !matches!(c.get("db.tls"), "off" | "require" | "verify") { bail!("db.tls must be off, require or verify") }
+        if c.get("db.tls") == "verify" && c.get("db.ca-file").is_empty() { bail!("db.tls=verify needs db.ca-file") }
         if c.int("db.pool") < 4 { bail!("db.pool must be at least 4") }
         for k in ["db.pool", "session.hours", "upload.max-mb", "session.idle-minutes", "session.admin-idle-minutes", "login.max-failures", "login.lockout-minutes", "portal.requests-per-minute", "branding.logo-requests-per-minute", "export.max-rows"] { if c.int(k) < 1 { bail!("{k} must be a whole number above 0") } }
         for k in ["cleanup.process-days", "cleanup.version-days", "cleanup.screen-hours"] {
@@ -169,6 +175,8 @@ impl Config {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn pg(&self) -> postgres::Config {
         let mut c = postgres::Config::new();
+        use postgres::config::SslMode;
+        c.ssl_mode(if self.get("db.tls") == "off" { SslMode::Disable } else { SslMode::Require });
         c.host(self.get("db.host")).port(self.int("db.port") as u16).dbname(self.get("db.name")).user(self.get("db.user")).password(self.get("db.password")).application_name(&format!("papillon {}", self.node())).connect_timeout(std::time::Duration::from_secs(5));
         c
     }
@@ -188,7 +196,7 @@ mod tests {
     }
     #[test] fn unknown_and_bad_settings_are_refused() {
         let d = std::env::temp_dir().join(format!("pp-{}", uuid::Uuid::new_v4())); std::fs::create_dir_all(d.join("conf")).unwrap();
-        for (t, m) in [("cleanup.process-days=-1", "cleanup.process-days"), ("cleanup.version-days=4294967297", "cleanup.version-days"), ("cleanup.screen-hours=0", "cleanup.screen-hours"), ("upload.max-mb=1024", "upload.max-mb"), ("upload.max-mb=18446744073709551615", "upload.max-mb"), ("db.prot=1", "Unknown setting"), ("db.port=abc", "port number"), ("nonsense", "mistake")] { std::fs::write(d.join("conf/custom.properties"), t).unwrap(); let e = format!("{:#}", Config::from_dir(&d).unwrap_err()); assert!(e.contains(m), "{e}"); }
+        for (t, m) in [("db.tls=prefer", "db.tls"), ("db.tls=verify", "db.ca-file"), ("cleanup.process-days=-1", "cleanup.process-days"), ("cleanup.version-days=4294967297", "cleanup.version-days"), ("cleanup.screen-hours=0", "cleanup.screen-hours"), ("upload.max-mb=1024", "upload.max-mb"), ("upload.max-mb=18446744073709551615", "upload.max-mb"), ("db.prot=1", "Unknown setting"), ("db.port=abc", "port number"), ("nonsense", "mistake")] { std::fs::write(d.join("conf/custom.properties"), t).unwrap(); let e = format!("{:#}", Config::from_dir(&d).unwrap_err()); assert!(e.contains(m), "{e}"); }
         std::fs::write(d.join("conf/custom.properties"), "papillon.server.port=9001\n# note\n").unwrap(); assert_eq!(Config::from_dir(&d).unwrap().int("server.port"), 9001);
         std::fs::remove_dir_all(d).unwrap();
     }
