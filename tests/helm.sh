@@ -98,6 +98,9 @@ helm template blue "$chart" -n team --set prometheusRule.enabled=true,serviceMon
 validate "$work/monitor.yaml"
 grep -Fq 'namespace="team",service="blue-metrics",state="busy"} >= 11' "$work/monitor.yaml"
 grep -Fq 'status="paused"' "$work/monitor.yaml"
+for state in failed late; do
+  grep -F -A1 "max(papillon_jobs{ namespace=\"team\",service=\"blue-metrics\",state=\"$state\"}) > 0" "$work/monitor.yaml" | grep -q 'for: 10m'
+done
 grep -Fq 'status="503"' "$work/monitor.yaml"
 grep -Fq 'ssl_expire_time_seconds' "$work/monitor.yaml"
 grep -Fq 'papillon-operations' "$work/monitor.yaml"

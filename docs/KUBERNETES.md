@@ -400,7 +400,10 @@ Enable `serviceMonitor.enabled` and `prometheusRule.enabled` with the
 Prometheus Operator. Match both label maps to its selectors. Verify targets
 carry `namespace` and `service=<release>-metrics`. The rules watch missing
 scrapes, fewer live nodes than the replicas asked for, paused processes and
-busy connections against each pod's configured pool size. A scrape never
+busy connections against each pod's configured pool size. Separate warnings
+fire when the failed or late job count stays above zero for ten minutes.
+Each uses the maximum across pods because they report the same queue.
+A scrape never
 waits for a database connection: with the pool full it still reports the
 pool, and `papillon_cluster_metrics_available` is 0. The rules need
 `serviceMonitor.enabled`.
