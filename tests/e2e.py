@@ -1335,18 +1335,35 @@ def main():
     membership = f"select count(*) from pp_group_member where member='zoe' and grp='{r['uuid']}'"
     eq("cannot edit another administrator",edit_zoe("update-user-profile","Administrator",[P_("Email",'"new@example.com"')]),"paused")
     eq("cannot change admin groups",edit_zoe("change-user-groups","Admin join",[team]),"paused")
-    def protected(title,kind,params):
+    def account_step(title,kind,params,expected="paused"):
         mid = model("USR "+title,[],[step(0,"core.0","Start",[1]), step(1,kind,title,[2],params=params),step(2,"core.1","End",[])])
-        eq(title,started(mid,{})["status"],"paused")
+        eq(title,started(mid,{})["status"],expected)
     target = P_("User",'touser("ZOE")')
-    protected("cannot demote admin","internal2.changeusertype",[target,P_("UserType","1")])
-    protected("cannot disable admin","internal2.deactivateuser",[target])
+    account_step("cannot demote admin","internal2.changeusertype",[target,P_("UserType","1")])
+    account_step("cannot disable admin","internal2.deactivateuser",[target])
     grp = P_("Group",team["expr"])
-    protected("cannot add admin in a batch","internal.19",[grp,P_("UsersAndGroups",'{touser("ben"),touser("ZOE")}')])
+    account_step("cannot add admin in a batch","internal.19",[grp,P_("UsersAndGroups",'{touser("ben"),touser("ZOE")}')])
     eq("failed batch rolled back",sql_one(f"select count(*) from pp_group_member where grp='{r['uuid']}'"),"0")
     assert adm("POST",f"/suite/api/admin/groups/{r['uuid']}/members",{"id":"zoe"})[0] == 200
-    protected("cannot remove admin","papillon.remove-group-members",[grp,P_("UsersAndGroups",'touser("ZOE")')])
-    protected("cannot add a subgroup containing admin","internal.19",[P_("Group",'togroup("SYSTEM_GROUP_ROLE_APPLICATION_USERS")'),P_("UsersAndGroups",team["expr"])])
+    account_step("cannot remove admin","papillon.remove-group-members",[grp,P_("UsersAndGroups",'touser("ZOE")')])
+    parent = "SYSTEM_GROUP_ROLE_APPLICATION_USERS"
+    nest = [P_("Group",f'togroup("{parent}")'),P_("UsersAndGroups",team["expr"])]
+    edge = f"select count(*) from pp_group_member where grp='{parent}' and member='{r['uuid']}' and is_group"
+    account_step("nest a group containing admin","internal.19",nest,"completed")
+    eq("subgroup attached",sql_one(edge),"1")
+    account_step("cannot nest groups in a cycle","internal.19",[grp,P_("UsersAndGroups",f'togroup("{parent}")')])
+    account_step("cannot nest an unknown group","internal.19",[grp,P_("UsersAndGroups",'togroup("missing")')])
+    account_step("detach a group containing admin","papillon.remove-group-members",nest,"completed")
+    eq("subgroup detached",sql_one(edge),"0")
+    account_step("cannot add missing user","internal.19",[grp,P_("UsersAndGroups",'touser("departed")')])
+    assert sql(f"insert into pp_group_member values ('{r['uuid']}','departed',false)")
+    stale = f"select count(*) from pp_group_member where grp='{r['uuid']}' and member='departed'"
+    account_step("protect direct admin in mixed removal","papillon.remove-group-members",
+        [grp,P_("UsersAndGroups",'{touser("departed"),touser("ZOE")}')])
+    eq("rejected removal keeps stale member too",sql_one(stale),"1")
+    account_step("remove member without account","papillon.remove-group-members",
+        [grp,P_("UsersAndGroups",'touser("DEPARTED")')],"completed")
+    eq("stale membership removed",sql_one(stale),"0")
     eq("admin membership kept",sql_one(membership),"1")
     eq("admin account kept",sql_one("select email,active,role from pp_user where username='zoe'"),"zoe@example.com|t|admin")
     assert adm("PUT","/suite/api/admin/users/zoe",{"role":"user"})[0] == 200
@@ -1487,10 +1504,10 @@ def main():
     actor_pid = adm("POST", actor_path+"/start", {"inputs":{}})[1]["id"]
     eq("designer affects one step and leaves the initiator alone", adm("GET", S+"process/"+str(actor_pid))[1]["variables"]["actors"], "dee/admin/admin")
 
-    def dee_model(name, nodes):
+    def dee_model(name, nodes, saved_by=dee):
         c, r = dee("POST", S + "objects", {"kind": "processModel", "name": name, "app": sand["uuid"]}); assert c == 200, r
         o = dee("GET", S + "objects/" + r["uuid"])[1]; m = o["model"]; m["pvs"] = []; m["nodes"] = nodes
-        c, x = dee("PUT", S + "objects/" + r["uuid"], {"version": o["version"], "model": m}); assert c == 200, x
+        c, x = saved_by("PUT", S + "objects/" + r["uuid"], {"version": o["version"], "model": m}); assert c == 200, x
         c, r2 = dee("POST", f"{S}objects/{r['uuid']}/start", {"inputs": {}}); assert c == 200, r2
         return r2["id"]
     admins = next(g for g in adm("GET", "/suite/api/admin/groups")[1] if "Administrators" in g["name"])
@@ -1525,6 +1542,25 @@ def main():
         eq("no partial files in "+label,sql_one(f"select count(*) from pp_document where folder='{dest}' and (name='Denied' or id='{own_doc}')"),"0")
     eq("admin can generate in runtime folder",generate("pdf","Filed",[P_("Folder",ref),P_("Interface",'"Filed"')])["status"],"completed")
     eq("file saved to chosen folder",sql_one("select folder from pp_document where name='Filed'"),runtime)
+    def file_step(title, kind, params):
+        pid = dee_model("SBX "+title,[step(0,"core.0","Start",[1]),step(1,kind,title,[2],params=params),step(2,"core.1","End",[])],saved_by=adm)
+        return adm("GET", f"{S}process/{pid}")[1]["status"]
+    def print_in(folder):
+        return [P_("Name",'"Case note"'),P_("Interface",'"Related case"'),P_("Folder",f'tofolder("{folder}")')]
+    eq("admin-saved model can file in another user's runtime folder",file_step("Case note","papillon.generate-pdf",print_in(runtime)),"completed")
+    eq("document still belongs to the runner",sql_one(f"select created_by from pp_document where folder='{runtime}' and name='Case note'"),"dee")
+    eq("runner can move own upload into case folder",file_step("File upload","internal2.movedocument",
+        [P_("Content",f'todocument("{own_doc}")'),P_("Destination",ref)]),"completed")
+    eq("upload moved",sql_one(f"select folder from pp_document where id='{own_doc}'"),runtime)
+    eq("admin save grants no rights to another user's upload",file_step("Foreign upload","internal2.movedocument",
+        [P_("Content",f'todocument("{up[0]["id"]}")'),P_("Destination",ref)]),"paused")
+    eq("package still needs Editor",file_step("Package note","papillon.generate-pdf",print_in(kit["WS Artifacts"])),"paused")
+    eq("missing destination still fails",file_step("Missing folder","papillon.generate-pdf",print_in("f-missing")),"paused")
+    eq("admin save grants no right to create subfolders",file_step("Case child","internal.9",
+        [P_("FolderName",'"Child"'),P_("ParentFolder",ref)]),"paused")
+    eq("admin save grants no right to delete case folder",file_step("Remove case","internal2.deletefolder",
+        [P_("Content",ref),P_("DeleteChildren","true()")]),"paused")
+    eq("case files survive",sql_one(f"select count(*) from pp_document where folder='{runtime}'"),"3")
     pid = dee_model("SBX Profile", [step(0,"core.0","Start",[1]),step(1,"papillon.update-user-profile","Edit",[2],
         params=[P_("User",'touser("ben")'),P_("Department",'"Dispatch"')]), step(2,"core.1","End",[])])
     adm("POST",f"/suite/api/admin/processes/{pid}/retry",{})
@@ -1640,13 +1676,32 @@ def main():
     eq("absent parent is null",depot_query("garage.site.city","is null","null")[1]["value"]["identifiers"],[13])
     eq("filter runs before paging",depot_query("garage.site.bays","in","{2,12}")[1]["value"]["totalCount"],2)
     assert sql("insert into appdata.flt_depot(id,garage) values (14,'[site=[city=Old, bays=20], tags=A; B]'),(15,'[site=[city=Unreadable, bays=bad]]')")
-    assert sql("update pp_setting set value='5' where key='schema'")
-    assert a.cli("migrate").returncode == 0
+    # Count statements independently, including the final partial batch.
+    assert sql("""insert into appdata.flt_depot(id,garage)
+        select i, format('[site=[city=Depot %s, bays=%s]]', i, i) from generate_series(101,350) i;
+        create table migration_updates (n integer);
+        create function count_batch() returns trigger language plpgsql as $$
+        begin insert into migration_updates select count(*) from changed; return null; end $$;
+        create trigger count_updates after update on appdata.flt_depot
+        referencing new table as changed for each statement execute function count_batch();
+        update pp_setting set value='5' where key='schema'""")
+    migrated = a.cli("migrate")
+    assert migrated.returncode == 0, migrated.stderr
+    summary = "appdata.flt_depot.garage converted 251, skipped 1"
+    check("migration reports converted and skipped values",summary in migrated.stdout, migrated.stdout)
+    check("server log warns about skipped values",any("WARN" in line and summary in line for line in a.cli("logs","server").stdout.splitlines()))
+    eq("one update per nonempty batch",sql_one("select count(*),sum(n),max(n) from migration_updates"),"3|251|100")
+    eq("all batch values reach the correct rows",sql_one("""select count(*) from appdata.flt_depot where id between 101 and 350
+        and garage::jsonb=jsonb_build_object('site',jsonb_build_object('city','Depot '||id,'bays',id))"""),"250")
+    assert sql("""drop trigger count_updates on appdata.flt_depot; drop function count_batch(); drop table migration_updates;
+        delete from appdata.flt_depot where id between 101 and 350""")
     eq("legacy nested number counted before paging",depot_query("garage.site.bays",">","9")[1]["value"]["totalCount"],2)
     eq("legacy embedded row matches by city",depot_query("garage.site.city","=",'"Old"')[1]["value"]["identifiers"],[14])
     eq("malformed display text is left alone",sql_one("select garage from appdata.flt_depot where id=15"),"[site=[city=Unreadable, bays=bad]]")
     eq("malformed and absent parents still count as missing",depot_query("garage.site.city","is null","null")[1]["value"]["totalCount"],2)
-    eq("legacy lists survive a second migration",a.cli("migrate").returncode == 0 and sql_one("select garage::json #>> '{tags,1}' from appdata.flt_depot where id=14"),"B")
+    rerun = a.cli("migrate")
+    check("migration totals only appear on upgrade",rerun.returncode == 0 and summary not in rerun.stdout)
+    eq("legacy lists survive a second migration",sql_one("select garage::json #>> '{tags,1}' from appdata.flt_depot where id=14"),"B")
     eq("storage uses schema keys",sql_one("select garage::json #>> '{site,city}' from appdata.flt_depot where id=11"),"A_1")
     for bad in ["garage.site.missing", "garage.tags", "id.city", "garage..city"]:
         eq("invalid nested filter "+bad, depot_query(bad,"=","1")[0],400)
@@ -2624,7 +2679,7 @@ def main():
 
     section("S3 documents")
     import storage
-    storage.exercise(a, prod, Client(a, key=dk), sql_one, eq, check)
+    storage.exercise(a, prod, Client(a, key=dk), sql_one, psql, eq, check)
 
     section("Stopping, backup and restore")
     b.cli("configure", "--unattended", "--set", "server.drain-seconds=4"); b.cli("restart")

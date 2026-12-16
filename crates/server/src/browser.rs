@@ -29,7 +29,7 @@ fn app() -> Result<&'static App> {
     if let Some(a) = APP.get() { return Ok(a) }
     let cfg = config::Config::load()?;
     let log = log::Log::new(&cfg.log_dir(), true);
-    db::migrate(&db::Pool)?;
+    db::migrate(&db::Pool, &log)?;
     store::seed(&db::Pool)?;
     let a = APP.get_or_init(|| App { cfg, pool: db::Pool, store: Default::default(), log, draining: Default::default(), requests: Default::default(), request_ms: Default::default() });
     crate::beat(a)?;

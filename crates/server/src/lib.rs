@@ -51,7 +51,7 @@ pub fn serve() -> Result<()> {
     log.info(&format!("Papillon {} starting, home {}", env!("CARGO_PKG_VERSION"), cfg.home.display()));
     tls::providers(&cfg)?;
     let pool = wait_for_db(&cfg, &log)?;
-    db::migrate(&pool)?;
+    db::migrate(&pool, &log)?;
     store::seed(&pool)?;
     { let mut c = pool.get()?; sso::from_config(&cfg, &mut c).context("Single sign-on settings")?; }
     let app: &'static App = Box::leak(Box::new(App { oauth_pool: db::oauth_pool(&cfg)?, cfg, pool, store: Default::default(), log, draining: AtomicBool::new(false), requests: AtomicU64::new(0), request_ms: AtomicU64::new(0) }));

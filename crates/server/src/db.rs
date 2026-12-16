@@ -38,7 +38,7 @@ pub fn failed(e: &anyhow::Error) -> Option<u16> { e.chain().any(|x| x.is::<postg
 #[cfg(target_arch = "wasm32")]
 pub fn background(f: impl FnOnce()) { f() }
 /// Creates or updates tables. Safe to run from several nodes at once.
-pub fn migrate(p: &Pool) -> Result<()> {
+pub fn migrate(p: &Pool, log: &crate::log::Log) -> Result<()> {
     let mut c = p.get()?;
     let mut t = c.transaction()?;
     t.execute("select pg_advisory_xact_lock(7271001)", &[])?;
@@ -46,7 +46,7 @@ pub fn migrate(p: &Pool) -> Result<()> {
     let v = t.query_opt("select value from pp_setting where key='schema'", &[])?
         .and_then(|r| r.get::<_, serde_json::Value>(0).as_i64()).unwrap_or(0);
     if v > SCHEMA_VERSION { anyhow::bail!("This database was used by a newer Papillon (schema {v}; this version knows {SCHEMA_VERSION}). Upgrade Papillon instead") }
-    if v < 6 { crate::records::migrate_embedded(&mut t)?; }
+    let embedded = if v < 6 { crate::records::migrate_embedded(&mut t)? } else { Vec::new() };
     // Shared by every node of this database, independent of bucket credentials.
     #[cfg(not(target_arch = "wasm32"))]
     t.execute("insert into pp_setting values ('document-environment',to_jsonb(gen_random_uuid())) on conflict (key) do nothing", &[])?;
@@ -64,6 +64,10 @@ pub fn migrate(p: &Pool) -> Result<()> {
     }
     t.execute("insert into pp_setting values ('schema', $1) on conflict (key) do update set value=$1", &[&serde_json::json!(SCHEMA_VERSION)])?;
     t.commit()?;
+    for (column, converted, skipped) in embedded {
+        let line = format!("Embedded values in {column} converted {converted}, skipped {skipped}");
+        if skipped > 0 { log.warn(&line) } else { log.info(&line) }
+    }
     Ok(())
 }
 pub fn ident(s: &str) -> String { format!("\"{}\"", s.replace('"', "\"\"")) }

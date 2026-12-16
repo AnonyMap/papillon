@@ -42,6 +42,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("documents.storage", "database", "Where new document bytes go: database or s3"),
     ("s3.endpoint", "", "S3 endpoint, e.g. https://s3.us-east-1.amazonaws.com"),
     ("s3.bucket", "", "Private document bucket"),
+    ("s3.environment-id", "", "Unique UUID shared by this environment’s nodes for S3 marker creation, migration and sweep"),
     ("s3.region", "us-east-1", "S3 signing region"),
     ("upload.max-mb", "75", "Largest upload"),
     ("export.max-rows", "100000", "Most rows a record list exports to a spreadsheet"),

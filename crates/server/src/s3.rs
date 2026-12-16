@@ -1,6 +1,6 @@
 //! Path-style S3 requests. Signed URLs must never appear in errors or logs.
 use crate::config::Config;
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 use sha2::{Digest, Sha256};
 use std::{io::Read, time::Duration};
@@ -9,13 +9,17 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 
 const MARKER: &str = "documents/.papillon-environment";
 
-fn environment(c: &mut impl postgres::GenericClient) -> Result<String> {
-    let row = c.query_one(
-        "select value #>> '{}' from pp_setting where key='document-environment'",
-        &[],
-    )?;
-    let id = uuid::Uuid::parse_str(row.try_get(0)?)?;
-    Ok(format!("papillon:{id}"))
+enum Marker {
+    Missing,
+    Owned,
+    Legacy(String), // ETag for a conditional upgrade
+}
+
+#[derive(PartialEq)]
+enum Claim {
+    Upload,
+    Migrate,
+    Adopt,
 }
 
 fn referenced(c: &mut impl postgres::GenericClient, key: &str) -> Result<bool> {
@@ -28,6 +32,7 @@ fn referenced(c: &mut impl postgres::GenericClient, key: &str) -> Result<bool> {
 }
 
 pub struct Store {
+    environment_id: Option<uuid::Uuid>,
     bucket: Bucket,
     keys: Credentials,
     http: ureq::Agent,
@@ -61,7 +66,12 @@ impl Store {
             cfg.get("s3.bucket").to_owned(),
             cfg.get("s3.region").to_owned(),
         )?;
+        let environment_id = match cfg.get("s3.environment-id") {
+            "" => None, // Existing stores remain readable during upgrade.
+            s => Some(uuid::Uuid::parse_str(s).context("s3.environment-id must be a UUID")?),
+        };
         Ok(Self {
+            environment_id,
             bucket,
             keys: Credentials::new(cfg.get("s3.access-key"), cfg.get("s3.secret-key")),
             http: ureq::AgentBuilder::new()
@@ -93,70 +103,106 @@ impl Store {
         Ok(data)
     }
 
-    // Only a definite 404 can initiate a claim. A malformed marker, a read
-    // error or another database's marker must never be overwritten.
-    fn marked(&self, owner: &str) -> Result<bool> {
+    // A database restore carries the database UUID but not the node setting.
+    fn owner(&self, c: &mut impl postgres::GenericClient) -> Result<String> {
+        let env = self
+            .environment_id
+            .context("Set s3.environment-id to a UUID unique to this environment")?;
+        let row = c.query_one(
+            "select value #>> '{}' from pp_setting where key='document-environment'",
+            &[],
+        )?;
+        let id = uuid::Uuid::parse_str(row.try_get(0)?)?;
+        Ok(format!("papillon:{id}:{env}"))
+    }
+
+    // Only a definite 404 can initiate a claim. Upgrade a database-only
+    // marker only on explicit adoption and only if its ETag still matches.
+    fn marker(&self, owner: &str, adopt: bool) -> Result<Marker> {
         let url = self
             .bucket
             .get_object(Some(&self.keys), MARKER)
             .sign(TIMEOUT);
         let response = match self.http.get(url.as_str()).call() {
-            Err(ureq::Error::Status(404, _)) => return Ok(false),
+            Err(ureq::Error::Status(404, _)) => return Ok(Marker::Missing),
             r => Self::response(r)?,
         };
+        let etag = response.header("ETag").map(str::to_owned);
         let mut data = Vec::new();
         response
             .into_reader()
             .take(owner.len() as u64 + 1)
             .read_to_end(&mut data)?;
-        ensure!(
-            data == owner.as_bytes(),
-            "S3 bucket has a different or invalid environment marker"
-        );
-        Ok(true)
+        if data == owner.as_bytes() {
+            return Ok(Marker::Owned);
+        }
+        if owner
+            .rsplit_once(':')
+            .is_some_and(|(old, _)| data == old.as_bytes())
+        {
+            ensure!(
+                adopt,
+                "Legacy S3 marker. Verify bucket ownership and run migrate-documents --adopt"
+            );
+            let tag = etag.context("Cannot upgrade the S3 marker without an ETag")?;
+            ensure!(
+                tag.starts_with('"') && tag.ends_with('"') && !tag.contains(','),
+                "Invalid S3 marker ETag"
+            );
+            return Ok(Marker::Legacy(tag));
+        }
+        bail!("S3 bucket has a different or invalid environment marker")
     }
 
     fn require_marker(&self, owner: &str) -> Result<()> {
         ensure!(
-            self.marked(owner)?,
+            matches!(self.marker(owner, false)?, Marker::Owned),
             "Missing S3 environment marker. Check the bucket and run migrate-documents"
         );
         Ok(())
     }
 
-    // Writers can initialize a new bucket. Only migrate-documents may adopt
-    // an existing one, and only if every Papillon key belongs to this database.
-    fn claim(&self, c: &mut impl postgres::GenericClient, migrate: bool) -> Result<()> {
-        let owner = environment(c)?;
-        if self.marked(&owner)? {
-            return Ok(());
-        }
+    // Only explicit adoption permits keys missing from this database.
+    fn check_unmarked(&self, c: &mut impl postgres::GenericClient, mode: Claim) -> Result<()> {
         let mut token = None;
         loop {
             let (keys, next) = self.page(token.as_deref())?;
             for key in keys {
                 ensure!(
-                    migrate,
+                    mode == Claim::Migrate,
                     "Unmarked S3 bucket contains documents. Check it and run migrate-documents"
                 );
                 ensure!(
                     referenced(c, &key)?,
-                    "Cannot mark S3 bucket with unknown document {key}"
+                    "Unknown document {key}. Verify bucket ownership before using --adopt"
                 );
             }
             if next.is_none() {
-                break;
+                return Ok(());
             }
             token = next;
         }
-        // Conditional creation arbitrates even between unrelated databases.
+    }
+
+    fn claim(&self, c: &mut impl postgres::GenericClient, mode: Claim) -> Result<()> {
+        let owner = self.owner(c)?;
+        let (header, condition) = match self.marker(&owner, mode == Claim::Adopt)? {
+            Marker::Owned => return Ok(()),
+            Marker::Legacy(tag) => ("if-match", tag),
+            Marker::Missing => {
+                if mode != Claim::Adopt {
+                    self.check_unmarked(c, mode)?;
+                }
+                ("if-none-match", "*".to_owned())
+            }
+        };
         let mut request = self.bucket.put_object(Some(&self.keys), MARKER);
-        request.headers_mut().insert("if-none-match", "*");
+        request.headers_mut().insert(header, &condition);
         let url = request.sign(TIMEOUT);
         match self
             .http
             .put(url.as_str())
-            .set("If-None-Match", "*")
+            .set(header, &condition)
             .send_bytes(owner.as_bytes())
         {
             Err(ureq::Error::Status(412, _)) => {} // Another writer got there first.
@@ -171,7 +217,9 @@ impl Store {
     pub fn put(&self, tx: &mut impl postgres::GenericClient, bytes: &[u8]) -> Result<String> {
         // An upgraded environment's bucket has documents and no marker until migrate-documents adopts it.
         // Keys are content hashes, so writing is safe either way: only the sweep needs the marker
-        if let Err(e) = self.claim(tx, false) { eprintln!("WARN S3: {e}") }
+        if let Err(e) = self.claim(tx, Claim::Upload) {
+            eprintln!("WARN S3: {e}")
+        }
         let key = path(bytes);
         tx.query_one(
             "select pg_advisory_xact_lock_shared(hashtextextended($1,7271003))",
@@ -188,11 +236,11 @@ pub fn path(bytes: &[u8]) -> String {
 }
 
 /// Lock and verify one version at a time. A retry resumes at the first remaining row.
-pub fn migrate(cfg: &Config, to_db: bool) -> Result<()> {
+pub fn migrate(cfg: &Config, to_db: bool, adopt: bool) -> Result<()> {
     let store = Store::new(cfg)?;
     let mut c = crate::db::pool(cfg)?.get()?;
     if !to_db {
-        store.claim(&mut *c, true)?;
+        store.claim(&mut *c, if adopt { Claim::Adopt } else { Claim::Migrate })?;
     }
     let mut count = 0;
     for table in ["pp_document", "pp_document_version"] {
@@ -283,7 +331,7 @@ impl Store {
 pub fn sweep(cfg: &Config, dry_run: bool) -> Result<()> {
     let store = Store::new(cfg)?;
     let mut c = crate::db::pool(cfg)?.get()?;
-    let owner = environment(&mut *c)?;
+    let owner = store.owner(&mut *c)?;
     store.require_marker(&owner)?;
     let mut token = None;
     let mut count = 0;
