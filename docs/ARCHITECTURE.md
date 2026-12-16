@@ -98,3 +98,7 @@ Choose a feed on News to write a post. On a record, expand News and choose a fee
 An administrator can choose Import from appdata in New Record Type. Check the column preview and the new object's security. It reads and writes the original rows. Creation leaves the table unchanged. Subsequent schema edits in Designer can add columns as usual.
 
 Use lowercase names with letters, digits and underscores and a single primary key column. Supported PostgreSQL types include integers, numeric and floating point (Papillon Decimal), text and character strings, boolean, date, time and timestamp without time zone. Generated expressions, composite keys and unsupported types are refused.
+
+## Chart details
+
+On a scatter chart, referenceLines accepts a list of a!chartReferenceLine values. Each visible threshold uses the Y scale and can have a label, color and style. Explicit axis limits clip thresholds outside the plot. An organisation chart shows active direct reports by default. Set showTotalCounts to true to include indirect reports. Each person counts once per supervisor.

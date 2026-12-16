@@ -442,6 +442,20 @@ impl Host for PHost<'_> {
         Ok(out)
     }
     fn field_path(&self, id: &str) -> Option<Vec<String>> { let (_, rels, f) = self.reg.field(id)?; Some(rels.iter().chain(f.iter()).filter_map(|x| x["name"].as_str().map(Into::into)).collect()) }
+    fn report_counts(&self, people: &[String], total: bool) -> R<Vec<Value>> {
+        // UNION visits each (manager, descendant) once even for a supervisor cycle.
+        let rows = self.c.borrow_mut().query("with recursive roots as (
+                select name, n from unnest($1::text[]) with ordinality p(name,n)
+            ), reports(manager, person) as (
+                select r.name,u.username from roots r join pp_user u on lower(u.supervisor)=lower(r.name) where u.active
+                union
+                select d.manager,u.username from reports d join pp_user u on lower(u.supervisor)=lower(d.person)
+                where $2 and u.active
+            )
+            select count(d.person) from roots r left join reports d on d.manager=r.name and d.person<>r.name
+            group by r.n order by r.n", &[&people, &total]).map_err(records::db)?;
+        Ok(rows.iter().map(|r| Value::Int(r.get(0))).collect())
+    }
     fn organization(&self, user: &str, all: bool) -> R<(Vec<Value>, Vec<Value>)> {
         let mut c = self.c.borrow_mut();
         let mut path = vec![];

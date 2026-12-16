@@ -259,9 +259,12 @@ function scatter(v, cx) {
   list(v.data?.data ?? v.data).forEach(p => add(p?.x, p?.y, p?.label, p?.series, p?.color));
   for (const s of list(v.series).filter(Boolean)) list(s.data).forEach((p, i) => add(p?.x ?? list(s.xValues ?? v.categories)[i], p?.y ?? p, p?.label, s.label, s.color));
   if (!points.length) return wrap(v, cx, h('p', { class: 'muted' }, 'No data'));
+  const lines = visibleItems(v.referenceLines).filter(r => r.value != null && r.value !== '' && Number.isFinite(+plain(r.value)));
   const marks = [], fmt = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 2 });
   function axis(k, start, end) {
-    const xs = points.map(p => p[k]), lo = +(plain(v[k + 'AxisMin']) ?? Math.min(0, ...xs)), hi = +(plain(v[k + 'AxisMax']) ?? Math.max(0, ...xs));
+    const xs = points.map(p => p[k]);
+    if (k === 'y') xs.push(...lines.map(r => +plain(r.value)));
+    const lo = +(plain(v[k + 'AxisMin']) ?? Math.min(0, ...xs)), hi = +(plain(v[k + 'AxisMax']) ?? Math.max(0, ...xs));
     const span = hi > lo ? hi - lo : 1, at = n => start + (n - lo) / span * (end - start);
     for (let i = 0; i <= 4; i++) {
       const n = lo + i * span / 4, p = at(n), x = k === 'x';
@@ -274,6 +277,17 @@ function scatter(v, cx) {
   marks.push(h('text', { x: 295, y: 236, 'text-anchor': 'middle' }, text(v.xAxisTitle)),
     h('text', { transform: 'translate(11 108) rotate(-90)', 'text-anchor': 'middle' }, text(v.yAxisTitle)));
   const labels = [];
+  const hues = { BLUEGRAY: '#607d8b', GREEN: '#178451', GOLD: '#b18414', ORANGE: '#cb6000', PURPLE: '#8251aa',
+    RED: '#bf2941', SKYBLUE: '#038fc9', LIMEGREEN: '#63a72d', YELLOW: '#ecc900', AMBER: '#ffa000', PINK: '#d45295', VIOLETRED: '#a42d70' };
+  const dashes = { SOLID: 'none', DOT: '2 3', DASHDOT: '8 3 2 3', SHORTDASH: '4 3' };
+  for (const r of lines) {
+    const value = +plain(r.value), y = Y(value), label = text(r.label);
+    if (y < 15 || y > 200) continue;
+    const stroke = color(r.color) || hues[r.color] || 'var(--accent)';
+    labels.push((label || 'Reference') + ': ' + value);
+    marks.push(h('line', { class: 'reference', x1: 60, x2: 530, y1: y, y2: y, stroke, 'stroke-width': 1.5, 'stroke-dasharray': dashes[r.style] || '8 4' }));
+    if (label) marks.push(h('text', { x: 526, y: y - 4, 'text-anchor': 'end', style: { fill: stroke } }, label));
+  }
   for (const p of points) {
     const x = X(p.x), y = Y(p.y);
     if (x < 60 || x > 530 || y < 15 || y > 200) continue;
@@ -290,8 +304,11 @@ function scatter(v, cx) {
 
 function hierarchy(v, cx) {
   const org = v['#t'] === 'orgChartField', columns = v['#t'] === 'hierarchyBrowserFieldColumns';
-  const person = (user, current) => ({ label: user, image: { user }, current });
-  const levels = org ? [...v.ancestors.map((u, i, all) => [person(u, i === all.length - 1)]), v.reports.map(u => person(u, false))] : v.levels;
+  const person = (user, current, i) => {
+    const n = v.reportCounts?.[i];
+    return { label: user, image: { user }, current, details: n != null && n + (v.showTotalCounts ? ' total' : ' direct') + (n === 1 ? ' report' : ' reports') };
+  };
+  const levels = org ? [...v.ancestors.map((u, i, all) => [person(u, i === all.length - 1, i)]), v.reports.map((u, i) => person(u, false, v.ancestors.length + i))] : v.levels;
   return wrap(v, cx, h('div', { class: 'hierarchy' + (columns ? ' across' : '') }, levels.map((nodes, level) =>
     nodes.length > 0 && h('div', { class: 'branch' }, nodes.map((n, index) => {
       const drill = org ? v.saveInto : v.pathSaveInto && (!columns || n.isDrillable !== false);

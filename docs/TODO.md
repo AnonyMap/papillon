@@ -48,7 +48,6 @@ Order within a section is roughly by value.
 - [ ] More rich text icons, document formats beyond PDF, images and plain text, and video providers beyond direct HTTPS files, YouTube and Vimeo
 - [ ] Additional interface controls including news links and embedded web content
 
-- [ ] **Quiet** Organisation chart total counts and scatter chart reference lines
 - [ ] Verify translation set XML and stored references against a populated Appian export
 - [ ] Offline use and native mobile apps
 

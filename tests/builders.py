@@ -61,9 +61,26 @@ def charts(g, url):
         g.get_by_role("button", name="Save", exact=True).click()
     g.goto(url + "/suite/")
     expect(g.get_by_role("heading", name="Home")).to_be_visible()
+    g.goto(url + "/suite/admin/users")
+    g.get_by_role("row").filter(has_text="ben").get_by_role("button", name="Change", exact=True).click()
+    g.get_by_label("Supervisor").select_option("dee")
+    with g.expect_response(lambda r: r.url.endswith("/users/ben")):
+        g.get_by_role("button", name="Save", exact=True).click()
+    g.goto(url + "/suite/")
+    expect(g.get_by_role("heading", name="Home")).to_be_visible()
+    direct = preview(g, 'a!orgChartField(value: "dee")')
+    expect(direct.locator(".branch-node[aria-current]")).to_contain_text("1 direct report")
+    threshold = preview(g, """a!scatterChartField(data:{a!map(x:-3,y:-4),a!map(x:1,y:4)},
+      yAxisMin:-4, yAxisMax:4, referenceLines:{a!chartReferenceLine("Limit", -2, true, "#123456", "DOT"),
+        a!chartReferenceLine(value:0), a!chartReferenceLine(value:6), a!chartReferenceLine(showWhen:false, value:1/0)})""")
+    lines = threshold.locator("line.reference")
+    expect(lines).to_have_count(2)
+    assert lines.first.get_attribute("stroke") == "#123456" and lines.first.get_attribute("stroke-dasharray") == "2 3"
+    assert float(lines.first.get_attribute("y1")) == 153.75 and float(lines.last.get_attribute("y1")) == 107.5
+    expect(threshold.get_by_text("Limit")).to_be_visible()
     ui = preview(g, """a!localVariables(local!path: {"Root"}, local!person: "ben", local!selected,
       {a!scatterChartField(data: {a!map(x:-1,y:4), a!map(x:3,y:0), a!map(x:null,y:9)}),
-       a!orgChartField(value: local!person, saveInto: local!person),
+       a!orgChartField(value: local!person, saveInto: local!person, showTotalCounts: true),
        a!hierarchyBrowserFieldTree(pathValue: local!path, pathSaveInto: local!path,
         nodeConfigs: a!hierarchyBrowserFieldTreeNode(id: fv!nodeValue, label: fv!nodeValue),
         nextLevelValues: if(fv!nodeValue="Root", {"One","Two"}, {"Leaf"})),
@@ -75,8 +92,11 @@ def charts(g, url):
     expect(dots).to_have_count(2)
     assert dots.first.get_attribute("cx") == "60" and dots.last.get_attribute("cy") == "200"
     org = ui.locator('[data-t=orgChartField]')
+    expect(org.locator(".branch").first).to_contain_text("2 total reports")
+    expect(org.locator(".branch-node[aria-current]")).to_contain_text("1 total report")
     org.locator(".branch").last.get_by_role("button").click()
     expect(org.locator('.branch-node[aria-current]')).to_have_count(1)
+    expect(org.locator(".branch-node[aria-current]")).to_contain_text("0 total reports")
     tree = ui.locator('[data-t=hierarchyBrowserFieldTree]')
     tree.get_by_role("button", name="One").click()
     expect(tree.get_by_text("Leaf")).to_be_visible()

@@ -140,9 +140,11 @@ Use `translation!Messages.hello` for a named string or `a!translationText(transl
 ### Charts and browsers
 
 The scatter chart accepts a record grouping and two axis measures, or a list of
-maps with numeric `x`, `y` and optional `label` and `series`. Set a person's
+maps with numeric `x`, `y` and optional `label` and `series`. Use `referenceLines`
+with `a!chartReferenceLine` to mark Y-axis thresholds. Set a person's
 supervisor under Admin → Users → Change. The organisation chart shows the
 selected user, their supervisor (or all ancestors) and direct reports.
+Set `showTotalCounts` to true to count indirect reports as well.
 Hierarchy browsers evaluate node configurations and child values with
 `fv!nodeValue`. Bind `pathValue` and `pathSaveInto` to the same variable to
 navigate. The columns browser also supports single selection.
