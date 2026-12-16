@@ -204,8 +204,16 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
         // Papillon's own format: no Appian portal export was available to follow
         "portalHaul" => {
             let Some(n) = root.child("portal") else { bail!("{path} is empty") };
-            let pages: Vec<J> = n.child("pages").map(|p| p.kids("page").iter().map(|x| json!({ "name": x.txt("name"), "url": x.txt("url"), "target": x.child("interface").and_then(|i| i.attr("uuid")) })).collect()).unwrap_or_default();
-            mk(n.attr("uuid").unwrap_or_default(), "portal", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), json!({ "urlStub": n.txt("urlStub"), "serviceAccount": n.txt("serviceAccount"), "published": n.txt("published") == "true", "pages": pages }))
+            let pages: Vec<J> = n.child("pages").map(|p| p.kids("page").iter().map(|x| {
+                let mut page = json!({ "name": x.txt("name"), "url": x.txt("url"), "target": x.child("interface").and_then(|i| i.attr("uuid")) });
+                let names: Vec<_> = x.kids("parameter").iter().map(|v| v.all_text()).collect();
+                if !names.is_empty() { page["parameters"] = json!(names) }
+                for k in ["hidden", "fullWidth"] { if x.txt(k) == "true" { page[k] = json!(true) } }
+                page
+            }).collect()).unwrap_or_default();
+            let mut data = json!({ "urlStub": n.txt("urlStub"), "serviceAccount": n.txt("serviceAccount"), "published": n.txt("published") == "true", "pages": pages });
+            for k in ["accentColor", "headerBackgroundColor", "backgroundColor", "logoUrl"] { data[k] = json!(n.txt(k)) }
+            mk(n.attr("uuid").unwrap_or_default(), "portal", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), data)
         }
         "tempoFeedHaul" => {
             let Some(n) = root.child("tempoFeed") else { bail!("{path} is empty") };

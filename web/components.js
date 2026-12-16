@@ -39,6 +39,7 @@ export const PARAMS = {
   columnChartField: CHART, barChartField: CHART, lineChartField: CHART, areaChartField: CHART, pieChartField: { ...DISP, data: E, config: E, series: list('chartSeries', 'a!chartSeries(label: "Slice", data: 1)'), showDataLabels: B, height: ['SHORT', 'MEDIUM', 'TALL'] }, chartSeries: { label: T, data: E, color: C, links: E },
   buttonArrayLayout: { buttons: list('buttonWidget', BTN), align: ['START', 'CENTER', 'END'], marginBelow: MARGIN }, buttonLayout: { primaryButtons: list('buttonWidget', BTN.replace('OUTLINE', 'SOLID')), secondaryButtons: list('buttonWidget', BTN) },
   buttonWidget: { label: T, icon: I, value: E, saveInto: E, submit: B, validate: B, disabled: B, confirmHeader: T, confirmMessage: T, confirmButtonLabel: T, style: ['SOLID', 'OUTLINE', 'GHOST', 'LINK'], color: C, size: ['SMALL', 'STANDARD', 'LARGE'], width: ['MINIMIZE', 'FILL'], tooltip: T },
+  portalPageLink: { label: T, page: T, parameters: E },
   dynamicLink: { label: T, value: E, saveInto: E }, recordLink: { label: T, recordType: E, identifier: E }, safeLink: { label: T, uri: E, openLinkIn: ['NEW_TAB', 'SAME_TAB'] }, startProcessLink: { label: T, processModel: E, processParameters: E }, recordActionField: { actions: E, display: ['LABEL_AND_ICON', 'LABEL', 'ICON'], style: ['TOOLBAR', 'LINKS', 'CARDS', 'MENU'], align: ['START', 'CENTER', 'END'] }, validationMessage: { message: T, validateAfter: ['REFRESH', 'SUBMIT'] },
 };
 for (const [name, params] of Object.entries(PARAMS)) {

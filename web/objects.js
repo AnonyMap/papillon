@@ -406,20 +406,55 @@ function feed(st, body) {
 
 async function portalEditor(st, body) {
   const { o } = st, ro = !st.can, admin = session.user?.role === 'admin', faces = (await objects()).filter(x => x.kind === 'interface').sort((a, b) => a.name.localeCompare(b.name));
-  let p = { urlStub: o.data.urlStub || '', serviceAccount: o.data.serviceAccount || '', published: !!o.data.published, pages: structuredClone(o.data.pages || []) };
+  let p = { accentColor: o.data.accentColor, headerBackgroundColor: o.data.headerBackgroundColor, backgroundColor: o.data.backgroundColor, logoUrl: o.data.logoUrl,
+    urlStub: o.data.urlStub || '', serviceAccount: o.data.serviceAccount || '', published: !!o.data.published, pages: structuredClone(o.data.pages || []) };
   const box = h('div', {}), put = () => { st.extra = { portal: p }; st.touch(); record(); };
   const record = track(st, () => p, v => { p = v; st.extra = { portal: p }; draw(); });
   st.reload = true;
   const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-  const face = (pg, i) => { const t = select([['', 'Choose an interface…'], ...faces.map(x => [x.uuid, x.name])], pg.target || '', { 'aria-label': `Interface of page ${i + 1}`, disabled: ro }); t.onchange = () => { pg.target = t.value; put(); }; return t; };
+  const face = (pg, i) => { const t = select([['', 'Choose an interface…'], ...faces.map(x => [x.uuid, x.name])], pg.target || '', { 'aria-label': `Interface of page ${i + 1}`, disabled: ro }); t.onchange = () => { pg.target = t.value; pg.parameters = []; put(); draw(); }; return t; };
+  const settings = async pg => {
+    const face = await api('GET', 'studio/objects/' + enc(pg.target));
+    const visible = h('input', { type: 'checkbox', checked: !pg.hidden, disabled: ro });
+    const full = h('input', { type: 'checkbox', checked: pg.fullWidth, disabled: ro });
+    const choices = (face.data.params || []).map(({ name, type }) => {
+      const kind = typeName(type), enabled = ['Text', 'Integer', 'Decimal', 'Boolean', 'Date'].includes(kind);
+      const check = h('input', { type: 'checkbox', checked: enabled && pg.parameters?.includes(name), disabled: ro || !enabled });
+      return { name, check, row: h('label', { class: 'one f' }, check, name + ' (' + kind + ')') };
+    });
+    dialog(pg.name || 'Page settings', [
+      h('label', { class: 'one f' }, visible, 'Show in navigation'),
+      h('p', { class: 'muted' }, 'Anyone with the address can still open a page hidden from navigation.'),
+      h('label', { class: 'one f' }, full, 'Use full page width'),
+      h('h3', {}, 'URL parameters'),
+      h('p', {}, 'Visitors can set the selected inputs in the address. Use only values that may be public.'),
+      choices.length ? choices.map(c => c.row) : h('p', { class: 'muted' }, 'Add inputs to the interface to use URL parameters.'),
+      h('code', {}, '/suite/portal/' + enc(p.urlStub) + '/' + enc(pg.url) + (choices.length ? '?' + enc(choices[0].name) + '=example' : ''))
+    ], ro ? [] : [['Cancel', () => {}], ['Apply', () => {
+      pg.parameters = choices.filter(c => c.check.checked).map(c => c.name);
+      pg.hidden = !visible.checked; pg.fullWidth = full.checked;
+      put(); draw();
+    }, 'primary']]);
+  };
+  const move = (i, by) => { p.pages.splice(i + by, 0, ...p.pages.splice(i, 1)); put(); draw(); };
+  const actions = (pg, i) => h('div', { class: 'row' },
+    btn('Settings', () => settings(pg), 'small', { disabled: !pg.target, 'aria-label': 'Settings for page ' + (i + 1) }),
+    !ro && [-1, 1].map(by => btn(icon(by < 0 ? 'arrow-up' : 'arrow-down'), () => move(i, by), 'icon-btn',
+      { disabled: !p.pages[i + by], 'aria-label': 'Move page ' + (i + 1) + (by < 0 ? ' up' : ' down') })),
+    !ro && btn(icon('trash'), () => { p.pages.splice(i, 1); put(); draw(); }, 'icon-btn', { 'aria-label': 'Remove ' + (pg.name || 'page') }));
+  const appearance = (k, label) => field(label, input(p[k], { readonly: ro, placeholder: k === 'logoUrl' ? 'https://…' : '#46708C',
+    oninput: e => { p[k] = e.target.value.trim(); put(); } }));
   const draw = () => fill(box,
-    sec('Pages', 'Each page shows one interface. Visitors don’t sign in, so file uploads, user pickers and links into Papillon don’t work on portals.',
-      p.pages.length ? h('table', { class: 'grid dt-fields' }, h('thead', {}, h('tr', {}, ['Name', 'Address', 'Interface', ''].map(x => h('th', {}, x)))), h('tbody', {}, p.pages.map((pg, i) => h('tr', {},
+    sec('Pages', 'The first page opens at the portal address. Use Settings to choose URL parameters. Use public web images. File uploads, user pickers and links requiring sign-in are unavailable.',
+      p.pages.length ? h('table', { class: 'grid dt-fields portal-pages' }, h('thead', {}, h('tr', {}, ['Name', 'Address', 'Interface', ''].map(x => h('th', {}, x)))), h('tbody', {}, p.pages.map((pg, i) => h('tr', {},
         h('td', {}, input(pg.name, { 'aria-label': `Name of page ${i + 1}`, readonly: ro, oninput: e => { const was = slug(pg.name); pg.name = e.target.value; if (!pg.url || pg.url === was) { pg.url = slug(pg.name); e.target.closest('tr').querySelector('.pg-url').value = pg.url; } put(); } })),
         h('td', {}, input(pg.url, { class: 'pg-url', 'aria-label': `Address of page ${i + 1}`, readonly: ro, spellcheck: false, oninput: e => { pg.url = e.target.value.trim(); put(); } })),
         h('td', {}, face(pg, i)),
-        h('td', { class: 'acts' }, !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${pg.name || 'page'}`, onclick: () => { p.pages.splice(i, 1); put(); draw(); } }, icon('trash'))))))) : h('p', { class: 'muted' }, 'No pages yet.'),
+        h('td', { class: 'acts' }, actions(pg, i)))))) : h('p', { class: 'muted' }, 'No pages yet.'),
       !ro && btn('Add page', () => { p.pages.push({ name: '', url: '', target: '' }); put(); draw(); box.querySelector('tbody tr:last-child input')?.focus(); }, 'small')),
+    sec('Branding', 'Leave blank to use the defaults. Use a public HTTPS image for the logo.',
+      h('div', { class: 'two' }, appearance('logoUrl', 'Logo address'), appearance('accentColor', 'Accent colour'),
+        appearance('headerBackgroundColor', 'Header colour'), appearance('backgroundColor', 'Background colour'))),
     sec('Who visitors act as', admin ? 'Visitors do exactly what this account can: see what it sees, save what it saves. Use a basic user made for this portal, with only the rights it needs.' : 'Only an administrator chooses the service account, because visitors act as it.',
       field('Service account', input(p.serviceAccount, { readonly: ro || !admin, placeholder: 'A username', spellcheck: false, oninput: e => { p.serviceAccount = e.target.value.trim(); put(); } }))),
     sec('Publishing', null,

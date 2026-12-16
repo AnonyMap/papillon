@@ -45,9 +45,16 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
         // A public portal page. portal::route has already checked the portal and runs as its service account
         "portal" => {
             let p = h.reg.of("portal").into_iter().find(|o| o.data["urlStub"] == src["portal"] && o.data["published"] == true).context("There is no portal here")?;
-            let pg = p.data["pages"].as_array().into_iter().flatten().find(|x| x["url"] == src["page"]).cloned().context("There is no such page")?;
+            if src["portalVersion"] != p.version || !s(&p.data, "serviceAccount").eq_ignore_ascii_case(&h.user.username) {
+                return crate::http::deny(409, "The portal changed. Reload the page")
+            }
+            let pg = crate::store::list(&p.data["pages"], "url", s(src, "page")).context("There is no such page")?;
+            let face = h.reg.get(s(&pg, "target")).filter(|i| i.kind == "interface").context("The page interface is missing")?;
+            if src["interfaceVersion"] != face.version { return crate::http::deny(409, "The interface changed. Reload the page") }
+            let (args, fields) = crate::portal::parameters(&pg, &face, &src["parameters"])?;
+            inputs(ctx, &env, "ri", &fields);
             out.title = s(&pg, "name").into();
-            out.expr = format!("#\"{}\"()", s(&pg, "target"));
+            out.expr = format!("#\"{}\"({args})", face.uuid);
         }
         // A report on its own page, by its address
         "report" => {

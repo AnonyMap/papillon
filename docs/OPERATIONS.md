@@ -102,6 +102,39 @@ A published portal is open to anyone who has its address, at `/suite/portal/<add
 - Each address may make `portal.requests-per-minute` requests a minute on each node (120 by default). Behind a proxy, set `server.trusted-proxy=true` so Papillon sees visitors' addresses, not the proxy's.
 - Visitors can't upload files, pick users, or follow links into Papillon.
 
+### Build a public website
+
+In Designer, add a page for each interface. Move the home page to the top.
+Choose **Settings** beside a page to use the full width, hide it from navigation,
+or choose which interface inputs visitors can set. A hidden page is still public
+at its address. Under **Branding**, choose an HTTPS logo and colours for the
+header, page background and controls.
+
+For example, create a portal with address `jobs` and add a page with address
+`results`. Give its interface a Text input called `q` and an Integer input
+called `count`. Select both under **URL parameters** and save. Open
+`/suite/portal/jobs/results?q=R%26D&count=20` to pass `R&D` and `20` to
+`ri!q` and `ri!count`. Link to it from another page in the same portal with
+
+```appian
+a!portalPageLink(
+  label: "Find jobs",
+  page: "results",
+  parameters: a!map(q: "R&D", count: 20)
+)
+```
+
+Use the exact input names. Text, Integer, Decimal, Boolean (`true` or `false`)
+and Date (`YYYY-MM-DD`) are supported. Blank or missing inputs start as null.
+The first value wins for a repeated parameter. Values over 2,048 bytes and
+invalid typed values stop the page from opening. Unselected inputs are ignored.
+Edits stay on the open screen. Reloading starts again from the address.
+
+Treat these values as public visitor input. Keep credentials and personal data
+out of links and check permissions separately. Test the published pages in a
+signed-out browser. Republish changes by saving the portal. Visitors with a
+previous version open must reload before interacting again.
+
 ## Before real use
 
 - Put TLS in front and set `server.url=https://...`, which makes cookies HTTPS-only.

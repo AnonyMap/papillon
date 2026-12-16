@@ -1,6 +1,6 @@
 // Where people use apps: home, sites, records, tasks and start forms.
 import { h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
-import { runScreen } from './render.js';
+import { plain, runScreen } from './render.js';
 
 let live = null;
 const enc = encodeURIComponent;
@@ -25,7 +25,7 @@ async function home() {
 }
 /** A public portal page. No one signs in: it runs as the portal's service account. */
 export async function portal() {
-  const [, , , stub, page] = location.pathname.split('/').map(decodeURIComponent);
+  const [, , , stub, page, ...rest] = location.pathname.split('/');
   const call = async (method, path, body) => {
     const r = await fetch(`/suite/portal-api/${enc(stub)}${path}`, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body && JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
@@ -34,13 +34,37 @@ export async function portal() {
   };
   const oops = m => mount(h('main', { class: 'portal' }, h('div', { class: 'oops' }, h('h1', {}, 'This page isn’t available'), h('p', {}, m))), 'Portal');
   let info; try { info = await call('GET', ''); } catch (e) { return oops(e.message); }
-  const me = info.pages.find(p => p.url === page) || info.pages[0];
-  if (!me) return oops('This portal has no pages yet.');
-  const box = h('div', { class: 'screen' });
-  mount([h('header', { class: 'top portal-top' }, h('span', { class: 'brand' }, info.name), info.pages.length > 1 && h('nav', { 'aria-label': 'Pages' }, info.pages.map(p => { const a = h('a', { href: `/suite/portal/${enc(stub)}/${enc(p.url)}` }, p.name); if (p === me) a.setAttribute('aria-current', 'page'); return a; }))),
-    h('main', { class: 'portal' }, box)], `${me.name} · ${info.name}`);
-  try { const o = await call('POST', '/screen', { page: me.url }); runScreen(box, o, { event: b => call('POST', '/event', b), go: () => toast('Links to other pages aren’t available here', true), done: () => toast('Done') }); }
-  catch (e) { oops(e.message); }
+  const me = page ? info.pages.find(p => p.url === page) : info.pages[0];
+  if (!me || rest.some(Boolean)) return oops(info.pages.length ? 'There is no page at this address.' : 'This portal has no pages yet.');
+  const base = '/suite/portal/' + enc(stub), box = h('div', { class: 'screen' });
+  const query = (p, params) => {
+    const q = new URLSearchParams();
+    for (const k of p.parameters || []) {
+      const value = params instanceof URLSearchParams ? params.get(k) : Object.hasOwn(params, k) ? plain(params[k]) : null;
+      if (value != null) q.set(k, String(value));
+    }
+    return q.size ? '?' + q : '';
+  };
+  const href = (p, params = {}) => base + '/' + enc(p.url) + query(p, params);
+  const portalPage = (key, params) => {
+    const dest = info.pages.find(p => p.url === key) || info.pages.find(p => p.name === key);
+    return dest && href(dest, params);
+  };
+  const pages = info.pages.filter(p => !p.hidden);
+  const { vars, hex, dark } = brand(info), bar = hex(info.headerBackgroundColor);
+  const logo = /^https:\/\//.test(info.logoUrl) && h('img', { src: info.logoUrl, alt: '', referrerpolicy: 'no-referrer' });
+  mount(h('div', { class: 'portal-root', style: { ...vars, backgroundColor: hex(info.backgroundColor) } },
+    h('header', { class: 'top portal-top' + (bar ? ' branded' : ''), style: { '--env-bar': bar, '--env-ink': bar && (dark(bar) ? '#fff' : '#1c1a27') } },
+      h('a', { class: 'brand', href: base }, logo, info.name),
+      pages.length > 0 && info.pages.length > 1 && h('nav', { 'aria-label': 'Pages' }, pages.map(p =>
+        h('a', { href: href(p), 'aria-current': p === me ? 'page' : null }, p.name)))),
+    h('main', { class: 'portal' + (me.fullWidth ? ' full' : '') }, box)), me.name);
+  document.title = me.name + ' · ' + info.name;
+  try {
+    const o = await call('POST', '/screen' + query(me, new URLSearchParams(location.search)), { page: me.url });
+    live?.stop();
+    live = runScreen(box, o, { event: b => call('POST', '/event', b), go: { portalPage }, done: () => toast('Done') });
+  } catch (e) { oops(e.message); }
 }
 /** News: what processes post to feeds, newest first, with comments. */
 async function news() {

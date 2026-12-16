@@ -68,7 +68,7 @@ Order within a section is roughly by value.
 - [ ] More design guidance: slow expressions beyond queries in loops
 - [ ] Response times and performance charts under Monitor
 - [ ] Appian's plug-ins view. It is greyed out under New
-- [ ] Portals: Appian's own export format (none was available to follow), reCAPTCHA, and file uploads for visitors
+- [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian export compatibility, reCAPTCHA and visitor uploads are still missing.
 - [ ] News: record tags, @mentions, and posts by people rather than processes
 - [ ] **Quiet** Site CSS profiles, named colour schemes and interface inputs from URL parameters
 - [ ] Importing a table's structure from an existing database

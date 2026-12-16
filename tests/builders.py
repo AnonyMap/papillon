@@ -85,8 +85,8 @@ def application(g):
     tag = "B" + str(time.time_ns())[-7:]
     app = api(g, "POST", "studio/apps", dict(name=tag, prefix=tag, generate=True))
 
-    def create(kind, **fields):
-        return api(g, "POST", "studio/objects", dict(app=app["uuid"], kind=kind, name=tag + "_" + kind, **fields))["uuid"]
+    def create(kind, name=None, **fields):
+        return api(g, "POST", "studio/objects", dict(app=app["uuid"], kind=kind, name=name or tag + "_" + kind, **fields))["uuid"]
 
     return tag, create, next(x["uuid"] for x in app["made"] if x["kind"] == "group" and x["name"] == "Users")
 
@@ -356,11 +356,44 @@ def portal(g, url):
     face = create("interface")
     expr = '''a!localVariables(local!seen: false(), a!cardLayout(style: "NAVY_SCHEME", padding: "LESS",
         contents: {a!stampField(text: "Go", link: a!dynamicLink(saveInto: a!save(local!seen, true()))),
-        a!headingField(text: "Opened", showWhen: local!seen)}))'''
+        a!headingField(text: "Opened", showWhen: local!seen),
+        a!portalPageLink(label: "Find jobs", page: "results", parameters: a!map(q: "R&D + café", count: 41))}))'''
     api(g, "PUT", "studio/objects/" + face, dict(version=1, change=dict(expression=expr)))
     path = "studio/objects/" + create("portal", url=tag)
     page = dict(name="Start", url="start", target=face)
     api(g, "PUT", path, dict(version=1, portal=dict(pages=[page], serviceAccount="ana", published=True)))
+    # The settings dialog opts individual inputs in. The other input stays private.
+    detail = create("interface", name=tag + "_Detail")
+    params = [dict(name="q", type="Text"), dict(name="privateField", type="Text"), dict(name="count", type="Integer")]
+    expr = '''{a!textField(label: "Search", value: ri!q, saveInto: ri!q),
+      a!headingField(text: "Results for " & ri!q & ri!privateField),
+      a!headingField(text: "Next " & (ri!count + 1))}'''
+    api(g, "PUT", "studio/objects/" + detail, dict(version=1, change=dict(expression=expr, params=params)))
+    g.goto(url + "/suite/design/object/" + path.split("/")[-1])
+    g.get_by_role("button", name="Add page").click()
+    g.get_by_label("Name of page 2").fill("Results")
+    g.get_by_label("Interface of page 2").select_option(detail)
+    g.get_by_role("button", name="Move page 2 up").click()
+    expect(g.get_by_label("Name of page 1")).to_have_value("Results")
+    g.keyboard.press("Control+z")
+    expect(g.get_by_label("Name of page 1")).to_have_value("Start")
+    settings = g.get_by_role("button", name="Settings for page 2")
+    dlg = g.locator("dialog[open]").last
+    settings.click()
+    dlg.get_by_label("privateField (Text)").check()
+    dlg.get_by_role("button", name="Cancel").click()
+    settings.click()
+    expect(dlg.get_by_label("privateField (Text)")).not_to_be_checked()
+    dlg.get_by_label("q (Text)").check()
+    dlg.get_by_label("count (Integer)").check()
+    dlg.get_by_label("Use full page width").check()
+    dlg.get_by_role("button", name="Apply").click()
+    g.get_by_label("Header colour").fill("#123456")
+    g.keyboard.press("Control+s")
+    expect(g.locator(".ed-head .saved")).to_have_text("Version 3")
+    settings.click()
+    expect(dlg.get_by_label("q (Text)")).to_be_checked()
+    dlg.get_by_role("button", name="Cancel").click()
     visitor = g.context.browser.new_page()
     try:
         visitor.goto(url + "/suite/portal/" + tag + "/start")
@@ -368,6 +401,30 @@ def portal(g, url):
         expect(visitor.get_by_text("Opened")).to_have_count(0)
         visitor.get_by_text("Go", exact=True).click()
         expect(visitor.get_by_text("Opened")).to_be_visible()
+        base = url + "/suite/portal/" + tag
+        visitor.get_by_role("link", name="Find jobs").click()
+        expect(visitor.get_by_label("Search")).to_have_value("R&D + café")
+        expect(visitor.get_by_text("Next 42")).to_be_visible()
+        expect(visitor.locator(".portal.full")).to_be_visible()
+        expect(visitor.locator(".portal-top")).to_have_css("background-color", "rgb(18, 52, 86)")
+        expect(visitor.locator("nav [aria-current]")).to_have_text("Results")
+        visitor.reload()
+        expect(visitor.get_by_label("Search")).to_have_value("R&D + café")
+        visitor.get_by_label("Search").fill("Books")
+        visitor.keyboard.press("Tab")
+        expect(visitor.get_by_text("Results for Books", exact=True)).to_be_visible()
+        visitor.set_viewport_size(dict(width=360, height=720))
+        visitor.get_by_role("link", name="Start", exact=True).click()
+        expect(visitor.get_by_text("Go", exact=True)).to_be_visible()
+        assert visitor.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        visitor.goto(base + "/results?q=%22%26rand%28%29&privateField=ignore")
+        expect(visitor.get_by_text('Results for "&rand()', exact=True)).to_be_visible()
+        visitor.goto(base + "/results?count=bad")
+        expect(visitor.locator(".oops")).to_contain_text("URL parameter count")
+        visitor.goto(base + "/missing")
+        expect(visitor.locator(".oops")).to_contain_text("no page")
+        visitor.goto(base)
+        expect(visitor.get_by_text("Go", exact=True)).to_be_visible()
     finally:
         visitor.close()
-        api(g, "PUT", path, dict(version=2, portal=dict(published=False)))
+        api(g, "PUT", path, dict(version=3, portal=dict(published=False)))

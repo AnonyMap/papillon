@@ -883,6 +883,22 @@ def main():
     check("and answers clicks", c == 200 and find(r2["ui"], labelled("Total"))["value"] == 1, r2)
     eq("a screen that isn't the portal's is refused", anon("POST", PA + "/event", {"screen": "not-a-screen", "revision": 0, "id": 1, "value": None})[0], 404)
     eq("an unknown page is refused", anon("POST", PA + "/screen", {"page": "admin"})[0], 400)
+    detail = adm("POST", S+"objects", {"kind":"interface", "name":"FLT_Jobs", "app":mine["uuid"]})[1]["uuid"]
+    params = [{"name":n, "type":t} for n, t in [("topic","Text"), ("secret","Text"), ("id","Integer"), ("file","Document")]]
+    expr = 'a!textField(label: "Job", value: ri!topic & ri!secret & (ri!id + 1), readOnly: true)'
+    assert adm("PUT", S+"objects/"+detail, {"version":1, "change":{"params":params, "expression":expr}})[0] == 200
+    saved = adm("GET", S+"objects/"+po)[1]
+    def publish(names):
+        pages = saved["data"]["pages"] + [{"name":"Job", "url":"job", "target":detail, "parameters":names}]
+        return adm("PUT", S+"objects/"+po, {"version":saved["version"], "portal":{"pages":pages}})[0]
+    eq("only declared scalar inputs can be public", publish(["file"]), 400)
+    eq("typos are caught on save", publish(["missing"]), 400)
+    eq("publish a second page", publish(["topic","id"]), 200)
+    eq("a previous page must reload after publication", anon("POST", PA+"/event", {"screen":r["screen"], "revision":1, "refresh":True})[0], 409)
+    c, job = anon("POST", PA+"/screen?topic=R%26D+%2B+&id=41&secret=no", {"page":"job", "parameters":{"secret":"no"}}, node=b)
+    eq("only selected URL inputs reach the interface", find(job["ui"], labelled("Job"))["value"], "R&D + 42")
+    eq("fractional IDs are rejected", anon("POST", PA+"/screen?id=1.2", {"page":"job"})[0], 400)
+    eq("oversize URL inputs are rejected", anon("POST", PA+"/screen?topic="+"x"*2049, {"page":"job"})[0], 400)
     adm("PUT", "/suite/api/admin/users/zed", {"role": "designer"})
     eq("if its account becomes a designer, the portal closes", anon("GET", PA)[0], 503)
     adm("PUT", "/suite/api/admin/users/zed", {"role": "user"})

@@ -489,6 +489,7 @@ fn portal_rules(h: &PHost, old: Option<&Obj>, uuid: &str, p: &J) -> Result<()> {
         let t = pg["target"].as_str().unwrap_or("");
         let Some(i) = h.reg.get(t).filter(|i| i.kind == "interface") else { bail!("{} must show an interface", pg["name"].as_str().unwrap_or("A page")) };
         if level_of(h, &i) < Level::Viewer { return deny(403, format!("You can't see {}, so you can't put it on a portal", i.name)) }
+        crate::portal::parameters(pg, &i, &J::Null)?;
     }
     let was = |k: &str| old.map_or(J::Null, |o| o.data[k].clone());
     let account = p["serviceAccount"].as_str().unwrap_or("").trim();
@@ -537,7 +538,7 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
     if o.kind == "portal" && j["portal"].is_object() {
         let c: object::Change = if j["change"].is_object() { serde_json::from_value(j["change"].clone()).context("Couldn't read the changes")? } else { Default::default() };
         let mut p = o.data.clone();
-        for k in ["urlStub", "serviceAccount", "published", "pages"] { if !j["portal"][k].is_null() { p[k] = j["portal"][k].clone() } }
+        for k in ["urlStub", "serviceAccount", "published", "pages", "accentColor", "headerBackgroundColor", "backgroundColor", "logoUrl"] { if !j["portal"][k].is_null() { p[k] = j["portal"][k].clone() } }
         portal_rules(h, Some(o), &o.uuid, &p)?;
         let x = new::portal(&o.uuid, c.name.as_deref().unwrap_or(&o.name), c.description.as_deref().unwrap_or(&o.description), &p)?;
         let x = object::set_roles(&x, &o.data["roles"])?;
