@@ -69,7 +69,9 @@ spec:
 {{- with .databasePeer }}
 {{- $rules = append $rules (dict "to" (list .) "ports" (list (dict "protocol" "TCP" "port" $.Values.database.port))) }}
 {{- end }}
-{{- range $role := list "web" "engine" }}
+{{- $roles := list "web" "engine" }}
+{{- if $.Values.backup.enabled }}{{ $roles = append $roles "backup" }}{{ end }}
+{{- range $role := $roles }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -77,14 +79,14 @@ metadata:
   name: {{ $.Release.Name }}-{{ $role }}
 spec:
   podSelector:
-    matchLabels: { app.kubernetes.io/instance: {{ $.Release.Name | quote }}, role: {{ $role }} }
+    matchLabels: { {{ if eq $role "backup" }}papillon-backup{{ else }}app.kubernetes.io/instance{{ end }}: {{ $.Release.Name | quote }}, role: {{ $role }} }
   policyTypes:
     - Ingress
     {{- if or $rules (hasKey $.Values.networkPolicy "egress") }}
     - Egress
   egress: {{ $rules | toJson }}
     {{- end }}
-  {{- if or (eq $role "web") $.Values.serviceMonitor.enabled }}
+  {{- if or (eq $role "web") (and (eq $role "engine") $.Values.serviceMonitor.enabled) }}
   ingress:
     - ports: [{ protocol: TCP, port: 8080 }]
       from:

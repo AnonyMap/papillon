@@ -73,3 +73,8 @@ prometheusRule:
 grafanaDashboard:
   enabled: false
   labels: { grafana_dashboard: "1" }
+backup:
+  enabled: false
+  existingClaim: ""
+  schedule: "15 2 * * *"
+  suspend: false

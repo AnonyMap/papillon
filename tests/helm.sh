@@ -99,3 +99,14 @@ grep -Fq 'status="503"' "$work/monitor.yaml"
 grep -Fq 'ssl_expire_time_seconds' "$work/monitor.yaml"
 grep -Fq 'papillon-operations' "$work/monitor.yaml"
 if grep -Eq '^kind: (PrometheusRule|ConfigMap)$' "$work/dev.yaml"; then exit 1; fi
+
+if helm template blue "$chart" --set backup.enabled=true >/dev/null 2>&1; then exit 1; fi
+helm template blue "$chart" --set backup.enabled=true,backup.existingClaim=archives,backup.suspend=true \
+  --set image.digest="$digest" -f deploy/helm/examples/cnpg.yaml >"$work/backup.yaml"
+validate "$work/backup.yaml"
+test "$(grep -c papillon-db-app "$work/backup.yaml")" = 3
+test "$(grep -c papillon-db-ca "$work/backup.yaml")" = 3
+grep -q 'concurrencyPolicy: Forbid' "$work/backup.yaml"
+grep -q 'claimName: "archives"' "$work/backup.yaml"
+grep -Fq "papillon backup \"\$file.partial\"" "$work/backup.yaml"
+if grep -qx 'kind: CronJob' "$work/prod.yaml"; then exit 1; fi

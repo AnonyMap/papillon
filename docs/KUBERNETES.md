@@ -379,3 +379,42 @@ Enable `grafanaDashboard.enabled` once per Grafana instance (fixed dashboard
 UID). Point the sidecar at this namespace and match its selector with
 `grafanaDashboard.labels` (default `grafana_dashboard: "1"`). Select the
 Prometheus data source and a distinct scrape job per environment.
+
+## Scheduled backup and one-shot restore
+
+Provision a private, encrypted PVC in the release namespace. Set
+`backup.enabled=true`, `backup.existingClaim=archives` and optionally
+`backup.schedule` (default 02:15 in the controller's time zone). Use a release
+name up to 45 characters. Allow UID 10001 to write and reserve temporary
+disk for a database dump. Check the image has tar and matching PostgreSQL
+clients. The Job uses the chart's database settings and engine resources.
+With a file-based DB password, review all extra mounts inherited by the Job.
+Check mesh injection allows batch pods to exit.
+
+Watch Job failures and free space. History limits prune Jobs only. Have a
+separate uploader copy completed `*.tar` files to encrypted, versioned object
+storage with independent credentials and retention. Verify checksums and a
+restore before pruning local copies. Ignore `.partial` files. Save Secrets,
+site values and external document storage separately.
+
+For recovery block traffic and outbound delivery, pause reconciliation,
+suspend the CronJob (`backup.suspend=true`), disable the HPA and set both
+replica counts to zero. Wait for all pods and active Jobs to finish and
+heartbeats to expire (30 seconds). Confirm the target writer and recovery
+point. Stage the trusted archive on the PVC. For release `papillon`:
+
+```sh
+kubectl -n "$ns" get cronjob papillon-backup -o json |
+  jq -e --arg archive "${archive:?set the archive basename}" -f deploy/helm/restore.jq >restore.json
+# Inspect the Job, database and archive before replacing data.
+kubectl -n "$ns" create -f restore.json
+kubectl -n "$ns" wait --for=condition=complete job/papillon-restore --timeout=30m
+kubectl -n "$ns" logs job/papillon-restore
+```
+
+On failure keep writers stopped and inspect the logs. On success restore
+matching secrets and documents, redeploy and verify as above. Resume
+schedules and reconciliation. Delete the completed Job before reusing its name.
+Rehearse with `CLUSTER=papillon-restore tests/kubernetes-envs.sh restore`
+(jq and a default StorageClass required). It deletes the disposable production
+promotion key after backup and uses it again after recovery.
