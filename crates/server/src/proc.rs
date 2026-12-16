@@ -203,4 +203,24 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
     }
 }
 /// Housekeeping that every engine node may do.
-pub fn cleanup(c: &mut Conn) -> Result<()> { c.batch_execute("delete from pp_session where expires < now(); delete from pp_auth_state where expires < now(); delete from pp_ui where expires < now(); delete from pp_login where at < now() - interval '90 days';")?; Ok(()) }
+pub fn cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
+    c.batch_execute("delete from pp_session where expires < now(); delete from pp_auth_state where expires < now(); delete from pp_ui where expires < now(); delete from pp_login where at < now() - interval '90 days';")?;
+    // Bound each pass and let concurrent engines skip rows already being cleaned.
+    let processes = cfg.int("cleanup.process-days") as i32;
+    if processes > 0 {
+        c.execute("delete from pp_process where id in (
+            select id from pp_process where status in ('completed','cancelled')
+            and ended_at < now() - make_interval(days => $1)
+            order by ended_at limit 1000 for update skip locked)", &[&processes])?;
+    }
+    let versions = cfg.int("cleanup.version-days") as i32;
+    if versions > 0 {
+        // resume() and task() must still be able to load the exact model they started with.
+        c.execute("delete from pp_object_version where (uuid,version) in (
+            select v.uuid,v.version from pp_object_version v where v.at < now() - make_interval(days => $1)
+            and not exists (select 1 from pp_process p where p.model=v.uuid and p.model_version=v.version
+                and p.status in ('active','paused'))
+            order by v.at limit 1000 for update skip locked)", &[&versions])?;
+    }
+    Ok(())
+}

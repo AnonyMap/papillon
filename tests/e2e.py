@@ -1006,6 +1006,28 @@ def main():
     check("and once accepted the finding is closed", until(lambda: sql_one("select status from appdata.bc_finding where description like 'Carbon monoxide by%'") == "Closed", 20), sql_one("select status from appdata.bc_finding order by id desc limit 1"))
     eq("no process stopped on an error", sql_one("select count(*) from pp_process p join pp_object o on o.uuid=p.model where o.name like 'BC %' and p.status not in ('completed', 'active')"), "0")
 
+    section("Automatic clean-up")
+    assert sql("""insert into pp_process(model,model_version,name,status,pvs,state,initiator,ended_at)
+        select 'cleanup-test',v,'Test',s,'{}','{}','admin',now()-d*interval '1 day'
+        from (values (1,'active',null),(2,'paused',null),(3,'completed',8),(4,'cancelled',8),(5,'completed',6)) t(v,s,d);
+        insert into pp_object_version(uuid,version,name,xml,by,at)
+        select 'cleanup-test',v,'Test','','admin',now()-d*interval '1 day'
+        from (values (1,20),(2,20),(3,20),(4,10)) t(v,d);
+        insert into pp_ui values ('cleanup-test','admin','{}','{}',now()-interval '1 second')""")
+    models = "select string_agg(model_version::text,',' order by model_version) from pp_process where model='cleanup-test'"
+    versions = "select string_agg(version::text,',' order by version) from pp_object_version where uuid='cleanup-test'"
+    assert a.cli("restart").returncode == 0
+    check("expired screens are removed", until(lambda: sql_one("select count(*) from pp_ui where id='cleanup-test'") == "0"))
+    eq("process history stays by default", sql_one(models), "1,2,3,4,5")
+    eq("object history stays by default", sql_one(versions), "1,2,3,4")
+    assert b.cli("configure", "--unattended", "--set", "cleanup.process-days=7", "--set", "cleanup.version-days=14", "--set", "cleanup.screen-hours=2").returncode == 0
+    assert b.cli("restart").returncode == 0
+    check("only old finished processes go", until(lambda: sql_one(models) == "1,2,5"), sql_one(models))
+    check("active, paused and recent versions survive", until(lambda: sql_one(versions) == "1,2,4"), sql_one(versions))
+    c, screen = dev("POST", "/suite/api/screen", {"kind":"preview", "expression":"1"}, node=b)
+    assert c == 200, screen
+    eq("a new screen lasts two hours", sql_one(f"select round(extract(epoch from expires-now())/60) from pp_ui where id='{screen['screen']}'"), "120")
+
     section("Stopping, backup and restore")
     b.cli("configure", "--unattended", "--set", "server.drain-seconds=4"); b.cli("restart")
     p = sp.Popen([BIN, "stop"], env=b.env, stdout=sp.DEVNULL); r = until(lambda: Client(b).raw("GET", "/health/ready")[0] == 503, 4); check("a stopping node first tells the load balancer", r); eq("and still answers requests", ana("GET", "/suite/api/home", node=b)[0], 200); p.wait(30)

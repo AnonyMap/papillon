@@ -117,6 +117,18 @@ Logs are in `logs/`: `server.log`, `audit.csv` (sign-ins and administrative acti
 
 `papillon_nodes` counts nodes as `up`, `stopped` or `down`. Alert on `down`: a node stopped answering without shutting down. A node that shuts down cleanly leaves the list, unless `topology.xml` names it, so it shows as stopped. Nodes that stop answering leave after `node.forget-hours` (24), unless `topology.xml` names them. That keeps Kubernetes, which names every new pod differently, from filling the list.
 
+## Automatic clean-up
+
+Engine nodes run cleanup at startup and about every ten minutes. Use the same settings on all nodes. Back up before shortening retention. Deleted history cannot be restored from Designer.
+
+| Setting | Default | What it controls |
+|---|---|---|
+| `cleanup.process-days` | 0 (keep indefinitely) | Days after completion or cancellation. Removing a process removes its tasks and assignments and can affect reports and access to attachments. |
+| `cleanup.version-days` | 0 (keep indefinitely) | Days since an object XML version was archived. Active and paused processes keep their model versions. Current objects and document files are unaffected. |
+| `cleanup.screen-hours` | 12 | Lifetime of a newly opened screen, in hours. Existing screens keep their original expiry. Reload an expired screen to continue. |
+
+Use whole numbers up to 365000. Screen lifetime must be at least one hour. Each pass removes up to 1000 eligible processes and 1000 archived versions per engine, plus expired screens.
+
 ## Plug-ins
 
 Appian plug-ins can't be installed. When an application uses one, **Admin console > Plug-ins** lists it. Build an expression rule or process model that does the same job, and add it there as the plug-in's stand-in. Stand-ins belong to the environment, like Appian's plug-ins, so add them in each environment.

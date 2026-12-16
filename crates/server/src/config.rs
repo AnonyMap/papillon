@@ -20,6 +20,9 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("node.name", "", "Name of this node. Defaults to the host name"),
     ("node.roles", "web,engine", "What this node does: web, engine, or both"),
     ("node.forget-hours", "24", "Hours before a node that stopped answering leaves the node list, unless topology.xml names it"),
+    ("cleanup.process-days", "0", "Days to keep completed and cancelled processes and their tasks. Zero keeps them indefinitely"),
+    ("cleanup.version-days", "0", "Days to keep archived object versions. Zero keeps them indefinitely"),
+    ("cleanup.screen-hours", "12", "Hours before a newly opened screen expires"),
     ("session.hours", "8", "Hours before people must sign in again, however active they are"),
     ("session.idle-minutes", "65", "Minutes without activity before people must sign in again"),
     ("session.admin-idle-minutes", "65", "The same, for administrators"),
@@ -111,6 +114,10 @@ impl Config {
         for k in ["server.port", "db.port", "smtp.port"] { c.get(k).parse::<u16>().with_context(|| format!("{k} must be a port number"))?; }
         if c.int("db.pool") < 4 { bail!("db.pool must be at least 4") }
         for k in ["db.pool", "session.hours", "upload.max-mb", "session.idle-minutes", "session.admin-idle-minutes", "login.max-failures", "login.lockout-minutes", "portal.requests-per-minute"] { if c.int(k) < 1 { bail!("{k} must be a whole number above 0") } }
+        for k in ["cleanup.process-days", "cleanup.version-days", "cleanup.screen-hours"] {
+            let min = if k == "cleanup.screen-hours" { 1 } else { 0 };
+            if !c.get(k).parse::<u32>().is_ok_and(|n| (min..=365000).contains(&n)) { bail!("{k} must be a whole number between {min} and 365000") }
+        }
         if c.int("upload.max-mb") > 1023 { bail!("upload.max-mb must be at most 1023 MiB") }
         if c.int("password.min-length") < 8 { bail!("password.min-length must be at least 8") }
         if let Some(b) = c.get("node.roles").split(',').find(|r| !matches!(r.trim(), "web" | "engine")) { bail!("node.roles: unknown role “{b}”. Use web, engine or both") }
@@ -144,7 +151,7 @@ mod tests {
     }
     #[test] fn unknown_and_bad_settings_are_refused() {
         let d = std::env::temp_dir().join(format!("pp-{}", uuid::Uuid::new_v4())); std::fs::create_dir_all(d.join("conf")).unwrap();
-        for (t, m) in [("upload.max-mb=1024", "upload.max-mb"), ("upload.max-mb=18446744073709551615", "upload.max-mb"), ("db.prot=1", "Unknown setting"), ("db.port=abc", "port number"), ("nonsense", "mistake")] { std::fs::write(d.join("conf/custom.properties"), t).unwrap(); let e = format!("{:#}", Config::from_dir(&d).unwrap_err()); assert!(e.contains(m), "{e}"); }
+        for (t, m) in [("cleanup.process-days=-1", "cleanup.process-days"), ("cleanup.version-days=4294967297", "cleanup.version-days"), ("cleanup.screen-hours=0", "cleanup.screen-hours"), ("upload.max-mb=1024", "upload.max-mb"), ("upload.max-mb=18446744073709551615", "upload.max-mb"), ("db.prot=1", "Unknown setting"), ("db.port=abc", "port number"), ("nonsense", "mistake")] { std::fs::write(d.join("conf/custom.properties"), t).unwrap(); let e = format!("{:#}", Config::from_dir(&d).unwrap_err()); assert!(e.contains(m), "{e}"); }
         std::fs::write(d.join("conf/custom.properties"), "papillon.server.port=9001\n# note\n").unwrap(); assert_eq!(Config::from_dir(&d).unwrap().int("server.port"), 9001);
         std::fs::remove_dir_all(d).unwrap();
     }

@@ -22,7 +22,6 @@ Order within a section is roughly by value.
 - [ ] Run on a production Kubernetes cluster with a real ingress (tested on a local kind cluster so far), then a Helm chart or operator
 - [ ] Documents in object storage instead of the database
 - [ ] Group membership rules, filled from people's profile fields
-- [ ] Automatic clean-up of finished processes, old screens and old versions
 - [ ] Changing settings from the admin console
 - [ ] Load testing. Nobody has measured how many people a node can serve
 - [ ] Tracing, and a ready-made Grafana dashboard
