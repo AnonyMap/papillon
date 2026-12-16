@@ -91,7 +91,7 @@ impl Calendar {
             let dt = v.datetime().ok_or_else(|| ExprError::new("Expected a date or date and time"))?;
             if matches!(v, Value::Date(_)) { Ok(dt) } else { crate::zone::wall(dt, zone) }
         };
-        let instant = |dt| crate::zone::utc(dt, zone).map(Value::DateTime);
+        let instant = |dt| crate::zone::utc_lenient(dt, zone).map(Value::DateTime);
         let number = || b.num().filter(|x| !b.is_null() && x.is_finite()).ok_or_else(|| ExprError::new("Expected a number"));
         let t = date(a)?;
         let d = t.date();

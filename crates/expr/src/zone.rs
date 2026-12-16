@@ -17,6 +17,13 @@ pub fn utc(dt: NaiveDateTime, zone: Tz) -> Result<NaiveDateTime> {
         .ok_or_else(|| ExprError::new(format!("That time does not exist in {zone}")))
 }
 
+/// Like utc, but a wall time skipped by a clock change moves on to when the clock reads it again an hour later.
+/// For computed times, such as a calendar's opening hour, which must always land somewhere.
+pub fn utc_lenient(dt: NaiveDateTime, zone: Tz) -> Result<NaiveDateTime> {
+    utc(dt, zone).or_else(|_| zone.from_local_datetime(&(dt + chrono::Duration::hours(1))).earliest().map(|d| d.naive_utc())
+        .ok_or_else(|| ExprError::new(format!("That time does not exist in {zone}"))))
+}
+
 pub fn minutes(dt: NaiveDateTime, zone: Tz, standard: bool) -> i64 {
     let offset = zone.offset_from_utc_datetime(&dt);
     (offset.base_utc_offset() + if standard { chrono::Duration::zero() } else { offset.dst_offset() }).num_minutes()

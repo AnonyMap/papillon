@@ -88,7 +88,10 @@ impl<'a> Engine<'a> {
     fn eval(&self, ctx: &Ctx, src: &str, env: &Env) -> R<Value> { if clean(src).is_empty() { Ok(Value::Null) } else { ctx.run(src, env) } }
 
     fn as_actor(&self, node: i64, run: impl FnOnce(&Engine) -> R<bool>) -> R<bool> {
-        if !self.node(node)?.run_as_designer { return run(self) }
+        let n = self.node(node)?;
+        // A subprocess or a started process runs as the person who moved this one on, never as the designer:
+        // otherwise whoever can edit the other model would act with this designer's rights
+        if !n.run_as_designer || n.kind == "internal.38" || n.kind.contains("start-process") { return run(self) }
         let actor = self.host.designer()?;
         run(&Engine { host: &*actor, model: self.model, pid: self.pid, initiator: self.initiator.clone(), started: self.started })
     }

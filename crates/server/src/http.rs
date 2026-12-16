@@ -203,6 +203,8 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
                     let mut item = json!({ "name": p["name"], "url": p["url"], "icon": p["icon"], "width": p["width"] });
                     if p["group"] == true {
                         let children = menu(p["children"].as_array().unwrap(), unlisted);
+                        // A hidden group keeps its pages reachable by address, out of the menu
+                        if p["hidden"] == true { unlisted.extend(children); continue }
                         if children.is_empty() { continue }
                         item["children"] = json!(children);
                     } else if p["hidden"] == true {

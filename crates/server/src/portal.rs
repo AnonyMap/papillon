@@ -135,8 +135,14 @@ pub fn route(app: &'static App, r: &Req, seg: &[&str]) -> Result<Resp> {
             for name in pg["parameters"].as_array().into_iter().flatten().filter_map(J::as_str) {
                 if let Some(v) = r.q(name) { values[name] = json!(v) }
             }
-            Ok(Resp::json(tx(app, &user, |h| crate::ui::open(h, &json!({ "kind": "portal", "portal": stub,
-                "page": page, "parameters": values, "portalVersion": p.version, "interfaceVersion": face.version })))?))
+            let checked = p.data["captchaSite"].as_str().is_some_and(|s| !s.is_empty());
+            Ok(Resp::json(tx(app, &user, |h| {
+                let out = crate::ui::open(h, &json!({ "kind": "portal", "portal": stub,
+                    "page": page, "parameters": values, "portalVersion": p.version, "interfaceVersion": face.version }))?;
+                // One solved check opens one form: keep its screen short-lived so it can't be replayed all day
+                if checked { h.c.borrow_mut().execute("update pp_ui set expires=least(expires, now()+interval '30 minutes') where id=$1", &[&out["screen"].as_str().unwrap_or("")])?; }
+                Ok(out)
+            })?))
         }
         (true, ["upload"]) if p.data["uploads"] == true => {
             let id = r.header("x-portal-screen");
@@ -148,6 +154,10 @@ pub fn route(app: &'static App, r: &Req, seg: &[&str]) -> Result<Resp> {
                 }
                 let count: i64 = c.query_one("select count(*) from pp_document where portal_screen=$1", &[&id])?.get(0);
                 if r.parts.is_empty() || count + r.parts.len() as i64 > 5 { bail!("Upload up to five files per form") }
+                // Every visitor together: a portal takes at most 200 files an hour, so nobody can fill the storage
+                let recent: i64 = c.query_one("select count(*) from pp_document d join pp_ui u on u.id=d.portal_screen
+                    where u.source->>'portal' = $1 and d.created_at > now() - interval '1 hour'", &[&stub])?.get(0);
+                if recent + r.parts.len() as i64 > 200 { return deny(429, "This form is receiving a lot of files. Try again later") }
                 let mut files = vec![];
                 for part in &r.parts {
                     let (name, ext) = visitor_file(part.file.as_deref().unwrap_or(""), &part.bytes)?;

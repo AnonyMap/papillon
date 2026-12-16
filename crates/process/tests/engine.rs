@@ -239,3 +239,15 @@ fn join_on_new_and_saved_nodes_round_trips() {
         assert_eq!(m.nodes[2].join,join);
     }
 }
+
+#[test]
+fn a_subprocess_never_runs_as_the_designer() {
+    // The test host has no designer: a node that ran as one would fail
+    let mut sp = n(1, "internal.38", &[2]);
+    sp.sub = Some(Sub { model: "child".into(), asynchronous: true, ..Default::default() });
+    sp.run_as_designer = true;
+    let m = Model { nodes: vec![n(0, "core.0", &[1]), sp, n(2, "core.1", &[])], ..Default::default() };
+    let h = H::default();
+    assert_eq!(go(&m, &h, &[]).2, Flow::Completed);
+    assert_eq!(h.subs.borrow().len(), 1);
+}

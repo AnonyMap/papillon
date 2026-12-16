@@ -246,6 +246,9 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let x: String = h.c.borrow_mut().query_opt("select xml from pp_object_version where uuid=$1 and version=$2", &[id, &v])?.context("That version isn't kept")?.get(0);
             let old = papillon_package::parse_object(&o.path, &x)?;
             // Restoring is saving: an old version can't bring back security or a folder the person couldn't set now
+            if o.kind == "portal" && !h.user.admin() && (old.data["captchaSite"] != o.data["captchaSite"] || old.data["uploads"] != o.data["uploads"]) {
+                return deny(403, "That version has different visitor uploads or hCaptcha settings. Only administrators can restore it")
+            }
             if level_of(h, &o) < Level::Admin && (old.data["roles"] != o.data["roles"] || old.parent != o.parent) { return deny(403, "That version has different security or folder. Only people with administrator rights on this object can restore it") }
             let (made, n) = store::save_xml(&mut **h.c.borrow_mut(), &o.path, &x, &u.username, None)?;
             if o.kind == "connectedSystem" {
