@@ -1563,6 +1563,15 @@ def main():
         step(2,"internal.16","Read",[3],outputs=[dict(target="count",expr='a!queryEntity(entity: cons!FLT_DEPOTS, query: a!query(pagingInfo: a!pagingInfo(1,1))).totalCount')]),
         step(3,"core.1","End",[])])
     eq("entity constant excludes other entities in its store",sorted(pins(launch(by_entity))),sorted([depot,garage,place]))
+    c, api = dee("POST",S+"objects",dict(kind="integration",name="FLT_Outbound",app=mine["uuid"]))
+    assert c == 200, api
+    config = {"relativePath":{"$expr":"type!FLT_Place().city"}, "headers":[{"name":"x-test","value":{"$expr":"type!FLT_Archive().amount"}}], "body":"type!FLT_Spare()"}
+    c, r = dee("PUT",S+"objects/"+api["uuid"],dict(version=1,config=config))
+    assert c == 200, r
+    by_call = model("FLT By call", [], [step(0,"core.0","Start",[1]),
+        step(1,"papillon.receive-message","Wait",[2],params=[P_("Correlation",'"outbound"')]),
+        step(2,"internal3.integration","Call",[3],params=[P_("Integration",json.dumps(api["uuid"]))]),step(3,"core.1","End",[])])
+    eq("pin expressions inside integration settings only",pins(launch(by_call)),{old_type:1,place:1})
     c, rule = dee("POST",S+"objects",dict(kind="rule",name="FLT_archivedAmount",app=mine["uuid"],expression='type!FLT_Archive("42").amount'))
     assert c == 200, rule
     archived = model("FLT Archived", [("answer","Integer")], [step(0,"core.0","Start",[1]),
@@ -1584,8 +1593,9 @@ def main():
     eq("upgrade pins today's types",pins(pid),{old_type:2,place:1})
     eq("delete the pinned type",adm("DELETE",S+"objects/"+enc(old_type)+"?force=1",node=b)[0],200)
     eq("finish after deleting a pinned type",Screen(adm,kind="task",id=kept_task).send("Done")[0],200)
+    eq("upgraded instance is still waiting with its own pins",pins(pid),{old_type:2,place:1})
     eq("deleted positional constructor still uses its archived fields",adm("GET",f"{S}process/{kept}")[1]["variables"]["answer"],42)
-    eq("completion releases type history",pins(pid),None)
+    eq("completion releases type history",pins(kept),None)
 
     section("Validation groups")
     form = Screen(adm, kind="preview", expression="""a!localVariables(local!name, local!email, local!step: 1, {
