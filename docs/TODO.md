@@ -41,7 +41,7 @@ Order within a section is roughly by value.
 
 ## Designer
 
-- [ ] More design guidance: slow expressions beyond queries in loops
+- [ ] Detect slow expressions beyond queries in loops. Monitor already flags unused rule inputs and local variables
 - [ ] Appian's plug-ins view. It is greyed out under New
 - [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian portal export compatibility remains unverified.
 - [ ] Verify CSS profile references in real Appian exports. Papillon supports named profiles with a subset of CSS properties

@@ -768,6 +768,23 @@ def main():
     c, r = adm("POST", S + "objects", {"kind": "rule", "name": "EQ_lookupMany", "app": app, "params": [{"name": "ids", "type": "Number (Integer)"}], "expression": f'a!forEach(ri!ids, rule!EQ_lookupEach(ids: fv!item))'}); assert c == 200, r
     check("even through a rule", any(x["text"].startswith("A rule that queries data runs once") for x in adm("GET", f"{S}health?object={r['uuid']}")[1]["findings"]))
 
+    c, r = adm("POST", S + "objects", dict(kind="interface", name="EQ_Guidance", app=app,
+        params=[dict(name=n, type="Text") for n in ("spare", "target")],
+        expression="""a!localVariables(local!blank, local!outer: 1, local!saved, {
+            a!localVariables(local!OUTER: 2, a!richTextDisplayField(value: local!outer)),
+            a!textField(label: "ri!spare", value: local!saved, saveInto: {local!saved, ri!TARGET})
+        })"""))
+    assert c == 200, r
+    face_id = r["uuid"]
+    def unused_inputs():
+        return sorted(x["text"] for x in adm("GET", f"{S}health?app={app}")[1]["findings"]
+                      if x["uuid"] == face_id and x["group"] == "Unused variables")
+    eq("Monitor distinguishes shadowed and uninitialized interface locals from save targets", unused_inputs(),
+       ["Its rule input spare is never used", "local!blank is never used", "local!outer is never used"])
+    c, r = adm("PUT", S+"objects/"+face_id, dict(version=1, change=dict(expression="a!textField(value: ri!spare, saveInto: ri!target)")))
+    assert c == 200, r
+    eq("guidance clears after saving the correction", unused_inputs(), [])
+
     section("Timers, email and failover")
     api = {"kind": "webApi", "name": "DEE_Get", "app": mine, "url": "shared/path"}
     get_api = made(**api)
