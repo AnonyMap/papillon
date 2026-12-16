@@ -329,6 +329,57 @@ def visibility(g, url):
     expect(g.get_by_text("This page isn’t available.")).to_be_visible()
 
 
+def profiles(g, url):
+    admin = url + "/suite/admin/profiles"
+    g.goto(admin)
+    dlg = g.locator("dialog[open]").last
+    new = g.get_by_role("button", name="New CSS profile")
+    new.click()
+    dlg.get_by_label("Profile name").fill("Discard")
+    dlg.get_by_role("button", name="Cancel").click()
+    expect(g.get_by_text("Discard")).to_have_count(0)
+    new.click()
+    dlg.get_by_label("Profile name").fill("Readers")
+    dlg.get_by_label("Typeface").select_option("serif")
+    dlg.get_by_label("Heading colour").fill("#135724")
+    dlg.get_by_label("Heading weight").select_option("800")
+    dlg.get_by_role("button", name="Save profile").click()
+    row = g.get_by_role("row").filter(has_text="Readers")
+    expect(row).to_contain_text("serif")
+    tag, _ = site(g, url)
+    editor = g.url
+    picker = g.get_by_label("CSS profile", exact=True)
+    picker.select_option("Readers")
+    sample = g.locator(".brand-box .sample h2")
+    expect(sample).to_have_css("color", "rgb(19, 87, 36)")
+    g.keyboard.press("Control+z")
+    expect(picker).to_have_value("")
+    expect(sample).not_to_have_css("color", "rgb(19, 87, 36)")
+    picker.select_option("Readers")
+    g.keyboard.press("Control+s")
+    expect(g.locator(".ed-head .saved")).to_have_text("Version 3")
+    g.reload()
+    expect(picker).to_have_value("Readers")
+    g.goto(url + "/suite/sites/" + tag)
+    heading = g.get_by_role("heading", name="Topic")
+    expect(heading).to_have_css("font-weight", "800")
+    expect(heading).to_have_css("color", "rgb(19, 87, 36)")
+    g.goto(admin)
+    row.get_by_role("button", name="Edit").click()
+    dlg.get_by_label("Heading colour").fill("#124578")
+    dlg.get_by_role("button", name="Save profile").click()
+    expect(g.get_by_text("CSS profiles saved")).to_be_visible()
+    g.goto(url + "/suite/sites/" + tag)
+    expect(heading).to_have_css("color", "rgb(18, 69, 120)")
+    g.goto(admin)
+    row.get_by_role("button", name="Delete").click()
+    dlg.get_by_role("button", name="Delete profile").click()
+    expect(row).to_have_count(0)
+    g.goto(editor)
+    expect(picker).to_have_value("Readers")
+    expect(picker).to_contain_text("missing here")
+
+
 def branding(g, url):
     tag, _ = site(g, url)
     editor = g.url
@@ -596,6 +647,8 @@ def layout(g, url):
 
 
 def portal(g, url):
+    styles = api(g, "GET", "admin/css-profiles")
+    api(g, "PUT", "admin/css-profiles", {**styles, "profiles": styles["profiles"] + [dict(name="Visitor", labelColor="#476abc")]})
     tag, create, _ = application(g)
     tag = tag.lower()
     face = create("interface")
@@ -642,6 +695,7 @@ def portal(g, url):
     dlg.get_by_label("Use full page width").check()
     dlg.get_by_role("button", name="Apply").click()
     g.get_by_label("Header colour").fill("#123456")
+    g.get_by_label("CSS profile").select_option("Visitor")
     g.keyboard.press("Control+s")
     expect(g.locator(".ed-head .saved")).to_have_text("Version 3")
     settings.click()
@@ -653,6 +707,7 @@ def portal(g, url):
         visitor.goto(url + link)
         expect(visitor.locator(".sidebar-header")).to_have_text("Search jobs")
         expect(visitor.get_by_label("Search")).to_have_value("C++")
+        expect(visitor.locator(".sidebar-form .lbl")).to_have_css("color", "rgb(71, 106, 188)")
         expect(visitor.get_by_text("Next 9")).to_be_visible()
         visitor.goto(url + "/suite/portal/" + tag + "/start")
         expect(visitor.get_by_text("Internal", exact=True)).to_be_visible()
@@ -700,6 +755,7 @@ def portal(g, url):
     finally:
         visitor.close()
         api(g, "PUT", path, dict(version=3, portal=dict(published=False)))
+        api(g, "PUT", "admin/css-profiles", {**styles, "revision": styles["revision"] + 1})
     api(g, "PUT", "studio/objects/" + detail, dict(version=2, change=dict(params=params[:-1])))
     g.reload()
     g.locator(".guide.warn").click()

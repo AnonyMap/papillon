@@ -70,7 +70,12 @@ export const act = f => async ev => { const b = ev?.currentTarget; if (b?.tagNam
 
 export function dialog(title, body, buttons = [], cls = '') {
   // In a site, dialogs take its branding; in Designer, its denser look
-  const site = document.querySelector('.site-root'), d = h('dialog', { class: `dialog ${cls} ${site ? site.className.replace('site-root', '') : document.querySelector('.dz') ? 'dz-d' : ''}`, style: site && { '--accent': site.style.getPropertyValue('--accent') || null, '--accent-ink': site.style.getPropertyValue('--accent-ink') || null }, 'aria-label': title });
+  const site = document.querySelector('.site-root, .portal-root');
+  const classes = site ? [...site.classList].filter(k => k.startsWith('br-') || k.startsWith('pf-')).join(' ') : document.querySelector('.dz') ? 'dz-d' : '';
+  const d = h('dialog', { class: `dialog ${cls} ${classes}`, 'aria-label': title });
+  if (site) for (const key of site.style) {
+    if (key === '--accent' || key === '--accent-ink' || key.startsWith('--profile-')) d.style.setProperty(key, site.style.getPropertyValue(key));
+  }
   const close = () => { d.close(); d.remove(); };
   d.append(h('header', {}, h('h2', {}, title), h('button', { class: 'icon-btn', 'aria-label': 'Close', onclick: close, type: 'button' }, icon('times'))), h('div', { class: 'dialog-body' }, body),
     ...(buttons.length ? [h('footer', {}, buttons.map(([label, fn, kind]) => h('button', { type: 'button', class: 'btn ' + (kind || ''), onclick: act(async () => { if (await fn() !== false) close(); }) }, label)))] : []));
@@ -209,7 +214,18 @@ export const pageIcon = code => icon(PAGE_ICONS[code] || 'file');
 
 const dark = c => { const [x, y, z] = [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16)); return .299 * x + .587 * y + .114 * z < 150; };
 /** A site's branding as CSS variables and classes. */
-export function brand(s = {}) { const hex = c => /^#[0-9a-f]{6}$/i.test(c || '') ? c : null, a = hex(s.accentColor); return { vars: { '--accent': a, '--accent-ink': a && (dark(a) ? '#fff' : '#1c1a27') }, cls: [['b', s.buttonShape], ['i', s.inputShape], ['d', s.dialogShape], ['c', s.buttonCase]].filter(x => x[1]).map(([k, v]) => `br-${k}-${v.toLowerCase()}`).join(' '), hex, dark }; }
+export function brand(s = {}) {
+  const hex = c => /^#[0-9a-f]{6}$/i.test(c || '') ? c : null, a = hex(s.accentColor);
+  const vars = { '--accent': a, '--accent-ink': a && (dark(a) ? '#fff' : '#1c1a27') };
+  const classes = [['b', s.buttonShape], ['i', s.inputShape], ['d', s.dialogShape], ['c', s.buttonCase]].filter(x => x[1]).map(([k, v]) => `br-${k}-${v.toLowerCase()}`);
+  const p = s.cssProfile;
+  for (const key of ['font', 'size', 'headingWeight', 'labelWeight', 'headingColor', 'labelColor', 'helpColor', 'linkColor']) {
+    if (!p?.[key]) continue;
+    vars['--profile-' + key] = p[key];
+    classes.push('pf-' + key);
+  }
+  return { vars, cls: classes.join(' '), hex, dark };
+}
 
 // Routing
 export function go(path, replace) { if (!canLeave()) return; history[replace ? 'replaceState' : 'pushState']({}, '', path); route(); }

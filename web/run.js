@@ -54,9 +54,9 @@ export async function portal() {
     return dest && href(dest, params);
   };
   const pages = info.pages.filter(p => !p.hidden);
-  const { vars, hex, dark } = brand(info), bar = hex(info.headerBackgroundColor);
+  const { vars, cls, hex, dark } = brand(info), bar = hex(info.headerBackgroundColor);
   const logo = /^https:\/\//.test(info.logoUrl) && h('img', { src: info.logoUrl, alt: '', referrerpolicy: 'no-referrer' });
-  mount(h('div', { class: 'portal-root', style: { ...vars, backgroundColor: hex(info.backgroundColor) } },
+  mount(h('div', { class: 'portal-root ' + cls, style: { ...vars, backgroundColor: hex(info.backgroundColor) } },
     h('header', { class: 'top portal-top' + (bar ? ' branded' : ''), style: { '--env-bar': bar, '--env-ink': bar && (dark(bar) ? '#fff' : '#1c1a27') } },
       h('a', { class: 'brand', href: base }, logo, info.name),
       pages.length > 0 && info.pages.length > 1 && h('nav', { 'aria-label': 'Pages' }, pages.map(p =>

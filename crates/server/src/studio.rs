@@ -109,6 +109,7 @@ fn detail(h: &PHost, o: &Obj) -> Result<J> {
 pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp> {
     let js = |j: J| Ok(Resp::json(j));
     match (r.method.as_str(), seg) {
+        ("GET", ["css-profiles"]) => js(crate::admin::profiles(&mut app.pool.get()?)?),
         ("GET", ["catalog"]) => js(json!({
             "functions": functions::names(), "components": eval::COMPONENTS, "builders": eval::BUILDERS.iter().map(|b| json!({ "name": b.0, "params": b.1 })).collect::<Vec<_>>(),
             "steps": (["core.0", "core.1", "core.4", "core.2", "core.3", "core.7", "internal.17", "internal.16", "internal.38", "internal3.write_records_to_source_23r3", "internal3.delete_records_from_source_23r4", "internal3.integration", "internal3.sendemail3", "papillon.receive-message", "papillon.send-message", "papillon.remove-group-members", "appian.system.smart-services.post-custom-event-to-feed-5", "appian.system.smart-services.post-comment-to-feed-2"].map(|k| json!({ "kind": k, "label": papillon_process::model::kind_label(k) }))),
@@ -655,7 +656,7 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
     if o.kind == "portal" && j["portal"].is_object() {
         let c: object::Change = if j["change"].is_object() { serde_json::from_value(j["change"].clone()).context("Couldn't read the changes")? } else { Default::default() };
         let mut p = o.data.clone();
-        for k in ["urlStub", "serviceAccount", "published", "uploads", "captchaSite", "pages", "accentColor", "headerBackgroundColor", "backgroundColor", "logoUrl"] { if !j["portal"][k].is_null() { p[k] = j["portal"][k].clone() } }
+        for k in ["urlStub", "serviceAccount", "published", "uploads", "captchaSite", "pages", "accentColor", "headerBackgroundColor", "backgroundColor", "logoUrl", "cssProfile"] { if !j["portal"][k].is_null() { p[k] = j["portal"][k].clone() } }
         portal_rules(h, Some(o), &o.uuid, &p)?;
         let x = new::portal(&o.uuid, c.name.as_deref().unwrap_or(&o.name), c.description.as_deref().unwrap_or(&o.description), &p)?;
         let x = object::set_roles(&x, &o.data["roles"])?;

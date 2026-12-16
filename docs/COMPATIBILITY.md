@@ -210,6 +210,23 @@ that site's menu. Loading bar and page background colours, page title case
 and account menu options use Papillon XML extensions. Their interchange with
 Appian has not been tested.
 
+### CSS profiles
+
+In **Admin console → CSS profiles**, create a named profile. Choose a local
+typeface and base text size, heading and field label weights, and colours
+for headings, labels, help and links. Leave an option blank to inherit it.
+Check contrast against the backgrounds in your interfaces. Explicit
+component colours take precedence. Raw stylesheets and web fonts are
+unsupported.
+
+Choose a profile under **Branding** in a site or portal. A blank selection
+follows the current environment default, including on existing pages.
+Changes take effect on reload. Site Designer previews the selected style.
+The package stores the exact name in a Papillon `cssProfile` element.
+Create the profile separately in each environment. A missing name is
+marked in Designer and uses plain Papillon styling until restored.
+Interchange with Appian has not been tested.
+
 ### Interface layout
 
 Columns share available space by weight (`1X` through `10X`) after fixed

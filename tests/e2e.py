@@ -672,9 +672,22 @@ def main():
     def send(who, file, **f): b = "wsboundary"; return who("POST", S + "documents", "".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in f.items()).encode() + f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="{file}"\r\n\r\n'.encode() + b"\x89PNG data\r\n" + f"--{b}--\r\n".encode(), content_type=f"multipart/form-data; boundary={b}")
     c, r = send(adm, "logo.png", name="WS Logo", app=ws, parent=kit["WS Artifacts"]); check("a document is uploaded", c == 200, r); logo = r.get("uuid"); check("and opens", adm.raw("GET", "/suite/api/documents/" + logo)[1] == b"\x89PNG data"); check("but not for people without access", ana2("GET", "/suite/api/documents/" + logo)[0] in (403, 404))
     check("and not into a folder someone can't edit", send(dee, "x.png", name="X", app=mine, parent=kit["WS Artifacts"])[0] in (403, 404)); eq("nor with a strange extension", send(adm, "x.p g", name="X", app=ws, parent=kit["WS Artifacts"])[0], 400)
+    css = "/suite/api/admin/css-profiles"
+    profiles = {"revision": 0, "default": "Standard", "profiles": [
+        {"name": "Standard", "font": "serif"}, {"name": "Public & Co", "labelColor": "#012345"}]}
+    eq("only administrators manage CSS profiles", dee("PUT", css, profiles)[0], 403)
+    eq("save CSS profiles", adm("PUT", css, profiles)[0], 200)
+    eq("stale profiles refused", adm("PUT", css, profiles)[0], 409)
+    for bad in [{"font": "url(https://example.org)"}, {"headingColor": "red"}, {"cssText": "p {}"}]:
+        change = dict(profiles, revision=1, profiles=[dict(name="Standard", **bad)])
+        eq("only supported CSS properties and values", adm("PUT", css, change)[0], 400)
+    eq("other node keeps both profiles", adm("GET", S + "css-profiles", node=b)[1], dict(profiles, revision=1))
+    eq("unassigned site inherits default", adm("GET", "/suite/api/site/ws")[1]["style"]["cssProfile"], {"font": "serif"})
     pg = lambda u, **k: {"name": u.title(), "url": u, "target": form, "targetType": "interface", "visible": "true()", "icon": "f015", "width": "WIDE", **k}
-    c, r = adm("PUT", f"{S}objects/{wsite}", {"version": o["version"], "lists": {"pages": [pg("one"), {"name": "More", "url": "more", "group": True, "visible": "true()", "icon": "f07b", "children": [pg("two"), pg("three", visible="false()")]}], "logo": logo, "favicon": logo}, "change": {"fields": {"navigationBarStyle": "STYLE2", "primaryNavLayoutType": "SIDEBAR", "tasksInSitesVisibility": "EVERYONE"}}}); check("a site takes a page group, a logo and a style", c == 200, r)
+    c, r = adm("PUT", f"{S}objects/{wsite}", {"version": o["version"], "lists": {"pages": [pg("one"), {"name": "More", "url": "more", "group": True, "visible": "true()", "icon": "f07b", "children": [pg("two"), pg("three", visible="false()")]}], "logo": logo, "favicon": logo}, "change": {"fields": {"navigationBarStyle": "STYLE2", "primaryNavLayoutType": "SIDEBAR", "tasksInSitesVisibility": "EVERYONE", "cssProfile": "Public & Co"}}}); check("a site takes a page group, a logo and a style", c == 200, r)
     c, r = adm("GET", "/suite/api/site/ws"); check("people get them, without hidden pages", c == 200 and [p["name"] for p in r["pages"]] == ["One", "More"] and [p["name"] for p in r["pages"][1]["children"]] == ["Two"] and r["logo"] == logo and r["favicon"] == logo and r["style"]["layout"] == "SIDEBAR" and r["style"]["nav"] == "STYLE2" and isinstance(r["tasks"], int), r)
+    eq("assigned profile overrides default", r["style"]["cssProfile"], {"labelColor": "#012345"})
+    check("site XML carries only the name", "<cssProfile>Public &amp; Co</cssProfile>" in adm.raw("GET", f"{S}objects/{wsite}/xml")[1].decode())
     c, r = adm("POST", S + "objects", {"kind": "interface", "name": "WS_Hello", "params": [{"name": "who", "type": "Text"}, {"name": "n", "type": "Integer"}, {"name": "on", "type": "Boolean"}, {"name": "day", "type": "Date"}],
         "expression": 'a!textField(label: "Got", readOnly: true, value: joinarray({ri!who, ri!n + 1, if(ri!on, "yes", "no"), text(ri!day, "yyyy-mm-dd")}, "|"))'}); hello = r["uuid"]
     c, r = adm("POST", S + "objects", {"kind": "site", "name": "WS Hello", "url": "ws-hello"}); hs = r["uuid"]; o2 = adm("GET", f"{S}objects/{hs}")[1]
@@ -1444,7 +1457,8 @@ def main():
     eq("nor choose who visitors act as", dee("PUT", S + "objects/" + po, {"version": o["version"], "portal": {"serviceAccount": "zed"}})[0], 403)
     eq("an unpublished portal isn't there", anon("GET", PA)[0], 404)
     eq("a designer can't be its service account", adm("PUT", S + "objects/" + po, {"version": o["version"], "portal": {"serviceAccount": "dee", "published": True}})[0], 400)
-    c, r = adm("PUT", S + "objects/" + po, {"version": o["version"], "portal": {"serviceAccount": "zed", "published": True, "uploads": True}}); check("an administrator publishes it with a basic user", c == 200, r)
+    c, r = adm("PUT", S + "objects/" + po, {"version": o["version"], "portal": {"serviceAccount": "zed", "published": True, "uploads": True, "cssProfile": "Public & Co"}}); check("an administrator publishes it with a basic user", c == 200, r)
+    eq("portal sends only the selected styles", anon("GET", PA)[1]["cssProfile"], {"labelColor": "#012345"})
     eq("anyone opens it without signing in", anon("GET", PA)[1].get("pages"), [{"name": "Welcome", "url": "welcome"}])
     check("and the page is served", anon.raw("GET", "/suite/portal/jobs/welcome")[0] == 200)
     c, r = anon("POST", PA + "/screen", {"page": "welcome"}); check("its page runs as the service account", c == 200 and "Hello zed" in json.dumps(r["ui"]), r)

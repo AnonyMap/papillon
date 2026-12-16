@@ -223,8 +223,9 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             let name = ui::site_name(h, &o);
             let pic = |k: &str| o.data[k].as_str().filter(|u| h.reg.get(u).is_some_and(|d| h.can(&d) >= Level::Viewer)).map(String::from);
             let mine = if set("tasksInSitesVisibility") == "HIDDEN" || set("tasksInSitesVisibility").is_empty() { J::Null } else { json!(tasks(h)?.len()) };
+            let profile = admin::profile(&mut h.c.borrow_mut(), &set("cssProfile"))?;
             let mut site = json!({ "name": name, "showName": set("showName") != "false", "pages": pages, "logo": pic("logo"), "favicon": pic("favicon"), "tasks": mine,
-                "style": { "accentColor": color("accentColor"), "headerBackgroundColor": color("headerBackgroundColor"), "selectedColor": color("selectedTabBackgroundColor"), "layout": set("primaryNavLayoutType"), "nav": set("navigationBarStyle"), "buttonShape": set("buttonShape"), "inputShape": set("inputShape"), "dialogShape": set("dialogShape"), "buttonCase": set("buttonLabelCase"),
+                "style": { "cssProfile": profile, "accentColor": color("accentColor"), "headerBackgroundColor": color("headerBackgroundColor"), "selectedColor": color("selectedTabBackgroundColor"), "layout": set("primaryNavLayoutType"), "nav": set("navigationBarStyle"), "buttonShape": set("buttonShape"), "inputShape": set("inputShape"), "dialogShape": set("dialogShape"), "buttonCase": set("buttonLabelCase"),
                     "pageCase": set("pageLabelCase"), "showProfile": set("showProfile") != "false", "showSettings": set("showSettings") != "false",
                     "homeLink": set("tempoLinkVisibility") == "EVERYONE", "loadingColor": color("loadingBarColor"), "pageBackground": color("pageBackgroundColor") } });
             if !unlisted.is_empty() { site["unlisted"] = json!(unlisted) }

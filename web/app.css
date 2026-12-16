@@ -178,6 +178,15 @@ dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; ma
 .modes { display: inline-flex; background: #e2def2; margin-left: 8px; } .modes button { width: 34px; height: 34px; border: 0; background: none; color: #3b3568; } .modes [aria-pressed=true] { background: var(--card); color: var(--accent); box-shadow: inset 0 0 0 1px #d4cfe8; } .try { white-space: nowrap; margin: 0 6px; } .split-btn { display: inline-flex; } .split-btn .btn { border-color: var(--accent); color: var(--accent); background: var(--card); } .split-btn .btn + .btn { border-left: 0; padding: 4px 7px; } .ed-tools .btn:not(.primary) { border-color: var(--accent); color: var(--accent); background: var(--card); }
 .dz .frame.phone { border: 12px solid #16141f; border-radius: 30px; min-height: 760px; overflow: hidden; } .dz .stage { background: #fafafc; } .dz .stage.flat { background: var(--card); } .dz .frame { border-radius: 0; }
 /* A site's shapes */
+/* Scoped to the page, its dialogs and the Designer branding preview. */
+.pf-font { font-family: var(--profile-font), system-ui, sans-serif; }
+.pf-size { font-size: var(--profile-size); }
+.pf-headingWeight :is(h1, h2, h3) { font-weight: var(--profile-headingWeight); }
+.pf-headingColor :is(h1, h2, h3) { color: var(--profile-headingColor); }
+.pf-labelWeight :is(.field .lbl, .f > label) { font-weight: var(--profile-labelWeight); }
+.pf-labelColor :is(.field .lbl, .f > label) { color: var(--profile-labelColor); }
+.pf-helpColor .help { color: var(--profile-helpColor); }
+.pf-linkColor :is(.site-body, .portal, .dialog-body) :is(a, .linkish) { color: var(--profile-linkColor); }
 .br-b-squared .btn { border-radius: 0; } .br-b-semi_rounded .btn { border-radius: 6px; } .br-b-rounded .btn { border-radius: 99px; } .br-i-squared :is(input:not([type=checkbox], [type=radio]), select, textarea) { border-radius: 0 !important; } .br-i-semi_rounded :is(input:not([type=checkbox], [type=radio]), select, textarea) { border-radius: 4px !important; } .br-i-rounded :is(input:not([type=checkbox], [type=radio]), select, textarea) { border-radius: 12px !important; } .br-c-uppercase .btn { text-transform: uppercase !important; font-size: .9rem; letter-spacing: .02em; } .dialog.br-d-squared { border-radius: 0; } .dialog.br-d-semi_rounded { border-radius: 8px; } .dialog.br-d-rounded { border-radius: 18px; }
 
 .ed-after { display: inline-flex; } .guide { display: inline-flex; gap: 4px; align-items: center; border: 1px solid #b9c6e4; background: #eef3fc; color: var(--info); border-radius: 99px; padding: 1px 8px; font-size: .8rem; font-weight: 650; } .guide.warn { border-color: #efc6c2; background: #fcedec; color: var(--bad); } .guide-list h3 { text-transform: uppercase; font-size: .84rem; margin-bottom: 4px; } .guide-list ul { list-style: none; padding: 10px 14px; margin: 0 0 16px; border-left: 5px solid var(--info); background: #eef3fc; display: grid; gap: 6px; } .guide-list.warning ul { border-color: var(--bad); background: #fcedec; }

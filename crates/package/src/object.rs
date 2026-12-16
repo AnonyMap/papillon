@@ -224,7 +224,7 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
                 page
             }).collect()).unwrap_or_default();
             let mut data = json!({ "urlStub": n.txt("urlStub"), "serviceAccount": n.txt("serviceAccount"), "uploads": n.txt("uploads") == "true", "captchaSite": n.txt("captchaSite"), "published": n.txt("published") == "true", "pages": pages });
-            for k in ["accentColor", "headerBackgroundColor", "backgroundColor", "logoUrl"] { data[k] = json!(n.txt(k)) }
+            for k in ["accentColor", "headerBackgroundColor", "backgroundColor", "logoUrl", "cssProfile"] { data[k] = json!(n.txt(k)) }
             mk(n.attr("uuid").unwrap_or_default(), "portal", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), data)
         }
         "tempoFeedHaul" => {
@@ -298,7 +298,7 @@ pub fn param_xml(p: &Param) -> String {
 }
 
 /// Site settings, in the order exports write them.
-const SITE: &[&str] = &["description", "urlStub", "page", "visibility", "headerBackgroundColorExpr", "selectedTabBackgroundColorExpr", "accentColorExpr", "faviconRef", "logoRef", "showName", "tempoLinkVisibility", "showRecordNews", "tasksInSitesVisibility", "buttonShape", "navigationBarStyle", "inputShape", "isSystem", "displayName", "isStaticDisplayName", "nameExprIsEvaluable", "primaryNavLayoutType", "buttonLabelCase", "dialogShape", "pageLabelCase", "showProfile", "showSettings", "loadingBarColorExpr", "pageBackgroundColorExpr"];
+const SITE: &[&str] = &["description", "urlStub", "page", "visibility", "headerBackgroundColorExpr", "selectedTabBackgroundColorExpr", "accentColorExpr", "faviconRef", "logoRef", "showName", "tempoLinkVisibility", "showRecordNews", "tasksInSitesVisibility", "buttonShape", "navigationBarStyle", "inputShape", "isSystem", "displayName", "isStaticDisplayName", "nameExprIsEvaluable", "primaryNavLayoutType", "buttonLabelCase", "dialogShape", "pageLabelCase", "showProfile", "showSettings", "loadingBarColorExpr", "pageBackgroundColorExpr", "cssProfile"];
 pub fn apply(o: &Object, c: &Change) -> Result<String> {
     let d = doc(&o.xml)?;
     let root = d.root_element();

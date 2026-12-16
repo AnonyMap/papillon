@@ -208,10 +208,12 @@ pub fn portal(uuid: &str, name: &str, description: &str, p: &serde_json::Value) 
         if site.len() > 128 || !site.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') { bail!("Check the hCaptcha site key") }
         look.push_str(&format!("\n        <a:captchaSite>{site}</a:captchaSite>"));
     }
-    for key in ["accentColor", "headerBackgroundColor", "backgroundColor", "logoUrl"] {
+    for key in ["accentColor", "headerBackgroundColor", "backgroundColor", "logoUrl", "cssProfile"] {
         let value = p[key].as_str().unwrap_or("").trim();
         if value.is_empty() { continue }
-        if key == "logoUrl" {
+        if key == "cssProfile" {
+            if value.len() > 64 || value.chars().any(char::is_control) { bail!("Use a short CSS profile name") }
+        } else if key == "logoUrl" {
             if !value.starts_with("https://") { bail!("Use an HTTPS address for the portal logo") }
         } else if !(value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit())) {
             bail!("Use six-digit colours such as #46708C")
