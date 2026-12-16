@@ -30,7 +30,7 @@ A walk through it:
 | Opening | `CM New Case` shows the form and calls `CM Create Case`, which numbers the case, saves its answers, picks the team with `CM_route`, copies its tasks with `CM_plan`, and starts `CM Run Case` |
 | Running | `CM Run Case` takes the next task, works out its due date with `CM_dueOn`, and calls the process for its kind: `CM Task Confirm`, `CM Task Decision`, `CM Task Upload`, `CM Task Open Case` or `CM Task Email`. When nothing is left it closes the case |
 | Email | `CM Case From Email`, started by a mailbox from the admin console |
-| Case actions | `CM Claim Case`, `CM Change Case` (owner or priority), `CM Add Note`, `CM Cancel Case`, offered on the case page to the people allowed |
+| Case actions | `CM Rate Case`, `CM Claim Case`, `CM Change Case` (owner or priority), `CM Add Note`, `CM Cancel Case`, offered on the case page to the people allowed |
 | Setup actions | `CM Save Category`, `CM Save Case Type`, `CM Save Field`, `CM Save Task Block`, each checking again who is asking before it saves |
 
 **Who sees what.** Groups under `CM Everyone`: `CM Administrators`, `CM Managers` (one group per set of categories, such as `CM Facilities`), `CM Workers` (one group per team) and `CM Requesters`. Record-level security on cases and everything belonging to them lets workers see their teams' cases and the ones they own, requesters the ones they opened or that are for them, and only shared notes. Managers set up only categories their group owns, and only administrators change fields every case shares. Being a manager doesn't open any case.
@@ -38,6 +38,8 @@ A walk through it:
 **Service levels.** A step can allow a number of days. The task is due that many days after it starts, counting only working days of the business calendar (Admin console > Business calendar: weekdays, hours and holidays) when the case type says so. Overdue tasks show in red in the workspace and on the case, and at the due time the team is emailed.
 
 **Tasks that depend on a decision or an answer.** A step can say *Only when*, such as `Choose who fixes it = A contractor` or `Building <> North Hall`. The name is an earlier decision, or else a question asked when the case was opened; `=` and `<>` compare its value, ignoring case. When the case gets there, the step runs only if the condition holds; otherwise it's marked Skipped and the case moves on. In the sample, *Get a contractor quote* runs only when a contractor does the repair.
+
+**Ratings.** When a case closes, the person it was for can choose **Rate this case** on it, once, from 1 to 5 with a comment. The Overview shows the average over the last 90 days.
 
 **Cases from email.** `CM Case From Email` opens a case for each email a mailbox receives. In the admin console, under **Incoming mail**, add the mailbox with that process and an account in the group `CM Email Intake` (an ordinary user, nothing else). Write a case type's prefix in brackets in the subject, such as `[ROOM] Projector for Friday`, to choose the type; otherwise it's the type whose prefix is in the constant `CM_EMAIL_PREFIX` (`REP` in the sample). When someone in the application has the sender's address, the case is theirs and they see it in My Requests; otherwise it belongs to the mailbox account. The email's text and attachments become notes. The From address can be forged, so it only decides who follows the case, never what anyone may do.
 

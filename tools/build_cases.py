@@ -72,7 +72,7 @@ CASE = record("Case", "Cases", "case", "One case", [
     ("number", "Number", "Text"), ("title", "Title", "Text"), ("caseTypeId", "Case type ID", "Integer"), ("status", "Status", "Text"),
     ("priority", "Priority", "Text"), ("openedBy", "Opened by", "User"), ("requester", "For", "User"), ("team", "Team", "Group"),
     ("owner", "Owner", "User"), ("openedAt", "Opened", "DateTime"), ("closedAt", "Closed", "DateTime"),
-    ("parentId", "Parent case ID", "Integer"), ("nextDue", "Next due", "Date")])
+    ("parentId", "Parent case ID", "Integer"), ("nextDue", "Next due", "Date"), ("rating", "Rating", "Integer"), ("feedback", "Feedback", "Text")])
 VALUE = record("Value", "Values", "value", "The answer to one field on one case", [
     ("caseId", "Case ID", "Integer"), ("fieldId", "Field ID", "Integer"), ("value", "Value", "Text")])
 TASK = record("Task", "Case Tasks", "task", "One task of one case, copied from its workflow when the case opened", [
@@ -463,7 +463,14 @@ rule("CM_CaseDetails", f"""a!localVariables(
           contents: {{
             {ro("Team", f"if(a!isNullOrEmpty(ri!case[{C('team')}]), \"\", group(ri!case[{C('team')}], \"groupName\"))")},
             {ro("Owner", f"if(a!isNullOrEmpty(ri!case[{C('owner')}]), \"Not claimed yet\", {who(f'ri!case[{C(chr(111)+chr(119)+chr(110)+chr(101)+chr(114))}]')})")},
-            {ro("Next due", f"ri!case[{C('nextDue')}]")}
+            {ro("Next due", f"ri!case[{C('nextDue')}]")},
+            a!textField(
+              label: "Rating",
+              labelPosition: "ADJACENT",
+              readOnly: true,
+              showWhen: a!isNotNullOrEmpty(ri!case[{C('rating')}]),
+              value: ri!case[{C('rating')}] & " of 5" & if(a!isNullOrEmpty(ri!case[{C('feedback')}]), "", ": " & ri!case[{C('feedback')}])
+            )
           }}
         )
       }}
@@ -661,6 +668,10 @@ OVERVIEW = rule("CM_Overview", f"""{{
       {kpi("Open", count(not_closed), "#3D5A99")},
       {kpi("Nobody has claimed", count(not_closed + f', a!queryFilter(field: {C("owner")}, operator: "is null")'), "#9A5B00")},
       {kpi("Overdue", count(not_closed + f', a!queryFilter(field: {C("nextDue")}, operator: "<", value: today())'), "#B3261E")},
+      {kpi("Rating, last 90 days", f"""a!localVariables(
+        local!ratings: a!queryRecordType(recordType: {R("Case")}, fields: {C("rating")}, filters: a!queryLogicalExpression(operator: "AND", filters: {{a!queryFilter(field: {C("rating")}, operator: "not null"), a!queryFilter(field: {C("closedAt")}, operator: ">=", value: now() - 90)}}), pagingInfo: a!pagingInfo(1, 1000)).data[{C("rating")}],
+        if(length(local!ratings) = 0, "None yet", fixed(average(local!ratings), 1) & " of 5 (" & length(local!ratings) & ")")
+      )""", "#6B4FA0")},
       {kpi("Closed in the last 7 days", count(f'a!queryFilter(field: {C("status")}, operator: "=", value: "Closed"), a!queryFilter(field: {C("closedAt")}, operator: ">=", value: now() - 7)'), "#1B7F5C")}
     }}
   ),
@@ -1010,6 +1021,35 @@ CHANGE = model("CM Change Case", "Gives a case to someone else on its team, or c
     buttons: a!buttonLayout(primaryButtons: a!buttonWidget(label: "Save", submit: true, style: "SOLID"))
   )
 )""")
+RATE = model("CM Rate Case", "The person a closed case was for says how it went", [pv("case", T(CASE), True), pv("rating", "Integer", True), pv("feedback", "Text", True)], [
+    start(),
+    # Checked again here: only the requester, once, on a closed case, with 1 to 5
+    script(2, "Keep the rating", 200, 100, [(3, "")], [("case", f"""if(
+  and(
+    tostring(pv!case[{C("requester")}]) = tostring(loggedInUser()),
+    pv!case[{C("status")}] = "Closed",
+    a!isNullOrEmpty(a!queryRecordByIdentifier(recordType: {R("Case")}, identifier: pv!case[{C("id")}])[{C("rating")}]),
+    a!isNotNullOrEmpty(pv!rating),
+    pv!rating >= 1,
+    pv!rating <= 5
+  ),
+  a!update(a!update(pv!case, {C("rating")}, pv!rating), {C("feedback")}, left(pv!feedback, 2000)),
+  null
+)""")]),
+    node(3, "core.4", "Allowed?", 340, 100, [(4, "Yes"), (5, "No")], rules=[dict(expr="a!isNotNullOrEmpty(pv!case)", to=4)], defaultTo=5),
+    write(4, "Save the case", 480, 60, [(6, "")], "pv!case", "case"),
+    event(6, 620, 60, [(1, "")], '"Rated " & pv!rating & " of 5 by " & user(loggedInUser(), "firstName")'),
+    end(1, "Rated", 760, 60),
+    end(5, "Not allowed", 480, 160)],
+    process_name=f'="Rate " & pv!case[{C("number")}]',
+    start_form=f"""a!formLayout(
+  label: "How did we do with " & pv!case[{C("number")}] & "?",
+  contents: {{
+    a!radioButtonField(label: "Rating", choiceLabels: {{"1, poor", "2", "3", "4", "5, excellent"}}, choiceValues: {{1, 2, 3, 4, 5}}, value: pv!rating, saveInto: pv!rating, required: true, choiceLayout: "COMPACT"),
+    a!paragraphField(label: "Anything to add", value: pv!feedback, saveInto: pv!feedback, characterLimit: 2000, height: "SHORT")
+  }},
+  buttons: a!buttonLayout(primaryButtons: a!buttonWidget(label: "Send", submit: true, style: "SOLID"))
+)""")
 CANCEL = model("CM Cancel Case", "Closes a case without finishing its tasks", [pv("case", T(CASE), True), pv("reason", "Text", True)], [
     start(),
     script(2, "Cancel it", 200, 100, [(3, "")], [("case", f'a!update(a!update(a!update(pv!case, {C("status")}, "Cancelled"), {C("closedAt")}, now()), {C("nextDue")}, null)')]),
@@ -1336,6 +1376,7 @@ update(CASE, change=dict(fields=dict(titleExpr=f'rv!record[{C("number")}] & ": "
                            dict(key="claim", title="Claim", target=CLAIM, context="a!map(case: rv!record)", list=False, visible=f"and({is_open}, a!isNullOrEmpty(rv!record.owner), {on_team})"),
                            dict(key="note", title="Add a note or document", target=NOTE_PM, context="a!map(case: rv!record)", list=False, visible=is_open),
                            dict(key="change", title="Change owner or priority", target=CHANGE, context="a!map(case: rv!record, owner: rv!record.owner, priority: rv!record.priority)", list=False, visible=f"and({is_open}, {on_team})"),
+                           dict(key="rate", title="Rate this case", target=RATE, context="a!map(case: rv!record)", list=False, visible='and(rv!record.status = "Closed", a!isNullOrEmpty(rv!record.rating), tostring(rv!record.requester) = tostring(loggedInUser()))'),
                            dict(key="cancel", title="Cancel case", target=CANCEL, context="a!map(case: rv!record)", list=False, visible=f"and({is_open}, {on_team})")],
                   filters=[dict(name="Status", field=ids[CASE]["status"], label="Status"), dict(name="Priority", field=ids[CASE]["priority"], label="Priority")]))
 
@@ -1376,6 +1417,7 @@ update(WS, roles={"site_viewer": dict(groups=[WORKERS, ADMINS]), "site_administr
 update(CP, roles={"site_viewer": dict(groups=[MANAGERS, ADMINS]), "site_administrator": edit})
 update(HELP, roles={"site_viewer": everyone, "site_administrator": edit})
 for u in (NEW, CREATE, RUN, NOTE_PM, *KIND_MODEL.values()): update(u, roles={"INITIATOR": everyone, "ADMIN_OWNER": edit})
+update(RATE, roles={"INITIATOR": everyone, "ADMIN_OWNER": edit})
 update(EMAIL, roles={"INITIATOR": dict(groups=[MAIL]), "ADMIN_OWNER": edit})
 for u in (CLAIM, CANCEL, CHANGE): update(u, roles={"INITIATOR": dict(groups=[WORKERS, ADMINS]), "ADMIN_OWNER": edit})
 for u in (SAVE_CATEGORY, SAVE_TYPE, SAVE_FIELD, SAVE_BLOCK): update(u, roles={"INITIATOR": dict(groups=[MANAGERS, ADMINS]), "ADMIN_OWNER": edit})
