@@ -1,0 +1,94 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  selector: { app.kubernetes.io/instance: {{ .Release.Name | quote }}, role: web }
+  ports: [{ name: http, port: 80, targetPort: http }]
+{{- with .Values.ingress }}
+{{- if .enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $.Release.Name }}
+  {{- with .annotations }}
+  annotations: {{ toJson . }}
+  {{- end }}
+spec:
+  {{- with .className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  tls:
+    - hosts: [{{ .host | quote }}]
+      secretName: {{ .tlsSecret | quote }}
+  rules:
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          - path: /suite
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $.Release.Name }}
+                port: { name: http }
+{{- end }}
+{{- end }}
+{{- if .Values.serviceMonitor.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-metrics
+  labels: { papillon-metrics: {{ .Release.Name | quote }} }
+spec:
+  clusterIP: None
+  selector: { app.kubernetes.io/instance: {{ .Release.Name | quote }} }
+  ports: [{ name: http, port: 8080, targetPort: http }]
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{ .Values.serviceMonitor.labels | toJson }}
+spec:
+  selector:
+    matchLabels: { papillon-metrics: {{ .Release.Name | quote }} }
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.serviceMonitor.interval | quote }}
+{{- end }}
+{{- with .Values.networkPolicy }}
+{{- if .enabled }}
+{{- range $role := list "web" "engine" }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $.Release.Name }}-{{ $role }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/instance: {{ $.Release.Name | quote }}, role: {{ $role }} }
+  policyTypes:
+    - Ingress
+    {{- if hasKey $.Values.networkPolicy "egress" }}
+    - Egress
+  egress: {{ $.Values.networkPolicy.egress | toJson }}
+    {{- end }}
+  {{- if or (eq $role "web") $.Values.serviceMonitor.enabled }}
+  ingress:
+    - ports: [{ protocol: TCP, port: 8080 }]
+      from:
+        {{- if eq $role "web" }}
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: {{ $.Values.networkPolicy.ingressNamespace | quote }} }
+        {{- end }}
+        {{- if $.Values.serviceMonitor.enabled }}
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: {{ $.Values.networkPolicy.monitoringNamespace | quote }} }
+        {{- end }}
+  {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

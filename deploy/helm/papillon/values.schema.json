@@ -1,0 +1,32 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "existingSecret": { "type": "string", "minLength": 1 },
+    "spread": { "enum": ["ScheduleAnyway", "DoNotSchedule"] },
+    "image": {
+      "type": "object",
+      "properties": {
+        "repository": { "type": "string", "minLength": 1 },
+        "tag": { "type": "string", "minLength": 1 },
+        "pullPolicy": { "enum": ["IfNotPresent", "Always", "Never"] }
+      }
+    },
+    "database": {
+      "type": "object",
+      "properties": {
+        "pool": { "type": "integer", "minimum": 4 },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "tls": { "enum": ["off", "require", "verify"] }
+      }
+    },
+    "web": { "$ref": "#/definitions/node" },
+    "engine": { "$ref": "#/definitions/node" }
+  },
+  "definitions": {
+    "node": {
+      "type": "object",
+      "properties": { "replicas": { "type": "integer", "minimum": 1 } }
+    }
+  }
+}

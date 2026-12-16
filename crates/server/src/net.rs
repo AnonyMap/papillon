@@ -13,7 +13,7 @@ pub fn check(url: &str, _allow: bool) -> Result<()> { if !url.starts_with("http:
 pub fn agent(allow: bool) -> ureq::Agent { builder(allow).build() }
 pub fn agent_no_redirects(allow: bool) -> ureq::Agent { builder(allow).redirects(0).build() }
 fn builder(allow: bool) -> ureq::AgentBuilder {
-    ureq::AgentBuilder::new().resolver(move |n: &str| -> std::io::Result<Vec<SocketAddr>> {
+    crate::tls::http().resolver(move |n: &str| -> std::io::Result<Vec<SocketAddr>> {
         let v: Vec<SocketAddr> = n.to_socket_addrs()?.filter(|a| allow || !private(a.ip())).collect();
         if v.is_empty() { return Err(std::io::Error::other(format!("{n} is an internal address. Set integrations.allow-local=true to allow that"))) }
         Ok(v)

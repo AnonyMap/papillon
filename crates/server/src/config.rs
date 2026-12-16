@@ -15,6 +15,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("db.host", "localhost", "PostgreSQL host"),
     ("db.port", "5432", "PostgreSQL port"),
     ("db.tls", "off", "PostgreSQL TLS: off, require (encryption only), verify (check CA and host)"),
+    ("https.ca-file", "", "Additional PEM certificate authorities for outbound HTTPS"),
     ("db.ca-file", "", "PEM certificate authorities for db.tls=verify"),
     ("sso.ldap.ca-file", "", "Additional PEM certificate authorities for LDAP"),
     ("sso.oidc.ca-file", "", "Additional PEM certificate authorities for OpenID Connect"),

@@ -94,7 +94,7 @@ fn visitor_file(name: &str, bytes: &[u8]) -> Result<(String, String)> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn verify(site: &str, secret: &str, token: &str, ip: &str) -> bool {
-    !token.is_empty() && token.len() <= 16384 && ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(8)).build()
+    !token.is_empty() && token.len() <= 16384 && crate::tls::http().redirects(0).timeout(Duration::from_secs(8)).build()
         .post("https://api.hcaptcha.com/siteverify")
         .send_form(&[("secret", secret), ("sitekey", site), ("response", token), ("remoteip", ip)])
         .ok().and_then(|r| r.into_json::<J>().ok()).is_some_and(|j| j["success"] == true)
