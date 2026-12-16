@@ -114,7 +114,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
     if u.must_change && !matches!(rest, ["me"] | ["logout"] | ["password"]) { return deny(403, "Choose a new password first") }
     let ok = || Ok(Resp::json(json!({ "ok": true })));
     match (r.method.as_str(), rest) {
-        ("GET", ["me"]) => Ok(Resp::json(json!({ "user": u, "csrf": csrf, "idleMinutes": if u.admin() { auth::policy().admin_idle } else { auth::policy().idle }, "version": env!("CARGO_PKG_VERSION") }))),
+        ("GET", ["me"]) => Ok(Resp::json(json!({ "user": u, "csrf": csrf, "twoStep": cfg!(not(target_arch = "wasm32")), "idleMinutes": if u.admin() { auth::policy().admin_idle } else { auth::policy().idle }, "version": env!("CARGO_PKG_VERSION") }))),
         ("POST", ["logout", "others"]) => {
             let (Some(_), Some(token)) = (csrf, cookie(r)) else { return deny(403, "Sign in with a browser session") };
             app.pool.get()?.execute("delete from pp_session where lower(username)=lower($1) and hash<>$2", &[&u.username, &auth::sha(&token)])?;
@@ -151,9 +151,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             let mut c = app.pool.get()?;
             // Goes through the normal sign-in check, so guesses here are limited too
             if c.query_opt("select 1 from pp_user where username=$1 and password is null", &[&u.username])?.is_some() { return deny(400, "Your password is kept by your organisation’s sign-in, so change it there") }
-            let Login::Ok { token, .. } = auth::login(&mut c, &u.username, j["old"].as_str().unwrap_or(""), &r.ip)? else { return deny(400, "The current password isn't right") };
-            // Drop the verification session even if the proposed password fails validation.
-            c.execute("delete from pp_session where hash=$1", &[&auth::sha(&token)])?;
+            let Login::Verified = auth::login(&mut c, &u.username, j["old"].as_str().unwrap_or(""), &r.ip, auth::Purpose::ChangePassword)? else { return deny(400, "The current password isn't right") };
             if j["old"] == j["new"] { return deny(400, "Choose a password you haven't just used") }
             let h = auth::hash_password(&u.username, j["new"].as_str().unwrap_or(""))?;
             c.execute("update pp_user set password=$2, must_change=false where username=$1", &[&u.username, &h])?;
@@ -299,12 +297,20 @@ fn sign_in(app: &App, r: &Req) -> Result<Resp> {
     if !r.header("content-type").starts_with("application/json") { return deny(415, "Send JSON") }
     let j = r.json()?;
     let name = j["username"].as_str().unwrap_or("").trim().to_string();
-    match auth::login(&mut app.pool.get()?, &name, j["password"].as_str().unwrap_or(""), &r.ip)? {
-        Login::Ok { token, csrf, user } => {
+    // Setting up an authenticator by choice needs the person's own session as well as the password, so a stolen password alone can't claim the account
+    if j["enroll"] == true {
+        let mine = match cookie(r) { Some(t) => auth::session(&mut app.pool.get()?, &t)?.is_some_and(|(u, _)| u.username.eq_ignore_ascii_case(&name)), None => false };
+        if !mine { return deny(403, "Sign in first, then set up the authenticator from your account menu") }
+    }
+    match auth::login(&mut app.pool.get()?, &name, j["password"].as_str().unwrap_or(""), &r.ip, auth::Purpose::Browser(&j))? {
+        Login::Challenge(body) => return Ok(Resp::json(body).code(202)),
+        Login::Verified => unreachable!(),
+        Login::Ok { token, csrf, user, recovery } => {
             app.log.audit(&name, &r.ip, "sign-in", "");
             let sec = if app.cfg.get("server.url").starts_with("https") { "; Secure" } else { "" };
-            Ok(Resp::json(json!({ "user": user, "csrf": csrf })).with("set-cookie", format!("papillon_session={token}; Path=/suite; HttpOnly; SameSite=Lax{sec}")))
+            Ok(Resp::json(json!({ "user": user, "csrf": csrf, "recovery": recovery })).with("set-cookie", format!("papillon_session={token}; Path=/suite; HttpOnly; SameSite=Lax{sec}")))
         }
+        Login::Wrong if j["code"].is_string() => { app.log.audit(&name, &r.ip, "sign-in-failed", ""); deny(401, "Check your credentials and enter a fresh code") }
         Login::Wrong => { app.log.audit(&name, &r.ip, "sign-in-failed", ""); deny(401, "That username and password don't match") }
         Login::Locked => { app.log.audit(&name, &r.ip, "sign-in-locked", ""); deny(429, format!("Too many failed attempts. Wait {} minutes, or ask an administrator to reset the password", auth::policy().lockout_minutes)) }
         Login::Elsewhere(idp) => deny(401, format!("Sign in with {idp} instead")),
@@ -410,7 +416,7 @@ fn web_api(app: &App, r: &Req, path: &str) -> Result<Resp> {
     let basic = r.header("authorization").strip_prefix("Basic ").and_then(|b| { use base64::Engine; base64::engine::general_purpose::STANDARD.decode(b).ok() }).and_then(|b| String::from_utf8(b).ok());
     let u = if let Some((n, p)) = basic.as_deref().and_then(|b| b.split_once(':')) {
         let mut c = app.pool.get()?;
-        match auth::login(&mut c, n, p, &r.ip)? { Login::Ok { token, user, .. } => { c.execute("delete from pp_session where hash=$1", &[&auth::sha(&token)])?; user } Login::Wrong => return deny(401, "That username and password don't match"), Login::Locked => return deny(429, "Too many failed attempts. Try again later"), Login::Elsewhere(_) => return deny(401, "This account signs in through single sign-on. Use an API key to call this") }
+        match auth::login(&mut c, n, p, &r.ip, auth::Purpose::Basic)? { Login::Challenge(_) | Login::Verified => return deny(401, "Use an API key for two-step accounts"), Login::Ok { token, user, .. } => { c.execute("delete from pp_session where hash=$1", &[&auth::sha(&token)])?; user } Login::Wrong => return deny(401, "That username and password don't match"), Login::Locked => return deny(429, "Too many failed attempts. Try again later"), Login::Elsewhere(_) => return deny(401, "This account signs in through single sign-on. Use an API key to call this") }
     } else {
         match who(app, r)? { Some((u, None)) => u, Some((u, Some(t))) => { if r.method != Method::GET && r.header("x-csrf") != t { return deny(401, "Use an API key to call this") } u } None => return deny(401, "Send an API key in the appian-api-key header") }
     };

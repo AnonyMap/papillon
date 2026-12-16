@@ -107,6 +107,7 @@ pub struct QueryResult { pub rows: Vec<Value>, pub total: i64, pub start: i64, p
 
 /// Everything the engine needs from the platform around it.
 pub trait Host {
+    fn rule_time(&self, _id: &str, _elapsed: std::time::Duration) {}
     fn calendar(&self) -> Result<Arc<crate::calendar::Calendar>> { Ok(Arc::new(Default::default())) }
     fn rule_by_id(&self, _id: &str) -> Option<Arc<RuleDef>> { None }
     fn rule_by_name(&self, _name: &str) -> Option<Arc<RuleDef>> { None }
@@ -404,6 +405,15 @@ impl<'h> Ctx<'h> {
         self.apply(&f, vals, env)
     }
 
+    fn rule_body(&self, id: &str, body: &Arc<Expr>, env: &Env) -> Result<Value> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let start = std::time::Instant::now();
+        let value = self.eval(body, env);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.host.rule_time(id, start.elapsed());
+        value
+    }
+
     fn call_rule_expr(&self, r: &Arc<RuleDef>, args: &[Arg], env: &Env, id: u32) -> Result<Value> {
         let inner = env.isolated(&format!("{id}"));
         for (p, t) in &r.params { let _ = t; inner.set("ri", p, Value::Null); }
@@ -424,7 +434,7 @@ impl<'h> Ctx<'h> {
         match &r.body {
             Body::Const(v) => Ok(v.clone()),
             Body::Native => self.host.native(r, &native, self.saving.get()),
-            Body::Expr(b) => self.eval(b, &inner).map_err(|x| ExprError { message: if x.message.contains(" [in ") { x.message } else { format!("{} [in {}]", x.message, r.name) }, span: Some((0, 0)) }).map_err(|mut x| { x.span = None; x }),
+            Body::Expr(b) => self.rule_body(&r.uuid, b, &inner).map_err(|x| ExprError { message: if x.message.contains(" [in ") { x.message } else { format!("{} [in {}]", x.message, r.name) }, span: Some((0, 0)) }).map_err(|mut x| { x.span = None; x }),
         }
     }
 
@@ -442,7 +452,7 @@ impl<'h> Ctx<'h> {
                     native.insert(p.clone(), v.clone());
                     inner.set("ri", p, v);
                 }
-                match &r.body { Body::Const(v) => Ok(v.clone()), Body::Native => self.host.native(&r, &native, self.saving.get()), Body::Expr(b) => self.eval(b, &inner) }
+                match &r.body { Body::Const(v) => Ok(v.clone()), Body::Native => self.host.native(&r, &native, self.saving.get()), Body::Expr(b) => self.rule_body(&r.uuid, b, &inner) }
             }
             Closure::Builtin(n) => {
                 let a: Vec<Arg> = args.into_iter().map(|v| Arg { name: None, value: lit(v) }).collect();

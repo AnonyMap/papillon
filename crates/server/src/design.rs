@@ -308,7 +308,7 @@ fn monitor(h: &PHost, app: Option<&str>) -> Result<J> {
         let (n, size) = match &t { Some(t) => h.c.borrow_mut().query_opt("select coalesce(s.n_live_tup,0), pg_total_relation_size(c.oid) from pg_class c join pg_namespace n on n.oid=c.relnamespace and n.nspname='appdata' left join pg_stat_all_tables s on s.relid=c.oid where c.relname=$1", &[t])?.map_or((None, None), |r| (Some(r.get::<_, i64>(0)), Some(r.get::<_, i64>(1)))), None => (None, None) };
         let mut j = card(o); j["table"] = json!(t); j["rows"] = json!(n); j["bytes"] = json!(size); recs.push(j);
     }
-    Ok(json!({ "processes": runs, "models": models, "records": recs }))
+    Ok(json!({ "processes": runs, "models": models, "records": recs, "timings": crate::timings::report(&objs) }))
 }
 /// Design guidance: what would break, what is risky, and what is untidy.
 fn health(h: &PHost, app: Option<&str>, one: Option<&str>) -> Result<J> {

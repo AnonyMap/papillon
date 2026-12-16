@@ -13,10 +13,7 @@ Order within a section is roughly by value.
 
 ## Operations
 
-- [ ] TLS to PostgreSQL
 - [ ] SAML single sign-on. OpenID Connect and LDAP work
-- [ ] Two-step verification for Papillon's own passwords. People who sign in through a provider get whatever it asks for
-- [ ] A trusted certificate authority for LDAP and OpenID providers with private certificates
 - [ ] Database scripts, plug-ins and admin console settings in deployments
 - [ ] Comparing two environments, and deploying straight from one to another
 - [ ] Run on a production Kubernetes cluster with a real ingress (tested on a local kind cluster so far), then a Helm chart or operator
@@ -43,9 +40,8 @@ Order within a section is roughly by value.
 
 - [ ] Additional named business calendars. The default calendar supports one daily schedule in GMT
 - [ ] The remaining smart services: editing users, PDF and Word generation, and more. Plug-in steps can have a stand-in
-- [ ] Join settings on OR gateways, and on steps with several incoming flows
 - [ ] Choosing whom each step runs as. Steps run with the rights of whoever moves the process on, and after a timer, of the person who started it
-- [ ] Message events and rule events
+- [ ] Message start events, advanced message filters and rule events
 
 ## Interfaces
 
@@ -63,7 +59,6 @@ Order within a section is roughly by value.
 - [ ] The query editor reads back a query already written, and builds a!queryEntity and aggregations too. Today it writes new a!queryRecordType calls
 - [ ] Integration bodies in several parts, and sign-in with OAuth
 - [ ] More design guidance: slow expressions beyond queries in loops
-- [ ] Response times and performance charts under Monitor
 - [ ] Appian's plug-ins view. It is greyed out under New
 - [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian export compatibility, reCAPTCHA and visitor uploads are still missing.
 - [ ] News: record tags, @mentions, and posts by people rather than processes

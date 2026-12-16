@@ -122,6 +122,8 @@ def main():
         r = n.configure(); check(f"{n.home.name}: configure", r.returncode == 0, r.stderr)
     eq("passwords are only readable by their owner", oct((a.home / "conf/passwords.properties").stat().st_mode & 0o777), "0o600")
     r = a.cli("doctor", PAPILLON_DB_PASSWORD="wrong"); check("doctor explains a wrong password", r.returncode and "password" in (r.stdout + r.stderr).lower(), r)
+    r = a.cli("doctor", PAPILLON_DB_TLS="require")
+    check("required TLS refuses a plaintext database", r.returncode and "PostgreSQL at" in r.stdout, r.stdout)
     r = a.cli("start"); check("node a starts", r.returncode == 0, r)
     assert sql("""insert into pp_setting values ('branding','{"logo":"data:image/png;base64,iVBORw0KGgo="}')""")
     r = b.cli("start"); check("node b joins", r.returncode == 0, r)
@@ -308,6 +310,38 @@ def main():
     eq("another account keeps its own lock", locked("ana"), True)
     eq("unrelated addresses stay unchanged", sql_one("select count(*) from pp_login where ip='192.0.2.1' and not address_cleared"), "1")
     assert adm("POST", "/suite/api/admin/users/ana/unlock")[0] == 200
+    import base64, hmac
+    policy = "/suite/api/admin/two-step"
+    eq("designers cannot set two-step policy", dee("PUT", policy, [])[0], 403)
+    eq("require an authenticator for users", adm("PUT", policy, ["user"])[0], 200)
+    eq("a session without a code stops working once it's required", zed("GET", "/suite/api/me")[0], 401)
+    credentials = {"username":"zed", "password":passwords["zed"]}
+    def otp(**extra): return Client(b)("POST", "/suite/api/login", {**credentials, **extra})
+    status, body, headers = Client(a).raw("POST", "/suite/api/login", credentials)
+    check("enrollment without a session", status == 202 and not headers.get("set-cookie") and json.loads(body)["qr"])
+    seed = base64.b32decode(json.loads(body)["seed"])
+    def digits(step):
+        mac = hmac.digest(seed, step.to_bytes(8, "big"), "sha1")
+        i = mac[-1] & 15
+        return "%06d" % ((int.from_bytes(mac[i:i+4], "big") & 0x7fffffff) % 1000000)
+    eq("wrong code", otp(code="wrong")[0], 401)
+    now = int(time.time())//30
+    status, enrolled = otp(code=digits(now-1))
+    check("confirm on another node", status == 200 and len(enrolled["recovery"]) == 8, status)
+    eq("enrollment invalidates earlier sessions", zed("GET", "/suite/api/me")[0], 401)
+    basic = "Basic " + base64.b64encode(("zed:" + passwords["zed"]).encode()).decode()
+    eq("Basic cannot skip two-step", Client(a).raw("GET", "/suite/webapi/equipment-requests", authorization=basic)[0], 401)
+    eq("remove requirement", adm("PUT", policy, [])[0], 200)
+    eq("setting one up by choice needs the person's session, not just the password", Client(a)("POST", "/suite/api/login", {**credentials, "enroll": True})[0], 403)
+    eq("enrolled user still needs a code", otp(), (202, {"challenge":True}))
+    eq("normal code", otp(code=digits(now))[0], 200)
+    eq("reject replay", otp(code=digits(now))[0], 401)
+    backup = enrolled["recovery"][0]
+    eq("recovery code", otp(code=backup)[0], 200)
+    eq("used recovery code", otp(code=backup)[0], 401)
+    eq("admin resets two-step", adm("POST", "/suite/api/admin/users/zed/reset-two-step")[0], 200)
+    zed = Client(b, "zed", passwords["zed"])
+    eq("reset restores password access", zed.status, 200)
     for node, secure in ((a, False), (prod, True)):
         c, _, login = Client(node).raw("POST", "/suite/api/login", {"username":"admin", "password":"first console pw 1"})
         eq("password sign-in issues a session", c, 200)
@@ -505,6 +539,10 @@ def main():
     eq("only owner or admin may edit tag", dee("PUT", f"{S}tags/{tag}", {"name": "Changed", "color": "#123456"})[0], 403)
     c, r = dee("POST", S + "tags", {"name": "Review", "color": "#123456"}); check("a tag is created", c == 200, r); tg = r.get("id"); eq("a made-up colour is refused", dee("POST", S + "tags", {"name": "Bad", "color": "red;x"})[0], 400); eq("it goes on an object", dee("POST", f"{S}tags/{tg}/objects", {"uuids": [form]})[0], 200); check("and shows in the list", tg in next(x for x in dee("GET", S + "objects")[1] if x["uuid"] == form)["tags"]); check("but not on objects someone can't edit", dee("POST", f"{S}tags/{tg}/objects", {"uuids": [wsite]})[0] in (403, 404)); eq("a tag in use stays", dee("DELETE", f"{S}tags/{tg}")[0], 403); eq("built-in tags stay", adm("DELETE", S + "tags/deprecated")[0], 400)
     c, r = adm("GET", f"{S}apps/{ws}/explore"); check("the overview counts what is there", c == 200 and [x["name"] for x in r["cards"] if x["kind"] == "site"] == ["WS Site"] and len(r["groups"]) == 2, r)
+    times = adm("GET", S + "monitor")[1]["timings"]
+    check("bounded route and expression timings", len(times["hours"]) == 6 and times["routes"] and times["rules"] and all("?" not in x["name"] for x in times["routes"]))
+    for rows in (times["routes"], times["rules"]):
+        check("rank by average", all(x["calls"] > 0 and x["max"] >= x["mean"] for x in rows) and rows == sorted(rows, key=lambda x: -x["mean"]))
     c, r = adm("GET", S + "monitor"); check("monitoring lists processes, models and tables", c == 200 and r["processes"] and r["models"] and any(x["table"] == "eq_request" for x in r["records"]), str(r)[:300]); c, r = adm("GET", f"{S}health?app={app}"); check("guidance names rules without tests", c == 200 and any(x["group"] == "Tests" for x in r["findings"]), str(r)[:300])
     c, r = adm("POST", S + "objects", {"kind": "rule", "name": "EQ_lookupEach", "app": app, "params": [{"name": "ids", "type": "Number (Integer)"}, {"name": "spare", "type": "Text"}],
         "expression": 'a!localVariables(local!unused: 1, local!rows: a!forEach(ri!ids, a!queryRecordType(recordType: "EQ Request", fields: {}, pagingInfo: a!pagingInfo(1, 1)).data), local!rows)'}); assert c == 200, r
@@ -705,6 +743,38 @@ def main():
     def started(model_id, inputs):
         c, r = adm("POST", f"{S}objects/{model_id}/start", {"inputs": inputs}); assert c == 200, r
         return adm("GET", f"{S}process/{r['id']}")[1]
+    section("Incoming flows")
+    for mode in ("all", "first", "each"):
+        flow = model("JOIN " + mode, [], [
+            step(0, "core.0", "Start", [1,2]), step(1, "internal.16", "Left", [3]), step(2, "internal.16", "Right", [3]),
+            step(3, "core.3", "Join", [4], join=mode, defaultTo=4), step(4, "core.1", "End", [])])
+        run = started(flow,{})
+        eq("OR join " + mode, (run["status"],run["state"]["done"].get("4")), ("completed",2 if mode == "each" else 1))
+
+    section("Message events")
+    receiver = model("MSG Wait", [("ticket","Text"), ("answer","Text")], [
+        step(0,"core.0","Start",[1]), step(1,"papillon.receive-message","Wait",[2],
+            params=[P_("Correlation","pv!ticket")], outputs=[{"target":"answer","expr":"ac!Body"}]), step(2,"core.1","End",[])])
+    sender = model("MSG Send", [("count","Integer")], [
+        step(0,"core.0","Start",[1]), step(1,"papillon.send-message","Send",[2],
+            params=[P_("ProcessModel",json.dumps(receiver)),P_("Correlation",'"A"'),P_("Body",'"from process"')],
+            outputs=[{"target":"count","expr":"ac!Matched"}]), step(2,"core.1","End",[])])
+    eq("no early delivery", started(sender,{})["variables"]["count"], 0)
+    def listen(ticket):
+        c, x = adm("POST", f"{S}objects/{receiver}/start", {"inputs":{"ticket":{"expr":json.dumps(ticket)}}})
+        assert c == 200, x
+        return lambda: adm("GET", f"{S}process/{x['id']}")[1]
+    first, other, last = listen("A"), listen("B"), listen("A")
+    eq("two matching listeners", started(sender,{})["variables"]["count"], 2)
+    check("broadcast to active matches", until(lambda: first()["status"] == last()["status"] == "completed"))
+    eq("message output", first()["variables"]["answer"], "from process")
+    eq("different correlation still waiting", other()["status"], "active")
+    expression = f'a!sendMessage(processModel: "{receiver}", correlation: "B", body: http!request.body, onSuccess: a!httpResponse(statusCode: 200, body: tostring(fv!matched)))'
+    c, x = adm("POST", S+"objects", {"kind":"webApi", "app":app, "name":"MSG_Reply", "url":"msg-reply", "method":"POST", "expression":expression})
+    assert c == 200, x
+    eq("Web API queues reply", adm.raw("POST","/suite/webapi/msg-reply",b"from API")[:2], (200,b"1"))
+    check("reply resumes the process", until(lambda: other()["variables"]["answer"] == "from API"))
+    eq("completed listeners do not receive again", adm.raw("POST","/suite/webapi/msg-reply",b"again")[:2], (200,b"0"))
     section("Upgrade running processes")
     flow = model("REV Waiting", [("result", "Text")], [step(0, "core.0", "Start", [1]),
         step(1, "internal.17", "Review revision", [2], assignees=[{"kind": "user", "value": "ben"}]), step(2, "core.1", "End", [])])

@@ -149,3 +149,9 @@ create table if not exists pp_mailbox (
   model text not null, run_as text not null, enabled boolean not null, revision bigint not null default 1,
   due timestamptz not null default now(), checked timestamptz, error text, validity bigint, last_uid bigint not null default 0,
   unique(host,port,username));
+alter table pp_user add column if not exists otp bytea;
+alter table pp_user add column if not exists otp_pending bytea;
+alter table pp_user add column if not exists otp_until timestamptz;
+alter table pp_user add column if not exists otp_codes jsonb not null default '[]';
+alter table pp_user add column if not exists otp_last bigint not null default 0;
+create unique index if not exists pp_message_delivery on pp_job ((payload->>'process'),(payload->>'token')) where kind='message';

@@ -62,10 +62,12 @@ pub fn load(c: &mut Conn, name: &str) -> Result<Option<User>> {
     Ok(Some(User { name: if full.is_empty() { username.clone() } else { full }, username, role: r.get(3), must_change: r.get(4), locale: r.get(5), groups }))
 }
 
-pub enum Login { Ok { token: String, csrf: String, user: User }, Wrong, Locked, Elsewhere(String) }
+pub enum Login { Ok { token: String, csrf: String, user: User, recovery: Vec<String> }, Challenge(J), Verified, Wrong, Locked, Elsewhere(String) }
 /// Checks a username and password: against Papillon's own passwords, or against the directory
 /// that this person signs in with. A successful check starts a session.
-pub fn login(c: &mut Conn, name: &str, pw: &str, ip: &str) -> Result<Login> {
+#[derive(Clone, Copy)]
+pub enum Purpose<'a> { Browser(&'a J), Basic, ChangePassword }
+pub fn login(c: &mut Conn, name: &str, pw: &str, ip: &str, purpose: Purpose) -> Result<Login> {
     let p = policy();
     let locks = c.query_one("select account,address from pp_login_locks($1,$2,$3,$4)", &[&name, &ip, &p.lockout_minutes, &p.max_failures])?;
     if locks.get(1) {
@@ -78,8 +80,25 @@ pub fn login(c: &mut Conn, name: &str, pw: &str, ip: &str) -> Result<Login> {
         return Ok(Login::Locked)
     }
     if locks.get(0) { return Ok(Login::Locked) }
+    #[allow(unused_mut)]
+    let mut recovery = Vec::new();
     let ok = match crate::sso::password(c, name, pw)? {
-        crate::sso::Pass::Local => { let row = c.query_opt("select password from pp_user where lower(username)=lower($1) and active", &[&name])?; verify(pw, row.as_ref().and_then(|r| r.get::<_, Option<String>>(0)).as_deref()) }
+        crate::sso::Pass::Local => {
+            let hash = c.query_opt("select password from pp_user where lower(username)=lower($1) and active", &[&name])?.and_then(|r| r.get::<_, Option<String>>(0));
+            #[allow(unused_mut)]
+            let mut valid = verify(pw, hash.as_deref());
+            #[cfg(not(target_arch = "wasm32"))]
+            if valid && !matches!(purpose, Purpose::ChangePassword) {
+                match crate::totp::check(c, name, hash.unwrap(), purpose, &mut recovery)? {
+                    Some(Login::Wrong) => valid = false,
+                    Some(challenge) => return Ok(challenge),
+                    None => (),
+                }
+            }
+            valid
+        }
+        crate::sso::Pass::Checked(true) if matches!(purpose, Purpose::Browser(j) if j["enroll"] == true) =>
+            return Ok(Login::Elsewhere("your directory and manage verification there".into())),
         crate::sso::Pass::Checked(ok) => ok,
         // Not a failed attempt: the password was never checked
         crate::sso::Pass::Elsewhere(idp) => return Ok(Login::Elsewhere(idp)),
@@ -87,9 +106,10 @@ pub fn login(c: &mut Conn, name: &str, pw: &str, ip: &str) -> Result<Login> {
     c.execute("insert into pp_login(username,ip,ok) values ($1,$2,$3)", &[&name, &ip, &ok])?;
     if !ok { return Ok(Login::Wrong) }
     c.execute("delete from pp_login where lower(username)=lower($1) and not ok", &[&name])?;
+    if matches!(purpose, Purpose::ChangePassword) { return Ok(Login::Verified) }
     let Some(user) = load(c, name)? else { return Ok(Login::Wrong) };
     let (token, csrf) = start(c, &user, None)?;
-    Ok(Login::Ok { token, csrf, user })
+    Ok(Login::Ok { token, csrf, user, recovery })
 }
 /// Starts a session. `idp` is the provider and ID token to sign out of with it, if any.
 pub fn start(c: &mut Conn, user: &User, idp: Option<(&str, &str)>) -> Result<(String, String)> {
@@ -100,7 +120,7 @@ pub fn start(c: &mut Conn, user: &User, idp: Option<(&str, &str)>) -> Result<(St
 /// The person a session belongs to, unless it has expired or sat unused too long.
 pub fn session(c: &mut Conn, token: &str) -> Result<Option<(User, String)>> {
     let p = policy();
-    let Some(r) = c.query_opt("select s.username, s.csrf, s.seen < now() - interval '30 seconds' from pp_session s join pp_user u on lower(u.username)=lower(s.username) where s.hash=$1 and s.expires > now() and s.seen > now() - make_interval(mins => case when u.role='admin' then $2::int else $3::int end)", &[&sha(token), &p.admin_idle, &p.idle])? else { return Ok(None) };
+    let Some(r) = c.query_opt("select s.username, s.csrf, s.seen < now() - interval '30 seconds' from pp_session s join pp_user u on lower(u.username)=lower(s.username) where s.hash=$1 and s.expires > now() and not (u.otp is null and u.password is not null and exists (select from pp_setting where key='two-step' and value ? u.role)) and s.seen > now() - make_interval(mins => case when u.role='admin' then $2::int else $3::int end)", &[&sha(token), &p.admin_idle, &p.idle])? else { return Ok(None) };
     if r.get(2) { c.execute("update pp_session set seen=now() where hash=$1", &[&sha(token)])?; }
     let csrf: String = r.get(1);
     Ok(load(c, r.get(0))?.map(|u| (u, csrf)))
