@@ -1,10 +1,29 @@
+# dev follows main; test and prod follow release/test and release/prod, so a chart change reaches
+# them only when someone merges it into their branch
+---
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: GitRepository
-metadata: { name: papillon, namespace: flux-system }
+metadata: { name: papillon-dev, namespace: flux-system }
 spec:
   interval: 5m
   url: https://git.example.org/platform/papillon.git
   ref: { branch: main }
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata: { name: papillon-test, namespace: flux-system }
+spec:
+  interval: 5m
+  url: https://git.example.org/platform/papillon.git
+  ref: { branch: release/test }
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata: { name: papillon-prod, namespace: flux-system }
+spec:
+  interval: 5m
+  url: https://git.example.org/platform/papillon.git
+  ref: { branch: release/prod }
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -13,12 +32,13 @@ spec:
   interval: 5m
   timeout: 10m
   targetNamespace: papillon-dev
+  install: { createNamespace: true }
   storageNamespace: papillon-dev
   releaseName: papillon-dev
   chart:
     spec:
       chart: ./deploy/helm/papillon
-      sourceRef: { kind: GitRepository, name: papillon }
+      sourceRef: { kind: GitRepository, name: papillon-dev }
       reconcileStrategy: Revision
       valuesFiles:
         - deploy/helm/papillon/values.yaml
@@ -32,12 +52,13 @@ spec:
   interval: 5m
   timeout: 10m
   targetNamespace: papillon-test
+  install: { createNamespace: true }
   storageNamespace: papillon-test
   releaseName: papillon-test
   chart:
     spec:
       chart: ./deploy/helm/papillon
-      sourceRef: { kind: GitRepository, name: papillon }
+      sourceRef: { kind: GitRepository, name: papillon-test }
       reconcileStrategy: Revision
       valuesFiles:
         - deploy/helm/papillon/values.yaml
@@ -51,12 +72,13 @@ spec:
   interval: 5m
   timeout: 10m
   targetNamespace: papillon-prod
+  install: { createNamespace: true }
   storageNamespace: papillon-prod
   releaseName: papillon-prod
   chart:
     spec:
       chart: ./deploy/helm/papillon
-      sourceRef: { kind: GitRepository, name: papillon }
+      sourceRef: { kind: GitRepository, name: papillon-prod }
       reconcileStrategy: Revision
       valuesFiles:
         - deploy/helm/papillon/values.yaml

@@ -105,7 +105,9 @@ networkPolicy:
 Provide a TLS Secret in the same namespace or enable the cert-manager
 annotation with your issuer. Configure HTTPS redirect at the edge. Only
 `/suite` and its subpaths are published. `trustedProxy: auto` (the default) trusts forwarding headers when the
-chart's ingress is on, since its NetworkPolicy lets only the ingress reach
+chart's ingress or Istio gateway is on and `networkPolicy.ingressCIDR` is
+not set (clients in that range could reach the pods directly and forge the
+header), since its NetworkPolicy lets only the ingress reach
 the pods. Without that, every client shares the ingress's address, and failed
 sign-ins from anyone lock out password sign-in for everyone. With another
 gateway, set `true` only when all callers are trusted proxies that sanitize
@@ -319,9 +321,17 @@ istio:
 The VirtualService replaces Ingress and routes only /suite and its subpaths.
 Automatic proxy trust includes this gateway. NetworkPolicy allows its
 namespace. STRICT mTLS and AuthorizationPolicy require the gateway principal
-on web and leave engine closed. With ServiceMonitor enabled, mesh clients
-in the monitoring namespace can also GET /metrics on both roles. Account for
-mesh control plane traffic in any egress allowlist. Check other ALLOW
+on web and leave engine closed. With ServiceMonitor enabled, Prometheus
+in the monitoring namespace can also GET /metrics on both roles, but only
+from inside the mesh: STRICT mTLS resets a Prometheus without a sidecar.
+When any egress rule is on, the chart also allows the sidecars to reach
+istiod (`istio-system`, ports 15012 and 15017).
+
+Papillon takes the client's address from the last X-Forwarded-For entry,
+which the gateway adds. Give the gateway's Service
+`externalTrafficPolicy: Local` (or proxy protocol from the load balancer), so
+that entry is the client and not a node or the load balancer. Otherwise
+everyone shares one address, and failed sign-ins lock everyone out. Check other ALLOW
 policies and test that direct callers cannot reach the app.
 
 The chart uses non-root pods, read-only container roots, dropped capabilities,
@@ -332,8 +342,9 @@ requirements, before rollout.
 
 ## GitOps image promotion
 
-Choose **one** controller for a fresh installation. Both examples follow
-main in a single repository containing this chart, the three environment
+Choose **one** controller for a fresh installation. In both examples dev
+follows main, and test and prod follow the branches release/test and
+release/prod of a single repository containing this chart, the three environment
 files and [image pins](../deploy/gitops/images). Each creates a separate
 release named papillon-dev, papillon-test or papillon-prod in the matching
 namespace. Use those names for Services, Deployments and rollback commands.
@@ -341,8 +352,9 @@ Keep manually installed releases separate.
 
 1. Fork the repository, replace the example Git URL, registry and all three
    placeholder digests, and configure the environment files for your sites.
-   Create namespaces, databases, Secrets, CA bundles and ingress prerequisites
-   first. Configure repository credentials in the controller.
+   Create the release/test and release/prod branches from main, and
+   databases, Secrets, CA bundles and ingress prerequisites first. Both
+   examples create the namespaces. Configure repository credentials in the controller.
 2. For Argo CD, provision an AppProject named papillon restricted to this
    repo, the three namespaces and the required namespaced kinds. Apply
    [argocd.yaml](../deploy/gitops/argocd.yaml) with kubectl. The ApplicationSet
@@ -354,9 +366,10 @@ Keep manually installed releases separate.
    `deploy/gitops/images/dev.yaml` in a pull request. After merge, check
    `kubectl -n argocd get applications` or `kubectl -n flux-system get helmreleases`,
    both role rollouts, the image IDs and a live workflow. Copy that same
-   digest into test.yaml and then prod.yaml in separate approved changes.
-   Shared chart edits affect every environment, so validate all three before
-   merge. This promotes the runtime image. Promote application objects separately.
+   digest into test.yaml on release/test, then prod.yaml on release/prod,
+   in separate approved changes. A chart change on main reaches test and
+   prod only when it's merged into their branches, so protect those
+   branches as you would production. This promotes the runtime image. Promote application objects separately.
 4. To revert a compatible image, revert the environment pin in Git. For
    database changes, follow the backup and rollback procedure above and
    suspend reconciliation during recovery.

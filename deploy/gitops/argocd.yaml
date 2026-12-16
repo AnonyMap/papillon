@@ -19,7 +19,9 @@ spec:
       project: papillon
       source:
         repoURL: https://git.example.org/platform/papillon.git
-        targetRevision: main
+        # dev follows main; test and prod follow their own branches, so a chart change reaches them only
+        # when someone merges it there, not when it lands on main
+        targetRevision: '{{ if eq .env "dev" }}main{{ else }}release/{{ .env }}{{ end }}'
         path: deploy/helm/papillon
         helm:
           valueFiles:
@@ -32,5 +34,6 @@ spec:
         automated:
           selfHeal: true
           prune: false
+        syncOptions: [CreateNamespace=true]
   syncPolicy:
     preserveResourcesOnDeletion: true

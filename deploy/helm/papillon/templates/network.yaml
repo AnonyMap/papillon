@@ -66,6 +66,11 @@ spec:
 {{- $dns := dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" "kube-system")) "podSelector" (dict "matchLabels" (dict "k8s-app" "kube-dns")) }}
 {{- $rules = append $rules (dict "to" (list $dns) "ports" (list (dict "protocol" "UDP" "port" 53) (dict "protocol" "TCP" "port" 53))) }}
 {{- end }}
+{{- if and $.Values.istio.enabled (or .allowDNS .databasePeer .egress) }}
+{{- /* Sidecars must reach istiod, or no pod ever becomes ready */}}
+{{- $istiod := dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" (default "istio-system" $.Values.istio.controlPlaneNamespace))) "podSelector" (dict "matchLabels" (dict "app" "istiod")) }}
+{{- $rules = append $rules (dict "to" (list $istiod) "ports" (list (dict "protocol" "TCP" "port" 15012) (dict "protocol" "TCP" "port" 15017))) }}
+{{- end }}
 {{- with .databasePeer }}
 {{- $rules = append $rules (dict "to" (list .) "ports" (list (dict "protocol" "TCP" "port" $.Values.database.port))) }}
 {{- end }}
