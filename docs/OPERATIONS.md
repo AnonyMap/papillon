@@ -33,7 +33,7 @@ A node is one `papillon` process. All state is in PostgreSQL, so any node can se
 
 PostgreSQL is the part to make highly available. Use a managed service or your usual replication. Version 17 is tested.
 
-**Failover.** Point `db.host` at an address that always reaches the primary, such as a managed service's endpoint or a virtual IP. Or list the primary and its standbys, separated by commas, such as `db.host=pg1.example.com,pg2.example.com`. Papillon then connects only to whichever accepts writes, and `papillon backup` does the same. After a failover, requests that were using the old primary fail, and the next ones reach the promoted standby, with no restart. `tests/failover.sh` stops a primary while requests arrive and promotes its streaming standby. In that test one request in about 25 failed during the switch, and every request succeeded afterwards.
+**Failover.** Point `db.host` at an address that always reaches the primary, such as a managed service's endpoint or a virtual IP. Or list the primary and its standbys, separated by commas, such as `db.host=pg1.example.com,pg2.example.com`. Papillon then connects only to whichever accepts writes, and `papillon backup` does the same. After a failover, requests that were using the old primary fail, and the next ones reach the promoted standby, with no restart. `tests/failover.sh` stops a primary while requests arrive and promotes its streaming standby. In that test one request in about 25 failed during the switch, and every request succeeded afterwards. **Fence the old primary before promoting a standby**: stop it and keep it from starting again, or cut it off. If two servers accept writes, Papillon uses the first one listed that does, and writes split between them.
 
 ## Install
 

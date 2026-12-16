@@ -147,7 +147,11 @@ node and reciprocal replication rules. These plays assume exactly one primary
    replication lag before accepting promotion. A standby behind the 1 GiB WAL
    retention floor may need reseeding.
 2. With the original inventory run `"${play[@]}" failover.yml -e fenced_primary=db1`.
-   The argument confirms fencing. The play waits for received WAL, promotes
+   The argument confirms fencing. The play also stops, disables and masks
+   db1's database when db1 still answers, and refuses to promote while any app
+   node or the standby can still reach db1's port 5432. Papillon lists both
+   databases and uses the first that accepts writes, so a db1 back as a writer
+   would split writes. It then waits for received WAL, promotes
    db2, checks writability and probes every app and proxy. In-flight requests
    can fail. Verify a write via the VIP. If probes fail, inspect db2 before
    retrying anything. Never bring db1 back as a writer.
@@ -155,7 +159,10 @@ node and reciprocal replication rules. These plays assume exactly one primary
    so backups target db2. Keep db1 isolated from clients, allow management
    access and outbound replication to db2 and keep its old service stopped.
    Run `"${play[@]}" rejoin.yml -e rejoin_host=db1`. Reserve room for two copies.
-   The play disables the old service, moves the old cluster to
+   The play refuses a target whose database is running, or whose
+   `pg_controldata` shows another cluster or a timeline not older than the
+   new primary's, so a swapped inventory can't point it at the live primary.
+   It disables the old service, moves the old cluster to
    `/var/lib/postgresql/papillon.previous` and takes a fresh base backup.
    Keep fencing on failure and inspect any partial seed. After streaming is
    verified, lift isolation, reconcile divergent data and archive the previous
@@ -210,9 +217,13 @@ collections. It does not include a distribution mirror or controller runtime.
 | All EL9 | firewalld, python3-firewall, policycoreutils-python-utils, python3-libselinux, python3-libsemanage |
 
 ```bash
-tar -xzf /media/release.tar.gz
-cd papillon-offline
-sha256sum -c SHA256SUMS
+# The digest printed when the bundle was made, received through a separate, trusted channel
+echo "<sha256>  /media/release.tar.gz" | sha256sum -c -
+dir=$(mktemp -d) && tar -xzf /media/release.tar.gz -C "$dir" --no-same-owner
+cd "$dir/papillon-offline"
+sha256sum -c --strict SHA256SUMS
+# Refuse files that SHA256SUMS doesn't list: they would be used too, such as an ansible.cfg
+[ "$(find . -type f ! -path ./SHA256SUMS | wc -l)" = "$(wc -l < SHA256SUMS)" ]
 export ANSIBLE_COLLECTIONS_PATH="$PWD/collections"
 export ANSIBLE_COLLECTIONS_SCAN_SYS_PATH=false
 cd deploy/ansible
