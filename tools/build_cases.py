@@ -38,6 +38,7 @@ MANAGERS = group("CM Managers", "Case managers. Each manager group below owns so
 WORKERS = group("CM Workers", "Case workers. Each team below handles the cases routed to it")
 REQUESTERS = group("CM Requesters", "People who open cases for themselves and follow them")
 MAIL = group("CM Email Intake", "The Papillon account a mailbox uses to open cases from email. Give it no other rights")
+PUBLIC = group("CM Public Requests", "The service account of the public request portal. Give it no other rights")
 FACILITIES = group("CM Facilities", "Manage the Buildings category", MANAGERS)
 IT_MANAGERS = group("CM IT Managers", "Manage the Technology category", MANAGERS)
 TEAMS = {n: group(n, d, WORKERS) for n, d in [("CM Maintenance", "Repairs anywhere"), ("CM North Team", "Repairs in the north buildings"),
@@ -53,7 +54,7 @@ CATEGORY = record("Category", "Categories", "category", "A group of case types o
 CTYPE = record("Case Type", "Case Types", "case_type", "A kind of case: its fields, workflow and routing", [
     ("name", "Name", "Text"), ("categoryId", "Category ID", "Integer"), ("prefix", "Number prefix", "Text"),
     ("defaultTeam", "Default team", "Group"), ("businessDays", "Business days", "Boolean"), ("active", "Open for new cases", "Boolean"),
-    ("description", "Description", "Text")])
+    ("description", "Description", "Text"), ("public", "Offered on the public request form", "Boolean")])
 FIELD = record("Field", "Fields", "field", "A question asked when a case is opened: for all cases, a category, or one type", [
     ("label", "Label", "Text"), ("scope", "Scope", "Text"), ("categoryId", "Category ID", "Integer"), ("caseTypeId", "Case type ID", "Integer"),
     ("dataType", "Data type", "Text"), ("required", "Required", "Boolean"), ("choices", "Choices", "Text"), ("position", "Order", "Integer")])
@@ -986,6 +987,69 @@ EMAIL = model("CM Case From Email", "Opens a case from an email. Point a mailbox
     end(1, "Opened", 620, 60)],
     process_name='="Email: " & pv!subject')
 
+# Anyone with the portal's address can ask for a case of a type offered there. The visitor has no account:
+# the portal's account is the requester, and the team answers by email
+PORTAL_PM = model("CM Case From Portal", "Opens a case from the public request portal", [
+    pv("name", "Text", True), pv("email", "Text", True), pv("typeId", "Integer", True), pv("title", "Text", True), pv("details", "Text", True),
+    pv("ok", "Boolean")], [
+    start(),
+    # Check again here: the form's choices are only what the visitor was shown
+    script(2, "Check the request", 200, 100, [(3, "")], [("ok", f"""a!localVariables(
+  local!type: index({q("Case Type", [("id", "=", "pv!typeId")])}.data, 1, null),
+  and(
+    a!isNotNullOrEmpty(local!type),
+    a!defaultValue(local!type.active, false),
+    a!defaultValue(local!type.public, false),
+    len(trim(a!defaultValue(pv!name, ""))) > 0,
+    len(trim(a!defaultValue(pv!title, ""))) > 0,
+    regexmatch("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", trim(a!defaultValue(pv!email, "")))
+  )
+)""")]),
+    gateway(3, "Can it be opened?", 340, 100, 4, 5, "pv!ok"),
+    sub(4, "Create the case", 480, 60, [(1, "")], CREATE, [("typeId", "pv!typeId"), ("title", "left(trim(pv!title), 200)"), ("priority", '"Normal"'), ("requester", "null"), ("openedBy", "pp!initiator"),
+        ("fieldIds", "{}"), ("values", "{}"), ("documents", "{}"),
+        ("description", '"From the public request form: " & left(trim(pv!name), 100) & " <" & left(trim(pv!email), 200) & ">" & char(10) & char(10) & left(a!defaultValue(pv!details, ""), 20000)')]),
+    end(5, "Not opened", 480, 160),
+    end(1, "Opened", 620, 60)],
+    process_name='="Public request: " & left(pv!title, 80)')
+PUBLIC_FORM = rule("CM_PublicRequest", f"""a!localVariables(
+  local!types: {q("Case Type", [("active", "=", "true"), ("public", "=", "true")], sort="name")}.data,
+  local!name, local!email, local!typeId, local!title, local!details,
+  local!sent: false,
+  local!emailOk: regexmatch("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", trim(a!defaultValue(local!email, ""))),
+  if(
+    local!sent,
+    a!richTextDisplayField(value: {{a!richTextHeader(text: "Thank you"), "We've received your request and will answer by email."}}),
+    a!formLayout(
+      label: "Ask for help",
+      contents: if(
+        length(local!types) = 0,
+        a!richTextDisplayField(value: "There's nothing to ask for here yet."),
+        {{
+          a!textField(label: "Your name", value: local!name, saveInto: local!name, required: true, characterLimit: 100),
+          a!textField(label: "Your email", instructions: "We answer here", value: local!email, saveInto: local!email, required: true, characterLimit: 200,
+            validations: if(or(a!isNullOrEmpty(local!email), local!emailOk), {{}}, "Enter an email address like name@example.com")),
+          a!dropdownField(label: "What do you need?", placeholder: "Choose", choiceLabels: index(local!types, "name", {{}}), choiceValues: index(local!types, "id", {{}}), value: local!typeId, saveInto: local!typeId, required: true),
+          a!textField(label: "Subject", value: local!title, saveInto: local!title, required: true, characterLimit: 200),
+          a!paragraphField(label: "Details", value: local!details, saveInto: local!details, characterLimit: 4000)
+        }}
+      ),
+      buttons: a!buttonLayout(primaryButtons: a!buttonWidget(
+        label: "Send request",
+        style: "SOLID",
+        disabled: or(length(local!types) = 0, a!isNullOrEmpty(trim(a!defaultValue(local!name, ""))), not(local!emailOk), a!isNullOrEmpty(local!typeId), a!isNullOrEmpty(trim(a!defaultValue(local!title, "")))),
+        saveInto: a!startProcess(
+          processModel: "{PORTAL_PM}",
+          processParameters: a!map(name: local!name, email: local!email, typeId: local!typeId, title: local!title, details: local!details),
+          onSuccess: a!save(local!sent, true)
+        )
+      ))
+    )
+  )
+)""", [], "interface", "The public request form: people without an account ask for a case of a type offered there")
+PORTAL = make("portal", "CM Public Requests", url="case-requests", description="A public form for asking for a case without an account. An administrator chooses its service account and publishes it")
+update(PORTAL, portal={"pages": [{"name": "Ask for help", "url": "ask", "target": PUBLIC_FORM}]})
+
 # One reusable process per kind of task
 HUMAN = [("Confirm", "CM Task Confirm", "Someone on the case's team confirms the work is done"),
          ("Decision", "CM Task Decision", "Someone on the case's team chooses one of the step's answers"),
@@ -1327,7 +1391,8 @@ rule("CM_TypeForm", f"""a!localVariables(
               a!columnLayout(contents: {{
                 a!pickerFieldGroups(label: "Default team", instructions: "Gets new cases no routing rule sends elsewhere", groupFilter: cons!CM_WORKERS, maxSelections: 1, value: ri!type.defaultTeam, saveInto: ri!type.defaultTeam, required: true),
                 a!checkboxField(label: "Deadlines", choiceLabels: {{"Count only working days"}}, choiceValues: {{true}}, value: if(ri!type.businessDays, true, null), saveInto: a!save(ri!type.businessDays, a!isNotNullOrEmpty(save!value))),
-                a!checkboxField(label: "Status", choiceLabels: {{"Open for new cases"}}, choiceValues: {{true}}, value: if(a!defaultValue(ri!type.active, true), true, null), saveInto: a!save(ri!type.active, a!isNotNullOrEmpty(save!value)))
+                a!checkboxField(label: "Status", choiceLabels: {{"Open for new cases"}}, choiceValues: {{true}}, value: if(a!defaultValue(ri!type.active, true), true, null), saveInto: a!save(ri!type.active, a!isNotNullOrEmpty(save!value))),
+                a!checkboxField(label: "Public requests", instructions: "People without an account can ask for it on the public request portal", choiceLabels: {{"Offered on the public request form"}}, choiceValues: {{true}}, value: if(a!defaultValue(ri!type.public, false), true, null), saveInto: a!save(ri!type.public, a!isNotNullOrEmpty(save!value)))
               }})
             }}
           ),
@@ -1644,6 +1709,7 @@ for u in (NEW, NOTE_PM): update(u, roles={"INITIATOR": everyone, "ADMIN_OWNER": 
 for u in (CREATE, RUN, *KIND_MODEL.values()): update(u, roles={"INITIATOR": dict(groups=[ADMINS]), "ADMIN_OWNER": edit})
 update(RATE, roles={"INITIATOR": everyone, "ADMIN_OWNER": edit})
 update(EMAIL, roles={"INITIATOR": dict(groups=[MAIL]), "ADMIN_OWNER": edit})
+update(PORTAL_PM, roles={"INITIATOR": dict(groups=[PUBLIC]), "ADMIN_OWNER": edit})
 for u in (CLAIM, CANCEL, CHANGE): update(u, roles={"INITIATOR": dict(groups=[WORKERS, ADMINS]), "ADMIN_OWNER": edit})
 for u in (SAVE_CATEGORY, SAVE_TYPE, SAVE_FIELD, SAVE_BLOCK): update(u, roles={"INITIATOR": dict(groups=[MANAGERS, ADMINS]), "ADMIN_OWNER": edit})
 update(RULES, roles={"readers": everyone, "administrators": edit})

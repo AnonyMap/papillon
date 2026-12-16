@@ -2304,6 +2304,31 @@ def main():
         check("the email and its attachment are notes", notes.startswith("From ada@example.org\n\nFirst line\nRésumé") and notes.endswith("|plan:true"), notes)
         check("the requester sees it in My Requests", "Projector for Friday" in Screen(Client(a, "ada", PW), kind="page", site="requests", page="mine").text())
         adm("DELETE", "/suite/api/admin/mailboxes/" + out["id"])
+    section("Case Management: public requests")
+    a.cli("user", "add", "casepublic", "--first-name", "Public", "--last-name", "Requests", "--group", "CM Public Requests", "--password-stdin", stdin=PW + "\n")
+    po = objs["portal", "CM Public Requests"]; o = adm("GET", S + "objects/" + po)[1]
+    c, r = adm("PUT", S + "objects/" + po, {"version": o["version"], "portal": {"serviceAccount": "casepublic", "published": True}}); check("an administrator publishes the request portal", c == 200, r)
+    PQ, visitor = "/suite/portal-api/case-requests", Client(a)
+    c, scr = visitor("POST", PQ + "/screen", {"page": "ask"}); assert c == 200, scr
+    eq("only public, open case types are offered", find(scr["ui"], labelled("What do you need?"))["choiceLabels"], ["Repair"])
+    rev = [scr["revision"]]
+    def fill(label, value):
+        c, out = visitor("POST", PQ + "/event", {"screen": scr["screen"], "revision": rev[0], "id": find(scr["ui"], labelled(label))["#id"], "value": value})
+        assert c == 200, (label, out); rev[0] = out["revision"]; return out
+    fill("Your name", "Pat Visitor"); fill("Your email", "not an address")
+    check("a bad email address keeps the button off", find(fill("Subject", "Window by the north door")["ui"], labelled("Send request")).get("disabled") is True)
+    fill("Your email", "pat@example.org"); fill("What do you need?", 1); fill("Details", "Ground floor, by the door")
+    done = fill("Send request", None)
+    check("the visitor is thanked", "received your request" in json.dumps(done["ui"]), done)
+    got = until(lambda: sql_one("select c.requester || ' ' || c.openedby || ' ' || t.name from appdata.cm_case c join appdata.cm_case_type t on t.id=c.casetypeid where c.title='Window by the north door'"))
+    eq("a case opens under the portal's account", got, "casepublic casepublic Repair")
+    pc = sql_one("select id from appdata.cm_case where title='Window by the north door'")
+    check("the visitor's name and address are on the case", "Pat Visitor <pat@example.org>" in (sql_one(f"select string_agg(coalesce(text, ''), '|') from appdata.cm_note where caseid={pc}") or ""))
+    room = sql_one("select id from appdata.cm_case_type where name='Room booking'")
+    sneak = {"name": '"X"', "email": '"x@example.org"', "typeId": room, "title": '"Sneaked in"', "details": '""'}
+    c, r = adm("POST", f"{S}objects/{objs['processModel', 'CM Case From Portal']}/start", {"inputs": {k: {"expr": v, "type": "Any Type"} for k, v in sneak.items()}}); assert c == 200, r
+    until(lambda: sql_one("select count(*) from pp_process p join pp_object o on o.uuid=p.model where o.name='CM Case From Portal' and p.status='completed'") == "2")
+    eq("the intake model refuses a type that isn't offered", sql_one("select count(*) from appdata.cm_case where title='Sneaked in'"), "0")
     eq("no case process stopped on an error", sql_one("select count(*) from pp_process p join pp_object o on o.uuid=p.model where o.name like 'CM %' and p.status not in ('completed', 'active')"), "0")
 
     section("Building Compliance, the advanced example")

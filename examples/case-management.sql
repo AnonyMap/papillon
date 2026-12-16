@@ -11,6 +11,8 @@ insert into cm_case_type(name, categoryid, prefix, defaultteam, businessdays, ac
     ('Repair', (select id from cm_category where name='Buildings'), 'REP', (select uuid from cm_groups where name='CM Maintenance'), false, true, 'Something in a building is broken'),
     ('Room booking', (select id from cm_category where name='Buildings'), 'ROOM', (select uuid from cm_groups where name='CM Front Desk'), true, true, 'Book a room for an event'),
     ('Account access', (select id from cm_category where name='Technology'), 'ACC', (select uuid from cm_groups where name='CM IT Support'), true, true, 'Access to a system');
+-- People without an account can report a repair on the public request portal
+update cm_case_type set public=true where name='Repair';
 insert into cm_field(label, scope, categoryid, casetypeid, datatype, required, choices, position) values
     ('Contact number', 'All', null, null, 'Text', false, null, 10),
     ('Building', 'Category', (select id from cm_category where name='Buildings'), null, 'Choice', true, 'North Hall|South Hall|Library', 20),

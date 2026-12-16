@@ -50,7 +50,7 @@ Order within a section is roughly by value.
 
 ## Case management
 
-- [ ] [Case management](CASES.md): opening a case from a public portal without an account
+- [ ] [Case management](CASES.md): the case type's own questions on the public request form, and attachments from visitors
 
 ## Probably never
 

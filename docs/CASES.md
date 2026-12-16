@@ -30,6 +30,7 @@ A walk through it:
 | Opening | `CM New Case` shows the form and calls `CM Create Case`, which numbers the case, saves its answers, picks the team with `CM_route`, copies its tasks with `CM_plan`, and starts `CM Run Case` |
 | Running | `CM Run Case` takes the next task, works out its due date with `CM_dueOn`, and calls the process for its kind: `CM Task Confirm`, `CM Task Decision`, `CM Task Upload`, `CM Task Open Case`, `CM Task Email` or `CM Task Go Back`. When nothing is left it closes the case |
 | Email | `CM Case From Email`, started by a mailbox from the admin console |
+| Public requests | `CM Case From Portal`, started from the `CM_PublicRequest` form on the **CM Public Requests** portal |
 | Case actions | `CM Rate Case`, `CM Claim Case`, `CM Change Case` (owner or priority), `CM Add Note`, `CM Cancel Case`, offered on the case page to the people allowed |
 | Setup actions | `CM Save Category`, `CM Save Case Type`, `CM Save Field`, `CM Save Task Block`, each checking again who is asking before it saves |
 
@@ -55,7 +56,7 @@ A walk through it:
 
 On another Papillon server, run `papillon deploy import examples/case-management.zip`, then optionally `examples/case-management.sql` once against the same database for the sample setup. The SQL looks groups up by name. Import creates the tables' constraints (Papillon exports keep the [constraint declarations](COMPATIBILITY.md#deliberate-differences); don't assume Appian applies them). To rebuild the package, run `CASES_OUT=target/new-cases.zip tests/all.sh quick` with an unused output path.
 
-**Not yet:** opening a case from a public portal, without an account.
+**Public requests.** The **CM Public Requests** portal has one page, *Ask for help*, where anyone with its address asks for a case without an account: name, email address, what they need, a subject and details. Only case types marked *Offered on the public request form* (on the case type, next to *Open for new cases*) are offered; the sample offers Repair. `CM Case From Portal` checks the type again before opening the case, since a form's choices are only what a visitor was shown. The case's requester is the portal's account, which sees no cases: the visitor's name and address are in its description, and the team answers by email. To turn it on, an administrator creates a basic user, adds it to **CM Public Requests** and nothing else, then opens the portal in Designer, chooses that user as its service account and publishes it. Consider hCaptcha on the portal (see OPERATIONS.md), since anyone can send requests.
 
 ## Application plan
 
