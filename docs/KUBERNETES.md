@@ -478,7 +478,10 @@ Run `helm test papillon -n "$ns"` after installation or upgrade. The hook
 runs `papillon health --url` against the Service, which checks
 `/health/ready`. It requires DNS and Service access. The web policy admits
 same-namespace pods labelled `papillon-ready=<release>` on port 8080.
-Restrict pod creation and labelling to trusted operators in this namespace.
+This rule stays active between tests. Without a mesh it grants network
+access to every web path, including /metrics. NetworkPolicy cannot match
+HTTP paths. Restrict pod creation and labelling to trusted operators in
+this namespace.
 Istio limits the hook identity to GET on the readiness path. With `istio.enabled`,
 keep namespace injection enabled. The hook requests a classic proxy and waits
 for it to start so the request uses STRICT mTLS as the ready service account.
