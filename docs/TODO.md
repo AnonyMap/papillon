@@ -16,11 +16,11 @@ Order within a section is roughly by value.
 - [ ] Validate [offline installs](ANSIBLE.md#air-gapped-deployment) on disconnected Debian, RHEL 9 and Rocky 9 hosts, including enforcing SELinux, firewalld, site STIG and FIPS policies, promotion and rejoin.
 - [ ] Exercise the [optional FIPS TLS build](ICAM.md#not-supported-yet) against all outbound services on target platforms and verify module applicability.
 - [ ] Verify signed Redirect requests and encrypted assertions against a DoD IdP. [SAML](SSO.md#saml-20) still needs IdP-started sign-in with notice and logout.
-- [ ] Run `tests/ubi.sh` on x86_64 and aarch64 and rehearse SAML and PostgreSQL 17 backup and restore with a read-only root.
-- [ ] Resolve the [RustSec](https://rustsec.org/) findings from `tools/audit.sh`. Upgrade `zip` to a patched version (at least 9.0.5) and plan replacements for the unmaintained `chrono` and `chrono-tz` crates.
+- [ ] Run `tests/ubi.sh` with Red Hat's own UBI images (it passes with `EL_BASE=rocky`) on x86_64 and aarch64 and rehearse SAML and PostgreSQL 17 backup and restore with a read-only root.
+- [ ] Resolve the [RustSec](https://rustsec.org/) findings from `tools/audit.sh`. Upgrade `zip` to a patched version (at least 9.0.5; Papillon reads archives only in memory and never extracts them, so none of the six findings is reachable, but scanners will flag them) and plan replacements for the unmaintained `chrono` and `chrono-tz` crates.
 - [ ] Plug-ins and admin console settings in deployments
 - [ ] Validate the [Helm deployment](KUBERNETES.md) on a production cluster with ICAM key rotation, HPA handoff, real ingress, zone loss and managed PostgreSQL failover
-- [ ] Exercise CloudNativePG failover and recovery from backup across independent storage zones.
+- [ ] Exercise CloudNativePG recovery from backup across independent storage zones. Primary loss under traffic is rehearsed on kind by `tests/kubernetes-envs.sh cnpg`.
 - [ ] Validate Istio routing, identity restrictions and Kyverno admission on a Big Bang installation.
 - [ ] Exercise GitOps promotion and rollback under Argo CD and Flux against live clusters.
 

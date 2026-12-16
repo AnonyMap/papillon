@@ -92,7 +92,14 @@ papillon user add admin --role admin
 papillon start
 ```
 
-**Kubernetes**: [deploy/kubernetes.yaml](deploy/kubernetes.yaml) is a starting point. Its syntax has been checked, but it hasn't been applied to a cluster.
+**High availability, with dev, test and production**, two ways:
+
+| | What you get | Rehearsed by |
+|---|---|---|
+| [Kubernetes](docs/KUBERNETES.md) | A Helm chart with web and engine roles, an environment file each for dev, test and prod, CloudNativePG or a managed database, NetworkPolicy, Istio and Big Bang settings, Argo CD and Flux examples | `tests/kubernetes-envs.sh [cnpg]` on kind: promotion through all three, upgrade under traffic, pod and database-primary loss |
+| [Ansible](docs/ANSIBLE.md) | Playbooks for VMs on Debian 13 or RHEL 9: HAProxy pair with a floating address, PostgreSQL primary and standby, rolling upgrades, fenced failover, backups, offline (air-gapped) installs | `tests/ansible.sh containers` on Debian and `EL=rocky` on Rocky Linux 9: install, failover, rejoin, upgrade under traffic |
+
+For DoD identity (CAC sign-in through the enterprise IdP, SCIM provisioning, the sign-in notice) see [ICAM](docs/ICAM.md).
 
 Settings come from files or from environment variables such as `PAPILLON_DB_HOST`, and `papillon settings` lists them all. Read [Before real use](docs/OPERATIONS.md#before-real-use) first: you need TLS in front, and PostgreSQL TLS is off by default.
 
@@ -151,6 +158,8 @@ All state is in PostgreSQL, so any node can answer any request and you can lose 
 | [EVALUATE](docs/EVALUATE.md) | A guided tour, for users, designers and operators |
 | [OPERATIONS](docs/OPERATIONS.md) | Install, configure, cluster, upgrade, back up, monitor, deploy |
 | [SSO](docs/SSO.md) | Single sign-on, provisioning and roles from your identity provider |
+| [KUBERNETES](docs/KUBERNETES.md) | Helm chart, dev/test/prod environments, database failover, GitOps |
+| [ANSIBLE](docs/ANSIBLE.md) | VM playbooks: HA install, upgrades, failover, backups, air-gapped installs |
 | [ICAM](docs/ICAM.md) | DAF and DoD ICAM: CAC sign-in, automated provisioning, the sign-in notice |
 | [COMPATIBILITY](docs/COMPATIBILITY.md) | What works with Appian packages, how we know, and what we assumed |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | How it works inside |
