@@ -82,6 +82,7 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
     let d = doc(text)?;
     let root = d.root_element();
     let mk = |uuid: String, kind: &str, name: String, description: String, parent: String, mut data: J| {
+        if uuid.eq_ignore_ascii_case("papillon-user") { bail!("{path} uses the reserved User record ID") }
         if uuid.is_empty() { bail!("{path} has no UUID") }
         if let J::Object(m) = &mut data { m.insert("roles".into(), roles(root)); }
         Ok(Object { uuid, kind: kind.into(), name, description, parent: (!parent.is_empty()).then_some(parent), path: path.into(), xml: text.into(), data, version: root.txt("versionUuid") })
@@ -348,4 +349,11 @@ fn roles_can_open_to_everyone() {
     assert_eq!(o.data["roles"]["viewer"]["all"], true);
     assert_eq!(o.data["roles"]["viewer"]["users"][0], "ana");
     assert_eq!((&o.data["roles"]["administrator"]["all"], &o.data["roles"]["administrator"]["inherit"]), (&serde_json::json!(false), &serde_json::json!(true)));
+}
+
+#[test]
+fn reserve_user_record() {
+    let xml = r#"<recordTypeHaul><recordType uuid="papillon-user" name="Other"/></recordTypeHaul>"#;
+    assert!(parse_object("other.xml", xml).err().unwrap().to_string().contains("reserved"));
+    assert!(parse_object("other.xml", &xml.replace("papillon-user", "other")).is_ok());
 }

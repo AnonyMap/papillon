@@ -91,7 +91,7 @@ impl<'a> PHost<'a> {
         Table::record(&self.reg, &self.readable_record(v)?)
     }
     pub(crate) fn user_record(&self, username: &str) -> R<Option<Value>> {
-        let row = self.c.borrow_mut().query_opt("select username,first_name,last_name from pp_user where lower(username)=lower($1)", &[&username]).map_err(records::db)?;
+        let row = self.c.borrow_mut().query_opt("select username,first_name,last_name from pp_user where active and lower(username)=lower($1)", &[&username]).map_err(records::db)?;
         Ok(row.map(|r| Value::map(["username","firstName","lastName"].iter().enumerate()
             .map(|(i,k)| (k.to_string(), Value::text(r.get::<_,String>(i)))).collect())))
     }
@@ -986,7 +986,7 @@ impl Host for PHost<'_> {
             "a!userrecordidentifier" => (|| {
                 let mut out = vec![];
                 for user in g(0).items() {
-                    let row = self.c.borrow_mut().query_opt("select username from pp_user where lower(username)=lower($1)", &[&id(&user)])
+                    let row = self.c.borrow_mut().query_opt("select username from pp_user where active and lower(username)=lower($1)", &[&id(&user)])
                         .map_err(records::db)?.ok_or_else(|| x("Unknown user"))?;
                     out.push(Value::map([("recordType".into(), Value::obj("recordType", "papillon-user")),
                         ("identifier".into(), Value::text(row.get::<_, String>(0)))].into()));

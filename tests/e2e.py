@@ -1872,6 +1872,7 @@ def main():
     eq("unknown user rejected", excel('a!userRecordIdentifier("no_such_user")')[0], 400)
     eq("record document folder", excel('folder(a!documentFolderForRecordType("upload-test"), "name")')[1]["value"], "Uploads Folder")
     eq("People Functions group lookup",excel('doesgroupexist(getgroupbyname("'+admins["name"]+'"))')[1]["value"],True)
+    eq("empty displayvalue uses fallback", excel('displayvalue({}, {1}, {"One"}, "Missing")')[1]["value"], "Missing")
     eq("grid displays labels in selection order", excel('displayvalue(value:{2,3,1,2},inArray:{1,2},replacement:{"Open","Closed"},default:"Deleted")')[1]["value"], ["Closed","Deleted","Open","Closed"])
     group = 'getgroupbyname("EQ Approvers")'
     members = excel(f'a!groupMembers({group})')[1]["value"]
@@ -1898,6 +1899,8 @@ def main():
         run = plugin_step(action,{"Users":'touser("plugtest")'})
         check(action+" completes",run["status"]=="completed",run)
         eq(action+" account status",excel('isuseractive("plugtest")')[1]["value"],active)
+        eq(action+" user identifier",excel('a!userRecordIdentifier("plugtest")')[0],200 if active else 400)
+        eq(action+" user record",adm("POST","/suite/api/screen",dict(kind="record",type="papillon-user",id="plugtest"))[0],200 if active else 400)
         eq(action+" inactive profile search",excel('contains(getdeactivatedusersby("username","plugtest",1),touser("plugtest"))')[1]["value"],not active)
     merged = plugin_step("MergeExcelDocuments",{"Documents":"{"+xlsx+","+xlsx+"}","Name":'"Combined"'})
     check("merge workbooks",merged["status"]=="completed",merged)
@@ -2621,7 +2624,7 @@ def main():
         expr = f"""a!queryRecordType(recordType:'recordType!RLS Owner',pagingInfo:a!pagingInfo(1,-1,
             a!sortInfo('recordType!RLS Owner.relationships.items.fields.title',{asc}))).identifiers"""
         eq("sort by first child in requested direction "+asc,adm("POST",S+"test",dict(expression=expr))[1].get("value"),expected)
-    for operator, expected in [("=", [1]),("<>",[2,3]),("not in",[2,3]),("not includes",[2,3]),("is null",[3])]:
+    for operator, expected in [("=", [1]),("<>",[2,3]),("not in",[2,3]),("not includes",[2,3]),("not starts with",[2,3]),("not ends with",[2,3]),("is null",[3])]:
         expr = f"""a!queryRecordType(recordType:'recordType!RLS Owner',pagingInfo:a!pagingInfo(1,-1),
             filters:a!queryFilter('recordType!RLS Owner.relationships.items.fields.title',"{operator}","mine")).identifiers"""
         eq("filter through many children "+operator,adm("POST",S+"test",dict(expression=expr))[1].get("value"),expected)
