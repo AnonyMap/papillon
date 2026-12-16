@@ -47,6 +47,9 @@ pub fn migrate(p: &Pool) -> Result<()> {
         .and_then(|r| r.get::<_, serde_json::Value>(0).as_i64()).unwrap_or(0);
     if v > SCHEMA_VERSION { anyhow::bail!("This database was used by a newer Papillon (schema {v}; this version knows {SCHEMA_VERSION}). Upgrade Papillon instead") }
     if v < 6 { crate::records::migrate_embedded(&mut t)?; }
+    // Shared by every node of this database, independent of bucket credentials.
+    #[cfg(not(target_arch = "wasm32"))]
+    t.execute("insert into pp_setting values ('document-environment',to_jsonb(gen_random_uuid())) on conflict (key) do nothing", &[])?;
     crate::pins::backfill(&mut t)?;
     // Never guess ownership and replay a previously applied migration.
     for row in t.query("select distinct deployment from pp_database_script where scope=''", &[])? {

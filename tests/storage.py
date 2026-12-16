@@ -6,7 +6,9 @@ import time
 from urllib.parse import urlsplit, parse_qs
 import hashlib
 
-def exercise(a, client, sql_one, eq, check):
+def exercise(a, prod, client, sql_one, eq, check):
+    marker = "/bucket/documents/.papillon-environment"
+    competing = []
     objects, blocked = {}, set()
     written, release = Event(), Event()
     class Handler(BaseHTTPRequestHandler):
@@ -24,7 +26,10 @@ def exercise(a, client, sql_one, eq, check):
             key=b"AWS4example-secret"
             for part in scope.split("/"):
                 key=hmac.digest(key,part.encode(),"sha256")
-            msg="\n".join([self.command,url.path,query,"host:"+self.headers["Host"]+"\n","host","UNSIGNED-PAYLOAD"])
+            headers = args["X-Amz-SignedHeaders"][0]
+            assert headers == ("host;if-none-match" if url.path==marker and self.command=="PUT" else "host")
+            canonical = "".join(f"{h}:{self.headers[h]}\n" for h in headers.split(";"))
+            msg="\n".join([self.command,url.path,query,canonical,headers,"UNSIGNED-PAYLOAD"])
             signed="\n".join(["AWS4-HMAC-SHA256",args["X-Amz-Date"][0],scope,hashlib.sha256(msg.encode()).hexdigest()])
             assert hmac.digest(key,signed.encode(),"sha256").hex()==args["X-Amz-Signature"][0]
             return url.path
@@ -49,13 +54,19 @@ def exercise(a, client, sql_one, eq, check):
                 self.send_response(200); self.end_headers()
                 self.wfile.write((xml+'</ListBucketResult>').encode())
                 return
+            if key in blocked: return self.send_error(503)
             data = objects.get(key)
             if data is None: return self.send_error(404)
             self.send_response(200); self.end_headers(); self.wfile.write(data)
         def do_PUT(self):
             data = self.rfile.read(int(self.headers["Content-Length"]))
             key = self.key()
-            assert key == "/bucket/documents/" + hashlib.sha256(data).hexdigest()
+            if key == marker:
+                assert self.headers["If-None-Match"] == "*"
+                if competing: objects[key] = competing.pop()
+                if key in objects: return self.send_error(412)
+            else:
+                assert key == "/bucket/documents/" + hashlib.sha256(data).hexdigest()
             objects[key] = data
             if data == b"in flight":
                 written.set()
@@ -68,14 +79,24 @@ def exercise(a, client, sql_one, eq, check):
         settings = {"s3.endpoint":f"http://127.0.0.1:{server.server_port}", "s3.access-key":"example-key",
                     "s3.secret-key":"example-secret", "s3.bucket":"bucket", "documents.storage":"s3"}
         assert a.cli("configure", "--unattended", *[item for k,v in settings.items() for item in ("--set", k+"="+v)]).returncode == 0
+        assert prod.cli("configure", "--unattended", *[item for k,v in settings.items() for item in ("--set", k+"="+v)]).returncode == 0
         assert a.cli("restart").returncode == 0
+        check("dry run cannot claim an empty bucket",a.cli("documents","sweep","--dry-run").returncode != 0 and not objects)
+        competing.append(b"another environment")
+        check("conditional claim loses to another writer",a.cli("migrate-documents").returncode != 0 and objects == {marker:b"another environment"})
+        objects.clear()
         eq("old inline bytes still readable", client.raw("GET", path)[1], b"original")
         body = b'--up\r\nContent-Disposition: form-data; name="file"; filename="next.txt"\r\n\r\nsecond\r\n--up--\r\n'
         eq("new version to S3", client("POST", path+"/versions", body, content_type="multipart/form-data; boundary=up")[0], 200)
+        owner = objects[marker]
+        eq("first writer marks the bucket",owner.decode(),"papillon:"+sql_one("select value #>> '{}' from pp_setting where key='document-environment'"))
         eq("S3 download", client.raw("GET", path)[1], b"second")
         result = a.cli("migrate-documents")
         check("move current and archived documents", result.returncode == 0, result.stderr)
         eq("metadata only", sql_one("select sum(length(bytes)) from (select bytes from pp_document union all select bytes from pp_document_version) d"), "0")
+        del objects[marker]
+        eq("adopt an unmarked legacy bucket with only known documents", a.cli("migrate-documents").returncode,0)
+        eq("same marker on retry",objects.get(marker),owner)
         eq("migration resumes", a.cli("migrate-documents").stdout.strip(), "Moved 0 document versions")
         eq("archive from S3", client.raw("GET", path+"/versions/1")[1], b"original")
         key = next(k for k,v in objects.items() if v == b"second")
@@ -86,6 +107,17 @@ def exercise(a, client, sql_one, eq, check):
         objects["/bucket/documents/notes.txt"] = b"outside"
         objects["/bucket/other/" + "0"*64] = b"outside"
         before = objects.copy()
+        check("second environment cannot sweep",prod.cli("documents","sweep").returncode != 0 and objects == before)
+        check("second environment cannot claim or write",prod.cli("migrate-documents").returncode != 0 and objects == before)
+        blocked.add(marker)
+        check("marker read failure stops sweep",a.cli("documents","sweep").returncode != 0 and objects == before)
+        blocked.clear()
+        del objects[marker]
+        check("no sweep without a marker",a.cli("documents","sweep").returncode != 0 and orphan in objects and marker not in objects)
+        check("no adoption with unknown files",a.cli("migrate-documents").returncode != 0 and marker not in objects)
+        objects[marker] = owner + b"extra"
+        check("no sweep with a damaged marker",a.cli("documents","sweep").returncode != 0 and orphan in objects)
+        objects[marker] = owner
         preview = a.cli("documents","sweep","--dry-run")
         check("preview finds only orphan and keeps all files", preview.returncode == 0 and orphan[8:] in preview.stdout
               and "1 unreferenced" in preview.stdout and objects == before, preview.stderr+preview.stdout)

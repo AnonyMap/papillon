@@ -2484,7 +2484,7 @@ def main():
 
     section("S3 documents")
     import storage
-    storage.exercise(a, Client(a, key=dk), sql_one, eq, check)
+    storage.exercise(a, prod, Client(a, key=dk), sql_one, eq, check)
 
     section("Stopping, backup and restore")
     b.cli("configure", "--unattended", "--set", "server.drain-seconds=4"); b.cli("restart")

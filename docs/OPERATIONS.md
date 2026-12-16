@@ -208,14 +208,18 @@ Back up, then replace the binary one node at a time. The first new node updates 
 
 PostgreSQL holds metadata, permissions and version history. It also holds the files by default. To move them to a private, path-style S3 bucket, upgrade every node first and pause writes.
 
-1. Set `s3.endpoint` (HTTPS), `s3.bucket` and `s3.region` (default `us-east-1`). Supply `s3.access-key` and `s3.secret-key` in passwords.properties or through `PAPILLON_S3_ACCESS_KEY_FILE` and `PAPILLON_S3_SECRET_KEY_FILE`. Grant read and write to `documents/`.
+1. Set `s3.endpoint` (HTTPS), `s3.bucket` and `s3.region` (default `us-east-1`). Supply `s3.access-key` and `s3.secret-key` in passwords.properties or through `PAPILLON_S3_ACCESS_KEY_FILE` and `PAPILLON_S3_SECRET_KEY_FILE`. Grant read and write to `documents/`. Initialization also needs ListBucket for this prefix and support for conditional PUT with `If-None-Match: *`.
 2. Set `documents.storage=s3` on every node and restart. Existing database files remain readable.
 3. Run `papillon migrate-documents` once. It verifies each upload before removing the database bytes, including earlier versions. Retry after interruptions.
 4. To return to PostgreSQL, change storage to `database`, keep the credentials, restart and run `papillon migrate-documents --to-database`.
 
 **Back up the bucket separately.** The tar archive contains database references. Keep the same bucket or restore its contents before starting a restored environment. Files use SHA-256 keys and may be shared between versions. Deletion and failed transactions can leave unreferenced objects. Papillon never removes bucket objects automatically.
 
-Use a dedicated bucket per environment. Upgrade every writer first. Give the maintenance account ListBucket on the `documents/` prefix and DeleteObject there. Preview with `papillon documents sweep --dry-run`, then run `papillon documents sweep` to delete the listed kinds of objects. Each run lists the bucket anew, checks only Papillon’s SHA-256 keys and protects both current and archived versions under a lock shared with uploads and migrations. Expired visitor files become eligible after cleanup deletes their document rows. A failed run may have deleted some files already. Repeat it after correcting the error. Older database backups need their own matching bucket backup. Bucket version retention still applies.
+**Use a dedicated bucket per environment.** Each database stores a random UUID in `pp_setting` under `document-environment`. The first upload to an empty document store or `papillon migrate-documents` creates `documents/.papillon-environment` without overwriting an existing marker. Writers check the marker. Both preview and deletion refuse to sweep without a match. Never edit or remove the marker. Database copies inherit the same identity, so keep clones away from the original bucket.
+
+For an existing store, pause all writers, back up both stores, upgrade every node and run `papillon migrate` followed by `papillon migrate-documents` before resuming writes. Papillon will mark an existing unmarked store only if every document key is referenced by the database. If unknown keys prevent adoption, check for another environment or orphaned files. Restore or copy just the referenced files into a dedicated bucket before retrying.
+
+Give the maintenance account ListBucket on the `documents/` prefix and DeleteObject there. Preview with `papillon documents sweep --dry-run`, then run `papillon documents sweep` to delete the listed kinds of objects. Each run lists the bucket anew, checks only Papillon’s SHA-256 keys and protects both current and archived versions under a lock shared with uploads and migrations. Expired visitor files become eligible after cleanup deletes their document rows. A failed run may have deleted some files already. Repeat it after correcting the error. Older database backups need their own matching bucket backup. Bucket version retention still applies.
 
 ## Back up and restore
 
