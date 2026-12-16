@@ -1,7 +1,7 @@
 //! Reading and writing the parts of integrations, connected systems and decisions that Designer edits.
 use crate::object::{param_xml, split_type, typed, Object, Param};
 use crate::xml::{doc, esc, Edits, NodeX};
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use papillon_expr::eval::sysrule;
 use papillon_expr::parser::{walk, Arg, Expr, ExprKind};
 use roxmltree::Node;
@@ -56,7 +56,11 @@ pub fn integration(xml: &str, c: &J) -> Result<String> {
     if let Some(m) = c["method"].as_str() { if !METHODS.contains(&m) { bail!("{m} isn't an HTTP method") } }
     if let Some(t) = c.get("timeout") { if !t.as_i64().is_some_and(|t| (1..=60).contains(&t)) { bail!("The timeout must be from 1 to 60 seconds") } }
     for k in ["method", "timeout", "contentType", "body", "automaticallyConvert"] { if let Some(v) = c.get(k) { put(&mut e, config, k, v, false)? } }
-    for k in ["parameters", "headers", "parts"] { if let Some(v) = c.get(k) { put(&mut e, config, k, v, true)? } }
+    for k in ["parameters", "headers", "parts", "fields"] { if let Some(v) = c.get(k) { put(&mut e, config, k, v, true)? } }
+    // AI skills: what to ask and how long the answer may be
+    if let Some(t) = c.get("maxTokens") { if !t.as_i64().is_some_and(|t| (1..=128_000).contains(&t)) { bail!("The maximum tokens must be from 1 to 128000") } }
+    for k in ["instructions", "prompt", "maxTokens"] { if let Some(v) = c.get(k) { put(&mut e, config, k, v, false)? } }
+    if c.get("type").is_some() { bail!("An integration's type can't be changed") }
     if let Some(v) = c["write"].as_bool() { if let Some(x) = n.child("isWrite") { e.text(x, if v { "true" } else { "false" }) } }
     if let Some(u) = c["connectedSystem"].as_str() {
         let on = if u.is_empty() { "false" } else { "true" };
@@ -65,6 +69,16 @@ pub fn integration(xml: &str, c: &J) -> Result<String> {
         if let Some(x) = shared.child("isInheritedUrlOptionSelected") { e.text(x, on) }
     }
     Ok(e.done())
+}
+/// Makes a new integration an AI skill. Only done when Designer creates one.
+pub fn ai_skill(xml: &str) -> Result<String> {
+    let d = doc(xml)?;
+    let n = d.root_element().child("outboundIntegration").context("This isn't an integration")?;
+    let t = n.child("integrationType").context("This integration has no type")?;
+    ensure!(t.all_text() == "system.http", "Only a new HTTP integration can become an AI skill");
+    let mut e = Edits::new(xml);
+    e.text(t, "papillon.ai");
+    integration(&e.done(), &json!({ "write": true, "maxTokens": 1024, "prompt": { "$expr": "" } }))
 }
 /// Applies a connected system's address and sign-in type. Secrets never go into the XML.
 pub fn connected_system(xml: &str, c: &J) -> Result<String> {

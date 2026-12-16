@@ -29,6 +29,7 @@ else
 fi
 echo "== End to end"; cargo build --quiet
 if command -v openssl >/dev/null; then python3 tests/https-ca.py; fi
+echo "== AI services"; python3 tests/ai.py | grep -v "^ok "
 python3 tests/e2e.py
 [ "${1:-}" = quick ] && exit
 echo "== Single sign-on, with Keycloak and OpenLDAP"; python3 tests/sso.py

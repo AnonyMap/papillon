@@ -42,6 +42,8 @@ enum Cmd {
     Status,
     /// Exit with 0 if a node is ready for traffic
     Health { #[arg(long)] url: Option<String> },
+    /// Ask the AI service in the ai.* settings, to check it works
+    Ai { #[arg(default_value = "Reply with the single word: ready")] prompt: String },
     /// Show a log: server, audit or deployments
     Logs { #[arg(default_value = "server")] name: String, #[arg(short, long)] follow: bool, #[arg(short = 'n', long, default_value_t = 50)] lines: usize },
     /// Manage people
@@ -122,6 +124,14 @@ pub fn run() -> Result<()> {
         Cmd::Restart => { stop()?; start() }
         Cmd::Status => status(),
         Cmd::Health { url } => { let c = crate::tls::load_config()?; let u = url.unwrap_or_else(|| local(&c)); let (code, j) = get(&format!("{}/health/ready", u.trim_end_matches('/')), None)?; println!("{j}"); if code == 200 { Ok(()) } else { bail!("not ready") } }
+        Cmd::Ai { prompt } => {
+            let c = crate::tls::load_config()?;
+            if !crate::ai::enabled(&c) { bail!("AI is turned off: set ai.provider (anthropic, bedrock or openai) and the other ai.* settings") }
+            let a = crate::ai::ask(&c, &crate::ai::Ask { system: String::new(), prompt, fields: vec![], max_tokens: 256 })?;
+            println!("{}", a.text.trim());
+            eprintln!("{} {}: {} tokens in, {} out", c.get("ai.provider"), a.model, a.input_tokens, a.output_tokens);
+            Ok(())
+        }
         Cmd::Logs { name, follow, lines } => logs(&name, follow, lines),
         Cmd::User { cmd } => user(cmd),
         Cmd::Key { cmd } => key(cmd),

@@ -45,6 +45,24 @@
   no_log: true
   notify: Restart Papillon
 
+- name: Check other settings' names
+  ansible.builtin.assert:
+    that: item is match('^[a-z0-9]+([.-][a-z0-9]+)*$')
+    fail_msg: "{{ item }} isn't a Papillon setting name. `papillon settings` lists them"
+    quiet: true
+  loop: "{{ (papillon_settings | default({})).keys() | list + (papillon_secrets | default({})).keys() | list }}"
+
+# papillon_secrets: other secret settings, such as ai.api-key or sso.oidc.client-secret, from the vault
+- name: Install other secrets
+  ansible.builtin.copy:
+    content: "{{ item.value }}"
+    dest: "/etc/papillon/setting-{{ item.key }}"
+    owner: papillon
+    mode: "0400"
+  loop: "{{ papillon_secrets | default({}) | dict2items }}"
+  no_log: true
+  notify: Restart Papillon
+
 - name: Configure node
   ansible.builtin.template:
     src: node.conf.j2

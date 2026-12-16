@@ -53,6 +53,16 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("export.max-rows", "100000", "Most rows a record list exports to a spreadsheet"),
     ("records.allow-unenforced-row-security", "false", "Suppress the error for unreadable imported row rules. The row guard still hides those records"),
     ("integrations.allow-local", "false", "Let integrations call this machine, private networks and cloud metadata addresses"),
+    ("ai.provider", "", "AI service for AI skills: anthropic, bedrock or openai (any OpenAI-compatible server, such as vLLM or Ollama). Empty turns AI off"),
+    ("ai.model", "", "Model to ask. Defaults to claude-opus-5-5 for anthropic; required for bedrock and openai"),
+    ("ai.url", "", "Address of the AI service. Defaults to Anthropic's API or the Bedrock runtime for ai.region; required for openai, e.g. http://vllm.internal:8000/v1"),
+    ("ai.region", "", "AWS region for ai.provider=bedrock"),
+    ("ai.max-tokens", "4096", "Most tokens one answer may use. A skill can ask for fewer"),
+    ("ai.max-prompt-chars", "200000", "Longest prompt, in characters, that a skill may send"),
+    ("ai.timeout-seconds", "120", "How long to wait for an answer"),
+    ("ai.calls-per-user-hour", "200", "Most AI skill calls one person, or one process's starter, may make in an hour. 0 for no limit"),
+    ("ai.max-concurrent", "4", "Most AI requests one node sends at once. More wait for a free place, up to 10 seconds"),
+    ("ai.fallbacks", "true", "With anthropic, let a model that declines a prompt hand it to another Claude model in the same request"),
     ("tasks.email", "true", "Email active assignees when they receive a task"),
     ("smtp.host", "", "Mail server. Empty keeps emails in the outbox without sending them"),
     ("smtp.port", "587", "Mail server port"),
@@ -76,7 +86,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("sso.oidc.managed-groups", "", "Papillon groups, by name and separated by commas, kept in step with the groups claim"),
     ("sso.oidc.auth-group", "", "A Papillon group, by name, whose members can only sign in this way"),
 ];
-pub const SECRETS: &[(&str, &str)] = &[("s3.access-key", "S3 access key"), ("s3.secret-key", "S3 secret key"), ("db.password", "Database password"), ("sso.oidc.client-secret", "OpenID Connect client secret. Empty for a public client"), ("smtp.password", "Mail server password"), ("secret.key", "Encrypts stored credentials. Must be the same on every node. Back it up")];
+pub const SECRETS: &[(&str, &str)] = &[("s3.access-key", "S3 access key"), ("s3.secret-key", "S3 secret key"), ("db.password", "Database password"), ("sso.oidc.client-secret", "OpenID Connect client secret. Empty for a public client"), ("smtp.password", "Mail server password"), ("secret.key", "Encrypts stored credentials. Must be the same on every node. Back it up"), ("ai.api-key", "Key for the AI service: an Anthropic API key, a Bedrock API key or the bearer token of an OpenAI-compatible server"), ("ai.aws-access-key", "AWS access key for Bedrock, when there is no ai.api-key"), ("ai.aws-secret-key", "AWS secret key for Bedrock"), ("ai.aws-session-token", "AWS session token for temporary Bedrock credentials")];
 
 #[derive(Clone, Debug)]
 pub struct Config { pub home: PathBuf, map: BTreeMap<String, String>, sources: BTreeMap<String, &'static str>, pub topology: Topology }
@@ -203,6 +213,9 @@ impl Config {
         }
         if c.int("upload.max-mb") > 1023 { bail!("upload.max-mb must be at most 1023 MiB") }
         if c.int("password.min-length") < 8 { bail!("password.min-length must be at least 8") }
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::ai::validate(&c)?;
+        if c.get("ai.calls-per-user-hour").parse::<u32>().is_err() { bail!("ai.calls-per-user-hour must be a whole number") }
         if let Some(b) = c.get("node.roles").split(',').find(|r| !matches!(r.trim(), "web" | "engine")) { bail!("node.roles: unknown role “{b}”. Use web, engine or both") }
         Ok(c)
     }

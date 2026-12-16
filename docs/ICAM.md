@@ -91,7 +91,7 @@ PAPILLON_SESSION_ADMIN_IDLE_MINUTES: "10"
 PAPILLON_SSO_OIDC_CA_FILE: /etc/papillon/ca/dod-roots.pem   # only if the IdP uses DoD PKI certificates
 ```
 
-With Ansible, the same settings go in the inventory's `papillon_settings` (see [ANSIBLE.md](ANSIBLE.md)).
+With Ansible, the same settings go in the inventory's `papillon_settings`, and the private key in `papillon_secrets` as `sso.oidc.client-secret` (see [Other settings](ANSIBLE.md#other-settings)).
 
 Every node reads these when it starts, and the admin console shows the provider as *Set in configuration*. `PAPILLON_SSO_OIDC_CREATE_USERS: "false"` means only provisioned accounts can sign in, so the IGA decides who has access.
 

@@ -167,6 +167,11 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             c.execute("delete from pp_draft where uuid=$1", &[id])?;
             store::audit(&mut **c, &u.username, "delete", id, &o.name)
         })?; js(json!({ "ok": true })) }
+        // Which AI service AI skills use. Never the key
+        #[cfg(not(target_arch = "wasm32"))]
+        ("GET", ["ai"]) => js(crate::ai::status(&app.cfg)),
+        #[cfg(target_arch = "wasm32")]
+        ("GET", ["ai"]) => js(json!({ "enabled": false, "sample": true })),
         // Names, inputs and fields, for suggestions while typing
         ("GET", ["names"]) => tx(app, u, |h| js(json!(h.reg.all().filter(|o| matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "recordType") && level_of(h, o) >= Level::Viewer).map(|o| { let mut j = json!({ "uuid": o.uuid, "kind": o.kind, "name": o.name, "description": o.description });
             if o.kind == "recordType" { j["fields"] = o.data["fields"].as_array().into_iter().flatten().map(|f| json!({ "name": f["name"], "type": records_short(&f["type"]) })).collect(); j["relationships"] = o.data["relationships"].as_array().into_iter().flatten().map(|r| json!({ "name": r["name"], "target": r["target"] })).collect(); j["filters"] = o.data["filters"].as_array().into_iter().flatten().map(|f| json!({ "name": f["name"], "label": f["label"] })).collect(); }
@@ -500,7 +505,10 @@ pub fn create(h: &PHost, j: &J) -> Result<String> {
             let x = new::datatype(&ns, name, desc, &f, None)?;
             (u, new::datatype_path(&ns, name), x)
         }
-        "integration" => { let (u, p, x) = new::object(&new::Spec { kind, name, description: desc, parent: s("parent"), expression: "", ty: "", values: &[], params: &params, url: "", method: "" })?; let cs = s("connectedSystem"); if !cs.is_empty() { need(h, cs, Level::Viewer)?; } let x = edit::integration(&x, &json!({ "connectedSystem": cs }))?; (u, p, x) }
+        "integration" => { let (u, p, x) = new::object(&new::Spec { kind, name, description: desc, parent: s("parent"), expression: "", ty: "", values: &[], params: &params, url: "", method: "" })?; let cs = s("connectedSystem"); if !cs.is_empty() { need(h, cs, Level::Viewer)?; } let x = edit::integration(&x, &json!({ "connectedSystem": cs }))?;
+            // An AI skill is an integration that asks the AI service. It always waits for a save or submit
+            let x = if s("type") == "ai" { edit::ai_skill(&x)? } else { x };
+            (u, p, x) }
         _ => new::object(&new::Spec { kind, name, description: desc, parent, expression: &expr, ty: s("type"), values: &values, params: &params, url: s("url"), method: if s("method").is_empty() { "GET" } else { s("method") } })?,
     };
     // Whoever creates something can manage it

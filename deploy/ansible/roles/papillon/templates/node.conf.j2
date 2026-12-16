@@ -15,3 +15,10 @@ Environment=PAPILLON_DB_CA_FILE={{ papillon_db_ca | default('/etc/pki/tls/certs/
 Environment=PAPILLON_DB_PASSWORD_FILE=/etc/papillon/db
 Environment=PAPILLON_SECRET_KEY_FILE=/etc/papillon/key
 Environment=PAPILLON_ADMIN_PASSWORD_FILE=/etc/papillon/admin
+{# papillon_settings: any other settings, such as ai.provider or login.notice; papillon_secrets: secret ones #}
+{% for k, v in (papillon_settings | default({})).items() %}
+Environment="PAPILLON_{{ k | upper | regex_replace('[.-]', '_') }}={{ (v | lower if v is boolean else v | string) | replace('\\', '\\\\') | replace('"', '\\"') | replace('%', '%%') | replace('\n', '\\n') }}"
+{% endfor %}
+{% for k in (papillon_secrets | default({})).keys() %}
+Environment=PAPILLON_{{ k | upper | regex_replace('[.-]', '_') }}_FILE=/etc/papillon/setting-{{ k }}
+{% endfor %}
