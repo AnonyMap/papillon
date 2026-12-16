@@ -3,6 +3,6 @@ local replication postgres peer
 {% for node in (groups.web + groups.engine) | unique %}
 host papillon papillon {{ hostvars[node].papillon_address }}/32 scram-sha-256
 {% endfor %}
-{% for node in groups.get('standby', []) %}
+{% for node in (groups.primary + groups.get('standby', [])) | reject('equalto', inventory_hostname) %}
 host replication replicator {{ hostvars[node].papillon_address }}/32 scram-sha-256
 {% endfor %}

@@ -1,0 +1,15 @@
+---
+- name: Read distribution facts
+  ansible.builtin.setup:
+    gather_subset: ['!all', '!min', distribution]
+
+- name: Select distribution tools
+  ansible.builtin.set_fact:
+    papillon_el: "{{ ansible_facts.os_family == 'RedHat' }}"
+    postgres_bin: "{{ '/usr/pgsql-17/bin' if ansible_facts.os_family == 'RedHat' else '/usr/lib/postgresql/17/bin' }}"
+
+- name: Require a supported operating system
+  ansible.builtin.assert:
+    that: >-
+      ansible_facts.os_family == 'Debian' or
+      (papillon_el and ansible_facts.distribution_major_version == '9')

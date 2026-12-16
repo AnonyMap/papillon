@@ -1,0 +1,8 @@
+---
+- name: Require one distinct primary and standby before database operations
+  ansible.builtin.assert:
+    that:
+      - groups.get('primary', []) | length == 1
+      - groups.get('standby', []) | length == 1
+      - groups.primary[0] != groups.standby[0]
+      - hostvars[groups.primary[0]].papillon_address != hostvars[groups.standby[0]].papillon_address

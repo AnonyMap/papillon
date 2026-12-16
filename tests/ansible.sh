@@ -16,12 +16,27 @@ if [[ ${1:-} == lint ]]; then exit; fi
 for play in *.yml; do
     ansible-playbook --syntax-check -i inventories/prod.yml "$play"
 done
+for play in failover rejoin; do
+    if ansible-playbook -i inventories/dev.yml "$play.yml" > "$work/pair.log" 2>&1; then
+        echo "$play unexpectedly accepted an inventory without a replica" >&2
+        exit 1
+    fi
+    grep -F "groups.get('standby'" "$work/pair.log" || { cat "$work/pair.log"; exit 1; }
+done
 if [[ ${1:-} != containers ]]; then exit; fi
 
 prefix="pp-${work##*.}"
 prefix=${prefix,,}
 hosts=()
 cleanup() {
+    status=$?
+    if [[ $status != 0 ]]; then
+        for host in "${hosts[@]}"; do
+            [[ $host == *-build ]] && continue
+            echo "== $host" >&2; podman exec "$host" journalctl -u papillon -u postgresql -u papillon-db --no-pager -n 25 >&2 2>/dev/null || true
+        done
+    fi
+    if [[ -n ${KEEP:-} ]]; then echo "Left running: ${hosts[*]}" >&2; return; fi
     for host in "${hosts[@]}"; do podman rm -f "$host" >/dev/null || true; done
     podman network rm "$prefix" >/dev/null || true
     rm -rf "$work"
@@ -32,6 +47,9 @@ podman build -q --target build -f "$root/deploy/Containerfile" -t localhost/papi
 podman build -q -t localhost/papillon-ansible-host -f - "$work" <<'IMAGE'
 FROM docker.io/library/debian:trixie
 RUN apt-get update && apt-get install -y systemd systemd-sysv python3 python3-apt sudo acl ca-certificates
+# Rootless containers can't make the mount namespaces the unit's sandboxing asks for (exit 226/NAMESPACE).
+# Real VMs keep it; only these test hosts turn it off.
+RUN mkdir -p /etc/systemd/system/papillon.service.d && printf '[Service]\nProtectSystem=no\nProtectHome=no\nPrivateTmp=no\nPrivateDevices=no\nProtectKernelTunables=no\nProtectControlGroups=no\n' > /etc/systemd/system/papillon.service.d/zz-container-test.conf
 CMD ["/sbin/init"]
 IMAGE
 podman create --name "$prefix-build" localhost/papillon-ansible-build /bin/true >/dev/null
@@ -49,26 +67,36 @@ all:
     papillon_url: http://localhost:8080
   hosts:
 YAML
-for node in db1 web1 web2 worker1 lb1; do
+for node in db1 db2 web1 web2 worker1 lb1; do
     name="$prefix-$node"
     ports=()
     if [[ $node == lb1 ]]; then ports=(-p 127.0.0.1::8080); fi
-    podman run -d --systemd=always --network "$prefix" --name "$name" "${ports[@]}" localhost/papillon-ansible-host >/dev/null
+    # systemd applies the unit's sandboxing, which needs CAP_SYS_ADMIN inside a rootless container
+    podman run -d --systemd=always --cap-add SYS_ADMIN --network "$prefix" --name "$name" "${ports[@]}" localhost/papillon-ansible-host >/dev/null
     hosts+=("$name")
     ip=$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")
     [[ -n $ip ]]
     printf '    %s:\n      ansible_host: %s\n      papillon_address: %s\n' "$node" "$name" "$ip" >> "$work/hosts.yml"
 done
 openssl rand -hex 24 > "$work/pass"
-for key in secret_key db_password admin_password; do
+for key in secret_key db_password replication_password admin_password; do
     printf 'vault_%s: "%s"\n' "$key" "$(openssl rand -hex 32)"
 done | ansible-vault encrypt --vault-password-file "$work/pass" --output "$work/vault" -
-play=(ansible-playbook -i inventories/dev.yml -i "$work/hosts.yml" --vault-password-file "$work/pass" -e "@$work/vault")
+play=(ansible-playbook -i inventories/test.yml -i "$work/hosts.yml" --vault-password-file "$work/pass" -e "@$work/vault")
 "${play[@]}" site.yml
 "${play[@]}" backup.yml -e backup_id=smoke
 invocation() { podman exec "$prefix-$1" systemctl show papillon -p InvocationID --value; }
 declare -A before
 for node in web1 web2 worker1; do before[$node]=$(invocation "$node"); done
+if "${play[@]}" failover.yml > "$work/fence.log" 2>&1; then exit 1; fi
+grep -F fenced_primary "$work/fence.log"
+podman exec "$prefix-db1" systemctl stop papillon-db
+"${play[@]}" failover.yml -e fenced_primary=db1
+for node in web1 web2 worker1; do [[ $(invocation "$node") == "${before[$node]}" ]]; done
+sed -e 's/db1:/old:/' -e 's/db2:/db1:/' -e 's/old:/db2:/' inventories/test.yml > "$work/swapped.yml"
+play[2]="$work/swapped.yml"
+"${play[@]}" rejoin.yml -e rejoin_host=db1
+"${play[@]}" backup.yml -e backup_id=promoted
 # A byte after the ELF image forces a real binary replacement with the same schema.
 printf '\0' >> "$work/papillon"
 url="http://$(podman port "$prefix-lb1" 8080/tcp)/health/ready"

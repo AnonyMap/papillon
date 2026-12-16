@@ -1,9 +1,20 @@
 ---
+- name: Detect host platform
+  ansible.builtin.import_tasks: ../../../tasks/platform.yml
+
+- name: Prepare Enterprise Linux host
+  ansible.builtin.include_tasks: ../../../tasks/el.yml
+  vars:
+    el_component: papillon
+    el_packages: [ca-certificates, xmlsec1, xmlsec1-openssl]
+  when: papillon_el
+
 - name: Install runtime dependencies
   ansible.builtin.apt:
     name: [ca-certificates, xmlsec1]
     update_cache: true
     cache_valid_time: 3600
+  when: not papillon_el and not (papillon_offline | default(false) | bool)
 
 - name: Create service account
   ansible.builtin.user:
@@ -50,10 +61,20 @@
 
 - name: Install release
   ansible.builtin.copy:
-    src: "{{ papillon_binary | default(playbook_dir + '/../../target/release/papillon') }}"
+    src: >-
+      {{ papillon_binary | default(playbook_dir + '/../../papillon'
+         if papillon_offline | default(false) | bool else playbook_dir + '/../../target/release/papillon') }}
     dest: /usr/local/bin/papillon
     mode: "0755"
   notify: Restart Papillon
+
+- name: Restore system labels before service activation
+  ansible.builtin.command: >-
+    restorecon -Rv /usr/local/bin/papillon /etc/papillon
+    /etc/systemd/system/papillon.service /etc/systemd/system/papillon.service.d /var/lib/papillon
+  register: papillon_labels
+  changed_when: papillon_labels.stdout | length > 0
+  when: papillon_el
 
 - name: Apply changes before probing
   ansible.builtin.meta: flush_handlers
