@@ -115,7 +115,7 @@ Papillon never demotes the last active administrator this way. It notes the atte
 
 A provider signs someone in to an existing Papillon account with the same username only when the account is its own: one it created, one with no password (made by provisioning, or by an administrator for single sign-on), or one in the provider's sign-in group (`auth-group`). An account that signs in with a password is refused, so a provider that lets people choose their username can't be used to take over `admin` or anyone else.
 
-To move password accounts over to single sign-on, set a sign-in group and put them in it.
+To move password accounts over to single sign-on, set a sign-in group and put them in it. Only people added to that group directly count: not members of groups inside it, and not people a membership rule matches (department, username or supervisor). That way a change to someone's profile never changes how they sign in.
 
 ## Provisioning with SCIM
 
