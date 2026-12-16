@@ -13,14 +13,15 @@ use papillon_process::{ProcHost, Started, TaskSpec};
 use serde_json::{json, Value as J};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
+use std::rc::Rc;
 
 type R<T> = Result<T, ExprError>;
 fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
 fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 
-pub struct PHost<'a> { pub app: &'a App, pub c: RefCell<Conn>, pub reg: Arc<Registry>, pub user: User, pub pid: Cell<i64>, pub portal_screen: RefCell<Option<String>>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, calendar: std::cell::OnceCell<Arc<Calendar>> }
+pub struct PHost<'a> { pub app: &'a App, pub c: Rc<RefCell<Conn>>, pub reg: Arc<Registry>, pub user: User, pub pid: Cell<i64>, pub portal_screen: RefCell<Option<String>>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, calendar: std::cell::OnceCell<Arc<Calendar>> }
 impl<'a> PHost<'a> {
-    pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: RefCell::new(c), reg, user, pid: Cell::new(0), portal_screen: RefCell::new(None), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), calendar: Default::default() }) }
+    pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: Rc::new(RefCell::new(c)), reg, user, pid: Cell::new(0), portal_screen: RefCell::new(None), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), calendar: Default::default() }) }
     /// What record-level security lets this person see. Administrators see every record.
     pub fn guards(&self) -> R<Arc<records::Guards>> {
         if let Some(g) = self.guards.borrow().as_ref() { return Ok(g.clone()) }
@@ -89,10 +90,14 @@ impl<'a> PHost<'a> {
     /// saved the model can. A designer's model can't reach another application's integrations or processes.
     pub fn may_use(&self, o: &Obj) -> R<()> {
         if self.can(o) >= Level::Viewer { return Ok(()) }
-        let pid = self.pid.get();
-        let by: Option<String> = if pid == 0 { None } else { self.c.borrow_mut().query_opt("select w.by from pp_process p cross join lateral (select o.updated_by as by from pp_object o where o.uuid=p.model and o.version=p.model_version union all select v.by from pp_object_version v where v.uuid=p.model and v.version=p.model_version limit 1) w where p.id=$1", &[&pid]).map_err(records::db)?.map(|r| r.get(0)) };
+        let by = self.model_designer()?;
         let ok = match by.as_deref() { None => false, Some("system") => true, Some(b) => crate::auth::load(&mut self.c.borrow_mut(), b).map_err(|e| ExprError::new(e.to_string()))?.is_some_and(|u| level(&self.reg, &u, o) >= Level::Viewer) };
         if ok { Ok(()) } else { err(format!("You don't have permission to use {}", o.name)) }
+    }
+    fn model_designer(&self) -> R<Option<String>> {
+        let pid = self.pid.get();
+        let by: Option<String> = if pid == 0 { None } else { self.c.borrow_mut().query_opt("select w.by from pp_process p cross join lateral (select o.updated_by as by from pp_object o where o.uuid=p.model and o.version=p.model_version union all select v.by from pp_object_version v where v.uuid=p.model and v.version=p.model_version limit 1) w where p.id=$1", &[&pid]).map_err(records::db)?.map(|r| r.get(0)) };
+        Ok(by)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -346,7 +351,7 @@ impl<'a> PHost<'a> {
         Ok(())
     }
 }
-impl Drop for PHost<'_> { fn drop(&mut self) { if self.tx.get() { let _ = self.c.borrow_mut().batch_execute("rollback"); } } }
+impl Drop for PHost<'_> { fn drop(&mut self) { if self.tx.get() && Rc::strong_count(&self.c) == 1 { let _ = self.c.borrow_mut().batch_execute("rollback"); } } }
 
 fn arg<'v>(f: &'v Fields, k: &str) -> &'v Value { static N: Value = Value::Null; f.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map_or(&N, |x| x.1) }
 fn one(k: &str, v: Value) -> Value { Value::map([(k.to_string(), v)].into_iter().collect()) }
@@ -708,6 +713,15 @@ impl PHost<'_> {
     } }
 
 impl ProcHost for PHost<'_> {
+    fn designer(&self) -> R<Box<dyn ProcHost + '_>> {
+        let name = self.model_designer()?.ok_or_else(|| ExprError::new("Missing process model version"))?;
+        let user = auth::load(&mut self.c.borrow_mut(), &name).map_err(x)?
+            .ok_or_else(|| ExprError::new(format!("Process designer {name} is missing or inactive")))?;
+        // Share the transaction and its savepoint, never the caller's record permissions.
+        Ok(Box::new(Self { app: self.app, c: self.c.clone(), reg: self.reg.clone(), user,
+            pid: self.pid.clone(), portal_screen: self.portal_screen.clone(), tx: self.tx.clone(), depth: self.depth.clone(),
+            guards: Default::default(), guarding: Cell::new(false), calendar: Default::default() }))
+    }
     fn run_step(&self, step: &mut dyn FnMut() -> R<bool>) -> R<bool> { self.step(step) }
     fn create_task(&self, t: TaskSpec) -> R<()> {
         let mut c = self.c.borrow_mut();

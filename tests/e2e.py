@@ -1074,6 +1074,21 @@ def main():
 
     section("A designer's process can't borrow an administrator's rights")
     c, sand = dee("POST", "/suite/api/studio/apps", {"name": "Sandbox", "prefix": "SBX", "description": ""}); assert c == 200, sand
+    section("Step run as")
+    actor_id = dee("POST", S+"objects", {"kind":"processModel", "name":"SBX Actors", "app":sand["uuid"]})[1]["uuid"]
+    actor_path = S+"objects/"+actor_id
+    obj = dee("GET", actor_path)[1]
+    graph = obj["model"]
+    graph["pvs"] = [{"name":"actors", "type":"Text", "parameter":False, "required":False, "hidden":False, "value":None}]
+    graph["nodes"] = [step(0,"core.0","Start",[1]),
+        step(1,"internal.16","Designer",[2],runAsDesigner=True,outputs=[{"target":"actors", "expr":'loggedInUser() & "/" & pp!initiator'}]),
+        step(2,"internal.16","Default",[3],outputs=[{"target":"actors", "expr":'pv!actors & "/" & loggedInUser()'}]),
+        step(3,"core.1","End",[])]
+    assert dee("PUT", actor_path, {"version":obj["version"], "model":graph})[0] == 200
+    check("run as survives publication", adm("GET", actor_path)[1]["model"]["nodes"][1]["runAsDesigner"])
+    actor_pid = adm("POST", actor_path+"/start", {"inputs":{}})[1]["id"]
+    eq("designer affects one step and leaves the initiator alone", adm("GET", S+"process/"+str(actor_pid))[1]["variables"]["actors"], "dee/admin/admin")
+
     def dee_model(name, nodes):
         c, r = dee("POST", S + "objects", {"kind": "processModel", "name": name, "app": sand["uuid"]}); assert c == 200, r
         o = dee("GET", S + "objects/" + r["uuid"])[1]; m = o["model"]; m["pvs"] = []; m["nodes"] = nodes

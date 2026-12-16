@@ -212,6 +212,22 @@ fn join_waits_even_if_no_other_tokens_remain_and_retries_once() {
 }
 
 #[test]
+fn designer_is_explicit_and_survives_model_edits() {
+    let (_, mut xml) = blank("Actors", "", "");
+    let mut m = parse(&xml).unwrap();
+    assert!(!m.nodes[0].run_as_designer);
+    m.nodes.push(n(2, "internal.16", &[1]));
+    for designer in [true, false, true] {
+        m.nodes[2].run_as_designer = designer;
+        xml = write(&xml, &m).unwrap();
+        m = parse(&xml).unwrap();
+        assert_eq!(m.nodes[2].run_as_designer, designer);
+    }
+    m.nodes[0].run_as_designer = true;
+    assert_eq!(go(&m, &H::default(), &[]).2, Flow::Failed);
+}
+
+#[test]
 fn join_on_new_and_saved_nodes_round_trips() {
     let (_,mut xml) = blank("Join","","");
     let mut m = parse(&xml).unwrap();

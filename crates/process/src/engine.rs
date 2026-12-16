@@ -37,6 +37,7 @@ pub struct Started { pub id: i64, pub finished: Option<Fields> }
 
 /// What the engine asks of the platform while a process runs.
 pub trait ProcHost: Host {
+    fn designer(&self) -> R<Box<dyn ProcHost + '_>> { Err(ExprError::new("No active process designer")) }
     /// Group the service and its output mappings in one database savepoint.
     fn run_step(&self, step: &mut dyn FnMut() -> R<bool>) -> R<bool> { step() }
     fn create_task(&self, t: TaskSpec) -> R<()>;
@@ -86,6 +87,11 @@ impl<'a> Engine<'a> {
     }
     fn eval(&self, ctx: &Ctx, src: &str, env: &Env) -> R<Value> { if clean(src).is_empty() { Ok(Value::Null) } else { ctx.run(src, env) } }
 
+    fn as_actor(&self, node: i64, run: impl FnOnce(&Engine) -> R<bool>) -> R<bool> {
+        if !self.node(node)?.run_as_designer { return run(self) }
+        let actor = self.host.designer()?;
+        run(&Engine { host: &*actor, model: self.model, pid: self.pid, initiator: self.initiator.clone(), started: self.started })
+    }
     /// Runs every step that can run now. Stops when all tokens wait or the process ends.
     pub fn run(&self, s: &mut State, pvs: &mut Fields) -> Flow {
         for steps in 0..=MAX_STEPS {
@@ -96,7 +102,7 @@ impl<'a> Engine<'a> {
             if steps == MAX_STEPS { break }
             if !self.admit(s, i) { continue }
             let t = s.tokens[i].clone();
-            match self.host.run_step(&mut || self.step(s, pvs, &t)) {
+            match self.host.run_step(&mut || self.as_actor(t.node, |e| e.step(s, pvs, &t))) {
                 Ok(true) => return Flow::Completed,
                 Ok(false) => self.host.checkpoint(s, pvs),
                 Err(e) => {
@@ -204,7 +210,7 @@ impl<'a> Engine<'a> {
             }
             "core.7" => {
                 let env = self.env(pvs, Some(t));
-                for c in &n.conditions { if self.eval(&ctx, c, &env)?.truthy() { return self.finish(s, pvs, t, Fields::new()) } }
+                for c in &n.conditions { if self.eval(&ctx, c, &env)?.truthy() { return self.outputs(s, pvs, t, &self.host.user(), Fields::new()) } }
                 if !n.conditions.is_empty() { self.host.set_timer(t.id, self.host.now() + Duration::seconds(30))?; wait(s, "rule"); return Ok(false) }
                 if let Some(tm) = n.timers.first() { let due = self.due(&ctx, tm, &env)?; self.host.set_timer(t.id, due)?; wait(s, "timer"); return Ok(false) }
             }
@@ -235,8 +241,8 @@ impl<'a> Engine<'a> {
                 let mut given = Fields::new();
                 for i in &sub.inputs { given.insert(i.target.clone(), self.eval(&ctx, &i.expr, &env)?); }
                 let r = self.host.start_sub(&sub.model, given, sub.asynchronous, t.id)?;
-                if sub.asynchronous { return self.finish(s, pvs, t, Fields::new()) }
-                match r.finished { Some(f) => return self.finish(s, pvs, t, f), None => { wait(s, "sub"); return Ok(false) } }
+                if sub.asynchronous { return self.outputs(s, pvs, t, &self.host.user(), Fields::new()) }
+                match r.finished { Some(f) => return self.outputs(s, pvs, t, &self.host.user(), f), None => { wait(s, "sub"); return Ok(false) } }
             }
             _ => {}
         }
@@ -245,7 +251,7 @@ impl<'a> Engine<'a> {
         let results = if matches!(n.kind.as_str(), "core.0" | "core.7" | "internal.16") { Fields::new() } else { self.host.smart_service(&n.kind, &inputs)? };
         let mut ac = inputs;
         ac.extend(results);
-        self.finish(s, pvs, t, ac)
+        self.outputs(s, pvs, t, &self.host.user(), ac)
     }
 
     fn inputs(&self, ctx: &Ctx, n: &Node, env: &Env) -> R<Fields> {
@@ -277,11 +283,15 @@ impl<'a> Engine<'a> {
 
     /// Completes a waiting or running step with its results, saves outputs and moves on.
     pub fn finish(&self, s: &mut State, pvs: &mut Fields, t: &Token, ac: Fields) -> R<bool> {
+        // The person who submitted a task remains its owner, even on designer-run mappings.
+        self.as_actor(t.node, |e| e.outputs(s, pvs, t, &self.host.user(), ac))
+    }
+    fn outputs(&self, s: &mut State, pvs: &mut Fields, t: &Token, owner: &str, ac: Fields) -> R<bool> {
         let n = self.node(t.node)?;
         let ctx = Ctx::new(self.host);
         let env = self.env(pvs, Some(t));
         for (k, v) in &ac { env.set("ac", k, v.clone()); }
-        env.set("tp", "owner", Value::obj("user", self.host.user()));
+        env.set("tp", "owner", Value::obj("user", owner));
         let mut set = vec![];
         for p in n.params.iter().filter(|p| !p.save_to.is_empty()) { set.push((p.save_to.clone(), ac.iter().find(|(k, _)| k.eq_ignore_ascii_case(&p.name)).map_or(Value::Null, |x| x.1.clone()))) }
         for o in &n.outputs { set.push((o.target.clone(), self.eval(&ctx, &o.expr, &env)?)) }
@@ -339,13 +349,16 @@ impl<'a> Engine<'a> {
     /// An escalation's time came. Does nothing if the task was finished meanwhile.
     pub fn escalate(&self, s: &mut State, pvs: &mut Fields, token: i64, index: usize) -> R<bool> {
         let Some(t) = s.tokens.iter().find(|t| t.id == token && t.state == "task").cloned() else { return Ok(false) };
+        self.as_actor(t.node, |actor| actor.escalation(s, pvs, &t, index))
+    }
+    fn escalation(&self, s: &mut State, pvs: &Fields, t: &Token, index: usize) -> R<bool> {
         let n = self.node(t.node)?;
         let Some(e) = n.escalations.get(index) else { return Ok(false) };
-        let (ctx, env) = (Ctx::new(self.host), self.env(pvs, Some(&t)));
+        let (ctx, env) = (Ctx::new(self.host), self.env(pvs, Some(t)));
         let people = |l: &[crate::model::Assignee]| -> R<Vec<Value>> { let mut v = vec![]; for a in l { match a.kind.as_str() { "expression" => v.extend(self.eval(&ctx, &a.value, &env)?.items()), k => v.push(Value::obj(k, &a.value)) } } v.retain(|x| !x.is_empty()); Ok(v) };
         let (reassign, email) = (people(&e.reassign)?, people(&e.email)?);
         let message = if e.message.trim_start().starts_with('=') { self.eval(&ctx, &e.message, &env)?.to_text() } else { e.message.clone() };
-        self.host.escalate(token, reassign, email, message)?;
+        self.host.escalate(t.id, reassign, email, message)?;
         self.log(s, n.id, "escalated", &n.name);
         Ok(true)
     }
