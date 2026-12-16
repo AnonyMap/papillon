@@ -9,7 +9,7 @@ Start `./demo.sh` and sign in with password `papillon-demo`:
 | Who | Is | Opens |
 |---|---|---|
 | rita | a requester | [Requests](http://localhost:8080/suite/sites/requests): New Request, and My Requests to follow hers |
-| nate | a case worker on the North team | [Case Workspace](http://localhost:8080/suite/sites/cases): My Cases, Team Cases, All Cases, New Case |
+| nate | a case worker on the North team | [Case Workspace](http://localhost:8080/suite/sites/cases): Overview, My Cases, Team Cases, All Cases, New Case |
 | wendy | a case worker on the Maintenance team | the same workspace, with her team's cases |
 | maria | a case manager for Buildings | [Case Control Panel](http://localhost:8080/suite/sites/case-setup): categories, case types, fields and task blocks |
 
@@ -55,7 +55,7 @@ Build one example application in `examples/`, packaged like Equipment Requests. 
 
 ## 1. People and screens
 
-**Case workers — Workspace.** My Cases lists cases I own. Team Cases also shows unclaimed work and cases owned by teammates. Both lists show number, title, status, priority, owner and next deadline. A worker can claim an unowned case or open **New Case**, choose a type and fill in the fields that apply.
+**Case workers — Workspace.** Overview counts open, unclaimed and overdue cases, the average rating, and charts open cases by kind and average days to close, all over the cases the person can see. My Cases lists cases I own. Team Cases also shows unclaimed work and cases owned by teammates. Both lists show number, title, status, priority, owner and next deadline. A worker can claim an unowned case or open **New Case**, choose a type and fill in the fields that apply.
 
 The case page puts the next task beside the case details. **Tasks** shows assignments, deadlines and outcomes. **Notes** and **Documents** distinguish internal material from items shared with the requester. **History** shows who opened, routed, claimed or closed the case and when each task finished.
 

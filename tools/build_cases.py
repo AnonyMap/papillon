@@ -728,6 +728,34 @@ OVERVIEW = rule("CM_Overview", f"""{{
         )
       )
     }}
+  ),
+  a!localVariables(
+    /* Days from opening to closing, by kind, for cases closed in the last 90 days that the person can see */
+    local!closed: a!queryRecordType(
+      recordType: {R("Case")},
+      fields: {{{C("caseTypeId")}, {C("openedAt")}, {C("closedAt")}}},
+      filters: a!queryLogicalExpression(operator: "AND", filters: {{a!queryFilter(field: {C("status")}, operator: "=", value: "Closed"), a!queryFilter(field: {C("closedAt")}, operator: ">=", value: now() - 90)}}),
+      pagingInfo: a!pagingInfo(1, 1000)
+    ).data,
+    local!types: {q("Case Type", sort="name")}.data,
+    local!rows: a!flatten(a!forEach(
+      items: local!types,
+      expression: a!localVariables(
+        local!mine: index(local!closed, wherecontains(tointeger(fv!item.id), tointeger(index(local!closed, {C("caseTypeId")}, {{}}))), {{}}),
+        if(
+          length(local!mine) = 0,
+          {{}},
+          a!map(kind: fv!item.name, days: round(average(a!forEach(items: local!mine, expression: todecimal(fv!item[{C("closedAt")}] - fv!item[{C("openedAt")}]))), 1))
+        )
+      )
+    )),
+    a!barChartField(
+      label: "Average days to close, last 90 days",
+      showWhen: length(local!rows) > 0,
+      categories: index(local!rows, "kind", {{}}),
+      series: a!chartSeries(label: "Days", data: index(local!rows, "days", {{}})),
+      height: "SHORT"
+    )
   )
 }}""", kind="interface", description="Workspace: how many cases are open, unclaimed, overdue and recently closed, for the teams the person can see")
 REQ_LIST = rule("CM_MyRequests", f"""{{
