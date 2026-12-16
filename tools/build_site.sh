@@ -6,15 +6,28 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 E=${CONTAINER_ENGINE:-$(command -v podman || command -v docker)} BASE=${BASE:-/papillon} PGLITE=0.6.3 OUT=target/pages
+# npm view @electric-sql/pglite@0.6.3 dist.integrity
+PGLITE_SHA512='iTCYXXUbH81ZxLZ2A79/pOSpVfPlP2lzxmWSCKTfvI6C6MoXuouHPl/PJwSPbvdq9YzJX+Vqp0SmsmykrUAYOQ=='
+# Use npm's cache, but always verify the archive and unpack into a fresh directory.
+mkdir -p target
+PG=$(mktemp -d target/pglite.XXXXXXXX)
+trap 'rm -rf "$PG"' EXIT
+(
+  cd "$PG"
+  npm pack --silent --ignore-scripts --prefer-offline "@electric-sql/pglite@$PGLITE" >/dev/null
+  archive="electric-sql-pglite-$PGLITE.tgz"
+  actual=$(node -p "require('crypto').createHash('sha512').update(require('fs').readFileSync(process.argv[1])).digest('base64')" "$archive")
+  if [ "$actual" != "$PGLITE_SHA512" ]; then echo "PGlite $PGLITE SHA-512 mismatch" >&2; exit 1; fi
+  tar xzf "$archive"
+)
 echo "Building the server for the browser..."
 $E run --rm --security-opt label=disable -v "$PWD:/src" -v papillon-wasm-cargo:/usr/local/cargo/registry -w /src docker.io/library/rust:1-trixie sh -c \
   'rustup target add wasm32-wasip1 >/dev/null 2>&1; CARGO_TARGET_DIR=target/site cargo rustc --quiet --locked --release -p papillon-server --lib --crate-type cdylib --target wasm32-wasip1 -- -C link-arg=-zstack-size=16777216'
-PG=target/site/pglite-$PGLITE
-if [ ! -d "$PG" ]; then mkdir -p "$PG"; (cd "$PG" && npm pack --silent "@electric-sql/pglite@$PGLITE" >/dev/null && tar xzf ./*.tgz && rm ./*.tgz); fi
 rm -rf "$OUT"; mkdir -p "$OUT/suite/static" "$OUT/pglite/fs" "$OUT/images"
 cp target/site/wasm32-wasip1/release/papillon_server.wasm "$OUT/papillon.wasm"
 cp "$PG"/package/dist/{index,initdb,pglite,chunk-*}.js "$PG"/package/dist/{initdb.wasm,pglite.wasm,pglite.data} "$PG/package/LICENSE" "$OUT/pglite/"
 cp "$PG"/package/dist/fs/*.js "$OUT/pglite/fs/"
+rm -rf "$PG"; trap - EXIT
 cp docs/images/*.png "$OUT/images/" 2>/dev/null || true
 cp site/{worker,page,sw}.js site/{index.html,site.css} "$OUT/"
 cp web/logo.svg "$OUT/suite/static/"; cat web/app.css site/sample.css >"$OUT/suite/static/app.css"
