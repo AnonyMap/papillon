@@ -1,7 +1,7 @@
 //! Record types: creating them, and editing the lists inside record types and sites.
 use crate::new::{id, HEAD};
 use crate::xml::{doc, esc, esc_attr, Edits, NodeX};
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use serde_json::Value as J;
 
 fn s<'a>(j: &'a J, k: &str) -> &'a str { j[k].as_str().unwrap_or("") }
@@ -124,7 +124,8 @@ fn page(p: &J) -> String {
     let head = format!("<page>
       <staticName>{}</staticName>
       <urlStub>{}</urlStub>", esc(s(p, "name")), esc(s(p, "url")));
-    let tail = format!("<iconId>{}</iconId>
+    let hidden = if p["hidden"] == true { "<papillonHideFromNav>true</papillonHideFromNav>" } else { "" };
+    let tail = format!("{hidden}<iconId>{}</iconId>
       <visibilityExpr>{}</visibilityExpr>", esc(or(s(p, "icon"), "f0e7")), esc(or(s(p, "visible"), "=true()")));
     if is_group(p) { return format!("{head}\n      {tail}\n      <pageWidth>WIDE</pageWidth>\n    </page>") }
     format!("{head}
@@ -148,6 +149,14 @@ fn pages(xml: &str, items: &[&J], old: &[roxmltree::Node]) -> Vec<String> {
         };
         let mut e = Edits::new(xml);
         for (j, x) in [("name", "staticName"), ("visible", "visibilityExpr"), ("icon", "iconId"), ("width", "pageWidth")] { if let (Some(v), Some(c)) = (it[j].as_str(), n.child(x)) { e.text(c, v) } }
+        if let Some(hide) = it["hidden"].as_bool() {
+            if let Some(c) = n.child("papillonHideFromNav") {
+                if !hide { e.replace_range(c.range().start, c.range().end, String::new()); }
+                else if c.all_text() != "true" { e.text(c, "true"); }
+            } else if hide {
+                if let Some(c) = n.child("urlStub") { e.insert(c.range().end, "<papillonHideFromNav>true</papillonHideFromNav>".into()); }
+            }
+        }
         if n.child("visibilityExpr").is_none() && !s(it, "visible").trim().is_empty() {
             let at = n.child("pageWidth").or_else(|| n.child("page")).map(|c| c.range().start)
                 .unwrap_or_else(|| n.last_element_child().unwrap_or(*n).range().end);
@@ -269,12 +278,16 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
         if let Some(p) = get("pages") {
             if p.len() > 10 { bail!("A navigation bar holds up to ten pages and page groups") }
             let mut seen = std::collections::HashSet::new();
-            for i in p.iter().copied().chain(p.iter().flat_map(|i| i["children"].as_array().into_iter().flatten())) {
+            let mut pending = p.clone();
+            while let Some(i) = pending.pop() {
+                if let Some(children) = i["children"].as_array() {
+                    if children.len() > 10 { bail!("A page group holds up to ten pages") }
+                    pending.extend(children);
+                }
                 let u = s(i, "url");
                 if u.is_empty() || !u.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { bail!("Page addresses can only have letters, numbers, - and _") }
                 if !seen.insert(u.to_string()) { bail!("Two pages have the address {u}") }
             }
-            for g in p.iter().filter_map(|i| i["children"].as_array()) { if g.len() > 10 { bail!("A page group holds up to ten pages") } if g.iter().any(is_group) { bail!("A page group can't hold another group") } }
             let d = doc(&x)?;
             let Some(site) = d.root_element().child("site") else { bail!("This object has no place for pages") };
             let old: Vec<roxmltree::Node> = site.descendants().filter(|n| n.is_element() && n.tag_name().name() == "page").collect();
@@ -294,7 +307,15 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
         for (k, tag) in [("logo", "logoRef"), ("favicon", "faviconRef")] {
             let Some(v) = c[k].as_str() else { continue };
             let d = doc(&x)?;
-            let Some(a) = d.root_element().path(&["site", tag]).and_then(|n| n.attributes().find(|a| a.name() == "uuid")) else { bail!("This site has no {k} setting") };
+            let site = d.root_element().child("site").context("Missing site")?;
+            let Some(a) = site.child(tag).and_then(|n| n.attributes().find(|a| a.name() == "uuid")) else {
+                if site.child(tag).is_some() { bail!("Check the site's {k} reference") }
+                let mut e = Edits::new(&x);
+                let at = site.child("showName").map(|n| n.range().start).unwrap_or(site.last_element_child().context("Empty site")?.range().end);
+                e.insert(at, format!("<{tag} a:uuid=\"{}\" xsi:type=\"a:CollaborationDocument\"/>", esc_attr(v)));
+                x = e.done();
+                continue
+            };
             let r = a.range_value();
             let mut e = Edits::new(&x); e.replace_range(r.start, r.end, esc_attr(v)); x = e.done();
         }
@@ -410,6 +431,21 @@ mod tests {
         assert!(update("site", &x, &json!({ "pages": [pg("a"), { "url": "g", "children": [pg("a")] }] })).is_err());
         let z = crate::object::apply(&crate::parse_object(&p, &x.replace("        <navigationBarStyle>STYLE1</navigationBarStyle>\n", "")).unwrap(), &crate::object::Change { fields: [("navigationBarStyle".to_string(), "STYLE2".to_string())].into(), ..Default::default() }).unwrap();
         assert!(z.contains("</buttonShape><navigationBarStyle>STYLE2</navigationBarStyle>"), "{z}");
+    }
+    #[test] fn nested_pages_preserve_links_and_site_icon() {
+        let (_, path, xml) = crate::new::object(&crate::new::Spec { kind: "site", name: "Shop", description: "", parent: "", expression: "", ty: "", values: &[], params: &[], url: "shop", method: "" }).unwrap();
+        let xml = xml.lines().filter(|l| !l.contains("faviconRef")).collect::<Vec<_>>().join("\n");
+        let mut data = json!({"favicon":"icon", "pages":[{"url":"a","children":[{"url":"b","children":[{"url":"c","target":"i","hidden":true}]}]}]});
+        let xml = update("site", &xml, &data).unwrap();
+        let o = crate::parse_object(&path, &xml).unwrap();
+        assert_eq!(o.data["favicon"], "icon");
+        assert_eq!(o.data["pages"][0]["children"][0]["children"][0]["hidden"], true);
+        data["pages"][0]["children"][0]["children"][0]["hidden"] = json!(false);
+        let shown = update("site", &xml, &data).unwrap();
+        assert!(!shown.contains("papillonHideFromNav"));
+        assert_eq!(crate::parse_object(&path, &shown).unwrap().data["pages"][0]["children"][0]["children"][0]["target"], "i");
+        data["pages"][0]["children"][0]["children"][0]["url"] = json!("a");
+        assert!(update("site", &xml, &data).is_err());
     }
     #[test] fn event_labels() {
         let (_, p, x) = record_type("Task", "Tasks", "", "task");

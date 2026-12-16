@@ -224,10 +224,10 @@ impl<'a> PHost<'a> {
         let (id, stub) = key.split_once('/').ok_or_else(|| ExprError::new("Choose a page reference"))?;
         let o = self.reg.get(id).filter(|o| o.kind == domain && self.can(o) >= Level::Viewer && (domain != "portal" || o.data["published"] == true))
             .ok_or_else(|| ExprError::new("Page unavailable"))?;
-        let pages = &o.data["pages"];
-        if !pages.as_array().into_iter().flatten().any(|p| {
-            (p["url"] == stub && p["group"] != true) || crate::store::list(&p["children"], "url", stub).is_some()
-        }) { return err("Page unavailable") }
+        fn contains(pages: &J, stub: &str) -> bool {
+            pages.as_array().into_iter().flatten().any(|p| if p["group"] == true { contains(&p["children"], stub) } else { p["url"] == stub })
+        }
+        if !contains(&o.data["pages"], stub) { return err("Page unavailable") }
         let route = if domain == "site" { "sites" } else { "portal" };
         let sep = if domain == "site" { "/page/" } else { "/" };
         let base = self.app.cfg.get("server.url");

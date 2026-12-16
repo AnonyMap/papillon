@@ -149,6 +149,19 @@ Hierarchy browsers evaluate node configurations and child values with
 `fv!nodeValue`. Bind `pathValue` and `pathSaveInto` to the same variable to
 navigate. The columns browser also supports single selection.
 
+### Site navigation
+
+Use Add Page Group to organise pages. Each group can contain ten pages or groups.
+Moving a page keeps its address. Header menus open one level at a time. The
+sidebar expands the path to the current page. Set Display Name under
+Configurations and Browser Icon under Navigation Bar. Choose an image
+document the site's viewers can read.
+
+Select Hide from navigation on a page to leave it out of menus and the
+default landing page selection. Its address still works and the site API
+includes it under `unlisted`. This is a Papillon XML extension
+(`papillonHideFromNav`). Use Visibility and object permissions to limit access.
+
 ### Site visibility
 
 Use Visibility in the page or page group dialog. An empty rule shows the

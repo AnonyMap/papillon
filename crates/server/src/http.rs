@@ -197,18 +197,36 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         }),
         ("GET", ["site", s]) => tx(app, &u, |h| {
             let o = h.reg.named_site(s).filter(|o| h.can(o) >= Level::Viewer).ok_or_else(|| anyhow!(Http(404, "There is no site here, or you can't see it".into())))?;
-            let one = |p: &J| json!({ "name": p["name"], "url": p["url"], "icon": p["icon"], "width": p["width"] });
-            let pages: Vec<J> = ui::nav(h, &o.data["pages"]).iter().map(|p| if p["group"] == true { json!({ "name": p["name"], "url": p["url"], "icon": p["icon"], "children": p["children"].as_array().into_iter().flatten().map(one).collect::<Vec<_>>() }) } else { one(p) }).collect();
+            fn menu(items: &[J], unlisted: &mut Vec<J>) -> Vec<J> {
+                let mut pages = vec![];
+                for p in items {
+                    let mut item = json!({ "name": p["name"], "url": p["url"], "icon": p["icon"], "width": p["width"] });
+                    if p["group"] == true {
+                        let children = menu(p["children"].as_array().unwrap(), unlisted);
+                        if children.is_empty() { continue }
+                        item["children"] = json!(children);
+                    } else if p["hidden"] == true {
+                        unlisted.push(item);
+                        continue
+                    }
+                    pages.push(item);
+                }
+                pages
+            }
+            let mut unlisted = vec![];
+            let pages = menu(&ui::nav(h, &o.data["pages"]), &mut unlisted);
             // Only the looks: the rest names hidden pages and who can see them
             let set = |k: &str| o.data["settings"][k].as_str().unwrap_or("").to_string();
             let color = |k: &str| ui::site_color(h, &o, k);
             let name = ui::site_name(h, &o);
             let pic = |k: &str| o.data[k].as_str().filter(|u| h.reg.get(u).is_some_and(|d| h.can(&d) >= Level::Viewer)).map(String::from);
             let mine = if set("tasksInSitesVisibility") == "HIDDEN" || set("tasksInSitesVisibility").is_empty() { J::Null } else { json!(tasks(h)?.len()) };
-            Ok(Resp::json(json!({ "name": name, "showName": set("showName") != "false", "pages": pages, "logo": pic("logo"), "favicon": pic("favicon"), "tasks": mine,
+            let mut site = json!({ "name": name, "showName": set("showName") != "false", "pages": pages, "logo": pic("logo"), "favicon": pic("favicon"), "tasks": mine,
                 "style": { "accentColor": color("accentColor"), "headerBackgroundColor": color("headerBackgroundColor"), "selectedColor": color("selectedTabBackgroundColor"), "layout": set("primaryNavLayoutType"), "nav": set("navigationBarStyle"), "buttonShape": set("buttonShape"), "inputShape": set("inputShape"), "dialogShape": set("dialogShape"), "buttonCase": set("buttonLabelCase"),
                     "pageCase": set("pageLabelCase"), "showProfile": set("showProfile") != "false", "showSettings": set("showSettings") != "false",
-                    "homeLink": set("tempoLinkVisibility") == "EVERYONE", "loadingColor": color("loadingBarColor"), "pageBackground": color("pageBackgroundColor") } })))
+                    "homeLink": set("tempoLinkVisibility") == "EVERYONE", "loadingColor": color("loadingBarColor"), "pageBackground": color("pageBackgroundColor") } });
+            if !unlisted.is_empty() { site["unlisted"] = json!(unlisted) }
+            Ok(Resp::json(site))
         }),
         ("POST", ["screen"]) => { let j = r.json()?; if j["kind"] == "portal" { return deny(403, "Open the portal to use this form") } Ok(Resp::json(tx(app, &u, |h| ui::open(h, &j))?)) }
         ("POST", ["event"]) => { let j = r.json()?; Ok(Resp::json(tx(app, &u, |h| ui::event(h, &j))?)) }
@@ -245,7 +263,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
                 if e.eq_ignore_ascii_case("pdf") && bytes.starts_with(b"%PDF-") { return Ok(Resp::bytes("application/pdf", bytes)) }
                 if e.eq_ignore_ascii_case("txt") { return Ok(Resp::bytes("text/plain; charset=utf-8", bytes)) }
             }
-            let t = match e.to_lowercase().as_str() { "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", _ => "application/octet-stream" };
+            let t = match e.to_lowercase().as_str() { "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", "ico" => "image/x-icon", _ => "application/octet-stream" };
             if t == "application/octet-stream" && r.q("preview").as_deref() == Some("1") {
                 return Ok(Resp::bytes("text/plain; charset=utf-8", b"Preview unavailable. Download this file to open it.".to_vec()))
             }

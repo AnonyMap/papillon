@@ -264,7 +264,6 @@ pub fn site_errors(h: &PHost, o: &crate::store::Obj) -> Vec<String> {
     errors
 }
 
-/// Pages this person can see, with nested groups flattened.
 /// Values from the page's address for the interface's inputs of the same name, as expression arguments.
 /// Each is checked against the input's type and written as a literal, so the address can't add code.
 /// Inputs of other types, and values that don't fit, are left out.
@@ -290,7 +289,17 @@ fn url_inputs(data: &J, src: &J) -> String {
     }
     out.join(", ")
 }
-fn pages(h: &PHost, list: &J) -> Vec<J> { nav(h, list).into_iter().flat_map(|mut p| match p["children"].take() { J::Array(c) if p["group"] == true => c, _ => vec![p] }).collect() }
+/// Visibility applies to direct links too. Navigation choices do not affect access.
+fn pages(h: &PHost, list: &J) -> Vec<J> {
+    let mut pending = nav(h, list);
+    let mut out = vec![];
+    while let Some(mut p) = pending.pop() {
+        if p["group"] == true {
+            if let J::Array(children) = p["children"].take() { pending.extend(children) }
+        } else { out.push(p) }
+    }
+    out
+}
 /// The same pages, with page groups kept. Groups without a page to show are left out.
 pub fn nav(h: &PHost, list: &J) -> Vec<J> {
     let mut out = vec![];
@@ -304,7 +313,7 @@ pub fn nav(h: &PHost, list: &J) -> Vec<J> {
         if s(&p, "name").starts_with('=') || s(&p, "name").starts_with("#\"") { p["name"] = json!(ctx.run(s(&p, "name"), &Env::root()).map(|v| v.to_text()).unwrap_or_default()) }
         let group = p["group"] == true || p["children"].as_array().is_some_and(|c| !c.is_empty());
         p["group"] = json!(group);
-        if group { let c = pages(h, &p["children"]); if c.is_empty() { continue } p["children"] = json!(c) }
+        if group { let c = nav(h, &p["children"]); if c.is_empty() { continue } p["children"] = json!(c) }
         out.push(p);
     }
     out
