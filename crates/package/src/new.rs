@@ -234,9 +234,13 @@ fn portals_round_trip() {
     assert!(portal("p", "J", "", &serde_json::json!({ "urlStub": "ok", "pages": [{ "name": "A", "url": "a", "target": "x" }, { "name": "B", "url": "a", "target": "y" }] })).is_err());
 }
 
-/// A process report's `<reportData>`: a task report with these columns, of open tasks only or of every task.
+/// New reports default to open tasks.
 /// Columns are `{ id, name, expr }`; they're read back as c0, c1 and so on by their id.
 pub fn report_data(cols: &serde_json::Value, open: bool) -> Result<String> {
+    report_settings(cols, open, false, &serde_json::json!([]))
+}
+
+pub fn report_settings(cols: &serde_json::Value, open: bool, processes: bool, filters: &serde_json::Value) -> Result<String> {
     let mut seen = std::collections::HashSet::new();
     let mut body = String::new();
     for c in cols.as_array().into_iter().flatten() {
@@ -248,7 +252,17 @@ pub fn report_data(cols: &serde_json::Value, open: bool) -> Result<String> {
         body.push_str(&format!("\n                    <column><drillPath><enabled>false</enabled></drillPath><expression>={}</expression><formatToken>string</formatToken><group>false</group><lastFormatToken>string</lastFormatToken><localId>{id}</localId><name>{}</name><show>{}</show></column>", esc(e), esc(n), c["show"] != false));
     }
     if body.is_empty() { bail!("A report needs a column") }
-    Ok(format!("<reportData>\n            <metadata>\n                <baseFilters><runningFilter><apply>{open}</apply></runningFilter></baseFilters>\n                <batchSize>25</batchSize>\n                <columns>{body}\n                </columns>\n                <contextType>0</contextType><quickFilters/><recursive>false</recursive><sortColumnLocalId>0</sortColumnLocalId><sortOrder>1</sortOrder><startIndex>0</startIndex><type>2</type>\n            </metadata>\n            <display><displayType>0</displayType></display>\n        </reportData>"))
+    let mut options = String::new();
+    if processes { options.push_str("<papillonProcesses>true</papillonProcesses>") }
+    for f in filters.as_array().ok_or_else(|| anyhow::anyhow!("Expected report filters"))? {
+        let field = f["field"].as_str().unwrap_or("");
+        let op = f["operator"].as_str().unwrap_or("");
+        let value = f["value"].as_str().unwrap_or("");
+        if !seen.iter().any(|id| field == format!("c{id}")) { bail!("Choose a report column for each filter") }
+        if !matches!(op, "=" | "<>" | ">" | ">=" | "<" | "<=" | "includes" | "starts with" | "is null" | "not null") { bail!("Choose a filter operator") }
+        options.push_str(&format!("<papillonFilter><field>{field}</field><operator>{}</operator><value>{}</value></papillonFilter>", esc(op), esc(value)));
+    }
+    Ok(format!("<reportData>\n            <metadata>{options}\n                <baseFilters><runningFilter><apply>{open}</apply></runningFilter></baseFilters>\n                <batchSize>25</batchSize>\n                <columns>{body}\n                </columns>\n                <contextType>0</contextType><quickFilters/><recursive>false</recursive><sortColumnLocalId>0</sortColumnLocalId><sortOrder>1</sortOrder><startIndex>0</startIndex><type>2</type>\n            </metadata>\n            <display><displayType>0</displayType></display>\n        </reportData>"))
 }
 
 #[test]

@@ -245,6 +245,16 @@ def studio(g, url, tag, shot, done, network=True):
 
     create("Process Report", f"{tag} My Tasks"); expect(g.get_by_label("Expression of column 1").first).to_be_visible(); expect(g.get_by_text("c4", exact=True)).to_be_visible(); shot(g, "designer-process-report"); done("a process report is made with starting columns")
 
+    g.get_by_label("Report on", exact=True).select_option("processes")
+    button("Add filter").click()
+    g.get_by_label("Column of filter 1").select_option("c3")
+    g.get_by_label("Value of filter 1").fill("active")
+    save()
+    expect(g.get_by_label("Report on", exact=True)).to_have_value("processes")
+    expect(g.get_by_label("Value of filter 1")).to_have_value("active")
+    expect(g.get_by_label("Expression of column 4").first).to_have_value("pp!status")
+    done("process columns and saved filters survive reload")
+
     # Constant and site
     create("Constant", f"{tag}_LIMIT", Type="Integer"); g.get_by_label("Value", exact=True).fill("12"); save(); expect(g.get_by_label("Value", exact=True)).to_have_value("12")
     value = g.get_by_label("Value", exact=True)

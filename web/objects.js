@@ -471,12 +471,12 @@ async function portalEditor(st, body) {
 // ---- Process reports: tasks, with a column per expression, read with a!queryProcessAnalytics ----
 
 function processReport(st, body) {
-  const { o } = st, ro = !st.can; let rep = { columns: structuredClone(o.data.columns || []), openOnly: o.data.openOnly !== false };
+  const { o } = st, ro = !st.can; let rep = { processes: !!o.data.processes, filters: structuredClone(o.data.filters || []), columns: structuredClone(o.data.columns || []), openOnly: o.data.openOnly !== false };
   const put = () => { st.extra = { report: rep }; st.touch(); record(); }, record = track(st, () => rep, v => { rep = v; st.extra = { report: rep }; draw(); });
   st.reload = true;
-  const VARS = [['tp!name', 'Task name'], ['tp!id', 'Task ID'], ['tp!status', 'Status: 0 assigned, 1 accepted, 2 completed'], ['tp!assignees', 'Assigned to'], ['tp!owner', 'Accepted by'], ['tp!starttime', 'Received'], ['tp!deadline', 'Due'], ['tp!completedtime', 'Completed'], ['pp!name', 'Process name'], ['pp!id', 'Process ID'], ['pp!initiator', 'Started by'], ['pp!starttime', 'Process started'], ['pv!…', 'A process variable']];
+  const VARS = [['tp!name', 'Task name'], ['tp!id', 'Task ID'], ['tp!status', 'Status: 0 assigned, 1 accepted, 2 completed'], ['tp!assignees', 'Assigned to'], ['tp!owner', 'Accepted by'], ['tp!starttime', 'Received'], ['tp!deadline', 'Due'], ['tp!completedtime', 'Completed'], ['pp!status', 'Process status'], ['pp!endtime', 'Process ended'], ['pp!name', 'Process name'], ['pp!id', 'Process ID'], ['pp!initiator', 'Started by'], ['pp!starttime', 'Process started'], ['pv!…', 'A process variable']];
   const box = h('div', {}), out = h('div', {});
-  const preview = act(async () => { fill(out, h('p', { class: 'muted' }, 'Loading…')); if (st.dirty) { fill(out, h('p', { class: 'muted' }, 'Save to preview the report.')); return; } const r = await api('POST', 'studio/test', { expression: `a!queryProcessAnalytics(report: "${o.uuid}", query: a!query(pagingInfo: a!pagingInfo(1, 10)))` }); const v = r.value || {}, cols = rep.columns; fill(out, (v.data || []).length ? table(cols.map(c => c.name), v.data.map(row => cols.map(c => { const x = row['c' + c.id]; return x == null ? '' : typeof x === 'object' ? JSON.stringify(x) : String(x); }))) : h('p', { class: 'muted' }, 'You have no tasks this report shows.')); });
+  const preview = act(async () => { fill(out, h('p', { class: 'muted' }, 'Loading…')); if (st.dirty) { fill(out, h('p', { class: 'muted' }, 'Save to preview the report.')); return; } const r = await api('POST', 'studio/test', { expression: `a!queryProcessAnalytics(report: "${o.uuid}", query: a!query(pagingInfo: a!pagingInfo(1, 10)))` }); const v = r.value || {}, cols = rep.columns; fill(out, (v.data || []).length ? table(cols.map(c => c.name), v.data.map(row => cols.map(c => { const x = row['c' + c.id]; return x == null ? '' : typeof x === 'object' ? JSON.stringify(x) : String(x); }))) : h('p', { class: 'muted' }, 'No matching rows.')); });
   const constant = async () => {
     const home = st.app ? await api('GET', 'studio/objects/' + enc(st.app)) : null, prefix = home?.data?.prefix || '', n = input(`${prefix ? prefix + '_' : ''}${o.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '')}_REPORT`);
     dialog('Make a constant for ' + o.name, [field('Name', n, 'Letters, numbers and _'), h('p', { class: 'muted' }, 'Interfaces pass it to a!queryProcessAnalytics as the report.')], [['Cancel', () => {}], ['Make it', async () => {
@@ -485,11 +485,27 @@ function processReport(st, body) {
     }, 'primary']]);
   };
   const draw = () => fill(box,
-    sec('Tasks', null, h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: rep.openOnly, disabled: ro, onchange: e => { rep.openOnly = e.target.checked; put(); } }), 'Only tasks still open'), h('p', { class: 'muted' }, 'Each person sees the tasks assigned to them or their groups.')),
-    sec('Columns', ['Read as c0, c1 and so on by their number. Use ', VARS.map(([k, l], i) => [i ? ', ' : '', h('code', { title: l }, k)]), '.'],
+    sec('Report on', null, select([['tasks', 'Tasks'], ['processes', 'Processes']], rep.processes ? 'processes' : 'tasks', {
+      'aria-label': 'Report on', disabled: ro, onchange: e => {
+        rep.processes = e.target.value === 'processes';
+        if (rep.processes && rep.columns.map(c => c.expr).join() === 'tp!name,pp!name,tp!starttime,tp!deadline,tp!id' && !rep.filters.length) {
+          rep.columns = [['Process', 'pp!name'], ['Started by', 'pp!initiator'], ['Started', 'pp!starttime'], ['Status', 'pp!status'], ['Process ID', 'pp!id']].map(([name, expr], id) => ({id, name, expr}));
+        }
+        put(); draw();
+      }
+    }), h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: rep.openOnly, disabled: ro, onchange: e => { rep.openOnly = e.target.checked; put(); } }), rep.processes ? 'Only active and paused processes' : 'Only tasks still open'),
+    h('p', { class: 'muted' }, rep.processes ? 'People see processes they started. Administrators see all. Replace any task columns (tp!) with process columns.' : 'Each person sees the tasks assigned to them or their groups.')),
+    sec('Columns', ['Read as c0, c1 and so on by their number. Use ', VARS.filter(([k]) => !rep.processes || !k.startsWith('tp!')).map(([k, l], i) => [i ? ', ' : '', h('code', { title: l }, k)]), '.'],
       table(['Number', 'Name', 'Expression', ''], rep.columns.map((c, i) => [h('code', {}, 'c' + c.id), input(c.name, { 'aria-label': `Name of column ${i + 1}`, readonly: ro, oninput: e => { c.name = e.target.value; put(); } }), h('div', { class: 'grow' }, exprEditor(c.expr, { label: `Expression of column ${i + 1}`, readonly: ro, compact: true, onchange: v => { c.expr = v; put(); } }).el), !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${c.name || 'column'}`, onclick: () => { rep.columns.splice(i, 1); put(); draw(); } }, icon('trash'))])),
-      !ro && btn('Add column', () => { rep.columns.push({ id: Math.max(-1, ...rep.columns.map(c => c.id)) + 1, name: '', expr: 'tp!name' }); put(); draw(); }, 'small')),
-    sec('Use it', 'In an interface: a!queryProcessAnalytics(report: cons!YOUR_REPORT, query: a!query(…)) returns a page of rows, with filters and sorting on the column numbers.', h('div', { class: 'row' }, st.can && btn('Make constant', constant, 'small'), btn('Preview my tasks', preview, 'small')), out));
+      !ro && btn('Add column', () => { rep.columns.push({ id: Math.max(-1, ...rep.columns.map(c => c.id)) + 1, name: '', expr: rep.processes ? 'pp!name' : 'tp!name' }); put(); draw(); }, 'small')),
+    sec('Saved filters', 'Rows must match all filters. Enter literal values without quotes.',
+      rep.filters.map((f, i) => h('div', { class: 'row' },
+        select([['','Choose column'], ...rep.columns.map(c => ['c' + c.id, 'c' + c.id + ' ' + c.name])], f.field, { 'aria-label': `Column of filter ${i+1}`, disabled: ro, onchange: e => { f.field = e.target.value; put(); } }),
+        select(['=', '<>', '>', '>=', '<', '<=', 'includes', 'starts with', 'is null', 'not null'], f.operator, { 'aria-label': `Operator of filter ${i+1}`, disabled: ro, onchange: e => { f.operator = e.target.value; put(); draw(); } }),
+        !f.operator.includes('null') && input(f.value, { 'aria-label': `Value of filter ${i+1}`, readonly: ro, oninput: e => { f.value = e.target.value; put(); } }),
+        !ro && btn('Remove filter', () => { rep.filters.splice(i, 1); put(); draw(); }, 'small'))),
+      !ro && btn('Add filter', () => { rep.filters.push({field: rep.columns.length ? 'c'+rep.columns[0].id : '', operator: '=', value: ''}); put(); draw(); }, 'small')),
+    sec('Use it', 'In an interface: a!queryProcessAnalytics(report: cons!YOUR_REPORT, query: a!query(…)) returns a page of rows, with filters and sorting on the column numbers.', h('div', { class: 'row' }, st.can && btn('Make constant', constant, 'small'), btn(rep.processes ? 'Preview processes' : 'Preview my tasks', preview, 'small')), out));
   draw();
   fill(body, h('div', { class: 'stage flat alone' }, h('div', { class: 'form-col' }, box)));
 }

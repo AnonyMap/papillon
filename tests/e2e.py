@@ -657,6 +657,21 @@ def main():
     check("only theirs", all(x["c0"] != "Approve" for x in (q("") .get("data") or [])), q(""))
     eq("and filters on columns", q('filter: a!queryFilter(field: "c0", operator: "=", value: "Nothing like it"), ').get("totalCount"), 0)
 
+    def save_report(settings):
+        ver = dee("GET", S+"objects/"+rep)[1]["version"]
+        return dee("PUT", S+"objects/"+rep, {"version":ver, "report":settings})[0]
+    filters = [{"field":"c1","operator":"=","value":"EQ Review"}]
+    eq("saved filter needs a column", save_report({"filters":[dict(filters[0], field="c9")]}), 400)
+    eq("save a task filter", save_report({"filters":filters}), 200)
+    eq("query cannot widen a saved task filter", q('filter: a!queryFilter(field:"c1",operator:"<>",value:"EQ Review"), ')["totalCount"], 0)
+    pcols = [cols[1], cols[2], dict(cols[3], expr="pp!id", name="ID")]
+    eq("switch to processes and keep filters", save_report({"columns":pcols, "processes":True}), 200)
+    eq("task assignee cannot read another initiator's process", q("")["totalCount"], 0)
+    report = lambda: adm("POST", S+"test", {"expression":f'a!queryProcessAnalytics(report: "{rep}")'}, node=b)[1]["value"]
+    result = report()
+    eq("one process with saved filters on another node", (result["totalCount"], result["data"][0]["c2"]), (1, "CHECK THE CABLES"))
+    eq("process identifier matches pp!id", result["identifiers"], [result["data"][0]["c3"]])
+
     section("Process model drafts")
     o = adm("GET", f"{S}objects/{rv}")[1]; v0 = o["version"]; dm = o["model"]; dm["nodes"][1]["name"] = "Review it again"
     c, r = adm("PUT", f"{S}objects/{rv}/draft", {"model": dm}); check("a designer saves a draft of a process model", c == 200, r)
@@ -716,6 +731,12 @@ def main():
     def started(model_id, inputs):
         c, r = adm("POST", f"{S}objects/{model_id}/start", {"inputs": inputs}); assert c == 200, r
         return adm("GET", f"{S}process/{r['id']}")[1]
+    automatic = model("Report without tasks", [], [step(0, "core.0", "Start", [1]), step(1, "core.1", "End", [])])
+    eq("process without tasks finishes", started(automatic, {})["status"], "completed")
+    eq("save a process name filter", save_report({"filters":[dict(filters[0], value="Report without tasks")]}), 200)
+    eq("open processes omit finished runs", report()["totalCount"], 0)
+    eq("include finished processes", save_report({"openOnly":False}), 200)
+    eq("reports include processes with no tasks", report()["totalCount"], 1)
     section("Upgrade running processes")
     flow = model("REV Waiting", [("result", "Text")], [step(0, "core.0", "Start", [1]),
         step(1, "internal.17", "Review revision", [2], assignees=[{"kind": "user", "value": "ben"}]), step(2, "core.1", "End", [])])
