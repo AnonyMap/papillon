@@ -5,6 +5,7 @@
   when: el_component == 'haproxy'
 
 - name: Install native packages and policy tooling
+  when: not (papillon_offline | default(false) | bool)
   ansible.builtin.dnf:
     name: "{{ el_packages + ['firewalld', 'python3-firewall', 'policycoreutils-python-utils', 'python3-libselinux', 'python3-libsemanage'] }}"
     state: present

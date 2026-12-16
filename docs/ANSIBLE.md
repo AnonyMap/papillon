@@ -181,3 +181,49 @@ boots six disposable hosts, installs test, promotes and rejoins, takes a backup 
 replacement during continuous readiness requests. It also checks refusal to
 withdraw the last healthy web node. This exercises a restart with the same
 schema. Rehearse real version changes and VIP failover separately.
+
+## Air-gapped deployment
+
+Use a trusted clean release checkout on the staging host, with matching local
+Podman image, native release binary, Helm chart (including vendored dependencies)
+and installed, tested controller collections. Include kubernetes.core even for
+VM bundles. The builder takes deployment files from the current commit. Review
+chart contents and collection sources for private files before transferring.
+
+```bash
+PAPILLON_IMAGE=localhost/papillon PAPILLON_BINARY=target/release/papillon \
+  PAPILLON_CHART=deploy/helm/papillon tools/offline_bundle.sh /tmp/release.tar.gz
+```
+
+Authenticate the printed SHA-256 digest separately. On the isolated controller,
+verify the archive against it before extracting into an empty directory.
+Provision Python, compatible ansible-core, SSH, sudo, systemd and OS packages
+on the golden images first. The tarball carries application artifacts and
+collections. It does not include a distribution mirror or controller runtime.
+
+| Hosts | Preinstall |
+| --- | --- |
+| App | ca-certificates, xmlsec1 and its OpenSSL backend |
+| Proxy | haproxy and, for a VIP, keepalived |
+| Debian DB | postgresql-common with create_main_cluster disabled before postgresql-17, python3-psycopg, acl |
+| EL9 DB | postgresql17-server, postgresql17, python3-psycopg2, acl |
+| All EL9 | firewalld, python3-firewall, policycoreutils-python-utils, python3-libselinux, python3-libsemanage |
+
+```bash
+tar -xzf /media/release.tar.gz
+cd papillon-offline
+sha256sum -c SHA256SUMS
+export ANSIBLE_COLLECTIONS_PATH="$PWD/collections"
+export ANSIBLE_COLLECTIONS_SCAN_SYS_PATH=false
+cd deploy/ansible
+# Use the private inventory and vault from First install.
+"${play[@]}" site.yml -e papillon_offline=true
+```
+
+Set `papillon_offline: true` in inventory for all subsequent plays, including
+upgrade, rejoin and restore. This skips apt and DNF entirely and selects the
+extracted binary unless papillon_binary overrides it. Run plays from the
+extracted tree. Missing dependencies must be fixed on the base image.
+For container deployments use `podman load -i image.tar` at the extracted
+root, distribute the image internally and use the packaged chart under
+`chart/` directly with Helm and site-specific values.

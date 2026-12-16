@@ -14,7 +14,7 @@
     name: [ca-certificates, xmlsec1]
     update_cache: true
     cache_valid_time: 3600
-  when: not papillon_el
+  when: not papillon_el and not (papillon_offline | default(false) | bool)
 
 - name: Create service account
   ansible.builtin.user:
@@ -61,7 +61,9 @@
 
 - name: Install release
   ansible.builtin.copy:
-    src: "{{ papillon_binary | default(playbook_dir + '/../../target/release/papillon') }}"
+    src: >-
+      {{ papillon_binary | default(playbook_dir + '/../../papillon'
+         if papillon_offline | default(false) | bool else playbook_dir + '/../../target/release/papillon') }}
     dest: /usr/local/bin/papillon
     mode: "0755"
   notify: Restart Papillon

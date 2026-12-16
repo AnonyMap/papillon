@@ -14,17 +14,17 @@
     name: [postgresql-common, python3-psycopg, acl, sudo]
     update_cache: true
     cache_valid_time: 3600
-  when: not papillon_el
+  when: not papillon_el and not (papillon_offline | default(false) | bool)
 
 - name: Suppress creation of the distribution cluster on dedicated hosts
-  when: not papillon_el
+  when: not papillon_el and not (papillon_offline | default(false) | bool)
   ansible.builtin.lineinfile:
     path: /etc/postgresql-common/createcluster.conf
     regexp: '^#?create_main_cluster\s*='
     line: create_main_cluster = false
 
 - name: Install database server
-  when: not papillon_el
+  when: not papillon_el and not (papillon_offline | default(false) | bool)
   ansible.builtin.apt:
     name: postgresql-17
 

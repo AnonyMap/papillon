@@ -14,7 +14,7 @@
     name: "{{ ['haproxy'] + (['keepalived'] if haproxy_vip else []) }}"
     update_cache: true
     cache_valid_time: 3600
-  when: not papillon_el
+  when: not papillon_el and not (papillon_offline | default(false) | bool)
 
 - name: Install validated proxy configuration
   ansible.builtin.template:
