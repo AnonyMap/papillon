@@ -23,6 +23,24 @@ Check the supplier, invoice number and total against the original. The test serv
 ![Manual entry with AI off](images/invoice-manual.png)
 ![A deliberately incorrect test suggestion before review](images/invoice-review.png)
 
+### Dispatch · one app, three sites
+
+Sign in as **remy**. In each site, select **View 03**. The same route moves from Orchard House to Cedar Market at 14:15. Reload to return to stop 02. The selection stays on your screen.
+
+[County Service](http://localhost:8080/suite/sites/county) uses a register with one row per stop and a centered navigation bar.
+
+![County Service delivery register](images/county.png)
+
+[Sunny Parcel](http://localhost:8080/suite/sites/sunny) uses rounded cards and a pink header with a highlighted tab.
+
+![Sunny Parcel tracking cards](images/sunny.png)
+
+[Vector Ops](http://localhost:8080/suite/sites/vector) has a sidebar and a dark work area. On a phone the sidebar moves above the route.
+
+![Vector Ops route console](images/vector.png)
+
+In Designer open **Dispatch**. Site settings control the navigation, background and accent. Each page passes an edition number to **DS_Tracker**, which sets the layout, labels and colors inside the page. Rebuild with `python3 tools/build_dispatch.py` in an empty Designer using the same credentials as Common Ground. Ledger Lane uses `tools/build_intake.py`.
+
 ### Pressroom · print shop board
 
 Open the [day board](http://localhost:8080/suite/portal/press) without signing in. Choose **Print 01** on Night market, then **Finish 01**. The job moves from Queued through Printing to Ready, bringing the pickup count to three. **Back 01** returns it to Printing. On a phone, scroll down for the next lane. Each visitor has a separate practice board. Reload to reset all six jobs.

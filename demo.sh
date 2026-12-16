@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Starts a complete Papillon to try out: PostgreSQL, two nodes, a load balancer, sample applications and people to sign in as.
-#   ./demo.sh            the simple demo: Equipment Requests, Case Management, Common Ground, Northline and Pressroom (or update after changing the code)
+#   ./demo.sh            the simple demo: Equipment Requests, Case Management, Common Ground, Northline, Pressroom, Ledger Lane and Dispatch (or update after changing the code)
 #   ./demo.sh advanced   adds Building Compliance: inspections, findings and certificates for buildings, with its own people
 #   ./demo.sh stop       stop and delete everything it made, including its data
 # It listens on this computer only. PORT=9000 ./demo.sh picks another port.
@@ -84,6 +84,11 @@ if ! $E exec $N-a papillon user list | grep -q '^ellis'; then
   $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/ledger-lane.zip --name "Ledger Lane" | grep COMPLETED
   person ellis --group "LL Clerks"
 fi
+if ! $E exec $N-a papillon user list | grep -q '^remy'; then
+  KEY=$($E exec $N-a papillon key add demo-dispatch --user admin | grep -oE '\S{30,}' | head -1)
+  $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/dispatch.zip --name Dispatch | grep COMPLETED
+  person remy --group "DS Viewers"
+fi
 if [ -n "$ADVANCED" ] && ! $E exec $N-a papillon user list | grep -q '^carla'; then
   echo "Deploying Building Compliance..."
   KEY=$($E exec $N-a papillon key add demo-advanced --user admin | grep -oE '\S{30,}' | head -1)
@@ -107,6 +112,7 @@ Papillon is running at http://localhost:$PORT
   dee          $PW     Designer, as a designer
   admin        $PW     everything, with the admin console
 
+Dispatch: sign in as remy at http://localhost:$PORT/suite/sites/county or try /suite/sites/sunny and /suite/sites/vector
 Ledger Lane: http://localhost:$PORT/suite/sites/ledger (ellis, invoice intake)
 Pressroom: http://localhost:$PORT/suite/portal/press (print shop board)
 Northline: http://localhost:$PORT/suite/portal/rail (public transit status)

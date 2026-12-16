@@ -5,6 +5,7 @@ Usage: browser.py [URL] [screenshot folder]
 import csv, re, sys, time
 from playwright.sync_api import sync_playwright, expect
 from studio import studio
+from showcases import dispatch
 from accessibility import audit
 from tutorial import tutorial
 import builders
@@ -22,6 +23,9 @@ with sync_playwright() as p:
     def shot(g, n):
         if OUT: g.screenshot(path=f"{OUT}/{n}.png")
     def done(t): print("  ok   ", t)
+
+    dispatch(person, URL, shot)
+    done("three Dispatch themes select and reset the same delivery")
 
     press = b.new_page(viewport={"width": 1380, "height": 820})
     press.goto(URL + "/suite/portal/press")
