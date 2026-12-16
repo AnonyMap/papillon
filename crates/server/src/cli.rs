@@ -104,7 +104,14 @@ pub fn run() -> Result<()> {
         Cmd::Configure { unattended, set } => configure(unattended, set),
         Cmd::Settings => settings(),
         Cmd::Doctor => doctor(),
-        Cmd::Migrate => { let c = Config::load()?; let p = db::pool(&c)?; db::migrate(&p)?; crate::store::seed(&p)?; println!("The database is up to date (schema {})", db::SCHEMA_VERSION); Ok(()) }
+        Cmd::Migrate => {
+            let c = Config::load()?;
+            let p = db::pool(&c)?;
+            db::migrate(&p, &crate::log::Log::new(&c.log_dir(), true))?;
+            crate::store::seed(&p)?;
+            println!("The database is up to date (schema {})", db::SCHEMA_VERSION);
+            Ok(())
+        }
         Cmd::Documents { cmd: DocumentsCmd::Sweep { dry_run } } => crate::s3::sweep(&Config::load()?, dry_run),
         Cmd::MigrateDocuments { to_database, adopt } => crate::s3::migrate(&Config::load()?, to_database, adopt),
         Cmd::Serve => crate::serve(),

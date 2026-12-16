@@ -1676,13 +1676,32 @@ def main():
     eq("absent parent is null",depot_query("garage.site.city","is null","null")[1]["value"]["identifiers"],[13])
     eq("filter runs before paging",depot_query("garage.site.bays","in","{2,12}")[1]["value"]["totalCount"],2)
     assert sql("insert into appdata.flt_depot(id,garage) values (14,'[site=[city=Old, bays=20], tags=A; B]'),(15,'[site=[city=Unreadable, bays=bad]]')")
-    assert sql("update pp_setting set value='5' where key='schema'")
-    assert a.cli("migrate").returncode == 0
+    # Count statements independently, including the final partial batch.
+    assert sql("""insert into appdata.flt_depot(id,garage)
+        select i, format('[site=[city=Depot %s, bays=%s]]', i, i) from generate_series(101,350) i;
+        create table migration_updates (n integer);
+        create function count_batch() returns trigger language plpgsql as $$
+        begin insert into migration_updates select count(*) from changed; return null; end $$;
+        create trigger count_updates after update on appdata.flt_depot
+        referencing new table as changed for each statement execute function count_batch();
+        update pp_setting set value='5' where key='schema'""")
+    migrated = a.cli("migrate")
+    assert migrated.returncode == 0, migrated.stderr
+    summary = "appdata.flt_depot.garage converted 251, skipped 1"
+    check("migration reports converted and skipped values",summary in migrated.stdout, migrated.stdout)
+    check("server log warns about skipped values",any("WARN" in line and summary in line for line in a.cli("logs","server").stdout.splitlines()))
+    eq("one update per nonempty batch",sql_one("select count(*),sum(n),max(n) from migration_updates"),"3|251|100")
+    eq("all batch values reach the correct rows",sql_one("""select count(*) from appdata.flt_depot where id between 101 and 350
+        and garage::jsonb=jsonb_build_object('site',jsonb_build_object('city','Depot '||id,'bays',id))"""),"250")
+    assert sql("""drop trigger count_updates on appdata.flt_depot; drop function count_batch(); drop table migration_updates;
+        delete from appdata.flt_depot where id between 101 and 350""")
     eq("legacy nested number counted before paging",depot_query("garage.site.bays",">","9")[1]["value"]["totalCount"],2)
     eq("legacy embedded row matches by city",depot_query("garage.site.city","=",'"Old"')[1]["value"]["identifiers"],[14])
     eq("malformed display text is left alone",sql_one("select garage from appdata.flt_depot where id=15"),"[site=[city=Unreadable, bays=bad]]")
     eq("malformed and absent parents still count as missing",depot_query("garage.site.city","is null","null")[1]["value"]["totalCount"],2)
-    eq("legacy lists survive a second migration",a.cli("migrate").returncode == 0 and sql_one("select garage::json #>> '{tags,1}' from appdata.flt_depot where id=14"),"B")
+    rerun = a.cli("migrate")
+    check("migration totals only appear on upgrade",rerun.returncode == 0 and summary not in rerun.stdout)
+    eq("legacy lists survive a second migration",sql_one("select garage::json #>> '{tags,1}' from appdata.flt_depot where id=14"),"B")
     eq("storage uses schema keys",sql_one("select garage::json #>> '{site,city}' from appdata.flt_depot where id=11"),"A_1")
     for bad in ["garage.site.missing", "garage.tags", "id.city", "garage..city"]:
         eq("invalid nested filter "+bad, depot_query(bad,"=","1")[0],400)

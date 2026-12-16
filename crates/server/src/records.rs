@@ -326,7 +326,8 @@ fn legacy_value(reg: &Registry, ty: &Obj, s: &str, depth: usize) -> Option<Value
 
 // Run once under the schema migration lock. A cursor bounds the batch and
 // identifies the exact row even for tables without a usable entity key.
-pub fn migrate_embedded(c: &mut impl GenericClient) -> anyhow::Result<()> {
+pub fn migrate_embedded(c: &mut impl GenericClient) -> anyhow::Result<Vec<(String, u64, u64)>> {
+    let mut counts = Vec::new();
     let mut reg = Registry::default();
     for row in c.query("select * from pp_object where not deleted and kind in ('datatype','dataStore')", &[])? {
         reg.put(crate::store::ObjInner::from_row(&row))
@@ -342,21 +343,36 @@ pub fn migrate_embedded(c: &mut impl GenericClient) -> anyhow::Result<()> {
                 if c.query_opt("select 1 from information_schema.columns where table_schema='appdata' and table_name=$1 and column_name=$2 and data_type='text' and is_generated='NEVER'", &[&t.name,&col.column])?.is_none() { continue }
                 let (table, field) = (t.sql(), ident(&col.column));
                 c.batch_execute(&format!("declare legacy_values cursor for select tableoid::text,ctid::text,{field} from {table} where {field} like '[%' for update"))?;
-                let update = format!("update {table} set {field}=$3 where tableoid=$1::text::oid and ctid=$2::text::tid");
+                // The explicit list of tuple IDs lets PostgreSQL use a TID scan.
+                // Partitions can share tuple IDs, so match the relation too.
+                let update = format!("update {table} d set {field}=v.val
+                    from unnest($1::text[], $2::text[], $3::text[]) v(rel,loc,val)
+                    where d.ctid=any($2::text[]::tid[]) and d.tableoid=v.rel::oid and d.ctid=v.loc::tid");
+                let (mut candidates, mut converted) = (0u64, 0u64);
                 loop {
                     let rows = c.query("fetch 100 from legacy_values", &[])?;
                     if rows.is_empty() { break }
+                    candidates += rows.len() as u64;
+                    let (mut relations, mut locations, mut values) = (Vec::new(), Vec::new(), Vec::new());
                     for row in rows {
                         if let Some(value) = legacy_value(&reg, &ty, row.get(2), 0) {
-                            c.execute(&update, &[&row.get::<_,String>(0), &row.get::<_,String>(1), &value.to_plain_json().to_string()])?;
+                            relations.push(row.get::<_,String>(0));
+                            locations.push(row.get::<_,String>(1));
+                            values.push(value.to_plain_json().to_string());
                         }
+                    }
+                    if !values.is_empty() {
+                        converted += c.execute(&update, &[&relations, &locations, &values])?;
                     }
                 }
                 c.batch_execute("close legacy_values")?;
+                if candidates > 0 {
+                    counts.push((format!("appdata.{}.{}", t.name, col.column), converted, candidates - converted));
+                }
             }
         }
     }
-    Ok(())
+    Ok(counts)
 }
 
 // Store a single embedded data type as plain JSON in its existing text column.
