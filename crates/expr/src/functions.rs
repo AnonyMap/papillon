@@ -64,25 +64,6 @@ fn like(s: &[char], p: &[char]) -> bool {
     p[j..].iter().all(|c| *c == '*')
 }
 
-/// User-facing expression conversion. Keep storage, comparisons and serialized
-/// instants independent of the caller's zone. Each instant has its own DST offset.
-pub(crate) fn display_in(v: &Value, pattern: Option<&str>, zone: &str) -> Result<String> {
-    match v {
-        Value::DateTime(dt) => {
-            let z = crate::zone::parse(zone)?;
-            let label = dt.and_utc().with_timezone(&z).format("%Z").to_string();
-            let local = Value::DateTime(crate::zone::wall(*dt, z)?);
-            Ok(format_zone(&local, pattern.unwrap_or("M/d/yyyy h:mm a z"), &label))
-        }
-        Value::List(items) => Ok(items.iter().map(|x| display_in(x, pattern, zone)).collect::<Result<Vec<_>>>()?.join("; ")),
-        Value::Map(m) | Value::Typed(_, m) => {
-            let parts = m.iter().map(|(k, v)| Ok(format!("{k}={}", display_in(v, None, zone)?))).collect::<Result<Vec<_>>>()?;
-            Ok(format!("[{}]", parts.join(", ")))
-        }
-        _ => Ok(pattern.map_or_else(|| v.to_text(), |p| format_text(v, p))),
-    }
-}
-
 /// Formats a value with a spreadsheet-style pattern such as `#,##0.00` or `MMM d, yyyy`.
 pub fn format_text(v: &Value, f: &str) -> String { format_zone(v, f, "GMT") }
 
@@ -145,7 +126,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "a!translationtext" => &["translationSet", "key"],
         "a!torecordidentifier" => &["recordType", "identifier"],
         "a!defaultvalue" => &["value", "default"],
-        "a!isnullorempty" | "a!isnotnullorempty" | "a!tojson" | "a!fromjson" | "a!flatten" | "tostring" | "touniformstring" | "isnull" => &["value", "removeNullOrEmptyFields"],
+        "a!isnullorempty" | "a!isnotnullorempty" | "a!tojson" | "a!fromjson" | "a!flatten" | "tostring" | "isnull" => &["value", "removeNullOrEmptyFields"],
         "a!update" => &["data", "index", "value"],
         "index" | "property" => &["data", "index", "default"],
         "text" => &["value", "format"],
@@ -165,7 +146,16 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
     let g = |i: usize| a.get(i).cloned().unwrap_or(Value::Null);
     let t = |i: usize| g(i).to_text();
     let zone = || crate::zone::parse(ctx.host.zone());
-    let display = |v: &Value, pattern: Option<String>| display_in(v, pattern.as_deref(), ctx.host.zone());
+    let display = |v: &Value, pattern: Option<String>| -> Result<String> {
+        if let Value::DateTime(dt) = v {
+            let z = zone()?;
+            let label = dt.and_utc().with_timezone(&z).format("%Z").to_string();
+            let local = Value::DateTime(crate::zone::wall(*dt, z)?);
+            Ok(format_zone(&local, pattern.as_deref().unwrap_or("M/d/yyyy h:mm a z"), &label))
+        } else {
+            Ok(pattern.map_or_else(|| v.to_text(), |p| format_text(v, &p)))
+        }
+    };
     let int = |i: usize, d: i64| if g(i).is_null() { d } else { g(i).int().unwrap_or(d) };
     let f = |i: usize| num(&g(i));
     let nums = || a.iter().flat_map(|v| v.items()).filter_map(|v| if v.is_null() { None } else { v.num() }).collect::<Vec<f64>>();
@@ -213,7 +203,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "ldrop" => Value::list(g(0).items().into_iter().skip(int(1, 0).max(0) as usize).collect()),
         "rdrop" => { let l = g(0).items(); let k = l.len().saturating_sub(int(1, 0).max(0) as usize); Value::list(l.into_iter().take(k).collect()) }
         "reverse" => Value::list(g(0).items().into_iter().rev().collect()),
-        "joinarray" => Value::text(g(0).items().iter().map(|v| display(v, None)).collect::<Result<Vec<_>>>()?.join(&display(&g(1), None)?)),
+        "joinarray" => Value::text(g(0).items().iter().map(|v| v.to_text()).collect::<Vec<_>>().join(&t(1))),
         "where" => Value::list(g(0).items().iter().enumerate().filter(|(_, v)| v.truthy()).map(|(i, _)| Value::Int(i as i64 + 1)).collect()),
         "wherecontains" => { let w = g(0).items(); Value::list(g(1).items().iter().enumerate().filter(|(_, v)| has(&w, v)).map(|(i, _)| Value::Int(i as i64 + 1)).collect()) }
         "contains" => { let l = g(0).items(); Value::Bool(g(1).items().iter().all(|v| has(&l, v))) }
@@ -250,7 +240,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "reduce" => { let mut acc = g(1); for x in g(2).items() { let mut p = vec![acc, x]; p.extend(a.iter().skip(3).cloned()); acc = ctx.apply(&g(0), p, env)? } acc }
         "merge" => { let ls: Vec<_> = a.iter().map(|v| v.items()).collect(); let m = ls.iter().map(|l| l.len()).max().unwrap_or(0); Value::list((0..m).flat_map(|i| ls.iter().map(move |l| l.get(i).cloned().unwrap_or(Value::Null))).collect()) }
 
-        "concat" | "concatenate" => Value::text(a.iter().flat_map(|v| v.items()).map(|v| display(&v, None)).collect::<Result<String>>()?),
+        "concat" | "concatenate" => Value::text(a.iter().flat_map(|v| v.items()).map(|v| v.to_text()).collect::<String>()),
         "len" | "lenb" => t1(&|s| Value::Int(if n == "len" { s.chars().count() } else { s.len() } as i64))?,
         "upper" => t1(&|s| Value::text(s.to_uppercase()))?, "lower" => t1(&|s| Value::text(s.to_lowercase()))?,
         "trim" => t1(&|s| Value::text(s.split(' ').filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ")))?,
@@ -279,7 +269,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "a!currency" => { let c = named.get("isoCode").map_or("USD".into(), |v| v.to_text()); let s = group_thousands(&format!("{:.2}", named.get("value").map_or(Ok(0.0), num)?)); Value::text(match c.as_str() { "USD" => format!("${s}"), "EUR" => format!("€{s}"), "GBP" => format!("£{s}"), c => format!("{c} {s}") }) }
         "text" | "datetext" => map1(&g(0), &|v| Ok(Value::text(if v.is_null() { String::new() } else { display(v, (a.len() >= 2).then(|| t(1)))? })))?,
         "value" | "todecimal" => cast("Decimal")?,
-        "tointeger" => cast("Integer")?, "tostring" | "varchar" => Value::text(display(&g(0), None)?), "touniformstring" => map1(&g(0), &|v| Ok(Value::text(display(v, None)?)))?,
+        "tointeger" => cast("Integer")?, "tostring" | "varchar" => Value::text(display(&g(0), None)?), "touniformstring" => map1(&g(0), &|v| Ok(Value::text(v.to_text())))?,
         "toboolean" => cast("Boolean")?, "todate" | "datevalue" => cast("Date")?, "todatetime" => cast("DateTime")?, "totime" | "timevalue" => cast("Time")?,
         "touser" => cast("User")?, "togroup" => cast("Group")?, "todocument" => cast("Document")?, "tofolder" => cast("Folder")?, "toemailaddress" | "toemailrecipient" => cast("Text")?,
         "cast" => match g(0) { Value::Obj(o) if o.kind == "recordType" || o.kind == "type" => { let id: std::sync::Arc<str> = std::sync::Arc::from(o.id.as_str()); map1(&g(1), &|v| Ok(v.fields().map_or(Value::Null, |f| Value::Typed(id.clone(), std::sync::Arc::new(f.clone())))))? } ty => if let Value::List(_) = g(1) { map1(&g(1), &|v| v.cast(&ty.to_text()))? } else { g(1).cast(&ty.to_text())? } },

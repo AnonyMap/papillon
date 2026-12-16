@@ -203,21 +203,3 @@ fn time_zones() {
     is(r#"minute(local(datetime(2025,1,1),"GMT+05:45"))"#, "45");
     is("hour(gmt(datetime(2025,1,1),-120))", "2");
 }
-
-#[test]
-fn date_time_strings_follow_the_reader_across_the_repeated_hour() {
-    struct NewYork;
-    impl Host for NewYork { fn zone(&self) -> &str { "America/New_York" } }
-    let ctx = Ctx::new(&NewYork);
-    let run = |s: &str| ctx.run(s, &Env::root()).unwrap();
-    let pair = "{datetime(2025,11,2,5,30), datetime(2025,11,2,6,30)}";
-    let early = "11/2/2025 1:30 AM EDT";
-    let late = "11/2/2025 1:30 AM EST";
-    for expr in [format!("tostring({pair})"), format!(r#""" & {pair}"#), format!(r#"joinarray({pair}, "; ")"#)] {
-        assert_eq!(run(&expr).to_text(), format!("{early}; {late}"), "{expr}");
-    }
-    assert_eq!(run(&format!("touniformstring({pair})")).to_json(), serde_json::json!([early, late]));
-    assert_eq!(run(&format!("concat({pair})")).to_text(), format!("{early}{late}"));
-    assert_eq!(run(r#"datetime(2025,11,2,5,30) & "/" & date(2025,11,2)"#).to_text(), format!("{early}/11/2/2025"));
-    assert_eq!(run("datetime(2025,11,2,5,30)").to_json()["$dt"], "2025-11-02T05:30:00.000Z");
-}
