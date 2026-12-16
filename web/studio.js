@@ -3,10 +3,10 @@ import { timeZone, fill, $, h, api, mount, link, icon, go, dialog, field, input,
 import { exprEditor, catalog, forgetNames } from './expr.js';
 import * as V from './views.js';
 
-export const KIND = { portal: 'Portal', processReport: 'Process Report', application: 'Application', rule: 'Expression Rule', interface: 'Interface', constant: 'Constant', decision: 'Decision', integration: 'Integration', connectedSystem: 'Connected System', recordType: 'Record Type', processModel: 'Process Model', site: 'Site', webApi: 'Web API', group: 'Group', groupType: 'Group Type', rulesFolder: 'Rule Folder', folder: 'Folder', processModelFolder: 'Process Model Folder', document: 'Document', dataStore: 'Data Store', datatype: 'Data Type', report: 'Report', translationSet: 'Translation Set', tempoFeed: 'Feed', communityKnowledgeCenter: 'Knowledge Center' };
-const ICON = { portal: 'window', processReport: 'list', application: 'shapes', rule: 'code', interface: 'form', constant: 'tag', decision: 'table', integration: 'plug', connectedSystem: 'server', recordType: 'drawer', processModel: 'flow', site: 'window', webApi: 'cloud', group: 'users', groupType: 'users', rulesFolder: 'folder', folder: 'folder', processModelFolder: 'folder', communityKnowledgeCenter: 'book', document: 'file', dataStore: 'database', datatype: 'list', report: 'bar-chart', translationSet: 'table', tempoFeed: 'comment' };
+export const KIND = { portal: 'Portal', processReport: 'Process Report', application: 'Application', rule: 'Expression Rule', interface: 'Interface', constant: 'Constant', decision: 'Decision', integration: 'Integration', aiSkill: 'AI Skill', connectedSystem: 'Connected System', recordType: 'Record Type', processModel: 'Process Model', site: 'Site', webApi: 'Web API', group: 'Group', groupType: 'Group Type', rulesFolder: 'Rule Folder', folder: 'Folder', processModelFolder: 'Process Model Folder', document: 'Document', dataStore: 'Data Store', datatype: 'Data Type', report: 'Report', translationSet: 'Translation Set', tempoFeed: 'Feed', communityKnowledgeCenter: 'Knowledge Center' };
+const ICON = { portal: 'window', processReport: 'list', application: 'shapes', rule: 'code', interface: 'form', constant: 'tag', decision: 'table', integration: 'plug', aiSkill: 'sparkle', connectedSystem: 'server', recordType: 'drawer', processModel: 'flow', site: 'window', webApi: 'cloud', group: 'users', groupType: 'users', rulesFolder: 'folder', folder: 'folder', processModelFolder: 'folder', communityKnowledgeCenter: 'book', document: 'file', dataStore: 'database', datatype: 'list', report: 'bar-chart', translationSet: 'table', tempoFeed: 'comment' };
 /** The New menu, in columns. A name without a kind is something Papillon can't create yet. */
-export const MAKE = [[['Data', ['recordType', 'datatype']], ['Integration', ['connectedSystem', 'integration', 'webApi']]], [['User experience', ['interface', 'site', 'report', 'processReport', 'portal']], ['Logic', ['rule', 'decision', 'constant', 'translationSet']]], [['Workflow', ['processModel']], ['Organization', ['document', 'folder', 'rulesFolder', 'processModelFolder', 'communityKnowledgeCenter', 'group']], ['Other', ['dataStore', 'tempoFeed']]]];
+export const MAKE = [[['Data', ['recordType', 'datatype']], ['Integration', ['connectedSystem', 'integration', 'webApi']], ['AI', ['aiSkill']]], [['User experience', ['interface', 'site', 'report', 'processReport', 'portal']], ['Logic', ['rule', 'decision', 'constant', 'translationSet']]], [['Workflow', ['processModel']], ['Organization', ['document', 'folder', 'rulesFolder', 'processModelFolder', 'communityKnowledgeCenter', 'group']], ['Other', ['dataStore', 'tempoFeed']]]];
 export const enc = encodeURIComponent;
 export { exprEditor, catalog };
 export const objects = app => api('GET', 'studio/objects' + (app ? '?app=' + enc(app) : ''));
@@ -99,7 +99,7 @@ export async function pick(title, test) {
 // ---- Creating and copying ----
 
 /** Which folders each type of object can be saved in. */
-const HOLDS = { rule: ['rulesFolder'], interface: ['rulesFolder'], constant: ['rulesFolder'], decision: ['rulesFolder'], integration: ['rulesFolder'], rulesFolder: ['rulesFolder'], processModel: ['processModelFolder'], folder: ['communityKnowledgeCenter', 'folder'], document: ['folder', 'communityKnowledgeCenter'] };
+const HOLDS = { rule: ['rulesFolder'], interface: ['rulesFolder'], constant: ['rulesFolder'], decision: ['rulesFolder'], integration: ['rulesFolder'], aiSkill: ['rulesFolder'], rulesFolder: ['rulesFolder'], processModel: ['processModelFolder'], folder: ['communityKnowledgeCenter', 'folder'], document: ['folder', 'communityKnowledgeCenter'] };
 /** Tags as chips to turn on and off. Read `.value`. */
 export async function tagChooser(on) { const all = await api('GET', 'studio/tags'), set = new Set(on), box = h('div', { class: 'row tight-wrap' }), draw = () => fill(box, all.map(t => h('button', { type: 'button', class: 'tag-chip', 'aria-pressed': String(set.has(t.id)), style: { '--tag': t.color }, onclick: () => { set.has(t.id) ? set.delete(t.id) : set.add(t.id); draw(); } }, t.name))); draw(); return { el: h('div', { class: 'f' }, h('div', { class: 'lbl' }, 'Tags'), box), get value() { return [...set]; } }; }
 /** Shown after an application is created: what was generated, and who can do what. */
@@ -108,7 +108,7 @@ const SIMPLE = ['Text', 'Integer', 'Decimal', 'Boolean', 'Date', 'DateTime', 'Ti
 /** Creates an object, then shows its security unless a folder decides it, then opens it. */
 export async function createBox(kind, app, done) {
   const [all, mine, home] = await Promise.all([objects(), app ? objects(app) : [], app ? api('GET', 'studio/objects/' + enc(app)) : null]);
-  const prefix = home ? home.data.prefix || home.name.split(/\s+/).map(w => w[0]).join('').slice(0, 3).toUpperCase() : '', code = ['rule', 'interface', 'constant', 'decision', 'integration', 'datatype', 'translationSet'].includes(kind);
+  const prefix = home ? home.data.prefix || home.name.split(/\s+/).map(w => w[0]).join('').slice(0, 3).toUpperCase() : '', code = ['rule', 'interface', 'constant', 'decision', 'integration', 'aiSkill', 'datatype', 'translationSet'].includes(kind);
   const n = input(prefix && kind !== 'application' ? prefix + (code ? '_' : ' ') : ''), desc = h('textarea', { rows: 2 }), parts = [field('Name', n, code ? 'Letters, numbers and _' : null), field('Description', desc)], get = {};
   const slug = () => n.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), follow = (e, f) => { const s = () => { if (!e.dataset.own) e.value = f(); }; n.addEventListener('input', s); e.addEventListener('input', () => { e.dataset.own = 1; }); s(); };
   const inside = HOLDS[kind]; let inherits = () => false, newFolder = null, madeFolder = null;
@@ -175,9 +175,9 @@ export async function createBox(kind, app, done) {
     if (newFolder && newFolder() !== null && !madeFolder) { if (!newFolder()) throw new Error('Name the new folder'); madeFolder = (await api('POST', 'studio/objects', { kind: 'folder', name: newFolder(), description: '', app })).uuid; }
     if (madeFolder && newFolder() !== null) x.parent = madeFolder;
     if (file) { const f = new FormData(); f.append('file', file.files[0]); for (const [k, v] of Object.entries({ name: n.value, description: desc.value, app, parent: x.parent })) f.append(k, v); r = await api('POST', 'studio/documents', f); }
-    else r = await api('POST', 'studio/objects', { kind, name: n.value, description: desc.value, app, ...x });
+    else r = await api('POST', 'studio/objects', { kind: kind === 'aiSkill' ? 'integration' : kind, ...(kind === 'aiSkill' ? { type: 'ai' } : {}), name: n.value, description: desc.value, app, ...x });
     for (const g of tags.value) await api('POST', `studio/tags/${enc(g)}/objects`, { uuids: [r.uuid] });
-    forgetNames(); toast(`${n.value} created`); const show = () => { done?.(r.uuid); if (!/older|Center|group|document/i.test(kind)) openObj({ uuid: r.uuid, kind }, app); };
+    forgetNames(); toast(`${n.value} created`); const show = () => { done?.(r.uuid); if (!/older|Center|group|document/i.test(kind)) openObj({ uuid: r.uuid, kind: kind === 'aiSkill' ? 'integration' : kind }, app); };
     // A new folder has no security yet; the document takes the folder's
     if (madeFolder && newFolder() !== null) securityBox(madeFolder, null, 'Review Folder Security', show); else if (inherits() || kind === 'group' || kind === 'datatype') show(); else securityBox(r.uuid, null, 'Review Object Security', show);
   }, 'primary']]); n.focus(); n.setSelectionRange(n.value.length, n.value.length);

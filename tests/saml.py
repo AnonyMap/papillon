@@ -48,21 +48,26 @@ def exercise(admin, client, tmp, eq, sql_one):
         expires = (datetime.now(timezone.utc)+timedelta(minutes=-5 if case=="expired" else 5)).isoformat()
         audience = sp+"other" if case=="wrong audience" else sp
         ref = "_wrong" if case=="wrong request" else nonce
-        assertion = f"""<Assertion xmlns="urn:oasis:names:tc:SAML:2.0:assertion" ID="_a" Version="2.0">
+        okta = case in ("okta", "prefixes on the wrong transform")
+        c14n = '<Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"><ec:InclusiveNamespaces xmlns:ec="http://www.w3.org/2001/10/xml-exc-c14n#" PrefixList="xs"/></Transform>' if case == "okta" else '<Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>'
+        enveloped = '<Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"><ec:InclusiveNamespaces xmlns:ec="http://www.w3.org/2001/10/xml-exc-c14n#" PrefixList="xs"/></Transform>' if case == "prefixes on the wrong transform" else '<Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/>'
+        typed = ' xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"' if okta else ''
+        uid_type = ' xsi:type="xs:string"' if okta else ''
+        assertion = f"""<Assertion xmlns="urn:oasis:names:tc:SAML:2.0:assertion" ID="_a" Version="2.0"{typed}>
 <Issuer>staff</Issuer>
 <Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo>
 <CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>
 <SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/>
 <Reference URI="#_a"><Transforms>
-<Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/>
-<Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>
+{enveloped}
+{c14n}
 </Transforms><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><DigestValue/></Reference>
 </SignedInfo><SignatureValue/><KeyInfo><KeyName>test</KeyName><X509Data><X509Certificate/></X509Data></KeyInfo></Signature>
 <Subject><NameID>ignored</NameID><SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer">
 <SubjectConfirmationData Recipient="{acs}" InResponseTo="{ref}" NotOnOrAfter="{expires}"/></SubjectConfirmation></Subject>
 <Conditions NotOnOrAfter="{expires}"><AudienceRestriction><Audience>{audience}</Audience></AudienceRestriction></Conditions>
 <AuthnStatement/><AttributeStatement>
-<Attribute Name="uid"><AttributeValue>samtest</AttributeValue></Attribute>
+<Attribute Name="uid"><AttributeValue{uid_type}>samtest</AttributeValue></Attribute>
 <Attribute Name="givenName"><AttributeValue>Sam</AttributeValue></Attribute>
 <Attribute Name="sn"><AttributeValue>Test</AttributeValue></Attribute>
 <Attribute Name="address"><AttributeValue>sam@example.org</AttributeValue></Attribute>
@@ -91,20 +96,21 @@ def exercise(admin, client, tmp, eq, sql_one):
             signed = signed[:start] + wrapper + signed[start if case=="mixed" else end:]
         form = url.urlencode(dict(RelayState=params["RelayState"][0], SAMLResponse=base64.b64encode(signed)))
         post = lambda: redirect("POST", "acs", form, cookie)
+        ok = case in ("", "okta")
         if not case:
             wrong_browser, _ = redirect("POST", "acs", form, "papillon_sso=different")
             eq("reject another browser without consuming the request", wrong_browser.startswith("/suite/?signin-error="), True)
         dest, session = post()
-        if case:
+        if not ok:
             eq("reject "+("encrypted " if encrypted else "")+case, dest.startswith("/suite/?signin-error="), True)
         else:
-            eq("return to tasks", dest, "/suite/tasks")
+            eq("return to tasks"+(" with Okta's prefix list" if case else ""), dest, "/suite/tasks")
             client.h["cookie"] = session
             user = client("GET", "/suite/api/me")[1]["user"]
             eq("attribute mapping", (user["username"], user["name"], user["role"]), ("samtest", "Sam Test", "designer"))
             eq("mapped email", sql_one("select email from pp_user where username='samtest'"), "sam@example.org")
             eq("reject replay", post()[0].startswith("/suite/?signin-error="), True)
-    for case in ("unsigned", "wrong key", "changed", "duplicate", "expired", "wrong request", "wrong audience", ""):
+    for case in ("unsigned", "wrong key", "changed", "duplicate", "expired", "wrong request", "wrong audience", "prefixes on the wrong transform", "", "okta"):
         sign_in(case)
     cfg.update(spCertificate=(tmp/"sp.pem").read_text(), url="http://127.0.0.1/idp?tenant=staff")
     update = dict(kind="saml",name="Staff",config=cfg)

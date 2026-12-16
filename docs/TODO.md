@@ -59,6 +59,10 @@ Order within a section is roughly by value.
 - [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian portal export compatibility remains unverified. Compare the Common Ground portal and dashboard in a real environment, including billboard heading sizes, KPI icons, custom chart colors and CSS profile references.
 - [ ] Verify CSS profile references in real Appian exports. Papillon supports named profiles with a subset of CSS properties
 
+## AI
+
+- [ ] [AI skills](AI.md): documents and images as input, streaming answers, Bedrock with instance roles or workload identity, and Appian's AI skill objects from packages
+
 ## Case management
 
 - [ ] [Case management](CASES.md): attachments from visitors on the public request form

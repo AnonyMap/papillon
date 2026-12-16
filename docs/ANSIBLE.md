@@ -316,6 +316,23 @@ change global policy. Before deployment:
 Disabling the switch stops managing audit and trust entries. Retire these
 through site change control and coordinate the edge port change.
 
+## Other settings
+
+Put any other Papillon setting in `papillon_settings`, keyed by its name, and secret ones in `papillon_secrets`, with values from the vault. Secrets are written to mode 0400 files under `/etc/papillon` and passed as `*_FILE` variables, so they never appear in the unit file:
+
+```yaml
+papillon_settings:
+  ai.provider: bedrock
+  ai.region: us-gov-west-1
+  ai.model: "{{ papillon_ai_model }}"
+  login.notice: |
+    You are accessing a U.S. Government information system...
+papillon_secrets:
+  ai.api-key: "{{ vault_ai_api_key }}"
+```
+
+`papillon settings` on a node lists every setting and where it came from.
+
 ## SIEM forwarding
 
 Add to inventory all.vars and run site or upgrade:

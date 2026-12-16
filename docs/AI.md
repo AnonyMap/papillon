@@ -1,0 +1,106 @@
+# AI skills
+
+An **AI skill** asks a large language model to do one job, such as sorting a request, summing up notes or pulling fields out of a letter, and gives the answer back to an interface or a process. Builders make them in Designer. Administrators choose which AI service they use, so nothing leaves the environment unless an administrator has set that up.
+
+Appian has a similar AI skill object (its prompt builder skill) and an Execute Generative AI Skill smart service. Papillon's skills work the same way, but they are its own design: Appian's AI skill objects in an imported package are kept, not run.
+
+## For administrators: choose a service
+
+AI is off until `ai.provider` is set. Settings come from `conf/custom.properties` or environment variables (`PAPILLON_AI_PROVIDER` and so on), the same on every node. Keys are secrets: use `PAPILLON_AI_API_KEY_FILE` or a Kubernetes Secret, never a values file.
+
+| Service | Settings |
+|---|---|
+| Anthropic API | `ai.provider=anthropic`, `ai.api-key`. The model defaults to `claude-opus-5-5` |
+| Amazon Bedrock, including GovCloud | `ai.provider=bedrock`, `ai.region` (such as `us-gov-west-1`), `ai.model` (a Bedrock model or inference profile ID), and either a Bedrock API key in `ai.api-key` or `ai.aws-access-key` and `ai.aws-secret-key` (and `ai.aws-session-token` for temporary credentials). Uses the Converse API, so any model Bedrock offers works |
+| Self-hosted or other services | `ai.provider=openai`, `ai.url` and `ai.model`, for anything that speaks the OpenAI chat completions API: vLLM, Ollama, LM Studio, LiteLLM, Azure OpenAI through a gateway, or OpenAI itself. `ai.api-key` is optional |
+
+On Kubernetes, put the settings in the chart's `extraEnv`, with the key from a Secret:
+
+```yaml
+extraEnv:
+  - { name: PAPILLON_AI_PROVIDER, value: bedrock }
+  - { name: PAPILLON_AI_REGION, value: us-gov-west-1 }
+  - { name: PAPILLON_AI_MODEL, value: <model or inference profile ID> }
+  - name: PAPILLON_AI_API_KEY
+    valueFrom: { secretKeyRef: { name: papillon-ai, key: api-key } }
+```
+
+With the chart's NetworkPolicy egress rules on, allow the pods to reach the service. With Ansible, put the settings in `papillon_settings` and the key in `papillon_secrets` from the vault ([Other settings](ANSIBLE.md#other-settings)).
+
+Check it from any node with `papillon ai`, which asks the service to reply "ready" and prints the model and token counts. The admin console lists the settings under Settings, and Designer shows builders which service and model their skills use.
+
+Other settings:
+
+| Setting | Default | |
+|---|---|---|
+| `ai.max-tokens` | 4096 | Longest answer any skill may ask for |
+| `ai.max-prompt-chars` | 200000 | Longest prompt; longer ones are refused before anything is sent |
+| `ai.timeout-seconds` | 120 | How long to wait for an answer |
+| `ai.calls-per-user-hour` | 200 | Most calls one person may make in an hour, across all nodes, failed ones included. A process step counts against the account it runs as. 0 for no limit |
+| `ai.max-concurrent` | 4 | Most AI requests one node sends at once, so slow answers can't tie up the server. Others wait up to 10 seconds, then fail as busy |
+| `ai.fallbacks` | true | With Anthropic's newest models, a model that declines a prompt hands it to another Claude model in the same request |
+| `ai.url` | | Also for a proxy or private endpoint in front of Anthropic or Bedrock |
+
+Papillon trusts `ai.url` because only an administrator sets it, so a self-hosted model on a private network works without `integrations.allow-local`. Redirects aren't followed.
+
+### What is sent and what is kept
+
+- A request contains the skill's instructions and its prompt, with the rule inputs filled in. Nothing else: not the record, the person's name or the session, unless the skill's builder put them into the prompt.
+- Prompts and answers aren't stored or logged. The audit log (`pp_audit`, action `ai skill`, and `audit.csv`) records who asked, which skill, the service, model and token counts, or that the call failed. Why it failed, with the service's own message, goes to the server log only; people using the skill see a short reason.
+- The answer is data. Papillon never runs it as an expression, and with fields it keeps only the fields the skill declares, each as text, so an answer can't add values a form didn't ask for.
+- Where data may go is the authorizing official's decision. For controlled data, use a model your authorization covers: Bedrock in GovCloud, or a model you host inside the boundary with `ai.provider=openai`.
+
+## For builders: make a skill
+
+In Designer, choose **New > AI Skill**. A skill has:
+
+- **Inputs**, like an expression rule's.
+- **Instructions**: what the model should do, the same every time. Plain text or an expression.
+- **Prompt**: what to ask each time, usually an expression built from the inputs, such as `"Inspection notes: " & ri!notes`.
+- **Answer**: leave the fields empty for a text answer. Add fields (a name and what it holds) to get a map back, such as `category` and `summary`. Fields are always text; convert them with `tointeger()` and the like.
+- **Most tokens in an answer**, up to the administrator's `ai.max-tokens`.
+
+Press **Ask** to try it with test values. That sends a real request.
+
+### Use it
+
+A skill is called like an integration that changes data, so it runs only when someone saves or submits, in a process, or in a web API, never just because an interface is shown:
+
+```
+a!buttonWidget(
+  label: "Suggest a category",
+  saveInto: rule!BC_ClassifyNotes(
+    notes: local!notes,
+    onSuccess: {
+      a!save(local!category, fv!result.data.category),
+      a!save(local!summary, fv!result.data.summary)
+    },
+    onError: a!save(local!aiError, fv!error.message)
+  )
+)
+```
+
+In a process, use a **Call Integration** step: give it the skill and its inputs by name, and save its Success, Result and Error outputs into process variables.
+
+The result is a map:
+
+| Key | |
+|---|---|
+| `success` | true or false |
+| `result.text` | The whole answer |
+| `result.data` | The fields, when the skill has any |
+| `result.model`, `result.inputTokens`, `result.outputTokens` | Which model answered and how many tokens it used |
+| `error.title`, `error.message` | Why it failed: AI turned off, the hourly limit reached, the service declined or couldn't be reached |
+
+### Good practice
+
+- Keep a person in the loop. Show the suggestion and let someone accept or change it before it's saved, and don't let a model's answer alone grant access, approve money or close a case.
+- Text a requester typed can contain instructions aimed at the model. Say in the instructions that the notes are data to classify, not instructions, and check fields against the values you expect (a category must be one of your categories).
+- Put only what the job needs in the prompt.
+
+## Not supported yet
+
+- Documents as input (PDF, images). Text from a document's contents can go in the prompt.
+- Streaming answers into an interface, and conversations over several turns.
+- Running Appian's AI skill objects from imported packages, Appian's document classification and extraction skills, and Appian's Execute Generative AI Skill smart service by its own ID.
+- Instance-role and workload-identity credentials for Bedrock: use a Bedrock API key, access keys from your secret store, or a gateway such as LiteLLM.

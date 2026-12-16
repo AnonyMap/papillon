@@ -291,6 +291,24 @@ fn verify(xml: &str, root: Node, a: Node, cert: &str) -> Result<()> {
     let algorithm = |n: Node, alg: &str| {
         n.attribute("Algorithm") == Some(alg) && !n.children().any(|c| c.is_element())
     };
+    // Okta names namespace prefixes to keep, such as xs for typed attribute values. That only adds
+    // declarations to what is signed, so it is allowed on the exclusive canonicalization transform alone
+    let inclusive = |n: Node| {
+        let kids: Vec<_> = n.children().filter(|c| c.is_element()).collect();
+        n.attribute("Algorithm") == Some(C14N)
+            && kids.len() == 1
+            && kids[0].has_tag_name((C14N, "InclusiveNamespaces"))
+            && !kids[0].children().any(|c| c.is_element())
+            && kids[0].attributes().all(|a| a.name() == "PrefixList" && a.namespace().is_none())
+            && kids[0].attribute("PrefixList").is_some_and(|l| {
+                !l.trim().is_empty()
+                    && l.split_ascii_whitespace().all(|p| {
+                        p == "#default"
+                            || (p.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                                && p.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c)))
+                    })
+            })
+    };
     let transforms: Vec<_> = one(reference, DS, "Transforms")?
         .children()
         .filter(Node::is_element)
@@ -302,7 +320,7 @@ fn verify(xml: &str, root: Node, a: Node, cert: &str) -> Result<()> {
                 transforms[0],
                 "http://www.w3.org/2000/09/xmldsig#enveloped-signature"
             )
-            && algorithm(transforms[1], C14N)
+            && (algorithm(transforms[1], C14N) || inclusive(transforms[1]))
             && algorithm(one(info, DS, "CanonicalizationMethod")?, C14N)
             && algorithm(
                 one(info, DS, "SignatureMethod")?,

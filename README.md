@@ -162,6 +162,7 @@ All state is in PostgreSQL, so any node can answer any request and you can lose 
 | [CLOUD](docs/CLOUD.md) | Quick start for cloud engineers: pick Kubernetes or VMs, deploy dev, test and prod |
 | [KUBERNETES](docs/KUBERNETES.md) | Helm chart, dev/test/prod environments, database failover, GitOps |
 | [ANSIBLE](docs/ANSIBLE.md) | VM playbooks: HA install, upgrades, failover, backups, air-gapped installs |
+| [AI](docs/AI.md) | AI skills: Anthropic, Amazon Bedrock or a self-hosted model, what is sent and what is logged |
 | [ICAM](docs/ICAM.md) | DAF and DoD ICAM: CAC sign-in, automated provisioning, the sign-in notice |
 | [COMPATIBILITY](docs/COMPATIBILITY.md) | What works with Appian packages, how we know, and what we assumed |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | How it works inside |

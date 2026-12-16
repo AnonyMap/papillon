@@ -1,0 +1,215 @@
+//! Calls the AI service an administrator set up with the `ai.*` settings: the Anthropic API, Amazon
+//! Bedrock (the Converse API) or any server that speaks the OpenAI chat completions API, such as a
+//! self-hosted vLLM or Ollama. Prompts and answers are never logged; the audit log records who asked,
+//! which skill, the model and the token counts.
+use crate::config::Config;
+use anyhow::{anyhow, bail, Context, Result};
+use serde_json::{json, Map, Value as J};
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::time::Duration;
+
+pub const PROVIDERS: &[&str] = &["anthropic", "bedrock", "openai"];
+/// Anthropic models that accept the server-side fallback on a refusal.
+const FALLBACK_MODELS: &[&str] = &["claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-mythos-5-2", "claude-mythos-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"];
+const MAX_ANSWER: u64 = 8 << 20;
+
+pub struct Ask {
+    pub system: String,
+    pub prompt: String,
+    /// Names and descriptions of the fields to return as JSON, or empty for plain text
+    pub fields: Vec<(String, String)>,
+    pub max_tokens: u32,
+}
+#[derive(Debug)]
+pub struct Answer { pub text: String, pub data: Option<Map<String, J>>, pub model: String, pub input_tokens: u64, pub output_tokens: u64 }
+
+pub fn enabled(c: &Config) -> bool { !c.get("ai.provider").is_empty() }
+
+/// Checks the settings when a node starts, so a mistake shows up then and not at the first request.
+pub fn validate(c: &Config) -> Result<()> {
+    let p = c.get("ai.provider");
+    if p.is_empty() { return Ok(()) }
+    if !PROVIDERS.contains(&p) { bail!("ai.provider must be anthropic, bedrock or openai, or empty to turn AI off") }
+    if model(c).is_empty() { bail!("ai.model must name a model for ai.provider={p}") }
+    if p == "bedrock" && c.get("ai.region").is_empty() { bail!("ai.provider=bedrock needs ai.region") }
+    if p == "bedrock" && c.get("ai.api-key").is_empty() && (c.get("ai.aws-access-key").is_empty() || c.get("ai.aws-secret-key").is_empty()) { bail!("ai.provider=bedrock needs ai.api-key (a Bedrock API key) or ai.aws-access-key and ai.aws-secret-key") }
+    if p == "openai" && c.get("ai.url").is_empty() { bail!("ai.provider=openai needs ai.url, such as https://api.openai.com/v1 or http://ollama.internal:11434/v1") }
+    let u = url(c);
+    if !u.starts_with("https://") && !u.starts_with("http://") { bail!("ai.url must start with https:// or http://") }
+    if u.contains('?') || u.contains('#') { bail!("ai.url can't have a query or fragment") }
+    if u.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("").contains('@') { bail!("ai.url can't hold a user name or password. Use ai.api-key") }
+    if c.int("ai.max-concurrent") == 0 { bail!("ai.max-concurrent must be a whole number above 0") }
+    for k in ["ai.max-tokens", "ai.timeout-seconds", "ai.max-prompt-chars"] { if c.int(k) == 0 { bail!("{k} must be a whole number above 0") } }
+    if c.int("ai.timeout-seconds") > 600 { bail!("ai.timeout-seconds must be at most 600") }
+    Ok(())
+}
+
+fn model(c: &Config) -> String {
+    let m = c.get("ai.model");
+    if !m.is_empty() { return m.into() }
+    if c.get("ai.provider") == "anthropic" { "claude-opus-5-5".into() } else { String::new() }
+}
+fn url(c: &Config) -> String {
+    let u = c.get("ai.url").trim_end_matches('/');
+    if !u.is_empty() { return u.into() }
+    match c.get("ai.provider") { "anthropic" => "https://api.anthropic.com".into(), "bedrock" => format!("https://bedrock-runtime.{}.amazonaws.com", c.get("ai.region")), _ => String::new() }
+}
+
+/// What the admin console shows: never the key.
+pub fn status(c: &Config) -> J {
+    if !enabled(c) { return json!({ "enabled": false }) }
+    json!({ "enabled": true, "provider": c.get("ai.provider"), "model": model(c), "valid": validate(c).err().map(|e| e.to_string()) })
+}
+
+/// Asks the configured service. Errors never contain the key or the prompt. An error's own message is
+/// fit for anyone; its cause, shown with `{:#}`, has the service's details for administrators.
+pub fn ask(c: &Config, a: &Ask) -> Result<Answer> {
+    validate(c)?;
+    if !enabled(c) { bail!("AI is turned off. An administrator can set it up with the ai.* settings") }
+    let chars = a.system.chars().count() + a.prompt.chars().count();
+    if chars as u64 > c.int("ai.max-prompt-chars") { bail!("The prompt has {chars} characters; ai.max-prompt-chars allows {}", c.int("ai.max-prompt-chars")) }
+    if a.prompt.trim().is_empty() { bail!("The prompt is empty") }
+    let max = (a.max_tokens.max(1) as u64).min(c.int("ai.max-tokens"));
+    let (model, base) = (model(c), url(c));
+    let agent = crate::tls::http().redirects(0).timeout(Duration::from_secs(c.int("ai.timeout-seconds"))).build();
+    let system = if a.fields.is_empty() { a.system.clone() } else {
+        let list: String = a.fields.iter().map(|(n, d)| format!("\n- {n}: {d}")).collect();
+        format!("{}\n\nAnswer with only a JSON object with these string fields:{list}", a.system).trim().to_string()
+    };
+    let key = c.get("ai.api-key");
+    let (status, body) = match c.get("ai.provider") {
+        "anthropic" => {
+            let mut b = json!({ "model": model, "max_tokens": max, "messages": [{ "role": "user", "content": a.prompt }] });
+            if !system.is_empty() { b["system"] = json!(system) }
+            if !a.fields.is_empty() { b["output_config"] = json!({ "format": { "type": "json_schema", "schema": schema(&a.fields) } }) }
+            let mut r = agent.post(&format!("{base}/v1/messages")).set("content-type", "application/json").set("anthropic-version", "2026-10-21");
+            if !key.is_empty() { r = r.set("x-api-key", key) }
+            if FALLBACK_MODELS.contains(&model.as_str()) && c.on("ai.fallbacks") { b["fallbacks"] = json!("default"); r = r.set("anthropic-beta", "server-side-fallback-2026-07-01") }
+            send(r, &b)?
+        }
+        "bedrock" => {
+            let mut b = json!({ "messages": [{ "role": "user", "content": [{ "text": a.prompt }] }], "inferenceConfig": { "maxTokens": max } });
+            if !system.is_empty() { b["system"] = json!([{ "text": system }]) }
+            let rest = base.split("://").nth(1).unwrap_or("");
+            let (authority, prefix) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
+            // A proxy or private endpoint can add a path in front: it is part of what is signed
+            let path = format!("{}/model/{}/converse", if prefix.is_empty() { String::new() } else { format!("/{}", prefix.trim_matches('/')) }, encode(&model));
+            let body = b.to_string();
+            let mut r = agent.post(&format!("{}://{authority}{path}", base.split("://").next().unwrap_or("https"))).set("content-type", "application/json");
+            if !key.is_empty() { r = r.set("authorization", &format!("Bearer {key}")) } else {
+                let host = authority.strip_suffix(":443").filter(|_| base.starts_with("https://")).unwrap_or(authority);
+                let now = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+                let token = c.get("ai.aws-session-token");
+                let auth = sigv4(&Sign { method: "POST", host, path: &path, body: body.as_bytes(), region: c.get("ai.region"), service: "bedrock", access: c.get("ai.aws-access-key"), secret: c.get("ai.aws-secret-key"), token, now: &now });
+                r = r.set("x-amz-date", &now).set("authorization", &auth);
+                if !token.is_empty() { r = r.set("x-amz-security-token", token) }
+            }
+            send_raw(r, &body)?
+        }
+        _ => {
+            let mut msgs = vec![];
+            if !system.is_empty() { msgs.push(json!({ "role": "system", "content": system })) }
+            msgs.push(json!({ "role": "user", "content": a.prompt }));
+            let mut b = json!({ "model": model, "messages": msgs, "max_tokens": max });
+            if !a.fields.is_empty() { b["response_format"] = json!({ "type": "json_object" }) }
+            let mut r = agent.post(&format!("{base}/chat/completions")).set("content-type", "application/json");
+            if !key.is_empty() { r = r.set("authorization", &format!("Bearer {key}")) }
+            send(r, &b)?
+        }
+    };
+    let j: J = serde_json::from_str(&body).ok().unwrap_or(J::Null);
+    if !(200..300).contains(&status) {
+        let why = j["error"]["message"].as_str().or(j["message"].as_str()).or(j["Message"].as_str()).map(|m| m.chars().take(300).collect::<String>()).unwrap_or_else(|| "no details".into());
+        return Err(anyhow!(why).context(format!("The AI service answered HTTP {status}")))
+    }
+    let (text, stop, inp, out, used) = match c.get("ai.provider") {
+        "anthropic" => (j["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<String>(), j["stop_reason"].as_str().unwrap_or("").to_string(), j["usage"]["input_tokens"].as_u64(), j["usage"]["output_tokens"].as_u64(), j["model"].as_str().unwrap_or(&model).to_string()),
+        "bedrock" => (j["output"]["message"]["content"].as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect::<String>(), j["stopReason"].as_str().unwrap_or("").to_string(), j["usage"]["inputTokens"].as_u64(), j["usage"]["outputTokens"].as_u64(), model.clone()),
+        _ => (j["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string(), j["choices"][0]["finish_reason"].as_str().unwrap_or("").to_string(), j["usage"]["prompt_tokens"].as_u64(), j["usage"]["completion_tokens"].as_u64(), j["model"].as_str().unwrap_or(&model).to_string()),
+    };
+    if matches!(stop.as_str(), "refusal" | "content_filtered" | "guardrail_intervened" | "content_filter") { bail!("The AI service declined to answer this prompt") }
+    if j.is_null() { bail!("The AI service sent something that isn't JSON") }
+    if matches!(stop.as_str(), "max_tokens" | "length") && !a.fields.is_empty() { bail!("The answer was cut off at the token limit before it was complete. Raise the skill's maximum tokens") }
+    let data = if a.fields.is_empty() { None } else { Some(fields(&text, &a.fields)?) };
+    Ok(Answer { text, data, model: used, input_tokens: inp.unwrap_or(0), output_tokens: out.unwrap_or(0) })
+}
+
+fn schema(f: &[(String, String)]) -> J {
+    let props: Map<String, J> = f.iter().map(|(n, d)| (n.clone(), json!({ "type": "string", "description": d }))).collect();
+    json!({ "type": "object", "properties": props, "required": f.iter().map(|x| &x.0).collect::<Vec<_>>(), "additionalProperties": false })
+}
+
+/// Reads the JSON object out of an answer: only the declared fields, each as text.
+pub fn fields(text: &str, f: &[(String, String)]) -> Result<Map<String, J>> {
+    let t = text.trim();
+    let t = t.strip_prefix("```json").or_else(|| t.strip_prefix("```")).map_or(t, |x| x.trim_end().trim_end_matches("```")).trim();
+    let start = t.find('{').context("The AI service didn't answer with the fields asked for")?;
+    let end = t.rfind('}').filter(|e| *e > start).context("The AI service didn't answer with the fields asked for")?;
+    let j: J = serde_json::from_str(&t[start..=end]).ok().filter(J::is_object).context("The AI service didn't answer with the fields asked for")?;
+    Ok(f.iter().map(|(n, _)| (n.clone(), match &j[n] { J::Null => J::Null, J::String(s) => J::String(s.clone()), v => J::String(v.to_string()) })).collect())
+}
+
+fn send(r: ureq::Request, b: &J) -> Result<(u16, String)> { send_raw(r, &b.to_string()) }
+fn send_raw(r: ureq::Request, b: &str) -> Result<(u16, String)> {
+    match r.send_string(b) {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => {
+            let code = r.status();
+            let mut s = String::new();
+            r.into_reader().take(MAX_ANSWER).read_to_string(&mut s).context("Couldn't read the AI service's answer")?;
+            Ok((code, s))
+        }
+        // The transport error names the address, not the key or the prompt: for administrators only
+        Err(e) => Err(anyhow!(e.to_string()).context("Couldn't reach the AI service")),
+    }
+}
+
+/// URI encoding as AWS signs it: everything but unreserved characters.
+fn encode(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+pub struct Sign<'a> { pub method: &'a str, pub host: &'a str, pub path: &'a str, pub body: &'a [u8], pub region: &'a str, pub service: &'a str, pub access: &'a str, pub secret: &'a str, pub token: &'a str, pub now: &'a str }
+
+/// AWS Signature Version 4 for a request with no query string. Returns the Authorization header.
+pub fn sigv4(s: &Sign) -> String {
+    use ring::hmac;
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let mac = |k: &[u8], d: &str| hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, k), d.as_bytes()).as_ref().to_vec();
+    // Services other than S3 sign each path segment encoded a second time
+    let uri: String = s.path.split('/').map(encode).collect::<Vec<_>>().join("/");
+    let mut headers = vec![("host", s.host.to_string()), ("x-amz-date", s.now.to_string())];
+    if !s.token.is_empty() { headers.push(("x-amz-security-token", s.token.to_string())) }
+    if s.method != "GET" { headers.insert(0, ("content-type", "application/json".into())) }
+    let signed = headers.iter().map(|h| h.0).collect::<Vec<_>>().join(";");
+    let canon_h: String = headers.iter().map(|(k, v)| format!("{k}:{}\n", v.trim())).collect();
+    let req = format!("{}\n{uri}\n\n{canon_h}\n{signed}\n{}", s.method, hex(&Sha256::digest(s.body)));
+    let day = &s.now[..8];
+    let scope = format!("{day}/{}/{}/aws4_request", s.region, s.service);
+    let to_sign = format!("AWS4-HMAC-SHA256\n{}\n{scope}\n{}", s.now, hex(&Sha256::digest(req.as_bytes())));
+    let k = mac(format!("AWS4{}", s.secret).as_bytes(), day);
+    let k = mac(&k, s.region);
+    let k = mac(&k, s.service);
+    let k = mac(&k, "aws4_request");
+    format!("AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed}, Signature={}", s.access, hex(&mac(&k, &to_sign)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn signs_like_aws() {
+        // The get-vanilla case from AWS's Signature Version 4 test suite
+        let a = sigv4(&Sign { method: "GET", host: "example.amazonaws.com", path: "/", body: b"", region: "us-east-1", service: "service", access: "AKIDEXAMPLE", secret: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", token: "", now: "20150830T123600Z" });
+        assert_eq!(a, "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31");
+    }
+    #[test]
+    fn model_ids_are_encoded() { assert_eq!(encode("anthropic.claude-x:0"), "anthropic.claude-x%3A0") }
+    #[test]
+    fn reads_only_declared_fields() {
+        let f = vec![("category".to_string(), String::new()), ("summary".to_string(), String::new())];
+        let m = fields("```json\n{\"category\": \"Roof\", \"summary\": 3, \"extra\": \"{{rule!x()}}\"}\n```", &f).unwrap();
+        assert_eq!(J::Object(m), json!({ "category": "Roof", "summary": "3" }));
+        assert!(fields("I can't do that", &f).is_err());
+    }
+}
