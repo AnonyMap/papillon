@@ -580,9 +580,9 @@ impl Q<'_> {
                 let v = get("value");
                 let unary = matches!(op.as_str(), "is null" | "not null");
                 if v.is_empty() && !unary { if skip_empty { return Ok(None) } return err(format!("The filter on {} has no value. Use applyWhen, or “is null”", if let Value::Obj(_) = get("field") { "this record field".into() } else { get("field").to_text() })) }
-                let test = |q: &mut Self, x: String, ty: &str| -> R<String> {
+                let compare = |q: &mut Self, x: String, ty: &str, op: &str| -> R<String> {
                     let like = |q: &mut Self, pre: &str, post: &str| -> R<String> { let e = v.to_text().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"); q.args.push(Some(format!("{pre}{e}{post}"))); Ok(format!("{x}::text ilike ${}::text", q.args.len())) };
-                    Ok(match op.as_str() {
+                    Ok(match op {
                         "=" | "<>" | "<" | ">" | "<=" | ">=" => { let a = q.arg(&v, ty)?; if op == "<>" { format!("{x} is distinct from {a}") } else { format!("{x} {op} {a}") } }
                         "in" | "not in" => { let mut a = vec![]; for i in v.items() { a.push(q.arg(&i, ty)?) } format!("({x} {op} ({}){})", a.join(", "), if op == "not in" { format!(" or {x} is null") } else { String::new() }) }
                         "between" => { let i = v.items(); if i.len() != 2 { return err("“between” needs exactly two values") } format!("{x} between {} and {}", q.arg(&i[0], ty)?, q.arg(&i[1], ty)?) }
@@ -592,12 +592,18 @@ impl Q<'_> {
                         o => return err(format!("Unknown filter operator “{o}”")),
                     })
                 };
+                let test = |q: &mut Self, x, ty: &str| compare(q, x, ty, &op);
                 let field = get("field");
                 if t.rt.is_none() && matches!(&field,Value::Text(s) if s.contains('.')) {
                     let path = EntityPath::resolve(self.reg, t, &field.to_text())?;
                     let (x, from) = path.sql(self)?;
-                    let predicate = test(self, x, &path.ty)?;
-                    return Ok(Some(if from.is_empty() { predicate } else { format!("exists (select 1 from {from} where {predicate})") }))
+                    if from.is_empty() { return test(self, x, &path.ty).map(Some) }
+                    let (neg, inner) = match op.as_str() {
+                        "<>" => ("not ", "="), "not in" => ("not ", "in"), "is null" => ("not ", "not null"),
+                        other => ("", other),
+                    };
+                    let predicate = compare(self, x, &path.ty, inner)?;
+                    return Ok(Some(format!("{neg}exists (select 1 from {from} where {predicate})")))
                 }
                 let (rels, col) = self.field(t, &field)?;
                 if rels.iter().all(|r| !r["type"].as_str().unwrap_or("").ends_with("TO_MANY")) { let x = self.scalar(t, 0, &rels, &col)?; return test(self, x, &col.ty).map(Some) }

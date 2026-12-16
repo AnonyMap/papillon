@@ -158,7 +158,7 @@ function actionBar(list, src, after) {
   }, 'primary'))) : null;
 }
 async function record([type, id, view], base) {
-  const b = base || '/suite/records', key = /^\d+$/.test(id) ? +id : id, box = h('div', { class: 'screen' });
+  const b = base || '/suite/records', key = type !== 'papillon-user' && /^\d+$/.test(id) ? +id : id, box = h('div', { class: 'screen' });
   const o = await api('POST', 'screen', { kind: 'record', type, id: key, view });
   const vs = o.record.views, here = `${base ? base + '/record' : b}/${enc(type)}/${enc(id)}`;
   const history = h('section', {}), update = record => {
@@ -170,7 +170,7 @@ async function record([type, id, view], base) {
     if (discussion.open && !panel.children.length) news({ type, id }, panel).catch(e => fill(panel, e.message));
   } }, h('summary', {}, 'News'), panel);
   const body = [h('div', { class: 'head' }, h('h1', {}, o.title), actionBar(o.record.actions, { recordType: type, id: key }, () => go(location.pathname, true))),
-    vs.length > 1 && h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, vs.map((v, i) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view ? v.url === view : !i), onclick: () => go(`${here}/${enc(v.url)}`) }, v.name)))), box, history, discussion];
+    vs.length > 1 && h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, vs.map((v, i) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view ? v.url === view : !i), onclick: () => go(`${here}/${enc(v.url)}`) }, v.name)))), box, history, type !== 'papillon-user' && discussion];
   if (!base) shell('home', body, o.title);
   live = runScreen(box, o, { go: nav(b), record: update, done: () => {} });
   return { body, title: o.title };

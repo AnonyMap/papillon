@@ -92,6 +92,12 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
             out.title = rt.name.clone();
             out.expr = list_expr(&rt);
         }
+        "record" if src["type"] == "papillon-user" => {
+            let user = h.user_record(&Value::from_json(&src["id"]).to_text())?.context("Unknown user")?;
+            out.title = user.field("username").unwrap().to_text();
+            env.set("rv", "record", user);
+            out.expr = r#"a!textField(label: "Name", value: trim(rv!record.firstName & " " & rv!record.lastName), readOnly: true)"#.into();
+        }
         "record" => {
             let rt = h.reg.get(s(src, "type")).filter(|o| o.kind == "recordType").context("There is no such record type")?;
             let t = records::Table::shape(&h.reg, &h.readable_record(&Value::obj("recordType", &rt.uuid))?)?;
@@ -509,6 +515,9 @@ fn vars(h: &PHost, ctx: &Ctx, src: &J) -> J {
 }
 /// Views and actions around a record or record list, limited to what this person may use.
 fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> Result<J> {
+    if src["kind"] == "record" && src["type"] == "papillon-user" {
+        return Ok(json!({"views": [], "actions": []}))
+    }
     let rt = match s(src, "kind") {
         "record" => h.reg.get(s(src, "type")),
         "page" => h.reg.named_site(s(src, "site")).and_then(|o| pages(h, &o.data["pages"]).into_iter().find(|p| p["url"] == src["page"])).and_then(|p| h.reg.get(p["target"].as_str()?)),

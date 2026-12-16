@@ -167,14 +167,19 @@ function button(v, cx) {
 function anchor(v, cx, ...content) {
   const nav = (href, f) => h('a', { href, onclick: e => { if (e.ctrlKey || e.metaKey || e.button) return; e.preventDefault(); if (!cx.design) f(); } }, content);
   if (!v) return h('span', {}, content);
-  if (cx.go?.portalPage && ['newsEntryLink', 'recordLink', 'processTaskLink', 'startProcessLink', 'documentDownloadLink'].includes(v['#t'])) return h('span', {}, content);
+  if (cx.go?.portalPage && ['newsEntryLink', 'recordLink', 'userRecordLink', 'processTaskLink', 'startProcessLink', 'documentDownloadLink'].includes(v['#t'])) return h('span', {}, content);
   switch (v['#t']) {
     case 'newsEntryLink': {
       const id = String(v.entry?.id ?? plain(v.entry)), path = '/suite/news?entry=' + id;
       return /^[1-9]\d*$/.test(id) ? nav(path, () => cx.go.to(path)) : h('span', {}, content);
     }
     case 'recordLink': { const id = plain(v.identifier), p = cx.go.recordPath(v.recordType?.id, id, v.dashboard); return nav(p, () => cx.go.to(p)); }
-    case 'userRecordLink': return h('span', {}, content);
+    case 'userRecordLink': {
+      const user = v.user?.id ?? plain(v.user);
+      if (!user || !cx.go?.recordPath) return h('span', {}, content);
+      const p = cx.go.recordPath('papillon-user', user);
+      return nav(p, () => cx.go.to(p));
+    }
     case 'processTaskLink': { const p = `/suite/tasks/${encodeURIComponent(plain(v.task))}`; return nav(p, () => cx.go.to(p)); }
     case 'startProcessLink': return h('button', { type: 'button', class: 'linkish', disabled: v.disabled, onclick: () => cx.send(v['#id'], {}) }, content);
     case 'portalPageLink': case 'sitePageLink': case 'pageLink': {

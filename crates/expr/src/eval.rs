@@ -262,6 +262,7 @@ fn positional(name: &str) -> &'static [&'static str] {
         "documentdownloadlink" => &["document"],
         "validationmessage" => &["message", "validateAfter"],
         "safelink" => &["uri", "label"],
+        "userrecordlink" => &["label", "user", "showWhen"],
         "dynamiclink" => &["label", "value", "saveInto"],
         "textfield" => &["label", "instructions", "required", "readOnly", "disabled", "value", "validations", "saveInto"],
         _ => &["label"],

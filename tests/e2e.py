@@ -351,7 +351,8 @@ def main():
     query = """a!executeStoredProcedureForQuery(dataSource:"jdbc/Papillon", procedureName:"preview_note",
         inputs:{a!storedProcedureInput("copies",2),a!storedProcedureInput(name:"note", value:"O'Brien")})"""
     eq("function inputs bound by name", routine(query)[1]["value"]["results"], [[{"message":"O'BrienO'Brien"}]])
-    for invalid in [query.replace("preview_note","absent"), query.replace("jdbc/Papillon","other"),
+    eq("routine ignores input case", routine(query.replace("copies","CoPiEs"))[1]["value"]["results"], [[{"message":"O'BrienO'Brien"}]])
+    for invalid in [query.replace("copies","NOTE"), query.replace("preview_note","absent"), query.replace("jdbc/Papillon","other"),
                     query.replace("copies","note"), query.replace("copies","extra"), query.replace("preview_note","log_note")]:
         eq("invalid routine or input rejected",routine(invalid)[1]["value"]["success"],False)
     eq("routine disabled on a different node",adm("POST","/suite/api/studio/test",{"expression":query},node=b)[1]["value"]["success"], False)
@@ -369,6 +370,7 @@ def main():
     eq("output reaches callback",find(form.ui,labelled("Result"))["value"],42)
     eq("procedure error handled",form.send("Note","reject")[0],200)
     eq("error reaches callback",find(form.ui,labelled("Result"))["value"],"Stored procedure execution failed")
+    check("server log retains database reason", 'Stored procedure failed: "rejected"' in a.cli("logs","server").stdout)
     eq("only the successful call persists",sql_one("select note from appdata.call_log"),note)
     assert sql("drop procedure appdata.log_note; drop function appdata.preview_note; drop table appdata.call_log")
     import saml
@@ -1762,6 +1764,12 @@ def main():
     eq("XPath does not accept DTDs",excel('xpathsnippet("<!DOCTYPE r><r/>", "/r")')[0],400)
     eq("XPath respects document access", excel(xp, dee)[0], 400)
     eq("user identifiers retain order", excel('a!userRecordIdentifier(users: {"ben","ana"})[2].identifier')[1]["value"], "ana")
+    user_id = 'a!userRecordIdentifier("ANA")[1]'
+    eq("query user identifier", excel(f'a!queryRecordByIdentifier({user_id}.recordType,{user_id}.identifier).username')[1]["value"], "ana")
+    link = excel(f'a!urlForRecord({user_id}.recordType,"TEMPO",{user_id}.identifier)[1]')[1]["value"]
+    rt, username = link.split("/suite/records/")[1].split("/")
+    eq("open user record",adm("POST","/suite/api/screen",dict(kind="record",type=rt,id=username))[1]["title"],"ana")
+    eq("absent user has no summary",adm("POST","/suite/api/screen",dict(kind="record",type=rt,id="no_such_user"))[0],400)
     eq("unknown user rejected", excel('a!userRecordIdentifier("no_such_user")')[0], 400)
     eq("record document folder", excel('folder(a!documentFolderForRecordType("upload-test"), "name")')[1]["value"], "Uploads Folder")
     eq("People Functions group lookup",excel('doesgroupexist(getgroupbyname("'+admins["name"]+'"))')[1]["value"],True)
@@ -1908,6 +1916,8 @@ def main():
     eq("numeric nested comparison and round trip", (subset["totalCount"],subset["data"][0]["garage"]["site"]["bays"]), (1,12))
     eq("literal underscore in nested search",depot_query("garage.site.city","includes",'"_"')[1]["value"]["identifiers"],[11])
     eq("absent parent is null",depot_query("garage.site.city","is null","null")[1]["value"]["identifiers"],[13])
+    for op, value in [("<>", '"East"'), ("not in", '{"West","North"}'), ("is null", "null")]:
+        eq("exclude whole list " + op, depot_query("garage.sites.city",op,value)[1]["value"]["totalCount"],2)
     eq("filter runs before paging",depot_query("garage.site.bays","in","{2,12}")[1]["value"]["totalCount"],2)
     assert sql("insert into appdata.flt_depot(id,garage) values (14,'[site=[city=Old, bays=20], tags=A; B]'),(15,'[site=[city=Unreadable, bays=bad]]')")
     # Count statements independently, including the final partial batch.

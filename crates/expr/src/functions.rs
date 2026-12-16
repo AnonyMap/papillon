@@ -238,20 +238,20 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         })?,
         "multinomial" => {
             // Multiply successive binomial coefficients without large intermediate factorials.
-            let (mut total, mut answer) = (0_u64, 1.0_f64);
+            let (mut total, mut answer) = (0_u64, 1_i64);
             for v in a.iter().flat_map(Value::items) {
                 let x = num(&v)?;
-                if !(0.0..=1_000_000.0).contains(&x) || x.fract() != 0.0 {
+                if !(0.0..1_000_001.0).contains(&x) {
                     return Err(ExprError::new("multinomial expects non-negative integers up to 1000000"))
                 }
                 let x = x as u64;
                 for i in 1..=x.min(total) {
-                    answer *= (x.max(total) + i) as f64 / i as f64;
-                    if !answer.is_finite() { return Err(ExprError::new("multinomial overflow")) }
+                    answer = i64::try_from(answer as u128 * (x.max(total) + i) as u128 / i as u128)
+                        .map_err(|_| ExprError::new("multinomial overflow"))?;
                 }
                 total += x;
             }
-            Value::Dec(answer.round())
+            Value::Int(answer)
         }
         "validatejson" | "isvalidjson" => Value::Bool(serde_json::from_str::<serde_json::Value>(&t(0)).is_ok()),
         "jsonpath" | "jsonpathifexists" | "a!jsonpath" => {
@@ -294,7 +294,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "sqrtpi" => m1(&|x| (x * std::f64::consts::PI).sqrt())?,
         "factdouble" => map1(&g(0), &|v| {
             let x = num(v)?;
-            if !(0.0..=300.0).contains(&x) || x.fract() != 0. { return Err(ExprError::new("factdouble needs an integer from 0 to 300")) }
+            if !(0.0..301.0).contains(&x) { return Err(ExprError::new("factdouble needs an integer from 0 to 300")) }
             Ok(Value::Dec((1..=x as i64).rev().step_by(2).map(|i| i as f64).product()))
         })?,
         "gcd" | "lcm" => {
@@ -309,7 +309,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
                     (result / d).checked_mul(y).ok_or_else(|| ExprError::new("lcm overflow"))?
                 };
             }
-            Value::Dec(result as f64)
+            Value::Int(result)
         }
         "isnull" => match g(0) { Value::List(l) if l.len() > 1 => Value::list(l.iter().map(|v| Value::Bool(v.is_null())).collect()), v => Value::Bool(v.is_empty() && !matches!(v, Value::Map(_))) },
         "a!isnullorempty" => Value::Bool(g(0).is_empty()),
