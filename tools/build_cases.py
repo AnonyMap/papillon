@@ -37,6 +37,7 @@ ADMINS = group("CM Administrators", "Change fields shared by every category, and
 MANAGERS = group("CM Managers", "Case managers. Each manager group below owns some categories and sets them up")
 WORKERS = group("CM Workers", "Case workers. Each team below handles the cases routed to it")
 REQUESTERS = group("CM Requesters", "People who open cases for themselves and follow them")
+MAIL = group("CM Email Intake", "The Papillon account a mailbox uses to open cases from email. Give it no other rights")
 FACILITIES = group("CM Facilities", "Manage the Buildings category", MANAGERS)
 IT_MANAGERS = group("CM IT Managers", "Manage the Technology category", MANAGERS)
 TEAMS = {n: group(n, d, WORKERS) for n, d in [("CM Maintenance", "Repairs anywhere"), ("CM North Team", "Repairs in the north buildings"),
@@ -130,6 +131,7 @@ make("constant", "CM_PRIORITIES", parent=RULES, type="Text?list", value=["Low", 
 make("constant", "CM_TASK_KINDS", parent=RULES, type="Text?list", value=["Confirm", "Decision", "Upload", "Open case", "Email"],
      description="The kinds of task a step can be. Each has its own reusable process")
 make("constant", "CM_DATA_TYPES", parent=RULES, type="Text?list", value=["Text", "Long text", "Number", "Date", "Yes or no", "Choice"], description="The kinds of answer a field takes")
+make("constant", "CM_EMAIL_PREFIX", parent=RULES, type="Text", value="REP", description="The case type for email whose subject names none: its prefix. Write [ROOM] in a subject for another type")
 make("constant", "CM_OPERATORS", parent=RULES, type="Text?list", value=["is", "is not", "contains", "is more than", "is less than"], description="Comparisons a routing rule can make")
 for n, g in [("CM_ADMINISTRATORS", ADMINS), ("CM_MANAGERS", MANAGERS), ("CM_WORKERS", WORKERS), ("CM_REQUESTERS", REQUESTERS), ("CM_EVERYONE", EVERYONE)]:
     make("constant", n, parent=RULES, type="Group", value=g, description=f"The {n[3:].lower()} group")
@@ -744,7 +746,7 @@ RUN = make("processModel", "CM Run Case", parent=RULES, description="Takes one c
 CREATE = model("CM Create Case", "Saves a new case: its number, answers, team from the routing rules, and its tasks from the workflow. Then starts running it", [
     pv("typeId", "Integer", True), pv("title", "Text", True), pv("priority", "Text", True), pv("requester", "User", True), pv("openedBy", "User", True),
     pv("fieldIds", "Integer?list", True), pv("values", "Text?list", True), pv("description", "Text", True), pv("parentId", "Integer", True),
-    pv("type", T(CTYPE)), pv("case", T(CASE))], [
+    pv("documents", "Document?list", True), pv("type", T(CTYPE)), pv("case", T(CASE))], [
     start(),
     script(2, "Prepare the case", 200, 100, [(3, "")], [
         ("type", f"a!queryRecordByIdentifier(recordType: {R('Case Type')}, identifier: pv!typeId)"),
@@ -771,11 +773,17 @@ CREATE = model("CM Create Case", "Saves a new case: its number, answers, team fr
   )
 )"""),
     write(7, "Copy its tasks from the workflow", 900, 100, [(8, "")], f'rule!CM_plan(typeId: pv!typeId, caseId: pv!case[{C("id")}])'),
-    write(8, "Keep the description as a note", 1040, 100, [(9, "")], f"""if(
-  a!isNullOrEmpty(pv!description),
-  {{}},
-  {R("Note")}({F("Note", "caseId")}: pv!case[{C("id")}], {F("Note", "author")}: loggedInUser(), {F("Note", "at")}: now(), {F("Note", "shared")}: true, {F("Note", "text")}: pv!description)
-)"""),
+    write(8, "Keep the description and documents as notes", 1040, 100, [(9, "")], f"""a!flatten({{
+  if(
+    a!isNullOrEmpty(pv!description),
+    {{}},
+    {R("Note")}({F("Note", "caseId")}: pv!case[{C("id")}], {F("Note", "author")}: loggedInUser(), {F("Note", "at")}: now(), {F("Note", "shared")}: true, {F("Note", "text")}: pv!description)
+  ),
+  a!forEach(
+    items: a!defaultValue(pv!documents, {{}}),
+    expression: {R("Note")}({F("Note", "caseId")}: pv!case[{C("id")}], {F("Note", "author")}: loggedInUser(), {F("Note", "at")}: now(), {F("Note", "shared")}: true, {F("Note", "text")}: document(fv!item, "name"), {F("Note", "document")}: fv!item)
+  )
+}})"""),
     event(9, 1180, 100, [(10, "")], f'"Opened as " & pv!type[{K("name")}] & ", routed to " & group(pv!case[{C("team")}], "groupName") & if(a!isNullOrEmpty(pv!parentId), "", " from case " & pv!parentId)'),
     sub(10, "Start working on it", 1320, 100, [(1, "")], RUN, [("caseId", f'pv!case[{C("id")}]')], asynchronous=True),
     end(1, "Opened", 1460, 100)],
@@ -791,6 +799,37 @@ NEW = model("CM New Case", "Opens a case from a form", [
     end(1, "Opened", 340, 100)],
     process_name='="Open case: " & pv!title',
     start_form="rule!CM_NewCaseForm(typeId: pv!typeId, title: pv!title, priority: pv!priority, requester: pv!requester, fieldIds: pv!fieldIds, values: pv!values, description: pv!description)")
+
+EMAIL = model("CM Case From Email", "Opens a case from an email. Point a mailbox at it in the admin console", [
+    pv("sender", "Text", True), pv("subject", "Text", True), pv("body", "Text", True), pv("attachments", "Document?list", True),
+    pv("typeId", "Integer"), pv("requester", "User"), pv("title", "Text")], [
+    start(),
+    script(2, "Read the email", 200, 100, [(3, "")], [
+        # [ROOM] in the subject picks that type; otherwise the default
+        ("typeId", f"""a!localVariables(
+  local!types: {q("Case Type", [("active", "=", "true")])}.data,
+  local!named: a!flatten(a!forEach(items: local!types, expression: if(search("[" & fv!item.prefix & "]", a!defaultValue(pv!subject, "")) > 0, fv!item.id, {{}}))),
+  local!default: a!flatten(a!forEach(items: local!types, expression: if(fv!item.prefix = cons!CM_EMAIL_PREFIX, fv!item.id, {{}}))),
+  index(a!flatten({{local!named, local!default}}), 1, null)
+)"""),
+        # The sender's address says who it's for when someone in the application has it. From can be forged, so it gives no rights:
+        # the requester only follows the case
+        ("requester", f"""index(
+  a!flatten(a!forEach(items: getdistinctusers(cons!CM_EVERYONE), expression: if(lower(trim(user(fv!item, "email"))) = lower(trim(a!defaultValue(pv!sender, "-"))), fv!item, {{}}))),
+  1,
+  pp!initiator
+)"""),
+        ("title", f"""a!localVariables(
+  local!subject: trim(a!defaultValue(pv!subject, "")),
+  local!clean: trim(if(left(local!subject, 1) = "[", right(local!subject, len(local!subject) - find("]", local!subject)), local!subject)),
+  if(local!clean = "", "Email from " & pv!sender, left(local!clean, 200))
+)""")]),
+    node(3, "core.4", "Is there a type?", 340, 100, [(4, "Yes"), (5, "No")], rules=[dict(expr="a!isNotNullOrEmpty(pv!typeId)", to=4)], defaultTo=5),
+    sub(4, "Create the case", 480, 60, [(1, "")], CREATE, [("typeId", "pv!typeId"), ("title", "pv!title"), ("priority", '"Normal"'), ("requester", "pv!requester"), ("openedBy", "pp!initiator"),
+        ("fieldIds", "{}"), ("values", "{}"), ("description", '"From " & pv!sender & char(10) & char(10) & left(a!defaultValue(pv!body, ""), 20000)'), ("documents", "pv!attachments")]),
+    end(5, "No case type", 480, 160),
+    end(1, "Opened", 620, 60)],
+    process_name='="Email: " & pv!subject')
 
 # One reusable process per kind of task
 HUMAN = [("Confirm", "CM Task Confirm", "Someone on the case's team confirms the work is done"),
@@ -1337,6 +1376,7 @@ update(WS, roles={"site_viewer": dict(groups=[WORKERS, ADMINS]), "site_administr
 update(CP, roles={"site_viewer": dict(groups=[MANAGERS, ADMINS]), "site_administrator": edit})
 update(HELP, roles={"site_viewer": everyone, "site_administrator": edit})
 for u in (NEW, CREATE, RUN, NOTE_PM, *KIND_MODEL.values()): update(u, roles={"INITIATOR": everyone, "ADMIN_OWNER": edit})
+update(EMAIL, roles={"INITIATOR": dict(groups=[MAIL]), "ADMIN_OWNER": edit})
 for u in (CLAIM, CANCEL, CHANGE): update(u, roles={"INITIATOR": dict(groups=[WORKERS, ADMINS]), "ADMIN_OWNER": edit})
 for u in (SAVE_CATEGORY, SAVE_TYPE, SAVE_FIELD, SAVE_BLOCK): update(u, roles={"INITIATOR": dict(groups=[MANAGERS, ADMINS]), "ADMIN_OWNER": edit})
 update(RULES, roles={"readers": everyone, "administrators": edit})

@@ -74,7 +74,7 @@ Order within a section is roughly by value.
 
 ## Case management
 
-- [ ] [Case management](CASES.md): cases from email, and branching beyond "only when"
+- [ ] [Case management](CASES.md): branching beyond "only when"
 
 ## Probably never
 

@@ -740,10 +740,13 @@ def main():
     from imap_fixture import inbox
     incoming = model("Mail Intake", [(k, "Text") for k in ("sender", "subject", "body")] + [("attachments", "Document?list")],
                      [step(0, "core.0", "Start", [1]), step(1, "core.1", "End", [])])
+    o = adm("GET", S + "objects/" + incoming)[1]
+    assert adm("PUT", S + "objects/" + incoming, {"version": o["version"], "roles": {"INITIATOR": {"users": ["ben"]}}})[0] == 200
     boxes = "/suite/api/admin/mailboxes"
     eq("mailboxes are for administrators", dee("GET", boxes)[0], 403)
     cfg = dict(host="127.0.0.1", port=port(), username="testuser", password="wrong", tls=False,
-               enabled=True, model=incoming, runAs="admin")
+               enabled=True, model=incoming, runAs="ben")
+    eq("an administrator or designer can't be the mailbox's account", [adm("POST", boxes, dict(cfg, runAs=x))[0] for x in ("admin", "dee")], [400, 400])
     eq("remote mailboxes require TLS", adm("POST", boxes, dict(cfg, host="mail.example.org"))[0], 400)
     eq("reject a model missing mail parameters", adm("POST", boxes, dict(cfg, model=filing))[0], 400)
     with inbox(ENGINE, cfg["port"]) as send_mail:
@@ -765,7 +768,7 @@ def main():
         assert status()["lastUid"] and not status()["error"], status()
         check("the password is never returned", "testpass" not in str(status()) and "secret" not in status())
         def deliveries():
-            return json.loads(sql_one(f"select coalesce(json_agg(pvs order by id),'[]') from pp_process where model='{incoming}' and status='completed' and initiator='admin'"))
+            return json.loads(sql_one(f"select coalesce(json_agg(pvs order by id),'[]') from pp_process where model='{incoming}' and status='completed' and initiator='ben'"))
         first, = deliveries()
         eq("decoded IMAP fields", (first["sender"], first["subject"], first["body"].splitlines()), ("ada@example.org", "Réparation", ["First line", "Résumé"]))
         docs = first["attachments"]
@@ -1367,6 +1370,21 @@ def main():
     f = ch(); f.send("Owner", []); f.send("Priority", 3); f.send("Why", "Out next week"); code, r = f.send("Save"); check("saved", code == 200 and r.get("done"), r)
     eq("back with the team, priority changed", sql_one(f"select coalesce(owner,'-') || ' ' || priority from appdata.cm_case where id={c4}"), "- High")
     check("the history says so", until(lambda: "Given back to the team. Priority High. Out next week" in (sql_one(f"select string_agg(what, '|') from appdata.cm_event where caseid={c4}") or "")))
+    section("Case Management: cases from email")
+    a.cli("user", "add", "ada", "--first-name", "Ada", "--last-name", "Test", "--email", "ada@example.org", "--group", "CM Requesters", "--password-stdin", stdin=PW + "\n")
+    a.cli("user", "add", "casemail", "--first-name", "Case", "--last-name", "Mail", "--group", "CM Email Intake", "--password-stdin", stdin=PW + "\n")
+    mcfg = dict(host="127.0.0.1", port=port(), username="testuser", password="testpass", tls=False, enabled=True, model=objs["processModel", "CM Case From Email"], runAs="casemail")
+    with inbox(ENGINE, mcfg["port"]) as send_mail:
+        send_mail("[ROOM] Projector for Friday", [("plan.txt", b"layout")]); send_mail("Door sticks")
+        c, out = adm("POST", "/suite/api/admin/mailboxes", mcfg); check("a mailbox opens cases", c == 200, out)
+        got = lambda t: sql_one(f"select t.name || ' ' || c.requester || ' ' || c.openedby from appdata.cm_case c join appdata.cm_case_type t on t.id=c.casetypeid where c.title='{t}'")
+        eq("[ROOM] in the subject picks the type; the sender's address finds the requester", until(lambda: got("Projector for Friday"), 90), "Room booking ada casemail")
+        eq("without one, the default type", until(lambda: got("Door sticks"), 60), "Repair ada casemail")
+        pc = sql_one("select id from appdata.cm_case where title='Projector for Friday'")
+        notes = sql_one(f"select string_agg(coalesce(text, '') || ':' || (document is not null)::text, '|' order by id) from appdata.cm_note where caseid={pc}")
+        check("the email and its attachment are notes", notes.startswith("From ada@example.org\n\nFirst line\nRésumé") and notes.endswith("|plan:true"), notes)
+        check("the requester sees it in My Requests", "Projector for Friday" in Screen(Client(a, "ada", PW), kind="page", site="requests", page="mine").text())
+        adm("DELETE", "/suite/api/admin/mailboxes/" + out["id"])
     eq("no case process stopped on an error", sql_one("select count(*) from pp_process p join pp_object o on o.uuid=p.model where o.name like 'CM %' and p.status not in ('completed', 'active')"), "0")
 
     section("Building Compliance, the advanced example")
