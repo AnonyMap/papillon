@@ -490,7 +490,7 @@ fn incoming(h: &PHost, c: &Value, v: &J) -> Result<Value> {
     Ok(c.field("value").cloned().unwrap_or(Value::Null))
 }
 
-fn show(h: &PHost, ctx: &Ctx, scr: &Screen) -> Result<(Value, J)> { let v = ctx.run(&scr.expr, &scr.env)?; let j = view(h, &v); Ok((v, j)) }
+fn show(h: &PHost, ctx: &Ctx, scr: &Screen) -> Result<(Value, J)> { let v = h.rendering(|| ctx.run(&scr.expr, &scr.env))?; let j = view(h, &v); Ok((v, j)) }
 
 /// Opens a screen and remembers it. Returns its id, title and contents.
 pub fn open(h: &PHost, src: &J) -> Result<J> {

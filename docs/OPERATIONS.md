@@ -412,3 +412,17 @@ To compute parts, leave the part rows empty and switch Body to expression mode. 
 ```
 
 The expression must return at least one part. Parts keep their order and may repeat names. If the integration has any part rows, Papillon uses those rows and skips the Body expression.
+
+### Timing the sample applications
+
+After `cargo build`, run `python3 tools/load_apps.py` with Podman or Docker. An optional argument names a different Papillon binary. The script starts a disposable database and a local node, imports the three packages, loads synthetic data and signs in as a team member, trustee and compliance officer. It opens the page and the record list through the screen API. Each result is the median of ten HTTP requests after two warm-ups, including JSON decoding. This measures server rendering on loopback. Browser paint, concurrent traffic and external services are outside the measurement.
+
+One local comparison used debug builds, PostgreSQL 17 and 3,000 rows each in cm_case, gf_proposal and bc_site. The figures are milliseconds, averaging two medians per build in baseline, candidate, candidate, baseline order. Small differences can be run-to-run noise.
+
+| Application and page | Page before | Page after | Record list before | Record list after |
+|---|---:|---:|---:|---:|
+| Case Management, Team Cases | 68.64 | 15.18 | 58.06 | 11.33 |
+| Common Ground, Overview | 18.52 | 17.87 | 4.50 | 4.37 |
+| Building Compliance, Dashboard | 16.38 | 12.39 | 5.61 | 5.39 |
+
+Separate SQL traces across the 72 opens showed 3,348 recursive group lookups replaced by 156 upward membership queries. Profile reads dropped from 84 to 24. Profile reuse ends with each render, so the next save or refresh can see changes.

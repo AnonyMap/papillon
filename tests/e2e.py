@@ -3095,30 +3095,31 @@ def main():
     check("audit log records the deployment", "deployment" in (prod.home / "logs/audit.csv").read_text())
     return a, b, prod
 
-name = f"papillon-e2e-{os.getpid()}"
-nodes = []
-try:
-    if not ENGINE: sys.exit("Podman or Docker is needed for the test database")
-    sp.run([ENGINE, "run", "-d", "--rm", "--name", name, "-e", "POSTGRES_USER=papillon", "-e", "POSTGRES_PASSWORD=test", "-e", "POSTGRES_DB=dev", "-p", "127.0.0.1::5432", IMAGE], check=True, stdout=sp.DEVNULL)
-    DBPORT = int(sp.run([ENGINE, "port", name, "5432"], check=True, capture_output=True, text=True).stdout.split(":")[-1])
-    def psql(q, database="dev"):
-        return sp.run([ENGINE, "exec", name, "psql", "-v", "VERBOSITY=verbose", "-h", "127.0.0.1", "-U", "papillon", "-d", database, "-c", q], capture_output=True, text=True)
-    sql = lambda q: psql(q).returncode == 0
-    sql_one = lambda q: sp.run([ENGINE, "exec", name, "psql", "-h", "127.0.0.1", "-U", "papillon", "-d", "dev", "-tAc", q], env={**os.environ, "PGPASSWORD": "test"}, capture_output=True, text=True).stdout.strip()
-    if not until(lambda: sql("select 1"), 60): sys.exit("The test database didn't start")
-    sql("create database prod")
-    # pg_dump comes from the same image, so nothing needs installing
-    (TMP / "bin").mkdir()
-    for t in ("pg_dump", "pg_restore", "psql"):
-        f = TMP / "bin" / t; f.write_text(f'#!/bin/sh\nexec "{ENGINE}" run --rm --network host --security-opt label=disable -e PGPASSWORD -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE -v "{TMP}:{TMP}" {IMAGE} {t} "$@"\n'); f.chmod(0o755)
-    main()
-except AssertionError as e: check("the scenario ran to the end", False, e); import traceback; traceback.print_exc()
-finally:
-    if os.environ.get("KEEP"): print(f"\nLeft running: {TMP}, container {name}")
-    else:
-        for h in TMP.iterdir():
-            if (h / "conf").is_dir(): sp.run([BIN, "stop"], env={**os.environ, "PAPILLON_HOME": str(h)}, capture_output=True)
-        sp.run([ENGINE, "rm", "-f", name], capture_output=True) if ENGINE else None
-        if not failed: shutil.rmtree(TMP, ignore_errors=True)
-        else: print(f"\nLogs are in {TMP}")
-print(f"\n{passed} passed, {len(failed)} failed" + "".join(f"\n  {f}" for f in failed)); sys.exit(bool(failed))
+if __name__ == "__main__":
+    name = f"papillon-e2e-{os.getpid()}"
+    nodes = []
+    try:
+        if not ENGINE: sys.exit("Podman or Docker is needed for the test database")
+        sp.run([ENGINE, "run", "-d", "--rm", "--name", name, "-e", "POSTGRES_USER=papillon", "-e", "POSTGRES_PASSWORD=test", "-e", "POSTGRES_DB=dev", "-p", "127.0.0.1::5432", IMAGE], check=True, stdout=sp.DEVNULL)
+        DBPORT = int(sp.run([ENGINE, "port", name, "5432"], check=True, capture_output=True, text=True).stdout.split(":")[-1])
+        def psql(q, database="dev"):
+            return sp.run([ENGINE, "exec", name, "psql", "-v", "VERBOSITY=verbose", "-h", "127.0.0.1", "-U", "papillon", "-d", database, "-c", q], capture_output=True, text=True)
+        sql = lambda q: psql(q).returncode == 0
+        sql_one = lambda q: sp.run([ENGINE, "exec", name, "psql", "-h", "127.0.0.1", "-U", "papillon", "-d", "dev", "-tAc", q], env={**os.environ, "PGPASSWORD": "test"}, capture_output=True, text=True).stdout.strip()
+        if not until(lambda: sql("select 1"), 60): sys.exit("The test database didn't start")
+        sql("create database prod")
+        # pg_dump comes from the same image, so nothing needs installing
+        (TMP / "bin").mkdir()
+        for t in ("pg_dump", "pg_restore", "psql"):
+            f = TMP / "bin" / t; f.write_text(f'#!/bin/sh\nexec "{ENGINE}" run --rm --network host --security-opt label=disable -e PGPASSWORD -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE -v "{TMP}:{TMP}" {IMAGE} {t} "$@"\n'); f.chmod(0o755)
+        main()
+    except AssertionError as e: check("the scenario ran to the end", False, e); import traceback; traceback.print_exc()
+    finally:
+        if os.environ.get("KEEP"): print(f"\nLeft running: {TMP}, container {name}")
+        else:
+            for h in TMP.iterdir():
+                if (h / "conf").is_dir(): sp.run([BIN, "stop"], env={**os.environ, "PAPILLON_HOME": str(h)}, capture_output=True)
+            sp.run([ENGINE, "rm", "-f", name], capture_output=True) if ENGINE else None
+            if not failed: shutil.rmtree(TMP, ignore_errors=True)
+            else: print(f"\nLogs are in {TMP}")
+    print(f"\n{passed} passed, {len(failed)} failed" + "".join(f"\n  {f}" for f in failed)); sys.exit(bool(failed))

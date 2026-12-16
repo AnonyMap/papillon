@@ -685,9 +685,14 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
         if sel.is_empty() { return err("This aggregation has no fields") }
         let ob: Vec<String> = sorts.iter().filter_map(|s| { let n = s.field("field").map(|v| v.to_text())?; let i = names.iter().position(|(a, _)| a.eq_ignore_ascii_case(&n))?; Some(format!("{} {}", if matches!(pg(&names[i].1), "bigint" | "double precision") { format!("a{i}::double precision") } else { format!("a{i}") }, dir(s))) }).collect();
         let inner = format!("select {} from {} t0 {wh} {}", sel.join(", "), t.sql(), if groups.is_empty() { String::new() } else { format!("group by {}", groups.join(", ")) });
-        let total: i64 = run(c, &format!("select count(*) from ({inner}) x"), &q.args)?[0].get(0);
         let ob = if ob.is_empty() { "a0".into() } else { ob.join(", ") };
-        let r = run(c, &format!("select * from ({inner}) x order by {ob} limit {limit} offset {}", start - 1), &q.args)?;
+        // Count groups in the same pass. Only an empty late page needs a second query.
+        let r = run(c, &format!("select x.*, count(*) over () from ({inner}) x order by {ob} limit {limit} offset {}", start - 1), &q.args)?;
+        let total = match r.first() {
+            Some(row) => row.get(names.len()),
+            None if start == 1 && limit > 0 => 0,
+            None => run(c, &format!("select count(*) from ({inner}) x"), &q.args)?[0].get(0),
+        };
         let out = r.iter().map(|r| Value::map(names.iter().enumerate().map(|(i, (n, ty))| (n.clone(), read(r.get(i), ty))).collect())).collect();
         return Ok(QueryResult { rows: out, total, start, batch, ids: vec![], sort: p.field("sort").cloned().unwrap_or(Value::Null) });
     }
@@ -758,16 +763,21 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
         let gw = g.guard_on(&to, 0)?;
         let mut p: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&keys];
         p.extend(g.args.iter().skip(1).map(|a| a as &(dyn postgres::types::ToSql + Sync)));
-        let found = c.query(&format!("select {} from {} t0 where t0.{}::text = any($1){gw} order by 1 limit 10000", cols.join(", "), to.sql(), ident(&b)), &p).map_err(db)?;
+        // Cast the parameter array instead of the indexed target column.
+        let found = c.query(&format!("select {} from {} t0 where t0.{} = any($1::text[]::{}[]){gw} order by 1 limit 10000", cols.join(", "), to.sql(), ident(&b), pg(&tc.ty)), &p).map_err(db)?;
         let mut sub: Vec<Fields> = found.iter().map(|r| to.cols.iter().enumerate().map(|(i, x)| (x.name.clone(), read(r.get(i), &x.ty))).collect()).collect();
         let deeper: Vec<Vec<J>> = want.iter().filter(|x| x.len() > depth + 1 && x[depth]["uuid"] == r["uuid"]).cloned().collect();
         to.refresh(ctx, &mut sub)?;
         related(c, q, &to, &mut sub, &deeper, depth + 1, ctx)?;
         let many = r["type"].as_str().unwrap_or("").ends_with("TO_MANY");
         let id: Arc<str> = Arc::from(to.id.as_str());
+        let mut by_key = std::collections::HashMap::<String, Vec<Value>>::new();
+        for row in sub {
+            let key = row[&tc.name].to_text();
+            if !key.is_empty() { by_key.entry(key).or_default().push(Value::Typed(id.clone(), Arc::new(row))); }
+        }
         for x in rs.iter_mut() {
-            let k = x[&fc.name].to_text();
-            let mut m: Vec<Value> = if k.is_empty() { vec![] } else { sub.iter().filter(|s| s[&tc.name].to_text() == k).map(|s| Value::Typed(id.clone(), Arc::new(s.clone()))).collect() };
+            let mut m = by_key.get(&x[&fc.name].to_text()).cloned().unwrap_or_default();
             x.insert(name.clone(), if many { Value::list(m) } else if m.is_empty() { Value::Null } else { m.remove(0) });
         }
     }

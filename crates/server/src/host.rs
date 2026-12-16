@@ -23,15 +23,17 @@ fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 /// Names the host answers itself, which an uploaded component must not take. host_system_names_are_listed checks it.
 pub const SYSTEM_NAMES: &[&str] = &["a!documentfolderforrecordtype", "a!doesgroupexist", "a!groupmembers", "a!groupsbyname", "a!groupsforuser", "a!isusermemberofgroup", "a!urlforportal", "a!urlforrecord", "a!urlforsite", "a!urlfortask", "a!userrecordidentifier", "document", "doesgroupexist", "finddocumentsbyname", "findfoldersbyname", "folder", "getactiveusersby", "getdeactivatedusersby", "getdistinctusers", "getdocumentinternalidsfromfolder", "getdocumentsfromfolder", "getgroupbyname", "getgroupmembers", "getgroupnames", "getgroupsformemberuser", "getgroupsforuser", "getmembergroups", "getparentsofgroups", "getsubfoldersfromfolder", "getuserbyemail", "getusersby", "getusersingroup", "group", "isuseractive", "isusermemberofgroup", "isusernameavailablefornewaccount", "isusernametaken", "isusersystemadministrator", "readexcelcellbyname", "readexcelsheet", "readexcelsheetpaging", "supervisor", "topeople", "user", "usersearch", "xpathdocument", "xpathsnippet"];
 
-pub struct PHost<'a> { pub app: &'a App, pub c: Rc<RefCell<Conn>>, pub reg: Arc<Registry>, pub current: Arc<Registry>, pub user: User, pub pid: Cell<i64>, pub portal_screen: RefCell<Option<String>>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, in_source: Cell<bool>, calendar: RefCell<std::collections::HashMap<String, Arc<Calendar>>> }
+type RenderUsers = std::collections::HashMap<String, Option<Rc<postgres::Row>>>;
+
+pub struct PHost<'a> { pub app: &'a App, pub c: Rc<RefCell<Conn>>, pub reg: Arc<Registry>, pub current: Arc<Registry>, pub user: User, pub pid: Cell<i64>, pub portal_screen: RefCell<Option<String>>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, in_source: Cell<bool>, render_users: RefCell<Option<RenderUsers>>, calendar: RefCell<std::collections::HashMap<String, Arc<Calendar>>> }
 impl<'a> PHost<'a> {
-    pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: Rc::new(RefCell::new(c)), current: reg.clone(), reg, user, pid: Cell::new(0), portal_screen: RefCell::new(None), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), in_source: Cell::new(false), calendar: Default::default() }) }
+    pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: Rc::new(RefCell::new(c)), current: reg.clone(), reg, user, pid: Cell::new(0), portal_screen: RefCell::new(None), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), in_source: Cell::new(false), render_users: Default::default(), calendar: Default::default() }) }
     // Share the transaction, never cached permissions. A nested process starts
     // against the current registry even when its caller uses old data types.
     pub fn scoped(&self, reg: Arc<Registry>, user: User) -> Self {
         Self { app: self.app, c: self.c.clone(), reg, current: self.current.clone(), user,
             pid: self.pid.clone(), portal_screen: self.portal_screen.clone(), tx: self.tx.clone(), depth: self.depth.clone(),
-            guards: Default::default(), guarding: Cell::new(false), in_source: Cell::new(false), calendar: Default::default() }
+            guards: Default::default(), guarding: Cell::new(false), in_source: Cell::new(false), render_users: Default::default(), calendar: Default::default() }
     }
     /// What record-level security lets this person see. Administrators see every record.
     pub fn guards(&self) -> R<Arc<records::Guards>> {
@@ -541,6 +543,33 @@ impl<'a> PHost<'a> {
         match self.email(&Value::list(to.to_vec()), &Value::text(subject), &Value::text(body), false) { Err(e) if e.to_string().contains("no recipients") => Ok(()), r => r }
     }
     fn email_of(&self, u: &str) -> Option<String> { self.c.borrow_mut().query_opt("select email from pp_user where lower(username)=lower($1) and active and email <> ''", &[&u]).ok()?.map(|r| r.get(0)) }
+    // Cache profile reads only while drawing a single tree. A save or
+    // second render in this request must see new profile values.
+    pub fn rendering<T>(&self, f: impl FnOnce() -> T) -> T {
+        let previous = self.render_users.replace(Some(Default::default()));
+        let result = f();
+        self.render_users.replace(previous);
+        result
+    }
+    fn profile(&self, username: &str) -> R<Option<Rc<postgres::Row>>> {
+        if let Some(row) = self.render_users.borrow().as_ref().and_then(|cache| cache.get(username)) {
+            return Ok(row.clone())
+        }
+        let row = self.c.borrow_mut().query_opt("select username,first_name,last_name,email,active,department,coalesce(nullif(zone,''), (select value #>> '{}' from pp_setting where key='time.zone'), 'GMT') from pp_user where lower(username)=lower($1)", &[&username]).map_err(records::db)?.map(Rc::new);
+        if let Some(cache) = self.render_users.borrow_mut().as_mut() {
+            if cache.len() < 1024 { cache.insert(username.into(), row.clone()); }
+        }
+        Ok(row)
+    }
+    // Walk upward once, including dynamic profile groups. Read current
+    // membership so a save following a group edit sees the change.
+    fn groups_for(&self, user: &str) -> R<std::collections::HashSet<String>> {
+        Ok(self.c.borrow_mut().query("with recursive g(id) as (
+            select grp from pp_group_member where not is_group and lower(member)=lower($1)
+            union select pp_rule_groups(username,department,supervisor) from pp_user where active and lower(username)=lower($1)
+            union select m.grp from pp_group_member m join g on m.member=g.id where m.is_group
+        ) select id from g", &[&user]).map_err(records::db)?.iter().map(|r| r.get(0)).collect())
+    }
     pub fn members(&self, g: &str) -> R<Vec<String>> { Ok(self.c.borrow_mut().query("with recursive s(id) as (select $1::text union select m.member from pp_members m join s on m.grp=s.id where m.is_group) select distinct m.member from pp_members m join s on m.grp=s.id where not m.is_group order by 1", &[&g]).map_err(records::db)?.iter().map(|r| r.get(0)).collect()) }
     // Rules supplying the target stay live even for administrator-saved models.
     // Check the actual account at execution and hold its role through the write.
@@ -820,6 +849,7 @@ impl Host for PHost<'_> {
         }))
     }
     fn component_plugin(&self, name:&str) -> R<Option<(String,J)>> {
+        if SYSTEM_NAMES.contains(&name) || SYSTEM_NAMES.contains(&format!("a!{name}").as_str()) { return Ok(None) }
         Ok(self.c.borrow_mut().query_opt("select revision,parameters from pp_component where name=$1",&[&name]).map_err(records::db)?
             .map(|r| (r.get(0),r.get(1))))
     }
@@ -832,7 +862,7 @@ impl Host for PHost<'_> {
         let id = |v: &Value| if let Value::Obj(o) = v { o.id.clone() } else { v.to_text() };
         Some(match name {
             "user" => {
-                let r = match self.c.borrow_mut().query_opt("select username,first_name,last_name,email,active,department,coalesce(nullif(zone,''), (select value #>> '{}' from pp_setting where key='time.zone'), 'GMT') from pp_user where lower(username)=lower($1)", &[&id(&g(0))]) { Ok(r) => r, Err(e) => return Some(Err(records::db(e))) };
+                let r = match self.profile(&id(&g(0))) { Ok(r) => r, Err(e) => return Some(Err(e)) };
                 let Some(r) = r else { return Some(Ok(Value::Null)) };
                 let s = |i: usize| r.get::<_, String>(i);
                 Ok(match g(1).to_text().to_lowercase().as_str() { "firstname" => Value::text(s(1)), "lastname" => Value::text(s(2)), "email" => Value::text(s(3)), "department" => Value::text(s(5)), "timezone" | "timezoneid" => Value::text(s(6)), "username" | "" => Value::text(s(0)), "status" => Value::Int(r.get::<_, bool>(4) as i64), _ => Value::Null })
@@ -857,8 +887,8 @@ impl Host for PHost<'_> {
             "group" => Ok(self.reg.get(&id(&g(0))).map_or(Value::Null, |o| Value::text(if g(1).to_text().eq_ignore_ascii_case("description") { &o.description } else { &o.name }))),
             "isusermemberofgroup" | "a!isusermemberofgroup" => (|| {
                 let (u, groups) = (id(&g(0)), g(1).items());
-                let mut n = 0;
-                for x in &groups { if self.members(&id(x))?.iter().any(|m| m.eq_ignore_ascii_case(&u)) { n += 1 } }
+                let memberships = self.groups_for(&u)?;
+                let n = groups.iter().filter(|x| memberships.contains(&id(x))).count();
                 Ok(Value::Bool(if g(2).truthy() { n == groups.len() && n > 0 } else { n > 0 }))
             })(),
             // Users (the default), groups or both; direct members only, or everyone through nested groups
@@ -887,7 +917,8 @@ impl Host for PHost<'_> {
                 Ok(papillon_expr::eval::subset(QueryResult { rows, start, batch, total, ids: vec![], sort: Value::Null }))
             })(),
             "getdistinctusers" => (|| { let mut v = vec![]; for x in g(0).items() { match &x { Value::Obj(o) if o.kind == "group" => v.extend(self.members(&o.id)?), v2 => v.push(id(v2)) } } v.sort(); v.dedup(); Ok(Value::list(v.iter().map(|u| Value::obj("user", u)).collect())) })(),
-            "a!groupsforuser" => (|| { let u = id(&g(0)); let mut v = vec![]; for o in self.reg.of("group") { if self.members(&o.uuid)?.iter().any(|m| m.eq_ignore_ascii_case(&u)) { v.push(Value::obj("group", &o.uuid)) } } Ok(Value::list(v)) })(),
+            "a!groupsforuser" => self.groups_for(&id(&g(0))).map(|groups| Value::list(self.reg.of("group")
+                .into_iter().filter(|o| groups.contains(&o.uuid)).map(|o| Value::obj("group", &o.uuid)).collect())),
             "folder" => {
                 let f = oid(&g(0));
                 let prop = g(1).to_text().to_lowercase();

@@ -39,6 +39,8 @@ create table if not exists pp_user (username text primary key, password text, fi
   role text not null default 'user' check (role in ('user','designer','admin')), active boolean not null default true, must_change boolean not null default false, created_at timestamptz not null default now());
 create unique index if not exists pp_user_lower on pp_user(lower(username));
 create table if not exists pp_group_member (grp text not null, member text not null, is_group boolean not null, primary key (grp, member, is_group));
+create index if not exists pp_direct_user_groups on pp_group_member(lower(member)) where not is_group;
+create index if not exists pp_parent_groups on pp_group_member(member) where is_group;
 create table if not exists pp_session (hash text primary key, username text not null references pp_user on delete cascade, csrf text not null, expires timestamptz not null);
 alter table pp_session add column if not exists seen timestamptz not null default now();
 -- The identity provider a session came from, to sign out there too
