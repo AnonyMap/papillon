@@ -112,7 +112,7 @@ procedures.query=lookup_customer
 procedures.save=change_address
 ```
 
-Use the literal routine name in a direct call, and supply each named input exactly once. Input names ignore case and bind in catalog order. Database failures leave the reason in server.log and give the caller a generic error. The data source is `jdbc/Papillon` (alias `appdata`). Query calls take stable or immutable functions only. PostgreSQL doesn't enforce that a stable function only reads: one can call a volatile function that writes, and it runs as Papillon's database account, outside record security. Allow only routines you have reviewed, and review them again when a database script changes them, because query calls run whenever a screen is shown, including on public portals. Expect a map with `success`, `results` (one list of up to 10,000 rows inside a list), and `parameters`, or `success: false` and `error`.
+Use the literal routine name in a direct call, and supply each named input exactly once. Input names ignore case and bind in catalog order. Database failures leave the SQLSTATE in server.log and give the caller a generic error. The data source is `jdbc/Papillon` (alias `appdata`). Query calls take stable or immutable functions only. PostgreSQL doesn't enforce that a stable function only reads: one can call a volatile function that writes, and it runs as Papillon's database account, outside record security. Allow only routines you have reviewed, and review them again when a database script changes them, because query calls run whenever a screen is shown, including on public portals. Expect a map with `success`, `results` (one list of up to 10,000 rows inside a list), and `parameters`, or `success: false` and `error`.
 
 ```text
 a!executeStoredProcedureForQuery(
@@ -123,7 +123,7 @@ a!executeStoredProcedureForQuery(
 
 Inside saveInto, use `a!executeStoredProcedureOnSave` with the same arguments for a function or procedure. Read function rows from `fv!resultSets` or procedure outputs from `fv!parameters` in onSuccess. An error rolls back the call before onError runs with `fv!errorMessage`. The surrounding transaction controls commit. Leave autoCommit false and use timeout values of 1 to 30 seconds.
 
-Use unique, non-variadic routines. Inputs support standard integer and floating-point types, numeric, boolean, text, varchar, date, timestamp without time zone and UUID. Procedure OUT and INOUT values support integer, bigint, boolean, text and varchar. Cursor results and independent commits are unsupported.
+The allowlist enables every overload of a name. Papillon matches the full set of input names, then prefers matching value types (bigint, double precision and text for ordinary numbers and strings). Ties fail. Null supplies no type preference. Avoid variadic routines. Inputs support standard integer and floating-point types, numeric, boolean, text, varchar, date, time, timestamp without time zone and UUID. Procedure OUT and INOUT values support those types. UUID becomes text and numeric becomes a double-precision Decimal. A procedure can return OUT refcursor values. Each cursor becomes one list in fv!resultSets in output order. Papillon fetches up to 10,000 rows per cursor and closes it. Use distinct column names and the supported scalar types. Oversized results roll back the call. Independent commits are unsupported.
 
 ## Expression helpers
 

@@ -358,17 +358,28 @@ def main():
         create table appdata.call_log(note text);
         create function appdata.preview_note(note text, copies int) returns table(message text)
             language sql stable as $$ select repeat(note,copies) $$;
-        create procedure appdata.log_note(in note text, out saved int)
+        create function appdata.preview_note(note int, copies int) returns table(message int)
+            language sql stable as $$ select note*copies $$;
+        create procedure appdata.log_note(in note text, out saved int, out amount float8, out small smallint, out day_saved date, out balance numeric, out token uuid, out details refcursor)
             language plpgsql as $$ begin
                 insert into appdata.call_log values(note);
+                details := 'note "detail"';
+                if note='large' then
+                    open details for select generate_series(1,10001) as points;
+                else
+                    open details for select 7 as points, note as message;
+                end if;
                 if note='reject' then raise exception 'rejected'; end if;
-                saved := 42;
+                saved := 42; amount := 2.5; small := 4; day_saved := date '2026-01-03';
+                balance := -10002.125; token := '12345678-1234-1234-1234-123456789abc';
             end $$;
     """)
     def routine(expr): return adm("POST", "/suite/api/studio/test", {"expression":expr})
     query = """a!executeStoredProcedureForQuery(dataSource:"jdbc/Papillon", procedureName:"preview_note",
         inputs:{a!storedProcedureInput("copies",2),a!storedProcedureInput(name:"note", value:"O'Brien")})"""
     eq("function inputs bound by name", routine(query)[1]["value"]["results"], [[{"message":"O'BrienO'Brien"}]])
+    eq("select integer overload", routine(query.replace('"O\'Brien"', '7'))[1]["value"]["results"], [[{"message":14}]])
+    eq("null cannot choose overload", routine(query.replace('"O\'Brien"', 'null'))[1]["value"]["success"], False)
     eq("routine ignores input case", routine(query.replace("copies","CoPiEs"))[1]["value"]["results"], [[{"message":"O'BrienO'Brien"}]])
     for invalid in [query.replace("copies","NOTE"), query.replace("preview_note","absent"), query.replace("jdbc/Papillon","other"),
                     query.replace("copies","note"), query.replace("copies","extra"), query.replace("preview_note","log_note")]:
@@ -376,7 +387,7 @@ def main():
     eq("routine disabled on a different node",adm("POST","/suite/api/studio/test",{"expression":query},node=b)[1]["value"]["success"], False)
     eq("dynamic procedure name refused",routine(query.replace('"preview_note"', '"preview" & "_note"'))[0],400)
     save_note = """a!executeStoredProcedureOnSave(dataSource:"appdata",procedureName:"log_note",
-        inputs:a!storedProcedureInput("note",save!value),onSuccess:a!save(local!result,fv!parameters.saved),
+        inputs:a!storedProcedureInput("note",save!value),onSuccess:a!save(local!result,fv!parameters.saved+fv!parameters.amount+fv!parameters.small+day(fv!parameters.day_saved)+fv!parameters.balance+len(fv!parameters.token)+fv!resultSets[1][1].points),
         onError:a!save(local!result,fv!errorMessage))"""
     eq("procedure not run on render", routine(save_note)[0],400)
     form = Screen(adm, kind="preview", expression=f'''a!localVariables(local!result,
@@ -385,12 +396,15 @@ def main():
     eq("opening a screen does not write",sql_one("select count(*) from appdata.call_log"),"0")
     note = "O'Brien; $1"
     eq("execute on save",form.send("Note",note)[0],200)
-    eq("output reaches callback",find(form.ui,labelled("Result"))["value"],42)
+    eq("output reaches callback",find(form.ui,labelled("Result"))["value"],{"$dec":-9907.625})
     eq("procedure error handled",form.send("Note","reject")[0],200)
     eq("error reaches callback",find(form.ui,labelled("Result"))["value"],"Stored procedure execution failed")
-    check("server log retains database reason", 'Stored procedure failed: "rejected"' in a.cli("logs","server").stdout)
+    log = a.cli("logs","server").stdout
+    check("log SQLSTATE without procedure text", "Stored procedure failed: P0001" in log and 'Stored procedure failed: "rejected"' not in log)
+    eq("oversized procedure cursor handled",form.send("Note","large")[0],200)
+    eq("cursor overflow reaches error callback",find(form.ui,labelled("Result"))["value"],"Cursor returned more than 10000 rows")
     eq("only the successful call persists",sql_one("select note from appdata.call_log"),note)
-    assert sql("drop procedure appdata.log_note; drop function appdata.preview_note; drop table appdata.call_log")
+    assert sql("drop procedure appdata.log_note; drop function appdata.preview_note(text,int), appdata.preview_note(int,int); drop table appdata.call_log")
     import saml
     saml.exercise(adm, Client(a), TMP, eq, sql_one)
     P = {}

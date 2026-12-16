@@ -52,12 +52,16 @@ pub trait RowIndex { fn find(&self, r: &Row) -> Option<usize>; }
 impl RowIndex for usize { fn find(&self, r: &Row) -> Option<usize> { (*self < r.vals.len()).then_some(*self) } }
 impl RowIndex for &str { fn find(&self, r: &Row) -> Option<usize> { r.cols.iter().position(|c| c.0 == *self) } }
 impl Row {
+    pub fn columns(&self) -> &[(String, Type)] { &self.cols }
+    pub fn try_get<'a, I: RowIndex + std::fmt::Display, T: FromSql<'a>>(&'a self, i: I) -> Result<T, Error> {
+        let n = i.find(self).ok_or_else(|| Error::Other(format!("no column {i}")))?;
+        let t = &self.cols[n].1;
+        if !T::accepts(t) { return Err(Error::Other(format!("column {i} is {t}, which doesn't fit"))) }
+        T::from_sql_nullable(t, self.vals[n].as_deref()).map_err(|e| Error::Other(format!("column {i}: {e}")))
+    }
     /// Like the original, this panics when the column or its type is wrong
     pub fn get<'a, I: RowIndex + std::fmt::Display, T: FromSql<'a>>(&'a self, i: I) -> T {
-        let n = i.find(self).unwrap_or_else(|| panic!("no column {i}"));
-        let t = &self.cols[n].1;
-        if !T::accepts(t) { panic!("column {i} is {t}, which doesn't fit") }
-        T::from_sql_nullable(t, self.vals[n].as_deref()).unwrap_or_else(|e| panic!("column {i}: {e}"))
+        self.try_get(i).unwrap_or_else(|e| panic!("{e}"))
     }
 }
 
