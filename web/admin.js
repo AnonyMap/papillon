@@ -1,6 +1,6 @@
 // Admin console, for whoever runs the servers.
 import { environmentLogo, fill, h, api, shell, where, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, upgradeButton, icon, act } from './core.js';
-const enc = encodeURIComponent, PAGES = { overview: 'Overview', branding: 'Branding', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
+const enc = encodeURIComponent, PAGES = { overview: 'Overview', branding: 'Branding', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', mailboxes: 'Incoming mail', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
 export async function open([p = 'overview', x]) {
   const f = V[p]; if (!f) throw new Error('There is no such page.');
   const body = await f(x);
@@ -178,8 +178,59 @@ const V = {
   },
   async jobs() { const l = await api('GET', 'admin/jobs'); return [head('Background jobs', 'Timers and emails waiting for an engine node. A failing job is tried five times, then kept here.'), table(['Job', 'Runs', 'Tries', 'Last error', ''], l.map(j => [j.kind, j.runAt ? new Date(j.runAt).toLocaleString() : h('span', { class: 'down' }, 'Gave up'), String(j.attempts), j.error, j.error && btn('Run now', async () => { await api('POST', `admin/jobs/${j.id}/retry`); reload(); }, 'small')]), 'Nothing is waiting.')]; },
   async deployments() { const l = await api('GET', 'admin/deployments'); return [head('Deployments'), table(['Name', 'Type', 'Result', 'When', ''], l.map(d => [d.name, d.kind, h('span', { class: d.status === 'COMPLETED' ? 'up' : d.status === 'IN_PROGRESS' ? '' : 'down' }, d.status.replace(/_/g, ' ').toLowerCase()), `${ago(d.at)} by ${d.by}`, btn('Log', async () => { const x = await api('GET', 'studio/deployment/' + d.id); dialog(d.name, h('pre', { class: 'log' }, x.log || 'Empty'), [], 'big'); }, 'small')]), 'No deployments yet.')]; },
+  async mailboxes() {
+    const { mailboxes, models, unavailable } = await api('GET', 'admin/mailboxes');
+    if (unavailable) return [head('Incoming mail', 'Install Papillon on a server to poll IMAP mailboxes.')];
+    const edit = m => {
+      const host = input(m?.host, { readonly: !!m }), port = input(m?.port ?? 993, { type: 'number', readonly: !!m });
+      const tls = select([['tls', 'TLS'], ['local', 'Plain IMAP on loopback only']], m?.tls === false ? 'local' : 'tls', { disabled: !!m });
+      const login = input(m?.username, { readonly: !!m }), password = input('', { type: 'password', autocomplete: 'new-password' });
+      const model = select([['', 'Choose a model'], ...models.map(x => [x.id, x.name])], m?.model);
+      const run = input(m?.runAs), enabled = h('input', { type: 'checkbox', checked: m?.enabled ?? true });
+      dialog(m ? 'Change mailbox' : 'New mailbox', [
+        field('IMAP server', host), field('Port', port), field('Connection', tls), field('Mailbox username', login),
+        field('Password', password, m && 'Leave empty to keep the current password.'),
+        field('Process model', model, 'Set up four parameters in Designer. Use Text for sender, subject and body, and a list of Document for attachments.'),
+        field('Run as', run, 'Use a dedicated Papillon username with access to the model. Anyone who can email this address can trigger it.'),
+        h('label', { class: 'one' }, enabled, 'Poll INBOX, including existing messages')
+      ], [['Cancel', () => {}], ['Save', async () => {
+        await api(m ? 'PUT' : 'POST', 'admin/mailboxes' + (m ? '/' + enc(m.id) : ''), {
+          host: host.value, port: +port.value, tls: tls.value === 'tls', username: login.value, password: password.value,
+          model: model.value, runAs: run.value, enabled: enabled.checked
+        });
+        reload();
+      }, 'primary']]);
+    };
+    return [head('Incoming mail', 'Each message starts a process. Messages stay in INBOX with their read status unchanged.',
+      btn('Refresh', reload), btn('New mailbox', () => edit(), 'primary')),
+    table(['Mailbox', 'Process model', 'Run as', 'Last check', 'Status', ''], mailboxes.map(m => [
+      m.username + ' on ' + m.host, models.find(x => x.id === m.model)?.name || m.model, m.runAs, ago(m.checked),
+      !m.enabled ? 'Off' : m.error ? h('span', { class: 'down' }, m.error) : m.checked ? 'Polling' : 'Waiting',
+      h('div', { class: 'row' }, btn('Change', () => edit(m), 'small'), btn('Delete', async () => {
+        if (!await confirmBox('Delete mailbox?', 'Processes and mail stay in place. Adding the mailbox again will process everything still in INBOX.', 'Delete')) return;
+        await api('DELETE', 'admin/mailboxes/' + enc(m.id)); reload();
+      }, 'small'))
+    ]), 'No mailboxes.')];
+  },
   async outbox() { const l = await api('GET', 'admin/outbox'); return [head('Email', 'Everything apps sent. Without a mail server (smtp.host), messages are held here and never leave.'), table(['To', 'Subject', 'Status', 'When', ''], l.map(m => [m.to, m.subject, m.status, ago(m.at), btn('Read', () => dialog(m.subject || 'Message', h('p', { class: 'pre' }, m.body)), 'small')]), 'No messages.')]; },
   async audit() { const l = await api('GET', 'admin/audit'); return [head('Design changes', 'Imports, creations and deletions. Sign-ins and admin actions are in the audit log.'), table(['When', 'User', 'Action', 'Object', 'Detail'], l.map(a => [new Date(a.at).toLocaleString(), a.user, a.action, a.name ? link('/suite/design/object/' + enc(a.target), a.name) : a.target, a.detail]))]; },
   async logs(f = 'server.log') { const l = await api('GET', 'admin/logs/' + f); return [head('Logs', 'The last 500 lines from the node that answered. Each node keeps its own files.', select([['server.log', 'Server'], ['audit.csv', 'Audit'], ['deployments.csv', 'Deployments']], f, { 'aria-label': 'Log', onchange: e => { history.replaceState({}, '', '/suite/admin/logs/' + e.target.value); reload(); } }), btn('Refresh', reload)), h('pre', { class: 'log', tabindex: 0 }, l.join('\n') || 'Empty')]; },
-  async settings() { const l = await api('GET', 'admin/settings'); return [head('Settings', 'Set in custom.properties or the environment on each node, then restart it. They can’t be changed here.'), table(['Setting', 'Value', 'Meaning'], l.map(s => [h('code', {}, s.name), h('code', {}, s.value || '(empty)'), s.help]))]; },
+  async settings() {
+    const rows = await api('GET', 'admin/settings');
+    const edit = s => {
+      const current = s.saved ?? s.default, control = s.name === 'tasks.email' ? select(['true', 'false'], current) : input(current, { type: 'number', min: 1 });
+      const save = async reset => {
+        await api(reset ? 'DELETE' : 'PUT', 'admin/settings/' + enc(s.name), reset ? undefined : { value: control.value });
+        toast(reset ? 'Database setting removed' : 'Setting saved'); reload();
+      };
+      dialog('Change ' + s.name, [
+        field('Database value', control, s.help), h('p', {}, 'Default value is ', h('code', {}, s.default), '.'),
+        !['Default', 'Database'].includes(s.source) && h('p', { class: 'notice' }, 'This node will keep using ', s.value, ' from ', s.source, '. Other nodes may use the database value.')
+      ], [['Cancel', () => {}], ...(s.saved == null ? [] : [['Restore default', () => save(true)]]), ['Save', () => save(false), 'primary']]);
+    };
+    return [head('Settings', 'Changes apply immediately across the cluster. Environment variables and configuration files take priority on each node. Restart a node after changing its files.'),
+      table(['Setting', 'Value on this node', 'Source', 'Meaning', ''], rows.map(s => [
+        h('code', {}, s.name), h('code', {}, s.value || '(empty)'), s.source, s.help, s.editable && btn('Change', () => edit(s), 'small')
+      ]))];
+  },
 };

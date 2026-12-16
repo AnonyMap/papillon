@@ -115,3 +115,9 @@ create index if not exists pp_feed_entry_feed on pp_feed_entry (feed, id desc);
 create table if not exists pp_feed_comment (id bigserial primary key, entry bigint not null references pp_feed_entry on delete cascade, author text not null, message text not null, at timestamptz not null default now());
 -- An unpublished draft of a process model: saved without changing what processes start from
 create table if not exists pp_draft (uuid text primary key, model jsonb not null, base int not null, by_user text not null, at timestamptz not null default now());
+-- A mailbox is a recurring engine job. Its cursor commits with each process.
+create table if not exists pp_mailbox (
+  id text primary key, host text not null, port int not null, tls boolean not null, username text not null, secret bytea not null,
+  model text not null, run_as text not null, enabled boolean not null, revision bigint not null default 1,
+  due timestamptz not null default now(), checked timestamptz, error text, validity bigint, last_uid bigint not null default 0,
+  unique(host,port,username));

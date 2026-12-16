@@ -70,6 +70,19 @@ Environment variables win over files: `db.host` is `PAPILLON_DB_HOST`. Adding `_
 
 **`secret.key` must be the same on every node.** It encrypts stored credentials. Keep a copy away from the database backup.
 
+### Changing settings in the admin console
+
+**Admin console → Settings** shows the effective value and source on the node serving the page. Secrets show only whether they are set. Choose **Change** to save a cluster default in PostgreSQL. **Restore default** removes that value.
+
+| Setting | Console values | Takes effect |
+|---|---|---|
+| `tasks.email` | true or false | Next task assignment |
+| `export.max-rows` | 1 to 1,000,000 | Next CSV export |
+| `cleanup.screen-hours` | 1 to 365,000 | Newly opened screens |
+| `node.forget-hours` | 1 to 100,000 | Next node heartbeat |
+
+Each node uses its environment first, then explicit file entries, then the database, then built-in defaults. An explicit file entry wins even when it matches the built-in default. Commented examples have no effect. Restart a node after changing files or environment variables. Console changes need no restart. Use `papillon settings` on each node to check its values.
+
 ## Sign-in
 
 Papillon keeps its own passwords, and can also use identity providers. [SSO.md](SSO.md) explains setting it up for an organisation, including with environment variables only. Add them in the admin console under **Sign-in**, much as in Appian's admin console:
@@ -225,6 +238,17 @@ Each object imports or fails on its own. Unchanged objects are skipped. Group me
 ## Business calendar
 
 Use Admin console > Business calendar to choose working weekdays, one opening and closing time in GMT, and holidays by date. The initial schedule is Monday through Friday from 09:00 to 17:00. Save applies to new requests on every node. The calendar lives in the database and stays local to the environment.
+
+## Start a process from incoming mail
+
+1. Give the process model four parameters. Use Text for `sender`, `subject` and `body`, and Document with **List of these** for `attachments`. Publish the model. The engine starts it directly without opening a start form.
+2. Choose a dedicated Papillon account with the User role and permission to use the model; designer and administrator accounts are refused. It starts the processes and owns the uploaded files. Treat all mail as untrusted input: anyone who can email the address starts the process, and the `sender` value is whatever the From header says, which anyone can forge.
+3. In **Admin console → Incoming mail**, choose **New mailbox**. Enter the IMAP hostname, implicit TLS port (usually 993), username and password, model and Papillon account. Only literal loopback addresses allow plain IMAP for local tests. The password is encrypted using `secret.key`.
+4. Check the contents of INBOX before enabling polling. **Existing mail counts**, including read messages. Use a dedicated inbox. The first From address, decoded subject, plain text body (converted from HTML if needed) and uploaded documents go to the process. Messages and flags stay unchanged.
+
+Engine nodes check roughly every 30 seconds, up to ten messages per poll. Choose **Refresh** to see the last result. A message over the size limit, or one the process can't start with, is skipped and noted in the log as a warning (it stays in INBOX). A database or mailbox error stops polling until it's fixed, and the next poll retries the same message. The whole encoded message must fit within `upload.max-mb` and 75 MiB, with up to 256 attachments. A process paused at a step has already started. Retry it under **Processes**.
+
+Disabling polling or changing credentials keeps the last processed IMAP UID. If INBOX changes its UIDVALIDITY, polling stops. Check for previously processed mail before deleting and recreating the connection, which clears the cursor. Restoring an old database backup also restores the old cursor.
 
 ## Task emails
 

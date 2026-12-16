@@ -255,7 +255,7 @@ impl<'a> PHost<'a> {
     /// Resolve the actual assignment, including nested groups. A person may be
     /// listed several ways. Keep other recipients' addresses out of each email.
     pub fn assignment_mail(&self, task: i64, name: &str) -> R<()> {
-        if !self.app.cfg.on("tasks.email") { return Ok(()) }
+        if self.app.cfg.effective(&mut self.c.borrow_mut(), "tasks.email").map_err(x)? != "true" { return Ok(()) }
         let people = self.c.borrow_mut().query("with recursive assignees(is_group,id) as (
             select a.kind='group',a.id from pp_task_assignee a join pp_task t on t.id=a.task where t.id=$1 and t.notify
             union select m.is_group,m.member from pp_group_member m join assignees a on a.is_group and a.id=m.grp)
@@ -274,10 +274,19 @@ impl<'a> PHost<'a> {
     }
     fn email_of(&self, u: &str) -> Option<String> { self.c.borrow_mut().query_opt("select email from pp_user where lower(username)=lower($1) and active and email <> ''", &[&u]).ok()?.map(|r| r.get(0)) }
     pub fn members(&self, g: &str) -> R<Vec<String>> { Ok(self.c.borrow_mut().query("with recursive s(id) as (select $1::text union select m.member from pp_members m join s on m.grp=s.id where m.is_group) select distinct m.member from pp_members m join s on m.grp=s.id where not m.is_group order by 1", &[&g]).map_err(records::db)?.iter().map(|r| r.get(0)).collect()) }
-    fn group_edit(&self, g: &Value, who: &Value) -> R<()> {
+    fn group_edit(&self, g: &Value, who: &Value, remove: bool) -> R<()> {
         let id = if let Value::Obj(o) = g { o.id.clone() } else { g.to_text() };
         let o = self.reg.get(&id).filter(|o| o.kind == "group").ok_or_else(|| ExprError::new("That group isn't here"))?;
-        for w in who.items() { let (m, is) = if let Value::Obj(o) = &w { (o.id.clone(), o.kind == "group") } else { (w.to_text(), false) }; self.c.borrow_mut().execute("insert into pp_group_member values ($1,$2,$3) on conflict do nothing", &[&o.uuid, &m, &is]).map_err(records::db)?; }
+        for w in who.items() {
+            let (m, is_group) = if let Value::Obj(o) = &w { (o.id.clone(), o.kind == "group") } else { (w.to_text(), false) };
+            let sql = if remove {
+                "delete from pp_group_member where grp=$1 and lower(member)=lower($2) and is_group=$3"
+            } else {
+                "insert into pp_group_member values ($1,$2,$3) on conflict do nothing"
+            };
+            self.c.borrow_mut().execute(sql, &[&o.uuid, &m, &is_group]).map_err(records::db)?;
+            self.app.log.audit(&self.user.username, "", if remove { "group-member-remove" } else { "group-member-add" }, &format!("{} {m}", o.name));
+        }
         Ok(())
     }
 }
@@ -424,7 +433,7 @@ impl Host for PHost<'_> {
                 one("processInfo", Value::map([("pp".to_string(), pp), ("pv".to_string(), r.finished.map_or(Value::Null, Value::map))].into_iter().collect()))
             }
             "sendemail" => { self.email(arg(a, "to"), arg(a, "subject"), arg(a, "body"), true)?; Value::Null }
-            "addmemberstogroup" => { self.admin_only("add people to groups")?; self.group_edit(arg(a, "group"), arg(a, "newMembers"))?; Value::Null }
+            "addmemberstogroup" => { self.admin_only("add people to groups")?; self.group_edit(arg(a, "group"), arg(a, "newMembers"), false)?; Value::Null }
             "submituploadedfiles" => Value::Null,
             _ => return err(format!("a!{name}() isn't supported yet")),
         }))
@@ -638,7 +647,8 @@ impl ProcHost for PHost<'_> {
                 let c: i64 = self.c.borrow_mut().query_one("insert into pp_feed_comment(entry,author,message) values ($1,$2,$3) returning id", &[&id, &self.user.username, &msg.chars().take(10000).collect::<String>()]).map_err(records::db)?.get(0);
                 f(vec![("CommentId", Value::text(c.to_string()))])
             }
-            "internal.19" => { self.admin_only("add people to groups")?; self.group_edit(arg(a, "Group"), arg(a, "UsersAndGroups"))?; f(vec![]) }
+            "internal.19" => { self.admin_only("add people to groups")?; self.group_edit(arg(a, "Group"), arg(a, "UsersAndGroups"), false)?; f(vec![]) }
+            "papillon.remove-group-members" => { self.admin_only("remove people from groups")?; self.group_edit(arg(a, "Group"), arg(a, "UsersAndGroups"), true)?; f(vec![]) }
             "internal3.createGroup" => {
                 self.admin_only("create groups")?;
                 // A parent group has the new group as a member, so its members count as the parent's too

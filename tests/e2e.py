@@ -736,6 +736,49 @@ def main():
     eq("with DeleteChildren it goes, with its documents", started(tidy2, {"f": {"expr": f'tofolder("{folder}")'}})["status"], "completed")
     eq("so the document is gone", adm.raw("GET", "/suite/api/documents/" + doc)[0], 404)
 
+    section("Incoming mail")
+    from imap_fixture import inbox
+    incoming = model("Mail Intake", [(k, "Text") for k in ("sender", "subject", "body")] + [("attachments", "Document?list")],
+                     [step(0, "core.0", "Start", [1]), step(1, "core.1", "End", [])])
+    boxes = "/suite/api/admin/mailboxes"
+    eq("mailboxes are for administrators", dee("GET", boxes)[0], 403)
+    cfg = dict(host="127.0.0.1", port=port(), username="testuser", password="wrong", tls=False,
+               enabled=True, model=incoming, runAs="admin")
+    eq("remote mailboxes require TLS", adm("POST", boxes, dict(cfg, host="mail.example.org"))[0], 400)
+    eq("reject a model missing mail parameters", adm("POST", boxes, dict(cfg, model=filing))[0], 400)
+    with inbox(ENGINE, cfg["port"]) as send_mail:
+        send_mail("Réparation", [("../report.bin", b"\x00\xff\n"), ("memo.txt", b"two")])
+        c, out = adm("POST", boxes, cfg); assert c == 200, out
+        box = boxes + "/" + out["id"]
+        def status(): return adm("GET", boxes, node=b)[1]["mailboxes"][0]
+        assert until(lambda: status()["error"]), status()
+        check("wrong password reported without disclosing it", "sign-in" in status()["error"] and "wrong" not in str(status()), status())
+        # Fail the actual process insert after storing the attachments, then request a retry from the other node.
+        before_docs = sql_one("select count(*) from pp_document")
+        assert sql(f"alter table pp_process add constraint mail_test check (model <> '{incoming}')")
+        assert adm("PUT", box, dict(cfg, password="testpass"))[0] == 200
+        assert until(lambda: status()["error"]), status()
+        eq("failed delivery leaves no documents or cursor", (sql_one("select count(*) from pp_document"), status()["lastUid"]), (before_docs, 0))
+        assert sql("alter table pp_process drop constraint mail_test")
+        assert adm("PUT", box, dict(cfg, password=""), node=b)[0] == 200
+        assert until(lambda: status()["checked"]), status()
+        assert status()["lastUid"] and not status()["error"], status()
+        check("the password is never returned", "testpass" not in str(status()) and "secret" not in status())
+        def deliveries():
+            return json.loads(sql_one(f"select coalesce(json_agg(pvs order by id),'[]') from pp_process where model='{incoming}' and status='completed' and initiator='admin'"))
+        first, = deliveries()
+        eq("decoded IMAP fields", (first["sender"], first["subject"], first["body"].splitlines()), ("ada@example.org", "Réparation", ["First line", "Résumé"]))
+        docs = first["attachments"]
+        eq("attachments are typed documents", [d["$obj"] for d in docs], ["document", "document"])
+        eq("original attachment bytes", [adm.raw("GET", "/suite/api/documents/"+d["id"])[1] for d in docs], [b"\x00\xff\n", b"two"])
+        eq("another user cannot read the mail", ana2.raw("GET", "/suite/api/documents/"+docs[0]["id"])[0], 403)
+        send_mail("Next")
+        assert adm("PUT", box, dict(cfg, password=""))[0] == 200
+        assert until(lambda: status()["checked"]), status()
+        eq("two engine nodes and a repoll keep one process per UID", [(p["subject"], len(p["attachments"])) for p in deliveries()], [("Réparation", 2), ("Next", 0)])
+        eq("delete the mailbox", adm("DELETE", box)[0], 200)
+        eq("no more polls", adm("GET", boxes)[1]["mailboxes"], [])
+
     section("User and group steps")
     people = model("USR Onboard", [("who", "User"), ("team", "Group")], [step(0, "core.0", "Start", [1]),
         step(1, "internal3.createGroup", "Make team", [5], params=[P_("Name", '"Night Shift"'), P_("Description", '"Made by a process"')], outputs=[{"target": "team", "expr": "ac!Group"}]),
@@ -777,6 +820,26 @@ def main():
     eq("clear rules", adm("PUT", medics + "/rules", {"rules": []})[0], 200)
     eq("the direct assignment survives", [(x["id"], x["byRule"]) for x in roster()], [("kelly", False)])
 
+    section("Remove Group Members")
+    def group_members(gid):
+        return sorted(m["id"] for g in adm("GET", "/suite/api/admin/groups")[1] if g["uuid"] == gid for m in g["members"])
+    group, subgroup = [adm("POST", S+"objects", {"kind":"group", "name":n})[1]["uuid"] for n in ("Dispatch", "Runners")]
+    for g, who_, is_group in [(group, "ana", False), (group, "ben", False), (group, subgroup, True), (subgroup, "ana", False)]:
+        assert adm("POST", f"/suite/api/admin/groups/{g}/members", {"id":who_, "group":is_group})[0] == 200
+    def remove_steps(members, target=group):
+        return [step(0, "core.0", "Start", [1]), step(1, "papillon.remove-group-members", "Remove", [2], params=[
+            dict(P_("UsersAndGroups", members), type="UserOrGroup?list"), dict(P_("Group", f'togroup("{target}")'), type="Group")]), step(2, "core.1", "End", [])]
+    remove = model("USR Remove", [], remove_steps(f'{{touser("ana"),togroup("{subgroup}")}}'))
+    eq("remove users and groups in one step", started(remove, {})["status"], "completed")
+    eq("other direct memberships survive", group_members(group), ["ben"])
+    eq("the nested group keeps its own members", group_members(subgroup), ["ana"])
+    eq("removing absent members is safe", started(remove, {})["status"], "completed")
+    assert rule("department", "delivery") == 200
+    direct = model("USR Remove direct assignment", [], remove_steps('touser("kelly")', medics.split("/")[-1]))
+    eq("remove a direct assignment that also matches a rule", started(direct, {})["status"], "completed")
+    eq("the rule still grants membership", [(x["id"], x["direct"], x["byRule"]) for x in roster()], [("kelly", False, True)])
+    assert adm("PUT", medics + "/rules", {"rules":[]})[0] == 200
+
     section("Feeds and News")
     c, r = adm("POST", S + "objects", {"kind": "tempoFeed", "name": "Request News", "app": app}); check("a feed is made", c == 200, r); fd = r.get("uuid")
     c, staff = adm("POST", S + "objects", {"kind": "group", "name": "News Readers"}); assert c == 200, staff
@@ -817,6 +880,9 @@ def main():
     eq("a designer's process can't make someone an administrator", adm("GET", f"{S}process/{pid}")[1]["status"], "paused")
     adm("POST", f"/suite/api/admin/processes/{pid}/retry", {})
     check("not even when an administrator retries it", adm("GET", f"{S}process/{pid}")[1]["status"] == "paused" and next(u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "ben")["role"] == "user")
+    pid = dee_model("SBX Remove", remove_steps('touser("ben")'))
+    adm("POST", f"/suite/api/admin/processes/{pid}/retry", {})
+    check("a designer cannot remove members even on admin retry", adm("GET", f"{S}process/{pid}")[1]["status"] == "paused" and group_members(group) == ["ben"])
     pid = dee_model("SBX Join", [step(0, "core.0", "Start", [1]), step(1, "internal.19", "Join", [2], params=[P_("Group", f'togroup("{admins["uuid"]}")'), P_("UsersAndGroups", 'touser("dee")')]), step(2, "core.1", "End", [])])
     adm("POST", f"/suite/api/admin/processes/{pid}/retry", {})
     check("nor add its designer to an administrators group", "dee" not in [m["id"] for m in next(g for g in adm("GET", "/suite/api/admin/groups")[1] if g["uuid"] == admins["uuid"])["members"]])
@@ -941,6 +1007,12 @@ def main():
     eq("clearing them shows everything again", pick({f["id"]: [] for f in g_["filterChoices"]})["totalCount"], every)
     assert sql("insert into appdata.eq_request(title) select 'CSV test '||n from generate_series(1,31) n")
     try:
+        key = "/suite/api/admin/settings/export.max-rows"
+        eq("lower export limit", adm("PUT", key, {"value":"30"})[0], 200)
+        eq("reject an invalid replacement", adm("PUT", key, {"value":"0"})[0], 400)
+        c, r = adm("GET", export, node=b)
+        check("other node enforces the saved export limit", c == 400 and "export.max-rows" in str(r), r)
+        eq("restore export default", adm("DELETE", key)[0], 200)
         data = exported()
         eq("export covers every page exactly once", (len(data), len({r["ID"] for r in data})), (every+31, every+31))
     finally:
@@ -1338,6 +1410,28 @@ def main():
     check("and once accepted the finding is closed", until(lambda: sql_one("select status from appdata.bc_finding where description like 'Carbon monoxide by%'") == "Closed", 20), sql_one("select status from appdata.bc_finding order by id desc limit 1"))
     eq("no process stopped on an error", sql_one("select count(*) from pp_process p join pp_object o on o.uuid=p.model where o.name like 'BC %' and p.status not in ('completed', 'active')"), "0")
 
+    section("Admin settings")
+    settings = "/suite/api/admin/settings"
+    def setting(key, node=a):
+        return next(x for x in adm("GET", settings, node=node)[1] if x["name"] == key)
+    def change(key, value):
+        return adm("PUT", settings + "/" + key, {"value":value})[0]
+    eq("only admins can change settings", dee("PUT", settings + "/tasks.email", {"value":"true"})[0], 403)
+    for k, bad in [("secret.key","bad"), ("integrations.allow-local","true"), ("foo","1"), ("tasks.email","yes"), ("cleanup.screen-hours","0"), ("node.forget-hours","100001")]:
+        eq("reject setting or value for " + k, change(k, bad), 400)
+    eq("secret values remain masked", setting("secret.key")["value"], "set")
+    eq("save screen lifetime", change("cleanup.screen-hours","3"), 200)
+    eq("change the environment task email default", change("tasks.email","true"), 200)
+    eq("an explicit property still wins", (setting("tasks.email", b)["value"],setting("tasks.email", b)["source"]), ("false","custom.properties"))
+    eq("environment overrides the stored value in the CLI", "cleanup.screen-hours = 5 " in a.cli("settings", PAPILLON_CLEANUP_SCREEN_HOURS="5").stdout, True)
+    eq("CLI reads the database too", "cleanup.screen-hours = 3 " in a.cli("settings").stdout, True)
+    eq("other node sees the screen lifetime", setting("cleanup.screen-hours", b)["value"], "3")
+    def lifetime(node):
+        c, screen = adm("POST", "/suite/api/screen", {"kind":"preview", "expression":"1"}, node=node)
+        assert c == 200, screen
+        return sql_one(f"select round(extract(epoch from expires-now())/60) from pp_ui where id='{screen['screen']}'")
+    eq("new screens last three hours", lifetime(b), "180")
+
     section("Automatic clean-up")
     assert sql("""insert into pp_process(model,model_version,name,status,pvs,state,initiator,ended_at)
         select 'cleanup-test',v,'Test',s,'{}','{}','admin',now()-d*interval '1 day'
@@ -1349,6 +1443,10 @@ def main():
     models = "select string_agg(model_version::text,',' order by model_version) from pp_process where model='cleanup-test'"
     versions = "select string_agg(version::text,',' order by version) from pp_object_version where uuid='cleanup-test'"
     assert a.cli("restart").returncode == 0
+    eq("stored screen lifetime survives a restart", lifetime(a), "180")
+    eq("remove database setting", adm("DELETE", settings + "/cleanup.screen-hours")[0], 200)
+    eq("original default applies to new screens", lifetime(a), "720")
+    eq("reset task email default", adm("DELETE", settings + "/tasks.email")[0], 200)
     check("expired screens are removed", until(lambda: sql_one("select count(*) from pp_ui where id='cleanup-test'") == "0"))
     eq("process history stays by default", sql_one(models), "1,2,3,4,5")
     eq("object history stays by default", sql_one(versions), "1,2,3,4")

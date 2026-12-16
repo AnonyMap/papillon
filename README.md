@@ -165,6 +165,10 @@ tests/all.sh site               # build the browser sample and test it
 ```
 
 The tests need Rust, Node, Python 3, and Podman or Docker.
+The IMAP fixture installs Hoodiecrow in a disposable Node container with host networking.
+To run just the mail server locally, install `hoodiecrow-imap@2.1.0` in a temporary directory and run
+`IMAP_LOCAL=1 NODE_PATH=/path/to/that/directory/node_modules tests/all.sh quick`.
+PostgreSQL still uses the test database container.
 
 **Contributions are welcome.** [TODO](docs/TODO.md) is a good place to find something to do. The most useful help is trying a real package and [opening an issue](https://github.com/AnonyMap/papillon/issues) with what `papillon check` says. Remove anything confidential first, and please don't send Appian's own code, artwork or documentation.
 

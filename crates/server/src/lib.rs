@@ -14,6 +14,8 @@ mod cli;
 #[cfg(not(target_arch = "wasm32"))]
 mod net;
 #[cfg(not(target_arch = "wasm32"))]
+mod mailbox;
+#[cfg(not(target_arch = "wasm32"))]
 mod web;
 #[cfg(not(target_arch = "wasm32"))]
 pub use cli::run;
@@ -40,6 +42,7 @@ pub fn serve() -> Result<()> {
     beat(app)?;
     std::thread::spawn(move || loop { std::thread::sleep(std::time::Duration::from_secs(5)); if let Err(e) = beat(app) { app.log.error(&format!("heartbeat failed: {e:#}")) } });
     let engine = app.cfg.role("engine");
+    if engine { std::thread::spawn(move || mailbox::worker(app)); }
     let workers: Vec<_> = if engine { (0..2).map(|i| std::thread::spawn(move || work(app, i == 0))).collect() } else { vec![] };
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().max_blocking_threads((app.cfg.int("db.pool") as usize * 2).max(16)).build()?;
     // Engine-only nodes still answer health checks
@@ -81,7 +84,8 @@ fn first_admin(app: &App) -> Result<()> {
 fn beat(app: &App) -> Result<()> {
     let mut c = app.pool.get()?;
     let expected: Vec<&str> = app.cfg.topology.nodes.iter().map(|t| t.name.as_str()).collect();
-    c.execute("delete from pp_node where seen_at > 'epoch' and seen_at < now() - make_interval(hours => $1) and not name = any($2)", &[&(app.cfg.int("node.forget-hours").clamp(1, 100_000) as i32), &expected])?;
+    let forget = app.cfg.effective(&mut c, "node.forget-hours")?.parse::<u64>().unwrap_or(0).clamp(1, 100_000) as i32;
+    c.execute("delete from pp_node where seen_at > 'epoch' and seen_at < now() - make_interval(hours => $1) and not name = any($2)", &[&forget, &expected])?;
     c.execute("insert into pp_node values ($1,$2,$3,$4,now(),now()) on conflict (name) do update set address=$2, roles=$3, version=$4, seen_at=now(), started_at=case when $5 then now() else pp_node.started_at end",
         &[&app.cfg.node(), &format!("{}:{}", config::hostname(), app.cfg.get("server.port")), &app.cfg.get("node.roles"), &env!("CARGO_PKG_VERSION"), &!STARTED.swap(true, Ordering::SeqCst)])?;
     Ok(())
