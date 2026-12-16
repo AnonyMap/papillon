@@ -235,7 +235,10 @@ function grid(v, cx) {
   const picked = list(v.selectionValue), can = v.selectable && !v.disabled;
   const pick = (k, yes) => { const next = v.selectionStyle === 'ROW_HIGHLIGHT' || v.maxSelections === 1 ? (yes ? [k] : []) : yes ? [...picked, k] : picked.filter(p => !same(p, k)); cx.send(id, { value: next }); };
   const body = cells.map((r, n) => { const k = r.k ?? v.ids?.[n] ?? n + from; return h('tr', {}, can && h('td', {}, h('input', { type: 'checkbox', 'aria-label': 'Select row', checked: picked.some(p => same(p, k)), onchange: e => pick(k, e.target.checked) })), cols.map((c, i) => { const x = r.v?.[i], cell = x?.['#t'] === 'cell', bg = cell && color(x.backgroundColor); return h('td', { style: { ...al(c), background: bg || null, color: bg ? on(bg) : null } }, render(cell ? x.value : x, cx)); })); });
-  const search = v.showSearchBox && h('form', { class: 'search', role: 'search', onsubmit: e => { e.preventDefault(); op({ search: e.target.elements[0].value }); } }, h('input', { type: 'search', 'aria-label': 'Search', placeholder: 'Search', value: v.search || '', data: { f: id + '/search' }, onchange: e => op({ search: e.target.value }) }));
+  // Enter can fire both change and submit before the grid redraws.
+  let lastSearch = v.search || '';
+  const searchFor = term => { if (term !== lastSearch) { lastSearch = term; op({ search: term }); } };
+  const search = v.showSearchBox && h('form', { class: 'search', role: 'search', onsubmit: e => { e.preventDefault(); searchFor(e.target.elements[0].value); } }, h('input', { type: 'search', 'aria-label': 'Search', placeholder: 'Search', value: v.search || '', data: { f: id + '/search' }, onchange: e => searchFor(e.target.value) }));
   // User filters: a dropdown each, or a checklist where several choices are allowed
   const fl = list(v.filterChoices), now = Object.fromEntries(fl.map(f => [f.id, list(f.selected)])), choose = (fid, ids) => op({ filters: { ...now, [fid]: ids } }), set = f => list(f.selected).some(x => x);
   const filters = fl.length > 0 && h('div', { class: 'user-filters', role: 'group', 'aria-label': 'Filters' }, fl.map(f => {
@@ -581,7 +584,7 @@ if (typeof window !== 'undefined') window.addEventListener('message', e => {
 function pluginField(v, cx) {
   const frame = h('iframe', {
     title: text(v.label) || v.rule, sandbox: 'allow-scripts', referrerpolicy: 'no-referrer',
-    inert: v.disabled || v.readOnly, data: { component: v.rule },
+    inert: v.disabled || v.readOnly, data: { component: v.rule, field: v["#id"] },
     src: '/suite/api/components/' + encodeURIComponent(v.revision),
     style: { width: '100%', height: '150px', border: 'none' }
   });
@@ -710,7 +713,8 @@ export function runScreen(el, opened, o) {
   }
   const cx = { design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), send: (id, body) => {
     if (o.design && o.inspect?.()) return;
-    if (body.submit && body.validate !== false && [...el.querySelectorAll('iframe[data-component]:not([inert])')].some(f => f.nextElementSibling?.textContent)) return;
+    const frames = [...el.querySelectorAll('iframe[data-component]:not([inert])')];
+    if (frames.length) body.componentValidations = Object.fromEntries(frames.map(f => [f.dataset.field, f.nextElementSibling.textContent]));
     el.classList.toggle('busy', ++busy > 0);
     queue = queue.then(async () => {
       try {

@@ -23,15 +23,18 @@ fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 /// Names the host answers itself, which an uploaded component must not take. host_system_names_are_listed checks it.
 pub const SYSTEM_NAMES: &[&str] = &["a!documentfolderforrecordtype", "a!doesgroupexist", "a!groupmembers", "a!groupsbyname", "a!groupsforuser", "a!isusermemberofgroup", "a!urlforportal", "a!urlforrecord", "a!urlforsite", "a!urlfortask", "a!userrecordidentifier", "document", "doesgroupexist", "finddocumentsbyname", "findfoldersbyname", "folder", "getactiveusersby", "getdeactivatedusersby", "getdistinctusers", "getdocumentinternalidsfromfolder", "getdocumentsfromfolder", "getgroupbyname", "getgroupmembers", "getgroupnames", "getgroupsformemberuser", "getgroupsforuser", "getmembergroups", "getparentsofgroups", "getsubfoldersfromfolder", "getuserbyemail", "getusersby", "getusersingroup", "group", "isuseractive", "isusermemberofgroup", "isusernameavailablefornewaccount", "isusernametaken", "isusersystemadministrator", "readexcelcellbyname", "readexcelsheet", "readexcelsheetpaging", "supervisor", "topeople", "user", "usersearch", "xpathdocument", "xpathsnippet"];
 
-pub struct PHost<'a> { pub app: &'a App, pub c: Rc<RefCell<Conn>>, pub reg: Arc<Registry>, pub current: Arc<Registry>, pub user: User, pub pid: Cell<i64>, pub portal_screen: RefCell<Option<String>>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, in_source: Cell<bool>, calendar: RefCell<std::collections::HashMap<String, Arc<Calendar>>> }
+type RenderUsers = std::collections::HashMap<String, Option<Rc<postgres::Row>>>;
+
+pub struct PHost<'a> { pub app: &'a App, pub c: Rc<RefCell<Conn>>, pub reg: Arc<Registry>, pub current: Arc<Registry>, pub user: User, pub pid: Cell<i64>, pub portal_screen: RefCell<Option<String>>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, in_source: Cell<bool>, render_users: RefCell<Option<RenderUsers>>, calendar: RefCell<std::collections::HashMap<String, Arc<Calendar>>>, /// Set when this request changed data through a smart service or a record write
+    pub wrote: Cell<bool> }
 impl<'a> PHost<'a> {
-    pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: Rc::new(RefCell::new(c)), current: reg.clone(), reg, user, pid: Cell::new(0), portal_screen: RefCell::new(None), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), in_source: Cell::new(false), calendar: Default::default() }) }
+    pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: Rc::new(RefCell::new(c)), current: reg.clone(), reg, user, pid: Cell::new(0), portal_screen: RefCell::new(None), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), in_source: Cell::new(false), render_users: Default::default(), calendar: Default::default(), wrote: Cell::new(false) }) }
     // Share the transaction, never cached permissions. A nested process starts
     // against the current registry even when its caller uses old data types.
     pub fn scoped(&self, reg: Arc<Registry>, user: User) -> Self {
         Self { app: self.app, c: self.c.clone(), reg, current: self.current.clone(), user,
             pid: self.pid.clone(), portal_screen: self.portal_screen.clone(), tx: self.tx.clone(), depth: self.depth.clone(),
-            guards: Default::default(), guarding: Cell::new(false), in_source: Cell::new(false), calendar: Default::default() }
+            guards: Default::default(), guarding: Cell::new(false), in_source: Cell::new(false), render_users: Default::default(), calendar: Default::default(), wrote: Cell::new(false) }
     }
     /// What record-level security lets this person see. Administrators see every record.
     pub fn guards(&self) -> R<Arc<records::Guards>> {
@@ -126,8 +129,9 @@ impl<'a> PHost<'a> {
             let identifier = arg(q, "identifier");
             if q.contains_key("identifier") && identifier.is_empty() { return err("Choose a record identifier") }
             let p = arg(q, "pagingInfo");
-            let start = p.field("startIndex").and_then(Value::int).unwrap_or(1).max(1);
+            let start = p.field("startIndex").and_then(Value::int).unwrap_or(1);
             let batch = if !identifier.is_null() { 1 } else { p.field("batchSize").and_then(Value::int).unwrap_or(50) };
+            if start < 1 || batch < -1 || batch == 0 { return err("Use a positive startIndex and batchSize, or -1 for all rows") }
             let limit = if batch < 0 { 10000 } else { batch.min(10000) };
             let sort = p.field("sort").cloned().unwrap_or(Value::Null);
             let paging = Value::map([("startIndex".into(), Value::Int(start)), ("batchSize".into(), Value::Int(limit)), ("sort".into(), names(t, &sort)?)].into());
@@ -165,6 +169,7 @@ impl<'a> PHost<'a> {
                 ids.push(k.clone());
                 rows.push(Value::Typed(Arc::from(t.id.as_str()), Arc::new(fields)));
             }
+            let total = if matches!(arg(q, "fetchTotalCount"), Value::Bool(false)) { -1 } else { total };
             Ok(QueryResult { rows, ids, total, start, batch, sort })
         })();
         self.in_source.set(false);
@@ -241,7 +246,10 @@ impl<'a> PHost<'a> {
                 let code = r.status();
                 let headers: Fields = r.headers_names().iter().map(|n| (n.clone(), Value::text(r.header(n).unwrap_or("")))).collect();
                 use std::io::Read;
-                let mut b = vec![]; r.into_reader().take(20 << 20).read_to_end(&mut b).map_err(x)?;
+                let mut b = vec![]; if let Err(e) = r.into_reader().take(20 << 20).read_to_end(&mut b) {
+                    return Ok(map(vec![("success", Value::Bool(false)), ("result", Value::Null), ("error", map(vec![
+                        ("title", Value::text("Couldn't read the response")), ("message", Value::text(e.to_string())), ("detail", Value::Null)]))]))
+                }
                 let t = String::from_utf8_lossy(&b).into_owned();
                 let parsed = if d["config"]["automaticallyConvert"] != false { serde_json::from_str::<J>(&t).ok().map(|j| Value::from_json(&j)) } else { None };
                 let ok = code < 400 && (!oauth || code < 300);
@@ -291,7 +299,7 @@ impl<'a> PHost<'a> {
         }
     }
 
-    fn write(&self, records: &Value, rt: Option<&Value>) -> R<Value> {
+    fn write(&self, records: &Value, rt: Option<&Value>) -> R<Value> { self.wrote.set(true);
         let mut out = vec![];
         for r in records.items() {
             let t = match (&r, rt) { (_, Some(t)) if !t.is_null() => self.record_table(t)?, (Value::Typed(id, _), _) => self.record_table(&Value::obj("recordType", &**id))?, _ => return err("Papillon can't tell which record type to write to. Build records with recordType!Name(...)") };
@@ -299,7 +307,7 @@ impl<'a> PHost<'a> {
         }
         Ok(Value::list(out))
     }
-    fn delete(&self, records: &Value) -> R<i64> { let mut n = 0; for r in records.items() { let Value::Typed(id, _) = &r else { return err("Pass the records to delete, not only their ids") }; let t = self.record_table(&Value::obj("recordType", &**id))?; n += records::delete(&mut **self.c.borrow_mut(), &self.reg, &t, &r, &self.user.username)? } Ok(n) }
+    fn delete(&self, records: &Value) -> R<i64> { self.wrote.set(true); let mut n = 0; for r in records.items() { let Value::Typed(id, _) = &r else { return err("Pass the records to delete, not only their ids") }; let t = self.record_table(&Value::obj("recordType", &**id))?; n += records::delete(&mut **self.c.borrow_mut(), &self.reg, &t, &r, &self.user.username)? } Ok(n) }
     fn email(&self, to: &Value, subject: &Value, body: &Value, html: bool) -> R<()> {
         let mut a = vec![];
         for p in to.items() { match &p { Value::Obj(o) if o.kind == "group" => for u in self.members(&o.id)? { a.extend(self.email_of(&u)) }, Value::Obj(o) => a.extend(self.email_of(&o.id)), v => { let t = v.to_text(); if t.contains('@') { a.push(t) } else { a.extend(self.email_of(&t)) } } } }
@@ -538,6 +546,33 @@ impl<'a> PHost<'a> {
         match self.email(&Value::list(to.to_vec()), &Value::text(subject), &Value::text(body), false) { Err(e) if e.to_string().contains("no recipients") => Ok(()), r => r }
     }
     fn email_of(&self, u: &str) -> Option<String> { self.c.borrow_mut().query_opt("select email from pp_user where lower(username)=lower($1) and active and email <> ''", &[&u]).ok()?.map(|r| r.get(0)) }
+    // Cache profile reads only while drawing a single tree. A save or
+    // second render in this request must see new profile values.
+    pub fn rendering<T>(&self, f: impl FnOnce() -> T) -> T {
+        let previous = self.render_users.replace(Some(Default::default()));
+        let result = f();
+        self.render_users.replace(previous);
+        result
+    }
+    fn profile(&self, username: &str) -> R<Option<Rc<postgres::Row>>> {
+        if let Some(row) = self.render_users.borrow().as_ref().and_then(|cache| cache.get(username)) {
+            return Ok(row.clone())
+        }
+        let row = self.c.borrow_mut().query_opt("select username,first_name,last_name,email,active,department,coalesce(nullif(zone,''), (select value #>> '{}' from pp_setting where key='time.zone'), 'GMT') from pp_user where lower(username)=lower($1)", &[&username]).map_err(records::db)?.map(Rc::new);
+        if let Some(cache) = self.render_users.borrow_mut().as_mut() {
+            if cache.len() < 1024 { cache.insert(username.into(), row.clone()); }
+        }
+        Ok(row)
+    }
+    // Walk upward once, including dynamic profile groups. Read current
+    // membership so a save following a group edit sees the change.
+    fn groups_for(&self, user: &str) -> R<std::collections::HashSet<String>> {
+        Ok(self.c.borrow_mut().query("with recursive g(id) as (
+            select grp from pp_group_member where not is_group and lower(member)=lower($1)
+            union select pp_rule_groups(username,department,supervisor) from pp_user where active and lower(username)=lower($1)
+            union select m.grp from pp_group_member m join g on m.member=g.id where m.is_group
+        ) select id from g", &[&user]).map_err(records::db)?.iter().map(|r| r.get(0)).collect())
+    }
     pub fn members(&self, g: &str) -> R<Vec<String>> { Ok(self.c.borrow_mut().query("with recursive s(id) as (select $1::text union select m.member from pp_members m join s on m.grp=s.id where m.is_group) select distinct m.member from pp_members m join s on m.grp=s.id where not m.is_group order by 1", &[&g]).map_err(records::db)?.iter().map(|r| r.get(0)).collect()) }
     // Rules supplying the target stay live even for administrator-saved models.
     // Check the actual account at execution and hold its role through the write.
@@ -770,6 +805,7 @@ impl Host for PHost<'_> {
                 let k = t.cols.iter().find(|c| c.key).ok_or_else(|| ExprError::new("This record type has no primary key"))?;
                 let f: Fields = [("#t", Value::text("queryFilter")), ("field", Value::text(&k.name)), ("operator", Value::text("=")), ("value", arg(a, "identifier").clone())].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
                 q.insert("filters".into(), Value::map(f));
+                q.insert("fetchTotalCount".into(), Value::Bool(false));
             }
             let g = self.guards()?;
             if let Some(id) = Table::source_rule(&o) {
@@ -789,7 +825,7 @@ impl Host for PHost<'_> {
         if o.data["write"] == true && !saving { return err(format!("{} changes data, so it only runs when something is saved", o.name)) }
         self.integration(&o, args)
     }
-    fn service(&self, name: &str, a: &Fields) -> R<Value> {
+    fn service(&self, name: &str, a: &Fields) -> R<Value> { if name != "executestoredprocedureforquery" { self.wrote.set(true) }
         self.step(|| Ok(match name {
             "executestoredprocedureforquery" | "executestoredprocedureonsave" => {
                 if !self.tx.get() { return err("A stored procedure needs a transaction") }
@@ -817,6 +853,7 @@ impl Host for PHost<'_> {
         }))
     }
     fn component_plugin(&self, name:&str) -> R<Option<(String,J)>> {
+        if SYSTEM_NAMES.contains(&name) || SYSTEM_NAMES.contains(&format!("a!{name}").as_str()) { return Ok(None) }
         Ok(self.c.borrow_mut().query_opt("select revision,parameters from pp_component where name=$1",&[&name]).map_err(records::db)?
             .map(|r| (r.get(0),r.get(1))))
     }
@@ -829,7 +866,7 @@ impl Host for PHost<'_> {
         let id = |v: &Value| if let Value::Obj(o) = v { o.id.clone() } else { v.to_text() };
         Some(match name {
             "user" => {
-                let r = match self.c.borrow_mut().query_opt("select username,first_name,last_name,email,active,department,coalesce(nullif(zone,''), (select value #>> '{}' from pp_setting where key='time.zone'), 'GMT') from pp_user where lower(username)=lower($1)", &[&id(&g(0))]) { Ok(r) => r, Err(e) => return Some(Err(records::db(e))) };
+                let r = match self.profile(&id(&g(0))) { Ok(r) => r, Err(e) => return Some(Err(e)) };
                 let Some(r) = r else { return Some(Ok(Value::Null)) };
                 let s = |i: usize| r.get::<_, String>(i);
                 Ok(match g(1).to_text().to_lowercase().as_str() { "firstname" => Value::text(s(1)), "lastname" => Value::text(s(2)), "email" => Value::text(s(3)), "department" => Value::text(s(5)), "timezone" | "timezoneid" => Value::text(s(6)), "username" | "" => Value::text(s(0)), "status" => Value::Int(r.get::<_, bool>(4) as i64), _ => Value::Null })
@@ -854,8 +891,8 @@ impl Host for PHost<'_> {
             "group" => Ok(self.reg.get(&id(&g(0))).map_or(Value::Null, |o| Value::text(if g(1).to_text().eq_ignore_ascii_case("description") { &o.description } else { &o.name }))),
             "isusermemberofgroup" | "a!isusermemberofgroup" => (|| {
                 let (u, groups) = (id(&g(0)), g(1).items());
-                let mut n = 0;
-                for x in &groups { if self.members(&id(x))?.iter().any(|m| m.eq_ignore_ascii_case(&u)) { n += 1 } }
+                let memberships = self.groups_for(&u)?;
+                let n = groups.iter().filter(|x| memberships.contains(&id(x))).count();
                 Ok(Value::Bool(if g(2).truthy() { n == groups.len() && n > 0 } else { n > 0 }))
             })(),
             // Users (the default), groups or both; direct members only, or everyone through nested groups
@@ -884,7 +921,8 @@ impl Host for PHost<'_> {
                 Ok(papillon_expr::eval::subset(QueryResult { rows, start, batch, total, ids: vec![], sort: Value::Null }))
             })(),
             "getdistinctusers" => (|| { let mut v = vec![]; for x in g(0).items() { match &x { Value::Obj(o) if o.kind == "group" => v.extend(self.members(&o.id)?), v2 => v.push(id(v2)) } } v.sort(); v.dedup(); Ok(Value::list(v.iter().map(|u| Value::obj("user", u)).collect())) })(),
-            "a!groupsforuser" => (|| { let u = id(&g(0)); let mut v = vec![]; for o in self.reg.of("group") { if self.members(&o.uuid)?.iter().any(|m| m.eq_ignore_ascii_case(&u)) { v.push(Value::obj("group", &o.uuid)) } } Ok(Value::list(v)) })(),
+            "a!groupsforuser" => self.groups_for(&id(&g(0))).map(|groups| Value::list(self.reg.of("group")
+                .into_iter().filter(|o| groups.contains(&o.uuid)).map(|o| Value::obj("group", &o.uuid)).collect())),
             "folder" => {
                 let f = oid(&g(0));
                 let prop = g(1).to_text().to_lowercase();
@@ -1164,7 +1202,7 @@ impl ProcHost for PHost<'_> {
         self.may_use(&o)?;
         crate::proc::start(self, &o, &inputs, (!asynchronous).then_some((self.pid.get(), token))).map_err(x)
     }
-    fn smart_service(&self, kind: &str, a: &Fields) -> R<Fields> {
+    fn smart_service(&self, kind: &str, a: &Fields) -> R<Fields> { self.wrote.set(true);
         let f = |v: Vec<(&str, Value)>| v.into_iter().map(|(k, v)| (k.to_string(), v)).collect::<Fields>();
         let k = crate::plugins::step(kind).unwrap_or_else(|| kind.rsplit(".smart-services.").next().unwrap_or(kind));
         let pause = !arg(a, "PauseOnError").is_null() && !arg(a, "PauseOnError").truthy();

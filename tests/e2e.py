@@ -449,6 +449,15 @@ def main():
         eq(kind + " refuses another uploader's document", form.send("Attach", [own[0]["id"], foreign])[0], 400)
         eq(kind + " retains existing document", attachment(f'todocument("{foreign}")').send("Attach", [foreign])[0], 200)
         eq(kind + " can clear", form.send("Attach", [])[0], 200)
+    # A grid selection is rows the grid showed, as plain keys
+    pick = Screen(adm, kind="preview", expression='a!localVariables(local!sel: {}, {a!gridField(label: "Pick", data: {a!map(id: 1, n: "a"), a!map(id: 2, n: "b"), a!map(id: 3, n: "c")}, columns: a!gridColumn(label: "N", value: fv!row.n), selectable: true, maxSelections: 2, selectionValue: local!sel, selectionSaveInto: local!sel), a!textField(label: "Got", value: joinarray(local!sel, ","), readOnly: true)})')
+    grid = find(pick.ui, labelled("Pick")); keys = grid.get("ids") or [1, 2, 3]
+    c, r = pick.send("Pick", [keys[1]])
+    check("a shown row can be selected", c == 200 and find(pick.ui, labelled("Got"))["value"] == str(keys[1]), (c, r, keys))
+    eq("a row the grid didn't show can't", pick.send("Pick", [999])[0], 400)
+    eq("a selection can't carry a document reference", pick.send("Pick", [{"$obj": "document", "id": "x"}])[0], 400)
+    eq("maxSelections holds", pick.send("Pick", keys[:3])[0], 400)
+    eq("a grid without selection takes none", Screen(adm, kind="preview", expression='a!gridField(label: "Plain", data: {a!map(id: 1)}, columns: a!gridColumn(label: "I", value: fv!row.id))').send("Plain", [1])[0], 400)
     field = b'--up\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n'
     eq("multipart requests stop at 128 fields", ana("POST", base, field * 129 + b'--up--\r\n', content_type="multipart/form-data; boundary=up")[0], 413)
     def two_fields(extra):
@@ -752,7 +761,12 @@ def main():
     caller = made(kind="rule", name="DEE_AskOnRender"); dee("PUT", S + "objects/" + caller, {"version": 1, "change": {"expression": 'rule!DEE_Classify(notes: "x")'}})
     c, r = dee("POST", f"{S}objects/{caller}/run", {"inputs": {}}, node=b)
     check("an AI skill never runs just because something is shown", "only runs when something is saved" in json.dumps(r), r)
-    run_skill(); run_skill(); c, r = run_skill(); v = r.get("value", {})
+    direct = Screen(dee,kind="preview",expression="""a!localVariables(local!answer,{
+        a!buttonWidget(label:"Classify",saveInto:a!save(local!answer,rule!DEE_Classify(notes:"loose tiles"))),
+        a!textField(label:"Reply",value:local!answer.result.data.category)})""")
+    c,r = direct.send("Classify",node=b)
+    check("a skill used as a save value runs on the receiving node",c==200 and "Roof" in direct.text(),r)
+    run_skill(); c, r = run_skill(); v = r.get("value", {})
     check("calls per person per hour are limited", v.get("success") is False and "ai.calls-per-user-hour" in str(v.get("error")), r)
     rows = sql_one("select string_agg(username||'|'||target||'|'||detail, chr(10) order by id) from pp_audit where action='ai skill'")
     # Documents go with the prompt, if the person may open them
@@ -1229,6 +1243,15 @@ def main():
     rating = Screen(dee,kind="preview",expression=expression)
     assert rating.status==200, rating.r
     eq("only declared parameters reach the frame",json.loads(rating.ui["parameters"]),{"maximum":5,"rating":1})
+    validated = Screen(dee,kind="preview",expression='{a!starRating(maximum:5,ratingValue:1),a!buttonWidget(label:"Check",validate:true)}')
+    field, button = validated.ui
+    def validate(messages):
+        r = dee("POST","/suite/api/event",dict(screen=validated.r["screen"],revision=validated.r.get("revision",0),id=button["#id"],componentValidations=messages),node=b)[1]
+        if "revision" in r: validated.r["revision"] = r["revision"]
+        return r
+    check("a component that hasn't reported (another tab or step) doesn't block",'ui' in validate({}))
+    eq("component message blocks the save on another node",validate({field["#id"]:"Choose a rating"})["problems"][0]["message"],"Choose a rating")
+    check("cleared component can pass validation","ui" in validate({field["#id"]:""}))
     path = "/suite/api/components/"+rating.ui["revision"]
     status,body,headers = dee.raw("GET",path,node=b)
     policy = headers.get("content-security-policy","")
@@ -1380,6 +1403,53 @@ def main():
     assert sql(f"""update pp_process set pvs='{{"approved":true}}' where model='{poll}';
         update pp_job set run_at=now() where kind='timer' and payload->>'process'=(select id::text from pp_process where model='{poll}')""")
     check("rule event rechecks on a later poll", until(lambda: sql_one(f"select status from pp_process where model='{poll}'") == "completed"))
+    section("Absolute timers and synchronous subprocesses")
+    start18 = step(0,"core.0","Start",[1])
+    end18 = step(2,"core.1","End",[])
+    def wait18(name, date):
+        return model(name, [], [start18,step(1,"core.7","Wait",[2],timers=[dict(absolute=date,amounts=[],to=None)]),end18])
+    c, rule18 = adm("POST",S+"objects",dict(kind="rule",name="A18_Tomorrow",app=app,expression="today()+1"))
+    assert c == 200,rule18
+    future = wait18("A18 Tomorrow","rule!A18_Tomorrow()")
+    eq("date rule survives model save",adm("GET",S+"objects/"+future)[1]["model"]["nodes"][1]["timers"][0]["absolute"].lstrip("="),"rule!A18_Tomorrow()")
+    started(future,{})
+    pid18 = lambda m: sql_one(f"select max(id) from pp_process where model='{m}'")
+    def cancel18(pid): return adm("POST",f"/suite/api/admin/processes/{pid}/cancel",{})[0]
+    eq("date rule schedules midnight tomorrow",sql_one(f"select run_at at time zone 'UTC'=(now() at time zone 'UTC')::date+1 from pp_job where kind='timer' and payload->>'process'='{pid18(future)}'"),"t")
+    eq("cancel a timer",cancel18(pid18(future)),200)
+    eq("cancel removes pending timers",sql_one(f"select count(*) from pp_job where kind='timer' and payload->>'process'='{pid18(future)}'"),"0")
+    eq("invalid timer pauses instead of firing immediately",started(wait18("A18 Bad date",'"bad date"'),{})["status"],"paused")
+    child18 = model("A18 Child",[("input","Text"),("answer","Text")],[start18,
+        step(1,"internal.17","A18 Review",[2],assignees=[dict(kind="user",value="ben")],
+            outputs=[dict(target="answer",expr='upper(pv!input)')],
+            escalations=[dict(amounts=[["days","1"]],reassign=[dict(kind="expression",value='"ana"')],email=[],message="")]),end18])
+    parent18 = model("A18 Parent",[("result","Text")],[start18,step(1,"internal.38","Wait for child",[2],
+        sub=dict(model=child18,asynchronous=False,inputs=[dict(target="input",expr='"mapped"')],outputs=[dict(target="result",expr="answer")])),end18])
+    eq("parent waits for child",started(parent18,{})["status"],"active")
+    def task18(who,label):
+        return next(x["id"] for x in who("GET","/suite/api/tasks")[1] if x["name"]==label)
+    stale18 = Screen(ben,kind="task",id=task18(ben,"A18 Review"))
+    assert sql(f"update pp_job set run_at=now() where kind='escalation' and payload->>'process'='{pid18(child18)}'")
+    check("expression escalation reassigns",until(lambda:any(x["name"]=="A18 Review" for x in ana("GET","/suite/api/tasks")[1])))
+    check("original screen cannot submit after escalation",stale18.send("Done")[0] != 200)
+    eq("new assignee finishes child",Screen(ana,kind="task",id=task18(ana,"A18 Review")).send("Done")[0],200)
+    eq("output maps after a wait",sql_one(f"select status,pvs->>'result' from pp_process where id={pid18(parent18)}"),"completed|MAPPED")
+    started(parent18,{})
+    stale18 = Screen(ben,kind="task",id=task18(ben,"A18 Review"))
+    eq("cancel waiting parent",cancel18(pid18(parent18)),200)
+    eq("waiting child and task close together",sql_one(f"select p.status,t.status from pp_process p join pp_task t on t.process=p.id where p.id={pid18(child18)}"),"cancelled|cancelled")
+    check("cancelled task screen cannot complete",stale18.send("Done")[0]!=200)
+    repeated18 = model("A18 Parallel",[],[start18,step(1,"internal.17","A18 Vote",[2],
+        form=dict(expression='a!formLayout(label:"Vote for " & tp!instanceItem,buttons:a!buttonLayout(primaryButtons:a!buttonWidget(label:"Done",submit:true)))',interface=None,inputs=[]),
+        multi=dict(kind=2,expr='a!groupMembers(getgroupbyname("EQ Approvers"))'),assignees=[dict(kind="expression",value="tp!instanceItem")]),end18])
+    eq("one task per group member",started(repeated18,{})["status"],"active")
+    eq("parallel assignments are separate",sql_one(f"select string_agg(a.id,',' order by a.id),count(distinct t.id) from pp_task t join pp_task_assignee a on a.task=t.id where t.process={pid18(repeated18)}"),"ben,zed|2")
+    for who,status in [(ben,"active"),(zed,"completed")]:
+        vote = Screen(who,kind="task",id=task18(who,"A18 Vote"))
+        check("form sees its own group member","Vote for "+("ben" if who is ben else "zed") in vote.text(),vote.r)
+        eq("complete independent vote",vote.send("Done")[0],200)
+        eq("only last vote advances",sql_one(f"select status from pp_process where id={pid18(repeated18)}"),status)
+
     section("Upgrade running processes")
     flow = model("REV Waiting", [("result", "Text")], [step(0, "core.0", "Start", [1]),
         step(1, "internal.17", "Review revision", [2], assignees=[{"kind": "user", "value": "ben"}]), step(2, "core.1", "End", [])])
@@ -1436,6 +1506,9 @@ def main():
     eq("only direct child folders by default",adm("POST",S+"test",{"expression":f'length(getsubfoldersfromfolder(tofolder("{folder}")))'})[1]["value"],1)
     eq("recursive folder search",adm("POST",S+"test",{"expression":f'folder(findfoldersbyname(tofolder("{folder}"),"arch",true)[1],"name")'})[1]["value"],"Archive")
     assert sql(f"insert into pp_folder(id,name,created_by) values ('stars-shared','Shared','dee'); update pp_document set folder='stars-shared' where id='{doc}'")
+    assert sql("insert into pp_folder(id,name,parent,created_by) values ('stars-public','Visible','stars-shared','admin'),('stars-nested','Nested','stars-public','admin')")
+    for root,count in [("stars-shared",2),("stars-public",1),(folder,0)]:
+        eq("runtime folders follow readable ancestors "+root,dee("POST",S+"test",{"expression":f'length(getsubfoldersfromfolder(tofolder("{root}"),true))'})[1]["value"],count)
     eq("owning a folder does not grant download access",dee("POST",S+"test",{"expression":'getdocumentsfromfolder(tofolder("stars-shared"))'})[1]["value"],[])
     assert sql(f"update pp_document set folder='{folder}' where id='{doc}'")
     tidy = model("DOC Tidy up", [("f", "Folder")], [step(0, "core.0", "Start", [1]), step(1, "internal2.deletefolder", "Delete it", [2], params=[P_("Content", "pv!f")]), step(2, "core.1", "End", [])])
@@ -2202,6 +2275,14 @@ def main():
     assert doc
     eq("generated PDF inherits visitor scope",sql_one(f"select portal_screen from pp_document where id='{doc}'"),r["screen"])
     eq("another visitor cannot attach the receipt",attach(anon("POST", PA+"/screen", {"page":"welcome"})[1],0),400)
+    # A form opened behind a solved hCaptcha check changes data once
+    c, once = anon("POST", PA+"/screen", {"page":"welcome"})
+    assert sql(f"update pp_ui set once=true where id='{once['screen']}'")
+    press = lambda rev: anon("POST", PA+"/event", {"screen":once["screen"], "revision":rev, "id":find(once["ui"], labelled("Send"))["#id"], "value":None})
+    processes = lambda: sql_one("select count(*) from pp_process")
+    before = processes(); c1 = press(0)[0]; after = processes()
+    c2 = press(1)[0]
+    check("a checked form sends once", (c1, c2) == (200, 409) and int(after) == int(before) + 1 and processes() == after, (c1, c2, before, after, processes()))
     eq("no direct receipt download",adm("GET","/suite/api/documents/"+doc)[0],403)
     eq("no receipt version download",adm("GET","/suite/api/documents/"+doc+"/versions")[0],404)
     def protection(site):
@@ -2518,6 +2599,51 @@ def main():
     n = q("a!queryRecordType(recordType: 'recordType!RLS Item', filters: a!queryFilter(field: 'recordType!RLS Item.relationships.owner.fields.name', operator: \"=\", value: \"Hidden\"), pagingInfo: a!pagingInfo(1, 10), fetchTotalCount: true).totalCount")
     eq("and can't be found by filtering on it", n.get("value"), 0)
     eq("they see only their own owners", q("a!queryRecordType(recordType: 'recordType!RLS Owner', pagingInfo: a!pagingInfo(1, 10), fetchTotalCount: true).totalCount").get("value"), 1)
+
+    section("Record paging, relationships and aggregates")
+    def records(args, suffix=""):
+        return q(f"a!queryRecordType(recordType:'recordType!RLS Item',{args}){suffix}").get("value")
+    related = "'recordType!RLS Item.relationships.owner.fields.name'"
+    field = "'recordType!RLS Item.fields.id'"
+    eq("sort on a guarded relationship", records(f"pagingInfo:a!pagingInfo(1,-1,a!sortInfo({related},true))",".identifiers"),[2,1])
+    eq("related filters keep only visible matches", records(f'filters:a!queryFilter({related},"=","Shown"),pagingInfo:a!pagingInfo(1,2)',".identifiers"),[1])
+    late = records("pagingInfo:a!pagingInfo(20,3),fetchTotalCount:true")
+    eq("empty late page retains count and offset", [late[k] for k in ("startIndex","totalCount","data","identifiers")],[20,2,[],[]])
+    eq("skip count explicitly",records("pagingInfo:a!pagingInfo(1,1),fetchTotalCount:false",".totalCount"),-1)
+    for page in ["0,1","1,-2","1,0"]:
+        eq("invalid record paging "+page,records(f"pagingInfo:a!pagingInfo({page})"),None)
+    agg = f"""fields:a!aggregationFields(groupings:a!grouping(field:{related},alias:"owner"),
+        measures:{{a!measure(function:"COUNT",field:{field},alias:"n"),
+        a!measure(function:"SUM",field:{field},alias:"amount",filters:a!queryFilter({field},">",1))}})"""
+    ordered = f'{agg},pagingInfo:a!pagingInfo(1,-1,a!sortInfo("amount",false))'
+    groups = records(ordered)
+    eq("guarded grouping and independently filtered measure",groups["data"],[dict(owner=None,n=1,amount=2),dict(owner="Shown",n=1,amount=None)])
+    eq("group count beyond end",records(agg+",pagingInfo:a!pagingInfo(4,1)",".totalCount"),2)
+    eq("skip aggregate count",records(ordered+",fetchTotalCount:false",".totalCount"),-1)
+    eq("duplicate aliases rejected",records(ordered.replace('alias:"amount"','alias:"N"')),None)
+    listing = Screen(dee,kind="recordList",type=item["uuid"])
+    def search_list(term):
+        grid = find(listing.ui,lambda v: "totalCount" in v)
+        c, result = dee("POST","/suite/api/event",dict(screen=listing.r["screen"],revision=listing.r.get("revision",0),id=grid["#id"],grid=dict(search=term)))
+        assert c == 200,result
+        listing.r.update(result)
+        listing.ui = result["ui"]
+        return find(listing.ui,lambda v: "totalCount" in v)["totalCount"]
+    eq("list search ignores case, treats wildcards literally and clears",[search_list(x) for x in [" MiNe ","%","_",""]],[1,0,0,2])
+
+    current = dee("GET",S+"objects/"+own["uuid"])[1]
+    link = dict(name="items",type="ONE_TO_MANY",target=item["uuid"],**{"from":fu(own,"id"),"to":fu(item,"ownerId")})
+    c,r = dee("PUT",S+"objects/"+own["uuid"],dict(version=current["version"],lists=dict(relationships=[link])))
+    assert c == 200,r
+    assert sql("insert into appdata.rls_item(id,title,ownerid) values (3,'other',1); insert into appdata.rls_owner values (3,'Empty')")
+    for asc,expected in [("true",[3,1,2]),("false",[2,1,3])]:
+        expr = f"""a!queryRecordType(recordType:'recordType!RLS Owner',pagingInfo:a!pagingInfo(1,-1,
+            a!sortInfo('recordType!RLS Owner.relationships.items.fields.title',{asc}))).identifiers"""
+        eq("sort by first child in requested direction "+asc,adm("POST",S+"test",dict(expression=expr))[1].get("value"),expected)
+    for operator, expected in [("=", [1]),("<>",[2,3]),("not in",[2,3]),("not includes",[2,3]),("is null",[3])]:
+        expr = f"""a!queryRecordType(recordType:'recordType!RLS Owner',pagingInfo:a!pagingInfo(1,-1),
+            filters:a!queryFilter('recordType!RLS Owner.relationships.items.fields.title',"{operator}","mine")).identifiers"""
+        eq("filter through many children "+operator,adm("POST",S+"test",dict(expression=expr))[1].get("value"),expected)
 
     section("Provisioning with SCIM")
     SC, PO = "/suite/scim/v2", ["urn:ietf:params:scim:api:messages:2.0:PatchOp"]
@@ -3086,30 +3212,31 @@ def main():
     check("audit log records the deployment", "deployment" in (prod.home / "logs/audit.csv").read_text())
     return a, b, prod
 
-name = f"papillon-e2e-{os.getpid()}"
-nodes = []
-try:
-    if not ENGINE: sys.exit("Podman or Docker is needed for the test database")
-    sp.run([ENGINE, "run", "-d", "--rm", "--name", name, "-e", "POSTGRES_USER=papillon", "-e", "POSTGRES_PASSWORD=test", "-e", "POSTGRES_DB=dev", "-p", "127.0.0.1::5432", IMAGE], check=True, stdout=sp.DEVNULL)
-    DBPORT = int(sp.run([ENGINE, "port", name, "5432"], check=True, capture_output=True, text=True).stdout.split(":")[-1])
-    def psql(q, database="dev"):
-        return sp.run([ENGINE, "exec", name, "psql", "-v", "VERBOSITY=verbose", "-h", "127.0.0.1", "-U", "papillon", "-d", database, "-c", q], capture_output=True, text=True)
-    sql = lambda q: psql(q).returncode == 0
-    sql_one = lambda q: sp.run([ENGINE, "exec", name, "psql", "-h", "127.0.0.1", "-U", "papillon", "-d", "dev", "-tAc", q], env={**os.environ, "PGPASSWORD": "test"}, capture_output=True, text=True).stdout.strip()
-    if not until(lambda: sql("select 1"), 60): sys.exit("The test database didn't start")
-    sql("create database prod")
-    # pg_dump comes from the same image, so nothing needs installing
-    (TMP / "bin").mkdir()
-    for t in ("pg_dump", "pg_restore", "psql"):
-        f = TMP / "bin" / t; f.write_text(f'#!/bin/sh\nexec "{ENGINE}" run --rm --network host --security-opt label=disable -e PGPASSWORD -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE -v "{TMP}:{TMP}" {IMAGE} {t} "$@"\n'); f.chmod(0o755)
-    main()
-except AssertionError as e: check("the scenario ran to the end", False, e); import traceback; traceback.print_exc()
-finally:
-    if os.environ.get("KEEP"): print(f"\nLeft running: {TMP}, container {name}")
-    else:
-        for h in TMP.iterdir():
-            if (h / "conf").is_dir(): sp.run([BIN, "stop"], env={**os.environ, "PAPILLON_HOME": str(h)}, capture_output=True)
-        sp.run([ENGINE, "rm", "-f", name], capture_output=True) if ENGINE else None
-        if not failed: shutil.rmtree(TMP, ignore_errors=True)
-        else: print(f"\nLogs are in {TMP}")
-print(f"\n{passed} passed, {len(failed)} failed" + "".join(f"\n  {f}" for f in failed)); sys.exit(bool(failed))
+if __name__ == "__main__":
+    name = f"papillon-e2e-{os.getpid()}"
+    nodes = []
+    try:
+        if not ENGINE: sys.exit("Podman or Docker is needed for the test database")
+        sp.run([ENGINE, "run", "-d", "--rm", "--name", name, "-e", "POSTGRES_USER=papillon", "-e", "POSTGRES_PASSWORD=test", "-e", "POSTGRES_DB=dev", "-p", "127.0.0.1::5432", IMAGE], check=True, stdout=sp.DEVNULL)
+        DBPORT = int(sp.run([ENGINE, "port", name, "5432"], check=True, capture_output=True, text=True).stdout.split(":")[-1])
+        def psql(q, database="dev"):
+            return sp.run([ENGINE, "exec", name, "psql", "-v", "VERBOSITY=verbose", "-h", "127.0.0.1", "-U", "papillon", "-d", database, "-c", q], capture_output=True, text=True)
+        sql = lambda q: psql(q).returncode == 0
+        sql_one = lambda q: sp.run([ENGINE, "exec", name, "psql", "-h", "127.0.0.1", "-U", "papillon", "-d", "dev", "-tAc", q], env={**os.environ, "PGPASSWORD": "test"}, capture_output=True, text=True).stdout.strip()
+        if not until(lambda: sql("select 1"), 60): sys.exit("The test database didn't start")
+        sql("create database prod")
+        # pg_dump comes from the same image, so nothing needs installing
+        (TMP / "bin").mkdir()
+        for t in ("pg_dump", "pg_restore", "psql"):
+            f = TMP / "bin" / t; f.write_text(f'#!/bin/sh\nexec "{ENGINE}" run --rm --network host --security-opt label=disable -e PGPASSWORD -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE -v "{TMP}:{TMP}" {IMAGE} {t} "$@"\n'); f.chmod(0o755)
+        main()
+    except AssertionError as e: check("the scenario ran to the end", False, e); import traceback; traceback.print_exc()
+    finally:
+        if os.environ.get("KEEP"): print(f"\nLeft running: {TMP}, container {name}")
+        else:
+            for h in TMP.iterdir():
+                if (h / "conf").is_dir(): sp.run([BIN, "stop"], env={**os.environ, "PAPILLON_HOME": str(h)}, capture_output=True)
+            sp.run([ENGINE, "rm", "-f", name], capture_output=True) if ENGINE else None
+            if not failed: shutil.rmtree(TMP, ignore_errors=True)
+            else: print(f"\nLogs are in {TMP}")
+    print(f"\n{passed} passed, {len(failed)} failed" + "".join(f"\n  {f}" for f in failed)); sys.exit(bool(failed))

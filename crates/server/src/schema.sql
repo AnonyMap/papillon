@@ -39,6 +39,8 @@ create table if not exists pp_user (username text primary key, password text, fi
   role text not null default 'user' check (role in ('user','designer','admin')), active boolean not null default true, must_change boolean not null default false, created_at timestamptz not null default now());
 create unique index if not exists pp_user_lower on pp_user(lower(username));
 create table if not exists pp_group_member (grp text not null, member text not null, is_group boolean not null, primary key (grp, member, is_group));
+create index if not exists pp_direct_user_groups on pp_group_member(lower(member)) where not is_group;
+create index if not exists pp_parent_groups on pp_group_member(member) where is_group;
 create table if not exists pp_session (hash text primary key, username text not null references pp_user on delete cascade, csrf text not null, expires timestamptz not null);
 alter table pp_session add column if not exists seen timestamptz not null default now();
 -- The identity provider a session came from, to sign out there too
@@ -99,6 +101,7 @@ create table if not exists pp_document (id text primary key, name text not null,
 
 create table if not exists pp_process (id bigserial primary key, model text not null, model_version int not null, name text not null, status text not null, pvs jsonb not null, state jsonb not null,
   initiator text not null, parent bigint, parent_token bigint, started_at timestamptz not null default now(), ended_at timestamptz);
+create index if not exists pp_waiting_children on pp_process(parent) where status in ('active','paused');
 create index if not exists pp_process_status on pp_process(status);
 create index if not exists pp_process_ended on pp_process(ended_at) where status in ('completed','cancelled');
 create index if not exists pp_process_running_model on pp_process(model,model_version) where status in ('active','paused');
@@ -112,6 +115,9 @@ create table if not exists pp_job (id bigserial primary key, kind text not null,
 create index if not exists pp_job_run on pp_job(run_at);
 create table if not exists pp_outbox (id bigserial primary key, recipients text not null, subject text not null, body text not null, html boolean not null default false, status text not null default 'queued', error text, at timestamptz not null default now());
 create table if not exists pp_ui (id text primary key, username text not null, source jsonb not null, state jsonb not null, expires timestamptz not null);
+-- A portal form behind a solved hCaptcha check submits once: once marks it, spent records the submit
+alter table pp_ui add column if not exists once boolean not null default false;
+alter table pp_ui add column if not exists spent boolean not null default false;
 
 create table if not exists pp_deployment (id text primary key, kind text not null, name text not null, status text not null, summary jsonb not null default '{}', log text not null default '', artifact bytea, icf text, by text not null, at timestamptz not null default now(), ended_at timestamptz);
 create table if not exists pp_node (name text primary key, address text not null, roles text not null, version text not null, started_at timestamptz not null, seen_at timestamptz not null);

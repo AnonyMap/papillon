@@ -80,6 +80,17 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
             env.set("pp", "initiator", Value::obj("user", &t.initiator));
             env.set("pp", "id", Value::Int(t.process));
             env.set("tp", "id", Value::Int(t.id));
+            if let Some(token) = &t.instance {
+                let item = Value::from_json(&token["item"]);
+                env.set("tp", "instanceindex", Value::from_json(&token["instance"][0]));
+                env.set("tp", "instanceitem", item.clone());
+                if let Some(mu) = n.multi.as_ref().filter(|m| m.kind == 2) {
+                    let list = papillon_process::model::clean(&mu.expr);
+                    if let Some(key) = t.pvs.keys().find(|k| k.eq_ignore_ascii_case(list.trim_start_matches("pv!"))) {
+                        env.set("pv", key, item);
+                    }
+                }
+            }
             env.set("tp", "owner", Value::obj("user", &h.user.username));
             inputs(ctx, &env, "ac", &t.inputs);
             out.expr = n.form.as_ref().map(form_expr).filter(|e| !e.is_empty()).unwrap_or_else(|| "a!formLayout(label: \"Complete this task\", buttons: a!buttonLayout(primaryButtons: a!buttonWidget(label: \"Done\", submit: true)))".into());
@@ -387,17 +398,27 @@ fn on(v: &Value, k: &str) -> bool { v.field(k).is_some_and(|x| x.truthy()) }
 
 /// Problems that stop a form from being submitted.
 /// Required fields left empty and failed validations, among the components in validation `group` ("" for those in none).
-fn problems(v: &Value, group: &str, out: &mut Vec<J>) {
+fn problems(v: &Value, group: &str, components: &J, out: &mut Vec<J>) {
     match v {
-        Value::List(l) => l.iter().for_each(|x| problems(x, group, out)),
+        Value::List(l) => l.iter().for_each(|x| problems(x, group, components, out)),
         Value::Map(m) => {
             let mine = m.get("validationGroup").map(|g| g.to_text()).unwrap_or_default().trim().eq_ignore_ascii_case(group);
             if let (Some(id), true) = (m.get("#id"), mine) {
                 let mut say = |t: String| out.push(json!({ "id": id.to_text(), "message": t }));
+                // Frame messages are client input, never a substitute for a rule on the saved value.
+                if kind(v) == "pluginField" && !on(v, "disabled") && !on(v, "readOnly") {
+                    match components.get(id.to_text()).and_then(J::as_str) {
+                        Some("") => (),
+                        Some(message) => say(message.chars().take(2000).collect()),
+                        // A frame that isn't on the page (another tab or wizard step), or a client without
+                        // frames, hasn't reported: that isn't a problem, or the form could never be submitted
+                        None => (),
+                    }
+                }
                 if on(v, "required") && !on(v, "readOnly") && !on(v, "disabled") && m.contains_key("saveInto") && m.get("value").is_none_or(|x| x.is_empty()) { say(m.get("requiredMessage").map(|x| x.to_text()).filter(|x| !x.is_empty()).unwrap_or_else(|| format!("{} is required", m.get("label").map(|l| l.to_text()).filter(|l| !l.is_empty()).unwrap_or("This field".into())))) }
                 for x in m.get("validations").map(|x| x.items()).unwrap_or_default() { let t = x.field("message").cloned().unwrap_or(x).to_text(); if !t.is_empty() { say(t) } }
             }
-            m.iter().filter(|(k, _)| *k != "validations").for_each(|(_, x)| problems(x, group, out));
+            m.iter().filter(|(k, _)| *k != "validations").for_each(|(_, x)| problems(x, group, components, out));
         }
         _ => {}
     }
@@ -478,11 +499,31 @@ fn incoming(h: &PHost, c: &Value, v: &J) -> Result<Value> {
         let l: Vec<Value> = ids.iter().map(|id| Value::obj("document", id)).collect();
         return Ok(if l.is_empty() { Value::Null } else if l.len() == 1 { l[0].clone() } else { Value::list(l) })
     }
-    if k == "gridField" { return Ok(Value::from_json(v)) }
+    if k == "gridField" {
+        // A selection is rows this grid showed, or rows already selected (on other pages), as plain keys
+        if !c.field("selectable").is_some_and(Value::truthy) { bail!("This grid's rows can't be selected") }
+        let J::Array(keys) = v else { bail!("Send the selected rows as a list") };
+        let max = c.field("maxSelections").and_then(Value::int).filter(|m| *m > 0);
+        if max.is_some_and(|m| keys.len() as i64 > m) { bail!("Select at most {} rows", max.unwrap_or(0)) }
+        let from = c.field("startIndex").and_then(Value::int).unwrap_or(1);
+        let ids = c.field("ids").map(Value::items).unwrap_or_default();
+        let cells = c.field("rows").and_then(|r| r.field("cells")).map(Value::items).unwrap_or_default();
+        let mut known: Vec<String> = c.field("selectionValue").map(Value::items).unwrap_or_default().iter().map(Value::to_text).collect();
+        for (n, cell) in cells.iter().enumerate() {
+            let key = cell.field("k").filter(|k| !k.is_null()).cloned().or_else(|| ids.get(n).cloned()).unwrap_or(Value::Int(n as i64 + from));
+            known.push(key.to_text());
+        }
+        for key in keys {
+            let plain = matches!(key, J::String(_) | J::Number(_));
+            let text = match key { J::String(t) => t.clone(), other => other.to_string() };
+            if !plain || !known.contains(&text) { bail!("Select rows shown in this grid") }
+        }
+        return Ok(Value::from_json(v))
+    }
     Ok(c.field("value").cloned().unwrap_or(Value::Null))
 }
 
-fn show(h: &PHost, ctx: &Ctx, scr: &Screen) -> Result<(Value, J)> { let v = ctx.run(&scr.expr, &scr.env)?; let j = view(h, &v); Ok((v, j)) }
+fn show(h: &PHost, ctx: &Ctx, scr: &Screen) -> Result<(Value, J)> { let v = h.rendering(|| ctx.run(&scr.expr, &scr.env))?; let j = view(h, &v); Ok((v, j)) }
 
 /// Opens a screen and remembers it. Returns its id, title and contents.
 pub fn open(h: &PHost, src: &J) -> Result<J> {
@@ -537,10 +578,12 @@ fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> Result<J> {
 }
 
 /// Handles one click or change: runs its saves, then evaluates the screen again.
+const SENT: &str = "This form was already sent. Reload the page to send another";
 pub fn event(h: &PHost, ev: &J) -> Result<J> {
     let id = s(ev, "screen");
-    let r = h.c.borrow_mut().query_opt("select source,state from pp_ui where id=$1 and username=$2 and expires > now() for update", &[&id, &h.user.username])?.context("This screen has expired. Reload the page")?;
+    let r = h.c.borrow_mut().query_opt("select source,state,once,spent from pp_ui where id=$1 and username=$2 and expires > now() for update", &[&id, &h.user.username])?.context("This screen has expired. Reload the page")?;
     let (mut src, st): (J, J) = (r.get(0), r.get(1));
+    let (once, spent): (bool, bool) = (r.get(2), r.get(3));
     if src["kind"] == "portal" && h.portal_screen.borrow().as_deref() != Some(id) { return crate::http::deny(403, "Open the portal to use this form") }
     // The row lock orders writes; the revision also catches edits based on an older render.
     let revision = st["#revision"].as_u64().unwrap_or(0);
@@ -611,7 +654,8 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         let button = matches!(kind(&c).as_str(), "buttonWidget" | "submitLink");
         let group = if button { c.field("validationGroup").map(|g| g.to_text()).unwrap_or_default().trim().to_string() } else { String::new() };
         let check = (button || submit) && c.field("validate").filter(|v| !v.is_null()).map_or(submit || !group.is_empty(), Value::truthy);
-        if check { let mut p = vec![]; problems(&tree, &group, &mut p); if !p.is_empty() { return Ok(json!({ "problems": p })) } }
+        if check { let mut p = vec![]; problems(&tree, &group, &ev["componentValidations"], &mut p); if !p.is_empty() { return Ok(json!({ "problems": p })) } }
+        if submit && once && spent { return crate::http::deny(409, SENT) }
         let v = incoming(h, &c, &ev["value"])?;
         let target;
         let which = match kind(&c).as_str() {
@@ -626,7 +670,11 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         };
         if let Some(Value::Func(f)) = c.field(which) { if let Closure::Lazy(e, en) = &**f { ctx.exec_saves(e, en, &v)? } }
         else if !submit && kind(&c) != "buttonWidget" && kind(&c) != "dynamicLink" { bail!("This control doesn't save anything") }
+        // One solved check, one change: writing again needs the page opened, and checked, again.
+        // The error rolls back what this event wrote
+        if once && h.wrote.get() { if spent { return crate::http::deny(409, SENT) } h.c.borrow_mut().execute("update pp_ui set spent=true where id=$1", &[&id])?; }
     }
+    if submit && once { h.c.borrow_mut().execute("update pp_ui set spent=true where id=$1", &[&id])?; }
     if submit {
         if let Some(t) = &scr.task { proc::complete(h, t, saved(&ctx, "ac", &t.inputs))?; }
         if let Some((m, pv)) = &scr.start { let o = h.reg.get(m).context("This action isn't here")?; proc::start(h, &o, &saved(&ctx, "pv", pv), None)?; }

@@ -267,14 +267,19 @@ fn form_xml(f: &Form) -> String {
     let info = f.interface.as_ref().map(|u| format!("<interfaceInformation><name/><uuid>{}</uuid><ruleInputs>{}</ruleInputs></interfaceInformation>", esc(u), f.inputs.iter().map(|(n, v)| format!("<ruleInput><name>{}</name><value>{}</value></ruleInput>", esc(n), esc(v))).collect::<String>())).unwrap_or_default();
     format!("<pair><locale country=\"US\" lang=\"en\" variant=\"\"/><form-config><form><type>3</type><enabled>true</enabled><dynamic-form><form-elements/></dynamic-form><uiExpressionForm><expression>{}</expression></uiExpressionForm>{info}<hiddenSections>16</hiddenSections></form></form-config></pair>", esc(&f.expression))
 }
+fn schedule(t: &Timer) -> String {
+    let date = if t.absolute.trim().is_empty() { String::new() } else { format!("<dateTimeExpr>{}</dateTimeExpr>", esc(&t.absolute)) };
+    format!(r#"<schedule absoluteDelay="{}" isAbsoluteOrRelative="{}" isRecurring="false">{date}<interval>{}</interval></schedule>"#,
+        !date.is_empty(), date.is_empty(), interval(&t.amounts))
+}
 fn timers(n: &Node) -> String {
-    n.timers.iter().enumerate().map(|(i, t)| format!("<timer-trigger index=\"{i}\"><persistentId>{}</persistentId><name>Timer_{}</name><desc/><rules/><schedule absoluteDelay=\"false\" isAbsoluteOrRelative=\"true\" isRecurring=\"false\"><interval>{}</interval></schedule></timer-trigger>", papillon_package::new::id(), i + 1, t.amounts.iter().map(|(u, v)| if v.trim().parse::<i64>().is_ok() { format!("<{u}>{}</{u}>", v.trim()) } else { format!("<{u}Expr>{}</{u}Expr>", esc(v)) }).collect::<String>())).collect::<String>()
+    n.timers.iter().enumerate().map(|(i, t)| format!("<timer-trigger index=\"{i}\"><persistentId>{}</persistentId><name>Timer_{}</name><desc/><rules/>{}</timer-trigger>", papillon_package::new::id(), i + 1, schedule(t))).collect::<String>()
         + &n.conditions.iter().enumerate().map(|(i, c)| format!("<rule-trigger index=\"{i}\"><persistentId>{}</persistentId><name>Rule_{}</name><desc/><rules><rule><type>1</type><leftOperand/><operator/><rightOperand/><expression>{}</expression></rule></rules></rule-trigger>", papillon_package::new::id(), i + 1, esc(c))).collect::<String>()
 }
 fn interval(amounts: &[(String, String)]) -> String { amounts.iter().map(|(u, v)| if v.trim().parse::<i64>().is_ok() { format!("<{u}>{}</{u}>", v.trim()) } else { format!("<{u}Expr>{}</{u}Expr>", esc(v)) }).collect() }
 /// Timers that interrupt a step and send the process down another path, in Appian's form
 fn exception_xml(n: &Node) -> String {
-    n.exceptions.iter().enumerate().map(|(i, t)| format!("<timer-trigger index=\"{i}\"><persistentId>{}</persistentId><name>Exception_{}</name><desc/><rules/><schedule absoluteDelay=\"false\" isAbsoluteOrRelative=\"true\" isRecurring=\"false\"><interval>{}</interval></schedule></timer-trigger>", papillon_package::new::id(), i + 1, interval(&t.amounts))).collect::<String>()
+    n.exceptions.iter().enumerate().map(|(i, t)| format!("<timer-trigger index=\"{i}\"><persistentId>{}</persistentId><name>Exception_{}</name><desc/><rules/>{}</timer-trigger>", papillon_package::new::id(), i + 1, schedule(t))).collect::<String>()
         + &n.exceptions.iter().enumerate().filter_map(|(i, t)| t.to.map(|to| format!("<connection><guiId>{}</guiId><to>{to}</to><toObjectType>ap.gui.Node</toObjectType><fromAnchor/><toAnchor/><showArrowhead>true</showArrowhead><flowLabel/><associations/><chained>false</chained><overridesAssignment>true</overridesAssignment><synchronizeData>false</synchronizeData></connection>", n.id * 100 + 50 + i as i64))).collect::<String>()
 }
 fn deadline_xml(d: &Option<Deadline>) -> String {

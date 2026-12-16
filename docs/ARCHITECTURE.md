@@ -32,6 +32,10 @@ Uploaded documents are readable by their uploader and administrators. A typed do
 
 Designer lists file versions separately from object XML history. Uploading a file with the same extension keeps its ID and locks the document until the previous bytes are archived. Packages carry only the current file. Importing changed bytes creates a local version even when the XML matches. For standalone uploads only the uploader and administrators can use the versions API. Access through a record or process grants the current file only.
 
+Integration hooks require saveInto. A failed integration response runs onError. A bad expression or database failure aborts the save. An integration used as the value in a!save runs in save mode too.
+
+When a button validates, the server checks the current group's editable plug-in fields for missing or nonempty setValidations reports. A browser can falsify a report. Put mandatory business rules in the component's server-evaluated validations expression. Runtime folder searches inherit read access from a visible parent, up to 64 levels. Document reads and writes keep their own checks.
+
 ## A process
 
 Running processes are rows with tokens marking where they are. Advancing one takes a row lock, runs steps until everything is waiting, then commits. Each step has a savepoint, so a failing step undoes only its own work and the process stops there until someone retries it. Waiting for a time means adding a job for an engine node.
@@ -43,6 +47,12 @@ A process pins the custom data types referenced by its model, subprocess models,
 Opening a task doesn't reserve it. A shared task can be accepted to make it private. A sole assignee or an administrator can reassign it to an active user, or return it to its original groups. Clear **Allow reassignment to another person** on the step’s Assignment tab to prevent manual reassignment, including by administrators. Accept, return and automatic escalations still work. This uses the running process version and a Papillon XML extension (`papillonDisableReassignment`). Older models allow reassignment. An escalation replaces that assignment. Changing the assignment reopens the form without unsent edits. When two assignees submit separate screens, only the first successful submission records the owner and advances the process. The other gets HTTP 409.
 
 On engine nodes a separate worker in `mailbox.rs` claims a due IMAP mailbox for a minute. It releases the database connection before network I/O. Each delivery advances the UID, saves documents and starts the process in one transaction. A new claim or configuration change increments the revision, so an old worker cannot commit another delivery.
+
+For a timer event, **Setup → Until** takes a date expression such as `rule!NextReview()`. A date means midnight UTC. Invalid dates pause the process. Conditions and timers still race, and a relative timer keeps its original deadline across polls.
+
+In **Repeat**, choose once for each item and provide a list variable or an expression such as `a!groupMembers(cons!Reviewers)`. Assign the task by expression to `tp!instanceItem` (a Papillon extension). The item and one-based `tp!instanceIndex` are available on the form. Each task has its own escalation and the last completion advances the process.
+
+Synchronous subprocesses return named outputs on completion, including after a wait. An unknown output pauses the mapping. Asynchronous children return no values. Cancelling a process closes its active synchronous descendants and their tasks. Pending timers, messages and escalations are removed, or ignored by workers already holding them. Independently started processes continue.
 
 ## Records
 
