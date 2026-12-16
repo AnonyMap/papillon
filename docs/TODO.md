@@ -8,7 +8,7 @@ Order within a section is roughly by value.
 
 - [ ] **Try an export in a real Appian environment**, and correct whatever it rejects
 - [ ] Compare expression results with a real environment, starting with the assumptions in COMPATIBILITY.md
-- [ ] Reading Appian's own record-level security rules from imports. Until rules are added in Designer, those records are for administrators only
+- [ ] Imported row rules beyond group or User-field membership and simple literal comparisons. Unrecognized policies stay admin-only
 
 ## Operations
 
@@ -20,7 +20,7 @@ Order within a section is roughly by value.
 ## Data
 
 - [ ] Custom fields with indirect clock dependencies and SQL filtering, ordering and aggregation on fields calculated at read time
-- [ ] Record types backed by an expression, a service or another system
+- [ ] Record sources using a service, batch synchronization or another system. Live expression rules can supply read-only pages
 - [ ] Other databases as data sources (MySQL, Oracle, SQL Server)
 - [ ] Filtering on fields nested inside a data type in `a!queryEntity`
 - [ ] Stored procedures
@@ -48,7 +48,6 @@ Order within a section is roughly by value.
 - [ ] Appian's plug-ins view. It is greyed out under New
 - [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian portal export compatibility remains unverified.
 - [ ] **Quiet** Site CSS profiles
-- [ ] Two people editing at once: merging their changes. Today each sees the other, a newer version is announced at once, and a save over it is refused
 
 ## Case management
 

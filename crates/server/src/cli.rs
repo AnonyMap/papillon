@@ -198,7 +198,7 @@ fn doctor() -> Result<()> {
     let _ = std::fs::remove_file(c.log_dir().join(".probe"));
     if !c.topology.nodes.is_empty() { say(c.topology.nodes.iter().any(|n| n.name == c.node()), format!("this node ({}) is listed in topology.xml", c.node())) }
     if !c.get("server.url").starts_with("https") { println!("note  server.url isn't https, so sign-in cookies work over plain HTTP") }
-    if c.on("records.allow-unenforced-row-security") { println!("note  record-level security rules from packages are being ignored") }
+    if c.on("records.allow-unenforced-row-security") { println!("note  unreadable imported row rules return no rows for non-administrators") }
     match c.pg().connect(crate::tls::postgres(&c)?) {
         Err(e) => say(false, format!("PostgreSQL at {}:{}: {e}", c.get("db.host"), c.get("db.port"))),
         Ok(mut d) => {

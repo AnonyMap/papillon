@@ -5,6 +5,7 @@ mod documents;
 mod scripts;
 mod timings;
 mod admin; mod auth; mod portal; mod scim; mod sso; mod config; mod db; mod deploy; mod design; mod host; mod http; mod news; mod log; mod proc; mod records; mod store; mod studio; mod ui;
+mod merge;
 // The sample talks to a PostgreSQL in the same page, through a small stand-in for the postgres crate
 #[cfg(target_arch = "wasm32")]
 extern crate papillon_pglite as postgres;
@@ -34,7 +35,7 @@ pub use cli::run;
 use anyhow::{Context, Result};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-pub struct App { pub cfg: config::Config, pub pool: db::Pool, pub store: store::Store, pub log: log::Log, pub draining: AtomicBool, pub requests: AtomicU64, pub request_ms: AtomicU64 }
+pub struct App { pub cfg: config::Config, pub pool: db::Pool, #[cfg(not(target_arch = "wasm32"))] pub oauth_pool: db::Pool, pub store: store::Store, pub log: log::Log, pub draining: AtomicBool, pub requests: AtomicU64, pub request_ms: AtomicU64 }
 
 /// Runs this node until it is told to stop.
 #[cfg(not(target_arch = "wasm32"))]
@@ -48,7 +49,7 @@ pub fn serve() -> Result<()> {
     db::migrate(&pool)?;
     store::seed(&pool)?;
     { let mut c = pool.get()?; sso::from_config(&cfg, &mut c).context("Single sign-on settings")?; }
-    let app: &'static App = Box::leak(Box::new(App { cfg, pool, store: Default::default(), log, draining: AtomicBool::new(false), requests: AtomicU64::new(0), request_ms: AtomicU64::new(0) }));
+    let app: &'static App = Box::leak(Box::new(App { oauth_pool: db::oauth_pool(&cfg)?, cfg, pool, store: Default::default(), log, draining: AtomicBool::new(false), requests: AtomicU64::new(0), request_ms: AtomicU64::new(0) }));
     first_admin(app)?;
     { let mut c = app.pool.get()?; let r = app.store.fresh(&mut c)?; app.log.info(&format!("{} design objects loaded", r.all().count())); }
     let addr = format!("{}:{}", app.cfg.get("server.host"), app.cfg.get("server.port"));

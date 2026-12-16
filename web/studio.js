@@ -133,7 +133,11 @@ export async function createBox(kind, app, done) {
     follow(p, () => n.value.trim() ? n.value.replace(/y$/, 'ie') + 's' : '');
     follow(t, () => n.value.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''));
     const manual = field('Database table', t, 'An existing table, or a new one to create');
-    parts.push(field('Plural name', p), manual);
+    const source = select([['', 'Database table'], ...all.filter(o => o.kind === 'rule').map(o => [o.uuid, o.name])], '');
+    const database = h('div', {}, manual);
+    source.onchange = () => { database.hidden = !!source.value; };
+    parts.push(field('Plural name', p), field('Data source', source, 'Choose an expression rule returning data and totalCount. Start with id and title fields.'), database);
+    get.sourceRule = () => source.value;
     get.plural = () => p.value || n.value + 's';
     get.table = () => t.value;
     if (session.user.role === 'admin') {
@@ -153,10 +157,10 @@ export async function createBox(kind, app, done) {
             table(['Column', 'Type', 'Key'], fields.map(f => [f.name, f.type, f.key ? 'Primary' : ''])));
         } catch (e) { if (id === revision) fill(preview, h('p', { class: 'error' }, e.message)); }
       };
-      parts.push(field('Import from appdata', pick), preview);
-      get.importTable = () => !!pick.value;
+      database.append(field('Import from appdata', pick), preview);
+      get.importTable = () => !source.value && !!pick.value;
       get.table = () => pick.value || t.value;
-      get.fields = () => { if (pick.value && !fields) throw new Error('Choose a supported table and review its fields'); return fields; };
+      get.fields = () => { if (source.value) return; if (pick.value && !fields) throw new Error('Choose a supported table and review its fields'); return fields; };
     }
   }
   if (kind === 'site' || kind === 'webApi' || kind === 'portal') { const u = input(); follow(u, slug); parts.push(field('Web address', u, kind === 'site' ? 'Follows /suite/sites/' : kind === 'portal' ? 'Follows /suite/portal/. Anyone with the address can open a published portal' : 'Follows /suite/webapi/')); get.url = () => u.value; }
@@ -221,6 +225,12 @@ export async function propertiesBox(st, done) {
   const { o } = st, ro = !st.can, n = input(o.name, { readonly: ro }), d = h('textarea', { rows: 3, value: o.description, readonly: ro }), code = ['rule', 'interface', 'constant', 'decision', 'integration'].includes(o.kind), all = code || o.kind === 'rulesFolder' ? (await objects()).filter(x => x.kind === 'rulesFolder' && x.uuid !== o.uuid) : [], had = /^SYSTEM_/.test(o.parent || '') ? '' : o.parent || '', f = select([['', 'No folder'], ...all.map(x => [x.uuid, x.name]), ...(had && !all.some(x => x.uuid === had) ? [[had, 'A folder that isn’t here']] : [])], had, { disabled: ro });
   dialog(`${KIND[o.kind] || o.kind} Properties`, [field('Name', n, code && !ro ? 'Objects that use it follow the new name' : null), field('Description', d), all.length > 0 && field('Save In', f), h('p', { class: 'muted small' }, 'UUID ', h('code', {}, o.uuid))], ro ? [] : [['Cancel', () => {}], ['Save', async () => {
     const r = await api('PUT', 'studio/objects/' + enc(o.uuid), { version: o.version, change: { name: n.value, description: d.value, ...(f.value && f.value !== had ? { fields: { parentUuid: f.value } } : {}) } });
+    if (r.merged) {
+      forgetNames();
+      if (!st.dirty) { toast('Saved and merged'); return (st.again || done)?.(); }
+      toast('Properties merged. Save the remaining edits to refresh this tab.');
+      return;
+    }
     Object.assign(o, { version: r.version, name: n.value, description: d.value, parent: f.value || had }); if (o.model) Object.assign(o.model, { name: n.value, description: d.value }); if (o.kind === 'recordType') typeNames.set(o.uuid, o.name); forgetNames(); toast('Saved'); done?.();
   }, 'primary']]);
 }
@@ -283,7 +293,11 @@ async function editor(id, app) {
       }
       st.failed?.(e); throw e;
     } finally { saving = false; status(); }
-    o.version = r.version; forgetNames();
+    forgetNames();
+    if (r.merged && edits === submitted) {
+      st.dirty = false; setGuard(null); toast('Saved and merged'); return again();
+    }
+    if (!r.merged) o.version = r.version;
     if (edits !== submitted) { toast('Saved, but newer edits are still unsaved'); return; }
     st.dirty = false; st.drafted = false; status(); toast('Saved'); if (st.reload) { setGuard(null); return again(); } st.saved?.();
   };
@@ -307,10 +321,10 @@ async function editor(id, app) {
   const here = async () => {
     if (!document.body.contains(body)) { clearInterval(ping); removeEventListener('focus', seen); api('POST', `studio/objects/${enc(id)}/presence`, { leaving: true }).catch(() => {}); return; }
     let r; try { r = await api('POST', `studio/objects/${enc(id)}/presence`, { editing: st.dirty }); } catch { return; }
-    fill(people, r.others.map(p => h('span', { class: 'chip' + (p.editing ? ' warn' : ''), title: p.editing ? `${p.name} has unsaved changes here. Only one of you can save: the other will have to reload` : `${p.name} has this open` }, icon('user'), p.name.split(' ')[0], p.editing && ' (editing)')));
+    fill(people, r.others.map(p => h('span', { class: 'chip' + (p.editing ? ' warn' : ''), title: p.editing ? `${p.name} has unsaved changes here. Separate edits can be merged on save` : `${p.name} has this open` }, icon('user'), p.name.split(' ')[0], p.editing && ' (editing)')));
     if (r.version > o.version && r.version !== told && !saving) {
       told = r.version;
-      fill(st.newer, h('div', { class: 'notice warn row', role: 'alert' }, h('span', { class: 'grow' }, `${r.savedBy} saved version ${r.version}. ` + (st.dirty ? 'Your changes are based on an older version and can’t be saved over it. Copy what you need, then reload.' : 'Reload to see it.')), btn('Reload', () => { setGuard(null); again(); }, st.dirty ? '' : 'primary')));
+      fill(st.newer, h('div', { class: 'notice warn row', role: 'alert' }, h('span', { class: 'grow' }, `${r.savedBy} saved version ${r.version}. ` + (st.dirty ? 'Save to merge separate edits. Conflicting changes will stay in this tab.' : 'Reload to see it.')), btn('Reload', () => { setGuard(null); again(); }, st.dirty ? '' : 'primary')));
     }
   };
   const ping = setInterval(here, 20000), seen = () => here(); here(); addEventListener('focus', seen);

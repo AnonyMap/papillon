@@ -46,7 +46,13 @@ On engine nodes a separate worker in `mailbox.rs` claims a due IMAP mailbox for 
 
 ## Records
 
-A record type maps to a table in the `appdata` schema. Queries are built with parameters, and identifiers come only from the record type's definition. Related records load one relationship at a time. Export CSV replays all pages of the record list in one database snapshot using the saved search, filters, sort and visible columns. Text starting with a spreadsheet formula marker gets a leading apostrophe.
+For a read-only list, choose an expression rule as the Data source in New Record Type. Give readers access to both objects. Papillon reads the rule UUID from the expression source URN. Define fields matching the returned rows, including a unique key. The default fields are id (Integer) and title (Text).
+
+The rule runs as the reader. Declare Any Type inputs named pagingInfo, filters, searchText and identifier as needed. Apply the filters and search before sorting and paging. Field references in filters and sorts arrive as field names. A record view supplies the identifier and an equality filter on the key. Return a data subset with data and totalCount (the filtered count before paging). For example, after selecting the matching rows, return `todatasubset(local!rows, ri!pagingInfo)`. A mismatched key or oversized page fails. Prefer explicit user filter choices for large lists. Field choices require a complete page of up to 10,000 rows.
+
+Enforce visibility inside the rule. Readers subject to additional row restrictions are refused. Writes, history, relationships, aggregation, calculated fields, nested rule sources and batchNumber synchronization are unsupported.
+
+A database record type maps to a table in the `appdata` schema. Queries are built with parameters, and identifiers come only from the record type's definition. Related records load one relationship at a time. Export CSV replays all pages of the record list in one database snapshot using the saved search, filters, sort and visible columns. Text starting with a spreadsheet formula marker gets a leading apostrophe.
 
 In Designer, Record Events enables a history table per record type. The setting travels in a Papillon XML processing instruction. Write Records and Delete Records (including steps run by actions) log the acting user, time and operation in the same transaction. The record view shows the latest 100 events for that key after checking row access. Disabling tracking keeps existing history. Record and data store entity writes and deletes log once for each enabled type backed by the table. Direct SQL is outside this history.
 
@@ -65,6 +71,8 @@ The interface designer edits text. Every component the server draws carries its 
 Place the caret in an a!queryRecordType or a!queryEntity call and choose Query. Choose a record type or a visible Data Store Entity constant. Checked fields select columns, or group rows when you add measures. Leave them clear for a single total. Preview runs the expression. Update replaces just the call and keeps whether it returns the full result or .data.
 
 The editor reads named arguments in any order, literal first-page paging, a single sort and simple filters. Keep using the expression editor for comments inside the query, dynamic paging, nested logic, custom grouping aliases or other unsupported arguments.
+
+When another editor saves first, Designer compares your inputs with the saved version you opened and the latest version under the object writer lock. It merges independent properties, separate line ranges in an expression and edits to stable list items. A merged save reloads the editor. Overlapping edits, missing history, security changes and ambiguous list changes require a reload. Copy unsaved changes before reloading. Every successful save creates a version.
 
 Other editors send the server what changed, and it edits the stored XML (`crates/package/src/edit.rs`). Testing sends unsaved changes too. The server applies them, runs the object, then undoes any database change. Requests to other systems can't be undone, so only people who can edit an integration can test it.
 

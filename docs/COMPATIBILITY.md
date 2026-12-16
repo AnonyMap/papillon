@@ -28,7 +28,8 @@ The XML is the source of truth. Papillon stores each file as it arrived, and an 
 |---|---|---|---|
 | Interface, expression rule, constant | yes | yes | yes |
 | Record type (database) | yes | yes | yes |
-| Record type (expression or service) | yes | no | partly |
+| Record type (live expression rule) | yes | read only | partly |
+| Record type (service or batch sync) | yes | no | partly |
 | Process model | yes | common steps | yes |
 | Site, Web API | yes | yes | yes |
 | Group, folder, document, application | yes | yes | yes |
@@ -79,7 +80,7 @@ In a record type’s user filter definition, `rf!cost` identifies the current ty
 - **Database constraints.** Papillon can carry required fields, foreign keys and conditional field requirements in a `papillon-constraints` XML processing instruction on record types. It adds these after creating the tables. Reimport does not drop or replace existing constraints. Papillon exports retain the instruction, not executable SQL. It is not an Appian feature: arrange equivalent constraints in the target database before using an export outside Papillon.
 - **Its own look.** Designer follows the layout, workflow and terms of Appian Designer, so skills carry over. The artwork, colours, icons and help text are Papillon's own.
 - **User filters** on a field or an expression (`a!recordFilterList`) appear above record lists and narrow them. Default choices and date-range filters are ignored for now.
-- **Record-level security isn't applied yet**, so records that have it are shown to administrators only, rather than to everyone.
+- **Record-level security** reads active recordRowLevelSecurityCfg grants for groups, everyone and User fields. Data grants may allow all or compare a local field to a literal (integer, boolean or text). Conditions within one grant must all hold. Any matching grant permits the row. Disabled grants do not contribute. If the policy cannot be read completely or has no active grants, only administrators see records. Check the import warnings and review Record-Level Security in Designer. Reimport older packages to load previously unreadable rules.
 - **Deployments with plug-ins or admin console settings are refused**. PostgreSQL migrations use the Papillon package convention in OPERATIONS.md or ordered databaseScripts attachments. The v3 databaseScriptsFileName archive format is unsupported.
 - **Integrations can't call private addresses** unless `integrations.allow-local` is on.
 - **Email is held** until a mail server is set.
@@ -94,7 +95,7 @@ We couldn't confirm these. If one is wrong, please open an issue with an example
 - A query parameter missing from a Web API request reads as null.
 - A filter with a null value and no `applyWhen` is an error.
 - OR gateways and steps with several incoming paths have **General → Incoming flows**. Existing models run once per arrival. **Wait for all paths** consumes one arrival from every incoming step before running. An unused branch can leave the process waiting. **Run on the first arrival** runs once for each round and ignores later arrivals for that round. Each predecessor’s nth arrival belongs to round n. AND and complex gateways keep their fixed wait for all. The setting uses Papillon’s own `papillonJoin` XML extension.
-- Record-level security rules made in Papillon are kept in a `papillon-row-security` processing instruction, as no export with Appian's own rules was available. Each rule names groups (or everyone) and an optional filter worked out for each person; people see the records of every rule that applies to them, through relationships too. Administrators see every record.
+- Record-level security rules made in Papillon are kept in a `papillon-row-security` processing instruction. These override native grants without rewriting their XML. Clearing the override restores the imported policy. Each rule names groups (or everyone) and an optional filter worked out for each person; people see the records of every rule that applies to them, through relationships too. Administrators see every record.
 - A process model's draft (Save Draft in the modeler) stays in Papillon's database and isn't exported; an export has the published version.
 - `a!queryProcessAnalytics` returns tasks assigned to the person or their groups, or processes started by the person (all processes for administrators). Process reports use `pp!` and `pv!`. Task reports also have `tp!`. Open processes are active or paused. In Designer, date ranges apply to start and end times for processes or received and completed times for tasks. Clear the open-only checkbox to filter by completion. Dates include the entire UTC day. Saved dates, column filters and query filters all apply before paging, including beyond row 5,000. Papillon evaluates every matching candidate for the count and sort, so narrow large reports by date or model. The process option and saved filters use Papillon XML extensions. Imported Appian filter and context settings are unverified.
 - On a task report, pass `contextUsers` as usernames or User values and `contextGroups` as group UUIDs or Group values. For example, `a!queryProcessAnalytics(report: cons!REVIEWS, contextUsers: {"ana", "ben"})` includes the selected users’ owned, assigned and shared tasks. A group selects tasks assigned to that group only. Combined selections are a union without duplicate rows. Empty contexts keep the caller’s own view, even for an administrator.

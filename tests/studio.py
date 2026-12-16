@@ -375,3 +375,22 @@ def studio(g, url, tag, shot, done, network=True):
     button("Health Dashboard").click()
     gear = lambda n: (button("Application settings").click(), g.get_by_role("menuitem", name=re.compile("^" + n)).click()); gear("Application Documentation"); button("Add Link", dlg()).click(); dlg().get_by_label("Name 1").fill("Plan"); dlg().get_by_label("Link 1").fill("https://example.com/plan"); press("Save"); g.wait_for_timeout(300); g.get_by_role("link", name="Explore").click(); expect(g.get_by_role("link", name="Plan")).to_be_visible(); shot(g, "designer-explored"); gear("Security Summary"); expect(dlg()).to_contain_text(f"{tag} Job"); g.keyboard.press("Escape"); gear("Manage Test Cases"); button("Run All", dlg()).click(); expect(dlg()).to_contain_text("1 of 2 passed"); g.keyboard.press("Escape"); done("an application lists its documents, security and test results")
     g.keyboard.press("Control+k"); dlg().get_by_label("Find an object").fill(f"{tag}_lim"); g.keyboard.press("Enter"); expect(g.locator(".ed-head h1")).to_have_text(f"{tag}_LIMIT"); done("an object is found by name")
+
+    # A live source can be selected at creation and its keys open real record views.
+    create("Expression Rule", f"{tag}_Catalog")
+    for name in ("identifier", "pagingInfo"):
+        button("Add rule input").click()
+        dlg().get_by_label("Name", exact=True).fill(name)
+        dlg().get_by_label("Type", exact=True).select_option(label="Any Type")
+        press("Add")
+    g.locator(".stage textarea").fill('todatasubset({a!map(id: 7, title: "Desk lamp")}, ri!pagingInfo)')
+    keep()
+    catalog = create("Record Type", f"{tag} Catalog", Data_source=f"{tag}_Catalog")
+    expect(g.get_by_text("Expression rule", exact=True)).to_be_visible()
+    part("Data Preview")
+    expect(g.get_by_text("Desk lamp", exact=True)).to_be_visible()
+    g.goto(url + "/suite/records/" + catalog)
+    g.get_by_role("link", name="7", exact=True).click()
+    expect(g).to_have_url(re.compile("/" + catalog + "/7"))
+    expect(g.get_by_text("Desk lamp", exact=True).first).to_be_visible()
+    done("a rule supplies the preview, list and linked record view")

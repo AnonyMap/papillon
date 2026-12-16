@@ -511,6 +511,63 @@ def main():
     S = "/suite/api/studio/"; ana2 = Client(a, "ana", passwords["ana"])
     def made(**k): c, r = dee("POST", S + "objects", {"app": mine, **k}); assert c == 200, r; return r["uuid"]
     for m, path in (("GET", "names"), ("GET", "deleted"), ("GET", "unreferenced"), ("GET", f"objects/{form}/versions/1"), ("POST", f"objects/{form}/run"), ("POST", f"objects/{form}/duplicate")): eq(f"users can't reach {m} {path.split('/')[-1]}", ana2(m, S + path, {} if m == "POST" else None)[0], 403)
+    section("Rule-backed records")
+    source = made(kind="rule", name="DEE_Catalog", params=[dict(name=n, type="Variant") for n in ["filters","pagingInfo","identifier","searchText"]],
+        expression='''todatasubset(if(a!isNullOrEmpty(ri!filters),
+          {a!map(id:1,title:"Lamp"),a!map(id:2,title:"Desk")}, {a!map(id:2,title:"Desk")}),ri!pagingInfo)''')
+    catalog = made(kind="recordType", name="DEE Catalog", sourceRule=source)
+    page = Screen(dee, kind="recordList", type=catalog)
+    check("rule supplies the list and links", page.status == 200 and "Lamp" in page.text() and "Desk" in page.text() and "recordLink" in page.text(), page.r)
+    eq("rule supplies a single record", Screen(dee, kind="record", type=catalog, id=2).r.get("title"), "Desk")
+    check("wrong key from a rule never opens", Screen(dee, kind="record", type=catalog, id=7).status >= 400)
+    for paging, flt in [('2,1', ''), ('1,1', '''filters:a!queryFilter(field:'recordType!DEE Catalog.fields.id',operator:"=",value:2),''')]:
+        c,r = dee("POST", S+"test", dict(expression=f"""a!queryRecordType(recordType:'recordType!DEE Catalog',{flt}pagingInfo:a!pagingInfo({paging})).identifiers"""))
+        check("source handles paging and filters", c == 200 and r["value"] == [2], r)
+    eq("rule source made no table", sql_one("select count(*) from pg_tables where schemaname='appdata' and tablename like '%catalog%'"), "0")
+
+    section("Merging independent edits")
+    joint = S + "objects/" + made(kind="rule", name="DEE_MergeEdits", expression="1 +\n2 +\n3")
+    changes = [dict(description="checked"), dict(expression="4 +\n2 +\n3")]
+    results = race(a, b, lambda node: (dee if node is a else adm)("PUT", joint, dict(version=1, change=changes[0 if node is a else 1]), node=node)[0])
+    eq("two editors can save independent changes", results, [200, 200])
+    c, r = dee("PUT", joint, dict(version=1, change=dict(expression="1 +\n2 +\n5")))
+    check("separate lines merge from the original version", c == 200 and r.get("merged") and r["version"] == 4, r)
+    eq("overlapping lines conflict", adm("PUT", joint, dict(version=1, change=dict(expression="9 +\n2 +\n3")))[0], 409)
+    eq("no base means no merge", adm("PUT", joint, dict(version=99, change=dict(name="bad")))[0], 409)
+    current = dee("GET", joint, node=b)[1]
+    eq("both edits survive reload and conflicts", (current["description"],current["data"]["definition"],current["version"]), ("checked","4 +\n2 +\n5",4))
+    eq("version history keeps the old expression", dee("GET", joint+"/versions/1")[1]["data"]["definition"], "1 +\n2 +\n3")
+
+    section("Imported record rules")
+    secured = made(kind="recordType", name="DEE Loans", table="b9_loan", fields=[
+        dict(name="id", type="Integer", key=True), dict(name="owner", type="User")])
+    path = S+"objects/"+secured
+    definition = adm("GET", path)[1]
+    key, owner = [f["uuid"] for f in definition["data"]["fields"]]
+    xml = adm.raw("GET", path+"/xml")[1].decode().replace('name="record_type_viewer"', 'name="record_type_viewer" allowForAll="true"')
+    def grant(membership, data):
+        return f'<a:recordRowLevelSecurityCfg><membershipFilter>{json.dumps(membership)}</membershipFilter><dataFilter>{json.dumps(data).replace("<","&lt;")}</dataFilter><isActive>true</isActive></a:recordRowLevelSecurityCfg>'
+    own_rule = grant(dict(type="FIELDS",config=dict(fields=[dict(type="USER",uuid=owner)])), dict(type="ALLOW_ALL",config={"#v":[],"#t":"Variant?list"}))
+    low_rule = grant(dict(type="GROUPS",config=dict(uuids=[groups["EQ Approvers"]])), dict(type="ALLOW_WHEN",config=dict(target=key,operator="<",value=dict(type="LITERAL",value={"#v":3,"#t":"int"}))))
+    def import_rules(body):
+        package = io.BytesIO()
+        with zipfile.ZipFile(package,"w") as z:
+            z.writestr("recordType/"+secured+".xml",xml.replace("</recordType>",body+"</recordType>"))
+        c,r = dev.form(DEP+"/deployments",meta,[("p.zip",package.getvalue())])
+        assert c == 200,r
+        eq("import native rules",wait_for(dev,"deployments",r["uuid"])["status"],"COMPLETED")
+    import_rules(own_rule + low_rule)
+    assert sql("insert into appdata.b9_loan values(1,'ana'),(2,'zed'),(3,'ben'),(4,'zed')")
+    def loans(who): return [i for i in range(1,5) if Screen(who,kind="record",type=secured,id=i).status == 200]
+    eq("owner sees own records", loans(ana), [1])
+    eq("group condition adds to personal access", loans(ben), [1,2,3])
+    eq("administrators retain access", loans(adm), [1,2,3,4])
+    check("Designer reads imported filters", "loggedInUser" in str(adm("GET",path)[1]["data"]["rowSecurity"]))
+    import_rules(own_rule + low_rule.replace("ALLOW_WHEN","UNKNOWN"))
+    eq("a partly unknown policy stays closed", loans(ana), [])
+    import_rules(own_rule + low_rule)
+    eq("known policy restored", loans(ana), [1])
+
     brand = S + "objects/" + made(kind="site", name="DEE Welcome", url="dee-welcome")
     fields = {"isStaticDisplayName":"false", "displayName":'loggedInUser() & rand()', "accentColorExpr":'if(loggedInUser() = "dee", "#112233", "#abcdef")'}
     assert dee("PUT", brand, {"version":1, "change":{"fields":fields}})[0] == 200
