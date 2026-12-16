@@ -1402,6 +1402,23 @@ def main():
     pid = dee_model("SBX Print", [step(0,"core.0","Start",[1]),step(1,"papillon.generate-pdf","Print",[2],
         params=[P_("Template",f'todocument("{up[0]["id"]}")'),P_("Name",'"Pay report"')]), step(2,"core.1","End",[])])
     eq("private template refused",adm("GET",f"{S}process/{pid}")[1]["status"],"paused")
+    own_doc = dee.upload("own.txt",b"Mine")
+    make = model("DOC Private folder", [], [step(0,"core.0","Start",[1]),
+        step(1,"internal.9","Folder",[2],params=[P_("FolderName",'"A9 private"')]),step(2,"core.1","End",[])])
+    eq("runtime destination created",started(make,{})["status"],"completed")
+    runtime = sql_one("select id from pp_folder where name='A9 private'")
+    assert runtime
+    for label, dest in [("Package",kit["WS Artifacts"]),("Runtime",runtime)]:
+        ref = f'tofolder("{dest}")'
+        for op, kind, params in [
+            ("Generate","papillon.generate-pdf",[P_("Name",'"Denied"'),P_("Interface",'"test"'),P_("Folder",ref)]),
+            ("Subfolder","internal.9",[P_("FolderName",'"Denied"'),P_("ParentFolder",ref)]),
+            ("Move","internal2.movedocument",[P_("Content",f'todocument("{own_doc}")'),P_("Destination",ref)])]:
+            pid = dee_model("SBX "+op+label,[step(0,"core.0","Start",[1]),step(1,kind,op,[2],params=params),step(2,"core.1","End",[])])
+            eq(op+" requires access to "+label+" folder",adm("GET",f"{S}process/{pid}")[1]["status"],"paused")
+        eq("no partial files in "+label,sql_one(f"select count(*) from pp_document where folder='{dest}' and (name='Denied' or id='{own_doc}')"),"0")
+    eq("admin can generate in runtime folder",generate("pdf","Filed",[P_("Folder",ref),P_("Interface",'"Filed"')])["status"],"completed")
+    eq("file saved to chosen folder",sql_one("select folder from pp_document where name='Filed'"),runtime)
     pid = dee_model("SBX Profile", [step(0,"core.0","Start",[1]),step(1,"papillon.update-user-profile","Edit",[2],
         params=[P_("User",'touser("ben")'),P_("Department",'"Dispatch"')]), step(2,"core.1","End",[])])
     adm("POST",f"/suite/api/admin/processes/{pid}/retry",{})
@@ -1634,7 +1651,9 @@ def main():
     obj = adm("GET", S+"objects/"+reader)[1]
     graph = obj["model"]
     graph["pvs"] = [dict(name=k, type=t, parameter=True, required=False, hidden=False, value=None) for k,t in [("file","Document"),("size","Integer")]]
-    graph["nodes"] = [step(0,"core.0","Start",[1]), step(1,"internal.16","Read",[2],outputs=[dict(target="size",expr='document(pv!file,"size")')]), step(2,"core.1","End",[])]
+    graph["nodes"] = [step(0,"core.0","Start",[1]), step(1,"internal.16","Read",[2],outputs=[dict(target="size",expr='document(pv!file,"size")')]),
+        step(2,"papillon.generate-pdf","Receipt",[3],params=[P_("Name",'"Visitor receipt"'),P_("Interface",'"Submitted"')]),
+        step(3,"core.1","End",[])]
     assert adm("PUT", S+"objects/"+reader, {"version":obj["version"], "model":graph, "roles":{"INITIATOR":{"users":["zed"]}}})[0] == 200
     welcome = f"""a!localVariables(local!n: 0, local!doc: null(), {{
         a!fileUploadField(label: "CV", value: local!doc, saveInto: local!doc),
@@ -1690,6 +1709,12 @@ def main():
     check("a process on this form reads the file size", c == 200 and find(sent["ui"], labelled("Total"))["value"] == 8, sent)
     eq("no direct download", adm("GET", "/suite/api/documents/"+doc)[0], 403)
     eq("no version download", adm("GET", "/suite/api/documents/"+doc+"/versions")[0], 404)
+    doc = sql_one("select id from pp_document where name='Visitor receipt'")
+    assert doc
+    eq("generated PDF inherits visitor scope",sql_one(f"select portal_screen from pp_document where id='{doc}'"),r["screen"])
+    eq("another visitor cannot attach the receipt",attach(anon("POST", PA+"/screen", {"page":"welcome"})[1],0),400)
+    eq("no direct receipt download",adm("GET","/suite/api/documents/"+doc)[0],403)
+    eq("no receipt version download",adm("GET","/suite/api/documents/"+doc+"/versions")[0],404)
     def protection(site):
         version = adm("GET", S+"objects/"+po)[1]["version"]
         return adm("PUT", S+"objects/"+po, {"version":version, "portal":{"captchaSite":site}, "captchaSecret":"test-secret" if site else ""})[0]

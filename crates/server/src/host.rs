@@ -809,15 +809,22 @@ impl Host for PHost<'_> {
 fn oid(v: &Value) -> String { if let Value::Obj(o) = v { o.id.clone() } else { v.to_text() } }
 impl PHost<'_> {
     /// A folder from a package (or a knowledge centre), or one made while running.
-    fn folder_exists(&self, id: &str) -> R<bool> {
-        if self.reg.get(id).is_some_and(|o| matches!(o.kind.as_str(), "folder" | "knowledgeCenter" | "communityKnowledgeCenter" | "documentFolder")) { return Ok(true) }
-        Ok(self.c.borrow_mut().query_opt("select 1 from pp_folder where id=$1", &[&id]).map_err(records::db)?.is_some())
+    fn can_add_to(&self, id: &str) -> R<()> {
+        let allowed = if let Some(o) = self.reg.get(id) {
+            matches!(o.kind.as_str(), "folder" | "knowledgeCenter" | "communityKnowledgeCenter" | "documentFolder")
+                && self.can(&o) >= Level::Editor
+        } else {
+            let row = self.c.borrow_mut().query_opt("select created_by from pp_folder where id=$1 for key share", &[&id]).map_err(records::db)?;
+            match row { Some(r) => self.ours(r.get(0))?, None => false }
+        };
+        if !allowed { return err("Choose a folder you can add to") }
+        Ok(())
     }
     fn create_folder(&self, name: &str, parent: Option<&Value>) -> R<Value> {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 255 { return err("A new folder needs a name of 1 to 255 characters") }
         let parent = parent.map(oid);
-        if let Some(p) = &parent { if !self.folder_exists(p)? { return err("The parent folder doesn't exist") } }
+        if let Some(p) = &parent { self.can_add_to(p)? }
         let id = format!("f-{}", &crate::auth::token()[..20]);
         self.c.borrow_mut().execute("insert into pp_folder(id,name,parent,created_by) values ($1,$2,$3,$4)", &[&id, &name, &parent, &self.user.username]).map_err(records::db)?;
         Ok(Value::obj("folder", &id))
@@ -839,7 +846,7 @@ impl PHost<'_> {
     }
     fn move_document(&self, d: &Value, to: &Value) -> R<()> {
         let to = oid(to);
-        if !self.folder_exists(&to)? { return err("The destination folder doesn't exist") }
+        self.can_add_to(&to)?;
         for x in d.items() { let id = self.uploaded(&x)?; self.c.borrow_mut().execute("update pp_document set folder=$2 where id=$1", &[&id, &to]).map_err(records::db)?; }
         Ok(())
     }
@@ -848,7 +855,7 @@ impl PHost<'_> {
     fn delete_folder(&self, id: &str, children: bool, depth: u32) -> R<()> {
         if depth > 100 { return err("These folders are nested too deeply to delete") }
         if self.reg.get(id).is_some() { return err("Folders that come with an application can't be deleted by a process") }
-        let by = self.c.borrow_mut().query_opt("select created_by from pp_folder where id=$1", &[&id]).map_err(records::db)?.map(|r| r.get::<_, String>(0));
+        let by = self.c.borrow_mut().query_opt("select created_by from pp_folder where id=$1 for update", &[&id]).map_err(records::db)?.map(|r| r.get::<_, String>(0));
         let Some(by) = by else { return err("This folder doesn't exist") };
         if !self.ours(&by)? { return err("A process can only delete folders made by whoever runs it or started it") }
         let subs: Vec<String> = self.c.borrow_mut().query("select id from pp_folder where parent=$1", &[&id]).map_err(records::db)?.iter().map(|r| r.get(0)).collect();
@@ -1039,7 +1046,7 @@ impl ProcHost for PHost<'_> {
                 let ext = if k == "papillon.generate-docx" { "docx" } else { "pdf" };
                 let folder = arg(a, "Folder");
                 let dest = (!folder.is_empty()).then(|| oid(folder));
-                if let Some(id) = &dest { if !self.folder_exists(id)? { return err("The destination folder doesn't exist") } }
+                if let Some(id) = &dest { self.can_add_to(id)? }
                 let doc = crate::office::generate(self, ext, &arg(a, "Name").to_text(), dest.as_deref(),
                     arg(a, "Template"), arg(a, "Data"), arg(a, "Interface")).map_err(x)?;
                 f(vec![("NewDocument", doc)])

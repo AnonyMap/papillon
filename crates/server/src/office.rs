@@ -54,7 +54,10 @@ pub fn generate(h: &PHost, ext: &str, name: &str, folder: Option<&str>, template
         }
     };
     let id = uuid::Uuid::new_v4().to_string();
-    documents::insert(&h.app.cfg, &mut h.c.borrow_mut(), &id, name, ext, folder, &bytes, &h.user.username)?;
+    // A resumed process can run outside the visitor's original HTTP request.
+    let mut c = h.c.borrow_mut();
+    let screen: Option<String> = c.query_one("select portal_screen from pp_process where id=$1", &[&h.pid.get()])?.get(0);
+    documents::insert_scoped(&h.app.cfg, &mut c, &id, name, ext, folder, &bytes, &h.user.username, screen.as_deref())?;
     Ok(Value::obj("document", id))
 }
 
