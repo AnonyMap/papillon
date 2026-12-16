@@ -83,6 +83,12 @@ weeknum|Dates|date|Week of the year
 daysinmonth|Dates|month, year|How many days a month has
 edate|Dates|date, months|The same day some months later
 eomonth|Dates|date, months|Last day of the month, some months later
+calisworkday|Dates|datetime, calendar_name|Does the calendar include this date?
+calisworktime|Dates|datetime, calendar_name|Is the calendar open at this time?
+caladddays|Dates|start_datetime, number, calendar_name|Move by working days
+caladdhours|Dates|start_datetime, number, calendar_name|Move by working hours
+calworkdays|Dates|start_datetime, end_datetime, calendar_name|Count working dates including both ends
+calworkhours|Dates|start_datetime, end_datetime, calendar_name|Count whole working hours
 workday|Dates|date, days, holidays|The date some working days later
 networkdays|Dates|startDate, endDate, holidays|Working days between two dates
 a!addDateTime|Dates|startDateTime, years, months, days, hours, minutes, seconds|Adds time to a date and time

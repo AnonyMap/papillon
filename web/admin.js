@@ -1,6 +1,6 @@
 // Admin console, for whoever runs the servers.
 import { fill, h, api, shell, where, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, upgradeButton, icon, act } from './core.js';
-const enc = encodeURIComponent, PAGES = { overview: 'Overview', branding: 'Branding', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
+const enc = encodeURIComponent, PAGES = { overview: 'Overview', branding: 'Branding', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
 export async function open([p = 'overview', x]) {
   const f = V[p]; if (!f) throw new Error('There is no such page.');
   const body = await f(x);
@@ -56,14 +56,17 @@ const V = {
   async users() {
     const l = await api('GET', 'admin/users');
     const edit = u => { const supervisor = select([['', 'None'], ...l.filter(x => x.username !== u?.username && (x.active || x.username === u?.supervisor)).map(x => x.username)], u?.supervisor || ''), department = input(u?.department), f = input(u?.firstName), s = input(u?.lastName), e = input(u?.email, { type: 'email' }), n = input(u?.username, { readonly: !!u }), r = select([['user', 'User: uses apps'], ['designer', 'Designer: builds apps in Designer'], ['admin', 'Administrator: everything']], u?.role || 'user'); dialog(u ? 'Change ' + u.username : 'New user', [field('Username', n), field('First name', f), field('Last name', s), field('Email', e), field('Department', department), field('Role', r), u && field('Supervisor', supervisor)], [['Save', async () => { const b = { username: n.value, firstName: f.value, lastName: s.value, email: e.value, department: department.value, role: r.value, supervisor: supervisor.value }; if (u) await api('PUT', 'admin/users/' + enc(u.username), b); else { const x = await api('POST', 'admin/users', b); secret('User created', `Give ${n.value} this one-time password. It isn’t shown again.`, x.password); } reload(); }, 'primary']]); };
-    return [head('Users', null, btn('New user', () => edit(), 'primary')), table(['Username', 'Name', 'Email', 'Role', 'Last sign-in', ''], l.map(u => [u.username, `${u.firstName} ${u.lastName}`, u.email, u.active ? u.role : h('span', { class: 'down' }, 'Turned off'), ago(u.lastLogin), h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, btn('Change', () => edit(u), 'small'), btn('Reset password', async () => { if (!await confirmBox(`Reset ${u.username}’s password?`, 'They are signed out everywhere and get a new one-time password.', 'Reset')) return; const r = await api('POST', `admin/users/${enc(u.username)}/reset`); secret('Password reset', `Give ${u.username} this one-time password. It isn’t shown again.`, r.password); }, 'small'), btn(u.active ? 'Turn off' : 'Turn on', async () => { await api('PUT', 'admin/users/' + enc(u.username), { active: !u.active }); reload(); }, 'small'))]))];
+    return [head('Users', null, btn('New user', () => edit(), 'primary')), table(['Username', 'Name', 'Email', 'Role', 'Last sign-in', ''], l.map(u => [u.username, `${u.firstName} ${u.lastName}`, u.email, u.active ? u.role : h('span', { class: 'down' }, 'Turned off'), ago(u.lastLogin), h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, u.locked && btn('Unlock', async () => {
+      if (!await confirmBox(`Unlock ${u.username}?`, 'This clears failed sign-ins and keeps the current password.', 'Unlock')) return;
+      await api('POST', `admin/users/${enc(u.username)}/unlock`); toast('Account unlocked'); reload();
+    }, 'small'), btn('Change', () => edit(u), 'small'), btn('Reset password', async () => { if (!await confirmBox(`Reset ${u.username}’s password?`, 'They are signed out everywhere and get a new one-time password.', 'Reset')) return; const r = await api('POST', `admin/users/${enc(u.username)}/reset`); secret('Password reset', `Give ${u.username} this one-time password. It isn’t shown again.`, r.password); }, 'small'), btn(u.active ? 'Turn off' : 'Turn on', async () => { await api('PUT', 'admin/users/' + enc(u.username), { active: !u.active }); reload(); }, 'small'))]))];
   },
   async groups() {
     const l = await api('GET', 'admin/groups');
     const set = async (g, id, group, remove) => { await api('POST', `admin/groups/${enc(g)}/members`, { id, group, remove }); reload(); };
     const add = g => { const q = input('', { placeholder: 'Type a name' }), out = h('div', { class: 'pal' }), d = dialog('Add to ' + g.name, [field('Person or group', q), out]); q.oninput = act(async () => { const r = q.value ? await api('GET', 'people?q=' + enc(q.value)) : []; fill(out, ...r.map(x => h('button', { type: 'button', onclick: act(async () => { await set(g.uuid, x.id, x.$obj === 'group'); d.close(); }) }, icon(x.$obj === 'group' ? 'users' : 'user'), x.label))); }); q.focus(); };
     const rules = g => {
-      const fields = [['department', 'Department'], ['firstName', 'First name'], ['lastName', 'Last name'], ['email', 'Email'], ['username', 'Username'], ['supervisor', 'Supervisor']];
+      const fields = [['department', 'Department'], ['username', 'Username'], ['supervisor', 'Supervisor']];
       const rows = h('div', {}), addRule = (r = {}) => {
         const f = select(fields, r.field || 'department', { 'aria-label': 'Profile field' }), v = input(r.value || '', { 'aria-label': 'Equals' });
         const row = h('div', { class: 'row' }, f, 'equals', v, btn('Remove', () => row.remove(), 'small'));
@@ -79,7 +82,7 @@ const V = {
     return [head('Groups', 'Members are kept per environment: importing a package adds members but never removes any. A group added to another is its subgroup: its members count as members of both.'), table(['Group', 'Members', ''], l.map(g => [h('div', {}, h('strong', {}, g.name), h('div', { class: 'muted' }, g.description), (() => { const up = l.filter(p => p.members.some(m => m.group && m.id === g.uuid)); return up.length > 0 && h('div', { class: 'muted' }, 'Part of ', up.map(p => p.name).join(', ')); })()), h('div', { class: 'row' }, g.members.map(m => h('span', { class: 'chip' }, icon(m.group ? 'users' : 'user'), m.label, m.byRule && ' (rule)', m.direct && h('button', { type: 'button', 'aria-label': `Remove ${m.label}`, onclick: act(() => set(g.uuid, m.id, m.group, true)) }, icon('times'))))), h('div', { class: 'row' }, btn('Add', () => add(g), 'small'), btn('Rules (' + g.rules.length + ')', () => rules(g), 'small'))]))];
   },
   async signin() {
-    const [d, groups, sc] = await Promise.all([api('GET', 'admin/idps'), api('GET', 'admin/groups'), api('GET', 'admin/scim')]), p = d.policy, gname = id => groups.find(g => g.uuid === id)?.name || id;
+    const [d, groups, sc, logins] = await Promise.all([api('GET', 'admin/idps'), api('GET', 'admin/groups'), api('GET', 'admin/scim'), api('GET', 'admin/logins')]), p = d.policy, gname = id => groups.find(g => g.uuid === id)?.name || id;
     const newToken = () => { const n = input('', { placeholder: 'Entra ID' }); dialog('New provisioning token', [field('Name', n, 'What will use it'), h('p', { class: 'muted' }, 'The token is shown once. Anyone who has it can create accounts, turn them off and change group membership.')], [['Cancel', () => {}], ['Create', async () => { const r = await api('POST', 'admin/scim', { name: n.value }); dialog('Provisioning token', [h('p', {}, 'Give your identity provider this address and token. Copy the token now: it won’t be shown again.'), field('Tenant URL', h('p', { class: 'out code' }, sc.url)), field('Token', h('p', { class: 'out code', style: { wordBreak: 'break-all' } }, r.token))], [['Done', () => reload()]]); }, 'primary']]); };
     const scim = h('section', { class: 'block' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Provisioning'), btn('New token', newToken)),
       h('p', { class: 'muted' }, 'Identity providers such as Entra ID and Okta can create accounts, turn off people who leave, and keep group membership in step, using SCIM at ', h('code', {}, sc.url), '. Accounts they make are users; roles come from single sign-on or this console. The last administrator is never turned off.'),
@@ -118,8 +121,31 @@ const V = {
     return [head('Sign-in', 'How people prove who they are. Papillon keeps its own passwords, and can also use OpenID Connect providers and LDAP directories.', btn('Add OpenID Connect', () => edit(null, 'oidc'), 'primary'), btn('Add LDAP directory', () => edit(null, 'ldap'))),
       table(['Identity provider', 'Kind', 'Authentication group', 'Creates accounts', ''], d.providers.map((x, i) => [h('div', {}, h('strong', {}, x.name), !x.enabled && h('span', { class: 'muted' }, ' (off)')), kinds[x.kind], x.config.authGroup ? gname(x.config.authGroup) : h('span', { class: 'muted' }, 'None'), x.config.createUsers ? 'Yes' : 'No',
         x.config.configured ? h('div', { class: 'row' }, h('span', { class: 'muted', title: 'Change it with the sso.oidc settings' }, 'Set in configuration'), btn('Test', () => test(x))) : h('div', { class: 'row' }, btn('Edit', () => edit(x)), btn('Test', () => test(x)), i > 0 && btn('Move up', async () => { await api('POST', `admin/idps/${enc(x.id)}/up`); reload(); }), btn('Delete', async () => { if (await confirmBox(`Delete ${x.name}?`, 'People in its authentication group can’t sign in until another provider or a password is set up for them.', 'Delete')) { await api('DELETE', 'admin/idps/' + enc(x.id)); reload(); } }))]), 'No identity providers. Everyone uses a Papillon password.'),
+      h('section', { class: 'block' }, h('h2', {}, 'Recent sign-ins'),
+        table(['Username', 'Address', 'Result', 'When'], logins.map(x => [x.username, x.ip, x.ok ? 'Success' : 'Failed', new Date(x.at).toLocaleString()]), 'No sign-ins yet.')),
       scim,
       h('section', { class: 'block' }, h('h2', {}, 'Rules'), kv([['Password form', p.passwords ? 'Shown' : 'Hidden. /suite/?signin=native shows it'], ['Shortest password', `${p.minPassword} characters`], ['Locked after', `${p.maxFailures} failed attempts, for ${p.lockoutMinutes} minutes`], ['Signed out after', `${p.idle} idle minutes (administrators ${p.adminIdle}), and after ${p.hours} hours in any case`]]), h('p', { class: 'muted' }, 'Change these with the login.*, password.* and session.* settings. A directory or provider applies its own password rules to its people.'))];
+  },
+  async calendar() {
+    const path = 'admin/calendar', cal = await api('GET', path);
+    const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    const checks = days.map((_, i) => h('input', { type: 'checkbox', checked: cal.days.includes(i + 1) }));
+    const start = input(cal.start.slice(0, 5), { type: 'time' }), end = input(cal.end.slice(0, 5), { type: 'time' });
+    const holidays = h('textarea', { rows: 6, placeholder: '2026-12-25', value: cal.holidays.join('\n') });
+    const save = async () => {
+      const selected = checks.flatMap((c, i) => c.checked ? [i + 1] : []);
+      if (!selected.length) return toast('Choose at least one working day', true);
+      if (!start.value || !end.value || start.value >= end.value) return toast('Close after opening on the same day', true);
+      await api('PUT', path, { days: selected, start: start.value + ':00', end: end.value + ':00', holidays: holidays.value.split(/\s+/).filter(Boolean) });
+      toast('Business calendar saved');
+      await reload();
+    };
+    return [head('Business calendar', 'Default calendar for this environment. All times are GMT.'),
+      h('section', { class: 'block' }, h('h2', {}, 'Working days'),
+        h('div', { class: 'row' }, days.map((day, i) => h('label', { class: 'one' }, checks[i], day))),
+        h('div', { class: 'row' }, field('Opening time', start), field('Closing time', end)),
+        field('Holidays', holidays, 'Enter one date per line in YYYY-MM-DD format.'),
+        h('div', { class: 'btn-row' }, btn('Cancel', reload), btn('Save calendar', save, 'primary')))];
   },
   async plugins() {
     const d = await api('GET', 'admin/plugins'), kinds = { function: 'Function', step: 'Smart service' };
@@ -141,7 +167,7 @@ const V = {
   },
   async keys() {
     const l = await api('GET', 'admin/keys');
-    return [head('API keys', 'For deployment pipelines and Web API callers. A key can do whatever its user can. Deployments need an administrator.', btn('New key', () => { const n = input(), u = input(); dialog('New API key', [field('Name', n, 'What will use it'), field('Acts as user', u)], [['Create', async () => { const r = await api('POST', 'admin/keys', { name: n.value, username: u.value }); secret('API key', 'Copy it now. It isn’t shown again.', r.key); reload(); }, 'primary']]); }, 'primary')), table(['Name', 'User', 'Created', 'Last used', ''], l.map(k => [k.name, k.username, ago(k.createdAt), ago(k.lastUsed), btn('Revoke', async () => { if (await confirmBox(`Revoke ${k.name}?`, 'Anything using this key stops working at once.', 'Revoke')) { await api('DELETE', 'admin/keys/' + k.id); reload(); } }, 'small danger')]), 'No keys yet.')];
+    return [head('API keys', 'For deployment pipelines and Web API callers. A key can do whatever its user can. Deployments need an administrator.', btn('New key', () => { const n = input(), u = input(), days = input('', { type: 'number', min: 1, max: 36500 }); dialog('New API key', [field('Name', n, 'What will use it'), field('Acts as user', u), field('Expires after (days)', days, 'Leave empty for no expiry')], [['Create', async () => { if (!days.reportValidity()) return false; const r = await api('POST', 'admin/keys', { name: n.value, username: u.value, days: days.value ? days.valueAsNumber : null }); secret('API key', 'Copy it now. It isn’t shown again.', r.key); reload(); }, 'primary']]); }, 'primary')), table(['Name', 'User', 'Created', 'Last used', 'Expires', ''], l.map(k => [k.name, k.username, ago(k.createdAt), ago(k.lastUsed), k.expires ? new Date(k.expires).toLocaleString() : 'Never', btn('Revoke', async () => { if (await confirmBox(`Revoke ${k.name}?`, 'Anything using this key stops working at once.', 'Revoke')) { await api('DELETE', 'admin/keys/' + k.id); reload(); } }, 'small danger')]), 'No keys yet.')];
   },
   async processes(id) {
     if (id) { const d = await api('GET', 'admin/processes/' + id); return [head(d.name, `Process ${id}, ${d.status}`), h('h2', {}, 'Steps so far'), table(['Step', 'Result'], (d.state.log || []).map(x => [String(x[2]).split(':')[0], x[1] === 'error' ? h('span', { class: 'down' }, String(x[2])) : x[1]])), h('section', { class: 'block' }, h('h2', {}, 'Variables'), h('pre', { class: 'out' }, JSON.stringify(d.variables, null, 2)))]; }

@@ -20,7 +20,7 @@ pub enum Closure {
 
 /// Where a save lands: a variable and a path inside it.
 #[derive(Debug, Clone)]
-pub struct Target { pub scope: String, pub name: String, pub path: Vec<Value> }
+pub struct Target { pub scope: String, pub name: String, pub path: Vec<Value>, /** The record type the variable was declared as, when known: a save into a field of an empty one makes a record of that type */ pub ty: Option<Arc<str>> }
 
 #[derive(Debug, Clone)]
 pub struct Binding {
@@ -107,6 +107,7 @@ pub struct QueryResult { pub rows: Vec<Value>, pub total: i64, pub start: i64, p
 
 /// Everything the engine needs from the platform around it.
 pub trait Host {
+    fn calendar(&self) -> Result<Arc<crate::calendar::Calendar>> { Ok(Arc::new(Default::default())) }
     fn rule_by_id(&self, _id: &str) -> Option<Arc<RuleDef>> { None }
     fn rule_by_name(&self, _name: &str) -> Option<Arc<RuleDef>> { None }
     /// A record type's user filters, or only those named: each {id, label, multiple, options: [{id, label, filter}]}.
@@ -409,7 +410,10 @@ impl<'h> Ctx<'h> {
         for (i, a) in args.iter().enumerate() {
             let pname = match &a.name { Some(n) => crate::parser::split_name(n).1, None => r.params.get(i).map(|p| p.0.clone()).ok_or_else(|| ExprError::new(format!("{} takes {} inputs, but more were given", r.name, r.params.len())))? };
             let Some((pname, ty)) = r.params.iter().find(|p| p.0.eq_ignore_ascii_case(&pname)) else { return Err(ExprError::at(format!("{} has no input named {pname}", r.name), a.value.span)) };
-            let target = self.target_of(&a.value, env).unwrap_or(None);
+            let target = self.target_of(&a.value, env).unwrap_or(None).map(|mut t| {
+                if t.path.is_empty() && t.ty.is_none() { t.ty = ty.strip_prefix("{urn:com:appian:recordtype:datatype}").filter(|id| !id.ends_with("list")).map(Arc::from) }
+                t
+            });
             // A save list can't be evaluated as a value; keep it for later.
             let v = if is_save(&a.value) || ty.ends_with("Save?list") || ty.ends_with("}Save") { Value::Null } else { self.eval(&a.value, env)? };
             let v = if ty.is_empty() { v } else { v.cast(ty).unwrap_or(v) };
@@ -587,7 +591,7 @@ impl<'h> Ctx<'h> {
                 _ => value.map_or(Ok(Value::Null), |x| self.eval(x, &inner))?,
             };
             self.ui.borrow_mut().vars.entry(scope.clone()).or_default().insert(key.clone(), (v.clone(), hash));
-            inner.bind("local", &name, Binding { value: v, target: Some(Target { scope: scope.clone(), name: key, path: vec![] }), origin: None });
+            inner.bind("local", &name, Binding { value: v, target: Some(Target { scope: scope.clone(), name: key, path: vec![], ty: None }), origin: None });
         }
         self.eval(&body.value, &inner)
     }
@@ -954,6 +958,8 @@ impl<'h> Ctx<'h> {
         let new = {
             let ui = self.ui.borrow();
             let cur = ui.vars.get(&t.scope).and_then(|s| s.get(&t.name)).map_or(Value::Null, |x| x.0.clone());
+            // As in Appian, saving into a field of an empty record input makes a record of its type
+            let cur = match (&cur, &t.ty) { (Value::Null, Some(ty)) if !t.path.is_empty() => Value::Typed(ty.clone(), Arc::new(Fields::new())), _ => cur };
             set_path(&cur, &t.path, v)?
         };
         let mut ui = self.ui.borrow_mut();

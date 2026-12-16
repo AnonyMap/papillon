@@ -17,7 +17,7 @@ fn inputs(ctx: &Ctx, env: &Env, dom: &str, v: &Fields) {
         let key = k.to_lowercase();
         let cur = ctx.ui.borrow().vars.get(dom).and_then(|s| s.get(&key)).map(|x| x.0.clone()).unwrap_or_else(|| v.clone());
         ctx.ui.borrow_mut().vars.entry(dom.into()).or_default().insert(key.clone(), (cur.clone(), 1));
-        env.bind(dom, k, Binding { value: cur, target: Some(Target { scope: dom.into(), name: key, path: vec![] }), origin: None });
+        env.bind(dom, k, Binding { value: cur, target: Some(Target { scope: dom.into(), name: key, path: vec![], ty: None }), origin: None });
     }
 }
 fn saved(ctx: &Ctx, dom: &str, v: &Fields) -> Fields { v.keys().map(|k| (k.clone(), ctx.ui.borrow().vars.get(dom).and_then(|s| s.get(&k.to_lowercase())).map_or(Value::Null, |x| x.0.clone()))).collect() }
@@ -147,6 +147,41 @@ fn list_expr(o: &crate::store::Obj) -> String {
         return format!("{}({uf}{}", &t[..i], &t[i + 1..]);
     }
     auto_list(o)
+}
+/// Replay the list against one snapshot. Only the private copy of the paging state changes.
+pub fn export(h: &PHost, id: &str, screen_id: Option<String>) -> Result<crate::http::Resp> {
+    h.c.borrow_mut().batch_execute("set transaction isolation level repeatable read")?;
+    let rt = h.reg.get(id).filter(|o| o.kind == "recordType" && h.can(o) >= Level::Viewer).context("Record type unavailable")?;
+    let ctx = if let Some(key) = screen_id {
+        let r = h.c.borrow_mut().query_opt("select source,state from pp_ui where id=$1 and username=$2 and expires>now()", &[&key, &h.user.username])?.context("Reload this list")?;
+        let src: J = r.get(0);
+        let ctx = Ctx::with_state(h, UiState::from_json(&r.get(1)));
+        if src["kind"] != "page" || record_meta(h, &ctx, &src, &screen(h, &ctx, &src)?.env)?["type"] != id {
+            bail!("Reload this list")
+        }
+        ctx
+    } else { Ctx::new(h) };
+    let expr = list_expr(&rt);
+    let env = Env::root();
+    let mut grid = ctx.run(&expr, &env)?;
+    let scope = grid.field("#scope").context("Expected a record grid")?.to_text();
+    let mut csv = String::from("\u{feff}");
+    let mut start = 1;
+    loop {
+        if grid.field("startIndex").and_then(Value::int) != Some(start) {
+            ctx.ui.borrow_mut().vars.entry(scope.clone()).or_default().insert("start".into(), (Value::Int(start), 1));
+            grid = ctx.run(&expr, &env)?;
+        }
+        if grid.field("startIndex").and_then(Value::int) != Some(start) { bail!("Unable to page this list") }
+        let page = view(h, &grid);
+        let n = records::csv_page(&mut csv, &page, start == 1)?;
+        start += n;
+        let total = page["totalCount"].as_i64().context("Missing list count")?;
+        if total as u64 > h.app.cfg.int("export.max-rows") { bail!("This list has {total} rows, more than the {} an export may have (export.max-rows). Filter it first", h.app.cfg.int("export.max-rows")) }
+        if start > total { break }
+        if n == 0 { bail!("Incomplete record list") }
+    }
+    Ok(crate::http::Resp::bytes("text/csv; charset=utf-8", csv.into_bytes()).file(&format!("{}.csv", rt.name)))
 }
 fn has_filters(o: &crate::store::Obj) -> bool { o.data["filters"].as_array().is_some_and(|a| !a.is_empty()) }
 fn fields_of(o: &crate::store::Obj) -> Vec<(String, String, bool)> { o.data["fields"].as_array().into_iter().flatten().filter(|f| f["custom"] != true).map(|f| (s(f, "uuid").into(), if s(f, "label").is_empty() { s(f, "name").into() } else { s(f, "label").into() }, f["key"] == true)).collect() }
@@ -319,8 +354,8 @@ fn open_screen(h: &PHost, src: &J) -> Result<J> {
     let id = crate::auth::token();
     let mut src = src.clone();
     if let Some(task) = &scr.task { src["#taskVersion"] = json!(task.version); }
-    h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + interval '12 hours')", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json()])?;
-    Ok(json!({ "screen": id, "revision": 0, "title": scr.title, "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src) }))
+    h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + make_interval(hours => $5))", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json(), &(h.app.cfg.int("cleanup.screen-hours") as i32)])?;
+    Ok(json!({ "screen": id, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"shared":t.shared, "reassign":!t.shared || h.user.admin(), "return":t.can_return})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src) }))
 }
 /// Current variables of an interface being designed, leaving out those inside rules it calls.
 fn vars(h: &PHost, ctx: &Ctx, src: &J) -> J {

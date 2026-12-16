@@ -254,7 +254,7 @@ impl<'a> Engine<'a> {
         // Targets can be a variable, a field (pv!order.total) or an index (pv!order[field])
         let env = Env::root();
         for p in &self.model.pvs {
-            let t = Target { scope: "pv".into(), name: p.name.clone(), path: vec![] };
+            let t = Target { scope: "pv".into(), name: p.name.clone(), path: vec![], ty: None };
             env.bind("pv", &p.name, Binding { value: pvs.get(&p.name).cloned().unwrap_or(Value::Null), target: Some(t), origin: None });
         }
         let t = Ctx::new(self.host).target_of(&papillon_expr::parse(target)?, &env)?;

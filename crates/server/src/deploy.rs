@@ -83,7 +83,14 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
         if bad.contains(&o.uuid) { log.push(format!("FAILED   {:<16} {}: the name is already used by another object", o.kind, o.name)); continue }
         let settings = ic.entries.keys().any(|(_, u)| *u == o.uuid);
         // The override row, not the text, tells us about an earlier customized import
-        let same = reg.get(&o.uuid).is_some_and(|x| x.xml == o.xml || (!o.version.is_empty() && x.pkg_version == o.version && x.version == 1));
+        let mut same = reg.get(&o.uuid).is_some_and(|x| x.xml == o.xml || (!o.version.is_empty() && x.pkg_version == o.version && x.version == 1));
+        if same && o.kind == "document" {
+            let dir = format!("content/{}/", o.uuid);
+            if let Some((path, bytes)) = p.files.iter().find(|(k, _)| k.starts_with(&dir)) {
+                let ext = path.rsplit_once('.').map_or("", |x| x.1);
+                same = c.query_opt("select 1 from pp_document where id=$1 and ext=$2 and bytes=$3", &[&o.uuid, &ext, bytes])?.is_some();
+            }
+        }
         if same && !settings && !ic.force_update() { skipped += 1; log.push(format!("SKIPPED  {:<16} {}: no changes", o.kind, o.name)); continue }
         if !go { ok += 1; continue }
         c.batch_execute("savepoint o")?;
@@ -129,7 +136,7 @@ fn import_one(app: &App, c: &mut Conn, o: &Object, ic: &icf::Icf, p: &Package, u
         let dir = format!("content/{}/", o.uuid);
         if let Some((path, b)) = p.files.iter().find(|(k, _)| k.starts_with(&dir)) {
             let ext = path.rsplit_once('.').map_or("", |x| x.1);
-            c.execute("insert into pp_document(id,name,ext,size,folder,bytes,created_by) values ($1,$2,$3,$4,$5,$6,$7) on conflict (id) do update set name=$2,ext=$3,size=$4,folder=$5,bytes=$6", &[&o.uuid, &o.name, &ext, &(b.len() as i64), &o.parent, b, &user])?;
+            crate::documents::import(c, &o, ext, b, user)?;
         } else { notes.push("its file isn't in the package".into()) }
     }
     store::save(&mut **c, &o, user, None)?;

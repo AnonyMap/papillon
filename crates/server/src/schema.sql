@@ -31,8 +31,7 @@ create or replace view pp_rule_member as
   select distinct g.grp, u.username as member
   from pp_group_rules g cross join lateral jsonb_array_elements(g.rules) r cross join pp_user u
   where u.active and lower(r->>'value') = lower(trim(case r->>'field'
-    when 'department' then u.department when 'email' then u.email when 'username' then u.username
-    when 'firstName' then u.first_name when 'lastName' then u.last_name when 'supervisor' then u.supervisor end));
+    when 'department' then u.department when 'username' then u.username when 'supervisor' then u.supervisor end));
 create or replace view pp_members as
   select grp, member, is_group from pp_group_member
   union select grp, member, false from pp_rule_member;
@@ -44,14 +43,19 @@ create table if not exists pp_auth_state (hash text primary key, idp text not nu
 create table if not exists pp_login (username text not null, ip text not null, ok boolean not null, at timestamptz not null default now());
 create index if not exists pp_login_at on pp_login(at);
 create table if not exists pp_api_key (id text primary key, name text not null, hash text not null unique, username text not null references pp_user on delete cascade, created_at timestamptz not null default now(), last_used timestamptz);
+alter table pp_api_key add column if not exists expires timestamptz;
 
 create table if not exists pp_document (id text primary key, name text not null, ext text not null default '', size bigint not null, folder text, bytes bytea not null, created_by text not null, created_at timestamptz not null default now());
 
 create table if not exists pp_process (id bigserial primary key, model text not null, model_version int not null, name text not null, status text not null, pvs jsonb not null, state jsonb not null,
   initiator text not null, parent bigint, parent_token bigint, started_at timestamptz not null default now(), ended_at timestamptz);
 create index if not exists pp_process_status on pp_process(status);
+create index if not exists pp_process_ended on pp_process(ended_at) where status in ('completed','cancelled');
+create index if not exists pp_process_running_model on pp_process(model,model_version) where status in ('active','paused');
+create index if not exists pp_object_version_at on pp_object_version(at);
 create table if not exists pp_task (id bigserial primary key, process bigint not null references pp_process on delete cascade, token bigint not null, node bigint not null, name text not null, status text not null default 'assigned',
   owner text, inputs jsonb not null, created_at timestamptz not null default now(), completed_at timestamptz);
+create index if not exists pp_task_process on pp_task(process);
 create table if not exists pp_task_assignee (task bigint not null references pp_task on delete cascade, kind text not null, id text not null, primary key (task, kind, id));
 
 create table if not exists pp_job (id bigserial primary key, kind text not null, payload jsonb not null, run_at timestamptz not null, attempts int not null default 0, error text);
@@ -84,6 +88,13 @@ create table if not exists pp_scim_token (hash text primary key, name text not n
 create table if not exists pp_presence (uuid text not null, username text not null, editing boolean not null default false, seen timestamptz not null default now(), primary key (uuid, username));
 -- Who made a tag: only they and administrators change it
 alter table pp_tag add column if not exists created_by text;
+alter table pp_document add column if not exists version int not null default 1;
+alter table pp_document add column if not exists version_by text, add column if not exists version_at timestamptz;
+create table if not exists pp_document_version (id text references pp_document on delete cascade, version int, name text not null, ext text not null,
+  size bigint not null, bytes bytea not null, by text not null, at timestamptz not null, primary key(id,version));
+alter table pp_user add column if not exists task_email boolean not null default true;
+alter table pp_task add column if not exists notify boolean not null default true;
+alter table pp_task add column if not exists return_groups text[] not null default '{}';
 alter table pp_task add column if not exists deadline timestamptz;
 -- News: entries that processes post to feeds, and people's comments on them
 create table if not exists pp_feed_entry (id bigserial primary key, feed text not null, author text not null, message text not null, viewers jsonb, tags jsonb not null default '[]', process bigint, at timestamptz not null default now());

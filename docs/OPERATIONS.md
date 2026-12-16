@@ -6,6 +6,8 @@ Set `upload.max-mb` to 1–1023 MiB (default 75). The server reserves another Mi
 
 Multipart requests accept up to 128 fields, including files. All field contents together must fit `upload.max-mb`; multipart framing can use the extra MiB. Exceeding either limit returns HTTP 413.
 
+Record lists export to CSV up to `export.max-rows` rows (default 100000); a longer list must be filtered first.
+
 ## Package import limits
 
 Each server process accepts two simultaneous background imports or inspections combined. Further submissions return HTTP 429; retry after a job finishes. This limit does not cover exports or local CLI jobs.
@@ -77,11 +79,19 @@ Papillon keeps its own passwords, and can also use identity providers. [SSO.md](
 
 For each provider you choose how claims or attributes map to usernames, names and email, whether to create accounts the first time someone signs in, and which groups it keeps in step with what it says about each person. Groups match by name. Groups it doesn't manage are never changed.
 
-**Membership rules.** Set Department under Users, then open Groups and choose Rules. An active person joins when any rule matches their profile exactly, ignoring case and outer spaces. Enter a username for Supervisor. Rules apply to existing and new accounts, including nested group access, on the next request. They stay in this environment. Removing a rule leaves direct assignments intact. A rule on an authentication group also changes who must use that provider.
+**Sign-in** shows up to 100 recent attempts, newest first. Successful sign-in, unlock and password reset clear that username’s failed attempts. Entries age out after 90 days.
+
+**Sign out of other devices** in the account menu ends all other Papillon sessions for that user. API keys and sessions at identity providers are unaffected.
+
+On **Users**, choose **Unlock** to clear a locked account’s failed attempts. Its password, active sessions and enabled status stay the same.
+
+**Membership rules.** Set Department under Users, then open Groups and choose Rules. An active person joins when any rule matches their profile exactly, ignoring case and outer spaces. Rules use only Department, Username and Supervisor, which only administrators set: names and email can come from an identity provider, where people may be able to change them. Rule members don’t count for an identity provider’s sign-in group, and SCIM sees only members added directly. Enter a username for Supervisor. Rules apply to existing and new accounts, including nested group access, on the next request. They stay in this environment. Removing a rule leaves direct assignments intact. A rule on an authentication group also changes who must use that provider.
 
 **Authentication groups.** Members of a provider's authentication group can only sign in through that provider. Without one, a provider vouches for anyone whose username matches, including administrators. Set one for each provider, and keep one administrator outside them all. That administrator can always sign in with a password at `/suite/?signin=native`, even with `login.passwords=false`.
 
-The rules for Papillon's own passwords are settings: `password.min-length`, `login.max-failures`, `login.lockout-minutes`, `session.idle-minutes` (and `session.admin-idle-minutes`) and `session.hours`. Directories and providers apply their own password rules. `tests/sso.py` runs all of this against Keycloak and OpenLDAP.
+New local passwords must avoid the username and a list of common passwords. Both checks ignore case. Existing passwords continue to work.
+
+The rules for Papillon's own passwords are settings: `password.min-length`, `login.max-failures`, `login.lockout-minutes`, `session.idle-minutes` (and `session.admin-idle-minutes`) and `session.hours`. The browser warns five minutes before the idle limit, or halfway through limits of five minutes or less. **Stay signed in** renews activity without extending the limit in hours. Directories and providers apply their own password rules. `tests/sso.py` runs all of this against Keycloak and OpenLDAP.
 
 ## Portals
 
@@ -113,9 +123,23 @@ Current steps must retain their IDs, UUIDs and types. Waiting settings, open tas
 | `/health/ready` | Send traffic only while this returns 200. It returns 503 while stopping or without a database |
 | `/metrics` | Prometheus format |
 
+Import [the Grafana dashboard](../deploy/grafana-dashboard.json) and select a Prometheus data source and scrape job. Use one job per Papillon cluster and scrape each node directly. Request and log error rates add up across nodes. Mean request time divides total request time by request count. Processes, jobs and nodes already count the whole cluster, so the dashboard takes the largest reported count in each state.
+
 Logs are in `logs/`: `server.log`, `audit.csv` (sign-ins and administrative actions) and `deployments.csv`. `papillon logs audit -f` follows one. Alert on processes stopped by an error: they wait for someone to press **Try again** in the admin console.
 
 `papillon_nodes` counts nodes as `up`, `stopped` or `down`. Alert on `down`: a node stopped answering without shutting down. A node that shuts down cleanly leaves the list, unless `topology.xml` names it, so it shows as stopped. Nodes that stop answering leave after `node.forget-hours` (24), unless `topology.xml` names them. That keeps Kubernetes, which names every new pod differently, from filling the list.
+
+## Automatic clean-up
+
+Engine nodes run cleanup at startup and about every ten minutes. Use the same settings on all nodes. Back up before shortening retention. Deleted history cannot be restored from Designer.
+
+| Setting | Default | What it controls |
+|---|---|---|
+| `cleanup.process-days` | 0 (keep indefinitely) | Days after completion or cancellation. Removing a process removes its tasks and assignments and can affect reports and access to attachments. |
+| `cleanup.version-days` | 0 (keep indefinitely) | Days since an object XML version was archived. Active and paused processes keep their model versions. Current objects and document files are unaffected. |
+| `cleanup.screen-hours` | 12 | Lifetime of a newly opened screen, in hours. Existing screens keep their original expiry. Reload an expired screen to continue. |
+
+Use whole numbers up to 365000. Screen lifetime must be at least one hour. Each pass removes up to 1000 eligible processes and 1000 archived versions per engine, plus expired screens.
 
 ## Plug-ins
 
@@ -143,11 +167,13 @@ These use `pg_dump` and `pg_restore`, which must match the server's major versio
 ## Deploy applications
 
 ```
-papillon key add pipeline --user admin
+papillon key add pipeline --user admin --days 90
 papillon deploy inspect app.zip --customization prod.properties
 papillon deploy import  app.zip --customization prod.properties
 papillon deploy export  <application UUID> -o app.zip
 ```
+
+Use `--days` or **Expires after (days)** in **API keys** to set a lifetime of 1 to 36500 days. Existing keys and keys created without a lifetime remain valid until revoked. `papillon key list` shows expiry times.
 
 The same API is at `/suite/deployment-management/v2`, with the addresses, headers and fields that Appian documents, so a pipeline written for it needs only a new address and key. `v1` and `v3` addresses also answer.
 
@@ -162,6 +188,16 @@ Each object imports or fails on its own. Unchanged objects are skipped. Group me
 | Emails don't arrive | Admin console > Email. Without `smtp.host` they are held |
 | Someone is locked out | `papillon user reset <name>` |
 | Nobody can sign in as administrator | `papillon user add <name> --role admin` on any node |
+
+## Business calendar
+
+Use Admin console > Business calendar to choose working weekdays, one opening and closing time in GMT, and holidays by date. The initial schedule is Monday through Friday from 09:00 to 17:00. Save applies to new requests on every node. The calendar lives in the database and stays local to the environment.
+
+## Task emails
+
+New user input steps default to emailing each active assignee with an address, including members of nested groups. Existing steps keep their saved checkbox. Accepting a task sends no mail. Reassignments and returns use the new assignment. Set `server.url` to the public base URL for absolute task links.
+
+People can opt out under Your account > Task emails. Set `tasks.email=false` on every node to disable assignment notifications for the environment. Explicit Send Email steps and escalation messages still run.
 
 ## Environment branding
 

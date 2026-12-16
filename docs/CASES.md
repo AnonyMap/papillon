@@ -1,10 +1,48 @@
 # Case management
 
-**Available now: categories, case types and field definitions.** Start a fresh `./demo.sh`, sign in as `admin` and open [Case Management](http://localhost:8080/suite/sites/cases) for three read-only lists. Manager group and default team refer to packaged groups. Membership and case permissions are future work.
+Case Management is a Papillon application made only of ordinary objects: twelve record types, rules, interfaces, fifteen process models and three sites. Managers change how cases run by editing records in a site, never by opening Designer. It moves to another Papillon (or, untested, to Appian) as one package: `examples/case-management.zip`, built by `tools/build_cases.py`.
 
-On another Papillon server, run `papillon deploy import examples/case-management.zip`. Import creates the constraints without sample data. Optionally run `examples/case-management.sql` once against the same PostgreSQL database with empty CM tables. It looks up the groups by name and stores their UUIDs. Papillon exports retain the [constraint declarations](COMPATIBILITY.md#deliberate-differences); don't assume Appian applies them.
+## Try it
 
-Repair and Room booking share Building; only Repair has Fault. Account access belongs to another category. Contact number applies to all three. To build a fresh package from source, run `CASES_OUT=target/new-cases.zip tests/all.sh quick` with an unused output path.
+Start `./demo.sh` and sign in with password `papillon-demo`:
+
+| Who | Is | Opens |
+|---|---|---|
+| rita | a requester | [Requests](http://localhost:8080/suite/sites/requests): New Request, and My Requests to follow hers |
+| nate | a case worker on the North team | [Case Workspace](http://localhost:8080/suite/sites/cases): My Cases, Team Cases, All Cases, New Case |
+| wendy | a case worker on the Maintenance team | the same workspace, with her team's cases |
+| maria | a case manager for Buildings | [Case Control Panel](http://localhost:8080/suite/sites/case-setup): categories, case types, fields and task blocks |
+
+A walk through it:
+
+1. **rita** opens a Repair in North Hall. The questions come from three places: *Contact number* is asked of every case, *Building* of every case in Buildings, and *Fault* only of repairs.
+2. The routing rule on Repair sends North Hall cases to the North team, so **nate** sees it under Team Cases, unclaimed; wendy doesn't see it at all. Its first task, *Check the details*, is in nate's tasks.
+3. nate claims it, confirms the details, chooses who fixes it and attaches a photo. Each task is one step of the Repair workflow: the blocks *Triage*, *Fix it* and *Tell them*. The last one emails rita, and the case closes.
+4. The case page shows the next task and its due date, with tabs for tasks, notes, documents and history. rita sees her case, the notes shared with her, and nothing the team kept to itself.
+5. **maria** adds a case type in the control panel, puts task blocks in order and adds routing rules. The next case of that type follows the new workflow; cases already open keep the one they started with.
+
+## How it's built
+
+| Part | Objects |
+|---|---|
+| Setup | `CM Category`, `CM Case Type`, `CM Field`, `CM Block` (task block), `CM Step` (a task in a block), `CM Placement` (a block's place in a type's workflow), `CM Routing Rule` |
+| Cases | `CM Case`, `CM Value` (one answer), `CM Task` (one task, copied from the workflow when the case opened), `CM Note` (notes and documents), `CM Event` (history) |
+| Opening | `CM New Case` shows the form and calls `CM Create Case`, which numbers the case, saves its answers, picks the team with `CM_route`, copies its tasks with `CM_plan`, and starts `CM Run Case` |
+| Running | `CM Run Case` takes the next task, works out its due date with `CM_dueOn`, and calls the process for its kind: `CM Task Confirm`, `CM Task Decision`, `CM Task Upload`, `CM Task Open Case` or `CM Task Email`. When nothing is left it closes the case |
+| Case actions | `CM Claim Case`, `CM Add Note`, `CM Cancel Case`, offered on the case page to the people allowed |
+| Setup actions | `CM Save Category`, `CM Save Case Type`, `CM Save Field`, `CM Save Task Block`, each checking again who is asking before it saves |
+
+**Who sees what.** Groups under `CM Everyone`: `CM Administrators`, `CM Managers` (one group per set of categories, such as `CM Facilities`), `CM Workers` (one group per team) and `CM Requesters`. Record-level security on cases and everything belonging to them lets workers see their teams' cases and the ones they own, requesters the ones they opened or that are for them, and only shared notes. Managers set up only categories their group owns, and only administrators change fields every case shares. Being a manager doesn't open any case.
+
+**Service levels.** A step can allow a number of days. The task is due that many days after it starts, counting only working days of the business calendar (Admin console > Business calendar: weekdays, hours and holidays) when the case type says so. Overdue tasks show in red in the workspace and on the case, and at the due time the team is emailed.
+
+**Tasks that depend on a decision.** A step can say *Only when*, such as `Choose who fixes it = A contractor`. When the case gets there, the step runs only if that earlier decision had that answer; otherwise it's marked Skipped and the case moves on. In the sample, *Get a contractor quote* runs only when a contractor does the repair.
+
+**Routing rules** compare one answer with a value (is, is not, contains, is more than, is less than). They're records the control panel edits, worked out by the rule `CM_route`, rather than a decision object, so managers change them without Designer.
+
+On another Papillon server, run `papillon deploy import examples/case-management.zip`, then optionally `examples/case-management.sql` once against the same database for the sample setup. The SQL looks groups up by name. Import creates the tables' constraints (Papillon exports keep the [constraint declarations](COMPATIBILITY.md#deliberate-differences); don't assume Appian applies them). To rebuild the package, run `CASES_OUT=target/new-cases.zip tests/all.sh quick` with an unused output path.
+
+**Not yet:** cases from email, branching beyond "only when", and a dashboard for managers.
 
 ## Application plan
 

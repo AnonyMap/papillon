@@ -69,7 +69,7 @@ pub fn password(c: &mut Conn, name: &str, pw: &str) -> Result<Pass> {
 }
 /// The provider someone signs in with: the first whose authentication group has them, or the one that made their account.
 fn owner<'a>(c: &mut Conn, idps: &'a [Idp], username: &str, made_by: Option<&str>) -> Result<Option<&'a Idp>> {
-    for i in idps { if let Some(g) = i.auth_group() { if c.query_opt("select 1 from pp_members where grp=$1 and lower(member)=lower($2) and not is_group", &[&g, &username])?.is_some() { return Ok(Some(i)) } } }
+    for i in idps { if let Some(g) = i.auth_group() { if c.query_opt("select 1 from pp_group_member where grp=$1 and lower(member)=lower($2) and not is_group", &[&g, &username])?.is_some() { return Ok(Some(i)) } } }
     Ok(made_by.and_then(|m| idps.iter().find(|i| i.id == m)))
 }
 
@@ -90,7 +90,7 @@ pub fn sync(c: &mut Conn, i: &Idp, p: &Person, may_create: bool) -> Result<User>
             let (mine, password) = (r.get::<_, Option<String>>(2).as_deref() == Some(i.id.as_str()), r.get::<_, bool>(3));
             if i.auth_group().is_none() && !mine && password { bail!("{name} signs in with a password. An administrator can let it use {} by putting it in the provider's sign-in group", i.name) }
             if !mine && i.auth_group().is_none() { c.execute("update pp_user set idp=$2 where username=$1 and idp is null", &[&name, &i.id])?; }
-            if let Some(g) = i.auth_group() { if c.query_opt("select 1 from pp_members where grp=$1 and lower(member)=lower($2) and not is_group", &[&g, &name])?.is_none() { bail!("{name} isn't allowed to sign in with {}. Ask an administrator", i.name) } }
+            if let Some(g) = i.auth_group() { if c.query_opt("select 1 from pp_group_member where grp=$1 and lower(member)=lower($2) and not is_group", &[&g, &name])?.is_none() { bail!("{name} isn't allowed to sign in with {}. Ask an administrator", i.name) } }
             c.execute("update pp_user set first_name=coalesce(nullif($2,''),first_name), last_name=coalesce(nullif($3,''),last_name), email=coalesce(nullif($4,''),email) where username=$1", &[&name, &p.first, &p.last, &p.email])?;
         }
         None => {

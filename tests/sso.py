@@ -88,10 +88,10 @@ def main():
     r = cli("configure", "--unattended", *[x for k, v in sets.items() for x in ("--set", f"{k}={v}")]); assert r.returncode == 0, r.stderr
     r = cli("start"); assert r.returncode == 0, r.stdout + r.stderr
     r = cli("user", "add", "admin", "--role", "admin", "--password-stdin", stdin="short pw 1\n"); check("password.min-length applies", r.returncode != 0 and "12" in r.stderr, r.stderr)
-    cli("user", "add", "admin", "--role", "admin", "--password-stdin", stdin="long enough admin pw\n")
+    cli("user", "add", "admin", "--role", "admin", "--password-stdin", stdin="long enough console pw\n")
     key = re.search(r"\S{30,}", cli("key", "add", "sso", "--user", "admin").stdout)[0]
     r = sp.run([BIN, "deploy", "import", ROOT / "examples/equipment-requests.zip", "--name", "EQ"], env={**env, "PAPILLON_API_KEY": key, "PAPILLON_URL": f"http://127.0.0.1:{pp}"}, capture_output=True, text=True); assert "COMPLETED" in r.stdout, r.stdout + r.stderr
-    app = Papillon(f"http://127.0.0.1:{pp}"); app.login("admin", "long enough admin pw")
+    app = Papillon(f"http://127.0.0.1:{pp}"); app.login("admin", "long enough console pw")
     gl = app("GET", "/suite/api/admin/groups"); assert isinstance(gl[1], list), gl
     groups = {g["name"]: g["uuid"] for g in gl[1]}
     ldif = """dn: ou=people,dc=example,dc=org\nobjectClass: organizationalUnit\nou: people\n\ndn: uid=lee,ou=people,dc=example,dc=org\nobjectClass: inetOrgPerson\nuid: lee\ncn: Lee Park\ngivenName: Lee\nsn: Park\nmail: lee@example.org\ndepartmentNumber: EQ Users\nuserPassword: lee directory pw\n"""
@@ -100,9 +100,10 @@ def main():
 
     section("Papillon's own passwords")
     for _ in range(3): Papillon(app.url).login("admin", "wrong password here")
-    c, b = Papillon(app.url).login("admin", "long enough admin pw"); check("login.max-failures locks an account", c == 429 and "15 minutes" in b, (c, b))
-    run("exec", TAG + "-db", "psql", "-U", "papillon", "-c", "delete from pp_login")
-    idle = Papillon(app.url); idle.login("admin", "long enough admin pw")
+    c, b = Papillon(app.url).login("admin", "long enough console pw"); check("login.max-failures locks an account", c == 429 and "15 minutes" in b, (c, b))
+    check("an administrator unlocks the account", app("POST", "/suite/api/admin/users/admin/unlock", {})[0] == 200)
+    idle = Papillon(app.url)
+    check("the same password works again", idle.login("admin", "long enough console pw")[0] == 200)
     run("exec", TAG + "-db", "psql", "-U", "papillon", "-c", "update pp_session set seen = now() - interval '2 hours' where hash in (select hash from pp_session order by expires desc limit 1)")
     check("an idle session ends", idle("GET", "/suite/api/me")[0] == 401)
 

@@ -28,6 +28,25 @@ fn fails(s: &str, part: &str) { let e = Ctx::new(&NullHost).run(s, &Env::root())
     is("networkdays(date(2026,12,14),date(2026,12,18))", "5"); is("workday(date(2026,12,18),1)", "12/21/2026"); is("weekday(date(2026,12,14))", "2"); is("eomonth(date(2024,2,5),0)", "2/29/2024");
     is("tointeger(todecimal(date(2035,1,2)))", "1");
 }
+#[test] fn calendar() {
+    is("calisworkday(date(2026,12,19))", "No");
+    is("calworkdays(date(2026,12,18),date(2026,12,21))", "2");
+    is("calworkdays(date(2026,12,21),date(2026,12,14))", "-6");
+    is("caladddays(start_datetime: date(2026,12,21), number: -1)", "12/18/2026");
+    is("caladddays(datetime(2026,12,18,12),1)", "12/21/2026 12:00 PM GMT");
+    is("caladddays(datetime(2026,12,19,12),1)", "12/22/2026 9:00 AM GMT");
+    is("caladddays(datetime(2026,12,19,12),0)", "12/21/2026 9:00 AM GMT");
+    is("caladddays(datetime(2026,12,18,18),1)", "12/22/2026 9:00 AM GMT");
+    is("calisworktime(datetime(2026,12,18,9))", "Yes");
+    is("calisworktime(datetime(2026,12,18,17))", "No");
+    is("caladdhours(datetime(2026,12,18,16,30),1)", "12/21/2026 9:30 AM GMT");
+    is("caladdhours(datetime(2026,12,21,9),-8)", "12/18/2026 9:00 AM GMT");
+    is("caladdhours(datetime(2026,12,19,9),8)", "12/21/2026 5:00 PM GMT");
+    is("calworkhours(datetime(2026,12,18,16,30),datetime(2026,12,21,9,30))", "1");
+    is("calworkhours(datetime(2026,12,21,11),datetime(2026,12,18,16))", "-3");
+    fails("caladddays(today(), 1000000000)", "range");
+    fails("calisworkday(today(), \"missing\")", "Default");
+}
 #[test] fn logic_and_null() {
     is("if(null,1,2)", "2"); is("and(true,{true,false})", "No"); is("or(false,1=1)", "Yes"); is("null=\"\"", "Yes"); is("a!defaultValue(null,\"x\")", "x");
     is("a!match(value: 5, equals: 4, then: \"a\", whenTrue: fv!value>4, then: \"b\", default: \"c\")", "b"); is("if({true,false},\"y\",\"n\")", "y; n"); is("choose(2,\"a\",\"b\")", "b");
@@ -155,4 +174,22 @@ fn translation_strings() {
                 r#"a!translationText(translationSet: "Messages", key: "hello")"#] {
         assert_eq!(ctx.run(src, &Env::root()).unwrap().to_text(), "Bonjour");
     }
+}
+
+#[test]
+fn saving_into_a_field_of_an_empty_record_input_makes_that_record() {
+    struct Form;
+    impl Host for Form {
+        fn rule_by_id(&self, id: &str) -> Option<std::sync::Arc<eval::RuleDef>> { self.rule_by_name(if id == "f" { "F" } else { id }) }
+        fn rule_by_name(&self, name: &str) -> Option<std::sync::Arc<eval::RuleDef>> {
+            (name == "F").then(|| std::sync::Arc::new(eval::RuleDef { uuid: "f".into(), name: "F".into(), kind: "interface".into(),
+                params: vec![("r".into(), "{urn:com:appian:recordtype:datatype}rt1".into())],
+                body: eval::Body::Expr(parse("{a!textField(label: \"Name\", value: ri!r.name, saveInto: ri!r.name), a!textField(label: \"Id\", value: ri!r.id)}").unwrap()) }))
+        }
+    }
+    let c = Ctx::new(&Form); let env = Env::root();
+    // ri!r.id would fail on a plain map without an id, as it did before
+    let v = act(&c, "a!localVariables(local!r, rule!F(r: local!r))", &env, "Name", Value::text("Ann"));
+    assert_eq!(find(&v, "Name").unwrap().field("value").unwrap().to_text(), "Ann");
+    assert!(find(&v, "Id").unwrap().field("value").is_none_or(|x| x.is_null()));
 }

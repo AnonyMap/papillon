@@ -57,7 +57,7 @@ def charts(g, url):
     assert dots.first.get_attribute("cx") == "60" and dots.last.get_attribute("cy") == "200"
     org = ui.locator('[data-t=orgChartField]')
     org.locator(".branch").last.get_by_role("button").click()
-    expect(org.locator('.branch-node[aria-current]')).to_have_count(2)
+    expect(org.locator('.branch-node[aria-current]')).to_have_count(1)
     tree = ui.locator('[data-t=hierarchyBrowserFieldTree]')
     tree.get_by_role("button", name="One").click()
     expect(tree.get_by_text("Leaf")).to_be_visible()

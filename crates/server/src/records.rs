@@ -17,6 +17,43 @@ pub struct Col { pub name: String, pub column: String, pub ty: String, pub key: 
 #[derive(Clone)]
 pub struct Table { pub id: String, pub name: String, pub cols: Vec<Col>, pub rt: Option<Obj> }
 
+// Export the same visible columns the grid renders, including link labels.
+fn cell(v: &J) -> String {
+    match v {
+        J::Null => String::new(),
+        J::String(s) => s.clone(),
+        J::Array(a) => a.iter().map(cell).collect::<Vec<_>>().join(", "),
+        J::Object(_) => ["links", "text", "value", "label", "contents", "items"].iter()
+            .find_map(|k| v.get(*k).map(cell)).unwrap_or_default(),
+        _ => v.to_string(),
+    }
+}
+fn csv_row<'a>(out: &mut String, fields: impl Iterator<Item=&'a J>) {
+    for (i, v) in fields.enumerate() {
+        if i > 0 { out.push(',') }
+        let s = cell(v);
+        out.push('"');
+        if !v.is_number() && s.trim_start().starts_with(['=', '+', '-', '@']) { out.push('\'') }
+        out.push_str(&s.replace('"', "\"\""));
+        out.push('"');
+    }
+    out.push_str("\r\n");
+}
+pub fn csv_page(out: &mut String, page: &J, first: bool) -> anyhow::Result<i64> {
+    use anyhow::Context;
+    let cols = page["columns"].as_array().context("Missing grid columns")?;
+    if first { csv_row(out, cols.iter().map(|c| &c["label"])); }
+    let rows = page["rows"]["cells"].as_array().context("Missing grid rows")?;
+    for row in rows { csv_row(out, (0..cols.len()).map(|i| &row["v"][i.to_string()])); }
+    Ok(rows.len() as i64)
+}
+#[test]
+fn spreadsheet_cells() {
+    let mut csv = String::new();
+    csv_row(&mut csv, serde_json::json!(["a,\"b\"\nc", " =1+1", -5, {"links":[{"label":"Open"}]}]).as_array().unwrap().iter());
+    assert_eq!(csv, "\"a,\"\"b\"\"\nc\",\"' =1+1\",\"-5\",\"Open\"\r\n");
+}
+
 pub fn short(t: &str) -> &str { t.rsplit('}').next().unwrap_or(t).trim_end_matches("?list") }
 fn pg(t: &str) -> &'static str {
     match short(t).to_lowercase().as_str() { "integer" | "int" | "long" => "bigint", "decimal" | "double" | "float" => "double precision", "boolean" => "boolean", "date" => "date", "datetime" | "timestamp" => "timestamp", "time" => "time", _ => "text" }

@@ -111,14 +111,49 @@ pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
     crate::store::audit(&mut **c, &h.user.username, "process-upgrade", &id.to_string(), &format!("Version {version} to {target}"))
 }
 
-pub struct Task { pub version: i32, pub id: i64, pub process: i64, pub token: i64, pub node: i64, pub name: String, pub inputs: Fields, pub model: std::sync::Arc<papillon_process::Model>, pub pvs: Fields, pub initiator: String }
+pub struct Task { pub version: i32, pub shared: bool, pub can_return: bool, pub id: i64, pub process: i64, pub token: i64, pub node: i64, pub name: String, pub inputs: Fields, pub model: std::sync::Arc<papillon_process::Model>, pub pvs: Fields, pub initiator: String }
 /// Opens a task if it is this person's to do.
 pub fn task(h: &PHost, id: i64) -> Result<Task> {
+    // Read assignees only after taking the same lock used by handoffs and completion.
+    h.c.borrow_mut().query_opt("select id from pp_task where id=$1 for update", &[&id])?;
     let groups: Vec<String> = h.user.groups.iter().cloned().collect();
-    let r = h.c.borrow_mut().query_opt("select t.process,t.token,t.node,t.name,t.inputs,t.status,p.model,p.model_version,p.pvs,p.initiator,t.owner from pp_task t join pp_process p on p.id=t.process where t.id=$1 and (exists(select 1 from pp_task_assignee a where a.task=t.id and ((a.kind='user' and lower(a.id)=lower($2)) or (a.kind='group' and a.id=any($3)))) or $4)", &[&id, &h.user.username, &groups, &h.user.admin()])?;
+    let r = h.c.borrow_mut().query_opt("select t.process,t.token,t.node,t.name,t.inputs,t.status,p.model,p.model_version,p.pvs,p.initiator,
+        (select count(*)>1 or coalesce(bool_or(kind='group'),false) from pp_task_assignee where task=t.id),
+        cardinality(t.return_groups)>0 from pp_task t join pp_process p on p.id=t.process where t.id=$1 and (exists(select 1 from pp_task_assignee a where a.task=t.id and ((a.kind='user' and lower(a.id)=lower($2)) or (a.kind='group' and a.id=any($3)))) or $4)", &[&id, &h.user.username, &groups, &h.user.admin()])?;
     let Some(r) = r else { bail!("This task doesn't exist or isn't assigned to you") };
     if !matches!(r.get::<_, String>(5).as_str(), "assigned" | "accepted") { return crate::http::deny(409, "This task is already finished") }
-    Ok(Task { version: r.get(7), id, process: r.get(0), token: r.get(1), node: r.get(2), name: r.get(3), inputs: fields(&r.get(4)), model: model(h, r.get(6), r.get(7))?, pvs: fields(&r.get(8)), initiator: r.get(9) })
+    Ok(Task { version: r.get(7), shared: r.get(10), can_return: r.get(11), id, process: r.get(0), token: r.get(1), node: r.get(2), name: r.get(3), inputs: fields(&r.get(4)), model: model(h, r.get(6), r.get(7))?, pvs: fields(&r.get(8)), initiator: r.get(9) })
+}
+pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
+    use crate::http::deny;
+    let t = task(h, id)?;
+    if action == "accept" {
+        if !t.shared { return deny(409, "This task already has an owner") }
+    } else if t.shared && !h.user.admin() {
+        return deny(403, "Accept the task before reassigning it")
+    }
+    let mut c = h.c.borrow_mut();
+    if action == "return" {
+        if !t.can_return { return deny(409, "This task has no group to return to") }
+        c.execute("delete from pp_task_assignee where task=$1", &[&id])?;
+        c.execute("insert into pp_task_assignee select id,'group',unnest(return_groups) from pp_task where id=$1", &[&id])?;
+        c.execute("update pp_task set owner=null,status='assigned',return_groups='{}' where id=$1", &[&id])?;
+    } else {
+        let who = if action == "accept" { &h.user.username } else { username.trim() };
+        let Some(row) = c.query_opt("select username from pp_user where active and lower(username)=lower($1)", &[&who])? else {
+            return deny(400, "Enter an active username")
+        };
+        let owner: String = row.get(0);
+        if t.shared {
+            c.execute("update pp_task set return_groups=array(select id from pp_task_assignee where task=$1 and kind='group') where id=$1", &[&id])?;
+        }
+        c.execute("delete from pp_task_assignee where task=$1", &[&id])?;
+        c.execute("insert into pp_task_assignee values ($1,'user',$2)", &[&id, &owner])?;
+        c.execute("update pp_task set owner=$2,status='accepted' where id=$1", &[&id, &owner])?;
+    }
+    drop(c);
+    if action != "accept" { h.assignment_mail(id, &t.name)?; }
+    Ok(())
 }
 pub fn complete(h: &PHost, t: &Task, ac: Fields) -> Result<()> {
     let version: i32 = h.c.borrow_mut().query_one("select model_version from pp_process where id=$1 for update", &[&t.process])?.get(0);
@@ -214,4 +249,27 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
     }
 }
 /// Housekeeping that every engine node may do.
-pub fn cleanup(c: &mut Conn) -> Result<()> { c.batch_execute("delete from pp_session where expires < now(); delete from pp_auth_state where expires < now(); delete from pp_ui where expires < now(); delete from pp_login where at < now() - interval '90 days';")?; Ok(()) }
+pub fn cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
+    c.batch_execute("delete from pp_session where expires < now(); delete from pp_auth_state where expires < now(); delete from pp_ui where expires < now(); delete from pp_login where at < now() - interval '90 days';")?;
+    // Bound each pass and let concurrent engines skip rows already being cleaned.
+    let processes = cfg.int("cleanup.process-days") as i32;
+    if processes > 0 {
+        // Repeat while full batches come back, for up to a minute, so a busy system catches up
+        let start = std::time::Instant::now();
+        while c.execute("delete from pp_process where id in (
+            select id from pp_process where status in ('completed','cancelled')
+            and ended_at < now() - make_interval(days => $1)
+            order by ended_at limit 1000 for update skip locked)", &[&processes])? == 1000 && start.elapsed().as_secs() < 60 {}
+    }
+    let versions = cfg.int("cleanup.version-days") as i32;
+    if versions > 0 {
+        // resume() and task() must still be able to load the exact model they started with.
+        let start = std::time::Instant::now();
+        while c.execute("delete from pp_object_version where (uuid,version) in (
+            select v.uuid,v.version from pp_object_version v where v.at < now() - make_interval(days => $1)
+            and not exists (select 1 from pp_process p where p.model=v.uuid and p.model_version=v.version
+                and p.status in ('active','paused'))
+            order by v.at limit 1000 for update skip locked)", &[&versions])? == 1000 && start.elapsed().as_secs() < 60 {}
+    }
+    Ok(())
+}

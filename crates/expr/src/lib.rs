@@ -1,5 +1,6 @@
 //! Papillon's expression engine: an independent implementation of the
 //! expression language used inside Appian application packages.
+pub mod calendar;
 pub mod eval;
 pub mod functions;
 pub mod lexer;

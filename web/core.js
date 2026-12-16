@@ -21,6 +21,28 @@ export function h(tag, props, ...kids) {
 export function fill(el, ...kids) { el.replaceChildren(...kids.flat(9).filter(k => k != null && k !== false && k !== true)); }
 
 export const session = { user: null, csrf: null, version: '' };
+let idleTimer, warning;
+function idleWarning(minutes) {
+  clearTimeout(idleTimer);
+  warning?.close();
+  warning = null;
+  if (!minutes) return;
+  // For short idle limits, warn halfway through the session.
+  const delay = (minutes > 5 ? minutes - 5 : minutes / 2) * 60000;
+  // Browsers limit a single timeout to a signed 32-bit millisecond count.
+  const warn = remaining => {
+    if (remaining > 2147483647) {
+      idleTimer = setTimeout(() => warn(remaining - 2147483647), 2147483647);
+      return;
+    }
+    idleTimer = setTimeout(() => {
+      warning = dialog('Still there?', 'Your session will end soon because of inactivity.', [
+        ['Stay signed in', async () => { await api('GET', 'me'); }, 'primary']
+      ]);
+    }, remaining);
+  };
+  warn(delay);
+}
 export class ApiError extends Error { constructor(m, code, at) { super(m); this.code = code; this.at = at; } }
 export async function api(method, path, body) {
   const form = body instanceof FormData;
@@ -30,8 +52,11 @@ export async function api(method, path, body) {
   } catch { throw new ApiError('Papillon isn’t answering. Check your connection and try again.', 0); }
   const t = await r.text();
   let j; try { j = JSON.parse(t); } catch { j = t; }
-  if (r.status === 401 && path !== 'login' && path !== 'me') { session.user = null; go(location.pathname + location.search, true); throw new ApiError('Please sign in again', 401); }
+  if (r.status === 401 && path !== 'login' && session.user) { idleWarning(); session.user = null; session.csrf = null; go(location.pathname + location.search, true); throw new ApiError('Please sign in again', 401); }
   if (!r.ok) throw new ApiError(j?.error || `Something went wrong (${r.status})`, r.status, j?.at);
+  if (path === 'me') idleWarning(j.idleMinutes);
+  else if (path === 'logout') idleWarning();
+  else if (session.user) idleWarning(session.idleMinutes);
   return j;
 }
 
@@ -177,13 +202,21 @@ export function account(options = {}) {
     dialog('Language', field('Locale', locale, 'Leave blank to use each translation set’s default.'), [['Cancel', () => {}], ['Save', async () => {
       await api('POST', 'locale', { locale: locale.value.trim() }); u.locale = locale.value.trim(); toast('Language saved');
     }, 'primary']]);
-  } }, 'Language'), options.showSettings !== false && h('button', { type: 'button', onclick: () => passwordBox() }, 'Change password'), h('button', { type: 'button', onclick: act(async () => { if (!canLeave()) return; guard = null; const r = await api('POST', 'logout'); session.user = null; session.csrf = null; if (r.redirect) location.href = r.redirect; else go('/suite/'); }) }, 'Sign out')));
+  } }, 'Language'), h('button', { type: 'button', onclick: act(async () => {
+    const enabled = h('input', { type: 'checkbox', checked: (await api('GET', 'task-email')).enabled });
+    dialog('Task emails', h('label', { class: 'one' }, enabled, 'Email me when I get a task'), [['Cancel', () => {}], ['Save', async () => {
+      await api('POST', 'task-email', { enabled: enabled.checked }); toast('Task email preference saved');
+    }, 'primary']]);
+  }) }, 'Task emails'), options.showSettings !== false && h('button', { type: 'button', onclick: () => passwordBox() }, 'Change password'), h('button', { type: 'button', onclick: act(async () => {
+    if (!await confirmBox('Sign out of other devices?', 'Only this browser session will stay signed in to Papillon.', 'Sign out others')) return;
+    await api('POST', 'logout/others'); toast('Signed out of other devices');
+  }) }, 'Sign out of other devices'), h('button', { type: 'button', onclick: act(async () => { if (!canLeave()) return; guard = null; const r = await api('POST', 'logout'); session.user = null; session.csrf = null; if (r.redirect) location.href = r.redirect; else go('/suite/'); }) }, 'Sign out')));
 }
 document.addEventListener('click', e => document.querySelectorAll('details.menu[open]').forEach(d => { if (!d.contains(e.target) || e.target.closest('.menu-list')) d.open = false; }));
 
 function passwordForm(done) {
   const o = input('', { type: 'password', autocomplete: 'current-password', required: true }), p = input('', { type: 'password', autocomplete: 'new-password', required: true, minlength: 10 }), err = h('p', { class: 'error', role: 'alert' });
-  return h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { await api('POST', 'password', { old: o.value, new: p.value }); await done(); } catch (x) { err.textContent = x.message; } } }, field('Current password', o), field('New password', p, 'At least 10 characters'), err, h('button', { class: 'btn primary' }, 'Change password'));
+  return h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { await api('POST', 'password', { old: o.value, new: p.value }); await done(); } catch (x) { err.textContent = x.message; } } }, field('Current password', o), field('New password', p, 'Avoid common passwords and your username.'), err, h('button', { class: 'btn primary' }, 'Change password'));
 }
 function passwordBox() { const d = dialog('Change password', passwordForm(() => { d.close(); toast('Password changed. Other devices were signed out'); })); }
 async function signIn() {
