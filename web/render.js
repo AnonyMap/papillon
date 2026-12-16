@@ -265,7 +265,7 @@ function scatter(v, cx) {
 function hierarchy(v, cx) {
   const org = v['#t'] === 'orgChartField', columns = v['#t'] === 'hierarchyBrowserFieldColumns';
   const person = (user, current) => ({ label: user, image: { user }, current });
-  const levels = org ? [...v.ancestors.map(u => [person(u, true)]), v.reports.map(u => person(u, false))] : v.levels;
+  const levels = org ? [...v.ancestors.map((u, i, all) => [person(u, i === all.length - 1)]), v.reports.map(u => person(u, false))] : v.levels;
   return wrap(v, cx, h('div', { class: 'hierarchy' + (columns ? ' across' : '') }, levels.map((nodes, level) =>
     nodes.length > 0 && h('div', { class: 'branch' }, nodes.map((n, index) => {
       const drill = org ? v.saveInto : v.pathSaveInto && (!columns || n.isDrillable !== false);

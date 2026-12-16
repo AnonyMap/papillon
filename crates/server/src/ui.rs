@@ -173,7 +173,9 @@ pub fn export(h: &PHost, id: &str, screen_id: Option<String>) -> Result<crate::h
         let page = view(h, &grid);
         let n = records::csv_page(&mut csv, &page, start == 1)?;
         start += n;
-        if start > page["totalCount"].as_i64().context("Missing list count")? { break }
+        let total = page["totalCount"].as_i64().context("Missing list count")?;
+        if total as u64 > h.app.cfg.int("export.max-rows") { bail!("This list has {total} rows, more than the {} an export may have (export.max-rows). Filter it first", h.app.cfg.int("export.max-rows")) }
+        if start > total { break }
         if n == 0 { bail!("Incomplete record list") }
     }
     Ok(crate::http::Resp::bytes("text/csv; charset=utf-8", csv.into_bytes()).file(&format!("{}.csv", rt.name)))

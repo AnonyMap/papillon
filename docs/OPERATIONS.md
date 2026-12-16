@@ -6,6 +6,8 @@ Set `upload.max-mb` to 1–1023 MiB (default 75). The server reserves another Mi
 
 Multipart requests accept up to 128 fields, including files. All field contents together must fit `upload.max-mb`; multipart framing can use the extra MiB. Exceeding either limit returns HTTP 413.
 
+Record lists export to CSV up to `export.max-rows` rows (default 100000); a longer list must be filtered first.
+
 ## Package import limits
 
 Each server process accepts two simultaneous background imports or inspections combined. Further submissions return HTTP 429; retry after a job finishes. This limit does not cover exports or local CLI jobs.

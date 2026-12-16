@@ -34,6 +34,9 @@ fn fails(s: &str, part: &str) { let e = Ctx::new(&NullHost).run(s, &Env::root())
     is("calworkdays(date(2026,12,21),date(2026,12,14))", "-6");
     is("caladddays(start_datetime: date(2026,12,21), number: -1)", "12/18/2026");
     is("caladddays(datetime(2026,12,18,12),1)", "12/21/2026 12:00 PM GMT");
+    is("caladddays(datetime(2026,12,19,12),1)", "12/22/2026 9:00 AM GMT");
+    is("caladddays(datetime(2026,12,19,12),0)", "12/21/2026 9:00 AM GMT");
+    is("caladddays(datetime(2026,12,18,18),1)", "12/22/2026 9:00 AM GMT");
     is("calisworktime(datetime(2026,12,18,9))", "Yes");
     is("calisworktime(datetime(2026,12,18,17))", "No");
     is("caladdhours(datetime(2026,12,18,16,30),1)", "12/21/2026 9:30 AM GMT");

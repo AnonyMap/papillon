@@ -98,10 +98,12 @@ impl Calendar {
             "caladddays" => {
                 let n = number()?;
                 if n.fract() != 0.0 { return Err(ExprError::new("Enter a whole number of days")) }
-                let day = self.shift(d, n as i64)?;
-                if matches!(a, Value::Date(_)) { Value::Date(day) }
-                else if !self.working(day) || t.time() >= self.end { Value::DateTime(self.shift(day, 1)?.and_time(self.start)) }
-                else { Value::DateTime(day.and_time(t.time().max(self.start))) }
+                if matches!(a, Value::Date(_)) { Value::Date(self.shift(d, n as i64)?) }
+                else {
+                    // Outside working time, count from the next opening, so a later start never ends earlier
+                    let (from, at) = if !self.working(d) || t.time() >= self.end { (self.shift(d, 1)?, self.start) } else { (d, t.time().max(self.start)) };
+                    Value::DateTime(self.shift(from, n as i64)?.and_time(at))
+                }
             }
             _ => unreachable!(),
         })

@@ -93,7 +93,8 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let s = |k: &str| j[k].as_str().map(|s| s.trim().to_string());
             if s("role").is_some_and(|r| !matches!(r.as_str(), "user" | "designer" | "admin")) { bail!("Unknown role") }
             if let Some(parent) = s("supervisor").filter(|p| !p.is_empty()) {
-                if c.query_opt("select 1 from pp_user where username=$1 and active", &[&parent])?.is_none() { bail!("Choose an active supervisor") }
+                // Keeping a supervisor who has since been turned off is allowed, so their people can still be edited
+                if c.query_opt("select 1 from pp_user where username=$1 and (active or username=(select supervisor from pp_user where username=$2))", &[&parent, n])?.is_none() { bail!("Choose an active supervisor") }
                 if c.query_opt("with recursive chain as (select username,supervisor from pp_user where username=$1 union select u.username,u.supervisor from pp_user u join chain c on u.username=c.supervisor) select 1 from chain where username=$2", &[&parent, n])?.is_some() { bail!("That would create a loop in the organisation chart") }
             }
             let k = c.execute("update pp_user set first_name=coalesce($2,first_name), last_name=coalesce($3,last_name), email=coalesce($4,email), role=coalesce($5,role), active=coalesce($6,active), supervisor=case when $7::text is null then supervisor else nullif($7,'') end where username=$1", &[n, &s("firstName"), &s("lastName"), &s("email"), &s("role"), &j["active"].as_bool(), &s("supervisor")])?;
