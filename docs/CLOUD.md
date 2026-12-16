@@ -125,6 +125,14 @@ Helm, layer [daf-icam.yaml](../deploy/helm/examples/daf-icam.yaml) after the
 environment values. With Ansible, put the same settings in
 `papillon_settings`. Steps and settings are in [ICAM.md](ICAM.md).
 
+## AI services
+
+AI skills call Amazon Bedrock (GovCloud included), the Anthropic API, or a
+model you host behind an OpenAI-compatible API, and are off until an
+administrator sets `ai.provider`. On EKS, give the pods an IAM role with Pod
+Identity or IRSA (`serviceAccount` in the chart) and no key is stored. Settings,
+what is sent and what is kept are in [AI.md](AI.md).
+
 ## Rehearse it first
 
 All of this runs on one workstation, with no cloud account:

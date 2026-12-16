@@ -11,7 +11,7 @@ AI is off until `ai.provider` is set. Settings come from `conf/custom.properties
 | Service | Settings |
 |---|---|
 | Anthropic API | `ai.provider=anthropic`, `ai.api-key`. The model defaults to `claude-opus-5-5` |
-| Amazon Bedrock, including GovCloud | `ai.provider=bedrock`, `ai.region` (such as `us-gov-west-1`), `ai.model` (a Bedrock model or inference profile ID), and either a Bedrock API key in `ai.api-key` or `ai.aws-access-key` and `ai.aws-secret-key` (and `ai.aws-session-token` for temporary credentials). Uses the Converse API, so any model Bedrock offers works |
+| Amazon Bedrock, including GovCloud | `ai.provider=bedrock`, `ai.region` (such as `us-gov-west-1`), `ai.model` (a Bedrock model or inference profile ID), and credentials: the platform's AWS role (EKS Pod Identity, IRSA or the EC2 instance role, found the way AWS's own tools find them, so no key is stored), a Bedrock API key in `ai.api-key`, or `ai.aws-access-key` and `ai.aws-secret-key` (and `ai.aws-session-token` for temporary credentials). Uses the Converse API, so any model Bedrock offers works |
 | Self-hosted or other services | `ai.provider=openai`, `ai.url` and `ai.model`, for anything that speaks the OpenAI chat completions API: vLLM, Ollama, LM Studio, LiteLLM, Azure OpenAI through a gateway, or OpenAI itself. `ai.api-key` is optional |
 
 On Kubernetes, put the settings in the chart's `extraEnv`, with the key from a Secret:
@@ -24,6 +24,16 @@ extraEnv:
   - name: PAPILLON_AI_API_KEY
     valueFrom: { secretKeyRef: { name: papillon-ai, key: api-key } }
 ```
+
+On EKS, leave the key out and give the pods a role instead. Set `serviceAccount.create: true` in the chart, then either associate the account with an IAM role through EKS Pod Identity, or for IRSA annotate it:
+
+```yaml
+serviceAccount:
+  create: true
+  annotations: { eks.amazonaws.com/role-arn: "arn:aws-us-gov:iam::123456789012:role/papillon-bedrock" }
+```
+
+The role needs `bedrock:InvokeModel` on the model or inference profile. Papillon keeps the role's temporary keys and fetches new ones five minutes before they expire. On EC2 without Kubernetes, the instance role works the same way (IMDSv2). Through a proxy, the STS and metadata addresses must stay reachable.
 
 With the chart's NetworkPolicy egress rules on, allow the pods to reach the service. With Ansible, put the settings in `papillon_settings` and the key in `papillon_secrets` from the vault ([Other settings](ANSIBLE.md#other-settings)).
 
@@ -110,14 +120,13 @@ A draft request sends your description, the current expression, and the names (w
 
 - Streaming answers into an interface, and conversations over several turns.
 - Running Appian's AI skill objects from imported packages, Appian's document classification and extraction skills, and Appian's Execute Generative AI Skill smart service by its own ID.
-- Instance-role and workload-identity credentials for Bedrock: use a Bedrock API key, access keys from your secret store, or a gateway such as LiteLLM.
 
 ## Plan
 
 What comes next, in order. Each step keeps the rules above: AI runs only when someone saves or a process step runs, a person decides what is kept, and every request is limited and audited.
 
 1. **Appian packages.** Import Appian's generative AI skill objects as AI skills (the prompt, instructions and fields map directly), and run the Execute Generative AI Skill smart service by its own ID, so imported processes need no changes. Document extraction and classification skills become AI skills with documents and fields, with a review task for low-confidence answers.
-2. **Credentials from the platform.** Bedrock through the instance role or a Kubernetes workload identity, so no key is stored. Azure OpenAI and Google Vertex through their OpenAI- and Anthropic-compatible endpoints, checked against each.
+2. **Other clouds' credentials.** Bedrock already uses the platform's AWS role. Next: Azure OpenAI and Google Vertex through their own identity (managed identity, workload identity) and endpoints, checked against each.
 3. **Answers that arrive as they are written.** Streaming into an interface for long answers, with a Stop button, and conversations over several turns kept in a local variable.
 4. **Designer help beyond drafts and explanations.** Explain a failed test, suggest test cases, and draft a record type or interface from a description, always shown as a change to review.
 5. **Asking about records.** A person asks a question in words; the model writes an `a!queryRecordType` the person's own record security still applies to, shows the query and the rows, and never reads rows itself. Searching documents by meaning (embeddings in PostgreSQL with pgvector) would come after that, and only if people need it.

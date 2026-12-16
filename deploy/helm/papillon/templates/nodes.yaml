@@ -31,6 +31,9 @@ spec:
     spec:
       terminationGracePeriodSeconds: 45
       automountServiceAccountToken: false
+      {{- with (include "papillon.serviceAccount" $) }}
+      serviceAccountName: {{ . }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

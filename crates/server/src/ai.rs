@@ -64,7 +64,7 @@ pub fn validate(c: &Config) -> Result<()> {
     if !PROVIDERS.contains(&p) { bail!("ai.provider must be anthropic, bedrock or openai, or empty to turn AI off") }
     if model(c).is_empty() { bail!("ai.model must name a model for ai.provider={p}") }
     if p == "bedrock" && c.get("ai.region").is_empty() { bail!("ai.provider=bedrock needs ai.region") }
-    if p == "bedrock" && c.get("ai.api-key").is_empty() && (c.get("ai.aws-access-key").is_empty() || c.get("ai.aws-secret-key").is_empty()) { bail!("ai.provider=bedrock needs ai.api-key (a Bedrock API key) or ai.aws-access-key and ai.aws-secret-key") }
+    if p == "bedrock" && c.get("ai.aws-access-key").is_empty() != c.get("ai.aws-secret-key").is_empty() { bail!("ai.provider=bedrock needs both ai.aws-access-key and ai.aws-secret-key, or neither to use the platform's credentials") }
     if p == "openai" && c.get("ai.url").is_empty() { bail!("ai.provider=openai needs ai.url, such as https://api.openai.com/v1 or http://ollama.internal:11434/v1") }
     let u = url(c);
     if !u.starts_with("https://") && !u.starts_with("http://") { bail!("ai.url must start with https:// or http://") }
@@ -153,10 +153,10 @@ pub fn ask(c: &Config, a: &Ask) -> Result<Answer> {
             if !key.is_empty() { r = r.set("authorization", &format!("Bearer {key}")) } else {
                 let host = authority.strip_suffix(":443").filter(|_| base.starts_with("https://")).unwrap_or(authority);
                 let now = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
-                let token = c.get("ai.aws-session-token");
-                let auth = sigv4(&Sign { method: "POST", host, path: &path, body: body.as_bytes(), region: c.get("ai.region"), service: "bedrock", access: c.get("ai.aws-access-key"), secret: c.get("ai.aws-secret-key"), token, now: &now });
+                let k = aws_keys(c).context("Papillon couldn't get AWS credentials for Bedrock")?;
+                let auth = sigv4(&Sign { method: "POST", host, path: &path, body: body.as_bytes(), region: c.get("ai.region"), service: "bedrock", access: &k.access, secret: &k.secret, token: &k.token, now: &now });
                 r = r.set("x-amz-date", &now).set("authorization", &auth);
-                if !token.is_empty() { r = r.set("x-amz-security-token", token) }
+                if !k.token.is_empty() { r = r.set("x-amz-security-token", &k.token) }
             }
             send_raw(r, &body)?
         }
@@ -323,4 +323,69 @@ pub fn metered(app: &crate::App, who: &str, target: &str, ask: &Ask) -> std::res
     let done = app.pool.get_timeout(Duration::from_secs(10)).map_err(anyhow::Error::from).and_then(|mut c| Ok(c.execute("update pp_audit set detail=$2 where id=$1", &[&id, &detail])?));
     if let Err(e) = done { app.log.error(&format!("Couldn't record AI request {target}: {e}")) }
     Ok(r)
+}
+
+/// AWS credentials for signing, and when they stop working.
+#[derive(Clone)]
+struct AwsKeys { access: String, secret: String, token: String, until: Option<chrono::DateTime<chrono::Utc>> }
+static AWS_KEYS: std::sync::Mutex<Option<AwsKeys>> = std::sync::Mutex::new(None);
+
+/// Keys from the settings, or else the platform's, as AWS's own tools find them: EKS Pod Identity or ECS
+/// container credentials, then a Kubernetes service account's web identity (IRSA), then the EC2 instance
+/// role. Platform keys are kept until five minutes before they expire.
+fn aws_keys(c: &Config) -> Result<AwsKeys> {
+    if !c.get("ai.aws-access-key").is_empty() {
+        return Ok(AwsKeys { access: c.get("ai.aws-access-key").into(), secret: c.get("ai.aws-secret-key").into(), token: c.get("ai.aws-session-token").into(), until: None })
+    }
+    let mut kept = AWS_KEYS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = kept.as_ref().filter(|k| k.until.is_some_and(|u| u - chrono::Duration::minutes(5) > chrono::Utc::now())) { return Ok(k.clone()) }
+    let k = platform_keys(c)?;
+    *kept = Some(k.clone());
+    Ok(k)
+}
+
+fn platform_keys(c: &Config) -> Result<AwsKeys> {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let agent = crate::tls::http().redirects(0).timeout(Duration::from_secs(5)).build();
+    let read = |r: ureq::Request| -> Result<String> { let mut s = String::new(); r.call()?.into_reader().take(1 << 16).read_to_string(&mut s)?; Ok(s) };
+    let from_json = |s: &str, token: &str| -> Result<AwsKeys> {
+        let j: J = serde_json::from_str(s).context("The credentials weren't JSON")?;
+        let get = |k: &str| j[k].as_str().map(str::to_string).with_context(|| format!("The credentials have no {k}"));
+        Ok(AwsKeys { access: get("AccessKeyId")?, secret: get("SecretAccessKey")?, token: get(token).unwrap_or_default(), until: j["Expiration"].as_str().and_then(|e| e.parse().ok()) })
+    };
+    // EKS Pod Identity and ECS
+    if let Some(url) = env("AWS_CONTAINER_CREDENTIALS_FULL_URI").or_else(|| env("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI").map(|p| format!("http://169.254.170.2{p}"))) {
+        let mut r = agent.get(&url);
+        let auth = match env("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE") { Some(f) => Some(std::fs::read_to_string(f).context("Couldn't read AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE")?.trim().to_string()), None => env("AWS_CONTAINER_AUTHORIZATION_TOKEN") };
+        if let Some(a) = auth { r = r.set("authorization", &a) }
+        return read(r).context("Couldn't get container credentials").and_then(|s| from_json(&s, "Token"));
+    }
+    // A Kubernetes service account's token, exchanged with STS for the role it may assume
+    if let (Some(file), Some(role)) = (env("AWS_WEB_IDENTITY_TOKEN_FILE"), env("AWS_ROLE_ARN")) {
+        let token = std::fs::read_to_string(&file).context("Couldn't read AWS_WEB_IDENTITY_TOKEN_FILE")?;
+        let sts = env("AWS_ENDPOINT_URL_STS").unwrap_or_else(|| format!("https://sts.{}.amazonaws.com", c.get("ai.region")));
+        let session = env("AWS_ROLE_SESSION_NAME").unwrap_or_else(|| "papillon".into());
+        let body = format!("Action=AssumeRoleWithWebIdentity&Version=2011-06-15&RoleArn={}&RoleSessionName={}&WebIdentityToken={}", encode(&role), encode(&session), encode(token.trim()));
+        let xml = match agent.post(sts.trim_end_matches('/')).set("content-type", "application/x-www-form-urlencoded").send_string(&body) {
+            Ok(r) => { let mut s = String::new(); r.into_reader().take(1 << 16).read_to_string(&mut s)?; s }
+            Err(ureq::Error::Status(code, _)) => bail!("STS refused the web identity ({code}): check AWS_ROLE_ARN and the role's trust policy"),
+            Err(e) => return Err(anyhow!(e.to_string()).context("Couldn't reach STS")),
+        };
+        let doc = roxmltree::Document::parse(&xml).context("STS's answer wasn't XML")?;
+        let get = |k: &str| doc.descendants().find(|n| n.has_tag_name(k)).and_then(|n| n.text()).map(str::to_string).with_context(|| format!("STS's answer has no {k}"));
+        return Ok(AwsKeys { access: get("AccessKeyId")?, secret: get("SecretAccessKey")?, token: get("SessionToken")?, until: get("Expiration").ok().and_then(|e| e.parse().ok()) });
+    }
+    // The EC2 instance role, through IMDSv2
+    if env("AWS_EC2_METADATA_DISABLED").is_some_and(|v| v.eq_ignore_ascii_case("true")) { bail!("Set ai.api-key, ai.aws-access-key and ai.aws-secret-key, or run Papillon with an AWS role") }
+    let imds = env("AWS_EC2_METADATA_SERVICE_ENDPOINT").unwrap_or_else(|| "http://169.254.169.254".into());
+    let imds = imds.trim_end_matches('/');
+    let quick = crate::tls::http().redirects(0).timeout(Duration::from_secs(2)).build();
+    let token = quick.put(&format!("{imds}/latest/api/token")).set("x-aws-ec2-metadata-token-ttl-seconds", "21600").call()
+        .map_err(|e| anyhow!(e.to_string())).context("No AWS credentials: set ai.api-key or ai.aws-access-key and ai.aws-secret-key, or give Papillon an AWS role (EKS Pod Identity, IRSA or an EC2 instance role)")?
+        .into_string()?;
+    let base = format!("{imds}/latest/meta-data/iam/security-credentials/");
+    let role = read(quick.get(&base).set("x-aws-ec2-metadata-token", &token)).context("This instance has no IAM role")?;
+    let role = role.lines().next().unwrap_or("").trim();
+    if role.is_empty() { bail!("This instance has no IAM role") }
+    read(quick.get(&format!("{base}{}", encode(role))).set("x-aws-ec2-metadata-token", &token)).context("Couldn't get the instance role's credentials").and_then(|s| from_json(&s, "Token"))
 }
