@@ -401,6 +401,15 @@ fn incoming(h: &PHost, c: &Value, v: &J) -> Result<Value> {
         path.push(choice);
         return Ok(Value::list(path))
     }
+    if k == "dateTimeField" {
+        if let Some(local) = v.get("$wall").and_then(J::as_str) {
+            if v.get("$zone").and_then(J::as_str).is_some_and(|zone| zone != h.user.zone) {
+                anyhow::bail!("Your time zone changed. Reload before entering a time")
+            }
+            let dt = chrono::NaiveDateTime::parse_from_str(local, "%Y-%m-%dT%H:%M")?;
+            return Ok(Value::DateTime(papillon_expr::zone::utc(dt, papillon_expr::zone::parse(&h.user.zone)?)?))
+        }
+    }
     let ty = match k.as_str() { "integerField" => "Integer", "floatingPointField" => "Decimal", "dateField" => "Date", "dateTimeField" => "DateTime", "toggleField" | "booleanCheckboxField" => "Boolean", "textField" | "paragraphField" | "encryptedTextField" | "styledTextEditorField" | "barcodeField" => "Text", _ => "" };
     if !ty.is_empty() { let x = Value::from_json(v); return Ok(if x.is_empty() { Value::Null } else { x.cast(ty)? }) }
     if k.contains("dropdownField") || k.contains("DropdownField") || k.starts_with("radioButtonField") || k.starts_with("checkboxField") || k == "cardChoiceField" {
@@ -453,7 +462,7 @@ fn open_screen(h: &PHost, src: &J) -> Result<J> {
     if let Some(task) = &scr.task { src["#taskVersion"] = json!(task.version); }
     let hours: i32 = h.app.cfg.effective(&mut h.c.borrow_mut(), "cleanup.screen-hours")?.parse()?;
     h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + make_interval(hours => $5))", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json(), &hours])?;
-    Ok(json!({ "screen": id, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"shared":t.shared, "reassign":t.can_reassign(&h.user), "return":t.can_return})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src) }))
+    Ok(json!({ "screen": id, "zone": h.user.zone, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"shared":t.shared, "reassign":t.can_reassign(&h.user), "return":t.can_return})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src) }))
 }
 /// Current variables of an interface being designed, leaving out those inside rules it calls.
 fn vars(h: &PHost, ctx: &Ctx, src: &J) -> J {

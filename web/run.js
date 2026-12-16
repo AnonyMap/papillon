@@ -1,5 +1,5 @@
 // Where people use apps: home, sites, records, tasks and start forms.
-import { h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
+import { timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
 import { plain, runScreen, eventHistory } from './render.js';
 
 let live = null;
@@ -15,7 +15,7 @@ export async function open(seg) {
   if (a === 'records' && r[1]) return record(r, null);
   return home();
 }
-const taskList = t => t.length ? h('div', { class: 'scroll' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, ['Task', 'From', 'Waiting since', ...(t.some(x => x.deadline) ? ['Due'] : [])].map(x => h('th', { scope: 'col' }, x)))), h('tbody', {}, t.map(x => h('tr', {}, h('td', {}, link('/suite/tasks/' + x.id, x.name)), h('td', {}, x.process), h('td', {}, ago(x.at)), t.some(y => y.deadline) && h('td', {}, x.deadline ? h('span', { class: new Date(x.deadline) < new Date() ? 'overdue' : '', title: new Date(x.deadline).toLocaleString() }, new Date(x.deadline) < new Date() ? 'Overdue' : new Date(x.deadline).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })) : '–')))))) : h('p', { class: 'muted' }, 'Nothing is waiting for you.');
+const taskList = t => t.length ? h('div', { class: 'scroll' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, ['Task', 'From', 'Waiting since', ...(t.some(x => x.deadline) ? ['Due'] : [])].map(x => h('th', { scope: 'col' }, x)))), h('tbody', {}, t.map(x => h('tr', {}, h('td', {}, link('/suite/tasks/' + x.id, x.name)), h('td', {}, x.process), h('td', {}, ago(x.at)), t.some(y => y.deadline) && h('td', {}, x.deadline ? h('span', { class: new Date(x.deadline) < new Date() ? 'overdue' : '', title: new Date(x.deadline).toLocaleString(undefined, { timeZone: timeZone() }) }, new Date(x.deadline) < new Date() ? 'Overdue' : new Date(x.deadline).toLocaleString(undefined, { timeZone: timeZone(), dateStyle: 'medium', timeStyle: 'short' })) : '–')))))) : h('p', { class: 'muted' }, 'Nothing is waiting for you.');
 async function home() {
   const d = await api('GET', 'home');
   shell('home', [h('div', { class: 'head' }, h('h1', {}, 'Home')),
@@ -62,6 +62,7 @@ export async function portal() {
   document.title = me.name + ' · ' + info.name;
   try {
     const o = await call('POST', '/screen' + query(me, new URLSearchParams(location.search)), { page: me.url });
+    session.portalZone = o.zone;
     live?.stop();
     live = runScreen(box, o, { event: b => call('POST', '/event', b), go: { portalPage }, done: () => toast('Done') });
   } catch (e) { oops(e.message); }
@@ -71,7 +72,7 @@ async function news() {
   const pickF = h('select', { 'aria-label': 'Feed' }), list = h('div', { class: 'news' }), more = h('div', {});
   let feed = new URLSearchParams(location.search).get('feed') || '', last = null;
   const entry = e => { const c = h('textarea', { rows: 1, placeholder: 'Write a comment', 'aria-label': 'Comment on this entry' });
-    return h('article', { class: 'block entry' }, h('div', { class: 'row muted' }, h('strong', {}, e.author), h('span', {}, '·'), h('span', {}, e.feed), h('span', { class: 'grow' }), h('time', { datetime: e.at, title: new Date(e.at).toLocaleString() }, ago(e.at))),
+    return h('article', { class: 'block entry' }, h('div', { class: 'row muted' }, h('strong', {}, e.author), h('span', {}, '·'), h('span', {}, e.feed), h('span', { class: 'grow' }), h('time', { datetime: e.at, title: new Date(e.at).toLocaleString(undefined, { timeZone: timeZone() }) }, ago(e.at))),
       h('p', { class: 'msg' }, e.message),
       e.comments.length > 0 && h('ul', { class: 'comments' }, e.comments.map(x => h('li', {}, h('strong', {}, x.author), ' ', x.message, ' ', h('span', { class: 'muted' }, ago(x.at))))),
       h('form', { class: 'row', onsubmit: async ev => { ev.preventDefault(); if (!c.value.trim()) return; try { await api('POST', `news/${e.id}/comments`, { message: c.value }); toast('Comment added'); await load(true); } catch (x) { toast(x.message, true); } } }, c, h('button', { type: 'submit', class: 'btn small' }, 'Comment'))); };

@@ -63,7 +63,9 @@ fn like(s: &[char], p: &[char]) -> bool {
 }
 
 /// Formats a value with a spreadsheet-style pattern such as `#,##0.00` or `MMM d, yyyy`.
-pub fn format_text(v: &Value, f: &str) -> String {
+pub fn format_text(v: &Value, f: &str) -> String { format_zone(v, f, "GMT") }
+
+fn format_zone(v: &Value, f: &str, label: &str) -> String {
     if let Some(dt) = match v { Value::Date(_) | Value::DateTime(_) => v.datetime(), Value::Time(t) => crate::value::epoch().and_time(*t).into(), _ => None } {
         let c: Vec<char> = f.chars().collect();
         let mut o = String::new();
@@ -85,7 +87,7 @@ pub fn format_text(v: &Value, f: &str) -> String {
                 'H' => { o += &p(dt.hour()); after_hour = true }
                 's' => o += &p(dt.second()),
                 'a' | 'A' => { o += if dt.hour() < 12 { "AM" } else { "PM" }; if c[i..].iter().collect::<String>().to_lowercase().starts_with("am/pm") { n = 5 } }
-                'z' => o += "GMT",
+                'z' => o += label,
                 x => { for _ in 0..n { o.push(x) } }
             }
             i += n;
@@ -125,6 +127,8 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "a!update" => &["data", "index", "value"],
         "index" | "property" => &["data", "index", "default"],
         "text" => &["value", "format"],
+        "gmt" | "local" => &["datetime", "timezone"],
+        "offsetfromgmt" => &["date", "timezone"],
         "joinarray" => &["array", "separator"],
         "apply" => &["function", "array"],
         "a!sortlist" => &["value", "field", "ascending"],
@@ -138,6 +142,17 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
     }
     let g = |i: usize| a.get(i).cloned().unwrap_or(Value::Null);
     let t = |i: usize| g(i).to_text();
+    let zone = || crate::zone::parse(ctx.host.zone());
+    let display = |v: &Value, pattern: Option<String>| -> Result<String> {
+        if let Value::DateTime(dt) = v {
+            let z = zone()?;
+            let label = dt.and_utc().with_timezone(&z).format("%Z").to_string();
+            let local = Value::DateTime(crate::zone::wall(*dt, z)?);
+            Ok(format_zone(&local, pattern.as_deref().unwrap_or("M/d/yyyy h:mm a z"), &label))
+        } else {
+            Ok(pattern.map_or_else(|| v.to_text(), |p| format_text(v, &p)))
+        }
+    };
     let int = |i: usize, d: i64| if g(i).is_null() { d } else { g(i).int().unwrap_or(d) };
     let f = |i: usize| num(&g(i));
     let nums = || a.iter().flat_map(|v| v.items()).filter_map(|v| if v.is_null() { None } else { v.num() }).collect::<Vec<f64>>();
@@ -249,9 +264,9 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "fixed" => { if g(0).is_null() { return Ok(Value::Null) } let s = format!("{:.*}", int(1, 2).clamp(0, 15) as usize, round_to(f(0)?, int(1, 2) as i32, f64::round)); Value::text(if g(2).truthy() { s } else { group_thousands(&s) }) }
         "dollar" => { if g(0).is_null() { return Ok(Value::Null) } let s = format!("{:.*}", int(1, 2).clamp(0, 15) as usize, round_to(f(0)?, int(1, 2) as i32, f64::round)); let s = if g(2).truthy() { s } else { group_thousands(&s) }; Value::text(match s.strip_prefix('-') { Some(p) => format!("-${p}"), None => format!("${s}") }) }
         "a!currency" => { let c = named.get("isoCode").map_or("USD".into(), |v| v.to_text()); let s = group_thousands(&format!("{:.2}", named.get("value").map_or(Ok(0.0), num)?)); Value::text(match c.as_str() { "USD" => format!("${s}"), "EUR" => format!("€{s}"), "GBP" => format!("£{s}"), c => format!("{c} {s}") }) }
-        "text" | "datetext" => map1(&g(0), &|v| Ok(Value::text(if v.is_null() { String::new() } else if a.len() < 2 { v.to_text() } else { format_text(v, &t(1)) })))?,
+        "text" | "datetext" => map1(&g(0), &|v| Ok(Value::text(if v.is_null() { String::new() } else { display(v, (a.len() >= 2).then(|| t(1)))? })))?,
         "value" | "todecimal" => cast("Decimal")?,
-        "tointeger" => cast("Integer")?, "tostring" | "varchar" => Value::text(t(0)), "touniformstring" => map1(&g(0), &|v| Ok(Value::text(v.to_text())))?,
+        "tointeger" => cast("Integer")?, "tostring" | "varchar" => Value::text(display(&g(0), None)?), "touniformstring" => map1(&g(0), &|v| Ok(Value::text(v.to_text())))?,
         "toboolean" => cast("Boolean")?, "todate" | "datevalue" => cast("Date")?, "todatetime" => cast("DateTime")?, "totime" | "timevalue" => cast("Time")?,
         "touser" => cast("User")?, "togroup" => cast("Group")?, "todocument" => cast("Document")?, "tofolder" => cast("Folder")?, "toemailaddress" | "toemailrecipient" => cast("Text")?,
         "cast" => match g(0) { Value::Obj(o) if o.kind == "recordType" || o.kind == "type" => { let id: std::sync::Arc<str> = std::sync::Arc::from(o.id.as_str()); map1(&g(1), &|v| Ok(v.fields().map_or(Value::Null, |f| Value::Typed(id.clone(), std::sync::Arc::new(f.clone())))))? } ty => if let Value::List(_) = g(1) { map1(&g(1), &|v| v.cast(&ty.to_text()))? } else { g(1).cast(&ty.to_text())? } },
@@ -260,7 +275,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "a!fromjson" => Value::from_json(&serde_json::from_str(&t(0)).map_err(|e| ExprError::new(format!("This isn't valid JSON: {e}")))?),
         "urlencode" => Value::text(t(0).bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>()),
 
-        "now" => Value::DateTime(ctx.host.now()), "today" => Value::Date(ctx.host.now().date()),
+        "now" => Value::DateTime(ctx.host.now()), "today" => Value::Date(crate::zone::wall(ctx.host.now(), zone()?)?.date()),
         "date" => NaiveDate::from_ymd_opt(int(0, 0) as i32, 1, 1).and_then(|d| add_months(d, int(1, 1) - 1)).map_or(Value::Null, |d| Value::Date(d + chrono::Duration::days(int(2, 1) - 1))),
         "datetime" => NaiveDate::from_ymd_opt(int(0, 0) as i32, int(1, 1) as u32, int(2, 1) as u32).and_then(|d| d.and_hms_opt(int(3, 0) as u32, int(4, 0) as u32, int(5, 0) as u32)).map_or(Value::Null, Value::DateTime),
         "time" => ms_time(((int(0, 0) * 60 + int(1, 0)) * 60 + int(2, 0)) * 1000 + int(3, 0)),
@@ -281,8 +296,27 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "yearfrac" => Value::Dec((need_date(1)? - need_date(0)?).num_days().abs() as f64 / 365.0),
         "lastndays" => { let d = need_date(1).unwrap_or(ctx.host.now().date()); let x = ctx.host.now().date(); Value::Bool(d <= x && (x - d).num_days() <= int(0, 0)) }
         "intervalds" => Value::Dec(((f(0)? * 60.0 + f(1)?) * 60.0 + f(2)?) / 86400.0),
-        "gmt" | "local" => cast("DateTime")?, // TODO(timezones): all times are GMT for now
-        "timezoneid" | "timezone" => Value::text("GMT"), "offsetfromgmt" => Value::Int(0),
+        "timezoneid" => Value::text(ctx.host.zone()),
+        "timezone" => Value::Int(crate::zone::minutes(ctx.host.now(), zone()?, true)),
+        "gmt" | "local" | "offsetfromgmt" => {
+            let fixed = crate::zone::fixed(&t(1));
+            let z = if fixed.is_some() || g(1).is_empty() { zone()? } else { crate::zone::parse(&t(1))? };
+            map1(&g(0), &|v| {
+                if v.is_empty() { return Ok(Value::Null) }
+                let dt = v.datetime().ok_or_else(|| ExprError::new("Expected a date and time"))?;
+                if let Some(minutes) = fixed {
+                    if n == "offsetfromgmt" { return Ok(Value::Int(minutes)) }
+                    let shift = if n == "gmt" { -minutes } else { minutes };
+                    return dt.checked_add_signed(chrono::Duration::minutes(shift)).map(Value::DateTime)
+                        .ok_or_else(|| ExprError::new("Date outside supported range"))
+                }
+                Ok(match n {
+                    "gmt" => Value::DateTime(crate::zone::utc(dt, z)?),
+                    "local" => Value::DateTime(crate::zone::wall(dt, z)?),
+                    _ => Value::Int(crate::zone::minutes(dt, z, false)),
+                })
+            })?
+        }
         "a!adddatetime" | "a!subtractdatetime" => {
             let k = |x: &str| named.iter().find(|(n, _)| n.eq_ignore_ascii_case(x)).and_then(|(_, v)| v.int()).unwrap_or(0) * if n == "a!adddatetime" { 1 } else { -1 };
             let d = named.iter().find(|(n, _)| n.eq_ignore_ascii_case("startDateTime")).and_then(|(_, v)| v.datetime()).or_else(|| g(0).datetime()).ok_or_else(|| ExprError::new("A start date and time is required"))?;

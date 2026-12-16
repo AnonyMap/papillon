@@ -9,3 +9,4 @@ indexmap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 fancy-regex = { version = "0.21", default-features = false, features = ["std", "unicode"] }
+chrono-tz = "0.10"

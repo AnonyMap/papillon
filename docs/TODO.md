@@ -9,7 +9,6 @@ Order within a section is roughly by value.
 - [ ] **Try an export in a real Appian environment**, and correct whatever it rejects
 - [ ] Compare expression results with a real environment, starting with the assumptions in COMPATIBILITY.md
 - [ ] Reading Appian's own record-level security rules from imports. Until rules are added in Designer, those records are for administrators only
-- [ ] Time zones. All times are GMT (**quiet**)
 
 ## Operations
 

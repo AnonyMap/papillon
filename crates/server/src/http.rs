@@ -139,6 +139,13 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             app.pool.get()?.execute("update pp_user set task_email=$1 where username=$2", &[&enabled, &u.username])?;
             ok()
         }
+        ("POST", ["zone"]) => {
+            let j = r.json()?;
+            let z = j["zone"].as_str().context("Choose a time zone")?;
+            if !z.is_empty() { papillon_expr::zone::parse(z)?; }
+            app.pool.get()?.execute("update pp_user set zone=$1 where username=$2", &[&z, &u.username])?;
+            ok()
+        }
         ("POST", ["locale"]) => {
             let j = r.json()?;
             let Some(locale) = j["locale"].as_str() else { return deny(400, "Expected a locale") };

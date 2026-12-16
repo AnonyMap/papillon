@@ -310,6 +310,20 @@ def main():
     eq("another account keeps its own lock", locked("ana"), True)
     eq("unrelated addresses stay unchanged", sql_one("select count(*) from pp_login where ip='192.0.2.1' and not address_cleared"), "1")
     assert adm("POST", "/suite/api/admin/users/ana/unlock")[0] == 200
+    zone = "/suite/api/admin/zone"
+    eq("set environment zone", adm("PUT", zone, {"zone":"America/New_York"})[0], 200)
+    def local(): return adm("POST", "/suite/api/studio/test", {"expression": 'text(datetime(2024,7,1,2), "yyyy-MM-dd HH:mm z")'})[1]["value"]
+    eq("default crosses midnight", local(), "2024-06-30 22:00 EDT")
+    clock = Screen(adm, kind="preview", expression='a!localVariables(local!d, a!dateTimeField(label:"When",value:local!d,saveInto:local!d))')
+    eq("local form entry on second node", clock.send("When", {"$wall":"2024-06-30T22:00"}, node=b)[0], 200)
+    eq("form returns UTC", find(clock.ui, labelled("When"))["value"], {"$dt":"2024-07-01T02:00:00.000Z"})
+    check("missing spring hour refused", clock.send("When", {"$wall":"2024-03-10T02:15"})[0] >= 400)
+    eq("own zone", adm("POST", "/suite/api/zone", {"zone":"Asia/Kathmandu"})[0], 200)
+    eq("quarter hour offset", local(), "2024-07-01 07:45 +0545")
+    check("bad time zone refused", adm("POST", "/suite/api/zone", {"zone":"Mars/Olympus"})[0] >= 400)
+    eq("admin restores inheritance", adm("PUT", "/suite/api/admin/users/admin", {"zone":""})[0], 200)
+    eq("inherited again", local(), "2024-06-30 22:00 EDT")
+    eq("restore GMT", adm("PUT", zone, {"zone":"GMT"})[0], 200)
     import base64, hmac
     policy = "/suite/api/admin/two-step"
     eq("designers cannot set two-step policy", dee("PUT", policy, [])[0], 403)

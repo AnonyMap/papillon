@@ -8,6 +8,7 @@ pub mod lint;
 pub mod parser;
 pub mod refs;
 pub mod value;
+pub mod zone;
 
 pub use eval::{Ctx, Env, Host, NullHost, QueryResult, RuleDef, Target, UiState};
 pub use parser::{parse, Expr, ExprKind};

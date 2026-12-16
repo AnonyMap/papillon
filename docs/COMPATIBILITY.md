@@ -210,3 +210,7 @@ a!sendMessage(
 ```
 
 This follows [Appian's active listener behavior](https://docs.appian.com/suite/help/25.1/Java_Messaging_Service.html). Only already waiting events in active processes match. Each listener takes one message. The key is compared as exact text (1–512 bytes) and evaluated when the wait begins. The sender needs model access and can address processes they started. Administrators can address all initiators. Up to 1,000 matching listeners get jobs in the sender's transaction. The body is limited to 64 KiB of stored JSON. The result (`ac!Matched` or `fv!matched`) counts jobs queued. Delivery runs as the recipient process initiator and skips ended or paused processes. These intermediate events use Papillon step IDs. Message start events and arbitrary Appian message filters are outside this subset.
+
+### Time zones
+
+The acting user's zone supplies timezoneid(), today(), text() on datetimes and the default for gmt() and local(). datetime() constructs UTC components. local() shifts those components to wall time and gmt() reverses it. Both accept IANA zone names, numeric minutes, GMT±HH:MM and common US abbreviations. timezone() gives standard minutes east of GMT. offsetFromGMT(date, zone) includes daylight saving. Process evaluations use the acting account, with no separate process zone.

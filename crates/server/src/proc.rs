@@ -246,7 +246,7 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
             let id = p["process"].as_i64().context("bad job")?;
             let Some(r) = c.query_opt("select initiator from pp_process where id=$1", &[&id])? else { return Ok(()) };
             let name: String = r.get(0);
-            let user = crate::auth::load(c, &name)?.unwrap_or(User { username: name.clone(), name, role: "user".into(), must_change: false, locale: String::new(), groups: Default::default() });
+            let user = crate::auth::load(c, &name)?.unwrap_or(User { username: name.clone(), name, role: "user".into(), must_change: false, locale: String::new(), zone: "GMT".into(), zone_override: String::new(), groups: Default::default() });
             // The process runs on its own connection; this one keeps the job locked
             let h = PHost::new(app, app.pool.get()?, user)?;
             h.begin()?;
@@ -268,7 +268,7 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
             let id = p["process"].as_i64().context("bad job")?;
             let Some(r) = c.query_opt("select initiator from pp_process where id=$1", &[&id])? else { return Ok(()) };
             let name: String = r.get(0);
-            let user = crate::auth::load(c, &name)?.unwrap_or(User { username: name.clone(), name, role: "user".into(), must_change: false, locale: String::new(), groups: Default::default() });
+            let user = crate::auth::load(c, &name)?.unwrap_or(User { username: name.clone(), name, role: "user".into(), must_change: false, locale: String::new(), zone: "GMT".into(), zone_override: String::new(), groups: Default::default() });
             let h = PHost::new(app, app.pool.get()?, user)?;
             h.begin()?;
             let (t, i) = (p["token"].as_i64().unwrap_or(-1), p["index"].as_u64().unwrap_or(0) as usize);

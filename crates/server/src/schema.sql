@@ -155,3 +155,5 @@ alter table pp_user add column if not exists otp_until timestamptz;
 alter table pp_user add column if not exists otp_codes jsonb not null default '[]';
 alter table pp_user add column if not exists otp_last bigint not null default 0;
 create unique index if not exists pp_message_delivery on pp_job ((payload->>'process'),(payload->>'token')) where kind='message';
+
+alter table pp_user add column if not exists zone text not null default '';

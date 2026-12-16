@@ -297,6 +297,7 @@ fn one(k: &str, v: Value) -> Value { Value::map([(k.to_string(), v)].into_iter()
 
 impl Host for PHost<'_> {
     fn rule_time(&self, id: &str, elapsed: std::time::Duration) { crate::timings::record(id, elapsed, false); }
+    fn zone(&self) -> &str { &self.user.zone }
     fn calendar(&self) -> R<Arc<Calendar>> {
         if let Some(cal) = self.calendar.get() { return Ok(cal.clone()) }
         let cal = Arc::new(crate::admin::calendar(&mut self.c.borrow_mut()).map_err(x)?);
@@ -449,10 +450,10 @@ impl Host for PHost<'_> {
         let id = |v: &Value| if let Value::Obj(o) = v { o.id.clone() } else { v.to_text() };
         Some(match name {
             "user" => {
-                let r = match self.c.borrow_mut().query_opt("select username,first_name,last_name,email,active,department from pp_user where lower(username)=lower($1)", &[&id(&g(0))]) { Ok(r) => r, Err(e) => return Some(Err(records::db(e))) };
+                let r = match self.c.borrow_mut().query_opt("select username,first_name,last_name,email,active,department,coalesce(nullif(zone,''), (select value #>> '{}' from pp_setting where key='time.zone'), 'GMT') from pp_user where lower(username)=lower($1)", &[&id(&g(0))]) { Ok(r) => r, Err(e) => return Some(Err(records::db(e))) };
                 let Some(r) = r else { return Some(Ok(Value::Null)) };
                 let s = |i: usize| r.get::<_, String>(i);
-                Ok(match g(1).to_text().to_lowercase().as_str() { "firstname" => Value::text(s(1)), "lastname" => Value::text(s(2)), "email" => Value::text(s(3)), "department" => Value::text(s(5)), "username" | "" => Value::text(s(0)), "status" => Value::Int(r.get::<_, bool>(4) as i64), _ => Value::Null })
+                Ok(match g(1).to_text().to_lowercase().as_str() { "firstname" => Value::text(s(1)), "lastname" => Value::text(s(2)), "email" => Value::text(s(3)), "department" => Value::text(s(5)), "timezone" | "timezoneid" => Value::text(s(6)), "username" | "" => Value::text(s(0)), "status" => Value::Int(r.get::<_, bool>(4) as i64), _ => Value::Null })
             }
             "group" => Ok(self.reg.get(&id(&g(0))).map_or(Value::Null, |o| Value::text(if g(1).to_text().eq_ignore_ascii_case("description") { &o.description } else { &o.name }))),
             "isusermemberofgroup" | "a!isusermemberofgroup" => (|| {
