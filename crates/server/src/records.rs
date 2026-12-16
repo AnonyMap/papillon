@@ -486,12 +486,14 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
     let agg = [get("aggregation"), get("fields")].into_iter().find(|v| matches!(v.field("#t").map(|t| t.to_text()).as_deref(), Some("queryAggregation" | "aggregationFields")));
     if let Some(g) = agg {
         let (mut sel, mut groups, mut names) = (vec![], vec![], vec![]);
+        let mut aliases = std::collections::HashSet::new();
         let items: Vec<Value> = ["aggregationColumns", "groupings", "measures"].iter().flat_map(|k| g.field(k).map(|v| v.items()).unwrap_or_default()).collect();
         for (i, x) in items.iter().enumerate() {
             let f = |k: &str| x.field(k).cloned().unwrap_or(Value::Null);
             let (rels, col) = q.field(t, &f("field"))?;
             let e = q.scalar(t, 0, &rels, &col)?;
             let alias = if f("alias").is_empty() { col.name.clone() } else { f("alias").to_text() };
+            if t.rt.is_none() && !aliases.insert(alias.to_lowercase()) { return err(format!("Duplicate entity alias {alias}")) }
             let fun = [f("function"), f("aggregationFunction")].into_iter().find(|v| !v.is_empty()).map(|v| v.to_text().to_uppercase());
             let (e, ty) = match fun.as_deref() {
                 None => {
@@ -536,10 +538,12 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
     // Project entity rows only after collecting the paging identifiers.
     if let Some(columns) = get("selection").field("columns") {
         let mut selected = Vec::new();
+        let mut aliases = std::collections::HashSet::new();
         for item in columns.items() {
             let col = t.col(&item.field("field").unwrap_or(&Value::Null).to_text())?;
             if item.field("visible").is_some_and(|v| !v.truthy()) { continue }
             let alias = item.field("alias").filter(|v| !v.is_empty()).map_or_else(|| col.name.clone(), Value::to_text);
+            if !aliases.insert(alias.to_lowercase()) { return err(format!("Duplicate entity alias {alias}")) }
             selected.push((alias, &col.name));
         }
         for row in &mut rs {

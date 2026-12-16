@@ -47,6 +47,7 @@ pub fn migrate(p: &Pool) -> Result<()> {
         let v = r.get::<_, serde_json::Value>(0).as_i64().unwrap_or(0);
         if v > SCHEMA_VERSION { anyhow::bail!("This database was used by a newer Papillon (schema {v}; this version knows {SCHEMA_VERSION}). Upgrade Papillon instead") }
     }
+    crate::pins::backfill(&mut t)?;
     // Never guess ownership and replay a previously applied migration.
     for row in t.query("select distinct deployment from pp_database_script where scope=''", &[])? {
         let id: String = row.get(0);

@@ -1436,6 +1436,12 @@ def main():
     aggregate = 'aggregation: a!queryAggregation(aggregationColumns: {a!queryAggregationColumn(field: "plate", isGrouping: true), a!queryAggregationColumn(field: "seats", alias: "max1", aggregationFunction: "MAX")})'
     eq("entity aggregation returns each group and its measure", dee("POST", S+"test", {"expression":query % aggregate})[1]["value"], [{"plate":"AB 123","max1":5}])
 
+    duplicate = 'selection: a!querySelection(columns: {a!queryColumn(field: "plate"), a!queryColumn(field: "seats", alias: "PLATE")})'
+    eq("duplicate alias including default name refused",dee("POST",S+"test",dict(expression=query % duplicate))[0],400)
+    eq("duplicate aggregation alias refused",dee("POST",S+"test",dict(expression=query % aggregate.replace("max1","plate")))[0],400)
+    eq("list into a scalar field refused",dee("POST",S+"test",dict(expression='type!FLT_Car(seats: {3,4})'))[0],400)
+    eq("list into a list field still works",dee("POST",S+"test",dict(expression='count(type!FLT_Car(drivers: {"ana","ben"}).drivers)'))[1]["value"],2)
+
     section("Nested entity fields")
     def fleet_type(name, cols):
         c, result = dee("POST",S+"objects",dict(kind="datatype",name="FLT_"+name,app=mine["uuid"],fields=cols))
@@ -1489,6 +1495,7 @@ def main():
         c, r = dee("PUT", path, {"version":v, "lists":{"fields":cols}}, node=b)
         assert c == 200, r
     old_car = wait_for_type()
+    eq("only the directly constructed type is pinned",json.loads(sql_one(f"select type_versions from pp_process where id={old_car[0]}")),{car:2})
     save_car([fields[0], fields[3], fields[1]])
     new_car = wait_for_type()
     save_car(fields)
@@ -1498,6 +1505,48 @@ def main():
         eq("finish with an archived data type", task_form.send("Done")[0], 200)
         run = adm("GET", f"{S}process/{pid}")[1]
         eq("resumed designer step uses the matching entity columns", (run["status"],run["variables"]["result"]), ("completed",result))
+
+    section("Only reachable types are pinned")
+    def pins(pid):
+        return json.loads(sql_one(f"select type_versions from pp_process where id={pid}") or "null")
+    def launch(mid):
+        return adm("POST",f"{S}objects/{mid}/start",{"inputs":{}})[1]["id"]
+    old_type = fleet_type("Archive",[dict(name="amount",type="Integer")])
+    unused = fleet_type("Spare",[dict(name="other",type="Text")])
+    child = model("FLT Child", [("depot",depot)], [step(0,"core.0","Start",[1]),step(1,"core.1","End",[])])
+    parent = model("FLT Parent", [], [step(0,"core.0","Start",[1]),
+        step(1,"papillon.receive-message","Wait",[2],params=[P_("Correlation",'"type!FLT_Spare"')]),
+        step(2,"internal.38","Sub",[3],sub=dict(model=child,asynchronous=False,inputs=[],outputs=[])),step(3,"core.1","End",[])])
+    parent_id = launch(parent)
+    eq("include child variable and its nested field types only",sorted(pins(parent_id)),sorted([depot,garage,place]))
+    assert sql(f"update pp_process set type_versions=null where id={parent_id}")
+    assert a.cli("migrate").returncode == 0
+    eq("migration also follows dependencies",sorted(pins(parent_id)),sorted([depot,garage,place]))
+    by_entity = model("FLT By entity", [("count","Integer")], [step(0,"core.0","Start",[1]),
+        step(1,"papillon.receive-message","Wait",[2],params=[P_("Correlation",'"depots"')]),
+        step(2,"internal.16","Read",[3],outputs=[dict(target="count",expr='a!queryEntity(entity: cons!FLT_DEPOTS, query: a!query(pagingInfo: a!pagingInfo(1,1))).totalCount')]),
+        step(3,"core.1","End",[])])
+    eq("entity constant excludes other entities in its store",sorted(pins(launch(by_entity))),sorted([depot,garage,place]))
+    c, rule = dee("POST",S+"objects",dict(kind="rule",name="FLT_archivedAmount",app=mine["uuid"],expression='type!FLT_Archive("42").amount'))
+    assert c == 200, rule
+    archived = model("FLT Archived", [("answer","Integer")], [step(0,"core.0","Start",[1]),
+        step(1,"internal.17","Wait",[2],assignees=[dict(kind="user",value="admin")],
+             form=dict(expression='a!formLayout(label: "Check", buttons: a!buttonLayout(primaryButtons: a!buttonWidget(label: "Done", submit: true)))',interface=None,inputs=[])),
+        step(2,"internal.16","Call rule",[3],outputs=[dict(target="answer",expr="rule!FLT_archivedAmount()")]),step(3,"core.1","End",[])])
+    pid = launch(archived)
+    eq("rule dependency only",pins(pid),{old_type:1})
+    tid = int(sql_one(f"select id from pp_task where process={pid}"))
+    archive_path = S+"objects/"+enc(old_type)
+    assert dee("PUT",archive_path,dict(version=1,lists=dict(fields=[dict(name="other",type="Text")])))[0] == 200
+    current = adm("GET",S+"objects/"+archived)[1]
+    current["model"]["pvs"].append(dict(name="newVar",type=place,parameter=False,required=False,hidden=False,value=None))
+    assert adm("PUT",S+"objects/"+archived,dict(version=current["version"],model=current["model"]))[0] == 200
+    eq("upgrade a waiting process",adm("POST",f"/suite/api/admin/processes/{pid}/upgrade",{})[0],200)
+    eq("upgrade keeps old dependencies and pins new ones",pins(pid),{old_type:1,place:1})
+    eq("delete the pinned type",adm("DELETE",S+"objects/"+enc(old_type)+"?force=1",node=b)[0],200)
+    eq("finish after deleting a pinned type",Screen(adm,kind="task",id=tid).send("Done")[0],200)
+    eq("deleted positional constructor still uses its archived fields",adm("GET",f"{S}process/{pid}")[1]["variables"]["answer"],42)
+    eq("completion releases type history",pins(pid),None)
 
     section("Validation groups")
     form = Screen(adm, kind="preview", expression="""a!localVariables(local!name, local!email, local!step: 1, {

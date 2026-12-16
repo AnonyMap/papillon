@@ -171,8 +171,6 @@ alter table pp_user add column if not exists zone text not null default '';
 alter table pp_process add column if not exists portal_screen text;
 -- Existing instances start with the definitions available at migration.
 alter table pp_process add column if not exists type_versions jsonb;
-update pp_process set type_versions=coalesce((select jsonb_object_agg(uuid,version) from pp_object
-  where kind='datatype' and not deleted),'{}') where type_versions is null and status in ('active','paused');
 create index if not exists pp_running_types on pp_process using gin(type_versions jsonb_path_ops) where status in ('active','paused');
 alter table pp_document add column if not exists portal_screen text;
 create index if not exists pp_document_portal on pp_document(portal_screen) where portal_screen is not null;
