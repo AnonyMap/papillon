@@ -333,6 +333,7 @@ async function authenticate(credentials) {
     field(r.seed ? 'Authenticator code' : 'Authenticator or recovery code', code), err, h('button', { class: 'btn primary' }, 'Verify')));
   code.focus();
 }
+let noticeAccepted = false;
 async function signIn() {
   // Single sign-on buttons first. ?signin=native always shows the password form, as in Appian
   const [o, b] = await Promise.all([api('GET', 'login/options').catch(() => ({ providers: [], passwords: true })), api('GET', 'branding').catch(() => ({}))]);
@@ -341,8 +342,13 @@ async function signIn() {
   const back = location.pathname + (q.size ? '?' + q : ''), form = native || o.passwords || !o.providers.length;
   if (problem) history.replaceState({}, '', back);
   const u = input('', { autocomplete: 'username', required: true, autofocus: true }), p = input('', { type: 'password', autocomplete: 'current-password', required: true }), err = h('p', { class: 'error', role: 'alert' }, problem || '');
-  const sso = o.providers.map(x => h('a', { class: 'btn wide' + (form ? '' : ' primary'), href: `/suite/auth/${x.kind}/${encodeURIComponent(x.id)}?back=${encodeURIComponent(back)}` }, 'Sign in with ' + x.name));
-  mount(h('main', { class: 'signin' + (style['--env-bg'] ? ' branded' : ''), style }, h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { await authenticate({ username: u.value, password: p.value }); } catch (x) { err.textContent = x.message; p.value = ''; p.focus(); } } },
+  // A notice to accept first, such as a system use notice. It is shown again on every visit to this page
+  if (o.notice && !noticeAccepted) return mount(h('main', { class: 'signin' + (style['--env-bg'] ? ' branded' : ''), style }, h('div', { class: 'notice-gate', role: 'dialog', 'aria-labelledby': 'notice-title' },
+    h('img', { src: environmentLogo(b), alt: '', height: 56 }), h('h1', { id: 'notice-title' }, o.notice.title || 'Notice'),
+    h('div', { class: 'notice-text' }, o.notice.text.split(/\n\s*\n/).map(t => h('p', {}, t.trim()))),
+    h('button', { class: 'btn primary wide', autofocus: true, onclick: () => { noticeAccepted = true; signIn(); } }, o.notice.button || 'I agree'))), o.notice.title || 'Notice');
+  const sso = o.providers.map(x => h('a', { class: 'btn wide' + (form ? '' : ' primary'), href: `/suite/auth/${x.kind}/${encodeURIComponent(x.id)}?back=${encodeURIComponent(back)}${o.notice ? '&accepted=1' : ''}` }, 'Sign in with ' + x.name));
+  mount(h('main', { class: 'signin' + (style['--env-bg'] ? ' branded' : ''), style }, h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { await authenticate({ username: u.value, password: p.value, ...(o.notice && { accepted: true }) }); } catch (x) { err.textContent = x.message; p.value = ''; p.focus(); } } },
     h('img', { src: environmentLogo(b), alt: '', height: 56 }), h('h1', {}, b.name || 'Papillon'), sso, sso.length > 0 && form && h('p', { class: 'muted or' }, 'or'), form && [field('Username', u), field('Password', p)], err, form && h('button', { class: 'btn primary wide' }, 'Sign in'))), 'Sign in');
   if (b.name) document.title = 'Sign in · ' + b.name;
   if (form) u.focus();

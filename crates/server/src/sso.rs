@@ -37,8 +37,13 @@ pub fn from_config(cfg: &crate::config::Config, c: &mut Conn) -> Result<()> {
     let managed = csv("managed-groups").iter().map(|n| group(n, c)).collect::<Result<Vec<_>>>()?;
     let auth = if g("auth-group").is_empty() { String::new() } else { group(&g("auth-group"), c)? };
     let conf = json!({ "issuer": g("issuer"), "clientId": g("client-id"), "scopes": g("scopes"), "usernameClaim": g("username-claim"), "groupsClaim": g("groups-claim"),
-        "createUsers": cfg.on("sso.oidc.create-users"), "adminGroups": csv("admin-groups"), "designerGroups": csv("designer-groups"), "managedGroups": managed, "authGroup": auth, "endSession": true, "configured": true });
+        "clientAuth": g("client-auth"), "createUsers": cfg.on("sso.oidc.create-users"), "adminGroups": csv("admin-groups"), "designerGroups": csv("designer-groups"), "managedGroups": managed, "authGroup": auth, "endSession": true, "configured": true });
     if (!conf["adminGroups"].as_array().unwrap().is_empty() || !conf["designerGroups"].as_array().unwrap().is_empty() || !managed.is_empty()) && g("groups-claim").is_empty() { bail!("sso.oidc.groups-claim must be set for the group settings to work") }
+    match g("client-auth").as_str() {
+        "" | "client_secret" => {}
+        "private_key_jwt" => { #[cfg(not(target_arch = "wasm32"))] client_key(cfg.get("sso.oidc.client-secret")).context("sso.oidc.client-auth is private_key_jwt, so sso.oidc.client-secret must be the client's private key")?; }
+        x => bail!("sso.oidc.client-auth must be client_secret or private_key_jwt, not {x}"),
+    }
     let secret = match cfg.get("sso.oidc.client-secret") { "" => None, s => Some(auth::encrypt(cfg.get("secret.key"), s)?) };
     c.execute("insert into pp_idp(id,kind,name,enabled,config,secret,position) values ($1,'oidc',$2,true,$3,$4,0) on conflict (id) do update set name=$2, enabled=true, config=$3, secret=$4", &[&CONFIGURED, &g("name"), &conf, &secret])?;
     Ok(())
@@ -209,12 +214,22 @@ mod native {
     /// `/suite/auth/oidc/{id}` sends the browser to the provider; `/suite/auth/oidc/callback` brings it back.
     pub fn route(app: &App, r: &Req, rest: &[&str]) -> Result<Resp> {
         let mut c = app.pool.get()?;
+        // Starting a sign-in needs the sign-in notice accepted first: back to the sign-in page, which shows it
+        let starting = matches!(rest, ["oidc", id] | ["saml", id] if !["callback", "acs", "metadata"].contains(id));
+        if starting && r.q("accepted").as_deref() != Some("1") && crate::http::notice(app, &mut c)?.is_some() {
+            let back = r.q("back").filter(|b| b.starts_with("/suite/") && !b.starts_with("//") && !b.contains('\\')).unwrap_or_else(|| "/suite/".into());
+            return Ok(Resp::text("").code(302).with("location", back));
+        }
         match rest {
             ["saml", "metadata"] => saml::metadata(app, r),
             ["saml", id] => Ok(saml::route(app, r, &mut c, id).unwrap_or_else(|e| {
                 app.log.audit("", &r.ip, "sign-in-failed", &format!("{e:#}"));
                 to_signin("SAML sign-in failed. Try again or ask an administrator to check the audit log")
             })),
+            ["oidc", id, "jwks"] => {
+                let i = all(&mut c, app.cfg.get("secret.key"))?.into_iter().find(|i| i.id == *id && i.kind == "oidc" && i.s("clientAuth") == "private_key_jwt");
+                match i.and_then(|i| public_jwks(i.secret.as_deref().unwrap_or("")).ok()) { Some(k) => Ok(Resp::json(k)), None => deny(404, "This provider doesn't use a key") }
+            }
             ["oidc", "callback"] => Ok(finish(app, r, &mut c).unwrap_or_else(|e| { app.log.audit("", &r.ip, "sign-in-failed", &format!("{e:#}")); to_signin(&format!("{e:#}")) })),
             ["oidc", id] => {
                 let i = all(&mut c, app.cfg.get("secret.key"))?.into_iter().find(|i| i.id == *id && i.enabled && i.kind == "oidc");
@@ -250,7 +265,11 @@ mod native {
         let mut req = agent().post(d["token_endpoint"].as_str().unwrap_or(""));
         // client_secret_basic is the default; some providers only take the secret in the form
         let basic = d["token_endpoint_auth_methods_supported"].as_array().is_none_or(|m| m.iter().any(|x| x == "client_secret_basic"));
-        if !secret.is_empty() { if basic { use base64::Engine; req = req.set("Authorization", &format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", enc(&i.s("clientId")), enc(&secret))))) } else { form.push(("client_secret", secret)) } }
+        if i.s("clientAuth") == "private_key_jwt" {
+            // A signed assertion instead of a shared secret: the provider checks it with Papillon's published public key
+            form.push(("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer".into()));
+            form.push(("client_assertion", assertion(&i, &secret, d["token_endpoint"].as_str().unwrap_or(""))?));
+        } else if !secret.is_empty() { if basic { use base64::Engine; req = req.set("Authorization", &format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", enc(&i.s("clientId")), enc(&secret))))) } else { form.push(("client_secret", secret)) } }
         let pairs: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let t: J = match req.send_form(&pairs) { Ok(x) => x.into_json()?, Err(ureq::Error::Status(s, x)) => bail!("{} refused the sign-in ({s}): {}", i.name, x.into_string().unwrap_or_default().chars().take(300).collect::<String>()), Err(e) => bail!("Can't reach {}: {e}", i.name) };
         let idt = t["id_token"].as_str().context("The identity provider sent no ID token")?;
@@ -277,6 +296,30 @@ mod native {
         app.log.audit(&user.username, &r.ip, "sign-in", &i.name);
         let sec = if app.cfg.get("server.url").starts_with("https") { "; Secure" } else { "" };
         Ok(Resp::text("").code(302).with("location", back).with("set-cookie", format!("papillon_session={token}; Path=/suite; HttpOnly; SameSite=Lax{sec}")).with("set-cookie", "papillon_sso=; Path=/suite/auth; Max-Age=0"))
+    }
+    /// Reads a private key for `private_key_jwt`: RSA (signed with RS256) or EC P-256 (ES256), in PEM.
+    pub fn client_key(pem: &str) -> Result<(jsonwebtoken::EncodingKey, jsonwebtoken::Algorithm)> {
+        use jsonwebtoken::{Algorithm, EncodingKey};
+        if let Ok(k) = EncodingKey::from_rsa_pem(pem.as_bytes()) { return Ok((k, Algorithm::RS256)) }
+        if let Ok(k) = EncodingKey::from_ec_pem(pem.as_bytes()) { return Ok((k, Algorithm::ES256)) }
+        bail!("The private key must be an RSA or EC P-256 key in PEM, unencrypted (BEGIN PRIVATE KEY or BEGIN RSA PRIVATE KEY)")
+    }
+    /// The public half of the client key as a JWK set, for the provider to register or fetch.
+    pub fn public_jwks(pem: &str) -> Result<J> {
+        let (k, alg) = client_key(pem)?;
+        let mut jwk = jsonwebtoken::jwk::Jwk::from_encoding_key(&k, alg)?;
+        jwk.common.key_id = Some(jwk.thumbprint(jsonwebtoken::jwk::ThumbprintHash::SHA256)?);
+        jwk.common.public_key_use = Some(jsonwebtoken::jwk::PublicKeyUse::Signature);
+        Ok(json!({ "keys": [jwk] }))
+    }
+    fn assertion(i: &Idp, pem: &str, audience: &str) -> Result<String> {
+        let (k, alg) = client_key(pem).context("The client's private key can't be read")?;
+        let jwks = public_jwks(pem)?;
+        let mut h = jsonwebtoken::Header::new(alg);
+        h.kid = jwks["keys"][0]["kid"].as_str().map(Into::into);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+        let id = i.s("clientId");
+        Ok(jsonwebtoken::encode(&h, &json!({ "iss": id, "sub": id, "aud": audience, "jti": auth::token(), "iat": now, "nbf": now, "exp": now + 120 }), &k)?)
     }
     /// Checks an ID token: signed by the provider's published key, for this client, current, and for this sign-in.
     fn verify(i: &Idp, d: &J, token: &str, nonce: &str) -> Result<J> {

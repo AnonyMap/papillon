@@ -146,9 +146,13 @@ const V = {
       const auth = select([['', 'None: anyone it vouches for, who has no other'], ...groups.map(g => [g.uuid, g.name])], c.authGroup || '');
       const roles = k => { f[k] = input((c[k] || []).join(', ')); f[k].dataset.list = 1; return f[k]; };
       const managed = h('div', { class: 'checks' }, groups.map(g => h('label', { class: 'check' }, h('input', { type: 'checkbox', value: g.uuid, checked: (c.managedGroups || []).includes(g.uuid) }), ' ', g.name)));
+      const privateKey = h('textarea', { rows: 5, placeholder: x?.hasSecret && c.clientAuth === 'private_key_jwt' ? 'Unchanged' : '-----BEGIN PRIVATE KEY-----' }); let secretBox, keyBox;
       const body = kind === 'oidc' ? [
         h('p', { class: 'muted' }, 'Register Papillon with your provider as a web application, with this redirect address:'), h('p', { class: 'out code' }, d.callback),
-        t('issuer', 'Issuer', 'Its discovery document is read from here, plus /.well-known/openid-configuration', '', { placeholder: 'https://login.example.com/realms/staff' }), t('clientId', 'Client ID'), field('Client secret', secret, 'Stored encrypted. Leave empty for a public client'),
+        t('issuer', 'Issuer', 'Its discovery document is read from here, plus /.well-known/openid-configuration', '', { placeholder: 'https://login.example.com/realms/staff' }), t('clientId', 'Client ID'),
+        field('Client authentication', f.clientAuth = select([['client_secret', 'Client secret'], ['private_key_jwt', 'Private key (private_key_jwt)']], c.clientAuth || 'client_secret', { onchange: e => { secretBox.hidden = e.target.value !== 'client_secret'; keyBox.hidden = !secretBox.hidden; } }), 'A private key means no shared secret: register the public key with the provider'),
+        secretBox = field('Client secret', secret, 'Stored encrypted. Leave empty for a public client'),
+        keyBox = field('Private key (PEM)', privateKey, h('span', {}, 'RSA or EC P-256. Stored encrypted. ', x?.id && c.clientAuth === 'private_key_jwt' ? ['The provider can fetch the public key from ', h('code', {}, location.origin + '/suite/auth/oidc/' + enc(x.id) + '/jwks')] : 'After saving, the provider can fetch the public key from this provider’s jwks address.')),
         t('scopes', 'Scopes', 'Must start with openid', 'openid profile email'), t('usernameClaim', 'Username claim', 'Matched to Papillon usernames. preferred_username, email or upn are common', 'preferred_username'),
         h('div', { class: 'two' }, t('firstNameClaim', 'First name claim', '', 'given_name'), t('lastNameClaim', 'Last name claim', '', 'family_name')), t('emailClaim', 'Email claim', '', 'email'), t('groupsClaim', 'Groups claim', 'A list of group names. Leave empty to manage groups by hand'),
         on('useUserInfo', 'Also read the user info endpoint', false), on('endSession', 'Sign out at the provider too, when it offers that. Register ' + d.signOutTo + ' as a sign-out address', true)]
@@ -164,6 +168,7 @@ const V = {
         t('baseDn', 'Where people are', '', '', { placeholder: 'ou=people,dc=example,dc=com' }), t('filter', 'Filter', 'Active Directory: (sAMAccountName={username})', '(uid={username})'),
         h('div', { class: 'two' }, t('usernameAttribute', 'Username attribute', '', 'uid'), t('emailAttribute', 'Email attribute', '', 'mail')), h('div', { class: 'two' }, t('firstNameAttribute', 'First name attribute', '', 'givenName'), t('lastNameAttribute', 'Last name attribute', '', 'sn')),
         t('groupsAttribute', 'Groups attribute', 'Usually memberOf. Each group’s first part, such as its cn, is matched to Papillon group names')];
+      if (kind === 'oidc') { secretBox.hidden = f.clientAuth.value !== 'client_secret'; keyBox.hidden = !secretBox.hidden; }
       dialog(x ? 'Edit ' + x.name : 'Add ' + kinds[kind], [field('Name', name, 'People see “Sign in with” this name'), ...body,
         field('Authentication group', auth, 'Its members sign in only through this provider. Keep one administrator outside every authentication group'),
         on('createUsers', 'Create an account the first time someone signs in. They need a username, first name, last name and email', false),
@@ -173,7 +178,7 @@ const V = {
       [['Cancel', () => {}], ['Save', async () => {
         const config = Object.fromEntries(Object.entries(f).map(([k, e]) => [k, e.type === 'checkbox' ? e.checked : e.dataset.list ? e.value.split(',').map(s => s.trim()).filter(Boolean) : e.value.trim()]));
         config.authGroup = auth.value; config.managedGroups = [...managed.querySelectorAll('input:checked')].map(e => e.value);
-        await api(x ? 'PUT' : 'POST', 'admin/idps' + (x ? '/' + enc(x.id) : ''), { kind, name: name.value, enabled: enabled.checked, config, secret: secret.value }); reload();
+        await api(x ? 'PUT' : 'POST', 'admin/idps' + (x ? '/' + enc(x.id) : ''), { kind, name: name.value, enabled: enabled.checked, config, secret: kind === 'oidc' && config.clientAuth === 'private_key_jwt' ? privateKey.value : secret.value }); reload();
       }, 'primary']], 'mid');
     };
     const test = x => { const u = input(), pw = input('', { type: 'password', autocomplete: 'off' }), out = h('p', { class: 'out', role: 'status' }); dialog('Test ' + x.name, [x.kind === 'ldap' && [field('Username to look up', u), field('Their password', pw, 'Optional. Checks it without signing in')], out], [['Close', () => {}], ['Test', async () => { out.textContent = 'Testing…'; try { out.textContent = (await api('POST', `admin/idps/${enc(x.id)}/test`, { username: u.value, password: pw.value })).message; } catch (e) { out.textContent = e.message; } return false; }, 'primary']]); };
@@ -303,7 +308,7 @@ const V = {
   async settings() {
     const rows = await api('GET', 'admin/settings');
     const edit = s => {
-      const current = s.saved ?? s.default, control = s.name === 'tasks.email' ? select(['true', 'false'], current) : input(current, { type: 'number', min: 1 });
+      const current = s.saved ?? s.default, control = s.name === 'tasks.email' ? select(['true', 'false'], current) : s.name === 'login.notice' ? h('textarea', { rows: 12, style: { width: '100%' } }, current) : s.name.startsWith('login.') ? input(current) : input(current, { type: 'number', min: 1 });
       const save = async reset => {
         await api(reset ? 'DELETE' : 'PUT', 'admin/settings/' + enc(s.name), reset ? undefined : { value: control.value });
         toast(reset ? 'Database setting removed' : 'Setting saved'); reload();

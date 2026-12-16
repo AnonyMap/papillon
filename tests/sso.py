@@ -48,9 +48,20 @@ class Papillon:
         if c == 200: s.h = {"content-type": "application/json", "cookie": h["set-cookie"].split(";")[0], "x-csrf": json.loads(b)["csrf"]}
         return c, b
 
-def keycloak_sign_in(app, idp, user, pw):
+def client_key():
+    """An EC P-256 private key in PEM, and its public JWK with the RFC 7638 thumbprint as kid, made with openssl."""
+    import base64, hashlib
+    pem = sp.run("openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt", shell=True, capture_output=True, text=True, check=True).stdout
+    der = sp.run(["openssl", "ec", "-pubout", "-outform", "DER"], input=pem.encode(), capture_output=True, check=True).stdout
+    b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+    point = der[-64:]
+    jwk = {"crv": "P-256", "kty": "EC", "x": b64(point[:32]), "y": b64(point[32:])}
+    kid = b64(hashlib.sha256(json.dumps(jwk, separators=(",", ":"), sort_keys=True).encode()).digest())
+    return pem, {**jwk, "kid": kid, "use": "sig", "alg": "ES256"}
+
+def keycloak_sign_in(app, idp, user, pw, query=""):
     """Does what a browser does: Papillon, then Keycloak's sign-in form, then back. Returns Papillon's last answer and its session cookie."""
-    c, _, h = call(f"{app.url}/suite/auth/oidc/{idp}?back=/suite/design")
+    c, _, h = call(f"{app.url}/suite/auth/oidc/{idp}?back=/suite/design{query}")
     if c != 302: return c, None, None
     sso = h["set-cookie"].split(";")[0]
     jar = http.cookiejar.CookieJar(); kc = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar), NoRedirect)
@@ -72,9 +83,13 @@ def main():
     pp, kcp, ldp = free(), free(), free()
     run("run", "-d", "--rm", "--name", TAG + "-db", "-e", "POSTGRES_USER=papillon", "-e", "POSTGRES_PASSWORD=test", "-p", "127.0.0.1::5432", "docker.io/library/postgres:17", check=True)
     dbport = int(run("port", TAG + "-db", "5432").stdout.split(":")[-1])
+    key_pem, key_jwk = client_key()
     realm = {"realm": "staff", "enabled": True, "groups": [{"name": "EQ Approvers"}, {"name": "Other"}],
         "clients": [{"clientId": "papillon", "secret": "client-secret-123", "publicClient": False, "standardFlowEnabled": True, "redirectUris": [f"http://127.0.0.1:{pp}/suite/auth/oidc/callback"], "attributes": {"post.logout.redirect.uris": f"http://127.0.0.1:{pp}/suite/"},
-            "protocolMappers": [{"name": "groups", "protocol": "openid-connect", "protocolMapper": "oidc-group-membership-mapper", "config": {"claim.name": "groups", "full.path": "false", "id.token.claim": "true", "access.token.claim": "true", "userinfo.token.claim": "true"}}]}],
+            "protocolMappers": [{"name": "groups", "protocol": "openid-connect", "protocolMapper": "oidc-group-membership-mapper", "config": {"claim.name": "groups", "full.path": "false", "id.token.claim": "true", "access.token.claim": "true", "userinfo.token.claim": "true"}}]},
+            # No shared secret: Keycloak checks a signed assertion against this public key, as Okta and Entra ID can
+            {"clientId": "papillon-key", "publicClient": False, "standardFlowEnabled": True, "clientAuthenticatorType": "client-jwt", "redirectUris": [f"http://127.0.0.1:{pp}/suite/auth/oidc/callback"],
+             "attributes": {"use.jwks.url": "false", "use.jwks.string": "true", "jwks.string": json.dumps({"keys": [key_jwk]}), "token.endpoint.auth.signing.alg": "ES256"}}],
         "users": [{"username": u, "enabled": True, "firstName": f, "lastName": l, "email": f"{u}@example.com", "emailVerified": True, "groups": g, "credentials": [{"type": "password", "value": PW, "temporary": False}]}
             for u, f, l, g in [("kim", "Kim", "Sato", ["/EQ Approvers"]), ("admin", "Not", "Theadmin", []), ("newbie", "New", "Person", [])]]}
     (TMP / "realm.json").write_text(json.dumps(realm))
@@ -141,6 +156,28 @@ def main():
     app("PUT", f"/suite/api/admin/idps/{idp}", {"kind": "oidc", "name": "Staff login", "config": {"issuer": iss, "clientId": "papillon", "groupsClaim": "groups", "createUsers": True, "authGroup": groups["EQ Users"], "managedGroups": [groups["EQ Approvers"]]}})
     c, sess, info = keycloak_sign_in(app, idp, "admin", PW); check("with one, it can't sign in as someone outside it", sess is None and "allowed" in urllib.parse.unquote_plus(str(info[0])), info)
     c, b = app("GET", "/suite/api/admin/idps"); check("the client secret never comes back", "client-secret-123" not in json.dumps(b) and b["providers"][0]["hasSecret"])
+
+    section("OpenID Connect with a private key instead of a secret")
+    kcfg = {"issuer": iss, "clientId": "papillon-key", "clientAuth": "private_key_jwt", "createUsers": True}
+    c, r = app("POST", "/suite/api/admin/idps", {"kind": "oidc", "name": "Key login", "secret": "not a key", "config": kcfg}); check("a private key that can't be read is refused", c == 400 and "PEM" in str(r), r)
+    c, r = app("POST", "/suite/api/admin/idps", {"kind": "oidc", "name": "Key login", "secret": key_pem, "config": kcfg}); check("an administrator adds one with a private key", c == 200, r); kidp = r["id"]
+    c, j = Papillon(app.url)("GET", f"/suite/auth/oidc/{kidp}/jwks"); check("Papillon publishes its public key, with the standard thumbprint as key ID", c == 200 and j["keys"][0]["kid"] == key_jwk["kid"] and "d" not in j["keys"][0], j)
+    check("a provider with a secret publishes no key", Papillon(app.url)("GET", f"/suite/auth/oidc/{idp}/jwks")[0] == 404)
+    c, sess, info = keycloak_sign_in(app, kidp, "kim", PW); check("someone signs in, and Keycloak accepted the signed assertion", c == 302 and sess and info[0] == "/suite/design", (c, info))
+    other_pem, _ = client_key()
+    app("PUT", f"/suite/api/admin/idps/{kidp}", {"kind": "oidc", "name": "Key login", "secret": other_pem, "config": kcfg})
+    c, sess, info = keycloak_sign_in(app, kidp, "kim", PW); check("with a key Keycloak doesn't know, nobody signs in", sess is None and "refused" in urllib.parse.unquote_plus(str(info[0])), info)
+    c, r = app("PUT", f"/suite/api/admin/idps/{kidp}", {"kind": "oidc", "name": "Key login", "config": {**kcfg, "clientAuth": "client_secret"}}); check("switching back to a secret keeps working", c == 200, r)
+    c, r = app("PUT", f"/suite/api/admin/idps/{idp}", {"kind": "oidc", "name": "Staff login", "config": {**cfg, "clientAuth": "private_key_jwt"}}); check("but a stored secret isn't taken as a key", c == 400, r)
+    app("DELETE", f"/suite/api/admin/idps/{kidp}")
+
+    section("A notice to accept before signing in")
+    sets_notice = lambda v: app("PUT" if v else "DELETE", "/suite/api/admin/settings/login.notice", {"value": v} if v else None)[0]
+    check("an administrator sets a notice", sets_notice("Authorized use only.") == 200)
+    c, _, h = call(f"{app.url}/suite/auth/oidc/{idp}?back=/suite/design"); check("starting single sign-on without accepting it goes back to the sign-in page", c == 302 and h["location"] == "/suite/design", (c, h["location"]))
+    c, _, h = call(f"{app.url}/suite/auth/oidc/{idp}?back=//evil.example"); check("and only to a page in Papillon", h["location"] == "/suite/", h["location"])
+    c, _, h = call(f"{app.url}/suite/auth/oidc/{idp}?back=/suite/design&accepted=1"); check("once accepted it goes to the provider", c == 302 and h["location"].startswith(iss), h["location"])
+    check("the notice is removed", sets_notice("") == 200)
 
     section("Single sign-on set in configuration")
     (TMP / "client-secret").write_text("client-secret-123\n")

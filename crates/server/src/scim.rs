@@ -15,6 +15,8 @@ const USER: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
 const GROUP: &str = "urn:ietf:params:scim:schemas:core:2.0:Group";
 const LIST: &str = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
 const ERROR: &str = "urn:ietf:params:scim:api:messages:2.0:Error";
+/// Department and manager, which group membership rules can use.
+const ENT: &str = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User";
 const PATCH: &str = "urn:ietf:params:scim:api:messages:2.0:PatchOp";
 
 struct Fail(u16, String, Option<&'static str>);
@@ -61,9 +63,9 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
             "changePassword": { "supported": false }, "sort": { "supported": false }, "etag": { "supported": false },
             "authenticationSchemes": [{ "type": "oauthbearertoken", "name": "Bearer token", "description": "A token made in Papillon's admin console", "primary": true }] }))),
         (&M::GET, ["ResourceTypes"]) => Ok(out(200, json!({ "schemas": [LIST], "totalResults": 2, "Resources": [
-            { "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ResourceType"], "id": "User", "name": "User", "endpoint": "/Users", "schema": USER },
+            { "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ResourceType"], "id": "User", "name": "User", "endpoint": "/Users", "schema": USER, "schemaExtensions": [{ "schema": ENT, "required": false }] },
             { "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ResourceType"], "id": "Group", "name": "Group", "endpoint": "/Groups", "schema": GROUP }] }))),
-        (&M::GET, ["Schemas"]) => Ok(out(200, json!({ "schemas": [LIST], "totalResults": 2, "Resources": [{ "id": USER, "name": "User" }, { "id": GROUP, "name": "Group" }] }))),
+        (&M::GET, ["Schemas"]) => Ok(out(200, json!({ "schemas": [LIST], "totalResults": 3, "Resources": [{ "id": USER, "name": "User" }, { "id": GROUP, "name": "Group" }, { "id": ENT, "name": "EnterpriseUser" }] }))),
 
         (&M::GET, ["Users"]) => {
             let (start, count) = paging(r);
@@ -90,6 +92,7 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
             // No password: they sign in through the identity provider
             t.execute("insert into pp_user(username,first_name,last_name,email,role,active) values ($1,$2,$3,$4,'user',$5)", &[&name, &first, &last, &email, &(j["active"] != false)])?;
             t.execute("insert into pp_group_member values ('SYSTEM_GROUP_ROLE_APPLICATION_USERS',$1,false) on conflict do nothing", &[&name])?;
+            enterprise(&mut t, &name, &j[ENT])?;
             crate::store::audit(&mut t, &by, "user-create", &name, "provisioned")?;
             t.commit()?;
             Ok(out(201, user(&mut c, &name, &base)?.unwrap_or_default()))
@@ -99,7 +102,12 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
             let name = exists(&mut c, id)?;
             if j["userName"].as_str().is_some_and(|u| !u.eq_ignore_ascii_case(&name)) { return bad("mutability", "Papillon usernames can't change") }
             let mut t = c.transaction()?;
-            if plain(&mut t, &name)? { t.execute("update pp_user set first_name=$2, last_name=$3, email=$4 where username=$1", &[&name, &s(&j["name"]["givenName"]), &s(&j["name"]["familyName"]), &email_of(&j)])?; }
+            if plain(&mut t, &name)? {
+                t.execute("update pp_user set first_name=$2, last_name=$3, email=$4 where username=$1", &[&name, &s(&j["name"]["givenName"]), &s(&j["name"]["familyName"]), &email_of(&j)])?;
+                // A replacement without the extension clears it
+                let e = if j[ENT].is_object() { j[ENT].clone() } else { json!({ "department": "", "manager": null }) };
+                enterprise(&mut t, &name, &e)?;
+            }
             set_active(&mut t, &name, j["active"] != false, &by)?;
             crate::store::audit(&mut t, &by, "user-change", &name, "provisioned")?;
             t.commit()?;
@@ -111,7 +119,15 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
             let mut t = c.transaction()?;
             for op in ops(&j)? {
                 let (kind, path, v) = op;
-                if kind == "remove" { continue }
+                if kind == "remove" {
+                    // Only the department and manager can be removed: the other attributes are required
+                    let p = path.as_deref().unwrap_or("").to_lowercase();
+                    if !plain(&mut t, &name)? { continue }
+                    let ent = ENT.to_lowercase();
+                    if p == format!("{ent}:department") { t.execute("update pp_user set department='' where username=$1", &[&name])?; }
+                    if p == format!("{ent}:manager") || p == format!("{ent}:manager.value") { t.execute("update pp_user set supervisor=null where username=$1", &[&name])?; }
+                    continue
+                }
                 // With no path, the value holds the attributes to change
                 let pairs: Vec<(String, J)> = match path { Some(p) => vec![(p, v)], None => v.as_object().map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default() };
                 let ok = plain(&mut t, &name)?;
@@ -126,6 +142,9 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
                         "name" => { t.execute("update pp_user set first_name=coalesce(nullif($2,''),first_name), last_name=coalesce(nullif($3,''),last_name) where username=$1", &[&name, &s(&v["givenName"]), &s(&v["familyName"])])?; }
                         p if p.starts_with("emails") => { let e = if v.is_array() { email_of(&json!({ "emails": v })) } else { s(&v) }; if !e.is_empty() { t.execute("update pp_user set email=$2 where username=$1", &[&name, &e])?; } }
                         "username" => if !s(&v).eq_ignore_ascii_case(&name) { return bad("mutability", "Papillon usernames can't change") },
+                        p if p == ENT.to_lowercase() => enterprise(&mut t, &name, &v)?,
+                        p if p.strip_prefix(&ENT.to_lowercase()).is_some_and(|x| x == ":department") => enterprise(&mut t, &name, &json!({ "department": v }))?,
+                        p if p.strip_prefix(&ENT.to_lowercase()).is_some_and(|x| x == ":manager" || x == ":manager.value") => enterprise(&mut t, &name, &json!({ "manager": v }))?,
                         // Display names, titles and the like aren't kept
                         _ => {}
                     }
@@ -240,6 +259,21 @@ fn ops(j: &J) -> R<Vec<(String, Option<String>, J)>> {
 }
 fn list(total: usize, start: usize, res: Vec<J>) -> Resp { out(200, json!({ "schemas": [LIST], "totalResults": total, "startIndex": start, "itemsPerPage": res.len(), "Resources": res })) }
 
+/// Sets the enterprise extension's department and manager when they are in `e`. The manager becomes the
+/// supervisor; one who isn't provisioned yet, or the person themselves, leaves it empty.
+fn enterprise(t: &mut postgres::Transaction, name: &str, e: &J) -> R<()> {
+    if let Some(d) = e.get("department") {
+        let d = s(d);
+        if d.chars().count() > 200 { return bad("invalidValue", "department must be up to 200 characters") }
+        t.execute("update pp_user set department=$2 where username=$1", &[&name, &d.trim()])?;
+    }
+    if let Some(m) = e.get("manager") {
+        let m = if m.is_object() { s(&m["value"]) } else { s(m) };
+        let sup: Option<String> = if m.is_empty() || m.eq_ignore_ascii_case(name) { None } else { t.query_opt("select username from pp_user where lower(username)=lower($1)", &[&m])?.map(|r| r.get(0)) };
+        t.execute("update pp_user set supervisor=$2 where username=$1", &[&name, &sup])?;
+    }
+    Ok(())
+}
 fn exists(c: &mut Conn, id: &str) -> R<String> {
     c.query_opt("select username from pp_user where lower(username)=lower($1)", &[&id])?.map(|r| r.get(0)).ok_or(Fail(404, format!("There's no user {id}"), None))
 }
@@ -261,12 +295,16 @@ fn set_active(t: &mut postgres::Transaction, name: &str, on: bool, by: &str) -> 
     Ok(())
 }
 fn user(c: &mut Conn, name: &str, base: &str) -> R<Option<J>> {
-    let Some(r) = c.query_opt("select username,first_name,last_name,email,active,created_at from pp_user where lower(username)=lower($1)", &[&name])? else { return Ok(None) };
+    let Some(r) = c.query_opt("select username,first_name,last_name,email,active,created_at,department,supervisor from pp_user where lower(username)=lower($1)", &[&name])? else { return Ok(None) };
+    let (dept, sup): (String, Option<String>) = (r.get(6), r.get(7));
     let (u, f, l, e, a): (String, String, String, String, bool) = (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4));
     let at: chrono::DateTime<chrono::Utc> = r.get(5);
     let gs: Vec<J> = c.query("select m.grp, o.name from pp_group_member m join pp_object o on o.uuid=m.grp and not o.deleted where lower(m.member)=lower($1) and not m.is_group order by o.name", &[&u])?.iter()
         .map(|g| json!({ "value": g.get::<_, String>(0), "display": g.get::<_, String>(1), "$ref": format!("{base}/Groups/{}", g.get::<_, String>(0)) })).collect();
-    Ok(Some(json!({ "schemas": [USER], "id": u, "userName": u, "name": { "givenName": f, "familyName": l, "formatted": format!("{f} {l}").trim() }, "displayName": format!("{f} {l}").trim(),
+    let mut ent = json!({});
+    if !dept.is_empty() { ent["department"] = json!(dept); }
+    if let Some(m) = &sup { ent["manager"] = json!({ "value": m, "$ref": format!("{base}/Users/{m}") }); }
+    Ok(Some(json!({ "schemas": [USER, ENT], (ENT): ent, "id": u, "userName": u, "name": { "givenName": f, "familyName": l, "formatted": format!("{f} {l}").trim() }, "displayName": format!("{f} {l}").trim(),
         "emails": if e.is_empty() { json!([]) } else { json!([{ "value": e, "type": "work", "primary": true }]) }, "active": a, "groups": gs,
         "meta": { "resourceType": "User", "created": at, "location": format!("{base}/Users/{u}") } })))
 }

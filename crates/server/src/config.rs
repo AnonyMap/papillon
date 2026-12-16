@@ -33,6 +33,9 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("login.passwords", "true", "Show the username and password form. false shows only the single sign-on buttons, and /suite/?signin=native still has the form"),
     ("branding.logo-requests-per-minute", "120", "Logo requests one address may make each minute, on each node"),
     ("portal.requests-per-minute", "120", "Requests one address may make to public portals each minute, on each node"),
+    ("login.notice", "", "Text everyone must accept on the sign-in page before signing in, such as a system use notice. A blank line starts a new paragraph. Empty shows none"),
+    ("login.notice-title", "Notice", "Heading above the sign-in notice"),
+    ("login.notice-button", "I agree", "The button that accepts the sign-in notice"),
     ("login.max-failures", "5", "Failed sign-ins before an account is locked for a while"),
     ("login.lockout-minutes", "15", "How long a locked account stays locked"),
     ("password.min-length", "10", "Shortest password that Papillon accepts. At least 8"),
@@ -55,6 +58,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("smtp.from", "papillon@localhost", "Sender address"),
     ("sso.oidc.issuer", "", "Single sign-on with OpenID Connect, set here rather than in the admin console: the provider's issuer address. Needs sso.oidc.client-id"),
     ("sso.oidc.client-id", "", "The client ID Papillon is registered under. The client secret goes in sso.oidc.client-secret"),
+    ("sso.oidc.client-auth", "client_secret", "How Papillon proves who it is to the provider: client_secret, or private_key_jwt with a private key (PEM) in sso.oidc.client-secret. Its public key is at /suite/auth/oidc/configured-oidc/jwks"),
     ("sso.oidc.name", "Single sign-on", "What the sign-in button says"),
     ("sso.oidc.scopes", "openid profile email", "Scopes to ask for. Must start with openid"),
     ("sso.oidc.username-claim", "preferred_username", "Claim matched to Papillon usernames: preferred_username, email or upn are common"),
@@ -106,11 +110,13 @@ impl Topology {
 /// Only these non-secret defaults can be changed from the console. Read them at
 /// the point of use so a second node sees a committed change on its next request.
 pub fn editable(k: &str) -> bool {
-    matches!(k, "tasks.email" | "export.max-rows" | "cleanup.screen-hours" | "node.forget-hours")
+    matches!(k, "tasks.email" | "export.max-rows" | "cleanup.screen-hours" | "node.forget-hours" | "login.notice" | "login.notice-title" | "login.notice-button")
 }
 pub fn validate_default(k: &str, value: &str) -> Result<()> {
     let max = match k {
         "tasks.email" => return if matches!(value, "true" | "false") { Ok(()) } else { bail!("Choose true or false") },
+        "login.notice" => return if value.chars().count() <= 20_000 { Ok(()) } else { bail!("Keep the notice under 20,000 characters") },
+        "login.notice-title" | "login.notice-button" => return if (1..=100).contains(&value.trim().chars().count()) { Ok(()) } else { bail!("Enter 1 to 100 characters") },
         "export.max-rows" => 1_000_000,
         "cleanup.screen-hours" => 365_000,
         "node.forget-hours" => 100_000,

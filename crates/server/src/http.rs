@@ -103,7 +103,12 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             return admin::logo(&mut app.pool.get()?, hash)
         }
         ["suite", "api", "branding"] if get => return Ok(Resp::json(admin::branding(&mut app.pool.get()?)?)),
-        ["suite", "api", "login", "options"] if get => return Ok(Resp::json(crate::sso::options(&mut app.pool.get()?, app.cfg.on("login.passwords"))?)),
+        ["suite", "api", "login", "options"] if get => {
+            let mut c = app.pool.get()?;
+            let mut o = crate::sso::options(&mut c, app.cfg.on("login.passwords"))?;
+            if let Some(n) = notice(app, &mut c)? { o["notice"] = n; }
+            return Ok(Resp::json(o));
+        }
         #[cfg(not(target_arch = "wasm32"))]
         ["suite", "auth", rest @ ..] if get || (r.method == Method::POST && rest == ["saml", "acs"]) => return crate::sso::route(app, r, rest),
         ["suite", "deployment-management", v, rest @ ..] => return deployments(app, r, v, rest),
@@ -320,11 +325,21 @@ fn tasks(h: &PHost) -> Result<Vec<J>> {
     let g: Vec<String> = h.user.groups.iter().cloned().collect();
     Ok(h.c.borrow_mut().query("select t.id,t.name,p.name,t.created_at,p.id,t.deadline from pp_task t join pp_process p on p.id=t.process where t.status in ('assigned','accepted') and exists (select 1 from pp_task_assignee a where a.task=t.id and ((a.kind='user' and lower(a.id)=lower($1)) or (a.kind='group' and a.id=any($2)))) order by t.created_at desc limit 200", &[&h.user.username, &g])?.iter().map(|r| json!({ "id": r.get::<_, i64>(0), "name": r.get::<_, String>(1), "process": r.get::<_, String>(2), "at": r.get::<_, chrono::DateTime<chrono::Utc>>(3), "deadline": r.get::<_, Option<chrono::DateTime<chrono::Utc>>>(5) })).collect())
 }
+/// The notice people accept before signing in, when `login.notice` is set.
+/// Read at the point of use, so a change in the admin console reaches every node at once.
+pub fn notice(app: &App, c: &mut crate::db::Conn) -> Result<Option<J>> {
+    let t = app.cfg.effective(c, "login.notice")?;
+    if t.trim().is_empty() { return Ok(None) }
+    Ok(Some(json!({ "title": app.cfg.effective(c, "login.notice-title")?, "text": t.trim(), "button": app.cfg.effective(c, "login.notice-button")? })))
+}
+
 fn sign_in(app: &App, r: &Req) -> Result<Resp> {
     // Needing JSON stops other sites from signing people in with a plain form
     if !r.header("content-type").starts_with("application/json") { return deny(415, "Send JSON") }
     let j = r.json()?;
     let name = j["username"].as_str().unwrap_or("").trim().to_string();
+    // A sign-in notice must be accepted first. Someone setting up an authenticator is signed in already
+    if j["accepted"] != true && j["enroll"] != true && notice(app, &mut app.pool.get()?)?.is_some() { return deny(403, "Accept the notice on the sign-in page first") }
     // Setting up an authenticator by choice needs the person's own session as well as the password, so a stolen password alone can't claim the account
     if j["enroll"] == true {
         let mine = match cookie(r) { Some(t) => auth::session(&mut app.pool.get()?, &t)?.is_some_and(|(u, _)| u.username.eq_ignore_ascii_case(&name)), None => false };

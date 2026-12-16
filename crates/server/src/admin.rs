@@ -332,8 +332,15 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             for g in cfg["managedGroups"].as_array().into_iter().flatten().chain(std::iter::once(&cfg["authGroup"])).filter_map(|g| g.as_str()).filter(|g| !g.is_empty()) {
                 if c.query_opt("select 1 from pp_object where uuid=$1 and kind='group' and not deleted", &[&g])?.is_none() { bail!("There's no group with the ID {g}") }
             }
-            let secret = match j["secret"].as_str() { Some(x) if !x.is_empty() => Some(auth::encrypt(app.cfg.get("secret.key"), x)?), _ => None };
             let id = match seg { ["idps", id] => id.to_string(), _ => uuid::Uuid::new_v4().to_string() };
+            if kind == "oidc" && !matches!(s("clientAuth").as_str(), "" | "client_secret" | "private_key_jwt") { bail!("Choose a client secret or a private key") }
+            #[cfg(not(target_arch = "wasm32"))]
+            if kind == "oidc" && s("clientAuth") == "private_key_jwt" {
+                // The key that will be used: the new one, or the one stored already
+                let key = match j["secret"].as_str().filter(|x| !x.is_empty()) { Some(x) => x.to_string(), None => crate::sso::all(&mut c, app.cfg.get("secret.key"))?.into_iter().find(|i| i.id == id).and_then(|i| i.secret).unwrap_or_default() };
+                crate::sso::client_key(&key)?;
+            }
+            let secret = match j["secret"].as_str() { Some(x) if !x.is_empty() => Some(auth::encrypt(app.cfg.get("secret.key"), x)?), _ => None };
             c.execute("insert into pp_idp(id,kind,name,enabled,config,secret,position) values ($1,$2,$3,$4,$5,$6,(select coalesce(max(position),0)+1 from pp_idp)) on conflict (id) do update set name=$3, enabled=$4, config=$5, secret=coalesce($6, pp_idp.secret)",
                 &[&id, &kind, &name, &(j["enabled"] != false), &cfg, &secret])?;
             note("identity-provider-change", &name); js(json!({ "id": id }))
