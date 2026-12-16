@@ -11,7 +11,7 @@ trap 'rm -rf "$work"' EXIT
 # needs a live 404 response even when both registries' schemas are cached.
 core='yannh/kubernetes-json-schema/master/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}'
 crd='datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}'
-schema="https://raw.githubusercontent.com/{{if eq .ResourceKind \"servicemonitor\" \"cluster\" \"virtualservice\" \"peerauthentication\" \"authorizationpolicy\" \"applicationset\" \"gitrepository\" \"helmrelease\"}}$crd{{else}}$core{{end}}.json"
+schema="https://raw.githubusercontent.com/{{if eq .ResourceKind \"servicemonitor\" \"prometheusrule\" \"cluster\" \"virtualservice\" \"peerauthentication\" \"authorizationpolicy\" \"applicationset\" \"gitrepository\" \"helmrelease\"}}$crd{{else}}$core{{end}}.json"
 validate() {
   kubeconform -strict -summary -kubernetes-version "$version" -cache target/kubeconform \
     -schema-location "$schema" "$1"
@@ -89,3 +89,13 @@ for invalid in 'extraVolumes[0].hostPath.path=/tmp' image.tag=latest typo=true w
     exit 1
   fi
 done
+
+helm template blue "$chart" -n team --set prometheusRule.enabled=true,serviceMonitor.enabled=true,database.pool=11 \
+  --set prometheusRule.ingressNginx=true,grafanaDashboard.enabled=true >"$work/monitor.yaml"
+validate "$work/monitor.yaml"
+grep -Fq 'namespace="team",service="blue-metrics",state="busy"} >= 11' "$work/monitor.yaml"
+grep -Fq 'status="paused"' "$work/monitor.yaml"
+grep -Fq 'status="503"' "$work/monitor.yaml"
+grep -Fq 'ssl_expire_time_seconds' "$work/monitor.yaml"
+grep -Fq 'papillon-operations' "$work/monitor.yaml"
+if grep -Eq '^kind: (PrometheusRule|ConfigMap)$' "$work/dev.yaml"; then exit 1; fi

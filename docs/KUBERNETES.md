@@ -360,3 +360,22 @@ Keep manually installed releases separate.
 4. To revert a compatible image, revert the environment pin in Git. For
    database changes, follow the backup and rollback procedure above and
    suspend reconciliation during recovery.
+
+## Alerts and dashboard
+
+Enable `serviceMonitor.enabled` and `prometheusRule.enabled` with the
+Prometheus Operator. Match both label maps to its selectors. Verify targets
+carry `namespace` and `service=<release>-metrics`. The rules watch missing
+scrapes, down nodes, paused processes and busy connections against each
+pod's configured pool size. A saturated pool can itself block a scrape.
+
+Papillon counts requests without status codes and terminates no ingress TLS.
+For an existing ingress-nginx installation set `prometheusRule.ingressNginx`
+only after checking that Prometheus sees controller request counts by host
+and status and certificate expiry by host. Use a dedicated hostname. Missing
+edge series give no 5xx, 503 or two-week expiry warning.
+
+Enable `grafanaDashboard.enabled` once per Grafana instance (fixed dashboard
+UID). Point the sidecar at this namespace and match its selector with
+`grafanaDashboard.labels` (default `grafana_dashboard: "1"`). Select the
+Prometheus data source and a distinct scrape job per environment.

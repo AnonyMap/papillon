@@ -1,0 +1,63 @@
+{{- if .Values.prometheusRule.enabled }}
+{{- $target := printf "namespace=%q,service=%q" .Release.Namespace (printf "%s-metrics" .Release.Name) }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{ .Values.prometheusRule.labels | toJson }}
+spec:
+  groups:
+    - name: {{ .Release.Namespace }}.{{ .Release.Name }}
+      rules:
+        - alert: PapillonNodeDown
+          expr: max(papillon_nodes{ {{ $target }},state="down"}) > 0
+          for: 2m
+          labels: &warning { severity: warning, namespace: {{ .Release.Namespace | quote }}, release: {{ .Release.Name | quote }} }
+          annotations: { summary: "A Papillon node stopped sending heartbeats" }
+        - alert: PapillonProcessPaused
+          expr: max(papillon_processes{ {{ $target }},status="paused"}) > 0
+          for: 5m
+          labels: *warning
+          annotations: { summary: "Inspect paused processes for failed steps" }
+        - alert: PapillonPoolFull
+          expr: papillon_db_connections{ {{ $target }},state="busy"} >= {{ .Values.database.pool }}
+          for: 2m
+          labels: *warning
+          annotations: { summary: "All regular database connections on this pod are busy" }
+        - alert: PapillonMetricsUnavailable
+          expr: up{ {{ $target }} } == 0 or absent(up{ {{ $target }} })
+          for: 2m
+          labels: *warning
+          annotations: { summary: "Check scrape access, pod health and database availability" }
+        {{- if .Values.prometheusRule.ingressNginx }}
+        {{- if or .Values.istio.enabled (not .Values.ingress.enabled) }}{{ fail "ingressNginx alerts require the chart Ingress" }}{{ end }}
+        {{- $host := .Values.ingress.host | quote }}
+        - alert: PapillonRequestErrors
+          expr: |
+            sum(rate(nginx_ingress_controller_requests{host={{ $host }},status=~"5.."}[5m]))
+            / sum(rate(nginx_ingress_controller_requests{host={{ $host }}}[5m])) > 0.05
+          for: 5m
+          labels: *warning
+          annotations: { summary: "Over 5% of ingress requests return 5xx" }
+        - alert: PapillonUnavailable
+          expr: sum(increase(nginx_ingress_controller_requests{host={{ $host }},status="503"}[5m])) >= 3
+          labels: *warning
+          annotations: { summary: "Repeated 503s at ingress, check endpoints and database pools" }
+        - alert: PapillonCertificateExpiring
+          expr: min(nginx_ingress_controller_ssl_expire_time_seconds{host={{ $host }}}) - time() < 14 * 86400
+          for: 10m
+          labels: *warning
+          annotations: { summary: "Ingress certificate expires in under two weeks" }
+        {{- end }}
+{{- end }}
+{{- if .Values.grafanaDashboard.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-dashboard
+  labels: {{ .Values.grafanaDashboard.labels | toJson }}
+data:
+  papillon.json: |
+    {{- .Files.Get "grafana-dashboard.json" | nindent 4 }}
+{{- end }}

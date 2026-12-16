@@ -66,3 +66,10 @@ networkPolicy:
   databasePeer: {} # NetworkPolicyPeer, e.g. {ipBlock: {cidr: 192.0.2.10/32}}
   # Omit to leave outbound traffic to site policy. [] denies all egress.
   # egress: []
+prometheusRule:
+  enabled: false
+  labels: {}
+  ingressNginx: false # requires controller metrics by host and status
+grafanaDashboard:
+  enabled: false
+  labels: { grafana_dashboard: "1" }
