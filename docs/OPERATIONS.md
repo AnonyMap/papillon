@@ -79,9 +79,17 @@ Papillon keeps its own passwords, and can also use identity providers. [SSO.md](
 
 For each provider you choose how claims or attributes map to usernames, names and email, whether to create accounts the first time someone signs in, and which groups it keeps in step with what it says about each person. Groups match by name. Groups it doesn't manage are never changed.
 
+**Sign-in** shows up to 100 recent attempts, newest first. Successful sign-in, unlock and password reset clear that username’s failed attempts. Entries age out after 90 days.
+
+**Sign out of other devices** in the account menu ends all other Papillon sessions for that user. API keys and sessions at identity providers are unaffected.
+
+On **Users**, choose **Unlock** to clear a locked account’s failed attempts. Its password, active sessions and enabled status stay the same.
+
 **Authentication groups.** Members of a provider's authentication group can only sign in through that provider. Without one, a provider vouches for anyone whose username matches, including administrators. Set one for each provider, and keep one administrator outside them all. That administrator can always sign in with a password at `/suite/?signin=native`, even with `login.passwords=false`.
 
-The rules for Papillon's own passwords are settings: `password.min-length`, `login.max-failures`, `login.lockout-minutes`, `session.idle-minutes` (and `session.admin-idle-minutes`) and `session.hours`. Directories and providers apply their own password rules. `tests/sso.py` runs all of this against Keycloak and OpenLDAP.
+New local passwords must avoid the username and a list of common passwords. Both checks ignore case. Existing passwords continue to work.
+
+The rules for Papillon's own passwords are settings: `password.min-length`, `login.max-failures`, `login.lockout-minutes`, `session.idle-minutes` (and `session.admin-idle-minutes`) and `session.hours`. The browser warns five minutes before the idle limit, or halfway through limits of five minutes or less. **Stay signed in** renews activity without extending the limit in hours. Directories and providers apply their own password rules. `tests/sso.py` runs all of this against Keycloak and OpenLDAP.
 
 ## Portals
 
@@ -107,9 +115,23 @@ A published portal is open to anyone who has its address, at `/suite/portal/<add
 | `/health/ready` | Send traffic only while this returns 200. It returns 503 while stopping or without a database |
 | `/metrics` | Prometheus format |
 
+Import [the Grafana dashboard](../deploy/grafana-dashboard.json) and select a Prometheus data source and scrape job. Use one job per Papillon cluster and scrape each node directly. Request and log error rates add up across nodes. Mean request time divides total request time by request count. Processes, jobs and nodes already count the whole cluster, so the dashboard takes the largest reported count in each state.
+
 Logs are in `logs/`: `server.log`, `audit.csv` (sign-ins and administrative actions) and `deployments.csv`. `papillon logs audit -f` follows one. Alert on processes stopped by an error: they wait for someone to press **Try again** in the admin console.
 
 `papillon_nodes` counts nodes as `up`, `stopped` or `down`. Alert on `down`: a node stopped answering without shutting down. A node that shuts down cleanly leaves the list, unless `topology.xml` names it, so it shows as stopped. Nodes that stop answering leave after `node.forget-hours` (24), unless `topology.xml` names them. That keeps Kubernetes, which names every new pod differently, from filling the list.
+
+## Automatic clean-up
+
+Engine nodes run cleanup at startup and about every ten minutes. Use the same settings on all nodes. Back up before shortening retention. Deleted history cannot be restored from Designer.
+
+| Setting | Default | What it controls |
+|---|---|---|
+| `cleanup.process-days` | 0 (keep indefinitely) | Days after completion or cancellation. Removing a process removes its tasks and assignments and can affect reports and access to attachments. |
+| `cleanup.version-days` | 0 (keep indefinitely) | Days since an object XML version was archived. Active and paused processes keep their model versions. Current objects and document files are unaffected. |
+| `cleanup.screen-hours` | 12 | Lifetime of a newly opened screen, in hours. Existing screens keep their original expiry. Reload an expired screen to continue. |
+
+Use whole numbers up to 365000. Screen lifetime must be at least one hour. Each pass removes up to 1000 eligible processes and 1000 archived versions per engine, plus expired screens.
 
 ## Plug-ins
 
@@ -137,11 +159,13 @@ These use `pg_dump` and `pg_restore`, which must match the server's major versio
 ## Deploy applications
 
 ```
-papillon key add pipeline --user admin
+papillon key add pipeline --user admin --days 90
 papillon deploy inspect app.zip --customization prod.properties
 papillon deploy import  app.zip --customization prod.properties
 papillon deploy export  <application UUID> -o app.zip
 ```
+
+Use `--days` or **Expires after (days)** in **API keys** to set a lifetime of 1 to 36500 days. Existing keys and keys created without a lifetime remain valid until revoked. `papillon key list` shows expiry times.
 
 The same API is at `/suite/deployment-management/v2`, with the addresses, headers and fields that Appian documents, so a pipeline written for it needs only a new address and key. `v1` and `v3` addresses also answer.
 

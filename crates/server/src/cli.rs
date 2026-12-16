@@ -58,7 +58,8 @@ enum UserCmd { List, /// Add someone. Prints a one-time password unless --passwo
     Reset { name: String, #[arg(long)] password_stdin: bool } }
 #[derive(Subcommand)]
 enum KeyCmd { List, /// Create a key that acts as a user. The key is shown once
-    Add { name: String, #[arg(long)] user: String }, Revoke { id: String } }
+    Add { name: String, #[arg(long)] user: String, /// Expire after this many days (default: never)
+        #[arg(long)] days: Option<i32> }, Revoke { id: String } }
 #[derive(clap::Args)]
 struct Target { /// Address of the environment
     #[arg(long, env = "PAPILLON_URL", default_value = "http://localhost:8080")] url: String, /// API key
@@ -250,8 +251,8 @@ fn key(cmd: KeyCmd) -> Result<()> {
     let (_, p) = pool()?;
     let mut c = p.get()?;
     match cmd {
-        KeyCmd::List => for r in c.query("select id,name,username,coalesce(last_used::text,'never used') from pp_api_key order by created_at", &[])? { println!("{}  {:<24}{:<20}{}", r.get::<_, String>(0), r.get::<_, String>(1), r.get::<_, String>(2), r.get::<_, String>(3)) },
-        KeyCmd::Add { name, user } => println!("{}", admin::add_key(&mut c, &name, &user)?),
+        KeyCmd::List => for r in c.query("select id,name,username,coalesce(last_used::text,'never used'),coalesce(expires::text,'never') from pp_api_key order by created_at", &[])? { println!("{}  {:<24}{:<20}{}  expires: {}", r.get::<_, String>(0), r.get::<_, String>(1), r.get::<_, String>(2), r.get::<_, String>(3), r.get::<_, String>(4)) },
+        KeyCmd::Add { name, user, days } => println!("{}", admin::add_key(&mut c, &name, &user, days)?),
         KeyCmd::Revoke { id } => if c.execute("delete from pp_api_key where id=$1", &[&id])? == 0 { bail!("There is no key with that id") } else { println!("Revoked") },
     }
     Ok(())

@@ -23,9 +23,13 @@ pub fn configure(c: &crate::config::Config) {
 }
 pub fn policy() -> Policy { POLICY.get().cloned().unwrap_or_default() }
 
-pub fn hash_password(p: &str) -> Result<String> {
+pub fn hash_password(username: &str, p: &str) -> Result<String> {
     let min = policy().min_password;
     if p.chars().count() < min { bail!("Use a password with at least {min} characters") }
+    let folded = p.to_lowercase();
+    // A short username such as "jo" would rule out too many passwords
+    if username.chars().count() >= 4 && folded.contains(&username.to_lowercase()) || folded.trim() == username.to_lowercase() { bail!("Choose a password that doesn't contain your username") }
+    if include_str!("common-passwords.txt").split_whitespace().any(|word| word == folded.trim()) { bail!("That password is too common. Choose another one") }
     Ok(argon2::Argon2::default().hash_password(p.as_bytes(), &SaltString::generate(&mut OsRng)).map_err(|e| anyhow::anyhow!("{e}"))?.to_string())
 }
 fn verify(p: &str, h: Option<&str>) -> bool {
@@ -91,7 +95,7 @@ pub fn session(c: &mut Conn, token: &str) -> Result<Option<(User, String)>> {
     Ok(load(c, r.get(0))?.map(|u| (u, csrf)))
 }
 pub fn api_key(c: &mut Conn, key: &str) -> Result<Option<User>> {
-    let Some(r) = c.query_opt("update pp_api_key set last_used=now() where hash=$1 returning username", &[&sha(key)])? else { return Ok(None) };
+    let Some(r) = c.query_opt("update pp_api_key set last_used=now() where hash=$1 and (expires is null or expires > now()) returning username", &[&sha(key)])? else { return Ok(None) };
     load(c, r.get(0))
 }
 
@@ -128,7 +132,13 @@ pub fn level(reg: &Registry, u: &User, o: &Obj) -> Level {
 mod tests {
     use super::*;
     #[test] fn secrets_round_trip_and_need_the_same_key() { let b = encrypt("a key that is long", "hunter2").unwrap(); assert_eq!(decrypt("a key that is long", &b).unwrap(), "hunter2"); assert!(decrypt("another key entirely", &b).is_err()); assert!(encrypt("short", "x").is_err()); }
-    #[test] fn passwords() { let h = hash_password("long enough pw").unwrap(); assert!(verify("long enough pw", Some(&h))); assert!(!verify("wrong", Some(&h))); assert!(!verify("no such person here", None)); assert!(hash_password("short").is_err()); }
+    #[test] fn passwords() { let h = hash_password("lee", "long enough pw").unwrap(); assert!(verify("long enough pw", Some(&h))); assert!(!verify("wrong", Some(&h))); assert!(!verify("no such person here", None)); assert!(hash_password("lee", "short").is_err()); }
+    #[test] fn weak_passwords() {
+        assert!(hash_password("Nora", "hi-NORA-2026!!").unwrap_err().to_string().contains("username"));
+        for p in ["Password123!", "1234567890", "  QWERTYuiop "] {
+            assert!(hash_password("lee", p).unwrap_err().to_string().contains("common"));
+        }
+    }
     #[test] fn roles_inherit_and_deny_wins() {
         let o = |u: &str, p: Option<&str>, r: J| crate::store::ObjInner::test(u, "rule", p, serde_json::json!({ "roles": r }));
         let reg = Registry::test(vec![o("f", None, serde_json::json!({ "authors": { "groups": ["g"] } })), o("a", Some("f"), serde_json::json!({ "readers": { "inherit": true } })), o("b", Some("f"), serde_json::json!({ "readers": { "inherit": true }, "denyReaders": { "users": ["ana"] } })), o("c", Some("f"), serde_json::json!({ "site_viewer": { "users": ["Ana"] } })), o("d", Some("f"), serde_json::json!({ "readers": {} }))]);

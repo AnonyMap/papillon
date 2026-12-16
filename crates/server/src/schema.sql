@@ -32,14 +32,19 @@ create table if not exists pp_auth_state (hash text primary key, idp text not nu
 create table if not exists pp_login (username text not null, ip text not null, ok boolean not null, at timestamptz not null default now());
 create index if not exists pp_login_at on pp_login(at);
 create table if not exists pp_api_key (id text primary key, name text not null, hash text not null unique, username text not null references pp_user on delete cascade, created_at timestamptz not null default now(), last_used timestamptz);
+alter table pp_api_key add column if not exists expires timestamptz;
 
 create table if not exists pp_document (id text primary key, name text not null, ext text not null default '', size bigint not null, folder text, bytes bytea not null, created_by text not null, created_at timestamptz not null default now());
 
 create table if not exists pp_process (id bigserial primary key, model text not null, model_version int not null, name text not null, status text not null, pvs jsonb not null, state jsonb not null,
   initiator text not null, parent bigint, parent_token bigint, started_at timestamptz not null default now(), ended_at timestamptz);
 create index if not exists pp_process_status on pp_process(status);
+create index if not exists pp_process_ended on pp_process(ended_at) where status in ('completed','cancelled');
+create index if not exists pp_process_running_model on pp_process(model,model_version) where status in ('active','paused');
+create index if not exists pp_object_version_at on pp_object_version(at);
 create table if not exists pp_task (id bigserial primary key, process bigint not null references pp_process on delete cascade, token bigint not null, node bigint not null, name text not null, status text not null default 'assigned',
   owner text, inputs jsonb not null, created_at timestamptz not null default now(), completed_at timestamptz);
+create index if not exists pp_task_process on pp_task(process);
 create table if not exists pp_task_assignee (task bigint not null references pp_task on delete cascade, kind text not null, id text not null, primary key (task, kind, id));
 
 create table if not exists pp_job (id bigserial primary key, kind text not null, payload jsonb not null, run_at timestamptz not null, attempts int not null default 0, error text);
