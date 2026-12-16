@@ -12,7 +12,7 @@
 
 - name: Configure standby credentials for seed and reconnect
   ansible.builtin.copy:
-    content: "{{ hostvars[groups.primary[0]].ansible_host }}:5432:replication:replicator:{{ vault_replication_password }}\n"
+    content: "{{ hostvars[groups.primary[0]].papillon_address }}:5432:replication:replicator:{{ vault_replication_password }}\n"
     dest: /var/lib/postgresql/.pgpass
     owner: postgres
     mode: "0600"
@@ -25,7 +25,7 @@
   ansible.builtin.command:
     cmd: >-
       /usr/lib/postgresql/17/bin/pg_basebackup -w -R -X stream -c fast
-      -h {{ hostvars[groups.primary[0]].ansible_host }} -U replicator -D /var/lib/postgresql/papillon
+      -h {{ hostvars[groups.primary[0]].papillon_address }} -U replicator -D /var/lib/postgresql/papillon
     creates: /var/lib/postgresql/papillon/PG_VERSION
   when: "'standby' in group_names"
 
