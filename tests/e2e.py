@@ -247,6 +247,24 @@ def main():
 
     section("Deployment API")
     pk_zip = [("p.zip", zip1)]; meta = {"name": "x", "packageFileName": "p.zip"}
+    # Replace one rule in an exported Appian-style package. Both reports should
+    # identify each call once and provide a usable alternative on the same line.
+    unsupported = TMP / "unsupported.zip"
+    with zipfile.ZipFile(io.BytesIO(zip1)) as source, zipfile.ZipFile(unsupported,"w") as out:
+        for k in source.namelist():
+            xml = source.read(k)
+            if k.startswith("content/") and b"<name>EQ_statusColor</name>" in xml:
+                xml = re.sub(b"<definition>.*?</definition>",
+                    b"<definition>={a!mapField(),regexextract(),a!exportDataStoreEntityToExcel(),a!mapField()}</definition>",xml,flags=re.S)
+            out.writestr(k,xml)
+    gaps = check_package(unsupported)
+    c, inspection = pr.form(f"{DEP}/inspections",meta,[("p.zip",unsupported.read_bytes())])
+    assert c == 200, inspection
+    warnings = wait_for(pr,"inspections",inspection["uuid"])["summary"]["problems"]["warnings"]
+    for call, alternative in [("a!mapField()", "a!safeLink()"), ("regexextract()", "regexfirstmatch()"), ("a!exportDataStoreEntityToExcel()", "CSV")]:
+        for title, entries, key, message in [("check",gaps,"name","message"),("inspection",warnings,"objectName","warningMessage")]:
+            lines = [x[message] + " " + x.get("advice","") for x in entries if x[key]=="EQ_statusColor" and call in x[message]]
+            check(title+" explains "+call, len(lines)==1 and alternative in lines[0], entries)
     partial = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(zip1)) as source, zipfile.ZipFile(partial,"w") as out:
         fields = [k for k in source.namelist() if k.startswith("content/") and k.endswith(".xml")]

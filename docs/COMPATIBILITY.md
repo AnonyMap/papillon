@@ -1,5 +1,7 @@
 # Compatibility with Appian
 
+Use `papillon check app.zip --json` before deployment. Each entry under `gaps` names the object, describes the unsupported feature in `message` and suggests a replacement in `advice`. Deployment inspection includes the suggestion in the warning.
+
 ## What has and hasn't been checked
 
 | Claim | Evidence |
