@@ -110,6 +110,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         ["suite", "webapi", rest @ ..] => return web_api(app, r, &rest.join("/")),
         ["suite", "scim", "v2", rest @ ..] => return crate::scim::route(app, r, rest),
         ["suite", "portal-api", rest @ ..] => return crate::portal::route(app, r, rest),
+        ["suite", "portal", ..] if get => return Ok(Resp::bytes("text/html; charset=utf-8", INDEX.into()).with("content-security-policy", "default-src 'self'; script-src 'self' https://hcaptcha.com https://*.hcaptcha.com; connect-src 'self' https://hcaptcha.com https://*.hcaptcha.com; img-src 'self' data: https:; style-src 'self' 'unsafe-inline' https://hcaptcha.com https://*.hcaptcha.com; frame-src 'self' https:; media-src 'self' https:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'")),
         ["suite", "api", ..] => {}
         ["suite", ..] if get => return Ok(Resp::bytes("text/html; charset=utf-8", INDEX.into())),
         _ => return deny(404, "Not found"),
@@ -209,7 +210,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
                     "pageCase": set("pageLabelCase"), "showProfile": set("showProfile") != "false", "showSettings": set("showSettings") != "false",
                     "homeLink": set("tempoLinkVisibility") == "EVERYONE", "loadingColor": color("loadingBarColor"), "pageBackground": color("pageBackgroundColor") } })))
         }),
-        ("POST", ["screen"]) => { let j = r.json()?; Ok(Resp::json(tx(app, &u, |h| ui::open(h, &j))?)) }
+        ("POST", ["screen"]) => { let j = r.json()?; if j["kind"] == "portal" { return deny(403, "Open the portal to use this form") } Ok(Resp::json(tx(app, &u, |h| ui::open(h, &j))?)) }
         ("POST", ["event"]) => { let j = r.json()?; Ok(Resp::json(tx(app, &u, |h| ui::event(h, &j))?)) }
         ("GET", ["people"]) => {
             let like = format!("%{}%", r.q("q").unwrap_or_default().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
@@ -258,6 +259,10 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
 }
 /// Whether someone who can see an entry's feed sees the entry: it names no viewers, or names them or a group of theirs.
 pub fn can_download(h: &PHost, id: &str) -> Result<bool> {
+    // A portal file never grants access through the service account, a task or a record.
+    if let Some(r) = h.c.borrow_mut().query_opt("select exists(select 1 from pp_process p where p.id=$2 and p.portal_screen=d.portal_screen) from pp_document d where d.id=$1 and d.portal_screen is not null", &[&id, &h.pid.get()])? {
+        return Ok(r.get(0))
+    }
     if let Some(o) = h.reg.get(id) { return Ok(h.can(&o) >= Level::Viewer) }
     if h.user.admin() { return Ok(true) }
     // Before borrowing the connection: working these out may query

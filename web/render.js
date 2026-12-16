@@ -111,9 +111,9 @@ function toggle(v, cx) {
 }
 function upload(v, cx) {
   const cur = list(v.value);
-  const names = h('ul', { class: 'files' }, cur.map(d => h('li', {}, icon('file'), h('a', { href: '/suite/api/documents/' + encodeURIComponent(d.id) }, d.label || 'Document'))));
-  if (v.readOnly) return wrap(v, cx, names);
-  const e = h('input', { type: 'file', multiple: v.maxSelections !== 1, disabled: v.disabled, onchange: async () => { const f = new FormData(); for (const x of e.files) f.append('file', x); try { const r = await api('POST', 'documents', f); change(v, cx, [...(v.maxSelections === 1 ? [] : cur.map(d => d.id)), ...r.map(x => x.id)]); } catch (x) { toast(x.message, true); } } });
+  const names = h('ul', { class: 'files' }, cur.map(d => h('li', {}, icon('file'), cx.go?.portalPage ? 'Uploaded file' : h('a', { href: '/suite/api/documents/' + encodeURIComponent(d.id) }, d.label || 'Document'))));
+  if (v.readOnly || cx.go?.portalPage && !cx.go.upload) return wrap(v, cx, names);
+  const e = h('input', { type: 'file', accept: cx.go?.portalPage ? '.pdf,.png,.jpg,.jpeg' : null, multiple: v.maxSelections !== 1, disabled: v.disabled, onchange: async () => { const f = new FormData(); for (const x of e.files) f.append('file', x); try { const r = cx.go?.portalPage ? await cx.go.upload(f) : await api('POST', 'documents', f); change(v, cx, [...(v.maxSelections === 1 ? [] : cur.map(d => d.id)), ...r.map(x => x.id)]); } catch (x) { toast(x.message, true); } } });
   return wrap(v, cx, h('div', {}, names, e));
 }
 // A ring filled to the percentage. The middle shows the percentage, a fraction, an icon or text.
@@ -130,8 +130,8 @@ function gauge(v, cx) {
 }
 // Draw with a mouse, finger or pen. Saving uploads the drawing as a PNG, like a file upload with one file.
 function signature(v, cx) {
-  const cur = list(v.value)[0], shown = cur && h('a', { href: '/suite/api/documents/' + encodeURIComponent(cur.id) }, cur.label || 'Signature');
-  if (v.readOnly || v.disabled) return wrap(v, cx, shown || h('span', { class: 'muted' }, 'Not signed'));
+  const cur = list(v.value)[0], shown = cur && (cx.go?.portalPage ? 'Signature' : h('a', { href: '/suite/api/documents/' + encodeURIComponent(cur.id) }, cur.label || 'Signature'));
+  if (v.readOnly || v.disabled || cx.go?.portalPage && !cx.go.upload) return wrap(v, cx, shown || h('span', { class: 'muted' }, 'Not signed'));
   const pad = h('canvas', { class: 'sign-pad', width: 480, height: 160, 'aria-label': (text(v.label) || 'Signature') + '. Draw your signature here' });
   const g = pad.getContext('2d'); let drawn = false, last = null;
   const at = e => { const b = pad.getBoundingClientRect(); return [(e.clientX - b.left) * pad.width / b.width, (e.clientY - b.top) * pad.height / b.height]; };
@@ -139,7 +139,7 @@ function signature(v, cx) {
   pad.onpointermove = e => { if (!last) return; const p = at(e); g.lineWidth = 2.5; g.lineCap = 'round'; g.strokeStyle = '#1b1b2f'; g.beginPath(); g.moveTo(...last); g.lineTo(...p); g.stroke(); last = p; drawn = true; };
   pad.onpointerup = pad.onpointercancel = () => { last = null; };
   const clear = () => { g.clearRect(0, 0, pad.width, pad.height); drawn = false; };
-  const save = () => { if (!drawn) { toast('Draw your signature first', true); return; } pad.toBlob(async b => { const f = new FormData(); f.append('file', new File([b], 'signature.png', { type: 'image/png' })); try { const r = await api('POST', 'documents', f); change(v, cx, [r[0].id]); } catch (x) { toast(x.message, true); } }, 'image/png'); };
+  const save = () => { if (!drawn) { toast('Draw your signature first', true); return; } pad.toBlob(async b => { const f = new FormData(); f.append('file', new File([b], 'signature.png', { type: 'image/png' })); try { const r = cx.go?.portalPage ? await cx.go.upload(f) : await api('POST', 'documents', f); change(v, cx, [r[0].id]); } catch (x) { toast(x.message, true); } }, 'image/png'); };
   return wrap(v, cx, h('div', { class: 'sign' }, shown && h('p', {}, 'Signed: ', shown), pad, h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', onclick: clear }, 'Clear'), h('button', { type: 'button', class: 'btn', onclick: save }, cur ? 'Sign again' : 'Use this signature'))));
 }
 function picker(v, cx) {

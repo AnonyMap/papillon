@@ -29,8 +29,8 @@ async function home() {
 /** A public portal page. No one signs in: it runs as the portal's service account. */
 export async function portal() {
   const [, , , stub, page, ...rest] = location.pathname.split('/');
-  const call = async (method, path, body) => {
-    const r = await fetch(`/suite/portal-api/${enc(stub)}${path}`, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body && JSON.stringify(body) });
+  const call = async (method, path, body, screen) => {
+    const r = await fetch(`/suite/portal-api/${enc(stub)}${path}`, { method, headers: screen ? { 'x-portal-screen': screen } : body ? { 'content-type': 'application/json' } : {}, body: screen ? body : body && JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw Object.assign(new Error(j.error || 'This page isn’t available'), { code: r.status });
     return j;
@@ -64,10 +64,22 @@ export async function portal() {
     h('main', { class: 'portal' + (me.fullWidth ? ' full' : '') }, box)), me.name);
   document.title = me.name + ' · ' + info.name;
   try {
-    const o = await call('POST', '/screen' + query(me, new URLSearchParams(location.search)), { page: me.url });
+    let captcha;
+    if (info.captchaSite) {
+      const widget = h('div', {});
+      fill(box, widget);
+      captcha = await new Promise((resolve, reject) => {
+        window.portalChallenge = () => window.hcaptcha.render(widget, { sitekey: info.captchaSite, callback: resolve });
+        const script = h('script', { src: 'https://js.hcaptcha.com/1/api.js?render=explicit&onload=portalChallenge',
+          onerror: () => reject(new Error('Could not load hCaptcha. Reload to try again.')) });
+        document.head.append(script);
+      });
+    }
+    const o = await call('POST', '/screen' + query(me, new URLSearchParams(location.search)), { page: me.url, captcha });
+    const upload = info.uploads && (files => call('POST', '/upload', files, o.screen));
     session.portalZone = o.zone;
     live?.stop();
-    live = runScreen(box, o, { event: b => call('POST', '/event', b), go: { portalPage }, done: () => toast('Done') });
+    live = runScreen(box, o, { event: b => call('POST', '/event', b), go: { portalPage, upload }, done: () => toast('Done') });
   } catch (e) { oops(e.message); }
 }
 async function news(record = null, panel = null) {

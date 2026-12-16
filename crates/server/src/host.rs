@@ -18,9 +18,9 @@ type R<T> = Result<T, ExprError>;
 fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
 fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 
-pub struct PHost<'a> { pub app: &'a App, pub c: RefCell<Conn>, pub reg: Arc<Registry>, pub user: User, pub pid: Cell<i64>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, calendar: std::cell::OnceCell<Arc<Calendar>> }
+pub struct PHost<'a> { pub app: &'a App, pub c: RefCell<Conn>, pub reg: Arc<Registry>, pub user: User, pub pid: Cell<i64>, pub portal_screen: RefCell<Option<String>>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, calendar: std::cell::OnceCell<Arc<Calendar>> }
 impl<'a> PHost<'a> {
-    pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: RefCell::new(c), reg, user, pid: Cell::new(0), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), calendar: Default::default() }) }
+    pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: RefCell::new(c), reg, user, pid: Cell::new(0), portal_screen: RefCell::new(None), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), calendar: Default::default() }) }
     /// What record-level security lets this person see. Administrators see every record.
     pub fn guards(&self) -> R<Arc<records::Guards>> {
         if let Some(g) = self.guards.borrow().as_ref() { return Ok(g.clone()) }
@@ -619,7 +619,7 @@ impl Host for PHost<'_> {
             "document" => {
                 let d = id(&g(0));
                 if let Some(o) = self.reg.get(&d).filter(|o| o.kind == "document") { let (n, e) = (o.name.clone(), o.data["file"].as_str().unwrap_or("").rsplit('.').next().unwrap_or("").to_string()); return Some(Ok(match g(1).to_text().to_lowercase().as_str() { "extension" => Value::text(e), "id" => Value::text(&o.uuid), _ => Value::text(n) })) }
-                self.c.borrow_mut().query_opt("select name,ext,size from pp_document where id=$1", &[&d]).map_err(records::db).map(|r| r.map_or(Value::Null, |r| match g(1).to_text().to_lowercase().as_str() { "extension" => Value::text(r.get::<_, String>(1)), "size" => Value::Int(r.get(2)), _ => Value::text(r.get::<_, String>(0)) }))
+                self.c.borrow_mut().query_opt("select name,ext,size from pp_document where id=$1 and (portal_screen is null or portal_screen=(select portal_screen from pp_process where id=$2))", &[&d, &self.pid.get()]).map_err(records::db).map(|r| r.map_or(Value::Null, |r| match g(1).to_text().to_lowercase().as_str() { "extension" => Value::text(r.get::<_, String>(1)), "size" => Value::Int(r.get(2)), _ => Value::text(r.get::<_, String>(0)) }))
             }
             _ => return None,
         })
@@ -645,7 +645,7 @@ impl PHost<'_> {
     fn uploaded(&self, d: &Value) -> R<String> {
         let id = oid(d);
         if self.reg.get(&id).is_some() { return err("Documents that come with an application can't be moved or deleted by a process") }
-        let by = self.c.borrow_mut().query_opt("select created_by from pp_document where id=$1", &[&id]).map_err(records::db)?.map(|r| r.get::<_, String>(0));
+        let by = self.c.borrow_mut().query_opt("select created_by from pp_document where id=$1 and portal_screen is null", &[&id]).map_err(records::db)?.map(|r| r.get::<_, String>(0));
         let Some(by) = by else { return err("This document doesn't exist") };
         if !self.ours(&by)? { return err("A process can only move or delete documents uploaded by whoever runs it or started it") }
         Ok(id)

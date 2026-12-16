@@ -203,7 +203,7 @@ pub fn save_xml(c: &mut impl postgres::GenericClient, path: &str, xml: &str, use
 /// Sets or clears a value that belongs to this environment only. Secrets are encrypted.
 pub fn set_override(c: &mut impl postgres::GenericClient, key: &str, uuid: &str, name: &str, v: Option<&str>) -> Result<()> {
     let Some(v) = v.filter(|v| !v.is_empty()) else { c.execute("delete from pp_override where uuid=$1 and key=$2", &[&uuid, &name])?; return Ok(()) };
-    let hide = matches!(name, "password" | "apiKeyValue" | "clientSecret");
+    let hide = matches!(name, "password" | "apiKeyValue" | "clientSecret" | "captchaSecret");
     let (plain, sec) = if hide { (None, Some(crate::auth::encrypt(key, v)?)) } else { (Some(v), None) };
     c.execute("insert into pp_override values ($1,$2,$3,$4) on conflict (uuid,key) do update set value=$3, secret=$4", &[&uuid, &name, &plain, &sec])?;
     Ok(())

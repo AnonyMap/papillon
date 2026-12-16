@@ -94,7 +94,7 @@ fn detail(h: &PHost, o: &Obj) -> Result<J> {
     j["data"] = d;
     j["level"] = json!(format!("{:?}", level_of(h, o)).to_lowercase());
     if o.kind == "decision" { if let Some(mut t) = o.data["definition"].as_str().and_then(edit::decision) { convert(&mut t, &show)?; j["table"] = t } }
-    if o.kind == "connectedSystem" {
+    if matches!(o.kind.as_str(), "connectedSystem" | "portal") {
         // Which environment values are set, never what a secret is
         for r in h.c.borrow_mut().query("select key, value from pp_override where uuid=$1", &[&o.uuid])? { j["environment"][r.get::<_, String>(0)] = r.get::<_, Option<String>>(1).map_or(json!({ "set": true }), |v| json!(v)) }
     }
@@ -508,6 +508,21 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
     }
     if obj.uuid != o.uuid { bail!("The object's identity changed unexpectedly, so it wasn't saved") }
     let v = store::save(&mut **h.c.borrow_mut(), &obj, &h.user.username, Some(expect))?;
+    if o.kind == "portal" {
+        let secret = j["captchaSecret"].as_str().map(str::trim).filter(|v| !v.is_empty());
+        // Older saved portal data lacks both settings. Opening and saving it keeps them off.
+        let site = obj.data["captchaSite"].as_str().unwrap_or("");
+        let old_site = o.data["captchaSite"].as_str().unwrap_or("");
+        let enabled = !site.is_empty();
+        let uploads_changed = (obj.data["uploads"] == true) != (o.data["uploads"] == true);
+        if !h.user.admin() && (secret.is_some() || site != old_site || uploads_changed) {
+            return deny(403, "Only administrators can change visitor uploads and hCaptcha")
+        }
+        if enabled && secret.is_none() && h.secret(id, "captchaSecret").is_none() { bail!("Enter the hCaptcha secret for this environment") }
+        if secret.is_some() || !enabled && !old_site.is_empty() {
+            store::set_override(&mut **h.c.borrow_mut(), h.app.cfg.get("secret.key"), id, "captchaSecret", if enabled { secret } else { None })?;
+        }
+    }
     // Publishing a process model replaces its draft
     if obj.kind == "processModel" && j["model"].is_object() { h.c.borrow_mut().execute("delete from pp_draft where uuid=$1", &[&obj.uuid])?; }
     if o.kind == "connectedSystem" {
@@ -594,7 +609,7 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
     if o.kind == "portal" && j["portal"].is_object() {
         let c: object::Change = if j["change"].is_object() { serde_json::from_value(j["change"].clone()).context("Couldn't read the changes")? } else { Default::default() };
         let mut p = o.data.clone();
-        for k in ["urlStub", "serviceAccount", "published", "pages", "accentColor", "headerBackgroundColor", "backgroundColor", "logoUrl"] { if !j["portal"][k].is_null() { p[k] = j["portal"][k].clone() } }
+        for k in ["urlStub", "serviceAccount", "published", "uploads", "captchaSite", "pages", "accentColor", "headerBackgroundColor", "backgroundColor", "logoUrl"] { if !j["portal"][k].is_null() { p[k] = j["portal"][k].clone() } }
         portal_rules(h, Some(o), &o.uuid, &p)?;
         let x = new::portal(&o.uuid, c.name.as_deref().unwrap_or(&o.name), c.description.as_deref().unwrap_or(&o.description), &p)?;
         let x = object::set_roles(&x, &o.data["roles"])?;

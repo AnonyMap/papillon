@@ -439,7 +439,7 @@ fn incoming(h: &PHost, c: &Value, v: &J) -> Result<Value> {
         let ids: Vec<String> = v.as_array().context("Expected a list of documents")?.iter()
             .map(|x| x.as_str().map(String::from).context("Expected a document ID")).collect::<Result<_>>()?;
         if ids.iter().any(|id| !allowed.contains(id)) {
-            for row in h.c.borrow_mut().query("select id from pp_document where created_by=$1 and id=any($2)", &[&h.user.username, &ids])? {
+            for row in h.c.borrow_mut().query("select id from pp_document where created_by=$1 and id=any($2) and portal_screen is not distinct from $3", &[&h.user.username, &ids, &*h.portal_screen.borrow()])? {
                 allowed.insert(row.get(0));
             }
             if ids.iter().any(|id| !allowed.contains(id)) { bail!("Upload the file yourself before attaching it") }
@@ -503,6 +503,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     let id = s(ev, "screen");
     let r = h.c.borrow_mut().query_opt("select source,state from pp_ui where id=$1 and username=$2 and expires > now() for update", &[&id, &h.user.username])?.context("This screen has expired. Reload the page")?;
     let (src, st): (J, J) = (r.get(0), r.get(1));
+    if src["kind"] == "portal" && h.portal_screen.borrow().as_deref() != Some(id) { return crate::http::deny(403, "Open the portal to use this form") }
     // The row lock orders writes; the revision also catches edits based on an older render.
     let revision = st["#revision"].as_u64().unwrap_or(0);
     if ev.get("revision").map_or(Some(0), J::as_u64) != Some(revision) {

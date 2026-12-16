@@ -445,10 +445,10 @@ function feed(st, body) {
 
 async function portalEditor(st, body) {
   const { o } = st, ro = !st.can, admin = session.user?.role === 'admin', faces = (await objects()).filter(x => x.kind === 'interface').sort((a, b) => a.name.localeCompare(b.name));
-  let p = { accentColor: o.data.accentColor, headerBackgroundColor: o.data.headerBackgroundColor, backgroundColor: o.data.backgroundColor, logoUrl: o.data.logoUrl,
+  let p = { uploads: !!o.data.uploads, captchaSite: o.data.captchaSite || "", accentColor: o.data.accentColor, headerBackgroundColor: o.data.headerBackgroundColor, backgroundColor: o.data.backgroundColor, logoUrl: o.data.logoUrl,
     urlStub: o.data.urlStub || '', serviceAccount: o.data.serviceAccount || '', published: !!o.data.published, pages: structuredClone(o.data.pages || []) };
-  const box = h('div', {}), put = () => { st.extra = { portal: p }; st.touch(); record(); };
-  const record = track(st, () => p, v => { p = v; st.extra = { portal: p }; draw(); });
+  const box = h('div', {}), put = () => { st.extra.portal = p; st.touch(); record(); };
+  const record = track(st, () => p, v => { p = v; st.extra.portal = p; draw(); });
   st.reload = true;
   const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   const face = (pg, i) => { const t = select([['', 'Choose an interface…'], ...faces.map(x => [x.uuid, x.name])], pg.target || '', { 'aria-label': `Interface of page ${i + 1}`, disabled: ro }); t.onchange = () => { pg.target = t.value; pg.parameters = []; put(); draw(); }; return t; };
@@ -484,7 +484,7 @@ async function portalEditor(st, body) {
   const appearance = (k, label) => field(label, input(p[k], { readonly: ro, placeholder: k === 'logoUrl' ? 'https://…' : '#46708C',
     oninput: e => { p[k] = e.target.value.trim(); put(); } }));
   const draw = () => fill(box,
-    sec('Pages', 'The first page opens at the portal address. Use Settings to choose URL parameters. Use public web images. File uploads, user pickers and links requiring sign-in are unavailable.',
+    sec('Pages', 'The first page opens at the portal address. Use Settings to choose URL parameters. Use public web images. User pickers and links requiring sign-in are unavailable.',
       p.pages.length ? h('table', { class: 'grid dt-fields portal-pages' }, h('thead', {}, h('tr', {}, ['Name', 'Address', 'Interface', ''].map(x => h('th', {}, x)))), h('tbody', {}, p.pages.map((pg, i) => h('tr', {},
         h('td', {}, input(pg.name, { 'aria-label': `Name of page ${i + 1}`, readonly: ro, oninput: e => { const was = slug(pg.name); pg.name = e.target.value; if (!pg.url || pg.url === was) { pg.url = slug(pg.name); e.target.closest('tr').querySelector('.pg-url').value = pg.url; } put(); } })),
         h('td', {}, input(pg.url, { class: 'pg-url', 'aria-label': `Address of page ${i + 1}`, readonly: ro, spellcheck: false, oninput: e => { pg.url = e.target.value.trim(); put(); } })),
@@ -494,6 +494,11 @@ async function portalEditor(st, body) {
     sec('Branding', 'Leave blank to use the defaults. Use a public HTTPS image for the logo.',
       h('div', { class: 'two' }, appearance('logoUrl', 'Logo address'), appearance('accentColor', 'Accent colour'),
         appearance('headerBackgroundColor', 'Header colour'), appearance('backgroundColor', 'Background colour'))),
+    sec('Visitor forms', 'Administrators can allow PDF, JPEG and PNG uploads (5 MiB each, five per form). Only processes started from the form can read them.',
+      h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: p.uploads, disabled: ro || !admin, onchange: e => { p.uploads = e.target.checked; put(); } }), 'Allow visitor uploads'),
+      field('hCaptcha site key', input(p.captchaSite, { readonly: ro || !admin, oninput: e => { p.captchaSite = e.target.value.trim(); put(); } }), 'Leave blank to turn off the challenge before opening each page.'),
+      admin && field('hCaptcha secret', h('input', { type: 'password', autocomplete: 'new-password', readonly: ro, value: st.extra.captchaSecret,
+        placeholder: o.environment?.captchaSecret?.set ? 'Set. Type to replace it' : '', oninput: e => { st.extra.captchaSecret = e.target.value; put(); } }), 'Encrypted in this environment. Excluded from packages.')),
     sec('Who visitors act as', admin ? 'Visitors do exactly what this account can: see what it sees, save what it saves. Use a basic user made for this portal, with only the rights it needs.' : 'Only an administrator chooses the service account, because visitors act as it.',
       field('Service account', input(p.serviceAccount, { readonly: ro || !admin, placeholder: 'A username', spellcheck: false, oninput: e => { p.serviceAccount = e.target.value.trim(); put(); } }))),
     sec('Publishing', null,

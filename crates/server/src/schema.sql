@@ -161,6 +161,10 @@ create unique index if not exists pp_message_due on pp_job ((payload->>'process'
 
 alter table pp_user add column if not exists zone text not null default '';
 
+alter table pp_process add column if not exists portal_screen text;
+alter table pp_document add column if not exists portal_screen text;
+create index if not exists pp_document_portal on pp_document(portal_screen) where portal_screen is not null;
+create index if not exists pp_process_portal on pp_process(portal_screen) where portal_screen is not null;
 alter table pp_document add column if not exists object_key text;
 alter table pp_document_version add column if not exists object_key text;
 

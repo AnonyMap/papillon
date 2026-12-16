@@ -202,6 +202,12 @@ pub fn portal(uuid: &str, name: &str, description: &str, p: &serde_json::Value) 
     }
     let pages = if pages.is_empty() { "<a:pages/>".to_string() } else { format!("<a:pages>{pages}\n        </a:pages>") };
     let mut look = String::new();
+    if p["uploads"] == true { look.push_str("\n        <a:uploads>true</a:uploads>"); }
+    let site = p["captchaSite"].as_str().unwrap_or("").trim();
+    if !site.is_empty() {
+        if site.len() > 128 || !site.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') { bail!("Check the hCaptcha site key") }
+        look.push_str(&format!("\n        <a:captchaSite>{site}</a:captchaSite>"));
+    }
     for key in ["accentColor", "headerBackgroundColor", "backgroundColor", "logoUrl"] {
         let value = p[key].as_str().unwrap_or("").trim();
         if value.is_empty() { continue }

@@ -214,7 +214,7 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
                 for k in ["hidden", "fullWidth"] { if x.txt(k) == "true" { page[k] = json!(true) } }
                 page
             }).collect()).unwrap_or_default();
-            let mut data = json!({ "urlStub": n.txt("urlStub"), "serviceAccount": n.txt("serviceAccount"), "published": n.txt("published") == "true", "pages": pages });
+            let mut data = json!({ "urlStub": n.txt("urlStub"), "serviceAccount": n.txt("serviceAccount"), "uploads": n.txt("uploads") == "true", "captchaSite": n.txt("captchaSite"), "published": n.txt("published") == "true", "pages": pages });
             for k in ["accentColor", "headerBackgroundColor", "backgroundColor", "logoUrl"] { data[k] = json!(n.txt(k)) }
             mk(n.attr("uuid").unwrap_or_default(), "portal", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), data)
         }
