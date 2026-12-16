@@ -76,6 +76,9 @@ create table if not exists pp_login (username text not null, ip text not null, o
 create index if not exists pp_login_at on pp_login(at);
 alter table pp_login add column if not exists blocked boolean not null default false;
 alter table pp_login add column if not exists address_cleared boolean not null default false;
+-- Each attempt is recorded as a failure before the password is checked, then marked ok
+alter table pp_login add column if not exists id bigserial;
+create unique index if not exists pp_login_id on pp_login(id);
 -- Count a failure matching both the username and the address only once.
 create or replace function pp_login_locks(text, text, int, bigint)
 returns table(account boolean, address boolean) language sql stable as $$

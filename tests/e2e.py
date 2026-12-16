@@ -505,6 +505,9 @@ def main():
     eq("a user cannot unlock their account", zed("POST", unlock)[0], 403)
     eq("an administrator can unlock it", adm("POST", unlock)[0], 200)
     eq("unlock keeps the password", Client(b, "zed", passwords["zed"]).status, 200)
+    with ThreadPoolExecutor(24) as pool: codes = list(pool.map(lambda i: Client((a, b)[i % 2], "zed", "guess").status, range(24)))
+    check("guesses sent at once still stop at the limit", sum(c != 429 for c in codes) <= 5 and codes.count(429) >= 19, codes)
+    assert adm("POST", unlock)[0] == 200
     def locked(user): return next(u["locked"] for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == user)
     assert sql("""insert into pp_login(username,ip,ok)
         select 'ana','127.0.0.1',false from generate_series(1,50);
