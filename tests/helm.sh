@@ -11,7 +11,7 @@ trap 'rm -rf "$work"' EXIT
 # needs a live 404 response even when both registries' schemas are cached.
 core='yannh/kubernetes-json-schema/master/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}'
 monitor='datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}'
-schema="https://raw.githubusercontent.com/{{if eq .ResourceKind \"servicemonitor\"}}$monitor{{else}}$core{{end}}.json"
+schema="https://raw.githubusercontent.com/{{if or (eq .ResourceKind \"servicemonitor\") (eq .ResourceKind \"cluster\")}}$monitor{{else}}$core{{end}}.json"
 validate() {
   kubeconform -strict -summary -kubernetes-version "$version" -cache target/kubeconform \
     -schema-location "$schema" "$1"
@@ -19,10 +19,16 @@ validate() {
 digest=sha256:$(printf '%064d' 1)
 for env in dev test prod; do
   echo "== Helm $env"
+  validate "deploy/cnpg/$env.yaml"
   values=deploy/helm/environments/$env.yaml
   helm lint --strict "$chart" -f "$values" --set image.digest="$digest" --kube-version "$version"
   helm template papillon "$chart" -n "papillon-$env" -f "$values" --set image.digest="$digest" --kube-version "$version" >"$work/$env.yaml"
   validate "$work/$env.yaml"
+  helm template papillon "$chart" -f "$values" --set image.digest="$digest" -f deploy/helm/examples/cnpg.yaml >"$work/db.yaml"
+  validate "$work/db.yaml"
+  for pattern in papillon-db-rw papillon-db-app papillon-db-ca 'key: ca.crt'; do
+    test "$(grep -c "$pattern" "$work/db.yaml")" = 2
+  done
   for kind in Deployment PodDisruptionBudget NetworkPolicy; do
     test "$(grep -cx "kind: $kind" "$work/$env.yaml")" = 2
   done

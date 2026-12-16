@@ -265,3 +265,34 @@ and the five replacement-version heartbeats. Use
 The local test substitutes HTTP, local images, fixed replica counts,
 soft spread and smaller database pools. It doesn't exercise real ingress,
 managed failover, zone loss, autoscaling or production network enforcement.
+
+## CloudNativePG in the application namespace
+
+As an alternative to a managed writer, install the [CloudNativePG operator](https://cloudnative-pg.io/docs/1.27/quickstart/)
+once and provide a default StorageClass. Create the application namespace
+and its papillon Secret as above, omitting db-password and postgres-ca.
+For example, with env set to dev, test or prod, run
+
+```sh
+kubectl apply -f "deploy/cnpg/$env.yaml"
+kubectl -n "papillon-$env" wait --for=condition=Ready cluster.postgresql.cnpg.io/papillon-db --timeout=600s
+```
+
+Append `-f deploy/helm/examples/cnpg.yaml` after the environment and site
+values in the Helm command. Both roles use papillon-db-rw, the password
+from papillon-db-app and only ca.crt from papillon-db-ca. Restart pods
+after password or root rotation. For restricted egress allow DNS and set
+`networkPolicy.databasePeer: {podSelector: {matchLabels: {cnpg.io/cluster: papillon-db}}}`.
+
+Dev has one instance, test two and prod three. These are examples with
+asynchronous replication. Recent commits can be lost on promotion. Before
+production size storage and connections, pin an approved PostgreSQL 17
+build, enforce independent failure domains and test backups and recovery.
+
+Run `CLUSTER=papillon-cnpg tests/kubernetes-envs.sh cnpg` on a **disposable**
+kind cluster. It installs the operator cluster-wide and recreates the three
+namespaces. After the normal upgrade and replacement checks it deletes
+the production primary under traffic. Requests may fail during election.
+The test requires a different writer, ten consecutive successful requests,
+fresh web and worker heartbeats, a processed job and matching application
+objects. Clean up with `CLUSTER=papillon-cnpg tests/kubernetes-envs.sh delete`.

@@ -16,6 +16,7 @@ Order within a section is roughly by value.
 - [ ] Resolve the [RustSec](https://rustsec.org/) findings from `tools/audit.sh`. Upgrade `zip` to a patched version (at least 9.0.5) and plan replacements for the unmaintained `chrono` and `chrono-tz` crates.
 - [ ] Plug-ins and admin console settings in deployments
 - [ ] Validate the [Helm deployment](KUBERNETES.md) on a production cluster with ICAM key rotation, HPA handoff, real ingress, zone loss and managed PostgreSQL failover
+- [ ] Exercise CloudNativePG failover and recovery from backup across independent storage zones.
 
 ## Data
 

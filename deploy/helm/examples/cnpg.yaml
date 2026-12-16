@@ -1,0 +1,7 @@
+# Apply after environments/<env>.yaml in the Cluster's namespace.
+database:
+  host: papillon-db-rw
+  tls: verify
+  caConfigMap: ""
+  caSecret: papillon-db-ca
+  passwordSecret: papillon-db-app

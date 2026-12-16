@@ -6,7 +6,8 @@
   {{- $ref = printf "%s@%s" $image.repository $image.digest }}
 {{- end }}
 {{- $db := .Values.database }}
-{{- if and (eq $db.tls "verify") (not $db.caConfigMap) }}{{ fail "database.caConfigMap required for verify" }}{{ end }}
+{{- if and (eq $db.tls "verify") (not (or $db.caConfigMap $db.caSecret)) }}{{ fail "database.caConfigMap or caSecret required for verify" }}{{ end }}
+{{- if and $db.caConfigMap $db.caSecret }}{{ fail "choose one database CA source" }}{{ end }}
 {{- $hpa := .Values.web.autoscaling }}
 {{- if and $hpa.enabled (lt (int $hpa.maxReplicas) (int .Values.web.replicas)) }}{{ fail "web.autoscaling.maxReplicas below web.replicas" }}{{ end }}
 {{- range $role := list "web" "engine" }}
@@ -82,15 +83,20 @@ spec:
             - name: PAPILLON_{{ $name }}
               valueFrom:
                 secretKeyRef:
+                  {{- if and (eq $key "db-password") $db.passwordSecret }}
+                  name: {{ $db.passwordSecret | quote }}
+                  key: password
+                  {{- else }}
                   name: {{ $.Values.existingSecret | quote }}
                   key: {{ $key }}
                   optional: {{ eq $key "oidc-client-secret" }}
+                  {{- end }}
             {{- end }}
             {{- end }}
             {{- with $.Values.loginNotice }}
             - { name: PAPILLON_LOGIN_NOTICE, value: {{ . | quote }} }
             {{- end }}
-            {{- if $db.caConfigMap }}
+            {{- if or $db.caConfigMap $db.caSecret }}
             - { name: PAPILLON_DB_CA_FILE, value: /etc/papillon/db/ca.pem }
             {{- end }}
             {{- if $.Values.httpsCAConfigMap }}
@@ -111,7 +117,7 @@ spec:
           volumeMounts:
             - { name: home, mountPath: /var/lib/papillon }
             - { name: tmp, mountPath: /tmp }
-            {{- if $db.caConfigMap }}
+            {{- if or $db.caConfigMap $db.caSecret }}
             - { name: db-ca, mountPath: /etc/papillon/db, readOnly: true }
             {{- end }}
             {{- if $.Values.httpsCAConfigMap }}
@@ -136,6 +142,12 @@ spec:
         {{- end }}
         - { name: home, emptyDir: {} }
         - { name: tmp, emptyDir: {} }
+        {{- with $db.caSecret }}
+        - name: db-ca
+          secret:
+            secretName: {{ . | quote }}
+            items: [{ key: ca.crt, path: ca.pem }]
+        {{- end }}
         {{- with $db.caConfigMap }}
         - { name: db-ca, configMap: { name: {{ . | quote }} } }
         {{- end }}

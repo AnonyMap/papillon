@@ -19,7 +19,9 @@ database:
   user: papillon
   pool: 16
   tls: "off"
-  caConfigMap: "" # key ca.pem, required for verify
+  caConfigMap: "" # key ca.pem
+  caSecret: "" # alternative for verify, key ca.crt
+  passwordSecret: "" # key password, replaces existingSecret's db-password
 web:
   replicas: 2
   resources:

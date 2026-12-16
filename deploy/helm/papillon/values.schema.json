@@ -90,6 +90,12 @@
         },
         "caConfigMap": {
           "type": "string"
+        },
+        "caSecret": {
+          "type": "string"
+        },
+        "passwordSecret": {
+          "type": "string"
         }
       }
     },
