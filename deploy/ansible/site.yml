@@ -1,0 +1,51 @@
+---
+- name: Check deployment inputs
+  hosts: web:engine
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Check configuration
+      tags: [preflight]
+      ansible.builtin.import_tasks: tasks/check.yml
+
+- name: Install database writer
+  hosts: primary
+  serial: 1
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Provision local databases
+      ansible.builtin.include_role:
+        name: postgres
+      when: not papillon_managed_db
+
+- name: Seed replicas
+  hosts: standby
+  serial: 1
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Provision local databases
+      ansible.builtin.include_role:
+        name: postgres
+      when: not papillon_managed_db
+
+- name: Install application nodes one at a time for schema initialization
+  hosts: web:engine
+  serial: 1
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  roles:
+    - papillon
+
+- name: Publish healthy web nodes
+  hosts: balancers
+  serial: 1
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  roles:
+    - haproxy

@@ -1,0 +1,28 @@
+---
+- name: Take a verified physical backup on the primary
+  hosts: primary
+  gather_facts: false
+  become: true
+  become_user: postgres
+  tasks:
+    - name: Require local database and a new backup name
+      ansible.builtin.assert:
+        that:
+          - not papillon_managed_db
+          - backup_id is match('^[a-zA-Z0-9_-]+$')
+
+    - name: Protect backup volume
+      ansible.builtin.file:
+        path: /var/lib/postgresql/backups
+        state: directory
+        mode: "0700"
+
+    - name: Stream data and WAL to a new directory
+      ansible.builtin.command:
+        cmd: /usr/lib/postgresql/17/bin/pg_basebackup -w -X stream -D /var/lib/postgresql/backups/{{ backup_id }}
+      changed_when: true
+
+    - name: Check backup manifest and WAL
+      ansible.builtin.command:
+        cmd: /usr/lib/postgresql/17/bin/pg_verifybackup /var/lib/postgresql/backups/{{ backup_id }}
+      changed_when: false

@@ -1,0 +1,24 @@
+---
+- name: Install the environment release from the local chart
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Require an explicit environment and kube context
+      ansible.builtin.assert:
+        that:
+          - papillon_env in ['dev', 'test', 'prod']
+          - papillon_context | length > 0
+
+    - name: Apply chart and wait for readiness
+      kubernetes.core.helm:
+        name: papillon
+        context: "{{ papillon_context }}"
+        chart_ref: "{{ playbook_dir }}/../helm/papillon"
+        release_namespace: "papillon-{{ papillon_env }}"
+        create_namespace: true
+        values_files:
+          - "{{ playbook_dir }}/../helm/environments/{{ papillon_env }}.yaml"
+        atomic: true
+        wait: true
+        timeout: 10m0s
