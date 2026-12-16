@@ -122,6 +122,9 @@ sqrt|Numbers|number|Square root
 rand|Numbers|count|Random numbers from 0 to 1
 a!map|Data|name: value|Makes a map of named values
 a!keys|Data|map|The names in a map
+a!urlForSite|Links|sitePage, urlParameters|Address of a site page, e.g. 'site!My Site.pages.home'
+a!urlForPortal|Links|portalPage, urlParameters, locale|Address of a public portal page
+a!urlForRecord|Links|recordType, targetLocation, identifier, view|Record addresses for a site page or "TEMPO"
 a!queryRecordType|Data|recordType, fields, filters, pagingInfo, fetchTotalCount, relatedRecordData|Reads records. The rows are in .data
 a!eventHistoryList|Interface|recordType, identifier, label, labelPosition, instructions, showWhen|Shows up to 100 events for a readable record, most recent first
 a!recordData|Data|recordType, filters, relatedRecordData|Records for a grid or chart

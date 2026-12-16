@@ -44,6 +44,10 @@ def event_history(g, url):
     expect(events).to_contain_text("Request changed by admin")
     expect(events).to_contain_text("Approved → Reopened")
     rt = g.evaluate("fetch('/suite/api/studio/objects').then(r => r.json()).then(l => l.find(o => o.name === 'EQ Request').uuid)")
+    records = api(g, "POST", "studio/test", dict(expression="""a!urlForRecord('recordType!EQ Request', "TEMPO")"""))["value"]
+    assert records == ["/suite/records/" + rt]
+    g.goto(url + records[0])
+    expect(g.locator("table.table tbody tr").first).to_be_visible()
     g.goto(f"{url}/suite/records/{rt}/1")
     expect(g.locator(".event-history")).to_contain_text("Approved → Reopened")
 
@@ -142,8 +146,13 @@ def site(g, url):
     site = create("site", url=tag)
     def page(name):
         return dict(url=name, name=name, targetType="interface", target=target)
+    api(g, "PUT", "studio/objects/" + target, dict(version=1, change=dict(params=[dict(name="topic", type="Text")],
+        expression='a!headingField(text: "Topic " & ri!topic)')))
     pages = [page("Start"), page("Secret"), dict(url="Group", name="Group", group=True, children=[page("Child")])]
     api(g, "PUT", "studio/objects/" + site, dict(version=1, lists=dict(pages=pages)))
+    address = api(g, "POST", "studio/test", dict(expression=f'a!urlForSite(site!{tag}_site.pages.Child, a!map(topic: "Café & Tea"))'))["value"]
+    g.goto(url + address)
+    expect(g.get_by_text("Topic Café & Tea", exact=True)).to_be_visible()
     g.goto(url + "/suite/design/object/" + site)
     return tag, group
 
@@ -412,6 +421,10 @@ def portal(g, url):
     dlg.get_by_role("button", name="Cancel").click()
     visitor = g.context.browser.new_page()
     try:
+        link = api(g, "POST", "studio/test", dict(expression=f'a!urlForPortal(portal!{tag}_portal.pages.results, a!map(q: "C++", count: 8))'))["value"]
+        visitor.goto(url + link)
+        expect(visitor.get_by_label("Search")).to_have_value("C++")
+        expect(visitor.get_by_text("Next 9")).to_be_visible()
         visitor.goto(url + "/suite/portal/" + tag + "/start")
         expect(visitor.locator(".portal .card-l")).to_have_css("padding", "8px")
         expect(visitor.get_by_text("Opened")).to_have_count(0)

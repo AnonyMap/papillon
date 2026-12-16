@@ -196,3 +196,15 @@ supports inline images and combined text styles. Image fields accept web
 and document images, including linked images and circular avatars. Visitors
 still need permission to read a document. Use a public web image for an
 anonymous portal.
+
+### Links from expressions
+
+Use `a!urlForSite('site!Shop.pages.product', a!map(id: 12))` or
+`a!urlForPortal('portal!Jobs.pages.job', a!map(topic: "Sales"))`.
+Page references use the object name and page address. Parameters are plain
+text in the address. Never include secrets. A portal locale travels as a
+query parameter and does not change the service account's locale.
+`a!urlForRecord('recordType!EQ Request', "TEMPO", {1, 2}, "summary")`
+returns a list of addresses. Omit identifiers for the standalone list or
+replace "TEMPO" with a site page to open records there. Links use server.url
+when configured and otherwise start at /suite/. Access is checked on opening.

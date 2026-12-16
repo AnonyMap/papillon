@@ -5,6 +5,8 @@ use crate::{ExprError, Result};
 use chrono::{Datelike, NaiveDate, Timelike};
 use std::cmp::Ordering;
 
+pub fn url_encode(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>() }
+
 const NAMES: &[&str] = &[
     // lists
     "append", "index", "property", "insert", "joinarray", "ldrop", "length", "rdrop", "remove", "reverse", "where", "wherecontains", "updatearray", "count", "contains", "union", "intersection", "difference", "symmetricdifference", "enumerate", "repeat", "a!flatten", "a!update", "a!sortlist", "updatedictionary",
@@ -22,7 +24,7 @@ const NAMES: &[&str] = &[
     "abs", "ceiling", "floor", "even", "odd", "int", "trunc", "mod", "round", "rounddown", "roundup", "mround", "sign", "sqrt", "power", "exp", "ln", "log", "pi", "e", "product", "quotient", "rand", "combin", "fact", "enumerate", "sum", "sumsq", "average", "max", "min", "median", "mode", "stdev", "stdevp", "var", "varp", "rank", "frequency", "harmean", "geomean", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "radians", "degrees",
     "bin2dec", "bin2hex", "bin2oct", "dec2bin", "dec2hex", "dec2oct", "hex2bin", "hex2dec", "hex2oct", "oct2bin", "oct2dec", "oct2hex",
     // platform
-    "a!translationtext", "loggedinuser", "todatasubset", "a!rtd_getdefaultsummaryviewname", "a!returnfirst", "a!util_count", "a!isnullorempty", "a!torecordidentifier", "a!applycomponents", "topaginginfo", "offsetfromgmt", "urlencode", "a!urlforsite",
+    "a!translationtext", "loggedinuser", "todatasubset", "a!rtd_getdefaultsummaryviewname", "a!returnfirst", "a!util_count", "a!isnullorempty", "a!torecordidentifier", "a!applycomponents", "topaginginfo", "offsetfromgmt", "urlencode", "a!urlforsite", "a!urlforrecord", "a!urlforportal",
     "validateemailaddress", "folder", "a!groupsforuser", "a!doesgroupexist", "a!urlfortask",
     // the Regular Expression Functions plug-in, with Java's pattern syntax
     "regexmatch", "regexfirstmatch", "regexallmatches", "regexreplaceall",
@@ -258,7 +260,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "displayvalue" => { let k = g(1).items(); let v = g(0); k.iter().position(|x| same(x, &v)).and_then(|i| g(2).items().get(i).cloned()).unwrap_or_else(|| g(3)) }
         "a!tojson" => { let mut j = g(0).to_plain_json(); if named.get("removeNullOrEmptyFields").is_some_and(|v| v.truthy()) { prune(&mut j) } Value::text(j.to_string()) }
         "a!fromjson" => Value::from_json(&serde_json::from_str(&t(0)).map_err(|e| ExprError::new(format!("This isn't valid JSON: {e}")))?),
-        "urlencode" => Value::text(t(0).bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>()),
+        "urlencode" => Value::text(url_encode(&t(0))),
 
         "now" => Value::DateTime(ctx.host.now()), "today" => Value::Date(ctx.host.now().date()),
         "date" => NaiveDate::from_ymd_opt(int(0, 0) as i32, 1, 1).and_then(|d| add_months(d, int(1, 1) - 1)).map_or(Value::Null, |d| Value::Date(d + chrono::Duration::days(int(2, 1) - 1))),
@@ -348,7 +350,11 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "a!torecordidentifier" => named.values().last().cloned().unwrap_or_else(|| g(1)),
         _ => {
             // Platform functions take their arguments in order, so put named ones in their places
-            let order: &[&str] = match n { "a!doesgroupexist" => &["groupId"], "a!urlfortask" => &["taskIds"], "a!isusermemberofgroup" => &["username", "groups", "matchAllGroups"], "a!groupsforuser" => &["username", "isGroupAdministrator", "groupTypes"], "a!groupmembers" => &["group", "direct", "memberType", "pagingInfo"], "a!groupsbyname" => &["groupName"], _ => &[] };
+            let order: &[&str] = match n {
+                "a!urlforsite" => &["sitePage", "urlParameters"],
+                "a!urlforportal" => &["portalPage", "urlParameters", "locale"],
+                "a!urlforrecord" => &["recordType", "targetLocation", "identifier", "view"],
+                "a!doesgroupexist" => &["groupId"], "a!urlfortask" => &["taskIds"], "a!isusermemberofgroup" => &["username", "groups", "matchAllGroups"], "a!groupsforuser" => &["username", "isGroupAdministrator", "groupTypes"], "a!groupmembers" => &["group", "direct", "memberType", "pagingInfo"], "a!groupsbyname" => &["groupName"], _ => &[] };
             let placed: Vec<Value> = if a.is_empty() && !named.is_empty() { order.iter().map(|k| named.iter().find(|(x, _)| x.eq_ignore_ascii_case(k)).map_or(Value::Null, |(_, v)| v.clone())).collect() } else { a.clone() };
             if let Some(r) = ctx.host.system(n, &placed) { return r }
             if let Some(s) = n.strip_prefix("a!") {

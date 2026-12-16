@@ -482,6 +482,17 @@ def main():
     c, r = adm("POST", S + "objects", {"kind": "site", "name": "WS Hello", "url": "ws-hello"}); hs = r["uuid"]; o2 = adm("GET", f"{S}objects/{hs}")[1]
     adm("PUT", f"{S}objects/{hs}", {"version": o2["version"], "lists": {"pages": [{**pg("hi"), "target": hello}]}})
     got = lambda params: find(adm("POST", "/suite/api/screen", {"kind": "page", "site": "ws-hello", "page": "hi", "params": params})[1]["ui"], labelled("Got"))["value"]
+    link_value = lambda expr: adm("POST", S+"test", {"expression":expr})[1].get("value")
+    page_ref = "'site!WS Hello.pages.hi'"
+    url = link_value(f'a!urlForSite(urlParameters: a!map(who: "R&D +", on: true(), day: date(2026,12,16)), sitePage: {page_ref})')
+    from urllib.parse import urlsplit, parse_qsl
+    eq("site links escape typed inputs", urlsplit(url).path, "/suite/sites/ws-hello/page/hi")
+    eq("generated inputs reach the page", got(dict(parse_qsl(urlsplit(url).query))), "R&D +||yes|2026-12-16")
+    record_ref = "'recordType!EQ Request'"
+    list_url = link_value(f'a!urlForRecord({record_ref}, "TEMPO")')[0]
+    eq("record list opens", Screen(adm, kind="recordList", type=list_url.split("/")[-1]).status, 200)
+    eq("site record links preserve identifiers and view", link_value(f'a!urlForRecord({record_ref}, {page_ref}, {{1, "A/B"}}, "detail")'),
+       ["/suite/sites/ws-hello/page/hi/record/"+list_url.split("/")[-1]+"/"+i+"/detail" for i in ["1","A%2FB"]])
     eq("a page's inputs come from its address, by type", got({"who": 'Ann "A"', "N": "41", "on": "true", "day": "2026-12-16", "other": "x"}), 'Ann "A"|42|yes|2026-12-16')
     eq("values that don't fit their input are left out, and can't add code", got({"who": '") & loggedInUser() & ("', "n": "1); error(\"x", "on": "maybe", "day": "16/12/2026"}), '") & loggedInUser() & ("||no|')
     c, r = adm("POST", S + "packages", {"app": ws, "name": "Change 1", "ticket": "https://tickets.example/1", "uuids": [wsite]}); check("a package is created", c == 200, r); pk = r.get("id"); eq("a second with its name is refused", adm("POST", S + "packages", {"app": ws, "name": "change 1"})[0], 400); eq("and so is a ticket that isn't a web address", adm("PUT", f"{S}packages/{pk}", {"ticket": "javascript:1"})[0], 400)
@@ -992,6 +1003,7 @@ def main():
     eq("only declared scalar inputs can be public", publish(["file"]), 400)
     eq("typos are caught on save", publish(["missing"]), 400)
     eq("publish a second page", publish(["topic","id"]), 200)
+    eq("portal page address", link_value('a!urlForPortal(portalPage: portal!Jobs.pages.job, urlParameters: a!map(topic: "A+B"), locale: "en")'), "/suite/portal/jobs/job?topic=A%2BB&locale=en")
     eq("a previous page must reload after publication", anon("POST", PA+"/event", {"screen":r["screen"], "revision":1, "refresh":True})[0], 409)
     c, job = anon("POST", PA+"/screen?topic=R%26D+%2B+&id=41&secret=no", {"page":"job", "parameters":{"secret":"no"}}, node=b)
     eq("only selected URL inputs reach the interface", find(job["ui"], labelled("Job"))["value"], "R&D + 42")
