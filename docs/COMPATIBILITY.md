@@ -95,6 +95,12 @@ A related process may also generate or move a document into an existing runtime 
 
 **Remove group members** removes direct users or nested groups from one group. Members of a nested group stay in that group. An administrator can attach or detach a subgroup that includes administrators. This changes inherited access but leaves direct memberships and sign-in groups intact. Adding a subgroup requires an existing group that does not already contain the target. A step can remove a direct membership left by an absent account. Adding a user still requires an account. Membership rules still apply. Save `ac!Warning` for a message naming people retained by a rule, or `ac!StillMembers` for the User list. This includes rules on nested groups that remain attached. No matches give a null warning and an empty list. The process must be saved and run by an administrator. The step uses Papillon’s own ID `papillon.remove-group-members` and the `UsersAndGroups` and `Group` inputs seen in Add Members to Group exports. We have no export of the removal step to check its Appian ID or input names.
 
+## Nested entity queries
+
+In `a!queryEntity`, group or aggregate a scalar field such as `garage.site.city` or `garage.site.bays`. Use distinct aliases when two paths end with the same field name. Aggregation through a list is refused because one parent could contribute several values.
+
+When a filter crosses a list, `<>` and `not in` require that no child match. Use `is null` to find parents with no non-null child value, including missing or empty lists. A positive filter matches once per parent, even if several children qualify.
+
 ## Stored procedures
 
 Publish a PostgreSQL routine in `appdata` and list its lowercase name in `custom.properties` on every node. Restart the nodes. Both settings default to empty. Use comma-separated names. Restrict the lists to routines suitable for all designers and callers of their screens. They use the Papillon database account and bypass record rules. Review permissions, side effects and any SQL inside each routine.
@@ -118,6 +124,9 @@ Inside saveInto, use `a!executeStoredProcedureOnSave` with the same arguments fo
 Use unique, non-variadic routines. Inputs support standard integer and floating-point types, numeric, boolean, text, varchar, date, timestamp without time zone and UUID. Procedure OUT and INOUT values support integer, bigint, boolean, text and varchar. Cursor results and independent commits are unsupported.
 
 ## Expression helpers
+
+- For an assignment picker, `a!groupMembers(group: ri!team, pagingInfo: a!pagingInfo(1, 25))` returns a subset with `data` and `totalCount`. Omit paging for the full list. Users sort by username before groups sorted by ID. Custom sorts are unsupported.
+- `displayvalue({2,3,1}, {1,2}, {"Open","Closed"}, "Deleted")` returns Closed, Deleted, Open in selection order. A scalar key gives a scalar answer.
 
 - `a!jsonPath(value, expression)` returns JSON text. A single child keeps JSON quoting, while a wildcard or filter produces an array. Supports RFC 9535 paths through serde_json_path, with a 1 MiB input limit, 512-byte path limit and restrictions on recursive scans, unions and nesting.
 - `xpathdocument(docId, expression, prefix)` uses the download permission check and PostgreSQL XPath 1.0 on uploaded UTF-8 XML up to 16 MiB. Returns the XPath string value. `xpathsnippet` returns a text list from inline XML. No URL fetching. The prefix for a default namespace is `ns` unless specified. DTDs are refused.

@@ -30,7 +30,7 @@ const NAMES: &[&str] = &[
     "readexcelsheet", "readexcelsheetpaging",
     // platform
     "a!translationtext", "loggedinuser", "todatasubset", "a!rtd_getdefaultsummaryviewname", "a!returnfirst", "a!util_count", "a!isnullorempty", "a!torecordidentifier", "a!applycomponents", "topaginginfo", "offsetfromgmt", "urlencode", "a!urlforsite", "a!urlforrecord", "a!urlforportal",
-    "validateemailaddress", "folder", "a!groupsforuser", "a!doesgroupexist", "a!urlfortask",
+    "a!groupmembers", "validateemailaddress", "folder", "a!groupsforuser", "a!doesgroupexist", "a!urlfortask",
     // the Regular Expression Functions plug-in, with Java's pattern syntax
     "regexmatch", "regexfirstmatch", "regexallmatches", "regexreplaceall",
 ];
@@ -181,6 +181,8 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "joinarray" => &["array", "separator"],
         "apply" => &["function", "array"],
         "a!sortlist" => &["value", "field", "ascending"],
+        "a!groupmembers" => &["group", "direct", "memberType", "pagingInfo"],
+        "displayvalue" => &["value", "inArray", "replacement", "default"],
         "append" => &["array", "value"],
         "wherecontains" => &["values", "array"],
         "a!keys" => &["value"],
@@ -423,7 +425,12 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "toboolean" => cast("Boolean")?, "todate" | "datevalue" => cast("Date")?, "todatetime" => cast("DateTime")?, "totime" | "timevalue" => cast("Time")?,
         "touser" => cast("User")?, "togroup" => cast("Group")?, "todocument" => cast("Document")?, "tofolder" => cast("Folder")?, "toemailaddress" | "toemailrecipient" => cast("Text")?,
         "cast" => match g(0) { Value::Obj(o) if o.kind == "recordType" || o.kind == "type" => { let id: std::sync::Arc<str> = std::sync::Arc::from(o.id.as_str()); map1(&g(1), &|v| Ok(v.fields().map_or(Value::Null, |f| Value::Typed(id.clone(), std::sync::Arc::new(f.clone())))))? } ty => if let Value::List(_) = g(1) { map1(&g(1), &|v| v.cast(&ty.to_text()))? } else { g(1).cast(&ty.to_text())? } },
-        "displayvalue" => { let k = g(1).items(); let v = g(0); k.iter().position(|x| same(x, &v)).and_then(|i| g(2).items().get(i).cloned()).unwrap_or_else(|| g(3)) }
+        "displayvalue" => {
+            let keys = g(1).items();
+            let labels = g(2).items();
+            map1(&g(0), &|v| Ok(keys.iter().position(|x| same(x, v))
+                .and_then(|i| labels.get(i).cloned()).unwrap_or_else(|| g(3))))?
+        }
         "reversestring" => Value::text(t(0).chars().rev().collect::<String>()),
         "hex2base64" | "decodehexstring" => {
             use base64::Engine;
@@ -568,7 +575,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
                 "a!urlforsite" => &["sitePage", "urlParameters"],
                 "a!urlforportal" => &["portalPage", "urlParameters", "locale"],
                 "a!urlforrecord" => &["recordType", "targetLocation", "identifier", "view"],
-                "a!doesgroupexist" => &["groupId"], "a!urlfortask" => &["taskIds"], "a!isusermemberofgroup" => &["username", "groups", "matchAllGroups"], "a!groupsforuser" => &["username", "isGroupAdministrator", "groupTypes"], "a!groupmembers" => &["group", "direct", "memberType", "pagingInfo"], "a!groupsbyname" => &["groupName"], _ => &[] };
+                "a!doesgroupexist" => &["groupId"], "a!urlfortask" => &["taskIds"], "a!isusermemberofgroup" => &["username", "groups", "matchAllGroups"], "a!groupsforuser" => &["username", "isGroupAdministrator", "groupTypes"], "a!groupsbyname" => &["groupName"], _ => &[] };
             let placed: Vec<Value> = if a.is_empty() && !named.is_empty() { order.iter().map(|k| named.iter().find(|(x, _)| x.eq_ignore_ascii_case(k)).map_or(Value::Null, |(_, v)| v.clone())).collect() } else { a.clone() };
             if let Some(r) = ctx.host.system(n, &placed) { return r }
             if let Some(s) = n.strip_prefix("a!") {

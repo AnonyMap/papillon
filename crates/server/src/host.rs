@@ -864,7 +864,16 @@ impl Host for PHost<'_> {
                     .filter(|(is_group, _)| match kind.as_str() { "GROUP" => *is_group, "ALL" => true, _ => !*is_group }).collect();
                 out.sort_by(|a, b| (a.0, a.1.to_lowercase()).cmp(&(b.0, b.1.to_lowercase())));
                 out.dedup_by(|a, b| a.0 == b.0 && a.1.eq_ignore_ascii_case(&b.1));
-                Ok(Value::list(out.into_iter().map(|(is_group, m)| Value::obj(if is_group { "group" } else { "user" }, &m)).collect()))
+                let page = g(3);
+                let start = page.field("startIndex").and_then(Value::int).unwrap_or(1);
+                let batch = page.field("batchSize").and_then(Value::int).unwrap_or(-1);
+                if start < 1 || batch < -1 || batch == 0 { return err("Use a positive start index and batch size, or -1 for all members") }
+                if page.field("sort").is_some_and(|s| !s.is_empty()) { return err("Group members use name order. Omit the paging sort") }
+                let total = out.len() as i64;
+                let rows = out.into_iter().skip((start-1) as usize).take(if batch == -1 { usize::MAX } else { batch as usize })
+                    .map(|(is_group, m)| Value::obj(if is_group { "group" } else { "user" }, &m)).collect();
+                if page.is_null() { return Ok(Value::list(rows)) }
+                Ok(papillon_expr::eval::subset(QueryResult { rows, start, batch, total, ids: vec![], sort: Value::Null }))
             })(),
             "getdistinctusers" => (|| { let mut v = vec![]; for x in g(0).items() { match &x { Value::Obj(o) if o.kind == "group" => v.extend(self.members(&o.id)?), v2 => v.push(id(v2)) } } v.sort(); v.dedup(); Ok(Value::list(v.iter().map(|u| Value::obj("user", u)).collect())) })(),
             "a!groupsforuser" => (|| { let u = id(&g(0)); let mut v = vec![]; for o in self.reg.of("group") { if self.members(&o.uuid)?.iter().any(|m| m.eq_ignore_ascii_case(&u)) { v.push(Value::obj("group", &o.uuid)) } } Ok(Value::list(v)) })(),

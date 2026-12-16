@@ -1773,6 +1773,13 @@ def main():
     eq("unknown user rejected", excel('a!userRecordIdentifier("no_such_user")')[0], 400)
     eq("record document folder", excel('folder(a!documentFolderForRecordType("upload-test"), "name")')[1]["value"], "Uploads Folder")
     eq("People Functions group lookup",excel('doesgroupexist(getgroupbyname("'+admins["name"]+'"))')[1]["value"],True)
+    eq("grid displays labels in selection order", excel('displayvalue(value:{2,3,1,2},inArray:{1,2},replacement:{"Open","Closed"},default:"Deleted")')[1]["value"], ["Closed","Deleted","Open","Closed"])
+    group = 'getgroupbyname("EQ Approvers")'
+    members = excel(f'a!groupMembers({group})')[1]["value"]
+    page = excel(f'a!groupMembers(group:{group},pagingInfo:a!pagingInfo(2,1))')[1]["value"]
+    eq("assignment picker users",members,["ben","zed"])
+    eq("assignment picker pages after ordering", (page["totalCount"], page["data"]), (len(members), members[1:2]))
+    eq("assignment picker beyond last page", excel(f'a!groupMembers({group},pagingInfo:a!pagingInfo(1000,1)).data')[1]["value"], [])
     eq("People Functions membership",excel('contains(getusersingroup(getgroupbyname("EQ Users")),touser("ana"))')[1]["value"],True)
     eq("People Functions group relationship",excel('contains(getgroupsformemberuser("ana"),getgroupbyname("EQ Users"))')[1]["value"],True)
     eq("People Functions active user",excel('isuseractive("ana")')[1]["value"],True)
@@ -1918,6 +1925,14 @@ def main():
     eq("absent parent is null",depot_query("garage.site.city","is null","null")[1]["value"]["identifiers"],[13])
     for op, value in [("<>", '"East"'), ("not in", '{"West","North"}'), ("is null", "null")]:
         eq("exclude whole list " + op, depot_query("garage.sites.city",op,value)[1]["value"]["totalCount"],2)
+    totals = """a!queryEntity(cons!FLT_DEPOTS, a!query(aggregation:a!queryAggregation({
+        a!queryAggregationColumn(field:"garage.site.CITY",isGrouping:true),
+        a!queryAggregationColumn(field:"garage.site.bays",alias:"total",aggregationFunction:"SUM")}),
+        filter:a!queryFilter("garage.site.bays",">",0),
+        pagingInfo:a!pagingInfo(1,1,a!sortInfo("total",false))))"""
+    result = dee("POST",S+"test",dict(expression=totals))[1]["value"]
+    eq("group and total scalar leaves before paging",(result["totalCount"],result["data"]),(2,[{"city":"A_1","total":12}]))
+    eq("refuse ambiguous list aggregate",dee("POST",S+"test",dict(expression=totals.replace("garage.site.bays","garage.sites.bays")))[0],400)
     eq("filter runs before paging",depot_query("garage.site.bays","in","{2,12}")[1]["value"]["totalCount"],2)
     assert sql("insert into appdata.flt_depot(id,garage) values (14,'[site=[city=Old, bays=20], tags=A; B]'),(15,'[site=[city=Unreadable, bays=bad]]')")
     # Count statements independently, including the final partial batch.
