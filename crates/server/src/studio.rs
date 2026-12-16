@@ -83,6 +83,7 @@ fn detail(h: &PHost, o: &Obj) -> Result<J> {
     let mut d = o.data.clone();
     convert(&mut d, &show)?;
     if o.kind == "site" {
+        j["brandingErrors"] = json!(crate::ui::site_errors(h, o));
         let dynamic = d["settings"]["isStaticDisplayName"] == "false";
         for (k, v) in d["settings"].as_object_mut().into_iter().flatten() {
             if k.ends_with("ColorExpr") || (k == "displayName" && dynamic) { *v = json!(show(v.as_str().unwrap_or(""))?) }

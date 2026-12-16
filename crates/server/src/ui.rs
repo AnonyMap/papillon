@@ -191,24 +191,64 @@ fn auto_list(o: &crate::store::Obj) -> String {
 }
 fn summary(t: &records::Table) -> String { format!("a!sectionLayout(contents: a!columnsLayout(columns: {{a!columnLayout(contents: {{{}}})}}))", t.cols.iter().map(|c| format!("a!textField(label: \"{}\", labelPosition: \"ADJACENT\", readOnly: true, value: rv!record[\"{}\"])", c.name.replace('"', ""), c.name.replace('"', ""))).collect::<Vec<_>>().join(", ")) }
 
-/// A failed display expression must never send its source to a visitor.
-pub fn site_name(h: &PHost, o: &crate::store::Obj) -> String {
-    let name = s(&o.data, "displayName");
-    if o.data["settings"]["isStaticDisplayName"] != "false" { return name.into() }
-    Ctx::new(h).run(name, &Env::root()).ok().map(|v| v.to_text())
-        .filter(|n| !n.trim().is_empty()).unwrap_or_else(|| o.name.clone())
+/// Only cache the display fields, never page visibility or access decisions.
+type Evaluated = Result<String, String>;
+#[derive(Default)]
+pub struct SiteCache(std::sync::Mutex<std::collections::HashMap<String, (i64, Evaluated)>>);
+
+fn site_field(h: &PHost, o: &crate::store::Obj, field: &str, src: &str) -> Evaluated {
+    let mut groups: Vec<_> = h.user.groups.iter().collect();
+    groups.sort_unstable();
+    let key = crate::auth::sha(&json!([h.reg.rev, o.uuid, o.version, field, h.user, groups]).to_string());
+    let now = chrono::Utc::now().timestamp();
+    let cache = &h.app.store.site_fields.0;
+    if let Some((_, result)) = cache.lock().unwrap().get(&key).filter(|(until, _)| now < *until) {
+        return result.clone()
+    }
+    // Expressions can call other rules or query records. Don't hold the lock while evaluating.
+    let result = Ctx::new(h).run(src, &Env::root()).map(|v| v.to_text()).map_err(|e| e.to_string());
+    if result.as_ref().unwrap_or_else(|e| e).len() <= 4096 {
+        let mut entries = cache.lock().unwrap();
+        if entries.len() >= 4096 { entries.retain(|_, (until, _)| *until > now); }
+        if entries.len() >= 4096 { entries.clear(); }
+        entries.insert(key, (now + 30, result.clone()));
+    }
+    result
 }
 
-pub fn site_color(h: &PHost, o: &crate::store::Obj, key: &str) -> Option<String> {
+fn display_name(h: &PHost, o: &crate::store::Obj) -> Evaluated {
+    let name = s(&o.data, "displayName");
+    if o.data["settings"]["isStaticDisplayName"] != "false" { return Ok(name.into()) }
+    let value = site_field(h, o, "displayName", name)?;
+    if value.trim().is_empty() { return Err("The expression returned a blank name".into()) }
+    Ok(value)
+}
+
+fn colour(h: &PHost, o: &crate::store::Obj, key: &str) -> Result<Option<String>, String> {
     let settings = &o.data["settings"];
     let raw = s(settings, key).trim();
     let hex = |c: &str| c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit());
-    if hex(raw) { return Some(raw.into()) }
+    if hex(raw) { return Ok(Some(raw.into())) }
     let expr = s(settings, &format!("{key}Expr")).trim();
     let src = if expr.is_empty() { raw } else { expr };
-    if hex(src) { return Some(src.into()) }
-    if src.is_empty() { return None }
-    Ctx::new(h).run(src, &Env::root()).ok().map(|v| v.to_text()).filter(|c| hex(c))
+    if hex(src) { return Ok(Some(src.into())) }
+    if src.is_empty() { return Ok(None) }
+    let value = site_field(h, o, key, src)?;
+    if !hex(&value) { return Err("Expected a six-digit colour such as #46708C".into()) }
+    Ok(Some(value))
+}
+
+/// Errors are for the site editor. Visitors get the original name and default colours.
+pub fn site_name(h: &PHost, o: &crate::store::Obj) -> String { display_name(h, o).unwrap_or_else(|_| o.name.clone()) }
+pub fn site_color(h: &PHost, o: &crate::store::Obj, key: &str) -> Option<String> { colour(h, o, key).ok().flatten() }
+pub fn site_errors(h: &PHost, o: &crate::store::Obj) -> Vec<String> {
+    let mut errors = vec![];
+    if let Err(e) = display_name(h, o) { errors.push(format!("Display name — {e}")); }
+    for (field, label) in [("accentColor", "Accent Color"), ("headerBackgroundColor", "Background Color"),
+        ("selectedTabBackgroundColor", "Selected Color"), ("loadingBarColor", "Loading Bar Color"), ("pageBackgroundColor", "Page Background Color")] {
+        if let Err(e) = colour(h, o, field) { errors.push(format!("{label} — {e}")); }
+    }
+    errors
 }
 
 /// Pages this person can see, with nested groups flattened.

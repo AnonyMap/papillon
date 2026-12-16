@@ -147,13 +147,13 @@ impl refs::Names for Registry {
 
 /// The shared cache. Each request checks one number to see whether another node changed anything.
 #[derive(Default)]
-pub struct Store(RwLock<Arc<Registry>>);
+pub struct Store { registry: RwLock<Arc<Registry>>, pub site_fields: crate::ui::SiteCache }
 impl Store {
     pub fn fresh(&self, c: &mut Conn) -> Result<Arc<Registry>> {
-        let have = self.0.read().unwrap().clone();
+        let have = self.registry.read().unwrap().clone();
         let max: i64 = c.query_one("select coalesce(max(rev),0) from pp_object", &[])?.get(0);
         if max == have.rev { return Ok(have) }
-        let mut w = self.0.write().unwrap();
+        let mut w = self.registry.write().unwrap();
         let mut r = (**w).clone();
         for row in c.query("select * from pp_object where rev > $1 order by rev", &[&r.rev])? {
             let o = ObjInner::from_row(&row);

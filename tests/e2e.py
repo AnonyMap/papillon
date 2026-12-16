@@ -364,6 +364,17 @@ def main():
     S = "/suite/api/studio/"; ana2 = Client(a, "ana", passwords["ana"])
     def made(**k): c, r = dee("POST", S + "objects", {"app": mine, **k}); assert c == 200, r; return r["uuid"]
     for m, path in (("GET", "names"), ("GET", "deleted"), ("GET", "unreferenced"), ("GET", f"objects/{form}/versions/1"), ("POST", f"objects/{form}/run"), ("POST", f"objects/{form}/duplicate")): eq(f"users can't reach {m} {path.split('/')[-1]}", ana2(m, S + path, {} if m == "POST" else None)[0], 403)
+    brand = S + "objects/" + made(kind="site", name="DEE Welcome", url="dee-welcome")
+    fields = {"isStaticDisplayName":"false", "displayName":'loggedInUser() & rand()', "accentColorExpr":'if(loggedInUser() = "dee", "#112233", "#abcdef")'}
+    assert dee("PUT", brand, {"version":1, "change":{"fields":fields}})[0] == 200
+    for viewer, name, accent in [(dee, "dee", "#112233"), (adm, "admin", "#abcdef")]:
+        card = next(s for s in viewer("GET", "/suite/api/home")[1]["sites"] if s["url"] == "dee-welcome")
+        opened = viewer("GET", "/suite/api/site/dee-welcome")[1]
+        check("Home and site share a cached name for " + name, card["name"].startswith(name) and opened["name"] == card["name"], card)
+        eq("the viewer gets their own colour", (card["accent"], opened["style"]["accentColor"]), (accent, accent))
+    assert dee("PUT", brand, {"version":2, "change":{"fields":{"displayName":'error("Broken greeting")'}}}, node=b)[0] == 200
+    eq("another node's edit replaces the cached name", dee("GET", "/suite/api/site/dee-welcome")[1]["name"], "DEE Welcome")
+    check("Designer explains the name failure", "Broken greeting" in str(dee("GET", brand)[1]["brandingErrors"]))
     r1 = made(kind="rule", name="DEE_Twice"); c, r = dee("PUT", S + "objects/" + r1, {"version": 1, "change": {"expression": "ri!n * 2", "params": [{"name": "n", "type": "xsd:int"}]}}); check("a rule with an input is saved", c == 200, r)
     c, r = dee("POST", f"{S}objects/{r1}/run", {"inputs": {"n": {"expr": "21", "type": "xsd:int"}}}); check("it runs", c == 200 and r["value"] == 42, r)
     c, r = dee("POST", f"{S}objects/{r1}/run", {"inputs": {"n": {"expr": "21", "type": "xsd:int"}}, "change": {"expression": "ri!n * 3"}}); check("unsaved changes run", c == 200 and r["value"] == 63, r); eq("and aren't saved", dee("GET", S + "objects/" + r1)[1]["version"], 2)

@@ -144,7 +144,10 @@ In Designer, use Display name expression and Test to try a name such as
 `"Welcome " & loggedInUser()`. Home and the site evaluate it for the viewer.
 Blank results and errors fall back to the object name. Use fixed name starts
 again from that name. The branding preview uses the object name for dynamic
-names. Colour expressions should return a six-digit hex colour.
+names. Colour expressions should return a six-digit hex colour. Designer shows
+errors for the saved expressions as evaluated for your account. Each node caches
+results for up to 30 seconds per site and viewer. Design changes, language and
+group changes take effect on the next request. Page visibility is checked each time.
 
 Page title case applies to navigation, including group menus. The account
 menu can offer a profile, settings and a Home link. These options only change

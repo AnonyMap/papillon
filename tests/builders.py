@@ -198,9 +198,22 @@ def branding(g, url):
     expression("Display name expression", 'null()')
     g.keyboard.press("Control+s")
     expect(g.locator(".ed-head .saved")).to_have_text("Version 4")
+    expect(g.locator(".branding-errors")).to_contain_text("blank name")
     expect_name = tag + "_site"
     assert api(g, "GET", "site/" + tag)["name"] == expect_name
     assert next(s["name"] for s in api(g, "GET", "home")["sites"] if s["url"] == tag) == expect_name
+
+    expression("Accent Color expression", '"oops"')
+    expression("Display name expression", 'loggedInUser() & rand()')
+    g.keyboard.press("Control+s")
+    expect(g.locator(".branding-errors")).to_contain_text("Accent Color")
+    expect(g.locator(".branding-errors")).not_to_contain_text("blank name")
+    first = api(g, "GET", "site/" + tag)
+    assert first["name"].startswith("admin") and first["style"]["accentColor"] is None
+    assert "brandingErrors" not in first
+    assert next(s["name"] for s in api(g, "GET", "home")["sites"] if s["url"] == tag) == first["name"]
+    g.reload()
+    expect(g.locator(".branding-errors")).to_contain_text("six-digit colour")
 
 
 def environment(g, url):

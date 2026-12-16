@@ -297,6 +297,10 @@ async function site(st, body) {
       configure({ [key]: ed.value, ...(name && { isStaticDisplayName: 'false', nameExprIsEvaluable: 'true' }) });
     }, 'primary']], 'mid');
   };
+  const warnings = h('div', { role: 'status', class: 'branding-errors' });
+  const report = errors => fill(warnings, errors?.length > 0 && h('div', { class: 'notice' },
+    h('strong', {}, 'Saved branding expressions for your account'), errors.map(e => h('p', {}, e))));
+  report(o.brandingErrors);
   const displayName = () => {
     const dynamic = S.isStaticDisplayName === 'false';
     return h('div', {}, field('Display Name', input(S.displayName ?? d.displayName, { readonly: ro || dynamic, onchange: e => setting('displayName', e.target.value) })),
@@ -310,7 +314,7 @@ async function site(st, body) {
   const left = h('div', { class: 'pane flush site-pane' }), right = h('div', { class: 'stage' }), side = () => S.primaryNavLayoutType === 'SIDEBAR', nav = () => S.navigationBarStyle || 'STYLE1';
   const draw = () => {
     const at = left.scrollTop;
-    fill(left, pane('Configurations', null, displayName(), field('Web Address Identifier', input(S.urlStub ?? d.urlStub, { readonly: ro, onchange: e => { if (!/^[\w-]+$/.test(e.target.value)) return toast('Use letters, numbers and -', true); setting('urlStub', e.target.value); } }), 'Follows /suite/sites/. Changing it breaks saved links'), h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: (S.tasksInSitesVisibility || 'HIDDEN') !== 'HIDDEN', disabled: ro, onchange: e => setting('tasksInSitesVisibility', e.target.checked ? 'EVERYONE' : 'HIDDEN') }), 'Show tasks in the site')),
+    fill(left, warnings, pane('Configurations', null, displayName(), field('Web Address Identifier', input(S.urlStub ?? d.urlStub, { readonly: ro, onchange: e => { if (!/^[\w-]+$/.test(e.target.value)) return toast('Use letters, numbers and -', true); setting('urlStub', e.target.value); } }), 'Follows /suite/sites/. Changing it breaks saved links'), h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: (S.tasksInSitesVisibility || 'HIDDEN') !== 'HIDDEN', disabled: ro, onchange: e => setting('tasksInSitesVisibility', e.target.checked ? 'EVERYONE' : 'HIDDEN') }), 'Show tasks in the site')),
       pane('Pages', null, h('ul', { class: 'cards' }, d.pages.map((p, i) => pageCard(p, d.pages, i))), !d.pages.length && h('p', { class: 'muted' }, 'Pages show an interface, a record list, an action or a report.'), !ro && h('div', { class: 'row' }, btn('Add Page', () => pageBox(null), 'small', { disabled: d.pages.length >= 10 }), btn('Add Page Group', () => groupBox(null), 'small', { disabled: d.pages.length >= 10 }))),
       pane('Navigation Bar', null, choice('primaryNavLayoutType', 'Layout', [['TOPBAR', 'Header Bar'], ['SIDEBAR', 'Sidebar']], side() ? 'SIDEBAR' : 'TOPBAR'), !side() && choice('navigationBarStyle', 'Style', [['STYLE1', 'Helium'], ['STYLE2', 'Mercury'], ['STYLE3', 'Oxygen']], nav()), colour('headerBackgroundColor', 'Background Color', null, side() ? '#2A3445' : { STYLE2: '#0F203A', STYLE3: '#343A40' }[nav()] || '#46708C'), colour('selectedTabBackgroundColor', 'Selected Color', 'The page that is open', '#1D659C'), picture('logo', 'Logo'), picture('favicon', 'Browser Icon'), bool('showName', 'Show the display name', null, true),
         choice('pageLabelCase', 'Page titles', [['SENTENCE_CASE', 'As written'], ['UPPERCASE', 'Uppercase']], S.pageLabelCase || 'SENTENCE_CASE'),
@@ -321,7 +325,13 @@ async function site(st, body) {
     fill(right, h('h2', {}, 'Branding Preview'), h('div', { class: 'brand-box ' + b.cls, inert: true, style: b.vars }, siteFrame({ name: S.isStaticDisplayName === 'false' ? o.name : S.displayName || d.displayName, showName: S.showName !== 'false', logo: pics.logo, pages: d.pages.map(p => ({ ...p, children: isGroup(p) ? p.children || [] : null })), style, tasks: (S.tasksInSitesVisibility || 'HIDDEN') === 'HIDDEN' ? null : 2 }, { page: flat().find(p => !isGroup(p))?.url, href: () => '#', me: h('span', { class: 'avatar' }, 'JD') }, h('div', { class: 'sample canvas' }, h('h2', {}, flat().find(p => !isGroup(p))?.name || 'Page'), field('Text', input('Value')), h('div', { class: 'two' }, field('Choice', select(['Option 1', 'Option 2'], 'Option 1')), field('Date', h('input', { type: 'date' }))), h('p', {}, 'Text with ', h('a', { href: '#' }, 'a link'), '.'), h('div', { class: 'row' }, h('span', { class: 'grow' }), btn('Cancel', () => {}), btn('Submit', () => {}, 'primary'))))));
     left.scrollTop = at;
   };
-  st.saved = () => { for (const p of flat()) delete p.isNew; if (S.urlStub) d.urlStub = S.urlStub; draw(); };
+  st.saved = act(async () => {
+    for (const p of flat()) delete p.isNew;
+    if (S.urlStub) d.urlStub = S.urlStub;
+    draw();
+    const saved = await api('GET', 'studio/objects/' + enc(o.uuid));
+    if (saved.version === o.version) report(saved.brandingErrors);
+  });
   fill(st.tools, btn('Open Site', () => window.open('/suite/sites/' + enc(d.urlStub), '_blank', 'noopener'))); fill(body, h('div', { class: 'panes' }, left, splitter(left, 'site2', 'right', 300, 620), handle(left, 'right', 'settings'), right)); draw();
 }
 
