@@ -37,7 +37,7 @@ The role needs `bedrock:InvokeModel` on the model or inference profile. Papillon
 
 With the chart's NetworkPolicy egress rules on, allow the pods to reach the service. With Ansible, put the settings in `papillon_settings` and the key in `papillon_secrets` from the vault ([Other settings](ANSIBLE.md#other-settings)).
 
-Check it from any node with `papillon ai`, which asks the service to reply "ready" and prints the model and token counts. The admin console lists the settings under Settings, and Designer shows builders which service and model their skills use.
+Check it from any node with `papillon ai`, which asks the service to reply "ready" and prints the model and token counts. `papillon ai "<text>" --field category="Roof, Plumbing or Other" --field summary` asks for a structured answer the way a skill with fields does. The admin console lists the settings under Settings, and Designer shows builders which service and model their skills use.
 
 Other settings:
 
@@ -70,7 +70,7 @@ In Designer, choose **New > AI Skill**. A skill has:
 - **Prompt**: what to ask each time, usually an expression built from the inputs, such as `"Inspection notes: " & ri!notes`.
 - **Documents** (optional): an expression for documents to read along with the prompt, such as `ri!attachments`. PDFs and pictures (PNG, JPEG, GIF, WebP) go as they are to Anthropic and Bedrock; Word, OpenDocument and text files go as their text. OpenAI-compatible services get text and pictures, not PDFs. Only documents the person using the skill may open are sent, each once, up to 20 and `ai.max-document-mb` in all (counted on the stored files, before any is read). PowerPoint isn't read yet. On a portal, documents are opened as the portal's service account, so don't pass a document id a visitor can choose unless the service account may only open that visitor's files.
 - **Answer**: leave the fields empty for a text answer. Add fields (a name and what it holds) to get a map back, such as `category` and `summary`. Fields are always text; convert them with `tointeger()` and the like.
-- **Most tokens in an answer**, up to the administrator's `ai.max-tokens`.
+- **Most tokens in an answer**, 4096 at first, up to the administrator's `ai.max-tokens`. Models that reason before they answer, as many self-hosted ones do, count that reasoning toward the limit: a three-field answer from a small local model took about 1,500 tokens.
 
 Press **Ask** to try it with test values. That sends a real request.
 

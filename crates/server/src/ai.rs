@@ -192,7 +192,7 @@ pub fn ask(c: &Config, a: &Ask) -> Result<Answer> {
     };
     if matches!(stop.as_str(), "refusal" | "content_filtered" | "guardrail_intervened" | "content_filter") { bail!("The AI service declined to answer this prompt") }
     if j.is_null() { bail!("The AI service sent something that isn't JSON") }
-    if matches!(stop.as_str(), "max_tokens" | "length") && !a.fields.is_empty() { bail!("The answer was cut off at the token limit before it was complete. Raise the skill's maximum tokens") }
+    if matches!(stop.as_str(), "max_tokens" | "length") && !a.fields.is_empty() { bail!("The answer was cut off at the token limit before it was complete. Raise the skill's maximum tokens: models that reason before answering count that toward the limit") }
     let data = if a.fields.is_empty() { None } else { Some(fields(&text, &a.fields)?) };
     Ok(Answer { text, data, model: used, input_tokens: inp.unwrap_or(0), output_tokens: out.unwrap_or(0) })
 }
