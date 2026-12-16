@@ -82,3 +82,9 @@ The sample on GitHub Pages has no server behind it. `tools/build_site.sh` compil
 - Every tab shares one worker. Changes are saved to the browser's storage before a request is answered.
 
 `tools/publish_site.sh` builds it and puts it on the `gh-pages` branch. `tools/screenshots.py` takes the pictures in `docs/images` from it.
+
+## Landing pages
+
+Start with Header Content Layout in Designer. The header and footer span the page. Set contentsWidth and contentsPadding for the body and isHeaderFixed to pin the header. Use a billboard with a barOverlay, columnOverlay or fullOverlay. On forms and wizards set titleBar to a!headerTemplateFull(title: "Welcome").
+
+Columns stack on phones by default. Side by side items stay in a row. Set stackWhen to "NEVER" or list each page width, for example {"PHONE", "TABLET_PORTRAIT"}. The ranges end at 480, 768, 1024 (TABLET_LANDSCAPE), 1280 (DESKTOP_NARROW) and 1680 (DESKTOP) pixels. Larger pages are DESKTOP_WIDE.

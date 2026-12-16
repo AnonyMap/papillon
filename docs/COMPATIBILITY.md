@@ -190,8 +190,11 @@ Appian has not been tested.
 ### Interface layout
 
 Columns share available space by weight (`1X` through `10X`) after fixed
-widths. They stack when their container is at most 540 pixels wide.
-Side-by-side items stay in a row. Named sizes, padding, shapes and colours
+widths. By default columns stack at page widths up to 480 pixels and
+side-by-side items stay in a row. Pick the page widths for either layout
+under Stack when, or set `stackWhen` to a list of width names or `"NEVER"`.
+A header content layout spans its page, with separate body width and padding.
+Forms and wizards accept `a!headerTemplateFull` as their title bar. Named sizes, padding, shapes and colours
 use Papillon's own measurements and palette. An explicit margin below
 replaces the usual gap before the next component.
 
