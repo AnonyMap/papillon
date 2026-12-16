@@ -12,6 +12,16 @@ update pp_setting set value=(value - 'logo') || jsonb_build_object('logoHash', m
 from moved where key='branding';
 -- A stored logo that isn't an image is dropped rather than shown broken
 update pp_setting set value=value - 'logo' where key='branding' and value ? 'logo';
+-- Existing histories keep their operation, time and actor. Only new writes have field changes.
+do $$
+declare history text;
+begin
+  for history in select tablename from pg_tables where schemaname=current_schema() and tablename ~ '^pp_events_[0-9a-f]{40}$'
+    and not exists (select 1 from information_schema.columns where table_schema=current_schema() and table_name=tablename and column_name='changes')
+  loop
+    execute format('alter table %I add column if not exists changes jsonb', history);
+  end loop;
+end $$;
 create sequence if not exists pp_rev;
 create table if not exists pp_object (
   uuid text primary key, kind text not null, name text not null, description text not null default '', parent text,

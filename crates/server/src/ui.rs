@@ -452,7 +452,8 @@ fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> Result<J> {
     let views: Vec<J> = rt.data["views"].as_array().into_iter().flatten().filter(|v| !list && show(s(v, "visible"))).map(|v| { let n = s(v, "name"); json!({ "url": v["url"], "name": ctx.run(n, env).map(|x| x.to_text()).ok().filter(|x| !x.is_empty()).unwrap_or_else(|| if n.contains("SummaryViewName") { "Summary".into() } else { s(v, "url").into() }) }) }).collect();
     let history = if !list && rt.data["events"] == true {
         let id = env.get("rv", "identifier").context("Missing record identifier")?;
-        records::Table::record(&h.reg, &rt)?.history(&mut **h.c.borrow_mut(), &id.value)?
+        let guards = h.guards()?;
+        records::Table::record(&h.reg, &rt)?.history(&mut **h.c.borrow_mut(), &id.value, &h.reg, &guards)?
     } else { J::Null };
     Ok(json!({ "type": rt.uuid, "actions": actions, "views": views, "history": history }))
 }
@@ -538,6 +539,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     let mut state = ctx.ui.borrow().to_json();
     state["#revision"] = json!(revision + 1);
     h.c.borrow_mut().execute("update pp_ui set state=$2 where id=$1", &[&id, &state])?;
-    Ok(json!({ "ui": j, "revision": revision + 1, "title": scr.title, "vars": vars(h, &ctx, &src) }))
+    let record = if src["kind"] == "record" { record_meta(h, &ctx, &src, &scr.env)? } else { J::Null };
+    Ok(json!({ "ui": j, "revision": revision + 1, "title": scr.title, "vars": vars(h, &ctx, &src), "record": record }))
 }
 impl crate::store::Registry { pub fn named_site(&self, url: &str) -> Option<crate::store::Obj> { self.of("site").into_iter().find(|o| o.data["urlStub"] == url) } }

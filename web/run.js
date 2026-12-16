@@ -1,6 +1,6 @@
 // Where people use apps: home, sites, records, tasks and start forms.
 import { h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
-import { plain, runScreen } from './render.js';
+import { plain, runScreen, eventHistory } from './render.js';
 
 let live = null;
 const enc = encodeURIComponent;
@@ -120,9 +120,7 @@ async function record([type, id, view], base) {
   const vs = o.record.views, here = `${base ? base + '/record' : b}/${enc(type)}/${enc(id)}`;
   const history = h('section', {}), update = record => {
     history.hidden = !record.history;
-    fill(history, record.history && h('h2', {}, 'History'), record.history?.length
-      ? h('ol', {}, record.history.map(e => h('li', {}, e.operation + ' by ', h('strong', {}, e.actor), ' · ' + e.at + ' GMT')))
-      : h('p', { class: 'muted' }, 'No events yet.'));
+    fill(history, record.history && h('h2', {}, 'History'), record.history && eventHistory(record.history));
   };
   update(o.record);
   const body = [h('div', { class: 'head' }, h('h1', {}, o.title), actionBar(o.record.actions, { recordType: type, id: key }, () => go(location.pathname, true))),

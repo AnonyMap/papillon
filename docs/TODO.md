@@ -32,7 +32,6 @@ Order within a section is roughly by value.
 - [ ] Other databases as data sources (MySQL, Oracle, SQL Server)
 - [ ] Filtering on fields nested inside a data type in `a!queryEntity`
 - [ ] Stored procedures
-- [ ] Custom record event labels and field changes in history
 
 ## Expressions
 

@@ -15,6 +15,13 @@ export function text(v) {
   }
   return v === true ? 'Yes' : v === false ? 'No' : String(v);
 }
+export function eventHistory(events) {
+  const value = v => v == null ? '—' : v === '' ? '“”' : text(v);
+  if (!events?.length) return h('p', { class: 'muted' }, 'No events yet.');
+  return h('ol', { class: 'event-history' }, events.map(e => h('li', {},
+    h('strong', {}, e.label || e.operation), ' by ', e.actor, h('span', { class: 'muted' }, ' · ' + e.at + ' GMT'),
+    e.changes?.length ? h('ul', {}, e.changes.map(c => h('li', {}, h('strong', {}, c.label), ' ', value(c.old), ' → ', value(c.new)))) : null)));
+}
 const same = (a, b) => JSON.stringify(plain(a)) === JSON.stringify(plain(b));
 const NAMED = { WHITE: '#ffffff', BLACK: '#000000', TRANSPARENT: 'transparent', ACCENT: 'var(--accent)', POSITIVE: 'var(--good)', NEGATIVE: 'var(--bad)', SECONDARY: 'var(--muted)', STANDARD: 'var(--ink)', WARN: 'var(--warn)', INFO: 'var(--info)', SUCCESS: 'var(--good)', ERROR: 'var(--bad)' };
 const color = c => typeof c === 'string' ? NAMED[c.toUpperCase()] || (/^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(c) ? c : null) : null;

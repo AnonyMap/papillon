@@ -1,4 +1,8 @@
 /* Papillon: deep ink, monarch orange, cool neutral surfaces */
+.event-history { padding-inline-start: 1.5rem; overflow-wrap: anywhere; }
+.event-history > li { margin-block: .8rem; }
+.event-history ul { list-style: none; padding: .3rem 0 0; white-space: pre-wrap; }
+
 :root {
   --ink: #1c1a27; --muted: #5d6072; --line: #d9dbe4; --soft: #eef0f5; --bg: #f5f6f9; --card: #fff;
   --accent: #c2540a; --accent-ink: #fff; --wing: #f08a24; --good: #1b7f5c; --bad: #b3261e; --warn: #8a5a00; --info: #3d5a99;

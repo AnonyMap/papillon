@@ -992,7 +992,7 @@ def main():
     section("Custom record fields")
     o = adm("GET", S + "objects/" + rt)[1]
     band = {"name": "costBand", "label": "Cost band", "type": "Text", "custom": True, "expr": "if(rv!record['recordType!EQ Request.fields.cost'] >= 1000, \"High\", \"Low\")"}
-    c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"events": True, "fields": o["data"]["fields"] + [band]}}); check("a designer adds a custom field", c == 200, r)
+    c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"events": True, "eventLabels": {"Updated": "Assigned ?> reviewed"}, "fields": o["data"]["fields"] + [band]}}); check("a designer adds a custom field", c == 200, r)
     x = adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode()
     check("it's kept as Appian keeps one", "<isCustomField>true</isCustomField>" in x and "<fieldCalculationType>WRITE_TIME</fieldCalculationType>" in x)
     eq("a custom field needs an expression", adm("PUT", S + "objects/" + rt, {"version": adm("GET", S + "objects/" + rt)[1]["version"], "lists": {"fields": o["data"]["fields"] + [{**band, "name": "empty", "expr": ""}]}})[0], 400)
@@ -1028,6 +1028,8 @@ def main():
     eq("the interface opens the related action", r["start"]["title"], "Assign")
     eq("a missing record cannot open a related action", action_item(-111).send(item)[0], 400)
     eq("an unchanged write adds no history", [e["operation"] for e in history()], ["Updated", "Created"])
+    eq("a custom label survives XML and later edits", [x["label"] for x in history()], ["Assigned ?> reviewed", "Created"])
+    eq("only changed fields show old and new values", [(x["field"], x["old"], x["new"]) for x in history()[0]["changes"]], [("status", "New", "Assigned")])
     check("history records who and when", all(e["at"] and e["actor"] == "admin" for e in history()))
 
     section("Record-level security")
@@ -1084,18 +1086,35 @@ def main():
     car_save(update_car)
     for uid in car_types:
         eq("each type tracks real changes by step and function", [(x["actor"], x["operation"]) for x in car_events(uid)], [("dee", "Updated"), ("admin", "Created")])
+        eq("unmapped seats stay out of record history", [(x["field"], x["old"], x["new"]) for x in car_events(uid)[0]["changes"]], [("plate", "Old", "New")])
     unchanged = Screen(dee, kind="preview", expression="""a!localVariables(local!id,
         {a!buttonWidget(label: "Repeat", saveInto: a!writeToDataStoreEntity(dataStoreEntity: cons!FLT_DSE_cars,
             valueToStore: a!map(id: "2", plate: "New"), onSuccess: a!save(local!id, fv!storedValues[1].id))),
          a!textField(label: "Key", value: local!id)})""")
     assert unchanged.send("Repeat")[0] == 200
     eq("an unchanged save returns the integer key", find(unchanged.ui, labelled("Key"))["value"], 2)
+    def changing(plate):
+        expr = update_car.replace('"New"', f'"{plate}"')
+        return Screen(dee, kind="preview", expression=f'a!buttonWidget(label: "Change", saveInto: {expr})')
+    edits = {a: changing("First"), b: changing("Second")}
+    eq("both writers can save", race(a, b, lambda node: edits[node].send("Change", node=node)[0]), [200, 200])
+    for uid in car_types:
+        recent = [x["changes"][0] for x in car_events(uid)[:2]]
+        eq("each update starts at the last committed value", [recent[1]["old"], recent[0]["old"], recent[0]["new"]],
+           ["New", recent[1]["new"], sql_one("select plate from appdata.flt_car where id=2")])
     car_step("delete-from-data-store", [P_("DataToDelete", remove)])
     car_save(update_car)
     for uid in car_types: eq("reuse after step deletion", [x["operation"] for x in car_events(uid)], ["Created"])
     car_save(f"a!deleteFromDataStoreEntities(dataToDelete: {remove})")
     car_save(update_car)
     for uid in car_types: eq("reuse after function deletion", [x["operation"] for x in car_events(uid)], ["Created"])
+
+    narrower = S + "objects/" + car_types[1]
+    current = dee("GET", narrower)[1]
+    c, r = dee("PUT", narrower, {"version": current["version"], "lists": {"fields": current["data"]["fields"][:1]}})
+    assert c == 200, r
+    eq("removing a field also hides its historical values", car_events(car_types[1])[0]["changes"], [])
+    eq("the other type still has its field", car_events(car_types[0])[0]["changes"][0]["new"], "New")
 
     own = made("RLS Owner", "rls_owner", [{"name": "id", "label": "ID", "type": "Integer", "key": True}, {"name": "name", "label": "Name", "type": "Text"}])
     item = made("RLS Item", "rls_item", [{"name": "id", "label": "ID", "type": "Integer", "key": True}, {"name": "title", "label": "Title", "type": "Text"}, {"name": "ownerId", "label": "Owner", "type": "Integer"}])
@@ -1409,7 +1428,10 @@ def main():
         insert into pp_ui values ('cleanup-test','admin','{}','{}',now()-interval '1 second')""")
     models = "select string_agg(model_version::text,',' order by model_version) from pp_process where model='cleanup-test'"
     versions = "select string_agg(version::text,',' order by version) from pp_object_version where uuid='cleanup-test'"
+    legacy_table = "pp_events_" + hashlib.sha256(rt.encode()).hexdigest()[:40]
+    assert sql(f"alter table {legacy_table} drop column changes")
     assert a.cli("restart").returncode == 0
+    eq("upgrade keeps historical operations without invented changes", [(x["operation"], x["changes"]) for x in history()], [("Updated", []), ("Created", [])])
     check("expired screens are removed", until(lambda: sql_one("select count(*) from pp_ui where id='cleanup-test'") == "0"))
     eq("cleanup keeps permanent and recently expired keys", sql_one("select string_agg(distinct name, ',' order by name) from pp_api_key where name in ('short','dated','e2e')"), "dated,e2e")
     eq("process history stays by default", sql_one(models), "1,2,3,4,5")
