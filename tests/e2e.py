@@ -763,6 +763,9 @@ def main():
     check("only designers draft", c in (403, 404), (c, r))
     c, r = dee("POST", f"{S}ai/draft", {"prompt": " "}, node=b)
     eq("an empty description is refused", c, 400)
+    c, r = dee("POST", f"{S}ai/draft", {"mode": "explain", "current": "a!forEach(ri!items, fv!item.name)"}, node=b)
+    check("Designer explains an expression", c == 200 and r["explanation"].startswith("Plain answer to: The expression:\na!forEach") and "You explain" in AI_SEEN[-1]["messages"][0]["content"], r)
+    eq("nothing to explain", dee("POST", f"{S}ai/draft", {"mode": "explain", "current": " "}, node=b)[0], 400)
     check("each call is in the audit log with its tokens, not its prompt", "dee|DEE_Classify|openai test-model: 40 tokens in, 9 out" in rows and "loose tiles" not in rows, rows)
 
     c, r = dee("POST", S + "parse", {"expressions": ["1 + 1", "if((", "rule!DEE_Twice(1)"]}); check("mistakes are found", c == 200 and r[0] is None and r[1]["message"] and r[2] is None, r)

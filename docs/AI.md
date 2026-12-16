@@ -102,7 +102,7 @@ The result is a map:
 
 ## For builders: draft expressions
 
-When AI is on, Designer's larger expression editors have a **Draft** button. Describe what the expression or interface should do, or how to change the current one, and the AI service drafts it. Papillon checks that the draft parses and shows it next to the token counts. **Use this draft** replaces the editor's text; nothing is saved until you save the object, so review it the way you would review a colleague's change.
+When AI is on, Designer's larger expression editors have a **Draft** button. Describe what the expression or interface should do, or how to change the current one, and the AI service drafts it. Papillon checks that the draft parses and shows it next to the token counts. **Use this draft** replaces the editor's text; nothing is saved until you save the object, so review it the way you would review a colleague's change. With an expression in the editor, **Explain** describes what it does and points out parts that look wrong or fragile; it changes nothing.
 
 A draft request sends your description, the current expression, and the names (with inputs or fields) of the rules, interfaces, constants, integrations and record types you can see. It counts toward your `ai.calls-per-user-hour` and is in the audit log as `Designer draft`. Only designers can draft.
 
@@ -119,7 +119,7 @@ What comes next, in order. Each step keeps the rules above: AI runs only when so
 1. **Appian packages.** Import Appian's generative AI skill objects as AI skills (the prompt, instructions and fields map directly), and run the Execute Generative AI Skill smart service by its own ID, so imported processes need no changes. Document extraction and classification skills become AI skills with documents and fields, with a review task for low-confidence answers.
 2. **Credentials from the platform.** Bedrock through the instance role or a Kubernetes workload identity, so no key is stored. Azure OpenAI and Google Vertex through their OpenAI- and Anthropic-compatible endpoints, checked against each.
 3. **Answers that arrive as they are written.** Streaming into an interface for long answers, with a Stop button, and conversations over several turns kept in a local variable.
-4. **Designer help beyond drafts.** Explain an expression or a failed test, suggest test cases, and draft a record type or interface from a description, always shown as a change to review.
+4. **Designer help beyond drafts and explanations.** Explain a failed test, suggest test cases, and draft a record type or interface from a description, always shown as a change to review.
 5. **Asking about records.** A person asks a question in words; the model writes an `a!queryRecordType` the person's own record security still applies to, shows the query and the rows, and never reads rows itself. Searching documents by meaning (embeddings in PostgreSQL with pgvector) would come after that, and only if people need it.
 
 Agents that act on their own, choosing steps and writing records without a person deciding, are left out on purpose. A process model already says who decides what; an AI skill fills in a step, it doesn't replace the model.
