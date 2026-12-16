@@ -2,7 +2,7 @@
 //! the ordinary validation and XML writer, against the current object.
 use crate::http::deny;
 use anyhow::Result;
-use serde_json::{json, Value as J};
+use serde_json::Value as J;
 
 pub fn conflict<T>() -> Result<T> {
     deny(409, "A newer version conflicts with your edits or the original version is unavailable. Reload to see the saved changes.")
@@ -40,28 +40,9 @@ fn combine(base: &J, current: &J, mine: &J) -> Result<J> {
     }
 }
 
-// Each editor replaced one range of lines. Reject overlapping ranges,
-// including insertions at the same point.
-fn expression(base: &J, current: &J, mine: &J) -> Result<J> {
-    if base == current || base == mine || current == mine { return combine(base, current, mine) }
-    let (Some(b), Some(c), Some(m)) = (base.as_str(), current.as_str(), mine.as_str()) else { return conflict() };
-    let lines = |s: &str| s.split('\n').map(str::to_owned).collect::<Vec<_>>();
-    let b = lines(b);
-    let range = |s| {
-        let v = lines(s);
-        let start = b.iter().zip(&v).take_while(|(x,y)| x == y).count();
-        let tail = b[start..].iter().rev().zip(v[start..].iter().rev()).take_while(|(x,y)| x == y).count();
-        (start, b.len()-tail, v[start..v.len()-tail].to_vec())
-    };
-    let (mut a, mut z) = (range(c), range(m));
-    if z.0 < a.0 { std::mem::swap(&mut a, &mut z) }
-    // Replacing the whole expression also conflicts with an append.
-    if a.0 == 0 && a.1 == b.len() || a.1 > z.0 || a.0 == z.0 { return conflict() }
-    let mut out = b;
-    out.splice(z.0..z.1, z.2);
-    out.splice(a.0..a.1, a.2);
-    Ok(json!(out.join("\n")))
-}
+// Two people changing the same expression conflict, even on different lines: a merge of lines can parse
+// and still be wrong, such as one renaming a local variable another has just started using
+fn expression(base: &J, current: &J, mine: &J) -> Result<J> { combine(base, current, mine) }
 
 pub fn rebase(base: &J, current: &J, request: &J) -> Result<J> {
     let mut j = request.clone();
@@ -76,7 +57,8 @@ pub fn rebase(base: &J, current: &J, request: &J) -> Result<J> {
                 let Some(values) = change.as_object_mut() else { return conflict() };
                 for (k, v) in values {
                     if section != "change" {
-                        if k == "rowSecurity" || b.get(k).is_none() { return conflict() }
+                        // Security can't have changed since the base (checked above), so an unchanged copy merges
+                        if b.get(k).is_none() { return conflict() }
                         *v = combine(&b[k], &c[k], v)?;
                         continue
                     }
@@ -113,8 +95,10 @@ pub fn rebase(base: &J, current: &J, request: &J) -> Result<J> {
 
 #[test]
 fn independent_edits() {
+    use serde_json::json;
     let base = json!("a\nb\nc");
-    assert_eq!(expression(&base, &json!("A\nb\nc"), &json!("a\nb\nC")).unwrap(), "A\nb\nC");
+    assert!(expression(&base, &json!("A\nb\nc"), &json!("a\nb\nC")).is_err());
+    assert_eq!(expression(&base, &json!("A\nb\nc"), &base).unwrap(), "A\nb\nc");
     assert!(expression(&base, &json!("A\nb\nc"), &json!("B\nb\nc")).is_err());
     assert!(expression(&base, &json!("a\nb\nc\nd"), &json!("new")).is_err());
     let b = json!([{"id":1,"n":1},{"id":2,"n":2}]);

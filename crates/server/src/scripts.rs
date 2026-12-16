@@ -108,6 +108,15 @@ pub fn apply(
             "select sha256,deployment,scope from pp_database_script where name=$1 and scope in ($2,'') order by scope limit 1",
             &[name, &scope],
         )?;
+        // The very same script already ran under another scope (before scopes existed, or when the package's
+        // scope changed, say from a patch without the application object): don't run it a second time
+        let prior = match prior {
+            Some(row) => Some(row),
+            None => tx.query_opt(
+                "select sha256,deployment,scope from pp_database_script where name=$1 and sha256=$2 and scope<>'' limit 1",
+                &[name, &hash],
+            )?,
+        };
         let (status, deployment) = if let Some(row) = prior {
             if row.get::<_, String>(2).is_empty() {
                 bail!("Cannot determine the application for {name} from deployment {}. Restore the original package and run papillon migrate", row.get::<_, String>(1))

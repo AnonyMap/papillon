@@ -72,7 +72,7 @@ Place the caret in an a!queryRecordType or a!queryEntity call and choose Query. 
 
 The editor reads named arguments in any order, literal first-page paging, a single sort and simple filters. Keep using the expression editor for comments inside the query, dynamic paging, nested logic, custom grouping aliases or other unsupported arguments.
 
-When another editor saves first, Designer compares your inputs with the saved version you opened and the latest version under the object writer lock. It merges independent properties, separate line ranges in an expression and edits to stable list items. A merged save reloads the editor. Overlapping edits, missing history, security changes and ambiguous list changes require a reload. Copy unsaved changes before reloading. Every successful save creates a version.
+When another editor saves first, Designer compares your inputs with the saved version you opened and the latest version under the object writer lock. It merges independent properties and edits to stable list items. Two changes to the same expression conflict, even on separate lines, since such a merge can parse and still be wrong. A merged save reloads the editor; if you kept editing while it saved, copy those edits and reload before saving again. Overlapping edits, missing history, security changes and ambiguous list changes require a reload. Copy unsaved changes before reloading. Every successful save creates a version.
 
 Other editors send the server what changed, and it edits the stored XML (`crates/package/src/edit.rs`). Testing sends unsaved changes too. The server applies them, runs the object, then undoes any database change. Requests to other systems can't be undone, so only people who can edit an integration can test it.
 

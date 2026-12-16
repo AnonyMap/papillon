@@ -82,7 +82,12 @@ pub fn send_message(h: &PHost, model: &str, key: &str, body: &Value) -> Result<i
             let e = Engine { model: &m, host: &scoped, pid, initiator: r.get(2), started: r.get::<_, chrono::DateTime<chrono::Utc>>(3).naive_utc() };
             let env = e.env(&fields(&r.get(4)), Some(&t));
             for (k, v) in &inputs { env.set("ac", k, v.clone()) }
-            if !Ctx::new(&scoped).run(&n.message_filter, &env)?.truthy() { continue }
+            // A listener whose filter fails just doesn't match: it mustn't stop the message reaching the others
+            match Ctx::new(&scoped).run(&n.message_filter, &env) {
+                Ok(v) if v.truthy() => {}
+                Ok(_) => continue,
+                Err(e) => { h.app.log.warn(&format!("process {pid}: message filter failed: {e}")); continue }
+            }
         }
         let payload = serde_json::json!({"process":pid,"token":t.id,"body":body,"sender":h.user.username});
         count += h.c.borrow_mut().execute("insert into pp_job(kind,payload,run_at) values('message',$1,now()) on conflict do nothing", &[&payload])?;
@@ -93,9 +98,20 @@ pub fn send_message(h: &PHost, model: &str, key: &str, body: &Value) -> Result<i
         if !n.message_filter.trim().is_empty() {
             let env = papillon_expr::Env::root();
             for (k, v) in &inputs { env.set("ac", k, v.clone()) }
-            if !Ctx::new(h).run(&n.message_filter, &env)?.truthy() { continue }
+            match Ctx::new(h).run(&n.message_filter, &env) {
+                Ok(v) if v.truthy() => {}
+                Ok(_) => continue,
+                Err(e) => { h.app.log.warn(&format!("{}: message start filter failed: {e}", o.name)); continue }
+            }
         }
-        start_at(h, &o, &Fields::new(), None, Some((n.id, inputs.clone())))?;
+        // Processes started by messages can send messages that start more. Count them for the whole transaction
+        let bump = |k: &str, by: i32| -> Result<i32> { Ok(h.c.borrow_mut().query_one(
+            "select set_config($1, (coalesce(nullif(current_setting($1, true), ''), '0')::int + $2)::text, true)::int", &[&k, &by])?.get(0)) };
+        if bump("papillon.message_starts", 1)? > 200 { bail!("Messages started more than 200 processes at once. A process may be messaging itself") }
+        if bump("papillon.message_depth", 1)? > 10 { bail!("Messages are starting processes more than 10 deep. A process may be messaging itself") }
+        let r = start_at(h, &o, &Fields::new(), None, Some((n.id, inputs.clone())));
+        bump("papillon.message_depth", -1)?;
+        r?;
         count += 1;
     }
     Ok(count as i64)

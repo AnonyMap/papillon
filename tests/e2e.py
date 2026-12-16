@@ -255,7 +255,8 @@ def main():
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z: z.writestr("META-INF/papillon-package-id", name)
         return buf.getvalue()
-    for name, expected in (("billing","APPLIED"),("orders","APPLIED"),("billing","SKIPPED")):
+    # The very same script already ran in this database: another package's copy is skipped too
+    for name, expected in (("billing","APPLIED"),("orders","SKIPPED"),("billing","SKIPPED")):
         eq("SQL-only package "+name, report(migrate([("01-init.sql","select 1")],package=named_package(name))), [("01-init.sql",expected)])
     assert psql("insert into pp_database_script(scope,name,sha256,deployment,by) values ('','unknown.sql','legacy','lost','admin')","prod").returncode == 0
     eq("missing legacy artifact blocks replay", migrate([("unknown.sql","create table appdata.unsafe(i int)")])["status"],"FAILED")
@@ -531,11 +532,11 @@ def main():
     results = race(a, b, lambda node: (dee if node is a else adm)("PUT", joint, dict(version=1, change=changes[0 if node is a else 1]), node=node)[0])
     eq("two editors can save independent changes", results, [200, 200])
     c, r = dee("PUT", joint, dict(version=1, change=dict(expression="1 +\n2 +\n5")))
-    check("separate lines merge from the original version", c == 200 and r.get("merged") and r["version"] == 4, r)
+    eq("changes to the same expression conflict, even on separate lines", c, 409)
     eq("overlapping lines conflict", adm("PUT", joint, dict(version=1, change=dict(expression="9 +\n2 +\n3")))[0], 409)
     eq("no base means no merge", adm("PUT", joint, dict(version=99, change=dict(name="bad")))[0], 409)
     current = dee("GET", joint, node=b)[1]
-    eq("both edits survive reload and conflicts", (current["description"],current["data"]["definition"],current["version"]), ("checked","4 +\n2 +\n5",4))
+    eq("both edits survive reload and conflicts", (current["description"],current["data"]["definition"],current["version"]), ("checked","4 +\n2 +\n3",3))
     eq("version history keeps the old expression", dee("GET", joint+"/versions/1")[1]["data"]["definition"], "1 +\n2 +\n3")
 
     section("Imported record rules")

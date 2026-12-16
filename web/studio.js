@@ -228,7 +228,9 @@ export async function propertiesBox(st, done) {
     if (r.merged) {
       forgetNames();
       if (!st.dirty) { toast('Saved and merged'); return (st.again || done)?.(); }
-      toast('Properties merged. Save the remaining edits to refresh this tab.');
+      // This tab doesn't hold the merged version: saving from it again could undo either change
+      st.stale = true;
+      toast('Properties merged. Copy your other edits and reload this tab to keep working on it.');
       return;
     }
     Object.assign(o, { version: r.version, name: n.value, description: d.value, parent: f.value || had }); if (o.model) Object.assign(o.model, { name: n.value, description: d.value }); if (o.kind === 'recordType') typeNames.set(o.uuid, o.name); forgetNames(); toast('Saved'); done?.();
@@ -284,6 +286,10 @@ async function editor(id, app) {
   st.touch = () => { if (!st.can) return; edits++; st.dirty = true; st.drafted = false; status(); };
   st.save = async () => {
     if (saving || !st.dirty || !st.can) return;
+    if (st.stale) {
+      dialog('Reload before saving again', [h('p', {}, 'Your last save was merged with someone else\'s, and this tab doesn\'t show their changes yet. Saving from it again could undo theirs or yours.'), h('p', {}, 'Copy the edits you still need, then reload.')], [['Keep editing', () => {}, 'primary']]);
+      return;
+    }
     saving = true; status();
     const submitted = edits;
     let r; try { r = await api('PUT', 'studio/objects/' + enc(id), { version: o.version, ...st.collect() }); } catch (e) {
@@ -298,6 +304,7 @@ async function editor(id, app) {
       st.dirty = false; setGuard(null); toast('Saved and merged'); return again();
     }
     if (!r.merged) o.version = r.version;
+    if (r.merged) { st.stale = true; toast('Saved and merged. Copy your newer edits and reload this tab before saving them.'); return; }
     if (edits !== submitted) { toast('Saved, but newer edits are still unsaved'); return; }
     st.dirty = false; st.drafted = false; status(); toast('Saved'); if (st.reload) { setGuard(null); return again(); } st.saved?.();
   };

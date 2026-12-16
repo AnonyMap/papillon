@@ -620,7 +620,8 @@ impl Host for PHost<'_> {
                 let page = m(vec![("startIndex", Value::Int(1)), ("batchSize", Value::Int(10000))]);
                 let args = [("recordType".into(), Value::obj("recordType", rt)), ("pagingInfo".into(), page)].into();
                 let data = self.query("queryrecordtype", &args)?;
-                if data.total > data.rows.len() as i64 { return err("Use an expression filter with explicit options for this large source") }
+                // Too many records to list every choice: leave this filter out rather than fail the whole list
+                if data.total > data.rows.len() as i64 { continue }
                 data.rows.iter().filter_map(|r| r.field(&col.name)).filter(|v| !v.is_null()).map(Value::to_text).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
             } else { records::distinct(&mut **self.c.borrow_mut(), &self.reg, &owner, col, &g)? };
             let default: Vec<Value> = match f["default"].as_str().map(str::trim).filter(|d| !d.is_empty()) { Some(d) => ctx.run(d, &Env::root())?.items().iter().map(|x| Value::text(x.to_text())).filter(|x| vals.contains(&x.to_text())).collect(), None => vec![] };
