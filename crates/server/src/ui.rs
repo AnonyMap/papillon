@@ -175,7 +175,7 @@ pub fn nav(h: &PHost, ctx: &Ctx, list: &J) -> Vec<J> {
 fn view(h: &PHost, v: &Value) -> J {
     match v {
         Value::List(l) => J::Array(l.iter().map(|x| view(h, x)).collect()),
-        Value::Map(m) | Value::Typed(_, m) => J::Object(m.iter().filter(|(k, _)| *k != "#scope").map(|(k, v)| (k.clone(), if let Value::Func(_) = v { json!(true) } else { view(h, v) })).collect()),
+        Value::Map(m) | Value::Typed(_, m) => J::Object(m.iter().filter(|(k, _)| *k != "#scope" && *k != "#choices").map(|(k, v)| (k.clone(), if let Value::Func(_) = v { json!(true) } else { view(h, v) })).collect()),
         Value::Obj(o) => {
             let label = match o.kind.as_str() {
                 "user" => papillon_expr::Host::system(h, "user", &[v.clone(), Value::text("firstName")]).and_then(|r| r.ok()).map(|f| format!("{} {}", f.to_text(), papillon_expr::Host::system(h, "user", &[v.clone(), Value::text("lastName")]).and_then(|r| r.ok()).map(|x| x.to_text()).unwrap_or_default()).trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| o.id.clone()),
@@ -217,6 +217,26 @@ fn problems(v: &Value, group: &str, out: &mut Vec<J>) {
 /// Reads a browser value as the component's type, refusing choices that weren't offered.
 fn incoming(h: &PHost, c: &Value, v: &J) -> Result<Value> {
     let k = kind(c);
+    if k == "orgChartField" {
+        return ["ancestors", "reports"].iter().filter_map(|key| c.field(key)).flat_map(Value::items)
+            .find(|p| matches!(p, Value::Obj(o) if v.as_str() == Some(&o.id))).context("Choose someone on this chart")
+    }
+    if k.starts_with("hierarchyBrowserField") {
+        let depth = v["level"].as_u64().context("Choose a level")? as usize;
+        let i = v["index"].as_u64().context("Choose a node")? as usize;
+        let at = |key: &str| c.field(key)?.items().get(depth)?.items().get(i).cloned();
+        let choice = at("#choices").context("Choose a node in this browser")?;
+        let node = at("levels").context("No such node")?;
+        if v["select"] == true {
+            if !k.ends_with("Columns") || node.field("isSelectable").is_some_and(|x| !x.truthy()) { bail!("That node isn't selectable") }
+            return Ok(choice)
+        }
+        if k.ends_with("Columns") && node.field("isDrillable").is_some_and(|x| !x.truthy()) { bail!("That node has no children") }
+        let mut path = c.field("pathValue").map(Value::items).unwrap_or_default();
+        path.truncate(depth);
+        path.push(choice);
+        return Ok(Value::list(path))
+    }
     let ty = match k.as_str() { "integerField" => "Integer", "floatingPointField" => "Decimal", "dateField" => "Date", "dateTimeField" => "DateTime", "toggleField" | "booleanCheckboxField" => "Boolean", "textField" | "paragraphField" | "encryptedTextField" | "styledTextEditorField" | "barcodeField" => "Text", _ => "" };
     if !ty.is_empty() { let x = Value::from_json(v); return Ok(if x.is_empty() { Value::Null } else { x.cast(ty)? }) }
     if k.contains("dropdownField") || k.contains("DropdownField") || k.starts_with("radioButtonField") || k.starts_with("checkboxField") || k == "cardChoiceField" {
@@ -329,7 +349,12 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         let check = !group.is_empty() || if submit { c.field("validate").is_none_or(|v| v.truthy()) } else { button && on(&c, "validate") };
         if check { let mut p = vec![]; problems(&tree, &group, &mut p); if !p.is_empty() { return Ok(json!({ "problems": p })) } }
         let v = incoming(h, &c, &ev["value"])?;
-        let which = if kind(&c) == "gridField" { "selectionSaveInto" } else { "saveInto" };
+        let which = match kind(&c).as_str() {
+            "gridField" => "selectionSaveInto",
+            "hierarchyBrowserFieldColumns" if ev["value"]["select"] == true => "selectionSaveInto",
+            "hierarchyBrowserFieldColumns" | "hierarchyBrowserFieldTree" => "pathSaveInto",
+            _ => "saveInto",
+        };
         if let Some(Value::Func(f)) = c.field(which) { if let Closure::Lazy(e, en) = &**f { ctx.exec_saves(e, en, &v)? } }
         else if !submit && kind(&c) != "buttonWidget" && kind(&c) != "dynamicLink" { bail!("This control doesn't save anything") }
     }

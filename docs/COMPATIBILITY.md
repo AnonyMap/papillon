@@ -103,3 +103,13 @@ Appian's self-managed installation guides wouldn't load, so `configure`, `doctor
 In Designer, choose **New → Translation Set**. Add locales and strings, then choose the default locale. Each key needs text in the default column. In the account menu, **Language** sets a preferred locale such as `fr_CA`. Missing or blank translations use the set default. Locale matching ignores case and treats hyphens and underscores alike.
 
 Use `translation!Messages.hello` for a named string or `a!translationText(translationSet: "Messages", key: "hello")` for a dynamic lookup. The latter also works with spaces in names. Papillon versions the strings with their set and writes separate XML files under `translationSet/` and `translationString/`. The XML layout and stored references are provisional. Round trips have only been tested with synthetic packages.
+
+### Charts and browsers
+
+The scatter chart accepts a record grouping and two axis measures, or a list of
+maps with numeric `x`, `y` and optional `label` and `series`. Set a person's
+supervisor under Admin → Users → Change. The organisation chart shows the
+selected user, their supervisor (or all ancestors) and direct reports.
+Hierarchy browsers evaluate node configurations and child values with
+`fv!nodeValue`. Bind `pathValue` and `pathSaveInto` to the same variable to
+navigate. The columns browser also supports single selection.

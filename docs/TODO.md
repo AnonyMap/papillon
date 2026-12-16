@@ -57,7 +57,7 @@ Order within a section is roughly by value.
 
 ## Interfaces
 
-- [ ] Components that show a placeholder: organisation chart, hierarchy browser and scatter charts
+- [ ] Organisation chart total counts and scatter chart reference lines
 - [ ] Verify translation set XML and stored references against a populated Appian export
 - [ ] Offline use and native mobile apps
 

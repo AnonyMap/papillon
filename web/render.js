@@ -206,6 +206,63 @@ function gridLayout(v, cx) {
   const t = h('table', { class: 'table edit' }, h('thead', {}, h('tr', {}, heads.map(x => h('th', { scope: 'col' }, text(x.label))))), h('tbody', {}, rows));
   return wrap(v, cx, h('div', {}, h('div', { class: 'scroll' }, t), v.addRowLink && h('p', {}, anchor(v.addRowLink, cx, icon('plus'), ' ', text(v.addRowLink.label)))), { group: 'group' });
 }
+function scatter(v, cx) {
+  const groups = new Map(), points = [];
+  function add(x, y, label, group, c) {
+    if ([x, y].some(a => a == null || a === '' || !Number.isFinite(+plain(a)))) return;
+    const name = text(group);
+    if (!groups.has(name)) groups.set(name, color(c) || SERIES[groups.size % SERIES.length]);
+    points.push({ x: +plain(x), y: +plain(y), label: text(label), name, fill: groups.get(name) });
+  }
+  list(v.data?.data ?? v.data).forEach(p => add(p?.x, p?.y, p?.label, p?.series, p?.color));
+  for (const s of list(v.series).filter(Boolean)) list(s.data).forEach((p, i) => add(p?.x ?? list(s.xValues ?? v.categories)[i], p?.y ?? p, p?.label, s.label, s.color));
+  if (!points.length) return wrap(v, cx, h('p', { class: 'muted' }, 'No data'));
+  const marks = [], fmt = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 2 });
+  function axis(k, start, end) {
+    const xs = points.map(p => p[k]), lo = +(plain(v[k + 'AxisMin']) ?? Math.min(0, ...xs)), hi = +(plain(v[k + 'AxisMax']) ?? Math.max(0, ...xs));
+    const span = hi > lo ? hi - lo : 1, at = n => start + (n - lo) / span * (end - start);
+    for (let i = 0; i <= 4; i++) {
+      const n = lo + i * span / 4, p = at(n), x = k === 'x';
+      marks.push(h('line', { class: 'axis', x1: x ? p : 60, x2: x ? p : 530, y1: x ? 15 : p, y2: x ? 200 : p }),
+        h('text', { x: x ? p : 54, y: x ? 216 : p + 4, 'text-anchor': x ? 'middle' : 'end' }, fmt.format(n)));
+    }
+    return at;
+  }
+  const X = axis('x', 60, 530), Y = axis('y', 200, 15);
+  marks.push(h('text', { x: 295, y: 236, 'text-anchor': 'middle' }, text(v.xAxisTitle)),
+    h('text', { transform: 'translate(11 108) rotate(-90)', 'text-anchor': 'middle' }, text(v.yAxisTitle)));
+  const labels = [];
+  for (const p of points) {
+    const x = X(p.x), y = Y(p.y);
+    if (x < 60 || x > 530 || y < 15 || y > 200) continue;
+    const label = [p.name, p.label, `(${p.x}, ${p.y})`].filter(Boolean).join(' ');
+    labels.push(label);
+    const dot = h('circle', { cx: x, cy: y, r: 4.5, fill: p.fill, 'aria-label': label });
+    if (v.showTooltips !== false) dot.appendChild(document.createElementNS(dot.namespaceURI, 'title')).textContent = label;
+    marks.push(dot);
+    if (v.showDataLabels) marks.push(h('text', { x, y: y - 7, 'text-anchor': 'middle' }, p.label || p.y));
+  }
+  return wrap(v, cx, h('figure', { class: 'chart' }, h('svg', { class: 'scatter', role: 'img', viewBox: '0 0 560 240', 'aria-label': labels.join('; ') }, marks),
+    v.showLegend !== false && h('figcaption', {}, [...groups].filter(([name]) => name).map(([name, background]) => h('span', {}, h('i', { style: { background } }), name)))));
+}
+
+function hierarchy(v, cx) {
+  const org = v['#t'] === 'orgChartField', columns = v['#t'] === 'hierarchyBrowserFieldColumns';
+  const person = (user, current) => ({ label: user, image: { user }, current });
+  const levels = org ? [...v.ancestors.map(u => [person(u, true)]), v.reports.map(u => person(u, false))] : v.levels;
+  return wrap(v, cx, h('div', { class: 'hierarchy' + (columns ? ' across' : '') }, levels.map((nodes, level) =>
+    nodes.length > 0 && h('div', { class: 'branch' }, nodes.map((n, index) => {
+      const drill = org ? v.saveInto : v.pathSaveInto && (!columns || n.isDrillable !== false);
+      const select = columns && v.selectionSaveInto && n.isSelectable !== false;
+      const label = text(n.label), count = n.nextLevelCount ?? n.nextColumnCount;
+      return h('div', { class: 'branch-node', 'aria-current': n.current && 'true' },
+        select && h('button', { type: 'button', 'aria-label': 'Select ' + label, 'aria-pressed': String(same(v.selectionValue, n.id)), onclick: () => change(v, cx, { level, index, select: true }) }, icon('check')),
+        h(drill ? 'button' : 'div', drill ? { type: 'button', onclick: () => change(v, cx, org ? n.label.id : { level, index }) } : {},
+          n.image && image(n.image), h('span', {}, h('strong', {}, label), [n.description, n.details].map(t => t && h('small', {}, text(t))), count != null && h('small', {}, text(count)))),
+        n.link && anchor(n.link, cx, text(n.link.label) || 'Open'));
+    })))));
+}
+
 function chart(v, cx) {
   const kind = v['#t'].replace('ChartField', ''), num = x => +plain(x) || 0;
   const series = kind === 'pie' ? list(v.series) : list(v.series).map(s => ({ label: text(s.label), data: list(s.data).map(num), color: color(s.color) }));
@@ -255,6 +312,7 @@ function image(x) {
 }
 
 const C = {
+  scatterChartField: scatter, orgChartField: hierarchy, hierarchyBrowserFieldTree: hierarchy, hierarchyBrowserFieldColumns: hierarchy,
   formLayout: (v, cx) => h('div', { class: 'form' }, (v.label || v.titleBar) && h('h1', {}, text(v.label) || render(v.titleBar, cx)), v.instructions && h('p', { class: 'help' }, text(v.instructions)), kids(v.contents, cx), list(v.validations).map(x => h('p', { class: 'error' }, text(x?.message ?? x))), render(v.buttons, cx)),
   headerContentLayout: (v, cx) => h('div', {}, kids(v.header, cx), h('div', { class: 'pad' }, kids(v.contents, cx))),
   headerTemplateSimple: v => h('div', { class: 'hero' }, h('h1', {}, text(v.title)), v.secondaryText && h('p', {}, text(v.secondaryText))),

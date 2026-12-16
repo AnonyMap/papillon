@@ -226,3 +226,15 @@ label.check { display: flex; gap: 8px; align-items: center; margin: 8px 0; } fie
 .qb-fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:2px 12px;max-height:180px;overflow:auto}
 .qb-code{background:var(--soft);border:1px solid var(--line);padding:8px;border-radius:var(--r);font-size:12px;white-space:pre;overflow:auto;max-height:220px}
 .qb .row input.short{width:90px;flex:none}
+.hierarchy { display: flex; flex-direction: column; overflow: auto; }
+.branch { display: flex; justify-content: safe center; gap: 8px; flex-wrap: wrap; position: relative; }
+.hierarchy:not(.across) .branch + .branch { padding-top: 18px; }
+.hierarchy:not(.across) .branch + .branch::before { content: ""; position: absolute; top: 0; height: 18px; border-left: 2px solid var(--line); }
+.hierarchy.across { flex-direction: row; gap: 12px; }
+.across .branch { flex-flow: column nowrap; flex: 1 0 180px; justify-content: start; }
+.branch-node { display: flex; align-items: center; border: 1px solid var(--line); background: var(--card); border-radius: 6px; }
+.branch-node > * { display: flex; gap: 8px; padding: 10px; align-items: center; text-align: start; }
+.branch-node small { display: block; color: var(--muted); }
+.branch-node img { width: 38px; height: 38px; object-fit: cover; border-radius: 50%; }
+.branch-node[aria-current], .branch-node:has(button:hover) { border-color: var(--accent); }
+.branch-node button[aria-pressed=true] { color: var(--accent-ink); background: var(--accent); }

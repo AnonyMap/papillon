@@ -5,6 +5,7 @@ Usage: browser.py [URL] [screenshot folder]
 import sys, time
 from playwright.sync_api import sync_playwright, expect
 from studio import studio
+import builders
 URL, OUT = (sys.argv + ["http://127.0.0.1:8080", "/tmp"])[1:3] if len(sys.argv) > 2 else ((sys.argv + ["http://127.0.0.1:8080"])[1], None)
 PW, TAG, problems = "papillon-demo", f"T{int(time.time()) % 100000}", []
 
@@ -65,6 +66,7 @@ with sync_playwright() as p:
     expect(adm.get_by_role("dialog")).to_contain_text("Function name or step type"); adm.keyboard.press("Escape")
     done("the plug-ins page offers stand-ins")
     done("every admin page opens")
+    builders.charts(adm, URL); done("scatter, organisation and hierarchy browsers render and save")
     b.close()
 for x in problems: print("  FAIL ", x)
 sys.exit(bool(problems))
