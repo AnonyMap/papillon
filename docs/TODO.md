@@ -60,7 +60,7 @@ Order within a section is roughly by value.
 
 ## AI
 
-- [ ] [AI skills](AI.md): documents and images as input, streaming answers, Bedrock with instance roles or workload identity, and Appian's AI skill objects from packages
+- [ ] [AI skills](AI.md): PDFs for OpenAI-compatible services, streaming answers, Bedrock with instance roles or workload identity, and Appian's AI skill objects from packages
 
 ## Case management
 

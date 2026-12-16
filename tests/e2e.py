@@ -120,6 +120,7 @@ def fake_ai():
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             AI_SEEN.append(body)
             user = body["messages"][-1]["content"]
+            if isinstance(user, list): user = [p["text"] for p in user if p["type"] == "text"][-1]
             text = json.dumps({"category": "Roof", "summary": "about " + user[-11:], "ignored": "rule!DEE_Twice(1)"}) if body.get("response_format") else "Plain answer to: " + user
             data = json.dumps({"model": body["model"], "choices": [{"message": {"content": text}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 40, "completion_tokens": 9}}).encode()
             self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
@@ -691,6 +692,20 @@ def main():
     run_skill(); run_skill(); c, r = run_skill(); v = r.get("value", {})
     check("calls per person per hour are limited", v.get("success") is False and "ai.calls-per-user-hour" in str(v.get("error")), r)
     rows = sql_one("select string_agg(username||'|'||target||'|'||detail, chr(10) order by id) from pp_audit where action='ai skill'")
+    # Documents go with the prompt, if the person may open them
+    notes, pic, pdf = adm.upload("site notes.txt", b"Gutter leaks at the east wall"), adm.upload("roof.png", b"\x89PNG\r\n\x1a\nfake"), adm.upload("report.pdf", b"%PDF-1.4 fake")
+    theirs = ben.upload("private.txt", b"not for others")
+    ask_docs = lambda docs, who=adm: who("POST", f"{S}objects/{skill}/run", {"config": {"documents": {"$expr": docs}}, "inputs": {"notes": {"expr": '"see attached"', "type": "xsd:string"}}}, node=b)
+    c, r = ask_docs(f'{{"{notes}", "{pic}"}}')
+    check("an AI skill reads documents", c == 200 and r["value"]["success"] is True, r)
+    parts = AI_SEEN[-1]["messages"][-1]["content"]
+    eq("text and pictures go with the prompt", [p["type"] for p in parts], ["text", "image_url", "text"])
+    check("with the document's name and text", parts[0]["text"] == "Document: site notes\n\nGutter leaks at the east wall", parts[0])
+    check("pictures as data", parts[1]["image_url"]["url"].startswith("data:image/png;base64,"), parts[1])
+    c, r = ask_docs(f'"{theirs}"', dee)
+    check("documents the person can't open are refused", r["value"]["success"] is False and "can't open document" in str(r["value"]["error"]), r)
+    c, r = ask_docs(f'"{pdf}"')
+    check("a service without PDF support says so", r["value"]["success"] is False and "PDF" in str(r["value"]["error"]), r)
     check("each call is in the audit log with its tokens, not its prompt", "dee|DEE_Classify|openai test-model: 40 tokens in, 9 out" in rows and "loose tiles" not in rows, rows)
 
     c, r = dee("POST", S + "parse", {"expressions": ["1 + 1", "if((", "rule!DEE_Twice(1)"]}); check("mistakes are found", c == 200 and r[0] is None and r[1]["message"] and r[2] is None, r)

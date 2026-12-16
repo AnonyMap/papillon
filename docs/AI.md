@@ -37,6 +37,7 @@ Other settings:
 | `ai.max-prompt-chars` | 200000 | Longest prompt; longer ones are refused before anything is sent |
 | `ai.timeout-seconds` | 120 | How long to wait for an answer |
 | `ai.calls-per-user-hour` | 200 | Most calls one person may make in an hour, across all nodes, failed ones included. A process step counts against the account it runs as. 0 for no limit |
+| `ai.max-document-mb` | 20 | Most documents one request may send, in MiB |
 | `ai.max-concurrent` | 4 | Most AI requests one node sends at once, so slow answers can't tie up the server. Others wait up to 10 seconds, then fail as busy |
 | `ai.fallbacks` | true | With Anthropic's newest models, a model that declines a prompt hands it to another Claude model in the same request |
 | `ai.url` | | Also for a proxy or private endpoint in front of Anthropic or Bedrock |
@@ -45,7 +46,7 @@ Papillon trusts `ai.url` because only an administrator sets it, so a self-hosted
 
 ### What is sent and what is kept
 
-- A request contains the skill's instructions and its prompt, with the rule inputs filled in. Nothing else: not the record, the person's name or the session, unless the skill's builder put them into the prompt.
+- A request contains the skill's instructions, its prompt with the rule inputs filled in, and the documents the skill names. Nothing else: not the record, the person's name or the session, unless the skill's builder put them into the prompt.
 - Prompts and answers aren't stored or logged. The audit log (`pp_audit`, action `ai skill`, and `audit.csv`) records who asked, which skill, the service, model and token counts, or that the call failed. Why it failed, with the service's own message, goes to the server log only; people using the skill see a short reason.
 - The answer is data. Papillon never runs it as an expression, and with fields it keeps only the fields the skill declares, each as text, so an answer can't add values a form didn't ask for.
 - Where data may go is the authorizing official's decision. For controlled data, use a model your authorization covers: Bedrock in GovCloud, or a model you host inside the boundary with `ai.provider=openai`.
@@ -57,6 +58,7 @@ In Designer, choose **New > AI Skill**. A skill has:
 - **Inputs**, like an expression rule's.
 - **Instructions**: what the model should do, the same every time. Plain text or an expression.
 - **Prompt**: what to ask each time, usually an expression built from the inputs, such as `"Inspection notes: " & ri!notes`.
+- **Documents** (optional): an expression for documents to read along with the prompt, such as `ri!attachments`. PDFs and pictures (PNG, JPEG, GIF, WebP) go as they are to Anthropic and Bedrock; Word, OpenDocument and text files go as their text. OpenAI-compatible services get text and pictures, not PDFs. Only documents the person using the skill may open are sent, up to 20 and `ai.max-document-mb` in all.
 - **Answer**: leave the fields empty for a text answer. Add fields (a name and what it holds) to get a map back, such as `category` and `summary`. Fields are always text; convert them with `tointeger()` and the like.
 - **Most tokens in an answer**, up to the administrator's `ai.max-tokens`.
 
@@ -100,7 +102,6 @@ The result is a map:
 
 ## Not supported yet
 
-- Documents as input (PDF, images). Text from a document's contents can go in the prompt.
 - Streaming answers into an interface, and conversations over several turns.
 - Running Appian's AI skill objects from imported packages, Appian's document classification and extraction skills, and Appian's Execute Generative AI Skill smart service by its own ID.
 - Instance-role and workload-identity credentials for Bedrock: use a Bedrock API key, access keys from your secret store, or a gateway such as LiteLLM.

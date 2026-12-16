@@ -32,7 +32,10 @@ pub fn read(cfg: &Config, row: &postgres::Row, i: usize) -> Result<Vec<u8>> {
 
 /// Only read the document body or first slide. Never follow relationships,
 /// render embedded markup, or extract files to disk.
-pub fn excerpt(ext: &str, bytes: &[u8]) -> Option<String> {
+pub fn excerpt(ext: &str, bytes: &[u8]) -> Option<String> { text(ext, bytes, 8192) }
+
+/// The text of a Word, PowerPoint (first slide) or OpenDocument file, up to `limit` bytes.
+pub fn text(ext: &str, bytes: &[u8], limit: usize) -> Option<String> {
     use std::io::{Cursor, Read};
     let part = match ext {
         "docx" => "word/document.xml",
@@ -40,16 +43,17 @@ pub fn excerpt(ext: &str, bytes: &[u8]) -> Option<String> {
         "odt" | "odp" => "content.xml",
         _ => return None,
     };
-    const MAX_XML: u64 = 1 << 20;
-    if bytes.len() > 8 << 20 { return None }
+    // Previews stay small; the full text for an AI skill may be larger
+    let (max_xml, nodes, max_file): (u64, u32, usize) = if limit > 8192 { (8 << 20, 2_000_000, 16 << 20) } else { (1 << 20, 50_000, 8 << 20) };
+    if bytes.len() > max_file { return None }
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
     if archive.len() > 2048 { return None }
     let file = archive.by_name(part).ok()?;
-    if file.size() > MAX_XML { return None }
+    if file.size() > max_xml { return None }
     let mut xml = String::new();
-    file.take(MAX_XML + 1).read_to_string(&mut xml).ok()?;
-    if xml.len() as u64 > MAX_XML { return None }
-    let options = roxmltree::ParsingOptions { nodes_limit: 50_000, allow_dtd: false };
+    file.take(max_xml + 1).read_to_string(&mut xml).ok()?;
+    if xml.len() as u64 > max_xml { return None }
+    let options = roxmltree::ParsingOptions { nodes_limit: nodes, allow_dtd: false };
     let doc = roxmltree::Document::parse_with_options(&xml, options).ok()?;
     let mut out = String::new();
     let open_document = part == "content.xml";
@@ -64,8 +68,8 @@ pub fn excerpt(ext: &str, bytes: &[u8]) -> Option<String> {
             }) => out.push_str(n.text()?),
             _ => {}
         }
-        if out.len() > 8192 {
-            out.truncate(out.floor_char_boundary(8192));
+        if out.len() > limit {
+            out.truncate(out.floor_char_boundary(limit));
             out.push('…');
             break;
         }

@@ -20,6 +20,37 @@ pub struct Ask {
     /// Names and descriptions of the fields to return as JSON, or empty for plain text
     pub fields: Vec<(String, String)>,
     pub max_tokens: u32,
+    /// Documents to read along with the prompt
+    pub docs: Vec<Doc>,
+}
+/// A document for the model: a PDF or picture as it is, or the text of anything else.
+pub struct Doc { pub name: String, pub kind: DocKind }
+pub enum DocKind { Pdf(Vec<u8>), Image(&'static str, Vec<u8>), Text(String) }
+
+impl Doc {
+    /// Reads a document as a model can take it, or says why it can't.
+    pub fn new(name: &str, ext: &str, bytes: Vec<u8>) -> Result<Doc> {
+        let kind = match ext {
+            "pdf" if bytes.starts_with(b"%PDF-") => DocKind::Pdf(bytes),
+            "png" if bytes.starts_with(b"\x89PNG") => DocKind::Image("png", bytes),
+            "jpg" | "jpeg" if bytes.starts_with(&[0xff, 0xd8]) => DocKind::Image("jpeg", bytes),
+            "gif" if bytes.starts_with(b"GIF8") => DocKind::Image("gif", bytes),
+            "webp" if bytes.len() > 12 && &bytes[8..12] == b"WEBP" => DocKind::Image("webp", bytes),
+            "txt" | "md" | "csv" | "tsv" | "json" | "xml" | "html" | "log" => DocKind::Text(String::from_utf8(bytes).map_err(|_| anyhow!("{name} isn't UTF-8 text"))?),
+            "docx" | "odt" | "pptx" | "odp" => DocKind::Text(crate::documents::text(ext, &bytes, 2 << 20).with_context(|| format!("Papillon can't read the text of {name}"))?),
+            _ => bail!("An AI skill can read PDF, Word, OpenDocument, text and picture files; {name} is a .{ext} file"),
+        };
+        Ok(Doc { name: name.chars().filter(|c| !c.is_control()).take(200).collect(), kind })
+    }
+    fn size(&self) -> usize { match &self.kind { DocKind::Pdf(b) | DocKind::Image(_, b) => b.len(), DocKind::Text(t) => t.len() } }
+}
+fn b64(b: &[u8]) -> String { use base64::Engine; base64::engine::general_purpose::STANDARD.encode(b) }
+/// Bedrock allows letters, numbers, spaces, hyphens, parentheses and square brackets in a document's name.
+fn bedrock_name(n: &str, i: usize) -> String {
+    let mut s: String = n.chars().map(|c| if c.is_ascii_alphanumeric() || "-()[]".contains(c) { c } else { ' ' }).collect();
+    while s.contains("  ") { s = s.replace("  ", " ") }
+    let s = s.trim();
+    if s.is_empty() { format!("Document {}", i + 1) } else { format!("{s} {}", i + 1) }
 }
 #[derive(Debug)]
 pub struct Answer { pub text: String, pub data: Option<Map<String, J>>, pub model: String, pub input_tokens: u64, pub output_tokens: u64 }
@@ -40,7 +71,7 @@ pub fn validate(c: &Config) -> Result<()> {
     if u.contains('?') || u.contains('#') { bail!("ai.url can't have a query or fragment") }
     if u.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("").contains('@') { bail!("ai.url can't hold a user name or password. Use ai.api-key") }
     if c.int("ai.max-concurrent") == 0 { bail!("ai.max-concurrent must be a whole number above 0") }
-    for k in ["ai.max-tokens", "ai.timeout-seconds", "ai.max-prompt-chars"] { if c.int(k) == 0 { bail!("{k} must be a whole number above 0") } }
+    for k in ["ai.max-tokens", "ai.timeout-seconds", "ai.max-prompt-chars", "ai.max-document-mb"] { if c.int(k) == 0 { bail!("{k} must be a whole number above 0") } }
     if c.int("ai.timeout-seconds") > 600 { bail!("ai.timeout-seconds must be at most 600") }
     Ok(())
 }
@@ -67,9 +98,12 @@ pub fn status(c: &Config) -> J {
 pub fn ask(c: &Config, a: &Ask) -> Result<Answer> {
     validate(c)?;
     if !enabled(c) { bail!("AI is turned off. An administrator can set it up with the ai.* settings") }
-    let chars = a.system.chars().count() + a.prompt.chars().count();
+    let chars = a.system.chars().count() + a.prompt.chars().count() + a.docs.iter().map(|d| if let DocKind::Text(t) = &d.kind { t.chars().count() } else { 0 }).sum::<usize>();
     if chars as u64 > c.int("ai.max-prompt-chars") { bail!("The prompt has {chars} characters; ai.max-prompt-chars allows {}", c.int("ai.max-prompt-chars")) }
     if a.prompt.trim().is_empty() { bail!("The prompt is empty") }
+    if a.docs.len() > 20 { bail!("An AI skill can send at most 20 documents at once") }
+    let doc_bytes: usize = a.docs.iter().map(Doc::size).sum();
+    if doc_bytes as u64 > c.int("ai.max-document-mb") << 20 { bail!("The documents add up to {} MiB; ai.max-document-mb allows {}", doc_bytes >> 20, c.int("ai.max-document-mb")) }
     let max = (a.max_tokens.max(1) as u64).min(c.int("ai.max-tokens"));
     let (model, base) = (model(c), url(c));
     let agent = crate::tls::http().redirects(0).timeout(Duration::from_secs(c.int("ai.timeout-seconds"))).build();
@@ -80,7 +114,13 @@ pub fn ask(c: &Config, a: &Ask) -> Result<Answer> {
     let key = c.get("ai.api-key");
     let (status, body) = match c.get("ai.provider") {
         "anthropic" => {
-            let mut b = json!({ "model": model, "max_tokens": max, "messages": [{ "role": "user", "content": a.prompt }] });
+            let mut content: Vec<J> = a.docs.iter().map(|d| match &d.kind {
+                DocKind::Pdf(b) => json!({ "type": "document", "title": d.name, "source": { "type": "base64", "media_type": "application/pdf", "data": b64(b) } }),
+                DocKind::Image(t, b) => json!({ "type": "image", "source": { "type": "base64", "media_type": format!("image/{t}"), "data": b64(b) } }),
+                DocKind::Text(t) => json!({ "type": "document", "title": d.name, "source": { "type": "text", "media_type": "text/plain", "data": t } }),
+            }).collect();
+            content.push(json!({ "type": "text", "text": a.prompt }));
+            let mut b = json!({ "model": model, "max_tokens": max, "messages": [{ "role": "user", "content": if a.docs.is_empty() { json!(a.prompt) } else { json!(content) } }] });
             if !system.is_empty() { b["system"] = json!(system) }
             if !a.fields.is_empty() { b["output_config"] = json!({ "format": { "type": "json_schema", "schema": schema(&a.fields) } }) }
             let mut r = agent.post(&format!("{base}/v1/messages")).set("content-type", "application/json").set("anthropic-version", "2026-10-21");
@@ -89,7 +129,13 @@ pub fn ask(c: &Config, a: &Ask) -> Result<Answer> {
             send(r, &b)?
         }
         "bedrock" => {
-            let mut b = json!({ "messages": [{ "role": "user", "content": [{ "text": a.prompt }] }], "inferenceConfig": { "maxTokens": max } });
+            let mut content: Vec<J> = a.docs.iter().enumerate().map(|(i, d)| match &d.kind {
+                DocKind::Pdf(b) => json!({ "document": { "format": "pdf", "name": bedrock_name(&d.name, i), "source": { "bytes": b64(b) } } }),
+                DocKind::Image(t, b) => json!({ "image": { "format": t, "source": { "bytes": b64(b) } } }),
+                DocKind::Text(t) => json!({ "document": { "format": "txt", "name": bedrock_name(&d.name, i), "source": { "bytes": b64(t.as_bytes()) } } }),
+            }).collect();
+            content.push(json!({ "text": a.prompt }));
+            let mut b = json!({ "messages": [{ "role": "user", "content": content }], "inferenceConfig": { "maxTokens": max } });
             if !system.is_empty() { b["system"] = json!([{ "text": system }]) }
             let rest = base.split("://").nth(1).unwrap_or("");
             let (authority, prefix) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
@@ -110,7 +156,16 @@ pub fn ask(c: &Config, a: &Ask) -> Result<Answer> {
         _ => {
             let mut msgs = vec![];
             if !system.is_empty() { msgs.push(json!({ "role": "system", "content": system })) }
-            msgs.push(json!({ "role": "user", "content": a.prompt }));
+            if a.docs.iter().any(|d| matches!(d.kind, DocKind::Pdf(_))) { bail!("This AI service takes pictures and text, not PDF files. Anthropic and Bedrock read PDFs") }
+            if a.docs.is_empty() { msgs.push(json!({ "role": "user", "content": a.prompt })) } else {
+                let mut content: Vec<J> = a.docs.iter().map(|d| match &d.kind {
+                    DocKind::Image(t, b) => json!({ "type": "image_url", "image_url": { "url": format!("data:image/{t};base64,{}", b64(b)) } }),
+                    DocKind::Text(t) => json!({ "type": "text", "text": format!("Document: {}\n\n{t}", d.name) }),
+                    DocKind::Pdf(_) => J::Null,
+                }).collect();
+                content.push(json!({ "type": "text", "text": a.prompt }));
+                msgs.push(json!({ "role": "user", "content": content }));
+            }
             let mut b = json!({ "model": model, "messages": msgs, "max_tokens": max });
             if !a.fields.is_empty() { b["response_format"] = json!({ "type": "json_object" }) }
             let mut r = agent.post(&format!("{base}/chat/completions")).set("content-type", "application/json");

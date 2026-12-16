@@ -273,7 +273,19 @@ impl<'a> PHost<'a> {
         let fail = |title: &str, m: String| Ok(map(vec![("success", Value::Bool(false)), ("result", Value::Null), ("error", map(vec![("title", Value::text(title)), ("message", Value::text(m)), ("detail", Value::Null)]))]));
         if !crate::ai::enabled(cfg) { return fail("AI is turned off", "An administrator can set it up with the ai.* settings".into()) }
         let fields = d["config"]["fields"].as_array().into_iter().flatten().filter(|f| !f["name"].as_str().unwrap_or("").trim().is_empty()).map(|f| Ok((f["name"].as_str().unwrap_or("").trim().to_string(), ev(&f["value"])?))).collect::<R<Vec<_>>>()?;
-        let ask = crate::ai::Ask { system: ev(&d["config"]["instructions"])?, prompt: ev(&d["config"]["prompt"])?, fields, max_tokens: d["config"]["maxTokens"].as_u64().unwrap_or(1024).clamp(1, 128_000) as u32 };
+        // Documents the person (or the process's account) may download, read as the model can take them
+        let wanted = match d["config"]["documents"]["$expr"].as_str() { Some(e) if !e.trim().is_empty() => ctx.run(e, env)?, _ => Value::Null };
+        let mut docs = vec![];
+        for v in wanted.items() {
+            if v.is_null() { continue }
+            let id = v.to_text();
+            if !crate::http::can_download(self, &id).map_err(x)? { return fail("Can't read a document", format!("{} can't open document {id}", self.user.username)) }
+            let row = self.c.borrow_mut().query_opt("select name,ext,bytes,object_key,size from pp_document where id=$1 and size <= 16777216", &[&id]).map_err(records::db)?;
+            let Some(row) = row else { return fail("Can't read a document", format!("Document {id} doesn't exist or is over 16 MiB")) };
+            let bytes = crate::documents::read(&cfg, &row, 2).map_err(x)?;
+            match crate::ai::Doc::new(&row.get::<_, String>(0), &row.get::<_, String>(1).to_ascii_lowercase(), bytes) { Ok(doc) => docs.push(doc), Err(e) => return fail("Can't read a document", e.to_string()) }
+        }
+        let ask = crate::ai::Ask { system: ev(&d["config"]["instructions"])?, prompt: ev(&d["config"]["prompt"])?, fields, max_tokens: d["config"]["maxTokens"].as_u64().unwrap_or(1024).clamp(1, 128_000) as u32, docs };
         let who = self.user.username.clone();
         // A place among this node's AI requests, so slow answers can't hold every thread and connection
         let Some(_place) = Place::take(cfg.int("ai.max-concurrent") as usize) else { return fail("The AI service is busy", "Too many AI requests are waiting on this server. Try again in a moment".into()) };
