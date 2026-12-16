@@ -110,9 +110,27 @@ DEP = "/suite/deployment-management/v2"
 def wait_for(c, kind, id_, v=DEP): return until(lambda: (lambda r: r if r[1]["status"] != "IN_PROGRESS" else None)(c("GET", f"{v}/{kind}/{id_}")))[1]
 def objects(z): return {n: z.read(n) for n in z.namelist() if n.endswith(".xml") or n.endswith(".xsd")}
 
+AI_SEEN = []
+def fake_ai():
+    """An OpenAI-compatible AI service, as vLLM or Ollama serve, for the AI skill tests."""
+    import http.server, threading
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            AI_SEEN.append(body)
+            user = body["messages"][-1]["content"]
+            text = json.dumps({"category": "Roof", "summary": "about " + user[-11:], "ignored": "rule!DEE_Twice(1)"}) if body.get("response_format") else "Plain answer to: " + user
+            data = json.dumps({"model": body["model"], "choices": [{"message": {"content": text}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 40, "completion_tokens": 9}}).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{srv.server_port}/v1"
+
 def main():
     section("Setting up a cluster")
     a, b, prod = Node("node-a", "dev"), Node("node-b", "dev"), Node("prod", "prod")
+    b.set.update({"ai.provider": "openai", "ai.url": fake_ai(), "ai.model": "test-model", "ai.calls-per-user-hour": "3"})
     r = a.cli("configure", "--unattended", "--set", "server.prot=1"); check("a misspelled setting is refused", r.returncode and "server.prot" in r.stderr, r)
     a.set["procedures.query"] = "preview_note,log_note"
     a.set["procedures.save"] = "log_note"
@@ -682,6 +700,37 @@ def main():
     r1 = made(kind="rule", name="DEE_Twice"); c, r = dee("PUT", S + "objects/" + r1, {"version": 1, "change": {"expression": "ri!n * 2", "params": [{"name": "n", "type": "xsd:int"}]}}); check("a rule with an input is saved", c == 200, r)
     c, r = dee("POST", f"{S}objects/{r1}/run", {"inputs": {"n": {"expr": "21", "type": "xsd:int"}}}); check("it runs", c == 200 and r["value"] == 42, r)
     c, r = dee("POST", f"{S}objects/{r1}/run", {"inputs": {"n": {"expr": "21", "type": "xsd:int"}}, "change": {"expression": "ri!n * 3"}}); check("unsaved changes run", c == 200 and r["value"] == 63, r); eq("and aren't saved", dee("GET", S + "objects/" + r1)[1]["version"], 2)
+    section("AI skills")
+    eq("Designer sees the AI service, without its key", dee("GET", S + "ai", node=b)[1], {"enabled": True, "provider": "openai", "model": "test-model", "valid": None})
+    eq("AI is off where it isn't set up", dee("GET", S + "ai")[1], {"enabled": False})
+    skill = made(kind="integration", type="ai", name="DEE_Classify")
+    c, r = dee("PUT", S + "objects/" + skill, {"version": 1, "change": {"params": [{"name": "notes", "type": "xsd:string"}]},
+                                               "config": {"instructions": "Sort inspection notes.", "prompt": {"$expr": '"Notes: " & ri!notes'}, "maxTokens": 200,
+                                                          "fields": [{"name": "category", "value": "Roof, Fire or Lift"}, {"name": "summary", "value": "One line"}]}})
+    check("an AI skill is saved", c == 200, r)
+    c, r = dee("PUT", S + "objects/" + skill, {"version": 2, "config": {"type": "system.http"}})
+    check("its type can't be changed back", c != 200, r)
+    o = dee("GET", S + "objects/" + skill)[1]["data"]
+    eq("it is an integration that asks the AI service and changes data", (o["type"], o["write"], o["config"]["maxTokens"]), ("papillon.ai", True, 200))
+    run_skill = lambda node=b: dee("POST", f"{S}objects/{skill}/run", {"inputs": {"notes": {"expr": '"loose tiles"', "type": "xsd:string"}}}, node=node)
+    c, r = run_skill(); v = r.get("value", {})
+    check("Designer's test asks the service", c == 200 and v.get("success") is True, r)
+    eq("the answer comes back as declared fields only, as text", v["result"]["data"], {"category": "Roof", "summary": "about loose tiles"})
+    eq("with the model and token counts", (v["result"]["model"], v["result"]["inputTokens"], v["result"]["outputTokens"]), ("test-model", 40, 9))
+    sent = AI_SEEN[-1]
+    check("the instructions and fields go as the system message", sent["messages"][0]["role"] == "system" and "Sort inspection notes." in sent["messages"][0]["content"] and "category: Roof, Fire or Lift" in sent["messages"][0]["content"], sent)
+    eq("the prompt is built from the inputs", sent["messages"][-1], {"role": "user", "content": "Notes: loose tiles"})
+    eq("the skill's token limit is sent", sent["max_tokens"], 200)
+    c, r = run_skill(a)
+    check("on a node without AI the call fails cleanly", c == 200 and r["value"]["success"] is False and "turned off" in str(r["value"]["error"]), r)
+    caller = made(kind="rule", name="DEE_AskOnRender"); dee("PUT", S + "objects/" + caller, {"version": 1, "change": {"expression": 'rule!DEE_Classify(notes: "x")'}})
+    c, r = dee("POST", f"{S}objects/{caller}/run", {"inputs": {}}, node=b)
+    check("an AI skill never runs just because something is shown", "only runs when something is saved" in json.dumps(r), r)
+    run_skill(); run_skill(); c, r = run_skill(); v = r.get("value", {})
+    check("calls per person per hour are limited", v.get("success") is False and "ai.calls-per-user-hour" in str(v.get("error")), r)
+    rows = sql_one("select string_agg(username||'|'||target||'|'||detail, chr(10) order by id) from pp_audit where action='ai skill'")
+    check("each call is in the audit log with its tokens, not its prompt", "dee|DEE_Classify|openai test-model: 40 tokens in, 9 out" in rows and "loose tiles" not in rows, rows)
+
     c, r = dee("POST", S + "parse", {"expressions": ["1 + 1", "if((", "rule!DEE_Twice(1)"]}); check("mistakes are found", c == 200 and r[0] is None and r[1]["message"] and r[2] is None, r)
     eq("test cases are kept", (dee("PUT", f"{S}objects/{r1}/tests", {"cases": [{"name": "x"}]})[0], dee("GET", f"{S}objects/{r1}/tests", node=b)[1]), (200, {"cases": [{"name": "x"}]}))
     check("an old version can be read", "ri!n" not in json.dumps(dee("GET", f"{S}objects/{r1}/versions/1")[1]["data"])); eq("a missing version is refused", dee("GET", f"{S}objects/{r1}/versions/99")[0] >= 400, True)

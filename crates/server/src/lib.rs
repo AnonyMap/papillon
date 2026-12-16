@@ -21,6 +21,8 @@ mod cli;
 #[cfg(not(target_arch = "wasm32"))]
 mod net;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod ai;
+#[cfg(not(target_arch = "wasm32"))]
 mod oauth;
 #[cfg(not(target_arch = "wasm32"))]
 mod multipart;

@@ -19,6 +19,25 @@ type R<T> = Result<T, ExprError>;
 fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
 fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 
+/// One of a node's places for an AI request, given back when dropped. Waits up to 10 seconds for one.
+#[cfg(not(target_arch = "wasm32"))]
+struct Place;
+#[cfg(not(target_arch = "wasm32"))]
+static AI_PLACES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(not(target_arch = "wasm32"))]
+impl Place {
+    fn take(max: usize) -> Option<Place> {
+        use std::sync::atomic::Ordering::SeqCst;
+        for _ in 0..100 {
+            if AI_PLACES.try_update(SeqCst, SeqCst, |n| (n < max).then_some(n + 1)).is_ok() { return Some(Place) }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        None
+    }
+}
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Place { fn drop(&mut self) { AI_PLACES.fetch_sub(1, std::sync::atomic::Ordering::SeqCst); } }
+
 pub struct PHost<'a> { pub app: &'a App, pub c: Rc<RefCell<Conn>>, pub reg: Arc<Registry>, pub current: Arc<Registry>, pub user: User, pub pid: Cell<i64>, pub portal_screen: RefCell<Option<String>>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, in_source: Cell<bool>, calendar: RefCell<std::collections::HashMap<String, Arc<Calendar>>> }
 impl<'a> PHost<'a> {
     pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: Rc::new(RefCell::new(c)), current: reg.clone(), reg, user, pid: Cell::new(0), portal_screen: RefCell::new(None), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), in_source: Cell::new(false), calendar: Default::default() }) }
@@ -190,6 +209,7 @@ impl<'a> PHost<'a> {
         for (k, v) in args { env.set("ri", k, v.clone()) }
         let ev = |j: &J| -> R<Value> { if let Some(e) = j["$expr"].as_str() { ctx.run(e, &env) } else { Ok(Value::from_json(j)) } };
         let d = &o.data;
+        if d["type"] == "papillon.ai" { return self.ai_skill(o, &ctx, &env) }
         let cs = d["connectedSystem"].as_str().unwrap_or("");
         let cs_obj = self.reg.get(cs);
         let shared = cs_obj.as_ref().map(|c| c.data["shared"].clone()).unwrap_or(J::Null);
@@ -240,6 +260,52 @@ impl<'a> PHost<'a> {
             Err(e) => (false, Value::Null, map(vec![("title", Value::text("Couldn't reach the other system")), ("message", Value::text(e.to_string())), ("detail", Value::Null)])),
         };
         Ok(map(vec![("success", Value::Bool(ok)), ("result", result), ("error", error), ("connectedSystem", Value::obj("connectedSystem", cs))]))
+    }
+
+    /// An AI skill: its instructions and prompt, with the rule inputs filled in, go to the AI service an
+    /// administrator set up. The answer is only ever data: nothing in it is run as an expression.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn ai_skill(&self, o: &Obj, ctx: &Ctx, env: &Env) -> R<Value> {
+        let d = &o.data;
+        let ev = |j: &J| -> R<String> { Ok(if let Some(e) = j["$expr"].as_str() { ctx.run(e, env)?.to_text() } else { Value::from_json(j).to_text() }) };
+        let cfg = &self.app.cfg;
+        let map = |v: Vec<(&str, Value)>| Value::map(v.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+        let fail = |title: &str, m: String| Ok(map(vec![("success", Value::Bool(false)), ("result", Value::Null), ("error", map(vec![("title", Value::text(title)), ("message", Value::text(m)), ("detail", Value::Null)]))]));
+        if !crate::ai::enabled(cfg) { return fail("AI is turned off", "An administrator can set it up with the ai.* settings".into()) }
+        let fields = d["config"]["fields"].as_array().into_iter().flatten().filter(|f| !f["name"].as_str().unwrap_or("").trim().is_empty()).map(|f| Ok((f["name"].as_str().unwrap_or("").trim().to_string(), ev(&f["value"])?))).collect::<R<Vec<_>>>()?;
+        let ask = crate::ai::Ask { system: ev(&d["config"]["instructions"])?, prompt: ev(&d["config"]["prompt"])?, fields, max_tokens: d["config"]["maxTokens"].as_u64().unwrap_or(1024).clamp(1, 128_000) as u32 };
+        let who = self.user.username.clone();
+        // A place among this node's AI requests, so slow answers can't hold every thread and connection
+        let Some(_place) = Place::take(cfg.int("ai.max-concurrent") as usize) else { return fail("The AI service is busy", "Too many AI requests are waiting on this server. Try again in a moment".into()) };
+        // Reserve the call before sending it, on its own connection: the row survives a form, test run or
+        // step that rolls back, and parallel calls can't all pass the hourly limit
+        let limit = cfg.int("ai.calls-per-user-hour") as i64;
+        let id: Option<i64> = (|| -> Any<Option<i64>> {
+            let mut c = self.app.pool.get_timeout(std::time::Duration::from_secs(10))?;
+            let mut t = c.transaction()?;
+            t.execute("select pg_advisory_xact_lock(hashtext('papillon ai ' || $1))", &[&who])?;
+            if limit > 0 {
+                let n: i64 = t.query_one("select count(*) from pp_audit where username=$1 and action='ai skill' and at > now() - interval '1 hour'", &[&who])?.get(0);
+                if n >= limit { return Ok(None) }
+            }
+            let id = t.query_one("insert into pp_audit(username,action,target,detail) values ($1,'ai skill',$2,'asking') returning id", &[&who, &o.name])?.get(0);
+            t.commit()?;
+            Ok(Some(id))
+        })().map_err(x)?;
+        let Some(id) = id else { return fail("Too many AI requests", format!("{who} has made the most AI requests ai.calls-per-user-hour allows in an hour ({limit})")) };
+        self.app.log.audit(&who, "", "ai skill", &o.name);
+        let r = crate::ai::ask(cfg, &ask);
+        let detail = match &r { Ok(a) => format!("{} {}: {} tokens in, {} out", cfg.get("ai.provider"), a.model, a.input_tokens, a.output_tokens), Err(e) => format!("{}: failed: {e}", cfg.get("ai.provider")) };
+        if let Err(e) = &r { self.app.log.error(&format!("AI skill {} for {who}: {e:#}", o.name)) }
+        let done = self.app.pool.get_timeout(std::time::Duration::from_secs(10)).map_err(x).and_then(|mut c| c.execute("update pp_audit set detail=$2 where id=$1", &[&id, &detail]).map_err(x));
+        if let Err(e) = done { self.app.log.error(&format!("Couldn't record AI skill {}: {e}", o.name)) }
+        match r {
+            Ok(a) => Ok(map(vec![("success", Value::Bool(true)), ("result", map(vec![
+                ("text", Value::text(a.text)),
+                ("data", a.data.map_or(Value::Null, |m| Value::from_json(&J::Object(m)))),
+                ("model", Value::text(a.model)), ("inputTokens", Value::Int(a.input_tokens as i64)), ("outputTokens", Value::Int(a.output_tokens as i64))])), ("error", Value::Null)])),
+            Err(e) => fail("The AI service couldn't answer", e.to_string()),
+        }
     }
 
     fn write(&self, records: &Value, rt: Option<&Value>) -> R<Value> {
@@ -725,6 +791,7 @@ impl Host for PHost<'_> {
     }
     fn native(&self, rule: &RuleDef, args: &Fields, saving: bool) -> R<Value> {
         let o = self.reg.get(&rule.uuid).ok_or_else(|| ExprError::new("This integration no longer exists"))?;
+        if o.data["type"] == "papillon.ai" && !saving { return err(format!("{} is an AI skill, so it only runs when something is saved or submitted, or in a process", o.name)) }
         if o.data["write"] == true && !saving { return err(format!("{} changes data, so it only runs when something is saved", o.name)) }
         self.integration(&o, args)
     }

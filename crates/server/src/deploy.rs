@@ -28,7 +28,7 @@ pub fn gaps_with(objects: &[Object], covered: &HashSet<String>) -> Vec<(Object, 
                 Err(e) => { miss.insert(e.to_string()); }
             }
         }
-        if o.kind == "integration" && o.data["type"].as_str().is_some_and(|t| !t.is_empty() && t != "system.http") { miss.insert(format!("calls a {} integration", o.data["type"].as_str().unwrap_or(""))); }
+        if o.kind == "integration" && o.data["type"].as_str().is_some_and(|t| !t.is_empty() && t != "system.http" && t != "papillon.ai") { miss.insert(format!("calls a {} integration", o.data["type"].as_str().unwrap_or(""))); }
         if o.data["recordSecurity"] == true && o.data["rowSecurity"].as_array().is_none_or(|a| a.is_empty()) { miss.insert("has record-level security rules. Papillon can't read them, so it shows these records to administrators only until rules are added under Record-Level Security".into()); }
         for e in src { if e.trim().is_empty() { continue } match papillon_expr::parse(&e) { Err(x) => { miss.insert(format!("has an expression that can't be read: {x}")); } Ok(t) => papillon_expr::parser::walk(&t, &mut |x| if let Some(f) = unknown(&x.kind) { if !covered.contains(&f.trim_end_matches("()").to_lowercase()) { miss.insert(format!("uses {f}")); } }) } }
         out.extend(miss.into_iter().map(|m| (o.clone(), m)));

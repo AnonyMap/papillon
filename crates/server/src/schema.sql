@@ -113,6 +113,7 @@ create table if not exists pp_ui (id text primary key, username text not null, s
 create table if not exists pp_deployment (id text primary key, kind text not null, name text not null, status text not null, summary jsonb not null default '{}', log text not null default '', artifact bytea, icf text, by text not null, at timestamptz not null default now(), ended_at timestamptz);
 create table if not exists pp_node (name text primary key, address text not null, roles text not null, version text not null, started_at timestamptz not null, seen_at timestamptz not null);
 create table if not exists pp_audit (id bigserial primary key, at timestamptz not null default now(), username text not null, action text not null, target text not null default '', detail text not null default '');
+create index if not exists pp_audit_who on pp_audit(username, action, at);
 create schema if not exists appdata;
 
 -- Design workspace: packages, tags and application settings. They belong to this environment and are never exported
