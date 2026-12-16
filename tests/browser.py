@@ -45,6 +45,7 @@ with sync_playwright() as p:
         ana.get_by_role("button", name="Sign out of other devices").click()
         ana.get_by_role("dialog").get_by_role("button", name=choice).click()
         expect(ana.get_by_role("dialog")).to_have_count(0)
+        if choice != "Cancel": expect(ana.locator(".toast").last).to_contain_text("Signed out of other devices")
         assert idle.request.get(URL + "/suite/api/me").status == (200 if choice == "Cancel" else 401)
     idle.context.close()
     done("signing out other devices requires confirmation")
