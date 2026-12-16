@@ -232,6 +232,10 @@ def main():
     eq("or its Web API", zed("GET", "/suite/webapi/equipment-requests")[0], 404)
     for _ in range(12): code = Client(a, "zed", "guess").status
     check("guessing passwords locks the account", code == 429 and Client(b, "zed", "long password zed 1").status == 429, code)
+    unlock = "/suite/api/admin/users/ZED/unlock"
+    eq("a user cannot unlock their account", zed("POST", unlock)[0], 403)
+    eq("an administrator can unlock it", adm("POST", unlock)[0], 200)
+    eq("unlock keeps the password", Client(b, "zed", "long password zed 1").status, 200)
     _, _, h = Client(a).raw("GET", "/suite/"); check("pages send a content security policy", "default-src 'self'" in h.get("content-security-policy", "") and h.get("x-content-type-options") == "nosniff", dict(h))
     eq("static files can't be used to read others", b"secret.key" in b"".join(Client(a).raw("GET", "/suite/static/" + x)[1] for x in ("../../conf/passwords.properties", "..%2f..%2fconf%2fpasswords.properties", "%2e%2e/conf/passwords.properties")), False)
 

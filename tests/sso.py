@@ -101,8 +101,9 @@ def main():
     section("Papillon's own passwords")
     for _ in range(3): Papillon(app.url).login("admin", "wrong password here")
     c, b = Papillon(app.url).login("admin", "long enough admin pw"); check("login.max-failures locks an account", c == 429 and "15 minutes" in b, (c, b))
-    run("exec", TAG + "-db", "psql", "-U", "papillon", "-c", "delete from pp_login")
-    idle = Papillon(app.url); idle.login("admin", "long enough admin pw")
+    check("an administrator unlocks the account", app("POST", "/suite/api/admin/users/admin/unlock", {})[0] == 200)
+    idle = Papillon(app.url)
+    check("the same password works again", idle.login("admin", "long enough admin pw")[0] == 200)
     run("exec", TAG + "-db", "psql", "-U", "papillon", "-c", "update pp_session set seen = now() - interval '2 hours' where hash in (select hash from pp_session order by expires desc limit 1)")
     check("an idle session ends", idle("GET", "/suite/api/me")[0] == 401)
 

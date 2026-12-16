@@ -38,7 +38,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 "postgres": c.query_one("show server_version", &[])?.get::<_, String>(0), "version": env!("CARGO_PKG_VERSION"), "smtp": !app.cfg.get("smtp.host").is_empty(),
             }))
         }
-        ("GET", ["users"]) => js(json!(c.query("select username,first_name,last_name,email,role,active,created_at,(select max(at) from pp_login l where lower(l.username)=lower(u.username) and ok) from pp_user u order by lower(username)", &[])?.iter().map(|x| json!({ "username": x.get::<_, String>(0), "firstName": x.get::<_, String>(1), "lastName": x.get::<_, String>(2), "email": x.get::<_, String>(3), "role": x.get::<_, String>(4), "active": x.get::<_, bool>(5), "lastLogin": x.get::<_, Option<Time>>(7) })).collect::<Vec<_>>())),
+        ("GET", ["users"]) => js(json!(c.query("select username,first_name,last_name,email,role,active,created_at,(select max(at) from pp_login l where lower(l.username)=lower(u.username) and ok), (select count(*) from pp_login l where lower(l.username)=lower(u.username) and not ok and at > now() - make_interval(mins => $1)) >= $2::bigint from pp_user u order by lower(username)", &[&auth::policy().lockout_minutes, &auth::policy().max_failures])?.iter().map(|x| json!({ "username": x.get::<_, String>(0), "firstName": x.get::<_, String>(1), "lastName": x.get::<_, String>(2), "email": x.get::<_, String>(3), "role": x.get::<_, String>(4), "active": x.get::<_, bool>(5), "lastLogin": x.get::<_, Option<Time>>(7), "locked": x.get::<_, bool>(8) })).collect::<Vec<_>>())),
         ("POST", ["users"]) => {
             let j = r.json()?;
             let s = |k: &str| j[k].as_str().unwrap_or("").trim().to_string();
@@ -55,6 +55,11 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if k == 0 { return deny(404, "No such person") }
             if j["active"] == false { c.execute("delete from pp_session where username=$1", &[n])?; }
             note("user-change", &format!("{n} {j}")); ok()
+        }
+        ("POST", ["users", n, "unlock"]) => {
+            unlock(&mut c, n)?;
+            note("user-unlock", n);
+            ok()
         }
         ("POST", ["users", n, "reset"]) => { let pw = reset(&mut c, n, None)?; note("password-reset", n); js(json!({ "password": pw })) }
         ("GET", ["groups"]) => { let reg = app.store.fresh(&mut c)?; let m = c.query("select grp,member,is_group from pp_group_member order by 2", &[])?; js(json!(reg.of("group").iter().map(|g| json!({ "uuid": g.uuid, "name": g.name, "description": g.description, "members": m.iter().filter(|x| x.get::<_, String>(0) == g.uuid).map(|x| { let id: String = x.get(1); let is: bool = x.get(2); json!({ "id": id, "group": is, "label": if is { reg.get(&id).map(|o| o.name.clone()).unwrap_or(id.clone()) } else { id.clone() } }) }).collect::<Vec<_>>() })).collect::<Vec<_>>())) }
@@ -183,8 +188,12 @@ pub fn reset(c: &mut crate::db::Conn, name: &str, pw: Option<&str>) -> Result<St
     let p = pw.map(Into::into).unwrap_or_else(random);
     if c.execute("update pp_user set password=$2, must_change=$3 where lower(username)=lower($1)", &[&name, &auth::hash_password(&p)?, &pw.is_none()])? == 0 { bail!("There is no user named {name}") }
     c.execute("delete from pp_session where lower(username)=lower($1)", &[&name])?;
-    c.execute("delete from pp_login where lower(username)=lower($1) and not ok", &[&name])?;
+    unlock(c, name)?;
     Ok(p)
+}
+fn unlock(c: &mut crate::db::Conn, name: &str) -> Result<()> {
+    c.execute("delete from pp_login where lower(username)=lower($1) and not ok", &[&name])?;
+    Ok(())
 }
 pub fn add_key(c: &mut crate::db::Conn, name: &str, user: &str) -> Result<String> {
     if name.trim().is_empty() { bail!("Name the key after what will use it") }
