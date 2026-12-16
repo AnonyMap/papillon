@@ -1,0 +1,150 @@
+# Deploy Papillon with Ansible
+
+Use one private inventory, vault and database per environment. Start with
+`deploy/ansible/inventories/{dev,test,prod}.yml`. Replace the example addresses
+and URLs. Each alias describes a separate, dedicated Debian 13 VM with systemd,
+Python 3, sudo, SSH access and access to Debian packages. Use a controller with
+ansible-core 2.22 and community.postgresql. The VM plays install a native binary
+and [papillon.service](../deploy/papillon.service) with a systemd drop-in.
+
+| Inventory | Balancers | Web | Engines | PostgreSQL 17 |
+| --- | --- | --- | --- | --- |
+| dev | 1 | 2 | 1 | Primary |
+| test | 1 | 2 | 1 | Primary and streaming standby |
+| prod | 2 with Keepalived | 2 | 2 | Primary and streaming standby |
+
+## Network and inventory
+
+- Give each VM a stable private IPv4 address in `ansible_host`. For SSH via a different address set `papillon_address` on that host to its private service IP. Use simple alphanumeric aliases with hyphens or underscores. Keep one writer in `primary`. Only `web` nodes receive requests. Both web and engine nodes need PostgreSQL. Budget at least 18 connections per application node plus headroom for maintenance and replication.
+- Set `papillon_url` to the public HTTPS origin. Terminate TLS at your edge, sanitize forwarding headers there and forward HTTP to port 8080 on the VIP or single balancer. Restrict web port 8080 to the proxies and internal monitoring. Keep engine HTTP private. The application trusts its proxy. HAProxy checks `/health/ready` and blocks `/metrics`.
+- For two balancers reserve a free `haproxy_vip` with CIDR prefix, set `haproxy_interface` and choose a unique `haproxy_router_id` (1–255). Allow unicast VRRP (IP protocol 112) between peers. Keepalived tracks the HAProxy process. Both hosts must support moving the IP on the same subnet. Where the cloud fabric disallows this, set `haproxy_vip: ''` before installation and use a provider load balancer in front of both proxies. Retire any previously configured Keepalived service manually before switching.
+- Use a private, encrypted network for the self-hosted database. Allow TCP 5432 to the writer only from app and replica IPs. The role uses SCRAM and host-specific rules. Internal HTTP and local-cluster PostgreSQL traffic use plaintext transport. Use dedicated empty database hosts. The role suppresses Debian's automatic main cluster and runs `papillon-db.service` against `/var/lib/postgresql/papillon`.
+- For a managed database set `papillon_managed_db: true` and `papillon_db_host` to the writer DNS name. Leave the example DB groups unused or omit them. Pre-create the database with the application user as owner. Defaults are `papillon_db_port: 5432`, `papillon_db_name: papillon`, `papillon_db_user: papillon`. The managed path verifies the hostname and CA. Install the CA bundle on each app host and set `papillon_db_ca` to its absolute path if the Debian trust bundle is insufficient. Use provider backup, recovery and failover.
+
+## First install
+
+Build on the target architecture with a compatible libc (for example in a Debian 13 build VM). From the repository root run these commands in Bash.
+
+```bash
+cargo build --locked --release --bin papillon
+cd deploy/ansible
+env=dev
+inv="$HOME/papillon/$env.yml"
+vault="$HOME/papillon/$env.vault"
+install -d -m 700 "$HOME/papillon"
+cp -n "inventories/$env.yml" "$inv"
+# Edit the private inventory before continuing.
+ansible-vault create "$vault"
+```
+
+Create these YAML keys in the encrypted editor. Generate a different value
+for each with `openssl rand -hex 32` and quote it as a string.
+
+| Vault key | Use |
+| --- | --- |
+| `vault_secret_key` | Shared credential encryption key. Escrow separately from backups and retain through upgrades and restores. |
+| `vault_admin_password` | Initial password for admin. Changing it later in Vault does not reset the account. |
+| `vault_db_password` | Application database password. Use the provider credential for a managed database. |
+| `vault_replication_password` | Required for local replicas. Use hex or base64 without line breaks. |
+
+Keep the vault password separate. Restrict root and service-account access on
+the VMs. The role writes app secrets to mode 0400 files in `/etc/papillon`
+and the replica password to the postgres account's mode 0600 `.pgpass`.
+
+```bash
+play=(ansible-playbook -i "$inv" --ask-vault-pass -e "@$vault")
+ansible-inventory -i "$inv" --graph
+"${play[@]}" site.yml --tags preflight
+"${play[@]}" site.yml
+```
+
+Set SSH and sudo options for your environment. To deploy a release artifact
+add `-e papillon_binary=/absolute/controller/path/to/papillon`. Check the public
+`/health/ready` for HTTP 200, sign in and check all nodes in Admin. In staging,
+stop Keepalived on the active balancer, confirm the VIP moves and requests
+recover, then start it again. Check for duplicate VIP ownership before cutover.
+
+## Rolling upgrade and capacity
+
+Back up first. Verify schema compatibility with the running version in test.
+Schedule downtime for incompatible migrations. The first new node can migrate
+the database. Keep the prior binary and matching database backup together.
+
+```bash
+"${play[@]}" upgrade.yml -e papillon_binary=/srv/releases/new/papillon
+```
+
+Run one automation job per environment. Avoid HAProxy reloads during a roll.
+For each web node every proxy checks for another healthy server, puts the
+target in maintenance and waits up to 90 seconds for sessions and queues to
+empty. The play installs changes, checks local readiness, then requires a
+fresh HTTP 200 from each proxy's health check before admitting traffic.
+Engine nodes get the same serial local check. A failed step stops the roll.
+Maintenance state is in memory and can differ across proxies after a failure.
+Inspect `journalctl -u papillon`, local readiness and the proxy logs. Fix the
+cause, rerun the upgrade with `--limit web1` (substitute the affected host),
+then resume the full roll. After a schema change, rollback can require restore.
+
+To add a web or engine VM, add the host to its group, use the currently
+deployed artifact and run `site.yml` with the whole inventory. This refreshes
+database access and proxy membership as well as installing the new node.
+Use a maintenance window if changing other settings at the same time.
+Confirm the new node is ready before removing capacity.
+
+## Physical backup and recovery
+
+Mount protected backup storage at `/var/lib/postgresql/backups` writable by
+postgres. Schedule the backup play externally. Each run needs a new name.
+
+```bash
+id="$env-$(date -u +%Y%m%dT%H%M%SZ)"
+"${play[@]}" backup.yml -e "backup_id=$id"
+```
+
+Wait for pg_verifybackup to pass. Encrypt and copy the whole named directory
+off the primary. Apply retention and rehearse restores. This captures the
+whole cluster and WAL for that backup, without continuous point-in-time
+recovery. Coordinate a matching bucket snapshot for [S3 documents](OPERATIONS.md#document-storage).
+
+1. Isolate a fresh, compatible recovery network. Fence the old primary and stop writers before production cutover. Use a fresh primary VM and fresh replicas. Never attach existing replicas to a restored timeline.
+2. Prepare PostgreSQL 17 tools and the postgres OS account on the recovery host (install postgresql-common first). Stage the named directory at the same backup path, owned by postgres with directory mode 0700. Leave `/var/lib/postgresql/papillon` absent. The restore play refuses an existing destination.
+3. Point `inv` and the Bash `play` array at the recovery inventory. Use the original vault. Run `"${play[@]}" restore.yml -e "backup_id=$id"`. It verifies the manifest, copies the backup and starts the recovered writer. If interrupted, inspect the partial copy and retry on a fresh VM.
+4. Run `site.yml` with the matching binary. Verify data, stored credentials, documents and replication before routing users or allowing external jobs.
+
+## Manual database failover
+
+Streaming is asynchronous. Monitor lag, disk space and the primary's
+`pg_stat_replication`. A replica can fall beyond the 1 GiB WAL retention
+floor and require a fresh seed. A standby alone does not prevent split brain.
+
+1. Stop app writers and fence the old primary at the infrastructure level. If fencing is uncertain, stop here. Compare last received and replayed WAL and assess potential loss before promotion.
+2. On the standby run the following as an administrator.
+
+```bash
+sudo -u postgres psql -c 'SELECT pg_is_in_recovery(), pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn()'
+sudo -u postgres /usr/lib/postgresql/17/bin/pg_ctl -D /var/lib/postgresql/papillon promote -w
+sudo -u postgres psql -c 'SELECT pg_is_in_recovery()'
+```
+
+3. Require false from the last query. Move the promoted host to `primary`, remove the fenced host and assign a fresh empty VM to `standby`. Run `site.yml` with the current binary. Confirm the new writer shows a streaming receiver in `pg_stat_replication`, then verify writes through the VIP. Never restart the old data directory as a writer.
+
+## Kubernetes and checks
+
+Install Helm and kubernetes.core on the controller. Prepare the chart's
+prerequisites, secrets and kubeconfig for the target context. From
+`deploy/ansible` run the following after the chart is present.
+
+```bash
+ansible-playbook kubernetes.yml -e papillon_env=test -e papillon_context=cluster-test
+```
+
+This applies `deploy/helm/papillon` with `deploy/helm/environments/test.yaml`
+in namespace `papillon-test`. Pass dev or prod for the other environments.
+
+From the repository root run `tests/ansible.sh` for production lint and
+syntax checks. Run `tests/ansible.sh containers` on Linux with Podman,
+systemd support, containers.podman, OpenSSL and curl. It builds the binary,
+boots five disposable hosts, installs dev, takes a backup and forces binary
+replacement during continuous readiness requests. It also checks refusal to
+withdraw the last healthy web node. This exercises a restart with the same
+schema. Rehearse real version changes and VIP failover separately.
