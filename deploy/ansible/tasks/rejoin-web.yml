@@ -1,0 +1,7 @@
+---
+- name: Restore web backend and require a successful proxy health check
+  ansible.builtin.script: "backend.py {{ inventory_hostname }} ready"
+  delegate_to: "{{ item }}"
+  loop: "{{ groups.balancers }}"
+  when: papillon_drain
+  changed_when: true

@@ -38,8 +38,14 @@
   become: true
   gather_facts: false
   any_errors_fatal: true
+  pre_tasks:
+    - name: Protect running nodes
+      ansible.builtin.import_tasks: tasks/drain.yml
   roles:
     - papillon
+  post_tasks:
+    - name: Rejoin after local readiness
+      ansible.builtin.import_tasks: tasks/rejoin-web.yml
 
 - name: Publish healthy web nodes
   hosts: balancers

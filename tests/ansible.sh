@@ -56,7 +56,7 @@ all:
     papillon_url: http://localhost:8080
   hosts:
 YAML
-for node in db1 db2 web1 web2 worker1 lb1; do
+for node in db1 db2 web1 web2 worker1 worker2 lb1; do
     name="$prefix-$node"
     ports=()
     if [[ $node == lb1 ]]; then ports=(-p 127.0.0.1::8080); fi
@@ -66,6 +66,7 @@ for node in db1 db2 web1 web2 worker1 lb1; do
     [[ -n $ip ]]
     printf '    %s:\n      ansible_host: %s\n      papillon_address: %s\n' "$node" "$name" "$ip" >> "$work/hosts.yml"
 done
+printf '  children:\n    engine:\n      hosts:\n        worker2: {}\n' >> "$work/hosts.yml"
 openssl rand -hex 24 > "$work/pass"
 for key in secret_key db_password replication_password admin_password; do
     printf 'vault_%s: "%s"\n' "$key" "$(openssl rand -hex 32)"
@@ -74,6 +75,8 @@ play=(ansible-playbook -i inventories/test.yml -i "$work/hosts.yml" --vault-pass
 "${play[@]}" site.yml
 "${play[@]}" backup.yml -e backup_id=smoke
 invocation() { podman exec "$prefix-$1" systemctl show papillon -p InvocationID --value; }
+if "${play[@]}" restore.yml -e backup_id=smoke -e papillon_env=prod > "$work/env.log" 2>&1; then exit 1; fi
+grep -F 'Backup environment differs' "$work/env.log"
 declare -A before
 for node in web1 web2 worker1; do before[$node]=$(invocation "$node"); done
 if "${play[@]}" failover.yml > "$work/fence.log" 2>&1; then exit 1; fi
@@ -93,6 +96,14 @@ for node in web1 web2 worker1; do
     after=$(invocation "$node")
     [[ -n ${before[$node]} && -n $after && $after != "${before[$node]}" ]]
 done
+printf '\0' >> "$work/papillon"
+python3 "$root/tests/ansible_traffic.py" "$url" "${play[@]}" site.yml
+podman exec "$prefix-worker2" systemctl stop papillon
+last=$(invocation worker1)
+printf '\0' >> "$work/papillon"
+if "${play[@]}" upgrade.yml --limit worker1 > "$work/engine.log" 2>&1; then exit 1; fi
+grep -F 'last running engine' "$work/engine.log"
+[[ $(invocation worker1) == "$last" ]]
 # With the spare down, the upgrade must refuse to withdraw the last live node.
 podman exec "$prefix-web2" systemctl stop papillon
 sleep 6

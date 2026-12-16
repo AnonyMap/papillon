@@ -1,0 +1,35 @@
+---
+- name: Identify existing installations before changing files
+  ansible.builtin.service_facts:
+
+- name: Check other engines before touching a running engine
+  when:
+    - "'engine' in group_names"
+    - ansible_facts.services.get('papillon.service', {}).get('state', 'stopped') == 'running'
+  block:
+    - name: Probe readiness locally on each peer
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/health/ready
+        use_proxy: false
+        follow_redirects: none
+        timeout: 5
+      delegate_to: "{{ item }}"
+      loop: "{{ groups.engine | difference([inventory_hostname]) }}"
+      register: engine_probes
+      failed_when: false
+
+    - name: Keep at least one engine online
+      ansible.builtin.assert:
+        that: engine_probes.results | selectattr('status', 'defined') | selectattr('status', 'equalto', 200) | list | length > 0
+        fail_msg: Cannot restart the last running engine
+
+- name: Remember which web nodes require a drain
+  ansible.builtin.set_fact:
+    papillon_drain: "{{ 'web' in group_names and 'papillon.service' in ansible_facts.services }}"
+
+- name: Disable web backend and wait for sessions and queues to empty
+  ansible.builtin.script: "backend.py {{ inventory_hostname }} maint"
+  delegate_to: "{{ item }}"
+  loop: "{{ groups.balancers }}"
+  when: papillon_drain
+  changed_when: true

@@ -11,6 +11,7 @@
       ansible.builtin.assert:
         that:
           - not papillon_managed_db
+          - papillon_env is match('^[a-zA-Z0-9_-]+$')
           - backup_id is match('^[a-zA-Z0-9_-]+$')
 
     - name: Protect backup volume
@@ -19,12 +20,22 @@
         state: directory
         mode: "0700"
 
+    - name: Reserve a new backup directory
+      ansible.builtin.command: mkdir -m 0700 /var/lib/postgresql/backups/{{ backup_id }}
+      changed_when: true
+
     - name: Stream data and WAL to a new directory
       ansible.builtin.command:
-        cmd: "{{ postgres_bin }}/pg_basebackup -w -X stream -D /var/lib/postgresql/backups/{{ backup_id }}"
+        cmd: "{{ postgres_bin }}/pg_basebackup -w -X stream -D /var/lib/postgresql/backups/{{ backup_id }}/data"
       changed_when: true
 
     - name: Check backup manifest and WAL
       ansible.builtin.command:
-        cmd: "{{ postgres_bin }}/pg_verifybackup /var/lib/postgresql/backups/{{ backup_id }}"
+        cmd: "{{ postgres_bin }}/pg_verifybackup /var/lib/postgresql/backups/{{ backup_id }}/data"
       changed_when: false
+
+    - name: Record the environment outside the PostgreSQL manifest
+      ansible.builtin.copy:
+        content: "{{ papillon_env }}"
+        dest: /var/lib/postgresql/backups/{{ backup_id }}/papillon_env
+        mode: "0600"

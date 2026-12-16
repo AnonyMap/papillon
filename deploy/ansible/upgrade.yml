@@ -9,18 +9,10 @@
     - name: Check configuration
       ansible.builtin.import_tasks: tasks/check.yml
 
-    - name: Disable web backend and wait for sessions and queues to empty
-      ansible.builtin.script: "backend.py {{ inventory_hostname }} maint"
-      delegate_to: "{{ item }}"
-      loop: "{{ groups.balancers }}"
-      when: "'web' in group_names"
-      changed_when: true
+    - name: Protect running nodes
+      ansible.builtin.import_tasks: tasks/drain.yml
   roles:
     - papillon
   post_tasks:
-    - name: Restore web backend and require a successful proxy health check
-      ansible.builtin.script: "backend.py {{ inventory_hostname }} ready"
-      delegate_to: "{{ item }}"
-      loop: "{{ groups.balancers }}"
-      when: "'web' in group_names"
-      changed_when: true
+    - name: Rejoin after local readiness
+      ansible.builtin.import_tasks: tasks/rejoin-web.yml

@@ -70,11 +70,20 @@
     - name: Admit VRRP only from the partner
       ansible.posix.firewalld:
         zone: "{{ papillon_firewall_zone | default('public') }}"
-        rich_rule: 'rule family="ipv4" source address="{{ hostvars[item].papillon_address }}" protocol value="vrrp" accept'
+        rich_rule: 'rule family="ipv4" priority="-110" source address="{{ hostvars[item].papillon_address }}" protocol value="112" accept'
         permanent: true
         immediate: true
         state: enabled
       loop: "{{ groups.balancers | difference([inventory_hostname]) }}"
+      when: haproxy_vip | length > 0
+
+    - name: Drop other VRRP sources before ordinary zone rules
+      ansible.posix.firewalld:
+        zone: "{{ papillon_firewall_zone | default('public') }}"
+        rich_rule: 'rule family="ipv4" priority="-100" protocol value="112" drop'
+        permanent: true
+        immediate: true
+        state: enabled
       when: haproxy_vip | length > 0
 
 - name: Label the dedicated database tree

@@ -17,7 +17,7 @@ and [papillon.service](../deploy/papillon.service) with a systemd drop-in.
 
 - Give each VM a stable private IPv4 address in `ansible_host`. For SSH via a different address set `papillon_address` on that host to its private service IP. Use simple alphanumeric aliases with hyphens or underscores. Keep one writer in `primary`. Only `web` nodes receive requests. Both web and engine nodes need PostgreSQL. Budget at least 18 connections per application node plus headroom for maintenance and replication.
 - Set `papillon_url` to the public HTTPS origin. Terminate TLS at your edge, sanitize forwarding headers there and forward HTTP to port 8080 on the VIP or single balancer. Restrict web port 8080 to the proxies and internal monitoring. Keep engine HTTP private. The application trusts its proxy. HAProxy checks `/health/ready` and blocks `/metrics`.
-- For two balancers reserve a free `haproxy_vip` with CIDR prefix, set `haproxy_interface` and choose a unique `haproxy_router_id` (1–255). Allow unicast VRRP (IP protocol 112) between peers. Keepalived tracks the HAProxy process. Both hosts must support moving the IP on the same subnet. Where the cloud fabric disallows this, set `haproxy_vip: ''` before installation and use a provider load balancer in front of both proxies. Retire any previously configured Keepalived service manually before switching.
+- For two balancers reserve a free `haproxy_vip` with CIDR prefix, set `haproxy_interface` and choose a unique `haproxy_router_id` (1–255). Allow unicast VRRP (IP protocol 112) between peers. EL9 firewalld accepts the partner first and drops other IPv4 VRRP traffic in the selected zone. On Debian the play installs an IPv4 nftables table named papillon_vrrp, reapplied before Keepalived starts. Preserve it during firewall reloads and allow the peer through site rules too. VRRP is unauthenticated. Keepalived checks local HTTP readiness through HAProxy and uses nopreempt so recovery does not displace a healthy owner. Both hosts must support moving the IP on the same subnet. Where the cloud fabric disallows this, set `haproxy_vip: ''` before installation and use a provider load balancer in front of both proxies. Retire any previously configured Keepalived service manually before switching.
 - Use a private, encrypted network for the self-hosted database. Allow TCP 5432 to both database hosts only from app and replica IPs. The role uses SCRAM and host-specific rules. Internal HTTP and local-cluster PostgreSQL traffic use plaintext transport. Use dedicated empty database hosts. The role suppresses Debian's automatic main cluster and runs `papillon-db.service` against `/var/lib/postgresql/papillon`.
 - For a managed database set `papillon_managed_db: true` and `papillon_db_host` to the writer DNS name. Leave the example DB groups unused or omit them. Pre-create the database with the application user as owner. Defaults are `papillon_db_port: 5432`, `papillon_db_name: papillon`, `papillon_db_user: papillon`. The managed path verifies the hostname and CA. Install the CA bundle on each app host and set `papillon_db_ca` to its absolute path if the Debian trust bundle is insufficient. Use provider backup, recovery and failover.
 
@@ -104,7 +104,11 @@ For each web node every proxy checks for another healthy server, puts the
 target in maintenance and waits up to 90 seconds for sessions and queues to
 empty. The play installs changes, checks local readiness, then requires a
 fresh HTTP 200 from each proxy's health check before admitting traffic.
-Engine nodes get the same serial local check. A failed step stops the roll.
+These gates also apply to existing services on site.yml reruns. Before
+changing a running engine, both plays require another ready engine. For
+single-engine inventories add a peer first (target the new VM with
+`--limit` after configuring database access), or schedule downtime and
+stop the singleton manually before running the play. A failed step stops the roll.
 Maintenance state is in memory and can differ across proxies after a failure.
 Inspect `journalctl -u papillon`, local readiness and the proxy logs. Fix the
 cause, rerun the upgrade with `--limit web1` (substitute the affected host),
@@ -126,7 +130,10 @@ id="$env-$(date -u +%Y%m%dT%H%M%SZ)"
 "${play[@]}" backup.yml -e "backup_id=$id"
 ```
 
-Wait for pg_verifybackup to pass. Encrypt and copy the whole named directory
+Wait for pg_verifybackup to pass. Keep the papillon_env marker beside
+the data/ directory. Restore refuses missing or mismatched markers, including
+legacy backups. Protect both against tampering. The marker prevents mistakes
+and is outside the database manifest. Encrypt and copy the whole named directory
 off the primary. Apply retention and rehearse restores. This captures the
 whole cluster and WAL for that backup, without continuous point-in-time
 recovery. Coordinate a matching bucket snapshot for [S3 documents](OPERATIONS.md#document-storage).
@@ -204,7 +211,7 @@ collections. It does not include a distribution mirror or controller runtime.
 | Hosts | Preinstall |
 | --- | --- |
 | App | ca-certificates, xmlsec1 and its OpenSSL backend |
-| Proxy | haproxy and, for a VIP, keepalived |
+| Proxy | haproxy and, for a VIP, keepalived and curl plus nftables on Debian |
 | Debian DB | postgresql-common with create_main_cluster disabled before postgresql-17, python3-psycopg, acl |
 | EL9 DB | postgresql17-server, postgresql17, python3-psycopg2, acl |
 | All EL9 | firewalld, python3-firewall, policycoreutils-python-utils, python3-libselinux, python3-libsemanage |
