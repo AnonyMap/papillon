@@ -65,11 +65,11 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 "postgres": c.query_one("show server_version", &[])?.get::<_, String>(0), "version": env!("CARGO_PKG_VERSION"), "smtp": !app.cfg.get("smtp.host").is_empty(),
             }))
         }
-        ("GET", ["users"]) => js(json!(c.query("select username,first_name,last_name,email,role,active,created_at,(select max(at) from pp_login l where lower(l.username)=lower(u.username) and ok),supervisor from pp_user u order by lower(username)", &[])?.iter().map(|x| json!({ "username": x.get::<_, String>(0), "firstName": x.get::<_, String>(1), "lastName": x.get::<_, String>(2), "email": x.get::<_, String>(3), "role": x.get::<_, String>(4), "active": x.get::<_, bool>(5), "lastLogin": x.get::<_, Option<Time>>(7), "supervisor": x.get::<_, Option<String>>(8) })).collect::<Vec<_>>())),
+        ("GET", ["users"]) => js(json!(c.query("select username,first_name,last_name,email,role,active,created_at,(select max(at) from pp_login l where lower(l.username)=lower(u.username) and ok),supervisor,department from pp_user u order by lower(username)", &[])?.iter().map(|x| json!({ "username": x.get::<_, String>(0), "firstName": x.get::<_, String>(1), "lastName": x.get::<_, String>(2), "email": x.get::<_, String>(3), "role": x.get::<_, String>(4), "active": x.get::<_, bool>(5), "lastLogin": x.get::<_, Option<Time>>(7), "supervisor": x.get::<_, Option<String>>(8), "department": x.get::<_, String>(9) })).collect::<Vec<_>>())),
         ("POST", ["users"]) => {
             let j = r.json()?;
             let s = |k: &str| j[k].as_str().unwrap_or("").trim().to_string();
-            let pw = add_user(&mut c, &s("username"), &s("firstName"), &s("lastName"), &s("email"), &s("role"), None)?;
+            let pw = create_user(&mut c, &s("username"), &s("firstName"), &s("lastName"), &s("email"), &s("role"), None, &s("department"))?;
             note("user-create", &s("username"));
             js(json!({ "password": pw }))
         }
@@ -82,13 +82,46 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 if c.query_opt("select 1 from pp_user where username=$1 and active", &[&parent])?.is_none() { bail!("Choose an active supervisor") }
                 if c.query_opt("with recursive chain as (select username,supervisor from pp_user where username=$1 union select u.username,u.supervisor from pp_user u join chain c on u.username=c.supervisor) select 1 from chain where username=$2", &[&parent, n])?.is_some() { bail!("That would create a loop in the organisation chart") }
             }
-            let k = c.execute("update pp_user set first_name=coalesce($2,first_name), last_name=coalesce($3,last_name), email=coalesce($4,email), role=coalesce($5,role), active=coalesce($6,active), supervisor=case when $7::text is null then supervisor else nullif($7,'') end where username=$1", &[n, &s("firstName"), &s("lastName"), &s("email"), &s("role"), &j["active"].as_bool(), &s("supervisor")])?;
+            let k = c.execute("update pp_user set first_name=coalesce($2,first_name), last_name=coalesce($3,last_name), email=coalesce($4,email), role=coalesce($5,role), active=coalesce($6,active), supervisor=case when $7::text is null then supervisor else nullif($7,'') end, department=coalesce($8,department) where username=$1", &[n, &s("firstName"), &s("lastName"), &s("email"), &s("role"), &j["active"].as_bool(), &s("supervisor"), &s("department")])?;
             if k == 0 { return deny(404, "No such person") }
             if j["active"] == false { c.execute("delete from pp_session where username=$1", &[n])?; }
             note("user-change", &format!("{n} {j}")); ok()
         }
         ("POST", ["users", n, "reset"]) => { let pw = reset(&mut c, n, None)?; note("password-reset", n); js(json!({ "password": pw })) }
-        ("GET", ["groups"]) => { let reg = app.store.fresh(&mut c)?; let m = c.query("select grp,member,is_group from pp_group_member order by 2", &[])?; js(json!(reg.of("group").iter().map(|g| json!({ "uuid": g.uuid, "name": g.name, "description": g.description, "members": m.iter().filter(|x| x.get::<_, String>(0) == g.uuid).map(|x| { let id: String = x.get(1); let is: bool = x.get(2); json!({ "id": id, "group": is, "label": if is { reg.get(&id).map(|o| o.name.clone()).unwrap_or(id.clone()) } else { id.clone() } }) }).collect::<Vec<_>>() })).collect::<Vec<_>>())) }
+        ("GET", ["groups"]) => {
+            let reg = app.store.fresh(&mut c)?;
+            let rules = c.query("select grp,rules from pp_group_rules", &[])?;
+            let members = c.query("select m.grp,m.member,m.is_group, a.member is not null, r.member is not null
+                from pp_members m left join pp_group_member a using(grp,member,is_group)
+                left join pp_rule_member r on not m.is_group and m.grp=r.grp and m.member=r.member order by 2", &[])?;
+            js(json!(reg.of("group").iter().map(|g| {
+                let rules = rules.iter().find(|x| x.get::<_, String>(0) == g.uuid).map_or(json!([]), |x| x.get::<_, J>(1));
+                let people = members.iter().filter(|x| x.get::<_, String>(0) == g.uuid).map(|x| {
+                    let id: String = x.get(1);
+                    let is: bool = x.get(2);
+                    json!({"id": id, "group": is, "direct": x.get::<_, bool>(3), "byRule": x.get::<_, bool>(4),
+                        "label": if is { reg.get(&id).map(|o| o.name.clone()).unwrap_or(id.clone()) } else { id.clone() }})
+                }).collect::<Vec<_>>();
+                json!({"uuid": g.uuid, "name": g.name, "description": g.description, "rules": rules, "members": people})
+            }).collect::<Vec<_>>()))
+        }
+        ("PUT", ["groups", g, "rules"]) => {
+            if app.store.fresh(&mut c)?.get(g).is_none_or(|o| o.kind != "group") { return deny(404, "No such group") }
+            let j = r.json()?;
+            let rules = j["rules"].as_array().context("Send a list of membership rules")?;
+            if rules.len() > 50 { bail!("Use at most 50 rules per group") }
+            let mut clean = vec![];
+            for rule in rules {
+                let field = rule["field"].as_str().unwrap_or("");
+                let value = rule["value"].as_str().unwrap_or("").trim();
+                if !matches!(field, "department" | "email" | "username" | "firstName" | "lastName" | "supervisor") { bail!("Choose a profile field") }
+                if value.is_empty() || value.len() > 500 { bail!("Enter a short non-empty profile value") }
+                clean.push(json!({"field": field, "value": value}));
+            }
+            c.execute("insert into pp_group_rules values ($1,$2) on conflict (grp) do update set rules=excluded.rules", &[g, &J::Array(clean)])?;
+            note("group-rules", g);
+            ok()
+        }
         ("POST", ["groups", g, "members"]) => {
             let j = r.json()?;
             let reg = app.store.fresh(&mut c)?;
@@ -200,11 +233,14 @@ pub fn nodes(c: &mut crate::db::Conn, app: &App) -> Result<Vec<J>> {
 }
 fn random() -> String { auth::token()[..16].to_string() }
 pub fn add_user(c: &mut crate::db::Conn, name: &str, first: &str, last: &str, email: &str, role: &str, pw: Option<&str>) -> Result<String> {
+    create_user(c, name, first, last, email, role, pw, "")
+}
+fn create_user(c: &mut crate::db::Conn, name: &str, first: &str, last: &str, email: &str, role: &str, pw: Option<&str>, department: &str) -> Result<String> {
     if name.is_empty() || name.len() > 100 || !name.chars().all(|c| c.is_alphanumeric() || "._-@+".contains(c)) { bail!("Usernames can have letters, numbers and . _ - @ +") }
     if !matches!(role, "user" | "designer" | "admin") { bail!("The role must be user, designer or admin") }
     if c.query_opt("select 1 from pp_user where lower(username)=lower($1)", &[&name])?.is_some() { bail!("{name} already exists") }
     let p = pw.map(Into::into).unwrap_or_else(random);
-    c.execute("insert into pp_user(username,password,first_name,last_name,email,role,must_change) values ($1,$2,$3,$4,$5,$6,$7)", &[&name, &auth::hash_password(&p)?, &first, &last, &email, &role, &pw.is_none()])?;
+    c.execute("insert into pp_user(username,password,first_name,last_name,email,role,must_change,department) values ($1,$2,$3,$4,$5,$6,$7,$8)", &[&name, &auth::hash_password(&p)?, &first, &last, &email, &role, &pw.is_none(), &department])?;
     let grp = if role == "user" { "SYSTEM_GROUP_ROLE_APPLICATION_USERS" } else { "SYSTEM_GROUP_ROLE_DESIGNERS" };
     c.execute("insert into pp_group_member values ($1,$2,false) on conflict do nothing", &[&grp, &name])?;
     store::audit(&mut **c, "system", "user-create", name, role)?;

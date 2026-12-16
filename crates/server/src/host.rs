@@ -255,7 +255,7 @@ impl<'a> PHost<'a> {
         match self.email(&Value::list(to.to_vec()), &Value::text(subject), &Value::text(body), false) { Err(e) if e.to_string().contains("no recipients") => Ok(()), r => r }
     }
     fn email_of(&self, u: &str) -> Option<String> { self.c.borrow_mut().query_opt("select email from pp_user where lower(username)=lower($1) and active and email <> ''", &[&u]).ok()?.map(|r| r.get(0)) }
-    pub fn members(&self, g: &str) -> R<Vec<String>> { Ok(self.c.borrow_mut().query("with recursive s(id) as (select $1::text union select m.member from pp_group_member m join s on m.grp=s.id where m.is_group) select distinct m.member from pp_group_member m join s on m.grp=s.id where not m.is_group order by 1", &[&g]).map_err(records::db)?.iter().map(|r| r.get(0)).collect()) }
+    pub fn members(&self, g: &str) -> R<Vec<String>> { Ok(self.c.borrow_mut().query("with recursive s(id) as (select $1::text union select m.member from pp_members m join s on m.grp=s.id where m.is_group) select distinct m.member from pp_members m join s on m.grp=s.id where not m.is_group order by 1", &[&g]).map_err(records::db)?.iter().map(|r| r.get(0)).collect()) }
     fn group_edit(&self, g: &Value, who: &Value) -> R<()> {
         let id = if let Value::Obj(o) = g { o.id.clone() } else { g.to_text() };
         let o = self.reg.get(&id).filter(|o| o.kind == "group").ok_or_else(|| ExprError::new("That group isn't here"))?;
@@ -414,10 +414,10 @@ impl Host for PHost<'_> {
         let id = |v: &Value| if let Value::Obj(o) = v { o.id.clone() } else { v.to_text() };
         Some(match name {
             "user" => {
-                let r = match self.c.borrow_mut().query_opt("select username,first_name,last_name,email,active from pp_user where lower(username)=lower($1)", &[&id(&g(0))]) { Ok(r) => r, Err(e) => return Some(Err(records::db(e))) };
+                let r = match self.c.borrow_mut().query_opt("select username,first_name,last_name,email,active,department from pp_user where lower(username)=lower($1)", &[&id(&g(0))]) { Ok(r) => r, Err(e) => return Some(Err(records::db(e))) };
                 let Some(r) = r else { return Some(Ok(Value::Null)) };
                 let s = |i: usize| r.get::<_, String>(i);
-                Ok(match g(1).to_text().to_lowercase().as_str() { "firstname" => Value::text(s(1)), "lastname" => Value::text(s(2)), "email" => Value::text(s(3)), "username" | "" => Value::text(s(0)), "status" => Value::Int(r.get::<_, bool>(4) as i64), _ => Value::Null })
+                Ok(match g(1).to_text().to_lowercase().as_str() { "firstname" => Value::text(s(1)), "lastname" => Value::text(s(2)), "email" => Value::text(s(3)), "department" => Value::text(s(5)), "username" | "" => Value::text(s(0)), "status" => Value::Int(r.get::<_, bool>(4) as i64), _ => Value::Null })
             }
             "group" => Ok(self.reg.get(&id(&g(0))).map_or(Value::Null, |o| Value::text(if g(1).to_text().eq_ignore_ascii_case("description") { &o.description } else { &o.name }))),
             "isusermemberofgroup" | "a!isusermemberofgroup" => (|| {

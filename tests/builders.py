@@ -17,6 +17,22 @@ def preview(g, expression):
     return g.locator(".builder-preview")
 
 
+def membership(g, url):
+    g.goto(url + "/suite/admin/groups")
+    group = g.get_by_role("row").filter(has=g.get_by_text("EQ Approvers", exact=True))
+    group.get_by_role("button", name="Rules (0)").click()
+    g.get_by_role("button", name="Add rule").click()
+    g.get_by_label("Profile field").select_option("username")
+    g.get_by_label("Equals").fill("ana")
+    g.get_by_role("dialog").get_by_role("button", name="Save").click()
+    expect(group).to_contain_text("ana (rule)")
+    group.get_by_role("button", name="Rules (1)").click()
+    g.get_by_role("dialog").get_by_role("button", name="Remove").click()
+    g.get_by_role("dialog").get_by_role("button", name="Save").click()
+    expect(group).not_to_contain_text("ana (rule)")
+    expect(group).to_contain_text("ben")
+
+
 def charts(g, url):
     g.goto(url + "/suite/admin/users")
     change = g.get_by_role("row").filter(has_text="ana").get_by_role("button", name="Change", exact=True)

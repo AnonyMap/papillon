@@ -539,6 +539,25 @@ def main():
     check("who then can't sign in", next(u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "zoe")["active"] is False)
     eq("it can't deactivate whoever runs it", started(off, {"who": {"expr": 'touser("admin")'}})["status"], "paused")
 
+    section("Group membership rules")
+    users_url = "/suite/api/admin/users"
+    groups_url = "/suite/api/admin/groups"
+    medics = groups_url + "/" + r["uuid"]
+    def rule(field, value): return adm("PUT", medics + "/rules", {"rules": [{"field": field, "value": value}]})[0]
+    def roster(): return next(g for g in adm("GET", groups_url, node=b)[1] if g["name"] == "Night Shift Medics")["members"]
+    eq("unknown fields are refused", rule("unknown", "sales"), 400)
+    eq("a department rule", rule("department", " Sales "), 200)
+    eq("create a matching person", adm("POST", users_url, dict(username="kelly", department="sales", role="user"))[0], 200)
+    eq("joins automatically", [(x["id"], x["byRule"]) for x in roster()], [("kelly", True)])
+    eq("edit the profile", adm("PUT", users_url + "/kelly", {"department": "Delivery"})[0], 200)
+    eq("no longer a match", roster(), [])
+    eq("edit the rule", rule("department", "delivery"), 200)
+    eq("matches again", [x["id"] for x in roster()], ["kelly"])
+    eq("also add by hand", adm("POST", medics + "/members", {"id": "kelly"})[0], 200)
+    eq("one person with both sources", [(x["direct"], x["byRule"]) for x in roster()], [(True, True)])
+    eq("clear rules", adm("PUT", medics + "/rules", {"rules": []})[0], 200)
+    eq("the direct assignment survives", [(x["id"], x["byRule"]) for x in roster()], [("kelly", False)])
+
     section("Feeds and News")
     c, r = adm("POST", S + "objects", {"kind": "tempoFeed", "name": "Request News", "app": app}); check("a feed is made", c == 200, r); fd = r.get("uuid")
     c, staff = adm("POST", S + "objects", {"kind": "group", "name": "News Readers"}); assert c == 200, staff

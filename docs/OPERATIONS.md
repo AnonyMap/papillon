@@ -77,6 +77,8 @@ Papillon keeps its own passwords, and can also use identity providers. [SSO.md](
 
 For each provider you choose how claims or attributes map to usernames, names and email, whether to create accounts the first time someone signs in, and which groups it keeps in step with what it says about each person. Groups match by name. Groups it doesn't manage are never changed.
 
+**Membership rules.** Set Department under Users, then open Groups and choose Rules. An active person joins when any rule matches their profile exactly, ignoring case and outer spaces. Enter a username for Supervisor. Rules apply to existing and new accounts, including nested group access, on the next request. They stay in this environment. Removing a rule leaves direct assignments intact. A rule on an authentication group also changes who must use that provider.
+
 **Authentication groups.** Members of a provider's authentication group can only sign in through that provider. Without one, a provider vouches for anyone whose username matches, including administrators. Set one for each provider, and keep one administrator outside them all. That administrator can always sign in with a password at `/suite/?signin=native`, even with `login.passwords=false`.
 
 The rules for Papillon's own passwords are settings: `password.min-length`, `login.max-failures`, `login.lockout-minutes`, `session.idle-minutes` (and `session.admin-idle-minutes`) and `session.hours`. Directories and providers apply their own password rules. `tests/sso.py` runs all of this against Keycloak and OpenLDAP.

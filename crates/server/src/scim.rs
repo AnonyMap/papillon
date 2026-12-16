@@ -264,7 +264,7 @@ fn user(c: &mut Conn, name: &str, base: &str) -> R<Option<J>> {
     let Some(r) = c.query_opt("select username,first_name,last_name,email,active,created_at from pp_user where lower(username)=lower($1)", &[&name])? else { return Ok(None) };
     let (u, f, l, e, a): (String, String, String, String, bool) = (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4));
     let at: chrono::DateTime<chrono::Utc> = r.get(5);
-    let gs: Vec<J> = c.query("select m.grp, o.name from pp_group_member m join pp_object o on o.uuid=m.grp and not o.deleted where lower(m.member)=lower($1) and not m.is_group order by o.name", &[&u])?.iter()
+    let gs: Vec<J> = c.query("select m.grp, o.name from pp_members m join pp_object o on o.uuid=m.grp and not o.deleted where lower(m.member)=lower($1) and not m.is_group order by o.name", &[&u])?.iter()
         .map(|g| json!({ "value": g.get::<_, String>(0), "display": g.get::<_, String>(1), "$ref": format!("{base}/Groups/{}", g.get::<_, String>(0)) })).collect();
     Ok(Some(json!({ "schemas": [USER], "id": u, "userName": u, "name": { "givenName": f, "familyName": l, "formatted": format!("{f} {l}").trim() }, "displayName": format!("{f} {l}").trim(),
         "emails": if e.is_empty() { json!([]) } else { json!([{ "value": e, "type": "work", "primary": true }]) }, "active": a, "groups": gs,
@@ -278,7 +278,7 @@ fn find_group(c: &mut Conn, id: &str) -> R<(String, String)> { groups(c)?.into_i
 fn group(c: &mut Conn, u: &str, n: &str, base: &str, with_members: bool) -> R<J> {
     let mut j = json!({ "schemas": [GROUP], "id": u, "displayName": n, "meta": { "resourceType": "Group", "location": format!("{base}/Groups/{u}") } });
     if with_members {
-        j["members"] = c.query("select member from pp_group_member where grp=$1 and not is_group order by member", &[&u])?.iter().map(|r| { let m: String = r.get(0); json!({ "value": m, "display": m, "$ref": format!("{base}/Users/{m}") }) }).collect();
+        j["members"] = c.query("select member from pp_members where grp=$1 and not is_group order by member", &[&u])?.iter().map(|r| { let m: String = r.get(0); json!({ "value": m, "display": m, "$ref": format!("{base}/Users/{m}") }) }).collect();
     }
     Ok(j)
 }
