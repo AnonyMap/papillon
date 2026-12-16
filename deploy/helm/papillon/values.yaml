@@ -38,7 +38,7 @@ engine:
     limits: { cpu: "1", memory: 1Gi }
 spread: ScheduleAnyway
 serverURL: "" # defaults to https://<ingress.host>
-# auto: trusted when the chart's ingress is on, since only it can reach the pods. Without it,
+# auto: trust the configured ingress or mesh. Restrict access to the web port. Without proxy trust,
 # every client shares the ingress's address and failed sign-ins lock everyone out
 trustedProxy: auto
 # How many of your proxies add to X-Forwarded-For: 1 for the ingress or gateway alone, 2 with an
@@ -69,3 +69,15 @@ networkPolicy:
   databasePeer: {} # NetworkPolicyPeer, e.g. {ipBlock: {cidr: 192.0.2.10/32}}
   # Omit to leave outbound traffic to site policy. [] denies all egress.
   # egress: []
+prometheusRule:
+  enabled: false
+  labels: {}
+  ingressNginx: false # requires controller metrics by host and status
+grafanaDashboard:
+  enabled: false
+  labels: { grafana_dashboard: "1" }
+backup:
+  enabled: false
+  existingClaim: ""
+  schedule: "15 2 * * *"
+  suspend: false

@@ -42,6 +42,11 @@ spec:
             principals: [{{ printf "%s/ns/%s/sa/%s" $mesh.trustDomain $mesh.gatewayNamespace $mesh.gatewayServiceAccount | quote }}]
       to:
         - operation: { ports: ["8080"], paths: ["/suite", "/suite/*"] }
+    - from:
+        - source:
+            principals: [{{ printf "%s/ns/%s/sa/%s-ready" $mesh.trustDomain $.Release.Namespace $.Release.Name | quote }}]
+      to:
+        - operation: { ports: ["8080"], methods: ["GET"], paths: ["/health/ready"] }
     {{- end }}
     {{- if $.Values.serviceMonitor.enabled }}
     - from:

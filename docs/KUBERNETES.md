@@ -129,6 +129,22 @@ Check for at least three ready web pods and two ready engines. Repeat with
 the matching namespace, environment file and site overrides for dev and test.
 Use a separate approval step for production.
 
+## Day-2 runbook
+
+Use the site values and install command above. For GitOps, change the
+reconciled values. Check both rollouts and run `helm test papillon -n "$ns"`
+after changes.
+
+| Task | Procedure |
+|---|---|
+| Scale | Check [connection capacity](#scaling-and-database-capacity). Change `web.replicas` (HPA floor), `web.autoscaling.maxReplicas` or `engine.replicas`. Watch ready endpoints and job backlog. |
+| Encryption key | Keep `secret-key` stable across nodes and restores. There is no built-in re-encryption command. If lost, recover the original key from escrow. Replacing the Secret alone breaks stored credentials. |
+| OIDC signing key | Register the new public key alongside the old one at the IdP. Put its private PEM in a new Secret under `oidc-client-secret`, change `oidcPrivateKeySecret` and roll both roles. Startup writes the configured provider to the database. Verify a fresh sign-in before retiring the old key. If overlap is impossible, schedule downtime. |
+| Renew TLS | Renew at the Gateway or through the issuer for `ingress.tlsSecret`. Check the certificate and chain served for the public hostname. For CA rotation, distribute overlapping trust first and restart clients before removing old roots. |
+| Drain a node | Confirm spare capacity, healthy replicas and disruption budgets. Cordon and drain one node at a time. Review disposable volumes before allowing emptyDir deletion. Stop if evictions block. Verify replacement pods and jobs before uncordoning. |
+| CNPG failover | Watch `kubectl -n "$ns" get cluster.postgresql.cnpg.io papillon-db -w`. Confirm the new primary backs `papillon-db-rw`, accepts writes and processes queued work. Check for lost writes after asynchronous promotion. Keep clients on the writer Service. |
+| Restore | Follow [offline recovery](#scheduled-backup-and-one-shot-restore). Verify the application, document reads and sign-in before reopening traffic. |
+
 ## Scaling and database capacity
 
 Enabling the HPA on an existing release can briefly reset web to one
@@ -324,7 +340,7 @@ istio:
 The VirtualService replaces Ingress and routes only /suite and its subpaths.
 Automatic proxy trust includes this gateway. NetworkPolicy allows its
 namespace. STRICT mTLS and AuthorizationPolicy require the gateway principal
-on web and leave engine closed. With ServiceMonitor enabled, Prometheus
+on web for `/suite` and leave engine closed. With ServiceMonitor enabled, Prometheus
 in the monitoring namespace can also GET /metrics on both roles, but only
 from inside the mesh: STRICT mTLS resets a Prometheus without a sidecar.
 When any egress rule is on, the chart also allows the sidecars to reach
@@ -377,3 +393,79 @@ Keep manually installed releases separate.
 4. To revert a compatible image, revert the environment pin in Git. For
    database changes, follow the backup and rollback procedure above and
    suspend reconciliation during recovery.
+
+## Alerts and dashboard
+
+Enable `serviceMonitor.enabled` and `prometheusRule.enabled` with the
+Prometheus Operator. Match both label maps to its selectors. Verify targets
+carry `namespace` and `service=<release>-metrics`. The rules watch missing
+scrapes, down nodes, paused processes and busy connections against each
+pod's configured pool size. A saturated pool can itself block a scrape.
+
+Papillon counts requests without status codes and terminates no ingress TLS.
+For an existing ingress-nginx installation set `prometheusRule.ingressNginx`
+only after checking that Prometheus sees controller request counts by host
+and status and certificate expiry by host. Use a dedicated hostname. Missing
+edge series give no 5xx, 503 or two-week expiry warning.
+
+Enable `grafanaDashboard.enabled` once per Grafana instance (fixed dashboard
+UID). Point the sidecar at this namespace and match its selector with
+`grafanaDashboard.labels` (default `grafana_dashboard: "1"`). Select the
+Prometheus data source and a distinct scrape job per environment.
+
+## Scheduled backup and one-shot restore
+
+Provision a private, encrypted PVC in the release namespace. Set
+`backup.enabled=true`, `backup.existingClaim=archives` and optionally
+`backup.schedule` (default 02:15 in the controller's time zone). Use a release
+name up to 45 characters. Allow UID 10001 to write and reserve temporary
+disk for a database dump. Check the image has tar and matching PostgreSQL
+clients. The Job uses the chart's database settings and engine resources.
+With a file-based DB password, review all extra mounts inherited by the Job.
+Check mesh injection allows batch pods to exit.
+
+Watch Job failures and free space. History limits prune Jobs only. Have a
+separate uploader copy completed `*.tar` files to encrypted, versioned object
+storage with independent credentials and retention. Verify checksums and a
+restore before pruning local copies. Ignore `.partial` files. Save Secrets,
+site values and external document storage separately.
+
+For recovery block traffic and outbound delivery, pause reconciliation,
+suspend the CronJob (`backup.suspend=true`), disable the HPA and set both
+replica counts to zero. Wait for all pods and active Jobs to finish and
+heartbeats to expire (30 seconds). Confirm the target writer and recovery
+point. Stage the trusted archive on the PVC. For release `papillon`:
+
+```sh
+kubectl -n "$ns" get cronjob papillon-backup -o json |
+  jq -e --arg archive "${archive:?set the archive basename}" -f deploy/helm/restore.jq >restore.json
+# Inspect the Job, database and archive before replacing data.
+kubectl -n "$ns" create -f restore.json
+kubectl -n "$ns" wait --for=condition=complete job/papillon-restore --timeout=30m
+kubectl -n "$ns" logs job/papillon-restore
+```
+
+On failure keep writers stopped and inspect the logs. On success restore
+matching secrets and documents, redeploy and verify as above. Resume
+schedules and reconciliation. Delete the completed Job before reusing its name.
+Rehearse with `CLUSTER=papillon-restore tests/kubernetes-envs.sh restore`
+(jq and a default StorageClass required). It deletes the disposable production
+promotion key after backup and uses it again after recovery.
+
+## Test a chart upgrade
+
+Run `CLUSTER=papillon-upgrade tests/kubernetes-envs.sh upgrade` on a
+disposable kind cluster. It installs production from a detached worktree
+of `main^` (override with `CHART_BASE`, e.g. `origin/main^` in CI), including
+that revision's production values. The two images still use the same source.
+After promotions, authenticated requests run continuously through the Service
+during the upgrade to the checkout. Any timeout, wrong body or non-200 fails
+the test. The script removes the worktree on exit.
+
+Run `helm test papillon -n "$ns"` after installation or upgrade. The hook
+runs `papillon health --url` against the Service, which checks
+`/health/ready`. It requires DNS and Service access. The web policy admits
+same-namespace pods labelled `papillon-ready=<release>` on port 8080.
+Restrict pod creation and labelling to trusted operators in this namespace.
+Istio limits the hook identity to GET on the readiness path. Use mesh
+injection that permits short-lived pods to start and exit.

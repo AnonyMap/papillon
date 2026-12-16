@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Dedicated disposable kind cluster. Deletes and recreates its three test namespaces.
-# tests/kubernetes-envs.sh [cnpg|delete]
+# tests/kubernetes-envs.sh [cnpg|restore|upgrade|delete]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 E=${CONTAINER_ENGINE:-$(command -v podman || command -v docker)}
@@ -11,8 +11,8 @@ k() { kubectl --context "$context" "$@"; }
 if [[ ${1:-} == delete ]]; then kind delete cluster --name "$CLUSTER"; exit; fi
 case ${1:-} in
   cnpg) cnpg=true ;;
-  "") cnpg=false ;;
-  *) echo "usage: $0 [cnpg|delete]" >&2; exit 2 ;;
+  ""|restore|upgrade) cnpg=false ;;
+  *) echo "usage: $0 [cnpg|restore|upgrade|delete]" >&2; exit 2 ;;
 esac
 mkdir -p target
 work=$(mktemp -d target/kind-envs.XXXXXXXX)
@@ -22,6 +22,7 @@ cleanup() {
   if [[ -n ${traffic_started:-} ]]; then
     k -n papillon-dev delete pod traffic --ignore-not-found --wait=false >/dev/null 2>&1 || true
   fi
+  if [[ -f $work/previous/.git ]]; then git worktree remove "$work/previous"; fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -30,6 +31,11 @@ until_ok() {
   echo "Timed out waiting for $1" >&2
   return 1
 }
+if [[ ${1:-} == upgrade ]]; then
+  base=${CHART_BASE:-main^}
+  git worktree add --detach "$work/previous" "$base"
+  test -f "$work/previous/deploy/helm/papillon/Chart.yaml"
+fi
 clusters=$(kind get clusters)
 if grep -Fxq "$CLUSTER" <<<"$clusters"; then
   kind get kubeconfig --name "$CLUSTER" >"$KUBECONFIG"
@@ -64,11 +70,18 @@ build "$next"
 
 # Local kind images have tags only. Exercise prod sizing under the test image policy.
 # No ingress controller, metrics server, zone labels or managed DB on this cluster.
+backup_values=()
 release() {
-  helm upgrade --install papillon deploy/helm/papillon --kube-context "$context" \
-    -n "papillon-$1" -f "deploy/helm/environments/$1.yaml" --wait --timeout 6m \
-    --set environment=test --set image.repository="$repo",image.pullPolicy=Never --set-string image.tag="$2" \
-    "${db_values[@]}" --set database.pool=8 \
+  local root=${3:-.}
+  local options=()
+  # Before environment-specific image policies the chart had no environment key.
+  if grep -q '^environment:' "$root/deploy/helm/papillon/values.yaml"; then
+    options=(--set environment=test)
+  fi
+  helm upgrade --install papillon "$root/deploy/helm/papillon" --kube-context "$context" \
+    -n "papillon-$1" -f "$root/deploy/helm/environments/$1.yaml" --wait --timeout 6m \
+    "${options[@]}" --set image.repository="$repo",image.pullPolicy=Never --set-string image.tag="$2" \
+    "${db_values[@]}" "${backup_values[@]}" --set database.pool=8 \
     --set ingress.enabled=false,spread=ScheduleAnyway,web.autoscaling.enabled=false \
     --set serverURL="http://papillon.papillon-$1.svc",networkPolicy.ingressNamespace=papillon-dev
 }
@@ -110,7 +123,22 @@ YAML
   k -n "$ns" create secret generic papillon --from-literal=db-password=disposable-kind-db \
     --from-literal=secret-key="$(head -c32 /dev/urandom | base64)" \
     --from-literal=admin-password="$(head -c24 /dev/urandom | base64)"
-  release "$env" "$version"
+  if [[ ${1:-} == restore && $env == prod ]]; then
+    k -n "$ns" apply -f - <<'YAML'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: archives }
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 1Gi } }
+YAML
+    backup_values=(--set "backup.enabled=true,backup.existingClaim=archives,backup.suspend=true")
+  fi
+  if [[ ${1:-} == upgrade && $env == prod ]]; then
+    release "$env" "$version" "$work/previous"
+  else
+    release "$env" "$version"
+  fi
   keys[$env]=$(k -n "$ns" exec deploy/papillon-web -- papillon key add promotion --user admin --days 1)
 done
 
@@ -207,7 +235,8 @@ until_ok progress 5
 read -r before _ < <(traffic cat /tmp/count)
 release prod "$next"
 until_ok healthy "$next"
-until_ok progress "$before"
+until_ok progress "$((before+5))"
+helm test papillon --kube-context "$context" -n papillon-prod --timeout 2m
 read -r before _ < <(traffic cat /tmp/count)
 victims=()
 for role in web engine; do
@@ -251,3 +280,29 @@ progress "$before"
 echo "Production requests and failures: $(traffic cat /tmp/count)"
 compare_equal test prod
 echo "Both promotions, upgrade and pod replacements passed."
+
+if [[ ${1:-} == restore ]]; then
+  # An authenticated comparison needs the production key. Prove it disappears
+  # before recovery and works again after restoring onto the stopped database.
+  key_count() { sql "select count(*) from pp_api_key where name='promotion'"; }
+  [[ $(key_count) == 1 ]]
+  prod create job snapshot --from=cronjob/papillon-backup
+  prod wait --for=condition=complete job/snapshot --timeout=180s
+  archive=$(prod logs job/snapshot | sed -n 's|^Archive: /backups/||p')
+  prod get cronjob papillon-backup -o json | jq -e --arg archive "$archive" -f deploy/helm/restore.jq >"$work/restore.json"
+  prod scale deploy/papillon-web deploy/papillon-engine --replicas=0
+  prod wait --for=delete pod -l app.kubernetes.io/instance=papillon --timeout=120s
+  quiet() { [[ $(sql "select count(*) from pp_node where seen_at > now() - interval '30 seconds'") == 0 ]]; }
+  until_ok quiet
+  sql "delete from pp_api_key where name='promotion'"
+  [[ $(key_count) == 0 ]]
+  prod create -f "$work/restore.json"
+  prod wait --for=condition=complete job/papillon-restore --timeout=180s
+  [[ $(key_count) == 1 ]]
+  prod scale deploy/papillon-web --replicas=3
+  prod scale deploy/papillon-engine --replicas=2
+  for role in web engine; do prod rollout status "deploy/papillon-$role" --timeout=300s; done
+  until_ok healthy "$next"
+  compare_equal test prod
+  echo "Recovered the deleted production API key and verified the application."
+fi

@@ -1,0 +1,43 @@
+{{- if .Values.istio.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-ready
+automountServiceAccountToken: false
+---
+{{- end }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-ready
+  labels: { papillon-ready: {{ .Release.Name | quote }} }
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 60
+  automountServiceAccountToken: false
+  {{- if .Values.istio.enabled }}
+  serviceAccountName: {{ .Release.Name }}-ready
+  {{- end }}
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets: {{ toJson . }}
+  {{- end }}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    seccompProfile: { type: RuntimeDefault }
+  containers:
+    - name: ready
+      image: {{ include "papillon.image" . | quote }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      command: ["papillon", "health", "--url", "http://{{ .Release.Name }}.{{ .Release.Namespace }}.svc"]
+      resources:
+        requests: { cpu: 10m, memory: 32Mi }
+        limits: { cpu: 250m, memory: 128Mi }
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: { drop: [ALL] }

@@ -1,0 +1,89 @@
+{{- if .Values.backup.enabled }}
+{{- if gt (len .Release.Name) 45 }}{{ fail "backup requires a release name of at most 45 characters" }}{{ end }}
+{{- $db := .Values.database }}
+{{- $file := false }}
+{{- range .Values.extraEnv }}
+  {{- if eq .name "PAPILLON_DB_PASSWORD_FILE" }}{{ $file = true }}{{ end }}
+{{- end }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ .Release.Name }}-backup
+spec:
+  schedule: {{ required "set backup.schedule" .Values.backup.schedule | quote }}
+  suspend: {{ .Values.backup.suspend }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        metadata:
+          labels: { papillon-backup: {{ .Release.Name | quote }}, role: backup }
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile: { type: RuntimeDefault }
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets: {{ toJson . }}
+          {{- end }}
+          containers:
+            - name: backup
+              image: {{ include "papillon.image" . | quote }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              command: ["/bin/sh", "-ec"]
+              args:
+                - |
+                  file="/backups/papillon-$(date -u +%Y%m%d-%H%M%S)-$HOSTNAME.tar"
+                  papillon backup "$file.partial"
+                  mv "$file.partial" "$file"
+                  echo "Archive: $file"
+              env:
+                {{- include "papillon.db" . | nindent 16 }}
+                {{- if not $file }}
+                - name: PAPILLON_DB_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ default .Values.existingSecret $db.passwordSecret | quote }}
+                      key: {{ ternary "password" "db-password" (not (empty $db.passwordSecret)) }}
+                {{- end }}
+                {{- range .Values.extraEnv }}
+                {{- if hasPrefix "PAPILLON_DB_" .name }}
+                - {{ toJson . }}
+                {{- end }}
+                {{- end }}
+              resources: {{ .Values.engine.resources | toJson }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: [ALL] }
+              volumeMounts:
+                - { name: archives, mountPath: /backups }
+                - { name: tmp, mountPath: /tmp }
+                {{- if or $db.caConfigMap $db.caSecret }}
+                - { name: db-ca, mountPath: /etc/papillon/db, readOnly: true }
+                {{- end }}
+                {{- if $file }}
+                {{- with .Values.extraVolumeMounts }}
+                {{- toYaml . | nindent 16 }}
+                {{- end }}
+                {{- end }}
+          volumes:
+            - name: archives
+              persistentVolumeClaim:
+                claimName: {{ required "set backup.existingClaim" .Values.backup.existingClaim | quote }}
+            - { name: tmp, emptyDir: {} }
+            {{- include "papillon.dbVolumes" . | nindent 12 }}
+            {{- if $file }}
+            {{- with .Values.extraVolumes }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+            {{- end }}
+{{- end }}
