@@ -65,7 +65,7 @@ pub fn read(bytes: &[u8]) -> Result<Package> {
     for i in 0..z.len() {
         let f = z.by_index(i)?;
         if f.is_dir() { continue }
-        let name = package_path(&f.name().replace('\\', "/"))?;
+        let name = package_path(&f.name()?.replace('\\', "/"))?;
         if all.contains_key(&name) { bail!("Duplicate package path after normalization") }
         let limit = if object_path(&name) { MAX_OBJECT } else { MAX_FILE };
         let budget = limit.min(MAX_TOTAL - total);

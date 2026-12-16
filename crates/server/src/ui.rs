@@ -167,7 +167,8 @@ pub fn export(h: &PHost, id: &str, screen_id: Option<String>) -> Result<crate::h
     let ctx = if let Some(key) = screen_id {
         let r = h.c.borrow_mut().query_opt("select source,state from pp_ui where id=$1 and username=$2 and expires>now()", &[&key, &h.user.username])?.context("Reload this list")?;
         let src: J = r.get(0);
-        let ctx = Ctx::with_state(h, UiState::from_json(&r.get(1)));
+        let mut ctx = Ctx::with_state(h, UiState::from_json(&r.get(1)));
+        ctx.page_width = src["pageWidth"].as_u64();
         if src["kind"] != "page" || record_meta(h, &ctx, &src, &screen(h, &ctx, &src)?.env)?["type"] != id {
             bail!("Reload this list")
         }
@@ -472,6 +473,7 @@ pub fn open(h: &PHost, src: &J) -> Result<J> {
 }
 fn open_screen(h: &PHost, src: &J) -> Result<J> {
     let mut ctx = Ctx::new(h);
+    ctx.page_width = src["pageWidth"].as_u64();
     let scr = screen(h, &ctx, src)?;
     let task_host = scr.task.as_ref().map(|t| proc::with_types(h, &t.types)).transpose()?;
     let h = task_host.as_ref().unwrap_or(h);
@@ -482,7 +484,7 @@ fn open_screen(h: &PHost, src: &J) -> Result<J> {
     if let Some(task) = &scr.task { src["#taskVersion"] = json!(task.version); }
     let hours: i32 = h.app.cfg.effective(&mut h.c.borrow_mut(), "cleanup.screen-hours")?.parse()?;
     h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + make_interval(hours => $5))", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json(), &hours])?;
-    Ok(json!({ "screen": id, "zone": h.user.zone, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"shared":t.shared, "reassign":t.can_reassign(&h.user), "return":t.can_return})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src) }))
+    Ok(json!({ "screen": id, "responsive": ctx.responsive.get(), "zone": h.user.zone, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"shared":t.shared, "reassign":t.can_reassign(&h.user), "return":t.can_return})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src) }))
 }
 /// Current variables of an interface being designed, leaving out those inside rules it calls.
 fn vars(h: &PHost, ctx: &Ctx, src: &J) -> J {
@@ -517,14 +519,19 @@ fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> Result<J> {
 pub fn event(h: &PHost, ev: &J) -> Result<J> {
     let id = s(ev, "screen");
     let r = h.c.borrow_mut().query_opt("select source,state from pp_ui where id=$1 and username=$2 and expires > now() for update", &[&id, &h.user.username])?.context("This screen has expired. Reload the page")?;
-    let (src, st): (J, J) = (r.get(0), r.get(1));
+    let (mut src, st): (J, J) = (r.get(0), r.get(1));
     if src["kind"] == "portal" && h.portal_screen.borrow().as_deref() != Some(id) { return crate::http::deny(403, "Open the portal to use this form") }
     // The row lock orders writes; the revision also catches edits based on an older render.
     let revision = st["#revision"].as_u64().unwrap_or(0);
     if ev.get("revision").map_or(Some(0), J::as_u64) != Some(revision) {
         return crate::http::deny(409, "This screen changed. Reload before continuing")
     }
+    // A width change is a queued refresh. Save the new width and revision
+    // together so later events are validated against the same component tree.
+    let resize = ev["refresh"] == true && ev["pageWidth"].as_u64().is_some_and(|w| w > 0 && Some(w) != src["pageWidth"].as_u64());
+    if resize { src["pageWidth"] = ev["pageWidth"].clone() }
     let mut ctx = Ctx::with_state(h, UiState::from_json(&st));
+    ctx.page_width = src["pageWidth"].as_u64();
     let scr = screen(h, &ctx, &src)?;
     let task_host = scr.task.as_ref().map(|t| proc::with_types(h, &t.types)).transpose()?;
     let h = task_host.as_ref().unwrap_or(h);
@@ -534,13 +541,18 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     }
     let (tree, ui) = show(h, &ctx, &scr)?;
     if ev["refresh"] == true {
-        return Ok(json!({"ui": ui, "revision": revision, "record": record_meta(h, &ctx, &src, &scr.env)?}))
+        if resize {
+            let mut state = ctx.ui.borrow().to_json();
+            state["#revision"] = json!(revision + 1);
+            h.c.borrow_mut().execute("update pp_ui set source=$2,state=$3 where id=$1", &[&id, &src, &state])?;
+        }
+        return Ok(json!({"ui": ui, "responsive": ctx.responsive.get(), "revision": revision + u64::from(resize), "record": record_meta(h, &ctx, &src, &scr.env)?}))
     }
     let c = find(&tree, s(ev, "id")).context("That control is no longer on the screen")?;
     if on(&c, "disabled") || on(&c, "readOnly") { bail!("This control can't be changed") }
     if matches!(kind(&c).as_str(), "startProcessLink" | "recordActionItem") {
         if src["kind"] == "portal" { bail!("Process links require sign-in") }
-        let start = if kind(&c) == "startProcessLink" {
+        let mut start = if kind(&c) == "startProcessLink" {
             let model = c.field("processModel").context("Choose a process model")?.to_text();
             json!({"kind": "start", "model": model, "#parameters": c.field("processParameters").map(Value::to_json)})
         } else {
@@ -550,6 +562,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
             let a = crate::store::list(&record.data["actions"], "uuid", uuid).context("Unknown record action")?;
             json!({"kind": "start", "recordType": rt, "action": uuid, "model": a["target"], "id": c.field("identifier").map(Value::to_json)})
         };
+        start["pageWidth"] = src["pageWidth"].clone();
         return Ok(json!({"start": open_screen(h, &start)?}))
     }
     let mut submit = false;
@@ -600,6 +613,6 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     state["#revision"] = json!(revision + 1);
     h.c.borrow_mut().execute("update pp_ui set state=$2 where id=$1", &[&id, &state])?;
     let record = if src["kind"] == "record" { record_meta(h, &ctx, &src, &scr.env)? } else { J::Null };
-    Ok(json!({ "ui": j, "revision": revision + 1, "title": scr.title, "vars": vars(h, &ctx, &src), "record": record }))
+    Ok(json!({ "ui": j, "responsive": ctx.responsive.get(), "revision": revision + 1, "title": scr.title, "vars": vars(h, &ctx, &src), "record": record }))
 }
 impl crate::store::Registry { pub fn named_site(&self, url: &str) -> Option<crate::store::Obj> { self.of("site").into_iter().find(|o| o.data["urlStub"] == url) } }

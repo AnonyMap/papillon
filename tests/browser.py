@@ -118,6 +118,23 @@ with sync_playwright() as p:
     expect(ben.get_by_role("heading", name="Home")).to_be_visible(); ana.reload(); expect(ana.get_by_text("Good idea")).to_be_visible(); done("the approver's decision reaches the requester")
 
     ana.get_by_role("link", name="Requests", exact=True).click()
+    status = ana.get_by_role("combobox", name="Status")
+    rejected = ana.get_by_role("row").filter(has_text="Standing desks")
+    approved = ana.get_by_role("row").filter(has_text=title)
+    expect(rejected).to_be_visible()
+    expect(approved).to_be_visible()
+    status.select_option(label="Rejected")
+    expect(approved).to_have_count(0)
+    expect(rejected).to_be_visible()
+    with ana.expect_download() as filtered:
+        ana.get_by_role("link", name="Export CSV").click()
+    with filtered.value.path().open(encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert rows and all(r["Status"] == "Rejected" for r in rows), rows
+    ana.get_by_role("button", name="Clear filters").click()
+    expect(approved).to_be_visible()
+    expect(rejected).to_be_visible()
+    done("Status narrows Requests and the CSV, clearing it restores the list")
     with ana.expect_download() as download:
         ana.get_by_role("link", name="Export CSV").click()
     with download.value.path().open(encoding="utf-8-sig", newline="") as f:

@@ -809,6 +809,12 @@ impl Host for PHost<'_> {
     }
     fn service(&self, name: &str, a: &Fields) -> R<Value> {
         self.step(|| Ok(match name {
+            "executestoredprocedureforquery" | "executestoredprocedureonsave" => {
+                if !self.tx.get() { return err("A stored procedure needs a transaction") }
+                let save = name.ends_with("onsave");
+                let allowed = self.app.cfg.get(if save { "procedures.save" } else { "procedures.query" });
+                crate::procedures::execute(&mut self.c.borrow_mut(), allowed, save, a)?
+            }
             "writerecords" => one("recordsUpdated", self.write(arg(a, "records"), None)?),
             "deleterecords" => { self.delete(arg(a, "records"))?; one("recordsDeleted", arg(a, "records").clone()) }
             "writetodatastoreentity" => { let t = self.entity(arg(a, "dataStoreEntity"))?; one("storedValues", Value::list(self.store_rows(&t, arg(a, "valueToStore"))?)) }
@@ -870,6 +876,11 @@ impl Host for PHost<'_> {
             "folder" => {
                 let f = oid(&g(0));
                 let prop = g(1).to_text().to_lowercase();
+                if let Some(rt) = f.strip_prefix("record:") {
+                    return Some(self.record_folder(&Value::text(rt)).map(|o| match prop.as_str() {
+                        "name" | "" => Value::text(format!("{} Folder", o.name)), "id" => Value::text(&f), _ => Value::Null
+                    }))
+                }
                 if let Some(o) = self.reg.get(&f).filter(|o| o.kind == "folder") { return Some(Ok(match prop.as_str() { "name" | "" => Value::text(&o.name), "id" => Value::text(&o.uuid), _ => Value::Null })) }
                 self.c.borrow_mut().query_opt("select name,parent,created_by,created_at from pp_folder where id=$1", &[&f]).map_err(records::db).map(|r| r.map_or(Value::Null, |r| match prop.as_str() {
                     "name" | "" => Value::text(r.get::<_, String>(0)), "id" => Value::text(&f), "parentfolder" => r.get::<_, Option<String>>(1).map_or(Value::Null, |p| Value::obj("folder", &p)),
@@ -914,6 +925,47 @@ impl Host for PHost<'_> {
             "a!groupsbyname" => Ok(Value::list(self.reg.of("group").iter().filter(|o| o.name.eq_ignore_ascii_case(&g(0).to_text())).map(|o| Value::obj("group", &o.uuid)).collect())),
             "topeople" => Ok(g(0)),
             "isusernametaken" => self.c.borrow_mut().query_opt("select 1 from pp_user where lower(username)=lower($1)", &[&g(0).to_text()]).map(|r| Value::Bool(r.is_some())).map_err(records::db),
+            "supervisor" => self.c.borrow_mut().query_opt("select supervisor from pp_user where lower(username)=lower($1)", &[&id(&g(0))])
+                .map_err(records::db).map(|r| r.and_then(|row| row.get::<_,Option<String>>(0)).filter(|s| !s.is_empty())
+                    .map_or(Value::Null, |s| Value::obj("user", &s))),
+            "a!userrecordidentifier" => (|| {
+                let mut out = vec![];
+                for user in g(0).items() {
+                    let row = self.c.borrow_mut().query_opt("select username from pp_user where lower(username)=lower($1)", &[&id(&user)])
+                        .map_err(records::db)?.ok_or_else(|| x("Unknown user"))?;
+                    out.push(Value::map([("recordType".into(), Value::obj("recordType", "User")),
+                        ("identifier".into(), Value::text(row.get::<_, String>(0)))].into()));
+                }
+                Ok(Value::list(out))
+            })(),
+            "a!documentfolderforrecordtype" => self.record_folder(&g(0)).map(|o| Value::obj("folder", &format!("record:{}", o.uuid))),
+            "xpathdocument" | "xpathsnippet" => (|| {
+                let single = name == "xpathdocument";
+                let bytes = if single { crate::office::input(self, &g(0)).map_err(x)?.1 }
+                    else { g(0).to_text().into_bytes() };
+                if bytes.len() > 16 << 20 { return err("XML exceeds 16 MiB") }
+                // Reject DTDs before the database XML parser sees the document.
+                let doc = crate::office::xml(&bytes).map_err(x)?;
+                let xml = std::str::from_utf8(&bytes).map_err(x)?;
+                let mut prefix = g(2).to_text();
+                if prefix.is_empty() { prefix = "ns".into() }
+                let uri = doc.root_element().lookup_namespace_uri(Some(&prefix))
+                    .or_else(|| doc.root_element().default_namespace()).unwrap_or("");
+                let path = g(1).to_text();
+                let path = if single { format!("string({path})") } else { path };
+                let rows = self.c.borrow_mut().query("select node::text from unnest(xpath($1,xmlparse(document $2::text),
+                    case when $4::text='' then array[]::text[] else array[[$3::text,$4]] end)) as results(node) limit 10001",
+                    &[&path, &xml, &prefix, &uri]).map_err(records::db)?;
+                if rows.len() > 10000 { return err("Too many XPath results") }
+                let mut values = vec![];
+                for row in rows {
+                    // PostgreSQL serializes both text and element nodes as XML.
+                    let fragment = format!("<result>{}</result>", row.get::<_,String>(0));
+                    let tree = crate::office::xml(fragment.as_bytes()).map_err(x)?;
+                    values.push(Value::text(tree.descendants().filter(|n| n.is_text()).filter_map(|n| n.text()).collect::<String>()));
+                }
+                Ok(if single { values.pop().unwrap_or(Value::Null) } else { Value::list(values) })
+            })(),
             "readexcelsheet" | "readexcelsheetpaging" => crate::excel::read(self, a, name.ends_with("paging")).map_err(x),
             "document" => {
                 let d = id(&g(0));
@@ -926,9 +978,19 @@ impl Host for PHost<'_> {
 }
 fn oid(v: &Value) -> String { if let Value::Obj(o) = v { o.id.clone() } else { v.to_text() } }
 impl PHost<'_> {
+    fn record_folder(&self, rt: &Value) -> R<Obj> {
+        let o = self.readable_record(rt)?;
+        if !o.data["fields"].as_array().into_iter().flatten().any(|f|
+            records::short(f["type"].as_str().unwrap_or("")).eq_ignore_ascii_case("document")) {
+            return err("Choose a record type with a Document field")
+        }
+        Ok(o)
+    }
     /// A folder from a package (or a knowledge centre), or one made while running.
     fn can_add_to(&self, id: &str, document: bool) -> R<()> {
-        let allowed = if let Some(o) = self.reg.get(id) {
+        let allowed = if let Some(rt) = id.strip_prefix("record:") {
+            document && self.can(&self.record_folder(&Value::text(rt))?) >= Level::Editor
+        } else if let Some(o) = self.reg.get(id) {
             matches!(o.kind.as_str(), "folder" | "knowledgeCenter" | "communityKnowledgeCenter" | "documentFolder")
                 && self.can(&o) >= Level::Editor
         } else {

@@ -344,6 +344,7 @@ m["nodes"] = [
 update(PM, model=m)
 
 update(REQUEST, lists=dict(
+    filters=[dict(name="Status", label="Status", field=req["status"], multiple=False)],
     views=[dict(name='"Summary"', url="summary", ui="rule!EQ_RequestSummary(record: rv!record)")],
     actions=[dict(key="newRequest", title="New request", target=PM, context="", visible="true()", list=True)]),
     change=dict(fields=dict(listViewTemplateExpr="")))

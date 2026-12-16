@@ -133,6 +133,8 @@ def main():
     a, b, prod = Node("node-a", "dev"), Node("node-b", "dev"), Node("prod", "prod")
     b.set.update({"ai.provider": "openai", "ai.url": fake_ai(), "ai.model": "test-model", "ai.calls-per-user-hour": "3"})
     r = a.cli("configure", "--unattended", "--set", "server.prot=1"); check("a misspelled setting is refused", r.returncode and "server.prot" in r.stderr, r)
+    a.set["procedures.query"] = "preview_note,log_note"
+    a.set["procedures.save"] = "log_note"
     b.set["integrations.allow-local"] = "true"
     b.set["tasks.email"] = "false"  # exercise the environment switch on this node
     b.set["branding.logo-requests-per-minute"] = "2"
@@ -331,6 +333,42 @@ def main():
     section("People and permissions")
     adm = Client(a, "admin", "first console pw 1"); eq("administrator signs in", adm.status, 200)
     if adm("GET", "/suite/api/home")[0] == 403: adm("POST", "/suite/api/password", {"old": "first console pw 1", "new": "second console pw 2"}); adm = Client(a, "admin", "second console pw 2")
+    section("Stored procedures")
+    assert sql("""
+        create table appdata.call_log(note text);
+        create function appdata.preview_note(note text, copies int) returns table(message text)
+            language sql stable as $$ select repeat(note,copies) $$;
+        create procedure appdata.log_note(in note text, out saved int)
+            language plpgsql as $$ begin
+                insert into appdata.call_log values(note);
+                if note='reject' then raise exception 'rejected'; end if;
+                saved := 42;
+            end $$;
+    """)
+    def routine(expr): return adm("POST", "/suite/api/studio/test", {"expression":expr})
+    query = """a!executeStoredProcedureForQuery(dataSource:"jdbc/Papillon", procedureName:"preview_note",
+        inputs:{a!storedProcedureInput("copies",2),a!storedProcedureInput(name:"note", value:"O'Brien")})"""
+    eq("function inputs bound by name", routine(query)[1]["value"]["results"], [[{"message":"O'BrienO'Brien"}]])
+    for invalid in [query.replace("preview_note","absent"), query.replace("jdbc/Papillon","other"),
+                    query.replace("copies","note"), query.replace("copies","extra"), query.replace("preview_note","log_note")]:
+        eq("invalid routine or input rejected",routine(invalid)[1]["value"]["success"],False)
+    eq("routine disabled on a different node",adm("POST","/suite/api/studio/test",{"expression":query},node=b)[1]["value"]["success"], False)
+    eq("dynamic procedure name refused",routine(query.replace('"preview_note"', '"preview" & "_note"'))[0],400)
+    save_note = """a!executeStoredProcedureOnSave(dataSource:"appdata",procedureName:"log_note",
+        inputs:a!storedProcedureInput("note",save!value),onSuccess:a!save(local!result,fv!parameters.saved),
+        onError:a!save(local!result,fv!errorMessage))"""
+    eq("procedure not run on render", routine(save_note)[0],400)
+    form = Screen(adm, kind="preview", expression=f'''a!localVariables(local!result,
+        {{a!textField(label:"Note",saveInto:{save_note}),a!textField(label:"Result",readOnly:true,value:local!result)}})''')
+    assert form.status == 200, form.r
+    eq("opening a screen does not write",sql_one("select count(*) from appdata.call_log"),"0")
+    note = "O'Brien; $1"
+    eq("execute on save",form.send("Note",note)[0],200)
+    eq("output reaches callback",find(form.ui,labelled("Result"))["value"],42)
+    eq("procedure error handled",form.send("Note","reject")[0],200)
+    eq("error reaches callback",find(form.ui,labelled("Result"))["value"],"Stored procedure execution failed")
+    eq("only the successful call persists",sql_one("select note from appdata.call_log"),note)
+    assert sql("drop procedure appdata.log_note; drop function appdata.preview_note; drop table appdata.call_log")
     import saml
     saml.exercise(adm, Client(a), TMP, eq, sql_one)
     P = {}
@@ -1039,6 +1077,7 @@ def main():
         eq("administrator sees the selected user's shared and private tasks", names_for(adm, user_ctx), ["Private review", "Team review"])
         eq("group alone has no private tasks", names_for(adm, group_ctx), ["Team review"])
         assert adm("PUT", supervisor, {"supervisor":"dee"})[0] == 200
+        eq("expression returns the assigned supervisor", adm("POST", S+"test", {"expression":'user(supervisor(userinfo:"ben"),"username")'})[1]["value"], "dee")
         eq("direct supervisor can select a report", names_for(dee, user_ctx), ["Private review", "Team review"])
         eq("a supervisor outside the queue's group can't see the queue", tasks_for(dee, group_ctx)[0], 400)
         eq("nor with a report alongside", tasks_for(dee, user_ctx+", "+group_ctx)[0], 400)
@@ -1651,6 +1690,15 @@ def main():
         z.writestr("xl/worksheets/sheet2.xml", '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="b"><v>1</v></c></row><row r="3"><c r="B3"><f>1+2</f><v>3</v></c></row></sheetData></worksheet>')
     xlsx = 'todocument("'+adm.upload("sales.xlsx",book.getvalue())+'")'
     def excel(expr, who=adm): return who("POST",S+"test",{"expression":expr},node=b)
+    xml_doc = adm.upload("items.xml", b'<items xmlns="urn:sample"><item>red &amp; green</item></items>')
+    xp = f'xpathdocument(docId: "{xml_doc}", expression: "/ns:items/ns:item")'
+    eq("XPath on an uploaded document", excel(xp)[1]["value"], "red & green")
+    eq("XPath snippets return node text",excel('xpathsnippet("<r><a>x</a><a>y</a></r>", "//a")')[1]["value"],["x","y"])
+    eq("XPath does not accept DTDs",excel('xpathsnippet("<!DOCTYPE r><r/>", "/r")')[0],400)
+    eq("XPath respects document access", excel(xp, dee)[0], 400)
+    eq("user identifiers retain order", excel('a!userRecordIdentifier(users: {"ben","ana"})[2].identifier')[1]["value"], "ana")
+    eq("unknown user rejected", excel('a!userRecordIdentifier("no_such_user")')[0], 400)
+    eq("record document folder", excel('folder(a!documentFolderForRecordType("upload-test"), "name")')[1]["value"], "Uploads Folder")
     full = f'readexcelsheet({xlsx},0,0)'
     eq("Excel rows include sparse cells and skipped lines",excel(full)[1]["value"],{"success":True,"result":[{"values":["A & B",None,"TRUE"]},{"values":[None]*3},{"values":[None,"3",None]}]})
     eq("startRow and sheetNumber are zero based",excel(f'readexcelsheet({xlsx},1,0).result[1].values[1]')[1]["value"],"Other")
@@ -1726,7 +1774,7 @@ def main():
         assert c == 200, result
         return result["uuid"]
     place = fleet_type("Place",[dict(name="city",type="Text"),dict(name="bays",type="Integer")])
-    garage = fleet_type("Garage",[dict(name="site",type=place),dict(name="tags",type="Text",list=True)])
+    garage = fleet_type("Garage",[dict(name="site",type=place),dict(name="tags",type="Text",list=True),dict(name="sites",type=place,list=True)])
     depot = fleet_type("Depot",[dict(name="id",type="Integer",key=True),dict(name="garage",type=garage)])
     stores = dee("GET",S+"objects/"+ds)[1]
     c, result = dee("PUT",S+"objects/"+ds,dict(version=stores["version"],lists=dict(entities=stores["data"]["entities"]+[dict(name="depots",type=depot)])))
@@ -1734,7 +1782,7 @@ def main():
     depot_id = next(e["uuid"] for e in dee("GET",S+"objects/"+ds)[1]["data"]["entities"] if e["name"]=="depots")
     c, const = dee("POST",S+"objects",dict(kind="constant",name="FLT_DEPOTS",app=mine["uuid"],type="DataStoreEntity",value=[depot_id+"@"+ds]))
     assert c == 200, const
-    val = '{type!FLT_Depot(id: 11, garage: type!FLT_Garage(site: type!FLT_Place(city: "A_1", bays: 12))), a!map(id: 12, garage: a!map(site: a!map(city: "Ax1", bays: 2))), a!map(id: 13)}'
+    val = '{type!FLT_Depot(id: 11, garage: type!FLT_Garage(site: type!FLT_Place(city: "A_1", bays: 12), sites: {type!FLT_Place(city:"East",bays:20),type!FLT_Place(city:"West",bays:11)})), a!map(id: 12, garage: a!map(site: a!map(city: "Ax1", bays: 2))), a!map(id: 13)}'
     save = model("FLT Depots", [], [step(0,"core.0","Start",[1]), step(1,"appian.system.smart-services.write-to-data-store","Save",[2],
         params=[P_("DataStoreEntity","cons!FLT_DEPOTS"),P_("ValueToStore",val)]), step(2,"core.1","End",[])])
     eq("write nested values",started(save,{})["status"],"completed")
@@ -1776,7 +1824,19 @@ def main():
     check("migration totals only appear on upgrade",rerun.returncode == 0 and summary not in rerun.stdout)
     eq("legacy lists survive a second migration",sql_one("select garage::json #>> '{tags,1}' from appdata.flt_depot where id=14"),"B")
     eq("storage uses schema keys",sql_one("select garage::json #>> '{site,city}' from appdata.flt_depot where id=11"),"A_1")
-    for bad in ["garage.site.missing", "garage.tags", "id.city", "garage..city"]:
+    eq("scalar list membership",depot_query("garage.tags","=",'"B"')[1]["value"]["identifiers"],[14])
+    matches = depot_query("garage.sites.bays",">","10")[1]["value"]
+    eq("multiple matching children count once",(matches["totalCount"],matches["identifiers"]),(1,[11]))
+    def projected(sort, start=1):
+        expr = f'''a!queryEntity(cons!FLT_DEPOTS, a!query(selection:a!querySelection({{
+            a!queryColumn("garage.site.BAYS"),a!queryColumn("garage.sites.city","places")}}),
+            pagingInfo:a!pagingInfo({start},1,a!sortInfo("{sort}",false))))'''
+        return dee("POST",S+"test",dict(expression=expr),node=b)[1]["value"]
+    second = projected("garage.site.bays",2)
+    eq("sort numerically before paging and preserve identifiers",(second["totalCount"],second["identifiers"]),(5,[11]))
+    eq("project selected leaves in list order",second["data"],[{"bays":12,"places":["East","West"]}])
+    eq("sort by greatest list entry",projected("garage.sites.bays")["identifiers"],[11])
+    for bad in ["garage.site.missing", "garage.tags.city", "id.city", "garage..city"]:
         eq("invalid nested filter "+bad, depot_query(bad,"=","1")[0],400)
 
     section("Data type versions")

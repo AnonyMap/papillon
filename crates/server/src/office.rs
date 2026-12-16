@@ -23,7 +23,7 @@ pub fn unpack(bytes: &[u8]) -> Result<Parts> {
     for i in 0..zip.len() {
         let file = zip.by_index(i)?;
         if file.is_dir() { continue }
-        let name = file.name().to_owned();
+        let name = file.name()?.into_owned();
         ensure!(file.enclosed_name().is_some() && !name.split('/').any(|s| matches!(s,"."|".."|"")) && !name.contains('\\'), "Invalid Office file name");
         let mut part = Vec::new();
         file.take(remaining + 1).read_to_end(&mut part)?;

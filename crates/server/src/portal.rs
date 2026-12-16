@@ -141,7 +141,7 @@ pub fn route(app: &'static App, r: &Req, seg: &[&str]) -> Result<Resp> {
             let checked = p.data["captchaSite"].as_str().is_some_and(|s| !s.is_empty());
             Ok(Resp::json(tx(app, &user, |h| {
                 let out = crate::ui::open(h, &json!({ "kind": "portal", "portal": stub,
-                    "page": page, "parameters": values, "portalVersion": p.version, "interfaceVersion": face.version }))?;
+                    "page": page, "pageWidth": j["pageWidth"].as_u64(), "parameters": values, "portalVersion": p.version, "interfaceVersion": face.version }))?;
                 // One solved check opens one form: keep its screen short-lived so it can't be replayed all day
                 if checked { h.c.borrow_mut().execute("update pp_ui set expires=least(expires, now()+interval '30 minutes') where id=$1", &[&out["screen"].as_str().unwrap_or("")])?; }
                 Ok(out)

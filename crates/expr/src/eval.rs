@@ -167,6 +167,8 @@ pub struct Ctx<'h> {
     depth: Cell<u32>,
     steps: Cell<u64>,
     pub saving: Cell<bool>,
+    pub page_width: Option<u64>,
+    pub responsive: Cell<bool>,
 }
 
 /// Interface components. Each call becomes a map whose `#t` entry names the component.
@@ -185,6 +187,9 @@ pub const COMPONENTS: &[&str] = &[
 
 /// Values assembled by name and read by queries and other functions.
 pub const BUILDERS: &[(&str, &[&str])] = &[
+    ("storedProcedureInput", &["name", "value"]),
+    ("httpFormPart", &["name", "contentType", "value"]),
+    ("recordFilterChoices", &["choiceLabels", "choiceValues"]),
     ("pagingInfo", &["startIndex", "batchSize", "sort"]),
     ("sortInfo", &["field", "ascending"]),
     ("queryFilter", &["field", "operator", "value", "applyWhen"]),
@@ -279,7 +284,7 @@ pub fn sysrule(id: &str) -> Option<&str> {
 }
 
 impl<'h> Ctx<'h> {
-    pub fn new(host: &'h dyn Host) -> Self { Ctx { host, ui: Default::default(), depth: Cell::new(0), steps: Cell::new(0), saving: Cell::new(false) } }
+    pub fn new(host: &'h dyn Host) -> Self { Ctx { host, ui: Default::default(), depth: Cell::new(0), steps: Cell::new(0), page_width: None, responsive: Cell::new(false), saving: Cell::new(false) } }
     pub fn with_state(host: &'h dyn Host, ui: UiState) -> Self { let c = Self::new(host); *c.ui.borrow_mut() = ui; c }
     /// Runs source text with the given variables.
     pub fn run(&self, src: &str, env: &Env) -> Result<Value> { self.eval(&crate::parse(src)?, env) }
@@ -597,6 +602,30 @@ impl<'h> Ctx<'h> {
                 Ok(Value::map(m))
             }
             "a!gridcolumn" | "a!gridtextcolumn" | "a!gridimagecolumn" => self.build("gridColumn", &["label", "sortField", "value"], args, env, &["value", "showwhen", "backgroundcolor", "data"]),
+            "a!executestoredprocedureforquery" | "a!executestoredprocedureonsave" => {
+                let save = n.ends_with("onsave");
+                if save && !self.saving.get() { return Err(ExprError::new("Execute the procedure in saveInto")) }
+                // Indirect calls manufacture literal arguments. Only accept the designer's direct call.
+                if !matches!(e.kind, ExprKind::Call(..)) || !matches!(find("procedureName", 1).map(|v| &v.kind), Some(ExprKind::Lit(Value::Text(_)))) {
+                    return Err(ExprError::new("Use a literal procedureName in a direct call"))
+                }
+                let keys = ["dataSource", "procedureName", "inputs", "timeout", "autoCommit", "onSuccess", "onError"];
+                let mut seen = BTreeSet::new();
+                for (i, arg) in args.iter().enumerate() {
+                    let slot = arg.name.as_ref().map_or(Some(i), |k| keys.iter().position(|x| x.eq_ignore_ascii_case(k)));
+                    if !slot.is_some_and(|j| j < (if save { 7 } else { 5 }) && seen.insert(j)) {
+                        return Err(ExprError::new("Unknown or repeated procedure argument"))
+                    }
+                }
+                let v = self.build(n, &keys, args, env, &[])?;
+                let fields = v.fields().unwrap();
+                if save { functions::service(self, &n[2..], fields.clone(), env) }
+                else {
+                    Ok(self.host.service(&n[2..], fields).unwrap_or_else(|e| Value::map([
+                        ("success".into(), Value::Bool(false)), ("error".into(), Value::text(e.message))
+                    ].into())))
+                }
+            }
             "a!queryrecordtype" | "a!queryentity" | "a!queryrecordbyidentifier" | "a!queryprocessanalytics" => {
                 let keys: &[&str] = if n == "a!queryprocessanalytics" { &["report", "query", "contextGroups", "contextProcessIds", "contextProcessModels", "contextUsers"] } else if n == "a!queryentity" { &["entity", "query", "fetchTotalCount"] } else if n == "a!queryrecordtype" { &["recordType", "fields", "filters", "pagingInfo", "fetchTotalCount", "relatedRecordData"] } else { &["recordType", "identifier", "fields", "relatedRecordData"] };
                 let v = self.build(n, keys, args, env, &[])?;
