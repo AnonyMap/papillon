@@ -107,6 +107,7 @@ pub struct QueryResult { pub rows: Vec<Value>, pub total: i64, pub start: i64, p
 
 /// Everything the engine needs from the platform around it.
 pub trait Host {
+    fn calendar(&self) -> Result<Arc<crate::calendar::Calendar>> { Ok(Arc::new(Default::default())) }
     fn rule_by_id(&self, _id: &str) -> Option<Arc<RuleDef>> { None }
     fn rule_by_name(&self, _name: &str) -> Option<Arc<RuleDef>> { None }
     /// A record type's user filters, or only those named: each {id, label, multiple, options: [{id, label, filter}]}.

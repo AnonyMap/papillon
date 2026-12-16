@@ -5,6 +5,7 @@ use crate::records::{self, Table};
 use crate::store::{Obj, Registry};
 use crate::App;
 use anyhow::Result as Any;
+use papillon_expr::calendar::Calendar;
 use papillon_expr::value::Fields;
 use papillon_expr::{Ctx, Env, ExprError, Host, QueryResult, RuleDef, Value};
 use papillon_process::{ProcHost, Started, TaskSpec};
@@ -16,9 +17,9 @@ type R<T> = Result<T, ExprError>;
 fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
 fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 
-pub struct PHost<'a> { pub app: &'a App, pub c: RefCell<Conn>, pub reg: Arc<Registry>, pub user: User, pub pid: Cell<i64>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool> }
+pub struct PHost<'a> { pub app: &'a App, pub c: RefCell<Conn>, pub reg: Arc<Registry>, pub user: User, pub pid: Cell<i64>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, calendar: std::cell::OnceCell<Arc<Calendar>> }
 impl<'a> PHost<'a> {
-    pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: RefCell::new(c), reg, user, pid: Cell::new(0), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false) }) }
+    pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: RefCell::new(c), reg, user, pid: Cell::new(0), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), calendar: Default::default() }) }
     /// What record-level security lets this person see. Administrators see every record.
     pub fn guards(&self) -> R<Arc<records::Guards>> {
         if let Some(g) = self.guards.borrow().as_ref() { return Ok(g.clone()) }
@@ -286,6 +287,12 @@ fn arg<'v>(f: &'v Fields, k: &str) -> &'v Value { static N: Value = Value::Null;
 fn one(k: &str, v: Value) -> Value { Value::map([(k.to_string(), v)].into_iter().collect()) }
 
 impl Host for PHost<'_> {
+    fn calendar(&self) -> R<Arc<Calendar>> {
+        if let Some(cal) = self.calendar.get() { return Ok(cal.clone()) }
+        let cal = Arc::new(crate::admin::calendar(&mut self.c.borrow_mut()).map_err(x)?);
+        let _ = self.calendar.set(cal.clone());
+        Ok(cal)
+    }
     fn rule_by_id(&self, id: &str) -> Option<Arc<RuleDef>> { self.reg.get(id)?.rule() }
     fn rule_by_name(&self, n: &str) -> Option<Arc<RuleDef>> { self.reg.named("rule", n)?.rule() }
     fn name_ref(&self, d: &str, rest: &str) -> Option<Value> {

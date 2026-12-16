@@ -1629,6 +1629,7 @@ dependencies = [
  "chrono",
  "fancy-regex",
  "indexmap",
+ "serde",
  "serde_json",
 ]
 

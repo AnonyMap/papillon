@@ -47,7 +47,7 @@ Order within a section is roughly by value.
 ## Processes
 
 - [ ] Starting a process when an email arrives
-- [ ] A business calendar: working days, hours and holidays, and the `cal…` functions that use it
+- [ ] Additional named business calendars. The default calendar supports one daily schedule in GMT
 - [ ] The remaining smart services: removing group members, editing users, PDF and Word generation, and more. Plug-in steps can have a stand-in
 - [ ] Join settings on OR gateways, and on steps with several incoming flows
 - [ ] Choosing whom each step runs as. Steps run with the rights of whoever moves the process on, and after a timer, of the person who started it

@@ -440,6 +440,24 @@ def main():
     x = Screen(adm, kind="start", model=pk); x.send("Pick", 2)
     eq("a start form shows what was just saved into its variables", (find(x.ui, labelled("Pick"))["value"], find(x.ui, labelled("Twice"))["value"]), (20, 40))
 
+    section("Business calendar")
+    cal = "/suite/api/admin/calendar"
+    original_cal = adm("GET", cal)[1]
+    schedule = {"days":[1,2,3,4], "start":"10:00:00", "end":"16:00:00", "holidays":["2026-12-21"]}
+    eq("only administrators can set the calendar", dee("PUT", cal, schedule)[0], 403)
+    eq("set shorter hours and a Monday holiday", adm("PUT", cal, schedule)[0], 200)
+    for bad in ({"days":[]}, {"end":"08:00:00"}, {"holidays":["2026-02-29"]}):
+        eq("invalid calendar is refused", adm("PUT", cal, {**schedule, **bad})[0], 400)
+    eq("the other node sees the last valid schedule", adm("GET", cal, node=b)[1], schedule)
+    expr = """{calisworkday(date(2026,12,18)), calisworktime(datetime(2026,12,17,16)),
+        caladddays(date(2026,12,17),1), calworkdays(date(2026,12,17),date(2026,12,22)),
+        caladdhours(datetime(2026,12,17,15),2), calworkhours(datetime(2026,12,17,15),datetime(2026,12,22,11)),
+        workday(date(2026,12,17),1)}"""
+    c, result = adm("POST", "/suite/api/screen", {"kind":"preview","expression":expr}, node=b)
+    eq("Thursday to Tuesday skips Friday, the weekend and a holiday without changing workday", result.get("ui"),
+        [False, False, {"$date":"2026-12-22"}, 2, {"$dt":"2026-12-22T11:00:00.000Z"}, 2, {"$date":"2026-12-18"}])
+    assert adm("PUT", cal, original_cal)[0] == 200
+
     section("Task email preferences")
     mid = adm("POST", S+"objects", {"kind":"processModel", "name":"EQ Group Mail", "app":app})[1]["uuid"]
     obj = adm("GET", S+"objects/"+mid)[1]

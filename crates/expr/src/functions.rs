@@ -15,7 +15,7 @@ const NAMES: &[&str] = &[
     // conversion
     "toboolean", "todate", "todatetime", "todecimal", "tointeger", "tostring", "totime", "touniformstring", "touser", "togroup", "todocument", "tofolder", "toemailaddress", "toemailrecipient", "cast", "varchar", "displayvalue", "a!tojson", "a!fromjson", "a!toxml", "xpathsnippet",
     // dates
-    "date", "datetime", "time", "now", "today", "day", "month", "year", "hour", "minute", "second", "milli", "weekday", "weeknum", "dayofyear", "daysinmonth", "edate", "eomonth", "networkdays", "workday", "isleapyear", "days360", "yearfrac", "datevalue", "timevalue", "intervalds", "gmt", "local", "timezoneid", "timezone", "a!adddatetime", "a!subtractdatetime", "lastndays",
+    "date", "datetime", "time", "now", "today", "day", "month", "year", "hour", "minute", "second", "milli", "weekday", "weeknum", "dayofyear", "daysinmonth", "edate", "eomonth", "networkdays", "workday", "calisworkday", "caladddays", "calworkdays", "calisworktime", "caladdhours", "calworkhours", "isleapyear", "days360", "yearfrac", "datevalue", "timevalue", "intervalds", "gmt", "local", "timezoneid", "timezone", "a!adddatetime", "a!subtractdatetime", "lastndays",
     // information
     "isnull", "null", "true", "false", "typeof", "typename", "error", "infinity", "isinfinite", "nan", "a!defaultvalue", "a!isnullorempty", "a!isnotnullorempty", "a!keys", "a!listtype", "not", "a!map",
     // maths
@@ -116,6 +116,9 @@ fn dedupe(v: Vec<Value>) -> Value { let mut o: Vec<Value> = vec![]; for x in v {
 pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> Result<Value> {
     // Named arguments for functions documented with names
     let order: &[&str] = match n {
+        "calisworkday" | "calisworktime" => &["datetime", "calendar_name"],
+        "caladddays" | "caladdhours" => &["start_datetime", "number", "calendar_name"],
+        "calworkdays" | "calworkhours" => &["start_datetime", "end_datetime", "calendar_name"],
         "a!translationtext" => &["translationSet", "key"],
         "a!defaultvalue" => &["value", "default"],
         "a!isnullorempty" | "a!isnotnullorempty" | "a!tojson" | "a!fromjson" | "a!flatten" | "tostring" | "isnull" => &["value", "removeNullOrEmptyFields"],
@@ -270,6 +273,8 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "isleapyear" => Value::Bool(NaiveDate::from_ymd_opt(int(0, 2001) as i32, 2, 29).is_some()),
         "edate" => add_months(need_date(0)?, int(1, 0)).map_or(Value::Null, Value::Date),
         "eomonth" => add_months(need_date(0)?, int(1, 0)).map_or(Value::Null, |d| Value::Date(d.with_day(days_in_month(d.year(), d.month())).unwrap())),
+        "calisworkday" | "calisworktime" | "caladddays" | "caladdhours" | "calworkdays" | "calworkhours" =>
+            ctx.host.calendar()?.eval(n, &g(0), &g(1), &g(2))?,
         "networkdays" => { let (x, y) = (need_date(0)?, need_date(1)?); let h: Vec<_> = g(2).items().iter().filter_map(|v| v.date()).collect(); let (lo, hi, s) = if x <= y { (x, y, 1) } else { (y, x, -1) }; Value::Int(s * lo.iter_days().take_while(|d| *d <= hi).take(1_000_000).filter(|d| !matches!(weekday(*d), 1 | 7) && !h.contains(d)).count() as i64) }
         "workday" => { let mut d = need_date(0)?; let h: Vec<_> = g(2).items().iter().filter_map(|v| v.date()).collect(); let mut k = int(1, 0).clamp(-100_000, 100_000); while k != 0 { d += chrono::Duration::days(k.signum()); if !matches!(weekday(d), 1 | 7) && !h.contains(&d) { k -= k.signum() } } Value::Date(d) }
         "days360" => { let (x, y) = (need_date(0)?, need_date(1)?); Value::Int((y.year() - x.year()) as i64 * 360 + (y.month() as i64 - x.month() as i64) * 30 + y.day().min(30) as i64 - x.day().min(30) as i64) }
