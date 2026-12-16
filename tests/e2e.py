@@ -1468,6 +1468,11 @@ def main():
     f = ch(); f.send("Owner", []); f.send("Priority", 3); f.send("Why", "Out next week"); code, r = f.send("Save"); check("saved", code == 200 and r.get("done"), r)
     eq("back with the team, priority changed", sql_one(f"select coalesce(owner,'-') || ' ' || priority from appdata.cm_case where id={c4}"), "- High")
     check("the history says so", until(lambda: "Given back to the team. Priority High. Out next week" in (sql_one(f"select string_agg(what, '|') from appdata.cm_event where caseid={c4}") or "")))
+    section("Case Management: linked cases on the case page")
+    ch = sql_one(f"select number from appdata.cm_case where parentid={c4}")
+    v = Screen(adm, kind="record", type=CASE, id=int(c4)); check("the parent lists the case opened from it", "Linked cases" in v.text() and ch in v.text(), v.text()[:300])
+    check("but not to someone who can't see that case", ch not in Screen(U["wendy"], kind="record", type=CASE, id=int(c4)).text())
+    check("the child names its parent", "(opened this one)" in Screen(adm, kind="record", type=CASE, id=int(child)).text())
     section("Case Management: rating a closed case")
     acts_of = lambda who, i: {x["title"]: x for x in (Screen(U[who], kind="record", type=CASE, id=int(i)).r.get("record") or {}).get("actions", [])}
     eq("the first case is closed", sql_one(f"select status from appdata.cm_case where id={cid}"), "Closed")

@@ -530,6 +530,17 @@ grid_notes = lambda docs: f"""a!gridField(
 rule("CM_CaseView", f"""a!localVariables(
   local!id: ri!record[{C("id")}],
   local!next: rule!CM_nextTask(caseId: local!id),
+  local!linked: a!queryRecordType(
+    recordType: {R("Case")},
+    filters: a!queryLogicalExpression(
+      operator: "OR",
+      filters: {{
+        a!queryFilter(field: {C("parentId")}, operator: "=", value: local!id),
+        a!queryFilter(field: {C("id")}, operator: "=", value: a!defaultValue(ri!record[{C("parentId")}], -1))
+      }}
+    ),
+    pagingInfo: a!pagingInfo(1, 50, a!sortInfo({C("id")}, true))
+  ).data,
   local!tab: 1,
   {{
     a!columnsLayout(
@@ -548,7 +559,7 @@ rule("CM_CaseView", f"""a!localVariables(
           }}
         ),
         a!columnLayout(
-          contents: a!cardLayout(
+          contents: {{a!cardLayout(
             decorativeBarPosition: "START",
             decorativeBarColor: if(and(a!isNotNullOrEmpty(local!next), a!isNotNullOrEmpty(index(local!next, "dueOn", null)), index(local!next, "dueOn", today()) < today()), "#B3261E", "#3D5A99"),
             contents: a!richTextDisplayField(
@@ -565,7 +576,23 @@ rule("CM_CaseView", f"""a!localVariables(
                 }}
               )
             )
-          )
+          ),
+          /* Cases opened from this one, and the one it was opened from, that the person can see */
+          a!richTextDisplayField(
+            label: "Linked cases",
+            showWhen: length(local!linked) > 0,
+            value: a!forEach(
+              items: local!linked,
+              expression: {{
+                a!richTextItem(
+                  text: fv!item[{C("number")}] & ": " & fv!item[{C("title")}],
+                  link: a!recordLink(recordType: {R("Case")}, identifier: fv!item[{C("id")}])
+                ),
+                " " & if(tointeger(fv!item[{C("id")}]) = tointeger(ri!record[{C("parentId")}]), "(opened this one)", "(" & fv!item[{C("status")}] & ")"),
+                char(10)
+              }}
+            )
+          )}}
         )
       }}
     ),
