@@ -485,12 +485,15 @@ impl<'a> PHost<'a> {
     pub fn members(&self, g: &str) -> R<Vec<String>> { Ok(self.c.borrow_mut().query("with recursive s(id) as (select $1::text union select m.member from pp_members m join s on m.grp=s.id where m.is_group) select distinct m.member from pp_members m join s on m.grp=s.id where not m.is_group order by 1", &[&g]).map_err(records::db)?.iter().map(|r| r.get(0)).collect()) }
     // Rules supplying the target stay live even for administrator-saved models.
     // Check the actual account at execution and hold its role through the write.
-    fn editable_account(&self, name: &str) -> R<(String,String)> {
-        let row = self.c.borrow_mut().query_opt("select username,role from pp_user where lower(username)=lower($1) for update", &[&name])
-            .map_err(records::db)?.ok_or_else(|| ExprError::new("Choose an existing user"))?;
+    fn editable_account_if_present(&self, name: &str) -> R<Option<(String,String)>> {
+        let Some(row) = self.c.borrow_mut().query_opt("select username,role from pp_user where lower(username)=lower($1) for update", &[&name])
+            .map_err(records::db)? else { return Ok(None) };
         let role: String = row.get(1);
         if role == "admin" { return err("Processes can't change administrator accounts") }
-        Ok((row.get(0),role))
+        Ok(Some((row.get(0),role)))
+    }
+    fn editable_account(&self, name: &str) -> R<(String,String)> {
+        self.editable_account_if_present(name)?.ok_or_else(|| ExprError::new("Choose an existing user"))
     }
     fn group_edit(&self, g: &Value, who: &Value, remove: bool) -> R<()> {
         let id = if let Value::Obj(o) = g { o.id.clone() } else { g.to_text() };
@@ -498,14 +501,19 @@ impl<'a> PHost<'a> {
         let members = who.items();
         for w in &members {
             if matches!(w, Value::Obj(o) if o.kind == "group") {
-                // Adding or detaching a subgroup also changes inherited membership.
-                let rows = self.c.borrow_mut().query("with recursive sub(id) as (
-                    select uuid from pp_object where kind='group' and lower(uuid)=lower($1)
+                // Nesting changes inherited access only. Sign-in groups and
+                // account changes use direct user memberships. Check the DB
+                // because the process may just have created the subgroup.
+                if !remove && self.c.borrow_mut().query_opt("with recursive sub(id) as (
+                    select uuid from pp_object where uuid=$1 and kind='group' and not deleted
                     union select m.member from pp_group_member m join sub on sub.id=m.grp where m.is_group)
-                    select u.role from pp_user u where lower(u.username) in
-                    (select lower(m.member) from pp_members m join sub on sub.id=m.grp where not m.is_group)
-                    order by u.username for share", &[&oid(w)]).map_err(records::db)?;
-                if rows.iter().any(|r| r.get::<_,String>(0) == "admin") { return err("Processes can't change administrator group memberships") }
+                    select 1 where exists(select 1 from sub) and not exists(select 1 from sub where id=$2)",
+                    &[&oid(w), &o.uuid]).map_err(records::db)?.is_none() {
+                    return err("Choose an existing group that does not contain the target group")
+                }
+            } else if remove {
+                // Imported memberships can outlive (or predate) the account.
+                self.editable_account_if_present(&oid(w))?;
             } else {
                 self.editable_account(&oid(w))?;
             }
