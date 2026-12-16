@@ -457,3 +457,9 @@ def portal(g, url):
     finally:
         visitor.close()
         api(g, "PUT", path, dict(version=3, portal=dict(published=False)))
+    api(g, "PUT", "studio/objects/" + detail, dict(version=2, change=dict(params=params[:-1])))
+    g.reload()
+    g.locator(".guide.warn").click()
+    expect(dlg).to_contain_text("URL parameter count has no matching interface input")
+    g.keyboard.press("Escape")
+    api(g, "PUT", "studio/objects/" + detail, dict(version=3, change=dict(params=params)))

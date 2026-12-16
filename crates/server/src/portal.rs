@@ -60,6 +60,9 @@ pub fn parameters(page: &J, interface: &crate::store::Obj, values: &J) -> Result
             args.push(format!("ri!{slot}"));
             fields.insert(slot, value);
         }
+        if let Some(missing) = names.iter().filter_map(J::as_str).find(|name| !rule.params.iter().any(|(n, _)| n == name)) {
+            bail!("URL parameter {missing} has no matching interface input")
+        }
         if fields.len() != names.len() { bail!("Check the URL parameters against the page's interface inputs") }
     }
     Ok((args.join(", "), fields))

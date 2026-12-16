@@ -1037,6 +1037,19 @@ def main():
     eq("only selected URL inputs reach the interface", find(job["ui"], labelled("Job"))["value"], "R&D + 42")
     eq("fractional IDs are rejected", anon("POST", PA+"/screen?id=1.2", {"page":"job"})[0], 400)
     eq("oversize URL inputs are rejected", anon("POST", PA+"/screen?topic="+"x"*2049, {"page":"job"})[0], 400)
+    def portal_warnings(uid):
+        findings = adm("GET", S+"health?object="+uid)[1]["findings"]
+        return [x["text"] for x in findings if x["group"] == "Portal URL parameters" and x["level"] == "warning"]
+    eq("valid page inputs have no warning", portal_warnings(po), [])
+    def inputs_for_job(ps):
+        version = adm("GET", S+"objects/"+detail)[1]["version"]
+        assert adm("PUT", S+"objects/"+detail, {"version":version, "change":{"params":ps}})[0] == 200
+    inputs_for_job([dict(x, type="Document") if x["name"] == "topic" else x for x in params])
+    check("a type change warns in both editors", all(any("job" in w and "topic" in w for w in portal_warnings(uid)) for uid in [po,detail]))
+    inputs_for_job([x for x in params if x["name"] != "id"])
+    check("a removed input warns", portal_warnings(po))
+    inputs_for_job(params)
+    eq("restoring the inputs clears the warning", portal_warnings(po), [])
     adm("PUT", "/suite/api/admin/users/zed", {"role": "designer"})
     eq("if its account becomes a designer, the portal closes", anon("GET", PA)[0], 503)
     adm("PUT", "/suite/api/admin/users/zed", {"role": "user"})
