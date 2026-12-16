@@ -43,16 +43,28 @@ cleanup() {
 }
 podman network create "$prefix" >/dev/null
 trap cleanup EXIT
-podman build -q --target build -f "$root/deploy/Containerfile" -t localhost/papillon-ansible-build "$root"
-podman build -q -t localhost/papillon-ansible-host -f - "$work" <<'IMAGE'
-FROM docker.io/library/debian:trixie
-RUN apt-get update && apt-get install -y systemd systemd-sysv python3 python3-apt sudo acl ca-certificates
+# EL=rocky runs the same test on Rocky Linux 9 hosts, standing in for RHEL 9, with a binary built there
+if [[ ${EL:-} == rocky ]]; then
+    podman build -q --target build --build-arg BUILD_BASE=docker.io/rockylinux/rockylinux:9-ubi -f "$root/deploy/Containerfile.ubi" -t localhost/papillon-ansible-build-el "$root"
+    build_image=localhost/papillon-ansible-build-el host_image=localhost/papillon-ansible-host-el
+    host_base='FROM docker.io/rockylinux/rockylinux:9
+RUN dnf -y install systemd python3 sudo acl ca-certificates procps-ng && dnf clean all
+# Hosts come with PGDG 17 configured, as ANSIBLE.md asks (an internal mirror in production)
+RUN dnf -y install https://download.postgresql.org/pub/repos/yum/reporpms/EL-9-x86_64/pgdg-redhat-repo-latest.noarch.rpm && dnf -qy module disable postgresql && dnf clean all'
+else
+    podman build -q --target build -f "$root/deploy/Containerfile" -t localhost/papillon-ansible-build "$root"
+    build_image=localhost/papillon-ansible-build host_image=localhost/papillon-ansible-host
+    host_base='FROM docker.io/library/debian:trixie
+RUN apt-get update && apt-get install -y systemd systemd-sysv python3 python3-apt sudo acl ca-certificates'
+fi
+podman build -q -t "$host_image" -f - "$work" <<IMAGE
+$host_base
 # Rootless containers can't make the mount namespaces the unit's sandboxing asks for (exit 226/NAMESPACE).
 # Real VMs keep it; only these test hosts turn it off.
-RUN mkdir -p /etc/systemd/system/papillon.service.d && printf '[Service]\nProtectSystem=no\nProtectHome=no\nPrivateTmp=no\nPrivateDevices=no\nProtectKernelTunables=no\nProtectControlGroups=no\n' > /etc/systemd/system/papillon.service.d/zz-container-test.conf
+RUN mkdir -p /etc/systemd/system/papillon.service.d && printf '[Service]\\nProtectSystem=no\\nProtectHome=no\\nPrivateTmp=no\\nPrivateDevices=no\\nProtectKernelTunables=no\\nProtectControlGroups=no\\n' > /etc/systemd/system/papillon.service.d/zz-container-test.conf
 CMD ["/sbin/init"]
 IMAGE
-podman create --name "$prefix-build" localhost/papillon-ansible-build /bin/true >/dev/null
+podman create --name "$prefix-build" "$build_image" /bin/true >/dev/null
 hosts+=("$prefix-build")
 podman cp "$prefix-build:/src/target/release/papillon" "$work/papillon"
 cat > "$work/hosts.yml" <<YAML
@@ -65,6 +77,12 @@ all:
     ansible_podman_mount_detection: false
     papillon_binary: $work/papillon
     papillon_url: http://localhost:8080
+YAML
+if [[ ${EL:-} == rocky ]]; then
+    # No SELinux or firewall inside containers: tasks/el.yml skips only those
+    printf '    papillon_container_test: true\n    papillon_edge_cidr: 0.0.0.0/0\n' >> "$work/hosts.yml"
+fi
+cat >> "$work/hosts.yml" <<YAML
   hosts:
 YAML
 for node in db1 db2 web1 web2 worker1 lb1; do
@@ -72,7 +90,7 @@ for node in db1 db2 web1 web2 worker1 lb1; do
     ports=()
     if [[ $node == lb1 ]]; then ports=(-p 127.0.0.1::8080); fi
     # systemd applies the unit's sandboxing, which needs CAP_SYS_ADMIN inside a rootless container
-    podman run -d --systemd=always --cap-add SYS_ADMIN --network "$prefix" --name "$name" "${ports[@]}" localhost/papillon-ansible-host >/dev/null
+    podman run -d --systemd=always --cap-add SYS_ADMIN --network "$prefix" --name "$name" "${ports[@]}" "$host_image" >/dev/null
     hosts+=("$name")
     ip=$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")
     [[ -n $ip ]]
