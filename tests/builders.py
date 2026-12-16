@@ -130,6 +130,43 @@ def application(g):
     return tag, create, next(x["uuid"] for x in app["made"] if x["kind"] == "group" and x["name"] == "Users")
 
 
+def entity_query(g, url):
+    tag, create, _ = application(g)
+    dt = create("datatype", fields=[dict(name="id", type="Integer", key=True), dict(name="code", type="Text")])
+    store = create("dataStore")
+    path = "studio/objects/" + store
+    api(g, "PUT", path, dict(version=1, lists=dict(entities=[dict(name="items", type=dt)])))
+    entity = api(g, "GET", path)["data"]["entities"][0]["uuid"]
+    create("constant", type="DataStoreEntity", value=[entity + "@" + store])
+    rule = create("rule", expression="1")
+    g.goto(url + "/suite/design/object/" + rule)
+    area = g.locator(".stage textarea")
+    area.fill("")
+    query = g.get_by_role("button", name="Query", exact=True)
+    dialog = g.locator("dialog[open]").last
+    query.click()
+    dialog.get_by_label("Query source").select_option("entity")
+    dialog.get_by_label("Entity constant").select_option(tag + "_constant")
+    dialog.get_by_role("button", name="Add measure").click()
+    dialog.get_by_role("button", name="Preview").click()
+    expect(dialog.locator(".qb-out")).to_contain_text("count1")
+    expect(dialog.locator(".qb-out td")).to_have_text("0")
+    dialog.get_by_role("button", name="Insert").click()
+    original = area.input_value()
+    assert original.startswith("a!queryEntity(")
+    query.click()
+    expect(dialog.get_by_label("Function of measure 1")).to_have_value("COUNT")
+    dialog.get_by_label("Rows to return").fill("3")
+    dialog.get_by_role("button", name="Cancel").click()
+    expect(area).to_have_value(original)
+    query.click()
+    dialog.get_by_label("Rows to return").fill("4")
+    dialog.get_by_role("button", name="Update").click()
+    assert "batchSize: 4" in area.input_value()
+    area.press("Control+z")
+    expect(area).to_have_value(original)
+
+
 def import_table(g, url):
     tag, create, _ = application(g)
     table = tag.lower() + "_stock"

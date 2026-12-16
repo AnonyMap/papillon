@@ -1159,6 +1159,12 @@ def main():
     c, r = dee("POST", f"{S}objects/{r['uuid']}/run", {"inputs": {}}); check("expressions query it through the constant", c == 200 and r["value"] == 1, r)
     eq("two data stores can't share a name", dee("POST", S + "objects", {"kind": "dataStore", "name": "FLT DS", "app": mine["uuid"]})[0], 400)
 
+    query = 'a!queryEntity(entity: cons!FLT_DSE_cars, query: a!query(%s, pagingInfo: a!pagingInfo(1, 10))).data'
+    selection = 'selection: a!querySelection(columns: {a!queryColumn(field: "plate")})'
+    eq("entity projection omits unchecked fields", dee("POST", S+"test", {"expression":query % selection})[1]["value"], [{"plate":"AB 123"}])
+    aggregate = 'aggregation: a!queryAggregation(aggregationColumns: {a!queryAggregationColumn(field: "plate", isGrouping: true), a!queryAggregationColumn(field: "seats", alias: "max1", aggregationFunction: "MAX")})'
+    eq("entity aggregation returns each group and its measure", dee("POST", S+"test", {"expression":query % aggregate})[1]["value"], [{"plate":"AB 123","max1":5}])
+
     section("Data type versions")
     plate = 'type!FLT_Car(1, "old", "7").plate'
     count_cols = 'count(a!keys(a!queryEntity(entity: cons!FLT_DSE_cars, query: a!query(pagingInfo: a!pagingInfo(1, 1))).data[1]))'

@@ -62,7 +62,9 @@ Objects are cached in memory. Every save takes a revision number, and each reque
 
 The interface designer edits text. Every component the server draws carries its position in the source, so clicking one finds its code, and changing a property replaces just that argument (`web/source.js`). Comments and layout survive.
 
-Place the caret in a generated a!queryRecordType call and choose Query to edit it. The editor only replaces queries it can reproduce. Add measures to count, sum or average a field. Checked fields then become grouping keys. Leave them clear for one total.
+Place the caret in an a!queryRecordType or a!queryEntity call and choose Query. Choose a record type or a visible Data Store Entity constant. Checked fields select columns, or group rows when you add measures. Leave them clear for a single total. Preview runs the expression. Update replaces just the call and keeps whether it returns the full result or .data.
+
+The editor reads named arguments in any order, literal first-page paging, a single sort and simple filters. Keep using the expression editor for comments inside the query, dynamic paging, nested logic, custom grouping aliases or other unsupported arguments.
 
 Other editors send the server what changed, and it edits the stored XML (`crates/package/src/edit.rs`). Testing sends unsaved changes too. The server applies them, runs the object, then undoes any database change. Requests to other systems can't be undone, so only people who can edit an integration can test it.
 

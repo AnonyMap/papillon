@@ -452,6 +452,19 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
     t.refresh(&ctx, &mut rs)?;
     related(c, &q, t, &mut rs, &want, 0, &ctx)?;
     let ids = t.key().map(|k| rs.iter().map(|r| r[&k.name].clone()).collect()).unwrap_or_default();
+    // Project entity rows only after collecting the paging identifiers.
+    if let Some(columns) = get("selection").field("columns") {
+        let mut selected = Vec::new();
+        for item in columns.items() {
+            let col = t.col(&item.field("field").unwrap_or(&Value::Null).to_text())?;
+            if item.field("visible").is_some_and(|v| !v.truthy()) { continue }
+            let alias = item.field("alias").filter(|v| !v.is_empty()).map_or_else(|| col.name.clone(), Value::to_text);
+            selected.push((alias, &col.name));
+        }
+        for row in &mut rs {
+            *row = selected.iter().map(|(alias, key)| (alias.clone(), row[*key].clone())).collect();
+        }
+    }
     let id: Arc<str> = Arc::from(t.id.as_str());
     Ok(QueryResult { rows: rs.into_iter().map(|r| Value::Typed(id.clone(), Arc::new(r))).collect(), total, start, batch, ids, sort: p.field("sort").cloned().unwrap_or(Value::Null) })
 }
