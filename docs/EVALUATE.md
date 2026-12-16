@@ -98,6 +98,12 @@ Sign in as **dee** and open **Designer**. It follows Appian Designer: the same v
 4. **Test** fills in the rule inputs. **Preview** lets you use the form without sending anything. The buttons after it preview a site's branding and a phone.
 5. Save. The gear has versions, which you can compare and restore, dependents, security, and the XML an export contains.
 
+**Try the visual editor.** Create an interface from **Two-column form**. On the first text field, choose **Data**, then **Use a variable** beside **Value**. Create a rule input called `reviewer`. Designer binds both **Value** and **Save Into**. Turn on **Preview**, type a name and tab out to see the input change. Turn off Preview to edit again.
+
+Drag **Read-only grid** to the bottom edge of the columns. Look for a line across both columns. Choose **EQ Request**, clear the initial selection and search for **Title**, **Quantity**, **Estimated cost** and **Status**. Selections survive a new search. Choose **Add grid**, save and reopen. Preview entries are temporary.
+
+![Two-column assessment with a full-width equipment grid in Preview](images/review-preview.png)
+
 **Build something small.**
 
 1. In the list of applications, **New Application**. It makes the usual folders, and groups too if you are an administrator. Then **Build > New > Record Type**. Add fields under **Data Model** and save. The table is made for you.

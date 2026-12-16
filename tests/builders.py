@@ -389,7 +389,7 @@ def branding(g, url):
         dlg.locator("textarea").fill(value)
         dlg.get_by_role("button", name="Apply").click()
     expression("Display name expression", '"Hi " & loggedInUser()')
-    expression("Accent Color expression", 'if(true(), "#174f80", "#000000")')
+    expression("fx Accent Color expression", 'if(true(), "#174f80", "#000000")')
     g.get_by_role("group", name="Page titles").get_by_text("Uppercase").click()
     g.get_by_label("Show account settings").uncheck()
     g.get_by_label("Link to Home in account menu").check()
@@ -415,7 +415,7 @@ def branding(g, url):
     assert api(g, "GET", "site/" + tag)["name"] == expect_name
     assert next(s["name"] for s in api(g, "GET", "home")["sites"] if s["url"] == tag) == expect_name
 
-    expression("Accent Color expression", '"oops"')
+    expression("fx Accent Color expression", '"oops"')
     expression("Display name expression", 'loggedInUser() & rand()')
     g.keyboard.press("Control+s")
     expect(g.locator(".branding-errors")).to_contain_text("Accent Color")
