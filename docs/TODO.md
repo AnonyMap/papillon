@@ -18,6 +18,7 @@ Order within a section is roughly by value.
 - [ ] Resolve the [RustSec](https://rustsec.org/) findings from `tools/audit.sh`. Upgrade `zip` to a patched version (at least 9.0.5) and plan replacements for the unmaintained `chrono` and `chrono-tz` crates.
 - [ ] Plug-ins and admin console settings in deployments
 - [ ] Validate the [Helm deployment](KUBERNETES.md) on a production cluster with ICAM key rotation, HPA handoff, real ingress, zone loss and managed PostgreSQL failover
+- [ ] Rehearse [chart upgrades and recovery](KUBERNETES.md#day-2-runbook) with enforced network policies, production PVCs and off-site archives. Verify alerts, Grafana discovery and the readiness hook through the mesh.
 - [ ] Exercise CloudNativePG failover and recovery from backup across independent storage zones.
 - [ ] Validate Istio routing, identity restrictions and Kyverno admission on a Big Bang installation.
 - [ ] Exercise GitOps promotion and rollback under Argo CD and Flux against live clusters.

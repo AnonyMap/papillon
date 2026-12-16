@@ -127,6 +127,22 @@ Check for at least three ready web pods and two ready engines. Repeat with
 the matching namespace, environment file and site overrides for dev and test.
 Use a separate approval step for production.
 
+## Day-2 runbook
+
+Use the site values and install command above. For GitOps, change the
+reconciled values. Check both rollouts and run `helm test papillon -n "$ns"`
+after changes.
+
+| Task | Procedure |
+|---|---|
+| Scale | Check [connection capacity](#scaling-and-database-capacity). Change `web.replicas` (HPA floor), `web.autoscaling.maxReplicas` or `engine.replicas`. Watch ready endpoints and job backlog. |
+| Encryption key | Keep `secret-key` stable across nodes and restores. There is no built-in re-encryption command. If lost, recover the original key from escrow. Replacing the Secret alone breaks stored credentials. |
+| OIDC signing key | Register the new public key alongside the old one at the IdP. Put its private PEM in a new Secret under `oidc-client-secret`, change `oidcPrivateKeySecret` and roll both roles. Startup writes the configured provider to the database. Verify a fresh sign-in before retiring the old key. If overlap is impossible, schedule downtime. |
+| Renew TLS | Renew at the Gateway or through the issuer for `ingress.tlsSecret`. Check the certificate and chain served for the public hostname. For CA rotation, distribute overlapping trust first and restart clients before removing old roots. |
+| Drain a node | Confirm spare capacity, healthy replicas and disruption budgets. Cordon and drain one node at a time. Review disposable volumes before allowing emptyDir deletion. Stop if evictions block. Verify replacement pods and jobs before uncordoning. |
+| CNPG failover | Watch `kubectl -n "$ns" get cluster.postgresql.cnpg.io papillon-db -w`. Confirm the new primary backs `papillon-db-rw`, accepts writes and processes queued work. Check for lost writes after asynchronous promotion. Keep clients on the writer Service. |
+| Restore | Follow [offline recovery](#scheduled-backup-and-one-shot-restore). Verify the application, document reads and sign-in before reopening traffic. |
+
 ## Scaling and database capacity
 
 Enabling the HPA on an existing release can briefly reset web to one
