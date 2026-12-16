@@ -12,6 +12,19 @@ For a much larger application, run `./demo.sh advanced` and follow [Building Com
 4. Sign in as **ben**. The request is waiting on the home page. Add a note and approve it.
 5. Back as **ana**, open the request. The decision and note are there.
 
+### Common Ground · neighborhood grants
+
+[![The public grant portal](images/fund.png)](http://localhost:8080/suite/portal/fund)
+
+1. Open [Common Ground Fund](http://localhost:8080/suite/portal/fund) without signing in and choose **Start a proposal**. Use fictional details. Ask for $600 of materials and $200 of labor for a community garden.
+2. Sign in as **jo** and open **Community impact** from Home. Check both budget lines and give four points. As **lou**, give **Value for money** three points. The two tasks run in parallel with a two-day deadline and a reminder to trustees after 36 hours (outbound mail needs configuration).
+3. As **val**, open **Trustee decision** from Home. Choose **Award grant**. Open [Common Ground](http://localhost:8080/suite/sites/grants), choose **Proposals**, then the project. Choose **Issue award letter**, **Start**, and reopen the record to download the $800 PDF. A signed-in trustee issues it because public process documents belong to the visitor session.
+4. Try **New proposal** on the list for an application received on paper. Give either criterion two points. Once both scores arrive, the decision table declines it without sending a trustee task. Compare the charts on **Portfolio**.
+
+[![The trustee dashboard with award totals and the budget mix](images/grants.png)](http://localhost:8080/suite/sites/grants)
+
+The ZIP imports with the portal closed. The local demo creates a dedicated basic account and publishes the form using a Python container. Keep the demo on localhost.
+
 ## 2. As a designer (30 minutes)
 
 Sign in as **dee** and open **Designer**. It follows Appian Designer: the same views, menus and names, in Papillon's own look. Objects open in a new browser tab. **Ctrl+K** goes to any object by name.

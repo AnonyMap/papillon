@@ -24,6 +24,9 @@ const SAMPLES: &[Sample] = &[
         ("nora", "Nora", "Quinn", "user", &["BC Inspectors"]), ("sam", "Sam", "Adeyemi", "user", &["BC Site Managers"]),
         ("mia", "Mia", "Novak", "user", &["BC Site Managers"]), ("erin", "Erin", "Walsh", "user", &["BC Structural Engineers"]),
         ("fred", "Fred", "Lund", "user", &["BC Fire Safety"])]),
+    ("Common Ground", include_bytes!("../../../examples/common-ground.zip"), include_str!("../../../examples/common-ground.sql"), &[
+        ("val", "Val", "Singh", "user", &["GF Trustees"]), ("jo", "Jo", "Park", "user", &["GF Neighbors"]),
+        ("lou", "Lou", "Silva", "user", &["GF Finance"]), ("intake", "", "", "user", &["GF Intake"])]),
     ("Case Management", include_bytes!("../../../examples/case-management.zip"), include_str!("../../../examples/case-management.sql"), &[
         ("rita", "Rita", "Gomez", "user", &["CM Requesters"]), ("nate", "Nate", "Osei", "user", &["CM North Team"]),
         ("wendy", "Wendy", "Shah", "user", &["CM Maintenance"]), ("maria", "Maria", "Costa", "user", &["CM Facilities"])]),
@@ -55,6 +58,20 @@ fn sample(a: &'static App) -> Result<()> {
                 let email = if first.is_empty() { String::new() } else { format!("{name}@example.com") };
                 admin::add_user(&mut c, name, first, last, &email, role, Some("papillon-demo"))?;
                 for g in *groups { c.execute("insert into pp_group_member select uuid,$2,false from pp_object where kind='group' and name=$1 on conflict do nothing", &[g, name])?; }
+            }
+            // Only on first import into this browser. Leave subsequent Designer edits alone.
+            if *app == "Common Ground" {
+                let row = c.query_one("select uuid,path,data,version from pp_object where kind='portal' and name='Common Ground Fund' and not deleted", &[])?;
+                let mut portal: J = row.get(2);
+                portal["published"] = json!(true);
+                portal["serviceAccount"] = json!("intake");
+                let xml = papillon_package::new::portal(&row.get::<_, String>(0), "Common Ground Fund", "", &portal)?;
+                store::save_xml(&mut *c, &row.get::<_, String>(1), &xml, "admin", Some(row.get(3)))?;
+                let profiles = json!({"revision":1, "default":"", "profiles":[
+                    {"name":"Ground Editorial", "font":"serif", "size":"18px", "headingWeight":"700"},
+                    {"name":"Ground Office", "font":"system-ui", "size":"16px", "headingWeight":"700"}
+                ]});
+                c.execute("insert into pp_setting(key,value) values('css-profiles',$1) on conflict do nothing", &[&profiles])?;
             }
             Ok(c.batch_execute(&format!("{data}; reset search_path"))?)
         })();
