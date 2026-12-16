@@ -146,7 +146,12 @@ def main():
     until(lambda: len(Client(a, key=dk)("GET", "/suite/api/admin/overview")[1]["nodes"]) == 2)
     eq("both nodes are up", [n["up"] for n in Client(a, key=dk)("GET", "/suite/api/admin/overview")[1]["nodes"]], [True, True])
     eq("ready check", Client(b).raw("GET", "/health/ready")[0], 200)
-    check("metrics", b"papillon_" in Client(a, key=dk).raw("GET", "/metrics")[1])
+    metrics = Client(a, key=dk).raw("GET", "/metrics")[1].decode()
+    available = set(re.findall(r"^# TYPE (papillon_\w+)", metrics, re.M))
+    check("metrics", available)
+    dashboard = json.loads((ROOT / "deploy/grafana-dashboard.json").read_text())
+    used = set(re.findall(r"papillon_\w+", json.dumps(dashboard)))
+    check("dashboard uses six published metrics", len(used) == 6 and used <= available, used - available)
 
     section("Building and deploying an application")
     r = sp.run([sys.executable, ROOT / "tools/build_sample.py", os.environ.get("SAMPLE_OUT", TMP / "built.zip")], env={**os.environ, "PAPILLON_URL": a.url, "PAPILLON_API_KEY": dk}, capture_output=True, text=True); check("the sample is built through Studio's API", r.returncode == 0, r.stdout + r.stderr)

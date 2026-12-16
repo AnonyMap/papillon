@@ -113,6 +113,8 @@ A published portal is open to anyone who has its address, at `/suite/portal/<add
 | `/health/ready` | Send traffic only while this returns 200. It returns 503 while stopping or without a database |
 | `/metrics` | Prometheus format |
 
+Import [the Grafana dashboard](../deploy/grafana-dashboard.json) and select a Prometheus data source and scrape job. Use one job per Papillon cluster and scrape each node directly. Request and log error rates add up across nodes. Mean request time divides total request time by request count. Processes, jobs and nodes already count the whole cluster, so the dashboard takes the largest reported count in each state.
+
 Logs are in `logs/`: `server.log`, `audit.csv` (sign-ins and administrative actions) and `deployments.csv`. `papillon logs audit -f` follows one. Alert on processes stopped by an error: they wait for someone to press **Try again** in the admin console.
 
 `papillon_nodes` counts nodes as `up`, `stopped` or `down`. Alert on `down`: a node stopped answering without shutting down. A node that shuts down cleanly leaves the list, unless `topology.xml` names it, so it shows as stopped. Nodes that stop answering leave after `node.forget-hours` (24), unless `topology.xml` names them. That keeps Kubernetes, which names every new pod differently, from filling the list.

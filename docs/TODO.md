@@ -24,7 +24,7 @@ Order within a section is roughly by value.
 - [ ] Group membership rules, filled from people's profile fields
 - [ ] Changing settings from the admin console
 - [ ] Load testing. Nobody has measured how many people a node can serve
-- [ ] Tracing, and a ready-made Grafana dashboard
+- [ ] Tracing
 
 ## Data
 
