@@ -4,7 +4,7 @@
 Usage: tests/e2e.py [path to papillon binary]     Set KEEP=1 to leave everything running afterwards.
 Needs only Python's standard library. It touches nothing outside its own temporary folder and container.
 """
-import io, json, os, re, shutil, signal, socket, subprocess as sp, sys, tempfile, time, urllib.error, urllib.request, zipfile
+import csv, io, json, os, re, shutil, signal, socket, subprocess as sp, sys, tempfile, time, urllib.error, urllib.request, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from urllib.parse import quote
@@ -686,9 +686,23 @@ def main():
         return find(r["ui"], lambda v: "filterChoices" in v)
     eq("choosing a status shows only those records", pick({g_["filterChoices"][0]["id"]: [want]})["totalCount"], n)
     big_n = int(sql_one("select count(*) from appdata.eq_request where cost >= 1000"))
+    export = f"/suite/api/records/{s_.r['record']['type']}/export?screen={s_.r['screen']}"
+    check("another user cannot export that screen", ana("GET", export)[0] >= 400)
+    def exported():
+        code, body, _ = adm.raw("GET", export, node=b)
+        assert code == 200, body
+        return list(csv.DictReader(io.StringIO(body.decode("utf-8-sig"))))
+    data = exported()
+    check("CSV preserves the chosen status", len(data) == n and all(x["Status"] == want for x in data), data[:1])
     eq("an expression filter narrows by its own query", pick({g_["filterChoices"][1]["id"]: ["1"]})["totalCount"], big_n)
     eq("choosing both of its options shows either", pick({g_["filterChoices"][1]["id"]: ["1", "2"]})["totalCount"], int(sql_one("select count(*) from appdata.eq_request where cost is not null")))
     eq("clearing them shows everything again", pick({f["id"]: [] for f in g_["filterChoices"]})["totalCount"], every)
+    assert sql("insert into appdata.eq_request(title) select 'CSV test '||n from generate_series(1,31) n")
+    try:
+        data = exported()
+        eq("export covers every page exactly once", (len(data), len({r["ID"] for r in data})), (every+31, every+31))
+    finally:
+        assert sql("delete from appdata.eq_request where title like 'CSV test %'")
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"filters": [{"name": "Status", "field": status}, {"name": "status", "field": status}]}}); eq("two filters with one name are refused", c, 400)
     fname = lambda n: next(f["name"] for f in o["data"]["fields"] if f["name"].lower() == n)
     needed, created = next(f["uuid"] for f in o["data"]["fields"] if f["name"].lower() == "neededby"), fname("createdon")

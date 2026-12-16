@@ -123,7 +123,8 @@ async function site([stub, ...r]) {
     const box = h('div', { class: 'screen' }), o = await api('POST', 'screen', { kind: 'page', site: stub, page });
     title = o.title;
     const bar = o.record && actionBar(o.record.actions, { recordType: o.record.type }, () => go(at, true));
-    body = [bar && h('div', { class: 'head' }, h('h1', {}, o.title), bar), box];
+    const download = o.record && h('a', { class: 'btn', download: '', href: '/suite/api/records/' + enc(o.record.type) + '/export?screen=' + enc(o.screen) }, icon('download'), 'Export CSV');
+    body = [o.record && h('div', { class: 'head' }, h('h1', {}, o.title), bar, download), box];
     live = runScreen(box, o, { go: nav(at, { page: n => { const p = flat.find(x => x.name === n); if (p) go(`${base}/page/${enc(p.url)}`); } }), done: () => { toast('Sent'); go(`${base}/page/${enc(flat.find(p => p.url !== page)?.url ?? page)}`); } });
   }
   const b = brand(s.style), tasks = async () => { const d = await api('GET', 'home'); dialog('Tasks', taskList(d.tasks), [], 'mid'); };

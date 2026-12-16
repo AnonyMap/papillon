@@ -155,6 +155,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             crate::proc::handoff(h, id.parse()?, action, data["username"].as_str().unwrap_or(""))?;
             ok()
         }),
+        ("GET", ["records", rt, "export"]) => tx(app, &u, |h| ui::export(h, rt, r.q("screen"))),
         ("GET", ["tasks"]) => tx(app, &u, |h| Ok(Resp::json(json!(tasks(h)?)))),
         ("GET", ["news"]) => tx(app, &u, |h| {
             let feeds: Vec<_> = h.reg.of("tempoFeed").into_iter().filter(|f| h.can(f) >= Level::Viewer).collect();

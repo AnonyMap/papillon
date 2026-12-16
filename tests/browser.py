@@ -2,7 +2,7 @@
 
 Usage: browser.py [URL] [screenshot folder]
 """
-import sys, time
+import csv, sys, time
 from playwright.sync_api import sync_playwright, expect
 from studio import studio
 URL, OUT = (sys.argv + ["http://127.0.0.1:8080", "/tmp"])[1:3] if len(sys.argv) > 2 else ((sys.argv + ["http://127.0.0.1:8080"])[1], None)
@@ -42,6 +42,14 @@ with sync_playwright() as p:
     ben.get_by_role("link", name="Approve request").last.click()
     ben.get_by_label("Note").fill("Good idea"); ben.get_by_role("button", name="Approve").click()
     expect(ben.get_by_role("heading", name="Home")).to_be_visible(); ana.reload(); expect(ana.get_by_text("Good idea")).to_be_visible(); done("the approver's decision reaches the requester")
+
+    ana.get_by_role("link", name="Requests", exact=True).click()
+    with ana.expect_download() as download:
+        ana.get_by_role("link", name="Export CSV").click()
+    with download.value.path().open(encoding="utf-8-sig", newline="") as f:
+        data = list(csv.DictReader(f))
+    assert any(row["Title"] == title and row["Status"] == "Approved" for row in data), data
+    done("the Requests list downloads as CSV")
 
     phone = person("ana", width=390, height=844); phone.get_by_role("link", name="Equipment").click(); expect(phone.locator("table")).to_be_visible()
     assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"), "the page is wider than a phone"; shot(phone, "phone"); done("it fits a phone")
