@@ -74,6 +74,9 @@ As environment variables, `sso.oidc.client-id` becomes `PAPILLON_SSO_OIDC_CLIENT
 | `sso.oidc.client-secret` | | The client secret, or with `private_key_jwt` the private key. It's a secret, so it belongs in `passwords.properties` or a secret store |
 | `sso.oidc.acr-values` | | Authentication context to ask for, sent as `acr_values` |
 | `sso.oidc.required-auth` | | Methods the provider must confirm: the ID token's `acr` is one, or its `amr` lists one, such as `sc` or `hwk`. Other sign-ins are refused |
+| `sso.oidc.api-audience` | | Accept the provider's access tokens with this audience on the APIs. Needs `api-group` |
+| `sso.oidc.api-user-claim` | sub | The token claim that names the account |
+| `sso.oidc.api-group` | | Papillon group, by name, of the accounts that may use tokens |
 | `sso.oidc.client-auth` | client_secret | `private_key_jwt` signs in to the provider with a private key instead of a shared secret (see below) |
 | `sso.oidc.name` | Single sign-on | What the sign-in button says |
 | `sso.oidc.scopes` | openid profile email | Scopes to ask for. Some providers need `groups` added |
@@ -121,6 +124,16 @@ To change the key, add the new public key at the provider first, then replace th
 ## A notice before signing in
 
 `login.notice` shows a notice on the sign-in page that people must accept before they can sign in, such as a system use notice. A blank line starts a new paragraph. `login.notice-title` and `login.notice-button` set its heading and button. Both the password form and single sign-on refuse to start until it's accepted. Set them in Admin → Settings, where a change reaches every node at once, or as environment variables such as `PAPILLON_LOGIN_NOTICE`, which can hold several lines. A properties file holds only one line per setting.
+
+## Services with access tokens
+
+Services can call Papillon's Web APIs with an access token from your provider, such as one from the client credentials grant, instead of a Papillon API key. In the provider's settings, under **Services with access tokens**, or with `sso.oidc.api-audience`, `sso.oidc.api-user-claim` and `sso.oidc.api-group`:
+
+1. Give the tokens an audience of their own at the provider, such as `papillon-api`. It must differ from the client ID, so a sign-in's ID token can't call the APIs.
+2. Choose the claim that names the Papillon account: `sub` by default. For client credentials, `azp`, `cid` or `client_id` usually hold the client's ID.
+3. Create an account for each service, named as that claim says, and put it in the group you choose. Only members of that group can use tokens.
+
+Send the token as `Authorization: Bearer <token>`. Papillon checks its signature with the provider's published keys, its issuer, audience and expiry. A Papillon API key in the same header still works.
 
 ## Signing in from the provider's dashboard
 

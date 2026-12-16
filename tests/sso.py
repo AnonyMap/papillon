@@ -87,6 +87,9 @@ def main():
     realm = {"realm": "staff", "enabled": True, "groups": [{"name": "EQ Approvers"}, {"name": "Other"}],
         "clients": [{"clientId": "papillon", "secret": "client-secret-123", "publicClient": False, "standardFlowEnabled": True, "redirectUris": [f"http://127.0.0.1:{pp}/suite/auth/oidc/callback"], "attributes": {"post.logout.redirect.uris": f"http://127.0.0.1:{pp}/suite/"},
             "protocolMappers": [{"name": "groups", "protocol": "openid-connect", "protocolMapper": "oidc-group-membership-mapper", "config": {"claim.name": "groups", "full.path": "false", "id.token.claim": "true", "access.token.claim": "true", "userinfo.token.claim": "true"}}]},
+            # A service, which gets tokens with the client credentials grant and calls Papillon's APIs with them
+            {"clientId": "papillon-svc", "secret": "svc-secret-456", "publicClient": False, "standardFlowEnabled": False, "serviceAccountsEnabled": True,
+             "protocolMappers": [{"name": "api audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper", "config": {"included.custom.audience": "papillon-api", "access.token.claim": "true", "id.token.claim": "false"}}]},
             # No shared secret: Keycloak checks a signed assertion against this public key, as Okta and Entra ID can
             {"clientId": "papillon-key", "publicClient": False, "standardFlowEnabled": True, "clientAuthenticatorType": "client-jwt", "redirectUris": [f"http://127.0.0.1:{pp}/suite/auth/oidc/callback"],
              "attributes": {"use.jwks.url": "false", "use.jwks.string": "true", "jwks.string": json.dumps({"keys": [key_jwk]}), "token.endpoint.auth.signing.alg": "ES256"}}],
@@ -180,6 +183,22 @@ def main():
     c, r = app("PUT", f"/suite/api/admin/idps/{kidp}", {"kind": "oidc", "name": "Key login", "secret": p384, "config": kcfg}); check("so is a key on another curve", c == 400, r)
     c, r = app("PUT", f"/suite/api/admin/idps/{idp}", {"kind": "oidc", "name": "Staff login", "config": {**cfg, "clientAuth": "private_key_jwt"}}); check("but a stored secret isn't taken as a key", c == 400, r)
     app("DELETE", f"/suite/api/admin/idps/{kidp}")
+
+    section("Services calling the APIs with the provider's access tokens")
+    token = lambda: json.loads(call(f"{iss}/protocol/openid-connect/token", "POST", {"grant_type": "client_credentials", "client_id": "papillon-svc", "client_secret": "svc-secret-456"}, {"content-type": "application/x-www-form-urlencoded"})[1])["access_token"]
+    svc = lambda t: call(f"{app.url}/suite/api/me", headers={"authorization": "Bearer " + t})
+    at = token()
+    check("without an API audience set, its token is refused", svc(at)[0] == 401)
+    c, r = app("PUT", f"/suite/api/admin/idps/{idp}", {"kind": "oidc", "name": "Staff login", "config": {**cfg, "apiAudience": "papillon", "apiGroup": groups["EQ Users"]}}); check("the API audience can't be the client ID, so sign-in tokens can't call the APIs", c == 400, r)
+    app("PUT", f"/suite/api/admin/idps/{idp}", {"kind": "oidc", "name": "Staff login", "config": {**cfg, "apiAudience": "papillon-api", "apiUserClaim": "azp", "apiGroup": groups["EQ Users"]}})
+    app("POST", "/suite/api/admin/users", {"username": "papillon-svc", "firstName": "Papillon", "lastName": "Service", "email": "svc@example.com", "role": "user"})
+    c, b, _ = svc(at); check("a service account outside the API group can't use one", c == 401 and "API group" in b, (c, b))
+    app("POST", f"/suite/api/admin/groups/{groups['EQ Users']}/members", {"id": "papillon-svc"})
+    c, b, _ = svc(at); check("in it, the service is signed in as its account", c == 200 and json.loads(b)["user"]["username"] == "papillon-svc", (c, b))
+    head, body, sig = at.split(".")
+    check("a token with a broken signature is refused", svc(f"{head}.{body}.{sig[:-4]}AAAA")[0] == 401)
+    app("PUT", f"/suite/api/admin/idps/{idp}", {"kind": "oidc", "name": "Staff login", "config": cfg})
+    check("and with the audience removed, tokens stop working", svc(at)[0] == 401)
 
     section("A notice to accept before signing in")
     sets_notice = lambda v: app("PUT" if v else "DELETE", "/suite/api/admin/settings/login.notice", {"value": v} if v else None)[0]

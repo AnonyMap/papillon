@@ -81,7 +81,12 @@ fn cookie(r: &Req) -> Option<String> { r.headers.get_all("cookie").iter().filter
 fn who(app: &App, r: &Req) -> Result<Option<(User, Option<String>)>> {
     let key = if !r.header("appian-api-key").is_empty() { r.header("appian-api-key") } else { r.header("authorization").strip_prefix("Bearer ").unwrap_or("") };
     let mut c = app.pool.get()?;
-    if !key.is_empty() { return Ok(auth::api_key(&mut c, key)?.map(|u| (u, None))) }
+    if !key.is_empty() {
+        if let Some(u) = auth::api_key(&mut c, key)? { return Ok(Some((u, None))) }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(u) = crate::sso::api_token(app, &mut c, key).map_err(|e| anyhow!(Http(401, format!("{e:#}"))))? { return Ok(Some((u, None))) }
+        return Ok(None)
+    }
     Ok(match cookie(r) { Some(t) => auth::session(&mut c, &t)?.map(|(u, c)| (u, Some(c))), None => None })
 }
 /// Runs `f` in one transaction: everything it does is kept, or nothing is.

@@ -31,12 +31,14 @@ pub fn from_config(cfg: &crate::config::Config, c: &mut Conn) -> Result<()> {
     let csv = |k: &str| -> Vec<String> { g(k).split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect() };
     if g("issuer").is_empty() { c.execute("delete from pp_idp where id=$1", &[&CONFIGURED])?; return Ok(()) }
     if g("client-id").is_empty() { bail!("sso.oidc.issuer is set, so sso.oidc.client-id must be too") }
+    if !g("api-audience").is_empty() && (g("api-audience") == g("client-id") || g("api-group").is_empty()) { bail!("sso.oidc.api-audience must differ from sso.oidc.client-id, and needs sso.oidc.api-group") }
     if !g("scopes").split_whitespace().next().is_some_and(|s| s == "openid") { bail!("sso.oidc.scopes must start with openid") }
     // Papillon groups are named in settings, and kept by ID
     let group = |n: &str, c: &mut Conn| -> Result<String> { c.query_opt("select uuid from pp_object where kind='group' and not deleted and lower(name)=lower($1)", &[&n])?.map(|r| r.get(0)).with_context(|| format!("sso.oidc names the group {n}, which doesn't exist. Create it or import the application that has it first")) };
     let managed = csv("managed-groups").iter().map(|n| group(n, c)).collect::<Result<Vec<_>>>()?;
     let auth = if g("auth-group").is_empty() { String::new() } else { group(&g("auth-group"), c)? };
     let conf = json!({ "issuer": g("issuer"), "clientId": g("client-id"), "scopes": g("scopes"), "usernameClaim": g("username-claim"), "groupsClaim": g("groups-claim"),
+        "apiAudience": g("api-audience"), "apiUserClaim": g("api-user-claim"), "apiGroup": if g("api-group").is_empty() { String::new() } else { group(&g("api-group"), c)? },
         "clientAuth": g("client-auth"), "acrValues": g("acr-values"), "requiredAuth": g("required-auth"), "createUsers": cfg.on("sso.oidc.create-users"), "adminGroups": csv("admin-groups"), "designerGroups": csv("designer-groups"), "managedGroups": managed, "authGroup": auth, "endSession": true, "configured": true });
     if (!conf["adminGroups"].as_array().unwrap().is_empty() || !conf["designerGroups"].as_array().unwrap().is_empty() || !managed.is_empty()) && g("groups-claim").is_empty() { bail!("sso.oidc.groups-claim must be set for the group settings to work") }
     match g("client-auth").as_str() {
@@ -338,6 +340,13 @@ mod native {
     }
     /// Checks an ID token: signed by the provider's published key, for this client, current, and for this sign-in.
     fn verify(i: &Idp, d: &J, token: &str, nonce: &str) -> Result<J> {
+        let claims = signed(d, token, &i.s("clientId"))?;
+        if claims["nonce"].as_str() != Some(nonce) { bail!("The ID token is from another sign-in") }
+        if claims["aud"].as_array().is_some_and(|a| a.len() > 1) && claims["azp"].as_str() != Some(i.s("clientId").as_str()) { bail!("The ID token was issued to another client") }
+        Ok(claims)
+    }
+    /// Checks a token is signed by the provider's published key, from its issuer, for `audience`, and current.
+    fn signed(d: &J, token: &str, audience: &str) -> Result<J> {
         use jsonwebtoken::{jwk::JwkSet, Algorithm::*};
         let h = jsonwebtoken::decode_header(token)?;
         // Never a shared secret or no signature
@@ -347,11 +356,26 @@ mod native {
         // A key that isn't known yet may be new: the provider rotates them
         let jwk = match pick(false)? { Some(k) => k, None => pick(true)?.context("The ID token was signed with a key the provider doesn't publish")? };
         let mut v = jsonwebtoken::Validation::new(h.alg);
-        v.set_issuer(&[d["issuer"].as_str().unwrap_or("")]); v.set_audience(&[i.s("clientId")]); v.leeway = 60; v.set_required_spec_claims(&["exp", "iat", "iss", "aud", "sub"]);
-        let claims = jsonwebtoken::decode::<J>(token, &jsonwebtoken::DecodingKey::from_jwk(&jwk)?, &v).map_err(|e| anyhow::anyhow!("The ID token isn't valid: {e}"))?.claims;
-        if claims["nonce"].as_str() != Some(nonce) { bail!("The ID token is from another sign-in") }
-        if claims["aud"].as_array().is_some_and(|a| a.len() > 1) && claims["azp"].as_str() != Some(i.s("clientId").as_str()) { bail!("The ID token was issued to another client") }
-        Ok(claims)
+        v.set_issuer(&[d["issuer"].as_str().unwrap_or("")]); v.set_audience(&[audience]); v.leeway = 60; v.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+        Ok(jsonwebtoken::decode::<J>(token, &jsonwebtoken::DecodingKey::from_jwk(&jwk)?, &v).map_err(|e| anyhow::anyhow!("The token isn't valid: {e}"))?.claims)
+    }
+    /// A service calling Papillon's APIs with an access token from the identity provider, such as one from the client
+    /// credentials grant, instead of a Papillon API key. Only providers with an API audience accept them, and only
+    /// for accounts in the provider's API group, so a person's token can't become someone else's account.
+    pub fn api_token(app: &App, c: &mut Conn, token: &str) -> Result<Option<User>> {
+        if token.matches('.').count() != 2 { return Ok(None) }
+        for i in all(c, app.cfg.get("secret.key"))?.into_iter().filter(|i| i.enabled && i.kind == "oidc" && !i.s("apiAudience").is_empty() && !i.s("apiGroup").is_empty()) {
+            // Tokens from another issuer fail here quickly; the keys and discovery are cached
+            let Ok(d) = discover(&i) else { continue };
+            let Ok(claims) = signed(&d, token, &i.s("apiAudience")) else { continue };
+            let n = { let k = i.s("apiUserClaim"); if k.is_empty() { "sub".to_string() } else { k } };
+            let Some(name) = claims[&n].as_str().filter(|x| !x.is_empty()) else { continue };
+            if c.query_opt("select 1 from pp_group_member where grp=$1 and lower(member)=lower($2) and not is_group", &[&i.s("apiGroup"), &name])?.is_none() {
+                bail!("{name} isn't in {}'s API group, so its tokens can't call Papillon", i.name)
+            }
+            return auth::load(c, name)
+        }
+        Ok(None)
     }
     /// Where to send someone who signs out, so they sign out at the provider too.
     pub fn sign_out(app: &App, r: &Req, c: &mut Conn, session: &str) -> Result<Option<String>> {
