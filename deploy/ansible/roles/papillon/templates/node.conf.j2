@@ -10,7 +10,7 @@ Environment=PAPILLON_DB_USER={{ papillon_db_user | default('papillon') }}
 Environment=PAPILLON_DB_NAME={{ papillon_db_name | default('papillon') }}
 {% if papillon_managed_db %}
 Environment=PAPILLON_DB_TLS=verify
-Environment=PAPILLON_DB_CA_FILE={{ papillon_db_ca | default('/etc/ssl/certs/ca-certificates.crt') }}
+Environment=PAPILLON_DB_CA_FILE={{ papillon_db_ca | default('/etc/pki/tls/certs/ca-bundle.crt' if papillon_el | default(false) else '/etc/ssl/certs/ca-certificates.crt') }}
 {% endif %}
 Environment=PAPILLON_DB_PASSWORD_FILE=/etc/papillon/db
 Environment=PAPILLON_SECRET_KEY_FILE=/etc/papillon/key

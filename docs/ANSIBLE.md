@@ -2,9 +2,9 @@
 
 Use one private inventory, vault and database per environment. Start with
 `deploy/ansible/inventories/{dev,test,prod}.yml`. Replace the example addresses
-and URLs. Each alias describes a separate, dedicated Debian 13 VM with systemd,
-Python 3, sudo, SSH access and access to Debian packages. Use a controller with
-ansible-core 2.22 and community.postgresql. The VM plays install a native binary
+and URLs. Each alias describes a separate, dedicated Debian 13, RHEL 9 or Rocky 9 VM with systemd,
+Python 3, sudo, SSH access and access to approved packages. Use a controller with
+ansible-core compatible with target Python and collections community.postgresql, community.general and ansible.posix. The VM plays install a native binary
 and [papillon.service](../deploy/papillon.service) with a systemd drop-in.
 
 | Inventory | Balancers | Web | Engines | PostgreSQL 17 |
@@ -20,6 +20,31 @@ and [papillon.service](../deploy/papillon.service) with a systemd drop-in.
 - For two balancers reserve a free `haproxy_vip` with CIDR prefix, set `haproxy_interface` and choose a unique `haproxy_router_id` (1–255). Allow unicast VRRP (IP protocol 112) between peers. Keepalived tracks the HAProxy process. Both hosts must support moving the IP on the same subnet. Where the cloud fabric disallows this, set `haproxy_vip: ''` before installation and use a provider load balancer in front of both proxies. Retire any previously configured Keepalived service manually before switching.
 - Use a private, encrypted network for the self-hosted database. Allow TCP 5432 to both database hosts only from app and replica IPs. The role uses SCRAM and host-specific rules. Internal HTTP and local-cluster PostgreSQL traffic use plaintext transport. Use dedicated empty database hosts. The role suppresses Debian's automatic main cluster and runs `papillon-db.service` against `/var/lib/postgresql/papillon`.
 - For a managed database set `papillon_managed_db: true` and `papillon_db_host` to the writer DNS name. Leave the example DB groups unused or omit them. Pre-create the database with the application user as owner. Defaults are `papillon_db_port: 5432`, `papillon_db_name: papillon`, `papillon_db_user: papillon`. The managed path verifies the hostname and CA. Install the CA bundle on each app host and set `papillon_db_ca` to its absolute path if the Debian trust bundle is insufficient. Use provider backup, recovery and failover.
+
+## Enterprise Linux 9
+
+- Use a controller compatible with the system Python and DNF bindings (for
+  Python 3.9 use a compatible core such as 2.19 and matching collections).
+  Provide sudo access, ACLs for become, an approved executable staging path
+  for scripts on noexec systems and SSH algorithms allowed by site policy.
+  Do not rely on root SSH, password login or internet repository access.
+- Configure signed BaseOS, AppStream and PGDG 17 repositories or internal
+  equivalents before provisioning. Resolve module filtering on the image.
+  The play uses /usr/pgsql-17/bin and the PGDG postgres home. Build the
+  application on EL9 for libc compatibility. Approve its digest in fapolicyd
+  before starting or rolling out a replacement if required.
+- Start with enforcing SELinux and firewalld configured for management access.
+  Set `papillon_edge_cidr` to the private IPv4 network of the upstream proxy
+  and `papillon_firewall_zone` to the service interface zone (default public).
+  Added rules cover edge to proxy, proxy to web, VRRP peers, application to
+  database and database peers. Remove stale grants when changing addresses.
+- The proxy uses http_port_t and haproxy_connect_any. The native service uses
+  standard system labels for its executable, configuration, unit and state.
+  Check with `restorecon -nRv /usr/local/bin/papillon /etc/papillon /var/lib/papillon`
+  and inspect AVCs with `ausearch -m AVC -ts recent`. Review local policy
+  before granting any further access. Keep crypto policy and FIPS mode intact.
+  Test sign-in, replication, backup and failover on the actual hardened image.
+  This deployment has no STIG certification or validated FIPS claim.
 
 ## First install
 

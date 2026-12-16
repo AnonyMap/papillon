@@ -6,14 +6,14 @@
   become_user: postgres
   become: true
   ansible.builtin.command:
-    cmd: /usr/lib/postgresql/17/bin/initdb --auth-local=peer --auth-host=scram-sha-256 -E UTF8 -D /var/lib/postgresql/papillon
+    cmd: "{{ postgres_bin }}/initdb --auth-local=peer --auth-host=scram-sha-256 -E UTF8 -D /var/lib/postgresql/papillon"
     creates: /var/lib/postgresql/papillon/PG_VERSION
   when: "'primary' in group_names"
 
 - name: Configure standby credentials for seed and reconnect
   ansible.builtin.copy:
     content: "{{ hostvars[groups.primary[0]].papillon_address }}:5432:replication:replicator:{{ vault_replication_password }}\n"
-    dest: /var/lib/postgresql/.pgpass
+    dest: "{{ '/var/lib/pgsql' if papillon_el else '/var/lib/postgresql' }}/.pgpass"
     owner: postgres
     mode: "0600"
   no_log: true
@@ -24,7 +24,7 @@
   become_user: postgres
   ansible.builtin.command:
     cmd: >-
-      /usr/lib/postgresql/17/bin/pg_basebackup -w -R -X stream -c fast
+      {{ postgres_bin }}/pg_basebackup -w -R -X stream -c fast
       -h {{ hostvars[groups.primary[0]].papillon_address }} -U replicator -D /var/lib/postgresql/papillon
     creates: /var/lib/postgresql/papillon/PG_VERSION
   when: "'standby' in group_names"

@@ -1,0 +1,84 @@
+---
+- name: Require edge source network on proxies
+  ansible.builtin.assert:
+    that: papillon_edge_cidr | default('') | length > 0
+  when: el_component == 'haproxy'
+
+- name: Install native packages and policy tooling
+  ansible.builtin.dnf:
+    name: "{{ el_packages + ['firewalld', 'python3-firewall', 'policycoreutils-python-utils', 'python3-libselinux', 'python3-libsemanage'] }}"
+    state: present
+
+- name: Require enforcing SELinux
+  ansible.builtin.command: getenforce
+  register: enforcement
+  changed_when: false
+  failed_when: enforcement.stdout != 'Enforcing'
+
+- name: Enable host firewall
+  ansible.builtin.systemd_service:
+    name: firewalld
+    state: started
+    enabled: true
+
+- name: Admit only service peers in the selected zone
+  ansible.posix.firewalld:
+    zone: "{{ papillon_firewall_zone | default('public') }}"
+    rich_rule: 'rule family="ipv4" source address="{{ item }}" port port="{{ 5432 if el_component == "postgres" else 8080 }}" protocol="tcp" accept'
+    permanent: true
+    immediate: true
+    state: enabled
+  vars:
+    db_peers: "{{ groups.web + groups.engine + groups.get('primary', []) + groups.get('standby', []) }}"
+    inbound:
+      postgres: "{{ db_peers | difference([inventory_hostname]) | map('extract', hostvars, 'papillon_address') }}"
+      papillon: "{{ groups.balancers | map('extract', hostvars, 'papillon_address') if 'web' in group_names else [] }}"
+      haproxy: "{{ [papillon_edge_cidr] }}"
+  loop: "{{ inbound[el_component] | unique }}"
+
+- name: Configure proxy policy
+  when: el_component == 'haproxy'
+  block:
+    - name: Provide a persistent boot rule for the proxy socket directory
+      ansible.builtin.copy:
+        dest: /etc/tmpfiles.d/papillon-proxy.conf
+        content: "d /run/haproxy 0755 haproxy haproxy -\n"
+        mode: "0644"
+
+    - name: Prepare proxy socket directory
+      ansible.builtin.file:
+        path: /run/haproxy
+        state: directory
+        owner: haproxy
+        group: haproxy
+        mode: "0755"
+
+    - name: Allow backend connections
+      ansible.posix.seboolean:
+        name: haproxy_connect_any
+        state: true
+        persistent: true
+
+    - name: Label proxy listener as HTTP
+      community.general.seport:
+        ports: "8080"
+        proto: tcp
+        setype: http_port_t
+        state: present
+
+    - name: Admit VRRP only from the partner
+      ansible.posix.firewalld:
+        zone: "{{ papillon_firewall_zone | default('public') }}"
+        rich_rule: 'rule family="ipv4" source address="{{ hostvars[item].papillon_address }}" protocol value="vrrp" accept'
+        permanent: true
+        immediate: true
+        state: enabled
+      loop: "{{ groups.balancers | difference([inventory_hostname]) }}"
+      when: haproxy_vip | length > 0
+
+- name: Label the dedicated database tree
+  community.general.sefcontext:
+    target: '/var/lib/postgresql(/.*)?'
+    setype: postgresql_db_t
+    state: present
+  when: el_component == 'postgres'
