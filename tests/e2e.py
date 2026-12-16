@@ -773,6 +773,26 @@ def main():
     eq("clear rules", adm("PUT", medics + "/rules", {"rules": []})[0], 200)
     eq("the direct assignment survives", [(x["id"], x["byRule"]) for x in roster()], [("kelly", False)])
 
+    section("Remove Group Members")
+    def group_members(gid):
+        return sorted(m["id"] for g in adm("GET", "/suite/api/admin/groups")[1] if g["uuid"] == gid for m in g["members"])
+    group, subgroup = [adm("POST", S+"objects", {"kind":"group", "name":n})[1]["uuid"] for n in ("Dispatch", "Runners")]
+    for g, who_, is_group in [(group, "ana", False), (group, "ben", False), (group, subgroup, True), (subgroup, "ana", False)]:
+        assert adm("POST", f"/suite/api/admin/groups/{g}/members", {"id":who_, "group":is_group})[0] == 200
+    def remove_steps(members, target=group):
+        return [step(0, "core.0", "Start", [1]), step(1, "papillon.remove-group-members", "Remove", [2], params=[
+            dict(P_("UsersAndGroups", members), type="UserOrGroup?list"), dict(P_("Group", f'togroup("{target}")'), type="Group")]), step(2, "core.1", "End", [])]
+    remove = model("USR Remove", [], remove_steps(f'{{touser("ana"),togroup("{subgroup}")}}'))
+    eq("remove users and groups in one step", started(remove, {})["status"], "completed")
+    eq("other direct memberships survive", group_members(group), ["ben"])
+    eq("the nested group keeps its own members", group_members(subgroup), ["ana"])
+    eq("removing absent members is safe", started(remove, {})["status"], "completed")
+    assert rule("department", "delivery") == 200
+    direct = model("USR Remove direct assignment", [], remove_steps('touser("kelly")', medics.split("/")[-1]))
+    eq("remove a direct assignment that also matches a rule", started(direct, {})["status"], "completed")
+    eq("the rule still grants membership", [(x["id"], x["direct"], x["byRule"]) for x in roster()], [("kelly", False, True)])
+    assert adm("PUT", medics + "/rules", {"rules":[]})[0] == 200
+
     section("Feeds and News")
     c, r = adm("POST", S + "objects", {"kind": "tempoFeed", "name": "Request News", "app": app}); check("a feed is made", c == 200, r); fd = r.get("uuid")
     c, staff = adm("POST", S + "objects", {"kind": "group", "name": "News Readers"}); assert c == 200, staff
@@ -813,6 +833,9 @@ def main():
     eq("a designer's process can't make someone an administrator", adm("GET", f"{S}process/{pid}")[1]["status"], "paused")
     adm("POST", f"/suite/api/admin/processes/{pid}/retry", {})
     check("not even when an administrator retries it", adm("GET", f"{S}process/{pid}")[1]["status"] == "paused" and next(u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "ben")["role"] == "user")
+    pid = dee_model("SBX Remove", remove_steps('touser("ben")'))
+    adm("POST", f"/suite/api/admin/processes/{pid}/retry", {})
+    check("a designer cannot remove members even on admin retry", adm("GET", f"{S}process/{pid}")[1]["status"] == "paused" and group_members(group) == ["ben"])
     pid = dee_model("SBX Join", [step(0, "core.0", "Start", [1]), step(1, "internal.19", "Join", [2], params=[P_("Group", f'togroup("{admins["uuid"]}")'), P_("UsersAndGroups", 'touser("dee")')]), step(2, "core.1", "End", [])])
     adm("POST", f"/suite/api/admin/processes/{pid}/retry", {})
     check("nor add its designer to an administrators group", "dee" not in [m["id"] for m in next(g for g in adm("GET", "/suite/api/admin/groups")[1] if g["uuid"] == admins["uuid"])["members"]])

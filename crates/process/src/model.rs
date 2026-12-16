@@ -84,7 +84,7 @@ pub fn kind_label(k: &str) -> &str {
         "appian.system.smart-services.post-custom-event-to-feed-5" => "Post event to feed", "appian.system.smart-services.post-comment-to-feed-2" => "Post comment to feed",
         "appian.system.smart-services.write-to-data-store" => "Write to data store entity", "appian.system.smart-services.delete-from-data-store" => "Delete from data store entities",
         "appian.system.smart-services.start-process-2" => "Start process", "appian.system.smart-services.constant-update" => "Update constant", "appian.system.smart-services.complete-task-2" => "Complete task",
-        "internal.19" => "Add group members", "internal3.createGroup" => "Create group", "internal2.deletedocument" => "Delete document", "internal2.movedocument" => "Move document", "internal.9" => "Create folder", "internal2.deletefolder" => "Delete folder", "internal2.deactivateuser" => "Deactivate user", "internal.adduser" => "Create user",
+        "internal.19" => "Add group members", "papillon.remove-group-members" => "Remove group members", "internal3.createGroup" => "Create group", "internal2.deletedocument" => "Delete document", "internal2.movedocument" => "Move document", "internal.9" => "Create folder", "internal2.deletefolder" => "Delete folder", "internal2.deactivateuser" => "Deactivate user", "internal.adduser" => "Create user",
         k => k,
     }
 }
