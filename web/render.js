@@ -418,8 +418,38 @@ function stamp(v, cx) {
 }
 
 const IMAGE_SIZE = { ICON_SMALL: 16, ICON: 24, ICON_PLUS: 32, TINY: 40, EXTRA_SMALL: 64, SMALL: 100, SMALL_PLUS: 150, MEDIUM: 200, MEDIUM_PLUS: 250, LARGE: 300, LARGE_PLUS: 400, EXTRA_LARGE: 500 };
+// System icon references in document images have no file to fetch.
+function systemIcon(x) {
+  const ref = x?.document ?? x;
+  return ['iconIndicator', 'iconNewsEvent'].includes(ref?.['#t']) ? ref : null;
+}
+const SYSTEM_ICONS = {
+  ADD: 'plus-circle', REMOVE: 'minus-circle', PREVIEW: 'eye', DOC_GENERIC: 'file', FACE_HAPPY: 'smile', FACE_INDIFFERENT: 'meh', FACE_SAD: 'frown',
+  STATUS_OK: 'check-circle', STATUS_WARN: 'warning', STATUS_ERROR: 'times-circle', STATUS_NOTDONE: 'circle',
+  PRIORITY_HIGH: 'arrow-up', PRIORITY_LOW: 'arrow-down', WAIT_CLOCK: 'clock', PROGRESS_RUNNING: 'play', PROGRESS_PAUSED: 'pause', PROGRESS_STOPPED: 'stop',
+  TREND_UP_GOOD: 'arrow-up', TREND_UP_BAD: 'arrow-up', TREND_DOWN_GOOD: 'arrow-down', TREND_DOWN_BAD: 'arrow-down', TREND_FLAT: 'arrow-right',
+  MOVE_LEFT: 'arrow-left', MOVE_RIGHT: 'arrow-right', MOVE_UP: 'arrow-up', MOVE_DOWN: 'arrow-down',
+  ADD_PERSON: 'user-plus', PERSON: 'user', PEOPLE_2: 'users', PEOPLE_3: 'users', PEOPLE_4: 'users', ATTACHMENT: 'paperclip', CURRENCY_DOLLAR: 'dollar',
+  CLIPBOARD: 'plan', COMPOSE: 'pencil', CONVERSATION: 'comment', DELETE: 'trash', DOCUMENT: 'file', EXIT: 'sign-out', PROCESS: 'flow',
+  FILE_DOC: 'file-word', FILE_DOCX: 'file-word', FILE_XLS: 'file-excel', FILE_XLSX: 'file-excel', FILE_PPT: 'file-powerpoint', FILE_PPTX: 'file-powerpoint',
+};
+function systemImage(ref, alt, height) {
+  const key = text(ref.icon).toUpperCase(), name = key.replace(/_DISABLED$/, '');
+  const palette = { BLUE: 'var(--info)', ORANGE: '#b75008', GREEN: 'var(--good)', PURPLE: '#76448a', GREY: 'var(--muted)', RED: 'var(--bad)' };
+  const tone = ref['#t'] === 'iconNewsEvent' ? palette[ref.color] || palette.BLUE
+    : key.endsWith('_DISABLED') ? palette.GREY : ['STATUS_OK', 'TREND_UP_GOOD', 'TREND_DOWN_GOOD'].includes(key) ? palette.GREEN
+    : ['STATUS_ERROR', 'PRIORITY_HIGH', 'TREND_UP_BAD', 'TREND_DOWN_BAD'].includes(key) ? palette.RED : key === 'STATUS_WARN' ? palette.ORANGE : null;
+  const label = alt || key.replaceAll('_', ' ').toLowerCase();
+  const ball = /^HARVEY_(0|25|50|75|100)$/.exec(key);
+  const size = height || '24px', style = { width: size, height: size, maxWidth: '100%', color: tone };
+  if (ball) return h('span', { role: 'img', 'aria-label': label, style: { ...style, display: 'inline-block', borderRadius: '50%', border: '2px solid', background: 'conic-gradient(currentColor ' + ball[1] + '%, transparent 0)' } });
+  const svg = icon(SYSTEM_ICONS[name] || name.replaceAll('_', '-'), label);
+  Object.assign(svg.style, style);
+  return svg;
+}
 function imageSource(x) {
   if (!x) return null;
+  if (systemIcon(x)) return null;
   if (x['#t'] === 'documentImage' || x.$obj === 'document' || x.document) {
     const id = x.document?.id ?? x.document ?? x.id;
     return id == null ? null : '/suite/api/documents/' + encodeURIComponent(id);
@@ -431,6 +461,8 @@ function image(x, options = {}) {
   const src = imageSource(x), size = options.size ?? x.size, avatar = options.style === 'AVATAR';
   const height = options.inline ? ({ SMALL: '.9em', STANDARD: '1.15em', MEDIUM: '1.5em', MEDIUM_PLUS: '2em', LARGE: '2.5em', LARGE_PLUS: '3em', EXTRA_LARGE: '4em' }[size] || '1.15em')
     : IMAGE_SIZE[size] ? IMAGE_SIZE[size] + 'px' : null;
+  const ref = systemIcon(x);
+  if (ref) return systemImage(ref, text(options.altText || x.altText || x.caption), height);
   const style = { height, width: avatar || x.user ? height : size === 'FIT' ? '100%' : null, maxWidth: '100%',
     borderRadius: avatar ? '50%' : null, objectFit: avatar ? 'cover' : 'contain', verticalAlign: 'middle' };
   if (x.user) return h('span', { class: 'avatar', style, title: text(x.user) }, text(x.user).slice(0, 1).toUpperCase());
@@ -480,8 +512,19 @@ function viewer(v, cx) {
   const id = v.document?.id ?? v.document;
   if (!id) return wrap(v, cx, h('span', { class: 'muted' }, 'Choose a document'));
   const url = '/suite/api/documents/' + encodeURIComponent(id);
-  return wrap(v, cx, h('div', {}, h('iframe', { src: url + '?preview=1', title: text(v.label || v.document?.label) || 'Document',
-    style: { width: '100%', border: '0', height: HEIGHT[v.height] || '420px' } }), h('a', { href: url, download: true }, 'Download document')));
+  const card = h('div', { class: 'document-card', 'aria-live': 'polite' }, 'Loading document…');
+  api('GET', 'documents/' + encodeURIComponent(id) + '?preview=card').then(({ name, ext, size }) => {
+    const kind = ext.toLowerCase(), file = ext ? name + '.' + ext : name;
+    const office = ['docx', 'pptx', 'odt', 'odp'].includes(kind);
+    const inline = office || ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'txt', 'md', 'csv', 'tsv', 'json', 'log'].includes(kind);
+    const symbol = { doc: 'file-word', docx: 'file-word', xls: 'file-excel', xlsx: 'file-excel', ppt: 'file-powerpoint', pptx: 'file-powerpoint', pdf: 'file-pdf' }[kind] || 'file';
+    fill(card, h('div', {}, icon(symbol), ' ', h('strong', {}, file), h('span', { class: 'muted' }, ' · ' + size.toLocaleString() + ' bytes')),
+      office && h('div', { class: 'muted' }, kind === 'pptx' ? 'Text preview of slide 1' : 'Text preview'),
+      inline && h('iframe', { src: url + '?preview=1', title: text(v.label) || file,
+        style: { width: '100%', border: '0', height: HEIGHT[v.height] || '420px' } }),
+      h('a', { href: url, download: true }, icon('download'), ' Download document'));
+  }).catch(e => fill(card, h('span', { class: 'muted' }, e.message)));
+  return wrap(v, cx, card);
 }
 function overlay(v, cx) {
   const bar = v['#t'] === 'barOverlay', column = v['#t'] === 'columnOverlay';
@@ -591,6 +634,7 @@ const C = {
   videoField: (v, cx) => wrap(v, cx, h('div', { class: 'imgs', style: { justifyContent: align(v.align) } }, visibleItems(v.videos || v.video).map(x => video(x, v.size)))),
   richTextIcon: (v, cx) => rich(v, cx)[0],
   richTextNumberedList: (v, cx) => rich(v, cx)[0],
+  iconIndicator: picture, iconNewsEvent: picture,
   richTextImage: (v, cx) => rich(v, cx)[0], documentImage: picture, webImage: picture, userImage: picture,
   eventHistoryList: historyList, eventHistoryListField: historyList,
   timeDisplayField: (v, cx) => readonly(v, cx, text(v.value)), gridField: grid, gridLayout, recordActionField: actions, recordActionItem: (a, cx) => actions({ actions: [a] }, cx),

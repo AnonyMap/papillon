@@ -308,6 +308,22 @@ def main():
     eq("text viewer uses plain text", adm.raw("GET", text_url + "?preview=1")[2]["content-type"], "text/plain; charset=utf-8")
     eq("the viewer checks the same permissions", ana.raw("GET", text_url + "?preview=1")[0], 403)
     check("ordinary text downloads stay attachments", "attachment" in adm.raw("GET", text_url)[2]["content-disposition"])
+    def office(ext, part, xml):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr(part, xml)
+        url = base + "/" + adm.upload("memo." + ext, data.getvalue())
+        eq("only the reader can see the file card", ana("GET", url + "?preview=card")[0], 403)
+        eq("Office preview permission", ana("GET", url + "?preview=1")[0], 403)
+        eq("Office download bytes", adm.raw("GET", url)[1], data.getvalue())
+        status, body, headers = adm.raw("GET", url + "?preview=1")
+        assert status == 200 and headers["content-type"] == "text/plain; charset=utf-8"
+        return body.decode()
+    eq("docx text only", office("DOCX", "word/document.xml", '<w:document xmlns:w="urn:w"><w:p><w:t>A &amp; B</w:t></w:p><w:p><w:t>&lt;b&gt;</w:t></w:p></w:document>'), "A & B\n<b>")
+    eq("first slide", office("pptx", "ppt/slides/slide1.xml", "<p><t>Sales</t></p>"), "Sales")
+    eq("OpenDocument text", office("odt", "content.xml", "<p>Open <span>Office</span></p>"), "Open Office")
+    for xml in ("<p>", "<p>" + "x" * (1 << 20) + "</p>"):
+        check("bad or oversized XML falls back to the download", office("odt", "content.xml", xml).startswith("Preview unavailable"))
     for kind in ("fileUploadField", "signatureField"):
         def attachment(initial):
             return Screen(adm, kind="preview", expression=f'a!localVariables(local!doc: {initial}, a!{kind}(label: "Attach", value: local!doc, saveInto: local!doc))')

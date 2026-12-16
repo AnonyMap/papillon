@@ -237,6 +237,8 @@ fn positional(name: &str) -> &'static [&'static str] {
         "richtextimage" => &["image", "altText", "caption", "size", "link"],
         "webimage" => &["source", "altText", "caption", "link", "showWhen"],
         "userimage" => &["user", "altText", "caption", "link", "showWhen"],
+        "iconindicator" => &["icon"],
+        "iconnewsevent" => &["icon", "color"],
         "richtexticon" => &["icon", "altText", "caption", "size", "color", "link", "linkStyle", "showWhen"],
         "webcontentfield" => &["label", "labelPosition", "instructions", "helpTooltip", "showWhen", "source", "showBorder", "height", "altText", "disabled", "accessibilityText", "marginAbove", "marginBelow"],
         "newsentrylink" => &["label", "entry", "showWhen"],

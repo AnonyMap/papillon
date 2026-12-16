@@ -36,7 +36,7 @@ Order within a section is roughly by value.
 
 ## Interfaces
 
-- [ ] More rich text icons, document formats beyond PDF, images and plain text, and video providers beyond direct HTTPS files, YouTube and Vimeo
+- [ ] More rich text icons, full Office layout and spreadsheet previews, and video providers beyond direct HTTPS files, YouTube and Vimeo
 
 - [ ] Verify translation set XML and stored references against a populated Appian export
 - [ ] Offline use and native mobile apps

@@ -553,6 +553,30 @@ def layout(g, url):
     ui.get_by_role("button", name="Front").click()
     g.keyboard.press("ArrowRight"); expect(g.get_by_role("dialog")).to_contain_text("2 / 2 Back")
     g.keyboard.press("Escape")
+    import io, zipfile
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("word/document.xml", "<p><t>Review &amp; sign</t></p>")
+    ids = g.evaluate("""async bytes => {
+        const {api} = await import('/suite/static/core.js');
+        const files = new FormData();
+        files.append('file', new Blob([new Uint8Array(bytes)]), 'Draft.docx');
+        files.append('file', new Blob(['legacy']), 'Accounts.xls');
+        return (await api('POST', 'documents', files)).map(f => f.id);
+    }""", list(data.getvalue()))
+    ui = preview(g, f"""{{a!documentViewerField(document: "{ids[0]}"),
+      a!documentViewerField(document: "{ids[1]}"),
+      a!richTextDisplayField(value: {{a!richTextIcon("file-word-o", "Word"),
+        a!richTextIcon("calendar-check", "Booked"), a!richTextIcon("paper-plane", "Sent")}})}}""")
+    expect(ui.frame_locator("iframe").locator("body")).to_contain_text("Review & sign")
+    expect(ui.locator(".document-card").last).to_contain_text("Accounts.xls")
+    expect(ui.locator("iframe")).to_have_count(1)
+    with g.expect_download() as download:
+        ui.get_by_role("link", name="Download document").first.click()
+    assert download.value.suggested_filename == "Draft.docx"
+    assert download.value.path().read_bytes() == data.getvalue()
+    paths = [ui.get_by_role("img", name=name).locator("path").get_attribute("d") for name in ("Word", "Booked", "Sent")]
+    assert len(set(paths)) == 3 and all(not path.startswith("M12 10a2") for path in paths)
     ui = preview(g, """a!formLayout(titleBar: a!headerTemplateImage(title: "Apply", image: a!webImage(source: "/suite/static/logo.svg", altText: "Logo")),
       contents: {a!newsEntryLink("Announcement", 42), a!newsEntryLink("Missing", null),
         a!webContentField(source: "javascript:bad"), a!webContentField(source: "/suite/tasks")})""")
@@ -580,6 +604,9 @@ def portal(g, url):
         contents: a!cardLayout(style: "NAVY_SCHEME", padding: "LESS",
         contents: {a!stampField(text: "Go", link: a!dynamicLink(saveInto: a!save(local!seen, true()))),
         a!headingField(text: "Opened", showWhen: local!seen),
+        a!imageField(size:"ICON", images:{
+          a!documentImage(document:a!iconIndicator("STATUS_OK"), altText:"Running"),
+          a!documentImage(document:a!iconNewsEvent("FILE_DOCX","PURPLE"), altText:"Instructions")}),
         a!newsEntryLink(label: "Internal", entry: 42),
         a!webContentField(source: "https://example.org/map", altText: "Office map", height: "SHORT"),
         a!portalPageLink(label: "Find jobs", page: "results", parameters: a!map(q: "R&D + café", count: 41))})))'''
@@ -629,6 +656,9 @@ def portal(g, url):
         expect(visitor.get_by_text("Next 9")).to_be_visible()
         visitor.goto(url + "/suite/portal/" + tag + "/start")
         expect(visitor.get_by_text("Internal", exact=True)).to_be_visible()
+        expect(visitor.get_by_role("img", name="Running")).to_have_css("width", "24px")
+        expect(visitor.get_by_role("img", name="Instructions")).to_have_css("color", "rgb(118, 68, 138)")
+        expect(visitor.locator(".imgs img")).to_have_count(0)
         expect(visitor.locator('a[href*="news"]')).to_have_count(0)
         frame = visitor.locator('iframe[title="Office map"]')
         expect(frame).to_have_attribute("sandbox", "allow-scripts")

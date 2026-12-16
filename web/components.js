@@ -36,6 +36,7 @@ export const PARAMS = {
   eventHistoryList: { ...DISP, recordType: E, identifier: E },
   eventHistoryListField: { ...DISP, recordType: E, identifier: E },
   recordActionItem: { action: E, identifier: E },
+  iconIndicator: { icon: T }, iconNewsEvent: { icon: T, color: ['BLUE', 'ORANGE', 'GREEN', 'PURPLE', 'GREY', 'RED'] },
   richTextImage: { image: E, size: SIZE, altText: T, caption: T, link: E },
   documentImage: { document: E, altText: T, caption: T, link: E }, webImage: { source: T, altText: T, caption: T, link: E },
   richTextDisplayField: { ...DISP, value: E, preventWrapping: B, align: ['LEFT', 'CENTER', 'RIGHT'] }, richTextItem: { text: T, highlightColor: C, size: SIZE, color: C, style: ['PLAIN', 'STRONG', 'EMPHASIS', 'UNDERLINE', 'STRIKETHROUGH'], link: E }, richTextIcon: { icon: I, link: E, linkStyle: ['STANDALONE', 'INLINE'], altText: T, caption: T, size: SIZE, color: C }, richTextHeader: { text: T, size: ['SMALL', 'MEDIUM', 'LARGE'] },

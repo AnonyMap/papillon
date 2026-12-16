@@ -235,6 +235,24 @@ and document images, including linked images and circular avatars. Visitors
 still need permission to read a document. Use a public web image for an
 anonymous portal.
 
+### Documents and icons
+
+Document Viewer shows a file card with a download link. PDF, common raster
+images and plain text can open inline. Markdown, JSON, CSV, TSV and logs
+display as plain text. DOCX, ODT, ODP and the first numbered PPTX slide
+can show an unformatted text excerpt (8 KiB). The archive must fit in
+8 MiB with at most 2,048 files and the selected XML in 1 MiB and 50,000 nodes.
+Other formats, including legacy Office files and spreadsheets, have a
+download card. The viewer requires the same permissions as the download.
+It never sends a document to a third-party viewer.
+
+Find icons by name in Designer, including `file-word`, `file-excel`,
+`calendar-check` and `paper-plane`. Some names such as `file-word-o`
+share the same drawing. Set `altText` for meaningful icons.
+Within `a!documentImage`, common `a!iconIndicator` and `a!iconNewsEvent`
+keys draw local icons, including on public portals. These are display
+symbols only. There is no corresponding downloadable file.
+
 ### Message events
 
 In the modeler, add **Receive message**, set Correlation to an expression such as `pv!ticket`, and map `ac!Body` to a process variable. **Send message** takes the receiving process model UUID, Correlation and Body. A POST Web API can use the same service.

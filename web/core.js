@@ -141,6 +141,40 @@ export function table(heads, rows, empty = 'Nothing here yet.') {
 
 // Line icons drawn for Papillon, 24 x 24
 const I = {
+  pause: 'M6 4h4v16H6zM14 4h4v16h-4z', stop: 'M5 5h14v14H5z',
+  smile: 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M9 9v1M15 9v1M8 14q4 6 8 0',
+  meh: 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M9 9v1M15 9v1M8 15h8',
+  frown: 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M9 9v1M15 9v1M8 17q4-6 8 0',
+  'file-word': 'M4 2h11l5 5v15H4zM15 2v5h5M7 11l2 7 3-5 3 5 2-7',
+  'file-excel': 'M4 2h11l5 5v15H4zM15 2v5h5M9 11l6 7M15 11l-6 7',
+  'file-powerpoint': 'M4 2h11l5 5v15H4zM15 2v5h5M10 18v-8h3a2.5 2.5 0 010 5h-3',
+  'file-image': 'M4 2h11l5 5v15H4zM15 2v5h5M5 18l5-6 4 5 2-3 4 5M9 7v1',
+  'file-text': 'M4 2h11l5 5v15H4zM15 2v5h5M8 10h8M8 14h8M8 18h4',
+  'paper-plane': 'M2 10l20-7-5 18-6-7-4 4v-6zM7 12L22 3 11 14',
+  paperclip: 'M7 13l8-8a4 4 0 116 6l-9 9a6 6 0 01-9-9l9-9M9 11l-2 2a2 2 0 103 3l8-8',
+  print: 'M6 8V3h12v5M6 17H3V8h18v9h-3M6 13h12v8H6zM17 10h1',
+  camera: 'M3 7h5l2-3h4l2 3h5v13H3zM16 13a4 4 0 11-8 0 4 4 0 018 0',
+  'credit-card': 'M2 5h20v14H2zM2 10h20M6 15h4',
+  dollar: 'M17 7q-1-2-5-2c-7 0-7 7 0 7s7 7 0 7q-4 0-6-2M12 2v20',
+  briefcase: 'M3 7h18v13H3zM9 7V4h6v3M3 12q9 4 18 0M12 13v3',
+  university: 'M2 8l10-6 10 6zM5 11v7M10 11v7M14 11v7M19 11v7M2 21h20',
+  'user-plus': 'M8 4a4 4 0 100 8 4 4 0 000-8M2 21q1-10 12-5l1 5M18 6v8M14 10h8',
+  'user-circle': 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M15 9a3 3 0 11-6 0 3 3 0 016 0M6 18q6-9 12 0',
+  'sign-out': 'M10 4H4v16h6M9 12h12l-5-5M21 12l-5 5',
+  'sign-in': 'M15 4h5v16h-5M3 12h12l-5-5M15 12l-5 5',
+  unlock: 'M5 11h14v10H5zM9 11V7a4 4 0 018 0M12 15v2',
+  'minus-circle': 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M8 12h8',
+  'exclamation-circle': 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M12 7v6M12 16v.5',
+  'thumbs-down': 'M4 14h4V4H4zM8 14l5 7q3 0 1-6h5q2 0 1-4l-2-7H8',
+  ban: 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M6 6l12 12',
+  'chevron-up': 'M6 15l6-6 6 6', bars: 'M3 6h18M3 12h18M3 18h18',
+  filter: 'M2 4h20l-8 9v6l-4 2v-8z', sort: 'M7 9l5-6 5 6zM7 15l5 6 5-6z',
+  'ellipsis-h': 'M5 12h.5M12 12h.5M19 12h.5',
+  'calendar-check': 'M3 5h18v16H3zM3 10h18M8 3v4M16 3v4M8 15l3 3 5-5',
+  history: 'M4 11a8 8 0 118 9q-5 0-7-4M4 5v6h6M12 8v5l3 2',
+  hourglass: 'M5 3h14M5 21h14M7 3q0 7 5 9 5-2 5-9M7 21q0-7 5-9 5 2 5 9',
+  map: 'M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15',
+  car: 'M3 11l3-6h12l3 6v7H3zM3 11h18M6 14h2M16 14h2M5 18v2M19 18v2',
   'check-circle': 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M8 12l3 3 5-6',
   'times-circle': 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M9 9l6 6M9 15l6-6',
   'thumbs-up': 'M4 10h4v10H4zM8 10l5-7q3 0 1 6h5q2 0 1 4l-2 7H8',
@@ -157,9 +191,16 @@ const I = {
   envelope: 'M3 6h18v12H3zM3 7l9 7 9-7', bell: 'M6 16V11a6 6 0 0112 0v5l2 2H4zM10 21h4', flag: 'M5 21V4h13l-3 4 3 4H5', home: 'M4 11l8-7 8 7v9h-5v-6H9v6H4z', info: 'M12 4a8 8 0 100 16 8 8 0 000-16zM12 11v5M12 8v.5', warning: 'M12 4l9 16H3zM12 10v4M12 17v.5', download: 'M12 4v11M7 10l5 5 5-5M4 20h16', upload: 'M12 16V5M7 10l5-5 5 5M4 20h16', link: 'M10 14l4-4M8 11l-2 2a3.5 3.5 0 005 5l2-2M16 13l2-2a3.5 3.5 0 00-5-5l-2 2',
   star: 'M12 4l2.4 5 5.6.7-4 3.900 1 5.600-5-2.700-5 2.700 1-5.600-4-3.900 5.600-.7z', heart: 'M12 20C4 14 3 9 6 6.500c2-1.600 5-.7 6 2 1-2.700 4-3.600 6-2 3 2.500 2 7.500-6 13.500z', refresh: 'M19 8a8 8 0 10 1 6M20 4v5h-5', play: 'M7 5l11 7-11 7z', lock: 'M6 11h12v9H6zM9 11V8a3 3 0 016 0v3', list: 'M8 6h12M8 12h12M8 18h12M4 6h.5M4 12h.5M4 18h.5', table: 'M4 5h16v14H4zM4 10h16M10 10v9', sitemap: 'M9 4h6v4H9zM3 16h6v4H3zM15 16h6v4h-6zM12 8v4M6 16v-4h12v4', bolt: 'M13 3L5 14h6l-1 7 8-11h-6z', 'bar-chart': 'M5 20V11M12 20V5M19 20v-7', comment: 'M4 5h16v11H9l-5 4z', code: 'M8 7l-5 5 5 5M16 7l5 5-5 5', 'shopping-cart': 'M3 5h3l2 10h10l2-7H7M9 20h.5M17 20h.5', truck: 'M3 7h11v9H3zM14 10h4l3 3v3h-7M7 19h.5M17 19h.5', building: 'M6 21V4h12v17M10 8h1M14 8h1M10 12h1M14 12h1M10 16h4v5',
 };
-const ALIAS = { edit: 'pencil', remove: 'times', close: 'times', gear: 'cog', 'check-circle-o': 'check-circle', 'times-circle-o': 'times-circle', 'file-pdf': 'file-pdf-o', 'map-marker-alt': 'map-marker', 'exclamation-triangle': 'warning', 'exclamation-circle': 'info', 'info-circle': 'info', 'question-circle': 'info', 'user-o': 'user', 'envelope-o': 'envelope', 'file-text': 'file', 'file-o': 'file', 'calendar-o': 'calendar', 'clock-o': 'clock', 'external-link': 'external', 'long-arrow-right': 'arrow-right', 'angle-right': 'chevron-right', 'angle-down': 'chevron-down', 'trash-o': 'trash', 'star-o': 'star', comments: 'comment', 'line-chart': 'line-up', 'pie-chart': 'pie' };
+const ALIAS = {
+  'smile-o': 'smile', 'meh-o': 'meh', 'frown-o': 'frown',
+  'file-word-o': 'file-word', 'file-excel-o': 'file-excel', 'file-powerpoint-o': 'file-powerpoint', 'file-image-o': 'file-image', 'file-text-o': 'file-text',
+  'paper-plane-o': 'paper-plane', send: 'paper-plane', 'calendar-check-o': 'calendar-check', 'credit-card-alt': 'credit-card', bank: 'university', usd: 'dollar',
+  'angle-left': 'chevron-left', 'angle-up': 'chevron-up', 'ellipsis-v': 'dots', 'thumbs-up-o': 'thumbs-up', 'thumbs-down-o': 'thumbs-down', 'user-circle-o': 'user-circle',
+  'heart-o': 'heart', 'bell-o': 'bell', 'building-o': 'building', 'comment-o': 'comment', 'circle-o': 'circle', 'floppy-o': 'save',
+  edit: 'pencil', remove: 'times', close: 'times', gear: 'cog', 'check-circle-o': 'check-circle', 'times-circle-o': 'times-circle', 'file-pdf': 'file-pdf-o', 'map-marker-alt': 'map-marker', 'exclamation-triangle': 'warning', 'info-circle': 'info', 'question-circle': 'help', 'user-o': 'user', 'envelope-o': 'envelope', 'file-o': 'file', 'calendar-o': 'calendar', 'clock-o': 'clock', 'external-link': 'external', 'long-arrow-right': 'arrow-right', 'angle-right': 'chevron-right', 'angle-down': 'chevron-down', 'trash-o': 'trash', 'star-o': 'star', comments: 'comment', 'line-chart': 'line-up', 'pie-chart': 'pie' };
 export function icon(name, label) {
-  const p = I[name] || I[ALIAS[name]];
+  const key = String(name).toLowerCase().replace(/^fa-/, '');
+  const p = Object.hasOwn(I, key) ? I[key] : I[ALIAS[key]];
   return h('svg', { class: 'icon', viewBox: '0 0 24 24', ...(label ? { role: 'img', 'aria-label': label } : { 'aria-hidden': 'true' }) }, h('path', { d: p || 'M12 10a2 2 0 100 4 2 2 0 000-4z' }));
 }
 /** Appian names page and action icons by their Font Awesome code. These are the ones Papillon draws. */
