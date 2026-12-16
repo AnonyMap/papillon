@@ -1,13 +1,23 @@
-vrrp_track_process proxy {
-    process haproxy
-    quorum 1
+global_defs {
+    enable_script_security
+    script_user nobody
+}
+vrrp_script proxy {
+    script "/usr/bin/curl -q --noproxy 127.0.0.1 -fsS --max-time 2 http://127.0.0.1:8080/health/ready"
+    interval 3
+    timeout 3
+    fall 2
+    rise 2
+    init_fail
 }
 vrrp_instance PAPILLON {
     state BACKUP
+    nopreempt
     interface {{ haproxy_interface }}
     virtual_router_id {{ haproxy_router_id }}
     priority {{ 150 - groups.balancers.index(inventory_hostname) * 10 }}
     unicast_src_ip {{ papillon_address }}
+    check_unicast_src
     unicast_peer {
 {% for peer in groups.balancers if peer != inventory_hostname %}
         {{ hostvars[peer].papillon_address }}
@@ -16,7 +26,7 @@ vrrp_instance PAPILLON {
     virtual_ipaddress {
         {{ haproxy_vip }}
     }
-    track_process {
+    track_script {
         proxy
     }
 }

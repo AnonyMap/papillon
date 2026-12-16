@@ -223,7 +223,7 @@ mod native {
             return Ok(Resp::text("").code(302).with("location", back));
         }
         match rest {
-            ["saml", "metadata"] => saml::metadata(app, r),
+            ["saml", "metadata"] => saml::metadata(app, r, &mut c),
             ["saml", id] => Ok(saml::route(app, r, &mut c, id).unwrap_or_else(|e| {
                 app.log.audit("", &r.ip, "sign-in-failed", &format!("{e:#}"));
                 to_signin("SAML sign-in failed. Try again or ask an administrator to check the audit log")

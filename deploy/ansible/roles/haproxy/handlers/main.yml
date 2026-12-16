@@ -7,4 +7,5 @@
 - name: Restart Keepalived
   ansible.builtin.systemd_service:
     name: keepalived
+    daemon_reload: true
     state: restarted

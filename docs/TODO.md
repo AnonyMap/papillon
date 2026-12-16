@@ -12,8 +12,10 @@ Order within a section is roughly by value.
 
 ## Operations
 
-- [ ] Exercise the [Ansible production inventory](ANSIBLE.md) on separate VMs under traffic, including VIP takeover, database promotion and recovery from off-host backup.
+- [ ] Exercise the [Ansible production inventory](ANSIBLE.md) on separate VMs under traffic, including peer-only VRRP, VIP takeover, last-engine refusal, site reruns, cross-environment restore refusal, database promotion and recovery from off-host backup.
 - [ ] Validate [offline installs](ANSIBLE.md#air-gapped-deployment) on disconnected Debian, RHEL 9 and Rocky 9 hosts, including enforcing SELinux, firewalld, site STIG and FIPS policies, promotion and rejoin.
+- [ ] Exercise the [optional FIPS TLS build](ICAM.md#not-supported-yet) against all outbound services on target platforms and verify module applicability.
+- [ ] Verify signed Redirect requests and encrypted assertions against a DoD IdP. [SAML](SSO.md#saml-20) still needs IdP-started sign-in with notice and logout.
 - [ ] Run `tests/ubi.sh` on x86_64 and aarch64 and rehearse SAML and PostgreSQL 17 backup and restore with a read-only root.
 - [ ] Resolve the [RustSec](https://rustsec.org/) findings from `tools/audit.sh`. Upgrade `zip` to a patched version (at least 9.0.5) and plan replacements for the unmaintained `chrono` and `chrono-tz` crates.
 - [ ] Plug-ins and admin console settings in deployments

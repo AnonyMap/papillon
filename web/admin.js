@@ -161,9 +161,11 @@ const V = {
           field('Accounts that may use tokens', f.apiGroup = select([['', 'None: no access tokens'], ...groups.map(g => [g.uuid, g.name])], c.apiGroup || ''))),
         on('useUserInfo', 'Also read the user info endpoint', false), on('endSession', 'Sign out at the provider too, when it offers that. Register ' + d.signOutTo + ' as a sign-out address', true)]
       : kind === 'saml' ? [
-        h('a', { href: '/suite/auth/saml/metadata', target: '_blank' }, 'Service provider metadata'),
+        h('a', { href: '/suite/auth/saml/metadata' + (x ? '?provider=' + enc(x.id) : ''), target: '_blank' }, 'Service provider metadata'),
         t('issuer', 'Identity provider entity ID'), t('url', 'Sign-in URL (HTTP Redirect)'),
         field('Signing certificate (PEM)', f.certificate = h('textarea', { rows: 5, value: c.certificate || '' })),
+        field('Optional SP certificate (PEM)', f.spCertificate = h('textarea', { rows: 5, value: c.spCertificate || '' }), 'Signs requests and enables encrypted assertions. Save before importing metadata.'),
+        field('SP private key (PEM)', privateKey, 'Stored encrypted. Leave blank to keep the saved key.'),
         t('usernameAttribute', 'Username attribute', 'Leave empty to use NameID'),
         h('div', { class: 'two' }, t('firstNameAttribute', 'First name attribute', '', 'givenName'), t('lastNameAttribute', 'Last name attribute', '', 'sn')),
         t('emailAttribute', 'Email attribute', '', 'mail'), t('groupsAttribute', 'Groups attribute', 'One value per group')]
@@ -182,7 +184,7 @@ const V = {
       [['Cancel', () => {}], ['Save', async () => {
         const config = Object.fromEntries(Object.entries(f).map(([k, e]) => [k, e.type === 'checkbox' ? e.checked : e.dataset.list ? e.value.split(',').map(s => s.trim()).filter(Boolean) : e.value.trim()]));
         config.authGroup = auth.value; config.managedGroups = [...managed.querySelectorAll('input:checked')].map(e => e.value);
-        await api(x ? 'PUT' : 'POST', 'admin/idps' + (x ? '/' + enc(x.id) : ''), { kind, name: name.value, enabled: enabled.checked, config, secret: kind === 'oidc' && config.clientAuth === 'private_key_jwt' ? privateKey.value : secret.value }); reload();
+        await api(x ? 'PUT' : 'POST', 'admin/idps' + (x ? '/' + enc(x.id) : ''), { kind, name: name.value, enabled: enabled.checked, config, secret: kind === 'saml' || (kind === 'oidc' && config.clientAuth === 'private_key_jwt') ? privateKey.value : secret.value }); reload();
       }, 'primary']], 'mid');
     };
     const test = x => { const u = input(), pw = input('', { type: 'password', autocomplete: 'off' }), out = h('p', { class: 'out', role: 'status' }); dialog('Test ' + x.name, [x.kind === 'ldap' && [field('Username to look up', u), field('Their password', pw, 'Optional. Checks it without signing in')], out], [['Close', () => {}], ['Test', async () => { out.textContent = 'Testing…'; try { out.textContent = (await api('POST', `admin/idps/${enc(x.id)}/test`, { username: u.value, password: pw.value })).message; } catch (e) { out.textContent = e.message; } return false; }, 'primary']]); };

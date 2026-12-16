@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 def exercise(admin, client, tmp, eq, sql_one):
     def run(*args):
         return subprocess.run(args, check=True, capture_output=True, cwd=tmp).stdout
-    for name in ("staff", "other"):
+    for name in ("staff", "other", "sp"):
         run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN="+name,
             "-keyout", name+".key", "-out", name+".pem")
     path = "/suite/auth/saml/"
@@ -28,9 +28,20 @@ def exercise(admin, client, tmp, eq, sql_one):
         assert r.status == 302, r.status
         return r.headers["location"], r.headers["set-cookie"].split(";")[0]
 
-    def sign_in(case):
+    def sign_in(case, encrypted=False):
         location, cookie = redirect("GET", provider+"?back=/suite/tasks")
         params = url.parse_qs(url.urlsplit(location).query)
+        if "spCertificate" in cfg:
+            query = url.urlsplit(location).query
+            assert query.startswith("tenant=staff&SAMLRequest=")
+            payload, signature = query.removeprefix("tenant=staff&").split("&Signature=")
+            assert [k.split("=")[0] for k in payload.split("&")] == ["SAMLRequest","RelayState","SigAlg"]
+            assert params["SigAlg"] == ["http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"]
+            (tmp/"request.sig").write_bytes(base64.b64decode(url.unquote(signature)))
+            (tmp/"request.txt").write_text(payload)
+            run("openssl","dgst","-sha256","-verify","sp.pub","-signature","request.sig","request.txt")
+        else:
+            assert "Signature" not in params and "SigAlg" not in params
         request = ET.fromstring(zlib.decompress(base64.b64decode(params["SAMLRequest"][0]), -15))
         assert request.attrib["AssertionConsumerServiceURL"] == acs and request[0].text == sp
         nonce = request.attrib["ID"]
@@ -65,6 +76,19 @@ def exercise(admin, client, tmp, eq, sql_one):
         if case=="unsigned": signed = xml.replace(xml[xml.index("<Signature "):xml.index("</Signature>")+12], "").encode()
         if case=="changed": signed = signed.replace(b"samtest", b"other")
         if case=="duplicate": signed = signed.replace(b"</Response>", assertion.encode()+b"</Response>")
+        if encrypted:
+            start = signed.index(b"<Assertion ")
+            end = signed.index(b"</Assertion>") + len(b"</Assertion>")
+            (tmp/"plain.xml").write_bytes(signed[start:end])
+            (tmp/"template.xml").write_text("""<EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" Type="http://www.w3.org/2001/04/xmlenc#Element">
+<EncryptionMethod Algorithm="http://www.w3.org/2009/xmlenc11#aes256-gcm"/>
+<ds:KeyInfo><EncryptedKey><EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p"/>
+<ds:KeyInfo><ds:KeyName>sp</ds:KeyName></ds:KeyInfo><CipherData><CipherValue/></CipherData></EncryptedKey></ds:KeyInfo>
+<CipherData><CipherValue/></CipherData></EncryptedData>""")
+            cert = "other.pem" if case == "wrong recipient key" else "sp.pem"
+            data = run("xmlsec1","--encrypt","--pubkey-cert-pem:sp",cert,"--session-key","aes-256","--xml-data","plain.xml","template.xml")
+            wrapper = b'<EncryptedAssertion xmlns="urn:oasis:names:tc:SAML:2.0:assertion">' + data[data.index(b"<EncryptedData"):] + b'</EncryptedAssertion>'
+            signed = signed[:start] + wrapper + signed[start if case=="mixed" else end:]
         form = url.urlencode(dict(RelayState=params["RelayState"][0], SAMLResponse=base64.b64encode(signed)))
         post = lambda: redirect("POST", "acs", form, cookie)
         if not case:
@@ -72,7 +96,7 @@ def exercise(admin, client, tmp, eq, sql_one):
             eq("reject another browser without consuming the request", wrong_browser.startswith("/suite/?signin-error="), True)
         dest, session = post()
         if case:
-            eq("reject "+case, dest.startswith("/suite/?signin-error="), True)
+            eq("reject "+("encrypted " if encrypted else "")+case, dest.startswith("/suite/?signin-error="), True)
         else:
             eq("return to tasks", dest, "/suite/tasks")
             client.h["cookie"] = session
@@ -82,5 +106,22 @@ def exercise(admin, client, tmp, eq, sql_one):
             eq("reject replay", post()[0].startswith("/suite/?signin-error="), True)
     for case in ("unsigned", "wrong key", "changed", "duplicate", "expired", "wrong request", "wrong audience", ""):
         sign_in(case)
+    cfg.update(spCertificate=(tmp/"sp.pem").read_text(), url="http://127.0.0.1/idp?tenant=staff")
+    update = dict(kind="saml",name="Staff",config=cfg)
+    assert admin("PUT",api+"/"+provider,dict(update,secret=(tmp/"other.key").read_text()))[0] != 200
+    assert admin("PUT",api+"/"+provider,dict(update,secret=(tmp/"sp.key").read_text()))[0] == 200
+    assert admin("PUT",api+"/"+provider,update)[0] == 200
+    assert "PRIVATE KEY" not in str(admin("GET",api)[1])
+    for suffix in ("", "?provider="+provider):
+        meta = ET.fromstring(client.raw("GET",path+"metadata"+suffix)[1])
+        eq("metadata advertises signing",meta[0].attrib["AuthnRequestsSigned"],"true")
+        keys = meta.findall(".//{*}KeyDescriptor")
+        assert [k.attrib["use"] for k in keys] == ["signing","encryption"]
+        for k in keys:
+            assert base64.b64decode(k.find(".//{*}X509Certificate").text) == run("openssl","x509","-in","sp.pem","-outform","DER")
+    (tmp/"sp.pub").write_bytes(run("openssl","x509","-in","sp.pem","-pubkey","-noout"))
+    sign_in("")
+    for case in ("unsigned","wrong key","changed","expired","wrong request","wrong audience","mixed","wrong recipient key",""):
+        sign_in(case, True)
     conn.close()
     admin("DELETE", api+"/"+provider)

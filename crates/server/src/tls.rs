@@ -21,14 +21,40 @@ fn roots(cfg: &Config, setting: &str) -> Result<RootCertStore> {
     Ok(store)
 }
 
+#[cfg(feature = "fips")]
+pub fn install_fips() -> Result<()> {
+    // ldap3 and lettre consult the process default. Install before starting any workers.
+    let p = provider();
+    if !p.fips() { bail!("AWS-LC FIPS provider unavailable") }
+    p.install_default().map_err(|_| anyhow::anyhow!("TLS provider already selected"))?;
+    Ok(())
+}
+
+#[cfg(feature = "fips")]
+pub(crate) fn provider() -> crypto::CryptoProvider { crypto::aws_lc_rs::default_provider() }
+#[cfg(not(feature = "fips"))]
 #[allow(deprecated)]
-fn provider() -> crypto::CryptoProvider { crypto::ring::default_provider() }
-fn builder() -> Result<rustls::ConfigBuilder<ClientConfig, rustls::WantsVerifier>> {
+pub(crate) fn provider() -> crypto::CryptoProvider { crypto::ring::default_provider() }
+pub(crate) fn builder() -> Result<rustls::ConfigBuilder<ClientConfig, rustls::WantsVerifier>> {
     Ok(ClientConfig::builder_with_provider(provider().into()).with_safe_default_protocol_versions()?)
+}
+
+#[cfg(feature = "fips")]
+fn public_client() -> Arc<ClientConfig> {
+    static PUBLIC: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    PUBLIC.get_or_init(|| {
+        let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let client = builder().expect("FIPS TLS versions").with_root_certificates(roots).with_no_client_auth();
+        assert!(client.fips());
+        Arc::new(client)
+    }).clone()
 }
 
 pub fn http() -> ureq::AgentBuilder {
     let agent = ureq::AgentBuilder::new();
+    // ureq 2 explicitly selects ring unless given a complete configuration.
+    #[cfg(feature = "fips")]
+    if HTTPS.get().is_none() { return agent.tls_config(public_client()); }
     match HTTPS.get() { Some(c) => agent.tls_config(c.clone()), None => agent }
 }
 
@@ -56,6 +82,8 @@ pub fn providers(cfg: &Config) -> Result<()> {
         }
     }
     if let Some(c) = HTTPS.get() { let _ = OIDC.set(c.clone()); }
+    #[cfg(feature = "fips")]
+    OIDC.get_or_init(public_client);
     Ok(())
 }
 
@@ -86,4 +114,13 @@ impl ServerCertVerifier for EncryptionOnly {
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         provider().signature_verification_algorithms.supported_schemes()
     }
+}
+
+#[cfg(all(test, feature = "fips"))]
+#[test]
+fn outbound_fips() {
+    install_fips().unwrap();
+    assert!(crypto::CryptoProvider::get_default().unwrap().fips());
+    assert!(public_client().fips());
+    assert!(builder().unwrap().with_root_certificates(RootCertStore::empty()).with_no_client_auth().fips());
 }

@@ -9,8 +9,19 @@
       ansible.builtin.assert:
         that:
           - not papillon_managed_db
+          - papillon_env is match('^[a-zA-Z0-9_-]+$')
           - backup_id is match('^[a-zA-Z0-9_-]+$')
           - groups.primary | length == 1
+
+    - name: Read the backup environment
+      ansible.builtin.slurp:
+        src: /var/lib/postgresql/backups/{{ backup_id }}/papillon_env
+      register: backup_environment
+
+    - name: Reject a different environment before provisioning
+      ansible.builtin.assert:
+        that: backup_environment.content | b64decode == papillon_env
+        fail_msg: Backup environment differs from inventory
 
     - name: Check destination before provisioning
       ansible.builtin.stat:
@@ -30,14 +41,14 @@
       become: true
       become_user: postgres
       ansible.builtin.command:
-        cmd: "{{ postgres_bin }}/pg_verifybackup /var/lib/postgresql/backups/{{ backup_id }}"
+        cmd: "{{ postgres_bin }}/pg_verifybackup /var/lib/postgresql/backups/{{ backup_id }}/data"
       changed_when: false
 
     - name: Restore the complete data directory
       become: true
       become_user: postgres
       ansible.builtin.command:
-        cmd: cp -a /var/lib/postgresql/backups/{{ backup_id }}/. /var/lib/postgresql/papillon/
+        cmd: cp -a /var/lib/postgresql/backups/{{ backup_id }}/data/. /var/lib/postgresql/papillon/
       changed_when: true
 
     - name: Bring recovered primary online

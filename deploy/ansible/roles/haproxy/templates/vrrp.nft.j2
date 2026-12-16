@@ -1,0 +1,12 @@
+# Replace just our table, leaving the site's firewall intact.
+add table ip papillon_vrrp
+flush table ip papillon_vrrp
+table ip papillon_vrrp {
+    chain inbound {
+        type filter hook input priority -10; policy accept;
+{% for peer in groups.balancers if peer != inventory_hostname %}
+        ip protocol 112 ip saddr {{ hostvars[peer].papillon_address }} accept
+{% endfor %}
+        ip protocol 112 drop
+    }
+}

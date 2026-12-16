@@ -6,12 +6,12 @@
   ansible.builtin.include_tasks: ../../../tasks/el.yml
   vars:
     el_component: haproxy
-    el_packages: "{{ ['haproxy'] + (['keepalived'] if haproxy_vip else []) }}"
+    el_packages: "{{ ['haproxy'] + (['keepalived', 'curl'] if haproxy_vip else []) }}"
   when: papillon_el
 
 - name: Install proxy packages
   ansible.builtin.apt:
-    name: "{{ ['haproxy'] + (['keepalived'] if haproxy_vip else []) }}"
+    name: "{{ ['haproxy'] + (['keepalived', 'curl', 'nftables'] if haproxy_vip else []) }}"
     update_cache: true
     cache_valid_time: 3600
   when: not papillon_el and not (papillon_offline | default(false) | bool)
@@ -23,6 +23,37 @@
     mode: "0644"
     validate: /usr/sbin/haproxy -c -f %s
   notify: Reload HAProxy
+
+- name: Restrict Debian IPv4 VRRP before starting Keepalived
+  when: not papillon_el and haproxy_vip | length > 0
+  block:
+    - name: Install peer rules
+      ansible.builtin.template:
+        src: vrrp.nft.j2
+        dest: /etc/keepalived/papillon.nft
+        mode: "0600"
+        validate: /usr/sbin/nft -c -f %s
+
+    - name: Apply peer rules even after a firewall reset
+      ansible.builtin.command: /usr/sbin/nft -f /etc/keepalived/papillon.nft
+      changed_when: false
+
+    - name: Create service override directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/keepalived.service.d
+        state: directory
+        mode: "0755"
+
+    - name: Restore peer rules on boot
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/keepalived.service.d/papillon.conf
+        mode: "0644"
+        content: |
+          [Unit]
+          After=nftables.service
+          [Service]
+          ExecStartPre=/usr/sbin/nft -f /etc/keepalived/papillon.nft
+      notify: Restart Keepalived
 
 - name: Configure floating address
   ansible.builtin.template:

@@ -333,6 +333,15 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 if c.query_opt("select 1 from pp_object where uuid=$1 and kind='group' and not deleted", &[&g])?.is_none() { bail!("There's no group with the ID {g}") }
             }
             let id = match seg { ["idps", id] => id.to_string(), _ => uuid::Uuid::new_v4().to_string() };
+            #[cfg(not(target_arch = "wasm32"))]
+            if kind == "saml" {
+                let cert = s("spCertificate");
+                let supplied = j["secret"].as_str().filter(|x| !x.is_empty());
+                if !cert.is_empty() {
+                    let stored = crate::sso::all(&mut c, app.cfg.get("secret.key"))?.into_iter().find(|i| i.id == id && i.kind == "saml").and_then(|i| i.secret);
+                    crate::sso::saml::sp_key(&cert, supplied.or(stored.as_deref()).context("Supply the SP private key")?)?;
+                } else if supplied.is_some() { bail!("Supply the SP certificate with the key") }
+            }
             if kind == "oidc" && !matches!(s("clientAuth").as_str(), "" | "client_secret" | "private_key_jwt") { bail!("Choose a client secret or a private key") }
             if kind == "oidc" && !s("apiAudience").is_empty() {
                 // An ID token is for the client ID: it mustn't double as an API token
