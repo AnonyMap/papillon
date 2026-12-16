@@ -15,7 +15,6 @@ Order within a section is roughly by value.
 - [ ] Plug-ins and admin console settings in deployments
 - [ ] Run on a production Kubernetes cluster with a real ingress (tested on a local kind cluster so far), then a Helm chart or operator
 - [ ] Load testing. Nobody has measured how many people a node can serve
-- [ ] Tracing
 
 ## Data
 

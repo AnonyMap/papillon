@@ -180,6 +180,14 @@ Logs are in `logs/`: `server.log`, `audit.csv` (sign-ins and administrative acti
 
 `papillon_nodes` counts nodes as `up`, `stopped` or `down`. Alert on `down`: a node stopped answering without shutting down. A node that shuts down cleanly leaves the list, unless `topology.xml` names it, so it shows as stopped. Nodes that stop answering leave after `node.forget-hours` (24), unless `topology.xml` names them. That keeps Kubernetes, which names every new pod differently, from filling the list.
 
+### Tracing
+
+Tracing is off by default. Set `tracing.endpoint=http://127.0.0.1:4318/v1/traces` in `custom.properties` or set `PAPILLON_TRACING_ENDPOINT` to the full URL of an [OTLP/HTTP JSON receiver](https://opentelemetry.io/docs/specs/otlp/). Restart each web and engine node. Use HTTPS for a remote receiver. The setting is visible to administrators. Keep credentials out of it. Clear the setting and restart to turn tracing off.
+
+Look for service `papillon` and the node name in `service.instance.id`. Opening an Equipment Requests form produces a request span with `expression.rule` and `query` children. Submitting it adds `process.step` spans. The server records route patterns, HTTP status, object UUIDs when available, step numbers and query kinds. It omits raw URLs, usernames, arguments, SQL and error text. A request starts a fresh trace after the body is read, with elapsed time including the read. Liveness probes and requests rejected during body reading are excluded. Background work starts its own traces. Context does not travel between nodes.
+
+A separate thread sends batches of up to 256 spans. The node drops spans when the 2,048-span queue fills, delivery fails or the server exits with pending work. It logs the first failure in a run of failed exports. A collector outage does not block application work.
+
 ## Automatic clean-up
 
 Engine nodes run cleanup at startup and about every ten minutes. Use the same settings on all nodes. Back up before shortening retention. Deleted history cannot be restored from Designer.

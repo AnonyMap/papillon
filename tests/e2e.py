@@ -123,12 +123,16 @@ def main():
         if n is b: n.set["secret.key"] = re.search(r"secret\.key=(.+)", (a.home / "conf/passwords.properties").read_text())[1]
         r = n.configure(); check(f"{n.home.name}: configure", r.returncode == 0, r.stderr)
     eq("passwords are only readable by their owner", oct((a.home / "conf/passwords.properties").stat().st_mode & 0o777), "0o600")
+    r = a.cli("settings", PAPILLON_TRACING_ENDPOINT="file:///tmp/trace")
+    check("invalid collector URL is refused", r.returncode and "tracing.endpoint" in r.stderr, r.stderr)
     r = a.cli("doctor", PAPILLON_DB_PASSWORD="wrong"); check("doctor explains a wrong password", r.returncode and "password" in (r.stdout + r.stderr).lower(), r)
     r = a.cli("doctor", PAPILLON_DB_TLS="require")
     check("required TLS refuses a plaintext database", r.returncode and "PostgreSQL at" in r.stdout, r.stdout)
     r = a.cli("start"); check("node a starts", r.returncode == 0, r)
     assert sql("""insert into pp_setting values ('branding','{"logo":"data:image/png;base64,iVBORw0KGgo="}')""")
-    r = b.cli("start"); check("node b joins", r.returncode == 0, r)
+    import otlp
+    collector = otlp.Collector()
+    r = b.cli("start", PAPILLON_TRACING_ENDPOINT=collector.url); check("node b joins", r.returncode == 0, r)
     import hashlib
     image = bytes.fromhex("89504e470d0a1a0a")
     digest = hashlib.sha256(image).hexdigest()
@@ -505,6 +509,12 @@ def main():
     check("text is stored exactly", {r["title"] for r in rows or []} == {"Small <b>one</b>", "Large'; drop table eq_request;--"}, rows)
     eq("the task is gone", ben("GET", "/suite/api/tasks")[1], [])
     d = Screen(ana, kind="page", site="equipment", page="dashboard"); check("the dashboard counts them", find(d.ui, lambda v: v.get("totalCount") == 2), d.r)
+
+    # Open on the traced node. Edits reuse the categories cached when the screen first opened.
+    eq("open a fresh form on the traced node", ana("POST", "/suite/api/screen", dict(kind="page", site="equipment", page="new"), node=b)[0], 200)
+    Client(b).raw("GET", "/suite/api/tasks/private-path?key=private-query")
+    collector.verify(until, check, [passwords["ana"], dk, "private-path", "private-query", "drop table eq_request"])
+    eq("collector loss does not interrupt requests", ana("GET", "/suite/api/home", node=b)[0], 200)
 
     section("Designer")
     rule = next(o for o in apps if o["name"] == "EQ_needsApproval")["uuid"]; o = dee("GET", f"/suite/api/studio/objects/{rule}")

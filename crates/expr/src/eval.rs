@@ -120,6 +120,7 @@ pub struct QueryResult { pub rows: Vec<Value>, pub total: i64, pub start: i64, p
 
 /// Everything the engine needs from the platform around it.
 pub trait Host {
+    fn eval_rule(&self, _id: &str, eval: &mut dyn FnMut() -> Result<Value>) -> Result<Value> { eval() }
     fn rule_time(&self, _id: &str, _elapsed: std::time::Duration) {}
     fn calendar(&self, name: &str) -> Result<Arc<crate::calendar::Calendar>> {
         if name.is_empty() || name.eq_ignore_ascii_case("default") { Ok(Arc::new(Default::default())) }
@@ -465,7 +466,7 @@ impl<'h> Ctx<'h> {
     fn rule_body(&self, id: &str, body: &Arc<Expr>, env: &Env) -> Result<Value> {
         #[cfg(not(target_arch = "wasm32"))]
         let start = std::time::Instant::now();
-        let value = self.eval(body, env);
+        let value = self.host.eval_rule(id, &mut || self.eval(body, env));
         #[cfg(not(target_arch = "wasm32"))]
         self.host.rule_time(id, start.elapsed());
         value
