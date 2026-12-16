@@ -19,8 +19,19 @@ fn image_type(bytes: &[u8]) -> Result<&'static str> {
 }
 
 pub fn logo(c: &mut crate::db::Conn, hash: &str) -> Result<Resp> {
-    let Some(row) = c.query_opt("select image from pp_logo where hash=$1", &[&hash])? else { return deny(404, "No such logo") };
-    let bytes: Vec<u8> = row.get(0);
+    // Anyone may ask for it, so keep the last one in memory rather than reading the database each time
+    static LAST: std::sync::Mutex<Option<(String, Vec<u8>)>> = std::sync::Mutex::new(None);
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) { return deny(404, "No such logo") }
+    let cached = LAST.lock().unwrap().as_ref().filter(|(h, _)| h == hash).map(|(_, b)| b.clone());
+    let bytes = match cached {
+        Some(b) => b,
+        None => {
+            let Some(row) = c.query_opt("select image from pp_logo where hash=$1", &[&hash])? else { return deny(404, "No such logo") };
+            let b: Vec<u8> = row.get(0);
+            *LAST.lock().unwrap() = Some((hash.to_string(), b.clone()));
+            b
+        }
+    };
     Ok(Resp::bytes(image_type(&bytes)?, bytes).with("x-content-type-options", "nosniff")
         .with("cache-control", "public, max-age=31536000, immutable"))
 }

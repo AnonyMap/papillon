@@ -211,7 +211,8 @@ def branding(g, url):
     first = api(g, "GET", "site/" + tag)
     assert first["name"].startswith("admin") and first["style"]["accentColor"] is None
     assert "brandingErrors" not in first
-    assert next(s["name"] for s in api(g, "GET", "home")["sites"] if s["url"] == tag) == first["name"]
+    # Each node caches for itself, so another node may have drawn its own random number
+    assert next(s["name"] for s in api(g, "GET", "home")["sites"] if s["url"] == tag).startswith("admin")
     g.reload()
     expect(g.locator(".branding-errors")).to_contain_text("six-digit colour")
 

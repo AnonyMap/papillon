@@ -3,13 +3,15 @@ create table if not exists pp_setting (key text primary key, value jsonb not nul
 create table if not exists pp_logo (hash text primary key, image bytea not null);
 with legacy as (
     select decode(split_part(value->>'logo', ',', 2), 'base64') as image
-    from pp_setting where key='branding' and value ? 'logo'
+    from pp_setting where key='branding' and value->>'logo' like 'data:image/%;base64,_%'
 ), moved as (
     insert into pp_logo select encode(sha256(image), 'hex'), image from legacy
     on conflict (hash) do update set image=excluded.image returning hash
 )
 update pp_setting set value=(value - 'logo') || jsonb_build_object('logoHash', moved.hash)
 from moved where key='branding';
+-- A stored logo that isn't an image is dropped rather than shown broken
+update pp_setting set value=value - 'logo' where key='branding' and value ? 'logo';
 create sequence if not exists pp_rev;
 create table if not exists pp_object (
   uuid text primary key, kind text not null, name text not null, description text not null default '', parent text,

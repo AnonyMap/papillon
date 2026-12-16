@@ -262,22 +262,37 @@ rule("CM_plan", f"""a!localVariables(
 rule("CM_nextTask", f"index({q('Task', [('caseId', '=', 'ri!caseId'), ('status', 'in', '{\"Pending\", \"Open\"}')], sort='position', size=1)}.data, 1, null)",
      [("caseId", "Integer")], description="The case's next task that isn't done, or null when every task is done")
 rule("CM_applies", f"""a!localVariables(
-  local!rule: a!defaultValue(ri!onlyWhen, ""),
-  local!at: find("=", local!rule),
+  local!rule: trim(a!defaultValue(ri!onlyWhen, "")),
+  local!not: find("<>", local!rule) > 0,
+  local!at: if(local!not, find("<>", local!rule), find("=", local!rule)),
   local!name: trim(left(local!rule, local!at - 1)),
-  local!answer: trim(right(local!rule, len(local!rule) - local!at)),
+  local!answer: trim(right(local!rule, len(local!rule) - local!at - if(local!not, 1, 0))),
+  /* An earlier decision of that name, or else the case's answer to a question with that label */
   local!done: if(
-    or(trim(local!rule) = "", local!at = 0),
+    or(local!rule = "", local!at = 0),
     {{}},
     {q("Task", [("caseId", "=", "ri!caseId"), ("name", "=", "local!name"), ("status", "=", '"Done"')], sort="position", asc=False, size=1)}.data
   ),
+  local!fieldIds: if(
+    or(local!rule = "", local!at = 0, length(local!done) > 0),
+    {{}},
+    a!flatten(a!forEach(items: {q("Field", size=1000)}.data, expression: if(lower(trim(fv!item.label)) = lower(local!name), fv!item.id, {{}})))
+  ),
+  local!values: if(
+    length(local!fieldIds) = 0,
+    {{}},
+    {q("Value", [("caseId", "=", "ri!caseId"), ("fieldId", "in", "local!fieldIds")], size=1)}.data
+  ),
+  local!found: or(length(local!done) > 0, length(local!values) > 0),
+  local!value: if(length(local!done) > 0, index(local!done, 1, {{}}).outcome, index(local!values, 1, {{}}).value),
+  local!same: and(local!found, lower(trim(local!value)) = lower(local!answer)),
   if(
-    or(trim(local!rule) = "", local!at = 0),
+    or(local!rule = "", local!at = 0),
     true,
-    and(length(local!done) > 0, lower(index(local!done, 1, {{}}).outcome) = lower(local!answer))
+    if(local!not, not(local!same), local!same)
   )
 )""", [("caseId", "Integer"), ("onlyWhen", "Text")],
-     description="Whether a task applies: always, unless its step says it runs only when an earlier decision had an answer, written as Task name = answer")
+     description="Whether a task applies: always, unless its step says it runs only when an earlier decision, or one of the case's answers, has a value: Name = value, or Name <> value")
 rule("CM_event", f'{R("Event")}({F("Event", "caseId")}: ri!caseId, {F("Event", "at")}: now(), {F("Event", "who")}: loggedInUser(), {F("Event", "what")}: ri!what)',
      [("caseId", "Integer"), ("what", "Text")], description="A history entry for a case, by the person doing it now")
 
@@ -1145,7 +1160,7 @@ rule("CM_BlockForm", f"""a!localVariables(
   local!types: {q("Case Type", sort="name")}.data,
   a!formLayout(
     label: if(a!isNullOrEmpty(ri!block.id), "New task block", "Edit " & ri!block.name),
-    instructions: "A chain of tasks that case types can reuse in their workflows. Changes apply to cases opened afterwards.",
+    instructions: "A chain of tasks that case types can reuse in their workflows. Changes apply to cases opened afterwards. Only when names an earlier decision or a question asked when the case was opened, then = or <> and a value, like Building <> North Hall.",
     contents: {{
       a!columnsLayout(columns: {{
         a!columnLayout(contents: a!dropdownField(label: "Category", placeholder: "Choose", choiceLabels: index(local!categories, "name", {{}}), choiceValues: index(local!categories, "id", {{}}), value: ri!block.categoryId, saveInto: ri!block.categoryId, required: true, disabled: a!isNotNullOrEmpty(ri!block.id))),
@@ -1172,7 +1187,7 @@ rule("CM_BlockForm", f"""a!localVariables(
                 a!textField(value: fv!item.choices, saveInto: fv!item.choices, readOnly: fv!item.kind <> "Decision", placeholder: if(fv!item.kind = "Decision", "Approve|Reject", ""))
               ),
               a!integerField(value: fv!item.daysAllowed, saveInto: fv!item.daysAllowed),
-              a!textField(value: fv!item.onlyWhen, saveInto: fv!item.onlyWhen, placeholder: "Always", validations: if(or(a!isNullOrEmpty(fv!item.onlyWhen), find("=", fv!item.onlyWhen) > 1), null, "Write an earlier decision and its answer, like Choose who fixes it = A contractor")),
+              a!textField(value: fv!item.onlyWhen, saveInto: fv!item.onlyWhen, placeholder: "Always", validations: if(or(a!isNullOrEmpty(fv!item.onlyWhen), find("=", fv!item.onlyWhen) > 1), null, "Write a decision or a question, = or <>, and a value, like Choose who fixes it = A contractor")),
               a!richTextDisplayField(value: {{
                 a!richTextItem(text: "Up", link: a!dynamicLink(saveInto: a!save(ri!steps, insert(remove(ri!steps, fv!index), fv!item, fv!index - 1))), showWhen: not(fv!isFirst)),
                 " ",

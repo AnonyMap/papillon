@@ -245,3 +245,7 @@ Home and sign-in receive only the SHA-256 hash for the logo. Browsers can cache
 address. Removing it cannot recall cached copies. All nodes use changes on
 the next page load. Deploying an application leaves them alone. Each site
 keeps its own branding.
+
+Upgrading from a version that kept the logo inside the settings moves it to
+`pp_logo` when the first new node starts. Stop every old node first: one still
+running would show the default logo, and saving branding there undoes the move.
