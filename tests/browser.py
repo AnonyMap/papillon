@@ -20,6 +20,25 @@ with sync_playwright() as p:
         if OUT: g.screenshot(path=f"{OUT}/{n}.png")
     def done(t): print("  ok   ", t)
 
+    idle = person("ana")
+    idle.clock.install()
+    idle.reload()
+    expect(idle.get_by_role("heading", name="Home")).to_be_visible()
+    minutes = idle.request.get(URL + "/suite/api/me").json()["idleMinutes"]
+    delay = (minutes - 5 if minutes > 5 else minutes / 2) * 60000
+    stay = idle.get_by_role("button", name="Stay signed in")
+    idle.clock.fast_forward(int(delay) - 5000)
+    expect(stay).to_have_count(0)
+    idle.clock.fast_forward(6000)
+    with idle.expect_response("**/suite/api/me") as refresh:
+        stay.click()
+    assert refresh.value.ok
+    expect(stay).to_have_count(0)
+    idle.clock.fast_forward(int(delay) + 1000)
+    expect(stay).to_be_visible()
+    idle.context.close()
+    done("idle warning renews the session and warns again")
+
     ana = person("ana")
     ana.get_by_role("link", name="Equipment").click(); expect(ana.locator("table tbody tr").first).to_be_visible(); shot(ana, "dashboard")
     ana.get_by_role("link", name="New request").click(); ana.get_by_role("button", name="Send request").click()

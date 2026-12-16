@@ -112,7 +112,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
     if u.must_change && !matches!(rest, ["me"] | ["logout"] | ["password"]) { return deny(403, "Choose a new password first") }
     let ok = || Ok(Resp::json(json!({ "ok": true })));
     match (r.method.as_str(), rest) {
-        ("GET", ["me"]) => Ok(Resp::json(json!({ "user": u, "csrf": csrf, "version": env!("CARGO_PKG_VERSION") }))),
+        ("GET", ["me"]) => Ok(Resp::json(json!({ "user": u, "csrf": csrf, "idleMinutes": if u.admin() { auth::policy().admin_idle } else { auth::policy().idle }, "version": env!("CARGO_PKG_VERSION") }))),
         ("POST", ["logout"]) => {
             let mut c = app.pool.get()?;
             let mut away: Option<String> = None;

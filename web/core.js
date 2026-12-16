@@ -21,6 +21,28 @@ export function h(tag, props, ...kids) {
 export function fill(el, ...kids) { el.replaceChildren(...kids.flat(9).filter(k => k != null && k !== false && k !== true)); }
 
 export const session = { user: null, csrf: null, version: '' };
+let idleTimer, warning;
+function idleWarning(minutes) {
+  clearTimeout(idleTimer);
+  warning?.close();
+  warning = null;
+  if (!minutes) return;
+  // For short idle limits, warn halfway through the session.
+  const delay = (minutes > 5 ? minutes - 5 : minutes / 2) * 60000;
+  // Browsers limit a single timeout to a signed 32-bit millisecond count.
+  const warn = remaining => {
+    if (remaining > 2147483647) {
+      idleTimer = setTimeout(() => warn(remaining - 2147483647), 2147483647);
+      return;
+    }
+    idleTimer = setTimeout(() => {
+      warning = dialog('Still there?', 'Your session will end soon because of inactivity.', [
+        ['Stay signed in', async () => { await api('GET', 'me'); }, 'primary']
+      ]);
+    }, remaining);
+  };
+  warn(delay);
+}
 export class ApiError extends Error { constructor(m, code, at) { super(m); this.code = code; this.at = at; } }
 export async function api(method, path, body) {
   const form = body instanceof FormData;
@@ -30,8 +52,11 @@ export async function api(method, path, body) {
   } catch { throw new ApiError('Papillon isn’t answering. Check your connection and try again.', 0); }
   const t = await r.text();
   let j; try { j = JSON.parse(t); } catch { j = t; }
-  if (r.status === 401 && path !== 'login' && path !== 'me') { session.user = null; go(location.pathname + location.search, true); throw new ApiError('Please sign in again', 401); }
+  if (r.status === 401 && path !== 'login' && session.user) { idleWarning(); session.user = null; session.csrf = null; go(location.pathname + location.search, true); throw new ApiError('Please sign in again', 401); }
   if (!r.ok) throw new ApiError(j?.error || `Something went wrong (${r.status})`, r.status, j?.at);
+  if (path === 'me') idleWarning(j.idleMinutes);
+  else if (path === 'logout') idleWarning();
+  else if (session.user) idleWarning(session.idleMinutes);
   return j;
 }
 
