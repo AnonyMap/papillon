@@ -60,6 +60,10 @@ On a tracked update, the writer locks the previous row before saving. History st
 
 In Designer, **Record Events** lets you replace the Created and Updated labels for a type, including earlier entries. The labels travel in the package. Deleting a record ends its visible history, even if the key is later reused.
 
+For a data store entity, use a dotted field in a filter, for example `a!queryFilter(field: "garage.site.bays", operator: ">", value: 9)`. Each part must name a single-valued field. Papillon checks each field against the data type, then compares the leaf using its declared type before counting and paging. A missing parent gives a null leaf.
+
+Entity writes store embedded values as JSON in the existing text column. Old display strings still read as text. Re-save from structured source data to make those values searchable. Nested filters treat unstructured values as missing. This does not infer joins to other tables.
+
 ## The same design on every node
 
 Objects are cached in memory. Every save takes a revision number, and each request asks for anything newer, so a change made on one node is seen by the next request on any other.

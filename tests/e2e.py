@@ -1436,6 +1436,40 @@ def main():
     aggregate = 'aggregation: a!queryAggregation(aggregationColumns: {a!queryAggregationColumn(field: "plate", isGrouping: true), a!queryAggregationColumn(field: "seats", alias: "max1", aggregationFunction: "MAX")})'
     eq("entity aggregation returns each group and its measure", dee("POST", S+"test", {"expression":query % aggregate})[1]["value"], [{"plate":"AB 123","max1":5}])
 
+    section("Nested entity fields")
+    def fleet_type(name, cols):
+        c, result = dee("POST",S+"objects",dict(kind="datatype",name="FLT_"+name,app=mine["uuid"],fields=cols))
+        assert c == 200, result
+        return result["uuid"]
+    place = fleet_type("Place",[dict(name="city",type="Text"),dict(name="bays",type="Integer")])
+    garage = fleet_type("Garage",[dict(name="site",type=place),dict(name="tags",type="Text",list=True)])
+    depot = fleet_type("Depot",[dict(name="id",type="Integer",key=True),dict(name="garage",type=garage)])
+    stores = dee("GET",S+"objects/"+ds)[1]
+    c, result = dee("PUT",S+"objects/"+ds,dict(version=stores["version"],lists=dict(entities=stores["data"]["entities"]+[dict(name="depots",type=depot)])))
+    assert c == 200, result
+    depot_id = next(e["uuid"] for e in dee("GET",S+"objects/"+ds)[1]["data"]["entities"] if e["name"]=="depots")
+    c, const = dee("POST",S+"objects",dict(kind="constant",name="FLT_DEPOTS",app=mine["uuid"],type="DataStoreEntity",value=[depot_id+"@"+ds]))
+    assert c == 200, const
+    val = '{type!FLT_Depot(id: 11, garage: type!FLT_Garage(site: type!FLT_Place(city: "A_1", bays: 12))), a!map(id: 12, garage: a!map(site: a!map(city: "Ax1", bays: 2))), a!map(id: 13)}'
+    save = model("FLT Depots", [], [step(0,"core.0","Start",[1]), step(1,"appian.system.smart-services.write-to-data-store","Save",[2],
+        params=[P_("DataStoreEntity","cons!FLT_DEPOTS"),P_("ValueToStore",val)]), step(2,"core.1","End",[])])
+    eq("write nested values",started(save,{})["status"],"completed")
+    def depot_query(path,op,value):
+        expr = f'a!queryEntity(entity: cons!FLT_DEPOTS, query: a!query(filter: a!queryFilter(field: "{path}", operator: "{op}", value: {value}), pagingInfo: a!pagingInfo(1, 1)))'
+        return dee("POST",S+"test",dict(expression=expr),node=b)
+    c, result = depot_query("garage.site.BAYS",">","9")
+    assert c == 200, result
+    subset = result["value"]
+    eq("numeric nested comparison and round trip", (subset["totalCount"],subset["data"][0]["garage"]["site"]["bays"]), (1,12))
+    eq("literal underscore in nested search",depot_query("garage.site.city","includes",'"_"')[1]["value"]["identifiers"],[11])
+    eq("absent parent is null",depot_query("garage.site.city","is null","null")[1]["value"]["identifiers"],[13])
+    eq("filter runs before paging",depot_query("garage.site.bays","in","{2,12}")[1]["value"]["totalCount"],2)
+    assert sql("insert into appdata.flt_depot(id,garage) values (14,'[site=[city=Old]]')")
+    eq("old display text still reads without inventing fields",depot_query("garage.site.city","is null","null")[1]["value"]["totalCount"],2)
+    eq("storage uses schema keys",sql_one("select garage::json #>> '{site,city}' from appdata.flt_depot where id=11"),"A_1")
+    for bad in ["garage.site.missing", "garage.tags", "id.city", "garage..city"]:
+        eq("invalid nested filter "+bad, depot_query(bad,"=","1")[0],400)
+
     section("Data type versions")
     plate = 'type!FLT_Car(1, "old", "7").plate'
     count_cols = 'count(a!keys(a!queryEntity(entity: cons!FLT_DSE_cars, query: a!query(pagingInfo: a!pagingInfo(1, 1))).data[1]))'

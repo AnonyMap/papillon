@@ -22,7 +22,7 @@ Order within a section is roughly by value.
 - [ ] Custom fields with indirect clock dependencies and SQL filtering, ordering and aggregation on fields calculated at read time
 - [ ] Record sources using a service, batch synchronization or another system. Live expression rules can supply read-only pages
 - [ ] Other databases as data sources (MySQL, Oracle, SQL Server)
-- [ ] Filtering on fields nested inside a data type in `a!queryEntity`
+- [ ] Filtering through lists, nested sorting and nested field selection in `a!queryEntity`
 - [ ] Stored procedures
 
 ## Expressions
