@@ -349,6 +349,9 @@ def main():
     check("missing spring hour refused", clock.send("When", {"$wall":"2024-03-10T02:15"})[0] >= 400)
     eq("own zone", adm("POST", "/suite/api/zone", {"zone":"Asia/Kathmandu"})[0], 200)
     eq("quarter hour offset", local(), "2024-07-01 07:45 +0545")
+    instant = 'datetime(2024,7,1,2)'
+    for expr in ['"" & '+instant, 'touniformstring({'+instant+'})[1]', 'tostring({'+instant+'})']:
+        eq("personal zone on second node " + expr, adm("POST", "/suite/api/studio/test", {"expression":expr}, node=b)[1]["value"], "7/1/2024 7:45 AM +0545")
     check("bad time zone refused", adm("POST", "/suite/api/zone", {"zone":"Mars/Olympus"})[0] >= 400)
     eq("admin restores inheritance", adm("PUT", "/suite/api/admin/users/admin", {"zone":""})[0], 200)
     eq("inherited again", local(), "2024-06-30 22:00 EDT")

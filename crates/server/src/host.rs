@@ -368,6 +368,7 @@ fn one(k: &str, v: Value) -> Value { Value::map([(k.to_string(), v)].into_iter()
 struct Reader<'a>(&'a dyn Host, chrono::NaiveDateTime);
 impl Host for Reader<'_> {
     fn now(&self) -> chrono::NaiveDateTime { self.1 }
+    fn zone(&self) -> &str { self.0.zone() }
     fn type_fields(&self, id: &str) -> Vec<(String, String)> { self.0.type_fields(id) }
     fn user(&self) -> String { self.0.user() }
     fn rule_by_id(&self, id: &str) -> Option<Arc<RuleDef>> { self.0.rule_by_id(id) }
