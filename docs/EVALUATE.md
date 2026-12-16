@@ -2,6 +2,8 @@
 
 Run `./demo.sh`, then open http://localhost:8080. Every password is `papillon-demo`. Use a private window per person to be signed in as several at once.
 
+To build your own application from scratch, try the [30-minute Field Desk tutorial](TUTORIAL.md).
+
 For a much larger application, run `./demo.sh advanced` and follow [Building Compliance](COMPLIANCE.md).
 
 ## 1. As someone using an application (10 minutes)

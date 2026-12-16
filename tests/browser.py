@@ -6,6 +6,7 @@ import csv, re, sys, time
 from playwright.sync_api import sync_playwright, expect
 from studio import studio
 from accessibility import audit
+from tutorial import tutorial
 import builders
 URL, OUT = (sys.argv + ["http://127.0.0.1:8080", "/tmp"])[1:3] if len(sys.argv) > 2 else ((sys.argv + ["http://127.0.0.1:8080"])[1], None)
 PW, TAG, problems = "papillon-demo", f"T{int(time.time()) % 100000}", []
@@ -310,6 +311,8 @@ with sync_playwright() as p:
     expect(installer.get_by_role("cell", name="starrating")).to_be_visible()
     installer.close()
     done("administrator uploads a component")
+    tutorial(person("dee"), URL, shot, "F" + TAG)
+    done("Field Desk tutorial saves a note through a task and reads it on a site")
     dee = person("dee", width=1500); dee.get_by_role("link", name="Designer").click(); expect(dee.get_by_role("link", name="Equipment Requests")).to_be_visible(); studio(dee, URL, TAG, shot, done); [problems.remove("dee: Failed to load resource: the server responded with a status of 400 (Bad Request)") for _ in range(2)]  # The two mistakes typed on purpose
 
     # Two people with one object open: each sees the other, and a newer version is announced before more work is lost

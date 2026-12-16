@@ -156,6 +156,7 @@ All state is in PostgreSQL, so any node can answer any request and you can lose 
 
 | | |
 |---|---|
+| [TUTORIAL](docs/TUTORIAL.md) | Build a field notebook in Designer in 30 minutes |
 | [EVALUATE](docs/EVALUATE.md) | A guided tour, for users, designers and operators |
 | [OPERATIONS](docs/OPERATIONS.md) | Install, configure, cluster, upgrade, back up, monitor, deploy |
 | [SSO](docs/SSO.md) | Single sign-on, provisioning and roles from your identity provider |
