@@ -329,11 +329,16 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if !s("filter").is_empty() && !s("filter").contains("{username}") { bail!("The filter must contain {{username}}") }
             for k in ["adminGroups", "designerGroups"] { if !cfg[k].is_null() && !cfg[k].is_array() { bail!("{k} must be a list of group names") } }
             if (cfg["adminGroups"].as_array().is_some_and(|a| !a.is_empty()) || cfg["designerGroups"].as_array().is_some_and(|a| !a.is_empty())) && s(if kind == "oidc" { "groupsClaim" } else { "groupsAttribute" }).is_empty() { bail!("Roles follow the provider's groups, so set the groups {} too", if kind == "oidc" { "claim" } else { "attribute" }) }
-            for g in cfg["managedGroups"].as_array().into_iter().flatten().chain(std::iter::once(&cfg["authGroup"])).filter_map(|g| g.as_str()).filter(|g| !g.is_empty()) {
+            for g in cfg["managedGroups"].as_array().into_iter().flatten().chain([&cfg["authGroup"], &cfg["apiGroup"]]).filter_map(|g| g.as_str()).filter(|g| !g.is_empty()) {
                 if c.query_opt("select 1 from pp_object where uuid=$1 and kind='group' and not deleted", &[&g])?.is_none() { bail!("There's no group with the ID {g}") }
             }
             let id = match seg { ["idps", id] => id.to_string(), _ => uuid::Uuid::new_v4().to_string() };
             if kind == "oidc" && !matches!(s("clientAuth").as_str(), "" | "client_secret" | "private_key_jwt") { bail!("Choose a client secret or a private key") }
+            if kind == "oidc" && !s("apiAudience").is_empty() {
+                // An ID token is for the client ID: it mustn't double as an API token
+                if s("apiAudience") == s("clientId") { bail!("The API audience must differ from the client ID, so sign-in tokens can't call the APIs") }
+                if s("apiGroup").is_empty() { bail!("Choose the group of accounts that may use access tokens") }
+            }
             #[cfg(not(target_arch = "wasm32"))]
             if kind == "oidc" && s("clientAuth") == "private_key_jwt" {
                 // The key that will be used: the new one, or the one stored already

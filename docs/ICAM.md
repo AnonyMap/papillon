@@ -27,7 +27,7 @@ Public contract notices describe the platform as Okta (identity provider) and Sa
 | Automated provisioning and deprovisioning | SCIM 2.0: users, groups, and the enterprise extension's department and manager | Admin → Sign-in → SCIM tokens |
 | Deprovisioning takes effect at once | Turning an account off ends all of that person's sessions immediately. Accounts are never deleted, so the audit trail keeps their name | — |
 | Attributes drive access | Group membership rules on Department, Supervisor and Username. Provider groups can set roles and keep Papillon groups in step | Admin → Groups → Rules; `sso.oidc.groups-claim`, `admin-groups`, `designer-groups`, `managed-groups` |
-| Non-person entities | Each service gets its own API key, acting as its own service account, with an expiry | Admin → API keys, `papillon key add --days` |
+| Non-person entities | A service gets an access token from the IdP, for example with the client credentials grant, and calls Papillon's APIs with it. Papillon maps it to a service account in an allowed group. Or a Papillon API key with an expiry | `sso.oidc.api-audience`, `api-user-claim`, `api-group`; Admin → API keys |
 | Notice and consent before access | A notice everyone must accept on the sign-in page, before password or single sign-on | `login.notice`, `login.notice-title`, `login.notice-button` |
 | Session limits | Separate idle limits for users and administrators, and an absolute limit | `session.idle-minutes`, `session.admin-idle-minutes`, `session.hours` |
 | Audit to the SIEM | Sign-ins, failures, provisioning and administrative changes in `audit.csv`. The server log goes to standard output | `log.stdout=true`; collect `logs/audit.csv` |
@@ -91,6 +91,8 @@ With Ansible, the same settings go in the inventory's `papillon_settings` (see [
 Every node reads these when it starts, and the admin console shows the provider as *Set in configuration*. `PAPILLON_SSO_OIDC_CREATE_USERS: "false"` means only provisioned accounts can sign in, so the IGA decides who has access.
 
 **Requiring the CAC.** The IdP's sign-in policy decides how people authenticate. To make Papillon check it too, set `sso.oidc.required-auth` to the methods it must see: the ID token's `acr` must be one of them, or its `amr` must list one. RFC 8176 defines `sc` (smart card) and `hwk` (hardware-secured key), and IdPs may send their own values, so ask the onboarding team which ones a CAC sign-in produces. `sso.oidc.acr-values` asks the IdP for an authentication context, such as a smart card policy, when it supports that. A sign-in that doesn't meet it is refused and recorded in the audit log.
+
+**Services.** Register each service with the IdP as its own client, and give its access tokens an audience of their own, such as `papillon-api`, never Papillon's client ID. Set `sso.oidc.api-audience` to it, `sso.oidc.api-user-claim` to the claim that names the client (`sub`, `cid`, `azp` or `client_id`, depending on the IdP), and `sso.oidc.api-group` to a Papillon group. Create a Papillon account named after each client, give it only the groups it needs, and add it to that group. Papillon checks each token's signature, issuer, audience and expiry against the IdP's published keys, and accepts only accounts in the group, so a person's token can't stand in for a service.
 
 ### 4. Keep a way in
 

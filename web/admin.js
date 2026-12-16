@@ -156,6 +156,9 @@ const V = {
         t('scopes', 'Scopes', 'Must start with openid', 'openid profile email'),
         h('div', { class: 'two' }, t('acrValues', 'Ask for authentication context', 'Sent as acr_values, such as a smart card policy. Optional'), t('requiredAuth', 'Require sign-in methods', 'Comma-separated. The ID token’s acr must be one, or its amr must list one, such as hwk or sc. Optional')), t('usernameClaim', 'Username claim', 'Matched to Papillon usernames. preferred_username, email or upn are common', 'preferred_username'),
         h('div', { class: 'two' }, t('firstNameClaim', 'First name claim', '', 'given_name'), t('lastNameClaim', 'Last name claim', '', 'family_name')), t('emailClaim', 'Email claim', '', 'email'), t('groupsClaim', 'Groups claim', 'A list of group names. Leave empty to manage groups by hand'),
+        h('fieldset', {}, h('legend', {}, 'Services with access tokens'), h('p', { class: 'muted small' }, 'Services can call Papillon’s APIs with an access token from this provider, such as one from the client credentials grant, instead of an API key. Only accounts in the group below can.'),
+          h('div', { class: 'two' }, t('apiAudience', 'API audience', 'The aud the provider puts in those tokens. Not the client ID'), t('apiUserClaim', 'Account claim', 'Names the Papillon account', 'sub')),
+          field('Accounts that may use tokens', f.apiGroup = select([['', 'None: no access tokens'], ...groups.map(g => [g.uuid, g.name])], c.apiGroup || ''))),
         on('useUserInfo', 'Also read the user info endpoint', false), on('endSession', 'Sign out at the provider too, when it offers that. Register ' + d.signOutTo + ' as a sign-out address', true)]
       : kind === 'saml' ? [
         h('a', { href: '/suite/auth/saml/metadata', target: '_blank' }, 'Service provider metadata'),
