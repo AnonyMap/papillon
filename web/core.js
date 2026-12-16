@@ -114,10 +114,17 @@ export function popMenu(at, items) {
 export function splitter(pane, key, side, min = 180, max = 640) {
   const set = w => { pane.style.width = Math.max(min, Math.min(max, w)) + 'px'; };
   const saved = +localStorage.getItem('pp-' + key); if (saved) set(saved);
-  const e = h('div', { class: 'split', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': 'Resize', tabindex: 0 });
+  const e = h('div', { class: 'split', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': 'Resize', 'aria-valuemin': min, 'aria-valuemax': max, 'aria-valuenow': min, tabindex: 0 });
   const keep = () => { localStorage.setItem('pp-' + key, pane.offsetWidth); dispatchEvent(new Event('resize')); };
   e.onpointerdown = d => { d.preventDefault(); const x = d.clientX, w = pane.offsetWidth; e.setPointerCapture(d.pointerId); e.onpointermove = m => set(w + (m.clientX - x) * (side === 'right' ? 1 : -1)); e.onpointerup = () => { e.onpointermove = null; keep(); }; };
   e.onkeydown = k => { const d = { ArrowLeft: -20, ArrowRight: 20 }[k.key]; if (d) { k.preventDefault(); set(pane.offsetWidth + d * (side === 'right' ? 1 : -1)); keep(); } };
+  const report = () => {
+    const width = pane.offsetWidth;
+    if (!width) return;
+    e.setAttribute('aria-valuenow', width);
+    e.setAttribute('aria-valuetext', width + ' pixels');
+  };
+  new ResizeObserver(report).observe(pane);
   return e;
 }
 /** Undo and redo over text snapshots. `get` reads the state; `put` restores one. */

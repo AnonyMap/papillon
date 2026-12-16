@@ -5,6 +5,7 @@ Usage: browser.py [URL] [screenshot folder]
 import csv, re, sys, time
 from playwright.sync_api import sync_playwright, expect
 from studio import studio
+from accessibility import audit
 import builders
 URL, OUT = (sys.argv + ["http://127.0.0.1:8080", "/tmp"])[1:3] if len(sys.argv) > 2 else ((sys.argv + ["http://127.0.0.1:8080"])[1], None)
 PW, TAG, problems = "papillon-demo", f"T{int(time.time()) % 100000}", []
@@ -29,6 +30,7 @@ with sync_playwright() as p:
     rail.get_by_role("button", name="Bay Loop").click()
     expect(rail.get_by_text("Allow 15 extra minutes", exact=False)).to_be_visible()
     assert rail.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    audit(rail, "Northline")
     shot(rail, "rail-phone")
     rail.get_by_role("button", name="East Ridge").click()
     expect(rail.get_by_text("Allow 15 extra minutes", exact=False)).to_have_count(0)
@@ -36,6 +38,7 @@ with sync_playwright() as p:
     rail.get_by_role("button", name="All lines").click()
     expect(rail.get_by_role("button", name="Airport Express")).to_be_visible()
     rail.set_viewport_size({"width": 1360, "height": 960})
+    audit(rail, "Northline desktop")
     shot(rail, "rail")
     rail.close()
     done("Northline filters and switches travel advice on a phone")
@@ -46,9 +49,14 @@ with sync_playwright() as p:
     expect(visitor.get_by_role("heading", name="Make room for each other.")).to_be_visible()
     assert visitor.evaluate("document.documentElement.scrollWidth <= innerWidth")
     expect(visitor.locator(".portal-root")).to_have_css("font-family", re.compile("^Georgia"))
+    audit(visitor, "Fund")
     shot(visitor, "grant-phone")
+    visitor.set_viewport_size({"width": 1380, "height": 920})
+    audit(visitor, "Fund desktop")
+    visitor.set_viewport_size({"width": 390, "height": 844})
     visitor.get_by_role("link", name="Start a proposal").click()
     expect(visitor.get_by_label("Project name")).to_be_visible()
+    audit(visitor, "Proposal")
     val = person("val")
     desk = URL + "/suite/sites/grants/page/"
     val.goto(desk + "overview")
@@ -61,6 +69,7 @@ with sync_playwright() as p:
     expect(val.locator("svg.bar")).to_have_attribute("aria-label", re.compile("Eastbank 9600"))
     expect(val.locator("tbody tr").first).to_contain_text("Dancing on clay")
     expect(val.locator("tbody tr").first.locator(".tag")).to_have_text("Declined")
+    audit(val, "Dashboard")
     if OUT: val.screenshot(path=f"{OUT}/grants.png", full_page=True)
     jo, lou = person("jo"), person("lou")
 
@@ -85,6 +94,7 @@ with sync_playwright() as p:
         g.get_by_role("row").filter(has_text=title).get_by_role("link", name=task).click()
         expect(g.get_by_role("row").filter(has_text="Materials")).to_contain_text("600")
         expect(g.get_by_role("row").filter(has_text="Labor")).to_contain_text("200")
+        audit(g, "Review task")
         g.get_by_role("button", name="Draft summary and risks").click()
         expect(g.get_by_text("AI is off.", exact=False)).to_be_visible()
         expect(g.get_by_label("Reviewer notes")).to_have_value("")
