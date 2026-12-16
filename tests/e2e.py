@@ -2005,14 +2005,14 @@ def main():
         return result["uuid"]
     place = fleet_type("Place",[dict(name="city",type="Text"),dict(name="bays",type="Integer")])
     garage = fleet_type("Garage",[dict(name="site",type=place),dict(name="tags",type="Text",list=True),dict(name="sites",type=place,list=True)])
-    depot = fleet_type("Depot",[dict(name="id",type="Integer",key=True),dict(name="garage",type=garage)])
+    depot = fleet_type("Depot",[dict(name="id",type="Integer",key=True),dict(name="garage",type=garage),dict(name="stops",type=place,list=True),dict(name="nums",type="Integer",list=True)])
     stores = dee("GET",S+"objects/"+ds)[1]
     c, result = dee("PUT",S+"objects/"+ds,dict(version=stores["version"],lists=dict(entities=stores["data"]["entities"]+[dict(name="depots",type=depot)])))
     assert c == 200, result
     depot_id = next(e["uuid"] for e in dee("GET",S+"objects/"+ds)[1]["data"]["entities"] if e["name"]=="depots")
     c, const = dee("POST",S+"objects",dict(kind="constant",name="FLT_DEPOTS",app=mine["uuid"],type="DataStoreEntity",value=[depot_id+"@"+ds]))
     assert c == 200, const
-    val = '{type!FLT_Depot(id: 11, garage: type!FLT_Garage(site: type!FLT_Place(city: "A_1", bays: 12), sites: {type!FLT_Place(city:"East",bays:20),type!FLT_Place(city:"West",bays:11)})), a!map(id: 12, garage: a!map(site: a!map(city: "Ax1", bays: 2))), a!map(id: 13)}'
+    val = '{type!FLT_Depot(id: 11, garage: type!FLT_Garage(site: type!FLT_Place(city: "A_1", bays: 12), sites: {type!FLT_Place(city:"East",bays:20),type!FLT_Place(city:"West",bays:11)})), a!map(id: 12, nums:{2,10}, stops:{a!map(city:"North",bays:7)}, garage: a!map(site: a!map(city: "Ax1", bays: 2))), a!map(id: 13)}'
     save = model("FLT Depots", [], [step(0,"core.0","Start",[1]), step(1,"appian.system.smart-services.write-to-data-store","Save",[2],
         params=[P_("DataStoreEntity","cons!FLT_DEPOTS"),P_("ValueToStore",val)]), step(2,"core.1","End",[])])
     eq("write nested values",started(save,{})["status"],"completed")
@@ -2034,7 +2034,15 @@ def main():
         pagingInfo:a!pagingInfo(1,1,a!sortInfo("total",false))))"""
     result = dee("POST",S+"test",dict(expression=totals))[1]["value"]
     eq("group and total scalar leaves before paging",(result["totalCount"],result["data"]),(2,[{"city":"A_1","total":12}]))
-    eq("refuse ambiguous list aggregate",dee("POST",S+"test",dict(expression=totals.replace("garage.site.bays","garage.sites.bays")))[0],400)
+    result = dee("POST",S+"test",dict(expression=totals.replace("garage.site.bays","garage.sites.bays")))[1]
+    eq("sum nested collection",result["value"]["data"],[dict(city="A_1",total=31)])
+    eq("filter and read typed top-level lists",depot_query("stops.bays","=","7")[1]["value"]["data"][0]["nums"],[2,10])
+    eq("compare primitive list numerically",depot_query("nums",">","9")[1]["value"]["identifiers"],[12])
+    eq("sum primitive list",dee("POST",S+"test",dict(expression=totals.replace("garage.site.bays","nums")))[1]["value"]["data"],[dict(city="Ax1",total=12)])
+    by_city = totals.replace("garage.site.CITY","garage.sites.city").replace("garage.site.bays","garage.sites.bays")
+    grouped = dee("POST",S+"test",dict(expression=by_city))[1]["value"]
+    eq("group and measure siblings from one list",(grouped["totalCount"],grouped["data"]),(2,[dict(city="East",total=20)]))
+    eq("refuse unrelated list expansion",dee("POST",S+"test",dict(expression=by_city.replace("garage.sites.bays","nums")))[0],400)
     eq("filter runs before paging",depot_query("garage.site.bays","in","{2,12}")[1]["value"]["totalCount"],2)
     assert sql("insert into appdata.flt_depot(id,garage) values (14,'[site=[city=Old, bays=20], tags=A; B]'),(15,'[site=[city=Unreadable, bays=bad]]')")
     # Count statements independently, including the final partial batch.
@@ -2045,9 +2053,11 @@ def main():
         begin insert into migration_updates select count(*) from changed; return null; end $$;
         create trigger count_updates after update on appdata.flt_depot
         referencing new table as changed for each statement execute function count_batch();
+        alter table appdata.flt_car drop column drivers;
         update pp_setting set value='5' where key='schema'""")
     migrated = a.cli("migrate")
     assert migrated.returncode == 0, migrated.stderr
+    eq("schema 7 adds the missing list to existing entities",sql_one("select count(*) from appdata.flt_car where drivers is null"),"1")
     summary = "appdata.flt_depot.garage converted 251, skipped 1"
     check("migration reports converted and skipped values",summary in migrated.stdout, migrated.stdout)
     check("server log warns about skipped values",any("WARN" in line and summary in line for line in a.cli("logs","server").stdout.splitlines()))
@@ -2102,7 +2112,7 @@ def main():
     save_car([fields[0], fields[3], fields[1]])
     new_car = wait_for_type()
     save_car(fields)
-    for (pid, tid), label, result in [(old_car,"old","old/3"), (new_car,"7","7/2")]:
+    for (pid, tid), label, result in [(old_car,"old","old/4"), (new_car,"7","7/3")]:
         task_form = Screen(adm, kind="task", id=tid)
         eq("task sees the field order from process start", task_form.ui["label"], label)
         eq("finish with an archived data type", task_form.send("Done")[0], 200)
@@ -2628,6 +2638,33 @@ def main():
         expr = f"""a!queryRecordType(recordType:'recordType!RLS Owner',pagingInfo:a!pagingInfo(1,-1),
             filters:a!queryFilter('recordType!RLS Owner.relationships.items.fields.title',"{operator}","mine")).identifiers"""
         eq("filter through many children "+operator,adm("POST",S+"test",dict(expression=expr))[1].get("value"),expected)
+
+    child = "'recordType!RLS Owner.relationships.items.fields.id'"
+    parent = "'recordType!RLS Owner.fields.id'"
+    measures = f"""a!queryRecordType(recordType:'recordType!RLS Owner',fields:a!aggregationFields(
+        groupings:a!grouping(field:{parent},alias:"owner"),
+        measures:{{a!measure(function:"COUNT",field:{child},alias:"n"),
+        a!measure(function:"SUM",field:{child},alias:"total"),
+        a!measure(function:"COUNT",field:{parent},alias:"parents")}}),pagingInfo:a!pagingInfo(1,-1)).data"""
+    eq("count children without duplicating parents",adm("POST",S+"test",dict(expression=measures))[1].get("value"),
+       [dict(owner=1,n=2,total=4,parents=1),dict(owner=2,n=1,total=2,parents=1),dict(owner=3,n=0,total=None,parents=1)])
+
+    grouped = measures.replace("field:"+parent+',alias:"owner"', "field:"+child+',alias:"owner"')
+    eq("group by visible child",adm("POST",S+"test",dict(expression=grouped))[1]["value"],
+       [dict(owner=i,n=1,total=i,parents=1) for i in [1,2,3]])
+    distinct = measures.replace(f'groupings:a!grouping(field:{parent},alias:"owner"),','').replace('function:"COUNT",field:'+child,'function:"DISTINCT_COUNT",field:'+child.replace(".id'",".ownerId'"))
+    eq("distinct related keys across all parents",adm("POST",S+"test",dict(expression=distinct))[1]["value"],
+       [dict(n=2,total=6,parents=3)])
+
+    current = dee("GET",S+"objects/"+item["uuid"])[1]
+    visible = """a!queryFilter(field:'recordType!RLS Item.fields.title',operator:"=",value:"mine")"""
+    c,r = dee("PUT",S+"objects/"+item["uuid"],dict(version=current["version"],lists=dict(rowSecurity=[dict(everyone=True,expr=visible)])))
+    assert c == 200,r
+    for aggregate in [measures,grouped]:
+        eq("both parent and child guards apply to measures",q(aggregate).get("value"),[dict(owner=1,n=1,total=1,parents=1)])
+    negative = """a!queryRecordType(recordType:'recordType!RLS Owner',pagingInfo:a!pagingInfo(1,-1),
+        filters:a!queryFilter('recordType!RLS Owner.relationships.items.fields.title',"not includes","other")).identifiers"""
+    eq("hidden child cannot veto a parent",q(negative).get("value"),[1])
 
     section("Provisioning with SCIM")
     SC, PO = "/suite/scim/v2", ["urn:ietf:params:scim:api:messages:2.0:PatchOp"]
