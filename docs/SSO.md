@@ -72,6 +72,8 @@ As environment variables, `sso.oidc.client-id` becomes `PAPILLON_SSO_OIDC_CLIENT
 | `sso.oidc.issuer` | | The provider's issuer. Setting it turns single sign-on on |
 | `sso.oidc.client-id` | | The client ID |
 | `sso.oidc.client-secret` | | The client secret, or with `private_key_jwt` the private key. It's a secret, so it belongs in `passwords.properties` or a secret store |
+| `sso.oidc.acr-values` | | Authentication context to ask for, sent as `acr_values` |
+| `sso.oidc.required-auth` | | Methods the provider must confirm: the ID token's `acr` is one, or its `amr` lists one, such as `sc` or `hwk`. Other sign-ins are refused |
 | `sso.oidc.client-auth` | client_secret | `private_key_jwt` signs in to the provider with a private key instead of a shared secret (see below) |
 | `sso.oidc.name` | Single sign-on | What the sign-in button says |
 | `sso.oidc.scopes` | openid profile email | Scopes to ask for. Some providers need `groups` added |

@@ -23,7 +23,7 @@ Public contract notices describe the platform as Okta (identity provider) and Sa
 |---|---|---|
 | Sign-in through the enterprise IdP | OpenID Connect (recommended) or SAML 2.0 | `sso.oidc.*`, or Admin → Sign-in |
 | No shared client secrets | `private_key_jwt`: Papillon signs a short assertion with its own private key, and the IdP checks it with the public key | `sso.oidc.client-auth=private_key_jwt` |
-| CAC as the authenticator | The IdP asks for the CAC. Papillon never sees the certificate, only the IdP's signed answer | Hide Papillon's password form: `login.passwords=false` |
+| CAC as the authenticator | The IdP asks for the CAC. Papillon never sees the certificate, only the IdP's signed answer, and can require that answer to say a smart card was used | `sso.oidc.required-auth`, `sso.oidc.acr-values`; hide Papillon's password form: `login.passwords=false` |
 | Automated provisioning and deprovisioning | SCIM 2.0: users, groups, and the enterprise extension's department and manager | Admin → Sign-in → SCIM tokens |
 | Deprovisioning takes effect at once | Turning an account off ends all of that person's sessions immediately. Accounts are never deleted, so the audit trail keeps their name | — |
 | Attributes drive access | Group membership rules on Department, Supervisor and Username. Provider groups can set roles and keep Papillon groups in step | Admin → Groups → Rules; `sso.oidc.groups-claim`, `admin-groups`, `designer-groups`, `managed-groups` |
@@ -79,6 +79,7 @@ PAPILLON_SSO_OIDC_GROUPS_CLAIM: groups
 PAPILLON_SSO_OIDC_ADMIN_GROUPS: "App-Papillon-Admins"
 PAPILLON_SSO_OIDC_DESIGNER_GROUPS: "App-Papillon-Designers"
 PAPILLON_SSO_OIDC_CREATE_USERS: "false"        # accounts come from SCIM only
+PAPILLON_SSO_OIDC_REQUIRED_AUTH: "sc,hwk"      # the values your IdP sends for a CAC sign-in
 PAPILLON_LOGIN_PASSWORDS: "false"
 PAPILLON_SESSION_IDLE_MINUTES: "15"            # what your authorization requires
 PAPILLON_SESSION_ADMIN_IDLE_MINUTES: "10"
@@ -88,6 +89,8 @@ PAPILLON_SSO_OIDC_CA_FILE: /etc/papillon/ca/dod-roots.pem   # only if the IdP us
 With Ansible, the same settings go in the inventory's `papillon_settings` (see [ANSIBLE.md](ANSIBLE.md)).
 
 Every node reads these when it starts, and the admin console shows the provider as *Set in configuration*. `PAPILLON_SSO_OIDC_CREATE_USERS: "false"` means only provisioned accounts can sign in, so the IGA decides who has access.
+
+**Requiring the CAC.** The IdP's sign-in policy decides how people authenticate. To make Papillon check it too, set `sso.oidc.required-auth` to the methods it must see: the ID token's `acr` must be one of them, or its `amr` must list one. RFC 8176 defines `sc` (smart card) and `hwk` (hardware-secured key), and IdPs may send their own values, so ask the onboarding team which ones a CAC sign-in produces. `sso.oidc.acr-values` asks the IdP for an authentication context, such as a smart card policy, when it supports that. A sign-in that doesn't meet it is refused and recorded in the audit log.
 
 ### 4. Keep a way in
 

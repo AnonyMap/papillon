@@ -59,6 +59,8 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("sso.oidc.issuer", "", "Single sign-on with OpenID Connect, set here rather than in the admin console: the provider's issuer address. Needs sso.oidc.client-id"),
     ("sso.oidc.client-id", "", "The client ID Papillon is registered under. The client secret goes in sso.oidc.client-secret"),
     ("sso.oidc.client-auth", "client_secret", "How Papillon proves who it is to the provider: client_secret, or private_key_jwt with a private key (PEM) in sso.oidc.client-secret. Its public key is at /suite/auth/oidc/configured-oidc/jwks"),
+    ("sso.oidc.acr-values", "", "Authentication context to ask the provider for, as acr_values, such as a smart card policy. Space-separated"),
+    ("sso.oidc.required-auth", "", "Sign-in methods the provider must confirm, separated by commas: the ID token's acr must be one, or its amr must list one, such as hwk or sc. Empty checks nothing"),
     ("sso.oidc.name", "Single sign-on", "What the sign-in button says"),
     ("sso.oidc.scopes", "openid profile email", "Scopes to ask for. Must start with openid"),
     ("sso.oidc.username-claim", "preferred_username", "Claim matched to Papillon usernames: preferred_username, email or upn are common"),

@@ -37,7 +37,7 @@ pub fn from_config(cfg: &crate::config::Config, c: &mut Conn) -> Result<()> {
     let managed = csv("managed-groups").iter().map(|n| group(n, c)).collect::<Result<Vec<_>>>()?;
     let auth = if g("auth-group").is_empty() { String::new() } else { group(&g("auth-group"), c)? };
     let conf = json!({ "issuer": g("issuer"), "clientId": g("client-id"), "scopes": g("scopes"), "usernameClaim": g("username-claim"), "groupsClaim": g("groups-claim"),
-        "clientAuth": g("client-auth"), "createUsers": cfg.on("sso.oidc.create-users"), "adminGroups": csv("admin-groups"), "designerGroups": csv("designer-groups"), "managedGroups": managed, "authGroup": auth, "endSession": true, "configured": true });
+        "clientAuth": g("client-auth"), "acrValues": g("acr-values"), "requiredAuth": g("required-auth"), "createUsers": cfg.on("sso.oidc.create-users"), "adminGroups": csv("admin-groups"), "designerGroups": csv("designer-groups"), "managedGroups": managed, "authGroup": auth, "endSession": true, "configured": true });
     if (!conf["adminGroups"].as_array().unwrap().is_empty() || !conf["designerGroups"].as_array().unwrap().is_empty() || !managed.is_empty()) && g("groups-claim").is_empty() { bail!("sso.oidc.groups-claim must be set for the group settings to work") }
     match g("client-auth").as_str() {
         "" | "client_secret" => {}
@@ -243,7 +243,8 @@ mod native {
                 let scope = { let s = i.s("scopes"); if s.is_empty() { "openid profile email".to_string() } else { s } };
                 let url = format!("{}{}response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&nonce={}&code_challenge={}&code_challenge_method=S256",
                     d["authorization_endpoint"].as_str().unwrap_or(""), if d["authorization_endpoint"].as_str().unwrap_or("").contains('?') { "&" } else { "?" },
-                    enc(&i.s("clientId")), enc(&callback(app, r)), enc(&scope), state, nonce, b64(&sha2::Sha256::digest(verifier.as_bytes())));
+                    enc(&i.s("clientId")), enc(&callback(app, r)), enc(&scope), state, nonce, b64(&sha2::Sha256::digest(verifier.as_bytes())))
+                    + &Some(i.s("acrValues")).filter(|a| !a.is_empty()).map(|a| format!("&acr_values={}", enc(&a))).unwrap_or_default();
                 let sec = if app.cfg.get("server.url").starts_with("https") { "; Secure" } else { "" };
                 // The state is also kept in this browser, so nobody can finish a sign-in that someone else started
                 Ok(Resp::text("").code(302).with("location", url).with("set-cookie", format!("papillon_sso={state}; Path=/suite/auth; HttpOnly; SameSite=Lax; Max-Age=600{sec}")))
@@ -285,6 +286,7 @@ mod native {
         }
         let claim = |k: &str, dflt: &str| { let n = i.s(k); let n = if n.is_empty() { dflt.to_string() } else { n }; match &claims[&n] { J::String(s) => s.clone(), J::Null => String::new(), v => v.to_string() } };
         let groups = Some(i.s("groupsClaim")).filter(|g| !g.is_empty()).map(|g| match &claims[&g] { J::Array(a) => a.iter().filter_map(|x| x.as_str().map(Into::into)).collect(), J::String(s) => vec![s.clone()], _ => vec![] });
+        assurance(&i, &claims)?;
         let p = Person { username: claim("usernameClaim", "preferred_username"), first: claim("firstNameClaim", "given_name"), last: claim("lastNameClaim", "family_name"), email: claim("emailClaim", "email"), groups };
         signed_in(app, r, c, &i, &p, idt, back)
     }
@@ -296,6 +298,17 @@ mod native {
         app.log.audit(&user.username, &r.ip, "sign-in", &i.name);
         let sec = if app.cfg.get("server.url").starts_with("https") { "; Secure" } else { "" };
         Ok(Resp::text("").code(302).with("location", back).with("set-cookie", format!("papillon_session={token}; Path=/suite; HttpOnly; SameSite=Lax{sec}")).with("set-cookie", "papillon_sso=; Path=/suite/auth; Max-Age=0"))
+    }
+    /// With `requiredAuth` set, the provider must say it used one of those methods: the ID token's `acr` is one
+    /// of them, or its `amr` lists one. A policy at the provider that slips can't then let someone in without, say, a smart card.
+    fn assurance(i: &Idp, claims: &J) -> Result<()> {
+        let want: Vec<String> = i.s("requiredAuth").split([',', ' ']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+        if want.is_empty() { return Ok(()) }
+        let acr = claims["acr"].as_str().map(|a| vec![a.to_string()]).unwrap_or_default();
+        let amr: Vec<String> = claims["amr"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(Into::into)).collect();
+        if acr.iter().chain(&amr).any(|m| want.iter().any(|w| w == m)) { return Ok(()) }
+        let used = acr.iter().chain(&amr).cloned().collect::<Vec<_>>();
+        bail!("{} didn't confirm a sign-in method Papillon requires ({}). It reported {}", i.name, want.join(", "), if used.is_empty() { "none".into() } else { used.join(", ") })
     }
     /// Reads a private key for `private_key_jwt`: RSA (signed with RS256) or EC P-256 (ES256), in PEM.
     pub fn client_key(pem: &str) -> Result<(jsonwebtoken::EncodingKey, jsonwebtoken::Algorithm)> {
