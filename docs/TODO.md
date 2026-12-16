@@ -13,9 +13,7 @@ Order within a section is roughly by value.
 
 ## Operations
 
-- [ ] TLS to PostgreSQL
 - [ ] SAML single sign-on. OpenID Connect and LDAP work
-- [ ] A trusted certificate authority for LDAP and OpenID providers with private certificates
 - [ ] Database scripts, plug-ins and admin console settings in deployments
 - [ ] Comparing two environments, and deploying straight from one to another
 - [ ] Run on a production Kubernetes cluster with a real ingress (tested on a local kind cluster so far), then a Helm chart or operator

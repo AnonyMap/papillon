@@ -122,6 +122,8 @@ def main():
         r = n.configure(); check(f"{n.home.name}: configure", r.returncode == 0, r.stderr)
     eq("passwords are only readable by their owner", oct((a.home / "conf/passwords.properties").stat().st_mode & 0o777), "0o600")
     r = a.cli("doctor", PAPILLON_DB_PASSWORD="wrong"); check("doctor explains a wrong password", r.returncode and "password" in (r.stdout + r.stderr).lower(), r)
+    r = a.cli("doctor", PAPILLON_DB_TLS="require")
+    check("required TLS refuses a plaintext database", r.returncode and "PostgreSQL at" in r.stdout, r.stdout)
     r = a.cli("start"); check("node a starts", r.returncode == 0, r)
     assert sql("""insert into pp_setting values ('branding','{"logo":"data:image/png;base64,iVBORw0KGgo="}')""")
     r = b.cli("start"); check("node b joins", r.returncode == 0, r)

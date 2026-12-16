@@ -1,0 +1,67 @@
+//! TLS trust is scoped separately to the database and each provider protocol.
+use crate::config::Config;
+use anyhow::{bail, Context, Result};
+use rustls::{client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    crypto, pki_types::{pem::PemObject, CertificateDer, ServerName, UnixTime},
+    ClientConfig, DigitallySignedStruct, Error, RootCertStore, SignatureScheme};
+use std::sync::{Arc, OnceLock};
+use tokio_postgres_rustls::MakeRustlsConnect;
+
+pub static OIDC: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+pub static LDAP: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+
+fn roots(cfg: &Config, setting: &str) -> Result<RootCertStore> {
+    let mut store = RootCertStore::empty();
+    let path = cfg.home.join(cfg.get(setting));
+    for cert in CertificateDer::pem_file_iter(&path).with_context(|| format!("Can't read {setting} at {}", path.display()))? {
+        store.add(cert?)?;
+    }
+    if store.is_empty() { bail!("{setting} contains no PEM certificates") }
+    Ok(store)
+}
+
+#[allow(deprecated)]
+fn provider() -> crypto::CryptoProvider { crypto::ring::default_provider() }
+fn builder() -> Result<rustls::ConfigBuilder<ClientConfig, rustls::WantsVerifier>> {
+    Ok(ClientConfig::builder_with_provider(provider().into()).with_safe_default_protocol_versions()?)
+}
+
+pub fn providers(cfg: &Config) -> Result<()> {
+    for (setting, slot) in [("sso.oidc.ca-file",&OIDC), ("sso.ldap.ca-file",&LDAP)] {
+        if !cfg.get(setting).is_empty() {
+            let mut store = roots(cfg, setting)?;
+            store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let _ = slot.set(Arc::new(builder()?.with_root_certificates(store).with_no_client_auth()));
+        }
+    }
+    Ok(())
+}
+
+pub fn postgres(cfg: &Config) -> Result<MakeRustlsConnect> {
+    let builder = builder()?;
+    let client = match cfg.get("db.tls") {
+        "verify" => builder.with_root_certificates(roots(cfg, "db.ca-file")?),
+        "require" => builder.dangerous().with_custom_certificate_verifier(Arc::new(EncryptionOnly)),
+        "off" => builder.with_root_certificates(RootCertStore::empty()),
+        _ => bail!("Invalid db.tls"),
+    };
+    Ok(MakeRustlsConnect::new(client.with_no_client_auth()))
+}
+
+// Only for db.tls=require. Still check the handshake signatures.
+#[derive(Debug)]
+struct EncryptionOnly;
+impl ServerCertVerifier for EncryptionOnly {
+    fn verify_server_cert(&self, _: &CertificateDer, _: &[CertificateDer], _: &ServerName, _: &[u8], _: UnixTime) -> Result<ServerCertVerified, Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(&self, msg: &[u8], cert: &CertificateDer, sig: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, Error> {
+        crypto::verify_tls12_signature(msg, cert, sig, &provider().signature_verification_algorithms)
+    }
+    fn verify_tls13_signature(&self, msg: &[u8], cert: &CertificateDer, sig: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, Error> {
+        crypto::verify_tls13_signature(msg, cert, sig, &provider().signature_verification_algorithms)
+    }
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        provider().signature_verification_algorithms.supported_schemes()
+    }
+}

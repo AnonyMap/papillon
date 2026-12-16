@@ -153,7 +153,8 @@ previous version open must reload before interacting again.
 - Put TLS in front and set `server.url=https://...`, which makes cookies HTTPS-only.
 - Set `server.trusted-proxy=true` behind your own proxy, and only there.
 - Don't expose `/metrics`. The supplied HAProxy configuration blocks it.
-- Papillon's connection to PostgreSQL isn't encrypted yet. Keep it on a private network.
+- Set `db.tls=verify` and `db.ca-file=/path/to/ca.pem` to require TLS and check the PostgreSQL certificate against these authorities and `db.host`. The default `off` is plaintext. `require` enforces encryption alone and cannot establish the server's identity. Backup and restore pass the corresponding libpq modes to the PostgreSQL tools.
+- For private identity providers set `sso.ldap.ca-file` and/or `sso.oidc.ca-file`. Each adds PEM authorities for all providers of that kind alongside public web roots. Use LDAPS or StartTLS. Paths are absolute or relative to PAPILLON_HOME. Install files on each node and restart after changes.
 
 ## Upgrade a running process
 
