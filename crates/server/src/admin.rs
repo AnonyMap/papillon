@@ -106,6 +106,22 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 "postgres": c.query_one("show server_version", &[])?.get::<_, String>(0), "version": env!("CARGO_PKG_VERSION"), "smtp": !app.cfg.get("smtp.host").is_empty(),
             }))
         }
+        ("GET", ["two-step"]) => js(c.query_one("select coalesce((select value from pp_setting where key='two-step'), '[]')", &[])?.get(0)),
+        ("PUT", ["two-step"]) => {
+            let roles: Vec<String> = serde_json::from_value(r.json()?)?;
+            if roles.iter().any(|x| !matches!(x.as_str(), "admin" | "user" | "designer")) { bail!("Unknown role") }
+            c.execute("insert into pp_setting values ('two-step',$1) on conflict(key) do update set value=excluded.value", &[&json!(roles)])?;
+            note("two-step-policy", &roles.join(","));
+            ok()
+        }
+        ("POST", ["users", n, "reset-two-step"]) => {
+            let mut t = c.transaction()?;
+            if t.execute("update pp_user set otp=null, otp_pending=null, otp_codes='[]', otp_last=0 where lower(username)=lower($1)", &[n])? == 0 { bail!("Unknown user") }
+            t.execute("delete from pp_session where lower(username)=lower($1)", &[n])?;
+            t.commit()?;
+            note("two-step-reset", n);
+            ok()
+        }
         ("GET", ["logins"]) => js(json!(c.query("select case when ok or exists (select 1 from pp_user u where lower(u.username)=lower(l.username)) then l.username else '(no such account)' end,ip,ok,at from pp_login l order by at desc limit 100", &[])?.iter().map(|x| json!({
             "username": x.get::<_, String>(0), "ip": x.get::<_, String>(1), "ok": x.get::<_, bool>(2), "at": x.get::<_, Time>(3)
         })).collect::<Vec<_>>())),

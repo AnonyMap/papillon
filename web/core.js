@@ -210,7 +210,7 @@ export function account(options = {}) {
     dialog('Task emails', h('label', { class: 'one' }, enabled, 'Email me when I get a task'), [['Cancel', () => {}], ['Save', async () => {
       await api('POST', 'task-email', { enabled: enabled.checked }); toast('Task email preference saved');
     }, 'primary']]);
-  }) }, 'Task emails'), options.showSettings !== false && h('button', { type: 'button', onclick: () => passwordBox() }, 'Change password'), h('button', { type: 'button', onclick: act(async () => {
+  }) }, 'Task emails'), options.showSettings !== false && h('button', { type: 'button', onclick: () => passwordBox() }, 'Change password'), options.showSettings !== false && session.twoStep && h('button', { type: 'button', onclick: setup }, 'Two-step sign-in'), h('button', { type: 'button', onclick: act(async () => {
     if (!await confirmBox('Sign out of other devices?', 'Only this browser session will stay signed in to Papillon.', 'Sign out others')) return;
     await api('POST', 'logout/others'); toast('Signed out of other devices');
   }) }, 'Sign out of other devices'), h('button', { type: 'button', onclick: act(async () => { if (!canLeave()) return; guard = null; const r = await api('POST', 'logout'); session.user = null; session.csrf = null; if (r.redirect) location.href = r.redirect; else go('/suite/'); }) }, 'Sign out')));
@@ -222,6 +222,35 @@ function passwordForm(done) {
   return h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { await api('POST', 'password', { old: o.value, new: p.value }); await done(); } catch (x) { err.textContent = x.message; } } }, field('Current password', o), field('New password', p, 'Avoid common passwords and your username.'), err, h('button', { class: 'btn primary' }, 'Change password'));
 }
 function passwordBox() { const d = dialog('Change password', passwordForm(() => { d.close(); toast('Password changed. Other devices were signed out'); })); }
+function setup() {
+  const p = input('', { type: 'password', autocomplete: 'current-password' });
+  dialog('Two-step sign-in', [h('p', {}, 'Use an authenticator app with your Papillon password. Setup signs out other devices.'), field('Current password', p)], [
+    ['Cancel', () => {}], ['Set up', () => authenticate({ username: session.user.username, password: p.value, enroll: true }), 'primary']
+  ]);
+}
+async function authenticate(credentials) {
+  const finish = async ({ user, csrf, recovery }) => {
+    Object.assign(session, { user, csrf });
+    if (recovery?.length) {
+      const d = dialog('Save your recovery codes', [h('p', {}, 'Keep these somewhere safe. Each works once and won’t be shown again.'), h('pre', {}, recovery.join('\n'))], [['Done', () => {}]]);
+      d.el.addEventListener('close', () => start(), { once: true });
+    } else await start();
+  };
+  const r = await api('POST', 'login', credentials);
+  if (!r.challenge) return finish(r);
+  if (credentials.enroll && !r.seed) return toast('Already set up. Contact an administrator to reset it.');
+  const code = input('', { autocomplete: 'one-time-code', required: true }), err = h('p', { class: 'error', role: 'alert' });
+  const d = dialog('Two-step sign-in', h('form', { onsubmit: async e => {
+    e.preventDefault();
+    try {
+      const result = await api('POST', 'login', { ...credentials, code: code.value });
+      if (!result.challenge) { d.close(); await finish(result); }
+    } catch (x) { err.textContent = x.message; code.select(); }
+  } }, r.seed && [h('p', {}, 'Scan this QR code or enter the key in your authenticator app.'),
+    h('img', { src: 'data:image/svg+xml;base64,' + r.qr, width: 240, alt: 'Authenticator QR code' }), h('p', {}, h('code', {}, r.seed))],
+    field(r.seed ? 'Authenticator code' : 'Authenticator or recovery code', code), err, h('button', { class: 'btn primary' }, 'Verify')));
+  code.focus();
+}
 async function signIn() {
   // Single sign-on buttons first. ?signin=native always shows the password form, as in Appian
   const [o, b] = await Promise.all([api('GET', 'login/options').catch(() => ({ providers: [], passwords: true })), api('GET', 'branding').catch(() => ({}))]);
@@ -231,7 +260,7 @@ async function signIn() {
   if (problem) history.replaceState({}, '', back);
   const u = input('', { autocomplete: 'username', required: true, autofocus: true }), p = input('', { type: 'password', autocomplete: 'current-password', required: true }), err = h('p', { class: 'error', role: 'alert' }, problem || '');
   const sso = o.providers.map(x => h('a', { class: 'btn wide' + (form ? '' : ' primary'), href: `/suite/auth/oidc/${encodeURIComponent(x.id)}?back=${encodeURIComponent(back)}` }, 'Sign in with ' + x.name));
-  mount(h('main', { class: 'signin' + (style['--env-bg'] ? ' branded' : ''), style }, h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { const r = await api('POST', 'login', { username: u.value, password: p.value }); Object.assign(session, r); await start(); } catch (x) { err.textContent = x.message; p.value = ''; p.focus(); } } },
+  mount(h('main', { class: 'signin' + (style['--env-bg'] ? ' branded' : ''), style }, h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { await authenticate({ username: u.value, password: p.value }); } catch (x) { err.textContent = x.message; p.value = ''; p.focus(); } } },
     h('img', { src: environmentLogo(b), alt: '', height: 56 }), h('h1', {}, b.name || 'Papillon'), sso, sso.length > 0 && form && h('p', { class: 'muted or' }, 'or'), form && [field('Username', u), field('Password', p)], err, form && h('button', { class: 'btn primary wide' }, 'Sign in'))), 'Sign in');
   if (b.name) document.title = 'Sign in · ' + b.name;
   if (form) u.focus();

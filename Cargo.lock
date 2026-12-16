@@ -1770,6 +1770,7 @@ dependencies = [
  "chacha20poly1305",
  "chrono",
  "clap",
+ "data-encoding",
  "hostname",
  "http",
  "imap",
@@ -1783,8 +1784,10 @@ dependencies = [
  "papillon-pglite",
  "papillon-process",
  "postgres",
+ "qrcode",
  "r2d2",
  "r2d2_postgres",
+ "ring",
  "roxmltree",
  "rustls",
  "serde",
@@ -2032,6 +2035,12 @@ dependencies = [
  "version_check",
  "yansi",
 ]
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quote"

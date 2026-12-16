@@ -58,17 +58,36 @@ pub fn load(c: &mut Conn, name: &str) -> Result<Option<User>> {
     Ok(Some(User { name: if full.is_empty() { username.clone() } else { full }, username, role: r.get(3), must_change: r.get(4), locale: r.get(5), groups }))
 }
 
-pub enum Login { Ok { token: String, csrf: String, user: User }, Wrong, Locked, Elsewhere(String) }
+pub enum Login { Ok { token: String, csrf: String, user: User, recovery: Vec<String> }, Challenge(J), Verified, Wrong, Locked, Elsewhere(String) }
 /// Checks a username and password: against Papillon's own passwords, or against the directory
 /// that this person signs in with. A successful check starts a session.
-pub fn login(c: &mut Conn, name: &str, pw: &str, ip: &str) -> Result<Login> {
+#[derive(Clone, Copy)]
+pub enum Purpose<'a> { Browser(&'a J), Basic, ChangePassword }
+pub fn login(c: &mut Conn, name: &str, pw: &str, ip: &str, purpose: Purpose) -> Result<Login> {
     let p = policy();
     let since = "at > now() - make_interval(mins => $3)";
     let fails: i64 = c.query_one(&format!("select count(*) from pp_login where not ok and {since} and (lower(username)=lower($1) or (ip=$2 and $2 <> ''))"), &[&name, &ip, &p.lockout_minutes])?.get(0);
     let mine: i64 = c.query_one(&format!("select count(*) from pp_login where not ok and {since} and lower(username)=lower($1) and $2=$2"), &[&name, &ip, &p.lockout_minutes])?.get(0);
     if mine >= p.max_failures || fails >= p.max_failures * 10 { return Ok(Login::Locked) }
+    #[allow(unused_mut)]
+    let mut recovery = Vec::new();
     let ok = match crate::sso::password(c, name, pw)? {
-        crate::sso::Pass::Local => { let row = c.query_opt("select password from pp_user where lower(username)=lower($1) and active", &[&name])?; verify(pw, row.as_ref().and_then(|r| r.get::<_, Option<String>>(0)).as_deref()) }
+        crate::sso::Pass::Local => {
+            let hash = c.query_opt("select password from pp_user where lower(username)=lower($1) and active", &[&name])?.and_then(|r| r.get::<_, Option<String>>(0));
+            #[allow(unused_mut)]
+            let mut valid = verify(pw, hash.as_deref());
+            #[cfg(not(target_arch = "wasm32"))]
+            if valid && !matches!(purpose, Purpose::ChangePassword) {
+                match crate::totp::check(c, name, hash.unwrap(), purpose, &mut recovery)? {
+                    Some(Login::Wrong) => valid = false,
+                    Some(challenge) => return Ok(challenge),
+                    None => (),
+                }
+            }
+            valid
+        }
+        crate::sso::Pass::Checked(true) if matches!(purpose, Purpose::Browser(j) if j["enroll"] == true) =>
+            return Ok(Login::Elsewhere("your directory and manage verification there".into())),
         crate::sso::Pass::Checked(ok) => ok,
         // Not a failed attempt: the password was never checked
         crate::sso::Pass::Elsewhere(idp) => return Ok(Login::Elsewhere(idp)),
@@ -76,9 +95,10 @@ pub fn login(c: &mut Conn, name: &str, pw: &str, ip: &str) -> Result<Login> {
     c.execute("insert into pp_login(username,ip,ok) values ($1,$2,$3)", &[&name, &ip, &ok])?;
     if !ok { return Ok(Login::Wrong) }
     c.execute("delete from pp_login where lower(username)=lower($1) and not ok", &[&name])?;
+    if matches!(purpose, Purpose::ChangePassword) { return Ok(Login::Verified) }
     let Some(user) = load(c, name)? else { return Ok(Login::Wrong) };
     let (token, csrf) = start(c, &user, None)?;
-    Ok(Login::Ok { token, csrf, user })
+    Ok(Login::Ok { token, csrf, user, recovery })
 }
 /// Starts a session. `idp` is the provider and ID token to sign out of with it, if any.
 pub fn start(c: &mut Conn, user: &User, idp: Option<(&str, &str)>) -> Result<(String, String)> {

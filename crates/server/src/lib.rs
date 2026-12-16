@@ -16,6 +16,8 @@ mod net;
 #[cfg(not(target_arch = "wasm32"))]
 mod mailbox;
 #[cfg(not(target_arch = "wasm32"))]
+mod totp;
+#[cfg(not(target_arch = "wasm32"))]
 mod web;
 #[cfg(not(target_arch = "wasm32"))]
 pub use cli::run;

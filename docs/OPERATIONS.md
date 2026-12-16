@@ -273,3 +273,9 @@ keeps its own branding.
 Upgrading from a version that kept the logo inside the settings moves it to
 `pp_logo` when the first new node starts. Stop every old node first: one still
 running would show the default logo, and saving branding there undoes the move.
+
+### Two-step sign-in
+
+Under your account menu choose **Two-step sign-in**, enter your local password and scan the QR code in an authenticator app. Enter a six-digit code to activate it, then save the eight single-use recovery codes offline. Setup expires after ten minutes and replaces other sessions on confirmation. Keep clocks synchronized. Papillon accepts a 30-second step either side of the current time and rejects reused steps. The seed is encrypted with secret.key.
+
+In Admin → Sign-in, select the roles that must enroll at next local sign-in. Removing a role leaves existing authenticators active. After verifying someone's identity, use Admin → Users → Reset two-step to sign them out and remove the factor. Required users enroll again. Directory and OpenID sign-ins follow their provider. For Web APIs use an API key instead of Basic authentication for protected accounts.

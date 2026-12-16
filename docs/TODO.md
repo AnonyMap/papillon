@@ -15,7 +15,6 @@ Order within a section is roughly by value.
 
 - [ ] TLS to PostgreSQL
 - [ ] SAML single sign-on. OpenID Connect and LDAP work
-- [ ] Two-step verification for Papillon's own passwords. People who sign in through a provider get whatever it asks for
 - [ ] A trusted certificate authority for LDAP and OpenID providers with private certificates
 - [ ] Database scripts, plug-ins and admin console settings in deployments
 - [ ] Comparing two environments, and deploying straight from one to another

@@ -286,6 +286,36 @@ def main():
     eq("a user cannot unlock their account", zed("POST", unlock)[0], 403)
     eq("an administrator can unlock it", adm("POST", unlock)[0], 200)
     eq("unlock keeps the password", Client(b, "zed", passwords["zed"]).status, 200)
+    import base64, hmac
+    policy = "/suite/api/admin/two-step"
+    eq("designers cannot set two-step policy", dee("PUT", policy, [])[0], 403)
+    eq("require an authenticator for users", adm("PUT", policy, ["user"])[0], 200)
+    credentials = {"username":"zed", "password":passwords["zed"]}
+    def otp(**extra): return Client(b)("POST", "/suite/api/login", {**credentials, **extra})
+    status, body, headers = Client(a).raw("POST", "/suite/api/login", credentials)
+    check("enrollment without a session", status == 202 and not headers.get("set-cookie") and json.loads(body)["qr"])
+    seed = base64.b32decode(json.loads(body)["seed"])
+    def digits(step):
+        mac = hmac.digest(seed, step.to_bytes(8, "big"), "sha1")
+        i = mac[-1] & 15
+        return "%06d" % ((int.from_bytes(mac[i:i+4], "big") & 0x7fffffff) % 1000000)
+    eq("wrong code", otp(code="wrong")[0], 401)
+    now = int(time.time())//30
+    status, enrolled = otp(code=digits(now-1))
+    check("confirm on another node", status == 200 and len(enrolled["recovery"]) == 8, status)
+    eq("enrollment invalidates earlier sessions", zed("GET", "/suite/api/me")[0], 401)
+    basic = "Basic " + base64.b64encode(("zed:" + passwords["zed"]).encode()).decode()
+    eq("Basic cannot skip two-step", Client(a).raw("GET", "/suite/webapi/equipment-requests", authorization=basic)[0], 401)
+    eq("remove requirement", adm("PUT", policy, [])[0], 200)
+    eq("enrolled user still needs a code", otp(), (202, {"challenge":True}))
+    eq("normal code", otp(code=digits(now))[0], 200)
+    eq("reject replay", otp(code=digits(now))[0], 401)
+    backup = enrolled["recovery"][0]
+    eq("recovery code", otp(code=backup)[0], 200)
+    eq("used recovery code", otp(code=backup)[0], 401)
+    eq("admin resets two-step", adm("POST", "/suite/api/admin/users/zed/reset-two-step")[0], 200)
+    zed = Client(b, "zed", passwords["zed"])
+    eq("reset restores password access", zed.status, 200)
     for node, secure in ((a, False), (prod, True)):
         c, _, login = Client(node).raw("POST", "/suite/api/login", {"username":"admin", "password":"first console pw 1"})
         eq("password sign-in issues a session", c, 200)

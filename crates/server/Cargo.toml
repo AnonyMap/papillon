@@ -32,6 +32,9 @@ sha2 = "0.10"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 axum = { version = "0.8", features = ["multipart"] }
+ring = "0.17"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+data-encoding = "2"
 clap = { version = "4", features = ["derive", "env"] }
 hostname = "0.4"
 imap = { version = "=3.0.0-alpha.15", default-features = false }

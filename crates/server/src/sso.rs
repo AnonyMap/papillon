@@ -46,7 +46,7 @@ pub fn from_config(cfg: &crate::config::Config, c: &mut Conn) -> Result<()> {
 static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// Keeps the key that stored secrets are encrypted with. `auth::configure` calls this.
 pub fn set_key(k: &str) { let _ = KEY.set(k.to_string()); }
-fn key() -> String { KEY.get().cloned().unwrap_or_default() }
+pub(crate) fn key() -> String { KEY.get().cloned().unwrap_or_default() }
 
 pub enum Pass { Local, Checked(bool), Elsewhere(String) }
 /// Decides who checks a password, and checks it if that is a directory.
