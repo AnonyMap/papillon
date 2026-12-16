@@ -1,3 +1,8 @@
+environment: dev
+extraVolumes: []
+extraVolumeMounts: []
+loginNotice: ""
+oidcPrivateKeySecret: "" # key oidc-client-secret
 image:
   repository: registry.example.com/papillon
   tag: "0.1.0"
@@ -14,12 +19,14 @@ database:
   user: papillon
   pool: 16
   tls: "off"
-  caConfigMap: "" # key ca.pem, required for verify
+  caConfigMap: "" # key ca.pem
+  caSecret: "" # alternative for verify, key ca.crt
+  passwordSecret: "" # key password, replaces existingSecret's db-password
 web:
   replicas: 2
   resources:
     requests: { cpu: 100m, memory: 128Mi }
-    limits: { memory: 1Gi }
+    limits: { cpu: "1", memory: 1Gi }
   autoscaling:
     enabled: false
     maxReplicas: 8
@@ -28,12 +35,18 @@ engine:
   replicas: 2
   resources:
     requests: { cpu: 100m, memory: 128Mi }
-    limits: { memory: 1Gi }
+    limits: { cpu: "1", memory: 1Gi }
 spread: ScheduleAnyway
 serverURL: "" # defaults to https://<ingress.host>
 # auto: trusted when the chart's ingress is on, since only it can reach the pods. Without it,
 # every client shares the ingress's address and failed sign-ins lock everyone out
 trustedProxy: auto
+istio:
+  enabled: false # replaces Ingress, uses ingress.host
+  gatewayNamespace: istio-system
+  gatewayName: public
+  gatewayServiceAccount: istio-ingressgateway-service-account
+  trustDomain: cluster.local
 ingress:
   enabled: true
   className: ""
@@ -48,5 +61,8 @@ networkPolicy:
   enabled: true
   ingressNamespace: ingress-nginx
   monitoringNamespace: monitoring
+  ingressCIDR: "" # additional trusted source for web
+  allowDNS: false # kube-system CoreDNS
+  databasePeer: {} # NetworkPolicyPeer, e.g. {ipBlock: {cidr: 192.0.2.10/32}}
   # Omit to leave outbound traffic to site policy. [] denies all egress.
   # egress: []

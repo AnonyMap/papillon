@@ -1,0 +1,36 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: papillon
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - list:
+        elements:
+          - env: dev
+          - env: test
+          - env: prod
+  template:
+    metadata:
+      name: 'papillon-{{ .env }}'
+    spec:
+      project: papillon
+      source:
+        repoURL: https://git.example.org/platform/papillon.git
+        targetRevision: main
+        path: deploy/helm/papillon
+        helm:
+          valueFiles:
+            - '../environments/{{ .env }}.yaml'
+            - '../../gitops/images/{{ .env }}.yaml'
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: 'papillon-{{ .env }}'
+      syncPolicy:
+        automated:
+          selfHeal: true
+          prune: false
+  syncPolicy:
+    preserveResourcesOnDeletion: true

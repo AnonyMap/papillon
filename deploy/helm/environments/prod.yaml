@@ -1,4 +1,5 @@
 # Substitute the managed PostgreSQL writer hostname and registry digest at install.
+environment: prod
 ingress:
   host: apps.example.com
 database:

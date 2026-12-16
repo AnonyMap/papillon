@@ -1,3 +1,4 @@
+environment: test
 ingress:
   host: test.apps.example.com
 database:

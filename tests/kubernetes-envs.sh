@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Dedicated disposable kind cluster. Deletes and recreates its three test namespaces.
-# tests/kubernetes-envs.sh [delete]
+# tests/kubernetes-envs.sh [cnpg|delete]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 E=${CONTAINER_ENGINE:-$(command -v podman || command -v docker)}
@@ -9,6 +9,11 @@ CLUSTER=${CLUSTER:-papillon-envs}
 context=kind-$CLUSTER
 k() { kubectl --context "$context" "$@"; }
 if [[ ${1:-} == delete ]]; then kind delete cluster --name "$CLUSTER"; exit; fi
+case ${1:-} in
+  cnpg) cnpg=true ;;
+  "") cnpg=false ;;
+  *) echo "usage: $0 [cnpg|delete]" >&2; exit 2 ;;
+esac
 mkdir -p target
 work=$(mktemp -d target/kind-envs.XXXXXXXX)
 export KUBECONFIG=$PWD/$work/kubeconfig
@@ -32,6 +37,15 @@ else
   kind create cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG"
 fi
 
+db_values=(--set database.host=postgres --set-string "database.tls=off,database.caConfigMap=")
+if $cnpg; then
+  curl -fsSL https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.27.1/releases/cnpg-1.27.1.yaml >"$work/operator.yaml"
+  echo "0c60c2682eeacf5339d87368a87f4a8ff2e46b70a4f85dc7783cb1bb9cc5b9d7  $work/operator.yaml" | sha256sum -c -
+  k apply --server-side -f "$work/operator.yaml"
+  k -n cnpg-system rollout status deploy/cnpg-controller-manager --timeout=300s
+  db_values=(-f deploy/helm/examples/cnpg.yaml)
+fi
+
 # Two distinct binaries so the heartbeat proves the rollout reached every node.
 repo=localhost/papillon-envs
 mkdir "$work/src"
@@ -48,12 +62,13 @@ sed -i "/^version = /s/\"$version\"/\"$next\"/" "$work/src/Cargo.toml"
 sed -i "/^name = \"papillon-/ {n;s/\"$version\"/\"$next\"/;}" "$work/src/Cargo.lock"
 build "$next"
 
+# Local kind images have tags only. Exercise prod sizing under the test image policy.
 # No ingress controller, metrics server, zone labels or managed DB on this cluster.
 release() {
   helm upgrade --install papillon deploy/helm/papillon --kube-context "$context" \
     -n "papillon-$1" -f "deploy/helm/environments/$1.yaml" --wait --timeout 6m \
-    --set image.repository="$repo",image.pullPolicy=Never --set-string image.tag="$2" \
-    --set database.host=postgres,database.pool=8 --set-string database.tls=off,database.caConfigMap= \
+    --set environment=test --set image.repository="$repo",image.pullPolicy=Never --set-string image.tag="$2" \
+    "${db_values[@]}" --set database.pool=8 \
     --set ingress.enabled=false,spread=ScheduleAnyway,web.autoscaling.enabled=false \
     --set serverURL="http://papillon.papillon-$1.svc",networkPolicy.ingressNamespace=papillon-dev
 }
@@ -62,7 +77,11 @@ for env in dev test prod; do
   ns=papillon-$env
   k delete namespace "$ns" --ignore-not-found --wait
   k create namespace "$ns"
-  k -n "$ns" apply -f - <<'YAML'
+  if $cnpg; then
+    k apply -f "deploy/cnpg/$env.yaml"
+    k -n "$ns" wait --for=condition=Ready cluster.postgresql.cnpg.io/papillon-db --timeout=600s
+  else
+    k -n "$ns" apply -f - <<'YAML'
 apiVersion: apps/v1
 kind: Deployment
 metadata: { name: postgres }
@@ -86,10 +105,11 @@ kind: Service
 metadata: { name: postgres }
 spec: { selector: { app: postgres }, ports: [{ port: 5432 }] }
 YAML
+    k -n "$ns" rollout status deploy/postgres --timeout=180s
+  fi
   k -n "$ns" create secret generic papillon --from-literal=db-password=disposable-kind-db \
     --from-literal=secret-key="$(head -c32 /dev/urandom | base64)" \
     --from-literal=admin-password="$(head -c24 /dev/urandom | base64)"
-  k -n "$ns" rollout status deploy/postgres --timeout=180s
   release "$env" "$version"
   keys[$env]=$(k -n "$ns" exec deploy/papillon-web -- papillon key add promotion --user admin --days 1)
 done
@@ -152,11 +172,18 @@ printf '%s\n' "${keys[prod]}" | k -n papillon-dev exec -i traffic -- sh -c 'cat 
 progress() {
   local n failures
   read -r n failures < <(traffic cat /tmp/count) || return 1
-  if (( failures )); then k -n papillon-dev logs traffic; exit 1; fi
+  if (( failures > ${allowed_failures:-0} )); then k -n papillon-dev logs traffic; exit 1; fi
   (( n > $1 ))
 }
 prod() { k -n papillon-prod "$@"; }
-sql() { prod exec deploy/postgres -- psql -U papillon -v ON_ERROR_STOP=1 -qtAc "$1"; }
+primary() { prod get cluster.postgresql.cnpg.io papillon-db -o jsonpath='{.status.currentPrimary}'; }
+sql() {
+  if $cnpg; then
+    prod exec "$(primary)" -c postgres -- psql -U postgres -d papillon -v ON_ERROR_STOP=1 -qtAc "$1"
+  else
+    prod exec deploy/postgres -- psql -U papillon -v ON_ERROR_STOP=1 -qtAc "$1"
+  fi
+}
 # With SMTP unset the worker must move this one queued message to held.
 queue_probe() {
   sql "with probe as (
@@ -167,7 +194,7 @@ queue_probe() {
        select 'email',jsonb_build_object('id',id),now() from probe"
 }
 processed() {
-  [[ $(sql "select status from pp_outbox where subject='kind engine probe'") == held ]]
+  [[ $(sql "select status from pp_outbox where subject='kind engine probe' order by id desc limit 1") == held ]]
 }
 healthy() {
   local roles
@@ -194,6 +221,30 @@ prod wait --for=delete pod "${victims[@]}" --timeout=120s
 for role in web engine; do prod rollout status "deploy/papillon-$role" --timeout=300s; done
 until_ok healthy "$next"
 until_ok progress "$((before+10))"
+if $cnpg; then
+  # Only database election can interrupt requests. Require sustained recovery.
+  old=$(primary)
+  [[ -n $old ]]
+  prod delete pod "$old" --wait=false
+  recovered() {
+    local writer n failures
+    writer=$(primary) || return 1
+    [[ -n $writer && $writer != "$old" ]] || return 1
+    [[ $(sql 'select pg_is_in_recovery()') == f ]] || return 1
+    read -r n failures < <(traffic cat /tmp/count) || return 1
+    if [[ $failures != "$allowed_failures" ]]; then
+      allowed_failures=$failures
+      before=$n
+    fi
+    (( n >= before + 10 ))
+  }
+  allowed_failures=-1
+  until_ok recovered
+  echo "CNPG promoted $(primary) after deleting $old"
+  until_ok healthy "$next"
+  queue_probe
+  until_ok processed
+fi
 traffic touch /tmp/stop
 until_ok traffic test -f /tmp/done
 progress "$before"

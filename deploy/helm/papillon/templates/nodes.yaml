@@ -1,11 +1,17 @@
 {{- $image := .Values.image }}
+{{- if and (eq .Values.environment "prod") (not $image.digest) }}{{ fail "prod requires image.digest" }}{{ end }}
 {{- $ref := printf "%s:%s" $image.repository $image.tag }}
 {{- if $image.digest }}
   {{- if not (regexMatch "^sha256:[a-f0-9]{64}$" $image.digest) }}{{ fail "invalid image.digest" }}{{ end }}
   {{- $ref = printf "%s@%s" $image.repository $image.digest }}
 {{- end }}
+{{- if and (not $image.digest) (eq $image.tag "latest") }}{{ fail "pin an image version" }}{{ end }}
+{{- range .Values.extraVolumes }}
+  {{- if hasKey . "hostPath" }}{{ fail "hostPath is forbidden" }}{{ end }}
+{{- end }}
 {{- $db := .Values.database }}
-{{- if and (eq $db.tls "verify") (not $db.caConfigMap) }}{{ fail "database.caConfigMap required for verify" }}{{ end }}
+{{- if and (eq $db.tls "verify") (not (or $db.caConfigMap $db.caSecret)) }}{{ fail "database.caConfigMap or caSecret required for verify" }}{{ end }}
+{{- if and $db.caConfigMap $db.caSecret }}{{ fail "choose one database CA source" }}{{ end }}
 {{- $hpa := .Values.web.autoscaling }}
 {{- if and $hpa.enabled (lt (int $hpa.maxReplicas) (int .Values.web.replicas)) }}{{ fail "web.autoscaling.maxReplicas below web.replicas" }}{{ end }}
 {{- range $role := list "web" "engine" }}
@@ -45,6 +51,10 @@ spec:
         - topologyKey: {{ $key }}
           maxSkew: 1
           whenUnsatisfiable: {{ $.Values.spread }}
+          {{- if eq $.Values.spread "DoNotSchedule" }}
+          nodeTaintsPolicy: Honor
+          matchLabelKeys: [pod-template-hash]
+          {{- end }}
           labelSelector:
             matchLabels: {{ $labels | toJson }}
         {{- end }}
@@ -63,17 +73,34 @@ spec:
             - { name: PAPILLON_DB_POOL, value: {{ $db.pool | quote }} }
             - { name: PAPILLON_DB_TLS, value: {{ $db.tls | quote }} }
             - { name: PAPILLON_SERVER_URL, value: {{ default (printf "https://%s" $.Values.ingress.host) $.Values.serverURL | quote }} }
-            - { name: PAPILLON_SERVER_TRUSTED_PROXY, value: {{ if eq (toString $.Values.trustedProxy) "auto" }}{{ $.Values.ingress.enabled | quote }}{{ else }}{{ $.Values.trustedProxy | quote }}{{ end }} }
+            - { name: PAPILLON_SERVER_TRUSTED_PROXY, value: {{ if eq (toString $.Values.trustedProxy) "auto" }}{{ or $.Values.ingress.enabled $.Values.istio.enabled | quote }}{{ else }}{{ $.Values.trustedProxy | quote }}{{ end }} }
             - { name: PAPILLON_SERVER_DRAIN_SECONDS, value: "10" }
+            {{- $envNames := dict }}
+            {{- range $.Values.extraEnv }}
+            {{- $_ := set $envNames .name true }}
+            {{- end }}
             {{- range $name, $key := dict "DB_PASSWORD" "db-password" "SECRET_KEY" "secret-key" "ADMIN_PASSWORD" "admin-password" "SSO_OIDC_CLIENT_SECRET" "oidc-client-secret" }}
+            {{- if and (eq $key "oidc-client-secret") $.Values.oidcPrivateKeySecret }}
+            - { name: PAPILLON_SSO_OIDC_CLIENT_SECRET_FILE, value: /etc/papillon/oidc/key.pem }
+            - { name: PAPILLON_SSO_OIDC_CLIENT_AUTH, value: private_key_jwt }
+            {{- else if not (hasKey $envNames (printf "PAPILLON_%s_FILE" $name)) }}
             - name: PAPILLON_{{ $name }}
               valueFrom:
                 secretKeyRef:
+                  {{- if and (eq $key "db-password") $db.passwordSecret }}
+                  name: {{ $db.passwordSecret | quote }}
+                  key: password
+                  {{- else }}
                   name: {{ $.Values.existingSecret | quote }}
                   key: {{ $key }}
                   optional: {{ eq $key "oidc-client-secret" }}
+                  {{- end }}
             {{- end }}
-            {{- if $db.caConfigMap }}
+            {{- end }}
+            {{- with $.Values.loginNotice }}
+            - { name: PAPILLON_LOGIN_NOTICE, value: {{ . | quote }} }
+            {{- end }}
+            {{- if or $db.caConfigMap $db.caSecret }}
             - { name: PAPILLON_DB_CA_FILE, value: /etc/papillon/db/ca.pem }
             {{- end }}
             {{- if $.Values.httpsCAConfigMap }}
@@ -94,15 +121,37 @@ spec:
           volumeMounts:
             - { name: home, mountPath: /var/lib/papillon }
             - { name: tmp, mountPath: /tmp }
-            {{- if $db.caConfigMap }}
+            {{- if or $db.caConfigMap $db.caSecret }}
             - { name: db-ca, mountPath: /etc/papillon/db, readOnly: true }
             {{- end }}
             {{- if $.Values.httpsCAConfigMap }}
             - { name: https-ca, mountPath: /etc/papillon/https, readOnly: true }
             {{- end }}
+            {{- if $.Values.oidcPrivateKeySecret }}
+            - { name: oidc-key, mountPath: /etc/papillon/oidc, readOnly: true }
+            {{- end }}
+            {{- with $.Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
       volumes:
+        {{- with $.Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- with $.Values.oidcPrivateKeySecret }}
+        - name: oidc-key
+          secret:
+            secretName: {{ . | quote }}
+            defaultMode: 288 # 0440
+            items: [{ key: oidc-client-secret, path: key.pem }]
+        {{- end }}
         - { name: home, emptyDir: {} }
         - { name: tmp, emptyDir: {} }
+        {{- with $db.caSecret }}
+        - name: db-ca
+          secret:
+            secretName: {{ . | quote }}
+            items: [{ key: ca.crt, path: ca.pem }]
+        {{- end }}
         {{- with $db.caConfigMap }}
         - { name: db-ca, configMap: { name: {{ . | quote }} } }
         {{- end }}

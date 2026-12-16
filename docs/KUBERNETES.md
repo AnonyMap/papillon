@@ -6,7 +6,7 @@ work from PostgreSQL. Sessions and process state survive pod replacement.
 There is no need for session affinity. Make the PostgreSQL writer and ingress
 highly available as well.
 
-The [chart](../deploy/helm/papillon) targets Kubernetes 1.25 or later. The
+The [chart](../deploy/helm/papillon) targets Kubernetes 1.25 or later. Strict spread (prod) requires 1.27+ with MatchLabelKeysInPodTopologySpread and NodeInclusionPolicyInPodTopologySpread enabled. The
 [plain example](../deploy/kubernetes.yaml) remains independent. Don't install
 both under the same name in one namespace.
 
@@ -81,7 +81,8 @@ LDAP and mail trust are separate. Neither bundle provisions the ingress certific
 ### Site values and install
 
 Create `prod-site.yaml` with real values. Set IMAGE_DIGEST in your CI job
-to the registry manifest digest including `sha256:`. A digest overrides the tag.
+to the registry manifest digest (required for prod, pass as
+`-e papillon_image_digest="$IMAGE_DIGEST"` to kubernetes.yml) including `sha256:`. A digest overrides the tag.
 
 ```yaml
 image:
@@ -128,6 +129,8 @@ Use a separate approval step for production.
 
 ## Scaling and database capacity
 
+Enabling the HPA on an existing release can briefly reset web to one
+replica while the controller takes over. Plan the change for low traffic.
 `web.replicas` sets the HPA minimum when autoscaling is enabled. Helm omits
 the Deployment replica count so upgrades don't reset live scaling. Verify
 the HPA has reconciled before sending traffic. CPU utilization is relative
@@ -173,6 +176,21 @@ NetworkPolicy egress rules as `networkPolicy.egress`. An empty list permits
 no egress under this policy. Account for DNS, PostgreSQL and configured
 external services. Check other additive policies and your CNI's treatment
 of load balancer and node traffic.
+
+For a host-network controller or IP-mode load balancer, add its observed
+source range as `networkPolicy.ingressCIDR`. Restrict it to trusted proxies.
+Either `networkPolicy.allowDNS: true` (TCP/UDP 53 to kube-system pods
+labelled k8s-app=kube-dns) or a nonempty `networkPolicy.databasePeer`
+(e.g. `{ipBlock: {cidr: 192.0.2.10/32}}` on database.port) enables egress
+isolation on both roles. Rules add to the explicit list. Include all writers,
+node-local DNS, IdP and integration destinations as needed.
+
+Use `extraVolumes` and `extraVolumeMounts` with native Kubernetes entries
+on both roles. Setting PAPILLON_DB_PASSWORD_FILE, PAPILLON_SECRET_KEY_FILE,
+PAPILLON_ADMIN_PASSWORD_FILE or PAPILLON_SSO_OIDC_CLIENT_SECRET_FILE in
+`extraEnv` omits that credential's direct Secret reference. For private_key_jwt
+set `oidcPrivateKeySecret` alone to supply both the key path and auth method.
+See the [ICAM overlay](../deploy/helm/examples/daf-icam.yaml).
 
 ## Promote an application
 
@@ -247,3 +265,98 @@ and the five replacement-version heartbeats. Use
 The local test substitutes HTTP, local images, fixed replica counts,
 soft spread and smaller database pools. It doesn't exercise real ingress,
 managed failover, zone loss, autoscaling or production network enforcement.
+
+## CloudNativePG in the application namespace
+
+As an alternative to a managed writer, install the [CloudNativePG operator](https://cloudnative-pg.io/docs/1.27/quickstart/)
+once and provide a default StorageClass. Create the application namespace
+and its papillon Secret as above, omitting db-password and postgres-ca.
+For example, with env set to dev, test or prod, run
+
+```sh
+kubectl apply -f "deploy/cnpg/$env.yaml"
+kubectl -n "papillon-$env" wait --for=condition=Ready cluster.postgresql.cnpg.io/papillon-db --timeout=600s
+```
+
+Append `-f deploy/helm/examples/cnpg.yaml` after the environment and site
+values in the Helm command. Both roles use papillon-db-rw, the password
+from papillon-db-app and only ca.crt from papillon-db-ca. Restart pods
+after password or root rotation. For restricted egress allow DNS and set
+`networkPolicy.databasePeer: {podSelector: {matchLabels: {cnpg.io/cluster: papillon-db}}}`.
+
+Dev has one instance, test two and prod three. These are examples with
+asynchronous replication. Recent commits can be lost on promotion. Before
+production size storage and connections, pin an approved PostgreSQL 17
+build, enforce independent failure domains and test backups and recovery.
+
+Run `CLUSTER=papillon-cnpg tests/kubernetes-envs.sh cnpg` on a **disposable**
+kind cluster. It installs the operator cluster-wide and recreates the three
+namespaces. After the normal upgrade and replacement checks it deletes
+the production primary under traffic. Requests may fail during election.
+The test requires a different writer, ten consecutive successful requests,
+fresh web and worker heartbeats, a processed job and matching application
+objects. Clean up with `CLUSTER=papillon-cnpg tests/kubernetes-envs.sh delete`.
+
+## Platform One and Big Bang
+
+For an Istio sidecar namespace with the v1 networking and security CRDs,
+enable injection and probe rewriting before installation. Have the platform
+team configure TLS, forwarding headers and the public host on its Gateway.
+Layer the following over the environment values, replacing the Gateway and
+its actual workload identity with those from your installation.
+
+```yaml
+ingress:
+  host: apps.example.mil
+istio:
+  enabled: true
+  gatewayNamespace: istio-system
+  gatewayName: public
+  gatewayServiceAccount: istio-ingressgateway-service-account
+  trustDomain: cluster.local
+```
+
+The VirtualService replaces Ingress and routes only /suite and its subpaths.
+Automatic proxy trust includes this gateway. NetworkPolicy allows its
+namespace. STRICT mTLS and AuthorizationPolicy require the gateway principal
+on web and leave engine closed. With ServiceMonitor enabled, mesh clients
+in the monitoring namespace can also GET /metrics on both roles. Account for
+mesh control plane traffic in any egress allowlist. Check other ALLOW
+policies and test that direct callers cannot reach the app.
+
+The chart uses non-root pods, read-only container roots, dropped capabilities,
+CPU and memory requests and limits, and three probes. It rejects hostPath
+volumes and unpinned latest tags. Run the rendered manifests and injected
+pods through your site's Kyverno policies, including registry and signature
+requirements, before rollout.
+
+## GitOps image promotion
+
+Choose **one** controller for a fresh installation. Both examples follow
+main in a single repository containing this chart, the three environment
+files and [image pins](../deploy/gitops/images). Each creates a separate
+release named papillon-dev, papillon-test or papillon-prod in the matching
+namespace. Use those names for Services, Deployments and rollback commands.
+Keep manually installed releases separate.
+
+1. Fork the repository, replace the example Git URL, registry and all three
+   placeholder digests, and configure the environment files for your sites.
+   Create namespaces, databases, Secrets, CA bundles and ingress prerequisites
+   first. Configure repository credentials in the controller.
+2. For Argo CD, provision an AppProject named papillon restricted to this
+   repo, the three namespaces and the required namespaced kinds. Apply
+   [argocd.yaml](../deploy/gitops/argocd.yaml) with kubectl. The ApplicationSet
+   generates three automatically synced Applications with pruning disabled.
+   For Flux instead, apply [flux.yaml](../deploy/gitops/flux.yaml) to install
+   the GitRepository and three HelmReleases. Revision tracking picks up
+   values changes even when Chart.yaml is unchanged.
+3. Protect main with required reviews. Change only the digest in
+   `deploy/gitops/images/dev.yaml` in a pull request. After merge, check
+   `kubectl -n argocd get applications` or `kubectl -n flux-system get helmreleases`,
+   both role rollouts, the image IDs and a live workflow. Copy that same
+   digest into test.yaml and then prod.yaml in separate approved changes.
+   Shared chart edits affect every environment, so validate all three before
+   merge. This promotes the runtime image. Promote application objects separately.
+4. To revert a compatible image, revert the environment pin in Git. For
+   database changes, follow the backup and rollback procedure above and
+   suspend reconciliation during recovery.

@@ -1,0 +1,57 @@
+{{- if .Values.istio.enabled }}
+{{- $mesh := .Values.istio }}
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  hosts: [{{ .Values.ingress.host | quote }}]
+  gateways: [{{ printf "%s/%s" $mesh.gatewayNamespace $mesh.gatewayName | quote }}]
+  http:
+    - match:
+        - uri: { exact: /suite }
+        - uri: { prefix: /suite/ }
+      route:
+        - destination:
+            host: {{ .Release.Name | quote }}
+            port: { number: 80 }
+---
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name | quote }} }
+  mtls: { mode: STRICT }
+{{- range $role := list "web" "engine" }}
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: {{ $.Release.Name }}-{{ $role }}
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/instance: {{ $.Release.Name | quote }}, role: {{ $role }} }
+  action: ALLOW
+  {{- if or (eq $role "web") $.Values.serviceMonitor.enabled }}
+  rules:
+    {{- if eq $role "web" }}
+    - from:
+        - source:
+            principals: [{{ printf "%s/ns/%s/sa/%s" $mesh.trustDomain $mesh.gatewayNamespace $mesh.gatewayServiceAccount | quote }}]
+      to:
+        - operation: { ports: ["8080"], paths: ["/suite", "/suite/*"] }
+    {{- end }}
+    {{- if $.Values.serviceMonitor.enabled }}
+    - from:
+        - source:
+            namespaces: [{{ $.Values.networkPolicy.monitoringNamespace | quote }}]
+      to:
+        - operation: { ports: ["8080"], methods: ["GET"], paths: ["/metrics"] }
+    {{- end }}
+  {{- else }}
+  rules: []
+  {{- end }}
+{{- end }}
+{{- end }}

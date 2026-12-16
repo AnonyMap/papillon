@@ -1,0 +1,17 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: papillon-db
+  namespace: papillon-prod
+spec:
+  instances: 3
+  imageName: ghcr.io/cloudnative-pg/postgresql:17
+  bootstrap:
+    initdb:
+      database: papillon
+      owner: papillon
+  postgresql:
+    parameters:
+      max_connections: "360"
+  storage:
+    size: 10Gi

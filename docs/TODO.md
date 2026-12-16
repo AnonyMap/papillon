@@ -17,7 +17,10 @@ Order within a section is roughly by value.
 - [ ] Run `tests/ubi.sh` on x86_64 and aarch64 and rehearse SAML and PostgreSQL 17 backup and restore with a read-only root.
 - [ ] Resolve the [RustSec](https://rustsec.org/) findings from `tools/audit.sh`. Upgrade `zip` to a patched version (at least 9.0.5) and plan replacements for the unmaintained `chrono` and `chrono-tz` crates.
 - [ ] Plug-ins and admin console settings in deployments
-- [ ] Validate the [Helm deployment](KUBERNETES.md) on a production cluster with real ingress, zone loss and managed PostgreSQL failover
+- [ ] Validate the [Helm deployment](KUBERNETES.md) on a production cluster with ICAM key rotation, HPA handoff, real ingress, zone loss and managed PostgreSQL failover
+- [ ] Exercise CloudNativePG failover and recovery from backup across independent storage zones.
+- [ ] Validate Istio routing, identity restrictions and Kyverno admission on a Big Bang installation.
+- [ ] Exercise GitOps promotion and rollback under Argo CD and Flux against live clusters.
 
 ## Data
 
