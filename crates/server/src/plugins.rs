@@ -4,6 +4,27 @@ use anyhow::{ensure, Result};
 use papillon_expr::Value;
 use std::collections::HashSet;
 
+// Runtime children inherit read access from their parent. Unfiled trees
+// remain private. This never grants document download or write access.
+fn visible_folder(h: &PHost, root: &str) -> Result<bool> {
+    let mut id = root.to_owned();
+    for _ in 0..64 {
+        if let Some(rt) = id.strip_prefix("record:") {
+            return Ok(h.record_folder(&Value::text(rt)).is_ok())
+        }
+        if let Some(o) = h.reg.get(&id) {
+            return Ok(matches!(o.kind.as_str(), "folder" | "documentFolder" | "communityKnowledgeCenter" | "knowledgeCenter")
+                && h.can(&o) >= Level::Viewer)
+        }
+        let row = h.c.borrow_mut().query_opt("select parent,created_by from pp_folder where id=$1", &[&id])?;
+        let Some(row) = row else { return Ok(false) };
+        if h.ours(row.get(1))? { return Ok(true) }
+        let Some(parent) = row.get::<_, Option<String>>(0) else { return Ok(false) };
+        id = parent;
+    }
+    Ok(false)
+}
+
 pub fn content(h: &PHost, name: &str, args: &[Value]) -> Result<Value> {
     let folders = matches!(name, "getsubfoldersfromfolder" | "findfoldersbyname");
     let find = name.starts_with("find");
@@ -21,47 +42,31 @@ pub fn content(h: &PHost, name: &str, args: &[Value]) -> Result<Value> {
         if !seen.insert(id.clone()) {
             continue;
         }
-        let visible = if let Some(rt) = id.strip_prefix("record:") {
-            h.record_folder(&Value::text(rt)).is_ok()
-        } else if let Some(o) = h.reg.get(&id) {
-            matches!(o.kind.as_str(), "folder" | "documentFolder" | "communityKnowledgeCenter" | "knowledgeCenter")
-                && h.can(&o) >= Level::Viewer
-        } else {
-            let row = h.c.borrow_mut().query_opt("select created_by from pp_folder where id=$1", &[&id])?;
-            match row {
-                Some(r) => h.ours(r.get(0))?,
-                None => false,
-            }
-        };
+        let visible = visible_folder(h, &id)?;
         if !visible {
             continue;
         }
         let mut children = vec![];
         if folders || recursive {
             for row in
-                h.c.borrow_mut().query("select id,name,created_by from pp_folder where parent=$1 limit 10001", &[&id])?
+                h.c.borrow_mut().query("select id,name from pp_folder where parent=$1 limit 10001", &[&id])?
             {
-                children.push((true, row.get::<_, String>(0), row.get::<_, String>(1), Some(row.get::<_, String>(2))));
+                children.push((true, row.get::<_, String>(0), row.get::<_, String>(1)));
             }
         }
         if !folders {
             for row in h.c.borrow_mut().query("select id,name from pp_document where folder=$1 limit 10001", &[&id])? {
-                children.push((false, row.get(0), row.get(1), None));
+                children.push((false, row.get(0), row.get(1)));
             }
         }
         for o in h.reg.all().filter(|o| o.parent.as_deref() == Some(&id)) {
             if matches!(o.kind.as_str(), "folder" | "documentFolder" | "document") && h.can(&o) >= Level::Viewer {
-                children.push((o.kind != "document", o.uuid.clone(), o.name.clone(), None));
+                children.push((o.kind != "document", o.uuid.clone(), o.name.clone()));
             }
         }
-        for (folder, child, label, owner) in children {
+        for (folder, child, label) in children {
             budget -= 1;
             ensure!(budget >= 0, "Folder search exceeds 10000 entries");
-            if let Some(by) = owner {
-                if !h.ours(&by)? {
-                    continue;
-                }
-            }
             if folder && recursive {
                 queue.push(child.clone());
             }

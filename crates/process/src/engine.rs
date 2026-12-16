@@ -87,6 +87,7 @@ impl<'a> Engine<'a> {
             e.set("tp", "id", Value::Int(t.id));
             e.set("tp", "instanceindex", Value::Int(t.instance.map_or(1, |i| i.0)));
             e.set("tp", "starttime", Value::DateTime(self.host.now()));
+            if t.instance.is_some() { e.set("tp", "instanceitem", Value::from_json(&t.item)); }
             // "One per item" steps see the list variable as just their own item
             if let Ok(n) = self.node(t.node) { if let Some(mu) = n.multi.as_ref().filter(|m| m.kind == 2) { let v = clean(&mu.expr); let v = v.trim_start_matches("pv!"); if pvs.keys().any(|k| k.eq_ignore_ascii_case(v)) && t.instance.is_some() { e.set("pv", v, Value::from_json(&t.item)) } } }
         }
@@ -289,7 +290,9 @@ impl<'a> Engine<'a> {
         Ok(f)
     }
     fn due(&self, ctx: &Ctx, t: &Timer, env: &Env) -> R<NaiveDateTime> {
-        if !t.absolute.is_empty() { if let Some(d) = ctx.run(&t.absolute, env)?.datetime() { return Ok(d) } }
+        if !t.absolute.trim().is_empty() {
+            return ctx.run(&t.absolute, env)?.datetime().ok_or_else(|| ExprError::new("A timer needs a date or date and time"))
+        }
         let mut secs = 0f64;
         for (u, x) in &t.amounts { let v = self.eval(ctx, x, env)?.num().unwrap_or(0.0); secs += v * match u.as_str() { "seconds" => 1.0, "minutes" => 60.0, "hours" => 3600.0, "days" => 86400.0, "weeks" => 604800.0, "months" => 2_592_000.0, _ => 0.0 } }
         Ok(self.host.now() + Duration::seconds(secs.clamp(0.0, 3e9) as i64))
@@ -321,7 +324,14 @@ impl<'a> Engine<'a> {
         let mut set = vec![];
         for p in n.params.iter().filter(|p| !p.save_to.is_empty()) { set.push((p.save_to.clone(), ac.iter().find(|(k, _)| k.eq_ignore_ascii_case(&p.name)).map_or(Value::Null, |x| x.1.clone()))) }
         for o in &n.outputs { set.push((o.target.clone(), self.eval(&ctx, &o.expr, &env)?)) }
-        if let Some(x) = &n.sub { for o in &x.outputs { set.push((o.target.clone(), ac.iter().find(|(k, _)| k.eq_ignore_ascii_case(&o.expr)).map_or(Value::Null, |x| x.1.clone()))) } }
+        if let Some(x) = n.sub.as_ref().filter(|x| !x.asynchronous) {
+            for o in &x.outputs {
+                let key = o.expr.trim().trim_start_matches("pv!");
+                let value = ac.iter().find(|(k, _)| k.eq_ignore_ascii_case(key))
+                    .ok_or_else(|| ExprError::new(format!("The subprocess has no output named {key}")))?;
+                set.push((o.target.clone(), value.1.clone()));
+            }
+        }
         let repeated = t.instance.is_some();
         if !set.is_empty() {
             let mut next = pvs.clone();

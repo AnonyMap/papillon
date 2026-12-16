@@ -304,7 +304,8 @@ fn integration_callbacks_only_run_on_save_and_only_for_the_matching_outcome() {
             match args["mode"].to_text().as_str() {
                 "yes" => Ok(run("a!map(success:true,result:a!map(text:\"answer\"))")),
                 "no" => Ok(run("a!map(success:false,error:a!map(title:\"Rejected\",message:\"declined\"))")),
-                _ => Err(ExprError::new("offline")),
+                "down" => Ok(run(r#"a!map(success:false,error:a!map(title:"Integration unavailable",message:"offline"))"#)),
+                _ => Err(ExprError::new("bad configuration")),
             }
         }
     }
@@ -316,7 +317,15 @@ fn integration_callbacks_only_run_on_save_and_only_for_the_matching_outcome() {
         let ctx = Ctx::new(&Echo);
         let result = act(&ctx, src, &Env::root(), "Ask", Value::text(mode));
         assert_eq!(find(&result, "Note").unwrap().field("value").unwrap().to_text(), expected);
-        assert!(ctx.run("rule!Echo(onSuccess:a!save(local!note,1))", &Env::root()).is_err());
+        assert!(ctx.run("rule!Echo(onSuccess:a!save(local!note,1))", &Env::root()).unwrap_err().message.contains("saveInto"));
+        let bad = parse(r#"rule!Echo(mode:"bad",onError:a!save(local!note,1))"#).unwrap();
+        assert!(ctx.exec_saves(&bad, &Env::root(), &Value::Null).unwrap_err().message.contains("bad configuration"));
+        assert!(!ctx.saving.get());
+        let direct = r#"a!localVariables(local!note,{a!textField(label:"Note",value:local!note.result.text),
+            a!buttonWidget(label:"Ask",saveInto:a!save(local!note,rule!Echo("yes")))})"#;
+        let result = act(&ctx, direct, &Env::root(), "Ask", Value::Null);
+        assert_eq!(find(&result,"Note").unwrap().field("value").unwrap().to_text(),"answer");
+        assert!(!ctx.saving.get());
     }
 }
 

@@ -80,6 +80,17 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
             env.set("pp", "initiator", Value::obj("user", &t.initiator));
             env.set("pp", "id", Value::Int(t.process));
             env.set("tp", "id", Value::Int(t.id));
+            if let Some(token) = &t.instance {
+                let item = Value::from_json(&token["item"]);
+                env.set("tp", "instanceindex", Value::from_json(&token["instance"][0]));
+                env.set("tp", "instanceitem", item.clone());
+                if let Some(mu) = n.multi.as_ref().filter(|m| m.kind == 2) {
+                    let list = papillon_process::model::clean(&mu.expr);
+                    if let Some(key) = t.pvs.keys().find(|k| k.eq_ignore_ascii_case(list.trim_start_matches("pv!"))) {
+                        env.set("pv", key, item);
+                    }
+                }
+            }
             env.set("tp", "owner", Value::obj("user", &h.user.username));
             inputs(ctx, &env, "ac", &t.inputs);
             out.expr = n.form.as_ref().map(form_expr).filter(|e| !e.is_empty()).unwrap_or_else(|| "a!formLayout(label: \"Complete this task\", buttons: a!buttonLayout(primaryButtons: a!buttonWidget(label: \"Done\", submit: true)))".into());
@@ -387,17 +398,27 @@ fn on(v: &Value, k: &str) -> bool { v.field(k).is_some_and(|x| x.truthy()) }
 
 /// Problems that stop a form from being submitted.
 /// Required fields left empty and failed validations, among the components in validation `group` ("" for those in none).
-fn problems(v: &Value, group: &str, out: &mut Vec<J>) {
+fn problems(v: &Value, group: &str, components: &J, out: &mut Vec<J>) {
     match v {
-        Value::List(l) => l.iter().for_each(|x| problems(x, group, out)),
+        Value::List(l) => l.iter().for_each(|x| problems(x, group, components, out)),
         Value::Map(m) => {
             let mine = m.get("validationGroup").map(|g| g.to_text()).unwrap_or_default().trim().eq_ignore_ascii_case(group);
             if let (Some(id), true) = (m.get("#id"), mine) {
                 let mut say = |t: String| out.push(json!({ "id": id.to_text(), "message": t }));
+                // Frame messages are client input, never a substitute for a rule on the saved value.
+                if kind(v) == "pluginField" && !on(v, "disabled") && !on(v, "readOnly") {
+                    match components.get(id.to_text()).and_then(J::as_str) {
+                        Some("") => (),
+                        Some(message) => say(message.chars().take(2000).collect()),
+                        // A frame that isn't on the page (another tab or wizard step), or a client without
+                        // frames, hasn't reported: that isn't a problem, or the form could never be submitted
+                        None => (),
+                    }
+                }
                 if on(v, "required") && !on(v, "readOnly") && !on(v, "disabled") && m.contains_key("saveInto") && m.get("value").is_none_or(|x| x.is_empty()) { say(m.get("requiredMessage").map(|x| x.to_text()).filter(|x| !x.is_empty()).unwrap_or_else(|| format!("{} is required", m.get("label").map(|l| l.to_text()).filter(|l| !l.is_empty()).unwrap_or("This field".into())))) }
                 for x in m.get("validations").map(|x| x.items()).unwrap_or_default() { let t = x.field("message").cloned().unwrap_or(x).to_text(); if !t.is_empty() { say(t) } }
             }
-            m.iter().filter(|(k, _)| *k != "validations").for_each(|(_, x)| problems(x, group, out));
+            m.iter().filter(|(k, _)| *k != "validations").for_each(|(_, x)| problems(x, group, components, out));
         }
         _ => {}
     }
@@ -502,7 +523,7 @@ fn incoming(h: &PHost, c: &Value, v: &J) -> Result<Value> {
     Ok(c.field("value").cloned().unwrap_or(Value::Null))
 }
 
-fn show(h: &PHost, ctx: &Ctx, scr: &Screen) -> Result<(Value, J)> { let v = ctx.run(&scr.expr, &scr.env)?; let j = view(h, &v); Ok((v, j)) }
+fn show(h: &PHost, ctx: &Ctx, scr: &Screen) -> Result<(Value, J)> { let v = h.rendering(|| ctx.run(&scr.expr, &scr.env))?; let j = view(h, &v); Ok((v, j)) }
 
 /// Opens a screen and remembers it. Returns its id, title and contents.
 pub fn open(h: &PHost, src: &J) -> Result<J> {
@@ -633,7 +654,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         let button = matches!(kind(&c).as_str(), "buttonWidget" | "submitLink");
         let group = if button { c.field("validationGroup").map(|g| g.to_text()).unwrap_or_default().trim().to_string() } else { String::new() };
         let check = (button || submit) && c.field("validate").filter(|v| !v.is_null()).map_or(submit || !group.is_empty(), Value::truthy);
-        if check { let mut p = vec![]; problems(&tree, &group, &mut p); if !p.is_empty() { return Ok(json!({ "problems": p })) } }
+        if check { let mut p = vec![]; problems(&tree, &group, &ev["componentValidations"], &mut p); if !p.is_empty() { return Ok(json!({ "problems": p })) } }
         if submit && once && spent { return crate::http::deny(409, SENT) }
         let v = incoming(h, &c, &ev["value"])?;
         let target;

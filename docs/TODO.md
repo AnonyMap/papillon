@@ -28,6 +28,8 @@ Order within a section is roughly by value.
 
 ## Data
 
+- [ ] Aggregates across to-many record relationships. Filters and sorting can traverse these paths. Measures and groupings still require scalar values.
+
 - [ ] Excel imports with custom mappings and formats, plus merges preserving styles and formulas
 - [ ] Offline review of legacy embedded values before upgrading. [Schema 6](ARCHITECTURE.md#records) reports conversion counts, but separators inside old text can look like extra fields or list items.
 - [ ] Custom fields with indirect clock dependencies and SQL filtering, ordering and aggregation on fields calculated at read time
@@ -42,6 +44,8 @@ Order within a section is roughly by value.
 - [ ] Excel display formats, encrypted files and legacy .xls workbooks. The built-in readers currently accept .xlsx
 
 ## Processes
+
+- [ ] Verify absolute timer schedules, subprocess mappings and repeated task expressions against exported models. `tp!instanceItem` is a Papillon extension.
 
 - [ ] Full visual PDF rendering, markers inside Word text boxes, and verification of the new smart service IDs with an export. Plug-in steps can have a stand-in
 

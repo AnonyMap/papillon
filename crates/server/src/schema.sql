@@ -39,6 +39,8 @@ create table if not exists pp_user (username text primary key, password text, fi
   role text not null default 'user' check (role in ('user','designer','admin')), active boolean not null default true, must_change boolean not null default false, created_at timestamptz not null default now());
 create unique index if not exists pp_user_lower on pp_user(lower(username));
 create table if not exists pp_group_member (grp text not null, member text not null, is_group boolean not null, primary key (grp, member, is_group));
+create index if not exists pp_direct_user_groups on pp_group_member(lower(member)) where not is_group;
+create index if not exists pp_parent_groups on pp_group_member(member) where is_group;
 create table if not exists pp_session (hash text primary key, username text not null references pp_user on delete cascade, csrf text not null, expires timestamptz not null);
 alter table pp_session add column if not exists seen timestamptz not null default now();
 -- The identity provider a session came from, to sign out there too
@@ -99,6 +101,7 @@ create table if not exists pp_document (id text primary key, name text not null,
 
 create table if not exists pp_process (id bigserial primary key, model text not null, model_version int not null, name text not null, status text not null, pvs jsonb not null, state jsonb not null,
   initiator text not null, parent bigint, parent_token bigint, started_at timestamptz not null default now(), ended_at timestamptz);
+create index if not exists pp_waiting_children on pp_process(parent) where status in ('active','paused');
 create index if not exists pp_process_status on pp_process(status);
 create index if not exists pp_process_ended on pp_process(ended_at) where status in ('completed','cancelled');
 create index if not exists pp_process_running_model on pp_process(model,model_version) where status in ('active','paused');
