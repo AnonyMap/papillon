@@ -21,7 +21,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("sso.oidc.ca-file", "", "Additional PEM certificate authorities for OpenID Connect"),
     ("db.name", "papillon", "Database name"),
     ("db.user", "papillon", "Database user"),
-    ("db.pool", "16", "Maximum regular database connections per node, plus up to two for OAuth"),
+    ("db.pool", "16", "Maximum regular database connections per node, plus up to eight for OAuth"),
     ("node.name", "", "Name of this node. Defaults to the host name"),
     ("node.roles", "web,engine", "What this node does: web, engine, or both"),
     ("node.forget-hours", "24", "Hours before a node that stopped answering leaves the node list, unless topology.xml names it"),

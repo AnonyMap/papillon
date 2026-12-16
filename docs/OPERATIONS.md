@@ -34,7 +34,7 @@ PostgreSQL is the part to make highly available. Use a managed service or your u
 ## Install
 
 **Containers**: `cd deploy && ./make-secrets.sh && podman compose up -d --build` starts two nodes behind HAProxy with PostgreSQL.
-**Kubernetes**: `deploy/kubernetes.yaml` has web and engine deployments with probes and a disruption budget. Each node keeps 2 database connections open and opens more as needed, up to `db.pool` (16). OAuth token lookups and rotation can open two additional connections per node. Keep `(db.pool + 2)` times the most pods that run at once, including a rollout's extra pod, under PostgreSQL's `max_connections`. `tests/kubernetes.sh` applies it to a local [kind](https://kind.sigs.k8s.io) cluster, deploys an application and rolls out a new version while requests keep arriving. It has not run on a production cluster yet.
+**Kubernetes** has a [Helm guide](KUBERNETES.md) for separate dev, test and production environments, connection sizing, upgrades and promotion. For a plain manifest use `deploy/kubernetes.yaml` and its local kind check `tests/kubernetes.sh`. Allow up to `db.pool + 8` database connections per pod, including pods starting or draining.
 **A server**: `deploy/papillon.service` has the steps in its header. Build with `cargo build --release`.
 
 On a server:
@@ -158,6 +158,7 @@ previous version open must reload before interacting again.
 - Set `server.trusted-proxy=true` behind your own proxy, and only there.
 - Don't expose `/metrics`. The supplied HAProxy configuration blocks it.
 - Set `db.tls=verify` and `db.ca-file=/path/to/ca.pem` to require TLS and check the PostgreSQL certificate against these authorities and `db.host`. The default `off` is plaintext. `require` enforces encryption alone and cannot establish the server's identity. Backup and restore pass the corresponding libpq modes to the PostgreSQL tools.
+- Set `https.ca-file` or `PAPILLON_HTTPS_CA_FILE` to a PEM bundle to add authorities alongside public roots for outbound HTTPS. This includes integrations, OAuth, OIDC, S3, tracing, hCaptcha and the deployment and health clients. Paths are absolute or relative to PAPILLON_HOME. Restart after changes. PostgreSQL, LDAP, IMAP and SMTP trust are separate.
 - For private identity providers set `sso.ldap.ca-file` and/or `sso.oidc.ca-file`. Each adds PEM authorities for all providers of that kind alongside public web roots. Use LDAPS or StartTLS. Paths are absolute or relative to PAPILLON_HOME. Install files on each node and restart after changes.
 
 ## Upgrade a running process
@@ -387,7 +388,7 @@ In Designer, open an HTTP connected system. Enter the HTTPS base URL and choose 
 - Client credentials uses one grant for this connected system.
 - Authorization code uses a separate grant for each acting account. Enter the authorization URL and register the redirect shown in Designer (`/suite/api/oauth/callback` under the public server URL). Public clients may leave the secret blank. Set `server.url` consistently on all nodes. Give users Viewer access to the connected system. They choose Connected systems → Connect in their account menu. Disconnect drops the local grant. Revoke it at the provider too if necessary.
 
-A separate pool of up to two connections per node handles cached token lookups and coordinates rotation across nodes. Even during a CSV export, a new lookup sees a committed disconnect. Requests already sent to the provider may still complete. A slow provider can delay another refresh of the same grant. Disconnecting or reconnecting during the call invalidates its result. The original request can still hold a regular connection while waiting.
+A separate pool of up to eight connections per node handles cached token lookups and coordinates rotation across nodes. Even during a CSV export, a new lookup sees a committed disconnect. Requests already sent to the provider may still complete. A slow provider can delay another refresh of the same grant. Disconnecting or reconnecting during the call invalidates its result. The original request can still hold a regular connection while waiting.
 
 The code flow uses PKCE. Papillon encrypts tokens and client secrets with `secret.key` and refreshes expired grants when a refresh token is available. Client settings stay in the environment. Re-enter the secret when changing endpoints or client ID. The sign-in method travels in the package. Use the generated customization template for environment settings. Restrict who can edit these objects. Only loopback test providers may use HTTP, with `integrations.allow-local=true`.
 

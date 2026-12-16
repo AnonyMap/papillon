@@ -218,7 +218,7 @@ fn doctor() -> Result<()> {
             say(v >= 130000, format!("PostgreSQL {}", v / 10000));
             let max: i32 = d.query_one("select current_setting('max_connections')::int", &[])?.get(0);
             let want = c.int("db.pool") as i32 * c.topology.nodes.len().max(1) as i32;
-            say(want < max, format!("{want} connections for the cluster fit in PostgreSQL's limit of {max}"));
+            say(want < max, format!("{want} regular connections for configured nodes, PostgreSQL limit {max}. Budget separately for OAuth, additional replicas and rollouts"));
             match d.query_opt("select value from pp_setting where key='schema'", &[]) { Ok(Some(_)) => { say(true, "database tables exist".into()); let j: i64 = d.query_one("select count(*) from pp_job where run_at='infinity'", &[])?.get(0); say(j == 0, format!("{j} background jobs have given up")); } _ => say(false, "database tables are missing. Run `papillon migrate`".into()) }
         }
     }

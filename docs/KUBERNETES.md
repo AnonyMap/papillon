@@ -1,0 +1,245 @@
+# Papillon on Kubernetes
+
+Use one Helm release, database, encryption key and DNS name per environment.
+The public Service sends requests to web pods. Engine pods claim background
+work from PostgreSQL. Sessions and process state survive pod replacement.
+There is no need for session affinity. Make the PostgreSQL writer and ingress
+highly available as well.
+
+The [chart](../deploy/helm/papillon) targets Kubernetes 1.25 or later. The
+[plain example](../deploy/kubernetes.yaml) remains independent. Don't install
+both under the same name in one namespace.
+
+## Choose a profile
+
+| [Values](../deploy/helm/environments) | Web | Engine | Database | Placement |
+|---|---:|---:|---|---|
+| dev.yaml | 1 | 1 | postgres in papillon-dev | Prefer spread |
+| test.yaml | 2 | 2 | postgres in papillon-test | Prefer spread |
+| prod.yaml | 3–8 | 2 | Managed writer, verified TLS | Require spread |
+
+Dev and test assume an existing PostgreSQL Service and use plaintext DB
+connections for isolated labs. Use verified TLS on shared networks. The chart
+doesn't create databases, accounts, Secrets, certificates or namespaces.
+Run the commands below from the repository root, with kubectl and Helm
+pointing at the intended cluster.
+
+## Prepare production
+
+1. Provision a multi-zone PostgreSQL writer endpoint (17 is tested). Use a
+   dedicated database and owner with permission to create schemas and tables
+   and migrate them. Enable backups and point-in-time recovery. Check the
+   connection budget below before installing.
+2. Provide nodes labeled with hostname and zone, enough capacity in each
+   zone for surge pods, a NetworkPolicy-capable CNI, a TLS ingress controller
+   and the resource metrics API for the HPA. Point DNS to the controller.
+3. Build with `deploy/Containerfile`, publish to your registry and record the
+   immutable manifest digest. Use the same approved digest across environments.
+   For a private registry set `imagePullSecrets: [{name: registry-login}]`.
+4. Create the namespace and load the managed database's public CA bundle.
+
+```sh
+ns=papillon-prod
+kubectl create namespace "$ns"
+kubectl label namespace "$ns" pod-security.kubernetes.io/enforce=restricted
+kubectl -n "$ns" create configmap postgres-ca --from-file=ca.pem=provider-roots.pem
+```
+
+### Secrets and trust
+
+Arrange for External Secrets, Vault or another controller to synchronize a
+Kubernetes Secret named `papillon` in each namespace before installation.
+Change `existingSecret` for a different name. A Vault injection that writes
+only files won't supply the Secret references. For manual provisioning, put
+these files in a protected directory outside the repository, without trailing
+newlines, and use `kubectl -n "$ns" create secret generic papillon --from-file=/secure/prod/papillon/`.
+
+| Secret key | Contents |
+|---|---|
+| db-password | Password for the database user |
+| secret-key | One stable random key shared by every pod in this environment. Generate once with `openssl rand -base64 32` and store securely |
+| admin-password | Strong password used to create admin on an empty database. Changing this value won't reset the account |
+| oidc-client-secret | Optional, for an OIDC client that needs it |
+
+Keep secret values out of Helm values and command arguments. Use `extraEnv`
+with `valueFrom.secretKeyRef` for additional credentials. Back up the encryption
+key separately. Replacing it can make saved credentials unreadable. Coordinate
+database password changes with the provider so existing and new pods can
+connect throughout rotation. Restart both Deployments after changing a Secret
+or CA under the same name. Alternatively reference a new versioned name in
+the next release.
+
+For organization roots such as an internal PKI, create another ConfigMap
+with key `ca.pem` and set `httpsCAConfigMap` to its name. The chart mounts it
+read-only and sets `PAPILLON_HTTPS_CA_FILE`. This adds PEM authorities to
+public trust for **all outbound HTTPS**, including identity discovery, token
+requests, integrations, web challenges, S3 and tracing. Only install roots
+trusted for all these destinations. Use `sso.oidc.ca-file` for OIDC-only trust.
+PostgreSQL uses its own `database.caConfigMap` and verifies the writer hostname.
+LDAP and mail trust are separate. Neither bundle provisions the ingress certificate.
+
+### Site values and install
+
+Create `prod-site.yaml` with real values. Set IMAGE_DIGEST in your CI job
+to the registry manifest digest including `sha256:`. A digest overrides the tag.
+
+```yaml
+image:
+  repository: registry.example.org/platform/papillon
+database:
+  host: primary.prod.example.org
+  name: papillon
+  user: papillon
+ingress:
+  className: nginx
+  host: apps.example.org
+  tlsSecret: papillon-tls
+  # annotations:
+  #   cert-manager.io/cluster-issuer: corporate
+networkPolicy:
+  ingressNamespace: ingress-nginx
+  monitoringNamespace: monitoring
+```
+
+Provide a TLS Secret in the same namespace or enable the cert-manager
+annotation with your issuer. Configure HTTPS redirect at the edge. Only
+`/suite` and its subpaths are published. Set `trustedProxy: true` only when
+all callers are trusted proxies that sanitize forwarding headers. For an
+external gateway disable `ingress.enabled`, set `serverURL` to the public
+HTTPS origin and allow the gateway namespace.
+
+```sh
+helm upgrade --install papillon deploy/helm/papillon -n "$ns" \
+  -f deploy/helm/environments/prod.yaml -f prod-site.yaml \
+  --set-string image.digest="${IMAGE_DIGEST:?set the registry digest}" --wait --timeout 10m
+kubectl -n "$ns" get deploy,pods,pdb,hpa,ingress -o wide
+kubectl -n "$ns" rollout status deploy/papillon-web
+kubectl -n "$ns" rollout status deploy/papillon-engine
+curl -fsS https://apps.example.org/suite/ >/dev/null
+```
+
+Check for at least three ready web pods and two ready engines. Repeat with
+the matching namespace, environment file and site overrides for dev and test.
+Use a separate approval step for production.
+
+## Scaling and database capacity
+
+`web.replicas` sets the HPA minimum when autoscaling is enabled. Helm omits
+the Deployment replica count so upgrades don't reset live scaling. Verify
+the HPA has reconciled before sending traffic. CPU utilization is relative
+to the CPU request. Without metrics, disable `web.autoscaling.enabled` and
+size for peak demand. Raise `engine.replicas` for sustained job backlog.
+Measure memory, CPU throttling and database latency before raising limits.
+
+Each pod maintains two idle regular connections and can use up to
+`database.pool` (default 16) plus **eight** separate OAuth connections.
+Both roles use the same caps. Size for simultaneous consumers.
+
+```text
+pool ceiling = (web maximum + engine count + surge + still-draining pods)
+               × (database.pool + 8)
+```
+
+Production starts at 5 × 24 = 120 potential connections. At the HPA ceiling,
+8 web + 2 engine + 2 surge = 12 pods, or 288 connections. If two additional
+old pods are draining, allow 336. Termination can overlap several replacements.
+Add headroom for maintenance, startup checks, backups, other clients and
+provider-reserved slots. Sum across releases sharing an instance. Compare
+against usable connections and monitor `pg_stat_activity`. The CLI doctor
+checks configured regular pools and cannot count Kubernetes surge or HPA pods.
+
+Both Deployments allow one surge and zero unavailable during upgrades.
+Each disruption budget permits one voluntary eviction. A singleton can
+therefore go offline. Budgets cannot prevent failures or direct deletes.
+The scheduler balances each role across hosts and zones with maximum skew
+one. Check actual placement and spare capacity. Strict spread alone cannot
+supply missing zones.
+
+## Networking and monitoring
+
+By default the policies admit TCP 8080 from the ingress namespace to web
+pods only. With `serviceMonitor.enabled: true`, a headless Service exposes
+both roles to Prometheus and the monitoring namespace can also reach port
+8080. Install the Prometheus Operator CRD first and match its selectors with
+`serviceMonitor.labels`. Policies operate on ports, so trust the selected
+namespaces for the entire HTTP port. Keep metrics off public routes.
+
+Outbound policy follows the cluster defaults unless you supply a list of
+NetworkPolicy egress rules as `networkPolicy.egress`. An empty list permits
+no egress under this policy. Account for DNS, PostgreSQL and configured
+external services. Check other additive policies and your CNI's treatment
+of load balancer and node traffic.
+
+## Promote an application
+
+Run the CLI on a trusted runner with network access to both environments.
+Supply separate administrator API keys from the runner's secret store.
+For private endpoints set `PAPILLON_HTTPS_CA_FILE` on the runner too.
+
+```sh
+export PAPILLON_FROM_URL=https://dev.apps.example.org PAPILLON_FROM_KEY="$DEV_KEY"
+export PAPILLON_URL=https://test.apps.example.org PAPILLON_API_KEY="$TEST_KEY"
+papillon deploy compare "$APP_UUID"
+# Review the differences and freeze source edits before approving.
+papillon deploy promote "$APP_UUID"
+papillon deploy compare "$APP_UUID"
+```
+
+Check the import log, expect UNCHANGED for matching objects and smoke-test
+the application. After approval repeat with test as source and production
+as target. Each command exports the current source. A comparison doesn't
+pin a later promotion. Review target-only objects separately. They remain
+in place. Configure credentials, local settings and business data separately.
+See [deployment details](OPERATIONS.md#compare-and-promote) for customization.
+
+## Upgrades and recovery
+
+Back up the database, site values, Secret versions and any S3 document store.
+Keep a matching copy of the bucket and encryption key for each recovery point.
+Practice restoring to an isolated namespace with outbound delivery blocked.
+Pod home and temporary storage are disposable. Copy any `papillon backup`
+archive off the pod immediately. Environment secrets need separate recovery.
+
+Rehearse each image upgrade in test. The first new node runs schema migration
+under a database lock. Only roll mixed versions when both support the resulting
+schema. Otherwise schedule downtime and stop old writers before migration.
+Repeat the install command with the new digest. Watch both rollouts, application
+requests, job progress and database saturation. On SIGTERM a pod reports
+unready and continues serving for ten seconds within a 45-second grace period.
+Ensure endpoints converge within that interval.
+
+Helm rollback cannot reverse a database migration. For incompatible changes,
+stop traffic and workers, prevent HPA rescaling, restore the previous database
+and matching storage and secrets, then redeploy the previous digest and values.
+Verify sign-in, document reads, timers and queued deliveries before reopening.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| Pending pods | `kubectl -n "$ns" describe pod POD` for zone labels, surge capacity and requests |
+| Failed mount or startup | Secret names and keys, CA filename, writer DNS, migration logs and database permissions |
+| 503s | `/health/ready` checks PostgreSQL and draining. Inspect connection usage and `kubectl -n "$ns" logs deploy/papillon-web` |
+| Ingress timeout | Controller namespace, NetworkPolicy enforcement, Service endpoints and ingress class |
+| HPA shows unknown | Resource metrics API and CPU requests |
+| Stalled jobs | Engine logs, node heartbeats in Admin console and database locks |
+
+## Rehearse locally
+
+`tests/helm.sh` needs Helm with --set-json and kubeconform. It caches schemas
+under target after the first download. Set KUBE_VERSION to select another
+schema version. No cluster is needed.
+
+`tests/kubernetes-envs.sh` needs kind, kubectl, Helm, Python 3 and Podman
+or Docker. It builds two binaries with different versions from the same
+source. **It recreates papillon-dev, papillon-test and papillon-prod in
+the dedicated papillon-envs kind cluster.** It provisions disposable
+PostgreSQL instances, builds Equipment Requests, compares and promotes
+twice, then checks authenticated Service traffic during a Helm upgrade
+and graceful web and engine pod deletion. It also checks an engine job
+and the five replacement-version heartbeats. Use
+`tests/kubernetes-envs.sh delete` to remove the cluster.
+
+The local test substitutes HTTP, local images, fixed replica counts,
+soft spread and smaller database pools. It doesn't exercise real ingress,
+managed failover, zone loss, autoscaling or production network enforcement.
