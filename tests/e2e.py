@@ -803,6 +803,12 @@ def main():
     c, r = dee("POST", f"{S}ai/draft", {"mode": "explain", "current": "a!forEach(ri!items, fv!item.name)"}, node=b)
     check("Designer explains an expression", c == 200 and r["explanation"].startswith("Plain answer to: The expression:\na!forEach") and "You explain" in AI_SEEN[-1]["messages"][0]["content"], r)
     eq("nothing to explain", dee("POST", f"{S}ai/draft", {"mode": "explain", "current": " "}, node=b)[0], 400)
+    import base64 as b64mod
+    form_png = b64mod.b64encode(b"\x89PNG\r\n\x1a\nform").decode()
+    c, r = dee("POST", f"{S}ai/draft", {"prompt": "build this form", "kind": "interface", "document": {"name": "intake.png", "data": form_png}}, node=b)
+    parts = AI_SEEN[-1]["messages"][-1]["content"]
+    check("a draft can start from a picture of a form", c == 200 and r["error"] is None and parts[0]["type"] == "image_url" and "form or screen to build from" in parts[-1]["text"], (c, r))
+    eq("only pictures and documents", dee("POST", f"{S}ai/draft", {"prompt": "x", "document": {"name": "run.exe", "data": form_png}}, node=b)[0], 400)
     check("each call is in the audit log with its tokens, not its prompt", "dee|DEE_Classify|openai test-model: 40 tokens in, 9 out" in rows and "loose tiles" not in rows, rows)
 
     c, r = dee("POST", S + "parse", {"expressions": ["1 + 1", "if((", "rule!DEE_Twice(1)"]}); check("mistakes are found", c == 200 and r[0] is None and r[1]["message"] and r[2] is None, r)

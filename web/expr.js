@@ -40,8 +40,16 @@ async function aiDraft(current, kind, use) {
   if (!await aiOn) { toast('AI is turned off. An administrator can set it up with the ai.* settings'); return; }
   const ask = h('textarea', { rows: 4, 'aria-label': 'What should it do?', placeholder: current.trim() ? 'Describe the change, e.g. also show the request date' : 'Describe it, e.g. a grid of open requests with a status filter' });
   const out = h('pre', { class: 'ai-draft', hidden: true, tabindex: 0, 'aria-label': 'Draft' }), note = h('p', { class: 'muted', role: 'status' });
+  // Optional: a picture or PDF of a paper form to build from
+  const file = h('input', { type: 'file', accept: '.pdf,.png,.jpg,.jpeg,.gif,.webp', 'aria-label': 'A picture or PDF of a form to build from (optional)' });
+  const document64 = async () => {
+    const f = file.files?.[0]; if (!f) return null;
+    if (f.size > 8 << 20) throw new Error('Choose a file up to 8 MiB');
+    const b = new Uint8Array(await f.arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+    return { name: f.name, data: btoa(s) };
+  };
   let draft = null;
-  dialog(current.trim() ? 'Draft or explain with AI' : 'Draft with AI', [h('label', {}, 'What should it do?'), ask, note, out, h('p', { class: 'muted' }, 'The description, the current expression and the names of objects you can see go to the AI service. Nothing is saved until you use the draft and save.')], [
+  dialog(current.trim() ? 'Draft or explain with AI' : 'Draft with AI', [h('label', {}, 'What should it do?'), ask, h('label', { class: 'muted' }, 'Build from a picture or PDF of a form (optional) ', file), note, out, h('p', { class: 'muted' }, 'The description, the current expression, any file you attach and the names of objects you can see go to the AI service. Nothing is saved until you use the draft and save.')], [
     ['Cancel', () => {}],
     current.trim() && ['Explain', async () => {
       note.textContent = 'Reading…'; out.hidden = true; draft = null;
@@ -55,7 +63,7 @@ async function aiDraft(current, kind, use) {
     ['Draft', async () => {
       note.textContent = 'Drafting…'; out.hidden = true;
       try {
-        const r = await api('POST', 'studio/ai/draft', { prompt: ask.value, current, kind });
+        const r = await api('POST', 'studio/ai/draft', { prompt: ask.value, current, kind, document: await document64() });
         draft = r.expression; out.textContent = r.expression; out.hidden = false;
         note.textContent = (r.error ? `It doesn't parse: ${r.error.message}. ` : '') + `${r.model}, ${r.inputTokens} tokens in, ${r.outputTokens} out.`;
       } catch (e) { note.textContent = e.message; }
