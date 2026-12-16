@@ -79,6 +79,7 @@ fn notify_default() -> bool { true }
 /// Friendly names for node types, shown in the modeler palette.
 pub fn kind_label(k: &str) -> &str {
     match k {
+        "papillon.receive-message" => "Receive message", "papillon.send-message" => "Send message",
         "core.0" => "Start", "core.1" => "End", "core.2" => "AND gateway", "core.3" => "OR gateway", "core.4" => "XOR gateway", "core.5" => "Complex gateway", "core.7" => "Timer or rule event",
         "internal.16" => "Script task", "internal.17" => "User input task", "internal.38" => "Subprocess",
         "internal3.integration" => "Call integration", "internal.sendemail" | "internal.sendemail2" | "internal3.sendemail3" => "Send email",

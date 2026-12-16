@@ -40,6 +40,23 @@ fn persist(h: &PHost, id: i64, s: &State, pvs: &Fields, f: Flow) -> Result<()> {
     c.execute("update pp_task set status='cancelled', completed_at=now() where process=$1 and status in ('assigned','accepted') and not (token = any($2))", &[&id, &open])?;
     Ok(())
 }
+/// Take a snapshot of active subscriptions in the sender's transaction. Address
+/// jobs to token IDs so a delayed delivery can never wake a later iteration.
+pub fn send_message(h: &PHost, model: &str, key: &str, body: &Value) -> Result<i64> {
+    if key.trim().is_empty() || key.len() > 512 { bail!("A message needs a correlation value of 1 to 512 bytes") }
+    let body = body.to_json();
+    if serde_json::to_vec(&body)?.len() > 65536 { bail!("A message is limited to 64 KiB") }
+    let count = h.c.borrow_mut().execute("insert into pp_job(kind,payload,run_at)
+        select 'message',jsonb_build_object('process',p.id,'token',t->'id','body',$5::jsonb),now()
+        from pp_process p cross join lateral jsonb_array_elements(p.state->'tokens') t
+        where p.model=$1 and p.status='active' and ($2 or lower(p.initiator)=lower($3))
+          and t->>'state'='message' and t->>'correlation'=$4
+        order by p.id,t->>'id' limit 1001 on conflict do nothing",
+        &[&model, &h.user.admin(), &h.user.username, &key, &body])?;
+    if count > 1000 { bail!("More than 1,000 listeners match this message") }
+    Ok(count as i64)
+}
+
 /// Locks a process, lets `act` move it, runs it on, and passes results to a waiting parent.
 fn resume(h: &PHost, id: i64, act: &dyn Fn(&Engine, &mut State, &mut Fields) -> Result<bool>) -> Result<bool> {
     let r = h.c.borrow_mut().query_opt("select model,model_version,state,pvs,initiator,parent,parent_token,status,started_at from pp_process where id=$1 for update", &[&id])?;
@@ -88,7 +105,7 @@ pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
         let after = new.nodes.iter().find(|n| n.id == step).with_context(|| format!("Step {step} ({}) is missing from version {target}", before.name))?;
         if before.kind != after.kind || before.uuid != after.uuid { bail!("Step {step} ({}) was replaced", before.name) }
         // Pending jobs reference these settings by index. They cannot safely be reinterpreted.
-        let waiting = |n: &papillon_process::model::Node| serde_json::json!([n.multi, n.escalations, n.exceptions, n.timers, n.sub]);
+        let waiting = |n: &papillon_process::model::Node| serde_json::json!([n.multi, n.escalations, n.exceptions, n.timers, n.sub, (n.kind == "papillon.receive-message").then_some(&n.params)]);
         if waiting(before) != waiting(after) { bail!("Waiting settings changed for step {step} ({})", before.name) }
         if before.kind == "internal.17" {
             let inputs = |n: &papillon_process::model::Node| n.params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect::<Vec<_>>();
@@ -207,6 +224,23 @@ pub fn work(app: &App) -> Result<bool> {
 }
 fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
     match kind {
+        "message" => {
+            let id = p["process"].as_i64().context("Missing process")?;
+            let token = p["token"].as_i64().context("Missing message listener")?;
+            let Some(row) = c.query_opt("select initiator from pp_process where id=$1", &[&id])? else { return Ok(()) };
+            let user = crate::auth::load(c, row.get(0))?.context("The process initiator is inactive")?;
+            let h = PHost::new(app, app.pool.get()?, user)?;
+            h.begin()?;
+            if h.c.borrow_mut().query_opt("select 1 from pp_process where id=$1 and status='active' for update", &[&id])?.is_some() {
+                resume(&h, id, &|e, s, v| {
+                    let Some(t) = s.tokens.iter().find(|x| x.id == token && x.state == "message").cloned() else { return Ok(false) };
+                    let inputs = [("Body".into(), Value::from_json(&p["body"])), ("Correlation".into(), Value::text(&t.correlation))];
+                    e.finish(s, v, &t, inputs.into_iter().collect())?;
+                    Ok(true)
+                })?;
+            }
+            h.commit()
+        }
         "timer" => {
             let id = p["process"].as_i64().context("bad job")?;
             let Some(r) = c.query_opt("select initiator from pp_process where id=$1", &[&id])? else { return Ok(()) };

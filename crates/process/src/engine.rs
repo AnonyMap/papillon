@@ -14,11 +14,12 @@ pub struct Token {
     pub id: i64,
     pub node: i64,
     pub from: i64,
-    /// ready, task, timer, rule, sub, or error
+    /// ready, task, timer, rule, message, sub, or error
     pub state: String,
     /// For repeated steps: which instance this is and how many remain together.
     #[serde(default)] pub instance: Option<(i64, i64)>,
     #[serde(default)] pub message: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub correlation: String,
     #[serde(default)] pub item: serde_json::Value,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -61,7 +62,7 @@ impl<'a> Engine<'a> {
         for n in self.model.nodes.iter().filter(|n| n.kind == "core.0") { self.push(&mut s, n.id, -1); }
         s
     }
-    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, state: "ready".into(), instance: None, message: String::new(), item: serde_json::Value::Null }) }
+    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, state: "ready".into(), instance: None, correlation: String::new(), message: String::new(), item: serde_json::Value::Null }) }
     fn node(&self, id: i64) -> R<&'a Node> { self.model.nodes.iter().find(|n| n.id == id).ok_or_else(|| ExprError::new("The flow leads to a step that doesn't exist")) }
 
     pub fn env(&self, pvs: &Fields, t: Option<&Token>) -> Env {
@@ -155,6 +156,16 @@ impl<'a> Engine<'a> {
                 return self.leave(s, pvs, n);
             }
             "core.3" | "core.4" => { s.tokens.retain(|x| x.id != t.id); let r = self.choose(s, pvs, n, &ctx, n.kind == "core.4"); if r.is_err() { s.tokens.push(t.clone()) } return r }
+            "papillon.receive-message" => {
+                let inputs = self.inputs(&ctx, n, &self.env(pvs, Some(t)))?;
+                let key = inputs.get("Correlation").map(Value::to_text).unwrap_or_default();
+                if key.trim().is_empty() || key.len() > 512 { return Err(ExprError::new("A message needs a correlation value of 1 to 512 bytes")) }
+                if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) {
+                    x.state = "message".into();
+                    x.correlation = key;
+                }
+                return Ok(false)
+            }
             "core.7" => {
                 let env = self.env(pvs, Some(t));
                 for c in &n.conditions { if self.eval(&ctx, c, &env)?.truthy() { return self.finish(s, pvs, t, Fields::new()) } }

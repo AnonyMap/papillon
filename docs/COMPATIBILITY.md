@@ -46,7 +46,7 @@ The XML is the source of truth. Papillon stores each file as it arrived, and an 
 
 Plug-in functions that run: `regexmatch`, `regexfirstmatch`, `regexallmatches` and `regexreplaceall` from the Regular Expression Functions plug-in. Patterns use Java's syntax, including lookahead and back-references. A pattern that backtracks too much stops with an error. Flags are `i`, `m`, `s` and `x`, or `true` to ignore case. These were written from how applications call them, not checked against the plug-in.
 
-Process steps that run: start, end, AND/OR/XOR gateways, timers, script task, user input task, subprocess, start process, send email, create group, add and remove group members, create user, deactivate user, change user type, create folder, move document, delete document, delete folder, call integration, write and delete records, write to and delete from a data store. Group and user steps need the process to be moved on by an administrator, and refuse to deactivate or change whoever runs them.
+Process steps that run: start, end, AND/OR/XOR gateways, timers, script task, user input task, subprocess, start process, receive and send message, send email, create group, add and remove group members, create user, deactivate user, change user type, create folder, move document, delete document, delete folder, call integration, write and delete records, write to and delete from a data store. Group and user steps need the process to be moved on by an administrator, and refuse to deactivate or change whoever runs them.
 
 **Remove group members** removes direct users or nested groups from one group. Members of a nested group stay in that group. Membership rules still apply. The process must be saved and run by an administrator. The step uses Papillon’s own ID `papillon.remove-group-members` and the `UsersAndGroups` and `Group` inputs seen in Add Members to Group exports. We have no export of the removal step to check its Appian ID or input names.
 
@@ -182,3 +182,17 @@ supports inline images and combined text styles. Image fields accept web
 and document images, including linked images and circular avatars. Visitors
 still need permission to read a document. Use a public web image for an
 anonymous portal.
+
+### Message events
+
+In the modeler, add **Receive message**, set Correlation to an expression such as `pv!ticket`, and map `ac!Body` to a process variable. **Send message** takes the receiving process model UUID, Correlation and Body. A POST Web API can use the same service.
+
+```
+a!sendMessage(
+  processModel: cons!RECEIVER, correlation: http!request.queryParameters.ticket,
+  body: http!request.body,
+  onSuccess: a!httpResponse(statusCode: 200, body: tostring(fv!matched))
+)
+```
+
+This follows [Appian's active listener behavior](https://docs.appian.com/suite/help/25.1/Java_Messaging_Service.html). Only already waiting events in active processes match. Each listener takes one message. The key is compared as exact text (1–512 bytes) and evaluated when the wait begins. The sender needs model access and can address processes they started. Administrators can address all initiators. Up to 1,000 matching listeners get jobs in the sender's transaction. The body is limited to 64 KiB of stored JSON. The result (`ac!Matched` or `fv!matched`) counts jobs queued. Delivery runs as the recipient process initiator and skips ended or paused processes. These intermediate events use Papillon step IDs. Message start events and arbitrary Appian message filters are outside this subset.

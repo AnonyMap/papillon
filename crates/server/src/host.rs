@@ -425,6 +425,7 @@ impl Host for PHost<'_> {
             "deleterecords" => { self.delete(arg(a, "records"))?; one("recordsDeleted", arg(a, "records").clone()) }
             "writetodatastoreentity" => { let t = self.entity(arg(a, "dataStoreEntity"))?; one("storedValues", Value::list(self.store_rows(&t, arg(a, "valueToStore"))?)) }
             "deletefromdatastoreentities" => { for d in arg(a, "dataToDelete").items() { let t = self.entity(d.field("entity").unwrap_or(&Value::Null))?; records::delete(&mut **self.c.borrow_mut(), &t, d.field("data").unwrap_or(&Value::Null), &self.user.username)?; } Value::Null }
+            "sendmessage" => one("matched", Value::Int(self.send_message(a)?)),
             "startprocess" => {
                 let o = self.reg.get(&arg(a, "processModel").to_text()).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new("Choose a process model to start"))?;
                 if self.can(&o) < Level::Viewer { return err(format!("You don't have permission to start {}", o.name)) }
@@ -544,6 +545,12 @@ impl PHost<'_> {
     }
     /// Runs the process model standing in for a plug-in step. It gets the step's inputs by name, must finish
     /// without waiting, and its variables become the step's results.
+    fn send_message(&self, args: &Fields) -> R<i64> {
+        let model = self.reg.get(&arg(args, "processModel").to_text())
+            .filter(|o| o.kind == "processModel" && self.can(o) >= Level::Viewer)
+            .ok_or_else(|| ExprError::new("Choose a process model you can access"))?;
+        crate::proc::send_message(self, &model.uuid, &arg(args, "correlation").to_text(), arg(args, "body")).map_err(x)
+    }
     fn plugin_step(&self, kind: &str, a: &Fields) -> R<Fields> {
         let none = || err(format!("The “{}” step isn't supported yet ({kind})", papillon_process::model::kind_label(kind)));
         let Some(id) = self.c.borrow_mut().query_opt("select target from pp_plugin where name=$1 and kind='step'", &[&kind]).map_err(records::db)?.map(|r| r.get::<_, String>(0)) else { return none() };
@@ -649,6 +656,7 @@ impl ProcHost for PHost<'_> {
                 f(vec![("CommentId", Value::text(c.to_string()))])
             }
             "internal.19" => { self.admin_only("add people to groups")?; self.group_edit(arg(a, "Group"), arg(a, "UsersAndGroups"), false)?; f(vec![]) }
+            "papillon.send-message" => f(vec![("Matched", Value::Int(self.send_message(a)?))]),
             "papillon.remove-group-members" => { self.admin_only("remove people from groups")?; self.group_edit(arg(a, "Group"), arg(a, "UsersAndGroups"), true)?; f(vec![]) }
             "internal3.createGroup" => {
                 self.admin_only("create groups")?;

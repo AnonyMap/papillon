@@ -719,6 +719,30 @@ def main():
     def started(model_id, inputs):
         c, r = adm("POST", f"{S}objects/{model_id}/start", {"inputs": inputs}); assert c == 200, r
         return adm("GET", f"{S}process/{r['id']}")[1]
+    section("Message events")
+    receiver = model("MSG Wait", [("ticket","Text"), ("answer","Text")], [
+        step(0,"core.0","Start",[1]), step(1,"papillon.receive-message","Wait",[2],
+            params=[P_("Correlation","pv!ticket")], outputs=[{"target":"answer","expr":"ac!Body"}]), step(2,"core.1","End",[])])
+    sender = model("MSG Send", [("count","Integer")], [
+        step(0,"core.0","Start",[1]), step(1,"papillon.send-message","Send",[2],
+            params=[P_("ProcessModel",json.dumps(receiver)),P_("Correlation",'"A"'),P_("Body",'"from process"')],
+            outputs=[{"target":"count","expr":"ac!Matched"}]), step(2,"core.1","End",[])])
+    eq("no early delivery", started(sender,{})["variables"]["count"], 0)
+    def listen(ticket):
+        c, x = adm("POST", f"{S}objects/{receiver}/start", {"inputs":{"ticket":{"expr":json.dumps(ticket)}}})
+        assert c == 200, x
+        return lambda: adm("GET", f"{S}process/{x['id']}")[1]
+    first, other, last = listen("A"), listen("B"), listen("A")
+    eq("two matching listeners", started(sender,{})["variables"]["count"], 2)
+    check("broadcast to active matches", until(lambda: first()["status"] == last()["status"] == "completed"))
+    eq("message output", first()["variables"]["answer"], "from process")
+    eq("different correlation still waiting", other()["status"], "active")
+    expression = f'a!sendMessage(processModel: "{receiver}", correlation: "B", body: http!request.body, onSuccess: a!httpResponse(statusCode: 200, body: tostring(fv!matched)))'
+    c, x = adm("POST", S+"objects", {"kind":"webApi", "app":app, "name":"MSG_Reply", "url":"msg-reply", "method":"POST", "expression":expression})
+    assert c == 200, x
+    eq("Web API queues reply", adm.raw("POST","/suite/webapi/msg-reply",b"from API")[:2], (200,b"1"))
+    check("reply resumes the process", until(lambda: other()["variables"]["answer"] == "from API"))
+    eq("completed listeners do not receive again", adm.raw("POST","/suite/webapi/msg-reply",b"again")[:2], (200,b"0"))
     section("Upgrade running processes")
     flow = model("REV Waiting", [("result", "Text")], [step(0, "core.0", "Start", [1]),
         step(1, "internal.17", "Review revision", [2], assignees=[{"kind": "user", "value": "ben"}]), step(2, "core.1", "End", [])])

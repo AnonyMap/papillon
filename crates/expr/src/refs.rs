@@ -31,7 +31,7 @@ pub fn to_display(src: &str, names: &dyn Names) -> Result<String> {
     }
     Ok(out)
 }
-const NAMED: &[&str] = &["translationText", "forEach", "save", "toJson", "fromJson", "queryRecordType", "queryEntity", "queryRecordByIdentifier", "startProcess", "writeRecords", "deleteRecords", "writeToDataStoreEntity", "deleteFromDataStoreEntities", "isNullOrEmpty", "refreshVariable", "localVariables", "submitUploadedFiles", "map", "match", "defaultValue", "flatten", "update"];
+const NAMED: &[&str] = &["translationText", "forEach", "save", "toJson", "fromJson", "queryRecordType", "queryEntity", "queryRecordByIdentifier", "startProcess", "sendMessage", "writeRecords", "deleteRecords", "writeToDataStoreEntity", "deleteFromDataStoreEntities", "isNullOrEmpty", "refreshVariable", "localVariables", "submitUploadedFiles", "map", "match", "defaultValue", "flatten", "update"];
 
 /// Converts back to the stored form. `previous` is the old stored text: names it
 /// already used keep their exact stored spelling, including version suffixes.
