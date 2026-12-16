@@ -2,6 +2,7 @@
 all:
   vars:
     papillon_env: dev
+    papillon_address: "{{ ansible_host }}"
     papillon_url: https://dev.example.org
     papillon_managed_db: false
     haproxy_vip: ''

@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Static checks by default. Pass "containers" for the disposable systemd cluster.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+mkdir -p target
+work=$(mktemp -d "$root/target/ansible.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+export ANSIBLE_HOME="$work/home" ANSIBLE_LOCAL_TEMP="$work/tmp"
+# Homebrew runs ansible-lint in a different venv from the Ansible distribution.
+lib=$(ansible --version | sed -n 's|.*module location = \(.*\)/ansible$|\1|p')
+export ANSIBLE_COLLECTIONS_PATH="${ANSIBLE_COLLECTIONS_PATH:-$HOME/.ansible/collections:/usr/share/ansible/collections}:$lib"
+cd deploy/ansible
+ansible-lint --offline --profile production .
+if [[ ${1:-} == lint ]]; then exit; fi
+for play in *.yml; do
+    ansible-playbook --syntax-check -i inventories/prod.yml "$play"
+done
+if [[ ${1:-} != containers ]]; then exit; fi
+
+prefix="pp-${work##*.}"
+prefix=${prefix,,}
+hosts=()
+cleanup() {
+    for host in "${hosts[@]}"; do podman rm -f "$host" >/dev/null || true; done
+    podman network rm "$prefix" >/dev/null || true
+    rm -rf "$work"
+}
+podman network create "$prefix" >/dev/null
+trap cleanup EXIT
+podman build -q --target build -f "$root/deploy/Containerfile" -t localhost/papillon-ansible-build "$root"
+podman build -q -t localhost/papillon-ansible-host -f - "$work" <<'IMAGE'
+FROM docker.io/library/debian:trixie
+RUN apt-get update && apt-get install -y systemd systemd-sysv python3 python3-apt sudo acl ca-certificates
+CMD ["/sbin/init"]
+IMAGE
+podman create --name "$prefix-build" localhost/papillon-ansible-build /bin/true >/dev/null
+hosts+=("$prefix-build")
+podman cp "$prefix-build:/src/target/release/papillon" "$work/papillon"
+cat > "$work/hosts.yml" <<YAML
+---
+all:
+  vars:
+    ansible_connection: containers.podman.podman
+    ansible_user: root
+    ansible_python_interpreter: /usr/bin/python3
+    ansible_podman_mount_detection: false
+    papillon_binary: $work/papillon
+    papillon_url: http://localhost:8080
+  hosts:
+YAML
+for node in db1 web1 web2 worker1 lb1; do
+    name="$prefix-$node"
+    ports=()
+    if [[ $node == lb1 ]]; then ports=(-p 127.0.0.1::8080); fi
+    podman run -d --systemd=always --network "$prefix" --name "$name" "${ports[@]}" localhost/papillon-ansible-host >/dev/null
+    hosts+=("$name")
+    ip=$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")
+    [[ -n $ip ]]
+    printf '    %s:\n      ansible_host: %s\n      papillon_address: %s\n' "$node" "$name" "$ip" >> "$work/hosts.yml"
+done
+openssl rand -hex 24 > "$work/pass"
+for key in secret_key db_password admin_password; do
+    printf 'vault_%s: "%s"\n' "$key" "$(openssl rand -hex 32)"
+done | ansible-vault encrypt --vault-password-file "$work/pass" --output "$work/vault" -
+play=(ansible-playbook -i inventories/dev.yml -i "$work/hosts.yml" --vault-password-file "$work/pass" -e "@$work/vault")
+"${play[@]}" site.yml
+"${play[@]}" backup.yml -e backup_id=smoke
+invocation() { podman exec "$prefix-$1" systemctl show papillon -p InvocationID --value; }
+declare -A before
+for node in web1 web2 worker1; do before[$node]=$(invocation "$node"); done
+# A byte after the ELF image forces a real binary replacement with the same schema.
+printf '\0' >> "$work/papillon"
+url="http://$(podman port "$prefix-lb1" 8080/tcp)/health/ready"
+python3 "$root/tests/ansible_traffic.py" "$url" "${play[@]}" upgrade.yml
+for node in web1 web2 worker1; do
+    after=$(invocation "$node")
+    [[ -n ${before[$node]} && -n $after && $after != "${before[$node]}" ]]
+done
+# With the spare down, the upgrade must refuse to withdraw the last live node.
+podman exec "$prefix-web2" systemctl stop papillon
+sleep 6
+last=$(invocation web1)
+printf '\0' >> "$work/papillon"
+if "${play[@]}" upgrade.yml --limit web1 > "$work/refusal.log" 2>&1; then
+    echo "Upgrade unexpectedly accepted a single healthy backend" >&2
+    exit 1
+fi
+grep -F 'without another healthy server' "$work/refusal.log" || { cat "$work/refusal.log"; exit 1; }
+[[ $(invocation web1) == "$last" ]]
+[[ $(curl --silent --show-error -o /dev/null -w '%{http_code}' "$url") == 200 ]]

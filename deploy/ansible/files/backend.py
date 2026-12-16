@@ -22,8 +22,14 @@ def servers():
     return {r["svname"]: r for r in rows if r["pxname"] == "papillon" and r["type"] == "2"}
 
 
-def healthy(row):
-    return row["status"] == "UP" and row["check_status"] == "L7OK" and row["check_code"] == "200"
+def healthy(row, status="UP"):
+    return row["status"] == status and row["check_status"] == "L7OK" and row["check_code"] == "200"
+
+
+def change(node, action):
+    reply = request(f"set server papillon/{node} {action}")
+    if reply:
+        sys.exit(reply)
 
 
 def transition(node, state):
@@ -32,16 +38,22 @@ def transition(node, state):
         sys.exit(f"Missing backend {node}")
     if state == "maint" and not any(healthy(r) for n, r in rows.items() if n != node):
         sys.exit(f"Cannot take {node} offline without another healthy server")
-    reply = request(f"set server papillon/{node} state {state}")
-    if reply:
-        sys.exit(reply)
+    if state == "maint":
+        change(node, "state maint")
+    else:
+        # Maintenance suspends checks. Require a new check while traffic stays off.
+        change(node, "state drain")
+        change(node, "health down")
     for _ in range(90):
         row = servers()[node]
         if state == "maint":
             if row["status"] == "MAINT" and int(row["scur"]) == int(row["qcur"]) == 0:
                 return
-        elif healthy(row):
-            return
+        elif healthy(row, "DRAIN"):
+            change(node, "state ready")
+            if healthy(servers()[node]):
+                return
+            sys.exit(f"{node} was not healthy after rejoining")
         time.sleep(1)
     sys.exit(f"{node} failed to reach {state}, status {row['status']}")
 

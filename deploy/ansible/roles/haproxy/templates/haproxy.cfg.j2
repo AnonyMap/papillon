@@ -27,5 +27,5 @@ backend papillon
   http-check expect status 200
   default-server check inter 2s fall 2 rise 1
 {% for node in groups.web %}
-  server {{ node }} {{ hostvars[node].ansible_host }}:8080
+  server {{ node }} {{ hostvars[node].papillon_address }}:8080
 {% endfor %}

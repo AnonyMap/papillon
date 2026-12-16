@@ -14,6 +14,11 @@ if [ "${1:-}" = site ]; then
   python3 tools/serve_site.py target/pages /papillon "${PORT:-18095}" & trap "kill $!" EXIT
   $E run --rm --network host --security-opt label=disable -v "$PWD/tests:/t:ro" -v "$PWD/target/screenshots:/out" localhost/papillon-browser-test python3 /t/site.py "http://127.0.0.1:${PORT:-18095}/papillon" /out; exit
 fi
+if command -v ansible-playbook >/dev/null && command -v ansible-lint >/dev/null; then
+  echo "== Ansible production lint"; tests/ansible.sh lint
+else
+  echo "Skipping Ansible lint (needs ansible-playbook and ansible-lint)"
+fi
 echo "== Rust tests"; cargo test --workspace --quiet
 echo "== Expression editing"; node --test tests/ | grep -E "^. (pass|fail) "
 echo "== End to end"; cargo build --quiet; python3 tests/e2e.py
