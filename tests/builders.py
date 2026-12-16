@@ -33,6 +33,21 @@ def membership(g, url):
     expect(group).to_contain_text("ben")
 
 
+def event_history(g, url):
+    g.goto(url + "/suite/")
+    expect(g.get_by_role("heading", name="Home")).to_be_visible()
+    ui = preview(g, """{a!eventHistoryList(label: "Request activity", recordType: 'recordType!EQ Request', identifier: 1),
+       a!buttonWidget(label: "Reopen", saveInto: a!writeRecords(records: 'recordType!EQ Request'(id: 1, status: "Reopened")))}""")
+    expect(ui.get_by_text("No events yet.")).to_be_visible()
+    ui.get_by_role("button", name="Reopen").click()
+    events = ui.locator(".event-history")
+    expect(events).to_contain_text("Request changed by admin")
+    expect(events).to_contain_text("Approved → Reopened")
+    rt = g.evaluate("fetch('/suite/api/studio/objects').then(r => r.json()).then(l => l.find(o => o.name === 'EQ Request').uuid)")
+    g.goto(f"{url}/suite/records/{rt}/1")
+    expect(g.locator(".event-history")).to_contain_text("Approved → Reopened")
+
+
 def charts(g, url):
     g.goto(url + "/suite/admin/users")
     change = g.get_by_role("row").filter(has_text="ana").get_by_role("button", name="Change", exact=True)

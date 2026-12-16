@@ -123,6 +123,7 @@ rand|Numbers|count|Random numbers from 0 to 1
 a!map|Data|name: value|Makes a map of named values
 a!keys|Data|map|The names in a map
 a!queryRecordType|Data|recordType, fields, filters, pagingInfo, fetchTotalCount, relatedRecordData|Reads records. The rows are in .data
+a!eventHistoryList|Interface|recordType, identifier, label, labelPosition, instructions, showWhen|Shows up to 100 events for a readable record, most recent first
 a!recordData|Data|recordType, filters, relatedRecordData|Records for a grid or chart
 a!queryFilter|Data|field, operator, value, applyWhen|One condition, such as field = value
 a!queryLogicalExpression|Data|operator, filters, logicalExpressions, ignoreFiltersWithEmptyValues|Combines conditions with AND or OR

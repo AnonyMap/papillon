@@ -304,10 +304,32 @@ pub fn nav(h: &PHost, list: &J) -> Vec<J> {
     out
 }
 
+// Resolve history at display time. A component kept in screen state must never cache an
+// earlier viewer's history or bypass a later change to the record's access rules.
+fn event_list(h: &PHost, fields: &Fields) -> J {
+    let mut out = J::Object(fields.iter()
+        .filter(|(k, _)| matches!(k.as_str(), "#t" | "#id" | "#span" | "label" | "labelPosition" | "instructions" | "marginAbove" | "marginBelow"))
+        .map(|(k, v)| (k.clone(), view(h, v))).collect());
+    out["events"] = json!([]);
+    let Some(rt) = fields.get("recordType") else { return out };
+    let Some(id) = fields.get("identifier").or_else(|| fields.get("recordIdentifier")).filter(|v| !v.is_empty()) else { return out };
+    let Ok(table) = h.record_table(rt) else { return out };
+    let events = h.step(|| {
+        let guards = h.guards()?;
+        table.history(&mut **h.c.borrow_mut(), id, &h.reg, &guards)
+    });
+    match events {
+        Ok(events) if events.is_array() => out["events"] = events,
+        Err(_) => out["unavailable"] = json!(true),
+        _ => {}
+    }
+    out
+}
 /// Turns an evaluated interface into JSON for the browser. Code never leaves the server.
 fn view(h: &PHost, v: &Value) -> J {
     match v {
         Value::List(l) => J::Array(l.iter().map(|x| view(h, x)).collect()),
+        Value::Map(m) if matches!(m.get("#t"), Some(Value::Text(k)) if matches!(&**k, "eventHistoryList" | "eventHistoryListField")) => event_list(h, m),
         Value::Map(m) | Value::Typed(_, m) => J::Object(m.iter().filter(|(k, _)| *k != "#scope" && *k != "#choices").map(|(k, v)| (k.clone(), if let Value::Func(_) = v { json!(true) } else { view(h, v) })).collect()),
         Value::Obj(o) => {
             let label = match o.kind.as_str() {

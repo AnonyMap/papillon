@@ -22,6 +22,7 @@ export function eventHistory(events) {
     h('strong', {}, e.label || e.operation), ' by ', e.actor, h('span', { class: 'muted' }, ' · ' + e.at + ' GMT'),
     e.changes?.length ? h('ul', {}, e.changes.map(c => h('li', {}, h('strong', {}, c.label), ' ', value(c.old), ' → ', value(c.new)))) : null)));
 }
+const historyList = (v, cx) => wrap(v, cx, v.unavailable ? h('p', { class: 'muted' }, 'History unavailable.') : eventHistory(v.events));
 const same = (a, b) => JSON.stringify(plain(a)) === JSON.stringify(plain(b));
 const NAMED = { WHITE: '#ffffff', BLACK: '#000000', TRANSPARENT: 'transparent', ACCENT: 'var(--accent)', POSITIVE: 'var(--good)', NEGATIVE: 'var(--bad)', SECONDARY: 'var(--muted)', STANDARD: 'var(--ink)', WARN: 'var(--warn)', INFO: 'var(--info)', SUCCESS: 'var(--good)', ERROR: 'var(--bad)' };
 const color = c => typeof c === 'string' ? NAMED[c.toUpperCase()] || (/^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(c) ? c : null) : null;
@@ -501,6 +502,7 @@ const C = {
   videoField: (v, cx) => wrap(v, cx, h('div', { class: 'imgs', style: { justifyContent: align(v.align) } }, visibleItems(v.videos || v.video).map(x => video(x, v.size)))),
   richTextIcon: (v, cx) => rich(v, cx)[0],
   richTextImage: (v, cx) => rich(v, cx)[0], documentImage: picture, webImage: picture, userImage: picture,
+  eventHistoryList: historyList, eventHistoryListField: historyList,
   timeDisplayField: (v, cx) => readonly(v, cx, text(v.value)), gridField: grid, gridLayout, recordActionField: actions, recordActionItem: (a, cx) => actions({ actions: [a] }, cx),
   validationMessage: v => h('p', { class: 'error' }, text(v.message)),
 };

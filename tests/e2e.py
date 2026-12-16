@@ -1032,6 +1032,18 @@ def main():
     eq("only changed fields show old and new values", [(x["field"], x["old"], x["new"]) for x in history()[0]["changes"]], [("status", "New", "Assigned")])
     check("history records who and when", all(e["at"] and e["actor"] == "admin" for e in history()))
 
+    def events_screen(client, key):
+        return Screen(client, kind="preview", expression=f"""a!eventHistoryList(label: "Changes",
+            recordType: 'recordType!EQ Request', identifier: {key})""")
+    eq("an interface shows the same history", events_screen(adm, event_id).ui["events"], history())
+    eq("a missing record has no events", events_screen(adm, -123).ui["events"], [])
+    open_list = events_screen(dee, event_id)
+    eq("a designer can read the open record", open_list.ui["events"], history())
+    portal_history = f"""a!eventHistoryListField(recordType: 'recordType!EQ Request', recordIdentifier: {event_id})"""
+    version = adm("GET", S + "objects/" + face)[1]["version"]
+    assert adm("PUT", S + "objects/" + face, {"version": version, "change": {"expression": portal_history}})[0] == 200
+    def visitor_list(): return anon("POST", PA + "/screen", {"page": "welcome"})[1]["ui"]["events"]
+
     section("Record-level security")
     o = adm("GET", S + "objects/" + rt)[1]
     cheap = "a!queryFilter(field: 'recordType!EQ Request.fields.cost', operator: \"<\", value: 1000)"
@@ -1040,6 +1052,13 @@ def main():
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": rules}}); check("an administrator sets rules", c == 200, r)
     check("they're kept with the record type", "<?papillon-row-security" in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode())
     check("hidden records give no history", detail(ana).status != 200 and "history" not in detail(ana).r)
+    eq("a hidden row gives no interface events", events_screen(dee, event_id).ui["events"], [])
+    eq("a portal using an approver sees the same history", visitor_list(), history())
+    version = adm("GET", S + "objects/" + po)[1]["version"]
+    assert adm("PUT", S + "objects/" + po, {"version": version, "portal": {"serviceAccount": "ana"}})[0] == 200
+    eq("a visitor using a restricted account gets no history", visitor_list(), [])
+    code, refreshed = dee("POST", "/suite/api/event", {"screen": open_list.r["screen"], "refresh": True, "revision": 0}, node=b)
+    eq("the open list rechecks access after a rule change", (code, refreshed["ui"]["events"]), (200, []))
     eq("a reader sees history", detail(ben).r["record"]["history"], history())
     def seen(who):
         # With every user filter cleared, as the page's defaults narrow the list
