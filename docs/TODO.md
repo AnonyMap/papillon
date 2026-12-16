@@ -36,7 +36,6 @@ Order within a section is roughly by value.
 - [ ] Filtering on fields nested inside a data type in `a!queryEntity`
 - [ ] Stored procedures
 - [ ] Record events and change history
-- [ ] Document versions. A new upload replaces the file
 
 ## Expressions
 

@@ -30,6 +30,8 @@ Upload and signature fields accept only documents uploaded by the signed-in user
 
 Uploaded documents are readable by their uploader and administrators. A typed document reference also grants access through a readable record, a process the reader started, or inputs of an open task assigned to the reader. Package documents use object permissions instead.
 
+Designer lists file versions separately from object XML history. Uploading a file with the same extension keeps its ID and locks the document until the previous bytes are archived. Packages carry only the current file. Importing changed bytes creates a local version even when the XML matches. For standalone uploads only the uploader and administrators can use the versions API. Access through a record or process grants the current file only.
+
 ## A process
 
 Running processes are rows with tokens marking where they are. Advancing one takes a row lock, runs steps until everything is waiting, then commits. Each step has a savepoint, so a failing step undoes only its own work and the process stops there until someone retries it. Waiting for a time means adding a job for an engine node.

@@ -57,6 +57,19 @@ def studio(g, url, tag, shot, done, network=True):
     expect(dlg().get_by_label("New folder")).to_have_value(re.compile("Documents$")); dlg().get_by_label("File").set_input_files({"name": "notes.txt", "mimeType": "text/plain", "buffer": b"hello"})
     expect(dlg().get_by_label("Name", exact=True)).to_have_value("notes"); press("Create"); review()
     expect(g.get_by_text("notes created")).to_have_count(1); done("a document can be added before any folder exists, and the folder is made too")
+    if network:
+        with g.expect_popup() as popup:
+            g.get_by_role("link", name="notes", exact=True).click()
+        doc = popup.value
+        doc.get_by_label("New version").set_input_files({"name":"notes.txt", "mimeType":"text/plain", "buffer":b"revised"})
+        button("Upload new version", doc).click()
+        expect(doc.get_by_text("Download version 2")).to_be_visible()
+        doc.reload()
+        with doc.expect_download() as download:
+            doc.get_by_text("Download version 1").click()
+        assert download.value.path().read_bytes() == b"hello"
+        doc.close()
+        done("Designer preserves the original document across uploads and reload")
     g.get_by_role("link", name="Explore").click(); expect(g.locator(".xp-card").first).to_be_visible()  # Designer remembers the view for next time
 
     g.goto(url + "/suite/design"); g.get_by_role("link", name="Equipment Requests").click()

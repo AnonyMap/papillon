@@ -227,6 +227,8 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             }
             Ok(Resp::json(json!(ids)))
         }
+        ("GET" | "POST", ["documents", id, "versions"]) => tx(app, &u, |h| crate::documents::versions(h, id, r, None)),
+        ("GET", ["documents", id, "versions", n]) => tx(app, &u, |h| crate::documents::versions(h, id, r, Some(n))),
         ("GET", ["documents", id]) => tx(app, &u, |h| {
             if !can_download(h, id)? { return deny(403, "You don't have permission to open this document") }
             let Some(x) = h.c.borrow_mut().query_opt("select name,ext,bytes from pp_document where id=$1", &[id])? else { return deny(404, "This document doesn't exist") };

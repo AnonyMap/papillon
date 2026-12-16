@@ -211,6 +211,16 @@ def main():
     refs = json.dumps({"attachments": [{"$obj": "document", "id": files[0]["id"]}]})
     assert sql(f"insert into pp_process(model,model_version,name,status,pvs,state,initiator) values ('upload-test',1,'Upload','completed','{refs}','{{}}','ben')")
     eq("process initiator can download nested attachment", ben.raw("GET", url)[0], 200)
+    def version(client, path, filename, data, expected=1):
+        body = f'--up\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n\r\n'.encode() + data + b"\r\n--up--\r\n"
+        return client("POST", path + "/versions?version=" + str(expected), body, content_type="multipart/form-data; boundary=up")
+    eq("a record viewer cannot replace an attachment", version(zed, url, "note.txt", b"oops")[0], 403)
+    eq("upload a second version with the same ID", version(ana, url, "new.txt", b"second"), (200, {"id": files[0]["id"], "version": 2}))
+    eq("stale upload is refused", version(ana, url, "new.txt", b"stale")[0], 409)
+    eq("a record sees the current version", zed.raw("GET", url)[1], b"second")
+    eq("history stays private", zed.raw("GET", url+"/versions/1")[0], 403)
+    eq("both versions are downloadable across nodes", [ana.raw("GET", url+"/versions/"+str(i), node=b)[1] for i in [1,2]], [b"hello", b"second"])
+    eq("missing version", ana.raw("GET", url+"/versions/3")[0], 404)
     groups = {g["name"]: g["uuid"] for g in adm("GET", "/suite/api/admin/groups")[1]}
     for g, u in [("EQ Users", "ana"), ("EQ Approvers", "ben")]: eq(f"{u} joins {g}", adm("POST", f"/suite/api/admin/groups/{groups[g]}/members", {"id": u})[0], 200)
     eq("a session works on both nodes", ana("GET", "/suite/api/home", node=b)[0], 200)
@@ -373,6 +383,16 @@ def main():
     c, r = adm("POST", S + "packages", {"app": ws, "name": "Change 1", "ticket": "https://tickets.example/1", "uuids": [wsite]}); check("a package is created", c == 200, r); pk = r.get("id"); eq("a second with its name is refused", adm("POST", S + "packages", {"app": ws, "name": "change 1"})[0], 400); eq("and so is a ticket that isn't a web address", adm("PUT", f"{S}packages/{pk}", {"ticket": "javascript:1"})[0], 400)
     c, r = adm("GET", f"{S}packages/{pk}/missing"); check("it lists what the site needs", c == 200 and form in [x["uuid"] for x in r] and logo in [x["uuid"] for x in r], r); eq("which can be added", adm("POST", f"{S}packages/{pk}/objects", {"uuids": [logo]})[0], 200)
     for m, path in (("GET", "missing"), ("GET", "export"), ("POST", "objects")): check(f"other designers can't reach a package's {path}", dee(m, f"{S}packages/{pk}/{path}", {"uuids": [form]} if m == "POST" else None)[0] in (403, 404))
+    logo_url = "/suite/api/documents/"+logo
+    old_zip = adm.raw("GET", S+"export/"+logo)[1]
+    eq("another designer cannot change this file", version(dee, logo_url, "x.png", b"no")[0], 403)
+    eq("replace the file in Designer", version(adm, logo_url, "logo.png", b"updated")[0], 200)
+    eq("package contains newest bytes", zipfile.ZipFile(io.BytesIO(adm.raw("GET", S+"export/"+logo)[1])).read(f"content/{logo}/file.png"), b"updated")
+    c, deploy_doc = dev.form(DEP+"/deployments", meta, [("p.zip", old_zip)])
+    assert c == 200, deploy_doc
+    wait_for(dev, "deployments", deploy_doc["uuid"])
+    eq("reimporting changed bytes with identical XML creates version 3", [x["version"] for x in adm("GET", logo_url+"/versions")[1]], [3,2,1])
+    eq("the imported file is current", adm.raw("GET", logo_url)[1], b"\x89PNG data")
     c, z, _ = adm.raw("GET", f"{S}packages/{pk}/export"); names = zipfile.ZipFile(io.BytesIO(z)).namelist() if c == 200 else []; check("the export has exactly its objects", any(wsite in n for n in names) and any("logo" in n.lower() or logo in n for n in names) and not any(form in n for n in names), names)
     c, r = adm.form("/suite/deployment-management/v2/deployments", {"name": "Again", "packageFileName": "p.zip"}, [("p.zip", z)]) if c == 200 else (0, None); check("and can be imported", c == 200 and until(lambda: adm("GET", S + "deployment/" + r["uuid"])[1].get("log")), r)
     eq("deleting the package", adm("DELETE", f"{S}packages/{pk}")[0], 200); eq("leaves its objects", adm("GET", f"{S}objects/{wsite}")[0], 200)
