@@ -1,0 +1,86 @@
+---
+- name: Configure private log forwarder
+  when: papillon_siem_enabled | bool
+  block:
+    - name: Validate collector DNS name and port
+      ansible.builtin.assert:
+        that:
+          - papillon_siem_host is match('^[a-zA-Z0-9][a-zA-Z0-9.-]*$')
+          - papillon_siem_port | default(6514) | int > 0
+          - papillon_siem_port | default(6514) | int <= 65535
+
+    - name: Install rsyslog with GnuTLS
+      ansible.builtin.package:
+        name: [rsyslog, rsyslog-gnutls]
+        state: present
+      when: not (papillon_offline | default(false) | bool)
+
+    - name: Install collector CA bundle
+      ansible.builtin.copy:
+        src: "{{ papillon_siem_ca }}"
+        dest: /etc/papillon/siem-ca.pem
+        mode: "0644"
+      notify: Restart Papillon forwarder
+
+    - name: Prepare private queue and cursor storage
+      ansible.builtin.file:
+        path: /var/lib/papillon-siem
+        state: directory
+        owner: papillon
+        mode: "0700"
+
+    - name: Validate and install standalone rsyslog configuration
+      ansible.builtin.template:
+        src: siem.conf.j2
+        dest: /etc/papillon/siem.conf
+        mode: "0644"
+        validate: /usr/sbin/rsyslogd -N1 -f %s
+      notify: Restart Papillon forwarder
+
+    - name: Install dedicated forwarding unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/papillon-siem.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Forward Papillon audit and journal to SIEM
+          After=network.target
+          [Service]
+          User=papillon
+          SupplementaryGroups=systemd-journal
+          UMask=0077
+          ExecStart=/usr/sbin/rsyslogd -n -iNONE -f /etc/papillon/siem.conf
+          Restart=on-failure
+          NoNewPrivileges=yes
+          ProtectSystem=strict
+          ProtectHome=yes
+          PrivateTmp=yes
+          ReadWritePaths=/var/lib/papillon-siem
+          InaccessiblePaths=/etc/papillon/key /etc/papillon/admin /etc/papillon/db
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart Papillon forwarder
+
+    - name: Apply forwarding changes
+      ansible.builtin.meta: flush_handlers
+
+    - name: Enable forwarding
+      ansible.builtin.systemd_service:
+        name: papillon-siem
+        enabled: true
+        state: started
+
+- name: Retire managed forwarder
+  when: not (papillon_siem_enabled | bool)
+  block:
+    - name: Look for managed unit
+      ansible.builtin.stat:
+        path: /etc/systemd/system/papillon-siem.service
+      register: papillon_forwarder
+
+    - name: Stop forwarding and retain queued events
+      ansible.builtin.systemd_service:
+        name: papillon-siem
+        enabled: false
+        state: stopped
+      when: papillon_forwarder.stat.exists

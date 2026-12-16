@@ -16,6 +16,11 @@
     cache_valid_time: 3600
   when: not papillon_el and not (papillon_offline | default(false) | bool)
 
+- name: Require a single monitoring source address
+  ansible.builtin.assert:
+    that: papillon_prometheus_source is match('^[0-9]{1,3}([.][0-9]{1,3}){3}$')
+  when: papillon_prometheus_source | default('') | length > 0
+
 - name: Install validated proxy configuration
   ansible.builtin.template:
     src: haproxy.cfg.j2

@@ -60,6 +60,7 @@
   become: true
   become_user: postgres
   when: "'primary' in group_names"
+  environment: "{{ {'PGOPTIONS': '-c password_encryption=scram-sha-256'} if papillon_stig | default(false) | bool else {} }}"
   block:
     - name: Provision database owner
       community.postgresql.postgresql_user:

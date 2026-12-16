@@ -30,11 +30,14 @@
   when: not (papillon_container_test | default(false) | bool)
   ansible.posix.firewalld:
     zone: "{{ papillon_firewall_zone | default('public') }}"
-    rich_rule: 'rule family="ipv4" source address="{{ item }}" port port="{{ 5432 if el_component == "postgres" else 8080 }}" protocol="tcp" accept'
+    rich_rule: 'rule family="ipv4" source address="{{ item }}" port port="{{ service_port }}" protocol="tcp" accept'
     permanent: true
     immediate: true
     state: enabled
   vars:
+    service_port: >-
+      {{ 5432 if el_component == 'postgres' else
+         (443 if el_component == 'haproxy' and papillon_stig | default(false) | bool else 8080) }}
     db_peers: "{{ groups.web + groups.engine + groups.get('primary', []) + groups.get('standby', []) }}"
     inbound:
       postgres: "{{ db_peers | difference([inventory_hostname]) | map('extract', hostvars, 'papillon_address') }}"

@@ -1,0 +1,109 @@
+---
+- name: Promote one application through the deployment API
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    promotion_source: "{{ {'test': 'dev', 'prod': 'test'}[promote_to] }}"
+    promotion_cli: "{{ papillon_cli | default('papillon') }}"
+    promotion_target_env:
+      PAPILLON_URL: "{{ vault_promotion[promote_to].url }}"
+      PAPILLON_API_KEY: "{{ vault_promotion[promote_to].key }}"
+  tasks:
+    - name: Require a known destination and explicit production approval
+      ansible.builtin.assert:
+        that:
+          - promote_to | default('') in ['test', 'prod']
+          - promote_to != 'prod' or confirm_prod | default('') == 'prod'
+          - application_uuid | default('') is match('^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$')
+          - not ansible_check_mode
+        fail_msg: Supply application_uuid and promote_to=test or prod. Production requires confirm_prod=prod.
+
+    - name: Validate distinct HTTPS endpoints and credentials
+      no_log: true
+      ansible.builtin.assert:
+        that:
+          - vault_promotion[item].url is match('^https://[A-Za-z0-9.-]+(:[0-9]+)?$')
+          - vault_promotion[item].key | length > 0
+          - vault_promotion[promotion_source].url | lower != vault_promotion[promote_to].url | lower
+      loop: ["{{ promotion_source }}", "{{ promote_to }}"]
+
+    - name: Create private comparison log
+      ansible.builtin.tempfile:
+        state: file
+        path: "{{ promotion_log_dir }}"
+        prefix: "{{ application_uuid }}-{{ promote_to }}-"
+        suffix: .log
+      register: promotion_log
+
+    - name: Report comparison location
+      ansible.builtin.debug:
+        msg: "{{ promotion_log.path }}"
+
+    - name: Isolate exported package
+      ansible.builtin.tempfile:
+        state: directory
+      register: promotion_work
+
+    - name: Transfer a single snapshot
+      vars:
+        promotion_zip: "{{ promotion_work.path }}/application.zip"
+      block:
+        - name: Export source application
+          ansible.builtin.command:
+            argv: ["{{ promotion_cli }}", deploy, export, "{{ application_uuid }}", --out, "{{ promotion_zip }}"]
+            expand_argument_vars: false
+          environment:
+            PAPILLON_URL: "{{ vault_promotion[promotion_source].url }}"
+            PAPILLON_API_KEY: "{{ vault_promotion[promotion_source].key }}"
+          no_log: true
+          changed_when: false
+
+        - name: Compare exported snapshot to destination
+          ansible.builtin.command:
+            argv: ["{{ promotion_cli }}", deploy, compare, --package, "{{ promotion_zip }}"]
+            expand_argument_vars: false
+          environment: "{{ promotion_target_env }}"
+          register: promotion_comparison
+          no_log: true
+          changed_when: false
+          failed_when: false
+
+        - name: Preserve comparison including reported problems before import
+          ansible.builtin.copy:
+            dest: "{{ promotion_log.path }}"
+            mode: "0600"
+            content: |
+              {{ promotion_source }} -> {{ promote_to }} {{ application_uuid }}
+              compare rc={{ promotion_comparison.rc }}
+              {{ promotion_comparison.stdout }}
+              {{ promotion_comparison.stderr }}
+          no_log: true
+
+        - name: Stop on comparison failure or reported problems
+          ansible.builtin.assert:
+            that:
+              - promotion_comparison.rc == 0
+              - promotion_comparison.stderr | trim | length == 0
+            fail_msg: Review the saved comparison before retrying.
+
+        - name: Inspect snapshot for deployment errors
+          ansible.builtin.command:
+            argv: ["{{ promotion_cli }}", deploy, inspect, "{{ promotion_zip }}"]
+            expand_argument_vars: false
+          environment: "{{ promotion_target_env }}"
+          changed_when: false
+          no_log: true
+
+        - name: Import the compared snapshot
+          ansible.builtin.command:
+            argv: ["{{ promotion_cli }}", deploy, import, "{{ promotion_zip }}"]
+            expand_argument_vars: false
+          environment: "{{ promotion_target_env }}"
+          changed_when: true
+          no_log: true
+      always:
+        - name: Remove private snapshot
+          ansible.builtin.file:
+            path: "{{ promotion_work.path }}"
+            state: absent

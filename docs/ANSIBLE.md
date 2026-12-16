@@ -260,3 +260,133 @@ Run with `--read-only`, writable storage for UID and GID 10001 at
 and secret settings. Use Docker image format with Podman for HEALTHCHECK.
 This image still needs site review, scanning and approval before deployment
 in a restricted environment. It has no Iron Bank accreditation.
+
+## Hardened EL9 hosts
+
+Set `papillon_stig: true` in all.vars for site and upgrade runs (default
+false). This targets pre-hardened hosts. It does not certify compliance or
+change global policy. Before deployment:
+
+* Install EL9 in FIPS mode, keep the system SSH crypto policy and use a
+  compatible key such as RSA 3072 with RSA-SHA2 signatures. Test Ansible
+  SSH and sudo first. The roles require kernel FIPS, FIPS crypto policy
+  and `noexec` on the filesystem containing /tmp. Set login umask 077.
+  Use pipelining with the packaged Python interpreter and site-approved
+  Ansible staging directories. Papillon uses UMask=0077 and PrivateTmp.
+  SAML runs packaged xmlsec1 with temporary XML and key data. No script
+  or binary needs to execute from /tmp.
+* Enable auditd and fapolicyd on app nodes. Keep the file trust backend
+  enabled. Verify the release on the controller before deploying. Each
+  install refreshes the size and SHA-256 trust entry before restart.
+  Audit watches record writes and attribute changes under /etc/papillon
+  (including secrets), the service and overrides, and the binary.
+  Check with `auditctl -l` and `ausearch -k papillon_config`. With immutable
+  rules schedule a maintenance window for first install. Reboot after
+  staging the rules and rerun site before returning nodes to traffic.
+* Stage a root-only combined chain and private key at
+  /etc/haproxy/papillon.pem on each proxy. Configure the trusted edge
+  to verify this certificate over HTTPS on 443 instead of HTTP on 8080.
+  HAProxy uses the EL OpenSSL system cipher profile and TLS 1.2 or newer.
+  Only loopback retains HTTP for probes. Remove obsolete edge firewall
+  grants on migration. Keep the private backend network isolated.
+* Local PostgreSQL uses SCRAM-SHA-256 for host and replication logins
+  and the role explicitly selects SCRAM when provisioning passwords.
+  Require SCRAM separately on managed databases. SCRAM does not encrypt
+  database traffic. Verify the Papillon build and its crypto modules
+  separately from the host policy.
+
+Disabling the switch stops managing audit and trust entries. Retire these
+through site change control and coordinate the edge port change.
+
+## SIEM forwarding
+
+Add to inventory all.vars and run site or upgrade:
+
+```yaml
+papillon_siem_enabled: true
+papillon_siem_host: logs.example.org
+papillon_siem_port: 6514
+papillon_siem_ca: /secure/collector-ca.pem
+```
+
+Use a controller CA bundle and a collector certificate matching that DNS
+name. Accept RFC 5424 with octet framing over server-authenticated TLS.
+Preinstall rsyslog and rsyslog-gnutls offline. Permit outbound TCP and
+authorize the selected port, log reads and spool writes in site SELinux
+policy. Keep log.stdout enabled. The dedicated papillon-siem unit reads
+audit.csv as the service user (including the current file on first use)
+and has supplementary journal access. It forwards only papillon.service
+journal events from first start onward and tags CSV lines papillon-audit.
+It leaves the system rsyslog configuration alone.
+
+Verify a sign-in and a service log line at the collector. Check
+`journalctl -u papillon-siem` for TLS or permission errors. Test a wrong
+certificate and recovery before rollout. Monitor /var/lib/papillon-siem
+for backlog. The 256 MiB disk-assisted queue retries indefinitely but
+overflow, crashes and rotation during outages can lose or repeat events.
+Unset leaves the unit unmanaged. Explicit false stops and disables it,
+retaining state. Drain the queue before changing collectors.
+
+## Promote an application
+
+Run promote.yml on a trusted controller with the matching papillon CLI on
+PATH (or set papillon_cli to its absolute path). Use a separate encrypted
+vault for each route with only the two needed entries. Example structure
+for test to production:
+
+```yaml
+vault_promotion:
+  test: {url: https://test.example.org, key: SOURCE_KEY}
+  prod: {url: https://prod.example.org, key: TARGET_KEY}
+```
+
+Use origins without trailing slashes, unique environment credentials and
+a pre-existing private log directory. Protect the mapping and verify the
+target URL against inventory before approval. The vault mapping defines
+the environment, independent of VM inventory. Set PAPILLON_HTTPS_CA_FILE
+for private roots. From deploy/ansible:
+
+```sh
+ansible-playbook -i localhost, promote.yml --ask-vault-pass -e @promotion.vault.yml \
+  -e application_uuid=00000000-0000-0000-0000-000000000001 \
+  -e promotion_log_dir=/secure/comparisons -e promote_to=prod -e confirm_prod=prod
+```
+
+For dev to test use dev and test entries and only `-e promote_to=test`
+for the destination. Keep confirm_prod out of persistent variables.
+The play exports once, records compare output (including stderr) in a
+unique 0600 file, stops on comparison errors or diagnostics, inspects and
+imports that same ZIP, then removes the temporary directory. The log may
+contain sensitive object names. Check deployment history before retrying
+an interrupted import. Serialize jobs for a destination.
+
+## VM monitoring
+
+Run from deploy/ansible with your private inventory. The controller
+writes a standalone snippet, replacing the named output file.
+
+```sh
+ansible-playbook -i inventories/prod.yml monitoring.yml -e prometheus_output="$PWD/scrape.yml"
+promtool check config scrape.yml
+```
+
+Merge the entries under scrape_configs into Prometheus, validate the
+combined configuration and reload it. Regenerate after inventory changes.
+Each distinct web or engine node serves /metrics on private TCP 8080.
+Allow only trusted collectors through site firewalls alongside existing
+service peers. This port also serves application traffic. Use an isolated
+management network. Never scrape the VIP or expose metrics at the edge.
+
+For HAProxy stats set `papillon_prometheus_source: 10.42.3.50` in all.vars
+to the collector's actual source IPv4. Use HAProxy with PROMEX support
+(check `haproxy -vv`). Permit TCP 8405 only from that IP on each balancer
+and assign the port an allowed HTTP SELinux type on EL9. Run site.yml,
+then regenerate the snippet. Each balancer serves only /metrics on its
+private address at that port, restricted by source. Omit the variable to
+disable this listener and job. The administrative socket remains local.
+
+Check the Targets page for four application and two proxy targets in
+production with stats enabled. Alert on up == 0 and backend server
+availability. Sum rates of papillon_requests_total across nodes. Use max
+by environment and state for papillon_jobs because each node reports
+the same cluster totals.

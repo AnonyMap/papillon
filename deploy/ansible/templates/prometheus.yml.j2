@@ -1,0 +1,22 @@
+scrape_configs:
+  - job_name: papillon-{{ papillon_env }}
+    metrics_path: /metrics
+    static_configs:
+{% for node in (groups.web + groups.engine) | unique | sort %}
+      - targets: [{{ (hostvars[node].papillon_address ~ ':8080') | to_json }}]
+        labels:
+          environment: {{ papillon_env | to_json }}
+          node: {{ node | to_json }}
+          role: {{ (hostvars[node].group_names | intersect(['web', 'engine']) | sort | join('+')) | to_json }}
+{% endfor %}
+{% if papillon_prometheus_source | default('') %}
+  - job_name: haproxy-{{ papillon_env }}
+    metrics_path: /metrics
+    static_configs:
+{% for node in groups.balancers | sort %}
+      - targets: [{{ (hostvars[node].papillon_address ~ ':8405') | to_json }}]
+        labels:
+          environment: {{ papillon_env | to_json }}
+          node: {{ node | to_json }}
+{% endfor %}
+{% endif %}

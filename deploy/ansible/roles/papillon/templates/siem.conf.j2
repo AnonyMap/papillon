@@ -1,0 +1,16 @@
+global(workDirectory="/var/lib/papillon-siem"
+       DefaultNetstreamDriverCAFile="/etc/papillon/siem-ca.pem")
+module(load="imfile")
+module(load="imjournal" StateFile="journal.state" PersistStateInterval="100"
+       IgnorePreviousMessages="on")
+input(type="imfile" File="/var/lib/papillon/logs/audit.csv"
+      Tag="papillon-audit:" PersistStateInterval="1" Facility="local6" Severity="info")
+if ($inputname == "imfile" or
+    ($inputname == "imjournal" and $!_SYSTEMD_UNIT == "papillon.service")) then {
+    action(type="omfwd" Target="{{ papillon_siem_host }}" Port="{{ papillon_siem_port | default(6514) | int }}"
+           Protocol="tcp" TCP_Framing="octet-counted" Template="RSYSLOG_SyslogProtocol23Format"
+           StreamDriver="gtls" StreamDriverMode="1" StreamDriverAuthMode="x509/name"
+           StreamDriverPermittedPeers="{{ papillon_siem_host }}"
+           action.resumeRetryCount="-1" queue.type="LinkedList"
+           queue.filename="forward" queue.maxDiskSpace="256m" queue.saveOnShutdown="on")
+}

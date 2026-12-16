@@ -1,0 +1,33 @@
+---
+- name: Require EL9 and HTTPS
+  ansible.builtin.assert:
+    that:
+      - papillon_el
+      - papillon_url is match('^https://')
+
+- name: Check system crypto policy
+  ansible.builtin.command: update-crypto-policies --show
+  register: papillon_policy
+  changed_when: false
+  failed_when: papillon_policy.stdout.split(':')[0] != 'FIPS'
+
+- name: Require active kernel FIPS mode
+  ansible.builtin.command: cat /proc/sys/crypto/fips_enabled
+  register: papillon_fips
+  changed_when: false
+  failed_when: papillon_fips.stdout != '1'
+
+- name: Require non-executable temporary storage
+  ansible.builtin.command: findmnt -no OPTIONS -T /tmp
+  register: papillon_mount
+  changed_when: false
+  failed_when: "'noexec' not in papillon_mount.stdout.split(',')"
+
+- name: Read service status
+  ansible.builtin.service_facts:
+
+- name: Require active application controls
+  ansible.builtin.assert:
+    that: ansible_facts.services[item].state == 'running'
+  loop: [auditd.service, fapolicyd.service]
+  when: "'web' in group_names or 'engine' in group_names"
