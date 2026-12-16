@@ -1004,6 +1004,34 @@ def main():
     eq("people comment", ana2("POST", f"/suite/api/news/{e1['id']}/comments", {"message": "Thanks!"})[0], 200)
     pid_ = next(e["id"] for e in n["entries"] if e["message"] == "Only for Ben")
     eq("but not on what they can't see", ana2("POST", f"/suite/api/news/{pid_}/comments", {"message": "hi"})[0], 404)
+    rt_news = next(o["uuid"] for o in adm("GET", S + "objects")[1] if o["name"] == "EQ Request")
+    key_news = sql_one("select min(id) from appdata.eq_request")
+    post = dict(feed=fd, message="@BEN, @ben. @zed please check", tags=[dict(recordType=rt_news, identifier=key_news)])
+    eq("people cannot post to hidden feeds", zed("POST", "/suite/api/news", post)[0], 404)
+    eq("empty post rejected", ana2("POST", "/suite/api/news", dict(post, message="  "))[0], 400)
+    eq("unknown record rejected", adm("POST", "/suite/api/news", dict(post, tags=[dict(recordType=rt_news, identifier=-1)]))[0], 400)
+    c, posted = ana2("POST", "/suite/api/news", post)
+    check("people post about a record", c == 200, posted)
+    alerts = lambda who: who("GET", "/suite/api/home")[1]["mentions"]
+    eq("hidden feed sends no visible notification", alerts(zed), [])
+    eq("duplicate mentions notify once", len(alerts(ben)), 1)
+    tagged = "/suite/api/news?type=" + rt_news + "&id="
+    eq("tagged record has the post", [x["message"] for x in ben("GET", tagged + key_news)[1]["entries"]], [post["message"]])
+    eq("other records do not", ben("GET", tagged + "0")[1]["entries"], [])
+    tagger = model("EQ Tag", [], [step(0,"core.0","Start",[1]),
+        step(1,"appian.system.smart-services.post-custom-event-to-feed-5","Post",[2],params=[
+            P_("FeedId","cons!EQ_NEWS_FEED"), P_("Message",'"Process tag"'),
+            P_("RecordTags", f"a!toRecordIdentifier(identifier: {key_news}, recordType: 'recordType!EQ Request')")]),
+        step(2,"core.1","End",[])])
+    eq("a process tags a record", started(tagger, {})["status"], "completed")
+    eq("the process post joins the person’s post", [x["message"] for x in ben("GET", tagged + key_news)[1]["entries"]], ["Process tag",post["message"]])
+    if alerts(ben):
+        alert = alerts(ben)[0]
+        ben("POST", f"/suite/api/mentions/{alert['id']}/dismiss", {})
+        eq("dismissed across sessions", alerts(ben), [])
+        ben("POST", f"/suite/api/news/{alert['entry']}/comments", {"message":"mail@ben @ana!"})
+        eq("a comment notifies the author it mentions", len(alerts(ana2)), 1)
+        eq("email is not a mention", alerts(ben), [])
     eq("nor on a feed hidden from them", zed("POST", f"/suite/api/news/{e1['id']}/comments", {"message": "hi"})[0], 404)
     o = adm("GET", S + "objects/" + fd)[1]
     c, r = adm("PUT", S + "objects/" + fd, {"version": o["version"], "change": {"fields": {"showInCatalog": "false"}}}); check("a feed can be left out of the list", c == 200 and not any(f["uuid"] == fd for f in ben("GET", "/suite/api/news")[1]["feeds"]), r)
@@ -1265,6 +1293,11 @@ def main():
     code, refreshed = dee("POST", "/suite/api/event", {"screen": open_list.r["screen"], "refresh": True, "revision": 0}, node=b)
     eq("the open list rechecks access after a rule change", (code, refreshed["ui"]["events"]), (200, []))
     eq("a reader sees history", detail(ben).r["record"]["history"], history())
+    restricted = dict(feed=fd, message="Only readers @ana", tags=[dict(recordType=rt, identifier=event_id)])
+    _, thread = ben("POST", "/suite/api/news", restricted)
+    eq("a record rule also hides the tagged entry", ana("GET", tagged + str(event_id))[1]["entries"], [])
+    check("and the mention", not any(x["entry"] == thread["id"] for x in alerts(ana)))
+    eq("the hidden post cannot be commented on", ana("POST", f"/suite/api/news/{thread['id']}/comments", {"message":"hi"})[0], 404)
     def seen(who):
         # With every user filter cleared, as the page's defaults narrow the list
         x = Screen(who, kind="page", site="equipment", page="requests"); g = find(x.ui, lambda v: "filterChoices" in v)
@@ -1280,6 +1313,7 @@ def main():
     o = adm("GET", S + "objects/" + rt)[1]
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": []}}); check("rules are removed", c == 200 and "papillon-row-security" not in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode(), r)
     eq("and everyone sees every record again", seen(ana)["totalCount"], every_n)
+    eq("record news rechecks current rules", ana("GET", tagged + str(event_id))[1]["entries"][0]["id"], thread["id"])
 
     section("Record-level security through relationships")
     def made(name, table, fields):

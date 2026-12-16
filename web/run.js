@@ -20,6 +20,8 @@ const taskList = t => t.length ? h('div', { class: 'scroll' }, h('table', { clas
 async function home() {
   const d = await api('GET', 'home');
   shell('home', [h('div', { class: 'head' }, h('h1', {}, 'Home')),
+    d.mentions.map(m => h('div', { class: 'row block' }, link('/suite/news?entry=' + m.entry, 'You were mentioned in ' + m.feed),
+      btn('Dismiss', async ev => { await api('POST', 'mentions/' + m.id + '/dismiss', {}); ev.target.closest('.block').remove(); }, 'small'))),
     h('section', { class: 'block' }, h('h2', {}, `Your tasks${d.tasks.length ? ` (${d.tasks.length})` : ''}`), taskList(d.tasks)),
     d.reports.length > 0 && h('section', { class: 'block' }, h('h2', {}, 'Reports'), h('div', { class: 'apps' }, d.reports.map(s => { const a = link('/suite/reports/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; }))),
     h('section', { class: 'block' }, h('h2', {}, 'Apps'), d.sites.length ? h('div', { class: 'apps' }, d.sites.map(s => { const a = link('/suite/sites/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; })) : h('p', { class: 'muted' }, session.user.role === 'user' ? 'You don’t have access to any apps yet. Ask an administrator.' : 'No sites yet. Build or import an application in Designer.'))], 'Home', '', d.branding);
@@ -67,25 +69,44 @@ export async function portal() {
     live = runScreen(box, o, { event: b => call('POST', '/event', b), go: { portalPage }, done: () => toast('Done') });
   } catch (e) { oops(e.message); }
 }
-/** News: what processes post to feeds, newest first, with comments. */
-async function news() {
+async function news(record = null, panel = null) {
+  const query = new URLSearchParams(location.search), target = !record && query.get('entry');
+  const prompt = h('p', { class: 'muted', hidden: true }, 'Choose a feed to write a post.');
+  const message = h('textarea', { rows: 3, maxlength: 10000, placeholder: 'Write a post. Mention someone with @username', 'aria-label': 'New post' });
+  const send = h('button', { class: 'btn primary', type: 'submit' }, 'Post');
+  const composer = h('form', { class: 'block', hidden: true, onsubmit: async ev => {
+    ev.preventDefault();
+    if (!feed || !message.value.trim() || send.disabled) return;
+    send.disabled = true;
+    try {
+      await api('POST', 'news', { feed, message: message.value, tags: record ? [{ recordType: record.type, identifier: record.id }] : [] });
+      message.value = '';
+      await load(true);
+    } catch (e) { toast(e.message, true); } finally { send.disabled = false; }
+  } }, message, send);
   const pickF = h('select', { 'aria-label': 'Feed' }), list = h('div', { class: 'news' }), more = h('div', {});
-  let feed = new URLSearchParams(location.search).get('feed') || '', last = null;
+  let feed = record ? '' : query.get('feed') || '', last = null, revision = 0;
   const entry = e => { const c = h('textarea', { rows: 1, placeholder: 'Write a comment', 'aria-label': 'Comment on this entry' });
     return h('article', { class: 'block entry' }, h('div', { class: 'row muted' }, h('strong', {}, e.author), h('span', {}, '·'), h('span', {}, e.feed), h('span', { class: 'grow' }), h('time', { datetime: e.at, title: new Date(e.at).toLocaleString() }, ago(e.at))),
       h('p', { class: 'msg' }, e.message),
+      e.tags.map(t => link('/suite/records/' + enc(t.recordType) + '/' + enc(t.identifier), 'Record ' + t.identifier)),
       e.comments.length > 0 && h('ul', { class: 'comments' }, e.comments.map(x => h('li', {}, h('strong', {}, x.author), ' ', x.message, ' ', h('span', { class: 'muted' }, ago(x.at))))),
       h('form', { class: 'row', onsubmit: async ev => { ev.preventDefault(); if (!c.value.trim()) return; try { await api('POST', `news/${e.id}/comments`, { message: c.value }); toast('Comment added'); await load(true); } catch (x) { toast(x.message, true); } } }, c, h('button', { type: 'submit', class: 'btn small' }, 'Comment'))); };
   const load = async (fresh) => {
     if (fresh) last = null;
-    const d = await api('GET', 'news?' + new URLSearchParams({ ...(feed && { feed }), ...(last && { before: last }) }));
+    const current = ++revision;
+    const d = await api('GET', 'news?' + new URLSearchParams({ ...record, ...(target && { entry: target }), ...(feed && { feed }), ...(last && { before: last }) }));
+    if (revision !== current) return;
+    prompt.hidden = !!feed || !d.feeds.length;
+    composer.hidden = !feed || !d.feeds.some(f => f.uuid === feed);
     if (!last) fill(pickF, h('option', { value: '' }, 'All feeds'), d.feeds.map(f => h('option', { value: f.uuid, selected: f.uuid === feed }, f.name)));
     const items = d.entries.map(entry);
-    if (fresh || !last) fill(list, items.length ? items : h('p', { class: 'muted' }, 'Nothing here yet. Processes post news to feeds as work happens.')); else list.append(...items);
-    last = d.entries.at(-1)?.id || last; fill(more, d.more && d.entries.length > 0 && btn('Show older', () => load(false), 'small'));
+    if (fresh || !last) fill(list, items.length ? items : h('p', { class: 'muted' }, 'No posts here.')); else list.append(...items);
+    last = d.next; fill(more, d.more && btn('Show older', () => load(false), 'small'));
   };
-  pickF.onchange = () => { feed = pickF.value; history.replaceState({}, '', '/suite/news' + (feed ? '?feed=' + enc(feed) : '')); load(true); };
-  shell('news', [h('div', { class: 'head row' }, h('h1', { class: 'grow' }, 'News'), pickF), list, more], 'News');
+  pickF.onchange = () => { feed = pickF.value; if (!record) history.replaceState({}, '', '/suite/news' + (feed ? '?feed=' + enc(feed) : '')); load(true); };
+  const body = [h('div', { class: 'head row' }, h(record ? 'h2' : 'h1', { class: 'grow' }, 'News'), target ? link('/suite/news', 'All news') : pickF), !target && prompt, !target && composer, list, more];
+  if (panel) fill(panel, body); else shell('news', body, 'News');
   await load(true);
 }
 /** Links inside a screen, relative to the site it runs in. */
@@ -124,8 +145,11 @@ async function record([type, id, view], base) {
     fill(history, record.history && h('h2', {}, 'History'), record.history && eventHistory(record.history));
   };
   update(o.record);
+  const panel = h('div', {}), discussion = h('details', { ontoggle: () => {
+    if (discussion.open && !panel.children.length) news({ type, id }, panel).catch(e => fill(panel, e.message));
+  } }, h('summary', {}, 'News'), panel);
   const body = [h('div', { class: 'head' }, h('h1', {}, o.title), actionBar(o.record.actions, { recordType: type, id: key }, () => go(location.pathname, true))),
-    vs.length > 1 && h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, vs.map((v, i) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view ? v.url === view : !i), onclick: () => go(`${here}/${enc(v.url)}`) }, v.name)))), box, history];
+    vs.length > 1 && h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, vs.map((v, i) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view ? v.url === view : !i), onclick: () => go(`${here}/${enc(v.url)}`) }, v.name)))), box, history, discussion];
   if (!base) shell('home', body, o.title);
   live = runScreen(box, o, { go: nav(b), record: update, done: () => {} });
   return { body, title: o.title };

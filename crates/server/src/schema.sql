@@ -141,6 +141,7 @@ alter table pp_task add column if not exists deadline timestamptz;
 create table if not exists pp_feed_entry (id bigserial primary key, feed text not null, author text not null, message text not null, viewers jsonb, tags jsonb not null default '[]', process bigint, at timestamptz not null default now());
 create index if not exists pp_feed_entry_feed on pp_feed_entry (feed, id desc);
 create table if not exists pp_feed_comment (id bigserial primary key, entry bigint not null references pp_feed_entry on delete cascade, author text not null, message text not null, at timestamptz not null default now());
+create table if not exists pp_mention (id bigserial primary key, username text not null, entry bigint not null references pp_feed_entry on delete cascade, unique(username,entry));
 -- An unpublished draft of a process model: saved without changing what processes start from
 create table if not exists pp_draft (uuid text primary key, model jsonb not null, base int not null, by_user text not null, at timestamptz not null default now());
 -- A mailbox is a recurring engine job. Its cursor commits with each process.

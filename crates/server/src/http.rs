@@ -169,7 +169,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         ("GET", ["home"]) => tx(app, &u, |h| {
             let sites: Vec<J> = h.reg.of("site").iter().filter(|o| h.can(o) >= Level::Viewer).map(|o| json!({ "name": ui::site_name(h, o), "url": o.data["urlStub"], "description": o.description, "accent": ui::site_color(h, o, "accentColor") })).collect();
             let reports: Vec<J> = h.reg.of("report").iter().filter(|o| h.can(o) >= Level::Viewer && o.data["task"] != true).map(|o| json!({ "name": o.name, "url": o.data["urlStub"], "description": o.description })).collect();
-            Ok(Resp::json(json!({ "sites": sites, "reports": reports, "tasks": tasks(h)?, "branding": admin::branding(&mut h.c.borrow_mut())? })))
+            Ok(Resp::json(json!({ "sites": sites, "reports": reports, "tasks": tasks(h)?, "mentions": crate::news::alerts(h)?, "branding": admin::branding(&mut h.c.borrow_mut())? })))
         }),
         ("POST", ["tasks", id, action @ ("accept" | "reassign" | "return")]) => tx(app, &u, |h| {
             let data = if *action == "reassign" { r.json()? } else { J::Null };
@@ -178,32 +178,13 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         }),
         ("GET", ["records", rt, "export"]) => tx(app, &u, |h| ui::export(h, rt, r.q("screen"))),
         ("GET", ["tasks"]) => tx(app, &u, |h| Ok(Resp::json(json!(tasks(h)?)))),
-        ("GET", ["news"]) => tx(app, &u, |h| {
-            let feeds: Vec<_> = h.reg.of("tempoFeed").into_iter().filter(|f| h.can(f) >= Level::Viewer).collect();
-            let want = r.q("feed").filter(|f| !f.is_empty());
-            let ids: Vec<String> = feeds.iter().filter(|f| want.as_deref().is_none_or(|w| w == f.uuid)).map(|f| f.uuid.clone()).collect();
-            let before = r.q("before").and_then(|b| b.parse::<i64>().ok()).unwrap_or(i64::MAX);
-            let rows = h.c.borrow_mut().query("select e.id, e.feed, e.author, e.message, e.viewers, e.at, coalesce(nullif(trim(u.first_name || ' ' || u.last_name), ''), e.author) from pp_feed_entry e left join pp_user u on lower(u.username)=lower(e.author) where e.feed = any($1) and e.id < $2 order by e.id desc limit 200", &[&ids, &before])?;
-            let shown: Vec<_> = rows.iter().filter(|r| sees_entry(h, &r.get(4))).take(30).collect();
-            let eids: Vec<i64> = shown.iter().map(|r| r.get(0)).collect();
-            let comments = h.c.borrow_mut().query("select c.entry, c.author, c.message, c.at, coalesce(nullif(trim(u.first_name || ' ' || u.last_name), ''), c.author) from pp_feed_comment c left join pp_user u on lower(u.username)=lower(c.author) where c.entry = any($1) order by c.id", &[&eids])?;
-            let name = |id: &str| feeds.iter().find(|f| f.uuid == id).map(|f| f.name.clone()).unwrap_or_default();
-            let entries: Vec<J> = shown.iter().map(|r| { let id: i64 = r.get(0); json!({ "id": id, "feed": name(&r.get::<_, String>(1)), "author": r.get::<_, String>(6), "message": r.get::<_, String>(3), "at": r.get::<_, chrono::DateTime<chrono::Utc>>(5),
-                "comments": comments.iter().filter(|c| c.get::<_, i64>(0) == id).map(|c| json!({ "author": c.get::<_, String>(4), "message": c.get::<_, String>(2), "at": c.get::<_, chrono::DateTime<chrono::Utc>>(3) })).collect::<Vec<_>>() }) }).collect();
-            Ok(Resp::json(json!({ "feeds": feeds.iter().filter(|f| f.data["showInCatalog"] != false).map(|f| json!({ "uuid": f.uuid, "name": f.name, "description": f.description })).collect::<Vec<_>>(), "entries": entries, "more": rows.len() == 200 || shown.len() == 30 })))
+        ("GET", ["news"]) => tx(app, &u, |h| crate::news::list(h, r)),
+        ("POST", ["news"]) => tx(app, &u, |h| crate::news::post(h, &r.json()?)),
+        ("POST", ["news", id, "comments"]) => tx(app, &u, |h| crate::news::comment(h, id, &r.json()?)),
+        ("POST", ["mentions", id, "dismiss"]) => tx(app, &u, |h| {
+            h.c.borrow_mut().execute("delete from pp_mention where username=$1 and id=$2", &[&h.user.username, &id.parse::<i64>()?])?;
+            Ok(Resp::json(json!({"ok":true})))
         }),
-        ("POST", ["news", id, "comments"]) => { let j = r.json()?; tx(app, &u, |h| {
-            let id: i64 = id.parse().map_err(|_| anyhow!(Http(404, "There is no such entry".into())))?;
-            let msg = j["message"].as_str().unwrap_or("").trim().to_string();
-            if msg.is_empty() || msg.chars().count() > 4000 { return deny(400, "Write a comment of up to 4,000 characters") }
-            let r = h.c.borrow_mut().query_opt("select feed, viewers from pp_feed_entry where id=$1", &[&id])?;
-            let Some(r) = r else { return deny(404, "There is no such entry") };
-            let feed = h.reg.get(&r.get::<_, String>(0)).filter(|f| h.can(f) >= Level::Viewer);
-            let v: Option<J> = r.get(1);
-            if feed.is_none() || !sees_entry(h, &v) { return deny(404, "There is no such entry") }
-            h.c.borrow_mut().execute("insert into pp_feed_comment(entry,author,message) values ($1,$2,$3)", &[&id, &h.user.username, &msg])?;
-            Ok(Resp::json(json!({ "ok": true })))
-        }) }
         ("GET", ["site", s]) => tx(app, &u, |h| {
             let o = h.reg.named_site(s).filter(|o| h.can(o) >= Level::Viewer).ok_or_else(|| anyhow!(Http(404, "There is no site here, or you can't see it".into())))?;
             let one = |p: &J| json!({ "name": p["name"], "url": p["url"], "icon": p["icon"], "width": p["width"] });
@@ -267,10 +248,6 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
     }
 }
 /// Whether someone who can see an entry's feed sees the entry: it names no viewers, or names them or a group of theirs.
-fn sees_entry(h: &PHost, v: &Option<J>) -> bool {
-    let named = |k: &str, f: &dyn Fn(&str) -> bool| v.as_ref().is_some_and(|v| v[k].as_array().into_iter().flatten().filter_map(J::as_str).any(f));
-    v.is_none() || h.user.admin() || named("users", &|x| x.eq_ignore_ascii_case(&h.user.username)) || named("groups", &|x| h.user.groups.contains(x))
-}
 pub fn can_download(h: &PHost, id: &str) -> Result<bool> {
     if let Some(o) = h.reg.get(id) { return Ok(h.can(&o) >= Level::Viewer) }
     if h.user.admin() { return Ok(true) }

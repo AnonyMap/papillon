@@ -719,8 +719,9 @@ impl ProcHost for PHost<'_> {
                 let (mut users, mut groups) = (vec![], vec![]);
                 for v in arg(a, "Viewers").items() { match &v { Value::Obj(o) if o.kind == "group" => groups.push(o.id.clone()), v => users.push(oid(v)) } }
                 let viewers = (!users.is_empty() || !groups.is_empty()).then(|| serde_json::json!({ "users": users, "groups": groups }));
-                let tags = Value::list(arg(a, "RecordTags").items()).to_json();
+                let tags = crate::news::tags(self, &Value::list(arg(a, "RecordTags").items()).to_json())?;
                 let id: i64 = self.c.borrow_mut().query_one("insert into pp_feed_entry(feed,author,message,viewers,tags,process) values ($1,$2,$3,$4,$5,nullif($6::bigint,0)) returning id", &[&feed.uuid, &self.user.username, &msg.chars().take(10000).collect::<String>(), &viewers, &tags, &self.pid.get()]).map_err(records::db)?.get(0);
+                crate::news::notify(self, id, &msg.chars().take(10000).collect::<String>())?;
                 f(vec![("EntryId", Value::text(id.to_string()))])
             }
             k if k.starts_with("post-comment-to-feed") => {
@@ -731,6 +732,7 @@ impl ProcHost for PHost<'_> {
                 let feed = feed.and_then(|f| self.reg.get(&f)).ok_or_else(|| ExprError::new("There is no such feed entry"))?;
                 self.may_use(&feed)?;
                 let c: i64 = self.c.borrow_mut().query_one("insert into pp_feed_comment(entry,author,message) values ($1,$2,$3) returning id", &[&id, &self.user.username, &msg.chars().take(10000).collect::<String>()]).map_err(records::db)?.get(0);
+                crate::news::notify(self, id, &msg.chars().take(10000).collect::<String>())?;
                 f(vec![("CommentId", Value::text(c.to_string()))])
             }
             "internal.19" => { self.admin_only("add people to groups")?; self.group_edit(arg(a, "Group"), arg(a, "UsersAndGroups"), false)?; f(vec![]) }

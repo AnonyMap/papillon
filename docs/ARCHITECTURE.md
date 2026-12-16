@@ -88,3 +88,7 @@ The sample on GitHub Pages has no server behind it. `tools/build_site.sh` compil
 Start with Header Content Layout in Designer. The header and footer span the page. Set contentsWidth and contentsPadding for the body and isHeaderFixed to pin the header. Use a billboard with a barOverlay, columnOverlay or fullOverlay. On forms and wizards set titleBar to a!headerTemplateFull(title: "Welcome").
 
 Columns stack on phones by default. Side by side items stay in a row. Set stackWhen to "NEVER" or list each page width, for example {"PHONE", "TABLET_PORTRAIT"}. The ranges end at 480, 768, 1024 (TABLET_LANDSCAPE), 1280 (DESKTOP_NARROW) and 1680 (DESKTOP) pixels. Larger pages are DESKTOP_WIDE.
+
+## News
+
+Choose a feed on News to write a post. On a record, expand News and choose a feed to post with that record attached. For the RecordTags input on a process step use a!toRecordIdentifier(recordType, identifier) with one key or a list of keys. The feed, entry viewers and every tagged record must all be readable to see a post, comment or notification. Mention an active @username in a post or comment to leave one dismissible Home notification per thread. This does not send email.

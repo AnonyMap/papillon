@@ -122,6 +122,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "caladddays" | "caladdhours" => &["start_datetime", "number", "calendar_name"],
         "calworkdays" | "calworkhours" => &["start_datetime", "end_datetime", "calendar_name"],
         "a!translationtext" => &["translationSet", "key"],
+        "a!torecordidentifier" => &["recordType", "identifier"],
         "a!defaultvalue" => &["value", "default"],
         "a!isnullorempty" | "a!isnotnullorempty" | "a!tojson" | "a!fromjson" | "a!flatten" | "tostring" | "isnull" => &["value", "removeNullOrEmptyFields"],
         "a!update" => &["data", "index", "value"],
@@ -347,7 +348,9 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "regexfirstmatch" => { let r = regex(&g(0), &g(2))?; let t = g(1).to_text(); Value::text(r.find(&t).map_err(regex_err)?.map_or("", |m| m.as_str())) }
         "regexallmatches" => { let r = regex(&g(0), &g(2))?; let t = g(1).to_text(); let mut v = vec![]; for m in r.find_iter(&t) { v.push(Value::text(m.map_err(regex_err)?.as_str())) } Value::list(v) }
         "regexreplaceall" => { let r = regex(&g(0), &g(3))?; let (t, w) = (g(1).to_text(), g(2).to_text()); Value::text(replace_all(&r, &t, &w)?) }
-        "a!torecordidentifier" => named.values().last().cloned().unwrap_or_else(|| g(1)),
+        "a!torecordidentifier" => map1(&g(1), &|id| Ok(Value::map([
+            ("recordType".into(), g(0)), ("identifier".into(), id.clone())
+        ].into_iter().collect())))?,
         _ => {
             // Platform functions take their arguments in order, so put named ones in their places
             let order: &[&str] = match n {

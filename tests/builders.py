@@ -110,6 +110,21 @@ def application(g):
     return tag, create, next(x["uuid"] for x in app["made"] if x["kind"] == "group" and x["name"] == "Users")
 
 
+def news(g, url):
+    tag, create, _ = application(g)
+    feed = create("tempoFeed")
+    rt = next(x["uuid"] for x in api(g, "GET", "studio/objects") if x["name"] == "EQ Request")
+    key = api(g, "POST", "studio/test", dict(expression="a!queryRecordType(recordType:'recordType!EQ Request',pagingInfo:a!pagingInfo(1,1)).identifiers[1]"))["value"]
+    g.goto(f"{url}/suite/records/{rt}/{key}")
+    g.locator("summary").filter(has_text="News").click()
+    g.get_by_label("Feed", exact=True).select_option(feed)
+    g.get_by_label("New post").fill(tag + " @ana")
+    g.get_by_role("button", name="Post", exact=True).click()
+    expect(g.locator(".msg")).to_have_text(tag + " @ana")
+    g.goto(url + "/suite/news")
+    expect(g.get_by_text(tag + " @ana")).to_be_visible()
+
+
 def upgrade(g, url):
     tag, create, _ = application(g)
     path = "studio/objects/" + create("processModel")

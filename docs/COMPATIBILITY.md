@@ -38,7 +38,7 @@ The XML is the source of truth. Papillon stores each file as it arrived, and an 
 | Decision | yes | yes | yes |
 | Report | yes | in sites, on Home and at /suite/reports/<address> | yes |
 | Translation set | provisional XML | yes | yes |
-| Feed | yes | yes: Post event and Post comment steps, News page | yes |
+| Feed | yes | yes: Post event and Post comment steps, people’s posts, record tags and Home mentions | yes |
 | Portal | Papillon's own format | yes, [public pages, navigation and typed URL inputs](OPERATIONS.md#build-a-public-website) run as a service account | yes |
 | AI skill | yes | no | no |
 
