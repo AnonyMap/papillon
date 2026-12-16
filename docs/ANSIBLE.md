@@ -297,3 +297,32 @@ change global policy. Before deployment:
 
 Disabling the switch stops managing audit and trust entries. Retire these
 through site change control and coordinate the edge port change.
+
+## SIEM forwarding
+
+Add to inventory all.vars and run site or upgrade:
+
+```yaml
+papillon_siem_enabled: true
+papillon_siem_host: logs.example.org
+papillon_siem_port: 6514
+papillon_siem_ca: /secure/collector-ca.pem
+```
+
+Use a controller CA bundle and a collector certificate matching that DNS
+name. Accept RFC 5424 with octet framing over server-authenticated TLS.
+Preinstall rsyslog and rsyslog-gnutls offline. Permit outbound TCP and
+authorize the selected port, log reads and spool writes in site SELinux
+policy. Keep log.stdout enabled. The dedicated papillon-siem unit reads
+audit.csv as the service user (including the current file on first use)
+and has supplementary journal access. It forwards only papillon.service
+journal events from first start onward and tags CSV lines papillon-audit.
+It leaves the system rsyslog configuration alone.
+
+Verify a sign-in and a service log line at the collector. Check
+`journalctl -u papillon-siem` for TLS or permission errors. Test a wrong
+certificate and recovery before rollout. Monitor /var/lib/papillon-siem
+for backlog. The 256 MiB disk-assisted queue retries indefinitely but
+overflow, crashes and rotation during outages can lose or repeat events.
+Unset leaves the unit unmanaged. Explicit false stops and disables it,
+retaining state. Drain the queue before changing collectors.

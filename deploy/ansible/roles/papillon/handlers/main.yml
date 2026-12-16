@@ -4,3 +4,9 @@
     name: papillon
     daemon_reload: true
     state: restarted
+
+- name: Restart Papillon forwarder
+  ansible.builtin.systemd_service:
+    name: papillon-siem
+    daemon_reload: true
+    state: restarted

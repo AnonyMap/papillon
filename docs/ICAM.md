@@ -30,7 +30,7 @@ Public contract notices describe the platform as Okta (identity provider) and Sa
 | Non-person entities | A service gets an access token from the IdP, for example with the client credentials grant, and calls Papillon's APIs with it. Papillon maps it to a service account in an allowed group. Or a Papillon API key with an expiry | `sso.oidc.api-audience`, `api-user-claim`, `api-group`; Admin → API keys |
 | Notice and consent before access | A notice everyone must accept on the sign-in page, before password or single sign-on | `login.notice`, `login.notice-title`, `login.notice-button` |
 | Session limits | Separate idle limits for users and administrators, and an absolute limit | `session.idle-minutes`, `session.admin-idle-minutes`, `session.hours` |
-| Audit to the SIEM | Sign-ins, failures, provisioning and administrative changes in `audit.csv`. The server log goes to standard output | `log.stdout=true`; collect `logs/audit.csv` |
+| Audit to the SIEM | Sign-ins, failures, provisioning and administrative changes in `audit.csv`. The server log goes to standard output | [VM forwarding](ANSIBLE.md#siem-forwarding) sends both over authenticated TLS with `papillon_siem_enabled` |
 | Trust in DoD PKI | Extra certificate authorities for calls to the IdP | `sso.oidc.ca-file` |
 
 ## Set it up

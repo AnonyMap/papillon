@@ -98,3 +98,7 @@
   until: papillon_health.status | default(0) == 200
   retries: 45
   delay: 2
+
+- name: Manage optional SIEM delivery
+  ansible.builtin.include_tasks: siem.yml
+  when: papillon_siem_enabled is defined
