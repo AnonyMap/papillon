@@ -505,6 +505,9 @@ def main():
     eq("a user cannot unlock their account", zed("POST", unlock)[0], 403)
     eq("an administrator can unlock it", adm("POST", unlock)[0], 200)
     eq("unlock keeps the password", Client(b, "zed", passwords["zed"]).status, 200)
+    with ThreadPoolExecutor(24) as pool: codes = list(pool.map(lambda i: Client((a, b)[i % 2], "zed", "guess").status, range(24)))
+    check("guesses sent at once still stop at the limit", sum(c != 429 for c in codes) <= 5 and codes.count(429) >= 19, codes)
+    assert adm("POST", unlock)[0] == 200
     def locked(user): return next(u["locked"] for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == user)
     assert sql("""insert into pp_login(username,ip,ok)
         select 'ana','127.0.0.1',false from generate_series(1,50);
@@ -788,6 +791,9 @@ def main():
     check("only designers draft", c in (403, 404), (c, r))
     c, r = dee("POST", f"{S}ai/draft", {"prompt": " "}, node=b)
     eq("an empty description is refused", c, 400)
+    c, r = dee("POST", f"{S}ai/draft", {"mode": "explain", "current": "a!forEach(ri!items, fv!item.name)"}, node=b)
+    check("Designer explains an expression", c == 200 and r["explanation"].startswith("Plain answer to: The expression:\na!forEach") and "You explain" in AI_SEEN[-1]["messages"][0]["content"], r)
+    eq("nothing to explain", dee("POST", f"{S}ai/draft", {"mode": "explain", "current": " "}, node=b)[0], 400)
     check("each call is in the audit log with its tokens, not its prompt", "dee|DEE_Classify|openai test-model: 40 tokens in, 9 out" in rows and "loose tiles" not in rows, rows)
 
     c, r = dee("POST", S + "parse", {"expressions": ["1 + 1", "if((", "rule!DEE_Twice(1)"]}); check("mistakes are found", c == 200 and r[0] is None and r[1]["message"] and r[2] is None, r)
@@ -2016,7 +2022,7 @@ def main():
     eq("numeric nested comparison and round trip", (subset["totalCount"],subset["data"][0]["garage"]["site"]["bays"]), (1,12))
     eq("literal underscore in nested search",depot_query("garage.site.city","includes",'"_"')[1]["value"]["identifiers"],[11])
     eq("absent parent is null",depot_query("garage.site.city","is null","null")[1]["value"]["identifiers"],[13])
-    for op, value in [("<>", '"East"'), ("not in", '{"West","North"}'), ("is null", "null")]:
+    for op, value in [("<>", '"East"'), ("not in", '{"West","North"}'), ("is null", "null"), ("not starts with", '"Eas"'), ("not includes", '"ast"')]:
         eq("exclude whole list " + op, depot_query("garage.sites.city",op,value)[1]["value"]["totalCount"],2)
     totals = """a!queryEntity(cons!FLT_DEPOTS, a!query(aggregation:a!queryAggregation({
         a!queryAggregationColumn(field:"garage.site.CITY",isGrouping:true),

@@ -11,6 +11,12 @@ image:
 imagePullSecrets: []
 existingSecret: papillon
 extraEnv: []
+# The pods' Kubernetes service account. Give it an AWS role for Bedrock with EKS Pod Identity, or with IRSA:
+# annotations: { eks.amazonaws.com/role-arn: arn:aws-us-gov:iam::123456789012:role/papillon-bedrock }
+serviceAccount:
+  create: false
+  name: "" # an existing account when create is false; the release name when empty and create is true
+  annotations: {}
 httpsCAConfigMap: "" # key ca.pem
 database:
   host: postgres.database.svc

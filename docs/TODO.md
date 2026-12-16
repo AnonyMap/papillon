@@ -64,7 +64,7 @@ Order within a section is roughly by value.
 
 ## AI
 
-- [ ] [AI skills](AI.md#plan): Appian's AI skill objects and the Execute Generative AI Skill smart service from packages, Bedrock with instance roles or workload identity, streaming answers, more Designer help, and asking about records in words
+- [ ] [AI skills](AI.md#plan): Appian's AI skill objects and the Execute Generative AI Skill smart service from packages, Azure and Google Cloud identities, streaming answers, more Designer help, and asking about records in words
 
 ## Case management
 

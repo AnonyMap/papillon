@@ -78,7 +78,7 @@ pub fn ai_skill(xml: &str) -> Result<String> {
     ensure!(t.all_text() == "system.http", "Only a new HTTP integration can become an AI skill");
     let mut e = Edits::new(xml);
     e.text(t, "papillon.ai");
-    integration(&e.done(), &json!({ "write": true, "maxTokens": 1024, "prompt": { "$expr": "" } }))
+    integration(&e.done(), &json!({ "write": true, "maxTokens": 4096, "prompt": { "$expr": "" } }))
 }
 /// Applies a connected system's address and sign-in type. Secrets never go into the XML.
 pub fn connected_system(xml: &str, c: &J) -> Result<String> {

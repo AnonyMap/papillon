@@ -43,7 +43,11 @@ enum Cmd {
     /// Exit with 0 if a node is ready for traffic
     Health { #[arg(long)] url: Option<String> },
     /// Ask the AI service in the ai.* settings, to check it works
-    Ai { #[arg(default_value = "Reply with the single word: ready")] prompt: String },
+    Ai {
+        #[arg(default_value = "Reply with the single word: ready")] prompt: String,
+        /// Ask for a structured answer with this field, as an AI skill's Answer does: name or name=description. Repeat for more
+        #[arg(long = "field")] fields: Vec<String>,
+    },
     /// Show a log: server, audit or deployments
     Logs { #[arg(default_value = "server")] name: String, #[arg(short, long)] follow: bool, #[arg(short = 'n', long, default_value_t = 50)] lines: usize },
     /// Manage people
@@ -124,11 +128,12 @@ pub fn run() -> Result<()> {
         Cmd::Restart => { stop()?; start() }
         Cmd::Status => status(),
         Cmd::Health { url } => { let c = crate::tls::load_config()?; let u = url.unwrap_or_else(|| local(&c)); let (code, j) = get(&format!("{}/health/ready", u.trim_end_matches('/')), None)?; println!("{j}"); if code == 200 { Ok(()) } else { bail!("not ready") } }
-        Cmd::Ai { prompt } => {
+        Cmd::Ai { prompt, fields } => {
             let c = crate::tls::load_config()?;
             if !crate::ai::enabled(&c) { bail!("AI is turned off: set ai.provider (anthropic, bedrock or openai) and the other ai.* settings") }
-            let a = crate::ai::ask(&c, &crate::ai::Ask { system: String::new(), prompt, fields: vec![], max_tokens: 256, docs: vec![] })?;
-            println!("{}", a.text.trim());
+            let fields: Vec<(String, String)> = fields.iter().map(|f| f.split_once('=').map_or((f.trim().to_string(), String::new()), |(n, d)| (n.trim().to_string(), d.trim().to_string()))).collect();
+            let a = crate::ai::ask(&c, &crate::ai::Ask { system: String::new(), prompt, max_tokens: if fields.is_empty() { 256 } else { 4096 }, fields, docs: vec![] })?;
+            match &a.data { Some(d) => println!("{}", serde_json::to_string_pretty(d)?), None => println!("{}", a.text.trim()) }
             eprintln!("{} {}: {} tokens in, {} out", c.get("ai.provider"), a.model, a.input_tokens, a.output_tokens);
             Ok(())
         }

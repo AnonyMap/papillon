@@ -41,8 +41,17 @@ async function aiDraft(current, kind, use) {
   const ask = h('textarea', { rows: 4, 'aria-label': 'What should it do?', placeholder: current.trim() ? 'Describe the change, e.g. also show the request date' : 'Describe it, e.g. a grid of open requests with a status filter' });
   const out = h('pre', { class: 'ai-draft', hidden: true, tabindex: 0, 'aria-label': 'Draft' }), note = h('p', { class: 'muted', role: 'status' });
   let draft = null;
-  dialog('Draft with AI', [h('label', {}, 'What should it do?'), ask, note, out, h('p', { class: 'muted' }, 'The description, the current expression and the names of objects you can see go to the AI service. Nothing is saved until you use the draft and save.')], [
+  dialog(current.trim() ? 'Draft or explain with AI' : 'Draft with AI', [h('label', {}, 'What should it do?'), ask, note, out, h('p', { class: 'muted' }, 'The description, the current expression and the names of objects you can see go to the AI service. Nothing is saved until you use the draft and save.')], [
     ['Cancel', () => {}],
+    current.trim() && ['Explain', async () => {
+      note.textContent = 'Reading…'; out.hidden = true; draft = null;
+      try {
+        const r = await api('POST', 'studio/ai/draft', { mode: 'explain', current, kind });
+        out.textContent = r.explanation; out.hidden = false;
+        note.textContent = `${r.model}, ${r.inputTokens} tokens in, ${r.outputTokens} out. The explanation can be wrong: check it against the expression.`;
+      } catch (e) { note.textContent = e.message; }
+      return false;
+    }],
     ['Draft', async () => {
       note.textContent = 'Drafting…'; out.hidden = true;
       try {
@@ -53,7 +62,7 @@ async function aiDraft(current, kind, use) {
       return false;
     }],
     ['Use this draft', () => { if (draft == null) { note.textContent = 'Draft something first'; return false; } use(draft); }, 'primary'],
-  ]);
+  ].filter(Boolean));
   ask.focus();
 }
 export function exprEditor(value, o = {}) {

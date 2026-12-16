@@ -287,7 +287,7 @@ impl<'a> PHost<'a> {
             let bytes = crate::documents::read(&cfg, &row, 2).map_err(x)?;
             match crate::ai::Doc::new(&row.get::<_, String>(0), &row.get::<_, String>(1).to_ascii_lowercase(), bytes) { Ok(doc) => docs.push(doc), Err(e) => return fail("Can't read a document", e.to_string()) }
         }
-        let ask = crate::ai::Ask { system: ev(&d["config"]["instructions"])?, prompt: ev(&d["config"]["prompt"])?, fields, max_tokens: d["config"]["maxTokens"].as_u64().unwrap_or(1024).clamp(1, 128_000) as u32, docs };
+        let ask = crate::ai::Ask { system: ev(&d["config"]["instructions"])?, prompt: ev(&d["config"]["prompt"])?, fields, max_tokens: d["config"]["maxTokens"].as_u64().unwrap_or(4096).clamp(1, 128_000) as u32, docs };
         let r = match crate::ai::metered(self.app, &self.user.username, &o.name, &ask) { Ok(r) => r, Err((title, detail)) => return fail(title, detail) };
         match r {
             Ok(a) => Ok(map(vec![("success", Value::Bool(true)), ("result", map(vec![

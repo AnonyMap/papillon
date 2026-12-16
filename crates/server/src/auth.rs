@@ -69,7 +69,15 @@ pub enum Login { Ok { token: String, csrf: String, user: User, recovery: Vec<Str
 pub enum Purpose<'a> { Browser(&'a J), Basic, ChangePassword }
 pub fn login(c: &mut Conn, name: &str, pw: &str, ip: &str, purpose: Purpose) -> Result<Login> {
     let p = policy();
-    let locks = c.query_one("select account,address from pp_login_locks($1,$2,$3,$4)", &[&name, &ip, &p.lockout_minutes, &p.max_failures])?;
+    // Check the locks and count this attempt as a failure in one step, one attempt per name at a time, so
+    // guesses sent in parallel can't all pass the check before any of them is recorded
+    let mut t = c.transaction()?;
+    t.execute("select pg_advisory_xact_lock(hashtext('papillon login ' || lower($1)))", &[&name])?;
+    let locks = t.query_one("select account,address from pp_login_locks($1,$2,$3,$4)", &[&name, &ip, &p.lockout_minutes, &p.max_failures])?;
+    let attempt: Option<i64> = if locks.get(0) || locks.get(1) { None } else { Some(t.query_one("insert into pp_login(username,ip,ok) values ($1,$2,false) returning id", &[&name, &ip])?.get(0)) };
+    t.commit()?;
+    // An attempt that ends without the password being judged wrong isn't a failure
+    let forget = |c: &mut Conn| -> Result<()> { if let Some(id) = attempt { c.execute("delete from pp_login where id=$1", &[&id])?; } Ok(()) };
     if locks.get(1) {
         // Remember a blocked user's address even if they never mistyped a password there.
         // Blocked requests must not count as failures or extend the lockout.
@@ -91,19 +99,19 @@ pub fn login(c: &mut Conn, name: &str, pw: &str, ip: &str, purpose: Purpose) -> 
             if valid && !matches!(purpose, Purpose::ChangePassword) {
                 match crate::totp::check(c, name, hash.unwrap(), purpose, &mut recovery)? {
                     Some(Login::Wrong) => valid = false,
-                    Some(challenge) => return Ok(challenge),
+                    Some(challenge) => { forget(c)?; return Ok(challenge) }
                     None => (),
                 }
             }
             valid
         }
         crate::sso::Pass::Checked(true) if matches!(purpose, Purpose::Browser(j) if j["enroll"] == true) =>
-            return Ok(Login::Elsewhere("your directory and manage verification there".into())),
+            { forget(c)?; return Ok(Login::Elsewhere("your directory and manage verification there".into())) }
         crate::sso::Pass::Checked(ok) => ok,
         // Not a failed attempt: the password was never checked
-        crate::sso::Pass::Elsewhere(idp) => return Ok(Login::Elsewhere(idp)),
+        crate::sso::Pass::Elsewhere(idp) => { forget(c)?; return Ok(Login::Elsewhere(idp)) }
     };
-    c.execute("insert into pp_login(username,ip,ok) values ($1,$2,$3)", &[&name, &ip, &ok])?;
+    if ok { c.execute("update pp_login set ok=true where id=$1", &[&attempt])?; }
     if !ok { return Ok(Login::Wrong) }
     c.execute("delete from pp_login where lower(username)=lower($1) and not ok", &[&name])?;
     if matches!(purpose, Purpose::ChangePassword) { return Ok(Login::Verified) }
