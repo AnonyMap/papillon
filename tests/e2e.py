@@ -180,6 +180,10 @@ def main():
     eq("upload succeeds", c, 200)
     c, own = adm("POST", base, b'--up\r\nContent-Disposition: form-data; name="file"; filename="own.txt"\r\n\r\nmine\r\n--up--\r\n', content_type="multipart/form-data; boundary=up")
     assert c == 200, own
+    text_url = base + "/" + own[0]["id"]
+    eq("text viewer uses plain text", adm.raw("GET", text_url + "?preview=1")[2]["content-type"], "text/plain; charset=utf-8")
+    eq("the viewer checks the same permissions", ana.raw("GET", text_url + "?preview=1")[0], 403)
+    check("ordinary text downloads stay attachments", "attachment" in adm.raw("GET", text_url)[2]["content-disposition"])
     for kind in ("fileUploadField", "signatureField"):
         def attachment(initial):
             return Screen(adm, kind="preview", expression=f'a!localVariables(local!doc: {initial}, a!{kind}(label: "Attach", value: local!doc, saveInto: local!doc))')
@@ -407,6 +411,10 @@ def main():
     x = Screen(adm, kind="start", model=pk); x.send("Pick", 2)
     eq("a start form shows what was just saved into its variables", (find(x.ui, labelled("Pick"))["value"], find(x.ui, labelled("Twice"))["value"]), (20, 40))
 
+    link = Screen(adm, kind="preview", expression=f'a!startProcessLink(label: "Pick values", processModel: "{pk}", processParameters: a!map(b: 42))')
+    c, r = link.send("Pick values", {"b": 666}); assert c == 200, r
+    eq("a process link passes the evaluated inputs", find(r["start"]["ui"], labelled("Twice"))["value"], 42)
+    eq("a direct open cannot supply link parameters", adm("POST", "/suite/api/screen", {"kind": "start", "model": pk, "#parameters": {"b": 666}})[0], 400)
     section("Task time limits")
     c, r = adm("POST", "/suite/api/studio/objects", {"kind": "processModel", "name": "EQ Approval With Limits", "app": app}); assert c == 200, r
     lim = r["uuid"]; o = adm("GET", f"/suite/api/studio/objects/{lim}")[1]; m = o["model"]
@@ -750,6 +758,12 @@ def main():
     for _ in range(2):
         x = Screen(adm, kind="start", model=change, recordType=rt, id=event_id, action=action["uuid"])
         eq("submit a record action", x.send("Start")[0], 200)
+    def action_item(identifier):
+        return Screen(adm, kind="preview", expression=f"""a!recordActionField(actions: a!recordActionItem(action: 'recordType!EQ Request.actions.assign', identifier: {identifier}))""")
+    item = lambda v: v.get("#t") == "recordActionItem"
+    c, r = action_item(event_id).send(item); assert c == 200, r
+    eq("the interface opens the related action", r["start"]["title"], "Assign")
+    eq("a missing record cannot open a related action", action_item(-111).send(item)[0], 400)
     eq("an unchanged write adds no history", [e["operation"] for e in history()], ["Updated", "Created"])
     check("history records who and when", all(e["at"] and e["actor"] == "admin" for e in history()))
 

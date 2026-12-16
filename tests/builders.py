@@ -264,6 +264,31 @@ def layout(g, url):
     expect(img).to_have_css("border-radius", "50%")
     expect(ui.get_by_role("link")).to_have_attribute("href", "https://example.org/")
     img.evaluate("e => e.decode()")
+    ui = preview(g, f"""{{a!imageField(isGallery: true, images: {{
+      a!documentImage(document: "{doc}", caption: "Front"), a!documentImage(document: "{doc}", caption: "Back")}}),
+      a!documentViewerField(document: "{doc}", label: "Preview"),
+      a!videoField(videos: a!webVideo(source: "https://example.org/clip.mp4", caption: "Tour")),
+      a!videoField(videos: a!webVideo(source: "javascript:bad")),
+      a!richTextDisplayField(value: a!richTextIcon(icon: "check-circle", altText: "Approved", link: a!safeLink(uri: "https://example.org/")))}}""")
+    expect(ui.locator("video")).to_have_count(1)
+    expect(ui.locator("video")).to_have_attribute("src", "https://example.org/clip.mp4")
+    expect(ui.get_by_role("link", name="Approved")).to_be_visible()
+    ui.evaluate("e => e.style.width = '350px'")
+    assert ui.evaluate("e => e.scrollWidth <= e.clientWidth")
+    expect(ui.frame_locator("iframe").locator("img")).to_be_visible()
+    ui.get_by_role("button", name="Front").click()
+    g.keyboard.press("ArrowRight"); expect(g.get_by_role("dialog")).to_contain_text("2 / 2 Back")
+    g.keyboard.press("Escape")
+    ui = preview(g, """a!localVariables(local!x, {
+      a!textField(label: "Unrelated", required: true, value: local!x, saveInto: local!x),
+      a!linkField(links: a!submitLink(label: "Use default", validationGroup: "other", value: "Done", saveInto: local!x))})""")
+    ui.get_by_role("button", name="Use default").click()
+    expect(ui.get_by_label("Unrelated")).to_have_value("Done")
+    ui = preview(g, """a!gridField(data: {1}, columns: a!gridColumn(label: "Test", value: fv!row),
+      recordActions: {a!recordActionItem(action: 'recordType!EQ Request.actions.newRequest')})""")
+    ui.get_by_role("button", name="New request").click()
+    expect(g.get_by_role("dialog").get_by_label("Title")).to_be_visible()
+    g.keyboard.press("Escape")
 
 
 def portal(g, url):

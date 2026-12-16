@@ -220,9 +220,17 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             if !can_download(h, id)? { return deny(403, "You don't have permission to open this document") }
             let Some(x) = h.c.borrow_mut().query_opt("select name,ext,bytes from pp_document where id=$1", &[id])? else { return deny(404, "This document doesn't exist") };
             let e: String = x.get(1);
-            // Only plain image types may open in the page; everything else downloads
+            let bytes: Vec<u8> = x.get(2);
+            // Only the viewer opts into inline PDF or plain text. Regular downloads stay attachments.
+            if r.q("preview").as_deref() == Some("1") {
+                if e.eq_ignore_ascii_case("pdf") && bytes.starts_with(b"%PDF-") { return Ok(Resp::bytes("application/pdf", bytes)) }
+                if e.eq_ignore_ascii_case("txt") { return Ok(Resp::bytes("text/plain; charset=utf-8", bytes)) }
+            }
             let t = match e.to_lowercase().as_str() { "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", _ => "application/octet-stream" };
-            let res = Resp::bytes(t, x.get(2));
+            if t == "application/octet-stream" && r.q("preview").as_deref() == Some("1") {
+                return Ok(Resp::bytes("text/plain; charset=utf-8", b"Preview unavailable. Download this file to open it.".to_vec()))
+            }
+            let res = Resp::bytes(t, bytes);
             Ok(if t.starts_with("image") { res } else { res.file(&format!("{}.{e}", x.get::<_, String>(0))) })
         }),
         (_, ["studio", rest @ ..]) => { if !u.designer() { return deny(403, "Papillon Designer is for designers. Ask an administrator for access") } studio::route(app, r, &u, rest) }

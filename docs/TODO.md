@@ -56,8 +56,11 @@ Order within a section is roughly by value.
 
 ## Interfaces
 
+- [ ] More rich text icons, document formats beyond PDF, images and plain text, and video providers beyond direct HTTPS files, YouTube and Vimeo
+- [ ] Additional interface controls including event history lists, news links and embedded web content
+
 - [ ] **Quiet** Organisation chart total counts and scatter chart reference lines
-- [ ] **Quiet** Layout options still missing include configurable column stacking breakpoints, image galleries, billboard video and overlay positioning, and full-width header templates
+- [ ] **Quiet** Layout options still missing include configurable column stacking breakpoints, billboard overlay positioning, and full-width header templates
 - [ ] Verify translation set XML and stored references against a populated Appian export
 - [ ] Offline use and native mobile apps
 

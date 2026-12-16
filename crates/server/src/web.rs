@@ -67,7 +67,7 @@ fn build(r: Resp, https: bool) -> Response {
     for (k, v) in &r.headers { if let (Ok(k), Ok(v)) = (axum::http::HeaderName::try_from(k.as_str()), HeaderValue::from_str(v)) { h.append(k, v); } }
     h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
     h.insert("referrer-policy", HeaderValue::from_static("same-origin"));
-    if !h.contains_key("content-security-policy") { h.insert("content-security-policy", HeaderValue::from_static("default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; frame-src https:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'")); }
+    if !h.contains_key("content-security-policy") { h.insert("content-security-policy", HeaderValue::from_static("default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; frame-src 'self' https:; media-src 'self' https:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'")); }
     if !h.contains_key("cache-control") { h.insert("cache-control", HeaderValue::from_static("no-store")); }
     if https { h.insert("strict-transport-security", HeaderValue::from_static("max-age=31536000")); }
     b.body(Body::from(r.body)).unwrap()
