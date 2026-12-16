@@ -924,6 +924,8 @@ def main():
         check(f"case {page} list", screen.status == 200 and all(label in json.dumps(screen.ui) for label in labels), str(screen.r)[:400])
     violation("a field cannot target both a category and a type", "update appdata.cm_field set categoryid=(select id from appdata.cm_category where name='Buildings') where label='Fault'", "23514", "cm_field_scope")
     violation("a scoped field needs a target", "update appdata.cm_field set categoryid=null where label='Building'", "23514", "cm_field_scope")
+    c, r = dev("POST", S + "objects", {"kind": "recordType", "name": "Odd Type", "table": "odd_type", "fields": [{"name": "id", "type": "Integer", "key": True}, {"name": "at", "type": "Date and Time"}]})
+    check("a record field of an unknown type is refused, not turned into text", c == 400 and "Date and Time" in str(r), (c, r))
     objs = {(o["kind"], o["name"]): o["uuid"] for o in dev("GET", S + "objects")[1]}
     PW = "a long password 9"
     people = [("rita", "CM Requesters"), ("wendy", "CM Maintenance"), ("nate", "CM North Team"), ("maria", "CM Facilities"), ("ivy", "CM IT Support"), ("otto", "CM IT Managers")]

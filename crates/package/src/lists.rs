@@ -333,6 +333,12 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
         let mut seen = std::collections::HashSet::new();
         for i in &f { let n = s(i, "name"); if n.is_empty() { bail!("Every field needs a name") } if !seen.insert(n.to_lowercase()) { bail!("Two fields are named {n}") } }
         for i in f.iter().filter(|i| i["custom"] == true) { if s(i, "expr").trim().is_empty() { bail!("The custom field {} needs an expression", s(i, "name")) } }
+        // An unknown type would quietly become a text column
+        for i in &f {
+            let t = or(s(i, "type"), "Text"); let t = t.rsplit('}').next().unwrap_or(t);
+            if !matches!(t, "Text" | "Integer" | "Decimal" | "Boolean" | "Date" | "Datetime" | "DateTime" | "Time" | "User" | "Group" | "Document" | "Any Type" | "string" | "int" | "double" | "boolean" | "date" | "dateTime" | "time")
+                { bail!("The field {} has a type Papillon doesn't know: {t}. Use Text, Integer, Decimal, Boolean, Date, DateTime, Time, User, Group or Document", s(i, "name")) }
+        }
         if f.iter().filter(|i| i["key"] == true && i["custom"] != true).count() != 1 { bail!("Choose exactly one field as the primary key") }
         x = sync(&x, &["recordType", "sourceConfiguration"], "field", "uuid", &f, &[("name", "fieldName"), ("label", "displayName"), ("expr", "customFieldExpr")], &field, &["uuid"])?;
     }
