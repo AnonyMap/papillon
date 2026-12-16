@@ -23,7 +23,7 @@ fn cell(v: &J) -> String {
         J::Null => String::new(),
         J::String(s) => s.clone(),
         J::Array(a) => a.iter().map(cell).collect::<Vec<_>>().join(", "),
-        J::Object(_) => ["links", "text", "value", "label", "contents", "items"].iter()
+        J::Object(_) => ["links", "text", "value", "label", "contents", "items", "$dec", "$date", "$dt", "$time"].iter()
             .find_map(|k| v.get(*k).map(cell)).unwrap_or_default(),
         _ => v.to_string(),
     }
@@ -39,12 +39,27 @@ fn csv_row<'a>(out: &mut String, fields: impl Iterator<Item=&'a J>) {
     }
     out.push_str("\r\n");
 }
-pub fn csv_page(out: &mut String, page: &J, first: bool) -> anyhow::Result<i64> {
+fn export_row<'a>(out: &mut String, fields: impl Iterator<Item=&'a J>, xlsx: bool) -> anyhow::Result<()> {
+    if !xlsx { csv_row(out, fields); return Ok(()) }
+    out.push_str("<row>");
+    for v in fields {
+        let text = cell(v);
+        anyhow::ensure!(text.encode_utf16().count() <= 32767, "Cell too long for Excel");
+        anyhow::ensure!(text.chars().all(|c| matches!(c, '\t'|'\n'|'\r'|' '..='\u{d7ff}'|'\u{e000}'..='\u{fffd}'|'\u{10000}'..)), "Invalid worksheet character");
+        out.push_str(r#"<c t="inlineStr"><is><t xml:space="preserve">"#);
+        out.push_str(&quick_xml::escape::escape(text));
+        out.push_str("</t></is></c>");
+        anyhow::ensure!(out.len() <= 30 << 20, "Workbook too large");
+    }
+    out.push_str("</row>");
+    Ok(())
+}
+pub fn export_page(out: &mut String, page: &J, first: bool, xlsx: bool) -> anyhow::Result<i64> {
     use anyhow::Context;
     let cols = page["columns"].as_array().context("Missing grid columns")?;
-    if first { csv_row(out, cols.iter().map(|c| &c["label"])); }
+    if first { export_row(out, cols.iter().map(|c| &c["label"]), xlsx)?; }
     let rows = page["rows"]["cells"].as_array().context("Missing grid rows")?;
-    for row in rows { csv_row(out, (0..cols.len()).map(|i| &row["v"][i.to_string()])); }
+    for row in rows { export_row(out, (0..cols.len()).map(|i| &row["v"][i.to_string()]), xlsx)?; }
     Ok(rows.len() as i64)
 }
 #[test]

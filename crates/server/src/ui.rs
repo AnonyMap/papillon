@@ -201,7 +201,7 @@ fn list_expr(o: &crate::store::Obj) -> String {
     auto_list(o)
 }
 /// Replay the list against one snapshot. Only the private copy of the paging state changes.
-pub fn export(h: &PHost, id: &str, screen_id: Option<String>) -> Result<crate::http::Resp> {
+pub fn export(h: &PHost, id: &str, screen_id: Option<String>, format: Option<String>) -> Result<crate::http::Resp> {
     h.c.borrow_mut().batch_execute("set transaction isolation level repeatable read")?;
     let rt = h.reg.get(id).filter(|o| o.kind == "recordType" && h.can(o) >= Level::Viewer).context("Record type unavailable")?;
     let ctx = if let Some(key) = screen_id {
@@ -209,33 +209,69 @@ pub fn export(h: &PHost, id: &str, screen_id: Option<String>) -> Result<crate::h
         let src: J = r.get(0);
         let mut ctx = Ctx::with_state(h, UiState::from_json(&r.get(1)));
         ctx.page_width = src["pageWidth"].as_u64();
-        if src["kind"] != "page" || record_meta(h, &ctx, &src, &screen(h, &ctx, &src)?.env)?["type"] != id {
+        if !matches!(s(&src,"kind"), "page" | "recordList") || record_meta(h, &ctx, &src, &screen(h, &ctx, &src)?.env)?["type"] != id {
             bail!("Reload this list")
         }
         ctx
     } else { Ctx::new(h) };
     let expr = list_expr(&rt);
     let env = Env::root();
-    let mut grid = ctx.run(&expr, &env)?;
+    download_grid(h, &ctx, &rt.name, format, || Ok(ctx.run(&expr, &env)?))
+}
+
+/// Re-evaluate the selected grid in private UI state. Export never advances
+/// the live page or applies a save. The caller supplies no expressions.
+pub fn export_grid(h: &PHost, screen_id: &str, id: &str, format: Option<String>) -> Result<crate::http::Resp> {
+    h.c.borrow_mut().batch_execute("set transaction isolation level repeatable read")?;
+    let row = h.c.borrow_mut().query_opt("select source,state from pp_ui where id=$1 and username=$2 and expires>now()",
+        &[&screen_id, &h.user.username])?.context("Reload this screen")?;
+    let src: J = row.get(0);
+    if !matches!(s(&src,"kind"), "preview" | "report" | "page" | "record" | "recordList") { bail!("Open a signed-in page or report") }
+    let mut ctx = Ctx::with_state(h, UiState::from_json(&row.get(1)));
+    ctx.page_width = src["pageWidth"].as_u64();
+    let scr = screen(h, &ctx, &src)?;
+    download_grid(h, &ctx, "Grid", format, || {
+        let tree = h.rendering(|| ctx.run(&scr.expr, &scr.env))?;
+        find(&tree,id).filter(|g| kind(g) == "gridField" && on(g,"showExportButton")).context("This grid is not available for export")
+    })
+}
+
+fn download_grid(h: &PHost, ctx: &Ctx, name: &str, format: Option<String>, render: impl Fn() -> Result<Value>) -> Result<crate::http::Resp> {
+    let xlsx = match format.as_deref() {
+        None | Some("csv") => false,
+        Some("xlsx") => true,
+        _ => bail!("Choose csv or xlsx"),
+    };
+    let mut grid = render()?;
+    let total = grid.field("totalCount").and_then(Value::int).filter(|n| *n >= 0).context("Missing list count")?;
     let scope = grid.field("#scope").context("Expected a record grid")?.to_text();
     let max: u64 = h.app.cfg.effective(&mut h.c.borrow_mut(), "export.max-rows")?.parse()?;
-    let mut csv = String::from("\u{feff}");
+    if total as u64 > max { bail!("This list has {total} rows, more than the {max} an export may have (export.max-rows). Filter it first") }
+    let mut headings = None;
+    let mut output = if xlsx { String::new() } else { String::from("\u{feff}") };
     let mut start = 1;
     loop {
         if grid.field("startIndex").and_then(Value::int) != Some(start) {
             ctx.ui.borrow_mut().vars.entry(scope.clone()).or_default().insert("start".into(), (Value::Int(start), 1));
-            grid = ctx.run(&expr, &env)?;
+            grid = render()?;
         }
         if grid.field("startIndex").and_then(Value::int) != Some(start) { bail!("Unable to page this list") }
         let page = view(h, &grid);
-        let n = records::csv_page(&mut csv, &page, start == 1)?;
+        let labels = page["columns"].as_array().context("Missing grid columns")?.iter().map(|c| c["label"].clone()).collect::<Vec<_>>();
+        if headings.get_or_insert_with(|| labels.clone()) != &labels || page["totalCount"] != total || grid.field("#scope").map(Value::to_text).as_deref() != Some(scope.as_str()) {
+            bail!("The grid changed during export")
+        }
+        let n = records::export_page(&mut output, &page, start == 1, xlsx)?;
         start += n;
-        let total = page["totalCount"].as_i64().context("Missing list count")?;
-        if total as u64 > max { bail!("This list has {total} rows, more than the {max} an export may have (export.max-rows). Filter it first") }
+        if start - 1 > total { bail!("Inconsistent grid count") }
         if start > total { break }
         if n == 0 { bail!("Incomplete record list") }
     }
-    Ok(crate::http::Resp::bytes("text/csv; charset=utf-8", csv.into_bytes()).file(&format!("{}.csv", rt.name)))
+    if xlsx {
+        return Ok(crate::http::Resp::bytes("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            crate::excel::grid(output)?).file(&format!("{name}.xlsx")))
+    }
+    Ok(crate::http::Resp::bytes("text/csv; charset=utf-8", output.into_bytes()).file(&format!("{name}.csv")))
 }
 fn has_filters(o: &crate::store::Obj) -> bool { o.data["filters"].as_array().is_some_and(|a| !a.is_empty()) }
 fn fields_of(o: &crate::store::Obj) -> Vec<(String, String, bool)> { o.data["fields"].as_array().into_iter().flatten().filter(|f| f["custom"] != true).map(|f| (s(f, "uuid").into(), if s(f, "label").is_empty() { s(f, "name").into() } else { s(f, "label").into() }, f["key"] == true)).collect() }

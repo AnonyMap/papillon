@@ -2390,6 +2390,17 @@ def main():
     big_n = int(sql_one("select count(*) from appdata.eq_request where cost >= 1000"))
     export = f"/suite/api/records/{s_.r['record']['type']}/export?screen={s_.r['screen']}"
     check("another user cannot export that screen", ana("GET", export)[0] >= 400)
+    def custom_export(allow):
+        grid = Screen(adm,kind="preview",expression=f"""a!gridField(showExportButton:{allow},pageSize:1,
+            data:{{a!map(item:"=1+1"),a!map(item:"A&B")}},
+            columns:{{a!gridColumn(label:"Item",value:fv!row.item),a!gridColumn(label:"Hidden",showWhen:false(),value:"private")}})""")
+        assert grid.status == 200,grid.r
+        return "/suite/api/grids/export?screen="+enc(grid.r["screen"])+"&id="+enc(grid.ui["#id"])
+    grid_url = custom_export("true()")
+    eq("custom grid cannot be exported by another user",ana("GET",grid_url)[0],400)
+    eq("custom grid can disable export",adm("GET",custom_export("false()"))[0],400)
+    code, body, _ = adm.raw("GET",grid_url,node=b)
+    eq("custom grid exports visible columns across pages",(code,list(csv.reader(io.StringIO(body.decode("utf-8-sig"))))),(200,[["Item"],["'=1+1"],["A&B"]]))
     def exported():
         code, body, _ = adm.raw("GET", export, node=b)
         assert code == 200, body
@@ -2407,8 +2418,17 @@ def main():
         eq("reject an invalid replacement", adm("PUT", key, {"value":"0"})[0], 400)
         c, r = adm("GET", export, node=b)
         check("other node enforces the saved export limit", c == 400 and "export.max-rows" in str(r), r)
+        eq("workbook shares row limit",adm("GET",export+"&format=xlsx")[0],400)
         eq("restore export default", adm("DELETE", key)[0], 200)
         data = exported()
+        import xml.etree.ElementTree as ET
+        code, body, _ = adm.raw("GET", export+"&format=xlsx", node=b)
+        assert code == 200, body[:200]
+        with zipfile.ZipFile(io.BytesIO(body)) as book:
+            sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+            values = [[c.findtext(".//{*}t") or "" for c in row] for row in sheet.findall(".//{*}row")]
+            eq("workbook headers and all pages match CSV", [dict(zip(values[0],row)) for row in values[1:]], data)
+            eq("grid exports no formulas",sheet.findall(".//{*}f"),[])
         eq("export covers every page exactly once", (len(data), len({r["ID"] for r in data})), (every+31, every+31))
     finally:
         assert sql("delete from appdata.eq_request where title like 'CSV test %'")
@@ -2683,6 +2703,9 @@ def main():
         return find(listing.ui,lambda v: "totalCount" in v)["totalCount"]
     eq("list search ignores case, treats wildcards literally and clears",[search_list(x) for x in [" MiNe ","%","_",""]],[1,0,0,2])
 
+    eq("filter standalone list for export",search_list("mine"),1)
+    code, body, _ = dee.raw("GET",f"/suite/api/records/{item['uuid']}/export?screen={listing.r['screen']}",node=b)
+    eq("standalone export keeps search across nodes",(code,len(list(csv.reader(io.StringIO(body.decode("utf-8-sig")))))),(200,2))
     current = dee("GET",S+"objects/"+own["uuid"])[1]
     link = dict(name="items",type="ONE_TO_MANY",target=item["uuid"],**{"from":fu(own,"id"),"to":fu(item,"ownerId")})
     c,r = dee("PUT",S+"objects/"+own["uuid"],dict(version=current["version"],lists=dict(relationships=[link])))
