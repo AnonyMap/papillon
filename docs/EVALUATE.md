@@ -14,6 +14,15 @@ For a much larger application, run `./demo.sh advanced` and follow [Building Com
 4. Sign in as **ben**. The request is waiting on the home page. Add a note and approve it.
 5. Back as **ana**, open the request. The decision and note are there.
 
+### Ledger Lane · check an invoice
+
+Sign in as **ellis** at [Ledger Lane](http://localhost:8080/suite/sites/ledger). Upload the [Juniper Paper image](../examples/invoices/JP-042.png) or [Lake Street PDF](../examples/invoices/LB-207.pdf). Use only fictional files. **Suggest fields** sends the upload to the configured [AI service](AI.md) when enabled. OpenAI-compatible providers need the image. With AI off, the form explains how to continue manually.
+
+Check the supplier, invoice number and total against the original. The test service below misplaced the decimal point. Correct **645.00** to **64.50** for JP-042. The PDF total is **112.75** for LB-207. **Submit invoice** files the document and reviewed values in a completed LL File invoice process. Check the name in Designer monitoring as admin. No payment is made.
+
+![Manual entry with AI off](images/invoice-manual.png)
+![A deliberately incorrect test suggestion before review](images/invoice-review.png)
+
 ### Pressroom · print shop board
 
 Open the [day board](http://localhost:8080/suite/portal/press) without signing in. Choose **Print 01** on Night market, then **Finish 01**. The job moves from Queued through Printing to Ready, bringing the pickup count to three. **Back 01** returns it to Printing. On a phone, scroll down for the next lane. Each visitor has a separate practice board. Reload to reset all six jobs.

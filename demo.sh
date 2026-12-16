@@ -79,6 +79,11 @@ if ! $E exec $N-a papillon user list | grep -q '^printer'; then
   $E exec $N-a papillon user add printer --group "PR Readers" >/dev/null
   NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 PAPILLON_URL="http://localhost:$PORT" PAPILLON_API_KEY="$KEY" python3 tools/open_grants.py press
 fi
+if ! $E exec $N-a papillon user list | grep -q '^ellis'; then
+  KEY=$($E exec $N-a papillon key add demo-ledger --user admin | grep -oE '\S{30,}' | head -1)
+  $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/ledger-lane.zip --name "Ledger Lane" | grep COMPLETED
+  person ellis --group "LL Clerks"
+fi
 if [ -n "$ADVANCED" ] && ! $E exec $N-a papillon user list | grep -q '^carla'; then
   echo "Deploying Building Compliance..."
   KEY=$($E exec $N-a papillon key add demo-advanced --user admin | grep -oE '\S{30,}' | head -1)
@@ -102,6 +107,7 @@ Papillon is running at http://localhost:$PORT
   dee          $PW     Designer, as a designer
   admin        $PW     everything, with the admin console
 
+Ledger Lane: http://localhost:$PORT/suite/sites/ledger (ellis, invoice intake)
 Pressroom: http://localhost:$PORT/suite/portal/press (print shop board)
 Northline: http://localhost:$PORT/suite/portal/rail (public transit status)
 Common Ground: http://localhost:$PORT/suite/portal/fund (public application)
