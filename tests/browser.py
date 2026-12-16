@@ -68,6 +68,7 @@ with sync_playwright() as p:
     done("every admin page opens")
     builders.charts(adm, URL); done("scatter, organisation and hierarchy browsers render and save")
     builders.visibility(adm, URL); done("page and group rules apply to links and open screens")
+    builders.branding(adm, URL); done("site name, colours and account options persist")
     b.close()
 for x in problems: print("  FAIL ", x)
 sys.exit(bool(problems))

@@ -72,7 +72,7 @@ Order within a section is roughly by value.
 - [ ] Appian's plug-ins view. It is greyed out under New
 - [ ] Portals: Appian's own export format (none was available to follow), reCAPTCHA, and file uploads for visitors
 - [ ] News: record tags, @mentions, and posts by people rather than processes
-- [ ] Expressions for a site's name, and the remaining site settings
+- [ ] Site CSS profiles, named colour schemes and interface inputs from URL parameters
 - [ ] Importing a table's structure from an existing database
 - [ ] Two people editing at once: merging their changes. Today each sees the other, a newer version is announced at once, and a save over it is refused
 

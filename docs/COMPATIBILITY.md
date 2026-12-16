@@ -121,3 +121,17 @@ page. A false result or evaluation error hides it, including links into a
 hidden group. Opening a page and submitting an event check the current
 viewer again. Protect the underlying objects separately if they can be reached
 outside the site.
+
+### Site branding
+
+In Designer, use Display name expression and Test to try a name such as
+`"Welcome " & loggedInUser()`. Home and the site evaluate it for the viewer.
+Blank results and errors fall back to the object name. Use fixed name starts
+again from that name. The branding preview uses the object name for dynamic
+names. Colour expressions should return a six-digit hex colour.
+
+Page title case applies to navigation, including group menus. The account
+menu can offer a profile, settings and a Home link. These options only change
+that site's menu. Loading bar and page background colours, page title case
+and account menu options use Papillon XML extensions. Their interchange with
+Appian has not been tested.

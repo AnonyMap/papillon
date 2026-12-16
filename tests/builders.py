@@ -113,3 +113,38 @@ def visibility(g, url):
     assert res.status == 404, res.text()
     g.goto(base + "/page/Child/record/1/2")
     expect(g.get_by_text("This page isn’t available.")).to_be_visible()
+
+
+def branding(g, url):
+    tag, _ = site(g, url)
+    editor = g.url
+    dlg = g.locator("dialog[open]").last
+    def expression(label, value):
+        g.get_by_role("button", name=label, exact=True).click()
+        dlg.locator("textarea").fill(value)
+        dlg.get_by_role("button", name="Apply").click()
+    expression("Display name expression", '"Hi " & loggedInUser()')
+    expression("Accent Color expression", 'if(true(), "#174f80", "#000000")')
+    g.get_by_role("group", name="Page titles").get_by_text("Uppercase").click()
+    g.get_by_label("Show account settings").uncheck()
+    g.get_by_label("Link to Home in account menu").check()
+    g.get_by_label("Page Background Color", exact=True).fill("#e1eef3")
+    g.keyboard.press("Tab")
+    g.keyboard.press("Control+s")
+    expect(g.locator(".ed-head .saved")).to_have_text("Version 3")
+    g.goto(url + "/suite/")
+    g.get_by_role("link", name="Hi admin", exact=True).first.click()
+    expect(g.locator(".site-logo")).to_have_text("Hi admin")
+    expect(g.locator(".site-bar nav")).to_contain_text("START")
+    expect(g.locator(".site")).to_have_css("background-color", "rgb(225, 238, 243)")
+    assert "#174f80" in g.locator(".site-root").get_attribute("style")
+    g.locator(".site-end summary").click()
+    expect(g.locator(".site-end").get_by_text("Language")).to_have_count(0)
+    expect(g.locator(".site-end").get_by_text("Home")).to_be_visible()
+    g.goto(editor)
+    expression("Display name expression", 'null()')
+    g.keyboard.press("Control+s")
+    expect(g.locator(".ed-head .saved")).to_have_text("Version 4")
+    expect_name = tag + "_site"
+    assert api(g, "GET", "site/" + tag)["name"] == expect_name
+    assert next(s["name"] for s in api(g, "GET", "home")["sites"] if s["url"] == tag) == expect_name

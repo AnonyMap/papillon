@@ -153,6 +153,26 @@ fn auto_list(o: &crate::store::Obj) -> String {
 }
 fn summary(t: &records::Table) -> String { format!("a!sectionLayout(contents: a!columnsLayout(columns: {{a!columnLayout(contents: {{{}}})}}))", t.cols.iter().map(|c| format!("a!textField(label: \"{}\", labelPosition: \"ADJACENT\", readOnly: true, value: rv!record[\"{}\"])", c.name.replace('"', ""), c.name.replace('"', ""))).collect::<Vec<_>>().join(", ")) }
 
+/// A failed display expression must never send its source to a visitor.
+pub fn site_name(h: &PHost, o: &crate::store::Obj) -> String {
+    let name = s(&o.data, "displayName");
+    if o.data["settings"]["isStaticDisplayName"] != "false" { return name.into() }
+    Ctx::new(h).run(name, &Env::root()).ok().map(|v| v.to_text())
+        .filter(|n| !n.trim().is_empty()).unwrap_or_else(|| o.name.clone())
+}
+
+pub fn site_color(h: &PHost, o: &crate::store::Obj, key: &str) -> Option<String> {
+    let settings = &o.data["settings"];
+    let raw = s(settings, key).trim();
+    let hex = |c: &str| c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit());
+    if hex(raw) { return Some(raw.into()) }
+    let expr = s(settings, &format!("{key}Expr")).trim();
+    let src = if expr.is_empty() { raw } else { expr };
+    if hex(src) { return Some(src.into()) }
+    if src.is_empty() { return None }
+    Ctx::new(h).run(src, &Env::root()).ok().map(|v| v.to_text()).filter(|c| hex(c))
+}
+
 /// Pages this person can see, with nested groups flattened.
 fn pages(h: &PHost, list: &J) -> Vec<J> { nav(h, list).into_iter().flat_map(|mut p| match p["children"].take() { J::Array(c) if p["group"] == true => c, _ => vec![p] }).collect() }
 /// The same pages, with page groups kept. Groups without a page to show are left out.

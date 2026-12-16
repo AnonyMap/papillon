@@ -238,3 +238,7 @@ label.check { display: flex; gap: 8px; align-items: center; margin: 8px 0; } fie
 .branch-node img { width: 38px; height: 38px; object-fit: cover; border-radius: 50%; }
 .branch-node[aria-current], .branch-node:has(button:hover) { border-color: var(--accent); }
 .branch-node button[aria-pressed=true] { color: var(--accent-ink); background: var(--accent); }
+.site-logo { min-width: 0; max-width: 70%; }
+.site-logo strong { overflow: hidden; text-overflow: ellipsis; }
+.s-side .site-logo { max-width: 100%; }
+.site-body .screen.busy::before { content: ""; z-index: 5; position: fixed; inset: 0 0 auto; height: 3px; background: var(--loading, var(--accent)); }

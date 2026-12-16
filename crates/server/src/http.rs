@@ -146,7 +146,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             ok()
         }
         ("GET", ["home"]) => tx(app, &u, |h| {
-            let sites: Vec<J> = h.reg.of("site").iter().filter(|o| h.can(o) >= Level::Viewer).map(|o| json!({ "name": o.data["displayName"], "url": o.data["urlStub"], "description": o.description, "accent": o.data["accentColor"] })).collect();
+            let sites: Vec<J> = h.reg.of("site").iter().filter(|o| h.can(o) >= Level::Viewer).map(|o| json!({ "name": ui::site_name(h, o), "url": o.data["urlStub"], "description": o.description, "accent": ui::site_color(h, o, "accentColor") })).collect();
             let reports: Vec<J> = h.reg.of("report").iter().filter(|o| h.can(o) >= Level::Viewer && o.data["task"] != true).map(|o| json!({ "name": o.name, "url": o.data["urlStub"], "description": o.description })).collect();
             Ok(Resp::json(json!({ "sites": sites, "reports": reports, "tasks": tasks(h)? })))
         }),
@@ -179,18 +179,18 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         }) }
         ("GET", ["site", s]) => tx(app, &u, |h| {
             let o = h.reg.named_site(s).filter(|o| h.can(o) >= Level::Viewer).ok_or_else(|| anyhow!(Http(404, "There is no site here, or you can't see it".into())))?;
-            let ctx = Ctx::new(h);
             let one = |p: &J| json!({ "name": p["name"], "url": p["url"], "icon": p["icon"], "width": p["width"] });
             let pages: Vec<J> = ui::nav(h, &o.data["pages"]).iter().map(|p| if p["group"] == true { json!({ "name": p["name"], "url": p["url"], "icon": p["icon"], "children": p["children"].as_array().into_iter().flatten().map(one).collect::<Vec<_>>() }) } else { one(p) }).collect();
             // Only the looks: the rest names hidden pages and who can see them
             let set = |k: &str| o.data["settings"][k].as_str().unwrap_or("").to_string();
-            let color = |k: &str| ["", "Expr"].iter().map(|x| set(&format!("{k}{x}"))).find_map(|v| if v.contains('!') || v.contains('(') { ctx.run(&v, &Env::root()).ok().map(|v| v.to_text()) } else { Some(v.trim_matches(|c| c == '"' || c == '=').to_string()) }.filter(|v| v.len() == 7 && v.starts_with('#')));
-            let mut name = o.data["displayName"].as_str().unwrap_or("").to_string();
-            if set("isStaticDisplayName") == "false" { if let Ok(v) = ctx.run(&name, &Env::root()) { name = v.to_text() } }
+            let color = |k: &str| ui::site_color(h, &o, k);
+            let name = ui::site_name(h, &o);
             let pic = |k: &str| o.data[k].as_str().filter(|u| h.reg.get(u).is_some_and(|d| h.can(&d) >= Level::Viewer)).map(String::from);
             let mine = if set("tasksInSitesVisibility") == "HIDDEN" || set("tasksInSitesVisibility").is_empty() { J::Null } else { json!(tasks(h)?.len()) };
             Ok(Resp::json(json!({ "name": name, "showName": set("showName") != "false", "pages": pages, "logo": pic("logo"), "favicon": pic("favicon"), "tasks": mine,
-                "style": { "accentColor": color("accentColor"), "headerBackgroundColor": color("headerBackgroundColor"), "selectedColor": color("selectedTabBackgroundColor"), "layout": set("primaryNavLayoutType"), "nav": set("navigationBarStyle"), "buttonShape": set("buttonShape"), "inputShape": set("inputShape"), "dialogShape": set("dialogShape"), "buttonCase": set("buttonLabelCase") } })))
+                "style": { "accentColor": color("accentColor"), "headerBackgroundColor": color("headerBackgroundColor"), "selectedColor": color("selectedTabBackgroundColor"), "layout": set("primaryNavLayoutType"), "nav": set("navigationBarStyle"), "buttonShape": set("buttonShape"), "inputShape": set("inputShape"), "dialogShape": set("dialogShape"), "buttonCase": set("buttonLabelCase"),
+                    "pageCase": set("pageLabelCase"), "showProfile": set("showProfile") != "false", "showSettings": set("showSettings") != "false",
+                    "homeLink": set("tempoLinkVisibility") == "EVERYONE", "loadingColor": color("loadingBarColor"), "pageBackground": color("pageBackgroundColor") } })))
         }),
         ("POST", ["screen"]) => { let j = r.json()?; Ok(Resp::json(tx(app, &u, |h| ui::open(h, &j))?)) }
         ("POST", ["event"]) => { let j = r.json()?; Ok(Resp::json(tx(app, &u, |h| ui::event(h, &j))?)) }
