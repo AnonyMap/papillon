@@ -14,6 +14,27 @@ const POST: &str = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST";
 const DS: &str = "http://www.w3.org/2000/09/xmldsig#";
 const C14N: &str = "http://www.w3.org/2001/10/xml-exc-c14n#";
 
+const RSA_SHA256: &str = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256";
+
+pub fn sp_key(cert: &str, secret: &str) -> Result<Box<dyn rustls::sign::Signer>> {
+    use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+    ensure!(
+        cert.starts_with("-----BEGIN CERTIFICATE-----")
+            && cert.ends_with("-----END CERTIFICATE-----")
+            && cert.matches("-----BEGIN").count() == 1,
+        "Expected one SP certificate"
+    );
+    let cert = CertificateDer::from_pem_slice(cert.as_bytes())?;
+    let key = PrivateKeyDer::from_pem_slice(secret.as_bytes())
+        .context("Supply an unencrypted RSA private key in PEM format")?;
+    let pair = rustls::sign::CertifiedKey::from_der(vec![cert], key, &crate::tls::provider())
+        .context("Check SP key and certificate")?;
+    pair.keys_match()?;
+    pair.key
+        .choose_scheme(&[rustls::SignatureScheme::RSA_PKCS1_SHA256])
+        .context("Expected an RSA signing key")
+}
+
 pub fn validate(cfg: &J) -> Result<()> {
     let get = |k: &str| cfg[k].as_str().unwrap_or("").trim();
     ensure!(
@@ -29,6 +50,13 @@ pub fn validate(cfg: &J) -> Result<()> {
     ensure!(
         endpoint.fragment().is_none(),
         "Remove the fragment from the sign-in URL"
+    );
+    ensure!(
+        !endpoint.query_pairs().any(|(k, _)| matches!(
+            k.as_ref(),
+            "SAMLRequest" | "RelayState" | "SigAlg" | "Signature" | "SAMLResponse"
+        )),
+        "Reserved SAML query parameter"
     );
     let cert = get("certificate");
     ensure!(
@@ -46,6 +74,12 @@ pub fn validate(cfg: &J) -> Result<()> {
 }
 pub fn test(i: &Idp) -> Result<String> {
     validate(&i.cfg)?;
+    if !i.s("spCertificate").is_empty() {
+        sp_key(
+            &i.s("spCertificate"),
+            i.secret.as_deref().context("Missing SP key")?,
+        )?;
+    }
     ensure!(
         Command::new("xmlsec1")
             .arg("--version")
@@ -65,14 +99,36 @@ fn addresses(app: &App, r: &Req) -> Result<(String, String)> {
         format!("{base}/suite/auth/saml/acs"),
     ))
 }
-pub fn metadata(app: &App, r: &Req) -> Result<Resp> {
+pub fn metadata(app: &App, r: &Req, c: &mut Conn) -> Result<Resp> {
+    use rustls::pki_types::{pem::PemObject, CertificateDer};
+    let filter = r.q("provider");
+    let mut keys = String::new();
+    let mut count = 0;
+    let mut signed = true;
+    for i in all(c, app.cfg.get("secret.key"))?
+        .into_iter()
+        .filter(|i| i.kind == "saml" && filter.as_ref().map_or(i.enabled, |id| id == &i.id))
+    {
+        count += 1;
+        let cert = i.s("spCertificate");
+        if cert.is_empty() {
+            signed = false;
+            continue;
+        }
+        let der = STANDARD.encode(CertificateDer::from_pem_slice(cert.as_bytes())?);
+        for usage in ["signing", "encryption"] {
+            keys.push_str(&format!(r#"<KeyDescriptor use="{usage}"><KeyInfo xmlns="{DS}"><X509Data><X509Certificate>{der}</X509Certificate></X509Data></KeyInfo></KeyDescriptor>"#));
+        }
+    }
+    ensure!(filter.is_none() || count == 1, "Unknown SAML provider");
+    signed &= count > 0;
     let (sp, acs) = addresses(app, r)?;
     Ok(Resp::bytes(
         "application/samlmetadata+xml",
         format!(
             r#"<EntityDescriptor xmlns="urn:oasis:names:tc:SAML:2.0:metadata" entityID="{}">
-<SPSSODescriptor AuthnRequestsSigned="false" WantAssertionsSigned="true" protocolSupportEnumeration="{P}">
-<AssertionConsumerService Binding="{POST}" Location="{}" index="0" isDefault="true"/>
+<SPSSODescriptor AuthnRequestsSigned="{signed}" WantAssertionsSigned="true" protocolSupportEnumeration="{P}">
+{keys}<AssertionConsumerService Binding="{POST}" Location="{}" index="0" isDefault="true"/>
 </SPSSODescriptor></EntityDescriptor>"#,
             esc_attr(&sp),
             esc_attr(&acs)
@@ -144,9 +200,25 @@ pub fn route(app: &App, r: &Req, c: &mut Conn, id: &str) -> Result<Resp> {
     );
     let mut deflate = DeflateEncoder::new(Vec::new(), Compression::fast());
     deflate.write_all(xml.as_bytes())?;
-    url.query_pairs_mut()
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query
         .append_pair("SAMLRequest", &STANDARD.encode(deflate.finish()?))
         .append_pair("RelayState", &state);
+    let cert = i.s("spCertificate");
+    if !cert.is_empty() {
+        let signer = sp_key(&cert, i.secret.as_deref().context("Missing SP key")?)?;
+        query.append_pair("SigAlg", RSA_SHA256);
+        let encoded = query.finish();
+        let signature = signer.sign(encoded.as_bytes())?;
+        query = url::form_urlencoded::Serializer::new(encoded);
+        query.append_pair("Signature", &STANDARD.encode(signature));
+    }
+    let prefix = url
+        .query()
+        .filter(|q| !q.is_empty())
+        .map(|q| format!("{q}&"))
+        .unwrap_or_default();
+    url.set_query(Some(&format!("{prefix}{}", query.finish())));
     let policy = if sp.starts_with("https:") {
         "None; Secure"
     } else {
@@ -263,19 +335,11 @@ fn verify(xml: &str, root: Node, a: Node, cert: &str) -> Result<()> {
             || n.has_tag_name((DS, "KeyInfo"))),
         "Unexpected signature content"
     );
-    let dir = std::env::temp_dir().join(format!("papillon-saml-{}", auth::token()));
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(&dir)?;
-    let result = (|| -> Result<()> {
+    with_dir(|dir| {
         fs::write(dir.join("idp.pem"), cert)?;
         fs::write(dir.join("response.xml"), checked)?;
         let output = Command::new("xmlsec1")
-            .current_dir(&dir)
+            .current_dir(dir)
             .args([
                 "--verify",
                 "--enabled-reference-uris",
@@ -290,9 +354,123 @@ fn verify(xml: &str, root: Node, a: Node, cert: &str) -> Result<()> {
             .context("Install xmlsec1 for SAML")?;
         ensure!(output.status.success(), "SAML signature failed");
         Ok(())
-    })();
+    })
+}
+
+fn with_dir<T>(run: impl FnOnce(&std::path::Path) -> Result<T>) -> Result<T> {
+    let dir = std::env::temp_dir().join(format!("papillon-saml-{}", auth::token()));
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&dir)?;
+    let result = run(&dir);
     fs::remove_dir_all(dir)?;
     result
+}
+
+// Pass only canonical base64 and fixed algorithm names to xmlsec. No
+// message-provided keys, references, transforms or XML parser directives.
+fn decrypt(i: &Idp, wrapper: Node) -> Result<String> {
+    const X: &str = "http://www.w3.org/2001/04/xmlenc#";
+    const X11: &str = "http://www.w3.org/2009/xmlenc11#";
+    ensure!(
+        !i.s("spCertificate").is_empty(),
+        "SP encryption is disabled"
+    );
+    let private = i.secret.as_deref().context("Missing SP key")?;
+    let data = one(wrapper, X, "EncryptedData")?;
+    let key = one(one(data, DS, "KeyInfo")?, X, "EncryptedKey")?;
+    ensure!(
+        wrapper
+            .descendants()
+            .filter(|n| n.has_tag_name((X, "EncryptedData")) || n.has_tag_name((X, "EncryptedKey")))
+            .count()
+            == 2,
+        "Ambiguous encrypted assertion"
+    );
+    let method = one(data, X, "EncryptionMethod")?;
+    let aes = method.attribute("Algorithm").context("Missing cipher")?;
+    ensure!(
+        ["aes128-gcm", "aes192-gcm", "aes256-gcm"]
+            .iter()
+            .any(|a| aes == format!("{X11}{a}")),
+        "Expected AES-GCM"
+    );
+    let transport = one(key, X, "EncryptionMethod")?;
+    let rsa = transport
+        .attribute("Algorithm")
+        .context("Missing key transport")?;
+    ensure!(
+        rsa == format!("{X}rsa-oaep-mgf1p") || rsa == format!("{X11}rsa-oaep"),
+        "Expected RSA-OAEP"
+    );
+    let mut params = String::new();
+    for n in transport.children().filter(Node::is_element) {
+        let alg = n.attribute("Algorithm").context("Missing OAEP algorithm")?;
+        if n.has_tag_name((DS, "DigestMethod"))
+            && (alg == format!("{X}sha256") || alg == format!("{DS}sha1"))
+        {
+            params.push_str(&format!(r#"<ds:DigestMethod Algorithm="{alg}"/>"#));
+        } else if n.has_tag_name((X11, "MGF"))
+            && (alg == format!("{X11}mgf1sha256") || alg == format!("{X11}mgf1sha1"))
+        {
+            params.push_str(&format!(r#"<MGF xmlns="{X11}" Algorithm="{alg}"/>"#));
+        } else {
+            bail!("Unsupported OAEP parameters")
+        }
+    }
+    fn cipher(node: Node) -> Result<String> {
+        let value = text(one(one(node, X, "CipherData")?, X, "CipherValue")?)?;
+        Ok(STANDARD.encode(STANDARD.decode(value.split_whitespace().collect::<String>())?))
+    }
+    // Omitting Type requests raw bytes. Parse the result ourselves before
+    // incorporating the one assertion into the original response.
+    let input = format!(
+        r#"<EncryptedData xmlns="{X}" xmlns:ds="{DS}">
+<EncryptionMethod Algorithm="{aes}"/><ds:KeyInfo><EncryptedKey>
+<EncryptionMethod Algorithm="{rsa}">{params}</EncryptionMethod>
+<ds:KeyInfo><ds:KeyName>sp</ds:KeyName></ds:KeyInfo>
+<CipherData><CipherValue>{}</CipherValue></CipherData></EncryptedKey></ds:KeyInfo>
+<CipherData><CipherValue>{}</CipherValue></CipherData></EncryptedData>"#,
+        cipher(key)?,
+        cipher(data)?
+    );
+    let output = with_dir(|dir| {
+        fs::write(dir.join("key.pem"), private)?;
+        fs::write(dir.join("cipher.xml"), input)?;
+        let out = Command::new("xmlsec1")
+            .current_dir(dir)
+            .args(["--decrypt", "--privkey-pem:sp", "key.pem", "cipher.xml"])
+            .stdin(std::process::Stdio::null())
+            .output()?;
+        ensure!(out.status.success(), "SAML decryption failed");
+        Ok(String::from_utf8(out.stdout)?)
+    })?;
+    ensure!(!output.contains("<!"), "Unsupported decrypted XML");
+    let doc = roxmltree::Document::parse(&output)?;
+    let root = doc.root_element();
+    ensure!(
+        root.has_tag_name((A, "Assertion")),
+        "Expected decrypted assertion"
+    );
+    Ok(output[root.range()].to_string())
+}
+
+fn plaintext(i: &Idp, xml: &str, root: Node) -> Result<String> {
+    let wrapper = one(root, A, "EncryptedAssertion")?;
+    ensure!(
+        root.has_tag_name((P, "Response"))
+            && root.descendants().all(|n| !n.has_tag_name((A, "Assertion"))
+                && !n.has_tag_name((DS, "Signature"))
+                && (n == wrapper || !n.has_tag_name((A, "EncryptedAssertion")))),
+        "Ambiguous SAML response"
+    );
+    let mut result = xml.to_string();
+    result.replace_range(wrapper.range(), &decrypt(i, wrapper)?);
+    Ok(result)
 }
 
 fn read(i: &Idp, xml: &str, request: &str, sp: &str, acs: &str) -> Result<Person> {
@@ -314,6 +492,24 @@ fn read(i: &Idp, xml: &str, request: &str, sp: &str, acs: &str) -> Result<Person
         one(one(root, P, "Status")?, P, "StatusCode")?.attribute("Value")
             == Some("urn:oasis:names:tc:SAML:2.0:status:Success"),
         "Provider refused sign-in"
+    );
+    let decrypted;
+    let inner;
+    let (xml, root) = if root
+        .descendants()
+        .any(|n| n.has_tag_name((A, "EncryptedAssertion")))
+    {
+        decrypted = plaintext(i, xml, root)?;
+        inner = roxmltree::Document::parse(&decrypted)?;
+        (decrypted.as_str(), inner.root_element())
+    } else {
+        (xml, root)
+    };
+    ensure!(
+        !root
+            .descendants()
+            .any(|n| n.has_tag_name((A, "EncryptedAssertion"))),
+        "Nested encrypted assertion"
     );
     let a = one(root, A, "Assertion")?;
     verify(xml, root, a, &i.s("certificate"))?;

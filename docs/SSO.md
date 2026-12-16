@@ -20,9 +20,34 @@ You can set a provider up in two ways:
 
 1. Install `xmlsec1` with the OpenSSL backend on each web node. The container includes it.
 2. Import `https://apps.example.com/suite/auth/saml/metadata` at the IdP using your public host. This URL is also the SP entity ID. Set the POST consumer to `/suite/auth/saml/acs` on that host.
-3. Use unsigned Redirect requests and sign the assertion alone with RSA-SHA256, SHA-256 digests and exclusive canonicalization without comments or prefix lists. Use one bearer confirmation with recipient, expiry and request ID, and expiring conditions with one audience restriction. Keep clocks synchronized. Encrypted assertions, unsolicited responses and SAML logout are unsupported.
+3. Redirect requests are unsigned by default. Always sign the assertion alone with RSA-SHA256, SHA-256 digests and exclusive canonicalization without comments or prefix lists. Use one bearer confirmation with recipient, expiry and request ID, and expiring conditions with one audience restriction. Keep clocks synchronized. Unsolicited responses and SAML logout are unsupported.
 4. Under **Sign-in → Add SAML**, enter the IdP entity ID, Redirect URL and one trusted PEM signing certificate. Replace it here when the signing key changes. **Test** checks local setup. Use the sign-in button in a separate browser to verify the account and groups before enforcing access.
 5. Leave the username attribute blank for NameID or specify an attribute name. The defaults for first name, last name and email are `givenName`, `sn` and `mail`. Use one attribute with multiple values for groups. When configured, a missing groups attribute counts as no groups.
+
+### Signed requests and encrypted assertions
+
+Under **Sign-in**, edit the SAML provider. Supply an RSA SP certificate and
+its matching unencrypted PEM private key. The admin API accepts the public
+certificate as `config.spCertificate` and the private key as the top-level
+`secret`. Never put the private key in `config`. It is stored encrypted.
+Leave the key blank on edits to retain it. Clear the certificate to disable
+these features. Rotate both together and reimport metadata at the IdP.
+
+Save first, then open **Service provider metadata** in the editor. The
+`?provider=<id>` link selects this provider's signing and encryption
+certificate without changing the entity ID. The shared URL lists all enabled
+SAML certificates and reports signed requests only when every enabled SAML
+provider signs. Papillon signs the encoded SAMLRequest, RelayState and
+SigAlg parameters in that order with RSA-SHA256. Existing endpoint query
+parameters remain outside the signature.
+
+For confidentiality, configure the IdP to sign first and encrypt the entire
+assertion to the SP certificate. Use one EncryptedAssertion with inline
+EncryptedKey, RSA-OAEP and AES-GCM (128, 192 or 256 bits). Check the installed
+xmlsec1 backend supports the selected algorithms. CBC and RSA v1.5 key
+transport are unsupported. Signed plaintext assertions remain accepted.
+After decryption the same pinned IdP signature and sign-in checks apply.
+Provide a private writable temporary directory on each web node for xmlsec1.
 
 ## Register Papillon with your OpenID Connect provider
 

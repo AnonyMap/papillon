@@ -31,10 +31,10 @@ pub fn install_fips() -> Result<()> {
 }
 
 #[cfg(feature = "fips")]
-fn provider() -> crypto::CryptoProvider { crypto::aws_lc_rs::default_provider() }
+pub(crate) fn provider() -> crypto::CryptoProvider { crypto::aws_lc_rs::default_provider() }
 #[cfg(not(feature = "fips"))]
 #[allow(deprecated)]
-fn provider() -> crypto::CryptoProvider { crypto::ring::default_provider() }
+pub(crate) fn provider() -> crypto::CryptoProvider { crypto::ring::default_provider() }
 pub(crate) fn builder() -> Result<rustls::ConfigBuilder<ClientConfig, rustls::WantsVerifier>> {
     Ok(ClientConfig::builder_with_provider(provider().into()).with_safe_default_protocol_versions()?)
 }
