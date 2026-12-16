@@ -154,4 +154,6 @@ alter table pp_user add column if not exists otp_pending bytea;
 alter table pp_user add column if not exists otp_until timestamptz;
 alter table pp_user add column if not exists otp_codes jsonb not null default '[]';
 alter table pp_user add column if not exists otp_last bigint not null default 0;
-create unique index if not exists pp_message_delivery on pp_job ((payload->>'process'),(payload->>'token')) where kind='message';
+-- One pending delivery per listener. A delivery that failed for good is parked at 'infinity' and no longer blocks a new one
+drop index if exists pp_message_delivery;
+create unique index if not exists pp_message_due on pp_job ((payload->>'process'),(payload->>'token')) where kind='message' and run_at <> 'infinity';

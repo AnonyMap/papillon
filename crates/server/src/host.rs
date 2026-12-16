@@ -509,7 +509,23 @@ impl Host for PHost<'_> {
                 for x in &groups { if self.members(&id(x))?.iter().any(|m| m.eq_ignore_ascii_case(&u)) { n += 1 } }
                 Ok(Value::Bool(if g(2).truthy() { n == groups.len() && n > 0 } else { n > 0 }))
             })(),
-            "getdistinctusers" | "a!groupmembers" => (|| { let mut v = vec![]; for x in g(0).items() { match &x { Value::Obj(o) if o.kind == "group" => v.extend(self.members(&o.id)?), v2 => v.push(id(v2)) } } v.sort(); v.dedup(); Ok(Value::list(v.iter().map(|u| Value::obj("user", u)).collect())) })(),
+            // Users (the default), groups or both; direct members only, or everyone through nested groups
+            "a!groupmembers" => (|| {
+                let grp = id(&g(0));
+                let direct = matches!(g(1), Value::Bool(true));
+                let kind = g(2).to_text().to_uppercase();
+                let rows = self.c.borrow_mut().query(if direct {
+                    "select member, is_group from pp_members where grp=$1"
+                } else {
+                    "with recursive s(id, is_group) as (select $1::text, true union select m.member, m.is_group from pp_members m join s on m.grp=s.id and s.is_group) select id, is_group from s where id <> $1"
+                }, &[&grp]).map_err(records::db)?;
+                let mut out: Vec<(bool, String)> = rows.iter().map(|r| (r.get::<_, bool>(1), r.get::<_, String>(0)))
+                    .filter(|(is_group, _)| match kind.as_str() { "GROUP" => *is_group, "ALL" => true, _ => !*is_group }).collect();
+                out.sort_by(|a, b| (a.0, a.1.to_lowercase()).cmp(&(b.0, b.1.to_lowercase())));
+                out.dedup_by(|a, b| a.0 == b.0 && a.1.eq_ignore_ascii_case(&b.1));
+                Ok(Value::list(out.into_iter().map(|(is_group, m)| Value::obj(if is_group { "group" } else { "user" }, &m)).collect()))
+            })(),
+            "getdistinctusers" => (|| { let mut v = vec![]; for x in g(0).items() { match &x { Value::Obj(o) if o.kind == "group" => v.extend(self.members(&o.id)?), v2 => v.push(id(v2)) } } v.sort(); v.dedup(); Ok(Value::list(v.iter().map(|u| Value::obj("user", u)).collect())) })(),
             "a!groupsforuser" => (|| { let u = id(&g(0)); let mut v = vec![]; for o in self.reg.of("group") { if self.members(&o.uuid)?.iter().any(|m| m.eq_ignore_ascii_case(&u)) { v.push(Value::obj("group", &o.uuid)) } } Ok(Value::list(v)) })(),
             "folder" => {
                 let f = oid(&g(0));
