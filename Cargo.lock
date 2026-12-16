@@ -2053,6 +2053,7 @@ dependencies = [
  "quick-xml",
  "r2d2",
  "r2d2_postgres",
+ "regex",
  "ring",
  "roxmltree",
  "rustls",

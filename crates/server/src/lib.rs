@@ -6,6 +6,7 @@ mod documents;
 mod office;
 mod excel;
 mod plugins;
+mod components;
 mod scripts;
 mod timings;
 mod admin; mod auth; mod portal; mod scim; mod sso; mod config; mod db; mod deploy; mod design; mod host; mod http; mod news; mod log; mod proc; mod records; mod store; mod studio; mod ui;

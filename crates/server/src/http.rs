@@ -294,6 +294,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             let res = Resp::bytes(t, bytes);
             Ok(if t.starts_with("image") { res } else { res.file(&format!("{}.{e}", x.get::<_, String>(0))) })
         }),
+        ("GET", ["components",revision]) => crate::components::frame(&mut app.pool.get()?,revision),
         (_, ["studio", rest @ ..]) => { if !u.designer() { return deny(403, "Papillon Designer is for designers. Ask an administrator for access") } studio::route(app, r, &u, rest) }
         (_, ["admin", rest @ ..]) => { if !u.admin() { return deny(403, "Only administrators can open the admin console") } admin::route(app, r, &u, rest) }
         _ => deny(404, "Not found"),

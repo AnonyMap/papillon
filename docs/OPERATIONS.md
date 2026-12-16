@@ -231,7 +231,11 @@ Use whole numbers up to 365000. Screen lifetime must be at least one hour. Each 
 
 ## Plug-ins
 
-Appian plug-ins can't be installed. When an application uses one, **Admin console > Plug-ins** lists it. Build an expression rule or process model that does the same job, and add it there as the plug-in's stand-in. Stand-ins belong to the environment, like Appian's plug-ins, so add them in each environment.
+For missing Java functions or steps, an administrator can add an expression rule or process model as a stand-in under **Admin console > Plug-ins**.
+
+For a component, choose **Upload component** there. Use only trusted packages. The code receives the declared inputs and can submit values to bound outputs. It runs in a sandboxed frame. Review the code before passing it private data. Keep the original ZIP for rollback. Installing the same rule name replaces that component across the environment and invalidates its old frame URL. Remove disables the component for all callers. Reload open screens after changes.
+
+Put appian-component-plugin.xml at the ZIP root with each entry point under its rule name and major version, for example starRating/v1/index.html. Package up to 32 components in 8 MiB compressed and 32 MiB expanded. Each self-contained HTML page has a 16 MiB limit before conversion of inline scripts. Install separately in each environment. Deployment attachments containing plug-ins are still refused.
 
 ## Restart without interruption
 

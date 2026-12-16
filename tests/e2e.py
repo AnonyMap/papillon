@@ -1162,6 +1162,46 @@ def main():
     eq("an administrator adds a stand-in", adm("POST", "/suite/api/admin/plugins", {"kind": "function", "name": "AcmeAdd", "target": stand})[0], 200)
     c, r = run(); check("the application runs it, with inputs in order or by name", c == 200 and r["value"] == "25/21", r)
     check("it no longer counts as needed", not any(x["name"] == "acmeadd" for x in adm("GET", "/suite/api/admin/plugins")[1]["needed"]))
+    from star_plugin import stars
+    endpoint = "/suite/api/admin/plugins/components"
+    def install(who, data):
+        return who("POST", endpoint, b'--up\r\nContent-Disposition: form-data; name="file"; filename="stars.zip"\r\n\r\n'+data+b'\r\n--up--\r\n',content_type="multipart/form-data; boundary=up")
+    eq("designer cannot install a component",install(dee,stars())[0],403)
+    eq("invalid component rejected",install(adm,b"not a zip")[0],400)
+    eq("administrator installs stars",install(adm,stars())[0],200)
+    catalog = dee("GET",S+"plugins")[1]
+    check("designer sees all three kinds without admin targets",any(k=="People Functions" for k,_ in catalog["builtins"]) and any(x["name"]=="starrating" for x in catalog["components"]) and {"name":"acmeadd","kind":"function"} in catalog["standins"],catalog)
+    eq("basic user cannot read Designer catalog",ben("GET",S+"plugins")[0],403)
+    expression = 'a!localVariables(local!stars: 1,a!starRating(maximum: 5, ratingValue: local!stars, ratingSaveInto: a!save(local!stars,save!value+1), private: "secret"))'
+    rating = Screen(dee,kind="preview",expression=expression)
+    assert rating.status==200, rating.r
+    eq("only declared parameters reach the frame",json.loads(rating.ui["parameters"]),{"maximum":5,"rating":1})
+    path = "/suite/api/components/"+rating.ui["revision"]
+    status,body,headers = dee.raw("GET",path,node=b)
+    policy = headers.get("content-security-policy","")
+    check("second node serves sandboxed component",status==200 and "sandbox allow-scripts;" in policy and "default-src 'none'" in policy and "allow-same-origin" not in policy and b"secret" not in body,policy)
+    def rate(key,value):
+        return dee("POST","/suite/api/event",{"screen":rating.r["screen"],"revision":rating.r.get("revision",0),"id":rating.ui["#id"],"parameter":key,"value":value})
+    eq("input-only cannot be saved",rate("maximum",3)[0],400)
+    eq("unknown output cannot be saved",rate("other",3)[0],400)
+    eq("no typed references from frame",rate("rating",{"$obj":"document","id":"other"})[0],400)
+    eq("output uses the normal save expression",json.loads(rate("rating",3)[1]["ui"]["parameters"])["rating"],4)
+    eq("stale component event rejected",rate("rating",2)[0],409)
+    eq("designer cannot remove a component",dee("DELETE",endpoint+"/starrating")[0],403)
+    bad = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(stars())) as valid, zipfile.ZipFile(bad,"w") as archive:
+        for entry in valid.namelist():
+            data = valid.read(entry)
+            if entry=="appian-component-plugin.xml":
+                data = data.replace(b"</appian-component-plugin>",b'<component rule-name="broken" version="1"/></appian-component-plugin>')
+            archive.writestr(entry,data)
+    eq("invalid second component rejects package",install(adm,bad.getvalue())[0],400)
+    eq("failed replacement keeps the old revision",dee.raw("GET",path)[0],200)
+    eq("reinstall component",install(adm,stars())[0],200)
+    eq("old frame revision cannot load replacement code",dee.raw("GET",path)[0],404)
+    path = "/suite/api/components/"+Screen(dee,kind="preview",expression=expression).ui["revision"]
+    eq("administrator removes component",adm("DELETE",endpoint+"/starrating")[0],200)
+    eq("removed frame no longer served",dee.raw("GET",path)[0],404)
     # A plug-in smart service: the step's inputs become variables of the stand-in model, and its variables the step's results
     c, r = adm("POST", S + "objects", {"kind": "processModel", "name": "PLG Greeting stand-in", "app": app}); assert c == 200, r
     sm = r["uuid"]; o = adm("GET", S + "objects/" + sm)[1]; m = o["model"]

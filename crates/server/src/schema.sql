@@ -211,3 +211,9 @@ create table if not exists pp_oauth_state (
     verifier text not null, redirect text not null, fingerprint text not null,
     expires timestamptz not null default now()+interval '10 minutes'
 );
+
+-- Only the compiled, self-contained frame is served, never arbitrary ZIP members.
+create table if not exists pp_component (
+  name text primary key, revision text unique not null, version text not null,
+  parameters jsonb not null, html text not null
+);

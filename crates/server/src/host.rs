@@ -841,6 +841,10 @@ impl Host for PHost<'_> {
             _ => return err(format!("a!{name}() isn't supported yet")),
         }))
     }
+    fn component_plugin(&self, name:&str) -> R<Option<(String,J)>> {
+        Ok(self.c.borrow_mut().query_opt("select revision,parameters from pp_component where name=$1",&[&name]).map_err(records::db)?
+            .map(|r| (r.get(0),r.get(1))))
+    }
     fn plugin_rule(&self, name: &str) -> Option<String> {
         let id: String = self.c.borrow_mut().query_opt("select target from pp_plugin where name=$1 and kind='function'", &[&name.to_lowercase()]).ok()??.get(0);
         self.reg.get(&id).filter(|o| o.kind == "rule").map(|o| o.uuid.clone())

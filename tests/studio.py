@@ -140,6 +140,23 @@ def studio(g, url, tag, shot, done, network=True):
     button("Expression mode").click(); box = g.locator(".code-pane textarea")
     box.fill(good); expect(field("paragraphField")).to_be_visible(); button("Design mode").click(); save(); expect(field("paragraphField")).to_be_visible(); done("an interface is saved and opens again")
     button("Expression mode").click(); box = g.locator(".code-pane textarea"); good = box.input_value()
+    if network:
+        box.fill('a!localVariables(local!stars: 0, {a!starRating(label: "Rate", maximum: 5, ratingValue: local!stars, ratingSaveInto: local!stars), a!richTextDisplayField(value: "Rated " & local!stars)})')
+        g.get_by_label("Preview", exact=True).check()
+        frame = canvas.locator('iframe[title="Rate"]')
+        expect(frame).to_have_attribute("sandbox", "allow-scripts")
+        expect(canvas).to_contain_text("Choose a rating")
+        star = frame.content_frame.get_by_role("button", name="4 stars")
+        assert star.evaluate("""() => {
+            try { void parent.document; return false; } catch { return Appian.Component.getAllowedDomains().length === 0; }
+        }""")
+        star.evaluate("() => Appian.Component.saveValue('maximum', 1)")
+        star.click()
+        expect(canvas).to_contain_text("Rated 4")
+        expect(frame.content_frame.get_by_role("button", name="4 stars")).to_have_text("★")
+        expect(canvas).not_to_contain_text("Choose a rating")
+        g.get_by_label("Preview", exact=True).uncheck()
+        done("a sandboxed component saves and receives its updated value")
     box.fill('a!localVariables(local!s, {a!gaugeField(label: "Done", percentage: 75), a!gaugeField(label: "Steps", percentage: 50, primaryText: a!gaugeFraction(denominator: 8)), a!signatureField(label: "Sign here", value: local!s, saveInto: local!s)})')
     expect(canvas.locator(".gauge-main").first).to_have_text("75%"); expect(canvas.locator(".gauge-main").nth(1)).to_have_text("4/8")
     g.get_by_label("Preview", exact=True).check(); pad = canvas.locator(".sign-pad"); b = pad.bounding_box()

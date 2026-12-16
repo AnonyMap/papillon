@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 /// Functions and steps a package uses that Papillon can't run yet.
 pub fn gaps(objects: &[Object]) -> Vec<(Object, String)> { gaps_with(objects, &HashSet::new()) }
 /// Plug-in functions (lower case) and steps that have stand-ins here, so they aren't gaps.
-pub fn standins(c: &mut Conn) -> Result<HashSet<String>> { Ok(c.query("select name from pp_plugin", &[])?.iter().map(|r| r.get(0)).collect()) }
+pub fn standins(c: &mut Conn) -> Result<HashSet<String>> { Ok(c.query("select name from pp_plugin union select 'a!'||name from pp_component union select name from pp_component", &[])?.iter().map(|r| r.get(0)).collect()) }
 /// What the objects use that Papillon can't run, apart from plug-ins with a stand-in.
 pub fn gaps_with(objects: &[Object], covered: &HashSet<String>) -> Vec<(Object, String)> {
     let mut out = vec![];
