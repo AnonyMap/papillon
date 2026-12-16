@@ -11,16 +11,22 @@ trap 'rm -rf "$work"' EXIT
 # needs a live 404 response even when both registries' schemas are cached.
 core='yannh/kubernetes-json-schema/master/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}'
 crd='datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}'
-schema="https://raw.githubusercontent.com/{{if eq .ResourceKind \"servicemonitor\" \"cluster\" \"virtualservice\" \"peerauthentication\" \"authorizationpolicy\"}}$crd{{else}}$core{{end}}.json"
+schema="https://raw.githubusercontent.com/{{if eq .ResourceKind \"servicemonitor\" \"cluster\" \"virtualservice\" \"peerauthentication\" \"authorizationpolicy\" \"applicationset\" \"gitrepository\" \"helmrelease\"}}$crd{{else}}$core{{end}}.json"
 validate() {
   kubeconform -strict -summary -kubernetes-version "$version" -cache target/kubeconform \
     -schema-location "$schema" "$1"
 }
 digest=sha256:$(printf '%064d' 1)
+validate deploy/gitops/argocd.yaml
+validate deploy/gitops/flux.yaml
 for env in dev test prod; do
   echo "== Helm $env"
   validate "deploy/cnpg/$env.yaml"
   values=deploy/helm/environments/$env.yaml
+  pin=deploy/gitops/images/$env.yaml
+  helm template "papillon-$env" "$chart" -n "papillon-$env" -f "$values" -f "$pin" >"$work/gitops.yaml"
+  validate "$work/gitops.yaml"
+  test "$(grep -Fc "@$(awk '/^  digest:/ {print $2}' "$pin")" "$work/gitops.yaml")" = 2
   helm lint --strict "$chart" -f "$values" --set image.digest="$digest" --kube-version "$version"
   helm template papillon "$chart" -n "papillon-$env" -f "$values" --set image.digest="$digest" --kube-version "$version" >"$work/$env.yaml"
   validate "$work/$env.yaml"

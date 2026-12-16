@@ -1,0 +1,4 @@
+# Replace with the approved prod registry and manifest digest.
+image:
+  repository: registry.example.org/platform/papillon
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000001

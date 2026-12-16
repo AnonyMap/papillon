@@ -329,3 +329,34 @@ CPU and memory requests and limits, and three probes. It rejects hostPath
 volumes and unpinned latest tags. Run the rendered manifests and injected
 pods through your site's Kyverno policies, including registry and signature
 requirements, before rollout.
+
+## GitOps image promotion
+
+Choose **one** controller for a fresh installation. Both examples follow
+main in a single repository containing this chart, the three environment
+files and [image pins](../deploy/gitops/images). Each creates a separate
+release named papillon-dev, papillon-test or papillon-prod in the matching
+namespace. Use those names for Services, Deployments and rollback commands.
+Keep manually installed releases separate.
+
+1. Fork the repository, replace the example Git URL, registry and all three
+   placeholder digests, and configure the environment files for your sites.
+   Create namespaces, databases, Secrets, CA bundles and ingress prerequisites
+   first. Configure repository credentials in the controller.
+2. For Argo CD, provision an AppProject named papillon restricted to this
+   repo, the three namespaces and the required namespaced kinds. Apply
+   [argocd.yaml](../deploy/gitops/argocd.yaml) with kubectl. The ApplicationSet
+   generates three automatically synced Applications with pruning disabled.
+   For Flux instead, apply [flux.yaml](../deploy/gitops/flux.yaml) to install
+   the GitRepository and three HelmReleases. Revision tracking picks up
+   values changes even when Chart.yaml is unchanged.
+3. Protect main with required reviews. Change only the digest in
+   `deploy/gitops/images/dev.yaml` in a pull request. After merge, check
+   `kubectl -n argocd get applications` or `kubectl -n flux-system get helmreleases`,
+   both role rollouts, the image IDs and a live workflow. Copy that same
+   digest into test.yaml and then prod.yaml in separate approved changes.
+   Shared chart edits affect every environment, so validate all three before
+   merge. This promotes the runtime image. Promote application objects separately.
+4. To revert a compatible image, revert the environment pin in Git. For
+   database changes, follow the backup and rollback procedure above and
+   suspend reconciliation during recovery.
