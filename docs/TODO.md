@@ -61,7 +61,6 @@ Order within a section is roughly by value.
 - [ ] Appian's plug-ins view. It is greyed out under New
 - [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian export compatibility, reCAPTCHA and visitor uploads are still missing.
 - [ ] **Quiet** Site CSS profiles
-- [ ] Importing a table's structure from an existing database
 - [ ] Two people editing at once: merging their changes. Today each sees the other, a newer version is announced at once, and a save over it is refused
 
 ## Case management

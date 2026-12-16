@@ -128,7 +128,37 @@ export async function createBox(kind, app, done) {
     t.onchange = () => { chosen = null; draw(); }; parts.push(field('Type', t), h('label', { class: 'one f' }, many, 'List'), field('Value', v, 'For a list, put each item on its own line'), ref); draw();
     get.type = () => t.value + (many.checked ? '?list' : ''); get.value = () => chosen ? [chosen.uuid] : many.checked ? v.value.split('\n').map(s => s.trim()).filter(Boolean) : v.value;
   }
-  if (kind === 'recordType') { const p = input(), t = input(); follow(p, () => n.value.trim() ? n.value.replace(/y$/, 'ie') + 's' : ''); follow(t, () => n.value.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')); parts.push(field('Plural name', p), field('Database table', t, 'An existing table, or a new one to create')); get.plural = () => p.value || n.value + 's'; get.table = () => t.value; }
+  if (kind === 'recordType') {
+    const p = input(), t = input();
+    follow(p, () => n.value.trim() ? n.value.replace(/y$/, 'ie') + 's' : '');
+    follow(t, () => n.value.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''));
+    const manual = field('Database table', t, 'An existing table, or a new one to create');
+    parts.push(field('Plural name', p), manual);
+    get.plural = () => p.value || n.value + 's';
+    get.table = () => t.value;
+    if (session.user.role === 'admin') {
+      const tables = await api('GET', 'studio/tables'), pick = select([['', 'Define fields manually'], ...tables], ''), preview = h('div', {});
+      let fields, revision = 0;
+      pick.onchange = async () => {
+        const id = ++revision;
+        manual.hidden = !!pick.value;
+        fields = null;
+        fill(preview);
+        if (!pick.value) return;
+        try {
+          const data = await api('GET', 'studio/tables/' + enc(pick.value));
+          if (id !== revision) return;
+          fields = data;
+          fill(preview, h('p', {}, 'This type will use existing rows. Review its security before sharing.'),
+            table(['Column', 'Type', 'Key'], fields.map(f => [f.name, f.type, f.key ? 'Primary' : ''])));
+        } catch (e) { if (id === revision) fill(preview, h('p', { class: 'error' }, e.message)); }
+      };
+      parts.push(field('Import from appdata', pick), preview);
+      get.importTable = () => !!pick.value;
+      get.table = () => pick.value || t.value;
+      get.fields = () => { if (pick.value && !fields) throw new Error('Choose a supported table and review its fields'); return fields; };
+    }
+  }
   if (kind === 'site' || kind === 'webApi' || kind === 'portal') { const u = input(); follow(u, slug); parts.push(field('Web address', u, kind === 'site' ? 'Follows /suite/sites/' : kind === 'portal' ? 'Follows /suite/portal/. Anyone with the address can open a published portal' : 'Follows /suite/webapi/')); get.url = () => u.value; }
   if (kind === 'webApi') { const m = select(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], 'GET'); parts.push(field('Method', m)); get.method = () => m.value; get.expression = () => 'a!httpResponse(\n  statusCode: 200,\n  headers: a!httpHeader(name: "Content-Type", value: "application/json"),\n  body: a!toJson(a!map(hello: "world"))\n)'; }
   if (kind === 'connectedSystem') { const b = input('', { type: 'url', placeholder: 'https://api.example.com/v1' }); parts.push(field('Base URL', b)); get.baseUrl = () => b.value; }

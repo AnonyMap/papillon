@@ -1222,6 +1222,27 @@ def main():
     eq("text that isn't a date is ignored", pick({**none, ids[2]: ["soon", "<script>"]})["totalCount"], every)
     adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"filters": [{"uuid": f["uuid"], "name": f["name"], "field": f["field"], "label": f["label"].strip('"'), "expr": f["expr"]} for f in o["data"]["filters"][:2]]}})
 
+    section("Record type from an existing table")
+    assert sql("""create table appdata.b6_stock (sku varchar(40), stock_no serial primary key, total numeric(12,2), ready boolean, day date, seen timestamp, slot time);
+        insert into appdata.b6_stock(sku,total,ready) values ('Lamp',14.25,true);
+        create table appdata.b6_pair(a int,b int,primary key(a,b));
+        create table appdata.b6_bad(a int primary key,raw bytea)""")
+    eq("table picker is for administrators", dee("GET", S + "tables")[0], 403)
+    check("application tables only", "b6_stock" in adm("GET", S + "tables")[1] and "pp_user" not in adm("GET", S + "tables")[1])
+    fields_db = adm("GET", S + "tables/b6_stock")[1]
+    eq("column order, key and types", [(x["name"],x["type"],x["key"]) for x in fields_db], [
+        ("sku","Text",False),("stock_no","Integer",True),("total","Decimal",False),("ready","Boolean",False),
+        ("day","Date",False),("seen","DateTime",False),("slot","Time",False)])
+    spec = dict(kind="recordType",name="Stock Items",table="b6_stock",importTable=True)
+    eq("a submitted table name also needs permission", dee("POST", S+"objects", spec)[0], 403)
+    for bad in ["b6_pair", "b6_bad", "b6_missing"]:
+        eq("refuse " + bad, adm("POST", S+"objects", dict(spec,table=bad))[0], 400)
+    eq("no missing table created", sql_one("select to_regclass('appdata.b6_missing') is null"), "t")
+    eq("reject stale column preview", adm("POST", S+"objects", dict(spec,fields=fields_db[:-1]))[0], 400)
+    c, imported = adm("POST", S+"objects", dict(spec,fields=fields_db))
+    check("use the table without adding default columns", c == 200 and sql_one("select count(*) from information_schema.columns where table_schema='appdata' and table_name='b6_stock'") == "7", imported)
+    eq("the existing row opens by its real key", Screen(adm,kind="record",type=imported["uuid"],id=1).r["title"], "Lamp")
+
     section("Custom record fields")
     o = adm("GET", S + "objects/" + rt)[1]
     band = {"name": "costBand", "label": "Cost band", "type": "Text", "custom": True, "expr": "if(rv!record['recordType!EQ Request.fields.cost'] >= 1000, \"High\", \"Low\")"}

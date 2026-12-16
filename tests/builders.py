@@ -110,6 +110,27 @@ def application(g):
     return tag, create, next(x["uuid"] for x in app["made"] if x["kind"] == "group" and x["name"] == "Users")
 
 
+def import_table(g, url):
+    tag, create, _ = application(g)
+    table = tag.lower() + "_stock"
+    create("recordType", table=table, fields=[dict(name="sku", type="Text", key=True),dict(name="ready", type="Boolean")])
+    def choose():
+        g.evaluate("""async () => { await (await import('/suite/static/studio.js')).createBox('recordType','') }""")
+        d = g.locator("dialog[open]").last
+        d.get_by_label("Name", exact=True).fill(tag + " Inventory")
+        d.get_by_label("Import from appdata").select_option(table)
+        expect(d.get_by_role("row").filter(has_text="sku")).to_contain_text("Primary")
+        expect(d.get_by_role("row").filter(has_text="ready")).to_contain_text("Boolean")
+        return d
+    choose().get_by_role("button", name="Cancel").click()
+    with g.expect_response(lambda r: r.url.endswith("/studio/objects") and r.request.method == "POST") as reply:
+        choose().get_by_role("button", name="Create", exact=True).click()
+    imported = api(g, "GET", "studio/objects/" + reply.value.json()["uuid"])
+    assert [x["column"] for x in imported["data"]["fields"]] == ["sku","ready"]
+    g.goto(url + "/suite/")
+    expect(g.get_by_role("heading", name="Home")).to_be_visible()
+
+
 def news(g, url):
     tag, create, _ = application(g)
     feed = create("tempoFeed")

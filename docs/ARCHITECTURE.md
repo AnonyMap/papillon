@@ -92,3 +92,9 @@ Columns stack on phones by default. Side by side items stay in a row. Set stackW
 ## News
 
 Choose a feed on News to write a post. On a record, expand News and choose a feed to post with that record attached. For the RecordTags input on a process step use a!toRecordIdentifier(recordType, identifier) with one key or a list of keys. The feed, entry viewers and every tagged record must all be readable to see a post, comment or notification. Mention an active @username in a post or comment to leave one dismissible Home notification per thread. This does not send email.
+
+## Existing database tables
+
+An administrator can choose Import from appdata in New Record Type. Check the column preview and the new object's security. It reads and writes the original rows. Creation leaves the table unchanged. Subsequent schema edits in Designer can add columns as usual.
+
+Use lowercase names with letters, digits and underscores and a single primary key column. Supported PostgreSQL types include integers, numeric and floating point (Papillon Decimal), text and character strings, boolean, date, time and timestamp without time zone. Generated expressions, composite keys and unsupported types are refused.
