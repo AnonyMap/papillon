@@ -98,6 +98,7 @@ create table if not exists pp_document (id text primary key, name text not null,
 
 create table if not exists pp_process (id bigserial primary key, model text not null, model_version int not null, name text not null, status text not null, pvs jsonb not null, state jsonb not null,
   initiator text not null, parent bigint, parent_token bigint, started_at timestamptz not null default now(), ended_at timestamptz);
+create index if not exists pp_waiting_children on pp_process(parent) where status in ('active','paused');
 create index if not exists pp_process_status on pp_process(status);
 create index if not exists pp_process_ended on pp_process(ended_at) where status in ('completed','cancelled');
 create index if not exists pp_process_running_model on pp_process(model,model_version) where status in ('active','paused');

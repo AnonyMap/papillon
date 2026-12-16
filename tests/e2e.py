@@ -1386,6 +1386,53 @@ def main():
     assert sql(f"""update pp_process set pvs='{{"approved":true}}' where model='{poll}';
         update pp_job set run_at=now() where kind='timer' and payload->>'process'=(select id::text from pp_process where model='{poll}')""")
     check("rule event rechecks on a later poll", until(lambda: sql_one(f"select status from pp_process where model='{poll}'") == "completed"))
+    section("Absolute timers and synchronous subprocesses")
+    start18 = step(0,"core.0","Start",[1])
+    end18 = step(2,"core.1","End",[])
+    def wait18(name, date):
+        return model(name, [], [start18,step(1,"core.7","Wait",[2],timers=[dict(absolute=date,amounts=[],to=None)]),end18])
+    c, rule18 = adm("POST",S+"objects",dict(kind="rule",name="A18_Tomorrow",app=app,expression="today()+1"))
+    assert c == 200,rule18
+    future = wait18("A18 Tomorrow","rule!A18_Tomorrow()")
+    eq("date rule survives model save",adm("GET",S+"objects/"+future)[1]["model"]["nodes"][1]["timers"][0]["absolute"].lstrip("="),"rule!A18_Tomorrow()")
+    started(future,{})
+    pid18 = lambda m: sql_one(f"select max(id) from pp_process where model='{m}'")
+    def cancel18(pid): return adm("POST",f"/suite/api/admin/processes/{pid}/cancel",{})[0]
+    eq("date rule schedules midnight tomorrow",sql_one(f"select run_at at time zone 'UTC'=(now() at time zone 'UTC')::date+1 from pp_job where kind='timer' and payload->>'process'='{pid18(future)}'"),"t")
+    eq("cancel a timer",cancel18(pid18(future)),200)
+    eq("cancel removes pending timers",sql_one(f"select count(*) from pp_job where kind='timer' and payload->>'process'='{pid18(future)}'"),"0")
+    eq("invalid timer pauses instead of firing immediately",started(wait18("A18 Bad date",'"bad date"'),{})["status"],"paused")
+    child18 = model("A18 Child",[("input","Text"),("answer","Text")],[start18,
+        step(1,"internal.17","A18 Review",[2],assignees=[dict(kind="user",value="ben")],
+            outputs=[dict(target="answer",expr='upper(pv!input)')],
+            escalations=[dict(amounts=[["days","1"]],reassign=[dict(kind="expression",value='"ana"')],email=[],message="")]),end18])
+    parent18 = model("A18 Parent",[("result","Text")],[start18,step(1,"internal.38","Wait for child",[2],
+        sub=dict(model=child18,asynchronous=False,inputs=[dict(target="input",expr='"mapped"')],outputs=[dict(target="result",expr="answer")])),end18])
+    eq("parent waits for child",started(parent18,{})["status"],"active")
+    def task18(who,label):
+        return next(x["id"] for x in who("GET","/suite/api/tasks")[1] if x["name"]==label)
+    stale18 = Screen(ben,kind="task",id=task18(ben,"A18 Review"))
+    assert sql(f"update pp_job set run_at=now() where kind='escalation' and payload->>'process'='{pid18(child18)}'")
+    check("expression escalation reassigns",until(lambda:any(x["name"]=="A18 Review" for x in ana("GET","/suite/api/tasks")[1])))
+    check("original screen cannot submit after escalation",stale18.send("Done")[0] != 200)
+    eq("new assignee finishes child",Screen(ana,kind="task",id=task18(ana,"A18 Review")).send("Done")[0],200)
+    eq("output maps after a wait",sql_one(f"select status,pvs->>'result' from pp_process where id={pid18(parent18)}"),"completed|MAPPED")
+    started(parent18,{})
+    stale18 = Screen(ben,kind="task",id=task18(ben,"A18 Review"))
+    eq("cancel waiting parent",cancel18(pid18(parent18)),200)
+    eq("waiting child and task close together",sql_one(f"select p.status,t.status from pp_process p join pp_task t on t.process=p.id where p.id={pid18(child18)}"),"cancelled|cancelled")
+    check("cancelled task screen cannot complete",stale18.send("Done")[0]!=200)
+    repeated18 = model("A18 Parallel",[],[start18,step(1,"internal.17","A18 Vote",[2],
+        form=dict(expression='a!formLayout(label:"Vote for " & tp!instanceItem,buttons:a!buttonLayout(primaryButtons:a!buttonWidget(label:"Done",submit:true)))',interface=None,inputs=[]),
+        multi=dict(kind=2,expr='a!groupMembers(getgroupbyname("EQ Approvers"))'),assignees=[dict(kind="expression",value="tp!instanceItem")]),end18])
+    eq("one task per group member",started(repeated18,{})["status"],"active")
+    eq("parallel assignments are separate",sql_one(f"select string_agg(a.id,',' order by a.id),count(distinct t.id) from pp_task t join pp_task_assignee a on a.task=t.id where t.process={pid18(repeated18)}"),"ben,zed|2")
+    for who,status in [(ben,"active"),(zed,"completed")]:
+        vote = Screen(who,kind="task",id=task18(who,"A18 Vote"))
+        check("form sees its own group member","Vote for "+("ben" if who is ben else "zed") in vote.text(),vote.r)
+        eq("complete independent vote",vote.send("Done")[0],200)
+        eq("only last vote advances",sql_one(f"select status from pp_process where id={pid18(repeated18)}"),status)
+
     section("Upgrade running processes")
     flow = model("REV Waiting", [("result", "Text")], [step(0, "core.0", "Start", [1]),
         step(1, "internal.17", "Review revision", [2], assignees=[{"kind": "user", "value": "ben"}]), step(2, "core.1", "End", [])])

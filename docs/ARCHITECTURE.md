@@ -48,6 +48,12 @@ Opening a task doesn't reserve it. A shared task can be accepted to make it priv
 
 On engine nodes a separate worker in `mailbox.rs` claims a due IMAP mailbox for a minute. It releases the database connection before network I/O. Each delivery advances the UID, saves documents and starts the process in one transaction. A new claim or configuration change increments the revision, so an old worker cannot commit another delivery.
 
+For a timer event, **Setup → Until** takes a date expression such as `rule!NextReview()`. A date means midnight UTC. Invalid dates pause the process. Conditions and timers still race, and a relative timer keeps its original deadline across polls.
+
+In **Repeat**, choose once for each item and provide a list variable or an expression such as `a!groupMembers(cons!Reviewers)`. Assign the task by expression to `tp!instanceItem` (a Papillon extension). The item and one-based `tp!instanceIndex` are available on the form. Each task has its own escalation and the last completion advances the process.
+
+Synchronous subprocesses return named outputs on completion, including after a wait. An unknown output pauses the mapping. Asynchronous children return no values. Cancelling a process closes its active synchronous descendants and their tasks. Pending timers, messages and escalations are removed, or ignored by workers already holding them. Independently started processes continue.
+
 ## Records
 
 For a read-only list, choose an expression rule as the Data source in New Record Type. Give readers access to both objects. Papillon reads the rule UUID from the expression source URN. Define fields matching the returned rows, including a unique key. The default fields are id (Integer) and title (Text).

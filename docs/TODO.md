@@ -45,6 +45,8 @@ Order within a section is roughly by value.
 
 ## Processes
 
+- [ ] Verify absolute timer schedules, subprocess mappings and repeated task expressions against exported models. `tp!instanceItem` is a Papillon extension.
+
 - [ ] Full visual PDF rendering, markers inside Word text boxes, and verification of the new smart service IDs with an export. Plug-in steps can have a stand-in
 
 ## Interfaces

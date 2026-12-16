@@ -36,6 +36,16 @@ fn convert_model(m: &mut Model, f: &dyn Fn(&str, &str) -> Result<String>) -> Res
         if let Some(x) = &mut n.sub { for o in x.inputs.iter_mut().chain(&mut x.outputs) { go(&mut o.expr, &w)? } }
         if let Some(x) = &mut n.multi { go(&mut x.expr, &w)? }
         go(&mut n.message_filter, &w)?;
+        for timer in n.timers.iter_mut().chain(&mut n.exceptions) {
+            go(&mut timer.absolute, &w)?;
+            for (_, amount) in &mut timer.amounts { go(amount, &w)? }
+        }
+        for escalation in &mut n.escalations {
+            for (_, amount) in &mut escalation.amounts { go(amount, &w)? }
+            for a in escalation.reassign.iter_mut().chain(&mut escalation.email) {
+                if a.kind == "expression" { go(&mut a.value, &w)? }
+            }
+        }
         for c in &mut n.conditions { go(c, &w)? }
     }
     Ok(())

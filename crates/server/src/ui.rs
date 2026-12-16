@@ -80,6 +80,17 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
             env.set("pp", "initiator", Value::obj("user", &t.initiator));
             env.set("pp", "id", Value::Int(t.process));
             env.set("tp", "id", Value::Int(t.id));
+            if let Some(token) = &t.instance {
+                let item = Value::from_json(&token["item"]);
+                env.set("tp", "instanceindex", Value::from_json(&token["instance"][0]));
+                env.set("tp", "instanceitem", item.clone());
+                if let Some(mu) = n.multi.as_ref().filter(|m| m.kind == 2) {
+                    let list = papillon_process::model::clean(&mu.expr);
+                    if let Some(key) = t.pvs.keys().find(|k| k.eq_ignore_ascii_case(list.trim_start_matches("pv!"))) {
+                        env.set("pv", key, item);
+                    }
+                }
+            }
             env.set("tp", "owner", Value::obj("user", &h.user.username));
             inputs(ctx, &env, "ac", &t.inputs);
             out.expr = n.form.as_ref().map(form_expr).filter(|e| !e.is_empty()).unwrap_or_else(|| "a!formLayout(label: \"Complete this task\", buttons: a!buttonLayout(primaryButtons: a!buttonWidget(label: \"Done\", submit: true)))".into());
