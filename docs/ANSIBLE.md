@@ -312,8 +312,10 @@ papillon_siem_ca: /secure/collector-ca.pem
 Use a controller CA bundle and a collector certificate matching that DNS
 name. Accept RFC 5424 with octet framing over server-authenticated TLS.
 Preinstall rsyslog and rsyslog-gnutls offline. Permit outbound TCP and
-authorize the selected port, log reads and spool writes in site SELinux
-policy. Keep log.stdout enabled. The dedicated papillon-siem unit reads
+authorize the selected port in site SELinux policy. On EL9 the role labels
+`/var/lib/papillon-siem` as `syslogd_var_lib_t` and `/var/lib/papillon/logs`
+as `var_log_t`, including existing files. It checks that the unit is active
+after startup. Keep log.stdout enabled. The dedicated papillon-siem unit reads
 audit.csv as the service user (including the current file on first use)
 and has supplementary journal access. It forwards only papillon.service
 journal events from first start onward and tags CSV lines papillon-audit.
