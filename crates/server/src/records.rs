@@ -621,6 +621,17 @@ pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value
                 sql.push_str(&format!(" where {}", diff.join(" or ")));
             }
         }
+        // A normal update must never set a sequence back to max(id). Another
+        // insert can have taken a higher number without committing its row yet.
+        // Serialize only explicit keys ahead of the sequence, before writing.
+        let advance: Option<String> = if !given.is_empty() && pg(&key.ty) == "bigint" {
+            c.query_opt("select s from pg_get_serial_sequence($1, $2) s
+                where s is not null and coalesce(pg_sequence_last_value(s::regclass), 0) < $3::text::bigint",
+                &[&t.sql(), &key.column, &bind(&given, &key.ty)?]).map_err(db)?.map(|r| r.get(0))
+        } else { None };
+        if advance.is_some() {
+            c.batch_execute(&format!("lock table {} in share row exclusive mode", t.sql())).map_err(db)?;
+        }
         let mut old = J::Null;
         let rows = if tracked.is_empty() {
             run(c, &format!("{sql} returning {k}::text"), &args)?
@@ -653,8 +664,10 @@ pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value
             }
             read(Some(id), &key.ty)
         } else { read(bind(&given, &key.ty)?, &key.ty) };
-        if !given.is_empty() && pg(&key.ty) == "bigint" { // keep generated numbers ahead of ones chosen by hand
-            c.execute(&format!("select setval(s::regclass, greatest((select max({k}) from {}), 1)) from pg_get_serial_sequence($1, $2) s where s is not null", t.sql()), &[&t.sql(), &key.column]).map_err(db)?;
+        if let Some(sequence) = advance {
+            // Recheck after waiting for a competing writer.
+            c.execute(&format!("select setval($1::text::regclass, n) from (select max({k}) n from {}) high
+                where n > coalesce(pg_sequence_last_value($1::text::regclass), 0)", t.sql()), &[&sequence]).map_err(db)?;
         }
         let name = f.keys().find(|n| n.eq_ignore_ascii_case(&key.name)).cloned().unwrap_or(key.name.clone());
         f.insert(name, id);

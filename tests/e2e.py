@@ -277,6 +277,20 @@ def main():
     with zipfile.ZipFile(evil, "w") as z: z.writestr("../../../../tmp/papillon-evil.xml", "<x/>"); z.writestr("META-INF/MANIFEST.MF", "x")
     pr.form(f"{DEP}/inspections", {"packageFileName": "p.zip"}, [("p.zip", evil.getvalue())]); check("paths in a ZIP can't escape", not os.path.exists("/tmp/papillon-evil.xml"))
 
+    section("Load tool")
+    for account in ("load1", "load2"):
+        r = prod.cli("user", "add", account, "--group", "EQ Users", "--group", "EQ Approvers", "--password-stdin", stdin="test workload pw\n")
+        assert r.returncode == 0, r.stderr
+    assert pr("POST", "/suite/webapi/equipment-categories", {"name": "Test"})[0] == 201
+    def load(users):
+        return sp.run([sys.executable, ROOT / "tools/load.py", prod.url, "--users", str(users), "--rounds", "1"],
+                      env={**os.environ, "PAPILLON_LOAD_PASSWORD": "test workload pw"}, text=True, capture_output=True, timeout=60)
+    r = load(3)
+    check("missing account stops the load before any writes", r.returncode and "load3" in r.stderr and not pr("GET", "/suite/webapi/equipment-requests")[1], r.stderr)
+    r = load(2)
+    check("load tool reports the full mix and percentiles", r.returncode == 0 and "28 requests" in r.stdout and "p99 ms" in r.stdout and "task submit" in r.stdout, r.stdout + r.stderr)
+    eq("two users each completed their approval", psql("select count(distinct requestedby) from appdata.eq_request where status='Approved'", "prod").stdout.splitlines()[2].strip(), "2")
+
     section("People and permissions")
     adm = Client(a, "admin", "first console pw 1"); eq("administrator signs in", adm.status, 200)
     if adm("GET", "/suite/api/home")[0] == 403: adm("POST", "/suite/api/password", {"old": "first console pw 1", "new": "second console pw 2"}); adm = Client(a, "admin", "second console pw 2")
@@ -502,12 +516,15 @@ def main():
     t = Screen(ben, kind="task", id=ts[0]["id"]); t.send("Note", "Fine"); c, _ = t.send("Approve", who=ana); check("nor use the approver's screen", c in (400, 403, 404), c)
     eq("second approver joins", adm("POST", f"/suite/api/admin/groups/{groups['EQ Approvers']}/members", {"id": "zed"})[0], 200)
     other = Screen(zed, kind="task", id=ts[0]["id"])
+    # Another transaction has allocated a key but its row isn't visible to the approver yet.
+    reserved = sql_one("select nextval(pg_get_serial_sequence('appdata.eq_request','id'))")
     results = race(a, b, lambda node: (other if node is a else t).send("Approve", node=node))
     eq("competing task submissions report one conflict", sorted(c for c, _ in results), [200, 409])
     eq("one approver finishes the task", sum(c == 200 and bool(r.get("done")) for c, r in results), 1)
     rows = until(lambda: (lambda l: l if all(x["status"] == "Approved" for x in l) else None)(dev("GET", "/suite/webapi/equipment-requests")[1])); check("both requests end approved", len(rows or []) == 2, dev("GET", "/suite/webapi/equipment-requests"))
     check("text is stored exactly", {r["title"] for r in rows or []} == {"Small <b>one</b>", "Large'; drop table eq_request;--"}, rows)
     eq("the task is gone", ben("GET", "/suite/api/tasks")[1], [])
+    eq("approval never rewinds a reserved request ID", sql_one("select pg_sequence_last_value(pg_get_serial_sequence('appdata.eq_request','id')::regclass)"), reserved)
     d = Screen(ana, kind="page", site="equipment", page="dashboard"); check("the dashboard counts them", find(d.ui, lambda v: v.get("totalCount") == 2), d.r)
 
     # Open on the traced node. Edits reuse the categories cached when the screen first opened.
@@ -1855,6 +1872,11 @@ def main():
     eq("a custom label survives XML and later edits", [x["label"] for x in history()], ["Assigned ?> reviewed", "Created"])
     eq("only changed fields show old and new values", [(x["field"], x["old"], x["new"]) for x in history()[0]["changes"]], [("status", "New", "Assigned")])
     check("history records who and when", all(e["at"] and e["actor"] == "admin" for e in history()))
+
+    manual = event_id + 10000
+    eq("an explicit high record ID can still be written", started(change, {"key":{"expr":str(manual)}})["status"], "completed")
+    eq("generated IDs advance past a hand-picked key", sql_one("select nextval(pg_get_serial_sequence('appdata.eq_request','id'))"), str(manual + 1))
+    assert sql(f"delete from appdata.eq_request where id={manual}")
 
     def events_screen(client, key):
         return Screen(client, kind="preview", expression=f"""a!eventHistoryList(label: "Changes",
