@@ -38,6 +38,8 @@ Running processes are rows with tokens marking where they are. Advancing one tak
 
 Opening a task doesn't reserve it. A shared task can be accepted to make it private. A sole assignee or an administrator can reassign it to an active user, or return it to its original groups. An escalation replaces that assignment. Changing the assignment reopens the form without unsent edits. When two assignees submit separate screens, only the first successful submission records the owner and advances the process. The other gets HTTP 409.
 
+On engine nodes a separate worker in `mailbox.rs` claims a due IMAP mailbox for a minute. It releases the database connection before network I/O. Each delivery advances the UID, saves documents and starts the process in one transaction. A new claim or configuration change increments the revision, so an old worker cannot commit another delivery.
+
 ## Records
 
 A record type maps to a table in the `appdata` schema. Queries are built with parameters, and identifiers come only from the record type's definition. Related records load one relationship at a time. Export CSV replays all pages of the record list in one database snapshot using the saved search, filters, sort and visible columns. Text starting with a spreadsheet formula marker gets a leading apostrophe.

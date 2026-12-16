@@ -193,6 +193,17 @@ Each object imports or fails on its own. Unchanged objects are skipped. Group me
 
 Use Admin console > Business calendar to choose working weekdays, one opening and closing time in GMT, and holidays by date. The initial schedule is Monday through Friday from 09:00 to 17:00. Save applies to new requests on every node. The calendar lives in the database and stays local to the environment.
 
+## Start a process from incoming mail
+
+1. Give the process model four parameters. Use Text for `sender`, `subject` and `body`, and Document with **List of these** for `attachments`. Publish the model. The engine starts it directly without opening a start form.
+2. Choose a dedicated Papillon account with permission to use the model. It starts the processes and owns the uploaded files. Treat all mail as untrusted input. The From address is supplied by the sender and grants no permissions.
+3. In **Admin console → Incoming mail**, choose **New mailbox**. Enter the IMAP hostname, implicit TLS port (usually 993), username and password, model and Papillon account. Only literal loopback addresses allow plain IMAP for local tests. The password is encrypted using `secret.key`.
+4. Check the contents of INBOX before enabling polling. **Existing mail counts**, including read messages. Use a dedicated inbox. The first From address, decoded subject, plain text body (converted from HTML if needed) and uploaded documents go to the process. Messages and flags stay unchanged.
+
+Engine nodes check roughly every 30 seconds, up to ten messages per poll. Choose **Refresh** to see the last result. A failed start blocks later messages until you fix the problem or move that message out of INBOX. The whole encoded message must fit within `upload.max-mb` and 75 MiB, with up to 256 attachments. A process paused at a step has already started. Retry it under **Processes**.
+
+Disabling polling or changing credentials keeps the last processed IMAP UID. If INBOX changes its UIDVALIDITY, polling stops. Check for previously processed mail before deleting and recreating the connection, which clears the cursor. Restoring an old database backup also restores the old cursor.
+
 ## Task emails
 
 New user input steps default to emailing each active assignee with an address, including members of nested groups. Existing steps keep their saved checkbox. Accepting a task sends no mail. Reassignments and returns use the new assignment. Set `server.url` to the public base URL for absolute task links.

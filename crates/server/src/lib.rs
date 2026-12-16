@@ -14,6 +14,8 @@ mod cli;
 #[cfg(not(target_arch = "wasm32"))]
 mod net;
 #[cfg(not(target_arch = "wasm32"))]
+mod mailbox;
+#[cfg(not(target_arch = "wasm32"))]
 mod web;
 #[cfg(not(target_arch = "wasm32"))]
 pub use cli::run;
@@ -40,6 +42,7 @@ pub fn serve() -> Result<()> {
     beat(app)?;
     std::thread::spawn(move || loop { std::thread::sleep(std::time::Duration::from_secs(5)); if let Err(e) = beat(app) { app.log.error(&format!("heartbeat failed: {e:#}")) } });
     let engine = app.cfg.role("engine");
+    if engine { std::thread::spawn(move || mailbox::worker(app)); }
     let workers: Vec<_> = if engine { (0..2).map(|i| std::thread::spawn(move || work(app, i == 0))).collect() } else { vec![] };
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().max_blocking_threads((app.cfg.int("db.pool") as usize * 2).max(16)).build()?;
     // Engine-only nodes still answer health checks

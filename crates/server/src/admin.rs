@@ -54,6 +54,10 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
     let mut c = app.pool.get()?;
     let note = |a: &str, t: &str| app.log.audit(&u.username, &r.ip, a, t);
     match (r.method.as_str(), seg) {
+        #[cfg(not(target_arch = "wasm32"))]
+        (_, ["mailboxes", path @ ..]) => crate::mailbox::route(app, r, u, path, &mut c),
+        #[cfg(target_arch = "wasm32")]
+        ("GET", ["mailboxes"]) => js(json!({"unavailable":true})),
         ("GET", ["calendar"]) => js(json!(calendar(&mut c)?)),
         ("PUT", ["calendar"]) => {
             let cal: papillon_expr::calendar::Calendar = serde_json::from_value(r.json()?).context("Check weekdays, hours and holiday dates")?;

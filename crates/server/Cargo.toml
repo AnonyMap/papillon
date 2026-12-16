@@ -34,6 +34,10 @@ sha2 = "0.10"
 axum = { version = "0.8", features = ["multipart"] }
 clap = { version = "4", features = ["derive", "env"] }
 hostname = "0.4"
+imap = { version = "=3.0.0-alpha.15", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+mail-parser = "0.11"
 # Checks ID tokens from OpenID Connect providers. Pure Rust, so no C library is needed
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 ldap3 = { version = "0.12", default-features = false, features = ["sync", "tls-rustls-ring"] }

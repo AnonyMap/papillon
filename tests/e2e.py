@@ -689,6 +689,49 @@ def main():
     eq("with DeleteChildren it goes, with its documents", started(tidy2, {"f": {"expr": f'tofolder("{folder}")'}})["status"], "completed")
     eq("so the document is gone", adm.raw("GET", "/suite/api/documents/" + doc)[0], 404)
 
+    section("Incoming mail")
+    from imap_fixture import inbox
+    incoming = model("Mail Intake", [(k, "Text") for k in ("sender", "subject", "body")] + [("attachments", "Document?list")],
+                     [step(0, "core.0", "Start", [1]), step(1, "core.1", "End", [])])
+    boxes = "/suite/api/admin/mailboxes"
+    eq("mailboxes are for administrators", dee("GET", boxes)[0], 403)
+    cfg = dict(host="127.0.0.1", port=port(), username="testuser", password="wrong", tls=False,
+               enabled=True, model=incoming, runAs="admin")
+    eq("remote mailboxes require TLS", adm("POST", boxes, dict(cfg, host="mail.example.org"))[0], 400)
+    eq("reject a model missing mail parameters", adm("POST", boxes, dict(cfg, model=filing))[0], 400)
+    with inbox(ENGINE, cfg["port"]) as send_mail:
+        send_mail("Réparation", [("../report.bin", b"\x00\xff\n"), ("memo.txt", b"two")])
+        c, out = adm("POST", boxes, cfg); assert c == 200, out
+        box = boxes + "/" + out["id"]
+        def status(): return adm("GET", boxes, node=b)[1]["mailboxes"][0]
+        assert until(lambda: status()["error"]), status()
+        check("wrong password reported without disclosing it", "sign-in" in status()["error"] and "wrong" not in str(status()), status())
+        # Fail the actual process insert after storing the attachments, then request a retry from the other node.
+        before_docs = sql_one("select count(*) from pp_document")
+        assert sql(f"alter table pp_process add constraint mail_test check (model <> '{incoming}')")
+        assert adm("PUT", box, dict(cfg, password="testpass"))[0] == 200
+        assert until(lambda: status()["error"]), status()
+        eq("failed delivery leaves no documents or cursor", (sql_one("select count(*) from pp_document"), status()["lastUid"]), (before_docs, 0))
+        assert sql("alter table pp_process drop constraint mail_test")
+        assert adm("PUT", box, dict(cfg, password=""), node=b)[0] == 200
+        assert until(lambda: status()["checked"]), status()
+        assert status()["lastUid"] and not status()["error"], status()
+        check("the password is never returned", "testpass" not in str(status()) and "secret" not in status())
+        def deliveries():
+            return json.loads(sql_one(f"select coalesce(json_agg(pvs order by id),'[]') from pp_process where model='{incoming}' and status='completed' and initiator='admin'"))
+        first, = deliveries()
+        eq("decoded IMAP fields", (first["sender"], first["subject"], first["body"].splitlines()), ("ada@example.org", "Réparation", ["First line", "Résumé"]))
+        docs = first["attachments"]
+        eq("attachments are typed documents", [d["$obj"] for d in docs], ["document", "document"])
+        eq("original attachment bytes", [adm.raw("GET", "/suite/api/documents/"+d["id"])[1] for d in docs], [b"\x00\xff\n", b"two"])
+        eq("another user cannot read the mail", ana2.raw("GET", "/suite/api/documents/"+docs[0]["id"])[0], 403)
+        send_mail("Next")
+        assert adm("PUT", box, dict(cfg, password=""))[0] == 200
+        assert until(lambda: status()["checked"]), status()
+        eq("two engine nodes and a repoll keep one process per UID", [(p["subject"], len(p["attachments"])) for p in deliveries()], [("Réparation", 2), ("Next", 0)])
+        eq("delete the mailbox", adm("DELETE", box)[0], 200)
+        eq("no more polls", adm("GET", boxes)[1]["mailboxes"], [])
+
     section("User and group steps")
     people = model("USR Onboard", [("who", "User"), ("team", "Group")], [step(0, "core.0", "Start", [1]),
         step(1, "internal3.createGroup", "Make team", [5], params=[P_("Name", '"Night Shift"'), P_("Description", '"Made by a process"')], outputs=[{"target": "team", "expr": "ac!Group"}]),

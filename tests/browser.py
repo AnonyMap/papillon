@@ -119,8 +119,16 @@ with sync_playwright() as p:
     expect(maria.get_by_text("CM Maintenance", exact=True).first).to_be_visible(); maria.get_by_role("link", name="Repair").click()
     expect(maria.get_by_text("Photo of the repair")).to_be_visible(); shot(maria, "case-type"); done("a case manager sees a type's workflow in the control panel")
     adm = person("admin")
-    for page in "overview users groups signin keys plugins processes jobs deployments outbox audit logs settings".split():
+    for page in "overview users groups signin keys plugins processes jobs deployments outbox mailboxes audit logs settings".split():
         adm.goto(f"{URL}/suite/admin/{page}"); expect(adm.locator(".side-nav")).to_be_visible(); expect(adm.locator("h1")).to_be_visible(); shot(adm, "admin-" + page)
+    adm.goto(f"{URL}/suite/admin/mailboxes")
+    adm.get_by_role("button", name="New mailbox").click()
+    mail_form = adm.get_by_role("dialog", name="New mailbox")
+    expect(mail_form.get_by_label("Port")).to_have_value("993")
+    mail_form.get_by_label("IMAP server").fill("mail.example.org")
+    mail_form.get_by_role("button", name="Cancel").click()
+    expect(adm.get_by_text("No mailboxes.")).to_be_visible()
+    done("cancel a new IMAP mailbox without saving it")
     adm.goto(f"{URL}/suite/admin/keys")
     adm.get_by_role("button", name="New key").click()
     key_form = adm.get_by_role("dialog", name="New API key")
