@@ -1488,6 +1488,10 @@ def main():
     v = Screen(U["rita"], kind="record", type=CASE, id=int(cid)); check("she can open it", v.status == 200, v.r)
     check("she sees her shared note but not the team's", "Since Monday" in v.text() and "Spoke to Rita" not in v.text(), v.text()[:300])
     check("she can't claim or cancel", not {"Claim", "Cancel case"} & set(actions(v)), actions(v))
+    check("nor download the team's upload", '"label": "tap"' not in v.text())
+    eq("the team's steps are internal history", sql_one(f"select bool_and(e.internal) and count(*) >= 2 from appdata.cm_event e join appdata.cm_task t on t.caseid=e.caseid and e.what = t.name || ': ' || t.outcome where e.caseid={cid} and t.kind in ('Confirm','Decision','Upload')"), "t")
+    for m in ("CM Run Case", "CM Create Case"):
+        check(f"she can't start {m} herself", Screen(U["rita"], kind="start", model=objs["processModel", m]).status == 403)
     check("she can't open the workspace", Screen(U["rita"], kind="page", site="cases", page="team-cases").status in (403, 404))
     eq("Maintenance can't open North's case", Screen(U["wendy"], kind="record", type=CASE, id=int(cid)).status in (400, 403, 404), True)
 
@@ -1603,6 +1607,17 @@ def main():
     v = Screen(adm, kind="record", type=CASE, id=int(c4)); check("the parent lists the case opened from it", "Linked cases" in v.text() and ch in v.text(), v.text()[:300])
     check("but not to someone who can't see that case", ch not in Screen(U["wendy"], kind="record", type=CASE, id=int(c4)).text())
     check("the child names its parent", "(opened this one)" in Screen(adm, kind="record", type=CASE, id=int(child)).text())
+    section("Case Management: cancelling")
+    eq("internal reasons stay internal", sql_one(f"select internal from appdata.cm_event where caseid={c4} and what like 'Given back%'"), "t")
+    acts_ = actions(Screen(U["wendy"], kind="record", type=CASE, id=int(c4)))
+    claim = Screen(U["wendy"], kind="start", model=acts_["Claim"]["target"], recordType=CASE, action=acts_["Claim"]["uuid"], id=int(c4)); check("a claim form is open", claim.status == 200, claim.r)
+    f = Screen(U["wendy"], kind="start", model=acts_["Cancel case"]["target"], recordType=CASE, action=acts_["Cancel case"]["uuid"], id=int(c4))
+    f.send("Why", "Duplicate"); code, r = f.send("Cancel the case"); check("then the case is cancelled", code == 200 and r.get("done"), r)
+    eq("its open tasks are cancelled", sql_one(f"select count(*) from appdata.cm_task where caseid={c4} and status in ('Pending','Open')"), "0")
+    claim.send("Claim"); time.sleep(1)
+    eq("the old claim form doesn't reopen it", sql_one(f"select status || ' ' || coalesce(owner,'-') from appdata.cm_case where id={c4}"), "Cancelled -")
+    for t in ("CM Maintenance", "CM Workers"):
+        eq(f"{t} works cases", Screen(adm, kind="preview", expression=f'rule!CM_isTeam(a!groupsByName("{t}"))').ui, t != "CM Workers")
     section("Case Management: rating a closed case")
     acts_of = lambda who, i: {x["title"]: x for x in (Screen(U[who], kind="record", type=CASE, id=int(i)).r.get("record") or {}).get("actions", [])}
     eq("the first case is closed", sql_one(f"select status from appdata.cm_case where id={cid}"), "Closed")

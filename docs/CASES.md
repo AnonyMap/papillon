@@ -43,11 +43,17 @@ A walk through it:
 
 **Cases from email.** `CM Case From Email` opens a case for each email a mailbox receives. In the admin console, under **Incoming mail**, add the mailbox with that process and an account in the group `CM Email Intake` (an ordinary user, nothing else). Write a case type's prefix in brackets in the subject, such as `[ROOM] Projector for Friday`, to choose the type; otherwise it's the type whose prefix is in the constant `CM_EMAIL_PREFIX` (`REP` in the sample). When someone in the application has the sender's address, the case is theirs and they see it in My Requests; otherwise it belongs to the mailbox account. The email's text and attachments become notes. The From address can be forged, so it only decides who follows the case, never what anyone may do.
 
+**What the requester sees.** The person a case is for sees its status, tasks, shared notes and the history meant for them. The team's notes, documents attached to tasks, decisions, skipped steps and the reasons for a change of owner stay with the team.
+
+**Cancelling** marks the case's waiting tasks Cancelled. A task that was already open can still be submitted, but nothing is saved from it. Claim, Change and Cancel work from the case as it is when they're submitted, so a form left open can't reopen a finished case or take one someone else has claimed.
+
+**Linked cases.** An *Open case* step opens a case of another type in the manager's own categories. A chain of linked cases stops at three: a fourth step is marked as not opened, so types that open each other can't go on for ever.
+
 **Routing rules** compare one answer with a value (is, is not, contains, is more than, is less than). They're records the control panel edits, worked out by the rule `CM_route`, rather than a decision object, so managers change them without Designer.
 
 On another Papillon server, run `papillon deploy import examples/case-management.zip`, then optionally `examples/case-management.sql` once against the same database for the sample setup. The SQL looks groups up by name. Import creates the tables' constraints (Papillon exports keep the [constraint declarations](COMPATIBILITY.md#deliberate-differences); don't assume Appian applies them). To rebuild the package, run `CASES_OUT=target/new-cases.zip tests/all.sh quick` with an unused output path.
 
-**Not yet:** cases from email, branching beyond "only when", and a dashboard for managers.
+**Not yet:** branching beyond "only when", and checking that an email really comes from its sender. Papillon doesn't yet read the mail server's SPF and DKIM results, so anyone can send mail that names an employee as the sender. Use the mailbox for requests where that doesn't matter, or have staff check before acting.
 
 ## Application plan
 

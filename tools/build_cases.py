@@ -84,7 +84,7 @@ NOTE = record("Note", "Notes", "note", "A note or document on a case", [
     ("caseId", "Case ID", "Integer"), ("author", "Author", "User"), ("at", "Written", "DateTime"), ("shared", "Shared with the requester", "Boolean"),
     ("text", "Text", "Text"), ("document", "Document", "Document")])
 EVENT = record("Event", "Case History", "event", "Something that happened to a case", [
-    ("caseId", "Case ID", "Integer"), ("at", "When", "DateTime"), ("who", "Who", "User"), ("what", "What", "Text")])
+    ("caseId", "Case ID", "Integer"), ("at", "When", "DateTime"), ("who", "Who", "User"), ("what", "What", "Text"), ("internal", "Internal", "Boolean")])
 
 ALL = (CATEGORY, CTYPE, FIELD, BLOCK, STEP, PLACE, ROUTE, CASE, VALUE, TASK, NOTE, EVENT)
 ids = {u: fields_of(u) for u in ALL}
@@ -164,6 +164,8 @@ rule("CM_myCategories", f"""a!localVariables(
     index(local!all, where(a!forEach(local!all, a!isUserMemberOfGroup(loggedInUser(), fv!item.managerGroup))), {{}})
   )
 )""", description="The categories the person may set up")
+rule("CM_isTeam", """or(a!isNullOrEmpty(ri!group), contains(a!forEach(a!groupMembers(group: cons!CM_WORKERS, direct: true, memberType: "GROUP"), tostring(fv!item)), tostring(ri!group)))""",
+     [("group", "Group")], description="True for a team that works cases (or no team)")
 rule("CM_myManagerGroups", """a!localVariables(
   local!groups: a!groupMembers(group: cons!CM_MANAGERS, direct: true, memberType: "GROUP"),
   if(
@@ -296,8 +298,8 @@ rule("CM_applies", f"""a!localVariables(
   )
 )""", [("caseId", "Integer"), ("onlyWhen", "Text")],
      description="Whether a task applies: always, unless its step says it runs only when an earlier decision, or one of the case's answers, has a value: Name = value, or Name <> value")
-rule("CM_event", f'{R("Event")}({F("Event", "caseId")}: ri!caseId, {F("Event", "at")}: now(), {F("Event", "who")}: loggedInUser(), {F("Event", "what")}: ri!what)',
-     [("caseId", "Integer"), ("what", "Text")], description="A history entry for a case, by the person doing it now")
+rule("CM_event", f'{R("Event")}({F("Event", "caseId")}: ri!caseId, {F("Event", "at")}: now(), {F("Event", "who")}: loggedInUser(), {F("Event", "what")}: ri!what, {F("Event", "internal")}: a!defaultValue(ri!internal, false))',
+     [("caseId", "Integer"), ("what", "Text"), ("internal", "Boolean")], description="A history entry for a case, by the person doing it now. Internal ones are for the team, not the person the case is for")
 
 # ---- Interfaces ----
 tag = lambda text, color: f"a!tagField(labelPosition: \"COLLAPSED\", tags: a!tagItem(text: {text}, backgroundColor: {color}))"
@@ -796,7 +798,7 @@ start = lambda x=60, y=100, to=2: node(0, "core.0", "Start", x, y, [(to, "")])
 end = lambda i, name, x, y: node(i, "core.1", name, x, y, [])
 form = lambda expr: dict(expression=expr, interface=None, inputs=[])
 sub = lambda i, name, x, y, to, model, inputs, asynchronous=False: node(i, "internal.38", name, x, y, to, sub=dict(model=model, asynchronous=asynchronous, inputs=[dict(target=k, expr=v) for k, v in inputs], outputs=[]))
-event = lambda i, x, y, to, what, case="pv!case[" + C("id") + "]": write(i, "Record it in the history", x, y, to, f"rule!CM_event(caseId: {case}, what: {what})")
+event = lambda i, x, y, to, what, case="pv!case[" + C("id") + "]", internal="false": write(i, "Record it in the history", x, y, to, f"rule!CM_event(caseId: {case}, what: {what}, internal: {internal})")
 def model(name, description, pvs, nodes, process_name=None, start_form=None):
     u = make("processModel", name, parent=RULES, description=description)
     m = call("GET", f"objects/{u}")["model"]
@@ -904,7 +906,7 @@ HUMAN = [("Confirm", "CM Task Confirm", "Someone on the case's team confirms the
          ("Upload", "CM Task Upload", "Someone on the case's team attaches a document")]
 task_pvs = [pv("case", T(CASE), True), pv("task", T(TASK), True), pv("outcome", "Text"), pv("document", "Document"), pv("note", "Text"), pv("completedBy", "User")]
 done = lambda outcome: f"""a!update(
-  a!update(a!update(a!update(a!update(pv!task, {TK("status")}, "Done"), {TK("outcome")}, {outcome}), {TK("document")}, pv!document), {TK("completedBy")}, a!defaultValue(pv!completedBy, loggedInUser())),
+  a!update(a!update(a!update(a!update(pv!task, {TK("status")}, "Done"), {TK("outcome")}, {outcome}), {TK("document")}, null), {TK("completedBy")}, a!defaultValue(pv!completedBy, loggedInUser())),
   {TK("completedAt")},
   now()
 )"""
@@ -913,12 +915,15 @@ for kind, name, description in HUMAN:
     outcome = {"Confirm": '"Confirmed"', "Decision": "pv!outcome", "Upload": 'document(pv!document, "name")'}[kind]
     KIND_MODEL[kind] = model(name, description, task_pvs, [
         start(),
-        node(2, "internal.17", f'=pv!task[{TK("name")}] & " (" & pv!case[{C("number")}] & ")"', 200, 100, [(3, "")], notify=True,
+        node(2, "internal.17", f'=pv!task[{TK("name")}] & " (" & pv!case[{C("number")}] & ")"', 200, 100, [(7, "")], notify=True,
              assignees=[dict(kind="expression", value=f'if(a!isNotNullOrEmpty(pv!case[{C("owner")}]), pv!case[{C("owner")}], pv!case[{C("team")}])')],
              deadline=dict(amount="", unit="days", absolute=f'if(a!isNullOrEmpty(pv!task[{TK("dueOn")}]), null, todatetime(pv!task[{TK("dueOn")}] + 1))'),
              escalations=[dict(amounts=[["minutes", f'if(a!isNullOrEmpty(pv!task[{TK("dueOn")}]), 5256000, max(1, tointeger(1440 * (todatetime(pv!task[{TK("dueOn")}] + 1) - now()))))']], reassign=[], email=[dict(kind="expression", value=f'pv!case[{C("team")}]')], message="A case task is past its due date")],
              form=form("rule!CM_TaskForm(case: pv!case, task: pv!task, outcome: ac!outcome, document: ac!document, note: ac!note, completedBy: ac!completedBy)"),
              params=[param(n, t, save=n, custom=True) for n, t in [("outcome", "Text"), ("document", "Document"), ("note", "Text"), ("completedBy", "User")]]),
+        # A case cancelled while the task was open takes nothing more from it
+        gateway(7, "Still open?", 270, 200, 3, 8, f'not(contains({{"Closed", "Cancelled"}}, a!queryRecordByIdentifier(recordType: {R("Case")}, identifier: pv!case[{C("id")}])[{C("status")}]))'),
+        end(8, "Case already closed", 340, 300),
         script(3, "Mark it done", 340, 100, [(4, "")], [("task", done(outcome))]),
         write(4, "Save the task", 480, 100, [(5, "")], "pv!task", "task"),
         write(5, "Keep the note", 620, 100, [(6, "")], f"""if(
@@ -926,18 +931,24 @@ for kind, name, description in HUMAN:
   {{}},
   {R("Note")}({F("Note", "caseId")}: pv!case[{C("id")}], {F("Note", "author")}: pv!task[{TK("completedBy")}], {F("Note", "at")}: now(), {F("Note", "shared")}: false, {F("Note", "text")}: a!defaultValue(pv!note, pv!task[{TK("name")}]), {F("Note", "document")}: pv!document)
 )"""),
-        event(6, 760, 100, [(1, "")], f'pv!task[{TK("name")}] & ": " & pv!task[{TK("outcome")}]'),
+        event(6, 760, 100, [(1, "")], f'pv!task[{TK("name")}] & ": " & pv!task[{TK("outcome")}]', internal="true"),
         end(1, "Done", 900, 100)],
         process_name=f'="{kind}: " & pv!task[{TK("name")}]')
 
 KIND_MODEL["Open case"] = model("CM Task Open Case", "Opens a linked case of another type, for the same person", task_pvs + [pv("child", T(CASE))], [
-    start(),
+    start(to=7),
+    # A chain of linked cases stops at three, so types that open each other can't go on for ever
+    gateway(7, "Not too deep?", 130, 200, 2, 6, f"""or(
+  a!isNullOrEmpty(pv!case[{C("parentId")}]),
+  a!isNullOrEmpty(a!queryRecordByIdentifier(recordType: {R("Case")}, identifier: pv!case[{C("parentId")}])[{C("parentId")}])
+)"""),
+    script(6, "Mark it skipped", 340, 300, [(4, "")], [("task", done('"Not opened: this case is already the third in a chain of linked cases"'))]),
     sub(2, "Open the linked case", 200, 100, [(3, "")], CREATE, [
         ("typeId", f'pv!task[{TK("childTypeId")}]'), ("title", f'pv!task[{TK("name")}] & ": " & pv!case[{C("title")}]'), ("priority", f'pv!case[{C("priority")}]'),
         ("requester", f'pv!case[{C("requester")}]'), ("openedBy", "loggedInUser()"), ("description", f'"Opened from " & pv!case[{C("number")}] & "."'), ("parentId", f'pv!case[{C("id")}]')]),
     script(3, "Mark it done", 340, 100, [(4, "")], [("task", done('"Opened a linked case"'))]),
     write(4, "Save the task", 480, 100, [(5, "")], "pv!task", "task"),
-    event(5, 620, 100, [(1, "")], f'pv!task[{TK("name")}] & ": opened a linked case"'),
+    event(5, 620, 100, [(1, "")], f'pv!task[{TK("name")}] & ": opened a linked case"', internal="true"),
     end(1, "Done", 760, 100)],
     process_name=f'="Open case: " & pv!task[{TK("name")}]')
 
@@ -965,9 +976,9 @@ m["nodes"] = [
         ("task", "rule!CM_nextTask(caseId: pv!caseId)")]),
     gateway(3, "Anything left?", 340, 200, 40, 30, f'and(a!isNotNullOrEmpty(pv!task), not(contains({{"Closed", "Cancelled"}}, pv!case[{C("status")}])))'),
     gateway(40, "Does it apply?", 410, 120, 4, 41, f'and(rule!CM_applies(caseId: pv!caseId, onlyWhen: pv!task[{TK("blockWhen")}]), rule!CM_applies(caseId: pv!caseId, onlyWhen: pv!task[{TK("onlyWhen")}]))'),
-    script(41, "Skip it", 480, 40, [(42, "")], [("task", f'a!update(a!update(a!update(pv!task, {TK("status")}, "Skipped"), {TK("outcome")}, "Skipped: only when " & pv!task[{TK("onlyWhen")}]), {TK("completedAt")}, now())')]),
+    script(41, "Skip it", 480, 40, [(42, "")], [("task", f'a!update(a!update(a!update(pv!task, {TK("status")}, "Skipped"), {TK("outcome")}, "Skipped: only when " & if(rule!CM_applies(caseId: pv!caseId, onlyWhen: pv!task[{TK("blockWhen")}]), pv!task[{TK("onlyWhen")}], pv!task[{TK("blockWhen")}])), {TK("completedAt")}, now())')]),
     write(42, "Save it skipped", 620, 40, [(43, "")], "pv!task", "task"),
-    event(43, 760, 40, [(2, "")], f'pv!task[{TK("name")}] & ": skipped, it runs only when " & pv!task[{TK("onlyWhen")}]', case="pv!caseId"),
+    event(43, 760, 40, [(2, "")], f'pv!task[{TK("name")}] & ": " & pv!task[{TK("outcome")}]', case="pv!caseId", internal="true"),
     script(4, "Start the task", 480, 200, [(5, "")], [
         ("type", f'a!queryRecordByIdentifier(recordType: {R("Case Type")}, identifier: pv!case[{C("caseTypeId")}])'),
         ("task", f'a!update(a!update(pv!task, {TK("status")}, "Open"), {TK("dueOn")}, rule!CM_dueOn(from: today(), days: pv!task[{TK("daysAllowed")}], businessDays: a!queryRecordByIdentifier(recordType: {R("Case Type")}, identifier: pv!case[{C("caseTypeId")}])[{K("businessDays")}]))')]),
@@ -986,7 +997,17 @@ update(RUN, model=m)
 # Record actions on a case
 CLAIM = model("CM Claim Case", "The person takes a case of their team's", [pv("case", T(CASE), True)], [
     start(),
-    script(2, "Make it theirs", 200, 100, [(3, "")], [("case", f'a!update(a!update(pv!case, {C("owner")}, loggedInUser()), {C("status")}, if(pv!case[{C("status")}] = "Open", "In progress", pv!case[{C("status")}]))')]),
+    # From the case as it is now: someone may have claimed, cancelled or closed it since the form opened
+    script(2, "Make it theirs", 200, 100, [(5, "")], [("case", f"""a!localVariables(
+  local!now: a!queryRecordByIdentifier(recordType: {R("Case")}, identifier: pv!case[{C("id")}]),
+  if(
+    or(contains({{"Closed", "Cancelled"}}, local!now[{C("status")}]), a!isNotNullOrEmpty(local!now[{C("owner")}])),
+    null,
+    a!update(a!update(local!now, {C("owner")}, loggedInUser()), {C("status")}, if(local!now[{C("status")}] = "Open", "In progress", local!now[{C("status")}]))
+  )
+)""")]),
+    gateway(5, "Still free?", 270, 200, 3, 6, "a!isNotNullOrEmpty(pv!case)"),
+    end(6, "Not allowed", 340, 300),
     write(3, "Save the case", 340, 100, [(4, "")], "pv!case", "case"),
     event(4, 480, 100, [(1, "")], '"Claimed"'),
     end(1, "Claimed", 620, 100)],
@@ -1002,7 +1023,7 @@ NOTE_PM = model("CM Add Note", "Adds a note or a document to a case", [pv("case"
   {F("Note", "text")}: pv!text,
   {F("Note", "document")}: pv!document
 )"""),
-    event(3, 340, 100, [(1, "")], 'if(a!isNullOrEmpty(pv!document), "Added a note", "Added " & document(pv!document, "name"))'),
+    event(3, 340, 100, [(1, "")], 'if(a!isNullOrEmpty(pv!document), "Added a note", "Added " & document(pv!document, "name"))', internal="not(" + "or(a!defaultValue(pv!shared, false), not(a!isUserMemberOfGroup(loggedInUser(), {cons!CM_WORKERS, cons!CM_ADMINISTRATORS})))" + ")"),
     end(1, "Added", 480, 100)],
     process_name=f'="Note on " & pv!case[{C("number")}]',
     start_form=f"""a!localVariables(
@@ -1027,15 +1048,17 @@ NOTE_PM = model("CM Add Note", "Adds a note or a document to a case", [pv("case"
 CHANGE = model("CM Change Case", "Gives a case to someone else on its team, or changes its priority", [pv("case", T(CASE), True), pv("owner", "User", True), pv("priority", "Text", True), pv("why", "Text", True), pv("before", T(CASE))], [
     start(),
     # Checked again here: the form isn't the only way to start a process
-    script(2, "Make the change", 200, 100, [(3, "")], [("before", "pv!case"), ("case", f"""a!update(
+    script(2, "Make the change", 200, 100, [(5, "")], [("before", f'a!queryRecordByIdentifier(recordType: {R("Case")}, identifier: pv!case[{C("id")}])'), ("case", f"""a!localVariables(local!before: a!queryRecordByIdentifier(recordType: {R("Case")}, identifier: pv!case[{C("id")}]), if(contains({{"Closed", "Cancelled"}}, local!before[{C("status")}]), null, a!update(
   a!update(
-    pv!case,
+    local!before,
     {C("owner")},
-    if(or(a!isNullOrEmpty(pv!owner), a!isUserMemberOfGroup(pv!owner, pv!case[{C("team")}])), pv!owner, pv!case[{C("owner")}])
+    if(or(a!isNullOrEmpty(pv!owner), a!isUserMemberOfGroup(pv!owner, local!before[{C("team")}])), pv!owner, local!before[{C("owner")}])
   ),
   {C("priority")},
-  if(contains(cons!CM_PRIORITIES, pv!priority), pv!priority, pv!case[{C("priority")}])
-)""")]),
+  if(contains(cons!CM_PRIORITIES, pv!priority), pv!priority, local!before[{C("priority")}])
+)))""")]),
+    gateway(5, "Still open?", 270, 200, 3, 6, "a!isNotNullOrEmpty(pv!case)"),
+    end(6, "Already closed", 340, 300),
     write(3, "Save the case", 340, 100, [(4, "")], "pv!case", "case"),
     event(4, 480, 100, [(1, "")], f"""joinarray(
   {{
@@ -1048,7 +1071,7 @@ CHANGE = model("CM Change Case", "Gives a case to someone else on its team, or c
     if(a!isNullOrEmpty(pv!why), {{}}, pv!why)
   }},
   ". "
-)"""),
+)""", internal="true"),
     end(1, "Changed", 620, 100)],
     process_name=f'="Change " & pv!case[{C("number")}]',
     start_form=f"""a!localVariables(
@@ -1108,8 +1131,17 @@ RATE = model("CM Rate Case", "The person a closed case was for says how it went"
 )""")
 CANCEL = model("CM Cancel Case", "Closes a case without finishing its tasks", [pv("case", T(CASE), True), pv("reason", "Text", True)], [
     start(),
-    script(2, "Cancel it", 200, 100, [(3, "")], [("case", f'a!update(a!update(a!update(pv!case, {C("status")}, "Cancelled"), {C("closedAt")}, now()), {C("nextDue")}, null)')]),
-    write(3, "Save the case", 340, 100, [(4, "")], "pv!case", "case"),
+    script(2, "Cancel it", 200, 100, [(5, "")], [("case", f"""a!localVariables(
+  local!now: a!queryRecordByIdentifier(recordType: {R("Case")}, identifier: pv!case[{C("id")}]),
+  if(contains({{"Closed", "Cancelled"}}, local!now[{C("status")}]), null, a!update(a!update(a!update(local!now, {C("status")}, "Cancelled"), {C("closedAt")}, now()), {C("nextDue")}, null))
+)""")]),
+    gateway(5, "Still open?", 270, 200, 3, 6, "a!isNotNullOrEmpty(pv!case)"),
+    end(6, "Already closed", 340, 300),
+    write(3, "Save the case", 340, 100, [(7, "")], "pv!case", "case"),
+    write(7, "Cancel its tasks", 410, 100, [(4, "")], f"""a!forEach(
+  items: {q("Task", [("caseId", "=", 'pv!case[' + C("id") + ']'), ("status", "in", '{"Pending", "Open"}')], size=1000)}.data,
+  expression: a!update(fv!item, {TK("status")}, "Cancelled")
+)"""),
     event(4, 480, 100, [(1, "")], '"Cancelled: " & pv!reason'),
     end(1, "Cancelled", 620, 100)],
     process_name=f'="Cancel " & pv!case[{C("number")}]',
@@ -1139,7 +1171,7 @@ SAVE_CATEGORY = model("CM Save Category", "A case manager creates or changes a c
     start(),
     script(2, "Check who's asking", 200, 100, [(3, "")], [("allowed", f"""and(
   a!isUserMemberOfGroup(loggedInUser(), pv!category[{F("Category", "managerGroup")}]),
-  a!isUserMemberOfGroup(pv!category[{F("Category", "managerGroup")}], cons!CM_MANAGERS) <> false,
+  contains(a!forEach(a!groupMembers(group: cons!CM_MANAGERS, direct: true, memberType: "GROUP"), tostring(fv!item)), tostring(pv!category[{F("Category", "managerGroup")}])),
   or(a!isNullOrEmpty(pv!category[{F("Category", "id")}]), rule!CM_canManage(categoryId: pv!category[{F("Category", "id")}]))
 )""")]),
     gateway(3, "Allowed?", 340, 100, 4, 9, "pv!allowed"),
@@ -1231,7 +1263,7 @@ rule("CM_TypeForm", f"""a!localVariables(
 SAVE_TYPE = model("CM Save Case Type", "A case manager creates or changes a case type, its workflow and its routing rules", [
     pv("type", T(CTYPE), True), pv("placements", T(PLACE) + "?list", True), pv("rules", T(ROUTE) + "?list", True), pv("allowed", "Boolean"), pv("old", "Any Type")], [
     start(),
-    script(2, "Check who's asking", 200, 100, [(3, "")], [("allowed", f'and(rule!CM_canManage(categoryId: pv!type[{K("categoryId")}]), or(a!isNullOrEmpty(pv!type[{K("id")}]), tointeger(pv!type[{K("categoryId")}]) = tointeger(a!queryRecordByIdentifier(recordType: {R("Case Type")}, identifier: pv!type[{K("id")}])[{K("categoryId")}])))')]),
+    script(2, "Check who's asking", 200, 100, [(3, "")], [("allowed", f'and(rule!CM_isTeam(pv!type[{K("defaultTeam")}]), and(a!forEach(pv!rules, rule!CM_isTeam(fv!item[{F("Routing Rule", "team")}]))), rule!CM_canManage(categoryId: pv!type[{K("categoryId")}]), or(a!isNullOrEmpty(pv!type[{K("id")}]), tointeger(pv!type[{K("categoryId")}]) = tointeger(a!queryRecordByIdentifier(recordType: {R("Case Type")}, identifier: pv!type[{K("id")}])[{K("categoryId")}])))')]),
     gateway(3, "Allowed?", 340, 100, 4, 9, "pv!allowed"),
     write(4, "Save the type", 480, 100, [(5, "")], f'a!update(pv!type, {K("active")}, a!defaultValue(pv!type[{K("active")}], true))', "type"),
     script(5, "Find what it had", 620, 100, [(6, "")], [("old", f'{{{q("Placement", [("caseTypeId", "=", "pv!type[" + K("id") + "]")])}.data, {q("Routing Rule", [("caseTypeId", "=", "pv!type[" + K("id") + "]")])}.data}}')]),
@@ -1293,7 +1325,7 @@ SAVE_FIELD = model("CM Save Field", "A case manager creates or changes a field. 
 
 rule("CM_BlockForm", f"""a!localVariables(
   local!categories: rule!CM_myCategories(),
-  local!types: {q("Case Type", sort="name")}.data,
+  local!types: if(length(local!categories) = 0, {{}}, {q("Case Type", [("categoryId", "in", 'index(local!categories, "id", {})'), ("active", "=", "true")], sort="name")}.data),
   a!formLayout(
     label: if(a!isNullOrEmpty(ri!block.id), "New task block", "Edit " & ri!block.name),
     instructions: "A chain of tasks that case types can reuse in their workflows. Changes apply to cases opened afterwards. Only when names an earlier decision or a question asked when the case was opened, then = or <> and a value, like Building <> North Hall.",
@@ -1341,7 +1373,7 @@ rule("CM_BlockForm", f"""a!localVariables(
 )""", [("block", T(BLOCK)), ("steps", T(STEP) + "?list")], "interface", "Control panel: a task block and its tasks")
 SAVE_BLOCK = model("CM Save Task Block", "A case manager creates or changes a task block and its tasks", [pv("block", T(BLOCK), True), pv("steps", T(STEP) + "?list", True), pv("allowed", "Boolean"), pv("old", "Any Type")], [
     start(),
-    script(2, "Check who's asking", 200, 100, [(3, "")], [("allowed", f'and(rule!CM_canManage(categoryId: pv!block[{F("Block", "categoryId")}]), or(a!isNullOrEmpty(pv!block[{F("Block", "id")}]), tointeger(pv!block[{F("Block", "categoryId")}]) = tointeger(a!queryRecordByIdentifier(recordType: {R("Block")}, identifier: pv!block[{F("Block", "id")}])[{F("Block", "categoryId")}])))')]),
+    script(2, "Check who's asking", 200, 100, [(3, "")], [("allowed", f'and(and(a!forEach(pv!steps, or(a!isNullOrEmpty(fv!item[{F("Step", "childTypeId")}]), rule!CM_canManage(categoryId: a!queryRecordByIdentifier(recordType: {R("Case Type")}, identifier: fv!item[{F("Step", "childTypeId")}])[{K("categoryId")}])))), rule!CM_canManage(categoryId: pv!block[{F("Block", "categoryId")}]), or(a!isNullOrEmpty(pv!block[{F("Block", "id")}]), tointeger(pv!block[{F("Block", "categoryId")}]) = tointeger(a!queryRecordByIdentifier(recordType: {R("Block")}, identifier: pv!block[{F("Block", "id")}])[{F("Block", "categoryId")}])))')]),
     gateway(3, "Allowed?", 340, 100, 4, 9, "pv!allowed"),
     write(4, "Save the block", 480, 100, [(5, "")], "pv!block", "block"),
     script(5, "Find its old tasks", 620, 100, [(6, "")], [("old", f'{q("Step", [("blockId", "=", "pv!block[" + F("Block", "id") + "]")], size=2000)}.data')]),
@@ -1441,7 +1473,8 @@ update(CASE, change=dict(fields=dict(titleExpr=f'rv!record[{C("number")}] & ": "
 mine_or = lambda path: f'a!queryLogicalExpression(operator: "OR", filters: {{a!queryFilter(field: {path("requester")}, operator: "=", value: loggedInUser()), a!queryFilter(field: {path("openedBy")}, operator: "=", value: loggedInUser())}})'
 team_or_owner = lambda path: f'a!queryLogicalExpression(operator: "OR", filters: {{a!queryFilter(field: {path("team")}, operator: "in", value: a!groupsForUser(loggedInUser())), a!queryFilter(field: {path("owner")}, operator: "=", value: loggedInUser())}})'
 for u, path in [(CASE, C), (VALUE, lambda f: RL("Value", "case", f)), (TASK, lambda f: RL("Task", "case", f)), (EVENT, lambda f: RL("Event", "case", f))]:
-    update(u, lists=dict(rowSecurity=[dict(groups=[ADMINS], expr=""), dict(groups=[WORKERS], expr=team_or_owner(path)), dict(groups=[REQUESTERS, WORKERS], expr=mine_or(path))]))
+    mine = mine_or(path) if u != EVENT else f'a!queryLogicalExpression(operator: "AND", filters: {{a!queryFilter(field: {F("Event", "internal")}, operator: "=", value: false), {mine_or(path)}}})'
+    update(u, lists=dict(rowSecurity=[dict(groups=[ADMINS], expr=""), dict(groups=[WORKERS], expr=team_or_owner(path)), dict(groups=[REQUESTERS, WORKERS], expr=mine)]))
 note_path = lambda f: RL("Note", "case", f)
 update(NOTE, lists=dict(rowSecurity=[dict(groups=[ADMINS], expr=""), dict(groups=[WORKERS], expr=team_or_owner(note_path)),
     dict(groups=[REQUESTERS, WORKERS], expr=f'a!queryLogicalExpression(operator: "AND", filters: {{a!queryFilter(field: {F("Note", "shared")}, operator: "=", value: true), {mine_or(note_path)}}})')]))
@@ -1473,7 +1506,9 @@ for u in ALL: update(u, roles={"record_type_viewer": everyone, "record_type_admi
 update(WS, roles={"site_viewer": dict(groups=[WORKERS, ADMINS]), "site_administrator": edit})
 update(CP, roles={"site_viewer": dict(groups=[MANAGERS, ADMINS]), "site_administrator": edit})
 update(HELP, roles={"site_viewer": everyone, "site_administrator": edit})
-for u in (NEW, CREATE, RUN, NOTE_PM, *KIND_MODEL.values()): update(u, roles={"INITIATOR": everyone, "ADMIN_OWNER": edit})
+for u in (NEW, NOTE_PM): update(u, roles={"INITIATOR": everyone, "ADMIN_OWNER": edit})
+# Only ever started as steps of other processes, which may start them anyway
+for u in (CREATE, RUN, *KIND_MODEL.values()): update(u, roles={"INITIATOR": dict(groups=[ADMINS]), "ADMIN_OWNER": edit})
 update(RATE, roles={"INITIATOR": everyone, "ADMIN_OWNER": edit})
 update(EMAIL, roles={"INITIATOR": dict(groups=[MAIL]), "ADMIN_OWNER": edit})
 for u in (CLAIM, CANCEL, CHANGE): update(u, roles={"INITIATOR": dict(groups=[WORKERS, ADMINS]), "ADMIN_OWNER": edit})
