@@ -329,7 +329,9 @@ function hierarchy(v, cx) {
 function chart(v, cx) {
   const kind = v['#t'].replace('ChartField', ''), num = x => +plain(x) || 0;
   const series = kind === 'pie' ? visibleItems(v.series) : visibleItems(v.series).map(s => ({ label: text(s.label), data: list(s.data).map(num), color: color(s.color) }));
-  const cats = list(v.categories).map(text), hue = (c, i) => c || SERIES[i % SERIES.length];
+  const custom = list(v.colorScheme?.colors).map(color).filter(Boolean);
+  const palette = custom.length ? custom : SERIES;
+  const cats = list(v.categories).map(text), hue = (c, i) => c || palette[i % palette.length];
   const W = 560, H = 240, L = 46, B = 26;
   let g = [], key = series.map((s, i) => [text(s.label), hue(s.color && color(s.color) || s.color, i)]);
   if (kind === 'pie') {
@@ -626,9 +628,9 @@ const C = {
   buttonLayout: (v, cx) => h('div', { class: 'buttons' }, h('div', {}, kids(v.secondaryButtons, cx)), h('div', {}, kids(v.primaryButtons, cx))), buttonArrayLayout: (v, cx) => h('div', { class: 'btn-row', style: { justifyContent: { END: 'flex-end', CENTER: 'center' }[v.align] } }, kids(v.buttons, cx)), buttonWidget: button, buttonWidgetSubmit: (v, cx) => button({ ...v, submit: true }, cx),
   linkField: (v, cx) => { const l = visibleItems(v.links).map(x => anchor(x, cx, text(x.label) || 'Link')); return v.label ? wrap(v, cx, h('div', {}, l)) : h('span', {}, l.flatMap((x, i) => i ? [', ', x] : [x])); },
   richTextDisplayField: (v, cx) => wrap(v, cx, h('div', { class: 'rich', style: { textAlign: { CENTER: 'center', RIGHT: 'right', END: 'right' }[v.align], whiteSpace: v.preventWrapping ? 'nowrap' : null } }, rich(v.value, cx))), richTextItem: (v, cx) => h('span', {}, rich(v, cx)), richTextIcon: (v, cx) => h('span', {}, rich(v, cx)), richTextHeader: (v, cx) => h('span', {}, rich(v, cx)), richTextBulletedList: (v, cx) => h('div', {}, rich(v, cx)),
-  headingField: v => h({ LARGE_PLUS: 'h1', LARGE: 'h1', MEDIUM_PLUS: 'h2', MEDIUM: 'h2' }[v.size] || 'h3', { style: { color: color(v.color), textAlign: { START: 'start', CENTER: 'center', END: 'end' }[v.align] }, class: v.size && 't-' + v.size.toLowerCase() }, text(v.text)), horizontalLine: v => h('hr', { style: { borderColor: color(v.color), borderTopWidth: { THIN: '1px', MEDIUM: '2px', THICK: '4px' }[v.weight], borderTopStyle: { SOLID: 'solid', DOT: 'dotted', DASH: 'dashed' }[v.style] } }),
+  headingField: v => h({ EXTRA_LARGE: 'h1', LARGE_PLUS: 'h1', LARGE: 'h1', MEDIUM_PLUS: 'h2', MEDIUM: 'h2' }[v.size] || 'h3', { style: { color: color(v.color), textAlign: { START: 'start', CENTER: 'center', END: 'end' }[v.align] }, class: v.size && 't-' + v.size.toLowerCase() }, text(v.text)), horizontalLine: v => h('hr', { style: { borderColor: color(v.color), borderTopWidth: { THIN: '1px', MEDIUM: '2px', THICK: '4px' }[v.weight], borderTopStyle: { SOLID: 'solid', DOT: 'dotted', DASH: 'dashed' }[v.style] } }),
   tagField: (v, cx) => { const l = h('span', { class: 'tags' }, visibleItems(v.tags).map(tag)); return v.label ? wrap(v, cx, l) : l; }, tagItem: tag, stampField: stamp,
-  progressBarField: progress, gaugeField: gauge, kpiField: (v, cx) => wrap(v, cx, h('div', { class: 'kpi' }, text(v.primaryMeasure ?? v.value))), milestoneField: (v, cx) => wrap(v, cx, h('ol', { class: 'steps' }, list(v.steps).map((s, i) => { const a = +plain(v.active); return h('li', { class: i + 1 < a || a === -1 ? 'done' : '', 'aria-current': i + 1 === a ? 'step' : null }, text(s)); }))),
+  progressBarField: progress, gaugeField: gauge, kpiField: (v, cx) => wrap(v, cx, h('div', { class: 'kpi' }, v.icon && icon(text(v.icon)), text(v.primaryMeasure ?? v.value))), milestoneField: (v, cx) => wrap(v, cx, h('ol', { class: 'steps' }, list(v.steps).map((s, i) => { const a = +plain(v.active); return h('li', { class: i + 1 < a || a === -1 ? 'done' : '', 'aria-current': i + 1 === a ? 'step' : null }, text(s)); }))),
   messageBanner: (v, cx) => h('div', { class: 'banner ' + String(v.backgroundColor || 'INFO').toLowerCase(), role: 'note' }, h('strong', {}, text(v.primaryText)), v.secondaryText && h('div', {}, rich(v.secondaryText, cx))),
   imageField: images, documentViewerField: viewer, webVideo: v => video(v),
   videoField: (v, cx) => wrap(v, cx, h('div', { class: 'imgs', style: { justifyContent: align(v.align) } }, visibleItems(v.videos || v.video).map(x => video(x, v.size)))),

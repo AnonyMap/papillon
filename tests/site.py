@@ -17,7 +17,7 @@ with sync_playwright() as p:
         g.on("console", lambda m: problems.append(f"{name}: {m.text}") if m.type == "error" and not re.search("401|404", m.text) else None)
         return g
     def ready(g): expect(g.locator(".sample-bar")).to_be_visible(timeout=90000)
-    def become(g, who): g.locator(".sample-bar summary").click(); g.locator(".sample-bar .who button", has_text=who).click(); expect(g.locator(".sample-bar summary")).to_contain_text("as " + who, timeout=30000)
+    def become(g, who): g.locator(".sample-bar summary").click(); g.locator(".sample-bar .who").get_by_text(who, exact=True).click(); expect(g.locator(".sample-bar summary")).to_contain_text("as " + who, timeout=30000)
     def shot(g, n):
         if OUT: g.screenshot(path=f"{OUT}/site-{n}.png")
     def done(t): print("  ok   ", t)
@@ -39,6 +39,25 @@ with sync_playwright() as p:
     with g.expect_download() as d: g.evaluate(f"location.href = '{URL}/suite/api/studio/export?ids={app}'")
     assert zipfile.ZipFile(d.value.path()).namelist(), "the package is empty"; done(f"a package downloads ({d.value.suggested_filename})")
     if not QUICK: g.goto(URL + "/suite/design"); ready(g); studio(g, URL, TAG, shot, done, network=False)
+    fund = page(b.new_context(), "grants")
+    fund.goto(URL + "/")
+    fund.locator('a[href="suite/portal/fund"]').click()
+    ready(fund)
+    fund.get_by_role("link", name="Start a proposal").click()
+    ready(fund)
+    for label, value in [("Project name", "Library " + TAG), ("Organization", "Readers"),
+                         ("Who benefits", "Public reading room"), ("Materials", "300"), ("Labor", "100")]:
+        fund.get_by_label(label).fill(value)
+    fund.keyboard.press("Tab")
+    fund.get_by_role("button", name="Send proposal").click()
+    expect(fund.get_by_text("Thank you. Your proposal is in review.")).to_be_visible()
+    become(fund, "Jo")
+    expect(fund.get_by_role("row").filter(has_text="Library " + TAG)).to_contain_text("Community impact")
+    become(fund, "Val")
+    expect(fund.locator(".kpi")).to_have_text(["9", "5", "56%"])
+    fund.close()
+    done("the public grant portal and trustee site work under the sample path")
+
     bc = page(b.new_context(viewport={"width": 1500, "height": 900}), "compliance"); bc.goto(URL + "/"); bc.locator("a[href*='as=carla']").click(); ready(bc)
     expect(bc.get_by_text("Open findings").first).to_be_visible(timeout=30000); shot(bc, "compliance"); done("Building Compliance opens from the first page")
     bc.get_by_role("link", name="Schedule").click(); bc.get_by_label("Building").select_option(label="St Agnes Clinic")

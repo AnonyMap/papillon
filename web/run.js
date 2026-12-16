@@ -1,5 +1,5 @@
 // Where people use apps: home, sites, records, tasks and start forms.
-import { timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
+import { where, timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
 import { plain, runScreen, eventHistory } from './render.js';
 
 let live = null;
@@ -28,7 +28,7 @@ async function home() {
 }
 /** A public portal page. No one signs in: it runs as the portal's service account. */
 export async function portal() {
-  const [, , , stub, page, ...rest] = location.pathname.split('/');
+  const [, stub, page, ...rest] = where();
   const call = async (method, path, body, screen) => {
     const r = await fetch(`/suite/portal-api/${enc(stub)}${path}`, { method, headers: screen ? { 'x-portal-screen': screen } : body ? { 'content-type': 'application/json' } : {}, body: screen ? body : body && JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));

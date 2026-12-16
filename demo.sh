@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Starts a complete Papillon to try out: PostgreSQL, two nodes, a load balancer, sample applications and people to sign in as.
-#   ./demo.sh            the simple demo: Equipment Requests and Case Management (or update after changing the code)
+#   ./demo.sh            the simple demo: Equipment Requests, Case Management and Common Ground (or update after changing the code)
 #   ./demo.sh advanced   adds Building Compliance: inspections, findings and certificates for buildings, with its own people
 #   ./demo.sh stop       stop and delete everything it made, including its data
 # It listens on this computer only. PORT=9000 ./demo.sh picks another port.
@@ -41,6 +41,17 @@ if ! $E exec $N-a papillon user list | grep -q '^ana'; then
   $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/equipment-requests.sql
   $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/case-management.sql
 fi
+if ! $E exec $N-a papillon user list | grep -q '^intake'; then
+  echo "Deploying Common Ground..."
+  KEY=$($E exec $N-a papillon key add demo-grants --user admin | grep -oE '\S{30,}' | head -1)
+  $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/common-ground.zip --name "Common Ground" | grep COMPLETED
+  person jo --email jo@example.com --first-name Jo --last-name Park --group "GF Neighbors"
+  person lou --email lou@example.com --first-name Lou --last-name Silva --group "GF Finance"
+  person val --email val@example.com --first-name Val --last-name Singh --group "GF Trustees"
+  $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/common-ground.sql
+  $E exec $N-a papillon user add intake --group "GF Intake" >/dev/null
+  $E run --rm -i --network $N -e PAPILLON_URL=http://node-a:8080 -e PAPILLON_API_KEY="$KEY" docker.io/library/python:3.13-slim python3 - <tools/open_grants.py
+fi
 if [ -n "$ADVANCED" ] && ! $E exec $N-a papillon user list | grep -q '^carla'; then
   echo "Deploying Building Compliance..."
   KEY=$($E exec $N-a papillon key add demo-advanced --user admin | grep -oE '\S{30,}' | head -1)
@@ -63,6 +74,10 @@ Papillon is running at http://localhost:$PORT
   ben          $PW     the application, as an approver
   dee          $PW     Designer, as a designer
   admin        $PW     everything, with the admin console
+
+Common Ground: http://localhost:$PORT/suite/portal/fund (public application)
+  jo, lou      score impact and value respectively
+  val          trustee: awards grants and issues letters   http://localhost:$PORT/suite/sites/grants
 
 Case Management (docs/CASES.md walks through it):
   rita         requester: opens cases and follows them   http://localhost:$PORT/suite/sites/requests

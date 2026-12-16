@@ -59,7 +59,7 @@ pub fn integration(xml: &str, c: &J) -> Result<String> {
     for k in ["parameters", "headers", "parts", "fields"] { if let Some(v) = c.get(k) { put(&mut e, config, k, v, true)? } }
     // AI skills: what to ask and how long the answer may be
     if let Some(t) = c.get("maxTokens") { if !t.as_i64().is_some_and(|t| (1..=128_000).contains(&t)) { bail!("The maximum tokens must be from 1 to 128000") } }
-    for k in ["instructions", "prompt", "maxTokens"] { if let Some(v) = c.get(k) { put(&mut e, config, k, v, false)? } }
+    for k in ["instructions", "prompt", "maxTokens", "documents"] { if let Some(v) = c.get(k) { put(&mut e, config, k, v, false)? } }
     if c.get("type").is_some() { bail!("An integration's type can't be changed") }
     if let Some(v) = c["write"].as_bool() { if let Some(x) = n.child("isWrite") { e.text(x, if v { "true" } else { "false" }) } }
     if let Some(u) = c["connectedSystem"].as_str() {

@@ -9,6 +9,14 @@ with sync_playwright() as p:
         go(g, f"/suite/?as={who}"); return g
     def go(g, path): g.goto(URL + path); g.locator(".sample-bar").wait_for(timeout=90000); g.add_style_tag(content=".sample-bar{display:none}"); g.wait_for_timeout(1200)
     def shot(g, n): g.mouse.move(2, 400); g.wait_for_timeout(500); g.screenshot(path=f"{OUT}/{n}.png")
+    visitor = b.new_page(viewport={"width": 1440, "height": 860}, device_scale_factor=1.5)
+    go(visitor, "/suite/portal/fund")
+    visitor.get_by_role("heading", name="Make room for each other.").wait_for()
+    shot(visitor, "fund")
+    val = start("val")
+    go(val, "/suite/sites/grants/page/overview")
+    val.get_by_text("Budget mix").wait_for()
+    shot(val, "grants")
     ana = start("ana", h=760); go(ana, "/suite/sites/equipment/page/dashboard"); shot(ana, "app")
     ph = start("ana", 390, 780, 2); go(ph, "/suite/sites/equipment/page/dashboard"); shot(ph, "phone")
     dee = start("dee")
@@ -17,6 +25,6 @@ with sync_playwright() as p:
     of = lambda kind, name="": next(o["uuid"] for o in objs if o["kind"] == kind and name in o["name"])
     app = of("application", "Equipment")
     go(dee, f"/suite/design/app/{app}/build"); shot(dee, "build")
-    for n, u in (("interface", of("interface", "EQ_RequestForm") if any("EQ_RequestForm" in o["name"] for o in objs) else of("interface", "EQ")), ("process", of("processModel", "")), ("record", of("recordType", "Request"))):
+    for n, u in (("interface", of("interface", "EQ_RequestForm") if any("EQ_RequestForm" in o["name"] for o in objs) else of("interface", "EQ")), ("process", of("processModel", "EQ ")), ("record", of("recordType", "EQ Request"))):
         go(dee, f"/suite/design/app/{app}/{u}"); shot(dee, n)
     b.close()

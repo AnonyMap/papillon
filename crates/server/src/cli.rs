@@ -127,7 +127,7 @@ pub fn run() -> Result<()> {
         Cmd::Ai { prompt } => {
             let c = crate::tls::load_config()?;
             if !crate::ai::enabled(&c) { bail!("AI is turned off: set ai.provider (anthropic, bedrock or openai) and the other ai.* settings") }
-            let a = crate::ai::ask(&c, &crate::ai::Ask { system: String::new(), prompt, fields: vec![], max_tokens: 256 })?;
+            let a = crate::ai::ask(&c, &crate::ai::Ask { system: String::new(), prompt, fields: vec![], max_tokens: 256, docs: vec![] })?;
             println!("{}", a.text.trim());
             eprintln!("{} {}: {} tokens in, {} out", c.get("ai.provider"), a.model, a.input_tokens, a.output_tokens);
             Ok(())

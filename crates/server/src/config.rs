@@ -63,6 +63,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("ai.max-prompt-chars", "200000", "Longest prompt, in characters, that a skill may send"),
     ("ai.timeout-seconds", "120", "How long to wait for an answer"),
     ("ai.calls-per-user-hour", "200", "Most AI skill calls one person, or one process's starter, may make in an hour. 0 for no limit"),
+    ("ai.max-document-mb", "20", "Most documents, in MiB, one AI request may send"),
     ("ai.max-concurrent", "4", "Most AI requests one node sends at once. More wait for a free place, up to 10 seconds"),
     ("ai.fallbacks", "true", "With anthropic, let a model that declines a prompt hand it to another Claude model in the same request"),
     ("tasks.email", "true", "Email active assignees when they receive a task"),
