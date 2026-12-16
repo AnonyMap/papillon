@@ -141,11 +141,13 @@ These use `pg_dump` and `pg_restore`, which must match the server's major versio
 ## Deploy applications
 
 ```
-papillon key add pipeline --user admin
+papillon key add pipeline --user admin --days 90
 papillon deploy inspect app.zip --customization prod.properties
 papillon deploy import  app.zip --customization prod.properties
 papillon deploy export  <application UUID> -o app.zip
 ```
+
+Use `--days` or **Expires after (days)** in **API keys** to set a lifetime of 1 to 36500 days. Existing keys and keys created without a lifetime remain valid until revoked. `papillon key list` shows expiry times.
 
 The same API is at `/suite/deployment-management/v2`, with the addresses, headers and fields that Appian documents, so a pipeline written for it needs only a new address and key. `v1` and `v3` addresses also answer.
 

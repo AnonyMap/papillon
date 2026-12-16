@@ -31,6 +31,7 @@ create table if not exists pp_auth_state (hash text primary key, idp text not nu
 create table if not exists pp_login (username text not null, ip text not null, ok boolean not null, at timestamptz not null default now());
 create index if not exists pp_login_at on pp_login(at);
 create table if not exists pp_api_key (id text primary key, name text not null, hash text not null unique, username text not null references pp_user on delete cascade, created_at timestamptz not null default now(), last_used timestamptz);
+alter table pp_api_key add column if not exists expires timestamptz;
 
 create table if not exists pp_document (id text primary key, name text not null, ext text not null default '', size bigint not null, folder text, bytes bytea not null, created_by text not null, created_at timestamptz not null default now());
 

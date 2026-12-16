@@ -112,6 +112,24 @@ with sync_playwright() as p:
     done("case categories and types show their groups")
     for page in "overview users groups signin keys plugins processes jobs deployments outbox audit logs settings".split():
         adm.goto(f"{URL}/suite/admin/{page}"); expect(adm.locator(".side-nav")).to_be_visible(); expect(adm.locator("h1")).to_be_visible(); shot(adm, "admin-" + page)
+    adm.goto(f"{URL}/suite/admin/keys")
+    adm.get_by_role("button", name="New key").click()
+    key_form = adm.get_by_role("dialog", name="New API key")
+    key_form.get_by_label("Name", exact=True).fill(TAG)
+    key_form.get_by_label("Acts as user").fill("ben")
+    days = key_form.get_by_label("Expires after (days)")
+    days.fill("0")
+    key_form.get_by_role("button", name="Create").click()
+    expect(key_form).to_be_visible()
+    days.fill("7")
+    key_form.get_by_role("button", name="Create").click()
+    adm.get_by_role("dialog").get_by_role("button", name="Done").click()
+    key_row = adm.get_by_role("row").filter(has_text=TAG)
+    expect(key_row.get_by_role("cell").nth(4)).not_to_have_text("Never")
+    key_row.get_by_role("button", name="Revoke").click()
+    adm.get_by_role("dialog").get_by_role("button", name="Revoke").click()
+    expect(key_row).to_have_count(0)
+    done("a dated API key can be created and revoked")
     login = URL + "/suite/api/login"
     for _ in range(5):
         assert adm.request.post(login, data={"username": "ben", "password": "wrong"}).status == 401

@@ -126,8 +126,8 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         }
         ("POST", ["idps", id, "up"]) => { c.execute("with o as (select id, row_number() over (order by position, name) * 2 as n from pp_idp) update pp_idp p set position = case when p.id=$1 then o.n - 3 else o.n end from o where o.id=p.id", &[id])?; ok() }
         ("DELETE", ["idps", id]) => { c.execute("delete from pp_idp where id=$1", &[id])?; c.execute("update pp_user set idp=null where idp=$1", &[id])?; note("identity-provider-delete", id); ok() }
-        ("GET", ["keys"]) => js(json!(c.query("select id,name,username,created_at,last_used from pp_api_key order by created_at desc", &[])?.iter().map(|x| json!({ "id": x.get::<_, String>(0), "name": x.get::<_, String>(1), "username": x.get::<_, String>(2), "createdAt": x.get::<_, Time>(3), "lastUsed": x.get::<_, Option<Time>>(4) })).collect::<Vec<_>>())),
-        ("POST", ["keys"]) => { let j = r.json()?; let k = add_key(&mut c, j["name"].as_str().unwrap_or(""), j["username"].as_str().unwrap_or(""))?; note("api-key-create", j["name"].as_str().unwrap_or("")); js(json!({ "key": k })) }
+        ("GET", ["keys"]) => js(json!(c.query("select id,name,username,created_at,last_used,expires from pp_api_key order by created_at desc", &[])?.iter().map(|x| json!({ "id": x.get::<_, String>(0), "name": x.get::<_, String>(1), "username": x.get::<_, String>(2), "createdAt": x.get::<_, Time>(3), "lastUsed": x.get::<_, Option<Time>>(4), "expires": x.get::<_, Option<Time>>(5) })).collect::<Vec<_>>())),
+        ("POST", ["keys"]) => { let j = r.json()?; let days = serde_json::from_value(j["days"].clone()).context("Enter a whole number of days")?; let k = add_key(&mut c, j["name"].as_str().unwrap_or(""), j["username"].as_str().unwrap_or(""), days)?; note("api-key-create", j["name"].as_str().unwrap_or("")); js(json!({ "key": k })) }
         ("DELETE", ["keys", id]) => { c.execute("delete from pp_api_key where id=$1", &[id])?; note("api-key-delete", id); ok() }
         ("GET", ["processes"]) => {
             let st = r.q("status").unwrap_or_default();
@@ -198,10 +198,11 @@ fn unlock(c: &mut crate::db::Conn, name: &str) -> Result<()> {
     c.execute("delete from pp_login where lower(username)=lower($1) and not ok", &[&name])?;
     Ok(())
 }
-pub fn add_key(c: &mut crate::db::Conn, name: &str, user: &str) -> Result<String> {
+pub fn add_key(c: &mut crate::db::Conn, name: &str, user: &str, days: Option<i32>) -> Result<String> {
+    if days.is_some_and(|n| !(1..=36500).contains(&n)) { bail!("Enter between 1 and 36500 days") }
     if name.trim().is_empty() { bail!("Name the key after what will use it") }
     let Some(r) = c.query_opt("select username from pp_user where lower(username)=lower($1) and active", &[&user])? else { bail!("There is no active user named {user}") };
     let k = format!("pp_{}", auth::token());
-    c.execute("insert into pp_api_key(id,name,hash,username) values ($1,$2,$3,$4)", &[&uuid::Uuid::new_v4().to_string(), &name, &auth::sha(&k), &r.get::<_, String>(0)])?;
+    c.execute("insert into pp_api_key(id,name,hash,username,expires) values ($1,$2,$3,$4,now() + make_interval(days => $5))", &[&uuid::Uuid::new_v4().to_string(), &name, &auth::sha(&k), &r.get::<_, String>(0), &days])?;
     Ok(k)
 }

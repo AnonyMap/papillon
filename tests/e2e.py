@@ -124,6 +124,19 @@ def main():
     prod.cli("user", "add", "admin", "--role", "admin", "--password-stdin", stdin="first admin pw 1\n")
     def key(n): r = n.cli("key", "add", "e2e", "--user", "admin"); return re.search(r"\S{30,}", r.stdout)[0]
     dk, pk = key(a), key(prod)
+    short = a.cli("key", "add", "short", "--user", "admin", "--days", "2")
+    limited = Client(a, key=short.stdout.strip())
+    eq("a dated CLI key works", limited("GET", "/suite/api/me")[0], 200)
+    eq("CLI lifetime is two days", sql_one("select expires-created_at from pp_api_key where name='short'"), "2 days")
+    assert sql("update pp_api_key set expires=now() where name='short'")
+    eq("expired key fails on another node", limited("GET", "/suite/api/me", node=b)[0], 401)
+    keys = "/suite/api/admin/keys"
+    issuer = Client(a, key=dk)
+    for days in (0, -1, 1.5, "7"):
+        eq("invalid lifetime rejected", issuer("POST", keys, {"username":"admin", "name":"bad", "days":days})[0], 400)
+    eq("admin issues a dated key", issuer("POST", keys, {"username":"admin", "name":"dated", "days":1})[0], 200)
+    expiry = {k["name"]: k["expires"] for k in issuer("GET", keys)[1]}
+    check("expiry is optional", expiry["dated"] and expiry["e2e"] is None)
     cases_zip = Path(os.environ.get("CASES_OUT", ROOT / "examples/case-management.zip"))
     if "CASES_OUT" in os.environ:
         sp.run([sys.executable, ROOT / "tools/build_cases.py", cases_zip], check=True,

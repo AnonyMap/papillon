@@ -91,7 +91,7 @@ pub fn session(c: &mut Conn, token: &str) -> Result<Option<(User, String)>> {
     Ok(load(c, r.get(0))?.map(|u| (u, csrf)))
 }
 pub fn api_key(c: &mut Conn, key: &str) -> Result<Option<User>> {
-    let Some(r) = c.query_opt("update pp_api_key set last_used=now() where hash=$1 returning username", &[&sha(key)])? else { return Ok(None) };
+    let Some(r) = c.query_opt("update pp_api_key set last_used=now() where hash=$1 and (expires is null or expires > now()) returning username", &[&sha(key)])? else { return Ok(None) };
     load(c, r.get(0))
 }
 
