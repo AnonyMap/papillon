@@ -326,3 +326,36 @@ for backlog. The 256 MiB disk-assisted queue retries indefinitely but
 overflow, crashes and rotation during outages can lose or repeat events.
 Unset leaves the unit unmanaged. Explicit false stops and disables it,
 retaining state. Drain the queue before changing collectors.
+
+## Promote an application
+
+Run promote.yml on a trusted controller with the matching papillon CLI on
+PATH (or set papillon_cli to its absolute path). Use a separate encrypted
+vault for each route with only the two needed entries. Example structure
+for test to production:
+
+```yaml
+vault_promotion:
+  test: {url: https://test.example.org, key: SOURCE_KEY}
+  prod: {url: https://prod.example.org, key: TARGET_KEY}
+```
+
+Use origins without trailing slashes, unique environment credentials and
+a pre-existing private log directory. Protect the mapping and verify the
+target URL against inventory before approval. The vault mapping defines
+the environment, independent of VM inventory. Set PAPILLON_HTTPS_CA_FILE
+for private roots. From deploy/ansible:
+
+```sh
+ansible-playbook -i localhost, promote.yml --ask-vault-pass -e @promotion.vault.yml \
+  -e application_uuid=00000000-0000-0000-0000-000000000001 \
+  -e promotion_log_dir=/secure/comparisons -e promote_to=prod -e confirm_prod=prod
+```
+
+For dev to test use dev and test entries and only `-e promote_to=test`
+for the destination. Keep confirm_prod out of persistent variables.
+The play exports once, records compare output (including stderr) in a
+unique 0600 file, stops on comparison errors or diagnostics, inspects and
+imports that same ZIP, then removes the temporary directory. The log may
+contain sensitive object names. Check deployment history before retrying
+an interrupted import. Serialize jobs for a destination.
