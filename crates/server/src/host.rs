@@ -256,14 +256,19 @@ impl<'a> PHost<'a> {
         if !crate::ai::enabled(cfg) { return fail("AI is turned off", "An administrator can set it up with the ai.* settings".into()) }
         let fields = d["config"]["fields"].as_array().into_iter().flatten().filter(|f| !f["name"].as_str().unwrap_or("").trim().is_empty()).map(|f| Ok((f["name"].as_str().unwrap_or("").trim().to_string(), ev(&f["value"])?))).collect::<R<Vec<_>>>()?;
         // Documents the person (or the process's account) may download, read as the model can take them
-        let wanted = match d["config"]["documents"]["$expr"].as_str() { Some(e) if !e.trim().is_empty() => ctx.run(e, env)?, _ => Value::Null };
-        let mut docs = vec![];
-        for v in wanted.items() {
-            if v.is_null() { continue }
-            let id = v.to_text();
-            if !crate::http::can_download(self, &id).map_err(x)? { return fail("Can't read a document", format!("{} can't open document {id}", self.user.username)) }
+        let given = &d["config"]["documents"];
+        let wanted = match given["$expr"].as_str() { Some(e) if !e.trim().is_empty() => ctx.run(e, env)?, Some(_) => Value::Null, None => Value::from_json(given) };
+        // Each document once, and the limits checked on stored sizes before anything is read
+        let mut ids: Vec<String> = vec![];
+        for v in wanted.items() { let id = v.to_text(); if !v.is_null() && !id.is_empty() && !ids.contains(&id) { ids.push(id) } if ids.len() > 20 { return fail("Too many documents", "An AI skill can send at most 20 documents at once".into()) } }
+        let (mut docs, mut total, allowed) = (vec![], 0i64, (cfg.int("ai.max-document-mb") as i64) << 20);
+        for id in ids {
+            if !crate::http::can_download(self, &id).unwrap_or(false) { return fail("Can't read a document", format!("{} can't open document {id}", self.user.username)) }
+            let size: Option<i64> = self.c.borrow_mut().query_opt("select size::int8 from pp_document where id=$1", &[&id]).map_err(records::db)?.map(|r| r.get(0));
+            total += size.unwrap_or(0);
+            if total > allowed { return fail("The documents are too large", format!("The documents add up to more than ai.max-document-mb allows ({} MiB)", allowed >> 20)) }
             let row = self.c.borrow_mut().query_opt("select name,ext,bytes,object_key,size from pp_document where id=$1 and size <= 16777216", &[&id]).map_err(records::db)?;
-            let Some(row) = row else { return fail("Can't read a document", format!("Document {id} doesn't exist or is over 16 MiB")) };
+            let Some(row) = row else { return fail("Can't read a document", format!("Document {id} is over 16 MiB")) };
             let bytes = crate::documents::read(&cfg, &row, 2).map_err(x)?;
             match crate::ai::Doc::new(&row.get::<_, String>(0), &row.get::<_, String>(1).to_ascii_lowercase(), bytes) { Ok(doc) => docs.push(doc), Err(e) => return fail("Can't read a document", e.to_string()) }
         }

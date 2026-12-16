@@ -58,7 +58,7 @@ In Designer, choose **New > AI Skill**. A skill has:
 - **Inputs**, like an expression rule's.
 - **Instructions**: what the model should do, the same every time. Plain text or an expression.
 - **Prompt**: what to ask each time, usually an expression built from the inputs, such as `"Inspection notes: " & ri!notes`.
-- **Documents** (optional): an expression for documents to read along with the prompt, such as `ri!attachments`. PDFs and pictures (PNG, JPEG, GIF, WebP) go as they are to Anthropic and Bedrock; Word, OpenDocument and text files go as their text. OpenAI-compatible services get text and pictures, not PDFs. Only documents the person using the skill may open are sent, up to 20 and `ai.max-document-mb` in all.
+- **Documents** (optional): an expression for documents to read along with the prompt, such as `ri!attachments`. PDFs and pictures (PNG, JPEG, GIF, WebP) go as they are to Anthropic and Bedrock; Word, OpenDocument and text files go as their text. OpenAI-compatible services get text and pictures, not PDFs. Only documents the person using the skill may open are sent, each once, up to 20 and `ai.max-document-mb` in all (counted on the stored files, before any is read). PowerPoint isn't read yet. On a portal, documents are opened as the portal's service account, so don't pass a document id a visitor can choose unless the service account may only open that visitor's files.
 - **Answer**: leave the fields empty for a text answer. Add fields (a name and what it holds) to get a map back, such as `category` and `summary`. Fields are always text; convert them with `tointeger()` and the like.
 - **Most tokens in an answer**, up to the administrator's `ai.max-tokens`.
 
