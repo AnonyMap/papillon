@@ -167,6 +167,13 @@ impl Config {
         }
         let tp = home.join("conf/topology.xml");
         let topology = if tp.exists() { Topology::parse(&std::fs::read_to_string(&tp)?).with_context(|| format!("{} has a mistake", tp.display()))? } else { Topology::default() };
+        // Older versions accepted any endpoint. One that's no longer allowed turns tracing off rather than
+        // stopping the node from starting after an upgrade
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(e) = map.get("tracing.endpoint").filter(|e| validate_tracing_endpoint(e).is_err()) {
+            eprintln!("WARN tracing is off: {}", validate_tracing_endpoint(e).unwrap_err());
+            map.insert("tracing.endpoint".into(), String::new());
+        }
         let c = Config { home: home.into(), map, sources, topology };
         for k in ["server.port", "db.port", "smtp.port"] { c.get(k).parse::<u16>().with_context(|| format!("{k} must be a port number"))?; }
         if !matches!(c.get("documents.storage"), "database" | "s3") { bail!("documents.storage must be database or s3") }
@@ -174,8 +181,6 @@ impl Config {
         if c.get("documents.storage") == "s3" { crate::s3::Store::new(&c)?; }
         if !matches!(c.get("db.tls"), "off" | "require" | "verify") { bail!("db.tls must be off, require or verify") }
         if c.get("db.tls") == "verify" && c.get("db.ca-file").is_empty() { bail!("db.tls=verify needs db.ca-file") }
-        #[cfg(not(target_arch = "wasm32"))]
-        validate_tracing_endpoint(c.get("tracing.endpoint"))?;
         if c.int("db.pool") < 4 { bail!("db.pool must be at least 4") }
         for k in ["db.pool", "session.hours", "upload.max-mb", "session.idle-minutes", "session.admin-idle-minutes", "login.max-failures", "login.lockout-minutes", "portal.requests-per-minute", "branding.logo-requests-per-minute", "export.max-rows"] { if c.int(k) < 1 { bail!("{k} must be a whole number above 0") } }
         for k in ["cleanup.process-days", "cleanup.version-days", "cleanup.screen-hours"] {
