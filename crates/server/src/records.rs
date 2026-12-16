@@ -80,6 +80,16 @@ impl Table {
         Ok(())
     }
     // Only physical records may reach SQL, including via relationships and writes.
+    /// The same checked PostgreSQL shape that Designer previews before mapping a table.
+    pub fn import_table(h: &crate::host::PHost, name: &str) -> anyhow::Result<Table> {
+        let fields = crate::studio::table_fields(h, name, true)?;
+        let cols = fields.as_array().unwrap().iter().map(|field| Col {
+            name: field["name"].as_str().unwrap().into(), column: field["column"].as_str().unwrap().into(),
+            ty: field["type"].as_str().unwrap().into(), key: field["key"] == true,
+            uuid: String::new(), calc: None, live: None,
+        }).collect();
+        Ok(Table { id: String::new(), name: name.into(), cols, rt: None })
+    }
     pub fn record(reg: &Registry, o: &Obj) -> R<Table> {
         if Self::source_rule(o).is_some() { return err(format!("{} is backed by a read-only expression rule", o.name)) }
         Self::shape(reg, o)
@@ -749,6 +759,15 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
 
 /// Inserts rows without a key and updates rows with one. Returns the saved rows.
 pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str, depth: usize) -> R<Vec<Value>> {
+    write_rows(c, reg, t, data, actor, depth, false)
+}
+
+/// An import must never replace an existing row just because a file supplies its key.
+pub fn insert(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str) -> R<Vec<Value>> {
+    write_rows(c, reg, t, data, actor, 0, true)
+}
+
+fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str, depth: usize, insert_only: bool) -> R<Vec<Value>> {
     let tracked = t.tracked(reg);
     let key = t.key()?.clone();
     let mut out = vec![];
@@ -772,7 +791,7 @@ pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value
         let insert = if cols.is_empty() { format!("insert into {} as current_row default values", t.sql()) } else { format!("insert into {} as current_row ({}) values ({})", t.sql(), names.join(", "), vals.join(", ")) };
         let set: Vec<String> = cols.iter().filter(|c| !c.2).map(|c| format!("{} = {}", c.0, c.1)).collect();
         let mut sql = insert.clone();
-        if !given.is_empty() {
+        if !insert_only && !given.is_empty() {
             let changes = if set.is_empty() { format!("{k} = excluded.{k}") } else { set.join(", ") };
             sql.push_str(&format!(" on conflict ({k}) do update set {changes}"));
             if !tracked.is_empty() {
@@ -800,7 +819,7 @@ pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value
             run(c, &format!("{sql} returning {k}::text"), &args)?
         } else {
             let returning = format!("returning {k}::text, to_jsonb(current_row)");
-            if given.is_empty() {
+            if insert_only || given.is_empty() {
                 run(c, &format!("{insert} {returning}"), &args)?
             } else {
                 // Lock the previous values before updating. If a concurrent insert wins a new
@@ -834,7 +853,7 @@ pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value
         }
         let name = f.keys().find(|n| n.eq_ignore_ascii_case(&key.name)).cloned().unwrap_or(key.name.clone());
         f.insert(name, id);
-        if let (Some(rt), true) = (&t.rt, depth < 5) {
+        if let (Some(rt), true) = (&t.rt, !insert_only && depth < 5) {
             for r in rt.data["relationships"].as_array().into_iter().flatten().filter(|r| r["type"].as_str().unwrap_or("").starts_with("ONE")) {
                 let rn = r["name"].as_str().unwrap_or("");
                 let Some(kids) = f.get(rn).filter(|v| !v.is_empty()).cloned() else { continue };

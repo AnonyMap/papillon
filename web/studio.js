@@ -6,7 +6,7 @@ import * as V from './views.js';
 export const KIND = { portal: 'Portal', processReport: 'Process Report', application: 'Application', rule: 'Expression Rule', interface: 'Interface', constant: 'Constant', decision: 'Decision', integration: 'Integration', aiSkill: 'AI Skill', connectedSystem: 'Connected System', recordType: 'Record Type', processModel: 'Process Model', site: 'Site', webApi: 'Web API', group: 'Group', groupType: 'Group Type', rulesFolder: 'Rule Folder', folder: 'Folder', processModelFolder: 'Process Model Folder', document: 'Document', dataStore: 'Data Store', datatype: 'Data Type', report: 'Report', translationSet: 'Translation Set', tempoFeed: 'Feed', communityKnowledgeCenter: 'Knowledge Center' };
 const ICON = { portal: 'window', processReport: 'list', application: 'shapes', rule: 'code', interface: 'form', constant: 'tag', decision: 'table', integration: 'plug', aiSkill: 'sparkle', connectedSystem: 'server', recordType: 'drawer', processModel: 'flow', site: 'window', webApi: 'cloud', group: 'users', groupType: 'users', rulesFolder: 'folder', folder: 'folder', processModelFolder: 'folder', communityKnowledgeCenter: 'book', document: 'file', dataStore: 'database', datatype: 'list', report: 'bar-chart', translationSet: 'table', tempoFeed: 'comment' };
 /** The New menu, in columns. A name without a kind is something Papillon can't create yet. */
-export const MAKE = [[['Data', ['recordType', 'datatype']], ['Integration', ['connectedSystem', 'integration', 'webApi']], ['AI', ['aiSkill']]], [['User experience', ['interface', 'site', 'report', 'processReport', 'portal']], ['Logic', ['rule', 'decision', 'constant', 'translationSet']]], [['Workflow', ['processModel']], ['Organization', ['document', 'folder', 'rulesFolder', 'processModelFolder', 'communityKnowledgeCenter', 'group']], ['Other', ['dataStore', 'tempoFeed']]]];
+export const MAKE = [[['Data', ['recordType', 'datatype']], ['Integration', ['connectedSystem', 'integration', 'webApi']], ['AI', ['aiSkill']]], [['User experience', ['interface', 'site', 'report', 'processReport', 'portal']], ['Logic', ['rule', 'decision', 'constant', 'translationSet']]], [['Workflow', ['processModel']], ['Organization', ['document', 'folder', 'rulesFolder', 'processModelFolder', 'communityKnowledgeCenter', 'group']], ['Other', ['dataStore', 'tempoFeed', 'Plug-ins']]]];
 export const enc = encodeURIComponent;
 export { exprEditor, catalog };
 export const objects = app => api('GET', 'studio/objects' + (app ? '?app=' + enc(app) : ''));
@@ -68,7 +68,7 @@ async function switcher() {
 }
 export let current = null;
 
-const APP_VIEWS = { explore: V.explore, build: V.build, packages: V.packages, deploy: V.deploy, monitor: V.monitor }, ENV_VIEWS = { objects: V.build, packages: V.packages, deploy: V.deploy, monitor: V.monitor, deleted: V.deleted, tags: V.tags };
+const APP_VIEWS = { explore: V.explore, build: V.build, packages: V.packages, deploy: V.deploy, monitor: V.monitor }, ENV_VIEWS = { objects: V.build, packages: V.packages, deploy: V.deploy, monitor: V.monitor, deleted: V.deleted, tags: V.tags, plugins: V.plugins };
 export async function open([a, id, obj]) {
   typeNames = new Map((await objects()).filter(o => o.kind === 'recordType').map(o => [o.uuid, o.name]));
   if (a === 'app' && id) {

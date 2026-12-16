@@ -308,6 +308,13 @@ impl<'a> PHost<'a> {
     /// Writes rows, then works out the custom record fields of every record type kept in that table.
     fn store_rows(&self, t: &Table, v: &Value) -> R<Vec<Value>> {
         let w = records::write(&mut **self.c.borrow_mut(), &self.reg, t, v, &self.user.username, 0)?;
+        self.refresh_rows(t, w)
+    }
+    pub(crate) fn insert_rows(&self, t: &Table, v: &Value) -> R<Vec<Value>> {
+        let w = records::insert(&mut **self.c.borrow_mut(), &self.reg, t, v, &self.user.username)?;
+        self.refresh_rows(t, w)
+    }
+    fn refresh_rows(&self, t: &Table, w: Vec<Value>) -> R<Vec<Value>> {
         let Some(key) = t.cols.iter().find(|c| c.key) else { return Ok(w) };
         for rt in self.calculated(&t.name) {
             for row in &w { if let Some(id) = row.fields().and_then(|f| f.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key.name)).map(|x| x.1.clone())) { self.recalc(&rt, Some(&id), 1)?; } }
@@ -797,6 +804,10 @@ impl Host for PHost<'_> {
             _ => return err(format!("a!{name}() isn't supported yet")),
         }))
     }
+    fn component_plugin(&self, name:&str) -> R<Option<(String,J)>> {
+        Ok(self.c.borrow_mut().query_opt("select revision,parameters from pp_component where name=$1",&[&name]).map_err(records::db)?
+            .map(|r| (r.get(0),r.get(1))))
+    }
     fn plugin_rule(&self, name: &str) -> Option<String> {
         let id: String = self.c.borrow_mut().query_opt("select target from pp_plugin where name=$1 and kind='function'", &[&name.to_lowercase()]).ok()??.get(0);
         self.reg.get(&id).filter(|o| o.kind == "rule").map(|o| o.uuid.clone())
@@ -811,6 +822,23 @@ impl Host for PHost<'_> {
                 let s = |i: usize| r.get::<_, String>(i);
                 Ok(match g(1).to_text().to_lowercase().as_str() { "firstname" => Value::text(s(1)), "lastname" => Value::text(s(2)), "email" => Value::text(s(3)), "department" => Value::text(s(5)), "timezone" | "timezoneid" => Value::text(s(6)), "username" | "" => Value::text(s(0)), "status" => Value::Int(r.get::<_, bool>(4) as i64), _ => Value::Null })
             }
+            "getdocumentsfromfolder" | "getdocumentinternalidsfromfolder" | "getsubfoldersfromfolder" | "finddocumentsbyname" | "findfoldersbyname" => crate::plugins::content(self,name,a).map_err(x),
+            "getgroupbyname" => self.system("a!groupsbyname",a)?.map(|v| v.items().into_iter().next().unwrap_or(Value::Null)),
+            "getgroupnames" => Ok(Value::list(g(0).items().iter().filter_map(|v| self.reg.get(&id(v)).filter(|o| o.kind=="group").map(|o| Value::text(&o.name))).collect())),
+            "getgroupsforuser" | "getgroupsformemberuser" => return self.system("a!groupsforuser", a),
+            "getgroupmembers" | "getusersingroup" | "getmembergroups" => return self.system("a!groupmembers", &[g(0),g(1),Value::text(if name=="getmembergroups" {"GROUP"} else {"USER"})]),
+            "doesgroupexist" => return self.system("a!doesgroupexist",a),
+            "isuseractive" | "isusersystemadministrator" => self.c.borrow_mut().query_opt("select active,role='admin' from pp_user where lower(username)=lower($1)", &[&id(&g(0))])
+                .map(|r| Value::Bool(r.is_some_and(|r| r.get(if name=="isuseractive" {0} else {1})))).map_err(records::db),
+            "getuserbyemail" => self.c.borrow_mut().query_opt("select username from pp_user where email<>'' and lower(email)=lower($1) order by username limit 1", &[&g(0).to_text()])
+                .map(|r| r.map_or(Value::Null, |r| Value::obj("user",r.get::<_,String>(0)))).map_err(records::db),
+            "isusernameavailablefornewaccount" => self.system("isusernametaken",a)?.map(|v| Value::Bool(!g(0).to_text().trim().is_empty() && !v.truthy())),
+            "usersearch" | "getusersby" | "getdeactivatedusersby" | "getactiveusersby" => crate::plugins::users(self,name,a).map_err(x),
+            "getparentsofgroups" => (|| {
+                let groups:Vec<String> = g(0).items().iter().map(id).collect();
+                let rows = self.c.borrow_mut().query("select distinct grp from pp_members where is_group and member=any($1) order by grp",&[&groups]).map_err(records::db)?;
+                Ok(Value::list(rows.iter().map(|r| Value::obj("group",r.get::<_,String>(0))).collect()))
+            })(),
             "group" => Ok(self.reg.get(&id(&g(0))).map_or(Value::Null, |o| Value::text(if g(1).to_text().eq_ignore_ascii_case("description") { &o.description } else { &o.name }))),
             "isusermemberofgroup" | "a!isusermemberofgroup" => (|| {
                 let (u, groups) = (id(&g(0)), g(1).items());
@@ -937,6 +965,7 @@ impl Host for PHost<'_> {
                 }
                 Ok(if single { values.pop().unwrap_or(Value::Null) } else { Value::list(values) })
             })(),
+            "readexcelcellbyname" => crate::excel::named_cell(self,a).map_err(x),
             "readexcelsheet" | "readexcelsheetpaging" => crate::excel::read(self, a, name.ends_with("paging")).map_err(x),
             "document" => {
                 let d = id(&g(0));
@@ -949,7 +978,7 @@ impl Host for PHost<'_> {
 }
 fn oid(v: &Value) -> String { if let Value::Obj(o) = v { o.id.clone() } else { v.to_text() } }
 impl PHost<'_> {
-    fn record_folder(&self, rt: &Value) -> R<Obj> {
+    pub(crate) fn record_folder(&self, rt: &Value) -> R<Obj> {
         let o = self.readable_record(rt)?;
         if !o.data["fields"].as_array().into_iter().flatten().any(|f|
             records::short(f["type"].as_str().unwrap_or("")).eq_ignore_ascii_case("document")) {
@@ -1000,7 +1029,7 @@ impl PHost<'_> {
         Ok(id)
     }
     /// Whether something made by `by` is this process's to change: an administrator runs it, or `by` is whoever runs it or started it.
-    fn ours(&self, by: &str) -> R<bool> {
+    pub(crate) fn ours(&self, by: &str) -> R<bool> {
         if self.user.admin() || by.eq_ignore_ascii_case(&self.user.username) { return Ok(true) }
         let pid = self.pid.get();
         Ok(pid != 0 && self.c.borrow_mut().query_opt("select 1 from pp_process where id=$1 and lower(initiator)=lower($2)", &[&pid, &by]).map_err(records::db)?.is_some())
@@ -1109,7 +1138,7 @@ impl ProcHost for PHost<'_> {
     }
     fn smart_service(&self, kind: &str, a: &Fields) -> R<Fields> {
         let f = |v: Vec<(&str, Value)>| v.into_iter().map(|(k, v)| (k.to_string(), v)).collect::<Fields>();
-        let k = kind.split(".smart-services.").last().unwrap_or(kind);
+        let k = crate::plugins::step(kind).unwrap_or_else(|| kind.rsplit(".smart-services.").next().unwrap_or(kind));
         let pause = !arg(a, "PauseOnError").is_null() && !arg(a, "PauseOnError").truthy();
         let r = self.step(|| Ok(match k {
             "internal3.write_records_to_source" | "internal3.write_records_to_source_23r3" => f(vec![("RecordsUpdated", self.write(arg(a, "Records"), Some(arg(a, "RecordType")))?), ("ErrorOccurred", Value::Bool(false))]),
@@ -1224,9 +1253,18 @@ impl ProcHost for PHost<'_> {
                 self.app.log.audit(&self.user.username, "", "user-create", name.trim());
                 f(vec![("NewUsername", Value::obj("user", name.trim()))])
             }
-            "internal2.deactivateuser" => {
+            "ReactivateUsers" => {
+                self.admin_only("reactivate user accounts")?;
+                for user in arg(a,"Users").items() {
+                    let (n,_) = self.editable_account(&oid(&user))?;
+                    self.c.borrow_mut().execute("update pp_user set active=true where username=$1", &[&n]).map_err(records::db)?;
+                    self.app.log.audit(&self.user.username, "", "user-reactivate", &n);
+                }
+                f(vec![])
+            }
+            "internal2.deactivateuser" | "DeactivateUsers" => {
                 self.admin_only("deactivate user accounts")?;
-                for u in arg(a, "User").items() {
+                for u in arg(a, if k=="internal2.deactivateuser" {"User"} else {"Users"}).items() {
                     let n = oid(&u);
                     if n.eq_ignore_ascii_case(&self.user.username) { return err("A process can't deactivate the account of whoever runs it") }
                     let (n,_) = self.editable_account(&n)?;
@@ -1256,6 +1294,33 @@ impl ProcHost for PHost<'_> {
             "internal2.movedocument" => { self.move_document(arg(a, "Content"), arg(a, "Destination"))?; f(vec![]) }
             "internal2.deletedocument" => { for d in arg(a, "Content").items() { self.delete_document(&d)? } f(vec![]) }
             "internal2.deletefolder" => { for d in arg(a, "Content").items() { self.delete_folder(&oid(&d), arg(a, "DeleteChildren").truthy(), 0)? } f(vec![]) }
+            "ImportCSVtoDB" | "ImportExceltoDB" => {
+                let csv = k.contains("CSV");
+                let pick = |keys:&[&str]| keys.iter().map(|key| arg(a,key)).find(|v| !v.is_empty()).unwrap_or(&Value::Null);
+                let table = if !arg(a,"DataStoreEntity").is_empty() { self.entity(arg(a,"DataStoreEntity"))? }
+                    else if !arg(a,"RecordType").is_empty() { self.record_table(arg(a,"RecordType"))? }
+                    else {
+                        self.admin_only("import by table name")?;
+                        let name = pick(&["TableName","Table"]).to_text();
+                        let mut tables = self.reg.of("recordType").into_iter().filter_map(|o| Table::record(&self.reg,&o).ok()).filter(|t| t.name.eq_ignore_ascii_case(&name));
+                        let t = match tables.next() {
+                            Some(t) => t,
+                            None => Table::import_table(self, &name).map_err(x)?,
+                        };
+                        if tables.next().is_some() { return err("Choose the record type explicitly") }
+                        t
+                    };
+                let count = crate::excel::import(self,&table,pick(&["Document","CSVDocument","ExcelDocument","File"]),csv,arg(a,"SheetNumber").clone(),arg(a,"StartRow").clone(),pick(&["Columns","ColumnNames"])).map_err(x)?;
+                f(vec![("RowsImported",count.clone()),("NumberOfRowsImported",count)])
+            }
+            "MergeExcelDocuments" => {
+                let folder = arg(a,"Folder").to_text();
+                if !folder.is_empty() { self.can_add_to(&folder,true)?; }
+                let docs = if arg(a,"Documents").is_empty() { arg(a,"ExcelDocuments") } else { arg(a,"Documents") };
+                let name = arg(a,"Name").to_text();
+                let doc = crate::excel::merge(self,docs,if name.is_empty() {"Merged"} else {&name},(!folder.is_empty()).then_some(folder.as_str())).map_err(x)?;
+                f(vec![("NewDocument",doc.clone()),("MergedDocument",doc)])
+            }
             _ => return self.plugin_step(kind, a),
         }));
         match r { Err(e) if pause => Ok(f(vec![("ErrorOccurred", Value::Bool(true)), ("Error", Value::text(e.message))])), r => r }

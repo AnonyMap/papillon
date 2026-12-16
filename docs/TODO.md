@@ -28,6 +28,7 @@ Order within a section is roughly by value.
 
 ## Data
 
+- [ ] Excel imports with custom mappings and formats, plus merges preserving styles and formulas
 - [ ] Offline review of legacy embedded values before upgrading. [Schema 6](ARCHITECTURE.md#records) reports conversion counts, but separators inside old text can look like extra fields or list items.
 - [ ] Custom fields with indirect clock dependencies and SQL filtering, ordering and aggregation on fields calculated at read time
 - [ ] Record sources using a service, batch synchronization or another system. Live expression rules can supply read-only pages
@@ -57,7 +58,7 @@ Order within a section is roughly by value.
 ## Designer
 
 - [ ] Detect slow expressions beyond queries in loops. Monitor already flags unused rule inputs and local variables
-- [ ] Appian's plug-ins view. It is greyed out under New
+- [ ] Verify AppMarket argument conventions and smart service IDs against exported applications. Extend component support to version selection, localization, additional packaged assets and more SDK calls.
 - [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian portal export compatibility remains unverified. Compare the Common Ground portal and dashboard in a real environment, including billboard heading sizes, KPI icons, custom chart colors and CSS profile references.
 - [ ] Verify CSS profile references in real Appian exports. Papillon supports named profiles with a subset of CSS properties
 

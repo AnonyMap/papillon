@@ -143,6 +143,8 @@ pub trait Host {
     fn native(&self, rule: &RuleDef, _args: &Fields, _saving: bool) -> Result<Value> { Err(ExprError::new(format!("{} can't run here", rule.name))) }
     /// Runs a smart service such as a!writeRecords or a!startProcess.
     fn service(&self, name: &str, _args: &Fields) -> Result<Value> { Err(ExprError::new(format!("a!{name}() isn't supported yet"))) }
+    /// The installed revision and parameter categories of an uploaded component.
+    fn component_plugin(&self, _name: &str) -> Result<Option<(String, J)>> { Ok(None) }
     /// The expression rule standing in for a plug-in function, by lower-case name.
     fn plugin_rule(&self, _name: &str) -> Option<String> { None }
     /// Platform functions such as user() and isusermemberofgroup(). None means unknown.
@@ -435,6 +437,9 @@ impl<'h> Ctx<'h> {
                 if let ExprKind::Name(_, n) = &callee.kind {
                     // An input named `document` must not hide the document() function
                     if env.get(d, n).is_none_or(|b| d.is_empty() && !matches!(b.value, Value::Func(_))) && self.host.rule_by_name(n).is_none() {
+                        if d.is_empty() {
+                            if let Some(v) = self.plugin(e,&n.to_lowercase(),args,env)? { return Ok(v) }
+                        }
                         if d.is_empty() && self.host.plugin_rule(&n.to_lowercase()).is_some() {
                             let (mut pos, mut named) = (vec![], Fields::new());
                             for a in args { let v = self.eval(&a.value, env)?; match &a.name { Some(k) => { named.insert(crate::parser::split_name(k).1, v); } None => pos.push(v) } }
@@ -637,6 +642,9 @@ impl<'h> Ctx<'h> {
                 if let Some(s) = n.strip_prefix("a!") {
                     if let Some(c) = component_name(s) { return self.component(e, c, args, env); }
                     if let Some((b, keys)) = builder(s) { return self.build(b, keys, args, env, &[]); }
+                    if !functions::known(n) {
+                        if let Some(v) = self.plugin(e,s,args,env)? { return Ok(v) }
+                    }
                 }
                 let mut pos = vec![];
                 let mut named = Fields::new();
@@ -718,6 +726,42 @@ impl<'h> Ctx<'h> {
             f.insert(k, v);
         }
         Ok(Value::map(f))
+    }
+
+    // Only manifest-bound values cross the frame boundary. Keep the closures in
+    // this evaluation environment, just like a native field's saveInto.
+    fn plugin(&self,e:&Arc<Expr>,name:&str,args:&[Arg],env:&Env) -> Result<Option<Value>> {
+        let Some((revision,params)) = self.host.component_plugin(name)? else { return Ok(None) };
+        let lookup = |key:&str| args.iter().find(|a| a.name.as_ref().is_some_and(|n| n.eq_ignore_ascii_case(key)));
+        if let Some(show) = lookup("showWhen") {
+            let visible = self.eval(&show.value,env)?;
+            if !visible.is_null() && !visible.truthy() { return Ok(Some(Value::Null)) }
+        }
+        let mut f = Fields::new();
+        f.insert("#t".into(),Value::text("pluginField"));
+        f.insert("#id".into(),Value::text(format!("{}:{}:{revision}",env.0.path,e.id)));
+        f.insert("#span".into(),Value::list(vec![Value::Int(e.span.0 as i64),Value::Int(e.span.1 as i64)]));
+        f.insert("revision".into(),Value::text(revision));
+        f.insert("rule".into(),Value::text(name));
+        for key in ["label","instructions","readOnly","disabled","validations"] {
+            if let Some(a) = lookup(key) { f.insert(key.into(),self.eval(&a.value,env)?); }
+        }
+        let mut inputs = json!({});
+        for (key,category) in params.as_object().ok_or_else(|| ExprError::new("Invalid component parameters"))? {
+            if category != "event" {
+                let arg = if category=="input-output" { lookup(&format!("{key}Value")).or_else(|| lookup(key)) } else { lookup(key) };
+                inputs[key] = match arg { Some(a) => self.eval(&a.value,env)?.to_plain_json(), None => J::Null };
+            }
+            if category != "input-only" {
+                let save = lookup(&format!("{key}SaveInto"))
+                    .or_else(|| if category=="event" {lookup(key)} else if key=="value" {lookup("saveInto")} else {None});
+                if let Some(a) = save {
+                    f.insert(format!("#save:{key}"),Value::Func(Arc::new(Closure::Lazy(a.value.clone(),env.clone()))));
+                }
+            }
+        }
+        f.insert("parameters".into(), Value::text(inputs.to_string()));
+        Ok(Some(Value::map(f)))
     }
 
     fn component(&self, e: &Arc<Expr>, c: &str, args: &[Arg], env: &Env) -> Result<Value> {

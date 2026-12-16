@@ -109,6 +109,7 @@ fn detail(h: &PHost, o: &Obj) -> Result<J> {
 pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp> {
     let js = |j: J| Ok(Resp::json(j));
     match (r.method.as_str(), seg) {
+        ("GET", ["plugins"]) => js(crate::components::list(&mut app.pool.get()?)?),
         ("GET", ["css-profiles"]) => js(crate::admin::profiles(&mut app.pool.get()?)?),
         ("GET", ["catalog"]) => js(json!({
             "functions": functions::names(), "components": eval::COMPONENTS, "builders": eval::BUILDERS.iter().map(|b| json!({ "name": b.0, "params": b.1 })).collect::<Vec<_>>(),
@@ -438,7 +439,7 @@ fn check_name(h: &PHost, kind: &str, name: &str, uuid: &str) -> Result<()> {
 
 // Discover the structure again at creation. Never accept a submitted column mapping
 // as the database definition, or run the usual add-missing-columns path on import.
-fn table_fields(h: &PHost, name: &str, lock: bool) -> Result<J> {
+pub(crate) fn table_fields(h: &PHost, name: &str, lock: bool) -> Result<J> {
     if !h.user.admin() { return deny(403, "Only administrators can browse database tables") }
     let supported = |s: &str| !s.is_empty() && s.len() <= 63 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
     if !supported(name) { bail!("Use a table with a lowercase name containing letters, digits and underscores") }

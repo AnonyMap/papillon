@@ -11,3 +11,5 @@ serde_json.workspace = true
 fancy-regex = { version = "0.21", default-features = false, features = ["std", "unicode"] }
 chrono-tz = "0.10"
 serde_json_path = { version = "0.7", default-features = false }
+base64 = "0.22"
+sha2 = "0.10"
