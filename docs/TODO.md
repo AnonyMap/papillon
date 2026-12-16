@@ -16,7 +16,6 @@ Order within a section is roughly by value.
 - [ ] Database scripts, plug-ins and admin console settings in deployments
 - [ ] Comparing two environments, and deploying straight from one to another
 - [ ] Run on a production Kubernetes cluster with a real ingress (tested on a local kind cluster so far), then a Helm chart or operator
-- [ ] Documents in object storage instead of the database
 - [ ] Load testing. Nobody has measured how many people a node can serve
 - [ ] Tracing
 

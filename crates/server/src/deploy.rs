@@ -88,7 +88,7 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
             let dir = format!("content/{}/", o.uuid);
             if let Some((path, bytes)) = p.files.iter().find(|(k, _)| k.starts_with(&dir)) {
                 let ext = path.rsplit_once('.').map_or("", |x| x.1);
-                same = c.query_opt("select 1 from pp_document where id=$1 and ext=$2 and bytes=$3", &[&o.uuid, &ext, bytes])?.is_some();
+                same = crate::documents::matches(c, &o.uuid, ext, bytes)?;
             }
         }
         if same && !settings && !ic.force_update() { skipped += 1; log.push(format!("SKIPPED  {:<16} {}: no changes", o.kind, o.name)); continue }
@@ -136,7 +136,7 @@ fn import_one(app: &App, c: &mut Conn, o: &Object, ic: &icf::Icf, p: &Package, u
         let dir = format!("content/{}/", o.uuid);
         if let Some((path, b)) = p.files.iter().find(|(k, _)| k.starts_with(&dir)) {
             let ext = path.rsplit_once('.').map_or("", |x| x.1);
-            crate::documents::import(c, &o, ext, b, user)?;
+            crate::documents::import(&app.cfg, c, &o, ext, b, user)?;
         } else { notes.push("its file isn't in the package".into()) }
     }
     store::save(&mut **c, &o, user, None)?;
@@ -169,7 +169,7 @@ fn tables(_app: &App, c: &mut Conn, p: &Package, log: &mut Vec<String>, user: &s
 
 pub struct Export { pub zip: Vec<u8>, pub icf: String, pub count: usize }
 /// Packs applications (with their members) or single objects.
-pub fn export(c: &mut Conn, reg: &Registry, ids: &[String], visible: impl Fn(&store::Obj) -> bool) -> Result<Export> {
+pub fn export(cfg: &crate::config::Config, c: &mut Conn, reg: &Registry, ids: &[String], visible: impl Fn(&store::Obj) -> bool) -> Result<Export> {
     let mut want: Vec<String> = vec![];
     for i in ids {
         let o = reg.get(i).with_context(|| format!("There is no object with UUID {i}"))?;
@@ -190,7 +190,7 @@ pub fn export(c: &mut Conn, reg: &Registry, ids: &[String], visible: impl Fn(&st
             let had: BTreeSet<&str> = o.data["objects"].as_array().into_iter().flatten().filter_map(|v| v["uuid"].as_str()).collect();
             if m.len() != had.len() || m.iter().any(|(_, u)| !had.contains(u.as_str())) { x.xml = papillon_package::new::set_members(&x, &m)? }
         }
-        if o.kind == "document" { if let Some(r) = c.query_opt("select ext,bytes from pp_document where id=$1", &[u])? { files.insert(format!("content/{u}/file.{}", r.get::<_, String>(0)), r.get::<_, Vec<u8>>(1)); } }
+        if o.kind == "document" { if let Some(r) = c.query_opt("select ext,bytes,object_key,size from pp_document where id=$1", &[u])? { files.insert(format!("content/{u}/file.{}", r.get::<_, String>(0)), crate::documents::read(cfg, &r, 1)?); } }
         objs.push(x);
     }
     if objs.is_empty() { bail!("There is nothing to export") }
@@ -251,7 +251,7 @@ pub fn begin_export(app: &'static App, ids: Vec<String>, name: &str, by: &str) -
     app.pool.get()?.execute("insert into pp_deployment(id,kind,name,status,by) values ($1,'export',$2,'IN_PROGRESS',$3)", &[&id, &name, &by])?;
     let (i, by, name) = (id.clone(), by.to_string(), name.to_string());
     crate::db::background(move || {
-        let r = (|| -> Result<Export> { let mut c = app.pool.get()?; let reg = app.store.fresh(&mut c)?; let e = export(&mut c, &reg, &ids, |_| true)?; c.execute("update pp_deployment set artifact=$2, icf=$3 where id=$1", &[&i, &e.zip, &e.icf])?; Ok(e) })();
+        let r = (|| -> Result<Export> { let mut c = app.pool.get()?; let reg = app.store.fresh(&mut c)?; let e = export(&app.cfg, &mut c, &reg, &ids, |_| true)?; c.execute("update pp_deployment set artifact=$2, icf=$3 where id=$1", &[&i, &e.zip, &e.icf])?; Ok(e) })();
         let (st, sum, log) = match r { Ok(e) => ("COMPLETED", json!({ "objects": { "total": e.count, "exported": e.count, "failed": 0 } }), format!("EXPORTED {} objects\nNOTE     Papillon writes the package format it learned from real exports, but this has not been tried against a live Appian environment. Inspect the package there before importing it.", e.count)), Err(e) => ("FAILED", json!({}), format!("ERROR    {e:#}")) };
         finish(&app.pool, &i, st, &sum, &log);
         app.log.deployment(&i, &name, st, &by);

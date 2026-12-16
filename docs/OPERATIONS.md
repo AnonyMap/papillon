@@ -200,6 +200,17 @@ Appian plug-ins can't be installed. When an application uses one, **Admin consol
 
 Back up, then replace the binary one node at a time. The first new node updates the database tables. Going back to an older version after that means restoring the backup.
 
+## Document storage
+
+PostgreSQL holds metadata, permissions and version history. It also holds the files by default. To move them to a private, path-style S3 bucket, upgrade every node first and pause writes.
+
+1. Set `s3.endpoint` (HTTPS), `s3.bucket` and `s3.region` (default `us-east-1`). Supply `s3.access-key` and `s3.secret-key` in passwords.properties or through `PAPILLON_S3_ACCESS_KEY_FILE` and `PAPILLON_S3_SECRET_KEY_FILE`. Grant read and write to `documents/`.
+2. Set `documents.storage=s3` on every node and restart. Existing database files remain readable.
+3. Run `papillon migrate-documents` once. It verifies each upload before removing the database bytes, including earlier versions. Retry after interruptions.
+4. To return to PostgreSQL, change storage to `database`, keep the credentials, restart and run `papillon migrate-documents --to-database`.
+
+**Back up the bucket separately.** The tar archive contains database references. Keep the same bucket or restore its contents before starting a restored environment. Files use SHA-256 keys and may be shared between versions. Deletion and failed transactions can leave unreferenced objects. Papillon never removes bucket objects automatically.
+
 ## Back up and restore
 
 ```

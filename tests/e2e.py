@@ -1686,6 +1686,10 @@ def main():
     assert c == 200, screen
     eq("a new screen lasts two hours", sql_one(f"select round(extract(epoch from expires-now())/60) from pp_ui where id='{screen['screen']}'"), "120")
 
+    section("S3 documents")
+    import storage
+    storage.exercise(a, Client(a, key=dk), sql_one, eq, check)
+
     section("Stopping, backup and restore")
     b.cli("configure", "--unattended", "--set", "server.drain-seconds=4"); b.cli("restart")
     p = sp.Popen([BIN, "stop"], env=b.env, stdout=sp.DEVNULL); r = until(lambda: Client(b).raw("GET", "/health/ready")[0] == 503, 4); check("a stopping node first tells the load balancer", r); eq("and still answers requests", ana("GET", "/suite/api/home", node=b)[0], 200); p.wait(30)

@@ -30,7 +30,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 let (id, path, xml) = papillon_package::new::object(&papillon_package::new::Spec { kind: "document", name: &name, description: &f("description"), parent: &folder, expression: "", ty: "", values: &[], params: &[], url: ext, method: "" })?;
                 store::save_xml(&mut **h.c.borrow_mut(), &path, &xml, &u.username, None)?;
                 let mut c = h.c.borrow_mut();
-                c.execute("insert into pp_document(id,name,ext,size,folder,bytes,created_by) values ($1,$2,$3,$4,$5,$6,$7)", &[&id, &name, &ext, &(p.bytes.len() as i64), &folder, &p.bytes.to_vec(), &u.username])?;
+                crate::documents::insert(&app.cfg, &mut c, &id, &name, ext, Some(&folder), &p.bytes, &u.username)?;
                 c.execute("insert into pp_member values ($1,$2)", &[&a, &id])?;
                 store::audit(&mut **c, &u.username, "create", &id, "")?; Ok(id)
             })? }))

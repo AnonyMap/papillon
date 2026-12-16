@@ -37,6 +37,10 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("password.min-length", "10", "Shortest password that Papillon accepts. At least 8"),
     ("log.dir", "logs", "Log folder, relative to PAPILLON_HOME"),
     ("log.stdout", "true", "Also write the server log to standard output"),
+    ("documents.storage", "database", "Where new document bytes go: database or s3"),
+    ("s3.endpoint", "", "S3 endpoint, e.g. https://s3.us-east-1.amazonaws.com"),
+    ("s3.bucket", "", "Private document bucket"),
+    ("s3.region", "us-east-1", "S3 signing region"),
     ("upload.max-mb", "75", "Largest upload"),
     ("export.max-rows", "100000", "Most rows a record list exports to a spreadsheet"),
     ("records.allow-unenforced-row-security", "false", "Papillon can't apply imported record-level security rules yet, so those records are hidden from everyone but administrators. true shows them to everyone who can see the record type"),
@@ -58,7 +62,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("sso.oidc.managed-groups", "", "Papillon groups, by name and separated by commas, kept in step with the groups claim"),
     ("sso.oidc.auth-group", "", "A Papillon group, by name, whose members can only sign in this way"),
 ];
-pub const SECRETS: &[(&str, &str)] = &[("db.password", "Database password"), ("sso.oidc.client-secret", "OpenID Connect client secret. Empty for a public client"), ("smtp.password", "Mail server password"), ("secret.key", "Encrypts stored credentials. Must be the same on every node. Back it up")];
+pub const SECRETS: &[(&str, &str)] = &[("s3.access-key", "S3 access key"), ("s3.secret-key", "S3 secret key"), ("db.password", "Database password"), ("sso.oidc.client-secret", "OpenID Connect client secret. Empty for a public client"), ("smtp.password", "Mail server password"), ("secret.key", "Encrypts stored credentials. Must be the same on every node. Back it up")];
 
 #[derive(Clone, Debug)]
 pub struct Config { pub home: PathBuf, map: BTreeMap<String, String>, sources: BTreeMap<String, &'static str>, pub topology: Topology }
@@ -152,6 +156,9 @@ impl Config {
         let topology = if tp.exists() { Topology::parse(&std::fs::read_to_string(&tp)?).with_context(|| format!("{} has a mistake", tp.display()))? } else { Topology::default() };
         let c = Config { home: home.into(), map, sources, topology };
         for k in ["server.port", "db.port", "smtp.port"] { c.get(k).parse::<u16>().with_context(|| format!("{k} must be a port number"))?; }
+        if !matches!(c.get("documents.storage"), "database" | "s3") { bail!("documents.storage must be database or s3") }
+        #[cfg(not(target_arch = "wasm32"))]
+        if c.get("documents.storage") == "s3" { crate::s3::Store::new(&c)?; }
         if !matches!(c.get("db.tls"), "off" | "require" | "verify") { bail!("db.tls must be off, require or verify") }
         if c.get("db.tls") == "verify" && c.get("db.ca-file").is_empty() { bail!("db.tls=verify needs db.ca-file") }
         if c.int("db.pool") < 4 { bail!("db.pool must be at least 4") }

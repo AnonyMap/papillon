@@ -23,6 +23,8 @@ enum Cmd {
     Doctor,
     /// Create or update database tables, then exit
     Migrate,
+    /// Move current and archived document bytes to S3, or back to PostgreSQL
+    MigrateDocuments { #[arg(long)] to_database: bool },
     /// Run in the foreground
     Serve,
     /// Run in the background
@@ -79,6 +81,7 @@ pub fn run() -> Result<()> {
         Cmd::Settings => settings(),
         Cmd::Doctor => doctor(),
         Cmd::Migrate => { let c = Config::load()?; let p = db::pool(&c)?; db::migrate(&p)?; crate::store::seed(&p)?; println!("The database is up to date (schema {})", db::SCHEMA_VERSION); Ok(()) }
+        Cmd::MigrateDocuments { to_database } => crate::s3::migrate(&Config::load()?, to_database),
         Cmd::Serve => crate::serve(),
         Cmd::Start => start(),
         Cmd::Stop => stop(),

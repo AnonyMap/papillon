@@ -238,7 +238,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
                 let full = full.rsplit(['/', '\\']).next().unwrap_or("file").to_string();
                 let (n, e) = full.rsplit_once('.').unwrap_or((&full, ""));
                 let id = uuid::Uuid::new_v4().to_string();
-                app.pool.get()?.execute("insert into pp_document(id,name,ext,size,bytes,created_by) values ($1,$2,$3,$4,$5,$6)", &[&id, &n, &e, &(p.bytes.len() as i64), &p.bytes.to_vec(), &u.username])?;
+                crate::documents::insert(&app.cfg, &mut app.pool.get()?, &id, n, e, None, &p.bytes, &u.username)?;
                 ids.push(json!({ "id": id, "name": full }));
             }
             Ok(Resp::json(json!(ids)))
@@ -247,9 +247,9 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         ("GET", ["documents", id, "versions", n]) => tx(app, &u, |h| crate::documents::versions(h, id, r, Some(n))),
         ("GET", ["documents", id]) => tx(app, &u, |h| {
             if !can_download(h, id)? { return deny(403, "You don't have permission to open this document") }
-            let Some(x) = h.c.borrow_mut().query_opt("select name,ext,bytes from pp_document where id=$1", &[id])? else { return deny(404, "This document doesn't exist") };
+            let Some(x) = h.c.borrow_mut().query_opt("select name,ext,bytes,object_key,size from pp_document where id=$1", &[id])? else { return deny(404, "This document doesn't exist") };
             let e: String = x.get(1);
-            let bytes: Vec<u8> = x.get(2);
+            let bytes = crate::documents::read(&app.cfg, &x, 2)?;
             // Only the viewer opts into inline PDF or plain text. Regular downloads stay attachments.
             if r.q("preview").as_deref() == Some("1") {
                 if e.eq_ignore_ascii_case("pdf") && bytes.starts_with(b"%PDF-") { return Ok(Resp::bytes("application/pdf", bytes)) }
@@ -452,7 +452,7 @@ fn web_api(app: &App, r: &Req, path: &str) -> Result<Resp> {
         let f = |k: &str| v.field(k).cloned().unwrap_or(Value::Null);
         let mut res = match f("body") {
             Value::Obj(o) if o.kind == "document" && !can_download(h, &o.id)? => return deny(404, "Document not found"),
-            Value::Obj(o) if o.kind == "document" => { let Some(d) = h.c.borrow_mut().query_opt("select name,ext,bytes from pp_document where id=$1", &[&o.id])? else { return deny(404, "Document not found") }; Resp::bytes("application/octet-stream", d.get(2)).file(&format!("{}.{}", d.get::<_, String>(0), d.get::<_, String>(1))) }
+            Value::Obj(o) if o.kind == "document" => { let Some(d) = h.c.borrow_mut().query_opt("select name,ext,bytes,object_key,size from pp_document where id=$1", &[&o.id])? else { return deny(404, "Document not found") }; Resp::bytes("application/octet-stream", crate::documents::read(&h.app.cfg, &d, 2)?).file(&format!("{}.{}", d.get::<_, String>(0), d.get::<_, String>(1))) }
             b => Resp { code: 200, headers: vec![], body: b.to_text().into_bytes() },
         };
         res.code = f("statusCode").int().unwrap_or(200).clamp(200, 599) as u16;

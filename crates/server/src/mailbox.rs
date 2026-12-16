@@ -179,8 +179,7 @@ fn deliver(app: &App, row: &postgres::Row, validity: i64, uid: i64, raw: &[u8]) 
         let file = if file.trim().is_empty() { "attachment".to_string() } else { file };
         let (name, ext) = file.rsplit_once('.').unwrap_or((&file, ""));
         let bytes = part.contents();
-        h.c.borrow_mut().execute("insert into pp_document(id,name,ext,size,bytes,created_by) values ($1,$2,$3,$4,$5,$6)",
-            &[&id,&name,&ext,&(bytes.len() as i64),&bytes,&h.user.username])?;
+        crate::documents::insert(&h.app.cfg, &mut h.c.borrow_mut(), &id, name, ext, None, bytes, &h.user.username)?;
         docs.push(Value::obj("document", id));
     }
     let sender = mail.from().and_then(|a| a.first()).and_then(|a| a.address()).unwrap_or_default();

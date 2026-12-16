@@ -73,7 +73,7 @@ pub fn level_of(h: &PHost, o: &Obj) -> Level {
 }
 pub fn export(h: &PHost, ids: &[String]) -> Result<deploy::Export> {
     // Data types always have Viewer. Don't borrow the connection again to check edit rights.
-    deploy::export(&mut h.c.borrow_mut(), &h.reg, ids, |o| o.kind == "datatype" || level_of(h, o) >= Level::Viewer)
+    deploy::export(&h.app.cfg, &mut h.c.borrow_mut(), &h.reg, ids, |o| o.kind == "datatype" || level_of(h, o) >= Level::Viewer)
 }
 pub fn card(o: &Obj) -> J { json!({ "uuid": o.uuid, "kind": o.kind, "name": o.name, "description": o.description, "parent": o.parent, "version": o.version }) }
 
