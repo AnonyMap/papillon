@@ -5,14 +5,17 @@ const POS = ['ABOVE', 'ADJACENT', 'COLLAPSED', 'JUSTIFIED'], PAD = ['NONE', 'EVE
 const BTN = 'a!buttonWidget(label: "Button", style: "OUTLINE")', STEP = 'a!wizardStep(label: "Step", contents: {})', SERIES = 'a!chartSeries(label: "Series", data: {3, 5, 2})', COL = 'a!gridColumn(label: "Column", value: null)';
 const DISP = { label: T, instructions: T, labelPosition: POS, helpTooltip: T }, IN = { ...DISP, value: E, saveInto: E, required: B, requiredMessage: T, readOnly: B, disabled: B, validations: E }, CHO = { choiceLabels: E, choiceValues: E }, CHART = { ...DISP, data: E, config: E, categories: E, series: list('chartSeries', SERIES), xAxisTitle: T, yAxisTitle: T, showLegend: B, showDataLabels: B, height: ['SHORT', 'MEDIUM', 'TALL'] };
 const VERTICAL = ['TOP', 'MIDDLE', 'BOTTOM'], OVERLAY = { style: ['DARK', 'SEMI_DARK', 'NONE', 'SEMI_LIGHT', 'LIGHT'], padding: PAD };
+const SIDEBAR = { title: T, secondaryText: T, titleColor: C, secondaryTextColor: C, backgroundColor: C, image: E, imageSize: ['SMALL', 'MEDIUM', 'LARGE'], width: ['NARROW_PLUS', 'MEDIUM', 'MEDIUM_PLUS'], additionalContents: E };
 export const PARAMS = {
+  sidebarTemplate: SIDEBAR, headerTemplateSidebar: SIDEBAR, headerTemplateSimple: { title: T, secondaryText: T },
+  richTextNumberedList: { items: E }, richTextBulletedList: { items: E }, richTextListItem: { text: E, nestedList: E },
   headerContentLayout: { backgroundColor: C, contentsPadding: PAD, contentsWidth: ['FULL', 'EXTRA_NARROW', 'NARROW', 'MEDIUM', 'WIDE', 'EXTRA_WIDE'], header: E, footer: E, isHeaderFixed: B },
   headerTemplateImage: { title: T, secondaryText: T, titleColor: C, secondaryTextColor: C, backgroundColor: C, image: E, imageSize: ['SMALL', 'MEDIUM', 'LARGE'] },
   webContentField: { ...DISP, source: T, showBorder: B, height: ['SHORT', 'MEDIUM', 'TALL'], altText: T, disabled: B },
   newsEntryLink: { label: T, entry: E },
   headerTemplateFull: { title: T, secondaryText: T, titleColor: C, secondaryTextColor: C, backgroundColor: C, stampIcon: I, stampColor: C },
   formLayout: { titleBar: E, label: T, instructions: T, validations: E, buttons: E, skipAutoFocus: B },
-  wizardLayout: { titleBar: E, steps: list('wizardStep', STEP), style: ['DOT_VERTICAL', 'DOT_HORIZONTAL', 'CHEVRON_HORIZONTAL', 'MINIMAL'], showButtonDivider: B }, wizardStep: { label: T, disableNextButton: B },
+  wizardLayout: { titleBar: E, steps: list('wizardStep', STEP), style: ['DOT_VERTICAL', 'DOT_HORIZONTAL', 'CHEVRON_VERTICAL', 'CHEVRON_HORIZONTAL', 'LINE_VERTICAL', 'LINE_HORIZONTAL', 'MINIMAL'], showButtonDivider: B }, wizardStep: { label: T, disableNextButton: B },
   sectionLayout: { label: T, labelIcon: I, labelSize: SIZE, labelColor: C, isCollapsible: B, isInitiallyCollapsed: B, divider: ['NONE', 'ABOVE', 'BELOW'], marginBelow: MARGIN },
   columnsLayout: { stackWhen: E, columns: list('columnLayout', 'a!columnLayout(contents: {})'), alignVertical: ['TOP', 'MIDDLE', 'BOTTOM'], spacing: ['STANDARD', 'NONE', 'DENSE', 'SPARSE'], showDividers: B, marginBelow: MARGIN }, columnLayout: { width: WIDTH },
   cardLayout: { link: E, style: C, height: ['AUTO', 'EXTRA_SHORT', 'SHORT', 'MEDIUM', 'TALL', 'EXTRA_TALL'], padding: PAD, shape: SHAPE, showBorder: B, showShadow: B, decorativeBarPosition: ['NONE', 'TOP', 'BOTTOM', 'START', 'END'], decorativeBarColor: C, marginBelow: MARGIN },

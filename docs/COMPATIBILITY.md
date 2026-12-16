@@ -217,7 +217,14 @@ widths. By default columns stack at page widths up to 480 pixels and
 side-by-side items stay in a row. Pick the page widths for either layout
 under Stack when, or set `stackWhen` to a list of width names or `"NEVER"`.
 A header content layout spans its page, with separate body width and padding.
-Forms and wizards accept `a!headerTemplateFull` as their title bar. Named sizes, padding, shapes and colours
+Forms and wizards accept `a!headerTemplateFull`, `a!headerTemplateImage`,
+`a!headerTemplateSimple` and `a!sidebarTemplate` (also `a!headerTemplateSidebar`).
+The sidebar moves above the form at 768 pixels or less. Its image hides
+while `additionalContents` and vertical wizard steps remain available.
+Vertical wizard styles (the default with a sidebar) place the steps
+before any additional content. Papillon uses the same step markers for
+dot, line and chevron styles.
+Named sizes, padding, shapes and colours
 use Papillon's own measurements and palette. An explicit margin below
 replaces the usual gap before the next component.
 

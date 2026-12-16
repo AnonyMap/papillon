@@ -365,7 +365,8 @@ function wizard(v, cx) {
     if (stop) { cx.errors = Object.assign(cx.errors || {}, need); cx.redraw(); requestAnimationFrame(() => document.querySelector('[aria-invalid]')?.focus?.()); return; }
     to(cur + 1)();
   };
-  return h('div', { class: 'form' }, titleBar(v, cx), h('ol', { class: 'steps' }, st.map((s, i) => h('li', { class: i < cur ? 'done' : '', 'aria-current': i === cur ? 'step' : null }, text(s.label)))), kids(st[cur]?.contents, cx), h('div', { class: 'buttons' }, h('div', {}, cur > 0 && h('button', { type: 'button', class: 'btn', onclick: to(cur - 1) }, 'Back'), kids(v.secondaryButtons, cx)), h('div', {}, cur < st.length - 1 ? h('button', { type: 'button', class: 'btn primary', onclick: next }, 'Next') : kids(v.primaryButtons, cx))));
+  const steps = v.style !== 'MINIMAL' && h('ol', { class: 'steps' }, st.map((s, i) => h('li', { class: i < cur ? 'done' : '', 'aria-current': i === cur ? 'step' : null }, text(s.label))));
+  return form(v, cx, steps, kids(st[cur]?.contents, cx), h('div', { class: 'buttons' }, h('div', {}, cur > 0 && h('button', { type: 'button', class: 'btn', onclick: to(cur - 1) }, 'Back'), kids(v.secondaryButtons, cx)), h('div', {}, cur < st.length - 1 ? h('button', { type: 'button', class: 'btn primary', disabled: st[cur]?.disableNextButton, onclick: next }, 'Next') : kids(v.primaryButtons, cx))));
 }
 const WIDTH = { AUTO: null, EXTRA_NARROW: 1, NARROW: 2, NARROW_PLUS: 2.5, MEDIUM: 3, MEDIUM_PLUS: 4, WIDE: 5, WIDE_PLUS: 6, MINIMIZE: 0 };
 const progress = (v, cx) => { const p = Math.max(0, Math.min(100, +plain(v.percentage) || 0)); return wrap(v, cx, h('div', { class: 'bar' }, h('div', { role: 'progressbar', 'aria-valuenow': p, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': text(v.label) || 'Progress' }, h('i', { style: { width: p + '%', background: color(v.color) } })), v.showPercentage !== false && h('span', {}, Math.round(p) + '%'))); };
@@ -533,13 +534,27 @@ function fullHeader(v, cx) {
     h('div', {}, h('h1', { style: { color: color(v.titleColor) } }, text(v.title)),
       v.secondaryText && h('p', { style: { color: color(v.secondaryTextColor) } }, text(v.secondaryText))));
 }
-function titleBar(v, cx) {
-  return v.titleBar ? render(v.titleBar, cx) : v.label && h('h1', {}, text(v.label));
+function sidebar(v, cx) {
+  return h('div', { class: 'sidebar-header pad', style: surface(v.backgroundColor || 'STANDARD') },
+    v.image && h('div', { class: 'sidebar-image' }, picture(v.image, cx, { size: v.imageSize || 'SMALL' })),
+    h('h1', { style: { color: color(v.titleColor) } }, text(v.title)),
+    v.secondaryText && h('p', { style: { color: color(v.secondaryTextColor) } }, text(v.secondaryText)),
+    v.additionalContents && h('div', { class: 'sidebar-extra pad' }, kids(v.additionalContents, cx)));
+}
+function form(v, cx, steps, ...body) {
+  const bar = v.titleBar ? render(v.titleBar, cx) : v.label && h('h1', {}, text(v.label));
+  if (!bar?.classList?.contains('sidebar-header')) return h('div', { class: 'form' }, bar, steps, body);
+  const vertical = steps && ['DOT_VERTICAL', 'CHEVRON_VERTICAL', 'LINE_VERTICAL'].includes(v.style || 'DOT_VERTICAL');
+  if (vertical) bar.insertBefore(steps, bar.querySelector(':scope > .sidebar-extra'));
+  const width = { NARROW_PLUS: '200px', MEDIUM_PLUS: '300px' }[v.titleBar.width] || '240px';
+  return h('div', { class: 'sidebar-form', style: { '--sidebar-width': width } }, bar,
+    h('div', { class: 'form' }, !vertical && steps, body));
 }
 
 const C = {
   scatterChartField: scatter, orgChartField: hierarchy, hierarchyBrowserFieldTree: hierarchy, hierarchyBrowserFieldColumns: hierarchy,
-  formLayout: (v, cx) => h('div', { class: 'form' }, titleBar(v, cx), v.instructions && h('p', { class: 'help' }, text(v.instructions)), kids(v.contents, cx), list(v.validations).map(x => h('p', { class: 'error' }, text(x?.message ?? x))), render(v.buttons, cx)),
+  sidebarTemplate: sidebar, headerTemplateSidebar: sidebar,
+  formLayout: (v, cx) => form(v, cx, null, v.instructions && h('p', { class: 'help' }, text(v.instructions)), kids(v.contents, cx), list(v.validations).map(x => h('p', { class: 'error' }, text(x?.message ?? x))), render(v.buttons, cx)),
   headerContentLayout: headerPage, headerTemplateFull: fullHeader, headerTemplateImage: fullHeader, webContentField: webContent,
   headerTemplateSimple: v => h('div', { class: 'hero' }, h('h1', {}, text(v.title)), v.secondaryText && h('p', {}, text(v.secondaryText))),
   billboardLayout: billboard, fullOverlay: overlay, barOverlay: overlay, columnOverlay: overlay,
@@ -575,6 +590,7 @@ const C = {
   imageField: images, documentViewerField: viewer, webVideo: v => video(v),
   videoField: (v, cx) => wrap(v, cx, h('div', { class: 'imgs', style: { justifyContent: align(v.align) } }, visibleItems(v.videos || v.video).map(x => video(x, v.size)))),
   richTextIcon: (v, cx) => rich(v, cx)[0],
+  richTextNumberedList: (v, cx) => rich(v, cx)[0],
   richTextImage: (v, cx) => rich(v, cx)[0], documentImage: picture, webImage: picture, userImage: picture,
   eventHistoryList: historyList, eventHistoryListField: historyList,
   timeDisplayField: (v, cx) => readonly(v, cx, text(v.value)), gridField: grid, gridLayout, recordActionField: actions, recordActionItem: (a, cx) => actions({ actions: [a] }, cx),

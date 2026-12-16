@@ -502,6 +502,28 @@ def layout(g, url):
     ui = preview(g, 'a!formLayout(titleBar:a!headerTemplateFull(title:"New", secondaryText:"Details", stampIcon:"home"))')
     expect(ui.locator(".full-header")).to_contain_text("Details")
     assert w(ui.locator(".full-header")) == w(ui)
+    ui = preview(g, """a!wizardLayout(style: "DOT_VERTICAL", titleBar: a!sidebarTemplate(
+      "Register", "Two steps", backgroundColor: "#123456", width: "MEDIUM_PLUS",
+      image: a!webImage(source: "/suite/static/logo.svg", altText: "Badge"),
+      additionalContents: a!richTextNumberedList({a!richTextListItem("Read the terms")})),
+      steps: {a!wizardStep(label: "One", contents: a!headingField(text: "Begin")),
+              a!wizardStep(label: "Two", contents: a!headingField(text: "Finish"))})""")
+    bar = ui.locator(".sidebar-header")
+    body = ui.locator(".form")
+    ui.evaluate("e => e.style.width = '960px'")
+    assert w(bar) == 300 and body.bounding_box()["x"] > bar.bounding_box()["x"]
+    expect(bar.get_by_alt_text("Badge")).to_be_visible()
+    expect(bar.locator("[aria-current]")).to_have_text("One")
+    expect(bar.locator(".steps + .sidebar-extra")).to_contain_text("Read the terms")
+    ui.evaluate("e => e.style.width = '350px'")
+    expect(bar.get_by_alt_text("Badge")).to_be_hidden()
+    expect(bar.get_by_text("Read the terms")).to_be_visible()
+    assert body.bounding_box()["y"] > bar.bounding_box()["y"] and w(bar) == w(ui)
+    ui.get_by_role("button", name="Next").click()
+    expect(bar.locator("[aria-current]")).to_have_text("Two")
+    expect(body).to_contain_text("Finish")
+    ui.get_by_role("button", name="Back").click()
+    expect(body).to_contain_text("Begin")
     # Use a real uploaded document as well as a URL.
     doc = g.evaluate("""async () => {
         const {api} = await import('/suite/static/core.js');
@@ -568,9 +590,10 @@ def portal(g, url):
     # The settings dialog opts individual inputs in. The other input stays private.
     detail = create("interface", name=tag + "_Detail")
     params = [dict(name="q", type="Text"), dict(name="privateField", type="Text"), dict(name="count", type="Integer")]
-    expr = '''{a!textField(label: "Search", value: ri!q, saveInto: ri!q),
+    expr = '''a!formLayout(titleBar: a!headerTemplateSidebar(title: "Search jobs"),
+      contents: {a!textField(label: "Search", value: ri!q, saveInto: ri!q),
       a!headingField(text: "Results for " & ri!q & ri!privateField),
-      a!headingField(text: "Next " & (ri!count + 1))}'''
+      a!headingField(text: "Next " & (ri!count + 1))})'''
     api(g, "PUT", "studio/objects/" + detail, dict(version=1, change=dict(expression=expr, params=params)))
     g.goto(url + "/suite/design/object/" + path.split("/")[-1])
     g.get_by_role("button", name="Add page").click()
@@ -601,6 +624,7 @@ def portal(g, url):
     try:
         link = api(g, "POST", "studio/test", dict(expression=f'a!urlForPortal(portal!{tag}_portal.pages.results, a!map(q: "C++", count: 8))'))["value"]
         visitor.goto(url + link)
+        expect(visitor.locator(".sidebar-header")).to_have_text("Search jobs")
         expect(visitor.get_by_label("Search")).to_have_value("C++")
         expect(visitor.get_by_text("Next 9")).to_be_visible()
         visitor.goto(url + "/suite/portal/" + tag + "/start")

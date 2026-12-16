@@ -37,7 +37,6 @@ Order within a section is roughly by value.
 ## Interfaces
 
 - [ ] More rich text icons, document formats beyond PDF, images and plain text, and video providers beyond direct HTTPS files, YouTube and Vimeo
-- [ ] Additional interface controls including the sidebar header template
 
 - [ ] Verify translation set XML and stored references against a populated Appian export
 - [ ] Offline use and native mobile apps
