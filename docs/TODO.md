@@ -17,6 +17,7 @@ Order within a section is roughly by value.
 - [ ] Plug-ins and admin console settings in deployments
 - [ ] Validate the [Helm deployment](KUBERNETES.md) on a production cluster with ICAM key rotation, HPA handoff, real ingress, zone loss and managed PostgreSQL failover
 - [ ] Exercise CloudNativePG failover and recovery from backup across independent storage zones.
+- [ ] Validate Istio routing, identity restrictions and Kyverno admission on a Big Bang installation.
 
 ## Data
 

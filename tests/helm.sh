@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# No cluster. First run downloads the Kubernetes and ServiceMonitor schemas.
+# No cluster. First run downloads the Kubernetes and CRD schemas.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 chart=deploy/helm/papillon
@@ -10,8 +10,8 @@ trap 'rm -rf "$work"' EXIT
 # Route the CRD directly to its schema. Trying the Kubernetes registry first
 # needs a live 404 response even when both registries' schemas are cached.
 core='yannh/kubernetes-json-schema/master/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}'
-monitor='datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}'
-schema="https://raw.githubusercontent.com/{{if or (eq .ResourceKind \"servicemonitor\") (eq .ResourceKind \"cluster\")}}$monitor{{else}}$core{{end}}.json"
+crd='datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}'
+schema="https://raw.githubusercontent.com/{{if eq .ResourceKind \"servicemonitor\" \"cluster\" \"virtualservice\" \"peerauthentication\" \"authorizationpolicy\"}}$crd{{else}}$core{{end}}.json"
 validate() {
   kubeconform -strict -summary -kubernetes-version "$version" -cache target/kubeconform \
     -schema-location "$schema" "$1"
@@ -67,7 +67,17 @@ test "$(grep -c '192.0.2.0/24' "$work/icam.yaml")" = 1
 test "$(grep -c 'nodeTaintsPolicy: Honor' "$work/prod.yaml")" = 4
 test "$(grep -c 'matchLabelKeys: .*pod-template-hash' "$work/prod.yaml")" = 4
 if helm template papillon "$chart" -f deploy/helm/environments/prod.yaml >/dev/null 2>&1; then exit 1; fi
-for invalid in typo=true web.autoscaling.typo=true database.tls=verify image.digest=oops web.autoscaling.enabled=true,web.autoscaling.maxReplicas=1; do
+helm template blue "$chart" --set istio.enabled=true,serviceMonitor.enabled=true >"$work/mesh.yaml"
+validate "$work/mesh.yaml"
+if grep -qx 'kind: Ingress' "$work/mesh.yaml"; then exit 1; fi
+grep -qx 'kind: VirtualService' "$work/mesh.yaml"
+grep -q 'mode: STRICT' "$work/mesh.yaml"
+grep -q 'cluster.local/ns/istio-system/sa/' "$work/mesh.yaml"
+test "$(grep -cx 'kind: AuthorizationPolicy' "$work/mesh.yaml")" = 2
+for pattern in 'runAsNonRoot: true' 'drop: \[ALL\]' 'cpu: "1"' startupProbe readinessProbe livenessProbe; do
+  test "$(grep -c "$pattern" "$work/mesh.yaml")" = 2
+done
+for invalid in 'extraVolumes[0].hostPath.path=/tmp' image.tag=latest typo=true web.autoscaling.typo=true database.tls=verify image.digest=oops web.autoscaling.enabled=true,web.autoscaling.maxReplicas=1; do
   if helm template papillon "$chart" --set "$invalid" >/dev/null 2>&1; then
     echo "Unexpectedly accepted $invalid" >&2
     exit 1

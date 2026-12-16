@@ -296,3 +296,36 @@ the production primary under traffic. Requests may fail during election.
 The test requires a different writer, ten consecutive successful requests,
 fresh web and worker heartbeats, a processed job and matching application
 objects. Clean up with `CLUSTER=papillon-cnpg tests/kubernetes-envs.sh delete`.
+
+## Platform One and Big Bang
+
+For an Istio sidecar namespace with the v1 networking and security CRDs,
+enable injection and probe rewriting before installation. Have the platform
+team configure TLS, forwarding headers and the public host on its Gateway.
+Layer the following over the environment values, replacing the Gateway and
+its actual workload identity with those from your installation.
+
+```yaml
+ingress:
+  host: apps.example.mil
+istio:
+  enabled: true
+  gatewayNamespace: istio-system
+  gatewayName: public
+  gatewayServiceAccount: istio-ingressgateway-service-account
+  trustDomain: cluster.local
+```
+
+The VirtualService replaces Ingress and routes only /suite and its subpaths.
+Automatic proxy trust includes this gateway. NetworkPolicy allows its
+namespace. STRICT mTLS and AuthorizationPolicy require the gateway principal
+on web and leave engine closed. With ServiceMonitor enabled, mesh clients
+in the monitoring namespace can also GET /metrics on both roles. Account for
+mesh control plane traffic in any egress allowlist. Check other ALLOW
+policies and test that direct callers cannot reach the app.
+
+The chart uses non-root pods, read-only container roots, dropped capabilities,
+CPU and memory requests and limits, and three probes. It rejects hostPath
+volumes and unpinned latest tags. Run the rendered manifests and injected
+pods through your site's Kyverno policies, including registry and signature
+requirements, before rollout.

@@ -6,7 +6,7 @@ spec:
   selector: { app.kubernetes.io/instance: {{ .Release.Name | quote }}, role: web }
   ports: [{ name: http, port: 80, targetPort: http }]
 {{- with .Values.ingress }}
-{{- if .enabled }}
+{{- if and .enabled (not $.Values.istio.enabled) }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -93,7 +93,7 @@ spec:
         - ipBlock: { cidr: {{ . | quote }} }
         {{- end }}
         - namespaceSelector:
-            matchLabels: { kubernetes.io/metadata.name: {{ $.Values.networkPolicy.ingressNamespace | quote }} }
+            matchLabels: { kubernetes.io/metadata.name: {{ ternary $.Values.istio.gatewayNamespace $.Values.networkPolicy.ingressNamespace $.Values.istio.enabled | quote }} }
         {{- end }}
         {{- if $.Values.serviceMonitor.enabled }}
         - namespaceSelector:

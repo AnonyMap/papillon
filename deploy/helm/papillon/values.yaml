@@ -26,7 +26,7 @@ web:
   replicas: 2
   resources:
     requests: { cpu: 100m, memory: 128Mi }
-    limits: { memory: 1Gi }
+    limits: { cpu: "1", memory: 1Gi }
   autoscaling:
     enabled: false
     maxReplicas: 8
@@ -35,12 +35,18 @@ engine:
   replicas: 2
   resources:
     requests: { cpu: 100m, memory: 128Mi }
-    limits: { memory: 1Gi }
+    limits: { cpu: "1", memory: 1Gi }
 spread: ScheduleAnyway
 serverURL: "" # defaults to https://<ingress.host>
 # auto: trusted when the chart's ingress is on, since only it can reach the pods. Without it,
 # every client shares the ingress's address and failed sign-ins lock everyone out
 trustedProxy: auto
+istio:
+  enabled: false # replaces Ingress, uses ingress.host
+  gatewayNamespace: istio-system
+  gatewayName: public
+  gatewayServiceAccount: istio-ingressgateway-service-account
+  trustDomain: cluster.local
 ingress:
   enabled: true
   className: ""

@@ -198,6 +198,31 @@
         false
       ]
     },
+    "istio": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "gatewayNamespace": {
+          "type": "string",
+          "minLength": 1
+        },
+        "gatewayName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "gatewayServiceAccount": {
+          "type": "string",
+          "minLength": 1
+        },
+        "trustDomain": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
     "ingress": {
       "type": "object",
       "additionalProperties": false,
