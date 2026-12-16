@@ -293,12 +293,12 @@ fn monitor(h: &PHost, app: Option<&str>) -> Result<J> {
     let pms: Vec<&Obj> = objs.iter().filter(|o| o.kind == "processModel").collect();
     let ids: Vec<&str> = pms.iter().map(|o| o.uuid.as_str()).collect();
     let name: HashMap<&str, &str> = pms.iter().map(|o| (o.uuid.as_str(), o.name.as_str())).collect();
-    let runs: Vec<J> = h.c.borrow_mut().query("select id,model,name,status,initiator,started_at,ended_at,(select count(*) from pp_task t where t.process=p.id and t.status in ('assigned','accepted')) from pp_process p where model=any($1) order by (status='paused') desc, started_at desc limit 300", &[&ids])?.iter().map(|r| {
+    let runs: Vec<J> = h.c.borrow_mut().query("select id,model,name,status,initiator,started_at,ended_at,(select count(*) from pp_task t where t.process=p.id and t.status in ('assigned','accepted')),model_version from pp_process p where model=any($1) order by (status='paused') desc, started_at desc limit 300", &[&ids])?.iter().map(|r| {
         let by: String = r.get(4);
         // Names can hold process data, so they follow the same rule as the process itself
         let mine = h.user.admin() || by.eq_ignore_ascii_case(&h.user.username);
         let model: String = r.get(1);
-        json!({ "id": r.get::<_, i64>(0), "model": model, "modelName": name.get(model.as_str()), "name": if mine { json!(r.get::<_, String>(2)) } else { J::Null }, "status": r.get::<_, String>(3), "by": by, "startedAt": r.get::<_, Time>(5), "endedAt": r.get::<_, Option<Time>>(6), "tasks": r.get::<_, i64>(7), "open": mine })
+        json!({ "id": r.get::<_, i64>(0), "model": model, "modelName": name.get(model.as_str()), "name": if mine { json!(r.get::<_, String>(2)) } else { J::Null }, "status": r.get::<_, String>(3), "by": by, "startedAt": r.get::<_, Time>(5), "endedAt": r.get::<_, Option<Time>>(6), "tasks": r.get::<_, i64>(7), "open": mine, "version": r.get::<_, i32>(8), "latest": h.reg.get(&model).map(|o| o.version) })
     }).collect();
     let models: Vec<J> = pms.iter().map(|o| { let mut j = card(o); j["runs"] = m.get(&o.uuid).cloned().unwrap_or(json!({ "active": 0, "paused": 0, "completed": 0, "cancelled": 0 })); j }).collect();
     let mut recs = vec![];

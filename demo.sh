@@ -34,6 +34,10 @@ if ! $E exec $N-a papillon user list | grep -q '^ana'; then
   person ana --first-name Ana --last-name Moreau --email ana@example.com --group "EQ Users"
   person ben --first-name Ben --last-name Okafor --email ben@example.com --group "EQ Approvers" --group "EQ Users"
   person dee --first-name Dee --last-name Larsen --email dee@example.com --role designer
+  person rita --first-name Rita --last-name Gomez --email rita@example.com --group "CM Requesters" --group "CM Everyone"
+  person nate --first-name Nate --last-name Osei --email nate@example.com --group "CM North Team" --group "CM Everyone"
+  person wendy --first-name Wendy --last-name Shah --email wendy@example.com --group "CM Maintenance" --group "CM Everyone"
+  person maria --first-name Maria --last-name Costa --email maria@example.com --group "CM Facilities" --group "CM Everyone"
   $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/equipment-requests.sql
   $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/case-management.sql
 fi
@@ -60,7 +64,10 @@ Papillon is running at http://localhost:$PORT
   dee          $PW     Designer, as a designer
   admin        $PW     everything, with the admin console
 
-Case Management (admin): http://localhost:$PORT/suite/sites/cases
+Case Management (docs/CASES.md walks through it):
+  rita         requester: opens cases and follows them   http://localhost:$PORT/suite/sites/requests
+  nate, wendy  case workers on the North and Maintenance teams   http://localhost:$PORT/suite/sites/cases
+  maria        case manager for Buildings: types, fields, task blocks, routing   http://localhost:$PORT/suite/sites/case-setup
 T
 if $E exec $N-a papillon user list | grep -q '^carla'; then cat <<T
 Building Compliance: http://localhost:$PORT/suite/sites/compliance (docs/COMPLIANCE.md walks through it)

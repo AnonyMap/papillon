@@ -78,6 +78,15 @@ export function dialog(title, body, buttons = [], cls = '') {
   document.body.append(d); d.showModal();
   return { close, el: d };
 }
+export function upgradeButton(p, reload) {
+  if (!['active', 'paused'].includes(p.status) || !(p.latest > p.version)) return null;
+  return btn('Upgrade', async () => {
+    if (!await confirmBox('Upgrade process ' + p.id + '?', 'Move from version ' + p.version + ' to ' + p.latest + '. Existing tasks stay assigned. Anyone with a task open will need to reopen it.', 'Upgrade process')) return;
+    await api('POST', 'admin/processes/' + p.id + '/upgrade?version=' + p.latest);
+    reload();
+  }, 'small');
+}
+
 export const confirmBox = (title, text, label = 'Continue') => new Promise(ok => { const d = dialog(title, h('p', {}, text), [['Cancel', () => ok(false)], [label, () => ok(true), 'danger']]); d.el.addEventListener('close', () => ok(false)); });
 
 /**
@@ -126,6 +135,11 @@ export function table(heads, rows, empty = 'Nothing here yet.') {
 
 // Line icons drawn for Papillon, 24 x 24
 const I = {
+  'check-circle': 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M8 12l3 3 5-6',
+  'times-circle': 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M9 9l6 6M9 15l6-6',
+  'thumbs-up': 'M4 10h4v10H4zM8 10l5-7q3 0 1 6h5q2 0 1 4l-2 7H8',
+  'file-pdf-o': 'M5 3h10l4 4v14H5zM14 3v5h5M8 17q6-12 4-6t4 5q-6-3-8 1',
+  'map-marker': 'M12 22Q4 13 5 9a7 7 0 1114 0q0 5-7 13M15 9a3 3 0 11-6 0 3 3 0 016 0',
   save: 'M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6',
   'plus-circle': 'M12 4a8 8 0 100 16 8 8 0 000-16zM12 8v8M8 12h8',
   compass: 'M12 3a9 9 0 100 18 9 9 0 000-18zM15.500 8.500l-2 5-5 2 2-5z', shapes: 'M12 3l4 7H8zM4 14h6v6H4zM17 14a3 3 0 100 6 3 3 0 000-6z', package: 'M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8', rocket: 'M9 15c0-6 4-11 11-11 0 7-5 11-11 11zM9 15l-3-3 3-3h3M9 15l3 3 3-3v-3M6 16c-2 1-2 4-2 4s3 0 4-2', gauge: 'M4 18a9 9 0 1116 0zM12 15l4-5', grid: 'M5 5h2v2H5zM11 5h2v2h-2zM17 5h2v2h-2zM5 11h2v2H5zM11 11h2v2h-2zM17 11h2v2h-2zM5 17h2v2H5zM11 17h2v2h-2zM17 17h2v2h-2z', tree: 'M4 4h8v4H4zM12 10h8v4h-8zM12 17h8v4h-8zM7 8v11h5M7 12h5', plug: 'M9 3v5M15 3v5M6 8h12v3a6 6 0 01-12 0zM12 17v4', help: 'M12 3a9 9 0 100 18 9 9 0 000-18zM9.500 9.500a2.500 2.500 0 113.500 2.300c-.7.400-1 .9-1 1.700M12 16.500v.5', palette: 'M12 3a9 9 0 100 18c2 0 2-1.500 1.500-2.500-.6-1.500.5-2.500 2-2.500H18c2 0 3-2 3-4 0-5-4-9-9-9zM7.500 11v.5M10 7.500V8M14.500 7.500V8M17 11v.5', phone: 'M7 3h10v18H7zM11 18h2', reset: 'M5 8a8 8 0 0114 2M19 5v5h-5M19 16a8 8 0 01-14-2M5 19v-5h5', circle: 'M12 5a7 7 0 100 14 7 7 0 000-14z', book: 'M5 4h12a2 2 0 012 2v14H7a2 2 0 01-2-2zM5 18a2 2 0 012-2h12M9 8h6', swap: 'M4 9h15l-4-4M20 15H5l4 4', cursor: 'M6 4l12 7-5 2-2 5z', chevrons: 'M11 6l-6 6 6 6M18 6l-6 6 6 6', shield: 'M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6z', cloud: 'M7 18a4 4 0 010-8 6 6 0 0111-1 4.500 4.500 0 010 9z', server: 'M4 5h16v6H4zM4 13h16v6H4zM7 8h.5M7 16h.5', plan: 'M6 4h12v16H6zM9 8h6M9 12h6M9 16h3',
@@ -137,7 +151,7 @@ const I = {
   envelope: 'M3 6h18v12H3zM3 7l9 7 9-7', bell: 'M6 16V11a6 6 0 0112 0v5l2 2H4zM10 21h4', flag: 'M5 21V4h13l-3 4 3 4H5', home: 'M4 11l8-7 8 7v9h-5v-6H9v6H4z', info: 'M12 4a8 8 0 100 16 8 8 0 000-16zM12 11v5M12 8v.5', warning: 'M12 4l9 16H3zM12 10v4M12 17v.5', download: 'M12 4v11M7 10l5 5 5-5M4 20h16', upload: 'M12 16V5M7 10l5-5 5 5M4 20h16', link: 'M10 14l4-4M8 11l-2 2a3.5 3.5 0 005 5l2-2M16 13l2-2a3.5 3.5 0 00-5-5l-2 2',
   star: 'M12 4l2.4 5 5.6.7-4 3.900 1 5.600-5-2.700-5 2.700 1-5.600-4-3.900 5.600-.7z', heart: 'M12 20C4 14 3 9 6 6.500c2-1.600 5-.7 6 2 1-2.700 4-3.600 6-2 3 2.500 2 7.500-6 13.500z', refresh: 'M19 8a8 8 0 10 1 6M20 4v5h-5', play: 'M7 5l11 7-11 7z', lock: 'M6 11h12v9H6zM9 11V8a3 3 0 016 0v3', list: 'M8 6h12M8 12h12M8 18h12M4 6h.5M4 12h.5M4 18h.5', table: 'M4 5h16v14H4zM4 10h16M10 10v9', sitemap: 'M9 4h6v4H9zM3 16h6v4H3zM15 16h6v4h-6zM12 8v4M6 16v-4h12v4', bolt: 'M13 3L5 14h6l-1 7 8-11h-6z', 'bar-chart': 'M5 20V11M12 20V5M19 20v-7', comment: 'M4 5h16v11H9l-5 4z', code: 'M8 7l-5 5 5 5M16 7l5 5-5 5', 'shopping-cart': 'M3 5h3l2 10h10l2-7H7M9 20h.5M17 20h.5', truck: 'M3 7h11v9H3zM14 10h4l3 3v3h-7M7 19h.5M17 19h.5', building: 'M6 21V4h12v17M10 8h1M14 8h1M10 12h1M14 12h1M10 16h4v5',
 };
-const ALIAS = { edit: 'pencil', remove: 'times', close: 'times', gear: 'cog', 'check-circle': 'check', 'times-circle': 'times', 'exclamation-triangle': 'warning', 'exclamation-circle': 'info', 'info-circle': 'info', 'question-circle': 'info', 'user-o': 'user', 'envelope-o': 'envelope', 'file-text': 'file', 'file-o': 'file', 'calendar-o': 'calendar', 'clock-o': 'clock', 'external-link': 'external', 'long-arrow-right': 'arrow-right', 'angle-right': 'chevron-right', 'angle-down': 'chevron-down', 'trash-o': 'trash', 'star-o': 'star', comments: 'comment', 'line-chart': 'line-up', 'pie-chart': 'pie' };
+const ALIAS = { edit: 'pencil', remove: 'times', close: 'times', gear: 'cog', 'check-circle-o': 'check-circle', 'times-circle-o': 'times-circle', 'file-pdf': 'file-pdf-o', 'map-marker-alt': 'map-marker', 'exclamation-triangle': 'warning', 'exclamation-circle': 'info', 'info-circle': 'info', 'question-circle': 'info', 'user-o': 'user', 'envelope-o': 'envelope', 'file-text': 'file', 'file-o': 'file', 'calendar-o': 'calendar', 'clock-o': 'clock', 'external-link': 'external', 'long-arrow-right': 'arrow-right', 'angle-right': 'chevron-right', 'angle-down': 'chevron-down', 'trash-o': 'trash', 'star-o': 'star', comments: 'comment', 'line-chart': 'line-up', 'pie-chart': 'pie' };
 export function icon(name, label) {
   const p = I[name] || I[ALIAS[name]];
   return h('svg', { class: 'icon', viewBox: '0 0 24 24', ...(label ? { role: 'img', 'aria-label': label } : { 'aria-hidden': 'true' }) }, h('path', { d: p || 'M12 10a2 2 0 100 4 2 2 0 000-4z' }));
@@ -160,20 +174,30 @@ export const link = (path, ...kids) => h('a', { href: path, onclick: e => { if (
 addEventListener('popstate', () => { guard = null; route(); });
 addEventListener('beforeunload', e => { if (guard?.()) e.preventDefault(); });
 
-export function mount(el, title) { guard = null; $('#app').replaceChildren(...[el].flat()); document.title = title ? `${title} · Papillon` : 'Papillon'; scrollTo(0, 0); }
+export function mount(el, title) { guard = null; $('#app').style.backgroundColor = ''; $('#app').replaceChildren(...[el].flat()); document.title = title ? `${title} · Papillon` : 'Papillon'; scrollTo(0, 0); }
 /** Papillon's own top bar, used outside sites. */
 export const ICONS = () => Object.keys(I);
-export function shell(active, body, title, cls = '') {
+function environment(b) {
+  const { vars, hex, dark } = brand(b), bar = hex(b.headerBackgroundColor);
+  return { ...vars, '--env-bg': hex(b.backgroundColor), '--env-bar': bar, '--env-ink': bar && (dark(bar) ? '#fff' : '#1c1a27'), '--wing': hex(b.accentColor) };
+}
+export function shell(active, body, title, cls = '', b = {}) {
   const u = session.user;
   const tab = (p, l, k) => { const a = link(p, l); if (active === k) a.setAttribute('aria-current', 'page'); return a; };
-  mount([h('header', { class: 'top' }, h('a', { class: 'brand', href: '/suite/', onclick: e => { e.preventDefault(); go('/suite/'); } }, h('img', { src: '/suite/static/logo.svg', alt: '' }), 'Papillon'),
+  const style = environment(b);
+  mount([h('header', { class: 'top' + (style['--env-bar'] ? ' branded' : ''), style }, h('a', { class: 'brand', href: '/suite/', onclick: e => { e.preventDefault(); go('/suite/'); } }, h('img', { src: b.logo || '/suite/static/logo.svg', alt: '' }), b.name || 'Papillon'),
     h('nav', { 'aria-label': 'Main' }, tab('/suite/', 'Home', 'home'), tab('/suite/news', 'News', 'news'), u.role !== 'user' && tab('/suite/design', 'Designer', 'design'), u.role === 'admin' && tab('/suite/admin', 'Admin console', 'admin')), account()),
-  h('main', { class: cls }, body)], title);
+  h('main', { class: cls, style }, body)], title);
+  if (b.name) document.title = title + ' · ' + b.name;
+  $('#app').style.backgroundColor = style['--env-bg'] || '';
 }
 const initials = n => n.split(/\s+/).filter(Boolean).map(w => w[0]).slice(0, 2).join('').toUpperCase();
-export function account() {
+export function account(options = {}) {
   const u = session.user;
-  return h('details', { class: 'menu' }, h('summary', { title: u.name }, h('span', { class: 'avatar me', 'aria-hidden': 'true' }, initials(u.name || u.username)), h('span', { class: 'sr' }, 'Your account: ', u.name)), h('div', { class: 'menu-list' }, h('div', { class: 'who' }, h('strong', {}, u.name), h('span', { class: 'muted' }, u.username)), h('button', { type: 'button', onclick: () => {
+  return h('details', { class: 'menu' }, h('summary', { title: u.name }, h('span', { class: 'avatar me', 'aria-hidden': 'true' }, initials(u.name || u.username)), h('span', { class: 'sr' }, 'Your account: ', u.name)), h('div', { class: 'menu-list' }, h('div', { class: 'who' }, h('strong', {}, u.name), h('span', { class: 'muted' }, u.username)),
+    options.homeLink && link('/suite/', 'Home'),
+    options.showProfile && h('button', { type: 'button', onclick: () => dialog('Profile', [h('strong', {}, u.name), h('p', {}, u.username), h('p', {}, u.locale || 'Default language')]) }, 'Profile'),
+    options.showSettings !== false && h('button', { type: 'button', onclick: () => {
     const locale = input(u.locale, { placeholder: 'fr_CA' });
     dialog('Language', field('Locale', locale, 'Leave blank to use each translation set’s default.'), [['Cancel', () => {}], ['Save', async () => {
       await api('POST', 'locale', { locale: locale.value.trim() }); u.locale = locale.value.trim(); toast('Language saved');
@@ -183,7 +207,7 @@ export function account() {
     dialog('Task emails', h('label', { class: 'one' }, enabled, 'Email me when I get a task'), [['Cancel', () => {}], ['Save', async () => {
       await api('POST', 'task-email', { enabled: enabled.checked }); toast('Task email preference saved');
     }, 'primary']]);
-  }) }, 'Task emails'), h('button', { type: 'button', onclick: () => passwordBox() }, 'Change password'), h('button', { type: 'button', onclick: act(async () => {
+  }) }, 'Task emails'), options.showSettings !== false && h('button', { type: 'button', onclick: () => passwordBox() }, 'Change password'), h('button', { type: 'button', onclick: act(async () => {
     if (!await confirmBox('Sign out of other devices?', 'Only this browser session will stay signed in to Papillon.', 'Sign out others')) return;
     await api('POST', 'logout/others'); toast('Signed out of other devices');
   }) }, 'Sign out of other devices'), h('button', { type: 'button', onclick: act(async () => { if (!canLeave()) return; guard = null; const r = await api('POST', 'logout'); session.user = null; session.csrf = null; if (r.redirect) location.href = r.redirect; else go('/suite/'); }) }, 'Sign out')));
@@ -197,14 +221,16 @@ function passwordForm(done) {
 function passwordBox() { const d = dialog('Change password', passwordForm(() => { d.close(); toast('Password changed. Other devices were signed out'); })); }
 async function signIn() {
   // Single sign-on buttons first. ?signin=native always shows the password form, as in Appian
-  let o = { providers: [], passwords: true }; try { o = await api('GET', 'login/options'); } catch { /* show the form */ }
+  const [o, b] = await Promise.all([api('GET', 'login/options').catch(() => ({ providers: [], passwords: true })), api('GET', 'branding').catch(() => ({}))]);
+  const style = environment(b);
   const q = new URLSearchParams(location.search), native = q.get('signin') === 'native', problem = q.get('signin-error'); q.delete('signin-error');
   const back = location.pathname + (q.size ? '?' + q : ''), form = native || o.passwords || !o.providers.length;
   if (problem) history.replaceState({}, '', back);
   const u = input('', { autocomplete: 'username', required: true, autofocus: true }), p = input('', { type: 'password', autocomplete: 'current-password', required: true }), err = h('p', { class: 'error', role: 'alert' }, problem || '');
   const sso = o.providers.map(x => h('a', { class: 'btn wide' + (form ? '' : ' primary'), href: `/suite/auth/oidc/${encodeURIComponent(x.id)}?back=${encodeURIComponent(back)}` }, 'Sign in with ' + x.name));
-  mount(h('main', { class: 'signin' }, h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { const r = await api('POST', 'login', { username: u.value, password: p.value }); Object.assign(session, r); await start(); } catch (x) { err.textContent = x.message; p.value = ''; p.focus(); } } },
-    h('img', { src: '/suite/static/logo.svg', alt: '', width: 56 }), h('h1', {}, 'Papillon'), sso, sso.length > 0 && form && h('p', { class: 'muted or' }, 'or'), form && [field('Username', u), field('Password', p)], err, form && h('button', { class: 'btn primary wide' }, 'Sign in'))), 'Sign in');
+  mount(h('main', { class: 'signin' + (style['--env-bg'] ? ' branded' : ''), style }, h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { const r = await api('POST', 'login', { username: u.value, password: p.value }); Object.assign(session, r); await start(); } catch (x) { err.textContent = x.message; p.value = ''; p.focus(); } } },
+    h('img', { src: b.logo || '/suite/static/logo.svg', alt: '', height: 56 }), h('h1', {}, b.name || 'Papillon'), sso, sso.length > 0 && form && h('p', { class: 'muted or' }, 'or'), form && [field('Username', u), field('Password', p)], err, form && h('button', { class: 'btn primary wide' }, 'Sign in'))), 'Sign in');
+  if (b.name) document.title = 'Sign in · ' + b.name;
   if (form) u.focus();
 }
 

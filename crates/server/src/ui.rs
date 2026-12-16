@@ -17,7 +17,7 @@ fn inputs(ctx: &Ctx, env: &Env, dom: &str, v: &Fields) {
         let key = k.to_lowercase();
         let cur = ctx.ui.borrow().vars.get(dom).and_then(|s| s.get(&key)).map(|x| x.0.clone()).unwrap_or_else(|| v.clone());
         ctx.ui.borrow_mut().vars.entry(dom.into()).or_default().insert(key.clone(), (cur.clone(), 1));
-        env.bind(dom, k, Binding { value: cur, target: Some(Target { scope: dom.into(), name: key, path: vec![] }), origin: None });
+        env.bind(dom, k, Binding { value: cur, target: Some(Target { scope: dom.into(), name: key, path: vec![], ty: None }), origin: None });
     }
 }
 fn saved(ctx: &Ctx, dom: &str, v: &Fields) -> Fields { v.keys().map(|k| (k.clone(), ctx.ui.borrow().vars.get(dom).and_then(|s| s.get(&k.to_lowercase())).map_or(Value::Null, |x| x.0.clone()))).collect() }
@@ -30,7 +30,8 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
         "page" => {
             let site = h.reg.named_site(s(src, "site")).context("There is no site at this address")?;
             if h.can(&site) < Level::Viewer { return crate::http::deny(403, "You don't have permission to see this site") }
-            let p = pages(h, ctx, &site.data["pages"]).into_iter().find(|p| p["url"] == src["page"]).context("There is no such page, or you can't see it")?;
+            let p = pages(h, &site.data["pages"]).into_iter().find(|p| p["url"] == src["page"]);
+            let Some(p) = p else { return crate::http::deny(404, "There is no such page, or you can't see it") };
             let t = h.reg.get(p["target"].as_str().unwrap_or("")).context("This page shows something that isn't here")?;
             out.title = s(&p, "name").into();
             match t.kind.as_str() {
@@ -115,10 +116,13 @@ fn start_form(h: &PHost, ctx: &Ctx, o: &crate::store::Obj, src: &J, mut out: Scr
     if o.kind != "processModel" { bail!("This isn't a process model") }
     if h.can(o) < Level::Viewer { return crate::http::deny(403, format!("You don't have permission to start {}", o.name)) }
     let m = o.model()?;
-    let mut given = Fields::new();
+    // Link parameters are evaluated on the originating screen and retained for this start form.
+    let mut given = Value::from_json(&src["#parameters"]).fields().cloned().unwrap_or_default();
     // Record actions pass values in through their context expression
     if let (Some(rt), Some(a)) = (src["recordType"].as_str().and_then(|r| h.reg.get(r)), src["action"].as_str()) {
         let act = crate::store::list(&rt.data["actions"], "uuid", a).context("This action isn't here")?;
+        h.record_table(&Value::obj("recordType", &rt.uuid))?;
+        if (act["list"] == true) != src["id"].is_null() { bail!("Choose the appropriate record for this action") }
         if act["target"] != J::String(o.uuid.clone()) { bail!("This action starts something else") }
         let e = Env::root();
         if !src["id"].is_null() { let r = row(h, &rt.uuid, &src["id"], vec![])?.context("This record doesn't exist or you can't see it")?; e.set("rv", "record", r.clone()); e.set("rv", "identifier", Value::from_json(&src["id"])); e.set("rp", "id", Value::from_json(&src["id"])); }
@@ -152,7 +156,7 @@ pub fn export(h: &PHost, id: &str, screen_id: Option<String>) -> Result<crate::h
         let r = h.c.borrow_mut().query_opt("select source,state from pp_ui where id=$1 and username=$2 and expires>now()", &[&key, &h.user.username])?.context("Reload this list")?;
         let src: J = r.get(0);
         let ctx = Ctx::with_state(h, UiState::from_json(&r.get(1)));
-        if src["kind"] != "page" || record_meta(h, &ctx, &src, &screen(h, &ctx, &src)?.env)["type"] != id {
+        if src["kind"] != "page" || record_meta(h, &ctx, &src, &screen(h, &ctx, &src)?.env)?["type"] != id {
             bail!("Reload this list")
         }
         ctx
@@ -172,7 +176,9 @@ pub fn export(h: &PHost, id: &str, screen_id: Option<String>) -> Result<crate::h
         let page = view(h, &grid);
         let n = records::csv_page(&mut csv, &page, start == 1)?;
         start += n;
-        if start > page["totalCount"].as_i64().context("Missing list count")? { break }
+        let total = page["totalCount"].as_i64().context("Missing list count")?;
+        if total as u64 > h.app.cfg.int("export.max-rows") { bail!("This list has {total} rows, more than the {} an export may have (export.max-rows). Filter it first", h.app.cfg.int("export.max-rows")) }
+        if start > total { break }
         if n == 0 { bail!("Incomplete record list") }
     }
     Ok(crate::http::Resp::bytes("text/csv; charset=utf-8", csv.into_bytes()).file(&format!("{}.csv", rt.name)))
@@ -185,20 +191,42 @@ fn auto_list(o: &crate::store::Obj) -> String {
 }
 fn summary(t: &records::Table) -> String { format!("a!sectionLayout(contents: a!columnsLayout(columns: {{a!columnLayout(contents: {{{}}})}}))", t.cols.iter().map(|c| format!("a!textField(label: \"{}\", labelPosition: \"ADJACENT\", readOnly: true, value: rv!record[\"{}\"])", c.name.replace('"', ""), c.name.replace('"', ""))).collect::<Vec<_>>().join(", ")) }
 
+/// A failed display expression must never send its source to a visitor.
+pub fn site_name(h: &PHost, o: &crate::store::Obj) -> String {
+    let name = s(&o.data, "displayName");
+    if o.data["settings"]["isStaticDisplayName"] != "false" { return name.into() }
+    Ctx::new(h).run(name, &Env::root()).ok().map(|v| v.to_text())
+        .filter(|n| !n.trim().is_empty()).unwrap_or_else(|| o.name.clone())
+}
+
+pub fn site_color(h: &PHost, o: &crate::store::Obj, key: &str) -> Option<String> {
+    let settings = &o.data["settings"];
+    let raw = s(settings, key).trim();
+    let hex = |c: &str| c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit());
+    if hex(raw) { return Some(raw.into()) }
+    let expr = s(settings, &format!("{key}Expr")).trim();
+    let src = if expr.is_empty() { raw } else { expr };
+    if hex(src) { return Some(src.into()) }
+    if src.is_empty() { return None }
+    Ctx::new(h).run(src, &Env::root()).ok().map(|v| v.to_text()).filter(|c| hex(c))
+}
+
 /// Pages this person can see, with nested groups flattened.
-pub fn pages(h: &PHost, ctx: &Ctx, list: &J) -> Vec<J> { nav(h, ctx, list).into_iter().flat_map(|mut p| match p["children"].take() { J::Array(c) if p["group"] == true => c, _ => vec![p] }).collect() }
+fn pages(h: &PHost, list: &J) -> Vec<J> { nav(h, list).into_iter().flat_map(|mut p| match p["children"].take() { J::Array(c) if p["group"] == true => c, _ => vec![p] }).collect() }
 /// The same pages, with page groups kept. Groups without a page to show are left out.
-pub fn nav(h: &PHost, ctx: &Ctx, list: &J) -> Vec<J> {
+pub fn nav(h: &PHost, list: &J) -> Vec<J> {
     let mut out = vec![];
     for p in list.as_array().into_iter().flatten() {
         let v = s(p, "visible");
+        // Never reuse screen state or another page's locals to decide access.
+        let ctx = Ctx::new(h);
         // A visibility rule that fails hides the page
         if !v.trim().is_empty() && !ctx.run(v, &Env::root()).is_ok_and(|x| x.truthy()) { continue }
         let mut p = p.clone();
         if s(&p, "name").starts_with('=') || s(&p, "name").starts_with("#\"") { p["name"] = json!(ctx.run(s(&p, "name"), &Env::root()).map(|v| v.to_text()).unwrap_or_default()) }
         let group = p["group"] == true || p["children"].as_array().is_some_and(|c| !c.is_empty());
         p["group"] = json!(group);
-        if group { let c = pages(h, ctx, &p["children"]); if c.is_empty() { continue } p["children"] = json!(c) }
+        if group { let c = pages(h, &p["children"]); if c.is_empty() { continue } p["children"] = json!(c) }
         out.push(p);
     }
     out
@@ -208,10 +236,16 @@ pub fn nav(h: &PHost, ctx: &Ctx, list: &J) -> Vec<J> {
 fn view(h: &PHost, v: &Value) -> J {
     match v {
         Value::List(l) => J::Array(l.iter().map(|x| view(h, x)).collect()),
-        Value::Map(m) | Value::Typed(_, m) => J::Object(m.iter().filter(|(k, _)| *k != "#scope").map(|(k, v)| (k.clone(), if let Value::Func(_) = v { json!(true) } else { view(h, v) })).collect()),
+        Value::Map(m) | Value::Typed(_, m) => J::Object(m.iter().filter(|(k, _)| *k != "#scope" && *k != "#choices").map(|(k, v)| (k.clone(), if let Value::Func(_) = v { json!(true) } else { view(h, v) })).collect()),
         Value::Obj(o) => {
             let label = match o.kind.as_str() {
                 "user" => papillon_expr::Host::system(h, "user", &[v.clone(), Value::text("firstName")]).and_then(|r| r.ok()).map(|f| format!("{} {}", f.to_text(), papillon_expr::Host::system(h, "user", &[v.clone(), Value::text("lastName")]).and_then(|r| r.ok()).map(|x| x.to_text()).unwrap_or_default()).trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| o.id.clone()),
+                "recordAction" => o.id.split_once('/').and_then(|(rt, id)| {
+                    let rt = h.reg.get(rt)?;
+                    if h.can(&rt) < Level::Viewer { return None }
+                    crate::store::list(&rt.data["actions"], "uuid", id)
+                })
+                    .filter(|a| a["titleIsExpr"] != true).map(|a| s(&a, "title").to_string()).unwrap_or_default(),
                 "document" => papillon_expr::Host::system(h, "document", &[v.clone(), Value::text("name")]).and_then(|r| r.ok()).map(|x| x.to_text()).unwrap_or_default(),
                 _ => h.reg.get(&o.id).map(|x| x.name.clone()).unwrap_or_else(|| o.id.clone()),
             };
@@ -250,6 +284,26 @@ fn problems(v: &Value, group: &str, out: &mut Vec<J>) {
 /// Reads a browser value as the component's type, refusing choices that weren't offered.
 fn incoming(h: &PHost, c: &Value, v: &J) -> Result<Value> {
     let k = kind(c);
+    if k == "orgChartField" {
+        return ["ancestors", "reports"].iter().filter_map(|key| c.field(key)).flat_map(Value::items)
+            .find(|p| matches!(p, Value::Obj(o) if v.as_str() == Some(&o.id))).context("Choose someone on this chart")
+    }
+    if k.starts_with("hierarchyBrowserField") {
+        let depth = v["level"].as_u64().context("Choose a level")? as usize;
+        let i = v["index"].as_u64().context("Choose a node")? as usize;
+        let at = |key: &str| c.field(key)?.items().get(depth)?.items().get(i).cloned();
+        let choice = at("#choices").context("Choose a node in this browser")?;
+        let node = at("levels").context("No such node")?;
+        if v["select"] == true {
+            if !k.ends_with("Columns") || node.field("isSelectable").is_some_and(|x| !x.truthy()) { bail!("That node isn't selectable") }
+            return Ok(choice)
+        }
+        if k.ends_with("Columns") && node.field("isDrillable").is_some_and(|x| !x.truthy()) { bail!("That node has no children") }
+        let mut path = c.field("pathValue").map(Value::items).unwrap_or_default();
+        path.truncate(depth);
+        path.push(choice);
+        return Ok(Value::list(path))
+    }
     let ty = match k.as_str() { "integerField" => "Integer", "floatingPointField" => "Decimal", "dateField" => "Date", "dateTimeField" => "DateTime", "toggleField" | "booleanCheckboxField" => "Boolean", "textField" | "paragraphField" | "encryptedTextField" | "styledTextEditorField" | "barcodeField" => "Text", _ => "" };
     if !ty.is_empty() { let x = Value::from_json(v); return Ok(if x.is_empty() { Value::Null } else { x.cast(ty)? }) }
     if k.contains("dropdownField") || k.contains("DropdownField") || k.starts_with("radioButtonField") || k.starts_with("checkboxField") || k == "cardChoiceField" {
@@ -290,12 +344,18 @@ fn show(h: &PHost, ctx: &Ctx, scr: &Screen) -> Result<(Value, J)> { let v = ctx.
 
 /// Opens a screen and remembers it. Returns its id, title and contents.
 pub fn open(h: &PHost, src: &J) -> Result<J> {
+    if src.get("#parameters").is_some() { bail!("Open the process link on its screen") }
+    open_screen(h, src)
+}
+fn open_screen(h: &PHost, src: &J) -> Result<J> {
     let ctx = Ctx::new(h);
     let scr = screen(h, &ctx, src)?;
     let (_, j) = show(h, &ctx, &scr)?;
     let id = crate::auth::token();
+    let mut src = src.clone();
+    if let Some(task) = &scr.task { src["#taskVersion"] = json!(task.version); }
     h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + make_interval(hours => $5))", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json(), &(h.app.cfg.int("cleanup.screen-hours") as i32)])?;
-    Ok(json!({ "screen": id, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"shared":t.shared, "reassign":!t.shared || h.user.admin(), "return":t.can_return})), "ui": j, "record": record_meta(h, &ctx, src, &scr.env), "vars": vars(h, &ctx, src) }))
+    Ok(json!({ "screen": id, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"shared":t.shared, "reassign":!t.shared || h.user.admin(), "return":t.can_return})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src) }))
 }
 /// Current variables of an interface being designed, leaving out those inside rules it calls.
 fn vars(h: &PHost, ctx: &Ctx, src: &J) -> J {
@@ -307,18 +367,22 @@ fn vars(h: &PHost, ctx: &Ctx, src: &J) -> J {
     out
 }
 /// Views and actions around a record or record list, limited to what this person may use.
-fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> J {
+fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> Result<J> {
     let rt = match s(src, "kind") {
         "record" => h.reg.get(s(src, "type")),
-        "page" => h.reg.named_site(s(src, "site")).and_then(|o| pages(h, ctx, &o.data["pages"]).into_iter().find(|p| p["url"] == src["page"])).and_then(|p| h.reg.get(p["target"].as_str()?)),
+        "page" => h.reg.named_site(s(src, "site")).and_then(|o| pages(h, &o.data["pages"]).into_iter().find(|p| p["url"] == src["page"])).and_then(|p| h.reg.get(p["target"].as_str()?)),
         _ => None,
     };
-    let Some(rt) = rt.filter(|o| o.kind == "recordType") else { return J::Null };
+    let Some(rt) = rt.filter(|o| o.kind == "recordType") else { return Ok(J::Null) };
     let list = s(src, "kind") == "page";
     let show = |e: &str| e.trim().is_empty() || ctx.run(e, env).is_ok_and(|v| v.truthy());
     let actions: Vec<J> = rt.data["actions"].as_array().into_iter().flatten().filter(|a| (a["list"] == true) == list && a["target"].as_str().and_then(|t| h.reg.get(t)).is_some_and(|o| h.can(&o) >= Level::Viewer) && show(s(a, "visible"))).map(|a| json!({ "uuid": a["uuid"], "target": a["target"], "title": if a["titleIsExpr"] == true { ctx.run(s(a, "title"), env).map(|v| v.to_text()).unwrap_or_default() } else { s(a, "title").into() } })).collect();
     let views: Vec<J> = rt.data["views"].as_array().into_iter().flatten().filter(|v| !list && show(s(v, "visible"))).map(|v| { let n = s(v, "name"); json!({ "url": v["url"], "name": ctx.run(n, env).map(|x| x.to_text()).ok().filter(|x| !x.is_empty()).unwrap_or_else(|| if n.contains("SummaryViewName") { "Summary".into() } else { s(v, "url").into() }) }) }).collect();
-    json!({ "type": rt.uuid, "actions": actions, "views": views })
+    let history = if !list && rt.data["events"] == true {
+        let id = env.get("rv", "identifier").context("Missing record identifier")?;
+        records::Table::record(&h.reg, &rt)?.history(&mut **h.c.borrow_mut(), &id.value)?
+    } else { J::Null };
+    Ok(json!({ "type": rt.uuid, "actions": actions, "views": views, "history": history }))
 }
 
 /// Handles one click or change: runs its saves, then evaluates the screen again.
@@ -333,9 +397,29 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     }
     let ctx = Ctx::with_state(h, UiState::from_json(&st));
     let scr = screen(h, &ctx, &src)?;
-    let (tree, _) = show(h, &ctx, &scr)?;
+    if let Some(task) = &scr.task {
+        if src["#taskVersion"] != task.version { return crate::http::deny(409, "The process was upgraded. Reopen the task") }
+    }
+    let (tree, ui) = show(h, &ctx, &scr)?;
+    if ev["refresh"] == true {
+        return Ok(json!({"ui": ui, "revision": revision, "record": record_meta(h, &ctx, &src, &scr.env)?}))
+    }
     let c = find(&tree, s(ev, "id")).context("That control is no longer on the screen")?;
     if on(&c, "disabled") || on(&c, "readOnly") { bail!("This control can't be changed") }
+    if matches!(kind(&c).as_str(), "startProcessLink" | "recordActionItem") {
+        if src["kind"] == "portal" { bail!("Process links require sign-in") }
+        let start = if kind(&c) == "startProcessLink" {
+            let model = c.field("processModel").context("Choose a process model")?.to_text();
+            json!({"kind": "start", "model": model, "#parameters": c.field("processParameters").map(Value::to_json)})
+        } else {
+            let Some(Value::Obj(action)) = c.field("action").filter(|v| matches!(v, Value::Obj(o) if o.kind == "recordAction")) else { bail!("Choose a record action") };
+            let (rt, uuid) = action.id.split_once('/').context("Unknown record action")?;
+            let record = h.reg.get(rt).context("Unknown record type")?;
+            let a = crate::store::list(&record.data["actions"], "uuid", uuid).context("Unknown record action")?;
+            json!({"kind": "start", "recordType": rt, "action": uuid, "model": a["target"], "id": c.field("identifier").map(Value::to_json)})
+        };
+        return Ok(json!({"start": open_screen(h, &start)?}))
+    }
     let mut submit = false;
     if let Some(g) = ev["grid"].as_object() {
         // Paging, sorting and searching a grid
@@ -357,12 +441,17 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     } else {
         submit = on(&c, "submit") || kind(&c) == "submitLink";
         // A button in a validation group checks only that group's components; otherwise submitting (or validate: true) checks those in none
-        let button = kind(&c) == "buttonWidget";
+        let button = matches!(kind(&c).as_str(), "buttonWidget" | "submitLink");
         let group = if button { c.field("validationGroup").map(|g| g.to_text()).unwrap_or_default().trim().to_string() } else { String::new() };
         let check = !group.is_empty() || if submit { c.field("validate").is_none_or(|v| v.truthy()) } else { button && on(&c, "validate") };
         if check { let mut p = vec![]; problems(&tree, &group, &mut p); if !p.is_empty() { return Ok(json!({ "problems": p })) } }
         let v = incoming(h, &c, &ev["value"])?;
-        let which = if kind(&c) == "gridField" { "selectionSaveInto" } else { "saveInto" };
+        let which = match kind(&c).as_str() {
+            "gridField" => "selectionSaveInto",
+            "hierarchyBrowserFieldColumns" if ev["value"]["select"] == true => "selectionSaveInto",
+            "hierarchyBrowserFieldColumns" | "hierarchyBrowserFieldTree" => "pathSaveInto",
+            _ => "saveInto",
+        };
         if let Some(Value::Func(f)) = c.field(which) { if let Closure::Lazy(e, en) = &**f { ctx.exec_saves(e, en, &v)? } }
         else if !submit && kind(&c) != "buttonWidget" && kind(&c) != "dynamicLink" { bail!("This control doesn't save anything") }
     }

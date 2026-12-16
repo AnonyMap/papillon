@@ -6,6 +6,8 @@ Set `upload.max-mb` to 1–1023 MiB (default 75). The server reserves another Mi
 
 Multipart requests accept up to 128 fields, including files. All field contents together must fit `upload.max-mb`; multipart framing can use the extra MiB. Exceeding either limit returns HTTP 413.
 
+Record lists export to CSV up to `export.max-rows` rows (default 100000); a longer list must be filtered first.
+
 ## Package import limits
 
 Each server process accepts two simultaneous background imports or inspections combined. Further submissions return HTTP 429; retry after a job finishes. This limit does not cover exports or local CLI jobs.
@@ -83,6 +85,8 @@ For each provider you choose how claims or attributes map to usernames, names an
 
 On **Users**, choose **Unlock** to clear a locked account’s failed attempts. Its password, active sessions and enabled status stay the same.
 
+**Membership rules.** Set Department under Users, then open Groups and choose Rules. An active person joins when any rule matches their profile exactly, ignoring case and outer spaces. Rules use only Department, Username and Supervisor, which only administrators set: names and email can come from an identity provider, where people may be able to change them. Rule members don’t count for an identity provider’s sign-in group, and SCIM sees only members added directly. Enter a username for Supervisor. Rules apply to existing and new accounts, including nested group access, on the next request. They stay in this environment. Removing a rule leaves direct assignments intact. A rule on an authentication group also changes who must use that provider.
+
 **Authentication groups.** Members of a provider's authentication group can only sign in through that provider. Without one, a provider vouches for anyone whose username matches, including administrators. Set one for each provider, and keep one administrator outside them all. That administrator can always sign in with a password at `/suite/?signin=native`, even with `login.passwords=false`.
 
 New local passwords must avoid the username and a list of common passwords. Both checks ignore case. Existing passwords continue to work.
@@ -104,6 +108,12 @@ A published portal is open to anyone who has its address, at `/suite/portal/<add
 - Set `server.trusted-proxy=true` behind your own proxy, and only there.
 - Don't expose `/metrics`. The supplied HAProxy configuration blocks it.
 - Papillon's connection to PostgreSQL isn't encrypted yet. Keep it on a private network.
+
+## Upgrade a running process
+
+Publishing leaves existing processes on their original version. Administrators can choose **Upgrade** in Monitor → Process Activity or Admin → Processes for an active or paused instance. Confirm the version before continuing. The change is audited. A paused process still needs a retry.
+
+Current steps must retain their IDs, UUIDs and types. Waiting settings, open task input names and types, pending gateway inputs and existing variable names and types must remain compatible. New variables start with their defaults. Existing assignments and scheduled jobs stay in place. Reopen any task already on screen. Review changes to forms, expressions and downstream paths before upgrading.
 
 ## Watch
 
@@ -188,3 +198,14 @@ Use Admin console > Business calendar to choose working weekdays, one opening an
 New user input steps default to emailing each active assignee with an address, including members of nested groups. Existing steps keep their saved checkbox. Accepting a task sends no mail. Reassignments and returns use the new assignment. Set `server.url` to the public base URL for absolute task links.
 
 People can opt out under Your account > Task emails. Set `tasks.email=false` on every node to disable assignment notifications for the environment. Explicit Send Email steps and escalation messages still run.
+
+## Environment branding
+
+In **Admin console → Branding**, set the name, accent, header and background
+colours for Home and sign-in. Upload a PNG or JPEG up to 256 KiB. Use
+**Restore defaults** then **Save branding** to clear the overrides.
+
+These settings are public, including the uploaded copy of the logo. They
+live in PostgreSQL in `pp_setting` under `branding`. All nodes use them on
+the next page load. Deploying an application leaves them alone. Each site
+keeps its own branding.

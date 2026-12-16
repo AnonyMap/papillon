@@ -148,6 +148,11 @@ fn pages(xml: &str, items: &[&J], old: &[roxmltree::Node]) -> Vec<String> {
         };
         let mut e = Edits::new(xml);
         for (j, x) in [("name", "staticName"), ("visible", "visibilityExpr"), ("icon", "iconId"), ("width", "pageWidth")] { if let (Some(v), Some(c)) = (it[j].as_str(), n.child(x)) { e.text(c, v) } }
+        if n.child("visibilityExpr").is_none() && !s(it, "visible").trim().is_empty() {
+            let at = n.child("pageWidth").or_else(|| n.child("page")).map(|c| c.range().start)
+                .unwrap_or_else(|| n.last_element_child().unwrap_or(*n).range().end);
+            e.insert(at, format!("<visibilityExpr>{}</visibilityExpr>", esc(s(it, "visible"))));
+        }
         if let Some(u) = n.child("uiObject") {
             if let (Some(v), Some(a)) = (it["target"].as_str(), u.attributes().find(|a| a.name() == "uuid")) { let r = a.range_value(); e.replace_range(r.start, r.end, esc_attr(v)) }
             if let (Some(v), Some(a)) = (it["targetType"].as_str(), u.attributes().find(|a| a.name() == "type")) { let want = format!("a:{}", ui_type(v)); if a.value() != want { let r = a.range_value(); e.replace_range(r.start, r.end, want) } }
@@ -307,6 +312,16 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
         } else if let Some(n) = root.child("recordType") { edits.insert(n.range().start, format!("{pi}\n  ")) }
         x = edits.done();
     }
+    if let Some(on) = c["events"].as_bool() {
+        let d = doc(&x)?;
+        let root = d.root_element();
+        let mut edits = Edits::new(&x);
+        for n in root.children().filter(|n| n.pi().is_some_and(|p| p.target == "papillon-record-events")) { edits.replace(n, String::new()); }
+        if on {
+            if let Some(n) = root.child("recordType") { edits.insert(n.range().start, "<?papillon-record-events?>".into()); }
+        }
+        x = edits.done();
+    }
     // Record-level security rules: Papillon's own, as no export with Appian's was available
     if let Some(rules) = c.get("rowSecurity").filter(|v| v.is_array()) {
         for r in rules.as_array().into_iter().flatten() {
@@ -328,6 +343,12 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
         let mut seen = std::collections::HashSet::new();
         for i in &f { let n = s(i, "name"); if n.is_empty() { bail!("Every field needs a name") } if !seen.insert(n.to_lowercase()) { bail!("Two fields are named {n}") } }
         for i in f.iter().filter(|i| i["custom"] == true) { if s(i, "expr").trim().is_empty() { bail!("The custom field {} needs an expression", s(i, "name")) } }
+        // An unknown type would quietly become a text column
+        for i in &f {
+            let t = or(s(i, "type"), "Text"); let t = t.rsplit('}').next().unwrap_or(t);
+            if !matches!(t, "Text" | "Integer" | "Decimal" | "Boolean" | "Date" | "Datetime" | "DateTime" | "Time" | "User" | "Group" | "Document" | "Any Type" | "string" | "int" | "double" | "boolean" | "date" | "dateTime" | "time")
+                { bail!("The field {} has a type Papillon doesn't know: {t}. Use Text, Integer, Decimal, Boolean, Date, DateTime, Time, User, Group or Document", s(i, "name")) }
+        }
         if f.iter().filter(|i| i["key"] == true && i["custom"] != true).count() != 1 { bail!("Choose exactly one field as the primary key") }
         x = sync(&x, &["recordType", "sourceConfiguration"], "field", "uuid", &f, &[("name", "fieldName"), ("label", "displayName"), ("expr", "customFieldExpr")], &field, &["uuid"])?;
     }
@@ -354,6 +375,15 @@ mod tests {
         let o = crate::parse_object(&p, &x).unwrap();
         assert_eq!((o.data["pages"][0]["target"].as_str(), o.data["pages"][1]["children"][1]["url"].as_str(), o.data["pages"][1]["group"].as_bool()), (Some("t-a"), Some("c"), Some(true)));
         assert_eq!(update("site", &x, &o.data).unwrap(), x);
+        // Imported sites may omit the visibility tag on both pages and groups.
+        let legacy = x.replace("<visibilityExpr>=true()</visibilityExpr>", "");
+        let mut rules = o.data.clone();
+        rules["pages"][1]["visible"] = json!("false()");
+        rules["pages"][1]["children"][0]["visible"] = json!("2 < 3");
+        let saved = update("site", &legacy, &rules).unwrap();
+        let read = crate::parse_object(&p, &saved).unwrap();
+        assert_eq!(read.data["pages"][1]["visible"], "false()");
+        assert_eq!(read.data["pages"][1]["children"][0]["visible"], "2 < 3");
         // A page moves out of its group, and the group gets a new name
         let y = update("site", &x, &json!({ "pages": [{ "url": "c" }, { "url": "more", "name": "Other", "children": [{ "url": "b" }, { "url": "a" }] }] })).unwrap();
         let o = crate::parse_object(&p, &y).unwrap();

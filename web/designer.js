@@ -7,7 +7,7 @@ import { PALETTE, PATTERNS, TEMPLATES, PARAMS, INSIDE, ACROSS, GROUP_NAMES, grou
 import * as S from './source.js';
 
 const WIDTHS = [['Fit', null], ['Wide desktop', 1600], ['Desktop', 1280], ['Narrow desktop', 1024], ['Tablet, landscape', 960], ['Tablet, portrait', 768], ['Phone, landscape', 844], ['Phone, portrait', 390]];
-const COLORS = ['ACCENT', 'STANDARD', 'SECONDARY', 'POSITIVE', 'NEGATIVE'];
+const COLORS = ['ACCENT', 'STANDARD', 'SECONDARY', 'POSITIVE', 'NEGATIVE', 'WHITE', 'BLACK', 'TRANSPARENT', 'SUCCESS', 'WARN', 'INFO', 'ERROR'];
 const called = cid => cid.split('/').slice(1).some(s => /^\d+$/.test(s.split(':')[0]));
 const isPart = n => PARAMS[n] || /(Layout|Field|Item|Widget|Column|Step|Link|Series|Pane|Banner|Line)$/.test(n);
 
@@ -199,7 +199,7 @@ export async function designer(st, body) {
   function drawProps() {
     const n = sel && S.callName(src, sel);
     if (!n) return fill(props, h('p', { class: 'muted' }, trying ? 'Preview is on. Turn it off to select components.' : 'Select a component to change its settings.'));
-    const a = S.args(src, sel), def = { ...(PARAMS[n] || { label: 'text' }) }; if (n !== 'columnLayout' || a.showWhen) def.showWhen = 'expr'; if (a.labelPosition == null && def.helpTooltip && a.helpTooltip == null && n === 'gridField') delete def.helpTooltip;
+    const a = S.args(src, sel), def = { ...(PARAMS[n] || { label: 'text' }) }; def.showWhen = 'expr'; if (a.labelPosition == null && def.helpTooltip && a.helpTooltip == null && n === 'gridField') delete def.helpTooltip;
     const ind = t => /^[ \t]*/.exec(src.slice(src.lastIndexOf('\n', t - 1) + 1))[0], pad = '\n' + (Object.values(a).some(x => x.includes('\n')) ? ind(sel[0]) + '  ' : ''), shown = v => (v || '').replaceAll(pad, '\n');
     const set = (k, v) => { if (v != null && v === shown(a[k])) return; edit(S.setArg(src, sel, k, v?.replaceAll('\n', pad)), sel[0]); };
     for (const k of Object.keys(a)) if (!(k in def) && k !== INSIDE[n]) def[k] = 'expr';

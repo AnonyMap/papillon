@@ -168,7 +168,7 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
             let filters: Vec<J> = n.kids("fieldCfg").iter().filter(|f| f.txt("isFacet") == "true").map(|f| json!({ "uuid": f.attr("uuid"), "name": f.attr("name"), "field": f.txt("sourceRef"), "expr": f.txt("facetExpr"), "label": f.txt("facetLabelExpr"), "default": f.txt("defaultOptionExpr"), "multiple": f.txt("allowMultipleSelections") == "true" })).collect();
             mk(n.attr("uuid").unwrap_or_default(), "recordType", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), json!({
                 "plural": n.txt("pluralName"), "urlStub": n.txt("urlStub"), "entity": n.child("source").and_then(|s| s.attr("uuid")), "source": src.map(|s| s.txt("sourceUuid")), "sourceType": src.map(|s| s.txt("sourceType")),
-                "fields": fields, "constraints": constraints, "rowSecurity": row, "relationships": rels, "views": views, "actions": actions, "filters": filters, "listExpr": n.txt("listViewTemplateExpr"), "titleExpr": n.txt("titleExpr"), "filterExpr": n.txt("defaultFiltersExpr"), "recordSecurity": restricted(n),
+                "events": root.children().any(|n| n.pi().is_some_and(|p| p.target == "papillon-record-events")), "fields": fields, "constraints": constraints, "rowSecurity": row, "relationships": rels, "views": views, "actions": actions, "filters": filters, "listExpr": n.txt("listViewTemplateExpr"), "titleExpr": n.txt("titleExpr"), "filterExpr": n.txt("defaultFiltersExpr"), "recordSecurity": restricted(n),
             }))
         }
         "siteHaul" => {
@@ -285,7 +285,7 @@ pub fn param_xml(p: &Param) -> String {
 }
 
 /// Site settings, in the order exports write them.
-const SITE: &[&str] = &["description", "urlStub", "page", "visibility", "headerBackgroundColorExpr", "selectedTabBackgroundColorExpr", "accentColorExpr", "faviconRef", "logoRef", "showName", "tempoLinkVisibility", "showRecordNews", "tasksInSitesVisibility", "buttonShape", "navigationBarStyle", "inputShape", "isSystem", "displayName", "isStaticDisplayName", "nameExprIsEvaluable", "primaryNavLayoutType", "buttonLabelCase", "dialogShape"];
+const SITE: &[&str] = &["description", "urlStub", "page", "visibility", "headerBackgroundColorExpr", "selectedTabBackgroundColorExpr", "accentColorExpr", "faviconRef", "logoRef", "showName", "tempoLinkVisibility", "showRecordNews", "tasksInSitesVisibility", "buttonShape", "navigationBarStyle", "inputShape", "isSystem", "displayName", "isStaticDisplayName", "nameExprIsEvaluable", "primaryNavLayoutType", "buttonLabelCase", "dialogShape", "pageLabelCase", "showProfile", "showSettings", "loadingBarColorExpr", "pageBackgroundColorExpr"];
 pub fn apply(o: &Object, c: &Change) -> Result<String> {
     let d = doc(&o.xml)?;
     let root = d.root_element();

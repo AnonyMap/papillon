@@ -20,7 +20,7 @@ pub enum Closure {
 
 /// Where a save lands: a variable and a path inside it.
 #[derive(Debug, Clone)]
-pub struct Target { pub scope: String, pub name: String, pub path: Vec<Value> }
+pub struct Target { pub scope: String, pub name: String, pub path: Vec<Value>, /** The record type the variable was declared as, when known: a save into a field of an empty one makes a record of that type */ pub ty: Option<Arc<str>> }
 
 #[derive(Debug, Clone)]
 pub struct Binding {
@@ -127,6 +127,9 @@ pub trait Host {
     fn plugin_rule(&self, _name: &str) -> Option<String> { None }
     /// Platform functions such as user() and isusermemberofgroup(). None means unknown.
     fn system(&self, _name: &str, _args: &[Value]) -> Option<Result<Value>> { None }
+    fn organization(&self, user: &str, _all: bool) -> Result<(Vec<Value>, Vec<Value>)> {
+        Ok((vec![Value::obj("user", user)], vec![]))
+    }
     fn user(&self) -> String { "system".into() }
     fn now(&self) -> chrono::NaiveDateTime { chrono::Utc::now().naive_utc() }
     fn decision(&self, _id: &str) -> bool { false }
@@ -153,7 +156,7 @@ pub const COMPONENTS: &[&str] = &[
     "gridLayout", "gridLayoutColumnConfig", "gridLayoutHeaderCell", "gridRowLayout", "gridField", "gridColumn", "gridTextColumn", "gridImageColumn", "gridSelection", "recordGridField", "listViewItem", "eventHistoryListField", "recordGridLayoutColumns", "gridLayoutColumn", "recordGrid_linkField", "recordGrid_textField",
     "areaChartField", "barChartField", "columnChartField", "lineChartField", "pieChartField", "scatterChartField", "chartSeries", "chartReferenceLine", "colorSchemeCustom", "barChartConfig", "columnChartConfig", "lineChartConfig", "pieChartConfig", "areaChartConfig",
     "pickerFieldCustom", "pickerFieldDocuments", "pickerFieldDocumentsAndFolders", "pickerFieldFolders", "pickerFieldGroups", "pickerFieldRecords", "pickerFieldUsers", "pickerFieldUsersAndGroups",
-    "orgChartField", "hierarchyBrowserFieldColumns", "hierarchyBrowserFieldTree", "validationMessage", "userFilterList", "recordFilterList", "recordFilterListOption", "recordFilterDateRange",
+    "orgChartField", "hierarchyBrowserFieldColumns", "hierarchyBrowserFieldTree", "hierarchyBrowserFieldTreeNode", "hierarchyBrowserFieldColumnsNode", "validationMessage", "userFilterList", "recordFilterList", "recordFilterListOption", "recordFilterDateRange",
 ];
 
 /// Values assembled by name and read by queries and other functions.
@@ -185,9 +188,27 @@ pub const BUILDERS: &[(&str, &[&str])] = &[
 /// Positional parameter order for components usually called without names.
 fn positional(name: &str) -> &'static [&'static str] {
     match name {
+        "hierarchybrowserfieldtreenode" => &["id", "label", "description", "details", "image", "link", "isDrillable", "nextLevelCount", "showWhen"],
+        "hierarchybrowserfieldcolumnsnode" => &["id", "label", "image", "link", "isSelectable", "isDrillable", "nextColumnCount", "showWhen"],
+        "hierarchybrowserfieldtree" => &["label", "labelPosition", "instructions", "helpTooltip", "pathValue", "pathSaveInto", "nodeConfigs", "nextLevelValues"],
+        "hierarchybrowserfieldcolumns" => &["label", "labelPosition", "instructions", "helpTooltip", "firstColumnValues", "nodeConfigs", "pathValue", "pathSaveInto", "nextColumnValues", "selectionValue", "selectionSaveInto"],
+        "orgchartfield" => &["label", "labelPosition", "instructions", "value", "saveInto", "showAllAncestors"],
+        "scatterchartfield" => &["data", "label", "instructions", "xAxisTitle", "yAxisTitle"],
         "richtextitem" => &["text", "style", "size", "color", "link"],
-        "richtexticon" => &["icon"],
-        "documentimage" | "documentdownloadlink" => &["document"],
+        "columnlayout" => &["contents", "width", "showWhen"],
+        "richtextimage" => &["image", "altText", "caption", "size", "link"],
+        "webimage" => &["source", "altText", "caption", "link", "showWhen"],
+        "userimage" => &["user", "altText", "caption", "link", "showWhen"],
+        "richtexticon" => &["icon", "altText", "caption", "size", "color", "link", "linkStyle", "showWhen"],
+        "webvideo" => &["source", "altText", "caption", "showWhen"],
+        "videofield" => &["label", "labelPosition", "instructions", "videos", "size", "align", "showWhen"],
+        "documentviewerfield" => &["label", "labelPosition", "instructions", "document", "height", "showWhen"],
+        "recordactionitem" => &["action", "identifier", "showWhen"],
+        "recordactionfield" => &["actions", "style", "display", "align", "showWhen"],
+        "submitlink" => &["label", "value", "saveInto", "validate", "validationGroup", "showWhen"],
+        "startprocesslink" => &["label", "processModel", "processParameters", "showWhen"],
+        "documentimage" => &["document", "altText", "caption", "link", "showWhen"],
+        "documentdownloadlink" => &["document"],
         "validationmessage" => &["message", "validateAfter"],
         "safelink" => &["uri", "label"],
         "dynamiclink" => &["label", "value", "saveInto"],
@@ -195,7 +216,7 @@ fn positional(name: &str) -> &'static [&'static str] {
         _ => &["label"],
     }
 }
-const LAZY_ARGS: &[&str] = &["saveinto", "selectionsaveinto", "onsuccess", "onerror", "recaptchasaveinto", "pagingsaveinto", "selectionvaluesaveinto"];
+const LAZY_ARGS: &[&str] = &["saveinto", "pathsaveinto", "selectionsaveinto", "onsuccess", "onerror", "recaptchasaveinto", "pagingsaveinto", "selectionvaluesaveinto"];
 
 /// Smart service functions that Appian has published under numbered names.
 const VERSIONED: &[&str] = &["startProcess", "writeRecords", "deleteRecords", "writeToDataStoreEntity", "writeToMultipleDataStoreEntities", "deleteFromDataStoreEntities", "queryEntity", "queryRecordType", "queryRecordByIdentifier"];
@@ -389,7 +410,10 @@ impl<'h> Ctx<'h> {
         for (i, a) in args.iter().enumerate() {
             let pname = match &a.name { Some(n) => crate::parser::split_name(n).1, None => r.params.get(i).map(|p| p.0.clone()).ok_or_else(|| ExprError::new(format!("{} takes {} inputs, but more were given", r.name, r.params.len())))? };
             let Some((pname, ty)) = r.params.iter().find(|p| p.0.eq_ignore_ascii_case(&pname)) else { return Err(ExprError::at(format!("{} has no input named {pname}", r.name), a.value.span)) };
-            let target = self.target_of(&a.value, env).unwrap_or(None);
+            let target = self.target_of(&a.value, env).unwrap_or(None).map(|mut t| {
+                if t.path.is_empty() && t.ty.is_none() { t.ty = ty.strip_prefix("{urn:com:appian:recordtype:datatype}").filter(|id| !id.ends_with("list")).map(Arc::from) }
+                t
+            });
             // A save list can't be evaluated as a value; keep it for later.
             let v = if is_save(&a.value) || ty.ends_with("Save?list") || ty.ends_with("}Save") { Value::Null } else { self.eval(&a.value, env)? };
             let v = if ty.is_empty() { v } else { v.cast(ty).unwrap_or(v) };
@@ -567,7 +591,7 @@ impl<'h> Ctx<'h> {
                 _ => value.map_or(Ok(Value::Null), |x| self.eval(x, &inner))?,
             };
             self.ui.borrow_mut().vars.entry(scope.clone()).or_default().insert(key.clone(), (v.clone(), hash));
-            inner.bind("local", &name, Binding { value: v, target: Some(Target { scope: scope.clone(), name: key, path: vec![] }), origin: None });
+            inner.bind("local", &name, Binding { value: v, target: Some(Target { scope: scope.clone(), name: key, path: vec![], ty: None }), origin: None });
         }
         self.eval(&body.value, &inner)
     }
@@ -594,18 +618,84 @@ impl<'h> Ctx<'h> {
     }
 
     fn component(&self, e: &Arc<Expr>, c: &str, args: &[Arg], env: &Env) -> Result<Value> {
-        if let Some(a) = args.iter().find(|a| a.name.as_ref().is_some_and(|n| n.eq_ignore_ascii_case("showWhen"))) {
-            let v = self.eval(&a.value, env)?;
-            if !v.is_null() && !v.truthy() { return Ok(Value::Null); }
-        }
         let (c, submit) = if c == "buttonWidgetSubmit" { ("buttonWidget", true) } else { (c, false) };
-        let v = self.build(c, positional(&c.to_lowercase()), args, env, &[])?;
+        let browser = matches!(c, "hierarchyBrowserFieldTree" | "hierarchyBrowserFieldColumns");
+        let keys = positional(&c.to_lowercase());
+        // Check visibility once, before any child or other argument is evaluated.
+        let mut visibility = None;
+        for (i, a) in args.iter().enumerate() {
+            let key = a.name.as_deref().or_else(|| keys.get(i).copied()).unwrap_or("");
+            if key.eq_ignore_ascii_case("showWhen") {
+                let v = self.eval(&a.value, env)?;
+                if !v.is_null() && !v.truthy() { return Ok(Value::Null); }
+                visibility = Some(v);
+            }
+        }
+        let lazy: &[&str] = if browser { &["showwhen", "nodeconfigs", "nextlevelvalues", "nextcolumnvalues"] } else { &["showwhen"] };
+        let v = self.build(c, keys, args, env, lazy)?;
         let mut f = v.fields().unwrap().clone();
+        if let Some(v) = visibility {
+            f.retain(|k, _| !k.eq_ignore_ascii_case("showWhen"));
+            f.insert("showWhen".into(), v);
+        }
+        if browser { self.hierarchy(&mut f, c.ends_with("Tree"), e.id, env)?; }
+        if c == "orgChartField" {
+            let user = match f.get("value") { Some(Value::Obj(o)) => o.id.clone(), Some(v) if !v.is_empty() => v.to_text(), _ => self.host.user() };
+            let (path, reports) = self.host.organization(&user, f.get("showAllAncestors").is_some_and(Value::truthy))?;
+            f.insert("ancestors".into(), Value::list(path));
+            f.insert("reports".into(), Value::list(reports));
+        }
+        if c == "scatterChartField" && f.contains_key("xAxisMeasure") {
+            let mut cfg = f.clone();
+            cfg.insert("measures".into(), Value::list(["xAxisMeasure", "yAxisMeasure"].iter().filter_map(|k| f.get(*k).cloned()).collect()));
+            f.insert("config".into(), Value::map(cfg));
+        }
         if submit { f.insert("submit".into(), Value::Bool(true)); }
         if c.ends_with("ChartField") && f.get("config").is_some_and(|v| v.fields().is_some()) { self.chart(c == "pieChartField", &mut f, env)?; }
         f.insert("#id".into(), Value::text(format!("{}:{}", env.0.path, e.id)));
         f.insert("#span".into(), Value::list(vec![Value::Int(e.span.0 as i64), Value::Int(e.span.1 as i64)]));
         Ok(Value::map(f))
+    }
+
+    /// Evaluate only the open levels. Keep the original choices server-side for saves.
+    fn hierarchy(&self, f: &mut Fields, tree: bool, id: u32, env: &Env) -> Result<()> {
+        let path = f.get("pathValue").map(Value::items).unwrap_or_default();
+        let mut values = if tree { path.first().cloned().into_iter().collect() }
+            else { f.get("firstColumnValues").map(Value::items).unwrap_or_default() };
+        let config = f.shift_remove("nodeConfigs");
+        let next = f.shift_remove(if tree { "nextLevelValues" } else { "nextColumnValues" });
+        let mut levels = vec![];
+        let mut choices = vec![];
+        for depth in 0..=path.len() {
+            if values.is_empty() { break }
+            let mut nodes = vec![];
+            let mut offered = vec![];
+            let mut children = vec![];
+            for (i, value) in values.into_iter().enumerate() {
+                let inner = env.child(&format!("H{id}.{depth}.{i}"));
+                inner.set("fv", "nodeValue", value.clone());
+                let eval = |arg: &Option<Value>| match arg {
+                    Some(Value::Func(c)) => match &**c { Closure::Lazy(e, _) => self.eval(e, &inner), _ => Ok(Value::Null) },
+                    _ => Ok(Value::Null),
+                };
+                let node = eval(&config)?;
+                if config.is_some() && node.is_null() { continue }
+                let mut n = node.fields().cloned().unwrap_or_default();
+                n.entry("label".into()).or_insert_with(|| Value::text(value.to_text()));
+                if Some(&value) == path.get(depth) {
+                    n.insert("current".into(), Value::Bool(true));
+                    if n.get("isDrillable").is_none_or(Value::truthy) { children = eval(&next)?.items(); }
+                }
+                nodes.push(Value::map(n));
+                offered.push(value);
+            }
+            levels.push(Value::list(nodes));
+            choices.push(Value::list(offered));
+            values = children;
+        }
+        f.insert("levels".into(), Value::list(levels));
+        f.insert("#choices".into(), Value::list(choices));
+        Ok(())
     }
 
     /// Turns a chart's record data and configuration into plain categories and series.
@@ -628,6 +718,20 @@ impl<'h> Ctx<'h> {
             let r = self.eval(x, &e)?;
             Ok(Value::text(r.to_text()))
         };
+        if f.get("#t").is_some_and(|t| t.to_text() == "scatterChartField") {
+            let mut points = vec![];
+            for row in &rows {
+                let get = |k: &str| row.field(k).cloned().unwrap_or(Value::Null);
+                let mut p = Fields::new();
+                p.insert("x".into(), get("m0"));
+                p.insert("y".into(), get("m1"));
+                p.insert("label".into(), show(&groups[0], &get("g0"))?);
+                if let Some(g) = groups.get(1) { p.insert("series".into(), show(g, &get("g1"))?); }
+                points.push(Value::map(p));
+            }
+            f.insert("data".into(), Value::list(points));
+            return Ok(())
+        }
         let distinct = |k: &str| { let mut v: Vec<Value> = vec![]; for r in &rows { let x = r.field(k).cloned().unwrap_or(Value::Null); if !v.iter().any(|y| y.to_text() == x.to_text()) { v.push(x) } } v };
         let cats = distinct("g0");
         let at = |g: &Value, s: Option<&Value>, m: usize| rows.iter().find(|r| r.field("g0").is_some_and(|x| x.to_text() == g.to_text()) && s.is_none_or(|s| r.field("g1").is_some_and(|x| x.to_text() == s.to_text()))).and_then(|r| r.field(&format!("m{m}")).cloned()).filter(|v| !v.is_null()).unwrap_or(Value::Int(0));
@@ -854,6 +958,8 @@ impl<'h> Ctx<'h> {
         let new = {
             let ui = self.ui.borrow();
             let cur = ui.vars.get(&t.scope).and_then(|s| s.get(&t.name)).map_or(Value::Null, |x| x.0.clone());
+            // As in Appian, saving into a field of an empty record input makes a record of its type
+            let cur = match (&cur, &t.ty) { (Value::Null, Some(ty)) if !t.path.is_empty() => Value::Typed(ty.clone(), Arc::new(Fields::new())), _ => cur };
             set_path(&cur, &t.path, v)?
         };
         let mut ui = self.ui.borrow_mut();

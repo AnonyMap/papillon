@@ -82,6 +82,35 @@ impl Table {
         let cols = t.data["fields"].as_array().into_iter().flatten().filter(|f| f["list"] != true).map(|f| { let n = f["name"].as_str().unwrap_or("").to_string(); Col { column: f["column"].as_str().unwrap_or(&n).to_lowercase(), ty: f["type"].as_str().unwrap_or("").into(), key: f["key"] == true, uuid: String::new(), name: n, calc: None } }).collect();
         Ok(Table { id: t.uuid.clone(), name: t.data["table"].as_str().unwrap_or(&t.name).to_lowercase(), cols, rt: None })
     }
+    fn events(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        self.rt.as_ref().filter(|rt| rt.data["events"] == true).map(|_| {
+            let hash = format!("{:x}", Sha256::digest(self.id.as_bytes()));
+            format!("pp_events_{}", &hash[..40])
+        })
+    }
+    pub fn ensure_events(&self, c: &mut impl GenericClient) -> Result<(), postgres::Error> {
+        if let Some(table) = self.events() {
+            c.batch_execute(&format!("create table if not exists {table} (
+                record_id text not null, seq bigint generated always as identity,
+                actor text not null, operation text not null, at timestamptz not null default clock_timestamp(),
+                primary key(record_id, seq))"))?;
+        }
+        Ok(())
+    }
+    fn log(&self, c: &mut impl GenericClient, id: &str, actor: &str, operation: &str) -> R<()> {
+        if let Some(table) = self.events() {
+            c.execute(&format!("insert into {table}(record_id,actor,operation) values ($1,$2,$3)"), &[&id, &actor, &operation]).map_err(db)?;
+        }
+        Ok(())
+    }
+    pub fn history(&self, c: &mut impl GenericClient, id: &Value) -> anyhow::Result<J> {
+        let Some(table) = self.events() else { return Ok(J::Null) };
+        let rows = c.query(&format!("select actor, operation, to_char(at at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS') from {table}
+            where record_id=$1 and seq > coalesce((select max(seq) from {table} where record_id=$1 and operation='Deleted'), 0)
+            order by seq desc limit 100"), &[&id.to_text()])?;
+        Ok(J::Array(rows.iter().map(|r| serde_json::json!({"actor": r.get::<_, String>(0), "operation": r.get::<_, String>(1), "at": r.get::<_, String>(2)})).collect()))
+    }
     pub fn sql(&self) -> String { format!("appdata.{}", ident(&self.name)) }
     /// True if a record this person can see holds the document.
     pub fn references_document(&self, c: &mut impl GenericClient, id: &str, reg: &Registry, guards: &Guards) -> anyhow::Result<bool> {
@@ -405,7 +434,7 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
 }
 
 /// Inserts rows without a key and updates rows with one. Returns the saved rows.
-pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, depth: usize) -> R<Vec<Value>> {
+pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str, depth: usize) -> R<Vec<Value>> {
     let key = t.key()?.clone();
     let mut out = vec![];
     for row in data.items() {
@@ -423,10 +452,25 @@ pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value
         let names: Vec<_> = cols.iter().map(|c| c.0.clone()).collect();
         let vals: Vec<_> = cols.iter().map(|c| c.1.clone()).collect();
         let k = ident(&key.column);
-        let insert = if cols.is_empty() { format!("insert into {} default values", t.sql()) } else { format!("insert into {} ({}) values ({})", t.sql(), names.join(", "), vals.join(", ")) };
+        let insert = if cols.is_empty() { format!("insert into {} default values", t.sql()) } else { format!("insert into {} as current_row ({}) values ({})", t.sql(), names.join(", "), vals.join(", ")) };
         let set: Vec<String> = cols.iter().filter(|c| !c.2).map(|c| format!("{} = {}", c.0, c.1)).collect();
-        let sql = if given.is_empty() { format!("{insert} returning {k}::text") } else { format!("{insert} on conflict ({k}) do update set {} returning {k}::text", if set.is_empty() { format!("{k} = excluded.{k}") } else { set.join(", ") }) };
-        let id = read(run(c, &sql, &args)?[0].get(0), &key.ty);
+        let mut sql = insert;
+        if !given.is_empty() {
+            let changes = if set.is_empty() { format!("{k} = excluded.{k}") } else { set.join(", ") };
+            sql.push_str(&format!(" on conflict ({k}) do update set {changes}"));
+            if t.events().is_some() {
+                // A repeated save with identical values should not make a history entry.
+                let diff: Vec<_> = names.iter().map(|n| format!("current_row.{n} is distinct from excluded.{n}")).collect();
+                sql.push_str(&format!(" where {}", diff.join(" or ")));
+            }
+        }
+        // PostgreSQL leaves xmax zero on insert and locks the tuple on conflict update.
+        let rows = run(c, &format!("{sql} returning {k}::text, xmax = 0"), &args)?;
+        let id = if let Some(row) = rows.first() {
+            let id = read(row.get(0), &key.ty);
+            t.log(c, &id.to_text(), actor, if row.get(1) { "Created" } else { "Updated" })?;
+            id
+        } else { given.clone() };
         if !given.is_empty() && pg(&key.ty) == "bigint" { // keep generated numbers ahead of ones chosen by hand
             c.execute(&format!("select setval(s::regclass, greatest((select max({k}) from {}), 1)) from pg_get_serial_sequence($1, $2) s where s is not null", t.sql()), &[&t.sql(), &key.column]).map_err(db)?;
         }
@@ -442,7 +486,7 @@ pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value
                 let (fc, tc) = (t.col(r["from"].as_str().unwrap_or(""))?, to.col(r["to"].as_str().unwrap_or(""))?.name.clone());
                 let pv = f.get(&fc.name).cloned().unwrap_or(Value::Null);
                 let kids = Value::list(kids.items().iter().map(|k| papillon_expr::eval::set_path(k, &[Value::text(&tc)], &pv)).collect::<R<_>>()?);
-                let w = write(c, reg, &to, &kids, depth + 1)?;
+                let w = write(c, reg, &to, &kids, actor, depth + 1)?;
                 f.insert(rn.into(), Value::list(w));
             }
         }
@@ -475,8 +519,11 @@ pub fn set_calc(c: &mut impl GenericClient, t: &Table, id: &Value, vals: &[(&Col
     run(c, &format!("update {} set {} where {} = $1::text::{}", t.sql(), set.join(", "), ident(&k.column), pg(&k.ty)), &args)?;
     Ok(())
 }
-pub fn delete(c: &mut impl GenericClient, t: &Table, data: &Value) -> R<i64> {
+pub fn delete(c: &mut impl GenericClient, t: &Table, data: &Value, actor: &str) -> R<i64> {
     let key = t.key()?;
     let ids: Vec<String> = data.items().iter().map(|v| bind(v.field(&key.name).unwrap_or(v), &key.ty)).collect::<R<Vec<_>>>()?.into_iter().flatten().collect();
-    c.execute(&format!("delete from {} where {}::text = any($1)", t.sql(), ident(&key.column)), &[&ids]).map(|n| n as i64).map_err(db)
+    let k = ident(&key.column);
+    let rows = c.query(&format!("delete from {} where {k}::text = any($1) returning {k}::text", t.sql()), &[&ids]).map_err(db)?;
+    for row in &rows { t.log(c, &row.get::<_, String>(0), actor, "Deleted")? }
+    Ok(rows.len() as i64)
 }

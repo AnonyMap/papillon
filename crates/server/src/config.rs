@@ -34,6 +34,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("log.dir", "logs", "Log folder, relative to PAPILLON_HOME"),
     ("log.stdout", "true", "Also write the server log to standard output"),
     ("upload.max-mb", "75", "Largest upload"),
+    ("export.max-rows", "100000", "Most rows a record list exports to a spreadsheet"),
     ("records.allow-unenforced-row-security", "false", "Papillon can't apply imported record-level security rules yet, so those records are hidden from everyone but administrators. true shows them to everyone who can see the record type"),
     ("integrations.allow-local", "false", "Let integrations call this machine, private networks and cloud metadata addresses"),
     ("tasks.email", "true", "Email active assignees when they receive a task"),
@@ -113,7 +114,7 @@ impl Config {
         let c = Config { home: home.into(), map, topology };
         for k in ["server.port", "db.port", "smtp.port"] { c.get(k).parse::<u16>().with_context(|| format!("{k} must be a port number"))?; }
         if c.int("db.pool") < 4 { bail!("db.pool must be at least 4") }
-        for k in ["db.pool", "session.hours", "upload.max-mb", "session.idle-minutes", "session.admin-idle-minutes", "login.max-failures", "login.lockout-minutes", "portal.requests-per-minute"] { if c.int(k) < 1 { bail!("{k} must be a whole number above 0") } }
+        for k in ["db.pool", "session.hours", "upload.max-mb", "session.idle-minutes", "session.admin-idle-minutes", "login.max-failures", "login.lockout-minutes", "portal.requests-per-minute", "export.max-rows"] { if c.int(k) < 1 { bail!("{k} must be a whole number above 0") } }
         for k in ["cleanup.process-days", "cleanup.version-days", "cleanup.screen-hours"] {
             let min = if k == "cleanup.screen-hours" { 1 } else { 0 };
             if !c.get(k).parse::<u32>().is_ok_and(|n| (min..=365000).contains(&n)) { bail!("{k} must be a whole number between {min} and 365000") }

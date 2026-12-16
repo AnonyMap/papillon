@@ -36,7 +36,8 @@ pub fn versions(h: &PHost, id: &str, r: &Req, number: Option<&str>) -> Result<Re
     if let Some(o) = h.reg.get(id) {
         let level = if write { Level::Editor } else { Level::Viewer };
         if o.kind != "document" || !h.user.designer() || h.can(&o) < level { return deny(403, "No access to these versions") }
-    } else if !h.user.admin() && (doc.get::<_, String>(3) != h.user.username || c.query_opt("select 1 from pp_object where uuid=$1", &[&id])?.is_some()) {
+    } else if !h.user.admin() && (write || doc.get::<_, String>(3) != h.user.username || c.query_opt("select 1 from pp_object where uuid=$1", &[&id])?.is_some()) {
+        // An uploaded file may already be evidence on a record or task that others rely on, so only administrators replace it
         return deny(403, "No access to these versions")
     }
     if write {

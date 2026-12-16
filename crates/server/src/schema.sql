@@ -23,6 +23,18 @@ alter table pp_session add column if not exists idp text;
 alter table pp_session add column if not exists id_token text;
 -- Which identity provider made this account, if any
 alter table pp_user add column if not exists idp text;
+alter table pp_user add column if not exists supervisor text references pp_user(username) on delete set null;
+alter table pp_user add column if not exists department text not null default '';
+-- A user's effective memberships include both explicit assignments and live profile matches.
+create table if not exists pp_group_rules (grp text primary key, rules jsonb not null);
+create or replace view pp_rule_member as
+  select distinct g.grp, u.username as member
+  from pp_group_rules g cross join lateral jsonb_array_elements(g.rules) r cross join pp_user u
+  where u.active and lower(r->>'value') = lower(trim(case r->>'field'
+    when 'department' then u.department when 'username' then u.username when 'supervisor' then u.supervisor end));
+create or replace view pp_members as
+  select grp, member, is_group from pp_group_member
+  union select grp, member, false from pp_rule_member;
 alter table pp_user add column if not exists locale text not null default '';
 -- Identity providers: OpenID Connect and LDAP. The secret is encrypted with secret.key
 create table if not exists pp_idp (id text primary key, kind text not null check (kind in ('oidc','ldap')), name text not null, position int not null default 0, enabled boolean not null default true, config jsonb not null, secret bytea);

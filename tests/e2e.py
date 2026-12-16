@@ -66,6 +66,9 @@ class Client:
         c, b, _ = s.raw(m, path, body, **k)
         try: return c, json.loads(b)
         except ValueError: return c, b.decode("utf-8", "replace")
+    def upload(s, name, data):
+        c, r = s("POST", "/suite/api/documents", b'--up\r\nContent-Disposition: form-data; name="file"; filename="' + name.encode() + b'"\r\n\r\n' + data + b'\r\n--up--\r\n', content_type="multipart/form-data; boundary=up")
+        assert c == 200, r; return r[0]["id"]
     def form(s, path, meta, files=(), action="import", **k):
         b = "e2eboundary"; out = f'--{b}\r\nContent-Disposition: form-data; name="json"\r\n\r\n{json.dumps(meta)}\r\n'.encode()
         for n, d in files: out += f'--{b}\r\nContent-Disposition: form-data; name="f"; filename="{n}"\r\n\r\n'.encode() + d + b"\r\n"
@@ -101,6 +104,7 @@ class Screen:
         code, r = (who or s.c)("POST", "/suite/api/event", {"screen": s.r["screen"], "revision": s.r.get("revision", 0), "id": id_, "value": value}, node=node)
         if code == 200 and r.get("ui"): s.ui = r["ui"]; s.r["revision"] = r.get("revision", 0)
         return code, r
+    def text(s): return json.dumps(s.ui)
 DEP = "/suite/deployment-management/v2"
 
 def wait_for(c, kind, id_, v=DEP): return until(lambda: (lambda r: r if r[1]["status"] != "IN_PROGRESS" else None)(c("GET", f"{v}/{kind}/{id_}")))[1]
@@ -213,6 +217,10 @@ def main():
     eq("upload succeeds", c, 200)
     c, own = adm("POST", base, b'--up\r\nContent-Disposition: form-data; name="file"; filename="own.txt"\r\n\r\nmine\r\n--up--\r\n', content_type="multipart/form-data; boundary=up")
     assert c == 200, own
+    text_url = base + "/" + own[0]["id"]
+    eq("text viewer uses plain text", adm.raw("GET", text_url + "?preview=1")[2]["content-type"], "text/plain; charset=utf-8")
+    eq("the viewer checks the same permissions", ana.raw("GET", text_url + "?preview=1")[0], 403)
+    check("ordinary text downloads stay attachments", "attachment" in adm.raw("GET", text_url)[2]["content-disposition"])
     for kind in ("fileUploadField", "signatureField"):
         def attachment(initial):
             return Screen(adm, kind="preview", expression=f'a!localVariables(local!doc: {initial}, a!{kind}(label: "Attach", value: local!doc, saveInto: local!doc))')
@@ -247,8 +255,9 @@ def main():
         body = f'--up\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n\r\n'.encode() + data + b"\r\n--up--\r\n"
         return client("POST", path + "/versions?version=" + str(expected), body, content_type="multipart/form-data; boundary=up")
     eq("a record viewer cannot replace an attachment", version(zed, url, "note.txt", b"oops")[0], 403)
-    eq("upload a second version with the same ID", version(ana, url, "new.txt", b"second"), (200, {"id": files[0]["id"], "version": 2}))
-    eq("stale upload is refused", version(ana, url, "new.txt", b"stale")[0], 409)
+    eq("its uploader can't replace an attachment others rely on", version(ana, url, "new.txt", b"swapped")[0], 403)
+    eq("an administrator uploads a second version with the same ID", version(adm, url, "new.txt", b"second"), (200, {"id": files[0]["id"], "version": 2}))
+    eq("stale upload is refused", version(adm, url, "new.txt", b"stale")[0], 409)
     eq("a record sees the current version", zed.raw("GET", url)[1], b"second")
     eq("history stays private", zed.raw("GET", url+"/versions/1")[0], 403)
     eq("both versions are downloadable across nodes", [ana.raw("GET", url+"/versions/"+str(i), node=b)[1] for i in [1,2]], [b"hello", b"second"])
@@ -525,6 +534,10 @@ def main():
     assert ben("POST", "/suite/api/task-email", {"enabled":True})[0] == 200
     group_mail(b, [])
 
+    link = Screen(adm, kind="preview", expression=f'a!startProcessLink(label: "Pick values", processModel: "{pk}", processParameters: a!map(b: 42))')
+    c, r = link.send("Pick values", {"b": 666}); assert c == 200, r
+    eq("a process link passes the evaluated inputs", find(r["start"]["ui"], labelled("Twice"))["value"], 42)
+    eq("a direct open cannot supply link parameters", adm("POST", "/suite/api/screen", {"kind": "start", "model": pk, "#parameters": {"b": 666}})[0], 400)
     section("Task time limits")
     c, r = adm("POST", "/suite/api/studio/objects", {"kind": "processModel", "name": "EQ Approval With Limits", "app": app}); assert c == 200, r
     lim = r["uuid"]; o = adm("GET", f"/suite/api/studio/objects/{lim}")[1]; m = o["model"]
@@ -623,6 +636,46 @@ def main():
     def started(model_id, inputs):
         c, r = adm("POST", f"{S}objects/{model_id}/start", {"inputs": inputs}); assert c == 200, r
         return adm("GET", f"{S}process/{r['id']}")[1]
+    section("Upgrade running processes")
+    flow = model("REV Waiting", [("result", "Text")], [step(0, "core.0", "Start", [1]),
+        step(1, "internal.17", "Review revision", [2], assignees=[{"kind": "user", "value": "ben"}]), step(2, "core.1", "End", [])])
+    def waiting():
+        c, x = adm("POST", f"{S}objects/{flow}/start", {"inputs": {"result": {"expr": '"Original"'}}}); assert c == 200, x
+        return x["id"], int(sql_one(f"select id from pp_task where process={x['id']}"))
+    pid_new, task_new = waiting()
+    pid_old, task_old = waiting()
+    stale = Screen(ben, kind="task", id=task_new)
+    path = S + "objects/" + flow
+    rev = adm("GET", path)[1]
+    v1, graph = rev["version"], rev["model"]
+    def publish(graph, version):
+        c, x = adm("PUT", path, {"version": version, "model": graph}); assert c == 200, x
+        return adm("GET", path)[1]["version"]
+    missing = json.loads(json.dumps(graph))
+    missing["nodes"].pop(1)
+    missing["nodes"][0]["to"][0]["to"] = 2
+    v2 = publish(missing, v1)
+    upgrade = f"/suite/api/admin/processes/{pid_new}/upgrade"
+    eq("only admins upgrade", dee("POST", upgrade, {})[0], 403)
+    c, x = adm("POST", upgrade, {})
+    check("a missing waiting step is explained", c == 400 and "Review revision" in str(x), x)
+    eq("failure leaves the version alone", sql_one(f"select model_version from pp_process where id={pid_new}"), str(v1))
+    graph["nodes"][1]["to"][0]["to"] = 3
+    graph["nodes"].append(step(3, "internal.16", "New path", [2], outputs=[{"target": "result", "expr": 'pv!result & " changed"'}]))
+    v3 = publish(graph, v2)
+    eq("a newer publication requires reconfirmation", adm("POST", upgrade + f"?version={v2}", {})[0], 409)
+    for endpoint in ("admin/processes", "studio/monitor"):
+        data = adm("GET", "/suite/api/" + endpoint)[1]
+        row_ = next(x for x in (data if isinstance(data, list) else data["processes"]) if x["id"] == pid_new)
+        eq(endpoint + " offers the upgrade", (row_["version"], row_["latest"]), (v1, v3))
+    c, x = adm("POST", upgrade + f"?version={v3}", {}); eq("upgrade while waiting", (c, x.get("ok")), (200, True))
+    eq("stale form must be reopened", stale.send("Done")[0], 409)
+    for pid_, task_, result_ in [(pid_new, task_new, "Original changed"), (pid_old, task_old, "Original")]:
+        eq("finish the existing task", Screen(ben, kind="task", id=task_).send("Done")[0], 200)
+        run_ = adm("GET", f"{S}process/{pid_}")[1]
+        eq("only the chosen process follows the new path", (run_["status"], run_["variables"]["result"]), ("completed", result_))
+    eq("ended processes cannot upgrade", adm("POST", upgrade, {})[0], 400)
+
     filing = model("DOC File a report", [("doc", "Document"), ("f", "Folder")], [step(0, "core.0", "Start", [1]),
         step(1, "internal.9", "Make folder", [2], params=[P_("FolderName", '"Reports " & 2026')], outputs=[{"target": "f", "expr": "ac!NewFolder"}]),
         step(2, "internal2.movedocument", "File it", [3], params=[P_("Content", "pv!doc"), P_("Destination", "pv!f")]), step(3, "core.1", "End", [])])
@@ -656,6 +709,26 @@ def main():
     eq("a process deactivates a user", started(off, {"who": {"expr": 'touser("zoe")'}})["status"], "completed")
     check("who then can't sign in", next(u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "zoe")["active"] is False)
     eq("it can't deactivate whoever runs it", started(off, {"who": {"expr": 'touser("admin")'}})["status"], "paused")
+
+    section("Group membership rules")
+    users_url = "/suite/api/admin/users"
+    groups_url = "/suite/api/admin/groups"
+    medics = groups_url + "/" + r["uuid"]
+    def rule(field, value): return adm("PUT", medics + "/rules", {"rules": [{"field": field, "value": value}]})[0]
+    def roster(): return next(g for g in adm("GET", groups_url, node=b)[1] if g["name"] == "Night Shift Medics")["members"]
+    eq("unknown fields are refused", rule("unknown", "sales"), 400)
+    eq("rules on fields an identity provider may set are refused", rule("email", "kelly@example.com"), 400)
+    eq("a department rule", rule("department", " Sales "), 200)
+    eq("create a matching person", adm("POST", users_url, dict(username="kelly", department="sales", role="user"))[0], 200)
+    eq("joins automatically", [(x["id"], x["byRule"]) for x in roster()], [("kelly", True)])
+    eq("edit the profile", adm("PUT", users_url + "/kelly", {"department": "Delivery"})[0], 200)
+    eq("no longer a match", roster(), [])
+    eq("edit the rule", rule("department", "delivery"), 200)
+    eq("matches again", [x["id"] for x in roster()], ["kelly"])
+    eq("also add by hand", adm("POST", medics + "/members", {"id": "kelly"})[0], 200)
+    eq("one person with both sources", [(x["direct"], x["byRule"]) for x in roster()], [(True, True)])
+    eq("clear rules", adm("PUT", medics + "/rules", {"rules": []})[0], 200)
+    eq("the direct assignment survives", [(x["id"], x["byRule"]) for x in roster()], [("kelly", False)])
 
     section("Feeds and News")
     c, r = adm("POST", S + "objects", {"kind": "tempoFeed", "name": "Request News", "app": app}); check("a feed is made", c == 200, r); fd = r.get("uuid")
@@ -834,7 +907,7 @@ def main():
     section("Custom record fields")
     o = adm("GET", S + "objects/" + rt)[1]
     band = {"name": "costBand", "label": "Cost band", "type": "Text", "custom": True, "expr": "if(rv!record['recordType!EQ Request.fields.cost'] >= 1000, \"High\", \"Low\")"}
-    c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"fields": o["data"]["fields"] + [band]}}); check("a designer adds a custom field", c == 200, r)
+    c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"events": True, "fields": o["data"]["fields"] + [band]}}); check("a designer adds a custom field", c == 200, r)
     x = adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode()
     check("it's kept as Appian keeps one", "<isCustomField>true</isCustomField>" in x and "<fieldCalculationType>WRITE_TIME</fieldCalculationType>" in x)
     eq("a custom field needs an expression", adm("PUT", S + "objects/" + rt, {"version": adm("GET", S + "objects/" + rt)[1]["version"], "lists": {"fields": o["data"]["fields"] + [{**band, "name": "empty", "expr": ""}]}})[0], 400)
@@ -849,6 +922,29 @@ def main():
     c, r = adm("POST", "/suite/api/studio/test", {"expression": "a!queryRecordType(recordType: 'recordType!EQ Request', filters: a!queryFilter(field: 'recordType!EQ Request.fields.costBand', operator: \"=\", value: \"High\"), pagingInfo: a!pagingInfo(1, 1), fetchTotalCount: true).totalCount"})
     eq("queries filter by it", str(r.get("value")), high())
 
+    section("Record events")
+    event_id = int(sql_one("select id from appdata.eq_request where title = 'Custom field check'"))
+    def detail(who): return Screen(who, kind="record", type=rt, id=event_id)
+    def history(): return detail(adm).r["record"]["history"]
+    eq("write records logs creation", [(e["operation"], e["actor"]) for e in history()], [("Created", "admin")])
+    change = model("EQ Assign request", [("key", "Integer")], [step(0, "core.0", "Start", [1]),
+        step(1, "internal3.write_records_to_source", "Update", [2], params=[P_("RecordType", "'recordType!EQ Request'"), P_("Records", 'a!map(id: pv!key, status: "Assigned")')]), step(2, "core.1", "End", [])])
+    o = adm("GET", S + "objects/" + rt)[1]
+    act = dict(key="assign", title="Assign", target=change, context="a!map(key: rv!identifier)")
+    c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"actions": o["data"]["actions"] + [act]}}); assert c == 200, r
+    action = next(x for x in detail(adm).r["record"]["actions"] if x["target"] == change)
+    for _ in range(2):
+        x = Screen(adm, kind="start", model=change, recordType=rt, id=event_id, action=action["uuid"])
+        eq("submit a record action", x.send("Start")[0], 200)
+    def action_item(identifier):
+        return Screen(adm, kind="preview", expression=f"""a!recordActionField(actions: a!recordActionItem(action: 'recordType!EQ Request.actions.assign', identifier: {identifier}))""")
+    item = lambda v: v.get("#t") == "recordActionItem"
+    c, r = action_item(event_id).send(item); assert c == 200, r
+    eq("the interface opens the related action", r["start"]["title"], "Assign")
+    eq("a missing record cannot open a related action", action_item(-111).send(item)[0], 400)
+    eq("an unchanged write adds no history", [e["operation"] for e in history()], ["Updated", "Created"])
+    check("history records who and when", all(e["at"] and e["actor"] == "admin" for e in history()))
+
     section("Record-level security")
     o = adm("GET", S + "objects/" + rt)[1]
     cheap = "a!queryFilter(field: 'recordType!EQ Request.fields.cost', operator: \"<\", value: 1000)"
@@ -856,6 +952,8 @@ def main():
     eq("a rule must say whom it's for", adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": [{"expr": cheap}]}})[0], 400)
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": rules}}); check("an administrator sets rules", c == 200, r)
     check("they're kept with the record type", "<?papillon-row-security" in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode())
+    check("hidden records give no history", detail(ana).status != 200 and "history" not in detail(ana).r)
+    eq("a reader sees history", detail(ben).r["record"]["history"], history())
     def seen(who):
         # With every user filter cleared, as the page's defaults narrow the list
         x = Screen(who, kind="page", site="equipment", page="requests"); g = find(x.ui, lambda v: "filterChoices" in v)
@@ -963,12 +1061,163 @@ def main():
     violation("export preserves field scope", "insert into appdata.cm_field(scope) values ('Category')", "23514", "cm_field_scope", "prod")
     check("load sample case configuration", sql((ROOT / "examples/case-management.sql").read_text()))
     for page, labels in [("categories", ["Buildings", "Technology", "CM Facilities", "CM IT Managers"]), ("types", ["Repair", "Room booking", "Account access", "CM Maintenance", "CM IT Support"]),
-                         ("fields", ["Contact number", "Building", "Fault"])]:
-        screen = Screen(adm, kind="page", site="cases", page=page)
+                         ("fields", ["Contact number", "Building", "Fault"]), ("blocks", ["Triage", "Fix it", "Grant access"])]:
+        screen = Screen(adm, kind="page", site="case-setup", page=page)
         check(f"case {page} list", screen.status == 200 and all(label in json.dumps(screen.ui) for label in labels), str(screen.r)[:400])
     violation("a field cannot target both a category and a type", "update appdata.cm_field set categoryid=(select id from appdata.cm_category where name='Buildings') where label='Fault'", "23514", "cm_field_scope")
     violation("a scoped field needs a target", "update appdata.cm_field set categoryid=null where label='Building'", "23514", "cm_field_scope")
+    c, r = dev("POST", S + "objects", {"kind": "recordType", "name": "Odd Type", "table": "odd_type", "fields": [{"name": "id", "type": "Integer", "key": True}, {"name": "at", "type": "Date and Time"}]})
+    check("a record field of an unknown type is refused, not turned into text", c == 400 and "Date and Time" in str(r), (c, r))
+    objs = {(o["kind"], o["name"]): o["uuid"] for o in dev("GET", S + "objects")[1]}
+    PW = "a long password 9"
+    people = [("rita", "CM Requesters"), ("wendy", "CM Maintenance"), ("nate", "CM North Team"), ("maria", "CM Facilities"), ("ivy", "CM IT Support"), ("otto", "CM IT Managers")]
+    for n, g in people: a.cli("user", "add", n, "--first-name", n.title(), "--last-name", "Test", "--email", f"{n}@example.com", "--group", g, "--group", "CM Everyone", "--password-stdin", stdin=PW + "\n")
+    U = {n: Client(a, n, PW) for n, _ in people}
+    CASE = objs["recordType", "CM Case"]
+    def actions(screen): return {x["title"]: x for x in (screen.r.get("record") or {}).get("actions", [])} if isinstance(screen.r, dict) else {}
+    section("Case Management: Opening a repair in North Hall, as a requester")
+    x = Screen(U["rita"], kind="page", site="requests", page="new"); check("requester opens the New Request page", x.status == 200, x.r)
+    kinds = find(x.ui, labelled("Kind of case"))["choiceLabels"]
+    x.send("Kind of case", kinds.index("Buildings: Repair") + 1)
+    check("the repair's questions appear", all(find(x.ui, labelled(l)) for l in ("Contact number", "Building", "Fault")), x.text()[:600])
+    x.send("Title", "Leaking tap"); x.send("Building", 1); x.send("Fault", "Tap in room 2 drips"); x.send("Anything else", "Since Monday")
+    c, r = x.send("Open case"); check("the case opens", c == 200 and r.get("done"), r)
+    cid = until(lambda: sql_one("select id from appdata.cm_case where title='Leaking tap'"))
+    eq("routed to the North team", sql_one(f"select o.name from appdata.cm_case c join pp_object o on o.uuid=c.team where c.id={cid}"), "CM North Team")
+    eq("numbered from its type", sql_one(f"select number from appdata.cm_case where id={cid}"), f"REP-{10000 + int(cid)}")
+    eq("its tasks are copied from the workflow", sql_one(f"select string_agg(name || ':' || status, ', ' order by position) from appdata.cm_task where caseid={cid}"), "Check the details:Open, Choose who fixes it:Pending, Get a contractor quote:Pending, Photo of the repair:Pending, Your request is done:Pending")
+    eq("its answers are kept", sql_one(f"select string_agg(v.value, '|' order by f.position) from appdata.cm_value v join appdata.cm_field f on f.id=v.fieldid where v.caseid={cid}"), "North Hall|Tap in room 2 drips")
+    check("the history says so", "routed to CM North Team" in sql_one(f"select what from appdata.cm_event where caseid={cid}"), sql_one(f"select what from appdata.cm_event where caseid={cid}"))
+    task = lambda who, name: until(lambda: next((t for t in U[who]("GET", "/suite/api/tasks")[1] if t["name"].startswith(name)), None), 20)
 
+    section("Case Management: Working it, as the North team")
+    x = Screen(U["nate"], kind="page", site="cases", page="team-cases"); check("Team Cases opens", x.status == 200, x.r)
+    check("and lists the case, unclaimed", "Leaking tap" in x.text() and "Unclaimed" in x.text(), x.text()[:800])
+    check("Maintenance doesn't see it", "Leaking tap" not in Screen(U["wendy"], kind="page", site="cases", page="team-cases").text())
+    t = task("nate", "Check the details"); check("the first task reaches the team", t, U["nate"]("GET", "/suite/api/tasks")[1])
+    check("but not another team", not any(x["name"].startswith("Check the details") for x in U["wendy"]("GET", "/suite/api/tasks")[1]))
+    v = Screen(U["nate"], kind="record", type=CASE, id=int(cid)); check("the case view opens", v.status == 200, v.r)
+    check("it shows the answers and the next task", all(s in v.text() for s in ("North Hall", "Tap in room 2 drips", "Check the details")), v.text()[:1500])
+    acts = actions(v); check("a teammate can claim it", "Claim" in acts, acts)
+    c = Screen(U["nate"], kind="start", model=acts["Claim"]["target"], recordType=CASE, action=acts["Claim"]["uuid"], id=int(cid)); check("claim form opens", c.status == 200, c.r)
+    code, r = c.send("Claim"); check("claimed", code == 200 and r.get("done"), r)
+    eq("now nate's, in progress", sql_one(f"select owner || ' ' || status from appdata.cm_case where id={cid}"), "nate In progress")
+    check("My Cases lists it", "Leaking tap" in Screen(U["nate"], kind="page", site="cases", page="my-cases").text())
+    f = Screen(U["nate"], kind="task", id=t["id"]); check("the task form opens", f.status == 200, f.r)
+    f.send("Note", "Spoke to Rita"); code, r = f.send("Done"); check("confirmed", code == 200 and r.get("done"), r)
+    t = task("nate", "Choose who fixes it"); check("the decision comes next", t)
+    f = Screen(U["nate"], kind="task", id=t["id"]); code, r = f.send("Record decision"); check("a decision needs an answer", code == 200 and r.get("problems"), r)
+    f.send("Decision", 1); code, r = f.send("Record decision"); check("decided", code == 200 and r.get("done"), r)
+    t = task("nate", "Photo of the repair"); check("then the upload", t)
+    doc = U["nate"].upload("tap.jpg", b"pretend photo")
+    f = Screen(U["nate"], kind="task", id=t["id"]); f.send("Document", [doc]); code, r = f.send("Attach and finish"); check("attached", code == 200 and r.get("done"), r)
+    check("the case closes after the email", until(lambda: sql_one(f"select status from appdata.cm_case where id={cid}") == "Closed", 20), sql_one(f"select status from appdata.cm_case where id={cid}"))
+    eq("each task's outcome is kept", sql_one(f"select string_agg(outcome, ' | ' order by position) from appdata.cm_task where caseid={cid}"), "Confirmed | Our team | Skipped: only when Choose who fixes it = A contractor | tap | Sent to rita@example.com")
+    check("the requester got the email", "rita@example.com" in sql_one("select string_agg(recipients || ':' || subject, ',') from pp_outbox"), sql_one("select string_agg(recipients || ':' || subject, ',') from pp_outbox"))
+    v = Screen(U["nate"], kind="record", type=CASE, id=int(cid)); check("documents tab has the photo", "documentDownloadLink" in v.text() and "\"label\": \"tap\"" in v.text())
+    check("history has every step", int(sql_one(f"select count(*) from appdata.cm_event where caseid={cid}")) >= 6, sql_one(f"select string_agg(what, ' / ' order by id) from appdata.cm_event where caseid={cid}"))
+
+    section("Case Management: Requesters")
+    r_ = Screen(U["rita"], kind="page", site="requests", page="mine"); check("My Requests lists her case", "Leaking tap" in r_.text(), r_.r)
+    v = Screen(U["rita"], kind="record", type=CASE, id=int(cid)); check("she can open it", v.status == 200, v.r)
+    check("she sees her shared note but not the team's", "Since Monday" in v.text() and "Spoke to Rita" not in v.text(), v.text()[:300])
+    check("she can't claim or cancel", not {"Claim", "Cancel case"} & set(actions(v)), actions(v))
+    check("she can't open the workspace", Screen(U["rita"], kind="page", site="cases", page="team-cases").status in (403, 404))
+    eq("Maintenance can't open North's case", Screen(U["wendy"], kind="record", type=CASE, id=int(cid)).status in (400, 403, 404), True)
+
+    section("Case Management: Routing: a South Hall repair goes to Maintenance")
+    x = Screen(U["wendy"], kind="page", site="cases", page="new"); kinds = find(x.ui, labelled("Kind of case"))["choiceLabels"]
+    x.send("Kind of case", kinds.index("Buildings: Repair") + 1); x.send("Title", "Broken window"); x.send("Building", 2); x.send("Fault", "Cracked pane")
+    x.send("For", [{"$obj": "user", "id": "rita"}])
+    code, r = x.send("Open case"); check("a worker opens one for someone", code == 200 and r.get("done"), r)
+    c2 = until(lambda: sql_one("select id from appdata.cm_case where title='Broken window'"))
+    eq("routed to the default team", sql_one(f"select o.name from appdata.cm_case c join pp_object o on o.uuid=c.team where c.id={c2}"), "CM Maintenance")
+    eq("for rita, opened by wendy", sql_one(f"select requester || ' ' || openedby from appdata.cm_case where id={c2}"), "rita wendy")
+
+    section("Case Management: Control panel, as a case manager")
+    CTYPE = objs["recordType", "CM Case Type"]; BLOCK = objs["recordType", "CM Block"]
+    grp = lambda name: {"$obj": "group", "id": objs["group", name]}
+    def list_action(who, site, page, title):
+        p = Screen(U[who], kind="page", site="case-setup", page=page)
+        acts_ = {x["title"]: x for x in (p.r.get("record") or {}).get("actions", [])}
+        return p, acts_.get(title)
+    p, act = list_action("maria", "case-setup", "types", "New case type"); check("a manager sees New case type", act, p.r if p.status != 200 else (p.r.get("record")))
+    f = Screen(U["maria"], kind="start", model=act["target"], recordType=CTYPE, action=act["uuid"]); check("its form opens", f.status == 200, f.r)
+    cats = find(f.ui, labelled("Category"))["choiceLabels"]; eq("she can only use her own categories", cats, ["Buildings"])
+    f.send("Category", 1); f.send("Name", "Lift fault"); f.send("Number prefix", "LIFT"); f.send("Default team", [grp("CM Maintenance")])
+    for _ in range(2): f.send(lambda v: v.get("label") == "Add a task block" and "#id" in v)
+    rows = find(f.ui, lambda v: v.get("#t") == "gridLayout" and v.get("rows") is not None and "Order" in json.dumps(v.get("headerCells")))["rows"]
+    blocks = rows[0]["contents"][1]["choiceLabels"]
+    f.event(rows[0]["contents"][1]["#id"], blocks.index("Triage") + 1)
+    rows = find(f.ui, lambda v: v.get("#t") == "gridLayout" and "Order" in json.dumps(v.get("headerCells")))["rows"]
+    f.event(rows[1]["contents"][1]["#id"], blocks.index("Tell them") + 1)
+    code, r = f.send("Save"); check("she saves a new case type with a workflow", code == 200 and r.get("done"), r)
+    lift = until(lambda: sql_one("select id from appdata.cm_case_type where name='Lift fault'"))
+    eq("its workflow is saved in order", sql_one(f"select string_agg(b.name, ',' order by p.position) from appdata.cm_placement p join appdata.cm_block b on b.id=p.blockid where p.casetypeid={lift}"), "Triage,Tell them")
+
+    x = Screen(U["rita"], kind="page", site="requests", page="new"); kinds = find(x.ui, labelled("Kind of case"))["choiceLabels"]
+    check("requesters can open the new type at once", "Buildings: Lift fault" in kinds, kinds)
+    x.send("Kind of case", kinds.index("Buildings: Lift fault") + 1); x.send("Title", "Lift stuck"); x.send("Building", 3); code, r = x.send("Open case"); check("and do", code == 200 and r.get("done"), r)
+    c3 = until(lambda: sql_one("select id from appdata.cm_case where title='Lift stuck'"))
+    eq("numbered with its prefix", sql_one(f"select number from appdata.cm_case where id={c3}"), f"LIFT-{10000 + int(c3)}")
+    check("following the new workflow", until(lambda: sql_one(f"select string_agg(name, ',' order by position) from appdata.cm_task where caseid={c3}") == "Check the details,Your request is done"), sql_one(f"select string_agg(name, ',' order by position) from appdata.cm_task where caseid={c3}"))
+
+    section("Case Management: Changing a workflow changes only new cases")
+    REP = sql_one("select id from appdata.cm_case_type where name='Repair'")
+    v = Screen(U["maria"], kind="record", type=CTYPE, id=int(REP)); acts = actions(v); check("Edit on her own type", "Edit" in acts, acts)
+    check("the type's summary previews the intake form and routing", all(s in v.text() for s in ("Fault", "North Hall", "CM North Team", "Photo of the repair")), v.text()[:500])
+    f = Screen(U["maria"], kind="start", model=acts["Edit"]["target"], recordType=CTYPE, action=acts["Edit"]["uuid"], id=int(REP)); check("its edit form opens filled in", f.status == 200 and "Repair" in f.text(), f.r)
+    rows = find(f.ui, lambda v: v.get("#t") == "gridLayout" and "Order" in json.dumps(v.get("headerCells")))["rows"]
+    remove = find(rows[1], lambda v: v.get("#t") == "richTextItem" and v.get("text") == "Remove" if isinstance(v, dict) else False)
+    code, r = f.event(remove["link"]["#id"] if "#id" in remove.get("link", {}) else remove["#id"]); check("remove the Fix it block", code == 200, r)
+    code, r = f.send("Save"); check("saved", code == 200 and r.get("done"), r)
+    eq("the workflow lost a block", sql_one(f"select string_agg(b.name, ',' order by p.position) from appdata.cm_placement p join appdata.cm_block b on b.id=p.blockid where p.casetypeid={REP}"), "Triage,Tell them")
+    eq("the routing rule survives the edit", sql_one(f"select count(*) from appdata.cm_routing_rule where casetypeid={REP}"), "1")
+    eq("the open repair keeps its tasks", sql_one(f"select count(*) from appdata.cm_task where caseid={c2}"), "5")
+
+    section("Case Management: Roles")
+    v = Screen(U["otto"], kind="record", type=CTYPE, id=int(REP)); check("another category's manager can't edit it", "Edit" not in actions(v), actions(v))
+    sv = objs["processModel", "CM Save Case Type"]
+    w = Screen(U["wendy"], kind="start", model=sv); check("a worker can't start changing a case type", w.status == 403, (w.status, w.r))
+    check("nor open the control panel", Screen(U["wendy"], kind="page", site="case-setup", page="types").status in (403, 404))
+    p, act = list_action("otto", "case-setup", "types", "New case type")
+    f = Screen(U["otto"], kind="start", model=act["target"], recordType=CTYPE, action=act["uuid"])
+    eq("otto's form offers only Technology", find(f.ui, labelled("Category"))["choiceLabels"], ["Technology"])
+    code, r = U["otto"]("POST", "/suite/api/studio/objects/" + sv + "/start", {"inputs": {}}); check("Designer's API is closed to managers", code in (401, 403), (code, r))
+
+    section("Case Management: A task that runs only after a given decision")
+    t = task("wendy", f"Check the details (REP-{10000 + int(c2)})"); f = Screen(U["wendy"], kind="task", id=t["id"]); f.send("Done")
+    t = task("wendy", f"Choose who fixes it (REP-{10000 + int(c2)})"); f = Screen(U["wendy"], kind="task", id=t["id"]); f.send("Decision", 2); f.send("Record decision")
+    check("choosing a contractor brings the quote task", task("wendy", f"Get a contractor quote (REP-{10000 + int(c2)})"), sql_one(f"select string_agg(name||':'||status, ', ' order by position) from appdata.cm_task where caseid={c2}"))
+    section("Case Management: Task blocks from the control panel, and a task that opens a linked case")
+    p, act = list_action("maria", "case-setup", "blocks", "New task block"); check("New task block", act, p.r)
+    f = Screen(U["maria"], kind="start", model=act["target"], recordType=BLOCK, action=act["uuid"])
+    f.send("Category", 1); f.send("Name", "Follow-up"); f.send(lambda v: v.get("label") == "Add a task" and "#id" in v)
+    row = find(f.ui, lambda v: v.get("#t") == "gridLayout" and "Kind" in json.dumps(v.get("headerCells")))["rows"][0]["contents"]
+    kinds_ = row[0]["choiceLabels"]; f.event(row[0]["#id"], kinds_.index("Open case") + 1)
+    row = find(f.ui, lambda v: v.get("#t") == "gridLayout" and "Kind" in json.dumps(v.get("headerCells")))["rows"][0]["contents"]
+    f.event(row[1]["#id"], "Book a room to inspect it"); types_ = row[3]["choiceLabels"]; f.event(row[3]["#id"], types_.index("Room booking") + 1)
+    code, r = f.send("Save"); check("she saves a block with an Open case task", code == 200 and r.get("done"), r)
+    fu = until(lambda: sql_one("select id from appdata.cm_block where name='Follow-up'"))
+    eq("its task is saved", sql_one(f"select kind || ':' || name || ':' || childtypeid from appdata.cm_step where blockid={fu}"), f"Open case:Book a room to inspect it:{sql_one(chr(39).join(['select id from appdata.cm_case_type where name=', 'Room booking', '']))}")
+    sql(f"insert into appdata.cm_placement(casetypeid, position, blockid) values ({lift}, 0, {fu})")
+    x = Screen(U["rita"], kind="page", site="requests", page="new"); kinds = find(x.ui, labelled("Kind of case"))["choiceLabels"]
+    x.send("Kind of case", kinds.index("Buildings: Lift fault") + 1); x.send("Title", "Lift noisy"); x.send("Building", 1); x.send("Open case")
+    c4 = until(lambda: sql_one("select id from appdata.cm_case where title='Lift noisy'"))
+    child = until(lambda: sql_one(f"select id from appdata.cm_case where parentid={c4}"), 20); check("the Open case task opens a linked case", child, sql_one(f"select string_agg(name||':'||status, ',') from appdata.cm_task where caseid={c4}"))
+    eq("of the chosen type, for the same person", sql_one(f"select t.name || ' ' || c.requester from appdata.cm_case c join appdata.cm_case_type t on t.id=c.casetypeid where c.id={child or 0}"), "Room booking rita")
+    check("and the parent moves on", until(lambda: sql_one(f"select status from appdata.cm_task where caseid={c4} and kind='Open case'") == "Done"))
+
+    section("Case Management: Service levels")
+    sql(f"update appdata.cm_task set dueon=current_date-2 where caseid={c4} and status='Open'; update appdata.cm_case set nextdue=current_date-2 where id={c4}")
+    t = Screen(U["wendy"], kind="page", site="cases", page="team-cases"); check("an overdue case stands out in Team Cases", "Lift noisy" in t.text() and "NEGATIVE" in t.text(), t.text()[:400])
+    v = Screen(U["wendy"], kind="record", type=CASE, id=int(c4)); check("and on the case", "(overdue)" in v.text() and "Overdue" in v.text(), v.text()[:300])
+    o = Screen(U["wendy"], kind="page", site="cases", page="overview"); check("the overview counts her teams' overdue cases", o.status == 200 and "Overdue" in o.text() and "Open cases by kind" in o.text(), o.r)
+    before = sql_one("select count(*) from pp_outbox where body like '%A case task is past its due date%'")
+    check("nobody is emailed before the deadline", before == "0", before)
+    sql("update pp_job set run_at=now() where kind='escalation'")
+    check("past its deadline, the team is emailed", until(lambda: sql_one("select count(*) from pp_outbox where body like '%A case task is past its due date%'") != before, 90), sql_one("select string_agg(subject, ' / ') from pp_outbox"))
+    eq("no case process stopped on an error", sql_one("select count(*) from pp_process p join pp_object o on o.uuid=p.model where o.name like 'CM %' and p.status not in ('completed', 'active')"), "0")
 
     section("Building Compliance, the advanced example")
     r = a.cli("deploy", "import", ROOT / "examples/building-compliance.zip", "--name", "Building Compliance", "--url", a.url, "--key", dk)

@@ -44,6 +44,14 @@ fn exprs(o: &Obj) -> String {
     let mut out = String::new();
     fn walk(j: &J, out: &mut String) { match j { J::Object(m) => for (k, v) in m { if let (true, J::String(s)) = (EXPR.contains(&k.as_str()), v) { out.push_str(s); out.push('\n') } else { walk(v, out) } }, J::Array(a) => a.iter().for_each(|x| walk(x, out)), _ => {} } }
     walk(&o.data, &mut out);
+    if o.kind == "site" {
+        for (k, v) in o.data["settings"].as_object().into_iter().flatten() {
+            if k.ends_with("ColorExpr") || (k == "displayName" && o.data["settings"]["isStaticDisplayName"] == "false") {
+                out.push_str(v.as_str().unwrap_or(""));
+                out.push('\n');
+            }
+        }
+    }
     out
 }
 pub fn need(h: &PHost, id: &str, l: Level) -> Result<Obj> {
@@ -74,6 +82,13 @@ fn detail(h: &PHost, o: &Obj) -> Result<J> {
     let mut j = card(o);
     let mut d = o.data.clone();
     convert(&mut d, &show)?;
+    if o.kind == "site" {
+        let dynamic = d["settings"]["isStaticDisplayName"] == "false";
+        for (k, v) in d["settings"].as_object_mut().into_iter().flatten() {
+            if k.ends_with("ColorExpr") || (k == "displayName" && dynamic) { *v = json!(show(v.as_str().unwrap_or(""))?) }
+        }
+        if dynamic { d["displayName"] = d["settings"]["displayName"].clone(); }
+    }
     if let Some(r) = d["roles"].as_object_mut() { r.remove("public"); }
     j["data"] = d;
     j["level"] = json!(format!("{:?}", level_of(h, o)).to_lowercase());
@@ -422,6 +437,7 @@ fn after(h: &PHost, o: &Object) -> Result<()> {
     let reg = store::Store::default().fresh(&mut c)?;
     if let Some(t) = reg.get(&o.uuid).and_then(|o| crate::records::Table::record(&reg, &o).ok()) {
         t.ensure(&mut **c)?;
+        t.ensure_events(&mut **c)?;
         t.constrain(&mut **c, &reg)?;
         // Custom fields are worked out for existing records once this save is committed
         if t.cols.iter().any(|c| c.calc.is_some()) { c.execute("insert into pp_job(kind,payload,run_at) values ('recalc',$1,now())", &[&json!({ "recordType": o.uuid, "by": h.user.username })])?; }
@@ -558,7 +574,9 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
             if inherits && now < Level::Admin && level_of(h, &f) > now { return deny(403, "Moving it there would give you more rights on it. Ask someone with administrator rights on it to move it") }
         }
         if let Some(e) = &mut c.expression { *e = conv(e)? }
-        for (k, v) in c.fields.iter_mut() { if k.ends_with("Expr") { *v = conv(v)? } }
+        let dynamic = o.kind == "site" && c.fields.get("isStaticDisplayName").map(String::as_str)
+            .or(o.data["settings"]["isStaticDisplayName"].as_str()) == Some("false");
+        for (k, v) in c.fields.iter_mut() { if k.ends_with("Expr") || (dynamic && k == "displayName") { *v = conv(v)? } }
         let x = object::apply(&obj, &c)?;
         reparse(x, &mut obj)?;
         if o.kind == "processModel" && (c.name.is_some() || c.description.is_some()) && !j["model"].is_object() { let mut m = papillon_process::parse(&obj.xml)?; if let Some(n) = c.name { m.name = n } if let Some(d) = c.description { m.description = d } let x = papillon_process::write(&obj.xml, &m)?; reparse(x, &mut obj)? }
