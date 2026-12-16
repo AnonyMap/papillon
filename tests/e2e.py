@@ -1487,10 +1487,10 @@ def main():
     actor_pid = adm("POST", actor_path+"/start", {"inputs":{}})[1]["id"]
     eq("designer affects one step and leaves the initiator alone", adm("GET", S+"process/"+str(actor_pid))[1]["variables"]["actors"], "dee/admin/admin")
 
-    def dee_model(name, nodes):
+    def dee_model(name, nodes, saved_by=dee):
         c, r = dee("POST", S + "objects", {"kind": "processModel", "name": name, "app": sand["uuid"]}); assert c == 200, r
         o = dee("GET", S + "objects/" + r["uuid"])[1]; m = o["model"]; m["pvs"] = []; m["nodes"] = nodes
-        c, x = dee("PUT", S + "objects/" + r["uuid"], {"version": o["version"], "model": m}); assert c == 200, x
+        c, x = saved_by("PUT", S + "objects/" + r["uuid"], {"version": o["version"], "model": m}); assert c == 200, x
         c, r2 = dee("POST", f"{S}objects/{r['uuid']}/start", {"inputs": {}}); assert c == 200, r2
         return r2["id"]
     admins = next(g for g in adm("GET", "/suite/api/admin/groups")[1] if "Administrators" in g["name"])
@@ -1525,6 +1525,25 @@ def main():
         eq("no partial files in "+label,sql_one(f"select count(*) from pp_document where folder='{dest}' and (name='Denied' or id='{own_doc}')"),"0")
     eq("admin can generate in runtime folder",generate("pdf","Filed",[P_("Folder",ref),P_("Interface",'"Filed"')])["status"],"completed")
     eq("file saved to chosen folder",sql_one("select folder from pp_document where name='Filed'"),runtime)
+    def file_step(title, kind, params):
+        pid = dee_model("SBX "+title,[step(0,"core.0","Start",[1]),step(1,kind,title,[2],params=params),step(2,"core.1","End",[])],saved_by=adm)
+        return adm("GET", f"{S}process/{pid}")[1]["status"]
+    def print_in(folder):
+        return [P_("Name",'"Case note"'),P_("Interface",'"Related case"'),P_("Folder",f'tofolder("{folder}")')]
+    eq("admin-saved model can file in another user's runtime folder",file_step("Case note","papillon.generate-pdf",print_in(runtime)),"completed")
+    eq("document still belongs to the runner",sql_one(f"select created_by from pp_document where folder='{runtime}' and name='Case note'"),"dee")
+    eq("runner can move own upload into case folder",file_step("File upload","internal2.movedocument",
+        [P_("Content",f'todocument("{own_doc}")'),P_("Destination",ref)]),"completed")
+    eq("upload moved",sql_one(f"select folder from pp_document where id='{own_doc}'"),runtime)
+    eq("admin save grants no rights to another user's upload",file_step("Foreign upload","internal2.movedocument",
+        [P_("Content",f'todocument("{up[0]["id"]}")'),P_("Destination",ref)]),"paused")
+    eq("package still needs Editor",file_step("Package note","papillon.generate-pdf",print_in(kit["WS Artifacts"])),"paused")
+    eq("missing destination still fails",file_step("Missing folder","papillon.generate-pdf",print_in("f-missing")),"paused")
+    eq("admin save grants no right to create subfolders",file_step("Case child","internal.9",
+        [P_("FolderName",'"Child"'),P_("ParentFolder",ref)]),"paused")
+    eq("admin save grants no right to delete case folder",file_step("Remove case","internal2.deletefolder",
+        [P_("Content",ref),P_("DeleteChildren","true()")]),"paused")
+    eq("case files survive",sql_one(f"select count(*) from pp_document where folder='{runtime}'"),"3")
     pid = dee_model("SBX Profile", [step(0,"core.0","Start",[1]),step(1,"papillon.update-user-profile","Edit",[2],
         params=[P_("User",'touser("ben")'),P_("Department",'"Dispatch"')]), step(2,"core.1","End",[])])
     adm("POST",f"/suite/api/admin/processes/{pid}/retry",{})

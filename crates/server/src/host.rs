@@ -840,13 +840,23 @@ impl Host for PHost<'_> {
 fn oid(v: &Value) -> String { if let Value::Obj(o) = v { o.id.clone() } else { v.to_text() } }
 impl PHost<'_> {
     /// A folder from a package (or a knowledge centre), or one made while running.
-    fn can_add_to(&self, id: &str) -> R<()> {
+    fn can_add_to(&self, id: &str, document: bool) -> R<()> {
         let allowed = if let Some(o) = self.reg.get(id) {
             matches!(o.kind.as_str(), "folder" | "knowledgeCenter" | "communityKnowledgeCenter" | "documentFolder")
                 && self.can(&o) >= Level::Editor
         } else {
             let row = self.c.borrow_mut().query_opt("select created_by from pp_folder where id=$1 for key share", &[&id]).map_err(records::db)?;
-            match row { Some(r) => self.ours(r.get(0))?, None => false }
+            match row {
+                None => false,
+                Some(r) if self.ours(r.get(0))? => true,
+                // Related processes may file documents without running the
+                // whole step as the administrator who saved this version.
+                Some(_) if document => match self.model_designer()? {
+                    Some(by) => self.c.borrow_mut().query_opt("select 1 from pp_user where lower(username)=lower($1) and active and role='admin'", &[&by]).map_err(records::db)?.is_some(),
+                    None => false,
+                },
+                Some(_) => false,
+            }
         };
         if !allowed { return err("Choose a folder you can add to") }
         Ok(())
@@ -855,7 +865,7 @@ impl PHost<'_> {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 255 { return err("A new folder needs a name of 1 to 255 characters") }
         let parent = parent.map(oid);
-        if let Some(p) = &parent { self.can_add_to(p)? }
+        if let Some(p) = &parent { self.can_add_to(p, false)? }
         let id = format!("f-{}", &crate::auth::token()[..20]);
         self.c.borrow_mut().execute("insert into pp_folder(id,name,parent,created_by) values ($1,$2,$3,$4)", &[&id, &name, &parent, &self.user.username]).map_err(records::db)?;
         Ok(Value::obj("folder", &id))
@@ -877,7 +887,7 @@ impl PHost<'_> {
     }
     fn move_document(&self, d: &Value, to: &Value) -> R<()> {
         let to = oid(to);
-        self.can_add_to(&to)?;
+        self.can_add_to(&to, true)?;
         for x in d.items() { let id = self.uploaded(&x)?; self.c.borrow_mut().execute("update pp_document set folder=$2 where id=$1", &[&id, &to]).map_err(records::db)?; }
         Ok(())
     }
@@ -1081,7 +1091,7 @@ impl ProcHost for PHost<'_> {
                 let ext = if k == "papillon.generate-docx" { "docx" } else { "pdf" };
                 let folder = arg(a, "Folder");
                 let dest = (!folder.is_empty()).then(|| oid(folder));
-                if let Some(id) = &dest { self.can_add_to(id)? }
+                if let Some(id) = &dest { self.can_add_to(id, true)? }
                 let doc = crate::office::generate(self, ext, &arg(a, "Name").to_text(), dest.as_deref(),
                     arg(a, "Template"), arg(a, "Data"), arg(a, "Interface")).map_err(x)?;
                 f(vec![("NewDocument", doc)])
