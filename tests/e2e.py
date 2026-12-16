@@ -1957,7 +1957,7 @@ def main():
     eq("numeric nested comparison and round trip", (subset["totalCount"],subset["data"][0]["garage"]["site"]["bays"]), (1,12))
     eq("literal underscore in nested search",depot_query("garage.site.city","includes",'"_"')[1]["value"]["identifiers"],[11])
     eq("absent parent is null",depot_query("garage.site.city","is null","null")[1]["value"]["identifiers"],[13])
-    for op, value in [("<>", '"East"'), ("not in", '{"West","North"}'), ("is null", "null")]:
+    for op, value in [("<>", '"East"'), ("not in", '{"West","North"}'), ("is null", "null"), ("not starts with", '"Eas"'), ("not includes", '"ast"')]:
         eq("exclude whole list " + op, depot_query("garage.sites.city",op,value)[1]["value"]["totalCount"],2)
     totals = """a!queryEntity(cons!FLT_DEPOTS, a!query(aggregation:a!queryAggregation({
         a!queryAggregationColumn(field:"garage.site.CITY",isGrouping:true),

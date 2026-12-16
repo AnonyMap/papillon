@@ -602,7 +602,9 @@ impl Q<'_> {
                     let (x, from) = path.sql(self)?;
                     if from.is_empty() { return test(self, x, &path.ty).map(Some) }
                     let (neg, inner) = match op.as_str() {
+                        // "None of the elements", the same for every negative operator
                         "<>" => ("not ", "="), "not in" => ("not ", "in"), "is null" => ("not ", "not null"),
+                        "not starts with" => ("not ", "starts with"), "not ends with" => ("not ", "ends with"), "not includes" => ("not ", "includes"),
                         other => ("", other),
                     };
                     let predicate = compare(self, x, &path.ty, inner)?;
