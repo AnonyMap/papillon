@@ -169,7 +169,9 @@ impl Store {
 
     /// The caller's transaction holds this lock through the metadata write.
     pub fn put(&self, tx: &mut impl postgres::GenericClient, bytes: &[u8]) -> Result<String> {
-        self.claim(tx, false)?;
+        // An upgraded environment's bucket has documents and no marker until migrate-documents adopts it.
+        // Keys are content hashes, so writing is safe either way: only the sweep needs the marker
+        if let Err(e) = self.claim(tx, false) { eprintln!("WARN S3: {e}") }
         let key = path(bytes);
         tx.query_one(
             "select pg_advisory_xact_lock_shared(hashtextextended($1,7271003))",

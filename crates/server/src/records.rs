@@ -721,8 +721,11 @@ pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value
                 where s is not null and coalesce(pg_sequence_last_value(s::regclass), 0) < $3::text::bigint",
                 &[&t.sql(), &key.column, &bind(&given, &key.ty)?]).map_err(db)?.map(|r| r.get(0))
         } else { None };
-        if advance.is_some() {
-            c.batch_execute(&format!("lock table {} in share row exclusive mode", t.sql())).map_err(db)?;
+        // Only writers moving the sequence forward wait for each other. A table lock here would deadlock
+        // with a transaction that has already written to the table, and the forward-only setval below
+        // doesn't need ordinary inserts to wait
+        if let Some(sequence) = &advance {
+            c.execute("select pg_advisory_xact_lock(7271003, $1::text::regclass::oid::int)", &[sequence]).map_err(db)?;
         }
         let mut old = J::Null;
         let rows = if tracked.is_empty() {

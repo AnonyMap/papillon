@@ -576,7 +576,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         // validate: false (for example Cancel) takes precedence over the group.
         let button = matches!(kind(&c).as_str(), "buttonWidget" | "submitLink");
         let group = if button { c.field("validationGroup").map(|g| g.to_text()).unwrap_or_default().trim().to_string() } else { String::new() };
-        let check = (button || submit) && c.field("validate").map_or(submit || !group.is_empty(), Value::truthy);
+        let check = (button || submit) && c.field("validate").filter(|v| !v.is_null()).map_or(submit || !group.is_empty(), Value::truthy);
         if check { let mut p = vec![]; problems(&tree, &group, &mut p); if !p.is_empty() { return Ok(json!({ "problems": p })) } }
         let v = incoming(h, &c, &ev["value"])?;
         let which = match kind(&c).as_str() {

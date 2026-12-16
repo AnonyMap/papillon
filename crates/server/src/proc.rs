@@ -110,8 +110,8 @@ pub fn send_message(h: &PHost, model: &str, key: &str, body: &Value) -> Result<i
         if bump("papillon.message_starts", 1)? > 200 { bail!("Messages started more than 200 processes at once. A process may be messaging itself") }
         if bump("papillon.message_depth", 1)? > 10 { bail!("Messages are starting processes more than 10 deep. A process may be messaging itself") }
         let r = start_at(h, &o, &Fields::new(), None, Some((n.id, inputs.clone())));
-        bump("papillon.message_depth", -1)?;
         r?;
+        bump("papillon.message_depth", -1)?;
         count += 1;
     }
     Ok(count as i64)

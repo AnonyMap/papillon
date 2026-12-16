@@ -19,7 +19,7 @@ mod native {
     }
     pub fn oauth_pool(c: &Config) -> Result<Pool> {
         // Rotation must commit independently even if every request is in a transaction.
-        limited_pool(c, 2, 0)
+        limited_pool(c, 8, 0)
     }
     fn limited_pool(c: &Config, max: u32, idle: u32) -> Result<Pool> {
         // Open connections as they're needed and close idle ones, so a rollout's extra pods fit under PostgreSQL's max_connections.
