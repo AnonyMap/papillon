@@ -129,7 +129,7 @@ async function site([stub, ...r]) {
   else if (!me) body = h('p', { class: 'empty' }, 'This page isn’t available.');
   else if (r[2] === 'record') ({ body, title } = await record(r.slice(3), at));
   else {
-    const box = h('div', { class: 'screen' }), o = await api('POST', 'screen', { kind: 'page', site: stub, page });
+    const box = h('div', { class: 'screen' }), o = await api('POST', 'screen', { kind: 'page', site: stub, page, params: Object.fromEntries(new URLSearchParams(location.search)) });
     title = o.title;
     const bar = o.record && actionBar(o.record.actions, { recordType: o.record.type }, () => go(at, true));
     const download = o.record && h('a', { class: 'btn', download: '', href: '/suite/api/records/' + enc(o.record.type) + '/export?screen=' + enc(o.screen) }, icon('download'), 'Export CSV');

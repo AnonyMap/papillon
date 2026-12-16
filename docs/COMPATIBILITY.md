@@ -138,6 +138,17 @@ hidden group. Opening a page and submitting an event check the current
 viewer again. Protect the underlying objects separately if they can be reached
 outside the site.
 
+### Values from the address
+
+A site page that shows an interface fills its rule inputs from the address's
+query string, by name, ignoring case. For example
+`/suite/sites/shop/page/product?id=12` gives an `id` input the value 12. Text,
+Integer, Decimal, Boolean (`true` or `false`), Date (`2026-12-16`) and User
+inputs are filled; a value that doesn't fit its input's type is left out, and
+so are lists and other types. Treat these values like anything else a visitor
+types: check them before acting on them. Portal pages, open to the public,
+fill only the inputs each page lists (see OPERATIONS.md).
+
 ### Site branding
 
 In Designer, use Display name expression and Test to try a name such as

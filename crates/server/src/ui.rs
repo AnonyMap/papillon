@@ -37,7 +37,7 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
             match t.kind.as_str() {
                 "recordType" => { if h.can(&t) < Level::Viewer { return crate::http::deny(403, "You don't have permission to see these records") } out.expr = list_expr(&t) }
                 "processModel" => return start_form(h, ctx, &t, src, out),
-                "interface" | "rule" => out.expr = format!("#\"{}\"()", t.uuid),
+                "interface" | "rule" => out.expr = format!("#\"{}\"({})", t.uuid, url_inputs(&t.data, src)),
                 "report" => out.expr = s(&t.data, "definition").into(),
                 k => bail!("Pages showing a {k} aren't supported yet"),
             }
@@ -212,6 +212,31 @@ pub fn site_color(h: &PHost, o: &crate::store::Obj, key: &str) -> Option<String>
 }
 
 /// Pages this person can see, with nested groups flattened.
+/// Values from the page's address for the interface's inputs of the same name, as expression arguments.
+/// Each is checked against the input's type and written as a literal, so the address can't add code.
+/// Inputs of other types, and values that don't fit, are left out.
+fn url_inputs(data: &J, src: &J) -> String {
+    let Some(given) = src["params"].as_object() else { return String::new() };
+    let mut out = vec![];
+    for p in data["params"].as_array().into_iter().flatten() {
+        let (name, ty) = (p["name"].as_str().unwrap_or(""), p["type"].as_str().unwrap_or(""));
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || ty.ends_with("?list") { continue }
+        let Some(v) = given.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).and_then(|(_, v)| v.as_str()) else { continue };
+        if v.len() > 2000 { continue }
+        let text = |v: &str| format!("\"{}\"", v.replace('"', "\"\""));
+        let lit = match crate::records::short(ty).to_lowercase().as_str() {
+            "string" | "text" => Some(text(v)),
+            "int" | "integer" | "long" => v.trim().parse::<i64>().ok().map(|n| n.to_string()),
+            "double" | "decimal" => v.trim().parse::<f64>().ok().filter(|n| n.is_finite()).map(|n| format!("{n:?}")),
+            "boolean" => match v.trim().to_lowercase().as_str() { "true" => Some("true()".into()), "false" => Some("false()".into()), _ => None },
+            "date" => chrono::NaiveDate::parse_from_str(v.trim(), "%Y-%m-%d").ok().map(|d| format!("date({}, {}, {})", d.format("%Y"), d.format("%-m"), d.format("%-d"))),
+            "user" | "username" => Some(format!("touser({})", text(v))),
+            _ => None,
+        };
+        if let Some(lit) = lit { out.push(format!("{name}: {lit}")) }
+    }
+    out.join(", ")
+}
 fn pages(h: &PHost, list: &J) -> Vec<J> { nav(h, list).into_iter().flat_map(|mut p| match p["children"].take() { J::Array(c) if p["group"] == true => c, _ => vec![p] }).collect() }
 /// The same pages, with page groups kept. Groups without a page to show are left out.
 pub fn nav(h: &PHost, list: &J) -> Vec<J> {

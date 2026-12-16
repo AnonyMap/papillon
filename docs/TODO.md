@@ -70,13 +70,13 @@ Order within a section is roughly by value.
 - [ ] Appian's plug-ins view. It is greyed out under New
 - [ ] Portals: Appian's own export format (none was available to follow), reCAPTCHA, and file uploads for visitors
 - [ ] News: record tags, @mentions, and posts by people rather than processes
-- [ ] **Quiet** Site CSS profiles, named colour schemes and interface inputs from URL parameters
+- [ ] **Quiet** Site CSS profiles and named colour schemes
 - [ ] Importing a table's structure from an existing database
 - [ ] Two people editing at once: merging their changes. Today each sees the other, a newer version is announced at once, and a save over it is refused
 
 ## Case management
 
-- [ ] [Case management](CASES.md): cases from email, branching beyond "only when", and a dashboard for managers
+- [ ] [Case management](CASES.md): cases from email, and branching beyond "only when"
 
 ## Probably never
 

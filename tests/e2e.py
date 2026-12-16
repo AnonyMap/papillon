@@ -438,6 +438,13 @@ def main():
     pg = lambda u, **k: {"name": u.title(), "url": u, "target": form, "targetType": "interface", "visible": "true()", "icon": "f015", "width": "WIDE", **k}
     c, r = adm("PUT", f"{S}objects/{wsite}", {"version": o["version"], "lists": {"pages": [pg("one"), {"name": "More", "url": "more", "group": True, "visible": "true()", "icon": "f07b", "children": [pg("two"), pg("three", visible="false()")]}], "logo": logo}, "change": {"fields": {"navigationBarStyle": "STYLE2", "primaryNavLayoutType": "SIDEBAR", "tasksInSitesVisibility": "EVERYONE"}}}); check("a site takes a page group, a logo and a style", c == 200, r)
     c, r = adm("GET", "/suite/api/site/ws"); check("people get them, without hidden pages", c == 200 and [p["name"] for p in r["pages"]] == ["One", "More"] and [p["name"] for p in r["pages"][1]["children"]] == ["Two"] and r["logo"] == logo and r["style"]["layout"] == "SIDEBAR" and r["style"]["nav"] == "STYLE2" and isinstance(r["tasks"], int), r)
+    c, r = adm("POST", S + "objects", {"kind": "interface", "name": "WS_Hello", "params": [{"name": "who", "type": "Text"}, {"name": "n", "type": "Integer"}, {"name": "on", "type": "Boolean"}, {"name": "day", "type": "Date"}],
+        "expression": 'a!textField(label: "Got", readOnly: true, value: joinarray({ri!who, ri!n + 1, if(ri!on, "yes", "no"), text(ri!day, "yyyy-mm-dd")}, "|"))'}); hello = r["uuid"]
+    c, r = adm("POST", S + "objects", {"kind": "site", "name": "WS Hello", "url": "ws-hello"}); hs = r["uuid"]; o2 = adm("GET", f"{S}objects/{hs}")[1]
+    adm("PUT", f"{S}objects/{hs}", {"version": o2["version"], "lists": {"pages": [{**pg("hi"), "target": hello}]}})
+    got = lambda params: find(adm("POST", "/suite/api/screen", {"kind": "page", "site": "ws-hello", "page": "hi", "params": params})[1]["ui"], labelled("Got"))["value"]
+    eq("a page's inputs come from its address, by type", got({"who": 'Ann "A"', "N": "41", "on": "true", "day": "2026-12-16", "other": "x"}), 'Ann "A"|42|yes|2026-12-16')
+    eq("values that don't fit their input are left out, and can't add code", got({"who": '") & loggedInUser() & ("', "n": "1); error(\"x", "on": "maybe", "day": "16/12/2026"}), '") & loggedInUser() & ("||no|')
     c, r = adm("POST", S + "packages", {"app": ws, "name": "Change 1", "ticket": "https://tickets.example/1", "uuids": [wsite]}); check("a package is created", c == 200, r); pk = r.get("id"); eq("a second with its name is refused", adm("POST", S + "packages", {"app": ws, "name": "change 1"})[0], 400); eq("and so is a ticket that isn't a web address", adm("PUT", f"{S}packages/{pk}", {"ticket": "javascript:1"})[0], 400)
     c, r = adm("GET", f"{S}packages/{pk}/missing"); check("it lists what the site needs", c == 200 and form in [x["uuid"] for x in r] and logo in [x["uuid"] for x in r], r); eq("which can be added", adm("POST", f"{S}packages/{pk}/objects", {"uuids": [logo]})[0], 200)
     for m, path in (("GET", "missing"), ("GET", "export"), ("POST", "objects")): check(f"other designers can't reach a package's {path}", dee(m, f"{S}packages/{pk}/{path}", {"uuids": [form]} if m == "POST" else None)[0] in (403, 404))
@@ -1217,6 +1224,17 @@ def main():
     check("nobody is emailed before the deadline", before == "0", before)
     sql("update pp_job set run_at=now() where kind='escalation'")
     check("past its deadline, the team is emailed", until(lambda: sql_one("select count(*) from pp_outbox where body like '%A case task is past its due date%'") != before, 90), sql_one("select string_agg(subject, ' / ') from pp_outbox"))
+    section("Case Management: changing the owner or priority")
+    sql(f"update appdata.cm_case set owner='wendy' where id={c4}")
+    acts_ = {x["title"]: x for x in (Screen(U["wendy"], kind="record", type=CASE, id=int(c4)).r.get("record") or {}).get("actions", [])}
+    check("a teammate can change the owner or priority", "Change owner or priority" in acts_, list(acts_))
+    check("a requester can't", "Change owner or priority" not in {x["title"] for x in (Screen(U["rita"], kind="record", type=CASE, id=int(c4)).r.get("record") or {}).get("actions", [])})
+    ch = lambda: Screen(U["wendy"], kind="start", model=acts_["Change owner or priority"]["target"], recordType=CASE, action=acts_["Change owner or priority"]["uuid"], id=int(c4))
+    f = ch(); f.send("Owner", [{"$obj": "user", "id": "nate"}]); check("someone from another team is refused", "Choose someone on the case's team" in json.dumps(f.ui), find(f.ui, labelled("Owner")))
+    check("and can't be saved", not f.send("Save")[1].get("done"))
+    f = ch(); f.send("Owner", []); f.send("Priority", 3); f.send("Why", "Out next week"); code, r = f.send("Save"); check("saved", code == 200 and r.get("done"), r)
+    eq("back with the team, priority changed", sql_one(f"select coalesce(owner,'-') || ' ' || priority from appdata.cm_case where id={c4}"), "- High")
+    check("the history says so", until(lambda: "Given back to the team. Priority High. Out next week" in (sql_one(f"select string_agg(what, '|') from appdata.cm_event where caseid={c4}") or "")))
     eq("no case process stopped on an error", sql_one("select count(*) from pp_process p join pp_object o on o.uuid=p.model where o.name like 'CM %' and p.status not in ('completed', 'active')"), "0")
 
     section("Building Compliance, the advanced example")
