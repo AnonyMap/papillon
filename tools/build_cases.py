@@ -64,7 +64,7 @@ STEP = record("Step", "Steps", "step", "One task in a task block", [
     ("instructions", "Instructions", "Text"), ("choices", "Choices", "Text"), ("daysAllowed", "Days allowed", "Integer"),
     ("childTypeId", "Case type to open", "Integer"), ("onlyWhen", "Only when", "Text")])
 PLACE = record("Placement", "Placements", "placement", "A task block's place in a case type's workflow", [
-    ("caseTypeId", "Case type ID", "Integer"), ("position", "Order", "Integer"), ("blockId", "Block ID", "Integer")])
+    ("caseTypeId", "Case type ID", "Integer"), ("position", "Order", "Integer"), ("blockId", "Block ID", "Integer"), ("onlyWhen", "Only when", "Text")])
 ROUTE = record("Routing Rule", "Routing Rules", "routing_rule", "Sends new cases of a type to a team when a field matches", [
     ("caseTypeId", "Case type ID", "Integer"), ("position", "Order", "Integer"), ("fieldId", "Field ID", "Integer"),
     ("operator", "Comparison", "Text"), ("value", "Value", "Text"), ("team", "Team", "Group")])
@@ -78,7 +78,7 @@ VALUE = record("Value", "Values", "value", "The answer to one field on one case"
 TASK = record("Task", "Case Tasks", "task", "One task of one case, copied from its workflow when the case opened", [
     ("caseId", "Case ID", "Integer"), ("position", "Order", "Integer"), ("block", "Block", "Text"), ("kind", "Kind", "Text"),
     ("name", "Name", "Text"), ("instructions", "Instructions", "Text"), ("choices", "Choices", "Text"), ("daysAllowed", "Days allowed", "Integer"),
-    ("childTypeId", "Case type to open", "Integer"), ("onlyWhen", "Only when", "Text"), ("status", "Status", "Text"), ("dueOn", "Due", "Date"), ("outcome", "Outcome", "Text"),
+    ("childTypeId", "Case type to open", "Integer"), ("onlyWhen", "Only when", "Text"), ("blockWhen", "Block only when", "Text"), ("status", "Status", "Text"), ("dueOn", "Due", "Date"), ("outcome", "Outcome", "Text"),
     ("document", "Document", "Document"), ("completedBy", "Done by", "User"), ("completedAt", "Done", "DateTime")])
 NOTE = record("Note", "Notes", "note", "A note or document on a case", [
     ("caseId", "Case ID", "Integer"), ("author", "Author", "User"), ("at", "Written", "DateTime"), ("shared", "Shared with the requester", "Boolean"),
@@ -253,6 +253,7 @@ rule("CM_plan", f"""a!localVariables(
             {TK("daysAllowed")}: fv!item.daysAllowed,
             {TK("childTypeId")}: fv!item.childTypeId,
             {TK("onlyWhen")}: fv!item.onlyWhen,
+            {TK("blockWhen")}: index(local!places, local!place, {{}}).onlyWhen,
             {TK("status")}: "Pending"
           )
         )
@@ -908,7 +909,7 @@ m["nodes"] = [
         ("case", f"a!queryRecordByIdentifier(recordType: {R('Case')}, identifier: pv!caseId)"),
         ("task", "rule!CM_nextTask(caseId: pv!caseId)")]),
     gateway(3, "Anything left?", 340, 200, 40, 30, f'and(a!isNotNullOrEmpty(pv!task), not(contains({{"Closed", "Cancelled"}}, pv!case[{C("status")}])))'),
-    gateway(40, "Does it apply?", 410, 120, 4, 41, f'rule!CM_applies(caseId: pv!caseId, onlyWhen: pv!task[{TK("onlyWhen")}])'),
+    gateway(40, "Does it apply?", 410, 120, 4, 41, f'and(rule!CM_applies(caseId: pv!caseId, onlyWhen: pv!task[{TK("blockWhen")}]), rule!CM_applies(caseId: pv!caseId, onlyWhen: pv!task[{TK("onlyWhen")}]))'),
     script(41, "Skip it", 480, 40, [(42, "")], [("task", f'a!update(a!update(a!update(pv!task, {TK("status")}, "Skipped"), {TK("outcome")}, "Skipped: only when " & pv!task[{TK("onlyWhen")}]), {TK("completedAt")}, now())')]),
     write(42, "Save it skipped", 620, 40, [(43, "")], "pv!task", "task"),
     event(43, 760, 40, [(2, "")], f'pv!task[{TK("name")}] & ": skipped, it runs only when " & pv!task[{TK("onlyWhen")}]', case="pv!caseId"),
@@ -1123,7 +1124,7 @@ rule("CM_TypeForm", f"""a!localVariables(
         label: "Workflow",
         instructions: "The task blocks a new case goes through, in order. Changes apply to cases opened afterwards.",
         contents: a!gridLayout(
-          headerCells: {{a!gridLayoutHeaderCell(label: "Order"), a!gridLayoutHeaderCell(label: "Task block"), a!gridLayoutHeaderCell(label: "")}},
+          headerCells: {{a!gridLayoutHeaderCell(label: "Order"), a!gridLayoutHeaderCell(label: "Task block"), a!gridLayoutHeaderCell(label: "Only when"), a!gridLayoutHeaderCell(label: "")}},
           rows: a!forEach(
             items: ri!placements,
             expression: a!gridRowLayout(
@@ -1131,6 +1132,7 @@ rule("CM_TypeForm", f"""a!localVariables(
               contents: {{
                 a!textField(readOnly: true, value: fv!index),
                 a!dropdownField(placeholder: "Choose a block", choiceLabels: index(local!blocks, "name", {{}}), choiceValues: index(local!blocks, "id", {{}}), value: fv!item.blockId, saveInto: fv!item.blockId, required: true),
+                a!textField(value: fv!item.onlyWhen, saveInto: fv!item.onlyWhen, placeholder: "Always", validations: if(or(a!isNullOrEmpty(fv!item.onlyWhen), find("=", fv!item.onlyWhen) > 1), null, "Write a decision or a question, = or <>, and a value, like Building <> North Hall")),
                 a!richTextDisplayField(value: {{
                   a!richTextItem(text: "Up", link: a!dynamicLink(saveInto: a!save(ri!placements, if(fv!isFirst, ri!placements, insert(remove(ri!placements, fv!index), fv!item, fv!index - 1)))), showWhen: not(fv!isFirst)),
                   " ",
@@ -1179,7 +1181,7 @@ SAVE_TYPE = model("CM Save Case Type", "A case manager creates or changes a case
     write(4, "Save the type", 480, 100, [(5, "")], f'a!update(pv!type, {K("active")}, a!defaultValue(pv!type[{K("active")}], true))', "type"),
     script(5, "Find what it had", 620, 100, [(6, "")], [("old", f'{{{q("Placement", [("caseTypeId", "=", "pv!type[" + K("id") + "]")])}.data, {q("Routing Rule", [("caseTypeId", "=", "pv!type[" + K("id") + "]")])}.data}}')]),
     delete(6, "Remove the old workflow and rules", 760, 100, [(7, "")], "pv!old"),
-    write(7, "Save the workflow", 900, 100, [(8, "")], f'a!forEach(items: pv!placements, expression: {R("Placement")}({F("Placement", "caseTypeId")}: pv!type[{K("id")}], {F("Placement", "position")}: fv!index, {F("Placement", "blockId")}: fv!item[{F("Placement", "blockId")}]))'),
+    write(7, "Save the workflow", 900, 100, [(8, "")], f'a!forEach(items: pv!placements, expression: {R("Placement")}({F("Placement", "caseTypeId")}: pv!type[{K("id")}], {F("Placement", "position")}: fv!index, {F("Placement", "blockId")}: fv!item[{F("Placement", "blockId")}], {F("Placement", "onlyWhen")}: fv!item[{F("Placement", "onlyWhen")}]))'),
     write(8, "Save the routing rules", 1040, 100, [(1, "")], f'a!forEach(items: pv!rules, expression: {R("Routing Rule")}({F("Routing Rule", "caseTypeId")}: pv!type[{K("id")}], {F("Routing Rule", "position")}: fv!index, {F("Routing Rule", "fieldId")}: fv!item[{F("Routing Rule", "fieldId")}], {F("Routing Rule", "operator")}: fv!item[{F("Routing Rule", "operator")}], {F("Routing Rule", "value")}: fv!item[{F("Routing Rule", "value")}], {F("Routing Rule", "team")}: fv!item[{F("Routing Rule", "team")}]))'),
     end(1, "Saved", 1180, 100), denied(9, 340, 220)],
     process_name='="Case type: " & pv!type.name', start_form="rule!CM_TypeForm(type: pv!type, placements: pv!placements, rules: pv!rules)")
@@ -1331,7 +1333,7 @@ rule("CM_TypeSummary", f"""a!localVariables(
         a!gridColumn(label: "Task", value: fv!row.name),
         a!gridColumn(label: "Kind", value: fv!row.kind),
         a!gridColumn(label: "Days", value: fv!row.daysAllowed),
-        a!gridColumn(label: "Only when", value: fv!row.onlyWhen)
+        a!gridColumn(label: "Only when", value: joinarray(a!flatten({{if(a!isNullOrEmpty(fv!row.blockWhen), {{}}, fv!row.blockWhen), if(a!isNullOrEmpty(fv!row.onlyWhen), {{}}, fv!row.onlyWhen)}}), " and "))
       }},
       emptyGridMessage: "No task blocks yet."
     ),

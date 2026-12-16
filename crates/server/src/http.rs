@@ -123,6 +123,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         }
         ("POST", ["logout"]) => {
             let mut c = app.pool.get()?;
+            #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
             let mut away: Option<String> = None;
             if let Some(t) = cookie(r) {
                 // Signing out of Papillon also signs out of the identity provider, when it offers that

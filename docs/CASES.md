@@ -37,7 +37,7 @@ A walk through it:
 
 **Service levels.** A step can allow a number of days. The task is due that many days after it starts, counting only working days of the business calendar (Admin console > Business calendar: weekdays, hours and holidays) when the case type says so. Overdue tasks show in red in the workspace and on the case, and at the due time the team is emailed.
 
-**Tasks that depend on a decision or an answer.** A step can say *Only when*, such as `Choose who fixes it = A contractor` or `Building <> North Hall`. The name is an earlier decision, or else a question asked when the case was opened; `=` and `<>` compare its value, ignoring case. When the case gets there, the step runs only if the condition holds; otherwise it's marked Skipped and the case moves on. In the sample, *Get a contractor quote* runs only when a contractor does the repair.
+**Tasks that depend on a decision or an answer.** A step can say *Only when*, such as `Choose who fixes it = A contractor` or `Building <> North Hall`. The name is an earlier decision, or else a question asked when the case was opened; `=` and `<>` compare its value, ignoring case. When the case gets there, the step runs only if the condition holds; otherwise it's marked Skipped and the case moves on. A task block in a case type's workflow can have its own *Only when* too, which applies to every task in it. In the sample, *Get a contractor quote* runs only when a contractor does the repair.
 
 **Ratings.** When a case closes, the person it was for can choose **Rate this case** on it, once, from 1 to 5 with a comment. The Overview shows the average over the last 90 days.
 
