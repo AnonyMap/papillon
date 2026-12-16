@@ -160,9 +160,12 @@ All state is in PostgreSQL, so any node can answer any request and you can lose 
 cargo build                     # target/debug/papillon
 tests/all.sh                    # every test, including a browser
 tests/all.sh quick              # without the browser
+tools/audit.sh                  # check Cargo.lock against RustSec advisories
 tools/build_site.sh serve       # the browser sample, at http://localhost:8090/papillon/
 tests/all.sh site               # build the browser sample and test it
 ```
+
+The audit needs network access and Podman or Docker. It mounts only `Cargo.lock` read-only, caches `cargo-audit` in the `papillon-audit` volume and returns a nonzero status for vulnerabilities.
 
 The tests need Rust, Node, Python 3, openssl, xmlsec1 and Podman or Docker.
 The IMAP fixture installs Hoodiecrow in a disposable Node container with host networking.

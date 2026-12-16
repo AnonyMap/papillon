@@ -101,7 +101,7 @@ The sample on GitHub Pages has no server behind it. `tools/build_site.sh` compil
 - `crates/pglite` has the same functions as the `postgres` crate, but passes protocol messages to the page instead of a socket. There is one connection, so a transaction inside another becomes a savepoint.
 - Files that need a network, threads or a command line (`web.rs`, `net.rs`, `cli.rs`) are left out, and `browser.rs` takes their place. Everything else is the same code.
 - `site/page.js` answers the page's requests from the worker. `site/sw.js` does the same for pictures and downloads, and makes addresses under `/suite/` work without a server.
-- Every tab shares one worker. Changes are saved to the browser's storage before a request is answered.
+- Every tab shares one worker. Changes are saved to the browser's storage before a request is answered. The worker runs the server’s cleanup on its first work tick and every five minutes while active. After a suspended tab resumes, overdue cleanup runs on the next tick.
 
 `tools/publish_site.sh` builds it and puts it on the `gh-pages` branch. `tools/screenshots.py` takes the pictures in `docs/images` from it.
 

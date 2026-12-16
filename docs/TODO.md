@@ -12,6 +12,7 @@ Order within a section is roughly by value.
 
 ## Operations
 
+- [ ] Resolve the [RustSec](https://rustsec.org/) findings from `tools/audit.sh`. Upgrade `zip` to a patched version (at least 9.0.5) and plan replacements for the unmaintained `chrono` and `chrono-tz` crates.
 - [ ] Plug-ins and admin console settings in deployments
 - [ ] Run on a production Kubernetes cluster with a real ingress (tested on a local kind cluster so far), then a Helm chart or operator
 

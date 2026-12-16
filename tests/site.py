@@ -67,6 +67,38 @@ with sync_playwright() as p:
     shot(g, "admin"); done("every admin page opens")
     phone = page(b.new_context(viewport={"width": 390, "height": 844}), "phone"); phone.goto(URL + "/"); assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"), "the first page is wider than a phone"; shot(phone, "phone-landing")
     phone.goto(URL + "/suite/?as=ana"); ready(phone); phone.get_by_role("link", name="Equipment").click(); expect(phone.locator("table")).to_be_visible(); assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"); shot(phone, "phone"); done("it fits a phone")
+
+    # Run the built worker on its own database. Step the work timer and WASI
+    # clock here so a cleanup regression doesn't require a five-minute test.
+    def cleanup_worker(route):
+        worker = route.fetch()
+        route.fulfill(response=worker, body=worker.text() + """
+            let tick, elapsed = 0;
+            const setInterval = f => { tick = f; };
+            performance.now = () => elapsed;
+            await open(() => {});
+            const screens = async ms => {
+                elapsed = ms;
+                tick(); await line;
+                return (await db.query("select id from pp_ui where id like 'tidy-%' order by id")).rows.map(r => r.id);
+            };
+            await db.exec("insert into pp_ui values ('tidy-old','admin','{}','{}',now()-interval '1 hour'), ('tidy-live','admin','{}','{}',now()+interval '1 hour')");
+            const first = await screens(0);
+            await db.exec("insert into pp_ui values ('tidy-new','admin','{}','{}',now()-interval '1 hour')");
+            postMessage([first, await screens(3000), await screens(300000)]);
+        """)
+    probe = page(b.new_context(), "cleanup")
+    probe.goto(URL + "/")
+    probe.route("**/worker.js", cleanup_worker)
+    rows = probe.evaluate("""() => new Promise((resolve, reject) => {
+        const worker = new Worker('worker.js', {type: 'module'});
+        worker.onmessage = e => resolve(e.data);
+        worker.onerror = e => reject(Error(e.message));
+        setTimeout(() => reject(Error('cleanup timed out')), 60000);
+    })""")
+    probe.context.close()
+    assert rows == [["tidy-live"], ["tidy-live", "tidy-new"], ["tidy-live"]], rows
+    done("worker cleanup removes expired screens on the first tick and every five minutes")
     b.close()
 if problems: print("\n".join(problems)); sys.exit("The sample reported problems")
 print("The sample works.")

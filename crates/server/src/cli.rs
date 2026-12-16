@@ -166,6 +166,7 @@ fn configure(unattended: bool, set: Vec<String>) -> Result<()> {
         let a = secret(&format!("Database password{}: ", if p.contains_key("db.password") { " [unchanged]" } else { "" }))?;
         if !a.is_empty() { p.insert("db.password".into(), a); }
     }
+    if let Some(url) = c.get("tracing.endpoint") { crate::config::validate_tracing_endpoint(url)?; }
     let new_key = !p.contains_key("secret.key");
     if new_key { p.insert("secret.key".into(), crate::auth::token()); }
     let mut t = String::from("# Papillon settings for this node. Run `papillon settings` to see them in use.\n# Passwords belong in passwords.properties.\n");

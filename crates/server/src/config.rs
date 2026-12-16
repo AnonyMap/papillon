@@ -37,7 +37,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("login.lockout-minutes", "15", "How long a locked account stays locked"),
     ("password.min-length", "10", "Shortest password that Papillon accepts. At least 8"),
     ("log.dir", "logs", "Log folder, relative to PAPILLON_HOME"),
-    ("tracing.endpoint", "", "Full OTLP/HTTP traces URL, e.g. http://localhost:4318/v1/traces. Empty turns tracing off"),
+    ("tracing.endpoint", "", "OTLP/HTTP traces URL without credentials, query or fragment, e.g. http://localhost:4318/v1/traces. Empty turns tracing off"),
     ("log.stdout", "true", "Also write the server log to standard output"),
     ("documents.storage", "database", "Where new document bytes go: database or s3"),
     ("s3.endpoint", "", "S3 endpoint, e.g. https://s3.us-east-1.amazonaws.com"),
@@ -120,6 +120,16 @@ pub fn validate_default(k: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub fn validate_tracing_endpoint(endpoint: &str) -> Result<()> {
+    if !endpoint.is_empty() && !url::Url::parse(endpoint).is_ok_and(|u|
+        matches!(u.scheme(), "http" | "https") && u.has_host() && u.username().is_empty()
+        && u.password().is_none() && u.query().is_none() && u.fragment().is_none()) {
+        bail!("tracing.endpoint must be an HTTP or HTTPS URL without credentials, a query string or a fragment")
+    }
+    Ok(())
+}
+
 impl Config {
     pub fn source(&self, k: &str) -> &'static str { self.sources.get(k).copied().unwrap_or("Default") }
     pub fn saved(&self, c: &mut crate::db::Conn, k: &str) -> Result<Option<String>> {
@@ -165,10 +175,7 @@ impl Config {
         if !matches!(c.get("db.tls"), "off" | "require" | "verify") { bail!("db.tls must be off, require or verify") }
         if c.get("db.tls") == "verify" && c.get("db.ca-file").is_empty() { bail!("db.tls=verify needs db.ca-file") }
         #[cfg(not(target_arch = "wasm32"))]
-        if !c.get("tracing.endpoint").is_empty() && !url::Url::parse(c.get("tracing.endpoint")).is_ok_and(|u|
-            matches!(u.scheme(), "http" | "https") && u.has_host() && u.username().is_empty() && u.password().is_none() && u.fragment().is_none()) {
-            bail!("tracing.endpoint must be an HTTP or HTTPS URL without credentials or a fragment")
-        }
+        validate_tracing_endpoint(c.get("tracing.endpoint"))?;
         if c.int("db.pool") < 4 { bail!("db.pool must be at least 4") }
         for k in ["db.pool", "session.hours", "upload.max-mb", "session.idle-minutes", "session.admin-idle-minutes", "login.max-failures", "login.lockout-minutes", "portal.requests-per-minute", "branding.logo-requests-per-minute", "export.max-rows"] { if c.int(k) < 1 { bail!("{k} must be a whole number above 0") } }
         for k in ["cleanup.process-days", "cleanup.version-days", "cleanup.screen-hours"] {

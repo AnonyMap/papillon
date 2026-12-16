@@ -5,9 +5,13 @@ use crate::{admin, config, db, deploy, log, proc, store, App};
 use anyhow::{bail, Result};
 use bytes::Bytes;
 use serde_json::{json, Value as J};
+use std::cell::Cell;
 use std::sync::OnceLock;
+use std::time::Instant;
 
 static APP: OnceLock<App> = OnceLock::new();
+thread_local! { static LAST_CLEANUP: Cell<Option<Instant>> = const { Cell::new(None) }; }
+
 /// A sample application: its name, package, data, and its people: name, first name, last name, role, groups.
 /// The first person tells whether a browser already has it, so one added later reaches people who visited before.
 type Sample = (&'static str, &'static [u8], &'static str, &'static [(&'static str, &'static str, &'static str, &'static str, &'static [&'static str])]);
@@ -85,7 +89,17 @@ fn handle(b: Bytes) -> Result<(J, Vec<u8>)> {
     match j["do"].as_str() {
         Some("sample") => { sample(a)?; return Ok((json!({ "code": 200, "headers": [] }), vec![])) }
         // What an engine node does all the time: timers, waiting steps and email
-        Some("work") => { while proc::work(a)? {} if j["beat"] == true { crate::beat(a)? } return Ok((json!({ "code": 200, "headers": [] }), vec![])) }
+        Some("work") => {
+            while proc::work(a)? {}
+            if j["beat"] == true { crate::beat(a)? }
+            // One synchronous worker serves all tabs. Use elapsed time because
+            // browsers can suspend the three-second timer in the background.
+            if LAST_CLEANUP.get().is_none_or(|t| t.elapsed().as_secs() >= 300) {
+                LAST_CLEANUP.set(Some(Instant::now()));
+                proc::cleanup(&mut a.pool.get()?, &a.cfg)?;
+            }
+            return Ok((json!({ "code": 200, "headers": [] }), vec![]))
+        }
         _ => {}
     }
     let s = |k: &str| j[k].as_str().unwrap_or("").to_string();

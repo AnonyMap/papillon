@@ -125,6 +125,13 @@ def main():
     eq("passwords are only readable by their owner", oct((a.home / "conf/passwords.properties").stat().st_mode & 0o777), "0o600")
     r = a.cli("settings", PAPILLON_TRACING_ENDPOINT="file:///tmp/trace")
     check("invalid collector URL is refused", r.returncode and "tracing.endpoint" in r.stderr, r.stderr)
+    bad_url = "https://example.test/v1/traces?token=private-trace-token"
+    r = a.cli("settings", PAPILLON_TRACING_ENDPOINT=bad_url)
+    check("collector queries are refused without echoing tokens", r.returncode and "query string" in r.stderr and "private-trace-token" not in r.stdout + r.stderr)
+    props = a.home / "conf/custom.properties"
+    before = props.read_bytes()
+    r = a.cli("configure", "--unattended", "--set", "tracing.endpoint=" + bad_url)
+    check("configure leaves the previous settings intact", r.returncode and props.read_bytes() == before)
     r = a.cli("doctor", PAPILLON_DB_PASSWORD="wrong"); check("doctor explains a wrong password", r.returncode and "password" in (r.stdout + r.stderr).lower(), r)
     r = a.cli("doctor", PAPILLON_DB_TLS="require")
     check("required TLS refuses a plaintext database", r.returncode and "PostgreSQL at" in r.stdout, r.stdout)
