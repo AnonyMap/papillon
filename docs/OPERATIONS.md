@@ -182,11 +182,11 @@ Logs are in `logs/`: `server.log`, `audit.csv` (sign-ins and administrative acti
 
 ### Tracing
 
-Tracing is off by default. Set `tracing.endpoint=http://127.0.0.1:4318/v1/traces` in `custom.properties` or set `PAPILLON_TRACING_ENDPOINT` to the full URL of an [OTLP/HTTP JSON receiver](https://opentelemetry.io/docs/specs/otlp/). Restart each web and engine node. Use HTTPS for a remote receiver. The setting is visible to administrators. Keep credentials out of it. Clear the setting and restart to turn tracing off.
+Tracing is off by default. Set `tracing.endpoint=http://127.0.0.1:4318/v1/traces` in `custom.properties` or set `PAPILLON_TRACING_ENDPOINT` to the full URL of an [OTLP/HTTP JSON receiver](https://opentelemetry.io/docs/specs/otlp/). Restart each web and engine node. Use HTTPS for a remote receiver. The setting is visible to administrators. Papillon refuses URLs containing credentials, a query string or a fragment. Clear the setting and restart to turn tracing off.
 
 Look for service `papillon` and the node name in `service.instance.id`. Opening an Equipment Requests form produces a request span with `expression.rule` and `query` children. Submitting it adds `process.step` spans. The server records route patterns, HTTP status, object UUIDs when available, step numbers and query kinds. It omits raw URLs, usernames, arguments, SQL and error text. A request starts a fresh trace after the body is read, with elapsed time including the read. Liveness probes and requests rejected during body reading are excluded. Background work starts its own traces. Context does not travel between nodes.
 
-A separate thread sends batches of up to 256 spans. The node drops spans when the 2,048-span queue fills, delivery fails or the server exits with pending work. It logs the first failure in a run of failed exports. A collector outage does not block application work.
+A separate thread sends batches of up to 256 spans. The node drops spans when the 2,048-span queue fills, delivery fails or the server exits with pending work. Each node logs the first failure in a run of failed exports. Once a minute it reports how many spans it dropped from queue overflow, failed batches or partial rejections by the collector, if any. Pending work at shutdown is excluded. A collector outage does not block application work.
 
 ### Load testing
 
