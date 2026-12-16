@@ -1068,6 +1068,12 @@ def main():
     car_save(update_car)
     for uid in car_types:
         eq("each type tracks real changes by step and function", [(x["actor"], x["operation"]) for x in car_events(uid)], [("dee", "Updated"), ("admin", "Created")])
+    unchanged = Screen(dee, kind="preview", expression="""a!localVariables(local!id,
+        {a!buttonWidget(label: "Repeat", saveInto: a!writeToDataStoreEntity(dataStoreEntity: cons!FLT_DSE_cars,
+            valueToStore: a!map(id: "2", plate: "New"), onSuccess: a!save(local!id, fv!storedValues[1].id))),
+         a!textField(label: "Key", value: local!id)})""")
+    assert unchanged.send("Repeat")[0] == 200
+    eq("an unchanged save returns the integer key", find(unchanged.ui, labelled("Key"))["value"], 2)
     car_step("delete-from-data-store", [P_("DataToDelete", remove)])
     car_save(update_car)
     for uid in car_types: eq("reuse after step deletion", [x["operation"] for x in car_events(uid)], ["Created"])

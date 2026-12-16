@@ -476,7 +476,7 @@ pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value
             let id = read(row.get(0), &key.ty);
             for rt in &tracked { rt.log(c, &id.to_text(), actor, if row.get(1) { "Created" } else { "Updated" })?; }
             id
-        } else { given.clone() };
+        } else { read(bind(&given, &key.ty)?, &key.ty) };
         if !given.is_empty() && pg(&key.ty) == "bigint" { // keep generated numbers ahead of ones chosen by hand
             c.execute(&format!("select setval(s::regclass, greatest((select max({k}) from {}), 1)) from pg_get_serial_sequence($1, $2) s where s is not null", t.sql()), &[&t.sql(), &key.column]).map_err(db)?;
         }
