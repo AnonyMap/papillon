@@ -267,6 +267,51 @@ impl Table {
     }
 }
 
+// Store a single embedded data type as plain JSON in its existing text column.
+// Use schema spelling for names so writes from maps and type! agree with filters.
+fn embedded(reg: &Registry, ty: &Obj, v: &Value, depth: usize, reading: bool) -> R<Value> {
+    if v.is_null() { return Ok(Value::Null) }
+    if depth >= 16 { return err("Data types are nested more than 16 deep") }
+    let fields = v.fields().ok_or_else(|| ExprError::new(format!("Expected a {} value", ty.name)))?;
+    let mut result = Fields::new();
+    for (key, value) in fields {
+        let Some(field) = ty.data["fields"].as_array().into_iter().flatten()
+            .find(|f| f["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(key))) else {
+                if reading { continue } // A field removed since the row was written.
+                return err(format!("{} has no field named {key}", ty.name))
+            };
+        let name = field["name"].as_str().unwrap();
+        let kind = field["type"].as_str().unwrap_or("");
+        let nested = reg.get(kind).filter(|o| o.kind == "datatype");
+        let one = |item: &Value| match &nested {
+            Some(sub) => embedded(reg, sub, item, depth+1, reading),
+            None => item.cast(kind),
+        };
+        let value = if field["list"] == true {
+            Value::list(value.items().iter().map(one).collect::<R<_>>()?)
+        } else {
+            if matches!(value,Value::List(_)) { return err(format!("{name} needs a single value")) }
+            one(value)?
+        };
+        if result.insert(name.into(), value).is_some() { return err(format!("Duplicate field {name}")) }
+    }
+    Ok(Value::Typed(Arc::from(ty.uuid.as_str()), Arc::new(result)))
+}
+
+fn decode_embedded(reg: &Registry, t: &Table, rows: &mut [Fields]) -> R<()> {
+    for col in &t.cols {
+        let Some(ty) = reg.get(&col.ty).filter(|o| o.kind == "datatype") else { continue };
+        for row in rows.iter_mut() {
+            let Some(Value::Text(s)) = row.get(&col.name) else { continue };
+            // Older versions stored display text. It has no unambiguous inverse.
+            if let Ok(obj @ J::Object(_)) = serde_json::from_str(s) {
+                row.insert(col.name.clone(), embedded(reg, &ty, &Value::from_json(&obj), 0, true)?);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A database value arrives as text and becomes the field's type.
 fn read(s: Option<String>, ty: &str) -> Value {
     let Some(s) = s else { return Value::Null };
@@ -342,6 +387,27 @@ impl Q<'_> {
         let inner = self.cond(&to, alias + 1, rest, f)?;
         Ok(format!("exists (select 1 from {} t{n} where t{n}.{} = t{alias}.{}{g} and {inner})", to.sql(), ident(&b), ident(&a), n = alias + 1))
     }
+    // Each path segment must name a single field on the preceding data type.
+    // Bind JSON keys just like the filter value. Only mapped columns reach SQL.
+    fn embedded_field(&mut self, t: &Table, path: &str) -> R<(String, String)> {
+        let mut parts = path.split('.');
+        let root = t.col(parts.next().unwrap())?;
+        let mut ty = root.ty.clone();
+        let mut keys = vec![];
+        for name in parts {
+            if keys.len() >= 16 { return err("Data type path is too deep") }
+            let owner = self.reg.get(&ty).filter(|o| o.kind == "datatype")
+                .ok_or_else(|| ExprError::new(format!("Expected a nested data type in {path}")))?;
+            let col = Table::datatype(&owner)?.col(name)?.clone();
+            ty = col.ty;
+            self.args.push(Some(col.name));
+            keys.push(format!("${}::text",self.args.len()));
+        }
+        if self.reg.get(&ty).is_some_and(|o| o.kind == "datatype") { return err("Filter on a single field of the nested data type") }
+        let col = format!("t0.{}",ident(&root.column));
+        let sql = format!("(case when {col} is json object then {col}::json #>> array[{}] end)::{}",keys.join(","),pg(&ty));
+        Ok((sql,ty))
+    }
     fn filter(&mut self, t: &Table, f: &Value, skip_empty: bool) -> R<Option<String>> {
         let get = |k: &str| f.field(k).cloned().unwrap_or(Value::Null);
         match f {
@@ -360,23 +426,27 @@ impl Q<'_> {
                 let v = get("value");
                 let unary = matches!(op.as_str(), "is null" | "not null");
                 if v.is_empty() && !unary { if skip_empty { return Ok(None) } return err(format!("The filter on {} has no value. Use applyWhen, or “is null”", if let Value::Obj(_) = get("field") { "this record field".into() } else { get("field").to_text() })) }
-                let (rels, col) = self.field(t, &get("field"))?;
-                let test = |q: &mut Self, x: String| -> R<String> {
-                    let ty = col.ty.clone();
+                let test = |q: &mut Self, x: String, ty: &str| -> R<String> {
                     let like = |q: &mut Self, pre: &str, post: &str| -> R<String> { let e = v.to_text().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"); q.args.push(Some(format!("{pre}{e}{post}"))); Ok(format!("{x}::text ilike ${}::text", q.args.len())) };
                     Ok(match op.as_str() {
-                        "=" | "<>" | "<" | ">" | "<=" | ">=" => { let a = q.arg(&v, &ty)?; if op == "<>" { format!("{x} is distinct from {a}") } else { format!("{x} {op} {a}") } }
-                        "in" | "not in" => { let mut a = vec![]; for i in v.items() { a.push(q.arg(&i, &ty)?) } format!("({x} {op} ({}){})", a.join(", "), if op == "not in" { format!(" or {x} is null") } else { String::new() }) }
-                        "between" => { let i = v.items(); if i.len() != 2 { return err("“between” needs exactly two values") } format!("{x} between {} and {}", q.arg(&i[0], &ty)?, q.arg(&i[1], &ty)?) }
+                        "=" | "<>" | "<" | ">" | "<=" | ">=" => { let a = q.arg(&v, ty)?; if op == "<>" { format!("{x} is distinct from {a}") } else { format!("{x} {op} {a}") } }
+                        "in" | "not in" => { let mut a = vec![]; for i in v.items() { a.push(q.arg(&i, ty)?) } format!("({x} {op} ({}){})", a.join(", "), if op == "not in" { format!(" or {x} is null") } else { String::new() }) }
+                        "between" => { let i = v.items(); if i.len() != 2 { return err("“between” needs exactly two values") } format!("{x} between {} and {}", q.arg(&i[0], ty)?, q.arg(&i[1], ty)?) }
                         "is null" => format!("{x} is null"), "not null" => format!("{x} is not null"),
                         "starts with" => like(q, "", "%")?, "ends with" => like(q, "%", "")?, "includes" | "search" => like(q, "%", "%")?,
                         "not starts with" => format!("not {}", like(q, "", "%")?), "not ends with" => format!("not {}", like(q, "%", "")?), "not includes" => format!("not {}", like(q, "%", "%")?),
                         o => return err(format!("Unknown filter operator “{o}”")),
                     })
                 };
-                if rels.iter().all(|r| !r["type"].as_str().unwrap_or("").ends_with("TO_MANY")) { let x = self.scalar(t, 0, &rels, &col)?; return test(self, x).map(Some) }
+                let field = get("field");
+                if t.rt.is_none() && matches!(&field,Value::Text(s) if s.contains('.')) {
+                    let (x, ty) = self.embedded_field(t, &field.to_text())?;
+                    return test(self, x, &ty).map(Some)
+                }
+                let (rels, col) = self.field(t, &field)?;
+                if rels.iter().all(|r| !r["type"].as_str().unwrap_or("").ends_with("TO_MANY")) { let x = self.scalar(t, 0, &rels, &col)?; return test(self, x, &col.ty).map(Some) }
                 let c = ident(&col.column);
-                self.cond(t, 0, &rels, &mut |q, _, n| test(q, format!("t{n}.{c}"))).map(Some)
+                self.cond(t, 0, &rels, &mut |q, _, n| test(q, format!("t{n}.{c}"), &col.ty)).map(Some)
             }
         }
     }
@@ -416,12 +486,14 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
     let agg = [get("aggregation"), get("fields")].into_iter().find(|v| matches!(v.field("#t").map(|t| t.to_text()).as_deref(), Some("queryAggregation" | "aggregationFields")));
     if let Some(g) = agg {
         let (mut sel, mut groups, mut names) = (vec![], vec![], vec![]);
+        let mut aliases = std::collections::HashSet::new();
         let items: Vec<Value> = ["aggregationColumns", "groupings", "measures"].iter().flat_map(|k| g.field(k).map(|v| v.items()).unwrap_or_default()).collect();
         for (i, x) in items.iter().enumerate() {
             let f = |k: &str| x.field(k).cloned().unwrap_or(Value::Null);
             let (rels, col) = q.field(t, &f("field"))?;
             let e = q.scalar(t, 0, &rels, &col)?;
             let alias = if f("alias").is_empty() { col.name.clone() } else { f("alias").to_text() };
+            if t.rt.is_none() && !aliases.insert(alias.to_lowercase()) { return err(format!("Duplicate entity alias {alias}")) }
             let fun = [f("function"), f("aggregationFunction")].into_iter().find(|v| !v.is_empty()).map(|v| v.to_text().to_uppercase());
             let (e, ty) = match fun.as_deref() {
                 None => {
@@ -454,6 +526,7 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
     let total = run(c, &format!("select count(*) from {} t0 {wh}", t.sql()), &q.args)?[0].get(0);
     let tail = format!("{wh} {} limit {limit} offset {}", if ob.is_empty() { String::new() } else { format!("order by {}", ob.join(", ")) }, start - 1);
     let mut rs = if limit == 0 { vec![] } else { rows(c, t, &tail, &q.args)? };
+    if t.rt.is_none() { decode_embedded(reg, t, &mut rs)?; }
     let mut want = vec![];
     for f in get("fields").items().iter().flat_map(|f| if f.field("#t").is_some() { f.field("additionalFields").map(|v| v.items()).unwrap_or_default() } else { vec![f.clone()] }) {
         if let Value::Obj(o) = &f { let (_, rels, _) = reg.field(&o.id).ok_or_else(|| ExprError::new("This record field no longer exists"))?; if !rels.is_empty() { want.push(rels) } }
@@ -465,10 +538,12 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
     // Project entity rows only after collecting the paging identifiers.
     if let Some(columns) = get("selection").field("columns") {
         let mut selected = Vec::new();
+        let mut aliases = std::collections::HashSet::new();
         for item in columns.items() {
             let col = t.col(&item.field("field").unwrap_or(&Value::Null).to_text())?;
             if item.field("visible").is_some_and(|v| !v.truthy()) { continue }
             let alias = item.field("alias").filter(|v| !v.is_empty()).map_or_else(|| col.name.clone(), Value::to_text);
+            if !aliases.insert(alias.to_lowercase()) { return err(format!("Duplicate entity alias {alias}")) }
             selected.push((alias, &col.name));
         }
         for row in &mut rs {
@@ -526,7 +601,9 @@ pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value
         for x in t.cols.iter().filter(|x| x.calc.is_none()) {
             let Some((_, v)) = f.iter().find(|(k, _)| k.eq_ignore_ascii_case(&x.name)) else { continue };
             if x.key && v.is_empty() { continue }
-            args.push(bind(v, &x.ty)?);
+            if let Some(ty) = reg.get(&x.ty).filter(|o| o.kind == "datatype" && t.rt.is_none() && !v.is_null()) {
+                args.push(Some(embedded(reg, &ty, v, 0, false)?.to_plain_json().to_string()));
+            } else { args.push(bind(v, &x.ty)?); }
             cols.push((ident(&x.column), format!("${}::text::{}", args.len(), pg(&x.ty)), x.key));
         }
         let names: Vec<_> = cols.iter().map(|c| c.0.clone()).collect();

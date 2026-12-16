@@ -1,0 +1,221 @@
+//! Document inputs share download permissions and storage with the documents API.
+use crate::{documents, host::PHost};
+use anyhow::{bail, ensure, Context, Result};
+use papillon_expr::Value;
+use std::collections::BTreeMap;
+use std::io::{Cursor, Read, Write};
+
+pub type Parts = BTreeMap<String, Vec<u8>>;
+
+pub fn input(h: &PHost, doc: &Value) -> Result<(String, Vec<u8>)> {
+    let id = doc.to_text();
+    ensure!(crate::http::can_download(h, &id)?, "You can't open this document");
+    let row = h.c.borrow_mut().query_opt("select ext,bytes,object_key,size from pp_document where id=$1 and size <= 16777216", &[&id])?
+        .context("Choose an existing document up to 16 MiB")?;
+    Ok((row.get::<_,String>(0).to_ascii_lowercase(), documents::read(&h.app.cfg, &row, 1)?))
+}
+
+pub fn unpack(bytes: &[u8]) -> Result<Parts> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).context("Invalid Office document")?;
+    ensure!(zip.len() <= 2048, "Too many files in this document");
+    let mut parts = Parts::new();
+    let mut remaining = 32 << 20;
+    for i in 0..zip.len() {
+        let file = zip.by_index(i)?;
+        if file.is_dir() { continue }
+        let name = file.name().to_owned();
+        ensure!(file.enclosed_name().is_some() && !name.split('/').any(|s| matches!(s,"."|".."|"")) && !name.contains('\\'), "Invalid Office file name");
+        let mut part = Vec::new();
+        file.take(remaining + 1).read_to_end(&mut part)?;
+        remaining = remaining.checked_sub(part.len() as u64).context("Document exceeds 32 MiB unpacked")?;
+        ensure!(parts.insert(name, part).is_none(), "Duplicate Office file");
+    }
+    Ok(parts)
+}
+
+pub fn xml(bytes: &[u8]) -> Result<roxmltree::Document<'_>> {
+    Ok(roxmltree::Document::parse_with_options(std::str::from_utf8(bytes)?, roxmltree::ParsingOptions{nodes_limit:500_000,..Default::default()})?)
+}
+
+pub fn generate(h: &PHost, ext: &str, name: &str, folder: Option<&str>, template: &Value, data: &Value, interface: &Value) -> Result<Value> {
+    let name = name.trim();
+    ensure!(!name.is_empty() && name.len() <= 255 && !name.contains(['/', '\\']) && !name.chars().any(char::is_control), "Give the document a file name");
+    let bytes = if !interface.is_null() {
+        ensure!(template.is_empty() && ext == "pdf", "Use either a PDF interface or a template");
+        let mut out = String::new();
+        printable(interface, &mut out, 0)?;
+        pdf(&out)?
+    } else {
+        let (kind, bytes) = input(h, template)?;
+        match (kind.as_str(), ext) {
+            ("txt","pdf") => pdf(&merge(std::str::from_utf8(&bytes)?, data)?)?,
+            ("docx",_) => word(&bytes, data, ext == "pdf")?,
+            _ => bail!("Choose a Word (.docx) template, or a text file for PDF")
+        }
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    documents::insert(&h.app.cfg, &mut h.c.borrow_mut(), &id, name, ext, folder, &bytes, &h.user.username)?;
+    Ok(Value::obj("document", id))
+}
+
+// Visit only display properties. Never serialize callbacks, hidden metadata or passwords.
+fn printable(v: &Value, out: &mut String, depth: usize) -> Result<()> {
+    ensure!(depth < 64 && out.len() < 500_000, "Interface is too large to print");
+    match v {
+        Value::List(items) => for item in items.iter() { printable(item, out, depth+1)? },
+        Value::Map(_) | Value::Typed(..) => {
+            let kind = v.field("#t").map(Value::to_text).unwrap_or_default();
+            if kind == "encryptedTextField" || v.field("showWhen").is_some_and(|x| !x.truthy()) { return Ok(()) }
+            for key in ["titleBar","title","label","instructions","text","value","contents","columns","items","bodyContents","secondaryContents"] {
+                if let Some(child) = v.field(key) { printable(child,out,depth+1)? }
+            }
+        }
+        Value::Null | Value::Func(_) => (),
+        _ => { out.push_str(&v.to_text()); out.push('\n'); }
+    }
+    Ok(())
+}
+
+// Record offsets in the original paragraph so replacement text is never
+// scanned as a marker. Text outside each marker stays in its own Word run.
+fn replacements(text: &str, data: &Value) -> Result<Vec<(usize, usize, String)>> {
+    let mut edits = vec![];
+    let mut at = 0;
+    let mut total = 0;
+    while let Some(start) = text[at..].match_indices(['{','#']).map(|(i,_)| at+i)
+        .find(|&i| text[i..].starts_with("{{") || text[i..].starts_with("###")) {
+        let (open, close) = if text[start..].starts_with("{{") { (2, "}}") } else { (3, "###") };
+        let (key, after) = text[start+open..].split_once(close).context("Unclosed template marker")?;
+        let value = data.field(key.trim()).with_context(|| format!("Missing template field {}",key.trim()))?.to_text();
+        total += value.len();
+        ensure!(edits.len() < 10000 && total <= 1_000_000, "Too much template text");
+        let end = text.len()-after.len();
+        edits.push((start, end, value));
+        at = end;
+    }
+    Ok(edits)
+}
+
+fn merge(text: &str, data: &Value) -> Result<String> {
+    let mut out = String::new();
+    let mut at = 0;
+    for (start, end, value) in replacements(text, data)? {
+        out.push_str(&text[at..start]);
+        out.push_str(&value);
+        at = end;
+    }
+    out.push_str(&text[at..]);
+    Ok(out)
+}
+
+fn word(bytes: &[u8], data: &Value, as_pdf: bool) -> Result<Vec<u8>> {
+    let mut parts = unpack(bytes)?;
+    let body = parts.get_mut("word/document.xml").context("Missing Word document body")?;
+    let doc = xml(body)?;
+    ensure!(doc.root_element().has_tag_name("document"), "Invalid Word document body");
+    let src = doc.input_text();
+    let mut out = String::new();
+    let mut at = 0;
+    for p in doc.descendants().filter(|n| n.has_tag_name("p")) {
+        // Word can split a marker across runs. Keep ordinary paragraphs byte-for-byte.
+        ensure!(!p.ancestors().skip(1).any(|n| n.has_tag_name("p")), "Nested Word paragraphs aren't supported");
+        let nodes: Vec<_> = p.descendants().filter(|n| n.has_tag_name("t")).filter_map(|n| n.first_child().filter(|t| t.is_text())).collect();
+        let text: String = nodes.iter().filter_map(|n| n.text()).collect();
+        if as_pdf {
+            out.push_str(&merge(&text, data)?);
+            out.push('\n');
+        } else if text.contains("{{") || text.contains("###") {
+            let mut edits = replacements(&text, data)?.into_iter().peekable();
+            let (mut consumed, mut end) = (0, 0);
+            for n in &nodes {
+                let range = n.range();
+                ensure!(range.start >= at, "Nested Word paragraphs aren't supported");
+                out.push_str(&src[at..range.start]);
+                end += n.text().unwrap_or("").len();
+                let mut run = String::new();
+                while edits.peek().is_some_and(|e| e.0 < end) {
+                    let (start, finish, value) = edits.next().unwrap();
+                    run.push_str(&text[consumed..start]);
+                    run.push_str(&value);
+                    consumed = finish;
+                }
+                if consumed < end { run.push_str(&text[consumed..end]); consumed = end; }
+                out.push_str(&run.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;"));
+                at = range.end;
+            }
+        }
+        ensure!(out.len() <= 16 << 20, "Generated document is too large");
+    }
+    if as_pdf { return pdf(&out) }
+    out.push_str(&src[at..]);
+    xml(out.as_bytes())?;
+    *body = out.into_bytes();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, part) in parts {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())?;
+        zip.write_all(&part)?;
+    }
+    Ok(zip.finish()?.into_inner())
+}
+
+// Courier at 10pt fits 84 characters between the margins. Hex strings keep all
+// user text separate from PDF instructions. Offsets are byte positions.
+fn pdf(text: &str) -> Result<Vec<u8>> {
+    ensure!(!text.trim().is_empty() && text.len() <= 500_000, "Choose printable text up to 500 KB");
+    let mut lines = vec![];
+    for line in text.lines() {
+        let mut bytes = vec![];
+        for c in line.chars() {
+            match c {
+                '\t' => bytes.extend_from_slice(b"    "),
+                ' '..='~' | '\u{a0}'..='\u{ff}' => bytes.push(c as u8),
+                '€' => bytes.push(128), '…' => bytes.push(133),
+                '‘' => bytes.push(145), '’' => bytes.push(146),
+                '“' => bytes.push(147), '”' => bytes.push(148),
+                '•' => bytes.push(149), '–' => bytes.push(150), '—' => bytes.push(151),
+                _ => bail!("Unsupported character {c} in PDF text"),
+            }
+        }
+        if bytes.is_empty() { lines.push(vec![]) }
+        lines.extend(bytes.chunks(84).map(|s| s.to_vec()));
+        ensure!(lines.len() <= 10000, "Too many lines for a PDF");
+    }
+    let mut objects = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string(),String::new(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".to_string()];
+    let mut kids = String::new();
+    for page in lines.chunks(50) {
+        let id = objects.len()+1;
+        kids.push_str(&format!("{id} 0 R "));
+        let mut stream = String::from("BT /F1 10 Tf 14 TL 54 738 Td\n");
+        for line in page {
+            stream.push('<');
+            for b in line { use std::fmt::Write; write!(stream,"{b:02X}")?; }
+            stream.push_str("> Tj T*\n");
+        }
+        stream.push_str("ET\n");
+        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",id+1));
+        objects.push(format!("<< /Length {} >>\nstream\n{stream}endstream",stream.len()));
+    }
+    objects[1] = format!("<< /Type /Pages /Count {} /Kids [{kids}] >>",(objects.len()-3)/2);
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let n = objects.len()+1;
+    let mut offsets = format!("xref\n0 {n}\n0000000000 65535 f \n");
+    for (i,obj) in objects.iter().enumerate() {
+        offsets.push_str(&format!("{:010} 00000 n \n",out.len()));
+        writeln!(out,"{} 0 obj\n{obj}\nendobj",i+1)?;
+    }
+    let start = out.len();
+    writeln!(out,"{offsets}trailer\n<< /Size {n} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF")?;
+    Ok(out)
+}
+
+#[test]
+fn markers_are_single_pass_and_required() {
+    let data = Value::from_json(&serde_json::json!({"Name":"{{other}}", "other":"X"}));
+    assert_eq!(merge("{{ name }} / {{other}}", &data).unwrap(), "{{other}} / X");
+    assert_eq!(merge("#1 ###Name### {{other}}", &data).unwrap(), "#1 {{other}} X");
+    assert!(merge("{{missing}}", &data).is_err());
+    assert!(merge("{{name", &data).is_err());
+    assert!(pdf(" ").is_err());
+    assert!(pdf("水").is_err());
+}

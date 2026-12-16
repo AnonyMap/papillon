@@ -22,17 +22,17 @@ Order within a section is roughly by value.
 - [ ] Custom fields with indirect clock dependencies and SQL filtering, ordering and aggregation on fields calculated at read time
 - [ ] Record sources using a service, batch synchronization or another system. Live expression rules can supply read-only pages
 - [ ] Other databases as data sources (MySQL, Oracle, SQL Server)
-- [ ] Filtering on fields nested inside a data type in `a!queryEntity`
+- [ ] Filtering through lists, nested sorting and nested field selection in `a!queryEntity`
 - [ ] Stored procedures
 
 ## Expressions
 
 - [ ] Less common functions. `papillon check` names the ones your package needs
-- [ ] More plug-in functions built in, such as the Excel readers many applications use. Until then an administrator can give any plug-in a stand-in (see COMPATIBILITY.md)
+- [ ] Excel display formats, encrypted files and legacy .xls workbooks. The built-in readers currently accept .xlsx
 
 ## Processes
 
-- [ ] The remaining smart services: editing users, PDF and Word generation, and more. Plug-in steps can have a stand-in
+- [ ] Full visual PDF rendering, Word header and footer merges, and verification of the new smart service IDs with an export. Plug-in steps can have a stand-in
 
 ## Interfaces
 

@@ -796,6 +796,7 @@ impl Host for PHost<'_> {
             "a!groupsbyname" => Ok(Value::list(self.reg.of("group").iter().filter(|o| o.name.eq_ignore_ascii_case(&g(0).to_text())).map(|o| Value::obj("group", &o.uuid)).collect())),
             "topeople" => Ok(g(0)),
             "isusernametaken" => self.c.borrow_mut().query_opt("select 1 from pp_user where lower(username)=lower($1)", &[&g(0).to_text()]).map(|r| Value::Bool(r.is_some())).map_err(records::db),
+            "readexcelsheet" | "readexcelsheetpaging" => crate::excel::read(self, a, name.ends_with("paging")).map_err(x),
             "document" => {
                 let d = id(&g(0));
                 if let Some(o) = self.reg.get(&d).filter(|o| o.kind == "document") { let (n, e) = (o.name.clone(), o.data["file"].as_str().unwrap_or("").rsplit('.').next().unwrap_or("").to_string()); return Some(Ok(match g(1).to_text().to_lowercase().as_str() { "extension" => Value::text(e), "id" => Value::text(&o.uuid), _ => Value::text(n) })) }
@@ -1007,6 +1008,40 @@ impl ProcHost for PHost<'_> {
                 let u = crate::studio::create(self, &serde_json::json!({ "kind": "group", "name": arg(a, "Name").to_text(), "description": arg(a, "Description").to_text() })).map_err(x)?;
                 if let Some(p) = parent { self.c.borrow_mut().execute("insert into pp_group_member values ($1,$2,true) on conflict do nothing", &[&p, &u]).map_err(records::db)?; }
                 f(vec![("Group", Value::obj("group", &u))])
+            }
+            "papillon.update-user-profile" | "papillon.change-user-groups" => {
+                self.admin_only("edit user accounts")?;
+                let name = oid(arg(a, "User"));
+                if name.eq_ignore_ascii_case(&self.user.username) { return err("A process can't edit the account of whoever runs it") }
+                let name: String = self.c.borrow_mut().query_opt("select username from pp_user where lower(username)=lower($1) for update", &[&name])
+                    .map_err(records::db)?.ok_or_else(|| ExprError::new("Choose an existing user"))?.get(0);
+                let user = Value::obj("user", &name);
+                if k == "papillon.update-user-profile" {
+                    let mut changes = json!({});
+                    for key in ["firstName", "lastName", "email", "supervisor", "department", "zone"] {
+                        let v = arg(a, key);
+                        if !v.is_null() { changes[key] = J::String(v.to_text()); }
+                    }
+                    crate::admin::edit_user(&mut self.c.borrow_mut(), &name, &changes).map_err(x)?;
+                    self.app.log.audit(&self.user.username, "", "user-change", &name);
+                } else {
+                    let add = arg(a, "AddGroups").items();
+                    let remove = arg(a, "RemoveGroups").items();
+                    let ids: std::collections::HashSet<_> = add.iter().map(oid).collect();
+                    if remove.iter().any(|g| ids.contains(&oid(g))) { return err("A group can't be added and removed together") }
+                    for g in &add { self.group_edit(g, &user, false)? }
+                    for g in &remove { self.group_edit(g, &user, true)? }
+                }
+                f(vec![("User", user)])
+            }
+            "papillon.generate-docx" | "papillon.generate-pdf" => {
+                let ext = if k == "papillon.generate-docx" { "docx" } else { "pdf" };
+                let folder = arg(a, "Folder");
+                let dest = (!folder.is_empty()).then(|| oid(folder));
+                if let Some(id) = &dest { if !self.folder_exists(id)? { return err("The destination folder doesn't exist") } }
+                let doc = crate::office::generate(self, ext, &arg(a, "Name").to_text(), dest.as_deref(),
+                    arg(a, "Template"), arg(a, "Data"), arg(a, "Interface")).map_err(x)?;
+                f(vec![("NewDocument", doc)])
             }
             "internal.adduser" => {
                 self.admin_only("create user accounts")?;

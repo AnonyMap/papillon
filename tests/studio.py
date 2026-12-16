@@ -257,6 +257,18 @@ def studio(g, url, tag, shot, done, network=True):
     expect(dlg().get_by_label("Group", exact=True)).to_be_visible()
     press("Cancel"); g.locator(".modeler").focus(); g.keyboard.press("Control+z"); expect(g.locator(".node")).to_have_count(3)
     done("Remove group members offers both inputs and can be undone")
+    for label, inputs in [("Generate PDF", ["Name","Folder","Template","Data","Interface"]),
+                          ("Generate Word document", ["Name","Folder","Template","Data"]),
+                          ("Update user profile", ["User","FirstName","LastName","Email","Department","Supervisor","Zone"]),
+                          ("Change user group memberships", ["User","AddGroups","RemoveGroups"])]:
+        step(label).click(); g.locator(".node.on").dblclick(); button("Data", dlg()).click()
+        for name in inputs: expect(dlg().get_by_label(name, exact=True)).to_be_visible()
+        if label.startswith("Generate"): expect(dlg()).to_contain_text("ac!NewDocument")
+        dlg().get_by_label(inputs[0],exact=True).fill('"Cancelled"'); press("Cancel")
+        g.locator(".node.on").dblclick(); button("Data",dlg()).click()
+        expect(dlg().get_by_label(inputs[0],exact=True)).to_have_value("")
+        press("Cancel"); g.locator(".modeler").focus(); g.keyboard.press("Control+z"); expect(g.locator(".node")).to_have_count(3)
+    done("document and account steps offer their inputs, cancel and undo")
     step("User input task").click()
     def assignment():
         g.locator(".node.on").dblclick()

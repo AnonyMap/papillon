@@ -20,11 +20,11 @@ pub fn start(h: &PHost, o: &Obj, given: &Fields, parent: Option<(i64, i64)>) -> 
 fn start_at(h: &PHost, o: &Obj, given: &Fields, parent: Option<(i64, i64)>, message: Option<(i64, Fields)>) -> Result<Started> {
     let current = h.scoped(h.current.clone(), h.user.clone());
     let h = &current;
-    let versions: J = h.reg.all().filter(|o| o.kind == "datatype").map(|o| (o.uuid.clone(), J::from(o.version))).collect();
     let m = o.model()?;
     let depth: i64 = match parent { Some((p, _)) => h.c.borrow_mut().query_one("with recursive a(id,n) as (select $1::bigint,1::bigint union all select p.parent,n+1 from pp_process p join a on p.id=a.id where p.parent is not null and n<60) select max(n) from a", &[&p])?.get(0), None => 0 };
     if depth > 50 { bail!("Subprocesses are nested more than 50 deep. {} may be starting itself", o.name) }
     let mut pvs = Engine::initial_pvs(&m, given);
+    let versions = crate::pins::versions(&h.reg, &m, &pvs)?;
     let initiator = h.user.username.clone();
     let id: i64 = h.c.borrow_mut().query_one("insert into pp_process(model,model_version,name,status,pvs,state,initiator,parent,parent_token,portal_screen,type_versions) values ($1,$2,$3,'active','{}','{}',$4,$5,$6,case when $7::bigint=0 then $8::text else (select portal_screen from pp_process where id=$7) end,$9) returning id", &[&o.uuid, &o.version, &o.name, &initiator, &parent.map(|p| p.0), &parent.map(|p| p.1), &h.pid.get(), &*h.portal_screen.borrow(), &versions])?.get(0);
     let outer = h.pid.replace(id);
@@ -122,12 +122,13 @@ pub fn send_message(h: &PHost, model: &str, key: &str, body: &Value) -> Result<i
 pub fn with_types<'a>(h: &PHost<'a>, versions: &J) -> Result<PHost<'a>> {
     let mut reg = h.current.clone();
     for (id, v) in versions.as_object().into_iter().flatten() {
-        let Some(o) = reg.get(id).filter(|o| o.kind == "datatype" && v != o.version) else { continue };
-        let version = v.as_i64().context("Invalid data type version")? as i32;
+        if reg.get(id).is_some_and(|o| o.kind == "datatype" && v == o.version) { continue }
+        let version = i32::try_from(v.as_i64().context("Invalid data type version")?)?;
         let row = h.c.borrow_mut().query_opt("select xml from pp_object_version where uuid=$1 and version=$2", &[id, &version])?
-            .with_context(|| format!("Missing version {version} of {}", o.name))?;
-        let old = papillon_package::parse_object(&o.path, row.get(0))?;
-        anyhow::ensure!(old.uuid == *id && old.kind == "datatype", "Invalid history for {}", o.name);
+            .with_context(|| format!("Missing version {version} of {id}"))?;
+        // A deleted type has no live registry entry. Its schema identifies itself.
+        let old = papillon_package::parse_object(id, row.get(0))?;
+        anyhow::ensure!(old.uuid == *id && old.kind == "datatype", "Invalid history for {id}");
         std::sync::Arc::make_mut(&mut reg).put(crate::store::ObjInner::of(old, version));
     }
     Ok(h.scoped(reg, h.user.clone()))
@@ -166,7 +167,7 @@ fn model(h: &PHost, uuid: &str, v: i32) -> Result<std::sync::Arc<papillon_proces
 pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
     if !h.user.admin() { return crate::http::deny(403, "Only administrators can upgrade processes") }
     let mut c = h.c.borrow_mut();
-    let row = c.query_opt("select model,model_version,status,state,pvs from pp_process where id=$1 for update", &[&id])?.context("No such process")?;
+    let row = c.query_opt("select model,model_version,status,state,pvs,type_versions from pp_process where id=$1 for update", &[&id])?.context("No such process")?;
     let uuid: String = row.get(0);
     let version: i32 = row.get(1);
     if !matches!(row.get::<_, String>(2).as_str(), "active" | "paused") { bail!("This process has already ended") }
@@ -203,8 +204,11 @@ pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
     }
     let mut vars = fields(&row.get(4));
     for (name, value) in Engine::initial_pvs(&new, &Fields::new()) { vars.entry(name).or_insert(value); }
-    // The new version was saved against today's data types: pin those
-    let types: J = h.reg.all().filter(|o| o.kind == "datatype").map(|o| (o.uuid.clone(), J::from(o.version))).collect();
+    // Keep previously selected versions for dependencies still in use.
+    drop(c);
+    let scoped = with_types(h, &row.get(5))?;
+    let types = crate::pins::versions(&scoped.reg, &new, &vars)?;
+    let mut c = h.c.borrow_mut();
     c.execute("update pp_process set model_version=$2,pvs=$3,type_versions=$4 where id=$1", &[&id, &target, &Value::map(vars).to_json(), &types])?;
     crate::store::audit(&mut **c, &h.user.username, "process-upgrade", &id.to_string(), &format!("Version {version} to {target}"))
 }

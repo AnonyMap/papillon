@@ -23,6 +23,7 @@ const NAMES: &[&str] = &[
     // maths
     "abs", "ceiling", "floor", "even", "odd", "int", "trunc", "mod", "round", "rounddown", "roundup", "mround", "sign", "sqrt", "power", "exp", "ln", "log", "pi", "e", "product", "quotient", "rand", "combin", "fact", "enumerate", "sum", "sumsq", "average", "max", "min", "median", "mode", "stdev", "stdevp", "var", "varp", "rank", "frequency", "harmean", "geomean", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "radians", "degrees",
     "bin2dec", "bin2hex", "bin2oct", "dec2bin", "dec2hex", "dec2oct", "hex2bin", "hex2dec", "hex2oct", "oct2bin", "oct2dec", "oct2hex",
+    "readexcelsheet", "readexcelsheetpaging",
     // platform
     "a!translationtext", "loggedinuser", "todatasubset", "a!rtd_getdefaultsummaryviewname", "a!returnfirst", "a!util_count", "a!isnullorempty", "a!torecordidentifier", "a!applycomponents", "topaginginfo", "offsetfromgmt", "urlencode", "a!urlforsite", "a!urlforrecord", "a!urlforportal",
     "validateemailaddress", "folder", "a!groupsforuser", "a!doesgroupexist", "a!urlfortask",
@@ -120,6 +121,8 @@ fn dedupe(v: Vec<Value>) -> Value { let mut o: Vec<Value> = vec![]; for x in v {
 pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> Result<Value> {
     // Named arguments for functions documented with names
     let order: &[&str] = match n {
+        "readexcelsheet" => &["excelDocument", "sheetNumber", "startRow", "numberOfColumns", "password", "stopReadingAtFirstBlankRow"],
+        "readexcelsheetpaging" => &["excelDocument", "sheetNumber", "pagingInfo", "numberOfColumns", "password", "stopReadingAtFirstBlankRow"],
         "calisworkday" | "calisworktime" => &["datetime", "calendar_name"],
         "caladddays" | "caladdhours" => &["start_datetime", "number", "calendar_name"],
         "calworkdays" | "calworkhours" => &["start_datetime", "end_datetime", "calendar_name"],

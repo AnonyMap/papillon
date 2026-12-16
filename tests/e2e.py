@@ -1114,6 +1114,39 @@ def main():
     eq("with DeleteChildren it goes, with its documents", started(tidy2, {"f": {"expr": f'tofolder("{folder}")'}})["status"], "completed")
     eq("so the document is gone", adm.raw("GET", "/suite/api/documents/" + doc)[0], 404)
 
+    section("Document generation")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello {{na</w:t></w:r><w:r><w:t>me}}</w:t></w:r></w:p></w:body></w:document>')
+        z.writestr("word/media/picture.png", b"image")
+    template = adm.upload("letter.docx", buf.getvalue())
+    def generate(ext, title, args):
+        make = model("DOC "+title, [("file","Document")], [step(0,"core.0","Start",[1]),
+            step(1,"papillon.generate-"+ext,"Generate",[2], params=[P_("Name", '"'+title+'"')]+args,
+                outputs=[{"target":"file","expr":"ac!NewDocument"}]), step(2,"core.1","End",[])])
+        return started(make,{})
+    def generated(run):
+        assert run["status"] == "completed", run
+        file = run["variables"]["file"]
+        eq("typed document output", file["$obj"], "document")
+        path = "/suite/api/documents/"+file["id"]
+        eq("generated file is private", ana2.raw("GET",path)[0],403)
+        return adm.raw("GET",path,node=b)[1]
+    args = [P_("Template", f'todocument("{template}")'), P_("Data", 'a!map(name: "A & <B>")')]
+    import xml.etree.ElementTree as ET
+    with zipfile.ZipFile(io.BytesIO(generated(generate("docx","Letter",args)))) as z:
+        eq("Word substitutes across runs and escapes XML", "".join(ET.fromstring(z.read("word/document.xml")).itertext()), "Hello A & <B>")
+        eq("other Word parts survive", z.read("word/media/picture.png"), b"image")
+    for title, params, want in [("Printed",args,"Hello A & <B>"), ("Snapshot",[P_("Interface",'a!formLayout(label: "Status", contents: {a!textField(value: "Sent"), a!textField(value: "Hidden", showWhen: false)})')],"Sent")]:
+        pdf = generated(generate("pdf",title,params))
+        check("PDF text "+title, pdf.startswith(b"%PDF-") and want.encode().hex().upper().encode() in pdf and b"48696464656E" not in pdf)
+    text_id = adm.upload("letter.txt","For ###name### — €5".encode())
+    text_pdf = generated(generate("pdf","Text letter",[P_("Template",f'todocument("{text_id}")'),args[1]]))
+    check("text template prints punctuation", "For A & <B> — €5".encode("cp1252").hex().upper().encode() in text_pdf)
+    before = sql_one("select count(*) from pp_document")
+    eq("missing marker pauses",generate("docx","Incomplete",args[:1])["status"],"paused")
+    eq("no partial document", sql_one("select count(*) from pp_document"), before)
+
     section("Incoming mail")
     from imap_fixture import inbox
     incoming = model("Mail Intake", [(k, "Text") for k in ("sender", "subject", "body")] + [("attachments", "Document?list")],
@@ -1176,6 +1209,22 @@ def main():
     zoe = next((u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "zoe"), None)
     check("the user exists as an administrator", zoe and zoe["role"] == "admin" and zoe["email"] == "zoe@example.com", zoe)
     check("and can sign in with the password", Client(a, "zoe", "a long password 9")("GET", "/suite/api/home")[0] == 200)
+    def edit_zoe(kind, title, params):
+        change = model("USR "+title, [], [step(0,"core.0","Start",[1]),
+            step(1,"papillon."+kind,title,[2], params=[P_("User",'touser("zoe")')]+params), step(2,"core.1","End",[])])
+        return started(change,{})["status"]
+    eq("update a profile",edit_zoe("update-user-profile","Transfer",[P_("Department",'"Dispatch"'),P_("Supervisor",'touser("admin")')]),"completed")
+    eq("omitted fields stay unchanged",sql_one("select department,supervisor,email,role from pp_user where username='zoe'"),"Dispatch|admin|zoe@example.com|admin")
+    eq("supervisor loop refused",edit_zoe("update-user-profile","Loop",[P_("Supervisor",'touser("zoe")')]),"paused")
+    team = P_("AddGroups",f'togroup("{r["uuid"]}")')
+    membership = f"select count(*) from pp_group_member where member='zoe' and grp='{r['uuid']}'"
+    eq("bad group pauses the whole change",edit_zoe("change-user-groups","Unknown",[team,P_("RemoveGroups",'"missing"')]),"paused")
+    eq("no partial membership",sql_one(membership),"0")
+    eq("add membership",edit_zoe("change-user-groups","Join",[team]),"completed")
+    eq("membership saved",sql_one(membership),"1")
+    eq("remove membership",edit_zoe("change-user-groups","Leave",[dict(team,name="RemoveGroups")]),"completed")
+    eq("membership removed",sql_one(membership),"0")
+    eq("other memberships stay intact",sql_one("select grp from pp_group_member where member='zoe'"),"SYSTEM_GROUP_ROLE_APPLICATION_USERS")
     off = model("USR Offboard", [("who", "User")], [step(0, "core.0", "Start", [1]), step(1, "internal2.deactivateuser", "Deactivate", [2], params=[P_("User", "pv!who")]), step(2, "core.1", "End", [])])
     eq("a process deactivates a user", started(off, {"who": {"expr": 'touser("zoe")'}})["status"], "completed")
     check("who then can't sign in", next(u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "zoe")["active"] is False)
@@ -1317,8 +1366,37 @@ def main():
     adm("POST", f"/suite/api/admin/processes/{pid}/retry", {})
     check("nor add its designer to an administrators group", "dee" not in [m["id"] for m in next(g for g in adm("GET", "/suite/api/admin/groups")[1] if g["uuid"] == admins["uuid"])["members"]])
     c, up = adm("POST", "/suite/api/documents", b'--up\r\nContent-Disposition: form-data; name="file"; filename="pay.txt"\r\n\r\nsalaries\r\n--up--\r\n', content_type="multipart/form-data; boundary=up"); assert c == 200, up
+    pid = dee_model("SBX Print", [step(0,"core.0","Start",[1]),step(1,"papillon.generate-pdf","Print",[2],
+        params=[P_("Template",f'todocument("{up[0]["id"]}")'),P_("Name",'"Pay report"')]), step(2,"core.1","End",[])])
+    eq("private template refused",adm("GET",f"{S}process/{pid}")[1]["status"],"paused")
+    pid = dee_model("SBX Profile", [step(0,"core.0","Start",[1]),step(1,"papillon.update-user-profile","Edit",[2],
+        params=[P_("User",'touser("ben")'),P_("Department",'"Dispatch"')]), step(2,"core.1","End",[])])
+    adm("POST",f"/suite/api/admin/processes/{pid}/retry",{})
+    eq("designer profile edit refused even on admin retry",adm("GET",f"{S}process/{pid}")[1]["status"],"paused")
     pid = dee_model("SBX Shred", [step(0, "core.0", "Start", [1]), step(1, "internal2.deletedocument", "Shred", [2], params=[P_("Content", f'todocument("{up[0]["id"]}")')]), step(2, "core.1", "End", [])])
     check("nor delete someone else's document", adm("GET", f"{S}process/{pid}")[1]["status"] == "paused" and adm.raw("GET", f"/suite/api/documents/{up[0]['id']}")[0] == 200)
+
+    section("Excel readers")
+    book = io.BytesIO()
+    with zipfile.ZipFile(book,"w",zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/workbook.xml", '<workbook xmlns:r="urn:rels"><sheets><sheet name="Sales" r:id="r2"/><sheet name="Other" r:id="r1"/></sheets></workbook>')
+        z.writestr("xl/_rels/workbook.xml.rels", '<Relationships><Relationship Id="r1" Target="/xl/worksheets/sheet1.xml"/><Relationship Id="r2" Target="worksheets/sheet2.xml"/></Relationships>')
+        z.writestr("xl/sharedStrings.xml", '<sst><si><r><t>A &amp; </t></r><r><t>B</t></r></si></sst>')
+        z.writestr("xl/worksheets/sheet1.xml", '<worksheet><sheetData><row><c t="inlineStr"><is><t>Other</t></is></c></row></sheetData></worksheet>')
+        z.writestr("xl/worksheets/sheet2.xml", '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="b"><v>1</v></c></row><row r="3"><c r="B3"><f>1+2</f><v>3</v></c></row></sheetData></worksheet>')
+    xlsx = 'todocument("'+adm.upload("sales.xlsx",book.getvalue())+'")'
+    def excel(expr, who=adm): return who("POST",S+"test",{"expression":expr},node=b)
+    full = f'readexcelsheet({xlsx},0,0)'
+    eq("Excel rows include sparse cells and skipped lines",excel(full)[1]["value"],{"success":True,"result":[{"values":["A & B",None,"TRUE"]},{"values":[None]*3},{"values":[None,"3",None]}]})
+    eq("startRow and sheetNumber are zero based",excel(f'readexcelsheet({xlsx},1,0).result[1].values[1]')[1]["value"],"Other")
+    page = f'readexcelsheetpaging(sheetNumber: "Sales", excelDocument: {xlsx}, pagingInfo: a!pagingInfo(3,1), numberOfColumns: 2)'
+    data = excel(page)[1]["value"]
+    eq("Excel paging before projection", (data["totalCount"],data["startIndex"],data["data"]),(3,3,[{"values":[None,"3"]}]))
+    eq("Excel stop at blank row",excel(f'readexcelsheetpaging({xlsx},0,a!pagingInfo(1,-1),0,"",true).totalCount')[1]["value"],1)
+    eq("Excel past end",excel(f'readexcelsheet({xlsx},0,3).result')[1]["value"],[])
+    eq("no such sheet",excel(f'readexcelsheet({xlsx},2,0)')[0],400)
+    eq("private workbook refused",excel(full,dee)[0],400)
+    eq("malformed workbook refused",excel('readexcelsheet(todocument("'+adm.upload("bad.xlsx",b"no")+'"),0,0)')[0],400)
 
     section("Data types")
     c, mine = dee("POST", "/suite/api/studio/apps", {"name": "Fleet", "prefix": "FLT", "description": ""}); assert c == 200, mine
@@ -1359,6 +1437,46 @@ def main():
     aggregate = 'aggregation: a!queryAggregation(aggregationColumns: {a!queryAggregationColumn(field: "plate", isGrouping: true), a!queryAggregationColumn(field: "seats", alias: "max1", aggregationFunction: "MAX")})'
     eq("entity aggregation returns each group and its measure", dee("POST", S+"test", {"expression":query % aggregate})[1]["value"], [{"plate":"AB 123","max1":5}])
 
+    duplicate = 'selection: a!querySelection(columns: {a!queryColumn(field: "plate"), a!queryColumn(field: "seats", alias: "PLATE")})'
+    eq("duplicate alias including default name refused",dee("POST",S+"test",dict(expression=query % duplicate))[0],400)
+    eq("duplicate aggregation alias refused",dee("POST",S+"test",dict(expression=query % aggregate.replace("max1","plate")))[0],400)
+    eq("list into a scalar field refused",dee("POST",S+"test",dict(expression='type!FLT_Car(seats: {3,4})'))[0],400)
+    eq("list into a list field still works",dee("POST",S+"test",dict(expression='count(type!FLT_Car(drivers: {"ana","ben"}).drivers)'))[1]["value"],2)
+
+    section("Nested entity fields")
+    def fleet_type(name, cols):
+        c, result = dee("POST",S+"objects",dict(kind="datatype",name="FLT_"+name,app=mine["uuid"],fields=cols))
+        assert c == 200, result
+        return result["uuid"]
+    place = fleet_type("Place",[dict(name="city",type="Text"),dict(name="bays",type="Integer")])
+    garage = fleet_type("Garage",[dict(name="site",type=place),dict(name="tags",type="Text",list=True)])
+    depot = fleet_type("Depot",[dict(name="id",type="Integer",key=True),dict(name="garage",type=garage)])
+    stores = dee("GET",S+"objects/"+ds)[1]
+    c, result = dee("PUT",S+"objects/"+ds,dict(version=stores["version"],lists=dict(entities=stores["data"]["entities"]+[dict(name="depots",type=depot)])))
+    assert c == 200, result
+    depot_id = next(e["uuid"] for e in dee("GET",S+"objects/"+ds)[1]["data"]["entities"] if e["name"]=="depots")
+    c, const = dee("POST",S+"objects",dict(kind="constant",name="FLT_DEPOTS",app=mine["uuid"],type="DataStoreEntity",value=[depot_id+"@"+ds]))
+    assert c == 200, const
+    val = '{type!FLT_Depot(id: 11, garage: type!FLT_Garage(site: type!FLT_Place(city: "A_1", bays: 12))), a!map(id: 12, garage: a!map(site: a!map(city: "Ax1", bays: 2))), a!map(id: 13)}'
+    save = model("FLT Depots", [], [step(0,"core.0","Start",[1]), step(1,"appian.system.smart-services.write-to-data-store","Save",[2],
+        params=[P_("DataStoreEntity","cons!FLT_DEPOTS"),P_("ValueToStore",val)]), step(2,"core.1","End",[])])
+    eq("write nested values",started(save,{})["status"],"completed")
+    def depot_query(path,op,value):
+        expr = f'a!queryEntity(entity: cons!FLT_DEPOTS, query: a!query(filter: a!queryFilter(field: "{path}", operator: "{op}", value: {value}), pagingInfo: a!pagingInfo(1, 1)))'
+        return dee("POST",S+"test",dict(expression=expr),node=b)
+    c, result = depot_query("garage.site.BAYS",">","9")
+    assert c == 200, result
+    subset = result["value"]
+    eq("numeric nested comparison and round trip", (subset["totalCount"],subset["data"][0]["garage"]["site"]["bays"]), (1,12))
+    eq("literal underscore in nested search",depot_query("garage.site.city","includes",'"_"')[1]["value"]["identifiers"],[11])
+    eq("absent parent is null",depot_query("garage.site.city","is null","null")[1]["value"]["identifiers"],[13])
+    eq("filter runs before paging",depot_query("garage.site.bays","in","{2,12}")[1]["value"]["totalCount"],2)
+    assert sql("insert into appdata.flt_depot(id,garage) values (14,'[site=[city=Old]]')")
+    eq("old display text still reads without inventing fields",depot_query("garage.site.city","is null","null")[1]["value"]["totalCount"],2)
+    eq("storage uses schema keys",sql_one("select garage::json #>> '{site,city}' from appdata.flt_depot where id=11"),"A_1")
+    for bad in ["garage.site.missing", "garage.tags", "id.city", "garage..city"]:
+        eq("invalid nested filter "+bad, depot_query(bad,"=","1")[0],400)
+
     section("Data type versions")
     plate = 'type!FLT_Car(1, "old", "7").plate'
     count_cols = 'count(a!keys(a!queryEntity(entity: cons!FLT_DSE_cars, query: a!query(pagingInfo: a!pagingInfo(1, 1))).data[1]))'
@@ -1378,6 +1496,7 @@ def main():
         c, r = dee("PUT", path, {"version":v, "lists":{"fields":cols}}, node=b)
         assert c == 200, r
     old_car = wait_for_type()
+    eq("only the directly constructed type is pinned",json.loads(sql_one(f"select type_versions from pp_process where id={old_car[0]}")),{car:2})
     save_car([fields[0], fields[3], fields[1]])
     new_car = wait_for_type()
     save_car(fields)
@@ -1387,6 +1506,48 @@ def main():
         eq("finish with an archived data type", task_form.send("Done")[0], 200)
         run = adm("GET", f"{S}process/{pid}")[1]
         eq("resumed designer step uses the matching entity columns", (run["status"],run["variables"]["result"]), ("completed",result))
+
+    section("Only reachable types are pinned")
+    def pins(pid):
+        return json.loads(sql_one(f"select type_versions from pp_process where id={pid}") or "null")
+    def launch(mid):
+        return adm("POST",f"{S}objects/{mid}/start",{"inputs":{}})[1]["id"]
+    old_type = fleet_type("Archive",[dict(name="amount",type="Integer")])
+    unused = fleet_type("Spare",[dict(name="other",type="Text")])
+    child = model("FLT Child", [("depot",depot)], [step(0,"core.0","Start",[1]),step(1,"core.1","End",[])])
+    parent = model("FLT Parent", [], [step(0,"core.0","Start",[1]),
+        step(1,"papillon.receive-message","Wait",[2],params=[P_("Correlation",'"type!FLT_Spare"')]),
+        step(2,"internal.38","Sub",[3],sub=dict(model=child,asynchronous=False,inputs=[],outputs=[])),step(3,"core.1","End",[])])
+    parent_id = launch(parent)
+    eq("include child variable and its nested field types only",sorted(pins(parent_id)),sorted([depot,garage,place]))
+    assert sql(f"update pp_process set type_versions=null where id={parent_id}")
+    assert a.cli("migrate").returncode == 0
+    eq("migration also follows dependencies",sorted(pins(parent_id)),sorted([depot,garage,place]))
+    by_entity = model("FLT By entity", [("count","Integer")], [step(0,"core.0","Start",[1]),
+        step(1,"papillon.receive-message","Wait",[2],params=[P_("Correlation",'"depots"')]),
+        step(2,"internal.16","Read",[3],outputs=[dict(target="count",expr='a!queryEntity(entity: cons!FLT_DEPOTS, query: a!query(pagingInfo: a!pagingInfo(1,1))).totalCount')]),
+        step(3,"core.1","End",[])])
+    eq("entity constant excludes other entities in its store",sorted(pins(launch(by_entity))),sorted([depot,garage,place]))
+    c, rule = dee("POST",S+"objects",dict(kind="rule",name="FLT_archivedAmount",app=mine["uuid"],expression='type!FLT_Archive("42").amount'))
+    assert c == 200, rule
+    archived = model("FLT Archived", [("answer","Integer")], [step(0,"core.0","Start",[1]),
+        step(1,"internal.17","Wait",[2],assignees=[dict(kind="user",value="admin")],
+             form=dict(expression='a!formLayout(label: "Check", buttons: a!buttonLayout(primaryButtons: a!buttonWidget(label: "Done", submit: true)))',interface=None,inputs=[])),
+        step(2,"internal.16","Call rule",[3],outputs=[dict(target="answer",expr="rule!FLT_archivedAmount()")]),step(3,"core.1","End",[])])
+    pid = launch(archived)
+    eq("rule dependency only",pins(pid),{old_type:1})
+    tid = int(sql_one(f"select id from pp_task where process={pid}"))
+    archive_path = S+"objects/"+enc(old_type)
+    assert dee("PUT",archive_path,dict(version=1,lists=dict(fields=[dict(name="other",type="Text")])))[0] == 200
+    current = adm("GET",S+"objects/"+archived)[1]
+    current["model"]["pvs"].append(dict(name="newVar",type=place,parameter=False,required=False,hidden=False,value=None))
+    assert adm("PUT",S+"objects/"+archived,dict(version=current["version"],model=current["model"]))[0] == 200
+    eq("upgrade a waiting process",adm("POST",f"/suite/api/admin/processes/{pid}/upgrade",{})[0],200)
+    eq("upgrade keeps old dependencies and pins new ones",pins(pid),{old_type:1,place:1})
+    eq("delete the pinned type",adm("DELETE",S+"objects/"+enc(old_type)+"?force=1",node=b)[0],200)
+    eq("finish after deleting a pinned type",Screen(adm,kind="task",id=tid).send("Done")[0],200)
+    eq("deleted positional constructor still uses its archived fields",adm("GET",f"{S}process/{pid}")[1]["variables"]["answer"],42)
+    eq("completion releases type history",pins(pid),None)
 
     section("Validation groups")
     form = Screen(adm, kind="preview", expression="""a!localVariables(local!name, local!email, local!step: 1, {

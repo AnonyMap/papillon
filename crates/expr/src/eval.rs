@@ -410,7 +410,11 @@ impl<'h> Ctx<'h> {
                         None => fields.get(i),
                     };
                     let (name, ty) = field.ok_or_else(|| ExprError::new(format!("Unknown field in {id} at argument {}", i + 1)))?;
-                    f.insert(name.clone(), self.eval(&a.value, env)?.cast(ty)?);
+                    let value = self.eval(&a.value, env)?;
+                    if matches!(value, Value::List(_)) && !ty.ends_with("?list") && !ty.ends_with("[]") {
+                        return Err(ExprError::new(format!("{name} in {id} needs a single value")));
+                    }
+                    f.insert(name.clone(), value.cast(ty)?);
                 }
                 return Ok(Value::Typed(Arc::from(id), Arc::new(f)));
             }
