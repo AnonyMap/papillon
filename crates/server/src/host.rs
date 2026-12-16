@@ -483,10 +483,34 @@ impl<'a> PHost<'a> {
     }
     fn email_of(&self, u: &str) -> Option<String> { self.c.borrow_mut().query_opt("select email from pp_user where lower(username)=lower($1) and active and email <> ''", &[&u]).ok()?.map(|r| r.get(0)) }
     pub fn members(&self, g: &str) -> R<Vec<String>> { Ok(self.c.borrow_mut().query("with recursive s(id) as (select $1::text union select m.member from pp_members m join s on m.grp=s.id where m.is_group) select distinct m.member from pp_members m join s on m.grp=s.id where not m.is_group order by 1", &[&g]).map_err(records::db)?.iter().map(|r| r.get(0)).collect()) }
+    // Rules supplying the target stay live even for administrator-saved models.
+    // Check the actual account at execution and hold its role through the write.
+    fn editable_account(&self, name: &str) -> R<(String,String)> {
+        let row = self.c.borrow_mut().query_opt("select username,role from pp_user where lower(username)=lower($1) for update", &[&name])
+            .map_err(records::db)?.ok_or_else(|| ExprError::new("Choose an existing user"))?;
+        let role: String = row.get(1);
+        if role == "admin" { return err("Processes can't change administrator accounts") }
+        Ok((row.get(0),role))
+    }
     fn group_edit(&self, g: &Value, who: &Value, remove: bool) -> R<()> {
         let id = if let Value::Obj(o) = g { o.id.clone() } else { g.to_text() };
         let o = self.reg.get(&id).filter(|o| o.kind == "group").ok_or_else(|| ExprError::new("That group isn't here"))?;
-        for w in who.items() {
+        let members = who.items();
+        for w in &members {
+            if matches!(w, Value::Obj(o) if o.kind == "group") {
+                // Adding or detaching a subgroup also changes inherited membership.
+                let rows = self.c.borrow_mut().query("with recursive sub(id) as (
+                    select uuid from pp_object where kind='group' and lower(uuid)=lower($1)
+                    union select m.member from pp_group_member m join sub on sub.id=m.grp where m.is_group)
+                    select u.role from pp_user u where lower(u.username) in
+                    (select lower(m.member) from pp_members m join sub on sub.id=m.grp where not m.is_group)
+                    order by u.username for share", &[&oid(w)]).map_err(records::db)?;
+                if rows.iter().any(|r| r.get::<_,String>(0) == "admin") { return err("Processes can't change administrator group memberships") }
+            } else {
+                self.editable_account(&oid(w))?;
+            }
+        }
+        for w in members {
             let (m, is_group) = if let Value::Obj(o) = &w { (o.id.clone(), o.kind == "group") } else { (w.to_text(), false) };
             let sql = if remove {
                 "delete from pp_group_member where grp=$1 and lower(member)=lower($2) and is_group=$3"
@@ -1020,8 +1044,7 @@ impl ProcHost for PHost<'_> {
                 self.admin_only("edit user accounts")?;
                 let name = oid(arg(a, "User"));
                 if name.eq_ignore_ascii_case(&self.user.username) { return err("A process can't edit the account of whoever runs it") }
-                let name: String = self.c.borrow_mut().query_opt("select username from pp_user where lower(username)=lower($1) for update", &[&name])
-                    .map_err(records::db)?.ok_or_else(|| ExprError::new("Choose an existing user"))?.get(0);
+                let (name,_) = self.editable_account(&name)?;
                 let user = Value::obj("user", &name);
                 if k == "papillon.update-user-profile" {
                     let mut changes = json!({});
@@ -1064,8 +1087,9 @@ impl ProcHost for PHost<'_> {
                 for u in arg(a, "User").items() {
                     let n = oid(&u);
                     if n.eq_ignore_ascii_case(&self.user.username) { return err("A process can't deactivate the account of whoever runs it") }
+                    let (n,_) = self.editable_account(&n)?;
                     let mut c = self.c.borrow_mut();
-                    if c.execute("update pp_user set active=false where lower(username)=lower($1)", &[&n]).map_err(records::db)? == 0 { return err(format!("There is no user named {n}")) }
+                    c.execute("update pp_user set active=false where username=$1", &[&n]).map_err(records::db)?;
                     c.execute("delete from pp_session where lower(username)=lower($1)", &[&n]).map_err(records::db)?;
                     drop(c); self.app.log.audit(&self.user.username, "", "user-deactivate", &n);
                 }
@@ -1075,11 +1099,11 @@ impl ProcHost for PHost<'_> {
                 self.admin_only("change user types")?;
                 let n = oid(arg(a, "User"));
                 if n.eq_ignore_ascii_case(&self.user.username) { return err("A process can't change the user type of whoever runs it") }
-                let cur: String = self.c.borrow_mut().query_opt("select role from pp_user where lower(username)=lower($1)", &[&n]).map_err(records::db)?.map(|r| r.get(0)).ok_or_else(|| ExprError::new(format!("There is no user named {n}")))?;
+                let (n,cur) = self.editable_account(&n)?;
                 // Appian's user types: 1 is a basic user, 2 a system administrator. Designers stay designers.
                 let role = match arg(a, "UserType").int() {
                     Some(2) => "admin".to_string(),
-                    Some(1) => if cur == "admin" { if self.members("SYSTEM_GROUP_ROLE_DESIGNERS")?.iter().any(|m| m.eq_ignore_ascii_case(&n)) { "designer".into() } else { "user".into() } } else { cur.clone() },
+                    Some(1) => cur,
                     _ => return err("UserType must be 1 (basic user) or 2 (system administrator)"),
                 };
                 self.c.borrow_mut().execute("update pp_user set role=$2 where lower(username)=lower($1)", &[&n, &role]).map_err(records::db)?;

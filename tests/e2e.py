@@ -1246,11 +1246,29 @@ def main():
         change = model("USR "+title, [], [step(0,"core.0","Start",[1]),
             step(1,"papillon."+kind,title,[2], params=[P_("User",'touser("zoe")')]+params), step(2,"core.1","End",[])])
         return started(change,{})["status"]
-    eq("update a profile",edit_zoe("update-user-profile","Transfer",[P_("Department",'"Dispatch"'),P_("Supervisor",'touser("admin")')]),"completed")
-    eq("omitted fields stay unchanged",sql_one("select department,supervisor,email,role from pp_user where username='zoe'"),"Dispatch|admin|zoe@example.com|admin")
-    eq("supervisor loop refused",edit_zoe("update-user-profile","Loop",[P_("Supervisor",'touser("zoe")')]),"paused")
     team = P_("AddGroups",f'togroup("{r["uuid"]}")')
     membership = f"select count(*) from pp_group_member where member='zoe' and grp='{r['uuid']}'"
+    eq("cannot edit another administrator",edit_zoe("update-user-profile","Administrator",[P_("Email",'"new@example.com"')]),"paused")
+    eq("cannot change admin groups",edit_zoe("change-user-groups","Admin join",[team]),"paused")
+    def protected(title,kind,params):
+        mid = model("USR "+title,[],[step(0,"core.0","Start",[1]), step(1,kind,title,[2],params=params),step(2,"core.1","End",[])])
+        eq(title,started(mid,{})["status"],"paused")
+    target = P_("User",'touser("ZOE")')
+    protected("cannot demote admin","internal2.changeusertype",[target,P_("UserType","1")])
+    protected("cannot disable admin","internal2.deactivateuser",[target])
+    grp = P_("Group",team["expr"])
+    protected("cannot add admin in a batch","internal.19",[grp,P_("UsersAndGroups",'{touser("ben"),touser("ZOE")}')])
+    eq("failed batch rolled back",sql_one(f"select count(*) from pp_group_member where grp='{r['uuid']}'"),"0")
+    assert adm("POST",f"/suite/api/admin/groups/{r['uuid']}/members",{"id":"zoe"})[0] == 200
+    protected("cannot remove admin","papillon.remove-group-members",[grp,P_("UsersAndGroups",'touser("ZOE")')])
+    protected("cannot add a subgroup containing admin","internal.19",[P_("Group",'togroup("SYSTEM_GROUP_ROLE_APPLICATION_USERS")'),P_("UsersAndGroups",team["expr"])])
+    eq("admin membership kept",sql_one(membership),"1")
+    eq("admin account kept",sql_one("select email,active,role from pp_user where username='zoe'"),"zoe@example.com|t|admin")
+    assert adm("PUT","/suite/api/admin/users/zoe",{"role":"user"})[0] == 200
+    eq("remove former admin",edit_zoe("change-user-groups","Remove former admin",[dict(team,name="RemoveGroups")]),"completed")
+    eq("update a profile",edit_zoe("update-user-profile","Transfer",[P_("Email",'" "'),P_("Department",'"Dispatch"'),P_("Supervisor",'touser("admin")')]),"completed")
+    eq("blank and omitted fields stay unchanged",sql_one("select department,supervisor,email,role from pp_user where username='zoe'"),"Dispatch|admin|zoe@example.com|user")
+    eq("supervisor loop refused",edit_zoe("update-user-profile","Loop",[P_("Supervisor",'touser("zoe")')]),"paused")
     eq("bad group pauses the whole change",edit_zoe("change-user-groups","Unknown",[team,P_("RemoveGroups",'"missing"')]),"paused")
     eq("no partial membership",sql_one(membership),"0")
     eq("add membership",edit_zoe("change-user-groups","Join",[team]),"completed")
@@ -1262,6 +1280,9 @@ def main():
     eq("a process deactivates a user", started(off, {"who": {"expr": 'touser("zoe")'}})["status"], "completed")
     check("who then can't sign in", next(u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "zoe")["active"] is False)
     eq("it can't deactivate whoever runs it", started(off, {"who": {"expr": 'touser("admin")'}})["status"], "paused")
+
+    # SCIM below tests reactivation of a disabled administrator.
+    assert adm("PUT","/suite/api/admin/users/zoe",{"role":"admin"})[0] == 200
 
     section("Group membership rules")
     users_url = "/suite/api/admin/users"
