@@ -300,9 +300,11 @@ mod native {
     /// Reads a private key for `private_key_jwt`: RSA (signed with RS256) or EC P-256 (ES256), in PEM.
     pub fn client_key(pem: &str) -> Result<(jsonwebtoken::EncodingKey, jsonwebtoken::Algorithm)> {
         use jsonwebtoken::{Algorithm, EncodingKey};
-        if let Ok(k) = EncodingKey::from_rsa_pem(pem.as_bytes()) { return Ok((k, Algorithm::RS256)) }
-        if let Ok(k) = EncodingKey::from_ec_pem(pem.as_bytes()) { return Ok((k, Algorithm::ES256)) }
-        bail!("The private key must be an RSA or EC P-256 key in PEM, unencrypted (BEGIN PRIVATE KEY or BEGIN RSA PRIVATE KEY)")
+        // A trial signature, since a public key or another curve would otherwise only fail at sign-in
+        let works = |k: &EncodingKey, a| jsonwebtoken::encode(&jsonwebtoken::Header::new(a), &json!({ "trial": true }), k).is_ok() && jsonwebtoken::jwk::Jwk::from_encoding_key(k, a).is_ok();
+        if let Ok(k) = EncodingKey::from_rsa_pem(pem.as_bytes()) { if works(&k, Algorithm::RS256) { return Ok((k, Algorithm::RS256)) } }
+        if let Ok(k) = EncodingKey::from_ec_pem(pem.as_bytes()) { if works(&k, Algorithm::ES256) { return Ok((k, Algorithm::ES256)) } }
+        bail!("The private key must be an RSA or EC P-256 private key in PEM, unencrypted (BEGIN PRIVATE KEY or BEGIN RSA PRIVATE KEY)")
     }
     /// The public half of the client key as a JWK set, for the provider to register or fetch.
     pub fn public_jwks(pem: &str) -> Result<J> {

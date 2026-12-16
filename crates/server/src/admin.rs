@@ -340,6 +340,12 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 let key = match j["secret"].as_str().filter(|x| !x.is_empty()) { Some(x) => x.to_string(), None => crate::sso::all(&mut c, app.cfg.get("secret.key"))?.into_iter().find(|i| i.id == id).and_then(|i| i.secret).unwrap_or_default() };
                 crate::sso::client_key(&key)?;
             }
+            // Never send a stored private key to the provider as a client secret
+            #[cfg(not(target_arch = "wasm32"))]
+            if kind == "oidc" && s("clientAuth") != "private_key_jwt" && j["secret"].as_str().is_none_or(|x| x.is_empty())
+                && crate::sso::all(&mut c, app.cfg.get("secret.key"))?.into_iter().find(|i| i.id == id).and_then(|i| i.secret).is_some_and(|k| crate::sso::client_key(&k).is_ok()) {
+                bail!("Enter the client secret: the stored one is the private key")
+            }
             let secret = match j["secret"].as_str() { Some(x) if !x.is_empty() => Some(auth::encrypt(app.cfg.get("secret.key"), x)?), _ => None };
             c.execute("insert into pp_idp(id,kind,name,enabled,config,secret,position) values ($1,$2,$3,$4,$5,$6,(select coalesce(max(position),0)+1 from pp_idp)) on conflict (id) do update set name=$3, enabled=$4, config=$5, secret=coalesce($6, pp_idp.secret)",
                 &[&id, &kind, &name, &(j["enabled"] != false), &cfg, &secret])?;

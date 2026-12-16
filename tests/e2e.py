@@ -2244,7 +2244,10 @@ def main():
     c, r = idp("PATCH", SC + "/Users/pat", {"schemas": PO, "Operations": [{"op": "remove", "path": ENT + ":department"}]}); check("removing the department clears it", c == 200 and r[ENT] == {}, r)
     c, r = idp("POST", SC + "/Users", {**pat, "userName": "quin", "emails": [{"value": "quin@example.com"}], ENT: {"department": "Ops", "manager": {"value": "pat"}}})
     check("a new account takes them too", c == 201 and r[ENT]["department"] == "Ops" and r[ENT]["manager"]["value"] == "pat", r)
-    c, r = idp("PUT", SC + "/Users/quin", {**pat, "userName": "quin", "emails": [{"value": "quin@example.com"}]}); check("and a replacement without them clears them", c == 200 and r[ENT] == {}, r)
+    c, r = idp("PUT", SC + "/Users/quin", {**pat, "userName": "quin", "emails": [{"value": "quin@example.com"}]}); check("a replacement without the extension leaves them", c == 200 and r[ENT]["department"] == "Ops", r)
+    c, r = idp("PUT", SC + "/Users/quin", {**pat, "userName": "quin", "emails": [{"value": "quin@example.com"}], ENT: {"department": "", "manager": None}}); check("one with it empty clears them", c == 200 and r[ENT] == {}, r)
+    c, r = idp("PATCH", SC + "/Users/pat", {"schemas": PO, "Operations": [{"op": "replace", "path": ENT + ":manager", "value": "quin"}]}); assert r[ENT]["manager"]["value"] == "quin", r
+    c, r = idp("PATCH", SC + "/Users/quin", {"schemas": PO, "Operations": [{"op": "replace", "path": ENT + ":manager", "value": "pat"}]}); check("a manager that would make a loop is left out", c == 200 and "manager" not in r[ENT], r)
     c, r = idp("PATCH", SC + "/Users/admin", {"schemas": PO, "Operations": [{"op": "replace", "path": ENT + ":department", "value": "Elsewhere"}]})
     check("an administrator's department stays Papillon's", next(u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "admin")["department"] != "Elsewhere")
     g = idp("GET", SC + '/Groups?filter=displayName%20eq%20%22EQ%20Approvers%22')[1]["Resources"]; check("it finds a group by name", len(g) == 1, g); gid = g[0]["id"]

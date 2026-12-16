@@ -111,14 +111,14 @@ kubectl -n papillon create secret generic papillon ... --from-literal=oidc-clien
 With `private_key_jwt`, Papillon has no shared secret with the provider. It proves who it is with a short assertion signed by its own private key, and the provider checks it with the public key. Okta, Entra ID (as a certificate), Keycloak, Ping and others support it, and some government providers require it.
 
 1. Make a key: `openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out papillon-oidc.pem`. An RSA key of 2048 bits or more works too.
-2. In the admin console, choose **Client authentication → Private key** and paste the key. In configuration, set `sso.oidc.client-auth=private_key_jwt` and put the key in `sso.oidc.client-secret`, or mount it and set `PAPILLON_SSO_OIDC_CLIENT_SECRET_FILE`.
+2. In the admin console, choose **Client authentication → Private key** and paste the key. In configuration, set `sso.oidc.client-auth=private_key_jwt`, mount the key file and set `PAPILLON_SSO_OIDC_CLIENT_SECRET_FILE` to its path, or put the whole key in the `PAPILLON_SSO_OIDC_CLIENT_SECRET` environment variable. A properties file can't hold it, since each setting there is one line.
 3. Give the provider the public key. Papillon publishes it at `/suite/auth/oidc/<provider ID>/jwks` (`configured-oidc` for the provider set in configuration). The key ID is the key's standard (RFC 7638) thumbprint.
 
 To change the key, add the new public key at the provider first, then replace the private key in Papillon.
 
 ## A notice before signing in
 
-`login.notice` shows a notice on the sign-in page that people must accept before they can sign in, such as a system use notice. A blank line starts a new paragraph. `login.notice-title` and `login.notice-button` set its heading and button. Both the password form and single sign-on refuse to start until it's accepted. Set them in Admin → Settings, where a change reaches every node at once, or in configuration.
+`login.notice` shows a notice on the sign-in page that people must accept before they can sign in, such as a system use notice. A blank line starts a new paragraph. `login.notice-title` and `login.notice-button` set its heading and button. Both the password form and single sign-on refuse to start until it's accepted. Set them in Admin → Settings, where a change reaches every node at once, or as environment variables such as `PAPILLON_LOGIN_NOTICE`, which can hold several lines. A properties file holds only one line per setting.
 
 ## Signing in from the provider's dashboard
 
@@ -154,7 +154,7 @@ Single sign-on decides who can sign in. **Provisioning** keeps accounts themselv
 2. In your provider, set up SCIM provisioning for the Papillon application:
    - the **tenant URL** (or base URL) is `https://apps.example.com/suite/scim/v2`;
    - the **secret token** (bearer token) is the token you copied.
-3. Map the provider's username to `userName`. Optionally map the department and manager to the enterprise extension's `department` and `manager`: they become the account's Department and Supervisor, which group membership rules use. It must match what single sign-on gives as the username claim, usually the same value.
+3. Map the provider's username to `userName`. Optionally map the department and manager to the enterprise extension's `department` and `manager`: they become the account's Department and Supervisor, which group membership rules use. A manager who isn't provisioned yet, is turned off, or would make a loop is left out. A full replacement (PUT) without the extension leaves both as they were. Supervisors can see their people's tasks, and rules give whatever their groups give, so map these only from a source people can't edit themselves. It must match what single sign-on gives as the username claim, usually the same value.
 4. Assign the people and groups who should have Papillon.
 
 What Papillon does with it:

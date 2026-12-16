@@ -104,9 +104,8 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
             let mut t = c.transaction()?;
             if plain(&mut t, &name)? {
                 t.execute("update pp_user set first_name=$2, last_name=$3, email=$4 where username=$1", &[&name, &s(&j["name"]["givenName"]), &s(&j["name"]["familyName"]), &email_of(&j)])?;
-                // A replacement without the extension clears it
-                let e = if j[ENT].is_object() { j[ENT].clone() } else { json!({ "department": "", "manager": null }) };
-                enterprise(&mut t, &name, &e)?;
+                // Providers that don't map the extension leave it out: what an administrator set stays
+                if j[ENT].is_object() { enterprise(&mut t, &name, &j[ENT])?; }
             }
             set_active(&mut t, &name, j["active"] != false, &by)?;
             crate::store::audit(&mut t, &by, "user-change", &name, "provisioned")?;
@@ -260,7 +259,8 @@ fn ops(j: &J) -> R<Vec<(String, Option<String>, J)>> {
 fn list(total: usize, start: usize, res: Vec<J>) -> Resp { out(200, json!({ "schemas": [LIST], "totalResults": total, "startIndex": start, "itemsPerPage": res.len(), "Resources": res })) }
 
 /// Sets the enterprise extension's department and manager when they are in `e`. The manager becomes the
-/// supervisor; one who isn't provisioned yet, or the person themselves, leaves it empty.
+/// supervisor; one who isn't provisioned yet or is turned off, the person themselves, or one that would make a
+/// loop leaves it empty.
 fn enterprise(t: &mut postgres::Transaction, name: &str, e: &J) -> R<()> {
     if let Some(d) = e.get("department") {
         let d = s(d);
@@ -269,7 +269,11 @@ fn enterprise(t: &mut postgres::Transaction, name: &str, e: &J) -> R<()> {
     }
     if let Some(m) = e.get("manager") {
         let m = if m.is_object() { s(&m["value"]) } else { s(m) };
-        let sup: Option<String> = if m.is_empty() || m.eq_ignore_ascii_case(name) { None } else { t.query_opt("select username from pp_user where lower(username)=lower($1)", &[&m])?.map(|r| r.get(0)) };
+        // As in the admin console: an active account, and no loop in the organisation chart
+        let sup: Option<String> = if m.is_empty() || m.eq_ignore_ascii_case(name) { None } else {
+            t.query_opt("select username from pp_user u where lower(username)=lower($1) and active and not exists (
+                with recursive chain as (select username, supervisor from pp_user where username=u.username union select p.username, p.supervisor from pp_user p join chain c on p.username=c.supervisor)
+                select 1 from chain where username=$2)", &[&m, &name])?.map(|r| r.get(0)) };
         t.execute("update pp_user set supervisor=$2 where username=$1", &[&name, &sup])?;
     }
     Ok(())

@@ -312,6 +312,7 @@ function setup() {
 }
 async function authenticate(credentials) {
   const finish = async ({ user, csrf, recovery }) => {
+    noticeAccepted = false; // the next person to sign in on this page sees it again
     Object.assign(session, { user, csrf });
     if (recovery?.length) {
       const d = dialog('Save your recovery codes', [h('p', {}, 'Keep these somewhere safe. Each works once and won’t be shown again.'), h('pre', {}, recovery.join('\n'))], [['Done', () => {}]]);

@@ -70,7 +70,8 @@ fn failure(app: &App, path: &str, e: anyhow::Error) -> Resp {
     if let Some(Http(c, m)) = e.downcast_ref::<Http>() { if *c >= 500 { app.log.error(&format!("{path}: {m}")) } return Resp::json(json!({ "error": m })).code(*c) }
     if let Some(code) = crate::db::failed(&e) {
         app.log.error(&format!("{path}: {e:#}"));
-        return Resp::json(json!({ "error": "The database had a problem with this request. The server log has the details" })).code(code);
+        let r = Resp::json(json!({ "error": "The database had a problem with this request. The server log has the details" })).code(code);
+        return if code == 503 { r.with("retry-after", "2") } else { r };
     }
     Resp::json(json!({ "error": format!("{e:#}"), "at": e.downcast_ref::<papillon_expr::ExprError>().and_then(|x| x.span).map(|s| [s.0, s.1]) })).code(400)
 }

@@ -28,7 +28,14 @@ mod native {
             .with_context(|| format!("Can't connect to PostgreSQL at {}:{}. Check db.host, db.port, db.user and db.password", c.get("db.host"), c.get("db.port")))
     }
     /// The status to answer with when the database caused this error: 503 if no connection was free.
-    pub fn failed(e: &anyhow::Error) -> Option<u16> { if e.chain().any(|x| x.is::<r2d2::Error>()) { Some(503) } else { e.chain().any(|x| x.is::<postgres::Error>()).then_some(500) } }
+    /// A lost connection, a database shutting down or a primary that became a standby is 503 too: a failover is
+    /// under way and the same request will work again shortly.
+    pub fn failed(e: &anyhow::Error) -> Option<u16> {
+        if e.chain().any(|x| x.is::<r2d2::Error>()) { return Some(503) }
+        let pg = e.chain().find_map(|x| x.downcast_ref::<postgres::Error>())?;
+        let passing = match pg.as_db_error() { None => std::error::Error::source(pg).is_some_and(|s| s.is::<std::io::Error>()), Some(d) => d.code().code().starts_with("57P") || d.code() == &postgres::error::SqlState::READ_ONLY_SQL_TRANSACTION };
+        Some(if pg.is_closed() || passing { 503 } else { 500 })
+    }
     /// Runs something without making the caller wait.
     pub fn background(f: impl FnOnce() + Send + 'static) { std::thread::spawn(f); }
 }

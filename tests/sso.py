@@ -167,7 +167,11 @@ def main():
     other_pem, _ = client_key()
     app("PUT", f"/suite/api/admin/idps/{kidp}", {"kind": "oidc", "name": "Key login", "secret": other_pem, "config": kcfg})
     c, sess, info = keycloak_sign_in(app, kidp, "kim", PW); check("with a key Keycloak doesn't know, nobody signs in", sess is None and "refused" in urllib.parse.unquote_plus(str(info[0])), info)
-    c, r = app("PUT", f"/suite/api/admin/idps/{kidp}", {"kind": "oidc", "name": "Key login", "config": {**kcfg, "clientAuth": "client_secret"}}); check("switching back to a secret keeps working", c == 200, r)
+    c, r = app("PUT", f"/suite/api/admin/idps/{kidp}", {"kind": "oidc", "name": "Key login", "config": {**kcfg, "clientAuth": "client_secret"}}); check("switching back to a secret needs the secret, so the key is never sent as one", c == 400, r)
+    pub = sp.run(["openssl", "pkey", "-pubout"], input=key_pem, capture_output=True, text=True).stdout
+    c, r = app("PUT", f"/suite/api/admin/idps/{kidp}", {"kind": "oidc", "name": "Key login", "secret": pub, "config": kcfg}); check("a public key pasted by mistake is refused", c == 400, r)
+    p384 = sp.run("openssl ecparam -name secp384r1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt", shell=True, capture_output=True, text=True).stdout
+    c, r = app("PUT", f"/suite/api/admin/idps/{kidp}", {"kind": "oidc", "name": "Key login", "secret": p384, "config": kcfg}); check("so is a key on another curve", c == 400, r)
     c, r = app("PUT", f"/suite/api/admin/idps/{idp}", {"kind": "oidc", "name": "Staff login", "config": {**cfg, "clientAuth": "private_key_jwt"}}); check("but a stored secret isn't taken as a key", c == 400, r)
     app("DELETE", f"/suite/api/admin/idps/{kidp}")
 

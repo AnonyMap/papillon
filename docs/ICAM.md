@@ -66,7 +66,7 @@ Papillon takes an RSA key (signed with RS256) or an EC P-256 key (ES256), unencr
 
 ### 3. Configure Papillon
 
-In Kubernetes, put these in the ConfigMap, or the chart's environment values (see [KUBERNETES.md](KUBERNETES.md)), and the private key in the Secret as `oidc-client-secret`:
+In Kubernetes, put these in the ConfigMap, or the chart's environment values (see [KUBERNETES.md](KUBERNETES.md)), and the private key in the Secret as `oidc-client-secret`. Settings that span several lines, the key and the notice, must be environment variables, mounted files (`PAPILLON_SSO_OIDC_CLIENT_SECRET_FILE`) or, for the notice, Admin → Settings: a properties file holds one line per setting.
 
 ```yaml
 PAPILLON_SERVER_URL: https://apps.example.mil
@@ -107,7 +107,7 @@ In Admin → Sign-in → SCIM, create a token for the IGA and give it the SCIM b
 - turns accounts off instead of deleting them, and ends their sessions at once;
 - won't change administrators' and designers' details, or turn them back on: that stays with Papillon's administrators.
 
-Department and manager feed **group membership rules**: for example, everyone whose Department is `AFLCMC/HNI` joins a group that a record type's security or a process's assignment uses. That is how ICAM's attributes become access in Papillon, without anyone maintaining group lists by hand.
+Department and manager feed **group membership rules**: for example, everyone whose Department is `AFLCMC/HNI` joins a group that a record type's security or a process's assignment uses. That is how ICAM's attributes become access in Papillon, without anyone maintaining group lists by hand. Because they now grant access, map them only from authoritative sources that people can't change about themselves. Supervisors can also see their people's tasks, and a rule can target any group, so don't put rules on groups that grant administration.
 
 ### 7. Check it
 
