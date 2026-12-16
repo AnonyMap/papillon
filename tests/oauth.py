@@ -1,0 +1,87 @@
+"""A loopback provider and resource server, independent of Papillon's OAuth client."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+from urllib.parse import parse_qs, urlsplit
+from email.parser import BytesParser
+from email.policy import default
+from base64 import urlsafe_b64encode
+import hashlib, json
+
+def exercise(client, other, eq, check, sql):
+    grants, uploads = [], []
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *args): pass
+        def do_POST(self):
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/token":
+                assert self.headers["Authorization"] == "Basic YXBwOnByaXZhdGU="
+                form = parse_qs(data.decode())
+                grant = form["grant_type"][0]
+                if grant == "client_credentials": assert form["scope"] == ["read write"]
+                elif grant == "authorization_code":
+                    assert form["code"] == ["test-code"]
+                    assert form["redirect_uri"] == query["redirect_uri"]
+                    digest = hashlib.sha256(form["code_verifier"][0].encode()).digest()
+                    assert urlsafe_b64encode(digest).decode().rstrip("=") == query["code_challenge"][0]
+                else: assert grant == "refresh_token" and form["refresh_token"] == ["refresh"]
+                grants.append(grant)
+                response = {"token_type":"Bearer","access_token":"access-"+grant,"refresh_token":"refresh","expires_in":300}
+            else:
+                assert self.path == "/submit"
+                assert self.headers["Authorization"] == "Bearer access-"+grants[-1]
+                msg = BytesParser(policy=default).parsebytes(b'Content-Type: '+self.headers["Content-Type"].encode()+b'\r\n\r\n'+data)
+                uploads.append([(p.get_param("name",header="content-disposition"),p.get_filename(),p.get_payload(decode=True)) for p in msg.iter_parts()])
+                response = {"received":True}
+            self.send_response(200); self.end_headers(); self.wfile.write(json.dumps(response).encode())
+
+    with ThreadingHTTPServer(("127.0.0.1",0),Provider) as server:
+        Thread(target=server.serve_forever,daemon=True).start()
+        url = "http://127.0.0.1:%d" % server.server_port
+        studio, oauth = "/suite/api/studio/objects", "/suite/api/oauth"
+        app = client("POST","/suite/api/studio/apps", {"name":"OAuth Demo","prefix":"OA"})[1]["uuid"]
+        def make(**k):
+            c,r = client("POST",studio,{"app":app,**k})
+            assert c==200,r
+            return r["uuid"]
+        cs = make(kind="connectedSystem",name="OA Service",baseUrl=url)
+        system = studio+"/"+cs
+        def configure(version,mode):
+            secrets = {"clientId":"app","clientSecret":"private","tokenUrl":url+"/token","authorizationUrl":url+"/authorize","scope":"read write"}
+            c,r = client("PUT",system,{"version":version,"config":{"authType":mode},"secrets":secrets})
+            assert c==200,r
+        configure(1,"OAuthClientCredentials")
+        check("client secret masked", "private" not in json.dumps(client("GET",system)[1]))
+        integration = studio+"/"+make(kind="integration",name="OA_Submit",connectedSystem=cs)
+        data = b'\0\xff\r\nfile'
+        doc = client.upload("note.bin",data)
+        config = {"method":"POST","relativePath":"submit","contentType":"multipart/form-data","parts":[
+            {"name":"note","value":"café"},{"name":"file","value":{"$expr":'todocument("'+doc+'")'}}]}
+        c,r = client("PUT",integration,{"version":1,"config":config})
+        assert c==200,r
+        def run(who=client):
+            c,r = who("POST",integration+"/run",{"inputs":{}})
+            return c==200 and r["value"]["success"],r
+        ok,r = run()
+        check("OAuth client credentials",ok,r)
+        eq("multipart binary and UTF-8 round trip",uploads,[[("note",None,"café".encode()),("file","note.bin",data)]])
+        check("cached credentials",run()[0] and grants==["client_credentials"])
+        configure(2,"OAuthAuthorizationCode")
+        check("code grant requires consent",not run()[0])
+        c,r = client("POST",oauth+"/"+cs,{})
+        assert c==200,r
+        query = parse_qs(urlsplit(r["url"]).query)
+        callback = oauth+"/callback?code=test-code&state="+query["state"][0]
+        check("another session cannot finish",other.raw("GET",callback)[0]>=400)
+        eq("authorization callback",client.raw("GET",callback)[0],200)
+        check("callback is single use",client.raw("GET",callback)[0]>=400)
+        ok,r = run()
+        check("user access token",ok,r)
+        assert sql("update pp_oauth set expires=now()")
+        check("refresh on expiry",run()[0] and grants==["client_credentials","authorization_code","refresh_token"],grants)
+        eq("account lists an active connection",client("GET",oauth)[1][0]["connected"],True)
+        eq("disconnect",client("DELETE",oauth+"/"+cs)[0],200)
+        check("disconnect removes the grant",not run()[0])
+        eq("account reports disconnected",client("GET",oauth)[1][0]["connected"],False)
+        eq("edit token endpoint",client("PUT",system,{"version":3,"secrets":{"tokenUrl":url+"/new"}})[0],200)
+        check("endpoint change clears old client secret","clientSecret" not in client("GET",system)[1]["environment"])
+        server.shutdown()

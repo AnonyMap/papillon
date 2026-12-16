@@ -112,20 +112,33 @@ impl<'a> PHost<'a> {
         let rel = ev(&d["shared"]["relativePath"])?.to_text();
         let own = ev(&d["shared"]["url"])?.to_text();
         let inherited = own.is_empty() || d["shared"]["isInheritedUrlOptionSelected"] == true;
-        let url = if inherited { if rel.is_empty() { base } else { format!("{}/{}", base.trim_end_matches('/'), rel.trim_start_matches('/')) } } else { own };
+        let url = if inherited { if rel.is_empty() { base.clone() } else { format!("{}/{}", base.trim_end_matches('/'), rel.trim_start_matches('/')) } } else { own };
         crate::net::check(&url, self.app.cfg.on("integrations.allow-local")).map_err(x)?;
         let method = d["config"]["method"].as_str().unwrap_or("GET").to_string();
-        let mut r = crate::net::agent(self.app.cfg.on("integrations.allow-local")).request(&method, &url).timeout(std::time::Duration::from_secs(d["config"]["timeout"].as_u64().unwrap_or(10).clamp(1, 60)));
+        let oauth = inherited && matches!(shared["authType"].as_str(), Some("OAuthClientCredentials" | "OAuthAuthorizationCode"));
+        let allow = self.app.cfg.on("integrations.allow-local");
+        let agent = if oauth { crate::net::agent_no_redirects(allow) } else { crate::net::agent(allow) };
+        let mut r = agent.request(&method, &url).timeout(std::time::Duration::from_secs(d["config"]["timeout"].as_u64().unwrap_or(10).clamp(1, 60)));
         let pairs = |k: &str| d["config"][k].as_array().cloned().unwrap_or_default();
         for p in pairs("parameters") { let v = ev(&p["value"])?; if !v.is_empty() { r = r.query(p["name"].as_str().unwrap_or(""), &v.to_text()) } }
         for h in pairs("headers") { let v = ev(&h["value"])?; if !v.is_empty() { r = r.set(h["name"].as_str().unwrap_or(""), &v.to_text()) } }
         // The connected system's sign-in only ever goes to the connected system's own address
         let cs = if inherited { cs } else { "" };
-        if let (Some(u), Some(p)) = (self.secret(cs, "username").or_else(|| shared["authDetails"]["username"].as_str().map(Into::into)), self.secret(cs, "password")) { use base64::Engine; r = r.set("Authorization", &format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}")))) }
-        if let Some(k) = self.secret(cs, "apiKeyValue") { r = r.set(self.secret(cs, "apiKeyName").as_deref().unwrap_or("Authorization"), &k) }
-        let body = ev(&d["config"]["body"])?;
+        if oauth {
+            if method == "TRACE" { return err("TRACE cannot carry OAuth credentials") }
+            let system = cs_obj.as_ref().ok_or_else(|| ExprError::new("Missing connected system"))?;
+            let token = crate::oauth::bearer(self, system, &base, &url).map_err(x)?;
+            r = r.set("Authorization", &format!("Bearer {token}"));
+        } else if let (Some(u), Some(p)) = (self.secret(cs, "username").or_else(|| shared["authDetails"]["username"].as_str().map(Into::into)), self.secret(cs, "password")) { use base64::Engine; r = r.set("Authorization", &format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}")))) }
+        if let Some(k) = self.secret(cs, "apiKeyValue").filter(|_| !oauth) { r = r.set(self.secret(cs, "apiKeyName").as_deref().unwrap_or("Authorization"), &k) }
+        let multipart = d["config"]["contentType"] == "multipart/form-data";
+        let body = if multipart { Value::Null } else { ev(&d["config"]["body"])? };
         if let Some(t) = d["config"]["contentType"].as_str().filter(|t| !t.is_empty()) { if r.header("Content-Type").is_none() && method != "GET" { r = r.set("Content-Type", t) } }
-        let res = if body.is_empty() || method == "GET" { r.call() } else { r.send_string(&if let Value::Text(t) = &body { t.to_string() } else { body.to_plain_json().to_string() }) };
+        let res = if matches!(method.as_str(), "GET" | "HEAD") { r.call() }
+        else if multipart {
+            let (content_type, data) = crate::multipart::encode(self, &pairs("parts"), ev).map_err(x)?;
+            r.set("Content-Type", &content_type).send_bytes(&data)
+        } else if body.is_empty() { r.call() } else { r.send_string(&if let Value::Text(t) = &body { t.to_string() } else { body.to_plain_json().to_string() }) };
         let map = |v: Vec<(&str, Value)>| Value::map(v.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
         let (ok, result, error) = match res {
             Ok(r) | Err(ureq::Error::Status(_, r)) => {
@@ -135,7 +148,7 @@ impl<'a> PHost<'a> {
                 let mut b = vec![]; r.into_reader().take(20 << 20).read_to_end(&mut b).map_err(x)?;
                 let t = String::from_utf8_lossy(&b).into_owned();
                 let parsed = if d["config"]["automaticallyConvert"] != false { serde_json::from_str::<J>(&t).ok().map(|j| Value::from_json(&j)) } else { None };
-                let ok = code < 400;
+                let ok = code < 400 && (!oauth || code < 300);
                 (ok, map(vec![("statusCode", Value::Int(code as i64)), ("headers", Value::map(headers)), ("body", parsed.unwrap_or(Value::text(t)))]), if ok { Value::Null } else { map(vec![("title", Value::text("The other system returned an error")), ("message", Value::text(format!("HTTP {code}"))), ("detail", Value::Null)]) })
             }
             Err(e) => (false, Value::Null, map(vec![("title", Value::text("Couldn't reach the other system")), ("message", Value::text(e.to_string())), ("detail", Value::Null)])),

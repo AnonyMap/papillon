@@ -244,7 +244,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if o.kind == "connectedSystem" {
                 // A stored password must not follow the address to another server
                 let host = |u: &J| u["shared"]["baseUrl"].as_str().unwrap_or("").split('/').take(3).collect::<Vec<_>>().join("/").to_lowercase();
-                if host(&o.data) != host(&made.data) { let key = h.app.cfg.get("secret.key"); for k in ["password", "apiKeyValue"] { store::set_override(&mut **h.c.borrow_mut(), key, id, k, None)? } }
+                if host(&o.data) != host(&made.data) { let key = h.app.cfg.get("secret.key"); for k in ["password", "apiKeyValue", "clientSecret"] { store::set_override(&mut **h.c.borrow_mut(), key, id, k, None)? } }
             }
             Ok(n)
         })?; js(json!({ "version": n })) }
@@ -468,9 +468,16 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
         let mut c = h.c.borrow_mut();
         // A stored password must not follow the address to another server
         let host = |u: &J| u["shared"]["baseUrl"].as_str().unwrap_or("").split('/').take(3).collect::<Vec<_>>().join("/").to_lowercase();
-        if host(&o.data) != host(&obj.data) { for k in ["password", "apiKeyValue"] { store::set_override(&mut **c, key, id, k, None)? } }
+        if host(&o.data) != host(&obj.data) { for k in ["password", "apiKeyValue", "clientSecret"] { store::set_override(&mut **c, key, id, k, None)? } }
+        if ["clientId", "tokenUrl", "authorizationUrl"].iter().any(|k| j["secrets"].get(*k).is_some()) {
+            store::set_override(&mut **c, key, id, "clientSecret", None)?;
+        }
+        if j["secrets"].is_object() || o.data["shared"] != obj.data["shared"] {
+            c.execute("delete from pp_oauth where system_id=$1", &[&id])?;
+            c.execute("delete from pp_oauth_state where system_id=$1", &[&id])?;
+        }
         for (k, v) in j["secrets"].as_object().into_iter().flatten() {
-            if !matches!(k.as_str(), "username" | "password" | "apiKeyName" | "apiKeyValue") { bail!("{k} isn't a connected system setting") }
+            if !matches!(k.as_str(), "username" | "password" | "apiKeyName" | "apiKeyValue" | "clientId" | "clientSecret" | "tokenUrl" | "authorizationUrl" | "scope" | "clientAuth") { bail!("{k} isn't a connected system setting") }
             store::set_override(&mut **c, key, id, k, v.as_str())?;
             store::audit(&mut **c, &h.user.username, "connected-system-secret", id, k)?;
         }

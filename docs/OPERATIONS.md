@@ -309,3 +309,14 @@ Only import trusted packages. Scripts run with the database rights of the Papill
 Add UTF-8 PostgreSQL files under `databaseScripts/` in the ZIP, for example `databaseScripts/001-invoices.sql` then `databaseScripts/002-index.sql`. The importer also recognises `scripts/` and `sql/`. It sorts relative paths lexically, then runs additional multipart files listed in `databaseScripts` by numeric `orderId` (each entry has a `fileName` and a distinct order). Files are limited to 16 MiB each.
 
 Use unique names across the environment. A matching name and SHA-256 skips a file. A changed checksum fails the deployment. Give corrections new names. The scripts commit together before object import. A script failure rolls the scripts back and stops the deployment. Leave transaction control out of the SQL. Object failures later do not undo committed migrations. The deployment log and summary show the results. PostgreSQL keeps the original deployment, actor and timestamp in `pp_database_script`. Keep migration sources with your release package, since object exports do not include them.
+
+## OAuth 2 and multipart integrations
+
+In Designer, open an HTTP connected system. Enter the HTTPS base URL and choose an OAuth method. Set the token URL, client ID, scopes and client secret. The default sends client credentials with HTTP Basic. Choose Request body for providers expecting the credentials in form fields.
+
+- Client credentials uses one grant for this connected system.
+- Authorization code uses a separate grant for each acting account. Enter the authorization URL and register the redirect shown in Designer (`/suite/api/oauth/callback` under the public server URL). Public clients may leave the secret blank. Set `server.url` consistently on all nodes. Give users Viewer access to the connected system. They choose Connected systems → Connect in their account menu. Disconnect drops the local grant. Revoke it at the provider too if necessary.
+
+The code flow uses PKCE. Papillon encrypts tokens and client secrets with `secret.key` and refreshes expired grants when a refresh token is available. Client settings stay in the environment. Re-enter the secret when changing endpoints or client ID. The sign-in method travels in the package. Use the generated customization template for environment settings. Restrict who can edit these objects. Only loopback test providers may use HTTP, with `integrations.allow-local=true`.
+
+In an integration, choose a body method such as POST, select multipart/form-data and add named parts. A Document expression sends the file with its filename and binary bytes if the acting user can download it. Other values become text. Papillon supplies the boundary and limits the request to `upload.max-mb`.

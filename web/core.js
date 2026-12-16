@@ -218,7 +218,16 @@ export function account(options = {}) {
         if (!canLeave()) return false;
         await api('POST', 'zone', { zone: z.value }); guard = null; location.reload();
       }, 'primary']]);
-    } }, 'Time zone'), h('button', { type: 'button', onclick: act(async () => {
+    } }, 'Time zone'),
+    options.showSettings !== false && session.oauth && h('button', { type: 'button', onclick: act(async () => {
+      const systems = await api('GET', 'oauth');
+      const panel = dialog('Connected systems', table(['System', 'Provider', 'Access'], systems.map(x => [x.name, x.provider,
+        btn(x.connected ? 'Disconnect' : 'Connect', async () => {
+          const path = 'oauth/' + encodeURIComponent(x.id);
+          if (x.connected) { await api('DELETE', path); panel.close(); toast('Disconnected'); return; }
+          if (canLeave()) location.assign((await api('POST', path, {})).url);
+        })]), 'No systems available to connect.'));
+    }) }, 'Connected systems'), h('button', { type: 'button', onclick: act(async () => {
     const enabled = h('input', { type: 'checkbox', checked: (await api('GET', 'task-email')).enabled });
     dialog('Task emails', h('label', { class: 'one' }, enabled, 'Email me when I get a task'), [['Cancel', () => {}], ['Save', async () => {
       await api('POST', 'task-email', { enabled: enabled.checked }); toast('Task email preference saved');

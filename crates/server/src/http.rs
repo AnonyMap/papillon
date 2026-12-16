@@ -114,7 +114,9 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
     if u.must_change && !matches!(rest, ["me"] | ["logout"] | ["password"]) { return deny(403, "Choose a new password first") }
     let ok = || Ok(Resp::json(json!({ "ok": true })));
     match (r.method.as_str(), rest) {
-        ("GET", ["me"]) => Ok(Resp::json(json!({ "user": u, "csrf": csrf, "twoStep": cfg!(not(target_arch = "wasm32")), "idleMinutes": if u.admin() { auth::policy().admin_idle } else { auth::policy().idle }, "version": env!("CARGO_PKG_VERSION") }))),
+        #[cfg(not(target_arch = "wasm32"))]
+        (_, ["oauth", path @ ..]) => crate::oauth::route(&PHost::new(app, app.pool.get()?, u.clone())?, r, path, csrf.as_deref()),
+        ("GET", ["me"]) => Ok(Resp::json(json!({ "user": u, "csrf": csrf, "twoStep": cfg!(not(target_arch = "wasm32")), "oauth": cfg!(not(target_arch = "wasm32")), "idleMinutes": if u.admin() { auth::policy().admin_idle } else { auth::policy().idle }, "version": env!("CARGO_PKG_VERSION") }))),
         ("POST", ["logout", "others"]) => {
             let (Some(_), Some(token)) = (csrf, cookie(r)) else { return deny(403, "Sign in with a browser session") };
             app.pool.get()?.execute("delete from pp_session where lower(username)=lower($1) and hash<>$2", &[&u.username, &auth::sha(&token)])?;

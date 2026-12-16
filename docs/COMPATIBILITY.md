@@ -34,7 +34,7 @@ The XML is the source of truth. Papillon stores each file as it arrived, and an 
 | Group, folder, document, application | yes | yes | yes |
 | Data type | yes | yes | create and edit fields |
 | Data store | yes | yes | yes: entities, publishing makes tables, constants for entities |
-| Connected system, integration | yes | HTTP only | HTTP, except bodies in several parts |
+| Connected system, integration | yes | HTTP only | HTTP including multipart/form-data (Papillon parts format) |
 | Decision | yes | yes | yes |
 | Report | yes | in sites, on Home and at /suite/reports/<address> | yes |
 | Translation set | provisional XML | yes | yes |

@@ -16,6 +16,10 @@ mod cli;
 #[cfg(not(target_arch = "wasm32"))]
 mod net;
 #[cfg(not(target_arch = "wasm32"))]
+mod oauth;
+#[cfg(not(target_arch = "wasm32"))]
+mod multipart;
+#[cfg(not(target_arch = "wasm32"))]
 mod s3;
 #[cfg(not(target_arch = "wasm32"))]
 mod mailbox;

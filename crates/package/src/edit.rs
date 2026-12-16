@@ -56,7 +56,7 @@ pub fn integration(xml: &str, c: &J) -> Result<String> {
     if let Some(m) = c["method"].as_str() { if !METHODS.contains(&m) { bail!("{m} isn't an HTTP method") } }
     if let Some(t) = c.get("timeout") { if !t.as_i64().is_some_and(|t| (1..=60).contains(&t)) { bail!("The timeout must be from 1 to 60 seconds") } }
     for k in ["method", "timeout", "contentType", "body", "automaticallyConvert"] { if let Some(v) = c.get(k) { put(&mut e, config, k, v, false)? } }
-    for k in ["parameters", "headers"] { if let Some(v) = c.get(k) { put(&mut e, config, k, v, true)? } }
+    for k in ["parameters", "headers", "parts"] { if let Some(v) = c.get(k) { put(&mut e, config, k, v, true)? } }
     if let Some(v) = c["write"].as_bool() { if let Some(x) = n.child("isWrite") { e.text(x, if v { "true" } else { "false" }) } }
     if let Some(u) = c["connectedSystem"].as_str() {
         let on = if u.is_empty() { "false" } else { "true" };
@@ -74,7 +74,7 @@ pub fn connected_system(xml: &str, c: &J) -> Result<String> {
     let mut e = Edits::new(xml);
     if let Some(v) = c.get("baseUrl") { put(&mut e, shared, "baseUrl", v, false)? }
     if let Some(a) = c["authType"].as_str() {
-        if !matches!(a, "None" | "Basic") { bail!("Choose None or Basic") }
+        if !matches!(a, "None" | "Basic" | "OAuthClientCredentials" | "OAuthAuthorizationCode") { bail!("Unknown connected system sign-in method") }
         if shared.child("authType").is_some_and(|x| x.all_text() != a) {
             put(&mut e, shared, "authType", &json!(a), false)?;
             let body = if a == "Basic" { "<authDetails xsi:type=\"a:OutboundIntegrationAuthBasic\">\n                    <a:username xsi:type=\"a:EncryptedText\"/>\n                    <a:password xsi:type=\"a:EncryptedText\"/>\n                    <a:isPreemptive>true</a:isPreemptive>\n                </authDetails>" } else { "<authDetails xsi:type=\"xsd:string\"/>" };

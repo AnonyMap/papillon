@@ -178,6 +178,15 @@ def studio(g, url, tag, shot, done, network=True):
     g.keyboard.press("Control+s"); expect(g.locator(".ed-head .saved")).to_have_text("Version 3")
     g.reload(); expect(timeout).to_have_value("21"); done("integration timeout saves without leaving the field")
 
+    g.get_by_label("Method", exact=True).select_option("POST")
+    g.get_by_label("Content type", exact=True).select_option("multipart/form-data")
+    button("Add part").click()
+    g.get_by_label("Part name").fill("comment")
+    g.get_by_label("Part value", exact=True).fill("Hello")
+    save()
+    expect(g.get_by_label("Part value", exact=True)).to_have_value("Hello")
+    done("multipart fields survive saving and reloading")
+
     # Web API: save from the focused address field, without blurring first.
     create("Web API", f"{tag} Endpoint")
     path = tag.lower() + "-changed"

@@ -114,6 +114,7 @@ def main():
     section("Setting up a cluster")
     a, b, prod = Node("node-a", "dev"), Node("node-b", "dev"), Node("prod", "prod")
     r = a.cli("configure", "--unattended", "--set", "server.prot=1"); check("a misspelled setting is refused", r.returncode and "server.prot" in r.stderr, r)
+    b.set["integrations.allow-local"] = "true"
     b.set["tasks.email"] = "false"  # exercise the environment switch on this node
     b.set["upload.max-mb"] = "1"
     prod.set["server.url"] = "https://apps.example.test"
@@ -1706,6 +1707,10 @@ def main():
     c, screen = dev("POST", "/suite/api/screen", {"kind":"preview", "expression":"1"}, node=b)
     assert c == 200, screen
     eq("a new screen lasts two hours", sql_one(f"select round(extract(epoch from expires-now())/60) from pp_ui where id='{screen['screen']}'"), "120")
+
+    section("OAuth and multipart")
+    import oauth
+    oauth.exercise(Client(b, "admin", "first console pw 1"), Client(a, "admin", "first console pw 1"), eq, check, sql)
 
     section("S3 documents")
     import storage

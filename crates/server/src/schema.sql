@@ -170,3 +170,13 @@ begin
     execute script;
 end
 $$;
+
+create table if not exists pp_oauth (
+    system_id text, username text, fingerprint text not null, tokens bytea not null,
+    expires timestamptz not null, primary key(system_id,username)
+);
+create table if not exists pp_oauth_state (
+    state text primary key, session_id text not null, system_id text not null,
+    verifier text not null, redirect text not null, fingerprint text not null,
+    expires timestamptz not null default now()+interval '10 minutes'
+);
