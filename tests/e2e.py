@@ -1579,7 +1579,7 @@ def main():
     eq("delete the pinned type",adm("DELETE",S+"objects/"+enc(old_type)+"?force=1",node=b)[0],200)
     eq("finish after deleting a pinned type",Screen(adm,kind="task",id=kept_task).send("Done")[0],200)
     eq("deleted positional constructor still uses its archived fields",adm("GET",f"{S}process/{kept}")[1]["variables"]["answer"],42)
-    eq("completion releases type history",pins(pid),None)
+    eq("completion releases type history",pins(kept),None)
 
     section("Validation groups")
     form = Screen(adm, kind="preview", expression="""a!localVariables(local!name, local!email, local!step: 1, {
