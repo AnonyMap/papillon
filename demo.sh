@@ -13,6 +13,8 @@ clean() { $E rm -f $N-lb $N-a $N-b $N-db >/dev/null 2>&1 || true; }
 if [ "${1:-start}" = stop ]; then clean; $E volume rm $N-db >/dev/null 2>&1 || true; $E network rm $N >/dev/null 2>&1 || true; echo "The demo is gone."; exit; fi
 case "${1:-start}" in start|simple) ADVANCED=;; advanced) ADVANCED=1;; *) echo "Use: ./demo.sh [simple|advanced|stop]"; exit 1;; esac
 
+command -v python3 >/dev/null || { echo "Install Python 3 to set up the demo portals."; exit 1; }
+
 echo "Building Papillon (a few minutes the first time)..."
 log=$(mktemp); $E build -f deploy/Containerfile -t "$IMG" . >"$log" 2>&1 || { tail -30 "$log"; exit 1; }; rm -f "$log"
 clean; $E network inspect $N >/dev/null 2>&1 || $E network create $N >/dev/null
@@ -50,7 +52,7 @@ if ! $E exec $N-a papillon user list | grep -q '^intake'; then
   person val --email val@example.com --first-name Val --last-name Singh --group "GF Trustees"
   $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/common-ground.sql
   $E exec $N-a papillon user add intake --group "GF Intake" >/dev/null
-  $E run --rm -i --network $N -e PAPILLON_URL=http://node-a:8080 -e PAPILLON_API_KEY="$KEY" docker.io/library/python:3.13-slim python3 - <tools/open_grants.py
+  PAPILLON_URL="http://localhost:$PORT" PAPILLON_API_KEY="$KEY" python3 tools/open_grants.py
 fi
 if [ -n "$ADVANCED" ] && ! $E exec $N-a papillon user list | grep -q '^carla'; then
   echo "Deploying Building Compliance..."

@@ -1112,7 +1112,7 @@ impl ProcHost for PHost<'_> {
     }
     fn set_escalation(&self, token: i64, index: usize, due: chrono::NaiveDateTime) -> R<()> { self.c.borrow_mut().execute("insert into pp_job(kind,payload,run_at) values ('escalation',$1,$2)", &[&json!({ "process": self.pid.get(), "token": token, "index": index }), &due.and_utc()]).map_err(records::db)?; Ok(()) }
     fn escalate(&self, token: i64, reassign: Vec<Value>, email: Vec<Value>, message: String) -> R<()> {
-        let r = self.c.borrow_mut().query_opt("select id,name from pp_task where process=$1 and token=$2 and status in ('assigned','accepted') order by id desc limit 1 for update", &[&self.pid.get(), &token]).map_err(records::db)?;
+        let r = self.c.borrow_mut().query_opt("select id,name,coalesce(deadline < now(), false) from pp_task where process=$1 and token=$2 and status in ('assigned','accepted') order by id desc limit 1 for update", &[&self.pid.get(), &token]).map_err(records::db)?;
         let Some(r) = r else { return Ok(()) };
         let (id, name): (i64, String) = (r.get(0), r.get(1));
         if !reassign.is_empty() {
@@ -1127,7 +1127,8 @@ impl ProcHost for PHost<'_> {
             drop(c);
             self.assignment_mail(id, &name)?;
         }
-        if !email.is_empty() { self.task_mail(id, &email, &format!("Overdue: {name}"), if message.is_empty() { "This task is waiting for someone to finish it." } else { &message })?; }
+        let subject = if r.get::<_, bool>(2) { "Overdue" } else { "Reminder" };
+        if !email.is_empty() { self.task_mail(id, &email, &format!("{subject}: {name}"), if message.is_empty() { "This task is waiting for someone to finish it." } else { &message })?; }
         Ok(())
     }
     fn set_timer(&self, token: i64, due: chrono::NaiveDateTime) -> R<()> { self.c.borrow_mut().execute("insert into pp_job(kind,payload,run_at) values ('timer',$1,$2)", &[&json!({ "process": self.pid.get(), "token": token }), &due.and_utc()]).map_err(records::db)?; Ok(()) }

@@ -1032,7 +1032,7 @@ def main():
     check("and they're emailed about it", until(lambda: any(x["subject"] == "New task: Approve" and "ben@example.com" in x["to"] for x in adm("GET", "/suite/api/admin/outbox")[1]), 30))
     check("when it's left too long, it goes to someone else", until(lambda: any(x["name"] == "Approve" for x in ana("GET", "/suite/api/tasks")[1]), 40))
     check("and the first assignee no longer has it", not any(x["name"] == "Approve" for x in ben("GET", "/suite/api/tasks")[1]))
-    check("and the lead is emailed", until(lambda: any(x["subject"] == "Overdue: Approve" and "lead@example.com" in x["to"] for x in adm("GET", "/suite/api/admin/outbox")[1]), 30))
+    check("before its deadline the lead gets a reminder", until(lambda: any(x["subject"] == "Reminder: Approve" and "lead@example.com" in x["to"] for x in adm("GET", "/suite/api/admin/outbox")[1]), 30))
     check("after its time limit the task closes and the process takes the other path", until(lambda: not any(x["name"] == "Approve" for x in ana("GET", "/suite/api/tasks")[1]), 40))
 
     section("Process reports")
@@ -2602,8 +2602,10 @@ def main():
     o = Screen(U["wendy"], kind="page", site="cases", page="overview"); check("the overview counts her teams' overdue cases", o.status == 200 and "Overdue" in o.text() and "Open cases by kind" in o.text(), o.r)
     before = sql_one("select count(*) from pp_outbox where body like '%A case task is past its due date%'")
     check("nobody is emailed before the deadline", before == "0", before)
+    sql("update pp_task set deadline=now()-interval '1 minute' where status in ('assigned','accepted')")
     sql("update pp_job set run_at=now() where kind='escalation'")
     check("past its deadline, the team is emailed", until(lambda: sql_one("select count(*) from pp_outbox where body like '%A case task is past its due date%'") != before, 90), sql_one("select string_agg(subject, ' / ') from pp_outbox"))
+    check("the late notice says overdue", sql_one("select count(*) from pp_outbox where body like '%A case task is past its due date%' and subject like 'Overdue: %'") != "0")
     section("Case Management: changing the owner or priority")
     sql(f"update appdata.cm_case set owner='wendy' where id={c4}")
     acts_ = {x["title"]: x for x in (Screen(U["wendy"], kind="record", type=CASE, id=int(c4)).r.get("record") or {}).get("actions", [])}
