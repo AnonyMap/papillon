@@ -1,9 +1,20 @@
 ---
+- name: Detect host platform
+  ansible.builtin.import_tasks: ../../../tasks/platform.yml
+
+- name: Prepare Enterprise Linux host
+  ansible.builtin.include_tasks: ../../../tasks/el.yml
+  vars:
+    el_component: haproxy
+    el_packages: "{{ ['haproxy'] + (['keepalived'] if haproxy_vip else []) }}"
+  when: papillon_el
+
 - name: Install proxy packages
   ansible.builtin.apt:
     name: "{{ ['haproxy'] + (['keepalived'] if haproxy_vip else []) }}"
     update_cache: true
     cache_valid_time: 3600
+  when: not papillon_el and not (papillon_offline | default(false) | bool)
 
 - name: Install validated proxy configuration
   ansible.builtin.template:
@@ -21,6 +32,12 @@
     validate: /usr/sbin/keepalived -t -f %s
   when: haproxy_vip | length > 0
   notify: Restart Keepalived
+
+- name: Restore system labels before service activation
+  ansible.builtin.command: restorecon -Rv /etc/haproxy
+  register: haproxy_labels
+  changed_when: haproxy_labels.stdout | length > 0
+  when: papillon_el
 
 - name: Apply proxy configuration
   ansible.builtin.meta: flush_handlers

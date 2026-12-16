@@ -16,6 +16,13 @@ if [[ ${1:-} == lint ]]; then exit; fi
 for play in *.yml; do
     ansible-playbook --syntax-check -i inventories/prod.yml "$play"
 done
+for play in failover rejoin; do
+    if ansible-playbook -i inventories/dev.yml "$play.yml" > "$work/pair.log" 2>&1; then
+        echo "$play unexpectedly accepted an inventory without a replica" >&2
+        exit 1
+    fi
+    grep -F "groups.get('standby'" "$work/pair.log" || { cat "$work/pair.log"; exit 1; }
+done
 if [[ ${1:-} != containers ]]; then exit; fi
 
 prefix="pp-${work##*.}"
@@ -60,7 +67,7 @@ all:
     papillon_url: http://localhost:8080
   hosts:
 YAML
-for node in db1 web1 web2 worker1 lb1; do
+for node in db1 db2 web1 web2 worker1 lb1; do
     name="$prefix-$node"
     ports=()
     if [[ $node == lb1 ]]; then ports=(-p 127.0.0.1::8080); fi
@@ -72,15 +79,24 @@ for node in db1 web1 web2 worker1 lb1; do
     printf '    %s:\n      ansible_host: %s\n      papillon_address: %s\n' "$node" "$name" "$ip" >> "$work/hosts.yml"
 done
 openssl rand -hex 24 > "$work/pass"
-for key in secret_key db_password admin_password; do
+for key in secret_key db_password replication_password admin_password; do
     printf 'vault_%s: "%s"\n' "$key" "$(openssl rand -hex 32)"
 done | ansible-vault encrypt --vault-password-file "$work/pass" --output "$work/vault" -
-play=(ansible-playbook -i inventories/dev.yml -i "$work/hosts.yml" --vault-password-file "$work/pass" -e "@$work/vault")
+play=(ansible-playbook -i inventories/test.yml -i "$work/hosts.yml" --vault-password-file "$work/pass" -e "@$work/vault")
 "${play[@]}" site.yml
 "${play[@]}" backup.yml -e backup_id=smoke
 invocation() { podman exec "$prefix-$1" systemctl show papillon -p InvocationID --value; }
 declare -A before
 for node in web1 web2 worker1; do before[$node]=$(invocation "$node"); done
+if "${play[@]}" failover.yml > "$work/fence.log" 2>&1; then exit 1; fi
+grep -F fenced_primary "$work/fence.log"
+podman exec "$prefix-db1" systemctl stop papillon-db
+"${play[@]}" failover.yml -e fenced_primary=db1
+for node in web1 web2 worker1; do [[ $(invocation "$node") == "${before[$node]}" ]]; done
+sed -e 's/db1:/old:/' -e 's/db2:/db1:/' -e 's/old:/db2:/' inventories/test.yml > "$work/swapped.yml"
+play[2]="$work/swapped.yml"
+"${play[@]}" rejoin.yml -e rejoin_host=db1
+"${play[@]}" backup.yml -e backup_id=promoted
 # A byte after the ELF image forces a real binary replacement with the same schema.
 printf '\0' >> "$work/papillon"
 url="http://$(podman port "$prefix-lb1" 8080/tcp)/health/ready"

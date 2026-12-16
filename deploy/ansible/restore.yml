@@ -30,7 +30,7 @@
       become: true
       become_user: postgres
       ansible.builtin.command:
-        cmd: /usr/lib/postgresql/17/bin/pg_verifybackup /var/lib/postgresql/backups/{{ backup_id }}
+        cmd: "{{ postgres_bin }}/pg_verifybackup /var/lib/postgresql/backups/{{ backup_id }}"
       changed_when: false
 
     - name: Restore the complete data directory
