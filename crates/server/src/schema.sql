@@ -40,11 +40,14 @@ alter table pp_user add column if not exists supervisor text references pp_user(
 alter table pp_user add column if not exists department text not null default '';
 -- A user's effective memberships include both explicit assignments and live profile matches.
 create table if not exists pp_group_rules (grp text primary key, rules jsonb not null);
+create or replace function pp_rule_groups(text, text, text) returns setof text language sql stable as $$
+  select distinct g.grp from pp_group_rules g cross join lateral jsonb_array_elements(g.rules) r
+  where lower(r->>'value') = lower(trim(case r->>'field'
+    when 'username' then $1 when 'department' then $2 when 'supervisor' then $3 end))
+$$;
 create or replace view pp_rule_member as
-  select distinct g.grp, u.username as member
-  from pp_group_rules g cross join lateral jsonb_array_elements(g.rules) r cross join pp_user u
-  where u.active and lower(r->>'value') = lower(trim(case r->>'field'
-    when 'department' then u.department when 'username' then u.username when 'supervisor' then u.supervisor end));
+  select m.grp, u.username as member from pp_user u
+  cross join lateral pp_rule_groups(u.username, u.department, u.supervisor) m(grp) where u.active;
 create or replace view pp_members as
   select grp, member, is_group from pp_group_member
   union select grp, member, false from pp_rule_member;

@@ -277,6 +277,12 @@ def main():
     eq("designers can't administer", dee("GET", "/suite/api/admin/users")[0], 403)
     eq("people outside the group can't see the site", zed("GET", "/suite/api/site/equipment")[0], 404)
     eq("or its Web API", zed("GET", "/suite/webapi/equipment-requests")[0], 404)
+    site_rules = "/suite/api/admin/groups/" + groups["EQ Users"] + "/rules"
+    assert adm("PUT", site_rules, {"rules": [{"field": "username", "value": "ZED"}]})[0] == 200
+    eq("session gains rule access across nodes", zed("GET", "/suite/api/site/equipment", node=b)[0], 200)
+    assert adm("PUT", site_rules, {"rules": []})[0] == 200
+    eq("session loses rule access immediately", zed("GET", "/suite/api/site/equipment")[0], 404)
+
     for _ in range(12): code = Client(a, "zed", "guess").status
     check("guessing passwords locks the account", code == 429 and Client(b, "zed", passwords["zed"]).status == 429, code)
     eq("sign-in history is private", dee("GET", "/suite/api/admin/logins")[0], 403)
