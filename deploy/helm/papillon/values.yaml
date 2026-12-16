@@ -61,6 +61,10 @@ serviceMonitor:
   labels: {}
   interval: 30s
 networkPolicy:
+  # helm test uses papillon-ready=<release>. This allowance stays active
+  # between tests. Any pod in this namespace with that label can reach
+  # every path on web:8080 without a mesh. NetworkPolicy cannot filter HTTP.
+  # Restrict pod creation and labelling to trusted operators.
   enabled: true
   ingressNamespace: ingress-nginx
   monitoringNamespace: monitoring

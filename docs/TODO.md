@@ -21,7 +21,7 @@ Order within a section is roughly by value.
 - [ ] Resolve the [RustSec](https://rustsec.org/) findings from `tools/audit.sh`. Upgrade `zip` to a patched version (at least 9.0.5; Papillon reads archives only in memory and never extracts them, so none of the six findings is reachable, but scanners will flag them) and plan replacements for the unmaintained `chrono` and `chrono-tz` crates.
 - [ ] Plug-ins and admin console settings in deployments
 - [ ] Validate the [Helm deployment](KUBERNETES.md) on a production cluster with ICAM key rotation, HPA handoff, real ingress, zone loss and managed PostgreSQL failover
-- [ ] Rehearse [chart upgrades and recovery](KUBERNETES.md#day-2-runbook) with enforced network policies, production PVCs and off-site archives. Verify alerts, Grafana discovery and the readiness hook through the mesh.
+- [ ] Rehearse [chart upgrades and recovery](KUBERNETES.md#day-2-runbook) with enforced network policies, production PVCs and off-site archives. Verify failed and late job alerts after ten minutes, Grafana discovery and readiness hook shutdown under STRICT mTLS with classic Istio injection.
 - [ ] Exercise CloudNativePG recovery from backup across independent storage zones. Primary loss under traffic is rehearsed on kind by `tests/kubernetes-envs.sh cnpg`.
 - [ ] Validate Istio routing, identity restrictions and Kyverno admission on a Big Bang installation.
 - [ ] Exercise GitOps promotion and rollback under Argo CD and Flux against live clusters.

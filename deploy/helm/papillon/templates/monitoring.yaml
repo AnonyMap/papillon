@@ -22,6 +22,16 @@ spec:
           for: 5m
           labels: *warning
           annotations: { summary: "Inspect paused processes for failed steps" }
+        - alert: PapillonJobsFailed
+          expr: max(papillon_jobs{ {{ $target }},state="failed"}) > 0
+          for: 10m
+          labels: *warning
+          annotations: { summary: "Inspect failed Papillon jobs" }
+        - alert: PapillonJobsLate
+          expr: max(papillon_jobs{ {{ $target }},state="late"}) > 0
+          for: 10m
+          labels: *warning
+          annotations: { summary: "Papillon jobs are overdue. Check engine capacity and heartbeats" }
         - alert: PapillonPoolFull
           expr: papillon_db_connections{ {{ $target }},state="busy"} >= {{ .Values.database.pool }}
           for: 2m

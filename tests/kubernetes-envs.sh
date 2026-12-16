@@ -17,13 +17,18 @@ esac
 mkdir -p target
 work=$(mktemp -d target/kind-envs.XXXXXXXX)
 export KUBECONFIG=$PWD/$work/kubeconfig
+mode=${1:-default}
+requests=unknown
+failures=unknown
 cleanup() {
+  local status=$?
   if [[ -n ${pf:-} ]]; then kill "$pf" 2>/dev/null || true; wait "$pf" || true; fi
   if [[ -n ${traffic_started:-} ]]; then
     k -n papillon-dev delete pod traffic --ignore-not-found --wait=false >/dev/null 2>&1 || true
   fi
   if [[ -f $work/previous/.git ]]; then git worktree remove "$work/previous"; fi
   rm -rf "$work"
+  echo "kubernetes-envs: mode=$mode requests=$requests failures=$failures exit=$status"
 }
 trap cleanup EXIT
 until_ok() {
@@ -198,8 +203,10 @@ traffic_started=1
 k -n papillon-dev wait --for=condition=Ready pod/traffic --timeout=180s
 printf '%s\n' "${keys[prod]}" | k -n papillon-dev exec -i traffic -- sh -c 'cat >/tmp/key'
 progress() {
-  local n failures
-  read -r n failures < <(traffic cat /tmp/count) || return 1
+  local n failed
+  read -r n failed < <(traffic cat /tmp/count) || return 1
+  requests=$n
+  failures=$failed
   if (( failures > ${allowed_failures:-0} )); then k -n papillon-dev logs traffic; exit 1; fi
   (( n > $1 ))
 }
@@ -277,7 +284,6 @@ fi
 traffic touch /tmp/stop
 until_ok traffic test -f /tmp/done
 progress "$before"
-echo "Production requests and failures: $(traffic cat /tmp/count)"
 compare_equal test prod
 echo "Both promotions, upgrade and pod replacements passed."
 

@@ -12,6 +12,10 @@ metadata:
   name: {{ .Release.Name }}-ready
   labels: { papillon-ready: {{ .Release.Name | quote }} }
   annotations:
+    {{- if .Values.istio.enabled }}
+    proxy.istio.io/config: '{"holdApplicationUntilProxyStarts":true}'
+    sidecar.istio.io/nativeSidecar: "false"
+    {{- end }}
     helm.sh/hook: test
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
 spec:
@@ -33,7 +37,24 @@ spec:
     - name: ready
       image: {{ include "papillon.image" . | quote }}
       imagePullPolicy: {{ .Values.image.pullPolicy }}
+      {{- if .Values.istio.enabled }}
+      # A classic proxy keeps a one-shot Pod running. Stop it even on probe failure.
+      command:
+        - /bin/bash
+        - -ec
+        - |
+          result=0
+          papillon health --url "$1" || result=$?
+          exec 3<>/dev/tcp/127.0.0.1/15020
+          printf 'POST /quitquitquit HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' >&3
+          read -r -t 5 _ code _ <&3
+          test "$code" = 200
+          exit "$result"
+        - ready
+        - "http://{{ .Release.Name }}.{{ .Release.Namespace }}.svc"
+      {{- else }}
       command: ["papillon", "health", "--url", "http://{{ .Release.Name }}.{{ .Release.Namespace }}.svc"]
+      {{- end }}
       resources:
         requests: { cpu: 10m, memory: 32Mi }
         limits: { cpu: 250m, memory: 128Mi }

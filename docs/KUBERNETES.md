@@ -280,6 +280,10 @@ and graceful web and engine pod deletion. It also checks an engine job
 and the five replacement-version heartbeats. Use
 `tests/kubernetes-envs.sh delete` to remove the cluster.
 
+Each test run ends with the selected mode (default, upgrade, restore or
+cnpg), production requests, failures and exit code. On early exit the
+counts reflect the last progress check or `unknown` before the first check.
+
 The local test substitutes HTTP, local images, fixed replica counts,
 soft spread and smaller database pools. It doesn't exercise real ingress,
 managed failover, zone loss, autoscaling or production network enforcement.
@@ -400,7 +404,10 @@ Enable `serviceMonitor.enabled` and `prometheusRule.enabled` with the
 Prometheus Operator. Match both label maps to its selectors. Verify targets
 carry `namespace` and `service=<release>-metrics`. The rules watch missing
 scrapes, fewer live nodes than the replicas asked for, paused processes and
-busy connections against each pod's configured pool size. A scrape never
+busy connections against each pod's configured pool size. Separate warnings
+fire when the failed or late job count stays above zero for ten minutes.
+Each uses the maximum across pods because they report the same queue.
+A scrape never
 waits for a database connection: with the pool full it still reports the
 pool, and `papillon_cluster_metrics_available` is 0. The rules need
 `serviceMonitor.enabled`.
@@ -475,6 +482,13 @@ Run `helm test papillon -n "$ns"` after installation or upgrade. The hook
 runs `papillon health --url` against the Service, which checks
 `/health/ready`. It requires DNS and Service access. The web policy admits
 same-namespace pods labelled `papillon-ready=<release>` on port 8080.
-Restrict pod creation and labelling to trusted operators in this namespace.
-Istio limits the hook identity to GET on the readiness path. Use mesh
-injection that permits short-lived pods to start and exit.
+This rule stays active between tests. Without a mesh it grants network
+access to every web path, including /metrics. NetworkPolicy cannot match
+HTTP paths. Restrict pod creation and labelling to trusted operators in
+this namespace.
+Istio limits the hook identity to GET on the readiness path. With `istio.enabled`,
+keep namespace injection enabled. The hook requests a classic proxy and waits
+for it to start so the request uses STRICT mTLS as the ready service account.
+After either probe result the hook posts to the local Istio agent at
+`127.0.0.1:15020/quitquitquit` so the Pod can exit. A failed probe or shutdown
+fails the test. Custom images need Bash with TCP redirection for this hook.
