@@ -223,3 +223,10 @@ create table if not exists pp_component (
   name text primary key, revision text unique not null, version text not null,
   parameters jsonb not null, html text not null
 );
+
+-- Keep upload accounting independent of screen and document lifetimes.
+create table if not exists pp_portal_upload (
+    portal text not null, visitor text not null, files integer not null,
+    uploaded timestamptz not null default clock_timestamp()
+);
+create index if not exists pp_portal_upload_hour on pp_portal_upload(portal, uploaded);

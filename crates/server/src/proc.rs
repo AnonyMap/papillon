@@ -394,6 +394,7 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
 /// Housekeeping that every engine node may do.
 pub fn cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
     c.batch_execute("delete from pp_session where expires < now(); delete from pp_auth_state where expires < now(); delete from pp_ui where expires < now(); delete from pp_login where at < now() - interval '90 days'; delete from pp_api_key where expires < now() - interval '90 days';")?;
+    c.execute("delete from pp_portal_upload where uploaded <= now()-interval '1 hour'", &[])?;
     // Bound each pass and let concurrent engines skip rows already being cleaned.
     let processes = cfg.int("cleanup.process-days") as i32;
     if processes > 0 {

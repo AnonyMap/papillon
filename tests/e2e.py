@@ -2260,8 +2260,8 @@ def main():
     check("and answers clicks", c == 200 and find(r2["ui"], labelled("Total"))["value"] == 1, r2)
     eq("a screen that isn't the portal's is refused", anon("POST", PA + "/event", {"screen": "not-a-screen", "revision": 0, "id": 1, "value": None})[0], 404)
     eq("an unknown page is refused", anon("POST", PA + "/screen", {"page": "admin"})[0], 400)
-    def visitor_upload(data):
-        return anon("POST", PA+"/upload", b'--up\r\nContent-Disposition: form-data; name="file"; filename="cv.pdf"\r\n\r\n'+data+b'\r\n--up--\r\n', content_type="multipart/form-data; boundary=up", x_portal_screen=r["screen"])
+    def visitor_upload(data, screen=r["screen"], node=a):
+        return anon("POST", PA+"/upload", b'--up\r\nContent-Disposition: form-data; name="file"; filename="cv.pdf"\r\n\r\n'+data+b'\r\n--up--\r\n', content_type="multipart/form-data; boundary=up", x_portal_screen=screen, node=node)
     import http.client
     conn = http.client.HTTPConnection("127.0.0.1", a.port, timeout=5)
     conn.putrequest("POST", PA+"/%75pload")
@@ -2293,6 +2293,18 @@ def main():
     eq("another visitor cannot attach the receipt",attach(anon("POST", PA+"/screen", {"page":"welcome"})[1],0),400)
     eq("no direct receipt download",adm("GET","/suite/api/documents/"+doc)[0],403)
     eq("no receipt version download",adm("GET","/suite/api/documents/"+doc+"/versions")[0],404)
+    # Two charged files. A rejected part and a generated receipt cost nothing.
+    eq("only accepted uploads are charged",sql_one("select sum(files) from pp_portal_upload where portal='jobs'"),"2")
+    screens = [anon("POST", PA+"/screen", {"page":"welcome"})[1]["screen"] for _ in range(2)]
+    assert sql("update pp_portal_upload set files=files+17 where ctid=(select ctid from pp_portal_upload where portal='jobs' limit 1)")
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda pair: visitor_upload(b"%PDF-1.7",*pair),zip(screens,[a,b])))
+    eq("last address slot shared across nodes",sorted(x[0] for x in results),[200,429])
+    orphan = next(files[0]["id"] for code,files in results if code==200)
+    assert sql("update pp_portal_upload set visitor='another' where portal='jobs'")
+    eq("another address has its own allowance",visitor_upload(b"%PDF-1.7",screens[0])[0],200)
+    assert sql("insert into pp_portal_upload values ('jobs','other',179,now())")
+    eq("portal limit across addresses",visitor_upload(b"%PDF-1.7",screens[1])[0],429)
     def protection(site):
         version = adm("GET", S+"objects/"+po)[1]["version"]
         return adm("PUT", S+"objects/"+po, {"version":version, "portal":{"captchaSite":site}, "captchaSecret":"test-secret" if site else ""})[0]
@@ -2313,6 +2325,11 @@ def main():
     eq("publish a second page", publish(["topic","id"]), 200)
     eq("portal page address", link_value('a!urlForPortal(portalPage: portal!Jobs.pages.job, urlParameters: a!map(topic: "A+B"), locale: "en")'), "/suite/portal/jobs/job?topic=A%2BB&locale=en")
     eq("a previous page must reload after publication", anon("POST", PA+"/event", {"screen":r["screen"], "revision":3, "refresh":True})[0], 409)
+    assert sql(f"""update pp_ui set expires=now()-interval '1 minute' where id in ('{screens[0]}','{screens[1]}','{r["screen"]}');
+        update pp_portal_upload set uploaded=now()-interval '61 minutes' where portal='jobs'""")
+    assert b.cli("restart").returncode == 0
+    check("cleanup removes abandoned files and old charges",until(lambda: sql_one(f"select count(*) from pp_document where id='{orphan}'")=="0" and sql_one("select count(*) from pp_portal_upload where portal='jobs'")=="0"))
+    eq("cleanup retains submitted files and receipt",sql_one(f"select count(*) from pp_document where portal_screen='{r['screen']}'"),"3")
     c, job = anon("POST", PA+"/screen?topic=R%26D+%2B+&id=41&secret=no", {"page":"job", "parameters":{"secret":"no"}}, node=b)
     eq("only selected URL inputs reach the interface", find(job["ui"], labelled("Job"))["value"], "R&D + 42")
     eq("fractional IDs are rejected", anon("POST", PA+"/screen?id=1.2", {"page":"job"})[0], 400)
