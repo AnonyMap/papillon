@@ -280,6 +280,10 @@ and graceful web and engine pod deletion. It also checks an engine job
 and the five replacement-version heartbeats. Use
 `tests/kubernetes-envs.sh delete` to remove the cluster.
 
+Each test run ends with the selected mode (default, upgrade, restore or
+cnpg), production requests, failures and exit code. On early exit the
+counts reflect the last progress check or `unknown` before the first check.
+
 The local test substitutes HTTP, local images, fixed replica counts,
 soft spread and smaller database pools. It doesn't exercise real ingress,
 managed failover, zone loss, autoscaling or production network enforcement.
