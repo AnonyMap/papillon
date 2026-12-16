@@ -227,3 +227,18 @@ extracted tree. Missing dependencies must be fixed on the base image.
 For container deployments use `podman load -i image.tar` at the extracted
 root, distribute the image internally and use the packaged chart under
 `chart/` directly with Helm and site-specific values.
+
+## UBI 9 container
+
+Run `tests/ubi.sh` from the repository root with Podman to build
+`localhost/papillon-ubi` and smoke-test configuration with a read-only root,
+no capabilities and no network. Use this tag for PAPILLON_IMAGE when staging
+the offline bundle. The build uses UBI 9 Rust packages and checksum-pinned
+PGDG 17 client RPMs for x86_64 and aarch64. Review and refresh both checksums
+per architecture when upgrading those tools.
+
+Run with `--read-only`, writable storage for UID and GID 10001 at
+`/var/lib/papillon` and temporary space at `/tmp`. Supply the usual database
+and secret settings. Use Docker image format with Podman for HEALTHCHECK.
+This image still needs site review, scanning and approval before deployment
+in a restricted environment. It has no Iron Bank accreditation.
