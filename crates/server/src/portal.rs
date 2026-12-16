@@ -75,6 +75,31 @@ pub fn parameters(page: &J, interface: &crate::store::Obj, values: &J) -> Result
     Ok((args.join(", "), fields))
 }
 
+fn visitor_file(name: &str, bytes: &[u8]) -> Result<(String, String)> {
+    if bytes.len() > 5 * 1024 * 1024 { return deny(413, "Choose a file up to 5 MiB") }
+    let (base, ext) = name.rsplit_once('.').context("Choose a PDF, PNG or JPEG")?;
+    if base.trim().is_empty() || name.len() > 240 || name.contains(['/', '\\']) || name.chars().any(char::is_control) { bail!("Check the file name") }
+    let ext = ext.to_ascii_lowercase();
+    let valid = match ext.as_str() {
+        "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "jpg" | "jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
+        "pdf" => bytes.starts_with(b"%PDF-"),
+        _ => false,
+    };
+    if !valid { bail!("Choose a PDF, PNG or JPEG matching its extension") }
+    Ok((base.to_owned(), ext))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn verify(site: &str, secret: &str, token: &str, ip: &str) -> bool {
+    !token.is_empty() && token.len() <= 16384 && ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(8)).build()
+        .post("https://api.hcaptcha.com/siteverify")
+        .send_form(&[("secret", secret), ("sitekey", site), ("response", token), ("remoteip", ip)])
+        .ok().and_then(|r| r.into_json::<J>().ok()).is_some_and(|j| j["success"] == true)
+}
+#[cfg(target_arch = "wasm32")]
+fn verify(_: &str, _: &str, _: &str, _: &str) -> bool { false }
+
 pub fn route(app: &'static App, r: &Req, seg: &[&str]) -> Result<Resp> {
     if HITS.busy(&r.ip, app.cfg.int("portal.requests-per-minute").max(1) as u32) { return Ok(Resp::json(json!({ "error": "Too many requests. Wait a minute and try again" })).code(429).with("retry-after", "60")) }
     let Some(stub) = seg.first() else { return deny(404, "There is no portal here") };
@@ -92,7 +117,7 @@ pub fn route(app: &'static App, r: &Req, seg: &[&str]) -> Result<Resp> {
                 for k in ["parameters", "hidden", "fullWidth"] { if !pg[k].is_null() { page[k] = pg[k].clone() } }
                 page
             }).collect();
-            Ok(Resp::json(json!({ "name": p.name, "pages": pages, "logoUrl": p.data["logoUrl"],
+            Ok(Resp::json(json!({ "name": p.name, "pages": pages, "uploads": p.data["uploads"], "captchaSite": p.data["captchaSite"], "logoUrl": p.data["logoUrl"],
                 "accentColor": p.data["accentColor"], "headerBackgroundColor": p.data["headerBackgroundColor"], "backgroundColor": p.data["backgroundColor"] })))
         }
         (true, ["screen"]) => {
@@ -100,12 +125,39 @@ pub fn route(app: &'static App, r: &Req, seg: &[&str]) -> Result<Resp> {
             let page = j["page"].as_str().unwrap_or("");
             let pg = crate::store::list(&p.data["pages"], "url", page).context("There is no such page")?;
             let face = reg.get(pg["target"].as_str().unwrap_or("")).context("The page interface is missing")?;
+            if let Some(site) = p.data["captchaSite"].as_str().filter(|s| !s.is_empty()) {
+                let secret = crate::host::PHost::new(app, app.pool.get()?, user.clone())?.secret(&p.uuid, "captchaSecret");
+                if !secret.is_some_and(|key| verify(site, &key, j["captcha"].as_str().unwrap_or(""), &r.ip)) {
+                    return deny(403, "Complete the hCaptcha check and try again")
+                }
+            }
             let mut values = json!({});
             for name in pg["parameters"].as_array().into_iter().flatten().filter_map(J::as_str) {
                 if let Some(v) = r.q(name) { values[name] = json!(v) }
             }
             Ok(Resp::json(tx(app, &user, |h| crate::ui::open(h, &json!({ "kind": "portal", "portal": stub,
                 "page": page, "parameters": values, "portalVersion": p.version, "interfaceVersion": face.version })))?))
+        }
+        (true, ["upload"]) if p.data["uploads"] == true => {
+            let id = r.header("x-portal-screen");
+            Ok(Resp::json(tx(app, &user, |h| {
+                let mut c = h.c.borrow_mut();
+                let src: Option<J> = c.query_opt("select source from pp_ui where id=$1 and username=$2 and expires>now() for update", &[&id, &user.username])?.map(|r| r.get(0));
+                if !src.is_some_and(|s| s["kind"] == "portal" && s["portal"] == *stub && s["portalVersion"] == p.version) {
+                    return deny(404, "This page has expired. Reload it")
+                }
+                let count: i64 = c.query_one("select count(*) from pp_document where portal_screen=$1", &[&id])?.get(0);
+                if r.parts.is_empty() || count + r.parts.len() as i64 > 5 { bail!("Upload up to five files per form") }
+                let mut files = vec![];
+                for part in &r.parts {
+                    let (name, ext) = visitor_file(part.file.as_deref().unwrap_or(""), &part.bytes)?;
+                    let doc = uuid::Uuid::new_v4().to_string();
+                    crate::documents::insert(&app.cfg, &mut c, &doc, &name, &ext, None, &part.bytes, &user.username)?;
+                    c.execute("update pp_document set portal_screen=$2 where id=$1", &[&doc, &id])?;
+                    files.push(json!({"id": doc, "name": part.file}));
+                }
+                Ok(json!(files))
+            })?))
         }
         (true, ["event"]) => {
             let j = r.json()?;
@@ -114,6 +166,7 @@ pub fn route(app: &'static App, r: &Req, seg: &[&str]) -> Result<Resp> {
                 let id = j["screen"].as_str().unwrap_or("");
                 let src: Option<serde_json::Value> = h.c.borrow_mut().query_opt("select source from pp_ui where id=$1 and username=$2", &[&id, &h.user.username])?.map(|r| r.get(0));
                 if !src.is_some_and(|s| s["kind"] == "portal" && s["portal"] == *stub) { return deny(404, "This page has expired. Reload it") }
+                h.portal_screen.replace(Some(id.to_string()));
                 crate::ui::event(h, &j)
             })?))
         }
@@ -123,6 +176,14 @@ pub fn route(app: &'static App, r: &Req, seg: &[&str]) -> Result<Resp> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn visitor_files_require_size_signature_and_extension() {
+        assert!(super::visitor_file("scan.PDF", b"%PDF-1.7").is_ok());
+        assert!(super::visitor_file("scan.jpg", b"%PDF-1.7").is_err());
+        assert!(super::visitor_file("scan.exe", b"%PDF-1.7").is_err());
+        assert!(super::visitor_file("../scan.pdf", b"%PDF-1.7").is_err());
+        assert!(super::visitor_file("scan.jpg", &vec![255; 5242881]).unwrap_err().to_string().contains("5 MiB"));
+    }
     #[test]
     fn each_address_gets_its_own_allowance() {
         let ip = "test-portal-limit";

@@ -292,7 +292,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "edate" => add_months(need_date(0)?, int(1, 0)).map_or(Value::Null, Value::Date),
         "eomonth" => add_months(need_date(0)?, int(1, 0)).map_or(Value::Null, |d| Value::Date(d.with_day(days_in_month(d.year(), d.month())).unwrap())),
         "calisworkday" | "calisworktime" | "caladddays" | "caladdhours" | "calworkdays" | "calworkhours" =>
-            ctx.host.calendar()?.eval(n, &g(0), &g(1), &g(2))?,
+            ctx.host.calendar(g(if n.starts_with("calis") { 1 } else { 2 }).to_text().trim())?.eval(n, &g(0), &g(1))?,
         "networkdays" => { let (x, y) = (need_date(0)?, need_date(1)?); let h: Vec<_> = g(2).items().iter().filter_map(|v| v.date()).collect(); let (lo, hi, s) = if x <= y { (x, y, 1) } else { (y, x, -1) }; Value::Int(s * lo.iter_days().take_while(|d| *d <= hi).take(1_000_000).filter(|d| !matches!(weekday(*d), 1 | 7) && !h.contains(d)).count() as i64) }
         "workday" => { let mut d = need_date(0)?; let h: Vec<_> = g(2).items().iter().filter_map(|v| v.date()).collect(); let mut k = int(1, 0).clamp(-100_000, 100_000); while k != 0 { d += chrono::Duration::days(k.signum()); if !matches!(weekday(d), 1 | 7) && !h.contains(&d) { k -= k.signum() } } Value::Date(d) }
         "days360" => { let (x, y) = (need_date(0)?, need_date(1)?); Value::Int((y.year() - x.year()) as i64 * 360 + (y.month() as i64 - x.month() as i64) * 30 + y.day().min(30) as i64 - x.day().min(30) as i64) }

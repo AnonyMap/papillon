@@ -213,6 +213,50 @@ def site(g, url):
     return tag, group
 
 
+def nested_navigation(g, url):
+    tag, _ = site(g, url)
+    editor = g.url
+    dlg = g.locator("dialog[open]").last
+    def hide(action):
+        g.locator(".card-row .grow").filter(has_text="Secret").click()
+        dlg.get_by_label("Hide from navigation").check()
+        dlg.get_by_role("button", name=action, exact=True).click()
+    hide("Cancel")
+    hide("OK")
+    expect(g.locator(".brand-box nav")).not_to_contain_text("Secret")
+    g.keyboard.press("Control+z")
+    expect(g.locator(".brand-box nav")).to_contain_text("Secret")
+    hide("OK")
+    g.get_by_role("button", name="Add group to Group").click()
+    dlg.get_by_label("Title").fill("Inside")
+    dlg.get_by_role("button", name="Add", exact=True).click()
+    g.get_by_role("button", name="Actions for Child").click()
+    g.get_by_role("menuitem", name="Move into Inside").click()
+    g.get_by_label("Display Name", exact=True).fill("Field guide")
+    g.keyboard.press("Tab")
+    g.keyboard.press("Control+s")
+    expect(g.locator(".ed-head .saved")).to_have_text("Version 3")
+    base = url + "/suite/sites/" + tag
+    g.goto(base)
+    expect(g.locator(".site-logo")).to_have_text("Field guide")
+    g.locator(".site-bar nav").get_by_role("button", name="Group").click()
+    g.get_by_role("menuitem", name="Inside").click()
+    g.get_by_role("menuitem", name="Child").click()
+    expect(g).to_have_url(base + "/page/Child")
+    expect(g.get_by_text("Topic", exact=True)).to_be_visible()
+    g.goto(base + "/page/Secret?topic=Direct")
+    expect(g.get_by_text("Topic Direct")).to_be_visible()
+    expect(g.locator(".site-bar nav")).not_to_contain_text("Secret")
+    g.goto(editor)
+    g.get_by_role("button", name="Sidebar", exact=True).click()
+    g.keyboard.press("Control+s")
+    expect(g.locator(".ed-head .saved")).to_have_text("Version 4")
+    address = api(g, "POST", "studio/test", dict(expression=f'a!urlForSite(site!{tag}_site.pages.Child)'))["value"]
+    g.goto(url + address)
+    expect(g.locator(".s-side nav a[aria-current]")).to_have_text("Child")
+    expect(g.locator(".s-side nav")).not_to_contain_text("Secret")
+
+
 def visibility(g, url):
     tag, group = site(g, url)
     dlg = g.locator("dialog[open]").last

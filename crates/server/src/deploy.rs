@@ -199,7 +199,7 @@ pub fn export(cfg: &crate::config::Config, c: &mut Conn, reg: &Registry, ids: &[
             let had: BTreeSet<&str> = o.data["objects"].as_array().into_iter().flatten().filter_map(|v| v["uuid"].as_str()).collect();
             if m.len() != had.len() || m.iter().any(|(_, u)| !had.contains(u.as_str())) { x.xml = papillon_package::new::set_members(&x, &m)? }
         }
-        if o.kind == "document" { if let Some(r) = c.query_opt("select ext,bytes,object_key,size from pp_document where id=$1", &[u])? { files.insert(format!("content/{u}/file.{}", r.get::<_, String>(0)), crate::documents::read(cfg, &r, 1)?); } }
+        if o.kind == "document" { if let Some(r) = c.query_opt("select ext,bytes,object_key,size from pp_document where id=$1 and portal_screen is null", &[u])? { files.insert(format!("content/{u}/file.{}", r.get::<_, String>(0)), crate::documents::read(cfg, &r, 1)?); } }
         objs.push(x);
     }
     if objs.is_empty() { bail!("There is nothing to export") }

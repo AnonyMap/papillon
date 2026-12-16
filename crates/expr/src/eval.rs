@@ -108,7 +108,10 @@ pub struct QueryResult { pub rows: Vec<Value>, pub total: i64, pub start: i64, p
 /// Everything the engine needs from the platform around it.
 pub trait Host {
     fn rule_time(&self, _id: &str, _elapsed: std::time::Duration) {}
-    fn calendar(&self) -> Result<Arc<crate::calendar::Calendar>> { Ok(Arc::new(Default::default())) }
+    fn calendar(&self, name: &str) -> Result<Arc<crate::calendar::Calendar>> {
+        if name.is_empty() || name.eq_ignore_ascii_case("default") { Ok(Arc::new(Default::default())) }
+        else { Err(ExprError::new("Only the Default calendar is available")) }
+    }
     fn rule_by_id(&self, _id: &str) -> Option<Arc<RuleDef>> { None }
     fn rule_by_name(&self, _name: &str) -> Option<Arc<RuleDef>> { None }
     /// A record type's user filters, or only those named: each {id, label, multiple, options: [{id, label, filter}]}.

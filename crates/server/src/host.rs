@@ -13,14 +13,15 @@ use papillon_process::{ProcHost, Started, TaskSpec};
 use serde_json::{json, Value as J};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
+use std::rc::Rc;
 
 type R<T> = Result<T, ExprError>;
 fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
 fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 
-pub struct PHost<'a> { pub app: &'a App, pub c: RefCell<Conn>, pub reg: Arc<Registry>, pub user: User, pub pid: Cell<i64>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, calendar: std::cell::OnceCell<Arc<Calendar>> }
+pub struct PHost<'a> { pub app: &'a App, pub c: Rc<RefCell<Conn>>, pub reg: Arc<Registry>, pub user: User, pub pid: Cell<i64>, pub portal_screen: RefCell<Option<String>>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, calendar: RefCell<std::collections::HashMap<String, Arc<Calendar>>> }
 impl<'a> PHost<'a> {
-    pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: RefCell::new(c), reg, user, pid: Cell::new(0), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), calendar: Default::default() }) }
+    pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: Rc::new(RefCell::new(c)), reg, user, pid: Cell::new(0), portal_screen: RefCell::new(None), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), calendar: Default::default() }) }
     /// What record-level security lets this person see. Administrators see every record.
     pub fn guards(&self) -> R<Arc<records::Guards>> {
         if let Some(g) = self.guards.borrow().as_ref() { return Ok(g.clone()) }
@@ -89,10 +90,14 @@ impl<'a> PHost<'a> {
     /// saved the model can. A designer's model can't reach another application's integrations or processes.
     pub fn may_use(&self, o: &Obj) -> R<()> {
         if self.can(o) >= Level::Viewer { return Ok(()) }
-        let pid = self.pid.get();
-        let by: Option<String> = if pid == 0 { None } else { self.c.borrow_mut().query_opt("select w.by from pp_process p cross join lateral (select o.updated_by as by from pp_object o where o.uuid=p.model and o.version=p.model_version union all select v.by from pp_object_version v where v.uuid=p.model and v.version=p.model_version limit 1) w where p.id=$1", &[&pid]).map_err(records::db)?.map(|r| r.get(0)) };
+        let by = self.model_designer()?;
         let ok = match by.as_deref() { None => false, Some("system") => true, Some(b) => crate::auth::load(&mut self.c.borrow_mut(), b).map_err(|e| ExprError::new(e.to_string()))?.is_some_and(|u| level(&self.reg, &u, o) >= Level::Viewer) };
         if ok { Ok(()) } else { err(format!("You don't have permission to use {}", o.name)) }
+    }
+    fn model_designer(&self) -> R<Option<String>> {
+        let pid = self.pid.get();
+        let by: Option<String> = if pid == 0 { None } else { self.c.borrow_mut().query_opt("select w.by from pp_process p cross join lateral (select o.updated_by as by from pp_object o where o.uuid=p.model and o.version=p.model_version union all select v.by from pp_object_version v where v.uuid=p.model and v.version=p.model_version limit 1) w where p.id=$1", &[&pid]).map_err(records::db)?.map(|r| r.get(0)) };
+        Ok(by)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -219,10 +224,10 @@ impl<'a> PHost<'a> {
         let (id, stub) = key.split_once('/').ok_or_else(|| ExprError::new("Choose a page reference"))?;
         let o = self.reg.get(id).filter(|o| o.kind == domain && self.can(o) >= Level::Viewer && (domain != "portal" || o.data["published"] == true))
             .ok_or_else(|| ExprError::new("Page unavailable"))?;
-        let pages = &o.data["pages"];
-        if !pages.as_array().into_iter().flatten().any(|p| {
-            (p["url"] == stub && p["group"] != true) || crate::store::list(&p["children"], "url", stub).is_some()
-        }) { return err("Page unavailable") }
+        fn contains(pages: &J, stub: &str) -> bool {
+            pages.as_array().into_iter().flatten().any(|p| if p["group"] == true { contains(&p["children"], stub) } else { p["url"] == stub })
+        }
+        if !contains(&o.data["pages"], stub) { return err("Page unavailable") }
         let route = if domain == "site" { "sites" } else { "portal" };
         let sep = if domain == "site" { "/page/" } else { "/" };
         let base = self.app.cfg.get("server.url");
@@ -346,7 +351,7 @@ impl<'a> PHost<'a> {
         Ok(())
     }
 }
-impl Drop for PHost<'_> { fn drop(&mut self) { if self.tx.get() { let _ = self.c.borrow_mut().batch_execute("rollback"); } } }
+impl Drop for PHost<'_> { fn drop(&mut self) { if self.tx.get() && Rc::strong_count(&self.c) == 1 { let _ = self.c.borrow_mut().batch_execute("rollback"); } } }
 
 fn arg<'v>(f: &'v Fields, k: &str) -> &'v Value { static N: Value = Value::Null; f.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map_or(&N, |x| x.1) }
 fn one(k: &str, v: Value) -> Value { Value::map([(k.to_string(), v)].into_iter().collect()) }
@@ -362,16 +367,17 @@ impl Host for Reader<'_> {
     fn name_ref(&self, d: &str, n: &str) -> Option<Value> { self.0.name_ref(d, n) }
     fn stored_ref(&self, id: &str) -> Option<Value> { self.0.stored_ref(id) }
     fn field_path(&self, id: &str) -> Option<Vec<String>> { self.0.field_path(id) }
-    fn calendar(&self) -> R<Arc<Calendar>> { err("Calendars are unavailable in fields calculated on read") }
+    fn calendar(&self, _: &str) -> R<Arc<Calendar>> { err("Calendars are unavailable in fields calculated on read") }
 }
 
 impl Host for PHost<'_> {
     fn rule_time(&self, id: &str, elapsed: std::time::Duration) { crate::timings::record(id, elapsed, false); }
     fn zone(&self) -> &str { &self.user.zone }
-    fn calendar(&self) -> R<Arc<Calendar>> {
-        if let Some(cal) = self.calendar.get() { return Ok(cal.clone()) }
-        let cal = Arc::new(crate::admin::calendar(&mut self.c.borrow_mut()).map_err(x)?);
-        let _ = self.calendar.set(cal.clone());
+    fn calendar(&self, name: &str) -> R<Arc<Calendar>> {
+        let key = crate::admin::calendar_key(name).map_err(x)?;
+        if let Some(cal) = self.calendar.borrow().get(&key) { return Ok(cal.clone()) }
+        let cal = Arc::new(crate::admin::calendar(&mut self.c.borrow_mut(), &key).map_err(x)?);
+        self.calendar.borrow_mut().insert(key, cal.clone());
         Ok(cal)
     }
     fn rule_by_id(&self, id: &str) -> Option<Arc<RuleDef>> { self.reg.get(id)?.rule() }
@@ -619,7 +625,7 @@ impl Host for PHost<'_> {
             "document" => {
                 let d = id(&g(0));
                 if let Some(o) = self.reg.get(&d).filter(|o| o.kind == "document") { let (n, e) = (o.name.clone(), o.data["file"].as_str().unwrap_or("").rsplit('.').next().unwrap_or("").to_string()); return Some(Ok(match g(1).to_text().to_lowercase().as_str() { "extension" => Value::text(e), "id" => Value::text(&o.uuid), _ => Value::text(n) })) }
-                self.c.borrow_mut().query_opt("select name,ext,size from pp_document where id=$1", &[&d]).map_err(records::db).map(|r| r.map_or(Value::Null, |r| match g(1).to_text().to_lowercase().as_str() { "extension" => Value::text(r.get::<_, String>(1)), "size" => Value::Int(r.get(2)), _ => Value::text(r.get::<_, String>(0)) }))
+                self.c.borrow_mut().query_opt("select name,ext,size from pp_document where id=$1 and (portal_screen is null or portal_screen=(select portal_screen from pp_process where id=$2))", &[&d, &self.pid.get()]).map_err(records::db).map(|r| r.map_or(Value::Null, |r| match g(1).to_text().to_lowercase().as_str() { "extension" => Value::text(r.get::<_, String>(1)), "size" => Value::Int(r.get(2)), _ => Value::text(r.get::<_, String>(0)) }))
             }
             _ => return None,
         })
@@ -645,7 +651,7 @@ impl PHost<'_> {
     fn uploaded(&self, d: &Value) -> R<String> {
         let id = oid(d);
         if self.reg.get(&id).is_some() { return err("Documents that come with an application can't be moved or deleted by a process") }
-        let by = self.c.borrow_mut().query_opt("select created_by from pp_document where id=$1", &[&id]).map_err(records::db)?.map(|r| r.get::<_, String>(0));
+        let by = self.c.borrow_mut().query_opt("select created_by from pp_document where id=$1 and portal_screen is null", &[&id]).map_err(records::db)?.map(|r| r.get::<_, String>(0));
         let Some(by) = by else { return err("This document doesn't exist") };
         if !self.ours(&by)? { return err("A process can only move or delete documents uploaded by whoever runs it or started it") }
         Ok(id)
@@ -708,6 +714,15 @@ impl PHost<'_> {
     } }
 
 impl ProcHost for PHost<'_> {
+    fn designer(&self) -> R<Box<dyn ProcHost + '_>> {
+        let name = self.model_designer()?.ok_or_else(|| ExprError::new("Missing process model version"))?;
+        let user = auth::load(&mut self.c.borrow_mut(), &name).map_err(x)?
+            .ok_or_else(|| ExprError::new(format!("Process designer {name} is missing or inactive")))?;
+        // Share the transaction and its savepoint, never the caller's record permissions.
+        Ok(Box::new(Self { app: self.app, c: self.c.clone(), reg: self.reg.clone(), user,
+            pid: self.pid.clone(), portal_screen: self.portal_screen.clone(), tx: self.tx.clone(), depth: self.depth.clone(),
+            guards: Default::default(), guarding: Cell::new(false), calendar: Default::default() }))
+    }
     fn run_step(&self, step: &mut dyn FnMut() -> R<bool>) -> R<bool> { self.step(step) }
     fn create_task(&self, t: TaskSpec) -> R<()> {
         let mut c = self.c.borrow_mut();

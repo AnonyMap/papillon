@@ -257,6 +257,7 @@ with sync_playwright() as p:
     builders.import_table(adm, URL); done("review, cancel and import an existing table")
     builders.news(adm, URL); done("a post on a record appears in News")
     builders.charts(adm, URL); done("scatter, organisation and hierarchy browsers render and save")
+    builders.nested_navigation(adm, URL); done("nested menus and direct links work with both navigation layouts")
     builders.visibility(adm, URL); done("page and group rules apply to links and open screens")
     builders.branding(adm, URL); done("site name, colours and account options persist")
     builders.environment(adm, URL); done("public sign-in and Home use the saved branding")

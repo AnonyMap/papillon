@@ -66,8 +66,18 @@ fn save_branding(c: &mut crate::db::Conn, j: &J) -> Result<()> {
 }
 
 type Time = chrono::DateTime<chrono::Utc>;
-pub fn calendar(c: &mut crate::db::Conn) -> Result<papillon_expr::calendar::Calendar> {
-    let Some(row) = c.query_opt("select value from pp_setting where key='calendar'", &[])? else { return Ok(Default::default()) };
+pub fn calendar_key(name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() || name.eq_ignore_ascii_case("default") { return Ok("calendar".into()) }
+    if name.len() > 100 || name.chars().any(char::is_control) { bail!("Use a short calendar name on one line") }
+    Ok(format!("calendar.{}", name.to_lowercase()))
+}
+
+pub fn calendar(c: &mut crate::db::Conn, key: &str) -> Result<papillon_expr::calendar::Calendar> {
+    let Some(row) = c.query_opt("select value from pp_setting where key=$1", &[&key])? else {
+        if key == "calendar" { return Ok(Default::default()) }
+        bail!("Unknown business calendar {}", key.trim_start_matches("calendar."))
+    };
     let cal: papillon_expr::calendar::Calendar = serde_json::from_value(row.get(0))?;
     cal.validate()?;
     Ok(cal)
@@ -91,12 +101,32 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             note("time.zone", z);
             ok()
         }
-        ("GET", ["calendar"]) => js(json!(calendar(&mut c)?)),
-        ("PUT", ["calendar"]) => {
+        ("GET", ["calendars"]) => {
+            let mut names = vec![String::from("Default")];
+            for row in c.query("select value->>'name' from pp_setting where key like 'calendar.%' order by key", &[])? { names.push(row.get(0)); }
+            js(json!(names))
+        }
+        ("GET" | "PUT" | "POST" | "DELETE", ["calendar"]) => {
+            let name = r.q("name").unwrap_or_default();
+            let name = name.trim();
+            let key = calendar_key(name)?;
+            if r.method == "GET" { return js(json!(calendar(&mut c, &key)?)) }
+            if key == "calendar" && (r.method != "PUT" || r.q("name").is_some() && name.is_empty()) {
+                bail!("Choose a name other than Default")
+            }
+            if r.method == "DELETE" {
+                c.execute("delete from pp_setting where key=$1", &[&key])?;
+                note("calendar-delete", name);
+                return ok()
+            }
             let cal: papillon_expr::calendar::Calendar = serde_json::from_value(r.json()?).context("Check weekdays, hours and holiday dates")?;
             cal.validate()?;
-            c.execute("insert into pp_setting values ('calendar',$1) on conflict (key) do update set value=$1", &[&json!(cal)])?;
-            note("calendar", "Default");
+            let mut value = json!(cal);
+            if key != "calendar" { value["name"] = json!(name) }
+            let sql = if r.method == "POST" { "insert into pp_setting values ($1,$2) on conflict do nothing" }
+                else { "insert into pp_setting values ($1,$2) on conflict (key) do update set value=$2" };
+            if c.execute(sql, &[&key, &value])? == 0 { return deny(409, "That calendar already exists") }
+            note("calendar", if key == "calendar" { "Default" } else { name });
             ok()
         }
         ("PUT", ["branding"]) => {

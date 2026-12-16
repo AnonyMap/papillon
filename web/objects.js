@@ -281,10 +281,49 @@ async function site(st, body) {
   const { o } = st, ro = !st.can, all = await objects(), t = all.filter(x => ['interface', 'recordType', 'processModel', 'report'].includes(x.kind)), docs = all.filter(x => x.kind === 'document'); let d = o.data, dragged = null; const names = { RecordType: 'recordType', ProcessModel: 'processModel', TempoReport: 'report', Interface: 'interface' }, S = d.settings || {}, pics = { logo: d.logo, favicon: d.favicon }, TYPES = { interface: 'Interface', processModel: 'Action', recordType: 'Record List', report: 'Report' };
   const sent = () => { st.extra.lists = { ...st.extra.lists, pages: d.pages }; st.touch(); };
   const record = track(st, () => [d.pages, S, pics], x => { const was = structuredClone(S); d.pages = x[0]; for (const k of Object.keys(S)) if (!(k in x[1])) S[k] = ''; Object.assign(S, x[1]); Object.assign(pics, x[2]); sent(); (st.change.fields ??= {}); for (const k of Object.keys(S)) if (S[k] !== was[k]) st.change.fields[k] = S[k]; st.extra.lists = { ...st.extra.lists, ...pics }; draw(); });
-  const touch = () => { sent(); record(); draw(); }, setting = (k, v) => { if (S[k] === v) return; S[k] = v; (st.change.fields ??= {})[k] = v; st.touch(); record(); draw(); }, isGroup = p => p.group || p.children?.length > 0, flat = () => d.pages.flatMap(p => [p, ...(p.children || [])]);
-  const kindOf = p => names[p.targetType] || p.targetType, pageCard = (p, l, i) => h('li', { class: isGroup(p) ? 'group-card' : '', draggable: !ro && 'true', ondragstart: e => { e.stopPropagation(); dragged = [l, i]; e.dataTransfer.setData('text/plain', p.name); }, ondragover: e => { if (dragged) { e.preventDefault(); e.stopPropagation(); } }, ondrop: e => { e.preventDefault(); e.stopPropagation(); if (!dragged) return; const [from, n] = dragged, x = from[n]; dragged = null; if (x === p) return; if (l !== d.pages && isGroup(x)) return toast('A group can’t hold another group', true); if (from !== l && l.length >= 10) return toast('There is room for ten', true); from.splice(n, 1); l.splice(i, 0, x); touch(); } },
-    h('div', { class: 'card-row' }, pageIcon(p.icon), h('button', { type: 'button', class: 'grow', onclick: act(() => isGroup(p) ? groupBox(p) : pageBox(p)) }, h('strong', {}, p.name), h('small', {}, isGroup(p) ? `${p.children?.length || 0} pages` : `${TYPES[kindOf(p)] || 'Page'}: ${t.find(x => x.uuid === p.target)?.name || 'a missing object'}`)), !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Actions for ${p.name}`, onclick: e => popMenu(e.currentTarget, [['pencil', 'Edit…', () => isGroup(p) ? groupBox(p) : pageBox(p)], !isGroup(p) && p.target && ['external', 'Open its content', () => window.open('/suite/design/object/' + enc(p.target), '_blank', 'noopener')], null, ['arrow-up', 'Move up', i > 0 && (() => { l.splice(i - 1, 0, ...l.splice(i, 1)); touch(); })], ['arrow-down', 'Move down', i < l.length - 1 && (() => { l.splice(i + 1, 0, ...l.splice(i, 1)); touch(); })], l !== d.pages && ['minus', 'Take out of the group', d.pages.length < 10 && (() => { l.splice(i, 1); d.pages.splice(d.pages.findIndex(g => g.children === l) + 1, 0, p); touch(); })], ...(l === d.pages && !isGroup(p) ? d.pages.filter(isGroup).map(g => ['folder', 'Move into ' + g.name, (g.children ??= []).length < 10 && (() => { l.splice(i, 1); g.children.push(p); touch(); })]) : []), null, ['trash', 'Remove', () => { l.splice(i, 1); touch(); }, { danger: true }]]) }, icon('dots'))),
-    isGroup(p) && h('ul', { class: 'cards' }, (p.children || []).map((c, n) => pageCard(c, p.children, n)), !ro && h('li', { class: 'add' }, h('button', { type: 'button', class: 'linkish', disabled: (p.children || []).length >= 10, onclick: act(() => pageBox(null, p.children ??= [])) }, icon('plus'), ' Add page to ' + p.name))));
+  const touch = () => { sent(); record(); draw(); }, setting = (k, v) => { if (S[k] === v) return; S[k] = v; (st.change.fields ??= {})[k] = v; st.touch(); record(); draw(); }, isGroup = p => p.group || p.children?.length > 0, flat = (pages = d.pages) => pages.flatMap(p => [p, ...flat(p.children || [])]);
+  const preview = pages => pages.flatMap(p => {
+    if (!isGroup(p)) return p.hidden ? [] : [{ ...p, children: null }];
+    const children = preview(p.children || []);
+    return children.length ? [{ ...p, children }] : [];
+  });
+  const kindOf = p => names[p.targetType] || p.targetType;
+  const move = (p, from, into, at) => {
+    if (from !== into && into.length >= 10) return toast('There is room for ten', true);
+    if (isGroup(p) && flat([p]).some(g => g.children === into)) return toast('A group cannot contain itself', true);
+    const i = from.indexOf(p);
+    if (i < 0) return;
+    from.splice(i, 1);
+    into.splice(at, 0, p);
+    touch();
+  };
+  const pageCard = (p, list, i) => {
+    const group = isGroup(p), edit = () => group ? groupBox(p) : pageBox(p);
+    const children = p.children ??= [];
+    const actions = () => [
+      ['pencil', 'Edit…', edit],
+      !group && p.target && ['external', 'Open its content', () => window.open('/suite/design/object/' + enc(p.target), '_blank', 'noopener')],
+      null, ['arrow-up', 'Move up', i > 0 && (() => move(p, list, list, i - 1))],
+      ['arrow-down', 'Move down', i < list.length - 1 && (() => move(p, list, list, i + 1))],
+      list !== d.pages && ['minus', 'Take out of the group', d.pages.length < 10 && (() => move(p, list, d.pages, d.pages.length))],
+      ...flat().filter(g => isGroup(g) && g.children !== list && !flat([p]).includes(g)).map(g =>
+        ['folder', 'Move into ' + g.name, g.children.length < 10 && (() => move(p, list, g.children, g.children.length))]),
+      null, ['trash', 'Remove', () => { list.splice(i, 1); touch(); }, { danger: true }]
+    ];
+    return h('li', { class: group ? 'group-card' : '', draggable: !ro && 'true',
+      ondragstart: e => { e.stopPropagation(); dragged = [p, list]; e.dataTransfer.setData('text/plain', p.name); },
+      ondragend: () => { dragged = null; },
+      ondragover: e => { if (dragged) { e.preventDefault(); e.stopPropagation(); } },
+      ondrop: e => { e.preventDefault(); e.stopPropagation(); if (dragged && dragged[0] !== p) move(...dragged, list, i); dragged = null; } },
+      h('div', { class: 'card-row' }, pageIcon(p.icon),
+        h('button', { type: 'button', class: 'grow', onclick: act(edit) }, h('strong', {}, p.name),
+          h('small', {}, group ? children.length + ' items' : (p.hidden ? 'Hidden from navigation · ' : '') + (TYPES[kindOf(p)] || 'Page') + ' · ' + (t.find(x => x.uuid === p.target)?.name || 'a missing object'))),
+        !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Actions for ' + p.name, onclick: e => popMenu(e.currentTarget, actions()) }, icon('dots'))),
+      group && h('ul', { class: 'cards' }, children.map((c, n) => pageCard(c, children, n)),
+        !ro && h('li', { class: 'add' },
+          btn('Add page to ' + p.name, () => pageBox(null, children), 'small', { disabled: children.length >= 10 }),
+          btn('Add group to ' + p.name, () => groupBox(null, children), 'small', { disabled: children.length >= 10 }))));
+  };
   const address = n => { let u = n.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'page', i = 2; while (flat().some(p => p.url === u)) u = u.replace(/-\d+$/, '') + '-' + i++; return u; };
   const vis = x => labelled('Visibility', exprEditor(x.visible, { label: 'Visibility', readonly: ro, onchange: v => { x.visible = v; } }).el, 'Leave blank to show it to everyone with site access. False or an error hides it from the site and its links. It only tidies navigation: secure what the page shows on the object itself.');
   function pageBox(p, into = d.pages) {
@@ -292,11 +331,13 @@ async function site(st, body) {
     const x = p ? structuredClone(p) : { name: '', url: '', target: '', targetType: t.some(y => y.kind === 'interface') ? 'interface' : t[0].kind, visible: 'true()', width: 'WIDE', icon: '', isNew: true }, n = input(x.name, { readonly: ro }), u = input(x.url, { readonly: ro || !x.isNew }), box = h('div', {}); let own = !!p;
     n.oninput = () => { if (!own) u.value = address(n.value); }; u.oninput = () => { own = true; }; const ic = iconField(x.icon || 'f015', ro, c => { x.icon = c; });
     const target = () => { const k = names[x.targetType] || x.targetType, l = t.filter(y => y.kind === k); if (!l.some(y => y.uuid === x.target) && !(p && kindOf(p) === k && x.target === p.target)) x.target = l[0]?.uuid || ''; fill(box, l.length || x.target ? field('Content', select([...l.map(y => [y.uuid, y.name]), ...(l.some(y => y.uuid === x.target) ? [] : [[x.target, 'Missing object']])], x.target, { disabled: ro, onchange: e => { x.target = e.target.value; } })) : h('p', { class: 'notice' }, `There is no ${KIND[k].toLowerCase()} yet. Create one first.`)); }; target();
-    dialog(p ? 'Edit Page' : 'Add Page', [h('div', { class: 'two' }, field('Title', n), field('Web Address Identifier', u, x.isNew ? 'Can’t change once saved' : 'Fixed, so bookmarks keep working')), h('div', { class: 'two' }, field('Type', select(Object.entries(TYPES), names[x.targetType] || x.targetType, { disabled: ro, onchange: e => { x.targetType = e.target.value; if (!x.iconOwn && !p) { x.icon = { recordType: 'f0ce', processModel: 'f0e7', report: 'f080', interface: 'f015' }[x.targetType]; ic.set(x.icon); } target(); } })), box), h('div', { class: 'two' }, field('Width', select([['NARROW', 'Narrow'], ['MEDIUM', 'Medium'], ['WIDE', 'Wide'], ['FULL', 'Full'], ...(x.width && !['NARROW', 'MEDIUM', 'WIDE', 'FULL'].includes(x.width) ? [x.width] : [])], x.width || 'WIDE', { disabled: ro, onchange: e => { x.width = e.target.value; } })), field('Icon', ic.el)), vis(x)], ro ? [] : [['Cancel', () => {}], [p ? 'OK' : 'Add', () => { if (!n.value.trim()) throw new Error('Give it a title'); if (!x.target) throw new Error('Choose what it shows'); if (!/^[\w-]+$/.test(u.value)) throw new Error('Use letters, numbers and - in the address'); if (flat().some(y => y !== p && y.url === u.value)) throw new Error('Another page has that address'); Object.assign(x, { name: n.value, url: u.value, icon: ic.value }); p ? Object.assign(p, x) : into.push(x); touch(); }, 'primary']], 'mid'); n.focus();
+    dialog(p ? 'Edit Page' : 'Add Page', [h('div', { class: 'two' }, field('Title', n), field('Web Address Identifier', u, x.isNew ? 'Can’t change once saved' : 'Fixed, so bookmarks keep working')), h('div', { class: 'two' }, field('Type', select(Object.entries(TYPES), names[x.targetType] || x.targetType, { disabled: ro, onchange: e => { x.targetType = e.target.value; if (!x.iconOwn && !p) { x.icon = { recordType: 'f0ce', processModel: 'f0e7', report: 'f080', interface: 'f015' }[x.targetType]; ic.set(x.icon); } target(); } })), box), h('div', { class: 'two' }, field('Width', select([['NARROW', 'Narrow'], ['MEDIUM', 'Medium'], ['WIDE', 'Wide'], ['FULL', 'Full'], ...(x.width && !['NARROW', 'MEDIUM', 'WIDE', 'FULL'].includes(x.width) ? [x.width] : [])], x.width || 'WIDE', { disabled: ro, onchange: e => { x.width = e.target.value; } })), field('Icon', ic.el)),
+      h('label', { class: 'one f' }, h('input', { type: 'checkbox', disabled: ro, checked: x.hidden, onchange: e => { x.hidden = e.target.checked; } }), 'Hide from navigation'),
+      h('small', {}, 'The page still opens at its address when Visibility allows it.'), vis(x)], ro ? [] : [['Cancel', () => {}], [p ? 'OK' : 'Add', () => { if (!n.value.trim()) throw new Error('Give it a title'); if (!x.target) throw new Error('Choose what it shows'); if (!/^[\w-]+$/.test(u.value)) throw new Error('Use letters, numbers and - in the address'); if (flat().some(y => y !== p && y.url === u.value)) throw new Error('Another page has that address'); Object.assign(x, { name: n.value, url: u.value, icon: ic.value }); p ? Object.assign(p, x) : into.push(x); touch(); }, 'primary']], 'mid'); n.focus();
   }
-  function groupBox(p) {
-    if (!p && d.pages.length >= 10) throw new Error('There is room for ten'); const x = p ? { name: p.name, icon: p.icon, visible: p.visible } : { name: '', icon: 'f07b', visible: 'true()' }, n = input(x.name, { readonly: ro }), ic = iconField(x.icon, ro);
-    dialog(p ? 'Edit Page Group' : 'Add Page Group', [h('p', { class: 'muted' }, 'A heading in the navigation bar that opens a list of up to ten pages.'), h('div', { class: 'two' }, field('Title', n), field('Icon', ic.el)), vis(x)], ro ? [] : [['Cancel', () => {}], [p ? 'OK' : 'Add', () => { if (!n.value.trim()) throw new Error('Give it a title'); Object.assign(x, { name: n.value, icon: ic.value }); p ? Object.assign(p, x) : d.pages.push({ ...x, url: address(n.value), group: true, children: [], isNew: true }); touch(); }, 'primary']], 'mid'); n.focus();
+  function groupBox(p, into = d.pages) {
+    if (!p && into.length >= 10) throw new Error('There is room for ten'); const x = p ? { name: p.name, icon: p.icon, visible: p.visible } : { name: '', icon: 'f07b', visible: 'true()' }, n = input(x.name, { readonly: ro }), ic = iconField(x.icon, ro);
+    dialog(p ? 'Edit Page Group' : 'Add Page Group', [h('p', { class: 'muted' }, 'A heading in the navigation bar that opens a list of up to ten pages or groups.'), h('div', { class: 'two' }, field('Title', n), field('Icon', ic.el)), vis(x)], ro ? [] : [['Cancel', () => {}], [p ? 'OK' : 'Add', () => { if (!n.value.trim()) throw new Error('Give it a title'); Object.assign(x, { name: n.value, icon: ic.value }); p ? Object.assign(p, x) : into.push({ ...x, url: address(n.value), group: true, children: [], isNew: true }); touch(); }, 'primary']], 'mid'); n.focus();
   }
   // ---- Settings ----
   const configure = changes => {
@@ -355,13 +396,13 @@ async function site(st, body) {
     const at = left.scrollTop;
     fill(left, warnings, pane('Configurations', null, displayName(), field('Web Address Identifier', input(S.urlStub ?? d.urlStub, { readonly: ro, onchange: e => { if (!/^[\w-]+$/.test(e.target.value)) return toast('Use letters, numbers and -', true); setting('urlStub', e.target.value); } }), 'Follows /suite/sites/. Changing it breaks saved links'), h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: (S.tasksInSitesVisibility || 'HIDDEN') !== 'HIDDEN', disabled: ro, onchange: e => setting('tasksInSitesVisibility', e.target.checked ? 'EVERYONE' : 'HIDDEN') }), 'Show tasks in the site')),
       pane('Pages', null, h('ul', { class: 'cards' }, d.pages.map((p, i) => pageCard(p, d.pages, i))), !d.pages.length && h('p', { class: 'muted' }, 'Pages show an interface, a record list, an action or a report.'), !ro && h('div', { class: 'row' }, btn('Add Page', () => pageBox(null), 'small', { disabled: d.pages.length >= 10 }), btn('Add Page Group', () => groupBox(null), 'small', { disabled: d.pages.length >= 10 }))),
-      pane('Navigation Bar', null, choice('primaryNavLayoutType', 'Layout', [['TOPBAR', 'Header Bar'], ['SIDEBAR', 'Sidebar']], side() ? 'SIDEBAR' : 'TOPBAR'), !side() && choice('navigationBarStyle', 'Style', [['STYLE1', 'Helium'], ['STYLE2', 'Mercury'], ['STYLE3', 'Oxygen']], nav()), colour('headerBackgroundColor', 'Background Color', null, side() ? '#2A3445' : { STYLE2: '#0F203A', STYLE3: '#343A40' }[nav()] || '#46708C'), colour('selectedTabBackgroundColor', 'Selected Color', 'The page that is open', '#1D659C'), picture('logo', 'Logo'), picture('favicon', 'Browser Icon'), bool('showName', 'Show the display name', null, true),
+      pane('Navigation Bar', null, choice('primaryNavLayoutType', 'Layout', [['TOPBAR', 'Header Bar'], ['SIDEBAR', 'Sidebar']], side() ? 'SIDEBAR' : 'TOPBAR'), !side() && choice('navigationBarStyle', 'Style', [['STYLE1', 'Helium'], ['STYLE2', 'Mercury'], ['STYLE3', 'Oxygen']], nav()), colour('headerBackgroundColor', 'Background Color', null, side() ? '#2A3445' : { STYLE2: '#0F203A', STYLE3: '#343A40' }[nav()] || '#46708C'), colour('selectedTabBackgroundColor', 'Selected Color', 'The page that is open', '#1D659C'), picture('logo', 'Logo'), picture('favicon', 'Browser Icon (favicon)'), bool('showName', 'Show the display name', null, true),
         choice('pageLabelCase', 'Page titles', [['SENTENCE_CASE', 'As written'], ['UPPERCASE', 'Uppercase']], S.pageLabelCase || 'SENTENCE_CASE'),
         bool('showProfile', 'Show profile in account menu', null, true), bool('showSettings', 'Show account settings', 'Language and password', true),
         h('label', { class: 'one f' }, h('input', { type: 'checkbox', disabled: ro, checked: S.tempoLinkVisibility === 'EVERYONE', onchange: e => setting('tempoLinkVisibility', e.target.checked ? 'EVERYONE' : 'HIDDEN') }), 'Link to Home in account menu')),
       pane('Branding', null, schemePicker(), colour('accentColor', 'Accent Color', 'Buttons, links and selections', '#1D659C'), colour('loadingBarColor', 'Loading Bar Color', null, '#1D659C'), colour('pageBackgroundColor', 'Page Background Color', null, '#FFFFFF'), shapes('buttonShape', 'Button Shape'), shapes('inputShape', 'Input Shape'), shapes('dialogShape', 'Dialog Shape'), choice('buttonLabelCase', 'Button Labels', [['SENTENCE_CASE', 'As written'], ['UPPERCASE', 'Uppercase']], S.buttonLabelCase || 'SENTENCE_CASE')));
     const style = { accentColor: hexOf('accentColor'), headerBackgroundColor: hexOf('headerBackgroundColor'), selectedColor: hexOf('selectedTabBackgroundColor'), layout: S.primaryNavLayoutType, nav: nav(), buttonShape: S.buttonShape, inputShape: S.inputShape, dialogShape: S.dialogShape, buttonCase: S.buttonLabelCase, pageCase: S.pageLabelCase, pageBackground: hexOf('pageBackgroundColor') }, b = brand(style);
-    fill(right, h('h2', {}, 'Branding Preview'), h('div', { class: 'brand-box ' + b.cls, inert: true, style: b.vars }, siteFrame({ name: S.isStaticDisplayName === 'false' ? o.name : S.displayName || d.displayName, showName: S.showName !== 'false', logo: pics.logo, pages: d.pages.map(p => ({ ...p, children: isGroup(p) ? p.children || [] : null })), style, tasks: (S.tasksInSitesVisibility || 'HIDDEN') === 'HIDDEN' ? null : 2 }, { page: flat().find(p => !isGroup(p))?.url, href: () => '#', me: h('span', { class: 'avatar' }, 'JD') }, h('div', { class: 'sample canvas' }, h('h2', {}, flat().find(p => !isGroup(p))?.name || 'Page'), field('Text', input('Value')), h('div', { class: 'two' }, field('Choice', select(['Option 1', 'Option 2'], 'Option 1')), field('Date', h('input', { type: 'date' }))), h('p', {}, 'Text with ', h('a', { href: '#' }, 'a link'), '.'), h('div', { class: 'row' }, h('span', { class: 'grow' }), btn('Cancel', () => {}), btn('Submit', () => {}, 'primary'))))));
+    fill(right, h('h2', {}, 'Branding Preview'), h('div', { class: 'brand-box ' + b.cls, inert: true, style: b.vars }, siteFrame({ name: S.isStaticDisplayName === 'false' ? o.name : S.displayName || d.displayName, showName: S.showName !== 'false', logo: pics.logo, pages: preview(d.pages), style, tasks: (S.tasksInSitesVisibility || 'HIDDEN') === 'HIDDEN' ? null : 2 }, { page: flat().find(p => !isGroup(p) && !p.hidden)?.url, href: () => '#', me: h('span', { class: 'avatar' }, 'JD') }, h('div', { class: 'sample canvas' }, h('h2', {}, flat().find(p => !isGroup(p) && !p.hidden)?.name || 'Page'), field('Text', input('Value')), h('div', { class: 'two' }, field('Choice', select(['Option 1', 'Option 2'], 'Option 1')), field('Date', h('input', { type: 'date' }))), h('p', {}, 'Text with ', h('a', { href: '#' }, 'a link'), '.'), h('div', { class: 'row' }, h('span', { class: 'grow' }), btn('Cancel', () => {}), btn('Submit', () => {}, 'primary'))))));
     left.scrollTop = at;
   };
   st.saved = act(async () => {
@@ -445,10 +486,10 @@ function feed(st, body) {
 
 async function portalEditor(st, body) {
   const { o } = st, ro = !st.can, admin = session.user?.role === 'admin', faces = (await objects()).filter(x => x.kind === 'interface').sort((a, b) => a.name.localeCompare(b.name));
-  let p = { accentColor: o.data.accentColor, headerBackgroundColor: o.data.headerBackgroundColor, backgroundColor: o.data.backgroundColor, logoUrl: o.data.logoUrl,
+  let p = { uploads: !!o.data.uploads, captchaSite: o.data.captchaSite || "", accentColor: o.data.accentColor, headerBackgroundColor: o.data.headerBackgroundColor, backgroundColor: o.data.backgroundColor, logoUrl: o.data.logoUrl,
     urlStub: o.data.urlStub || '', serviceAccount: o.data.serviceAccount || '', published: !!o.data.published, pages: structuredClone(o.data.pages || []) };
-  const box = h('div', {}), put = () => { st.extra = { portal: p }; st.touch(); record(); };
-  const record = track(st, () => p, v => { p = v; st.extra = { portal: p }; draw(); });
+  const box = h('div', {}), put = () => { st.extra.portal = p; st.touch(); record(); };
+  const record = track(st, () => p, v => { p = v; st.extra.portal = p; draw(); });
   st.reload = true;
   const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   const face = (pg, i) => { const t = select([['', 'Choose an interface…'], ...faces.map(x => [x.uuid, x.name])], pg.target || '', { 'aria-label': `Interface of page ${i + 1}`, disabled: ro }); t.onchange = () => { pg.target = t.value; pg.parameters = []; put(); draw(); }; return t; };
@@ -484,7 +525,7 @@ async function portalEditor(st, body) {
   const appearance = (k, label) => field(label, input(p[k], { readonly: ro, placeholder: k === 'logoUrl' ? 'https://…' : '#46708C',
     oninput: e => { p[k] = e.target.value.trim(); put(); } }));
   const draw = () => fill(box,
-    sec('Pages', 'The first page opens at the portal address. Use Settings to choose URL parameters. Use public web images. File uploads, user pickers and links requiring sign-in are unavailable.',
+    sec('Pages', 'The first page opens at the portal address. Use Settings to choose URL parameters. Use public web images. User pickers and links requiring sign-in are unavailable.',
       p.pages.length ? h('table', { class: 'grid dt-fields portal-pages' }, h('thead', {}, h('tr', {}, ['Name', 'Address', 'Interface', ''].map(x => h('th', {}, x)))), h('tbody', {}, p.pages.map((pg, i) => h('tr', {},
         h('td', {}, input(pg.name, { 'aria-label': `Name of page ${i + 1}`, readonly: ro, oninput: e => { const was = slug(pg.name); pg.name = e.target.value; if (!pg.url || pg.url === was) { pg.url = slug(pg.name); e.target.closest('tr').querySelector('.pg-url').value = pg.url; } put(); } })),
         h('td', {}, input(pg.url, { class: 'pg-url', 'aria-label': `Address of page ${i + 1}`, readonly: ro, spellcheck: false, oninput: e => { pg.url = e.target.value.trim(); put(); } })),
@@ -494,6 +535,11 @@ async function portalEditor(st, body) {
     sec('Branding', 'Leave blank to use the defaults. Use a public HTTPS image for the logo.',
       h('div', { class: 'two' }, appearance('logoUrl', 'Logo address'), appearance('accentColor', 'Accent colour'),
         appearance('headerBackgroundColor', 'Header colour'), appearance('backgroundColor', 'Background colour'))),
+    sec('Visitor forms', 'Administrators can allow PDF, JPEG and PNG uploads (5 MiB each, five per form). Only processes started from the form can read them.',
+      h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: p.uploads, disabled: ro || !admin, onchange: e => { p.uploads = e.target.checked; put(); } }), 'Allow visitor uploads'),
+      field('hCaptcha site key', input(p.captchaSite, { readonly: ro || !admin, oninput: e => { p.captchaSite = e.target.value.trim(); put(); } }), 'Leave blank to turn off the challenge before opening each page.'),
+      admin && field('hCaptcha secret', h('input', { type: 'password', autocomplete: 'new-password', readonly: ro, value: st.extra.captchaSecret,
+        placeholder: o.environment?.captchaSecret?.set ? 'Set. Type to replace it' : '', oninput: e => { st.extra.captchaSecret = e.target.value; put(); } }), 'Encrypted in this environment. Excluded from packages.')),
     sec('Who visitors act as', admin ? 'Visitors do exactly what this account can: see what it sees, save what it saves. Use a basic user made for this portal, with only the rights it needs.' : 'Only an administrator chooses the service account, because visitors act as it.',
       field('Service account', input(p.serviceAccount, { readonly: ro || !admin, placeholder: 'A username', spellcheck: false, oninput: e => { p.serviceAccount = e.target.value.trim(); put(); } }))),
     sec('Publishing', null,

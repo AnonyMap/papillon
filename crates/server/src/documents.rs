@@ -51,13 +51,13 @@ fn replace(cfg: &Config, c: &mut Conn, id: &str, name: &str, ext: &str, bytes: &
 pub fn matches(c: &mut Conn, id: &str, ext: &str, bytes: &[u8]) -> Result<bool> {
     use sha2::{Digest, Sha256};
     let key = format!("documents/{:x}", Sha256::digest(bytes));
-    Ok(c.query_opt("select 1 from pp_document where id=$1 and ext=$2 and (object_key=$3 or (object_key is null and bytes=$4))",
+    Ok(c.query_opt("select 1 from pp_document where id=$1 and portal_screen is null and ext=$2 and (object_key=$3 or (object_key is null and bytes=$4))",
         &[&id, &ext, &key, &bytes])?.is_some())
 }
 
 pub fn import(cfg: &Config, c: &mut Conn, o: &papillon_package::Object, ext: &str, bytes: &[u8], user: &str) -> Result<()> {
     if insert(cfg, c, &o.uuid, &o.name, ext, o.parent.as_deref(), bytes, user)? == 0 {
-        c.query_one("select 1 from pp_document where id=$1 for update", &[&o.uuid])?;
+        c.query_one("select 1 from pp_document where id=$1 and portal_screen is null for update", &[&o.uuid])?;
         if !matches(c, &o.uuid, ext, bytes)? { replace(cfg, c, &o.uuid, &o.name, ext, bytes, user)?; }
         c.execute("update pp_document set name=$2,folder=$3 where id=$1", &[&o.uuid, &o.name, &o.parent])?;
     }
@@ -67,7 +67,7 @@ pub fn import(cfg: &Config, c: &mut Conn, o: &papillon_package::Object, ext: &st
 pub fn versions(h: &PHost, id: &str, r: &Req, number: Option<&str>) -> Result<Resp> {
     let write = r.method == "POST";
     let mut c = h.c.borrow_mut();
-    let sql = format!("select name,ext,version,created_by from pp_document where id=$1 {}", if write { "for update" } else { "" });
+    let sql = format!("select name,ext,version,created_by from pp_document where id=$1 and portal_screen is null {}", if write { "for update" } else { "" });
     let Some(doc) = c.query_opt(&sql, &[&id])? else { return deny(404, "Document not found") };
     // A reference in a task or record grants only the current file.
     if let Some(o) = h.reg.get(id) {

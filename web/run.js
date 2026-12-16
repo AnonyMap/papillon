@@ -29,8 +29,8 @@ async function home() {
 /** A public portal page. No one signs in: it runs as the portal's service account. */
 export async function portal() {
   const [, , , stub, page, ...rest] = location.pathname.split('/');
-  const call = async (method, path, body) => {
-    const r = await fetch(`/suite/portal-api/${enc(stub)}${path}`, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body && JSON.stringify(body) });
+  const call = async (method, path, body, screen) => {
+    const r = await fetch(`/suite/portal-api/${enc(stub)}${path}`, { method, headers: screen ? { 'x-portal-screen': screen } : body ? { 'content-type': 'application/json' } : {}, body: screen ? body : body && JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw Object.assign(new Error(j.error || 'This page isn’t available'), { code: r.status });
     return j;
@@ -64,10 +64,22 @@ export async function portal() {
     h('main', { class: 'portal' + (me.fullWidth ? ' full' : '') }, box)), me.name);
   document.title = me.name + ' · ' + info.name;
   try {
-    const o = await call('POST', '/screen' + query(me, new URLSearchParams(location.search)), { page: me.url });
+    let captcha;
+    if (info.captchaSite) {
+      const widget = h('div', {});
+      fill(box, widget);
+      captcha = await new Promise((resolve, reject) => {
+        window.portalChallenge = () => window.hcaptcha.render(widget, { sitekey: info.captchaSite, callback: resolve });
+        const script = h('script', { src: 'https://js.hcaptcha.com/1/api.js?render=explicit&onload=portalChallenge',
+          onerror: () => reject(new Error('Could not load hCaptcha. Reload to try again.')) });
+        document.head.append(script);
+      });
+    }
+    const o = await call('POST', '/screen' + query(me, new URLSearchParams(location.search)), { page: me.url, captcha });
+    const upload = info.uploads && (files => call('POST', '/upload', files, o.screen));
     session.portalZone = o.zone;
     live?.stop();
-    live = runScreen(box, o, { event: b => call('POST', '/event', b), go: { portalPage }, done: () => toast('Done') });
+    live = runScreen(box, o, { event: b => call('POST', '/event', b), go: { portalPage, upload }, done: () => toast('Done') });
   } catch (e) { oops(e.message); }
 }
 async function news(record = null, panel = null) {
@@ -163,13 +175,31 @@ export function siteFrame(s, o, body) {
   const { hex, dark } = brand(), st = s.style, side = st.layout === 'SIDEBAR', look = side ? 'side' : { STYLE2: 'mercury', STYLE3: 'oxygen' }[st.nav] || 'helium', bg = hex(st.headerBackgroundColor) || { side: '#2a3445', mercury: '#0f203a', oxygen: '#343a40', helium: '#46708c' }[look], on = hex(st.selectedColor) || (look === 'helium' ? '#ffffff' : '#1d659c'), own = s.logo && !/^SYSTEM_/.test(s.logo);
   const title = p => st.pageCase === 'UPPERCASE' ? p.name.toUpperCase() : p.name;
   const item = p => { const here = p.url === o.page, a = o.href ? h('a', { href: o.href(p.url), title: p.name }) : link(`${o.base}/page/${enc(p.url)}`); fill2(a, p.icon && pageIcon(p.icon), h('span', {}, title(p))); if (here) a.setAttribute('aria-current', 'page'); return a; };
-  const group = p => { const here = p.children.some(c => c.url === o.page), b = h('button', { type: 'button', 'aria-haspopup': side ? null : 'menu', 'aria-expanded': side ? String(here) : null, class: here ? 'here' : '', onclick: () => { if (!side) return popMenu(b, p.children.map(c => [null, title(c), () => go(`${o.base}/page/${enc(c.url)}`)])); const v = sub.hidden; sub.hidden = !v; b.setAttribute('aria-expanded', String(v)); } }, p.icon && pageIcon(p.icon), h('span', {}, title(p)), icon('chevron-down')), sub = side && h('div', { class: 'sub-pages', hidden: !here }, p.children.map(item)); return [b, sub]; };
+  const contains = p => p.children ? p.children.some(contains) : p.url === o.page;
+  const group = p => {
+    const here = contains(p);
+    // Keep the menu at the header button so deep groups fit on narrow screens.
+    const menu = (current, parents) => popMenu(b, [
+      ...(parents.length ? [['arrow-left', 'Back to ' + title(parents.at(-1)), () => menu(parents.at(-1), parents.slice(0, -1))], null] : []),
+      ...current.children.map(c => c.children ? ['folder', title(c), () => menu(c, [...parents, current])]
+        : [contains(c) ? 'check' : null, title(c), () => go(o.base + '/page/' + enc(c.url))])
+    ]);
+    const b = h('button', { type: 'button', 'aria-haspopup': side ? null : 'menu', 'aria-expanded': side ? String(here) : null,
+      class: here ? 'here' : '', onclick: () => {
+        if (!side) return menu(p, []);
+        sub.hidden = !sub.hidden;
+        b.setAttribute('aria-expanded', String(!sub.hidden));
+      } }, p.icon && pageIcon(p.icon), h('span', {}, title(p)), icon('chevron-down'));
+    const sub = side && h('div', { class: 'sub-pages', hidden: !here }, p.children.map(child => child.children ? group(child) : item(child)));
+    return [b, sub];
+  };
   const logo = h('img', { src: own ? '/suite/api/documents/' + enc(s.logo) : '/suite/static/logo.svg', alt: s.showName ? '' : s.name }), home = o.href ? h('a', { href: '#', class: 'site-logo' }) : link(o.base, ''); home.className = 'site-logo'; fill2(home, logo, s.showName && h('strong', {}, s.name));
   return h('div', { class: `site s-${look}${dark(bg) ? '' : ' light'}`, style: { backgroundColor: hex(st.pageBackground), '--loading': hex(st.loadingColor), '--bar': bg, '--bar-ink': dark(bg) ? '#fff' : '#1c1a27', '--sel': on, '--sel-ink': dark(on) ? '#fff' : '#1c1a27' } }, h('header', { class: 'site-bar' }, home, h('nav', { 'aria-label': 'Pages' }, s.pages.map(p => p.children ? group(p) : item(p))), h('div', { class: 'site-end' }, s.tasks != null && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Tasks: ${s.tasks}`, title: 'Tasks', onclick: o.tasks }, icon('check'), s.tasks > 0 && h('span', { class: 'badge' }, s.tasks)), o.me)), h('div', { class: 'site-body' }, body));
 }
 const fill2 = (e, ...k) => e.replaceChildren(...k.flat().filter(Boolean));
 async function site([stub, ...r]) {
-  const s = await api('GET', 'site/' + enc(stub)), base = '/suite/sites/' + enc(stub), flat = s.pages.flatMap(p => p.children || [p]), me = flat.find(p => p.url === r[1]);
+  const s = await api('GET', 'site/' + enc(stub)), base = '/suite/sites/' + enc(stub), leaves = pages => pages.flatMap(p => p.children ? leaves(p.children) : [p]);
+  const flat = leaves(s.pages), all = flat.concat(s.unlisted || []), me = all.find(p => p.url === r[1]);
   if (r[0] !== 'page' && flat[0]) return go(`${base}/page/${enc(flat[0].url)}`, true);
   const page = r[0] === 'page' ? r[1] : null; let body, title = s.name;
   const at = `${base}/page/${enc(page ?? '')}`;
@@ -182,7 +212,7 @@ async function site([stub, ...r]) {
     const bar = o.record && actionBar(o.record.actions, { recordType: o.record.type }, () => go(at, true));
     const download = o.record && h('a', { class: 'btn', download: '', href: '/suite/api/records/' + enc(o.record.type) + '/export?screen=' + enc(o.screen) }, icon('download'), 'Export CSV');
     body = [o.record && h('div', { class: 'head' }, h('h1', {}, o.title), bar, download), box];
-    live = runScreen(box, o, { go: nav(at, { page: n => { const p = flat.find(x => x.name === n); if (p) go(`${base}/page/${enc(p.url)}`); } }), done: () => { toast('Sent'); go(`${base}/page/${enc(flat.find(p => p.url !== page)?.url ?? page)}`); } });
+    live = runScreen(box, o, { go: nav(at, { page: n => { const p = all.find(x => x.name === n || x.url === n); if (p) go(`${base}/page/${enc(p.url)}`); } }), done: () => { toast('Sent'); go(`${base}/page/${enc(flat.find(p => p.url !== page)?.url ?? page)}`); } });
   }
   const b = brand(s.style), tasks = async () => { const d = await api('GET', 'home'); dialog('Tasks', taskList(d.tasks), [], 'mid'); };
   mount(h('div', { class: 'site-root ' + b.cls, style: b.vars }, siteFrame(s, { page, base, me: account(s.style), tasks: () => tasks().catch(e => toast(e.message, true)) }, h('main', {}, h('div', { class: 'page-' + (me?.width || 'wide').toLowerCase() }, body)))), title === s.name ? title : title + ' · ' + s.name);

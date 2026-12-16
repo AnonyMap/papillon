@@ -115,7 +115,9 @@ A published portal is open to anyone who has its address, at `/suite/portal/<add
 - Give each portal an account of its own, with only the rights its pages need.
 - Public logo requests have a separate allowance of `branding.logo-requests-per-minute` per address per node (120 by default). GET and HEAD share it across all hashes, including misses. A 429 response asks clients to retry after 60 seconds.
 - Each address may make `portal.requests-per-minute` requests a minute on each node (120 by default). Behind a proxy, set `server.trusted-proxy=true` so Papillon sees visitors' addresses, not the proxy's.
-- Visitors can't upload files, pick users, or follow links into Papillon.
+- Visitors cannot pick users or follow links into Papillon.
+- In Visitor forms an administrator can enable uploads. Use a file upload field and pass its Document value to a process. A screen accepts five files total, each up to 5 MiB, subject to the environment upload limit. Papillon checks the extension and header for PDF, JPEG or PNG. Treat the contents as untrusted. Only processes started on that screen and their subprocesses can read the bytes, for example in a multipart integration. Cleanup removes the document rows once the screen and those processes are gone.
+- To require hCaptcha before opening each page, register the portal hostname and enter the site key and secret. The server checks the response with hCaptcha before creating the screen. Allow outbound HTTPS to api.hcaptcha.com. The encrypted secret stays in this environment. Enter it again after importing elsewhere. Clear the site key to disable the challenge. Protected forms require a server and network access.
 
 ### Build a public website
 
@@ -251,7 +253,7 @@ Each object imports or fails on its own. Unchanged objects are skipped. Group me
 
 ## Business calendar
 
-Use Admin console > Business calendar to choose working weekdays, one opening and closing time in GMT, and holidays by date. The initial schedule is Monday through Friday from 09:00 to 17:00. Save applies to new requests on every node. The calendar lives in the database and stays local to the environment.
+Use Admin console > Business calendar to edit Default or create a named calendar. Choose a time zone, working weekdays, one opening and closing time, and holidays by date for each calendar. Default starts with Monday through Friday from 09:00 to 17:00 GMT. Save applies to new requests on every node. The calendar lives in the database and stays local to the environment.
 
 ## Start a process from incoming mail
 
@@ -302,7 +304,7 @@ Each server keeps the current hour and five previous hours in memory. The chart 
 
 Set the environment default in Admin console → Users → Default time zone. Choose a zone when creating or changing a user, or use Time zone in your account menu. Environment default follows subsequent changes. The initial default is GMT. Reload open pages after an administrator changes your zone.
 
-Date and time fields show and accept local wall time. A skipped hour is rejected and a repeated hour uses its first occurrence. Instants remain UTC, including JSON and database values. Dates alone and times alone do not shift. Portal pages use the service account. The business calendar still runs in GMT.
+Date and time fields show and accept local wall time. A skipped hour is rejected and a repeated hour uses its first occurrence. Instants remain UTC, including JSON and database values. Dates alone and times alone do not shift. Portal pages use the service account. Business calendars use their own time zones.
 
 ### Database scripts in deployments
 

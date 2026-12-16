@@ -20,7 +20,7 @@ pub fn start(h: &PHost, o: &Obj, given: &Fields, parent: Option<(i64, i64)>) -> 
     if depth > 50 { bail!("Subprocesses are nested more than 50 deep. {} may be starting itself", o.name) }
     let mut pvs = Engine::initial_pvs(&m, given);
     let initiator = h.user.username.clone();
-    let id: i64 = h.c.borrow_mut().query_one("insert into pp_process(model,model_version,name,status,pvs,state,initiator,parent,parent_token) values ($1,$2,$3,'active','{}','{}',$4,$5,$6) returning id", &[&o.uuid, &o.version, &o.name, &initiator, &parent.map(|p| p.0), &parent.map(|p| p.1)])?.get(0);
+    let id: i64 = h.c.borrow_mut().query_one("insert into pp_process(model,model_version,name,status,pvs,state,initiator,parent,parent_token,portal_screen) values ($1,$2,$3,'active','{}','{}',$4,$5,$6,case when $7::bigint=0 then $8::text else (select portal_screen from pp_process where id=$7) end) returning id", &[&o.uuid, &o.version, &o.name, &initiator, &parent.map(|p| p.0), &parent.map(|p| p.1), &h.pid.get(), &*h.portal_screen.borrow()])?.get(0);
     let outer = h.pid.replace(id);
     let e = Engine { model: &m, host: h, pid: id, initiator, started: chrono::Utc::now().naive_utc() };
     let name = if m.process_name.is_empty() { o.name.clone() } else if m.process_name.trim_start().starts_with('=') { Ctx::new(h).run(&m.process_name, &e.env(&pvs, None)).map(|v| v.to_text()).unwrap_or_else(|_| o.name.clone()) } else { m.process_name.clone() };
@@ -307,6 +307,7 @@ pub fn cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
             and ended_at < now() - make_interval(days => $1)
             order by ended_at limit 1000 for update skip locked)", &[&processes])? == 1000 && start.elapsed().as_secs() < 60 {}
     }
+    c.execute("delete from pp_document d where d.portal_screen is not null and not exists(select 1 from pp_ui where id=d.portal_screen) and not exists(select 1 from pp_process where portal_screen=d.portal_screen)", &[])?;
     let versions = cfg.int("cleanup.version-days") as i32;
     if versions > 0 {
         // resume() and task() must still be able to load the exact model they started with.

@@ -104,7 +104,7 @@ We couldn't confirm these. If one is wrong, please open an issue with an example
 
 ### Business calendar
 
-Papillon supports one calendar, called `Default`. Omit the last name argument or pass that name. These conventions have not been checked against a running Appian environment.
+Omit the last argument for Default, or pass a calendar name, for example <code>caladdhours(now(), 2, "Paris")</code>. Names are case-insensitive. Unknown names raise an error. Dates keep their calendar date. Date and Time inputs use the calendar’s wall clock, including for counting hours. Results return to UTC. A repeated local time uses its first occurrence and a skipped result time raises an error. These conventions have not been checked against a running Appian environment.
 
 - `calisworkday` checks weekdays and holidays. `calisworktime` includes opening time and excludes closing time.
 - `calworkdays` counts both dates. `calworkhours` adds up working time before truncating to whole hours. Reversing either range negates the result.
@@ -148,6 +148,19 @@ Set `showTotalCounts` to true to count indirect reports as well.
 Hierarchy browsers evaluate node configurations and child values with
 `fv!nodeValue`. Bind `pathValue` and `pathSaveInto` to the same variable to
 navigate. The columns browser also supports single selection.
+
+### Site navigation
+
+Use Add Page Group to organise pages. Each group can contain ten pages or groups.
+Moving a page keeps its address. Header menus open one level at a time. The
+sidebar expands the path to the current page. Set Display Name under
+Configurations and Browser Icon under Navigation Bar. Choose an image
+document the site's viewers can read.
+
+Select Hide from navigation on a page to leave it out of menus and the
+default landing page selection. Its address still works and the site API
+includes it under `unlisted`. This is a Papillon XML extension
+(`papillonHideFromNav`). Use Visibility and object permissions to limit access.
 
 ### Site visibility
 

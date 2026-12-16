@@ -204,6 +204,8 @@ export async function modeler(st, body) {
     if (document.querySelector('dialog[open]')) return; const w = structuredClone(n), k = n.kind, pages = [], service = !ROUND.has(k) && !GATE.has(k) && ![TASK, SCRIPT, SUB].includes(k), acv = () => [...w.params.filter(p => p.custom).map(p => ['ac!' + p.name, typeName(p.type)]), ...vars()], others = w.to.map(c => [String(c.to), node(c.to)?.name || '?']);
     const joinable = k === 'core.3' || (!['core.0', 'core.2', 'core.5'].includes(k) && m.nodes.filter(a => a.to.some(c => c.to === n.id)).length > 1);
     pages.push(['General', b => fill(b, field('Name', input(w.name, { readonly: ro, oninput: e => { w.name = e.target.value; } })), h('p', { class: 'muted' }, ABOUT[k] || label(k)),
+      field('Run as', select([['default', 'Default (person advancing the process)'], ['designer', 'Whoever designed this process model']], w.runAsDesigner ? 'designer' : 'default',
+        { disabled: ro, onchange: e => { w.runAsDesigner = e.target.value === 'designer'; } }), 'Designer uses the permissions of the person who saved this version. Task assignments stay the same.'),
       joinable && field('Incoming flows', select([['each', 'Run for each arrival'], ['first', 'Run on the first arrival'], ['all', 'Wait for all paths']], w.join || 'each',
         { disabled: ro, onchange: e => { w.join = e.target.value; } }), 'First runs once per round. All waits for one arrival from every incoming step.'),
       k === 'core.1' && h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: w.terminate, disabled: ro, onchange: e => { w.terminate = e.target.checked; } }), 'Ending here also stops every other path'))]);

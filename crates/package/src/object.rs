@@ -176,7 +176,7 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
         }
         "siteHaul" => {
             let Some(n) = root.child("site") else { bail!("{path} is empty") };
-            fn page(p: Node) -> J { json!({ "uuid": p.attr("uuid"), "name": first(&[p.txt("staticName"), p.txt("nameExpr")]), "url": p.txt("urlStub"), "target": p.child("uiObject").and_then(|u| u.attr("uuid")), "targetType": p.child("uiObject").and_then(|u| u.attr("type")).map(|t| t.split(':').next_back().unwrap_or("").to_string()), "icon": p.txt("iconId"), "visible": p.txt("visibilityExpr"), "width": p.txt("pageWidth"), "group": p.child("uiObject").is_none(), "children": p.kids("page").into_iter().map(page).collect::<Vec<_>>() }) }
+            fn page(p: Node) -> J { json!({ "uuid": p.attr("uuid"), "name": first(&[p.txt("staticName"), p.txt("nameExpr")]), "url": p.txt("urlStub"), "target": p.child("uiObject").and_then(|u| u.attr("uuid")), "targetType": p.child("uiObject").and_then(|u| u.attr("type")).map(|t| t.split(':').next_back().unwrap_or("").to_string()), "icon": p.txt("iconId"), "visible": p.txt("visibilityExpr"), "width": p.txt("pageWidth"), "hidden": p.txt("papillonHideFromNav") == "true", "group": p.child("uiObject").is_none(), "children": p.kids("page").into_iter().map(page).collect::<Vec<_>>() }) }
             mk(n.attr("uuid").unwrap_or_default(), "site", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), json!({ "urlStub": n.txt("urlStub"), "displayName": first(&[n.txt("displayName"), n.attr("name").unwrap_or_default()]), "pages": n.kids("page").into_iter().map(page).collect::<Vec<_>>(), "accentColor": first(&[n.txt("accentColor"), n.txt("accentColorExpr")]), "headerBackgroundColor": n.txt("headerBackgroundColor"), "nav": n.txt("primaryNavLayoutType"), "logo": n.child("logoRef").and_then(|u| u.attr("uuid")), "favicon": n.child("faviconRef").and_then(|u| u.attr("uuid")), "settings": n.children().filter(|c| c.is_element() && c.tag_name().name() != "page" && !c.has_children() || c.first_child().is_some_and(|x| x.is_text()) && c.first_element_child().is_none()).map(|c| (c.tag_name().name().to_string(), json!(c.all_text()))).collect::<Map<_, _>>() }))
         }
         "webApiHaul" => {
@@ -214,7 +214,7 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
                 for k in ["hidden", "fullWidth"] { if x.txt(k) == "true" { page[k] = json!(true) } }
                 page
             }).collect()).unwrap_or_default();
-            let mut data = json!({ "urlStub": n.txt("urlStub"), "serviceAccount": n.txt("serviceAccount"), "published": n.txt("published") == "true", "pages": pages });
+            let mut data = json!({ "urlStub": n.txt("urlStub"), "serviceAccount": n.txt("serviceAccount"), "uploads": n.txt("uploads") == "true", "captchaSite": n.txt("captchaSite"), "published": n.txt("published") == "true", "pages": pages });
             for k in ["accentColor", "headerBackgroundColor", "backgroundColor", "logoUrl"] { data[k] = json!(n.txt(k)) }
             mk(n.attr("uuid").unwrap_or_default(), "portal", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), data)
         }

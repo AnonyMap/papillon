@@ -552,8 +552,8 @@ def main():
     c, r = send(adm, "logo.png", name="WS Logo", app=ws, parent=kit["WS Artifacts"]); check("a document is uploaded", c == 200, r); logo = r.get("uuid"); check("and opens", adm.raw("GET", "/suite/api/documents/" + logo)[1] == b"\x89PNG data"); check("but not for people without access", ana2("GET", "/suite/api/documents/" + logo)[0] in (403, 404))
     check("and not into a folder someone can't edit", send(dee, "x.png", name="X", app=mine, parent=kit["WS Artifacts"])[0] in (403, 404)); eq("nor with a strange extension", send(adm, "x.p g", name="X", app=ws, parent=kit["WS Artifacts"])[0], 400)
     pg = lambda u, **k: {"name": u.title(), "url": u, "target": form, "targetType": "interface", "visible": "true()", "icon": "f015", "width": "WIDE", **k}
-    c, r = adm("PUT", f"{S}objects/{wsite}", {"version": o["version"], "lists": {"pages": [pg("one"), {"name": "More", "url": "more", "group": True, "visible": "true()", "icon": "f07b", "children": [pg("two"), pg("three", visible="false()")]}], "logo": logo}, "change": {"fields": {"navigationBarStyle": "STYLE2", "primaryNavLayoutType": "SIDEBAR", "tasksInSitesVisibility": "EVERYONE"}}}); check("a site takes a page group, a logo and a style", c == 200, r)
-    c, r = adm("GET", "/suite/api/site/ws"); check("people get them, without hidden pages", c == 200 and [p["name"] for p in r["pages"]] == ["One", "More"] and [p["name"] for p in r["pages"][1]["children"]] == ["Two"] and r["logo"] == logo and r["style"]["layout"] == "SIDEBAR" and r["style"]["nav"] == "STYLE2" and isinstance(r["tasks"], int), r)
+    c, r = adm("PUT", f"{S}objects/{wsite}", {"version": o["version"], "lists": {"pages": [pg("one"), {"name": "More", "url": "more", "group": True, "visible": "true()", "icon": "f07b", "children": [pg("two"), pg("three", visible="false()")]}], "logo": logo, "favicon": logo}, "change": {"fields": {"navigationBarStyle": "STYLE2", "primaryNavLayoutType": "SIDEBAR", "tasksInSitesVisibility": "EVERYONE"}}}); check("a site takes a page group, a logo and a style", c == 200, r)
+    c, r = adm("GET", "/suite/api/site/ws"); check("people get them, without hidden pages", c == 200 and [p["name"] for p in r["pages"]] == ["One", "More"] and [p["name"] for p in r["pages"][1]["children"]] == ["Two"] and r["logo"] == logo and r["favicon"] == logo and r["style"]["layout"] == "SIDEBAR" and r["style"]["nav"] == "STYLE2" and isinstance(r["tasks"], int), r)
     c, r = adm("POST", S + "objects", {"kind": "interface", "name": "WS_Hello", "params": [{"name": "who", "type": "Text"}, {"name": "n", "type": "Integer"}, {"name": "on", "type": "Boolean"}, {"name": "day", "type": "Date"}],
         "expression": 'a!textField(label: "Got", readOnly: true, value: joinarray({ri!who, ri!n + 1, if(ri!on, "yes", "no"), text(ri!day, "yyyy-mm-dd")}, "|"))'}); hello = r["uuid"]
     c, r = adm("POST", S + "objects", {"kind": "site", "name": "WS Hello", "url": "ws-hello"}); hs = r["uuid"]; o2 = adm("GET", f"{S}objects/{hs}")[1]
@@ -652,6 +652,22 @@ def main():
     c, result = adm("POST", "/suite/api/screen", {"kind":"preview","expression":expr}, node=b)
     eq("Thursday to Tuesday skips Friday, the weekend and a holiday without changing workday", result.get("ui"),
         [False, False, {"$date":"2026-12-22"}, 2, {"$dt":"2026-12-22T11:00:00.000Z"}, 2, {"$date":"2026-12-18"}])
+    ny = cal+"?name=New%20York"
+    zone_cal = {**schedule, "days":[1,2,3,4,5], "zone":"America/New_York"}
+    eq("refuse unknown time zone", adm("POST", ny, {**zone_cal, "zone":"Nowhere"})[0], 400)
+    eq("add another calendar", adm("POST", ny, zone_cal)[0], 200)
+    eq("calendar names ignore case", adm("POST", ny.lower(), schedule)[0], 409)
+    eq("the second node sees both calendars", adm("GET", "/suite/api/admin/calendars", node=b)[1], ["Default","New York"])
+    # Friday 15:00 EST + two hours is Monday 11:00 EDT, or 15:00 UTC.
+    expr = """{calisworktime(datetime(2026,3,6,20),"NEW YORK"),calisworktime(datetime(2026,3,6,20)),
+        caladdhours(datetime(2026,3,6,20),2,"New York"),calworkhours(datetime(2026,3,6,20),datetime(2026,3,9,15),"New York"),
+        caladddays(date(2026,12,18),1,"New York"),calworkdays(date(2026,12,18),date(2026,12,22),"New York"),
+        calisworkday(datetime: datetime(2026,12,19,1),calendar_name: "New York")}"""
+    eq("calendar-local hours, holiday and date boundary", adm("POST", "/suite/api/screen", {"kind":"preview","expression":expr}, node=b)[1].get("ui"),
+       [True,False,{"$dt":"2026-03-09T15:00:00.000Z"},2,{"$date":"2026-12-22"},2,True])
+    eq("keep Default", adm("DELETE", cal)[0], 400)
+    eq("remove named calendar", adm("DELETE", ny)[0], 200)
+    eq("never fall back to Default for a missing name", adm("POST", "/suite/api/screen", {"kind":"preview","expression":expr})[0], 400)
     assert adm("PUT", cal, original_cal)[0] == 200
 
     section("Task email preferences")
@@ -1074,6 +1090,21 @@ def main():
 
     section("A designer's process can't borrow an administrator's rights")
     c, sand = dee("POST", "/suite/api/studio/apps", {"name": "Sandbox", "prefix": "SBX", "description": ""}); assert c == 200, sand
+    section("Step run as")
+    actor_id = dee("POST", S+"objects", {"kind":"processModel", "name":"SBX Actors", "app":sand["uuid"]})[1]["uuid"]
+    actor_path = S+"objects/"+actor_id
+    obj = dee("GET", actor_path)[1]
+    graph = obj["model"]
+    graph["pvs"] = [{"name":"actors", "type":"Text", "parameter":False, "required":False, "hidden":False, "value":None}]
+    graph["nodes"] = [step(0,"core.0","Start",[1]),
+        step(1,"internal.16","Designer",[2],runAsDesigner=True,outputs=[{"target":"actors", "expr":'loggedInUser() & "/" & pp!initiator'}]),
+        step(2,"internal.16","Default",[3],outputs=[{"target":"actors", "expr":'pv!actors & "/" & loggedInUser()'}]),
+        step(3,"core.1","End",[])]
+    assert dee("PUT", actor_path, {"version":obj["version"], "model":graph})[0] == 200
+    check("run as survives publication", adm("GET", actor_path)[1]["model"]["nodes"][1]["runAsDesigner"])
+    actor_pid = adm("POST", actor_path+"/start", {"inputs":{}})[1]["id"]
+    eq("designer affects one step and leaves the initiator alone", adm("GET", S+"process/"+str(actor_pid))[1]["variables"]["actors"], "dee/admin/admin")
+
     def dee_model(name, nodes):
         c, r = dee("POST", S + "objects", {"kind": "processModel", "name": name, "app": sand["uuid"]}); assert c == 200, r
         o = dee("GET", S + "objects/" + r["uuid"])[1]; m = o["model"]; m["pvs"] = []; m["nodes"] = nodes
@@ -1145,15 +1176,31 @@ def main():
     section("Portals")
     PA, anon = "/suite/portal-api/jobs", Client(a)
     c, r = dee("POST", S + "objects", {"kind": "interface", "name": "FLT_Welcome", "app": mine["uuid"]}); face = r["uuid"]; o = dee("GET", S + "objects/" + face)[1]
-    c, r = dee("PUT", S + "objects/" + face, {"version": o["version"], "change": {"expression": 'a!localVariables(local!n: 0, {a!richTextDisplayField(value: "Hello " & loggedInUser()), a!buttonWidget(label: "Count", saveInto: a!save(local!n, local!n + 1)), a!textField(label: "Total", value: local!n, readOnly: true)})'}}); assert c == 200, r
+    reader = adm("POST", S+"objects", {"kind":"processModel", "name":"FLT Read File", "app":mine["uuid"]})[1]["uuid"]
+    obj = adm("GET", S+"objects/"+reader)[1]
+    graph = obj["model"]
+    graph["pvs"] = [dict(name=k, type=t, parameter=True, required=False, hidden=False, value=None) for k,t in [("file","Document"),("size","Integer")]]
+    graph["nodes"] = [step(0,"core.0","Start",[1]), step(1,"internal.16","Read",[2],outputs=[dict(target="size",expr='document(pv!file,"size")')]), step(2,"core.1","End",[])]
+    assert adm("PUT", S+"objects/"+reader, {"version":obj["version"], "model":graph, "roles":{"INITIATOR":{"users":["zed"]}}})[0] == 200
+    welcome = f"""a!localVariables(local!n: 0, local!doc: null(), {{
+        a!fileUploadField(label: "CV", value: local!doc, saveInto: local!doc),
+        a!buttonWidget(label: "Send", saveInto: a!startProcess(processModel: "{reader}", processParameters: a!map(file: local!doc),
+          onSuccess: a!save(local!n, fv!processInfo.pv.size))),
+        a!richTextDisplayField(value: "Hello " & loggedInUser()),
+        a!buttonWidget(label: "Count", saveInto: a!save(local!n, local!n + 1)),
+        a!textField(label: "Total", value: local!n, readOnly: true)}})"""
+    c, r = dee("PUT", S + "objects/" + face, {"version": o["version"], "change": {"expression": welcome}}); assert c == 200, r
     c, r = dee("POST", S + "objects", {"kind": "portal", "name": "Jobs", "url": "jobs", "app": mine["uuid"]}); check("a designer makes a portal", c == 200, r); po = r.get("uuid")
+    # A designer can still edit a portal saved before the two opt-in settings existed.
+    assert sql(f"update pp_object set data=data-'uploads'-'captchaSite',rev=nextval('pp_rev') where uuid='{po}'")
     o = dee("GET", S + "objects/" + po)[1]
+    eq("a designer cannot enable uploads", dee("PUT", S+"objects/"+po, {"version":o["version"], "portal":{"uploads":True}})[0], 403)
     c, r = dee("PUT", S + "objects/" + po, {"version": o["version"], "portal": {"pages": [{"name": "Welcome", "url": "welcome", "target": face}]}}); check("and gives it a page", c == 200, r); o = dee("GET", S + "objects/" + po)[1]
     eq("but can't publish it", dee("PUT", S + "objects/" + po, {"version": o["version"], "portal": {"published": True}})[0], 403)
     eq("nor choose who visitors act as", dee("PUT", S + "objects/" + po, {"version": o["version"], "portal": {"serviceAccount": "zed"}})[0], 403)
     eq("an unpublished portal isn't there", anon("GET", PA)[0], 404)
     eq("a designer can't be its service account", adm("PUT", S + "objects/" + po, {"version": o["version"], "portal": {"serviceAccount": "dee", "published": True}})[0], 400)
-    c, r = adm("PUT", S + "objects/" + po, {"version": o["version"], "portal": {"serviceAccount": "zed", "published": True}}); check("an administrator publishes it with a basic user", c == 200, r)
+    c, r = adm("PUT", S + "objects/" + po, {"version": o["version"], "portal": {"serviceAccount": "zed", "published": True, "uploads": True}}); check("an administrator publishes it with a basic user", c == 200, r)
     eq("anyone opens it without signing in", anon("GET", PA)[1].get("pages"), [{"name": "Welcome", "url": "welcome"}])
     check("and the page is served", anon.raw("GET", "/suite/portal/jobs/welcome")[0] == 200)
     c, r = anon("POST", PA + "/screen", {"page": "welcome"}); check("its page runs as the service account", c == 200 and "Hello zed" in json.dumps(r["ui"]), r)
@@ -1161,6 +1208,27 @@ def main():
     check("and answers clicks", c == 200 and find(r2["ui"], labelled("Total"))["value"] == 1, r2)
     eq("a screen that isn't the portal's is refused", anon("POST", PA + "/event", {"screen": "not-a-screen", "revision": 0, "id": 1, "value": None})[0], 404)
     eq("an unknown page is refused", anon("POST", PA + "/screen", {"page": "admin"})[0], 400)
+    def visitor_upload(data):
+        return anon("POST", PA+"/upload", b'--up\r\nContent-Disposition: form-data; name="file"; filename="cv.pdf"\r\n\r\n'+data+b'\r\n--up--\r\n', content_type="multipart/form-data; boundary=up", x_portal_screen=r["screen"])
+    eq("reject a mismatched file", visitor_upload(b"hello")[0], 400)
+    c, files = visitor_upload(b"%PDF-1.7")
+    assert c == 200, files
+    doc = files[0]["id"]
+    def attach(screen, revision):
+        return anon("POST", PA+"/event", {"screen":screen["screen"], "revision":revision, "id":find(screen["ui"], labelled("CV"))["#id"], "value":[doc]})[0]
+    eq("another visitor cannot attach it", attach(anon("POST", PA+"/screen", {"page":"welcome"})[1], 0), 400)
+    eq("the visitor can attach it", attach(r, 1), 200)
+    c, sent = anon("POST", PA+"/event", {"screen":r["screen"], "revision":2, "id":find(r["ui"], labelled("Send"))["#id"], "value":None})
+    check("a process on this form reads the file size", c == 200 and find(sent["ui"], labelled("Total"))["value"] == 8, sent)
+    eq("no direct download", adm("GET", "/suite/api/documents/"+doc)[0], 403)
+    eq("no version download", adm("GET", "/suite/api/documents/"+doc+"/versions")[0], 404)
+    def protection(site):
+        version = adm("GET", S+"objects/"+po)[1]["version"]
+        return adm("PUT", S+"objects/"+po, {"version":version, "portal":{"captchaSite":site}, "captchaSecret":"test-secret" if site else ""})[0]
+    eq("require hCaptcha", protection("test-key"), 200)
+    eq("no challenge response", anon("POST", PA+"/screen", {"page":"welcome"})[0], 403)
+    check("secret stays private", "test-secret" not in str(anon("GET", PA)) + str(adm("GET", S+"objects/"+po)))
+    eq("remove hCaptcha", protection(""), 200)
     detail = adm("POST", S+"objects", {"kind":"interface", "name":"FLT_Jobs", "app":mine["uuid"]})[1]["uuid"]
     params = [{"name":n, "type":t} for n, t in [("topic","Text"), ("secret","Text"), ("id","Integer"), ("file","Document")]]
     expr = 'a!textField(label: "Job", value: ri!topic & ri!secret & (ri!id + 1), readOnly: true)'
@@ -1173,7 +1241,7 @@ def main():
     eq("typos are caught on save", publish(["missing"]), 400)
     eq("publish a second page", publish(["topic","id"]), 200)
     eq("portal page address", link_value('a!urlForPortal(portalPage: portal!Jobs.pages.job, urlParameters: a!map(topic: "A+B"), locale: "en")'), "/suite/portal/jobs/job?topic=A%2BB&locale=en")
-    eq("a previous page must reload after publication", anon("POST", PA+"/event", {"screen":r["screen"], "revision":1, "refresh":True})[0], 409)
+    eq("a previous page must reload after publication", anon("POST", PA+"/event", {"screen":r["screen"], "revision":3, "refresh":True})[0], 409)
     c, job = anon("POST", PA+"/screen?topic=R%26D+%2B+&id=41&secret=no", {"page":"job", "parameters":{"secret":"no"}}, node=b)
     eq("only selected URL inputs reach the interface", find(job["ui"], labelled("Job"))["value"], "R&D + 42")
     eq("fractional IDs are rejected", anon("POST", PA+"/screen?id=1.2", {"page":"job"})[0], 400)
