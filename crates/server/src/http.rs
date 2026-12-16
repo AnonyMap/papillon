@@ -383,7 +383,11 @@ fn metrics(app: &App) -> Result<Resp> {
     let s = app.pool.state();
     m("db_connections", "gauge", "Open database connections", format!("papillon_db_connections{{state=\"busy\"}} {}\npapillon_db_connections{{state=\"idle\"}} {}\n", s.connections - s.idle_connections, s.idle_connections));
     // A full pool is what the gauge above is for: report it rather than waiting for a connection
-    let Ok(mut c) = app.pool.get_timeout(std::time::Duration::from_millis(500)) else {
+    #[cfg(not(target_arch = "wasm32"))]
+    let c = app.pool.get_timeout(std::time::Duration::from_millis(500));
+    #[cfg(target_arch = "wasm32")]
+    let c = app.pool.get();
+    let Ok(mut c) = c else {
         m("cluster_metrics_available", "gauge", "1 when this scrape could read the cluster counts below", one("cluster_metrics_available", 0));
         return Ok(Resp::bytes("text/plain; version=0.0.4", o.into_bytes()));
     };
