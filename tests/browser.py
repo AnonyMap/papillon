@@ -34,7 +34,13 @@ with sync_playwright() as p:
     assert len(submits) == 1, f"double click sent {len(submits)} submissions"; done("double click submits once")
     expect(ana.get_by_role("heading", name=title)).to_be_visible(); expect(ana.get_by_text("Submitted")).to_be_visible(); shot(ana, "record"); done("the request becomes a record")
 
-    ben = person("ben"); ben.get_by_role("link", name="Approve request").last.click(); ben.get_by_label("Note").fill("Good idea"); ben.get_by_role("button", name="Approve").click()
+    ben = person("ben"); ben.get_by_role("link", name="Approve request").last.click()
+    ben.get_by_role("button", name="Accept task").click()
+    ben.get_by_role("button", name="Reassign").click()
+    ben.get_by_role("dialog").get_by_role("button", name="Cancel").click()
+    ben.get_by_role("button", name="Return to group").click()
+    ben.get_by_role("link", name="Approve request").last.click()
+    ben.get_by_label("Note").fill("Good idea"); ben.get_by_role("button", name="Approve").click()
     expect(ben.get_by_role("heading", name="Home")).to_be_visible(); ana.reload(); expect(ana.get_by_text("Good idea")).to_be_visible(); done("the approver's decision reaches the requester")
 
     phone = person("ana", width=390, height=844); phone.get_by_role("link", name="Equipment").click(); expect(phone.locator("table")).to_be_visible()

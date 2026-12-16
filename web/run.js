@@ -68,7 +68,19 @@ const nav = (base, extra = {}) => ({ to: go, recordPath: (t, id) => `${base}/rec
 async function lone(src, active, done) {
   const box = h('div', { class: 'screen' });
   const o = await api('POST', 'screen', src);
-  shell(active, box, o.title);
+  const change = async (action, username) => {
+    await api('POST', 'tasks/' + src.id + '/' + action, { username });
+    go(action === 'accept' ? location.pathname : '/suite/', true);
+  };
+  const reassign = () => {
+    const user = h('input', { autofocus: true });
+    dialog('Reassign task', h('label', {}, 'Username', user), [['Cancel', () => {}], ['Reassign', () => change('reassign', user.value), 'primary']]);
+  };
+  const actions = o.task && h('div', { class: 'head' }, h('h1', {}, o.title),
+    o.task.shared && btn('Accept task', () => change('accept')),
+    o.task.reassign && btn('Reassign', reassign),
+    o.task.return && btn('Return to group', () => change('return')));
+  shell(active, [actions, box], o.title);
   live = runScreen(box, o, { go: nav('/suite/records'), done: () => { toast(done); go('/suite/'); } });
 }
 function actionBar(list, src, after) {

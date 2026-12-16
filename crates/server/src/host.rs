@@ -529,14 +529,14 @@ impl ProcHost for PHost<'_> {
     }
     fn set_escalation(&self, token: i64, index: usize, due: chrono::NaiveDateTime) -> R<()> { self.c.borrow_mut().execute("insert into pp_job(kind,payload,run_at) values ('escalation',$1,$2)", &[&json!({ "process": self.pid.get(), "token": token, "index": index }), &due.and_utc()]).map_err(records::db)?; Ok(()) }
     fn escalate(&self, token: i64, reassign: Vec<Value>, email: Vec<Value>, message: String) -> R<()> {
-        let r = self.c.borrow_mut().query_opt("select id,name from pp_task where process=$1 and token=$2 and status in ('assigned','accepted') order by id desc limit 1", &[&self.pid.get(), &token]).map_err(records::db)?;
+        let r = self.c.borrow_mut().query_opt("select id,name from pp_task where process=$1 and token=$2 and status in ('assigned','accepted') order by id desc limit 1 for update", &[&self.pid.get(), &token]).map_err(records::db)?;
         let Some(r) = r else { return Ok(()) };
         let (id, name): (i64, String) = (r.get(0), r.get(1));
         if !reassign.is_empty() {
             let mut c = self.c.borrow_mut();
             c.execute("delete from pp_task_assignee where task=$1", &[&id]).map_err(records::db)?;
             // Back in the new people's lists, for anyone to accept
-            c.execute("update pp_task set status='assigned' where id=$1", &[&id]).map_err(records::db)?;
+            c.execute("update pp_task set status='assigned',owner=null,return_groups='{}' where id=$1", &[&id]).map_err(records::db)?;
             for a in &reassign {
                 let (k, i) = match a { Value::Obj(o) => (o.kind.clone(), o.id.clone()), v => { let s = v.to_text(); (if self.reg.get(&s).is_some_and(|o| o.kind == "group") { "group" } else { "user" }.into(), s) } };
                 c.execute("insert into pp_task_assignee values ($1,$2,$3) on conflict do nothing", &[&id, &k, &i]).map_err(records::db)?;
