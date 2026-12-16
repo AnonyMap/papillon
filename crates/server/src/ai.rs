@@ -175,9 +175,14 @@ pub fn ask(c: &Config, a: &Ask) -> Result<Answer> {
             }
             let mut b = json!({ "model": model, "messages": msgs, "max_tokens": max });
             if !a.fields.is_empty() { b["response_format"] = json!({ "type": "json_object" }) }
-            let mut r = agent.post(&format!("{base}/chat/completions")).set("content-type", "application/json");
-            if !key.is_empty() { r = r.set("authorization", &format!("Bearer {key}")) }
-            send(r, &b)?
+            let request = || { let r = agent.post(&format!("{base}/chat/completions")).set("content-type", "application/json"); if key.is_empty() { r } else { r.set("authorization", &format!("Bearer {key}")) } };
+            let (code, answer) = send(request(), &b)?;
+            // OpenAI's newer models take max_completion_tokens and refuse max_tokens; vLLM, Ollama and most
+            // gateways take max_tokens. Ask the usual way, and once more the other way if told to
+            if code == 400 && answer.contains("max_completion_tokens") {
+                if let Some(m) = b.as_object_mut() { m.remove("max_tokens"); m.insert("max_completion_tokens".into(), json!(max)); }
+                send(request(), &b)?
+            } else { (code, answer) }
         }
     };
     let j: J = serde_json::from_str(&body).ok().unwrap_or(J::Null);
