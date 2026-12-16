@@ -259,9 +259,12 @@ function scatter(v, cx) {
   list(v.data?.data ?? v.data).forEach(p => add(p?.x, p?.y, p?.label, p?.series, p?.color));
   for (const s of list(v.series).filter(Boolean)) list(s.data).forEach((p, i) => add(p?.x ?? list(s.xValues ?? v.categories)[i], p?.y ?? p, p?.label, s.label, s.color));
   if (!points.length) return wrap(v, cx, h('p', { class: 'muted' }, 'No data'));
+  const lines = visibleItems(v.referenceLines).filter(r => r.value != null && r.value !== '' && Number.isFinite(+plain(r.value)));
   const marks = [], fmt = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 2 });
   function axis(k, start, end) {
-    const xs = points.map(p => p[k]), lo = +(plain(v[k + 'AxisMin']) ?? Math.min(0, ...xs)), hi = +(plain(v[k + 'AxisMax']) ?? Math.max(0, ...xs));
+    const xs = points.map(p => p[k]);
+    if (k === 'y') xs.push(...lines.map(r => +plain(r.value)));
+    const lo = +(plain(v[k + 'AxisMin']) ?? Math.min(0, ...xs)), hi = +(plain(v[k + 'AxisMax']) ?? Math.max(0, ...xs));
     const span = hi > lo ? hi - lo : 1, at = n => start + (n - lo) / span * (end - start);
     for (let i = 0; i <= 4; i++) {
       const n = lo + i * span / 4, p = at(n), x = k === 'x';
@@ -274,6 +277,17 @@ function scatter(v, cx) {
   marks.push(h('text', { x: 295, y: 236, 'text-anchor': 'middle' }, text(v.xAxisTitle)),
     h('text', { transform: 'translate(11 108) rotate(-90)', 'text-anchor': 'middle' }, text(v.yAxisTitle)));
   const labels = [];
+  const hues = { BLUEGRAY: '#607d8b', GREEN: '#178451', GOLD: '#b18414', ORANGE: '#cb6000', PURPLE: '#8251aa',
+    RED: '#bf2941', SKYBLUE: '#038fc9', LIMEGREEN: '#63a72d', YELLOW: '#ecc900', AMBER: '#ffa000', PINK: '#d45295', VIOLETRED: '#a42d70' };
+  const dashes = { SOLID: 'none', DOT: '2 3', DASHDOT: '8 3 2 3', SHORTDASH: '4 3' };
+  for (const r of lines) {
+    const value = +plain(r.value), y = Y(value), label = text(r.label);
+    if (y < 15 || y > 200) continue;
+    const stroke = color(r.color) || hues[r.color] || 'var(--accent)';
+    labels.push((label || 'Reference') + ': ' + value);
+    marks.push(h('line', { class: 'reference', x1: 60, x2: 530, y1: y, y2: y, stroke, 'stroke-width': 1.5, 'stroke-dasharray': dashes[r.style] || '8 4' }));
+    if (label) marks.push(h('text', { x: 526, y: y - 4, 'text-anchor': 'end', style: { fill: stroke } }, label));
+  }
   for (const p of points) {
     const x = X(p.x), y = Y(p.y);
     if (x < 60 || x > 530 || y < 15 || y > 200) continue;
@@ -290,8 +304,11 @@ function scatter(v, cx) {
 
 function hierarchy(v, cx) {
   const org = v['#t'] === 'orgChartField', columns = v['#t'] === 'hierarchyBrowserFieldColumns';
-  const person = (user, current) => ({ label: user, image: { user }, current });
-  const levels = org ? [...v.ancestors.map((u, i, all) => [person(u, i === all.length - 1)]), v.reports.map(u => person(u, false))] : v.levels;
+  const person = (user, current, i) => {
+    const n = v.reportCounts?.[i];
+    return { label: user, image: { user }, current, details: n != null && n + (v.showTotalCounts ? ' total' : ' direct') + (n === 1 ? ' report' : ' reports') };
+  };
+  const levels = org ? [...v.ancestors.map((u, i, all) => [person(u, i === all.length - 1, i)]), v.reports.map((u, i) => person(u, false, v.ancestors.length + i))] : v.levels;
   return wrap(v, cx, h('div', { class: 'hierarchy' + (columns ? ' across' : '') }, levels.map((nodes, level) =>
     nodes.length > 0 && h('div', { class: 'branch' }, nodes.map((n, index) => {
       const drill = org ? v.saveInto : v.pathSaveInto && (!columns || n.isDrillable !== false);
@@ -344,7 +361,7 @@ function wizard(v, cx) {
     if (stop) { cx.errors = Object.assign(cx.errors || {}, need); cx.redraw(); requestAnimationFrame(() => document.querySelector('[aria-invalid]')?.focus?.()); return; }
     to(cur + 1)();
   };
-  return h('div', { class: 'form' }, v.label && h('h1', {}, text(v.label)), h('ol', { class: 'steps' }, st.map((s, i) => h('li', { class: i < cur ? 'done' : '', 'aria-current': i === cur ? 'step' : null }, text(s.label)))), kids(st[cur]?.contents, cx), h('div', { class: 'buttons' }, h('div', {}, cur > 0 && h('button', { type: 'button', class: 'btn', onclick: to(cur - 1) }, 'Back'), kids(v.secondaryButtons, cx)), h('div', {}, cur < st.length - 1 ? h('button', { type: 'button', class: 'btn primary', onclick: next }, 'Next') : kids(v.primaryButtons, cx))));
+  return h('div', { class: 'form' }, titleBar(v, cx), h('ol', { class: 'steps' }, st.map((s, i) => h('li', { class: i < cur ? 'done' : '', 'aria-current': i === cur ? 'step' : null }, text(s.label)))), kids(st[cur]?.contents, cx), h('div', { class: 'buttons' }, h('div', {}, cur > 0 && h('button', { type: 'button', class: 'btn', onclick: to(cur - 1) }, 'Back'), kids(v.secondaryButtons, cx)), h('div', {}, cur < st.length - 1 ? h('button', { type: 'button', class: 'btn primary', onclick: next }, 'Next') : kids(v.primaryButtons, cx))));
 }
 const WIDTH = { AUTO: null, EXTRA_NARROW: 1, NARROW: 2, NARROW_PLUS: 2.5, MEDIUM: 3, MEDIUM_PLUS: 4, WIDE: 5, WIDE_PLUS: 6, MINIMIZE: 0 };
 const progress = (v, cx) => { const p = Math.max(0, Math.min(100, +plain(v.percentage) || 0)); return wrap(v, cx, h('div', { class: 'bar' }, h('div', { role: 'progressbar', 'aria-valuenow': p, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': text(v.label) || 'Progress' }, h('i', { style: { width: p + '%', background: color(v.color) } })), v.showPercentage !== false && h('span', {}, Math.round(p) + '%'))); };
@@ -352,7 +369,7 @@ const progress = (v, cx) => { const p = Math.max(0, Math.min(100, +plain(v.perce
 const SPACE = { NONE: '0px', EVEN_LESS: '4px', LESS: '8px', STANDARD: '16px', MORE: '24px', EVEN_MORE: '32px' };
 const GAP = { NONE: '0px', DENSE: '8px', STANDARD: '16px', SPARSE: '24px' };
 const RADIUS = { SQUARED: '0', SEMI_ROUNDED: '6px', ROUNDED: '16px' };
-const HEIGHT = { EXTRA_SHORT: '80px', SHORT: '160px', MEDIUM: '240px', TALL: '320px', EXTRA_TALL: '480px' };
+const HEIGHT = { SHORT_PLUS: '200px', MEDIUM_PLUS: '280px', TALL_PLUS: '400px', EXTRA_SHORT: '80px', SHORT: '160px', MEDIUM: '240px', TALL: '320px', EXTRA_TALL: '480px' };
 const FIXED = { EXTRA_NARROW: 100, NARROW: 160, NARROW_PLUS: 200, MEDIUM: 240, MEDIUM_PLUS: 300, WIDE: 360, WIDE_PLUS: 420, EXTRA_WIDE: 480 };
 const align = a => ({ END: 'flex-end', RIGHT: 'flex-end', CENTER: 'center', START: 'flex-start', LEFT: 'flex-start' })[a];
 const visibleItems = v => list(v).filter(x => x != null && x.showWhen !== false);
@@ -363,7 +380,8 @@ function width(w) {
 }
 function columns(v, cx) {
   const side = v['#t'] === 'sideBySideLayout';
-  return h('div', { class: (side ? 'sbs' : 'cols responsive') + (v.showDividers ? ' divided' : ''),
+  const stack = list(v.stackWhen ?? (side ? 'NEVER' : 'PHONE')).filter(x => /^[A-Z_]+$/.test(x)).map(x => ' stack-' + x).join('');
+  return h('div', { class: (side ? 'sbs' : 'cols responsive') + stack + (v.showDividers ? ' divided' : ''),
     style: { gap: GAP[v.spacing], alignItems: { TOP: 'flex-start', MIDDLE: 'center', BOTTOM: 'flex-end' }[v.alignVertical] } }, kids(side ? v.items : v.columns, cx));
 }
 const SURFACES = {
@@ -460,21 +478,54 @@ function viewer(v, cx) {
   return wrap(v, cx, h('div', {}, h('iframe', { src: url + '?preview=1', title: text(v.label || v.document?.label) || 'Document',
     style: { width: '100%', border: '0', height: HEIGHT[v.height] || '420px' } }), h('a', { href: url, download: true }, 'Download document')));
 }
+function overlay(v, cx) {
+  const bar = v['#t'] === 'barOverlay', column = v['#t'] === 'columnOverlay';
+  const vertical = { TOP: 'start', MIDDLE: 'center', BOTTOM: 'end' };
+  const tone = v.style || 'DARK';
+  const style = {
+    backgroundColor: { DARK: '#000b', SEMI_DARK: '#0006', LIGHT: '#fffd', SEMI_LIGHT: '#fff8' }[tone],
+    color: tone.endsWith('LIGHT') ? '#171821' : tone.endsWith('DARK') ? '#fff' : null,
+    padding: SPACE[v.padding] || SPACE.STANDARD,
+    alignSelf: bar ? vertical[v.position] || 'end' : 'stretch',
+    justifyContent: vertical[v.alignVertical],
+    justifySelf: column ? align(v.position) || 'start' : 'stretch',
+    width: column ? ({ NARROW: '30%', WIDE: '65%' }[v.width] || '45%') : 'auto',
+  };
+  return h('div', { class: 'billboard-overlay pad', style }, kids(v.contents, cx));
+}
 function billboard(v, cx) {
-  if (v.backgroundMedia?.['#t'] === 'webVideo') return h('div', { class: 'hero', style: { position: 'relative' } }, video(v.backgroundMedia, 'FIT'),
-    v.overlay && h('div', { style: { position: 'absolute', inset: '0 0 auto' } }, render(v.overlay, cx)));
-  const src = imageSource(v.backgroundMedia);
-  const style = { ...surface(v.backgroundColor), minHeight: HEIGHT[v.height], backgroundSize: 'cover', backgroundPosition: 'center' };
+  const film = v.backgroundMedia?.['#t'] === 'webVideo';
+  const src = !film && imageSource(v.backgroundMedia);
+  const x = { LEFT: 'left', RIGHT: 'right' }[v.backgroundMediaPositionHorizontal] || 'center';
+  const y = { TOP: 'top', BOTTOM: 'bottom' }[v.backgroundMediaPositionVertical] || 'center';
+  const style = { ...surface(v.backgroundColor || '#f0f0f0'), minHeight: HEIGHT[v.height] || HEIGHT.MEDIUM, backgroundSize: 'cover', backgroundPosition: x + ' ' + y };
   if (src) style.backgroundImage = 'url("' + src.replaceAll('"', '%22') + '")';
-  return h('div', { class: 'hero', style }, render(v.overlay, cx));
+  return h('div', { class: 'hero billboard', style }, film && video(v.backgroundMedia, 'FIT'), render(v.overlay, cx));
+}
+function headerPage(v, cx) {
+  const panes = list(v.contents).some(x => x?.['#t'] === 'paneLayout');
+  const maxWidth = panes ? null : { EXTRA_NARROW: '480px', NARROW: '640px', MEDIUM: '860px', WIDE: '1120px', EXTRA_WIDE: '1440px' }[v.contentsWidth];
+  return h('div', { class: 'header-page', style: surface(v.backgroundColor || 'WHITE') },
+    h('div', { class: v.isHeaderFixed && !panes ? 'fixed-header' : '' }, kids(v.header, cx)),
+    h('div', { class: 'pad', style: { maxWidth, margin: 'auto', padding: SPACE[v.contentsPadding] || SPACE.STANDARD } }, kids(v.contents, cx)),
+    kids(v.footer, cx));
+}
+function fullHeader(v, cx) {
+  return h('div', { class: 'full-header', style: surface(v.backgroundColor || 'ACCENT') },
+    v.stampIcon && stamp({ icon: v.stampIcon, backgroundColor: v.stampColor }, cx),
+    h('div', {}, h('h1', { style: { color: color(v.titleColor) } }, text(v.title)),
+      v.secondaryText && h('p', { style: { color: color(v.secondaryTextColor) } }, text(v.secondaryText))));
+}
+function titleBar(v, cx) {
+  return v.titleBar ? render(v.titleBar, cx) : v.label && h('h1', {}, text(v.label));
 }
 
 const C = {
   scatterChartField: scatter, orgChartField: hierarchy, hierarchyBrowserFieldTree: hierarchy, hierarchyBrowserFieldColumns: hierarchy,
-  formLayout: (v, cx) => h('div', { class: 'form' }, (v.label || v.titleBar) && h('h1', {}, text(v.label) || render(v.titleBar, cx)), v.instructions && h('p', { class: 'help' }, text(v.instructions)), kids(v.contents, cx), list(v.validations).map(x => h('p', { class: 'error' }, text(x?.message ?? x))), render(v.buttons, cx)),
-  headerContentLayout: (v, cx) => h('div', { style: surface(v.backgroundColor) }, kids(v.header, cx), h('div', { class: 'pad', style: { padding: SPACE[v.contentsPadding] } }, kids(v.contents, cx))),
+  formLayout: (v, cx) => h('div', { class: 'form' }, titleBar(v, cx), v.instructions && h('p', { class: 'help' }, text(v.instructions)), kids(v.contents, cx), list(v.validations).map(x => h('p', { class: 'error' }, text(x?.message ?? x))), render(v.buttons, cx)),
+  headerContentLayout: headerPage, headerTemplateFull: fullHeader,
   headerTemplateSimple: v => h('div', { class: 'hero' }, h('h1', {}, text(v.title)), v.secondaryText && h('p', {}, text(v.secondaryText))),
-  billboardLayout: billboard, fullOverlay: (v, cx) => h('div', {}, kids(v.contents, cx)), barOverlay: (v, cx) => h('div', {}, kids(v.contents, cx)), columnOverlay: (v, cx) => h('div', {}, kids(v.contents, cx)),
+  billboardLayout: billboard, fullOverlay: overlay, barOverlay: overlay, columnOverlay: overlay,
   paneLayout: (v, cx) => h('div', { class: 'cols' }, kids(v.panes, cx)), pane: (v, cx) => h('div', { class: 'col', style: { flexGrow: WIDTH[v.width] ?? 3 } }, kids(v.contents, cx)),
   columnsLayout: columns,
   columnLayout: (v, cx) => h('div', { class: 'col', style: width(v.width) }, kids(v.contents, cx)),
@@ -520,6 +571,7 @@ export const drawable = new Set(Object.keys(C));
  * Events go one at a time, so fast typing followed by a click stays in order.
  */
 export function runScreen(el, opened, o) {
+  el.classList.add('screen');
   let ui = opened.ui, revision = opened.revision, finished = false, errors = {}, queue = Promise.resolve(), held = false, later = null, busy = 0;
   const cx = { design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), send: (id, body) => {
     if (o.design && o.inspect?.()) return;

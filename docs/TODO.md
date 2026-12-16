@@ -21,7 +21,7 @@ Order within a section is roughly by value.
 
 ## Data
 
-- [ ] Custom record fields that change by themselves: today they are worked out when a record is saved, so one using `today()` keeps the value it had then
+- [ ] Custom fields with indirect clock dependencies and SQL filtering, ordering and aggregation on fields calculated at read time
 - [ ] Record types backed by an expression, a service or another system
 - [ ] Other databases as data sources (MySQL, Oracle, SQL Server)
 - [ ] Filtering on fields nested inside a data type in `a!queryEntity`
@@ -46,8 +46,6 @@ Order within a section is roughly by value.
 - [ ] More rich text icons, document formats beyond PDF, images and plain text, and video providers beyond direct HTTPS files, YouTube and Vimeo
 - [ ] Additional interface controls including news links and embedded web content
 
-- [ ] **Quiet** Organisation chart total counts and scatter chart reference lines
-- [ ] **Quiet** Layout options still missing include configurable column stacking breakpoints, billboard overlay positioning, and full-width header templates
 - [ ] Verify translation set XML and stored references against a populated Appian export
 - [ ] Offline use and native mobile apps
 
@@ -58,9 +56,7 @@ Order within a section is roughly by value.
 - [ ] More design guidance: slow expressions beyond queries in loops
 - [ ] Appian's plug-ins view. It is greyed out under New
 - [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian export compatibility, reCAPTCHA and visitor uploads are still missing.
-- [ ] News: record tags, @mentions, and posts by people rather than processes
 - [ ] **Quiet** Site CSS profiles
-- [ ] Importing a table's structure from an existing database
 - [ ] Two people editing at once: merging their changes. Today each sees the other, a newer version is announced at once, and a save over it is refused
 
 ## Case management

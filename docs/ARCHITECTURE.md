@@ -82,3 +82,23 @@ The sample on GitHub Pages has no server behind it. `tools/build_site.sh` compil
 - Every tab shares one worker. Changes are saved to the browser's storage before a request is answered.
 
 `tools/publish_site.sh` builds it and puts it on the `gh-pages` branch. `tools/screenshots.py` takes the pictures in `docs/images` from it.
+
+## Landing pages
+
+Start with Header Content Layout in Designer. The header and footer span the page. Set contentsWidth and contentsPadding for the body and isHeaderFixed to pin the header. Use a billboard with a barOverlay, columnOverlay or fullOverlay. On forms and wizards set titleBar to a!headerTemplateFull(title: "Welcome").
+
+Columns stack on phones by default. Side by side items stay in a row. Set stackWhen to "NEVER" or list each page width, for example {"PHONE", "TABLET_PORTRAIT"}. The ranges end at 480, 768, 1024 (TABLET_LANDSCAPE), 1280 (DESKTOP_NARROW) and 1680 (DESKTOP) pixels. Larger pages are DESKTOP_WIDE.
+
+## News
+
+Choose a feed on News to write a post. On a record, expand News and choose a feed to post with that record attached. For the RecordTags input on a process step use a!toRecordIdentifier(recordType, identifier) with one key or a list of keys. The feed, entry viewers and every tagged record must all be readable to see a post, comment or notification. Mention an active @username in a post or comment to leave one dismissible Home notification per thread. This does not send email.
+
+## Existing database tables
+
+An administrator can choose Import from appdata in New Record Type. Check the column preview and the new object's security. It reads and writes the original rows. Creation leaves the table unchanged. Subsequent schema edits in Designer can add columns as usual.
+
+Use lowercase names with letters, digits and underscores and a single primary key column. Supported PostgreSQL types include integers, numeric and floating point (Papillon Decimal), text and character strings, boolean, date, time and timestamp without time zone. Generated expressions, composite keys and unsupported types are refused.
+
+## Chart details
+
+On a scatter chart, referenceLines accepts a list of a!chartReferenceLine values. Each visible threshold uses the Y scale and can have a label, color and style. Explicit axis limits clip thresholds outside the plot. An organisation chart shows active direct reports by default. Set showTotalCounts to true to include indirect reports. Each person counts once per supervisor.

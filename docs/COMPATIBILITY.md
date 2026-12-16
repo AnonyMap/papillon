@@ -38,7 +38,7 @@ The XML is the source of truth. Papillon stores each file as it arrived, and an 
 | Decision | yes | yes | yes |
 | Report | yes | in sites, on Home and at /suite/reports/<address> | yes |
 | Translation set | provisional XML | yes | yes |
-| Feed | yes | yes: Post event and Post comment steps, News page | yes |
+| Feed | yes | yes: Post event and Post comment steps, people’s posts, record tags and Home mentions | yes |
 | Portal | Papillon's own format | yes, [public pages, navigation and typed URL inputs](OPERATIONS.md#build-a-public-website) run as a service account | yes |
 | AI skill | yes | no | no |
 
@@ -93,7 +93,8 @@ We couldn't confirm these. If one is wrong, please open an issue with an example
 - Record-level security rules made in Papillon are kept in a `papillon-row-security` processing instruction, as no export with Appian's own rules was available. Each rule names groups (or everyone) and an optional filter worked out for each person; people see the records of every rule that applies to them, through relationships too. Administrators see every record.
 - A process model's draft (Save Draft in the modeler) stays in Papillon's database and isn't exported; an export has the published version.
 - `a!queryProcessAnalytics` returns tasks assigned to the person or their groups, or processes started by the person (all processes for administrators). Process reports use `pp!` and `pv!`. Task reports also have `tp!`. Open processes are active or paused. The latest 5,000 matching candidates are considered. Saved filters and query filters both apply before paging. The process option and saved filters use Papillon XML extensions. Imported Appian filter and context settings are unverified.
-- Custom record fields are worked out whenever a record is written, and kept in a column named `cf_<field>`, like Appian's write-time fields. Real-time ones are treated the same way.
+- Custom record fields retain a write-time snapshot in `cf_<field>`. Record queries also recalculate expressions calling `today()` or `now()` directly, using one clock reading per query, including related rows. Use row values and pure functions. Database queries, integrations and calendar lookups are unavailable during this calculation. A clock hidden inside another rule or field does not trigger recalculation. Data store queries and direct SQL still read snapshots.
+- Search skips these live fields. SQL filters (including row rules), sorting, aggregates and relationship keys require stored fields. Use the underlying date with a cutoff filter instead.
 - A task's escalations are written in Papillon's own form inside `<escalations>`: no export with one was available. A task's deadline uses Appian's `<deadline>` element, reading units 0, 1 and 2 as minutes, hours and days, which is unconfirmed.
 - Only the first time limit on a task (Appian's exception flow) runs.
 - Page groups in a site are written as pages inside a page. No public export has one, so Appian may expect something else.
@@ -139,9 +140,11 @@ Use `translation!Messages.hello` for a named string or `a!translationText(transl
 ### Charts and browsers
 
 The scatter chart accepts a record grouping and two axis measures, or a list of
-maps with numeric `x`, `y` and optional `label` and `series`. Set a person's
+maps with numeric `x`, `y` and optional `label` and `series`. Use `referenceLines`
+with `a!chartReferenceLine` to mark Y-axis thresholds. Set a person's
 supervisor under Admin → Users → Change. The organisation chart shows the
 selected user, their supervisor (or all ancestors) and direct reports.
+Set `showTotalCounts` to true to count indirect reports as well.
 Hierarchy browsers evaluate node configurations and child values with
 `fv!nodeValue`. Bind `pathValue` and `pathSaveInto` to the same variable to
 navigate. The columns browser also supports single selection.
@@ -190,8 +193,11 @@ Appian has not been tested.
 ### Interface layout
 
 Columns share available space by weight (`1X` through `10X`) after fixed
-widths. They stack when their container is at most 540 pixels wide.
-Side-by-side items stay in a row. Named sizes, padding, shapes and colours
+widths. By default columns stack at page widths up to 480 pixels and
+side-by-side items stay in a row. Pick the page widths for either layout
+under Stack when, or set `stackWhen` to a list of width names or `"NEVER"`.
+A header content layout spans its page, with separate body width and padding.
+Forms and wizards accept `a!headerTemplateFull` as their title bar. Named sizes, padding, shapes and colours
 use Papillon's own measurements and palette. An explicit margin below
 replaces the usual gap before the next component.
 

@@ -61,9 +61,26 @@ def charts(g, url):
         g.get_by_role("button", name="Save", exact=True).click()
     g.goto(url + "/suite/")
     expect(g.get_by_role("heading", name="Home")).to_be_visible()
+    g.goto(url + "/suite/admin/users")
+    g.get_by_role("row").filter(has_text="ben").get_by_role("button", name="Change", exact=True).click()
+    g.get_by_label("Supervisor").select_option("dee")
+    with g.expect_response(lambda r: r.url.endswith("/users/ben")):
+        g.get_by_role("button", name="Save", exact=True).click()
+    g.goto(url + "/suite/")
+    expect(g.get_by_role("heading", name="Home")).to_be_visible()
+    direct = preview(g, 'a!orgChartField(value: "dee")')
+    expect(direct.locator(".branch-node[aria-current]")).to_contain_text("1 direct report")
+    threshold = preview(g, """a!scatterChartField(data:{a!map(x:-3,y:-4),a!map(x:1,y:4)},
+      yAxisMin:-4, yAxisMax:4, referenceLines:{a!chartReferenceLine("Limit", -2, true, "#123456", "DOT"),
+        a!chartReferenceLine(value:0), a!chartReferenceLine(value:6), a!chartReferenceLine(showWhen:false, value:1/0)})""")
+    lines = threshold.locator("line.reference")
+    expect(lines).to_have_count(2)
+    assert lines.first.get_attribute("stroke") == "#123456" and lines.first.get_attribute("stroke-dasharray") == "2 3"
+    assert float(lines.first.get_attribute("y1")) == 153.75 and float(lines.last.get_attribute("y1")) == 107.5
+    expect(threshold.get_by_text("Limit")).to_be_visible()
     ui = preview(g, """a!localVariables(local!path: {"Root"}, local!person: "ben", local!selected,
       {a!scatterChartField(data: {a!map(x:-1,y:4), a!map(x:3,y:0), a!map(x:null,y:9)}),
-       a!orgChartField(value: local!person, saveInto: local!person),
+       a!orgChartField(value: local!person, saveInto: local!person, showTotalCounts: true),
        a!hierarchyBrowserFieldTree(pathValue: local!path, pathSaveInto: local!path,
         nodeConfigs: a!hierarchyBrowserFieldTreeNode(id: fv!nodeValue, label: fv!nodeValue),
         nextLevelValues: if(fv!nodeValue="Root", {"One","Two"}, {"Leaf"})),
@@ -75,8 +92,11 @@ def charts(g, url):
     expect(dots).to_have_count(2)
     assert dots.first.get_attribute("cx") == "60" and dots.last.get_attribute("cy") == "200"
     org = ui.locator('[data-t=orgChartField]')
+    expect(org.locator(".branch").first).to_contain_text("2 total reports")
+    expect(org.locator(".branch-node[aria-current]")).to_contain_text("1 total report")
     org.locator(".branch").last.get_by_role("button").click()
     expect(org.locator('.branch-node[aria-current]')).to_have_count(1)
+    expect(org.locator(".branch-node[aria-current]")).to_contain_text("0 total reports")
     tree = ui.locator('[data-t=hierarchyBrowserFieldTree]')
     tree.get_by_role("button", name="One").click()
     expect(tree.get_by_text("Leaf")).to_be_visible()
@@ -108,6 +128,42 @@ def application(g):
         return api(g, "POST", "studio/objects", dict(app=app["uuid"], kind=kind, name=name or tag + "_" + kind, **fields))["uuid"]
 
     return tag, create, next(x["uuid"] for x in app["made"] if x["kind"] == "group" and x["name"] == "Users")
+
+
+def import_table(g, url):
+    tag, create, _ = application(g)
+    table = tag.lower() + "_stock"
+    create("recordType", table=table, fields=[dict(name="sku", type="Text", key=True),dict(name="ready", type="Boolean")])
+    def choose():
+        g.evaluate("""async () => { await (await import('/suite/static/studio.js')).createBox('recordType','') }""")
+        d = g.locator("dialog[open]").last
+        d.get_by_label("Name", exact=True).fill(tag + " Inventory")
+        d.get_by_label("Import from appdata").select_option(table)
+        expect(d.get_by_role("row").filter(has_text="sku")).to_contain_text("Primary")
+        expect(d.get_by_role("row").filter(has_text="ready")).to_contain_text("Boolean")
+        return d
+    choose().get_by_role("button", name="Cancel").click()
+    with g.expect_response(lambda r: r.url.endswith("/studio/objects") and r.request.method == "POST") as reply:
+        choose().get_by_role("button", name="Create", exact=True).click()
+    imported = api(g, "GET", "studio/objects/" + reply.value.json()["uuid"])
+    assert [x["column"] for x in imported["data"]["fields"]] == ["sku","ready"]
+    g.goto(url + "/suite/")
+    expect(g.get_by_role("heading", name="Home")).to_be_visible()
+
+
+def news(g, url):
+    tag, create, _ = application(g)
+    feed = create("tempoFeed")
+    rt = next(x["uuid"] for x in api(g, "GET", "studio/objects") if x["name"] == "EQ Request")
+    key = api(g, "POST", "studio/test", dict(expression="a!queryRecordType(recordType:'recordType!EQ Request',pagingInfo:a!pagingInfo(1,1)).identifiers[1]"))["value"]
+    g.goto(f"{url}/suite/records/{rt}/{key}")
+    g.locator("summary").filter(has_text="News").click()
+    g.get_by_label("Feed", exact=True).select_option(feed)
+    g.get_by_label("New post").fill(tag + " @ana")
+    g.get_by_role("button", name="Post", exact=True).click()
+    expect(g.locator(".msg")).to_have_text(tag + " @ana")
+    g.goto(url + "/suite/news")
+    expect(g.get_by_text(tag + " @ana")).to_be_visible()
 
 
 def upgrade(g, url):
@@ -350,6 +406,21 @@ def layout(g, url):
     ui.evaluate("e => e.style.width = '350px'")
     assert abs(w(columns.first) - w(columns.last)) < 2
     assert ui.evaluate("e => e.scrollWidth <= e.clientWidth")
+    ui = preview(g, """a!headerContentLayout(isHeaderFixed: true, contentsPadding: "NONE",
+      header: a!billboardLayout(overlay: a!columnOverlay(position:"END", alignVertical:"BOTTOM",
+        style:"LIGHT", contents:a!headingField(text:"Hello"))),
+      contents: {a!columnsLayout(stackWhen: {"TABLET_PORTRAIT"}, columns:{a!columnLayout(),a!columnLayout()}),
+        a!columnsLayout(stackWhen:"NEVER",columns:{a!columnLayout(),a!columnLayout()})})""")
+    expect(ui.locator(".fixed-header")).to_have_css("position", "sticky")
+    expect(ui.locator(".billboard-overlay")).to_have_css("justify-content", "end")
+    assert ui.locator(".billboard-overlay").bounding_box()["x"] > ui.bounding_box()["x"] + w(ui)/2
+    for width, stacked in [(481, True), (480, False), (769, False)]:
+        ui.evaluate("(e,w) => e.style.width = w+'px'", width)
+        assert (w(columns.first) == width) == stacked
+        assert w(columns.last) < width
+    ui = preview(g, 'a!formLayout(titleBar:a!headerTemplateFull(title:"New", secondaryText:"Details", stampIcon:"home"))')
+    expect(ui.locator(".full-header")).to_contain_text("Details")
+    assert w(ui.locator(".full-header")) == w(ui)
     # Use a real uploaded document as well as a URL.
     doc = g.evaluate("""async () => {
         const {api} = await import('/suite/static/core.js');
@@ -395,10 +466,12 @@ def portal(g, url):
     tag, create, _ = application(g)
     tag = tag.lower()
     face = create("interface")
-    expr = '''a!localVariables(local!seen: false(), a!cardLayout(style: "NAVY_SCHEME", padding: "LESS",
+    expr = '''a!localVariables(local!seen: false(), a!headerContentLayout(
+        header: a!billboardLayout(overlay:a!barOverlay(position:"TOP",style:"SEMI_DARK",contents:a!headingField(text:"Jobs"))),
+        contents: a!cardLayout(style: "NAVY_SCHEME", padding: "LESS",
         contents: {a!stampField(text: "Go", link: a!dynamicLink(saveInto: a!save(local!seen, true()))),
         a!headingField(text: "Opened", showWhen: local!seen),
-        a!portalPageLink(label: "Find jobs", page: "results", parameters: a!map(q: "R&D + café", count: 41))}))'''
+        a!portalPageLink(label: "Find jobs", page: "results", parameters: a!map(q: "R&D + café", count: 41))})))'''
     api(g, "PUT", "studio/objects/" + face, dict(version=1, change=dict(expression=expr)))
     path = "studio/objects/" + create("portal", url=tag)
     page = dict(name="Start", url="start", target=face)
@@ -443,6 +516,11 @@ def portal(g, url):
         expect(visitor.get_by_text("Next 9")).to_be_visible()
         visitor.goto(url + "/suite/portal/" + tag + "/start")
         expect(visitor.locator(".portal .card-l")).to_have_css("padding", "8px")
+        for viewport in [390, 1200]:
+            visitor.set_viewport_size({"width": viewport, "height": 820})
+            hero = visitor.locator(".billboard").bounding_box()
+            assert hero["width"] == visitor.locator(".portal").bounding_box()["width"]
+            assert visitor.locator(".billboard-overlay").bounding_box()["y"] == hero["y"]
         expect(visitor.get_by_text("Opened")).to_have_count(0)
         visitor.get_by_text("Go", exact=True).click()
         expect(visitor.get_by_text("Opened")).to_be_visible()

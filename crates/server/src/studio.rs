@@ -113,6 +113,13 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             "steps": (["core.0", "core.1", "core.4", "core.2", "core.3", "core.7", "internal.17", "internal.16", "internal.38", "internal3.write_records_to_source_23r3", "internal3.delete_records_from_source_23r4", "internal3.integration", "internal3.sendemail3", "papillon.receive-message", "papillon.send-message", "papillon.remove-group-members", "appian.system.smart-services.post-custom-event-to-feed-5", "appian.system.smart-services.post-comment-to-feed-2"].map(|k| json!({ "kind": k, "label": papillon_process::model::kind_label(k) }))),
             "types": ["Text", "Integer", "Decimal", "Boolean", "Date", "DateTime", "Time", "User", "Group", "Document", "Any Type"],
         })),
+        ("GET", ["tables"]) => tx(app, u, |h| {
+            if !u.admin() { return deny(403, "Only administrators can browse database tables") }
+            let rows = h.c.borrow_mut().query("select table_name::text from information_schema.tables
+                where table_schema='appdata' and table_type='BASE TABLE' order by table_name", &[])?;
+            js(json!(rows.iter().map(|r| r.get::<_, String>(0)).collect::<Vec<_>>()))
+        }),
+        ("GET", ["tables", name]) => tx(app, u, |h| js(table_fields(h, name, false)?)),
         ("GET", ["objects"]) => tx(app, u, |h| {
             let app_id = r.q("app");
             let in_app: Option<std::collections::HashSet<String>> = match &app_id { Some(a) => Some(h.c.borrow_mut().query("select uuid from pp_member where app=$1", &[a])?.iter().map(|r| r.get(0)).collect()), None => None };
@@ -372,6 +379,41 @@ fn check_name(h: &PHost, kind: &str, name: &str, uuid: &str) -> Result<()> {
     Ok(())
 }
 
+// Discover the structure again at creation. Never accept a submitted column mapping
+// as the database definition, or run the usual add-missing-columns path on import.
+fn table_fields(h: &PHost, name: &str, lock: bool) -> Result<J> {
+    if !h.user.admin() { return deny(403, "Only administrators can browse database tables") }
+    let supported = |s: &str| !s.is_empty() && s.len() <= 63 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if !supported(name) { bail!("Use a table with a lowercase name containing letters, digits and underscores") }
+    let mut c = h.c.borrow_mut();
+    if lock { c.batch_execute(&format!("lock table appdata.{} in access share mode", crate::db::ident(name)))
+        .map_err(|_| anyhow!(Http(400, "The table is unavailable. Choose an existing table in appdata".into())))?; }
+    let rows = c.query("select a.attname::text, t.typname::text, exists (
+            select 1 from pg_constraint k where k.conrelid=r.oid and k.contype='p' and a.attnum=any(k.conkey)),
+            a.attgenerated <> ''
+        from pg_class r join pg_namespace n on n.oid=r.relnamespace
+        join pg_attribute a on a.attrelid=r.oid join pg_type t on a.atttypid=t.oid
+        where n.nspname='appdata' and r.relname=$1 and r.relkind in ('r','p')
+          and a.attnum>0 and not a.attisdropped order by a.attnum", &[&name])?;
+    if rows.is_empty() { bail!("Choose an existing table in appdata") }
+    if rows.iter().filter(|r| r.get::<_, bool>(2)).count() != 1 { bail!("Choose a table with a single-column primary key") }
+    let mut fields = vec![];
+    for r in rows {
+        let col: String = r.get(0);
+        if !supported(&col) { bail!("Column {col} needs a lowercase name containing letters, digits and underscores") }
+        if r.get::<_,bool>(3) { bail!("Generated column {col} cannot be written by a record type") }
+        let ty = match r.get::<_,String>(1).as_str() {
+            "int2" | "int4" | "int8" => "Integer",
+            "numeric" | "float4" | "float8" => "Decimal",
+            "text" | "varchar" | "bpchar" => "Text",
+            "bool" => "Boolean", "date" => "Date", "time" => "Time", "timestamp" => "DateTime",
+            t => bail!("Column {col} has unsupported database type {t}"),
+        };
+        fields.push(json!({"name":col,"column":col,"type":ty,"key":r.get::<_,bool>(2)}));
+    }
+    Ok(J::Array(fields))
+}
+
 pub fn create(h: &PHost, j: &J) -> Result<String> {
     let s = |k: &str| j[k].as_str().unwrap_or("").trim();
     let (kind, name, desc) = (s("kind"), s("name"), s("description"));
@@ -394,7 +436,12 @@ pub fn create(h: &PHost, j: &J) -> Result<String> {
             let table: String = s("table").chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
             if table.is_empty() { bail!("Name the database table") }
             let (u, p, x) = lists::record_type(name, s("plural"), desc, &table);
-            let mut f = j["fields"].clone();
+            let mut f = if j["importTable"] == true {
+                if table != s("table") { bail!("Choose an existing table by its exact name") }
+                let fields = table_fields(h, &table, true)?;
+                if !j["fields"].is_null() && fields != j["fields"] { bail!("The table changed. Choose it again to review its fields") }
+                fields
+            } else { j["fields"].clone() };
             if f.as_array().is_none_or(|a| a.is_empty()) { f = json!([{ "name": "id", "label": "ID", "type": "Integer", "key": true }, { "name": "title", "label": "Title", "type": "Text" }]) }
             ids(&mut f);
             let first = f.as_array().and_then(|a| a.iter().find(|x| x["key"] != true)).map(|x| x["uuid"].as_str().unwrap_or("").to_string());
@@ -426,7 +473,7 @@ pub fn create(h: &PHost, j: &J) -> Result<String> {
     if !app_id.is_empty() && s("parent").is_empty() && kind != "datatype" { xml = crate::design::app_roles(h, app_id, &path, &xml)? }
     let (o, _) = store::save_xml(&mut **h.c.borrow_mut(), &path, &xml, &h.user.username, None)?;
     if !app_id.is_empty() { h.c.borrow_mut().execute("insert into pp_member values ($1,$2) on conflict do nothing", &[&app_id, &u])?; }
-    after(h, &o)?;
+    if kind != "recordType" || j["importTable"] != true { after(h, &o)?; }
     Ok(u)
 }
 /// Gives new list items a UUID.

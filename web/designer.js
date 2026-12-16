@@ -207,7 +207,7 @@ export async function designer(st, body) {
     const one = ([k, kind]) => {
       const v = a[k], lit = S.literal(v), fx = n + k, plain = v == null || (kind === 'bool' ? typeof lit === 'boolean' : kind === 'num' ? typeof lit === 'number' : typeof lit === 'string'), id = 'p-' + k, name = human(k);
       if (kind?.item) { const l = items(k, kind); if (l) return l; kind = 'expr'; }
-      if (n === 'gridField' && k === 'userFilters' && !raw.has(fx)) { const p = userFilters(v); if (p) return row(id, name, p, !ro && h('button', { type: 'button', class: 'fx', title: 'Use an expression', 'aria-pressed': 'false', onclick: () => { raw.add(fx); drawProps(); } }, 'fx'), null, k); }
+      if ((k === 'stackWhen' || (n === 'gridField' && k === 'userFilters')) && !raw.has(fx)) { const p = k === 'stackWhen' ? stacking(v) : userFilters(v); if (p) return row(id, name, p, !ro && h('button', { type: 'button', class: 'fx', title: 'Use an expression', 'aria-pressed': 'false', onclick: () => { raw.add(fx); drawProps(); } }, 'fx'), null, k); }
       if (k === 'choiceLabels') { const c = choices(a); if (c) return c; } if (k === 'choiceValues' && choices(a)) return null;
       if (k === 'showWhen') { const always = v == null && !raw.has(fx); return row(id, name, select([['1', 'Always show'], ['', 'Only show when…']], always ? '1' : '', { id, disabled: ro, onchange: e => { if (e.target.value) { raw.delete(fx); v == null ? drawProps() : set(k, null); } else { raw.add(fx); drawProps(); props.querySelector('[data-k=showWhen] textarea')?.focus(); } } }), null, !always && expr(k, v, name, 'ri!total > 100')); }
       const isRaw = kind === 'expr' || raw.has(fx) || !plain;
@@ -226,6 +226,21 @@ export async function designer(st, body) {
       const l = S.listItems(src, sel, k); if (!l) return null;
       return h('div', { class: 'prop', data: { k, n: human(k).toLowerCase() } }, h('div', { class: 'row' }, h('span', { class: 'lab' }, human(k)), !ro && h('button', { type: 'button', class: 'fx plain', 'aria-label': `Add to ${human(k)}`, title: 'Add', onclick: () => { const s = sel[0], r = S.insertInto(src, sel, k, kind.code); r && edit(r.src, s); } }, icon('plus'))),
         h('ul', { class: 'items' }, l.map((s, i) => { const x = S.args(src, s), m = S.callName(src, s), t = S.literal(x.label ?? x.text), go2 = () => choose(s), mv = by => () => { const keepSel = sel[0], r = S.move(src, s, by); r && edit(r.src, keepSel); }; return h('li', {}, h('button', { type: 'button', class: 'item', onclick: go2 }, title(m), ' ', h('span', { class: 'muted' }, t || (x.label ? x.label : i + 1))), !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Actions for ${title(m)} ${t || i + 1}`, onclick: e => popMenu(e.currentTarget, [['pencil', 'Edit', go2], ['copy', 'Duplicate', () => { const k2 = sel[0], r = S.insertBeside(src, s, S.copy(src, s)); r && edit(r.src, k2); }], ['arrow-up', 'Move up', i > 0 && mv(-1)], ['arrow-down', 'Move down', i < l.length - 1 && mv(1)], ['trash', 'Delete', () => edit(S.remove(src, s), sel[0]), { danger: true }]]) }, icon('dots'))); })), !l.length && h('p', { class: 'muted' }, 'None yet.'));
+    };
+    const stacking = v => {
+      const widths = ['PHONE', 'TABLET_PORTRAIT', 'TABLET_LANDSCAPE', 'DESKTOP_NARROW', 'DESKTOP', 'DESKTOP_WIDE'];
+      const src = v?.trim() ?? (n === 'columnsLayout' ? '"PHONE"' : '"NEVER"');
+      const values = src.startsWith('{') && src.endsWith('}') ? src.slice(1, -1).split(',') : [src];
+      const on = new Set(values.map(S.literal));
+      if ([...on].some(w => w !== 'NEVER' && !widths.includes(w))) return null;
+      const write = () => {
+        const checked = [...box.querySelectorAll('input:checked')].map(x => S.quote(x.value));
+        set('stackWhen', checked.length ? '{' + checked.join(', ') + '}' : '"NEVER"');
+      };
+      const box = h('div', { class: 'uf-pick' }, widths.map(w => h('label', { class: 'one' },
+        h('input', { type: 'checkbox', value: w, checked: on.has(w), disabled: ro, onchange: write }), human(w.toLowerCase().replaceAll('_', ' ')))),
+        h('small', { class: 'muted' }, 'Clear all to keep one row at every width.'));
+      return box;
     };
     /** A grid of records: tick which of the record type's user filters it shows. Anything else stays an expression. */
     const userFilters = v => {

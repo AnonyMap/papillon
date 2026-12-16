@@ -113,7 +113,7 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
     }
     Ok(out)
 }
-fn row(h: &PHost, rt: &str, id: &J, fields: Vec<Value>) -> Result<Option<Value>> {
+pub(crate) fn row(h: &PHost, rt: &str, id: &J, fields: Vec<Value>) -> Result<Option<Value>> {
     let mut f = Fields::new();
     f.insert("fields".into(), Value::list(fields));
     f.insert("recordType".into(), Value::obj("recordType", rt));

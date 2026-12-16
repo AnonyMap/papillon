@@ -254,6 +254,8 @@ with sync_playwright() as p:
     builders.upgrade(adm, URL); done("cancel an upgrade in Admin and confirm it in Monitor")
     builders.membership(adm, URL); done("group rules add and remove matches while keeping direct members")
     builders.event_history(adm, URL); done("an interface and record page show the same changed values")
+    builders.import_table(adm, URL); done("review, cancel and import an existing table")
+    builders.news(adm, URL); done("a post on a record appears in News")
     builders.charts(adm, URL); done("scatter, organisation and hierarchy browsers render and save")
     builders.visibility(adm, URL); done("page and group rules apply to links and open screens")
     builders.branding(adm, URL); done("site name, colours and account options persist")

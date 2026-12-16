@@ -128,6 +128,9 @@ pub trait Host {
     fn plugin_rule(&self, _name: &str) -> Option<String> { None }
     /// Platform functions such as user() and isusermemberofgroup(). None means unknown.
     fn system(&self, _name: &str, _args: &[Value]) -> Option<Result<Value>> { None }
+    fn report_counts(&self, people: &[String], _total: bool) -> Result<Vec<Value>> {
+        Ok(vec![Value::Int(0); people.len()])
+    }
     fn organization(&self, user: &str, _all: bool) -> Result<(Vec<Value>, Vec<Value>)> {
         Ok((vec![Value::obj("user", user)], vec![]))
     }
@@ -195,9 +198,18 @@ fn positional(name: &str) -> &'static [&'static str] {
         "hierarchybrowserfieldtree" => &["label", "labelPosition", "instructions", "helpTooltip", "pathValue", "pathSaveInto", "nodeConfigs", "nextLevelValues"],
         "hierarchybrowserfieldcolumns" => &["label", "labelPosition", "instructions", "helpTooltip", "firstColumnValues", "nodeConfigs", "pathValue", "pathSaveInto", "nextColumnValues", "selectionValue", "selectionSaveInto"],
         "eventhistorylist" | "eventhistorylistfield" => &["recordType", "identifier", "label", "labelPosition", "instructions", "showWhen", "recordIdentifier"],
-        "orgchartfield" => &["label", "labelPosition", "instructions", "value", "saveInto", "showAllAncestors"],
-        "scatterchartfield" => &["data", "label", "instructions", "xAxisTitle", "yAxisTitle"],
+        "orgchartfield" => &["label", "labelPosition", "instructions", "value", "saveInto", "showAllAncestors", "helpTooltip", "accessibilityText", "showWhen", "showTotalCounts"],
+        "scatterchartfield" => &["data", "label", "instructions", "xAxisTitle", "yAxisTitle", "xAxisMin", "xAxisMax", "yAxisMin", "yAxisMax", "referenceLines", "showDataLabels", "showLegend", "showTooltips"],
+        "chartreferenceline" => &["label", "value", "showWhen", "color", "style"],
         "richtextitem" => &["text", "style", "size", "color", "link"],
+        "columnslayout" => &["columns", "alignVertical", "showWhen", "marginBelow", "stackWhen", "showDividers", "spacing", "marginAbove"],
+        "sidebysidelayout" => &["items", "alignVertical", "showWhen", "spacing", "marginBelow", "stackWhen", "marginAbove"],
+        "headercontentlayout" => &["header", "contents", "contentsWidth", "showWhen", "backgroundColor", "contentsPadding", "isHeaderFixed", "footer"],
+        "headertemplatefull" => &["title", "secondaryText", "titleColor", "secondaryTextColor", "backgroundColor", "stampIcon", "stampColor"],
+        "billboardlayout" => &["backgroundMedia", "backgroundColor", "showWhen", "height", "marginBelow", "overlay", "accessibilityText", "marginAbove", "backgroundMediaPositionHorizontal", "backgroundMediaPositionVertical"],
+        "baroverlay" => &["position", "contents", "showWhen", "style", "padding"],
+        "columnoverlay" => &["alignVertical", "position", "width", "contents", "showWhen", "style", "padding"],
+        "fulloverlay" => &["alignVertical", "contents", "showWhen", "style", "padding"],
         "columnlayout" => &["contents", "width", "showWhen"],
         "richtextimage" => &["image", "altText", "caption", "size", "link"],
         "webimage" => &["source", "altText", "caption", "link", "showWhen"],
@@ -654,6 +666,11 @@ impl<'h> Ctx<'h> {
         if c == "orgChartField" {
             let user = match f.get("value") { Some(Value::Obj(o)) => o.id.clone(), Some(v) if !v.is_empty() => v.to_text(), _ => self.host.user() };
             let (path, reports) = self.host.organization(&user, f.get("showAllAncestors").is_some_and(Value::truthy))?;
+            let people: Vec<String> = path.iter().chain(&reports).map(|p| match p {
+                Value::Obj(o) => o.id.clone(), v => v.to_text(),
+            }).collect();
+            let counts = self.host.report_counts(&people, f.get("showTotalCounts").is_some_and(Value::truthy))?;
+            f.insert("reportCounts".into(), Value::list(counts));
             f.insert("ancestors".into(), Value::list(path));
             f.insert("reports".into(), Value::list(reports));
         }

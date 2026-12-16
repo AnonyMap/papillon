@@ -1040,6 +1040,34 @@ def main():
     eq("people comment", ana2("POST", f"/suite/api/news/{e1['id']}/comments", {"message": "Thanks!"})[0], 200)
     pid_ = next(e["id"] for e in n["entries"] if e["message"] == "Only for Ben")
     eq("but not on what they can't see", ana2("POST", f"/suite/api/news/{pid_}/comments", {"message": "hi"})[0], 404)
+    rt_news = next(o["uuid"] for o in adm("GET", S + "objects")[1] if o["name"] == "EQ Request")
+    key_news = sql_one("select min(id) from appdata.eq_request")
+    post = dict(feed=fd, message="@BEN, @ben. @zed please check", tags=[dict(recordType=rt_news, identifier=key_news)])
+    eq("people cannot post to hidden feeds", zed("POST", "/suite/api/news", post)[0], 404)
+    eq("empty post rejected", ana2("POST", "/suite/api/news", dict(post, message="  "))[0], 400)
+    eq("unknown record rejected", adm("POST", "/suite/api/news", dict(post, tags=[dict(recordType=rt_news, identifier=-1)]))[0], 400)
+    c, posted = ana2("POST", "/suite/api/news", post)
+    check("people post about a record", c == 200, posted)
+    alerts = lambda who: who("GET", "/suite/api/home")[1]["mentions"]
+    eq("hidden feed sends no visible notification", alerts(zed), [])
+    eq("duplicate mentions notify once", len(alerts(ben)), 1)
+    tagged = "/suite/api/news?type=" + rt_news + "&id="
+    eq("tagged record has the post", [x["message"] for x in ben("GET", tagged + key_news)[1]["entries"]], [post["message"]])
+    eq("other records do not", ben("GET", tagged + "0")[1]["entries"], [])
+    tagger = model("EQ Tag", [], [step(0,"core.0","Start",[1]),
+        step(1,"appian.system.smart-services.post-custom-event-to-feed-5","Post",[2],params=[
+            P_("FeedId","cons!EQ_NEWS_FEED"), P_("Message",'"Process tag"'),
+            P_("RecordTags", f"a!toRecordIdentifier(identifier: {key_news}, recordType: 'recordType!EQ Request')")]),
+        step(2,"core.1","End",[])])
+    eq("a process tags a record", started(tagger, {})["status"], "completed")
+    eq("the process post joins the person’s post", [x["message"] for x in ben("GET", tagged + key_news)[1]["entries"]], ["Process tag",post["message"]])
+    if alerts(ben):
+        alert = alerts(ben)[0]
+        ben("POST", f"/suite/api/mentions/{alert['id']}/dismiss", {})
+        eq("dismissed across sessions", alerts(ben), [])
+        ben("POST", f"/suite/api/news/{alert['entry']}/comments", {"message":"mail@ben @ana!"})
+        eq("a comment notifies the author it mentions", len(alerts(ana2)), 1)
+        eq("email is not a mention", alerts(ben), [])
     eq("nor on a feed hidden from them", zed("POST", f"/suite/api/news/{e1['id']}/comments", {"message": "hi"})[0], 404)
     o = adm("GET", S + "objects/" + fd)[1]
     c, r = adm("PUT", S + "objects/" + fd, {"version": o["version"], "change": {"fields": {"showInCatalog": "false"}}}); check("a feed can be left out of the list", c == 200 and not any(f["uuid"] == fd for f in ben("GET", "/suite/api/news")[1]["feeds"]), r)
@@ -1230,6 +1258,46 @@ def main():
     eq("text that isn't a date is ignored", pick({**none, ids[2]: ["soon", "<script>"]})["totalCount"], every)
     adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"filters": [{"uuid": f["uuid"], "name": f["name"], "field": f["field"], "label": f["label"].strip('"'), "expr": f["expr"]} for f in o["data"]["filters"][:2]]}})
 
+    section("Record type from an existing table")
+    assert sql("""create table appdata.b6_stock (sku varchar(40), stock_no serial primary key, total numeric(12,2), ready boolean, day date, seen timestamp, slot time);
+        insert into appdata.b6_stock(sku,total,ready) values ('Lamp',14.25,true);
+        create table appdata.b6_pair(a int,b int,primary key(a,b));
+        create table appdata.b6_bad(a int primary key,raw bytea)""")
+    eq("table picker is for administrators", dee("GET", S + "tables")[0], 403)
+    check("application tables only", "b6_stock" in adm("GET", S + "tables")[1] and "pp_user" not in adm("GET", S + "tables")[1])
+    fields_db = adm("GET", S + "tables/b6_stock")[1]
+    eq("column order, key and types", [(x["name"],x["type"],x["key"]) for x in fields_db], [
+        ("sku","Text",False),("stock_no","Integer",True),("total","Decimal",False),("ready","Boolean",False),
+        ("day","Date",False),("seen","DateTime",False),("slot","Time",False)])
+    spec = dict(kind="recordType",name="Stock Items",table="b6_stock",importTable=True)
+    eq("a submitted table name also needs permission", dee("POST", S+"objects", spec)[0], 403)
+    for bad in ["b6_pair", "b6_bad", "b6_missing"]:
+        eq("refuse " + bad, adm("POST", S+"objects", dict(spec,table=bad))[0], 400)
+    eq("no missing table created", sql_one("select to_regclass('appdata.b6_missing') is null"), "t")
+    eq("reject stale column preview", adm("POST", S+"objects", dict(spec,fields=fields_db[:-1]))[0], 400)
+    c, imported = adm("POST", S+"objects", dict(spec,fields=fields_db))
+    check("use the table without adding default columns", c == 200 and sql_one("select count(*) from information_schema.columns where table_schema='appdata' and table_name='b6_stock'") == "7", imported)
+    eq("the existing row opens by its real key", Screen(adm,kind="record",type=imported["uuid"],id=1).r["title"], "Lamp")
+
+    section("Read-time custom fields")
+    stock = S + "objects/" + imported["uuid"]
+    source = adm("GET", stock)[1]
+    live = [dict(name="asOf", type="Date", custom=True, expr="TODAY()"),
+            dict(name="checked", type="DateTime", custom=True, expr="now()"),
+            dict(name="combined", type="Integer", custom=True, expr="year(today()) + rv!record['recordType!Stock Items.fields.stock_no']")]
+    c, r = adm("PUT", stock, dict(version=source["version"], lists=dict(fields=source["data"]["fields"] + live)))
+    check("add clock expressions", c == 200, r)
+    check("wait for initial calculation", until(lambda: sql_one("select cf_combined is not null from appdata.b6_stock") == "t"))
+    assert sql("update appdata.b6_stock set cf_asof='2001-01-01',cf_checked='2001-01-01',cf_combined=0")
+    yr = time.gmtime().tm_year
+    read_stock = "a!queryRecordByIdentifier(recordType:'recordType!Stock Items',identifier:1)"
+    c, r = adm("POST", S+"test", dict(expression=f"a!localVariables(local!r:{read_stock}, {{year(local!r.asOf), year(local!r.checked), local!r.combined}})"))
+    eq("dates come from this read and use the row", r.get("value"), [yr,yr,yr+1])
+    eq("reading doesn't rewrite snapshots", sql_one("select cf_combined from appdata.b6_stock"), "0")
+    c, r = adm("POST", S+"test", dict(expression="""a!queryRecordType(recordType:'recordType!Stock Items',
+        filters:a!queryFilter(field:'recordType!Stock Items.fields.combined',operator:"=",value:0),pagingInfo:a!pagingInfo(1,1))"""))
+    check("cannot filter on the old value", "calculated when read" in str(r), r)
+
     section("Custom record fields")
     o = adm("GET", S + "objects/" + rt)[1]
     band = {"name": "costBand", "label": "Cost band", "type": "Text", "custom": True, "expr": "if(rv!record['recordType!EQ Request.fields.cost'] >= 1000, \"High\", \"Low\")"}
@@ -1301,6 +1369,11 @@ def main():
     code, refreshed = dee("POST", "/suite/api/event", {"screen": open_list.r["screen"], "refresh": True, "revision": 0}, node=b)
     eq("the open list rechecks access after a rule change", (code, refreshed["ui"]["events"]), (200, []))
     eq("a reader sees history", detail(ben).r["record"]["history"], history())
+    restricted = dict(feed=fd, message="Only readers @ana", tags=[dict(recordType=rt, identifier=event_id)])
+    _, thread = ben("POST", "/suite/api/news", restricted)
+    eq("a record rule also hides the tagged entry", ana("GET", tagged + str(event_id))[1]["entries"], [])
+    check("and the mention", not any(x["entry"] == thread["id"] for x in alerts(ana)))
+    eq("the hidden post cannot be commented on", ana("POST", f"/suite/api/news/{thread['id']}/comments", {"message":"hi"})[0], 404)
     def seen(who):
         # With every user filter cleared, as the page's defaults narrow the list
         x = Screen(who, kind="page", site="equipment", page="requests"); g = find(x.ui, lambda v: "filterChoices" in v)
@@ -1316,6 +1389,7 @@ def main():
     o = adm("GET", S + "objects/" + rt)[1]
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": []}}); check("rules are removed", c == 200 and "papillon-row-security" not in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode(), r)
     eq("and everyone sees every record again", seen(ana)["totalCount"], every_n)
+    eq("record news rechecks current rules", ana("GET", tagged + str(event_id))[1]["entries"][0]["id"], thread["id"])
 
     section("Record-level security through relationships")
     def made(name, table, fields):

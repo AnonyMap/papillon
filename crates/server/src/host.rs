@@ -351,6 +351,20 @@ impl Drop for PHost<'_> { fn drop(&mut self) { if self.tx.get() { let _ = self.c
 fn arg<'v>(f: &'v Fields, k: &str) -> &'v Value { static N: Value = Value::Null; f.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map_or(&N, |x| x.1) }
 fn one(k: &str, v: Value) -> Value { Value::map([(k.to_string(), v)].into_iter().collect()) }
 
+// Row expressions run while the query owns the connection. Allow pure expression
+// rules and references, without starting another query, process or integration.
+struct Reader<'a>(&'a dyn Host, chrono::NaiveDateTime);
+impl Host for Reader<'_> {
+    fn now(&self) -> chrono::NaiveDateTime { self.1 }
+    fn user(&self) -> String { self.0.user() }
+    fn rule_by_id(&self, id: &str) -> Option<Arc<RuleDef>> { self.0.rule_by_id(id) }
+    fn rule_by_name(&self, n: &str) -> Option<Arc<RuleDef>> { self.0.rule_by_name(n) }
+    fn name_ref(&self, d: &str, n: &str) -> Option<Value> { self.0.name_ref(d, n) }
+    fn stored_ref(&self, id: &str) -> Option<Value> { self.0.stored_ref(id) }
+    fn field_path(&self, id: &str) -> Option<Vec<String>> { self.0.field_path(id) }
+    fn calendar(&self) -> R<Arc<Calendar>> { err("Calendars are unavailable in fields calculated on read") }
+}
+
 impl Host for PHost<'_> {
     fn rule_time(&self, id: &str, elapsed: std::time::Duration) { crate::timings::record(id, elapsed, false); }
     fn zone(&self) -> &str { &self.user.zone }
@@ -442,6 +456,20 @@ impl Host for PHost<'_> {
         Ok(out)
     }
     fn field_path(&self, id: &str) -> Option<Vec<String>> { let (_, rels, f) = self.reg.field(id)?; Some(rels.iter().chain(f.iter()).filter_map(|x| x["name"].as_str().map(Into::into)).collect()) }
+    fn report_counts(&self, people: &[String], total: bool) -> R<Vec<Value>> {
+        // UNION visits each (manager, descendant) once even for a supervisor cycle.
+        let rows = self.c.borrow_mut().query("with recursive roots as (
+                select name, n from unnest($1::text[]) with ordinality p(name,n)
+            ), reports(manager, person) as (
+                select r.name,u.username from roots r join pp_user u on lower(u.supervisor)=lower(r.name) where u.active
+                union
+                select d.manager,u.username from reports d join pp_user u on lower(u.supervisor)=lower(d.person)
+                where $2 and u.active
+            )
+            select count(d.person) from roots r left join reports d on d.manager=r.name and d.person<>r.name
+            group by r.n order by r.n", &[&people, &total]).map_err(records::db)?;
+        Ok(rows.iter().map(|r| Value::Int(r.get(0))).collect())
+    }
     fn organization(&self, user: &str, all: bool) -> R<(Vec<Value>, Vec<Value>)> {
         let mut c = self.c.borrow_mut();
         let mut path = vec![];
@@ -464,7 +492,7 @@ impl Host for PHost<'_> {
     fn query(&self, kind: &str, a: &Fields) -> R<QueryResult> {
         self.step(|| {
             if kind == "queryprocessanalytics" { return self.process_report(a) }
-            if kind == "queryentity" { let t = self.entity(arg(a, "entity"))?; let q = arg(a, "query").fields().cloned().unwrap_or_default(); return records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &records::Guards::new()) }
+            if kind == "queryentity" { let t = self.entity(arg(a, "entity"))?; let q = arg(a, "query").fields().cloned().unwrap_or_default(); return records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &records::Guards::new(), self) }
             let t = self.record_table(arg(a, "recordType"))?;
             let mut q = a.clone();
             if kind == "queryrecordbyidentifier" {
@@ -473,7 +501,7 @@ impl Host for PHost<'_> {
                 q.insert("filters".into(), Value::map(f));
             }
             let g = self.guards()?;
-            records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &g)
+            records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &g, &Reader(self, self.now()))
         })
     }
     fn native(&self, rule: &RuleDef, args: &Fields, saving: bool) -> R<Value> {
@@ -749,8 +777,9 @@ impl ProcHost for PHost<'_> {
                 let (mut users, mut groups) = (vec![], vec![]);
                 for v in arg(a, "Viewers").items() { match &v { Value::Obj(o) if o.kind == "group" => groups.push(o.id.clone()), v => users.push(oid(v)) } }
                 let viewers = (!users.is_empty() || !groups.is_empty()).then(|| serde_json::json!({ "users": users, "groups": groups }));
-                let tags = Value::list(arg(a, "RecordTags").items()).to_json();
+                let tags = crate::news::tags(self, &Value::list(arg(a, "RecordTags").items()).to_json())?;
                 let id: i64 = self.c.borrow_mut().query_one("insert into pp_feed_entry(feed,author,message,viewers,tags,process) values ($1,$2,$3,$4,$5,nullif($6::bigint,0)) returning id", &[&feed.uuid, &self.user.username, &msg.chars().take(10000).collect::<String>(), &viewers, &tags, &self.pid.get()]).map_err(records::db)?.get(0);
+                crate::news::notify(self, id, &msg.chars().take(10000).collect::<String>())?;
                 f(vec![("EntryId", Value::text(id.to_string()))])
             }
             k if k.starts_with("post-comment-to-feed") => {
@@ -761,6 +790,7 @@ impl ProcHost for PHost<'_> {
                 let feed = feed.and_then(|f| self.reg.get(&f)).ok_or_else(|| ExprError::new("There is no such feed entry"))?;
                 self.may_use(&feed)?;
                 let c: i64 = self.c.borrow_mut().query_one("insert into pp_feed_comment(entry,author,message) values ($1,$2,$3) returning id", &[&id, &self.user.username, &msg.chars().take(10000).collect::<String>()]).map_err(records::db)?.get(0);
+                crate::news::notify(self, id, &msg.chars().take(10000).collect::<String>())?;
                 f(vec![("CommentId", Value::text(c.to_string()))])
             }
             "internal.19" => { self.admin_only("add people to groups")?; self.group_edit(arg(a, "Group"), arg(a, "UsersAndGroups"), false)?; f(vec![]) }
