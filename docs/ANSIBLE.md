@@ -260,3 +260,40 @@ Run with `--read-only`, writable storage for UID and GID 10001 at
 and secret settings. Use Docker image format with Podman for HEALTHCHECK.
 This image still needs site review, scanning and approval before deployment
 in a restricted environment. It has no Iron Bank accreditation.
+
+## Hardened EL9 hosts
+
+Set `papillon_stig: true` in all.vars for site and upgrade runs (default
+false). This targets pre-hardened hosts. It does not certify compliance or
+change global policy. Before deployment:
+
+* Install EL9 in FIPS mode, keep the system SSH crypto policy and use a
+  compatible key such as RSA 3072 with RSA-SHA2 signatures. Test Ansible
+  SSH and sudo first. The roles require kernel FIPS, FIPS crypto policy
+  and `noexec` on the filesystem containing /tmp. Set login umask 077.
+  Use pipelining with the packaged Python interpreter and site-approved
+  Ansible staging directories. Papillon uses UMask=0077 and PrivateTmp.
+  SAML runs packaged xmlsec1 with temporary XML and key data. No script
+  or binary needs to execute from /tmp.
+* Enable auditd and fapolicyd on app nodes. Keep the file trust backend
+  enabled. Verify the release on the controller before deploying. Each
+  install refreshes the size and SHA-256 trust entry before restart.
+  Audit watches record writes and attribute changes under /etc/papillon
+  (including secrets), the service and overrides, and the binary.
+  Check with `auditctl -l` and `ausearch -k papillon_config`. With immutable
+  rules schedule a maintenance window for first install. Reboot after
+  staging the rules and rerun site before returning nodes to traffic.
+* Stage a root-only combined chain and private key at
+  /etc/haproxy/papillon.pem on each proxy. Configure the trusted edge
+  to verify this certificate over HTTPS on 443 instead of HTTP on 8080.
+  HAProxy uses the EL OpenSSL system cipher profile and TLS 1.2 or newer.
+  Only loopback retains HTTP for probes. Remove obsolete edge firewall
+  grants on migration. Keep the private backend network isolated.
+* Local PostgreSQL uses SCRAM-SHA-256 for host and replication logins
+  and the role explicitly selects SCRAM when provisioning passwords.
+  Require SCRAM separately on managed databases. SCRAM does not encrypt
+  database traffic. Verify the Papillon build and its crypto modules
+  separately from the host policy.
+
+Disabling the switch stops managing audit and trust entries. Retire these
+through site change control and coordinate the edge port change.

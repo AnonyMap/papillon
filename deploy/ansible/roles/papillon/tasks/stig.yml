@@ -1,0 +1,48 @@
+---
+- name: Measure installed release
+  ansible.builtin.stat:
+    path: /usr/local/bin/papillon
+    checksum_algorithm: sha256
+  register: papillon_release
+
+- name: Trust just this release
+  ansible.builtin.copy:
+    dest: /etc/fapolicyd/trust.d/papillon
+    content: "/usr/local/bin/papillon {{ papillon_release.stat.size }} {{ papillon_release.stat.checksum }}\n"
+    mode: "0600"
+
+- name: Refresh trust before any restart including retries
+  ansible.builtin.command: fapolicyd-cli --update
+  changed_when: false
+
+- name: Audit configuration and executable changes
+  ansible.builtin.copy:
+    dest: /etc/audit/rules.d/70-papillon.rules
+    mode: "0600"
+    content: |
+      -w /etc/papillon -p wa -k papillon_config
+      -w /etc/systemd/system/papillon.service -p wa -k papillon_unit
+      -w /etc/systemd/system/papillon.service.d -p wa -k papillon_override
+      -w /usr/local/bin/papillon -p wa -k papillon_binary
+  register: papillon_rules
+
+- name: Check whether audit rules are locked
+  ansible.builtin.command: auditctl -s
+  changed_when: false
+  register: papillon_audit
+
+- name: Load new watches on mutable hosts
+  ansible.builtin.command: augenrules --load
+  when: papillon_rules.changed and 'enabled 2' not in papillon_audit.stdout
+  changed_when: true
+
+- name: Verify active watches
+  ansible.builtin.command: auditctl -l
+  changed_when: false
+  register: papillon_watches
+
+- name: Require loaded rules before activation
+  ansible.builtin.assert:
+    that: item in papillon_watches.stdout
+    fail_msg: Load the staged rules (reboot for immutable audit), then rerun the play.
+  loop: [papillon_config, papillon_unit, papillon_override, papillon_binary]

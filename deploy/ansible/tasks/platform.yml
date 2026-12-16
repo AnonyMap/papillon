@@ -13,3 +13,7 @@
     that: >-
       ansible_facts.os_family == 'Debian' or
       (papillon_el and ansible_facts.distribution_major_version == '9')
+
+- name: Verify hardened host prerequisites
+  when: papillon_stig | default(false) | bool
+  ansible.builtin.import_tasks: stig.yml

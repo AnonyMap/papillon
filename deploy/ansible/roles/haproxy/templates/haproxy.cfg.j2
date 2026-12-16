@@ -17,7 +17,12 @@ defaults
   timeout client 60s
   timeout server 60s
 frontend web
+{% if papillon_stig | default(false) | bool %}
+  bind 127.0.0.1:8080
+  bind :443 ssl crt /etc/haproxy/papillon.pem ssl-min-ver TLSv1.2 ciphers PROFILE=SYSTEM
+{% else %}
   bind :8080
+{% endif %}
   # Only Papillon's own addresses are public: not /metrics
   http-request deny if { path /metrics }
   default_backend papillon

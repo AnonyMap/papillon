@@ -76,6 +76,10 @@
   changed_when: papillon_labels.stdout | length > 0
   when: papillon_el
 
+- name: Apply hardened application policy
+  ansible.builtin.include_tasks: stig.yml
+  when: papillon_stig | default(false) | bool
+
 - name: Apply changes before probing
   ansible.builtin.meta: flush_handlers
 
