@@ -293,18 +293,23 @@ rule("CM_appliesOne", f"""a!localVariables(
   local!value: if(length(local!done) > 0, index(local!done, 1, {{}}).outcome, index(local!values, 1, {{}}).value),
   local!same: and(local!found, lower(trim(local!value)) = lower(local!answer)),
   if(
-    or(local!rule = "", local!at = 0),
+    local!rule = "",
     true,
-    if(local!not, not(local!same), local!same)
+    /* A part without = or <> can't be checked: it doesn't hold */
+    if(local!at = 0, false, if(local!not, not(local!same), local!same))
   )
 )""", [("caseId", "Integer"), ("onlyWhen", "Text")],
      description="Whether one condition holds: an earlier decision, or one of the case's answers, has a value: Name = value, or Name <> value")
-rule("CM_parts", """a!flatten(a!forEach(items: split(substitute(trim(a!defaultValue(ri!onlyWhen, "")), " or ", "|"), "|"), expression: a!map(all: split(substitute(fv!item, " and ", "|"), "|"))))""",
+rule("CM_parts", """a!localVariables(
+  local!text: trim(a!defaultValue(ri!onlyWhen, "")),
+  local!or: substitute(substitute(substitute(local!text, " or ", "|"), " OR ", "|"), " Or ", "|"),
+  a!flatten(a!forEach(items: split(local!or, "|"), expression: a!map(all: split(substitute(substitute(substitute(fv!item, " and ", "|"), " AND ", "|"), " And ", "|"), "|"))))
+)""",
      [("onlyWhen", "Text")], description="A condition split into alternatives (or), each a list of conditions that must all hold (and)")
 rule("CM_applies", """if(
   trim(a!defaultValue(ri!onlyWhen, "")) = "",
   true,
-  or(a!forEach(items: rule!CM_parts(onlyWhen: ri!onlyWhen), expression: and(a!forEach(items: fv!item.all, expression: rule!CM_appliesOne(caseId: ri!caseId, onlyWhen: fv!item)))))
+  or(a!forEach(items: rule!CM_parts(onlyWhen: ri!onlyWhen), expression: and(a!forEach(items: fv!item.all, expression: and(trim(fv!item) <> "", rule!CM_appliesOne(caseId: ri!caseId, onlyWhen: fv!item))))))
 )""", [("caseId", "Integer"), ("onlyWhen", "Text")],
      description="Whether a task applies: always, unless it runs only when conditions hold. Join conditions with and, or alternatives with or: Building = North Hall and Fault = Leak or Priority = High")
 rule("CM_conditionOk", """or(
@@ -1052,10 +1057,13 @@ KIND_MODEL["Go back"] = model("CM Task Go Back", "Repeats a block of the case's 
   local!all: {q("Task", [("caseId", "=", 'pv!case[' + C("id") + ']')], sort="position", size=5000)}.data,
   local!times: length(where(a!forEach(local!all, and(fv!item[{TK("name")}] = pv!task[{TK("name")}], fv!item[{TK("status")}] = "Done", left(a!defaultValue(fv!item[{TK("outcome")}], ""), 10) = "Went back "), false))),
   local!inBlock: index(local!all, where(a!forEach(local!all, fv!item[{TK("block")}] = pv!task[{TK("choices")}]), {{}}), {{}}),
-  local!first: if(length(local!inBlock) = 0, 0, tointeger(index(local!inBlock, 1, {{}})[{TK("position")}] / 10000)),
-  local!pattern: index(local!inBlock, where(a!forEach(local!inBlock, tointeger(fv!item[{TK("position")}] / 10000) = local!first), {{}}), {{}}),
+  local!band: a!forEach(local!inBlock, (fv!item[{TK("position")}] - mod(fv!item[{TK("position")}], 10000)) / 10000),
+  local!first: if(length(local!inBlock) = 0, 0, index(local!band, 1, 0)),
+  /* The block as planned: its first placement, without copies made by earlier rounds (they sit between planned tasks) */
+  local!pattern: index(local!inBlock, where(a!forEach(local!inBlock, and(index(local!band, fv!index, -1) = local!first, mod(fv!item[{TK("position")}], 100) = 0)), {{}}), {{}}),
+  local!ended: contains({{"Closed", "Cancelled"}}, a!queryRecordByIdentifier(recordType: {R("Case")}, identifier: pv!case[{C("id")}])[{C("status")}]),
   if(
-    or(local!times >= 3, length(local!pattern) = 0, length(local!pattern) > 30),
+    or(local!ended, local!times >= 3, length(local!pattern) = 0, length(local!pattern) > 30),
     {{}},
     a!forEach(
       items: local!pattern,
@@ -1585,7 +1593,8 @@ update(CASE, change=dict(fields=dict(titleExpr=f'rv!record[{C("number")}] & ": "
        lists=dict(views=[dict(name='"Summary"', url="summary", ui="rule!CM_CaseView(record: rv!record)")],
                   actions=[dict(key="new", title="New case", target=NEW, context="", visible="true()", list=True),
                            dict(key="claim", title="Claim", target=CLAIM, context="a!map(case: rv!record)", list=False, visible=f"and({is_open}, a!isNullOrEmpty(rv!record.owner), {on_team})"),
-                           dict(key="note", title="Add a note or document", target=NOTE_PM, context="a!map(case: rv!record)", list=False, visible=is_open),
+                           dict(key="note", title="Add a note or document", target=NOTE_PM, context="a!map(case: rv!record)", list=False,
+                                visible=f'and({is_open}, or({on_team}, tostring(rv!record.requester) = tostring(loggedInUser()), tostring(rv!record.openedBy) = tostring(loggedInUser())))'),
                            dict(key="change", title="Change owner or priority", target=CHANGE, context="a!map(case: rv!record, owner: rv!record.owner, priority: rv!record.priority)", list=False, visible=f"and({is_open}, {on_team})"),
                            dict(key="rate", title="Rate this case", target=RATE, context="a!map(case: rv!record)", list=False, visible='and(rv!record.status = "Closed", a!isNullOrEmpty(rv!record.rating), tostring(rv!record.requester) = tostring(loggedInUser()))'),
                            dict(key="cancel", title="Cancel case", target=CANCEL, context="a!map(case: rv!record)", list=False, visible=f"and({is_open}, {on_team})")],

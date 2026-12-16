@@ -1839,6 +1839,7 @@ def main():
     eq("only when: something the case doesn't have isn't equal", [applies(cid, "Colour = Red"), applies(cid, "Colour <> Red")], [False, True])
     eq("only when: and", [applies(cid, "Building = North Hall and Colour <> Red"), applies(cid, "Building = North Hall and Colour = Red")], [True, False])
     eq("only when: or", [applies(cid, "Colour = Red or Building = North Hall"), applies(cid, "Colour = Red or Building = South Hall")], [True, False])
+    eq("only when: keywords in capitals, a part without = and an empty part", [applies(cid, "Colour = Red OR Building = North Hall"), applies(cid, "Building = North Hall and windows"), applies(cid, "Colour = Red or  or Colour = Blue")], [True, False, False])
     eq("only when: and binds tighter than or", applies(cid, "Colour = Red and Building = North Hall or Building <> South Hall"), True)
     ok_ = lambda t: Screen(adm, kind="preview", expression=f'rule!CM_conditionOk(onlyWhen: "{t}")').r.get("ui")
     eq("a condition without = or <> is refused", [ok_("Building = North Hall and Colour"), ok_("A = b or C <> d"), ok_("")], [False, True, True])
@@ -1919,7 +1920,7 @@ def main():
     check("it lists her case types with their numbers", "By case type" in d.text() and "Repair" in d.text() and "Average days to close" in d.text(), d.text()[:800])
     o = Screen(U["otto"], kind="page", site="case-setup", page="dashboard"); check("otto's shows only his", o.status == 200 and "Repair" not in o.text() and "Account access" in o.text(), o.text()[:800])
     check("a manager can read his category's cases, not others'", Screen(U["otto"], kind="record", type=CASE, id=int(cid)).status in (400, 403, 404))
-    check("nor their notes", "Spoke to Rita" not in Screen(U["maria"], kind="record", type=CASE, id=int(cid)).text())
+    check("nor their notes", "Spoke to Rita" not in Screen(U["maria"], kind="record", type=CASE, id=int(cid)).text()); check("and can't add notes to them", "Add a note or document" not in actions(Screen(U["maria"], kind="record", type=CASE, id=int(cid))))
     check("workers can't open the dashboard", Screen(U["wendy"], kind="page", site="case-setup", page="dashboard").status in (403, 404))
     section("Case Management: rating a closed case")
     acts_of = lambda who, i: {x["title"]: x for x in (Screen(U[who], kind="record", type=CASE, id=int(i)).r.get("record") or {}).get("actions", [])}

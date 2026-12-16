@@ -37,7 +37,7 @@ A walk through it:
 
 **Service levels.** A step can allow a number of days. The task is due that many days after it starts, counting only working days of the business calendar (Admin console > Business calendar: weekdays, hours and holidays) when the case type says so. Overdue tasks show in red in the workspace and on the case, and at the due time the team is emailed.
 
-**Tasks that depend on a decision or an answer.** A step can say *Only when*, such as `Choose who fixes it = A contractor` or `Building <> North Hall`. The name is an earlier decision, or else a question asked when the case was opened; `=` and `<>` compare its value, ignoring case. Join conditions with `and`, or give alternatives with `or` (`and` is checked first): `Building = North Hall and Fault = Leak or Priority = High`. When the case gets there, the step runs only if the condition holds; otherwise it's marked Skipped and the case moves on. A task block in a case type's workflow can have its own *Only when* too, which applies to every task in it. In the sample, *Get a contractor quote* runs only when a contractor does the repair.
+**Tasks that depend on a decision or an answer.** A step can say *Only when*, such as `Choose who fixes it = A contractor` or `Building <> North Hall`. The name is an earlier decision, or else a question asked when the case was opened; `=` and `<>` compare its value, ignoring case. Join conditions with `and`, or give alternatives with `or` (`and` is checked first): `Building = North Hall and Fault = Leak or Priority = High`. So a value can't contain the words *and* or *or*, and a part without `=` or `<>` never holds. When the case gets there, the step runs only if the condition holds; otherwise it's marked Skipped and the case moves on. A task block in a case type's workflow can have its own *Only when* too, which applies to every task in it. In the sample, *Get a contractor quote* runs only when a contractor does the repair.
 
 **Ratings.** When a case closes, the person it was for can choose **Rate this case** on it, once, from 1 to 5 with a comment. The Overview shows the average over the last 90 days.
 
@@ -47,7 +47,7 @@ A walk through it:
 
 **Cancelling** marks the case's waiting tasks Cancelled. A task that was already open can still be submitted, but nothing is saved from it. Claim, Change and Cancel work from the case as it is when they're submitted, so a form left open can't reopen a finished case or take one someone else has claimed.
 
-**Going back.** A *Go back* step names a block of the case's workflow. When the case reaches it, and its *Only when* holds, a fresh copy of that block's tasks comes next: for example, a failed inspection sends the repair round again (`Did it pass = Failed`). Decisions in the copy replace the earlier ones for later conditions. A step goes back at most three times.
+**Going back.** A *Go back* step names a block of the case's workflow. When the case reaches it, and its *Only when* holds, a fresh copy of that block's tasks comes next: for example, a failed inspection sends the repair round again (`Did it pass = Failed`). Decisions in the copy replace the earlier ones for later conditions. A step goes back at most three times. Every step of the block runs again, including emails and linked cases.
 
 **Linked cases.** An *Open case* step opens a case of another type in the manager's own categories. A chain of linked cases stops at three: a fourth step is marked as not opened, so types that open each other can't go on for ever.
 

@@ -55,7 +55,7 @@ Order within a section is roughly by value.
 
 ## Case management
 
-- [ ] [Case management](CASES.md): branching beyond "only when"
+- [ ] [Case management](CASES.md): opening a case from a public portal without an account
 
 ## Probably never
 
