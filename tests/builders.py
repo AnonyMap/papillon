@@ -494,6 +494,12 @@ def layout(g, url):
     ui.get_by_role("button", name="Front").click()
     g.keyboard.press("ArrowRight"); expect(g.get_by_role("dialog")).to_contain_text("2 / 2 Back")
     g.keyboard.press("Escape")
+    ui = preview(g, """a!formLayout(titleBar: a!headerTemplateImage(title: "Apply", image: a!webImage(source: "/suite/static/logo.svg", altText: "Logo")),
+      contents: {a!newsEntryLink("Announcement", 42), a!newsEntryLink("Missing", null),
+        a!webContentField(source: "javascript:bad"), a!webContentField(source: "/suite/tasks")})""")
+    expect(ui.get_by_alt_text("Logo")).to_be_visible()
+    expect(ui.get_by_role("link")).to_have_attribute("href", "/suite/news?entry=42")
+    expect(ui.locator("iframe")).to_have_count(0)
     ui = preview(g, """a!localVariables(local!x, {
       a!textField(label: "Unrelated", required: true, value: local!x, saveInto: local!x),
       a!linkField(links: a!submitLink(label: "Use default", validationGroup: "other", value: "Done", saveInto: local!x))})""")
@@ -515,6 +521,8 @@ def portal(g, url):
         contents: a!cardLayout(style: "NAVY_SCHEME", padding: "LESS",
         contents: {a!stampField(text: "Go", link: a!dynamicLink(saveInto: a!save(local!seen, true()))),
         a!headingField(text: "Opened", showWhen: local!seen),
+        a!newsEntryLink(label: "Internal", entry: 42),
+        a!webContentField(source: "https://example.org/map", altText: "Office map", height: "SHORT"),
         a!portalPageLink(label: "Find jobs", page: "results", parameters: a!map(q: "R&D + café", count: 41))})))'''
     api(g, "PUT", "studio/objects/" + face, dict(version=1, change=dict(expression=expr)))
     path = "studio/objects/" + create("portal", url=tag)
@@ -559,6 +567,12 @@ def portal(g, url):
         expect(visitor.get_by_label("Search")).to_have_value("C++")
         expect(visitor.get_by_text("Next 9")).to_be_visible()
         visitor.goto(url + "/suite/portal/" + tag + "/start")
+        expect(visitor.get_by_text("Internal", exact=True)).to_be_visible()
+        expect(visitor.locator('a[href*="news"]')).to_have_count(0)
+        frame = visitor.locator('iframe[title="Office map"]')
+        expect(frame).to_have_attribute("sandbox", "allow-scripts")
+        expect(frame).to_have_attribute("src", "https://example.org/map")
+        expect(frame).to_have_css("height", "200px")
         expect(visitor.locator(".portal .card-l")).to_have_css("padding", "8px")
         for viewport in [390, 1200]:
             visitor.set_viewport_size({"width": viewport, "height": 820})

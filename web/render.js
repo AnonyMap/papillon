@@ -167,8 +167,12 @@ function button(v, cx) {
 function anchor(v, cx, ...content) {
   const nav = (href, f) => h('a', { href, onclick: e => { if (e.ctrlKey || e.metaKey || e.button) return; e.preventDefault(); if (!cx.design) f(); } }, content);
   if (!v) return h('span', {}, content);
-  if (cx.go?.portalPage && ['recordLink', 'processTaskLink', 'startProcessLink', 'documentDownloadLink'].includes(v['#t'])) return h('span', {}, content);
+  if (cx.go?.portalPage && ['newsEntryLink', 'recordLink', 'processTaskLink', 'startProcessLink', 'documentDownloadLink'].includes(v['#t'])) return h('span', {}, content);
   switch (v['#t']) {
+    case 'newsEntryLink': {
+      const id = String(v.entry?.id ?? plain(v.entry)), path = '/suite/news?entry=' + id;
+      return /^[1-9]\d*$/.test(id) ? nav(path, () => cx.go.to(path)) : h('span', {}, content);
+    }
     case 'recordLink': { const id = plain(v.identifier), p = cx.go.recordPath(v.recordType?.id, id, v.dashboard); return nav(p, () => cx.go.to(p)); }
     case 'userRecordLink': return h('span', {}, content);
     case 'processTaskLink': { const p = `/suite/tasks/${encodeURIComponent(plain(v.task))}`; return nav(p, () => cx.go.to(p)); }
@@ -510,8 +514,21 @@ function headerPage(v, cx) {
     h('div', { class: 'pad', style: { maxWidth, margin: 'auto', padding: SPACE[v.contentsPadding] || SPACE.STANDARD } }, kids(v.contents, cx)),
     kids(v.footer, cx));
 }
+function webContent(v, cx) {
+  const source = text(v.source).trim(), title = text(v.altText || v.accessibilityText || v.label) || 'Web content';
+  let url;
+  try { url = new URL(source); } catch {}
+  if (url?.protocol !== 'https:' || url.username || url.password || url.origin === location.origin)
+    return wrap(v, cx, h('span', { class: 'muted' }, 'Choose an external HTTPS address'));
+  return wrap(v, cx, h('iframe', {
+    title, sandbox: 'allow-scripts', referrerpolicy: 'no-referrer', loading: 'lazy', inert: v.disabled,
+    style: { width: '100%', height: ({ SHORT: 200, TALL: 600 }[v.height] || 400) + 'px', border: v.showBorder ? '1px solid' : 'none' },
+    src: url.href,
+  }));
+}
 function fullHeader(v, cx) {
   return h('div', { class: 'full-header', style: surface(v.backgroundColor || 'ACCENT') },
+    v.image && picture(v.image, cx, { size: v.imageSize || 'SMALL' }),
     v.stampIcon && stamp({ icon: v.stampIcon, backgroundColor: v.stampColor }, cx),
     h('div', {}, h('h1', { style: { color: color(v.titleColor) } }, text(v.title)),
       v.secondaryText && h('p', { style: { color: color(v.secondaryTextColor) } }, text(v.secondaryText))));
@@ -523,7 +540,7 @@ function titleBar(v, cx) {
 const C = {
   scatterChartField: scatter, orgChartField: hierarchy, hierarchyBrowserFieldTree: hierarchy, hierarchyBrowserFieldColumns: hierarchy,
   formLayout: (v, cx) => h('div', { class: 'form' }, titleBar(v, cx), v.instructions && h('p', { class: 'help' }, text(v.instructions)), kids(v.contents, cx), list(v.validations).map(x => h('p', { class: 'error' }, text(x?.message ?? x))), render(v.buttons, cx)),
-  headerContentLayout: headerPage, headerTemplateFull: fullHeader,
+  headerContentLayout: headerPage, headerTemplateFull: fullHeader, headerTemplateImage: fullHeader, webContentField: webContent,
   headerTemplateSimple: v => h('div', { class: 'hero' }, h('h1', {}, text(v.title)), v.secondaryText && h('p', {}, text(v.secondaryText))),
   billboardLayout: billboard, fullOverlay: overlay, barOverlay: overlay, columnOverlay: overlay,
   paneLayout: (v, cx) => h('div', { class: 'cols' }, kids(v.panes, cx)), pane: (v, cx) => h('div', { class: 'col', style: { flexGrow: WIDTH[v.width] ?? 3 } }, kids(v.contents, cx)),
