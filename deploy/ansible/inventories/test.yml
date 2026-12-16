@@ -1,0 +1,32 @@
+---
+all:
+  vars:
+    papillon_env: test
+    papillon_url: https://test.example.org
+    papillon_managed_db: false
+    haproxy_vip: ''
+    haproxy_interface: eth0
+    haproxy_router_id: 52
+  children:
+    balancers:
+      hosts:
+        lb1:
+          ansible_host: 10.42.2.11
+    web:
+      hosts:
+        web1:
+          ansible_host: 10.42.2.21
+        web2:
+          ansible_host: 10.42.2.22
+    engine:
+      hosts:
+        worker1:
+          ansible_host: 10.42.2.31
+    primary:
+      hosts:
+        db1:
+          ansible_host: 10.42.2.41
+    standby:
+      hosts:
+        db2:
+          ansible_host: 10.42.2.42

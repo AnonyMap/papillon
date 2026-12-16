@@ -1,0 +1,15 @@
+[Unit]
+Description=Papillon PostgreSQL 17
+After=network.target
+
+[Service]
+Type=notify
+User=postgres
+ExecStart=/usr/lib/postgresql/17/bin/postgres -D /var/lib/postgresql/papillon -c listen_addresses=* -c wal_keep_size=1024MB
+ExecReload=/bin/kill -HUP $MAINPID
+KillSignal=SIGINT
+TimeoutSec=infinity
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

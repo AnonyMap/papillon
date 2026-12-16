@@ -1,0 +1,75 @@
+---
+- name: Install runtime dependencies
+  ansible.builtin.apt:
+    name: [ca-certificates, xmlsec1]
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create service account
+  ansible.builtin.user:
+    name: papillon
+    system: true
+    home: /var/lib/papillon
+    shell: /usr/sbin/nologin
+
+- name: Create service configuration directory
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - /etc/papillon
+    - /etc/systemd/system/papillon.service.d
+
+- name: Install secrets
+  ansible.builtin.copy:
+    content: "{{ item.value }}"
+    dest: "/etc/papillon/{{ item.name }}"
+    owner: papillon
+    mode: "0400"
+  loop:
+    - { name: key, value: "{{ vault_secret_key }}" }
+    - { name: admin, value: "{{ vault_admin_password }}" }
+    - { name: db, value: "{{ vault_db_password }}" }
+  no_log: true
+  notify: Restart Papillon
+
+- name: Configure node
+  ansible.builtin.template:
+    src: node.conf.j2
+    dest: /etc/systemd/system/papillon.service.d/node.conf
+    mode: "0644"
+  notify: Restart Papillon
+
+- name: Install service
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../papillon.service"
+    dest: /etc/systemd/system/papillon.service
+    mode: "0644"
+  notify: Restart Papillon
+
+- name: Install release
+  ansible.builtin.copy:
+    src: "{{ papillon_binary | default(playbook_dir + '/../../target/release/papillon') }}"
+    dest: /usr/local/bin/papillon
+    mode: "0755"
+  notify: Restart Papillon
+
+- name: Apply changes before probing
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable node
+  ansible.builtin.systemd_service:
+    name: papillon
+    enabled: true
+    state: started
+
+- name: Wait for database and application readiness
+  ansible.builtin.uri:
+    url: http://127.0.0.1:8080/health/ready
+    use_proxy: false
+    follow_redirects: none
+  register: papillon_health
+  until: papillon_health.status | default(0) == 200
+  retries: 45
+  delay: 2

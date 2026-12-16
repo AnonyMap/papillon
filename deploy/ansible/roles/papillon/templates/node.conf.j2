@@ -1,0 +1,17 @@
+[Service]
+Environment=PAPILLON_NODE_NAME={{ inventory_hostname }}
+Environment=PAPILLON_NODE_ROLES={{ group_names | intersect(['web', 'engine']) | sort | join(',') }}
+Environment=PAPILLON_SERVER_HOST=0.0.0.0
+Environment=PAPILLON_SERVER_URL={{ papillon_url }}
+Environment=PAPILLON_SERVER_TRUSTED_PROXY=true
+Environment=PAPILLON_DB_HOST={{ papillon_db_host if papillon_managed_db else hostvars[groups.primary[0]].ansible_host }}
+Environment=PAPILLON_DB_PORT={{ papillon_db_port | default(5432) }}
+Environment=PAPILLON_DB_USER={{ papillon_db_user | default('papillon') }}
+Environment=PAPILLON_DB_NAME={{ papillon_db_name | default('papillon') }}
+{% if papillon_managed_db %}
+Environment=PAPILLON_DB_TLS=verify
+Environment=PAPILLON_DB_CA_FILE={{ papillon_db_ca | default('/etc/ssl/certs/ca-certificates.crt') }}
+{% endif %}
+Environment=PAPILLON_DB_PASSWORD_FILE=/etc/papillon/db
+Environment=PAPILLON_SECRET_KEY_FILE=/etc/papillon/key
+Environment=PAPILLON_ADMIN_PASSWORD_FILE=/etc/papillon/admin

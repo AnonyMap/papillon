@@ -1,0 +1,8 @@
+local all all peer
+local replication postgres peer
+{% for node in (groups.web + groups.engine) | unique %}
+host papillon papillon {{ hostvars[node].ansible_host }}/32 scram-sha-256
+{% endfor %}
+{% for node in groups.get('standby', []) %}
+host replication replicator {{ hostvars[node].ansible_host }}/32 scram-sha-256
+{% endfor %}
