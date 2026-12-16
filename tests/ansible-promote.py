@@ -28,7 +28,8 @@ class API(http.server.BaseHTTPRequestHandler):
         elif self.path.endswith('/log'):
             self.reply(b'import log')
         else:
-            self.reply(dict(status='COMPLETED', summary=dict(problems=dict(totalErrors=0))))
+            errors = 1 if invalid and '/inspections/' in self.path else 0
+            self.reply(dict(status='COMPLETED', summary=dict(problems=dict(totalErrors=errors))))
 
     def do_POST(self):
         assert self.headers['appian-api-key'] == self.server.key
@@ -42,7 +43,7 @@ class API(http.server.BaseHTTPRequestHandler):
             assert b'unique-test-snapshot' in body
         if route == 'comparisons':
             self.reply(dict(objects=[dict(name='Example', status='CHANGED')],
-                            problems=[dict(message='blocked')] if blocked else []))
+                            problems=[dict(message='blocked test-private-key and prod-private-key')] if blocked else []))
         else:
             self.reply(dict(uuid='job'))
 
@@ -71,7 +72,8 @@ with tempfile.TemporaryDirectory(dir=root / 'target') as home:
 
     inputs = dict(vault_promotion=vault, application_uuid=application, promote_to='prod',
                   promotion_log_dir=home, papillon_cli=str(root / 'target/debug/papillon'))
-    for approved, blocked in [(False, False), (True, True), (True, False)]:
+    for approved, blocked, invalid in [(False, False, False), (True, True, False),
+                                       (True, False, True), (True, False, False)]:
         calls.clear()
         before = set(Path(home).glob('*.log'))
         Path(home, 'inputs.json').write_text(json.dumps(inputs))
@@ -84,7 +86,7 @@ with tempfile.TemporaryDirectory(dir=root / 'target') as home:
                                       PAPILLON_HOME=home, PAPILLON_HTTPS_CA_FILE='ca.pem'))
         output = run.stdout + run.stderr
         assert '-private-key' not in output
-        assert (run.returncode == 0) == (approved and not blocked), output
+        assert (run.returncode == 0) == (approved and not blocked and not invalid), output
         logs = set(Path(home).glob('*.log')) - before
         if not approved:
             assert not calls and not logs and 'confirm_prod' in output, output
@@ -93,10 +95,16 @@ with tempfile.TemporaryDirectory(dir=root / 'target') as home:
         log = logs.pop()
         assert log.stat().st_mode & 0o777 == 0o600
         assert 'CHANGED' in log.read_text() and ('blocked' in log.read_text()) == blocked, output
+        if blocked:
+            assert 'blocked [redacted] and [redacted]' in output, output
+            assert '-private-key' not in log.read_text()
+        if invalid:
+            assert 'The package has errors' in output, output
         assert not list(Path(home).rglob('application.zip'))
         expected = [('test-private-key', 'deployments', 'export'),
                     ('prod-private-key', 'comparisons', 'import')]
         if not blocked:
-            expected.extend([('prod-private-key', 'inspections', 'import'),
-                             ('prod-private-key', 'deployments', 'import')])
+            expected.append(('prod-private-key', 'inspections', 'import'))
+            if not invalid:
+                expected.append(('prod-private-key', 'deployments', 'import'))
         assert calls == expected, output

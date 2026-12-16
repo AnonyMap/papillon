@@ -358,8 +358,10 @@ For dev to test use dev and test entries and only `-e promote_to=test`
 for the destination. Keep confirm_prod out of persistent variables.
 The play exports once, records compare output (including stderr) in a
 unique 0600 file, stops on comparison errors or diagnostics, inspects and
-imports that same ZIP, then removes the temporary directory. The log may
-contain sensitive object names. Check deployment history before retrying
+imports that same ZIP, then removes the temporary directory. On failure the play
+shows the failed step and CLI stderr. It redacts both API keys from
+the diagnostic and the comparison log. Both can contain sensitive object
+names. Check deployment history before retrying
 an interrupted import. Serialize jobs for a destination.
 
 ## VM monitoring

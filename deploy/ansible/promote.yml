@@ -48,6 +48,10 @@
     - name: Transfer a single snapshot
       vars:
         promotion_zip: "{{ promotion_work.path }}/application.zip"
+        # Match a longer key first if one is a prefix of the other.
+        promotion_key_pattern: >-
+          {{ [vault_promotion[promotion_source].key, vault_promotion[promote_to].key]
+             | sort(reverse=true, case_sensitive=true) | map('regex_escape') | join('|') }}
       block:
         - name: Export source application
           ansible.builtin.command:
@@ -76,8 +80,8 @@
             content: |
               {{ promotion_source }} -> {{ promote_to }} {{ application_uuid }}
               compare rc={{ promotion_comparison.rc }}
-              {{ promotion_comparison.stdout }}
-              {{ promotion_comparison.stderr }}
+              {{ promotion_comparison.stdout | regex_replace(promotion_key_pattern, '[redacted]') }}
+              {{ promotion_comparison.stderr | regex_replace(promotion_key_pattern, '[redacted]') }}
           no_log: true
 
         - name: Stop on comparison failure or reported problems
@@ -102,6 +106,15 @@
           environment: "{{ promotion_target_env }}"
           changed_when: true
           no_log: true
+      rescue:
+        - name: Report the failed step without exposing credentials
+          ansible.builtin.fail:
+            msg: >-
+              {{ ansible_failed_task.name }} failed.
+              {{ ansible_failed_result.stderr | default(promotion_comparison.stderr | default(''))
+                 | regex_replace(promotion_key_pattern, '[redacted]') | trim
+                 | default('No diagnostic on stderr.', true) }}
+              Review {{ promotion_log.path }} before retrying.
       always:
         - name: Remove private snapshot
           ansible.builtin.file:
