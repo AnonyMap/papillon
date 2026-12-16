@@ -27,8 +27,8 @@ pub fn hash_password(username: &str, p: &str) -> Result<String> {
     let min = policy().min_password;
     if p.chars().count() < min { bail!("Use a password with at least {min} characters") }
     let folded = p.to_lowercase();
-    // A short username such as "jo" would rule out too many passwords
-    if username.chars().count() >= 4 && folded.contains(&username.to_lowercase()) || folded.trim() == username.to_lowercase() { bail!("Choose a password that doesn't contain your username") }
+    // A one- or two-letter username would rule out too many passwords
+    if username.chars().count() >= 3 && folded.contains(&username.to_lowercase()) || folded.trim() == username.to_lowercase() { bail!("Choose a password that doesn't contain your username") }
     if include_str!("common-passwords.txt").split_whitespace().any(|word| word == folded.trim()) { bail!("That password is too common. Choose another one") }
     Ok(argon2::Argon2::default().hash_password(p.as_bytes(), &SaltString::generate(&mut OsRng)).map_err(|e| anyhow::anyhow!("{e}"))?.to_string())
 }
