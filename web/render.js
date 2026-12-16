@@ -361,7 +361,7 @@ function wizard(v, cx) {
   const next = () => {
     // Validation messages show once a field is tried; required ones are added here
     const need = {}; let stop = false;
-    walk(st[cur]?.contents, x => { if (x.validationGroup) return; const id = x['#id']; cx.tried?.add(id); if (list(x.validations).some(y => text(y?.message ?? y))) stop = true; else if (x.required && !x.readOnly && !x.disabled && blank(x.value)) { need[id] = text(x.requiredMessage) || `${text(x.label) || 'This field'} is required`; stop = true; } });
+    walk(st[cur]?.contents, x => { if (text(x.validationGroup).trim()) return; const id = x['#id']; cx.tried?.add(id); if (list(x.validations).some(y => text(y?.message ?? y))) stop = true; else if (x.required && !x.readOnly && !x.disabled && blank(x.value)) { need[id] = text(x.requiredMessage) || `${text(x.label) || 'This field'} is required`; stop = true; } });
     if (stop) { cx.errors = Object.assign(cx.errors || {}, need); cx.redraw(); requestAnimationFrame(() => document.querySelector('[aria-invalid]')?.focus?.()); return; }
     to(cur + 1)();
   };

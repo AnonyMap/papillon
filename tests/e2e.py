@@ -1639,6 +1639,26 @@ def main():
     form.send("Email", "not an address"); c, r = form.send("Finish"); check("submitting checks fields in no group", any("email address" in p_["message"] for p_ in r.get("problems", [])), r)
     form.send("Email", "ana@example.com"); c, r = form.send("Finish"); check("and goes through when they pass", c == 200 and not r.get("problems"), r)
 
+    grouped = Screen(adm, kind="preview", expression="""a!localVariables(local!a, local!b, local!result, {
+      a!textField(label: "First", value: local!a, saveInto: local!a, required: true, VALIDATIONGROUP: " Address "),
+      a!textField(label: "Second", value: local!b, saveInto: local!b, validationGroup: "contact",
+        validations: if(a!isNullOrEmpty(local!b), a!validationMessage(message: "Add a contact"), null)),
+      a!textField(label: "Notes", saveInto: local!b, required: true),
+      a!richTextDisplayField(label: "Result", value: local!result),
+      a!buttonWidget(label: "Address", validationGroup: "address", submit: true, saveInto: a!save(local!result, "sent")),
+      a!buttonWidget(label: "Contact", validationGroup: "CONTACT", validate: true),
+      a!buttonWidget(label: "Cancel", validationGroup: "contact", validate: false, submit: true, saveInto: a!save(local!result, "cancelled"))
+    })""")
+    c, r = grouped.send("Address")
+    eq("a grouped submit checks its own required field", [x["message"] for x in r.get("problems", [])], ["First is required"])
+    c, r = grouped.send("Contact")
+    eq("a different group reports only its custom validation", [x["message"] for x in r.get("problems", [])], ["Add a contact"])
+    c, r = grouped.send("Cancel")
+    check("explicit validate false skips the named group", c == 200 and not r.get("problems") and find(r["ui"], labelled("Result"))["value"] == "cancelled", r)
+    grouped.send("First", "One")
+    c, r = grouped.send("Address")
+    check("grouped submit saves despite another invalid group and an ungrouped required field", c == 200 and not r.get("problems") and find(r["ui"], labelled("Result"))["value"] == "sent", r)
+
     section("Portals")
     PA, anon = "/suite/portal-api/jobs", Client(a)
     c, r = dee("POST", S + "objects", {"kind": "interface", "name": "FLT_Welcome", "app": mine["uuid"]}); face = r["uuid"]; o = dee("GET", S + "objects/" + face)[1]

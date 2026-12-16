@@ -572,10 +572,11 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         }
     } else {
         submit = on(&c, "submit") || kind(&c) == "submitLink";
-        // A button in a validation group checks only that group's components; otherwise submitting (or validate: true) checks those in none
+        // A named group opts in even on a non-submit button. An explicit
+        // validate: false (for example Cancel) takes precedence over the group.
         let button = matches!(kind(&c).as_str(), "buttonWidget" | "submitLink");
         let group = if button { c.field("validationGroup").map(|g| g.to_text()).unwrap_or_default().trim().to_string() } else { String::new() };
-        let check = !group.is_empty() || if submit { c.field("validate").is_none_or(|v| v.truthy()) } else { button && on(&c, "validate") };
+        let check = (button || submit) && c.field("validate").map_or(submit || !group.is_empty(), Value::truthy);
         if check { let mut p = vec![]; problems(&tree, &group, &mut p); if !p.is_empty() { return Ok(json!({ "problems": p })) } }
         let v = incoming(h, &c, &ev["value"])?;
         let which = match kind(&c).as_str() {

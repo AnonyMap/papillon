@@ -678,7 +678,12 @@ impl<'h> Ctx<'h> {
         let mut f = Fields::new();
         f.insert("#t".into(), Value::text(name));
         for (i, a) in args.iter().enumerate() {
-            let k = match &a.name { Some(k) => keys.iter().find(|x| x.eq_ignore_ascii_case(k)).map_or_else(|| k.clone(), |x| x.to_string()), None => keys.get(i).map_or_else(|| format!("arg{i}"), |k| k.to_string()) };
+            let k = match &a.name {
+                // This named parameter is shared by fields, layouts and buttons.
+                Some(k) if k.eq_ignore_ascii_case("validationGroup") && component_name(name).is_some() => "validationGroup".into(),
+                Some(k) => keys.iter().find(|x| x.eq_ignore_ascii_case(k)).map_or_else(|| k.clone(), |x| x.to_string()),
+                None => keys.get(i).map_or_else(|| format!("arg{i}"), |k| k.to_string()),
+            };
             let kl = k.to_lowercase();
             let v = if lazy.contains(&kl.as_str()) || kl == "formatvalue" || LAZY_ARGS.contains(&kl.as_str()) { Value::Func(Arc::new(Closure::Lazy(a.value.clone(), env.clone()))) } else { self.eval(&a.value, env)? };
             f.insert(k, v);
