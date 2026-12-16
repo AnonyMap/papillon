@@ -97,7 +97,7 @@ const V = {
     const scim = h('section', { class: 'block' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Provisioning'), btn('New token', newToken)),
       h('p', { class: 'muted' }, 'Identity providers such as Entra ID and Okta can create accounts, turn off people who leave, and keep group membership in step, using SCIM at ', h('code', {}, sc.url), '. Accounts they make are users; roles come from single sign-on or this console. The last administrator is never turned off.'),
       sc.tokens.length ? table(['Token', 'Made', 'Last used', ''], sc.tokens.map(t => [t.name, `${new Date(t.at).toLocaleString(undefined, { timeZone: timeZone() })} by ${t.by}`, t.usedAt ? new Date(t.usedAt).toLocaleString(undefined, { timeZone: timeZone() }) : 'Never', btn('Revoke', async () => { if (await confirmBox(`Revoke ${t.name}?`, 'Provisioning with it stops at once.', 'Revoke')) { await api('DELETE', 'admin/scim/' + enc(t.id)); reload(); } })])) : h('p', { class: 'muted' }, 'No tokens.'));
-    const kinds = { oidc: 'OpenID Connect', ldap: 'LDAP directory' };
+    const kinds = { oidc: 'OpenID Connect', saml: 'SAML', ldap: 'LDAP directory' };
     const edit = (x, kind = x.kind) => {
       const c = x?.config || {}, f = {}, t = (k, label, hint, dflt = '', p = {}) => { f[k] = input(c[k] ?? dflt, p); return field(label, f[k], hint); }, on = (k, label, dflt) => { f[k] = h('input', { type: 'checkbox', checked: c[k] ?? dflt }); return h('label', { class: 'check' }, f[k], ' ', label); };
       const name = input(x?.name || ''), secret = input('', { type: 'password', autocomplete: 'new-password', placeholder: x?.hasSecret ? 'Unchanged' : '' }), enabled = h('input', { type: 'checkbox', checked: x ? x.enabled : true });
@@ -110,6 +110,13 @@ const V = {
         t('scopes', 'Scopes', 'Must start with openid', 'openid profile email'), t('usernameClaim', 'Username claim', 'Matched to Papillon usernames. preferred_username, email or upn are common', 'preferred_username'),
         h('div', { class: 'two' }, t('firstNameClaim', 'First name claim', '', 'given_name'), t('lastNameClaim', 'Last name claim', '', 'family_name')), t('emailClaim', 'Email claim', '', 'email'), t('groupsClaim', 'Groups claim', 'A list of group names. Leave empty to manage groups by hand'),
         on('useUserInfo', 'Also read the user info endpoint', false), on('endSession', 'Sign out at the provider too, when it offers that. Register ' + d.signOutTo + ' as a sign-out address', true)]
+      : kind === 'saml' ? [
+        h('a', { href: '/suite/auth/saml/metadata', target: '_blank' }, 'Service provider metadata'),
+        t('issuer', 'Identity provider entity ID'), t('url', 'Sign-in URL (HTTP Redirect)'),
+        field('Signing certificate (PEM)', f.certificate = h('textarea', { rows: 5, value: c.certificate || '' })),
+        t('usernameAttribute', 'Username attribute', 'Leave empty to use NameID'),
+        h('div', { class: 'two' }, t('firstNameAttribute', 'First name attribute', '', 'givenName'), t('lastNameAttribute', 'Last name attribute', '', 'sn')),
+        t('emailAttribute', 'Email attribute', '', 'mail'), t('groupsAttribute', 'Groups attribute', 'One value per group')]
       : [t('url', 'Address', 'ldaps:// is encrypted. ldap:// needs StartTLS, except on this machine', '', { placeholder: 'ldaps://ldap.example.com' }), on('startTls', 'Use StartTLS', false),
         t('bindDn', 'Papillon’s own account', 'Used to look people up. Leave empty if the directory allows anonymous searches', '', { placeholder: 'cn=papillon,ou=services,dc=example,dc=com' }), field('Its password', secret, 'Stored encrypted'),
         t('baseDn', 'Where people are', '', '', { placeholder: 'ou=people,dc=example,dc=com' }), t('filter', 'Filter', 'Active Directory: (sAMAccountName={username})', '(uid={username})'),
@@ -128,7 +135,7 @@ const V = {
       }, 'primary']], 'mid');
     };
     const test = x => { const u = input(), pw = input('', { type: 'password', autocomplete: 'off' }), out = h('p', { class: 'out', role: 'status' }); dialog('Test ' + x.name, [x.kind === 'ldap' && [field('Username to look up', u), field('Their password', pw, 'Optional. Checks it without signing in')], out], [['Close', () => {}], ['Test', async () => { out.textContent = 'Testing…'; try { out.textContent = (await api('POST', `admin/idps/${enc(x.id)}/test`, { username: u.value, password: pw.value })).message; } catch (e) { out.textContent = e.message; } return false; }, 'primary']]); };
-    return [head('Sign-in', 'How people prove who they are. Papillon keeps its own passwords, and can also use OpenID Connect providers and LDAP directories.', btn('Add OpenID Connect', () => edit(null, 'oidc'), 'primary'), btn('Add LDAP directory', () => edit(null, 'ldap'))),
+    return [head('Sign-in', 'How people prove who they are. Papillon keeps its own passwords, and can also use OpenID Connect, SAML and LDAP directories.', btn('Add OpenID Connect', () => edit(null, 'oidc'), 'primary'), btn('Add SAML', () => edit(null, 'saml')), btn('Add LDAP directory', () => edit(null, 'ldap'))),
       table(['Identity provider', 'Kind', 'Authentication group', 'Creates accounts', ''], d.providers.map((x, i) => [h('div', {}, h('strong', {}, x.name), !x.enabled && h('span', { class: 'muted' }, ' (off)')), kinds[x.kind], x.config.authGroup ? gname(x.config.authGroup) : h('span', { class: 'muted' }, 'None'), x.config.createUsers ? 'Yes' : 'No',
         x.config.configured ? h('div', { class: 'row' }, h('span', { class: 'muted', title: 'Change it with the sso.oidc settings' }, 'Set in configuration'), btn('Test', () => test(x))) : h('div', { class: 'row' }, btn('Edit', () => edit(x)), btn('Test', () => test(x)), i > 0 && btn('Move up', async () => { await api('POST', `admin/idps/${enc(x.id)}/up`); reload(); }), btn('Delete', async () => { if (await confirmBox(`Delete ${x.name}?`, 'People in its authentication group can’t sign in until another provider or a password is set up for them.', 'Delete')) { await api('DELETE', 'admin/idps/' + enc(x.id)); reload(); } }))]), 'No identity providers. Everyone uses a Papillon password.'),
       h('section', { class: 'block' }, h('h2', {}, 'Recent sign-ins'),

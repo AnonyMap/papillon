@@ -12,7 +12,6 @@ Order within a section is roughly by value.
 
 ## Operations
 
-- [ ] SAML single sign-on. OpenID Connect and LDAP work
 - [ ] Plug-ins and admin console settings in deployments
 - [ ] Comparing two environments, and deploying straight from one to another
 - [ ] Run on a production Kubernetes cluster with a real ingress (tested on a local kind cluster so far), then a Helm chart or operator

@@ -3,11 +3,12 @@
 Papillon keeps its own passwords, and can also let people sign in through your organisation's identity provider:
 
 - **OpenID Connect**: Microsoft Entra ID, Okta, Google Workspace, Keycloak, Auth0, Ping, Authentik and others.
+- **SAML 2.0** with signed assertions.
 - **LDAP**: Active Directory and OpenLDAP, when you can't use OpenID Connect.
 
 You can set a provider up in two ways:
 
-- **In the admin console**, under **Sign-in**. This is quickest for a trial, and the only way to add LDAP directories or more than one provider.
+- **In the admin console**, under **Sign-in**. This is quickest for a trial, and the only way to add SAML providers, LDAP directories or more than one provider.
 - **In configuration**, with the `sso.oidc.*` settings, as environment variables or in `custom.properties`. This is for deployments you script, such as Kubernetes or Ansible. Every node reads the settings when it starts. The admin console shows that provider, marked *Set in configuration*, and won't change it.
 
 ## Before you start
@@ -15,7 +16,15 @@ You can set a provider up in two ways:
 1. Put Papillon behind HTTPS, and set `server.url` to its public address, for example `https://apps.example.com`. Providers only send people back to an `https` address, except on `localhost`.
 2. Keep one administrator who signs in with a password, as a way in when the provider is down or set up wrong. They can always use `/suite/?signin=native`, even when the password form is hidden. Keep them out of every authentication group.
 
-## Register Papillon with your provider
+## SAML 2.0
+
+1. Install `xmlsec1` with the OpenSSL backend on each web node. The container includes it.
+2. Import `https://apps.example.com/suite/auth/saml/metadata` at the IdP using your public host. This URL is also the SP entity ID. Set the POST consumer to `/suite/auth/saml/acs` on that host.
+3. Use unsigned Redirect requests and sign the assertion alone with RSA-SHA256, SHA-256 digests and exclusive canonicalization without comments or prefix lists. Use one bearer confirmation with recipient, expiry and request ID, and expiring conditions with one audience restriction. Keep clocks synchronized. Encrypted assertions, unsolicited responses and SAML logout are unsupported.
+4. Under **Sign-in → Add SAML**, enter the IdP entity ID, Redirect URL and one trusted PEM signing certificate. Replace it here when the signing key changes. **Test** checks local setup. Use the sign-in button in a separate browser to verify the account and groups before enforcing access.
+5. Leave the username attribute blank for NameID or specify an attribute name. The defaults for first name, last name and email are `givenName`, `sn` and `mail`. Use one attribute with multiple values for groups. When configured, a missing groups attribute counts as no groups.
+
+## Register Papillon with your OpenID Connect provider
 
 Register it as a **web application** (a confidential client) using the authorization code flow. Two addresses:
 

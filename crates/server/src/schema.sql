@@ -62,9 +62,15 @@ create or replace view pp_members as
   select grp, member, is_group from pp_group_member
   union select grp, member, false from pp_rule_member;
 alter table pp_user add column if not exists locale text not null default '';
--- Identity providers: OpenID Connect and LDAP. The secret is encrypted with secret.key
-create table if not exists pp_idp (id text primary key, kind text not null check (kind in ('oidc','ldap')), name text not null, position int not null default 0, enabled boolean not null default true, config jsonb not null, secret bytea);
--- Sign-ins on their way through an OpenID provider
+-- Identity providers: OpenID Connect, SAML and LDAP. The secret is encrypted with secret.key
+create table if not exists pp_idp (id text primary key, kind text not null, name text not null, position int not null default 0, enabled boolean not null default true, config jsonb not null, secret bytea);
+do $$ begin
+    if not exists (select from pg_constraint where conrelid='pp_idp'::regclass and conname='pp_idp_kind_saml') then
+        alter table pp_idp drop constraint if exists pp_idp_kind_check;
+        alter table pp_idp add constraint pp_idp_kind_saml check (kind in ('oidc','ldap','saml'));
+    end if;
+end $$;
+-- Sign-ins on their way through an OpenID or SAML provider
 create table if not exists pp_auth_state (hash text primary key, idp text not null, verifier text not null, nonce text not null, back text not null, expires timestamptz not null);
 create table if not exists pp_login (username text not null, ip text not null, ok boolean not null, at timestamptz not null default now());
 create index if not exists pp_login_at on pp_login(at);

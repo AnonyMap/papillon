@@ -35,7 +35,7 @@ Papillon runs business applications made of forms, records, tasks and processes.
 | **Processes** | User tasks, gateways, timers, subprocesses and record writes. Running processes survive restarts. One that fails stops at that step, and continues when someone has fixed the cause. |
 | **Packages** | Imports Appian ZIP packages and exports them again. Objects you didn't change come back byte for byte. |
 | **Deployment** | Inspect, import and export from the command line, or through an API with the addresses and fields that Appian documents. |
-| **Sign-in** | Single sign-on through OpenID Connect (Entra ID, Okta, Google, Keycloak…) and LDAP directories, with authentication groups, accounts created on first sign-in, and groups kept in step. Password lockout and idle timeouts. |
+| **Sign-in** | Single sign-on through OpenID Connect (Entra ID, Okta, Google, Keycloak…), SAML 2.0 and LDAP directories, with authentication groups, accounts created on first sign-in, and groups kept in step. Password lockout and idle timeouts. |
 | **Operations** | Any number of interchangeable nodes, rolling restarts, health checks, Prometheus metrics, audit logs, backup and restore. |
 
 <table>
@@ -164,7 +164,7 @@ tools/build_site.sh serve       # the browser sample, at http://localhost:8090/p
 tests/all.sh site               # build the browser sample and test it
 ```
 
-The tests need Rust, Node, Python 3, and Podman or Docker.
+The tests need Rust, Node, Python 3, openssl, xmlsec1 and Podman or Docker.
 The IMAP fixture installs Hoodiecrow in a disposable Node container with host networking.
 To run just the mail server locally, install `hoodiecrow-imap@2.1.0` in a temporary directory and run
 `IMAP_LOCAL=1 NODE_PATH=/path/to/that/directory/node_modules tests/all.sh quick`.

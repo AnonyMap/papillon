@@ -79,7 +79,7 @@ The list shows the latest 100 events, newest first, including custom labels and 
 - **Deployments with plug-ins or admin console settings are refused**. PostgreSQL migrations use the Papillon package convention in OPERATIONS.md or ordered databaseScripts attachments. The v3 databaseScriptsFileName archive format is unsupported.
 - **Integrations can't call private addresses** unless `integrations.allow-local` is on.
 - **Email is held** until a mail server is set.
-- **Sign-in.** OpenID Connect and LDAP work as in Appian, with authentication groups, account creation and group synchronisation. Groups are matched by name, where Appian matches a group type attribute. SAML isn't built yet. Sign-ins started by the identity provider aren't supported, as in Appian. Wrong directory passwords count towards Papillon's lockout too.
+- **Sign-in.** OpenID Connect, SAML and LDAP support authentication groups, account creation and group synchronisation. Groups are matched by name, where Appian matches a group type attribute. SAML requires an SP-initiated sign-in with a signed assertion. See [the supported profile](SSO.md#saml-20). Wrong directory passwords count towards Papillon's lockout too.
 
 ## Assumptions
 

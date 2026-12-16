@@ -231,6 +231,8 @@ def main():
     section("People and permissions")
     adm = Client(a, "admin", "first console pw 1"); eq("administrator signs in", adm.status, 200)
     if adm("GET", "/suite/api/home")[0] == 403: adm("POST", "/suite/api/password", {"old": "first console pw 1", "new": "second console pw 2"}); adm = Client(a, "admin", "second console pw 2")
+    import saml
+    saml.exercise(adm, Client(a), TMP, eq, sql_one)
     P = {}
     passwords = {"ana": "long passphrase 1", "ben": "long passphrase 2", "dee": "long passphrase 3", "zed": "long passphrase 4"}
     for n, role in [("ana", "user"), ("ben", "user"), ("dee", "designer"), ("zed", "user")]:
