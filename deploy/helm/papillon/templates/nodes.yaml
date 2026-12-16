@@ -1,4 +1,5 @@
 {{- $image := .Values.image }}
+{{- if and (eq .Values.environment "prod") (not $image.digest) }}{{ fail "prod requires image.digest" }}{{ end }}
 {{- $ref := printf "%s:%s" $image.repository $image.tag }}
 {{- if $image.digest }}
   {{- if not (regexMatch "^sha256:[a-f0-9]{64}$" $image.digest) }}{{ fail "invalid image.digest" }}{{ end }}
@@ -45,6 +46,10 @@ spec:
         - topologyKey: {{ $key }}
           maxSkew: 1
           whenUnsatisfiable: {{ $.Values.spread }}
+          {{- if eq $.Values.spread "DoNotSchedule" }}
+          nodeTaintsPolicy: Honor
+          matchLabelKeys: [pod-template-hash]
+          {{- end }}
           labelSelector:
             matchLabels: {{ $labels | toJson }}
         {{- end }}
@@ -65,13 +70,25 @@ spec:
             - { name: PAPILLON_SERVER_URL, value: {{ default (printf "https://%s" $.Values.ingress.host) $.Values.serverURL | quote }} }
             - { name: PAPILLON_SERVER_TRUSTED_PROXY, value: {{ if eq (toString $.Values.trustedProxy) "auto" }}{{ $.Values.ingress.enabled | quote }}{{ else }}{{ $.Values.trustedProxy | quote }}{{ end }} }
             - { name: PAPILLON_SERVER_DRAIN_SECONDS, value: "10" }
+            {{- $envNames := dict }}
+            {{- range $.Values.extraEnv }}
+            {{- $_ := set $envNames .name true }}
+            {{- end }}
             {{- range $name, $key := dict "DB_PASSWORD" "db-password" "SECRET_KEY" "secret-key" "ADMIN_PASSWORD" "admin-password" "SSO_OIDC_CLIENT_SECRET" "oidc-client-secret" }}
+            {{- if and (eq $key "oidc-client-secret") $.Values.oidcPrivateKeySecret }}
+            - { name: PAPILLON_SSO_OIDC_CLIENT_SECRET_FILE, value: /etc/papillon/oidc/key.pem }
+            - { name: PAPILLON_SSO_OIDC_CLIENT_AUTH, value: private_key_jwt }
+            {{- else if not (hasKey $envNames (printf "PAPILLON_%s_FILE" $name)) }}
             - name: PAPILLON_{{ $name }}
               valueFrom:
                 secretKeyRef:
                   name: {{ $.Values.existingSecret | quote }}
                   key: {{ $key }}
                   optional: {{ eq $key "oidc-client-secret" }}
+            {{- end }}
+            {{- end }}
+            {{- with $.Values.loginNotice }}
+            - { name: PAPILLON_LOGIN_NOTICE, value: {{ . | quote }} }
             {{- end }}
             {{- if $db.caConfigMap }}
             - { name: PAPILLON_DB_CA_FILE, value: /etc/papillon/db/ca.pem }
@@ -100,7 +117,23 @@ spec:
             {{- if $.Values.httpsCAConfigMap }}
             - { name: https-ca, mountPath: /etc/papillon/https, readOnly: true }
             {{- end }}
+            {{- if $.Values.oidcPrivateKeySecret }}
+            - { name: oidc-key, mountPath: /etc/papillon/oidc, readOnly: true }
+            {{- end }}
+            {{- with $.Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
       volumes:
+        {{- with $.Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- with $.Values.oidcPrivateKeySecret }}
+        - name: oidc-key
+          secret:
+            secretName: {{ . | quote }}
+            defaultMode: 288 # 0440
+            items: [{ key: oidc-client-secret, path: key.pem }]
+        {{- end }}
         - { name: home, emptyDir: {} }
         - { name: tmp, emptyDir: {} }
         {{- with $db.caConfigMap }}

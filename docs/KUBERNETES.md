@@ -6,7 +6,7 @@ work from PostgreSQL. Sessions and process state survive pod replacement.
 There is no need for session affinity. Make the PostgreSQL writer and ingress
 highly available as well.
 
-The [chart](../deploy/helm/papillon) targets Kubernetes 1.25 or later. The
+The [chart](../deploy/helm/papillon) targets Kubernetes 1.25 or later. Strict spread (prod) requires 1.27+ with MatchLabelKeysInPodTopologySpread and NodeInclusionPolicyInPodTopologySpread enabled. The
 [plain example](../deploy/kubernetes.yaml) remains independent. Don't install
 both under the same name in one namespace.
 
@@ -81,7 +81,8 @@ LDAP and mail trust are separate. Neither bundle provisions the ingress certific
 ### Site values and install
 
 Create `prod-site.yaml` with real values. Set IMAGE_DIGEST in your CI job
-to the registry manifest digest including `sha256:`. A digest overrides the tag.
+to the registry manifest digest (required for prod, pass as
+`-e papillon_image_digest="$IMAGE_DIGEST"` to kubernetes.yml) including `sha256:`. A digest overrides the tag.
 
 ```yaml
 image:
@@ -128,6 +129,8 @@ Use a separate approval step for production.
 
 ## Scaling and database capacity
 
+Enabling the HPA on an existing release can briefly reset web to one
+replica while the controller takes over. Plan the change for low traffic.
 `web.replicas` sets the HPA minimum when autoscaling is enabled. Helm omits
 the Deployment replica count so upgrades don't reset live scaling. Verify
 the HPA has reconciled before sending traffic. CPU utilization is relative
@@ -173,6 +176,21 @@ NetworkPolicy egress rules as `networkPolicy.egress`. An empty list permits
 no egress under this policy. Account for DNS, PostgreSQL and configured
 external services. Check other additive policies and your CNI's treatment
 of load balancer and node traffic.
+
+For a host-network controller or IP-mode load balancer, add its observed
+source range as `networkPolicy.ingressCIDR`. Restrict it to trusted proxies.
+Either `networkPolicy.allowDNS: true` (TCP/UDP 53 to kube-system pods
+labelled k8s-app=kube-dns) or a nonempty `networkPolicy.databasePeer`
+(e.g. `{ipBlock: {cidr: 192.0.2.10/32}}` on database.port) enables egress
+isolation on both roles. Rules add to the explicit list. Include all writers,
+node-local DNS, IdP and integration destinations as needed.
+
+Use `extraVolumes` and `extraVolumeMounts` with native Kubernetes entries
+on both roles. Setting PAPILLON_DB_PASSWORD_FILE, PAPILLON_SECRET_KEY_FILE,
+PAPILLON_ADMIN_PASSWORD_FILE or PAPILLON_SSO_OIDC_CLIENT_SECRET_FILE in
+`extraEnv` omits that credential's direct Secret reference. For private_key_jwt
+set `oidcPrivateKeySecret` alone to supply both the key path and auth method.
+See the [ICAM overlay](../deploy/helm/examples/daf-icam.yaml).
 
 ## Promote an application
 

@@ -1,32 +1,260 @@
 {
-  "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
-    "existingSecret": { "type": "string", "minLength": 1 },
-    "spread": { "enum": ["ScheduleAnyway", "DoNotSchedule"] },
+    "environment": {
+      "enum": [
+        "dev",
+        "test",
+        "prod"
+      ]
+    },
+    "extraVolumes": {
+      "type": "array"
+    },
+    "extraVolumeMounts": {
+      "type": "array"
+    },
+    "loginNotice": {
+      "type": "string"
+    },
+    "oidcPrivateKeySecret": {
+      "type": "string"
+    },
     "image": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
-        "repository": { "type": "string", "minLength": 1 },
-        "tag": { "type": "string", "minLength": 1 },
-        "pullPolicy": { "enum": ["IfNotPresent", "Always", "Never"] }
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tag": {
+          "type": "string",
+          "minLength": 1
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^(sha256:[a-f0-9]{64})?$"
+        },
+        "pullPolicy": {
+          "enum": [
+            "IfNotPresent",
+            "Always",
+            "Never"
+          ]
+        }
       }
+    },
+    "imagePullSecrets": {
+      "type": "array"
+    },
+    "existingSecret": {
+      "type": "string",
+      "minLength": 1
+    },
+    "extraEnv": {
+      "type": "array"
+    },
+    "httpsCAConfigMap": {
+      "type": "string"
     },
     "database": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
-        "pool": { "type": "integer", "minimum": 4 },
-        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-        "tls": { "enum": ["off", "require", "verify"] }
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "name": {
+          "type": "string"
+        },
+        "user": {
+          "type": "string"
+        },
+        "pool": {
+          "type": "integer",
+          "minimum": 4
+        },
+        "tls": {
+          "enum": [
+            "off",
+            "require",
+            "verify"
+          ]
+        },
+        "caConfigMap": {
+          "type": "string"
+        }
       }
     },
-    "web": { "$ref": "#/definitions/node" },
-    "engine": { "$ref": "#/definitions/node" }
-  },
-  "definitions": {
-    "node": {
+    "web": {
       "type": "object",
-      "properties": { "replicas": { "type": "integer", "minimum": 0 } }
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "requests": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "cpu": {},
+                "memory": {},
+                "ephemeral-storage": {}
+              }
+            },
+            "limits": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "cpu": {},
+                "memory": {},
+                "ephemeral-storage": {}
+              }
+            }
+          }
+        },
+        "autoscaling": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "maxReplicas": {
+              "type": "integer"
+            },
+            "targetCPU": {
+              "type": "integer"
+            }
+          }
+        }
+      }
+    },
+    "engine": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "requests": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "cpu": {},
+                "memory": {},
+                "ephemeral-storage": {}
+              }
+            },
+            "limits": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "cpu": {},
+                "memory": {},
+                "ephemeral-storage": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "spread": {
+      "enum": [
+        "ScheduleAnyway",
+        "DoNotSchedule"
+      ]
+    },
+    "serverURL": {
+      "type": "string"
+    },
+    "trustedProxy": {
+      "enum": [
+        "auto",
+        true,
+        false
+      ]
+    },
+    "ingress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "className": {
+          "type": "string"
+        },
+        "annotations": {
+          "type": "object"
+        },
+        "host": {
+          "type": "string"
+        },
+        "tlsSecret": {
+          "type": "string"
+        }
+      }
+    },
+    "serviceMonitor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "labels": {
+          "type": "object"
+        },
+        "interval": {
+          "type": "string"
+        }
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "ingressNamespace": {
+          "type": "string"
+        },
+        "monitoringNamespace": {
+          "type": "string"
+        },
+        "ingressCIDR": {
+          "type": "string"
+        },
+        "allowDNS": {
+          "type": "boolean"
+        },
+        "databasePeer": {
+          "type": "object"
+        },
+        "egress": {
+          "type": "array"
+        }
+      }
     }
-  }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
 }

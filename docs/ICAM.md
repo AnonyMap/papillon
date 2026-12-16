@@ -66,6 +66,11 @@ Papillon takes an RSA key (signed with RS256) or an EC P-256 key (ES256), unencr
 
 ### 3. Configure Papillon
 
+With Helm, layer [daf-icam.yaml](../deploy/helm/examples/daf-icam.yaml)
+after the environment values. Create Secret `papillon-oidc` with key
+`oidc-client-secret` from the PEM and ConfigMap `dod-roots` with key
+`dod-roots.pem`. Replace the example notice and onboarding values before use.
+
 In Kubernetes, put these in the ConfigMap, or the chart's environment values (see [KUBERNETES.md](KUBERNETES.md)), and the private key in the Secret as `oidc-client-secret`. Settings that span several lines, the key and the notice, must be environment variables, mounted files (`PAPILLON_SSO_OIDC_CLIENT_SECRET_FILE`) or, for the notice, Admin → Settings: a properties file holds one line per setting.
 
 ```yaml

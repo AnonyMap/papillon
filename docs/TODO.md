@@ -15,7 +15,7 @@ Order within a section is roughly by value.
 - [ ] Exercise the [Ansible production inventory](ANSIBLE.md) on separate VMs under traffic, including VIP takeover, database promotion and recovery from off-host backup.
 - [ ] Resolve the [RustSec](https://rustsec.org/) findings from `tools/audit.sh`. Upgrade `zip` to a patched version (at least 9.0.5) and plan replacements for the unmaintained `chrono` and `chrono-tz` crates.
 - [ ] Plug-ins and admin console settings in deployments
-- [ ] Validate the [Helm deployment](KUBERNETES.md) on a production cluster with real ingress, zone loss and managed PostgreSQL failover
+- [ ] Validate the [Helm deployment](KUBERNETES.md) on a production cluster with ICAM key rotation, HPA handoff, real ingress, zone loss and managed PostgreSQL failover
 
 ## Data
 

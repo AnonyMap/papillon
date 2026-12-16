@@ -1,3 +1,8 @@
+environment: dev
+extraVolumes: []
+extraVolumeMounts: []
+loginNotice: ""
+oidcPrivateKeySecret: "" # key oidc-client-secret
 image:
   repository: registry.example.com/papillon
   tag: "0.1.0"
@@ -48,5 +53,8 @@ networkPolicy:
   enabled: true
   ingressNamespace: ingress-nginx
   monitoringNamespace: monitoring
+  ingressCIDR: "" # additional trusted source for web
+  allowDNS: false # kube-system CoreDNS
+  databasePeer: {} # NetworkPolicyPeer, e.g. {ipBlock: {cidr: 192.0.2.10/32}}
   # Omit to leave outbound traffic to site policy. [] denies all egress.
   # egress: []

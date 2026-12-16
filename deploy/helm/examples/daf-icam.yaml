@@ -1,0 +1,31 @@
+# Substitute onboarding values and the approved banner before installation.
+ingress:
+  host: apps.example.mil
+oidcPrivateKeySecret: papillon-oidc
+loginNotice: |-
+  Authorized use only.
+
+  Select Accept to consent to monitoring.
+extraVolumes:
+  - name: dod-roots
+    configMap: { name: dod-roots }
+extraVolumeMounts:
+  - { name: dod-roots, mountPath: /etc/papillon/ca, readOnly: true }
+extraEnv:
+  # For registered service clients only, after provisioning the allowed group:
+  # - { name: PAPILLON_SSO_OIDC_API_AUDIENCE, value: "papillon-api" }
+  # - { name: PAPILLON_SSO_OIDC_API_USER_CLAIM, value: "client_id" }
+  # - { name: PAPILLON_SSO_OIDC_API_GROUP, value: "App-Papillon-Services" }
+  - { name: PAPILLON_SSO_OIDC_ISSUER, value: "https://idp.example.mil/oauth2/default" }
+  - { name: PAPILLON_SSO_OIDC_CLIENT_ID, value: "0oa..." }
+  - { name: PAPILLON_SSO_OIDC_NAME, value: "Sign in with CAC" }
+  - { name: PAPILLON_SSO_OIDC_USERNAME_CLAIM, value: "edipi" }
+  - { name: PAPILLON_SSO_OIDC_GROUPS_CLAIM, value: "groups" }
+  - { name: PAPILLON_SSO_OIDC_ADMIN_GROUPS, value: "App-Papillon-Admins" }
+  - { name: PAPILLON_SSO_OIDC_DESIGNER_GROUPS, value: "App-Papillon-Designers" }
+  - { name: PAPILLON_SSO_OIDC_CREATE_USERS, value: "false" }
+  - { name: PAPILLON_SSO_OIDC_REQUIRED_AUTH, value: "sc,hwk" }
+  - { name: PAPILLON_LOGIN_PASSWORDS, value: "false" }
+  - { name: PAPILLON_SESSION_IDLE_MINUTES, value: "15" }
+  - { name: PAPILLON_SESSION_ADMIN_IDLE_MINUTES, value: "10" }
+  - { name: PAPILLON_SSO_OIDC_CA_FILE, value: "/etc/papillon/ca/dod-roots.pem" }

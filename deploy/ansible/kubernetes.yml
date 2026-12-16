@@ -9,6 +9,7 @@
         that:
           - papillon_env in ['dev', 'test', 'prod']
           - papillon_context | length > 0
+          - papillon_env != 'prod' or papillon_image_digest | default('') is match('^sha256:[0-9a-f]{64}$')
 
     - name: Apply chart and wait for readiness
       kubernetes.core.helm:
@@ -19,6 +20,9 @@
         create_namespace: true
         values_files:
           - "{{ playbook_dir }}/../helm/environments/{{ papillon_env }}.yaml"
+        release_values:
+          image:
+            digest: "{{ papillon_image_digest | default('') }}"
         atomic: true
         wait: true
         timeout: 10m0s

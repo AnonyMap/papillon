@@ -1,3 +1,4 @@
+environment: dev
 ingress:
   host: dev.apps.example.com
 database:

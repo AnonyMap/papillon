@@ -48,11 +48,12 @@ sed -i "/^version = /s/\"$version\"/\"$next\"/" "$work/src/Cargo.toml"
 sed -i "/^name = \"papillon-/ {n;s/\"$version\"/\"$next\"/;}" "$work/src/Cargo.lock"
 build "$next"
 
+# Local kind images have tags only. Exercise prod sizing under the test image policy.
 # No ingress controller, metrics server, zone labels or managed DB on this cluster.
 release() {
   helm upgrade --install papillon deploy/helm/papillon --kube-context "$context" \
     -n "papillon-$1" -f "deploy/helm/environments/$1.yaml" --wait --timeout 6m \
-    --set image.repository="$repo",image.pullPolicy=Never --set-string image.tag="$2" \
+    --set environment=test --set image.repository="$repo",image.pullPolicy=Never --set-string image.tag="$2" \
     --set database.host=postgres,database.pool=8 --set-string database.tls=off,database.caConfigMap= \
     --set ingress.enabled=false,spread=ScheduleAnyway,web.autoscaling.enabled=false \
     --set serverURL="http://papillon.papillon-$1.svc",networkPolicy.ingressNamespace=papillon-dev
