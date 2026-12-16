@@ -18,7 +18,7 @@ and [papillon.service](../deploy/papillon.service) with a systemd drop-in.
 - Give each VM a stable private IPv4 address in `ansible_host`. For SSH via a different address set `papillon_address` on that host to its private service IP. Use simple alphanumeric aliases with hyphens or underscores. Keep one writer in `primary`. Only `web` nodes receive requests. Both web and engine nodes need PostgreSQL. Budget at least 18 connections per application node plus headroom for maintenance and replication.
 - Set `papillon_url` to the public HTTPS origin. Terminate TLS at your edge, sanitize forwarding headers there and forward HTTP to port 8080 on the VIP or single balancer. Restrict web port 8080 to the proxies and internal monitoring. Keep engine HTTP private. The application trusts its proxy. HAProxy checks `/health/ready` and blocks `/metrics`.
 - For two balancers reserve a free `haproxy_vip` with CIDR prefix, set `haproxy_interface` and choose a unique `haproxy_router_id` (1–255). Allow unicast VRRP (IP protocol 112) between peers. Keepalived tracks the HAProxy process. Both hosts must support moving the IP on the same subnet. Where the cloud fabric disallows this, set `haproxy_vip: ''` before installation and use a provider load balancer in front of both proxies. Retire any previously configured Keepalived service manually before switching.
-- Use a private, encrypted network for the self-hosted database. Allow TCP 5432 to the writer only from app and replica IPs. The role uses SCRAM and host-specific rules. Internal HTTP and local-cluster PostgreSQL traffic use plaintext transport. Use dedicated empty database hosts. The role suppresses Debian's automatic main cluster and runs `papillon-db.service` against `/var/lib/postgresql/papillon`.
+- Use a private, encrypted network for the self-hosted database. Allow TCP 5432 to both database hosts only from app and replica IPs. The role uses SCRAM and host-specific rules. Internal HTTP and local-cluster PostgreSQL traffic use plaintext transport. Use dedicated empty database hosts. The role suppresses Debian's automatic main cluster and runs `papillon-db.service` against `/var/lib/postgresql/papillon`.
 - For a managed database set `papillon_managed_db: true` and `papillon_db_host` to the writer DNS name. Leave the example DB groups unused or omit them. Pre-create the database with the application user as owner. Defaults are `papillon_db_port: 5432`, `papillon_db_name: papillon`, `papillon_db_user: papillon`. The managed path verifies the hostname and CA. Install the CA bundle on each app host and set `papillon_db_ca` to its absolute path if the Debian trust bundle is insufficient. Use provider backup, recovery and failover.
 
 ## First install
@@ -111,22 +111,30 @@ recovery. Coordinate a matching bucket snapshot for [S3 documents](OPERATIONS.md
 3. Point `inv` and the Bash `play` array at the recovery inventory. Use the original vault. Run `"${play[@]}" restore.yml -e "backup_id=$id"`. It verifies the manifest, copies the backup and starts the recovered writer. If interrupted, inspect the partial copy and retry on a fresh VM.
 4. Run `site.yml` with the matching binary. Verify data, stored credentials, documents and replication before routing users or allowing external jobs.
 
-## Manual database failover
+## Database failover and rejoin
 
-Streaming is asynchronous. Monitor lag, disk space and the primary's
-`pg_stat_replication`. A replica can fall beyond the 1 GiB WAL retention
-floor and require a fresh seed. A standby alone does not prevent split brain.
+Run site.yml before the first drill to deploy both service addresses on every
+node and reciprocal replication rules. These plays assume exactly one primary
+(db1) and one standby (db2). Use the full inventory without limits.
 
-1. Stop app writers and fence the old primary at the infrastructure level. If fencing is uncertain, stop here. Compare last received and replayed WAL and assess potential loss before promotion.
-2. On the standby run the following as an administrator.
-
-```bash
-sudo -u postgres psql -c 'SELECT pg_is_in_recovery(), pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn()'
-sudo -u postgres /usr/lib/postgresql/17/bin/pg_ctl -D /var/lib/postgresql/papillon promote -w
-sudo -u postgres psql -c 'SELECT pg_is_in_recovery()'
-```
-
-3. Require false from the last query. Move the promoted host to `primary`, remove the fenced host and assign a fresh empty VM to `standby`. Run `site.yml` with the current binary. Confirm the new writer shows a streaming receiver in `pg_stat_replication`, then verify writes through the VIP. Never restart the old data directory as a writer.
+1. Fence db1 externally, including automatic reboot and access from clients.
+   Stop if unsure. Streaming is asynchronous. Assess possible lost writes and
+   replication lag before accepting promotion. A standby behind the 1 GiB WAL
+   retention floor may need reseeding.
+2. With the original inventory run `"${play[@]}" failover.yml -e fenced_primary=db1`.
+   The argument confirms fencing. The play waits for received WAL, promotes
+   db2, checks writability and probes every app and proxy. In-flight requests
+   can fail. Verify a write via the VIP. If probes fail, inspect db2 before
+   retrying anything. Never bring db1 back as a writer.
+3. Swap the primary and standby aliases **with their addresses** in inventory
+   so backups target db2. Keep db1 isolated from clients, allow management
+   access and outbound replication to db2 and keep its old service stopped.
+   Run `"${play[@]}" rejoin.yml -e rejoin_host=db1`. Reserve room for two copies.
+   The play disables the old service, moves the old cluster to
+   `/var/lib/postgresql/papillon.previous` and takes a fresh base backup.
+   Keep fencing on failure and inspect any partial seed. After streaming is
+   verified, lift isolation, reconcile divergent data and archive the previous
+   directory off-host before another drill.
 
 ## Kubernetes and checks
 
@@ -144,7 +152,7 @@ in namespace `papillon-test`. Pass dev or prod for the other environments.
 From the repository root run `tests/ansible.sh` for production lint and
 syntax checks. Run `tests/ansible.sh containers` on Linux with Podman,
 systemd support, containers.podman, OpenSSL and curl. It builds the binary,
-boots five disposable hosts, installs dev, takes a backup and forces binary
+boots six disposable hosts, installs test, promotes and rejoins, takes a backup and forces binary
 replacement during continuous readiness requests. It also checks refusal to
 withdraw the last healthy web node. This exercises a restart with the same
 schema. Rehearse real version changes and VIP failover separately.

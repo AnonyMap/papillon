@@ -1,0 +1,58 @@
+---
+- name: Validate database pair even when the standby group is missing
+  hosts: localhost
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Check topology
+      ansible.builtin.import_tasks: tasks/pair.yml
+
+- name: Promote one streaming replica after external fencing
+  hosts: standby
+  gather_facts: false
+  any_errors_fatal: true
+  become: true
+  become_user: postgres
+  tasks:
+    - name: Require explicit acknowledgement of the isolated writer
+      ansible.builtin.assert:
+        that:
+          - not papillon_managed_db
+          - groups.primary | length == 1
+          - groups.standby | length == 1
+          - inventory_hostname not in groups.primary
+          - fenced_primary | default('') == groups.primary[0]
+          - not ansible_check_mode
+    - name: Wait for received WAL to replay
+      community.postgresql.postgresql_query:
+        query: >-
+          SELECT pg_is_in_recovery() AND NOT pg_is_wal_replay_paused()
+          AND pg_last_wal_replay_lsn() >= pg_last_wal_receive_lsn() AS caught_up
+      register: replay
+      until: replay.query_result[0].caught_up | default(false) | bool
+      retries: 15
+      delay: 2
+    - name: Promote and wait for completion
+      community.postgresql.postgresql_query:
+        query: SELECT pg_promote(true, 60) AS promoted
+      register: promotion
+      failed_when: not promotion.query_result[0].promoted
+    - name: Confirm writable database
+      community.postgresql.postgresql_query:
+        query: SELECT NOT pg_is_in_recovery() AND current_setting('transaction_read_only') = 'off' AS writable
+      register: writer
+      failed_when: not writer.query_result[0].writable
+
+- name: Verify application and proxy recovery without restarting nodes
+  hosts: web:engine:balancers
+  gather_facts: false
+  tasks:
+    - name: Require local readiness
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/health/ready
+        use_proxy: false
+        follow_redirects: none
+      register: probe
+      until: probe.status | default(0) == 200
+      retries: 45
+      delay: 2

@@ -1,0 +1,54 @@
+---
+- name: Validate database pair even when the standby group is missing
+  hosts: localhost
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Check topology
+      ansible.builtin.import_tasks: tasks/pair.yml
+
+- name: Reseed isolated former writer after swapping inventory roles
+  hosts: standby
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Require explicit target and unique new primary
+      ansible.builtin.assert:
+        that:
+          - not papillon_managed_db
+          - groups.primary | length == 1
+          - groups.standby | length == 1
+          - inventory_hostname not in groups.primary
+          - rejoin_host | default('') == inventory_hostname
+          - not ansible_check_mode
+    - name: Confirm the new writer before touching the former primary
+      become: true
+      become_user: postgres
+      delegate_to: "{{ groups.primary[0] }}"
+      community.postgresql.postgresql_query:
+        query: SELECT NOT pg_is_in_recovery() AND current_setting('transaction_read_only') = 'off' AS writable
+      register: writer
+      failed_when: not writer.query_result[0].writable
+    - name: Check for retained data and standby marker
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /var/lib/postgresql/papillon.previous
+        - /var/lib/postgresql/papillon/standby.signal
+      register: retained
+    - name: Refuse to overwrite old data or reseed a standby
+      ansible.builtin.assert:
+        that: not item.stat.exists
+      loop: "{{ retained.results }}"
+    - name: Stop and disable former writer
+      ansible.builtin.systemd_service:
+        name: papillon-db
+        state: stopped
+        enabled: false
+    - name: Preserve old timeline
+      ansible.builtin.command: mv -T /var/lib/postgresql/papillon /var/lib/postgresql/papillon.previous
+      changed_when: true
+    - name: Seed a new base backup and verify streaming
+      ansible.builtin.include_role:
+        name: postgres
