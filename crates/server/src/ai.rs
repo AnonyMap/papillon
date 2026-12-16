@@ -268,3 +268,50 @@ mod tests {
         assert!(fields("I can't do that", &f).is_err());
     }
 }
+
+/// One of a node's places for an AI request, given back when dropped. Waits up to 10 seconds for one.
+struct Place;
+static AI_PLACES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+impl Place {
+    fn take(max: usize) -> Option<Place> {
+        use std::sync::atomic::Ordering::SeqCst;
+        for _ in 0..100 {
+            if AI_PLACES.try_update(SeqCst, SeqCst, |n| (n < max).then_some(n + 1)).is_ok() { return Some(Place) }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        None
+    }
+}
+impl Drop for Place { fn drop(&mut self) { AI_PLACES.fetch_sub(1, std::sync::atomic::Ordering::SeqCst); } }
+
+/// Asks the AI service for a person, within this node's places and their hourly limit, and records it in
+/// the audit log with its token counts. Err is a short title and a message to show; Ok holds the service's
+/// answer or its public error.
+pub fn metered(app: &crate::App, who: &str, target: &str, ask: &Ask) -> std::result::Result<Result<Answer>, (&'static str, String)> {
+    let cfg = &app.cfg;
+    // A place among this node's AI requests, so slow answers can't hold every thread and connection
+    let Some(_place) = Place::take(cfg.int("ai.max-concurrent") as usize) else { return Err(("The AI service is busy", "Too many AI requests are waiting on this server. Try again in a moment".into())) };
+    // Reserve the call before sending it, on its own connection: the row survives a form, test run or
+    // step that rolls back, and parallel calls can't all pass the hourly limit
+    let limit = cfg.int("ai.calls-per-user-hour") as i64;
+    let id: Option<i64> = (|| -> Result<Option<i64>> {
+        let mut c = app.pool.get_timeout(Duration::from_secs(10))?;
+        let mut t = c.transaction()?;
+        t.execute("select pg_advisory_xact_lock(hashtext('papillon ai ' || $1))", &[&who])?;
+        if limit > 0 {
+            let n: i64 = t.query_one("select count(*) from pp_audit where username=$1 and action='ai skill' and at > now() - interval '1 hour'", &[&who])?.get(0);
+            if n >= limit { return Ok(None) }
+        }
+        let id = t.query_one("insert into pp_audit(username,action,target,detail) values ($1,'ai skill',$2,'asking') returning id", &[&who, &target])?.get(0);
+        t.commit()?;
+        Ok(Some(id))
+    })().map_err(|e| ("The AI service couldn't answer", format!("Papillon couldn't record the request: {e}")))?;
+    let Some(id) = id else { return Err(("Too many AI requests", format!("{who} has made the most AI requests ai.calls-per-user-hour allows in an hour ({limit})"))) };
+    app.log.audit(who, "", "ai skill", target);
+    let r = self::ask(cfg, ask);
+    let detail = match &r { Ok(a) => format!("{} {}: {} tokens in, {} out", cfg.get("ai.provider"), a.model, a.input_tokens, a.output_tokens), Err(e) => format!("{}: failed: {e}", cfg.get("ai.provider")) };
+    if let Err(e) = &r { app.log.error(&format!("AI request {target} for {who}: {e:#}")) }
+    let done = app.pool.get_timeout(Duration::from_secs(10)).map_err(anyhow::Error::from).and_then(|mut c| Ok(c.execute("update pp_audit set detail=$2 where id=$1", &[&id, &detail])?));
+    if let Err(e) = done { app.log.error(&format!("Couldn't record AI request {target}: {e}")) }
+    Ok(r)
+}

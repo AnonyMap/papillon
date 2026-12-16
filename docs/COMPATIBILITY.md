@@ -104,7 +104,7 @@ procedures.query=lookup_customer
 procedures.save=change_address
 ```
 
-Use the literal routine name in a direct call, and supply each named input exactly once. Inputs are bound in catalog order. The data source is `jdbc/Papillon` (alias `appdata`). Query calls take stable or immutable functions only. Expect a map with `success`, `results` (one list of up to 10,000 rows inside a list), and `parameters`, or `success: false` and `error`.
+Use the literal routine name in a direct call, and supply each named input exactly once. Inputs are bound in catalog order. The data source is `jdbc/Papillon` (alias `appdata`). Query calls take stable or immutable functions only. PostgreSQL doesn't enforce that a stable function only reads: one can call a volatile function that writes, and it runs as Papillon's database account, outside record security. Allow only routines you have reviewed, and review them again when a database script changes them, because query calls run whenever a screen is shown, including on public portals. Expect a map with `success`, `results` (one list of up to 10,000 rows inside a list), and `parameters`, or `success: false` and `error`.
 
 ```text
 a!executeStoredProcedureForQuery(

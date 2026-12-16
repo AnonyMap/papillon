@@ -33,6 +33,29 @@ const chars = () => { if (!charWidth) { const s = document.body.appendChild(h('p
  * Makes an editor. Options: readonly, height (tall editor with line numbers and tools), compact (a property),
  * hint, label, vars() (names to suggest), onchange(text), oncommit(text) (leaving a compact editor), check (default true).
  */
+// Asks the AI service for an expression from a description. The designer reads it and decides
+let aiOn;
+async function aiDraft(current, kind, use) {
+  aiOn ??= api('GET', 'studio/ai').then(s => !!s.enabled, () => false);
+  if (!await aiOn) { toast('AI is turned off. An administrator can set it up with the ai.* settings'); return; }
+  const ask = h('textarea', { rows: 4, 'aria-label': 'What should it do?', placeholder: current.trim() ? 'Describe the change, e.g. also show the request date' : 'Describe it, e.g. a grid of open requests with a status filter' });
+  const out = h('pre', { class: 'ai-draft', hidden: true, tabindex: 0, 'aria-label': 'Draft' }), note = h('p', { class: 'muted', role: 'status' });
+  let draft = null;
+  dialog('Draft with AI', [h('label', {}, 'What should it do?'), ask, note, out, h('p', { class: 'muted' }, 'The description, the current expression and the names of objects you can see go to the AI service. Nothing is saved until you use the draft and save.')], [
+    ['Cancel', () => {}],
+    ['Draft', async () => {
+      note.textContent = 'Drafting…'; out.hidden = true;
+      try {
+        const r = await api('POST', 'studio/ai/draft', { prompt: ask.value, current, kind });
+        draft = r.expression; out.textContent = r.expression; out.hidden = false;
+        note.textContent = (r.error ? `It doesn't parse: ${r.error.message}. ` : '') + `${r.model}, ${r.inputTokens} tokens in, ${r.outputTokens} out.`;
+      } catch (e) { note.textContent = e.message; }
+      return false;
+    }],
+    ['Use this draft', () => { if (draft == null) { note.textContent = 'Draft something first'; return false; } use(draft); }, 'primary'],
+  ]);
+  ask.focus();
+}
 export function exprEditor(value, o = {}) {
   const tall = !!o.height, pre = h('pre', { 'aria-hidden': 'true' }), nums = tall && h('pre', { class: 'gutter', 'aria-hidden': 'true' });
   const ta = h('textarea', { spellcheck: 'false', autocapitalize: 'off', 'aria-label': o.label || 'Expression', id: o.id, value: value || '', readonly: o.readonly, wrap: 'off', placeholder: o.placeholder });
@@ -153,7 +176,7 @@ export function exprEditor(value, o = {}) {
   });
   if (tall && !o.readonly) {
     const t = (i, l, f, key) => h('button', { type: 'button', class: 'tool', title: l + (key ? ` (${key})` : ''), onclick: f }, icon(i), l);
-    fill(bar, t('list', 'Format', tidy, 'Ctrl+Shift+F'), t('comment', 'Comment', comment, 'Ctrl+/'), t('search', 'Find', () => finder(true), 'Ctrl+F'), t('code', 'Functions', () => functions(x => put(ta.selectionStart, ta.selectionEnd, x))), t('database', 'Query', () => queryBuilder(ta, put)), t('file', 'Objects', e => objectsMenu(e.currentTarget, x => put(ta.selectionStart, ta.selectionEnd, x))), o.vars && t('bolt', 'Variables', e => { const v = o.vars(); popMenu(e.currentTarget, v.length ? v.map(x => Array.isArray(x) ? x[0] : x).map(x => [null, x, () => put(ta.selectionStart, ta.selectionEnd, x)]) : [[null, 'There are no variables yet', null]]); }));
+    fill(bar, t('list', 'Format', tidy, 'Ctrl+Shift+F'), t('comment', 'Comment', comment, 'Ctrl+/'), t('search', 'Find', () => finder(true), 'Ctrl+F'), t('code', 'Functions', () => functions(x => put(ta.selectionStart, ta.selectionEnd, x))), t('database', 'Query', () => queryBuilder(ta, put)), t('file', 'Objects', e => objectsMenu(e.currentTarget, x => put(ta.selectionStart, ta.selectionEnd, x))), o.ai !== false && t('sparkle', 'Draft', () => aiDraft(ta.value, o.kind, x => put(0, ta.value.length, x)), 'AI'), o.vars && t('bolt', 'Variables', e => { const v = o.vars(); popMenu(e.currentTarget, v.length ? v.map(x => Array.isArray(x) ? x[0] : x).map(x => [null, x, () => put(ta.selectionStart, ta.selectionEnd, x)]) : [[null, 'There are no variables yet', null]]); }));
   } else if (!tall) el.append(h('button', { type: 'button', class: 'grow-btn', title: 'Open in a larger editor', 'aria-label': `Open ${o.label || 'expression'} in a larger editor`, onclick: grow }, icon('external')));
   paint();
   return { el, ta, get value() { return ta.value; }, set value(v) { if (ta.value === v) return; ta.value = v; committed = v; bad = null; paint(); }, problem: fail, note: m => { if (problem) { problem = null; bad = null; paint(); } say(m); }, insert: t => put(ta.selectionStart, ta.selectionEnd, t), check, goto };

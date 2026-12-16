@@ -173,6 +173,37 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("GET", ["ai"]) => js(crate::ai::status(&app.cfg)),
         #[cfg(target_arch = "wasm32")]
         ("GET", ["ai"]) => js(json!({ "enabled": false, "sample": true })),
+        // Drafts an expression from a description, for the designer to read and keep or not. Never saved here
+        #[cfg(not(target_arch = "wasm32"))]
+        ("POST", ["ai", "draft"]) => {
+            let j = r.json()?;
+            if !u.designer() { return deny(403, "Only designers can draft expressions") }
+            if !crate::ai::enabled(&app.cfg) { return deny(409, "AI is turned off. An administrator can set it up with the ai.* settings") }
+            let want = j["prompt"].as_str().unwrap_or("").trim().to_string();
+            if want.is_empty() || want.len() > 4000 { return deny(400, "Describe what the expression should do, in up to 4,000 characters") }
+            let current = j["current"].as_str().unwrap_or("");
+            if current.len() > 20000 { return deny(400, "The current expression is too long to send") }
+            let kind = if j["kind"] == "interface" { "an interface (a!... components, laid out with a!localVariables where state is needed)" } else { "an expression" };
+            // Names the designer can see, so the draft can use the application's own rules and records
+            let names: Vec<String> = tx(app, u, |h| Ok(h.reg.all().filter(|o| matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "recordType" | "integration") && level_of(h, o) >= Level::Viewer).take(300).map(|o| {
+                let p = match o.kind.as_str() { "recordType" => "recordType!", "constant" => "cons!", _ => "rule!" };
+                let extra = if o.kind == "recordType" { o.data["fields"].as_array().into_iter().flatten().filter_map(|f| f["name"].as_str()).take(40).collect::<Vec<_>>().join(", ") }
+                    else { o.data["params"].as_array().into_iter().flatten().filter_map(|f| f["name"].as_str()).collect::<Vec<_>>().join(", ") };
+                format!("{p}{} ({extra})", o.name) }).collect()))?;
+            let system = format!("You write expressions for Papillon, which runs Appian SAIL expressions: a! functions and components, rule!, cons!, recordType! references, local!, ri! and fv! variables. Write {kind}. Answer with the expression only: no explanation, no Markdown fences. Use only functions that exist in Appian. Never invent rules, constants or record types: use only these, if any fit:\n{}", names.join("\n"));
+            let prompt = if current.trim().is_empty() { want.clone() } else { format!("The current expression:\n{current}\n\nChange it: {want}") };
+            let ask = crate::ai::Ask { system, prompt, fields: vec![], max_tokens: 4096, docs: vec![] };
+            match crate::ai::metered(app, &u.username, "Designer draft", &ask) {
+                Err((title, m)) => deny(429, format!("{title}. {m}")),
+                Ok(Err(e)) => deny(502, format!("The AI service couldn't answer: {e}")),
+                Ok(Ok(a)) => {
+                    let mut x = a.text.trim();
+                    if let Some(rest) = x.strip_prefix("```") { x = rest.split_once('\n').map_or(rest, |(_, b)| b); x = x.trim_end().trim_end_matches("```").trim() }
+                    let error = papillon_expr::parse(x).err().map(|e| json!({ "message": e.message, "at": e.span }));
+                    js(json!({ "expression": x, "error": error, "model": a.model, "inputTokens": a.input_tokens, "outputTokens": a.output_tokens }))
+                }
+            }
+        }
         // Names, inputs and fields, for suggestions while typing
         ("GET", ["names"]) => tx(app, u, |h| js(json!(h.reg.all().filter(|o| matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "recordType") && level_of(h, o) >= Level::Viewer).map(|o| { let mut j = json!({ "uuid": o.uuid, "kind": o.kind, "name": o.name, "description": o.description });
             if o.kind == "recordType" { j["fields"] = o.data["fields"].as_array().into_iter().flatten().map(|f| json!({ "name": f["name"], "type": records_short(&f["type"]) })).collect(); j["relationships"] = o.data["relationships"].as_array().into_iter().flatten().map(|r| json!({ "name": r["name"], "target": r["target"] })).collect(); j["filters"] = o.data["filters"].as_array().into_iter().flatten().map(|f| json!({ "name": f["name"], "label": f["label"] })).collect(); }

@@ -347,3 +347,4 @@ main.portal:has(> .screen > .header-page:only-child, > .screen > .form > .full-h
 .cards.card-group { grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--card-width, 230px)), 1fr)); }
 .box > summary { cursor: pointer; font-size: 1.15rem; font-weight: 650; }
 .kpi .icon { margin-inline-end: .4em; vertical-align: -.08em; }
+.ai-draft { max-height: 40vh; overflow: auto; background: var(--soft); padding: 10px; border-radius: var(--r); white-space: pre-wrap; font-size: .86rem; }
