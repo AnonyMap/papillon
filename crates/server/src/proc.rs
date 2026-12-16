@@ -37,7 +37,8 @@ pub fn start(h: &PHost, o: &Obj, given: &Fields, parent: Option<(i64, i64)>) -> 
 fn persist(h: &PHost, id: i64, s: &State, pvs: &Fields, f: Flow) -> Result<()> {
     if f == Flow::Failed { for t in s.tokens.iter().filter(|t| t.state == "error") { h.app.log.error(&format!("process {id} paused at step {}: {}", t.node, t.message)) } }
     let mut c = h.c.borrow_mut();
-    c.execute("update pp_process set state=$2, pvs=$3, status=$4, ended_at=case when $4='completed' then now() end where id=$1", &[&id, &serde_json::to_value(s)?, &Value::map(pvs.clone()).to_json(), &word(f)])?;
+    // A finished process no longer needs its data types pinned, so their history can be cleaned up
+    c.execute("update pp_process set state=$2, pvs=$3, status=$4, ended_at=case when $4='completed' then now() end, type_versions=case when $4='completed' then null else type_versions end where id=$1", &[&id, &serde_json::to_value(s)?, &Value::map(pvs.clone()).to_json(), &word(f)])?;
     // Tasks whose step is gone (terminated or timed out) close with it
     let open: Vec<i64> = s.tokens.iter().filter(|t| t.state == "task").map(|t| t.id).collect();
     c.execute("update pp_task set status='cancelled', completed_at=now() where process=$1 and status in ('assigned','accepted') and not (token = any($2))", &[&id, &open])?;
@@ -146,7 +147,9 @@ pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
     }
     let mut vars = fields(&row.get(4));
     for (name, value) in Engine::initial_pvs(&new, &Fields::new()) { vars.entry(name).or_insert(value); }
-    c.execute("update pp_process set model_version=$2,pvs=$3 where id=$1", &[&id, &target, &Value::map(vars).to_json()])?;
+    // The new version was saved against today's data types: pin those
+    let types: J = h.reg.all().filter(|o| o.kind == "datatype").map(|o| (o.uuid.clone(), J::from(o.version))).collect();
+    c.execute("update pp_process set model_version=$2,pvs=$3,type_versions=$4 where id=$1", &[&id, &target, &Value::map(vars).to_json(), &types])?;
     crate::store::audit(&mut **c, &h.user.username, "process-upgrade", &id.to_string(), &format!("Version {version} to {target}"))
 }
 
@@ -217,7 +220,7 @@ pub fn complete(h: &PHost, t: &Task, ac: Fields) -> Result<()> {
 pub fn retry(h: &PHost, id: i64) -> Result<()> { if !resume(h, id, &|e, s, _| { e.retry(s); Ok(true) })? { bail!("This process has already ended") } Ok(()) }
 pub fn cancel(h: &PHost, id: i64) -> Result<()> {
     let mut c = h.c.borrow_mut();
-    if c.execute("update pp_process set status='cancelled', ended_at=now() where id=$1 and status in ('active','paused')", &[&id])? == 0 { bail!("This process has already ended") }
+    if c.execute("update pp_process set status='cancelled', ended_at=now(), type_versions=null where id=$1 and status in ('active','paused')", &[&id])? == 0 { bail!("This process has already ended") }
     c.execute("update pp_task set status='cancelled', completed_at=now() where process=$1 and status in ('assigned','accepted')", &[&id])?;
     Ok(())
 }
