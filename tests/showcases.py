@@ -14,3 +14,33 @@ def dispatch(person, url, shot):
         page.reload()
         expect(page.get_by_role("button", name="Selected 02")).to_be_visible()
     page.close()
+
+
+def phones(browser, person, url, output):
+    for user, slug, ready in [
+        (None, "press", "2 of 6 ready for pickup"),
+        (None, "rail", "Service status"),
+        (None, "fund", "Make room for each other."),
+        ("ana", "equipment", "Cost by category"),
+        ("rita", "requests", "Cases you opened"),
+        ("nate", "cases", "Open cases by kind"),
+        ("maria", "case-setup", "By case type"),
+        ("val", "grants", "Funding overview"),
+        ("carla", "compliance", "Open findings"),
+        ("ellis", "ledger", "File an invoice"),
+        ("remy", "county", "Delivery register"),
+        ("remy", "sunny", "Where’s my parcel?"),
+        ("remy", "vector", "Route 07"),
+    ]:
+        size = dict(width=390, height=844)
+        page = person(user, **size) if user else browser.new_page(viewport=size)
+        page.goto(f"{url}/suite/{'sites' if user else 'portal'}/{slug}")
+        expect(page.get_by_text(ready, exact=False).first).to_be_visible()
+        page.evaluate("document.fonts.ready")
+        if output:
+            page.screenshot(path=f"{output}/{slug}-390.png", full_page=True)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), slug
+        if user:
+            assert page.locator(".site-bar nav").evaluate("nav => nav.scrollWidth <= nav.clientWidth"), slug
+        expect(page.locator(".chart svg[aria-label='']")).to_have_count(0)
+        page.close()

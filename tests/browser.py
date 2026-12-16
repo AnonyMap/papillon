@@ -5,7 +5,7 @@ Usage: browser.py [URL] [screenshot folder]
 import csv, re, sys, time
 from playwright.sync_api import sync_playwright, expect
 from studio import studio
-from showcases import dispatch
+from showcases import dispatch, phones
 from accessibility import audit
 from tutorial import tutorial
 import builders
@@ -24,6 +24,8 @@ with sync_playwright() as p:
         if OUT: g.screenshot(path=f"{OUT}/{n}.png")
     def done(t): print("  ok   ", t)
 
+    phones(b, person, URL, OUT)
+    done("all demo sites and portals at 390 pixels")
     dispatch(person, URL, shot)
     done("three Dispatch themes select and reset the same delivery")
 
