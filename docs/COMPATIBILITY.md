@@ -113,3 +113,11 @@ selected user, their supervisor (or all ancestors) and direct reports.
 Hierarchy browsers evaluate node configurations and child values with
 `fv!nodeValue`. Bind `pathValue` and `pathSaveInto` to the same variable to
 navigate. The columns browser also supports single selection.
+
+### Site visibility
+
+Use Visibility in the page or page group dialog. An empty rule shows the
+page. A false result or evaluation error hides it, including links into a
+hidden group. Opening a page and submitting an event check the current
+viewer again. Protect the underlying objects separately if they can be reached
+outside the site.

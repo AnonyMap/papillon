@@ -30,7 +30,8 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
         "page" => {
             let site = h.reg.named_site(s(src, "site")).context("There is no site at this address")?;
             if h.can(&site) < Level::Viewer { return crate::http::deny(403, "You don't have permission to see this site") }
-            let p = pages(h, ctx, &site.data["pages"]).into_iter().find(|p| p["url"] == src["page"]).context("There is no such page, or you can't see it")?;
+            let p = pages(h, &site.data["pages"]).into_iter().find(|p| p["url"] == src["page"]);
+            let Some(p) = p else { return crate::http::deny(404, "There is no such page, or you can't see it") };
             let t = h.reg.get(p["target"].as_str().unwrap_or("")).context("This page shows something that isn't here")?;
             out.title = s(&p, "name").into();
             match t.kind.as_str() {
@@ -153,19 +154,21 @@ fn auto_list(o: &crate::store::Obj) -> String {
 fn summary(t: &records::Table) -> String { format!("a!sectionLayout(contents: a!columnsLayout(columns: {{a!columnLayout(contents: {{{}}})}}))", t.cols.iter().map(|c| format!("a!textField(label: \"{}\", labelPosition: \"ADJACENT\", readOnly: true, value: rv!record[\"{}\"])", c.name.replace('"', ""), c.name.replace('"', ""))).collect::<Vec<_>>().join(", ")) }
 
 /// Pages this person can see, with nested groups flattened.
-pub fn pages(h: &PHost, ctx: &Ctx, list: &J) -> Vec<J> { nav(h, ctx, list).into_iter().flat_map(|mut p| match p["children"].take() { J::Array(c) if p["group"] == true => c, _ => vec![p] }).collect() }
+fn pages(h: &PHost, list: &J) -> Vec<J> { nav(h, list).into_iter().flat_map(|mut p| match p["children"].take() { J::Array(c) if p["group"] == true => c, _ => vec![p] }).collect() }
 /// The same pages, with page groups kept. Groups without a page to show are left out.
-pub fn nav(h: &PHost, ctx: &Ctx, list: &J) -> Vec<J> {
+pub fn nav(h: &PHost, list: &J) -> Vec<J> {
     let mut out = vec![];
     for p in list.as_array().into_iter().flatten() {
         let v = s(p, "visible");
+        // Never reuse screen state or another page's locals to decide access.
+        let ctx = Ctx::new(h);
         // A visibility rule that fails hides the page
         if !v.trim().is_empty() && !ctx.run(v, &Env::root()).is_ok_and(|x| x.truthy()) { continue }
         let mut p = p.clone();
         if s(&p, "name").starts_with('=') || s(&p, "name").starts_with("#\"") { p["name"] = json!(ctx.run(s(&p, "name"), &Env::root()).map(|v| v.to_text()).unwrap_or_default()) }
         let group = p["group"] == true || p["children"].as_array().is_some_and(|c| !c.is_empty());
         p["group"] = json!(group);
-        if group { let c = pages(h, ctx, &p["children"]); if c.is_empty() { continue } p["children"] = json!(c) }
+        if group { let c = pages(h, &p["children"]); if c.is_empty() { continue } p["children"] = json!(c) }
         out.push(p);
     }
     out
@@ -297,7 +300,7 @@ fn vars(h: &PHost, ctx: &Ctx, src: &J) -> J {
 fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> J {
     let rt = match s(src, "kind") {
         "record" => h.reg.get(s(src, "type")),
-        "page" => h.reg.named_site(s(src, "site")).and_then(|o| pages(h, ctx, &o.data["pages"]).into_iter().find(|p| p["url"] == src["page"])).and_then(|p| h.reg.get(p["target"].as_str()?)),
+        "page" => h.reg.named_site(s(src, "site")).and_then(|o| pages(h, &o.data["pages"]).into_iter().find(|p| p["url"] == src["page"])).and_then(|p| h.reg.get(p["target"].as_str()?)),
         _ => None,
     };
     let Some(rt) = rt.filter(|o| o.kind == "recordType") else { return J::Null };

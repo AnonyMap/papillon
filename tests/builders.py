@@ -58,3 +58,58 @@ def charts(g, url):
     g.get_by_label("Supervisor").select_option("")
     with g.expect_response(lambda r: r.url.endswith("/users/ana")):
         g.get_by_role("button", name="Save", exact=True).click()
+
+
+def api(g, method, path, data=None):
+    return g.evaluate("""async args => (await import('/suite/static/core.js')).api(...args)""", [method, path, data])
+
+
+def site(g, url):
+    import time
+    tag = "B" + str(time.time_ns())[-7:]
+    app = api(g, "POST", "studio/apps", dict(name=tag, prefix=tag, generate=True))
+    def create(kind, **fields):
+        return api(g, "POST", "studio/objects", dict(app=app["uuid"], kind=kind, name=tag + "_" + kind, **fields))["uuid"]
+    target = create("interface")
+    site = create("site", url=tag)
+    def page(name):
+        return dict(url=name, name=name, targetType="interface", target=target)
+    pages = [page("Start"), page("Secret"), dict(url="Group", name="Group", group=True, children=[page("Child")])]
+    api(g, "PUT", "studio/objects/" + site, dict(version=1, lists=dict(pages=pages)))
+    g.goto(url + "/suite/design/object/" + site)
+    return tag, next(x["uuid"] for x in app["made"] if x["kind"] == "group" and x["name"] == "Users")
+
+
+def visibility(g, url):
+    tag, group = site(g, url)
+    dlg = g.locator("dialog[open]").last
+    def edit(name, expr, action="OK"):
+        g.locator(".card-row .grow").filter(has_text=name).first.click()
+        dlg.get_by_label("Visibility", exact=True).fill(expr)
+        dlg.get_by_role("button", name=action, exact=True).click()
+    edit("Start", "false()", "Cancel")
+    edit("Secret", "false()")
+    edit("Group", f'a!isUserMemberOfGroup(loggedInUser(), "{group}")')
+    g.keyboard.press("Control+s")
+    expect(g.locator(".ed-head .saved")).to_have_text("Version 3")
+    g.reload()
+    g.locator(".card-row .grow").filter(has_text="Secret").click()
+    expect(dlg.get_by_label("Visibility", exact=True)).to_have_value("false()")
+    dlg.get_by_role("button", name="Cancel").click()
+    base = url + "/suite/sites/" + tag
+    g.goto(base)
+    expect(g.locator(".site-bar nav")).to_have_text("Start")
+    for page in ["Secret", "Child"]:
+        res = g.request.post(url + "/suite/api/screen", data=dict(kind="page", site=tag, page=page),
+                             headers={"x-csrf": api(g, "GET", "me")["csrf"]})
+        assert res.status == 404, res.text()
+    api(g, "POST", "admin/groups/" + group + "/members", dict(id="admin"))
+    g.reload()
+    expect(g.locator(".site-bar nav")).to_contain_text("Group")
+    opened = api(g, "POST", "screen", dict(kind="page", site=tag, page="Child"))
+    api(g, "POST", "admin/groups/" + group + "/members", dict(id="admin", remove=True))
+    res = g.request.post(url + "/suite/api/event", data=dict(screen=opened["screen"], id="stale"),
+                         headers={"x-csrf": api(g, "GET", "me")["csrf"]})
+    assert res.status == 404, res.text()
+    g.goto(base + "/page/Child/record/1/2")
+    expect(g.get_by_text("This page isn’t available.")).to_be_visible()

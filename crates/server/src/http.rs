@@ -181,7 +181,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             let o = h.reg.named_site(s).filter(|o| h.can(o) >= Level::Viewer).ok_or_else(|| anyhow!(Http(404, "There is no site here, or you can't see it".into())))?;
             let ctx = Ctx::new(h);
             let one = |p: &J| json!({ "name": p["name"], "url": p["url"], "icon": p["icon"], "width": p["width"] });
-            let pages: Vec<J> = ui::nav(h, &ctx, &o.data["pages"]).iter().map(|p| if p["group"] == true { json!({ "name": p["name"], "url": p["url"], "icon": p["icon"], "children": p["children"].as_array().into_iter().flatten().map(one).collect::<Vec<_>>() }) } else { one(p) }).collect();
+            let pages: Vec<J> = ui::nav(h, &o.data["pages"]).iter().map(|p| if p["group"] == true { json!({ "name": p["name"], "url": p["url"], "icon": p["icon"], "children": p["children"].as_array().into_iter().flatten().map(one).collect::<Vec<_>>() }) } else { one(p) }).collect();
             // Only the looks: the rest names hidden pages and who can see them
             let set = |k: &str| o.data["settings"][k].as_str().unwrap_or("").to_string();
             let color = |k: &str| ["", "Expr"].iter().map(|x| set(&format!("{k}{x}"))).find_map(|v| if v.contains('!') || v.contains('(') { ctx.run(&v, &Env::root()).ok().map(|v| v.to_text()) } else { Some(v.trim_matches(|c| c == '"' || c == '=').to_string()) }.filter(|v| v.len() == 7 && v.starts_with('#')));

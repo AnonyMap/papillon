@@ -106,6 +106,7 @@ async function site([stub, ...r]) {
   const page = r[0] === 'page' ? r[1] : null; let body, title = s.name;
   const at = `${base}/page/${enc(page ?? '')}`;
   if (!page) body = h('p', { class: 'empty' }, 'This site has no pages you can see.');
+  else if (!me) body = h('p', { class: 'empty' }, 'This page isn’t available.');
   else if (r[2] === 'record') ({ body, title } = await record(r.slice(3), at));
   else {
     const box = h('div', { class: 'screen' }), o = await api('POST', 'screen', { kind: 'page', site: stub, page });
