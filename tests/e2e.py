@@ -1246,8 +1246,10 @@ def main():
     validated = Screen(dee,kind="preview",expression='{a!starRating(maximum:5,ratingValue:1),a!buttonWidget(label:"Check",validate:true)}')
     field, button = validated.ui
     def validate(messages):
-        return dee("POST","/suite/api/event",dict(screen=validated.r["screen"],id=button["#id"],componentValidations=messages),node=b)[1]
-    eq("missing component validation blocks a validated button",validate({})["problems"][0]["id"],field["#id"])
+        r = dee("POST","/suite/api/event",dict(screen=validated.r["screen"],revision=validated.r.get("revision",0),id=button["#id"],componentValidations=messages),node=b)[1]
+        if "revision" in r: validated.r["revision"] = r["revision"]
+        return r
+    check("a component that hasn't reported (another tab or step) doesn't block",'ui' in validate({}))
     eq("component message blocks the save on another node",validate({field["#id"]:"Choose a rating"})["problems"][0]["message"],"Choose a rating")
     check("cleared component can pass validation","ui" in validate({field["#id"]:""}))
     path = "/suite/api/components/"+rating.ui["revision"]
