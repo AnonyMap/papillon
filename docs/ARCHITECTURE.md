@@ -132,3 +132,9 @@ On a scatter chart, referenceLines accepts a list of a!chartReferenceLine values
 Run `python3 tools/build_grants.py` from the repository root with an empty environment, PAPILLON_URL and an administrator's PAPILLON_API_KEY. The builder creates the interfaces, decision, records, groups and models in Designer and exports the ZIP. The demo loads historical data separately and sets the portal account and CSS profiles with `tools/open_grants.py`.
 
 GF_Welcome uses an EXTRA_LARGE heading in a billboard. It scales with the viewport. GF_Desk uses the icon on a!kpiField. On column, bar, line, area and pie charts, colorScheme accepts a!colorSchemeCustom(colors: {"#ED9069", "#24735E"}). Explicit series colors take precedence. The palette repeats when there are more series than colors.
+
+GF_ReviewDraft and CM_Briefing are ordinary AI skill objects. An integration in saveInto can supply onSuccess and onError. The expression evaluator runs the selected saves in the caller’s scope with fv!result and fv!error. Integration parameters with those names still take precedence. Suggestions use temporary screen state like any unsent edit. Only the grant form’s Reviewer notes input maps to the process, and only on submission.
+
+## Northline
+
+Run `python3 tools/build_transit.py` against an empty Designer with the same settings as Common Ground. The NL_Board interface reads NL Line records and keeps the route selection and filter in the visitor’s screen. The demo loads `examples/northline.sql` and calls `python3 tools/open_grants.py rail` to publish the portal with the bulletin account. The browser sample creates the same account and data on first import.

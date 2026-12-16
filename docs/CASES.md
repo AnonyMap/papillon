@@ -1,6 +1,6 @@
 # Case management
 
-Case Management is a Papillon application made only of ordinary objects: twelve record types, rules, interfaces, fifteen process models and three sites. Managers change how cases run by editing records in a site, never by opening Designer. It moves to another Papillon (or, untested, to Appian) as one package: `examples/case-management.zip`, built by `tools/build_cases.py`.
+Case Management is a Papillon application made only of ordinary objects: twelve record types, rules, interfaces, an optional AI skill, fifteen process models and three sites. Managers change how cases run by editing records in a site, never by opening Designer. It moves to another Papillon (or, untested, to Appian) as one package: `examples/case-management.zip`, built by `tools/build_cases.py`.
 
 ## Try it
 
@@ -20,6 +20,14 @@ A walk through it:
 3. nate claims it, confirms the details, chooses who fixes it and attaches a photo. Each task is one step of the Repair workflow: the blocks *Triage*, *Fix it* and *Tell them*. The last one emails rita, and the case closes.
 4. The case page shows the next task and its due date, with tabs for tasks, notes, documents and history. rita sees her case, the notes shared with her, and nothing the team kept to itself.
 5. **maria** adds a case type in the control panel, puts task blocks in order and adds routing rules. The next case of that type follows the new workflow; cases already open keep the one they started with.
+
+## Case briefing
+
+As **nate**, open the North Hall repair and choose **Summarize case**. With AI off, the page points to Notes and Documents. To enable the [demo provider](EVALUATE.md#optional-ai-suggestions), use fictional cases and files.
+
+The button appears for the case team and case administrators. The CM_Briefing skill gets the title, status, priority, current task, category and type answers, the latest 50 visible notes (up to 2,000 characters each) and the latest 20 visible attachments. Global fields such as Contact number are omitted. Notes and files can still contain personal information. Check the [service and supported formats](AI.md) before sending them.
+
+Compare the result with the originals. **Dismiss summary** clears it from the screen. No note, decision or task change is made. Opening a case alone sends nothing.
 
 ## How it's built
 

@@ -16,7 +16,15 @@ with sync_playwright() as p:
     val = start("val")
     go(val, "/suite/sites/grants/page/overview")
     val.get_by_text("Budget mix").wait_for()
-    shot(val, "grants")
+    val.screenshot(path=f"{OUT}/grants.png", full_page=True)
+    for width, name in [(1360, "rail"), (390, "rail-phone")]:
+        rail = b.new_page(viewport={"width": width, "height": 900}, device_scale_factor=1.5)
+        go(rail, "/suite/portal/rail")
+        if width == 390:
+            rail.get_by_role("button", name="Alerts only").click()
+            rail.get_by_role("button", name="Bay Loop").click()
+            rail.get_by_text("Allow 15 extra minutes", exact=False).wait_for()
+        rail.screenshot(path=f"{OUT}/{name}.png", full_page=True)
     ana = start("ana", h=760); go(ana, "/suite/sites/equipment/page/dashboard"); shot(ana, "app")
     ph = start("ana", 390, 780, 2); go(ph, "/suite/sites/equipment/page/dashboard"); shot(ph, "phone")
     dee = start("dee")
