@@ -11,6 +11,8 @@ import hashlib, json
 def exercise(client, other, eq, check, sql):
     grants, uploads = [], []
     pending, resume = Event(), Event()
+    exporting, released = Event(), Event()
+    released.set()
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *args): pass
         def do_POST(self):
@@ -36,6 +38,9 @@ def exercise(client, other, eq, check, sql):
                 assert self.headers["Authorization"] == "Bearer access-"+grants[-1]
                 msg = BytesParser(policy=default).parsebytes(b'Content-Type: '+self.headers["Content-Type"].encode()+b'\r\n\r\n'+data)
                 uploads.append([(p.get_param("name",header="content-disposition"),p.get_filename(),p.get_payload(decode=True)) for p in msg.iter_parts()])
+                if not released.is_set():
+                    exporting.set()
+                    assert released.wait(12)
                 response = {"received":True}
             self.send_response(200); self.end_headers(); self.wfile.write(json.dumps(response).encode())
 
@@ -106,6 +111,27 @@ def exercise(client, other, eq, check, sql):
             check("a pending refresh cannot restore a disconnected grant",not inflight.result()[0])
         check("disconnect removes the grant",not run()[0])
         eq("account reports disconnected",client("GET",oauth)[1][0]["connected"],False)
+        # A CSV export replays a grid in REPEATABLE READ. Disconnect while the
+        # first call is in flight. The next expression must see the disconnect.
+        c,r = client("POST",oauth+"/"+cs,{})
+        assert c==200,r
+        query = parse_qs(urlsplit(r["url"]).query)
+        eq("reconnect for export",client.raw("GET",oauth+"/callback?code=test-code&state="+query["state"][0])[0],200)
+        source = make(kind="rule",name="OA_List",params=[dict(name="pagingInfo",type="Variant")],
+            expression='todatasubset({a!map(id:1,title:if(rule!OA_Submit().success,tostring(rule!OA_Submit().success),"failed"))},ri!pagingInfo)')
+        catalog = make(kind="recordType",name="OA Catalog",sourceRule=source)
+        count = len(uploads)
+        released.clear()
+        with ThreadPoolExecutor(2) as pool:
+            export = pool.submit(client.raw,"GET",f"/suite/api/records/{catalog}/export")
+            try:
+                assert exporting.wait(8), export.result() if export.done() else "Export did not reach provider"
+                eq("disconnect during export",other("DELETE",oauth+"/"+cs,{})[0],200)
+            finally:
+                released.set()
+            code, body, _ = export.result()
+            check("export observes disconnect before next call",code >= 400 and b"Connect this system" in body, (code,body[:200]))
+            eq("no second upload from an old snapshot",len(uploads)-count,1)
         eq("edit token endpoint",client("PUT",system,{"version":3,"secrets":{"tokenUrl":url+"/new"}})[0],200)
         check("endpoint change clears old client secret","clientSecret" not in client("GET",system)[1]["environment"])
         server.shutdown()
