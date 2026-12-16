@@ -381,6 +381,11 @@ fn deployments(app: &'static App, r: &Req, v: &str, rest: &[&str]) -> Result<Res
         Ok(())
     };
     match (r.method.as_str(), rest) {
+        ("POST", ["comparisons"]) => {
+            let j = parse()?;
+            let Some(p) = file(&j, "packageFileName")? else { return deny(400, "packageFileName is required") };
+            Ok(Resp::json(deploy::compare(app, &p)?))
+        }
         ("POST", ["inspections"]) => {
             let j = parse()?; refuse(&j)?;
             let Some(p) = file(&j, "packageFileName")? else { return deny(400, "packageFileName is required") };

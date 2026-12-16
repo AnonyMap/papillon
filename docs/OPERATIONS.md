@@ -241,6 +241,20 @@ The same API is at `/suite/deployment-management/v2`, with the addresses, header
 
 Each object imports or fails on its own. Unchanged objects are skipped. Group members are added, never removed. Tables and missing columns are created, and nothing is ever dropped.
 
+### Compare and promote
+
+Set `PAPILLON_URL` and `PAPILLON_API_KEY` for the target. For live transfers set `PAPILLON_FROM_URL` and `PAPILLON_FROM_KEY` for the source too. Use administrator keys on both servers and HTTPS across a network.
+
+```
+papillon deploy compare --package app.zip
+papillon deploy compare "$APP_UUID"
+papillon deploy promote "$APP_UUID" --customization prod.properties
+```
+
+The CLI downloads the selected applications or objects into memory. Each server receives only its own key. Comparison sends the ZIP to the target’s admin-only `POST /suite/deployment-management/v2/comparisons` with the same multipart package field as inspection. It compares exported XML and document content by UUID. TARGET_ONLY covers additional members of included applications. Partial exports can therefore list omitted members. It excludes data rows, SQL history, secrets and local settings. Formatting changes can count as changes.
+
+Promotion inspects and imports the same export. Inspection errors stop it before import. Check the printed import log for partial failures. Objects present only on the target stay there.
+
 ## When something is wrong
 
 | Symptom | Look at |

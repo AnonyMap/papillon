@@ -176,6 +176,60 @@ fn tables(_app: &App, c: &mut Conn, p: &Package, log: &mut Vec<String>, user: &s
     Ok(())
 }
 
+/// Include the live membership just as it would appear in an export.
+fn export_object(c: &mut Conn, reg: &Registry, o: &store::Obj, visible: &impl Fn(&store::Obj) -> bool) -> Result<Object> {
+    let u = &o.uuid;
+    let mut x = o.object();
+    if o.kind == "application" {
+        let m: Vec<(String, String)> = c.query("select uuid from pp_member where app=$1 order by uuid", &[u])?.iter()
+            .filter_map(|r| reg.get(r.get(0))).filter(visible)
+            .map(|o| (if o.xml.contains("taskReportHaul") { "taskReport".into() } else { o.kind.clone() }, o.uuid.clone())).collect();
+        let had: BTreeSet<&str> = o.data["objects"].as_array().into_iter().flatten().filter_map(|v| v["uuid"].as_str()).collect();
+        if m.len() != had.len() || m.iter().any(|(_, u)| !had.contains(u.as_str())) { x.xml = papillon_package::new::set_members(&x, &m)? }
+    }
+    Ok(x)
+}
+
+/// Compare exported definitions, including content, without running import or SQL.
+pub fn compare(app: &App, bytes: &[u8]) -> Result<J> {
+    let _slot = ImportSlot::take()?;
+    let p = papillon_package::read(bytes)?;
+    if p.objects.is_empty() || p.problems.iter().any(|x| x.error) {
+        return crate::http::deny(400, "Inspect the package first. It is empty or contains errors")
+    }
+    let mut c = app.pool.get()?;
+    let reg = app.store.fresh(&mut c)?;
+    let mut rows = BTreeMap::new();
+    let mut members = BTreeSet::new();
+    for o in &p.objects {
+        let id = &o.uuid;
+        let status = if let Some(local) = reg.get(id) {
+            let target = export_object(&mut c, &reg, &local, &|_| true)?;
+            if target.kind == "application" {
+                for row in c.query("select uuid from pp_member where app=$1", &[id])? {
+                    members.insert(row.get::<_, String>(0));
+                }
+            }
+            let mut same = target.xml == o.xml && target.kind == o.kind;
+            if same && o.kind == "document" {
+                let prefix = format!("content/{id}/");
+                same = match p.files.iter().find(|(path, _)| path.starts_with(&prefix)) {
+                    Some((path, bytes)) => crate::documents::matches(&mut c, id, path.rsplit_once('.').map_or("", |x| x.1), bytes)?,
+                    None => c.query_opt("select 1 from pp_document where id=$1", &[id])?.is_none(),
+                };
+            }
+            if same { "UNCHANGED" } else { "CHANGED" }
+        } else { "SOURCE_ONLY" };
+        rows.insert(id.clone(), json!({"uuid":id,"kind":o.kind,"name":o.name,"status":status}));
+    }
+    for id in members {
+        if let Some(o) = reg.get(&id).filter(|o| !o.xml.is_empty()) {
+            rows.entry(id).or_insert_with(|| json!({"uuid":o.uuid,"kind":o.kind,"name":o.name,"status":"TARGET_ONLY"}));
+        }
+    }
+    Ok(json!({"objects":rows.into_values().collect::<Vec<_>>(),"problems":p.problems}))
+}
+
 pub struct Export { pub zip: Vec<u8>, pub icf: String, pub count: usize }
 /// Packs applications (with their members) or single objects.
 pub fn export(cfg: &crate::config::Config, c: &mut Conn, reg: &Registry, ids: &[String], visible: impl Fn(&store::Obj) -> bool) -> Result<Export> {
@@ -191,14 +245,7 @@ pub fn export(cfg: &crate::config::Config, c: &mut Conn, reg: &Registry, ids: &[
     for u in &want {
         let Some(o) = reg.get(u) else { continue };
         if o.xml.is_empty() || !visible(&o) { continue } // built-in groups exist everywhere
-        let mut x = o.object();
-        if o.kind == "application" {
-            let m: Vec<(String, String)> = c.query("select uuid from pp_member where app=$1 order by uuid", &[u])?.iter()
-                .filter_map(|r| reg.get(r.get(0))).filter(&visible)
-                .map(|o| (if o.xml.contains("taskReportHaul") { "taskReport".into() } else { o.kind.clone() }, o.uuid.clone())).collect();
-            let had: BTreeSet<&str> = o.data["objects"].as_array().into_iter().flatten().filter_map(|v| v["uuid"].as_str()).collect();
-            if m.len() != had.len() || m.iter().any(|(_, u)| !had.contains(u.as_str())) { x.xml = papillon_package::new::set_members(&x, &m)? }
-        }
+        let x = export_object(c, reg, &o, &visible)?;
         if o.kind == "document" { if let Some(r) = c.query_opt("select ext,bytes,object_key,size from pp_document where id=$1 and portal_screen is null", &[u])? { files.insert(format!("content/{u}/file.{}", r.get::<_, String>(0)), crate::documents::read(cfg, &r, 1)?); } }
         objs.push(x);
     }

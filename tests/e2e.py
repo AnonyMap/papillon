@@ -185,6 +185,15 @@ def main():
     before = len(pr("GET", "/suite/api/studio/objects")[1])
     r = a.cli("deploy", "inspect", TMP / "dev.zip", "--url", prod.url, "--key", pk); check("inspection passes", r.returncode == 0 and "0 unchanged" in r.stdout, r.stdout + r.stderr)
     eq("inspection changes nothing", len(pr("GET", "/suite/api/studio/objects")[1]), before)
+    target = ["--url", prod.url, "--key", pk]
+    live = [app, "--from-url", b.url, "--from-key", dk, *target]
+    r = a.cli("deploy", "compare", "--package", TMP/"dev.zip", *target)
+    check("compare ZIP with empty target", r.returncode == 0 and "SOURCE_ONLY" in r.stdout and app in r.stdout, r.stderr)
+    eq("comparison leaves target alone", len(pr("GET", "/suite/api/studio/objects")[1]), before)
+    r = a.cli("deploy", "promote", *live)
+    check("promote from the live server", r.returncode == 0 and "IMPORTED" in r.stdout, r.stdout+r.stderr)
+    r = a.cli("deploy", "compare", *live)
+    check("live comparison after promotion", r.returncode == 0 and r.stdout and all(x.startswith("UNCHANGED") for x in r.stdout.splitlines()), r.stdout+r.stderr)
     r = a.cli("deploy", "import", TMP / "dev.zip", "--name", "First", "--url", prod.url, "--key", pk); check("import into the second environment", r.returncode == 0 and "FAILED" not in r.stdout, r.stdout + r.stderr)
     r = a.cli("deploy", "import", TMP / "dev.zip", "--name", "Again", "--url", prod.url, "--key", pk); check("importing again skips unchanged objects", r.returncode == 0 and "IMPORTED" not in r.stdout and "SKIPPED" in r.stdout, r.stdout)
     r = prod.cli("deploy", "export", app, "--out", TMP / "prod.zip", "--url", prod.url, "--key", pk); check("export again", r.returncode == 0, r.stderr)
@@ -193,6 +202,14 @@ def main():
 
     section("Deployment API")
     pk_zip = [("p.zip", zip1)]; meta = {"name": "x", "packageFileName": "p.zip"}
+    partial = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(zip1)) as source, zipfile.ZipFile(partial,"w") as out:
+        fields = [k for k in source.namelist() if k.startswith("content/") and k.endswith(".xml")]
+        for k in source.namelist():
+            if k != fields[0]: out.writestr(k, source.read(k) + (b"<!--changed-->" if k == fields[1] else b""))
+    c, diff = pr.form(f"{DEP}/comparisons", meta, [("p.zip", partial.getvalue())])
+    changes = {o["uuid"]:o["status"] for o in diff["objects"]}
+    eq("comparison separates target-only and changed objects", [changes[Path(k).stem] for k in fields[:2]], ["TARGET_ONLY","CHANGED"])
     eq("no key", Client(prod).form(f"{DEP}/deployments", meta, pk_zip)[0], 401)
     eq("Bearer keys work", Client(prod)("GET", f"{DEP}/deployments/nope", authorization=f"Bearer {pk}")[0], 404)
     eq("no package", pr.form(f"{DEP}/deployments", {"name": "x"})[0], 400)
@@ -241,6 +258,8 @@ def main():
         if n == "ana": eq("a one-time password only allows changing it", x("GET", "/suite/api/home")[0], 403)
         x("POST", "/suite/api/password", {"old": r["password"], "new": passwords[n]}); P[n] = Client(a, n, passwords[n])
     ana, ben, dee, zed = (P[n] for n in ("ana", "ben", "dee", "zed"))
+    eq("designers cannot compare", dee.form(f"{DEP}/comparisons", meta, pk_zip)[0], 403)
+    eq("designers cannot promote", dee.form(f"{DEP}/deployments", meta, pk_zip)[0], 403)
     before_sessions = sql_one("select count(*) from pp_session where username='ana'")
     eq("reject a password containing the username", ana("POST", "/suite/api/password", {"old":passwords["ana"], "new":"the-ANA-account"})[0], 400)
     eq("rejection leaves sessions alone", sql_one("select count(*) from pp_session where username='ana'"), before_sessions)
