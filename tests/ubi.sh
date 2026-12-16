@@ -7,7 +7,7 @@ args=()
 if [[ ${EL_BASE:-} == rocky ]]; then args=(--build-arg BUILD_BASE=docker.io/rockylinux/rockylinux:9-ubi --build-arg RUNTIME_BASE=docker.io/rockylinux/rockylinux:9-minimal); fi
 podman build --format docker "${args[@]}" -f deploy/Containerfile.ubi -t "$image" .
 podman run --rm --read-only --cap-drop=all --network=none \
-    --tmpfs /var/lib/papillon:rw,uid=10001,gid=10001,mode=0700 \
+    --tmpfs /var/lib/papillon:rw,mode=0700,U \
     --tmpfs /tmp:rw,nosuid,nodev,noexec --entrypoint /bin/sh "$image" -ec '
     test "$UID" = 10001
     test ! -w /usr/local/bin
