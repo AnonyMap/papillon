@@ -1,4 +1,9 @@
 ---
+# Check the platform (and hardened-host prerequisites) first: failing after the drain would
+# leave this node out of rotation
+- name: Check the platform before draining
+  ansible.builtin.import_tasks: platform.yml
+
 - name: Identify existing installations before changing files
   ansible.builtin.service_facts:
 

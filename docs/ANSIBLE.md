@@ -379,8 +379,9 @@ management network. Never scrape the VIP or expose metrics at the edge.
 
 For HAProxy stats set `papillon_prometheus_source: 10.42.3.50` in all.vars
 to the collector's actual source IPv4. Use HAProxy with PROMEX support
-(check `haproxy -vv`). Permit TCP 8405 only from that IP on each balancer
-and assign the port an allowed HTTP SELinux type on EL9. Run site.yml,
+(check `haproxy -vv`). On EL9 the play opens firewalld to that IP alone:
+TCP 8080 on application nodes and 8405 on balancers. On Debian permit the
+same in site rules. Assign 8405 an allowed HTTP SELinux type on EL9. Run site.yml,
 then regenerate the snippet. Each balancer serves only /metrics on its
 private address at that port, restricted by source. Omit the variable to
 disable this listener and job. The administrative socket remains local.

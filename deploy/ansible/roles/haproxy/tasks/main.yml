@@ -21,6 +21,20 @@
     that: papillon_prometheus_source is match('^[0-9]{1,3}([.][0-9]{1,3}){3}$')
   when: papillon_prometheus_source | default('') | length > 0
 
+- name: Find the staged HTTPS certificate
+  when: papillon_stig | default(false) | bool
+  ansible.builtin.stat:
+    path: /etc/haproxy/papillon.pem
+  register: haproxy_edge_pem
+
+- name: Require the HTTPS certificate and key, readable only by root
+  when: papillon_stig | default(false) | bool
+  ansible.builtin.assert:
+    that:
+      - haproxy_edge_pem.stat.exists
+      - haproxy_edge_pem.stat.mode in ['0600', '0400']
+    fail_msg: Stage the certificate chain and key in /etc/haproxy/papillon.pem (mode 0600) first, as docs/ANSIBLE.md describes
+
 - name: Install validated proxy configuration
   ansible.builtin.template:
     src: haproxy.cfg.j2

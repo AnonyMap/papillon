@@ -45,6 +45,20 @@
       haproxy: "{{ [papillon_edge_cidr] }}"
   loop: "{{ inbound[el_component] | unique }}"
 
+- name: Let only the Prometheus collector scrape this host
+  when:
+    - papillon_prometheus_source | default('') | length > 0
+    - el_component in ['papillon', 'haproxy']
+    - not (papillon_container_test | default(false) | bool)
+  ansible.posix.firewalld:
+    zone: "{{ papillon_firewall_zone | default('public') }}"
+    rich_rule: >-
+      rule family="ipv4" source address="{{ papillon_prometheus_source }}"
+      port port="{{ 8405 if el_component == 'haproxy' else 8080 }}" protocol="tcp" accept
+    permanent: true
+    immediate: true
+    state: enabled
+
 - name: Configure proxy policy
   when: el_component == 'haproxy'
   block:
