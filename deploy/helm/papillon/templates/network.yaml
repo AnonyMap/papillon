@@ -91,6 +91,8 @@ spec:
     - ports: [{ protocol: TCP, port: 8080 }]
       from:
         {{- if eq $role "web" }}
+        - podSelector:
+            matchLabels: { papillon-ready: {{ $.Release.Name | quote }} }
         {{- with $.Values.networkPolicy.ingressCIDR }}
         - ipBlock: { cidr: {{ . | quote }} }
         {{- end }}

@@ -26,7 +26,7 @@ for env in dev test prod; do
   pin=deploy/gitops/images/$env.yaml
   helm template "papillon-$env" "$chart" -n "papillon-$env" -f "$values" -f "$pin" >"$work/gitops.yaml"
   validate "$work/gitops.yaml"
-  test "$(grep -Fc "@$(awk '/^  digest:/ {print $2}' "$pin")" "$work/gitops.yaml")" = 2
+  test "$(grep -Fc "@$(awk '/^  digest:/ {print $2}' "$pin")" "$work/gitops.yaml")" = 3
   helm lint --strict "$chart" -f "$values" --set image.digest="$digest" --kube-version "$version"
   helm template papillon "$chart" -n "papillon-$env" -f "$values" --set image.digest="$digest" --kube-version "$version" >"$work/$env.yaml"
   validate "$work/$env.yaml"
@@ -51,7 +51,7 @@ helm template blue "$chart" --kube-version "$version" --set serviceMonitor.enabl
   --set-json 'networkPolicy.egress=[]' --set ingress.enabled=false >"$work/options.yaml"
 validate "$work/options.yaml"
 grep -qx 'kind: ServiceMonitor' "$work/options.yaml"
-test "$(grep -c "image: .*@$digest" "$work/options.yaml")" = 2
+test "$(grep -c "image: .*@$digest" "$work/options.yaml")" = 3
 test "$(grep -c PAPILLON_HTTPS_CA_FILE "$work/options.yaml")" = 2
 test "$(grep -c 'name: "external"' "$work/options.yaml")" = 8
 test "$(grep -c '^kind: Ingress$' "$work/options.yaml")" = 0
@@ -80,7 +80,10 @@ grep -qx 'kind: VirtualService' "$work/mesh.yaml"
 grep -q 'mode: STRICT' "$work/mesh.yaml"
 grep -q 'cluster.local/ns/istio-system/sa/' "$work/mesh.yaml"
 test "$(grep -cx 'kind: AuthorizationPolicy' "$work/mesh.yaml")" = 2
-for pattern in 'runAsNonRoot: true' 'drop: \[ALL\]' 'cpu: "1"' startupProbe readinessProbe livenessProbe; do
+for pattern in 'runAsNonRoot: true' 'drop: \[ALL\]'; do
+  test "$(grep -c "$pattern" "$work/mesh.yaml")" = 3
+done
+for pattern in 'cpu: "1"' startupProbe readinessProbe livenessProbe; do
   test "$(grep -c "$pattern" "$work/mesh.yaml")" = 2
 done
 for invalid in 'extraVolumes[0].hostPath.path=/tmp' image.tag=latest typo=true web.autoscaling.typo=true database.tls=verify image.digest=oops web.autoscaling.enabled=true,web.autoscaling.maxReplicas=1; do
@@ -110,3 +113,8 @@ grep -q 'concurrencyPolicy: Forbid' "$work/backup.yaml"
 grep -q 'claimName: "archives"' "$work/backup.yaml"
 grep -Fq "papillon backup \"\$file.partial\"" "$work/backup.yaml"
 if grep -qx 'kind: CronJob' "$work/prod.yaml"; then exit 1; fi
+
+grep -Fq 'helm.sh/hook: test' "$work/prod.yaml"
+grep -Fq '"papillon", "health", "--url", "http://papillon.papillon-prod.svc"' "$work/prod.yaml"
+grep -Fq 'serviceAccountName: blue-ready' "$work/mesh.yaml"
+grep -Fq 'paths: ["/health/ready"]' "$work/mesh.yaml"

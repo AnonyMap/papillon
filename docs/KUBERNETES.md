@@ -105,7 +105,7 @@ networkPolicy:
 Provide a TLS Secret in the same namespace or enable the cert-manager
 annotation with your issuer. Configure HTTPS redirect at the edge. Only
 `/suite` and its subpaths are published. `trustedProxy: auto` (the default) trusts forwarding headers when the
-chart's ingress is on, since its NetworkPolicy lets only the ingress reach
+chart's ingress is on, since its NetworkPolicy restricts access to trusted callers of
 the pods. Without that, every client shares the ingress's address, and failed
 sign-ins from anyone lock out password sign-in for everyone. With another
 gateway, set `true` only when all callers are trusted proxies that sanitize
@@ -319,7 +319,7 @@ istio:
 The VirtualService replaces Ingress and routes only /suite and its subpaths.
 Automatic proxy trust includes this gateway. NetworkPolicy allows its
 namespace. STRICT mTLS and AuthorizationPolicy require the gateway principal
-on web and leave engine closed. With ServiceMonitor enabled, mesh clients
+on web for `/suite` and leave engine closed. With ServiceMonitor enabled, mesh clients
 in the monitoring namespace can also GET /metrics on both roles. Account for
 mesh control plane traffic in any egress allowlist. Check other ALLOW
 policies and test that direct callers cannot reach the app.
@@ -418,3 +418,21 @@ schedules and reconciliation. Delete the completed Job before reusing its name.
 Rehearse with `CLUSTER=papillon-restore tests/kubernetes-envs.sh restore`
 (jq and a default StorageClass required). It deletes the disposable production
 promotion key after backup and uses it again after recovery.
+
+## Test a chart upgrade
+
+Run `CLUSTER=papillon-upgrade tests/kubernetes-envs.sh upgrade` on a
+disposable kind cluster. It installs production from a detached worktree
+of `main^` (override with `CHART_BASE`, e.g. `origin/main^` in CI), including
+that revision's production values. The two images still use the same source.
+After promotions, authenticated requests run continuously through the Service
+during the upgrade to the checkout. Any timeout, wrong body or non-200 fails
+the test. The script removes the worktree on exit.
+
+Run `helm test papillon -n "$ns"` after installation or upgrade. The hook
+runs `papillon health --url` against the Service, which checks
+`/health/ready`. It requires DNS and Service access. The web policy admits
+same-namespace pods labelled `papillon-ready=<release>` on port 8080.
+Restrict pod creation and labelling to trusted operators in this namespace.
+Istio limits the hook identity to GET on the readiness path. Use mesh
+injection that permits short-lived pods to start and exit.

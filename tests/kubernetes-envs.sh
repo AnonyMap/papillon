@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Dedicated disposable kind cluster. Deletes and recreates its three test namespaces.
-# tests/kubernetes-envs.sh [cnpg|restore|delete]
+# tests/kubernetes-envs.sh [cnpg|restore|upgrade|delete]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 E=${CONTAINER_ENGINE:-$(command -v podman || command -v docker)}
@@ -11,8 +11,8 @@ k() { kubectl --context "$context" "$@"; }
 if [[ ${1:-} == delete ]]; then kind delete cluster --name "$CLUSTER"; exit; fi
 case ${1:-} in
   cnpg) cnpg=true ;;
-  ""|restore) cnpg=false ;;
-  *) echo "usage: $0 [cnpg|restore|delete]" >&2; exit 2 ;;
+  ""|restore|upgrade) cnpg=false ;;
+  *) echo "usage: $0 [cnpg|restore|upgrade|delete]" >&2; exit 2 ;;
 esac
 mkdir -p target
 work=$(mktemp -d target/kind-envs.XXXXXXXX)
@@ -22,6 +22,7 @@ cleanup() {
   if [[ -n ${traffic_started:-} ]]; then
     k -n papillon-dev delete pod traffic --ignore-not-found --wait=false >/dev/null 2>&1 || true
   fi
+  if [[ -f $work/previous/.git ]]; then git worktree remove "$work/previous"; fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -30,6 +31,11 @@ until_ok() {
   echo "Timed out waiting for $1" >&2
   return 1
 }
+if [[ ${1:-} == upgrade ]]; then
+  base=${CHART_BASE:-main^}
+  git worktree add --detach "$work/previous" "$base"
+  test -f "$work/previous/deploy/helm/papillon/Chart.yaml"
+fi
 clusters=$(kind get clusters)
 if grep -Fxq "$CLUSTER" <<<"$clusters"; then
   kind get kubeconfig --name "$CLUSTER" >"$KUBECONFIG"
@@ -66,9 +72,15 @@ build "$next"
 # No ingress controller, metrics server, zone labels or managed DB on this cluster.
 backup_values=()
 release() {
-  helm upgrade --install papillon deploy/helm/papillon --kube-context "$context" \
-    -n "papillon-$1" -f "deploy/helm/environments/$1.yaml" --wait --timeout 6m \
-    --set environment=test --set image.repository="$repo",image.pullPolicy=Never --set-string image.tag="$2" \
+  local root=${3:-.}
+  local options=()
+  # Before environment-specific image policies the chart had no environment key.
+  if grep -q '^environment:' "$root/deploy/helm/papillon/values.yaml"; then
+    options=(--set environment=test)
+  fi
+  helm upgrade --install papillon "$root/deploy/helm/papillon" --kube-context "$context" \
+    -n "papillon-$1" -f "$root/deploy/helm/environments/$1.yaml" --wait --timeout 6m \
+    "${options[@]}" --set image.repository="$repo",image.pullPolicy=Never --set-string image.tag="$2" \
     "${db_values[@]}" "${backup_values[@]}" --set database.pool=8 \
     --set ingress.enabled=false,spread=ScheduleAnyway,web.autoscaling.enabled=false \
     --set serverURL="http://papillon.papillon-$1.svc",networkPolicy.ingressNamespace=papillon-dev
@@ -122,7 +134,11 @@ spec:
 YAML
     backup_values=(--set "backup.enabled=true,backup.existingClaim=archives,backup.suspend=true")
   fi
-  release "$env" "$version"
+  if [[ ${1:-} == upgrade && $env == prod ]]; then
+    release "$env" "$version" "$work/previous"
+  else
+    release "$env" "$version"
+  fi
   keys[$env]=$(k -n "$ns" exec deploy/papillon-web -- papillon key add promotion --user admin --days 1)
 done
 
@@ -219,7 +235,8 @@ until_ok progress 5
 read -r before _ < <(traffic cat /tmp/count)
 release prod "$next"
 until_ok healthy "$next"
-until_ok progress "$before"
+until_ok progress "$((before+5))"
+helm test papillon --kube-context "$context" -n papillon-prod --timeout 2m
 read -r before _ < <(traffic cat /tmp/count)
 victims=()
 for role in web engine; do

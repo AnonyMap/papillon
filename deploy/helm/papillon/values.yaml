@@ -38,7 +38,7 @@ engine:
     limits: { cpu: "1", memory: 1Gi }
 spread: ScheduleAnyway
 serverURL: "" # defaults to https://<ingress.host>
-# auto: trusted when the chart's ingress is on, since only it can reach the pods. Without it,
+# auto: trust the configured ingress or mesh. Restrict access to the web port. Without proxy trust,
 # every client shares the ingress's address and failed sign-ins lock everyone out
 trustedProxy: auto
 istio:
