@@ -48,7 +48,7 @@ fn legacy_record_filter_reads_only_the_current_record() {
 #[test] fn text_and_format() {
     is("\"say \"\"hi\"\"\"", "say \"hi\""); is("text(1234.5,\"#,##0.00\")", "1,234.50"); is("text(date(2026,3,9),\"MMM d, yyyy\")", "Mar 9, 2026");
     is("text(datetime(2026,3,9,14,5,0),\"h:mm a\")", "2:05 PM"); is("fixed(1234.567,1)", "1,234.6"); is("proper(\"ada lovelace\")", "Ada Lovelace");
-    is("search(\"B\",\"abc\")", "2"); is("exact(\"a\",\"A\")", "No"); is("like(\"Papillon\",\"papi*\")", "Yes"); is("padleft(\"7\",3,\"0\")", "007"); is("split(\"a,b\",\",\")", "a; b");
+    is("search(\"B\",\"abc\")", "2"); is("exact(\"a\",\"A\")", "No"); is("like(\"Papillon\",\"papi*\")", "Yes"); is("padleft(\"7\",3,\"0\")", "007"); is("split(\"a,b\",\",\")", "a; b"); is("split(\"a and b and c\",\" and \")", "a; b; c"); is("split(\"REDXbluexGREEN\",{\"x\",\"X\"})", "RED; blue; GREEN"); is("split(\"a; b\",{\"x\",\"X\"})", "a; b"); is("length(split(\"a--b-c\",{\"-\",\"--\"}))", "3");
     is("round(2.345,2)", "2.35"); is("roundup(1.1,0)", "2"); is("mod(-1,3)", "2"); is("tostring(true)", "Yes");
 }
 #[test] fn dates() {

@@ -256,7 +256,22 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "replace" => { let s = t(0); let at = int(1, 1).max(1) as usize - 1; Value::text(sub(&s, 0, at) + &t(3) + &sub(&s, at + int(2, 0).max(0) as usize, usize::MAX)) }
         "find" | "search" => { let (x, y) = if n == "find" { (t(0), t(1)) } else { (t(0).to_lowercase(), t(1).to_lowercase()) }; let from = int(2, 1).max(1) as usize - 1; let hay = sub(&y, from, usize::MAX); Value::Int(hay.find(&x).map_or(0, |b| (hay[..b].chars().count() + from + 1) as i64)) }
         "substitute" => { let (x, y) = (t(1), t(2)); map1(&g(0), &|v| Ok(Value::text(if x.is_empty() { v.to_text() } else { v.to_text().replace(&x, &y) })))? }
-        "split" => { let (s, d) = (t(0), t(1)); if d.is_empty() { Value::list(vec![g(0)]) } else { Value::list(s.split(|c| d.contains(c)).map(Value::text).collect()) } }
+        // Each separator is a whole piece of text; a list gives several, any of which splits
+        "split" => {
+            let s = t(0);
+            let mut seps: Vec<String> = g(1).items().iter().map(Value::to_text).filter(|x| !x.is_empty()).collect();
+            seps.sort_by_key(|x| std::cmp::Reverse(x.len()));
+            if seps.is_empty() { Value::list(vec![g(0)]) } else {
+                let (mut out, mut start, mut i) = (vec![], 0, 0);
+                while i < s.len() {
+                    if let Some(sep) = seps.iter().find(|x| s[i..].starts_with(x.as_str())) {
+                        out.push(Value::text(&s[start..i])); i += sep.len(); start = i;
+                    } else { i += s[i..].chars().next().map_or(1, char::len_utf8) }
+                }
+                out.push(Value::text(&s[start..]));
+                Value::list(out)
+            }
+        }
         "exact" => Value::Bool(g(0) == g(1)),
         "like" => map1(&g(0), &|v| { let l = |s: String| s.to_lowercase().chars().collect::<Vec<_>>(); Ok(Value::Bool(like(&l(v.to_text()), &l(t(1))))) })?,
         "rept" => Value::text(t(0).repeat(int(1, 0).clamp(0, 100_000) as usize)),
