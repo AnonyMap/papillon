@@ -70,7 +70,7 @@ ROUTE = record("Routing Rule", "Routing Rules", "routing_rule", "Sends new cases
 CASE = record("Case", "Cases", "case", "One case", [
     ("number", "Number", "Text"), ("title", "Title", "Text"), ("caseTypeId", "Case type ID", "Integer"), ("status", "Status", "Text"),
     ("priority", "Priority", "Text"), ("openedBy", "Opened by", "User"), ("requester", "For", "User"), ("team", "Team", "Group"),
-    ("owner", "Owner", "User"), ("openedAt", "Opened", "Date and Time"), ("closedAt", "Closed", "Date and Time"),
+    ("owner", "Owner", "User"), ("openedAt", "Opened", "DateTime"), ("closedAt", "Closed", "DateTime"),
     ("parentId", "Parent case ID", "Integer"), ("nextDue", "Next due", "Date")])
 VALUE = record("Value", "Values", "value", "The answer to one field on one case", [
     ("caseId", "Case ID", "Integer"), ("fieldId", "Field ID", "Integer"), ("value", "Value", "Text")])
@@ -78,12 +78,12 @@ TASK = record("Task", "Case Tasks", "task", "One task of one case, copied from i
     ("caseId", "Case ID", "Integer"), ("position", "Order", "Integer"), ("block", "Block", "Text"), ("kind", "Kind", "Text"),
     ("name", "Name", "Text"), ("instructions", "Instructions", "Text"), ("choices", "Choices", "Text"), ("daysAllowed", "Days allowed", "Integer"),
     ("childTypeId", "Case type to open", "Integer"), ("onlyWhen", "Only when", "Text"), ("status", "Status", "Text"), ("dueOn", "Due", "Date"), ("outcome", "Outcome", "Text"),
-    ("document", "Document", "Document"), ("completedBy", "Done by", "User"), ("completedAt", "Done", "Date and Time")])
+    ("document", "Document", "Document"), ("completedBy", "Done by", "User"), ("completedAt", "Done", "DateTime")])
 NOTE = record("Note", "Notes", "note", "A note or document on a case", [
-    ("caseId", "Case ID", "Integer"), ("author", "Author", "User"), ("at", "Written", "Date and Time"), ("shared", "Shared with the requester", "Boolean"),
+    ("caseId", "Case ID", "Integer"), ("author", "Author", "User"), ("at", "Written", "DateTime"), ("shared", "Shared with the requester", "Boolean"),
     ("text", "Text", "Text"), ("document", "Document", "Document")])
 EVENT = record("Event", "Case History", "event", "Something that happened to a case", [
-    ("caseId", "Case ID", "Integer"), ("at", "When", "Date and Time"), ("who", "Who", "User"), ("what", "What", "Text")])
+    ("caseId", "Case ID", "Integer"), ("at", "When", "DateTime"), ("who", "Who", "User"), ("what", "What", "Text")])
 
 ALL = (CATEGORY, CTYPE, FIELD, BLOCK, STEP, PLACE, ROUTE, CASE, VALUE, TASK, NOTE, EVENT)
 ids = {u: fields_of(u) for u in ALL}
@@ -512,14 +512,6 @@ rule("CM_CaseView", f"""a!localVariables(
         a!columnLayout(
           width: "WIDE",
           contents: {{
-            a!richTextDisplayField(
-              labelPosition: "COLLAPSED",
-              value: {{
-                a!richTextItem(text: ri!record[{C("number")}], color: "SECONDARY", style: "STRONG"),
-                char(10),
-                a!richTextItem(text: ri!record[{C("title")}], size: "LARGE", style: "STRONG")
-              }}
-            ),
             a!tagField(
               labelPosition: "COLLAPSED",
               tags: {{
@@ -1231,7 +1223,7 @@ update(BLOCK, lists=dict(views=[dict(name='"Summary"', url="summary", ui="rule!C
 
 on_team = "a!isUserMemberOfGroup(loggedInUser(), {rv!record.team, cons!CM_ADMINISTRATORS})"
 is_open = 'not(contains({"Closed", "Cancelled"}, rv!record.status))'
-update(CASE, change=dict(fields=dict(listViewTemplateExpr="a!gridField(" + case_cols(False).replace("columns: {", "columns: {", 1) + ")")),
+update(CASE, change=dict(fields=dict(titleExpr=f'rv!record[{C("number")}] & ": " & rv!record[{C("title")}]', listViewTemplateExpr="a!gridField(" + case_cols(False).replace("columns: {", "columns: {", 1) + ")")),
        lists=dict(views=[dict(name='"Summary"', url="summary", ui="rule!CM_CaseView(record: rv!record)")],
                   actions=[dict(key="new", title="New case", target=NEW, context="", visible="true()", list=True),
                            dict(key="claim", title="Claim", target=CLAIM, context="a!map(case: rv!record)", list=False, visible=f"and({is_open}, a!isNullOrEmpty(rv!record.owner), {on_team})"),

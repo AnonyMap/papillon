@@ -20,6 +20,9 @@ const SAMPLES: &[Sample] = &[
         ("nora", "Nora", "Quinn", "user", &["BC Inspectors"]), ("sam", "Sam", "Adeyemi", "user", &["BC Site Managers"]),
         ("mia", "Mia", "Novak", "user", &["BC Site Managers"]), ("erin", "Erin", "Walsh", "user", &["BC Structural Engineers"]),
         ("fred", "Fred", "Lund", "user", &["BC Fire Safety"])]),
+    ("Case Management", include_bytes!("../../../examples/case-management.zip"), include_str!("../../../examples/case-management.sql"), &[
+        ("rita", "Rita", "Gomez", "user", &["CM Requesters"]), ("nate", "Nate", "Osei", "user", &["CM North Team"]),
+        ("wendy", "Wendy", "Shah", "user", &["CM Maintenance"]), ("maria", "Maria", "Costa", "user", &["CM Facilities"])]),
 ];
 
 fn app() -> Result<&'static App> {
