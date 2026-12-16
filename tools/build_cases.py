@@ -883,6 +883,7 @@ NEW = model("CM New Case", "Opens a case from a form", [
 
 EMAIL = model("CM Case From Email", "Opens a case from an email. Point a mailbox at it in the admin console", [
     pv("sender", "Text", True), pv("subject", "Text", True), pv("body", "Text", True), pv("attachments", "Document?list", True),
+    pv("authenticationResults", "Any Type", True),
     pv("typeId", "Integer"), pv("requester", "User"), pv("title", "Text")], [
     start(),
     script(2, "Read the email", 200, 100, [(3, "")], [
@@ -893,13 +894,12 @@ EMAIL = model("CM Case From Email", "Opens a case from an email. Point a mailbox
   local!default: a!flatten(a!forEach(items: local!types, expression: if(fv!item.prefix = cons!CM_EMAIL_PREFIX, fv!item.id, {{}}))),
   index(a!flatten({{local!named, local!default}}), 1, null)
 )"""),
-        # The sender's address says who it's for when someone in the application has it. From can be forged, so it gives no rights:
-        # the requester only follows the case
-        ("requester", f"""index(
+        # Leave the requester unset unless the trusted gateway authenticated the From domain.
+        ("requester", f"""if(index(pv!authenticationResults, "fromAuthenticated", false), index(
   a!flatten(a!forEach(items: getdistinctusers(cons!CM_EVERYONE), expression: if(lower(trim(user(fv!item, "email"))) = lower(trim(a!defaultValue(pv!sender, "-"))), fv!item, {{}}))),
   1,
-  pp!initiator
-)"""),
+  null
+), null)"""),
         ("title", f"""a!localVariables(
   local!subject: trim(a!defaultValue(pv!subject, "")),
   local!clean: trim(if(left(local!subject, 1) = "[", right(local!subject, len(local!subject) - find("]", local!subject)), local!subject)),

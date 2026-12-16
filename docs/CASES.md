@@ -41,7 +41,7 @@ A walk through it:
 
 **Ratings.** When a case closes, the person it was for can choose **Rate this case** on it, once, from 1 to 5 with a comment. The Overview shows the average over the last 90 days.
 
-**Cases from email.** `CM Case From Email` opens a case for each email a mailbox receives. In the admin console, under **Incoming mail**, add the mailbox with that process and an account in the group `CM Email Intake` (an ordinary user, nothing else). Write a case type's prefix in brackets in the subject, such as `[ROOM] Projector for Friday`, to choose the type; otherwise it's the type whose prefix is in the constant `CM_EMAIL_PREFIX` (`REP` in the sample). When someone in the application has the sender's address, the case is theirs and they see it in My Requests; otherwise it belongs to the mailbox account. The email's text and attachments become notes. The From address can be forged, so it only decides who follows the case, never what anyone may do.
+**Cases from email.** `CM Case From Email` opens a case for each email a mailbox receives. In the admin console, under **Incoming mail**, add the mailbox with that process and an account in the group `CM Email Intake` (an ordinary user, nothing else). Write a case type's prefix in brackets in the subject, such as `[ROOM] Projector for Friday`, to choose the type; otherwise it's the type whose prefix is in the constant `CM_EMAIL_PREFIX` (`REP` in the sample). Set the trusted mail server ID as described in [Incoming mail](OPERATIONS.md#start-a-process-from-incoming-mail). Only when the gateway reports a DMARC pass for the From domain does a matching user get the case in My Requests. Otherwise the mailbox account keeps the case. The email's text and attachments become notes. The check covers the domain. Verify the individual before acting on sensitive requests.
 
 **What the requester sees.** The person a case is for sees its status, tasks, shared notes and the history meant for them. The team's notes, documents attached to tasks, decisions, skipped steps and the reasons for a change of owner stay with the team.
 
@@ -53,7 +53,7 @@ A walk through it:
 
 On another Papillon server, run `papillon deploy import examples/case-management.zip`, then optionally `examples/case-management.sql` once against the same database for the sample setup. The SQL looks groups up by name. Import creates the tables' constraints (Papillon exports keep the [constraint declarations](COMPATIBILITY.md#deliberate-differences); don't assume Appian applies them). To rebuild the package, run `CASES_OUT=target/new-cases.zip tests/all.sh quick` with an unused output path.
 
-**Not yet:** jumping to another block of the workflow, and checking that an email really comes from its sender. Papillon doesn't yet read the mail server's SPF and DKIM results, so anyone can send mail that names an employee as the sender. Use the mailbox for requests where that doesn't matter, or have staff check before acting.
+**Not yet:** jumping to another block of the workflow.
 
 ## Application plan
 

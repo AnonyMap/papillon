@@ -1757,13 +1757,20 @@ def main():
     section("Case Management: cases from email")
     a.cli("user", "add", "ada", "--first-name", "Ada", "--last-name", "Test", "--email", "ada@example.org", "--group", "CM Requesters", "--password-stdin", stdin=PW + "\n")
     a.cli("user", "add", "casemail", "--first-name", "Case", "--last-name", "Mail", "--group", "CM Email Intake", "--password-stdin", stdin=PW + "\n")
-    mcfg = dict(host="127.0.0.1", port=port(), username="testuser", password="testpass", tls=False, enabled=True, model=objs["processModel", "CM Case From Email"], runAs="casemail")
+    mcfg = dict(host="127.0.0.1", port=port(), username="testuser", password="testpass", tls=False, enabled=True, model=objs["processModel", "CM Case From Email"], runAs="casemail", authservId="mx.example.org")
     with inbox(ENGINE, mcfg["port"]) as send_mail:
-        send_mail("[ROOM] Projector for Friday", [("plan.txt", b"layout")]); send_mail("Door sticks")
+        passed_mail = "mx.example.org; spf=pass smtp.mailfrom=example.org; dkim=pass; dmarc=pass header.from=example.org"
+        send_mail("[ROOM] Projector for Friday", [("plan.txt", b"layout")], [passed_mail])
+        send_mail("Door sticks")
+        send_mail("Failed check", results=[passed_mail.replace("dmarc=pass", "dmarc=fail"), passed_mail])
+        send_mail("Other gateway", results=[passed_mail.replace("mx.", "other.")])
         c, out = adm("POST", "/suite/api/admin/mailboxes", mcfg); check("a mailbox opens cases", c == 200, out)
         got = lambda t: sql_one(f"select t.name || ' ' || c.requester || ' ' || c.openedby from appdata.cm_case c join appdata.cm_case_type t on t.id=c.casetypeid where c.title='{t}'")
         eq("[ROOM] in the subject picks the type; the sender's address finds the requester", until(lambda: got("Projector for Friday"), 90), "Room booking ada casemail")
-        eq("without one, the default type", until(lambda: got("Door sticks"), 60), "Repair ada casemail")
+        for title in ("Door sticks", "Failed check", "Other gateway"):
+            eq("mailbox retains unverified case: " + title, until(lambda: got(title), 60), "Repair casemail casemail")
+        results = json.loads(sql_one("select pvs->'authenticationResults' from pp_process where name='Email: Failed check'"))
+        eq("pass flags reach the process independently", results, dict(spf=True, dkim=True, dmarc=False, fromAuthenticated=False))
         pc = sql_one("select id from appdata.cm_case where title='Projector for Friday'")
         notes = sql_one(f"select string_agg(coalesce(text, '') || ':' || (document is not null)::text, '|' order by id) from appdata.cm_note where caseid={pc}")
         check("the email and its attachment are notes", notes.startswith("From ada@example.org\n\nFirst line\nRésumé") and notes.endswith("|plan:true"), notes)

@@ -207,17 +207,18 @@ const V = {
       const tls = select([['tls', 'TLS'], ['local', 'Plain IMAP on loopback only']], m?.tls === false ? 'local' : 'tls', { disabled: !!m });
       const login = input(m?.username, { readonly: !!m }), password = input('', { type: 'password', autocomplete: 'new-password' });
       const model = select([['', 'Choose a model'], ...models.map(x => [x.id, x.name])], m?.model);
-      const run = input(m?.runAs), enabled = h('input', { type: 'checkbox', checked: m?.enabled ?? true });
+      const verifier = input(m?.authservId), run = input(m?.runAs), enabled = h('input', { type: 'checkbox', checked: m?.enabled ?? true });
       dialog(m ? 'Change mailbox' : 'New mailbox', [
         field('IMAP server', host), field('Port', port), field('Connection', tls), field('Mailbox username', login),
         field('Password', password, m && 'Leave empty to keep the current password.'),
         field('Process model', model, 'Set up four parameters in Designer. Use Text for sender, subject and body, and a list of Document for attachments.'),
+        field('Trusted mail server ID', verifier, 'Leave blank to ignore Authentication-Results. Only trust a gateway that removes forged headers. Add authenticationResults (Any Type) to receive the checks.'),
         field('Run as', run, 'Use a dedicated Papillon username with access to the model. Anyone who can email this address can trigger it.'),
         h('label', { class: 'one' }, enabled, 'Poll INBOX, including existing messages')
       ], [['Cancel', () => {}], ['Save', async () => {
         await api(m ? 'PUT' : 'POST', 'admin/mailboxes' + (m ? '/' + enc(m.id) : ''), {
           host: host.value, port: +port.value, tls: tls.value === 'tls', username: login.value, password: password.value,
-          model: model.value, runAs: run.value, enabled: enabled.checked
+          model: model.value, authservId: verifier.value, runAs: run.value, enabled: enabled.checked
         });
         reload();
       }, 'primary']]);

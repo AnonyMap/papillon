@@ -24,8 +24,9 @@ def inbox(engine, port):
         else: raise AssertionError("IMAP server did not start")
         with imap:
             imap.login("testuser", "testpass")
-            def send(subject, files=()):
+            def send(subject, files=(), results=()):
                 m = EmailMessage(policy=SMTP)
+                for result in results: m["Authentication-Results"] = result
                 m["From"], m["Subject"] = "Ada <ada@example.org>", subject
                 m.set_content("First line\nRésumé")
                 for name, data in files:
