@@ -167,6 +167,8 @@ pub struct Ctx<'h> {
     depth: Cell<u32>,
     steps: Cell<u64>,
     pub saving: Cell<bool>,
+    pub page_width: Option<u64>,
+    pub responsive: Cell<bool>,
 }
 
 /// Interface components. Each call becomes a map whose `#t` entry names the component.
@@ -185,6 +187,8 @@ pub const COMPONENTS: &[&str] = &[
 
 /// Values assembled by name and read by queries and other functions.
 pub const BUILDERS: &[(&str, &[&str])] = &[
+    ("httpFormPart", &["name", "contentType", "value"]),
+    ("recordFilterChoices", &["choiceLabels", "choiceValues"]),
     ("pagingInfo", &["startIndex", "batchSize", "sort"]),
     ("sortInfo", &["field", "ascending"]),
     ("queryFilter", &["field", "operator", "value", "applyWhen"]),
@@ -279,7 +283,7 @@ pub fn sysrule(id: &str) -> Option<&str> {
 }
 
 impl<'h> Ctx<'h> {
-    pub fn new(host: &'h dyn Host) -> Self { Ctx { host, ui: Default::default(), depth: Cell::new(0), steps: Cell::new(0), saving: Cell::new(false) } }
+    pub fn new(host: &'h dyn Host) -> Self { Ctx { host, ui: Default::default(), depth: Cell::new(0), steps: Cell::new(0), page_width: None, responsive: Cell::new(false), saving: Cell::new(false) } }
     pub fn with_state(host: &'h dyn Host, ui: UiState) -> Self { let c = Self::new(host); *c.ui.borrow_mut() = ui; c }
     /// Runs source text with the given variables.
     pub fn run(&self, src: &str, env: &Env) -> Result<Value> { self.eval(&crate::parse(src)?, env) }

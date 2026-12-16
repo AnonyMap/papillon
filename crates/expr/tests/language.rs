@@ -231,3 +231,33 @@ fn time_zones() {
     is(r#"minute(local(datetime(2025,1,1),"GMT+05:45"))"#, "45");
     is("hour(gmt(datetime(2025,1,1),-120))", "2");
 }
+
+#[test]
+fn builder_compatibility() {
+    is("multinomial(1, {2, 3})", "60");
+    is("isnegativeinfinity(-infinity())", "Yes");
+    is("ispositiveinfinity({infinity(),0})", "Yes; No");
+    is("gcd({24, 0}, 18)", "6");
+    is("lcm(6, 10, 15)", "30");
+    is("lcm(0, 0)", "0");
+    fails("gcd(3, -1)", "non-negative");
+    fails("factdouble(-1)", "integer");
+    fails("factdouble(1.5)", "integer");
+    is("factdouble({0, 5, 6})", "1; 15; 48");
+    is("round(sqrtpi(pi()), 4)", "3.1416");
+    is("round(a!distanceBetween(0,0,0,1), 0)", "111195");
+    fails("a!distanceBetween(91,0,0,0)", "latitude");
+    is(r#"a!jsonPath(value: "{""x"": [1,2]}", expression: "$.x[1]")"#, "2");
+    is(r#"a!jsonPath("[{""x"":1}]", "$[*].x")"#, "[1]");
+    is(r#"a!jsonPath("{""a:b"":""x""}", "$['a:b']")"#, r#""x""#);
+    is(r#"a!jsonPath("[{""n"":1},{""n"":3}]", "$[?(@.n > 1)].n")"#, "[3]");
+    fails(r#"a!jsonPath("{}", "$[")"#, "JSONPath");
+    is("a!isNativeMobile()", "No");
+    let mut ctx = Ctx::new(&NullHost);
+    for (width, phone) in [(480,true), (481,false)] {
+        ctx.page_width = Some(width);
+        assert_eq!(ctx.run(r#"a!isPageWidth(pageWidths: {"PHONE","DESKTOP"})"#, &Env::root()).unwrap().truthy(), phone);
+    }
+    is(r#"a!httpFormPart(name:"file", contentType:"text/plain", value:"hello").value"#, "hello");
+    is(r#"a!recordFilterChoices({"Open","Closed"},{1,2}).choiceValues[2]"#, "2");
+}

@@ -975,6 +975,7 @@ def main():
         eq("administrator sees the selected user's shared and private tasks", names_for(adm, user_ctx), ["Private review", "Team review"])
         eq("group alone has no private tasks", names_for(adm, group_ctx), ["Team review"])
         assert adm("PUT", supervisor, {"supervisor":"dee"})[0] == 200
+        eq("expression returns the assigned supervisor", adm("POST", S+"test", {"expression":'user(supervisor(userinfo:"ben"),"username")'})[1]["value"], "dee")
         eq("direct supervisor can select a report", names_for(dee, user_ctx), ["Private review", "Team review"])
         eq("a supervisor outside the queue's group can't see the queue", tasks_for(dee, group_ctx)[0], 400)
         eq("nor with a report alongside", tasks_for(dee, user_ctx+", "+group_ctx)[0], 400)
@@ -1587,6 +1588,15 @@ def main():
         z.writestr("xl/worksheets/sheet2.xml", '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="b"><v>1</v></c></row><row r="3"><c r="B3"><f>1+2</f><v>3</v></c></row></sheetData></worksheet>')
     xlsx = 'todocument("'+adm.upload("sales.xlsx",book.getvalue())+'")'
     def excel(expr, who=adm): return who("POST",S+"test",{"expression":expr},node=b)
+    xml_doc = adm.upload("items.xml", b'<items xmlns="urn:sample"><item>red &amp; green</item></items>')
+    xp = f'xpathdocument(docId: "{xml_doc}", expression: "/ns:items/ns:item")'
+    eq("XPath on an uploaded document", excel(xp)[1]["value"], "red & green")
+    eq("XPath snippets return node text",excel('xpathsnippet("<r><a>x</a><a>y</a></r>", "//a")')[1]["value"],["x","y"])
+    eq("XPath does not accept DTDs",excel('xpathsnippet("<!DOCTYPE r><r/>", "/r")')[0],400)
+    eq("XPath respects document access", excel(xp, dee)[0], 400)
+    eq("user identifiers retain order", excel('a!userRecordIdentifier(users: {"ben","ana"})[2].identifier')[1]["value"], "ana")
+    eq("unknown user rejected", excel('a!userRecordIdentifier("no_such_user")')[0], 400)
+    eq("record document folder", excel('folder(a!documentFolderForRecordType("upload-test"), "name")')[1]["value"], "Uploads Folder")
     full = f'readexcelsheet({xlsx},0,0)'
     eq("Excel rows include sparse cells and skipped lines",excel(full)[1]["value"],{"success":True,"result":[{"values":["A & B",None,"TRUE"]},{"values":[None]*3},{"values":[None,"3",None]}]})
     eq("startRow and sheetNumber are zero based",excel(f'readexcelsheet({xlsx},1,0).result[1].values[1]')[1]["value"],"Other")

@@ -45,6 +45,7 @@ function idleWarning(minutes) {
 }
 export class ApiError extends Error { constructor(m, code, at) { super(m); this.code = code; this.at = at; } }
 export async function api(method, path, body) {
+  if (path === 'screen' && body) body = { ...body, pageWidth: document.documentElement.clientWidth };
   const form = body instanceof FormData;
   let r;
   try {

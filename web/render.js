@@ -650,6 +650,18 @@ export const drawable = new Set(Object.keys(C));
 export function runScreen(el, opened, o) {
   el.classList.add('screen');
   let ui = opened.ui, revision = opened.revision, finished = false, errors = {}, queue = Promise.resolve(), held = false, later = null, busy = 0;
+  let observer, sizeTimer, lastWidth;
+  function watchWidth() {
+    if (observer || !window.ResizeObserver) return;
+    observer = new ResizeObserver(() => {
+      const pageWidth = el.clientWidth;
+      if (!pageWidth || pageWidth === lastWidth) return;
+      lastWidth = pageWidth;
+      clearTimeout(sizeTimer);
+      sizeTimer = setTimeout(() => cx.send('', { refresh: true, pageWidth }), 100);
+    });
+    observer.observe(el);
+  }
   const cx = { design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), send: (id, body) => {
     if (o.design && o.inspect?.()) return;
     el.classList.toggle('busy', ++busy > 0);
@@ -658,6 +670,7 @@ export function runScreen(el, opened, o) {
         if (finished) return;
         const r = await (o.event || (b => api('POST', 'event', b)))({ screen: opened.screen, revision, id, ...body });
         revision = r.revision ?? revision;
+        if (r.responsive) watchWidth();
         if (r.start) {
           const box = h('div', { class: 'screen' }), d = dialog(r.start.title, box, [], 'big');
           const child = runScreen(box, r.start, { go: o.go, done: () => { d.close(); toast('Started'); cx.send(id, { refresh: true }); } });
@@ -686,5 +699,6 @@ export function runScreen(el, opened, o) {
     o.drawn?.(ui);
   }
   draw();
-  return { redraw: draw, stop: () => { removeEventListener('pointerup', up); removeEventListener('pointercancel', up); }, get ui() { return ui; } };
+  if (opened.responsive) watchWidth();
+  return { redraw: draw, stop: () => { observer?.disconnect(); clearTimeout(sizeTimer); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); }, get ui() { return ui; } };
 }

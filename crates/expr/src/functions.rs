@@ -21,6 +21,9 @@ const NAMES: &[&str] = &[
     // information
     "isnull", "null", "true", "false", "typeof", "typename", "error", "infinity", "isinfinite", "nan", "a!defaultvalue", "a!isnullorempty", "a!isnotnullorempty", "a!keys", "a!listtype", "not", "a!map",
     // maths
+    "supervisor", "multinomial", "isnegativeinfinity", "ispositiveinfinity",
+    "a!jsonpath", "a!ispagewidth", "a!isnativemobile", "a!distancebetween", "gcd", "lcm", "factdouble", "sqrtpi",
+    "xpathdocument", "a!userrecordidentifier", "a!documentfolderforrecordtype",
     "abs", "ceiling", "floor", "even", "odd", "int", "trunc", "mod", "round", "rounddown", "roundup", "mround", "sign", "sqrt", "power", "exp", "ln", "log", "pi", "e", "product", "quotient", "rand", "combin", "fact", "enumerate", "sum", "sumsq", "average", "max", "min", "median", "mode", "stdev", "stdevp", "var", "varp", "rank", "frequency", "harmean", "geomean", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "radians", "degrees",
     "bin2dec", "bin2hex", "bin2oct", "dec2bin", "dec2hex", "dec2oct", "hex2bin", "hex2dec", "hex2oct", "oct2bin", "oct2dec", "oct2hex",
     "readexcelsheet", "readexcelsheetpaging",
@@ -121,6 +124,16 @@ fn dedupe(v: Vec<Value>) -> Value { let mut o: Vec<Value> = vec![]; for x in v {
 pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> Result<Value> {
     // Named arguments for functions documented with names
     let order: &[&str] = match n {
+        "a!jsonpath" => &["value", "expression"],
+        "a!ispagewidth" => &["pageWidths"],
+        "a!distancebetween" => &["startLatitude", "startLongitude", "endLatitude", "endLongitude"],
+        "supervisor" => &["userinfo"],
+        "multinomial" => &["integer"],
+        "isnegativeinfinity" | "ispositiveinfinity" | "factdouble" | "sqrtpi" | "gcd" | "lcm" => &["number"],
+        "xpathsnippet" => &["snippet", "expression", "prefix"],
+        "xpathdocument" => &["docId", "expression", "prefix"],
+        "a!userrecordidentifier" => &["users"],
+        "a!documentfolderforrecordtype" => &["recordType"],
         "readexcelsheet" => &["excelDocument", "sheetNumber", "startRow", "numberOfColumns", "password", "stopReadingAtFirstBlankRow"],
         "readexcelsheetpaging" => &["excelDocument", "sheetNumber", "pagingInfo", "numberOfColumns", "password", "stopReadingAtFirstBlankRow"],
         "calisworkday" | "calisworktime" => &["datetime", "calendar_name"],
@@ -179,6 +192,93 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "true" => Value::Bool(true), "false" => Value::Bool(false), "null" => Value::Null,
         "not" => map1(&g(0), &|v| Ok(Value::Bool(!v.truthy())))?,
         "a!map" => Value::map(named),
+        "a!isnativemobile" => Value::Bool(false),
+        "a!ispagewidth" => {
+            ctx.responsive.set(true);
+            let Some(width) = ctx.page_width else { return Ok(Value::Bool(false)) };
+            let label = match width {
+                0..=480 => "PHONE", 481..=768 => "TABLET_PORTRAIT", 769..=1024 => "TABLET_LANDSCAPE",
+                1025..=1280 => "DESKTOP_NARROW", 1281..=1680 => "DESKTOP", _ => "DESKTOP_WIDE",
+            };
+            Value::Bool(g(0).items().iter().any(|v| v.to_text().eq_ignore_ascii_case(label)))
+        }
+        "isnegativeinfinity" | "ispositiveinfinity" => map1(&g(0), &|v| {
+            let x = num(v)?;
+            Ok(Value::Bool(x.is_infinite() && x.is_sign_negative() == (n == "isnegativeinfinity")))
+        })?,
+        "multinomial" => {
+            // Multiply successive binomial coefficients without large intermediate factorials.
+            let (mut total, mut answer) = (0_u64, 1.0_f64);
+            for v in a.iter().flat_map(Value::items) {
+                let x = num(&v)?;
+                if !(0.0..=1_000_000.0).contains(&x) || x.fract() != 0.0 {
+                    return Err(ExprError::new("multinomial expects non-negative integers up to 1000000"))
+                }
+                let x = x as u64;
+                for i in 1..=x.min(total) {
+                    answer *= (x.max(total) + i) as f64 / i as f64;
+                    if !answer.is_finite() { return Err(ExprError::new("multinomial overflow")) }
+                }
+                total += x;
+            }
+            Value::Dec(answer.round())
+        }
+        "a!jsonpath" => {
+            let (input, path) = (t(0), t(1));
+            if input.len() > 1_048_576 || path.len() > 512 { return Err(ExprError::new("JSONPath input too large")) }
+            // Ignore operator characters inside quoted keys and filter literals.
+            let mut syntax = String::new();
+            let mut chars = path.chars();
+            while let Some(c) = chars.next() {
+                if matches!(c, '\'' | '"') {
+                    while let Some(next) = chars.next() {
+                        if next == c { break }
+                        if next == '\\' { chars.next(); }
+                    }
+                    syntax.push('_');
+                } else { syntax.push(c); }
+            }
+            // Limit recursive scans and repeated selectors before expanding matches.
+            if syntax.matches("..").count() > 1 || syntax.matches(',').count() > 3
+                || syntax.matches(['(', '[', '!']).count() > 24 {
+                return Err(ExprError::new("JSONPath input too complex"))
+            }
+            let query = serde_json_path::JsonPath::parse(&path).map_err(|_| ExprError::new("Invalid JSONPath"))?;
+            let data = serde_json::from_str(&input).map_err(|_| ExprError::new("Invalid JSON"))?;
+            let nodes = query.query(&data).all();
+            let plural = syntax.contains("..") || syntax.contains(['*', ',', ':', '?']);
+            Value::text(if plural { serde_json::to_string(&nodes).unwrap() }
+                else { nodes.first().map_or_else(String::new, |v| v.to_string()) })
+        }
+        "a!distancebetween" => {
+            let (lat, lon, end, east) = (f(0)?, f(1)?, f(2)?, f(3)?);
+            if lat.abs() > 90. || end.abs() > 90. || lon.abs() > 180. || east.abs() > 180. {
+                return Err(ExprError::new("Invalid latitude or longitude"))
+            }
+            let h = ((end-lat).to_radians()/2.).sin().powi(2)
+                + lat.to_radians().cos() * end.to_radians().cos() * ((east-lon).to_radians()/2.).sin().powi(2);
+            Value::Dec(12_742_000. * h.clamp(0., 1.).sqrt().asin())
+        }
+        "sqrtpi" => m1(&|x| (x * std::f64::consts::PI).sqrt())?,
+        "factdouble" => map1(&g(0), &|v| {
+            let x = num(v)?;
+            if !(0.0..=300.0).contains(&x) || x.fract() != 0. { return Err(ExprError::new("factdouble needs an integer from 0 to 300")) }
+            Ok(Value::Dec((1..=x as i64).rev().step_by(2).map(|i| i as f64).product()))
+        })?,
+        "gcd" | "lcm" => {
+            let mut result: i64 = if n == "gcd" { 0 } else { 1 };
+            for v in a.iter().flat_map(Value::items) {
+                let y = num(&v)?;
+                if !(0.0..9_007_199_254_740_992.).contains(&y) { return Err(ExprError::new("Expected a non-negative exact number")) }
+                let y = y as i64;
+                let (mut d, mut r) = (result, y);
+                while r != 0 { (d, r) = (r, d % r) }
+                result = if n == "gcd" || d == 0 { d } else {
+                    (result / d).checked_mul(y).ok_or_else(|| ExprError::new("lcm overflow"))?
+                };
+            }
+            Value::Dec(result as f64)
+        }
         "isnull" => match g(0) { Value::List(l) if l.len() > 1 => Value::list(l.iter().map(|v| Value::Bool(v.is_null())).collect()), v => Value::Bool(v.is_empty() && !matches!(v, Value::Map(_))) },
         "a!isnullorempty" => Value::Bool(g(0).is_empty()),
         "a!isnotnullorempty" => Value::Bool(!g(0).is_empty()),

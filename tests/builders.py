@@ -657,6 +657,7 @@ def portal(g, url):
         contents: a!cardLayout(style: "NAVY_SCHEME", padding: "LESS",
         contents: {a!stampField(text: "Go", link: a!dynamicLink(saveInto: a!save(local!seen, true()))),
         a!headingField(text: "Opened", showWhen: local!seen),
+        a!headingField(text: if(a!isPageWidth("PHONE"), "Compact view", "Full view")),
         a!imageField(size:"ICON", images:{
           a!documentImage(document:a!iconIndicator("STATUS_OK"), altText:"Running"),
           a!documentImage(document:a!iconNewsEvent("FILE_DOCX","PURPLE"), altText:"Instructions")}),
@@ -722,6 +723,7 @@ def portal(g, url):
         expect(visitor.locator(".portal .card-l")).to_have_css("padding", "8px")
         for viewport in [390, 1200]:
             visitor.set_viewport_size({"width": viewport, "height": 820})
+            expect(visitor.get_by_text("Compact view" if viewport == 390 else "Full view", exact=True)).to_be_visible()
             hero = visitor.locator(".billboard").bounding_box()
             assert hero["width"] == visitor.locator(".portal").bounding_box()["width"]
             assert visitor.locator(".billboard-overlay").bounding_box()["y"] == hero["y"]

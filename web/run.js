@@ -75,7 +75,7 @@ export async function portal() {
         document.head.append(script);
       });
     }
-    const o = await call('POST', '/screen' + query(me, new URLSearchParams(location.search)), { page: me.url, captcha });
+    const o = await call('POST', '/screen' + query(me, new URLSearchParams(location.search)), { page: me.url, captcha, pageWidth: document.documentElement.clientWidth });
     const upload = info.uploads && (async files => {
       const uploaded = [];
       for (const file of files.getAll('file')) {
