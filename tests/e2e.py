@@ -513,6 +513,46 @@ def main():
     def started(model_id, inputs):
         c, r = adm("POST", f"{S}objects/{model_id}/start", {"inputs": inputs}); assert c == 200, r
         return adm("GET", f"{S}process/{r['id']}")[1]
+    section("Upgrade running processes")
+    flow = model("REV Waiting", [("result", "Text")], [step(0, "core.0", "Start", [1]),
+        step(1, "internal.17", "Review revision", [2], assignees=[{"kind": "user", "value": "ben"}]), step(2, "core.1", "End", [])])
+    def waiting():
+        c, x = adm("POST", f"{S}objects/{flow}/start", {"inputs": {"result": {"expr": '"Original"'}}}); assert c == 200, x
+        return x["id"], int(sql_one(f"select id from pp_task where process={x['id']}"))
+    pid_new, task_new = waiting()
+    pid_old, task_old = waiting()
+    stale = Screen(ben, kind="task", id=task_new)
+    path = S + "objects/" + flow
+    rev = adm("GET", path)[1]
+    v1, graph = rev["version"], rev["model"]
+    def publish(graph, version):
+        c, x = adm("PUT", path, {"version": version, "model": graph}); assert c == 200, x
+        return adm("GET", path)[1]["version"]
+    missing = json.loads(json.dumps(graph))
+    missing["nodes"].pop(1)
+    missing["nodes"][0]["to"][0]["to"] = 2
+    v2 = publish(missing, v1)
+    upgrade = f"/suite/api/admin/processes/{pid_new}/upgrade"
+    eq("only admins upgrade", dee("POST", upgrade, {})[0], 403)
+    c, x = adm("POST", upgrade, {})
+    check("a missing waiting step is explained", c == 400 and "Review revision" in str(x), x)
+    eq("failure leaves the version alone", sql_one(f"select model_version from pp_process where id={pid_new}"), str(v1))
+    graph["nodes"][1]["to"][0]["to"] = 3
+    graph["nodes"].append(step(3, "internal.16", "New path", [2], outputs=[{"target": "result", "expr": 'pv!result & " changed"'}]))
+    v3 = publish(graph, v2)
+    eq("a newer publication requires reconfirmation", adm("POST", upgrade + f"?version={v2}", {})[0], 409)
+    for endpoint in ("admin/processes", "studio/monitor"):
+        data = adm("GET", "/suite/api/" + endpoint)[1]
+        row_ = next(x for x in (data if isinstance(data, list) else data["processes"]) if x["id"] == pid_new)
+        eq(endpoint + " offers the upgrade", (row_["version"], row_["latest"]), (v1, v3))
+    c, x = adm("POST", upgrade + f"?version={v3}", {}); eq("upgrade while waiting", (c, x.get("ok")), (200, True))
+    eq("stale form must be reopened", stale.send("Done")[0], 409)
+    for pid_, task_, result_ in [(pid_new, task_new, "Original changed"), (pid_old, task_old, "Original")]:
+        eq("finish the existing task", Screen(ben, kind="task", id=task_).send("Done")[0], 200)
+        run_ = adm("GET", f"{S}process/{pid_}")[1]
+        eq("only the chosen process follows the new path", (run_["status"], run_["variables"]["result"]), ("completed", result_))
+    eq("ended processes cannot upgrade", adm("POST", upgrade, {})[0], 400)
+
     filing = model("DOC File a report", [("doc", "Document"), ("f", "Folder")], [step(0, "core.0", "Start", [1]),
         step(1, "internal.9", "Make folder", [2], params=[P_("FolderName", '"Reports " & 2026')], outputs=[{"target": "f", "expr": "ac!NewFolder"}]),
         step(2, "internal2.movedocument", "File it", [3], params=[P_("Content", "pv!doc"), P_("Destination", "pv!f")]), step(3, "core.1", "End", [])])

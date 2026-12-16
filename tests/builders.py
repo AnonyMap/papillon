@@ -91,6 +91,36 @@ def application(g):
     return tag, create, next(x["uuid"] for x in app["made"] if x["kind"] == "group" and x["name"] == "Users")
 
 
+def upgrade(g, url):
+    tag, create, _ = application(g)
+    path = "studio/objects/" + create("processModel")
+    o = api(g, "GET", path)
+    m = o["model"]
+    m["nodes"][0]["to"][0]["to"] = 2
+    m["nodes"].append(dict(id=2, kind="internal.17", name="Review", x=300, y=200,
+                           assignees=[dict(kind="user", value="admin")], to=[dict(to=1)]))
+    api(g, "PUT", path, dict(version=o["version"], model=m))
+    pid = api(g, "POST", path + "/start", dict(inputs={}))["id"]
+    o = api(g, "GET", path)
+    o["model"]["nodes"][1]["name"] = "Revised ending"
+    api(g, "PUT", path, dict(version=o["version"], model=o["model"]))
+    g.goto(url + "/suite/admin/processes")
+    button = g.get_by_role("row").filter(has_text=tag).get_by_role("button", name="Upgrade")
+    button.click()
+    g.keyboard.press("Escape")
+    expect(button).to_be_visible()
+    g.goto(url + "/suite/design/monitor")
+    g.get_by_role("button", name="Process Activity", exact=True).last.click()
+    button.click()
+    with g.expect_response(lambda r: f"/processes/{pid}/upgrade" in r.url) as res:
+        g.get_by_role("button", name="Upgrade process", exact=True).click()
+    assert res.value.ok, res.value.text()
+    expect(button).to_have_count(0)
+    run = next(p for p in api(g, "GET", "admin/processes") if p["id"] == pid)
+    assert run["version"] == run["latest"] and run["status"] == "active"
+    api(g, "POST", f"admin/processes/{pid}/cancel", {})
+
+
 def site(g, url):
     tag, create, group = application(g)
     target = create("interface")

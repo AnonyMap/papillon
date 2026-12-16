@@ -317,8 +317,10 @@ fn open_screen(h: &PHost, src: &J) -> Result<J> {
     let scr = screen(h, &ctx, src)?;
     let (_, j) = show(h, &ctx, &scr)?;
     let id = crate::auth::token();
+    let mut src = src.clone();
+    if let Some(task) = &scr.task { src["#taskVersion"] = json!(task.version); }
     h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + interval '12 hours')", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json()])?;
-    Ok(json!({ "screen": id, "revision": 0, "title": scr.title, "ui": j, "record": record_meta(h, &ctx, src, &scr.env)?, "vars": vars(h, &ctx, src) }))
+    Ok(json!({ "screen": id, "revision": 0, "title": scr.title, "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src) }))
 }
 /// Current variables of an interface being designed, leaving out those inside rules it calls.
 fn vars(h: &PHost, ctx: &Ctx, src: &J) -> J {
@@ -360,6 +362,9 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     }
     let ctx = Ctx::with_state(h, UiState::from_json(&st));
     let scr = screen(h, &ctx, &src)?;
+    if let Some(task) = &scr.task {
+        if src["#taskVersion"] != task.version { return crate::http::deny(409, "The process was upgraded. Reopen the task") }
+    }
     let (tree, ui) = show(h, &ctx, &scr)?;
     if ev["refresh"] == true {
         return Ok(json!({"ui": ui, "revision": revision, "record": record_meta(h, &ctx, &src, &scr.env)?}))

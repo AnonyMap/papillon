@@ -99,6 +99,12 @@ A published portal is open to anyone who has its address, at `/suite/portal/<add
 - Don't expose `/metrics`. The supplied HAProxy configuration blocks it.
 - Papillon's connection to PostgreSQL isn't encrypted yet. Keep it on a private network.
 
+## Upgrade a running process
+
+Publishing leaves existing processes on their original version. Administrators can choose **Upgrade** in Monitor → Process Activity or Admin → Processes for an active or paused instance. Confirm the version before continuing. The change is audited. A paused process still needs a retry.
+
+Current steps must retain their IDs, UUIDs and types. Waiting settings, open task input names and types, pending gateway inputs and existing variable names and types must remain compatible. New variables start with their defaults. Existing assignments and scheduled jobs stay in place. Reopen any task already on screen. Review changes to forms, expressions and downstream paths before upgrading.
+
 ## Watch
 
 | Address | Use |

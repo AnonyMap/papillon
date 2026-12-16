@@ -53,6 +53,15 @@ export function dialog(title, body, buttons = [], cls = '') {
   document.body.append(d); d.showModal();
   return { close, el: d };
 }
+export function upgradeButton(p, reload) {
+  if (!['active', 'paused'].includes(p.status) || !(p.latest > p.version)) return null;
+  return btn('Upgrade', async () => {
+    if (!await confirmBox('Upgrade process ' + p.id + '?', 'Move from version ' + p.version + ' to ' + p.latest + '. Existing tasks stay assigned. Anyone with a task open will need to reopen it.', 'Upgrade process')) return;
+    await api('POST', 'admin/processes/' + p.id + '/upgrade?version=' + p.latest);
+    reload();
+  }, 'small');
+}
+
 export const confirmBox = (title, text, label = 'Continue') => new Promise(ok => { const d = dialog(title, h('p', {}, text), [['Cancel', () => ok(false)], [label, () => ok(true), 'danger']]); d.el.addEventListener('close', () => ok(false)); });
 
 /**
