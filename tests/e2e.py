@@ -1073,6 +1073,32 @@ def main():
     eq("message start rejects a different body", send(b"skip"), (200,b"0"))
     eq("matching start", send(b"take"), (200,b"1"))
     eq("only matching message starts a process and maps body", sql_one(f"select status,pvs->>'answer' from pp_process where model='{incoming}'"), "completed|take")
+    # One self-addressed model exercises depth and total fan-out independently.
+    loop_id = model("MSG Loop", [], [step(0,"core.0","Start",[1]),step(1,"core.1","End",[])])
+    path = S+"objects/"+loop_id
+    obj = adm("GET",path)[1]
+    def again(i, body, **opts):
+        return step(i,"papillon.send-message","Send again",[i+1],params=[
+            P_("ProcessModel",json.dumps(loop_id)),P_("Correlation",'"B"'),P_("Body",json.dumps(body))],**opts)
+    obj["model"]["nodes"] = [
+        step(0,"core.0","Deep",[1],messageStart=True,messageFilter='ac!Body="deep"'),
+        again(1,"deep"),step(2,"core.1","End",[]),
+        step(3,"core.0","Wide",[4],messageStart=True,messageFilter='ac!Body="wide"'),
+        again(4,"leaf",multi={"kind":4,"expr":"200"}),step(5,"core.1","End",[]),
+        step(6,"core.0","Leaf",[7],messageStart=True,messageFilter='ac!Body="leaf"'),step(7,"core.1","End",[])]
+    c, saved = adm("PUT",path,dict(version=obj["version"],model=obj["model"]))
+    assert c == 200, saved
+    loop_send = reply(loop_id,"loop")
+    for body, limit, reason in [(b"deep",10,"10 deep"),(b"wide",200,"200 processes")]:
+        last_id = int(sql_one("select coalesce(max(id),0) from pp_process"))
+        eq("accept first message "+reason,loop_send(body),(200,b"1"))
+        created = f"from pp_process where model='{loop_id}' and id>{last_id}"
+        eq("stop at "+reason,sql_one(f"select count(*),count(*) filter(where status='completed'),count(*) filter(where status='paused') {created}"),f"{limit}|{limit-1}|1")
+        failure = sql_one(f"select state->'tokens'->0->>'message' {created} and status='paused'")
+        check("report message limit "+reason,reason in failure,failure)
+    eq("a fresh request can start again",loop_send(b"leaf"),(200,b"1"))
+    eq("no queued self-deliveries",sql_one(f"select count(*) from pp_job j join pp_process p on p.id=(j.payload->>'process')::bigint where j.kind='message' and p.model='{loop_id}'"),"0")
+
     filtered = model("MSG Filtered", [("answer","Text")], [
         step(0,"core.0","Start",[1]),step(1,"papillon.receive-message","Wait",[2],
              params=[P_("Correlation",'"B"')],messageFilter='ac!Body=pv!answer'),step(2,"core.1","End",[])])
