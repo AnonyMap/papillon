@@ -2,7 +2,7 @@
 
 Usage: browser.py [URL] [screenshot folder]
 """
-import sys, time
+import re, sys, time
 from playwright.sync_api import sync_playwright, expect
 from studio import studio
 URL, OUT = (sys.argv + ["http://127.0.0.1:8080", "/tmp"])[1:3] if len(sys.argv) > 2 else ((sys.argv + ["http://127.0.0.1:8080"])[1], None)
@@ -53,12 +53,20 @@ with sync_playwright() as p:
     expect(adm2.get_by_role("alert")).to_contain_text("saved version"); adm2.get_by_role("button", name="Reload").click(); expect(adm2.get_by_label("Value")).to_have_value("1234")
     adm2.context.close(); done("people editing one object see each other, and a newer version is announced at once")
 
+    rita = person("rita"); rita.goto(f"{URL}/suite/sites/requests/page/new")
+    rita.get_by_label("Kind of case").select_option(label="Buildings: Repair"); rita.get_by_label("Title").fill(f"Leak {TAG}")
+    rita.get_by_label("Building").select_option(label="North Hall"); rita.get_by_label("Fault").fill("Drips from the ceiling")
+    shot(rita, "case-new"); rita.get_by_role("button", name="Open case").click()
+    rita.goto(f"{URL}/suite/sites/requests/page/mine"); expect(rita.get_by_role("link", name=re.compile(r"REP-\d+")).first).to_be_visible(); done("a requester opens a case and sees it in My Requests")
+    nate = person("nate"); nate.goto(f"{URL}/suite/sites/cases/page/team-cases")
+    row = nate.locator("tr", has_text=f"Leak {TAG}"); expect(row).to_contain_text("Unclaimed"); shot(nate, "case-team")
+    row.get_by_role("link", name=re.compile(r"REP-\d+")).click()
+    expect(nate.get_by_text("Check the details").first).to_be_visible(); expect(nate.get_by_text("Drips from the ceiling")).to_be_visible(); shot(nate, "case-view")
+    done("a case worker opens the case from Team Cases")
+    maria = person("maria"); maria.goto(f"{URL}/suite/sites/case-setup/page/types")
+    expect(maria.get_by_text("CM Maintenance", exact=True).first).to_be_visible(); maria.get_by_role("link", name="Repair").click()
+    expect(maria.get_by_text("Photo of the repair")).to_be_visible(); shot(maria, "case-type"); done("a case manager sees a type's workflow in the control panel")
     adm = person("admin")
-    adm.goto(f"{URL}/suite/sites/cases")
-    expect(adm.get_by_text("CM Facilities", exact=True)).to_be_visible()
-    adm.get_by_role("link", name="Case Types").click()
-    expect(adm.get_by_text("CM Maintenance", exact=True)).to_be_visible()
-    done("case categories and types show their groups")
     for page in "overview users groups signin keys plugins processes jobs deployments outbox audit logs settings".split():
         adm.goto(f"{URL}/suite/admin/{page}"); expect(adm.locator(".side-nav")).to_be_visible(); expect(adm.locator("h1")).to_be_visible(); shot(adm, "admin-" + page)
     adm.goto(f"{URL}/suite/admin/plugins"); adm.get_by_role("button", name="Add stand-in").first.click()

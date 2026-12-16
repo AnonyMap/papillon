@@ -78,7 +78,7 @@ Order within a section is roughly by value.
 
 ## Case management
 
-- [ ] Finish the [case management application](CASES.md): case records and intake, a workspace for case workers, a control panel for case managers, reusable task blocks, service levels, routing, and cases from email. Built from ordinary Papillon objects
+- [ ] [Case management](CASES.md): cases from email, holidays in deadlines, branching on a decision, and a dashboard for managers
 
 ## Probably never
 
