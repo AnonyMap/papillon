@@ -18,7 +18,7 @@ Order within a section is roughly by value.
 - [ ] Exercise the [optional FIPS TLS build](ICAM.md#not-supported-yet) against all outbound services on target platforms and verify module applicability.
 - [ ] Verify signed Redirect requests and encrypted assertions against a DoD IdP. [SAML](SSO.md#saml-20) still needs IdP-started sign-in with notice and logout.
 - [ ] Run `tests/ubi.sh` with Red Hat's own UBI images (it passes with `EL_BASE=rocky`) on x86_64 and aarch64 and rehearse SAML and PostgreSQL 17 backup and restore with a read-only root.
-- [ ] Resolve the [RustSec](https://rustsec.org/) findings from `tools/audit.sh`. Upgrade `zip` to a patched version (at least 9.0.5; Papillon reads archives only in memory and never extracts them, so none of the six findings is reachable, but scanners will flag them) and plan replacements for the unmaintained `chrono` and `chrono-tz` crates.
+- [ ] Plan replacements for the unmaintained `chrono` and `chrono-tz` crates reported by [RustSec](https://rustsec.org/). Check date arithmetic and daylight saving transitions.
 - [ ] Plug-ins and admin console settings in deployments
 - [ ] Validate the [Helm deployment](KUBERNETES.md) on a production cluster with ICAM key rotation, HPA handoff, real ingress, zone loss and managed PostgreSQL failover
 - [ ] Rehearse [chart upgrades and recovery](KUBERNETES.md#day-2-runbook) with enforced network policies, production PVCs and off-site archives. Verify failed and late job alerts after ten minutes, Grafana discovery and readiness hook shutdown under STRICT mTLS with classic Istio injection.
