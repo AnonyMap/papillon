@@ -204,10 +204,9 @@ pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
     }
     let mut vars = fields(&row.get(4));
     for (name, value) in Engine::initial_pvs(&new, &Fields::new()) { vars.entry(name).or_insert(value); }
-    // Keep previously selected versions for dependencies still in use.
+    // The new version was saved against today's types, so it runs with them
     drop(c);
-    let scoped = with_types(h, &row.get(5))?;
-    let types = crate::pins::versions(&scoped.reg, &new, &vars)?;
+    let types = crate::pins::versions(&h.reg, &new, &vars)?;
     let mut c = h.c.borrow_mut();
     c.execute("update pp_process set model_version=$2,pvs=$3,type_versions=$4 where id=$1", &[&id, &target, &Value::map(vars).to_json(), &types])?;
     crate::store::audit(&mut **c, &h.user.username, "process-upgrade", &id.to_string(), &format!("Version {version} to {target}"))

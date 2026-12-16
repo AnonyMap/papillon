@@ -411,7 +411,7 @@ impl<'h> Ctx<'h> {
                     };
                     let (name, ty) = field.ok_or_else(|| ExprError::new(format!("Unknown field in {id} at argument {}", i + 1)))?;
                     let value = self.eval(&a.value, env)?;
-                    if matches!(value, Value::List(_)) && !ty.ends_with("?list") && !ty.ends_with("[]") {
+                    if matches!(value, Value::List(_)) && !ty.ends_with("?list") && !ty.ends_with("[]") && !crate::eval::any_type(ty) {
                         return Err(ExprError::new(format!("{name} in {id} needs a single value")));
                     }
                     f.insert(name.clone(), value.cast(ty)?);
@@ -1204,4 +1204,10 @@ pub fn binary(op: &str, a: &Value, b: &Value) -> Result<Value> {
         "^" => Value::Dec(num(a)?.powf(num(b)?)),
         _ => return Err(ExprError::new(format!("Unknown operator {op}"))),
     })
+}
+
+/// Variant and Any Type fields hold whatever they're given, lists included
+pub fn any_type(ty: &str) -> bool {
+    let t = ty.rsplit(['}', ':', '?']).next().unwrap_or(ty).to_ascii_lowercase();
+    matches!(t.as_str(), "anytype" | "variant" | "any")
 }

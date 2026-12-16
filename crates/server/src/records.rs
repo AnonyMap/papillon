@@ -290,7 +290,7 @@ fn embedded(reg: &Registry, ty: &Obj, v: &Value, depth: usize, reading: bool) ->
         let value = if field["list"] == true {
             Value::list(value.items().iter().map(one).collect::<R<_>>()?)
         } else {
-            if matches!(value,Value::List(_)) { return err(format!("{name} needs a single value")) }
+            if matches!(value,Value::List(_)) && !papillon_expr::eval::any_type(kind) { return err(format!("{name} needs a single value")) }
             one(value)?
         };
         if result.insert(name.into(), value).is_some() { return err(format!("Duplicate field {name}")) }

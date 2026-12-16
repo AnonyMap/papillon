@@ -1537,16 +1537,19 @@ def main():
     pid = launch(archived)
     eq("rule dependency only",pins(pid),{old_type:1})
     tid = int(sql_one(f"select id from pp_task where process={pid}"))
+    kept = launch(archived)
+    kept_task = int(sql_one(f"select id from pp_task where process={kept}"))
     archive_path = S+"objects/"+enc(old_type)
     assert dee("PUT",archive_path,dict(version=1,lists=dict(fields=[dict(name="other",type="Text")])))[0] == 200
     current = adm("GET",S+"objects/"+archived)[1]
     current["model"]["pvs"].append(dict(name="newVar",type=place,parameter=False,required=False,hidden=False,value=None))
     assert adm("PUT",S+"objects/"+archived,dict(version=current["version"],model=current["model"]))[0] == 200
     eq("upgrade a waiting process",adm("POST",f"/suite/api/admin/processes/{pid}/upgrade",{})[0],200)
-    eq("upgrade keeps old dependencies and pins new ones",pins(pid),{old_type:1,place:1})
+    # The new version was saved against today's types, so an upgraded process runs with them
+    eq("upgrade pins today's types",pins(pid),{old_type:2,place:1})
     eq("delete the pinned type",adm("DELETE",S+"objects/"+enc(old_type)+"?force=1",node=b)[0],200)
-    eq("finish after deleting a pinned type",Screen(adm,kind="task",id=tid).send("Done")[0],200)
-    eq("deleted positional constructor still uses its archived fields",adm("GET",f"{S}process/{pid}")[1]["variables"]["answer"],42)
+    eq("finish after deleting a pinned type",Screen(adm,kind="task",id=kept_task).send("Done")[0],200)
+    eq("deleted positional constructor still uses its archived fields",adm("GET",f"{S}process/{kept}")[1]["variables"]["answer"],42)
     eq("completion releases type history",pins(pid),None)
 
     section("Validation groups")

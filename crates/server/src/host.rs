@@ -1020,7 +1020,8 @@ impl ProcHost for PHost<'_> {
                     let mut changes = json!({});
                     for key in ["firstName", "lastName", "email", "supervisor", "department", "zone"] {
                         let v = arg(a, key);
-                        if !v.is_null() { changes[key] = J::String(v.to_text()); }
+                        // Blank means leave it as it is, so an empty variable can't wipe someone's email
+                        if !v.is_null() && !v.to_text().trim().is_empty() { changes[key] = J::String(v.to_text()); }
                     }
                     crate::admin::edit_user(&mut self.c.borrow_mut(), &name, &changes).map_err(x)?;
                     self.app.log.audit(&self.user.username, "", "user-change", &name);

@@ -21,7 +21,8 @@ pub fn versions(reg: &Registry, model: &Model, vars: &Fields) -> Result<J> {
                     if let Some(t) = f["type"].as_str() { walk.ty(t) }
                 }
             }
-            "processModel" => walk.model(o.model()?.as_ref()),
+            // A model that doesn't parse can't run either: it mustn't stop others starting, or the server
+            "processModel" => if let Ok(m) = o.model() { walk.model(m.as_ref()) },
             "constant" => {
                 if let Some(t) = o.data["type"].as_str() { walk.ty(t) }
                 walk.value(&Value::from_json(&o.data["value"]));
