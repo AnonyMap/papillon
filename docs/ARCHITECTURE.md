@@ -36,7 +36,7 @@ Designer lists file versions separately from object XML history. Uploading a fil
 
 Running processes are rows with tokens marking where they are. Advancing one takes a row lock, runs steps until everything is waiting, then commits. Each step has a savepoint, so a failing step undoes only its own work and the process stops there until someone retries it. Waiting for a time means adding a job for an engine node.
 
-Opening a task doesn't reserve it. A shared task can be accepted to make it private. A sole assignee or an administrator can reassign it to an active user, or return it to its original groups. An escalation replaces that assignment. Changing the assignment reopens the form without unsent edits. When two assignees submit separate screens, only the first successful submission records the owner and advances the process. The other gets HTTP 409.
+Opening a task doesn't reserve it. A shared task can be accepted to make it private. A sole assignee or an administrator can reassign it to an active user, or return it to its original groups. Clear **Allow reassignment to another person** on the step’s Assignment tab to prevent manual reassignment, including by administrators. Accept, return and automatic escalations still work. This uses the running process version and a Papillon XML extension (`papillonDisableReassignment`). Older models allow reassignment. An escalation replaces that assignment. Changing the assignment reopens the form without unsent edits. When two assignees submit separate screens, only the first successful submission records the owner and advances the process. The other gets HTTP 409.
 
 ## Records
 

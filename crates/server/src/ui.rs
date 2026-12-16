@@ -395,7 +395,7 @@ fn open_screen(h: &PHost, src: &J) -> Result<J> {
     let mut src = src.clone();
     if let Some(task) = &scr.task { src["#taskVersion"] = json!(task.version); }
     h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + make_interval(hours => $5))", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json(), &(h.app.cfg.int("cleanup.screen-hours") as i32)])?;
-    Ok(json!({ "screen": id, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"shared":t.shared, "reassign":!t.shared || h.user.admin(), "return":t.can_return})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src) }))
+    Ok(json!({ "screen": id, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"shared":t.shared, "reassign":t.can_reassign(&h.user), "return":t.can_return})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src) }))
 }
 /// Current variables of an interface being designed, leaving out those inside rules it calls.
 fn vars(h: &PHost, ctx: &Ctx, src: &J) -> J {

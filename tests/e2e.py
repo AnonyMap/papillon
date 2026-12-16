@@ -555,6 +555,29 @@ def main():
     c, r = link.send("Pick values", {"b": 666}); assert c == 200, r
     eq("a process link passes the evaluated inputs", find(r["start"]["ui"], labelled("Twice"))["value"], 42)
     eq("a direct open cannot supply link parameters", adm("POST", "/suite/api/screen", {"kind": "start", "model": pk, "#parameters": {"b": 666}})[0], 400)
+
+    section("Step reassignment permissions")
+    def set_reassignment(disabled):
+        obj = adm("GET", S+"objects/"+mid)[1]
+        task = next(n for n in obj["model"]["nodes"] if n["kind"] == "internal.17")
+        task["disableReassignment"] = disabled
+        assert adm("PUT", S+"objects/"+mid, {"version":obj["version"], "model":obj["model"]})[0] == 200
+    set_reassignment(True)
+    assert Screen(adm, kind="start", model=mid).send("Start")[0] == 200
+    tid = next(t["id"] for t in ben("GET", "/suite/api/tasks")[1] if t["name"] == "Group mail")
+    path = f"/suite/api/tasks/{tid}/"
+    eq("accept is still allowed", ben("POST", path+"accept")[0], 200)
+    set_reassignment(False)
+    for actor in [ben, adm]:
+        eq("the running version hides Reassign", Screen(actor, kind="task", id=tid).r["task"]["reassign"], False)
+        eq("a direct handoff is also refused", actor("POST", path+"reassign", {"username":"ana"}, node=b)[0], 403)
+    eq("return to the original group is still allowed", ben("POST", path+"return")[0], 200)
+    eq("a group member can finish it", Screen(zed, kind="task", id=tid).send("Done")[0], 200)
+    assert Screen(adm, kind="start", model=mid).send("Start")[0] == 200
+    tid = next(t["id"] for t in ben("GET", "/suite/api/tasks")[1] if t["name"] == "Group mail")
+    eq("new processes use the re-enabled setting", adm("POST", f"/suite/api/tasks/{tid}/reassign", {"username":"ben"})[0], 200)
+    assert Screen(ben, kind="task", id=tid).send("Done")[0] == 200
+
     section("Task time limits")
     c, r = adm("POST", "/suite/api/studio/objects", {"kind": "processModel", "name": "EQ Approval With Limits", "app": app}); assert c == 200, r
     lim = r["uuid"]; o = adm("GET", f"/suite/api/studio/objects/{lim}")[1]; m = o["model"]

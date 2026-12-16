@@ -112,6 +112,11 @@ pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
 }
 
 pub struct Task { pub version: i32, pub shared: bool, pub can_return: bool, pub id: i64, pub process: i64, pub token: i64, pub node: i64, pub name: String, pub inputs: Fields, pub model: std::sync::Arc<papillon_process::Model>, pub pvs: Fields, pub initiator: String }
+impl Task {
+    pub fn can_reassign(&self, user: &User) -> bool {
+        (!self.shared || user.admin()) && self.model.nodes.iter().any(|n| n.id == self.node && !n.disable_reassignment)
+    }
+}
 /// Opens a task if it is this person's to do.
 pub fn task(h: &PHost, id: i64) -> Result<Task> {
     // Read assignees only after taking the same lock used by handoffs and completion.
@@ -133,6 +138,12 @@ pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
         return deny(403, "Accept the task before reassigning it")
     }
     let mut c = h.c.borrow_mut();
+    if action == "reassign" {
+        // Serialize with an upgrade that might change this step's permissions.
+        let version: i32 = c.query_one("select model_version from pp_process where id=$1 for share", &[&t.process])?.get(0);
+        if version != t.version { return deny(409, "The process was upgraded. Reopen the task") }
+        if !t.can_reassign(&h.user) { return deny(403, "This step doesn't allow reassignment") }
+    }
     if action == "return" {
         if !t.can_return { return deny(409, "This task has no group to return to") }
         c.execute("delete from pp_task_assignee where task=$1", &[&id])?;

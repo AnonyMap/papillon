@@ -68,6 +68,8 @@ pub struct Node {
     /// Email the assignees when the task is created
     #[serde(default = "notify_default")]
     pub notify: bool,
+    /// Papillon extension. Missing in older packages, which allow handoffs.
+    pub disable_reassignment: bool,
     /// Which lane the step is in, and whether its own assignees win over the lane's
     pub lane: Option<i64>, pub own_assignees: bool, pub deadline: Option<Deadline>, pub escalations: Vec<Escalation>,
 }
@@ -162,6 +164,7 @@ fn node(n: X) -> Node {
     }
     if let Some(s) = n.path(&["multiple-instance", "spawning", "instances"]) { o.multi = Some(Multi { kind: s.attr("id").and_then(|v| v.parse().ok()).unwrap_or(0), expr: s.txt("expression") }).filter(|m| !m.expr.trim().is_empty()); }
     o.assignees = assignees_of(n.child("assignments"));
+    o.disable_reassignment = n.txt("papillonDisableReassignment") == "true";
     o.notify = n.txt("notify") != "false";
     o.lane = n.txt("lane").trim().parse().ok();
     o.own_assignees = n.txt("overrideLaneAssignment") == "true";
@@ -275,8 +278,9 @@ fn new_node(n: &Node) -> String {
     if let Some(s) = &n.sub { a = acp("pmID", "ProcessModel", "", "", "", 1).replace("<a:value ", &format!("<a:value a:id=\"{}\" ", esc_attr(&s.model))).replace(" xsi:nil=\"true\"", "") + &in_map(s) + &out_map(s) + &acp("pmUUID", "Text", &esc(&s.model), "", "", 6) + &acp("isAsynchronous", "Boolean", &s.asynchronous.to_string(), "", "", 7) }
     let c: String = n.params.iter().filter(|p| p.custom).enumerate().map(|(i, p)| acp(&p.name, &p.ty, &plain(&p.value), &p.expr, &p.save_to, i)).collect();
     let multi = n.multi.as_ref().map(multi_xml).unwrap_or_default();
+    let handoff = if n.disable_reassignment { "<papillonDisableReassignment>true</papillonDisableReassignment>" } else { "" };
     let nm = loc(&n.name);
-    format!("<node uuid=\"{}\">\n          <guiId>{}</guiId><owner/><icon id=\"{ic}\"/><picon id=\"{ic}\"/><fname>{nm}</fname><x>{}</x><y>{}</y><display>{nm}</display><desc>{}</desc><notify>{notify}</notify><confirmation-url/><lane>{lane}</lane><overrideLaneAssignment>{own}</overrideLaneAssignment>{}\n          <ac><local-id>{}</local-id><name>{}</name><acps>{a}</acps><custom-params>{c}</custom-params><output-exprs>{}</output-exprs><requires-user-interaction>{}</requires-user-interaction><run-as><performer id=\"0\"/></run-as><form-map>{}</form-map><helper-class/></ac>\n          <multiple-instance>{multi}</multiple-instance><escalations>{escal}</escalations><connections>{}</connections><associations/><target-completion>5.0</target-completion><target-lag>1.0</target-lag><attachments/><notes/><lingering>false</lingering><on-create-ignore-if-active>false</on-create-ignore-if-active><on-create-delete-previous-active>false</on-create-delete-previous-active><on-complete-delete-previous-completed>false</on-complete-delete-previous-completed><pre-triggers>{}</pre-triggers><post-triggers/><event-producers>{}</event-producers><exception-flow>{excf}</exception-flow><label><fontColor>#000000</fontColor><fontFamily>Arial, Helvetica, Sans-Serif</fontFamily><fontSize>12</fontSize><bold>false</bold><italics>false</italics><underline>false</underline></label><deadline>{dl}</deadline><allowsBack>false</allowsBack><refreshDefaultValues>false</refreshDefaultValues><on-complete-keep-form-data>false</on-complete-keep-form-data><skipNotification>false</skipNotification>\n        </node>",
+    format!("<node uuid=\"{}\">\n          <guiId>{}</guiId><owner/><icon id=\"{ic}\"/><picon id=\"{ic}\"/><fname>{nm}</fname><x>{}</x><y>{}</y><display>{nm}</display><desc>{}</desc><notify>{notify}</notify>{handoff}<confirmation-url/><lane>{lane}</lane><overrideLaneAssignment>{own}</overrideLaneAssignment>{}\n          <ac><local-id>{}</local-id><name>{}</name><acps>{a}</acps><custom-params>{c}</custom-params><output-exprs>{}</output-exprs><requires-user-interaction>{}</requires-user-interaction><run-as><performer id=\"0\"/></run-as><form-map>{}</form-map><helper-class/></ac>\n          <multiple-instance>{multi}</multiple-instance><escalations>{escal}</escalations><connections>{}</connections><associations/><target-completion>5.0</target-completion><target-lag>1.0</target-lag><attachments/><notes/><lingering>false</lingering><on-create-ignore-if-active>false</on-create-ignore-if-active><on-create-delete-previous-active>false</on-create-delete-previous-active><on-complete-delete-previous-completed>false</on-complete-delete-previous-completed><pre-triggers>{}</pre-triggers><post-triggers/><event-producers>{}</event-producers><exception-flow>{excf}</exception-flow><label><fontColor>#000000</fontColor><fontFamily>Arial, Helvetica, Sans-Serif</fontFamily><fontSize>12</fontSize><bold>false</bold><italics>false</italics><underline>false</underline></label><deadline>{dl}</deadline><allowsBack>false</allowsBack><refreshDefaultValues>false</refreshDefaultValues><on-complete-keep-form-data>false</on-complete-keep-form-data><skipNotification>false</skipNotification>\n        </node>",
         if n.uuid.is_empty() { papillon_package::new::id() } else { n.uuid.clone() }, n.id, n.x, n.y, loc(""), if n.kind == "internal.17" { format!("<assignments>{}</assignments>", assignments(n)) } else { String::new() }, esc(&n.kind), esc(kind_label(&n.kind)), outputs(n), n.kind != "internal.16", n.form.as_ref().map(form_xml).unwrap_or_default(), conns(n), timers(n), if n.terminate { "<terminate-producer index=\"0\"/>" } else { "" }, ic = icon(&n.kind), notify = n.notify, escal = escalations_xml(n), excf = exception_xml(n), dl = deadline_xml(&n.deadline), lane = n.lane.map(|l| l.to_string()).unwrap_or_default(), own = n.own_assignees)
 }
 fn multi_xml(m: &Multi) -> String { format!("<spawning><instances id=\"{}\"><next-spawn-new>false</next-spawn-new><expression>{}</expression></instances><execute-in-parallel>true</execute-in-parallel><allow-mni-batching>false</allow-mni-batching><parallel-merge-type>2</parallel-merge-type><complexnode-merge-expression/></spawning>", m.kind, esc(&m.expr)) }
@@ -315,6 +319,10 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
         if !same(&n.exceptions, &o.exceptions) { if let Some(c) = x.child("exception-flow") { e.content(c, exception_xml(n)) } }
         if !same(&n.escalations, &o.escalations) { if let Some(c) = x.child("escalations") { e.content(c, escalations_xml(n)) } }
         if n.deadline != o.deadline { if let Some(c) = x.child("deadline") { e.content(c, deadline_xml(&n.deadline)) } }
+        if n.disable_reassignment != o.disable_reassignment {
+            if let Some(c) = x.child("papillonDisableReassignment") { e.text(c, &n.disable_reassignment.to_string()) }
+            else if let Some(c) = x.child("ac") { e.insert(c.range().start, "<papillonDisableReassignment>true</papillonDisableReassignment>".into()) }
+        }
         if n.notify != o.notify { if let Some(c) = x.child("notify") { e.text(c, &n.notify.to_string()) } else if let Some(c) = x.child("ac") { e.insert(c.range().start, format!("<notify>{}</notify>", n.notify)) } }
         if n.lane != o.lane { if let Some(c) = x.child("lane") { e.text(c, &n.lane.map(|l| l.to_string()).unwrap_or_default()) } }
         if n.own_assignees != o.own_assignees { if let Some(c) = x.child("overrideLaneAssignment") { e.text(c, &n.own_assignees.to_string()) } }
