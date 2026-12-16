@@ -11,11 +11,13 @@ const title = t => h('h1', {}, t), many = (n, w) => `${n} ${w}${n === 1 ? '' : '
 /** A page heading inside the workspace, with buttons on its right. */
 const banner = (t, hint, ...b) => h('div', { class: 'dz-banner' }, h('div', { class: 'grow' }, h('div', { class: 'row tight-wrap' }, t), hint && h('p', {}, hint)), b);
 const tabBar = (tabs, on, pick) => h('div', { class: 'dz-tabs', role: 'group', 'aria-label': 'View' }, tabs.map(([k, i, l]) => h('button', { type: 'button', 'aria-pressed': String(k === on), onclick: act(() => pick(k)) }, icon(i), l)));
-const shared = app => ({ app, title: title(app ? app.name : 'Papillon Designer'), back: app && ['/suite/design', 'Applications'], settings: () => app ? appMenu(app) : [['tag', 'Object Tags', () => go('/suite/design/tags')], ['trash', 'Deleted Objects', () => go('/suite/design/deleted')]] });
+const shared = app => ({ app, title: title(app ? app.name : 'Papillon Designer'), back: app && ['/suite/design', 'Applications'], settings: () => app ? appMenu(app) : [['plug', 'Plug-ins', () => go('/suite/design/plugins')], ['tag', 'Object Tags', () => go('/suite/design/tags')], ['trash', 'Deleted Objects', () => go('/suite/design/deleted')]] });
 
 /** New, as columns of object types. */
 export function newMenu(at, app, done) {
-  const box = h('div', { class: 'mega', role: 'menu' }, MAKE.map(col => h('div', {}, col.map(([g, ks]) => [h('h3', {}, g), ks.map(k => { const real = KIND[k]; if (k === 'group' && !admin()) return null; return h('button', { type: 'button', role: 'menuitem', disabled: !real, title: real ? null : 'Papillon can’t create these yet', onclick: act(() => { close(); return createBox(k, app, done); }) }, real ? kindIcon(k) : h('span', { class: 'kind' }, icon('minus')), real || k); })]))));
+  const box = h('div', { class: 'mega', role: 'menu' }, MAKE.map(col => h('div', {}, col.map(([g, ks]) => [h('h3', {}, g), ks.map(k => {
+    if (k === 'Plug-ins') return h('button', { type: 'button', role: 'menuitem', onclick: () => { close(); go('/suite/design/plugins'); } }, h('span', { class: 'kind' }, icon('plug')), k);
+    const real = KIND[k]; if (k === 'group' && !admin()) return null; return h('button', { type: 'button', role: 'menuitem', disabled: !real, title: real ? null : 'Papillon can’t create these yet', onclick: act(() => { close(); return createBox(k, app, done); }) }, real ? kindIcon(k) : h('span', { class: 'kind' }, icon('minus')), real || k); })]))));
   const close = () => { box.remove(); removeEventListener('pointerdown', away, true); at.focus(); }, away = e => { if (!box.contains(e.target)) close(); };
   document.body.append(box); const r = at.getBoundingClientRect(); box.style.left = Math.max(8, Math.min(r.left, innerWidth - box.offsetWidth - 8)) + 'px'; box.style.top = Math.min(r.bottom + 4, Math.max(8, innerHeight - box.offsetHeight - 8)) + 'px';
   box.onkeydown = e => { const b = [...box.querySelectorAll('button:not(:disabled)')], i = b.indexOf(document.activeElement), n = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (n) { e.preventDefault(); b[(i + n + b.length) % b.length].focus(); } else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); close(); } };
@@ -227,4 +229,17 @@ export async function deleted() {
   const l = await api('GET', 'studio/deleted'), apps = (await objects()).filter(o => o.kind === 'application');
   const back = o => { const a = select([['', 'No application'], ...apps.map(x => [x.uuid, x.name])], ''); dialog('Restore ' + o.name, [h('p', {}, 'It comes back as it was when it was deleted.'), o.kind !== 'application' && field('Add it to', a)], [['Cancel', () => {}], ['Restore', async () => { await api('POST', 'studio/deleted/' + enc(o.uuid), { app: a.value }); forgetNames(); toast(o.name + ' restored'); deleted(); }, 'primary']]); };
   frame({ ...shared(null), on: 'objects', body: [banner([h('h2', {}, 'Deleted Objects')], 'Objects you administer that were deleted. Restoring one also brings back its history.'), table(['Name', 'Type', 'Deleted', ''], l.map(o => [h('span', { class: 'nm' }, kindIcon(o.kind), o.name), label(o.kind), when(o.at), btn('Restore', () => back(o), 'small')]), 'Nothing has been deleted.')] });
+}
+
+export async function plugins() {
+  const d = await api('GET', 'studio/plugins');
+  frame({ ...shared(null), on: 'objects', full: true, body: h('div', { class: 'dz-scroll' },
+    banner(title('Plug-ins'), 'Available in this environment. Administrators manage components and stand-ins in the admin console.'),
+    h('h2', {}, 'Built-in plug-ins'),
+    table(['Plug-in', 'Functions'], d.builtins.map(([name, functions]) => [name, functions.join(', ')])),
+    h('h3', {}, 'Smart services'), h('p', {}, d.steps.join(', ')),
+    h('h2', {}, 'Components'),
+    table(['Rule', 'Version', 'Parameters'], d.components.map(x => [x.name, x.version, Object.entries(x.parameters).map(([k, v]) => k + ' (' + v + ')').join(', ')]), 'No uploaded components.'),
+    h('h2', {}, 'Stand-ins'),
+    table(['Name', 'Kind'], d.standins.map(x => [x.name, x.kind === 'step' ? 'Smart service' : 'Function']), 'No stand-ins.')) });
 }

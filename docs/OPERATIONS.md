@@ -231,7 +231,7 @@ Use whole numbers up to 365000. Screen lifetime must be at least one hour. Each 
 
 ## Plug-ins
 
-For missing Java functions or steps, an administrator can add an expression rule or process model as a stand-in under **Admin console > Plug-ins**.
+In Designer open **Build > New > Plug-ins** to see [built-in functions and steps](COMPATIBILITY.md), uploaded components and stand-ins. The catalog is read-only. For missing Java functions or steps, an administrator can add an expression rule or process model as a stand-in under **Admin console > Plug-ins**.
 
 For a component, choose **Upload component** there. Use only trusted packages. The code receives the declared inputs and can submit values to bound outputs. It runs in a sandboxed frame. Review the code before passing it private data. Keep the original ZIP for rollback. Installing the same rule name replaces that component across the environment and invalidates its old frame URL. Remove disables the component for all callers. Reload open screens after changes.
 

@@ -30,6 +30,13 @@ def studio(g, url, tag, shot, done, network=True):
     g.add_init_script("window.open = () => null")
     g.goto(url + "/suite/studio"); expect(g).to_have_url(re.compile("/suite/design$")); button("New Application").click(); dlg().get_by_label("Name", exact=True).fill(f"App {tag}"); dlg().get_by_label("Prefix").fill(tag); press("Create"); expect(dlg()).to_contain_text("Process Models"); shot(g, "designer-new-app"); button("Close", dlg()).first.click()
     expect(g.get_by_text("Explore Your Application")).to_be_visible(); expect(g.get_by_text("Get started")).to_be_visible(); shot(g, "designer-explore"); g.get_by_role("link", name="Build").click(); expect(g.locator(".objects tbody tr")).to_have_count(5); app = g.url; shot(g, "designer-build"); done("an application starts with its folders")
+    if network:
+        button("New").click()
+        g.locator(".mega").get_by_role("menuitem", name="Plug-ins", exact=True).click()
+        expect(g.get_by_role("cell", name="starrating")).to_be_visible()
+        expect(g.get_by_role("cell", name="People Functions")).to_be_visible()
+        expect(button("Upload component")).to_have_count(0)
+        done("New opens the read-only plug-in catalog")
     create("Translation Set", f"{tag}_Messages")
     button("Add locale").click(); dlg().get_by_label("Locale").fill("fr"); press("Add")
     button("Add string").click(); g.get_by_label("Key 1").fill("hello")

@@ -58,7 +58,7 @@ Order within a section is roughly by value.
 ## Designer
 
 - [ ] Detect slow expressions beyond queries in loops. Monitor already flags unused rule inputs and local variables
-- [ ] Appian's plug-ins view. It is greyed out under New
+- [ ] Verify AppMarket argument conventions and smart service IDs against exported applications. Extend component support to version selection, localization, additional packaged assets and more SDK calls.
 - [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian portal export compatibility remains unverified. Compare the Common Ground portal and dashboard in a real environment, including billboard heading sizes, KPI icons, custom chart colors and CSS profile references.
 - [ ] Verify CSS profile references in real Appian exports. Papillon supports named profiles with a subset of CSS properties
 
