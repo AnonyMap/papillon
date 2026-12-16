@@ -30,7 +30,8 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
         "page" => {
             let site = h.reg.named_site(s(src, "site")).context("There is no site at this address")?;
             if h.can(&site) < Level::Viewer { return crate::http::deny(403, "You don't have permission to see this site") }
-            let p = pages(h, ctx, &site.data["pages"]).into_iter().find(|p| p["url"] == src["page"]).context("There is no such page, or you can't see it")?;
+            let p = pages(h, &site.data["pages"]).into_iter().find(|p| p["url"] == src["page"]);
+            let Some(p) = p else { return crate::http::deny(404, "There is no such page, or you can't see it") };
             let t = h.reg.get(p["target"].as_str().unwrap_or("")).context("This page shows something that isn't here")?;
             out.title = s(&p, "name").into();
             match t.kind.as_str() {
@@ -185,20 +186,42 @@ fn auto_list(o: &crate::store::Obj) -> String {
 }
 fn summary(t: &records::Table) -> String { format!("a!sectionLayout(contents: a!columnsLayout(columns: {{a!columnLayout(contents: {{{}}})}}))", t.cols.iter().map(|c| format!("a!textField(label: \"{}\", labelPosition: \"ADJACENT\", readOnly: true, value: rv!record[\"{}\"])", c.name.replace('"', ""), c.name.replace('"', ""))).collect::<Vec<_>>().join(", ")) }
 
+/// A failed display expression must never send its source to a visitor.
+pub fn site_name(h: &PHost, o: &crate::store::Obj) -> String {
+    let name = s(&o.data, "displayName");
+    if o.data["settings"]["isStaticDisplayName"] != "false" { return name.into() }
+    Ctx::new(h).run(name, &Env::root()).ok().map(|v| v.to_text())
+        .filter(|n| !n.trim().is_empty()).unwrap_or_else(|| o.name.clone())
+}
+
+pub fn site_color(h: &PHost, o: &crate::store::Obj, key: &str) -> Option<String> {
+    let settings = &o.data["settings"];
+    let raw = s(settings, key).trim();
+    let hex = |c: &str| c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit());
+    if hex(raw) { return Some(raw.into()) }
+    let expr = s(settings, &format!("{key}Expr")).trim();
+    let src = if expr.is_empty() { raw } else { expr };
+    if hex(src) { return Some(src.into()) }
+    if src.is_empty() { return None }
+    Ctx::new(h).run(src, &Env::root()).ok().map(|v| v.to_text()).filter(|c| hex(c))
+}
+
 /// Pages this person can see, with nested groups flattened.
-pub fn pages(h: &PHost, ctx: &Ctx, list: &J) -> Vec<J> { nav(h, ctx, list).into_iter().flat_map(|mut p| match p["children"].take() { J::Array(c) if p["group"] == true => c, _ => vec![p] }).collect() }
+fn pages(h: &PHost, list: &J) -> Vec<J> { nav(h, list).into_iter().flat_map(|mut p| match p["children"].take() { J::Array(c) if p["group"] == true => c, _ => vec![p] }).collect() }
 /// The same pages, with page groups kept. Groups without a page to show are left out.
-pub fn nav(h: &PHost, ctx: &Ctx, list: &J) -> Vec<J> {
+pub fn nav(h: &PHost, list: &J) -> Vec<J> {
     let mut out = vec![];
     for p in list.as_array().into_iter().flatten() {
         let v = s(p, "visible");
+        // Never reuse screen state or another page's locals to decide access.
+        let ctx = Ctx::new(h);
         // A visibility rule that fails hides the page
         if !v.trim().is_empty() && !ctx.run(v, &Env::root()).is_ok_and(|x| x.truthy()) { continue }
         let mut p = p.clone();
         if s(&p, "name").starts_with('=') || s(&p, "name").starts_with("#\"") { p["name"] = json!(ctx.run(s(&p, "name"), &Env::root()).map(|v| v.to_text()).unwrap_or_default()) }
         let group = p["group"] == true || p["children"].as_array().is_some_and(|c| !c.is_empty());
         p["group"] = json!(group);
-        if group { let c = pages(h, ctx, &p["children"]); if c.is_empty() { continue } p["children"] = json!(c) }
+        if group { let c = pages(h, &p["children"]); if c.is_empty() { continue } p["children"] = json!(c) }
         out.push(p);
     }
     out
@@ -208,7 +231,7 @@ pub fn nav(h: &PHost, ctx: &Ctx, list: &J) -> Vec<J> {
 fn view(h: &PHost, v: &Value) -> J {
     match v {
         Value::List(l) => J::Array(l.iter().map(|x| view(h, x)).collect()),
-        Value::Map(m) | Value::Typed(_, m) => J::Object(m.iter().filter(|(k, _)| *k != "#scope").map(|(k, v)| (k.clone(), if let Value::Func(_) = v { json!(true) } else { view(h, v) })).collect()),
+        Value::Map(m) | Value::Typed(_, m) => J::Object(m.iter().filter(|(k, _)| *k != "#scope" && *k != "#choices").map(|(k, v)| (k.clone(), if let Value::Func(_) = v { json!(true) } else { view(h, v) })).collect()),
         Value::Obj(o) => {
             let label = match o.kind.as_str() {
                 "user" => papillon_expr::Host::system(h, "user", &[v.clone(), Value::text("firstName")]).and_then(|r| r.ok()).map(|f| format!("{} {}", f.to_text(), papillon_expr::Host::system(h, "user", &[v.clone(), Value::text("lastName")]).and_then(|r| r.ok()).map(|x| x.to_text()).unwrap_or_default()).trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| o.id.clone()),
@@ -250,6 +273,26 @@ fn problems(v: &Value, group: &str, out: &mut Vec<J>) {
 /// Reads a browser value as the component's type, refusing choices that weren't offered.
 fn incoming(h: &PHost, c: &Value, v: &J) -> Result<Value> {
     let k = kind(c);
+    if k == "orgChartField" {
+        return ["ancestors", "reports"].iter().filter_map(|key| c.field(key)).flat_map(Value::items)
+            .find(|p| matches!(p, Value::Obj(o) if v.as_str() == Some(&o.id))).context("Choose someone on this chart")
+    }
+    if k.starts_with("hierarchyBrowserField") {
+        let depth = v["level"].as_u64().context("Choose a level")? as usize;
+        let i = v["index"].as_u64().context("Choose a node")? as usize;
+        let at = |key: &str| c.field(key)?.items().get(depth)?.items().get(i).cloned();
+        let choice = at("#choices").context("Choose a node in this browser")?;
+        let node = at("levels").context("No such node")?;
+        if v["select"] == true {
+            if !k.ends_with("Columns") || node.field("isSelectable").is_some_and(|x| !x.truthy()) { bail!("That node isn't selectable") }
+            return Ok(choice)
+        }
+        if k.ends_with("Columns") && node.field("isDrillable").is_some_and(|x| !x.truthy()) { bail!("That node has no children") }
+        let mut path = c.field("pathValue").map(Value::items).unwrap_or_default();
+        path.truncate(depth);
+        path.push(choice);
+        return Ok(Value::list(path))
+    }
     let ty = match k.as_str() { "integerField" => "Integer", "floatingPointField" => "Decimal", "dateField" => "Date", "dateTimeField" => "DateTime", "toggleField" | "booleanCheckboxField" => "Boolean", "textField" | "paragraphField" | "encryptedTextField" | "styledTextEditorField" | "barcodeField" => "Text", _ => "" };
     if !ty.is_empty() { let x = Value::from_json(v); return Ok(if x.is_empty() { Value::Null } else { x.cast(ty)? }) }
     if k.contains("dropdownField") || k.contains("DropdownField") || k.starts_with("radioButtonField") || k.starts_with("checkboxField") || k == "cardChoiceField" {
@@ -310,7 +353,7 @@ fn vars(h: &PHost, ctx: &Ctx, src: &J) -> J {
 fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> J {
     let rt = match s(src, "kind") {
         "record" => h.reg.get(s(src, "type")),
-        "page" => h.reg.named_site(s(src, "site")).and_then(|o| pages(h, ctx, &o.data["pages"]).into_iter().find(|p| p["url"] == src["page"])).and_then(|p| h.reg.get(p["target"].as_str()?)),
+        "page" => h.reg.named_site(s(src, "site")).and_then(|o| pages(h, &o.data["pages"]).into_iter().find(|p| p["url"] == src["page"])).and_then(|p| h.reg.get(p["target"].as_str()?)),
         _ => None,
     };
     let Some(rt) = rt.filter(|o| o.kind == "recordType") else { return J::Null };
@@ -362,7 +405,12 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         let check = !group.is_empty() || if submit { c.field("validate").is_none_or(|v| v.truthy()) } else { button && on(&c, "validate") };
         if check { let mut p = vec![]; problems(&tree, &group, &mut p); if !p.is_empty() { return Ok(json!({ "problems": p })) } }
         let v = incoming(h, &c, &ev["value"])?;
-        let which = if kind(&c) == "gridField" { "selectionSaveInto" } else { "saveInto" };
+        let which = match kind(&c).as_str() {
+            "gridField" => "selectionSaveInto",
+            "hierarchyBrowserFieldColumns" if ev["value"]["select"] == true => "selectionSaveInto",
+            "hierarchyBrowserFieldColumns" | "hierarchyBrowserFieldTree" => "pathSaveInto",
+            _ => "saveInto",
+        };
         if let Some(Value::Func(f)) = c.field(which) { if let Closure::Lazy(e, en) = &**f { ctx.exec_saves(e, en, &v)? } }
         else if !submit && kind(&c) != "buttonWidget" && kind(&c) != "dynamicLink" { bail!("This control doesn't save anything") }
     }

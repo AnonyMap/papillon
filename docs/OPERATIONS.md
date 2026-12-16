@@ -164,3 +164,14 @@ Use Admin console > Business calendar to choose working weekdays, one opening an
 New user input steps default to emailing each active assignee with an address, including members of nested groups. Existing steps keep their saved checkbox. Accepting a task sends no mail. Reassignments and returns use the new assignment. Set `server.url` to the public base URL for absolute task links.
 
 People can opt out under Your account > Task emails. Set `tasks.email=false` on every node to disable assignment notifications for the environment. Explicit Send Email steps and escalation messages still run.
+
+## Environment branding
+
+In **Admin console → Branding**, set the name, accent, header and background
+colours for Home and sign-in. Upload a PNG or JPEG up to 256 KiB. Use
+**Restore defaults** then **Save branding** to clear the overrides.
+
+These settings are public, including the uploaded copy of the logo. They
+live in PostgreSQL in `pp_setting` under `branding`. All nodes use them on
+the next page load. Deploying an application leaves them alone. Each site
+keeps its own branding.

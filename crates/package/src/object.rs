@@ -285,7 +285,7 @@ pub fn param_xml(p: &Param) -> String {
 }
 
 /// Site settings, in the order exports write them.
-const SITE: &[&str] = &["description", "urlStub", "page", "visibility", "headerBackgroundColorExpr", "selectedTabBackgroundColorExpr", "accentColorExpr", "faviconRef", "logoRef", "showName", "tempoLinkVisibility", "showRecordNews", "tasksInSitesVisibility", "buttonShape", "navigationBarStyle", "inputShape", "isSystem", "displayName", "isStaticDisplayName", "nameExprIsEvaluable", "primaryNavLayoutType", "buttonLabelCase", "dialogShape"];
+const SITE: &[&str] = &["description", "urlStub", "page", "visibility", "headerBackgroundColorExpr", "selectedTabBackgroundColorExpr", "accentColorExpr", "faviconRef", "logoRef", "showName", "tempoLinkVisibility", "showRecordNews", "tasksInSitesVisibility", "buttonShape", "navigationBarStyle", "inputShape", "isSystem", "displayName", "isStaticDisplayName", "nameExprIsEvaluable", "primaryNavLayoutType", "buttonLabelCase", "dialogShape", "pageLabelCase", "showProfile", "showSettings", "loadingBarColorExpr", "pageBackgroundColorExpr"];
 pub fn apply(o: &Object, c: &Change) -> Result<String> {
     let d = doc(&o.xml)?;
     let root = d.root_element();

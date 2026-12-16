@@ -370,6 +370,24 @@ impl Host for PHost<'_> {
         Ok(out)
     }
     fn field_path(&self, id: &str) -> Option<Vec<String>> { let (_, rels, f) = self.reg.field(id)?; Some(rels.iter().chain(f.iter()).filter_map(|x| x["name"].as_str().map(Into::into)).collect()) }
+    fn organization(&self, user: &str, all: bool) -> R<(Vec<Value>, Vec<Value>)> {
+        let mut c = self.c.borrow_mut();
+        let mut path = vec![];
+        let mut current = user.to_string();
+        while let Some(row) = c.query_opt("select username, supervisor from pp_user where lower(username)=lower($1) and active", &[&current]).map_err(records::db)? {
+            let name: String = row.get(0);
+            let person = Value::obj("user", &name);
+            if path.contains(&person) { break }
+            path.push(person);
+            let Some(parent) = row.get::<_, Option<String>>(1) else { break };
+            if !all && path.len() >= 2 { break }
+            current = parent;
+        }
+        path.reverse();
+        let reports = c.query("select username from pp_user where lower(supervisor)=lower($1) and active order by last_name,first_name,username", &[&user]).map_err(records::db)?
+            .iter().map(|r| Value::obj("user", &r.get::<_, String>(0))).collect();
+        Ok((path, reports))
+    }
     fn user(&self) -> String { self.user.username.clone() }
     fn query(&self, kind: &str, a: &Fields) -> R<QueryResult> {
         self.step(|| {

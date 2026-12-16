@@ -148,6 +148,11 @@ fn pages(xml: &str, items: &[&J], old: &[roxmltree::Node]) -> Vec<String> {
         };
         let mut e = Edits::new(xml);
         for (j, x) in [("name", "staticName"), ("visible", "visibilityExpr"), ("icon", "iconId"), ("width", "pageWidth")] { if let (Some(v), Some(c)) = (it[j].as_str(), n.child(x)) { e.text(c, v) } }
+        if n.child("visibilityExpr").is_none() && !s(it, "visible").trim().is_empty() {
+            let at = n.child("pageWidth").or_else(|| n.child("page")).map(|c| c.range().start)
+                .unwrap_or_else(|| n.last_element_child().unwrap_or(*n).range().end);
+            e.insert(at, format!("<visibilityExpr>{}</visibilityExpr>", esc(s(it, "visible"))));
+        }
         if let Some(u) = n.child("uiObject") {
             if let (Some(v), Some(a)) = (it["target"].as_str(), u.attributes().find(|a| a.name() == "uuid")) { let r = a.range_value(); e.replace_range(r.start, r.end, esc_attr(v)) }
             if let (Some(v), Some(a)) = (it["targetType"].as_str(), u.attributes().find(|a| a.name() == "type")) { let want = format!("a:{}", ui_type(v)); if a.value() != want { let r = a.range_value(); e.replace_range(r.start, r.end, want) } }
@@ -354,6 +359,15 @@ mod tests {
         let o = crate::parse_object(&p, &x).unwrap();
         assert_eq!((o.data["pages"][0]["target"].as_str(), o.data["pages"][1]["children"][1]["url"].as_str(), o.data["pages"][1]["group"].as_bool()), (Some("t-a"), Some("c"), Some(true)));
         assert_eq!(update("site", &x, &o.data).unwrap(), x);
+        // Imported sites may omit the visibility tag on both pages and groups.
+        let legacy = x.replace("<visibilityExpr>=true()</visibilityExpr>", "");
+        let mut rules = o.data.clone();
+        rules["pages"][1]["visible"] = json!("false()");
+        rules["pages"][1]["children"][0]["visible"] = json!("2 < 3");
+        let saved = update("site", &legacy, &rules).unwrap();
+        let read = crate::parse_object(&p, &saved).unwrap();
+        assert_eq!(read.data["pages"][1]["visible"], "false()");
+        assert_eq!(read.data["pages"][1]["children"][0]["visible"], "2 < 3");
         // A page moves out of its group, and the group gets a new name
         let y = update("site", &x, &json!({ "pages": [{ "url": "c" }, { "url": "more", "name": "Other", "children": [{ "url": "b" }, { "url": "a" }] }] })).unwrap();
         let o = crate::parse_object(&p, &y).unwrap();

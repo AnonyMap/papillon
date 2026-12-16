@@ -113,3 +113,50 @@ Appian's self-managed installation guides wouldn't load, so `configure`, `doctor
 In Designer, choose **New → Translation Set**. Add locales and strings, then choose the default locale. Each key needs text in the default column. In the account menu, **Language** sets a preferred locale such as `fr_CA`. Missing or blank translations use the set default. Locale matching ignores case and treats hyphens and underscores alike.
 
 Use `translation!Messages.hello` for a named string or `a!translationText(translationSet: "Messages", key: "hello")` for a dynamic lookup. The latter also works with spaces in names. Papillon versions the strings with their set and writes separate XML files under `translationSet/` and `translationString/`. The XML layout and stored references are provisional. Round trips have only been tested with synthetic packages.
+
+### Charts and browsers
+
+The scatter chart accepts a record grouping and two axis measures, or a list of
+maps with numeric `x`, `y` and optional `label` and `series`. Set a person's
+supervisor under Admin → Users → Change. The organisation chart shows the
+selected user, their supervisor (or all ancestors) and direct reports.
+Hierarchy browsers evaluate node configurations and child values with
+`fv!nodeValue`. Bind `pathValue` and `pathSaveInto` to the same variable to
+navigate. The columns browser also supports single selection.
+
+### Site visibility
+
+Use Visibility in the page or page group dialog. An empty rule shows the
+page. A false result or evaluation error hides it, including links into a
+hidden group. Opening a page and submitting an event check the current
+viewer again. Protect the underlying objects separately if they can be reached
+outside the site.
+
+### Site branding
+
+In Designer, use Display name expression and Test to try a name such as
+`"Welcome " & loggedInUser()`. Home and the site evaluate it for the viewer.
+Blank results and errors fall back to the object name. Use fixed name starts
+again from that name. The branding preview uses the object name for dynamic
+names. Colour expressions should return a six-digit hex colour.
+
+Page title case applies to navigation, including group menus. The account
+menu can offer a profile, settings and a Home link. These options only change
+that site's menu. Loading bar and page background colours, page title case
+and account menu options use Papillon XML extensions. Their interchange with
+Appian has not been tested.
+
+### Interface layout
+
+Columns share available space by weight (`1X` through `10X`) after fixed
+widths. They stack when their container is at most 540 pixels wide.
+Side-by-side items stay in a row. Named sizes, padding, shapes and colours
+use Papillon's own measurements and palette. An explicit margin below
+replaces the usual gap before the next component.
+
+Cards support decorative bars, borders, shadows, heights and background
+styles. Use `backgroundMedia` on a billboard for a cover image. Rich text
+supports inline images and combined text styles. Image fields accept web
+and document images, including linked images and circular avatars. Visitors
+still need permission to read a document. Use a public web image for an
+anonymous portal.

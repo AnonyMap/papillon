@@ -135,20 +135,30 @@ export const link = (path, ...kids) => h('a', { href: path, onclick: e => { if (
 addEventListener('popstate', () => { guard = null; route(); });
 addEventListener('beforeunload', e => { if (guard?.()) e.preventDefault(); });
 
-export function mount(el, title) { guard = null; $('#app').replaceChildren(...[el].flat()); document.title = title ? `${title} · Papillon` : 'Papillon'; scrollTo(0, 0); }
+export function mount(el, title) { guard = null; $('#app').style.backgroundColor = ''; $('#app').replaceChildren(...[el].flat()); document.title = title ? `${title} · Papillon` : 'Papillon'; scrollTo(0, 0); }
 /** Papillon's own top bar, used outside sites. */
 export const ICONS = () => Object.keys(I);
-export function shell(active, body, title, cls = '') {
+function environment(b) {
+  const { vars, hex, dark } = brand(b), bar = hex(b.headerBackgroundColor);
+  return { ...vars, '--env-bg': hex(b.backgroundColor), '--env-bar': bar, '--env-ink': bar && (dark(bar) ? '#fff' : '#1c1a27'), '--wing': hex(b.accentColor) };
+}
+export function shell(active, body, title, cls = '', b = {}) {
   const u = session.user;
   const tab = (p, l, k) => { const a = link(p, l); if (active === k) a.setAttribute('aria-current', 'page'); return a; };
-  mount([h('header', { class: 'top' }, h('a', { class: 'brand', href: '/suite/', onclick: e => { e.preventDefault(); go('/suite/'); } }, h('img', { src: '/suite/static/logo.svg', alt: '' }), 'Papillon'),
+  const style = environment(b);
+  mount([h('header', { class: 'top' + (style['--env-bar'] ? ' branded' : ''), style }, h('a', { class: 'brand', href: '/suite/', onclick: e => { e.preventDefault(); go('/suite/'); } }, h('img', { src: b.logo || '/suite/static/logo.svg', alt: '' }), b.name || 'Papillon'),
     h('nav', { 'aria-label': 'Main' }, tab('/suite/', 'Home', 'home'), tab('/suite/news', 'News', 'news'), u.role !== 'user' && tab('/suite/design', 'Designer', 'design'), u.role === 'admin' && tab('/suite/admin', 'Admin console', 'admin')), account()),
-  h('main', { class: cls }, body)], title);
+  h('main', { class: cls, style }, body)], title);
+  if (b.name) document.title = title + ' · ' + b.name;
+  $('#app').style.backgroundColor = style['--env-bg'] || '';
 }
 const initials = n => n.split(/\s+/).filter(Boolean).map(w => w[0]).slice(0, 2).join('').toUpperCase();
-export function account() {
+export function account(options = {}) {
   const u = session.user;
-  return h('details', { class: 'menu' }, h('summary', { title: u.name }, h('span', { class: 'avatar me', 'aria-hidden': 'true' }, initials(u.name || u.username)), h('span', { class: 'sr' }, 'Your account: ', u.name)), h('div', { class: 'menu-list' }, h('div', { class: 'who' }, h('strong', {}, u.name), h('span', { class: 'muted' }, u.username)), h('button', { type: 'button', onclick: () => {
+  return h('details', { class: 'menu' }, h('summary', { title: u.name }, h('span', { class: 'avatar me', 'aria-hidden': 'true' }, initials(u.name || u.username)), h('span', { class: 'sr' }, 'Your account: ', u.name)), h('div', { class: 'menu-list' }, h('div', { class: 'who' }, h('strong', {}, u.name), h('span', { class: 'muted' }, u.username)),
+    options.homeLink && link('/suite/', 'Home'),
+    options.showProfile && h('button', { type: 'button', onclick: () => dialog('Profile', [h('strong', {}, u.name), h('p', {}, u.username), h('p', {}, u.locale || 'Default language')]) }, 'Profile'),
+    options.showSettings !== false && h('button', { type: 'button', onclick: () => {
     const locale = input(u.locale, { placeholder: 'fr_CA' });
     dialog('Language', field('Locale', locale, 'Leave blank to use each translation set’s default.'), [['Cancel', () => {}], ['Save', async () => {
       await api('POST', 'locale', { locale: locale.value.trim() }); u.locale = locale.value.trim(); toast('Language saved');
@@ -158,7 +168,7 @@ export function account() {
     dialog('Task emails', h('label', { class: 'one' }, enabled, 'Email me when I get a task'), [['Cancel', () => {}], ['Save', async () => {
       await api('POST', 'task-email', { enabled: enabled.checked }); toast('Task email preference saved');
     }, 'primary']]);
-  }) }, 'Task emails'), h('button', { type: 'button', onclick: () => passwordBox() }, 'Change password'), h('button', { type: 'button', onclick: act(async () => { if (!canLeave()) return; guard = null; const r = await api('POST', 'logout'); session.user = null; session.csrf = null; if (r.redirect) location.href = r.redirect; else go('/suite/'); }) }, 'Sign out')));
+  }) }, 'Task emails'), options.showSettings !== false && h('button', { type: 'button', onclick: () => passwordBox() }, 'Change password'), h('button', { type: 'button', onclick: act(async () => { if (!canLeave()) return; guard = null; const r = await api('POST', 'logout'); session.user = null; session.csrf = null; if (r.redirect) location.href = r.redirect; else go('/suite/'); }) }, 'Sign out')));
 }
 document.addEventListener('click', e => document.querySelectorAll('details.menu[open]').forEach(d => { if (!d.contains(e.target) || e.target.closest('.menu-list')) d.open = false; }));
 
@@ -169,14 +179,16 @@ function passwordForm(done) {
 function passwordBox() { const d = dialog('Change password', passwordForm(() => { d.close(); toast('Password changed. Other devices were signed out'); })); }
 async function signIn() {
   // Single sign-on buttons first. ?signin=native always shows the password form, as in Appian
-  let o = { providers: [], passwords: true }; try { o = await api('GET', 'login/options'); } catch { /* show the form */ }
+  const [o, b] = await Promise.all([api('GET', 'login/options').catch(() => ({ providers: [], passwords: true })), api('GET', 'branding').catch(() => ({}))]);
+  const style = environment(b);
   const q = new URLSearchParams(location.search), native = q.get('signin') === 'native', problem = q.get('signin-error'); q.delete('signin-error');
   const back = location.pathname + (q.size ? '?' + q : ''), form = native || o.passwords || !o.providers.length;
   if (problem) history.replaceState({}, '', back);
   const u = input('', { autocomplete: 'username', required: true, autofocus: true }), p = input('', { type: 'password', autocomplete: 'current-password', required: true }), err = h('p', { class: 'error', role: 'alert' }, problem || '');
   const sso = o.providers.map(x => h('a', { class: 'btn wide' + (form ? '' : ' primary'), href: `/suite/auth/oidc/${encodeURIComponent(x.id)}?back=${encodeURIComponent(back)}` }, 'Sign in with ' + x.name));
-  mount(h('main', { class: 'signin' }, h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { const r = await api('POST', 'login', { username: u.value, password: p.value }); Object.assign(session, r); await start(); } catch (x) { err.textContent = x.message; p.value = ''; p.focus(); } } },
-    h('img', { src: '/suite/static/logo.svg', alt: '', width: 56 }), h('h1', {}, 'Papillon'), sso, sso.length > 0 && form && h('p', { class: 'muted or' }, 'or'), form && [field('Username', u), field('Password', p)], err, form && h('button', { class: 'btn primary wide' }, 'Sign in'))), 'Sign in');
+  mount(h('main', { class: 'signin' + (style['--env-bg'] ? ' branded' : ''), style }, h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { const r = await api('POST', 'login', { username: u.value, password: p.value }); Object.assign(session, r); await start(); } catch (x) { err.textContent = x.message; p.value = ''; p.focus(); } } },
+    h('img', { src: b.logo || '/suite/static/logo.svg', alt: '', height: 56 }), h('h1', {}, b.name || 'Papillon'), sso, sso.length > 0 && form && h('p', { class: 'muted or' }, 'or'), form && [field('Username', u), field('Password', p)], err, form && h('button', { class: 'btn primary wide' }, 'Sign in'))), 'Sign in');
+  if (b.name) document.title = 'Sign in · ' + b.name;
   if (form) u.focus();
 }
 

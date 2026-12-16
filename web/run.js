@@ -21,7 +21,7 @@ async function home() {
   shell('home', [h('div', { class: 'head' }, h('h1', {}, 'Home')),
     h('section', { class: 'block' }, h('h2', {}, `Your tasks${d.tasks.length ? ` (${d.tasks.length})` : ''}`), taskList(d.tasks)),
     d.reports.length > 0 && h('section', { class: 'block' }, h('h2', {}, 'Reports'), h('div', { class: 'apps' }, d.reports.map(s => { const a = link('/suite/reports/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; }))),
-    h('section', { class: 'block' }, h('h2', {}, 'Apps'), d.sites.length ? h('div', { class: 'apps' }, d.sites.map(s => { const a = link('/suite/sites/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; })) : h('p', { class: 'muted' }, session.user.role === 'user' ? 'You don’t have access to any apps yet. Ask an administrator.' : 'No sites yet. Build or import an application in Designer.'))], 'Home');
+    h('section', { class: 'block' }, h('h2', {}, 'Apps'), d.sites.length ? h('div', { class: 'apps' }, d.sites.map(s => { const a = link('/suite/sites/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; })) : h('p', { class: 'muted' }, session.user.role === 'user' ? 'You don’t have access to any apps yet. Ask an administrator.' : 'No sites yet. Build or import an application in Designer.'))], 'Home', '', d.branding);
 }
 /** A public portal page. No one signs in: it runs as the portal's service account. */
 export async function portal() {
@@ -106,10 +106,11 @@ async function record([type, id, view], base) {
  */
 export function siteFrame(s, o, body) {
   const { hex, dark } = brand(), st = s.style, side = st.layout === 'SIDEBAR', look = side ? 'side' : { STYLE2: 'mercury', STYLE3: 'oxygen' }[st.nav] || 'helium', bg = hex(st.headerBackgroundColor) || { side: '#2a3445', mercury: '#0f203a', oxygen: '#343a40', helium: '#46708c' }[look], on = hex(st.selectedColor) || (look === 'helium' ? '#ffffff' : '#1d659c'), own = s.logo && !/^SYSTEM_/.test(s.logo);
-  const item = p => { const here = p.url === o.page, a = o.href ? h('a', { href: o.href(p.url), title: p.name }) : link(`${o.base}/page/${enc(p.url)}`); fill2(a, p.icon && pageIcon(p.icon), h('span', {}, p.name)); if (here) a.setAttribute('aria-current', 'page'); return a; };
-  const group = p => { const here = p.children.some(c => c.url === o.page), b = h('button', { type: 'button', 'aria-haspopup': side ? null : 'menu', 'aria-expanded': side ? String(here) : null, class: here ? 'here' : '', onclick: () => { if (!side) return popMenu(b, p.children.map(c => [null, c.name, () => go(`${o.base}/page/${enc(c.url)}`)])); const v = sub.hidden; sub.hidden = !v; b.setAttribute('aria-expanded', String(v)); } }, p.icon && pageIcon(p.icon), h('span', {}, p.name), icon('chevron-down')), sub = side && h('div', { class: 'sub-pages', hidden: !here }, p.children.map(item)); return [b, sub]; };
+  const title = p => st.pageCase === 'UPPERCASE' ? p.name.toUpperCase() : p.name;
+  const item = p => { const here = p.url === o.page, a = o.href ? h('a', { href: o.href(p.url), title: p.name }) : link(`${o.base}/page/${enc(p.url)}`); fill2(a, p.icon && pageIcon(p.icon), h('span', {}, title(p))); if (here) a.setAttribute('aria-current', 'page'); return a; };
+  const group = p => { const here = p.children.some(c => c.url === o.page), b = h('button', { type: 'button', 'aria-haspopup': side ? null : 'menu', 'aria-expanded': side ? String(here) : null, class: here ? 'here' : '', onclick: () => { if (!side) return popMenu(b, p.children.map(c => [null, title(c), () => go(`${o.base}/page/${enc(c.url)}`)])); const v = sub.hidden; sub.hidden = !v; b.setAttribute('aria-expanded', String(v)); } }, p.icon && pageIcon(p.icon), h('span', {}, title(p)), icon('chevron-down')), sub = side && h('div', { class: 'sub-pages', hidden: !here }, p.children.map(item)); return [b, sub]; };
   const logo = h('img', { src: own ? '/suite/api/documents/' + enc(s.logo) : '/suite/static/logo.svg', alt: s.showName ? '' : s.name }), home = o.href ? h('a', { href: '#', class: 'site-logo' }) : link(o.base, ''); home.className = 'site-logo'; fill2(home, logo, s.showName && h('strong', {}, s.name));
-  return h('div', { class: `site s-${look}${dark(bg) ? '' : ' light'}`, style: { '--bar': bg, '--bar-ink': dark(bg) ? '#fff' : '#1c1a27', '--sel': on, '--sel-ink': dark(on) ? '#fff' : '#1c1a27' } }, h('header', { class: 'site-bar' }, home, h('nav', { 'aria-label': 'Pages' }, s.pages.map(p => p.children ? group(p) : item(p))), h('div', { class: 'site-end' }, s.tasks != null && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Tasks: ${s.tasks}`, title: 'Tasks', onclick: o.tasks }, icon('check'), s.tasks > 0 && h('span', { class: 'badge' }, s.tasks)), o.me)), h('div', { class: 'site-body' }, body));
+  return h('div', { class: `site s-${look}${dark(bg) ? '' : ' light'}`, style: { backgroundColor: hex(st.pageBackground), '--loading': hex(st.loadingColor), '--bar': bg, '--bar-ink': dark(bg) ? '#fff' : '#1c1a27', '--sel': on, '--sel-ink': dark(on) ? '#fff' : '#1c1a27' } }, h('header', { class: 'site-bar' }, home, h('nav', { 'aria-label': 'Pages' }, s.pages.map(p => p.children ? group(p) : item(p))), h('div', { class: 'site-end' }, s.tasks != null && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Tasks: ${s.tasks}`, title: 'Tasks', onclick: o.tasks }, icon('check'), s.tasks > 0 && h('span', { class: 'badge' }, s.tasks)), o.me)), h('div', { class: 'site-body' }, body));
 }
 const fill2 = (e, ...k) => e.replaceChildren(...k.flat().filter(Boolean));
 async function site([stub, ...r]) {
@@ -118,6 +119,7 @@ async function site([stub, ...r]) {
   const page = r[0] === 'page' ? r[1] : null; let body, title = s.name;
   const at = `${base}/page/${enc(page ?? '')}`;
   if (!page) body = h('p', { class: 'empty' }, 'This site has no pages you can see.');
+  else if (!me) body = h('p', { class: 'empty' }, 'This page isn’t available.');
   else if (r[2] === 'record') ({ body, title } = await record(r.slice(3), at));
   else {
     const box = h('div', { class: 'screen' }), o = await api('POST', 'screen', { kind: 'page', site: stub, page });
@@ -128,6 +130,6 @@ async function site([stub, ...r]) {
     live = runScreen(box, o, { go: nav(at, { page: n => { const p = flat.find(x => x.name === n); if (p) go(`${base}/page/${enc(p.url)}`); } }), done: () => { toast('Sent'); go(`${base}/page/${enc(flat.find(p => p.url !== page)?.url ?? page)}`); } });
   }
   const b = brand(s.style), tasks = async () => { const d = await api('GET', 'home'); dialog('Tasks', taskList(d.tasks), [], 'mid'); };
-  mount(h('div', { class: 'site-root ' + b.cls, style: b.vars }, siteFrame(s, { page, base, me: account(), tasks: () => tasks().catch(e => toast(e.message, true)) }, h('main', {}, h('div', { class: 'page-' + (me?.width || 'wide').toLowerCase() }, body)))), title);
+  mount(h('div', { class: 'site-root ' + b.cls, style: b.vars }, siteFrame(s, { page, base, me: account(s.style), tasks: () => tasks().catch(e => toast(e.message, true)) }, h('main', {}, h('div', { class: 'page-' + (me?.width || 'wide').toLowerCase() }, body)))), title === s.name ? title : title + ' · ' + s.name);
   const fav = document.querySelector('link[rel=icon]'); if (fav) fav.href = s.favicon && !/^SYSTEM_/.test(s.favicon) ? '/suite/api/documents/' + enc(s.favicon) : '/suite/static/logo.svg';
 }
