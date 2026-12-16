@@ -20,7 +20,7 @@ export async function designer(st, body) {
   let src = o.data.definition || '', sel = null, want = null, mode = 'design', trying = false, seq = 0, live = null, timer = null, idx = x => x, vars = {}, dead = false;
   const canvas = h('div', { class: 'canvas screen' }), over = h('div', { class: 'over' }), frame = h('div', { class: 'frame' }, canvas, over), problem = h('div', {});
   const tree = h('div', { class: 'tree-box' }), props = h('div', { class: 'props' }), data = h('div', { class: 'data-box' });
-  const ed = exprEditor(src, { label: 'Interface expression', readonly: ro, height: '100%', check: false, vars: () => names(), onchange: v => { src = v; keep(); changed(); } });
+  const ed = exprEditor(src, { label: 'Interface expression', kind: 'interface', readonly: ro, height: '100%', check: false, vars: () => names(), onchange: v => { src = v; keep(); changed(); } });
   const keep = () => { st.change.expression = src; st.change.params = o.data.params.map(p => ({ name: p.name, type: p.type, description: p.description || '' })); st.touch(); clearTimeout(keep.t); keep.t = setTimeout(() => past.record(), mode === 'code' ? 900 : 0); };
   const changed = () => { clearTimeout(timer); timer = setTimeout(preview, 350); };
   const names = () => [...o.data.params.map(p => ['ri!' + p.name, typeName(p.type)]), ...(S.locals(src) || []).map(v => ['local!' + v.name, 'local variable'])];

@@ -121,7 +121,9 @@ def fake_ai():
             AI_SEEN.append(body)
             user = body["messages"][-1]["content"]
             if isinstance(user, list): user = [p["text"] for p in user if p["type"] == "text"][-1]
-            text = json.dumps({"category": "Roof", "summary": "about " + user[-11:], "ignored": "rule!DEE_Twice(1)"}) if body.get("response_format") else "Plain answer to: " + user
+            if "You write expressions for Papillon" in body["messages"][0]["content"]:
+                text = "```sail\na!textField(\n  label: \"Name\"\n)\n```"
+            else: text = json.dumps({"category": "Roof", "summary": "about " + user[-11:], "ignored": "rule!DEE_Twice(1)"}) if body.get("response_format") else "Plain answer to: " + user
             data = json.dumps({"model": body["model"], "choices": [{"message": {"content": text}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 40, "completion_tokens": 9}}).encode()
             self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -744,6 +746,18 @@ def main():
     check("documents the person can't open are refused", r["value"]["success"] is False and "can't open document" in str(r["value"]["error"]), r)
     c, r = ask_docs(f'"{pdf}"')
     check("a service without PDF support says so", r["value"]["success"] is False and "PDF" in str(r["value"]["error"]), r)
+    # Designer drafts expressions with AI; the designer decides what to keep
+    sql_one("with d as (delete from pp_audit where username='dee' and action='ai skill' returning 1) select count(*) from d")
+    c, r = dee("POST", f"{S}ai/draft", {"prompt": "a field for the name", "current": "", "kind": "interface"}, node=b)
+    check("Designer drafts an expression", c == 200 and r["expression"] == 'a!textField(\n  label: "Name"\n)' and r["error"] is None, r)
+    system = AI_SEEN[-1]["messages"][0]["content"]
+    check("the draft knows the objects the designer can see", "rule!DEE_Twice" in system, system[-300:])
+    c, r = dee("POST", f"{S}ai/draft", {"prompt": "x", "current": "1+1"}, node=a)
+    eq("no drafts while AI is off", c, 409)
+    c, r = ana("POST", f"{S}ai/draft", {"prompt": "x"}, node=b)
+    check("only designers draft", c in (403, 404), (c, r))
+    c, r = dee("POST", f"{S}ai/draft", {"prompt": " "}, node=b)
+    eq("an empty description is refused", c, 400)
     check("each call is in the audit log with its tokens, not its prompt", "dee|DEE_Classify|openai test-model: 40 tokens in, 9 out" in rows and "loose tiles" not in rows, rows)
 
     c, r = dee("POST", S + "parse", {"expressions": ["1 + 1", "if((", "rule!DEE_Twice(1)"]}); check("mistakes are found", c == 200 and r[0] is None and r[1]["message"] and r[2] is None, r)

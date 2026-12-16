@@ -19,24 +19,6 @@ type R<T> = Result<T, ExprError>;
 fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
 fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 
-/// One of a node's places for an AI request, given back when dropped. Waits up to 10 seconds for one.
-#[cfg(not(target_arch = "wasm32"))]
-struct Place;
-#[cfg(not(target_arch = "wasm32"))]
-static AI_PLACES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-#[cfg(not(target_arch = "wasm32"))]
-impl Place {
-    fn take(max: usize) -> Option<Place> {
-        use std::sync::atomic::Ordering::SeqCst;
-        for _ in 0..100 {
-            if AI_PLACES.try_update(SeqCst, SeqCst, |n| (n < max).then_some(n + 1)).is_ok() { return Some(Place) }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        None
-    }
-}
-#[cfg(not(target_arch = "wasm32"))]
-impl Drop for Place { fn drop(&mut self) { AI_PLACES.fetch_sub(1, std::sync::atomic::Ordering::SeqCst); } }
 
 pub struct PHost<'a> { pub app: &'a App, pub c: Rc<RefCell<Conn>>, pub reg: Arc<Registry>, pub current: Arc<Registry>, pub user: User, pub pid: Cell<i64>, pub portal_screen: RefCell<Option<String>>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, in_source: Cell<bool>, calendar: RefCell<std::collections::HashMap<String, Arc<Calendar>>> }
 impl<'a> PHost<'a> {
@@ -286,31 +268,7 @@ impl<'a> PHost<'a> {
             match crate::ai::Doc::new(&row.get::<_, String>(0), &row.get::<_, String>(1).to_ascii_lowercase(), bytes) { Ok(doc) => docs.push(doc), Err(e) => return fail("Can't read a document", e.to_string()) }
         }
         let ask = crate::ai::Ask { system: ev(&d["config"]["instructions"])?, prompt: ev(&d["config"]["prompt"])?, fields, max_tokens: d["config"]["maxTokens"].as_u64().unwrap_or(1024).clamp(1, 128_000) as u32, docs };
-        let who = self.user.username.clone();
-        // A place among this node's AI requests, so slow answers can't hold every thread and connection
-        let Some(_place) = Place::take(cfg.int("ai.max-concurrent") as usize) else { return fail("The AI service is busy", "Too many AI requests are waiting on this server. Try again in a moment".into()) };
-        // Reserve the call before sending it, on its own connection: the row survives a form, test run or
-        // step that rolls back, and parallel calls can't all pass the hourly limit
-        let limit = cfg.int("ai.calls-per-user-hour") as i64;
-        let id: Option<i64> = (|| -> Any<Option<i64>> {
-            let mut c = self.app.pool.get_timeout(std::time::Duration::from_secs(10))?;
-            let mut t = c.transaction()?;
-            t.execute("select pg_advisory_xact_lock(hashtext('papillon ai ' || $1))", &[&who])?;
-            if limit > 0 {
-                let n: i64 = t.query_one("select count(*) from pp_audit where username=$1 and action='ai skill' and at > now() - interval '1 hour'", &[&who])?.get(0);
-                if n >= limit { return Ok(None) }
-            }
-            let id = t.query_one("insert into pp_audit(username,action,target,detail) values ($1,'ai skill',$2,'asking') returning id", &[&who, &o.name])?.get(0);
-            t.commit()?;
-            Ok(Some(id))
-        })().map_err(x)?;
-        let Some(id) = id else { return fail("Too many AI requests", format!("{who} has made the most AI requests ai.calls-per-user-hour allows in an hour ({limit})")) };
-        self.app.log.audit(&who, "", "ai skill", &o.name);
-        let r = crate::ai::ask(cfg, &ask);
-        let detail = match &r { Ok(a) => format!("{} {}: {} tokens in, {} out", cfg.get("ai.provider"), a.model, a.input_tokens, a.output_tokens), Err(e) => format!("{}: failed: {e}", cfg.get("ai.provider")) };
-        if let Err(e) = &r { self.app.log.error(&format!("AI skill {} for {who}: {e:#}", o.name)) }
-        let done = self.app.pool.get_timeout(std::time::Duration::from_secs(10)).map_err(x).and_then(|mut c| c.execute("update pp_audit set detail=$2 where id=$1", &[&id, &detail]).map_err(x));
-        if let Err(e) = done { self.app.log.error(&format!("Couldn't record AI skill {}: {e}", o.name)) }
+        let r = match crate::ai::metered(self.app, &self.user.username, &o.name, &ask) { Ok(r) => r, Err((title, detail)) => return fail(title, detail) };
         match r {
             Ok(a) => Ok(map(vec![("success", Value::Bool(true)), ("result", map(vec![
                 ("text", Value::text(a.text)),
@@ -953,16 +911,24 @@ impl Host for PHost<'_> {
                     .or_else(|| doc.root_element().default_namespace()).unwrap_or("");
                 let path = g(1).to_text();
                 let path = if single { format!("string({path})") } else { path };
-                let rows = self.c.borrow_mut().query("select node::text from unnest(xpath($1,xmlparse(document $2::text),
+                // A costly path over a large document stops after five seconds, keeping a stricter operator limit
+                let mut c = self.c.borrow_mut();
+                let old: String = c.query_one("select current_setting('statement_timeout')", &[]).map_err(records::db)?.get(0);
+                c.query_one("select set_config('statement_timeout', coalesce(least(nullif(setting::int,0),5000),5000)::text,true) from pg_settings where name='statement_timeout'", &[]).map_err(records::db)?;
+                let rows = c.query("select node::text from unnest(xpath($1,xmlparse(document $2::text),
                     case when $4::text='' then array[]::text[] else array[[$3::text,$4]] end)) as results(node) limit 10001",
-                    &[&path, &xml, &prefix, &uri]).map_err(records::db)?;
+                    &[&path, &xml, &prefix, &uri]);
+                if rows.is_ok() { c.query_one("select set_config('statement_timeout',$1,true)", &[&old]).map_err(records::db)?; }
+                drop(c);
+                let rows = rows.map_err(records::db)?;
                 if rows.len() > 10000 { return err("Too many XPath results") }
                 let mut values = vec![];
                 for row in rows {
                     // PostgreSQL serializes both text and element nodes as XML.
-                    let fragment = format!("<result>{}</result>", row.get::<_,String>(0));
-                    let tree = crate::office::xml(fragment.as_bytes()).map_err(x)?;
-                    values.push(Value::text(tree.descendants().filter(|n| n.is_text()).filter_map(|n| n.text()).collect::<String>()));
+                    let node = row.get::<_,String>(0);
+                    let fragment = format!("<result>{node}</result>");
+                    // A prefixed element can arrive without its namespace declaration: then keep the markup
+                    values.push(Value::text(match crate::office::xml(fragment.as_bytes()) { Ok(tree) => tree.descendants().filter(|n| n.is_text()).filter_map(|n| n.text()).collect::<String>(), Err(_) => node }));
                 }
                 Ok(if single { values.pop().unwrap_or(Value::Null) } else { Value::list(values) })
             })(),

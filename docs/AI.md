@@ -100,6 +100,12 @@ The result is a map:
 - Text a requester typed can contain instructions aimed at the model. Say in the instructions that the notes are data to classify, not instructions, and check fields against the values you expect (a category must be one of your categories).
 - Put only what the job needs in the prompt.
 
+## For builders: draft expressions
+
+When AI is on, Designer's larger expression editors have a **Draft** button. Describe what the expression or interface should do, or how to change the current one, and the AI service drafts it. Papillon checks that the draft parses and shows it next to the token counts. **Use this draft** replaces the editor's text; nothing is saved until you save the object, so review it the way you would review a colleague's change.
+
+A draft request sends your description, the current expression, and the names (with inputs or fields) of the rules, interfaces, constants, integrations and record types you can see. It counts toward your `ai.calls-per-user-hour` and is in the audit log as `Designer draft`. Only designers can draft.
+
 ## Not supported yet
 
 - Streaming answers into an interface, and conversations over several turns.
