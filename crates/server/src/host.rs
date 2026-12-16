@@ -338,6 +338,20 @@ impl Drop for PHost<'_> { fn drop(&mut self) { if self.tx.get() { let _ = self.c
 fn arg<'v>(f: &'v Fields, k: &str) -> &'v Value { static N: Value = Value::Null; f.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map_or(&N, |x| x.1) }
 fn one(k: &str, v: Value) -> Value { Value::map([(k.to_string(), v)].into_iter().collect()) }
 
+// Row expressions run while the query owns the connection. Allow pure expression
+// rules and references, without starting another query, process or integration.
+struct Reader<'a>(&'a dyn Host, chrono::NaiveDateTime);
+impl Host for Reader<'_> {
+    fn now(&self) -> chrono::NaiveDateTime { self.1 }
+    fn user(&self) -> String { self.0.user() }
+    fn rule_by_id(&self, id: &str) -> Option<Arc<RuleDef>> { self.0.rule_by_id(id) }
+    fn rule_by_name(&self, n: &str) -> Option<Arc<RuleDef>> { self.0.rule_by_name(n) }
+    fn name_ref(&self, d: &str, n: &str) -> Option<Value> { self.0.name_ref(d, n) }
+    fn stored_ref(&self, id: &str) -> Option<Value> { self.0.stored_ref(id) }
+    fn field_path(&self, id: &str) -> Option<Vec<String>> { self.0.field_path(id) }
+    fn calendar(&self) -> R<Arc<Calendar>> { err("Calendars are unavailable in fields calculated on read") }
+}
+
 impl Host for PHost<'_> {
     fn rule_time(&self, id: &str, elapsed: std::time::Duration) { crate::timings::record(id, elapsed, false); }
     fn calendar(&self) -> R<Arc<Calendar>> {
@@ -450,7 +464,7 @@ impl Host for PHost<'_> {
     fn query(&self, kind: &str, a: &Fields) -> R<QueryResult> {
         self.step(|| {
             if kind == "queryprocessanalytics" { return self.process_report(a) }
-            if kind == "queryentity" { let t = self.entity(arg(a, "entity"))?; let q = arg(a, "query").fields().cloned().unwrap_or_default(); return records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &records::Guards::new()) }
+            if kind == "queryentity" { let t = self.entity(arg(a, "entity"))?; let q = arg(a, "query").fields().cloned().unwrap_or_default(); return records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &records::Guards::new(), self) }
             let t = self.record_table(arg(a, "recordType"))?;
             let mut q = a.clone();
             if kind == "queryrecordbyidentifier" {
@@ -459,7 +473,7 @@ impl Host for PHost<'_> {
                 q.insert("filters".into(), Value::map(f));
             }
             let g = self.guards()?;
-            records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &g)
+            records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &g, &Reader(self, self.now()))
         })
     }
     fn native(&self, rule: &RuleDef, args: &Fields, saving: bool) -> R<Value> {

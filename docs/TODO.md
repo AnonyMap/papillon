@@ -23,7 +23,7 @@ Order within a section is roughly by value.
 
 ## Data
 
-- [ ] Custom record fields that change by themselves: today they are worked out when a record is saved, so one using `today()` keeps the value it had then
+- [ ] Custom fields with indirect clock dependencies and SQL filtering, ordering and aggregation on fields calculated at read time
 - [ ] Record types backed by an expression, a service or another system
 - [ ] Other databases as data sources (MySQL, Oracle, SQL Server)
 - [ ] Filtering on fields nested inside a data type in `a!queryEntity`

@@ -13,7 +13,7 @@ fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
 
 #[derive(Clone, Debug)]
 /// `calc` is a custom record field's expression: its column is worked out from the rest of the record whenever it is written.
-pub struct Col { pub name: String, pub column: String, pub ty: String, pub key: bool, pub uuid: String, pub calc: Option<String> }
+pub struct Col { pub name: String, pub column: String, pub ty: String, pub key: bool, pub uuid: String, pub calc: Option<String>, live: Option<Arc<papillon_expr::Expr>> }
 #[derive(Clone)]
 pub struct Table { pub id: String, pub name: String, pub cols: Vec<Col>, pub rt: Option<Obj> }
 
@@ -58,9 +58,32 @@ pub fn short(t: &str) -> &str { t.rsplit('}').next().unwrap_or(t).trim_end_match
 fn pg(t: &str) -> &'static str {
     match short(t).to_lowercase().as_str() { "integer" | "int" | "long" => "bigint", "decimal" | "double" | "float" => "double precision", "boolean" => "boolean", "date" => "date", "datetime" | "timestamp" => "timestamp", "time" => "time", _ => "text" }
 }
+impl Col {
+    fn stored(&self) -> R<&Self> {
+        if self.live.is_some() {
+            return err(format!("{} is calculated when read. Use a stored field for filters, ordering, grouping and relationships", self.name))
+        }
+        Ok(self)
+    }
+}
+
 impl Table {
+    // After row security and paging, before attaching related rows. No writes on reads.
+    fn refresh(&self, ctx: &papillon_expr::Ctx, rows: &mut [Fields]) -> R<()> {
+        for col in &self.cols {
+            let Some(expr) = &col.live else { continue };
+            for row in rows.iter_mut() {
+                let env = papillon_expr::Env::root();
+                env.set("rv", "record", Value::Typed(Arc::from(self.id.as_str()), Arc::new(row.clone())));
+                let v = ctx.eval(expr, &env).and_then(|v| v.cast(&col.ty))
+                    .map_err(|e| ExprError::new(format!("Cannot calculate {} when reading this record: {e}", col.name)))?;
+                row.insert(col.name.clone(), v);
+            }
+        }
+        Ok(())
+    }
     pub fn record(reg: &Registry, o: &Obj) -> R<Table> {
-        let cols: Vec<Col> = o.data["fields"].as_array().into_iter().flatten().map(|f| { let s = |k: &str| f[k].as_str().unwrap_or("").to_string(); let custom = f["custom"] == true; Col { name: s("name"), column: if custom { format!("cf_{}", s("name").to_lowercase()) } else { s("column").to_lowercase() }, ty: s("type"), key: f["key"] == true && !custom, uuid: s("uuid"), calc: custom.then(|| s("expr")) } }).collect();
+        let cols: Vec<Col> = o.data["fields"].as_array().into_iter().flatten().map(|f| { let s = |k: &str| f[k].as_str().unwrap_or("").to_string(); let custom = f["custom"] == true; Col { name: s("name"), column: if custom { format!("cf_{}", s("name").to_lowercase()) } else { s("column").to_lowercase() }, ty: s("type"), key: f["key"] == true && !custom, uuid: s("uuid"), live: custom.then(|| papillon_expr::parse(&s("expr")).ok()).flatten().filter(|e| papillon_expr::lint::uses_clock(e)), calc: custom.then(|| s("expr")) } }).collect();
         if !cols.is_empty() {
             let src = o.data["source"].as_str().unwrap_or("");
             if src.starts_with("urn:appian:record:source:") { return err(format!("{} gets its records from an expression or a connected system, which isn't supported yet", o.name)) }
@@ -79,7 +102,7 @@ impl Table {
         Table::datatype(&t)
     }
     pub fn datatype(t: &Obj) -> R<Table> {
-        let cols = t.data["fields"].as_array().into_iter().flatten().filter(|f| f["list"] != true).map(|f| { let n = f["name"].as_str().unwrap_or("").to_string(); Col { column: f["column"].as_str().unwrap_or(&n).to_lowercase(), ty: f["type"].as_str().unwrap_or("").into(), key: f["key"] == true, uuid: String::new(), name: n, calc: None } }).collect();
+        let cols = t.data["fields"].as_array().into_iter().flatten().filter(|f| f["list"] != true).map(|f| { let n = f["name"].as_str().unwrap_or("").to_string(); Col { column: f["column"].as_str().unwrap_or(&n).to_lowercase(), ty: f["type"].as_str().unwrap_or("").into(), key: f["key"] == true, uuid: String::new(), name: n, calc: None, live: None } }).collect();
         Ok(Table { id: t.uuid.clone(), name: t.data["table"].as_str().unwrap_or(&t.name).to_lowercase(), cols, rt: None })
     }
     fn events(&self) -> Option<String> {
@@ -147,7 +170,7 @@ impl Table {
     pub fn sql(&self) -> String { format!("appdata.{}", ident(&self.name)) }
     /// True if a record this person can see holds the document.
     pub fn references_document(&self, c: &mut impl GenericClient, id: &str, reg: &Registry, guards: &Guards) -> anyhow::Result<bool> {
-        let cols: Vec<_> = self.cols.iter().filter(|f| short(&f.ty).eq_ignore_ascii_case("document")).map(|f| format!("t0.{}", ident(&f.column))).collect();
+        let cols: Vec<_> = self.cols.iter().filter(|f| f.live.is_none() && short(&f.ty).eq_ignore_ascii_case("document")).map(|f| format!("t0.{}", ident(&f.column))).collect();
         if cols.is_empty() { return Ok(false) }
         let mut q = Q { reg, args: vec![Some(id.to_string())], guards };
         let g = q.guard_on(self, 0).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -286,13 +309,13 @@ impl Q<'_> {
             if t.rt.as_ref().is_some_and(|r| r.uuid != root.uuid) { return err(format!("This field belongs to {}, not the record type being queried", root.name)) }
             let owner = match rels.last() { Some(r) => Table::record(self.reg, &self.reg.get(r["target"].as_str().unwrap_or("")).ok_or_else(|| ExprError::new("A related record type is missing"))?)?, None => t.clone() };
             let fu = fld.as_ref().and_then(|x| x["uuid"].as_str()).unwrap_or("");
-            return Ok((rels, owner.col(fu).map_err(|_| ExprError::new("This field can't be used to filter or sort"))?.clone()));
+            return Ok((rels, owner.col(fu).map_err(|_| ExprError::new("This field can't be used to filter or sort"))?.stored()?.clone()));
         }
-        Ok((vec![], t.col(&f.to_text())?.clone()))
+        Ok((vec![], t.col(&f.to_text())?.stored()?.clone()))
     }
     fn hop(&self, from: &Table, r: &J) -> R<(Table, String, String)> {
         let to = Table::record(self.reg, &self.reg.get(r["target"].as_str().unwrap_or("")).ok_or_else(|| ExprError::new("A related record type is missing"))?)?;
-        let (a, b) = (from.col(r["from"].as_str().unwrap_or(""))?.column.clone(), to.col(r["to"].as_str().unwrap_or(""))?.column.clone());
+        let (a, b) = (from.col(r["from"].as_str().unwrap_or(""))?.stored()?.column.clone(), to.col(r["to"].as_str().unwrap_or(""))?.stored()?.column.clone());
         Ok((to, a, b))
     }
     /// One value per row: a column, or a lookup through to-one relationships.
@@ -362,7 +385,7 @@ fn rows(c: &mut impl GenericClient, t: &Table, tail: &str, args: &[Option<String
     Ok(run(c, &format!("select {} from {} t0 {tail}", cols.join(", "), t.sql()), args)?.iter().map(|r| t.cols.iter().enumerate().map(|(i, x)| (x.name.clone(), read(r.get(i), &x.ty))).collect()).collect())
 }
 
-pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, guards: &Guards) -> R<QueryResult> {
+pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, guards: &Guards, reader: &dyn papillon_expr::Host) -> R<QueryResult> {
     let get = |k: &str| a.get(k).cloned().unwrap_or(Value::Null);
     let mut q = Q { reg, args: vec![], guards };
     let mut wh = vec![];
@@ -372,7 +395,7 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
     if !s.trim().is_empty() {
         q.args.push(Some(format!("%{}%", s.trim().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))));
         let n = q.args.len();
-        let v: Vec<String> = t.cols.iter().filter(|x| matches!(pg(&x.ty), "text" | "bigint")).map(|x| format!("t0.{}::text ilike ${n}::text", ident(&x.column))).collect();
+        let v: Vec<String> = t.cols.iter().filter(|x| x.live.is_none() && matches!(pg(&x.ty), "text" | "bigint")).map(|x| format!("t0.{}::text ilike ${n}::text", ident(&x.column))).collect();
         wh.push(format!("({})", v.join(" or ")));
     }
     let wh = if wh.is_empty() { String::new() } else { format!("where {}", wh.join(" and ")) };
@@ -428,13 +451,15 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
     for f in get("fields").items().iter().flat_map(|f| if f.field("#t").is_some() { f.field("additionalFields").map(|v| v.items()).unwrap_or_default() } else { vec![f.clone()] }) {
         if let Value::Obj(o) = &f { let (_, rels, _) = reg.field(&o.id).ok_or_else(|| ExprError::new("This record field no longer exists"))?; if !rels.is_empty() { want.push(rels) } }
     }
-    related(c, &q, t, &mut rs, &want, 0)?;
+    let ctx = papillon_expr::Ctx::new(reader);
+    t.refresh(&ctx, &mut rs)?;
+    related(c, &q, t, &mut rs, &want, 0, &ctx)?;
     let ids = t.key().map(|k| rs.iter().map(|r| r[&k.name].clone()).collect()).unwrap_or_default();
     let id: Arc<str> = Arc::from(t.id.as_str());
     Ok(QueryResult { rows: rs.into_iter().map(|r| Value::Typed(id.clone(), Arc::new(r))).collect(), total, start, batch, ids, sort: p.field("sort").cloned().unwrap_or(Value::Null) })
 }
 /// Loads related records one relationship at a time and nests them under the relationship's name.
-fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want: &[Vec<J>], depth: usize) -> R<()> {
+fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want: &[Vec<J>], depth: usize, ctx: &papillon_expr::Ctx) -> R<()> {
     if rs.is_empty() || depth > 5 { return Ok(()) }
     let mut done: Vec<String> = vec![];
     for w in want {
@@ -454,7 +479,8 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
         let found = c.query(&format!("select {} from {} t0 where t0.{}::text = any($1){gw} order by 1 limit 10000", cols.join(", "), to.sql(), ident(&b)), &p).map_err(db)?;
         let mut sub: Vec<Fields> = found.iter().map(|r| to.cols.iter().enumerate().map(|(i, x)| (x.name.clone(), read(r.get(i), &x.ty))).collect()).collect();
         let deeper: Vec<Vec<J>> = want.iter().filter(|x| x.len() > depth + 1 && x[depth]["uuid"] == r["uuid"]).cloned().collect();
-        related(c, q, &to, &mut sub, &deeper, depth + 1)?;
+        to.refresh(ctx, &mut sub)?;
+        related(c, q, &to, &mut sub, &deeper, depth + 1, ctx)?;
         let many = r["type"].as_str().unwrap_or("").ends_with("TO_MANY");
         let id: Arc<str> = Arc::from(to.id.as_str());
         for x in rs.iter_mut() {
@@ -557,7 +583,7 @@ pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value
 pub fn distinct(c: &mut impl GenericClient, reg: &Registry, t: &Table, col: &Col, guards: &Guards) -> R<Vec<String>> {
     let mut q = Q { reg, args: vec![], guards };
     let g = q.guard_on(t, 0)?;
-    let x = format!("t0.{}", ident(&col.column));
+    let x = format!("t0.{}", ident(&col.stored()?.column));
     Ok(run(c, &format!("select distinct {x}::text from {} t0 where {x} is not null{g} order by 1 limit 200", t.sql()), &q.args)?.iter().map(|r| r.get(0)).collect())
 }
 /// Rows to work custom fields out for: the one with this key, or every row (at most `limit`).

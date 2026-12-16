@@ -1243,6 +1243,25 @@ def main():
     check("use the table without adding default columns", c == 200 and sql_one("select count(*) from information_schema.columns where table_schema='appdata' and table_name='b6_stock'") == "7", imported)
     eq("the existing row opens by its real key", Screen(adm,kind="record",type=imported["uuid"],id=1).r["title"], "Lamp")
 
+    section("Read-time custom fields")
+    stock = S + "objects/" + imported["uuid"]
+    source = adm("GET", stock)[1]
+    live = [dict(name="asOf", type="Date", custom=True, expr="TODAY()"),
+            dict(name="checked", type="DateTime", custom=True, expr="now()"),
+            dict(name="combined", type="Integer", custom=True, expr="year(today()) + rv!record['recordType!Stock Items.fields.stock_no']")]
+    c, r = adm("PUT", stock, dict(version=source["version"], lists=dict(fields=source["data"]["fields"] + live)))
+    check("add clock expressions", c == 200, r)
+    check("wait for initial calculation", until(lambda: sql_one("select cf_combined is not null from appdata.b6_stock") == "t"))
+    assert sql("update appdata.b6_stock set cf_asof='2001-01-01',cf_checked='2001-01-01',cf_combined=0")
+    yr = time.gmtime().tm_year
+    read_stock = "a!queryRecordByIdentifier(recordType:'recordType!Stock Items',identifier:1)"
+    c, r = adm("POST", S+"test", dict(expression=f"a!localVariables(local!r:{read_stock}, {{year(local!r.asOf), year(local!r.checked), local!r.combined}})"))
+    eq("dates come from this read and use the row", r.get("value"), [yr,yr,yr+1])
+    eq("reading doesn't rewrite snapshots", sql_one("select cf_combined from appdata.b6_stock"), "0")
+    c, r = adm("POST", S+"test", dict(expression="""a!queryRecordType(recordType:'recordType!Stock Items',
+        filters:a!queryFilter(field:'recordType!Stock Items.fields.combined',operator:"=",value:0),pagingInfo:a!pagingInfo(1,1))"""))
+    check("cannot filter on the old value", "calculated when read" in str(r), r)
+
     section("Custom record fields")
     o = adm("GET", S + "objects/" + rt)[1]
     band = {"name": "costBand", "label": "Cost band", "type": "Text", "custom": True, "expr": "if(rv!record['recordType!EQ Request.fields.cost'] >= 1000, \"High\", \"Low\")"}
