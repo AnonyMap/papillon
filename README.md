@@ -92,7 +92,7 @@ papillon user add admin --role admin
 papillon start
 ```
 
-**High availability, with dev, test and production**, two ways:
+**High availability, with dev, test and production**, two ways. Cloud engineers can start with the one-page [quick start](docs/CLOUD.md).
 
 | | What you get | Rehearsed by |
 |---|---|---|
@@ -158,6 +158,7 @@ All state is in PostgreSQL, so any node can answer any request and you can lose 
 | [EVALUATE](docs/EVALUATE.md) | A guided tour, for users, designers and operators |
 | [OPERATIONS](docs/OPERATIONS.md) | Install, configure, cluster, upgrade, back up, monitor, deploy |
 | [SSO](docs/SSO.md) | Single sign-on, provisioning and roles from your identity provider |
+| [CLOUD](docs/CLOUD.md) | Quick start for cloud engineers: pick Kubernetes or VMs, deploy dev, test and prod |
 | [KUBERNETES](docs/KUBERNETES.md) | Helm chart, dev/test/prod environments, database failover, GitOps |
 | [ANSIBLE](docs/ANSIBLE.md) | VM playbooks: HA install, upgrades, failover, backups, air-gapped installs |
 | [ICAM](docs/ICAM.md) | DAF and DoD ICAM: CAC sign-in, automated provisioning, the sign-in notice |
