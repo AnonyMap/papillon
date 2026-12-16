@@ -606,7 +606,7 @@ pub(crate) fn service(ctx: &Ctx, name: &str, named: Fields, env: &Env) -> Result
     }
 }
 /// In a Web API, onSuccess produces the response instead of saving.
-fn returns_value(e: &crate::Expr) -> bool {
+pub(crate) fn returns_value(e: &crate::Expr) -> bool {
     use crate::ExprKind::*;
     if let Call(c, _) = &e.kind { match &c.kind { Name(d, n) => d == "a" && n.eq_ignore_ascii_case("httpResponse"), Ref(id) => crate::eval::sysrule(id) == Some("httpResponse"), _ => false } } else { false }
 }

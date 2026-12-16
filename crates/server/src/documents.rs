@@ -44,7 +44,7 @@ pub fn text(ext: &str, bytes: &[u8], limit: usize) -> Option<String> {
         _ => return None,
     };
     // Previews stay small; the full text for an AI skill may be larger
-    let (max_xml, nodes, max_file): (u64, u32, usize) = if limit > 8192 { (8 << 20, 2_000_000, 16 << 20) } else { (1 << 20, 50_000, 8 << 20) };
+    let (max_xml, nodes, max_file): (u64, u32, usize) = if limit > 8192 { (8 << 20, 500_000, 16 << 20) } else { (1 << 20, 50_000, 8 << 20) };
     if bytes.len() > max_file { return None }
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
     if archive.len() > 2048 { return None }

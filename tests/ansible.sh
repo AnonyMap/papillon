@@ -86,6 +86,13 @@ all:
     ansible_podman_mount_detection: false
     papillon_binary: $work/papillon
     papillon_url: http://localhost:8080
+    papillon_settings:
+      ai.provider: openai
+      ai.url: http://127.0.0.1:9/v1
+      ai.model: "test \"model\" 100%"
+      ai.fallbacks: false
+    papillon_secrets:
+      ai.api-key: not-a-real-key
 YAML
 if [[ ${EL:-} == rocky ]]; then
     # No SELinux or firewall inside containers: tasks/el.yml skips only those
@@ -112,6 +119,10 @@ for key in secret_key db_password replication_password admin_password; do
 done | ansible-vault encrypt --vault-password-file "$work/pass" --output "$work/vault" -
 play=(ansible-playbook -i inventories/test.yml -i "$work/hosts.yml" --vault-password-file "$work/pass" -e "@$work/vault")
 "${play[@]}" site.yml
+# Other settings and secrets reach the service, quoted, with the secret only in its file
+podman exec "$prefix-web1" systemctl show papillon -p Environment --value | grep -q 'PAPILLON_AI_FALLBACKS=false' || { echo "papillon_settings didn't reach the service" >&2; exit 1; }
+podman exec "$prefix-web1" sh -c 'test "$(stat -c %a /etc/papillon/setting-ai.api-key)" = 400 && ! grep -rq not-a-real-key /etc/systemd/system/papillon.service.d' || { echo "papillon_secrets isn't kept apart" >&2; exit 1; }
+podman exec "$prefix-web1" systemctl is-active -q papillon || { echo "a node with AI settings didn't start" >&2; exit 1; }
 "${play[@]}" backup.yml -e backup_id=smoke
 invocation() { podman exec "$prefix-$1" systemctl show papillon -p InvocationID --value; }
 if "${play[@]}" restore.yml -e backup_id=smoke -e papillon_env=prod > "$work/env.log" 2>&1; then exit 1; fi

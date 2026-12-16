@@ -20,6 +20,9 @@ fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
 fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 
 
+/// Names the host answers itself, which an uploaded component must not take. host_system_names_are_listed checks it.
+pub const SYSTEM_NAMES: &[&str] = &["a!documentfolderforrecordtype", "a!doesgroupexist", "a!groupmembers", "a!groupsbyname", "a!groupsforuser", "a!isusermemberofgroup", "a!urlforportal", "a!urlforrecord", "a!urlforsite", "a!urlfortask", "a!userrecordidentifier", "document", "doesgroupexist", "finddocumentsbyname", "findfoldersbyname", "folder", "getactiveusersby", "getdeactivatedusersby", "getdistinctusers", "getdocumentinternalidsfromfolder", "getdocumentsfromfolder", "getgroupbyname", "getgroupmembers", "getgroupnames", "getgroupsformemberuser", "getgroupsforuser", "getmembergroups", "getparentsofgroups", "getsubfoldersfromfolder", "getuserbyemail", "getusersby", "getusersingroup", "group", "isuseractive", "isusermemberofgroup", "isusernameavailablefornewaccount", "isusernametaken", "isusersystemadministrator", "readexcelcellbyname", "readexcelsheet", "readexcelsheetpaging", "supervisor", "topeople", "user", "usersearch", "xpathdocument", "xpathsnippet"];
+
 pub struct PHost<'a> { pub app: &'a App, pub c: Rc<RefCell<Conn>>, pub reg: Arc<Registry>, pub current: Arc<Registry>, pub user: User, pub pid: Cell<i64>, pub portal_screen: RefCell<Option<String>>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, in_source: Cell<bool>, calendar: RefCell<std::collections::HashMap<String, Arc<Calendar>>> }
 impl<'a> PHost<'a> {
     pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self { app, c: Rc::new(RefCell::new(c)), current: reg.clone(), reg, user, pid: Cell::new(0), portal_screen: RefCell::new(None), tx: Cell::new(false), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), in_source: Cell::new(false), calendar: Default::default() }) }
@@ -261,14 +264,19 @@ impl<'a> PHost<'a> {
         if !crate::ai::enabled(cfg) { return fail("AI is turned off", "An administrator can set it up with the ai.* settings".into()) }
         let fields = d["config"]["fields"].as_array().into_iter().flatten().filter(|f| !f["name"].as_str().unwrap_or("").trim().is_empty()).map(|f| Ok((f["name"].as_str().unwrap_or("").trim().to_string(), ev(&f["value"])?))).collect::<R<Vec<_>>>()?;
         // Documents the person (or the process's account) may download, read as the model can take them
-        let wanted = match d["config"]["documents"]["$expr"].as_str() { Some(e) if !e.trim().is_empty() => ctx.run(e, env)?, _ => Value::Null };
-        let mut docs = vec![];
-        for v in wanted.items() {
-            if v.is_null() { continue }
-            let id = v.to_text();
-            if !crate::http::can_download(self, &id).map_err(x)? { return fail("Can't read a document", format!("{} can't open document {id}", self.user.username)) }
+        let given = &d["config"]["documents"];
+        let wanted = match given["$expr"].as_str() { Some(e) if !e.trim().is_empty() => ctx.run(e, env)?, Some(_) => Value::Null, None => Value::from_json(given) };
+        // Each document once, and the limits checked on stored sizes before anything is read
+        let mut ids: Vec<String> = vec![];
+        for v in wanted.items() { let id = v.to_text(); if !v.is_null() && !id.is_empty() && !ids.contains(&id) { ids.push(id) } if ids.len() > 20 { return fail("Too many documents", "An AI skill can send at most 20 documents at once".into()) } }
+        let (mut docs, mut total, allowed) = (vec![], 0i64, (cfg.int("ai.max-document-mb") as i64) << 20);
+        for id in ids {
+            if !crate::http::can_download(self, &id).unwrap_or(false) { return fail("Can't read a document", format!("{} can't open document {id}", self.user.username)) }
+            let size: Option<i64> = self.c.borrow_mut().query_opt("select size::int8 from pp_document where id=$1", &[&id]).map_err(records::db)?.map(|r| r.get(0));
+            total += size.unwrap_or(0);
+            if total > allowed { return fail("The documents are too large", format!("The documents add up to more than ai.max-document-mb allows ({} MiB)", allowed >> 20)) }
             let row = self.c.borrow_mut().query_opt("select name,ext,bytes,object_key,size from pp_document where id=$1 and size <= 16777216", &[&id]).map_err(records::db)?;
-            let Some(row) = row else { return fail("Can't read a document", format!("Document {id} doesn't exist or is over 16 MiB")) };
+            let Some(row) = row else { return fail("Can't read a document", format!("Document {id} is over 16 MiB")) };
             let bytes = crate::documents::read(&cfg, &row, 2).map_err(x)?;
             match crate::ai::Doc::new(&row.get::<_, String>(0), &row.get::<_, String>(1).to_ascii_lowercase(), bytes) { Ok(doc) => docs.push(doc), Err(e) => return fail("Can't read a document", e.to_string()) }
         }
@@ -1131,7 +1139,7 @@ impl ProcHost for PHost<'_> {
     }
     fn set_escalation(&self, token: i64, index: usize, due: chrono::NaiveDateTime) -> R<()> { self.c.borrow_mut().execute("insert into pp_job(kind,payload,run_at) values ('escalation',$1,$2)", &[&json!({ "process": self.pid.get(), "token": token, "index": index }), &due.and_utc()]).map_err(records::db)?; Ok(()) }
     fn escalate(&self, token: i64, reassign: Vec<Value>, email: Vec<Value>, message: String) -> R<()> {
-        let r = self.c.borrow_mut().query_opt("select id,name from pp_task where process=$1 and token=$2 and status in ('assigned','accepted') order by id desc limit 1 for update", &[&self.pid.get(), &token]).map_err(records::db)?;
+        let r = self.c.borrow_mut().query_opt("select id,name,coalesce(deadline <= now(), false) from pp_task where process=$1 and token=$2 and status in ('assigned','accepted') order by id desc limit 1 for update", &[&self.pid.get(), &token]).map_err(records::db)?;
         let Some(r) = r else { return Ok(()) };
         let (id, name): (i64, String) = (r.get(0), r.get(1));
         if !reassign.is_empty() {
@@ -1146,7 +1154,8 @@ impl ProcHost for PHost<'_> {
             drop(c);
             self.assignment_mail(id, &name)?;
         }
-        if !email.is_empty() { self.task_mail(id, &email, &format!("Overdue: {name}"), if message.is_empty() { "This task is waiting for someone to finish it." } else { &message })?; }
+        let subject = if r.get::<_, bool>(2) { "Overdue" } else { "Reminder" };
+        if !email.is_empty() { self.task_mail(id, &email, &format!("{subject}: {name}"), if message.is_empty() { "This task is waiting for someone to finish it." } else { &message })?; }
         Ok(())
     }
     fn set_timer(&self, token: i64, due: chrono::NaiveDateTime) -> R<()> { self.c.borrow_mut().execute("insert into pp_job(kind,payload,run_at) values ('timer',$1,$2)", &[&json!({ "process": self.pid.get(), "token": token }), &due.and_utc()]).map_err(records::db)?; Ok(()) }
@@ -1411,6 +1420,21 @@ fn report_filter(f: &Fields, x: &Value) -> bool {
                 "starts with" => a.starts_with(&b), "ends with" => a.ends_with(&b), "includes" | "search" => a.contains(&b), "not includes" => !a.contains(&b),
                 "between" => { let i = v.items(); i.len() == 2 && matches!(compare(&i[0]), Some(Greater | Equal)) && matches!(compare(&i[1]), Some(Less | Equal)) }
                 _ => false,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod system_names {
+    #[test]
+    fn host_system_names_are_listed() {
+        let src = include_str!("host.rs");
+        let start = src.find("    fn system(&self, name: &str").unwrap();
+        let body = &src[start..start + src[start + 10..].find("\n    fn ").unwrap() + 10];
+        for line in body.lines().filter(|l| l.starts_with("            \"")) {
+            for name in line.split("=>").next().unwrap().split('|').map(|n| n.trim().trim_matches('"')) {
+                assert!(super::SYSTEM_NAMES.contains(&name), "{name} is missing from SYSTEM_NAMES");
             }
         }
     }

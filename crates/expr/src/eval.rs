@@ -487,8 +487,21 @@ impl<'h> Ctx<'h> {
         let inner = env.isolated(&format!("{id}"));
         for (p, t) in &r.params { let _ = t; inner.set("ri", p, Value::Null); }
         let mut native = Fields::new();
+        let (mut success, mut failure) = (None, None);
         for (i, a) in args.iter().enumerate() {
             let pname = match &a.name { Some(n) => crate::parser::split_name(n).1, None => r.params.get(i).map(|p| p.0.clone()).ok_or_else(|| ExprError::new(format!("{} takes {} inputs, but more were given", r.name, r.params.len())))? };
+            // Integration callbacks are saves in the caller's scope. Never evaluate
+            // them as inputs or shadow an actual parameter with the same name.
+            if self.saving.get() && matches!(r.body, Body::Native) && a.name.is_some()
+                && !r.params.iter().any(|p| p.0.eq_ignore_ascii_case(&pname)) {
+                let hook = match pname.to_ascii_lowercase().as_str() {
+                    "onsuccess" => Some(&mut success), "onerror" => Some(&mut failure), _ => None,
+                };
+                if let Some(slot) = hook {
+                    if slot.replace(&a.value).is_some() { return Err(ExprError::at(format!("Duplicate {pname}"), a.value.span)) }
+                    continue
+                }
+            }
             let Some((pname, ty)) = r.params.iter().find(|p| p.0.eq_ignore_ascii_case(&pname)) else { return Err(ExprError::at(format!("{} has no input named {pname}", r.name), a.value.span)) };
             let target = self.target_of(&a.value, env).unwrap_or(None).map(|mut t| {
                 if t.path.is_empty() && t.ty.is_none() { t.ty = ty.strip_prefix("{urn:com:appian:recordtype:datatype}").filter(|id| !id.ends_with("list")).map(Arc::from) }
@@ -502,7 +515,22 @@ impl<'h> Ctx<'h> {
         }
         match &r.body {
             Body::Const(v) => Ok(v.clone()),
-            Body::Native => self.host.native(r, &native, self.saving.get()),
+            Body::Native => {
+                let response = match self.host.native(r, &native, self.saving.get()) {
+                    Err(e) if failure.is_some() => Value::from_json(&json!({"success":false, "result":null,
+                        "error":{"title":"Integration unavailable", "message":e.message, "detail":null}})),
+                    other => other?,
+                };
+                let hook = if matches!(response.field("success"), Some(Value::Bool(false))) { failure } else { success };
+                if let Some(expr) = hook {
+                    let scope = env.child("");
+                    for key in ["result", "error"] { scope.set("fv", key, response.field(key).cloned().unwrap_or(Value::Null)) }
+                    // In a Web API, a!httpResponse in the hook is the answer
+                    if crate::functions::returns_value(expr) { return self.eval(expr, &scope) }
+                    self.exec_saves(expr, &scope, &response)?;
+                }
+                Ok(response)
+            }
             Body::Expr(b) => self.rule_body(&r.uuid, b, &inner).map_err(|x| ExprError { message: if x.message.contains(" [in ") { x.message } else { format!("{} [in {}]", x.message, r.name) }, span: Some((0, 0)) }).map_err(|mut x| { x.span = None; x }),
         }
     }

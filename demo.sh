@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Starts a complete Papillon to try out: PostgreSQL, two nodes, a load balancer, sample applications and people to sign in as.
-#   ./demo.sh            the simple demo: Equipment Requests, Case Management and Common Ground (or update after changing the code)
+#   ./demo.sh            the simple demo: Equipment Requests, Case Management, Common Ground and Northline (or update after changing the code)
 #   ./demo.sh advanced   adds Building Compliance: inspections, findings and certificates for buildings, with its own people
 #   ./demo.sh stop       stop and delete everything it made, including its data
 # It listens on this computer only. PORT=9000 ./demo.sh picks another port.
@@ -13,13 +13,25 @@ clean() { $E rm -f $N-lb $N-a $N-b $N-db >/dev/null 2>&1 || true; }
 if [ "${1:-start}" = stop ]; then clean; $E volume rm $N-db >/dev/null 2>&1 || true; $E network rm $N >/dev/null 2>&1 || true; echo "The demo is gone."; exit; fi
 case "${1:-start}" in start|simple) ADVANCED=;; advanced) ADVANCED=1;; *) echo "Use: ./demo.sh [simple|advanced|stop]"; exit 1;; esac
 
+command -v python3 >/dev/null || { echo "Install Python 3 to set up the demo portals."; exit 1; }
+
+# Only pass AI settings to the two disposable nodes when explicitly requested.
+ai=()
+if [ "${DEMO_AI:-}" = 1 ]; then
+  : "${PAPILLON_AI_PROVIDER:?Set PAPILLON_AI_PROVIDER for DEMO_AI=1}"
+  for key in PROVIDER MODEL URL API_KEY REGION; do
+    var=PAPILLON_AI_$key
+    if [ -n "${!var:-}" ]; then ai+=(-e "$var"); fi
+  done
+fi
+
 echo "Building Papillon (a few minutes the first time)..."
 log=$(mktemp); $E build -f deploy/Containerfile -t "$IMG" . >"$log" 2>&1 || { tail -30 "$log"; exit 1; }; rm -f "$log"
 clean; $E network inspect $N >/dev/null 2>&1 || $E network create $N >/dev/null
 echo "Starting PostgreSQL, two nodes and a load balancer..."
 $E run -d --name $N-db --network $N --network-alias db -v $N-db:/var/lib/postgresql/data -e POSTGRES_USER=papillon -e POSTGRES_PASSWORD=$PW -e POSTGRES_DB=papillon docker.io/library/postgres:17 >/dev/null
 node() { $E run -d --name $N-$1 --network $N --network-alias node-$1 -e PAPILLON_NODE_NAME=node-$1 -e PAPILLON_DB_HOST=db -e PAPILLON_DB_PASSWORD=$PW -e PAPILLON_ADMIN_PASSWORD=$PW \
-  -e PAPILLON_SECRET_KEY=ZGVtby1vbmx5LWRlbW8tb25seS1kZW1vLW9ubHktISE= -e PAPILLON_SERVER_TRUSTED_PROXY=true "$IMG" >/dev/null; }
+  -e PAPILLON_SECRET_KEY=ZGVtby1vbmx5LWRlbW8tb25seS1kZW1vLW9ubHktISE= -e PAPILLON_SERVER_TRUSTED_PROXY=true ${ai[@]+"${ai[@]}"} "$IMG" >/dev/null; }
 node a; node b
 ready() { for _ in $(seq 60); do $E exec "$1" papillon health >/dev/null 2>&1 && return; sleep 1; done; $E logs --tail 20 "$1"; echo "$1 didn't start."; exit 1; }
 ready $N-a; ready $N-b
@@ -50,7 +62,15 @@ if ! $E exec $N-a papillon user list | grep -q '^intake'; then
   person val --email val@example.com --first-name Val --last-name Singh --group "GF Trustees"
   $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/common-ground.sql
   $E exec $N-a papillon user add intake --group "GF Intake" >/dev/null
-  $E run --rm -i --network $N -e PAPILLON_URL=http://node-a:8080 -e PAPILLON_API_KEY="$KEY" docker.io/library/python:3.13-slim python3 - <tools/open_grants.py
+  NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 PAPILLON_URL="http://localhost:$PORT" PAPILLON_API_KEY="$KEY" python3 tools/open_grants.py
+fi
+if ! $E exec $N-a papillon user list | grep -q '^bulletin'; then
+  echo "Deploying Northline..."
+  KEY=$($E exec $N-a papillon key add demo-rail --user admin | grep -oE '\S{30,}' | head -1)
+  $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/northline.zip --name Northline | grep COMPLETED
+  $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/northline.sql
+  $E exec $N-a papillon user add bulletin --group "NL Readers" >/dev/null
+  NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 PAPILLON_URL="http://localhost:$PORT" PAPILLON_API_KEY="$KEY" python3 tools/open_grants.py rail
 fi
 if [ -n "$ADVANCED" ] && ! $E exec $N-a papillon user list | grep -q '^carla'; then
   echo "Deploying Building Compliance..."
@@ -75,6 +95,7 @@ Papillon is running at http://localhost:$PORT
   dee          $PW     Designer, as a designer
   admin        $PW     everything, with the admin console
 
+Northline: http://localhost:$PORT/suite/portal/rail (public transit status)
 Common Ground: http://localhost:$PORT/suite/portal/fund (public application)
   jo, lou      score impact and value respectively
   val          trustee: awards grants and issues letters   http://localhost:$PORT/suite/sites/grants

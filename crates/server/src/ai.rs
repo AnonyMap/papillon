@@ -37,8 +37,8 @@ impl Doc {
             "gif" if bytes.starts_with(b"GIF8") => DocKind::Image("gif", bytes),
             "webp" if bytes.len() > 12 && &bytes[8..12] == b"WEBP" => DocKind::Image("webp", bytes),
             "txt" | "md" | "csv" | "tsv" | "json" | "xml" | "html" | "log" => DocKind::Text(String::from_utf8(bytes).map_err(|_| anyhow!("{name} isn't UTF-8 text"))?),
-            "docx" | "odt" | "pptx" | "odp" => DocKind::Text(crate::documents::text(ext, &bytes, 2 << 20).with_context(|| format!("Papillon can't read the text of {name}"))?),
-            _ => bail!("An AI skill can read PDF, Word, OpenDocument, text and picture files; {name} is a .{ext} file"),
+            "docx" | "odt" => DocKind::Text(crate::documents::text(ext, &bytes, 2 << 20).with_context(|| format!("Papillon can't read the text of {name}"))?),
+            _ => bail!("An AI skill can read PDF, Word, OpenDocument text, plain text and picture files; {name} is a .{ext} file"),
         };
         Ok(Doc { name: name.chars().filter(|c| !c.is_control()).take(200).collect(), kind })
     }
@@ -95,7 +95,8 @@ pub fn status(c: &Config) -> J {
 
 /// Asks the configured service. Errors never contain the key or the prompt. An error's own message is
 /// fit for anyone; its cause, shown with `{:#}`, has the service's details for administrators.
-pub fn ask(c: &Config, a: &Ask) -> Result<Answer> {
+/// The checks a request must pass before it is sent, or counted against anyone's limit.
+pub fn check(c: &Config, a: &Ask) -> Result<()> {
     validate(c)?;
     if !enabled(c) { bail!("AI is turned off. An administrator can set it up with the ai.* settings") }
     let chars = a.system.chars().count() + a.prompt.chars().count() + a.docs.iter().map(|d| if let DocKind::Text(t) = &d.kind { t.chars().count() } else { 0 }).sum::<usize>();
@@ -104,6 +105,12 @@ pub fn ask(c: &Config, a: &Ask) -> Result<Answer> {
     if a.docs.len() > 20 { bail!("An AI skill can send at most 20 documents at once") }
     let doc_bytes: usize = a.docs.iter().map(Doc::size).sum();
     if doc_bytes as u64 > c.int("ai.max-document-mb") << 20 { bail!("The documents add up to {} MiB; ai.max-document-mb allows {}", doc_bytes >> 20, c.int("ai.max-document-mb")) }
+    if a.docs.iter().any(|d| matches!(d.kind, DocKind::Pdf(_))) && c.get("ai.provider") == "openai" { bail!("This AI service takes pictures and text, not PDF files. Anthropic and Bedrock read PDFs") }
+    Ok(())
+}
+
+pub fn ask(c: &Config, a: &Ask) -> Result<Answer> {
+    check(c, a)?;
     let max = (a.max_tokens.max(1) as u64).min(c.int("ai.max-tokens"));
     let (model, base) = (model(c), url(c));
     let agent = crate::tls::http().redirects(0).timeout(Duration::from_secs(c.int("ai.timeout-seconds"))).build();
@@ -289,6 +296,8 @@ impl Drop for Place { fn drop(&mut self) { AI_PLACES.fetch_sub(1, std::sync::ato
 /// answer or its public error.
 pub fn metered(app: &crate::App, who: &str, target: &str, ask: &Ask) -> std::result::Result<Result<Answer>, (&'static str, String)> {
     let cfg = &app.cfg;
+    // Refusals cost nothing: they aren't sent, so they don't count toward the limit
+    if let Err(e) = check(cfg, ask) { return Ok(Err(e)) }
     // A place among this node's AI requests, so slow answers can't hold every thread and connection
     let Some(_place) = Place::take(cfg.int("ai.max-concurrent") as usize) else { return Err(("The AI service is busy", "Too many AI requests are waiting on this server. Try again in a moment".into())) };
     // Reserve the call before sending it, on its own connection: the row survives a form, test run or
@@ -305,7 +314,7 @@ pub fn metered(app: &crate::App, who: &str, target: &str, ask: &Ask) -> std::res
         let id = t.query_one("insert into pp_audit(username,action,target,detail) values ($1,'ai skill',$2,'asking') returning id", &[&who, &target])?.get(0);
         t.commit()?;
         Ok(Some(id))
-    })().map_err(|e| ("The AI service couldn't answer", format!("Papillon couldn't record the request: {e}")))?;
+    })().map_err(|e| { app.log.error(&format!("Couldn't reserve AI request {target} for {who}: {e:#}")); ("The AI service couldn't answer", "Papillon couldn't record the request. Try again in a moment".to_string()) })?;
     let Some(id) = id else { return Err(("Too many AI requests", format!("{who} has made the most AI requests ai.calls-per-user-hour allows in an hour ({limit})"))) };
     app.log.audit(who, "", "ai skill", target);
     let r = self::ask(cfg, ask);

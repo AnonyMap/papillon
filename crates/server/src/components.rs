@@ -82,7 +82,10 @@ pub fn install(c: &mut Conn, bytes: &[u8]) -> Result<Vec<String>> {
         ensure!(
             papillon_expr::eval::component_name(&name).is_none()
                 && papillon_expr::eval::builder(&name).is_none()
-                && !papillon_expr::functions::known(&format!("a!{name}")),
+                && !papillon_expr::functions::known(&format!("a!{name}"))
+                && !papillon_expr::functions::known(&name)
+                && !crate::host::SYSTEM_NAMES.contains(&name.as_str())
+                && !crate::host::SYSTEM_NAMES.contains(&format!("a!{name}").as_str()),
             "Built-in component name"
         );
         let version = item.attribute("version").context("Missing component version")?;

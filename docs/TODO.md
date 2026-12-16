@@ -43,7 +43,6 @@ Order within a section is roughly by value.
 
 ## Processes
 
-- [ ] Distinguish reminders before a deadline from overdue tasks in escalation email subjects. Common Ground sends a reminder after 36 hours, twelve hours before its deadline.
 - [ ] Full visual PDF rendering, markers inside Word text boxes, and verification of the new smart service IDs with an export. Plug-in steps can have a stand-in
 
 ## Interfaces
@@ -56,13 +55,12 @@ Order within a section is roughly by value.
 ## Designer
 
 - [ ] Detect slow expressions beyond queries in loops. Monitor already flags unused rule inputs and local variables
-- [ ] Verify AppMarket argument conventions and smart service IDs against exported applications. Extend component support to version selection, localization, additional packaged assets and more SDK calls.
-- [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian portal export compatibility remains unverified. Compare the Common Ground portal and dashboard in a real environment, including billboard heading sizes, KPI icons, custom chart colors and CSS profile references.
+- [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian portal export compatibility remains unverified. Compare Northline and the Common Ground portal and dashboard in a real environment, including billboard heading sizes, KPI icons, custom chart colors and CSS profile references.
 - [ ] Verify CSS profile references in real Appian exports. Papillon supports named profiles with a subset of CSS properties
 
 ## AI
 
-- [ ] [AI skills](AI.md): PDFs for OpenAI-compatible services, streaming answers, Bedrock with instance roles or workload identity, and Appian's AI skill objects from packages
+- [ ] [AI skills](AI.md#plan): Appian's AI skill objects and the Execute Generative AI Skill smart service from packages, Bedrock with instance roles or workload identity, streaming answers, more Designer help, and asking about records in words
 
 ## Case management
 
@@ -70,4 +68,4 @@ Order within a section is roughly by value.
 
 ## Probably never
 
-Robotic process automation, process mining and AI skills are separate products in their own right. Their objects are kept in packages but don't run.
+Imported Appian robotic process automation, process mining and AI skill objects are kept in packages but don't run. Papillon has its own [AI skills](AI.md).

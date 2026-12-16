@@ -180,7 +180,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if !u.designer() { return deny(403, "Only designers can draft expressions") }
             if !crate::ai::enabled(&app.cfg) { return deny(409, "AI is turned off. An administrator can set it up with the ai.* settings") }
             let want = j["prompt"].as_str().unwrap_or("").trim().to_string();
-            if want.is_empty() || want.len() > 4000 { return deny(400, "Describe what the expression should do, in up to 4,000 characters") }
+            if want.is_empty() || want.chars().count() > 4000 { return deny(400, "Describe what the expression should do, in up to 4,000 characters") }
             let current = j["current"].as_str().unwrap_or("");
             if current.len() > 20000 { return deny(400, "The current expression is too long to send") }
             let kind = if j["kind"] == "interface" { "an interface (a!... components, laid out with a!localVariables where state is needed)" } else { "an expression" };
@@ -194,7 +194,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let prompt = if current.trim().is_empty() { want.clone() } else { format!("The current expression:\n{current}\n\nChange it: {want}") };
             let ask = crate::ai::Ask { system, prompt, fields: vec![], max_tokens: 4096, docs: vec![] };
             match crate::ai::metered(app, &u.username, "Designer draft", &ask) {
-                Err((title, m)) => deny(429, format!("{title}. {m}")),
+                Err((title, m)) => deny(if title == "Too many AI requests" || title == "The AI service is busy" { 429 } else { 503 }, format!("{title}. {m}")),
                 Ok(Err(e)) => deny(502, format!("The AI service couldn't answer: {e}")),
                 Ok(Ok(a)) => {
                     let mut x = a.text.trim();
