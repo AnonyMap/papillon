@@ -75,8 +75,10 @@ pub fn parameters(page: &J, interface: &crate::store::Obj, values: &J) -> Result
     Ok((args.join(", "), fields))
 }
 
+pub const FILE_LIMIT: usize = 5 * 1024 * 1024;
+
 fn visitor_file(name: &str, bytes: &[u8]) -> Result<(String, String)> {
-    if bytes.len() > 5 * 1024 * 1024 { return deny(413, "Choose a file up to 5 MiB") }
+    if bytes.len() > FILE_LIMIT { return deny(413, "Choose a file up to 5 MiB") }
     let (base, ext) = name.rsplit_once('.').context("Choose a PDF, PNG or JPEG")?;
     if base.trim().is_empty() || name.len() > 240 || name.contains(['/', '\\']) || name.chars().any(char::is_control) { bail!("Check the file name") }
     let ext = ext.to_ascii_lowercase();

@@ -34,10 +34,25 @@ async fn entry(State(app): State<&'static App>, ConnectInfo(peer): ConnectInfo<s
     if path == "/health/live" { return build(Resp::json(json!({ "status": "UP" })), false) }
     let ip = if app.cfg.on("server.trusted-proxy") { headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit(',').next()).map(|s| s.trim().to_string()) } else { None }.unwrap_or_else(|| peer.ip().to_string());
     let multi = headers.get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|c| c.starts_with("multipart/form-data"));
+    // Match the same decoded segments as the HTTP router, including repeated slashes.
+    let decoded = unescape(&path, false);
+    let portal_upload = matches!(decoded.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().as_slice(),
+        ["suite", "portal-api", _, "upload"]);
+    let https = app.cfg.get("server.url").starts_with("https");
+    let req = if portal_upload {
+        // Allow small multipart headers in addition to the file. Limit the
+        // stream even when there is no Content-Length.
+        let max = crate::portal::FILE_LIMIT + if multi { 16 * 1024 } else { 0 };
+        if headers.get("content-length").and_then(|v| v.to_str().ok()?.parse::<usize>().ok()).is_some_and(|n| n > max) {
+            return build(Resp::json(json!({"error":"Choose a file up to 5 MiB"})).code(413), https)
+        }
+        req.map(|b| Body::new(http_body_util::Limited::new(b, max)))
+    } else { req };
     let (mut body, mut parts) = (Bytes::new(), vec![]);
     let read: std::result::Result<(), String> = async {
         if multi {
             let mut remaining = (app.cfg.int("upload.max-mb") as usize) << 20;
+            if portal_upload { remaining = remaining.min(crate::portal::FILE_LIMIT) }
             let mut m = Multipart::from_request(req, &()).await.map_err(|e| e.to_string())?;
             while let Some(f) = m.next_field().await.map_err(|e| e.body_text())? {
                 if parts.len() >= 128 { return Err("Multipart length limit: at most 128 fields".into()) }
@@ -49,11 +64,10 @@ async fn entry(State(app): State<&'static App>, ConnectInfo(peer): ConnectInfo<s
         } else { body = Bytes::from_request(req, &()).await.map_err(|e| e.body_text())? }
         Ok(())
     }.await;
-    let https = app.cfg.get("server.url").starts_with("https");
-    if let Err(e) = read { return build(Resp::json(json!({ "error": format!("Couldn't read the request: {e}") })).code(if e.contains("length limit") { 413 } else { 400 }), https) }
+    if let Err(e) = read { return build(Resp::json(json!({ "error": format!("Couldn't read the request: {e}") })).code(if e.contains("length limit") || e.contains("too large") { 413 } else { 400 }), https) }
     let m = method.clone();
     let resp = tokio::task::spawn_blocking(move || {
-        let r = Req { method, path: unescape(uri.path(), false), query: uri.query().unwrap_or("").into(), headers, body, parts, ip };
+        let r = Req { method, path: decoded, query: uri.query().unwrap_or("").into(), headers, body, parts, ip };
         http::answer(app, &r)
     }).await.unwrap_or_else(|e| Resp::json(json!({ "error": e.to_string() })).code(500));
     crate::timings::record(&crate::timings::route(m.as_str(), &path), t.elapsed(), true);

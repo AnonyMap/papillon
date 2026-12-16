@@ -70,6 +70,10 @@ a!eventHistoryList(
 
 The list shows the latest 100 events, newest first, including custom labels and changes to fields mapped by this type. An inaccessible or missing record, or disabled tracking, gives an empty list. A public portal uses the service account's permissions, so anyone visiting the page can see the actors and previous values it can read. Papillon also accepts `a!eventHistoryListField` and `recordIdentifier`. Appian compatibility is unverified.
 
+### Older record filters
+
+In a record type’s user filter definition, `rf!cost` identifies the current type’s cost field for `a!queryFilter`. When evaluating a record, it reads the current row’s cost. Nested rules inherit this read-only field context. Names ignore case. Unknown fields are errors.
+
 ## Deliberate differences
 
 - **Database constraints.** Papillon can carry required fields, foreign keys and conditional field requirements in a `papillon-constraints` XML processing instruction on record types. It adds these after creating the tables. Reimport does not drop or replace existing constraints. Papillon exports retain the instruction, not executable SQL. It is not an Appian feature: arrange equivalent constraints in the target database before using an export outside Papillon.
@@ -235,7 +239,9 @@ a!sendMessage(
 )
 ```
 
-This follows [Appian's active listener behavior](https://docs.appian.com/suite/help/25.1/Java_Messaging_Service.html). Only already waiting events in active processes match. Each listener takes one message. The key is compared as exact text (1–512 bytes) and evaluated when the wait begins. The sender needs model access and can address processes they started. Administrators can address all initiators. Up to 1,000 matching listeners get jobs in the sender's transaction. The body is limited to 64 KiB of stored JSON. The result (`ac!Matched` or `fv!matched`) counts jobs queued. Delivery runs as the recipient process initiator and skips ended or paused processes. These intermediate events use Papillon step IDs. Message start events and arbitrary Appian message filters are outside this subset.
+This follows [Appian's active listener behavior](https://docs.appian.com/suite/help/25.1/Java_Messaging_Service.html). Intermediate events must already be waiting in active processes. Each listener takes one message. The key is compared as exact text (1–512 bytes) and evaluated when the wait begins. The sender needs model access and can address processes they started. Administrators can address all initiators. Up to 1,000 matching listeners get jobs in the sender's transaction. The body is limited to 64 KiB of stored JSON. The result (`ac!Matched` or `fv!matched`) counts jobs queued plus message starts. Delivery runs as the recipient process initiator and skips ended or paused processes. On **Start → Message**, enable **Start when a message arrives**. Each matching start opens a separate process in the sender’s transaction as the sender, bypassing the start form. Manual starts follow only ordinary starts. The optional Boolean filter on Start or Receive message can use `ac!Body`, `ac!Sender` and `ac!Correlation`, for example `and(ac!Correlation="orders", ac!Body.total > 100)`. Receive checks the exact key first and can also use the waiting process variables. Filters run with sender permissions at send time. Map these fields through Outputs. The message settings use Papillon XML extensions.
+
+**Timer or rule event** checks its Boolean conditions on entry and every 30 seconds. Any true condition or the earliest timer releases the wait. Relative timers keep their original deadline across checks.
 
 ### Links from expressions
 

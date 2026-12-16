@@ -13,7 +13,6 @@ Order within a section is roughly by value.
 ## Operations
 
 - [ ] Plug-ins and admin console settings in deployments
-- [ ] Comparing two environments, and deploying straight from one to another
 - [ ] Run on a production Kubernetes cluster with a real ingress (tested on a local kind cluster so far), then a Helm chart or operator
 - [ ] Load testing. Nobody has measured how many people a node can serve
 - [ ] Tracing
@@ -28,14 +27,12 @@ Order within a section is roughly by value.
 
 ## Expressions
 
-- [ ] `rf!`, used by older record filters
 - [ ] Less common functions. `papillon check` names the ones your package needs
 - [ ] More plug-in functions built in, such as the Excel readers many applications use. Until then an administrator can give any plug-in a stand-in (see COMPATIBILITY.md)
 
 ## Processes
 
 - [ ] The remaining smart services: editing users, PDF and Word generation, and more. Plug-in steps can have a stand-in
-- [ ] Message start events, advanced message filters and rule events
 
 ## Interfaces
 

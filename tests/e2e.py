@@ -185,6 +185,15 @@ def main():
     before = len(pr("GET", "/suite/api/studio/objects")[1])
     r = a.cli("deploy", "inspect", TMP / "dev.zip", "--url", prod.url, "--key", pk); check("inspection passes", r.returncode == 0 and "0 unchanged" in r.stdout, r.stdout + r.stderr)
     eq("inspection changes nothing", len(pr("GET", "/suite/api/studio/objects")[1]), before)
+    target = ["--url", prod.url, "--key", pk]
+    live = [app, "--from-url", b.url, "--from-key", dk, *target]
+    r = a.cli("deploy", "compare", "--package", TMP/"dev.zip", *target)
+    check("compare ZIP with empty target", r.returncode == 0 and "SOURCE_ONLY" in r.stdout and app in r.stdout, r.stderr)
+    eq("comparison leaves target alone", len(pr("GET", "/suite/api/studio/objects")[1]), before)
+    r = a.cli("deploy", "promote", *live)
+    check("promote from the live server", r.returncode == 0 and "IMPORTED" in r.stdout, r.stdout+r.stderr)
+    r = a.cli("deploy", "compare", *live)
+    check("live comparison after promotion", r.returncode == 0 and r.stdout and all(x.startswith("UNCHANGED") for x in r.stdout.splitlines()), r.stdout+r.stderr)
     r = a.cli("deploy", "import", TMP / "dev.zip", "--name", "First", "--url", prod.url, "--key", pk); check("import into the second environment", r.returncode == 0 and "FAILED" not in r.stdout, r.stdout + r.stderr)
     r = a.cli("deploy", "import", TMP / "dev.zip", "--name", "Again", "--url", prod.url, "--key", pk); check("importing again skips unchanged objects", r.returncode == 0 and "IMPORTED" not in r.stdout and "SKIPPED" in r.stdout, r.stdout)
     r = prod.cli("deploy", "export", app, "--out", TMP / "prod.zip", "--url", prod.url, "--key", pk); check("export again", r.returncode == 0, r.stderr)
@@ -193,12 +202,20 @@ def main():
 
     section("Deployment API")
     pk_zip = [("p.zip", zip1)]; meta = {"name": "x", "packageFileName": "p.zip"}
+    partial = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(zip1)) as source, zipfile.ZipFile(partial,"w") as out:
+        fields = [k for k in source.namelist() if k.startswith("content/") and k.endswith(".xml")]
+        for k in source.namelist():
+            if k != fields[0]: out.writestr(k, source.read(k) + (b"<!--changed-->" if k == fields[1] else b""))
+    c, diff = pr.form(f"{DEP}/comparisons", meta, [("p.zip", partial.getvalue())])
+    changes = {o["uuid"]:o["status"] for o in diff["objects"]}
+    eq("comparison separates target-only and changed objects", [changes[Path(k).stem] for k in fields[:2]], ["TARGET_ONLY","CHANGED"])
     eq("no key", Client(prod).form(f"{DEP}/deployments", meta, pk_zip)[0], 401)
     eq("Bearer keys work", Client(prod)("GET", f"{DEP}/deployments/nope", authorization=f"Bearer {pk}")[0], 404)
     eq("no package", pr.form(f"{DEP}/deployments", {"name": "x"})[0], 400)
     eq("no name", pr.form(f"{DEP}/deployments", {"packageFileName": "p.zip"}, pk_zip)[0], 400)
-    def migrate(files, kind="deployments", extra=()):
-        zipfile_data = io.BytesIO(zip1)
+    def migrate(files, kind="deployments", extra=(), package=zip1):
+        zipfile_data = io.BytesIO(package)
         with zipfile.ZipFile(zipfile_data, "a") as z:
             for n, data in files: z.writestr("databaseScripts/"+n, data)
         body = {**meta, "databaseScripts":[{"fileName":n,"orderId":str(i)} for i,n,_ in extra]}
@@ -216,6 +233,33 @@ def main():
     extra = [(10,"a.sql",b"insert into appdata.migrations values(4)"),(2,"b.sql",b"insert into appdata.migrations values(3)")]
     eq("skip old files and order attachments numerically", report(migrate(scripts,extra=extra)),
         [("01-init.sql","SKIPPED"),("02-seed.sql","SKIPPED"),("b.sql","APPLIED"),("a.sql","APPLIED")])
+    # Recreate the earlier filename-only ledger with real deployment artifacts.
+    legacy = """alter table pp_database_script drop constraint pp_database_script_pkey;
+        alter table pp_database_script drop column scope;
+        alter table pp_database_script add primary key(name)"""
+    assert psql(legacy, "prod").returncode == 0
+    result = prod.cli("migrate")
+    check("upgrade filename-only SQL history", result.returncode == 0, result.stderr)
+    eq("upgrade preserves previous executions", report(migrate(scripts)), [("01-init.sql","SKIPPED"),("02-seed.sql","SKIPPED")])
+    other_id = "04fd11ce-a663-4040-8c06-5524270ebeaa"
+    second = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(zip1)) as source, zipfile.ZipFile(second,"w") as dest:
+        path = f"application/{app}.xml"
+        dest.writestr(path.replace(app,other_id),source.read(path).replace(app.encode(),other_id.encode()))
+    other_sql = [("01-init.sql","create table appdata.other_migrations(i int)")]
+    eq("other application has a pending script with the same name", report(migrate(other_sql,"inspections",package=second.getvalue())), [("01-init.sql","PENDING")])
+    eq("second application applies its own script", report(migrate(other_sql,package=second.getvalue())), [("01-init.sql","APPLIED")])
+    eq("second application also skips a repeat", report(migrate(other_sql,package=second.getvalue())), [("01-init.sql","SKIPPED")])
+    eq("attachment history also survives upgrade", report(migrate([],extra=extra)), [("b.sql","SKIPPED"),("a.sql","SKIPPED")])
+    def named_package(name):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z: z.writestr("META-INF/papillon-package-id", name)
+        return buf.getvalue()
+    for name, expected in (("billing","APPLIED"),("orders","APPLIED"),("billing","SKIPPED")):
+        eq("SQL-only package "+name, report(migrate([("01-init.sql","select 1")],package=named_package(name))), [("01-init.sql",expected)])
+    assert psql("insert into pp_database_script(scope,name,sha256,deployment,by) values ('','unknown.sql','legacy','lost','admin')","prod").returncode == 0
+    eq("missing legacy artifact blocks replay", migrate([("unknown.sql","create table appdata.unsafe(i int)")])["status"],"FAILED")
+    check("ambiguous migration never ran", psql("select * from appdata.unsafe","prod").returncode != 0)
     eq("changed script refused", migrate([("01-init.sql","select 42")])["status"],"FAILED")
     eq("each insert ran once", psql("select string_agg(i::text,',' order by ctid) from appdata.migrations","prod").stdout.splitlines()[2].strip(),"1,2,3,4")
 
@@ -241,6 +285,8 @@ def main():
         if n == "ana": eq("a one-time password only allows changing it", x("GET", "/suite/api/home")[0], 403)
         x("POST", "/suite/api/password", {"old": r["password"], "new": passwords[n]}); P[n] = Client(a, n, passwords[n])
     ana, ben, dee, zed = (P[n] for n in ("ana", "ben", "dee", "zed"))
+    eq("designers cannot compare", dee.form(f"{DEP}/comparisons", meta, pk_zip)[0], 403)
+    eq("designers cannot promote", dee.form(f"{DEP}/deployments", meta, pk_zip)[0], 403)
     before_sessions = sql_one("select count(*) from pp_session where username='ana'")
     eq("reject a password containing the username", ana("POST", "/suite/api/password", {"old":passwords["ana"], "new":"the-ANA-account"})[0], 400)
     eq("rejection leaves sessions alone", sql_one("select count(*) from pp_session where username='ana'"), before_sessions)
@@ -928,6 +974,35 @@ def main():
     eq("Web API queues reply", adm.raw("POST","/suite/webapi/msg-reply",b"from API")[:2], (200,b"1"))
     check("reply resumes the process", until(lambda: other()["variables"]["answer"] == "from API"))
     eq("completed listeners do not receive again", adm.raw("POST","/suite/webapi/msg-reply",b"again")[:2], (200,b"0"))
+    incoming = model("MSG Incoming", [("answer","Text")], [
+        step(0,"core.0","Start",[1],messageStart=True,messageFilter='and(ac!Correlation="B", ac!Body="take")',
+             outputs=[{"target":"answer","expr":"ac!Body"}]), step(1,"core.1","End",[])])
+    check("manual start cannot bypass filter", adm("POST", f"{S}objects/{incoming}/start", {"inputs":{}})[0] >= 400)
+    def reply(model_id, name):
+        c, x = adm("POST", S+"objects", {"kind":"webApi", "app":app, "name":"MSG_"+name, "url":"msg-"+name, "method":"POST", "expression":expression.replace(receiver, model_id)})
+        assert c == 200, x
+        return lambda body: adm.raw("POST","/suite/webapi/msg-"+name,body)[:2]
+    send = reply(incoming, "incoming")
+    eq("message start rejects a different body", send(b"skip"), (200,b"0"))
+    eq("matching start", send(b"take"), (200,b"1"))
+    eq("only matching message starts a process and maps body", sql_one(f"select status,pvs->>'answer' from pp_process where model='{incoming}'"), "completed|take")
+    filtered = model("MSG Filtered", [("answer","Text")], [
+        step(0,"core.0","Start",[1]),step(1,"papillon.receive-message","Wait",[2],
+             params=[P_("Correlation",'"B"')],messageFilter='ac!Body=pv!answer'),step(2,"core.1","End",[])])
+    started(filtered, {"answer":{"expr":'"yes"'}})
+    send = reply(filtered, "filtered")
+    eq("rejected message leaves subscription open", send(b"no"), (200,b"0"))
+    eq("listener checks variables and body", send(b"yes"), (200,b"1"))
+    rule = model("MSG Rule", [], [step(0,"core.0","Start",[1]), step(1,"core.7","Wait",[2],
+        conditions=["false"], timers=[{"amounts":[["minutes","0.03"]],"to":None,"absolute":""}]), step(2,"core.1","End",[])])
+    eq("false rule waits", started(rule,{})["status"], "active")
+    check("timer can win against a rule", until(lambda: sql_one(f"select status from pp_process where model='{rule}'") == "completed"))
+    poll = model("MSG Poll", [("approved","Boolean")], [step(0,"core.0","Start",[1]),
+        step(1,"core.7","Rule",[2],conditions=["pv!approved"]),step(2,"core.1","End",[])])
+    eq("rule event waits for a true condition", started(poll,{})["status"], "active")
+    assert sql(f"""update pp_process set pvs='{{"approved":true}}' where model='{poll}';
+        update pp_job set run_at=now() where kind='timer' and payload->>'process'=(select id::text from pp_process where model='{poll}')""")
+    check("rule event rechecks on a later poll", until(lambda: sql_one(f"select status from pp_process where model='{poll}'") == "completed"))
     section("Upgrade running processes")
     flow = model("REV Waiting", [("result", "Text")], [step(0, "core.0", "Start", [1]),
         step(1, "internal.17", "Review revision", [2], assignees=[{"kind": "user", "value": "ben"}]), step(2, "core.1", "End", [])])
@@ -1306,6 +1381,19 @@ def main():
     eq("an unknown page is refused", anon("POST", PA + "/screen", {"page": "admin"})[0], 400)
     def visitor_upload(data):
         return anon("POST", PA+"/upload", b'--up\r\nContent-Disposition: form-data; name="file"; filename="cv.pdf"\r\n\r\n'+data+b'\r\n--up--\r\n', content_type="multipart/form-data; boundary=up", x_portal_screen=r["screen"])
+    import http.client
+    conn = http.client.HTTPConnection("127.0.0.1", a.port, timeout=5)
+    conn.putrequest("POST", PA+"/%75pload")
+    conn.putheader("Content-Length", str(5*1024*1024+1))
+    conn.endheaders()
+    eq("portal rejects oversized request before reading the body", conn.getresponse().status, 413)
+    conn.close()
+    conn = http.client.HTTPConnection("127.0.0.1", a.port, timeout=5)
+    conn.request("POST", PA+"/upload", iter([b"x"*65536]*81), encode_chunked=True)
+    eq("portal also caps chunked requests", conn.getresponse().status, 413)
+    conn.close()
+    eq("reject a portal file one byte over", visitor_upload(b"%PDF-"+b"x"*(5*1024*1024-4))[0], 413)
+    eq("accept exactly 5 MiB plus multipart headers", visitor_upload(b"%PDF-"+b"x"*(5*1024*1024-5))[0], 200)
     eq("reject a mismatched file", visitor_upload(b"hello")[0], 400)
     c, files = visitor_upload(b"%PDF-1.7")
     assert c == 200, files
@@ -1363,7 +1451,7 @@ def main():
     section("User filters on record lists")
     rt = next(o for o in adm("GET", S + "objects")[1] if o["name"] == "EQ Request")["uuid"]; o = adm("GET", S + "objects/" + rt)[1]
     status = next(f["uuid"] for f in o["data"]["fields"] if f["name"] == "status")
-    big = """a!recordFilterList(name: "Size", options: {a!recordFilterListOption(id: 1, name: "Big", filter: a!queryFilter(field: 'recordType!EQ Request.fields.cost', operator: ">=", value: 1000)), a!recordFilterListOption(id: 2, name: "Small", filter: a!queryFilter(field: 'recordType!EQ Request.fields.cost', operator: "<", value: 1000))})"""
+    big = """a!recordFilterList(name: "Size", options: {a!recordFilterListOption(id: 1, name: "Big", filter: a!queryFilter(field: 'recordType!EQ Request.fields.cost', operator: ">=", value: 1000)), a!recordFilterListOption(id: 2, name: "Small", filter: a!queryFilter(field: rf!cost, operator: "<", value: 1000))})"""
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"filters": [{"name": "Status", "field": status, "label": "Status"}, {"name": "Size", "expr": big}]}}); check("a designer adds two user filters", c == 200, r)
     o = adm("GET", S + "objects/" + rt)[1]; eq("they are saved", [f["name"] for f in o["data"]["filters"]], ["Status", "Size"])
     check("expressions in them are shown with names", "EQ Request.fields.cost" in o["data"]["filters"][1]["expr"], o["data"]["filters"][1]["expr"])
@@ -1386,6 +1474,7 @@ def main():
     data = exported()
     check("CSV preserves the chosen status", len(data) == n and all(x["Status"] == want for x in data), data[:1])
     eq("an expression filter narrows by its own query", pick({g_["filterChoices"][1]["id"]: ["1"]})["totalCount"], big_n)
+    eq("legacy rf! filter selects the small requests", pick({g_["filterChoices"][1]["id"]: ["2"]})["totalCount"], int(sql_one("select count(*) from appdata.eq_request where cost < 1000")))
     eq("choosing both of its options shows either", pick({g_["filterChoices"][1]["id"]: ["1", "2"]})["totalCount"], int(sql_one("select count(*) from appdata.eq_request where cost is not null")))
     eq("clearing them shows everything again", pick({f["id"]: [] for f in g_["filterChoices"]})["totalCount"], every)
     assert sql("insert into appdata.eq_request(title) select 'CSV test '||n from generate_series(1,31) n")

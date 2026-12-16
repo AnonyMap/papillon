@@ -76,7 +76,15 @@ export async function portal() {
       });
     }
     const o = await call('POST', '/screen' + query(me, new URLSearchParams(location.search)), { page: me.url, captcha });
-    const upload = info.uploads && (files => call('POST', '/upload', files, o.screen));
+    const upload = info.uploads && (async files => {
+      const uploaded = [];
+      for (const file of files.getAll('file')) {
+        const part = new FormData();
+        part.append('file', file);
+        uploaded.push(...await call('POST', '/upload', part, o.screen));
+      }
+      return uploaded;
+    });
     session.portalZone = o.zone;
     live?.stop();
     live = runScreen(box, o, { event: b => call('POST', '/event', b), go: { portalPage, upload }, done: () => toast('Done') });

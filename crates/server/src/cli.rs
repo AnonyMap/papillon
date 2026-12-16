@@ -25,6 +25,8 @@ enum Cmd {
     Migrate,
     /// Move current and archived document bytes to S3, or back to PostgreSQL
     MigrateDocuments { #[arg(long)] to_database: bool },
+    /// Maintain the document store
+    Documents { #[command(subcommand)] cmd: DocumentsCmd },
     /// Run in the foreground
     Serve,
     /// Run in the background
@@ -59,6 +61,11 @@ enum UserCmd { List, /// Add someone. Prints a one-time password unless --passwo
     /// Set a new password, clear lockouts and sign them out everywhere
     Reset { name: String, #[arg(long)] password_stdin: bool } }
 #[derive(Subcommand)]
+enum DocumentsCmd {
+    /// Delete unreferenced Papillon objects from this environment's dedicated S3 bucket
+    Sweep { #[arg(long)] dry_run: bool },
+}
+#[derive(Subcommand)]
 enum KeyCmd { List, /// Create a key that acts as a user. The key is shown once
     Add { name: String, #[arg(long)] user: String, /// Expire after this many days (default: never)
         #[arg(long)] days: Option<i32> }, Revoke { id: String } }
@@ -66,8 +73,21 @@ enum KeyCmd { List, /// Create a key that acts as a user. The key is shown once
 struct Target { /// Address of the environment
     #[arg(long, env = "PAPILLON_URL", default_value = "http://localhost:8080")] url: String, /// API key
     #[arg(long, env = "PAPILLON_API_KEY", hide_env_values = true)] key: String }
+#[derive(clap::Args)]
+struct Source {
+    #[arg(long, env = "PAPILLON_FROM_URL")] from_url: String,
+    #[arg(long, env = "PAPILLON_FROM_KEY", hide_env_values = true)] from_key: String,
+    /// Application or object UUIDs to export
+    #[arg(required = true)] uuids: Vec<String>,
+}
 #[derive(Subcommand)]
 enum DeployCmd {
+    /// Compare a ZIP or live source with the target
+    Compare { #[arg(long)] package: Option<PathBuf>, #[arg(long, env = "PAPILLON_FROM_URL")] from_url: Option<String>,
+        #[arg(long, env = "PAPILLON_FROM_KEY", hide_env_values = true)] from_key: Option<String>,
+        #[arg(conflicts_with = "package", required_unless_present = "package")] uuids: Vec<String>, #[command(flatten)] to: Target },
+    /// Export directly to another environment after a target inspection
+    Promote { #[command(flatten)] from: Source, #[arg(long)] customization: Option<PathBuf>, #[arg(long)] name: Option<String>, #[command(flatten)] to: Target },
     /// Check a package against the environment without changing it
     Inspect { package: PathBuf, #[arg(long)] customization: Option<PathBuf>, #[command(flatten)] to: Target },
     Import { package: PathBuf, #[arg(long)] customization: Option<PathBuf>, #[arg(long)] name: Option<String>, #[command(flatten)] to: Target },
@@ -81,6 +101,7 @@ pub fn run() -> Result<()> {
         Cmd::Settings => settings(),
         Cmd::Doctor => doctor(),
         Cmd::Migrate => { let c = Config::load()?; let p = db::pool(&c)?; db::migrate(&p)?; crate::store::seed(&p)?; println!("The database is up to date (schema {})", db::SCHEMA_VERSION); Ok(()) }
+        Cmd::Documents { cmd: DocumentsCmd::Sweep { dry_run } } => crate::s3::sweep(&Config::load()?, dry_run),
         Cmd::MigrateDocuments { to_database } => crate::s3::migrate(&Config::load()?, to_database),
         Cmd::Serve => crate::serve(),
         Cmd::Start => start(),
@@ -99,7 +120,7 @@ pub fn run() -> Result<()> {
 }
 fn local(c: &Config) -> String { let h = c.get("server.host"); format!("http://{}:{}", if h == "0.0.0.0" { "127.0.0.1" } else { h }, c.get("server.port")) }
 fn get(url: &str, key: Option<&str>) -> Result<(u16, String)> {
-    let mut r = ureq::get(url).timeout(std::time::Duration::from_secs(10));
+    let mut r = ureq::AgentBuilder::new().redirects(0).build().get(url).timeout(std::time::Duration::from_secs(10));
     if let Some(k) = key { r = r.set("appian-api-key", k) }
     match r.call() { Ok(r) | Err(ureq::Error::Status(_, r)) => Ok((r.status(), r.into_string()?)), Err(e) => bail!("Can't reach {url}: {e}") }
 }
@@ -319,7 +340,7 @@ fn restore(file: &Path, yes: bool) -> Result<()> {
 }
 
 fn check(p: &Path, as_json: bool) -> Result<()> {
-    let k = papillon_package::read(&std::fs::read(p).with_context(|| format!("can't read {}", p.display()))?)?;
+    let k = papillon_package::read(&std::fs::read(p).with_context(|| format!("cannot read {}", p.display()))?)?;
     let mut kinds = std::collections::BTreeMap::new();
     for o in &k.objects { *kinds.entry(o.kind.clone()).or_insert(0) += 1 }
     let gaps = deploy::gaps(&k.objects);
@@ -334,55 +355,89 @@ fn check(p: &Path, as_json: bool) -> Result<()> {
     Ok(())
 }
 
-fn send(to: &Target, path: &str, action: &str, j: J, files: Vec<(&str, Vec<u8>)>) -> Result<J> {
+fn send(to: &Target, path: &str, action: &str, j: J, files: &[(&str, Vec<u8>)]) -> Result<J> {
     let b = format!("papillon{}", uuid::Uuid::new_v4().simple());
     let mut body = format!("--{b}\r\nContent-Disposition: form-data; name=\"json\"\r\nContent-Type: application/json\r\n\r\n{j}\r\n").into_bytes();
-    for (i, (n, d)) in files.into_iter().enumerate() { body.extend(format!("--{b}\r\nContent-Disposition: form-data; name=\"file{i}\"; filename=\"{n}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes()); body.extend(d); body.extend(b"\r\n") }
+    for (i, (n, d)) in files.iter().enumerate() { body.extend(format!("--{b}\r\nContent-Disposition: form-data; name=\"file{i}\"; filename=\"{n}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes()); body.extend_from_slice(d); body.extend(b"\r\n") }
     body.extend(format!("--{b}--\r\n").as_bytes());
-    let r = ureq::post(&format!("{}/suite/deployment-management/v2/{path}", to.url.trim_end_matches('/'))).set("appian-api-key", &to.key).set("Action-Type", action).set("Content-Type", &format!("multipart/form-data; boundary={b}")).send_bytes(&body);
+    let r = ureq::AgentBuilder::new().redirects(0).build().post(&format!("{}/suite/deployment-management/v2/{path}", to.url.trim_end_matches('/'))).set("appian-api-key", &to.key).set("Action-Type", action).set("Content-Type", &format!("multipart/form-data; boundary={b}")).send_bytes(&body);
     match r { Ok(r) => Ok(serde_json::from_str(&r.into_string()?)?), Err(ureq::Error::Status(c, r)) => { let t = r.into_string().unwrap_or_default(); bail!("{} refused ({c}): {}", to.url, serde_json::from_str::<J>(&t).ok().and_then(|j| j["error"].as_str().map(Into::into)).unwrap_or(t)) } Err(e) => bail!("Can't reach {}: {e}", to.url) }
 }
 fn wait(to: &Target, what: &str, id: &str) -> Result<J> {
     let u = format!("{}/suite/deployment-management/v2/{what}/{id}", to.url.trim_end_matches('/'));
     loop { let (c, t) = get(&u, Some(&to.key))?; if c != 200 { bail!("{t}") } let j: J = serde_json::from_str(&t)?; if j["status"] != "IN_PROGRESS" { return Ok(j) } std::thread::sleep(std::time::Duration::from_secs(1)) }
 }
+impl Source {
+    fn download(self) -> Result<Vec<u8>> {
+        download(&Target { url: self.from_url, key: self.from_key }, self.uuids, "Transfer".into())
+    }
+}
+fn download(to: &Target, uuids: Vec<String>, name: String) -> Result<Vec<u8>> {
+    let r = send(to, "deployments", "export", json!({ "exportType": "package", "uuids": uuids, "name": name }), &[])?;
+    let id = r["uuid"].as_str().unwrap_or("").to_string();
+    let r = wait(to, "deployments", &id)?;
+    let u = format!("{}/suite/deployment-management/v2/deployments/{id}", to.url.trim_end_matches('/'));
+    if r["status"] != "COMPLETED" { bail!("{}", get(&format!("{u}/log"), Some(&to.key))?.1) }
+    let mut b = vec![];
+    ureq::AgentBuilder::new().redirects(0).build().get(&format!("{u}/package-zip")).set("appian-api-key", &to.key).call()?.into_reader().read_to_end(&mut b)?;
+    Ok(b)
+}
+fn inspect(to: &Target, j: J, f: &[(&str, Vec<u8>)]) -> Result<()> {
+    let r = send(to, "inspections", "import", j, f)?;
+    let r = wait(to, "inspections", r["uuid"].as_str().unwrap_or(""))?;
+    let s = &r["summary"];
+    println!("{}: {} objects, {} unchanged", r["status"].as_str().unwrap_or(""), s["objectsExpected"]["total"], s["objectsExpected"]["skipped"]);
+    for row in s["databaseScripts"].as_array().into_iter().flatten() { println!("  SQL    {} {}", row["status"], row["fileName"]) }
+    for (k, m) in [("errors", "errorMessage"), ("warnings", "warningMessage")] { for e in s["problems"][k].as_array().into_iter().flatten() { println!("  {:<8} {}: {}", &k[..k.len() - 1], e["objectName"].as_str().unwrap_or(""), e[m].as_str().unwrap_or("")) } }
+    if r["status"] != "COMPLETED" || s["problems"]["totalErrors"].as_i64().unwrap_or(1) > 0 { bail!("The package has errors") }
+    Ok(())
+}
+fn import(to: &Target, j: J, f: Vec<(&str, Vec<u8>)>) -> Result<()> {
+    let r = send(to, "deployments", "import", j, &f)?;
+    let id = r["uuid"].as_str().unwrap_or("").to_string();
+    let r = wait(to, "deployments", &id)?;
+    println!("{}", get(&format!("{}/suite/deployment-management/v2/deployments/{id}/log", to.url.trim_end_matches('/')), Some(&to.key))?.1);
+    println!("{}", r["status"].as_str().unwrap_or(""));
+    if r["status"] != "COMPLETED" { bail!("The deployment didn't fully succeed") }
+    Ok(())
+}
 fn deploy_cmd(cmd: DeployCmd) -> Result<()> {
     let base = |p: &Path| p.file_name().and_then(|n| n.to_str()).unwrap_or("package.zip").replace('"', "");
-    let body = |p: &Path, c: &Option<PathBuf>, name: Option<String>| -> Result<(J, Vec<(&'static str, Vec<u8>)>)> {
+    let body = |zip: Vec<u8>, c: &Option<PathBuf>, name: Option<String>| -> Result<(J, Vec<(&'static str, Vec<u8>)>)> {
         let mut j = json!({ "packageFileName": "package.zip" });
-        let mut f = vec![("package.zip", std::fs::read(p).with_context(|| format!("can't read {}", p.display()))?)];
+        let mut f = vec![("package.zip", zip)];
         if let Some(c) = c { j["customizationFileName"] = json!("customization.properties"); f.push(("customization.properties", std::fs::read(c).with_context(|| format!("can't read {}", c.display()))?)) }
         if let Some(n) = name { j["name"] = json!(n) }
         Ok((j, f))
     };
     match cmd {
         DeployCmd::Inspect { package, customization, to } => {
-            let (j, f) = body(&package, &customization, None)?;
-            let r = send(&to, "inspections", "import", j, f)?;
-            let r = wait(&to, "inspections", r["uuid"].as_str().unwrap_or(""))?;
-            let s = &r["summary"];
-            println!("{}: {} objects, {} unchanged", r["status"].as_str().unwrap_or(""), s["objectsExpected"]["total"], s["objectsExpected"]["skipped"]);
-            for row in s["databaseScripts"].as_array().into_iter().flatten() { println!("  SQL    {} {}", row["status"], row["fileName"]) }
-            for (k, m) in [("errors", "errorMessage"), ("warnings", "warningMessage")] { for e in s["problems"][k].as_array().into_iter().flatten() { println!("  {:<8} {}: {}", &k[..k.len() - 1], e["objectName"].as_str().unwrap_or(""), e[m].as_str().unwrap_or("")) } }
-            if s["problems"]["totalErrors"].as_i64().unwrap_or(1) > 0 { bail!("The package has errors") }
+            let (j, f) = body(std::fs::read(&package)?, &customization, None)?;
+            inspect(&to, j, &f)?;
         }
         DeployCmd::Import { package, customization, name, to } => {
-            let (j, f) = body(&package, &customization, Some(name.unwrap_or_else(|| base(&package))))?;
-            let r = send(&to, "deployments", "import", j, f)?;
-            let id = r["uuid"].as_str().unwrap_or("").to_string();
-            let r = wait(&to, "deployments", &id)?;
-            println!("{}", get(&format!("{}/suite/deployment-management/v2/deployments/{id}/log", to.url.trim_end_matches('/')), Some(&to.key))?.1);
-            println!("{}", r["status"].as_str().unwrap_or(""));
-            if r["status"] != "COMPLETED" { bail!("The deployment didn't fully succeed") }
+            let (j, f) = body(std::fs::read(&package)?, &customization, Some(name.unwrap_or_else(|| base(&package))))?;
+            import(&to, j, f)?;
+        }
+        DeployCmd::Compare { package, from_url, from_key, uuids, to } => {
+            let zip = match package {
+                Some(path) => std::fs::read(path)?,
+                None => Source { from_url: from_url.context("Set --from-url")?, from_key: from_key.context("Set --from-key")?, uuids }.download()?,
+            };
+            let report = send(&to, "comparisons", "import", json!({"packageFileName":"package.zip"}), &[("package.zip", zip)])?;
+            for row in report["objects"].as_array().context("Missing comparison results")? {
+                println!("{:<12} {} {} {}", row["status"].as_str().unwrap_or("?"), row["uuid"], row["kind"], row["name"]);
+            }
+            for problem in report["problems"].as_array().into_iter().flatten() { eprintln!("{}", problem["message"]) }
+        }
+        DeployCmd::Promote { from, customization, name, to } => {
+            let zip = from.download()?;
+            let (j, f) = body(zip, &customization, name.or_else(|| Some("Promotion".into())))?;
+            inspect(&to, j.clone(), &f)?;
+            import(&to, j, f)?;
         }
         DeployCmd::Export { uuids, out, to } => {
-            let r = send(&to, "deployments", "export", json!({ "exportType": "package", "uuids": uuids, "name": base(&out) }), vec![])?;
-            let id = r["uuid"].as_str().unwrap_or("").to_string();
-            let r = wait(&to, "deployments", &id)?;
-            let u = format!("{}/suite/deployment-management/v2/deployments/{id}", to.url.trim_end_matches('/'));
-            if r["status"] != "COMPLETED" { bail!("{}", get(&format!("{u}/log"), Some(&to.key))?.1) }
-            let mut b = vec![];
-            ureq::get(&format!("{u}/package-zip")).set("appian-api-key", &to.key).call()?.into_reader().read_to_end(&mut b)?;
+            let b = download(&to, uuids, base(&out))?;
             std::fs::write(&out, b)?;
             println!("Saved {}. It follows the package format but hasn't been tried against a live Appian environment, so inspect it there first.", out.display());
         }

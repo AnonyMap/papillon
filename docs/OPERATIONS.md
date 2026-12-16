@@ -116,7 +116,7 @@ A published portal is open to anyone who has its address, at `/suite/portal/<add
 - Public logo requests have a separate allowance of `branding.logo-requests-per-minute` per address per node (120 by default). GET and HEAD share it across all hashes, including misses. A 429 response asks clients to retry after 60 seconds.
 - Each address may make `portal.requests-per-minute` requests a minute on each node (120 by default). Behind a proxy, set `server.trusted-proxy=true` so Papillon sees visitors' addresses, not the proxy's.
 - Visitors cannot pick users or follow links into Papillon.
-- In Visitor forms an administrator can enable uploads. Use a file upload field and pass its Document value to a process. A screen accepts five files total, each up to 5 MiB, subject to the environment upload limit. Papillon checks the extension and header for PDF, JPEG or PNG. Treat the contents as untrusted. Only processes started on that screen and their subprocesses can read the bytes, for example in a multipart integration. Cleanup removes the document rows once the screen and those processes are gone.
+- In Visitor forms an administrator can enable uploads. Use a file upload field and pass its Document value to a process. A screen accepts five files total, each up to 5 MiB. The browser sends one request per file with up to 16 KiB for multipart headers, subject to the environment upload limit. Papillon checks the extension and header for PDF, JPEG or PNG. Treat the contents as untrusted. Only processes started on that screen and their subprocesses can read the bytes, for example in a multipart integration. Cleanup removes the document rows once the screen and those processes are gone.
 - To require hCaptcha before opening each page, register the portal hostname and enter the site key and secret. The server checks the response with hCaptcha before creating the screen. Allow outbound HTTPS to api.hcaptcha.com. The encrypted secret stays in this environment. Enter it again after importing elsewhere. Clear the site key to disable the challenge. Protected forms require a server and network access.
 
 ### Build a public website
@@ -215,6 +215,8 @@ PostgreSQL holds metadata, permissions and version history. It also holds the fi
 
 **Back up the bucket separately.** The tar archive contains database references. Keep the same bucket or restore its contents before starting a restored environment. Files use SHA-256 keys and may be shared between versions. Deletion and failed transactions can leave unreferenced objects. Papillon never removes bucket objects automatically.
 
+Use a dedicated bucket per environment. Upgrade every writer first. Give the maintenance account ListBucket on the `documents/` prefix and DeleteObject there. Preview with `papillon documents sweep --dry-run`, then run `papillon documents sweep` to delete the listed kinds of objects. Each run lists the bucket anew, checks only Papillon’s SHA-256 keys and protects both current and archived versions under a lock shared with uploads and migrations. Expired visitor files become eligible after cleanup deletes their document rows. A failed run may have deleted some files already. Repeat it after correcting the error. Older database backups need their own matching bucket backup. Bucket version retention still applies.
+
 ## Back up and restore
 
 ```
@@ -240,6 +242,20 @@ Use `--days` or **Expires after (days)** in **API keys** to set a lifetime of 1 
 The same API is at `/suite/deployment-management/v2`, with the addresses, headers and fields that Appian documents, so a pipeline written for it needs only a new address and key. `v1` and `v3` addresses also answer.
 
 Each object imports or fails on its own. Unchanged objects are skipped. Group members are added, never removed. Tables and missing columns are created, and nothing is ever dropped.
+
+### Compare and promote
+
+Set `PAPILLON_URL` and `PAPILLON_API_KEY` for the target. For live transfers set `PAPILLON_FROM_URL` and `PAPILLON_FROM_KEY` for the source too. Use administrator keys on both servers and HTTPS across a network.
+
+```
+papillon deploy compare --package app.zip
+papillon deploy compare "$APP_UUID"
+papillon deploy promote "$APP_UUID" --customization prod.properties
+```
+
+The CLI downloads the selected applications or objects into memory. Each server receives only its own key. Comparison sends the ZIP to the target’s admin-only `POST /suite/deployment-management/v2/comparisons` with the same multipart package field as inspection. It compares exported XML and document content by UUID. TARGET_ONLY covers additional members of included applications. Partial exports can therefore list omitted members. It excludes data rows, SQL history, secrets and local settings. Formatting changes can count as changes.
+
+Promotion inspects and imports the same export. Inspection errors stop it before import. Check the printed import log for partial failures. Objects present only on the target stay there.
 
 ## When something is wrong
 
@@ -316,7 +332,11 @@ Only import trusted packages. Scripts run with the database rights of the Papill
 
 Add UTF-8 PostgreSQL files under `databaseScripts/` in the ZIP, for example `databaseScripts/001-invoices.sql` then `databaseScripts/002-index.sql`. Only that top-level folder runs: SQL files anywhere else in the ZIP are ignored. It sorts relative paths lexically, so number them with the same width (`010` comes after `009`, but `10` comes before `9`), then runs additional multipart files listed in `databaseScripts` by numeric `orderId` (each entry has a `fileName` and a distinct order). Files are limited to 16 MiB each.
 
-Use unique names across the environment. A matching name and SHA-256 skips a file. A changed checksum fails the deployment. Give corrections new names. The scripts commit together before object import, and don't run at all when the package has import errors. A script failure rolls the scripts back and stops the deployment. Leave transaction control out of the SQL. Object failures later do not undo committed migrations. The deployment log and summary show the results. PostgreSQL keeps the original deployment, actor and timestamp in `pp_database_script`. Keep migration sources with your release package, since object exports do not include them.
+Use unique names within each application. The key is the application UUID plus the script path, including for separately attached SQL files. Other applications can ship their own `001_init.sql`. A multi-application ZIP uses the sorted set of application UUIDs. For packages with zero or multiple applications you can put a stable UTF-8 identifier in `META-INF/papillon-package-id` (up to 200 bytes). Packages without either an application or an identifier share one unnamed scope. Keep the scope stable across releases to avoid rerunning migrations.
+
+Upgrade all nodes before the next deployment. Schema 5 recovers existing script ownership from saved deployment ZIPs. A missing or unreadable artifact leaves an empty scope and blocks that filename until the archive is restored and `papillon migrate` runs. Inspection reports each script’s scope.
+
+Within a scope, A matching name and SHA-256 skips a file. A changed checksum fails the deployment. Give corrections new names. The scripts commit together before object import, and don't run at all when the package has import errors. A script failure rolls the scripts back and stops the deployment. Leave transaction control out of the SQL. Object failures later do not undo committed migrations. The deployment log and summary show the results. PostgreSQL keeps the original deployment, actor and timestamp in `pp_database_script`. Keep migration sources with your release package, since object exports do not include them.
 
 ## OAuth 2 and multipart integrations
 

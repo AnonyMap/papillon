@@ -4,7 +4,7 @@ pub use postgres::{Conn, Pool};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::*;
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -39,6 +39,17 @@ pub fn migrate(p: &Pool) -> Result<()> {
     if let Some(r) = t.query_opt("select value from pp_setting where key='schema'", &[])? {
         let v = r.get::<_, serde_json::Value>(0).as_i64().unwrap_or(0);
         if v > SCHEMA_VERSION { anyhow::bail!("This database was used by a newer Papillon (schema {v}; this version knows {SCHEMA_VERSION}). Upgrade Papillon instead") }
+    }
+    // Never guess ownership and replay a previously applied migration.
+    for row in t.query("select distinct deployment from pp_database_script where scope=''", &[])? {
+        let id: String = row.get(0);
+        let artifact = t.query_opt("select artifact from pp_deployment where id=$1", &[&id])?
+            .and_then(|r| r.get::<_, Option<Vec<u8>>>(0));
+        let Some(zip) = artifact else { continue };
+        let Ok(pkg) = papillon_package::read(&zip) else { continue };
+        if pkg.problems.iter().any(|p| p.error) { continue }
+        let Ok(scope) = crate::scripts::scope(&pkg) else { continue };
+        t.execute("update pp_database_script set scope=$1 where scope='' and deployment=$2", &[&scope, &id])?;
     }
     t.execute("insert into pp_setting values ('schema', $1) on conflict (key) do update set value=$1", &[&serde_json::json!(SCHEMA_VERSION)])?;
     t.commit()?;

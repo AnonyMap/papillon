@@ -11,10 +11,10 @@ const HISTORY: &str = "select version,name,ext,size,coalesce(version_by,created_
     from pp_document where id=$1 union all select version,name,ext,size,by,at,bytes,object_key from pp_document_version where id=$1";
 
 
-fn store<'a>(cfg: &Config, bytes: &'a [u8]) -> Result<(&'a [u8], Option<String>)> {
+fn store<'a>(cfg: &Config, _c: &mut Conn, bytes: &'a [u8]) -> Result<(&'a [u8], Option<String>)> {
     #[cfg(not(target_arch = "wasm32"))]
     if cfg.get("documents.storage") == "s3" {
-        return Ok((&[], Some(crate::s3::Store::new(cfg)?.put(bytes)?)))
+        return Ok((&[], Some(crate::s3::Store::new(cfg)?.put(&mut **_c, bytes)?)))
     }
     Ok((bytes, None))
 }
@@ -33,14 +33,14 @@ pub fn read(cfg: &Config, row: &postgres::Row, i: usize) -> Result<Vec<u8>> {
 pub fn insert(cfg: &Config, c: &mut Conn, id: &str, name: &str, ext: &str, folder: Option<&str>, bytes: &[u8], user: &str) -> Result<u64> {
     // A document already here isn't uploaded again
     if c.query_opt("select 1 from pp_document where id=$1", &[&id])?.is_some() { return Ok(0) }
-    let (data, key) = store(cfg, bytes)?;
+    let (data, key) = store(cfg, c, bytes)?;
     Ok(c.execute("insert into pp_document(id,name,ext,size,folder,bytes,created_by,object_key) values ($1,$2,$3,$4,$5,$6,$7,$8)
         on conflict (id) do nothing", &[&id, &name, &ext, &(bytes.len() as i64), &folder, &data, &user, &key])?)
 }
 
 /// The caller holds the document row lock until commit.
 fn replace(cfg: &Config, c: &mut Conn, id: &str, name: &str, ext: &str, bytes: &[u8], user: &str) -> Result<i32> {
-    let (data, key) = store(cfg, bytes)?;
+    let (data, key) = store(cfg, c, bytes)?;
     c.execute("insert into pp_document_version(id,version,name,ext,size,bytes,by,at,object_key)
         select id,version,name,ext,size,bytes,coalesce(version_by,created_by),coalesce(version_at,created_at),object_key
         from pp_document where id=$1", &[&id])?;

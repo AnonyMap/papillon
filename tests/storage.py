@@ -1,11 +1,14 @@
 """Loopback object store for the document migration workflow."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, Thread
+import time
 from urllib.parse import urlsplit, parse_qs
 import hashlib
 
 def exercise(a, client, sql_one, eq, check):
-    objects = {}
+    objects, blocked = {}, set()
+    written, release = Event(), Event()
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args): pass
         def key(self):
@@ -25,8 +28,28 @@ def exercise(a, client, sql_one, eq, check):
             signed="\n".join(["AWS4-HMAC-SHA256",args["X-Amz-Date"][0],scope,hashlib.sha256(msg.encode()).hexdigest()])
             assert hmac.digest(key,signed.encode(),"sha256").hex()==args["X-Amz-Signature"][0]
             return url.path
+        def do_DELETE(self):
+            key = self.key()
+            if key in blocked: return self.send_error(503)
+            del objects[key]
+            self.send_response(204); self.end_headers()
         def do_GET(self):
-            data = objects.get(self.key())
+            key = self.key()
+            if key == "/bucket/":
+                args = parse_qs(urlsplit(self.path).query)
+                assert args["list-type"] == ["2"] and args["prefix"] == ["documents/"]
+                token = args.get("continuation-token", [""])[0]
+                keys = sorted(k for k in objects if k > token)
+                page = keys[:3]
+                xml = '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+                xml += ''.join(f'<Contents><Key>{k[8:]}</Key></Contents>' for k in page)
+                if len(keys) > len(page):
+                    xml += f'<IsTruncated>true</IsTruncated><NextContinuationToken>{page[-1]}</NextContinuationToken>'
+                else: xml += '<IsTruncated>false</IsTruncated>'
+                self.send_response(200); self.end_headers()
+                self.wfile.write((xml+'</ListBucketResult>').encode())
+                return
+            data = objects.get(key)
             if data is None: return self.send_error(404)
             self.send_response(200); self.end_headers(); self.wfile.write(data)
         def do_PUT(self):
@@ -34,6 +57,9 @@ def exercise(a, client, sql_one, eq, check):
             key = self.key()
             assert key == "/bucket/documents/" + hashlib.sha256(data).hexdigest()
             objects[key] = data
+            if data == b"in flight":
+                written.set()
+                assert release.wait(15)
             self.send_response(200); self.end_headers()
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
@@ -53,6 +79,40 @@ def exercise(a, client, sql_one, eq, check):
         eq("migration resumes", a.cli("migrate-documents").stdout.strip(), "Moved 0 document versions")
         eq("archive from S3", client.raw("GET", path+"/versions/1")[1], b"original")
         key = next(k for k,v in objects.items() if v == b"second")
+        old = client.upload("gone.txt", b"unreferenced")
+        duplicate = client.upload("also.txt", b"second")
+        sql_one(f"delete from pp_document where id in ('{old}','{duplicate}')")
+        orphan = next(k for k,v in objects.items() if v == b"unreferenced")
+        objects["/bucket/documents/notes.txt"] = b"outside"
+        objects["/bucket/other/" + "0"*64] = b"outside"
+        before = objects.copy()
+        preview = a.cli("documents","sweep","--dry-run")
+        check("preview finds only orphan and keeps all files", preview.returncode == 0 and orphan[8:] in preview.stdout
+              and "1 unreferenced" in preview.stdout and objects == before, preview.stderr+preview.stdout)
+        blocked.add(orphan)
+        fail = a.cli("documents","sweep")
+        check("S3 delete failure reported without signing URL", fail.returncode != 0 and "503" in fail.stderr and "X-Amz" not in fail.stderr, fail.stderr)
+        blocked.clear()
+        result = a.cli("documents","sweep")
+        del before[orphan]
+        check("sweep preserves shared files, history and unrelated keys", result.returncode == 0 and objects == before, result.stderr)
+        eq("repeat sweep is empty", a.cli("documents","sweep").stdout.strip(), "0 unreferenced objects")
+        eq("archived bytes after sweep", client.raw("GET", path+"/versions/1")[1], b"original")
+        with ThreadPoolExecutor(2) as pool:
+            upload = pool.submit(client.upload, "writing.txt", b"in flight")
+            assert written.wait(5)
+            sweep = pool.submit(a.cli, "documents", "sweep")
+            try:
+                for _ in range(100):
+                    if sql_one("select count(*) from pg_locks where locktype='advisory' and not granted") != "0": break
+                    if sweep.done(): break
+                    time.sleep(.05)
+                check("sweep waits for uncommitted metadata", not sweep.done())
+            finally:
+                release.set()
+            doc = upload.result()
+            eq("upload commits before sweep rechecks references", sweep.result().stdout.strip(), "0 unreferenced objects")
+            eq("concurrent upload survives", client.raw("GET", "/suite/api/documents/"+doc)[1], b"in flight")
         objects[key] = b"broken"
         check("corrupt download refused", client.raw("GET", path)[0] >= 400)
         objects[key] = b"second"
