@@ -14,6 +14,8 @@ root=$work/papillon-offline
 mkdir -p "$root/collections" "$root/chart"
 install -m755 "$binary" "$root/papillon"
 # Never include untracked vault files or local edits to example inventories.
+# The playbooks come from HEAD and the binary, image and chart from the working tree: they must agree
+[ -z "$(git status --porcelain)" ] || { echo "Commit or stash your changes first, so every part of the bundle is from one commit" >&2; exit 1; }
 git archive HEAD deploy/ansible deploy/papillon.service docs/ANSIBLE.md | tar -x -C "$root"
 helm package "$chart" -d "$root/chart"
 ansible-galaxy collection list --format json > "$work/list.json"

@@ -1,5 +1,9 @@
 # tests/ubi.sh builds and smoke-tests this image from the repository root.
-FROM registry.access.redhat.com/ubi9/ubi AS build
+# Rocky Linux 9 stands in for UBI where Red Hat's registry isn't reachable or trusted:
+#   --build-arg BUILD_BASE=docker.io/rockylinux/rockylinux:9-ubi --build-arg RUNTIME_BASE=docker.io/rockylinux/rockylinux:9-minimal
+ARG BUILD_BASE=registry.access.redhat.com/ubi9/ubi
+ARG RUNTIME_BASE=registry.access.redhat.com/ubi9/ubi-minimal
+FROM ${BUILD_BASE} AS build
 RUN dnf -y install cargo rust gcc make cpio && dnf clean all
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
@@ -25,7 +29,7 @@ RUN set -eu; arch=$(uname -m); \
     printf '%s  client.rpm\n%s  libs.rpm\n' "$client" "$libs" | sha256sum -c -; \
     for file in client.rpm libs.rpm; do rpm2cpio "$file" > archive && cpio -idm < archive; done
 
-FROM registry.access.redhat.com/ubi9/ubi-minimal
+FROM ${RUNTIME_BASE}
 RUN microdnf install -y --setopt=install_weak_deps=0 ca-certificates xmlsec1 xmlsec1-openssl \
       krb5-libs openldap lz4-libs libzstd readline zlib openssl-libs libgcc tar \
  && microdnf clean all \

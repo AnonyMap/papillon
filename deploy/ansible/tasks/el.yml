@@ -10,19 +10,24 @@
     name: "{{ el_packages + ['firewalld', 'python3-firewall', 'policycoreutils-python-utils', 'python3-libselinux', 'python3-libsemanage'] }}"
     state: present
 
+# Containers have neither SELinux nor a firewall of their own. tests/ansible.sh sets
+# papillon_container_test on its Rocky test hosts; never set it on real hosts.
 - name: Require enforcing SELinux
+  when: not (papillon_container_test | default(false) | bool)
   ansible.builtin.command: getenforce
   register: enforcement
   changed_when: false
   failed_when: enforcement.stdout != 'Enforcing'
 
 - name: Enable host firewall
+  when: not (papillon_container_test | default(false) | bool)
   ansible.builtin.systemd_service:
     name: firewalld
     state: started
     enabled: true
 
 - name: Admit only service peers in the selected zone
+  when: not (papillon_container_test | default(false) | bool)
   ansible.posix.firewalld:
     zone: "{{ papillon_firewall_zone | default('public') }}"
     rich_rule: 'rule family="ipv4" source address="{{ item }}" port port="{{ 5432 if el_component == "postgres" else 8080 }}" protocol="tcp" accept'
@@ -55,12 +60,14 @@
         mode: "0755"
 
     - name: Allow backend connections
+      when: not (papillon_container_test | default(false) | bool)
       ansible.posix.seboolean:
         name: haproxy_connect_any
         state: true
         persistent: true
 
     - name: Label proxy listener as HTTP
+      when: not (papillon_container_test | default(false) | bool)
       community.general.seport:
         ports: "8080"
         proto: tcp
@@ -75,7 +82,7 @@
         immediate: true
         state: enabled
       loop: "{{ groups.balancers | difference([inventory_hostname]) }}"
-      when: haproxy_vip | length > 0
+      when: haproxy_vip | length > 0 and not (papillon_container_test | default(false) | bool)
 
     - name: Drop other VRRP sources before ordinary zone rules
       ansible.posix.firewalld:
@@ -91,4 +98,4 @@
     target: '/var/lib/postgresql(/.*)?'
     setype: postgresql_db_t
     state: present
-  when: el_component == 'postgres'
+  when: el_component == 'postgres' and not (papillon_container_test | default(false) | bool)

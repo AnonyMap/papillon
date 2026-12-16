@@ -6,6 +6,45 @@
   tasks:
     - name: Check topology
       ansible.builtin.import_tasks: tasks/pair.yml
+    - name: Require explicit acknowledgement before fencing anything
+      ansible.builtin.assert:
+        that: fenced_primary | default('') == groups.primary[0]
+        fail_msg: Name the former primary with -e fenced_primary=<host> to confirm it may be fenced
+
+# Papillon lists both databases in db.host and uses the first that accepts writes, so a former primary that
+# came back writable would take writes again: split brain. Fence it for good before promoting anything.
+- name: Fence the former primary
+  hosts: primary
+  gather_facts: false
+  become: true
+  ignore_unreachable: true
+  tasks:
+    - name: Stop and disable its database, when the host still answers
+      ansible.builtin.systemd_service:
+        name: papillon-db
+        state: stopped
+        enabled: false
+    # The unit file is in /etc, so only a runtime mask (in /run) can sit in front of it
+    - name: Mask it until the next reboot, so nothing starts it by hand
+      ansible.builtin.command: systemctl mask --runtime papillon-db  # noqa: command-instead-of-module (the module has no runtime mask)
+      changed_when: true
+
+- name: Check nothing can reach the former primary's database
+  hosts: standby:web:engine
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require its port to be closed from every node that could write to it
+      ansible.builtin.wait_for:
+        host: "{{ hostvars[groups.primary[0]].papillon_address }}"
+        port: 5432
+        state: stopped
+        timeout: 15
+      register: fenced_port
+    - name: Explain the refusal
+      ansible.builtin.assert:
+        that: fenced_port is succeeded
+        fail_msg: The former primary still accepts connections. Fence it (power off or block port 5432) before promoting.
 
 - name: Promote one streaming replica after external fencing
   hosts: standby

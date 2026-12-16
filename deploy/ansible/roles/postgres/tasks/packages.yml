@@ -34,6 +34,15 @@
     dest: /etc/systemd/system/papillon-db.service
     mode: "0644"
 
+# On EL9 nothing else creates it, and backups go under it as postgres
+- name: Create the PostgreSQL parent directory
+  ansible.builtin.file:
+    path: /var/lib/postgresql
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: "0750"
+
 - name: Create database directory
   ansible.builtin.file:
     path: /var/lib/postgresql/papillon

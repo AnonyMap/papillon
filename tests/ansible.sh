@@ -29,6 +29,14 @@ prefix="pp-${work##*.}"
 prefix=${prefix,,}
 hosts=()
 cleanup() {
+    status=$?
+    if [[ $status != 0 ]]; then
+        for host in "${hosts[@]}"; do
+            [[ $host == *-build ]] && continue
+            echo "== $host" >&2; podman exec "$host" journalctl -u papillon -u postgresql -u papillon-db --no-pager -n 25 >&2 2>/dev/null || true
+        done
+    fi
+    if [[ -n ${KEEP:-} ]]; then echo "Left running: ${hosts[*]}" >&2; return; fi
     for host in "${hosts[@]}"; do podman rm -f "$host" >/dev/null || true; done
     podman network rm "$prefix" >/dev/null || true
     rm -rf "$work"
@@ -39,6 +47,9 @@ podman build -q --target build -f "$root/deploy/Containerfile" -t localhost/papi
 podman build -q -t localhost/papillon-ansible-host -f - "$work" <<'IMAGE'
 FROM docker.io/library/debian:trixie
 RUN apt-get update && apt-get install -y systemd systemd-sysv python3 python3-apt sudo acl ca-certificates
+# Rootless containers can't make the mount namespaces the unit's sandboxing asks for (exit 226/NAMESPACE).
+# Real VMs keep it; only these test hosts turn it off.
+RUN mkdir -p /etc/systemd/system/papillon.service.d && printf '[Service]\nProtectSystem=no\nProtectHome=no\nPrivateTmp=no\nPrivateDevices=no\nProtectKernelTunables=no\nProtectControlGroups=no\n' > /etc/systemd/system/papillon.service.d/zz-container-test.conf
 CMD ["/sbin/init"]
 IMAGE
 podman create --name "$prefix-build" localhost/papillon-ansible-build /bin/true >/dev/null
@@ -60,7 +71,8 @@ for node in db1 db2 web1 web2 worker1 worker2 lb1; do
     name="$prefix-$node"
     ports=()
     if [[ $node == lb1 ]]; then ports=(-p 127.0.0.1::8080); fi
-    podman run -d --systemd=always --network "$prefix" --name "$name" "${ports[@]}" localhost/papillon-ansible-host >/dev/null
+    # systemd applies the unit's sandboxing, which needs CAP_SYS_ADMIN inside a rootless container
+    podman run -d --systemd=always --cap-add SYS_ADMIN --network "$prefix" --name "$name" "${ports[@]}" localhost/papillon-ansible-host >/dev/null
     hosts+=("$name")
     ip=$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")
     [[ -n $ip ]]

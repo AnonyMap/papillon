@@ -22,6 +22,8 @@
           - inventory_hostname not in groups.primary
           - rejoin_host | default('') == inventory_hostname
           - not ansible_check_mode
+    - name: Read the platform
+      ansible.builtin.import_tasks: tasks/platform.yml
     - name: Confirm the new writer before touching the former primary
       become: true
       become_user: postgres
@@ -41,11 +43,56 @@
       ansible.builtin.assert:
         that: not item.stat.exists
       loop: "{{ retained.results }}"
+    - name: Read the target database's state
+      ansible.builtin.systemd_service:
+        name: papillon-db
+      register: target_db
+    - name: Refuse a target whose database is running, which may be the live primary
+      ansible.builtin.assert:
+        that: target_db.status.ActiveState | default('inactive') != 'active'
+        fail_msg: >-
+          papillon-db is running on {{ inventory_hostname }}. A former primary is fenced (stopped)
+          by failover.yml; check the inventory names the right hosts.
+    - name: Compare system identifiers and timelines
+      become: true
+      become_user: postgres
+      ansible.builtin.command: "{{ postgres_bin }}/pg_controldata /var/lib/postgresql/papillon"
+      register: target_control
+      changed_when: false
+    - name: Record the new primary's timeline in its control file
+      become: true
+      become_user: postgres
+      delegate_to: "{{ groups.primary[0] }}"
+      community.postgresql.postgresql_query:
+        query: CHECKPOINT
+    - name: Read the new primary's control data
+      become: true
+      become_user: postgres
+      delegate_to: "{{ groups.primary[0] }}"
+      ansible.builtin.command: "{{ postgres_bin }}/pg_controldata /var/lib/postgresql/papillon"
+      register: primary_control
+      changed_when: false
+    - name: Require the same cluster, on an older timeline than the new primary
+      vars:
+        target_id: "{{ target_control.stdout_lines | select('match', '^Database system identifier:') | first | split(':') | last | trim }}"
+        primary_id: "{{ primary_control.stdout_lines | select('match', '^Database system identifier:') | first | split(':') | last | trim }}"
+        target_tli: "{{ target_control.stdout_lines | select('match', \"^Latest checkpoint's TimeLineID:\") | first | split(':') | last | trim }}"
+        primary_tli: "{{ primary_control.stdout_lines | select('match', \"^Latest checkpoint's TimeLineID:\") | first | split(':') | last | trim }}"
+      ansible.builtin.assert:
+        that:
+          - target_id | length > 0
+          - target_id == primary_id
+          - target_tli | int > 0
+          - target_tli | int < primary_tli | int
+        fail_msg: The target isn't the former primary of this cluster (different identifier, or not on an older timeline).
     - name: Stop and disable former writer
       ansible.builtin.systemd_service:
         name: papillon-db
         state: stopped
         enabled: false
+    - name: Lift failover's runtime mask, so the role can start it as a standby
+      ansible.builtin.command: systemctl unmask --runtime papillon-db  # noqa: command-instead-of-module
+      changed_when: true
     - name: Preserve old timeline
       ansible.builtin.command: mv -T /var/lib/postgresql/papillon /var/lib/postgresql/papillon.previous
       changed_when: true
