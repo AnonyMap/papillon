@@ -241,7 +241,10 @@ impl<'a> PHost<'a> {
                 let code = r.status();
                 let headers: Fields = r.headers_names().iter().map(|n| (n.clone(), Value::text(r.header(n).unwrap_or("")))).collect();
                 use std::io::Read;
-                let mut b = vec![]; r.into_reader().take(20 << 20).read_to_end(&mut b).map_err(x)?;
+                let mut b = vec![]; if let Err(e) = r.into_reader().take(20 << 20).read_to_end(&mut b) {
+                    return Ok(map(vec![("success", Value::Bool(false)), ("result", Value::Null), ("error", map(vec![
+                        ("title", Value::text("Couldn't read the response")), ("message", Value::text(e.to_string())), ("detail", Value::Null)]))]))
+                }
                 let t = String::from_utf8_lossy(&b).into_owned();
                 let parsed = if d["config"]["automaticallyConvert"] != false { serde_json::from_str::<J>(&t).ok().map(|j| Value::from_json(&j)) } else { None };
                 let ok = code < 400 && (!oauth || code < 300);

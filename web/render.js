@@ -581,7 +581,7 @@ if (typeof window !== 'undefined') window.addEventListener('message', e => {
 function pluginField(v, cx) {
   const frame = h('iframe', {
     title: text(v.label) || v.rule, sandbox: 'allow-scripts', referrerpolicy: 'no-referrer',
-    inert: v.disabled || v.readOnly, data: { component: v.rule },
+    inert: v.disabled || v.readOnly, data: { component: v.rule, field: v["#id"] },
     src: '/suite/api/components/' + encodeURIComponent(v.revision),
     style: { width: '100%', height: '150px', border: 'none' }
   });
@@ -710,7 +710,8 @@ export function runScreen(el, opened, o) {
   }
   const cx = { design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), send: (id, body) => {
     if (o.design && o.inspect?.()) return;
-    if (body.submit && body.validate !== false && [...el.querySelectorAll('iframe[data-component]:not([inert])')].some(f => f.nextElementSibling?.textContent)) return;
+    const frames = [...el.querySelectorAll('iframe[data-component]:not([inert])')];
+    if (frames.length) body.componentValidations = Object.fromEntries(frames.map(f => [f.dataset.field, f.nextElementSibling.textContent]));
     el.classList.toggle('busy', ++busy > 0);
     queue = queue.then(async () => {
       try {

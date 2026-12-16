@@ -387,17 +387,25 @@ fn on(v: &Value, k: &str) -> bool { v.field(k).is_some_and(|x| x.truthy()) }
 
 /// Problems that stop a form from being submitted.
 /// Required fields left empty and failed validations, among the components in validation `group` ("" for those in none).
-fn problems(v: &Value, group: &str, out: &mut Vec<J>) {
+fn problems(v: &Value, group: &str, components: &J, out: &mut Vec<J>) {
     match v {
-        Value::List(l) => l.iter().for_each(|x| problems(x, group, out)),
+        Value::List(l) => l.iter().for_each(|x| problems(x, group, components, out)),
         Value::Map(m) => {
             let mine = m.get("validationGroup").map(|g| g.to_text()).unwrap_or_default().trim().eq_ignore_ascii_case(group);
             if let (Some(id), true) = (m.get("#id"), mine) {
                 let mut say = |t: String| out.push(json!({ "id": id.to_text(), "message": t }));
+                // Frame messages are client input, never a substitute for a rule on the saved value.
+                if kind(v) == "pluginField" && !on(v, "disabled") && !on(v, "readOnly") {
+                    match components.get(id.to_text()).and_then(J::as_str) {
+                        Some("") => (),
+                        Some(message) => say(message.chars().take(2000).collect()),
+                        None => say("Check this component before submitting".into()),
+                    }
+                }
                 if on(v, "required") && !on(v, "readOnly") && !on(v, "disabled") && m.contains_key("saveInto") && m.get("value").is_none_or(|x| x.is_empty()) { say(m.get("requiredMessage").map(|x| x.to_text()).filter(|x| !x.is_empty()).unwrap_or_else(|| format!("{} is required", m.get("label").map(|l| l.to_text()).filter(|l| !l.is_empty()).unwrap_or("This field".into())))) }
                 for x in m.get("validations").map(|x| x.items()).unwrap_or_default() { let t = x.field("message").cloned().unwrap_or(x).to_text(); if !t.is_empty() { say(t) } }
             }
-            m.iter().filter(|(k, _)| *k != "validations").for_each(|(_, x)| problems(x, group, out));
+            m.iter().filter(|(k, _)| *k != "validations").for_each(|(_, x)| problems(x, group, components, out));
         }
         _ => {}
     }
@@ -611,7 +619,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         let button = matches!(kind(&c).as_str(), "buttonWidget" | "submitLink");
         let group = if button { c.field("validationGroup").map(|g| g.to_text()).unwrap_or_default().trim().to_string() } else { String::new() };
         let check = (button || submit) && c.field("validate").filter(|v| !v.is_null()).map_or(submit || !group.is_empty(), Value::truthy);
-        if check { let mut p = vec![]; problems(&tree, &group, &mut p); if !p.is_empty() { return Ok(json!({ "problems": p })) } }
+        if check { let mut p = vec![]; problems(&tree, &group, &ev["componentValidations"], &mut p); if !p.is_empty() { return Ok(json!({ "problems": p })) } }
         let v = incoming(h, &c, &ev["value"])?;
         let target;
         let which = match kind(&c).as_str() {

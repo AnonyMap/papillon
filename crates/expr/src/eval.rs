@@ -492,12 +492,13 @@ impl<'h> Ctx<'h> {
             let pname = match &a.name { Some(n) => crate::parser::split_name(n).1, None => r.params.get(i).map(|p| p.0.clone()).ok_or_else(|| ExprError::new(format!("{} takes {} inputs, but more were given", r.name, r.params.len())))? };
             // Integration callbacks are saves in the caller's scope. Never evaluate
             // them as inputs or shadow an actual parameter with the same name.
-            if self.saving.get() && matches!(r.body, Body::Native) && a.name.is_some()
+            if matches!(r.body, Body::Native) && a.name.is_some()
                 && !r.params.iter().any(|p| p.0.eq_ignore_ascii_case(&pname)) {
                 let hook = match pname.to_ascii_lowercase().as_str() {
                     "onsuccess" => Some(&mut success), "onerror" => Some(&mut failure), _ => None,
                 };
                 if let Some(slot) = hook {
+                    if !self.saving.get() { return Err(ExprError::at(format!("{pname} must be used in saveInto"), a.value.span)) }
                     if slot.replace(&a.value).is_some() { return Err(ExprError::at(format!("Duplicate {pname}"), a.value.span)) }
                     continue
                 }
@@ -516,11 +517,8 @@ impl<'h> Ctx<'h> {
         match &r.body {
             Body::Const(v) => Ok(v.clone()),
             Body::Native => {
-                let response = match self.host.native(r, &native, self.saving.get()) {
-                    Err(e) if failure.is_some() => Value::from_json(&json!({"success":false, "result":null,
-                        "error":{"title":"Integration unavailable", "message":e.message, "detail":null}})),
-                    other => other?,
-                };
+                // Integrations return success:false for remote failures. Host errors must abort the save.
+                let response = self.host.native(r, &native, self.saving.get())?;
                 let hook = if matches!(response.field("success"), Some(Value::Bool(false))) { failure } else { success };
                 if let Some(expr) = hook {
                     let scope = env.child("");
@@ -772,7 +770,7 @@ impl<'h> Ctx<'h> {
         f.insert("#span".into(),Value::list(vec![Value::Int(e.span.0 as i64),Value::Int(e.span.1 as i64)]));
         f.insert("revision".into(),Value::text(revision));
         f.insert("rule".into(),Value::text(name));
-        for key in ["label","instructions","readOnly","disabled","validations"] {
+        for key in ["label","instructions","readOnly","disabled","validations","validationGroup"] {
             if let Some(a) = lookup(key) { f.insert(key.into(),self.eval(&a.value,env)?); }
         }
         let mut inputs = json!({});
@@ -1179,7 +1177,7 @@ impl<'h> Ctx<'h> {
                 sv.set("save", "value", value.clone());
                 match name.as_str() {
                     "a!save" => {
-                        let v = match find("value", 1) { Some(v) => self.eval(v, &sv)?, None => value.clone() };
+                        let v = match find("value", 1) { Some(v) => self.save_value(v, &sv)?, None => value.clone() };
                         find("target", 0).map_or(Ok(()), |t| self.exec_saves(t, env, &v))
                     }
                     "if" => {
@@ -1195,15 +1193,18 @@ impl<'h> Ctx<'h> {
                     }
                     _ => {
                         // A smart service: run it, then its onSuccess or onError saves
-                        let was = self.saving.replace(true);
-                        let r = self.eval(e, &sv);
-                        self.saving.set(was);
-                        r.map(|_| ())
+                        self.save_value(e, &sv).map(|_| ())
                     }
                 }
             }
             _ => Err(ExprError::at("This can't be saved into", e.span)),
         }
+    }
+    fn save_value(&self, e: &Arc<Expr>, env: &Env) -> Result<Value> {
+        let was = self.saving.replace(true);
+        let result = self.eval(e, env);
+        self.saving.set(was);
+        result
     }
 }
 

@@ -32,6 +32,10 @@ Uploaded documents are readable by their uploader and administrators. A typed do
 
 Designer lists file versions separately from object XML history. Uploading a file with the same extension keeps its ID and locks the document until the previous bytes are archived. Packages carry only the current file. Importing changed bytes creates a local version even when the XML matches. For standalone uploads only the uploader and administrators can use the versions API. Access through a record or process grants the current file only.
 
+Integration hooks require saveInto. A failed integration response runs onError. A bad expression or database failure aborts the save. An integration used as the value in a!save runs in save mode too.
+
+When a button validates, the server checks the current group's editable plug-in fields for missing or nonempty setValidations reports. A browser can falsify a report. Put mandatory business rules in the component's server-evaluated validations expression. Runtime folder searches inherit read access from a visible parent, up to 64 levels. Document reads and writes keep their own checks.
+
 ## A process
 
 Running processes are rows with tokens marking where they are. Advancing one takes a row lock, runs steps until everything is waiting, then commits. Each step has a savepoint, so a failing step undoes only its own work and the process stops there until someone retries it. Waiting for a time means adding a job for an engine node.

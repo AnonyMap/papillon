@@ -749,7 +749,12 @@ def main():
     caller = made(kind="rule", name="DEE_AskOnRender"); dee("PUT", S + "objects/" + caller, {"version": 1, "change": {"expression": 'rule!DEE_Classify(notes: "x")'}})
     c, r = dee("POST", f"{S}objects/{caller}/run", {"inputs": {}}, node=b)
     check("an AI skill never runs just because something is shown", "only runs when something is saved" in json.dumps(r), r)
-    run_skill(); run_skill(); c, r = run_skill(); v = r.get("value", {})
+    direct = Screen(dee,kind="preview",expression="""a!localVariables(local!answer,{
+        a!buttonWidget(label:"Classify",saveInto:a!save(local!answer,rule!DEE_Classify(notes:"loose tiles"))),
+        a!textField(label:"Reply",value:local!answer.result.data.category)})""")
+    c,r = direct.send("Classify",node=b)
+    check("a skill used as a save value runs on the receiving node",c==200 and "Roof" in direct.text(),r)
+    run_skill(); c, r = run_skill(); v = r.get("value", {})
     check("calls per person per hour are limited", v.get("success") is False and "ai.calls-per-user-hour" in str(v.get("error")), r)
     rows = sql_one("select string_agg(username||'|'||target||'|'||detail, chr(10) order by id) from pp_audit where action='ai skill'")
     # Documents go with the prompt, if the person may open them
@@ -1223,6 +1228,13 @@ def main():
     rating = Screen(dee,kind="preview",expression=expression)
     assert rating.status==200, rating.r
     eq("only declared parameters reach the frame",json.loads(rating.ui["parameters"]),{"maximum":5,"rating":1})
+    validated = Screen(dee,kind="preview",expression='{a!starRating(maximum:5,ratingValue:1),a!buttonWidget(label:"Check",validate:true)}')
+    field, button = validated.ui
+    def validate(messages):
+        return dee("POST","/suite/api/event",dict(screen=validated.r["screen"],id=button["#id"],componentValidations=messages),node=b)[1]
+    eq("missing component validation blocks a validated button",validate({})["problems"][0]["id"],field["#id"])
+    eq("component message blocks the save on another node",validate({field["#id"]:"Choose a rating"})["problems"][0]["message"],"Choose a rating")
+    check("cleared component can pass validation","ui" in validate({field["#id"]:""}))
     path = "/suite/api/components/"+rating.ui["revision"]
     status,body,headers = dee.raw("GET",path,node=b)
     policy = headers.get("content-security-policy","")
@@ -1430,6 +1442,9 @@ def main():
     eq("only direct child folders by default",adm("POST",S+"test",{"expression":f'length(getsubfoldersfromfolder(tofolder("{folder}")))'})[1]["value"],1)
     eq("recursive folder search",adm("POST",S+"test",{"expression":f'folder(findfoldersbyname(tofolder("{folder}"),"arch",true)[1],"name")'})[1]["value"],"Archive")
     assert sql(f"insert into pp_folder(id,name,created_by) values ('stars-shared','Shared','dee'); update pp_document set folder='stars-shared' where id='{doc}'")
+    assert sql("insert into pp_folder(id,name,parent,created_by) values ('stars-public','Visible','stars-shared','admin'),('stars-nested','Nested','stars-public','admin')")
+    for root,count in [("stars-shared",2),("stars-public",1),(folder,0)]:
+        eq("runtime folders follow readable ancestors "+root,dee("POST",S+"test",{"expression":f'length(getsubfoldersfromfolder(tofolder("{root}"),true))'})[1]["value"],count)
     eq("owning a folder does not grant download access",dee("POST",S+"test",{"expression":'getdocumentsfromfolder(tofolder("stars-shared"))'})[1]["value"],[])
     assert sql(f"update pp_document set folder='{folder}' where id='{doc}'")
     tidy = model("DOC Tidy up", [("f", "Folder")], [step(0, "core.0", "Start", [1]), step(1, "internal2.deletefolder", "Delete it", [2], params=[P_("Content", "pv!f")]), step(2, "core.1", "End", [])])
