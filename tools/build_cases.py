@@ -266,7 +266,7 @@ rule("CM_plan", f"""a!localVariables(
      description="A new case's tasks: every step of every block in its type's workflow, in order. Copied when the case opens, so later changes to the workflow affect only new cases")
 rule("CM_nextTask", f"index({q('Task', [('caseId', '=', 'ri!caseId'), ('status', 'in', '{\"Pending\", \"Open\"}')], sort='position', size=1)}.data, 1, null)",
      [("caseId", "Integer")], description="The case's next task that isn't done, or null when every task is done")
-rule("CM_applies", f"""a!localVariables(
+rule("CM_appliesOne", f"""a!localVariables(
   local!rule: trim(a!defaultValue(ri!onlyWhen, "")),
   local!not: find("<>", local!rule) > 0,
   local!at: if(local!not, find("<>", local!rule), find("=", local!rule)),
@@ -297,7 +297,19 @@ rule("CM_applies", f"""a!localVariables(
     if(local!not, not(local!same), local!same)
   )
 )""", [("caseId", "Integer"), ("onlyWhen", "Text")],
-     description="Whether a task applies: always, unless its step says it runs only when an earlier decision, or one of the case's answers, has a value: Name = value, or Name <> value")
+     description="Whether one condition holds: an earlier decision, or one of the case's answers, has a value: Name = value, or Name <> value")
+rule("CM_parts", """a!flatten(a!forEach(items: split(substitute(trim(a!defaultValue(ri!onlyWhen, "")), " or ", "|"), "|"), expression: a!map(all: split(substitute(fv!item, " and ", "|"), "|"))))""",
+     [("onlyWhen", "Text")], description="A condition split into alternatives (or), each a list of conditions that must all hold (and)")
+rule("CM_applies", """if(
+  trim(a!defaultValue(ri!onlyWhen, "")) = "",
+  true,
+  or(a!forEach(items: rule!CM_parts(onlyWhen: ri!onlyWhen), expression: and(a!forEach(items: fv!item.all, expression: rule!CM_appliesOne(caseId: ri!caseId, onlyWhen: fv!item)))))
+)""", [("caseId", "Integer"), ("onlyWhen", "Text")],
+     description="Whether a task applies: always, unless it runs only when conditions hold. Join conditions with and, or alternatives with or: Building = North Hall and Fault = Leak or Priority = High")
+rule("CM_conditionOk", """or(
+  trim(a!defaultValue(ri!onlyWhen, "")) = "",
+  and(a!forEach(items: rule!CM_parts(onlyWhen: ri!onlyWhen), expression: and(a!forEach(items: fv!item.all, expression: or(find("=", fv!item) > 1, find("<>", fv!item) > 1)))))
+)""", [("onlyWhen", "Text")], description="Whether an Only when condition is written correctly")
 rule("CM_event", f'{R("Event")}({F("Event", "caseId")}: ri!caseId, {F("Event", "at")}: now(), {F("Event", "who")}: loggedInUser(), {F("Event", "what")}: ri!what, {F("Event", "internal")}: a!defaultValue(ri!internal, false))',
      [("caseId", "Integer"), ("what", "Text"), ("internal", "Boolean")], description="A history entry for a case, by the person doing it now. Internal ones are for the team, not the person the case is for")
 
@@ -1219,7 +1231,7 @@ rule("CM_TypeForm", f"""a!localVariables(
               contents: {{
                 a!textField(readOnly: true, value: fv!index),
                 a!dropdownField(placeholder: "Choose a block", choiceLabels: index(local!blocks, "name", {{}}), choiceValues: index(local!blocks, "id", {{}}), value: fv!item.blockId, saveInto: fv!item.blockId, required: true),
-                a!textField(value: fv!item.onlyWhen, saveInto: fv!item.onlyWhen, placeholder: "Always", validations: if(or(a!isNullOrEmpty(fv!item.onlyWhen), find("=", fv!item.onlyWhen) > 1), null, "Write a decision or a question, = or <>, and a value, like Building <> North Hall")),
+                a!textField(value: fv!item.onlyWhen, saveInto: fv!item.onlyWhen, placeholder: "Always", validations: if(rule!CM_conditionOk(onlyWhen: fv!item.onlyWhen), null, "Write a decision or a question, = or <>, and a value, like Building <> North Hall. Join several with and, or alternatives with or")),
                 a!richTextDisplayField(value: {{
                   a!richTextItem(text: "Up", link: a!dynamicLink(saveInto: a!save(ri!placements, if(fv!isFirst, ri!placements, insert(remove(ri!placements, fv!index), fv!item, fv!index - 1)))), showWhen: not(fv!isFirst)),
                   " ",
@@ -1355,7 +1367,7 @@ rule("CM_BlockForm", f"""a!localVariables(
                 a!textField(value: fv!item.choices, saveInto: fv!item.choices, readOnly: fv!item.kind <> "Decision", placeholder: if(fv!item.kind = "Decision", "Approve|Reject", ""))
               ),
               a!integerField(value: fv!item.daysAllowed, saveInto: fv!item.daysAllowed),
-              a!textField(value: fv!item.onlyWhen, saveInto: fv!item.onlyWhen, placeholder: "Always", validations: if(or(a!isNullOrEmpty(fv!item.onlyWhen), find("=", fv!item.onlyWhen) > 1), null, "Write a decision or a question, = or <>, and a value, like Choose who fixes it = A contractor")),
+              a!textField(value: fv!item.onlyWhen, saveInto: fv!item.onlyWhen, placeholder: "Always", validations: if(rule!CM_conditionOk(onlyWhen: fv!item.onlyWhen), null, "Write a decision or a question, = or <>, and a value, like Choose who fixes it = A contractor. Join several with and, or alternatives with or")),
               a!richTextDisplayField(value: {{
                 a!richTextItem(text: "Up", link: a!dynamicLink(saveInto: a!save(ri!steps, insert(remove(ri!steps, fv!index), fv!item, fv!index - 1))), showWhen: not(fv!isFirst)),
                 " ",

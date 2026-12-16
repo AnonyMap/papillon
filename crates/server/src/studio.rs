@@ -441,7 +441,15 @@ pub fn create(h: &PHost, j: &J) -> Result<String> {
                 let fields = table_fields(h, &table, true)?;
                 if !j["fields"].is_null() && fields != j["fields"] { bail!("The table changed. Choose it again to review its fields") }
                 fields
-            } else { j["fields"].clone() };
+            } else {
+                // A table already there holds someone's data: only administrators may put a record type over it
+                let taken: bool = h.c.borrow_mut().query_one("select to_regclass('appdata.' || quote_ident($1)) is not null", &[&table])?.get(0);
+                // A table is fine for someone who can already edit a record type or data type that uses it
+                let mine = || h.reg.of("recordType").into_iter().any(|o| level_of(h, &o) >= Level::Editor && crate::records::Table::record(&h.reg, &o).is_ok_and(|t| t.name == table))
+                    || h.reg.of("datatype").into_iter().any(|o| level_of(h, &o) >= Level::Editor && crate::records::Table::datatype(&o).is_ok_and(|t| t.name == table));
+                if taken && !h.user.admin() && !mine() { return deny(403, "A table of that name already exists. Choose another name, or ask an administrator to import it") }
+                j["fields"].clone()
+            };
             if f.as_array().is_none_or(|a| a.is_empty()) { f = json!([{ "name": "id", "label": "ID", "type": "Integer", "key": true }, { "name": "title", "label": "Title", "type": "Text" }]) }
             ids(&mut f);
             let first = f.as_array().and_then(|a| a.iter().find(|x| x["key"] != true)).map(|x| x["uuid"].as_str().unwrap_or("").to_string());
