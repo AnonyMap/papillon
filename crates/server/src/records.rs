@@ -444,6 +444,63 @@ fn bind(v: &Value, ty: &str) -> R<Option<String>> {
 pub enum Guard { Nothing, Matching(Vec<Value>) }
 pub type Guards = std::collections::HashMap<String, Guard>;
 
+/// Resolve dotted entity paths against the CDT once. The query uses the same
+/// canonical names and list boundaries for comparisons, ordering and projection.
+struct EntityPath {
+    root: Col,
+    steps: Vec<(String, bool)>,
+    ty: String,
+}
+impl EntityPath {
+    fn resolve(reg: &Registry, t: &Table, path: &str) -> R<Self> {
+        let mut parts = path.split('.');
+        let root = t.col(parts.next().unwrap())?.clone();
+        let mut ty = root.ty.clone();
+        let mut steps = vec![];
+        for name in parts {
+            if steps.len() >= 16 { return err("Data type path is too deep") }
+            let owner = reg.get(&ty).filter(|o| o.kind == "datatype")
+                .ok_or_else(|| ExprError::new(format!("Expected a nested data type in {path}")))?;
+            let field = owner.data["fields"].as_array().into_iter().flatten()
+                .find(|f| f["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+                .ok_or_else(|| ExprError::new(format!("{} has no field named {name}", owner.name)))?;
+            steps.push((field["name"].as_str().unwrap().to_owned(), field["list"] == true));
+            ty = field["type"].as_str().unwrap_or("").to_owned();
+        }
+        Ok(Self { root, steps, ty })
+    }
+    fn project(&self, row: &Fields) -> Value {
+        let mut values = vec![row.get(&self.root.name).cloned().unwrap_or(Value::Null)];
+        let mut many = false;
+        for (key, list) in &self.steps {
+            many |= list;
+            values = values.into_iter().flat_map(|v| {
+                let child = v.field(key).cloned().unwrap_or(Value::Null);
+                if *list { child.items() } else { vec![child] }
+            }).collect();
+        }
+        if many { Value::list(values) } else { values.pop().unwrap_or(Value::Null) }
+    }
+    // Expand arrays only inside a correlated subquery. The outer query always
+    // counts and pages parents, even if several items match the same predicate.
+    fn sql(&self, q: &mut Q) -> R<(String, String)> {
+        if q.reg.get(&self.ty).is_some_and(|o| o.kind == "datatype") { return err("Choose a leaf of the nested data type") }
+        let col = format!("t0.{}", ident(&self.root.column));
+        let mut x = format!("(case when {col} is json object then {col}::json end)");
+        let mut tables = vec![];
+        for (key, list) in &self.steps {
+            q.args.push(Some(key.clone()));
+            x = format!("({x} -> ${}::text)", q.args.len());
+            if *list {
+                let n = tables.len();
+                tables.push(format!("json_array_elements(case when json_typeof({x})='array' then {x} end) j{n}(v)"));
+                x = format!("j{n}.v");
+            }
+        }
+        Ok((format!("({x} #>> '{{}}')::{}", pg(&self.ty)), tables.join(" cross join lateral ")))
+    }
+}
+
 struct Q<'a> { reg: &'a Registry, args: Vec<Option<String>>, guards: &'a Guards }
 impl Q<'_> {
     /// The condition that keeps a table's rows to those this person may see, for the table at alias `n`.
@@ -495,27 +552,6 @@ impl Q<'_> {
         let inner = self.cond(&to, alias + 1, rest, f)?;
         Ok(format!("exists (select 1 from {} t{n} where t{n}.{} = t{alias}.{}{g} and {inner})", to.sql(), ident(&b), ident(&a), n = alias + 1))
     }
-    // Each path segment must name a single field on the preceding data type.
-    // Bind JSON keys just like the filter value. Only mapped columns reach SQL.
-    fn embedded_field(&mut self, t: &Table, path: &str) -> R<(String, String)> {
-        let mut parts = path.split('.');
-        let root = t.col(parts.next().unwrap())?;
-        let mut ty = root.ty.clone();
-        let mut keys = vec![];
-        for name in parts {
-            if keys.len() >= 16 { return err("Data type path is too deep") }
-            let owner = self.reg.get(&ty).filter(|o| o.kind == "datatype")
-                .ok_or_else(|| ExprError::new(format!("Expected a nested data type in {path}")))?;
-            let col = Table::datatype(&owner)?.col(name)?.clone();
-            ty = col.ty;
-            self.args.push(Some(col.name));
-            keys.push(format!("${}::text",self.args.len()));
-        }
-        if self.reg.get(&ty).is_some_and(|o| o.kind == "datatype") { return err("Filter on a single field of the nested data type") }
-        let col = format!("t0.{}",ident(&root.column));
-        let sql = format!("(case when {col} is json object then {col}::json #>> array[{}] end)::{}",keys.join(","),pg(&ty));
-        Ok((sql,ty))
-    }
     fn filter(&mut self, t: &Table, f: &Value, skip_empty: bool) -> R<Option<String>> {
         let get = |k: &str| f.field(k).cloned().unwrap_or(Value::Null);
         match f {
@@ -548,8 +584,10 @@ impl Q<'_> {
                 };
                 let field = get("field");
                 if t.rt.is_none() && matches!(&field,Value::Text(s) if s.contains('.')) {
-                    let (x, ty) = self.embedded_field(t, &field.to_text())?;
-                    return test(self, x, &ty).map(Some)
+                    let path = EntityPath::resolve(self.reg, t, &field.to_text())?;
+                    let (x, from) = path.sql(self)?;
+                    let predicate = test(self, x, &path.ty)?;
+                    return Ok(Some(if from.is_empty() { predicate } else { format!("exists (select 1 from {from} where {predicate})") }))
                 }
                 let (rels, col) = self.field(t, &field)?;
                 if rels.iter().all(|r| !r["type"].as_str().unwrap_or("").ends_with("TO_MANY")) { let x = self.scalar(t, 0, &rels, &col)?; return test(self, x, &col.ty).map(Some) }
@@ -627,11 +665,24 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
         return Ok(QueryResult { rows: out, total, start, batch, ids: vec![], sort: p.field("sort").cloned().unwrap_or(Value::Null) });
     }
 
+    let filter_args = q.args.len();
     let mut ob = vec![];
-    for s in &sorts { if let Some(f) = s.field("field") { let (rels, col) = q.field(t, f)?; ob.push(format!("{} {}", q.scalar(t, 0, &rels, &col)?, dir(s))) } }
+    for s in &sorts {
+        let Some(f) = s.field("field") else { continue };
+        let order = dir(s);
+        let expr = if t.rt.is_none() && f.to_text().contains('.') {
+            let path = EntityPath::resolve(reg, t, &f.to_text())?;
+            let (x, from) = path.sql(&mut q)?;
+            if from.is_empty() { x } else { format!("(select {x} from {from} order by 1 {order} limit 1)") }
+        } else {
+            let (rels, col) = q.field(t, f)?;
+            q.scalar(t, 0, &rels, &col)?
+        };
+        ob.push(format!("{expr} {order}"));
+    }
     // A final sort by key keeps pages stable
     if let Ok(k) = t.key() { ob.push(format!("t0.{}", ident(&k.column))) }
-    let total = run(c, &format!("select count(*) from {} t0 {wh}", t.sql()), &q.args)?[0].get(0);
+    let total = run(c, &format!("select count(*) from {} t0 {wh}", t.sql()), &q.args[..filter_args])?[0].get(0);
     let tail = format!("{wh} {} limit {limit} offset {}", if ob.is_empty() { String::new() } else { format!("order by {}", ob.join(", ")) }, start - 1);
     let mut rs = if limit == 0 { vec![] } else { rows(c, t, &tail, &q.args)? };
     if t.rt.is_none() { decode_embedded(reg, t, &mut rs)?; }
@@ -648,14 +699,15 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
         let mut selected = Vec::new();
         let mut aliases = std::collections::HashSet::new();
         for item in columns.items() {
-            let col = t.col(&item.field("field").unwrap_or(&Value::Null).to_text())?;
+            let path = EntityPath::resolve(reg, t, &item.field("field").unwrap_or(&Value::Null).to_text())?;
             if item.field("visible").is_some_and(|v| !v.truthy()) { continue }
-            let alias = item.field("alias").filter(|v| !v.is_empty()).map_or_else(|| col.name.clone(), Value::to_text);
+            let alias = item.field("alias").filter(|v| !v.is_empty()).map_or_else(||
+                path.steps.last().map_or(&path.root.name, |(name, _)| name).clone(), Value::to_text);
             if !aliases.insert(alias.to_lowercase()) { return err(format!("Duplicate entity alias {alias}")) }
-            selected.push((alias, &col.name));
+            selected.push((alias, path));
         }
         for row in &mut rs {
-            *row = selected.iter().map(|(alias, key)| (alias.clone(), row[*key].clone())).collect();
+            *row = selected.iter().map(|(alias, path)| (alias.clone(), path.project(row))).collect();
         }
     }
     let id: Arc<str> = Arc::from(t.id.as_str());

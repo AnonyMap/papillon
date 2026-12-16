@@ -1710,7 +1710,7 @@ def main():
         assert c == 200, result
         return result["uuid"]
     place = fleet_type("Place",[dict(name="city",type="Text"),dict(name="bays",type="Integer")])
-    garage = fleet_type("Garage",[dict(name="site",type=place),dict(name="tags",type="Text",list=True)])
+    garage = fleet_type("Garage",[dict(name="site",type=place),dict(name="tags",type="Text",list=True),dict(name="sites",type=place,list=True)])
     depot = fleet_type("Depot",[dict(name="id",type="Integer",key=True),dict(name="garage",type=garage)])
     stores = dee("GET",S+"objects/"+ds)[1]
     c, result = dee("PUT",S+"objects/"+ds,dict(version=stores["version"],lists=dict(entities=stores["data"]["entities"]+[dict(name="depots",type=depot)])))
@@ -1718,7 +1718,7 @@ def main():
     depot_id = next(e["uuid"] for e in dee("GET",S+"objects/"+ds)[1]["data"]["entities"] if e["name"]=="depots")
     c, const = dee("POST",S+"objects",dict(kind="constant",name="FLT_DEPOTS",app=mine["uuid"],type="DataStoreEntity",value=[depot_id+"@"+ds]))
     assert c == 200, const
-    val = '{type!FLT_Depot(id: 11, garage: type!FLT_Garage(site: type!FLT_Place(city: "A_1", bays: 12))), a!map(id: 12, garage: a!map(site: a!map(city: "Ax1", bays: 2))), a!map(id: 13)}'
+    val = '{type!FLT_Depot(id: 11, garage: type!FLT_Garage(site: type!FLT_Place(city: "A_1", bays: 12), sites: {type!FLT_Place(city:"East",bays:20),type!FLT_Place(city:"West",bays:11)})), a!map(id: 12, garage: a!map(site: a!map(city: "Ax1", bays: 2))), a!map(id: 13)}'
     save = model("FLT Depots", [], [step(0,"core.0","Start",[1]), step(1,"appian.system.smart-services.write-to-data-store","Save",[2],
         params=[P_("DataStoreEntity","cons!FLT_DEPOTS"),P_("ValueToStore",val)]), step(2,"core.1","End",[])])
     eq("write nested values",started(save,{})["status"],"completed")
@@ -1760,7 +1760,19 @@ def main():
     check("migration totals only appear on upgrade",rerun.returncode == 0 and summary not in rerun.stdout)
     eq("legacy lists survive a second migration",sql_one("select garage::json #>> '{tags,1}' from appdata.flt_depot where id=14"),"B")
     eq("storage uses schema keys",sql_one("select garage::json #>> '{site,city}' from appdata.flt_depot where id=11"),"A_1")
-    for bad in ["garage.site.missing", "garage.tags", "id.city", "garage..city"]:
+    eq("scalar list membership",depot_query("garage.tags","=",'"B"')[1]["value"]["identifiers"],[14])
+    matches = depot_query("garage.sites.bays",">","10")[1]["value"]
+    eq("multiple matching children count once",(matches["totalCount"],matches["identifiers"]),(1,[11]))
+    def projected(sort, start=1):
+        expr = f'''a!queryEntity(cons!FLT_DEPOTS, a!query(selection:a!querySelection({{
+            a!queryColumn("garage.site.BAYS"),a!queryColumn("garage.sites.city","places")}}),
+            pagingInfo:a!pagingInfo({start},1,a!sortInfo("{sort}",false))))'''
+        return dee("POST",S+"test",dict(expression=expr),node=b)[1]["value"]
+    second = projected("garage.site.bays",2)
+    eq("sort numerically before paging and preserve identifiers",(second["totalCount"],second["identifiers"]),(5,[11]))
+    eq("project selected leaves in list order",second["data"],[{"bays":12,"places":["East","West"]}])
+    eq("sort by greatest list entry",projected("garage.sites.bays")["identifiers"],[11])
+    for bad in ["garage.site.missing", "garage.tags.city", "id.city", "garage..city"]:
         eq("invalid nested filter "+bad, depot_query(bad,"=","1")[0],400)
 
     section("Data type versions")
