@@ -75,3 +75,14 @@ test('several arguments are set together', () => {
   const src = '{a!x(label: "a", value: null, saveInto: {}), a!y(value: 1)}';
   assert.equal(S.setArgs(src, [1, src.indexOf(', a!y')], { value: 'ri!longName', saveInto: 'ri!longName', extra: '2' }), '{a!x(label: "a", value: ri!longName, saveInto: ri!longName, extra: 2), a!y(value: 1)}');
 });
+
+test('query editor recognizes its own nested calls and leaves other code alone', () => {
+  for (const measures of [[], ['COUNT','SUM','AVG'].map(fn => ({fn, field:'cost'}))]) {
+    const q = {type:'EQ Request', fields:['status'], measures, filters:[{field:'cost', op:'>=', value:'if(ri!x, 0, 2)'}, {field:'title', op:'includes', value:'"a, b"'}], any:true, up:false, sort:measures.length ? 'avg3' : 'cost', batch:10};
+    const text = S.queryText(q), src = 'count(' + text + ')';
+    assert.deepEqual(S.queryAt(src, 6, 6 + text.length), {s:6, e:6 + text.length, query:q});
+    assert.deepEqual(S.queryAt(src, 24, 24).query, q);
+    assert.equal(S.queryAt(src.replace('startIndex: 1', 'startIndex: 9'), 24, 24).query, undefined);
+    assert.equal(S.queryAt(src, 0, 0), null);
+  }
+});

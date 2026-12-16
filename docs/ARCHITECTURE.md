@@ -58,6 +58,8 @@ Objects are cached in memory. Every save takes a revision number, and each reque
 
 The interface designer edits text. Every component the server draws carries its position in the source, so clicking one finds its code, and changing a property replaces just that argument (`web/source.js`). Comments and layout survive.
 
+Place the caret in a generated a!queryRecordType call and choose Query to edit it. The editor only replaces queries it can reproduce. Add measures to count, sum or average a field. Checked fields then become grouping keys. Leave them clear for one total.
+
 Other editors send the server what changed, and it edits the stored XML (`crates/package/src/edit.rs`). Testing sends unsaved changes too. The server applies them, runs the object, then undoes any database change. Requests to other systems can't be undone, so only people who can edit an integration can test it.
 
 | File in `web/` | Holds |
