@@ -148,3 +148,36 @@ def branding(g, url):
     expect_name = tag + "_site"
     assert api(g, "GET", "site/" + tag)["name"] == expect_name
     assert next(s["name"] for s in api(g, "GET", "home")["sites"] if s["url"] == tag) == expect_name
+
+
+def environment(g, url):
+    import base64
+    old = api(g, "GET", "branding")
+    g.goto(url + "/suite/admin/branding")
+    logo = g.evaluate("document.createElement('canvas').toDataURL()")
+    try:
+        g.get_by_label("Environment name").fill("North office")
+        g.get_by_label("Accent colour").fill("#123abc")
+        g.get_by_label("Header colour").fill("#113355")
+        g.get_by_label("Background colour").fill("#f1f1f1")
+        g.get_by_label("Logo", exact=True).set_input_files(dict(name="test.png", mimeType="image/png",
+            buffer=base64.b64decode(logo.split(",")[1])))
+        expect(g.get_by_alt_text("Logo preview")).to_have_attribute("src", logo)
+        g.get_by_role("button", name="Save branding").click()
+        expect(g.get_by_text("Branding saved")).to_be_visible()
+        g.get_by_role("link", name="Home", exact=True).click()
+        expect(g.locator(".top .brand")).to_have_text("North office")
+        expect(g.locator(".top")).to_have_css("background-color", "rgb(17, 51, 85)")
+        expect(g.locator(".brand img")).to_have_attribute("src", logo)
+        visitor = g.context.browser.new_page()
+        visitor.goto(url + "/suite/")
+        expect(visitor.locator(".signin h1")).to_have_text("North office")
+        expect(visitor.locator(".signin img")).to_have_attribute("src", logo)
+        expect(visitor.locator(".signin .primary")).to_have_css("background-color", "rgb(18, 58, 188)")
+        assert visitor.request.put(url + "/suite/api/admin/branding", data={}).status == 401
+        visitor.close()
+        rejected = g.request.put(url + "/suite/api/admin/branding", data={"logo": "data:text/html;base64,AA=="},
+                                 headers={"x-csrf": api(g, "GET", "me")["csrf"]})
+        assert rejected.status == 400 and api(g, "GET", "branding")["name"] == "North office"
+    finally:
+        api(g, "PUT", "admin/branding", old)

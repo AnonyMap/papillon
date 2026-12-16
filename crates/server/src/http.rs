@@ -95,6 +95,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         ["metrics"] => return metrics(app),
         ["suite", "static", f] => return WEB.iter().find(|w| w.0 == *f).map(|w| Resp::bytes(w.1, w.2.into()).with("cache-control", "no-cache")).map_or_else(|| deny(404, "Not found"), Ok),
         ["suite", "api", "login"] if r.method == Method::POST => return sign_in(app, r),
+        ["suite", "api", "branding"] if get => return Ok(Resp::json(admin::branding(&mut app.pool.get()?)?)),
         ["suite", "api", "login", "options"] if get => return Ok(Resp::json(crate::sso::options(&mut app.pool.get()?, app.cfg.on("login.passwords"))?)),
         #[cfg(not(target_arch = "wasm32"))]
         ["suite", "auth", rest @ ..] if get => return crate::sso::route(app, r, rest),
@@ -148,7 +149,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         ("GET", ["home"]) => tx(app, &u, |h| {
             let sites: Vec<J> = h.reg.of("site").iter().filter(|o| h.can(o) >= Level::Viewer).map(|o| json!({ "name": ui::site_name(h, o), "url": o.data["urlStub"], "description": o.description, "accent": ui::site_color(h, o, "accentColor") })).collect();
             let reports: Vec<J> = h.reg.of("report").iter().filter(|o| h.can(o) >= Level::Viewer && o.data["task"] != true).map(|o| json!({ "name": o.name, "url": o.data["urlStub"], "description": o.description })).collect();
-            Ok(Resp::json(json!({ "sites": sites, "reports": reports, "tasks": tasks(h)? })))
+            Ok(Resp::json(json!({ "sites": sites, "reports": reports, "tasks": tasks(h)?, "branding": admin::branding(&mut h.c.borrow_mut())? })))
         }),
         ("GET", ["tasks"]) => tx(app, &u, |h| Ok(Resp::json(json!(tasks(h)?)))),
         ("GET", ["news"]) => tx(app, &u, |h| {

@@ -1,6 +1,6 @@
 // Admin console, for whoever runs the servers.
 import { fill, h, api, shell, where, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, icon, act } from './core.js';
-const enc = encodeURIComponent, PAGES = { overview: 'Overview', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
+const enc = encodeURIComponent, PAGES = { overview: 'Overview', branding: 'Branding', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
 export async function open([p = 'overview', x]) {
   const f = V[p]; if (!f) throw new Error('There is no such page.');
   const body = await f(x);
@@ -17,6 +17,41 @@ const V = {
     return [head('Overview'), warn.length ? h('ul', { class: 'notice', style: { paddingLeft: '30px' } }, warn.map(([t, l]) => h('li', {}, link('/suite/admin/' + l.split('?')[0], t)))) : h('p', { class: 'up' }, 'No problems found.'),
       h('section', { class: 'block' }, h('h2', {}, 'Nodes'), table(['Name', 'Address', 'Roles', 'Version', 'Started', 'State'], d.nodes.map(n => [n.name, n.address, n.roles, n.version || '–', ago(n.startedAt), h('span', { class: n.up ? 'up' : 'down' }, n.up ? 'Up' : n.seenAt ? (n.seenAt < '1971' ? 'Stopped' : `Down since ${ago(n.seenAt)}`) : 'Never started')]))),
       h('section', { class: 'block' }, h('h2', {}, 'System'), kv([['Papillon', d.version], ['PostgreSQL', d.postgres], ['Database size', `${(d.dbBytes / 1048576).toFixed(1)} MB`], ['Active users', d.users], ['Design objects', d.objects], ['Running processes', d.active]]))];
+  },
+  async branding() {
+    const saved = await api('GET', 'branding'), name = input(saved.name, { maxlength: 100, placeholder: 'Papillon' });
+    const file = h('input', { type: 'file', accept: 'image/png,image/jpeg' }), preview = h('img', { alt: 'Logo preview', height: 56 });
+    const colours = { accentColor: 'Accent colour', headerBackgroundColor: 'Header colour', backgroundColor: 'Background colour' };
+    const inputs = Object.fromEntries(Object.keys(colours).map(k => [k, input(saved[k], { placeholder: '#46708C', maxlength: 7 })]));
+    let logo = saved.logo || '';
+    const show = () => { preview.src = logo || '/suite/static/logo.svg'; };
+    show();
+    const save = btn('Save branding', async () => {
+      const data = { name: name.value, logo };
+      for (const [k, el] of Object.entries(inputs)) data[k] = el.value;
+      await api('PUT', 'admin/branding', data);
+      toast('Branding saved'); await reload();
+    }, 'primary');
+    file.onchange = act(async () => {
+      const f = file.files[0]; if (!f) return;
+      if (f.size > 256 * 1024 || !['image/png', 'image/jpeg'].includes(f.type)) { file.value = ''; throw new Error('Choose a PNG or JPEG up to 256 KiB'); }
+      save.disabled = true;
+      try {
+        const src = await new Promise((resolve, reject) => {
+          const r = new FileReader(); r.onload = () => resolve(r.result); r.onerror = () => reject(r.error); r.readAsDataURL(f);
+        });
+        const img = new Image(); img.src = src; await img.decode();
+        if (file.files[0] === f) { logo = src; show(); }
+      } finally { save.disabled = false; }
+    });
+    const clear = () => { logo = ''; file.value = ''; show(); };
+    return [head('Branding', 'Home and sign-in. The name, colours and logo are public.'),
+      h('section', { class: 'block', style: { maxWidth: '540px' } }, field('Environment name', name),
+        field('Logo', file, 'PNG or JPEG up to 256 KiB'), h('div', { class: 'row' }, preview, btn('Remove logo', clear, 'small')),
+        Object.entries(colours).map(([k, label]) => field(label, inputs[k], 'Six-digit hex or blank for the default')),
+        h('div', { class: 'row' }, save, btn('Cancel', reload), btn('Restore defaults', () => {
+          name.value = ''; for (const e of Object.values(inputs)) e.value = ''; clear();
+        })))];
   },
   async users() {
     const l = await api('GET', 'admin/users');

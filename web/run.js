@@ -21,7 +21,7 @@ async function home() {
   shell('home', [h('div', { class: 'head' }, h('h1', {}, 'Home')),
     h('section', { class: 'block' }, h('h2', {}, `Your tasks${d.tasks.length ? ` (${d.tasks.length})` : ''}`), taskList(d.tasks)),
     d.reports.length > 0 && h('section', { class: 'block' }, h('h2', {}, 'Reports'), h('div', { class: 'apps' }, d.reports.map(s => { const a = link('/suite/reports/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; }))),
-    h('section', { class: 'block' }, h('h2', {}, 'Apps'), d.sites.length ? h('div', { class: 'apps' }, d.sites.map(s => { const a = link('/suite/sites/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; })) : h('p', { class: 'muted' }, session.user.role === 'user' ? 'You don’t have access to any apps yet. Ask an administrator.' : 'No sites yet. Build or import an application in Designer.'))], 'Home');
+    h('section', { class: 'block' }, h('h2', {}, 'Apps'), d.sites.length ? h('div', { class: 'apps' }, d.sites.map(s => { const a = link('/suite/sites/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; })) : h('p', { class: 'muted' }, session.user.role === 'user' ? 'You don’t have access to any apps yet. Ask an administrator.' : 'No sites yet. Build or import an application in Designer.'))], 'Home', '', d.branding);
 }
 /** A public portal page. No one signs in: it runs as the portal's service account. */
 export async function portal() {

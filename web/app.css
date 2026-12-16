@@ -242,3 +242,10 @@ label.check { display: flex; gap: 8px; align-items: center; margin: 8px 0; } fie
 .site-logo strong { overflow: hidden; text-overflow: ellipsis; }
 .s-side .site-logo { max-width: 100%; }
 .site-body .screen.busy::before { content: ""; z-index: 5; position: fixed; inset: 0 0 auto; height: 3px; background: var(--loading, var(--accent)); }
+.top.branded { background: var(--env-bar); color: var(--env-ink); }
+.top.branded nav a { color: inherit; }
+.top .brand img, .signin img, img[alt="Logo preview"] { object-fit: contain; max-width: 100%; }
+.top .brand img { width: auto; max-width: 140px; }
+.top .brand, .signin h1 { overflow-wrap: anywhere; }
+.signin { background: var(--env-bg); border-top: solid var(--env-bar, transparent) 5px; }
+.signin.branded form { background: var(--card); padding: 22px; border-radius: var(--r); box-shadow: var(--sh); }

@@ -6,6 +6,41 @@ use crate::{proc, store, App};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value as J};
 
+/// Only this setting is public. Logos are standalone copies, never document IDs.
+pub fn branding(c: &mut crate::db::Conn) -> Result<J> {
+    Ok(c.query_opt("select value from pp_setting where key='branding'", &[])?
+        .map_or_else(|| json!({}), |r| r.get(0)))
+}
+
+fn read_branding(j: &J) -> Result<J> {
+    use base64::Engine;
+    let get = |k: &str| j[k].as_str().unwrap_or("").trim();
+    let name = get("name");
+    if name.chars().count() > 100 { bail!("Use at most 100 characters for the environment name") }
+    let mut out = json!({ "name": name });
+    for key in ["accentColor", "headerBackgroundColor", "backgroundColor"] {
+        let v = get(key);
+        if !v.is_empty() && !(v.len() == 7 && v.starts_with('#') && v[1..].bytes().all(|b| b.is_ascii_hexdigit())) {
+            bail!("Use six-digit colours such as #46708C")
+        }
+        out[key] = json!(v);
+    }
+    let logo = get("logo");
+    if !logo.is_empty() {
+        let (kind, data) = logo.split_once(',').context("Upload a PNG or JPEG logo")?;
+        if data.len() > 350_000 { bail!("Use a logo up to 256 KiB") }
+        let bytes = base64::engine::general_purpose::STANDARD.decode(data).context("Invalid image data")?;
+        if bytes.len() > 256 * 1024 { bail!("Use a logo up to 256 KiB") }
+        match kind {
+            "data:image/png;base64" if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => (),
+            "data:image/jpeg;base64" if bytes.starts_with(b"\xff\xd8\xff") => (),
+            _ => bail!("Upload a PNG or JPEG logo"),
+        }
+        out["logo"] = json!(logo);
+    }
+    Ok(out)
+}
+
 type Time = chrono::DateTime<chrono::Utc>;
 pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp> {
     let js = |j: J| Ok(Resp::json(j));
@@ -13,6 +48,12 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
     let mut c = app.pool.get()?;
     let note = |a: &str, t: &str| app.log.audit(&u.username, &r.ip, a, t);
     match (r.method.as_str(), seg) {
+        ("PUT", ["branding"]) => {
+            let value = read_branding(&r.json()?)?;
+            c.execute("insert into pp_setting(key,value) values ('branding',$1) on conflict (key) do update set value=excluded.value", &[&value])?;
+            note("branding-change", "environment");
+            ok()
+        }
         ("GET", ["overview"]) => {
             let n = |c: &mut crate::db::Conn, q: &str| -> Result<i64> { Ok(c.query_one(q, &[])?.get(0)) };
             let nodes = nodes(&mut c, app)?;

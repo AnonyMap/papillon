@@ -154,3 +154,14 @@ Each object imports or fails on its own. Unchanged objects are skipped. Group me
 | Emails don't arrive | Admin console > Email. Without `smtp.host` they are held |
 | Someone is locked out | `papillon user reset <name>` |
 | Nobody can sign in as administrator | `papillon user add <name> --role admin` on any node |
+
+## Environment branding
+
+In **Admin console → Branding**, set the name, accent, header and background
+colours for Home and sign-in. Upload a PNG or JPEG up to 256 KiB. Use
+**Restore defaults** then **Save branding** to clear the overrides.
+
+These settings are public, including the uploaded copy of the logo. They
+live in PostgreSQL in `pp_setting` under `branding`. All nodes use them on
+the next page load. Deploying an application leaves them alone. Each site
+keeps its own branding.
