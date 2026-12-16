@@ -120,6 +120,7 @@ pub struct QueryResult { pub rows: Vec<Value>, pub total: i64, pub start: i64, p
 
 /// Everything the engine needs from the platform around it.
 pub trait Host {
+    fn eval_rule(&self, _id: &str, eval: &mut dyn FnMut() -> Result<Value>) -> Result<Value> { eval() }
     fn rule_time(&self, _id: &str, _elapsed: std::time::Duration) {}
     fn calendar(&self, name: &str) -> Result<Arc<crate::calendar::Calendar>> {
         if name.is_empty() || name.eq_ignore_ascii_case("default") { Ok(Arc::new(Default::default())) }
@@ -465,7 +466,7 @@ impl<'h> Ctx<'h> {
     fn rule_body(&self, id: &str, body: &Arc<Expr>, env: &Env) -> Result<Value> {
         #[cfg(not(target_arch = "wasm32"))]
         let start = std::time::Instant::now();
-        let value = self.eval(body, env);
+        let value = self.host.eval_rule(id, &mut || self.eval(body, env));
         #[cfg(not(target_arch = "wasm32"))]
         self.host.rule_time(id, start.elapsed());
         value
@@ -677,7 +678,12 @@ impl<'h> Ctx<'h> {
         let mut f = Fields::new();
         f.insert("#t".into(), Value::text(name));
         for (i, a) in args.iter().enumerate() {
-            let k = match &a.name { Some(k) => keys.iter().find(|x| x.eq_ignore_ascii_case(k)).map_or_else(|| k.clone(), |x| x.to_string()), None => keys.get(i).map_or_else(|| format!("arg{i}"), |k| k.to_string()) };
+            let k = match &a.name {
+                // This named parameter is shared by fields, layouts and buttons.
+                Some(k) if k.eq_ignore_ascii_case("validationGroup") && component_name(name).is_some() => "validationGroup".into(),
+                Some(k) => keys.iter().find(|x| x.eq_ignore_ascii_case(k)).map_or_else(|| k.clone(), |x| x.to_string()),
+                None => keys.get(i).map_or_else(|| format!("arg{i}"), |k| k.to_string()),
+            };
             let kl = k.to_lowercase();
             let v = if lazy.contains(&kl.as_str()) || kl == "formatvalue" || LAZY_ARGS.contains(&kl.as_str()) { Value::Func(Arc::new(Closure::Lazy(a.value.clone(), env.clone()))) } else { self.eval(&a.value, env)? };
             f.insert(k, v);

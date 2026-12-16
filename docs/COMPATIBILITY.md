@@ -66,6 +66,8 @@ Process steps that run: start, end, AND/OR/XOR gateways, timers, script task, us
 
 Use `a!imageField(isGallery: true)` for an expandable gallery. Linked images keep their own links. Video fields and billboards accept `a!webVideo` with a direct HTTPS source or a YouTube or Vimeo URL. Document viewers use the browser's own PDF, plain text or image handling and include a download link. Other formats require downloading.
 
+Buttons and submit links with a `validationGroup` check only matching fields. Group names ignore surrounding spaces and ASCII case. Submitting without a group checks ungrouped fields. On a non-submit button, supplying a group or setting `validate: true` requests validation. Explicit `validate: false` skips validation, including on a grouped Cancel button. In Designer, choose Behavior on the input and button to give them the same group.
+
 Submit links support saves and validation groups. On signed-in screens, start process links and record action items open a start form in a dialog. The server reads parameters from the evaluated link and resolves the action and its record context again. The parent interface refreshes on submission. These are Papillon behaviors, unverified against Appian.
 
 ### Event history lists

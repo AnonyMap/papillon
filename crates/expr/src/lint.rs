@@ -43,7 +43,8 @@ pub fn names(e: &Expr, domain: &str, out: &mut HashSet<String>) {
 pub fn check(src: &str, slow: &dyn Fn(&str) -> bool) -> Vec<Finding> {
     let Ok(e) = parse(src) else { return vec![] };
     let mut out = vec![];
-    walk(&e, false, slow, &mut out);
+    walk(&e, false, slow, &mut out, &mut HashSet::new());
+    out.sort_by_key(|f| f.span.0);
     out
 }
 
@@ -74,39 +75,48 @@ pub fn queries(src: &str, slow: &dyn Fn(&str) -> bool) -> bool {
     parse(src).is_ok_and(|e| any(&e, slow))
 }
 
-fn walk(e: &Expr, looping: bool, slow: &dyn Fn(&str) -> bool, out: &mut Vec<Finding>) {
+fn walk(e: &Expr, looping: bool, slow: &dyn Fn(&str) -> bool, out: &mut Vec<Finding>, free: &mut HashSet<String>) {
+    if let ExprKind::Name(d, n) = &e.kind { if d == "local" { free.insert(n.to_lowercase()); } }
     if let ExprKind::Call(f, args) = &e.kind {
         let n = called(f).unwrap_or_default();
         if looping {
             if QUERIES.contains(&n.as_str()) { out.push(Finding { text: format!("{} runs once for every item of a loop. Query once before the loop and look items up in the result", display(&n)), span: e.span }) }
             else if let ExprKind::Ref(id) = &f.kind { if sysrule(id).is_none() && slow(id) { out.push(Finding { text: "A rule that queries data runs once for every item of a loop. Query once before the loop and look items up in the result".into(), span: e.span }) } }
         }
-        if matches!(n.as_str(), "a!localvariables" | "load" | "with") { unused_locals(args, out) }
+        if matches!(n.as_str(), "a!localvariables" | "load" | "with") {
+            let Some((body, decls)) = args.split_last() else { return };
+            // Walk backwards. A binding covers later declarations and the body,
+            // but its own initializer can still refer to the outer binding.
+            let mut used = HashSet::new();
+            walk(&body.value, looping, slow, out, &mut used);
+            for a in decls.iter().rev() {
+                let name = match (&a.name, &a.value.kind) {
+                    (Some(k), _) => split_name(k).1,
+                    (None, ExprKind::Name(d, k)) if d == "local" => k.clone(),
+                    _ => continue,
+                };
+                if !used.remove(&name.to_lowercase()) {
+                    out.push(Finding { text: format!("local!{name} is never used"), span: a.value.span });
+                }
+                if a.name.is_some() { walk(&a.value, looping, slow, out, &mut used) }
+            }
+            free.extend(used);
+            return
+        }
         let inner = looping || LOOPS.contains(&n.as_str());
-        walk(f, looping, slow, out);
+        walk(f, looping, slow, out, free);
         for (i, a) in args.iter().enumerate() {
             // A loop's list is worked out once; only what it does for each item repeats
             let each = inner && !(LOOPS.contains(&n.as_str()) && !looping && (i == 0 && a.name.is_none() || a.name.as_deref().is_some_and(|k| k.eq_ignore_ascii_case("items"))));
-            walk(&a.value, each, slow, out);
+            walk(&a.value, each, slow, out, free);
         }
         return
     }
-    for k in kids(e) { walk(k, looping, slow, out) }
+    for k in kids(e) { walk(k, looping, slow, out, free) }
 }
 
 fn display(n: &str) -> String {
     match n { "a!queryrecordtype" => "a!queryRecordType()".into(), "a!queryentity" => "a!queryEntity()".into(), "a!queryrecordbyidentifier" => "a!queryRecordByIdentifier()".into(), "a!queryprocessanalytics" => "a!queryProcessAnalytics()".into(), n => format!("{n}()") }
-}
-
-fn unused_locals(args: &[crate::parser::Arg], out: &mut Vec<Finding>) {
-    let Some((_, decls)) = args.split_last() else { return };
-    for (i, a) in decls.iter().enumerate() {
-        let Some(k) = &a.name else { continue };
-        let name = split_name(k).1.to_lowercase();
-        let mut seen = HashSet::new();
-        for b in &args[i + 1..] { names(&b.value, "local", &mut seen) }
-        if !seen.contains(&name) { out.push(Finding { text: format!("local!{} is never used", split_name(k).1), span: a.value.span }) }
-    }
 }
 
 #[cfg(test)]
@@ -120,6 +130,17 @@ mod tests {
         assert_eq!(texts("a!localVariables(local!a: 1, local!b: 2, local!b)"), vec!["local!a is never used"]);
         // Saving into a variable is using it
         assert!(texts("a!localVariables(local!x, local!y: 1, a!buttonWidget(saveInto: local!y))").iter().all(|t| !t.contains("local!y")));
+    }
+
+    #[test]
+    fn unused_locals_respect_scope_and_declaration_order() {
+        assert_eq!(texts("a!localVariables(local!empty, 1)"), ["local!empty is never used"]);
+        assert_eq!(texts("a!localVariables(local!x: 0, with(local!X: 1, local!x))"), ["local!x is never used"]);
+        assert_eq!(texts("load(local!x: 0, with(local!X, local!x))"), ["local!x is never used"]);
+        assert!(texts("a!localVariables(local!x: 1, with(local!X: local!x + 1, local!x))").is_empty());
+        assert!(texts(r##"#"SYSTEM_SYSRULES_localVariables"(local!x, a!textField(saveInto: local!X))"##).is_empty());
+        assert_eq!(texts(r#"a!localVariables(local!x, /* local!x */ "local!x")"#), ["local!x is never used"]);
+        assert_eq!(texts("a!localVariables(local!x: 1, {with(local!X: 2, 0), local!x})"), ["local!X is never used"]);
     }
 
     #[test]

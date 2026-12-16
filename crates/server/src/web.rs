@@ -66,11 +66,13 @@ async fn entry(State(app): State<&'static App>, ConnectInfo(peer): ConnectInfo<s
     }.await;
     if let Err(e) = read { return build(Resp::json(json!({ "error": format!("Couldn't read the request: {e}") })).code(if e.contains("length limit") || e.contains("too large") { 413 } else { 400 }), https) }
     let m = method.clone();
+    let route = crate::timings::route(m.as_str(), &path);
     let resp = tokio::task::spawn_blocking(move || {
         let r = Req { method, path: decoded, query: uri.query().unwrap_or("").into(), headers, body, parts, ip };
-        http::answer(app, &r)
+        let resp = crate::trace::request(&route, t, || http::answer(app, &r));
+        crate::timings::record(&route, t.elapsed(), true);
+        resp
     }).await.unwrap_or_else(|e| Resp::json(json!({ "error": e.to_string() })).code(500));
-    crate::timings::record(&crate::timings::route(m.as_str(), &path), t.elapsed(), true);
     app.requests.fetch_add(1, Ordering::Relaxed);
     app.request_ms.fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
     if t.elapsed().as_secs() >= 5 { app.log.warn(&format!("slow request: {m} {path} took {:.1}s", t.elapsed().as_secs_f32())) }

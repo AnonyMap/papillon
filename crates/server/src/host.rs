@@ -532,6 +532,7 @@ fn one(k: &str, v: Value) -> Value { Value::map([(k.to_string(), v)].into_iter()
 // rules and references, without starting another query, process or integration.
 struct Reader<'a>(&'a dyn Host, chrono::NaiveDateTime);
 impl Host for Reader<'_> {
+    fn eval_rule(&self, id: &str, eval: &mut dyn FnMut() -> R<Value>) -> R<Value> { self.0.eval_rule(id, eval) }
     fn now(&self) -> chrono::NaiveDateTime { self.1 }
     fn type_fields(&self, id: &str) -> Vec<(String, String)> { self.0.type_fields(id) }
     fn user(&self) -> String { self.0.user() }
@@ -544,6 +545,8 @@ impl Host for Reader<'_> {
 }
 
 impl Host for PHost<'_> {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn eval_rule(&self, id: &str, eval: &mut dyn FnMut() -> R<Value>) -> R<Value> { crate::trace::run(crate::trace::Work::Rule(id), eval) }
     fn rule_time(&self, id: &str, elapsed: std::time::Duration) { crate::timings::record(id, elapsed, false); }
     fn zone(&self) -> &str { &self.user.zone }
     fn calendar(&self, name: &str) -> R<Arc<Calendar>> {
@@ -689,7 +692,7 @@ impl Host for PHost<'_> {
     }
     fn user(&self) -> String { self.user.username.clone() }
     fn query(&self, kind: &str, a: &Fields) -> R<QueryResult> {
-        self.step(|| {
+        let query = || self.step(|| {
             if kind == "queryprocessanalytics" { return self.process_report(a) }
             if kind == "queryentity" { let t = self.entity(arg(a, "entity"))?; let q = arg(a, "query").fields().cloned().unwrap_or_default(); return records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &records::Guards::new(), self) }
             let o = self.readable_record(arg(a, "recordType"))?;
@@ -706,7 +709,11 @@ impl Host for PHost<'_> {
                 return self.rule_page(&t, id, &q)
             }
             records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &g, &Reader(self, self.now()))
-        })
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        return crate::trace::run(crate::trace::Work::Query(kind), query);
+        #[cfg(target_arch = "wasm32")]
+        query()
     }
     fn native(&self, rule: &RuleDef, args: &Fields, saving: bool) -> R<Value> {
         let o = self.reg.get(&rule.uuid).ok_or_else(|| ExprError::new("This integration no longer exists"))?;
@@ -929,6 +936,10 @@ impl ProcHost for PHost<'_> {
         Ok(Box::new(self.scoped(self.reg.clone(), user)))
     }
     fn run_step(&self, step: &mut dyn FnMut() -> R<bool>) -> R<bool> { self.step(step) }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn run_node(&self, model: &str, node: i64, step: &mut dyn FnMut() -> R<bool>) -> R<bool> {
+        crate::trace::run(crate::trace::Work::Step(model, node), || self.run_step(step))
+    }
     fn create_task(&self, t: TaskSpec) -> R<()> {
         let mut c = self.c.borrow_mut();
         let id: i64 = c.query_one("insert into pp_task(process,token,node,name,inputs,deadline,notify) values ($1,$2,$3,$4,$5,$6,$7) returning id", &[&self.pid.get(), &t.token, &t.node, &t.name, &Value::map(t.inputs).to_json(), &t.deadline.map(|d| d.and_utc()), &t.notify]).map_err(records::db)?.get(0);

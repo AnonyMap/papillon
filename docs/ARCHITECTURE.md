@@ -54,6 +54,8 @@ Enforce visibility inside the rule. Readers subject to additional row restrictio
 
 A database record type maps to a table in the `appdata` schema. Queries are built with parameters, and identifiers come only from the record type's definition. Related records load one relationship at a time. Export CSV replays all pages of the record list in one database snapshot using the saved search, filters, sort and visible columns. Text starting with a spreadsheet formula marker gets a leading apostrophe.
 
+When writing rows, leave the integer key empty for PostgreSQL to generate it. An update leaves the sequence alone so it cannot reuse a key another transaction just reserved. An explicit key ahead of the sequence takes a table writer lock and advances the sequence after the write.
+
 In Designer, Record Events enables a history table per record type. The setting travels in a Papillon XML processing instruction. Write Records and Delete Records (including steps run by actions) log the acting user, time and operation in the same transaction. The record view shows the latest 100 events for that key after checking row access. Disabling tracking keeps existing history. Record and data store entity writes and deletes log once for each enabled type backed by the table. Direct SQL is outside this history.
 
 On a tracked update, the writer locks the previous row before saving. History stores old and new values for mapped source fields, excluding keys and calculated fields. Reads check the current row rules and match each field by column and field ID. Papillon grants field access through the record type. A narrower type on the same table has its own history. Keep sensitive fields out of types whose readers should never see their previous values. Old events from before this feature have no field changes.
@@ -69,6 +71,8 @@ Entity writes store embedded values as JSON in the existing text column. Schema 
 Objects are cached in memory. Every save takes a revision number, and each request asks for anything newer, so a change made on one node is seen by the next request on any other.
 
 ## In Designer
+
+Monitor checks saved rules and interfaces for unused inputs and local variables. A save target counts as a use. A nested declaration hides the outer name from that point on, while its initializer can still read the outer value. Quoted text and comments do not count.
 
 The interface designer edits text. Every component the server draws carries its position in the source, so clicking one finds its code, and changing a property replaces just that argument (`web/source.js`). Comments and layout survive.
 

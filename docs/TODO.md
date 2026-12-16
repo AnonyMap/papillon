@@ -14,8 +14,6 @@ Order within a section is roughly by value.
 
 - [ ] Plug-ins and admin console settings in deployments
 - [ ] Run on a production Kubernetes cluster with a real ingress (tested on a local kind cluster so far), then a Helm chart or operator
-- [ ] Load testing. Nobody has measured how many people a node can serve
-- [ ] Tracing
 
 ## Data
 
@@ -27,7 +25,7 @@ Order within a section is roughly by value.
 
 ## Expressions
 
-- [ ] Less common functions. `papillon check` names the ones your package needs
+- [ ] Less common functions in other packages. Run `papillon check app.zip --json` and look under `gaps`. The bundled examples have no known function gaps
 - [ ] Excel display formats, encrypted files and legacy .xls workbooks. The built-in readers currently accept .xlsx
 
 ## Processes
@@ -43,7 +41,7 @@ Order within a section is roughly by value.
 
 ## Designer
 
-- [ ] More design guidance: slow expressions beyond queries in loops
+- [ ] Detect slow expressions beyond queries in loops. Monitor already flags unused rule inputs and local variables
 - [ ] Appian's plug-ins view. It is greyed out under New
 - [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian portal export compatibility remains unverified.
 - [ ] Verify CSS profile references in real Appian exports. Papillon supports named profiles with a subset of CSS properties

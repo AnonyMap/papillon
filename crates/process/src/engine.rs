@@ -41,6 +41,7 @@ pub trait ProcHost: Host {
     fn designer(&self) -> R<Box<dyn ProcHost + '_>> { Err(ExprError::new("No active process designer")) }
     /// Group the service and its output mappings in one database savepoint.
     fn run_step(&self, step: &mut dyn FnMut() -> R<bool>) -> R<bool> { step() }
+    fn run_node(&self, _model: &str, _node: i64, step: &mut dyn FnMut() -> R<bool>) -> R<bool> { self.run_step(step) }
     fn create_task(&self, t: TaskSpec) -> R<()>;
     fn set_timer(&self, token: i64, due: NaiveDateTime) -> R<()>;
     /// Schedules escalation `index` of the task waiting at `token`.
@@ -111,7 +112,7 @@ impl<'a> Engine<'a> {
             if steps == MAX_STEPS { break }
             if !self.admit(s, i) { continue }
             let t = s.tokens[i].clone();
-            match self.host.run_step(&mut || self.as_actor(t.node, |e| e.step(s, pvs, &t))) {
+            match self.host.run_node(&self.model.uuid, t.node, &mut || self.as_actor(t.node, |e| e.step(s, pvs, &t))) {
                 Ok(true) => return Flow::Completed,
                 Ok(false) => self.host.checkpoint(s, pvs),
                 Err(e) => {

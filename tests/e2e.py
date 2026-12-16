@@ -123,12 +123,16 @@ def main():
         if n is b: n.set["secret.key"] = re.search(r"secret\.key=(.+)", (a.home / "conf/passwords.properties").read_text())[1]
         r = n.configure(); check(f"{n.home.name}: configure", r.returncode == 0, r.stderr)
     eq("passwords are only readable by their owner", oct((a.home / "conf/passwords.properties").stat().st_mode & 0o777), "0o600")
+    r = a.cli("settings", PAPILLON_TRACING_ENDPOINT="file:///tmp/trace")
+    check("invalid collector URL is refused", r.returncode and "tracing.endpoint" in r.stderr, r.stderr)
     r = a.cli("doctor", PAPILLON_DB_PASSWORD="wrong"); check("doctor explains a wrong password", r.returncode and "password" in (r.stdout + r.stderr).lower(), r)
     r = a.cli("doctor", PAPILLON_DB_TLS="require")
     check("required TLS refuses a plaintext database", r.returncode and "PostgreSQL at" in r.stdout, r.stdout)
     r = a.cli("start"); check("node a starts", r.returncode == 0, r)
     assert sql("""insert into pp_setting values ('branding','{"logo":"data:image/png;base64,iVBORw0KGgo="}')""")
-    r = b.cli("start"); check("node b joins", r.returncode == 0, r)
+    import otlp
+    collector = otlp.Collector()
+    r = b.cli("start", PAPILLON_TRACING_ENDPOINT=collector.url); check("node b joins", r.returncode == 0, r)
     import hashlib
     image = bytes.fromhex("89504e470d0a1a0a")
     digest = hashlib.sha256(image).hexdigest()
@@ -180,7 +184,16 @@ def main():
     dev, pr = Client(a, key=dk), Client(prod, key=pk)
     apps = dev("GET", "/suite/api/studio/objects")[1]; app = next(o for o in apps if o["kind"] == "application")["uuid"]
     r = a.cli("deploy", "export", app, "--out", TMP / "dev.zip", "--url", b.url, "--key", dk); check("export from the other node", r.returncode == 0, r.stderr)
-    r = a.cli("check", TMP / "dev.zip"); check("check finds no gaps in our own package", r.returncode == 0 and "EQ" not in r.stdout.split("Not supported")[-1] or "can run" in r.stdout, r.stdout)
+    r = a.cli("check", TMP / "dev.zip")
+    check("check finds no gaps in our own package", r.returncode == 0 and "Not supported yet" not in r.stdout and "ERROR" not in r.stdout, r.stdout)
+    def check_package(path):
+        r = a.cli("check", path, "--json")
+        assert r.returncode == 0, r.stderr
+        report = json.loads(r.stdout)
+        check(f"check reads {path.name}", report["objects"] and not report["unreadable"], report)
+        return report["gaps"]
+    for package in sorted((ROOT / "examples").glob("*.zip")):
+        eq(f"check finds no gaps in {package.name}", check_package(package), [])
     zip1 = (TMP / "dev.zip").read_bytes()
     before = len(pr("GET", "/suite/api/studio/objects")[1])
     r = a.cli("deploy", "inspect", TMP / "dev.zip", "--url", prod.url, "--key", pk); check("inspection passes", r.returncode == 0 and "0 unchanged" in r.stdout, r.stdout + r.stderr)
@@ -272,6 +285,20 @@ def main():
     evil = io.BytesIO()
     with zipfile.ZipFile(evil, "w") as z: z.writestr("../../../../tmp/papillon-evil.xml", "<x/>"); z.writestr("META-INF/MANIFEST.MF", "x")
     pr.form(f"{DEP}/inspections", {"packageFileName": "p.zip"}, [("p.zip", evil.getvalue())]); check("paths in a ZIP can't escape", not os.path.exists("/tmp/papillon-evil.xml"))
+
+    section("Load tool")
+    for account in ("load1", "load2"):
+        r = prod.cli("user", "add", account, "--group", "EQ Users", "--group", "EQ Approvers", "--password-stdin", stdin="test workload pw\n")
+        assert r.returncode == 0, r.stderr
+    assert pr("POST", "/suite/webapi/equipment-categories", {"name": "Test"})[0] == 201
+    def load(users):
+        return sp.run([sys.executable, ROOT / "tools/load.py", prod.url, "--users", str(users), "--rounds", "1"],
+                      env={**os.environ, "PAPILLON_LOAD_PASSWORD": "test workload pw"}, text=True, capture_output=True, timeout=60)
+    r = load(3)
+    check("missing account stops the load before any writes", r.returncode and "load3" in r.stderr and not pr("GET", "/suite/webapi/equipment-requests")[1], r.stderr)
+    r = load(2)
+    check("load tool reports the full mix and percentiles", r.returncode == 0 and "28 requests" in r.stdout and "p99 ms" in r.stdout and "task submit" in r.stdout, r.stdout + r.stderr)
+    eq("two users each completed their approval", psql("select count(distinct requestedby) from appdata.eq_request where status='Approved'", "prod").stdout.splitlines()[2].strip(), "2")
 
     section("People and permissions")
     adm = Client(a, "admin", "first console pw 1"); eq("administrator signs in", adm.status, 200)
@@ -498,13 +525,22 @@ def main():
     t = Screen(ben, kind="task", id=ts[0]["id"]); t.send("Note", "Fine"); c, _ = t.send("Approve", who=ana); check("nor use the approver's screen", c in (400, 403, 404), c)
     eq("second approver joins", adm("POST", f"/suite/api/admin/groups/{groups['EQ Approvers']}/members", {"id": "zed"})[0], 200)
     other = Screen(zed, kind="task", id=ts[0]["id"])
+    # Another transaction has allocated a key but its row isn't visible to the approver yet.
+    reserved = sql_one("select nextval(pg_get_serial_sequence('appdata.eq_request','id'))")
     results = race(a, b, lambda node: (other if node is a else t).send("Approve", node=node))
     eq("competing task submissions report one conflict", sorted(c for c, _ in results), [200, 409])
     eq("one approver finishes the task", sum(c == 200 and bool(r.get("done")) for c, r in results), 1)
     rows = until(lambda: (lambda l: l if all(x["status"] == "Approved" for x in l) else None)(dev("GET", "/suite/webapi/equipment-requests")[1])); check("both requests end approved", len(rows or []) == 2, dev("GET", "/suite/webapi/equipment-requests"))
     check("text is stored exactly", {r["title"] for r in rows or []} == {"Small <b>one</b>", "Large'; drop table eq_request;--"}, rows)
     eq("the task is gone", ben("GET", "/suite/api/tasks")[1], [])
+    eq("approval never rewinds a reserved request ID", sql_one("select pg_sequence_last_value(pg_get_serial_sequence('appdata.eq_request','id')::regclass)"), reserved)
     d = Screen(ana, kind="page", site="equipment", page="dashboard"); check("the dashboard counts them", find(d.ui, lambda v: v.get("totalCount") == 2), d.r)
+
+    # Open on the traced node. Edits reuse the categories cached when the screen first opened.
+    eq("open a fresh form on the traced node", ana("POST", "/suite/api/screen", dict(kind="page", site="equipment", page="new"), node=b)[0], 200)
+    Client(b).raw("GET", "/suite/api/tasks/private-path?key=private-query")
+    collector.verify(until, check, [passwords["ana"], dk, "private-path", "private-query", "drop table eq_request"])
+    eq("collector loss does not interrupt requests", ana("GET", "/suite/api/home", node=b)[0], 200)
 
     section("Designer")
     rule = next(o for o in apps if o["name"] == "EQ_needsApproval")["uuid"]; o = dee("GET", f"/suite/api/studio/objects/{rule}")
@@ -740,6 +776,23 @@ def main():
     check("and a query run for every item of a loop", any(x.startswith("a!queryRecordType() runs once for every item") for x in f), f)
     c, r = adm("POST", S + "objects", {"kind": "rule", "name": "EQ_lookupMany", "app": app, "params": [{"name": "ids", "type": "Number (Integer)"}], "expression": f'a!forEach(ri!ids, rule!EQ_lookupEach(ids: fv!item))'}); assert c == 200, r
     check("even through a rule", any(x["text"].startswith("A rule that queries data runs once") for x in adm("GET", f"{S}health?object={r['uuid']}")[1]["findings"]))
+
+    c, r = adm("POST", S + "objects", dict(kind="interface", name="EQ_Guidance", app=app,
+        params=[dict(name=n, type="Text") for n in ("spare", "target")],
+        expression="""a!localVariables(local!blank, local!outer: 1, local!saved, {
+            a!localVariables(local!OUTER: 2, a!richTextDisplayField(value: local!outer)),
+            a!textField(label: "ri!spare", value: local!saved, saveInto: {local!saved, ri!TARGET})
+        })"""))
+    assert c == 200, r
+    face_id = r["uuid"]
+    def unused_inputs():
+        return sorted(x["text"] for x in adm("GET", f"{S}health?app={app}")[1]["findings"]
+                      if x["uuid"] == face_id and x["group"] == "Unused variables")
+    eq("Monitor distinguishes shadowed and uninitialized interface locals from save targets", unused_inputs(),
+       ["Its rule input spare is never used", "local!blank is never used", "local!outer is never used"])
+    c, r = adm("PUT", S+"objects/"+face_id, dict(version=1, change=dict(expression="a!textField(value: ri!spare, saveInto: ri!target)")))
+    assert c == 200, r
+    eq("guidance clears after saving the correction", unused_inputs(), [])
 
     section("Timers, email and failover")
     api = {"kind": "webApi", "name": "DEE_Get", "app": mine, "url": "shared/path"}
@@ -982,6 +1035,12 @@ def main():
         c, r2 = adm("PUT", S + "objects/" + r["uuid"], {"version": 1, "change": {"expression": expr, "params": [{"name": n, "type": "xsd:int"} for n in params]}}); assert c == 200, r2
         return r["uuid"]
     stand, uses = rule("PLG_Add", "ri!a * 10 + ri!b", ["a", "b"]), rule("PLG_UsesPlugin", "acmeadd(ri!n, 5) & \"/\" & acmeadd(b: 1, a: 2)", ["n"])
+    plugin_zip = TMP / "plugin.zip"
+    c, data, _ = adm.raw("GET", S + "export/" + uses)
+    assert c == 200, c
+    plugin_zip.write_bytes(data)
+    eq("check names the missing function once for its calling rule",
+       [(g["uuid"], g["message"]) for g in check_package(plugin_zip)], [(uses, "uses acmeadd()")])
     run = lambda: adm("POST", f"{S}objects/{uses}/run", {"inputs": {"n": {"expr": "2", "type": "xsd:int"}}})
     c, r = run(); check("an unknown plug-in function stops with a message", c != 200 and "acmeadd" in json.dumps(r), r)
     need = adm("GET", "/suite/api/admin/plugins")[1]["needed"]
@@ -1691,6 +1750,26 @@ def main():
     form.send("Email", "not an address"); c, r = form.send("Finish"); check("submitting checks fields in no group", any("email address" in p_["message"] for p_ in r.get("problems", [])), r)
     form.send("Email", "ana@example.com"); c, r = form.send("Finish"); check("and goes through when they pass", c == 200 and not r.get("problems"), r)
 
+    grouped = Screen(adm, kind="preview", expression="""a!localVariables(local!a, local!b, local!result, {
+      a!textField(label: "First", value: local!a, saveInto: local!a, required: true, VALIDATIONGROUP: " Address "),
+      a!textField(label: "Second", value: local!b, saveInto: local!b, validationGroup: "contact",
+        validations: if(a!isNullOrEmpty(local!b), a!validationMessage(message: "Add a contact"), null)),
+      a!textField(label: "Notes", saveInto: local!b, required: true),
+      a!richTextDisplayField(label: "Result", value: local!result),
+      a!buttonWidget(label: "Address", validationGroup: "address", submit: true, saveInto: a!save(local!result, "sent")),
+      a!buttonWidget(label: "Contact", validationGroup: "CONTACT", validate: true),
+      a!buttonWidget(label: "Cancel", validationGroup: "contact", validate: false, submit: true, saveInto: a!save(local!result, "cancelled"))
+    })""")
+    c, r = grouped.send("Address")
+    eq("a grouped submit checks its own required field", [x["message"] for x in r.get("problems", [])], ["First is required"])
+    c, r = grouped.send("Contact")
+    eq("a different group reports only its custom validation", [x["message"] for x in r.get("problems", [])], ["Add a contact"])
+    c, r = grouped.send("Cancel")
+    check("explicit validate false skips the named group", c == 200 and not r.get("problems") and find(r["ui"], labelled("Result"))["value"] == "cancelled", r)
+    grouped.send("First", "One")
+    c, r = grouped.send("Address")
+    check("grouped submit saves despite another invalid group and an ungrouped required field", c == 200 and not r.get("problems") and find(r["ui"], labelled("Result"))["value"] == "sent", r)
+
     section("Portals")
     PA, anon = "/suite/portal-api/jobs", Client(a)
     c, r = dee("POST", S + "objects", {"kind": "interface", "name": "FLT_Welcome", "app": mine["uuid"]}); face = r["uuid"]; o = dee("GET", S + "objects/" + face)[1]
@@ -1949,6 +2028,11 @@ def main():
     eq("a custom label survives XML and later edits", [x["label"] for x in history()], ["Assigned ?> reviewed", "Created"])
     eq("only changed fields show old and new values", [(x["field"], x["old"], x["new"]) for x in history()[0]["changes"]], [("status", "New", "Assigned")])
     check("history records who and when", all(e["at"] and e["actor"] == "admin" for e in history()))
+
+    manual = event_id + 10000
+    eq("an explicit high record ID can still be written", started(change, {"key":{"expr":str(manual)}})["status"], "completed")
+    eq("generated IDs advance past a hand-picked key", sql_one("select nextval(pg_get_serial_sequence('appdata.eq_request','id'))"), str(manual + 1))
+    assert sql(f"delete from appdata.eq_request where id={manual}")
 
     def events_screen(client, key):
         return Screen(client, kind="preview", expression=f"""a!eventHistoryList(label: "Changes",
