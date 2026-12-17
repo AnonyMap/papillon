@@ -527,3 +527,22 @@ One local comparison used debug builds, PostgreSQL 17 and 3,000 rows each in cm_
 | Building Compliance, Dashboard | 16.38 | 12.39 | 5.61 | 5.39 |
 
 Separate SQL traces across the 72 opens showed 3,348 recursive group lookups replaced by 156 upward membership queries. Profile reads dropped from 84 to 24. Profile reuse ends with each render, so the next save or refresh can see changes.
+
+## Augury (Health Check)
+
+Open **Admin console → Augury** or **Health Check** with industry terminology. Refresh to recompute findings. Download JSON saves the snapshot shown. For the same report from a running node, set `PAPILLON_API_KEY` to an administrator key and run `papillon health --json`. Use `--url` or `PAPILLON_URL` to select another trusted server. Keep the key and report private. The endpoint is `GET /suite/api/admin/health`. Plain `papillon health` still checks readiness.
+
+Each finding has a severity, count, object or console link and suggested action. Start with critical failures. Check **Processes** before repairing a stopped instance, then refresh the report. The count describes the named condition. One instance can trigger several findings.
+
+| Check | How to interpret it |
+|---|---|
+| Design Guidance | Each saved-object finding appears separately. Recommendations are informational. |
+| Process data | Review models with 50 or more variables and any list variables, which may grow without a bound. The runtime check counts active or paused instances with at least 1 MiB of process variables measured as JSON text. |
+| Workload | Per model, review 100 or more active instances and any active for over 30 days. A paused instance indicates an error. An active instance with no live tokens can indicate a stranded join. |
+| Parallel steps | Review dynamic counts and parallel batches of at least 50. Sequential steps are excluded. |
+| Retention | Zero for `cleanup.process-days` keeps finished processes indefinitely. Review retention requirements before changing it. |
+| Response Times | The serving node's top 20 rules and interfaces over six hourly buckets, with a mean of at least 500 ms. Count is calls. Restarting clears samples. |
+| Relationships | For both mapped keys, check appdata tables in `pg_stat_user_tables` for a valid, non-partial index with that column first in `pg_index`. Verify actual query plans before adding indexes. |
+| Runtime | Check this node's server errors since startup, jobs over a minute late or out of retries, failed or retrying email and nodes missing the 30-second heartbeat. Mail held because SMTP is disabled is excluded. |
+
+These are review thresholds. The report does not change settings, repair processes or create indexes.

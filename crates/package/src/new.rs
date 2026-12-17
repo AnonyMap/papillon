@@ -35,7 +35,7 @@ pub fn object(s: &Spec) -> Result<(String, String, String)> {
             let (ns, t) = split_type(s.ty);
             let val = if t.ends_with("?list") { s.values.iter().map(|x| format!("<el>{}</el>", esc(x))).collect() } else { esc(s.values.first().map_or("", |x| x)) };
             let one = s.values.first().map_or("", |x| x);
-            let val = if t == "DataStoreEntity" { format!("<value a:id=\"{}\"/>", esc_attr(one)) } else if t == "TempoFeed" { format!("<value a:id=\"{}\"/>", esc_attr(one)) } else if matches!(t.as_str(), "Document" | "Folder" | "Group" | "ProcessModel" | "RecordType") { format!("<value a:uuid=\"{}\"/>", esc_attr(one)) } else { format!("<value>{val}</value>") };
+            let val = if t == "DataStoreEntity" { format!("<value a:id=\"{}\"/>", esc_attr(one)) } else if t == "TempoFeed" { format!("<value a:id=\"{}\"/>", esc_attr(one)) } else if matches!(t.as_str(), "Document" | "Folder" | "Group" | "ProcessReport" | "ProcessModel" | "RecordType") { format!("<value a:uuid=\"{}\"/>", esc_attr(one)) } else { format!("<value>{val}</value>") };
             (u.clone(), format!("content/{u}.xml"), content("constant", format!("\n        <typedValue>\n            <type>\n                <name>{}</name>\n                <namespace>{}</namespace>\n            </type>\n            {val}\n        </typedValue>\n        <isEnvironmentSpecific>false</isEnvironmentSpecific>", esc(&t), esc(&ns))))
         }
         "decision" => {

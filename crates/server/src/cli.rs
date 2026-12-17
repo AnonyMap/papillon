@@ -41,7 +41,10 @@ enum Cmd {
     /// Show this node and the cluster
     Status,
     /// Exit with 0 if a node is ready for traffic
-    Health { #[arg(long)] url: Option<String> },
+    Health { #[arg(long)] url: Option<String>,
+        /// Fetch the full admin risk report instead of probing readiness
+        #[arg(long)] json: bool,
+        #[arg(long, env = "PAPILLON_API_KEY", hide_env_values = true)] key: Option<String> },
     /// Ask the AI service in the ai.* settings, to check it works
     Ai {
         #[arg(default_value = "Reply with the single word: ready")] prompt: String,
@@ -125,6 +128,15 @@ pub fn run() -> Result<()> {
         Cmd::Configure { unattended, set } => configure(unattended, set),
         Cmd::Settings => settings(),
         Cmd::Doctor => doctor(),
+        Cmd::Health { json: true, url, key } => {
+            let key = key.context("Set PAPILLON_API_KEY to an administrator key for the risk report")?;
+            let url = match url.or_else(|| std::env::var("PAPILLON_URL").ok()) { Some(u) => u, None => local(&crate::tls::load_config()?) };
+            let (status, body) = get(&format!("{}/suite/api/admin/health",url.trim_end_matches('/')), Some(&key))?;
+            if status != 200 { bail!("Health report returned HTTP {status}: {body}") }
+            let report: J = serde_json::from_str(&body)?;
+            println!("{report}");
+            Ok(())
+        }
         Cmd::Migrate => {
             let c = Config::load()?;
             let p = db::pool(&c)?;
@@ -140,7 +152,7 @@ pub fn run() -> Result<()> {
         Cmd::Stop => stop(),
         Cmd::Restart => { stop()?; start() }
         Cmd::Status => status(),
-        Cmd::Health { url } => { let c = crate::tls::load_config()?; let u = url.unwrap_or_else(|| local(&c)); let (code, j) = get(&format!("{}/health/ready", u.trim_end_matches('/')), None)?; println!("{j}"); if code == 200 { Ok(()) } else { bail!("not ready") } }
+        Cmd::Health { url, .. } => { let c = crate::tls::load_config()?; let u = url.unwrap_or_else(|| local(&c)); let (code, j) = get(&format!("{}/health/ready", u.trim_end_matches('/')), None)?; println!("{j}"); if code == 200 { Ok(()) } else { bail!("not ready") } }
         Cmd::Ai { prompt, fields } => {
             let c = crate::tls::load_config()?;
             if !crate::ai::enabled(&c) { bail!("AI is turned off: set ai.provider (anthropic, bedrock, vertex, azure or openai) and the other ai.* settings") }

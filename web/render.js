@@ -726,13 +726,14 @@ export function runScreen(el, opened, o) {
     observer.observe(el);
   }
   const cx = { design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), send: (id, body) => {
-    if (o.design && o.inspect?.()) return;
+    if (o.design && o.inspect?.() && !(body.refresh && o.performance?.())) return;
     const frames = [...el.querySelectorAll('iframe[data-component]:not([inert])')];
     if (frames.length) body.componentValidations = Object.fromEntries(frames.map(f => [f.dataset.field, f.nextElementSibling.textContent]));
     el.classList.toggle('busy', ++busy > 0);
     queue = queue.then(async () => {
       try {
         if (finished) return;
+        if (o.performance) body.performance = o.performance();
         const r = await (o.event || (b => api('POST', 'event', b)))({ screen: opened.screen, revision, id, ...body });
         revision = r.revision ?? revision;
         if (r.responsive) watchWidth();
@@ -747,7 +748,7 @@ export function runScreen(el, opened, o) {
         cx.errors = {};
         if (r.problems) { for (const p of r.problems) cx.errors[p.id] ??= p.message; }
         if (r.record) o.record?.(r.record);
-        if (r.ui !== undefined) ui = r.ui; if (r.vars) o.vars?.(r.vars);
+        if (r.ui !== undefined) ui = r.ui; if (r.vars || r.performance) o.vars?.(r.vars, r.performance);
         soon();
         if (r.problems) requestAnimationFrame(() => (el.querySelector('[aria-invalid]') || el.querySelector('.error'))?.focus?.());
       } catch (e) { if (o.error) o.error(e); else toast(e.message, true); }
@@ -767,5 +768,5 @@ export function runScreen(el, opened, o) {
   draw();
   schedule(opened.refreshMs);
   if (opened.responsive) watchWidth();
-  return { redraw: draw, stop: () => { finished = true; clearTimeout(refreshTimer); observer?.disconnect(); clearTimeout(sizeTimer); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); }, get ui() { return ui; } };
+  return { refresh: () => cx.send('', { refresh: true }), redraw: draw, stop: () => { finished = true; clearTimeout(refreshTimer); observer?.disconnect(); clearTimeout(sizeTimer); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); }, get ui() { return ui; } };
 }

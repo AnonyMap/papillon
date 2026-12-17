@@ -163,3 +163,9 @@ Run `python3 tools/build_orchard.py` and `python3 tools/build_tideworks.py` agai
 ## Pressroom
 
 Run `python3 tools/build_pressroom.py` against an empty Forge with the same settings as Common Ground. PR_Board uses a column per stage and one local list of stage numbers indexed by job. Each status button updates a single list entry. Moving a card leaves the other jobs in order. The demo and browser sample publish the portal at `/suite/portal/press` under the printer account. The board stores no shared job data.
+
+### Interface performance
+
+Select **Performance** in the interface editor's right pane. The editor requests a refresh of the current preview and then times each new render until you return to **Configuration**. Indentation shows nested calls. Times in milliseconds include children, so adding all rows double counts work. Repeated calls appear separately. A grid's time includes cell evaluation. Grid column entries time column construction. The trace covers the first 2,000 component, rule and query calls in the preview evaluation context. Database work inside a host query contributes to that query's time. Separate evaluation contexts, browser layout, network time, input saves and event validation are outside the trace.
+
+The evaluator allocates the trace and starts timing only for opted-in designer previews. Only names, nesting and elapsed times go into the trace. It travels with the render response and stays out of saved screen state.

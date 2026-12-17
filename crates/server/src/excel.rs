@@ -213,7 +213,7 @@ fn sheet(files: &Parts, args: &[Value], paged: bool) -> Result<Value> {
         out.push(Value::map([("values".into(),Value::list(values))].into_iter().collect()));
     }
     if paged {
-        Ok(papillon_expr::eval::subset(QueryResult{rows:out,total:total as i64,start:start as i64,batch,ids:vec![],sort:Value::Null}))
+        Ok(papillon_expr::eval::subset(QueryResult{columns:vec![],rows:out,total:total as i64,start:start as i64,batch,ids:vec![],sort:Value::Null}))
     } else {
         Ok(Value::map([("success".into(),Value::Bool(true)), ("result".into(),Value::list(out))].into_iter().collect()))
     }

@@ -413,6 +413,13 @@ with sync_playwright() as p:
     expect(maria.get_by_text("CM Maintenance", exact=True).first).to_be_visible(); maria.get_by_role("link", name="Repair").click()
     expect(maria.get_by_text("Photo of the repair")).to_be_visible(); shot(maria, "case-type"); done("a case manager sees a type's workflow in the control panel")
     adm = person("admin")
+    adm.goto(f"{URL}/suite/admin/health")
+    expect(adm.get_by_role("heading",name="Augury")).to_be_visible()
+    expect(adm.get_by_text("Process cleanup disabled",exact=True)).to_be_visible()
+    with adm.expect_download() as report:
+        adm.get_by_role("button",name="Download JSON").click()
+    assert b'Process cleanup disabled' in report.value.path().read_bytes()
+    done("Augury displays and downloads risks")
     for page in "overview users groups signin keys plugins processes jobs deployments outbox mailboxes audit logs settings".split():
         adm.goto(f"{URL}/suite/admin/{page}"); expect(adm.locator(".side-nav")).to_be_visible(); expect(adm.locator("h1")).to_be_visible(); shot(adm, "admin-" + page)
     adm.goto(f"{URL}/suite/admin/settings")
@@ -449,6 +456,7 @@ with sync_playwright() as p:
     expect(tab).to_have_accessible_name("Designer")
     adm.reload()
     expect(tab).to_have_accessible_name("Designer")
+    expect(adm.get_by_role("link",name="Health Check",exact=True)).to_be_visible()
     maria.goto(f"{URL}/suite/")
     expect(case_setup).to_contain_text("Case Management Studio")
     tab.click()

@@ -51,7 +51,7 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Versions, drafts and debugging | Save & Publish, Versions…, File → Start Process for Debugging | Supported |
 | Fixing a stopped process | Monitor → Process Activity → Repair or Admin console → Processes → Repair | Edit variables, resume, skip or restart a step as a model or system administrator. [Practice exercise](TUTORIAL.md#optional-exercise--schedule-and-repair-a-process) |
 | Grids and charts on record data | Grid and chart components on a record type, with groupings and measures | Supported |
-| Task report of a person's open tasks | New → Process Report, then `a!queryProcessAnalytics` in an interface | Different route; a built-in report and a pattern are being added |
+| Task report of a person's open tasks | New → Constant → Process Report → My Tasks, then interface Patterns → Task Report | Supported with [column and constant assumptions](COMPATIBILITY.md#my-tasks-and-the-task-report-pattern) |
 | Export and import the application | Application → Export, Import Package | Supported |
 
 ## Senior developer
@@ -59,7 +59,7 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Topic | In Papillon | Status |
 |---|---|---|
 | Admin console: users, groups, settings, branding, sign-in, plug-ins | Admin console | Supported |
-| Health and risk review | Admin console → Overview health; Designer → Design Guidance; `papillon doctor`; `papillon security check` | Partly: a single report is being added |
+| Health and risk review | Admin console → [Augury or Health Check](OPERATIONS.md#augury-health-check), or `papillon health --json` | Supported with Papillon thresholds |
 | Watching processes, errors and memory | Designer → Monitor; Admin console → Processes; metrics | Supported. Memory is PostgreSQL storage here, not heap |
 | Archiving and deleting finished processes | `cleanup.process-days` | Partly: per-model settings are being added |
 | Data modelling: many-to-many, views, triggers, stored procedures | Record types and relationships; SQL scripts in the package for views, triggers and procedures | Supported, including record types on a view. See [DATA.md](DATA.md) |
@@ -70,7 +70,7 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Web APIs and their security | New → Web API, with API keys | Supported |
 | Documents: upload, generate, convert | Document functions and plug-in stand-ins (Word, Excel, PDF) | Supported for the common cases |
 | Plug-ins | Admin console → Plug-ins; component plug-ins | Supported for the bundled stand-ins and component plug-ins |
-| Interface performance | Response time per rule in Monitor | Partly: a per-component view is being added |
+| Interface performance | Interface editor → [Performance](ARCHITECTURE.md#interface-performance) | Component, rule and query timings for the last preview render |
 | Load testing | `tools/load.py --scenario` ([Load testing](OPERATIONS.md#load-testing)) | Supported: script the screens a user goes through, then run them with many users |
 | Running rule tests in a pipeline | [Run test cases in a pipeline](OPERATIONS.md#run-test-cases-in-a-pipeline) | Supported |
 

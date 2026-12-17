@@ -196,6 +196,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             note("branding-change", "environment");
             ok()
         }
+        ("GET", ["health"]) => js(crate::health::report(&crate::host::PHost::new(app,c,u.clone())?)?),
         ("GET", ["overview"]) => {
             let n = |c: &mut crate::db::Conn, q: &str| -> Result<i64> { Ok(c.query_one(q, &[])?.get(0)) };
             let nodes = nodes(&mut c, app)?;

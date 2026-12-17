@@ -319,7 +319,7 @@ fn monitor(h: &PHost, app: Option<&str>) -> Result<J> {
     Ok(json!({ "processes": runs, "models": models, "records": recs, "timings": crate::timings::report(&objs) }))
 }
 /// Design guidance: what would break, what is risky, and what is untidy.
-fn health(h: &PHost, app: Option<&str>, one: Option<&str>) -> Result<J> {
+pub(crate) fn health(h: &PHost, app: Option<&str>, one: Option<&str>) -> Result<J> {
     let objs = match one { Some(u) => h.reg.get(u).into_iter().collect(), None => scope(h, app)? };
     let tested: HashMap<String, i32> = h.c.borrow_mut().query("select uuid, case when jsonb_typeof(data->'cases')='array' then jsonb_array_length(data->'cases') else 0 end from pp_test", &[])?.iter().map(|r| (r.get(0), r.get(1))).collect();
     let unused: HashSet<String> = unreferenced(h).into_iter().collect();

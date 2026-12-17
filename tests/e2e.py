@@ -288,6 +288,12 @@ def exercise_plan(adm, ben, ai, sql, sql_one):
     check("summary shows the submitted record", "New hinge" in detail.text(), detail.r)
     data = adm("GET", studio+"objects/"+rt)[1]["data"]
     eq("many-to-one relationship resolved", data["relationships"][0]["target"], objs["RDX Area"])
+    def missing_index():
+        return any(f["check"]=="Unindexed relationship key" and f["uuid"]==objs["RDX Ticket"] and "areaid" in f["advice"]
+                   for f in adm("GET","/suite/api/admin/health")[1]["findings"])
+    check("relationship without an index",missing_index())
+    assert sql("create index rdx_by_area on appdata.rdx_ticket(areaid,id)")
+    check("leading composite key resolves the finding",not missing_index())
     actions = data["actions"]
     action = next(x for x in actions if x["key"]=="update")
     standalone = Screen(ben, kind="start", model=action["target"])
@@ -373,6 +379,9 @@ def main():
     r = a.cli("doctor"); check("doctor finds nothing wrong", r.returncode == 0, r.stdout + r.stderr)
     until(lambda: len(Client(a, key=dk)("GET", "/suite/api/admin/overview")[1]["nodes"]) == 2)
     eq("both nodes are up", [n["up"] for n in Client(a, key=dk)("GET", "/suite/api/admin/overview")[1]["nodes"]], [True, True])
+    r = a.cli("health","--json",PAPILLON_API_KEY=dk)
+    check("health CLI retrieves admin findings",r.returncode==0 and any(x["check"]=="Process cleanup disabled" for x in json.loads(r.stdout)["findings"]),r.stderr)
+    eq("readiness remains available without an admin key",a.cli("health").returncode,0)
     eq("ready check", Client(b).raw("GET", "/health/ready")[0], 200)
     metrics = Client(a, key=dk).raw("GET", "/metrics")[1].decode()
     available = set(re.findall(r"^# TYPE (papillon_\w+)", metrics, re.M))
@@ -1395,6 +1404,8 @@ def main():
         endpoint = f"/suite/api/processes/{pid}/repair"
         data = snapshot()
         eq("partial join visible without a live token",data["tokens"][0]["state"],"join")
+        findings = adm("GET","/suite/api/admin/health")[1]["findings"]
+        check("health report sees a stranded join",any(f["check"]=="Stuck without a runnable path" and f["count"] for f in findings))
         eq("release a stuck join",dee("POST",endpoint,dict(revision=data["revision"],variables={},action="skip",joinNode=1))[0],200)
         eq("release continues through end",sql_one(f"select status from pp_process where id={pid}"),"completed")
     process_exercises()
@@ -1483,6 +1494,64 @@ def main():
     check("only theirs", all(x["c0"] != "Approve" for x in (q("") .get("data") or [])), q(""))
     eq("and filters on columns", q('filter: a!queryFilter(field: "c0", operator: "=", value: "Nothing like it"), ').get("totalCount"), 0)
 
+    c, constant = dee("POST", S+"objects", {"kind":"constant","name":"EQ_MY_TASKS","type":"ProcessReport","value":["My Tasks"],"app":mine})
+    check("make a My Tasks report constant", c == 200, constant)
+    def my_tasks(client, status):
+        return client("POST", S+"test", {"expression":f'a!queryProcessAnalytics(report:cons!EQ_MY_TASKS, contextProcessModels:"{rv}", query:a!query(filter:a!queryFilter(field:"c5",operator:"=",value:{status}),pagingInfo:a!pagingInfo(1,10,a!sortInfo("c2",false))))'},node=b)[1]
+    personal = my_tasks(dee, 0)
+    row = personal.get("value",{}).get("data",[{}])[0]
+    check("My Tasks uses the pattern columns", row.get("c0")=="Review it" and row["c3"]=="EQ Review" and row["c5"]==0 and row["c2"] and row["dp0"] and "dee" in str(row["c8"]),personal)
+    eq("My Tasks visible column order",[x["field"] for x in personal["value"]["columnConfigs"]],["c0","c3","c5","c8","c2"])
+    eq("accepted excludes assigned",my_tasks(dee,1)["value"]["totalCount"],0)
+    pattern = (ROOT/"web/components.js").read_text().split("['Task Report',",1)[1].split("`")[1]
+    preview = Screen(dee, kind="preview", expression=pattern)
+    check("pattern links the task and user", "processTaskLink" in preview.text() and "userRecordLink" in preview.text() and "Review it" in preview.text(), preview.r)
+    check("status control filters the grid",preview.send("Status",3)[0]==200 and "Review it" not in preview.text(),preview.ui)
+    eq("health findings are private",dee("GET","/suite/api/admin/health")[0],403)
+    assert sql(f"""update pp_process set started_at=now()-interval '31 days' where model='{rv}';
+        insert into pp_process(model,model_version,name,status,pvs,state,initiator)
+            select '{rv}',1,'risk fixture','active',jsonb_build_object('note',repeat('x',case when i=1 then 1048576 else 1 end)),'{{}}','dee'
+            from generate_series(1,99) i;
+        insert into pp_job(kind,payload,run_at,error) values ('email','{{"id":-27}}','infinity','fixture');
+        insert into pp_outbox(id,recipients,subject,body) values (-27,'fixture','fixture','fixture')""")
+    risks = adm("GET","/suite/api/admin/health")[1]["findings"]
+    check("runtime risks have counts, links and advice",all(x["count"] and x["href"] and x["severity"] and x["advice"] for x in risks)
+          and any(x["uuid"]==rv and x["check"]=="Active over 30 days" for x in risks)
+          and any(x["check"]=="Outbox failures" for x in risks))
+    counts = {x["check"]:x["count"] for x in risks if x["uuid"]==rv}
+    eq("active threshold includes exactly 100",counts.get("Many active instances"),100)
+    eq("large JSON detected before compression",counts.get("Large process variables"),1)
+    assert sql("delete from pp_job where error='fixture'; delete from pp_outbox where id=-27; delete from pp_process where name='risk fixture'")
+    assert "performance" not in preview.r
+    c, rule = dee("POST", S+"objects", {"kind":"rule","name":"EQ_TaskCount","app":mine,"expression":'a!queryProcessAnalytics(report:"My Tasks").totalCount'})
+    assert c == 200,rule
+    measured = Screen(dee,kind="preview",performance=True,expression='a!textField(label:"Total",value:rule!EQ_TaskCount())')
+    calls = measured.r["performance"]["calls"]
+    eq("performance shows inclusive component, rule and query",[(x["kind"],x["depth"]) for x in calls],[("component",0),("rule",1),("query",2)])
+    check("timings nest",calls[0]["ms"] >= calls[1]["ms"] >= calls[2]["ms"] >= 0,calls)
+    code, quiet = dee("POST","/suite/api/event",{"screen":measured.r["screen"],"revision":0,"refresh":True,"performance":False})
+    check("leaving Performance restores a plain render",code==200 and "performance" not in quiet and quiet["ui"]==measured.ui,quiet)
+    assert sql(f"""with extra as (insert into pp_task(process,token,node,name,inputs)
+        select id,100+i,1,'ZZ test '||i,'{{}}' from pp_process cross join generate_series(1,12) i where model='{rv}' returning id)
+        insert into pp_task_assignee select id,'user','dee' from extra""")
+    measured = Screen(dee,kind="preview",performance=True,expression=pattern)
+    def grid_event(g):
+        grid = find(measured.ui,labelled("Tasks"))
+        code,r = dee("POST","/suite/api/event",{"screen":measured.r["screen"],"revision":measured.r["revision"],"id":grid["#id"],"grid":g},node=b)
+        assert code==200,r
+        measured.r.update(r)
+        measured.ui = r["ui"]
+        return find(measured.ui,labelled("Tasks"))
+    page = grid_event({"start":11})
+    check("second page of ten",page["startIndex"]==11 and page["batch"]==10 and page["totalCount"]>=13,page)
+    page = grid_event({"sort":0,"asc":True})
+    check("sort restarts the report",page["startIndex"]==1 and page["sort"]["key"]=="c0" and "Review it" in measured.text(),page)
+    grid_event({"start":11})
+    c,r = measured.send("Status",3)
+    check("filter resets paging and profiles only the new render",c==200 and find(measured.ui,labelled("Tasks"))["startIndex"]==1 and sum(x["kind"]=="query" for x in r["performance"]["calls"])==1,r)
+    assert sql(f"delete from pp_task where process in (select id from pp_process where model='{rv}') and name like 'ZZ test %'")
+    c, result = adm("POST",S+"test",{"expression":f'a!queryProcessAnalytics(report:"My Tasks",contextUsers:"dee",contextProcessModels:"{rv}")'})
+    eq("even an administrator sees only their own My Tasks",result["value"]["totalCount"],0)
     # Test the assignment union against a private task and a shared queue.
     group_api = "/suite/api/admin/groups/"
     team, other_team = [adm("POST", S+"objects", {"kind":"group", "name":n})[1]["uuid"] for n in ("Review team", "Other team")]

@@ -19,7 +19,7 @@ export const pathOf = (o, app) => o.kind === 'application' ? '/suite/design/app/
 export const openObj = (o, app) => { const p = pathOf(o, app); if (o.kind === 'application' || !window.open(p, '_blank')) go(p); };
 export const objLink = (o, app, label) => h('a', { href: pathOf(o, app), target: o.kind === 'application' ? null : '_blank', onclick: o.kind === 'application' ? e => { if (e.ctrlKey || e.metaKey || e.button) return; e.preventDefault(); go(pathOf(o)); } : null }, label || o.name);
 
-const TYPE = { string: 'Text', int: 'Integer', double: 'Decimal', boolean: 'Boolean', dateTime: 'DateTime', Datetime: 'DateTime', date: 'Date', time: 'Time', Variant: 'Any Type', '': 'Any Type' };
+const TYPE = { ProcessReport: 'Process Report', string: 'Text', int: 'Integer', double: 'Decimal', boolean: 'Boolean', dateTime: 'DateTime', Datetime: 'DateTime', date: 'Date', time: 'Time', Variant: 'Any Type', '': 'Any Type' };
 let typeNames = new Map();
 /** A short name for a stored type, with record types shown by name. */
 export const typeName = t => { const list = /\?list$/.test(t || ''), b = (t || '').replace(/\?list$/, ''), u = /recordtype:datatype\}(.+)$/.exec(b)?.[1], s = b.replace(/^\{.*\}/, ''), n = u ? typeNames.get(u) || 'Record' : TYPE[s] || s; return n + (list ? ' (list)' : ''); };
@@ -89,8 +89,9 @@ export async function open([a, id, obj]) {
 }
 
 /** Lets the person choose an object. Resolves to it, or to null. */
-export async function pick(title, test) {
+export async function pick(title, test, reports = false) {
   const all = (await objects()).filter(test);
+  if (reports) all.unshift({ kind: 'processReport', name: 'My Tasks', uuid: 'My Tasks' });
   return new Promise(done => {
     const box = h('div', { class: 'pal switch' }), q = input('', { type: 'search', placeholder: 'Find by name', 'aria-label': 'Find by name', oninput: () => draw() });
     const draw = () => { const t = q.value.toLowerCase(), r = all.filter(o => o.name.toLowerCase().includes(t)).slice(0, 80); fill(box, r.map(o => h('button', { type: 'button', onclick: () => { done(o); d.close(); } }, kindIcon(o.kind), h('span', { class: 'grow' }, o.name), h('span', { class: 'muted' }, KIND[o.kind] || o.kind))), !r.length && h('p', { class: 'muted' }, all.length ? 'Nothing matches.' : 'There is nothing to choose yet.')); };
@@ -106,7 +107,7 @@ const HOLDS = { rule: ['rulesFolder'], interface: ['rulesFolder'], constant: ['r
 export async function tagChooser(on) { const all = await api('GET', 'studio/tags'), set = new Set(on), box = h('div', { class: 'row tight-wrap' }), draw = () => fill(box, all.map(t => h('button', { type: 'button', class: 'tag-chip', 'aria-pressed': String(set.has(t.id)), style: { '--tag': t.color }, onclick: () => { set.has(t.id) ? set.delete(t.id) : set.add(t.id); draw(); } }, t.name))); draw(); return { el: h('div', { class: 'f' }, h('div', { class: 'lbl' }, 'Tags'), box), get value() { return [...set]; } }; }
 /** Shown after an application is created: what was generated, and who can do what. */
 function reviewApp(r, p) { if (!r.made.length) return; dialog('Review Application Security', [h('p', {}, r.made.some(m => m.kind === 'group') ? ['Administrators of the application can change and secure everything in it. Users can see and use it. Add people to these groups in ', h('a', { href: '/suite/admin/groups', target: '_blank' }, 'Users'), '.'] : 'These folders were created. No groups were made, because only administrators can create them.'), table(['Generated', 'Type', 'Purpose'], r.made.map(m => [h('span', { class: 'nm' }, kindIcon(m.kind), `${p} ${m.name}`), KIND[m.kind], { Users: 'Viewer of the application and its objects', Administrators: 'Administrator of the application and its objects', 'Process Models': 'Save process models here', 'Rules & Constants': 'Save rules, interfaces and constants here', 'Knowledge Center': 'Holds document folders', Artifacts: 'Pictures and icons', 'Application Documentation': 'Documents about the application' }[m.name]]))], [['Done', () => {}, 'primary']], 'big'); }
-const SIMPLE = ['Text', 'Integer', 'Decimal', 'Boolean', 'Date', 'DateTime', 'Time', 'User'], REFS = { Group: 'group', Document: 'document', Folder: 'folder', ProcessModel: 'processModel', RecordType: 'recordType', TempoFeed: 'tempoFeed' };
+const SIMPLE = ['Text', 'Integer', 'Decimal', 'Boolean', 'Date', 'DateTime', 'Time', 'User'], REFS = { ProcessReport: 'processReport', Group: 'group', Document: 'document', Folder: 'folder', ProcessModel: 'processModel', RecordType: 'recordType', TempoFeed: 'tempoFeed' };
 /** Creates an object, then shows its security unless a folder decides it, then opens it. */
 export async function createBox(kind, app, done, opener) {
   const [all, mine, home] = await Promise.all([objects(), app ? objects(app) : [], app ? api('GET', 'studio/objects/' + enc(app)) : null]);
@@ -130,7 +131,7 @@ export async function createBox(kind, app, done, opener) {
   if (kind === 'application') { const p = input('', { maxlength: 10 }), g = h('input', { type: 'checkbox', checked: true }), admin = session.user.role === 'admin'; appPrefix = p; follow(p, () => n.value.split(/\s+/).filter(Boolean).map(w => w[0]).join('').replace(/[^a-z0-9]/gi, '').slice(0, 3).toUpperCase()); parts.splice(1, 0, field('Prefix', p, `Up to ten letters or numbers. ${term('designer')} suggests this at the start of object names, as in EQ_RequestForm.`)); parts.push(h('label', { class: 'one' }, g, admin ? 'Generate groups and folders to secure and organize objects' : 'Generate folders to organize objects'), !admin && h('p', { class: 'muted small' }, 'Only administrators can create groups. Ask one to set the application’s groups afterwards.')); get.prefix = () => p.value; get.generate = () => g.checked; }
   if (kind === 'constant') {
     const t = select([...SIMPLE, ...Object.keys(REFS).map(k => [k, k.replace(/([a-z])([A-Z])/g, '$1 $2')])], 'Text'), many = h('input', { type: 'checkbox' }), v = h('textarea', { rows: 1 }), ref = h('div', {}); let chosen = null;
-    const draw = () => { const k = REFS[t.value]; many.disabled = !!k; if (k) many.checked = false; v.parentNode && (v.parentNode.hidden = !!k); fill(ref, k && h('div', { class: 'row' }, h('span', {}, chosen?.name || 'Nothing chosen'), btn('Choose…', async () => { chosen = await pick('Choose', x => x.kind === k || (k === 'folder' && /older/.test(x.kind))) || chosen; draw(); }, 'small'))); };
+    const draw = () => { const k = REFS[t.value]; many.disabled = !!k; if (k) many.checked = false; v.parentNode && (v.parentNode.hidden = !!k); fill(ref, k && h('div', { class: 'row' }, h('span', {}, chosen?.name || 'Nothing chosen'), btn('Choose…', async () => { chosen = await pick('Choose', x => x.kind === k || (k === 'folder' && /older/.test(x.kind)), k === 'processReport') || chosen; draw(); }, 'small'))); };
     t.onchange = () => { chosen = null; draw(); }; parts.push(field('Type', t), h('label', { class: 'one f' }, many, 'List'), field('Value', v, 'For a list, put each item on its own line'), ref); draw();
     get.type = () => t.value + (many.checked ? '?list' : ''); get.value = () => chosen ? [chosen.uuid] : many.checked ? v.value.split('\n').map(s => s.trim()).filter(Boolean) : v.value;
   }

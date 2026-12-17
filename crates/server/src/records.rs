@@ -948,7 +948,7 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
             None => run(c, &format!("select count(*) from ({inner}) x"), &q.args)?[0].get(0),
         };
         let out = r.iter().map(|r| Value::map(names.iter().enumerate().map(|(i, (n, ty))| (n.clone(), read(r.get(i), ty))).collect())).collect();
-        return Ok(QueryResult { rows: out, total, start, batch, ids: vec![], sort: p.field("sort").cloned().unwrap_or(Value::Null) });
+        return Ok(QueryResult { columns: vec![], rows: out, total, start, batch, ids: vec![], sort: p.field("sort").cloned().unwrap_or(Value::Null) });
     }
 
     let filter_args = q.args.len();
@@ -997,7 +997,7 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
         }
     }
     let id: Arc<str> = Arc::from(t.id.as_str());
-    Ok(QueryResult { rows: rs.into_iter().map(|r| Value::Typed(id.clone(), Arc::new(r))).collect(), total, start, batch, ids, sort: p.field("sort").cloned().unwrap_or(Value::Null) })
+    Ok(QueryResult { columns: vec![], rows: rs.into_iter().map(|r| Value::Typed(id.clone(), Arc::new(r))).collect(), total, start, batch, ids, sort: p.field("sort").cloned().unwrap_or(Value::Null) })
 }
 /// Loads related records one relationship at a time and nests them under the relationship's name.
 fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want: &[Vec<J>], depth: usize, ctx: &papillon_expr::Ctx) -> R<()> {

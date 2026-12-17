@@ -127,7 +127,7 @@ pub enum Body { Expr(Arc<Expr>), Const(Value), Native }
 pub struct RuleDef { pub uuid: String, pub name: String, pub kind: String, pub params: Vec<(String, String)>, pub body: Body }
 
 #[derive(Debug, Clone, Default)]
-pub struct QueryResult { pub rows: Vec<Value>, pub total: i64, pub start: i64, pub batch: i64, pub ids: Vec<Value>, pub sort: Value }
+pub struct QueryResult { pub columns: Vec<Value>, pub rows: Vec<Value>, pub total: i64, pub start: i64, pub batch: i64, pub ids: Vec<Value>, pub sort: Value }
 
 /// Everything the engine needs from the platform around it.
 pub trait Host {
@@ -174,7 +174,15 @@ pub trait Host {
 pub struct NullHost;
 impl Host for NullHost {}
 
+#[derive(Default)]
+struct Profile {
+    depth: usize,
+    calls: Vec<J>,
+    truncated: bool,
+}
+
 pub struct Ctx<'h> {
+    profile: Option<RefCell<Profile>>,
     pub host: &'h dyn Host,
     pub ui: RefCell<UiState>,
     depth: Cell<u32>,
@@ -302,8 +310,36 @@ pub fn sysrule(id: &str) -> Option<&str> {
 }
 
 impl<'h> Ctx<'h> {
-    pub fn new(host: &'h dyn Host) -> Self { Ctx { host, ui: Default::default(), depth: Cell::new(0), steps: Cell::new(0), page_width: None, now_ms: chrono::Utc::now().timestamp_millis(), next_refresh: Cell::new(None), record_action: false, check_timers: true, responsive: Cell::new(false), saving: Cell::new(false) } }
+    pub fn new(host: &'h dyn Host) -> Self { Ctx { profile: None, host, ui: Default::default(), depth: Cell::new(0), steps: Cell::new(0), page_width: None, now_ms: chrono::Utc::now().timestamp_millis(), next_refresh: Cell::new(None), record_action: false, check_timers: true, responsive: Cell::new(false), saving: Cell::new(false) } }
     pub fn with_state(host: &'h dyn Host, ui: UiState) -> Self { let c = Self::new(host); *c.ui.borrow_mut() = ui; c }
+    /// A bounded preorder trace for one designer render. Disabled contexts
+    /// allocate no samples and read no extra clocks.
+    pub fn start_profile(&mut self) { self.profile = Some(Default::default()); }
+    pub fn finish_profile(&mut self) -> Option<J> {
+        let p = self.profile.take()?.into_inner();
+        Some(json!({"calls":p.calls,"truncated":p.truncated}))
+    }
+    fn timed<T>(&self, kind: &str, name: &str, run: impl FnOnce() -> T) -> T {
+        let Some(profile) = &self.profile else { return run() };
+        let mut p = profile.borrow_mut();
+        let i = p.calls.len();
+        if i >= 2000 {
+            p.truncated = true;
+            drop(p);
+            return run()
+        }
+        let depth = p.depth;
+        p.calls.push(json!({"kind":kind,"name":name,"depth":depth}));
+        p.depth += 1;
+        drop(p);
+        let start = std::time::Instant::now();
+        let result = run();
+        let ms = start.elapsed().as_secs_f64() * 1000.;
+        let mut p = profile.borrow_mut();
+        p.depth -= 1;
+        p.calls[i]["ms"] = json!(ms);
+        result
+    }
     /// Runs source text with the given variables.
     pub fn run(&self, src: &str, env: &Env) -> Result<Value> { self.eval(&crate::parse(src)?, env) }
 
@@ -533,7 +569,7 @@ impl<'h> Ctx<'h> {
             Body::Const(v) => Ok(v.clone()),
             Body::Native => {
                 // Integrations return success:false for remote failures. Host errors must abort the save.
-                let response = self.host.native(r, &native, self.saving.get())?;
+                let response = self.timed("rule", &r.name, || self.host.native(r, &native, self.saving.get()))?;
                 let hook = if matches!(response.field("success"), Some(Value::Bool(false))) { failure } else { success };
                 if let Some(expr) = hook {
                     let scope = env.child("");
@@ -544,7 +580,7 @@ impl<'h> Ctx<'h> {
                 }
                 Ok(response)
             }
-            Body::Expr(b) => self.rule_body(&r.uuid, b, &inner).map_err(|x| ExprError { message: if x.message.contains(" [in ") { x.message } else { format!("{} [in {}]", x.message, r.name) }, span: Some((0, 0)) }).map_err(|mut x| { x.span = None; x }),
+            Body::Expr(b) => self.timed("rule", &r.name, || self.rule_body(&r.uuid, b, &inner)).map_err(|x| ExprError { message: if x.message.contains(" [in ") { x.message } else { format!("{} [in {}]", x.message, r.name) }, span: Some((0, 0)) }).map_err(|mut x| { x.span = None; x }),
         }
     }
 
@@ -562,7 +598,7 @@ impl<'h> Ctx<'h> {
                     native.insert(p.clone(), v.clone());
                     inner.set("ri", p, v);
                 }
-                match &r.body { Body::Const(v) => Ok(v.clone()), Body::Native => self.host.native(&r, &native, self.saving.get()), Body::Expr(b) => self.rule_body(&r.uuid, b, &inner) }
+                match &r.body { Body::Const(v) => Ok(v.clone()), Body::Native => self.timed("rule", &r.name, || self.host.native(&r, &native, self.saving.get())), Body::Expr(b) => self.timed("rule", &r.name, || self.rule_body(&r.uuid, b, &inner)) }
             }
             Closure::Builtin(n) => {
                 let a: Vec<Arg> = args.into_iter().map(|v| Arg { name: None, value: lit(v) }).collect();
@@ -637,7 +673,7 @@ impl<'h> Ctx<'h> {
                 let keys: &[&str] = &["value"];
                 self.build(&n[2..], keys, args, env, &[])
             }
-            "a!gridfield" | "a!recordgridfield" => self.grid(e, args, env),
+            "a!gridfield" | "a!recordgridfield" => self.timed("component", "gridField", || self.grid(e, args, env)),
             // An early form of a section: a label and columns, which later versions put in a columns layout
             "a!sectionlayoutcolumns" => {
                 let mut v = self.build("sectionLayoutColumns", &["label", "columns", "validations", "validationGroup", "isCollapsible", "isInitiallyCollapsed"], args, env, &[])?;
@@ -648,7 +684,7 @@ impl<'h> Ctx<'h> {
                 m.insert("contents".into(), Value::map([("#t".to_string(), Value::text("columnsLayout")), ("columns".to_string(), cols)].into_iter().collect()));
                 Ok(Value::map(m))
             }
-            "a!gridcolumn" | "a!gridtextcolumn" | "a!gridimagecolumn" => self.build("gridColumn", &["label", "sortField", "value"], args, env, &["value", "showwhen", "backgroundcolor", "data"]),
+            "a!gridcolumn" | "a!gridtextcolumn" | "a!gridimagecolumn" => self.timed("component", "gridColumn", || self.build("gridColumn", &["label", "sortField", "value"], args, env, &["value", "showwhen", "backgroundcolor", "data"])),
             "a!executestoredprocedureforquery" | "a!executestoredprocedureonsave" => {
                 let save = n.ends_with("onsave");
                 if save && !self.saving.get() { return Err(ExprError::new("Execute the procedure in saveInto")) }
@@ -668,7 +704,7 @@ impl<'h> Ctx<'h> {
                 let fields = v.fields().unwrap();
                 if save { functions::service(self, &n[2..], fields.clone(), env) }
                 else {
-                    Ok(self.host.service(&n[2..], fields).unwrap_or_else(|e| Value::map([
+                    Ok(self.timed("query", n, || self.host.service(&n[2..], fields)).unwrap_or_else(|e| Value::map([
                         ("success".into(), Value::Bool(false)), ("error".into(), Value::text(e.message))
                     ].into())))
                 }
@@ -676,13 +712,13 @@ impl<'h> Ctx<'h> {
             "a!queryrecordtype" | "a!queryentity" | "a!queryrecordbyidentifier" | "a!queryprocessanalytics" => {
                 let keys: &[&str] = if n == "a!queryprocessanalytics" { &["report", "query", "contextGroups", "contextProcessIds", "contextProcessModels", "contextUsers"] } else if n == "a!queryentity" { &["entity", "query", "fetchTotalCount"] } else if n == "a!queryrecordtype" { &["recordType", "fields", "filters", "pagingInfo", "fetchTotalCount", "relatedRecordData"] } else { &["recordType", "identifier", "fields", "relatedRecordData"] };
                 let v = self.build(n, keys, args, env, &[])?;
-                let r = self.host.query(&n[2..], v.fields().unwrap())?;
+                let r = self.timed("query", n, || self.host.query(&n[2..], v.fields().unwrap()))?;
                 if n == "a!queryrecordbyidentifier" { return Ok(r.rows.into_iter().next().unwrap_or(Value::Null)); }
                 Ok(subset(r))
             }
             _ => {
                 if let Some(s) = n.strip_prefix("a!") {
-                    if let Some(c) = component_name(s) { return self.component(e, c, args, env); }
+                    if let Some(c) = component_name(s) { return self.timed("component", c, || self.component(e, c, args, env)); }
                     if let Some((b, keys)) = builder(s) { return self.build(b, keys, args, env, &[]); }
                     if !functions::known(n) {
                         if let Some(v) = self.plugin(e,s,args,env)? { return Ok(v) }
@@ -962,7 +998,7 @@ impl<'h> Ctx<'h> {
         let agg = Value::map([("#t".to_string(), Value::text("aggregationFields")), ("groupings".to_string(), Value::list(groups.iter().enumerate().map(|(i, g)| named(g, format!("g{i}"))).collect())), ("measures".to_string(), Value::list(measures.iter().enumerate().map(|(i, g)| named(g, format!("m{i}"))).collect()))].into_iter().collect());
         q.insert("fields".into(), agg);
         q.insert("pagingInfo".into(), Value::map([("startIndex".to_string(), Value::Int(1)), ("batchSize".to_string(), Value::Int(5000))].into_iter().collect()));
-        let rows = self.host.query("queryrecordtype", &q)?.rows;
+        let rows = self.timed("query", "a!queryrecordtype", || self.host.query("queryrecordtype", &q))?.rows;
         let show = |of: &Value, v: &Value| -> Result<Value> {
             let Some(Value::Func(c)) = of.field("formatValue") else { return Ok(if v.is_null() { Value::text("None") } else { Value::text(v.to_text()) }) };
             let Closure::Lazy(x, en) = &**c else { return Ok(v.clone()) };
@@ -1074,15 +1110,15 @@ impl<'h> Ctx<'h> {
                 }
                 q.insert("fields".into(), Value::list(want));
             }
-            self.host.query("queryrecordtype", &q)?
+            self.timed("query", "a!queryrecordtype", || self.host.query("queryrecordtype", &q))?
         } else if let (Some(d), Some(t)) = (data.field("data"), data.field("totalCount")) {
-            QueryResult { rows: d.items(), total: t.int().unwrap_or(0), start: data.field("startIndex").and_then(|v| v.int()).unwrap_or(1), batch: page_size, ids: data.field("identifiers").map(|v| v.items()).unwrap_or_default(), sort: Value::Null }
+            QueryResult { columns: vec![], rows: d.items(), total: t.int().unwrap_or(0), start: data.field("startIndex").and_then(|v| v.int()).unwrap_or(1), batch: page_size, ids: data.field("identifiers").map(|v| v.items()).unwrap_or_default(), sort: Value::Null }
         } else {
             let mut rows = data.items();
             if let Some(s) = sort { if let Some(k) = s.field("field").map(|v| v.to_text()) { let asc = s.field("ascending").is_none_or(|v| v.truthy()); rows.sort_by(|a, b| { let o = compare(&soft_field(a, &k), &soft_field(b, &k)).unwrap_or(Ordering::Equal); if asc { o } else { o.reverse() } }); } }
             let total = rows.len() as i64;
             let rows = rows.into_iter().skip(start as usize - 1).take(page_size as usize).collect();
-            QueryResult { rows, total, start, batch: page_size, ids: vec![], sort: Value::Null }
+            QueryResult { columns: vec![], rows, total, start, batch: page_size, ids: vec![], sort: Value::Null }
         };
         let cols = f.get("columns").map(|v| v.items()).unwrap_or_default();
         let mut heads = vec![];
@@ -1313,7 +1349,9 @@ impl EachRows {
 }
 
 pub fn subset(r: QueryResult) -> Value {
-    Value::map([("startIndex", Value::Int(r.start)), ("batchSize", Value::Int(r.batch)), ("sort", r.sort), ("totalCount", Value::Int(r.total)), ("data", Value::list(r.rows)), ("identifiers", Value::list(r.ids))].into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+    let mut fields: Fields = [("startIndex", Value::Int(r.start)), ("batchSize", Value::Int(r.batch)), ("sort", r.sort), ("totalCount", Value::Int(r.total)), ("data", Value::list(r.rows)), ("identifiers", Value::list(r.ids))].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+    if !r.columns.is_empty() { fields.insert("columnConfigs".into(), Value::list(r.columns)); }
+    Value::map(fields)
 }
 fn pick(v: &Value, i: usize) -> Value { if let Value::List(l) = v { if l.is_empty() { Value::Null } else { l[i % l.len()].clone() } } else { v.clone() } }
 pub fn num(v: &Value) -> Result<f64> { v.num().ok_or_else(|| ExprError::new(format!("Expected a number, but got {}", if v.is_null() { "null".into() } else { format!("{} “{}”", v.type_name(), v.to_text()) }))) }

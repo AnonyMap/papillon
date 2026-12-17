@@ -172,7 +172,7 @@ impl<'a> PHost<'a> {
                 rows.push(Value::Typed(Arc::from(t.id.as_str()), Arc::new(fields)));
             }
             let total = if skip_count { -1 } else { total };
-            Ok(QueryResult { rows, ids, total, start, batch, sort })
+            Ok(QueryResult { columns: vec![], rows, ids, total, start, batch, sort })
         })();
         self.in_source.set(false);
         result
@@ -458,17 +458,38 @@ impl<'a> PHost<'a> {
     /// One row per visible task or process, with the report columns as c0, c1 and so on.
     fn process_report(&self, a: &Fields) -> R<QueryResult> {
         let rid = match arg(a, "report") { Value::Obj(o) => o.id.clone(), v => v.to_text() };
-        let o = self.reg.get(&rid).filter(|o| o.kind == "processReport").ok_or_else(|| ExprError::new("Choose a process report"))?;
-        if level(&self.reg, &self.user, &o) < Level::Viewer { return err(format!("You don't have permission to see {}", o.name)) }
-        let open = o.data["openOnly"] != false;
+        let mine = rid == "My Tasks";
+        let saved;
+        let report = if mine {
+            // Virtual report, available even in a new database. Never expand
+            // the audience via admin or supervisor context overrides.
+            static TASKS: std::sync::OnceLock<J> = std::sync::OnceLock::new();
+            TASKS.get_or_init(|| json!({"sortColumn":"2","ascending":false,"columns":[
+                {"id":0,"expr":"tp!name","label":"Name","field":"c0","drilldownField":"dp0","configuredFormatting":"NORMAL_TEXT","configuredDrilldown":"TASK_DETAILS"},
+                {"id":3,"expr":"pp!name","label":"Process","field":"c3","drilldownField":"dp3","configuredFormatting":"NORMAL_TEXT","configuredDrilldown":"PROCESS_DASHBOARD"},
+                {"id":5,"expr":"tp!status","label":"Status","field":"c5","drilldownField":"dp5","configuredFormatting":"TASK_STATUS","configuredDrilldown":"PROCESS_DETAILS"},
+                {"id":8,"expr":"tp!assignees","label":"Assigned To","field":"c8","configuredFormatting":"NORMAL_TEXT"},
+                {"id":2,"expr":"tp!starttime","label":"Received On","field":"c2","configuredFormatting":"DATE_TIME"},
+                {"id":4,"expr":"tp!priority"}, {"id":7,"expr":"tp!deadline"}
+            ]}))
+        } else {
+            saved = self.reg.get(&rid).filter(|o| o.kind == "processReport").ok_or_else(|| ExprError::new("Choose a process report"))?;
+            if level(&self.reg, &self.user, &saved) < Level::Viewer { return err(format!("You don't have permission to see {}", saved.name)) }
+            &saved.data
+        };
+        let open = report["openOnly"] != false;
         let models: Vec<String> = arg(a, "contextProcessModels").items().iter().map(|m| match m { Value::Obj(x) => x.id.clone(), v => v.to_text() }).filter(|m| !m.is_empty()).collect();
         let ids = arg(a, "contextProcessIds").items().iter().map(|v| {
             v.to_text().parse::<i64>().ok().filter(|id| *id > 0)
                 .ok_or_else(|| ExprError::new("Choose positive integer process IDs"))
         }).collect::<R<Vec<_>>>()?;
-        let processes = o.data["processes"] == true;
-        let (users, groups) = self.task_context(a, processes)?;
-        let cols: Vec<(i64, String)> = o.data["columns"].as_array().into_iter().flatten().map(|c| (c["id"].as_i64().unwrap_or(0), c["expr"].as_str().unwrap_or("").to_string())).collect();
+        let processes = report["processes"] == true;
+        let (users, groups) = if mine { self.task_context(&Fields::new(), false)? } else { self.task_context(a, processes)? };
+        let cols: Vec<(i64, String)> = report["columns"].as_array().into_iter().flatten().map(|c| (c["id"].as_i64().unwrap_or(0), c["expr"].as_str().unwrap_or("").to_string())).collect();
+        // Parse once for the page, even when sorting a large queue.
+        let expressions: Vec<_> = cols.iter().map(|(id,e)| {
+            (format!("c{id}"), papillon_expr::parse(&e.replace("task_status()", "tp!status")).ok())
+        }).collect();
         let ctx = papillon_expr::Ctx::new(self);
         let at = |t: chrono::DateTime<chrono::Utc>| Value::DateTime(t.naive_utc());
         let q = arg(a, "query").clone();
@@ -479,11 +500,11 @@ impl<'a> PHost<'a> {
         if aggregates.is_some() && selection.is_some() { return err("Choose either report selection or aggregation") }
         let p = q.field("pagingInfo").cloned().unwrap_or(Value::Null);
         let sort = p.field("sort").map(|s| s.items()).unwrap_or_default();
-        let sort = if sort.is_empty() && aggregates.is_none() { o.data["sortColumn"].as_str().filter(|c| !c.is_empty()).map(|c| vec![Value::map([("field".to_string(), Value::text(format!("c{c}"))), ("ascending".to_string(), Value::Bool(o.data["ascending"] != false))].into_iter().collect())]).unwrap_or_default() } else { sort };
+        let sort = if sort.is_empty() && aggregates.is_none() { report["sortColumn"].as_str().filter(|c| !c.is_empty()).map(|c| vec![Value::map([("field".to_string(), Value::text(format!("c{c}"))), ("ascending".to_string(), Value::Bool(report["ascending"] != false))].into_iter().collect())]).unwrap_or_default() } else { sort };
         let start = p.field("startIndex").and_then(|v| v.int()).unwrap_or(1).max(1);
         let batch = p.field("batchSize").and_then(|v| v.int()).unwrap_or(25);
         let bound = |key: &str, end: bool| -> R<Option<chrono::DateTime<chrono::Utc>>> {
-            let Some(s) = o.data["dates"][key].as_str().filter(|s| !s.is_empty()) else { return Ok(None) };
+            let Some(s) = report["dates"][key].as_str().filter(|s| !s.is_empty()) else { return Ok(None) };
             let day = s.parse::<chrono::NaiveDate>().map_err(x)?;
             let day = if end { day.succ_opt().ok_or_else(|| ExprError::new("Invalid end date"))? } else { day };
             Ok(Some(day.and_hms_opt(0, 0, 0).unwrap().and_utc()))
@@ -510,18 +531,18 @@ impl<'a> PHost<'a> {
                     order by p.id desc limit 512", &[&self.user.admin(), &self.user.username, &!open, &models, &before, &sf, &st, &cf, &ct, &ids])
             } else {
                 self.c.borrow_mut().query("with targets as (select lower(n) as name from unnest($1::text[]) n)
-                select p.id,p.name,p.initiator,p.started_at,p.model,p.pvs,p.status,p.ended_at,
+                select p.id,p.name,p.initiator,p.started_at,p.model,case when $11 then '{}'::jsonb else p.pvs end,p.status,p.ended_at,
                 t.id,t.name,t.status,t.created_at,t.deadline,t.owner,t.completed_at,
                 (select coalesce(array_agg(x.kind||':'||x.id), '{}') from pp_task_assignee x where x.task=t.id)
                 from pp_task t join pp_process p on p.id=t.process
                 where ($3 or t.status in ('assigned','accepted')) and (cardinality($4::text[]) = 0 or p.model = any($4))
-                and (lower(t.owner) in (select name from targets) or exists (select 1 from pp_task_assignee x where x.task=t.id
+                and ((not $11 and lower(t.owner) in (select name from targets)) or exists (select 1 from pp_task_assignee x where x.task=t.id
                     and ((x.kind='user' and lower(x.id) in (select name from targets)) or (x.kind='group' and x.id=any($2)))))
                     and (cardinality($10::bigint[]) = 0 or p.id = any($10))
                     and ($5::bigint is null or t.id < $5)
                     and ($6::timestamptz is null or t.created_at >= $6) and ($7::timestamptz is null or t.created_at < $7)
                     and ($8::timestamptz is null or t.completed_at >= $8) and ($9::timestamptz is null or t.completed_at < $9)
-                    order by t.id desc limit 512", &[&users, &groups, &!open, &models, &before, &sf, &st, &cf, &ct, &ids])
+                    order by t.id desc limit 512", &[&users, &groups, &!open, &models, &before, &sf, &st, &cf, &ct, &ids, &mine])
             }.map_err(records::db)?;
             before = rows.last().map(|last| last.get(if processes { 0 } else { 8 }));
             let mut chunk = Vec::with_capacity(rows.len());
@@ -536,16 +557,18 @@ impl<'a> PHost<'a> {
                 for (k, v) in [("id", Value::Int(r.get(0))), ("name", Value::text(r.get::<_, String>(1))), ("initiator", Value::obj("user", r.get::<_, String>(2))), ("starttime", at(r.get(3))), ("pm", Value::obj("processModel", r.get::<_, String>(4))), ("status", Value::text(r.get::<_, String>(6))), ("endtime", r.get::<_, Option<chrono::DateTime<chrono::Utc>>>(7).map_or(Value::Null, at))] { env.set("pp", k, v); }
                 if let Some(m) = r.get::<_, serde_json::Value>(5).as_object() { for (k, v) in m { env.set("pv", k, Value::from_json(v)); } }
                 let mut f = Fields::new();
-                for (id, e) in &cols {
-                    // Appian's task_status() is the task's status code
-                    let e = e.replace("task_status()", "tp!status");
-                    let v = if e.trim().is_empty() { Value::Null } else { ctx.run(&e, &env).unwrap_or(Value::Null) };
-                    f.insert(format!("c{id}"), v);
+                for (key, expr) in &expressions {
+                    let value = expr.as_ref().and_then(|e| ctx.eval(e, &env).ok()).unwrap_or(Value::Null);
+                    f.insert(key.clone(),value);
+                }
+                if mine {
+                    f.insert("dp0".into(), Value::Int(r.get(8)));
+                    for key in ["dp3", "dp5"] { f.insert(key.into(), Value::Int(r.get(0))); }
                 }
                 chunk.push((r.get::<_, i64>(if processes { 0 } else { 8 }), f));
             }
             // Saved filters are literal values. Compare numeric columns numerically.
-            for filter in o.data["filters"].as_array().into_iter().flatten() {
+            for filter in report["filters"].as_array().into_iter().flatten() {
                 let col = filter["field"].as_str().unwrap_or("");
                 let v = filter["value"].as_str().unwrap_or("");
                 let test = Value::from_json(filter);
@@ -594,7 +617,16 @@ impl<'a> PHost<'a> {
             Some(columns) => Value::map(columns.iter().map(|c| (c.alias.clone(),row[&c.field].clone())).collect()),
             None => Value::map(row),
         }).collect();
-        Ok(QueryResult { ids, rows, total, start, batch, sort: Value::list(sort) })
+        let columns = if mine && selection.is_none() && aggregates.is_none() {
+            report["columns"].as_array().unwrap().iter().filter(|c| c["field"].is_string()).map(|c| {
+                let mut config = c.clone();
+                let fields = config.as_object_mut().unwrap();
+                fields.remove("expr");
+                fields.remove("id");
+                Value::from_json(&config)
+            }).collect()
+        } else { vec![] };
+        Ok(QueryResult { columns, ids, rows, total, start, batch, sort: Value::list(sort) })
     }
     /// Resolve the actual assignment, including nested groups. A person may be
     /// listed several ways. Keep other recipients' addresses out of each email.
@@ -870,7 +902,7 @@ impl Host for PHost<'_> {
             if kind == "queryentity" { let t = self.entity(arg(a, "entity"))?; let q = arg(a, "query").fields().cloned().unwrap_or_default(); return records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &records::Guards::new(), self) }
             if kind == "queryrecordbyidentifier" && oid(arg(a, "recordType")) == "papillon-user" {
                 let rows: Vec<_> = self.user_record(&oid(arg(a, "identifier")))?.into_iter().collect();
-                return Ok(QueryResult { total: rows.len() as i64, rows, start: 1, batch: 1, ids: vec![], sort: Value::Null })
+                return Ok(QueryResult { columns: vec![], total: rows.len() as i64, rows, start: 1, batch: 1, ids: vec![], sort: Value::Null })
             }
             let o = self.readable_record(arg(a, "recordType"))?;
             let t = Table::shape(&self.reg, &o)?;
@@ -1004,7 +1036,7 @@ impl Host for PHost<'_> {
                 let rows = out.into_iter().skip((start-1) as usize).take(if batch == -1 { usize::MAX } else { batch as usize })
                     .map(|(is_group, m)| Value::obj(if is_group { "group" } else { "user" }, &m)).collect();
                 if page.is_null() { return Ok(Value::list(rows)) }
-                Ok(papillon_expr::eval::subset(QueryResult { rows, start, batch, total, ids: vec![], sort: Value::Null }))
+                Ok(papillon_expr::eval::subset(QueryResult { columns: vec![], rows, start, batch, total, ids: vec![], sort: Value::Null }))
             })(),
             "getdistinctusers" => (|| { let mut v = vec![]; for x in g(0).items() { match &x { Value::Obj(o) if o.kind == "group" => v.extend(self.members(&o.id)?), v2 => v.push(id(v2)) } } v.sort(); v.dedup(); Ok(Value::list(v.iter().map(|u| Value::obj("user", u)).collect())) })(),
             "a!groupsforuser" => self.groups_for(&id(&g(0))).map(|groups| Value::list(self.reg.of("group")
