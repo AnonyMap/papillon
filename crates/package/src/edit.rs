@@ -38,7 +38,7 @@ fn put(e: &mut Edits, d: Node, tag: &str, v: &J, pairs: bool) -> Result<()> {
     let old = typed(n);
     if old == *v || blank(&old) && blank(v) { return Ok(()) }
     // Multipart bodies and other structures aren't edited here, so they are never flattened
-    if !pairs && (old.is_array() || old.is_object() && old.get("$expr").is_none()) { bail!("The {tag} of this integration has a structure Designer can't edit yet") }
+    if !pairs && (old.is_array() || old.is_object() && old.get("$expr").is_none()) { bail!("The {tag} of this integration has a structure the integration editor can't edit yet") }
     e.replace(n, if pairs { pairs_xml(tag, v) } else { value_xml(tag, v) });
     Ok(())
 }

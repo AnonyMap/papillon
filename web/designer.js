@@ -1,3 +1,4 @@
+import { term } from './terms.js';
 // Interface designer: palette, live preview and settings, all editing one expression.
 import { fill, h, api, icon, input, select, toast, dialog, field, undoStack, popMenu, splitter, ICONS, btn, brand, act as run } from './core.js';
 import { runScreen, text as plainText } from './render.js';
@@ -150,11 +151,11 @@ export async function designer(st, body) {
       if (c && INSIDE[c.name]) { const top = S.components(src).filter(x => x.s >= c.e && !S.components(src).some(y => y !== x && y.name !== 'localVariables' && y.s < x.s && y.e > x.e)); if (!top.length) { to = [c.s, c.e]; how = 'in'; } }
       if (!to && l) { const last = l.items.at(-1); to = [last.s, last.e]; how = 'after'; }
       if (!to && c) { to = [c.s, c.e]; how = 'after'; }
-      if (!to) return toast('Select a component first, so Designer knows where to add this', true);
+      if (!to) return toast(`Select a component first, so ${term('designer')} knows where to add this`, true);
     }
     const n = S.callName(src, to); how ??= INSIDE[n] && n !== 'sideBySideItem' ? 'in' : 'after';
     const r = how === 'in' ? S.insertInto(src, to, INSIDE[n], code) : S.insertBeside(src, to, code, how !== 'before');
-    r ? edit(r.src, r.at) : toast('Designer can’t add a component there. Use the expression view', true);
+    r ? edit(r.src, r.at) : toast(`${term('designer')} can’t add a component there. Use the expression view`, true);
   }
   async function newGrid(at) {
     const r = await pick('Show records of', x => x.kind === 'recordType'); if (!r) return;

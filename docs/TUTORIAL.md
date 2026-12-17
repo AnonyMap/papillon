@@ -2,11 +2,11 @@
 
 A visitor to a pond needs to record a sighting. You'll start a visit, enter a note in a task, then find it on a site after reloading. You'll use one designer account for the entire exercise.
 
-Start with an empty development environment and a user with the **Designer** role. You can also use [the local demo](../README.md#quick-start) and sign in as **dee** with `papillon-demo`. The demo already has other applications. Use a fresh demo if you already have a table named `fd_note`. Allow new tabs for this site.
+Start with an empty development environment and a user with the **Designer** role. The design workspace is called Papillon Forge (Designer). You can also use [the local demo](../README.md#quick-start) and sign in as **dee** with `papillon-demo`. The demo already has other applications. Use a fresh demo if you already have a table named `fd_note`. Allow new tabs for this site.
 
 ## 1. Make a home for the objects · 3 minutes
 
-From Home, choose **Designer → New Application**. Enter **Field Desk**. Check that **Prefix** is **FD**, keep **Generate folders** selected and choose **Create**. Review the folders and close the dialog. Explore shows the new application.
+From Home, choose **Forge → New Application**. Enter **Field Desk**. Check that **Prefix** is **FD**, keep **Generate folders** selected and choose **Create**. Review the folders and close the dialog. Explore shows the new application.
 
 ![Field Desk on Explore with four ways to get started](images/tutorial-start.png)
 

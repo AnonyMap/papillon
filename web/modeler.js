@@ -1,3 +1,4 @@
+import { term } from './terms.js';
 // Process modeler: steps on a canvas, flows between them, and a window of settings for each step.
 import { timeZone, fill, h, api, icon, btn, input, select, field, toast, dialog, undoStack, popMenu, splitter, act } from './core.js';
 import { objects, pick, enc, typeName, typeBox, KIND, pane, handle, openObj, createBox, duplicateBox, securityBox, versionsBox, propertiesBox } from './studio.js';
@@ -217,7 +218,7 @@ export async function modeler(st, body) {
     const joinable = k === 'core.3' || (!['core.0', 'core.2', 'core.5'].includes(k) && m.nodes.filter(a => a.to.some(c => c.to === n.id)).length > 1);
     pages.push(['General', b => fill(b, field('Name', input(w.name, { readonly: ro, oninput: e => { w.name = e.target.value; } })), h('p', { class: 'muted' }, ABOUT[k] || label(k)),
       field('Run as', select([['default', 'Default (person advancing the process)'], ['designer', 'Whoever designed this process model']], w.runAsDesigner ? 'designer' : 'default',
-        { disabled: ro, onchange: e => { w.runAsDesigner = e.target.value === 'designer'; } }), 'Designer uses the permissions of the person who saved this version. Task assignments stay the same.'),
+        { disabled: ro, onchange: e => { w.runAsDesigner = e.target.value === 'designer'; } }), 'This option uses the permissions of the person who saved this version. Task assignments stay the same.'),
       joinable && field('Incoming flows', select([['each', 'Run for each arrival'], ['first', 'Run on the first arrival'], ['all', 'Wait for all paths']], w.join || 'each',
         { disabled: ro, onchange: e => { w.join = e.target.value; } }), 'First runs once per round. All waits for one arrival from every incoming step.'),
       k === 'core.1' && h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: w.terminate, disabled: ro, onchange: e => { w.terminate = e.target.checked; } }), 'Ending here also stops every other path'))]);
@@ -285,7 +286,7 @@ export async function modeler(st, body) {
         w.exceptions.map((t, i) => h('div', { class: 'row line' }, t.absolute ? E(t, 'absolute', 'Until') : ['After', after(t.amounts, 'Stop waiting')], 'go to', select([['', 'Choose a step'], ...m.nodes.filter(x => x.id !== w.id).map(x => [String(x.id), x.name])], t.to == null ? '' : String(t.to), { 'aria-label': 'Step to go to', disabled: ro, onchange: e => { t.to = e.target.value === '' ? null : +e.target.value; } }), drop(w.exceptions, i, again, 'exception'))),
         more('Add a time limit', () => { w.exceptions.push({ amounts: [['days', '7']], to: null, absolute: '' }); again(); }));
     }]);
-    else if (w.exceptions.length) pages.push(['Exceptions', b => fill(b, h('p', { class: 'muted sub' }, 'Timers that interrupt this step. They run, but Designer can’t edit them here.'), grid(['After', 'Go to'], w.exceptions.map(t => [t.amounts.map(a => a[1] + ' ' + a[0]).join(', ') || t.absolute, node(t.to)?.name || ''])))]);
+    else if (w.exceptions.length) pages.push(['Exceptions', b => fill(b, h('p', { class: 'muted sub' }, `Timers that interrupt this step. They run, but ${term('designer')} can’t edit them here.`), grid(['After', 'Go to'], w.exceptions.map(t => [t.amounts.map(a => a[1] + ' ' + a[0]).join(', ') || t.absolute, node(t.to)?.name || ''])))]);
     const first = { 'core.4': 1, 'core.3': 1, 'core.7': 1, [SUB]: 1, [SCRIPT]: 1, [TASK]: n.form?.expression || n.form?.interface ? 0 : 2 }[k] ?? (service ? 1 : 0);
     const d = dialog(`${label(k)}: ${n.name}`, tabs(pages, first), ro ? [] : [['Cancel', () => {}], ['Done', () => { if (!w.name.trim()) throw new Error('Give it a name'); if (w.timers.some(t => !t.amounts.length && !t.absolute.trim())) throw new Error('Enter the date to wait for'); if (w.multi && !w.multi.expr.trim()) throw new Error('Choose what decides how often the step repeats'); if (w.exceptions.some(x => x.to == null)) throw new Error('Choose a destination for each exception flow'); if (w.escalations?.some(e => !e.reassign.length && !e.email.length)) throw new Error('Each escalation gives the task to someone or emails someone'); w.outputs = w.outputs.filter(x => x.target || x.expr.trim()); Object.assign(n, w); touch(); draw(); panel(); }, 'primary']], 'big'); d.el.classList.add('node-box');
   }

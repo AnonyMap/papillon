@@ -135,6 +135,10 @@ New local passwords must avoid the username and a list of common passwords. Both
 
 The rules for Papillon's own passwords are settings: `password.min-length`, `login.max-failures`, `login.lockout-minutes`, `session.idle-minutes` (and `session.admin-idle-minutes`) and `session.hours`. The browser warns five minutes before the idle limit, or halfway through limits of five minutes or less. **Stay signed in** renews activity without extending the limit in hours. Directories and providers apply their own password rules. `tests/sso.py` runs all of this against Keycloak and OpenLDAP.
 
+### Product names
+
+In **Admin console → Settings**, change `ui.terminology` from `papillon` to `industry` to use [industry names](TERMS.md). Reload other open tabs to see the change.
+
 ### System marking
 
 Set `marking.text` in Admin → Settings (or `PAPILLON_MARKING_TEXT`) to show a marking such as `CUI` or `UNCLASSIFIED` in a bar at the top and bottom of every page of the suite, including sign-in. `marking.background` and `marking.color` set its colours as `#rrggbb` (purple with white text by default, the usual colour for CUI; DoD uses `#007a33` for UNCLASSIFIED). A change in the console reaches every node at once. Public portals don't show it, since they're meant for information anyone may see. The marking is for the system as a whole: mark individual records in the applications themselves.
@@ -154,7 +158,7 @@ A published portal is open to anyone who has its address, at `/suite/portal/<add
 
 ### Build a public website
 
-In Designer, add a page for each interface. Move the home page to the top.
+In Papillon Forge (Designer), add a page for each interface. Move the home page to the top.
 Choose **Settings** beside a page to use the full width, hide it from navigation,
 or choose which interface inputs visitors can set. A hidden page is still public
 at its address. Under **Branding**, choose an HTTPS logo and colours for the
@@ -248,7 +252,7 @@ One local run on 2026-12-16 used charleroi (Ryzen 5 7600X, 6 cores, 32 GB, Bazzi
 
 ## Automatic clean-up
 
-Engine nodes run cleanup at startup and about every ten minutes. Use the same settings on all nodes. Back up before shortening retention. Deleted history cannot be restored from Designer.
+Engine nodes run cleanup at startup and about every ten minutes. Use the same settings on all nodes. Back up before shortening retention. Deleted history cannot be restored from Forge.
 
 | Setting | Default | What it controls |
 |---|---|---|
@@ -260,7 +264,7 @@ Use whole numbers up to 365000. Screen lifetime must be at least one hour. Each 
 
 ## Plug-ins
 
-In Designer open **Build > New > Plug-ins** to see [built-in functions and steps](COMPATIBILITY.md), uploaded components and stand-ins. The catalog is read-only. For missing Java functions or steps, an administrator can add an expression rule or process model as a stand-in under **Admin console > Plug-ins**.
+In Forge open **Build > New > Plug-ins** to see [built-in functions and steps](COMPATIBILITY.md), uploaded components and stand-ins. The catalog is read-only. For missing Java functions or steps, an administrator can add an expression rule or process model as a stand-in under **Admin console > Plug-ins**.
 
 For a component, choose **Upload component** there. Use only trusted packages. The code receives the declared inputs and can submit values to bound outputs. It runs in a sandboxed frame. The frame can't reach Papillon, cookies or other parts of the page, but a component's script can still send the values it was given to another website by navigating its own frame, whatever `getAllowedDomains()` says. Treat a component as trusted code. Review the code before passing it private data. Keep the original ZIP for rollback. Installing the same rule name replaces that component across the environment and invalidates its old frame URL. Remove disables the component for all callers. Reload open screens after changes.
 
@@ -420,10 +424,10 @@ Within a scope, A matching name and SHA-256 skips a file. A changed checksum fai
 
 ## OAuth 2 and multipart integrations
 
-In Designer, open an HTTP connected system. Enter the HTTPS base URL and choose an OAuth method. Set the token URL, client ID, scopes and client secret. The default sends client credentials with HTTP Basic. Choose Request body for providers expecting the credentials in form fields.
+In Forge, open an HTTP connected system. Enter the HTTPS base URL and choose an OAuth method. Set the token URL, client ID, scopes and client secret. The default sends client credentials with HTTP Basic. Choose Request body for providers expecting the credentials in form fields.
 
 - Client credentials uses one grant for this connected system.
-- Authorization code uses a separate grant for each acting account. Enter the authorization URL and register the redirect shown in Designer (`/suite/api/oauth/callback` under the public server URL). Public clients may leave the secret blank. Set `server.url` consistently on all nodes. Give users Viewer access to the connected system. They choose Connected systems → Connect in their account menu. Disconnect drops the local grant. Revoke it at the provider too if necessary.
+- Authorization code uses a separate grant for each acting account. Enter the authorization URL and register the redirect shown in Forge (`/suite/api/oauth/callback` under the public server URL). Public clients may leave the secret blank. Set `server.url` consistently on all nodes. Give users Viewer access to the connected system. They choose Connected systems → Connect in their account menu. Disconnect drops the local grant. Revoke it at the provider too if necessary.
 
 A separate pool of up to eight connections per node handles cached token lookups and coordinates rotation across nodes. Even during a CSV export, a new lookup sees a committed disconnect. Requests already sent to the provider may still complete. A slow provider can delay another refresh of the same grant. Disconnecting or reconnecting during the call invalidates its result. The original request can still hold a regular connection while waiting.
 

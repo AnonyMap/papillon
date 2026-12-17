@@ -41,7 +41,7 @@ def tutorial(g, url, shot, prefix="FD"):
     designer = g
     errors = []
     dialog = g.locator("dialog[open]").last
-    g.get_by_role("link", name="Designer").click()
+    g.get_by_role("link", name="Forge", exact=True).click()
     expect(button("New Application")).to_be_visible()
     audit(g, "Applications")
     search = g.get_by_label("Find an application")

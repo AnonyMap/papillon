@@ -298,7 +298,7 @@ impl<'a> PHost<'a> {
         let wanted = match given["$expr"].as_str() { Some(e) if !e.trim().is_empty() => ctx.run(e, env)?, Some(_) => Value::Null, None => Value::from_json(given) };
         // Each document once, and the limits checked on stored sizes before anything is read
         let mut ids: Vec<String> = vec![];
-        for v in wanted.items() { let id = v.to_text(); if !v.is_null() && !id.is_empty() && !ids.contains(&id) { ids.push(id) } if ids.len() > 20 { return fail("Too many documents", "An AI skill can send at most 20 documents at once".into()) } }
+        for v in wanted.items() { let id = v.to_text(); if !v.is_null() && !id.is_empty() && !ids.contains(&id) { ids.push(id) } if ids.len() > 20 { return fail("Too many documents", "An AI request can send at most 20 documents at once".into()) } }
         let (mut docs, mut total, allowed) = (vec![], 0i64, (cfg.int("ai.max-document-mb") as i64) << 20);
         for id in ids {
             if !crate::http::can_download(self, &id).unwrap_or(false) { return fail("Can't read a document", format!("{} can't open document {id}", self.user.username)) }
@@ -894,7 +894,7 @@ impl Host for PHost<'_> {
     }
     fn native(&self, rule: &RuleDef, args: &Fields, saving: bool) -> R<Value> {
         let o = self.reg.get(&rule.uuid).ok_or_else(|| ExprError::new("This integration no longer exists"))?;
-        if o.data["type"] == "papillon.ai" && !saving { return err(format!("{} is an AI skill, so it only runs when something is saved or submitted, or in a process", o.name)) }
+        if o.data["type"] == "papillon.ai" && !saving { return err(format!("{} calls an AI service, so it only runs when something is saved or submitted, or in a process", o.name)) }
         if o.data["write"] == true && !saving { return err(format!("{} changes data, so it only runs when something is saved", o.name)) }
         // Calling another system or an AI service is an action, for screens that allow only one
         if saving && (o.data["write"] == true || o.data["type"] == "papillon.ai") { self.wrote.set(true) }

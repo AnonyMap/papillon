@@ -1,6 +1,6 @@
 # Case management
 
-Case Management is a Papillon application made only of ordinary objects: twelve record types, rules, interfaces, an optional AI skill, fifteen process models and three sites. Managers change how cases run by editing records in a site, never by opening Designer. It moves to another Papillon (or, untested, to Appian) as one package: `examples/case-management.zip`, built by `tools/build_cases.py`.
+Case Management is a Papillon application made only of ordinary objects: twelve record types, rules, interfaces, an optional AI Spell, fifteen process models and three sites. Managers change how cases run by editing records in a site, never by opening Papillon Forge (Designer). It moves to another Papillon (or, untested, to Appian) as one package: `examples/case-management.zip`, built by `tools/build_cases.py`.
 
 ## Try it
 
@@ -11,7 +11,7 @@ Start `./demo.sh` and sign in with password `papillon-demo`:
 | rita | a requester | [Requests](http://localhost:8080/suite/sites/requests): New Request, and My Requests to follow hers |
 | nate | a case worker on the North team | [Case Workspace](http://localhost:8080/suite/sites/cases): Overview, My Cases, Team Cases, All Cases, New Case |
 | wendy | a case worker on the Maintenance team | the same workspace, with her team's cases |
-| maria | a case manager for Buildings | [Case Control Panel](http://localhost:8080/suite/sites/case-setup): dashboard, categories, case types, fields and task blocks |
+| maria | a case manager for Buildings | [Case Loom](http://localhost:8080/suite/sites/case-setup): dashboard, categories, case types, fields and task blocks |
 
 A walk through it:
 
@@ -19,13 +19,13 @@ A walk through it:
 2. The routing rule on Repair sends North Hall cases to the North team, so **nate** sees it under Team Cases, unclaimed; wendy doesn't see it at all. Its first task, *Check the details*, is in nate's tasks.
 3. nate claims it, confirms the details, chooses who fixes it and attaches a photo. Each task is one step of the Repair workflow: the blocks *Triage*, *Fix it* and *Tell them*. The last one emails rita, and the case closes.
 4. The case page shows the next task and its due date, with tabs for tasks, notes, documents and history. rita sees her case, the notes shared with her, and nothing the team kept to itself.
-5. **maria** adds a case type in the control panel, puts task blocks in order and adds routing rules. The next case of that type follows the new workflow; cases already open keep the one they started with.
+5. **maria** adds a case type in Case Loom, puts task blocks in order and adds routing rules. The next case of that type follows the new workflow; cases already open keep the one they started with.
 
 ## Case briefing
 
 As **nate**, open the North Hall repair and choose **Summarize case**. With AI off, the page points to Notes and Documents. To enable the [demo provider](EVALUATE.md#optional-ai-suggestions), use fictional cases and files.
 
-The button appears for the case team and case administrators. The CM_Briefing skill gets the title, status, priority, current task, category and type answers, the latest 50 visible notes (up to 2,000 characters each) and the latest 20 visible attachments. Global fields such as Contact number are omitted. Notes and files can still contain personal information. Check the [service and supported formats](AI.md) before sending them.
+The button appears for the case team and case administrators. The CM_Briefing spell gets the title, status, priority, current task, category and type answers, the latest 50 visible notes (up to 2,000 characters each) and the latest 20 visible attachments. Global fields such as Contact number are omitted. Notes and files can still contain personal information. Check the [service and supported formats](AI.md) before sending them.
 
 Compare the result with the originals. **Dismiss summary** clears it from the screen. No note, decision or task change is made. Opening a case alone sends nothing.
 
@@ -60,11 +60,11 @@ Compare the result with the originals. **Dismiss summary** clears it from the sc
 
 **Linked cases.** An *Open case* step opens a case of another type in the manager's own categories. A chain of linked cases stops at three: a fourth step is marked as not opened, so types that open each other can't go on for ever.
 
-**Routing rules** compare one answer with a value (is, is not, contains, is more than, is less than). They're records the control panel edits, worked out by the rule `CM_route`, rather than a decision object, so managers change them without Designer.
+**Routing rules** compare one answer with a value (is, is not, contains, is more than, is less than). They're records Case Loom edits, worked out by the rule `CM_route`, rather than a decision object, so managers change them without Forge.
 
 On another Papillon server, run `papillon deploy import examples/case-management.zip`, then optionally `examples/case-management.sql` once against the same database for the sample setup. The SQL looks groups up by name. Import creates the tables' constraints (Papillon exports keep the [constraint declarations](COMPATIBILITY.md#deliberate-differences); don't assume Appian applies them). To rebuild the package, run `CASES_OUT=target/new-cases.zip tests/all.sh quick` with an unused output path.
 
-**Public requests.** The **CM Public Requests** portal has one page, *Ask for help*, where anyone with its address asks for a case without an account: name, email address, what they need, a subject, the case type's own questions and details. Only case types marked *Offered on the public request form* (on the case type, next to *Open for new cases*) are offered; the sample offers Repair. `CM Case From Portal` checks the type again before opening the case, and keeps only answers to that type's questions, since a form's choices are only what a visitor was shown. The case's requester is the portal's account, which sees no cases: the visitor's name and address are in its description, and the team answers by email. To turn it on, an administrator creates a basic user, adds it to **CM Public Requests** and nothing else, then opens the portal in Designer, chooses that user as its service account and publishes it. Consider hCaptcha on the portal (see OPERATIONS.md), since anyone can send requests.
+**Public requests.** The **CM Public Requests** portal has one page, *Ask for help*, where anyone with its address asks for a case without an account: name, email address, what they need, a subject, the case type's own questions and details. Only case types marked *Offered on the public request form* (on the case type, next to *Open for new cases*) are offered; the sample offers Repair. `CM Case From Portal` checks the type again before opening the case, and keeps only answers to that type's questions, since a form's choices are only what a visitor was shown. The case's requester is the portal's account, which sees no cases: the visitor's name and address are in its description, and the team answers by email. To turn it on, an administrator creates a basic user, adds it to **CM Public Requests** and nothing else, then opens the portal in Forge, chooses that user as its service account and publishes it. Consider hCaptcha on the portal (see OPERATIONS.md), since anyone can send requests.
 
 ## Application plan
 
@@ -72,17 +72,17 @@ Build one example application in `examples/`, packaged like Equipment Requests. 
 
 ## 1. People and screens
 
-**Case managers — Dashboard.** The control panel opens on a dashboard of the case types the manager looks after: open, unclaimed and overdue cases, cases closed in the last 90 days, the average days to close and rating for each type, and how many open cases each person holds. Managers can read the cases of their own categories (not their notes, tasks or answers), so they can follow up.
+**Case managers — Dashboard.** Case Loom opens on a dashboard of the case types the manager looks after: open, unclaimed and overdue cases, cases closed in the last 90 days, the average days to close and rating for each type, and how many open cases each person holds. Managers can read the cases of their own categories (not their notes, tasks or answers), so they can follow up.
 
 **Case workers — Workspace.** Overview counts open, unclaimed and overdue cases, the average rating, and charts open cases by kind and average days to close, all over the cases the person can see. My Cases lists cases I own. Team Cases also shows unclaimed work and cases owned by teammates. Both lists show number, title, status, priority, owner and next deadline. A worker can claim an unowned case or open **New Case**, choose a type and fill in the fields that apply.
 
 The case page puts the next task beside the case details. **Tasks** shows assignments, deadlines and outcomes. **Notes** and **Documents** distinguish internal material from items shared with the requester. **History** shows who opened, routed, claimed or closed the case and when each task finished.
 
-**Case managers — Control Panel.** Managers create categories and manage only categories their group owns. Within a category they define types, fields and reusable task blocks. For each type they arrange blocks in order, set deadlines and routing rules, preview the intake form and publish. Only application administrators change fields shared by every category.
+**Case managers — Case Loom.** Managers create categories and manage only categories their group owns. Within a category they define types, fields and reusable task blocks. For each type they arrange blocks in order, set deadlines and routing rules, preview the intake form and publish. Only application administrators change fields shared by every category.
 
 **Requesters — My Cases.** Signed-in requesters see cases they opened, check status and add notes or files. Opening a case for someone else records that person separately; it does not automatically grant them access.
 
-Use group membership and record security, not hidden buttons. Workers handle their teams’ cases but cannot change setup. Manager rights alone do not grant access to case contents. Apply the same restrictions to related records and downloads. No role above needs Designer.
+Use group membership and record security, not hidden buttons. Workers handle their teams’ cases but cannot change setup. Manager rights alone do not grant access to case contents. Apply the same restrictions to related records and downloads. No role above needs Forge.
 
 ### Example: a building repair
 

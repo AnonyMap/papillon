@@ -67,9 +67,9 @@ def draft(browser, url, samples, ai):
     click("Expression mode")
     editor = g.locator(".code-pane textarea")
     original = editor.input_value()
-    click("Draft")
+    click("Familiar")
     if not ai:
-        expect(dialog).to_contain_text("AI is turned off")
+        expect(dialog).to_contain_text("Familiar is turned off")
         g.context.close()
         return
     file = dialog.locator("input[type=file]")
@@ -81,7 +81,7 @@ def draft(browser, url, samples, ai):
     expect(file).to_have_value("")
     click("Cancel", dialog)
     expect(editor).to_have_value(original)
-    click("Draft")
+    click("Familiar")
     dialog.get_by_label("What should it do?").fill("Make a form")
     file.set_input_files(samples / "LB-207.pdf")
     expect(dialog.get_by_text("LB-207.pdf", exact=True)).to_be_visible()

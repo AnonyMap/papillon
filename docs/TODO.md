@@ -84,7 +84,9 @@ Order within a section is roughly by value.
 - [ ] Verify translation set XML and stored references against a populated Appian export
 - [ ] Offline use and native mobile apps
 
-## Designer
+## Papillon Forge (Designer)
+
+- [ ] Review the [product names](TERMS.md) and check both modes with the application builder when it lands. Refresh screenshots after the names are settled.
 
 - [ ] Test the [builder tutorial](TUTORIAL.md), [Dispatch sites and Ledger Lane](EVALUATE.md), grid column picker, demo forms and public portals with screen readers and keyboard-only navigation in Firefox and Safari. The Chromium tests run axe-core on selected screens and fail on serious or critical violations.
 
@@ -96,7 +98,7 @@ Order within a section is roughly by value.
 
 - [ ] Check [Ledger Lane](EVALUATE.md) with real vision models and fictional invoices, including rotated photos, missing totals and unsupported PDF input. The browser tests use a fake service and manual entry.
 
-- [ ] [AI skills](AI.md#plan): Appian's AI skill objects and the Execute Generative AI Skill smart service from packages, live checks of Vertex and Azure identities, streaming answers to the browser, more Designer help, and asking about records in words
+- [ ] [AI Spells](AI.md#plan): Appian's AI skill objects and the Execute Generative AI Skill smart service from packages, live checks of Vertex and Azure identities, streaming answers to the browser, more Forge help, and asking about records in words
 
 ## Case management
 
@@ -104,4 +106,4 @@ Order within a section is roughly by value.
 
 ## Probably never
 
-Imported Appian robotic process automation, process mining and AI skill objects are kept in packages but don't run. Papillon has its own [AI skills](AI.md).
+Imported Appian robotic process automation, process mining and AI skill objects are kept in packages but don't run. Papillon has its own [AI Spells](AI.md).
