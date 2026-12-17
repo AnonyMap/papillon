@@ -2,7 +2,7 @@
 use crate::new::{id, HEAD};
 use crate::xml::{doc, esc, esc_attr, Edits, NodeX};
 use anyhow::{bail, Context, Result};
-use serde_json::Value as J;
+use serde_json::{json, Value as J};
 
 fn s<'a>(j: &'a J, k: &str) -> &'a str { j[k].as_str().unwrap_or("") }
 fn or<'a>(a: &'a str, b: &'a str) -> &'a str { if a.is_empty() { b } else { a } }
@@ -384,6 +384,21 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
             if color.len() != 7 || !color.starts_with('#') || !color[1..].bytes().all(|c| c.is_ascii_hexdigit()) { bail!("Use #RRGGBB for the header color") }
             if let Some(n) = root.child("recordType") { edits.insert(n.range().start, format!("<?papillon-record-color {color}?>")); }
         }
+        x = edits.done();
+    }
+    // Field-level security: {field uuid: [group uuids]}. A field with groups is shown only to their members and administrators.
+    if let Some(m) = c["fieldSecurity"].as_object() {
+        let d = doc(&x)?;
+        let root = d.root_element();
+        let mut keep = serde_json::Map::new();
+        for (f, g) in m {
+            let groups: Vec<&str> = g.as_array().into_iter().flatten().filter_map(J::as_str).filter(|g| !g.is_empty()).collect();
+            if f.is_empty() || f.len() > 100 || groups.len() > 50 || groups.iter().any(|g| g.len() > 100 || g.contains("?>")) || f.contains("?>") { bail!("Field security lists up to 50 groups per field") }
+            if !groups.is_empty() { keep.insert(f.clone(), json!(groups)); }
+        }
+        let mut edits = Edits::new(&x);
+        for n in root.children().filter(|n| n.pi().is_some_and(|p| p.target == "papillon-field-security")) { edits.replace(n, String::new()); }
+        if !keep.is_empty() { if let Some(n) = root.child("recordType") { edits.insert(n.range().start, format!("<?papillon-field-security {}?>", J::Object(keep))); } }
         x = edits.done();
     }
     if let Some(on) = c["events"].as_bool() {

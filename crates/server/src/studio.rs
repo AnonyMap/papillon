@@ -818,6 +818,20 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
         convert(&mut l, &conv)?;
         let x = lists::update(&o.kind, &obj.xml, &l)?;
         reparse(x, &mut obj)?;
+        if obj.data["fieldSecurity"] != o.data["fieldSecurity"] {
+            if level_of(h, &o) < Level::Admin { return Err(Http(403, "Only people with administrator rights on this record type can change who sees which fields".into()).into()) }
+            let fields = obj.data["fields"].as_array().cloned().unwrap_or_default();
+            let linked: Vec<&str> = obj.data["relationships"].as_array().into_iter().flatten().flat_map(|r| [r["from"].as_str(), r["to"].as_str()]).flatten().collect();
+            // Relationships from other record types that join on this one's fields
+            let inbound: Vec<String> = h.reg.of("recordType").iter().flat_map(|x| x.data["relationships"].as_array().cloned().unwrap_or_default()).filter(|r| r["target"].as_str() == Some(o.uuid.as_str())).filter_map(|r| r["to"].as_str().map(str::to_string)).collect();
+            for (f, groups) in obj.data["fieldSecurity"].as_object().into_iter().flatten() {
+                let Some(fld) = fields.iter().find(|x| x["uuid"].as_str() == Some(f.as_str())) else { bail!("Field security names a field this record type doesn't have") };
+                let name = fld["name"].as_str().unwrap_or("");
+                if fld["key"] == true { bail!("{name} is the record's identifier, which everyone who sees the record can see") }
+                if linked.contains(&f.as_str()) || inbound.iter().any(|x| x == f) { bail!("{name} joins a relationship, so it can't be hidden") }
+                for g in groups.as_array().into_iter().flatten().filter_map(J::as_str) { if h.reg.get(g).is_none_or(|x| x.kind != "group") { bail!("Field security names something that isn't a group") } }
+            }
+        }
     }
     if j["model"].is_object() {
         if o.kind != "processModel" { bail!("This isn't a process model") }

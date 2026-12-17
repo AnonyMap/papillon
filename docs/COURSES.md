@@ -66,7 +66,7 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Archiving and deleting finished processes | `cleanup.process-days` | Partly: per-model settings are being added |
 | Data modelling: many-to-many, views, triggers, stored procedures | Record types and relationships; SQL scripts in the package for views, triggers and procedures | Supported, including record types on a view. See [DATA.md](DATA.md) |
 | Record-level security | Record type → Record-Level Security | Supported |
-| Field-level security | — | Not yet. Use separate record types or record-level rules |
+| Field-level security | Record type → Record-Level Security → Field-Level Security ([Hide fields](DATA.md#hide-fields-from-some-people)) | Supported for database-backed record types |
 | Connected systems: basic, API key, OAuth client credentials and authorization code | New → Connected System | Supported |
 | Integrations: test, inputs, outputs, errors | New → Integration, Test Request | Supported |
 | Web APIs and their security | New → Web API, with API keys | Supported |

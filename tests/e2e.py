@@ -3332,6 +3332,37 @@ def main():
     eq("administrators see every record", seen(adm)["totalCount"], every_n)
     o = adm("GET", S + "objects/" + rt)[1]
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": []}}); check("rules are removed", c == 200 and "papillon-row-security" not in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode(), r)
+
+    section("Field-level security")
+    o = adm("GET", S + "objects/" + rt)[1]
+    fid = {f["name"]: f["uuid"] for f in o["data"]["fields"]}
+    key = next(f["uuid"] for f in o["data"]["fields"] if f.get("key"))
+    def run_as(who, expr):
+        c, r = who("POST", "/suite/api/studio/test", {"expression": expr})
+        return r["value"] if c == 200 and isinstance(r, dict) and "value" in r and not r.get("error") else {"error": r}
+    def q_as(who, extra="", sort="id"):
+        return run_as(who, f"a!queryRecordType(recordType: 'recordType!EQ Request', pagingInfo: a!pagingInfo(1, 1, a!sortInfo('recordType!EQ Request.fields.{sort}', true)){extra}).data")
+    eq("a record type's identifier can't be hidden", adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"fieldSecurity": {key: [groups["EQ Approvers"]]}}})[0], 400)
+    dee_level = dee("GET", S + "objects/" + rt)[1].get("level")
+    eq("only people with administrator rights on the record type hide fields", dee("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"fieldSecurity": {fid["cost"]: [groups["EQ Approvers"]]}}})[0], 200 if dee_level == "admin" else 403)
+    o = adm("GET", S + "objects/" + rt)[1]
+    c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"fieldSecurity": {fid["cost"]: [groups["EQ Approvers"]]}}}); check("an administrator hides cost from all but approvers", c == 200, r)
+    check("it's kept with the record type", "<?papillon-field-security" in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode())
+    seen_dee = q_as(dee)
+    check("a designer outside the group gets records without the field", isinstance(seen_dee, list) and seen_dee and "cost" not in seen_dee[0] and "title" in seen_dee[0], seen_dee)
+    check("or the custom field worked out from it", "costBand" not in seen_dee[0] and "costBand" in q_as(adm)[0], seen_dee)
+    check("administrators still see it", "cost" in json.dumps(q_as(adm)), q_as(adm))
+    big = ", filters: a!queryFilter(field: 'recordType!EQ Request.fields.cost', operator: \">\", value: 1000000000)"
+    eq("a filter on it matches every row for them, so it can't reveal values", (len(q_as(dee, big)), len(q_as(adm, big))), (1, 0))
+    check("a sort by it is ignored, so a saved sort can't break their lists", isinstance(q_as(dee, sort="cost"), list), q_as(dee, sort="cost"))
+    check("or group by it", "error" in run_as(dee, "a!queryRecordType(recordType: 'recordType!EQ Request', fields: a!aggregationFields(groupings: a!grouping(field: 'recordType!EQ Request.fields.cost', alias: \"c\")), pagingInfo: a!pagingInfo(1, 5)).data"))
+    page = Screen(ana, kind="page", site="equipment", page="requests")
+    check("the record list opens for a user who can't see the field", "screen" in page.r, page.r)
+    g_ana, g_ben = (seen(ana) if "screen" in page.r else {"totalCount": -1}), seen(ben)
+    eq("the record list still works for a user who can't see the field", (g_ana["totalCount"], g_ben["totalCount"]), (every_n, every_n))
+    o = adm("GET", S + "objects/" + rt)[1]
+    c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"fieldSecurity": {}}}); check("field security is removed", c == 200 and "papillon-field-security" not in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode(), r)
+    check("and the field is back", "cost" in q_as(dee)[0])
     eq("and everyone sees every record again", seen(ana)["totalCount"], every_n)
     eq("record news rechecks current rules", ana("GET", tagged + str(event_id))[1]["entries"][0]["id"], thread["id"])
 

@@ -51,6 +51,14 @@ impl<'a> PHost<'a> {
     fn work_out_guards(&self) -> R<records::Guards> {
         let mut out = records::Guards::new();
         if self.user.admin() { return Ok(out) }
+        for o in self.reg.of("recordType") {
+            let Some(m) = o.data["fieldSecurity"].as_object().filter(|m| !m.is_empty()) else { continue };
+            let fields = o.data["fields"].as_array().cloned().unwrap_or_default();
+            let hidden: std::collections::HashSet<String> = m.iter()
+                .filter(|(_, g)| !g.as_array().into_iter().flatten().filter_map(|g| g.as_str()).any(|g| self.user.groups.contains(g)))
+                .filter_map(|(f, _)| fields.iter().find(|x| x["uuid"].as_str() == Some(f.as_str())).and_then(|x| x["name"].as_str()).map(str::to_string)).collect();
+            if !hidden.is_empty() { out.hidden.insert(o.uuid.clone(), hidden); }
+        }
         let ctx = papillon_expr::Ctx::new(self);
         for o in self.reg.of("recordType") {
             // A relationship can reach a table without a direct query of its record type.
@@ -93,7 +101,7 @@ impl<'a> PHost<'a> {
     }
     /// The table behind a record type, after checking this person may use it.
     pub fn record_table(&self, v: &Value) -> R<Table> {
-        Table::record(&self.reg, &self.readable_record(v)?)
+        Ok(self.guards()?.strip(Table::record(&self.reg, &self.readable_record(v)?)?))
     }
     pub(crate) fn user_record(&self, username: &str) -> R<Option<Value>> {
         let row = self.c.borrow_mut().query_opt("select username,first_name,last_name from pp_user where active and lower(username)=lower($1)", &[&username]).map_err(records::db)?;
@@ -842,6 +850,8 @@ impl Host for PHost<'_> {
             let path = format!("{rt}/{}", f["field"].as_str().unwrap_or(""));
             let Some((_, rels, Some(fld))) = self.reg.field(&path) else { continue };
             let owner = match rels.last() { Some(r) => match self.reg.get(r["target"].as_str().unwrap_or("")) { Some(t) => records::Table::record(&self.reg, &t)?, None => continue }, None => Table::shape(&self.reg, &o)? };
+            // A filter on a field this person can't see isn't offered
+            let owner = self.guards()?.strip(owner);
             let Ok(col) = owner.col(fld["uuid"].as_str().unwrap_or("")) else { continue };
             let label = f["label"].as_str().map(str::trim).filter(|l| !l.is_empty()).map(|l| ctx.run(l, &Env::root())).transpose()?.unwrap_or_else(|| Value::text(fld["label"].as_str().filter(|l| !l.is_empty()).or(fld["name"].as_str()).unwrap_or("")));
             // Dates are chosen as a range, not from a list of every date
@@ -917,8 +927,11 @@ impl Host for PHost<'_> {
                 q.insert("fetchTotalCount".into(), Value::Bool(false));
             }
             let g = self.guards()?;
+            // Fields hidden from this person can't be read, filtered, sorted or grouped
+            let t = g.strip(t);
             if let Some(id) = Table::source_rule(&o) {
                 if g.contains_key(&o.uuid) { return err("A rule-backed source cannot enforce this row restriction") }
+                if g.hidden.contains_key(&o.uuid) { return err("A rule-backed source cannot hide fields") }
                 return self.rule_page(&t, id, &q)
             }
             records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &g, &Reader(self, self.now()))

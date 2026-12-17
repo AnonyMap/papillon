@@ -37,7 +37,7 @@ Order within a section is roughly by value.
 - [ ] Assess against the Application Security and Development STIG in full, not only the starter checklist, and record each finding as fixed or planned
 - [ ] Hash or sign `audit.csv` across nodes, not only the database's audit table, and forward it from Helm deployments too
 - [ ] Mutual TLS client certificates (CAC) presented to Papillon itself, for systems whose IdP can't do it
-- [ ] Field-level security on record types
+- [ ] Field-level security for record types backed by an expression rule, and in packages exported to Appian
 - [ ] SAML single logout and IdP-started sign-in
 - [ ] Signed release artifacts (cosign or Sigstore) and SLSA provenance
 - [ ] Marking on portals and per-record markings in exports (CSV, Excel and PDF)

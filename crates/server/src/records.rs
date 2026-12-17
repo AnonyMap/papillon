@@ -188,7 +188,7 @@ impl Table {
         let Some(table) = self.events() else { return Ok(J::Null) };
         let rt = self.rt.as_ref().unwrap();
         let key = self.key()?;
-        let mut q = Q { reg, args: vec![], guards };
+        let mut q = Q { reg, args: vec![], guards , guarding: false };
         let param = q.arg(id, &key.ty)?;
         let guard = q.guard_on(self, 0)?;
         let k = ident(&key.column);
@@ -259,7 +259,7 @@ impl Table {
     pub fn references_document(&self, c: &mut impl GenericClient, id: &str, reg: &Registry, guards: &Guards) -> anyhow::Result<bool> {
         let cols: Vec<_> = self.cols.iter().filter(|f| f.live.is_none() && short(&f.ty).eq_ignore_ascii_case("document")).map(|f| format!("t0.{}", ident(&f.column))).collect();
         if cols.is_empty() { return Ok(false) }
-        let mut q = Q { reg, args: vec![Some(id.to_string())], guards };
+        let mut q = Q { reg, args: vec![Some(id.to_string())], guards , guarding: false };
         let g = q.guard_on(self, 0).map_err(|e| anyhow::anyhow!("{e}"))?;
         let sql = format!("select 1 from {} t0 where $1::text in ({}){g} limit 1", self.sql(), cols.join(","));
         Ok(!run(c, &sql, &q.args).map_err(|e| anyhow::anyhow!("{e}"))?.is_empty())
@@ -560,7 +560,34 @@ fn bind(v: &Value, ty: &str) -> R<Option<String>> {
 /// What record-level security lets one person see, by record type. A record type that isn't listed shows every record.
 #[derive(Clone, Debug)]
 pub enum Guard { Nothing, Matching(Vec<Value>) }
-pub type Guards = std::collections::HashMap<String, Guard>;
+/// What one person may see: row rules per record type, and the fields hidden from them by field-level security.
+#[derive(Default)]
+pub struct Guards { rows: std::collections::HashMap<String, Guard>, pub hidden: std::collections::HashMap<String, std::collections::HashSet<String>> }
+impl Guards {
+    pub fn new() -> Self { Self::default() }
+    /// Removes the fields this person can't see, and custom fields worked out from them.
+    pub fn strip(&self, mut t: Table) -> Table {
+        if let Some(h) = self.hidden.get(&t.id).filter(|h| !h.is_empty()) {
+            // Stored expressions name fields by UUID, older ones by name. A custom field built on a hidden one is hidden too, and so on.
+            let mut gone: Vec<(String, String)> = t.cols.iter().filter(|c| h.contains(&c.name)).map(|c| (c.name.clone(), c.uuid.to_lowercase())).collect();
+            loop {
+                let uses = |e: &str| { let l = e.to_lowercase(); gone.iter().any(|(n, u)| mentions(e, n) || (!u.is_empty() && l.contains(u.as_str()))) };
+                let more: Vec<(String, String)> = t.cols.iter().filter(|c| !gone.iter().any(|g| g.0 == c.name) && c.calc.as_deref().is_some_and(uses)).map(|c| (c.name.clone(), c.uuid.to_lowercase())).collect();
+                if more.is_empty() { break }
+                gone.extend(more);
+            }
+            t.cols.retain(|c| !gone.iter().any(|g| g.0 == c.name));
+        }
+        t
+    }
+}
+/// Whether an expression names a field, as a whole word.
+pub fn mentions(e: &str, f: &str) -> bool {
+    let l = e.to_lowercase(); let f = f.to_lowercase();
+    l.match_indices(&f).any(|(i, _)| { let ok = |c: Option<char>| c.is_none_or(|c| !(c.is_alphanumeric() || c == '_')); ok(l[..i].chars().next_back()) && ok(l[i + f.len()..].chars().next()) })
+}
+impl std::ops::Deref for Guards { type Target = std::collections::HashMap<String, Guard>; fn deref(&self) -> &Self::Target { &self.rows } }
+impl std::ops::DerefMut for Guards { fn deref_mut(&mut self) -> &mut Self::Target { &mut self.rows } }
 
 /// Resolve dotted entity paths against the CDT once. The query uses the same
 /// canonical names and list boundaries for comparisons, ordering and projection.
@@ -630,7 +657,7 @@ impl EntityPath {
     }
 }
 
-struct Q<'a> { reg: &'a Registry, args: Vec<Option<String>>, guards: &'a Guards }
+struct Q<'a> { reg: &'a Registry, args: Vec<Option<String>>, guards: &'a Guards, guarding: bool }
 impl Q<'_> {
     /// The condition that keeps a table's rows to those this person may see, for the table at alias `n`.
     fn guard(&mut self, t: &Table, n: usize) -> R<Option<String>> {
@@ -638,7 +665,15 @@ impl Q<'_> {
         let Some(g) = self.guards.get(&rt.uuid).cloned() else { return Ok(None) };
         let sql = match g {
             Guard::Nothing => "false".to_string(),
-            Guard::Matching(fs) => { let mut v = vec![]; for f in &fs { v.push(self.filter(t, f, false)?.unwrap_or_else(|| "true".into())) } format!("({})", v.join(" or ")) }
+            // Record-level rules may use fields hidden from this person
+            Guard::Matching(fs) => {
+                let full = Table::record(self.reg, rt).unwrap_or_else(|_| t.clone());
+                let was = std::mem::replace(&mut self.guarding, true);
+                let mut v = vec![];
+                for f in &fs { match self.filter(&full, f, false) { Ok(x) => v.push(x.unwrap_or_else(|| "true".into())), Err(e) => { self.guarding = was; return Err(e) } } }
+                self.guarding = was;
+                format!("({})", v.join(" or "))
+            }
         };
         if n == 0 { return Ok(Some(sql)) }
         // An uncorrelated subquery, so the rule's own aliases can't be confused with the outer query's
@@ -653,14 +688,22 @@ impl Q<'_> {
             if o.kind != "recordField" { return err("Expected a record field here") }
             let (root, rels, fld) = self.reg.field(&o.id).ok_or_else(|| ExprError::new("This record field no longer exists"))?;
             if t.rt.as_ref().is_some_and(|r| r.uuid != root.uuid) { return err(format!("This field belongs to {}, not the record type being queried", root.name)) }
-            let owner = match rels.last() { Some(r) => Table::record(self.reg, &self.reg.get(r["target"].as_str().unwrap_or("")).ok_or_else(|| ExprError::new("A related record type is missing"))?)?, None => t.clone() };
+            let owner = match rels.last() { Some(r) => { let o = Table::record(self.reg, &self.reg.get(r["target"].as_str().unwrap_or("")).ok_or_else(|| ExprError::new("A related record type is missing"))?)?; if self.guarding { o } else { self.guards.strip(o) } }, None => t.clone() };
             let fu = fld.as_ref().and_then(|x| x["uuid"].as_str()).unwrap_or("");
             return Ok((rels, owner.col(fu).map_err(|_| ExprError::new("This field can't be used to filter or sort"))?.stored()?.clone()));
         }
         Ok((vec![], t.col(&f.to_text())?.stored()?.clone()))
     }
+    /// Whether a field reference names a field that field-level security hides from this person.
+    fn hidden_field(&self, f: &Value) -> bool {
+        let Value::Obj(o) = f else { return false };
+        let Some((root, rels, Some(fld))) = self.reg.field(&o.id) else { return false };
+        let owner = rels.last().and_then(|r| r["target"].as_str()).unwrap_or(&root.uuid).to_string();
+        self.guards.hidden.get(&owner).is_some_and(|h| fld["name"].as_str().is_some_and(|n| h.contains(n)))
+    }
     fn hop(&self, from: &Table, r: &J) -> R<(Table, String, String)> {
         let to = Table::record(self.reg, &self.reg.get(r["target"].as_str().unwrap_or("")).ok_or_else(|| ExprError::new("A related record type is missing"))?)?;
+        let to = if self.guarding { to } else { self.guards.strip(to) };
         let (a, b) = (from.col(r["from"].as_str().unwrap_or(""))?.stored()?.column.clone(), to.col(r["to"].as_str().unwrap_or(""))?.stored()?.column.clone());
         Ok((to, a, b))
     }
@@ -738,6 +781,8 @@ impl Q<'_> {
                 };
                 let test = |q: &mut Self, x, ty: &str| compare(q, x, ty, &op);
                 let field = get("field");
+                // A condition on a field hidden from this person holds for every row, so the result can't depend on the hidden value
+                if !self.guarding && self.hidden_field(&field) { return Ok(Some("true".into())) }
                 let embedded = if t.entity_path(&field.to_text()) {
                     let path = EntityPath::resolve(self.reg, t, &field.to_text())?;
                     let (x, from) = path.sql(self)?;
@@ -786,7 +831,7 @@ fn rows(c: &mut impl GenericClient, t: &Table, tail: &str, args: &[Option<String
 
 pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, guards: &Guards, reader: &dyn papillon_expr::Host) -> R<QueryResult> {
     let get = |k: &str| a.get(k).cloned().unwrap_or(Value::Null);
-    let mut q = Q { reg, args: vec![], guards };
+    let mut q = Q { reg, args: vec![], guards , guarding: false };
     let mut wh = vec![];
     wh.extend(q.guard(t, 0)?);
     for k in ["filters", "filter", "logicalExpression"] { wh.extend(q.filter(t, &get(k), false)?) }
@@ -961,6 +1006,8 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
             let (x, from) = path.sql(&mut q)?;
             if from.is_empty() { x } else { format!("(select {x} from {from} order by 1 {order} limit 1)") }
         } else {
+            // A saved or default sort on a field hidden from this person is skipped, which reveals nothing
+            if !q.guarding && q.hidden_field(f) { continue }
             let (rels, col) = q.field(t, f)?;
             q.scalar(t, 0, &rels, &col, Some(order))?
         };
@@ -1013,7 +1060,7 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
         let keys: Vec<String> = rs.iter().map(|x| bind(&x[&fc.name], &fc.ty)).collect::<R<Vec<_>>>()?.into_iter().flatten().collect();
         let cols: Vec<String> = to.cols.iter().map(|x| format!("t0.{}::text", ident(&x.column))).collect();
         // $1 is the keys; the guard's values follow
-        let mut g = Q { reg: q.reg, args: vec![None], guards: q.guards };
+        let mut g = Q { reg: q.reg, args: vec![None], guards: q.guards , guarding: false };
         let gw = g.guard_on(&to, 0)?;
         let mut p: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&keys];
         p.extend(g.args.iter().skip(1).map(|a| a as &(dyn postgres::types::ToSql + Sync)));
@@ -1144,7 +1191,7 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
                 let rn = r["name"].as_str().unwrap_or("");
                 let Some(kids) = f.get(rn).filter(|v| !v.is_empty()).cloned() else { continue };
                 let none = Guards::new();
-                let q = Q { reg, args: vec![], guards: &none };
+                let q = Q { reg, args: vec![], guards: &none , guarding: false };
                 let (to, _, _) = q.hop(t, r)?;
                 let (fc, tc) = (t.col(r["from"].as_str().unwrap_or(""))?, to.col(r["to"].as_str().unwrap_or(""))?.name.clone());
                 let pv = f.get(&fc.name).cloned().unwrap_or(Value::Null);
@@ -1160,7 +1207,7 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
 
 /// Check the stored row, including defaults and calculated fields, before committing a preview insert.
 pub fn visible(c: &mut impl GenericClient, reg: &Registry, t: &Table, id: &Value, guards: &Guards) -> R<bool> {
-    let mut q = Q { reg, args: vec![], guards };
+    let mut q = Q { reg, args: vec![], guards , guarding: false };
     let k = t.key()?;
     let key = q.arg(id, &k.ty)?;
     let g = q.guard_on(t, 0)?;
@@ -1169,7 +1216,7 @@ pub fn visible(c: &mut impl GenericClient, reg: &Registry, t: &Table, id: &Value
 
 /// The different values of one column, from records this person can see: the choices of a user filter.
 pub fn distinct(c: &mut impl GenericClient, reg: &Registry, t: &Table, col: &Col, guards: &Guards) -> R<Vec<String>> {
-    let mut q = Q { reg, args: vec![], guards };
+    let mut q = Q { reg, args: vec![], guards , guarding: false };
     let g = q.guard_on(t, 0)?;
     let x = format!("t0.{}", ident(&col.stored()?.column));
     Ok(run(c, &format!("select distinct {x}::text from {} t0 where {x} is not null{g} order by 1 limit 200", t.sql()), &q.args)?.iter().map(|r| r.get(0)).collect())

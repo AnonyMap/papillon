@@ -664,7 +664,7 @@ fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> Result<J> {
     let history = if !list && rt.data["events"] == true {
         let id = env.get("rv", "identifier").context("Missing record identifier")?;
         let guards = h.guards()?;
-        records::Table::record(&h.reg, &rt)?.history(&mut **h.c.borrow_mut(), &id.value, &h.reg, &guards, &Fields::new())?
+        guards.strip(records::Table::record(&h.reg, &rt)?).history(&mut **h.c.borrow_mut(), &id.value, &h.reg, &guards, &Fields::new())?
     } else { J::Null };
     Ok(json!({ "type": rt.uuid, "headerColor": rt.data["headerColor"], "actions": actions, "views": views, "history": history }))
 }

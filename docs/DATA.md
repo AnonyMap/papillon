@@ -48,6 +48,17 @@ a!dropdownField(
 
 Use `a!recordData(recordType: …, filters: …)` in **Data** to narrow the choices. The query runs with the reader's access and returns up to 5,000 rows. Choose a unique, non-null value field.
 
+## Hide fields from some people
+
+In a record type's **Record-Level Security** page, **Field-Level Security** lists the fields. Choose groups for a field, such as Salary for `HR Managers`, and only members of those groups and system administrators see it. For everyone else, the field is left out of record lists, record views, `a!queryRecordType`, related records, user filters, exports and record history. For them, a filter condition on the field matches every row and a sort by it is ignored, so a hidden value can't be found by searching for it, and lists with user filters or saved sorts on it still open. Grouping or measuring by it fails. When they save a record, Write Records leaves the field as it is. Custom record fields worked out from a hidden field are hidden too.
+
+- Only people with administrator rights on the record type change field security.
+- The identifier and fields that join a relationship are always shown, so links keep working.
+- Record-level security rules can still filter on hidden fields.
+- A process runs as the person who started it, so a process started by someone outside the groups can't read or change the field either. Use a process that runs as its designer for steps that must.
+- Record types backed by an expression rule can't hide fields.
+- Papillon keeps the settings in a `papillon-field-security` processing instruction in the record type's XML. Appian packages don't carry them.
+
 ## Relationships
 
 In a record type's **Data Model**, **New relationship** joins it to another record type:

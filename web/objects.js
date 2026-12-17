@@ -196,7 +196,7 @@ async function recordType(st, body) {
   d.eventLabels ??= {};
   // Existing labels are expressions. A newly entered label is plain text.
   for (const f of d.filters) if (f.label) f.labelExpr = f.label;
-  const KEYS = ['headerColor', 'eventLabels', 'fields', 'relationships', 'views', 'actions', 'filters', 'rowSecurity', 'events'], TAGS = { listExpr: 'listViewTemplateExpr', titleExpr: 'titleExpr', filterExpr: 'defaultFiltersExpr', plural: 'pluralName', urlStub: 'urlStub' };
+  const KEYS = ['headerColor', 'fieldSecurity', 'eventLabels', 'fields', 'relationships', 'views', 'actions', 'filters', 'rowSecurity', 'events'], TAGS = { listExpr: 'listViewTemplateExpr', titleExpr: 'titleExpr', filterExpr: 'defaultFiltersExpr', plural: 'pluralName', urlStub: 'urlStub' };
   const snap = () => Object.fromEntries([...KEYS, ...Object.keys(TAGS)].map(k => [k, d[k]]));
   const record = track(st, snap, x => {
     for (const [k, tag] of Object.entries(TAGS)) if (x[k] !== d[k]) (st.change.fields ??= {})[tag] = x[k] || '';
@@ -227,7 +227,21 @@ async function recordType(st, body) {
       d.recordSecurity && !rules.length && h('p', { class: 'notice' }, 'This record type came with Appian rules that Papillon can’t read. To be safe, only administrators see its records until you add rules here.'),
       !admin && h('p', { class: 'muted' }, 'Only people with administrator rights on this record type can change these rules.'),
       rules.length ? rules.map((r, i) => h('section', { class: 'card esc' }, h('div', { class: 'row line' }, h('strong', { class: 'grow' }, `Rule ${i + 1}`), !lock && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove rule ${i + 1}`, onclick: () => { rules.splice(i, 1); touch('rowSecurity', true); } }, icon('trash'))), field('Applies to', who(r)), sees(r, i))) : h('p', { class: 'muted' }, 'No rules.'),
-      h('div', { style: { height: '20px' } }), head('Object Security', 'Who can open, edit and administer the record type itself.', btn('Manage Security', () => securityBox(o.uuid, st), 'small')));
+      !ruleSource && fieldSecurity(), h('div', { style: { height: '20px' } }), head('Object Security', 'Who can open, edit and administer the record type itself.', btn('Manage Security', () => securityBox(o.uuid, st), 'small')));
+  };
+  // Field-level security: a field with groups is seen only by their members and administrators
+  const fieldSecurity = () => {
+    d.fieldSecurity = (d.fieldSecurity && typeof d.fieldSecurity === 'object' && !Array.isArray(d.fieldSecurity)) ? d.fieldSecurity : {};
+    const fs = d.fieldSecurity, admin = st.o.level === 'admin', lock = ro || !admin, groups = all.filter(x => x.kind === 'group').sort((x, y) => x.name.localeCompare(y.name)), box = h('div', {});
+    const joins = new Set(d.relationships.flatMap(r => [r.from, r.to]));
+    const draw = () => fill(box, table(['Field', 'Who sees it'], d.fields.filter(f => !f.key && !joins.has(f.uuid)).map(f => {
+      const g = fs[f.uuid] || [], set = v => { if (v.length) fs[f.uuid] = v; else delete fs[f.uuid]; touch('fieldSecurity'); draw(); }, name = id => groups.find(x => x.uuid === id)?.name || id;
+      return [h('span', { class: 'nm' }, f.label || f.name), h('div', { class: 'row wrap' }, !g.length && h('span', { class: 'muted' }, 'Everyone who sees the record'),
+        g.map(id => h('span', { class: 'chip' }, icon('users'), ' ', name(id), !lock && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${name(id)} from ${f.label || f.name}`, onclick: () => set(g.filter(x => x !== id)) }, icon('x')))),
+        !lock && select([['', g.length ? 'Add a group…' : 'Only these groups…'], ...groups.filter(x => !g.includes(x.uuid)).map(x => [x.uuid, x.name])], '', { 'aria-label': `Who sees ${f.label || f.name}`, onchange: e => { if (e.target.value) set([...g, e.target.value]); } }))];
+    }), 'No fields can be hidden.'));
+    draw();
+    return [h('div', { style: { height: '20px' } }), head('Field-Level Security', 'Hide a field from everyone outside the groups you choose. Lists, record views, filters, sorts, exports and history leave it out for them, and their saves can’t change it. The identifier and fields that join relationships are always shown.'), box];
   };
   const model = b => fill(b, d.recordSecurity && !d.rowSecurity?.length && h('p', { class: 'notice' }, 'This record type came with Appian record-level security rules that Papillon can’t read. To be safe, only administrators see its records until you add rules under Record-Level Security.'), head('Fields', ruleSource ? ['Read-only expression rule ', h('code', {}, ruleName)] : ['Table ', h('code', {}, (d.source || d.entity || '?').split('@')[0]), '. Saving adds missing columns, and never removes any.'], !ro && [!ruleSource && btn('New custom field', () => customField(), 'small'), ' ', btn('New field', addField, 'primary small')]),
     table(['Name', 'Display name', 'Type', 'Column', h('span', { class: 'sr' }, 'Field actions')], d.fields.map((f, i) => [h('span', { class: 'nm' }, f.key && icon('key', 'Primary key'), inp(f, 'name', 'fields', 'Name')), inp(f, 'label', 'fields', 'Display name'), typeName(f.type) + (f.custom ? ', custom' : ''), f.custom ? h('button', { type: 'button', class: 'link', title: f.expr, onclick: () => customField(f) }, 'Worked out from the record') : h('code', {}, f.column || ''), menu('fields', i, f.name, f.custom ? [['pencil', 'Edit expression', () => customField(f)]] : [])])),

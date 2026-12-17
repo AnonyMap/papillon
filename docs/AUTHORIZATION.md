@@ -119,5 +119,5 @@ What an assessor will find that Papillon doesn't do yet, so you can plan for it 
 - No FIPS 140 validation of the whole application: inbound TLS must be a validated proxy, and Argon2id password hashing is not a FIPS-approved algorithm (use CAC/PIV and turn passwords off at IL4 and above).
 - No mutual TLS client authentication at Papillon itself; CAC is through the identity provider.
 - SAML sign-ins started at the identity provider and SAML single logout aren't supported.
-- Field-level security on record types isn't supported; use record-level security and separate record types.
+- Field-level security covers database-backed record types. Record types backed by an expression rule can't hide fields; hide them in the rule instead.
 - Not yet assessed against a live DoD environment. Expect findings, and report them as [SECURITY.md](../SECURITY.md) describes.
