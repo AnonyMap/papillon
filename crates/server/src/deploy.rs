@@ -122,16 +122,26 @@ pub struct Outcome { pub summary: J, pub log: String, pub failed: usize }
 pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str, go: bool, id: &str, extra: Vec<(String,String)>) -> Result<Outcome> {
     let mut p = papillon_package::read(pkg)?;
     let ic = match custom { Some(t) => icf::parse(t).map_err(|b| anyhow::anyhow!("The customization file has mistakes: {}", b.join("; ")))?, None => icf::Icf::default() };
+    let mut unmapped = vec![];
     for o in p.objects.iter_mut().filter(|o| o.kind == "datatype") {
-        if let Some(table) = ic.get("datatype", &o.uuid, "TABLE") {
-            *o = object::map_table(o, table).with_context(|| format!("Table mapping for {}", o.name))?;
+        // The mapping belongs to this environment, so a later import without the file keeps it
+        let kept: Option<String> = c.query_opt("select value from pp_override where uuid=$1 and key='TABLE'", &[&o.uuid])?.and_then(|r| r.get(0));
+        let given = ic.get("datatype", &o.uuid, "TABLE");
+        let Some(table) = given.map(str::to_string).or(kept.filter(|_| o.data["table"].is_null())) else { continue };
+        match object::map_table(o, &table) {
+            Ok(mapped) => *o = mapped,
+            Err(e) => unmapped.push((o.name.clone(), o.uuid.clone(), format!("Table mapping: {e:#}"))),
         }
+    }
+    if let Some(b) = p.files.get("META-INF/plugins.txt") {
+        if std::str::from_utf8(b).map_or(true, |t| t.contains('\0')) { bail!("Expected plain UTF-8 text in plugins.txt") }
     }
     let reg = app.store.fresh(c)?;
     let uuids: HashSet<&str> = p.objects.iter().map(|o| o.uuid.as_str()).collect();
     let have = |r: &str| uuids.contains(r) || reg.get(r).is_some();
     let (mut errors, mut warnings, mut log) = (vec![], vec![], vec![]);
     let mut bad: HashSet<String> = HashSet::new();
+    for (name, uuid, why) in unmapped { bad.insert(uuid.clone()); errors.push(json!({ "errorMessage": why, "objectName": name, "objectUuid": uuid })) }
     for x in &p.problems { (if x.error { &mut errors } else { &mut warnings }).push(json!({ if x.error { "errorMessage" } else { "warningMessage" }: x.message, "objectName": x.name, "objectUuid": x.uuid })) }
     let record_tables: HashSet<_> = p.objects.iter().filter(|o| o.kind == "recordType" && o.data["sourceType"] == "RDBMS_TABLE")
         .filter_map(|o| Some(o.data["source"].as_str()?.split_once('@')?.0.to_lowercase())).collect();
@@ -161,7 +171,7 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
     }
     if go { c.batch_execute("begin")? }
     for o in &p.objects {
-        if bad.contains(&o.uuid) { log.push(format!("FAILED   {:<16} {}: the name is already used by another object", o.kind, o.name)); continue }
+        if bad.contains(&o.uuid) { log.push(format!("FAILED   {:<16} {}: see the errors", o.kind, o.name)); continue }
         let settings = ic.entries.keys().any(|(_, u)| *u == o.uuid);
         // The override row, not the text, tells us about an earlier customized import
         let mut same = reg.get(&o.uuid).is_some_and(|x| x.kind == o.kind && (x.xml == o.xml || (!o.version.is_empty() && x.pkg_version == o.version && x.version == 1)));
@@ -240,6 +250,12 @@ fn import_one(app: &App, c: &mut Conn, o: &Object, ic: &icf::Icf, p: &Package, u
             let xml = object::apply(&o, &object::Change { value: Some(vals), ..Default::default() })?;
             o = papillon_package::parse_object(&o.path, &xml)?;
             notes.push("value from customization file".into());
+        }
+    }
+    if o.kind == "datatype" {
+        if let Some(table) = ic.get("datatype", &o.uuid, "TABLE") {
+            store::set_override(&mut **c, app.cfg.get("secret.key"), &o.uuid, "TABLE", Some(table))?;
+            notes.push("table from customization file".into());
         }
     }
     if o.kind == "connectedSystem" {

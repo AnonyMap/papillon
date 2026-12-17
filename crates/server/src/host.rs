@@ -39,12 +39,16 @@ impl<'a> PHost<'a> {
     }
     /// What record-level security lets this person see. Administrators see every record.
     pub fn guards(&self) -> R<Arc<records::Guards>> {
-        if let Some(g) = self.guards.borrow().as_ref() { return Ok(g.clone()) }
+        if let Some(g) = self.guards.borrow().as_ref() {
+            g.process.store(self.pid.get(), std::sync::atomic::Ordering::Relaxed);
+            return Ok(g.clone())
+        }
         if self.guarding.get() { return err("A record-level security rule can't query records") }
         self.guarding.set(true);
         let r = self.work_out_guards();
         self.guarding.set(false);
         let g = Arc::new(r?);
+        g.process.store(self.pid.get(), std::sync::atomic::Ordering::Relaxed);
         *self.guards.borrow_mut() = Some(g.clone());
         Ok(g)
     }

@@ -93,15 +93,17 @@ fn format_zone(v: &Value, f: &str, label: &str) -> String {
         let mut o = String::new();
         let mut i = 0;
         let twelve = f.to_lowercase().contains("am/pm") || f.contains('a');
-        let mut after_hour = false;
+        // "mm" after an hour is minutes. A name such as "mmm", or "MM" once a day or year has followed the hour, is still the month
+        let (mut after_hour, mut dated) = (false, false);
         while i < c.len() {
             let mut n = 1;
             while i + n < c.len() && c[i + n] == c[i] { n += 1 }
             let h12 = || if dt.hour() % 12 == 0 { 12 } else { dt.hour() % 12 };
             let p = |x: u32| if n >= 2 { format!("{x:02}") } else { x.to_string() };
+            if matches!(c[i], 'y' | 'Y' | 'd' | 'D' | 'E') { dated = true }
             match c[i] {
                 'y' | 'Y' => o += &if n == 2 { format!("{:02}", dt.year() % 100) } else { dt.year().to_string() },
-                'M' | 'm' if after_hour => { o += &p(dt.minute()); after_hour = false }
+                'M' | 'm' if after_hour && n <= 2 && (c[i] == 'm' || !dated) => { o += &p(dt.minute()); after_hour = false }
                 'M' | 'm' => o += &match n { 3 => dt.format("%b").to_string(), n if n > 3 => dt.format("%B").to_string(), _ => p(dt.month()) },
                 'd' if n == 3 => {
                     let day = dt.day();
@@ -110,8 +112,8 @@ fn format_zone(v: &Value, f: &str, label: &str) -> String {
                 }
                 'd' | 'D' => o += &match n { 3 => dt.format("%a").to_string(), n if n > 3 => dt.format("%A").to_string(), _ => p(dt.day()) },
                 'E' => o += &if n > 3 { dt.format("%A").to_string() } else { dt.format("%a").to_string() },
-                'h' => { o += &p(h12()); after_hour = true }
-                'H' | 'k' => { o += &p(if c[i] == 'H' && twelve { h12() } else { dt.hour() }); after_hour = true }
+                'h' => { o += &p(h12()); after_hour = true; dated = false }
+                'H' | 'k' => { o += &p(if c[i] == 'H' && twelve { h12() } else { dt.hour() }); after_hour = true; dated = false }
                 's' => o += &p(dt.second()),
                 'a' | 'A' => {
                     let marker = c[i..].iter().take(5).collect::<String>();
@@ -119,6 +121,9 @@ fn format_zone(v: &Value, f: &str, label: &str) -> String {
                     if marker.eq_ignore_ascii_case("am/pm") {
                         o += if marker.starts_with('a') { if am { "am" } else { "pm" } } else if am { "AM" } else { "PM" };
                         n = 5;
+                    } else if marker.get(..3).is_some_and(|m| m.eq_ignore_ascii_case("a/p")) {
+                        o += match (marker.starts_with('a'), am) { (true, true) => "a", (true, false) => "p", (false, true) => "A", _ => "P" };
+                        n = 3;
                     } else { o += if am { "AM" } else { "PM" }; }
                 }
                 'z' => o += label,

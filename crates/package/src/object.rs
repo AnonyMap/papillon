@@ -492,6 +492,7 @@ fn people_constants_keep_their_runtime_types() {
 /// Explicit deployment mapping for an unannotated type. Preserve the original
 /// schema, including annotations that the field editor doesn't understand.
 pub fn map_table(o: &Object, table: &str) -> Result<Object> {
+    if o.data["table"] == table { return Ok(o.clone()) }
     if o.kind != "datatype" || !o.data["table"].is_null() || table.is_empty() || table.len() > 63 ||
         !table.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
         bail!("Choose a data type without a table mapping and a lowercase table name of up to 63 characters")

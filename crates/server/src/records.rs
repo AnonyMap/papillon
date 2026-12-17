@@ -193,6 +193,13 @@ impl Table {
         reg.all().filter(|o| o.kind == "recordType" && o.data["events"] == true)
             .filter_map(|o| Table::record(reg, o).ok()).filter(|t| t.name == self.name).collect()
     }
+    /// Every integer field that can hold an image link to a row of this table: record type, field and column.
+    /// A write through one record type or entity also ends the links made through another.
+    fn photos(&self, reg: &Registry) -> Vec<(String, String, String)> {
+        reg.of("recordType").iter().filter_map(|o| Table::record(reg, o).ok())
+            .filter(|t| t.name == self.name && t.key().is_ok_and(|k| pg(&k.ty) == "bigint"))
+            .flat_map(|t| t.cols.iter().filter(|x| !x.key && x.calc.is_none() && pg(&x.ty) == "bigint").map(|x| (t.id.clone(), x.uuid.clone(), x.column.clone())).collect::<Vec<_>>()).collect()
+    }
     fn log(&self, c: &mut impl GenericClient, id: &str, actor: &str, operation: &str, old: &J, new: &J) -> R<()> {
         if let Some(table) = self.events() {
             // Store only the fields mapped by this type. A sibling type can expose different columns.
@@ -601,7 +608,7 @@ fn bind(v: &Value, ty: &str) -> R<Option<String>> {
 pub enum Guard { Nothing, Matching(Vec<Value>) }
 /// What one person may see: row rules per record type, and the fields hidden from them by field-level security.
 #[derive(Default)]
-pub struct Guards { rows: std::collections::HashMap<String, Guard>, pub hidden: std::collections::HashMap<String, std::collections::HashSet<String>>, pub hidden_columns: std::collections::HashSet<(String, String)> }
+pub struct Guards { /** The process doing the writing: its steps may save images its initiator uploaded */ pub process: std::sync::atomic::AtomicI64, rows: std::collections::HashMap<String, Guard>, pub hidden: std::collections::HashMap<String, std::collections::HashSet<String>>, pub hidden_columns: std::collections::HashSet<(String, String)> }
 impl Guards {
     pub fn new() -> Self { Self::default() }
     /// Removes the fields this person can't see, and custom fields worked out from them.
@@ -1199,6 +1206,7 @@ pub fn insert(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
 #[allow(clippy::too_many_arguments)]
 fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str, depth: usize, insert_only: bool, guards: &Guards) -> R<Vec<Value>> {
     let tracked = t.tracked(reg);
+    let photos = t.photos(reg);
     let key = t.key()?.clone();
     let mut out = vec![];
     for row in data.items() {
@@ -1220,8 +1228,8 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
                 // An integer alone can never create a document grant.
                 if x.uuid.is_empty() || pg(&key.ty) != "bigint" || reg.get(&document).is_some() { return err("Choose a new uploaded image") }
                 let number: i64 = c.query_opt("select nextval('pp_record_image_number_seq') from pp_document
-                    where id=$1 and lower(created_by)=lower($2) and portal_screen is null
-                    and lower(ext) in ('png','jpg','jpeg','gif','webp')", &[&document, &actor]).map_err(db)?
+                    where id=$1 and portal_screen is null and lower(ext) in ('png','jpg','jpeg','gif','webp')
+                    and (lower(created_by)=lower($2) or exists(select 1 from pp_process p where p.id=$3 and lower(p.initiator)=lower(created_by)))", &[&document, &actor, &guards.process.load(std::sync::atomic::Ordering::Relaxed)]).map_err(db)?
                     .ok_or_else(|| ExprError::new("Choose a new uploaded image"))?.get(0);
                 images.push((x, document, number));
                 args.push(Some(number.to_string()));
@@ -1295,18 +1303,16 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
                 where n > coalesce(pg_sequence_last_value($1::text::regclass), 0)", t.sql()), &[&sequence]).map_err(db)?;
         }
         let name = f.keys().find(|n| n.eq_ignore_ascii_case(&key.name)).cloned().unwrap_or(key.name.clone());
-        if t.rt.is_some() && !given.is_empty() && pg(&key.ty) == "bigint" {
+        if !photos.is_empty() && !given.is_empty() {
             // Clearing or replacing an image revokes its link. A later
             // numeric write must not make a removed attachment reappear.
-            let changed: Vec<_> = t.cols.iter().filter(|x| !x.key && pg(&x.ty) == "bigint" &&
-                f.keys().any(|k| k.eq_ignore_ascii_case(&x.name))).collect();
-            if !changed.is_empty() {
-                let current = changed.iter().enumerate().map(|(i,x)| format!("(i.field=${} and i.number is distinct from t0.{})", i+3, ident(&x.column))).collect::<Vec<_>>().join(" or ");
-                let mut params: Vec<String> = vec![t.id.clone(), id.to_text()];
-                params.extend(changed.iter().map(|x| x.uuid.clone()));
-                let args = params.iter().map(|v| v as &(dyn postgres::types::ToSql + Sync)).collect::<Vec<_>>();
-                c.execute(&format!("delete from pp_record_image i using {} t0 where i.rt=$1 and i.row_id=$2 and t0.{k}=$2::text::bigint and ({current})", t.sql()), &args).map_err(db)?;
-            }
+            let mut params = vec![id.to_text()];
+            let stale = photos.iter().map(|(rt, field, column)| {
+                params.extend([rt.clone(), field.clone()]);
+                format!("(i.rt=${} and i.field=${} and i.number is distinct from t0.{})", params.len() - 1, params.len(), ident(column))
+            }).collect::<Vec<_>>().join(" or ");
+            let args = params.iter().map(|v| v as &(dyn postgres::types::ToSql + Sync)).collect::<Vec<_>>();
+            c.execute(&format!("delete from pp_record_image i using {} t0 where i.row_id=$1 and t0.{k}=$1::text::bigint and ({stale})", t.sql()), &args).map_err(db)?;
         }
         for (field, document, number) in images {
             c.execute("insert into pp_record_image(number,document,rt,field,row_id) values ($1,$2,$3,$4,$5)
@@ -1372,8 +1378,9 @@ pub fn delete(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
     let ids: Vec<String> = data.items().iter().map(|v| bind(v.field(&key.name).unwrap_or(v), &key.ty)).collect::<R<Vec<_>>>()?.into_iter().flatten().collect();
     let k = ident(&key.column);
     let rows = c.query(&format!("delete from {} where {k}::text = any($1) returning {k}::text", t.sql()), &[&ids]).map_err(db)?;
-    if t.rt.is_some() && !rows.is_empty() {
-        c.execute("delete from pp_record_image where rt=$1 and row_id=any($2)", &[&t.id, &ids]).map_err(db)?;
+    let linked: Vec<String> = t.photos(reg).into_iter().map(|p| p.0).collect();
+    if !linked.is_empty() && !rows.is_empty() {
+        c.execute("delete from pp_record_image where rt=any($1) and row_id=any($2)", &[&linked, &ids]).map_err(db)?;
     }
     for rt in t.tracked(reg) {
         for row in &rows { rt.log(c, &row.get::<_, String>(0), actor, "Deleted", &J::Null, &J::Null)? }

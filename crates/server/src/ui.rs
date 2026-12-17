@@ -460,7 +460,7 @@ pub fn nav(h: &PHost, list: &J) -> Vec<J> {
 fn record_events(h: &PHost, sources: &Value) -> Result<J> {
     let ctx = Ctx::new(h);
     let mut events = vec![];
-    for source in sources.items() {
+    for source in sources.items().into_iter().take(20) {
         let mut q = Fields::new();
         for k in ["recordType", "filters"] {
             if let Some(v) = source.field(k) { q.insert(k.into(), v.clone()); }
@@ -512,7 +512,11 @@ fn event_list(h: &PHost, fields: &Fields) -> Result<J> {
     // A portal's visitors are anonymous: its service account never shows record history, which holds every field and the staff who changed it
     if h.reg.of("portal").iter().any(|p| p.data["serviceAccount"].as_str().is_some_and(|a| a.eq_ignore_ascii_case(&h.user.username))) { return Ok(out) }
     if let Some(sources) = fields.get("eventData") {
-        out["events"] = record_events(h, sources)?;
+        // One source this person can't read mustn't take the whole screen down
+        match h.step(|| record_events(h, sources).map_err(|e| papillon_expr::ExprError::new(format!("{e:#}")))) {
+            Ok(events) => out["events"] = events,
+            Err(_) => out["unavailable"] = json!(true),
+        }
         return Ok(out)
     }
     let Some(rt) = fields.get("recordType") else { return Ok(out) };

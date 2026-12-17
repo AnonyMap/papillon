@@ -2853,6 +2853,39 @@ def main():
     eq("image link revoked",adm("GET",image_url)[0],404)
     eq("writing a number succeeds",save_photo("Numeric field",number),"completed")
     eq("a number alone cannot restore access",adm("GET",image_url)[0],404)
+    # A second record type over the same table ends the link too
+    c,twin = adm("POST",S+"objects",dict(kind="recordType",name="ImageCardTwin",table="imagecard",fields=[dict(name="id",type="Integer",key=True),dict(name="photo",type="Integer")])); assert c==200,twin
+    def through_twin(name, expr):
+        return started(model(name,[],[step(0,"core.0","Start",[1]),step(1,"internal3.write_records_to_source","Save",[2],params=[
+            P_("RecordType","'recordType!ImageCardTwin'"),P_("Records",f"a!map(id:8,photo:{expr})")]),step(2,"core.1","End",[])]),{})["status"]
+    eq("link a second upload",save_photo("Attach another cover",f'todocument("{adm.upload("cover2.png",img)}")'),"completed")
+    number = sql_one("select photo from appdata.imagecard where id=8"); image_url = "/suite/api/record-images/"+number
+    eq("retrieve the second photo",adm("GET",image_url)[0],200)
+    eq("clear it through the other record type",through_twin("Clear through twin","null"),"completed")
+    eq("write the old number back",save_photo("Old number",number),"completed")
+    eq("the removed photo stays removed",adm("GET",image_url)[0],404)
+
+    section("Event history that can't be read")
+    history = lambda kind: Screen(adm,kind="preview",expression=f"""{{a!textField(label:"Still here",readOnly:true,value:"yes"),a!eventHistoryListField(eventData:{{a!eventData(
+        recordType:'recordType!JournalLine',timestamp:now(),user:null,eventTypeName:{kind})}})}}""")
+    shown = history('error("broken")')
+    check("the rest of the screen stays","Still here" in json.dumps(shown.ui) and "unavailable" in json.dumps(shown.ui),shown.ui)
+
+    section("Table mappings from a customization file")
+    xsd = """<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:test:shelf"><xsd:complexType name="Shelf_Item"><xsd:sequence><xsd:element name="id" nillable="true" type="xsd:int"/></xsd:sequence></xsd:complexType></xsd:schema>"""
+    def ship(text, custom=None):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf,"w") as z: z.writestr("datatype/shelf.xsd",text)
+        files = [("p.zip",buf.getvalue())]+([("c.properties",custom.encode())] if custom else [])
+        c,r = dev.form(DEP+"/deployments",{**meta,**({"customizationFileName":"c.properties"} if custom else {})},files); assert c==200,r
+        return wait_for(dev,"deployments",r["uuid"])["status"]
+    table = lambda: sql_one("select data->>'table' from pp_object where uuid='{urn:test:shelf}Shelf_Item'")
+    setting = "datatype.{urn:test:shelf}Shelf_Item.TABLE="
+    eq("import with a table mapping",ship(xsd,setting+"shelfitem\n"),"COMPLETED"); eq("the type is mapped",table(),"shelfitem")
+    eq("import again without the file",ship(xsd),"COMPLETED"); eq("the mapping stays",table(),"shelfitem")
+    exported = sql_one("select xml from pp_object where uuid='{urn:test:shelf}Shelf_Item'")
+    eq("the same mapping on a mapped type",ship(exported,setting+"shelfitem\n"),"COMPLETED")
+    check("a conflicting mapping is refused",ship(exported,setting+"other\n")!="COMPLETED"); eq("the old mapping stays",table(),"shelfitem")
 
     section("Preserve imported extensions on unchanged saves")
     for kind, props in [("datatype",dict(fields=[dict(name="id",type="Integer",key=True)])),
@@ -3455,6 +3488,19 @@ def main():
     check("run as survives publication", adm("GET", actor_path)[1]["model"]["nodes"][1]["runAsDesigner"])
     actor_pid = adm("POST", actor_path+"/start", {"inputs":{}})[1]["id"]
     eq("designer affects one step and leaves the initiator alone", adm("GET", S+"process/"+str(actor_pid))[1]["variables"]["actors"], "dee/admin/admin")
+    c, r = dee("POST", S+"objects", dict(kind="recordType",name="SBX Badge",app=sand["uuid"],table="sbx_badge",fields=[dict(name="id",type="Integer",key=True),dict(name="photo",type="Integer")])); assert c==200, r
+    def badge(doc):
+        obj = dee("GET", actor_path)[1]; graph = obj["model"]
+        graph["pvs"] = [{"name":"photo", "type":"Document", "parameter":True, "required":False, "hidden":False, "value":None}]
+        graph["nodes"] = [step(0,"core.0","Start",[1]),step(1,"internal3.write_records_to_source","Save",[2],runAsDesigner=True,params=[
+            P_("RecordType","'recordType!SBX Badge'"),P_("Records","a!map(id:1,photo:pv!photo)")]),step(2,"core.1","End",[])]
+        c, x = dee("PUT", actor_path, {"version":obj["version"], "model":graph}); assert c==200, x
+        c, x = adm("POST", actor_path+"/start", {"inputs":{"photo":doc}}); assert c==200, x
+        return adm("GET", S+"process/"+str(x["id"]))[1]["status"]
+    photo = b"\x89PNG\r\n\x1a\nbadge"
+    eq("a step run as the designer saves the initiator's photo", badge(adm.upload("badge.png",photo)), "completed")
+    badge(ben.upload("bens.png",photo))
+    eq("but nobody else's", sql_one("select coalesce(photo::text,'none') from appdata.sbx_badge"), "none")
 
     def dee_model(name, nodes, saved_by=dee):
         c, r = dee("POST", S + "objects", {"kind": "processModel", "name": name, "app": sand["uuid"]}); assert c == 200, r

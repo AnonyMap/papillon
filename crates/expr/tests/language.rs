@@ -27,6 +27,9 @@ fn time_pattern_distinguishes_months_and_minutes() {
     is(r#"text(date(2025,3,13),"ddd")"#, "13th");
     is(r#"text(datetime(2025,2,1,15,48),"MM H:MM am/pm")"#, "02 3:48 pm");
     is(r#"text(datetime(2025,2,1,15,48),"HH:mm")"#, "15:48");
+    is(r#"text(datetime(2025,3,21,15,48),"h a, MMM d")"#, "3 PM, Mar 21");
+    is(r#"text(datetime(2025,3,21,15,48),"HH, dd/MM/yyyy")"#, "15, 21/03/2025");
+    is(r#"text(datetime(2025,3,21,15,48),"h:mm a/p")"#, "3:48 p");
     is(r#"text(datetime(2025,2,1,15,48),"kk:mm")"#, "15:48");
 }
 
