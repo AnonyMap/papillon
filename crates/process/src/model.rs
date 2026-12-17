@@ -102,6 +102,8 @@ pub fn kind_label(k: &str) -> &str {
         "appian.system.smart-services.start-process-2" => "Start process", "appian.system.smart-services.constant-update" => "Update constant", "appian.system.smart-services.complete-task-2" => "Complete task",
         "papillon.update-user-profile" => "Update user profile",
         "papillon.change-user-groups" => "Change user group memberships",
+        "papillon.edit-document-properties" => "Edit document properties",
+        "papillon.create-knowledge-center" => "Create knowledge center",
         "papillon.generate-pdf" => "Generate PDF",
         "papillon.generate-docx" => "Generate Word document",
         "internal.19" => "Add group members", "papillon.remove-group-members" => "Remove group members", "internal3.createGroup" => "Create group", "internal2.deletedocument" => "Delete document", "internal2.movedocument" => "Move document", "internal.9" => "Create folder", "internal2.deletefolder" => "Delete folder", "internal2.deactivateuser" => "Deactivate user", "internal.adduser" => "Create user",

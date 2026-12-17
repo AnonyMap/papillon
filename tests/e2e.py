@@ -1615,6 +1615,30 @@ def main():
         eq("only the chosen process follows the new path", (run_["status"], run_["variables"]["result"]), ("completed", result_))
     eq("ended processes cannot upgrade", adm("POST", upgrade, {})[0], 400)
 
+    section("Smart service outputs")
+    worker = model("DOC Double", [("n","Integer")], [step(0,"core.0","Start",[1]),
+        step(1,"internal.16","Double",[2],outputs=[dict(target="n",expr="pv!n*2")]),step(2,"core.1","End",[])])
+    launch = model("DOC Launch", [("result","Integer"),("child","Integer")], [step(0,"core.0","Start",[1]),
+        step(1,"appian.system.smart-services.start-process-2","Launch",[2],
+             params=[P_("ProcessModel",f'"{worker}"'),P_("ProcessParameters","a!map(n:21)")],
+             outputs=[dict(target="result",expr="ac!ProcessInfo.pv.n"),dict(target="child",expr="ac!ProcessId")]),
+        step(2,"core.1","End",[])])
+    launched = started(launch,{})["variables"]
+    eq("start maps finished outputs",launched.get("result"),42)
+    eq("start returns launched id",sql_one(f"select model from pp_process where id={launched.get('child') or 0}"),worker)
+    notify = model("DOC Notify", [], [step(0,"core.0","Start",[1]),
+        step(1,"internal3.sendemail3","Notify",[2],params=[P_("To",'"a@example.com"'),P_("CC",'{"b@example.com","A@example.com"}'),
+            P_("Bcc",'{"b@example.com","hidden@example.com"}'),P_("Subject",'"DOC notice"'),P_("IsHTML","false"),P_("BodyText",'"Hello"')]),
+        step(2,"core.1","End",[])])
+    eq("enqueue email with copies",started(notify,{})["status"],"completed")
+    eq("copies are separate and deduplicated",sql_one("select recipients||'/'||cc||'/'||bcc||'/'||html from pp_outbox where subject='DOC notice'"),
+       "a@example.com/b@example.com/hidden@example.com/false")
+    center = model("DOC Repository", [("root","Folder")], [step(0,"core.0","Start",[1]),
+        step(1,"papillon.create-knowledge-center","Repository",[2],params=[P_("Name",'"Reference"')],outputs=[dict(target="root",expr="ac!NewKnowledgeCenter")]),
+        step(2,"internal.9","Child",[3],params=[P_("KnowledgeCenter","pv!root"),P_("FolderName",'"Guides"')]),step(3,"core.1","End",[])])
+    eq("create knowledge center",started(center,{})["status"],"completed")
+    eq("use knowledge center as parent",sql_one("select p.name from pp_folder f join pp_folder p on f.parent=p.id where f.name='Guides' and p.parent is null"),"Reference")
+
     filing = model("DOC File a report", [("doc", "Document"), ("f", "Folder")], [step(0, "core.0", "Start", [1]),
         step(1, "internal.9", "Make folder", [2], params=[P_("FolderName", '"Reports " & 2026')], outputs=[{"target": "f", "expr": "ac!NewFolder"}]),
         step(2, "internal2.movedocument", "File it", [3], params=[P_("Content", "pv!doc"), P_("Destination", "pv!f")]), step(3, "core.1", "End", [])])
@@ -1985,6 +2009,14 @@ def main():
     eq("runner can move own upload into case folder",file_step("File upload","internal2.movedocument",
         [P_("Content",f'todocument("{own_doc}")'),P_("Destination",ref)]),"completed")
     eq("upload moved",sql_one(f"select folder from pp_document where id='{own_doc}'"),runtime)
+    def properties(title, key, name):
+        return file_step(title,"papillon.edit-document-properties",[P_("Document",f'todocument("{key}")'),P_("Name",json.dumps(name)),P_("Description",'"Final copy"')])
+    original = sql_one(f"select md5(bytes)||ext||version from pp_document where id='{own_doc}'")
+    eq("edit own upload",properties("Rename",own_doc,"Revision"),"completed")
+    eq("metadata preserves content",sql_one(f"select name||md5(bytes)||ext||version from pp_document where id='{own_doc}'"),"Revision"+original)
+    eq("read description",dee("POST",S+"test",dict(expression=f'document(todocument("{own_doc}"),"description")'))[1].get("value"),"Final copy")
+    eq("reject path as document name",properties("Invalid name",own_doc,"a/b"),"paused")
+    eq("reject foreign edit",properties("Foreign edit",up[0]["id"],"Other"),"paused")
     eq("admin save grants no rights to another user's upload",file_step("Foreign upload","internal2.movedocument",
         [P_("Content",f'todocument("{up[0]["id"]}")'),P_("Destination",ref)]),"paused")
     eq("package still needs Editor",file_step("Package note","papillon.generate-pdf",print_in(kit["WS Artifacts"])),"paused")
@@ -2169,8 +2201,13 @@ def main():
     assert c == 200, const
     val = '{type!FLT_Depot(id: 11, garage: type!FLT_Garage(site: type!FLT_Place(city: "A_1", bays: 12), sites: {type!FLT_Place(city:"East",bays:20,codes:{7,8}),type!FLT_Place(city:"West",bays:11)})), a!map(id: 12, nums:{2,10}, stops:{a!map(city:"North",bays:7)}, garage: a!map(site: a!map(city: "Ax1", bays: 2))), a!map(id: 13)}'
     save = model("FLT Depots", [], [step(0,"core.0","Start",[1]), step(1,"appian.system.smart-services.write-to-data-store","Save",[2],
-        params=[P_("DataStoreEntity","cons!FLT_DEPOTS"),P_("ValueToStore",val)]), step(2,"core.1","End",[])])
+        params=[P_("DataStoreEntity","cons!FLT_DEPOTS"),P_("ErrorOccurred","false"),P_("ValueToStore",val)]), step(2,"core.1","End",[])])
     eq("write nested values",started(save,{})["status"],"completed")
+    for title, values in [("Empty",[P_("ValueToStore","{}")]),("Ambiguous",[P_("First","a!map(id:91)"),P_("Second","a!map(id:92)")])]:
+        invalid = model("FLT "+title, [], [step(0,"core.0","Start",[1]),step(1,"appian.system.smart-services.write-to-data-store","Save",[2],
+            params=[P_("DataStoreEntity","cons!FLT_DEPOTS"),*values]),step(2,"core.1","End",[])])
+        eq("reject "+title+" entity input",started(invalid,{})["status"],"paused")
+    eq("no partial entity writes",sql_one("select count(*) from appdata.flt_depot"),"3")
     def depot_query(path,op,value):
         expr = f'a!queryEntity(entity: cons!FLT_DEPOTS, query: a!query(filter: a!queryFilter(field: "{path}", operator: "{op}", value: {value}), pagingInfo: a!pagingInfo(1, 1)))'
         return dee("POST",S+"test",dict(expression=expr),node=b)
