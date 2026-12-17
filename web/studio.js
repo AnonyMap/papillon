@@ -1,6 +1,7 @@
 // Papillon Designer: the frame around every page, object editors, and the windows objects share.
 import { timeZone, fill, $, h, api, mount, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, confirmBox, session, setGuard, uid, popMenu, account } from './core.js';
 import { exprEditor, catalog, forgetNames } from './expr.js';
+import { describe } from './plan.js';
 import * as V from './views.js';
 
 export const KIND = { portal: 'Portal', processReport: 'Process Report', application: 'Application', rule: 'Expression Rule', interface: 'Interface', constant: 'Constant', decision: 'Decision', integration: 'Integration', aiSkill: 'AI Skill', connectedSystem: 'Connected System', recordType: 'Record Type', processModel: 'Process Model', site: 'Site', webApi: 'Web API', group: 'Group', groupType: 'Group Type', rulesFolder: 'Rule Folder', folder: 'Folder', processModelFolder: 'Process Model Folder', document: 'Document', dataStore: 'Data Store', datatype: 'Data Type', report: 'Report', translationSet: 'Translation Set', tempoFeed: 'Feed', communityKnowledgeCenter: 'Knowledge Center' };
@@ -176,6 +177,9 @@ export async function createBox(kind, app, done, opener) {
     problem.scrollIntoView({ block: 'nearest' });
     return false;
   };
+  if (kind === 'application') parts.unshift(btn('Describe it', async () => {
+    created.close(); await describe(n.value, appPrefix.value, desc.value);
+  }));
   const created = dialog('Create ' + (KIND[kind] || kind), h('form', { onsubmit: e => e.preventDefault() }, parts, problem), [['Cancel', () => {}], ['Create', async () => {
     if (!n.value.trim()) return invalid(n, 'Enter a name for this ' + (KIND[kind] || kind).toLowerCase() + '.');
     if (appPrefix && /[^\p{L}\p{N}]/u.test(appPrefix.value.trim())) return invalid(appPrefix, 'Use only letters and numbers in the prefix, for example FD.');

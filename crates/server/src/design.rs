@@ -140,7 +140,7 @@ fn settings(h: &PHost, app: &str) -> Result<J> { Ok(h.c.borrow_mut().query_opt("
 // ---- Applications ----
 
 /// Creates an application, and with `generate` the groups and folders that organise and secure it.
-fn new_app(h: &PHost, j: &J) -> Result<J> {
+pub(crate) fn new_app(h: &PHost, j: &J) -> Result<J> {
     let s = |k: &str| j[k].as_str().unwrap_or("").trim();
     let (name, prefix) = (s("name"), s("prefix"));
     if prefix.chars().count() > 10 || !prefix.chars().all(|c| c.is_alphanumeric()) { bail!("A prefix has up to ten letters and numbers") }

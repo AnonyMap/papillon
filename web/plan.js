@@ -1,0 +1,187 @@
+// Application drafts live in this tab. Only Build it sends a plan to Designer for creation.
+import { h, fill, dialog, field, input, select, btn, session, api, go, confirmBox } from './core.js';
+import { encodeDocument, forgetNames } from './expr.js';
+
+const builder = 'Artificer'; // TERM
+const row = (...children) => h('div', { class: 'plan-row' }, children);
+const note = text => h('p', { class: 'muted' }, text);
+const blankRecord = () => ({ name: '', fields: [{ name: 'title', type: 'Text' }] });
+const blankProcess = record => ({ name: '', record, steps: [{ type: 'start', name: 'Start' }, { type: 'write', name: 'Save' }] });
+
+export async function describe(name, prefix, description) {
+  const key = 'pp-plan-' + session.user.username;
+  const ai = await api('GET', 'studio/ai').catch(() => ({}));
+  const enabled = ai.enabled && !ai.valid;
+  let draft;
+  try { draft = JSON.parse(sessionStorage.getItem(key)); } catch { /* storage disabled */ }
+  const panel = h('div', { class: 'plan-panel' }), status = h('p', { role: 'status' });
+  const box = dialog('Describe it · ' + builder, [panel, status], [], 'big');
+  const footer = h('footer', { class: 'plan-footer' });
+  let tab = 'Overview', busy = false;
+  const fail = message => { status.textContent = message; status.scrollIntoView({ block: 'nearest' }); };
+  function persist() {
+    try { sessionStorage.setItem(key, JSON.stringify(draft)); }
+    catch { fail('Browser storage unavailable. Keep this window open to keep your draft.'); }
+  }
+  function remember(label) {
+    const history = draft.history;
+    if (JSON.stringify(history.at(-1)?.plan) !== JSON.stringify(draft.plan))
+      history.push({ label, plan: structuredClone(draft.plan) });
+    if (history.length > 20) history.shift();
+    persist();
+  }
+  async function run(message, fn) {
+    if (busy) return;
+    busy = panel.inert = footer.inert = true;
+    status.textContent = message;
+    box.el.querySelector('header button').disabled = true;
+    try { await fn(); status.textContent = ''; }
+    catch (e) { fail(e.message); }
+    finally { busy = panel.inert = footer.inert = false; box.el.querySelector('header button').disabled = false; }
+  }
+  box.el.oncancel = e => { if (busy) e.preventDefault(); };
+  async function begin(plan, label) {
+    if (draft && !await confirmBox('Replace draft?', 'This clears the saved plan and its revisions in this tab.', 'Replace')) return;
+    draft = { plan, history: [] };
+    remember(label); draw();
+  }
+  function promptBox(revise) {
+    if (!enabled) return note('AI isn’t set up here. You can still edit and build a plan by hand.');
+    const ask = h('textarea', { rows: 4, maxlength: 4000, value: revise ? '' : description, placeholder: revise ? 'Add a review before saving each request.' : 'What do people need to do? What should the app track?' });
+    const file = h('input', { type: 'file', accept: '.pdf,.png,.jpg,.jpeg,.gif,.webp,.docx' });
+    return [field(revise ? 'Revision instructions' : 'Describe your application', ask),
+      field('Picture, PDF or Word document (optional)', file, 'Up to 8 MiB. Your instructions, attachment' + (revise ? ' and current plan' : '') + ' go to ' + ai.provider + '.'),
+      btn(revise ? 'Ask the ' + builder + ' to revise' : 'Draft plan', () => run('Drafting…', async () => {
+        const prompt = ask.value.trim();
+        if (!prompt) throw Error('Enter instructions first.');
+        const r = await api('POST', 'studio/ai/draft', { mode: 'plan', current: revise ? JSON.stringify(draft.plan) : '', prompt, document: file.files[0] ? await encodeDocument(file.files[0]) : null });
+        if (!revise) {
+          if (name.trim()) r.plan.name = name.trim();
+          if (prefix.trim()) r.plan.prefix = prefix.trim();
+          return begin(r.plan, 'First draft');
+        }
+        remember('Before revision');
+        draft.plan = r.plan; remember(prompt.slice(0, 60)); tab = 'Overview'; draw();
+      }), 'primary')];
+  }
+  fill(panel, draft && btn('Resume draft · ' + (draft.plan.name || 'Untitled'), draw, 'primary'), promptBox(false),
+    btn('Start from a blank plan', () => begin({ name, prefix, personas: [], records: [blankRecord()], processes: [], pages: [{ name: 'Records', type: 'list', target: '' }], questions: [], assumptions: [] }, 'Blank plan')));
+
+  function draw() {
+    const p = draft.plan;
+    const records = p.records.map(r => r.name), processes = p.processes.map(m => m.name);
+    const pageTargets = page => page.type === 'form' ? processes : records;
+    const tabs = ['Overview', 'Records', 'Processes', 'Pages', 'Revisions'];
+    const change = fn => { fn(); persist(); draw(); };
+    function text(label, obj, k, rename) {
+      let old = obj[k];
+      const el = input(old, { oninput: () => { obj[k] = el.value; persist(); } });
+      if (rename) el.onchange = () => { rename(old, el.value); old = el.value; persist(); };
+      return field(label, el);
+    }
+    function choose(label, obj, k, options, then) {
+      const sel = select([...new Set(options)], obj[k], { onchange: () => change(() => {
+        remember('Before changing ' + label.toLowerCase()); obj[k] = sel.value; then?.(sel.value);
+      }) });
+      if (!options.includes(obj[k])) sel.selectedIndex = -1;
+      return field(label, sel);
+    }
+    const add = (label, arr, make) => btn(label, () => change(() => arr.push(make())), 'small');
+    const remove = (arr, i, after) => btn('Remove', () => change(() => {
+      remember('Before removal'); arr.splice(i, 1); after?.();
+    }), 'small');
+    const card = (...body) => h('section', { class: 'plan-card' }, body);
+    function overview() {
+      return [row(text('Application name', p, 'name'), text('Prefix', p, 'prefix')),
+        note('Names start with a letter and can contain letters, numbers and spaces. Use up to ten letters or numbers for the prefix.'),
+        h('div', { class: 'plan-summary' }, [['Records', p.records], ['Processes', p.processes], ['Pages', p.pages]].map(([label, entries]) =>
+          h('div', {}, h('strong', {}, label), h('div', {}, entries.map(x => x.name || 'Untitled').join(', ') || 'None')))),
+        h('h3', {}, 'Personas'), note('Each persona becomes a group. Only administrators can create groups. Assign members after building.'),
+        p.personas.map((_, i) => row(text('Persona', p.personas, i, (old, n) => {
+          for (const m of p.processes) for (const x of m.steps) if (x.persona === old) x.persona = n;
+        }), remove(p.personas, i))), add('Add persona', p.personas, () => ''),
+        ['questions', 'assumptions'].map(k => [h('h3', {}, k === 'questions' ? 'Questions' : 'Assumptions'),
+          p[k].length ? p[k].map((_, i) => row(text('Review note', p[k], i), remove(p[k], i))) : note('None')]),
+      ];
+    }
+    function record(r, i) {
+      const samples = h('div', { class: 'plan-samples' });
+      function sample(v, j) {
+        return row(r.fields.filter(f => f.name).map(f => {
+          const k = f.name;
+          const el = f.type === 'Boolean' ? select(['', 'true', 'false'], String(Object.hasOwn(v, k) ? v[k] : ''))
+            : input(String(Object.hasOwn(v, k) ? v[k] : ''), { type: f.type === 'Date' ? 'date' : ['Decimal', 'Integer'].includes(f.type) ? 'number' : 'text', step: f.type === 'Decimal' ? 'any' : '1' });
+          el.oninput = () => {
+            if (el.value === '') delete v[k];
+            else v[k] = f.type === 'Boolean' ? el.value === 'true' : el.type === 'number' ? el.valueAsNumber : el.value;
+            persist();
+          };
+          return field(k, el);
+        }), remove(r.rows, j));
+      }
+      const refreshSamples = () => fill(samples, (r.rows || []).map(sample));
+      refreshSamples();
+      return card(row(text('Record name', r, 'name', (old, n) => {
+        for (const m of p.processes) if (m.record === old) m.record = n;
+        for (const page of p.pages) if (page.type !== 'form' && page.target === old) page.target = n;
+        for (const other of p.records) for (const f of other.fields) if (old && f.references === old) f.references = n;
+      }), remove(p.records, i)), r.fields.map((f, j) => row(text('Field', f, 'name', (old, n) => {
+        for (const sample of r.rows || []) if (old !== n && Object.hasOwn(sample, old)) {
+          if (!Object.hasOwn(sample, n)) sample[n] = sample[old];
+          delete sample[old];
+        }
+        refreshSamples();
+      }), choose('Type', f, 'type', ['Text', 'Integer', 'Decimal', 'Boolean', 'Date'], t => {
+        delete f.references;
+        for (const v of r.rows || []) if (Object.hasOwn(v, f.name)) {
+          const value = String(v[f.name]);
+          if (t === 'Text') v[f.name] = value;
+          else if (['Integer', 'Decimal'].includes(t) && Number.isFinite(Number(value))) v[f.name] = Number(value);
+          else if (t === 'Boolean' && ['true', 'false'].includes(value)) v[f.name] = value === 'true';
+          else delete v[f.name];
+        }
+      }),
+      f.type === 'Integer' && choose('References', f, 'references', [['', 'None'], ...records.filter(n => n && n !== r.name)], n => { if (!n) delete f.references; }),
+      remove(r.fields, j, () => { for (const v of r.rows || []) delete v[f.name]; }))), add('Add field', r.fields, () => ({ name: '', type: 'Text' })),
+      r.rows?.length > 0 && [h('h4', {}, 'Sample rows to insert'), samples],
+      btn('Add sample row', () => change(() => (r.rows ??= []).push({})), 'small'));
+    }
+    function process(m, i) {
+      return card(row(text('Process name', m, 'name', (old, n) => {
+        for (const page of p.pages) if (page.type === 'form' && page.target === old) page.target = n;
+      }), choose('Record', m, 'record', records), remove(p.processes, i)),
+      m.steps.map((x, j) => row(text('Step ' + (j + 1), x, 'name'),
+        choose('Kind', x, 'type', ['start', 'task', 'gateway', 'write'], t => {
+          if (t === 'task') x.persona = p.personas[0] || ''; else delete x.persona;
+        }), x.type === 'task' && choose('Persona', x, 'persona', p.personas),
+        j > 0 && btn('Move up', () => change(() => m.steps.splice(j - 1, 0, ...m.steps.splice(j, 1))), 'small'),
+        remove(m.steps, j))), add('Add step', m.steps, () => ({ type: 'task', name: '', persona: p.personas[0] || '' })));
+    }
+    function revisions() {
+      return [promptBox(true), h('h3', {}, 'Saved revisions'), note('Up to 20 revisions in this tab. Restoring keeps your current edits in the history.'),
+        btn('Save revision', () => { remember('Manual edits'); draw(); }),
+        [...draft.history].reverse().map(({ label, plan }, i) => row(h('span', { class: 'grow' }, (draft.history.length - i) + ' · ' + label),
+          btn('Restore', () => { remember('Before restore'); draft.plan = structuredClone(plan); persist(); tab = 'Overview'; draw(); }, 'small')))];
+    }
+    const sections = {
+      Overview: overview,
+      Records: () => [note('Each record gets an automatic integer id, a table and create, edit and summary interfaces. Use letters and numbers for field names.'), p.records.map(record), add('Add record', p.records, blankRecord)],
+      Processes: () => [note('Start with a form and include one write. A gateway after a task continues on approval and ends on decline. Without a process, records get a simple create form.'), p.processes.map(process), add('Add process', p.processes, () => blankProcess(records[0] || ''))],
+      Pages: () => [note('Lists and dashboards show records. Forms start processes.'), p.pages.map((x, i) => row(text('Page name', x, 'name'),
+        choose('Page type', x, 'type', ['list', 'dashboard', 'form'], () => { x.target = pageTargets(x)[0] || ''; }),
+        choose('Target', x, 'target', pageTargets(x)), remove(p.pages, i))), add('Add page', p.pages, () => ({ name: '', type: 'list', target: records[0] || '' }))],
+      Revisions: revisions
+    };
+    const tabsBar = row(tabs.map(t => btn(t, () => { tab = t; draw(); box.el.scrollTop = 0; }, t === tab ? 'primary' : '', { 'aria-pressed': String(t === tab) })));
+    fill(panel, tabsBar, sections[tab]());
+    if (!footer.isConnected) box.el.append(footer);
+    fill(footer, status, btn('Save and close', () => { persist(); box.close(); }),
+      btn('Build it', () => run('Building…', async () => {
+        const result = await api('POST', 'studio/plans/build', p);
+        box.close();
+        try { sessionStorage.removeItem(key); sessionStorage.removeItem('pp-apps'); } catch { /* storage disabled */ }
+        forgetNames(); go('/suite/design/app/' + result.uuid);
+      }), 'primary'));
+    status.textContent = '';
+  }
+}

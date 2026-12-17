@@ -68,9 +68,7 @@ async function aiDraft(current, kind, use) {
   };
   const document64 = async () => {
     const f = file.files?.[0]; if (!f) return null;
-    if (f.size > 8 << 20) throw new Error('Choose a file up to 8 MiB');
-    const b = new Uint8Array(await f.arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
-    return { name: f.name, data: btoa(s) };
+    return encodeDocument(f);
   };
   dialog(current.trim() ? 'Draft or explain with AI' : 'Draft with AI', [h('label', {}, 'What should it do?'), ask, h('label', { class: 'muted' }, 'Build from a picture or PDF of a form (optional) ', file), attachment, note, out, h('p', { class: 'muted' }, 'The description, the current expression, any file you attach and the names of objects you can see go to the AI service. Nothing is saved until you use the draft and save.')], [
     ['Cancel', () => {}],
@@ -316,4 +314,10 @@ export async function queryBuilder(ta, put) {
     if (ta.value !== src) { toast('The expression changed. Reopen Query.', 'bad'); return false; }
     d.close(); put(hit?.s ?? start, hit?.e ?? end, text()); return false; }, 'primary']], 'big');
   draw();
+}
+
+export async function encodeDocument(f) {
+  if (f.size > 8 << 20) throw new Error('Choose a file up to 8 MiB');
+  const b = new Uint8Array(await f.arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  return { name: f.name, data: btoa(s) };
 }

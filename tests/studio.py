@@ -28,6 +28,21 @@ def studio(g, url, tag, shot, done, network=True):
 
     # An application, and data for it. Objects open in their own tab; here they stay in this one
     g.add_init_script("window.open = () => null")
+    g.goto(url + "/suite/design")
+    button("New Application").click(); press("Describe it")
+    press("Start from a blank plan")
+    dlg().get_by_label("Application name").fill("Workshop " + tag)
+    dlg().get_by_label("Prefix", exact=True).fill("W" + tag)
+    press("Records"); fill(dlg().get_by_label("Record name"), "Repair")
+    press("Add field"); dlg().get_by_label("Field", exact=True).last.fill("amount")
+    dlg().get_by_label("Type", exact=True).last.select_option("Decimal")
+    press("Save and close"); g.reload()
+    button("New Application").click(); press("Describe it"); press("Resume draft · Workshop " + tag)
+    press("Records"); expect(dlg().get_by_label("Type", exact=True).last).to_have_value("Decimal")
+    press("Pages"); expect(dlg().get_by_label("Target", exact=True)).to_have_value("Repair")
+    press("Build it"); expect(g.get_by_text("Explore Your Application")).to_be_visible()
+    done("a manual application plan survives reload and builds without AI")
+
     g.goto(url + "/suite/studio"); expect(g).to_have_url(re.compile("/suite/design$")); button("New Application").click(); dlg().get_by_label("Name", exact=True).fill(f"App {tag}"); dlg().get_by_label("Prefix").fill(tag); press("Create"); expect(dlg()).to_contain_text("Process Models"); shot(g, "designer-new-app"); button("Close", dlg()).first.click()
     expect(g.get_by_text("Explore Your Application")).to_be_visible(); expect(g.get_by_text("Get started")).to_be_visible(); shot(g, "designer-explore"); g.get_by_role("link", name="Build").click(); expect(g.locator(".objects tbody tr")).to_have_count(5); app = g.url; shot(g, "designer-build"); done("an application starts with its folders")
     if network:

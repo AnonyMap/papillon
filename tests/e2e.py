@@ -121,7 +121,9 @@ def fake_ai():
             AI_SEEN.append(body)
             user = body["messages"][-1]["content"]
             if isinstance(user, list): user = [p["text"] for p in user if p["type"] == "text"][-1]
-            if "You write expressions for Papillon" in body["messages"][0]["content"]:
+            if "Draft a Papillon application plan" in body["messages"][0]["content"]:
+                text = "{}" if user == "Invalid plan" else (ROOT / "tests/plan.json").read_text()
+            elif "You write expressions for Papillon" in body["messages"][0]["content"]:
                 text = "```sail\na!textField(\n  label: \"Name\"\n)\n```"
             elif "Extract the invoice details" in user:
                 text = json.dumps({"supplier": "Juniper Paper", "reference": "JP-042", "total": "645.00"})
@@ -131,6 +133,83 @@ def fake_ai():
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return f"http://127.0.0.1:{srv.server_port}/v1"
+
+def exercise_plan(adm, ben, ai, sql, sql_one):
+    section("Application plan")
+    studio = "/suite/api/studio/"
+    draft = {"mode":"plan","prompt":"Track repairs", "document":{"name":"form.png","data":"iVBORw0KGgpmb3Jt"}}
+    eq("plans explain when AI is off",adm("POST",studio+"ai/draft",draft)[0],409)
+    c, r = adm("POST", studio+"ai/draft", draft, node=ai)
+    assert c == 200, (c, r)
+    check("plan sends schema and optional picture", "additionalProperties" in AI_SEEN[-1]["messages"][0]["content"] and
+          AI_SEEN[-1]["messages"][-1]["content"][0]["type"] == "image_url")
+    plan = r["plan"]
+    eq("plan from provider", plan["prefix"], "RDX")
+    c, r = adm("POST", studio+"ai/draft", dict(draft, current=json.dumps(plan), prompt="Revise it"), node=ai)
+    check("provider sees editable prior plan", c == 200 and "Repair Desk" in str(AI_SEEN[-1]["messages"][-1]), r)
+    eq("malformed provider plan refused", adm("POST", studio+"ai/draft", dict(draft, prompt="Invalid plan"), node=ai)[0], 502)
+    eq("plan drafts count toward the same quota", adm("POST", studio+"ai/draft", draft, node=ai)[0],429)
+    eq("plan audit counts the provider calls", sql_one("select count(*) from pp_audit where target='Application plan' and detail='asking'"), "3")
+    build = studio+"plans/build"
+    check("ordinary users cannot build", ben("POST",build,plan)[0] in (403,404))
+    eq("invalid plan refused", adm("POST", build, dict(plan, pages=[]))[0], 400)
+    # Fail the last create after tables and groups already exist within the transaction.
+    assert sql("alter table pp_object add constraint plan_test check(name <> 'RDX Site')")
+    try:
+        check("late error fails the build", adm("POST", build, plan)[0] >= 400)
+        eq("rollback removes the application and objects", sql_one("select count(*) from pp_object where name='Repair Desk' or name like 'RDX%'"), "0")
+        eq("rollback removes the table", sql_one("select to_regclass('appdata.rdx_ticket') is null"), "t")
+        eq("rollback removes object audits", sql_one("select count(*) from pp_audit where detail='Application plan'"), "0")
+    finally:
+        assert sql("alter table pp_object drop constraint plan_test")
+    responses = race(adm.node, ai, lambda node: adm("POST",build,plan,node=node))
+    eq("only one competing build succeeds", sorted(c for c,_ in responses), [200,409])
+    r = next(body for c,body in responses if c == 200)
+    eq("one successful build in the audit", sql_one("select count(*) from pp_audit where action='plan.build'"), "1")
+    objs = {o["name"]:o["uuid"] for o in adm("GET",studio+"objects?app="+r["uuid"])[1]}
+    c, err = adm("POST", build, plan)
+    check("retry lists conflicts", c == 409 and "RDX Ticket" in str(err) and "rdx_area" in str(err), err)
+    for group in ["RDX Users","RDX Reviewers"]:
+        eq("join "+group, adm("POST","/suite/api/admin/groups/"+objs[group]+"/members", {"id":"ben"})[0],200)
+    check("sample data", "Workshop" in Screen(adm,kind="recordList",type=objs["RDX Area"]).text())
+    for button, title in [("Decline","Broken shelf"),("Approve","New hinge")]:
+        x = Screen(ben,kind="page",site="rdx",page="page2")
+        assert x.status == 200,x.r
+        assert x.send("title",title)[0]==200
+        # Radio buttons send the one-based choice index. The first choice is Yes.
+        for field, value in [("areaId", 1), ("estimate", 42.25), ("urgent", 1), ("due", "2027-06-30")]:
+            c, r = x.send(field, value)
+            assert c == 200, (field, r)
+        c,r=x.send("Submit")
+        check("start form submitted",c==200 and r.get("done"),r)
+        task=until(lambda: next((t for t in ben("GET","/suite/api/tasks")[1] if t["name"]=="Check ticket"),None),5)
+        assert task, "review task missing"
+        review=Screen(ben,kind="task",id=task["id"])
+        check("assigned reviewer sees entered values", title in review.text(),review.r)
+        c,r=review.send(button)
+        check("review "+button,c==200 and r.get("done"),r)
+    listing=Screen(adm,kind="page",site="rdx",page="page1")
+    check("only approved record listed","New hinge" in listing.text() and "Broken shelf" not in listing.text(),listing.r)
+    dash=Screen(adm,kind="page",site="rdx",page="page3")
+    check("generated dashboard opens",dash.status==200 and "Total RDX Ticket" in dash.text() and "New hinge" in dash.text(),dash.r)
+
+    rt = objs["RDX Ticket"]
+    detail = Screen(adm, kind="record", type=rt, id=1)
+    check("summary shows the submitted record", "New hinge" in detail.text(), detail.r)
+    data = adm("GET", studio+"objects/"+rt)[1]["data"]
+    eq("many-to-one relationship resolved", data["relationships"][0]["target"], objs["RDX Area"])
+    actions = data["actions"]
+    action = next(x for x in actions if not x["list"])
+    standalone = Screen(ben, kind="start", model=action["target"])
+    check("edit requires a record", not find(standalone.ui, labelled("Submit")), standalone.r)
+    edit = Screen(adm, kind="start", model=action["target"], recordType=rt, id=1, action=action["uuid"])
+    check("edit opens with saved values", "New hinge" in edit.text(), edit.r)
+    edit.send("title", "Replaced hinge")
+    c,r=edit.send("Submit")
+    check("edit submitted", c==200 and r.get("done"),r)
+    eq("typed values survive approval and edit", sql_one("select areaid,estimate,urgent,due from appdata.rdx_ticket"), "1|42.25|t|2027-06-30")
+    changed=Screen(adm,kind="recordList",type=rt)
+    check("edit updates the same row","Replaced hinge" in changed.text() and "New hinge" not in changed.text(),changed.r)
 
 def main():
     section("Setting up a cluster")
@@ -3575,6 +3654,9 @@ def main():
     section("OAuth and multipart")
     import oauth
     oauth.exercise(Client(b, "admin", "first console pw 1"), Client(a, "admin", "first console pw 1"), eq, check, sql, Screen)
+
+    sql_one("with d as (delete from pp_audit where username='admin' and action='ai skill' returning 1) select count(*) from d")
+    exercise_plan(Client(a, key=dk), Client(a, "ben", passwords["ben"]), b, sql, sql_one)
 
     section("S3 documents")
     import storage
