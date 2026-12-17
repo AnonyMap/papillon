@@ -49,7 +49,13 @@ pub fn migrate(p: &Pool, log: &crate::log::Log) -> Result<()> {
     let mut c = p.get()?;
     let mut t = c.transaction()?;
     t.execute("select pg_advisory_xact_lock(7271001)", &[])?;
-    t.batch_execute(include_str!("schema.sql"))?;
+    // DDL locks whole tables even when nothing changes. A node starting next to busy ones
+    // skips it when this exact schema.sql is already applied, so it can't deadlock with them.
+    let sql = include_str!("schema.sql");
+    let fingerprint = { use std::hash::{Hash, Hasher}; let mut h = std::hash::DefaultHasher::new(); sql.hash(&mut h); format!("{}:{:016x}", SCHEMA_VERSION, h.finish()) };
+    let applied = t.query_one("select to_regclass('pp_setting') is not null", &[])?.get::<_, bool>(0)
+        && t.query_opt("select 1 from pp_setting where key='schema-sql' and value=to_jsonb($1::text)", &[&fingerprint])?.is_some();
+    if !applied { t.batch_execute(sql)?; }
     let v = t.query_opt("select value from pp_setting where key='schema'", &[])?
         .and_then(|r| r.get::<_, serde_json::Value>(0).as_i64()).unwrap_or(0);
     if v > SCHEMA_VERSION { anyhow::bail!("This database was used by a newer Papillon (schema {v}; this version knows {SCHEMA_VERSION}). Upgrade Papillon instead") }
@@ -82,6 +88,7 @@ pub fn migrate(p: &Pool, log: &crate::log::Log) -> Result<()> {
         t.execute("update pp_database_script set scope=$1 where scope='' and deployment=$2", &[&scope, &id])?;
     }
     t.execute("insert into pp_setting values ('schema', $1) on conflict (key) do update set value=$1", &[&serde_json::json!(SCHEMA_VERSION)])?;
+    t.execute("insert into pp_setting values ('schema-sql', to_jsonb($1::text)) on conflict (key) do update set value=excluded.value", &[&fingerprint])?;
     t.commit()?;
     for (column, converted, skipped) in embedded {
         let line = format!("Embedded values in {column} converted {converted}, skipped {skipped}");

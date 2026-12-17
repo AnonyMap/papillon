@@ -170,6 +170,8 @@ pub fn run() -> Result<()> {
         Cmd::Migrate { kind: None } => {
             let c = Config::load()?;
             let p = db::pool(&c)?;
+            // An explicit migrate always applies the whole schema, for example to restore a dropped index
+            let _ = p.get()?.execute("delete from pp_setting where key='schema-sql'", &[]);
             db::migrate(&p, &crate::log::Log::new(&c.log_dir(), true))?;
             crate::store::seed(&p)?;
             println!("The database is up to date (schema {})", db::SCHEMA_VERSION);
