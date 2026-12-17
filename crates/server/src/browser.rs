@@ -24,6 +24,10 @@ const SAMPLES: &[Sample] = &[
         ("nora", "Nora", "Quinn", "user", &["BC Inspectors"]), ("sam", "Sam", "Adeyemi", "user", &["BC Site Managers"]),
         ("mia", "Mia", "Novak", "user", &["BC Site Managers"]), ("erin", "Erin", "Walsh", "user", &["BC Structural Engineers"]),
         ("fred", "Fred", "Lund", "user", &["BC Fire Safety"])]),
+    ("Ledger Lane", include_bytes!("../../../examples/ledger-lane.zip"), "", &[
+        ("ellis", "Ellis", "", "user", &["LL Clerks"])]),
+    ("Dispatch", include_bytes!("../../../examples/dispatch.zip"), "", &[
+        ("remy", "Remy", "", "user", &["DS Viewers"])]),
     ("Pressroom", include_bytes!("../../../examples/pressroom.zip"), "", &[
         ("printer", "", "", "user", &["PR Readers"])]),
     ("Northline", include_bytes!("../../../examples/northline.zip"), include_str!("../../../examples/northline.sql"), &[

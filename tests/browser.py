@@ -5,7 +5,7 @@ Usage: browser.py [URL] [screenshot folder]
 import csv, re, sys, time
 from playwright.sync_api import sync_playwright, expect
 from studio import studio
-from showcases import dispatch, phones
+from showcases import dispatch, phones, tour
 from accessibility import audit
 from tutorial import tutorial
 from workbench import workbench
@@ -25,6 +25,10 @@ with sync_playwright() as p:
         if OUT: g.screenshot(path=f"{OUT}/{n}.png")
     def done(t): print("  ok   ", t)
 
+    landing = b.new_page(viewport={"width": 390, "height": 844})
+    tour(landing, URL)
+    shot(landing, "tour")
+    landing.close()
     phones(b, person, URL, OUT)
     done("all demo sites and portals at 390 pixels")
     dispatch(person, URL, shot)

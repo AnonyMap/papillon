@@ -5,6 +5,7 @@ Usage: site.py URL [screenshot folder], for example site.py http://127.0.0.1:809
 import re, sys, time, zipfile
 from playwright.sync_api import sync_playwright, expect
 from studio import studio
+from showcases import tour
 URL, OUT = (sys.argv + [None])[1:3]
 TAG, problems = f"S{int(time.time()) % 100000}", []
 QUICK = "quick" in sys.argv
@@ -22,8 +23,18 @@ with sync_playwright() as p:
         if OUT: g.screenshot(path=f"{OUT}/site-{n}.png")
     def done(t): print("  ok   ", t)
 
+    staff = page(b.new_context(viewport={"width": 390, "height": 844}), "staff tour")
+    tour(staff, URL, sample=True)
+    for name, text in [("Ledger Lane", "File an invoice"), ("Dispatch", "Delivery register")]:
+        staff.locator("#showcases a", has_text=name).click()
+        ready(staff)
+        expect(staff.get_by_text(text, exact=False).first).to_be_visible()
+        staff.goto(URL + "/")
+    staff.context.close()
+    done("the staff showcases open with the right sample accounts")
+
     c = b.new_context(viewport={"width": 1500, "height": 900}, accept_downloads=True); g = page(c); t = time.time()
-    g.goto(URL + "/"); shot(g, "landing"); g.locator("a[href*='as=ana']").first.click(); ready(g); done(f"the sample starts ({time.time() - t:.1f}s)")
+    tour(g, URL, sample=True); shot(g, "landing"); g.locator("a[href*='as=ana']").first.click(); ready(g); done(f"the sample starts ({time.time() - t:.1f}s)")
     g.get_by_role("link", name="Equipment").click(); expect(g.locator("table tbody tr").first).to_be_visible(); at = g.url; shot(g, "dashboard")
     g.get_by_role("link", name="New request").click(); title = f"Desks {TAG}"
     g.get_by_label("Title").fill(title); g.get_by_label("Category").select_option(index=1); g.get_by_label("Quantity").fill("4"); g.get_by_label("Estimated cost").fill("2400"); g.get_by_label("Reason").fill("New team"); g.get_by_label("Needed by").fill("2030-01-15")
@@ -41,7 +52,7 @@ with sync_playwright() as p:
     if not QUICK: g.goto(URL + "/suite/design"); ready(g); studio(g, URL, TAG, shot, done, network=False)
     rail = page(c, "rail")
     rail.goto(URL + "/")
-    rail.locator('a[href="suite/portal/rail"]').click()
+    rail.locator('#showcases a[href="suite/portal/rail"]').click()
     ready(rail)
     rail.get_by_role("button", name="Alerts only").click()
     rail.get_by_role("button", name="East Ridge").click()
@@ -50,7 +61,7 @@ with sync_playwright() as p:
     done("Northline alerts open under the sample path")
     press = page(b.new_context(), "pressroom")
     press.goto(URL + "/")
-    press.locator('a[href="suite/portal/press"]').click()
+    press.locator('#showcases a[href="suite/portal/press"]').click()
     ready(press)
     press.get_by_role("button", name="Finish 03").click()
     expect(press.get_by_text("3 of 6 ready for pickup")).to_be_visible()
@@ -58,7 +69,7 @@ with sync_playwright() as p:
     done("Pressroom moves a print job in the sample")
     fund = page(b.new_context(), "grants")
     fund.goto(URL + "/")
-    fund.locator('a[href="suite/portal/fund"]').click()
+    fund.locator('#showcases a[href="suite/portal/fund"]').click()
     ready(fund)
     fund.get_by_role("link", name="Start a proposal").click()
     ready(fund)
