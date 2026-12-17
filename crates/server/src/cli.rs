@@ -22,7 +22,9 @@ enum Cmd {
     /// Check the configuration, database and cluster, and say what is wrong
     Doctor,
     /// Create or update database tables, then exit
-    Migrate,
+    Migrate { #[command(subcommand)] kind: Option<Migration> },
+    /// Maintain the database encryption key offline
+    Secret { #[command(subcommand)] cmd: SecretCmd },
     /// Move current and archived document bytes to S3, or back to PostgreSQL
     MigrateDocuments {
         #[arg(long)] to_database: bool,
@@ -74,6 +76,19 @@ enum Cmd {
     Test { app: String, #[arg(long)] junit: Option<PathBuf>, #[command(flatten)] to: Target },
     /// Deploy to a running environment through its deployment API
     Deploy { #[command(subcommand)] cmd: DeployCmd },
+}
+#[derive(Subcommand)]
+enum Migration {
+    /// Seal older process and task values with the configured key
+    EncryptedText {
+        /// Close all screens, losing unsent edits and old plaintext copies
+        #[arg(long)] discard_screens: bool,
+    },
+}
+#[derive(Subcommand)]
+enum SecretCmd {
+    /// Re-encrypt database secrets. Install the new key on all nodes after success
+    Rotate { #[arg(long)] new_key_file: PathBuf },
 }
 #[derive(Subcommand)]
 enum StarterCmd {
@@ -146,7 +161,13 @@ pub fn run() -> Result<()> {
             println!("{report}");
             Ok(())
         }
-        Cmd::Migrate => {
+        Cmd::Secret { cmd: SecretCmd::Rotate { new_key_file } } => {
+            let next = std::fs::read_to_string(new_key_file)?;
+            crate::secrets::maintain(&Config::load()?, Some(next.trim()), false)
+        }
+        Cmd::Migrate { kind: Some(Migration::EncryptedText { discard_screens }) } =>
+            crate::secrets::maintain(&Config::load()?, None, discard_screens),
+        Cmd::Migrate { kind: None } => {
             let c = Config::load()?;
             let p = db::pool(&c)?;
             db::migrate(&p, &crate::log::Log::new(&c.log_dir(), true))?;

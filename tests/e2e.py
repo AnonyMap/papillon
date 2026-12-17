@@ -1001,6 +1001,8 @@ def main():
     refs = json.dumps({"attachments": [{"$obj": "document", "id": files[0]["id"]}]})
     assert sql(f"insert into pp_process(model,model_version,name,status,pvs,state,initiator) values ('upload-test',1,'Upload','completed','{refs}','{{}}','ben')")
     eq("process initiator can download nested attachment", ben.raw("GET", url)[0], 200)
+    # This synthetic process points at a record type instead of a process model.
+    assert sql("delete from pp_process where model='upload-test'")
     def version(client, path, filename, data, expected=1):
         body = f'--up\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n\r\n'.encode() + data + b"\r\n--up--\r\n"
         return client("POST", path + "/versions?version=" + str(expected), body, content_type="multipart/form-data; boundary=up")
@@ -1642,6 +1644,9 @@ def main():
         c,r = adm("POST", S+"test",dict(expression='a!localVariables(local!x:cast(type!EncryptedText,ri!x), {typeof(local!x),text(local!x),ri!x=local!x})',
             inputs={"x":{"type":"Text","expr":json.dumps(secret)}}))
         eq("typed cast compares with ordinary text",r.get("value"),["EncryptedText",mask,True])
+        c,r = adm("POST",S+"test",dict(expression='a!forEach(enumerate(10000),ri!pin=text(fv!item))',
+            inputs={"pin":{"type":"EncryptedText","expr":json.dumps(secret)}}))
+        check("reject bulk guesses without echoing the input",c==400 and "20 decryptions" in str(r) and secret not in str(r))
         test_app = adm("POST",S+"objects",dict(kind="application",name="Encrypted exercises"))[1]["uuid"]
         rule = adm("POST",S+"objects",dict(kind="rule",app=test_app,name="ENC_Output",expression='cast(type!EncryptedText,"fake test input")'))[1]["uuid"]
         cases = [{"name":name,"assert":{"kind":"output","value":expr}} for name,expr in [
@@ -1682,6 +1687,17 @@ def main():
         m["pvs"][0]["value"] = None
         c, r = adm("PUT",path,dict(version=o["version"],model=m))
         assert c == 200, r
+        xml = sql_one(f"select xml from pp_object where uuid='{mid}'")
+        for tag in ('pv name="pin"', 'acp name="entry"'):
+            bad, changed = re.subn(f'(<{tag}><a:value [^>]*?) xsi:nil="true"/>', r'\1>unsafe</a:value>', xml)
+            assert changed == 1, tag
+            package = io.BytesIO()
+            with zipfile.ZipFile(package, "w") as z:
+                z.writestr(sql_one(f"select path from pp_object where uuid='{mid}'"), bad)
+            c,r = dev.form(DEP+"/deployments",meta,[("p.zip",package.getvalue())])
+            assert c == 200,r
+            eq("import refuses a literal in "+tag,wait_for(dev,"deployments",r["uuid"])["status"],"COMPLETED_WITH_IMPORT_ERRORS")
+            eq("rejected model unchanged",sql_one(f"select xml from pp_object where uuid='{mid}'"),xml)
         start = Screen(adm,kind="start",model=mid)
         eq("password update goes to the other node",start.send("PIN",secret,node=b)[0],200)
         eq("ordinary text stays masked",find(start.ui,labelled("Echo"))["value"],mask)
@@ -1693,6 +1709,78 @@ def main():
         no_clear("on the start screen")
         eq("submit encrypted inputs",start.send("Continue",node=b)[0],200)
         tid,pid = map(int,sql_one("select id,process from pp_task where name='Private review'").split("|"))
+        providers = "/suite/api/admin/idps"
+        c,r = adm("POST",providers,dict(kind="oidc",name="Rotation",enabled=False,secret=secrets.token_hex(32),
+            config=dict(issuer="https://example.invalid",clientId="rotation")))
+        assert c == 200,r
+        provider = r["id"]
+        credential = f"select encode(secret,'hex') from pp_idp where id='{provider}'"
+        old_credential = sql_one(credential)
+        # Simulate an upgrade, including a historical model with different declarations.
+        assert sql(f"""update pp_process set pvs=jsonb_set(pvs,'{{pin}}',to_jsonb('{secret}'::text)) where id={pid};
+            update pp_task set inputs=jsonb_set(inputs,'{{entry}}',to_jsonb('{secret}'::text)) where id={tid};
+            insert into pp_process_archive(id,model,model_version,initiator,ended_at,summary)
+                select -31,model,model_version,initiator,now(),jsonb_build_object('name',name,'status','completed','variables',pvs) from pp_process where id={pid};
+            insert into pp_object_version(uuid,version,name,xml,by)
+                select uuid,version,name,xml,updated_by from pp_object where uuid='{mid}';
+            update pp_object set version=version+1,xml=replace(xml,'EncryptedText','Text') where uuid='{mid}'""")
+        command = ("migrate","encrypted-text")
+        check("migration requires stopped nodes", "Stop every node" in a.cli(*command).stderr)
+        for n in (b,a): assert n.cli("stop").returncode == 0
+        check("unsent edits need explicit acknowledgement", "--discard-screens" in a.cli(*command).stderr)
+        command += ("--discard-screens",)
+        r = a.cli(*command,PAPILLON_SECRET_KEY=secrets.token_hex(32))
+        check("wrong key stops migration before sealing plaintext",r.returncode and "credential" in r.stderr)
+        assert sql("update pp_process_archive set model_version=-1 where id=-31")
+        r = a.cli(*command)
+        check("missing declaration rolls back migration",r.returncode and "Missing model version" in r.stderr and
+              sql_one(f"select pvs->>'pin' from pp_process where id={pid}")==secret)
+        assert sql(f"update pp_process_archive set model_version=(select model_version from pp_process where id={pid}) where id=-31")
+        r = a.cli(*command)
+        assert not r.returncode,r.stderr
+        check("audit counts migrated values",sql_one("select detail from pp_audit where action='migrate-encrypted-text'").startswith("Sealed 3 values"))
+        check("migration is idempotent",a.cli(*command).stdout.startswith("Sealed 0 values"))
+        no_clear("after migration")
+        def stored():
+            return sql_one(f"select pvs->'pin'->>'$encryptedText' from pp_process where id={pid}")
+        before = stored()
+        check("archive migrated",sql_one("select summary->'variables'->'pin' ? '$encryptedText' from pp_process_archive where id=-31")=="t")
+        assert sql(f"update pp_process set state=jsonb_set(state,'{{tokens,0,item}}',pvs->'pin') where id={pid}")
+        for n in (a,b): assert n.cli("start").returncode == 0
+        eq("repair masks migrated values",adm("GET",f"/suite/api/processes/{pid}/repair")[1]["variables"][0]["value"],mask)
+        eq("archive masks migrated values",adm("GET",S+"archive/-31")[1]["variables"]["pin"],mask)
+        listing = adm("GET","/suite/api/admin/processes")[1]
+        eq("admin list masks token items",next(x for x in listing if x["id"]==pid)["tokens"][0]["item"],mask)
+        live = Screen(ben,kind="task",id=tid)
+        eq("edit before rotation",live.send("Edit",replacement)[0],200)
+        for n in (b,a): assert n.cli("stop").returncode == 0
+        key = TMP/"new-key"
+        key.write_text(secrets.token_hex(32)+"\n")
+        rotate = ("secret","rotate","--new-key-file",key)
+        assert sql("insert into pp_override(uuid,key,secret) values('broken','password','bad')")
+        check("damaged credential aborts rotation",a.cli(*rotate).returncode != 0 and before and stored()==before)
+        assert sql("delete from pp_override where uuid='broken'")
+        r = a.cli(*rotate)
+        assert not r.returncode,r.stderr
+        check("rotation replaces ciphertext",stored() and stored()!=before)
+        eq("only committed rotation audited",sql_one("select count(*) from pp_audit where action='secret-rotate'"),"1")
+        r = a.cli(*command)
+        check("old key refused",r.returncode and "credential" in r.stderr)
+        # A second rotation authenticates the first one's output, including the archive.
+        previous = key.read_text().strip()
+        key.write_text(secrets.token_hex(32)+"\n")
+        r = a.cli(*rotate, PAPILLON_SECRET_KEY=previous)
+        assert not r.returncode,r.stderr
+        for n in (a,b):
+            n.set["secret.key"] = key.read_text().strip()
+            assert n.configure().returncode == 0 and n.cli("start").returncode == 0
+        rows = adm("GET",providers,node=b)[1]["providers"]
+        check("second node reads re-encrypted sign-in credentials",old_credential and old_credential!=sql_one(credential)
+              and any(x["id"]==provider and x["hasSecret"] for x in rows))
+        assert adm("DELETE",providers+"/"+provider)[0]==200
+        eq("open screen survives rotation",live.send("Edit",secret,node=b)[0],200)
+        no_clear("after rotation")
+        assert sql("delete from pp_process_archive where id=-31")
         check("a different user cannot open the task",Screen(dee,kind="task",id=tid).status >= 400)
         task = Screen(ben,kind="task",id=tid)
         check("only the password field receives the value",find(task.ui,labelled("Edit"))["value"] == secret and task.text().count(secret)==1)

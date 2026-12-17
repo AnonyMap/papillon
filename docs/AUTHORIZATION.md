@@ -5,6 +5,12 @@ This page is for the people who take Papillon through an authorization: the syst
 > [!IMPORTANT]
 > Papillon is software, not a cloud service offering. It holds no FedRAMP authorization, DoD provisional authorization, STIG, Common Criteria certification or FIPS 140 validation of its own. An authorization is granted to **your system**: Papillon deployed on infrastructure you choose, configured and operated by you. This page and the files it points to are meant to make that authorization shorter. Always confirm requirements with your AO and the current DoD Cloud Computing Security Requirements Guide (CC SRG) and FedRAMP baselines.
 
+## Encrypted Text access
+
+System administrators and members of a group assigned a shared task can open the form and see the value delivered to an encrypted field, including a read-only field. Review group membership, administrator access and form authors before using this for sensitive data. A password control only obscures the display. Comparisons can disclose matches across repeated requests.
+
+The additional authenticated data (AAD) is constant. A person with database write access can copy a valid ciphertext to another row under the same key. Restrict and audit database writes. Include the [migration and key rotation procedure](OPERATIONS.md#encrypted-text-maintenance) and old backups in the recovery exercise.
+
 ## What's in the box for an assessor
 
 | Artifact | Where | Use it for |

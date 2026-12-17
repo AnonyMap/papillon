@@ -67,6 +67,9 @@ pub fn scalar(ty: &str, n: Node) -> Value {
     let base = ty.trim_end_matches("?list");
     let text = n.attr("uuid").or_else(|| n.attr("id")).unwrap_or_else(|| n.all_text());
     if n.attr("nil").as_deref() == Some("true") || text.is_empty() { return Value::Null }
+    // Encrypted Text is runtime-only. Never fall back to a plaintext literal
+    // when reading an older model, even without a configured server key.
+    if Value::encrypted_type(ty) { return Value::Null }
     let short = base.rsplit('}').next().unwrap_or(base);
     match short {
         "Document" | "Folder" | "Group" | "User" | "ProcessModel" | "RecordType" | "DataStoreEntity" | "ConnectedSystem" | "CollaborationDocument" | "CollaborationFolder" | "CollaborationKnowledgeCenter" | "ProcessReport" | "TaskReport" | "TempoReport" | "TempoFeed" => {
@@ -96,6 +99,11 @@ fn roles(root: Node) -> J {
 pub fn localized(n: Option<Node>) -> String {
     let Some(m) = n.and_then(|n| n.child("string-map")) else { return String::new() };
     m.kids("pair").iter().map(|p| p.txt("value")).find(|v| !v.trim().is_empty()).unwrap_or_default()
+}
+
+fn has_literal(v: Node) -> bool {
+    v.descendants().any(|n| n.is_text() && !n.text().unwrap_or_default().is_empty()
+        || n.is_element() && n.attributes().any(|a| matches!(a.name(), "uuid" | "id") && !a.value().is_empty()))
 }
 
 pub fn parse_object(path: &str, text: &str) -> Result<Object> {
@@ -134,6 +142,9 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
                     let tv = n.child("typedValue");
                     let ty = type_of(tv.and_then(|t| t.child("type")));
                     let v = tv.and_then(|t| t.child("value"));
+                    if Value::encrypted_type(&ty) && v.is_some_and(has_literal) {
+                        bail!("Leave Encrypted Text constants empty")
+                    }
                     let value = match v { Some(v) if ty.ends_with("?list") => Value::list(v.kids("el").iter().map(|e| scalar(&ty, *e)).collect()), Some(v) => scalar(&ty, v.child("el").unwrap_or(v)), None => Value::Null };
                     json!({ "type": ty, "value": value.to_json(), "environmentSpecific": n.txt("isEnvironmentSpecific") == "true" })
                 }
@@ -182,6 +193,11 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
             mk(n.txt("uuid"), "groupType", n.txt("name"), n.txt("description"), String::new(), json!({ "attributes": attrs }))
         }
         "processModelHaul" => {
+            for v in root.descendants().filter(|n| n.has_tag_name("value")) {
+                if v.attr("type").is_some_and(|ty| Value::encrypted_type(&ty)) && has_literal(v) {
+                    bail!("Leave Encrypted Text process defaults and task input values empty")
+                }
+            }
             let Some(pm) = root.path(&["process_model_port", "pm"]) else { bail!("{path} has no process model in it") };
             let Some(meta) = pm.child("meta") else { bail!("{path} has no details section") };
             let cleanup = Cleanup::read(pm)?;
@@ -399,4 +415,12 @@ fn reserve_user_record() {
     let xml = r#"<recordTypeHaul><recordType uuid="papillon-user" name="Other"/></recordTypeHaul>"#;
     assert!(parse_object("other.xml", xml).err().unwrap().to_string().contains("reserved"));
     assert!(parse_object("other.xml", &xml.replace("papillon-user", "other")).is_ok());
+}
+
+#[test]
+fn encrypted_literals_never_become_plain_scalar_values() {
+    let d = doc("<value>test input</value>").unwrap();
+    assert!(scalar("EncryptedText", d.root_element()).is_null());
+    let xml = "<contentHaul><constant><uuid>example</uuid><typedValue><type><name>EncryptedText?list</name></type><value><el>test input</el></value></typedValue></constant></contentHaul>";
+    assert!(parse_object("constant.xml", xml).err().unwrap().to_string().contains("Encrypted Text"));
 }

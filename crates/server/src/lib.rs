@@ -22,6 +22,8 @@ extern crate papillon_pglite as postgres;
 mod browser;
 #[cfg(not(target_arch = "wasm32"))]
 mod cli;
+#[cfg(not(target_arch = "wasm32"))]
+mod secrets;
 mod cidr;
 mod ruletests;
 #[cfg(not(target_arch = "wasm32"))]
@@ -61,6 +63,7 @@ pub fn serve() -> Result<()> {
     tls::providers(&cfg)?;
     let pool = wait_for_db(&cfg, &log)?;
     db::migrate(&pool, &log)?;
+    secrets::check_key(&mut *pool.get()?, cfg.get("secret.key"))?;
     store::seed(&pool)?;
     { let mut c = pool.get()?; sso::from_config(&cfg, &mut c).context("Single sign-on settings")?; }
     let app: &'static App = Box::leak(Box::new(App { oauth_pool: db::oauth_pool(&cfg)?, cfg, pool, store: Default::default(), log, draining: AtomicBool::new(false), requests: AtomicU64::new(0), request_ms: AtomicU64::new(0) }));
