@@ -1,8 +1,9 @@
 // Application drafts live in this tab. Only Build it sends a plan to Designer for creation.
 import { h, fill, dialog, field, input, select, btn, session, api, go, confirmBox } from './core.js';
 import { encodeDocument, forgetNames } from './expr.js';
+import { term } from './terms.js';
 
-const builder = 'Artificer'; // TERM
+const builder = () => term('artificer');
 const row = (...children) => h('div', { class: 'plan-row' }, children);
 const note = text => h('p', { class: 'muted' }, text);
 const blankRecord = () => ({ name: '', fields: [{ name: 'title', type: 'Text' }] });
@@ -15,7 +16,7 @@ export async function describe(name, prefix, description) {
   let draft;
   try { draft = JSON.parse(sessionStorage.getItem(key)); } catch { /* storage disabled */ }
   const panel = h('div', { class: 'plan-panel' }), status = h('p', { role: 'status' });
-  const box = dialog('Describe it · ' + builder, [panel, status], [], 'big');
+  const box = dialog('Describe it · ' + builder(), [panel, status], [], 'big');
   const footer = h('footer', { class: 'plan-footer' });
   let tab = 'Overview', busy = false;
   const fail = message => { status.textContent = message; status.scrollIntoView({ block: 'nearest' }); };
@@ -51,7 +52,7 @@ export async function describe(name, prefix, description) {
     const file = h('input', { type: 'file', accept: '.pdf,.png,.jpg,.jpeg,.gif,.webp,.docx' });
     return [field(revise ? 'Revision instructions' : 'Describe your application', ask),
       field('Picture, PDF or Word document (optional)', file, 'Up to 8 MiB. Your instructions, attachment' + (revise ? ' and current plan' : '') + ' go to ' + ai.provider + '.'),
-      btn(revise ? 'Ask the ' + builder + ' to revise' : 'Draft plan', () => run('Drafting…', async () => {
+      btn(revise ? 'Ask the ' + builder() + ' to revise' : 'Draft plan', () => run('Drafting…', async () => {
         const prompt = ask.value.trim();
         if (!prompt) throw Error('Enter instructions first.');
         const r = await api('POST', 'studio/ai/draft', { mode: 'plan', current: revise ? JSON.stringify(draft.plan) : '', prompt, document: file.files[0] ? await encodeDocument(file.files[0]) : null });
