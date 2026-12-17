@@ -109,7 +109,12 @@ pub fn kind_label(k: &str) -> &str {
     }
 }
 
-/// Removes the leading `=` and the generated-form marker comment.
+/// Child outputs may be bare variable names or pv! references.
+pub fn output_name(expr: &str) -> &str {
+    let name = expr.trim().trim_start_matches('=').trim();
+    match name.split_once('!') { Some((prefix, key)) if prefix.eq_ignore_ascii_case("pv") => key, _ => name }
+}
+
 pub fn clean(e: &str) -> String { e.trim().trim_start_matches('=').trim().to_string() }
 
 fn params(ac: X, list: &str, custom: bool) -> Vec<Param> {

@@ -32,7 +32,7 @@ Uploaded documents are readable by their uploader and administrators. A typed do
 
 Designer lists file versions separately from object XML history. Uploading a file with the same extension keeps its ID and locks the document until the previous bytes are archived. Packages carry only the current file. Importing changed bytes creates a local version even when the XML matches. For standalone uploads only the uploader and administrators can use the versions API. Access through a record or process grants the current file only.
 
-Integration hooks require saveInto. A failed integration response runs onError. A bad expression or database failure aborts the save. An integration used as the value in a!save runs in save mode too.
+Integration hooks require saveInto. A failed integration response runs onError, including a rejected address, an OAuth token failure or a multipart encoding failure. A bad expression or database failure aborts the save. An integration used as the value in a!save runs in save mode too.
 
 When a button validates, the server checks the current group's editable plug-in fields for missing or nonempty setValidations reports. A browser can falsify a report. Put mandatory business rules in the component's server-evaluated validations expression. Runtime folder searches inherit read access from a visible parent, up to 64 levels. Document reads and writes keep their own checks.
 
@@ -52,7 +52,11 @@ For a timer event, **Setup → Until** takes a date expression such as `rule!Nex
 
 In **Repeat**, choose once for each item and provide a list variable or an expression such as `a!groupMembers(cons!Reviewers)`. Assign the task by expression to `tp!instanceItem` (a Papillon extension). The item and one-based `tp!instanceIndex` are available on the form. Each task has its own escalation and the last completion advances the process.
 
-Synchronous subprocesses return named outputs on completion, including after a wait. An unknown output pauses the mapping. Asynchronous children return no values. Cancelling a process closes its active synchronous descendants and their tasks. Pending timers, messages and escalations are removed, or ignored by workers already holding them. Independently started processes continue.
+Double-click a connection to enable activity chaining. From a standalone start or task screen, Papillon opens the next private task assigned to the submitter along a single chained path of at most 50 connections through script tasks. Shared tasks, forks, repeated activities, other step types and longer paths end automatic navigation. Processing continues normally and tasks remain available in the task list. Dialogs retain their existing close behavior.
+
+Task and timer exceptions use the earliest deadline. An ordinary timer wins a tie with an exception. The winning exception interrupts the batch, cancels its outstanding tasks and skips queued items. A late job for a closed task has no effect.
+
+Synchronous subprocesses return named outputs on completion, including after a wait. Designer checks synchronous output names at save time. If the child later loses a variable, the parent logs a warning and maps null. To serialize cancellation with completion, the server locks the synchronous tree in process ID order before locking tasks. Asynchronous children return no values. Cancelling a process closes its active synchronous descendants and their tasks. Pending timers, messages and escalations are removed, or ignored by workers already holding them. Independently started processes continue.
 
 ## Records
 

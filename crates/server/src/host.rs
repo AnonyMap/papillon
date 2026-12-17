@@ -214,7 +214,13 @@ impl<'a> PHost<'a> {
         let own = ev(&d["shared"]["url"])?.to_text();
         let inherited = own.is_empty() || d["shared"]["isInheritedUrlOptionSelected"] == true;
         let url = if inherited { if rel.is_empty() { base.clone() } else { format!("{}/{}", base.trim_end_matches('/'), rel.trim_start_matches('/')) } } else { own };
-        crate::net::check(&url, self.app.cfg.on("integrations.allow-local")).map_err(x)?;
+        let map = |v: Vec<(&str, Value)>| Value::map(v.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+        let fail = |title: &str, e: anyhow::Error| Ok(map(vec![
+            ("success", Value::Bool(false)), ("result", Value::Null),
+            ("connectedSystem", Value::obj("connectedSystem", if inherited { cs } else { "" })),
+            ("error", map(vec![("title", Value::text(title)), ("message", Value::text(e.to_string())), ("detail", Value::Null)]))
+        ]));
+        if let Err(e) = crate::net::check(&url, self.app.cfg.on("integrations.allow-local")) { return fail("Invalid integration address", e) }
         let method = d["config"]["method"].as_str().unwrap_or("GET").to_string();
         let oauth = inherited && matches!(shared["authType"].as_str(), Some("OAuthClientCredentials" | "OAuthAuthorizationCode"));
         let allow = self.app.cfg.on("integrations.allow-local");
@@ -228,7 +234,9 @@ impl<'a> PHost<'a> {
         if oauth {
             if method == "TRACE" { return err("TRACE cannot carry OAuth credentials") }
             let system = cs_obj.as_ref().ok_or_else(|| ExprError::new("Missing connected system"))?;
-            let token = crate::oauth::bearer(self, system, &base, &url).map_err(x)?;
+            let token = match crate::oauth::bearer(self, system, &base, &url) {
+                Ok(token) => token, Err(e) => return fail("Couldn't get an OAuth token", e),
+            };
             r = r.set("Authorization", &format!("Bearer {token}"));
         } else if let (Some(u), Some(p)) = (self.secret(cs, "username").or_else(|| shared["authDetails"]["username"].as_str().map(Into::into)), self.secret(cs, "password")) { use base64::Engine; r = r.set("Authorization", &format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}")))) }
         if let Some(k) = self.secret(cs, "apiKeyValue").filter(|_| !oauth) { r = r.set(self.secret(cs, "apiKeyName").as_deref().unwrap_or("Authorization"), &k) }
@@ -237,10 +245,13 @@ impl<'a> PHost<'a> {
         if let Some(t) = d["config"]["contentType"].as_str().filter(|t| !t.is_empty()) { if r.header("Content-Type").is_none() && method != "GET" { r = r.set("Content-Type", t) } }
         let res = if matches!(method.as_str(), "GET" | "HEAD") { r.call() }
         else if multipart {
-            let (content_type, data) = crate::multipart::encode(self, &pairs("parts"), &d["config"]["body"], ev).map_err(x)?;
+            let (content_type, data) = match crate::multipart::encode(self, &pairs("parts"), &d["config"]["body"], ev) {
+                Ok(data) => data,
+                Err(e) if e.is::<ExprError>() => return Err(x(e)),
+                Err(e) => return fail("Couldn't build the multipart request", e),
+            };
             r.set("Content-Type", &content_type).send_bytes(&data)
         } else if body.is_empty() { r.call() } else { r.send_string(&if let Value::Text(t) = &body { t.to_string() } else { body.to_plain_json().to_string() }) };
-        let map = |v: Vec<(&str, Value)>| Value::map(v.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
         let (ok, result, error) = match res {
             Ok(r) | Err(ureq::Error::Status(_, r)) => {
                 let code = r.status();

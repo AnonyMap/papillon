@@ -790,6 +790,22 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
             Ok(t)
         })?;
         if m.name.trim().is_empty() { bail!("Give it a name") }
+        for node in &m.nodes {
+            let Some(sub) = node.sub.as_ref().filter(|s| !s.asynchronous && !s.outputs.is_empty()) else { continue };
+            let child;
+            let vars = if sub.model == o.uuid { &m.pvs } else {
+                let target = h.reg.get(&sub.model).context("Missing subprocess model")?;
+                h.may_use(&target)?;
+                child = target.model()?;
+                &child.pvs
+            };
+            for mapping in &sub.outputs {
+                let key = papillon_process::model::output_name(&mapping.expr);
+                if !vars.iter().any(|v| v.name.eq_ignore_ascii_case(key)) {
+                    bail!("{}: The subprocess has no output named {key}", node.name)
+                }
+            }
+        }
         let x = papillon_process::write(&obj.xml, &m)?;
         reparse(x, &mut obj)?;
     }

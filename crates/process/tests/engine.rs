@@ -62,6 +62,16 @@ fn eng<'a>(m: &'a Model, h: &'a H) -> Engine<'a> { Engine { model: m, host: h, p
     let h = H::default(); let (_, p, f) = go(&m, &h, &[("items", Value::list(vec![Value::text("a"), Value::text("b")]))]);
     assert_eq!(f, Flow::Completed); assert_eq!(h.subs.borrow().iter().map(|s| s.1["one"].to_text()).collect::<Vec<_>>(), ["a", "b"]); assert_eq!(p["answers"].to_text(), "42; 42");
 }
+#[test] fn removed_child_output_warns_and_clears_previous_value() {
+    let mut x = n(1, "internal.38", &[2]);
+    x.sub = Some(Sub { model: "child".into(), outputs: vec![out("result", "pv!gone"), out("other", "PV!ANSWER")], ..Default::default() });
+    let m = Model { pvs: vec![pv("result", "Integer"), pv("other", "Integer")], nodes: vec![n(0, "core.0", &[1]), x, n(2, "core.1", &[])], ..Default::default() };
+    let (s, p, f) = go(&m, &H::default(), &[("result", Value::Int(8))]);
+    assert_eq!(f, Flow::Completed);
+    assert!(p["result"].is_null());
+    assert_eq!(p["other"].int(), Some(42));
+    assert!(s.log.iter().any(|(_, kind, msg)| kind == "warning" && msg.contains("gone")));
+}
 #[test] fn timers_pause_then_continue() {
     let mut t = n(1, "core.7", &[2]); t.timers = vec![Timer { amounts: vec![("minutes".into(), "=5".into())], ..Default::default() }];
     let m = Model { nodes: vec![n(0, "core.0", &[1]), t, n(2, "core.1", &[])], ..Default::default() };

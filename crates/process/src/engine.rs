@@ -326,10 +326,15 @@ impl<'a> Engine<'a> {
         for o in &n.outputs { set.push((o.target.clone(), self.eval(&ctx, &o.expr, &env)?)) }
         if let Some(x) = n.sub.as_ref().filter(|x| !x.asynchronous) {
             for o in &x.outputs {
-                let key = o.expr.trim().trim_start_matches("pv!");
-                let value = ac.iter().find(|(k, _)| k.eq_ignore_ascii_case(key))
-                    .ok_or_else(|| ExprError::new(format!("The subprocess has no output named {key}")))?;
-                set.push((o.target.clone(), value.1.clone()));
+                let key = crate::model::output_name(&o.expr);
+                let value = match ac.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)) {
+                    Some((_, v)) => v.clone(),
+                    None => {
+                        self.log(s, n.id, "warning", &format!("The subprocess has no output named {key}. Used null."));
+                        Value::Null
+                    }
+                };
+                set.push((o.target.clone(), value));
             }
         }
         let repeated = t.instance.is_some();

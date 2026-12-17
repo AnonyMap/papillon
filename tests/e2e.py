@@ -1464,6 +1464,10 @@ def main():
             escalations=[dict(amounts=[["days","1"]],reassign=[dict(kind="expression",value='"ana"')],email=[],message="")]),end18])
     parent18 = model("A18 Parent",[("result","Text")],[start18,step(1,"internal.38","Wait for child",[2],
         sub=dict(model=child18,asynchronous=False,inputs=[dict(target="input",expr='"mapped"')],outputs=[dict(target="result",expr="answer")])),end18])
+    original = adm("GET",S+"objects/"+parent18)[1]
+    original["model"]["nodes"][1]["sub"]["outputs"][0]["expr"] = "missing"
+    c, error = adm("PUT",S+"objects/"+parent18,dict(version=original["version"],model=original["model"]))
+    check("reject unknown child output before saving",c == 400 and "missing" in str(error),error)
     eq("parent waits for child",started(parent18,{})["status"],"active")
     def task18(who,label):
         return next(x["id"] for x in who("GET","/suite/api/tasks")[1] if x["name"]==label)
@@ -1478,6 +1482,21 @@ def main():
     eq("cancel waiting parent",cancel18(pid18(parent18)),200)
     eq("waiting child and task close together",sql_one(f"select p.status,t.status from pp_process p join pp_task t on t.process=p.id where p.id={pid18(child18)}"),"cancelled|cancelled")
     check("cancelled task screen cannot complete",stale18.send("Done")[0]!=200)
+    started(parent18,{})
+    racing = Screen(ben,kind="task",id=task18(ben,"A18 Review"))
+    parent_id, child_id = pid18(parent18), pid18(child18)
+    gate = Barrier(2)
+    def race_cancel():
+        gate.wait()
+        return cancel18(parent_id)
+    with ThreadPoolExecutor(2) as pool:
+        pending = pool.submit(race_cancel)
+        gate.wait()
+        submitted = racing.send("Done")[0]
+        cancelled = pending.result()
+    states = sql_one(f"select p.status,c.status,t.status from pp_process p join pp_process c on c.parent=p.id join pp_task t on t.process=c.id where c.id={child_id}")
+    check("cancel and child completion have one winner", (submitted,cancelled,states) in [
+        (200,400,"completed|completed|completed"), (409,200,"cancelled|cancelled|cancelled")],(submitted,cancelled,states))
     repeated18 = model("A18 Parallel",[],[start18,step(1,"internal.17","A18 Vote",[2],
         form=dict(expression='a!formLayout(label:"Vote for " & tp!instanceItem,buttons:a!buttonLayout(primaryButtons:a!buttonWidget(label:"Done",submit:true)))',interface=None,inputs=[]),
         multi=dict(kind=2,expr='a!groupMembers(getgroupbyname("EQ Approvers"))'),assignees=[dict(kind="expression",value="tp!instanceItem")]),end18])
@@ -3320,7 +3339,7 @@ def main():
 
     section("OAuth and multipart")
     import oauth
-    oauth.exercise(Client(b, "admin", "first console pw 1"), Client(a, "admin", "first console pw 1"), eq, check, sql)
+    oauth.exercise(Client(b, "admin", "first console pw 1"), Client(a, "admin", "first console pw 1"), eq, check, sql, Screen)
 
     section("S3 documents")
     import storage
