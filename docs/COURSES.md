@@ -82,16 +82,19 @@ For a continuous hands-on project, [build Wheel Desk with Kestrel Cycleworks](CO
 
 ## Lead developer
 
+The [lead path](COURSE-LABS.md#lead-path) continues on two local servers after S6. Use the Kestrel starter on both and the Wheel Desk record types on the source. The hosted browser sample has no shell or second environment.
+
 | Topic | In Papillon | Status |
 |---|---|---|
-| Compare and deploy between environments | Designer → Deploy; `papillon deploy`; the deployment API | Supported |
-| Import customization files | Import with a properties file | Supported |
-| Deployment APIs (inspect, deploy, status) | `/suite/deployment-management/v1…v3` | Supported |
-| Deployment approvals | `deploy.review`, then Admin console → Deployments → Approve or Reject ([Review deployments](OPERATIONS.md#review-deployments-before-they-run)) | Supported for packages sent through the deployment API |
-| High availability and scaling | Interchangeable nodes; [KUBERNETES.md](KUBERNETES.md), [ANSIBLE.md](ANSIBLE.md) | Supported. Appian Cloud's hosted options don't apply |
-| High-volume data design | PostgreSQL indexes, partitions and views | Supported. [DATA.md](DATA.md) covers indexes, partitions and finding slow queries |
-| Security review of an application | Object security, record security, audit; [AUTHORIZATION.md](AUTHORIZATION.md) | Supported |
-| Governance and naming checks | Monitor → Design Guidance: missing prefix, constants not in capitals, no description, untested rules, unused objects and variables, security gaps | Supported |
+| Compare and deploy between environments | Designer → Deploy, `papillon deploy`, deployment API | [L1](COURSE-LABS.md#l1-promote-a-custom-threshold) checks the same calculator on two servers. Inspection checks the package. Use [comparison](OPERATIONS.md#compare-and-promote) to compare object versions. |
+| Import customization files | Import with a properties file | [L1](COURSE-LABS.md#l1-promote-a-custom-threshold) overrides a constant by UUID for one environment. |
+| Deployment APIs (inspect, deploy, status) | `/suite/deployment-management/v1…v3` | [L1](COURSE-LABS.md#l1-promote-a-custom-threshold) uses curl and v2. Poll each returned UUID separately. |
+| Deployment approvals | `deploy.review`, then Admin console → Deployments → Approve or Reject | [L2](COURSE-LABS.md#l2-require-a-second-administrator) requires another administrator. [Review](OPERATIONS.md#review-deployments-before-they-run) applies to API submissions. Interactive imports bypass it. |
+| High availability and scaling | Interchangeable nodes, [Kubernetes](KUBERNETES.md) and [Ansible](ANSIBLE.md) | [L6](COURSE-LABS.md#l6-measure-load-and-gate-a-build) measures a local workload. Failover and hosted Appian Cloud controls are outside this exercise. |
+| High-volume data design | PostgreSQL indexes, partitions and views | [L3](COURSE-LABS.md#l3-time-a-visit-list) uses SQL to seed 200,000 visits and [check an index](DATA.md#indexes-and-large-tables). Performance measures the preview query. PostgreSQL supplies the plan. |
+| Security review of an application | Object security, record and field rules, [authorization](AUTHORIZATION.md), Design changes | [L4](COURSE-LABS.md#l4-review-access) checks actual accounts and exports. Guidance covers object grants. It cannot infer a row or field policy. |
+| Governance and naming checks | Monitor → Health Dashboard → Design Guidance | [L5](COURSE-LABS.md#l5-clear-the-guidance-report) configures a prefix, addresses naming, descriptions, unused objects and missing rule tests. The report covers the selected application. |
+| Load testing and pipeline checks | `tools/load.py --scenario`, `papillon test --junit` | [L6](COURSE-LABS.md#l6-measure-load-and-gate-a-build) drives HTTP sessions and checks the test count and writes JUnit XML. Tests stay local to the environment. |
 
 ## When something doesn't match
 

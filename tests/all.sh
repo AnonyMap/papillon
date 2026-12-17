@@ -65,5 +65,8 @@ $E exec "$course_target-a" papillon starter install >/dev/null
 course_args=()
 if [[ "${COURSE_TERMINOLOGY:-}" == industry ]]; then course_args+=(--industry); fi
 $E exec "$DEMO_NAME-a" papillon starter install >/dev/null
-$E run --rm --network host --security-opt label=disable -v "$PWD/tests:/t:ro" -v "$PWD/docs/COURSE-LABS.md:/guide.md:ro" localhost/papillon-browser-test python3 /t/course.py "http://127.0.0.1:$PORT" /guide.md "http://127.0.0.1:$course_port" "${course_args[@]}"
+$E run --rm --network host --security-opt label=disable -v "$PWD/tests:/t:ro" \
+  -v "$PWD/examples/kestrel-deploy.sh:/examples/kestrel-deploy.sh:ro" -v "$PWD/docs/COURSE-LABS.md:/guide.md:ro" \
+  localhost/papillon-browser-test python3 /t/course.py "http://127.0.0.1:$PORT" /guide.md "http://127.0.0.1:$course_port" "${course_args[@]}"
+python3 tests/course.py --operations "http://127.0.0.1:$PORT" "$E" "$DEMO_NAME"
 echo "All passed. Screenshots are in target/screenshots."

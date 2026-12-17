@@ -98,6 +98,8 @@ Order within a section is roughly by value.
 
 ## Papillon Forge (Designer)
 
+- [ ] Extend [security change history](ARCHITECTURE.md#security-changes) to package imports. Let administrators compare old and new grants in Versions without copying filters or membership lists into audit logs. [Lead lab L4](COURSE-LABS.md#l4-review-access) checks Designer saves and the resulting access.
+
 - [ ] Carry saved rule test cases between environments with application packages. Today the [course labs](COURSE-LABS.md#senior-path) repeat the boundary checks on the target because cases stay in the source database.
 
 - [ ] Review the [product names](TERMS.md) and refresh screenshots after the names are settled. The [course walkthrough](COURSE-LABS.md) checks both sets of labels for Forge, Augury and Artificer. Check the rest of the builder with a live provider in both modes.

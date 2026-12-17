@@ -415,7 +415,9 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 return deny(403, "Only model administrators can restore a different retention setting")
             }
             if level_of(h, &o) < Level::Admin && (old.data["roles"] != o.data["roles"] || old.parent != o.parent) { return deny(403, "That version has different security or folder. Only people with administrator rights on this object can restore it") }
-            let (made, n) = store::save_xml(&mut **h.c.borrow_mut(), &o.path, &x, &u.username, None)?;
+            // Record the change against the same version whose permissions we checked.
+            let (made, n) = store::save_xml(&mut **h.c.borrow_mut(), &o.path, &x, &u.username, Some(o.version))?;
+            audit_security(h, &o, &made, n)?;
             if o.kind == "connectedSystem" {
                 // A stored password must not follow the address to another server
                 let host = |u: &J| u["shared"]["baseUrl"].as_str().unwrap_or("").split('/').take(3).collect::<Vec<_>>().join("/").to_lowercase();
@@ -719,6 +721,23 @@ fn after(h: &PHost, o: &Object) -> Result<()> {
     Ok(())
 }
 
+// Only the categories and version belong in Design changes. Keep principals and
+// filter expressions in the versioned object. Compare the parsed result on save and restore.
+fn audit_security(h: &PHost, before: &Obj, after: &Object, version: i32) -> Result<()> {
+    let changed = |key: &str| before.data[key] != after.data[key];
+    let mut areas = Vec::new();
+    if changed("roles") { areas.push("roles") }
+    if before.kind == "recordType" {
+        if changed("rowSecurity") || changed("recordSecurity") { areas.push("rows") }
+        if changed("fieldSecurity") { areas.push("fields") }
+    }
+    if !areas.is_empty() {
+        let detail = format!("Version {version} ({})", areas.join(", "));
+        store::audit(&mut **h.c.borrow_mut(), &h.user.username, "security-change", &before.uuid, &detail)?;
+    }
+    Ok(())
+}
+
 fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
     let o = need(h, id, Level::Editor)?;
     if o.xml.is_empty() { bail!("Built-in groups are managed in the admin console") }
@@ -787,6 +806,7 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
     // Saving a data store publishes it, as in Appian: each entity's table is made, or given the columns it lacks
     if obj.kind == "dataStore" { publish(h, &obj)?; }
     after(h, &obj)?;
+    audit_security(h, &o, &obj, v)?;
     Ok(v)
 }
 /// A portal is open to anyone on the internet, running as its service account. So only an administrator
