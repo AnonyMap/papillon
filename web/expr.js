@@ -41,7 +41,7 @@ async function aiDraft(current, kind, use) {
   const ask = h('textarea', { rows: 4, 'aria-label': 'What should it do?', placeholder: current.trim() ? 'Describe the change, e.g. also show the request date' : 'Describe it, e.g. a grid of open requests with a status filter' });
   const out = h('pre', { class: 'ai-draft', hidden: true, tabindex: 0, 'aria-label': 'Draft' }), note = h('p', { class: 'muted', role: 'status' });
   // Optional: a picture or PDF of a paper form to build from
-  const file = h('input', { type: 'file', accept: '.pdf,.png,.jpg,.jpeg,.gif,.webp', 'aria-label': 'A picture or PDF of a form to build from (optional)' });
+  const file = h('input', { type: 'file', accept: '.pdf,.png,.jpg,.jpeg,.gif,.webp,.docx', 'aria-label': 'A picture or PDF of a form to build from (optional)' });
   const document64 = async () => {
     const f = file.files?.[0]; if (!f) return null;
     if (f.size > 8 << 20) throw new Error('Choose a file up to 8 MiB');

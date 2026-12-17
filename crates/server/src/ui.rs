@@ -74,7 +74,7 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
             inputs(ctx, &env, "ri", &f);
         }
         "task" => {
-            let t = proc::task(h, src["id"].as_i64().context("No task given")?)?;
+            let t = proc::view_task(h, src["id"].as_i64().context("No task given")?)?;
             let n = t.model.nodes.iter().find(|n| n.id == t.node).context("This task's step is gone")?;
             for (k, v) in &t.pvs { env.set("pv", k, v.clone()) }
             env.set("pp", "initiator", Value::obj("user", &t.initiator));

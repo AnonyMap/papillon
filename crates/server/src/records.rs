@@ -849,11 +849,11 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
             // times: count parents once each, and refuse sums and averages that can't be told apart
             let parent_level = fun.is_some() && !per_item && collection.is_empty();
             if parent_level && matches!(fun.as_deref(), Some("SUM" | "AVG")) { return err("When grouping by a list or a one-to-many relationship, sum and average fields of those items") }
-            let e = if parent_level && fun.as_deref() == Some("COUNT") {
-                let k = t.key()?;
-                count_parents = true;
-                format!("case when ({e}) is not null then t0.{} end", ident(&k.column))
-            } else { e };
+            let e = match (parent_level && fun.as_deref() == Some("COUNT"), t.key()) {
+                (true, Ok(k)) => { count_parents = true; format!("case when ({e}) is not null then t0.{} end", ident(&k.column)) }
+                (true, Err(_)) => return err("When grouping by a list or a one-to-many relationship, count fields of those items: this table has no key to count parents by"),
+                _ => e,
+            };
             let filter = if fun.is_some() { q.filter_at(t, &f("filters"), false, &items, &list)?
                 .map(|condition| format!(" filter (where {condition})")).unwrap_or_default() } else { String::new() };
             let (e, ty) = if !collection.is_empty() {

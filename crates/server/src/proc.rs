@@ -139,10 +139,10 @@ pub fn with_types<'a>(h: &PHost<'a>, versions: &J) -> Result<PHost<'a>> {
 fn lock_tree(h: &PHost, id: i64) -> Result<()> {
     h.c.borrow_mut().query("with recursive ancestors as (
         select id,parent from pp_process where id=$1
-        union all select p.id,p.parent from pp_process p join ancestors a on p.id=a.parent
+        union select p.id,p.parent from pp_process p join ancestors a on p.id=a.parent
     ), tree(id) as (
         select id from ancestors where parent is null
-        union all select p.id from pp_process p join tree t on p.parent=t.id where p.status in ('active','paused')
+        union select p.id from pp_process p join tree t on p.parent=t.id where p.status in ('active','paused')
     ) select p.id from pp_process p join tree t on t.id=p.id order by p.id for update of p", &[&id])?;
     Ok(())
 }
@@ -234,11 +234,17 @@ impl Task {
     }
 }
 /// Opens a task if it is this person's to do.
-pub fn task(h: &PHost, id: i64) -> Result<Task> {
-    let process = h.c.borrow_mut().query_opt("select process from pp_task where id=$1", &[&id])?;
-    if let Some(row) = process { lock_tree(h, row.get(0))? }
-    // Read assignees only after taking the same lock used by handoffs and completion.
-    h.c.borrow_mut().query_opt("select id from pp_task where id=$1 for update", &[&id])?;
+pub fn task(h: &PHost, id: i64) -> Result<Task> { task_with(h, id, true) }
+/// Opens a task to show it, without locks: showing a form and its events mustn't wait on, or hold up, the rest of
+/// the process tree. Completing it takes the locks and checks the task again
+pub fn view_task(h: &PHost, id: i64) -> Result<Task> { task_with(h, id, false) }
+fn task_with(h: &PHost, id: i64, lock: bool) -> Result<Task> {
+    if lock {
+        let process = h.c.borrow_mut().query_opt("select process from pp_task where id=$1", &[&id])?;
+        if let Some(row) = process { lock_tree(h, row.get(0))? }
+        // Read assignees only after taking the same lock used by handoffs and completion.
+        h.c.borrow_mut().query_opt("select id from pp_task where id=$1 for update", &[&id])?;
+    }
     let groups: Vec<String> = h.user.groups.iter().cloned().collect();
     let r = h.c.borrow_mut().query_opt("select t.process,t.token,t.node,t.name,t.inputs,t.status,p.model,p.model_version,p.pvs,p.initiator,
         (select count(*)>1 or coalesce(bool_or(kind='group'),false) from pp_task_assignee where task=t.id),
@@ -287,6 +293,8 @@ pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
     Ok(())
 }
 pub fn complete(h: &PHost, t: &Task, ac: Fields) -> Result<()> {
+    // The tree first, then the task, in the order every other change takes them; then check it's still this person's
+    task(h, t.id)?;
     let version: i32 = h.c.borrow_mut().query_one("select model_version from pp_process where id=$1 for update", &[&t.process])?.get(0);
     if version != t.version { return crate::http::deny(409, "The process was upgraded. Reopen the task") }
     let n = h.c.borrow_mut().execute("update pp_task set status='completed', completed_at=now(), owner=$2 where id=$1 and status in ('assigned','accepted')", &[&t.id, &h.user.username])?;

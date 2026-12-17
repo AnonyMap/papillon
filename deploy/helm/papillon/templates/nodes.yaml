@@ -27,7 +27,7 @@ spec:
     rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
   template:
     metadata:
-      labels: {{ $labels | toJson }}
+      labels: {{ merge (deepCopy $labels) ($.Values.podLabels | default dict) | toJson }}
     spec:
       terminationGracePeriodSeconds: 45
       automountServiceAccountToken: false
