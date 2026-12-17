@@ -715,6 +715,9 @@ def exercise_exported(adm, ben, sql, sql_one):
     else: check("a user picker with a group filter opens",False,x.r)
 
     section("Charts")
+    for source, flag, expected in [("'recordType!GHX Plant'", "", True), ("a!recordData(recordType: 'recordType!GHX Plant')", ", showRefreshButton: false", False), ("{1,2}", ", showRefreshButton: true", False)]:
+        grid = Screen(adm, kind="preview", expression=f'a!gridField(label: "Plot", data: {source}, columns: a!gridColumn(label: "Index", value: fv!index){flag})')
+        eq(f"grid refresh control for {source} {flag}", (find(grid.ui, labelled("Plot")) or {}).get("showRefreshButton"), expected)
     chart=lambda config: Screen(adm,kind="preview",expression=f"""a!localVariables(local!picked: "nothing", {{a!pieChartField(label: "By bed", data: 'recordType!GHX Plant', config: a!pieChartConfig({config})), a!textField(label: "Picked", readOnly: true, value: local!picked)}})""")
     x=chart("""primaryGrouping: a!grouping(field: 'recordType!GHX Plant.relationships.related.fields.title', alias: "bed"), link: a!dynamicLink(value: fv!selection.bed, saveInto: local!picked)""")
     pie=find(x.ui,labelled("By bed")) if x.ui else {}
@@ -3303,6 +3306,15 @@ def main():
     eq("and is null for a missing one", adm("POST", "/suite/api/studio/test", {"expression": f'isnull(getgroupattribute(togroup("{north}"), "Colour"))'})[1].get("value"), True)
     xml = adm.raw("GET", f"{S}objects/{north}/xml")[1].decode()
     check("they are saved in the group's XML", f"<groupTypeUuid>{gt}</groupTypeUuid>" in xml and "<name>Head count</name>" in xml and "<value>12</value>" in xml, xml[:600])
+    child = adm("POST", S+"objects", {"kind":"group","name":"Field Survey"})[1]["uuid"]
+    def include_group(parent, member):
+        path = S+"objects/"+parent
+        return adm("PUT", path, {"version":adm("GET", path)[1]["version"], "config":{"addSubgroup":member}})[0]
+    eq("package an explicit subgroup", include_group(north, child), 200)
+    changed = adm.raw("GET", f"{S}objects/{north}/xml")[1].decode()
+    eq("a subgroup preserves the other group settings", changed.replace(f"<groups><groupUuid>{child}</groupUuid></groups>", "<groups/>"), xml)
+    eq("no subgroup cycles", include_group(child, north), 400)
+    eq("a subgroup can't be added twice", include_group(north, child), 400)
     eq("a group made with a parent is one of the parent's members", sql_one("select count(*) from pp_group_member m join pp_object p on p.uuid=m.grp join pp_object k on k.uuid=m.member where p.name='Night Shift' and k.name='Night Shift Leads' and m.is_group"), "1")
     zoe = next((u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "zoe"), None)
     check("the user exists as an administrator", zoe and zoe["role"] == "admin" and zoe["email"] == "zoe@example.com", zoe)
@@ -3940,6 +3952,10 @@ def main():
         eq("finish with an archived data type", task_form.send("Done")[0], 200)
         run = adm("GET", f"{S}process/{pid}")[1]
         eq("resumed designer step uses the matching entity columns", (run["status"],run["variables"]["result"]), ("completed",result))
+
+    save_car(fields + [dict(name="memo", type="Text")])
+    eq("editing a published type adds its column without losing rows", sql_one("select plate from appdata.flt_car where memo is null and id=1"), "AB 123")
+    save_car(fields)
 
     section("Only reachable types are pinned")
     def pins(pid):

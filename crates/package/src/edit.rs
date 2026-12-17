@@ -1,4 +1,4 @@
-//! Reading and writing the parts of integrations, connected systems and decisions that Designer edits.
+//! Patches to imported definitions from Workbench object editors.
 use crate::object::{param_xml, split_type, typed, Object, Param};
 use crate::xml::{doc, esc, Edits, NodeX};
 use anyhow::{bail, ensure, Context, Result};
@@ -8,6 +8,95 @@ use roxmltree::Node;
 use serde_json::{json, Value as J};
 
 fn s<'a>(j: &'a J, k: &str) -> &'a str { j[k].as_str().unwrap_or("") }
+
+/// Use the creation validators and serializers for new members only. The imported
+/// store owns its source, publishing flags, permissions and history.
+pub fn data_store(o: &Object, name: &str, description: &str, entities: &J) -> Result<String> {
+    let template = crate::new::data_store(&o.uuid, name, description, entities)?;
+    let fresh = doc(&template)?;
+    let d = doc(&o.xml)?;
+    let store = d.root_element().child("dataStore").context("Missing data store")?;
+    let mut e = Edits::new(&o.xml);
+    for (k, value) in [("name", name), ("description", description)] {
+        if let Some(n) = store.child(k) { e.text(n, value) }
+        else if !value.is_empty() { e.insert(store.child("name").context("Missing store name")?.range().end, format!("<{k}>{}</{k}>", esc(value))) }
+    }
+    if entities != &o.data["entities"] {
+        let list = store.child("entities").context("Missing entity list")?;
+        let old = list.kids("entity");
+        let mut items = vec![];
+        let mut seen = std::collections::HashSet::new();
+        for n in fresh.root_element().path(&["dataStore", "entities"]).context("Missing entity list")?.kids("entity") {
+            let id = n.txt("uuid");
+            ensure!(seen.insert(id.clone()), "Two entities have the same identifier");
+            if let Some(x) = old.iter().find(|x| x.txt("uuid") == id) {
+                let mut patch = Edits::new(&o.xml);
+                for k in ["name", "type"] { patch.text(x.child(k).context("Incomplete entity")?, &n.txt(k)) }
+                items.push(patch.slice(x.range().start, x.range().end));
+            } else { items.push(template[n.range()].to_string()) }
+        }
+        e.members(list, &old, items, "\n            ");
+    }
+    Ok(e.done())
+}
+
+/// Keep original XSD declarations for untouched fields, including annotations
+/// and column constraints which aren't represented in the field editor.
+pub fn datatype(o: &Object, description: &str, fields: &J) -> Result<String> {
+    let template = crate::new::datatype(s(&o.data, "namespace"), &o.name, description, fields, o.data["table"].as_str())?;
+    let fresh = doc(&template)?;
+    let schema = fresh.root_element();
+    let d = doc(&o.xml)?;
+    let root = d.root_element();
+    let ct = root.child("complexType").context("Missing complex type")?;
+    let mut e = Edits::new(&o.xml);
+    if description != o.description {
+        let note = format!(r#"<documentation xmlns="http://www.w3.org/2001/XMLSchema">{}</documentation>"#, esc(description));
+        if let Some(a) = ct.child("annotation") {
+            if let Some(n) = a.child("documentation") { e.text(n, description) }
+            else if let Some(x) = a.first_child() { e.insert(x.range().start, note) }
+            else { e.content(a, note) }
+        } else if let Some(x) = ct.first_child() {
+            e.insert(x.range().start, format!(r#"<annotation xmlns="http://www.w3.org/2001/XMLSchema">{note}</annotation>"#));
+        }
+    }
+    if fields == &o.data["fields"] { return Ok(e.done()) }
+    let seq = ct.child("sequence").context("Missing field sequence")?;
+    let old = seq.kids("element");
+    let mut items = vec![];
+    for (i, n) in schema.path(&["complexType", "sequence"]).context("Missing field sequence")?.kids("element").into_iter().enumerate() {
+        if let Some(j) = o.data["fields"].as_array().and_then(|a| a.iter().position(|f| {
+            let b = &fields[i];
+            ["name", "column"].iter().all(|k| s(f, k) == s(b, k))
+                && ["key", "list"].iter().all(|k| (f[k] == true) == (b[k] == true))
+                && crate::new::norm(s(f, "type")) == crate::new::norm(s(b, "type"))
+        })) {
+            items.push(o.xml[old[j].range()].to_string());
+            continue
+        }
+        // A generated prefix can already mean something else on the imported schema.
+        let ty = n.attr("type").context("Missing type")?;
+        let (prefix, _) = ty.split_once(':').context("Missing namespace")?;
+        let mut bindings = String::new();
+        for p in ["xsd", prefix] {
+            let uri = n.lookup_namespace_uri(Some(p)).context("Unknown namespace")?;
+            if seq.lookup_namespace_uri(Some(p)) != Some(uri) {
+                bindings.push_str(&format!(r#" xmlns:{p}="{}""#, crate::xml::esc_attr(uri)));
+            }
+            if prefix == "xsd" { break }
+        }
+        items.push(template[n.range()].replacen("<xsd:element", &format!("<xsd:element{bindings}"), 1));
+    }
+    for (tag, key) in [("import", "namespace"), ("include", "schemaLocation")] {
+        for n in schema.kids(tag) {
+            if !root.kids(tag).iter().any(|x| x.attr(key) == n.attr(key)) {
+                e.insert(ct.range().start, format!("{}\n  ", template[n.range()].replacen("/>", r#" xmlns:xsd="http://www.w3.org/2001/XMLSchema"/>"#, 1)));
+            }
+        }
+    }
+    e.members(seq, &old, items, "\n      ");
+    Ok(e.done())
+}
 
 // ---- Integrations and connected systems ----
 
@@ -22,8 +111,14 @@ fn value_xml(tag: &str, v: &J) -> String {
     };
     if x.is_empty() { format!("<{tag} xsi:type=\"{t}\"/>") } else { format!("<{tag} xsi:type=\"{t}\">{x}</{tag}>") }
 }
+fn named_pairs(v: &J) -> impl Iterator<Item = &J> {
+    v.as_array().into_iter().flatten().filter(|p| !s(p, "name").trim().is_empty())
+}
+fn pair_xml(p: &J) -> String {
+    format!("\n                    <item>\n                        <a:name>{}</a:name>\n                        {}\n                    </item>", esc(s(p, "name").trim()), value_xml("a:value", &p["value"]))
+}
 fn pairs_xml(tag: &str, v: &J) -> String {
-    let items: String = v.as_array().into_iter().flatten().filter(|p| !s(p, "name").trim().is_empty()).map(|p| format!("\n                    <item>\n                        <a:name>{}</a:name>\n                        {}\n                    </item>", esc(s(p, "name").trim()), value_xml("a:value", &p["value"]))).collect();
+    let items: String = named_pairs(v).map(pair_xml).collect();
     if items.is_empty() { format!("<{tag} xsi:type=\"a:NameValue?list\"/>") } else { format!("<{tag} xsi:type=\"a:NameValue?list\">{items}\n                </{tag}>") }
 }
 fn blank(v: &J) -> bool { matches!(v, J::Null) || v == "" || v.as_array().is_some_and(|a| a.is_empty()) }
@@ -37,6 +132,18 @@ fn put(e: &mut Edits, d: Node, tag: &str, v: &J, pairs: bool) -> Result<()> {
     };
     let old = typed(n);
     if old == *v || blank(&old) && blank(v) { return Ok(()) }
+    // Appending a header must not reserialize previous values or strip attributes.
+    if let Some(existing) = old.as_array().filter(|_| pairs) {
+        let mut next = named_pairs(v);
+        if existing.iter().all(|item| Some(item) == next.next()) {
+            let mut more: String = next.map(pair_xml).collect();
+            if !more.is_empty() {
+                if let Some(last) = n.last_child() { e.insert(last.range().end, more) }
+                else { more.push_str("\n                "); e.content(n, more) }
+            }
+            return Ok(())
+        }
+    }
     // Multipart bodies and other structures aren't edited here, so they are never flattened
     if !pairs && (old.is_array() || old.is_object() && old.get("$expr").is_none()) { bail!("The {tag} of this integration has a structure the integration editor can't edit yet") }
     e.replace(n, if pairs { pairs_xml(tag, v) } else { value_xml(tag, v) });
@@ -125,11 +232,22 @@ pub fn group_type(xml: &str, c: &J) -> Result<String> {
     Ok(e.done())
 }
 
-/// Sets a group's type and the values of that type's attributes: `{groupType, attributes: {name: value}}`.
+/// Updates the group type, attributes or explicit package membership.
 pub fn group(xml: &str, c: &J, defined: &[J]) -> Result<String> {
     let d = doc(xml)?;
     let n = d.root_element().child("group").context("This isn't a group")?;
     let mut e = Edits::new(xml);
+    if let Some(id) = c["addSubgroup"].as_str() {
+        let members = d.root_element().child("members").context("Missing group members")?;
+        let tag = format!("<groupUuid>{}</groupUuid>", esc(id));
+        if let Some(groups) = members.child("groups") {
+            let old = groups.kids("groupUuid");
+            ensure!(!old.iter().any(|u| u.all_text() == id), "This subgroup is already included");
+            if let Some(last) = groups.last_child() { e.insert(last.range().end, tag) }
+            else { e.content(groups, tag) }
+        } else if let Some(last) = members.last_child() { e.insert(last.range().end, format!("<groups>{tag}</groups>")) }
+        else { e.content(members, format!("<groups>{tag}</groups>")) }
+    }
     if let Some(t) = c["groupType"].as_str() {
         let t = if t.is_empty() { "SYSTEM_GROUP_TYPE_CUSTOM" } else { t };
         match n.child("groupTypeUuid") { Some(x) => e.replace(x, format!("<groupTypeUuid>{}</groupTypeUuid>", esc(t))), None => e.insert(close_of(xml, n), format!("    <groupTypeUuid>{}</groupTypeUuid>\n    ", esc(t))) }
@@ -193,6 +311,44 @@ pub fn decision(src: &str) -> Option<J> {
     }))
 }
 const DT: &str = "http://www.appian.com/ae/types/2009";
+/// Replace existing cells by source span. Row and cell identifiers need not
+/// be sequential. Verify the result against the requested table before using it.
+fn patch_cells(src: &str, table: &J) -> Option<String> {
+    let ast = papillon_expr::parse(src).ok()?;
+    let mut edits = Edits::new(src);
+    let mut definition = None;
+    walk(&ast, &mut |e| {
+        if definition.is_none() && call(e, "dd_dd").is_some() { definition = Some(e.clone()) }
+        if let Some(key) = call(e, "decisiondesigner_cache").and_then(|a| arg(a, "versionKey")) {
+            edits.replace_range(key.span.0, key.span.1, format!("\"{}\"", crate::new::id()));
+        }
+    });
+    let dd = call(definition.as_ref()?, "dd_dd")?;
+    let mut patch = |expr: Option<&Expr>, value: &J| {
+        if let Some(x) = expr {
+            let v = s(value, "expression").trim();
+            if !v.is_empty() { edits.replace_range(x.span.0, x.span.1, v.to_string()) }
+        }
+    };
+    for (i, row) in items(arg(dd, "rules")).into_iter().enumerate() {
+        let rule = call(row, "dd_dr")?;
+        let data = &table["rules"][i];
+        for (j, cell) in items(arg(rule, "inputs")).into_iter().enumerate() {
+            let op = call(arg(call(cell, "dd_dri")?, "operator")?, "dd_dop")?;
+            patch(arg(op, "value1"), &data["inputs"][j]["a"]);
+            patch(arg(op, "value2"), &data["inputs"][j]["b"]);
+        }
+        for (j, cell) in items(arg(rule, "outputs")).into_iter().enumerate() {
+            patch(arg(call(cell, "dd_dro")?, "value"), &data["outputs"][j]);
+        }
+    }
+    for (j, cell) in items(arg(dd, "defaultOutputs")).into_iter().enumerate() {
+        patch(arg(call(cell, "dd_dro")?, "value"), &table["defaults"][j]);
+    }
+    let result = edits.done();
+    (decision(&result)? == *table).then_some(result)
+}
+
 /// Writes a decision table back, with its inputs and outputs. The table gets a new version key, as the key names a cached copy.
 pub fn set_decision(o: &Object, t: &J) -> Result<String> {
     let q = |x: &str| format!("\"{}\"", x.replace('"', "\"\""));
@@ -247,6 +403,15 @@ pub fn set_decision(o: &Object, t: &J) -> Result<String> {
     let n = d.root_element().child("decision").context("This isn't a decision")?;
     let mut e = Edits::new(&o.xml);
     let x = n.child("definition").context("This decision has no table")?;
+    let original = x.all_text();
+    if let Some(old) = decision(&original) {
+        if old == *t { return Ok(o.xml.clone()) }
+        if old["inputs"] == t["inputs"] && old["outputs"] == t["outputs"] && !n.kids("namedTypedValue").is_empty() {
+            e.text(x, &patch_cells(&original, t).unwrap_or(def));
+            if let Some(h) = n.child("hitPolicy") { e.text(h, policy) }
+            return Ok(e.done())
+        }
+    }
     e.text(x, &def);
     let old = n.kids("namedTypedValue");
     let ps: Vec<String> = ins.iter().map(|i| { let p = Param { name: s(i, "name").into(), ty: s(i, "type").into(), description: String::new() }; old.iter().find(|x| x.txt("name") == p.name && x.child("type").is_some_and(|t| (t.txt("namespace"), t.txt("name")) == split_type(&p.ty))).map_or_else(|| param_xml(&p), |x| o.xml[x.range()].to_string()) }).collect();
@@ -261,6 +426,40 @@ mod tests {
     use super::*;
     use crate::{new, parse_object};
     fn make(kind: &str) -> Object { let (_, p, x) = new::object(&new::Spec { kind, name: "X_y", description: "", parent: "p", expression: "", ty: "", values: &[], params: &[], url: "", method: "GET" }).unwrap(); parse_object(&p, &x).unwrap() }
+
+    #[test] fn additive_schema_edits_leave_existing_mappings_in_place() {
+        let fields = json!([{"name":"id", "type":"Integer", "key":true}]);
+        let xml = new::datatype("urn:local", "Parcel", "", &fields, Some("parcel")).unwrap()
+            .replace("@Id @GeneratedValue", "@Id @Column(unique=true)");
+        let o = parse_object("datatype/parcel.xsd", &xml).unwrap();
+        let mut more = fields;
+        more.as_array_mut().unwrap().push(json!({"name":"memo","type":"Text"}));
+        let x = datatype(&o, "", &more).unwrap();
+        let start = x.find("\n      <xsd:element nillable=\"true\" name=\"memo\"").unwrap();
+        assert_eq!(format!("{}{}", &x[..start], &x[x.find("\n    </xsd:sequence>").unwrap()..]), xml);
+        let mut entities = json!([{"uuid":"a","name":"parcels","type":"{urn:local}Parcel"}]);
+        let store = new::data_store("id", "Warehouse", "", &entities).unwrap()
+            .replace("jdbc/Papillon", "jdbc/Other").replace("<entities>", "<entities><!--notes-->");
+        let o = parse_object("dataStore/id.xml", &store).unwrap();
+        entities.as_array_mut().unwrap().push(json!({"uuid":"b","name":"returns","type":"{urn:local}Parcel"}));
+        let changed = data_store(&o, "Warehouse", "", &entities).unwrap();
+        assert_eq!(changed.replace("\n            <entity>\n                <uuid>b</uuid>\n                <name>returns</name>\n                <type>{urn:local}Parcel</type>\n            </entity>", ""), store);
+        assert_eq!(parse_object(&o.path, &changed).unwrap().data["entities"], entities);
+    }
+
+    #[test] fn changing_a_cell_keeps_identifiers_and_output_metadata() {
+        let o = make("decision");
+        let mut t = decision(s(&o.data, "definition")).unwrap();
+        t["rules"] = json!([{"inputs":[{"input":1,"operator":"ANY"}],"outputs":[{"output":1,"expression":"17"}]}]);
+        let x = set_decision(&o, &t).unwrap().replace("dd_dr\"('id': 1", "dd_dr\"('id': 78")
+            .replace("</outputMetadata>", "<extra>keep</extra></outputMetadata>");
+        let old = parse_object(&o.path, &x).unwrap();
+        let mut t = decision(s(&old.data, "definition")).unwrap();
+        t["rules"][0]["outputs"][0]["expression"] = json!("29");
+        let y = set_decision(&old, &t).unwrap();
+        assert!(y.contains("dd_dr\"('id': 78") && y.contains("<extra>keep</extra>"));
+        assert_eq!(decision(s(&parse_object(&o.path, &y).unwrap().data, "definition")), Some(t));
+    }
 
     #[test] fn decision_table_survives_a_round_trip() {
         let o = make("decision");
@@ -277,6 +476,15 @@ mod tests {
         t["rules"][0]["inputs"][0]["a"]["expression"] = json!("");
         assert!(set_decision(&o, &t).unwrap_err().to_string().contains("Row 1"));
     }
+    #[test] fn first_header_keeps_list_metadata_and_comments() {
+        let xml = r#"<settings><headers type="NameValue?list" custom="keep"><!--note--></headers></settings>"#;
+        let doc = doc(xml).unwrap();
+        let mut e = Edits::new(xml);
+        let v = json!([{"name":"X-Light","value":"amber"}]);
+        put(&mut e, doc.root_element(), "headers", &v, true).unwrap();
+        let changed = e.done();
+        assert_eq!(changed.replace(&pair_xml(&v[0]), ""), xml);
+    }
     #[test] fn integration_settings() {
         let o = make("integration");
         let c = json!({ "url": { "$expr": "\"https://a.example/\" & ri!id" }, "method": "POST", "timeout": 20, "headers": [{ "name": "X-A", "value": "1 < 2" }, { "name": "", "value": "dropped" }], "body": { "$expr": "a!toJson(ri!x)" }, "write": true, "connectedSystem": "cs1" });
@@ -285,6 +493,10 @@ mod tests {
         assert_eq!((&p.data["shared"]["url"], &p.data["config"]["headers"], &p.data["config"]["body"]), (&c["url"], &json!([{ "name": "X-A", "value": "1 < 2" }]), &c["body"]));
         assert_eq!((p.data["write"].as_bool(), p.data["connectedSystem"].as_str(), p.data["config"]["timeout"].as_i64()), (Some(true), Some("cs1"), Some(20)));
         assert_eq!(integration(&x, &c).unwrap().len(), x.len(), "saving again changes nothing");
+        let marked = x.replace("<item>", "<item keep=\"yes\">");
+        let headers = json!({"headers":[{"name":"X-A","value":"1 < 2"},{"name":"X-B","value":"two"}]});
+        let added = integration(&marked, &headers).unwrap();
+        assert_eq!(added.replace(&pair_xml(&headers["headers"][1]), ""), marked);
         assert!(integration(&x, &json!({ "method": "STEAL" })).is_err());
     }
     #[test] fn connected_system_never_holds_a_secret() {

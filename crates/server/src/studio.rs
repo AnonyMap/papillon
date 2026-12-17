@@ -820,6 +820,22 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
     }
     // Saving a data store publishes it, as in Appian: each entity's table is made, or given the columns it lacks
     if obj.kind == "dataStore" { publish(h, &obj)?; }
+    // Entity queries immediately see new fields. Add their columns in the
+    // same transaction, using the same table resolution as the query.
+    if obj.kind == "datatype" && obj.data["fields"] != o.data["fields"] {
+        let mut c = h.c.borrow_mut();
+        let reg = store::Store::default().fresh(&mut c)?;
+        for ds in reg.of("dataStore") {
+            for ent in ds.data["entities"].as_array().into_iter().flatten().filter(|e| e["type"] == obj.uuid) {
+                let id = ent["uuid"].as_str().context("Missing entity ID")?;
+                let table = crate::records::Table::entity(&reg, &format!("{id}@{}", ds.uuid))?;
+                table.ensure(&mut **c).context("Couldn't update the entity table")?;
+            }
+        }
+    }
+    if obj.kind == "group" && obj.data["groups"] != o.data["groups"] {
+        store::audit(&mut **h.c.borrow_mut(), &h.user.username, "group-change", id, &j["config"]["addSubgroup"].to_string())?;
+    }
     after(h, &obj)?;
     audit_security(h, &o, &obj, v)?;
     Ok(v)
@@ -902,19 +918,16 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
         let ents = if j["lists"]["entities"].is_array() { &j["lists"]["entities"] } else { &o.data["entities"] };
         // Rebuilding an unchanged import discards vendor-specific mappings.
         if ents == &o.data["entities"] && c.name.as_ref().is_none_or(|n| n == &o.name) && c.description.as_ref().is_none_or(|d| d == &o.description) { return Ok(obj) }
-        let x = new::data_store(&o.uuid, c.name.as_deref().unwrap_or(&o.name), c.description.as_deref().unwrap_or(&o.description), ents)?;
-        // Kept as it was: who may use it
-        let x = object::set_roles(&x, &o.data["roles"])?;
+        let x = edit::data_store(&obj, c.name.as_deref().unwrap_or(&o.name), c.description.as_deref().unwrap_or(&o.description), ents)?;
         return papillon_package::parse_object(&obj.path, &x);
     }
     if o.kind == "datatype" {
-        // A data type is rewritten from its fields. Its name is its identity, so it stays
+        // Its name is its identity, so it stays
         let c: object::Change = if j["change"].is_object() { serde_json::from_value(j["change"].clone()).context("Couldn't read the changes")? } else { Default::default() };
         if c.name.as_ref().is_some_and(|n| *n != o.name) { bail!("A data type's name can't change. Duplicate it under the new name instead") }
-        let ns = o.data["namespace"].as_str().unwrap_or("");
         let fields = if j["lists"]["fields"].is_array() { &j["lists"]["fields"] } else { &o.data["fields"] };
         if fields == &o.data["fields"] && c.description.as_ref().is_none_or(|d| d == &o.description) { return Ok(obj) }
-        let x = new::datatype(ns, &o.name, c.description.as_deref().unwrap_or(&o.description), fields, o.data["table"].as_str())?;
+        let x = edit::datatype(&obj, c.description.as_deref().unwrap_or(&o.description), fields)?;
         return papillon_package::parse_object(&obj.path, &x);
     }
     let reparse = |x: String, obj: &mut Object| -> Result<()> { *obj = papillon_package::parse_object(&obj.path, &x)?; Ok(()) };
@@ -1024,9 +1037,15 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
             "connectedSystem" => edit::connected_system(&obj.xml, &c)?,
             "groupType" => { if !h.user.admin() { return Err(Http(403, "Only administrators can change group types".into()).into()) } edit::group_type(&obj.xml, &c)? }
             "group" => {
-                if !h.user.admin() { return Err(Http(403, "Only administrators can change a group's type and attributes".into()).into()) }
+                if !h.user.admin() { return Err(Http(403, "Only administrators can change group settings".into()).into()) }
+                if let Some(id) = c["addSubgroup"].as_str() {
+                    if h.reg.get(id).is_none_or(|x| x.kind != "group" || x.xml.is_empty()) { bail!("Choose an existing application group") }
+                    if h.c.borrow_mut().query_opt("with recursive ancestors(id) as (
+                        select $1::text union select m.grp from pp_group_member m join ancestors a on a.id=m.member where m.is_group
+                    ) select 1 from ancestors where id=$2", &[&o.uuid, &id])?.is_some() { bail!("A group cannot contain itself or a parent group") }
+                }
                 let t = c["groupType"].as_str().map_or(o.data["groupType"].as_str().unwrap_or("").to_string(), str::to_string);
-                let defined = if t.is_empty() { vec![] } else { match h.reg.get(&t) { Some(x) if x.kind == "groupType" => x.data["attributes"].as_array().cloned().unwrap_or_default(), _ => bail!("Choose a group type") } };
+                let defined = if t.is_empty() || (c.get("attributes").is_none() && c.get("groupType").is_none()) { vec![] } else { match h.reg.get(&t) { Some(x) if x.kind == "groupType" => x.data["attributes"].as_array().cloned().unwrap_or_default(), _ => bail!("Choose a group type") } };
                 edit::group(&obj.xml, &c, &defined)?
             }
             _ => bail!("This object has no such settings"),

@@ -62,7 +62,7 @@ async function decisionEditor(st, body) {
     const v = x[k] ?? '', lit = /^"((?:[^"]|"")*)"$/.exec(v), bool = short(type) === 'Boolean' && /^(true|false)?(\(\))?$/i.test(v);
     if (bool) return select([['', 'Choose'], ['true', 'True'], ['false', 'False']], v.replace('()', '').toLowerCase(), { 'aria-label': label, disabled: ro, onchange: e => { x[k] = e.target.value; touch(); } });
     const isText = short(type) === 'Text' && (lit || !v);
-    return h('div', { class: 'cell-in' }, input(isText ? (lit?.[1].replace(/""/g, '"') ?? '') : v, { 'aria-label': label, class: isText ? '' : 'code', readonly: ro, placeholder: isText ? 'Text, or = and an expression' : { Integer: '0', Decimal: '0.5', Date: 'today()', User: 'loggedInUser()' }[short(type)] || 'Expression', onchange: e => { const n = e.target.value.trim(); x[k] = !n ? '' : short(type) === 'Text' && !n.startsWith('=') && isText ? `"${n.replace(/"/g, '""')}"` : n.replace(/^=/, '').trim(); touch(true); } }), !isText && !/^-?[\d.]*$/.test(v) && h('span', { class: 'fx-mark', title: 'An expression' }, 'fx'));
+    return h('div', { class: 'cell-in' }, input(isText ? (lit?.[1].replace(/""/g, '"') ?? '') : v, { 'aria-label': label, class: isText ? '' : 'code', readonly: ro, placeholder: isText ? 'Text, or = and an expression' : { Integer: '0', Decimal: '0.5', Date: 'today()', User: 'loggedInUser()' }[short(type)] || 'Expression', oninput: e => { const n = e.target.value.trim(); x[k] = !n ? '' : short(type) === 'Text' && !n.startsWith('=') && isText ? `"${n.replace(/"/g, '""')}"` : n.replace(/^=/, '').trim(); touch(false); } }), !isText && !/^-?[\d.]*$/.test(v) && h('span', { class: 'fx-mark', title: 'An expression' }, 'fx'));
   };
   const inCell = (r, i, n) => { let c = r.inputs.find(x => x.input === i.id); if (!c) r.inputs.push(c = { input: i.id, operator: 'ANY', a: { expression: '' }, b: { expression: '' } }); c.a ??= { expression: '' }; c.b ??= { expression: '' }; const lab = `Row ${n + 1}, ${i.name}`; return h('div', { class: 'cond' }, select(OPS, c.operator || 'ANY', { 'aria-label': lab + ', comparison', disabled: ro, onchange: e => { c.operator = e.target.value; if (NONE.includes(c.operator)) c.a.expression = c.b.expression = ''; touch(true); } }), !NONE.includes(c.operator) && cell(c.a, 'expression', c.operator === 'IN' ? '' : i.type, lab), TWO.includes(c.operator) && [h('span', {}, 'to'), cell(c.b, 'expression', i.type, lab + ', end')]); };
   const outCell = (l, x, lab) => { let c = l.find(y => y.output === x.id); if (!c) l.push(c = { output: x.id, expression: '' }); return cell(c, 'expression', x.type, lab); };
@@ -930,9 +930,9 @@ function groupType(st, body) {
 }
 // A group's type and its attribute values. Members are in the admin console.
 async function groupPage(st, body) {
-  const { o } = st, ro = !st.can || session.user?.role !== 'admin', types = (await objects()).filter(x => x.kind === 'groupType').sort((a, b) => a.name.localeCompare(b.name));
+  const { o } = st, ro = !st.can || session.user?.role !== 'admin', all = await objects(), types = all.filter(x => x.kind === 'groupType').sort((a, b) => a.name.localeCompare(b.name));
   const conf = { groupType: o.data.groupType || '', attributes: { ...(o.data.attributes || {}) } }, box = h('div', {});
-  const set = () => { st.extra.config = conf; st.touch(); };
+  const set = () => { st.extra.config = { ...st.extra.config, ...conf }; st.touch(); };
   const draw = async () => {
     if (!conf.groupType) return fill(box, h('p', { class: 'muted' }, 'Choose a group type to give this group attributes.'));
     const t = await api('GET', 'studio/objects/' + enc(conf.groupType)).catch(() => null), defs = t?.data?.attributes || [];
@@ -944,7 +944,19 @@ async function groupPage(st, body) {
     }) : h('p', { class: 'muted' }, 'This group type has no attributes yet.'));
   };
   const pick = select([['', 'None'], ...types.map(t => [t.uuid, t.name])], conf.groupType, { disabled: ro, onchange: e => { conf.groupType = e.target.value; conf.attributes = {}; set(); draw(); } });
-  fill(body, pad(h('p', {}, 'Members are managed in the ', h('a', { href: '/suite/admin/groups' }, 'admin console'), ', under Groups.'), field('Group type', pick), box));
+  const groups = all.filter(g => g.kind === 'group' && !g.uuid.startsWith('SYSTEM_') && g.uuid !== o.uuid);
+  const packaged = groups.filter(g => o.data.groups?.includes(g.uuid));
+  const available = groups.filter(g => !packaged.includes(g));
+  const subgroup = !ro && select([['', 'No addition'], ...available.map(g => [g.uuid, g.name])], '', { onchange: e => {
+    const config = st.extra.config ??= {};
+    if (e.target.value) config.addSubgroup = e.target.value;
+    else delete config.addSubgroup;
+    st.reload = true; st.touch();
+  } });
+  fill(body, pad(h('p', {}, 'Manage local membership in the ', h('a', { href: '/suite/admin/groups' }, 'admin console'), '.'),
+    !ro && packaged.length > 0 && sec('Packaged subgroups', null, h('ul', {}, packaged.map(g => h('li', {}, g.name)))),
+    subgroup && field('Add subgroup to package', subgroup, 'Saving grants membership here and on import. Include both groups in the destination. Removing local members does not revoke access elsewhere.'),
+    field('Group type', pick), box));
   draw();
 }
 

@@ -54,6 +54,7 @@ const on = c => {
   return .2126 * r + .7152 * g + .0722 * b > .21 ? '#1c1a27' : '#fff';
 };
 const SAFE = u => { try { const x = new URL(u, location.href); return ['http:', 'https:', 'mailto:', 'tel:'].includes(x.protocol) ? x.href : null; } catch { return null; } };
+const RAINFOREST = ['#073d65', '#14618a', '#138297', '#149e94', '#61bc88'];
 const SERIES = ['#c2540a', '#3d5a99', '#1b7f5c', '#8a4f9e', '#9a6a00', '#5d6475'];
 
 /**
@@ -302,13 +303,20 @@ function grid(v, cx) {
   const sort = list(v.sort)[0], op = g => cx.send(id, { grid: g });
   const widths = { ICON: '3rem', NARROW: '7rem', NARROW_PLUS: '10rem', MEDIUM: '14rem', WIDE: '22rem', '1X': '8rem', '2X': '16rem', '3X': '24rem' };
   const al = c => ({ width: widths[c.width], textAlign: { END: 'right', CENTER: 'center', RIGHT: 'right' }[c.align] });
-  const picked = list(v.selectionValue), can = v.selectable && !v.disabled;
-  const pick = (k, yes) => { const next = v.selectionStyle === 'ROW_HIGHLIGHT' || v.maxSelections === 1 ? (yes ? [k] : []) : yes ? [...picked, k] : picked.filter(p => !same(p, k)); cx.send(id, { value: next }); };
+  // Several clicks can precede the first reply. Include pending choices, even
+  // across an intermediate redraw, without dropping picks on other pages.
+  const selection = () => cx.picks?.get(id) ?? list(v.selectionValue);
+  const picked = selection(), can = v.selectable && !v.disabled;
+  const pick = (k, yes) => {
+    const next = v.selectionStyle === 'ROW_HIGHLIGHT' || v.maxSelections === 1 ? (yes ? [k] : []) : yes ? [...selection(), k] : selection().filter(p => !same(p, k));
+    cx.send(id, { value: next }, true);
+  };
   const body = cells.map((r, n) => { const k = r.k ?? v.ids?.[n] ?? n + from; return h('tr', {}, can && h('td', {}, h('input', { type: 'checkbox', 'aria-label': 'Select row', checked: picked.some(p => same(p, k)), onchange: e => pick(k, e.target.checked) })), cols.map((c, i) => { const x = r.v?.[i], cell = x?.['#t'] === 'cell', bg = cell && color(x.backgroundColor); return h('td', { style: { ...al(c), background: bg || null, color: bg ? on(bg) : null } }, render(cell ? x.value : x, cx)); })); });
   // Enter can fire both change and submit before the grid redraws.
   let lastSearch = v.search || '';
   const searchFor = term => { if (term !== lastSearch) { lastSearch = term; op({ search: term }); } };
   const search = v.showSearchBox && h('form', { class: 'search', role: 'search', onsubmit: e => { e.preventDefault(); searchFor(e.target.elements[0].value); } }, h('input', { type: 'search', 'aria-label': 'Search', placeholder: 'Search', value: v.search || '', data: { f: id + '/search' }, onchange: e => searchFor(e.target.value) }));
+  const refresh = v.showRefreshButton && h('button', { type: 'button', class: 'icon-btn', title: 'Refresh', 'aria-label': 'Refresh', onclick: () => cx.send('', { refresh: true }) }, icon('refresh'));
   // User filters: a dropdown each, or a checklist where several choices are allowed
   const fl = list(v.filterChoices), now = Object.fromEntries(fl.map(f => [f.id, list(f.selected)])), choose = (fid, ids) => op({ filters: { ...now, [fid]: ids } }), set = f => list(f.selected).some(x => x);
   const filters = fl.length > 0 && h('div', { class: 'user-filters', role: 'group', 'aria-label': 'Filters' }, fl.map(f => {
@@ -318,7 +326,7 @@ function grid(v, cx) {
     if (!f.multiple) return select([['', `${name}: All`], ...opts.map(o => [o.id, text(o.label)])], sel[0] || '', { 'aria-label': name, class: sel.length ? 'on' : '', onchange: e => choose(f.id, e.target.value ? [e.target.value] : []) });
     return h('details', { class: 'uf' + (sel.length ? ' on' : '') }, h('summary', {}, sel.length ? `${name} (${sel.length})` : name), h('div', { class: 'uf-pop' }, opts.length ? opts.map(o => h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: sel.includes(o.id), onchange: e => choose(f.id, e.target.checked ? [...sel, o.id] : sel.filter(x => x !== o.id)) }), text(o.label))) : h('p', { class: 'muted' }, 'No choices'), sel.length > 0 && h('button', { type: 'button', class: 'linkish', onclick: () => choose(f.id, []) }, 'Clear')));
   }), fl.some(set) && h('button', { type: 'button', class: 'linkish', onclick: () => op({ filters: Object.fromEntries(fl.map(f => [f.id, []])) }) }, 'Clear filters'));
-  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label)), v.recordActions && actions({ actions: v.recordActions }, cx), search), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
+  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label)), v.recordActions && actions({ actions: v.recordActions }, cx), search, refresh), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
     h('div', { class: 'scroll' + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, text(c.label), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : text(c.label)); }))),
       h('tbody', {}, body.length ? body : h('tr', {}, h('td', { colspan: cols.length + (can ? 1 : 0), class: 'empty' }, text(v.emptyGridMessage) || 'No items'))))),
     total > size && h('div', { class: 'pager' }, `${from}–${Math.min(from + size - 1, total)} of ${total}`, h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Previous page', disabled: from <= 1, onclick: () => op({ start: Math.max(1, from - size) }) }, icon('arrow-left')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Next page', disabled: from + size > total, onclick: () => op({ start: from + size }) }, icon('arrow-right'))));
@@ -413,15 +421,36 @@ function chart(v, cx) {
   const each = (s, i, mark) => point(list(s.links)[i], `${s.label}, ${cats[i] ?? i + 1}: ${s.data[i].toLocaleString()}`, mark);
   if (!series.some(s => list(s.data).length)) return wrap(v, cx, h('p', { class: 'muted' }, 'No data to display'));
   const custom = list(v.colorScheme?.colors).map(color).filter(Boolean);
-  const palette = custom.length ? custom : SERIES;
+  const rainforest = kind === 'pie' && (!v.colorScheme || text(v.colorScheme).toUpperCase() === 'RAINFOREST');
+  const palette = custom.length ? custom : rainforest ? RAINFOREST : SERIES;
   const cats = list(v.categories).map(text), hue = (c, i) => c || palette[i % palette.length];
   const W = 560, H = 240, L = 46, B = 34;
   let g = [], key = series.map((s, i) => [text(s.label), hue(s.color && color(s.color) || s.color, i)]);
   if (kind === 'pie') {
-    const vals = series.map(s => num(list(s.data)[0])), sum = vals.reduce((a, b) => a + b, 0) || 1; let a = -Math.PI / 2;
-    key = series.map((s, i) => [`${text(s.label)}: ${vals[i].toLocaleString()}`, hue(color(s.color), i)]);
-    const slice = (i, mark) => point(list(series[i].links)[0], key[i][0], mark);
-    g = vals.map((x, i) => { if (x / sum > .9999) return slice(i, h('circle', { cx: 120, cy: 120, r: 100, fill: hue(color(series[i].color), i) })); const b = a + x / sum * 2 * Math.PI, p = t => `${120 + 100 * Math.cos(t)} ${120 + 100 * Math.sin(t)}`, d = `M120 120L${p(a)}A100 100 0 ${b - a > Math.PI ? 1 : 0} 1 ${p(b)}Z`; a = b; return slice(i, h('path', { d, fill: hue(color(series[i].color), i), stroke: 'var(--card)', 'stroke-width': 2 })); });
+    const vals = series.map(s => Math.max(0, num(list(s.data)[0]))), sum = vals.reduce((a, b) => a + b, 0);
+    const donut = text(v.style).toUpperCase() === 'DONUT';
+    const display = x => v.showAsPercentage ? (sum ? 100 * x / sum : 0).toLocaleString(undefined, { maximumFractionDigits: 2 }) + '%' : x.toLocaleString();
+    key = series.map((s, i) => [`${text(s.label)}: ${display(vals[i])}`, hue(color(s.color), i)]);
+    let a = -Math.PI / 2;
+    g = vals.map((x, i) => {
+      if (!x) return null;
+      const b = a + x / sum * 2 * Math.PI, mid = (a + b) / 2, large = x > sum / 2 ? 1 : 0;
+      const p = (t, r) => `${120 + r * Math.cos(t)} ${120 + r * Math.sin(t)}`;
+      const [name, fill] = key[i];
+      // The inner arc runs backwards so the hole is transparent and has no click target.
+      const inner = donut ? `L${p(b, 52)}A52 52 0 ${large} 0 ${p(a, 52)}` : 'L120 120';
+      const mark = x === sum
+        ? h('circle', { cx: 120, cy: 120, ...(donut ? { r: 76, fill: 'none', stroke: fill, 'stroke-width': 48 } : { r: 100, fill }) })
+        : h('path', { d: `M${p(a, 100)}A100 100 0 ${large} 1 ${p(b, 100)}${inner}Z`, fill, stroke: 'var(--card)', 'stroke-width': 2 });
+      if (v.showTooltips !== false) {
+        const title = document.createElementNS(mark.namespaceURI, 'title');
+        title.textContent = `${text(series[i].label)}\n${display(x)}`; mark.append(title);
+      }
+      a = b;
+      const radius = donut ? 76 : 62;
+      const label = v.showDataLabels && h('text', { x: 120 + radius * Math.cos(mid), y: 120 + radius * Math.sin(mid), 'text-anchor': 'middle', 'dominant-baseline': 'middle', style: { fill: on(fill), pointerEvents: 'none' } }, display(x));
+      return point(list(series[i].links)[0], name, [mark, label]);
+    });
   } else {
     const max = Math.max(0, ...series.flatMap(s => s.data)) || 1, step = (p => [1, 2, 5, 10].map(m => m * p).find(s => max / s <= 5))(10 ** Math.floor(Math.log10(max))) || max / 4, top = Math.ceil(max / step) * step, fmt = x => Intl.NumberFormat(undefined, { notation: 'compact' }).format(x), n = Math.max(cats.length, ...series.map(s => s.data.length), 1);
     const ticks = []; for (let t = 0; t <= top + step / 2; t += step) ticks.push(t);
@@ -797,11 +826,12 @@ export function runScreen(el, opened, o) {
     });
     observer.observe(el);
   }
-  const cx = { design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), send: (id, body) => {
+  const cx = { design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), picks: new Map(), send: (id, body, picking = false) => {
     if (o.design && o.inspect?.() && !(body.refresh && o.performance?.())) return;
     // A queued second click would otherwise inherit the first submit's new revision.
     if (body.submit && submitting) return;
     if (body.submit) submitting = true;
+    if (picking) cx.picks.set(id, body.value);
     const frames = [...el.querySelectorAll('iframe[data-component]:not([inert])')];
     if (frames.length) body.componentValidations = Object.fromEntries(frames.map(f => [f.dataset.field, f.nextElementSibling.textContent]));
     el.classList.toggle('busy', ++busy > 0);
@@ -809,7 +839,9 @@ export function runScreen(el, opened, o) {
       try {
         if (finished) return;
         if (o.performance) body.performance = o.performance();
-        const r = await (o.event || (b => api('POST', 'event', b)))({ screen: opened.screen, revision, id, ...body });
+        let r;
+        try { r = await (o.event || (b => api('POST', 'event', b)))({ screen: opened.screen, revision, id, ...body }); }
+        finally { if (picking && cx.picks.get(id) === body.value) cx.picks.delete(id); }
         revision = r.revision ?? revision;
         if (r.responsive) watchWidth();
         if (r.refreshMs !== undefined) schedule(r.refreshMs);

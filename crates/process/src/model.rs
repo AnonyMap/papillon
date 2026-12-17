@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use papillon_expr::Value;
 use papillon_package::object::{localized, scalar, split_type, Cleanup};
 use papillon_package::xml::{doc, esc, esc_attr, Edits, NodeX};
@@ -402,7 +402,20 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
         if n.kind != o.kind { e.replace(*x, new_node(n)); continue }
         for (k, v, w) in [("x", n.x, o.x), ("y", n.y, o.y)] { if v != w { if let Some(c) = x.child(k) { e.text(c, &v.to_string()) } } }
         if n.name != o.name { local(x.child("display"), &n.name, &mut e); }
-        if !same(&n.to, &o.to) { if let Some(c) = x.child("connections") { e.content(c, conns(n)) } }
+        if !same(&n.to, &o.to) {
+            if let Some(c) = x.child("connections") {
+                let edges = c.kids("connection");
+                if n.to.len() == edges.len() {
+                    for ((edge, before), after) in edges.iter().zip(&o.to).zip(&n.to) {
+                        for (key, changed, value) in [("to", before.to != after.to, after.to.to_string()), ("flowLabel", before.label != after.label, esc(&after.label)), ("chained", before.chained != after.chained, after.chained.to_string())] {
+                            if !changed { continue }
+                            if let Some(field) = edge.child(key) { e.content(field, value) }
+                            else if let Some(last) = edge.last_element_child() { e.insert(last.range().end, format!("<{key}>{value}</{key}>")) }
+                        }
+                    }
+                } else { e.content(c, conns(n)) }
+            }
+        }
         if !same(&n.assignees, &o.assignees) { match x.child("assignments") { Some(c) => e.content(c, assignments(n)), None => if let Some(a) = x.child("ac") { e.insert(a.range().start, format!("<assignments>{}</assignments>", assignments(n))) } } }
         if n.schedule != o.schedule || !same(&n.timers, &o.timers) || !same(&n.conditions, &o.conditions) { if let Some(c) = x.child("pre-triggers") { e.content(c, timers(n)) } else if let Some(c) = x.child("ac") { e.insert(c.range().start, format!("<pre-triggers>{}</pre-triggers>", timers(n))) } }
         if !same(&n.exceptions, &o.exceptions) { if let Some(c) = x.child("exception-flow") { e.content(c, exception_xml(n)) } }
@@ -451,7 +464,26 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
             let add: String = np.iter().filter(|q| !op.iter().any(|p| p.name == q.name)).enumerate().map(|(i, q)| acp(&q.name, &q.ty, &plain(&q.value), &q.expr, &q.save_to, op.len() + i)).collect();
             if !add.is_empty() { match kids.last() { Some(k) => e.insert(k.range().end, add), None => e.content(l, add) } }
         }
-        if !same(&n.rules, &o.rules) { if let Some(r) = find(ac, "rules") { e.replace(r, rules_xml(n)) } }
+        if !same(&n.rules, &o.rules) {
+            if let Some(r) = find(ac, "rules") {
+                let rows = beans(Some(r));
+                if rows.len() != n.rules.len() { e.replace(r, rules_xml(n)) }
+                else {
+                    for ((row, before), after) in rows.into_iter().zip(&o.rules).zip(&n.rules) {
+                        if before.expr != after.expr {
+                            let field = bean_field(row, "expression").context("Missing gateway expression")?;
+                            let target = field.child("expr").filter(|x| !x.all_text().is_empty() || before.expr.is_empty())
+                                .or_else(|| field.child("value")).context("Missing gateway value")?;
+                            e.text(target, &after.expr);
+                        }
+                        if before.to != after.to {
+                            let target = bean_field(row, "node").and_then(|x| x.child("value")).context("Missing gateway destination")?;
+                            e.text(target, &after.to.to_string());
+                        }
+                    }
+                }
+            }
+        }
         if n.default_to != o.default_to { if let Some(v) = find(ac, "defaultNode").and_then(|r| r.child("value")) { e.text(v, &n.default_to.unwrap_or(-1).to_string()) } }
         if let (Some(s), Some(os)) = (&n.sub, &o.sub) {
             if s.model != os.model { for k in ["pmUUID"] { if let Some(p) = find(ac, k) { e.replace(p, acp(k, "Text", &esc(&s.model), "", "", 6)) } } if let Some(p) = find(ac, "pmID") { e.replace(p, acp("pmID", "ProcessModel", "", "", "", 1).replace("<a:value ", &format!("<a:value a:id=\"{}\" ", esc_attr(&s.model))).replace(" xsi:nil=\"true\"", "")) } }
