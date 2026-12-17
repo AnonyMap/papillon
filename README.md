@@ -15,7 +15,7 @@ One Rust program and PostgreSQL. MIT licensed.
 
 </div>
 
-[![The interface designer: components on the left, a form in the middle, its settings on the right](docs/images/interface.png)](https://anonymap.github.io/papillon/suite/design?as=dee)
+[![The interface editor: components on the left, a form in the middle, its settings on the right](docs/images/interface.png)](https://anonymap.github.io/papillon/suite/design?as=dee)
 
 Papillon runs business applications made of forms, records, tasks and processes. You build them in the browser, in the same expression language and XML that Appian exports, so an application can move between the two.
 

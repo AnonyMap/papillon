@@ -4761,6 +4761,9 @@ def main():
     eq("ben still signs in", Client(b, "ben", passwords["ben"]).status, 200)
 
     section("Product names")
+    source = (ROOT / "web/terms.js").read_text()
+    names, _ = json.JSONDecoder().raw_decode(source.split("const names = ", 1)[1])
+    designer = names["designer"]
     def boot(): return anon_b("GET", "/suite/api/boot")[1]
     eq("public boot defaults", boot(), {"terminology": "papillon", "marking": None})
     eq("a designer cannot change names", dee("PUT", settings + "/ui.terminology", {"value": "industry"})[0], 403)
@@ -4770,11 +4773,11 @@ def main():
     def refused():
         return U["otto"]("GET", "/suite/api/studio/objects", node=b)
     code, message = refused()
-    check("access denied with industry name", code == 403 and "Papillon Designer" in str(message), message)
+    check("access denied with industry name", code == 403 and "Papillon " + designer["industry"] in str(message), message)
     eq("restore terminology", adm("DELETE", settings + "/ui.terminology")[0], 200)
     eq("other node restores default", boot()["terminology"], "papillon")
     code, message = refused()
-    check("access denied with default name", code == 403 and "Papillon Forge" in str(message), message)
+    check("access denied with default name", code == 403 and "Papillon " + designer["papillon"] in str(message), message)
 
     section("System marking")
     eq("no marking by default", anon_b("GET", "/suite/api/marking")[1], None)

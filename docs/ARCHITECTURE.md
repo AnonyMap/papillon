@@ -90,7 +90,7 @@ Objects are cached in memory. Every save takes a revision number, and each reque
 
 Monitor checks saved rules and interfaces for unused inputs and local variables. A save target counts as a use. A nested declaration hides the outer name from that point on, while its initializer can still read the outer value. Quoted text and comments do not count.
 
-The interface designer edits text. Every component the server draws carries its position in the source, so clicking one finds its code, and changing a property replaces just that argument (`web/source.js`). Comments and layout survive.
+The interface editor works directly on the source text. Every component the server draws carries its position in the source, so clicking one finds its code, and changing a property replaces just that argument (`web/source.js`). Comments and layout survive.
 
 Place the caret in an a!queryRecordType or a!queryEntity call and choose Query. Choose a record type or a visible Data Store Entity constant. Checked fields select columns, or group rows when you add measures. Leave them clear for a single total. Preview runs the expression. Update replaces just the call and keeps whether it returns the full result or .data.
 
@@ -106,7 +106,7 @@ Other editors send the server what changed, and it edits the stored XML (`crates
 | `plan.js`, `plan-diff.js` | Artificer drafts and revision review. Server-side `studio/plan.rs` projects the visible application design, validates additions and creates them with `studio/generate.rs` in one transaction. |
 | `studio.js` | The frame around every page and editor, and shared dialogs |
 | `views.js` | Applications, Explore, Build, Packages, Deploy, Monitor and application settings |
-| `designer.js`, `components.js` | Interface designer, and the components and settings it offers |
+| `designer.js`, `components.js` | Interface editor, and the components and settings it offers |
 | `modeler.js` | Process modeler |
 | `objects.js` | Editors for every other object |
 | `run.js`, `render.js` | Sites, records and tasks as people see them |

@@ -258,9 +258,9 @@ const V = {
         h('div', { class: 'btn-row' }, btn('Cancel', reload), btn('Save calendar', save, 'primary')))];
   },
   async plugins() {
-    const d = await api('GET', 'admin/plugins'), kinds = { function: 'Function', step: 'Smart service' };
+    const d = await api('GET', 'admin/plugins'), kinds = { function: 'Function', step: term('smartService') };
     const add = (kind = 'function', name = '') => {
-      const k = select([['function', 'Function: runs an expression rule'], ['step', 'Smart service: runs a process model']], kind), n = input(name), t = h('span');
+      const k = select([['function', 'Function: runs an expression rule'], ['step', kinds.step + ': runs a process model']], kind), n = input(name), t = h('span');
       const targets = () => fill(t, select(k.value === 'function' ? d.rules.map(r => [r.uuid, r.name]) : d.models.map(m => [m.uuid, m.name]), '', { 'aria-label': 'Stand-in' }));
       k.onchange = targets; targets();
       dialog('Add a stand-in', [h('p', {}, 'Papillon can’t run Java plug-ins directly. A stand-in is something you build here that does the same job, so applications that use the plug-in run unchanged.'),
@@ -283,7 +283,7 @@ const V = {
       if (!await confirmBox('Remove ' + name + '?', 'Interfaces using this component will stop working.', 'Remove')) return;
       await api('DELETE', 'admin/plugins/components/' + enc(name)); reload();
     };
-    return [head('Plug-ins', 'Upload a component or give a Java function or smart service a stand-in.', btn('Upload component', upload, 'primary'), btn('Add stand-in', () => add())),
+    return [head('Plug-ins', `Upload a component or give a Java function or ${kinds.step} a stand-in.`, btn('Upload component', upload, 'primary'), btn('Add stand-in', () => add())),
       h('h2', {}, 'Components'),
       table(['Rule', 'Version', 'Parameters', ''], catalog.components.map(x => [x.name, x.version, Object.keys(x.parameters).join(', '), btn('Remove', () => uninstall(x.name))]), 'No uploaded components.'),
       h('h2', {}, 'Stand-ins'),

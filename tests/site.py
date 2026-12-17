@@ -3,6 +3,7 @@
 Usage: site.py URL [screenshot folder], for example site.py http://127.0.0.1:8090/papillon
 """
 import re, sys, time, zipfile
+from terms import defaults
 from playwright.sync_api import sync_playwright, expect
 from studio import studio
 from showcases import tour, showcase
@@ -55,10 +56,10 @@ with sync_playwright() as p:
     with g.expect_download() as d: g.evaluate(f"location.href = '{URL}/suite/api/studio/export?ids={app}'")
     assert zipfile.ZipFile(d.value.path()).namelist(), "the package is empty"; done(f"a package downloads ({d.value.suggested_filename})")
     g.goto(URL + "/suite/design/insights"); ready(g)
-    expect(g.get_by_role("heading", name="Orrery", exact=True)).to_be_visible()
+    expect(g.get_by_role("heading", name=defaults(g, URL)["processhq"], exact=True)).to_be_visible()
     expect(g.get_by_title("Completed · show processes", exact=True)).to_be_visible()
     expect(g.get_by_text("What’s slowing this down?", exact=True)).to_have_count(0)
-    done("Orrery includes the approved process with AI off")
+    done("the report includes the approved process with AI off")
     if not QUICK: g.goto(URL + "/suite/design"); ready(g); studio(g, URL, TAG, shot, done, network=False)
     rail = page(c, "rail")
     rail.goto(URL + "/")
@@ -129,7 +130,7 @@ with sync_playwright() as p:
     cm.close()
     become(g, "Admin")
     for x in "overview users groups signin keys processes jobs deployments outbox audit logs settings".split(): g.goto(f"{URL}/suite/admin/{x}"); ready(g); expect(g.locator("h1")).to_be_visible()
-    expect(g.get_by_role("link", name="Forge", exact=True)).to_be_visible()
+    expect(g.get_by_role("link", name=defaults(g, URL)["designer"], exact=True)).to_be_visible()
     shot(g, "admin"); done("every admin page opens")
     phone = page(b.new_context(viewport={"width": 390, "height": 844}), "phone"); phone.goto(URL + "/"); assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"), "the first page is wider than a phone"; shot(phone, "phone-landing")
     phone.goto(URL + "/suite/?as=ana"); ready(phone); phone.get_by_role("link", name="Equipment").click(); expect(phone.locator("table")).to_be_visible(); assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"); shot(phone, "phone"); done("it fits a phone")

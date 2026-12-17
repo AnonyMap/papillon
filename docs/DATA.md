@@ -37,7 +37,7 @@ Create asks for the primary key when the database has no default or identity gen
 
 Generated Update compares the row’s visible base fields with their opening values. Related records and custom fields such as `now()` are excluded. The row lock protects Write Records only when it runs in the same transaction as form submission. If you add a task, timer or other pause before the write, check for intervening edits again when the process resumes.
 
-Write forms mark required columns and show many-to-one references as dropdowns. The first non-key text field supplies the label when available. The matching target field supplies the value. To change them, select the dropdown in the interface designer and open **Data**. Choose a record type, the label and the value. Radio buttons, checkboxes and multiple dropdowns also support record data.
+Write forms mark required columns and show many-to-one references as dropdowns. The first non-key text field supplies the label when available. The matching target field supplies the value. To change them, select the dropdown in the interface editor and open **Data**. Choose a record type, the label and the value. Radio buttons, checkboxes and multiple dropdowns also support record data.
 
 ```
 a!dropdownField(
