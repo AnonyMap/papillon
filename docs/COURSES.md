@@ -70,7 +70,7 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Web APIs and their security | New → Web API, with API keys | Supported |
 | Documents: upload, generate, convert | Document functions and plug-in stand-ins (Word, Excel, PDF) | Supported for the common cases |
 | Plug-ins | Admin console → Plug-ins; component plug-ins | Supported for the bundled stand-ins and component plug-ins |
-| Interface performance | Response time per rule in Monitor | Partly: a per-component view is being added |
+| Interface performance | Interface editor → [Performance](ARCHITECTURE.md#interface-performance) | Component, rule and query timings for the last preview render |
 | Load testing | `tools/load.py --scenario` ([Load testing](OPERATIONS.md#load-testing)) | Supported: script the screens a user goes through, then run them with many users |
 | Running rule tests in a pipeline | [Run test cases in a pipeline](OPERATIONS.md#run-test-cases-in-a-pipeline) | Supported |
 

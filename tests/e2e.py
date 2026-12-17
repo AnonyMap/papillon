@@ -1427,10 +1427,19 @@ def main():
     eq("active threshold includes exactly 100",counts.get("Many active instances"),100)
     eq("large JSON detected before compression",counts.get("Large process variables"),1)
     assert sql("delete from pp_job where error='fixture'; delete from pp_outbox where id=-27; delete from pp_process where name='risk fixture'")
+    assert "performance" not in preview.r
+    c, rule = dee("POST", S+"objects", {"kind":"rule","name":"EQ_TaskCount","app":mine,"expression":'a!queryProcessAnalytics(report:"My Tasks").totalCount'})
+    assert c == 200,rule
+    measured = Screen(dee,kind="preview",performance=True,expression='a!textField(label:"Total",value:rule!EQ_TaskCount())')
+    calls = measured.r["performance"]["calls"]
+    eq("performance shows inclusive component, rule and query",[(x["kind"],x["depth"]) for x in calls],[("component",0),("rule",1),("query",2)])
+    check("timings nest",calls[0]["ms"] >= calls[1]["ms"] >= calls[2]["ms"] >= 0,calls)
+    code, quiet = dee("POST","/suite/api/event",{"screen":measured.r["screen"],"revision":0,"refresh":True,"performance":False})
+    check("leaving Performance restores a plain render",code==200 and "performance" not in quiet and quiet["ui"]==measured.ui,quiet)
     assert sql(f"""with extra as (insert into pp_task(process,token,node,name,inputs)
         select id,100+i,1,'ZZ test '||i,'{{}}' from pp_process cross join generate_series(1,12) i where model='{rv}' returning id)
         insert into pp_task_assignee select id,'user','dee' from extra""")
-    measured = Screen(dee,kind="preview",expression=pattern)
+    measured = Screen(dee,kind="preview",performance=True,expression=pattern)
     def grid_event(g):
         grid = find(measured.ui,labelled("Tasks"))
         code,r = dee("POST","/suite/api/event",{"screen":measured.r["screen"],"revision":measured.r["revision"],"id":grid["#id"],"grid":g},node=b)
@@ -1444,7 +1453,7 @@ def main():
     check("sort restarts the report",page["startIndex"]==1 and page["sort"]["key"]=="c0" and "Review it" in measured.text(),page)
     grid_event({"start":11})
     c,r = measured.send("Status",3)
-    check("filter resets paging",c==200 and find(measured.ui,labelled("Tasks"))["startIndex"]==1,r)
+    check("filter resets paging and profiles only the new render",c==200 and find(measured.ui,labelled("Tasks"))["startIndex"]==1 and sum(x["kind"]=="query" for x in r["performance"]["calls"])==1,r)
     assert sql(f"delete from pp_task where process in (select id from pp_process where model='{rv}') and name like 'ZZ test %'")
     c, result = adm("POST",S+"test",{"expression":f'a!queryProcessAnalytics(report:"My Tasks",contextUsers:"dee",contextProcessModels:"{rv}")'})
     eq("even an administrator sees only their own My Tasks",result["value"]["totalCount"],0)

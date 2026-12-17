@@ -614,13 +614,17 @@ fn open_screen(h: &PHost, src: &J) -> Result<J> {
     let task_host = scr.task.as_ref().map(|t| proc::with_types(h, &t.types)).transpose()?;
     let h = task_host.as_ref().unwrap_or(h);
     ctx.host = h;
+    if src["kind"] == "preview" && src["performance"] == true { ctx.start_profile(); }
     let (_, j) = show(h, &ctx, &scr)?;
+    let performance = ctx.finish_profile();
     let id = crate::auth::token();
     let mut src = src.clone();
     if let Some(task) = &scr.task { src["#taskVersion"] = json!(task.version); }
     let hours: i32 = h.app.cfg.effective(&mut h.c.borrow_mut(), "cleanup.screen-hours")?.parse()?;
     h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + make_interval(hours => $5))", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json(), &hours])?;
-    Ok(json!({ "screen": id, "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "zone": h.user.zone, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"shared":t.shared, "reassign":t.can_reassign(&h.user), "return":t.can_return})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src) }))
+    let mut result = json!({ "screen": id, "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "zone": h.user.zone, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"shared":t.shared, "reassign":t.can_reassign(&h.user), "return":t.can_return})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src) });
+    if let Some(profile) = performance { result["performance"] = profile }
+    Ok(result)
 }
 /// Current variables of an interface being designed, leaving out those inside rules it calls.
 fn vars(h: &PHost, ctx: &Ctx, src: &J) -> J {
@@ -683,6 +687,8 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     if let Some(task) = &scr.task {
         if src["#taskVersion"] != task.version { return crate::http::deny(409, "The process was upgraded. Reopen the task") }
     }
+    let profile = src["kind"] == "preview" && ev["performance"].as_bool().unwrap_or(src["performance"] == true);
+    if profile && ev["refresh"] == true { ctx.start_profile(); }
     let (tree, ui) = show(h, &ctx, &scr)?;
     if ev["refresh"] == true {
         let mut state = ctx.ui.borrow().to_json();
@@ -692,7 +698,9 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
             state["#revision"] = json!(revision + 1);
             h.c.borrow_mut().execute("update pp_ui set source=$2,state=$3 where id=$1", &[&id, &src, &state])?;
         }
-        return Ok(json!({"ui": ui, "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "revision": revision + u64::from(changed), "record": record_meta(h, &ctx, &src, &scr.env)?}))
+        let mut result = json!({"ui": ui, "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "revision": revision + u64::from(changed), "record": record_meta(h, &ctx, &src, &scr.env)?});
+        if let Some(trace) = ctx.finish_profile() { result["performance"] = trace }
+        return Ok(result)
     }
     let c = find(&tree, s(ev, "id")).context("That control is no longer on the screen")?;
     if on(&c, "disabled") || on(&c, "readOnly") { bail!("This control can't be changed") }
@@ -793,11 +801,15 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     ctx.next_refresh.set(None);
     // Inputs bound from the screen's state (a start form's pv!, a task's ac!) are bound again, so what was just saved shows at once
     let scr = screen(h, &ctx, &src)?;
+    if profile { ctx.start_profile(); }
     let (_, j) = show(h, &ctx, &scr)?;
+    let performance = ctx.finish_profile();
     let mut state = ctx.ui.borrow().to_json();
     state["#revision"] = json!(revision + 1);
     h.c.borrow_mut().execute("update pp_ui set state=$2 where id=$1", &[&id, &state])?;
     let record = if src["kind"] == "record" { record_meta(h, &ctx, &src, &scr.env)? } else { J::Null };
-    Ok(json!({ "ui": j, "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "revision": revision + 1, "title": scr.title, "vars": vars(h, &ctx, &src), "record": record }))
+    let mut result = json!({ "ui": j, "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "revision": revision + 1, "title": scr.title, "vars": vars(h, &ctx, &src), "record": record });
+    if let Some(profile) = performance { result["performance"] = profile }
+    Ok(result)
 }
 impl crate::store::Registry { pub fn named_site(&self, url: &str) -> Option<crate::store::Obj> { self.of("site").into_iter().find(|o| o.data["urlStub"] == url) } }
