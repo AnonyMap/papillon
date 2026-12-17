@@ -53,6 +53,8 @@ Papillon runs business applications made of forms, records, tasks and processes.
 
 ## Quick start
 
+Learning low-code development? [Build Wheel Desk in the course labs](docs/COURSE-LABS.md) using an original bicycle fleet, repair shop and three crew accounts. On a configured training node, `papillon starter install` loads the application and data together. The guide includes the demo command.
+
 You need Python 3 and either [Podman](https://podman.io) or Docker. The first build takes a few minutes.
 
 ```sh

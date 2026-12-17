@@ -9,6 +9,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 COPY web web
+COPY examples/kestrel.zip examples/kestrel.sql examples/
 RUN cargo build --release --locked --bin papillon
 
 # UBI's default PostgreSQL client is older than the PostgreSQL 17 server.

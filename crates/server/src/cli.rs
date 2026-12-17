@@ -57,6 +57,8 @@ enum Cmd {
     Audit { #[command(subcommand)] cmd: AuditCmd },
     /// Review this node's configured safeguards
     Security { #[command(subcommand)] cmd: SecurityCmd },
+    /// Set up a training database
+    Starter { #[command(subcommand)] cmd: StarterCmd },
     /// Manage people
     User { #[command(subcommand)] cmd: UserCmd },
     /// Manage API keys
@@ -70,6 +72,11 @@ enum Cmd {
     Check { package: PathBuf, #[arg(long)] json: bool },
     /// Deploy to a running environment through its deployment API
     Deploy { #[command(subcommand)] cmd: DeployCmd },
+}
+#[derive(Subcommand)]
+enum StarterCmd {
+    /// Load Kestrel Cycleworks and print three one-time passwords (training only)
+    Install,
 }
 #[derive(Subcommand)]
 enum AuditCmd { Verify }
@@ -170,6 +177,7 @@ pub fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Security { cmd: SecurityCmd::Check { json,profile } } => security_check(&profile,json),
+        Cmd::Starter { cmd: StarterCmd::Install } => starter(),
         Cmd::User { cmd } => user(cmd),
         Cmd::Key { cmd } => key(cmd),
         Cmd::Backup { file } => backup(file),
@@ -327,6 +335,48 @@ fn logs(name: &str, follow: bool, n: usize) -> Result<()> {
     Ok(())
 }
 fn stdin_pw(on: bool) -> Result<Option<String>> { if !on { return Ok(None) } let mut s = String::new(); std::io::stdin().read_line(&mut s)?; Ok(Some(s.trim_end_matches(['\r', '\n']).into())) }
+/// Only the bundled design objects are accepted here. Unlike a general deployment,
+/// the objects, seed tables and accounts must all commit together.
+fn starter() -> Result<()> {
+    let package = papillon_package::read(include_bytes!("../../../examples/kestrel.zip"))?;
+    if package.problems.iter().any(|p| p.error) || !package.scripts.is_empty() {
+        bail!("Invalid Kestrel starter package")
+    }
+    let (_, p) = pool()?;
+    let mut c = p.get()?;
+    let mut t = c.transaction()?;
+    // Serialize the collision checks with other object writers (store::save).
+    t.execute("select pg_advisory_xact_lock(7271002)", &[])?;
+    for o in &package.objects {
+        if t.query_opt("select 1 from pp_object where uuid=$1 or (not deleted and
+            (lower(name)=lower($2) or (kind='site' and lower(data->>'urlStub')=lower($3)))) limit 1",
+            &[&o.uuid, &o.name, &o.data["urlStub"].as_str()])?.is_some() {
+            bail!("{} already exists or uses an existing address. Install the starter once in a fresh training database", o.name)
+        }
+        crate::store::save(&mut t, o, "cli", Some(0))?;
+    }
+    t.batch_execute(include_str!("../../../examples/kestrel.sql"))
+        .context("Could not create the Kestrel tables. Use a fresh training database")?;
+    let mut passwords = Vec::new();
+    for (name, first, last, group) in [
+        ("kc_iona", "Iona", "Finch", "KC Dispatchers"),
+        ("kc_teo", "Teo", "Larch", "KC Mechanics"),
+        ("kc_val", "Val", "Brook", "KC Supervisors"),
+    ] {
+        let g = package.objects.iter().find(|o| o.kind == "group" && o.name == group)
+            .context("Missing Kestrel group")?;
+        let pw = admin::insert_user(&mut t, name, first, last, &format!("{name}@example.invalid"),
+            "user", None, "", "", None, std::slice::from_ref(&g.uuid), "cli")?;
+        passwords.push((name, group, pw));
+    }
+    crate::store::audit(&mut t, "cli", "starter-install", "Kestrel Cycleworks", "200 cycles, 400 visits")?;
+    t.commit()?;
+    println!("Installed Kestrel Cycleworks. Open Kestrel Workshop on Home.");
+    for (name, group, pw) in passwords {
+        println!("{name} ({group}) one-time password: {pw}");
+    }
+    Ok(())
+}
 fn user(cmd: UserCmd) -> Result<()> {
     let (_, p) = pool()?;
     let mut c = p.get()?;

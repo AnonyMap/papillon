@@ -54,4 +54,7 @@ export DEMO_NAME=${DEMO_NAME:-papillon-test} PORT=${PORT:-18095}; export PAPILLO
 keys=$($E exec "$DEMO_NAME-a" papillon key list)
 if [[ -n "$keys" ]]; then echo "The fresh demo retained an API key after setup"; exit 1; fi
 $E run --rm --network host --security-opt label=disable -v "$PWD/tests:/t:ro" -v "$PWD/target/screenshots:/out" localhost/papillon-browser-test python3 /t/browser.py "http://127.0.0.1:$PORT" /out
+echo "== Kestrel course labs"
+$E exec "$DEMO_NAME-a" papillon starter install >/dev/null
+$E run --rm --network host --security-opt label=disable -v "$PWD/tests:/t:ro" -v "$PWD/docs/COURSE-LABS.md:/guide.md:ro" localhost/papillon-browser-test python3 /t/course.py "http://127.0.0.1:$PORT" /guide.md
 echo "All passed. Screenshots are in target/screenshots."
