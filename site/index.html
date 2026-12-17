@@ -18,27 +18,54 @@
 <main>
 <section class="wrap hero">
   <div>
-    <h1>Forms, records and processes on servers you own</h1>
-    <p class="lead">Papillon is an open source low-code platform written in Rust. It reads and writes Appian application packages, and it runs as one program beside PostgreSQL.</p>
+    <p class="kicker">Open source low-code platform</p>
+    <h1>Build business applications on servers you own</h1>
+    <p class="lead">Papillon gives builders forms, records, processes, sites and AI in one Rust program beside PostgreSQL. It reads and writes Appian application packages, so the applications you have can come with you.</p>
+    <div class="cta"><a class="button" href="#try">Try it in your browser</a><a class="button quiet" href="https://github.com/AnonyMap/papillon#quick-start">Install it</a></div>
+    <ul class="facts"><li>MIT licensed</li><li>One program + PostgreSQL</li><li>Kubernetes, VMs or a laptop</li></ul>
   </div>
-  <div class="try">
-    <h2>Try it here, as…</h2>
-    <a class="person main" href="suite/design?as=dee"><span class="does"><b>Dee</b> builds the application</span><span>Open Designer</span></a>
-    <a class="person" href="suite/?as=ana"><span class="does"><b>Ana</b> asks for equipment</span><span>Open the app</span></a>
-    <a class="person" href="suite/?as=ben"><span class="does"><b>Ben</b> approves big requests</span><span>Open the app</span></a>
-    <a class="person" href="suite/admin?as=admin"><span class="does"><b>Admin</b> runs the system</span><span>Open the console</span></a>
-    <p>The real server and a real PostgreSQL start inside this page. Nothing to install, about 8 MB, and nothing you type leaves your browser.</p>
+  <figure class="shot"><img src="images/interface.png" alt="The interface designer, with components on the left, the form in the middle and its settings on the right" width="2160" height="1290"></figure>
+</section>
+
+<section class="wrap features" aria-labelledby="what">
+  <h2 id="what">Everything a builder reaches for</h2>
+  <p class="intro">The same objects, expression language and XML that Appian uses, so skills and applications carry over.</p>
+  <div class="grid">
+    <article><h3>Designer</h3><p>Drag-and-drop interfaces with a live preview, or write the expression; both edit the same source. Expression rules with test cases, constants, decision tables and a full editor.</p></article>
+    <article><h3>Records and data</h3><p>Record types on PostgreSQL tables with relationships, row-level security, filters, aggregations, event history, and export to CSV or Excel.</p></article>
+    <article><h3>Processes</h3><p>A process modeler with tasks, gateways, timers, escalations, subprocesses and multi-instance steps. Running processes survive restarts and resume after a fix.</p></article>
+    <article><h3>Sites and portals</h3><p>Branded sites for staff and public portals for anyone, with charts, cards, grids and wizards that work on a phone.</p></article>
+    <article><h3>AI skills</h3><p>Prompts that return named fields and read PDFs and pictures, run by Amazon Bedrock, Azure OpenAI, Google Vertex, Anthropic or a model you host. Designer drafts and explains expressions.</p></article>
+    <article><h3>Integrations and plug-ins</h3><p>Connected systems with OAuth, web APIs, and built-in versions of popular plug-ins: people, documents, Excel, regular expressions and more.</p></article>
+    <article><h3>Sign-in and security</h3><p>OpenID Connect, SAML 2.0, LDAP and SCIM, two-step sign-in, object security, audit logs, and settings for hardened and FIPS hosts.</p></article>
+    <article><h3>Operations</h3><p>Interchangeable nodes, rolling upgrades, health checks, Prometheus metrics, backups, a Helm chart and Ansible roles.</p></article>
+    <article><h3>Appian packages</h3><p>Import an Appian ZIP, change it, and export it again. Objects you didn't touch come back byte for byte. A deployment API with Appian's addresses.</p></article>
   </div>
 </section>
-<section class="wrap" id="showcases" data-sample>
-  <h2>Try the showcases</h2>
-  <p>Start with four public portals, then try three staff roles. AI is off here, so enter invoices by hand. The Field Desk guide opens on GitHub.</p>
-</section>
-<figure class="wrap wide"><img src="images/interface.png" alt="The interface designer, with components on the left, the form in the middle and its settings on the right" width="2160" height="1290"><figcaption>The interface designer. Drag components, or write the expression. Both edit the same source.</figcaption></figure>
+
 <section class="wrap pair">
   <figure><img src="images/process.png" alt="A process model drawn as connected steps" loading="lazy" width="2160" height="1290"><figcaption>Draw a process, check it, and watch it run.</figcaption></figure>
   <figure><img src="images/app.png" alt="The sample application’s dashboard, with totals, a chart and a list of requests" loading="lazy" width="2160" height="1140"><figcaption>What people see: a site with dashboards, records and tasks.</figcaption></figure>
 </section>
+
+<section class="wrap" id="showcases" data-sample>
+  <h2>What builders have made with it</h2>
+  <p>Eight applications, each built from ordinary Papillon objects. They open right here, in this browser. AI is off in this sample, so enter invoices by hand. The Field Desk guide opens on GitHub.</p>
+</section>
+
+<section class="wrap try-it" id="try">
+  <div>
+    <h2>Try the whole platform here</h2>
+    <p>The real server and a real PostgreSQL start inside this page. Nothing to install, about 8 MB, and nothing you type leaves your browser. Pick who you are:</p>
+  </div>
+  <div class="try">
+    <a class="person main" href="suite/design?as=dee"><span class="does"><b>Dee</b> builds the application</span><span>Open Designer</span></a>
+    <a class="person" href="suite/?as=ana"><span class="does"><b>Ana</b> asks for equipment</span><span>Open the app</span></a>
+    <a class="person" href="suite/?as=ben"><span class="does"><b>Ben</b> approves big requests</span><span>Open the app</span></a>
+    <a class="person" href="suite/admin?as=admin"><span class="does"><b>Admin</b> runs the system</span><span>Open the console</span></a>
+  </div>
+</section>
+<section class="wrap walk-head"><h2 class="section">Step-by-step walkthroughs</h2><p>Short paths through the sample that show a request, an approval and a change in Designer, then longer ones for grants, inspections and cases.</p></section>
 <section class="wrap tour">
   <h2>Five minutes in the sample</h2>
   <ol>
