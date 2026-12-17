@@ -163,6 +163,10 @@ create table if not exists pp_feed_comment (id bigserial primary key, entry bigi
 create table if not exists pp_process_alert (
   id bigserial primary key, username text not null, process bigint not null references pp_process on delete cascade,
   token bigint not null, message text not null, created_at timestamptz not null default now(), unique(username, process, token));
+-- A failed scheduled start has no process to reference.
+alter table pp_process_alert alter column process drop not null;
+create table if not exists pp_alert_window (
+  model text not null, node bigint not null, sent timestamptz not null, primary key(model,node));
 create table if not exists pp_mention (id bigserial primary key, username text not null, entry bigint not null references pp_feed_entry on delete cascade, unique(username,entry));
 -- An unpublished draft of a process model: saved without changing what processes start from
 create table if not exists pp_draft (uuid text primary key, model jsonb not null, base int not null, by_user text not null, at timestamptz not null default now());

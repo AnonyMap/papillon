@@ -45,8 +45,8 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Gateways, Write Records, Send E-mail, script tasks, end events | Process modeler palette | Supported |
 | Swim lanes and user input tasks assigned to groups | Edit swim lanes; task Assignment | Supported |
 | Timers, escalations and exception flows | Task → Time limits; Timer event | Supported |
-| Scheduled process starts | Start node → Timer → Start on a schedule | Once or recurring, with a time zone and optional business calendar. [Schedule a process](OPERATIONS.md#schedule-a-process) |
-| Process model alerts | Process Properties → Alerts | Home notification and email. Admin console → Settings → `process.alerts` sets the default |
+| Scheduled process starts | Start node → Timer → Start on a schedule | Once or recurring, with a run account, time zone and optional business calendar. [Schedule a process](OPERATIONS.md#schedule-a-process) |
+| Process model alerts | Process Properties → Alerts | Home notification and email for step and scheduled start failures. Admin console → Settings → `process.alerts` sets the default |
 | Activity chaining | Flow → Enable activity chaining | Supported |
 | Versions, drafts and debugging | Save & Publish, Versions…, File → Start Process for Debugging | Supported |
 | Fixing a stopped process | Monitor → Process Activity → Repair or Admin console → Processes → Repair | Edit variables, resume, skip or restart a step as a model or system administrator. [Practice exercise](TUTORIAL.md#optional-exercise--schedule-and-repair-a-process) |

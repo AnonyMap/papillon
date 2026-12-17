@@ -92,6 +92,12 @@ impl Schedule {
                     if unit == "once" {
                         bail!("This date is outside the business calendar")
                     }
+                    if matches!(unit, "minutes" | "hours") {
+                        let open = c.next_working_date(instant)?;
+                        let seconds = step * 60;
+                        // Round up on the original cadence, even across a DST change.
+                        i = i.max(((open - first).num_seconds() + seconds - 1) / seconds);
+                    }
                     continue;
                 }
             }
@@ -137,4 +143,21 @@ fn local_recurrence() {
             Duration::minutes(minutes)
         );
     }
+}
+
+#[test]
+fn minute_start_across_closure() {
+    let days = (1..=15).map(|d| format!("2026-03-{d:02}")).collect::<Vec<_>>();
+    let cal = serde_json::from_value(serde_json::json!({
+        "days":[1,2,3,4,5], "zone":"America/New_York", "holidays":days,
+        "start":"09:00:00", "end":"17:00:00"
+    })).unwrap();
+    let s = Schedule {
+        at: "2026-03-01T05:00:20".into(),
+        zone: "UTC".into(),
+        repeat: "minutes".into(),
+        every: 1,
+        ..Default::default()
+    };
+    assert_eq!(s.next(None, Some(&cal)).unwrap().to_rfc3339(), "2026-03-16T04:00:20+00:00");
 }

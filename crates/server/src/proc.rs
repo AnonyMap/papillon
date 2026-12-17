@@ -374,18 +374,33 @@ pub fn work(app: &App) -> Result<bool> {
     if kind == "start" {
         // Keep the original claim through the process insert and the next due date.
         let prepared = (|| -> Result<_> {
-            let Some(row) = c.query_opt("select updated_by,version from pp_object where uuid=$1 and not deleted", &[&p["model"].as_str()])? else { return Ok(None) };
-            let user = crate::auth::load(&mut c, row.get(0))?.context("The scheduled start's publisher is inactive")?;
+            let Some(row) = c.query_opt("select version from pp_object where uuid=$1 and not deleted", &[&p["model"].as_str()])? else { return Ok(None) };
+            let user = match p["runAs"].as_str().filter(|s| !s.is_empty()) {
+                Some(name) => crate::auth::load(&mut c, name)?,
+                None => None,
+            };
             let reg = app.store.fresh(&mut c)?;
             let uuid = p["model"].as_str().context("Missing scheduled model")?;
-            if reg.get(uuid).is_none_or(|o| o.version != row.get::<_,i32>(1)) { bail!("The scheduled model was republished. Retry with its new publisher") }
+            if reg.get(uuid).is_none_or(|o| o.version != row.get::<_,i32>(0)) { bail!("The scheduled model was republished. Retry with its new publisher") }
             Ok(Some((user, reg)))
         })();
         match prepared {
             Ok(Some((user, reg))) => {
-                let h = PHost::connected(app, c, user, reg, true);
-                let result = schedule::scheduled_start(&h, id, &p);
+                // No fallback to updated_by. A disabled or legacy account
+                // can only evaluate recipients with an empty, unprivileged identity.
+                let active = user.is_some();
+                let h = PHost::connected(app, c, user.unwrap_or_else(|| crate::auth::User { role: "user".into(), ..Default::default() }), reg, true);
+                let result = if active { schedule::scheduled_start(&h, id, &p) }
+                    else { Err(anyhow::anyhow!("Scheduled account inactive or missing. Republish the model")) };
+                let failed = result.is_err();
                 finish_job(app, &mut h.c.borrow_mut(), id, &kind, tries, result)?;
+                if failed {
+                    // The start has rolled back. Never let a notification error
+                    // roll back the retry counter or the dead-job marker.
+                    if let Err(err) = h.step(|| alerts::failed_start(&h, &p).map_err(|e| papillon_expr::ExprError::new(e.to_string()))) {
+                        app.log.error(&format!("Scheduled start {id} alert: {err}"));
+                    }
+                }
                 h.commit()?;
                 return Ok(true)
             }

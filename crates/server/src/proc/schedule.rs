@@ -20,7 +20,7 @@ fn next_start(
 
 /// Publishing, restoring and importing share this path. An unrelated edit
 /// must neither replay a consumed one-shot nor discard an overdue start.
-pub fn publish_timers(c: &mut impl postgres::GenericClient, uuid: &str, old: Option<&str>, xml: &str, user: &str) -> Result<()> {
+pub fn publish_timers(c: &mut impl postgres::GenericClient, uuid: &str, old: Option<&str>, xml: &str, user: &str, mut import_log: Option<&mut Vec<String>>) -> Result<()> {
     let schedules = |text: &str| -> Result<std::collections::BTreeMap<_, _>> {
         let mut out = std::collections::BTreeMap::new();
         if text.contains("papillonRecurrence") {
@@ -37,16 +37,37 @@ pub fn publish_timers(c: &mut impl postgres::GenericClient, uuid: &str, old: Opt
     let previous = schedules(old.unwrap_or(""))?;
     let current = schedules(xml)?;
     for node in previous.keys().chain(current.keys().filter(|k| !previous.contains_key(k))) {
-        if current.get(node) == previous.get(node) {
-            continue;
+        let unchanged = current.get(node) == previous.get(node);
+        if unchanged {
+            // Wait for any in-flight start before deciding whether a one-off
+            // was consumed. Never reset a healthy job's due time.
+            let row = c.query_opt("select error is null and attempts=0 and isfinite(run_at)
+                from pp_job where kind='start' and payload->>'model'=$1 and payload->>'node'=$2 for update",
+                &[&uuid, &node.to_string()])?;
+            if row.is_none() && current[node].repeat == "once" { continue }
+            if row.is_some_and(|r| r.get::<_,bool>(0)) && !(import_log.is_some() && current[node].repeat == "once") {
+                c.execute("update pp_job set payload=payload || jsonb_build_object('runAs',$3::text)
+                    where kind='start' and payload->>'model'=$1 and payload->>'node'=$2", &[&uuid, &node.to_string(), &user])?;
+                continue;
+            }
         }
         c.execute(
             "delete from pp_job where kind='start' and payload->>'model'=$1 and payload->>'node'=$2",
             &[&uuid, &node.to_string()],
         )?;
         if let Some(s) = current.get(node) {
+            if let Some(notes) = import_log.as_deref_mut().filter(|_| s.repeat == "once") {
+                // An expired timer does not require the source environment's calendar.
+                let due = s.next(None, None)?;
+                if c.query_one("select $1::timestamptz <= clock_timestamp()", &[&due])?.get::<_,bool>(0) {
+                    let note = format!("Skipped past one-time start {node} due {due}");
+                    crate::store::audit(c, user, "schedule-skipped", uuid, &note)?;
+                    notes.push(note);
+                    continue;
+                }
+            }
             let due = next_start(c, s)?;
-            let payload = serde_json::json!({"model":uuid,"node":node});
+            let payload = serde_json::json!({"model":uuid,"node":node,"runAs":user});
             c.execute("insert into pp_job(kind,payload,run_at) values('start',$1,$2)", &[&payload, &due])?;
             crate::store::audit(c, user, "schedule", uuid, &format!("Start {node} due {due}"))?;
         } else {
@@ -60,6 +81,9 @@ pub(super) fn scheduled_start(h: &PHost, job: i64, p: &J) -> Result<bool> {
     let uuid = p["model"].as_str().context("Missing scheduled model")?;
     let node = p["node"].as_i64().context("Missing start node")?;
     let Some(o) = h.reg.get(uuid) else { return Ok(false) };
+    if h.can(&o) < crate::auth::Level::Viewer {
+        bail!("The scheduled account cannot start this model")
+    }
     let m = o.model()?;
     let Some(s) = m.nodes.iter().find(|n| n.id == node).and_then(|n| n.schedule.as_ref()) else { return Ok(false) };
     let run = start_at(h, &o, &Fields::new(), None, super::Entry::Timer(node))?;

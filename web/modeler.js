@@ -234,7 +234,7 @@ export async function modeler(st, body) {
       const zone = zonePicker(s.zone, false);
       zone.disabled = ro; zone.onchange = () => { s.zone = zone.value; };
       const number = (label, key, max) => field(label, input(s[key], { type: 'number', min: 1, max, readonly: ro, oninput: e => { s[key] = +e.target.value; } }));
-      b.append(h('div', {}, h('p', { class: 'muted' }, 'Publishing schedules this start as the publisher. It uses the initial variable values without opening a form.'),
+      b.append(h('div', {}, h('p', { class: 'muted' }, `Run as: ${st.o.scheduleUsers?.[w.id] || 'No assigned account'}. Publishing sets the run account to the publisher. Starts use initial values without opening a form.`),
         field('First start', input(s.at, { type: 'datetime-local', readonly: ro, oninput: e => { s.at = e.target.value; } })),
         field('Time zone', zone),
         field('Repeat', select([['once', 'Once'], ['minutes', 'Minutes'], ['hours', 'Hours'], ['days', 'Days'], ['weekly', 'Weekly'], ['monthly', 'Monthly']], s.repeat, { disabled: ro, onchange: e => { s.repeat = e.target.value; again(); } })),

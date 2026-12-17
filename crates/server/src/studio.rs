@@ -113,6 +113,9 @@ fn detail(h: &PHost, o: &Obj) -> Result<J> {
         for r in h.c.borrow_mut().query("select key, value from pp_override where uuid=$1", &[&o.uuid])? { j["environment"][r.get::<_, String>(0)] = r.get::<_, Option<String>>(1).map_or(json!({ "set": true }), |v| json!(v)) }
     }
     if o.kind == "processModel" {
+        for job in h.c.borrow_mut().query("select payload->>'node',payload->>'runAs' from pp_job where kind='start' and payload->>'model'=$1", &[&o.uuid])? {
+            j["scheduleUsers"][job.get::<_,String>(0)] = json!(job.get::<_,Option<String>>(1));
+        }
         let mut m = (*o.model()?).clone(); convert_model(&mut m, &|s, _| show(s))?; j["model"] = serde_json::to_value(&m)?;
         if let Some(r) = h.c.borrow_mut().query_opt("select by_user, at, base from pp_draft where uuid=$1", &[&o.uuid])? { j["draft"] = json!({ "by": r.get::<_, String>(0), "at": r.get::<_, chrono::DateTime<chrono::Utc>>(1), "base": r.get::<_, i32>(2) }) }
     }
@@ -652,7 +655,8 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
         obj = papillon_package::parse_object(&obj.path, &x)?;
     }
     if obj.uuid != o.uuid { bail!("The object's identity changed unexpectedly, so it wasn't saved") }
-    let v = store::save(&mut **h.c.borrow_mut(), &obj, &h.user.username, Some(o.version))?;
+    let publication = if j["model"].is_object() { store::Publication::Publish } else { store::Publication::Metadata };
+    let v = store::save_as(&mut **h.c.borrow_mut(), &obj, &h.user.username, Some(o.version), publication)?;
     if o.kind == "portal" {
         let secret = j["captchaSecret"].as_str().map(str::trim).filter(|v| !v.is_empty());
         // Older saved portal data lacks both settings. Opening and saving it keeps them off.

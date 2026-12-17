@@ -430,6 +430,7 @@ impl<'a> Engine<'a> {
                 if action == "restart" || k.state == "rule" {
                     s.next += 1;
                     k.id = s.next;
+                    k.alerted = false;
                     k.deadline = None;
                     k.exception_to = None;
                     k.correlation.clear();

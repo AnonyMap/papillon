@@ -1325,6 +1325,14 @@ def main():
         time.sleep(1)
         eq("two engines and republishing do not repeat one start",count(),"1")
         eq("one audited timer start",sql_one(f"select count(*) from pp_audit where action='timer-start' and target='{uuid}'"),"1")
+        code, package, _ = adm.raw("GET", S+"export?ids="+uuid)
+        assert code==200
+        code, job = pr.form(f"{DEP}/deployments", {"name":"Past timer","packageFileName":"past.zip"}, [("past.zip",package)])
+        assert code==200 and wait_for(pr,"deployments",job["uuid"])["status"]=="COMPLETED", job
+        check("deployment log explains skipped timer","Skipped past one-time start" in pr("GET",f"{DEP}/deployments/{job['uuid']}/log")[1])
+        eq("promotion skips and logs expired one-off",psql(f"select count(*) from pp_audit where target='{uuid}' and action='schedule-skipped'", "prod").stdout.splitlines()[2].strip(),"1")
+        eq("no immediate start on import",psql(f"select count(*) from pp_process where model='{uuid}'", "prod").stdout.splitlines()[2].strip(),"0")
+        m["alerts"] = [dict(kind="user",value="ben")]
         m["nodes"][0]["schedule"].update(at="2090-01-02T09:30",repeat="hours",every=3,calendar="Default")
         publish(m)
         due = f"kind='start' and payload->>'model'='{uuid}'"
@@ -1343,8 +1351,33 @@ def main():
             update pp_job set run_at=now() where {due}""")
         assert until(lambda: sql_one(f"select attempts from pp_job where {due}")=="1")
         eq("failed reschedule rolls back the start",count(),"1")
+        notice = "select count(*) from pp_process_alert where username='ben' and message like 'Scheduled start failed for EQ Schedule Lab%'"
+        eq("failure outside the process alerts the same recipient",sql_one(notice),"1")
+        eq("scheduled failure queues email",sql_one("select count(*) from pp_outbox where body like 'Scheduled start failed for EQ Schedule Lab%'"),"1")
         eq("rollback also undoes the audit event",sql_one(f"select count(*) from pp_audit where action='timer-start' and target='{uuid}'"),"1")
         assert sql("drop trigger reject_next on pp_job; drop function reject_reschedule()")
+        publish(m)
+        eq("republishing resets a retry",sql_one(f"select attempts,error is null from pp_job where {due}"),"0|t")
+        roles = {"ADMIN_OWNER":{"users":["admin","dee"]}}
+        publish(m,roles=roles)
+        assert dee("PUT",path,dict(version=read()["version"],model=m))[0]==200
+        def security(owners):
+            assert adm("PUT",path,dict(version=read()["version"],roles={"ADMIN_OWNER":{"users":owners}}))[0]==200
+        security(["admin"])
+        eq("security edits preserve the run account",read()["scheduleUsers"],{"0":"dee"})
+        assert sql(f"update pp_alert_window set sent=now()-interval '16 minutes' where model='{uuid}'; update pp_job set attempts=4,run_at=now() where {due}")
+        assert until(lambda: sql_one(f"select attempts from pp_job where {due}")=="5")
+        eq("revoked publisher cannot run as admin",count(),"1")
+        eq("lost access alerts the model recipients",sql_one(notice),"2")
+        security(["admin","dee"])
+        assert dee("PUT",path,dict(version=read()["version"],model=m))[0]==200
+        eq("republishing revives a dead job",sql_one(f"select attempts,isfinite(run_at),error is null from pp_job where {due}"),"0|t|t")
+        security(["admin","dee"])
+        assert sql(f"update pp_user set active=false where username='dee'; update pp_job set run_at=now() where {due}")
+        assert until(lambda: sql_one(f"select attempts from pp_job where {due}")=="1")
+        eq("inactive publisher cannot run",count(),"1")
+        eq("repeated scheduled failure suppressed",sql_one(notice),"2")
+        assert sql("update pp_user set active=true where username='dee'")
         assert sql(f"update pp_job set run_at=now()+interval '1 hour' where {due}")
         assert b.cli("restart").returncode==0 and a.cli("restart").returncode==0
         job_id = sql_one(f"select id from pp_job where {due}")
@@ -1352,6 +1385,7 @@ def main():
         assert until(lambda: count()=="2")
         time.sleep(1)
         eq("one retry across two restarted engines",count(),"2")
+        eq("start still acts as publisher",sql_one(f"select initiator from pp_process where model='{uuid}' order by id desc limit 1"),"dee")
         eq("one future recurrence remains",sql_one(f"select count(*) from pp_job where {due} and run_at>now()"),"1")
         m["nodes"] = [step(0,"core.0","Start",[1]),step(1,"core.4","Gate",[2],rules=[dict(expr="pv!amount > 0",to=2)]),step(2,"core.1","End",[])]
         m["pvs"] = [dict(name="amount",type="Integer",value=0)]
@@ -1372,6 +1406,11 @@ def main():
         eq("model administrator retries a node",apply(snapshot(),"resume"),200)
         eq("dismissed error stays dismissed after retry",alert_list(ana),[])
         eq("one email per recipient even after retry",sql_one(f"select count(*) from pp_outbox where body like 'Process {pid} (%'"),"3")
+        duplicate = start()
+        eq("a second process at the same step is suppressed",sql_one(f"select count(*) from pp_process_alert where process={duplicate}"),"0")
+        assert sql(f"update pp_alert_window set sent=now()-interval '16 minutes' where model='{uuid}'")
+        eq("restart is a fresh attempt",apply(snapshot(),"restart"),200)
+        eq("restart alerts again outside the window",len(alert_list(ana)),1)
         old = snapshot()
         eq("invalid integer refused",apply(old,"edit",{"amount":2.5}),400)
         eq("model administrator edits a typed value",apply(old,"edit",{"amount":7}),200)
@@ -1379,6 +1418,7 @@ def main():
         eq("resume after fixing variable",apply(snapshot(),"resume"),200)
         eq("fixed value persisted",sql_one(f"select status,pvs->>'amount' from pp_process where id={pid}"),"completed|7")
         eq("repairs audited",sql_one(f"select count(*) from pp_audit where target='{pid}' and action in ('process-edit','process-resume')"),"3")
+        assert sql(f"update pp_alert_window set sent=now()-interval '16 minutes' where model='{uuid}'")
         m["alerts"] = []
         publish(m)
         setting = "/suite/api/admin/settings/process.alerts"
@@ -1408,6 +1448,28 @@ def main():
         check("health report sees a stranded join",any(f["check"]=="Stuck without a runnable path" and f["count"] for f in findings))
         eq("release a stuck join",dee("POST",endpoint,dict(revision=data["revision"],variables={},action="skip",joinNode=1))[0],200)
         eq("release continues through end",sql_one(f"select status from pp_process where id={pid}"),"completed")
+        rt = adm("POST", S+"objects", dict(kind="recordType",name="EQ Repair Order",app=app,table="repair_order",
+            fields=[dict(name="id",type="Integer",key=True),dict(name="label",type="Text")]))[1]["uuid"]
+        m["pvs"] = [dict(name="order",type="{urn:com:appian:recordtype:datatype}"+rt)]
+        m["nodes"] = [step(0,"core.0","Start",[1]),step(1,"core.4","Check",[2],rules=[dict(expr="not(isnull(pv!order))",to=2)]),
+            step(2,"internal3.write_records_to_source_23r3","Write Records",[3],params=[P_("Records","pv!order")]),step(3,"core.1","End",[])]
+        publish(m)
+        pid = start()
+        endpoint = f"/suite/api/processes/{pid}/repair"
+        def fix(action, variables):
+            state = adm("GET",endpoint)[1]
+            return adm("POST",endpoint,dict(revision=state["revision"],token=state["tokens"][0]["id"],variables=variables,action=action))[0]
+        eq("edit pv!order",fix("edit",{"order":{"label":"Repaired"}}),200)
+        eq("resume into Write Records",fix("resume",{}),200)
+        eq("repaired value has a usable record type",sql_one("select label from appdata.repair_order"),"Repaired")
+        assert sql(f"""insert into pp_user(username) select 'captest'||i from generate_series(1,205) i;
+            insert into pp_group_member select '{groups["EQ Approvers"]}','captest'||i,false from generate_series(1,205) i;
+            update pp_alert_window set sent=now()-interval '16 minutes' where model='{uuid}'""")
+        m["alerts"] = [dict(kind="group",value=groups["EQ Approvers"])]
+        publish(m)
+        capped = start()
+        eq("large group stops at 200 recipients",sql_one(f"select count(*) from pp_process_alert where process={capped}"),"200")
+        assert sql("delete from pp_group_member where member like 'captest%'; delete from pp_user where username like 'captest%'")
     process_exercises()
 
     section("Task email preferences")
