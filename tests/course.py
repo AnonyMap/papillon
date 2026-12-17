@@ -23,6 +23,7 @@ def blocks(guide, lab, language):
 
 def course(browser, requests, url, guide, target, industry):
     from playwright.sync_api import expect
+    from terms import product_names
 
     expect.set_options(timeout=15000)
     errors = []
@@ -92,12 +93,13 @@ def course(browser, requests, url, guide, target, industry):
             button(dialog(tab), "Restore default").click()
         expect(item.locator("td").nth(1)).to_have_text(value or "false")
 
-    designer, health, planner = (
-        ("Designer", "Health Check", "Composer") if industry else ("Forge", "Augury", "Artificer")
-    )
     page = login(url)
-    for pair in ("Forge (Designer)", "Augury (Health Check)", "Artificer (Composer)"):
-        assert pair in guide
+    names = product_names(page, url)
+    keys = ("designer", "healthcheck", "appPlanner")
+    for key in keys:
+        assert "{papillon} ({industry})".format(**names[key]) in guide
+    mode = "industry" if industry else "papillon"
+    designer, health, planner = (names[key][mode] for key in keys)
     if industry:
         setting(page, url, "ui.terminology", "industry")
         page.goto(url + "/suite/")

@@ -11,14 +11,16 @@ The default names below are proposals for review. The industry column holds the 
 | `designer` | Forge | Designer | Home tab, workspace heading, settings, editing help and deployment advice | Names the whole workspace. The generic designer role stays unchanged. | Workshop, Foundry |
 | `processhq` | Orrery | Process HQ | Monitor → [process insights](OPERATIONS.md#process-insights) | Process HQ names a specific analytics product. | Astrolabe, Compass |
 | `healthcheck` | Augury | Health Check | Admin console menu and risk report | Names a specific assessment. Ordinary server health checks keep their description. | Oracle, Lookout |
-| `artificer` | Artificer | Composer | New Application → Describe it, Explore and [plan revision](AI.md#plan-an-application-with-the-artificer) | Composer names an application builder. | Architect, Maker |
-| `familiar` | Familiar | AI Copilot | Expression and interface editor toolbar, draft and explanation dialogs | Copilot sounds like a particular assistant. | Scribe, Muse |
+| `appPlanner` | Artificer | Composer | New Application → Describe it, Explore and [plan revision](AI.md#plan-an-application-with-the-artificer) | Composer names an application builder. | Architect, Maker |
+| `assistant` | Familiar | AI Copilot | Expression and interface editor toolbar, draft and explanation dialogs | Copilot sounds like a particular assistant. | Scribe, Muse |
 | `casesetup` | Case Loom | Case Management Studio | Home, navigation and site heading in the [case sample](CASES.md) | The industry name suggests a separate product. This is a sample site. | Case Atelier, Case Desk |
 | `aiSkill` | AI Spell | AI Skill | Build → New and the [prompt](AI.md) creation dialog | AI Skill names a specific object type in Appian. Papillon stores an integration. | AI Charm, AI Rune |
 | `smartServices` | Rites | Smart Services | Process model → Nodes and the workspace Plug-ins catalog | Names a family of automation steps in Appian. | Invocations, Actions |
 | `smartService` | Rite | Smart Service | Plug-in stand-in kinds, Admin console → Plug-ins → Add stand-in and unknown step warnings | Singular of the same category. Change both rows together. | Invocation, Action |
 
-The stored name of the case setup site is **Case Control Panel**. Only the original static display label of the bundled site changes on Home, in the navigation menu and on the site itself. An edited display name takes precedence. An AI Spell is stored as a Papillon integration. Imported Appian AI Skill objects still have the [same limits](COMPATIBILITY.md).
+The stored name of the case setup site is **Case Control Panel**. Only the original static display label of the bundled site changes on Home, in the navigation menu and on the site itself. An edited display name takes precedence. Papillon stores **AI Spell** objects as integrations. Imported Appian AI Skill objects still have the [same limits](COMPATIBILITY.md).
+
+The README and these guides quote default names in prose or examples. In `docs/`, check AI, ARCHITECTURE, CASES, CLOUD, COMPATIBILITY, COMPLIANCE, COURSE-LABS, COURSES, EVALUATE, OPERATIONS, TERMS, TODO and TUTORIAL. The [rename tool](#rename-a-product) scans all Markdown guides, including new ones.
 
 ## Change the names
 
@@ -39,4 +41,11 @@ The database setting reaches all nodes without a restart. A node with `PAPILLON_
 
 ## Rename a product
 
-Edit the relevant rows in [web/terms.js](../web/terms.js). Keep the table valid JSON. Use `term('designer')` for the short label and `product('designer')` for the name with Papillon in front. The server embeds the same table, so rebuild the server and browser sample. Update this guide and any walkthroughs that quote labels. The Node test compares this table with the module. The browser test switches the setting and visits a screen for every key. Add a page check for each new key.
+1. In [web/terms.js](../web/terms.js), edit only the `papillon` value in the product's row. Keep the JSON valid and leave the concept key and industry label alone. For the automation steps, rename the singular and plural separately.
+2. Run `node --test tests/terms.test.mjs`. Expect the review table check to flag the old label until step 3. Resolve any other failure before continuing.
+3. From the repository root, run `tools/rename_term.py old new`, quoting each name with spaces. Review the diff, then run `tools/rename_term.py old new --apply` with the same names. Repeat for each changed row. Run the Node test again. All checks should pass.
+4. Rebuild the server with `cargo build --release` and the browser sample with `tools/build_site.sh`. Restart the server with the rebuilt binary and check both modes. Refresh screenshots that show the old label.
+
+The tool updates the README, Markdown under `docs/` (including this table and links to headings) and text expectations under `tests/`. It matches whole names with exact capitalization. Check articles, plurals and unrelated uses of the same word in the diff. The sample appends **s** to the AI integration label.
+
+When adding a product, use a concept key like `appPlanner` or `assistant`. Use `term('designer')` for the short label and `product('designer')` for the prefixed name. The server embeds the same table. Add a row above and a screen check in [tests/terms.py](../tests/terms.py) for both modes.

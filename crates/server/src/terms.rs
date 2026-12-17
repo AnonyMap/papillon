@@ -19,6 +19,7 @@ pub fn term(mode: &str, key: &str) -> &'static str {
 
 #[test]
 fn both_vocabularies() {
+    assert!(names().contains_key("appPlanner") && names().contains_key("assistant"));
     for key in names().keys() {
         assert_ne!(term("papillon", key), term("industry", key));
     }

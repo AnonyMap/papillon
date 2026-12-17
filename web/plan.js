@@ -4,7 +4,7 @@ import { encodeDocument, forgetNames } from './expr.js';
 import { comparePlans } from './plan-diff.js';
 import { term } from './terms.js';
 
-const builder = () => term('artificer');
+const builder = () => term('appPlanner');
 const row = (...children) => h('div', { class: 'plan-row' }, children);
 const note = text => h('p', { class: 'muted' }, text);
 const blankRecord = () => ({ name: '', fields: [{ name: 'title', type: 'Text' }] });

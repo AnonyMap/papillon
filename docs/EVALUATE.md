@@ -92,12 +92,12 @@ The ZIP imports with the portal closed. The local demo creates a dedicated basic
 
 AI starts off. Jo and Lou can still score proposals, and Nate can still read [case notes and documents](CASES.md#case-briefing). The browser sample runs locally and cannot call a provider.
 
-To try both spells with a disposable model, export the [provider settings](AI.md) in your shell and start `DEMO_AI=1 ./demo.sh`. Both nodes receive only the exported `PAPILLON_AI_PROVIDER`, `PAPILLON_AI_MODEL`, `PAPILLON_AI_URL`, `PAPILLON_AI_REGION` and `PAPILLON_AI_API_KEY` settings. Use an address reachable from the containers. Container operators can inspect environment variables. Use fictional files and a test key. Restart without `DEMO_AI=1` to turn AI off.
+To try both integrations with a disposable model, export the [provider settings](AI.md) in your shell and start `DEMO_AI=1 ./demo.sh`. Both nodes receive only the exported `PAPILLON_AI_PROVIDER`, `PAPILLON_AI_MODEL`, `PAPILLON_AI_URL`, `PAPILLON_AI_REGION` and `PAPILLON_AI_API_KEY` settings. Use an address reachable from the containers. Container operators can inspect environment variables. Use fictional files and a test key. Restart without `DEMO_AI=1` to turn AI off.
 
 For an existing demo, use a fresh name and port, for example `DEMO_NAME=papillon-tour PORT=8091 DEMO_AI=1 ./demo.sh`. Existing installations keep their imported application versions and edits. Use the new port in the links above.
 
 1. As **val**, choose **Proposals → New proposal**. Attach a supporting document and an estimate. Try two short text files. Public intake remains text only.
-2. As **jo**, open **Community impact** and choose **Draft summary and risks**. The GF_ReviewDraft spell sends the proposal details, requested total, review question and both files to the configured service. Check the draft against the originals.
+2. As **jo**, open **Community impact** and choose **Draft summary and risks**. The GF_ReviewDraft integration sends the proposal details, requested total, review question and both files to the configured service. Check the draft against the originals.
 3. Edit the suggestion and choose **Use suggestion** to append it to your own notes, or **Discard** it. Only **Send score** submits the reviewer notes. An unaccepted draft stays out of the process and proposal. After both reviewers submit, trustees see the submitted notes. Scores and funding decisions stay with people.
 
 ## 2. As a designer (30 minutes)
