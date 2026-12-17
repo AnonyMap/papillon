@@ -2,20 +2,20 @@
 
 Many people learn low-code development through Appian's Associate, Senior and Lead developer learning paths. This guide is for someone working through those courses who wants to do the exercises in Papillon instead. It goes topic by topic, says where each thing is in Papillon, and calls out every place where the steps differ.
 
-Papillon isn't affiliated with Appian, and this guide doesn't reproduce their course material: it describes the kind of task each module asks for, in our own words. Keep the course open beside it.
+Papillon is an independent project, not affiliated with or endorsed by Appian Corporation; Appian is its [trademark](../README.md#license). This guide doesn't reproduce their course material: it describes the kind of task each module asks for, in our own words. Keep the course open beside it.
 
-For a continuous hands-on project, [build Wheel Desk with Kestrel Cycleworks](COURSE-LABS.md). The starter includes 200 bicycles, 400 visits, three lookup tables and three crew accounts. Use the local server for those labs. You can keep the default product names.
+For a continuous hands-on project, [build Wheel Desk with Kestrel Cycleworks](COURSE-LABS.md). The starter includes 200 bicycles, 400 visits, three lookup tables and three crew accounts. Use the local server for those labs. The labs show both labels, so you can keep the default product names.
 
 ## Before you start
 
-1. **Turn on industry names.** By default Papillon uses its own names for a few branded features (Forge for the designer, Artificer for the AI application planner). An administrator can switch to the names the courses use: **Admin console → Settings → `ui.terminology` → `industry`**. [TERMS.md](TERMS.md) lists every pair. This guide uses the industry names.
+1. **Optional: turn on industry names.** By default Papillon uses its own names for a few branded features (Forge for the designer, Artificer for the AI application planner). An administrator can switch to the names the courses use: **Admin console → Settings → `ui.terminology` → `industry`**. [TERMS.md](TERMS.md) lists every pair. This guide uses the industry names.
 2. **Get a Papillon to work in.** The [quick start](../README.md#quick-start) runs one on your machine, or open the [browser sample](https://anonymap.github.io/papillon/) for a quick look (it resets when you close the tab).
 3. **Set up users.** The courses have you create a few people in different roles. Do it in **Admin console → Users → New user**.
 4. **Know the four differences you'll meet most:**
    - **No data sync.** Record types read PostgreSQL directly, so there is nothing to sync and no sync settings. Course steps about turning sync on, sync schedules or sync limits don't apply.
-   - **Visibility is an expression.** Site pages, record views and record actions decide who sees them with an expression, such as `a!isUserMemberOfGroup(loggedInUser(), cons!AA_SUPERVISORS)`, rather than a group picker.
+   - **Visibility is an expression.** Site pages, record views and record actions decide who sees them with an expression, such as `a!isUserMemberOfGroup(loggedInUser(), cons!WD_SUPERVISORS)`, rather than a group picker.
    - **Email waits for a mail server.** Send email nodes work, but messages stay in **Admin console → Email** until an administrator sets `smtp.host`. That's handy for checking what a course exercise sends.
-   - **PostgreSQL, not MySQL or MariaDB.** SQL a course gives you may need small changes: `serial` or `generated always as identity` instead of `AUTO_INCREMENT`, `text` instead of `varchar(n)` where length doesn't matter, and `now()` instead of `NOW()` works either way.
+   - **PostgreSQL, not MySQL or MariaDB.** SQL a course gives you may need small changes: use `serial` or `generated always as identity` instead of `AUTO_INCREMENT`, and backticks around names become double quotes. `varchar(n)` and `NOW()` work unchanged; `text` is fine where length doesn't matter.
 
 ## Associate developer
 

@@ -1,10 +1,12 @@
 # Product names
 
-Papillon is an independent project. It uses its own names by default so a team opening Papillon Forge (Designer) can tell which product it is using. Teams moving from Appian can choose familiar labels while they learn the tools.
+Papillon is an independent project, not affiliated with or endorsed by Appian Corporation, which owns the Appian trademark ([license and notices](../README.md#license)). It uses its own names by default so a team opening Papillon Forge (Designer) can tell which product it is using. Teams moving from Appian can choose familiar labels while they learn the tools.
 
-The default names below are proposals for review. Use the industry column to follow training that uses Appian names. A shared label does not imply identical features or package compatibility.
+The default names below are proposals for review. The industry column holds the names Appian uses for comparable features. They are offered only so people following Appian training can match what they see. A shared label does not imply affiliation, endorsement, identical features or package compatibility.
 
-| Key | Papillon (default) | Industry | Where it appears | Why rename it? | Suggested alternatives |
+**Which mode?** Keep the default for production and for anyone new to low-code. Switch to industry names for a training environment where people follow Appian courses. The setting applies to every user, changes only labels and never rewrites data. A node configured with `PAPILLON_UI_TERMINOLOGY` overrides the console setting (see below).
+
+| Key | Papillon (default) | Industry | Where it appears | Why not use the industry name by default? | Suggested alternatives |
 |---|---|---|---|---|---|
 | `designer` | Forge | Designer | Home tab, workspace heading, settings, editing help and deployment advice | Names the whole workspace. The generic designer role stays unchanged. | Workshop, Foundry |
 | `processhq` | Orrery | Process HQ | Monitor → [process insights](OPERATIONS.md#process-insights) | Process HQ names a specific analytics product. | Astrolabe, Compass |

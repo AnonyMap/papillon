@@ -6,7 +6,7 @@ These are independent exercises for the [developer paths](COURSES.md). All names
 
 ## Prepare a training environment
 
-Use a disposable PostgreSQL environment with local sign-in and no SMTP host. Allow pop-ups for the site. The hosted browser sample has no administrator shell. If you already run a configured, migrated Papillon, use its node account and `PAPILLON_HOME` and run **one command**.
+Use a disposable PostgreSQL environment with local sign-in and no SMTP host. Allow pop-ups for the site, because Forge (Designer) opens editors in new tabs. The hosted browser sample has no administrator shell. If you already run a configured, migrated Papillon, use its node account and `PAPILLON_HOME` and run **one command**.
 
 ```sh
 papillon starter install
@@ -21,7 +21,7 @@ podman exec wheel-lab-a papillon starter install
 
 Open [the demo](http://localhost:8091/suite/) as **admin** with `papillon-demo`. On an existing training system, use its own system administrator. The install command needs the same database access as `papillon user add`. It embeds [the reference ZIP](../examples/kestrel.zip) and [the SQL](../examples/kestrel.sql). Installing only the ZIP omits the accounts, memberships and fleet. Run once per database. A conflict rolls the install back. A second install will not reset a student's work. For another attempt use a fresh database.
 
-Keep the three one-time passwords private. Sign in to each account in a separate browser profile and change its password when prompted. Lost one? Use **Admin console → Users → Reset password** on that user's row.
+`papillon starter install` prints a one-time password for each of the three crew accounts. Keep them private, and do the same for the second install in lab 10. Sign in to each account in a separate browser profile and change its password when prompted. Lost one? Use **Admin console → Users → Reset password** on that user's row.
 
 | Account | Group | Job in this lab |
 |---|---|---|
@@ -67,7 +67,7 @@ Papillon reads PostgreSQL directly. Skip sync and sample generation. The preview
 
 ### 4. Join cycles to labels and visits
 
-In **WD Cycle → Data Model → New relationship** select **Related record type**, wait for the fields, then set **Kind** and **Name**. Check both columns even if Forge (Designer) guessed them. Choose **Add** for each row.
+In **WD Cycle → Data Model → New relationship** select **Related record type**, wait for the fields, then set **Kind** and **Name**. Check both columns even if Forge (Designer) guessed them. Choose **Add** for each row. On the state row, check **Add a user filter** before clicking Add.
 
 | Related record type | Kind | Name | Field here | Matches their field |
 |---|---|---|---|---|
@@ -76,7 +76,7 @@ In **WD Cycle → Data Model → New relationship** select **Related record type
 | WD Hub | Many of these to one of those | hub | hub_id | id |
 | WD Visit | One of these to many of those | visits | id | cycle_id |
 
-Check **Add a user filter** on the state relationship before clicking Add. **Save** and reload. Check the four rows under **Data Model** and **state** under **User Filters**. A database foreign key does not create the navigation path in the editor. The collection runs from the parent key to the child's foreign key.
+**Save** and reload. Check the four rows under **Data Model** and **state** under **User Filters**. A database foreign key does not create the navigation path in the editor. The collection runs from the parent key to the child's foreign key.
 
 ### 5. Generate the actions and summary
 
@@ -145,7 +145,7 @@ In **Build → New → Site** create **WD Workshop** with web address `wd-worksh
 
 **Save** and open **Home → WD Workshop**. A site is the runtime entry point. Page visibility alone does not grant object access.
 
-- As **kc_teo** click the linked **4** beside **Wing-004**. Count four visits. **Wing-005** has none. Try the state filter, then clear it.
+- As **kc_teo** click the linked **4** in the visits column beside **Wing-004**. Count four visits. **Wing-005** has none. Try the state filter, then clear it.
 - As **kc_iona** open **Estimate**, choose **Wing-001**, enter **149** and **Send estimate**. Check the email queue as admin. Repeat with **150**. This time sign in as **kc_val**, open **Review quote** on Home and choose **Clear work**. Check for the second notice.
 - As admin use **Create Cycle**, choose **Ready**, **Courier** and **Juniper Quay**, and **Cancel**. Reopen it and submit **Wing-Lab** with those choices, acquisition date **2025-12-15** and cost **500**. Reload **Fleet**, search for **Wing-Lab** and press Enter. Open its linked ID, choose **Update Cycle**, change notes and **Submit**. Reload to check persistence. Use **Delete Cycle** on **Wing-Lab** only and confirm with **Delete**. Check the total is back to 200 before charting.
 
@@ -206,13 +206,13 @@ Continue in the original Wheel Desk environment. Keep the second one for the fin
 
 ### S3. Read the health report
 
-Open **Admin console → Augury (Health Check)**. Choose **Refresh**, inspect a finding's count, affected objects and suggested action, and **Download JSON**. If there are no findings, keep the clean snapshot. Compare **Forge (Designer) → Monitor → Design Guidance** for object-specific advice such as missing descriptions. Find **WD_Estimate** under **Descriptions**. Open its editor and choose **Object settings → Properties…**. Enter a description, save and refresh Monitor. The recommendation should disappear. [Papillon's thresholds](OPERATIONS.md#augury-health-check) are its own. The process storage figures refer to PostgreSQL.
+Open **Admin console → Augury (Health Check)**. Choose **Refresh**, inspect a finding's count, affected objects and suggested action, and **Download JSON**. If there are no findings, keep the clean snapshot. Compare **Forge (Designer) → Monitor → Health Dashboard → Design Guidance** for object-specific advice such as missing descriptions. Find **WD_Estimate** under **Descriptions**. Open its editor and choose **Object settings → Properties…**. Enter a description, save and refresh Monitor. The recommendation should disappear. [Papillon's thresholds](OPERATIONS.md#augury-health-check) are its own. The process storage figures refer to PostgreSQL.
 
 ### S4. Restrict acquisition costs
 
 As admin open **WD Cycle → Security** and scroll below **Record-Level Security** to **Field-Level Security**. In the `cost` row choose **Only these groups… → KC Supervisors** and **Save**. As Teo reload **Fleet**, check cycle 4 and **Export CSV**. The default grid and CSV can still show the cost heading. The value should be blank for Teo. As Val check that 712 remains visible for the same bike. System administrators can still see it.
 
-The rule applies to this record type. Identifiers and join fields remain visible. Check any other path to the same data separately. The generated form requires a cost on create. Before continuing the original CRUD exercises remove **KC Supervisors** from the cost row and save to restore visibility. See [field security limits](DATA.md#hide-fields-from-some-people).
+The rule applies to this record type. Identifiers and join fields remain visible. Check any other path to the same data separately. The generated form requires a cost on create. Because later creates through the generated form need a cost, before repeating the CRUD exercises remove **KC Supervisors** from the cost row and save to restore visibility. See [field security limits](DATA.md#hide-fields-from-some-people).
 
 ### S5. Save boundary tests
 
@@ -231,7 +231,7 @@ Choose **Run All Tests**. Temporarily change the rule to `ri!amount > 150` and r
 Export the revised application again as `wheel.zip`. Inspect the ZIP on the target as in lab 10, then close the dialog without importing. **The review queue covers deployment API requests.** An administrator's interactive import bypasses it.
 
 1. On the target use **Admin console → Users → New user** to create a second training administrator for review. Sign in separately and change its temporary password. Under **Settings → deploy.review → Change** set it to true and save.
-2. As the original target administrator choose **API keys → New key**. Set **Name** to `wheel-lab`, **Acts as user** to `admin`, **Expires after (days)** to 1 and **Create**. Copy the key privately. In Bash, from the directory containing `wheel.zip`, submit it to the local target.
+2. As the original target administrator choose **Admin console → API keys → New key**. Set **Name** to `wheel-lab`, **Acts as user** to `admin`, **Expires after (days)** to 1 and **Create**. Copy the key privately. In Bash, from the directory containing `wheel.zip`, submit it to the local target.
 
 ```bash
 read -rsp 'Target API key: ' wheel_key
@@ -246,13 +246,13 @@ unset wheel_key
 
 ## Lead path
 
-Continue after S6 with the same two disposable demos. Keep the source on 8091 and the target on 8092 in separate profiles. Use Bash, curl, Python 3 and the same container engine as before. Run commands from the repository root. On a native installation run node commands with the corresponding `PAPILLON_HOME` and connect psql to its database.
+The Lead labs deliberately change the Kestrel Cycleworks starter itself (its constant, review rule and site), not only Wheel Desk. Continue after S6 with the same two disposable demos. Keep the source on 8091 and the target on 8092 in separate profiles. Use Bash, curl, Python 3 and the same container engine as before. Run commands from the repository root. On a native installation run node commands with the corresponding `PAPILLON_HOME` and connect psql to its database.
 
 ### L1. Promote a custom threshold
 
 The test depot wants to review estimates from 180 credits. The source depot still needs 150. Make one design serve both.
 
-1. On the source open **Forge (Designer) → Kestrel Cycleworks → Build**. Create a **Constant** named `KC_Limit` in **KC Workshop**. Use **Integer**, value `150` and description “First estimate requiring supervisor review”. Keep the mixed case for L5. Copy its UUID from **Object settings → Properties…** and cancel.
+1. On the source open **Forge (Designer) → Kestrel Cycleworks → Build**. Create a **Constant** named `KC_Limit` in the **KC Workshop** folder. Use **Integer**, value `150` and description “First estimate requiring supervisor review”. Keep the mixed case for L5. Copy its UUID from **Object settings → Properties…** and cancel.
 2. Open **KC_Review**. Keep its Integer input `estimate`, replace the expression and save.
 
 ```text
