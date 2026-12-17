@@ -65,6 +65,9 @@ pub fn validate(c: &Config) -> Result<()> {
     if model(c).is_empty() { bail!("ai.model must name a model for ai.provider={p}") }
     if p == "bedrock" && c.get("ai.region").is_empty() { bail!("ai.provider=bedrock needs ai.region") }
     if p == "bedrock" && c.get("ai.aws-access-key").is_empty() != c.get("ai.aws-secret-key").is_empty() { bail!("ai.provider=bedrock needs both ai.aws-access-key and ai.aws-secret-key, or neither to use the platform's credentials") }
+    // Plain http only to this machine, such as a local proxy that encrypts onward
+    let local = ["http://127.0.0.1", "http://localhost", "http://[::1]"].iter().any(|l| c.get("ai.url").strip_prefix(l).is_some_and(|r| r.is_empty() || r.starts_with([':', '/'])));
+    if p == "azure" && !c.get("ai.url").starts_with("https://") && !c.get("ai.url").is_empty() && !local { bail!("ai.provider=azure needs an https:// address, so the key or token is encrypted") }
     if p == "azure" && c.get("ai.url").is_empty() { bail!("ai.provider=azure needs ai.url, the resource's v1 address, such as https://contoso.openai.azure.com/openai/v1") }
     if p == "openai" && c.get("ai.url").is_empty() { bail!("ai.provider=openai needs ai.url, such as https://api.openai.com/v1 or http://ollama.internal:11434/v1") }
     let u = url(c);

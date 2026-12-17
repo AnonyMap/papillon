@@ -195,6 +195,8 @@ with tempfile.TemporaryDirectory() as home, http.server.HTTPServer(("127.0.0.1",
     check("azure: a VM's managed identity", r.returncode == 0 and seen[-1][1].get("authorization") == "Bearer VM-TOKEN", (r.stderr, [x[0] for x in seen]))
     r = ai("Read this", **azure, PAPILLON_AI_API_KEY="k")
     check("azure: answers come back", r.returncode == 0 and r.stdout.strip() == "ready from vllm", r)
+    r = ai(PAPILLON_AI_PROVIDER="azure", PAPILLON_AI_URL="http://contoso.openai.azure.com/openai/v1", PAPILLON_AI_MODEL="m", PAPILLON_AI_API_KEY="k")
+    check("azure: only over https", r.returncode != 0 and "https://" in r.stderr, r.stderr)
     r = ai(PAPILLON_AI_PROVIDER="azure", PAPILLON_AI_MODEL="m")
     check("azure: the address is required", r.returncode != 0 and "ai.url" in r.stderr, r.stderr)
     r = ai(PAPILLON_AI_PROVIDER="openai", PAPILLON_AI_MODEL="m")

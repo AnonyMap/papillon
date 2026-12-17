@@ -196,7 +196,14 @@ impl<'a> PHost<'a> {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn integration(&self, _: &Obj, _: &Fields) -> R<Value> { err("This sample runs in your browser, so it can’t call other systems. An installed Papillon can") }
+    pub fn integration(&self, o: &Obj, _: &Fields) -> R<Value> {
+        self.may_use(o)?;
+        // A failure the design can handle in onError, as an installed Papillon reports a system it can't reach
+        let title = if o.data["type"] == "papillon.ai" { "AI is turned off" } else { "Couldn't reach the other system" };
+        let map = |v: Vec<(&str, Value)>| Value::map(v.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+        Ok(map(vec![("success", Value::Bool(false)), ("result", Value::Null), ("error", map(vec![("title", Value::text(title)),
+            ("message", Value::text("This sample runs in your browser, so it can’t call other systems. An installed Papillon can")), ("detail", Value::Null)]))]))
+    }
     #[cfg(not(target_arch = "wasm32"))]
     pub fn integration(&self, o: &Obj, args: &Fields) -> R<Value> {
         self.may_use(o)?;
@@ -868,6 +875,8 @@ impl Host for PHost<'_> {
         let o = self.reg.get(&rule.uuid).ok_or_else(|| ExprError::new("This integration no longer exists"))?;
         if o.data["type"] == "papillon.ai" && !saving { return err(format!("{} is an AI skill, so it only runs when something is saved or submitted, or in a process", o.name)) }
         if o.data["write"] == true && !saving { return err(format!("{} changes data, so it only runs when something is saved", o.name)) }
+        // Calling another system or an AI service is an action, for screens that allow only one
+        if saving && (o.data["write"] == true || o.data["type"] == "papillon.ai") { self.wrote.set(true) }
         self.integration(&o, args)
     }
     fn service(&self, name: &str, a: &Fields) -> R<Value> { if name != "executestoredprocedureforquery" { self.wrote.set(true) }
@@ -1618,17 +1627,20 @@ mod system_names {
     }
 }
 
-/// Network errors name the address they failed on, and an address can carry a key in its query: keep only the
-/// scheme, host and path, so the message shown to designers and users doesn't
+/// Network errors name the address they failed on, and an address can carry a key in its path or query: keep only
+/// the scheme and host, so the message shown to designers and users doesn't
 pub(crate) fn without_urls(m: &str) -> String {
     m.split(' ').map(|w| if w.contains("://") { w.split(['?', '#']).next().unwrap_or("").split_once("://").map(|(s, rest)| {
         // Drop user:password@ as well
-        let rest = match rest.split_once('/') { Some((auth, path)) => format!("{}/{path}", auth.rsplit('@').next().unwrap_or(auth)), None => rest.rsplit('@').next().unwrap_or(rest).to_string() };
+        // Only the host: a path can hold a token too, as webhook addresses do
+        let auth = rest.split('/').next().unwrap_or(rest);
+        let rest = auth.rsplit('@').next().unwrap_or(auth).trim_end_matches(':').to_string();
         format!("{s}://{rest}")
     }).unwrap_or_default() } else { w.to_string() }).collect::<Vec<_>>().join(" ")
 }
 #[cfg(test)]
 #[test]
 fn network_errors_lose_keys_in_addresses() {
-    assert_eq!(without_urls("https://user:pw@api.example.com/v1/x?key=SECRET: Connection refused"), "https://api.example.com/v1/x Connection refused");
+    assert_eq!(without_urls("https://user:pw@api.example.com/v1/x?key=SECRET: Connection refused"), "https://api.example.com Connection refused");
+    assert_eq!(without_urls("https://hooks.example.com/services/T0/B0/SECRET: timed out"), "https://hooks.example.com timed out");
 }

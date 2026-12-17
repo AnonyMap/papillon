@@ -72,7 +72,7 @@ with sync_playwright() as p:
     expect(fund.get_by_role("row").filter(has_text="Library " + TAG)).to_contain_text("Community impact")
     fund.get_by_role("row").filter(has_text="Library " + TAG).get_by_role("link", name="Community impact").click()
     fund.get_by_role("button", name="Draft summary and risks").click()
-    expect(fund.get_by_text("No draft available.", exact=False)).to_be_visible()
+    expect(fund.get_by_text("AI is off. You can still write notes", exact=False)).to_be_visible()
     expect(fund.get_by_label("Reviewer notes")).to_have_value("")
     become(fund, "Val")
     expect(fund.locator(".kpi")).to_have_text(["9", "5", "56%"])
