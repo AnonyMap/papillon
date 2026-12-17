@@ -304,7 +304,7 @@ export function account(options = {}) {
   }) }, 'Task emails'), options.showSettings !== false && h('button', { type: 'button', onclick: () => passwordBox() }, 'Change password'), options.showSettings !== false && session.twoStep && h('button', { type: 'button', onclick: setup }, 'Two-step sign-in'), h('button', { type: 'button', onclick: act(async () => {
     if (!await confirmBox('Sign out of other devices?', 'Only this browser session will stay signed in to Papillon.', 'Sign out others')) return;
     await api('POST', 'logout/others'); toast('Signed out of other devices');
-  }) }, 'Sign out of other devices'), h('button', { type: 'button', onclick: act(async () => { if (!canLeave()) return; guard = null; const r = await api('POST', 'logout'); session.user = null; session.csrf = null; if (r.redirect) location.href = r.redirect; else go('/papillon/suite/'); }) }, 'Sign out')));
+  }) }, 'Sign out of other devices'), h('button', { type: 'button', onclick: act(async () => { if (!canLeave()) return; guard = null; const r = await api('POST', 'logout'); session.user = null; session.csrf = null; session.signIn = null; sessionStorage.removeItem('papillonLogin'); $('#toasts')?.replaceChildren(); if (r.redirect) { sessionStorage.setItem('papillonSignedOut', '1'); location.href = r.redirect; } else go('/papillon/suite/signed-out', true); }) }, 'Sign out')));
 }
 document.addEventListener('click', e => document.querySelectorAll('details.menu[open]').forEach(d => { if (!d.contains(e.target) || e.target.closest('.menu-list')) d.open = false; }));
 
@@ -372,8 +372,20 @@ addEventListener('pageshow', () => { leaving = false; });
 export async function route() {
   guard = null;
   const mine = ++routing;
+  if (!session.user && sessionStorage.getItem('papillonSignedOut')) history.replaceState({}, '', '/papillon/suite/signed-out');
+  sessionStorage.removeItem('papillonSignedOut');
+  const marker = JSON.stringify([session.user?.username, session.signIn?.at]);
+  if (session.user && session.signIn && sessionStorage.getItem('papillonLogin') !== marker) {
+    sessionStorage.setItem('papillonLogin', marker);
+    const { at, failed } = session.signIn;
+    toast((at ? 'Last sign-in at ' + new Date(at).toLocaleString() : 'First sign-in') + ', ' + failed + ' failed attempts ' + (at ? 'since' : 'before sign-in'));
+  }
+  if (!session.user && location.pathname === '/papillon/suite/signed-out') {
+    return mount(h('main', { class: 'signin' }, h('div', {}, h('h1', {}, 'Signed out'),
+      h('p', {}, 'Your Papillon session has ended.'), btn('Sign in again', () => go('/papillon/suite/', true)))), 'Signed out');
+  }
   if (!session.user) return signIn();
-  if (session.user.must_change) return mount(h('main', { class: 'signin' }, h('div', {}, h('h1', {}, 'Choose a password'), h('p', {}, 'Your current one was made by an administrator.'), passwordForm(async () => { session.user.must_change = false; route(); }))), 'Choose a password');
+  if (session.user.must_change) return mount(h('main', { class: 'signin' }, h('div', {}, h('h1', {}, 'Choose a password'), h('p', {}, 'Your current password has expired or must be changed.'), passwordForm(async () => { session.user.must_change = false; route(); }))), 'Choose a password');
   const seg = where();
   try {
     // Designer used to be called Studio
@@ -386,9 +398,20 @@ export async function route() {
     if (mine !== routing || leaving) return;
     if (e.code !== 401) { console.error(e); shell('', h('div', { class: 'oops' }, h('h1', {}, 'This page can’t be shown'), h('p', {}, e.message), btn('Go to Home', () => go('/papillon/suite/'))), 'Problem'); } }
 }
+// The system's marking, such as CUI, in a bar at the top and bottom of every page. Portals are public and don't show it
+async function marking() {
+  let m = null;
+  try { m = await api('GET', 'marking'); } catch (e) { console.error(e); }
+  document.querySelectorAll('.marking').forEach(e => e.remove());
+  document.documentElement.classList.toggle('marked', !!m);
+  if (!m) return;
+  const bar = place => h('div', { class: 'marking ' + place, role: place === 'top' ? 'banner' : 'contentinfo', 'aria-label': 'System marking', style: { background: m.background, color: m.color } }, m.text);
+  document.body.prepend(bar('top')); document.body.append(bar('bottom'));
+}
 async function start() {
   // Portals are public: no one signs in
   session.portalZone = null;
   if (location.pathname.startsWith('/papillon/suite/portal/')) return (await import('./run.js')).portal();
+  await marking();
   try { Object.assign(session, await api('GET', 'me')); } catch (e) { if (e.code !== 401) toast(e.message, true); session.user = null; } await route(); }
 start();
