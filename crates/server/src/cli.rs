@@ -45,7 +45,7 @@ enum Cmd {
     /// Ask the AI service in the ai.* settings, to check it works
     Ai {
         #[arg(default_value = "Reply with the single word: ready")] prompt: String,
-        /// Ask for a structured answer with this field, as an AI skill's Answer does: name or name=description. Repeat for more
+        /// Ask for a structured answer with this field, as in the Answer section: name or name=description. Repeat for more
         #[arg(long = "field")] fields: Vec<String>,
     },
     /// Show a log: server, audit or deployments
@@ -395,13 +395,13 @@ fn check(p: &Path, as_json: bool) -> Result<()> {
     for o in &k.objects { *kinds.entry(o.kind.clone()).or_insert(0) += 1 }
     let gaps = deploy::gaps(&k.objects);
     let bad: std::collections::HashSet<&str> = gaps.iter().map(|g| g.0.uuid.as_str()).collect();
-    if as_json { println!("{}", serde_json::to_string_pretty(&json!({ "appianVersion": k.source_version, "databaseScripts": k.scripts.keys().collect::<Vec<_>>(), "objects": kinds, "unreadable": k.problems.iter().filter(|x| x.error).map(|x| json!({ "name": x.name, "message": x.message })).collect::<Vec<_>>(), "gaps": gaps.iter().map(|(o, m)| json!({ "kind": o.kind, "name": o.name, "uuid": o.uuid, "message": m, "advice": deploy::advice(m) })).collect::<Vec<_>>() }))?); return Ok(()) }
+    if as_json { println!("{}", serde_json::to_string_pretty(&json!({ "appianVersion": k.source_version, "databaseScripts": k.scripts.keys().collect::<Vec<_>>(), "objects": kinds, "unreadable": k.problems.iter().filter(|x| x.error).map(|x| json!({ "name": x.name, "message": x.message })).collect::<Vec<_>>(), "gaps": gaps.iter().map(|(o, m)| json!({ "kind": o.kind, "name": o.name, "uuid": o.uuid, "message": m, "advice": deploy::advice(m, "papillon") })).collect::<Vec<_>>() }))?); return Ok(()) }
     println!("Package from Appian {}", k.source_version.as_deref().unwrap_or("(unknown version)"));
     for name in k.scripts.keys() { println!("  SQL    {name}") }
     for (a, n) in &kinds { println!("  {n:>5}  {a}") }
     for x in &k.problems { println!("  {}  {}: {}", if x.error { "ERROR" } else { "note " }, x.name, x.message) }
     println!("\n{} of {} objects use nothing that Papillon is known to lack.", k.objects.len() - bad.len(), k.objects.len());
-    if !gaps.is_empty() { println!("\nNot supported yet:"); let mut by: std::collections::BTreeMap<&str, Vec<&str>> = Default::default(); for (o, m) in &gaps { by.entry(m).or_default().push(&o.name) } let mut l: Vec<_> = by.into_iter().collect(); l.sort_by_key(|x| std::cmp::Reverse(x.1.len())); for (m, o) in l { println!("  {m}. {}\n      {}{}", deploy::advice(m), o.iter().take(4).copied().collect::<Vec<_>>().join(", "), if o.len() > 4 { format!(" and {} more", o.len() - 4) } else { String::new() }) } }
+    if !gaps.is_empty() { println!("\nNot supported yet:"); let mut by: std::collections::BTreeMap<&str, Vec<&str>> = Default::default(); for (o, m) in &gaps { by.entry(m).or_default().push(&o.name) } let mut l: Vec<_> = by.into_iter().collect(); l.sort_by_key(|x| std::cmp::Reverse(x.1.len())); for (m, o) in l { println!("  {m}. {}\n      {}{}", deploy::advice(m, "papillon"), o.iter().take(4).copied().collect::<Vec<_>>().join(", "), if o.len() > 4 { format!(" and {} more", o.len() - 4) } else { String::new() }) } }
     Ok(())
 }
 

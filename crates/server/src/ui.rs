@@ -332,7 +332,17 @@ fn colour(h: &PHost, o: &crate::store::Obj, key: &str) -> Result<Option<String>,
 }
 
 /// Errors are for the site editor. Visitors get the original name and default colours.
-pub fn site_name(h: &PHost, o: &crate::store::Obj) -> String { display_name(h, o).unwrap_or_else(|_| o.name.clone()) }
+pub fn site_name(h: &PHost, o: &crate::store::Obj) -> String {
+    let name = display_name(h, o).unwrap_or_else(|_| o.name.clone());
+    // Only alias the bundled sample's original static label. Respect edits and expressions.
+    if o.uuid == "ae240c90-b55c-48d2-a878-938b5b7663a9" && name == "Case Control Panel"
+        && o.data["settings"]["isStaticDisplayName"] != "false" {
+        if let Ok(mode) = h.app.cfg.effective(&mut h.c.borrow_mut(), "ui.terminology") {
+            return crate::terms::term(&mode, "casesetup").into()
+        }
+    }
+    name
+}
 pub fn site_color(h: &PHost, o: &crate::store::Obj, key: &str) -> Option<String> { colour(h, o, key).ok().flatten() }
 pub fn site_errors(h: &PHost, o: &crate::store::Obj) -> Vec<String> {
     let mut errors = vec![];

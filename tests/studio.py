@@ -444,7 +444,7 @@ def studio(g, url, tag, shot, done, network=True):
     done("a rule supplies the preview, list and linked record view")
 
     # An AI skill: Designer says which service it uses, or that AI is off here, and keeps its answer fields
-    create("AI Skill", f"{tag}_Sort")
+    create("AI Spell", f"{tag}_Sort")
     expect(g.get_by_text(re.compile("AI is turned off in this environment|runs in your browser"))).to_be_visible()
     expect(button("Ask").first).to_be_disabled()
     button("Add field").click()

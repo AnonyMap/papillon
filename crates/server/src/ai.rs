@@ -38,7 +38,7 @@ impl Doc {
             "webp" if bytes.len() > 12 && &bytes[8..12] == b"WEBP" => DocKind::Image("webp", bytes),
             "txt" | "md" | "csv" | "tsv" | "json" | "xml" | "html" | "log" => DocKind::Text(String::from_utf8(bytes).map_err(|_| anyhow!("{name} isn't UTF-8 text"))?),
             "docx" | "odt" => DocKind::Text(crate::documents::text(ext, &bytes, 2 << 20).with_context(|| format!("Papillon can't read the text of {name}"))?),
-            _ => bail!("An AI skill can read PDF, Word, OpenDocument text, plain text and picture files; {name} is a .{ext} file"),
+            _ => bail!("AI requests support PDF, Word, OpenDocument text, plain text and picture files; {name} is a .{ext} file"),
         };
         Ok(Doc { name: name.chars().filter(|c| !c.is_control()).take(200).collect(), kind })
     }
@@ -123,7 +123,7 @@ pub fn check(c: &Config, a: &Ask) -> Result<()> {
     let chars = a.system.chars().count() + a.prompt.chars().count() + a.docs.iter().map(|d| if let DocKind::Text(t) = &d.kind { t.chars().count() } else { 0 }).sum::<usize>();
     if chars as u64 > c.int("ai.max-prompt-chars") { bail!("The prompt has {chars} characters; ai.max-prompt-chars allows {}", c.int("ai.max-prompt-chars")) }
     if a.prompt.trim().is_empty() { bail!("The prompt is empty") }
-    if a.docs.len() > 20 { bail!("An AI skill can send at most 20 documents at once") }
+    if a.docs.len() > 20 { bail!("An AI request can send at most 20 documents at once") }
     let doc_bytes: usize = a.docs.iter().map(Doc::size).sum();
     if doc_bytes as u64 > c.int("ai.max-document-mb") << 20 { bail!("The documents add up to {} MiB; ai.max-document-mb allows {}", doc_bytes >> 20, c.int("ai.max-document-mb")) }
     if a.docs.iter().any(|d| matches!(d.kind, DocKind::Pdf(_))) && matches!(c.get("ai.provider"), "openai" | "azure") { bail!("This AI service takes pictures and text, not PDF files. Anthropic, Vertex and Bedrock read PDFs") }
@@ -234,7 +234,7 @@ pub fn ask(c: &Config, a: &Ask) -> Result<Answer> {
     };
     if matches!(stop.as_str(), "refusal" | "content_filtered" | "guardrail_intervened" | "content_filter") { bail!("The AI service declined to answer this prompt") }
     if j.is_null() { bail!("The AI service sent something that isn't JSON") }
-    if matches!(stop.as_str(), "max_tokens" | "length") && !a.fields.is_empty() { bail!("The answer was cut off at the token limit before it was complete. Raise the skill's maximum tokens: models that reason before answering count that toward the limit") }
+    if matches!(stop.as_str(), "max_tokens" | "length") && !a.fields.is_empty() { bail!("The answer was cut off at the token limit before it was complete. Raise the maximum tokens for this request: models that reason before answering count that toward the limit") }
     let data = if a.fields.is_empty() { None } else { Some(fields(&text, &a.fields)?) };
     // With fields, the text is the declared fields only: anything else the model added stays out of the record
     let text = match &data { Some(m) => J::Object(m.clone()).to_string(), None => text };

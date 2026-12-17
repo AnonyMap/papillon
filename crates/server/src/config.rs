@@ -46,6 +46,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("login.notice", "", "Text everyone must accept on the sign-in page before signing in, such as a system use notice. A blank line starts a new paragraph. Empty shows none"),
     ("login.notice-title", "Notice", "Heading above the sign-in notice"),
     ("login.notice-button", "I agree", "The button that accepts the sign-in notice"),
+    ("ui.terminology", "papillon", "Product names in the interface. Choose papillon or industry. Reload open pages to see the change"),
     ("marking.text", "", "A marking shown in a bar at the top and bottom of every page, such as CUI or UNCLASSIFIED. Empty shows none"),
     ("marking.background", "#502b85", "Background colour of the marking bars, as #rrggbb"),
     ("marking.color", "#ffffff", "Text colour of the marking bars, as #rrggbb"),
@@ -67,16 +68,16 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("procedures.save", "", "Comma-separated appdata routines available to save actions"),
     ("records.allow-unenforced-row-security", "false", "Suppress the error for unreadable imported row rules. The row guard still hides those records"),
     ("integrations.allow-local", "false", "Let integrations call this machine, private networks and cloud metadata addresses"),
-    ("ai.provider", "", "AI service for AI skills: anthropic, bedrock, vertex (Google Vertex AI), azure (Azure OpenAI) or openai (any OpenAI-compatible server, such as vLLM or Ollama). Empty turns AI off"),
+    ("ai.provider", "", "AI service for prompts and drafting: anthropic, bedrock, vertex (Google Vertex AI), azure (Azure OpenAI) or openai (any OpenAI-compatible server, such as vLLM or Ollama). Empty turns AI off"),
     ("ai.model", "", "Model to ask. Defaults to claude-opus-5-5 for anthropic; required for bedrock, vertex, azure (the deployment name) and openai"),
     ("ai.url", "", "Address of the AI service. Defaults to Anthropic's API or the regional Bedrock or Vertex endpoint; required for openai and azure, e.g. http://vllm.internal:8000/v1 or https://contoso.openai.azure.com/openai/v1"),
     ("ai.region", "", "AWS region for Bedrock or Google Cloud location for Vertex"),
     ("ai.project", "", "Google Cloud project ID or number for Vertex"),
     ("ai.vertex-stream", "false", "Use streamRawPredict on Vertex and assemble the answer before returning it"),
-    ("ai.max-tokens", "4096", "Most tokens one answer may use. A skill can ask for fewer"),
-    ("ai.max-prompt-chars", "200000", "Longest prompt, in characters, that a skill may send"),
+    ("ai.max-tokens", "4096", "Most tokens one answer may use. A request can ask for fewer"),
+    ("ai.max-prompt-chars", "200000", "Longest prompt, in characters, that a request may send"),
     ("ai.timeout-seconds", "120", "How long to wait for an answer"),
-    ("ai.calls-per-user-hour", "200", "Most AI skill calls one person, or one process's starter, may make in an hour. 0 for no limit"),
+    ("ai.calls-per-user-hour", "200", "Most AI calls one person, or one process's starter, may make in an hour. 0 for no limit"),
     ("ai.max-document-mb", "20", "Most documents, in MiB, one AI request may send"),
     ("ai.max-concurrent", "4", "Most AI requests one node sends at once. More wait for a free place, up to 10 seconds"),
     ("ai.fallbacks", "true", "With anthropic, let a model that declines a prompt hand it to another Claude model in the same request"),
@@ -145,10 +146,11 @@ fn hex_colour(v: &str) -> bool { v.len() == 7 && v.starts_with('#') && v[1..].ch
 /// Only these non-secret defaults can be changed from the console. Read them at
 /// the point of use so a second node sees a committed change on its next request.
 pub fn editable(k: &str) -> bool {
-    matches!(k, "tasks.email" | "export.max-rows" | "cleanup.screen-hours" | "node.forget-hours" | "login.notice" | "login.notice-title" | "login.notice-button" | "marking.text" | "marking.background" | "marking.color")
+    matches!(k, "ui.terminology" | "tasks.email" | "export.max-rows" | "cleanup.screen-hours" | "node.forget-hours" | "login.notice" | "login.notice-title" | "login.notice-button" | "marking.text" | "marking.background" | "marking.color")
 }
 pub fn validate_default(k: &str, value: &str) -> Result<()> {
     let max = match k {
+        "ui.terminology" => return if matches!(value, "papillon" | "industry") { Ok(()) } else { bail!("Choose papillon or industry") },
         "tasks.email" => return if matches!(value, "true" | "false") { Ok(()) } else { bail!("Choose true or false") },
         "login.notice" => return if value.chars().count() <= 20_000 { Ok(()) } else { bail!("Keep the notice under 20,000 characters") },
         "login.notice-title" | "login.notice-button" => return if (1..=100).contains(&value.trim().chars().count()) { Ok(()) } else { bail!("Enter 1 to 100 characters") },
@@ -220,7 +222,7 @@ impl Config {
         let c = Config { home: home.into(), map, sources, topology };
         for e in c.get("metrics.allow").split(',').map(str::trim).filter(|e| !e.is_empty()) { crate::cidr::network(e).context("metrics.allow")?; }
         ensure!(matches!(c.int("audit.retention-days"), 0 | 90..), "audit.retention-days must be 0 (keep everything) or at least 90");
-        for k in ["marking.text", "marking.background", "marking.color"] { validate_default(k, c.get(k)).with_context(|| format!("{k} is not valid"))?; }
+        for k in ["ui.terminology", "marking.text", "marking.background", "marking.color"] { validate_default(k, c.get(k)).with_context(|| format!("{k} is not valid"))?; }
         for k in ["server.port", "db.port", "smtp.port"] { c.get(k).parse::<u16>().with_context(|| format!("{k} must be a port number"))?; }
         ensure!(matches!(c.get("server.trusted-proxy-hops").parse::<u8>(), Ok(1..=10)), "server.trusted-proxy-hops must be 1 to 10");
         if !matches!(c.get("documents.storage"), "database" | "s3") { bail!("documents.storage must be database or s3") }
@@ -295,7 +297,7 @@ mod tests {
     }
     #[test] fn unknown_and_bad_settings_are_refused() {
         let d = std::env::temp_dir().join(format!("pp-{}", uuid::Uuid::new_v4())); std::fs::create_dir_all(d.join("conf")).unwrap();
-        for (t, m) in [("db.tls=prefer", "db.tls"), ("metrics.allow=10.0.0.0/40", "metrics.allow"), ("marking.background=red", "marking.background"), ("db.tls=verify", "db.ca-file"), ("cleanup.process-days=-1", "cleanup.process-days"), ("cleanup.version-days=4294967297", "cleanup.version-days"), ("cleanup.screen-hours=0", "cleanup.screen-hours"), ("upload.max-mb=1024", "upload.max-mb"), ("upload.max-mb=18446744073709551615", "upload.max-mb"), ("db.prot=1", "Unknown setting"), ("db.port=abc", "port number"), ("nonsense", "mistake")] { std::fs::write(d.join("conf/custom.properties"), t).unwrap(); let e = format!("{:#}", Config::from_dir(&d).unwrap_err()); assert!(e.contains(m), "{e}"); }
+        for (t, m) in [("ui.terminology=other", "ui.terminology"), ("db.tls=prefer", "db.tls"), ("metrics.allow=10.0.0.0/40", "metrics.allow"), ("marking.background=red", "marking.background"), ("db.tls=verify", "db.ca-file"), ("cleanup.process-days=-1", "cleanup.process-days"), ("cleanup.version-days=4294967297", "cleanup.version-days"), ("cleanup.screen-hours=0", "cleanup.screen-hours"), ("upload.max-mb=1024", "upload.max-mb"), ("upload.max-mb=18446744073709551615", "upload.max-mb"), ("db.prot=1", "Unknown setting"), ("db.port=abc", "port number"), ("nonsense", "mistake")] { std::fs::write(d.join("conf/custom.properties"), t).unwrap(); let e = format!("{:#}", Config::from_dir(&d).unwrap_err()); assert!(e.contains(m), "{e}"); }
         std::fs::write(d.join("conf/custom.properties"), "papillon.server.port=9001\n# note\n").unwrap(); assert_eq!(Config::from_dir(&d).unwrap().int("server.port"), 9001);
         std::fs::remove_dir_all(d).unwrap();
     }

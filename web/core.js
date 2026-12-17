@@ -1,3 +1,4 @@
+import { term, setTerminology } from './terms.js';
 // Small shared toolkit: DOM building, API calls, routing, dialogs, sign-in.
 export const $ = (s, r = document) => r.querySelector(s);
 
@@ -246,10 +247,10 @@ export const link = (path, ...kids) => h('a', { href: path, onclick: e => { if (
 addEventListener('popstate', () => { guard = null; route(); });
 addEventListener('beforeunload', e => { if (guard?.()) e.preventDefault(); });
 
-export function mount(el, title) {
+export function mount(el, title, brand = 'Papillon') {
   const favicon = $('link[rel=icon]');
   if (favicon && favicon.getAttribute('href') !== '/suite/static/logo.svg') favicon.href = '/suite/static/logo.svg';
-  guard = null; $('#app').style.backgroundColor = ''; $('#app').replaceChildren(...[el].flat()); document.title = title ? `${title} · Papillon` : 'Papillon'; scrollTo(0, 0); }
+  guard = null; $('#app').style.backgroundColor = ''; $('#app').replaceChildren(...[el].flat()); document.title = title ? `${title} · ${brand}` : brand; scrollTo(0, 0); }
 /** Papillon's own top bar, used outside sites. */
 export const ICONS = () => Object.keys(I);
 function environment(b) {
@@ -264,7 +265,7 @@ export function shell(active, body, title, cls = '', b = {}) {
   const tab = (p, l, k) => { const a = link(p, l); if (active === k) a.setAttribute('aria-current', 'page'); return a; };
   const style = environment(b);
   mount([h('header', { class: 'top' + (style['--env-bar'] ? ' branded' : ''), style }, h('a', { class: 'brand', href: '/suite/', onclick: e => { e.preventDefault(); go('/suite/'); } }, h('img', { src: environmentLogo(b), alt: '' }), b.name || 'Papillon'),
-    h('nav', { 'aria-label': 'Main' }, tab('/suite/', 'Home', 'home'), tab('/suite/news', 'News', 'news'), u.role !== 'user' && tab('/suite/design', 'Designer', 'design'), u.role === 'admin' && tab('/suite/admin', 'Admin console', 'admin')), account()),
+    h('nav', { 'aria-label': 'Main' }, tab('/suite/', 'Home', 'home'), tab('/suite/news', 'News', 'news'), u.role !== 'user' && tab('/suite/design', term('designer'), 'design'), u.role === 'admin' && tab('/suite/admin', 'Admin console', 'admin')), account()),
   h('main', { class: cls, style }, body)], title);
   if (b.name) document.title = title + ' · ' + b.name;
   $('#app').style.backgroundColor = style['--env-bg'] || '';
@@ -399,9 +400,13 @@ export async function route() {
     if (e.code !== 401) { console.error(e); shell('', h('div', { class: 'oops' }, h('h1', {}, 'This page can’t be shown'), h('p', {}, e.message), btn('Go to Home', () => go('/suite/'))), 'Problem'); } }
 }
 // The system's marking, such as CUI, in a bar at the top and bottom of every page. Portals are public and don't show it
-async function marking() {
+async function boot() {
   let m = null;
-  try { m = await api('GET', 'marking'); } catch (e) { console.error(e); }
+  try {
+    const data = await api('GET', 'boot');
+    setTerminology(data.terminology);
+    m = data.marking;
+  } catch (e) { console.error(e); }
   document.querySelectorAll('.marking').forEach(e => e.remove());
   document.documentElement.classList.toggle('marked', !!m);
   if (!m) return;
@@ -412,6 +417,6 @@ async function start() {
   // Portals are public: no one signs in
   session.portalZone = null;
   if (location.pathname.startsWith('/suite/portal/')) return (await import('./run.js')).portal();
-  await marking();
+  await boot();
   try { Object.assign(session, await api('GET', 'me')); } catch (e) { if (e.code !== 401) toast(e.message, true); session.user = null; } await route(); }
 start();

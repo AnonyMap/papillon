@@ -1,3 +1,4 @@
+import { term, setTerminology } from './terms.js';
 // Admin console, for whoever runs the servers.
 import { go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, upgradeButton, icon, act } from './core.js';
 const enc = encodeURIComponent, PAGES = { overview: 'Overview', branding: 'Branding', profiles: 'CSS profiles', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', mailboxes: 'Incoming mail', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
@@ -97,7 +98,7 @@ const V = {
   },
   async users() {
     const l = await api('GET', 'admin/users');
-    const edit = u => { const zone = zonePicker(u?.zone), supervisor = select([['', 'None'], ...l.filter(x => x.username !== u?.username && (x.active || x.username === u?.supervisor)).map(x => x.username)], u?.supervisor || ''), department = input(u?.department), f = input(u?.firstName), s = input(u?.lastName), e = input(u?.email, { type: 'email' }), n = input(u?.username, { readonly: !!u }), r = select([['user', 'User: uses apps'], ['designer', 'Designer: builds apps in Designer'], ['admin', 'Administrator: everything']], u?.role || 'user'); dialog(u ? 'Change ' + u.username : 'New user', [field('Username', n), field('First name', f), field('Last name', s), field('Email', e), field('Department', department), field('Time zone', zone), field('Role', r), u && field('Supervisor', supervisor)], [['Save', async () => { const b = { username: n.value, firstName: f.value, lastName: s.value, email: e.value, department: department.value, zone: zone.value, role: r.value, supervisor: supervisor.value }; if (u) await api('PUT', 'admin/users/' + enc(u.username), b); else { const x = await api('POST', 'admin/users', b); secret('User created', `Give ${n.value} this one-time password. It isn’t shown again.`, x.password); } reload(); }, 'primary']]); };
+    const edit = u => { const zone = zonePicker(u?.zone), supervisor = select([['', 'None'], ...l.filter(x => x.username !== u?.username && (x.active || x.username === u?.supervisor)).map(x => x.username)], u?.supervisor || ''), department = input(u?.department), f = input(u?.firstName), s = input(u?.lastName), e = input(u?.email, { type: 'email' }), n = input(u?.username, { readonly: !!u }), r = select([['user', 'User: uses apps'], ['designer', `Designer: builds apps in ${term('designer')}`], ['admin', 'Administrator: everything']], u?.role || 'user'); dialog(u ? 'Change ' + u.username : 'New user', [field('Username', n), field('First name', f), field('Last name', s), field('Email', e), field('Department', department), field('Time zone', zone), field('Role', r), u && field('Supervisor', supervisor)], [['Save', async () => { const b = { username: n.value, firstName: f.value, lastName: s.value, email: e.value, department: department.value, zone: zone.value, role: r.value, supervisor: supervisor.value }; if (u) await api('PUT', 'admin/users/' + enc(u.username), b); else { const x = await api('POST', 'admin/users', b); secret('User created', `Give ${n.value} this one-time password. It isn’t shown again.`, x.password); } reload(); }, 'primary']]); };
     return [head('Users', null, btn('Default time zone', async () => {
       const zone = zonePicker(await api('GET', 'admin/zone'), false);
       dialog('Default time zone', field('Time zone', zone), [['Cancel', () => {}], ['Save', async () => {
@@ -303,7 +304,7 @@ const V = {
       dialog(m ? 'Change mailbox' : 'New mailbox', [
         field('IMAP server', host), field('Port', port), field('Connection', tls), field('Mailbox username', login),
         field('Password', password, m && 'Leave empty to keep the current password.'),
-        field('Process model', model, 'Set up four parameters in Designer. Use Text for sender, subject and body, and a list of Document for attachments.'),
+        field('Process model', model, `Set up four parameters in ${term('designer')}. Use Text for sender, subject and body, and a list of Document for attachments.`),
         field('Trusted mail server ID', verifier, 'Leave blank to ignore Authentication-Results. Only trust a gateway that removes forged headers. Add authenticationResults (Any Type) to receive the checks.'),
         field('Run as', run, 'Use a dedicated Papillon username with access to the model. Anyone who can email this address can trigger it.'),
         h('label', { class: 'one' }, enabled, 'Poll INBOX, including existing messages')
@@ -331,8 +332,9 @@ const V = {
   async logs(f = 'server.log') { const l = await api('GET', 'admin/logs/' + f); return [head('Logs', 'The last 500 lines from the node that answered. Each node keeps its own files.', select([['server.log', 'Server'], ['audit.csv', 'Audit'], ['deployments.csv', 'Deployments']], f, { 'aria-label': 'Log', onchange: e => { history.replaceState({}, '', '/suite/admin/logs/' + e.target.value); reload(); } }), btn('Refresh', reload)), h('pre', { class: 'log', tabindex: 0 }, l.join('\n') || 'Empty')]; },
   async settings() {
     const rows = await api('GET', 'admin/settings');
+    setTerminology(rows.find(s => s.name === 'ui.terminology')?.value);
     const edit = s => {
-      const current = s.saved ?? s.default, control = s.name === 'tasks.email' ? select(['true', 'false'], current) : s.name === 'login.notice' ? h('textarea', { rows: 12, style: { width: '100%' } }, current) : s.name.startsWith('login.') || s.name === 'marking.text' ? input(current) : s.name.startsWith('marking.') ? input(current, { type: 'color' }) : input(current, { type: 'number', min: 1 });
+      const current = s.saved ?? s.default, control = s.name === 'ui.terminology' ? select(['papillon', 'industry'], current) : s.name === 'tasks.email' ? select(['true', 'false'], current) : s.name === 'login.notice' ? h('textarea', { rows: 12, style: { width: '100%' } }, current) : s.name.startsWith('login.') || s.name === 'marking.text' ? input(current) : s.name.startsWith('marking.') ? input(current, { type: 'color' }) : input(current, { type: 'number', min: 1 });
       const save = async reset => {
         await api(reset ? 'DELETE' : 'PUT', 'admin/settings/' + enc(s.name), reset ? undefined : { value: control.value });
         toast(reset ? 'Database setting removed' : 'Setting saved'); reload();

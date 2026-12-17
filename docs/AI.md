@@ -1,8 +1,8 @@
-# AI skills
+# AI Spells
 
-An **AI skill** asks a large language model to do one job, such as sorting a request, summing up notes or pulling fields out of a letter, and gives the answer back to an interface or a process. Builders make them in Designer. Administrators choose which AI service they use, so nothing leaves the environment unless an administrator has set that up.
+An **AI Spell** asks a large language model to do one job, such as sorting a request, summing up notes or pulling fields out of a letter, and gives the answer back to an interface or a process. Builders make them in Papillon Forge (Designer). Administrators choose which AI service they use, so nothing leaves the environment unless an administrator has set that up.
 
-Appian has a similar AI skill object (its prompt builder skill) and an Execute Generative AI Skill smart service. Papillon's skills work the same way, but they are its own design: Appian's AI skill objects in an imported package are kept, not run.
+Appian has a similar AI skill object (its prompt builder skill) and an Execute Generative AI Skill smart service. Papillon's spells work the same way, but they are its own design: Appian's AI skill objects in an imported package are kept, not run.
 
 ## For administrators: choose a service
 
@@ -41,7 +41,7 @@ On Google Cloud, enable the Anthropic model in the project and grant the runtime
 
 GKE Workload Identity and Compute Engine use the default service account token from `metadata.google.internal` with the Google metadata header. `GCE_METADATA_HOST` overrides the host. Outside Google Cloud, point `GOOGLE_APPLICATION_CREDENTIALS` at a protected service account JSON key file. This takes precedence and uses a signed JWT grant. A bad file fails the request. Each node caches the token until five minutes before expiry.
 
-Vertex uses `rawPredict` by default. Set `ai.vertex-stream=true` for `streamRawPredict`. Both use `anthropic_version=vertex-2023-10-16` and return a complete answer to the skill. A truncated stream fails.
+Vertex uses `rawPredict` by default. Set `ai.vertex-stream=true` for `streamRawPredict`. Both use `anthropic_version=vertex-2023-10-16` and return a complete answer to the spell. A truncated stream fails.
 
 On Azure, leave `ai.api-key` empty and give Papillon an identity with the **Cognitive Services OpenAI User** role on the resource. Papillon asks for a token for `https://cognitiveservices.azure.com`, the way Azure's own libraries do: AKS workload identity first (`AZURE_FEDERATED_TOKEN_FILE`, `AZURE_CLIENT_ID` and `AZURE_TENANT_ID`, set by the webhook), then App Service, Functions or Container Apps managed identity, then a virtual machine's. For a user-assigned identity, set `AZURE_CLIENT_ID`. In Azure Government, also set `AZURE_AUTHORITY_HOST=https://login.microsoftonline.us`. On AKS:
 
@@ -56,13 +56,13 @@ Tokens are kept until five minutes before they expire. The node needs to reach `
 
 With the chart's NetworkPolicy egress rules on, allow the pods to reach the service. With Ansible, put the settings in `papillon_settings` and the key in `papillon_secrets` from the vault ([Other settings](ANSIBLE.md#other-settings)).
 
-Check it from any node with `papillon ai`, which asks the service to reply "ready" and prints the model and token counts. `papillon ai "<text>" --field category="Roof, Plumbing or Other" --field summary` asks for a structured answer the way a skill with fields does. The admin console lists the settings under Settings, and Designer shows builders which service and model their skills use.
+Check it from any node with `papillon ai`, which asks the service to reply "ready" and prints the model and token counts. `papillon ai "<text>" --field category="Roof, Plumbing or Other" --field summary` asks for a structured answer the way a spell with fields does. The admin console lists the settings under Settings, and Forge shows builders which service and model their spells use.
 
 Other settings:
 
 | Setting | Default | |
 |---|---|---|
-| `ai.max-tokens` | 4096 | Longest answer any skill may ask for |
+| `ai.max-tokens` | 4096 | Longest answer any spell may ask for |
 | `ai.max-prompt-chars` | 200000 | Longest prompt; longer ones are refused before anything is sent |
 | `ai.timeout-seconds` | 120 | How long to wait for an answer |
 | `ai.calls-per-user-hour` | 200 | Most calls one person may make in an hour, across all nodes, failed ones included. A process step counts against the account it runs as. 0 for no limit |
@@ -75,19 +75,19 @@ Papillon trusts `ai.url` because only an administrator sets it, so a self-hosted
 
 ### What is sent and what is kept
 
-- A request contains the skill's instructions, its prompt with the rule inputs filled in, and the documents the skill names. Nothing else: not the record, the person's name or the session, unless the skill's builder put them into the prompt.
-- Prompts and answers aren't stored or logged. The audit log (`pp_audit`, action `ai skill`, and `audit.csv`) records who asked, which skill, the service, model and token counts, or that the call failed. Why it failed, with the service's own message, goes to the server log only; people using the skill see a short reason.
-- The answer is data. Papillon never runs it as an expression, and with fields it keeps only the fields the skill declares, each as text, so an answer can't add values a form didn't ask for.
+- A request contains the spell's instructions, its prompt with the rule inputs filled in, and the documents the spell names. Nothing else: not the record, the person's name or the session, unless the spell's builder put them into the prompt.
+- Prompts and answers aren't stored or logged. The audit log (`pp_audit`, action `ai skill`, and `audit.csv`) records who asked, which spell, the service, model and token counts, or that the call failed. Why it failed, with the service's own message, goes to the server log only; people using the spell see a short reason.
+- The answer is data. Papillon never runs it as an expression, and with fields it keeps only the fields the spell declares, each as text, so an answer can't add values a form didn't ask for.
 - Where data may go is the authorizing official's decision. For controlled data, use a model your authorization covers: Bedrock in GovCloud, or a model you host inside the boundary with `ai.provider=openai`.
 
-## For builders: make a skill
+## For builders: make a spell
 
-In Designer, choose **New > AI Skill**. A skill has:
+In Forge, choose **New > AI Spell**. A spell has:
 
 - **Inputs**, like an expression rule's.
 - **Instructions**: what the model should do, the same every time. Plain text or an expression.
 - **Prompt**: what to ask each time, usually an expression built from the inputs, such as `"Inspection notes: " & ri!notes`.
-- **Documents** (optional): an expression for documents to read along with the prompt, such as `ri!attachments`. PDFs and pictures (PNG, JPEG, GIF, WebP) go as they are to Anthropic and Bedrock; Word, OpenDocument and text files go as their text. OpenAI-compatible services get text and pictures, not PDFs. Only documents the person using the skill may open are sent, each once, up to 20 and `ai.max-document-mb` in all (counted on the stored files, before any is read). PowerPoint isn't read yet. On a portal, documents are opened as the portal's service account, so don't pass a document id a visitor can choose unless the service account may only open that visitor's files.
+- **Documents** (optional): an expression for documents to read along with the prompt, such as `ri!attachments`. PDFs and pictures (PNG, JPEG, GIF, WebP) go as they are to Anthropic and Bedrock; Word, OpenDocument and text files go as their text. OpenAI-compatible services get text and pictures, not PDFs. Only documents the person using the spell may open are sent, each once, up to 20 and `ai.max-document-mb` in all (counted on the stored files, before any is read). PowerPoint isn't read yet. On a portal, documents are opened as the portal's service account, so don't pass a document id a visitor can choose unless the service account may only open that visitor's files.
 - **Answer**: leave the fields empty for a text answer. Add fields (a name and what it holds) to get a map back, such as `category` and `summary`. Fields are always text; convert them with `tointeger()` and the like.
 - **Most tokens in an answer**, 4096 at first, up to the administrator's `ai.max-tokens`. Models that reason before they answer, as many self-hosted ones do, count that reasoning toward the limit: a three-field answer from a small local model took about 1,500 tokens.
 
@@ -95,7 +95,7 @@ Press **Ask** to try it with test values. That sends a real request.
 
 ### Use it
 
-A skill is called like an integration that changes data, so it runs only when someone saves or submits, in a process, or in a web API, never just because an interface is shown:
+A spell is called like an integration that changes data, so it runs only when someone saves or submits, in a process, or in a web API, never just because an interface is shown:
 
 ```
 a!buttonWidget(
@@ -111,7 +111,7 @@ a!buttonWidget(
 )
 ```
 
-In a process, use a **Call Integration** step: give it the skill and its inputs by name, and save its Success, Result and Error outputs into process variables.
+In a process, use a **Call Integration** step: give it the spell and its inputs by name, and save its Success, Result and Error outputs into process variables.
 
 The result is a map:
 
@@ -119,7 +119,7 @@ The result is a map:
 |---|---|
 | `success` | true or false |
 | `result.text` | The whole answer |
-| `result.data` | The fields, when the skill has any |
+| `result.data` | The fields, when the spell has any |
 | `result.model`, `result.inputTokens`, `result.outputTokens` | Which model answered and how many tokens it used |
 | `error.title`, `error.message` | Why it failed: AI turned off, the hourly limit reached, the service declined or couldn't be reached |
 
@@ -131,7 +131,7 @@ The result is a map:
 
 ## For builders: draft expressions
 
-When AI is on, Designer's larger expression editors have a **Draft** button. Describe what the expression or interface should do, or how to change the current one, and the AI service drafts it. Papillon checks that the draft parses and shows it next to the token counts. **Use this draft** replaces the editor's text; nothing is saved until you save the object, so review it the way you would review a colleague's change. To rebuild a paper form, attach a picture or PDF up to 8 MiB and describe what you need. Check the filename and picture preview before choosing **Draft**. **Remove** clears the attachment. PDFs need Anthropic or Bedrock. Compare the resulting fields, labels and order against the original. With an expression in the editor, **Explain** describes what it does and points out parts that look wrong or fragile; it changes nothing.
+Choose **Familiar** in a large expression editor in Forge. Drafting and explanations require an AI provider. Describe what the expression or interface should do, or how to change the current one, and the AI service drafts it. Papillon checks that the draft parses and shows it next to the token counts. **Use this draft** replaces the editor's text; nothing is saved until you save the object, so review it the way you would review a colleague's change. To rebuild a paper form, attach a picture or PDF up to 8 MiB and describe what you need. Check the filename and picture preview before choosing **Draft**. **Remove** clears the attachment. PDFs need Anthropic or Bedrock. Compare the resulting fields, labels and order against the original. With an expression in the editor, **Explain** describes what it does and points out parts that look wrong or fragile; it changes nothing.
 
 A draft request sends your description, the current expression, any file you attach, and the names (with inputs or fields) of the rules, interfaces, constants, integrations and record types you can see. It counts toward your `ai.calls-per-user-hour` and is in the audit log as `Designer draft`. Only designers can draft.
 
@@ -144,10 +144,10 @@ A draft request sends your description, the current expression, any file you att
 
 What comes next, in order. Each step keeps the rules above: AI runs only when someone saves or a process step runs, a person decides what is kept, and every request is limited and audited.
 
-1. **Appian packages.** Import Appian's generative AI skill objects as AI skills (the prompt, instructions and fields map directly), and run the Execute Generative AI Skill smart service by its own ID, so imported processes need no changes. Document extraction and classification skills become AI skills with documents and fields, with a review task for low-confidence answers.
+1. **Appian packages.** Import Appian's generative AI skill objects as AI Spells (the prompt, instructions and fields map directly), and run the Execute Generative AI Skill smart service by its own ID, so imported processes need no changes. Document extraction and classification skills become AI Spells with documents and fields, with a review task for low-confidence answers.
 2. **Other clouds' credentials.** Bedrock uses the platform's AWS role and Azure OpenAI the platform's managed or workload identity. Vertex supports workload identity and service account keys. Check these against a real Google project.
 3. **Answers that arrive as they are written.** Streaming into an interface for long answers, with a Stop button, and conversations over several turns kept in a local variable.
-4. **Designer help beyond drafts and explanations.** Explain a failed test, suggest test cases, and draft a record type or interface from a description, always shown as a change to review.
+4. **Forge help beyond drafts and explanations.** Explain a failed test, suggest test cases, and draft a record type or interface from a description, always shown as a change to review.
 5. **Asking about records.** A person asks a question in words; the model writes an `a!queryRecordType` the person's own record security still applies to, shows the query and the rows, and never reads rows itself. Searching documents by meaning (embeddings in PostgreSQL with pgvector) would come after that, and only if people need it.
 
-Agents that act on their own, choosing steps and writing records without a person deciding, are left out on purpose. A process model already says who decides what; an AI skill fills in a step, it doesn't replace the model.
+Agents that act on their own, choosing steps and writing records without a person deciding, are left out on purpose. A process model already says who decides what; an AI Spell fills in a step, it doesn't replace the model.

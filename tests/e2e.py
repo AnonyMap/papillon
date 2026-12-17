@@ -3477,6 +3477,22 @@ def main():
     eq("and lifts a passed expiry date", sql_one("select expires_on is null from pp_user where username='ben'"), "t")
     eq("ben still signs in", Client(b, "ben", passwords["ben"]).status, 200)
 
+    section("Product names")
+    def boot(): return anon_b("GET", "/suite/api/boot")[1]
+    eq("public boot defaults", boot(), {"terminology": "papillon", "marking": None})
+    eq("a designer cannot change names", dee("PUT", settings + "/ui.terminology", {"value": "industry"})[0], 403)
+    eq("reject unknown terminology", change("ui.terminology", "custom"), 400)
+    eq("an administrator chooses industry terms", change("ui.terminology", "industry"), 200)
+    eq("other node changes without restart", boot()["terminology"], "industry")
+    def refused():
+        return U["otto"]("GET", "/suite/api/studio/objects", node=b)
+    code, message = refused()
+    check("access denied with industry name", code == 403 and "Papillon Designer" in str(message), message)
+    eq("restore terminology", adm("DELETE", settings + "/ui.terminology")[0], 200)
+    eq("other node restores default", boot()["terminology"], "papillon")
+    code, message = refused()
+    check("access denied with default name", code == 403 and "Papillon Forge" in str(message), message)
+
     section("System marking")
     eq("no marking by default", anon_b("GET", "/suite/api/marking")[1], None)
     eq("a designer can't set it", dee("PUT", settings + "/marking.text", {"value": "CUI"})[0], 403)
@@ -3484,6 +3500,7 @@ def main():
     eq("a colour must be #rrggbb", change("marking.background", "red;position:fixed"), 400)
     eq("an administrator sets a marking", change("marking.text", "CUI"), 200)
     eq("everyone, signed in or not, gets it from any node", anon_b("GET", "/suite/api/marking")[1], {"text": "CUI", "background": "#502b85", "color": "#ffffff"})
+    eq("boot includes the same marking", boot()["marking"], anon_b("GET", "/suite/api/marking")[1])
     eq("and a colour", change("marking.background", "#007a33"), 200)
     eq("the colour changes", anon_b("GET", "/suite/api/marking")[1]["background"], "#007a33")
     for k in ["marking.text", "marking.background"]: adm("DELETE", settings + "/" + k)

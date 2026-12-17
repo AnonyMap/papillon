@@ -192,7 +192,7 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
         (&M::PUT, ["Groups", id]) => {
             let j = body()?;
             let (u, n) = find_group(&mut c, id)?;
-            if j["displayName"].as_str().is_some_and(|x| !x.eq_ignore_ascii_case(&n)) { return bad("mutability", "Rename groups in Papillon's Designer, where applications use them") }
+            if j["displayName"].as_str().is_some_and(|x| !x.eq_ignore_ascii_case(&n)) { return bad("mutability", "Rename groups in Papillon's group editor, where applications use them") }
             let mut t = c.transaction()?;
             members(&mut t, &u, &j["members"], Change::Replace)?;
             crate::store::audit(&mut t, &by, "group-members", &u, &n)?;
@@ -212,10 +212,10 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
                     ("add", "members") => members(&mut t, &u, &v, Change::Add)?,
                     ("remove", "members") => if v.is_null() { members(&mut t, &u, &json!([]), Change::Replace)? } else { members(&mut t, &u, &v, Change::Remove)? },
                     ("replace", "members") => members(&mut t, &u, &v, Change::Replace)?,
-                    ("replace", "displayname") => if !s(&v).eq_ignore_ascii_case(&n) { return bad("mutability", "Rename groups in Papillon's Designer, where applications use them") },
+                    ("replace", "displayname") => if !s(&v).eq_ignore_ascii_case(&n) { return bad("mutability", "Rename groups in Papillon's group editor, where applications use them") },
                     ("add" | "replace", "") => {
                         if let Some(m) = v.get("members") { members(&mut t, &u, m, if kind == "add" { Change::Add } else { Change::Replace })? }
-                        if v.get("displayName").is_some_and(|d| !s(d).eq_ignore_ascii_case(&n)) { return bad("mutability", "Rename groups in Papillon's Designer, where applications use them") }
+                        if v.get("displayName").is_some_and(|d| !s(d).eq_ignore_ascii_case(&n)) { return bad("mutability", "Rename groups in Papillon's group editor, where applications use them") }
                     }
                     _ => {}
                 }

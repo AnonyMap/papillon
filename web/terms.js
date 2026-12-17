@@ -1,0 +1,13 @@
+// Keep the table in JSON. The server reads this same block at compile time.
+const names = {
+  "designer":  { "papillon": "Forge",     "industry": "Designer" },
+  "artificer": { "papillon": "Artificer", "industry": "Composer" },
+  "familiar":  { "papillon": "Familiar",  "industry": "AI Copilot" },
+  "casesetup": { "papillon": "Case Loom", "industry": "Case Management Studio" },
+  "aiSkill":   { "papillon": "AI Spell",  "industry": "AI Skill" }
+};
+
+let mode = 'papillon';
+export function setTerminology(value) { mode = value === 'industry' ? value : 'papillon'; }
+export function term(key) { return names[key][mode]; }
+export function product(key) { return 'Papillon ' + term(key); }

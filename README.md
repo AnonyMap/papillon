@@ -30,10 +30,10 @@ Papillon runs business applications made of forms, records, tasks and processes.
 
 | | |
 |---|---|
-| **Designer** | Laid out like Appian Designer. Drag-and-drop interfaces, a process modeler, record types, decision tables, sites, integrations, Web APIs, expression rules with saved test cases. Every edit has a live preview, versions and undo. |
+| **Papillon Forge (Designer)** | Laid out like Appian Designer. Drag-and-drop interfaces, a process modeler, record types, decision tables, sites, integrations, Web APIs, expression rules with saved test cases. Every edit has a live preview, versions and undo. |
 | **Applications** | Sites with your branding, dashboards, charts, record lists and views, tasks and forms. They work on a phone. |
 | **Processes** | User tasks, gateways, timers, subprocesses and record writes. Running processes survive restarts. One that fails stops at that step, and continues when someone has fixed the cause. |
-| **AI** | AI skills, like Appian's: a prompt built from rule inputs, an answer in named fields, PDFs, pictures and Word files as input. Run by Amazon Bedrock (GovCloud included, signed with the platform's AWS role), the Anthropic API or a model you host. Designer drafts and explains expressions. Off until an administrator turns it on, limited per person and audited. |
+| **AI** | AI Spells, like Appian's: a prompt built from rule inputs, an answer in named fields, PDFs, pictures and Word files as input. Run by Amazon Bedrock (GovCloud included, signed with the platform's AWS role), the Anthropic API or a model you host. Familiar drafts and explains expressions in Forge. Off until an administrator turns it on, limited per person and audited. |
 | **Plug-ins** | Built-in versions of popular AppMarket plug-ins (People Functions, Content Tools, Excel Tools and more), and component plug-ins in an isolated frame. |
 | **Packages** | Imports Appian ZIP packages and exports them again. Objects you didn't change come back byte for byte. |
 | **Deployment** | Inspect, import and export from the command line, or through an API with the addresses and fields that Appian documents. |
@@ -70,7 +70,7 @@ It starts PostgreSQL, two nodes and a load balancer, with Equipment Requests, [C
 |---|---|
 | `ana` | The application, as someone who asks for equipment |
 | `ben` | The application, as an approver |
-| `dee` | Designer |
+| `dee` | Forge |
 | `jo`, `lou`, `val` | Score a [public proposal](http://localhost:8080/suite/portal/fund), review its budget and award a grant |
 | `admin` | Everything, including [Case Management](http://localhost:8080/suite/sites/cases) and the admin console |
 
@@ -150,7 +150,7 @@ All state is in PostgreSQL, so any node can answer any request and you can lose 
 | `crates/process` | Process models and the engine that runs them |
 | `crates/server` | HTTP, database, records, security, command line |
 | `crates/pglite` | Lets the server use a PostgreSQL in the same browser tab, for the sample |
-| `web` | Designer and applications: plain JavaScript, no build step |
+| `web` | Forge and applications: plain JavaScript, no build step |
 | `site` | The sample on GitHub Pages |
 | `deploy`, `examples`, `tests`, `tools` | Container and service files, the sample application, tests, build scripts |
 
@@ -158,14 +158,15 @@ All state is in PostgreSQL, so any node can answer any request and you can lose 
 
 | | |
 |---|---|
-| [TUTORIAL](docs/TUTORIAL.md) | Build a field notebook in Designer in 30 minutes |
+| [TERMS](docs/TERMS.md) | Switch between Papillon and industry product names |
+| [TUTORIAL](docs/TUTORIAL.md) | Build a field notebook in Forge in 30 minutes |
 | [EVALUATE](docs/EVALUATE.md) | A guided tour, for users, designers and operators |
 | [OPERATIONS](docs/OPERATIONS.md) | Install, configure, cluster, upgrade, back up, monitor, deploy |
 | [SSO](docs/SSO.md) | Single sign-on, provisioning and roles from your identity provider |
 | [CLOUD](docs/CLOUD.md) | Quick start for cloud engineers: pick Kubernetes or VMs, deploy dev, test and prod |
 | [KUBERNETES](docs/KUBERNETES.md) | Helm chart, dev/test/prod environments, database failover, GitOps |
 | [ANSIBLE](docs/ANSIBLE.md) | VM playbooks: HA install, upgrades, failover, backups, air-gapped installs |
-| [AI](docs/AI.md) | AI skills: Anthropic, Amazon Bedrock or a self-hosted model, what is sent and what is logged |
+| [AI](docs/AI.md) | AI Spells: Anthropic, Amazon Bedrock or a self-hosted model, what is sent and what is logged |
 | [ICAM](docs/ICAM.md) | DAF and DoD ICAM: CAC sign-in, automated provisioning, the sign-in notice |
 | [Authorization](docs/AUTHORIZATION.md) | For AOs and assessors: DoD IL2/4/5 and FedRAMP Moderate deployments, NIST 800-53 control statements, SBOM, OSCAL and checklist evidence |
 | [COMPATIBILITY](docs/COMPATIBILITY.md) | What works with Appian packages, how we know, and what we assumed |

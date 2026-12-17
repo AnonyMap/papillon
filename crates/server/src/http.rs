@@ -47,6 +47,7 @@ const WEB: &[(&str, &str, &str)] = &[
     ("tour.css", "text/css", include_str!("../../../web/tour.css")),
     ("tour.js", "text/javascript", include_str!("../../../web/tour.js")),
     ("app.css", "text/css", include_str!("../../../web/app.css")),
+    ("terms.js", "text/javascript", include_str!("../../../web/terms.js")),
     ("core.js", "text/javascript", include_str!("../../../web/core.js")),
     ("render.js", "text/javascript", include_str!("../../../web/render.js")),
     ("run.js", "text/javascript", include_str!("../../../web/run.js")),
@@ -121,10 +122,12 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             }
             return admin::logo(&mut app.pool.get()?, hash)
         }
-        ["suite", "api", "marking"] if get => {
+        ["suite", "api", endpoint @ ("marking" | "boot")] if get => {
             let mut c = app.pool.get()?;
             let t = app.cfg.effective(&mut c, "marking.text")?;
-            return Ok(Resp::json(if t.trim().is_empty() { json!(null) } else { json!({ "text": t.trim(), "background": app.cfg.effective(&mut c, "marking.background")?, "color": app.cfg.effective(&mut c, "marking.color")? }) }))
+            let marking = if t.trim().is_empty() { json!(null) } else { json!({ "text": t.trim(), "background": app.cfg.effective(&mut c, "marking.background")?, "color": app.cfg.effective(&mut c, "marking.color")? }) };
+            if *endpoint == "marking" { return Ok(Resp::json(marking)) }
+            return Ok(Resp::json(json!({ "marking": marking, "terminology": app.cfg.effective(&mut c, "ui.terminology")? })))
         }
         ["suite", "api", "branding"] if get => return Ok(Resp::json(admin::branding(&mut app.pool.get()?)?)),
         ["suite", "api", "login", "options"] if get => {
@@ -326,7 +329,14 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             Ok(if t.starts_with("image") { res } else { res.file(&format!("{}.{e}", x.get::<_, String>(0))) })
         }),
         ("GET", ["components",revision]) => crate::components::frame(&mut app.pool.get()?,revision),
-        (_, ["studio", rest @ ..]) => { if !u.designer() { return deny(403, "Papillon Designer is for designers. Ask an administrator for access") } studio::route(app, r, &u, rest) }
+        (_, ["studio", rest @ ..]) => {
+            if !u.designer() {
+                let mode = app.cfg.effective(&mut app.pool.get()?, "ui.terminology")?;
+                let designer = crate::terms::term(&mode, "designer");
+                return deny(403, format!("Papillon {designer} is for designers. Ask an administrator for access"))
+            }
+            studio::route(app, r, &u, rest)
+        }
         (_, ["admin", rest @ ..]) => { if !u.admin() { return deny(403, "Only administrators can open the admin console") } admin::route(app, r, &u, rest) }
         _ => deny(404, "Not found"),
     }

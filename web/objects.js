@@ -1,3 +1,4 @@
+import { term } from './terms.js';
 // Editors for everything that isn't an interface or a process model.
 import { fill, h, api, session, icon, input, select, field, btn, toast, dialog, undoStack, popMenu, splitter, table, act, pageIcon, PAGE_ICONS, ago, brand, link } from './core.js';
 import { KIND, enc, objects, kindIcon, pick, typeName, defaults, valueRows, inputsPanel, testCases, pane, handle, usesBox, securityBox, propertiesBox } from './studio.js';
@@ -48,7 +49,7 @@ const OPS = [['ANY', 'Any value'], ['EQUALS', 'is'], ['NOT_EQUALS', 'is not'], [
 const NONE = ['ANY', 'IS_NULL', 'IS_NOT_NULL'], TWO = ['FROM', 'BETWEEN'], D_TYPES = ['Text', 'Integer', 'Decimal', 'Boolean', 'Date', 'DateTime', 'User', 'Group'];
 async function decisionEditor(st, body) {
   const { o } = st, ro = !st.can; let t = o.table; const tests = await defaults(st);
-  if (!t) return fill(body, pad(h('p', { class: 'notice' }, 'Designer can’t read this decision as a table, so it is shown as its expression.'), exprEditor(o.data.definition, { readonly: true, height: '60vh' }).el));
+  if (!t) return fill(body, pad(h('p', { class: 'notice' }, `${term('designer')} can’t read this decision as a table, so it is shown as its expression.`), exprEditor(o.data.definition, { readonly: true, height: '60vh' }).el));
   const record = track(st, () => t, x => { t = x; st.extra.table = t; draw(); }), touch = again => { st.extra.table = t; st.touch(); record(); if (again) draw(); };
   const D = { string: 'Text', int: 'Integer', double: 'Decimal', boolean: 'Boolean', date: 'Date', dateTime: 'DateTime' }, short = x => D[x] || x, nextId = l => Math.max(-1, ...l.map(x => x.id)) + 1;
   /** A cell holds an expression. Simple values are shown and typed without quotes. */
@@ -93,7 +94,7 @@ async function aiSkill(st, body, tests) {
   const { o } = st, ro = !st.can, d = o.data, cf = d.config || {}, ai = await api('GET', 'studio/ai').catch(() => ({ enabled: false }));
   const c = { instructions: cf.instructions ?? '', prompt: cf.prompt ?? '', documents: cf.documents ?? { $expr: '' }, maxTokens: +cf.maxTokens || 4096, fields: structuredClone(cf.fields || []) };
   const sent = {}, set = (k, v) => { c[k] = v; sent[k] = v; st.extra.config = sent; st.touch(); }, vars = () => (d.params || []).map(p => ['ri!' + p.name, typeName(p.type)]);
-  const fieldsBox = h('div', {}), drawFields = () => fill(fieldsBox, table(['Field', 'What it holds', ''], c.fields.map((p, i) => [input(p.name, { 'aria-label': 'Field name', readonly: ro, placeholder: 'category', oninput: e => { p.name = e.target.value; set('fields', c.fields); } }), textOr(p.value, 'What it holds', ro, vars, v => { p.value = v; set('fields', c.fields); }), !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${p.name || 'field'}`, onclick: () => { c.fields.splice(i, 1); set('fields', c.fields); drawFields(); } }, icon('times'))]), 'No fields: the skill answers with text.'), !ro && h('div', { style: { marginTop: '8px' } }, btn('Add field', () => { c.fields.push({ name: '', value: '' }); drawFields(); }, 'small')));
+  const fieldsBox = h('div', {}), drawFields = () => fill(fieldsBox, table(['Field', 'What it holds', ''], c.fields.map((p, i) => [input(p.name, { 'aria-label': 'Field name', readonly: ro, placeholder: 'category', oninput: e => { p.name = e.target.value; set('fields', c.fields); } }), textOr(p.value, 'What it holds', ro, vars, v => { p.value = v; set('fields', c.fields); }), !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${p.name || 'field'}`, onclick: () => { c.fields.splice(i, 1); set('fields', c.fields); drawFields(); } }, icon('times'))]), 'Without fields the answer is plain text.'), !ro && h('div', { style: { marginTop: '8px' } }, btn('Add field', () => { c.fields.push({ name: '', value: '' }); drawFields(); }, 'small')));
   const service = ai.enabled ? h('p', { class: 'muted' }, `Asks ${ai.model} through ${({ anthropic: 'the Anthropic API', bedrock: 'Amazon Bedrock', openai: 'an OpenAI-compatible service', azure: 'Azure OpenAI' })[ai.provider] || ai.provider}. Only what the prompt and instructions contain is sent.`, ai.valid && h('span', { class: 'notice bad' }, ' ', ai.valid))
     : h('p', { class: 'notice' }, ai.sample ? 'This sample runs in your browser, so it can’t call an AI service. An installed Papillon can.' : 'AI is turned off in this environment. An administrator turns it on with the ai.* settings: Anthropic, Amazon Bedrock, or a self-hosted or OpenAI-compatible service.');
   const rows = h('div', {}), out = h('div', {}), inputs = h('div', {}), drawIn = () => { fill(inputs, inputsPanel(st, { changed: () => { st.change.params = d.params.map(p => ({ name: p.name, type: p.type, description: p.description || '' })); st.touch(); drawIn(); } })); fill(rows, valueRows(st, tests)); };
@@ -127,7 +128,7 @@ async function integration(st, body) {
   const types = ['', 'application/json', 'application/xml', 'application/x-www-form-urlencoded', 'text/plain', 'multipart/form-data'];
   if (!types.includes(c.contentType)) types.push(c.contentType);
   const drawBody = () => fill(bodyBox, c.method === 'GET' || c.method === 'HEAD' ? h('p', { class: 'muted' }, c.method + ' requests have no body.')
-    : odd ? h('p', { class: 'muted' }, 'Designer preserves this imported body structure but cannot edit it.')
+    : odd ? h('p', { class: 'muted' }, `${term('designer')} preserves this imported body structure but cannot edit it.`)
     : [field('Content type', select(types.map(t => t || ['', 'None']), c.contentType, { disabled: ro, onchange: e => { set('contentType', e.target.value); drawBody(); } })),
       c.contentType === 'multipart/form-data' ? [h('p', { class: 'muted' }, 'Add text or Document parts below. To build the whole request with a!httpFormPart(), leave the rows empty and use the Body expression.'), pairs('parts', 'Part'), textOr(c.body, 'Body', ro, vars, v => set('body', v), { tall: true })]
         : textOr(c.body, 'Body', ro, vars, v => set('body', v), { tall: true })]);
@@ -660,7 +661,7 @@ async function other(st, body, note) {
   if (o.kind === 'portal') return portalEditor(st, body);
   if (o.kind === 'processReport') return processReport(st, body);
   if (o.kind === 'group') return fill(body, pad(h('p', {}, 'Members are managed in the ', h('a', { href: '/suite/admin/groups' }, 'admin console'), ', under Groups.')));
-  fill(body, pad(h('p', { class: 'notice' }, note || 'Designer can’t edit this type of object in detail yet. It is kept exactly as imported, and you can change its name, description and security.')));
+  fill(body, pad(h('p', { class: 'notice' }, note || `${term('designer')} can’t edit this type of object in detail yet. It is kept exactly as imported, and you can change its name, description and security.`)));
 }
 
 function translationSet(st, body) {

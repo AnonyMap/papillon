@@ -1,3 +1,4 @@
+import { product } from './terms.js';
 // Designer's own pages: applications, Explore, Build, Packages, Deploy, Monitor, and application settings.
 import { timeZone, fill, h, api, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, confirmBox, upgradeButton, session, popMenu } from './core.js';
 import { KIND, MAKE, enc, objects, kindIcon, canCopy, pathOf, openObj, objLink, frame, createBox, duplicateBox, importBox, removeBox, usesBox, propertiesBox, securityBox, versionsBox, tagChooser } from './studio.js';
@@ -11,7 +12,7 @@ const title = t => h('h1', {}, t), many = (n, w) => `${n} ${w}${n === 1 ? '' : '
 /** A page heading inside the workspace, with buttons on its right. */
 const banner = (t, hint, ...b) => h('div', { class: 'dz-banner' }, h('div', { class: 'grow' }, h('div', { class: 'row tight-wrap' }, t), hint && h('p', {}, hint)), b);
 const tabBar = (tabs, on, pick) => h('div', { class: 'dz-tabs', role: 'group', 'aria-label': 'View' }, tabs.map(([k, i, l]) => h('button', { type: 'button', 'aria-pressed': String(k === on), onclick: act(() => pick(k)) }, icon(i), l)));
-const shared = app => ({ app, title: title(app ? app.name : 'Papillon Designer'), back: app && ['/suite/design', 'Applications'], settings: () => app ? appMenu(app) : [['plug', 'Plug-ins', () => go('/suite/design/plugins')], ['tag', 'Object Tags', () => go('/suite/design/tags')], ['trash', 'Deleted Objects', () => go('/suite/design/deleted')]] });
+const shared = app => ({ app, title: title(app ? app.name : product('designer')), back: app && ['/suite/design', 'Applications'], settings: () => app ? appMenu(app) : [['plug', 'Plug-ins', () => go('/suite/design/plugins')], ['tag', 'Object Tags', () => go('/suite/design/tags')], ['trash', 'Deleted Objects', () => go('/suite/design/deleted')]] });
 
 /** New, as columns of object types. */
 export function newMenu(at, app, done) {

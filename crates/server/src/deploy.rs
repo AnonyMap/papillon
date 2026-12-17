@@ -10,20 +10,22 @@ use serde_json::{json, Value as J};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// Keep the gap text stable for plug-in discovery and machine readers.
-pub fn advice(message: &str) -> &'static str {
+pub fn advice(message: &str, mode: &str) -> String {
+    let designer = crate::terms::term(mode, "designer");
     let key = message.to_ascii_lowercase();
-    match key.as_str() {
+    let text = match key.as_str() {
         "uses a!mapfield()" => "Use a!safeLink() to open the location in a map service.",
         "uses a!exportdatastoreentitytoexcel()" => "Use the record list CSV export for spreadsheet data.",
         "uses regexextract()" => "Use regexfirstmatch() for the first matching substring.",
-        _ if key.ends_with("field()") => "Replace the field in Designer or install a compatible component under Plug-ins.",
+        _ if key.ends_with("field()") => "Replace the field in {designer} or install a compatible component under Plug-ins.",
         _ if key.contains(" step (") => "Replace the process step or configure a step stand-in under Plug-ins.",
         _ if key.starts_with("calls a ") => "Rebuild the request as an HTTP integration.",
-        _ if key.starts_with("uses a!") => "Rewrite this call using supported functions in Designer.",
+        _ if key.starts_with("uses a!") => "Rewrite this call using supported functions in {designer}.",
         _ if key.starts_with("uses ") => "Replace the call with an expression rule or configure a function stand-in under Plug-ins.",
         _ if key.starts_with("has record-level") => "Set up Record-Level Security before granting access.",
-        _ => "Open the object in Designer and correct the definition before deployment.",
-    }
+        _ => "Open the object in {designer} and correct the definition before deployment.",
+    };
+    text.replace("{designer}", designer)
 }
 
 /// Functions and steps a package uses that Papillon can't run yet.
@@ -92,7 +94,8 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
         for m in missing(o, &have) { warnings.push(json!({ "warningMessage": format!("Refers to an object that isn't in this package or environment: {m}"), "objectName": o.name, "objectUuid": o.uuid })) }
         if reg.named(&o.kind, &o.name).is_some_and(|x| x.uuid != o.uuid && x.kind == o.kind) && matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "group" | "recordType") { errors.push(json!({ "errorMessage": format!("A different {} named {} already exists here", o.kind, o.name), "objectName": o.name, "objectUuid": o.uuid })); bad.insert(o.uuid.clone()); }
     }
-    for (o, m) in gaps_with(&p.objects, &standins(c)?) { warnings.push(json!({ "warningMessage": format!("Not supported yet: {m}. {}", advice(&m)), "objectName": o.name, "objectUuid": o.uuid })) }
+    let mode = app.cfg.effective(c, "ui.terminology")?;
+    for (o, m) in gaps_with(&p.objects, &standins(c)?) { warnings.push(json!({ "warningMessage": format!("Not supported yet: {m}. {}", advice(&m, &mode)), "objectName": o.name, "objectUuid": o.uuid })) }
     let total = p.objects.len() + p.problems.iter().filter(|x| x.error).count();
     let (mut ok, mut skipped) = (0, 0);
     // Scripts commit before the objects. Don't change the database for a package that can't import cleanly
