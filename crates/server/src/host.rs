@@ -1344,7 +1344,7 @@ impl ProcHost for PHost<'_> {
     }
     fn create_task(&self, t: TaskSpec) -> R<()> {
         let mut c = self.c.borrow_mut();
-        let id: i64 = c.query_one("insert into pp_task(process,token,node,name,inputs,deadline,notify) values ($1,$2,$3,$4,$5,$6,$7) returning id", &[&self.pid.get(), &t.token, &t.node, &t.name, &Value::map(t.inputs).to_json(), &t.deadline.map(|d| d.and_utc()), &t.notify]).map_err(records::db)?.get(0);
+        let id: i64 = c.query_one("insert into pp_task(process,token,node,name,inputs,deadline,notify) values ($1,$2,$3,$4,$5,$6,$7) returning id", &[&self.pid.get(), &t.token, &t.node, &t.name, &Value::map(t.inputs).to_storage(), &t.deadline.map(|d| d.and_utc()), &t.notify]).map_err(records::db)?.get(0);
         for a in t.assignees {
             // Plain text can name a user or a group
             let (k, i) = match &a { Value::Obj(o) => (o.kind.clone(), o.id.clone()), v => { let s = v.to_text(); (if self.reg.get(&s).is_some_and(|o| o.kind == "group") { "group" } else { "user" }.into(), s) } };

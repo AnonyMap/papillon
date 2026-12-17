@@ -80,7 +80,7 @@ Files are in `$PAPILLON_HOME/conf`:
 
 Environment variables win over files: `db.host` is `PAPILLON_DB_HOST`. Adding `_FILE` reads a mounted secret: `PAPILLON_DB_PASSWORD_FILE=/run/secrets/db`. A misspelled setting in a file stops the node from starting.
 
-**`secret.key` must be the same on every node.** It encrypts stored credentials. Keep a copy away from the database backup.
+**`secret.key` must be the same on every node.** It encrypts stored credentials and [Encrypted Text](COMPATIBILITY.md#encrypted-text). Keep a copy away from the database backup.
 
 ### Account and audit settings
 
@@ -380,10 +380,18 @@ These use `pg_dump` and `pg_restore`, which must match the server's major versio
 
 ## Run test cases in a pipeline
 
-Rule and decision test cases run on the server too, so a pipeline can fail a build when one stops passing. Use an API key of an account that can view the application:
+Set `PAPILLON_URL` to the server origin and supply `PAPILLON_API_KEY` from the pipeline's secret store. Use a designer account with Viewer access to the application and every rule and decision you intend to test. The runner skips objects the account cannot read. An empty suite passes.
 
 ```bash
-curl -sf -X POST -H "Authorization: Bearer $PAPILLON_KEY" -H 'content-type: application/json' -d '{}' \
+papillon test "$APP_UUID" --junit out.xml > tests.json
+```
+
+The command prints JSON and optionally writes JUnit XML from the same run, even when a case fails. Publish the report on failed builds too. Failures, evaluation errors, request errors and file errors give a nonzero exit status. Keep reports private because they can include expected and actual values.
+
+For HTTP clients, append `?format=junit` to the POST URL for XML. Both formats return HTTP 200 for a completed run, including failed cases. For JSON, check `.ok` as below.
+
+```bash
+curl -sf -X POST -H "Authorization: Bearer $PAPILLON_API_KEY" -H 'content-type: application/json' -d '{}' \
   https://apps.example.com/suite/api/studio/apps/$APP_UUID/tests | tee tests.json | jq -e .ok
 ```
 

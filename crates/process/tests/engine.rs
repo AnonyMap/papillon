@@ -15,7 +15,7 @@ fn out(t: &str, e: &str) -> Output { Output { target: t.into(), expr: e.into() }
 fn pv(name: &str, ty: &str) -> Pv { Pv { name: name.into(), ty: ty.into(), parameter: true, ..Default::default() } }
 fn go(m: &Model, h: &H, given: &[(&str, Value)]) -> (State, Fields, Flow) {
     let e = eng(m, h); let g = given.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
-    let mut p = Engine::initial_pvs(m, &g); let mut s = e.start(); let f = e.run(&mut s, &mut p); (s, p, f)
+    let mut p = Engine::initial_pvs(m, &g).unwrap(); let mut s = e.start(); let f = e.run(&mut s, &mut p); (s, p, f)
 }
 fn eng<'a>(m: &'a Model, h: &'a H) -> Engine<'a> { Engine { model: m, host: h, pid: 1, initiator: "ana".into(), started: Default::default() } }
 

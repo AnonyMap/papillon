@@ -131,13 +131,16 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("GET", ["catalog"]) => js(json!({
             "functions": functions::names(), "components": eval::COMPONENTS, "builders": eval::BUILDERS.iter().map(|b| json!({ "name": b.0, "params": b.1 })).collect::<Vec<_>>(),
             "steps": (["core.0", "core.1", "core.4", "core.2", "core.3", "core.7", "internal.17", "internal.16", "internal.38", "internal3.write_records_to_source_23r3", "internal3.delete_records_from_source_23r4", "internal3.integration", "internal3.sendemail3", "appian.system.smart-services.start-process-2", "appian.system.smart-services.write-to-data-store", "internal.9", "internal.19", "papillon.receive-message", "papillon.send-message", "papillon.remove-group-members", "papillon.update-user-profile", "papillon.change-user-groups", "papillon.edit-document-properties", "papillon.create-knowledge-center", "papillon.generate-pdf", "papillon.generate-docx",  "appian.system.smart-services.post-custom-event-to-feed-5", "appian.system.smart-services.post-comment-to-feed-2"].map(|k| json!({ "kind": k, "label": papillon_process::model::kind_label(k) }))),
-            "types": ["Text", "Integer", "Decimal", "Boolean", "Date", "DateTime", "Time", "User", "Group", "Document", "Any Type"],
+            "types": ["Text", "EncryptedText", "Integer", "Decimal", "Boolean", "Date", "DateTime", "Time", "User", "Group", "Document", "Any Type"],
         })),
         ("GET", ["tables"]) => tx(app, u, |h| {
-            if !u.admin() { return deny(403, "Only administrators can browse database tables") }
+            if !can_map_tables(h)? {
+                if r.q("optional").as_deref() == Some("true") { return js(J::Null) }
+                return deny(403, "Only administrators can browse database tables")
+            }
             let rows = h.c.borrow_mut().query("select table_name::text from information_schema.tables
                 where table_schema='appdata' and table_type in ('BASE TABLE','VIEW') order by table_name", &[])?;
-            js(json!(rows.iter().map(|r| r.get::<_, String>(0)).collect::<Vec<_>>()))
+            js(json!(rows.iter().map(|r| r.get::<_, String>(0)).filter(|name| table_name(name)).collect::<Vec<_>>()))
         }),
         ("GET", ["tables", name]) => tx(app, u, |h| js(table_fields(h, name, false)?)),
         ("GET", ["objects"]) => tx(app, u, |h| {
@@ -339,13 +342,13 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let row = h.c.borrow_mut().query_opt("select model,initiator,summary from pp_process_archive where id=$1", &[&id.parse::<i64>()?])?;
             let Some(r) = row.filter(|r| crate::proc::can_repair(h,r.get(0)) || r.get::<_,&str>(1).eq_ignore_ascii_case(&u.username))
                 else { return deny(404, "No such archived process") };
-            js(r.get(2))
+            js(papillon_expr::encrypted::masked(r.get(2)))
         }),
         ("GET", ["process", id]) => tx(app, u, |h| {
             let r = h.c.borrow_mut().query_opt("select name,status,state,pvs,model,initiator from pp_process where id=$1", &[&id.parse::<i64>().unwrap_or(0)])?;
             // Process data is private to the initiator and system or model administrators.
             let Some(r) = r.filter(|r| crate::proc::can_repair(h, r.get(4)) || r.get::<_, String>(5).eq_ignore_ascii_case(&u.username)) else { return deny(404, "This process doesn't exist, or someone else started it") };
-            js(json!({ "name": r.get::<_, String>(0), "status": r.get::<_, String>(1), "state": r.get::<_, J>(2), "variables": r.get::<_, J>(3), "model": r.get::<_, String>(4) }))
+            js(json!({ "name": r.get::<_, String>(0), "status": r.get::<_, String>(1), "state": papillon_expr::encrypted::masked(r.get(2)), "variables": papillon_expr::encrypted::masked(r.get(3)), "model": r.get::<_, String>(4) }))
         }),
         // A process model's draft: saved, checked, but not what processes start from until it's published
         ("GET", ["objects", id, "draft"]) => tx(app, u, |h| {
@@ -433,7 +436,8 @@ pub(crate) fn given(h: &PHost, j: &J) -> Result<papillon_expr::value::Fields> {
     j.as_object().into_iter().flatten().map(|(k, v)| {
         let x = v["expr"].as_str().unwrap_or("");
         let x = if x.trim().is_empty() { Value::Null } else { ctx.run(&refs::to_stored(x, "", &*h.reg)?, &Env::root()).map_err(|e| anyhow!("Input {k}: {e}"))? };
-        Ok((k.clone(), x.cast(crate::records::short(v["type"].as_str().unwrap_or("Any Type"))).unwrap_or(x)))
+        let ty = v["type"].as_str().unwrap_or("Any Type");
+        Ok((k.clone(), x.coerce(if Value::encrypted_type(ty) { ty } else { crate::records::short(ty) })?))
     }).collect()
 }
 
@@ -512,12 +516,22 @@ fn check_name(h: &PHost, kind: &str, name: &str, uuid: &str) -> Result<()> {
     Ok(())
 }
 
+fn can_map_tables(h: &PHost) -> Result<bool> {
+    Ok(h.user.admin() || (h.user.designer() &&
+        h.app.cfg.effective(&mut h.c.borrow_mut(), "records.designers-use-existing-tables")? == "true"))
+}
+
+fn table_name(name: &str) -> bool { !name.starts_with("pp_") && column_name(name) }
+fn column_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 63 &&
+        name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
 // Discover the structure again at creation. Never accept a submitted column mapping
 // as the database definition, or run the usual add-missing-columns path on import.
 pub(crate) fn table_fields(h: &PHost, name: &str, lock: bool) -> Result<J> {
-    if !h.user.admin() { return deny(403, "Only administrators can browse database tables") }
-    let supported = |s: &str| !s.is_empty() && s.len() <= 63 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-    if !supported(name) { bail!("Use a table with a lowercase name containing letters, digits and underscores") }
+    if !can_map_tables(h)? { return deny(403, "Only administrators can browse database tables") }
+    if !table_name(name) { bail!("Choose a lowercase appdata name without the reserved pp_ prefix") }
     let mut c = h.c.borrow_mut();
     if lock { c.batch_execute(&format!("lock table appdata.{} in access share mode", crate::db::ident(name)))
         .map_err(|_| anyhow!(Http(400, "The table is unavailable. Choose an existing table in appdata".into())))?; }
@@ -534,7 +548,7 @@ pub(crate) fn table_fields(h: &PHost, name: &str, lock: bool) -> Result<J> {
     let mut fields = vec![];
     for r in rows {
         let col: String = r.get(0);
-        if !supported(&col) { bail!("Column {col} needs a lowercase name containing letters, digits and underscores") }
+        if !column_name(&col) { bail!("Column {col} needs a lowercase name containing letters, digits and underscores") }
         if r.get::<_,bool>(3) { bail!("Generated column {col} cannot be written by a record type") }
         let ty = match r.get::<_,String>(1).as_str() {
             "int2" | "int4" | "int8" => "Integer",
@@ -580,6 +594,7 @@ fn create_object(h: &PHost, j: &J, generated: bool) -> Result<String> {
                 lists::expression_record(name, s("plural"), desc, &r.uuid, &r.name)
             } else {
                 if table.is_empty() { bail!("Name the database table") }
+                if table.starts_with("pp_") { bail!("The pp_ prefix is reserved") }
                 lists::record_type(name, s("plural"), desc, &table)
             };
             let mut f = if !rule.is_empty() { j["fields"].clone() } else if j["importTable"] == true {
@@ -588,7 +603,7 @@ fn create_object(h: &PHost, j: &J, generated: bool) -> Result<String> {
                 if !j["fields"].is_null() && fields != j["fields"] { bail!("The table changed. Choose it again to review its fields") }
                 fields
             } else {
-                // A table already there holds someone's data: only administrators may put a record type over it
+                // The setting only grants access through the checked import path above.
                 let taken: bool = h.c.borrow_mut().query_one("select to_regclass('appdata.' || quote_ident($1)) is not null", &[&table])?.get(0);
                 // A table is fine for someone who can already edit a record type or data type that uses it
                 let mine = || h.reg.of("recordType").into_iter().any(|o| level_of(h, &o) >= Level::Editor && crate::records::Table::record(&h.reg, &o).is_ok_and(|t| t.name == table))
@@ -630,7 +645,9 @@ fn create_object(h: &PHost, j: &J, generated: bool) -> Result<String> {
     if !app_id.is_empty() && (generated || s("parent").is_empty()) && kind != "datatype" { xml = crate::design::app_roles(h, app_id, &path, &xml)? }
     let (o, _) = store::save_xml(&mut **h.c.borrow_mut(), &path, &xml, &h.user.username, None)?;
     if !app_id.is_empty() { h.c.borrow_mut().execute("insert into pp_member values ($1,$2) on conflict do nothing", &[&app_id, &u])?; }
-    if kind != "recordType" || j["importTable"] != true { after(h, &o)?; }
+    if kind == "recordType" && j["importTable"] == true {
+        store::audit(&mut **h.c.borrow_mut(), &h.user.username, "record.import-table", &u, &format!("appdata.{}", s("table")))?;
+    } else { after(h, &o)?; }
     Ok(u)
 }
 /// Gives new list items a UUID.
@@ -860,6 +877,13 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
     if j["model"].is_object() {
         if o.kind != "processModel" { bail!("This isn't a process model") }
         let mut m: Model = serde_json::from_value(j["model"].clone()).context("Couldn't read the process")?;
+        // A default would be copied to design history, drafts and exported XML.
+        for (ty, value) in m.pvs.iter().map(|p| (&p.ty, &p.value))
+            .chain(m.nodes.iter().flat_map(|n| n.params.iter().map(|p| (&p.ty, &p.value)))) {
+            if Value::encrypted_type(ty) && !Value::from_json(value).is_empty() {
+                bail!("Leave Encrypted Text defaults empty. Supply values through an encrypted text field")
+            }
+        }
         if j["model"].get("cleanup").is_none() { m.cleanup = o.model()?.cleanup.clone(); }
         let before = { let mut s = String::new(); let mut x = (*o.model()?).clone(); let s2 = std::cell::RefCell::new(&mut s); convert_model(&mut x, &|e, _| { s2.borrow_mut().push_str(e); s2.borrow_mut().push('\n'); Ok(e.into()) })?; s };
         let had: std::collections::HashSet<&str> = before.lines().collect();

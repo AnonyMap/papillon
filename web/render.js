@@ -78,8 +78,8 @@ const readonly = (v, cx, shown) => wrap(v, cx, h('div', { class: 'ro' }, shown |
 const change = (v, cx, value) => { cx.tried?.add(v['#id']); cx.send(v['#id'], { value }); };
 function typed(type, read = x => x, show = plain, extra = {}) {
   return (v, cx) => {
-    if (v.readOnly) return readonly(v, cx, text(v.value));
-    const e = h('input', { type, value: show(v.value) ?? '', disabled: v.disabled, placeholder: v.placeholder, maxlength: v.characterLimit, inputmode: v.inputPurpose === 'EMAIL' ? 'email' : null, ...extra, onchange: () => change(v, cx, e.value === '' ? null : read(e.value)) });
+    if (v.readOnly && type !== 'password') return readonly(v, cx, text(v.value));
+    const e = h('input', { type, readonly: !!v.readOnly, value: show(v.value) ?? '', disabled: v.disabled, placeholder: v.placeholder, maxlength: v.characterLimit, inputmode: v.inputPurpose === 'EMAIL' ? 'email' : null, ...extra, onchange: () => change(v, cx, e.value === '' ? null : read(e.value)) });
     return wrap(v, cx, e);
   };
 }

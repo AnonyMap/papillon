@@ -1977,6 +1977,7 @@ dependencies = [
  "chrono-tz",
  "fancy-regex",
  "indexmap",
+ "ring",
  "serde",
  "serde_json",
  "serde_json_path",

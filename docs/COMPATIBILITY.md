@@ -149,6 +149,22 @@ The allowlist enables every overload of a name. Papillon matches the full set of
 - `a!userRecordIdentifier` returns active User identifiers keyed by username. Pass the returned recordType and identifier to `a!queryRecordByIdentifier` or `a!urlForRecord`. The built-in summary exposes username, firstName and lastName. Use `a!userRecordLink(label: "Owner", user: ri!owner)` in a signed-in screen. `supervisor` reads the assigned manager. `a!documentFolderForRecordType` gives a virtual folder for a readable type with a Document field. Moving an upload there requires Editor access and ordinary upload ownership checks.
 - `a!recordFilterChoices` and `a!httpFormPart` construct named values. The [multipart Body expression](OPERATIONS.md#oauth-2-and-multipart-integrations) accepts one part or a list.
 
+## Encrypted Text
+
+On a native server, choose **Encrypted Text** for an interface input, process variable or task input. Keep the type through every mapping, including the task's Save into variable. Use a password control for entry and display.
+
+```
+a!encryptedTextField(label: "Access code", value: ri!code, saveInto: ri!code)
+```
+
+The control seals input before running its saves, including saves into an untyped local variable. A declared `EncryptedText` variable also seals text assigned to it. Empty input clears the value. Compare two values on the server with `pv!code = ac!confirmation`. Equality and inequality are case-sensitive and accept ordinary text on either side. Ordering, searching and grouping encrypted values are unsupported. `text()`, ordinary fields, the variables inspector, Monitor, exports and writes to Text record columns get `********`. A record cannot round-trip the secret.
+
+Runtime state in PostgreSQL uses AES-256-GCM with a random 96-bit nonce and a key derived from `secret.key`. Keep the same key on every node and back it up separately. A damaged value or a different key prevents decryption. The browser-only sample cannot keep a server key and refuses encrypted entry.
+
+- Only an interactive encrypted field receives the clear value, after normal screen or task access checks. Someone who can open that form can inspect the value in their browser, including a read-only field. Use HTTPS, restrict task assignment and trust the people who design the forms and comparison rules. A public portal is public.
+- Only runtime values are protected. Keep real secrets out of design expressions, saved test cases, URLs and package XML. The model editor rejects nonempty Encrypted Text defaults. Use synthetic data in tests.
+- Existing clear values, historical revisions and backups are not migrated. Retire old screens and review existing tasks before relying on this protection. There is no automatic key rotation or exchange of encrypted values with Appian. Connected system credentials retain their existing encryption format.
+
 ## Interface media and actions
 
 Use `a!imageField(isGallery: true)` for an expandable gallery. Linked images keep their own links. Video fields and billboards accept `a!webVideo` with a direct HTTPS source or a YouTube or Vimeo URL. Document viewers use the browser's own PDF, plain text or image handling and include a download link. Other formats require downloading.

@@ -1,3 +1,4 @@
+use crate::encrypted::{EncryptedText, MASK, TAG};
 use crate::eval::Closure;
 use crate::{ExprError, Result};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
@@ -20,6 +21,7 @@ pub enum Value {
     Int(i64),
     Dec(f64),
     Text(Arc<str>),
+    Encrypted(EncryptedText),
     Date(NaiveDate),
     Time(NaiveTime),
     /// Always GMT.
@@ -48,7 +50,7 @@ pub fn fmt_dec(d: f64) -> String {
 }
 
 impl PartialEq for Value {
-    fn eq(&self, o: &Value) -> bool { self.to_json() == o.to_json() }
+    fn eq(&self, o: &Value) -> bool { self.to_storage() == o.to_storage() }
 }
 
 impl Value {
@@ -80,7 +82,7 @@ impl Value {
     pub fn type_name(&self) -> &'static str {
         match self {
             Value::Null => "Null", Value::Bool(_) => "Boolean", Value::Int(_) => "Number (Integer)",
-            Value::Dec(_) => "Number (Decimal)", Value::Text(_) => "Text", Value::Date(_) => "Date", Value::Time(_) => "Time",
+            Value::Dec(_) => "Number (Decimal)", Value::Text(_) => "Text", Value::Encrypted(_) => "EncryptedText", Value::Date(_) => "Date", Value::Time(_) => "Time",
             Value::DateTime(_) => "Date and Time", Value::List(_) => "List", Value::Map(_) => "Map",
             Value::Typed(..) => "Record", Value::Obj(_) => "Object", Value::Func(_) => "Function",
         }
@@ -118,6 +120,7 @@ impl Value {
             Value::Int(i) => i.to_string(),
             Value::Dec(d) => fmt_dec(*d),
             Value::Text(t) => t.to_string(),
+            Value::Encrypted(_) => MASK.into(),
             Value::Date(d) => format!("{}/{}/{}", d.month(), d.day(), d.year()),
             Value::Time(t) => t.format("%-I:%M %p").to_string(),
             Value::DateTime(d) => format!("{}/{}/{} {}", d.month(), d.day(), d.year(), d.format("%-I:%M %p GMT")),
@@ -146,6 +149,26 @@ impl Value {
             _ => None,
         }
     }
+    pub fn encrypted_type(ty: &str) -> bool {
+        let base = ty.trim_end_matches("?list").trim_end_matches("[]");
+        let short = base.rsplit(['}', '!', ':']).next().unwrap_or(base);
+        short.eq_ignore_ascii_case("EncryptedText") || short.eq_ignore_ascii_case("Encrypted Text")
+    }
+
+    /// Existing inputs tolerate failed coercions, but a failed seal must never leave plaintext.
+    pub fn coerce(self, ty: &str) -> Result<Value> {
+        // An older form may pass a password through a Text input. Preserve the
+        // seal during binding. An explicit conversion to text still masks it.
+        if matches!(self, Value::Encrypted(_)) {
+            let short = ty.rsplit(['}', '!', ':']).next().unwrap_or(ty);
+            if short.eq_ignore_ascii_case("Text") || short.eq_ignore_ascii_case("string") { return Ok(self) }
+        }
+        match self.cast(ty) {
+            Err(_) if !Self::encrypted_type(ty) => Ok(self),
+            result => result,
+        }
+    }
+
     /// Casts to a named type; a trailing `?list` (stored form) or `[]` asks for a list.
     pub fn cast(&self, ty: &str) -> Result<Value> {
         let base = ty.trim_end_matches("?list").trim_end_matches("[]");
@@ -161,7 +184,12 @@ impl Value {
         if v.is_null() { return Ok(Value::Null); }
         let blank = matches!(&v, Value::Text(t) if t.trim().is_empty());
         Ok(match short.as_str() {
-            "text" | "string" | "encryptedtext" => Value::text(v.to_text()),
+            "encryptedtext" | "encrypted text" => match v {
+                Value::Encrypted(_) => v,
+                _ if v.is_empty() => Value::Null,
+                _ => Value::Encrypted(EncryptedText::seal(&v.to_text())?),
+            },
+            "text" | "string" => Value::text(v.to_text()),
             "integer" | "int" | "long" | "number (integer)" => v.int().map_or(Value::Null, Value::Int),
             "decimal" | "double" | "float" | "number (decimal)" => v.num().map_or(Value::Null, Value::Dec),
             "boolean" => if blank { Value::Null } else { Value::Bool(v.truthy()) },
@@ -181,39 +209,51 @@ impl Value {
             _ => v,
         })
     }
-    pub fn to_json(&self) -> J {
+    pub fn to_json(&self) -> J { self.encode(false) }
+    /// Internal state only. JSON for expressions and clients always masks Encrypted Text.
+    pub fn to_storage(&self) -> J { self.encode(true) }
+    fn encode(&self, storage: bool) -> J {
         match self {
             Value::Null => J::Null,
             Value::Bool(b) => json!(b),
             Value::Int(i) => json!(i),
             Value::Dec(d) => json!({ "$dec": if d.is_finite() { json!(d) } else { json!(d.to_string()) } }),
             Value::Text(t) => json!(&**t),
+            Value::Encrypted(e) if storage => json!({ (TAG): &*e.0 }),
+            Value::Encrypted(_) => json!(MASK),
             Value::Date(d) => json!({ "$date": d.to_string() }),
             Value::Time(t) => json!({ "$time": t.format("%H:%M:%S%.3f").to_string() }),
             Value::DateTime(d) => json!({ "$dt": d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string() }),
-            Value::List(l) => J::Array(l.iter().map(|v| v.to_json()).collect()),
-            Value::Map(m) => J::Object(m.iter().map(|(k, v)| (k.clone(), v.to_json())).collect()),
-            Value::Typed(t, m) => json!({ "$type": &**t, "$v": J::Object(m.iter().map(|(k, v)| (k.clone(), v.to_json())).collect()) }),
+            Value::List(l) => J::Array(l.iter().map(|v| v.encode(storage)).collect()),
+            // An expression-built map cannot impersonate a seal when state is reloaded.
+            Value::Map(m) if storage && m.contains_key(TAG) => json!(MASK),
+            Value::Map(m) => J::Object(m.iter().map(|(k, v)| (k.clone(), v.encode(storage))).collect()),
+            Value::Typed(t, m) => json!({ "$type": &**t, "$v": J::Object(m.iter().map(|(k, v)| (k.clone(), v.encode(storage))).collect()) }),
             Value::Obj(o) => json!({ "$obj": o.kind, "id": o.id }),
             Value::Func(_) => json!({ "$fn": true }),
         }
     }
-    pub fn from_json(j: &J) -> Value {
+    pub fn from_json(j: &J) -> Value { Self::decode(j, false) }
+    pub fn from_storage(j: &J) -> Value { Self::decode(j, true) }
+    fn decode(j: &J, storage: bool) -> Value {
         match j {
             J::Null => Value::Null,
             J::Bool(b) => Value::Bool(*b),
             J::Number(n) => n.as_i64().map(Value::Int).unwrap_or_else(|| Value::Dec(n.as_f64().unwrap_or(0.0))),
             J::String(s) => Value::text(s),
-            J::Array(a) => Value::list(a.iter().map(Value::from_json).collect()),
+            J::Array(a) => Value::list(a.iter().map(|v| Self::decode(v, storage)).collect()),
             J::Object(o) => {
                 let s = |k: &str| o.get(k).and_then(|v| v.as_str());
+                if let Some(data) = s(TAG) {
+                    return if storage { Value::Encrypted(EncryptedText(Arc::from(data))) } else { Value::text(MASK) }
+                }
                 if let Some(d) = o.get("$dec") { return Value::Dec(d.as_f64().or_else(|| d.as_str()?.parse().ok()).unwrap_or(f64::NAN)); }
                 if let Some(d) = s("$date") { return parse_date(d).map_or(Value::Null, Value::Date); }
                 if let Some(d) = s("$dt") { return parse_dt(d).map_or(Value::Null, Value::DateTime); }
                 if let Some(d) = s("$time") { return parse_time(d).map_or(Value::Null, Value::Time); }
                 if let Some(k) = s("$obj") { return Value::obj(k, s("id").unwrap_or("")); }
                 if o.contains_key("$fn") { return Value::Null; }
-                let conv = |o: &serde_json::Map<String, J>| Arc::new(o.iter().map(|(k, v)| (k.clone(), Value::from_json(v))).collect::<Fields>());
+                let conv = |o: &serde_json::Map<String, J>| Arc::new(o.iter().map(|(k, v)| (k.clone(), Self::decode(v, storage))).collect::<Fields>());
                 if let (Some(t), Some(J::Object(v))) = (s("$type"), o.get("$v")) { return Value::Typed(Arc::from(t), conv(v)); }
                 Value::Map(conv(o))
             }

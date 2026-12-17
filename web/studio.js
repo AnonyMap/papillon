@@ -19,7 +19,7 @@ export const pathOf = (o, app) => o.kind === 'application' ? '/suite/design/app/
 export const openObj = (o, app) => { const p = pathOf(o, app); if (o.kind === 'application' || !window.open(p, '_blank')) go(p); };
 export const objLink = (o, app, label) => h('a', { href: pathOf(o, app), target: o.kind === 'application' ? null : '_blank', onclick: o.kind === 'application' ? e => { if (e.ctrlKey || e.metaKey || e.button) return; e.preventDefault(); go(pathOf(o)); } : null }, label || o.name);
 
-const TYPE = { ProcessReport: 'Process Report', string: 'Text', int: 'Integer', double: 'Decimal', boolean: 'Boolean', dateTime: 'DateTime', Datetime: 'DateTime', date: 'Date', time: 'Time', Variant: 'Any Type', '': 'Any Type' };
+const TYPE = { EncryptedText: 'EncryptedText', ProcessReport: 'Process Report', string: 'Text', int: 'Integer', double: 'Decimal', boolean: 'Boolean', dateTime: 'DateTime', Datetime: 'DateTime', date: 'Date', time: 'Time', Variant: 'Any Type', '': 'Any Type' };
 let typeNames = new Map();
 /** A short name for a stored type, with record types shown by name. */
 export const typeName = t => { const list = /\?list$/.test(t || ''), b = (t || '').replace(/\?list$/, ''), u = /recordtype:datatype\}(.+)$/.exec(b)?.[1], s = b.replace(/^\{.*\}/, ''), n = u ? typeNames.get(u) || 'Record' : TYPE[s] || s; return n + (list ? ' (list)' : ''); };
@@ -27,7 +27,7 @@ export const typeName = t => { const list = /\?list$/.test(t || ''), b = (t || '
 export async function typeBox(value = 'Text') {
   const [c, all] = await Promise.all([catalog(), objects()]), list = /\?list$/.test(value), base = value.replace(/\?list$/, ''), simple = TYPE[base.replace(/^\{.*\}/, '')] && !/recordtype/.test(base) ? TYPE[base.replace(/^\{.*\}/, '')] : base;
   const g = (l, o) => o.length > 0 && h('optgroup', { label: l }, o.map(([v, t]) => h('option', { value: v, selected: v === simple }, t))), recs = all.filter(o => o.kind === 'recordType').map(r => ['{urn:com:appian:recordtype:datatype}' + r.uuid, r.name]), dts = all.filter(o => o.kind === 'datatype').map(r => [r.uuid, r.name]), known = [...c.types, ...recs.map(x => x[0]), ...dts.map(x => x[0])].includes(simple);
-  const s = h('select', { id: uid() }, g('Simple types', c.types.map(t => [t, t])), g('Record types', recs), g('Data types', dts), !known && h('option', { value: simple, selected: true }, typeName(simple))), l = h('input', { type: 'checkbox', checked: list });
+  const s = h('select', { id: uid() }, g('Simple types', c.types.map(t => [t, t === 'EncryptedText' ? 'Encrypted Text' : t])), g('Record types', recs), g('Data types', dts), !known && h('option', { value: simple, selected: true }, typeName(simple))), l = h('input', { type: 'checkbox', checked: list });
   return { el: h('div', { class: 'f' }, h('label', { for: s.id }, 'Type'), s, h('label', { class: 'one', style: { marginTop: '8px' } }, l, 'List of these')), get type() { return s.value + (l.checked ? '?list' : ''); } };
 }
 
@@ -147,8 +147,9 @@ export async function createBox(kind, app, done, opener) {
     get.sourceRule = () => source.value;
     get.plural = () => p.value || n.value + 's';
     get.table = () => t.value;
-    if (session.user.role === 'admin') {
-      const tables = await api('GET', 'studio/tables'), pick = select([['', 'Define fields manually'], ...tables], ''), preview = h('div', {});
+    const tables = await api('GET', 'studio/tables?optional=true');
+    if (tables) {
+      const pick = select([['', 'Define fields manually'], ...tables], ''), preview = h('div', {});
       let fields, revision = 0;
       pick.onchange = async () => {
         const id = ++revision;

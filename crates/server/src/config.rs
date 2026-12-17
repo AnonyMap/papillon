@@ -67,6 +67,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("export.max-rows", "100000", "Most rows a record list exports to a spreadsheet"),
     ("procedures.query", "", "Comma-separated stable or immutable appdata functions available to query expressions"),
     ("procedures.save", "", "Comma-separated appdata routines available to save actions"),
+    ("records.designers-use-existing-tables", "false", "Allow all designers to map existing appdata tables and views to new record types, including access to their rows"),
     ("records.allow-unenforced-row-security", "false", "Suppress the error for unreadable imported row rules. The row guard still hides those records"),
     ("integrations.allow-local", "false", "Let integrations call this machine, private networks and cloud metadata addresses"),
     ("ai.provider", "", "AI service for prompts and drafting: anthropic, bedrock, vertex (Google Vertex AI), azure (Azure OpenAI) or openai (any OpenAI-compatible server, such as vLLM or Ollama). Empty turns AI off"),
@@ -107,7 +108,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("sso.oidc.managed-groups", "", "Papillon groups, by name and separated by commas, kept in step with the groups claim"),
     ("sso.oidc.auth-group", "", "A Papillon group, by name, whose members can only sign in this way"),
 ];
-pub const SECRETS: &[(&str, &str)] = &[("s3.access-key", "S3 access key"), ("s3.secret-key", "S3 secret key"), ("db.password", "Database password"), ("sso.oidc.client-secret", "OpenID Connect client secret. Empty for a public client"), ("smtp.password", "Mail server password"), ("secret.key", "Encrypts stored credentials. Must be the same on every node. Back it up"), ("ai.api-key", "Key for the AI service: an Anthropic API key, a Bedrock API key or the bearer token of an OpenAI-compatible server"), ("ai.aws-access-key", "AWS access key for Bedrock, when there is no ai.api-key"), ("ai.aws-secret-key", "AWS secret key for Bedrock"), ("ai.aws-session-token", "AWS session token for temporary Bedrock credentials")];
+pub const SECRETS: &[(&str, &str)] = &[("s3.access-key", "S3 access key"), ("s3.secret-key", "S3 secret key"), ("db.password", "Database password"), ("sso.oidc.client-secret", "OpenID Connect client secret. Empty for a public client"), ("smtp.password", "Mail server password"), ("secret.key", "Encrypts stored credentials and Encrypted Text. Must be the same on every node. Back it up"), ("ai.api-key", "Key for the AI service: an Anthropic API key, a Bedrock API key or the bearer token of an OpenAI-compatible server"), ("ai.aws-access-key", "AWS access key for Bedrock, when there is no ai.api-key"), ("ai.aws-secret-key", "AWS secret key for Bedrock"), ("ai.aws-session-token", "AWS session token for temporary Bedrock credentials")];
 
 #[derive(Clone, Debug)]
 pub struct Config { pub home: PathBuf, map: BTreeMap<String, String>, sources: BTreeMap<String, &'static str>, pub topology: Topology }
@@ -149,7 +150,7 @@ fn hex_colour(v: &str) -> bool { v.len() == 7 && v.starts_with('#') && v[1..].ch
 /// Only these non-secret defaults can be changed from the console. Read them at
 /// the point of use so a second node sees a committed change on its next request.
 pub fn editable(k: &str) -> bool {
-    matches!(k, "webapi.requests-per-minute" | "process.alerts" | "ui.terminology" | "tasks.email" | "export.max-rows" | "cleanup.screen-hours" | "node.forget-hours" | "login.notice" | "login.notice-title" | "login.notice-button" | "marking.text" | "marking.background" | "marking.color" | "deploy.review")
+    matches!(k, "webapi.requests-per-minute" | "process.alerts" | "ui.terminology" | "tasks.email" | "export.max-rows" | "cleanup.screen-hours" | "node.forget-hours" | "login.notice" | "login.notice-title" | "login.notice-button" | "marking.text" | "marking.background" | "marking.color" | "deploy.review" | "records.designers-use-existing-tables")
 }
 pub fn validate_default(k: &str, value: &str) -> Result<()> {
     let max = match k {
@@ -159,7 +160,7 @@ pub fn validate_default(k: &str, value: &str) -> Result<()> {
             if let Some(expr) = value.trim().strip_prefix('=') { papillon_expr::parser::parse(expr)?; }
             return Ok(())
         }
-        "tasks.email" | "deploy.review" => return if matches!(value, "true" | "false") { Ok(()) } else { bail!("Choose true or false") },
+        "tasks.email" | "deploy.review" | "records.designers-use-existing-tables" => return if matches!(value, "true" | "false") { Ok(()) } else { bail!("Choose true or false") },
         "login.notice" => return if value.chars().count() <= 20_000 { Ok(()) } else { bail!("Keep the notice under 20,000 characters") },
         "login.notice-title" | "login.notice-button" => return if (1..=100).contains(&value.trim().chars().count()) { Ok(()) } else { bail!("Enter 1 to 100 characters") },
         "marking.text" => return if value.chars().count() <= 200 && !value.contains('\n') { Ok(()) } else { bail!("Keep the marking to one line under 200 characters") },

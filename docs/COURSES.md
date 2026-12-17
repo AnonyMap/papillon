@@ -27,7 +27,7 @@ For a continuous hands-on project, [build Wheel Desk with Kestrel Cycleworks](CO
 | Folders and their security | New → Rule Folder / Process Model Folder / Knowledge Center / Folder; Security… on each | Supported. Folders pass their roles down, and Deny wins |
 | Constants, including group and list constants | New → Constant, with the type and "List" | Supported |
 | Expression rules with rule inputs and test cases | New → Expression Rule; Test Cases → New Test Case; Run All Tests | Supported. Also runs [in a pipeline](OPERATIONS.md#run-test-cases-in-a-pipeline) |
-| Record type on an existing table | New → Record Type → Import from appdata (administrators) | Different route: no sync step |
+| Record type on an existing table | New → Record Type → Import from appdata | Administrators, plus designers when [records.designers-use-existing-tables](ARCHITECTURE.md#existing-database-tables) is enabled. No sync step |
 | Record type with a new table | New → Record Type, then add fields in Data Model | Supported |
 | Lookup (choice list) fields that make a related record type | Record type → Data Model → New field → Choice list (new record type) → enter one choice per line → Add | Supported |
 | Enter a record | Record type → Data Preview → Add row | Supported |
@@ -74,9 +74,10 @@ For a continuous hands-on project, [build Wheel Desk with Kestrel Cycleworks](CO
 | Web APIs and their security | New → Web API, with API keys | Set Requests per minute per API or inherit the [cluster default](OPERATIONS.md#web-api-rate-limits). Excess calls return 429 with Retry-After. |
 | Documents: upload, generate, convert | Document functions and plug-in stand-ins (Word, Excel, PDF) | Supported for the common cases |
 | Plug-ins | Admin console → Plug-ins; component plug-ins | Supported for the bundled stand-ins and component plug-ins |
+| Encrypted Text | Choose Encrypted Text for rule inputs, process variables and task inputs. Bind an `a!encryptedTextField` to the value. | [Native server only](COMPATIBILITY.md#encrypted-text). Compare with `=`. Text conversion and record writes are masked. |
 | Interface performance | Interface editor → [Performance](ARCHITECTURE.md#interface-performance) | Component, rule and query timings for the last preview render |
 | Load testing | `tools/load.py --scenario` ([Load testing](OPERATIONS.md#load-testing)) | Supported: script the screens a user goes through, then run them with many users |
-| Running rule tests in a pipeline | [Run test cases in a pipeline](OPERATIONS.md#run-test-cases-in-a-pipeline) | Supported |
+| Running rule tests in a pipeline | [papillon test](OPERATIONS.md#run-test-cases-in-a-pipeline) or POST application tests | JSON and JUnit XML for rules and decisions |
 
 ## Lead developer
 

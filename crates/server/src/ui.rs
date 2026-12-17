@@ -12,12 +12,12 @@ use serde_json::{json, Value as J};
 /// What a screen shows and what its form does when submitted.
 struct Screen { expr: String, env: Env, title: String, task: Option<proc::Task>, start: Option<(String, Fields)> }
 
-fn inputs(ctx: &Ctx, env: &Env, dom: &str, v: &Fields) {
+fn inputs(ctx: &Ctx, env: &Env, dom: &str, v: &Fields, types: &dyn Fn(&str) -> Option<String>) {
     for (k, v) in v {
         let key = k.to_lowercase();
         let cur = ctx.ui.borrow().vars.get(dom).and_then(|s| s.get(&key)).map(|x| x.0.clone()).unwrap_or_else(|| v.clone());
         ctx.ui.borrow_mut().vars.entry(dom.into()).or_default().insert(key.clone(), (cur.clone(), 1));
-        env.bind(dom, k, Binding { value: cur, target: Some(Target { scope: dom.into(), name: key, path: vec![], ty: None }), origin: None });
+        env.bind(dom, k, Binding { value: cur, target: Some(Target { scope: dom.into(), name: key, path: vec![], ty: types(k).filter(|ty| Value::encrypted_type(ty)).map(Into::into) }), origin: None });
     }
 }
 fn saved(ctx: &Ctx, dom: &str, v: &Fields) -> Fields { v.keys().map(|k| (k.clone(), ctx.ui.borrow().vars.get(dom).and_then(|s| s.get(&k.to_lowercase())).map_or(Value::Null, |x| x.0.clone()))).collect() }
@@ -52,7 +52,7 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
             let face = h.reg.get(s(&pg, "target")).filter(|i| i.kind == "interface").context("The page interface is missing")?;
             if src["interfaceVersion"] != face.version { return crate::http::deny(409, "The interface changed. Reload the page") }
             let (args, fields) = crate::portal::parameters(&pg, &face, &src["parameters"])?;
-            inputs(ctx, &env, "ri", &fields);
+            inputs(ctx, &env, "ri", &fields, &|_| None);
             out.title = s(&pg, "name").into();
             out.expr = format!("#\"{}\"({args})", face.uuid);
         }
@@ -69,9 +69,10 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
             for (k, v) in src["inputs"].as_object().into_iter().flatten() {
                 // Test values are expressions, so any type can be tried
                 let x = match v["expr"].as_str() { Some(e) if !e.trim().is_empty() => ctx.run(e, &Env::root()).with_context(|| format!("Test value for {k}"))?, _ => Value::Null };
-                f.insert(k.clone(), x.cast(records::short(s(v, "type"))).unwrap_or(x));
+                let ty = s(v, "type");
+                f.insert(k.clone(), x.coerce(if Value::encrypted_type(ty) { ty } else { records::short(ty) })?);
             }
-            inputs(ctx, &env, "ri", &f);
+            inputs(ctx, &env, "ri", &f, &|k| src["inputs"][k]["type"].as_str().map(str::to_owned));
         }
         "task" => {
             let t = proc::view_task(h, src["id"].as_i64().context("No task given")?)?;
@@ -81,7 +82,7 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
             env.set("pp", "id", Value::Int(t.process));
             env.set("tp", "id", Value::Int(t.id));
             if let Some(token) = &t.instance {
-                let item = Value::from_json(&token["item"]);
+                let item = Value::from_storage(&token["item"]);
                 env.set("tp", "instanceindex", Value::from_json(&token["instance"][0]));
                 env.set("tp", "instanceitem", item.clone());
                 if let Some(mu) = n.multi.as_ref().filter(|m| m.kind == 2) {
@@ -92,7 +93,7 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
                 }
             }
             env.set("tp", "owner", Value::obj("user", &h.user.username));
-            inputs(ctx, &env, "ac", &t.inputs);
+            inputs(ctx, &env, "ac", &t.inputs, &|k| n.params.iter().find(|p| p.name == k).map(|p| p.ty.clone()));
             out.expr = n.form.as_ref().map(form_expr).filter(|e| !e.is_empty()).unwrap_or_else(|| "a!formLayout(label: \"Complete this task\", buttons: a!buttonLayout(primaryButtons: a!buttonWidget(label: \"Done\", submit: true)))".into());
             out.title = t.name.clone();
             out.task = Some(t);
@@ -161,7 +162,7 @@ fn start_form(h: &PHost, ctx: &Ctx, o: &crate::store::Obj, src: &J, mut out: Scr
     if h.can(o) < Level::Viewer { return crate::http::deny(403, format!("You don't have permission to start {}", o.name)) }
     let m = o.model()?;
     // Link parameters are evaluated on the originating screen and retained for this start form.
-    let mut given = Value::from_json(&src["#parameters"]).fields().cloned().unwrap_or_default();
+    let mut given = Value::from_storage(&src["#parameters"]).fields().cloned().unwrap_or_default();
     // Record actions pass values in through their context expression
     if let (Some(rt), Some(a)) = (src["recordType"].as_str().and_then(|r| h.reg.get(r)), src["action"].as_str()) {
         let act = crate::store::list(&rt.data["actions"], "uuid", a).context("This action isn't here")?;
@@ -183,8 +184,8 @@ fn start_form(h: &PHost, ctx: &Ctx, o: &crate::store::Obj, src: &J, mut out: Scr
         out.title = if act["titleIsExpr"] == true { ctx.run(s(&act, "title"), &e)?.to_text() } else { s(&act, "title").into() };
     }
     if out.title.is_empty() { out.title = o.name.clone() }
-    let pvs = papillon_process::Engine::initial_pvs(&m, &given).into_iter().filter(|(k, _)| m.pvs.iter().any(|p| p.name == *k && p.parameter)).collect::<Fields>();
-    inputs(ctx, &out.env, "pv", &pvs);
+    let pvs = papillon_process::Engine::initial_pvs(&m, &given)?.into_iter().filter(|(k, _)| m.pvs.iter().any(|p| p.name == *k && p.parameter)).collect::<Fields>();
+    inputs(ctx, &out.env, "pv", &pvs, &|k| m.pvs.iter().find(|p| p.name == k).map(|p| p.ty.clone()));
     out.expr = m.start_form.as_ref().map(form_expr).filter(|e| !e.is_empty()).unwrap_or_else(|| "a!formLayout(label: \"Start this process?\", buttons: a!buttonLayout(primaryButtons: a!buttonWidget(label: \"Start\", submit: true)))".into());
     out.start = Some((o.uuid.clone(), pvs));
     Ok(out)
@@ -256,7 +257,7 @@ fn download_grid(h: &PHost, ctx: &Ctx, name: &str, format: Option<String>, rende
             grid = render()?;
         }
         if grid.field("startIndex").and_then(Value::int) != Some(start) { bail!("Unable to page this list") }
-        let page = view(h, &grid);
+        let page = view(h, &grid, false)?;
         let labels = page["columns"].as_array().context("Missing grid columns")?.iter().map(|c| c["label"].clone()).collect::<Vec<_>>();
         if headings.get_or_insert_with(|| labels.clone()) != &labels || page["totalCount"] != total || grid.field("#scope").map(Value::to_text).as_deref() != Some(scope.as_str()) {
             bail!("The grid changed during export")
@@ -415,16 +416,16 @@ pub fn nav(h: &PHost, list: &J) -> Vec<J> {
 
 // Resolve history at display time. A component kept in screen state must never cache an
 // earlier viewer's history or bypass a later change to the record's access rules.
-fn event_list(h: &PHost, fields: &Fields) -> J {
+fn event_list(h: &PHost, fields: &Fields) -> Result<J> {
     let mut out = J::Object(fields.iter()
         .filter(|(k, _)| matches!(k.as_str(), "#t" | "#id" | "#span" | "label" | "labelPosition" | "instructions" | "marginAbove" | "marginBelow"))
-        .map(|(k, v)| (k.clone(), view(h, v))).collect());
+        .map(|(k, v)| Ok((k.clone(), view(h, v, false)?))).collect::<Result<_>>()?);
     out["events"] = json!([]);
     // A portal's visitors are anonymous: its service account never shows record history, which holds every field and the staff who changed it
-    if h.reg.of("portal").iter().any(|p| p.data["serviceAccount"].as_str().is_some_and(|a| a.eq_ignore_ascii_case(&h.user.username))) { return out }
-    let Some(rt) = fields.get("recordType") else { return out };
-    let Some(id) = fields.get("identifier").or_else(|| fields.get("recordIdentifier")).filter(|v| !v.is_empty()) else { return out };
-    let Ok(table) = h.record_table(rt) else { return out };
+    if h.reg.of("portal").iter().any(|p| p.data["serviceAccount"].as_str().is_some_and(|a| a.eq_ignore_ascii_case(&h.user.username))) { return Ok(out) }
+    let Some(rt) = fields.get("recordType") else { return Ok(out) };
+    let Some(id) = fields.get("identifier").or_else(|| fields.get("recordIdentifier")).filter(|v| !v.is_empty()) else { return Ok(out) };
+    let Ok(table) = h.record_table(rt) else { return Ok(out) };
     let events = h.step(|| {
         let guards = h.guards()?;
         table.history(&mut **h.c.borrow_mut(), id, &h.reg, &guards, fields)
@@ -434,14 +435,29 @@ fn event_list(h: &PHost, fields: &Fields) -> J {
         Err(_) => out["unavailable"] = json!(true),
         _ => {}
     }
-    out
+    Ok(out)
 }
 /// Turns an evaluated interface into JSON for the browser. Code never leaves the server.
-fn view(h: &PHost, v: &Value) -> J {
-    match v {
-        Value::List(l) => J::Array(l.iter().map(|x| view(h, x)).collect()),
-        Value::Map(m) if matches!(m.get("#t"), Some(Value::Text(k)) if matches!(&**k, "eventHistoryList" | "eventHistoryListField")) => event_list(h, m),
-        Value::Map(m) | Value::Typed(_, m) => J::Object(m.iter().filter(|(k, _)| *k != "#scope" && *k != "#choices").map(|(k, v)| (k.clone(), if let Value::Func(_) = v { json!(true) } else { view(h, v) })).collect()),
+/// Only an interactive screen with access already checked can reveal a password.
+/// Export and inspector paths keep the mask, even on a whole component.
+fn view(h: &PHost, v: &Value, interactive: bool) -> Result<J> {
+    Ok(match v {
+        Value::List(l) => J::Array(l.iter().map(|x| view(h, x, interactive)).collect::<Result<_>>()?),
+        Value::Map(m) if matches!(m.get("#t"), Some(Value::Text(k)) if matches!(&**k, "eventHistoryList" | "eventHistoryListField")) => event_list(h, m)?,
+        Value::Map(m) | Value::Typed(_, m) => {
+            let password = interactive && m.contains_key("#id") && kind(v) == "encryptedTextField";
+            let mut out = serde_json::Map::new();
+            for (k, item) in m.iter() {
+                let field = match (k.as_str(), item) {
+                    ("#scope" | "#choices", _) => continue,
+                    ("value", Value::Encrypted(secret)) if password => J::String(secret.open()?),
+                    (_, Value::Func(_)) => J::Bool(true),
+                    _ => view(h, item, interactive)?,
+                };
+                out.insert(k.clone(), field);
+            }
+            J::Object(out)
+        }
         Value::Obj(o) => {
             let label = match o.kind.as_str() {
                 "user" => papillon_expr::Host::system(h, "user", &[v.clone(), Value::text("firstName")]).and_then(|r| r.ok()).map(|f| format!("{} {}", f.to_text(), papillon_expr::Host::system(h, "user", &[v.clone(), Value::text("lastName")]).and_then(|r| r.ok()).map(|x| x.to_text()).unwrap_or_default()).trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| o.id.clone()),
@@ -457,7 +473,7 @@ fn view(h: &PHost, v: &Value) -> J {
             json!({ "$obj": o.kind, "id": o.id, "label": label })
         }
         v => v.to_json(),
-    }
+    })
 }
 fn find(v: &Value, id: &str) -> Option<Value> {
     match v {
@@ -499,6 +515,10 @@ fn problems(v: &Value, group: &str, components: &J, out: &mut Vec<J>) {
 /// Reads a browser value as the component's type, refusing choices that weren't offered.
 fn incoming(h: &PHost, c: &Value, v: &J) -> Result<Value> {
     let k = kind(c);
+    if k == "encryptedTextField" {
+        if v.is_null() { return Ok(Value::Null) }
+        return Ok(Value::text(v.as_str().context("Enter text")?).cast("EncryptedText")?)
+    }
     if k == "pluginField" {
         // Never turn plug-in JSON into typed document references or UI nodes.
         fn plain(v:&J) -> bool {
@@ -540,7 +560,7 @@ fn incoming(h: &PHost, c: &Value, v: &J) -> Result<Value> {
             return Ok(Value::DateTime(papillon_expr::zone::utc(dt, papillon_expr::zone::parse(&h.user.zone)?)?))
         }
     }
-    let ty = match k.as_str() { "integerField" => "Integer", "floatingPointField" => "Decimal", "dateField" => "Date", "dateTimeField" => "DateTime", "toggleField" | "booleanCheckboxField" => "Boolean", "textField" | "paragraphField" | "encryptedTextField" | "styledTextEditorField" | "barcodeField" => "Text", _ => "" };
+    let ty = match k.as_str() { "integerField" => "Integer", "floatingPointField" => "Decimal", "dateField" => "Date", "dateTimeField" => "DateTime", "toggleField" | "booleanCheckboxField" => "Boolean", "textField" | "paragraphField" | "styledTextEditorField" | "barcodeField" => "Text", _ => "" };
     if !ty.is_empty() { let x = Value::from_json(v); return Ok(if x.is_empty() { Value::Null } else { x.cast(ty)? }) }
     if k.contains("dropdownField") || k.contains("DropdownField") || k.starts_with("radioButtonField") || k.starts_with("checkboxField") || k == "cardChoiceField" {
         let n = c.field("choiceValues").or(c.field("data")).map(|v| v.items()).unwrap_or_default();
@@ -607,7 +627,11 @@ fn incoming(h: &PHost, c: &Value, v: &J) -> Result<Value> {
     Ok(c.field("value").cloned().unwrap_or(Value::Null))
 }
 
-fn show(h: &PHost, ctx: &Ctx, scr: &Screen) -> Result<(Value, J)> { let v = h.rendering(|| ctx.run(&scr.expr, &scr.env))?; let j = view(h, &v); Ok((v, j)) }
+fn show(h: &PHost, ctx: &Ctx, scr: &Screen) -> Result<(Value, J)> {
+    let v = h.rendering(|| ctx.run(&scr.expr, &scr.env))?;
+    let j = view(h, &v, true)?;
+    Ok((v, j))
+}
 
 fn refresh_ms(ctx: &Ctx) -> Option<i64> {
     ctx.next_refresh.get().map(|due| (due - chrono::Utc::now().timestamp_millis()).max(1))
@@ -630,21 +654,29 @@ fn open_screen(h: &PHost, src: &J) -> Result<J> {
     let performance = ctx.finish_profile();
     let id = crate::auth::token();
     let mut src = src.clone();
+    // Initial arguments now live in typed screen state. Never retain a second,
+    // untyped copy of a process link parameter or an encrypted preview input.
+    if let Some(obj) = src.as_object_mut() { obj.remove("#parameters"); }
+    if src["kind"] == "preview" {
+        for input in src["inputs"].as_object_mut().into_iter().flat_map(|m| m.values_mut()) {
+            if Value::encrypted_type(s(input, "type")) { input["expr"] = J::Null; }
+        }
+    }
     if let Some(task) = &scr.task { src["#taskVersion"] = json!(task.version); }
     let hours: i32 = h.app.cfg.effective(&mut h.c.borrow_mut(), "cleanup.screen-hours")?.parse()?;
     h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + make_interval(hours => $5))", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json(), &hours])?;
-    let mut result = json!({ "screen": id, "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "zone": h.user.zone, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"shared":t.shared, "reassign":t.can_reassign(&h.user), "return":t.can_return})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src) });
+    let mut result = json!({ "screen": id, "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "zone": h.user.zone, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"shared":t.shared, "reassign":t.can_reassign(&h.user), "return":t.can_return})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src)? });
     if let Some(profile) = performance { result["performance"] = profile }
     Ok(result)
 }
 /// Current variables of an interface being designed, leaving out those inside rules it calls.
-fn vars(h: &PHost, ctx: &Ctx, src: &J) -> J {
-    if s(src, "kind") != "preview" { return J::Null }
+fn vars(h: &PHost, ctx: &Ctx, src: &J) -> Result<J> {
+    if s(src, "kind") != "preview" { return Ok(J::Null) }
     let ui = ctx.ui.borrow();
     let own = |p: &str| p == "ri" || p.split('/').skip(1).all(|s| s.strip_prefix('L').is_some_and(|n| n.chars().all(|c| c.is_ascii_digit())));
     let mut out = json!({});
-    for (scope, v) in ui.vars.iter().filter(|(k, _)| own(k)) { let d = if scope == "ri" { "ri" } else { "local" }; for (n, (x, _)) in v { let j = view(h, x); out[d][n] = if j.to_string().len() > 20_000 { json!({ "$long": x.items().len() }) } else { j } } }
-    out
+    for (scope, v) in ui.vars.iter().filter(|(k, _)| own(k)) { let d = if scope == "ri" { "ri" } else { "local" }; for (n, (x, _)) in v { let j = view(h, x, false)?; out[d][n] = if j.to_string().len() > 20_000 { json!({ "$long": x.items().len() }) } else { j } } }
+    Ok(out)
 }
 /// Views and actions around a record or record list, limited to what this person may use.
 fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> Result<J> {
@@ -719,7 +751,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         if src["kind"] == "portal" { bail!("Process links require sign-in") }
         let mut start = if kind(&c) == "startProcessLink" {
             let model = c.field("processModel").context("Choose a process model")?.to_text();
-            json!({"kind": "start", "model": model, "#parameters": c.field("processParameters").map(Value::to_json)})
+            json!({"kind": "start", "model": model, "#parameters": c.field("processParameters").map(Value::to_storage)})
         } else {
             let Some(Value::Obj(action)) = c.field("action").filter(|v| matches!(v, Value::Obj(o) if o.kind == "recordAction")) else { bail!("Choose a record action") };
             let (rt, uuid) = action.id.split_once('/').context("Unknown record action")?;
@@ -837,7 +869,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     state["#revision"] = json!(revision + 1);
     h.c.borrow_mut().execute("update pp_ui set state=$2 where id=$1", &[&id, &state])?;
     let record = if src["kind"] == "record" { record_meta(h, &ctx, &src, &scr.env)? } else { J::Null };
-    let mut result = json!({ "ui": j, "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "revision": revision + 1, "title": scr.title, "vars": vars(h, &ctx, &src), "record": record });
+    let mut result = json!({ "ui": j, "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "revision": revision + 1, "title": scr.title, "vars": vars(h, &ctx, &src)?, "record": record });
     if let Some(profile) = performance { result["performance"] = profile }
     Ok(result)
 }

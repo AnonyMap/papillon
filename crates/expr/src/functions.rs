@@ -211,6 +211,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
     let t = |i: usize| g(i).to_text();
     let zone = || crate::zone::parse(ctx.host.zone());
     let display = |v: &Value, pattern: Option<String>| -> Result<String> {
+        if matches!(v, Value::Encrypted(_)) { return Ok(v.to_text()) }
         if let Value::DateTime(dt) = v {
             let z = zone()?;
             let label = dt.and_utc().with_timezone(&z).format("%Z").to_string();
@@ -454,7 +455,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "tointeger" => cast("Integer")?, "tostring" | "varchar" => Value::text(display(&g(0), None)?), "touniformstring" => map1(&g(0), &|v| Ok(Value::text(v.to_text())))?,
         "toboolean" => cast("Boolean")?, "todate" | "datevalue" => cast("Date")?, "todatetime" => cast("DateTime")?, "totime" | "timevalue" => cast("Time")?,
         "touser" => cast("User")?, "togroup" => cast("Group")?, "todocument" => cast("Document")?, "tofolder" => cast("Folder")?, "toemailaddress" | "toemailrecipient" => cast("Text")?,
-        "cast" => match g(0) { Value::Obj(o) if o.kind == "recordType" || o.kind == "type" => { let id: std::sync::Arc<str> = std::sync::Arc::from(o.id.as_str()); map1(&g(1), &|v| Ok(v.fields().map_or(Value::Null, |f| Value::Typed(id.clone(), std::sync::Arc::new(f.clone())))))? } ty => if let Value::List(_) = g(1) { map1(&g(1), &|v| v.cast(&ty.to_text()))? } else { g(1).cast(&ty.to_text())? } },
+        "cast" => match g(0) { Value::Obj(o) if o.kind == "type" && Value::encrypted_type(&o.id) => map1(&g(1), &|v| v.cast(&o.id))?, Value::Obj(o) if o.kind == "recordType" || o.kind == "type" => { let id: std::sync::Arc<str> = std::sync::Arc::from(o.id.as_str()); map1(&g(1), &|v| Ok(v.fields().map_or(Value::Null, |f| Value::Typed(id.clone(), std::sync::Arc::new(f.clone())))))? } ty => if let Value::List(_) = g(1) { map1(&g(1), &|v| v.cast(&ty.to_text()))? } else { g(1).cast(&ty.to_text())? } },
         "displayvalue" if matches!(g(0), Value::List(ref l) if l.is_empty()) => g(3),
         "displayvalue" => {
             let keys = g(1).items();
