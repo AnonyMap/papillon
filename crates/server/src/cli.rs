@@ -354,9 +354,15 @@ fn running(c: &Config) -> Option<i32> {
     let cmd = std::fs::read(format!("/proc/{p}/cmdline")).ok()?;
     let a: Vec<&[u8]> = cmd.split(|b| *b == 0).collect();
     if !(a.first()?.ends_with(b"papillon") && a.get(1) == Some(&&b"serve"[..])) { return None }
-    // A stale pid file can name a reused pid that now belongs to another node's server
-    let mut home = b"PAPILLON_HOME=".to_vec(); home.extend_from_slice(c.home.as_os_str().as_encoded_bytes());
-    std::fs::read(format!("/proc/{p}/environ")).ok()?.split(|b| *b == 0).any(|v| v == home.as_slice()).then_some(p)
+    // A stale pid file can name a reused pid that now belongs to another node's server.
+    // If its environment can't be read (another user), keep the old behaviour and let kill report it.
+    let Ok(env) = std::fs::read(format!("/proc/{p}/environ")) else { return Some(p) };
+    use std::os::unix::ffi::OsStrExt;
+    let theirs = env.split(|b| *b == 0).find_map(|v| v.strip_prefix(b"PAPILLON_HOME="))?;
+    let theirs = std::path::Path::new(std::ffi::OsStr::from_bytes(theirs));
+    let theirs = if theirs.is_relative() { std::fs::read_link(format!("/proc/{p}/cwd")).ok()?.join(theirs) } else { theirs.to_path_buf() };
+    let same = |x: &Path| std::fs::canonicalize(x).ok();
+    (same(&theirs)? == same(&c.home)?).then_some(p)
 }
 fn start() -> Result<()> {
     let c = Config::load()?;

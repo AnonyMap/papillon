@@ -54,8 +54,10 @@ pub fn migrate(p: &Pool, log: &crate::log::Log) -> Result<()> {
     let sql = include_str!("schema.sql");
     let fingerprint = { use std::hash::{Hash, Hasher}; let mut h = std::hash::DefaultHasher::new(); sql.hash(&mut h); format!("{}:{:016x}", SCHEMA_VERSION, h.finish()) };
     let applied = t.query_one("select to_regclass('pp_setting') is not null", &[])?.get::<_, bool>(0)
-        && t.query_opt("select 1 from pp_setting where key='schema-sql' and value=to_jsonb($1::text)", &[&fingerprint])?.is_some();
+        // Written in the same transaction as 'schema': an older Papillon that rewrites 'schema' alone invalidates it
+        && t.query_opt("select 1 from pp_setting f join pp_setting v on v.key='schema' and v.xmin=f.xmin where f.key='schema-sql' and f.value=to_jsonb($1::text)", &[&fingerprint])?.is_some();
     if !applied { t.batch_execute(sql)?; }
+    t.batch_execute(include_str!("repairs.sql"))?;
     let v = t.query_opt("select value from pp_setting where key='schema'", &[])?
         .and_then(|r| r.get::<_, serde_json::Value>(0).as_i64()).unwrap_or(0);
     if v > SCHEMA_VERSION { anyhow::bail!("This database was used by a newer Papillon (schema {v}; this version knows {SCHEMA_VERSION}). Upgrade Papillon instead") }
