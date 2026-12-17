@@ -1,0 +1,92 @@
+# Following Appian developer training in Papillon
+
+Many people learn low-code development through Appian's Associate, Senior and Lead developer learning paths. This guide is for someone working through those courses who wants to do the exercises in Papillon instead. It goes topic by topic, says where each thing is in Papillon, and calls out every place where the steps differ.
+
+Papillon isn't affiliated with Appian, and this guide doesn't reproduce their course material: it describes the kind of task each module asks for, in our own words. Keep the course open beside it.
+
+## Before you start
+
+1. **Turn on industry names.** By default Papillon uses its own names for a few branded features (Forge for the designer, Artificer for the AI application planner). An administrator can switch to the names the courses use: **Admin console → Settings → `ui.terminology` → `industry`**. [TERMS.md](TERMS.md) lists every pair. This guide uses the industry names.
+2. **Get a Papillon to work in.** The [quick start](../README.md#quick-start) runs one on your machine, or open the [browser sample](https://anonymap.github.io/papillon/) for a quick look (it resets when you close the tab).
+3. **Set up users.** The courses have you create a few people in different roles. Do it in **Admin console → Users → New user**.
+4. **Know the four differences you'll meet most:**
+   - **No data sync.** Record types read PostgreSQL directly, so there is nothing to sync and no sync settings. Course steps about turning sync on, sync schedules or sync limits don't apply.
+   - **Visibility is an expression.** Site pages, record views and record actions decide who sees them with an expression, such as `a!isUserMemberOfGroup(loggedInUser(), cons!AA_SUPERVISORS)`, rather than a group picker.
+   - **Email waits for a mail server.** Send E-mail nodes work, but messages stay in **Admin console → Email** until an administrator sets `smtp.host`. That's handy for checking what a course exercise sends.
+   - **PostgreSQL, not MySQL or MariaDB.** SQL a course gives you may need small changes: `serial` or `generated always as identity` instead of `AUTO_INCREMENT`, `text` instead of `varchar(n)` where length doesn't matter, and `now()` instead of `NOW()` works either way.
+
+## Associate developer
+
+| Topic | In Papillon | Status |
+|---|---|---|
+| Users and groups | Admin console → Users; Designer → New → Group. Put a group inside another from Admin console → Groups → (parent) → Add | Different route: making a group and filling it are separate steps |
+| Group types | Kept when imported | Being added |
+| Application with a prefix, generated groups and folders | Designer → New Application, keep "Generate groups and folders" | Supported |
+| Folders and their security | New → Rule Folder / Process Model Folder / Knowledge Center / Folder; Security… on each | Supported. Folders pass their roles down, and Deny wins |
+| Constants, including group and list constants | New → Constant, with the type and "List" | Supported |
+| Expression rules with rule inputs and test cases | New → Expression Rule; Test Cases → New Test Case; Run All Tests | Supported. Also runs [in a pipeline](OPERATIONS.md#run-test-cases-in-a-pipeline) |
+| Record type on an existing table | New → Record Type, pick the table (administrators) | Different route: no sync step |
+| Record type with a new table | New → Record Type, then add fields in Data Model | Supported |
+| Lookup (choice list) fields that make a related record type | Make the related record type, add the field, then New relationship | Being added as a single step |
+| Sample data in data preview | — | Being added |
+| Relationships (one to many, many to one, one to one) | Record type → Data Model → New relationship | Supported. Many to many uses a joining record type, as in Appian |
+| Record events | Record type → Record Events → Track record events | Supported |
+| Record list columns | Record type → List → "Build a grid from the fields", then edit the grid | Different route: columns are an expression for now |
+| User filters | Record type → User Filters → New user filter | Supported |
+| Summary view | Interface → From a record type → "A read-only view", then Record type → Views | Being added as one click |
+| Generated Create, Update and Delete actions | — | Being added. Until then: make the form from the record type, a process model with a start form and Write Records, then Record Actions → New action |
+| Record list and related actions, and their security | Record type → Record Actions; "Who sees it" | Supported, with an expression for who sees it |
+| Sites and pages: record lists, actions, interfaces, reports | New → Site, Add Page | Supported |
+| Querying record data with filters, paging and aggregation | `a!queryRecordType` in a rule, with the query editor | Supported |
+| Interfaces: rule inputs, local variables, layouts, buttons, validation, show when | New → Interface, design or expression mode | Supported |
+| Dropdowns filled from a record type | `a!queryRecordType` in a local variable, then choiceLabels and choiceValues | Different route; the record-type data source is being added |
+| Interface test scenarios | Test → Save Test Scenario | Supported |
+| Start forms that make process variables | Process properties → Start form → Choose an interface | Supported |
+| Gateways, Write Records, Send E-mail, script tasks, end events | Process modeler palette | Supported |
+| Swim lanes and user input tasks assigned to groups | Edit swim lanes; task Assignment | Supported |
+| Timers, escalations and exception flows | Task → Time limits; Timer event | Supported |
+| Scheduled process starts | — | Being added |
+| Process model alerts | — | Being added |
+| Activity chaining | Flow → Enable activity chaining | Supported |
+| Versions, drafts and debugging | Save & Publish, Versions…, File → Start Process for Debugging | Supported |
+| Fixing a stopped process | Admin console → Processes: Try again, Cancel, Upgrade | Partly: editing variables and skipping a node are being added |
+| Grids and charts on record data | Grid and chart components on a record type, with groupings and measures | Supported |
+| Task report of a person's open tasks | New → Process Report, then `a!queryProcessAnalytics` in an interface | Different route; a built-in report and a pattern are being added |
+| Export and import the application | Application → Export, Import Package | Supported |
+
+## Senior developer
+
+| Topic | In Papillon | Status |
+|---|---|---|
+| Admin console: users, groups, settings, branding, sign-in, plug-ins | Admin console | Supported |
+| Health and risk review | Admin console → Overview health; Designer → Design Guidance; `papillon doctor`; `papillon security check` | Partly: a single report is being added |
+| Watching processes, errors and memory | Designer → Monitor; Admin console → Processes; metrics | Supported. Memory is PostgreSQL storage here, not heap |
+| Archiving and deleting finished processes | `cleanup.process-days` | Partly: per-model settings are being added |
+| Data modelling: many-to-many, views, triggers, stored procedures | Record types and relationships; SQL scripts in the package for views, triggers and procedures | Supported. Records on a view are being tested |
+| Record-level security | Record type → Record-Level Security | Supported |
+| Field-level security | — | Not yet. Use separate record types or record-level rules |
+| Connected systems: basic, API key, OAuth client credentials and authorization code | New → Connected System | Supported |
+| Integrations: test, inputs, outputs, errors | New → Integration, Test Request | Supported |
+| Web APIs and their security | New → Web API, with API keys | Supported |
+| Documents: upload, generate, convert | Document functions and plug-in stand-ins (Word, Excel, PDF) | Supported for the common cases |
+| Plug-ins | Admin console → Plug-ins; component plug-ins | Supported for the bundled stand-ins and component plug-ins |
+| Interface performance | Response time per rule in Monitor | Partly: a per-component view is being added |
+| Load testing | `tools/load.py` | Partly: written for the sample application |
+| Running rule tests in a pipeline | [Run test cases in a pipeline](OPERATIONS.md#run-test-cases-in-a-pipeline) | Supported |
+
+## Lead developer
+
+| Topic | In Papillon | Status |
+|---|---|---|
+| Compare and deploy between environments | Designer → Deploy; `papillon deploy`; the deployment API | Supported |
+| Import customization files | Import with a properties file | Supported |
+| Deployment APIs (inspect, deploy, status) | `/suite/deployment-management/v1…v3` | Supported |
+| Deployment approvals | Your pipeline's approval step | Not built in |
+| High availability and scaling | Interchangeable nodes; [KUBERNETES.md](KUBERNETES.md), [ANSIBLE.md](ANSIBLE.md) | Supported. Appian Cloud's hosted options don't apply |
+| High-volume data design | PostgreSQL indexes, partitions and views | Supported, with an index guide being written |
+| Security review of an application | Object security, record security, audit; [AUTHORIZATION.md](AUTHORIZATION.md) | Supported |
+| Governance and naming checks | Design Guidance | Partly |
+
+## When something doesn't match
+
+If a step can't be done as the course describes and this guide doesn't mention it, please [open an issue](https://github.com/AnonyMap/papillon/issues) with the course, module and step. Those reports decide what we build next.

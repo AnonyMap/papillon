@@ -168,6 +168,7 @@ All state is in PostgreSQL, so any node can answer any request and you can lose 
 | [ANSIBLE](docs/ANSIBLE.md) | VM playbooks: HA install, upgrades, failover, backups, air-gapped installs |
 | [AI](docs/AI.md) | AI Spells: Anthropic, Amazon Bedrock or a self-hosted model, what is sent and what is logged |
 | [ICAM](docs/ICAM.md) | DAF and DoD ICAM: CAC sign-in, automated provisioning, the sign-in notice |
+| [Courses](docs/COURSES.md) | Doing Appian's Associate, Senior and Lead developer exercises in Papillon, topic by topic |
 | [Authorization](docs/AUTHORIZATION.md) | For AOs and assessors: DoD IL2/4/5 and FedRAMP Moderate deployments, NIST 800-53 control statements, SBOM, OSCAL and checklist evidence |
 | [COMPATIBILITY](docs/COMPATIBILITY.md) | What works with Appian packages, how we know, and what we assumed |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | How it works inside |
