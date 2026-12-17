@@ -66,6 +66,7 @@ Other settings:
 | `ai.max-prompt-chars` | 200000 | Longest prompt; longer ones are refused before anything is sent |
 | `ai.timeout-seconds` | 120 | How long to wait for an answer |
 | `ai.calls-per-user-hour` | 200 | Most calls one person may make in an hour, across all nodes, failed ones included. A process step counts against the account it runs as. 0 for no limit |
+| `ai.plan-images` | true | Allow PNG and JPEG pictures in application plans. Set to false for a text-only deployment. |
 | `ai.max-document-mb` | 20 | Most documents one request may send, in MiB |
 | `ai.max-concurrent` | 4 | Most AI requests one node sends at once, so slow answers can't tie up the server. Others wait up to 10 seconds, then fail as busy |
 | `ai.fallbacks` | true | With Anthropic's newest models, a model that declines a prompt hands it to another Claude model in the same request |
@@ -131,7 +132,7 @@ The result is a map:
 
 ## Plan an application with the Artificer
 
-In Designer choose **New Application → Describe it**. Try “Track repair tickets by area. Have a reviewer approve or decline each ticket before saving it. Give staff a request form, a ticket list and a dashboard.” You can attach a picture, Word document or PDF up to 8 MiB if your provider supports it. **Start from a blank plan** works with AI off, including in the browser sample.
+In Designer choose **New Application → Describe it**. Try “Track repair tickets by area. Have a reviewer approve or decline each ticket before saving it. Give staff a request form, a ticket list and a dashboard.” You can attach a whiteboard photo or flowchart as a PNG or JPEG up to 5 MiB. Word documents and supported PDFs can be up to 8 MiB. **Start from a blank plan** works with AI off, including in the browser sample.
 
 **Draft plan** sends your description and optional file to the configured service. **Revisions** sends the edited plan, your new instruction and any newly selected file. This includes sample data and review notes. Use fictional examples. Each call counts toward the same limits as expression drafts and appears in the AI audit as `Application plan`. Confirm **Replace draft?** before sending a new request over a saved draft. Cancel keeps the draft and costs no call. Revisions keep the name and prefix from Overview. Plans request up to 16,384 output tokens and expression drafts request up to 4,096. Both respect `ai.max-tokens`, which defaults to 4,096. If the provider stops at the token limit, ask for a smaller application or have an administrator review that setting.
 
@@ -146,6 +147,14 @@ The service receives a JSON schema. It supplies data for review and cannot suppl
 The Artificer uses the [record action generator](DATA.md#generate-forms-and-a-summary) for standard actions and summaries. A planned process keeps its own form and steps and replaces automatic creation for that record so users cannot skip approval. Review access to Update and Delete separately.
 
 The new application opens in Designer. **Review security before sharing it.** Generated Edit models trust the supplied record ID (`pv!id` in earlier models, `pv!identifier` in current Update models). Limit who can start the process directly and review its row permissions. The generated Update action checks for concurrent edits. Delete defaults to application and system administrators. For an administrator-built app, add users to the prefixed Users group and reviewers to both Users and their persona group. Submit a form on the site, complete its task from Home and check the record list. The generated objects can be edited like other Designer objects.
+
+### Attach a picture
+
+Choose **Attachment** on the first draft or in **Revisions**. Include instructions about what the diagram means. For example, “Use the swimlanes as groups. Ask me about any unreadable decisions.” Check labels and assignments before building.
+
+All five provider adapters can send a picture as an image part. The selected model must also understand images. Papillon cannot discover the capabilities of a model behind a compatible endpoint. Set `ai.plan-images=false` for a text-only model. The picker explains the restriction and still offers Word documents. PDF support depends on the adapter. AI off also disables pictures.
+
+The server checks the file extension, signature and size before sending. The picture goes to the provider with the prompt and counts as part of the same metered, audited call. Files rejected locally cost no call. The `ai.max-document-mb` limit and the HTTP request limit also apply. Allow room for base64 encoding when setting `upload.max-mb`. Pictures are not saved with the draft.
 
 ## For builders: draft expressions
 

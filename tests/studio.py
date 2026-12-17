@@ -50,9 +50,11 @@ def studio(g, url, tag, shot, done, network=True):
                 processes=[dict(name="Read",record="Shelf",steps=[dict(name="Read",type="task",persona="Reader")])],
                 pages=[dict(name="Start",type="form",target="Read")],questions=[],assumptions=[])
             route.fulfill(json={"plan":plan,"problems":["Review field names"]})
-        g.route("**/studio/ai",lambda route: route.fulfill(json={"enabled":True,"provider":"Test"}))
+        g.route("**/studio/ai",lambda route: route.fulfill(json={"enabled":True,"provider":"Test","pictureDisabled":"Pictures disabled by model"}))
         g.route("**/studio/ai/draft",provider)
         button("New Application").click(); press("Describe it")
+        expect(dlg()).to_contain_text("Pictures disabled by model")
+        assert ".png" not in dlg().locator("input[type=file]").get_attribute("accept")
         dlg().get_by_label("Describe your application").fill("Book list")
         press("Draft plan"); press("Cancel")
         expect(button("Resume draft · Workshop " + tag)).to_be_enabled()

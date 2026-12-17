@@ -245,6 +245,14 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| anyhow::anyhow!(crate::http::Http(400, "The file didn't arrive whole. Try again".into())))?;
                 if bytes.len() > 8 << 20 { return deny(413, "Choose a file up to 8 MiB") }
                 let ext = name.rsplit_once('.').map(|x| x.1.to_ascii_lowercase()).unwrap_or_default();
+                if planning && matches!(ext.as_str(), "gif" | "webp" | "jpg" | "jpeg" | "png") {
+                    if let Err(reason) = crate::ai::plan_images(&app.cfg) { return deny(400, reason) }
+                    if !matches!(ext.as_str(),"png" | "jpg" | "jpeg") { return deny(400, "Choose a PNG or JPEG picture") }
+                    if bytes.len() > 5 << 20 { return deny(413, "Choose a picture up to 5 MiB") }
+                    if (ext == "png" && !bytes.starts_with(b"\x89PNG\r\n\x1a\n")) || (ext != "png" && !bytes.starts_with(&[0xff,0xd8,0xff])) {
+                        return deny(400, "The picture does not match its PNG or JPEG extension")
+                    }
+                }
                 match crate::ai::Doc::new(name, &ext, bytes) { Ok(d) => docs.push(d), Err(e) => return deny(400, e.to_string()) }
             }
             let prompt = if docs.is_empty() || planning { prompt } else { format!("{prompt}\n\nThe attached file shows a form or screen to build from: keep its fields, their order, labels and groupings, and use the right component for each.") };

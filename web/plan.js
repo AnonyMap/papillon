@@ -48,16 +48,29 @@ export async function describe(name, prefix, description) {
     remember(label); draw();
   }
   function promptBox(revise) {
-    if (!enabled) return note('AI isn’t set up here. You can still edit and build a plan by hand.');
+    if (!enabled) return note((ai.valid || 'AI isn’t set up here.') + ' Pictures are disabled. You can still edit and build a plan by hand.');
     const ask = h('textarea', { rows: 4, maxlength: 4000, value: revise ? '' : description, placeholder: revise ? 'Add a review before saving each request.' : 'What do people need to do? What should the app track?' });
-    const file = h('input', { type: 'file', accept: '.pdf,.png,.jpg,.jpeg,.gif,.webp,.docx' });
+    const formats = ['.docx'];
+    if (!['openai', 'azure'].includes(ai.provider)) formats.push('.pdf');
+    if (!ai.pictureDisabled) formats.push('.png', '.jpg', '.jpeg');
+    const file = h('input', { type: 'file', accept: formats.join(',') });
+    const limits = ai.pictureDisabled || 'Whiteboard or flowchart photo (PNG or JPEG) up to ' + ai.pictureMiB + ' MiB';
+    const attachment = async () => {
+      const f = file.files[0];
+      if (!f) return null;
+      const ext = f.name.slice(f.name.lastIndexOf('.')).toLowerCase();
+      if (!formats.includes(ext)) throw Error('Choose one of ' + formats.join(', '));
+      if (!['.docx', '.pdf'].includes(ext) && f.size > ai.pictureMiB * 1048576) throw Error(limits);
+      return encodeDocument(f);
+    };
     return [field(revise ? 'Revision instructions' : 'Describe your application', ask),
-      field('Picture, PDF or Word document (optional)', file, 'Up to 8 MiB. Your instructions, attachment' + (revise ? ' and current plan' : '') + ' go to ' + ai.provider + '.'),
+      field('Attachment (optional)', file, limits + '. Documents up to 8 MiB (' + formats.filter(x => ['.docx', '.pdf'].includes(x)).join(', ') + '). Your instructions, attachment' + (revise ? ' and current plan' : '') + ' go to ' + ai.provider + '.'),
       btn(revise ? 'Ask the ' + builder() + ' to revise' : 'Draft plan', () => run('Drafting…', async () => {
         const prompt = ask.value.trim();
         if (!prompt) throw Error('Enter instructions first.');
+        const document = await attachment();
         if (!revise && !await replace()) return;
-        const r = await api('POST', 'studio/ai/draft', { mode: 'plan', name, prefix, current: revise ? JSON.stringify(draft.plan) : '', prompt, document: file.files[0] ? await encodeDocument(file.files[0]) : null });
+        const r = await api('POST', 'studio/ai/draft', { mode: 'plan', name, prefix, current: revise ? JSON.stringify(draft.plan) : '', prompt, document });
         if (!revise) return begin(r.plan, 'First draft', r.problems);
         draft.problems = r.problems;
         remember('Before revision');

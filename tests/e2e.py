@@ -466,6 +466,12 @@ def exercise_plan(adm, ben, ai, sql, sql_one, pr=None, designer=None):
     studio = "/suite/api/studio/"
     draft = {"mode":"plan","prompt":"Track repairs", "document":{"name":"form.png","data":"iVBORw0KGgpmb3Jt"}}
     eq("plans explain when AI is off",adm("POST",studio+"ai/draft",draft)[0],409)
+    import base64
+    eq("provider image limit",adm("GET",studio+"ai",node=ai)[1]["pictureMiB"],5)
+    for file, content, status in [("whiteboard.jpg",b"not a picture",400),("flow.gif",b"GIF89a",400),
+                                   ("large.png",b"\x89PNG\r\n\x1a\n"+bytes((5 << 20)-7),413)]:
+        bad = dict(draft, document=dict(name=file,data=base64.b64encode(content).decode()))
+        eq("reject before metering "+file, adm("POST",studio+"ai/draft",bad,node=ai)[0],status)
     c, r = adm("POST", studio+"ai/draft", draft, node=ai)
     assert c == 200, (c, r)
     check("plan sends schema and optional picture", "additionalProperties" in AI_SEEN[-1]["messages"][0]["content"] and
@@ -513,6 +519,10 @@ def exercise_plan(adm, ben, ai, sql, sql_one, pr=None, designer=None):
                 eq(o["name"]+" folder",o.get("parent"),objs["RDX "+("Process Models" if o["kind"]=="processModel" else "Rules & Constants")])
     folders(adm)
     if pr:
+        before = len(AI_SEEN)
+        check("text-only model explains disabled pictures", "ai.plan-images" in pr("GET",studio+"ai")[1]["pictureDisabled"])
+        eq("disabled pictures rejected by server",pr("POST",studio+"ai/draft",draft)[0],400)
+        eq("disabled pictures never sent",len(AI_SEEN),before)
         code,package,_=adm.raw("GET",studio+"export/"+r["uuid"])
         assert code==200,package[:200]
         code,job=pr.form(f"{DEP}/deployments",{"name":"Plan import","packageFileName":"plan.zip"},[("plan.zip",package)])
@@ -578,8 +588,9 @@ def main():
     b.set["integrations.allow-local"] = "true"
     b.set["tasks.email"] = "false"  # exercise the environment switch on this node
     b.set["branding.logo-requests-per-minute"] = "2"
-    b.set["upload.max-mb"] = "1"
+    b.set["upload.max-mb"] = "6"  # allow the JSON envelope of a five MiB picture
     prod.set["server.url"] = "https://apps.example.test"
+    prod.set.update({"ai.provider":"openai", "ai.model":"text-only", "ai.url":b.set["ai.url"], "ai.plan-images":"false"})
     for n in (a, b, prod):
         if n is b: n.set["secret.key"] = re.search(r"secret\.key=(.+)", (a.home / "conf/passwords.properties").read_text())[1]
         r = n.configure(); check(f"{n.home.name}: configure", r.returncode == 0, r.stderr)
@@ -983,7 +994,7 @@ def main():
     field = b'--up\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n'
     eq("multipart requests stop at 128 fields", ana("POST", base, field * 129 + b'--up--\r\n', content_type="multipart/form-data; boundary=up")[0], 413)
     def two_fields(extra):
-        data = (field[:-2] + b'a' * ((1 << 19) - 1) + b'\r\n') * 2
+        data = (field[:-2] + b'a' * ((6 << 19) - 1) + b'\r\n') * 2
         return ana("POST", base, data + extra + b'--up--\r\n', node=b, content_type="multipart/form-data; boundary=up")[0]
     eq("multipart framing does not count against payload", two_fields(b''), 200)
     eq("multipart fields share upload budget", two_fields(field), 413)
@@ -1268,7 +1279,7 @@ def main():
     c, r = dee("POST", f"{S}objects/{r1}/run", {"inputs": {"n": {"expr": "21", "type": "xsd:int"}}}); check("it runs", c == 200 and r["value"] == 42, r)
     c, r = dee("POST", f"{S}objects/{r1}/run", {"inputs": {"n": {"expr": "21", "type": "xsd:int"}}, "change": {"expression": "ri!n * 3"}}); check("unsaved changes run", c == 200 and r["value"] == 63, r); eq("and aren't saved", dee("GET", S + "objects/" + r1)[1]["version"], 2)
     section("AI skills")
-    eq("Designer sees the AI service, without its key", dee("GET", S + "ai", node=b)[1], {"enabled": True, "provider": "openai", "model": "test-model", "valid": None})
+    eq("Designer sees the AI service, without its key", dee("GET", S + "ai", node=b)[1], {"enabled": True, "provider": "openai", "model": "test-model", "valid": None, "pictureMiB": 5, "pictureDisabled": None})
     eq("AI is off where it isn't set up", dee("GET", S + "ai")[1], {"enabled": False})
     skill = made(kind="integration", type="ai", name="DEE_Classify")
     c, r = dee("PUT", S + "objects/" + skill, {"version": 1, "change": {"params": [{"name": "notes", "type": "xsd:string"}]},
