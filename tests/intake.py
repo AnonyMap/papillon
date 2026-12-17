@@ -98,6 +98,67 @@ def draft(browser, url, samples, ai):
     g.context.close()
 
 
+def repair_brief():
+    """Minimal Word package with a forced page break between intake and reporting."""
+    from io import BytesIO
+    from zipfile import ZipFile
+    doc = BytesIO()
+    with ZipFile(doc, "w") as z:
+        z.writestr("[Content_Types].xml", """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+          <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+          <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+        </Types>""")
+        z.writestr("_rels/.rels", """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+        </Relationships>""")
+        z.writestr("word/document.xml", """<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+          <w:body>
+            <w:p><w:r><w:t>Repair intake</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Collect the ticket title, area, estimate, urgency and due date. Include Workshop as a sample area.</w:t></w:r></w:p>
+            <w:p><w:r><w:br w:type="page"/><w:t>Repair reporting</w:t></w:r></w:p>
+            <w:p><w:r><w:t>List all tickets and show a dashboard with ticket totals.</w:t></w:r></w:p>
+          </w:body>
+        </w:document>""")
+    return dict(name="repairs.docx", mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                buffer=doc.getvalue())
+
+
+def artificer(browser, url):
+    page = browser.new_page()
+    page.goto(url + "/suite/design")
+    page.get_by_label("Username").fill("drafter")
+    page.get_by_label("Password").fill("papillon-demo")
+    dialog = page.locator("dialog[open]").last
+
+    def click(name, scope=dialog):
+        scope.get_by_role("button", name=name, exact=True).click()
+
+    click("Sign in", page)
+    click("New Application", page)
+    click("Describe it")
+    dialog.get_by_label("Describe your application").fill("Build the repair brief")
+    dialog.locator("input[type=file]").set_input_files(repair_brief())
+    click("Draft plan")
+    expect(dialog.get_by_label("Application name")).to_have_value("Workshop Desk")
+    click("Records")
+    ticket = dialog.get_by_label("Record name").last
+    expect(ticket).to_have_value("Ticket")
+    ticket.fill("Job")
+    ticket.press("Tab")
+    click("Save and close")
+    page.reload()
+    click("New Application", page)
+    click("Describe it")
+    click("Resume draft · Workshop Desk")
+    click("Pages")
+    expect(dialog.get_by_label("Target").first.locator("option:checked")).to_have_text("Job")
+    click("Build it")
+    expect(page.get_by_text("Explore Your Application")).to_be_visible()
+    page.get_by_role("link", name="Build").click()
+    expect(page.get_by_role("cell", name="WDX Job", exact=True)).to_be_visible()
+    page.context.close()
+
+
 if __name__ == "__main__":
     with sync_playwright() as p:
         b = p.chromium.launch()
@@ -105,4 +166,5 @@ if __name__ == "__main__":
             intake(b, sys.argv[1 + ai], Path("/samples") / filename, "/out", ai)
         for ai in range(2):
             draft(b, sys.argv[1 + ai], Path("/samples"), ai)
+        artificer(b, sys.argv[2])
         b.close()
