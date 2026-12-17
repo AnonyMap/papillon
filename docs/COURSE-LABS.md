@@ -1,0 +1,252 @@
+# Build Wheel Desk with Kestrel Cycleworks
+
+You run a bicycle fleet. Dispatchers need to find a bike, mechanics need its service history, and supervisors review repairs costing **150 credits or more**. Build a site for those people, then promote it to a second training environment.
+
+These are independent exercises for the [developer paths](COURSES.md). All names, tables, records and examples are fictional. No course download, cloud account, AI service or outgoing mail is required.
+
+## Prepare a training environment
+
+Use a disposable PostgreSQL environment with local sign-in and no SMTP host. Allow pop-ups for the site. The hosted browser sample has no administrator shell. If you already run a configured, migrated Papillon, use its node account and `PAPILLON_HOME` and run **one command**.
+
+```sh
+papillon starter install
+```
+
+For a fresh [local demo](../README.md#quick-start), run these from the checkout instead. Pick an unused demo name and port. Substitute `docker` for `podman` if that is your engine.
+
+```sh
+DEMO_NAME=wheel-lab PAPILLON_IMAGE=localhost/wheel-lab PORT=8091 ./demo.sh
+podman exec wheel-lab-a papillon starter install
+```
+
+Open [the demo](http://localhost:8091/suite/) as **admin** with `papillon-demo`. On an existing training system, use its own system administrator. The install command needs the same database access as `papillon user add`. It embeds [the reference ZIP](../examples/kestrel.zip) and [the SQL](../examples/kestrel.sql). Installing only the ZIP omits the accounts, memberships and fleet. Run once per database. A conflict rolls the install back. A second install will not reset a student's work. For another attempt use a fresh database.
+
+Keep the three one-time passwords private. Sign in to each account in a separate browser profile and change its password when prompted. Lost one? Use **Admin console → Users → Reset password** on that user's row.
+
+| Account | Group | Job in this lab |
+|---|---|---|
+| `kc_iona` | KC Dispatchers | Find a cycle and send an estimate |
+| `kc_teo` | KC Mechanics | Inspect the visit history |
+| `kc_val` | KC Supervisors | Take a review task and see restricted costs |
+
+On Home open **Kestrel Workshop**. Change the estimate from 125 to 150 and tab out. **Bench approval** should change to **Supervisor review**. This calculator saves no repairs. Open the **Kestrel Cycleworks** application as admin to inspect its rule and interface later. Build your work in a separate application.
+
+**Names in both modes.** Throughout the guide **Forge (Designer)** means the default tab followed by the industry label. **Augury (Health Check)** works the same way. Every other control used below keeps its label. An administrator can change **Admin console → Settings → ui.terminology → Change**, select `industry` or `papillon`, save and reload. See [the complete name table](TERMS.md).
+
+## Associate path
+
+Build the application in labs 1–6. Labs 7–10 turn it into a working site and move it to another environment. Then [operate and test it](#senior-path).
+
+### 1. Create the application
+
+As the administrator choose **Home → Forge (Designer) → New Application**. Name it **Wheel Desk**, check the prefix **WD**, keep **Generate groups and folders to secure and organize objects** checked and choose **Create**. Review **WD Administrators**, **WD Users**, **WD Rules & Constants** and **WD Process Models**, then choose **Done → Build**.
+
+Keep Build open. For each new object replace the entire suggested name, choose **Create** and, if **Review Object Security** opens, check the WD groups and choose **Save**. Editors open in new tabs. A Designer account alone can generate folders but cannot create the groups or browse existing tables.
+
+### 2. Give the crews access
+
+In **Build** find **WD Rules & Constants**, **WD Process Models** and **WD Knowledge Center**. The first two are the **Save In** choices you will use for forms and processes. In a second tab open **Admin console → Groups**. On the **WD Users** row choose **Add**, type **KC Dispatchers** under **Person or group** and click the match. Repeat for **KC Mechanics** and **KC Supervisors**. Check all three chips on **WD Users**. Leave **WD Administrators** alone.
+
+The outer group grants runtime access. The inner groups still distinguish jobs. Membership is local to each environment. The reference app and your application can share groups without sharing design permissions.
+
+### 3. Make five record types from existing tables
+
+In **Forge (Designer) → Wheel Desk → Build → New → Record Type** keep **Data source → Database table**. Choose the table in **Import from appdata**. Wait for the column list and check that `id` says **Primary**. Create and save security. Open **Data Preview** and check the total beneath the grid. Repeat in this order, leaving **WD Cycle** open last.
+
+| Name | Import from appdata | Records in all | What to look for |
+|---|---|---:|---|
+| WD State | `kc_state` | 4 | Ready, On loan, In workshop, Retired |
+| WD Style | `kc_style` | 5 | Courier through Trail |
+| WD Hub | `kc_hub` | 3 | Juniper Quay, Bell Foundry, Copper Hollow |
+| WD Visit | `kc_visit` | 400 | Cycle key, service date, work and credits |
+| WD Cycle | `kc_cycle` | 200 | Wing-001 through Wing-200, acquired in 2024–25 |
+
+Papillon reads PostgreSQL directly. Skip sync and sample generation. The preview shows at most 50 rows. If only `id` and `title` appear on the cycle, check that you selected the existing table instead of defining fields manually.
+
+### 4. Join cycles to labels and visits
+
+In **WD Cycle → Data Model → New relationship** select **Related record type**, wait for the fields, then set **Kind** and **Name**. Check both columns even if Forge (Designer) guessed them. Choose **Add** for each row.
+
+| Related record type | Kind | Name | Field here | Matches their field |
+|---|---|---|---|---|
+| WD State | Many of these to one of those | state | state_id | id |
+| WD Style | Many of these to one of those | style | style_id | id |
+| WD Hub | Many of these to one of those | hub | hub_id | id |
+| WD Visit | One of these to many of those | visits | id | cycle_id |
+
+Check **Add a user filter** on the state relationship before clicking Add. **Save** and reload. Check the four rows under **Data Model** and **state** under **User Filters**. A database foreign key does not create the navigation path in the editor. The collection runs from the parent key to the child's foreign key.
+
+### 5. Generate the actions and summary
+
+Open **Record Actions → Generate record actions**. Read the access notice and **Cancel** once. No actions should appear. Open it again, keep **Create**, **Update** and **Delete**, and choose **Generate**. Then **Views → Generate summary view**. Look for **WD_Cycle_Summary**. Reload and check that all three actions remain.
+
+The generator uses saved relationships for dropdowns and the visit grid. It creates separate forms and process models. Delete is limited to application and system administrators. PostgreSQL protects bikes that have visits. Use only a new test bike for deletion in lab 8.
+
+### 6. Build the estimate form
+
+Return to **Build → New → Interface**, name it **WD_Estimate**, keep **Save In → WD Rules & Constants**, and create it. Choose **Simple form → Expression mode**. Under **Rule Inputs** click **+** (Add rule input). Add `cycleId` of type **Integer**, then `amount` of type **Integer**. Replace the entire expression with this one.
+
+```text
+a!formLayout(
+  label: "Request a repair",
+  contents: {
+    a!dropdownField(label: "Bicycle", placeholder: "Choose a cycle",
+      data: 'recordType!WD Cycle',
+      choiceLabel: 'recordType!WD Cycle.fields.title',
+      choiceValue: 'recordType!WD Cycle.fields.id',
+      value: ri!cycleId, saveInto: ri!cycleId, required: true),
+    a!integerField(label: "Credits", value: ri!amount,
+      saveInto: ri!amount, required: true,
+      validations: if(ri!amount < 1, "Enter a positive estimate", {}))
+  },
+  buttons: a!buttonLayout(primaryButtons: a!buttonWidget(
+    label: "Send estimate", style: "SOLID", submit: true))
+)
+```
+
+**Save** and reload. Check that **Bicycle** includes **Wing-200**. The dropdown displays titles and saves integer keys. The preview does not start a process. Papillon uses the input names to wire the next lab.
+
+### 7. Route an estimate through a process
+
+1. In **Build → New → Process Model** create **WD Repair** in **WD Process Models**. In **Review Object Security**, check the **Initiator** row. If empty, click **Add**, search for **WD Users** and select it. Do the same for **Admin owner** with **WD Administrators**. Save. Open **Process Properties → Start form → Choose an interface…**. Find **WD_Estimate** and click it. Check **Variables** for `cycleId` and `amount`, then **Done**.
+2. Select **Start** and click **Send email** in the palette. Select **Start** again and click **XOR gateway**. The main line should now read Start → XOR gateway → Send email → End. Double-click **Send email → Data**. Enter the expressions below including quotes and choose **Done**.
+
+   | Input | Expression |
+   |---|---|
+   | To | `"bench@example.invalid"` |
+   | Subject | `"Work cleared for cycle " & pv!cycleId` |
+   | BodyHTML | `"Estimate in credits: " & pv!amount` |
+
+3. Select the gateway and click **User input task**. This adds a second route. Move the task below the main line if needed. Drag from the small circle at the task's right edge onto **Send email**. Both paths should now reach the same email. Double-click the task. On **General** name it **Review quote**. In **Assignment**, remove `pp!initiator`, choose **Add person or group…** and select **KC Supervisors**. In **Form** paste this expression and click **Done**.
+
+```text
+a!formLayout(
+  label: "Review estimate",
+  contents: a!richTextDisplayField(
+    value: "Cycle " & pv!cycleId & " needs " & pv!amount & " credits."),
+  buttons: a!buttonLayout(primaryButtons: a!buttonWidget(
+    label: "Clear work", submit: true, style: "SOLID"))
+)
+```
+
+4. Double-click the gateway. In **Decision → Add condition**, enter `pv!amount >= 150`, choose **Review quote** under **Go to** and **Send email** under **Otherwise go to**. Choose **Done → Validate → Save & Publish**. This model demonstrates approval only. It sends a notice and leaves the fleet unchanged.
+5. Test through the site in lab 8. **File → Start Process for Debugging** skips the start form and runs real steps. With no SMTP host, inspect messages in **Admin console → Email**. Leave delivery off throughout the labs.
+
+### 8. Put the list and action on a site
+
+In **Build → New → Site** create **WD Workshop** with web address `wd-workshop`. Choose **Add Page**, set **Type**, **Title** and **Content** in that order and click **Add** for each page.
+
+| Type | Title | Content |
+|---|---|---|
+| Record List | Fleet | WD Cycle |
+| Action | Estimate | WD Repair |
+
+**Save** and open **Home → WD Workshop**. A site is the runtime entry point. Page visibility alone does not grant object access.
+
+- As **kc_teo** click the linked **4** beside **Wing-004**. Count four visits. **Wing-005** has none. Try the state filter, then clear it.
+- As **kc_iona** open **Estimate**, choose **Wing-001**, enter **149** and **Send estimate**. Check the email queue as admin. Repeat with **150**. This time sign in as **kc_val**, open **Review quote** on Home and choose **Clear work**. Check for the second notice.
+- As admin use **Create Cycle**, choose **Ready**, **Courier** and **Juniper Quay**, and **Cancel**. Reopen it and submit **Wing-Lab** with those choices, acquisition date **2025-12-15** and cost **500**. Reload **Fleet**, search for **Wing-Lab** and press Enter. Open its linked ID, choose **Update Cycle**, change notes and **Submit**. Reload to check persistence. Use **Delete Cycle** on **Wing-Lab** only and confirm with **Delete**. Check the total is back to 200 before charting.
+
+### 9. Count acquisitions by year
+
+Create **WD_Acquisitions** under **Build → New → Interface → Simple form → Expression mode**. No inputs are needed. Use the following expression.
+
+```text
+a!localVariables(
+  local!years: a!queryRecordType(
+    recordType: 'recordType!WD Cycle',
+    fields: a!aggregationFields(
+      groupings: a!grouping(field: 'recordType!WD Cycle.fields.acquired',
+        interval: "YEAR", alias: "yr"),
+      measures: a!measure(field: 'recordType!WD Cycle.fields.id',
+        function: "COUNT", alias: "bikes")),
+    pagingInfo: a!pagingInfo(1, 24, a!sortInfo("yr", true))
+  ).data,
+  a!columnChartField(
+    label: "Cycles acquired",
+    categories: a!forEach(items: local!years, expression: tostring(fv!item.yr)),
+    series: a!chartSeries(label: "Cycles",
+      data: a!forEach(items: local!years, expression: fv!item.bikes))
+  )
+)
+```
+
+Check **2024 → 102** and **2025 → 98**. Change `"YEAR"` to `"MONTH"` to see 24 buckets, then restore the yearly view and save. Reopen **WD Workshop → Add Page**. Choose **Interface**, title **Acquisitions**, content **WD_Acquisitions**, then **Add → Save**. This report runs an aggregate query on live rows. The site's **Report** choice is for a separate report object.
+
+### 10. Deploy to a second environment
+
+1. In **Forge (Designer) → Wheel Desk → Explore** choose **Export application**. Keep the ZIP intact and name your copy `wheel.zip`. Export the whole application to include generated forms, processes and groups.
+2. Prepare a separate training target with the **same starter**. For example, in the checkout run the following. Use a separate browser profile for the target because localhost ports share cookies.
+
+```sh
+DEMO_NAME=wheel-test PAPILLON_IMAGE=localhost/wheel-test PORT=8092 ./demo.sh
+podman exec wheel-test-a papillon starter install
+```
+
+3. Sign in as the target administrator at [port 8092](http://localhost:8092/suite/). Choose **Forge (Designer) → Deploy → Import Package**. Select `wheel.zip` under **Package**, click **Inspect**, resolve missing dependencies or errors and click **Import**. Check **Deploy → View Details** for failed objects. An import can succeed for some objects and fail for others.
+4. Repeat lab 2 on the target. The three crews you added through **Admin console → Groups** do not travel with this export. Test the Fleet total and the 150-credit route with the **target** users. Packages transfer design objects. The starter supplies the database constraints, rows and accounts independently. A test run in the source stays there. Interchange with a live Appian system is unverified.
+
+## Senior path
+
+Continue in the original Wheel Desk environment. Keep the second one for the final review.
+
+### S1. Give a supervisor a task report
+
+1. From **Forge (Designer) → Wheel Desk → Build → New → Constant** name it **WD_MY_TASKS**, select **Type → Process Report → Choose… → My Tasks** and create it in **WD Rules & Constants**.
+2. Create interface **WD_Queue**. Choose **Simple form → Expression mode**, replace everything with `{}`, switch to **Design mode → Patterns → Task Report**, then return to **Expression mode**. Change `report: "My Tasks"` to `report: cons!WD_MY_TASKS`. Save. The pattern works on its own, and this edit practices a reusable reference.
+3. Add an **Interface** page named **Queue** to **WD Workshop** targeting **WD_Queue**. Save. Send a fresh 150-credit estimate as Iona and leave it open. As Val check **Queue → All open**, open the task from Home and choose **Accept task**. Reload Queue and choose **Accepted**. After **Clear work**, refresh and check that the row disappears. This report follows the signed-in person's assignments. The administrator's preview can be empty. See [column assumptions](COMPATIBILITY.md#my-tasks-and-the-task-report-pattern).
+
+### S2. Repair a stopped process without repeating a side effect
+
+1. Create a separate **Process Model** called **WD Drill**. Keep it administrator-only. Select Start, insert **XOR gateway** and leave the existing route to End. Choose **Edit variables → Add variable**, name it `amount`, type **Integer**, with **Can be given when the process starts** checked. Click **Add → Done**.
+2. In **Decision → Add condition** set `pv!amount > 0` to go to **End**. Set **Otherwise go to** to **Nowhere. The process stops with an error**. Keep that warning for this exercise. **Save & Publish → File → Start Process for Debugging**, enter `0` for `amount` and click **Start**. Expect a stopped instance with no matching path.
+3. Choose **Forge (Designer) → Monitor → Process Activity**. On the WD Drill row click **Repair**, change `amount` to 7 and **Cancel**. Reopen and confirm the old value. Enter 7 again, select **Action → Resume → Apply**. Check **Completed**. This repairs one running instance. Edit and republish the model to give future runs a default. Resuming steps that call external services can repeat work.
+
+### S3. Read the health report
+
+Open **Admin console → Augury (Health Check)**. Choose **Refresh**, inspect a finding's count, affected objects and suggested action, and **Download JSON**. If there are no findings, keep the clean snapshot. Compare **Forge (Designer) → Monitor → Design Guidance** for object-specific advice such as missing descriptions. Correct a description, save and refresh. [Papillon's thresholds](OPERATIONS.md#augury-health-check) are its own. The process storage figures refer to PostgreSQL.
+
+### S4. Restrict acquisition costs
+
+As admin open **WD Cycle → Security** and scroll below **Record-Level Security** to **Field-Level Security**. In the `cost` row choose **Only these groups… → KC Supervisors** and **Save**. As Teo reload **Fleet**, check cycle 4 and **Export CSV**. The default grid and CSV can still show the cost heading. The value should be blank for Teo. As Val check that 712 remains visible for the same bike. System administrators can still see it.
+
+The rule applies to this record type. Identifiers and join fields remain visible. Check any other path to the same data separately. The generated form requires a cost on create. Before continuing the original CRUD exercises remove **KC Supervisors** from the cost row and save to restore visibility. See [field security limits](DATA.md#hide-fields-from-some-people).
+
+### S5. Save boundary tests
+
+Create **New → Expression Rule → WD_NeedsReview**. Add **Rule Inputs → + → amount → Integer → Add**, enter `ri!amount >= 150` and save. Set the test value to `149`, choose **Test Rule** and expect false. Open **Test Cases → New Test Case**. For each case set its name, input and **Passes when → The output equals…**. Enter the expression in **Check** and save.
+
+| Name | amount | Check |
+|---|---:|---|
+| Below limit | 149 | `false()` |
+| At limit | 150 | `true()` |
+| Above limit | 151 | `true()` |
+
+Choose **Run All Tests**. Temporarily change the rule to `ri!amount > 150` and rerun. Only **At limit** should fail. Restore `>=`, save and run again. In **WD Repair** replace the gateway condition with `rule!WD_NeedsReview(amount: pv!amount)`, publish and repeat the two site submissions. The [pipeline test runner](OPERATIONS.md#run-test-cases-in-a-pipeline) executes saved cases. A passing rule cannot verify the gateway wiring.
+
+### S6. Review a deployment
+
+Export the revised application again as `wheel.zip`. Inspect the ZIP on the target as in lab 10, then close the dialog without importing. **The review queue covers deployment API requests.** An administrator's interactive import bypasses it.
+
+1. On the target use **Admin console → Users → New user** to create a second training administrator for review. Sign in separately and change its temporary password. Under **Settings → deploy.review → Change** set it to true and save.
+2. As the original target administrator choose **API keys → New key**. Set **Name** to `wheel-lab`, **Acts as user** to `admin`, **Expires after (days)** to 1 and **Create**. Copy the key privately. In Bash, from the directory containing `wheel.zip`, submit it to the local target.
+
+```bash
+read -rsp 'Target API key: ' wheel_key
+echo
+printf 'appian-api-key: %s\n' "$wheel_key" | curl -fsS -H @- -H 'Action-Type: import' \
+  -F 'json={"name":"Wheel review","packageFileName":"wheel.zip"};type=application/json' \
+  -F 'file0=@wheel.zip' http://localhost:8092/suite/deployment-management/v2/deployments
+unset wheel_key
+```
+
+3. Check **Admin console → Deployments** for **pending review**. The sender cannot approve the request. As the other administrator click **Reject**, enter a note and confirm. Verify that the new rule is absent. Resubmit, compare the inspected changes and choose **Approve → Note for the audit log → Approve and deploy**. Check **Log**, open the new rule and test 149 and 150 on the target. Saved test cases stay in the environment where you wrote them. Recreate the three S5 cases there before relying on **Run All Tests**. Revoke the temporary key and restore the prior review setting. See [deployment review](OPERATIONS.md#review-deployments-before-they-run).
+
+## When you finish
+
+Keep the demos running if you plan to resume. Export any designs you want to keep before removing a demo. The following commands delete the two named training environments, including their local data, credentials and test cases. Use them only for the names you created above.
+
+```sh
+DEMO_NAME=wheel-lab ./demo.sh stop
+DEMO_NAME=wheel-test ./demo.sh stop
+```

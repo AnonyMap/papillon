@@ -251,6 +251,47 @@ def exercise_record_designer(dee, ben, sql, sql_one):
     check("to-many column hides restricted children","Pump" not in Screen(dee,kind="recordList",type=rel["target"]).text())
 
 
+def exercise_starter(a, b, sql, sql_one):
+    section("Kestrel course starter")
+    # A collision on the final CREATE must leave even the first object and table absent.
+    assert sql("create table appdata.kc_visit (keep text); insert into appdata.kc_visit values ('mine')")
+    bad = a.cli("starter", "install")
+    check("refuse an existing visit table without issuing credentials", bad.returncode and not bad.stdout, bad.stderr)
+    eq("keep the original table", sql_one("select keep from appdata.kc_visit"), "mine")
+    eq("roll back the design, accounts and fleet", sql_one("""select
+        (select count(*) from pp_object where name='Kestrel Cycleworks'),
+        (select count(*) from pp_user where username='kc_iona'), to_regclass('appdata.kc_cycle')"""), "0|0|")
+    assert sql("drop table appdata.kc_visit")
+    runs = race(a, b, lambda node: node.cli("starter", "install"))
+    assert check("exactly one node installs the starter", sum(r.returncode == 0 for r in runs) == 1,
+                 [r.stderr for r in runs])
+    r, other = sorted(runs, key=lambda x: x.returncode != 0)
+    check("the other node issues no passwords", "already exists" in other.stderr and not other.stdout)
+    eq("fleet and lookup keys cover two calendar years", sql_one("""select count(*), count(distinct state_id),
+        count(distinct style_id), count(distinct hub_id), count(distinct date_trunc('month',acquired))
+        from appdata.kc_cycle"""), "200|4|5|3|24")
+    eq("the chart agrees with the lab", sql_one("""select extract(year from acquired), count(*)
+        from appdata.kc_cycle group by 1 order by 1"""), "2024|102\n2025|98")
+    eq("all visits follow acquisition", sql_one("""select count(*), count(distinct cycle_id),
+        bool_and(v.serviced>c.acquired) from appdata.kc_visit v join appdata.kc_cycle c on c.id=v.cycle_id"""),
+        "400|160|t")
+    eq("each persona has one crew", sql_one("""select member,name from pp_group_member join pp_object on grp=uuid
+        where name like 'KC %' order by member"""), "kc_iona|KC Dispatchers\nkc_teo|KC Mechanics\nkc_val|KC Supervisors")
+    passwords = dict(re.findall(r"^(kc_\w+) .*one-time password: (.+)$", r.stdout, re.M))
+    for user in ("kc_iona", "kc_teo", "kc_val"):
+        client = Client(b, user, passwords[user])
+        eq(user + " must change the password", client("GET", "/suite/api/home")[0], 403)
+        eq(user + " sets a password", client("POST", "/suite/api/password", {
+            "old": passwords[user], "new": "Pond rainbow 592!"})[0], 200)
+        quote = Screen(Client(b, user, "Pond rainbow 592!"), kind="page", site="kc-workshop", page="estimate")
+        assert check(user + " sees the reference site", "Bench approval" in quote.text(), quote.r)
+        quote.send("Repair estimate in credits", 150, node=a)
+        check(user + " hits the supervisor boundary", "Supervisor review" in quote.text(), quote.r)
+    assert sql("update appdata.kc_cycle set notes='Student edit' where id=1")
+    again = b.cli("starter", "install")
+    check("repeat install refused", again.returncode and "already exists" in again.stderr and not again.stdout)
+    eq("do not reset learner data", sql_one("select notes from appdata.kc_cycle where id=1"), "Student edit")
+
 def exercise_generated(adm, ben, sql, sql_one):
     section("Generate record actions and summary")
     studio = "/suite/api/studio/"
@@ -4366,6 +4407,8 @@ def main():
     exercise_record_designer(Client(a, "dee", passwords["dee"]), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_generated(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_plan(Client(a, key=dk), Client(a, "ben", passwords["ben"]), b, sql, sql_one, pr, Client(a,"dee",passwords["dee"]))
+
+    exercise_starter(a, b, sql, sql_one)
 
     section("S3 documents")
     import storage

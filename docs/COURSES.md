@@ -4,6 +4,8 @@ Many people learn low-code development through Appian's Associate, Senior and Le
 
 Papillon isn't affiliated with Appian, and this guide doesn't reproduce their course material: it describes the kind of task each module asks for, in our own words. Keep the course open beside it.
 
+For a continuous hands-on project, [build Wheel Desk with Kestrel Cycleworks](COURSE-LABS.md). The starter includes 200 bicycles, 400 visits, three lookup tables and three crew accounts. Use the local server for those labs. You can keep the default product names.
+
 ## Before you start
 
 1. **Turn on industry names.** By default Papillon uses its own names for a few branded features (Forge for the designer, Artificer for the AI application planner). An administrator can switch to the names the courses use: **Admin console → Settings → `ui.terminology` → `industry`**. [TERMS.md](TERMS.md) lists every pair. This guide uses the industry names.
@@ -12,7 +14,7 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 4. **Know the four differences you'll meet most:**
    - **No data sync.** Record types read PostgreSQL directly, so there is nothing to sync and no sync settings. Course steps about turning sync on, sync schedules or sync limits don't apply.
    - **Visibility is an expression.** Site pages, record views and record actions decide who sees them with an expression, such as `a!isUserMemberOfGroup(loggedInUser(), cons!AA_SUPERVISORS)`, rather than a group picker.
-   - **Email waits for a mail server.** Send E-mail nodes work, but messages stay in **Admin console → Email** until an administrator sets `smtp.host`. That's handy for checking what a course exercise sends.
+   - **Email waits for a mail server.** Send email nodes work, but messages stay in **Admin console → Email** until an administrator sets `smtp.host`. That's handy for checking what a course exercise sends.
    - **PostgreSQL, not MySQL or MariaDB.** SQL a course gives you may need small changes: `serial` or `generated always as identity` instead of `AUTO_INCREMENT`, `text` instead of `varchar(n)` where length doesn't matter, and `now()` instead of `NOW()` works either way.
 
 ## Associate developer
@@ -25,7 +27,7 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Folders and their security | New → Rule Folder / Process Model Folder / Knowledge Center / Folder; Security… on each | Supported. Folders pass their roles down, and Deny wins |
 | Constants, including group and list constants | New → Constant, with the type and "List" | Supported |
 | Expression rules with rule inputs and test cases | New → Expression Rule; Test Cases → New Test Case; Run All Tests | Supported. Also runs [in a pipeline](OPERATIONS.md#run-test-cases-in-a-pipeline) |
-| Record type on an existing table | New → Record Type, pick the table (administrators) | Different route: no sync step |
+| Record type on an existing table | New → Record Type → Import from appdata (administrators) | Different route: no sync step |
 | Record type with a new table | New → Record Type, then add fields in Data Model | Supported |
 | Lookup (choice list) fields that make a related record type | Record type → Data Model → New field → Choice list (new record type) → enter one choice per line → Add | Supported |
 | Enter a record | Record type → Data Preview → Add row | Supported |
@@ -44,7 +46,7 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Dropdowns filled from a record type | Select the dropdown → Data → Choose a record type → Choice label and Choice value → Apply | At 5,000 choices the editor warns you. Existing selections still appear if accessible. |
 | Interface test scenarios | Test → Save Test Scenario | Supported |
 | Start forms that make process variables | Process properties → Start form → Choose an interface | Supported |
-| Gateways, Write Records, Send E-mail, script tasks, end events | Process modeler palette | Supported |
+| Gateways, Write Records, Send email, script tasks, end events | Process modeler palette | Supported |
 | Swim lanes and user input tasks assigned to groups | Edit swim lanes; task Assignment | Supported |
 | Timers, escalations and exception flows | Task → Time limits; Timer event | Supported |
 | Scheduled process starts | Start node → Timer → Start on a schedule | Once or recurring, with a run account, time zone and optional business calendar. [Schedule a process](OPERATIONS.md#schedule-a-process) |
@@ -65,8 +67,8 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Watching processes, errors and memory | Designer → Monitor; Admin console → Processes; metrics | Supported. Memory is PostgreSQL storage here, not heap |
 | Archiving and deleting finished processes | Process Properties → Clean-up | Archive or delete after a chosen number of days. Read summaries under Monitor → Archived Processes. [Retention](OPERATIONS.md#automatic-clean-up) |
 | Data modelling: many-to-many, views, triggers, stored procedures | Record types and relationships; SQL scripts in the package for views, triggers and procedures | Supported, including record types on a view. See [DATA.md](DATA.md) |
-| Record-level security | Record type → Record-Level Security | Supported |
-| Field-level security | Record type → Record-Level Security → Field-Level Security ([Hide fields](DATA.md#hide-fields-from-some-people)) | Supported for database-backed record types |
+| Record-level security | Record type → Security → Record-Level Security | Supported |
+| Field-level security | Record type → Security → Field-Level Security ([Hide fields](DATA.md#hide-fields-from-some-people)) | Supported for database-backed record types |
 | Connected systems: basic, API key, OAuth client credentials and authorization code | New → Connected System | Supported |
 | Integrations: test, inputs, outputs, errors | New → Integration, Test Request | Supported |
 | Web APIs and their security | New → Web API, with API keys | Set Requests per minute per API or inherit the [cluster default](OPERATIONS.md#web-api-rate-limits). Excess calls return 429 with Retry-After. |
