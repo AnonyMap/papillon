@@ -1779,6 +1779,22 @@ def main():
         code, job = pr.form(f"{DEP}/deployments", {"name":"Timer import","packageFileName":"timer.zip"}, [("timer.zip",package)])
         assert code==200 and wait_for(pr,"deployments",job["uuid"])["status"]=="COMPLETED", job
         eq("ZIP import installs the schedule in the destination",psql(f"select count(*) from pp_job where {due}", "prod").stdout.splitlines()[2].strip(),"1")
+        assert sql(f"""update pp_setting set value='9' where key='schema';
+            update pp_job set payload=payload-'runAs' where {due};
+            drop table pp_alert_window""")
+        assert a.cli("migrate").returncode==0
+        eq("upgrade binds the previous model editor",read()["scheduleUsers"],{"0":"admin"})
+        assert b.cli("migrate").returncode==0
+        eq("upgrade audited once",sql_one(f"select count(*) from pp_audit where action='schedule-migrate' and target='{uuid}' and detail like '%admin'"),"1")
+        check("Augury flags the administrative start",any(f["check"]=="Schedule runs as administrator" and f["severity"]=="warning" and f["uuid"]==uuid for f in adm("GET","/suite/api/admin/health")[1]["findings"]))
+        # A schema 10 database can already have bound jobs and old model-wide windows.
+        assert sql(f"""update pp_setting set value='10' where key='schema';
+            drop table pp_alert_window;
+            create table pp_alert_window(model text,node bigint,sent timestamptz not null,primary key(model,node));
+            insert into pp_alert_window values ('{uuid}',0,now())""")
+        assert a.cli("migrate").returncode==0
+        eq("existing account not migrated twice",sql_one(f"select count(*) from pp_audit where action='schedule-migrate' and target='{uuid}'"),"1")
+        assert sql(f"insert into pp_alert_window(model,node,sent,recipient,scheduled) values ('{uuid}',0,now(),'ben',false)")
         # Fail after process creation but before the next occurrence commits.
         # Neither the start nor its audit record may escape the transaction.
         assert sql(f"""create function reject_reschedule() returns trigger language plpgsql as $$
