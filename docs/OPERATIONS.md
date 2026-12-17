@@ -74,6 +74,23 @@ Environment variables win over files: `db.host` is `PAPILLON_DB_HOST`. Adding `_
 
 **`secret.key` must be the same on every node.** It encrypts stored credentials. Keep a copy away from the database backup.
 
+### Account and audit settings
+
+| Setting or command | Default | Behavior |
+|---|---|---|
+| `account.inactive-days` (AC-2) | 0, off | Set 35 for the DoD preset. Engine cleanup disables accounts after this many days since sign-in or creation. Migration uses available successful login history. Review existing accounts before enabling this. |
+| `account.inactive-exempt` | empty | Comma-separated usernames, case insensitive. Include any emergency account. Administrators are always exempt from inactivity. |
+| `papillon user add NAME --expires YYYY-MM-DD` | no expiry | Access ends at midnight UTC at the start of that date, including for exempt accounts. Cleanup records deactivation and ends sessions. |
+| `password.require-classes` (IA-5(1)) | 0 | Require 0–4 of uppercase, lowercase, ASCII digit and special character. Spaces do not count. |
+| `password.history` | 0 | Forbid reuse of the last 0–100 local passwords including the current one. History accumulates from enablement. |
+| `password.min-age-days` | 0 | Wait between voluntary changes. Administrator resets and changing a temporary password are exempt. |
+| `password.max-age-days` | 0, off | Must exceed the minimum when enabled. Expired local passwords require a change before continuing. Existing passwords start aging at migration. |
+| `session.max-concurrent` (AC-10) | 0, unlimited | End the oldest browser sessions on sign-in. The login and me responses include `signIn.at` and `signIn.failed` (AC-9). Sign-out confirms termination (AC-12). |
+| `audit.retention-days` | 0, keep indefinitely | Engine cleanup removes only a verified contiguous prefix of old database rows and retains its final digest. Archive before enabling. CSV rotation is separate. |
+| `papillon audit verify` (AU-9, AU-10) | on demand | Check SHA-256 links and the saved head. A database owner can rewrite both. Preserve independent evidence externally. The chain alone cannot prove who signed an event. |
+| `/health/ready` (AU-5) | `auditWarning=false` | A failed database audit insert fails the operation and sets this node's warning until restart. Investigate even when readiness is UP. |
+| `papillon security check [--json] [--profile dod\|fedramp-moderate]` | dod | Reads node configuration and the database. Review presets use length/classes/history of 15/4/5 and 12/3/5 respectively, lockout after at most 3 or 5 failures for at least 15 minutes, and idle limits of 15 minutes. DoD also checks password ages of 1–60 days. Verify external TLS and SIEM delivery separately. These checks do not establish authorization. |
+
 ### Changing settings in the admin console
 
 **Admin console → Settings** shows the effective value and source on the node serving the page. Secrets show only whether they are set. Choose **Change** to save a cluster default in PostgreSQL. **Restore default** removes that value.

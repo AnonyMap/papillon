@@ -208,7 +208,16 @@ pub fn set_override(c: &mut impl postgres::GenericClient, key: &str, uuid: &str,
     c.execute("insert into pp_override values ($1,$2,$3,$4) on conflict (uuid,key) do update set value=$3, secret=$4", &[&uuid, &name, &plain, &sec])?;
     Ok(())
 }
-pub fn audit(c: &mut impl postgres::GenericClient, user: &str, action: &str, target: &str, detail: &str) -> Result<()> { c.execute("insert into pp_audit(username,action,target,detail) values ($1,$2,$3,$4)", &[&user, &action, &target, &detail])?; Ok(()) }
+pub static AUDIT_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn audit(c: &mut impl postgres::GenericClient, user: &str, action: &str, target: &str, detail: &str) -> Result<()> {
+    let result = c.execute("insert into pp_audit(username,action,target,detail) values ($1,$2,$3,$4)", &[&user, &action, &target, &detail]);
+    if !matches!(result,Ok(1)) {
+        AUDIT_FAILED.store(true,std::sync::atomic::Ordering::SeqCst);
+        result?;
+        anyhow::bail!("Audit insertion failed")
+    }
+    Ok(())
+}
 
 /// Built-in groups that exported applications refer to.
 pub fn seed(p: &Pool) -> Result<()> {

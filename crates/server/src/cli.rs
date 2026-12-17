@@ -50,6 +50,10 @@ enum Cmd {
     },
     /// Show a log: server, audit or deployments
     Logs { #[arg(default_value = "server")] name: String, #[arg(short, long)] follow: bool, #[arg(short = 'n', long, default_value_t = 50)] lines: usize },
+    /// Verify the database audit chain
+    Audit { #[command(subcommand)] cmd: AuditCmd },
+    /// Review this node's configured safeguards
+    Security { #[command(subcommand)] cmd: SecurityCmd },
     /// Manage people
     User { #[command(subcommand)] cmd: UserCmd },
     /// Manage API keys
@@ -65,9 +69,18 @@ enum Cmd {
     Deploy { #[command(subcommand)] cmd: DeployCmd },
 }
 #[derive(Subcommand)]
+enum AuditCmd { Verify }
+#[derive(Subcommand)]
+enum SecurityCmd {
+    /// Report local policy checks, not an authorization decision
+    Check { #[arg(long)] json: bool, #[arg(long, default_value="dod", value_parser=["dod","fedramp-moderate"])] profile: String }
+}
+#[derive(Subcommand)]
 enum UserCmd { List, /// Add someone. Prints a one-time password unless --password-stdin is used
     Add { name: String, #[arg(long, default_value = "user")] role: String, #[arg(long, default_value = "")] email: String, #[arg(long, default_value = "")] first_name: String, #[arg(long, default_value = "")] last_name: String, #[arg(long)] password_stdin: bool, /// Add them to this group, by name. Can be repeated
-        #[arg(long)] group: Vec<String> },
+        #[arg(long)] group: Vec<String>,
+        /// First day the account is unavailable (YYYY-MM-DD, UTC)
+        #[arg(long)] expires: Option<chrono::NaiveDate> },
     /// Set a new password, clear lockouts and sign them out everywhere
     Reset { name: String, #[arg(long)] password_stdin: bool } }
 #[derive(Subcommand)]
@@ -138,6 +151,13 @@ pub fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Logs { name, follow, lines } => logs(&name, follow, lines),
+        Cmd::Audit { cmd: AuditCmd::Verify } => {
+            let (_,p) = pool()?;
+            if let Some(id) = broken_link(&mut p.get()?)? { bail!("Audit chain broken at row {id}") }
+            println!("Audit chain intact");
+            Ok(())
+        }
+        Cmd::Security { cmd: SecurityCmd::Check { json,profile } } => security_check(&profile,json),
         Cmd::User { cmd } => user(cmd),
         Cmd::Key { cmd } => key(cmd),
         Cmd::Backup { file } => backup(file),
@@ -299,12 +319,12 @@ fn user(cmd: UserCmd) -> Result<()> {
     let (_, p) = pool()?;
     let mut c = p.get()?;
     match cmd {
-        UserCmd::List => for r in c.query("select username,role,active,email from pp_user order by 1", &[])? { println!("{:<28}{:<10}{:<10}{}", r.get::<_, String>(0), r.get::<_, String>(1), if r.get(2) { "active" } else { "off" }, r.get::<_, String>(3)) },
-        UserCmd::Add { name, role, email, first_name, last_name, password_stdin, group } => {
+        UserCmd::List => for r in c.query("select username,role,active and (expires_on is null or expires_on>(now() at time zone 'UTC')::date),email,expires_on::text from pp_user order by 1", &[])? { println!("{:<28}{:<10}{:<10}{}{}", r.get::<_, String>(0), r.get::<_, String>(1), if r.get(2) { "active" } else { "off" }, r.get::<_, String>(3), r.get::<_,Option<String>>(4).map(|d|format!(" expires {d}")).unwrap_or_default()) },
+        UserCmd::Add { name, role, email, first_name, last_name, password_stdin, group, expires } => {
             let mut ids = vec![];
             for g in &group { let r = c.query("select uuid from pp_object where kind='group' and not deleted and lower(name)=lower($1)", &[g])?; match r.as_slice() { [x] => ids.push(x.get::<_, String>(0)), [] => bail!("There is no group named {g}"), _ => bail!("Several groups are named {g}") } }
-            let g = stdin_pw(password_stdin)?; let pw = admin::add_user(&mut c, &name, &first_name, &last_name, &email, &role, g.as_deref())?; for i in &ids { c.execute("insert into pp_group_member values ($1,$2,false) on conflict do nothing", &[i, &name])?; } println!("Added {name} ({role})"); if g.is_none() { println!("One-time password: {pw}") } }
-        UserCmd::Reset { name, password_stdin } => { let g = stdin_pw(password_stdin)?; let pw = admin::reset(&mut c, &name, g.as_deref())?; println!("Password changed for {name}"); if g.is_none() { println!("One-time password: {pw}") } }
+            let g = stdin_pw(password_stdin)?; let pw = admin::create_user(&mut c, &name, &first_name, &last_name, &email, &role, g.as_deref(), "", "", expires.map(|d| d.to_string()).as_deref(), &ids,"cli")?; println!("Added {name} ({role})"); if g.is_none() { println!("One-time password: {pw}") } }
+        UserCmd::Reset { name, password_stdin } => { let g = stdin_pw(password_stdin)?; let pw = admin::reset(&mut c, &name, g.as_deref(),"cli")?; println!("Password changed for {name}"); if g.is_none() { println!("One-time password: {pw}") } }
     }
     Ok(())
 }
@@ -313,8 +333,8 @@ fn key(cmd: KeyCmd) -> Result<()> {
     let mut c = p.get()?;
     match cmd {
         KeyCmd::List => for r in c.query("select id,name,username,coalesce(last_used::text,'never used'),coalesce(expires::text,'never') || case when expires <= now() then ' (expired)' else '' end from pp_api_key order by created_at", &[])? { println!("{}  {:<24}{:<20}{}  expires: {}", r.get::<_, String>(0), r.get::<_, String>(1), r.get::<_, String>(2), r.get::<_, String>(3), r.get::<_, String>(4)) },
-        KeyCmd::Add { name, user, days } => println!("{}", admin::add_key(&mut c, &name, &user, days)?),
-        KeyCmd::Revoke { id } => if c.execute("delete from pp_api_key where id=$1", &[&id])? == 0 { bail!("There is no key with that id") } else { println!("Revoked") },
+        KeyCmd::Add { name, user, days } => println!("{}", admin::add_key(&mut c, &name, &user, days,"cli")?),
+        KeyCmd::Revoke { id } => if !admin::revoke_key(&mut c,&id,"cli")? { bail!("There is no key with that id") } else { println!("Revoked") },
     }
     Ok(())
 }
@@ -471,6 +491,58 @@ fn deploy_cmd(cmd: DeployCmd) -> Result<()> {
             std::fs::write(&out, b)?;
             println!("Saved {}. It follows the package format but hasn't been tried against a live Appian environment, so inspect it there first.", out.display());
         }
+    }
+    Ok(())
+}
+
+fn broken_link(c: &mut db::Conn) -> Result<Option<i64>> {
+    Ok(c.query_one("select pp_broken_link()", &[])?.get(0))
+}
+
+// These thresholds are Papillon review presets. An assessor chooses the actual
+// organization-defined parameters and verifies controls outside this node.
+fn security_check(profile: &str, as_json: bool) -> Result<()> {
+    let (cfg,p) = pool()?;
+    let mut c = p.get()?;
+    let n = |key| cfg.int(key);
+    let mut checks = vec![];
+    let mut add = |name: &str, control: &str, status: &str, detail: String| {
+        checks.push(json!({"name":name,"control":control,"status":status,"detail":detail}));
+    };
+    let result = |ok| if ok { "pass" } else { "fail" };
+    let https = cfg.get("server.url").starts_with("https://") && url::Url::parse(cfg.get("server.url")).is_ok_and(|u| u.scheme()=="https" && u.has_host());
+    add("https","SC-8(1)",result(https),"HTTPS server.url (verify the TLS endpoint separately)".into());
+    add("notice","AC-8",result(!cfg.effective(&mut c,"login.notice")?.trim().is_empty()),"Sign-in notice configured".into());
+    let dod = profile=="dod";
+    let (length,classes,history) = if dod { (15,4,5) } else { (12,3,5) };
+    // login.passwords=false hides a form but leaves native login available.
+    let off = !c.query_one("select exists(select from pp_user where active and password is not null and pp_local_password(username,idp) and (expires_on is null or expires_on>(now() at time zone 'UTC')::date))",&[])?.get::<_,bool>(0);
+    let strong = n("password.min-length")>=length && n("password.require-classes")>=classes && n("password.history")>=history
+        && (!dod || (1..=60).contains(&n("password.max-age-days")) && n("password.min-age-days")>=1);
+    add("passwords","IA-5(1)",result(off || strong),if off { "No active local passwords".into() } else {
+        format!("Require length >= {length}, classes >= {classes}, history >= {history}{}",if dod { ", age 1–60 days" } else { "" })
+    });
+    add("idle","AC-11",result(n("session.idle-minutes")<=15 && n("session.admin-idle-minutes")<=15),"Both idle limits <= 15 minutes".into());
+    add("lockout","AC-7",result(n("login.max-failures")<=if dod {3} else {5} && n("login.lockout-minutes")>=15),
+        format!("At most {} failures, lock for at least 15 minutes",if dod {3} else {5}));
+    add("inactive","AC-2(3)",result((1..=35).contains(&n("account.inactive-days"))),"Disable after 1–35 days".into());
+    add("sessions","AC-10",result(n("session.max-concurrent")>0),"Finite browser session limit".into());
+    let ai = !crate::ai::enabled(&cfg) || n("ai.calls-per-user-hour")>0 && n("ai.max-concurrent")>0 && n("ai.max-tokens")>0;
+    add("ai","SC-5",result(ai),"AI disabled or calls, concurrency and tokens limited".into());
+    let siem = Command::new("/usr/bin/systemctl").args(["is-active","papillon-siem.service"]).output();
+    let state = match siem { Ok(o) if o.status.success() => "pass", Ok(o) if o.status.code()==Some(3) => "fail", _ => "warn" };
+    add("siem","AU-6",state,"papillon-siem.service active. Verify delivery or external forwarding separately".into());
+    let (state,detail) = match broken_link(&mut c) {
+        Ok(None) => ("pass","Audit chain intact".into()),
+        Ok(Some(id)) => ("fail",format!("Broken link at row {id}")),
+        Err(_) => ("fail","Could not verify audit chain".into()),
+    };
+    add("audit","AU-9",state,detail);
+    add("fips","SC-13",result(cfg!(feature="fips")),"Built with the FIPS TLS provider".into());
+    if as_json { println!("{}",json!({"profile":profile,"checks":checks})) }
+    else {
+        println!("Papillon {profile} review");
+        for row in checks { println!("{:<5} {:<10} {:<12} {}",row["status"].as_str().unwrap(),row["control"].as_str().unwrap(),row["name"].as_str().unwrap(),row["detail"].as_str().unwrap()); }
     }
     Ok(())
 }

@@ -208,7 +208,10 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("PUT", ["two-step"]) => {
             let roles: Vec<String> = serde_json::from_value(r.json()?)?;
             if roles.iter().any(|x| !matches!(x.as_str(), "admin" | "user" | "designer")) { bail!("Unknown role") }
-            c.execute("insert into pp_setting values ('two-step',$1) on conflict(key) do update set value=excluded.value", &[&json!(roles)])?;
+            let mut t = c.transaction()?;
+            t.execute("insert into pp_setting values ('two-step',$1) on conflict(key) do update set value=excluded.value", &[&json!(roles)])?;
+            store::audit(&mut t,&u.username,"two-step-policy","",&roles.join(","))?;
+            t.commit()?;
             note("two-step-policy", &roles.join(","));
             ok()
         }
@@ -216,6 +219,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let mut t = c.transaction()?;
             if t.execute("update pp_user set otp=null, otp_pending=null, otp_codes='[]', otp_last=0 where lower(username)=lower($1)", &[n])? == 0 { bail!("Unknown user") }
             t.execute("delete from pp_session where lower(username)=lower($1)", &[n])?;
+            store::audit(&mut t,&u.username,"two-step-reset",n,"")?;
             t.commit()?;
             note("two-step-reset", n);
             ok()
@@ -223,31 +227,37 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("GET", ["logins"]) => js(json!(c.query("select case when ok or exists (select 1 from pp_user u where lower(u.username)=lower(l.username)) then l.username else '(no such account)' end,ip,ok,at from pp_login l order by at desc limit 100", &[])?.iter().map(|x| json!({
             "username": x.get::<_, String>(0), "ip": x.get::<_, String>(1), "ok": x.get::<_, bool>(2), "at": x.get::<_, Time>(3)
         })).collect::<Vec<_>>())),
-        ("GET", ["users"]) => js(json!(c.query("select username,first_name,last_name,email,role,active,created_at,(select max(at) from pp_login l where lower(l.username)=lower(u.username) and ok), exists(select 1 from pp_user_locks(u.username,$1,$2)), supervisor, department, zone from pp_user u order by lower(username)", &[&auth::policy().lockout_minutes, &auth::policy().max_failures])?.iter().map(|x| json!({ "username": x.get::<_, String>(0), "firstName": x.get::<_, String>(1), "lastName": x.get::<_, String>(2), "email": x.get::<_, String>(3), "role": x.get::<_, String>(4), "active": x.get::<_, bool>(5), "lastLogin": x.get::<_, Option<Time>>(7), "locked": x.get::<_, bool>(8), "supervisor": x.get::<_, Option<String>>(9), "department": x.get::<_, String>(10), "zone": x.get::<_, String>(11) })).collect::<Vec<_>>())),
+        ("GET", ["users"]) => js(json!(c.query("select username,first_name,last_name,email,role,active,created_at,last_sign_in, exists(select 1 from pp_user_locks(u.username,$1,$2)), supervisor, department, zone, expires_on::text from pp_user u order by lower(username)", &[&auth::policy().lockout_minutes, &auth::policy().max_failures])?.iter().map(|x| json!({ "username": x.get::<_, String>(0), "firstName": x.get::<_, String>(1), "lastName": x.get::<_, String>(2), "email": x.get::<_, String>(3), "role": x.get::<_, String>(4), "active": x.get::<_, bool>(5), "lastLogin": x.get::<_, Option<Time>>(7), "locked": x.get::<_, bool>(8), "supervisor": x.get::<_, Option<String>>(9), "department": x.get::<_, String>(10), "zone": x.get::<_, String>(11), "expires": x.get::<_,Option<String>>(12) })).collect::<Vec<_>>())),
         ("POST", ["users"]) => {
             let j = r.json()?;
             let s = |k: &str| j[k].as_str().unwrap_or("").trim().to_string();
-            let pw = create_user(&mut c, &s("username"), &s("firstName"), &s("lastName"), &s("email"), &s("role"), None, &s("department"), &s("zone"))?;
+            let pw = create_user(&mut c, &s("username"), &s("firstName"), &s("lastName"), &s("email"), &s("role"), None, &s("department"), &s("zone"), None, &[], &u.username)?;
             note("user-create", &s("username"));
             js(json!({ "password": pw }))
         }
         ("PUT", ["users", n]) => {
             let j = r.json()?;
             if *n == u.username && (j["active"] == false || j["role"].as_str().is_some_and(|x| x != "admin")) { bail!("You can't remove your own administrator access") }
-            let k = edit_user(&mut c, n, &j)?;
+            let mut t = c.transaction()?;
+            let k = edit_user(&mut t, n, &j)?;
             if k == 0 { return deny(404, "No such person") }
-            if j["active"] == false { c.execute("delete from pp_session where username=$1", &[n])?; }
+            if j["active"] == false { t.execute("delete from pp_session where username=$1", &[n])?; }
+            store::audit(&mut t,&u.username,"user-change",n,"")?;
+            t.commit()?;
             note("user-change", &format!("{n} {j}")); ok()
         }
         ("POST", ["users", n, "unlock"]) => {
             let p = auth::policy();
             let addresses: Vec<String> = c.query("select pp_user_locks($1,$2,$3)", &[&n, &p.lockout_minutes, &p.max_failures])?.iter().filter_map(|r| r.get::<_, Option<String>>(0)).collect();
-            unlock(&mut c, n)?;
+            let mut t = c.transaction()?;
+            unlock(&mut t, n)?;
+            store::audit(&mut t,&u.username,"user-unlock",n,&addresses.join(" "))?;
+            t.commit()?;
             // Clearing an address lets everyone at it try again, so say which
             note("user-unlock", &if addresses.is_empty() { n.to_string() } else { format!("{n}, clearing addresses {}", addresses.join(" ")) });
             ok()
         }
-        ("POST", ["users", n, "reset"]) => { let pw = reset(&mut c, n, None)?; note("password-reset", n); js(json!({ "password": pw })) }
+        ("POST", ["users", n, "reset"]) => { let pw = reset(&mut c, n, None, &u.username)?; note("password-reset", n); js(json!({ "password": pw })) }
         ("GET", ["groups"]) => {
             let reg = app.store.fresh(&mut c)?;
             let rules = c.query("select grp,rules from pp_group_rules", &[])?;
@@ -377,8 +387,8 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("POST", ["idps", id, "up"]) => { c.execute("with o as (select id, row_number() over (order by position, name) * 2 as n from pp_idp) update pp_idp p set position = case when p.id=$1 then o.n - 3 else o.n end from o where o.id=p.id", &[id])?; ok() }
         ("DELETE", ["idps", id]) => { c.execute("delete from pp_idp where id=$1", &[id])?; c.execute("update pp_user set idp=null where idp=$1", &[id])?; note("identity-provider-delete", id); ok() }
         ("GET", ["keys"]) => js(json!(c.query("select id,name,username,created_at,last_used,expires from pp_api_key order by created_at desc", &[])?.iter().map(|x| json!({ "id": x.get::<_, String>(0), "name": x.get::<_, String>(1), "username": x.get::<_, String>(2), "createdAt": x.get::<_, Time>(3), "lastUsed": x.get::<_, Option<Time>>(4), "expires": x.get::<_, Option<Time>>(5) })).collect::<Vec<_>>())),
-        ("POST", ["keys"]) => { let j = r.json()?; let days = serde_json::from_value(j["days"].clone()).context("Enter a whole number of days")?; let k = add_key(&mut c, j["name"].as_str().unwrap_or(""), j["username"].as_str().unwrap_or(""), days)?; note("api-key-create", j["name"].as_str().unwrap_or("")); js(json!({ "key": k })) }
-        ("DELETE", ["keys", id]) => { c.execute("delete from pp_api_key where id=$1", &[id])?; note("api-key-delete", id); ok() }
+        ("POST", ["keys"]) => { let j = r.json()?; let days = serde_json::from_value(j["days"].clone()).context("Enter a whole number of days")?; let k = add_key(&mut c, j["name"].as_str().unwrap_or(""), j["username"].as_str().unwrap_or(""), days, &u.username)?; note("api-key-create", j["name"].as_str().unwrap_or("")); js(json!({ "key": k })) }
+        ("DELETE", ["keys", id]) => { revoke_key(&mut c,id,&u.username)?; note("api-key-delete", id); ok() }
         ("GET", ["processes"]) => {
             let st = r.q("status").unwrap_or_default();
             js(json!(c.query("select p.id,p.name,p.status,p.initiator,p.started_at,p.ended_at,p.state,o.name,p.model_version,o.version from pp_process p left join pp_object o on o.uuid=p.model and not o.deleted where ($1='' or p.status=$1) order by p.id desc limit 200", &[&st])?.iter().map(|x| { let s: J = x.get(6); json!({ "id": x.get::<_, i64>(0), "name": x.get::<_, String>(1), "status": x.get::<_, String>(2), "initiator": x.get::<_, String>(3), "startedAt": x.get::<_, Time>(4), "endedAt": x.get::<_, Option<Time>>(5), "model": x.get::<_, Option<String>>(7), "tokens": s["tokens"], "version": x.get::<_, i32>(8), "latest": x.get::<_, Option<i32>>(9) }) }).collect::<Vec<_>>()))
@@ -446,16 +456,20 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("PUT" | "DELETE", ["settings", key]) => {
             if !config::editable(key) { bail!("This setting cannot be changed in the console") }
             let storage = format!("config.{key}");
-            if r.method == "PUT" {
+            let mut t = c.transaction()?;
+            let action = if r.method == "PUT" {
                 let j = r.json()?;
                 let value = j["value"].as_str().context("Enter a value")?;
                 config::validate_default(key, value)?;
-                c.execute("insert into pp_setting values ($1,$2) on conflict (key) do update set value=excluded.value", &[&storage,&json!(value)])?;
-                note("setting.change", key);
+                t.execute("insert into pp_setting values ($1,$2) on conflict (key) do update set value=excluded.value", &[&storage,&json!(value)])?;
+                "setting.change"
             } else {
-                c.execute("delete from pp_setting where key=$1", &[&storage])?;
-                note("setting.reset", key);
-            }
+                t.execute("delete from pp_setting where key=$1", &[&storage])?;
+                "setting.reset"
+            };
+            store::audit(&mut t,&u.username,action,key,"")?;
+            t.commit()?;
+            note(action,key);
             ok()
         }
         _ => deny(404, "Not found"),
@@ -470,14 +484,18 @@ pub fn nodes(c: &mut crate::db::Conn, app: &App) -> Result<Vec<J>> {
 fn random(name: &str) -> String {
     // Even a one-character username must not occur in a temporary password.
     let first = name.to_ascii_lowercase().chars().next();
-    let length = auth::policy().min_password.max(16);
+    // Preserve at least 32 random hexadecimal characters when adding class hints.
+    let length = auth::policy().min_password.max(if auth::policy().classes > 0 { 36 } else { 16 });
     let mut p = String::new();
+    if auth::policy().classes > 0 {
+        for choices in ["AZ","az","09","!?"] { p.push(choices.chars().find(|x| Some(x.to_ascii_lowercase()) != first).unwrap()); }
+    }
     while p.len() < length {
         p.extend(auth::token().chars().filter(|ch| Some(*ch) != first).take(length - p.len()));
     }
     p
 }
-pub fn edit_user(c: &mut crate::db::Conn, n: &str, j: &J) -> Result<u64> {
+pub fn edit_user(c: &mut impl postgres::GenericClient, n: &str, j: &J) -> Result<u64> {
     let s = |k: &str| j[k].as_str().map(|s| s.trim().to_string());
     if s("role").is_some_and(|r| !matches!(r.as_str(), "user" | "designer" | "admin")) { bail!("Unknown role") }
     if let Some(parent) = s("supervisor").filter(|p| !p.is_empty()) {
@@ -489,29 +507,44 @@ pub fn edit_user(c: &mut crate::db::Conn, n: &str, j: &J) -> Result<u64> {
     Ok(c.execute("update pp_user set first_name=coalesce($2,first_name), last_name=coalesce($3,last_name), email=coalesce($4,email), role=coalesce($5,role), active=coalesce($6,active), supervisor=case when $7::text is null then supervisor else nullif($7,'') end, department=coalesce($8,department), zone=coalesce($9,zone) where username=$1", &[&n, &s("firstName"), &s("lastName"), &s("email"), &s("role"), &j["active"].as_bool(), &s("supervisor"), &s("department"), &s("zone")])?)
 }
 
+/// Called inside the first-admin or browser sample transaction.
 pub fn add_user(c: &mut crate::db::Conn, name: &str, first: &str, last: &str, email: &str, role: &str, pw: Option<&str>) -> Result<String> {
-    create_user(c, name, first, last, email, role, pw, "", "")
+    insert_user(&mut **c, name, first, last, email, role, pw, "", "", None, &[], "system")
 }
-fn create_user(c: &mut crate::db::Conn, name: &str, first: &str, last: &str, email: &str, role: &str, pw: Option<&str>, department: &str, zone: &str) -> Result<String> {
+pub fn create_user(c: &mut crate::db::Conn, name: &str, first: &str, last: &str, email: &str, role: &str, pw: Option<&str>, department: &str, zone: &str, expires: Option<&str>, groups: &[String], actor: &str) -> Result<String> {
+    let mut t = c.transaction()?;
+    let password = insert_user(&mut t,name,first,last,email,role,pw,department,zone,expires,groups,actor)?;
+    t.commit()?;
+    Ok(password)
+}
+pub fn insert_user(t: &mut impl postgres::GenericClient, name: &str, first: &str, last: &str, email: &str, role: &str, pw: Option<&str>, department: &str, zone: &str, expires: Option<&str>, groups: &[String], actor: &str) -> Result<String> {
     if !zone.is_empty() { papillon_expr::zone::parse(zone)?; }
     if name.is_empty() || name.len() > 100 || !name.chars().all(|c| c.is_alphanumeric() || "._-@+".contains(c)) { bail!("Usernames can have letters, numbers and . _ - @ +") }
     if !matches!(role, "user" | "designer" | "admin") { bail!("The role must be user, designer or admin") }
-    if c.query_opt("select 1 from pp_user where lower(username)=lower($1)", &[&name])?.is_some() { bail!("{name} already exists") }
+    if t.query_opt("select 1 from pp_user where lower(username)=lower($1)", &[&name])?.is_some() { bail!("{name} already exists") }
     let p = pw.map(Into::into).unwrap_or_else(|| random(name));
-    c.execute("insert into pp_user(username,password,first_name,last_name,email,role,must_change,department,zone) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)", &[&name, &auth::hash_password(name, &p)?, &first, &last, &email, &role, &pw.is_none(), &department, &zone])?;
+    t.execute("insert into pp_user(username,password,first_name,last_name,email,role,must_change,department,zone) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)", &[&name, &auth::hash_password(name, &p)?, &first, &last, &email, &role, &pw.is_none(), &department, &zone])?;
     let grp = if role == "user" { "SYSTEM_GROUP_ROLE_APPLICATION_USERS" } else { "SYSTEM_GROUP_ROLE_DESIGNERS" };
-    c.execute("insert into pp_group_member values ($1,$2,false) on conflict do nothing", &[&grp, &name])?;
-    store::audit(&mut **c, "system", "user-create", name, role)?;
+    t.execute("insert into pp_group_member values ($1,$2,false) on conflict do nothing", &[&grp, &name])?;
+    store::audit(t, actor, "user-create", name, role)?;
+    for i in groups { t.execute("insert into pp_group_member values ($1,$2,false) on conflict do nothing", &[i, &name])?; }
+    if let Some(date) = expires {
+        t.execute("update pp_user set expires_on=$2::text::date where username=$1", &[&name,&date])?;
+        store::audit(t,actor,"account-expiry",name,date)?;
+    }
     Ok(p)
 }
-pub fn reset(c: &mut crate::db::Conn, name: &str, pw: Option<&str>) -> Result<String> {
+pub fn reset(c: &mut crate::db::Conn, name: &str, pw: Option<&str>, actor: &str) -> Result<String> {
     let p = pw.map(Into::into).unwrap_or_else(|| random(name));
-    if c.execute("update pp_user set password=$2, must_change=$3 where lower(username)=lower($1)", &[&name, &auth::hash_password(name, &p)?, &pw.is_none()])? == 0 { bail!("There is no user named {name}") }
-    c.execute("delete from pp_session where lower(username)=lower($1)", &[&name])?;
-    c.execute("delete from pp_login where lower(username)=lower($1) and not ok", &[&name])?;
+    let mut t = c.transaction()?;
+    auth::replace_password(&mut t,name,&p,None,pw.is_none())?;
+    t.execute("delete from pp_session where lower(username)=lower($1)", &[&name])?;
+    t.execute("delete from pp_login where lower(username)=lower($1) and not ok", &[&name])?;
+    store::audit(&mut t,actor,"password-reset",name,"")?;
+    t.commit()?;
     Ok(p)
 }
-fn unlock(c: &mut crate::db::Conn, name: &str) -> Result<()> {
+fn unlock(c: &mut impl postgres::GenericClient, name: &str) -> Result<()> {
     let p = auth::policy();
     // Clear address counts atomically with the account, retaining other users' own failures.
     c.execute("with cleared as (
@@ -521,11 +554,22 @@ fn unlock(c: &mut crate::db::Conn, name: &str) -> Result<()> {
     ) delete from pp_login where lower(username)=lower($1) and not ok", &[&name, &p.lockout_minutes, &p.max_failures])?;
     Ok(())
 }
-pub fn add_key(c: &mut crate::db::Conn, name: &str, user: &str, days: Option<i32>) -> Result<String> {
+pub fn add_key(c: &mut crate::db::Conn, name: &str, user: &str, days: Option<i32>, actor: &str) -> Result<String> {
     if days.is_some_and(|n| !(1..=36500).contains(&n)) { bail!("Enter between 1 and 36500 days") }
     if name.trim().is_empty() { bail!("Name the key after what will use it") }
-    let Some(r) = c.query_opt("select username from pp_user where lower(username)=lower($1) and active", &[&user])? else { bail!("There is no active user named {user}") };
+    let Some(r) = c.query_opt("select username from pp_user where lower(username)=lower($1) and active and (expires_on is null or expires_on>(now() at time zone 'UTC')::date)", &[&user])? else { bail!("There is no active user named {user}") };
     let k = format!("pp_{}", auth::token());
-    c.execute("insert into pp_api_key(id,name,hash,username,expires) values ($1,$2,$3,$4,now() + make_interval(days => $5))", &[&uuid::Uuid::new_v4().to_string(), &name, &auth::sha(&k), &r.get::<_, String>(0), &days])?;
+    let mut t = c.transaction()?;
+    let id = uuid::Uuid::new_v4().to_string();
+    t.execute("insert into pp_api_key(id,name,hash,username,expires) values ($1,$2,$3,$4,now() + make_interval(days => $5))", &[&id, &name, &auth::sha(&k), &r.get::<_, String>(0), &days])?;
+    store::audit(&mut t,actor,"api-key-create",&id,user)?;
+    t.commit()?;
     Ok(k)
+}
+pub fn revoke_key(c: &mut crate::db::Conn, id: &str, actor: &str) -> Result<bool> {
+    let mut t = c.transaction()?;
+    if t.execute("delete from pp_api_key where id=$1", &[&id])? == 0 { return Ok(false) }
+    store::audit(&mut t,actor,"api-key-delete",id,"")?;
+    t.commit()?;
+    Ok(true)
 }

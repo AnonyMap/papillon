@@ -6,6 +6,8 @@ Order within a section is roughly by value.
 
 ## First
 
+- [ ] Verify account and session policies, audit retention and `security check` against deployment-specific DoD IL2/4/5 and FedRAMP Moderate parameters. Add externally signed audit checkpoints and independent evidence of SIEM delivery.
+
 - [ ] **Try an export in a real Appian environment**, and correct whatever it rejects
 - [ ] Compare expression results with a real environment, starting with the assumptions in COMPATIBILITY.md
 - [ ] Imported row rules beyond group or User-field membership and simple literal comparisons. Unrecognized policies stay admin-only

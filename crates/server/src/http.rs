@@ -143,10 +143,16 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
     match (r.method.as_str(), rest) {
         #[cfg(not(target_arch = "wasm32"))]
         (_, ["oauth", path @ ..]) => crate::oauth::route(&PHost::new(app, app.pool.get()?, u.clone())?, r, path, csrf.as_deref()),
-        ("GET", ["me"]) => Ok(Resp::json(json!({ "user": u, "csrf": csrf, "twoStep": cfg!(not(target_arch = "wasm32")), "oauth": cfg!(not(target_arch = "wasm32")), "idleMinutes": if u.admin() { auth::policy().admin_idle } else { auth::policy().idle }, "version": env!("CARGO_PKG_VERSION") }))),
+        ("GET", ["me"]) => {
+            let info = if csrf.is_some() { previous_login(app,&cookie(r).unwrap_or_default())? } else { J::Null };
+            Ok(Resp::json(json!({ "signIn": info, "user": u, "csrf": csrf, "twoStep": cfg!(not(target_arch = "wasm32")), "oauth": cfg!(not(target_arch = "wasm32")), "idleMinutes": if u.admin() { auth::policy().admin_idle } else { auth::policy().idle }, "version": env!("CARGO_PKG_VERSION") }))) },
         ("POST", ["logout", "others"]) => {
             let (Some(_), Some(token)) = (csrf, cookie(r)) else { return deny(403, "Sign in with a browser session") };
-            app.pool.get()?.execute("delete from pp_session where lower(username)=lower($1) and hash<>$2", &[&u.username, &auth::sha(&token)])?;
+            let mut c = app.pool.get()?;
+            let mut t = c.transaction()?;
+            t.execute("delete from pp_session where lower(username)=lower($1) and hash<>$2", &[&u.username, &auth::sha(&token)])?;
+            crate::store::audit(&mut t,&u.username,"logout-others","","")?;
+            t.commit()?;
             app.log.audit(&u.username, &r.ip, "logout-others", &u.username);
             ok()
         }
@@ -158,7 +164,10 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
                 // Signing out of Papillon also signs out of the identity provider, when it offers that
                 #[cfg(not(target_arch = "wasm32"))]
                 { away = crate::sso::sign_out(app, r, &mut c, &t).unwrap_or_else(|e| { app.log.warn(&format!("signing out at the identity provider: {e:#}")); None }); }
-                c.execute("delete from pp_session where hash=$1", &[&auth::sha(&t)])?;
+                let mut tx = c.transaction()?;
+                tx.execute("delete from pp_session where hash=$1", &[&auth::sha(&t)])?;
+                crate::store::audit(&mut tx,&u.username,"logout","","")?;
+                tx.commit()?;
             }
             Ok(Resp::json(json!({ "ok": true, "redirect": away })).with("set-cookie", "papillon_session=; Path=/suite; Max-Age=0"))
         }
@@ -189,10 +198,13 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             if c.query_opt("select 1 from pp_user where username=$1 and password is null", &[&u.username])?.is_some() { return deny(400, "Your password is kept by your organisation’s sign-in, so change it there") }
             let Login::Verified = auth::login(&mut c, &u.username, j["old"].as_str().unwrap_or(""), &r.ip, auth::Purpose::ChangePassword)? else { return deny(400, "The current password isn't right") };
             if j["old"] == j["new"] { return deny(400, "Choose a password you haven't just used") }
-            let h = auth::hash_password(&u.username, j["new"].as_str().unwrap_or(""))?;
-            c.execute("update pp_user set password=$2, must_change=false where username=$1", &[&u.username, &h])?;
+            let mut t = c.transaction()?;
+            auth::replace_password(&mut t,&u.username,j["new"].as_str().unwrap_or(""),Some(j["old"].as_str().unwrap_or("")),false)?;
+
             // Sign out everywhere else
-            c.execute("delete from pp_session where username=$1 and hash<>$2", &[&u.username, &auth::sha(&cookie(r).unwrap_or_default())])?;
+            t.execute("delete from pp_session where username=$1 and hash<>$2", &[&u.username, &auth::sha(&cookie(r).unwrap_or_default())])?;
+            crate::store::audit(&mut t,&u.username,"password-change",&u.username,"")?;
+            t.commit()?;
             app.log.audit(&u.username, &r.ip, "password-change", &u.username);
             ok()
         }
@@ -365,10 +377,10 @@ fn sign_in(app: &App, r: &Req) -> Result<Resp> {
     match auth::login(&mut app.pool.get()?, &name, j["password"].as_str().unwrap_or(""), &r.ip, auth::Purpose::Browser(&j))? {
         Login::Challenge(body) => return Ok(Resp::json(body).code(202)),
         Login::Verified => unreachable!(),
-        Login::Ok { token, csrf, user, recovery } => {
+        Login::Ok { token, csrf, user, recovery, info } => {
             app.log.audit(&name, &r.ip, "sign-in", "");
             let sec = if app.cfg.get("server.url").starts_with("https") { "; Secure" } else { "" };
-            Ok(Resp::json(json!({ "user": user, "csrf": csrf, "recovery": recovery })).with("set-cookie", format!("papillon_session={token}; Path=/suite; HttpOnly; SameSite=Lax{sec}")))
+            Ok(Resp::json(json!({ "user": user, "csrf": csrf, "recovery": recovery, "signIn": info })).with("set-cookie", format!("papillon_session={token}; Path=/suite; HttpOnly; SameSite=Lax{sec}")))
         }
         Login::Wrong if j["code"].is_string() => { app.log.audit(&name, &r.ip, "sign-in-failed", ""); deny(401, "Check your credentials and enter a fresh code") }
         Login::Wrong => { app.log.audit(&name, &r.ip, "sign-in-failed", ""); deny(401, "That username and password don't match") }
@@ -377,11 +389,14 @@ fn sign_in(app: &App, r: &Req) -> Result<Resp> {
     }
 }
 
+fn previous_login(app: &App, token: &str) -> Result<J> {
+    Ok(app.pool.get()?.query_opt("select sign_in_info from pp_session where hash=$1", &[&auth::sha(token)])?.and_then(|r| r.get::<_,Option<J>>(0)).unwrap_or_default())
+}
 fn ready(app: &App) -> Resp {
     let db = app.pool.get().map_err(|e| e.to_string()).and_then(|mut c| c.simple_query("select 1").map(|_| ()).map_err(|e| e.to_string()));
     let drain = app.draining.load(Ordering::SeqCst);
     let up = db.is_ok() && !drain;
-    Resp::json(json!({ "status": if up { "UP" } else { "DOWN" }, "node": app.cfg.node(), "version": env!("CARGO_PKG_VERSION"), "database": if db.is_ok() { "UP" } else { "DOWN" }, "stopping": drain })).code(if up { 200 } else { 503 })
+    Resp::json(json!({ "status": if up { "UP" } else { "DOWN" }, "node": app.cfg.node(), "version": env!("CARGO_PKG_VERSION"), "database": if db.is_ok() { "UP" } else { "DOWN" }, "stopping": drain, "auditWarning": crate::store::AUDIT_FAILED.load(Ordering::SeqCst) })).code(if up { 200 } else { 503 })
 }
 /// Counts only: nothing here names people, objects or data.
 fn metrics(app: &App) -> Result<Resp> {
@@ -490,7 +505,7 @@ fn web_api(app: &App, r: &Req, path: &str) -> Result<Resp> {
     let basic = r.header("authorization").strip_prefix("Basic ").and_then(|b| { use base64::Engine; base64::engine::general_purpose::STANDARD.decode(b).ok() }).and_then(|b| String::from_utf8(b).ok());
     let u = if let Some((n, p)) = basic.as_deref().and_then(|b| b.split_once(':')) {
         let mut c = app.pool.get()?;
-        match auth::login(&mut c, n, p, &r.ip, auth::Purpose::Basic)? { Login::Challenge(_) | Login::Verified => return deny(401, "Use an API key for two-step accounts"), Login::Ok { token, user, .. } => { c.execute("delete from pp_session where hash=$1", &[&auth::sha(&token)])?; user } Login::Wrong => return deny(401, "That username and password don't match"), Login::Locked => return deny(429, "Too many failed attempts. Try again later"), Login::Elsewhere(_) => return deny(401, "This account signs in through single sign-on. Use an API key to call this") }
+        match auth::login(&mut c, n, p, &r.ip, auth::Purpose::Basic)? { Login::Challenge(_) | Login::Verified => return deny(401, "Use an API key for two-step accounts"), Login::Ok { user, .. } => user, Login::Wrong => return deny(401, "That username and password don't match"), Login::Locked => return deny(429, "Too many failed attempts. Try again later"), Login::Elsewhere(_) => return deny(401, "This account signs in through single sign-on. Use an API key to call this") }
     } else {
         match who(app, r)? { Some((u, None)) => u, Some((u, Some(t))) => { if r.method != Method::GET && r.header("x-csrf") != t { return deny(401, "Use an API key to call this") } u } None => return deny(401, "Send an API key in the appian-api-key header") }
     };
