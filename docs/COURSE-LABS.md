@@ -244,9 +244,180 @@ unset wheel_key
 
 3. Check **Admin console → Deployments** for **pending review**. The sender cannot approve the request. As the other administrator click **Reject**, enter a note and confirm. Verify that the new rule is absent. Resubmit, compare the inspected changes and choose **Approve → Note for the audit log → Approve and deploy**. Check **Log**, open the new rule and test 149 and 150 on the target. Saved test cases stay in the environment where you wrote them. Recreate the three S5 cases there before relying on **Run All Tests**. Revoke the temporary key and restore the prior review setting. See [deployment review](OPERATIONS.md#review-deployments-before-they-run).
 
+## Lead path
+
+Continue after S6 with the same two disposable demos. Keep the source on 8091 and the target on 8092 in separate profiles. Use Bash, curl, Python 3 and the same container engine as before. Run commands from the repository root. On a native installation run node commands with the corresponding `PAPILLON_HOME` and connect psql to its database.
+
+### L1. Promote a custom threshold
+
+The test depot wants to review estimates from 180 credits. The source depot still needs 150. Make one design serve both.
+
+1. On the source open **Forge (Designer) → Kestrel Cycleworks → Build**. Create a **Constant** named `KC_Limit` in **KC Workshop**. Use **Integer**, value `150` and description “First estimate requiring supervisor review”. Keep the mixed case for L5. Copy its UUID from **Object settings → Properties…** and cancel.
+2. Open **KC_Review**. Keep its Integer input `estimate`, replace the expression and save.
+
+```text
+if(ri!estimate >= cons!KC_Limit, "Supervisor review", "Bench approval")
+```
+
+3. Choose **Explore → Export application**. Save this new export as `target/kestrel.zip` (create the directory first). Leave the starter ZIP in `examples/` alone. On the disposable target start with `deploy.review` at its default false. Create a fresh one-day key acting as **admin** as in S6. Use it only for this target.
+4. Run the [promotion script](../examples/kestrel-deploy.sh). It posts the ZIP and properties together to **inspections**, polls the returned UUID and stops on errors or warnings. A clean inspection starts **deployments** with the same files. The script reads the key on standard input. Keep this shell for L2.
+
+```bash
+mkdir -p target
+read -rp 'Constant UUID? ' limit
+read -rsp 'Target key? ' key
+echo
+promote() (
+  cd target || exit 1
+  printf '%s\n' "$key" | bash ../examples/kestrel-deploy.sh http://localhost:8092 "$@"
+)
+printf 'content.%s.VALUE=180\n' "$limit" >target/test.properties
+promote
+```
+
+Record both UUIDs and check both statuses reach **COMPLETED**. If polling times out, look up the job in **Admin console → Deployments** before sending anything again. On the target open **Home → Kestrel Workshop**, enter 179 and tab out. Expect **Bench approval**. At 180 expect **Supervisor review**. Check 149 and 150 on the source. A green job alone does not prove that you used the right UUID.
+
+### L2. Require a second administrator
+
+Set **deploy.review** to true on the target. Reuse the reviewer from S6. Raise only the target threshold to 200.
+
+```bash
+printf 'content.%s.VALUE=200\n' "$limit" >target/test.properties
+promote
+```
+
+1. Keep the **deployments** UUID from the **PENDING_REVIEW** line. As the sender open **Admin console → Deployments**. There should be no **Approve** button for this request. A fresh target estimate of 180 should still need review.
+2. In the other administrator's profile check the package, constant UUID and requested value against the change request. On the pending **Kestrel promotion** row choose **Approve**, enter a note and **Approve and deploy**.
+3. Poll the existing job. Omitting the UUID would submit another package.
+
+```bash
+read -rp 'Deployment UUID? ' job
+promote "$job"
+unset key
+```
+
+Expect **COMPLETED**. Reopen the target calculator and verify 199 stays on the bench and 200 goes to review. Confirm the source still switches at 150. Restore the prior review setting and revoke the key even if the exercise failed.
+
+### L3. Time a visit list
+
+A safety recall needs the first five matching visits in key order. Start on the **source** after the original 400-visit checks. Load [200,000 synthetic visits](../examples/kestrel-large.sql) once. The script checks the starting count and keeps the previous visits.
+
+```sh
+podman exec -i wheel-lab-db psql -X -v ON_ERROR_STOP=1 -U papillon papillon <examples/kestrel-large.sql
+```
+
+In **Wheel Desk → WD Visit → Data Preview** check for **200,400** total visits. In **Wheel Desk → Build → New → Interface** create `WD_Recall`, choose **Simple form → Expression mode** and enter this read-only probe.
+
+```text
+a!textField(label: "Recall visits", readOnly: true, value: joinarray(
+  a!queryRecordType(
+    recordType: 'recordType!WD Visit',
+    filters: a!queryFilter(field: 'recordType!WD Visit.fields.work',
+      operator: "=", value: "Recall 73"),
+    pagingInfo: a!pagingInfo(1, 5,
+      a!sortInfo('recordType!WD Visit.fields.id', true))
+  ).identifiers, ","))
+```
+
+Expect `10400,20400,30400,40400,50400`. Choose **Performance** in the right pane. Find the query under the text field. Record five query times by switching back to **Configuration** and reopening **Performance**. Use the middle time after sorting. The parent includes the query, so don't add them together.
+
+Use [Indexes and large tables](DATA.md#indexes-and-large-tables) to investigate. Open the source SQL prompt with `podman exec -it wheel-lab-db psql -X -U papillon papillon`. Run this equivalent list query five times. Record the plan, rows removed by the filter, buffers and median **Execution Time**.
+
+```sql
+explain (analyze, buffers, format json)
+select * from appdata.kc_visit where work = 'Recall 73' order by id limit 5;
+```
+
+A primary key scan can read tens of thousands of visits to return five. A sequential scan can read the entire table. The existing cycle index cannot locate a work label. Give PostgreSQL the equality column first and the desired ordering second.
+
+```sql
+create index kc_visit_work_id on appdata.kc_visit (work, id);
+analyze appdata.kc_visit;
+```
+
+Repeat the SQL and preview measurements. Look for `kc_visit_work_id`, the same five IDs, fewer buffers and a lower median. In one local run SQL went from 3.4 ms to 0.08 ms and the preview query from 14.8 ms to 0.87 ms. Your times depend on the machine. If they do not improve, check the plan, row count and competing work. Consider the extra storage and write cost before keeping an index. Exit psql with `\q` and discard the temporary probe interface.
+
+### L4. Review access
+
+Work on the **source**. Write down the intended permissions first. A dispatcher needs the whole fleet to book work. For this pilot, mechanics cover only bikes 1–4. Supervisors need every bike. Only supervisors and system administrators should see acquisition costs through **WD Cycle**.
+
+1. In **Kestrel Cycleworks → Build → Kestrel Workshop → Object settings → Security…** check **KC Dispatchers** already has Viewer. Simulate an inherited maintenance mistake by adding Iona Finch (`kc_iona`) directly to Viewer too. Save. Under the application's **Monitor → Health Dashboard → Design Guidance**, find **Security**. What would happen if Iona left the group?
+2. Remove just `kc_iona` from Viewer, keep the group and save. Reopen Monitor and verify the individual grant finding is gone. As Iona check that the calculator still opens. If a separate warning says no group administers an object, assign the responsible administrator group and recheck before proceeding.
+3. Switch to **Wheel Desk → Build → WD Cycle → Security**. Under **Record-Level Security** choose **New rule**, add **KC Mechanics**, choose **Records that match a filter** and replace the filter with this expression.
+
+```text
+a!queryFilter(field: 'recordType!WD Cycle.fields.id', operator: "<=", value: 4)
+```
+
+4. Add a second rule with **KC Supervisors** and **KC Dispatchers**, leaving **Every record** selected. Matching grants combine. A broad Everyone rule would undo the mechanics' restriction. Under **Field-Level Security** set `cost` to **KC Supervisors** as in S4 and save. Reopen **WD Workshop → Fleet** and export CSV separately for each user.
+
+| Account | Expected rows | Cost on Wing-004 |
+|---|---:|---|
+| Teo | 4, Wing-001 through Wing-004 | blank |
+| Iona | 200 | blank |
+| Val | 200 | 712 |
+
+5. As admin open **Admin console → Design changes**. Record the actor, time and object for the creation of **KC_Limit** and the **record.import-table** entry for **WD Cycle** pointing to `appdata.kc_cycle`. Find the two `security-change` entries for **Kestrel Workshop** (roles) and the new **WD Cycle** entry (rows, fields). Compare their version numbers with **Object settings → Versions…** and reopen Security to verify the current grants. [Design changes](ARCHITECTURE.md#security-changes) records categories without listing people or filters. The design log alone cannot establish which rows a user can read. Check other mappings and generated forms separately before using real data.
+
+### L5. Clear the guidance report
+
+Use the source **Kestrel Cycleworks** application throughout. The goal is zero findings in its own Monitor with both severities and every subject displayed.
+
+1. Choose **Application settings → Application Properties…**. Copy the application UUID for L6. Set the blank **Prefix** to `KC` and save. Without a configured prefix, naming advice is skipped even if Build suggests one.
+2. In **Build** create an Expression Rule named `ScratchQuote` in **KC Workshop** and close it without adding a caller. Open **Monitor → Health Dashboard**. Find **Naming** on the constant and the site, **Tests** on `KC_Review`, and **Unreferenced** on the draft. Look for missing descriptions too.
+3. Open **ScratchQuote → Object settings → Dependents…**. Check for callers outside the application too, including scripts that select rules by name. Only delete this throwaway draft. Choose **Object settings → Delete…** and stop if the confirmation lists users of the rule.
+4. Use **Object settings → Properties…** on each flagged object. Rename the constant `KC_LIMIT` and the site **KC Estimate Desk**. Leave the site address `kc-workshop` unchanged. Describe the site as an estimate calculator that saves no repairs. Describe **KC Workshop** as the folder for estimate logic and screens. Add the duties from the opening table to **KC Dispatchers**, **KC Mechanics** and **KC Supervisors**.
+5. Open **KC_Review**. Verify the renamed constant still works. As in S5, test each input and save these cases with **The output equals…**. Keep the quotation marks in **Check**.
+
+| Name | estimate | Check |
+|---|---:|---|
+| Quote 149 | 149 | `"Bench approval"` |
+| Quote 150 | 150 | `"Supervisor review"` |
+
+Choose **Run All Tests** and expect two passes. Return to the application Monitor. Expect **Nothing to report.** A clean report counts saved tests. It does not tell you whether they passed.
+
+### L6. Measure load and gate a build
+
+Use the source only. The [Kestrel scenario](../examples/kestrel-load.json) opens the site, opens Estimate, then edits the amount twice. It creates no repair requests. Make two disposable accounts with the same temporary password. Use a new random value, never a person's password.
+
+```bash
+export PAPILLON_LOAD_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
+for i in 1 2; do
+  printf '%s\n' "$PAPILLON_LOAD_PASSWORD" | podman exec -i wheel-lab-a \
+    papillon user add "kc_load$i" --group "KC Mechanics" --password-stdin
+done
+python3 tools/load.py http://localhost:8091 --scenario examples/kestrel-load.json \
+  --prefix kc_load --users 2 --rounds 5
+unset PAPILLON_LOAD_PASSWORD
+```
+
+Check **10 cycles** and **40 requests**. Workshop and Estimate should each have 10 samples and edit should have 20. Login and logout are outside the timer. Read the **edit** row's p95 as the 19th fastest edit out of 20, in milliseconds. Compare it with p50 and record cycles/s. Repeat before drawing conclusions. Use a longer run on representative infrastructure for capacity planning.
+
+Now run the saved tests as a build step. Use a local `papillon` binary on PATH (or run `cargo build` and use `target/debug/papillon`). Supply a fresh **source** key with access to the application and both tests. For the lab use a one-day admin key. In CI inject it from a secret store and use a designer with the required read access.
+
+```bash
+read -rp 'Kestrel application UUID? ' app
+read -rsp 'Source key? ' PAPILLON_API_KEY
+echo
+export PAPILLON_API_KEY PAPILLON_URL=http://localhost:8091
+(
+  set -e
+  papillon test "$app" --junit target/kestrel.xml >target/kestrel.json
+  python3 -c 'import json,sys
+r = json.load(open("target/kestrel.json"))
+sys.exit(0 if r["ok"] and r["total"] == r["passed"] == 2 else 1)'
+)
+result=$?
+unset PAPILLON_API_KEY PAPILLON_URL
+echo "Pipeline exit $result"
+(exit "$result")
+```
+
+Use the subshell's exit status as the CI job result. Publish the private JUnit file even on a test failure. Inspect it for **Quote 149** and **Quote 150**, zero errors and zero failures. The count check catches an empty suite, which otherwise exits successfully. Revoke the key and retire the load accounts if you keep the demo.
+
 ## When you finish
 
-Keep the demos running if you plan to resume. Export any designs you want to keep before removing a demo. The following commands delete the two named training environments, including their local data, credentials and test cases. Use them only for the names you created above.
+Keep the demos running if you plan to resume. Export any designs you want to keep before removing a demo. Keep any JUnit and JSON reports private. The following commands delete the two named training environments, including their local data, credentials and test cases. Use them only for the names you created above.
 
 ```sh
 DEMO_NAME=wheel-lab ./demo.sh stop

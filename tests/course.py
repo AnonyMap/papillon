@@ -2,21 +2,33 @@
 
 import csv
 import json
+import os
 import re
 import secrets
+import subprocess
 import sys
+import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
+from statistics import median
+from urllib.request import Request, urlopen
 
-from playwright.sync_api import expect, sync_playwright
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def blocks(guide, lab, language):
+    section = guide.split(f"### {lab}. ", 1)[1].split("### ", 1)[0]
+    return [part.split("```", 1)[0] for part in section.split(f"```{language}\n")[1:]]
 
 
 def course(browser, requests, url, guide, target, industry):
+    from playwright.sync_api import expect
+
     expect.set_options(timeout=15000)
     errors = []
 
     def example(lab):
-        section = guide.split(f"### {lab}. ", 1)[1].split("### ", 1)[0]
-        return section.split("```text\n", 1)[1].split("```", 1)[0]
+        return blocks(guide, lab, "text")[0]
 
     def button(scope, name):
         return scope.get_by_role("button", name=name, exact=True)
@@ -587,26 +599,29 @@ def course(browser, requests, url, guide, target, industry):
     expect(row(teo, "Wing-004").get_by_role("cell").nth(6)).to_have_text("712")
 
     # S5. Check the result before saving each expectation, then break only the boundary.
-    def cases(rule):
+    def cases(rule, field="amount", checks=(
+        ("Below limit", 149, False),
+        ("At limit", 150, True),
+        ("Above limit", 151, True),
+    )):
         box = dialog(rule)
-        for title, amount, want in [
-            ("Below limit", 149, "false"),
-            ("At limit", 150, "true"),
-            ("Above limit", 151, "true"),
-        ]:
+        for title, amount, want in checks:
             rule.reload()
-            rule.get_by_role("textbox", name="Test value for amount").fill(str(amount))
+            rule.get_by_role("textbox", name=f"Test value for {field}").fill(str(amount))
             button(rule, "Test Rule").click()
-            expect(rule.locator(".result").get_by_text("Yes" if want == "true" else "No", exact=True)).to_be_visible()
+            if isinstance(want, bool):
+                expect(rule.locator(".result").get_by_text("Yes" if want else "No", exact=True)).to_be_visible()
+            else:
+                expect(rule.locator(".result")).to_contain_text(want)
             button(rule, "Test Cases").click()
             button(rule, "New Test Case").click()
             box.get_by_label("Name", exact=True).fill(title)
             box.get_by_label("Passes when").select_option("output")
-            box.get_by_role("textbox", name="Check").fill(want + "()")
+            box.get_by_role("textbox", name="Check").fill(json.dumps(want) + ("()" if isinstance(want, bool) else ""))
             button(box, "Save").click()
             expect(box).to_have_count(0)
         button(rule, "Run All Tests").click()
-        expect(rule.get_by_text("Passed", exact=True)).to_have_count(3)
+        expect(rule.get_by_text("Passed", exact=True)).to_have_count(len(checks))
 
     rule = create("Expression Rule", "WD_NeedsReview")
     button(rule, "Add rule input").click()
@@ -634,6 +649,8 @@ def course(browser, requests, url, guide, target, industry):
     save(pm)
     pm.close()
     routes(url, admin, ion, val, 3)
+
+    print("  ok    Kestrel senior labs S1–S5")
 
     # S6. Use API-key authentication alone for submission, then review in a separate session.
     package = export_and_inspect(False)
@@ -693,6 +710,91 @@ def course(browser, requests, url, guide, target, industry):
         if verdict == "Reject":
             expect(dest.get_by_text("WD_NeedsReview", exact=True)).to_have_count(0)
 
+    def lead_deploy():
+        # L1. Export the real source, send the actual script and check both sites.
+        page.goto(url + "/suite/design")
+        link(page, "Kestrel Cycleworks").click()
+        link(page, "Build").click()
+        button(page, "New").click()
+        page.get_by_role("menuitem", name="Constant", exact=True).click()
+        d.get_by_label("Name", exact=True).fill("KC_Limit")
+        d.get_by_label("Description").fill("First estimate requiring supervisor review")
+        d.get_by_label("Type", exact=True).select_option(label="Integer")
+        d.get_by_label("Value", exact=True).fill("150")
+        with page.expect_popup() as popup:
+            button(d, "Create").click()
+        constant = popup.value
+        options(constant, "Properties…")
+        uid = dialog(constant).locator("code").inner_text()
+        button(dialog(constant), "Cancel").click()
+        constant.close()
+        rule = open_object("KC_Review")
+        rule.locator(".stage textarea").fill(example("L1"))
+        save(rule)
+        rule.close()
+        link(page, "Explore").click()
+        with page.expect_download() as download:
+            button(page, "Export application").click()
+        link(page, "Build").click()
+
+        def quote(tab, base, threshold):
+            tab.goto(base + "/suite/")
+            link(tab, "Kestrel Workshop").click()
+            for amount, result in [(threshold - 1, "Bench approval"), (threshold, "Supervisor review")]:
+                tab.get_by_label("Repair estimate in credits").fill(str(amount))
+                tab.keyboard.press("Tab")
+                expect(tab.get_by_text(result, exact=True)).to_be_visible()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "kestrel.zip"
+            properties = Path(tmp) / "test.properties"
+            script = ["bash", ROOT / "examples/kestrel-deploy.sh", target]
+
+            def promote(*args):
+                output = subprocess.check_output([*script, *args], input=key + "\n", cwd=tmp, text=True)
+                if not args:
+                    assert re.search(r"inspections \S+ COMPLETED", output), output
+                return output.splitlines()[-1].split()
+
+            setting(ops, target, "deploy.review", None)
+            properties.write_text(f"content.{uid}.VALUE=180\n")
+            archive.write_bytes(b"broken zip")
+            bad = subprocess.run(script, input=key + "\n", cwd=tmp, capture_output=True, text=True)
+            assert bad.returncode and "deployments " not in bad.stdout
+            download.value.save_as(archive)
+            assert promote()[-1] == "COMPLETED"
+            quote(dest, target, 180)
+            quote(admin, url, 150)
+
+            # L2. The key belongs to admin. Check server enforcement as well as the UI.
+            setting(ops, target, "deploy.review", "true")
+            properties.write_text(f"content.{uid}.VALUE=200\n")
+            kind, job, state = promote()
+            assert (kind, state) == ("deployments", "PENDING_REVIEW")
+            ops.goto(target + "/suite/admin/deployments")
+            pending = row(ops, "Kestrel promotion").filter(has_text="pending review")
+            expect(pending).to_be_visible()
+            expect(button(pending, "Approve")).to_have_count(0)
+            csrf = ops.request.get(target + "/suite/api/me").json()["csrf"]
+            denied = ops.request.post(target + f"/suite/api/admin/deployments/{job}/approve",
+                                      headers={"x-csrf": csrf}, data={})
+            assert denied.status == 403 and "Someone other than" in denied.text()
+            assert promote(job)[-1] == "PENDING_REVIEW"
+            quote(dest, target, 180)
+            reviewer.goto(target + "/suite/admin/deployments")
+            button(row(reviewer, "Kestrel promotion").filter(has_text="pending review"), "Approve").click()
+            dialog(reviewer).get_by_label("Note for the audit log").fill("Verified 200 credits")
+            button(dialog(reviewer), "Approve and deploy").click()
+            expect(dialog(reviewer)).to_have_count(0)
+            assert promote(job) == ["deployments", job, "COMPLETED"]
+            quote(dest, target, 200)
+            quote(admin, url, 150)
+        print("  ok    Kestrel L1–L2 customized and reviewed deployment")
+
+    def options(tab, name):
+        button(tab, "Object settings").click()
+        tab.get_by_role("menuitem", name=name, exact=True).click()
+
     try:
         setting(ops, target, "deploy.review", "true")
         review("Reject")
@@ -701,6 +803,9 @@ def course(browser, requests, url, guide, target, industry):
         button(rule, "Test Cases").click()
         expect(button(rule, "Run All Tests")).to_be_disabled()
         cases(rule)
+        rule.close()
+        print("  ok    Kestrel S6 deployment review")
+        lead_deploy()
     finally:
         client.dispose()
         ops.goto(target + "/suite/admin/keys")
@@ -708,12 +813,241 @@ def course(browser, requests, url, guide, target, industry):
         button(dialog(ops), "Revoke").click()
         expect(row(ops, "wheel-lab")).to_have_count(0)
         setting(ops, target, "deploy.review", None)
+
+    def discard_probe(obj):
+        options(obj, "Delete…")
+        expect(dialog(obj)).not_to_contain_text("It is used by")
+        button(dialog(obj), "Delete").click()
+        expect(dialog(obj)).to_have_count(0)
+        obj.close()
+
+    # L3. Locate the query on the small fleet first. The host repeats this same
+    # preview at scale with SQL access, outside the browser container.
+    page.goto(url + "/suite/design")
+    link(page, "Wheel Desk").click()
+    link(page, "Build").click()
+    probe = create("Interface", "WD_Recall")
+    probe.locator(".templates button", has_text="Simple form").first.click()
+    button(probe, "Expression mode").click()
+    probe.locator(".code-pane textarea").fill(example("L3"))
+    expect(probe.locator(".canvas")).to_contain_text("Recall visits")
+    save(probe)
+    expect(probe.locator(".canvas")).to_contain_text("Recall visits")
+    button(probe, "Performance").click()
+    expect(probe.locator(".props tr").filter(has_text="queryRecordType")).to_have_count(1)
+    button(probe, "Configuration").click()
+    discard_probe(probe)
+    page.goto(url + "/suite/design")
+    link(page, "Kestrel Cycleworks").click()
+    link(page, "Build").click()
+
+    # L4. An individual grant is redundant. Keep the dispatchers' group access.
+    def site_security(add):
+        site = open_object("Kestrel Workshop")
+        options(site, "Security…")
+        box = dialog(site)
+        viewers = row(site, "Viewer")
+        expect(viewers).to_contain_text("KC Dispatchers")
+        if add:
+            button(viewers, "Add").click()
+            box.get_by_label("Person or group").fill("kc_iona")
+            box.locator(".pal button").filter(has_text="Iona").click()
+        else:
+            button(box, "Remove kc_iona").click()
+        button(box, "Save").click()
+        expect(box).to_have_count(0)
+        site.close()
+
+    def monitor():
+        link(page, "Monitor").click()
+        expect(page.get_by_role("heading", name="Design Guidance")).to_be_visible()
+
+    for add in (True, False):
+        site_security(add)
+        monitor()
+        expect(row(page, "Kestrel Workshop").filter(has_text="individual people")).to_have_count(int(add))
+        link(page, "Build").click()
+    ion.goto(url + "/suite/")
+    link(ion, "Kestrel Workshop").click()
+    expect(ion.get_by_text("Bench approval", exact=True)).to_be_visible()
+
+    admin.goto(url + "/suite/design")
+    link(admin, "Wheel Desk").click()
+    link(admin, "Build").click()
+    record = open_object("WD Cycle", admin)
+    record.locator(".rail.in").get_by_role("button", name="Security").click()
+    button(record, "New rule").click()
+    record.get_by_label("Add a group", exact=True).select_option(label="KC Mechanics")
+    record.get_by_label("What rule 1 lets them see").select_option("some")
+    record.get_by_role("textbox", name="Filter of rule 1").fill(example("L4"))
+    button(record, "New rule").click()
+    record.get_by_label("Add a group", exact=True).last.select_option(label="KC Supervisors")
+    record.get_by_label("Add a group", exact=True).last.select_option(label="KC Dispatchers")
+    record.get_by_label("Who sees cost").select_option(label="KC Supervisors")
+    save(record)
+    record.close()
+    for reader, count, cost in ((teo, 4, ""), (ion, 200, ""), (val, 200, "712")):
+        reader.goto(url + "/suite/")
+        link(reader, "WD Workshop").click()
+        expect(row(reader, "Wing-004").get_by_role("cell").nth(6)).to_have_text(cost)
+        with reader.expect_download() as down:
+            link(reader, "Export CSV").click()
+        with down.value.path().open(encoding="utf-8-sig", newline="") as f:
+            bikes = list(csv.DictReader(f))
+        assert len(bikes) == count
+        if reader == teo:
+            assert {b["title"] for b in bikes} == {f"Wing-{i:03}" for i in range(1, 5)}
+            assert all(not b["cost"] for b in bikes)
+    admin.goto(url + "/suite/admin/audit")
+    expect(row(admin, "WD Cycle").filter(has_text="record.import-table")).to_contain_text("appdata.kc_cycle")
+    expect(row(admin, "KC_Limit").filter(has_text="create")).to_contain_text("admin")
+    changes = admin.get_by_role("row").filter(has_text="security-change")
+    expect(changes.filter(has_text="Kestrel Workshop").filter(has_text="(roles)")).to_have_count(2)
+    expect(changes.filter(has_text="WD Cycle").filter(has_text="(rows, fields)")).to_contain_text("admin")
+    print("  ok    Kestrel L4 security review")
+
+    # L5. Clean the entire starter application, including the starter descriptions.
+    button(page, "Application settings").click()
+    page.get_by_role("menuitem", name="Application Properties…").click()
+    d.get_by_label("Prefix").fill("KC")
+    button(d, "Save").click()
+    expect(d).to_have_count(0)
+    draft = create("Expression Rule", "ScratchQuote")
+    draft.close()
+    monitor()
+    for name, subject in [("KC_Limit", "Naming"), ("KC_Review", "Tests"),
+                          ("ScratchQuote", "Naming"), ("ScratchQuote", "Unreferenced")]:
+        expect(row(page, name).filter(has_text=subject)).to_be_visible()
+    link(page, "Build").click()
+    discard_probe(open_object("ScratchQuote"))
+    for name, description in [
+        ("KC_Limit", "First estimate requiring supervisor review"),
+        ("KC Dispatchers", "Assign fleet cycles"),
+        ("KC Mechanics", "Carry out repairs"),
+        ("KC Supervisors", "Review expensive repairs"),
+        ("KC Workshop", "Estimate rules and interfaces"),
+        ("Kestrel Workshop", "Try an estimate without opening a repair"),
+    ]:
+        obj = open_object(name)
+        options(obj, "Properties…")
+        box = dialog(obj)
+        if name == "KC_Limit":
+            box.get_by_label("Name", exact=True).fill("KC_LIMIT")
+        if name == "Kestrel Workshop":
+            box.get_by_label("Name", exact=True).fill("KC Estimate Desk")
+        box.get_by_label("Description").fill(description)
+        button(box, "Save").click()
+        expect(box).to_have_count(0)
+        obj.close()
+    rule = open_object("KC_Review")
+    cases(rule, "estimate", [
+        ("Quote 149", 149, "Bench approval"),
+        ("Quote 150", 150, "Supervisor review"),
+    ])
+    rule.close()
+    monitor()
+    expect(page.get_by_text("Nothing to report.", exact=True)).to_be_visible()
+    print("  ok    Kestrel L5 clean Design Guidance")
     assert not errors, errors
     for context in browser.contexts:
         context.close()
 
 
+def operations(url, guide, cli, sql):
+    """Run from the host so the browser container never needs an engine socket."""
+    name = "kestrel-" + secrets.token_hex(6)
+    key = cli("key", "add", name, "--user", "admin", "--days", "1").strip()
+    try:
+        def api(path, **body):
+            req = Request(url + "/suite/api/" + path, json.dumps(body).encode() if body else None,
+                          {"appian-api-key": key, "Content-Type": "application/json"})
+            with urlopen(req, timeout=30) as response:
+                return json.load(response)
+
+        # L3. Check the visible page and the plan separately.
+        seed = (ROOT / "examples/kestrel-large.sql").read_text()
+        sql(seed)
+        try:
+            sql(seed)
+        except subprocess.CalledProcessError as error:
+            assert "Expected the original 400 visits" in error.stderr, error.stderr
+        else:
+            raise AssertionError("The large seed ran twice")
+        assert sql("select count(*), count(*) filter (where work='Recall 73') from appdata.kc_visit") == "200400|20"
+        expression, = blocks(guide, "L3", "text")
+        explain, index = blocks(guide, "L3", "sql")
+
+        def measure(indexed):
+            times, previews = [], []
+            for _ in range(5):
+                screen = api("screen", kind="preview", performance=True, expression=expression)
+                query, = [c for c in screen["performance"]["calls"] if c["kind"] == "query"]
+                previews.append(query["ms"])
+                assert screen["ui"]["value"] == "10400,20400,30400,40400,50400", screen["ui"]
+                plan, = json.loads(sql(explain))
+                assert plan["Plan"]["Actual Rows"] == 5
+                assert ("kc_visit_work_id" in json.dumps(plan)) == indexed
+                times.append(plan["Execution Time"])
+            return median(times), median(previews)
+
+        before = measure(False)
+        sql(index)
+        after = measure(True)
+        print(f"  L3 median SQL {before[0]:.3f} → {after[0]:.3f} ms, Performance {before[1]:.3f} → {after[1]:.3f} ms")
+        assert after[0] < before[0] and after[1] < before[1]
+
+        # L6. Exercise both executables and parse their reports independently.
+        password = secrets.token_urlsafe(24)
+        for user in ("kc_load1", "kc_load2"):
+            cli("user", "add", user, "--group", "KC Mechanics", "--password-stdin", stdin=password + "\n")
+        report = subprocess.check_output(
+            [sys.executable, ROOT / "tools/load.py", url, "--scenario", ROOT / "examples/kestrel-load.json",
+             "--prefix", "kc_load", "--users", "2", "--rounds", "5"],
+            env={**os.environ, "PAPILLON_LOAD_PASSWORD": password}, text=True,
+        )
+        print(report)
+        assert "2 users, 10 cycles, 40 requests" in report
+        for label, count in [("Workshop", 10), ("Estimate", 10), ("edit", 20), ("All requests", 40)]:
+            line, = [line for line in report.splitlines() if line.startswith(label)]
+            n, p50, p95, p99 = map(float, line.split()[-4:])
+            assert n == count and 0 <= p50 <= p95 <= p99
+        app, = [o["uuid"] for o in api("studio/objects") if o["name"] == "Kestrel Cycleworks"]
+        with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
+            path = Path(tmp) / "kestrel.xml"
+            result = subprocess.check_output(
+                [ROOT / "target/debug/papillon", "test", app, "--junit", path],
+                env={**os.environ, "PAPILLON_URL": url, "PAPILLON_API_KEY": key},
+            )
+            report = json.loads(result)
+            assert report["ok"] and report["total"] == report["passed"] == 2
+            suite = ET.parse(path).getroot()
+            assert suite.get("tests") == "2" and suite.get("errors") == suite.get("failures") == "0"
+            assert {(c.get("classname"), c.get("name")) for c in suite.findall("testcase")} == {
+                ("KC_Review", "Quote 149"), ("KC_Review", "Quote 150"),
+            }
+        print("  ok    Kestrel L6 load and pipeline")
+    finally:
+        key_id, = [line.split()[0] for line in cli("key", "list").splitlines() if line.split()[1:2] == [name]]
+        cli("key", "revoke", key_id)
+
+
 if __name__ == "__main__":
-    with sync_playwright() as p, p.chromium.launch() as browser:
-        course(browser, p.request, sys.argv[1], Path(sys.argv[2]).read_text(), sys.argv[3], "--industry" in sys.argv)
-    print("  ok    Kestrel course senior labs S1–S6")
+    if sys.argv[1] == "--operations":
+        _, _, url, engine, demo = sys.argv
+
+        def cli(*args, stdin=None):
+            return subprocess.check_output([engine, "exec", "-i", demo + "-a", "papillon", *args],
+                                           input=stdin, text=True)
+
+        def sql(statement):
+            return subprocess.check_output(
+                [engine, "exec", "-i", demo + "-db", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+                 "-U", "papillon", "papillon"], text=True, input=statement, stderr=subprocess.PIPE,
+            ).strip()
+
+        operations(url, (ROOT / "docs/COURSE-LABS.md").read_text(), cli, sql)
+    else:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as p, p.chromium.launch() as browser:
+            course(browser, p.request, sys.argv[1], Path(sys.argv[2]).read_text(), sys.argv[3], "--industry" in sys.argv)

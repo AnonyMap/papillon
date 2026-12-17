@@ -112,6 +112,12 @@ Other editors send the server what changed, and it edits the stored XML (`crates
 | `run.js`, `render.js` | Sites, records and tasks as people see them |
 | `expr.js`, `docs.js` | Expression editor, and its help text |
 
+### Security changes
+
+When a Designer save or version restore changes an object's roles or a record type's row or field rules, **Admin console → Design changes** shows a `security-change` entry. The actor, object, resulting version and changed categories are recorded in the same transaction as the edit. The detail omits principals and expressions. A restore checks the version it compared against before writing. Unchanged settings and failed saves add no entry.
+
+This comparison covers the object's own settings. Review group membership, parent access, package imports and other record types on the same table separately. See [the access review lab](COURSE-LABS.md#l4-review-access).
+
 ## The sample in a browser
 
 The sample on GitHub Pages has no server behind it. `tools/build_site.sh` compiles `crates/server` to WebAssembly, and `site/worker.js` runs it in a worker beside PGlite, which is PostgreSQL compiled the same way.

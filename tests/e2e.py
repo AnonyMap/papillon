@@ -4006,7 +4006,11 @@ def main():
         return r["value"] if c == 200 and isinstance(r, dict) and "value" in r and not r.get("error") else {"error": r}
     def q_as(who, extra="", sort="id"):
         return run_as(who, f"a!queryRecordType(recordType: 'recordType!EQ Request', pagingInfo: a!pagingInfo(1, 1, a!sortInfo('recordType!EQ Request.fields.{sort}', true)){extra}).data")
+    def security_log():
+        return sql_one(f"select username,detail from pp_audit where target='{rt}' and action='security-change' order by id desc")
+    prior = security_log()
     eq("a record type's identifier can't be hidden", adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"fieldSecurity": {key: [groups["EQ Approvers"]]}}})[0], 400)
+    eq("refusing a field change leaves no security change", security_log(), prior)
     dee_level = dee("GET", S + "objects/" + rt)[1].get("level")
     eq("only people with administrator rights on the record type hide fields", dee("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"fieldSecurity": {fid["cost"]: [groups["EQ Approvers"]]}}})[0], 200 if dee_level == "admin" else 403)
     o = adm("GET", S + "objects/" + rt)[1]
@@ -4031,6 +4035,15 @@ def main():
     else: check("a second record type over the same table is refused or hides the column", c in (400, 403), twin)
     o = adm("GET", S + "objects/" + rt)[1]
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"fieldSecurity": {}}}); check("field security is removed", c == 200 and "papillon-field-security" not in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode(), r)
+    clear_version = r["version"]
+    eq("removing a field restriction records the actor and version only", security_log().splitlines()[0], f"admin|Version {clear_version} (fields)")
+    prior = security_log()
+    c, r = adm("PUT", S + "objects/" + rt, {"version": clear_version, "lists": {"fieldSecurity": {}}})
+    check("an unchanged restriction adds no audit entry", c == 200 and security_log() == prior, r)
+    for version, hidden in [(o["version"], True), (clear_version, False)]:
+        c, r = adm("POST", S + "objects/" + rt + "/restore", {"version": version})
+        check("restore changes field visibility and records the new version", c == 200 and ("cost" not in q_as(dee)[0]) == hidden
+              and security_log().splitlines()[0] == f"admin|Version {r['version']} (fields)", r)
     check("and the field is back", "cost" in q_as(dee)[0])
     eq("and everyone sees every record again", seen(ana)["totalCount"], every_n)
     eq("record news rechecks current rules", ana("GET", tagged + str(event_id))[1]["entries"][0]["id"], thread["id"])
