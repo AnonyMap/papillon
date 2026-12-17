@@ -1633,6 +1633,12 @@ def main():
     eq("enqueue email with copies",started(notify,{})["status"],"completed")
     eq("copies are separate and deduplicated",sql_one("select recipients||'/'||cc||'/'||bcc||'/'||html from pp_outbox where subject='DOC notice'"),
        "a@example.com/b@example.com/hidden@example.com/false")
+    smuggled = model("DOC Smuggle", [], [step(0,"core.0","Start",[1]),
+        step(1,"internal3.sendemail3","Notify",[2],params=[P_("To",'"a@example.com"'),P_("Bcc",'"x@example.com, y@example.com"'),
+            P_("Subject",'"DOC smuggle"'),P_("IsHTML","false"),P_("BodyText",'"Hello"')]),
+        step(2,"core.1","End",[])])
+    started(smuggled,{})
+    eq("one text address can't carry a list of recipients",sql_one("select count(*) from pp_outbox where subject='DOC smuggle'"),'0')
     center = model("DOC Repository", [("root","Folder")], [step(0,"core.0","Start",[1]),
         step(1,"papillon.create-knowledge-center","Repository",[2],params=[P_("Name",'"Reference"')],outputs=[dict(target="root",expr="ac!NewKnowledgeCenter")]),
         step(2,"internal.9","Child",[3],params=[P_("KnowledgeCenter","pv!root"),P_("FolderName",'"Guides"')]),step(3,"core.1","End",[])])
