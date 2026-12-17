@@ -45,7 +45,7 @@ pub fn publish_timers(c: &mut impl postgres::GenericClient, uuid: &str, old: Opt
                 from pp_job where kind='start' and payload->>'model'=$1 and payload->>'node'=$2 for update",
                 &[&uuid, &node.to_string()])?;
             if row.is_none() && current[node].repeat == "once" { continue }
-            if row.is_some_and(|r| r.get::<_,bool>(0)) && !(import_log.is_some() && current[node].repeat == "once") {
+            if row.is_some_and(|r| r.get::<_,bool>(0)) {
                 c.execute("update pp_job set payload=payload || jsonb_build_object('runAs',$3::text)
                     where kind='start' and payload->>'model'=$1 and payload->>'node'=$2", &[&uuid, &node.to_string(), &user])?;
                 continue;

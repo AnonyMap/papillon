@@ -434,12 +434,13 @@ def studio(g, url, tag, shot, done, network=True):
     create("Web API", f"{tag} Endpoint")
     path = tag.lower() + "-changed"
     address = g.get_by_label("Web address", exact=True)
-    quota = g.get_by_label("Requests per minute")
+    quota = g.get_by_label("Requests per minute", exact=True)
     quota.fill("120")
+    caller = g.get_by_label("Per-caller limit per minute"); caller.fill("20")
     address.fill(path); g.keyboard.press("Control+s")
     expect(g.locator(".ed-head .saved")).to_have_text("Version 2")
     expect(g.locator(".pane code").first).to_have_text(re.compile("/suite/webapi/" + re.escape(path) + "$"))
-    g.reload(); expect(address).to_have_value(path); expect(quota).to_have_value("120"); done("Ctrl+S saves the Web API limit and address while typing")
+    g.reload(); expect(address).to_have_value(path); expect(quota).to_have_value("120"); expect(caller).to_have_value("20"); done("Ctrl+S saves both Web API limits and address while typing")
 
     # Process
     create("Process Model", f"{tag} Flow"); expect(g.locator(".node")).to_have_count(2); g.locator(".node").first.press("Space")

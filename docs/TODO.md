@@ -16,7 +16,7 @@ Order within a section is roughly by value.
 
 - [ ] Provide a migration for pre-upgrade clear Encrypted Text values and a key rotation procedure covering live screens, waiting tasks and archived processes. See [Encrypted Text](COMPATIBILITY.md#encrypted-text).
 
-- [ ] Check Web API rate-limit settings against real exports. Papillon stores the override in `papillonRequestsPerMinute`. Measure contention on a busy API shared across nodes.
+- [ ] Check Web API rate-limit settings against real exports. Papillon stores shared and per-user overrides in `papillonRequestsPerMinute` and `papillonCallerRequestsPerMinute`. Measure contention on a busy API shared across nodes.
 
 - [ ] Compare My Tasks hidden fields, status codes and Process Report constant XML with a real Appian export. Calibrate Augury thresholds on production-sized data and check nested query timings against server traces.
 
@@ -73,7 +73,7 @@ Order within a section is roughly by value.
 
 ## Processes
 
-- [ ] Compare timer start recurrence, process alert recipients and cleanup actions with real Appian packages. Papillon uses XML extensions and preserves unverified native cleanup codes. Add archive search and retention beyond the 300 most recently ended runs shown in Monitor. Extend monitoring repair to document and other specialized variable types.
+- [ ] Compare timer start recurrence, process alert recipients and cleanup actions with real Appian packages. Papillon uses XML extensions and preserves unverified native cleanup codes. Add archive search and paging beyond the 300 most recently ended runs shown in Monitor. Extend monitoring repair to document and other specialized variable types.
 
 - [ ] Set Group Attributes, Lock and Unlock Document, separate knowledge center policies, and Send E-Mail attachments and Reply-To
 - [ ] Verify Start Process outputs and the new service identifiers against real exports. A child that waits needs a synchronous subprocess for final outputs.

@@ -213,12 +213,16 @@ export async function monitor(app) {
           l.length > limit && btn('Show more guidance', () => PAGES.health(limit + 300))));
     },
     archives: () => fill(box, table(['Process', 'Process Model', 'Version', 'Ended', ''], d.archives.map(p => [
-      p.name, p.modelName, String(p.version), when(p.endedAt), btn('View summary', async () => {
+      p.name, p.modelName, String(p.version), when(p.endedAt), h('div', { class: 'row tight' }, btn('View summary', async () => {
         const x = await api('GET', 'studio/archive/' + p.id);
         dialog(x.name, [h('p', {}, `Process ${p.id}, ${x.status}. Started ${when(x.startedAt)}. Ended ${when(p.endedAt)}.`),
           h('h3', {}, 'History'), table(['Step', 'Result', 'Details'], x.history.map(row => row.map(String))),
           h('h3', {}, 'Process variables'), h('pre', { class: 'out' }, JSON.stringify(x.variables, null, 2))], [], 'big');
-      }, 'small')
+      }, 'small'), admin() && btn('Delete', async () => {
+        if (!await confirmBox('Delete archived process?', `Permanently delete the summary for ${p.name} (process ${p.id})? This can’t be undone.`, 'Delete')) return;
+        await api('DELETE', 'studio/archive/' + p.id);
+        go(location.pathname, true);
+      }, 'small'))
     ]), 'No archived processes to show.')),
     activity: () => fill(box, table(['Process', 'Process Model', 'Status', 'Tasks', 'Started', 'Ended', ''], d.processes.map(p => [p.name ?? h('span', { class: 'muted' }, `Process ${p.id}`), objLink({ uuid: p.model, kind: 'processModel', name: p.modelName }, id), h('span', { class: ST[p.status]?.[0] }, ST[p.status]?.[1] || p.status), p.tasks || '–', `${when(p.startedAt)} by ${p.by}`, when(p.endedAt), h('div', { class: 'row tight' }, p.open && btn('View Details', () => processBox(p), 'small'), p.repair && repairButton(p, () => go(location.pathname, true)), admin() && upgradeButton(p, () => go(location.pathname, true)), admin() && p.status === 'paused' && btn('Try Again', async () => { await api('POST', `admin/processes/${p.id}/retry`); go(location.pathname, true); }, 'small'), admin() && ['active', 'paused'].includes(p.status) && btn('Cancel', async () => { if (!await confirmBox('Cancel this process?', 'Its tasks close too. This can’t be undone.', 'Cancel process')) return; await api('POST', `admin/processes/${p.id}/cancel`); go(location.pathname, true); }, 'small'))]), 'No process has run yet.')),
     models: () => fill(box, table(['Process Model', 'Active', 'Stopped', 'Completed', 'Cancelled', 'Average Time', 'Last Started'], d.models.map(x => [h('span', { class: 'nm' }, kindIcon('processModel'), objLink(x, id)), x.runs.active, h('span', { class: x.runs.paused ? 'down' : '' }, x.runs.paused), x.runs.completed, x.runs.cancelled, secs(x.runs.seconds), x.runs.last ? when(x.runs.last) : 'Never']), 'There are no process models.')),

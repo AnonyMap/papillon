@@ -40,11 +40,7 @@ fn notify(h: &PHost, e: &Engine, token: Option<&papillon_process::Token>, node: 
     } else {
         &e.model.alerts
     };
-    // Avoid re-evaluating large groups and recipient expressions on every
-    // failed run. The atomic claim below still arbitrates concurrent senders.
-    if recipients.is_empty() || h.c.borrow_mut().query_opt(
-        "select 1 from pp_alert_window where model=$1 and node=$2 and sent > clock_timestamp()-interval '15 minutes'",
-        &[&e.model.uuid, &node])?.is_some() { return Ok(()) }
+    if recipients.is_empty() { return Ok(()) }
     let mut people = std::collections::BTreeSet::new();
     let mut groups = std::collections::BTreeSet::new();
     for a in recipients {
@@ -72,18 +68,24 @@ fn notify(h: &PHost, e: &Engine, token: Option<&papillon_process::Token>, node: 
     if people.is_empty() && groups.is_empty() { return Ok(()) }
     let users: Vec<_> = people.into_iter().collect();
     let groups: Vec<_> = groups.into_iter().collect();
+    // Cap the audience before suppression. Claim all windows in username
+    // order, in the same transaction as the notices on every engine.
     let rows = h.c.borrow_mut().query(
-        "with recursive g(id) as (select unnest($2::text[]) union select m.member from pp_members m join g on m.grp=g.id where m.is_group)
-        select username,email from pp_user where active and (lower(username)=any($1)
-        or lower(username) in (select lower(m.member) from pp_members m join g on m.grp=g.id where not m.is_group))
-        and (expires_on is null or expires_on>(now() at time zone 'UTC')::date) order by username limit 200",
-        &[&users, &groups],
+        "with recursive g(id) as (
+            select unnest($2::text[]) union select m.member from pp_members m join g on m.grp=g.id where m.is_group
+        ), targets as (
+            select username,email from pp_user where active and (lower(username)=any($1)
+            or lower(username) in (select lower(m.member) from pp_members m join g on m.grp=g.id where not m.is_group))
+            and (expires_on is null or expires_on>(now() at time zone 'UTC')::date) order by username limit 200
+        ), claimed as (
+            insert into pp_alert_window(model,node,recipient,scheduled,sent)
+            select $3,$4,username,$5,clock_timestamp() from targets order by username
+            on conflict(model,node,recipient,scheduled) do update set sent=excluded.sent
+            where pp_alert_window.sent <= excluded.sent - interval '15 minutes'
+            returning recipient
+        ) select username,email from targets join claimed on username=recipient order by username",
+        &[&users, &groups, &e.model.uuid, &node, &token.is_none()],
     )?;
-    // Claim the window in the same transaction as the notices on every engine.
-    if rows.is_empty() || h.c.borrow_mut().execute(
-        "insert into pp_alert_window values ($1,$2,clock_timestamp()) on conflict(model,node)
-         do update set sent=excluded.sent where pp_alert_window.sent <= excluded.sent - interval '15 minutes'",
-        &[&e.model.uuid, &node])? == 0 { return Ok(()) }
     let (process, id, message) = match token {
         Some(t) => (Some(e.pid), t.id, format!("Process {} ({}) stopped on an error at step {}.", e.pid, e.model.name, node)),
         None => (None, node, format!("Scheduled start failed for {} at step {}.", e.model.name, node)),

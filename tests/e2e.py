@@ -1533,9 +1533,11 @@ def main():
         uid = create("quota",'a!httpResponse(statusCode: 200, body: "OK")')
         path = S+"objects/"+uid
         url = "/suite/webapi/quota"
-        def limit(value):
+        code, result = adm("PUT",path,dict(version=adm("GET",path)[1]["version"],roles={"web_api_viewer":{"users":["dee"]}}))
+        assert code==200,result
+        def limit(value,field="papillonRequestsPerMinute"):
             current = adm("GET",path)[1]
-            return adm("PUT",path,dict(version=current["version"],change={"fields":{"papillonRequestsPerMinute":value}}))[0]
+            return adm("PUT",path,dict(version=current["version"],change={"fields":{field:value}}))[0]
         eq("anonymous request consumes no slot",Client(a).raw("GET",url)[0],401)
         responses = race(a,b,lambda node: adm.raw("GET",url,node=node))
         eq("only one node gets the last slot",sorted(r[0] for r in responses),[200,429])
@@ -1544,10 +1546,24 @@ def main():
         eq("invalid object override refused",limit("1.5"),400)
         eq("set object override",limit("2"),200)
         eq("another node reads the override",adm("GET",path,node=b)[1]["data"]["requestsPerMinute"],"2")
-        eq("raising limit preserves used slot",dev.raw("GET",url+"/path",node=b)[0],200)
+        eq("raising limit preserves used slot",dee.raw("GET",url+"/path",node=b)[0],200)
         eq("relative paths and credentials share quota",adm.raw("GET",url)[0],429)
         assert sql(f"update pp_webapi_window set resets=now()-interval '1 second' where api='{uid}'")
         eq("next window opens",adm.raw("GET",url,node=b)[:2],(200,b"OK"))
+        caller = "papillonCallerRequestsPerMinute"
+        eq("same username via API key shares the default minimum",dev.raw("GET",url+"/other")[0],429)
+        eq("rejected retry leaves the other caller a slot",dee.raw("GET",url,node=b)[0],200)
+        eq("invalid caller limit refused",limit("0",caller),400)
+        eq("set caller override",limit("3",caller),200)
+        eq("shared limit still applies",adm.raw("GET",url)[0],429)
+        eq("increase shared limit",limit("8"),200)
+        eq("another node reads caller limit",adm("GET",path,node=b)[1]["data"]["callerRequestsPerMinute"],"3")
+        eq("one caller can use its override",adm.raw("GET",url)[0],200)
+        responses = race(a,b,lambda node: adm.raw("GET",url,node=node))
+        eq("nodes compete for the last caller slot",sorted(r[0] for r in responses),[200,429])
+        eq("denied calls do not drain shared quota",sql_one(f"select requests from pp_webapi_window where api='{uid}'"),"4")
+        eq("clear caller override",limit("",caller),200)
+        eq("default quarter across nodes",[dee.raw("GET",url,node=n)[0] for n in (a,b)],[200,429])
         eq("clear override",limit(""),200)
         eq("default applies immediately",adm.raw("GET",url)[0],429)
         create("quotaerror",'"No HTTP response"')
@@ -1739,6 +1755,21 @@ def main():
         check("deployment log explains skipped timer","Skipped past one-time start" in pr("GET",f"{DEP}/deployments/{job['uuid']}/log")[1])
         eq("promotion skips and logs expired one-off",psql(f"select count(*) from pp_audit where target='{uuid}' and action='schedule-skipped'", "prod").stdout.splitlines()[2].strip(),"1")
         eq("no immediate start on import",psql(f"select count(*) from pp_process where model='{uuid}'", "prod").stdout.splitlines()[2].strip(),"0")
+        # A web-only destination cannot pick up this overdue job during the import.
+        def roles_for_prod(roles):
+            assert prod.cli("configure","--unattended","--set","node.roles="+roles).returncode==0
+            assert prod.cli("restart").returncode==0
+        roles_for_prod("web")
+        assert psql(f"""insert into pp_job(kind,payload,run_at) values
+            ('start',jsonb_build_object('model','{uuid}','node',0,'runAs','admin'),'2020-01-02 14:30Z')""","prod").returncode==0
+        # Force publication even when the destination XML matches byte for byte.
+        code, job = pr.form(f"{DEP}/deployments", {"name":"Unchanged timer","packageFileName":"past.zip","customizationFileName":"force.properties"},
+            [("past.zip",package),("force.properties",b"importSetting.FORCE_UPDATE=true")])
+        assert code==200 and wait_for(pr,"deployments",job["uuid"])["status"]=="COMPLETED", job
+        eq("forced import republishes matching XML",psql(f"select version from pp_object where uuid='{uuid}'","prod").stdout.splitlines()[2].strip(),"2")
+        eq("unchanged import preserves overdue one-off",psql(f"select count(*) from pp_job where kind='start' and payload->>'model'='{uuid}' and run_at='2020-01-02 14:30Z'","prod").stdout.splitlines()[2].strip(),"1")
+        roles_for_prod("web,engine")
+        check("overdue start runs once",until(lambda: psql(f"select count(*) from pp_process where model='{uuid}'","prod").stdout.splitlines()[2].strip()=="1"))
         m["alerts"] = [dict(kind="user",value="ben")]
         m["nodes"][0]["schedule"].update(at="2090-01-02T09:30",repeat="hours",every=3,calendar="Default")
         publish(m)
@@ -1748,6 +1779,22 @@ def main():
         code, job = pr.form(f"{DEP}/deployments", {"name":"Timer import","packageFileName":"timer.zip"}, [("timer.zip",package)])
         assert code==200 and wait_for(pr,"deployments",job["uuid"])["status"]=="COMPLETED", job
         eq("ZIP import installs the schedule in the destination",psql(f"select count(*) from pp_job where {due}", "prod").stdout.splitlines()[2].strip(),"1")
+        assert sql(f"""update pp_setting set value='9' where key='schema';
+            update pp_job set payload=payload-'runAs' where {due};
+            drop table pp_alert_window""")
+        assert a.cli("migrate").returncode==0
+        eq("upgrade binds the previous model editor",read()["scheduleUsers"],{"0":"admin"})
+        assert b.cli("migrate").returncode==0
+        eq("upgrade audited once",sql_one(f"select count(*) from pp_audit where action='schedule-migrate' and target='{uuid}' and detail like '%admin'"),"1")
+        check("Augury flags the administrative start",any(f["check"]=="Schedule runs as administrator" and f["severity"]=="warning" and f["uuid"]==uuid for f in adm("GET","/suite/api/admin/health")[1]["findings"]))
+        # A schema 10 database can already have bound jobs and old model-wide windows.
+        assert sql(f"""update pp_setting set value='10' where key='schema';
+            drop table pp_alert_window;
+            create table pp_alert_window(model text,node bigint,sent timestamptz not null,primary key(model,node));
+            insert into pp_alert_window values ('{uuid}',0,now())""")
+        assert a.cli("migrate").returncode==0
+        eq("existing account not migrated twice",sql_one(f"select count(*) from pp_audit where action='schedule-migrate' and target='{uuid}'"),"1")
+        assert sql(f"insert into pp_alert_window(model,node,sent,recipient,scheduled) values ('{uuid}',0,now(),'ben',false)")
         # Fail after process creation but before the next occurrence commits.
         # Neither the start nor its audit record may escape the transaction.
         assert sql(f"""create function reject_reschedule() returns trigger language plpgsql as $$
@@ -1815,6 +1862,14 @@ def main():
         eq("one email per recipient even after retry",sql_one(f"select count(*) from pp_outbox where body like 'Process {pid} (%'"),"3")
         duplicate = start()
         eq("a second process at the same step is suppressed",sql_one(f"select count(*) from pp_process_alert where process={duplicate}"),"0")
+        recipients = m["alerts"]
+        m["alerts"] = [dict(kind="expression",value="pp!initiator")]
+        publish(m,roles={"ADMIN_OWNER":{"users":["admin","dee"]}})
+        for person,username in [(adm,"admin"),(dee,"dee"),(adm,"")]:
+            run = person("POST",path+"/start",{"inputs":{}},node=b)[1]["id"]
+            eq("each initiator gets one alert in the same window",sql_one(f"select username from pp_process_alert where process={run}"),username)
+        m["alerts"] = recipients
+        publish(m)
         assert sql(f"update pp_alert_window set sent=now()-interval '16 minutes' where model='{uuid}'")
         eq("restart is a fresh attempt",apply(snapshot(),"restart"),200)
         eq("restart alerts again outside the window",len(alert_list(ana)),1)
@@ -4479,6 +4534,10 @@ def main():
     summary = adm("GET",S+f"archive/{archived}",node=b)[1]
     eq("summary has final variables and history",(summary["variables"],summary["history"]),({"total":37},expected_history))
     eq("unrelated designer cannot open summary",dee("GET",S+f"archive/{archived}")[0],404)
+    eq("designer cannot delete summaries",dee("DELETE",S+f"archive/{archived}")[0],403)
+    assert sql(f"""insert into pp_process_archive(id,model,model_version,initiator,ended_at,summary,archived_at)
+        select -id,model,model_version,initiator,ended_at,summary,now()-interval '366 days'
+        from pp_process_archive where id={archived}""")
     eq("process history stays by default", sql_one(models), "1,2,3,4,5")
     eq("object history stays by default", sql_one(versions), "1,2,3,4")
     assert b.cli("configure", "--unattended", "--set", "cleanup.process-days=7", "--set", "cleanup.version-days=14", "--set", "cleanup.screen-hours=2").returncode == 0
@@ -4486,6 +4545,12 @@ def main():
     check("only old finished processes go", until(lambda: sql_one(models) == "1,2,5"), sql_one(models))
     eq("longer override wins over cluster default",adm("GET",S+f"process/{kept}")[0],200)
     eq("subsequent cleanup retains summary",adm("GET",S+f"archive/{archived}")[1],summary)
+    expired = -archived
+    eq("default expires old summary",sql_one(f"select count(*) from pp_process_archive where id={expired}"),"0")
+    eq("admin removes one summary",adm("DELETE",S+f"archive/{archived}")[0],200)
+    eq("deletion persists across nodes",adm("GET",S+f"archive/{archived}",node=b)[0],404)
+    eq("cannot delete twice",adm("DELETE",S+f"archive/{archived}")[0],404)
+    eq("both deletions audited once",sql_one(f"select string_agg(username,',' order by username) from pp_audit where action='archive-delete' and target in ('{archived}','{expired}')"),"admin,system")
     check("active, paused and recent versions survive", until(lambda: sql_one(versions) == "1,2,4"), sql_one(versions))
     c, screen = dev("POST", "/suite/api/screen", {"kind":"preview", "expression":"1"}, node=b)
     assert c == 200, screen

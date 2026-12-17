@@ -534,21 +534,35 @@ fn deployments(app: &'static App, r: &Req, v: &str, rest: &[&str]) -> Result<Res
 }
 
 /// Claim a slot before starting the expression transaction. The database
-/// serializes only this statement, never slow API calls or integrations.
+/// serializes only quota claims, never slow API calls or integrations.
 fn web_api_wait(h: &PHost, api: &crate::store::Obj) -> Result<Option<i32>> {
     let mut c = h.c.borrow_mut();
     let limit: i32 = match api.data["requestsPerMinute"].as_str().filter(|s| !s.is_empty()) {
         Some(value) => value.parse()?,
         None => h.app.cfg.effective(&mut c, "webapi.requests-per-minute")?.parse()?,
     };
-    if c.execute("insert into pp_webapi_window as w values ($1,clock_timestamp()+interval '60 seconds',1)
+    let caller = match api.data["callerRequestsPerMinute"].as_str().filter(|s| !s.is_empty()) {
+        Some(value) => value.parse()?,
+        None => (limit / 4).max(1),
+    };
+    // Both counters use the same reset instant. Roll back the shared claim
+    // when this username is over quota, so retries cannot starve other users.
+    let mut t = c.transaction()?;
+    if let Some(row) = t.query_opt("insert into pp_webapi_window as w values ($1,clock_timestamp()+interval '60 seconds',1)
         on conflict(api) do update set
           requests=case when w.resets<=excluded.resets-interval '60 seconds' then 1 else w.requests+1 end,
           resets=case when w.resets<=excluded.resets-interval '60 seconds' then excluded.resets else w.resets end
-        where w.requests<$2 or w.resets<=excluded.resets-interval '60 seconds'", &[&api.uuid,&limit])? == 1 {
-        return Ok(None)
+        where w.requests<$2 or w.resets<=excluded.resets-interval '60 seconds' returning resets", &[&api.uuid,&limit])? {
+        let resets: chrono::DateTime<chrono::Utc> = row.get(0);
+        if t.execute("insert into pp_webapi_caller as w values ($1,$2,$3,1)
+            on conflict(api,username) do update set resets=excluded.resets,
+              requests=case when w.resets=excluded.resets then w.requests+1 else 1 end
+            where w.requests<$4 or w.resets<>excluded.resets", &[&api.uuid,&h.user.username,&resets,&caller])? == 1 {
+            t.commit()?;
+            return Ok(None)
+        }
     }
-    let wait: i32 = c.query_one("select ceil(extract(epoch from resets-clock_timestamp()))::int from pp_webapi_window where api=$1", &[&api.uuid])?.get(0);
+    let wait: i32 = t.query_one("select ceil(extract(epoch from resets-clock_timestamp()))::int from pp_webapi_window where api=$1", &[&api.uuid])?.get(0);
     Ok(Some(wait.clamp(1,60)))
 }
 

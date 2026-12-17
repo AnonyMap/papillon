@@ -106,6 +106,8 @@ create index if not exists pp_process_status on pp_process(status);
 create table if not exists pp_process_archive (
   id bigint primary key, model text not null, model_version int not null, initiator text not null,
   ended_at timestamptz not null, summary jsonb not null, archived_at timestamptz not null default now());
+create index if not exists pp_archive_age on pp_process_archive(archived_at);
+create index if not exists pp_process_model_ended on pp_process(model,ended_at) where status in ('completed','cancelled');
 create index if not exists pp_archive_model on pp_process_archive(model,ended_at desc);
 create index if not exists pp_process_ended on pp_process(ended_at) where status in ('completed','cancelled');
 create index if not exists pp_process_running_model on pp_process(model,model_version) where status in ('active','paused');
@@ -171,8 +173,21 @@ create table if not exists pp_process_alert (
 alter table pp_process_alert alter column process drop not null;
 create table if not exists pp_webapi_window (
   api text primary key, resets timestamptz not null, requests int not null);
+create table if not exists pp_webapi_caller (
+  api text not null, username text not null, resets timestamptz not null, requests int not null, primary key(api,username));
 create table if not exists pp_alert_window (
-  model text not null, node bigint not null, sent timestamptz not null, primary key(model,node));
+  model text not null, node bigint not null, sent timestamptz not null, recipient text not null,
+  scheduled boolean not null, primary key(model,node,recipient,scheduled));
+-- Schema 10 windows have no recipient. Let them expire without muting anyone.
+do $$
+begin
+  if not exists (select from information_schema.columns where table_schema=current_schema()
+      and table_name='pp_alert_window' and column_name='recipient') then
+    alter table pp_alert_window add column recipient text not null default '',
+      add column scheduled boolean not null default false,
+      drop constraint pp_alert_window_pkey, add primary key(model,node,recipient,scheduled);
+  end if;
+end $$;
 create table if not exists pp_mention (id bigserial primary key, username text not null, entry bigint not null references pp_feed_entry on delete cascade, unique(username,entry));
 -- An unpublished draft of a process model: saved without changing what processes start from
 create table if not exists pp_draft (uuid text primary key, model jsonb not null, base int not null, by_user text not null, at timestamptz not null default now());

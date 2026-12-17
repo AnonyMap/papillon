@@ -4,7 +4,7 @@ pub use postgres::{Conn, Pool};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::*;
 
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -53,6 +53,16 @@ pub fn migrate(p: &Pool, log: &crate::log::Log) -> Result<()> {
     let v = t.query_opt("select value from pp_setting where key='schema'", &[])?
         .and_then(|r| r.get::<_, serde_json::Value>(0).as_i64()).unwrap_or(0);
     if v > SCHEMA_VERSION { anyhow::bail!("This database was used by a newer Papillon (schema {v}; this version knows {SCHEMA_VERSION}). Upgrade Papillon instead") }
+    if v < 11 {
+        // Also repair unbound jobs on databases that already reached schema 10.
+        for row in t.query("update pp_job j set payload=j.payload || jsonb_build_object('runAs',o.updated_by)
+            from pp_object o where j.kind='start' and o.kind='processModel' and o.uuid=j.payload->>'model'
+            and coalesce(j.payload->>'runAs','')='' returning o.uuid,j.id,o.updated_by", &[])? {
+            let job: i64 = row.get(1);
+            let user: &str = row.get(2);
+            crate::store::audit(&mut t,"system","schedule-migrate",row.get(0),&format!("Job {job} runs as {user}"))?;
+        }
+    }
     if v < 9 { t.batch_execute("update pp_user u set last_sign_in=l.at from (select lower(username) as name,max(at) as at from pp_login where ok group by lower(username)) l where lower(u.username)=l.name")?; }
     if v < 7 { crate::records::migrate_lists(&mut t)?; }
     let embedded = if v < 6 { crate::records::migrate_embedded(&mut t)? } else { Vec::new() };

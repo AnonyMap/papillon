@@ -55,6 +55,13 @@ pub fn report(h: &PHost) -> Result<J> {
         }
     }
     let mut c = h.c.borrow_mut();
+    for row in c.query("select j.payload->>'model',u.username,count(*) from pp_job j
+        join pp_user u on lower(u.username)=lower(j.payload->>'runAs')
+        where j.kind='start' and j.payload->>'model' is not null and u.role='admin' group by 1,2", &[])? {
+        let user: &str = row.get(1);
+        add("warning","Schedule runs as administrator",row.get(2),row.get(0),"jobs",
+            &format!("Scheduled as {user}. Review permissions and republish with a least-privileged account."));
+    }
     if h.app.cfg.effective(&mut c,"cleanup.process-days")? == "0" {
         add("warning","Process cleanup disabled",1,"","settings","The default keeps finished processes indefinitely. Review model overrides and archival requirements before setting cleanup.process-days.");
     }

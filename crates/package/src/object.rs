@@ -222,10 +222,11 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
         "webApiHaul" => {
             let Some(n) = root.child("webApi") else { bail!("{path} is empty") };
             let limit = n.txt("papillonRequestsPerMinute");
-            if !limit.is_empty() && !limit.parse::<u32>().is_ok_and(|n| (1..=1_000_000).contains(&n)) {
+            let caller = n.txt("papillonCallerRequestsPerMinute");
+            if [&limit, &caller].iter().any(|s| !s.is_empty() && !s.parse::<u32>().is_ok_and(|n| (1..=1_000_000).contains(&n))) {
                 bail!("Enter a whole number from 1 to 1000000 requests per minute or leave blank for the default")
             }
-            mk(n.attr("uuid").unwrap_or_default(), "webApi", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), json!({ "requestsPerMinute": limit, "expression": n.txt("expression"), "path": n.txt("urlAlias"), "method": n.txt("httpMethod"), "bodyType": n.txt("requestBodyType") }))
+            mk(n.attr("uuid").unwrap_or_default(), "webApi", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), json!({ "requestsPerMinute": limit, "callerRequestsPerMinute": caller, "expression": n.txt("expression"), "path": n.txt("urlAlias"), "method": n.txt("httpMethod"), "bodyType": n.txt("requestBodyType") }))
         }
         "dataStoreHaul" => {
             let Some(n) = root.child("dataStore") else { bail!("{path} is empty") };
@@ -349,8 +350,8 @@ pub fn apply(o: &Object, c: &Change) -> Result<String> {
     if let Some(v) = &c.description { if o.kind != "processModel" { set("description", v, &mut e) } }
     if let Some(v) = &c.expression { for k in ["definition", "expression", "uiExpr"] { if n.child(k).is_some() { set(k, v, &mut e); break } } }
     for (k, v) in &c.fields {
-        if o.kind == "webApi" && k == "papillonRequestsPerMinute" {
-            let xml = if v.is_empty() { String::new() } else { format!("<papillonRequestsPerMinute>{}</papillonRequestsPerMinute>", crate::xml::esc(v)) };
+        if o.kind == "webApi" && matches!(k.as_str(), "papillonRequestsPerMinute" | "papillonCallerRequestsPerMinute") {
+            let xml = if v.is_empty() { String::new() } else { format!("<{k}>{}</{k}>", crate::xml::esc(v)) };
             if let Some(x) = n.child(k) { e.replace(x, xml) }
             else if let Some(x) = n.child("httpMethod") { e.insert(x.range().end, xml) }
             else { bail!("Missing Web API method") }
