@@ -532,6 +532,7 @@ pub fn cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
     c.execute("delete from pp_portal_upload where uploaded <= now()-interval '1 hour'", &[])?;
     // Bound each pass and let concurrent engines skip rows already being cleaned.
     let processes = cfg.int("cleanup.process-days") as i32;
+    c.batch_execute("delete from pp_alert_window where sent < now()-interval '15 minutes'")?;
     clean_processes(c, processes)?;
     c.execute("delete from pp_document d where d.portal_screen is not null and not exists(select 1 from pp_ui where id=d.portal_screen) and not exists(select 1 from pp_process where portal_screen=d.portal_screen)", &[])?;
     let versions = cfg.int("cleanup.version-days") as i32;

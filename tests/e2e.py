@@ -1815,6 +1815,14 @@ def main():
         eq("one email per recipient even after retry",sql_one(f"select count(*) from pp_outbox where body like 'Process {pid} (%'"),"3")
         duplicate = start()
         eq("a second process at the same step is suppressed",sql_one(f"select count(*) from pp_process_alert where process={duplicate}"),"0")
+        recipients = m["alerts"]
+        m["alerts"] = [dict(kind="expression",value="pp!initiator")]
+        publish(m,roles={"ADMIN_OWNER":{"users":["admin","dee"]}})
+        for person,username in [(adm,"admin"),(dee,"dee"),(adm,"")]:
+            run = person("POST",path+"/start",{"inputs":{}},node=b)[1]["id"]
+            eq("each initiator gets one alert in the same window",sql_one(f"select username from pp_process_alert where process={run}"),username)
+        m["alerts"] = recipients
+        publish(m)
         assert sql(f"update pp_alert_window set sent=now()-interval '16 minutes' where model='{uuid}'")
         eq("restart is a fresh attempt",apply(snapshot(),"restart"),200)
         eq("restart alerts again outside the window",len(alert_list(ana)),1)

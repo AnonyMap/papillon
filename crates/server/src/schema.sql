@@ -172,7 +172,18 @@ alter table pp_process_alert alter column process drop not null;
 create table if not exists pp_webapi_window (
   api text primary key, resets timestamptz not null, requests int not null);
 create table if not exists pp_alert_window (
-  model text not null, node bigint not null, sent timestamptz not null, primary key(model,node));
+  model text not null, node bigint not null, sent timestamptz not null, recipient text not null,
+  scheduled boolean not null, primary key(model,node,recipient,scheduled));
+-- Schema 10 windows have no recipient. Let them expire without muting anyone.
+do $$
+begin
+  if not exists (select from information_schema.columns where table_schema=current_schema()
+      and table_name='pp_alert_window' and column_name='recipient') then
+    alter table pp_alert_window add column recipient text not null default '',
+      add column scheduled boolean not null default false,
+      drop constraint pp_alert_window_pkey, add primary key(model,node,recipient,scheduled);
+  end if;
+end $$;
 create table if not exists pp_mention (id bigserial primary key, username text not null, entry bigint not null references pp_feed_entry on delete cascade, unique(username,entry));
 -- An unpublished draft of a process model: saved without changing what processes start from
 create table if not exists pp_draft (uuid text primary key, model jsonb not null, base int not null, by_user text not null, at timestamptz not null default now());
