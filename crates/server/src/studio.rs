@@ -1,5 +1,6 @@
 //! Papillon Designer: browsing, editing and testing design objects.
 mod plan;
+mod generate;
 use crate::auth::{Level, User};
 use crate::deploy;
 use crate::host::PHost;
@@ -184,6 +185,11 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("GET", ["ai"]) => js(crate::ai::status(&app.cfg)),
         #[cfg(target_arch = "wasm32")]
         ("GET", ["ai"]) => js(json!({ "enabled": false, "sample": true })),
+        ("POST", ["objects", id, "generate"]) => {
+            if !u.designer() { return deny(403, "Only designers can generate objects") }
+            let j = r.json()?;
+            tx(app, u, |h| js(generate::build(h, id, &j)?))
+        }
         ("POST", ["plans", "build"]) => {
             if !u.designer() { return deny(403, "Only designers can build applications") }
             let p = r.json()?;
@@ -519,6 +525,10 @@ pub(crate) fn table_fields(h: &PHost, name: &str, lock: bool) -> Result<J> {
 }
 
 pub fn create(h: &PHost, j: &J) -> Result<String> {
+    create_object(h, j, false)
+}
+
+fn create_object(h: &PHost, j: &J, generated: bool) -> Result<String> {
     let s = |k: &str| j[k].as_str().unwrap_or("").trim();
     let (kind, name, desc) = (s("kind"), s("name"), s("description"));
     check_name(h, kind, name, "")?;
@@ -592,7 +602,7 @@ pub fn create(h: &PHost, j: &J) -> Result<String> {
     // Whoever creates something can manage it
     let o = papillon_package::parse_object(&path, &xml)?;
     if !h.user.admin() { xml = own(h, &o, &xml)? }
-    if !app_id.is_empty() && s("parent").is_empty() && kind != "datatype" { xml = crate::design::app_roles(h, app_id, &path, &xml)? }
+    if !app_id.is_empty() && (generated || s("parent").is_empty()) && kind != "datatype" { xml = crate::design::app_roles(h, app_id, &path, &xml)? }
     let (o, _) = store::save_xml(&mut **h.c.borrow_mut(), &path, &xml, &h.user.username, None)?;
     if !app_id.is_empty() { h.c.borrow_mut().execute("insert into pp_member values ($1,$2) on conflict do nothing", &[&app_id, &u])?; }
     if kind != "recordType" || j["importTable"] != true { after(h, &o)?; }

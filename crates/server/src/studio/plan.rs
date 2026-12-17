@@ -227,7 +227,7 @@ fn compile(p: &J) -> Result<Blueprint> {
     validate(p)?;
     let prefix = s(&p["prefix"]);
     let mut objects = vec![];
-    let mut models = items(&p["processes"]).to_vec();
+    let models = items(&p["processes"]).to_vec();
     for g in items(&p["personas"]) {
         objects.push(json!({"kind":"group","name":format!("{prefix} {}",s(g))}));
     }
@@ -239,22 +239,19 @@ fn compile(p: &J) -> Result<Blueprint> {
         let params: Vec<_> = fields.iter().map(|f| json!({"name":name(f),"type":f["type"]})).collect();
         columns.extend(fields.iter().map(|f| json!({"name":name(f),"type":f["type"],"label":name(f)})));
         objects.push(json!({"kind":"recordType","name":format!("{prefix} {n}"),"plural":format!("{prefix} {n}s"),"table":base.to_ascii_lowercase(),"fields":columns}));
-        for action in ["Create", "Edit", "Summary"] {
-            let body = contents(fields, "ri", action == "Summary");
-            let expression = if action == "Summary" {
-                format!(r#"a!sectionLayout(label: "{n}", contents: {{{body}}})"#)
-            } else {
-                format!(
-                    r#"a!formLayout(label: "{action} {n}", contents: {{{body}}}, buttons: a!buttonLayout(primaryButtons: a!buttonWidget(label: "Submit", submit: true, style: "SOLID")))"#
-                )
-            };
-            objects.push(json!({"kind":"interface","name":format!("{base}_{action}"),"params":params,"expression":expression}));
-        }
-        for action in ["Create", "Edit"] {
-            if action == "Create" && models.iter().any(|m| m["record"] == n) {
+        // Reserve names up front. The shared generator runs after relationships are saved.
+        let planned = models.iter().any(|m| m["record"] == n);
+        for action in ["Create", "Update", "Delete", "Summary"] {
+            if action == "Create" && planned {
+                let body = contents(fields, "ri", false);
+                let expression = format!(r#"a!formLayout(label: "Create {n}", contents: {{{body}}}, buttons: a!buttonLayout(primaryButtons: a!buttonWidget(label: "Submit", submit: true, style: "SOLID")))"#);
+                objects.push(json!({"kind":"interface","name":format!("{base}_Create"),"params":params,"expression":expression}));
                 continue;
             }
-            models.push(json!({"name":format!("{action} {n}"),"record":n,"edit":action=="Edit","steps":[{"type":"start","name":action},{"type":"write","name":"Save"}]}));
+            objects.push(json!({"kind":"interface","name":format!("{base}_{action}"),"generated":true}));
+            if action != "Summary" {
+                objects.push(json!({"kind":"processModel","name":format!("{prefix} {action} {n}"),"generated":true}));
+            }
         }
     }
     for m in &models {
@@ -281,7 +278,7 @@ fn compile(p: &J) -> Result<Blueprint> {
         if !seen.insert(name(o).to_ascii_lowercase()) {
             bail!("Duplicate generated name: {}", name(o))
         }
-        if o["kind"] == "interface" {
+        if o["kind"] == "interface" && o["generated"] != true {
             papillon_expr::parse(s(&o["expression"]))?;
         }
     }
@@ -293,18 +290,10 @@ fn model(p: &J, m: &J, ids: &BTreeMap<String, String>) -> Result<J> {
     let n = s(&m["record"]);
     let rt = format!("{prefix} {n}");
     let fields = items(&lookup(&p["records"], n)?["fields"]);
-    let edit = m["edit"] == true;
-    let action = if edit { "Edit" } else { "Create" };
     let args = join(fields, |f, _| format!("{f}: pv!{f}"));
-    let mut start = format!("rule!{}_{action}({args})", code(prefix, n));
+    let start = format!("rule!{}_Create({args})", code(prefix, n));
     let mut pvs: Vec<_> = fields.iter().map(|f| json!({"name":name(f),"type":f["type"],"parameter":true})).collect();
-    let mut pairs = join(fields, |f, _| format!("'recordType!{rt}.fields.{f}': pv!{f}"));
-    if edit {
-        // A model can also be opened directly. Only a related action supplies the key.
-        start = format!(r#"if(a!isNullOrEmpty(pv!id), a!richTextDisplayField(value: "Choose Edit on an existing record."), {start})"#);
-        pvs.push(json!({"name":"id","type":"Integer","parameter":true,"required":true}));
-        pairs.push_str(&format!(", 'recordType!{rt}.fields.id': pv!id"));
-    }
+    let pairs = join(fields, |f, _| format!("'recordType!{rt}.fields.{f}': pv!{f}"));
     let steps = items(&m["steps"]);
     let end = steps.len();
     let mut nodes = vec![];
@@ -314,12 +303,7 @@ fn model(p: &J, m: &J, ids: &BTreeMap<String, String>) -> Result<J> {
             "start" => node["kind"] = json!("core.0"),
             "write" => {
                 node["kind"] = json!("internal3.write_records_to_source_23r3");
-                let mut row = format!("'recordType!{rt}'({pairs})");
-                if edit {
-                    // Write Records can insert as well as update. Recheck the key on submit.
-                    let existing = format!("a!queryRecordByIdentifier(recordType: 'recordType!{rt}', identifier: pv!id)");
-                    row = format!("if(a!isNullOrEmpty(pv!id), {{}}, if(a!isNullOrEmpty({existing}), {{}}, {row}))");
-                }
+                let row = format!("'recordType!{rt}'({pairs})");
                 node["params"] = json!([{"name":"Records","type":"Any Type","expr":row}]);
             }
             "task" => {
@@ -438,7 +422,7 @@ pub(super) fn build(h: &PHost, p: &J) -> Result<J> {
     for sources in [true, false] {
         let stage = refresh()?;
         for spec in &bp.objects {
-            if (spec["kind"] == "recordType") != sources {
+            if spec["generated"] == true || (spec["kind"] == "recordType") != sources {
                 continue;
             }
             let mut j = spec.clone();
@@ -472,18 +456,15 @@ pub(super) fn build(h: &PHost, p: &J) -> Result<J> {
                 rels.push(json!({"name":format!("{}Record",name(f)),"type":"MANY_TO_ONE","from":field_id(&o,name(f))?,"target":target.uuid,"to":field_id(&target,"id")?}));
             }
         }
-        let args = join(fields, |f, _| format!("{f}: rv!record['recordType!{title}.fields.{f}']"));
-        let summary = format!("rule!{}_Summary({args})", code(prefix, n));
         let mut actions = vec![];
         for (i, m) in bp.models.iter().enumerate().filter(|(_, m)| m["record"] == n) {
-            let edit = m["edit"] == true;
-            let context = if edit { format!("a!map(id: rv!identifier, {args})") } else { String::new() };
-            actions.push(json!({"key":format!("action{i}"),"title":name(m),"list":!edit,"target":ids[&format!("{prefix} {}",name(m))],"context":context,"visible":"true()"}));
+            actions.push(json!({"key":format!("action{i}"),"title":name(m),"list":true,"target":ids[&format!("{prefix} {}",name(m))],"context":"","visible":"true()"}));
         }
-        update(
-            &title,
-            json!({"lists":{"views":[{"name":"\"Summary\"","url":"summary","ui":summary}],"relationships":rels,"actions":actions}}),
-        )?;
+        update(&title, json!({"lists":{"relationships":rels,"actions":actions}}))?;
+        // Never offer a second create path around a planned approval.
+        let ops = if actions.is_empty() { json!(["Create","Update","Delete"]) } else { json!(["Update","Delete"]) };
+        let version = refresh()?.reg.get(&o.uuid).context("Missing record type")?.version;
+        generate::build(h, &o.uuid, &json!({"app":app["uuid"],"version":version,"summary":true,"actions":ops}))?;
         let table = crate::records::Table::record(&stage.reg, &o)?;
         for row in items(&r["rows"]) {
             crate::records::insert(&mut **h.c.borrow_mut(), &stage.reg, &table, &Value::from_json(row), &h.user.username)?;
@@ -512,7 +493,7 @@ mod tests {
         assert_eq!(b, compile(&p).unwrap());
         let ids = b.objects.iter().map(|o| (name(o).into(), format!("id:{}", name(o)))).collect();
         assert_eq!(lookup(&json!(b.objects), "RDX Ticket").unwrap()["table"], "rdx_ticket");
-        assert_eq!(b.models.len(), 4);
+        assert_eq!(b.models.len(), 1);
         let m = model(&p, &b.models[0], &ids).unwrap();
         assert_eq!(m["nodes"][1]["assignees"][0]["value"], "id:RDX Reviewers");
         assert_eq!(m["nodes"][2]["defaultTo"], 4);
@@ -529,10 +510,11 @@ mod tests {
         assert_eq!(site[0]["target"], "id:RDX Ticket");
         assert_eq!(site[1]["target"], "id:RDX Request Repair");
         assert_eq!(site[2]["target"], "id:RDX_Overview_Dashboard");
-        let edit = model(&p, lookup(&json!(b.models), "Edit Ticket").unwrap(), &ids).unwrap();
-        assert!(s(&edit["nodes"][1]["params"][0]["expr"]).contains(".fields.id': pv!id"));
-        let create = model(&p, lookup(&json!(b.models), "Create Area").unwrap(), &ids).unwrap();
-        assert!(!s(&create["nodes"][1]["params"][0]["expr"]).contains("pv!id"));
+        let objects = json!(b.objects);
+        for title in ["RDX Update Ticket", "RDX Delete Ticket", "RDX Create Area", "RDX_Area_Summary"] {
+            assert_eq!(lookup(&objects, title).unwrap()["generated"], true);
+        }
+        assert!(lookup(&objects, "RDX Create Ticket").is_err());
     }
     #[test]
     fn refuses_invalid_plans() {

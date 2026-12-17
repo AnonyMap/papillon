@@ -861,6 +861,30 @@ impl<'h> Ctx<'h> {
             f.retain(|k, _| !k.eq_ignore_ascii_case("showWhen"));
             f.insert("showWhen".into(), v);
         }
+        if matches!(c, "dropdownField" | "multipleDropdownField" | "radioButtonField" | "checkboxField") && f.get("data").is_some_and(|v| !v.is_null()) {
+            let data = f.shift_remove("data").unwrap();
+            let mut q: Fields = match &data {
+                Value::Obj(o) if o.kind == "recordType" => [("recordType".into(), data.clone())].into_iter().collect(),
+                d if d.field("#t").is_some_and(|t| t.to_text() == "recordData") => d.fields().unwrap().clone(),
+                _ => return Err(ExprError::new("Choose a record type or a!recordData()")),
+            };
+            let Some(Value::Obj(rt)) = q.get("recordType") else { return Err(ExprError::new("Choose a record type")) };
+            let field = |k: &str| f.get(k).filter(|v| matches!(v, Value::Obj(o) if o.kind == "recordField" && o.id.split('/').next() == Some(&rt.id))).cloned()
+                .ok_or_else(|| ExprError::new(format!("Choose a record field for {k}")));
+            let (label, value) = (field("choiceLabel")?, field("choiceValue")?);
+            q.insert("fields".into(), Value::list(vec![label.clone(), value.clone()]));
+            q.insert("pagingInfo".into(), Value::map([("startIndex".into(), Value::Int(1)), ("batchSize".into(), Value::Int(5000))].into_iter().collect()));
+            let (mut labels, mut values) = (vec![], vec![]);
+            for row in self.host.query("queryrecordtype", &q)?.rows {
+                let key = self.index(&row, &value)?;
+                if key.is_null() { continue }
+                let text = self.index(&row, &label)?;
+                labels.push(if text.is_empty() { Value::text(key.to_text()) } else { Value::text(text.to_text()) });
+                values.push(key);
+            }
+            f.insert("choiceLabels".into(), Value::list(labels));
+            f.insert("choiceValues".into(), Value::list(values));
+        }
         if browser { self.hierarchy(&mut f, c.ends_with("Tree"), e.id, env)?; }
         if c == "orgChartField" {
             let user = match f.get("value") { Some(Value::Obj(o)) => o.id.clone(), Some(v) if !v.is_empty() => v.to_text(), _ => self.host.user() };

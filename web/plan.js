@@ -166,7 +166,7 @@ export async function describe(name, prefix, description) {
     }
     const sections = {
       Overview: overview,
-      Records: () => [note('Each record gets an automatic integer id, a table and create, edit and summary interfaces. Use letters and numbers for field names.'), p.records.map(record), add('Add record', p.records, blankRecord)],
+      Records: () => [note('Each record gets an automatic integer id, a table and create, update, delete and summary interfaces. Use letters and numbers for field names.'), p.records.map(record), add('Add record', p.records, blankRecord)],
       Processes: () => [note('Start with a form and include one write. A gateway after a task continues on approval and ends on decline. Without a process, records get a simple create form.'), p.processes.map(process), add('Add process', p.processes, () => blankProcess(records[0] || ''))],
       Pages: () => [note('Lists and dashboards show records. Forms start processes.'), p.pages.map((x, i) => row(text('Page name', x, 'name'),
         choose('Page type', x, 'type', ['list', 'dashboard', 'form'], () => { x.target = pageTargets(x)[0] || ''; }),

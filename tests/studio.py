@@ -65,6 +65,14 @@ def studio(g, url, tag, shot, done, network=True):
     keep(); expect(g.locator(".ed-head .saved")).to_have_text("Version 2"); expect(g.get_by_text("due_date").or_(g.locator("code", has_text=re.compile("^dueDate$")))).to_be_visible()
     part("Data Preview"); expect(g.get_by_text("There are no records yet")).to_be_visible(); expect(g.get_by_text("0 records in all")).to_be_visible(); shot(g, "designer-record"); done("a record type gains a field, and its table follows")
 
+    part("Record Actions"); button("Generate record actions").click(); press("Cancel")
+    button("Generate record actions").click(); dlg().get_by_label("Delete").uncheck(); press("Generate")
+    expect(button("Create Job")).to_be_visible(); expect(button("Update Job")).to_be_visible()
+    expect(button("Delete Job")).to_have_count(0)
+    part("Views"); button("Generate summary view").click()
+    expect(g.locator(".stage")).to_contain_text(f"{tag}_Job_Summary")
+    done("generate selected record actions and a Summary view")
+
     # A data type: fields are added, typed, saved and still there after a reload
     create("Data Type", f"{tag}_Part".replace(" ", "")); rows = g.locator(".dt-fields tbody tr"); expect(rows).to_have_count(1)
     g.get_by_role("button", name="Add field").click(); rows.nth(1).get_by_label("Name of field 2").fill("label")
@@ -394,12 +402,16 @@ def studio(g, url, tag, shot, done, network=True):
     press("Cancel"); done("changing page type selects content of the new type")
     button("Add Page Group").click(); dlg().get_by_label("Title").fill("More"); press("Add"); g.get_by_role("button", name="Add page to More").click(); dlg().get_by_label("Type").select_option("interface"); dlg().get_by_label("Title").fill("Form"); dlg().get_by_label("Content").select_option(label=f"{tag}_Form"); press("Add"); expect(g.locator(".brand-box nav")).to_contain_text("More")
     button("Mercury").click(); button("Rounded").first.click(); fill(g.get_by_label("Accent Color", exact=True), "#1B7F5C"); expect(g.locator(".brand-box .s-mercury")).to_be_visible(); shot(g, "designer-site"); save(); expect(g.locator(".cards > li:not(.add)")).to_have_count(3)
-    g.goto(url + "/suite/"); g.get_by_role("link", name=f"{tag} Site").click(); expect(g.locator(".site-bar nav a[aria-current] .icon")).to_be_visible(); assert "#1b7f5c" in g.locator(".site-root").get_attribute("style").lower()
+    g.goto(url + "/suite/"); g.get_by_role("link", name=f"{tag} Site", exact=True).click(); expect(g.locator(".site-bar nav a[aria-current] .icon")).to_be_visible(); assert "#1b7f5c" in g.locator(".site-root").get_attribute("style").lower()
     g.locator(".site-bar nav").get_by_role("button", name="More").click(); g.get_by_role("menuitem", name="Form").click(); expect(g.get_by_text("A \"quoted\" é")).to_be_visible(); shot(g, "site-mercury"); done("a site gets pages, a page group and branding, and people can open it")
     g.goto(app); g.goto(url + g.get_by_role("link", name=f"{tag} Site", exact=True).get_attribute("href")); button("Sidebar").click(); save(); expect(g.locator(".acc input").first).to_be_attached(); g.goto(url + g.evaluate("'/suite/sites/' + document.querySelector('.acc input[value], .acc input').closest('.pane').querySelectorAll('input')[1].value")); expect(g.locator(".s-side nav")).to_be_visible(); shot(g, "site-sidebar"); done("its pages can be in a sidebar")
 
     # The grid, and going straight to an object
-    g.goto(app); g.locator(".filters label", has_text="Interface").locator("input").check(); expect(g.locator(".objects tbody tr")).to_have_count(2); button("Clear Filters").click(); button("Unreferenced Objects").click(); expect(g.get_by_role("link", name=f"{tag}_Level")).to_be_visible(); expect(g.get_by_role("link", name=f"{tag}_Twice", exact=True)).to_have_count(0); button("All Objects").click()
+    g.goto(app); g.locator(".filters label", has_text="Interface").locator("input").check(); rows = g.locator(".objects tbody tr")
+    expect(rows).to_have_count(5)
+    for suffix in ["Form", "JobForm", "Job_Create", "Job_Update", "Job_Summary"]:
+        expect(rows.get_by_role("link", name=f"{tag}_{suffix}", exact=True)).to_be_visible()
+    button("Clear Filters").click(); button("Unreferenced Objects").click(); expect(g.get_by_role("link", name=f"{tag}_Level")).to_be_visible(); expect(g.get_by_role("link", name=f"{tag}_Twice", exact=True)).to_have_count(0); button("All Objects").click()
     pick = lambda n: g.get_by_label(f"Select {tag}_{n}", exact=True).check()
     pick("LIMIT"); expect(g.get_by_text("1 selected")).to_be_visible(); shot(g, "designer-grid"); button("Dependents").click(); expect(dlg()).to_contain_text("Dependents (0)"); g.keyboard.press("Escape"); button("More").click(); g.get_by_role("menuitem", name="Apply Tags").click(); button("Deprecated", dlg()).click(); press("Apply"); expect(g.locator(".tag-mark", has_text="Deprecated")).to_be_visible(); done("objects are filtered, checked for use and tagged")
 
