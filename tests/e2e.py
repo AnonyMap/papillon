@@ -2650,6 +2650,14 @@ def main():
         return Screen(client, kind="preview", expression=f"""a!eventHistoryList(label: "Changes",
             recordType: 'recordType!EQ Request', identifier: {key})""")
     eq("an interface shows the same history", events_screen(adm, event_id).ui["events"], history())
+    def filtered_events(options):
+        return Screen(adm,kind="preview",expression=f"""a!eventHistoryListField(
+            recordType:'recordType!EQ Request', recordIdentifier:{event_id},{options})""").ui
+    eq("event filter uses operation before custom labels",filtered_events('operations:"updated",actors:touser("admin")')["events"],history()[:1])
+    eq("history paging starts at one",filtered_events("pagingInfo:a!pagingInfo(2,1)")["events"],history()[1:])
+    eq("filter before paging",filtered_events('operations:"Created",pagingInfo:a!pagingInfo(1,1)')["events"],history()[1:])
+    eq("unmatched actor hides events",filtered_events('actors:"ben"')["events"],[])
+    eq("invalid event page is unavailable",filtered_events("pagingInfo:a!pagingInfo(0,1000)").get("unavailable"),True)
     eq("a missing record has no events", events_screen(adm, -123).ui["events"], [])
     open_list = events_screen(dee, event_id)
     eq("a designer can read the open record", open_list.ui["events"], history())

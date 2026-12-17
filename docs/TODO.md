@@ -32,6 +32,7 @@ Order within a section is roughly by value.
 - [ ] Excel imports with custom mappings and formats, plus merges preserving styles and formulas
 - [ ] Offline review of legacy embedded values before upgrading. [Schema 6](ARCHITECTURE.md#records) reports conversion counts, but separators inside old text can look like extra fields or list items.
 - [ ] Custom fields with indirect clock dependencies and SQL filtering, ordering and aggregation on fields calculated at read time
+- [ ] Event history sorting and filtering by changed field. Actor and operation filters run before newest-first paging.
 - [ ] Record sources using a service, batch synchronization or another system. Live expression rules can supply read-only pages
 - [ ] Other databases as data sources (MySQL, Oracle, SQL Server)
 - [ ] Function cursor results, INOUT cursors and parameter types beyond the [PostgreSQL subset](COMPATIBILITY.md#stored-procedures)

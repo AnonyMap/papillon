@@ -157,7 +157,7 @@ a!eventHistoryList(
 )
 ```
 
-The list shows the latest 100 events, newest first, including custom labels and changes to fields mapped by this type. An inaccessible or missing record, or disabled tracking, gives an empty list. A public portal uses the service account's permissions, so anyone visiting the page can see the actors and previous values it can read. Papillon also accepts `a!eventHistoryListField` and `recordIdentifier`. Appian compatibility is unverified.
+The list shows the latest 100 events, newest first, including custom labels and changes to fields mapped by this type. An inaccessible or missing record, or disabled tracking, gives an empty list. Portal service accounts receive an empty list. Papillon supports operations, actors and pagingInfo on this component. For example, use `operations: "Updated", actors: loggedInUser(), pagingInfo: a!pagingInfo(1, 10)` for the current user’s ten latest updates. Papillon also accepts `a!eventHistoryListField` and `recordIdentifier`. Appian compatibility is unverified.
 
 ### Older record filters
 

@@ -417,7 +417,7 @@ fn event_list(h: &PHost, fields: &Fields) -> J {
     let Ok(table) = h.record_table(rt) else { return out };
     let events = h.step(|| {
         let guards = h.guards()?;
-        table.history(&mut **h.c.borrow_mut(), id, &h.reg, &guards)
+        table.history(&mut **h.c.borrow_mut(), id, &h.reg, &guards, fields)
     });
     match events {
         Ok(events) if events.is_array() => out["events"] = events,
@@ -635,7 +635,7 @@ fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> Result<J> {
     let history = if !list && rt.data["events"] == true {
         let id = env.get("rv", "identifier").context("Missing record identifier")?;
         let guards = h.guards()?;
-        records::Table::record(&h.reg, &rt)?.history(&mut **h.c.borrow_mut(), &id.value, &h.reg, &guards)?
+        records::Table::record(&h.reg, &rt)?.history(&mut **h.c.borrow_mut(), &id.value, &h.reg, &guards, &Fields::new())?
     } else { J::Null };
     Ok(json!({ "type": rt.uuid, "actions": actions, "views": views, "history": history }))
 }
