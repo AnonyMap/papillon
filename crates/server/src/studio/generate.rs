@@ -29,7 +29,7 @@ fn related(h: &PHost, r: &J) -> Result<(Obj, J)> {
     Ok((target, to))
 }
 
-fn interface(h: &PHost, o: &Obj, action: &str, name: &str, required_columns: &[String]) -> Result<J> {
+fn interface(h: &PHost, o: &Obj, action: &str, name: &str, required_columns: &[String], natural_key: bool) -> Result<J> {
     let summary = action == "Summary";
     let delete = action == "Delete";
     let mut params = vec![json!({"name":"record","type":format!("{{urn:com:appian:recordtype:datatype}}{}",o.uuid)})];
@@ -42,10 +42,11 @@ fn interface(h: &PHost, o: &Obj, action: &str, name: &str, required_columns: &[S
             fields.push(format!("a!textField(label: {l}, value: {value}, readOnly: true)"));
             continue;
         }
-        if f["key"] == true || f["custom"] == true {
+        if (f["key"] == true && !(action == "Create" && natural_key)) || f["custom"] == true {
             continue;
         }
-        let required = items(&o.data["constraints"]["required"]).contains(&f["name"])
+        let required = f["key"] == true
+            || items(&o.data["constraints"]["required"]).contains(&f["name"])
             || required_columns.iter().any(|column| column.eq_ignore_ascii_case(s(&f["column"])));
         let (widget, options) = if let Some(r) = rels.iter().find(|r| r["type"] == "MANY_TO_ONE" && r["from"] == f["uuid"]) {
             let (target, to) = related(h, r)?;
@@ -75,8 +76,16 @@ fn interface(h: &PHost, o: &Obj, action: &str, name: &str, required_columns: &[S
             };
             (widget, opt.to_owned())
         };
+        let validation = if f["key"] == true {
+            format!(
+                r#", validations: if(a!isNullOrEmpty({value}), {{}}, if(a!isNullOrEmpty(a!queryRecordByIdentifier(recordType: {}, identifier: {value})), {{}}, "This key already exists. Choose another key."))"#,
+                record(o)
+            )
+        } else {
+            String::new()
+        };
         fields.push(format!(
-            "a!{widget}(label: {l}, value: {value}, saveInto: {value}, required: {required}{options})"
+            "a!{widget}(label: {l}, value: {value}, saveInto: {value}, required: {required}{options}{validation})"
         ));
     }
     let mut sections = vec![format!(
@@ -122,7 +131,7 @@ fn interface(h: &PHost, o: &Obj, action: &str, name: &str, required_columns: &[S
     Ok(json!({"kind":"interface","name":name,"params":params,"expression":expression}))
 }
 
-fn model(o: &Obj, action: &str, form: &str, title: &str, id: &str) -> Result<J> {
+fn model(o: &Obj, action: &str, form: &str, title: &str, id: &str, natural_key: bool) -> Result<J> {
     let delete = action == "Delete";
     let create = action == "Create";
     let mut start = format!("rule!{form}(record: pv!record, isUpdate: {}, cancel: pv!cancel)", !create);
@@ -137,7 +146,9 @@ fn model(o: &Obj, action: &str, form: &str, title: &str, id: &str) -> Result<J> 
         let k = field(o, f);
         if f["key"] == true {
             key = Some(f);
-            if !create {
+            if create && natural_key {
+                pairs.push(format!("{k}: pv!record[{k}]"))
+            } else if !create {
                 pairs.push(format!("{k}: pv!identifier"))
             }
         } else if !delete && f["custom"] != true {
@@ -157,10 +168,19 @@ fn model(o: &Obj, action: &str, form: &str, title: &str, id: &str) -> Result<J> 
     } else {
         ("internal3.write_records_to_source_23r3", "Write Records")
     };
+    let mut params = vec![json!({"name":"Records","type":"Any Type","expr":row})];
+    if create && natural_key {
+        params.push(json!({"name":"PapillonInsertOnly","type":"Boolean","expr":"true()"}));
+    }
+    if action == "Update" {
+        pvs.push(
+            json!({"name":"papillonOriginal","type":format!("{{urn:com:appian:recordtype:datatype}}{}",o.uuid),"parameter":true}),
+        );
+    }
     Ok(json!({"uuid":id,"name":title,"pvs":pvs,"startForm":{"expression":start},"nodes":[
     {"id":0,"name":"Start","kind":"core.0","x":80,"y":120,"to":[{"to":1}]},
     {"id":1,"name":"Cancel?","kind":"core.4","x":260,"y":120,"rules":[{"expr":"pv!cancel","to":3}],"defaultTo":2,"to":[{"to":3,"label":"Cancel"},{"to":2,"label":"Submit"}]},
-    {"id":2,"name":step,"kind":kind,"x":440,"y":120,"params":[{"name":"Records","type":"Any Type","expr":row}],"to":[{"to":3}]},
+    {"id":2,"name":step,"kind":kind,"x":440,"y":120,"params":params,"to":[{"to":3}]},
     {"id":3,"name":"End","kind":"core.1","x":440,"y":300}
     ]}))
 }
@@ -363,23 +383,27 @@ pub(super) fn build(h: &PHost, id: &str, j: &J) -> Result<J> {
             return deny(409, "Summary already has an interface");
         }
         let form = format!("{base}_Summary");
-        make(interface(&stage, &o, "Summary", &form, &[])?)?;
+        make(interface(&stage, &o, "Summary", &form, &[], false)?)?;
         view["ui"] = json!(format!("rule!{form}(record: rv!record)"));
         views.insert(0, view);
         lists["views"] = json!(views);
     }
     let mut actions = items(&o.data["actions"]).to_vec();
     let mut required = Vec::new();
+    let mut natural_key = false;
     if !items(&j["actions"]).is_empty() {
         let table = crate::records::Table::record(&stage.reg, &o)?;
         // Imported tables may have required columns outside Papillon's constraints.
         for row in h.c.borrow_mut().query(
-            "select a.attname::text, a.attnotnull, r.relkind in ('v','m') from pg_attribute a
+            "select a.attname::text, a.attnotnull, r.relkind in ('v','m'), not a.atthasdef and a.attidentity = '' from pg_attribute a
              join pg_class r on a.attrelid=r.oid where r.oid=to_regclass($1) and a.attnum>0 and not a.attisdropped",
             &[&table.sql()],
         )? {
             if row.get::<_, bool>(2) {
                 bail!("Choose a writable table for record actions")
+            }
+            if row.get::<_, bool>(3) && table.cols.iter().any(|c| c.key && c.column == row.get::<_, String>(0)) {
+                natural_key = true;
             }
             if row.get::<_, bool>(1) {
                 required.push(row.get::<_, String>(0))
@@ -399,16 +423,43 @@ pub(super) fn build(h: &PHost, id: &str, j: &J) -> Result<J> {
             return deny(409, format!("{title} already exists"));
         }
         let form = format!("{base}_{op}");
-        make(interface(&stage, &o, op, &form, &required)?)?;
+        make(interface(&stage, &o, op, &form, &required, natural_key)?)?;
         let pm = format!("{prefix} {title}");
         let uuid = make(json!({"kind":"processModel","name":pm}))?;
         let next = refresh()?;
         let m = need(&next, &uuid, Level::Editor)?;
-        save(&next, &uuid, &json!({"version":m.version,"model":model(&o,op,&form,&pm,&uuid)?}))?;
-        let context = if op == "Create" {
-            "a!map(record: a!map())"
-        } else {
-            "a!map(record: rv!record, identifier: rv!identifier)"
+        let mut patch = json!({"version":m.version,"model":model(&o,op,&form,&pm,&uuid,natural_key)?});
+        let mut visible = visible.clone();
+        if op == "Delete" {
+            // Restrict direct process starts too. Keep the model owner's administration rights.
+            let mut roles = m.data["roles"].clone();
+            for (role, grants) in roles.as_object_mut().context("Missing process roles")? {
+                if role == "public" {
+                    continue;
+                }
+                grants["inherit"] = json!(false);
+                grants["all"] = json!(false);
+                if !role.to_lowercase().contains("admin") {
+                    grants["groups"] = json!([]);
+                    grants["users"] = json!([]);
+                }
+            }
+            patch["roles"] = roles;
+            let admins = s(&settings["adminsGroup"]);
+            visible = if admins.is_empty() {
+                "isUserSystemAdministrator(loggedInUser())".into()
+            } else {
+                format!(
+                    "or(isUserSystemAdministrator(loggedInUser()), a!isUserMemberOfGroup(loggedInUser(), {{{}}}))",
+                    quote(admins)
+                )
+            };
+        }
+        save(&next, &uuid, &patch)?;
+        let context = match op {
+            "Create" => "a!map(record: a!map())",
+            "Update" => "a!map(record: rv!record, identifier: rv!identifier, papillonOriginal: rv!record)",
+            _ => "a!map(record: rv!record, identifier: rv!identifier)",
         };
         actions.push(json!({"key":key,"title":title,"list":op=="Create","target":uuid,"context":context,"visible":visible}));
     }

@@ -911,12 +911,35 @@ impl<'h> Ctx<'h> {
             q.insert("fields".into(), Value::list(vec![label.clone(), value.clone()]));
             q.insert("pagingInfo".into(), Value::map([("startIndex".into(), Value::Int(1)), ("batchSize".into(), Value::Int(5000))].into_iter().collect()));
             let (mut labels, mut values) = (vec![], vec![]);
-            for row in self.host.query("queryrecordtype", &q)?.rows {
+            let page = self.host.query("queryrecordtype", &q)?;
+            let capped = page.rows.len() == 5000;
+            for row in page.rows {
                 let key = self.index(&row, &value)?;
                 if key.is_null() { continue }
                 let text = self.index(&row, &label)?;
                 labels.push(if text.is_empty() { Value::text(key.to_text()) } else { Value::text(text.to_text()) });
                 values.push(key);
+            }
+            if capped {
+                f.insert("#choiceLimit".into(), Value::Bool(true));
+                // Look up saved selections outside the page with the same filters and reader.
+                // Never add an unchecked key to the values accepted on submit.
+                let missing: Vec<_> = f.get("value").map(Value::items).unwrap_or_default().into_iter()
+                    .filter(|x| !x.is_null() && !values.contains(x)).collect();
+                if !missing.is_empty() {
+                    let mut filters = q.shift_remove("filters").map(|v| v.items()).unwrap_or_default();
+                    filters.push(Value::map([("#t".into(), Value::text("queryFilter")), ("field".into(), value.clone()),
+                        ("operator".into(), Value::text("in")), ("value".into(), Value::list(missing.clone()))].into()));
+                    q.insert("filters".into(), Value::list(filters));
+                    for row in self.host.query("queryrecordtype", &q)?.rows {
+                        let key = self.index(&row, &value)?;
+                        if missing.contains(&key) && !values.contains(&key) {
+                            let text = self.index(&row, &label)?;
+                            labels.push(Value::text(if text.is_empty() { key.to_text() } else { text.to_text() }));
+                            values.push(key);
+                        }
+                    }
+                }
             }
             f.insert("choiceLabels".into(), Value::list(labels));
             f.insert("choiceValues".into(), Value::list(values));

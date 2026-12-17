@@ -795,7 +795,19 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         }
         if let Some((m, pv)) = &scr.start {
             let o = h.reg.get(m).context("This action isn't here")?;
-            let started = proc::start(h, &o, &saved(&ctx, "pv", pv), None)?;
+            let values = saved(&ctx, "pv", pv);
+            // Generated Update keeps the untouched opening snapshot in screen state.
+            // Hold the lock through the synchronous write so a second submit cannot race the check.
+            if let (Some(original), Some(key), Some(rt)) = (values.get("papillonOriginal"), values.get("identifier"), src["recordType"].as_str()) {
+                if !values.get("cancel").is_some_and(Value::truthy) {
+                    let table = h.record_table(&Value::obj("recordType", rt))?;
+                    table.lock_row(&mut **h.c.borrow_mut(), key)?;
+                    if row(h, rt, &key.to_json(), vec![])?.as_ref() != Some(original) {
+                        return crate::http::deny(409, "This record changed since you opened the form. Reopen it and apply your changes again.");
+                    }
+                }
+            }
+            let started = proc::start(h, &o, &values, None)?;
             let model = o.model()?;
             let mut starts = model.nodes.iter().filter(|n| n.kind == "core.0" && !n.message_start);
             if let (Some(start), None) = (starts.next(), starts.next()) {

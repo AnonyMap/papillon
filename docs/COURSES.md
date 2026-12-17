@@ -36,12 +36,12 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | User filters | Record type → User Filters → New user filter | Supported |
 | Add a filter with a relationship | Record type → Data Model → New relationship → Many of these to one of those → Add a user filter | Supported |
 | Summary view | Record type → Views → Generate summary view. Set Record header background color on the same page | Supported |
-| Generated Create, Update and Delete actions | Record type → Record Actions → Generate record actions → choose actions → Generate | Supported |
+| Generated Create, Update and Delete actions | Record type → Record Actions → Generate record actions → choose actions → Generate | Create asks for a key when the database supplies none. Update refuses stale edits. Delete defaults to application and system administrators. |
 | Record list and related actions, and their security | Record type → Record Actions; "Who sees it" | Supported, with an expression for who sees it |
 | Sites and pages: record lists, actions, interfaces, reports | New → Site, Add Page | Supported |
 | Querying record data with filters, paging and aggregation | `a!queryRecordType` in a rule, with the query editor | Supported |
 | Interfaces: rule inputs, local variables, layouts, buttons, validation, show when | New → Interface, design or expression mode | Supported |
-| Dropdowns filled from a record type | Select the dropdown → Data → Choose a record type → Choice label and Choice value → Apply | Supported |
+| Dropdowns filled from a record type | Select the dropdown → Data → Choose a record type → Choice label and Choice value → Apply | At 5,000 choices the editor warns you. Existing selections still appear if accessible. |
 | Interface test scenarios | Test → Save Test Scenario | Supported |
 | Start forms that make process variables | Process properties → Start form → Choose an interface | Supported |
 | Gateways, Write Records, Send E-mail, script tasks, end events | Process modeler palette | Supported |

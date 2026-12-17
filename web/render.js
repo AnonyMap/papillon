@@ -70,7 +70,9 @@ function wrap(v, cx, control, o = {}) {
   if (c) { c.dataset.f = id; if (msgs.length) { c.setAttribute('aria-invalid', 'true'); c.setAttribute('aria-describedby', mid); } if (v.required) c.setAttribute('aria-required', 'true'); if (pos === 'COLLAPSED' && v.label) c.setAttribute('aria-label', text(v.label)); }
   const lab = v.label && pos !== 'COLLAPSED' && (c && !o.group ? h('label', { class: 'lbl', for: cid }, text(v.label), v.required && !v.readOnly && h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')) : h('div', { class: 'lbl', id: lid }, text(v.label), v.required && !v.readOnly && h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')));
   if (o.group) { control.setAttribute('role', o.group); if (lab) control.setAttribute('aria-labelledby', lid); else if (v.label) control.setAttribute('aria-label', text(v.label)); }
-  return h('div', { class: 'field' + (pos === 'ADJACENT' ? ' side' : '') + (msgs.length ? ' bad' : '') }, lab, h('div', { class: 'ctl' }, v.instructions && pos !== 'COLLAPSED' && h('p', { class: 'help' }, text(v.instructions)), control, h('div', { id: mid, class: 'msgs' }, [...new Set(msgs)].map(m => h('p', { class: 'error' }, m)))));
+  return h('div', { class: 'field' + (pos === 'ADJACENT' ? ' side' : '') + (msgs.length ? ' bad' : '') }, lab, h('div', { class: 'ctl' }, v.instructions && pos !== 'COLLAPSED' && h('p', { class: 'help' }, text(v.instructions)), control,
+    cx.design && v['#choiceLimit'] && h('p', { class: 'help' }, 'Record choices reached the 5,000-row limit. Filter the data to show fewer choices. Saved selections are shown separately if still available.'),
+    h('div', { id: mid, class: 'msgs' }, [...new Set(msgs)].map(m => h('p', { class: 'error' }, m)))));
 }
 const readonly = (v, cx, shown) => wrap(v, cx, h('div', { class: 'ro' }, shown || h('span', { class: 'muted' }, '–')));
 const change = (v, cx, value) => { cx.tried?.add(v['#id']); cx.send(v['#id'], { value }); };

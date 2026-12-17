@@ -14,8 +14,9 @@ def studio(g, url, tag, shot, done, network=True):
         keep(); g.reload(); expect(g.locator(".ed-head h1")).to_be_visible()
     def fill(box, text): box.fill(text); g.keyboard.press("Tab")
     def review():  # Objects that don't take security from a folder ask for it
-        g.wait_for_timeout(500)
-        if dlg().count() and "Security" in dlg().locator("header").inner_text(): shot(g, "designer-security"); (button("Save", dlg()).or_(button("OK", dlg())).or_(button("Done", dlg()))).first.click()
+        security = g.get_by_role("dialog", name=re.compile("Review .* Security"))
+        expect(security.or_(g.locator(".ed-head h1")).first).to_be_visible(timeout=15000)
+        if security.is_visible(): shot(g, "designer-security"); (button("Save", dlg()).or_(button("OK", dlg())).or_(button("Done", dlg()))).first.click()
     def create(kind, name, **fields):
         g.goto(app); button("New").click(); g.locator(".mega").get_by_role("menuitem", name=kind, exact=True).click(); dlg().get_by_label("Name", exact=True).fill(name)
         for k, v in fields.items():
@@ -30,6 +31,7 @@ def studio(g, url, tag, shot, done, network=True):
     g.add_init_script("window.open = () => null")
     g.goto(url + "/suite/design")
     button("New Application").click(); press("Describe it")
+    if network: expect(dlg()).to_contain_text("personas or tasks need an administrator")
     press("Start from a blank plan")
     dlg().get_by_label("Application name").fill("Workshop " + tag)
     dlg().get_by_label("Prefix", exact=True).fill("W" + tag)
@@ -37,6 +39,41 @@ def studio(g, url, tag, shot, done, network=True):
     press("Add field"); dlg().get_by_label("Field", exact=True).last.fill("amount")
     dlg().get_by_label("Type", exact=True).last.select_option("Decimal")
     press("Save and close"); g.reload()
+    if network:
+        # Cancel must leave the draft intact without making a billable request.
+        calls = []
+        def provider(route):
+            calls.append(route.request.post_data_json)
+            plan = dict(name="New Draft", prefix="ND", personas=["Reader"],
+                records=[dict(name="Book",fields=[dict(name="shelf",type="Integer",references="Shelf")]),
+                         dict(name="Shelf",fields=[dict(name="level",type="Integer")])],
+                processes=[dict(name="Read",record="Shelf",steps=[dict(name="Read",type="task",persona="Reader")])],
+                pages=[dict(name="Start",type="form",target="Read")],questions=[],assumptions=[])
+            route.fulfill(json={"plan":plan,"problems":["Review field names"]})
+        g.route("**/studio/ai",lambda route: route.fulfill(json={"enabled":True,"provider":"Test"}))
+        g.route("**/studio/ai/draft",provider)
+        button("New Application").click(); press("Describe it")
+        dlg().get_by_label("Describe your application").fill("Book list")
+        press("Draft plan"); press("Cancel")
+        expect(button("Resume draft · Workshop " + tag)).to_be_enabled()
+        assert not calls
+        saved = g.evaluate("Object.entries(sessionStorage).find(([k])=>k.startsWith('pp-plan-'))")
+        press("Draft plan"); press("Replace")
+        expect(dlg()).to_contain_text("Review field names")
+        assert len(calls)==1
+        press("Remove"); expect(dlg()).to_contain_text("Choose a persona for Read")
+        press("Records")
+        expect(dlg().get_by_label("References").last.locator("option:checked")).to_have_text("None")
+        dlg().locator(".plan-card").last.get_by_role("button",name="Remove").first.click()
+        expect(dlg()).to_contain_text("missing record Shelf")
+        dlg().get_by_label("References").select_option("")
+        expect(dlg()).not_to_contain_text("missing record Shelf")
+        press("Processes"); button("Remove",dlg()).first.click()
+        expect(dlg()).to_contain_text("Start needs a replacement for Read")
+        press("Save and close")
+        g.unroute("**/studio/ai"); g.unroute("**/studio/ai/draft")
+        g.evaluate("([k,v]) => sessionStorage.setItem(k,v)",saved)
+        done("draft replacement, cancellation, AI problems and missing targets")
     button("New Application").click(); press("Describe it"); press("Resume draft · Workshop " + tag)
     press("Records"); expect(dlg().get_by_label("Type", exact=True).last).to_have_value("Decimal")
     press("Pages"); expect(dlg().get_by_label("Target", exact=True)).to_have_value("Repair")
@@ -65,7 +102,7 @@ def studio(g, url, tag, shot, done, network=True):
     keep(); expect(g.locator(".ed-head .saved")).to_have_text("Version 2"); expect(g.get_by_text("due_date").or_(g.locator("code", has_text=re.compile("^dueDate$")))).to_be_visible()
     part("Data Preview"); expect(g.get_by_text("There are no records yet")).to_be_visible(); expect(g.get_by_text("0 records in all")).to_be_visible(); shot(g, "designer-record"); done("a record type gains a field, and its table follows")
 
-    part("Record Actions"); button("Generate record actions").click(); press("Cancel")
+    part("Record Actions"); button("Generate record actions").click(); expect(dlg()).to_contain_text("Delete is limited"); press("Cancel")
     button("Generate record actions").click(); dlg().get_by_label("Delete").uncheck(); press("Generate")
     expect(button("Create Job")).to_be_visible(); expect(button("Update Job")).to_be_visible()
     expect(button("Delete Job")).to_have_count(0)
@@ -277,6 +314,19 @@ def studio(g, url, tag, shot, done, network=True):
     box.fill(good); expect(field("paragraphField")).to_be_visible(); button("Design mode").click(); save(); expect(field("paragraphField")).to_be_visible(); done("an interface is saved and opens again")
     button("Expression mode").click(); box = g.locator(".code-pane textarea"); good = box.input_value()
     if network:
+        # The database test checks the 5,000-row boundary. Exercise its preview flag here.
+        def capped(route):
+            response = route.fetch()
+            body = response.json()
+            if isinstance(body.get("ui"),dict) and body["ui"].get("label")=="Saved zone":
+                body["ui"]["#choiceLimit"]=True
+            route.fulfill(response=response,json=body)
+        g.route("**/suite/api/screen", capped)
+        box.fill('a!dropdownField(label:"Saved zone", choiceValues:{1,5010}, choiceLabels:{"First","Last"}, value:5010)')
+        expect(canvas).to_contain_text("5,000-row limit")
+        expect(canvas.locator("select option:checked")).to_have_text("Last")
+        g.unroute("**/suite/api/screen", capped)
+        done("interface editor warns about capped record choices and displays the saved selection")
         box.fill('a!localVariables(local!stars: 0, {a!starRating(label: "Rate", maximum: 5, ratingValue: local!stars, ratingSaveInto: local!stars), a!richTextDisplayField(value: "Rated " & local!stars)})')
         g.get_by_label("Preview", exact=True).check()
         frame = canvas.locator('iframe[title="Rate"]')
