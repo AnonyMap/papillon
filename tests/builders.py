@@ -834,3 +834,45 @@ def scheduled_repair(g, url):
     expect(button).to_have_count(0)
     run = api(g, "GET", f"studio/process/{pid}")
     assert run["status"] == "completed" and run["variables"]["amount"] == 7, run
+
+
+def insights(g, url):
+    import csv
+    tag, create, _ = application(g)
+    model = create("processModel")
+    path = "studio/objects/" + model
+    obj = api(g, "GET", path)
+    graph = obj["model"]
+    graph["nodes"][0].update(to=[dict(to=2)])
+    graph["nodes"].append(dict(id=2, kind="core.4", name="Check route", x=300, y=200,
+                               rules=[dict(expr="true()", to=1)], to=[dict(to=1)]))
+    api(g, "PUT", path, dict(version=obj["version"], model=graph))
+    pid = api(g, "POST", path + "/start", dict(inputs={}))["id"]
+    g.goto(url + "/suite/design/monitor")
+    def press(name):
+        g.get_by_role("button", name=name, exact=True).click()
+    press("Orrery")
+    g.get_by_label("Application", exact=True).select_option(label=tag)
+    choices = g.get_by_label("Process models", exact=True)
+    expect(choices.locator("option")).to_have_count(1)
+    choices.select_option(value=model)
+    press("Analyze")
+    expect(g.get_by_title("Started · show processes", exact=True)).to_have_text("1")
+    expect(g.get_by_text("What’s slowing this down?")).to_have_count(0)
+    g.locator(".volume-chart button.started").click()
+    expect(g.get_by_role("dialog")).to_contain_text("#" + str(pid))
+    press("Close")
+    g.get_by_role("row").filter(has_text="Check route →").get_by_role("button").click()
+    expect(g.get_by_role("dialog")).to_contain_text("#" + str(pid))
+    press("Close")
+    with g.expect_download() as download:
+        press("Download CSV")
+    with download.value.path().open(newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert any(r["Section"]=="Gateway paths" and r["Value"]=="1" and tag in r["Model"] for r in rows)
+    g.get_by_label("From (UTC)").fill("2001-01-01")
+    expect(g.get_by_text("Download CSV")).to_have_count(0)
+    g.get_by_label("Through (UTC)").fill("2001-01-01")
+    press("Analyze")
+    expect(g.get_by_text("Download CSV")).to_be_visible()
+    expect(g.get_by_text("Check route", exact=False)).to_have_count(0)

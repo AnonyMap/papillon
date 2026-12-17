@@ -15,7 +15,7 @@ pub fn term(mode: &str, key: &str) -> &'static str {
 
 #[test]
 fn both_vocabularies() {
-    for key in ["designer", "artificer", "familiar", "casesetup", "aiSkill"] {
+    for key in ["designer", "processhq", "artificer", "familiar", "casesetup", "aiSkill"] {
         assert_ne!(term("papillon", key), term("industry", key));
     }
 }

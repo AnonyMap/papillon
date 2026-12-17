@@ -2,6 +2,7 @@ import { product } from './terms.js';
 // Designer's own pages: applications, Explore, Build, Packages, Deploy, Monitor, and application settings.
 import { timeZone, fill, h, api, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, confirmBox, upgradeButton, repairButton, session, popMenu } from './core.js';
 import { KIND, MAKE, enc, objects, kindIcon, canCopy, pathOf, openObj, objLink, frame, createBox, duplicateBox, importBox, removeBox, usesBox, propertiesBox, securityBox, versionsBox, tagChooser } from './studio.js';
+import { reportPage, insightsTitle } from './insights.js';
 import { forgetNames } from './expr.js';
 
 const admin = () => session.user.role === 'admin', label = k => KIND[k] || k, download = p => { location.href = '/suite/api/studio/' + p; };
@@ -188,6 +189,13 @@ export async function deploy(app) {
 
 // ---- Monitor ----
 
+export function insights(app) {
+  const back = '/suite/design/' + (app ? 'app/' + enc(app.uuid) + '/' : '') + 'monitor';
+  const box = h('div', {});
+  frame({ ...shared(app), on: 'monitor', body: [link(back, '← Monitor'), title(insightsTitle()), box] });
+  return reportPage(box, app);
+}
+
 export async function monitor(app) {
   const scope = app ? '?app=' + enc(app.uuid) : '', [m, d] = await Promise.all([api('GET', 'studio/health' + scope), api('GET', 'studio/monitor' + scope)]), id = app?.uuid, box = h('div', {}), bar = h('div', {}), stored = sessionStorage.getItem('pp-monitor') || 'health'; let level = '', group = '';
   const bytes = n => n == null ? '–' : n < 1048576 ? `${Math.ceil(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`, secs = s => s == null ? '–' : s < 1 ? `${Math.round(s * 1000)} ms` : s < 90 ? `${s.toFixed(1)} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} days`;
@@ -227,7 +235,7 @@ export async function monitor(app) {
     activity: () => fill(box, table(['Process', 'Process Model', 'Status', 'Tasks', 'Started', 'Ended', ''], d.processes.map(p => [p.name ?? h('span', { class: 'muted' }, `Process ${p.id}`), objLink({ uuid: p.model, kind: 'processModel', name: p.modelName }, id), h('span', { class: ST[p.status]?.[0] }, ST[p.status]?.[1] || p.status), p.tasks || '–', `${when(p.startedAt)} by ${p.by}`, when(p.endedAt), h('div', { class: 'row tight' }, p.open && btn('View Details', () => processBox(p), 'small'), p.repair && repairButton(p, () => go(location.pathname, true)), admin() && upgradeButton(p, () => go(location.pathname, true)), admin() && p.status === 'paused' && btn('Try Again', async () => { await api('POST', `admin/processes/${p.id}/retry`); go(location.pathname, true); }, 'small'), admin() && ['active', 'paused'].includes(p.status) && btn('Cancel', async () => { if (!await confirmBox('Cancel this process?', 'Its tasks close too. This can’t be undone.', 'Cancel process')) return; await api('POST', `admin/processes/${p.id}/cancel`); go(location.pathname, true); }, 'small'))]), 'No process has run yet.')),
     models: () => fill(box, table(['Process Model', 'Active', 'Stopped', 'Completed', 'Cancelled', 'Average Time', 'Last Started'], d.models.map(x => [h('span', { class: 'nm' }, kindIcon('processModel'), objLink(x, id)), x.runs.active, h('span', { class: x.runs.paused ? 'down' : '' }, x.runs.paused), x.runs.completed, x.runs.cancelled, secs(x.runs.seconds), x.runs.last ? when(x.runs.last) : 'Never']), 'There are no process models.')),
     records: () => fill(box, h('p', { class: 'muted sub' }, 'Row counts are PostgreSQL’s own estimates. Papillon reads tables directly, so there is nothing to sync.'), table(['Record Type', 'Table', 'Rows', 'Size'], d.records.map(r => [h('span', { class: 'nm' }, kindIcon('recordType'), objLink(r, id)), h('code', {}, r.table || '–'), r.rows == null ? h('span', { class: 'down' }, 'No table') : r.rows.toLocaleString(), bytes(r.bytes)]), 'There are no record types.')),
-  }, show = k => { if (!PAGES[k]) k = 'health'; sessionStorage.setItem('pp-monitor', k); fill(bar, tabBar([['health', 'gauge', 'Health Dashboard'], ['activity', 'list', 'Process Activity'], ['archives', 'drawer', 'Archived Processes'], ['models', 'flow', 'Process Model Metrics'], ['records', 'drawer', 'Record Types'], ['timings', 'gauge', 'Response Times']], k, show)); PAGES[k](); }, draw = () => PAGES.health();
+  }, show = k => { if (k === 'insights') return go('/suite/design/' + (id ? 'app/' + enc(id) + '/' : '') + 'insights'); if (!PAGES[k]) k = 'health'; sessionStorage.setItem('pp-monitor', k); fill(bar, tabBar([['health', 'gauge', 'Health Dashboard'], ['activity', 'list', 'Process Activity'], ['insights', 'gauge', insightsTitle()], ['archives', 'drawer', 'Archived Processes'], ['models', 'flow', 'Process Model Metrics'], ['records', 'drawer', 'Record Types'], ['timings', 'gauge', 'Response Times']], k, show)); PAGES[k](); }, draw = () => PAGES.health();
   frame({ ...shared(app), on: 'monitor', full: true, body: h('div', { class: 'dz-build' }, bar, h('div', { class: 'dz-scroll' }, box)) }); show(stored);
 }
 async function processBox(p) { const x = await api('GET', 'studio/process/' + p.id); dialog(x.name, [h('p', { class: 'muted' }, `Process ${p.id}, ${x.status}`), h('h3', { class: 'menu-h' }, 'Steps so far'), table(['Step', 'Result'], (x.state.log || []).map(l => [String(l[2]).split(':')[0], l[1] === 'error' ? h('span', { class: 'down' }, String(l[2])) : l[1]])), h('h3', { class: 'menu-h' }, 'Process variables'), h('pre', { class: 'out' }, JSON.stringify(x.variables, null, 2))], [], 'big'); }

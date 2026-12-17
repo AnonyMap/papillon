@@ -593,7 +593,9 @@ fn clean_processes(c: &mut Conn, processes: i32) -> Result<()> {
             ), archived as (
                 insert into pp_process_archive(id,model,model_version,initiator,ended_at,summary)
                 select id,model,model_version,initiator,ended_at,jsonb_build_object(
-                  'name',name,'status',status,'startedAt',started_at,'variables',pvs,'history',coalesce(state->'log','[]'::jsonb))
+                  'name',name,'status',status,'startedAt',started_at,'variables',pvs,
+                  'done',state->'done','visits',state->'visits','paths',state->'paths',
+                  'history',coalesce(state->'log','[]'::jsonb))
                 from removed where action='archive'
             ) select count(*) from removed", &[&days,&model])?.get(0);
             if start.elapsed().as_secs() >= 60 { return Ok(()) }

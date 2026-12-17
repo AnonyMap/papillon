@@ -64,6 +64,7 @@ For a continuous hands-on project, [build Wheel Desk with Kestrel Cycleworks](CO
 |---|---|---|
 | Admin console: users, groups, settings, branding, sign-in, plug-ins | Admin console | Supported |
 | Health and risk review | Admin console → [Augury or Health Check](OPERATIONS.md#augury-health-check), or `papillon health --json` | Supported with Papillon thresholds |
+| Process insights / analytics | Designer → Monitor → Process HQ (Forge → Monitor → Orrery) | [Analyze a date range](OPERATIONS.md#process-insights), rank steps, inspect paths and repeats, drill into runs and download CSV. Older histories have fewer measurements. |
 | Watching processes, errors and memory | Designer → Monitor; Admin console → Processes; metrics | Supported. Memory is PostgreSQL storage here, not heap |
 | Archiving and deleting finished processes | Process Properties → Clean-up | Archive or delete after a chosen number of days. Read summaries under Monitor → Archived Processes. [Retention](OPERATIONS.md#automatic-clean-up) |
 | Data modelling: many-to-many, views, triggers, stored procedures | Record types and relationships; SQL scripts in the package for views, triggers and procedures | Supported, including record types on a view. See [DATA.md](DATA.md) |
