@@ -208,6 +208,12 @@ fn action_fields(ctx: &Ctx, action: &J, want: &mut Vec<Value>) {
     }
 }
 
+/// Whether a form's input is this row itself: the same key, and at least one more of its values.
+fn copies(v: &Value, original: &Value, key: &str) -> bool {
+    let (Some(f), Some(o)) = (v.fields(), original.fields()) else { return false };
+    let same = |name: &str, x: &Value| !x.is_empty() && o.iter().any(|(k, y)| k.eq_ignore_ascii_case(name) && x.to_text() == y.to_text());
+    f.iter().any(|(k, x)| k.eq_ignore_ascii_case(key) && same(k, x)) && f.iter().any(|(k, x)| !k.eq_ignore_ascii_case(key) && same(k, x))
+}
 fn start_form(h: &PHost, ctx: &Ctx, o: &crate::store::Obj, src: &J, mut out: Screen) -> Result<Screen> {
     if o.kind != "processModel" { bail!("This isn't a process model") }
     if h.can(o) < Level::Viewer { return crate::http::deny(403, format!("You don't have permission to start {}", o.name)) }
@@ -238,6 +244,9 @@ fn start_form(h: &PHost, ctx: &Ctx, o: &crate::store::Obj, src: &J, mut out: Scr
         let may = visible(&act);
         if !may.is_empty() && !ctx.run(&may, &e)?.truthy() { bail!("This action isn't available") }
         if !s(&act, "context").trim().is_empty() { given = ctx.run(s(&act, "context"), &e)?.fields().cloned().unwrap_or_default() }
+        // A form that only points at the record, such as one adding a comment, has nothing stale to write back
+        let key = h.reg.get(&rt.uuid).and_then(|o| records::Table::shape(&h.reg, &o).ok()).and_then(|t| t.cols.iter().find(|c| c.key).map(|c| c.name.clone())).unwrap_or_default();
+        out.original = out.original.take().filter(|o| given.values().any(|v| v.items().iter().any(|v| copies(v, o, &key))));
         out.title = if act["titleIsExpr"] == true { ctx.run(s(&act, "title"), &e)?.to_text() } else { s(&act, "title").into() };
     }
     if out.title.is_empty() { out.title = o.name.clone() }

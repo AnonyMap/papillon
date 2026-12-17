@@ -4349,11 +4349,12 @@ def main():
     def detail(who): return Screen(who, kind="record", type=rt, id=event_id)
     def history(): return detail(adm).r["record"]["history"]
     eq("write records logs creation", [(e["operation"], e["actor"]) for e in history()], [("Created", "admin")])
-    change = model("EQ Assign request", [("key", "Integer")], [step(0, "core.0", "Start", [1]),
+    change = model("EQ Assign request", [("key", "Integer"), ("copy", "Map")], [step(0, "core.0", "Start", [1]),
         step(1, "internal3.write_records_to_source", "Update", [2], params=[P_("RecordType", "'recordType!EQ Request'"), P_("Records", 'a!map(id: pv!key, status: "Assigned")')]), step(2, "core.1", "End", [])])
     o = adm("GET", S + "objects/" + rt)[1]
     act = dict(key="assign", title="Assign", target=change, visible="rp!identifier = rv!id", context="a!map(key: rp!record.id)")
-    dynamic = dict(act,key="assignLabel",titleIsExpr=True,title='="Assign " & rv!identifier',dialogSize="LARGE")
+    dynamic = dict(act,key="assignLabel",titleIsExpr=True,title='="Assign " & rv!identifier',dialogSize="LARGE",
+        context="a!map(key: rp!record.id, copy: a!map(id: rp!record.id, title: rp!record.title))")
     create = dict(key="newAssign",list=True,title="Add assignment",target=change)
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"actions": o["data"]["actions"] + [act,dynamic,create]}}); assert c == 200, r
     action = next(x for x in detail(adm).r["record"]["actions"] if x["title"] == "Assign")
@@ -4363,11 +4364,12 @@ def main():
     list_actions = Screen(adm,kind="recordList",type=rt).r["record"]["actions"]
     eq("standalone list shows only list actions for model",[x["title"] for x in list_actions if x["target"]==change],["Add assignment"])
     eq("related action needs a record",Screen(adm,kind="start",model=change,recordType=rt,action=labeled["uuid"]).status,400)
-    outdated = Screen(adm, kind="start", model=change, recordType=rt, id=event_id, action=action["uuid"])
+    outdated, pointing = [Screen(adm, kind="start", model=change, recordType=rt, id=event_id, action=x["uuid"]) for x in (labeled, action)]
     for _ in range(2):
         x = Screen(adm, kind="start", model=change, recordType=rt, id=event_id, action=action["uuid"])
         eq("submit a record action", x.send("Start")[0], 200)
     eq("stale custom action blocked before it starts a process", outdated.send("Start")[0], 409)
+    eq("an action that only names the record isn't held up by someone else's change", pointing.send("Start")[0], 200)
     # One timer and one action variable share an input. Only the due copy changes.
     timer = Screen(adm, kind="preview", expression="""a!localVariables(local!n:1,
         local!tick:a!refreshVariable(value:local!n,refreshOnReferencedVarChange:false,refreshInterval:0.5),

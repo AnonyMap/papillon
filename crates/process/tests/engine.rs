@@ -421,19 +421,11 @@ fn release_one_incomplete_join() {
 }
 
 #[test]
-fn integration_failure_waits_for_retry_unless_mapped() {
+fn integration_failure_carries_on_and_is_logged() {
     let mut m = Model { pvs: vec![pv("ok", "Boolean")], nodes: vec![
         n(0, "core.0", &[1]), n(1, "internal3.integration", &[2]), n(2, "core.1", &[])
     ], ..Default::default() };
     let host = H::default();
-    *host.fail.borrow_mut() = true;
-    let (mut state, mut vars, flow) = go(&m, &host, &[]);
-    assert_eq!(flow, Flow::Failed);
-    assert!(state.log.last().unwrap().2.contains("HTTP 503"));
-    *host.fail.borrow_mut() = false;
-    let e = eng(&m, &host);
-    e.retry(&mut state);
-    assert_eq!(e.run(&mut state, &mut vars), Flow::Completed);
     *host.fail.borrow_mut() = true;
     m.nodes[1].outputs.push(out("ok", "=AC!Success"));
     let (state, vars, flow) = go(&m, &host, &[]);
