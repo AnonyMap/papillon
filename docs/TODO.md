@@ -100,6 +100,8 @@ Order within a section is roughly by value.
 
 - [ ] Extend [security change history](ARCHITECTURE.md#security-changes) to package imports. Let administrators compare old and new grants in Versions without copying filters or membership lists into audit logs. [Lead lab L4](COURSE-LABS.md#l4-review-access) checks Designer saves and the resulting access.
 
+- [ ] Extend [Wheel Desk progress checks](COURSE-LABS.md) beyond Associate labs 1–10. Distinguish saved Senior and Lead work from exercises that need a person to verify the result.
+
 - [ ] Carry saved rule test cases between environments with application packages. Today the [course labs](COURSE-LABS.md#senior-path) repeat the boundary checks on the target because cases stay in the source database.
 
 - [ ] Review the [product names](TERMS.md) and refresh screenshots after the names are settled. The browser suite checks each terminology key on its page in both modes. Check AI responses with a live provider in both modes.

@@ -17,6 +17,10 @@ type Time = chrono::DateTime<chrono::Utc>;
 pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp> {
     let js = |j: J| Ok(Resp::json(j));
     match (r.method.as_str(), seg) {
+        ("GET", ["starter", "check"]) => {
+            if !u.admin() { return deny(403, "Only administrators can check lab progress") }
+            js(json!(crate::course::check(&app.cfg, &mut app.pool.get()?)?))
+        }
         ("POST", ["apps"]) => { let j = r.json()?; js(tx(app, u, |h| new_app(h, &j))?) }
         ("POST", ["documents"]) => {
             let f = |n: &str| r.parts.iter().find(|p| p.name == n).map(|p| String::from_utf8_lossy(&p.bytes).trim().to_string()).unwrap_or_default();
@@ -266,7 +270,9 @@ fn explore(h: &PHost, app: &str) -> Result<J> {
         cards.push(j);
     }
     let groups: Vec<J> = objs.iter().filter(|o| o.kind == "group").map(card).collect();
-    Ok(json!({ "cards": cards, "groups": groups, "total": objs.len(), "settings": settings(h, app)?, "packages": packages(h, Some(app))? }))
+    let course = h.user.admin() && h.reg.get(app).is_some_and(|o| o.name.eq_ignore_ascii_case("Wheel Desk")
+        || o.name == "Kestrel Cycleworks" || o.data["prefix"].as_str().is_some_and(|p| p.eq_ignore_ascii_case("WD")));
+    Ok(json!({ "course": course, "cards": cards, "groups": groups, "total": objs.len(), "settings": settings(h, app)?, "packages": packages(h, Some(app))? }))
 }
 
 /// Objects that `ids` need but don't include, with what needs each.

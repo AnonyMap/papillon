@@ -81,6 +81,26 @@ def course(browser, requests, url, guide, target, industry):
         expect(g.get_by_role("heading", name="Home", exact=True)).to_be_visible()
         return g
 
+    def progress(base, context, application, missing):
+        tab = context.new_page()
+        tab.goto(base + "/suite/design")
+        link(tab, application).click()
+        link(tab, "Explore").click()
+        button(tab, "Check my lab progress").click()
+        box = dialog(tab)
+        expect(box).to_have_accessible_name(designer + " · Wheel Desk · Associate labs")
+        rows = box.locator("tbody tr")
+        expect(rows).to_have_count(10)
+        for n in range(1, 11):
+            cells = rows.nth(n - 1).locator("td")
+            expect(cells.first).to_contain_text(f"Lab {n} ·")
+            assert cells.nth(1).inner_text() == ("Missing" if n in missing else "Done"), rows.nth(n - 1).inner_text()
+            if len(missing) == 10:
+                expect(cells.last).to_have_text("–")
+        button(box, "Close").click()
+        expect(box).to_have_count(0)
+        tab.close()
+
     def setting(tab, base, key, value):
         tab.goto(base + "/suite/admin/settings")
         item = row(tab, key)
@@ -106,6 +126,8 @@ def course(browser, requests, url, guide, target, industry):
     page.get_by_label("Repair estimate in credits").fill("150")
     page.keyboard.press("Tab")
     expect(page.get_by_text("Supervisor review", exact=True)).to_be_visible()
+
+    progress(url, page.context, "Kestrel Cycleworks", range(1, 11))
 
     # 1–2. Generate the folders and nest the crews in the runtime group.
     page.goto(url + "/suite/")
@@ -230,6 +252,7 @@ def course(browser, requests, url, guide, target, industry):
     button(record, "Generate record actions").click()
     button(dialog(record), "Cancel").click()
     expect(button(record, "Create Cycle")).to_have_count(0)
+    progress(url, page.context, "Wheel Desk", range(5, 11))
     button(record, "Generate record actions").click()
     button(dialog(record), "Generate").click()
     expect(button(record, "Create Cycle")).to_be_visible()
@@ -457,8 +480,11 @@ def course(browser, requests, url, guide, target, industry):
             button(dialog(dest), "Close").click()
         return package
 
+    progress(url, page.context, "Wheel Desk", {10})
     export_and_inspect(True)
+    progress(target, dest.context, "Wheel Desk", {2})
     crews(ops, target, False)
+    progress(target, dest.context, "Wheel Desk", set())
     dispatcher, supervisor = [login(target, u, ops) for u in ("kc_iona", "kc_val")]
     routes(target, ops, dispatcher, supervisor, 0, both=False)
     print("  ok    Kestrel associate labs 1–10")

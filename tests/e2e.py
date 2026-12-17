@@ -385,7 +385,7 @@ def exercise_record_designer(dee, ben, sql, sql_one):
     check("to-many column hides restricted children","Pump" not in Screen(dee,kind="recordList",type=rel["target"]).text())
 
 
-def exercise_starter(a, b, sql, sql_one):
+def exercise_starter(a, b, sql, sql_one, designer):
     section("Kestrel course starter")
     # A collision on the final CREATE must leave even the first object and table absent.
     assert sql("create table appdata.kc_visit (keep text); insert into appdata.kc_visit values ('mine')")
@@ -401,6 +401,15 @@ def exercise_starter(a, b, sql, sql_one):
                  [r.stderr for r in runs])
     r, other = sorted(runs, key=lambda x: x.returncode != 0)
     check("the other node issues no passwords", "already exists" in other.stderr and not other.stdout)
+    report = a.cli("starter", "check")
+    eq("check the fresh starter", report.returncode, 0)
+    eq("all ten labs still missing", re.findall(r"^Lab (\d+) · Missing", report.stdout, re.M), list(map(str, range(1, 11))))
+    eq("default checks all labs", b.cli("starter", "check", "--all").stdout, report.stdout)
+    single = a.cli("starter", "check", "--lab", "4", PAPILLON_UI_TERMINOLOGY="industry")
+    check("single lab in industry mode", single.stdout.startswith(designer["industry"] + " · Wheel Desk") and
+          re.findall(r"^Lab (\d+)", single.stdout, re.M) == ["4"] and "WD Visit.cycle_id" in single.stdout, single)
+    for args in [("--lab", "0"), ("--lab", "11"), ("--lab", "1", "--all")]:
+        eq("invalid lab selection " + " ".join(args), a.cli("starter", "check", *args).returncode, 2)
     eq("fleet and lookup keys cover two calendar years", sql_one("""select count(*), count(distinct state_id),
         count(distinct style_id), count(distinct hub_id), count(distinct date_trunc('month',acquired))
         from appdata.kc_cycle"""), "200|4|5|3|24")
@@ -5050,7 +5059,17 @@ def main():
     exercise_generated(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_plan(Client(a, key=dk), Client(a, "ben", passwords["ben"]), b, sql, sql_one, pr, Client(a,"dee",passwords["dee"]))
 
-    exercise_starter(a, b, sql, sql_one)
+    exercise_starter(a, b, sql, sql_one, designer)
+    eq("designers cannot check lab progress", Client(a,"dee",passwords["dee"])("GET", S + "starter/check")[0], 403)
+
+    # Prefix fallback must not combine matching names from unrelated applications.
+    admin = Client(a, key=dk)
+    eq("create a WD application", admin("POST", S + "apps", {"name":"Training fleet", "prefix":"WD", "generate":True})[0], 200)
+    fallback = b.cli("starter", "check", "--lab", "1").stdout
+    check("WD prefix finds the generated groups", "Done · WD Users" in fallback and "Missing · WD Pilot" in fallback, fallback)
+    eq("create a separate Wheel Desk", admin("POST", S + "apps", {"name":"Wheel Desk", "prefix":"OTHER", "generate":False})[0], 200)
+    exact = a.cli("starter", "check", "--lab", "1").stdout
+    check("prefer the name and isolate its members", "Done · Wheel Desk application" in exact and "Missing · WD Users" in exact, exact)
 
     section("S3 documents")
     import storage
