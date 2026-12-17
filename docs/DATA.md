@@ -10,6 +10,14 @@ Open a saved record type in its application. In **Data Model → New field**, en
 
 For an existing lookup, choose **Data Model → New relationship → Many of these to one of those**. Match the key fields, check **Add a user filter** and save. The filter uses the first ordinary text field on the related type, falling back to the matched field. To choose another field, open the filter under **User Filters**.
 
+## Enter data in Data Preview
+
+These controls write to the live table. Use a development database for samples. Save your model first. Designers need edit access to the record type. Expression sources are read-only.
+
+- **Add row** shows editable fields, marks required columns and offers choices for related keys. Leave optional fields blank to use database defaults. The picker reads up to 5,000 visible related rows. Load the referenced tables first.
+- **Generate sample data** adds 1 to 100 rows. The generator uses existing visible related values, your username and an accessible group when available. Document fields stay empty. If the table already contains rows, even hidden ones, choose **Append rows** to confirm or **Cancel** to leave it unchanged.
+- Both operations insert through the record writer, recalculate custom fields and log the operation. Enable **Record Events** to see individual creations. A validation error, database constraint or row security rejection rolls back the whole request. Saved rows persist independently of designer undo.
+
 ## Generate forms and a summary
 
 Open a saved record type from its application. Set up the relationships first.

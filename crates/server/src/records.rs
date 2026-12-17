@@ -1157,6 +1157,16 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
     }
     Ok(out)
 }
+
+/// Check the stored row, including defaults and calculated fields, before committing a preview insert.
+pub fn visible(c: &mut impl GenericClient, reg: &Registry, t: &Table, id: &Value, guards: &Guards) -> R<bool> {
+    let mut q = Q { reg, args: vec![], guards };
+    let k = t.key()?;
+    let key = q.arg(id, &k.ty)?;
+    let g = q.guard_on(t, 0)?;
+    Ok(!run(c, &format!("select 1 from {} t0 where t0.{} = {key}{g}", t.sql(), ident(&k.column)), &q.args)?.is_empty())
+}
+
 /// The different values of one column, from records this person can see: the choices of a user filter.
 pub fn distinct(c: &mut impl GenericClient, reg: &Registry, t: &Table, col: &Col, guards: &Guards) -> R<Vec<String>> {
     let mut q = Q { reg, args: vec![], guards };

@@ -318,7 +318,51 @@ async function recordType(st, body) {
     load();
   }
   const preview = async b => {
-    const out = h('div', {}, h('p', { class: 'muted' }, 'Loading…')); fill(b, head('Data Preview', 'The first 50 records, as you are allowed to see them. Shows the saved version.', btn('Refresh', () => load(), 'small')), out); let seq = 0;
+    const out = h('div', {}, h('p', { class: 'muted' }, 'Loading…'));
+    let seq = 0;
+    const send = request => {
+      if (st.dirty) throw new Error('Save changes before adding data.');
+      return api('POST', 'studio/objects/' + enc(o.uuid) + '/preview', { version: o.version, ...request });
+    };
+    const refresh = async result => {
+      toast(result.inserted === 1 ? 'Added 1 row' : 'Added ' + result.inserted + ' rows');
+      // A failed reload must not invite a second insert.
+      try { await load(); } catch (e) { fill(out, h('p', { class: 'notice bad' }, e.message)); }
+    };
+    const add = async () => {
+      const form = await send({ action: 'form' }), controls = new Map();
+      const fields = d.fields.filter(f => form.fields.includes(f.name)).map(f => {
+        const ty = typeName(f.type), required = form.required.includes(f.name), options = Object.hasOwn(form.choices, f.name) && form.choices[f.name];
+        const type = { Integer: 'number', Decimal: 'number', Date: 'date', DateTime: 'datetime-local', Time: 'time' }[ty] || 'text';
+        const x = options ? select([['', 'Choose…'], ...options.map((v, i) => [String(i), v.label])], '') :
+          ty === 'Boolean' ? select([['', 'Choose…'], ['true', 'Yes'], ['false', 'No']], '') :
+          input('', { type, step: ty === 'Integer' ? 1 : 'any' });
+        x.required = required;
+        controls.set(f.name, { x, options });
+        return field(f.label || f.name, x, (options ? 'Related record' : { User: 'Username', Document: 'Document ID', Group: 'Group ID' }[ty] || ty) + (required ? ' · Required' : ''));
+      });
+      dialog('Add row', fields, [['Cancel', () => {}], ['Add row', async () => {
+        const row = Object.create(null);
+        for (const [name, { x, options }] of controls) {
+          if (!x.reportValidity()) return false;
+          if (x.value !== '') row[name] = options ? options[+x.value].value : x.value;
+        }
+        await refresh(await send({ action: 'add', row }));
+      }, 'primary']]);
+    };
+    const sample = () => {
+      const count = input('10', { type: 'number', min: 1, max: 100, required: true });
+      dialog('Generate sample data', field('Number of rows', count, 'Add 1 to 100 rows to the saved table.'), [['Cancel', () => {}], ['Generate', async () => {
+        if (!count.reportValidity()) return false;
+        const request = { action: 'sample', count: count.valueAsNumber }, result = await send(request);
+        if (result.confirmationRequired) {
+          dialog('Add to existing data?', 'This table already contains rows. Append ' + request.count + ' sample rows and keep the existing data?',
+            [['Cancel', () => {}], ['Append rows', async () => refresh(await send({ ...request, confirmed: true })), 'primary']]);
+        } else await refresh(result);
+      }, 'primary']]);
+    };
+    fill(b, head('Data Preview', 'The first 50 records, as you are allowed to see them. Shows the saved version.',
+      h('div', { class: 'row' }, btn('Refresh', () => load(), 'small'), !ro && !ruleSource && [btn('Generate sample data', sample, 'small'), btn('Add row', add, 'primary small')])), out);
     const load = async () => { const n = ++seq, fs = d.fields.filter(f => f.uuid), rt = quoted('recordType!' + o.name); const r = await api('POST', 'studio/test', { expression: `a!localVariables(local!r: a!queryRecordType(recordType: ${rt}, pagingInfo: a!pagingInfo(startIndex: 1, batchSize: 50), fetchTotalCount: true), {n: local!r.totalCount, d: a!forEach(items: local!r.data, expression: {${fs.map((f, i) => `c${i}: touniformstring(fv!item[${quoted(`recordType!${o.name}.fields.${f.name}`)}])`).join(', ')}})})` }); if (n !== seq) return; const rows = [r.value.d ?? []].flat().map(x => fs.map((_, i) => x['c' + i] ?? null)); fill(out, table(fs.map(f => f.label || f.name), rows.map(x => x.map(v => v === null || v === '' ? h('span', { class: 'muted' }, '–') : h('span', { class: 'clip' }, v))), 'There are no records yet.'), h('p', { class: 'muted' }, `${r.value.n} record${r.value.n === 1 ? '' : 's'} in all`)); };
     try { await load(); } catch (e) { fill(out, h('p', { class: 'notice bad' }, e.message)); }
   };

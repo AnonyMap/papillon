@@ -1,6 +1,7 @@
 //! Papillon Designer: browsing, editing and testing design objects.
 mod plan;
 mod generate;
+mod preview;
 use crate::auth::{Level, User};
 use crate::deploy;
 use crate::host::PHost;
@@ -187,6 +188,11 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("GET", ["ai"]) => js(crate::ai::status(&app.cfg)),
         #[cfg(target_arch = "wasm32")]
         ("GET", ["ai"]) => js(json!({ "enabled": false, "sample": true })),
+        ("POST", ["objects", id, "preview"]) => {
+            if !u.designer() { return deny(403, "Only designers can add preview data") }
+            let j = r.json()?;
+            tx(app, u, |h| js(preview::apply(h, id, &j)?))
+        }
         ("POST", ["objects", id, "generate"]) => {
             if !u.designer() { return deny(403, "Only designers can generate objects") }
             let j = r.json()?;

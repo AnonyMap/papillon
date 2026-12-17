@@ -28,7 +28,8 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Record type on an existing table | New → Record Type, pick the table (administrators) | Different route: no sync step |
 | Record type with a new table | New → Record Type, then add fields in Data Model | Supported |
 | Lookup (choice list) fields that make a related record type | Record type → Data Model → New field → Choice list (new record type) → enter one choice per line → Add | Supported |
-| Sample data in data preview | — | Being added |
+| Enter a record | Record type → Data Preview → Add row | Supported |
+| Sample data in data preview | Record type → Data Preview → Generate sample data → choose a count → Generate | Supported |
 | Relationships (one to many, many to one, one to one) | Record type → Data Model → New relationship | Supported. Many to many uses a joining record type, as in Appian ([DATA.md](DATA.md#many-to-many)) |
 | Record events | Record type → Record Events → Track record events | Supported |
 | Record list columns | Record type → List → "Build a grid from the fields", then edit the grid | Different route: columns are an expression for now |
