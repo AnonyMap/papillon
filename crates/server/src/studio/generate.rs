@@ -165,6 +165,114 @@ fn model(o: &Obj, action: &str, form: &str, title: &str, id: &str) -> Result<J> 
     ]}))
 }
 
+/// Create the lookup and update the parent in the same designer transaction.
+/// A choice list always owns a fresh table, even when an administrator creates it.
+fn lookup(h: &PHost, o: &Obj, app: &str, spec: &J) -> Result<J> {
+    let source = crate::records::Table::record(&h.reg, o)?;
+    let name = s(&spec["name"]).trim();
+    let label = s(&spec["label"]).trim();
+    let label = if label.is_empty() { name } else { label };
+    let target = s(&spec["recordType"]).trim();
+    if name.is_empty()
+        || name.len() > 61
+        || name.starts_with(|c: char| c.is_ascii_digit())
+        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        bail!("Start the field name with a letter or underscore and use letters, digits and underscores")
+    }
+    let fk = format!("{name}Id");
+    let table = format!("{}_{}", source.name, name.to_ascii_lowercase());
+    if !table.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        bail!("Choose a source table named with letters, digits and underscores")
+    }
+    if table.len() > 63 {
+        bail!("Choose a shorter name for the lookup table")
+    }
+    if h.c
+        .borrow_mut()
+        .query_opt(
+            "select 1 where to_regclass('appdata.' || quote_ident($1)) is not null",
+            &[&table],
+        )?
+        .is_some()
+    {
+        bail!("The table {table} already exists")
+    }
+    let column = h.c.borrow_mut().query_opt(
+        "select 1 from pg_attribute where attrelid=to_regclass($1) and attname::text=lower($2) and not attisdropped",
+        &[&source.sql(), &fk],
+    )?;
+    if column.is_some() {
+        bail!("The column {fk} already exists")
+    }
+    let mut fields = items(&o.data["fields"]).to_vec();
+    let mut relationships = items(&o.data["relationships"]).to_vec();
+    let mut filters = items(&o.data["filters"]).to_vec();
+    for filter in &mut filters {
+        filter["labelExpr"] = filter["label"].clone();
+    }
+    if fields
+        .iter()
+        .chain(&relationships)
+        .any(|x| [name, &fk].iter().any(|n| s(&x["name"]).eq_ignore_ascii_case(n)))
+    {
+        bail!("That field or relationship already exists")
+    }
+    let values = items(&spec["values"]);
+    if !(1..=200).contains(&values.len()) {
+        bail!("Enter 1 to 200 choices")
+    }
+    let mut distinct = std::collections::HashSet::new();
+    let mut rows = Vec::new();
+    for item in values {
+        let v = s(item).trim();
+        if v.is_empty() || v.chars().count() > 255 || !distinct.insert(v.to_lowercase()) {
+            bail!("Give each choice a different value of 1 to 255 characters")
+        }
+        rows.push(Value::from_json(&json!({"title":v})));
+    }
+    let id = create_object(
+        h,
+        &json!({"kind":"recordType","app":app,"table":table,"name":target,"plural":format!("{target}s")}),
+        true,
+    )?;
+    let reg = store::Store::default().fresh(&mut h.c.borrow_mut())?;
+    let mut stage = h.scoped(reg.clone(), h.user.clone());
+    stage.current = reg;
+    let related = need(&stage, &id, Level::Editor)?;
+    let lookup = crate::records::Table::record(&stage.reg, &related)?;
+    stage.insert_rows(&lookup, &Value::list(rows))?;
+    let field = new::id();
+    let rel = new::id();
+    fields.push(json!({"uuid":field,"name":fk,"label":label,"type":"Integer"}));
+    relationships.push(
+        json!({"uuid":rel,"name":name,"type":"MANY_TO_ONE","target":id,"from":field,"to":lookup.col("id")?.uuid}),
+    );
+    filters.push(
+        json!({"name":name,"label":label,"field":format!("{rel}/{}",lookup.col("title")?.uuid),"multiple":true}),
+    );
+    let version = save(
+        &stage,
+        &o.uuid,
+        &json!({"version":o.version,"lists":{"fields":fields,"relationships":relationships,"filters":filters}}),
+    )?;
+    store::audit(
+        &mut **h.c.borrow_mut(),
+        &h.user.username,
+        "create",
+        &id,
+        &format!("Choice list with {} rows for {}", values.len(), o.uuid),
+    )?;
+    store::audit(
+        &mut **h.c.borrow_mut(),
+        &h.user.username,
+        "record.lookup",
+        &o.uuid,
+        name,
+    )?;
+    Ok(json!({"version":version,"lookup":id}))
+}
+
 pub(super) fn build(h: &PHost, id: &str, j: &J) -> Result<J> {
     h.c.borrow_mut().execute("select pg_advisory_xact_lock(7271002)", &[])?;
     let registry = store::Store::default();
@@ -196,6 +304,9 @@ pub(super) fn build(h: &PHost, id: &str, j: &J) -> Result<J> {
             .context("Open this record type from its application")?,
     };
     let a = need(&stage, app, Level::Editor)?;
+    if j["lookup"].is_object() {
+        return lookup(&stage, &o, app, &j["lookup"]);
+    }
     let prefix = s(&a.data["prefix"]);
     let prefix = if prefix.is_empty() { &a.name } else { prefix };
     let n = o.name.strip_prefix(&format!("{prefix} ")).unwrap_or(&o.name);

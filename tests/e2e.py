@@ -134,6 +134,46 @@ def fake_ai():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return f"http://127.0.0.1:{srv.server_port}/v1"
 
+def exercise_record_designer(dee, ben, sql, sql_one):
+    section("Record designer and lookup choices")
+    studio = "/suite/api/studio/"
+    c, app = dee("POST", studio+"apps", {"name":"Service desk", "prefix":"SDX", "generate":True})
+    assert c == 200, app
+    fields = [dict(name="id", type="Integer", key=True)] + [
+        dict(name=n, type=t) for n,t in [("title","Text"),("cost","Decimal"),("due","Date"),
+            ("scheduled","DateTime"),("opens","Time"),("active","Boolean"),("owner","User")]]
+    c, obj = dee("POST", studio+"objects", dict(app=app["uuid"], kind="recordType", name="SDX Ticket", table="sdx_ticket", fields=fields))
+    assert c == 200, obj
+    rt = obj["uuid"]
+    path = studio+"objects/"+rt
+    def current(): return dee("GET",path)[1]
+    def save(**kw):
+        c,r = dee("PUT",path,dict(version=current()["version"], **kw))
+        assert c == 200, r
+    def generate(values, **kw):
+        spec = dict(name="priority",label="Priority",recordType="SDX Priority",values=values)
+        spec.update(kw)
+        return dee("POST",path+"/generate",dict(version=current()["version"],lookup=spec))
+    eq("duplicate choices refused",generate(["High"," high "])[0],400)
+    eq("no partial lookup",sql_one("select count(*) from pp_object where name='SDX Priority'"),"0")
+    # A collision in the last step must roll back the new object, DDL and data.
+    save(lists=dict(filters=[dict(name="priority",field=current()["data"]["fields"][1]["uuid"],label="Existing")]))
+    before = current()
+    eq("conflicting filter aborts lookup",generate(["High","Low"])[0],400)
+    eq("no leftover lookup table",sql_one("select to_regclass('appdata.sdx_ticket_priority') is null"),"t")
+    eq("no partial revision",current()["version"],before["version"])
+    save(lists=dict(filters=[]))
+    c,r = generate(["High","Low"])
+    assert c == 200, r
+    related = studio+"objects/"+r["lookup"]
+    data = current()["data"]
+    rel = data["relationships"][0]
+    eq("lookup mapped by key",(rel["type"],rel["from"],rel["target"]),("MANY_TO_ONE",data["fields"][-1]["uuid"],r["lookup"]))
+    eq("lookup seeded",sql_one("select string_agg(title,',' order by id) from appdata.sdx_ticket_priority"),"High,Low")
+    check("filter follows relationship",data["filters"][0]["field"].startswith(rel["uuid"]+"/"))
+    eq("existing table cannot become a new lookup",generate(["Replace"],recordType="SDX Other")[0],400)
+
+
 def exercise_generated(adm, ben, sql, sql_one):
     section("Generate record actions and summary")
     studio = "/suite/api/studio/"
@@ -3900,6 +3940,7 @@ def main():
     oauth.exercise(Client(b, "admin", "first console pw 1"), Client(a, "admin", "first console pw 1"), eq, check, sql, Screen)
 
     sql_one("with d as (delete from pp_audit where username='admin' and action='ai skill' returning 1) select count(*) from d")
+    exercise_record_designer(Client(a, "dee", passwords["dee"]), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_generated(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_plan(Client(a, key=dk), Client(a, "ben", passwords["ben"]), b, sql, sql_one)
 
