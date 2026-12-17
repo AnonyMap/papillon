@@ -179,6 +179,10 @@ In a record type’s user filter definition, `rf!cost` identifies the current ty
 
 Papillon stores the record header background color in a `<?papillon-record-color #384659?>` processing instruction inside `recordTypeHaul`. The matching Appian XML setting is unverified. Clearing the color removes the instruction. Generated forms, record views and actions use the usual interface, record type and process model objects. See [Generate forms and a summary](DATA.md#generate-forms-and-a-summary). These exports have not been tested in Appian.
 
+Generated Create models on tables with user-supplied keys use a Papillon Write Records input, `PapillonInsertOnly`, to prevent an existing key from updating a row. Generated Update actions pass `papillonOriginal` in their context. Papillon checks the form’s opening values under a row lock on submit. Keep the context and variable together when editing the action. Direct process starts bypass this form check. Existing generated models retain their original behavior and permissions.
+
+Record-backed choice fields show up to 5,000 rows plus still-visible saved selections. The interface editor warns when that limit is reached. Decimal and Date choices use the same typed values for display and submission.
+
 ## Deliberate differences
 
 - **Database constraints.** Papillon can carry required fields, foreign keys and conditional field requirements in a `papillon-constraints` XML processing instruction on record types. It adds these after creating the tables. Reimport does not drop or replace existing constraints. Papillon exports retain the instruction, not executable SQL. It is not an Appian feature: arrange equivalent constraints in the target database before using an export outside Papillon.

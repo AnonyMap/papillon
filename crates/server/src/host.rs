@@ -1367,7 +1367,15 @@ impl ProcHost for PHost<'_> {
         let k = crate::plugins::step(kind).unwrap_or_else(|| kind.rsplit(".smart-services.").next().unwrap_or(kind));
         let pause = !arg(a, "PauseOnError").is_null() && !arg(a, "PauseOnError").truthy();
         let r = self.step(|| Ok(match k {
-            "internal3.write_records_to_source" | "internal3.write_records_to_source_23r3" => f(vec![("RecordsUpdated", self.write(arg(a, "Records"), Some(arg(a, "RecordType")))?), ("ErrorOccurred", Value::Bool(false))]),
+            "internal3.write_records_to_source" | "internal3.write_records_to_source_23r3" => {
+                let rows = arg(a, "Records");
+                let updated = if arg(a, "PapillonInsertOnly").truthy() {
+                    let Value::Typed(id, _) = rows else { return err("Create requires one typed record") };
+                    let table = self.record_table(&Value::obj("recordType", &**id))?;
+                    Value::list(self.insert_rows(&table, rows)?)
+                } else { self.write(rows, Some(arg(a, "RecordType")))? };
+                f(vec![("RecordsUpdated", updated), ("ErrorOccurred", Value::Bool(false))])
+            },
             "internal3.delete_records_from_source" | "internal3.delete_records_from_source_23r4" => f(vec![("CountOfRecordsDeleted", Value::Int(self.delete(arg(a, "Records"))?)), ("ErrorOccurred", Value::Bool(false))]),
             "write-to-data-store" => {
                 let t = self.entity(arg(a, "DataStoreEntity"))?;

@@ -289,6 +289,47 @@ def exercise_generated(adm, ben, sql, sql_one):
         many = widget in ("checkboxField","multipleDropdownField")
         c,r=x.send("Region",[value] if many else value)
         check(widget+" saves the typed key",c==200 and find(x.ui,labelled("Region"))["value"]==([8] if many else 8),r)
+    assert sql("create table appdata.flx_country(code text primary key, title text, rate numeric, day date)")
+    fields = adm("GET",studio+"tables/flx_country")[1]
+    c,country=adm("POST",studio+"objects",dict(app=app["uuid"],kind="recordType",name="FLX Country",table="flx_country",fields=fields,importTable=True))
+    assert c==200,country
+    country=country["uuid"]
+    c,r=generate(country,actions=["Create","Update"])
+    assert c==200,r
+    create=next(a for a in obj(country)["data"]["actions"] if a["key"]=="create")
+    def create_country():
+        return Screen(adm,kind="start",model=create["target"],recordType=country,action=create["uuid"])
+    x=create_country()
+    check("natural key required",x.send("Submit")[1].get("problems"),x.r)
+    for label,v in [("code","BE"),("title","Belgium"),("rate",1.25),("day","2026-12-17"),("Submit",None)]:
+        c,r=x.send(label,v)
+        assert c==200,r
+    eq("natural key written",sql_one("select code,title from appdata.flx_country"),"BE|Belgium")
+    x=create_country()
+    assert x.send("code","BE")[0]==200
+    check("duplicate key blocks Create", "already exists" in str(x.send("Submit")[1].get("problems")))
+    eq("duplicate Create never updates",sql_one("select title from appdata.flx_country"),"Belgium")
+    for field,key in [("rate",{"$dec":1.25}),("day",{"$date":"2026-12-17"})]:
+        expr = f"""a!localVariables(local!key, a!dropdownField(label:"Key",data:'recordType!FLX Country',
+          choiceLabel:'recordType!FLX Country.fields.title',choiceValue:'recordType!FLX Country.fields.{field}',
+          value:local!key,saveInto:local!key))"""
+        x=Screen(adm,kind="preview",expression=expr)
+        eq(field+" typed key offered",find(x.ui,labelled("Key"))["choiceValues"],[key])
+        c,r=x.send("Key",{"recordChoice":key})
+        check(field+" recordChoice round trip",c==200 and find(x.ui,labelled("Key"))["value"]==key,r)
+    assert sql("insert into appdata.flx_zone select i,'Zone '||i from generate_series(10,5010) i")
+    expr = """a!localVariables(local!zone:5010,a!dropdownField(label:"Zone",data:'recordType!FLX Zone',
+        choiceLabel:'recordType!FLX Zone.fields.title',choiceValue:'recordType!FLX Zone.fields.id',
+        value:local!zone,saveInto:local!zone))"""
+    x=Screen(adm,kind="preview",expression=expr)
+    field=find(x.ui,labelled("Zone"))
+    check("choice limit and saved label",field.get("#choiceLimit") and len(field["choiceValues"])==5001 and field["choiceLabels"][-1]=="Zone 5010")
+    eq("saved key remains selectable",x.send("Zone",{"recordChoice":5010})[0],200)
+    filtered=expr.replace("data:'recordType!FLX Zone'", """data:a!recordData(recordType:'recordType!FLX Zone',
+        filters:a!queryFilter(field:'recordType!FLX Zone.fields.id',operator:"<",value:5010))""")
+    x=Screen(adm,kind="preview",expression=filtered)
+    check("filtered saved key cannot be reselected",x.send("Zone",{"recordChoice":5010})[0]!=200)
+    assert sql("delete from appdata.flx_zone where id>=10")
     c,r=generate(area,summary=True)
     assert c==200,r
     eq("preserve populated summary",generate(area,summary=True)[0],409)
@@ -329,14 +370,30 @@ def exercise_generated(adm, ben, sql, sql_one):
     listed=Screen(ben,kind="recordList",type=car)
     eq("create appears on list",[a["title"] for a in listed.r["record"]["actions"]],["Create Car"])
     single=Screen(ben,kind="record",type=car,id=1)
-    eq("related actions on one record",sorted(a["title"] for a in single.r["record"]["actions"]),["Delete Car","Update Car"])
+    eq("Users can only update",[a["title"] for a in single.r["record"]["actions"]],["Update Car"])
+    check("Users cannot open Delete",start("delete").status!=200)
+    check("Users cannot start Delete model directly",Screen(ben,kind="start",model=actions["delete"]["target"]).status!=200)
+    stale=start("update")
+    send(stale,"Title","Stale")
+    cancel=start("update")
     x=start("update")
     check("update receives record","Coupe" in x.text(),x.r)
     send(x,"Title","Sedan")
     send(x,"Submit")
     eq("update preserves key",rows(),"1|Sedan|8")
+    c,r=stale.send("Submit")
+    check("stale update refused",c==409 and "changed" in str(r),r)
+    send(cancel,"Cancel")
+    eq("stale submit and cancel preserve newer row",rows(),"1|Sedan|8")
+    eq("join application administrators",adm("POST","/suite/api/admin/groups/"+kit["Administrators"]+"/members",{"id":"ben"})[0],200)
     check("cancel stays on record",not send(start("delete"),"Cancel").get("recordGone"))
     eq("cancel preserves row",rows(),"1|Sedan|8")
+    left,right=start("update"),start("update")
+    send(left,"Title","Wagon")
+    send(right,"Title","Truck")
+    replies=race(left,right,lambda form:form.send("Submit"))
+    eq("simultaneous updates have one winner",sorted(c for c,_ in replies),[200,409])
+    eq("winner persisted",rows(),"1|"+("Wagon" if replies[0][0]==200 else "Truck")+"|8")
     check("delete returns to list",send(start("delete"),"Delete").get("recordGone"))
     eq("confirmed delete removes row",rows(),"")
     return car

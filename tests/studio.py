@@ -102,7 +102,7 @@ def studio(g, url, tag, shot, done, network=True):
     keep(); expect(g.locator(".ed-head .saved")).to_have_text("Version 2"); expect(g.get_by_text("due_date").or_(g.locator("code", has_text=re.compile("^dueDate$")))).to_be_visible()
     part("Data Preview"); expect(g.get_by_text("There are no records yet")).to_be_visible(); expect(g.get_by_text("0 records in all")).to_be_visible(); shot(g, "designer-record"); done("a record type gains a field, and its table follows")
 
-    part("Record Actions"); button("Generate record actions").click(); press("Cancel")
+    part("Record Actions"); button("Generate record actions").click(); expect(dlg()).to_contain_text("Delete is limited"); press("Cancel")
     button("Generate record actions").click(); dlg().get_by_label("Delete").uncheck(); press("Generate")
     expect(button("Create Job")).to_be_visible(); expect(button("Update Job")).to_be_visible()
     expect(button("Delete Job")).to_have_count(0)
@@ -314,6 +314,19 @@ def studio(g, url, tag, shot, done, network=True):
     box.fill(good); expect(field("paragraphField")).to_be_visible(); button("Design mode").click(); save(); expect(field("paragraphField")).to_be_visible(); done("an interface is saved and opens again")
     button("Expression mode").click(); box = g.locator(".code-pane textarea"); good = box.input_value()
     if network:
+        # The database test checks the 5,000-row boundary. Exercise its preview flag here.
+        def capped(route):
+            response = route.fetch()
+            body = response.json()
+            if isinstance(body.get("ui"),dict) and body["ui"].get("label")=="Saved zone":
+                body["ui"]["#choiceLimit"]=True
+            route.fulfill(response=response,json=body)
+        g.route("**/suite/api/screen", capped)
+        box.fill('a!dropdownField(label:"Saved zone", choiceValues:{1,5010}, choiceLabels:{"First","Last"}, value:5010)')
+        expect(canvas).to_contain_text("5,000-row limit")
+        expect(canvas.locator("select option:checked")).to_have_text("Last")
+        g.unroute("**/suite/api/screen", capped)
+        done("interface editor warns about capped record choices and displays the saved selection")
         box.fill('a!localVariables(local!stars: 0, {a!starRating(label: "Rate", maximum: 5, ratingValue: local!stars, ratingSaveInto: local!stars), a!richTextDisplayField(value: "Rated " & local!stars)})')
         g.get_by_label("Preview", exact=True).check()
         frame = canvas.locator('iframe[title="Rate"]')

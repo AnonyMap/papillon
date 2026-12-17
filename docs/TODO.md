@@ -80,7 +80,7 @@ Order within a section is roughly by value.
 
 ## Interfaces
 
-- [ ] Search and page through record-backed choices beyond the first 5,000 rows. Verify the native record header color setting against an Appian export.
+- [ ] Add search and paging to select new record-backed choices beyond 5,000 rows. The editor warns at the limit and saved selections are fetched separately. Verify the native record header color setting against an Appian export.
 
 - [ ] Page through more than 5,000 related records in Data Preview. Extend the list designer to nested relationship paths and computed column lists.
 

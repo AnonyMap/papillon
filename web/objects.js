@@ -488,7 +488,7 @@ async function recordType(st, body) {
   };
   function generateActions() {
     const choices = ['Create', 'Update', 'Delete'].map(name => [name, h('input', { type: 'checkbox', checked: !d.actions.some(a => a.key === name.toLowerCase()) })]);
-    dialog('Generate record actions', [h('p', {}, 'Create a form and process model for each selected action. Existing objects are kept.'), h('div', { class: 'opts' }, choices.map(([name, box]) => h('label', {}, box, name)))],
+    dialog('Generate record actions', [h('p', {}, 'Create a form and process model for each selected action. Existing objects are kept. Create and Update are available to application Users and Administrators. Delete is limited to application Administrators and system administrators.'), h('div', { class: 'opts' }, choices.map(([name, box]) => h('label', {}, box, name)))],
       [['Cancel', () => {}], ['Generate', () => {
         const actions = choices.filter(([, box]) => box.checked).map(([name]) => name);
         if (!actions.length) throw new Error('Choose at least one action.');

@@ -254,6 +254,12 @@ impl Table {
             serde_json::json!({"actor": r.get::<_, String>(0), "operation": op, "label": label, "at": r.get::<_, String>(2), "changes": changes})
         }).collect()))
     }
+    pub(crate) fn lock_row(&self, c: &mut impl GenericClient, id: &Value) -> R<()> {
+        let key = self.key()?;
+        let sql = format!("select 1 from {} where {} = $1::text::{} for update", self.sql(), ident(&key.column), pg(&key.ty));
+        run(c, &sql, &[bind(id, &key.ty)?])?;
+        Ok(())
+    }
     pub fn sql(&self) -> String { format!("appdata.{}", ident(&self.name)) }
     /// True if a record this person can see holds the document.
     pub fn references_document(&self, c: &mut impl GenericClient, id: &str, reg: &Registry, guards: &Guards) -> anyhow::Result<bool> {
