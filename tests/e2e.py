@@ -134,6 +134,96 @@ def fake_ai():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return f"http://127.0.0.1:{srv.server_port}/v1"
 
+def exercise_generated(adm, ben, sql, sql_one):
+    section("Generate record actions and summary")
+    studio = "/suite/api/studio/"
+    path = studio+"objects/"
+    c, app = adm("POST",studio+"apps",{"name":"Fleet lab","prefix":"FLX","generate":True})
+    assert c==200,app
+    kit = {x["name"]:x["uuid"] for x in app["made"]}
+    def make(name, extra):
+        fields = [{"name":"id","type":"Integer","key":True},{"name":"title","type":"Text","label":"Title"}]+extra
+        c,r=adm("POST",studio+"objects",{"app":app["uuid"],"kind":"recordType","name":"FLX "+name,"table":"flx_"+name.lower(),"fields":fields})
+        assert c==200,r
+        return r["uuid"]
+    def obj(rt): return adm("GET",path+rt)[1]
+    def generate(rt, **request):
+        return adm("POST",path+rt+"/generate",{"version":obj(rt)["version"],**request})
+    area=make("Zone",[])
+    car=make("Car",[{"name":"zone","label":"Zone","type":"Integer"}])
+    def link(rt,kind,i,target,k):
+        o=obj(rt)
+        rel={"name":"related","type":kind,"from":o["data"]["fields"][i]["uuid"],"target":target,"to":obj(target)["data"]["fields"][k]["uuid"]}
+        c,r=adm("PUT",path+rt,{"version":o["version"],"lists":{"relationships":[rel],"headerColor":"#384659"}})
+        assert c==200,r
+    link(area,"ONE_TO_MANY",0,car,2)
+    link(car,"MANY_TO_ONE",2,area,0)
+    assert sql("insert into appdata.flx_zone (id,title) values (8,'North'),(9,'South')")
+    assert sql("alter table appdata.flx_car alter column title set not null")
+    for widget in ["dropdownField","radioButtonField","checkboxField","multipleDropdownField"]:
+        expression = f"""a!localVariables(local!zone, a!{widget}(label: "Region",
+          data: a!recordData(recordType: 'recordType!FLX Zone', filters: a!queryFilter(
+            field: 'recordType!FLX Zone.fields.id', operator: "=", value: 8)),
+          choiceLabel: 'recordType!FLX Zone.fields.title', choiceValue: 'recordType!FLX Zone.fields.id',
+          value: local!zone, saveInto: local!zone))"""
+        x = Screen(adm,kind="preview",expression=expression)
+        check(widget+" honors filters", "North" in x.text() and "South" not in x.text(),x.r)
+        value = {"recordChoice":8}
+        many = widget in ("checkboxField","multipleDropdownField")
+        c,r=x.send("Region",[value] if many else value)
+        check(widget+" saves the typed key",c==200 and find(x.ui,labelled("Region"))["value"]==([8] if many else 8),r)
+    c,r=generate(area,summary=True)
+    assert c==200,r
+    eq("preserve populated summary",generate(area,summary=True)[0],409)
+    c,r=generate(car,actions=["Create","Update","Delete"])
+    assert c==200,r
+    eq("duplicate actions refused",generate(car,actions=["Create"])[0],409)
+    eq("late action conflict rolls back summary",generate(car,summary=True,actions=["Update"])[0],409)
+    eq("no orphaned summary interface",sql_one("select count(*) from pp_object where name='FLX_Car_Summary'"),"0")
+    objects={x["name"]:x for x in adm("GET",studio+"objects?app="+app["uuid"])[1]}
+    eq("model folder",objects["FLX Create Car"]["parent"],kit["Process Models"])
+    eq("interface folder",objects["FLX_Car_Update"]["parent"],kit["Rules & Constants"])
+    actions={a["key"]:a for a in obj(car)["data"]["actions"]}
+    def start(key,who=ben):
+        a=actions[key]
+        return Screen(who,kind="start",model=a["target"],recordType=car,action=a["uuid"],id=None if key=="create" else 1)
+    check("outside user cannot launch",start("create").status!=200)
+    eq("join application users",adm("POST","/suite/api/admin/groups/"+kit["Users"]+"/members",{"id":"ben"})[0],200)
+    def rows():return sql_one("select id,title,zone from appdata.flx_car")
+    def send(x,label,v=None):
+        c,r=x.send(label,v)
+        assert c==200 and not r.get("problems"),r
+        return r
+    x=start("create")
+    assert x.status==200,x.r
+    check("relationship choices", "North" in x.text() and "South" in x.text(),x.r)
+    check("required field prevents submission",x.send("Submit")[1].get("problems"))
+    send(x,"Cancel")
+    eq("cancel skips write",rows(),"")
+    x=start("create")
+    assert sql("delete from appdata.flx_zone where id=9")
+    check("stale choice refused",x.send("Zone",{"recordChoice":9})[0]!=200)
+    send(x,"Title","Coupe")
+    send(x,"Zone",{"recordChoice":8})
+    send(x,"Submit")
+    eq("create writes selected identifier",rows(),"1|Coupe|8")
+    detail=Screen(ben,kind="record",type=area,id=8)
+    check("summary includes related car and header","Coupe" in detail.text() and detail.r["record"]["headerColor"]=="#384659",detail.r)
+    listed=Screen(ben,kind="recordList",type=car)
+    eq("create appears on list",[a["title"] for a in listed.r["record"]["actions"]],["Create Car"])
+    single=Screen(ben,kind="record",type=car,id=1)
+    eq("related actions on one record",sorted(a["title"] for a in single.r["record"]["actions"]),["Delete Car","Update Car"])
+    x=start("update")
+    check("update receives record","Coupe" in x.text(),x.r)
+    send(x,"Title","Sedan")
+    send(x,"Submit")
+    eq("update preserves key",rows(),"1|Sedan|8")
+    check("cancel stays on record",not send(start("delete"),"Cancel").get("recordGone"))
+    eq("cancel preserves row",rows(),"1|Sedan|8")
+    check("delete returns to list",send(start("delete"),"Delete").get("recordGone"))
+    eq("confirmed delete removes row",rows(),"")
+    return car
+
 def exercise_plan(adm, ben, ai, sql, sql_one):
     section("Application plan")
     studio = "/suite/api/studio/"
@@ -199,7 +289,7 @@ def exercise_plan(adm, ben, ai, sql, sql_one):
     data = adm("GET", studio+"objects/"+rt)[1]["data"]
     eq("many-to-one relationship resolved", data["relationships"][0]["target"], objs["RDX Area"])
     actions = data["actions"]
-    action = next(x for x in actions if not x["list"])
+    action = next(x for x in actions if x["key"]=="update")
     standalone = Screen(ben, kind="start", model=action["target"])
     check("edit requires a record", not find(standalone.ui, labelled("Submit")), standalone.r)
     edit = Screen(adm, kind="start", model=action["target"], recordType=rt, id=1, action=action["uuid"])
@@ -3810,6 +3900,7 @@ def main():
     oauth.exercise(Client(b, "admin", "first console pw 1"), Client(a, "admin", "first console pw 1"), eq, check, sql, Screen)
 
     sql_one("with d as (delete from pp_audit where username='admin' and action='ai skill' returning 1) select count(*) from d")
+    exercise_generated(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_plan(Client(a, key=dk), Client(a, "ben", passwords["ben"]), b, sql, sql_one)
 
     section("S3 documents")

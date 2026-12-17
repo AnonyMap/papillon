@@ -238,6 +238,21 @@ export async function designer(st, body) {
       const v = a[k], lit = S.literal(v), fx = n + k, plain = v == null || (kind === 'bool' ? typeof lit === 'boolean' : kind === 'num' ? typeof lit === 'number' : typeof lit === 'string'), id = 'p-' + k, name = human(k);
       if (kind?.item) { const l = items(k, kind); if (l) return l; kind = 'expr'; }
       if ((k === 'stackWhen' || (n === 'gridField' && k === 'userFilters')) && !raw.has(fx)) { const p = k === 'stackWhen' ? stacking(v) : userFilters(v); if (p) return row(id, name, p, !ro && h('button', { type: 'button', class: 'fx', title: 'Use an expression', 'aria-pressed': 'false', onclick: () => { raw.add(fx); drawProps(); } }, 'fx'), null, k); }
+      if (k === 'data' && def.choiceValue && !raw.has(fx) && !ro) {
+        const choose = async () => {
+          const r = await pick('Choose a record type', x => x.kind === 'recordType'); if (!r) return;
+          const fs = (await api('GET', 'studio/objects/' + enc(r.uuid))).data.fields;
+          const options = fs.map(f => [f.name, f.label || f.name]);
+          const label = select(options, fs.find(f => typeName(f.type) === 'Text')?.name), value = select(options, fs.find(f => f.key)?.name);
+          const ref = f => quoted('recordType!' + r.name + '.fields.' + f.value);
+          dialog('Choices from ' + r.name, [field('Choice label', label), field('Choice value', value)], [['Cancel', () => {}], ['Apply', () => {
+            edit(S.setArgs(src, sel, { data: quoted('recordType!' + r.name), choiceLabel: ref(label), choiceValue: ref(value), choiceLabels: null, choiceValues: null }), sel[0]);
+          }, 'primary']]);
+        };
+        const manual = v && btn('Enter choices manually', () => edit(S.setArgs(src, sel, { data: null, choiceLabel: null, choiceValue: null, choiceLabels: '{}', choiceValues: '{}' }), sel[0]), 'small');
+        return row(id, 'Data', btn(v || 'Choose a record type', choose, 'small', { id, 'aria-label': v || 'Choose a record type' }), btn('fx', () => { raw.add(fx); drawProps(); }, 'fx'), manual, k);
+      }
+      if (a.data && def.choiceValue && ['choiceLabels', 'choiceValues'].includes(k)) return null;
       if (k === 'choiceLabels') { const c = choices(a); if (c) return c; } if (k === 'choiceValues' && choices(a)) return null;
       if (k === 'showWhen') { const always = v == null && !raw.has(fx); return row(id, name, select([['1', 'Always show'], ['', 'Only show when…']], always ? '1' : '', { id, disabled: ro, onchange: e => { if (e.target.value) { raw.delete(fx); v == null ? drawProps() : set(k, null); } else { raw.add(fx); drawProps(); props.querySelector('[data-k=showWhen] textarea')?.focus(); } } }), null, !always && expr(k, v, name, 'ri!total > 100')); }
       const isRaw = kind === 'expr' || raw.has(fx) || !plain;

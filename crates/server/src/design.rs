@@ -142,7 +142,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
 }
 
 pub fn members(h: &PHost, app: &str) -> Result<Vec<String>> { Ok(h.c.borrow_mut().query("select uuid from pp_member where app=$1 and uuid<>$1", &[&app])?.iter().map(|r| r.get(0)).collect()) }
-fn settings(h: &PHost, app: &str) -> Result<J> { Ok(h.c.borrow_mut().query_opt("select data from pp_app_setting where app=$1", &[&app])?.map_or(json!({}), |r| r.get(0))) }
+pub(crate) fn settings(h: &PHost, app: &str) -> Result<J> { Ok(h.c.borrow_mut().query_opt("select data from pp_app_setting where app=$1", &[&app])?.map_or(json!({}), |r| r.get(0))) }
 
 // ---- Applications ----
 

@@ -86,23 +86,27 @@ function choices(v) {
   const L = list(v.choiceLabels), V = v['#t'].endsWith('ByIndex') ? L.map((_, i) => i + 1) : list(v.choiceValues), cur = list(v.value);
   return L.map((l, i) => ({ l: text(l), i: i + 1, on: cur.some(c => same(c, V[i])) }));
 }
+// A concurrent insert or delete can move a record to another index.
+function choice(v, index) {
+  return v.choiceValue && index ? { recordChoice: list(v.choiceValues)[index - 1] } : index;
+}
 function dropdown(v, cx) {
   const c = choices(v);
   if (v.readOnly) return readonly(v, cx, c.filter(x => x.on).map(x => x.l).join(', '));
   if (v['#t'].startsWith('multiple')) return boxes(v, cx);
-  const e = h('select', { disabled: v.disabled, onchange: () => change(v, cx, e.value ? +e.value : null) }, h('option', { value: '' }, text(v.placeholder || v.placeholderLabel) || 'Choose…'), c.map(x => h('option', { value: x.i, selected: x.on }, x.l)));
+  const e = h('select', { disabled: v.disabled, onchange: () => change(v, cx, choice(v, e.value ? +e.value : null)) }, h('option', { value: '' }, text(v.placeholder || v.placeholderLabel) || 'Choose…'), c.map(x => h('option', { value: x.i, selected: x.on }, x.l)));
   return wrap(v, cx, e);
 }
 function boxes(v, cx) {
   const c = choices(v);
   if (v.readOnly) return readonly(v, cx, c.filter(x => x.on).map(x => x.l).join(', '));
-  const box = h('div', { class: 'opts' + (v.choiceLayout === 'COMPACT' ? ' row' : '') }, c.map(x => h('label', {}, h('input', { type: 'checkbox', checked: x.on, disabled: v.disabled, value: x.i, onchange: () => change(v, cx, [...box.querySelectorAll('input:checked')].map(i => +i.value)) }), x.l)));
+  const box = h('div', { class: 'opts' + (v.choiceLayout === 'COMPACT' ? ' row' : '') }, c.map(x => h('label', {}, h('input', { type: 'checkbox', checked: x.on, disabled: v.disabled, value: x.i, onchange: () => change(v, cx, [...box.querySelectorAll('input:checked')].map(i => choice(v, +i.value))) }), x.l)));
   return wrap(v, cx, box, { group: 'group' });
 }
 function radio(v, cx) {
   const c = choices(v), name = uid();
   if (v.readOnly) return readonly(v, cx, c.filter(x => x.on).map(x => x.l).join(', '));
-  return wrap(v, cx, h('div', { class: 'opts' + (v.choiceLayout === 'COMPACT' ? ' row' : '') }, c.map(x => h('label', {}, h('input', { type: 'radio', name, checked: x.on, disabled: v.disabled, onchange: () => change(v, cx, x.i) }), x.l))), { group: 'radiogroup' });
+  return wrap(v, cx, h('div', { class: 'opts' + (v.choiceLayout === 'COMPACT' ? ' row' : '') }, c.map(x => h('label', {}, h('input', { type: 'radio', name, checked: x.on, disabled: v.disabled, onchange: () => change(v, cx, choice(v, x.i)) }), x.l))), { group: 'radiogroup' });
 }
 function toggle(v, cx) {
   if (v.readOnly) return readonly(v, cx, text(!!v.value));
@@ -739,7 +743,7 @@ export function runScreen(el, opened, o) {
           d.el.addEventListener('close', () => child.stop());
           return;
         }
-        if (r.done) { finished = true; clearTimeout(refreshTimer); o.done?.(r.nextTask); return; }
+        if (r.done) { finished = true; clearTimeout(refreshTimer); o.done?.(r.nextTask, r); return; }
         cx.errors = {};
         if (r.problems) { for (const p of r.problems) cx.errors[p.id] ??= p.message; }
         if (r.record) o.record?.(r.record);

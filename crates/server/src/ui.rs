@@ -545,6 +545,17 @@ fn incoming(h: &PHost, c: &Value, v: &J) -> Result<Value> {
     if k.contains("dropdownField") || k.contains("DropdownField") || k.starts_with("radioButtonField") || k.starts_with("checkboxField") || k == "cardChoiceField" {
         let n = c.field("choiceValues").or(c.field("data")).map(|v| v.items()).unwrap_or_default();
         let many = k.starts_with("checkbox") || k.starts_with("multiple");
+        if c.field("choiceValue").is_some() && !v.is_null() {
+            let offered = |x: &J| -> Result<Value> {
+                let key = Value::from_json(x.get("recordChoice").context("Choose a record")?);
+                n.iter().find(|item| **item == key).cloned().context("That record is no longer available")
+            };
+            if many {
+                let values = v.as_array().context("Choose records")?.iter().map(offered).collect::<Result<Vec<_>>>()?;
+                return Ok(if values.is_empty() { Value::Null } else { Value::list(values) })
+            }
+            return offered(v)
+        }
         let ix: Vec<i64> = match v { J::Array(a) => a.iter().filter_map(|x| x.as_i64()).collect(), J::Null => vec![], x => x.as_i64().into_iter().collect() };
         if k.ends_with("ByIndex") { let l = ix.into_iter().map(Value::Int).collect::<Vec<_>>(); return Ok(if many { Value::list(l) } else { l.into_iter().next().unwrap_or(Value::Null) }) }
         let mut l = vec![];
@@ -651,7 +662,7 @@ fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> Result<J> {
         let guards = h.guards()?;
         records::Table::record(&h.reg, &rt)?.history(&mut **h.c.borrow_mut(), &id.value, &h.reg, &guards, &Fields::new())?
     } else { J::Null };
-    Ok(json!({ "type": rt.uuid, "actions": actions, "views": views, "history": history }))
+    Ok(json!({ "type": rt.uuid, "headerColor": rt.data["headerColor"], "actions": actions, "views": views, "history": history }))
 }
 
 /// Handles one click or change: runs its saves, then evaluates the screen again.
@@ -775,6 +786,12 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         if scr.task.is_some() || scr.start.is_some() {
             h.c.borrow_mut().execute("delete from pp_ui where id=$1", &[&id])?;
             let mut response = json!({ "done": true });
+            // Refresh a surviving record after an action, or return to the list after deletion.
+            if let (Some(_), Some(rt), Some(_)) = (&scr.start, src["recordType"].as_str(), src["action"].as_str()) {
+                if !src["id"].is_null() && row(h, rt, &src["id"], vec![])?.is_none() {
+                    response["recordGone"] = json!(true);
+                }
+            }
             if let Some(task) = next { response["nextTask"] = json!(task) }
             return Ok(response)
         }

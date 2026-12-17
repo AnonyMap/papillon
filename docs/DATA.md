@@ -2,6 +2,30 @@
 
 Record types in Papillon read and write PostgreSQL tables in the `appdata` schema directly. There is no copy of the data to keep in step, so what you see in a record list is what's in the table at that moment. This page covers the patterns that come up as an application grows: many-to-many relationships, views, indexes and large tables.
 
+## Generate forms and a summary
+
+Open a saved record type from its application. Set up the relationships first.
+
+1. In **Record Actions**, choose **Generate record actions**, select Create, Update or Delete and choose **Generate**. Each selection publishes a process model with its own start form. Create appears above the record list. Open one row to update it or confirm deletion. Cancel ends the process without writing.
+2. In **Views**, choose **Generate summary view**. The Summary shows the record fields and a grid for each one-to-many relationship. Enter a hex value such as `#384659` in **Record header background color** and save. Clear it to use the default.
+3. Review the new objects in the application's Rules & Constants and Process Models folders. Check **Who sees it** and process security before sharing. The application’s configured Administrators and Users groups get access by default. System administrators can also use the actions. Without configured groups, object permissions determine access.
+4. Edit the generated interfaces and models as needed. They are snapshots. Generation refuses existing names, actions and populated summaries and rolls back the whole request on a conflict.
+
+Write forms mark required columns and show many-to-one references as dropdowns. The first non-key text field supplies the label when available. The matching target field supplies the value. To change them, select the dropdown in the interface designer and open **Data**. Choose a record type, the label and the value. Radio buttons, checkboxes and multiple dropdowns also support record data.
+
+```
+a!dropdownField(
+  label: "Department",
+  data: 'recordType!HR Department',
+  choiceLabel: 'recordType!HR Department.fields.name',
+  choiceValue: 'recordType!HR Department.fields.id',
+  value: ri!departmentId,
+  saveInto: ri!departmentId
+)
+```
+
+Use `a!recordData(recordType: …, filters: …)` in **Data** to narrow the choices. The query runs with the reader's access and returns up to 5,000 rows. Choose a unique, non-null value field.
+
 ## Relationships
 
 In a record type's **Data Model**, **New relationship** joins it to another record type:

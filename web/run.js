@@ -149,7 +149,7 @@ async function lone(src, active, done) {
     const user = h('input', { autofocus: true });
     dialog('Reassign task', h('label', {}, 'Username', user), [['Cancel', () => {}], ['Reassign', () => change('reassign', user.value), 'primary']]);
   };
-  const actions = o.task && h('div', { class: 'head' }, h('h1', {}, o.title),
+  const actions = src.kind === 'recordList' ? actionBar(o.record?.actions, { recordType: src.type }, () => go(location.pathname, true)) : o.task && h('div', { class: 'head' }, h('h1', {}, o.title),
     o.task.shared && btn('Accept task', () => change('accept')),
     o.task.reassign && btn('Reassign', reassign),
     o.task.return && btn('Return to group', () => change('return')));
@@ -159,7 +159,7 @@ async function lone(src, active, done) {
 function actionBar(list, src, after) {
   return list?.length ? h('div', { class: 'btn-row' }, list.map(a => btn(a.title, async () => {
     const box = h('div', { class: 'screen' }), o = await api('POST', 'screen', { kind: 'start', model: a.target, action: a.uuid, ...src });
-    const d = dialog(a.title, box, [], 'big'), s = runScreen(box, o, { go: nav('/suite/records'), done: () => { d.close(); toast(`${a.title}: done`); after(); } });
+    const d = dialog(a.title, box, [], 'big'), s = runScreen(box, o, { go: nav('/suite/records'), done: (_, result) => { d.close(); toast(`${a.title}: done`); after(result); } });
     d.el.addEventListener('close', () => s.stop());
   }, 'primary'))) : null;
 }
@@ -175,7 +175,9 @@ async function record([type, id, view], base) {
   const panel = h('div', {}), discussion = h('details', { ontoggle: () => {
     if (discussion.open && !panel.children.length) news({ type, id }, panel).catch(e => fill(panel, e.message));
   } }, h('summary', {}, 'News'), panel);
-  const body = [h('div', { class: 'head' }, h('h1', {}, o.title), actionBar(o.record.actions, { recordType: type, id: key }, () => go(location.pathname, true))),
+  const { hex, dark } = brand(), color = hex(o.record.headerColor);
+  const style = color ? { backgroundColor: color, padding: '1rem', color: dark(color) ? '#fff' : '#111' } : {};
+  const body = [h('div', { class: 'head', style }, h('h1', { style: { color: 'inherit' } }, o.title), actionBar(o.record.actions, { recordType: type, id: key }, result => go(result.recordGone ? (base || b + '/' + enc(type)) : location.pathname, true))),
     vs.length > 1 && h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, vs.map((v, i) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view ? v.url === view : !i), onclick: () => go(`${here}/${enc(v.url)}`) }, v.name)))), box, history, type !== 'papillon-user' && discussion];
   if (!base) shell('home', body, o.title);
   live = runScreen(box, o, { go: nav(b), record: update, done: () => {} });

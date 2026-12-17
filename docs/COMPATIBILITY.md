@@ -173,6 +173,10 @@ The list shows the latest 100 events, newest first, including custom labels and 
 
 In a record type’s user filter definition, `rf!cost` identifies the current type’s cost field for `a!queryFilter`. When evaluating a record, it reads the current row’s cost. Nested rules inherit this read-only field context. Names ignore case. Unknown fields are errors.
 
+## Record headers and generated objects
+
+Papillon stores the record header background color in a `<?papillon-record-color #384659?>` processing instruction inside `recordTypeHaul`. The matching Appian XML setting is unverified. Clearing the color removes the instruction. Generated forms, record views and actions use the usual interface, record type and process model objects. See [Generate forms and a summary](DATA.md#generate-forms-and-a-summary). These exports have not been tested in Appian.
+
 ## Deliberate differences
 
 - **Database constraints.** Papillon can carry required fields, foreign keys and conditional field requirements in a `papillon-constraints` XML processing instruction on record types. It adds these after creating the tables. Reimport does not drop or replace existing constraints. Papillon exports retain the instruction, not executable SQL. It is not an Appian feature: arrange equivalent constraints in the target database before using an export outside Papillon.

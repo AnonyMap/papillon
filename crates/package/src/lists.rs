@@ -375,6 +375,17 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
         }
         x = edits.done();
     }
+    if let Some(color) = c["headerColor"].as_str() {
+        let d = doc(&x)?;
+        let root = d.root_element();
+        let mut edits = Edits::new(&x);
+        for n in root.children().filter(|n| n.pi().is_some_and(|p| p.target == "papillon-record-color")) { edits.replace(n, String::new()); }
+        if !color.is_empty() {
+            if color.len() != 7 || !color.starts_with('#') || !color[1..].bytes().all(|c| c.is_ascii_hexdigit()) { bail!("Use #RRGGBB for the header color") }
+            if let Some(n) = root.child("recordType") { edits.insert(n.range().start, format!("<?papillon-record-color {color}?>")); }
+        }
+        x = edits.done();
+    }
     if let Some(on) = c["events"].as_bool() {
         let d = doc(&x)?;
         let root = d.root_element();

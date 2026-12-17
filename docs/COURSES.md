@@ -33,13 +33,13 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Record events | Record type → Record Events → Track record events | Supported |
 | Record list columns | Record type → List → "Build a grid from the fields", then edit the grid | Different route: columns are an expression for now |
 | User filters | Record type → User Filters → New user filter | Supported |
-| Summary view | Interface → From a record type → "A read-only view", then Record type → Views | Being added as one click |
-| Generated Create, Update and Delete actions | — | Being added. Until then: make the form from the record type, a process model with a start form and Write Records, then Record Actions → New action |
+| Summary view | Record type → Views → Generate summary view. Set Record header background color on the same page | Supported |
+| Generated Create, Update and Delete actions | Record type → Record Actions → Generate record actions → choose actions → Generate | Supported |
 | Record list and related actions, and their security | Record type → Record Actions; "Who sees it" | Supported, with an expression for who sees it |
 | Sites and pages: record lists, actions, interfaces, reports | New → Site, Add Page | Supported |
 | Querying record data with filters, paging and aggregation | `a!queryRecordType` in a rule, with the query editor | Supported |
 | Interfaces: rule inputs, local variables, layouts, buttons, validation, show when | New → Interface, design or expression mode | Supported |
-| Dropdowns filled from a record type | `a!queryRecordType` in a local variable, then choiceLabels and choiceValues | Different route; the record-type data source is being added |
+| Dropdowns filled from a record type | Select the dropdown → Data → Choose a record type → Choice label and Choice value → Apply | Supported |
 | Interface test scenarios | Test → Save Test Scenario | Supported |
 | Start forms that make process variables | Process properties → Start form → Choose an interface | Supported |
 | Gateways, Write Records, Send E-mail, script tasks, end events | Process modeler palette | Supported |
