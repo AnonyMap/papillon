@@ -1,4 +1,5 @@
 //! The design workspace around the objects: applications, packages, tags and monitoring.
+mod insights;
 use crate::auth::{Level, User};
 use crate::deploy;
 use crate::host::PHost;
@@ -73,6 +74,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             need(h, a, Level::Viewer)?;
             js(members(h, a)?.iter().filter_map(|i| h.reg.get(i)).filter(|o| level_of(h, o) >= Level::Viewer && o.data["roles"].as_object().is_some_and(|r| !r.is_empty())).map(|o| { let mut j = card(&o); j["roles"] = o.data["roles"].clone(); if let Some(r) = j["roles"].as_object_mut() { r.remove("public"); } j }).collect())
         }),
+        ("POST", ["insights"]) => insights::route(app, u, r.json()?),
         ("GET", ["monitor"]) => { let a = r.q("app"); tx(app, u, |h| { if let Some(a) = &a { need(h, a, Level::Viewer)?; } js(monitor(h, a.as_deref())?) }) }
         ("GET", ["health"]) => { let (a, one) = (r.q("app"), r.q("object")); tx(app, u, |h| { for x in [a.as_ref(), one.as_ref()].into_iter().flatten() { need(h, x, Level::Viewer)?; } js(json!(health(h, a.as_deref(), one.as_deref())?)) }) }
 
@@ -305,7 +307,7 @@ fn monitor(h: &PHost, app: Option<&str>) -> Result<J> {
     let ids: Vec<&str> = pms.iter().map(|o| o.uuid.as_str()).collect();
     let name: HashMap<&str, &str> = pms.iter().map(|o| (o.uuid.as_str(), o.name.as_str())).collect();
     let managed: Vec<_> = ids.iter().copied().filter(|id| crate::proc::can_repair(h,id)).collect();
-    let archives: Vec<J> = h.c.borrow_mut().query("select id,model,summary->>'name',ended_at,model_version
+    let archives: Vec<J> = h.c.borrow_mut().query("select id,model,coalesce(summary->>'name','Process '||id),ended_at,model_version
         from pp_process_archive where model=any($1) and (model=any($2) or lower(initiator)=lower($3))
         order by ended_at desc,id desc limit 300", &[&ids,&managed,&h.user.username])?.iter().map(|r| {
         let model: &str = r.get(1);

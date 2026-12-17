@@ -40,9 +40,22 @@ fn eng<'a>(m: &'a Model, h: &'a H) -> Engine<'a> { Engine { model: m, host: h, p
     let m = Model { pvs: vec![pv("ok", "Boolean")], nodes: vec![n(0, "core.0", &[1]), n(1, "core.2", &[2, 3]), t, n(3, "internal.16", &[4]), n(4, "core.2", &[5]), n(5, "core.1", &[])], ..Default::default() };
     let h = H::default(); let (mut s, mut p, f) = go(&m, &h, &[]);
     assert_eq!(f, Flow::Active); assert_eq!(h.tasks.borrow()[0].2, "ana");
-    let e = eng(&m, &h); let tk = s.tokens.iter().find(|t| t.state == "task").unwrap().clone();
+    let e = eng(&m, &h);
+    // Simulate a saved task and a parallel join waiting five seconds, then a node restart.
+    let tk = s.tokens.iter_mut().find(|t| t.state == "task").unwrap();
+    tk.entered = tk.entered.map(|t| t-5000);
+    tk.waiting = tk.waiting.map(|t| t-5000);
+    s.join_times.get_mut(&4).unwrap()[0] -= 5000;
+    let mut s: State = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+    let tk = s.tokens.iter().find(|t| t.state == "task").unwrap().clone();
     e.finish(&mut s, &mut p, &tk, [("ok".to_string(), Value::Bool(true))].into_iter().collect()).unwrap();
     assert_eq!(e.run(&mut s, &mut p), Flow::Completed); assert!(p["ok"].truthy());
+    for node in [2,4] {
+        let (_,elapsed,wait) = s.visits.iter().find(|v| v.0==node).unwrap();
+        assert!(elapsed>=wait && *wait>=5000);
+    }
+    assert_eq!(s.paths[&1].len(),2);
+    assert_eq!(s.paths[&4][&5],1);
 }
 #[test] fn repeated_step_count_is_not_truncated() {
     for count in [1000, 1001] {
@@ -101,7 +114,11 @@ fn at_step_limit(last: Node) -> Flow {
     let mut t = n(3, "core.7", &[]); t.timers = vec![Timer { amounts: vec![("minutes".into(), "=5".into())], ..Default::default() }];
     assert_eq!(at_step_limit(t), Flow::Active);
 }
-#[test] fn endless_loops_are_stopped() { let m = Model { nodes: vec![n(0, "core.0", &[1]), n(1, "internal.16", &[1])], ..Default::default() }; assert_eq!(go(&m, &H::default(), &[]).2, Flow::Failed); }
+#[test] fn endless_loops_are_stopped() { let m = Model { nodes: vec![n(0, "core.0", &[1]), n(1, "internal.16", &[1])], ..Default::default() }; let (s,_,flow) = go(&m, &H::default(), &[]);
+    assert_eq!(flow, Flow::Failed);
+    assert_eq!(s.visits.len(),500);
+    assert_eq!(s.done[&1],9999);
+}
 #[test] fn terminate_ends_other_branches() {
     let mut e = n(2, "core.1", &[]); e.terminate = true; let mut t = n(1, "internal.17", &[2]); t.assignees = vec![Assignee { kind: "user".into(), value: "b".into() }];
     let m = Model { nodes: vec![n(0, "core.0", &[1, 2]), t, e], ..Default::default() }; let (s, _, f) = go(&m, &H::default(), &[]); assert_eq!(f, Flow::Completed); assert!(s.tokens.is_empty());

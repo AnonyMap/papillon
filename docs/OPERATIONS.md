@@ -220,6 +220,36 @@ previous version open must reload before interacting again.
 - Set `https.ca-file` or `PAPILLON_HTTPS_CA_FILE` to a PEM bundle to add authorities alongside public roots for outbound HTTPS. This includes integrations, OAuth, OIDC, S3, tracing, hCaptcha and the deployment and health clients. Paths are absolute or relative to PAPILLON_HOME. Restart after changes. PostgreSQL, LDAP, IMAP and SMTP trust are separate.
 - For private identity providers set `sso.ldap.ca-file` and/or `sso.oidc.ca-file`. Each adds PEM authorities for all providers of that kind alongside public web roots. Use LDAPS or StartTLS. Paths are absolute or relative to PAPILLON_HOME. Install files on each node and restart after changes.
 
+## Process insights
+
+In **Forge → Monitor → Orrery** (industry names **Designer → Monitor → Process HQ**), select an application or choose several process models. An empty model selection includes every visible model in the selected scope. Set both dates and choose **Analyze**. The direct address is `/suite/design/insights`. From an application's Monitor, the application is preselected.
+
+For example, to investigate a growing approval queue, compare starts with completions, then look for a high P90 wait in **Bottlenecks**. Check **Waiting now** for work still blocked and **Task assignments** for overdue work. Select a bar or figure to list the contributing processes, including IDs, model versions, status and UTC times. Each process appears once even if it contributed several observations. **Download CSV** saves the displayed aggregates with durations in seconds. The CSV excludes drill-down rows.
+
+| Figure | What it measures |
+|---|---|
+| Daily volume | Both UTC dates are inclusive. Starts count all statuses. Completions count successful endings on the day they finished, including earlier starts. |
+| Median and P90 cycle | End minus start for those completions with both times in order. Percentiles interpolate between adjacent sorted samples. A zero can reflect a single database transaction. |
+| Bottlenecks | For processes **started** in the range, steps ranked by mean elapsed time, slowest first. Visits include completed and currently blocked executions. Timed shows the sample size. Duration includes waiting. A missing time appears as a dash. |
+| Waiting | Time from blocking on a task, message, timer, condition, synchronous child or error through completion. A join includes time from the first arrival in its round. Waiting now shows outstanding tokens separately, using the oldest timed wait at that step in each process. Partial joins without a live token appear only after the join completes. |
+| Gateway paths | Each destination selected by a gateway counts once per traversal. Parallel paths can total more than the number of processes. |
+| Rework | A process counts once per step visited at least twice. Three visits add two extra visits. Planned loops count too. A multi-instance batch counts as one visit, timed at its last finishing instance. |
+| Task assignments | The last stored user or group assignments for the selected starts, including closed tasks. Each shared task counts under each assignee. Overdue means still assigned or accepted with a deadline before the report ran. |
+
+The date range selects processes. Their steps and assignments reflect progress through report time, including later activity. Counts combine versions by model and step ID. Labels use the current design. Review versions in the process list if steps were renamed or IDs reused.
+
+### History and limits
+
+The server checks Viewer on each model and on the application when selected. It omits process variables, instance and task titles, inputs, initiators and log messages. The process list grants no additional rights to open or repair a process. Treat assignment names and counts as internal data.
+
+New runs keep up to 500 recent timed completions per process, plus step and gateway counters. Archiving retains these measurements and removes task rows. For older runs, Orrery uses available completion counts, completed task creation-to-close times as elapsed and wait estimates, and completed entries in archived history. Older logs can be incomplete. The report does not guess old routes from event order. Deleted histories disappear.
+
+Each query covers up to 92 days and 100 models. The report refuses more than 5,000 matching processes, 250,000 step and path observations, 50,000 task assignment rows or 3,000 combined result groups. Narrow the dates or selection when a limit is reached. Migration adds start indexes on live and archived processes. Allow time to index existing histories during the upgrade.
+
+### Optional AI assessment
+
+With AI enabled, **What’s slowing this down?** refreshes the report and asks the configured service for an assessment. The service receives fixed instructions, totals, cycle statistics and numeric measurements for up to ten ranked steps. It receives no dates, labels, identifiers or user-entered prompt. Match step ranks to the refreshed table and verify the suggestion against the processes. The usual AI quota and audit apply under `Process insights`. No call is made on page load. The option is absent when AI is off and in the browser sample.
+
 ## Schedule a process
 
 Open the start node in the process modeler and choose **Timer → Start on a schedule**. Choose the first local date and time, time zone and repeat pattern, then **Done → Save & Publish**. A draft has no effect. A timer and a message start need separate start nodes. Manual starts use only ordinary start nodes.

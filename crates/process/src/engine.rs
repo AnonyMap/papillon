@@ -4,7 +4,7 @@ use papillon_expr::value::Fields;
 use papillon_expr::eval::{Binding, Target};
 use papillon_expr::{Ctx, Env, ExprError, Host, Value};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 type R<T> = std::result::Result<T, ExprError>;
 
@@ -14,6 +14,10 @@ pub struct Token {
     pub id: i64,
     pub node: i64,
     pub from: i64,
+    /// Wall clock milliseconds. Absent on tokens created before timing was enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub entered: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub waiting: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub join_started: Option<i64>,
     /// A retry or rule poll must not count as another arrival.
     #[serde(default)] pub joined: bool,
     /// ready, queued, task, timer, rule, message, sub, or error
@@ -33,6 +37,11 @@ pub struct Token {
 pub struct State {
     /// Per predecessor arrival counts for first-of-each-round joins.
     #[serde(default)] pub first: BTreeMap<i64, BTreeMap<i64, u64>>,
+    /// First arrival per pending round. Scheduling depends only on arrived, never on the clock.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")] pub join_times: BTreeMap<i64, VecDeque<i64>>,
+    /// Recent successful visits (node, elapsed ms, blocked ms), and gateway edge totals.
+    #[serde(default)] pub visits: VecDeque<(i64, i64, i64)>,
+    #[serde(default)] pub paths: BTreeMap<i64, BTreeMap<i64, i64>>,
     pub next: i64, pub tokens: Vec<Token>, #[serde(default)] pub arrived: BTreeMap<i64, Vec<i64>>, #[serde(default)] pub done: BTreeMap<i64, i64>, #[serde(default)] pub log: Vec<(i64, String, String)> }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flow { Active, Completed, Failed }
@@ -79,7 +88,27 @@ impl<'a> Engine<'a> {
         self.push(&mut s, node, -1);
         s
     }
-    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, joined: false, alerted: false, deadline: None, state: "ready".into(), instance: None, batch: None, exception_to: None, correlation: String::new(), message: String::new(), item: serde_json::Value::Null }) }
+    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, entered: Some(self.millis()), waiting: None, join_started: None, joined: false, alerted: false, deadline: None, state: "ready".into(), instance: None, batch: None, exception_to: None, correlation: String::new(), message: String::new(), item: serde_json::Value::Null }) }
+    fn millis(&self) -> i64 { self.host.now().and_utc().timestamp_millis() }
+    fn arrival(times: &mut BTreeMap<i64, VecDeque<i64>>, have: &[i64], t: &Token) {
+        let round = have.iter().filter(|&&from| from == t.from).count();
+        let queue = times.entry(t.node).or_default();
+        if queue.len() < round {
+            queue.resize(round, t.entered.unwrap_or_default());
+        }
+    }
+    fn completed(&self, s: &mut State, n: &Node, t: &Token) {
+        if let Some(start) = t.entered {
+            let end = self.millis();
+            let join = t.join_started.filter(|&a| a > 0).map_or(0, |a| (start - a).max(0));
+            let elapsed = (end - start).max(0);
+            let blocked = t.waiting.map_or(0, |w| (end - w).clamp(0, elapsed));
+            if s.visits.len() >= 500 { s.visits.pop_front(); }
+            s.visits.push_back((n.id, elapsed + join, blocked + join));
+        }
+        *s.done.entry(n.id).or_default() += 1;
+        self.log(s, n.id, "completed", &n.name);
+    }
     fn node(&self, id: i64) -> R<&'a Node> { self.model.nodes.iter().find(|n| n.id == id).ok_or_else(|| ExprError::new("The flow leads to a step that doesn't exist")) }
 
     pub fn env(&self, pvs: &Fields, t: Option<&Token>) -> Env {
@@ -122,7 +151,7 @@ impl<'a> Engine<'a> {
                 Ok(false) => self.host.checkpoint(s, pvs),
                 Err(e) => {
                     let name = self.node(t.node).map(|n| n.name.clone()).unwrap_or_default();
-                    if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) { x.state = "error".into(); x.message = e.message.clone(); }
+                    if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) { x.waiting.get_or_insert_with(|| self.millis()); x.state = "error".into(); x.message = e.message.clone(); }
                     self.log(s, t.node, "error", &format!("{name}: {}", e.message));
                     self.host.checkpoint(s, pvs);
                 }
@@ -153,8 +182,10 @@ impl<'a> Engine<'a> {
         } else {
             let have = s.arrived.entry(n.id).or_default();
             have.push(t.from);
+            Self::arrival(&mut s.join_times, have, t);
             if need.iter().all(|from| have.contains(from)) {
                 for from in need { have.swap_remove(have.iter().position(|x| *x == from).unwrap()); }
+                s.tokens[i].join_started = s.join_times.get_mut(&n.id).and_then(VecDeque::pop_front);
                 true
             } else { false }
         };
@@ -181,25 +212,25 @@ impl<'a> Engine<'a> {
                     items
                 };
                 s.tokens.retain(|x| x.id != t.id);
-                if items.is_empty() { return self.leave(s, n) }
+                if items.is_empty() { return self.leave(s, n, t) }
                 let count = items.len() as i64;
                 for (i, it) in items.into_iter().enumerate() {
                     self.push(s, n.id, t.from);
                     let k = s.tokens.last_mut().unwrap();
+                    k.join_started = t.join_started;
                     k.batch = Some(t.id);
                     k.instance = Some((i as i64 + 1, count));
                     k.item = it.to_storage();
-                    if m.sequential && i > 0 { k.state = "queued".into() }
+                    if m.sequential && i > 0 { k.waiting = k.entered; k.state = "queued".into() }
                 }
                 return Ok(false);
             }
         }
-        let wait = |s: &mut State, st: &str| if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) { x.state = st.into() };
+        let wait = |s: &mut State, st: &str| if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) { x.waiting.get_or_insert_with(|| self.millis()); x.state = st.into() };
         match n.kind.as_str() {
             "core.1" => {
                 s.tokens.retain(|x| x.id != t.id);
-                *s.done.entry(n.id).or_default() += 1;
-                self.log(s, n.id, "completed", &n.name);
+                self.completed(s, n, t);
                 if n.terminate { s.tokens.clear(); return Ok(true) }
                 return Ok(false);
             }
@@ -209,23 +240,26 @@ impl<'a> Engine<'a> {
                 let need = self.incoming(n.id);
                 let have = s.arrived.entry(n.id).or_default();
                 let ready = t.joined || need.iter().all(|x| *x == t.from || have.contains(x)) || need.len() < 2;
-                if !ready { have.push(t.from); s.tokens.retain(|x| x.id != t.id); return Ok(false) }
+                if !ready { have.push(t.from); Self::arrival(&mut s.join_times, have, t); s.tokens.retain(|x| x.id != t.id); return Ok(false) }
                 // Keep the token and earlier arrivals intact if routing fails.
+                let mut joined = t.clone();
+                if !t.joined { joined.join_started = s.join_times.get(&n.id).and_then(|q| q.front().copied()); }
                 let complex = n.kind == "core.5" && !n.rules.is_empty();
-                if complex { self.choose(s, pvs, n, &ctx, false)?; }
+                if complex { self.choose(s, pvs, n, &joined, &ctx, false)?; }
+                if !t.joined { s.join_times.get_mut(&n.id).and_then(VecDeque::pop_front); }
                 s.tokens.retain(|x| x.id != t.id);
                 let a = s.arrived.get_mut(&n.id).unwrap();
                 for x in need.into_iter().filter(|x| !t.joined && *x != t.from) { if let Some(i) = a.iter().position(|y| *y == x) { a.remove(i); } }
                 if complex { return Ok(false) }
-                return self.leave(s, n);
+                return self.leave(s, n, &joined);
             }
-            "core.3" | "core.4" => { s.tokens.retain(|x| x.id != t.id); let r = self.choose(s, pvs, n, &ctx, n.kind == "core.4"); if r.is_err() { s.tokens.push(t.clone()) } return r }
+            "core.3" | "core.4" => { s.tokens.retain(|x| x.id != t.id); let r = self.choose(s, pvs, n, t, &ctx, n.kind == "core.4"); if r.is_err() { s.tokens.push(t.clone()) } return r }
             "papillon.receive-message" => {
                 let inputs = self.inputs(&ctx, n, &self.env(pvs, Some(t)))?;
                 let key = inputs.get("Correlation").map(Value::to_text).unwrap_or_default();
                 if key.trim().is_empty() || key.len() > 512 { return Err(ExprError::new("A message needs a correlation value of 1 to 512 bytes")) }
                 if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) {
-                    x.state = "message".into();
+                    x.waiting = Some(self.millis()); x.state = "message".into();
                     x.correlation = key;
                 }
                 return Ok(false)
@@ -330,15 +364,17 @@ impl<'a> Engine<'a> {
         Ok(self.host.now() + Duration::seconds(secs.clamp(0.0, 3e9) as i64))
     }
     /// Follows gateway rules: the first match for XOR, every match otherwise.
-    fn choose(&self, s: &mut State, pvs: &mut Fields, n: &Node, ctx: &Ctx, one: bool) -> R<bool> {
+    fn choose(&self, s: &mut State, pvs: &mut Fields, n: &Node, t: &Token, ctx: &Ctx, one: bool) -> R<bool> {
         let env = self.env(pvs, None);
         let mut go = vec![];
         for r in &n.rules { if self.eval(ctx, &r.expr, &env)?.truthy() { go.push(r.to); if one { break } } }
         if go.is_empty() { go.extend(n.default_to.or_else(|| n.to.iter().map(|c| c.to).find(|c| !n.rules.iter().any(|r| r.to == *c)))); }
         if go.is_empty() { return Err(ExprError::new("No path matches and this gateway has no default path")) }
-        *s.done.entry(n.id).or_default() += 1;
-        self.log(s, n.id, "completed", &n.name);
-        for g in go { self.push(s, g, n.id) }
+        self.completed(s, n, t);
+        for g in go {
+            *s.paths.entry(n.id).or_default().entry(g).or_default() += 1;
+            self.push(s, g, n.id)
+        }
         Ok(false)
     }
 
@@ -390,6 +426,7 @@ impl<'a> Engine<'a> {
         for from in self.incoming(node) {
             if let Some(i) = have.iter().position(|x| *x == from) { have.remove(i); }
         }
+        s.join_times.get_mut(&node).and_then(VecDeque::pop_front);
         self.push(s, n.id, -1);
         s.tokens.last_mut().unwrap().joined = true;
         if action == "restart" {
@@ -412,6 +449,7 @@ impl<'a> Engine<'a> {
                     let to = path.filter(|to| n.to.iter().any(|c| c.to == *to))
                         .ok_or_else(|| ExprError::new("Choose an outgoing flow"))?;
                     if n.kind == "core.5" && !t.joined {
+                        s.join_times.get_mut(&n.id).and_then(VecDeque::pop_front);
                         if let Some(have) = s.arrived.get_mut(&n.id) {
                             for x in self.incoming(n.id).into_iter().filter(|x| *x != t.from) {
                                 if let Some(i) = have.iter().position(|y| *y == x) { have.remove(i); }
@@ -458,7 +496,7 @@ impl<'a> Engine<'a> {
             for c in &n.to { self.push(s, c.to, n.id) }
             Ok(false)
         } else {
-            self.leave(s, n)
+            self.leave(s, n, t)
         }
     }
     fn save(&self, pvs: &mut Fields, target: &str, v: Value, append: bool) -> R<()> {
@@ -477,10 +515,14 @@ impl<'a> Engine<'a> {
         pvs.insert(p.name.clone(), new);
         Ok(())
     }
-    fn leave(&self, s: &mut State, n: &Node) -> R<bool> {
-        *s.done.entry(n.id).or_default() += 1;
-        self.log(s, n.id, "completed", &n.name);
-        for c in &n.to { self.push(s, c.to, n.id) }
+    fn leave(&self, s: &mut State, n: &Node, t: &Token) -> R<bool> {
+        self.completed(s, n, t);
+        for c in &n.to {
+            if matches!(n.kind.as_str(), "core.2" | "core.5") {
+                *s.paths.entry(n.id).or_default().entry(c.to).or_default() += 1;
+            }
+            self.push(s, c.to, n.id)
+        }
         Ok(false)
     }
     fn timeout(&self, s: &mut State, t: &Token, n: &Node, to: i64) {

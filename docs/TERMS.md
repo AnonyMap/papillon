@@ -5,6 +5,7 @@ Papillon is an independent project. It uses its own names by default so a team o
 | Key | Papillon (default) | Industry | Where it appears |
 |---|---|---|---|
 | `designer` | Forge | Designer | Home tab, Papillon Forge heading, navigation, editing help and deployment advice |
+| `processhq` | Orrery | Process HQ | Monitor → [process insights](OPERATIONS.md#process-insights) for volume, delays, routes, rework and assignments |
 | `healthcheck` | Augury | Health Check | Admin console design and runtime risk report |
 | `artificer` | Artificer | Composer | Describe an application in plain words, edit the plan, then build it ([AI.md](AI.md#plan-an-application-with-the-artificer)) |
 | `familiar` | Familiar | AI Copilot | Draft an interface or expression and explain an expression in Forge |
@@ -25,7 +26,7 @@ The database setting reaches all nodes without a restart. A node with `PAPILLON_
 
 - Record, process model, interface, expression rule, integration, site and portal are ordinary terms. Designer is also a user role. The role, Designers group and permissions keep their names.
 - News and feeds already use plain labels. Tempo occurs in compatibility identifiers such as `TempoFeed` and the `TEMPO` link target. SAIL identifies the source language in instructions to the AI provider. Neither is a product label in the interface.
-- Monitor, Design Guidance, Data Model and the record tools keep plain names. There is no Process HQ or Data Fabric label to replace: process reports, Monitor and record types cover those jobs under their ordinary names.
+- Monitor, Design Guidance, Data Model and the record tools keep plain names. Record types keep their ordinary name in both modes.
 - URLs, API names, XML, package contents and audit identifiers such as `ai skill`, `Designer draft` and `Designer explanation` stay stable. Switching names does not rewrite user content or old logs.
 
 ## Rename a product

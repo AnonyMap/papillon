@@ -54,6 +54,11 @@ with sync_playwright() as p:
     become(g, "Dee"); app = next(o for o in g.evaluate(f"async () => {{ const r = await (await fetch('{URL}/suite/api/studio/objects')).json(); return r.objects || r }}") if o["kind"] == "application")["uuid"]
     with g.expect_download() as d: g.evaluate(f"location.href = '{URL}/suite/api/studio/export?ids={app}'")
     assert zipfile.ZipFile(d.value.path()).namelist(), "the package is empty"; done(f"a package downloads ({d.value.suggested_filename})")
+    g.goto(URL + "/suite/design/insights"); ready(g)
+    expect(g.get_by_role("heading", name="Orrery", exact=True)).to_be_visible()
+    expect(g.get_by_title("Completed · show processes", exact=True)).to_be_visible()
+    expect(g.get_by_text("What’s slowing this down?", exact=True)).to_have_count(0)
+    done("Orrery includes the approved process with AI off")
     if not QUICK: g.goto(URL + "/suite/design"); ready(g); studio(g, URL, TAG, shot, done, network=False)
     rail = page(c, "rail")
     rail.goto(URL + "/")

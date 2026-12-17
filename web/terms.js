@@ -1,6 +1,7 @@
 // Keep the table in JSON. The server reads this same block at compile time.
 const names = {
   "designer":  { "papillon": "Forge",     "industry": "Designer" },
+  "processhq": { "papillon": "Orrery", "industry": "Process HQ" },
   "healthcheck": { "papillon": "Augury", "industry": "Health Check" },
   "artificer": { "papillon": "Artificer", "industry": "Composer" },
   "familiar":  { "papillon": "Familiar",  "industry": "AI Copilot" },

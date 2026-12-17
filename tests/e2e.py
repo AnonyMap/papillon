@@ -153,6 +153,76 @@ def fake_ai():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return f"http://127.0.0.1:{srv.server_port}/v1"
 
+def exercise_insights(adm, viewer, user, ai, sql, sql_one):
+    section("Process insights")
+    studio = "/suite/api/studio/"
+    def create(name):
+        return adm("POST", studio+"objects", dict(kind="processModel",name=name))[1]["uuid"]
+    m, hidden = create("Orrery sample"), create("Other activity")
+    path = studio+"objects/"+m
+    args = {"from":"2031-02-01","to":"2031-02-02","models":[m]}
+    def report(client=adm,node=None,**changes):
+        return client("POST",studio+"insights",{**args,**changes},node=node)
+    eq("ordinary accounts cannot report",report(user)[0],403)
+    eq("private model excluded",report(viewer)[0],404)
+    before = len(AI_SEEN)
+    eq("an explanation cannot bypass model security",report(viewer,node=ai,explain=True)[0],404)
+    eq("denied explanation never sent",len(AI_SEEN),before)
+    eq("grant Viewer only",adm("PUT",path,dict(version=1,roles={"VIEWER":{"users":["dee"]}}))[0],200)
+    eq("a hidden model cannot be mixed into a selection",report(viewer,models=[m,hidden])[0],404)
+    eq("reject excessive range",report(to="2031-05-04")[0],400)
+    eq("reject reversed dates",report(to="2031-01-31")[0],400)
+    eq("AI is off",report(explain=True)[0],409)
+    # Completion durations 10, 20, 30, 40 seconds. One began before the window.
+    # Step 1 samples 2, 4, 6 s with waits 1, 2, 3 s. No times in the legacy archive.
+    assert sql(f"""
+        insert into pp_process(id,model,model_version,status,name,pvs,initiator,state,started_at,ended_at)
+        select id,'{m}',1,status,'private-title','{{"note":"private-variable"}}','admin',data::jsonb,
+            ts::timestamptz,ts::timestamptz+secs*interval '1 second' from (values
+        (-321,'completed','{{"done":{{"1":2}},"visits":[[1,2000,1000],[1,4000,2000]],"paths":{{"0":{{"1":2}}}}}}','2031-02-01 00:00Z',10),
+        (-322,'completed','{{"done":{{"1":1}},"visits":[[1,6000,3000]],"paths":{{"0":{{"1":1}}}}}}','2031-02-02 00:00Z',20),
+        (-323,'completed','{{}}','2031-01-31 23:59:40Z',30),
+        (-324,'active','{{"tokens":[{{"node":2,"id":5,"state":"task","waiting":1,"message":"private-token"}}]}}','2031-02-02 23:59Z',null),
+        (-325,'completed','{{}}','2031-02-03 00:00Z',90)) v(id,status,data,ts,secs);
+        insert into pp_process_archive(id,model,model_version,initiator,ended_at,summary) values
+        (-326,'{m}',1,'admin','2031-02-02 00:00:40Z',
+         '{{"status":"completed","startedAt":"2031-02-01T19:00:00-05:00","history":[[1,"completed","private-label"],[1,"completed","private-label"],[1,"error","private-error"]],"variables":{{"pin":"private-pin"}}}}');
+        insert into pp_task(id,process,token,node,name,inputs,deadline) values
+        (-321,-324,1,1,'private-task','{{}}',now()-interval '1 hour'),(-322,-324,2,1,'private-task','{{}}',null);
+        insert into pp_task_assignee values (-321,'user','ana'),(-321,'group','inspectors'),(-322,'user','ana')""")
+    eq("Monitor opens even with a nameless archive",adm("GET",studio+"monitor")[0],200)
+    c, p = report(viewer)
+    assert c == 200, p
+    eq("independent daily starts and completions",[(len(d["started"]),len(d["completed"])) for d in p["days"]],[(1,2),(3,2)])
+    check("no titles, task inputs, variables or log text","private-" not in json.dumps(p),p)
+    eq("continuous median and p90", (p["cycle"]["median"],p["cycle"]["p90"]),(25,37))
+    step = p["steps"][0]
+    eq("archive counts and live timing samples",(step["count"],step["duration"]["n"],step["duration"]["mean"],round(step["duration"]["p90"],6)),(5,3,4,5.6))
+    eq("wait figures",(step["wait"]["mean"],round(step["wait"]["p90"],6)),(2,2.8))
+    eq("drill to repeated processes",sorted(p["runs"][i]["id"] for i in step["loops"]),["-321","-326"])
+    eq("pending tokens have a separate age sample",(p["steps"][1]["open"]["count"],p["steps"][1]["age"]["n"],p["steps"][1]["duration"]),(1,1,None))
+    eq("gateway traversals",p["paths"][0]["taken"]["count"],3)
+    eq("task counts by user and group",[(x["id"],x["all"]["count"],x["overdue"]["count"]) for x in p["people"]],[("inspectors",1,1),("ana",2,1)])
+    eq("shared tasks counted once in totals",(p["taskCount"],p["lateCount"]),(2,1))
+    c,r = report(node=ai,explain=True,prompt="private-injection")
+    check("metered explanation", c==200 and r.get("summary","").startswith("Plain answer"),r)
+    prompt = json.loads(AI_SEEN[-1]["messages"][-1]["content"])
+    def numeric(x):
+        return x is None or isinstance(x,(float,int)) or isinstance(x,list) and all(map(numeric,x)) or isinstance(x,dict) and all(map(numeric,x.values()))
+    check("AI receives only aggregates", numeric(prompt) and prompt["cycle"]["median"]==25 and "runs" not in str(prompt) and "private-" not in str(AI_SEEN[-1]),prompt)
+    eq("AI audit reservation",sql_one("select count(*) from pp_audit where action='ai skill' and target='Process insights' and detail='asking'"),"1")
+    assert sql("""insert into pp_task(id,process,token,node,name,status,owner,inputs,created_at,completed_at)
+        values (-323,-322,4,4,'private-task','completed','ana','{}','2031-02-02 00:00:00Z','2031-02-02 00:00:03Z')""")
+    legacy = next(s for s in report(viewer)[1]["steps"] if s["node"]==4)
+    eq("legacy task timestamps supply a wait sample",(legacy["count"],legacy["wait"]["mean"]),(1,3))
+    assert sql(f"""delete from pp_process_archive where id=-326; delete from pp_process where id between -325 and -321;
+        insert into pp_process(id,model,model_version,name,status,initiator,pvs,state,started_at)
+        select -40000-i,'{m}',1,'','active','admin','{{}}','{{}}','2031-02-01 00:00Z' from generate_series(1,5001) i""")
+    eq("never silently truncate big reports",report()[0],413)
+    assert sql("delete from pp_process where id between -45001 and -40001")
+    eq("empty range",report()[1]["runs"],[])
+
+
 def exercise_record_designer(dee, ben, sql, sql_one):
     import hashlib
     section("Record designer, lookup choices, preview writes and related columns")
@@ -4764,6 +4834,7 @@ def main():
     summaries = adm("GET",S+"monitor?app="+app,node=b)[1]["archives"]
     eq("Monitor lists the archived run",[x["id"] for x in summaries],[archived])
     summary = adm("GET",S+f"archive/{archived}",node=b)[1]
+    eq("archive preserves numeric visit timings",[v[0] for v in summary["visits"]],[0,1])
     eq("summary has final variables and history",(summary["variables"],summary["history"]),({"total":37},expected_history))
     eq("unrelated designer cannot open summary",dee("GET",S+f"archive/{archived}")[0],404)
     eq("designer cannot delete summaries",dee("DELETE",S+f"archive/{archived}")[0],403)
@@ -4867,6 +4938,8 @@ def main():
     import oauth
     oauth.exercise(Client(b, "admin", "first console pw 1"), Client(a, "admin", "first console pw 1"), eq, check, sql, Screen)
 
+    sql_one("with d as (delete from pp_audit where username='admin' and action='ai skill' returning 1) select count(*) from d")
+    exercise_insights(Client(a,key=dk),Client(a,"dee",passwords["dee"]),Client(a,"ben",passwords["ben"]),b,sql,sql_one)
     sql_one("with d as (delete from pp_audit where username='admin' and action='ai skill' returning 1) select count(*) from d")
     exercise_record_designer(Client(a, "dee", passwords["dee"]), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_generated(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)
