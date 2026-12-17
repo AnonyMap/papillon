@@ -93,15 +93,26 @@ impl Env {
 
 /// Values of local variables and rule inputs kept between interface evaluations.
 #[derive(Debug, Clone, Default)]
-pub struct UiState { pub vars: HashMap<String, HashMap<String, (Value, u64)>> }
+pub struct UiState {
+    pub vars: HashMap<String, HashMap<String, (Value, u64)>>,
+    // (period, absolute deadline) in milliseconds, by local scope and name.
+    timers: HashMap<(String, String), (i64, i64)>,
+}
 impl UiState {
     pub fn to_json(&self) -> J {
-        J::Object(self.vars.iter().map(|(s, v)| (s.clone(), J::Object(v.iter().map(|(n, (v, h))| (n.clone(), json!([v.to_json(), h.to_string()]))).collect()))).collect())
+        let mut state = J::Object(self.vars.iter().map(|(s, v)| (s.clone(), J::Object(v.iter().map(|(n, (v, h))| (n.clone(), json!([v.to_json(), h.to_string()]))).collect()))).collect());
+        for ((scope, name), timer) in &self.timers {
+            if let Some(slot) = state[scope][name].as_array_mut() { slot.push(json!(timer)) }
+        }
+        state
     }
     pub fn from_json(j: &J) -> Self {
         let mut s = UiState::default();
         for (scope, vars) in j.as_object().into_iter().flatten() {
             for (n, v) in vars.as_object().into_iter().flatten() {
+                if let (Some(period), Some(due)) = (v[2][0].as_i64(), v[2][1].as_i64()) {
+                    s.timers.insert((scope.clone(), n.clone()), (period, due));
+                }
                 s.vars.entry(scope.clone()).or_default().insert(n.clone(), (Value::from_json(&v[0]), v[1].as_str().and_then(|h| h.parse().ok()).unwrap_or(0)));
             }
         }
@@ -171,6 +182,10 @@ pub struct Ctx<'h> {
     pub saving: Cell<bool>,
     pub page_width: Option<u64>,
     pub responsive: Cell<bool>,
+    pub now_ms: i64,
+    pub next_refresh: Cell<Option<i64>>,
+    pub record_action: bool,
+    pub check_timers: bool,
 }
 
 /// Interface components. Each call becomes a map whose `#t` entry names the component.
@@ -223,7 +238,7 @@ fn positional(name: &str) -> &'static [&'static str] {
         "hierarchybrowserfieldcolumnsnode" => &["id", "label", "image", "link", "isSelectable", "isDrillable", "nextColumnCount", "showWhen"],
         "hierarchybrowserfieldtree" => &["label", "labelPosition", "instructions", "helpTooltip", "pathValue", "pathSaveInto", "nodeConfigs", "nextLevelValues"],
         "hierarchybrowserfieldcolumns" => &["label", "labelPosition", "instructions", "helpTooltip", "firstColumnValues", "nodeConfigs", "pathValue", "pathSaveInto", "nextColumnValues", "selectionValue", "selectionSaveInto"],
-        "eventhistorylist" | "eventhistorylistfield" => &["recordType", "identifier", "label", "labelPosition", "instructions", "showWhen", "recordIdentifier", "operations", "actors", "pagingInfo"],
+        "eventhistorylist" | "eventhistorylistfield" => &["recordType", "identifier", "label", "labelPosition", "instructions", "showWhen", "recordIdentifier", "operations", "actors", "pagingInfo", "changedFields"],
         "orgchartfield" => &["label", "labelPosition", "instructions", "value", "saveInto", "showAllAncestors", "helpTooltip", "accessibilityText", "showWhen", "showTotalCounts"],
         "scatterchartfield" => &["data", "label", "instructions", "xAxisTitle", "yAxisTitle", "xAxisMin", "xAxisMax", "yAxisMin", "yAxisMax", "referenceLines", "showDataLabels", "showLegend", "showTooltips"],
         "chartreferenceline" => &["label", "value", "showWhen", "color", "style"],
@@ -287,7 +302,7 @@ pub fn sysrule(id: &str) -> Option<&str> {
 }
 
 impl<'h> Ctx<'h> {
-    pub fn new(host: &'h dyn Host) -> Self { Ctx { host, ui: Default::default(), depth: Cell::new(0), steps: Cell::new(0), page_width: None, responsive: Cell::new(false), saving: Cell::new(false) } }
+    pub fn new(host: &'h dyn Host) -> Self { Ctx { host, ui: Default::default(), depth: Cell::new(0), steps: Cell::new(0), page_width: None, now_ms: chrono::Utc::now().timestamp_millis(), next_refresh: Cell::new(None), record_action: false, check_timers: true, responsive: Cell::new(false), saving: Cell::new(false) } }
     pub fn with_state(host: &'h dyn Host, ui: UiState) -> Self { let c = Self::new(host); *c.ui.borrow_mut() = ui; c }
     /// Runs source text with the given variables.
     pub fn run(&self, src: &str, env: &Env) -> Result<Value> { self.eval(&crate::parse(src)?, env) }
@@ -735,9 +750,26 @@ impl<'h> Ctx<'h> {
                 (hash, self.eval(&trigger.value, &inner)?.to_json().to_string()).hash(&mut h);
                 hash = h.finish() | 1;
             }
+            let after = option("refreshAfter").map(|a| self.eval(&a.value, &inner)).transpose()?;
+            let action = self.record_action && after.is_some_and(|v| v.items().iter().any(|x| x.to_text().eq_ignore_ascii_case("RECORD_ACTION")));
+            let interval = option("refreshInterval").map(|a| self.eval(&a.value, &inner)).transpose()?;
+            let mut expired = false;
+            if let Some(v) = interval.filter(|v| !v.is_null()) {
+                let Some(minutes @ (0.5 | 1.0 | 2.0 | 5.0 | 10.0 | 30.0 | 60.0)) = v.num().filter(|_| matches!(v, Value::Int(_) | Value::Dec(_))) else {
+                    return Err(ExprError::at("refreshInterval must be 0.5, 1, 2, 5, 10, 30 or 60 minutes", e.span))
+                };
+                let period = (minutes * 60000.0) as i64;
+                let mut ui = self.ui.borrow_mut();
+                let timer = ui.timers.entry((scope.clone(), key.clone())).or_insert((period, self.now_ms + period));
+                expired = self.check_timers && timer.1 <= self.now_ms;
+                if timer.0 != period || expired { *timer = (period, self.now_ms + period) }
+                self.next_refresh.set(Some(self.next_refresh.get().map_or(timer.1, |d| d.min(timer.1))));
+            } else if refresh.is_some() {
+                self.ui.borrow_mut().timers.remove(&(scope.clone(), key.clone()));
+            }
             let stored = self.ui.borrow().vars.get(&scope).and_then(|s| s.get(&key)).cloned();
             let v = match stored {
-                Some((v, h)) if !always && h == hash => v,
+                Some((v, h)) if !always && !expired && !action && h == hash => v,
                 _ => value.map_or(Ok(Value::Null), |x| self.eval(x, &inner))?,
             };
             self.ui.borrow_mut().vars.entry(scope.clone()).or_default().insert(key.clone(), (v.clone(), hash));

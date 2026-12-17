@@ -32,7 +32,6 @@ Order within a section is roughly by value.
 - [ ] Excel imports with custom mappings and formats, plus merges preserving styles and formulas
 - [ ] Offline review of legacy embedded values before upgrading. [Schema 6](ARCHITECTURE.md#records) reports conversion counts, but separators inside old text can look like extra fields or list items.
 - [ ] Custom fields with indirect clock dependencies and SQL filtering, ordering and aggregation on fields calculated at read time
-- [ ] Event history sorting and filtering by changed field. Actor and operation filters run before newest-first paging.
 - [ ] Record sources using a service, batch synchronization or another system. Live expression rules can supply read-only pages
 - [ ] Other databases as data sources (MySQL, Oracle, SQL Server)
 - [ ] Function cursor results, INOUT cursors and parameter types beyond the [PostgreSQL subset](COMPATIBILITY.md#stored-procedures)
@@ -41,7 +40,6 @@ Order within a section is roughly by value.
 
 - [ ] Check the document, worksheet and regular expression plug-in signatures against installed plug-in versions. File text reads currently require UTF-8.
 
-- [ ] Timed refresh and refresh after record actions. Explicit refreshOnVarChange triggers work on reevaluation.
 
 - [ ] Less common functions in other packages. Run `papillon check app.zip --json` and look under `gaps`. The bundled examples have no known function gaps
 - [ ] Excel display formats, encrypted files and legacy .xls workbooks. The built-in readers currently accept .xlsx
@@ -78,7 +76,7 @@ Order within a section is roughly by value.
 
 - [ ] Check [Ledger Lane](EVALUATE.md) with real vision models and fictional invoices, including rotated photos, missing totals and unsupported PDF input. The browser tests use a fake service and manual entry.
 
-- [ ] [AI skills](AI.md#plan): Appian's AI skill objects and the Execute Generative AI Skill smart service from packages, Google Cloud identity (Azure OpenAI with managed and workload identity works, untested against a real resource), streaming answers, more Designer help, and asking about records in words
+- [ ] [AI skills](AI.md#plan): Appian's AI skill objects and the Execute Generative AI Skill smart service from packages, live checks of Vertex and Azure identities, streaming answers to the browser, more Designer help, and asking about records in words
 
 ## Case management
 

@@ -1,5 +1,6 @@
 """`papillon ai` against a fake AI service that speaks the Anthropic, Bedrock Converse and OpenAI-compatible
 APIs, checking what Papillon sends and how it reads answers. Needs cargo build; no database."""
+import base64
 import time
 import http.server
 import json
@@ -28,6 +29,8 @@ class Fake(http.server.BaseHTTPRequestHandler):
     # The platform's AWS credentials: container (EKS Pod Identity, ECS) and the EC2 instance metadata service
     def do_GET(self):
         seen.append((self.path, dict(self.headers), None))
+        if self.path == "/computeMetadata/v1/instance/service-accounts/default/token" and self.headers.get("metadata-flavor") == "Google":
+            return self.send(200, {"access_token": "GCE", "expires_in": 3600})
         keys = lambda who: {"AccessKeyId": "AKID" + who, "SecretAccessKey": "s3cret", "Token": who.lower() + "-session", "Expiration": "2099-01-01T00:00:00Z"}
         if self.path == "/creds" and self.headers.get("authorization") == "pod-token": return self.send(200, keys("POD"))
         # Azure managed identity: App Service style, then a VM's instance metadata
@@ -48,6 +51,21 @@ class Fake(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         raw = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/google/token":
+            from urllib.parse import parse_qs
+            form = parse_qs(raw.decode())
+            head, payload, sig = form["assertion"][0].split(".")
+            decode = lambda part: base64.urlsafe_b64decode(part + "===")
+            claims = json.loads(decode(payload))
+            signature.write_bytes(decode(sig))
+            verified = subprocess.run(["openssl", "dgst", "-sha256", "-verify", pub, "-signature", signature],
+                                      input=f"{head}.{payload}".encode(), capture_output=True)
+            ok = (verified.returncode == 0 and json.loads(decode(head))["alg"] == "RS256"
+                  and form["grant_type"] == ["urn:ietf:params:oauth:grant-type:jwt-bearer"]
+                  and claims["iss"] == "test@project" and claims["aud"] == base + self.path
+                  and claims["scope"] == "https://www.googleapis.com/auth/cloud-platform"
+                  and claims["iat"] <= time.time() < claims["exp"] == claims["iat"] + 3600)
+            return self.send(200 if ok else 401, {"access_token":"SIGNED", "expires_in":3600})
         if self.path.startswith("/entra/"):
             from urllib.parse import parse_qs
             form = {k: v[0] for k, v in parse_qs(raw.decode()).items()}
@@ -68,6 +86,15 @@ class Fake(http.server.BaseHTTPRequestHandler):
         if mode["status"] != 200:
             out = {"error": {"message": "model not found"}}
             code = mode["status"]
+        elif self.path.endswith(":rawPredict"):
+            return self.send(200, {"content":[{"type":"text","text":"vertex"}],"stop_reason":"end_turn"})
+        elif self.path.endswith(":streamRawPredict"):
+            events = [{"type":"message_start","message":{"usage":{"input_tokens":4}}},
+                      {"type":"content_block_delta","delta":{"text":"ver"}},
+                      {"type":"content_block_delta","delta":{"text":"tex"}},
+                      {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}]
+            if not mode.get("partial"): events.append({"type":"message_stop"})
+            return self.send(200, "".join("data: " + json.dumps(e) + "\n\n" for e in events).encode(), "text/event-stream")
         elif self.path == "/v1/messages":
             out = {"model": body["model"], "content": [{"type": "text", "text": "ready"}], "usage": {"input_tokens": 12, "output_tokens": 1},
                    "stop_reason": "refusal" if mode["refuse"] else "end_turn"}
@@ -109,7 +136,7 @@ with tempfile.TemporaryDirectory() as home, http.server.HTTPServer(("127.0.0.1",
     r = ai()
     check("off until an administrator sets a provider", r.returncode != 0 and "turned off" in r.stderr, r.stderr)
     r = ai(PAPILLON_AI_PROVIDER="gemini")
-    check("unknown providers are refused", r.returncode != 0 and "anthropic, bedrock, openai or azure" in r.stderr, r.stderr)
+    check("unknown providers are refused", r.returncode != 0 and "anthropic, bedrock, openai, azure or vertex" in r.stderr, r.stderr)
 
     # Anthropic
     r = ai("Say ready", PAPILLON_AI_PROVIDER="anthropic", PAPILLON_AI_URL=base, PAPILLON_AI_API_KEY="sk-test-secret")
@@ -179,6 +206,34 @@ with tempfile.TemporaryDirectory() as home, http.server.HTTPServer(("127.0.0.1",
     path, headers, body = seen[0]
     check("openai: chat completions", path == "/v1/chat/completions" and body["messages"] == [{"role": "user", "content": "Say ready"}] and body["model"] == "llama-4", body)
     check("openai: no key, no authorization header", "authorization" not in {k.lower() for k in headers}, headers)
+    vertex = dict(PAPILLON_AI_PROVIDER="vertex", PAPILLON_AI_REGION="us-east5", PAPILLON_AI_PROJECT="my-project",
+                  PAPILLON_AI_MODEL="claude-test@123", PAPILLON_AI_URL=base, GCE_METADATA_HOST=base.split("//")[1])
+    path = "/v1/projects/my-project/locations/us-east5/publishers/anthropic/models/claude-test@123:"
+    r = ai(**vertex)
+    check("vertex: GKE metadata and rawPredict", r.stdout.strip() == "vertex" and seen[-1][0] == path + "rawPredict"
+          and seen[-1][1].get("authorization") == "Bearer GCE", r.stderr)
+    check("vertex: model in URL, version in body", seen and seen[-1][2] == {"messages":[{"role":"user","content":"hello"}],
+          "max_tokens":256, "anthropic_version":"vertex-2023-10-16"}, seen)
+    for k, v in [("PAPILLON_AI_URL","http://localhost.example"), ("PAPILLON_AI_PROJECT",""), ("PAPILLON_AI_REGION","../bad"),
+                 ("GCE_METADATA_HOST","example.invalid")]:
+        r = ai(**{**vertex,k:v})
+        check("vertex: refuses unsafe or missing " + k, r.returncode != 0 and not seen, r.stderr)
+    key, pub, signature, credentials = [Path(home)/x for x in ("key","pub","sig","account.json")]
+    subprocess.run(["openssl","genrsa","-out",key,"2048"],check=True)
+    subprocess.run(["openssl","rsa","-in",key,"-pubout","-out",pub],check=True,capture_output=True)
+    account = dict(type="service_account", client_email="test@project", private_key=key.read_text(), token_uri=base+"/google/token")
+    credentials.write_text(json.dumps(account))
+    r = ai(**vertex, GOOGLE_APPLICATION_CREDENTIALS=str(credentials), PAPILLON_AI_VERTEX_STREAM="true")
+    check("vertex: signed grant and streamRawPredict", r.stdout.strip() == "vertex" and "4 tokens in, 2 out" in r.stderr
+          and seen[-1][0] == path+"streamRawPredict" and seen[-1][1].get("authorization") == "Bearer SIGNED"
+          and seen[-1][2]["stream"] is True, r.stderr)
+    mode["partial"] = True
+    r = ai(**vertex, PAPILLON_AI_VERTEX_STREAM="true")
+    check("vertex: no partial answer", r.returncode != 0 and "Incomplete" in r.stderr, r.stderr)
+    credentials.write_text(json.dumps({**account, "token_uri":"http://example.invalid"}))
+    r = ai(**vertex, GOOGLE_APPLICATION_CREDENTIALS=str(credentials))
+    check("vertex: no insecure grant or fallback", r.returncode != 0 and "https://" in r.stderr and not seen, r.stderr)
+
     # Azure OpenAI: a key as api-key, or a token for the platform's identity
     azure = dict(PAPILLON_AI_PROVIDER="azure", PAPILLON_AI_URL=base + "/openai/v1", PAPILLON_AI_MODEL="gpt-deployment")
     r = ai(**azure, PAPILLON_AI_API_KEY="az-key")

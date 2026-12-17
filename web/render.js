@@ -700,7 +700,13 @@ export const drawable = new Set(Object.keys(C));
 export function runScreen(el, opened, o) {
   el.classList.add('screen');
   let ui = opened.ui, revision = opened.revision, finished = false, errors = {}, queue = Promise.resolve(), held = false, later = null, busy = 0;
-  let observer, sizeTimer, lastWidth;
+  let observer, sizeTimer, lastWidth, refreshTimer;
+  function schedule(ms) {
+    clearTimeout(refreshTimer);
+    if (ms > 0 && !finished) refreshTimer = setTimeout(() => {
+      if (!finished && el.isConnected) cx.send('', { refresh: true });
+    }, ms);
+  }
   function watchWidth() {
     if (observer || !window.ResizeObserver) return;
     observer = new ResizeObserver(() => {
@@ -723,13 +729,14 @@ export function runScreen(el, opened, o) {
         const r = await (o.event || (b => api('POST', 'event', b)))({ screen: opened.screen, revision, id, ...body });
         revision = r.revision ?? revision;
         if (r.responsive) watchWidth();
+        if (r.refreshMs !== undefined) schedule(r.refreshMs);
         if (r.start) {
           const box = h('div', { class: 'screen' }), d = dialog(r.start.title, box, [], 'big');
-          const child = runScreen(box, r.start, { go: o.go, done: () => { d.close(); toast('Started'); cx.send(id, { refresh: true }); } });
+          const child = runScreen(box, r.start, { go: o.go, done: () => { d.close(); toast('Started'); cx.send(id, { refresh: true, recordAction: r.recordAction }); } });
           d.el.addEventListener('close', () => child.stop());
           return;
         }
-        if (r.done) { finished = true; o.done?.(r.nextTask); return; }
+        if (r.done) { finished = true; clearTimeout(refreshTimer); o.done?.(r.nextTask); return; }
         cx.errors = {};
         if (r.problems) { for (const p of r.problems) cx.errors[p.id] ??= p.message; }
         if (r.record) o.record?.(r.record);
@@ -751,6 +758,7 @@ export function runScreen(el, opened, o) {
     o.drawn?.(ui);
   }
   draw();
+  schedule(opened.refreshMs);
   if (opened.responsive) watchWidth();
-  return { redraw: draw, stop: () => { observer?.disconnect(); clearTimeout(sizeTimer); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); }, get ui() { return ui; } };
+  return { redraw: draw, stop: () => { finished = true; clearTimeout(refreshTimer); observer?.disconnect(); clearTimeout(sizeTimer); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); }, get ui() { return ui; } };
 }

@@ -130,7 +130,7 @@ pub fn run() -> Result<()> {
         Cmd::Health { url } => { let c = crate::tls::load_config()?; let u = url.unwrap_or_else(|| local(&c)); let (code, j) = get(&format!("{}/health/ready", u.trim_end_matches('/')), None)?; println!("{j}"); if code == 200 { Ok(()) } else { bail!("not ready") } }
         Cmd::Ai { prompt, fields } => {
             let c = crate::tls::load_config()?;
-            if !crate::ai::enabled(&c) { bail!("AI is turned off: set ai.provider (anthropic, bedrock or openai) and the other ai.* settings") }
+            if !crate::ai::enabled(&c) { bail!("AI is turned off: set ai.provider (anthropic, bedrock, vertex, azure or openai) and the other ai.* settings") }
             let fields: Vec<(String, String)> = fields.iter().map(|f| f.split_once('=').map_or((f.trim().to_string(), String::new()), |(n, d)| (n.trim().to_string(), d.trim().to_string()))).collect();
             let a = crate::ai::ask(&c, &crate::ai::Ask { system: String::new(), prompt, max_tokens: if fields.is_empty() { 256 } else { 4096 }, fields, docs: vec![] })?;
             match &a.data { Some(d) => println!("{}", serde_json::to_string_pretty(d)?), None => println!("{}", a.text.trim()) }

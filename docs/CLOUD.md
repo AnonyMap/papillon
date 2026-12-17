@@ -127,12 +127,15 @@ environment values. With Ansible, put the same settings in
 
 ## AI services
 
-AI skills call Amazon Bedrock (GovCloud included), Azure OpenAI, the Anthropic
+AI skills call Amazon Bedrock (GovCloud included), Azure OpenAI, Google Vertex AI, the Anthropic
 API, or a model you host behind an OpenAI-compatible API, and are off until an
 administrator sets `ai.provider`. On EKS, give the pods an IAM role with Pod
 Identity or IRSA (`serviceAccount` in the chart); on AKS, a workload identity
 (`serviceAccount` and `podLabels`); on VMs, the instance's role or managed
-identity. Then no key is stored. Settings,
+identity. On GKE use Workload Identity or on Compute Engine attach a service account.
+Set `ai.provider=vertex`, `ai.project`, `ai.region` and the Anthropic `ai.model` ID.
+These identities need no stored key. If a key is necessary, mount the service account
+JSON read-only and set `GOOGLE_APPLICATION_CREDENTIALS` to its path. Settings,
 what is sent and what is kept are in [AI.md](AI.md).
 
 ## Rehearse it first

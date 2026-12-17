@@ -387,3 +387,29 @@ fn text_occurrences_and_week_boundaries() {
     is("isoweeknum({date(2021,1,1),date(2021,1,4)})", "53; 1");
     is("networkdays(endDate:date(2024,1,8),startDate:date(2024,1,5),holidays:date(2024,1,8))", "1");
 }
+
+#[test]
+fn refresh_deadlines_survive_round_trip_and_edits() {
+    for (minutes, ms) in [("0.5",30000),("1",60000),("2",120000),("5",300000),("10",600000),("30",1800000),("60",3600000)] {
+        let src = format!("a!localVariables(local!x:a!refreshVariable(value:ri!n,refreshOnReferencedVarChange:false,refreshInterval:{minutes}),local!x)");
+        let env = Env::root();
+        let mut c = Ctx::new(&NullHost);
+        for (now, n, want) in [(1,1,1),(ms,2,1),(ms+1,3,3),(ms+2,4,3)] {
+            c.now_ms = now;
+            env.set("ri","n",Value::Int(n));
+            assert_eq!(c.run(&src,&env).unwrap().int(), Some(want));
+            let state = c.ui.borrow().to_json();
+            c = Ctx::with_state(&NullHost, UiState::from_json(&state));
+        }
+    }
+    fails("a!localVariables(local!x:a!refreshVariable(value:1,refreshInterval:3),local!x)", "refreshInterval");
+    let mut c = Ctx::new(&NullHost);
+    let env = Env::root();
+    let src = r#"a!localVariables(local!x:a!refreshVariable(value:ri!n,refreshAfter:{"RECORD_ACTION"},refreshOnReferencedVarChange:false),local!x)"#;
+    env.set("ri","n",Value::Int(1));
+    assert_eq!(c.run(src,&env).unwrap().int(),Some(1));
+    env.set("ri","n",Value::Int(2));
+    assert_eq!(c.run(src,&env).unwrap().int(),Some(1));
+    c.record_action = true;
+    assert_eq!(c.run(src,&env).unwrap().int(),Some(2));
+}

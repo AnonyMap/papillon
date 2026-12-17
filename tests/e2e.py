@@ -2721,10 +2721,32 @@ def main():
     for _ in range(2):
         x = Screen(adm, kind="start", model=change, recordType=rt, id=event_id, action=action["uuid"])
         eq("submit a record action", x.send("Start")[0], 200)
+    # One timer and one action variable share an input. Only the due copy changes.
+    timer = Screen(adm, kind="preview", expression="""a!localVariables(local!n:1,
+        local!tick:a!refreshVariable(value:local!n,refreshOnReferencedVarChange:false,refreshInterval:0.5),
+        local!after:a!refreshVariable(value:local!n,refreshOnReferencedVarChange:false,refreshAfter:"RECORD_ACTION"),
+        {a!integerField(label:"Edit",value:local!n,saveInto:local!n),
+         a!textField(label:"Copies",value:local!tick&"/"&local!after)})""")
+    check("server schedules half-minute refresh", 0 < timer.r["refreshMs"] <= 30000)
+    eq("edit leaves interval and action copies alone",timer.send("Edit",7)[1]["ui"][1]["value"],"1/1")
+    sid = timer.r["screen"]
+    def refresh_screen(rev, **extra):
+        return adm("POST","/suite/api/event",dict(screen=sid,revision=rev,refresh=True,**extra),node=b)
+    early = refresh_screen(1)[1]
+    eq("early refresh is inert",(early["revision"],early["ui"][1]["value"]),(1,"1/1"))
+    action_refresh = refresh_screen(1,recordAction=True)[1]
+    eq("record action updates only its copy",action_refresh["ui"][1]["value"],"1/7")
+    # Move just the deadline into the past, without sleeping or changing the clock.
+    assert sql(f"update pp_ui set state=jsonb_set(state,array[(select key from jsonb_each(state) where value ? 'tick'),'tick','2','1'],'0') where id='{sid}'")
+    tick = refresh_screen(2)[1]
+    eq("other node refreshes due copy and keeps edit",(tick["revision"],tick["ui"][1]["value"]),(3,"7/7"))
+    eq("stale timer rejected",refresh_screen(2)[0],409)
+    eq("timer persisted across nodes",timer.c("POST","/suite/api/event",dict(screen=sid,revision=3,refresh=True))[1]["revision"],3)
     def action_item(identifier):
         return Screen(adm, kind="preview", expression=f"""a!recordActionField(actions: a!recordActionItem(action: 'recordType!EQ Request.actions.assign', identifier: {identifier}))""")
     item = lambda v: v.get("#t") == "recordActionItem"
     c, r = action_item(event_id).send(item); assert c == 200, r
+    eq("related action requests completion refresh",r["recordAction"],True)
     eq("the interface opens the related action", r["start"]["title"], "Assign")
     eq("a missing record cannot open a related action", action_item(-111).send(item)[0], 400)
     eq("an unchanged write adds no history", [e["operation"] for e in history()], ["Updated", "Created"])
@@ -2747,6 +2769,14 @@ def main():
     eq("event filter uses operation before custom labels",filtered_events('operations:"updated",actors:touser("admin")')["events"],history()[:1])
     eq("history paging starts at one",filtered_events("pagingInfo:a!pagingInfo(2,1)")["events"],history()[1:])
     eq("filter before paging",filtered_events('operations:"Created",pagingInfo:a!pagingInfo(1,1)')["events"],history()[1:])
+    eq("oldest event before paging", filtered_events('pagingInfo:a!pagingInfo(1,1,a!sortInfo("at",true))')["events"], history()[1:])
+    eq("actor ties sort by operation before custom labels",filtered_events('pagingInfo:a!pagingInfo(1,2,{a!sortInfo("actor",true),a!sortInfo("operation",true)})')["events"],history()[::-1])
+    eq("field filter before paging",filtered_events('changedFields:"title",pagingInfo:a!pagingInfo(1,1)')["events"],history()[1:])
+    eq("field reference with operation",filtered_events("changedFields:'recordType!EQ Request.fields.status',operations:\"Updated\"")["events"],history()[:1])
+    eq("change to any listed field",filtered_events('changedFields:{"title","status"}')["events"],history())
+    eq("unmatched change hides update",filtered_events('changedFields:"title",operations:"Updated"')["events"],[])
+    eq("unknown change field unavailable",filtered_events('changedFields:"gone"').get("unavailable"),True)
+    eq("invalid sort unavailable",filtered_events('pagingInfo:a!pagingInfo(1,1,a!sortInfo("other",false))').get("unavailable"),True)
     eq("unmatched actor hides events",filtered_events('actors:"ben"')["events"],[])
     eq("invalid event page is unavailable",filtered_events("pagingInfo:a!pagingInfo(0,1000)").get("unavailable"),True)
     eq("a missing record has no events", events_screen(adm, -123).ui["events"], [])

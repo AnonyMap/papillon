@@ -1,5 +1,5 @@
 //! Calls the AI service an administrator set up with the `ai.*` settings: the Anthropic API, Amazon
-//! Bedrock (the Converse API) or any server that speaks the OpenAI chat completions API, such as a
+//! Bedrock (the Converse API), Google Vertex AI or any server that speaks the OpenAI chat completions API, such as a
 //! self-hosted vLLM or Ollama. Prompts and answers are never logged; the audit log records who asked,
 //! which skill, the model and the token counts.
 use crate::config::Config;
@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::time::Duration;
 
-pub const PROVIDERS: &[&str] = &["anthropic", "bedrock", "openai", "azure"];
+pub const PROVIDERS: &[&str] = &["anthropic", "bedrock", "openai", "azure", "vertex"];
 /// Anthropic models that accept the server-side fallback on a refusal.
 const FALLBACK_MODELS: &[&str] = &["claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-mythos-5-2", "claude-mythos-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"];
 const MAX_ANSWER: u64 = 8 << 20;
@@ -61,7 +61,7 @@ pub fn enabled(c: &Config) -> bool { !c.get("ai.provider").is_empty() }
 pub fn validate(c: &Config) -> Result<()> {
     let p = c.get("ai.provider");
     if p.is_empty() { return Ok(()) }
-    if !PROVIDERS.contains(&p) { bail!("ai.provider must be anthropic, bedrock, openai or azure, or empty to turn AI off") }
+    if !PROVIDERS.contains(&p) { bail!("ai.provider must be anthropic, bedrock, openai, azure or vertex, or empty to turn AI off") }
     if model(c).is_empty() { bail!("ai.model must name a model for ai.provider={p}") }
     if p == "bedrock" && c.get("ai.region").is_empty() { bail!("ai.provider=bedrock needs ai.region") }
     if p == "bedrock" && c.get("ai.aws-access-key").is_empty() != c.get("ai.aws-secret-key").is_empty() { bail!("ai.provider=bedrock needs both ai.aws-access-key and ai.aws-secret-key, or neither to use the platform's credentials") }
@@ -71,6 +71,13 @@ pub fn validate(c: &Config) -> Result<()> {
     if p == "azure" && c.get("ai.url").is_empty() { bail!("ai.provider=azure needs ai.url, the resource's v1 address, such as https://contoso.openai.azure.com/openai/v1") }
     if p == "openai" && c.get("ai.url").is_empty() { bail!("ai.provider=openai needs ai.url, such as https://api.openai.com/v1 or http://ollama.internal:11434/v1") }
     let u = url(c);
+    if p == "vertex" {
+        for k in ["ai.region", "ai.project"] {
+            let v = c.get(k);
+            if v.is_empty() || !v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') { bail!("ai.provider=vertex needs a valid {k}") }
+        }
+        google_url(&u).context("Invalid Vertex ai.url: use https:// or loopback")?;
+    }
     if !u.starts_with("https://") && !u.starts_with("http://") { bail!("ai.url must start with https:// or http://") }
     if u.contains('?') || u.contains('#') { bail!("ai.url can't have a query or fragment") }
     if u.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("").contains('@') { bail!("ai.url can't hold a user name or password. Use ai.api-key") }
@@ -88,7 +95,10 @@ fn model(c: &Config) -> String {
 fn url(c: &Config) -> String {
     let u = c.get("ai.url").trim_end_matches('/');
     if !u.is_empty() { return u.into() }
-    match c.get("ai.provider") { "anthropic" => "https://api.anthropic.com".into(), "bedrock" => format!("https://bedrock-runtime.{}.amazonaws.com", c.get("ai.region")), _ => String::new() }
+    match c.get("ai.provider") {
+        "vertex" if c.get("ai.region") == "global" => "https://aiplatform.googleapis.com".into(),
+        "vertex" => format!("https://{}-aiplatform.googleapis.com", c.get("ai.region")),
+        "anthropic" => "https://api.anthropic.com".into(), "bedrock" => format!("https://bedrock-runtime.{}.amazonaws.com", c.get("ai.region")), _ => String::new() }
 }
 
 /// What the admin console shows: never the key.
@@ -109,7 +119,7 @@ pub fn check(c: &Config, a: &Ask) -> Result<()> {
     if a.docs.len() > 20 { bail!("An AI skill can send at most 20 documents at once") }
     let doc_bytes: usize = a.docs.iter().map(Doc::size).sum();
     if doc_bytes as u64 > c.int("ai.max-document-mb") << 20 { bail!("The documents add up to {} MiB; ai.max-document-mb allows {}", doc_bytes >> 20, c.int("ai.max-document-mb")) }
-    if a.docs.iter().any(|d| matches!(d.kind, DocKind::Pdf(_))) && matches!(c.get("ai.provider"), "openai" | "azure") { bail!("This AI service takes pictures and text, not PDF files. Anthropic and Bedrock read PDFs") }
+    if a.docs.iter().any(|d| matches!(d.kind, DocKind::Pdf(_))) && matches!(c.get("ai.provider"), "openai" | "azure") { bail!("This AI service takes pictures and text, not PDF files. Anthropic, Vertex and Bedrock read PDFs") }
     Ok(())
 }
 
@@ -124,7 +134,7 @@ pub fn ask(c: &Config, a: &Ask) -> Result<Answer> {
     };
     let key = c.get("ai.api-key");
     let (status, body) = match c.get("ai.provider") {
-        "anthropic" => {
+        "anthropic" | "vertex" => {
             let mut content: Vec<J> = a.docs.iter().map(|d| match &d.kind {
                 DocKind::Pdf(b) => json!({ "type": "document", "title": d.name, "source": { "type": "base64", "media_type": "application/pdf", "data": b64(b) } }),
                 DocKind::Image(t, b) => json!({ "type": "image", "source": { "type": "base64", "media_type": format!("image/{t}"), "data": b64(b) } }),
@@ -133,11 +143,23 @@ pub fn ask(c: &Config, a: &Ask) -> Result<Answer> {
             content.push(json!({ "type": "text", "text": a.prompt }));
             let mut b = json!({ "model": model, "max_tokens": max, "messages": [{ "role": "user", "content": if a.docs.is_empty() { json!(a.prompt) } else { json!(content) } }] });
             if !system.is_empty() { b["system"] = json!(system) }
-            if !a.fields.is_empty() { b["output_config"] = json!({ "format": { "type": "json_schema", "schema": schema(&a.fields) } }) }
-            let mut r = agent.post(&format!("{base}/v1/messages")).set("content-type", "application/json").set("anthropic-version", "2026-10-21");
-            if !key.is_empty() { r = r.set("x-api-key", key) }
-            if FALLBACK_MODELS.contains(&model.as_str()) && c.on("ai.fallbacks") { b["fallbacks"] = json!("default"); r = r.set("anthropic-beta", "server-side-fallback-2026-07-01") }
-            send(r, &b)?
+            if c.get("ai.provider") == "vertex" {
+                let stream = c.on("ai.vertex-stream");
+                let method = if stream { "streamRawPredict" } else { "rawPredict" };
+                let path = format!("{base}/v1/projects/{}/locations/{}/publishers/anthropic/models/{}:{method}", c.get("ai.project"), c.get("ai.region"), encode(&model).replace("%40", "@"));
+                b.as_object_mut().unwrap().remove("model");
+                b["anthropic_version"] = json!("vertex-2023-10-16");
+                if stream { b["stream"] = json!(true) }
+                let r = agent.post(&path).set("content-type", "application/json").set("authorization", &format!("Bearer {}", google_token()?));
+                let (code, body) = send(r, &b)?;
+                if stream && (200..300).contains(&code) { (code, vertex_answer(&body)?.to_string()) } else { (code, body) }
+            } else {
+                if !a.fields.is_empty() { b["output_config"] = json!({ "format": { "type": "json_schema", "schema": schema(&a.fields) } }) }
+                let mut r = agent.post(&format!("{base}/v1/messages")).set("content-type", "application/json").set("anthropic-version", "2026-10-21");
+                if !key.is_empty() { r = r.set("x-api-key", key) }
+                if FALLBACK_MODELS.contains(&model.as_str()) && c.on("ai.fallbacks") { b["fallbacks"] = json!("default"); r = r.set("anthropic-beta", "server-side-fallback-2026-07-01") }
+                send(r, &b)?
+            }
         }
         "bedrock" => {
             let mut content: Vec<J> = a.docs.iter().enumerate().map(|(i, d)| match &d.kind {
@@ -167,7 +189,7 @@ pub fn ask(c: &Config, a: &Ask) -> Result<Answer> {
         _ => {
             let mut msgs = vec![];
             if !system.is_empty() { msgs.push(json!({ "role": "system", "content": system })) }
-            if a.docs.iter().any(|d| matches!(d.kind, DocKind::Pdf(_))) { bail!("This AI service takes pictures and text, not PDF files. Anthropic and Bedrock read PDFs") }
+            if a.docs.iter().any(|d| matches!(d.kind, DocKind::Pdf(_))) { bail!("This AI service takes pictures and text, not PDF files. Anthropic, Vertex and Bedrock read PDFs") }
             if a.docs.is_empty() { msgs.push(json!({ "role": "user", "content": a.prompt })) } else {
                 let mut content: Vec<J> = a.docs.iter().map(|d| match &d.kind {
                     DocKind::Image(t, b) => json!({ "type": "image_url", "image_url": { "url": format!("data:image/{t};base64,{}", b64(b)) } }),
@@ -199,7 +221,7 @@ pub fn ask(c: &Config, a: &Ask) -> Result<Answer> {
         return Err(anyhow!(why).context(format!("The AI service answered HTTP {status}")))
     }
     let (text, stop, inp, out, used) = match c.get("ai.provider") {
-        "anthropic" => (j["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<String>(), j["stop_reason"].as_str().unwrap_or("").to_string(), j["usage"]["input_tokens"].as_u64(), j["usage"]["output_tokens"].as_u64(), j["model"].as_str().unwrap_or(&model).to_string()),
+        "anthropic" | "vertex" => (j["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<String>(), j["stop_reason"].as_str().unwrap_or("").to_string(), j["usage"]["input_tokens"].as_u64(), j["usage"]["output_tokens"].as_u64(), j["model"].as_str().unwrap_or(&model).to_string()),
         "bedrock" => (j["output"]["message"]["content"].as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect::<String>(), j["stopReason"].as_str().unwrap_or("").to_string(), j["usage"]["inputTokens"].as_u64(), j["usage"]["outputTokens"].as_u64(), model.clone()),
         _ => (j["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string(), j["choices"][0]["finish_reason"].as_str().unwrap_or("").to_string(), j["usage"]["prompt_tokens"].as_u64(), j["usage"]["completion_tokens"].as_u64(), j["model"].as_str().unwrap_or(&model).to_string()),
     };
@@ -456,4 +478,86 @@ fn azure_platform_token() -> Result<(String, i64)> {
     if let Some(id) = env("AZURE_CLIENT_ID") { r = r.query("client_id", &id) }
     let s = read(r.call(), "the instance metadata service").context("No Azure credentials: set ai.api-key, or give Papillon a managed identity or AKS workload identity with access to the resource")?;
     parse(s)
+}
+
+// Only the platform metadata service uses plain HTTP away from loopback.
+fn google_url(s: &str) -> Result<()> {
+    let u = url::Url::parse(s).map_err(|_| anyhow!("Invalid Google endpoint"))?;
+    let local = match u.host() {
+        Some(url::Host::Domain("localhost")) => true,
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        _ => false,
+    };
+    if !(u.scheme() == "https" || (local && u.scheme() == "http")) || u.password().is_some() || !u.username().is_empty() || u.query().is_some() || u.fragment().is_some() {
+        bail!("Google endpoints require https:// or loopback, without credentials, query or fragment")
+    }
+    Ok(())
+}
+
+static GOOGLE_TOKEN: std::sync::Mutex<Option<(String, chrono::DateTime<chrono::Utc>)>> = std::sync::Mutex::new(None);
+fn google_token() -> Result<String> {
+    let mut kept = GOOGLE_TOKEN.lock().unwrap_or_else(|e| e.into_inner());
+    let now = chrono::Utc::now();
+    if let Some((t, _)) = kept.as_ref().filter(|(_, u)| *u > now + chrono::Duration::minutes(5)) { return Ok(t.clone()) }
+    let agent = crate::tls::http().redirects(0).timeout(Duration::from_secs(10)).build();
+    let response = if let Some(file) = std::env::var_os("GOOGLE_APPLICATION_CREDENTIALS") {
+        use jsonwebtoken::{Algorithm, EncodingKey, Header};
+        let data = std::fs::read(file).context("Couldn't read GOOGLE_APPLICATION_CREDENTIALS")?;
+        let j: J = serde_json::from_slice(&data).context("Expected Google service account JSON")?;
+        if j["type"] != "service_account" { bail!("GOOGLE_APPLICATION_CREDENTIALS must name a service account key file") }
+        let uri = j["token_uri"].as_str().unwrap_or("https://oauth2.googleapis.com/token");
+        google_url(uri)?;
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = j["private_key_id"].as_str().map(String::from);
+        let email = j["client_email"].as_str().context("Missing service account client_email")?;
+        let key = EncodingKey::from_rsa_pem(j["private_key"].as_str().context("Missing service account private_key")?.as_bytes())
+            .map_err(|_| anyhow!("Invalid Google service account private key"))?;
+        let claims = json!({"iss":email, "aud":uri, "scope":"https://www.googleapis.com/auth/cloud-platform",
+            "iat":now.timestamp(), "exp":now.timestamp()+3600});
+        let jwt = jsonwebtoken::encode(&header, &claims, &key).context("Couldn't sign Google service account assertion")?;
+        agent.post(uri).send_form(&[("grant_type","urn:ietf:params:oauth:grant-type:jwt-bearer"),("assertion",&jwt)])
+    } else {
+        let host = std::env::var("GCE_METADATA_HOST").unwrap_or_else(|_| "metadata.google.internal".into());
+        let base = if host.contains("://") { host } else { format!("http://{host}") };
+        if !matches!(base.as_str(), "http://metadata.google.internal" | "http://169.254.169.254") { google_url(&base)? }
+        agent.get(&format!("{}/computeMetadata/v1/instance/service-accounts/default/token", base.trim_end_matches('/')))
+            .set("Metadata-Flavor", "Google").timeout(Duration::from_secs(3)).call()
+    };
+    let r = match response {
+        Ok(r) if r.status() == 200 => r,
+        Ok(r) | Err(ureq::Error::Status(_, r)) => bail!("Google refused the token request ({})", r.status()),
+        Err(_) => bail!("Couldn't reach Google token service. Check workload identity or GOOGLE_APPLICATION_CREDENTIALS"),
+    };
+    let j: J = serde_json::from_reader(r.into_reader().take(65536)).context("Invalid Google token response")?;
+    let token = j["access_token"].as_str().filter(|t| !t.is_empty() && !t.contains(char::is_whitespace)).context("Invalid Google access_token")?;
+    let secs = j["expires_in"].as_i64().filter(|s| *s > 0).context("Invalid Google expires_in")?;
+    *kept = Some((token.into(), now + chrono::Duration::seconds(secs.min(86400))));
+    Ok(token.into())
+}
+
+// Skills return one complete answer. Never accept a partial stream as a successful result.
+fn vertex_answer(body: &str) -> Result<J> {
+    let mut answer = J::Null;
+    let mut text = String::new();
+    for data in body.lines().filter_map(|l| l.strip_prefix("data:")) {
+        let event: J = serde_json::from_str(data).context("Invalid Vertex stream event")?;
+        match event["type"].as_str().unwrap_or("") {
+            "message_start" if event["message"].is_object() && event["message"]["usage"].is_object() => answer = event["message"].clone(),
+            "message_start" => bail!("Invalid Vertex message"),
+            "content_block_start" => text.push_str(event["content_block"]["text"].as_str().unwrap_or("")),
+            "content_block_delta" => text.push_str(event["delta"]["text"].as_str().unwrap_or("")),
+            "message_delta" if answer.is_object() => {
+                answer["stop_reason"] = event["delta"]["stop_reason"].clone();
+                answer["usage"]["output_tokens"] = event["usage"]["output_tokens"].clone();
+            }
+            "message_stop" if answer["stop_reason"].is_string() => {
+                answer["content"] = json!([{"type":"text","text":text}]);
+                return Ok(answer)
+            }
+            "error" => bail!("Vertex reported a streaming error"),
+            _ => (),
+        }
+    }
+    bail!("Incomplete Vertex stream")
 }
