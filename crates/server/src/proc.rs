@@ -139,10 +139,10 @@ pub fn with_types<'a>(h: &PHost<'a>, versions: &J) -> Result<PHost<'a>> {
 fn lock_tree(h: &PHost, id: i64) -> Result<()> {
     h.c.borrow_mut().query("with recursive ancestors as (
         select id,parent from pp_process where id=$1
-        union all select p.id,p.parent from pp_process p join ancestors a on p.id=a.parent
+        union select p.id,p.parent from pp_process p join ancestors a on p.id=a.parent
     ), tree(id) as (
         select id from ancestors where parent is null
-        union all select p.id from pp_process p join tree t on p.parent=t.id where p.status in ('active','paused')
+        union select p.id from pp_process p join tree t on p.parent=t.id where p.status in ('active','paused')
     ) select p.id from pp_process p join tree t on t.id=p.id order by p.id for update of p", &[&id])?;
     Ok(())
 }

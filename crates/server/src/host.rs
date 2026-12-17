@@ -236,7 +236,10 @@ impl<'a> PHost<'a> {
             if method == "TRACE" { return err("TRACE cannot carry OAuth credentials") }
             let system = cs_obj.as_ref().ok_or_else(|| ExprError::new("Missing connected system"))?;
             let token = match crate::oauth::bearer(self, system, &base, &url) {
-                Ok(token) => token, Err(e) => return fail("Couldn't get an OAuth token", e),
+                Ok(token) => token,
+                // A database failure has aborted the transaction: the save can't go on, so don't pretend it can
+                Err(e) if e.downcast_ref::<postgres::Error>().is_some() => return Err(x(e)),
+                Err(e) => return fail("Couldn't get an OAuth token", e),
             };
             r = r.set("Authorization", &format!("Bearer {token}"));
         } else if let (Some(u), Some(p)) = (self.secret(cs, "username").or_else(|| shared["authDetails"]["username"].as_str().map(Into::into)), self.secret(cs, "password")) { use base64::Engine; r = r.set("Authorization", &format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}")))) }
@@ -248,7 +251,7 @@ impl<'a> PHost<'a> {
         else if multipart {
             let (content_type, data) = match crate::multipart::encode(self, &pairs("parts"), &d["config"]["body"], ev) {
                 Ok(data) => data,
-                Err(e) if e.is::<ExprError>() => return Err(x(e)),
+                Err(e) if e.is::<ExprError>() || e.downcast_ref::<postgres::Error>().is_some() => return Err(x(e)),
                 Err(e) => return fail("Couldn't build the multipart request", e),
             };
             r.set("Content-Type", &content_type).send_bytes(&data)
