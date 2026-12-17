@@ -1427,7 +1427,7 @@ impl ProcHost for PHost<'_> {
                         // Blank means leave it as it is, so an empty variable can't wipe someone's email
                         if !v.is_null() && !v.to_text().trim().is_empty() { changes[key] = J::String(v.to_text()); }
                     }
-                    crate::admin::edit_user(&mut self.c.borrow_mut(), &name, &changes).map_err(x)?;
+                    crate::admin::edit_user(&mut **self.c.borrow_mut(), &name, &changes).map_err(x)?;
                     self.app.log.audit(&self.user.username, "", "user-change", &name);
                 } else {
                     let add = arg(a, "AddGroups").items();
@@ -1452,7 +1452,7 @@ impl ProcHost for PHost<'_> {
                 self.admin_only("create user accounts")?;
                 let (name, pw) = (arg(a, "UserName").to_text(), arg(a, "Password").to_text());
                 // Without a password the person gets a temporary one and must change it
-                crate::admin::add_user(&mut self.c.borrow_mut(), name.trim(), &arg(a, "FirstName").to_text(), &arg(a, "LastName").to_text(), &arg(a, "Email").to_text(), "user", (!pw.is_empty()).then_some(pw.as_str())).map_err(x)?;
+                crate::admin::insert_user(&mut **self.c.borrow_mut(), name.trim(), &arg(a, "FirstName").to_text(), &arg(a, "LastName").to_text(), &arg(a, "Email").to_text(), "user", (!pw.is_empty()).then_some(pw.as_str()), "", "", None, &[], &self.user.username).map_err(x)?;
                 self.app.log.audit(&self.user.username, "", "user-create", name.trim());
                 f(vec![("NewUsername", Value::obj("user", name.trim()))])
             }

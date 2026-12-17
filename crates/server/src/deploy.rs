@@ -130,7 +130,10 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
     }
     if go {
         if let Err(e) = tables(app, c, &p, &mut log, user) { let _ = c.batch_execute("rollback"); return Err(e) }
-        store::audit(&mut **c, user, "import", "", &format!("{ok} imported, {skipped} skipped, {} failed", total - ok - skipped))?;
+        if let Err(e) = store::audit(&mut **c, user, "import", "", &format!("{ok} imported, {skipped} skipped, {} failed", total - ok - skipped)) {
+            c.batch_execute("rollback")?;
+            return Err(e)
+        }
         c.batch_execute("commit")?;
         app.store.fresh(c)?;
     }
@@ -309,7 +312,10 @@ pub fn begin(app: &'static App, kind: &str, name: &str, by: &str, pkg: Vec<u8>, 
     let mut c = app.pool.get()?;
     let running: i64 = c.query_one("select count(*) from pp_deployment where status='IN_PROGRESS' and at > now() - interval '1 hour'", &[])?.get(0);
     if running >= 20 { bail!("20 deployments are already running. Try again shortly") }
-    c.execute("insert into pp_deployment(id,kind,name,status,by,artifact) values ($1,$2,$3,'IN_PROGRESS',$4,$5)", &[&id, &kind, &name, &by, &pkg])?;
+    let mut t = c.transaction()?;
+    t.execute("insert into pp_deployment(id,kind,name,status,by,artifact) values ($1,$2,$3,'IN_PROGRESS',$4,$5)", &[&id, &kind, &name, &by, &pkg])?;
+    store::audit(&mut t,by,"deployment",&id,kind)?;
+    t.commit()?;
     let (i, go, by, name) = (id.clone(), kind == "import", by.to_string(), name.to_string());
     crate::db::background(move || {
         let _slot = slot;
@@ -325,7 +331,12 @@ pub fn finish(p: &Pool, id: &str, st: &str, sum: &J, log: &str) { if let Ok(mut 
 /// Exports in the background. The artifact is the package; `icf` is a customization file to fill in.
 pub fn begin_export(app: &'static App, ids: Vec<String>, name: &str, by: &str) -> Result<String> {
     let id = uuid::Uuid::new_v4().to_string();
-    app.pool.get()?.execute("insert into pp_deployment(id,kind,name,status,by) values ($1,'export',$2,'IN_PROGRESS',$3)", &[&id, &name, &by])?;
+    let mut c = app.pool.get()?;
+    let mut t = c.transaction()?;
+    t.execute("insert into pp_deployment(id,kind,name,status,by) values ($1,'export',$2,'IN_PROGRESS',$3)", &[&id, &name, &by])?;
+    store::audit(&mut t,by,"deployment",&id,"export")?;
+    t.commit()?;
+    drop(c);
     let (i, by, name) = (id.clone(), by.to_string(), name.to_string());
     crate::db::background(move || {
         let r = (|| -> Result<Export> { let mut c = app.pool.get()?; let reg = app.store.fresh(&mut c)?; let e = export(&app.cfg, &mut c, &reg, &ids, |_| true)?; c.execute("update pp_deployment set artifact=$2, icf=$3 where id=$1", &[&i, &e.zip, &e.icf])?; Ok(e) })();

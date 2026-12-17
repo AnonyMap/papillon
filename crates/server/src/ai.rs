@@ -347,25 +347,26 @@ pub fn metered(app: &crate::App, who: &str, target: &str, ask: &Ask) -> std::res
     // Reserve the call before sending it, on its own connection: the row survives a form, test run or
     // step that rolls back, and parallel calls can't all pass the hourly limit
     let limit = cfg.int("ai.calls-per-user-hour") as i64;
-    let id: Option<i64> = (|| -> Result<Option<i64>> {
+    let reserved = (|| -> Result<bool> {
         let mut c = app.pool.get_timeout(Duration::from_secs(10))?;
         let mut t = c.transaction()?;
         t.execute("select pg_advisory_xact_lock(hashtext('papillon ai ' || $1))", &[&who])?;
         if limit > 0 {
-            let n: i64 = t.query_one("select count(*) from pp_audit where username=$1 and action='ai skill' and at > now() - interval '1 hour'", &[&who])?.get(0);
-            if n >= limit { return Ok(None) }
+            let n: i64 = t.query_one("select count(*) from pp_audit where username=$1 and action='ai skill' and detail='asking' and at > now() - interval '1 hour'", &[&who])?.get(0);
+            if n >= limit { return Ok(false) }
         }
-        let id = t.query_one("insert into pp_audit(username,action,target,detail) values ($1,'ai skill',$2,'asking') returning id", &[&who, &target])?.get(0);
+        crate::store::audit(&mut t,who,"ai skill",target,"asking")?;
         t.commit()?;
-        Ok(Some(id))
+        Ok(true)
     })().map_err(|e| { app.log.error(&format!("Couldn't reserve AI request {target} for {who}: {e:#}")); ("The AI service couldn't answer", "Papillon couldn't record the request. Try again in a moment".to_string()) })?;
-    let Some(id) = id else { return Err(("Too many AI requests", format!("{who} has made the most AI requests ai.calls-per-user-hour allows in an hour ({limit})"))) };
+    if !reserved { return Err(("Too many AI requests", format!("{who} has made the most AI requests ai.calls-per-user-hour allows in an hour ({limit})"))) };
     app.log.audit(who, "", "ai skill", target);
     let r = self::ask(cfg, ask);
     let detail = match &r { Ok(a) => format!("{} {}: {} tokens in, {} out", cfg.get("ai.provider"), a.model, a.input_tokens, a.output_tokens), Err(e) => format!("{}: failed: {e}", cfg.get("ai.provider")) };
     if let Err(e) = &r { app.log.error(&format!("AI request {target} for {who}: {e:#}")) }
-    let done = app.pool.get_timeout(Duration::from_secs(10)).map_err(anyhow::Error::from).and_then(|mut c| Ok(c.execute("update pp_audit set detail=$2 where id=$1", &[&id, &detail])?));
-    if let Err(e) = done { app.log.error(&format!("Couldn't record AI request {target}: {e}")) }
+    app.pool.get_timeout(Duration::from_secs(10)).map_err(anyhow::Error::from)
+        .and_then(|mut c| crate::store::audit(&mut *c,who,"ai skill",target,&detail))
+        .map_err(|e| { app.log.error(&format!("Couldn't record AI request {target}: {e}")); ("Audit failed","Could not record the AI result".to_owned()) })?;
     Ok(r)
 }
 

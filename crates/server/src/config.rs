@@ -29,6 +29,14 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("cleanup.process-days", "0", "Days to keep completed and cancelled processes and their tasks. Zero keeps them indefinitely"),
     ("cleanup.version-days", "0", "Days to keep archived object versions. Zero keeps them indefinitely"),
     ("cleanup.screen-hours", "12", "Hours before a newly opened screen expires"),
+    ("account.inactive-days", "0", "Disable non-administrators after this many days without signing in. 0 disables inactivity checks"),
+    ("account.inactive-exempt", "", "Comma-separated additional usernames exempt from inactivity, including emergency accounts"),
+    ("session.max-concurrent", "0", "Maximum browser sessions per person. 0 for unlimited"),
+    ("audit.retention-days", "0", "Remove verified audit prefixes older than this many days. 0 keeps everything"),
+    ("password.require-classes", "0", "How many of upper, lower, decimal digit and special character are required"),
+    ("password.history", "0", "Number of recent passwords that cannot be reused, including the current password"),
+    ("password.min-age-days", "0", "Minimum days between voluntary password changes"),
+    ("password.max-age-days", "0", "Days before a local password must be changed. 0 disables expiry"),
     ("session.hours", "8", "Hours before people must sign in again, however active they are"),
     ("session.idle-minutes", "65", "Minutes without activity before people must sign in again"),
     ("session.admin-idle-minutes", "65", "The same, for administrators"),
@@ -226,6 +234,11 @@ impl Config {
             if !c.get(k).parse::<u32>().is_ok_and(|n| (min..=365000).contains(&n)) { bail!("{k} must be a whole number between {min} and 365000") }
         }
         if c.int("upload.max-mb") > 1023 { bail!("upload.max-mb must be at most 1023 MiB") }
+        for k in ["account.inactive-days", "session.max-concurrent", "audit.retention-days", "password.require-classes", "password.history", "password.min-age-days", "password.max-age-days"] {
+            let max = match k { "password.require-classes" => 4, "password.history" => 100, _ => 365000 };
+            if !c.get(k).parse::<u32>().is_ok_and(|x| x <= max) { bail!("{k} must be a whole number between 0 and {max}") }
+        }
+        if c.int("password.max-age-days") != 0 && c.int("password.min-age-days") >= c.int("password.max-age-days") { bail!("password.min-age-days must be below password.max-age-days") }
         if c.int("password.min-length") < 8 { bail!("password.min-length must be at least 8") }
         #[cfg(not(target_arch = "wasm32"))]
         crate::ai::validate(&c)?;
@@ -263,6 +276,18 @@ pub fn hostname() -> String { "browser".into() }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn security_policy_ranges() {
+        let d = std::env::temp_dir().join(format!("pp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(d.join("conf")).unwrap();
+        for (input, setting) in [("password.require-classes=5","password.require-classes"), ("password.history=101","password.history"),
+            ("password.min-age-days=30\npassword.max-age-days=30","password.min-age-days"),
+            ("session.max-concurrent=-1","session.max-concurrent"), ("account.inactive-days=invalid","account.inactive-days"),
+            ("audit.retention-days=-1","audit.retention-days")] {
+            std::fs::write(d.join("conf/custom.properties"), input).unwrap();
+            assert!(Config::from_dir(&d).unwrap_err().to_string().contains(setting));
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
     #[test] fn topology_rules() {
         assert_eq!(Topology::parse("<topology><node host='a'/><node host='b' port='9' roles='web'/></topology>").unwrap().nodes[1].port, 9);
         for (x, m) in [("<topology><node/></topology>", "no host"), ("<topology><node host='a' roles='db'/></topology>", "unknown role"), ("<topology><node host='a' roles='web'/></topology>", "engine role"), ("<topology><node host='a'/><node host='a'/></topology>", "two nodes"), ("<x/>", "<topology>")] { let e = Topology::parse(x).unwrap_err().to_string(); assert!(e.contains(m), "{e}"); }

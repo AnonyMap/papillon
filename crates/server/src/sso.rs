@@ -85,6 +85,8 @@ fn owner<'a>(c: &mut Conn, idps: &'a [Idp], username: &str, made_by: Option<&str
 pub struct Person { pub username: String, pub first: String, pub last: String, pub email: String, pub groups: Option<Vec<String>> }
 /// Brings an account up to date with what the provider says, creating it if allowed.
 pub fn sync(c: &mut Conn, i: &Idp, p: &Person, may_create: bool) -> Result<User> {
+    let mut t = c.transaction()?;
+    let c = &mut t;
     let u = p.username.trim();
     if u.is_empty() { bail!("{} didn't say who this is. Check the username claim or attribute", i.name) }
     match c.query_opt("select username, active, idp, password is not null, coalesce(email,'') from pp_user where lower(username)=lower($1)", &[&u])? {
@@ -126,7 +128,7 @@ pub fn sync(c: &mut Conn, i: &Idp, p: &Person, may_create: bool) -> Result<User>
             c.execute("insert into pp_user(username,first_name,last_name,email,role,idp) values ($1,$2,$3,$4,'user',$5)", &[&u, &p.first, &p.last, &p.email, &i.id])?;
             c.execute("insert into pp_group_member values ('SYSTEM_GROUP_ROLE_APPLICATION_USERS',$1,false) on conflict do nothing", &[&u])?;
             if let Some(g) = i.auth_group() { c.execute("insert into pp_group_member values ($1,$2,false) on conflict do nothing", &[&g, &u])?; }
-            crate::store::audit(&mut **c, "system", "user-create", u, &format!("by {}", i.name))?;
+            crate::store::audit(c, "system", "user-create", u, &format!("by {}", i.name))?;
         }
     }
     // Roles can follow the provider's groups: administrator, designer, or neither
@@ -141,10 +143,10 @@ pub fn sync(c: &mut Conn, i: &Idp, p: &Person, may_create: bool) -> Result<User>
             // Never leaves Papillon without an active administrator
             let others: i64 = c.query_one("select count(*) from pp_user where role='admin' and active and lower(username)<>lower($1)", &[&name])?.get(0);
             if cur == "admin" && others == 0 {
-                crate::store::audit(&mut **c, "system", "user-change", &name, &format!("kept as administrator: {} would remove the last one", i.name))?;
+                crate::store::audit(c, "system", "user-change", &name, &format!("kept as administrator: {} would remove the last one", i.name))?;
             } else {
                 c.execute("update pp_user set role=$2 where username=$1", &[&name, &want])?;
-                crate::store::audit(&mut **c, "system", "user-change", &name, &format!("role {cur} to {want}, from {}", i.name))?;
+                crate::store::audit(c, "system", "user-change", &name, &format!("role {cur} to {want}, from {}", i.name))?;
             }
         }
     }
@@ -158,7 +160,9 @@ pub fn sync(c: &mut Conn, i: &Idp, p: &Person, may_create: bool) -> Result<User>
             else { c.execute("delete from pp_group_member where grp=$1 and lower(member)=lower($2) and not is_group", &[&g, &u])?; }
         }
     }
-    auth::load(c, u)?.context("The account disappeared")
+    let user = auth::load_user(c,u)?.context("The account is unavailable")?;
+    t.commit()?;
+    Ok(user)
 }
 
 /// Only HTTPS and LDAPS, except on this machine, where tests and trials run.

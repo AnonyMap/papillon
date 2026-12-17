@@ -13,19 +13,28 @@ pub fn sha(s: &str) -> String { Sha256::digest(s).iter().map(|b| format!("{b:02x
 
 /// The sign-in rules from the configuration. `configure` sets them when a node starts.
 #[derive(Clone, Debug)]
-pub struct Policy { pub min_password: usize, pub max_failures: i64, pub lockout_minutes: i32, pub hours: i32, pub idle: i32, pub admin_idle: i32 }
-impl Default for Policy { fn default() -> Self { Policy { min_password: 10, max_failures: 5, lockout_minutes: 15, hours: 8, idle: 65, admin_idle: 65 } } }
+pub struct Policy { pub classes: usize, pub history: i64, pub min_age: i32, pub max_age: i32, pub sessions: i64, pub min_password: usize, pub max_failures: i64, pub lockout_minutes: i32, pub hours: i32, pub idle: i32, pub admin_idle: i32 }
+impl Default for Policy { fn default() -> Self { Policy { classes: 0, history: 0, min_age: 0, max_age: 0, sessions: 0, min_password: 10, max_failures: 5, lockout_minutes: 15, hours: 8, idle: 65, admin_idle: 65 } } }
 static POLICY: std::sync::OnceLock<Policy> = std::sync::OnceLock::new();
 pub fn configure(c: &crate::config::Config) {
     let n = |k: &str| c.int(k) as i32;
     crate::sso::set_key(c.get("secret.key"));
-    let _ = POLICY.set(Policy { min_password: c.int("password.min-length") as usize, max_failures: c.int("login.max-failures") as i64, lockout_minutes: n("login.lockout-minutes"), hours: n("session.hours"), idle: n("session.idle-minutes"), admin_idle: n("session.admin-idle-minutes") });
+    let _ = POLICY.set(Policy { classes: n("password.require-classes") as usize, history: c.int("password.history") as i64,
+        min_age: n("password.min-age-days"), max_age: n("password.max-age-days"), sessions: c.int("session.max-concurrent") as i64, min_password: c.int("password.min-length") as usize, max_failures: c.int("login.max-failures") as i64, lockout_minutes: n("login.lockout-minutes"), hours: n("session.hours"), idle: n("session.idle-minutes"), admin_idle: n("session.admin-idle-minutes") });
 }
 pub fn policy() -> Policy { POLICY.get().cloned().unwrap_or_default() }
+
+fn classes(p: &str) -> usize {
+    [p.chars().any(char::is_uppercase), p.chars().any(char::is_lowercase),
+     p.chars().any(|x| x.is_ascii_digit()), p.chars().any(|x| !x.is_alphanumeric() && !x.is_whitespace() && !x.is_control())]
+        .into_iter().filter(|x| *x).count()
+}
 
 pub fn hash_password(username: &str, p: &str) -> Result<String> {
     let min = policy().min_password;
     if p.chars().count() < min { bail!("Use a password with at least {min} characters") }
+    let required = policy().classes;
+    if classes(p) < required { bail!("Use at least {required} of uppercase, lowercase, digit and special character") }
     let folded = p.to_lowercase();
     // A one- or two-letter username would rule out too many passwords
     if username.chars().count() >= 3 && folded.contains(&username.to_lowercase()) || folded.trim() == username.to_lowercase() { bail!("Choose a password that doesn't contain your username") }
@@ -49,8 +58,9 @@ impl User {
     pub fn admin(&self) -> bool { self.role == "admin" }
     pub fn designer(&self) -> bool { self.role != "user" }
 }
-pub fn load(c: &mut Conn, name: &str) -> Result<Option<User>> {
-    let Some(r) = c.query_opt("select username, first_name, last_name, role, must_change, locale, department, supervisor, zone, coalesce(nullif(zone,''), (select value #>> '{}' from pp_setting where key='time.zone'), 'GMT') from pp_user where lower(username)=lower($1) and active", &[&name])? else { return Ok(None) };
+pub fn load(c: &mut Conn, name: &str) -> Result<Option<User>> { load_user(&mut **c, name) }
+pub fn load_user(c: &mut impl postgres::GenericClient, name: &str) -> Result<Option<User>> {
+    let Some(r) = c.query_opt("select username, first_name, last_name, role, must_change or (password is not null and $2::int>0 and pp_local_password(username,idp) and password_at<=now()-make_interval(days=>$2)), locale, department, supervisor, zone, coalesce(nullif(zone,''), (select value #>> '{}' from pp_setting where key='time.zone'), 'GMT') from pp_user where lower(username)=lower($1) and active and (expires_on is null or expires_on>(now() at time zone 'UTC')::date)", &[&name,&policy().max_age])? else { return Ok(None) };
     let username: String = r.get(0);
     // Every group the person is in, directly or through nested groups
     let groups = c.query("with recursive g(id) as (
@@ -62,7 +72,7 @@ pub fn load(c: &mut Conn, name: &str) -> Result<Option<User>> {
     Ok(Some(User { name: if full.is_empty() { username.clone() } else { full }, username, role: r.get(3), must_change: r.get(4), locale: r.get(5), zone: r.get(9), zone_override: r.get(8), groups }))
 }
 
-pub enum Login { Ok { token: String, csrf: String, user: User, recovery: Vec<String> }, Challenge(J), Verified, Wrong, Locked, Elsewhere(String) }
+pub enum Login { Ok { token: String, csrf: String, user: User, recovery: Vec<String>, info: J }, Challenge(J), Verified, Wrong, Locked, Elsewhere(String) }
 /// Checks a username and password: against Papillon's own passwords, or against the directory
 /// that this person signs in with. A successful check starts a session.
 #[derive(Clone, Copy)]
@@ -90,11 +100,13 @@ pub fn login(c: &mut Conn, name: &str, pw: &str, ip: &str, purpose: Purpose) -> 
     if locks.get(0) { return Ok(Login::Locked) }
     #[allow(unused_mut)]
     let mut recovery = Vec::new();
+    let mut local_hash = None;
     let ok = match crate::sso::password(c, name, pw)? {
         crate::sso::Pass::Local => {
-            let hash = c.query_opt("select password from pp_user where lower(username)=lower($1) and active", &[&name])?.and_then(|r| r.get::<_, Option<String>>(0));
+            let hash = c.query_opt("select password from pp_user where lower(username)=lower($1) and active and (expires_on is null or expires_on>(now() at time zone 'UTC')::date)", &[&name])?.and_then(|r| r.get::<_, Option<String>>(0));
             #[allow(unused_mut)]
             let mut valid = verify(pw, hash.as_deref());
+            local_hash = hash.clone();
             #[cfg(not(target_arch = "wasm32"))]
             if valid && !matches!(purpose, Purpose::ChangePassword) {
                 match crate::totp::check(c, name, hash.unwrap(), purpose, &mut recovery)? {
@@ -111,19 +123,52 @@ pub fn login(c: &mut Conn, name: &str, pw: &str, ip: &str, purpose: Purpose) -> 
         // Not a failed attempt: the password was never checked
         crate::sso::Pass::Elsewhere(idp) => { forget(c)?; return Ok(Login::Elsewhere(idp)) }
     };
-    if ok { c.execute("update pp_login set ok=true where id=$1", &[&attempt])?; }
-    if !ok { return Ok(Login::Wrong) }
-    c.execute("delete from pp_login where lower(username)=lower($1) and not ok", &[&name])?;
-    if matches!(purpose, Purpose::ChangePassword) { return Ok(Login::Verified) }
+    if !ok {
+        let mut t = c.transaction()?;
+        t.execute("update pp_user set failed_since=failed_since+1 where lower(username)=lower($1) and active", &[&name])?;
+        crate::store::audit(&mut t, name, "sign-in-failed", ip, "")?;
+        t.commit()?;
+        return Ok(Login::Wrong)
+    }
+    if matches!(purpose, Purpose::ChangePassword) {
+        forget(c)?;
+        return Ok(Login::Verified)
+    }
     let Some(user) = load(c, name)? else { return Ok(Login::Wrong) };
-    let (token, csrf) = start(c, &user, None)?;
-    Ok(Login::Ok { token, csrf, user, recovery })
+    // Basic authentication never owns or evicts a browser session.
+    let browser = matches!(purpose, Purpose::Browser(_));
+    let (token, csrf, info) = record_login(c, &user, None, browser, local_hash.as_deref(), attempt)?;
+    Ok(Login::Ok { token, csrf, user, recovery, info })
 }
-/// Starts a session. `idp` is the provider and ID token to sign out of with it, if any.
+/// Starts a session for an identity provider, retaining its ID token for logout.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn start(c: &mut Conn, user: &User, idp: Option<(&str, &str)>) -> Result<(String, String)> {
-    let (token, csrf) = (token(), token());
-    c.execute("insert into pp_session(hash,username,csrf,expires,idp,id_token) values ($1,$2,$3, now() + make_interval(hours => $4),$5,$6)", &[&sha(&token), &user.username, &csrf, &policy().hours, &idp.map(|x| x.0), &idp.map(|x| x.1)])?;
+    let (token, csrf, _) = record_login(c, user, idp, true, None, None)?;
     Ok((token, csrf))
+}
+fn record_login(c: &mut Conn, user: &User, idp: Option<(&str, &str)>, browser: bool,
+                checked_hash: Option<&str>, attempt: Option<i64>) -> Result<(String, String, J)> {
+    let (token, csrf) = (token(), token());
+    let mut t = c.transaction()?;
+    let row = t.query_one("select jsonb_build_object('at',last_sign_in,'failed',failed_since) from pp_user
+        where username=$1 and active and (expires_on is null or expires_on>(now() at time zone 'UTC')::date)
+        and ($2::text is null or password=$2) for update", &[&user.username,&checked_hash])?;
+    if let Some(id) = attempt {
+        t.execute("update pp_login set ok=true where id=$1", &[&id])?;
+        t.execute("delete from pp_login where lower(username)=lower($1) and not ok and id<$2", &[&user.username,&id])?;
+    }
+    t.execute("update pp_user set last_sign_in=clock_timestamp(), failed_since=0 where username=$1", &[&user.username])?;
+    if browser {
+        let p = policy();
+        if p.sessions > 0 {
+            t.execute("delete from pp_session where username=$1 and (expires<=now() or seen<=now()-make_interval(mins=>$2))", &[&user.username, &if user.admin() { p.admin_idle } else { p.idle }])?;
+            t.execute("delete from pp_session where hash in (select hash from pp_session where username=$1 order by issued desc,hash offset $2)", &[&user.username,&(p.sessions-1)])?;
+        }
+        t.execute("insert into pp_session(hash,username,csrf,expires,idp,id_token,sign_in_info) values ($1,$2,$3, now() + make_interval(hours => $4),$5,$6,$7)", &[&sha(&token), &user.username, &csrf, &p.hours, &idp.map(|x| x.0), &idp.map(|x| x.1), &row.get::<_,J>(0)])?;
+    }
+    crate::store::audit(&mut t, &user.username, "sign-in", if browser { "browser" } else { "basic" }, "")?;
+    t.commit()?;
+    Ok((token, csrf, row.get(0)))
 }
 /// The person a session belongs to, unless it has expired or sat unused too long.
 pub fn session(c: &mut Conn, token: &str) -> Result<Option<(User, String)>> {
@@ -171,6 +216,11 @@ pub fn level(reg: &Registry, u: &User, o: &Obj) -> Level {
 mod tests {
     use super::*;
     #[test] fn secrets_round_trip_and_need_the_same_key() { let b = encrypt("a key that is long", "hunter2").unwrap(); assert_eq!(decrypt("a key that is long", &b).unwrap(), "hunter2"); assert!(decrypt("another key entirely", &b).is_err()); assert!(encrypt("short", "x").is_err()); }
+    #[test] fn character_classes() {
+        assert_eq!(classes("Ab1!"),4);
+        assert_eq!(classes("aaa   "),1);
+        assert_eq!(classes("Éé0"),3);
+    }
     #[test] fn passwords() { let h = hash_password("lee", "long enough pw").unwrap(); assert!(verify("long enough pw", Some(&h))); assert!(!verify("wrong", Some(&h))); assert!(!verify("no such person here", None)); assert!(hash_password("lee", "short").is_err()); }
     #[test] fn weak_passwords() {
         assert!(hash_password("Nora", "hi-NORA-2026!!").unwrap_err().to_string().contains("username"));
@@ -185,4 +235,31 @@ mod tests {
         let l = |x: &str| level(&reg, &u, &reg.get(x).unwrap());
         assert_eq!((l("a"), l("b"), l("c"), l("d")), (Level::Editor, Level::None, Level::Viewer, Level::None));
     }
+}
+
+/// Serialize reuse checks with resets. The current password counts as one entry.
+pub fn replace_password(t: &mut impl postgres::GenericClient, name: &str, new: &str, old: Option<&str>, temporary: bool) -> Result<()> {
+    let p = policy();
+    let Some(r) = t.query_opt("select username,password,must_change,password_at>now()-make_interval(days=>$2)
+        from pp_user where lower(username)=lower($1) for update", &[&name,&p.min_age])? else { bail!("There is no user named {name}") };
+    let user: String = r.get(0);
+    let current: Option<String> = r.get(1);
+    if let Some(old) = old {
+        if !verify(old,current.as_deref()) { bail!("The current password isn't right") }
+        if p.min_age>0 && !r.get::<_,bool>(2) && r.get::<_,bool>(3) { bail!("Wait at least {} days between password changes",p.min_age) }
+    }
+    let hash = hash_password(&user,new)?;
+    if p.history>0 {
+        let reused = || anyhow::anyhow!("Choose a password outside your last {} passwords",p.history);
+        if let Some(h) = current {
+            if verify(new,Some(&h)) { return Err(reused()) }
+            for row in t.query("select hash from pp_password_history where username=$1 order by id desc limit $2", &[&user,&(p.history-1)])? {
+                if verify(new,Some(row.get(0))) { return Err(reused()) }
+            }
+            t.execute("insert into pp_password_history(username,hash) values ($1,$2)", &[&user,&h])?;
+        }
+    }
+    t.execute("delete from pp_password_history where id in (select id from pp_password_history where username=$1 order by id desc offset $2)", &[&user,&(p.history-1).max(0)])?;
+    t.execute("update pp_user set password=$2,password_at=clock_timestamp(),must_change=$3 where username=$1", &[&user,&hash,&temporary])?;
+    Ok(())
 }

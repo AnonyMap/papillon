@@ -235,3 +235,73 @@ create table if not exists pp_portal_upload (
     uploaded timestamptz not null default clock_timestamp()
 );
 create index if not exists pp_portal_upload_hour on pp_portal_upload(portal, uploaded);
+
+-- Account age starts at creation for people who have never signed in.
+alter table pp_user add column if not exists expires_on date;
+alter table pp_user add column if not exists last_sign_in timestamptz;
+alter table pp_user add column if not exists failed_since bigint not null default 0;
+alter table pp_user add column if not exists password_at timestamptz not null default now();
+create table if not exists pp_password_history (
+  id bigserial primary key, username text not null references pp_user on delete cascade, hash text not null);
+create index if not exists pp_password_by_user on pp_password_history(username,id);
+alter table pp_session add column if not exists issued timestamptz not null default clock_timestamp();
+alter table pp_session add column if not exists sign_in_info jsonb;
+create index if not exists pp_sessions_by_user on pp_session(username,issued);
+
+-- Sequence allocation precedes row locks. Use the locked head's position, not the
+-- bigserial id, to order concurrent commits. Keep both ends to detect truncation.
+create table if not exists pp_audit_head (
+  singleton boolean primary key check(singleton), base text not null, tip text not null,
+  pos bigint not null, last_id bigint not null);
+alter table pp_audit add column if not exists chain_pos bigint;
+alter table pp_audit add column if not exists previous text;
+alter table pp_audit add column if not exists digest text;
+create unique index if not exists pp_audit_position on pp_audit(chain_pos);
+create or replace function pp_digest(a pp_audit) returns text language sql immutable as $$
+  select encode(sha256(convert_to(jsonb_build_array(a.previous,a.chain_pos,a.id,
+    encode(timestamptz_send(a.at),'hex'),a.username,a.action,a.target,a.detail)::text,'UTF8')),'hex')
+$$;
+do $$
+declare r pp_audit; h text := ''; n bigint := 0; last_row bigint := 0;
+begin
+  if not exists(select from pp_audit_head) then
+    if exists(select from pp_audit where digest is not null) then raise exception 'Missing audit head'; end if;
+    for r in select * from pp_audit order by id loop
+      n := n+1;
+      r.previous := h;
+      r.chain_pos := n;
+      r.digest := pp_digest(r);
+      update pp_audit set previous=h, chain_pos=n, digest=r.digest where id=r.id;
+      h := r.digest;
+      last_row := r.id;
+    end loop;
+    insert into pp_audit_head values(true,'',h,n,last_row);
+  end if;
+end $$;
+alter table pp_audit alter column chain_pos set not null, alter column previous set not null, alter column digest set not null;
+create or replace function pp_chain() returns trigger language plpgsql as $$
+begin
+  select tip,pos+1 into strict new.previous,new.chain_pos from pp_audit_head for update;
+  new.digest := pp_digest(new);
+  update pp_audit_head set tip=new.digest,pos=new.chain_pos,last_id=new.id;
+  return new;
+end $$;
+drop trigger if exists pp_chain_insert on pp_audit;
+create trigger pp_chain_insert before insert on pp_audit for each row execute function pp_chain();
+create or replace function pp_broken_link() returns bigint language sql stable as $$
+  with links as (
+    select id,chain_pos,digest,pp_digest(a) as expected,previous,
+      lag(digest,1,(select base from pp_audit_head)) over(order by chain_pos) as predecessor
+    from pp_audit a
+  )
+  select coalesce((select id from links where expected<>digest or previous is distinct from predecessor order by chain_pos limit 1),
+    (select last_id from pp_audit_head where tip<>coalesce((select digest from pp_audit order by chain_pos desc limit 1),base)),
+    (select 0::bigint where not exists(select from pp_audit_head)))
+$$;
+
+-- Keep local password expiry out of directory and SSO sign-ins (sso::owner).
+create or replace function pp_local_password(who text, provider text) returns boolean language sql stable as $$
+  select not exists(select from pp_idp i where i.enabled and
+    (i.id=provider or exists(select from pp_group_member m where m.grp=i.config->>'authGroup'
+      and not m.is_group and lower(m.member)=lower(who))))
+$$;

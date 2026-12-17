@@ -456,6 +456,8 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
 }
 /// Housekeeping that every engine node may do.
 pub fn cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
+    account_cleanup(c,cfg)?;
+    prune_audit(c,cfg.int("audit.retention-days") as i32)?;
     c.batch_execute("delete from pp_session where expires < now(); delete from pp_auth_state where expires < now(); delete from pp_ui where expires < now(); delete from pp_login where at < now() - interval '90 days'; delete from pp_api_key where expires < now() - interval '90 days';")?;
     c.execute("delete from pp_portal_upload where uploaded <= now()-interval '1 hour'", &[])?;
     // Bound each pass and let concurrent engines skip rows already being cleaned.
@@ -481,5 +483,43 @@ pub fn cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
                 and p.type_versions @> jsonb_build_object(v.uuid,v.version))
             order by v.at limit 1000 for update skip locked)", &[&versions])? == 1000 && start.elapsed().as_secs() < 60 {}
     }
+    Ok(())
+}
+
+fn account_cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
+    let days = cfg.int("account.inactive-days") as i32;
+    let exempt = cfg.get("account.inactive-exempt").split(',').map(str::trim).collect::<Vec<_>>().join(",");
+    let mut t = c.transaction()?;
+    let disabled = t.query("update pp_user set active=false where active and
+        (expires_on <= (now() at time zone 'UTC')::date or
+         ($1::int>0 and role<>'admin' and lower(username)<>all(string_to_array(lower($2),','))
+          and coalesce(last_sign_in,created_at)<=now()-make_interval(days=>$1)))
+        returning username,coalesce(expires_on <= (now() at time zone 'UTC')::date,false)", &[&days,&exempt])?;
+    for row in disabled {
+        let name: String = row.get(0);
+        t.execute("delete from pp_session where username=$1", &[&name])?;
+        crate::store::audit(&mut t,"system","user-deactivate",&name,if row.get(1) { "expired" } else { "inactive" })?;
+    }
+    t.commit()?;
+    Ok(())
+}
+
+fn prune_audit(c: &mut Conn, days: i32) -> Result<()> {
+    if days == 0 { return Ok(()) }
+    let mut t = c.transaction()?;
+    t.query_one("select pos from pp_audit_head for update", &[])?;
+    // Timestamps can be out of order. Never delete across a newer row.
+    let end = t.query_opt("select chain_pos,digest from pp_audit where chain_pos <
+        coalesce((select min(chain_pos) from pp_audit where at>=now()-make_interval(days=>$1)),9223372036854775807)
+        order by chain_pos desc limit 1", &[&days])?;
+    if let Some(r) = end {
+        if let Some(id) = t.query_one("select pp_broken_link()", &[])?.get::<_,Option<i64>>(0) {
+            anyhow::bail!("Audit chain broken at row {id}, refusing retention cleanup")
+        }
+        let count = t.execute("delete from pp_audit where chain_pos<=$1", &[&r.get::<_,i64>(0)])?;
+        t.execute("update pp_audit_head set base=$1", &[&r.get::<_,String>(1)])?;
+        crate::store::audit(&mut t,"system","audit-retention","",&format!("{count} rows removed"))?;
+    }
+    t.commit()?;
     Ok(())
 }
