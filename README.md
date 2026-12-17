@@ -102,7 +102,7 @@ papillon start
 | [Kubernetes](docs/KUBERNETES.md) | A Helm chart with web and engine roles, an environment file each for dev, test and prod, CloudNativePG or a managed database, NetworkPolicy, Istio and Big Bang settings, Argo CD and Flux examples | `tests/kubernetes-envs.sh [cnpg]` on kind: promotion through all three, upgrade under traffic, pod and database-primary loss |
 | [Ansible](docs/ANSIBLE.md) | Playbooks for VMs on Debian 13 or RHEL 9: HAProxy pair with a floating address, PostgreSQL primary and standby, rolling upgrades, fenced failover, backups, offline (air-gapped) installs | `tests/ansible.sh containers` on Debian and `EL=rocky` on Rocky Linux 9: install, failover, rejoin, upgrade under traffic |
 
-For DoD identity (CAC sign-in through the enterprise IdP, SCIM provisioning, the sign-in notice) see [ICAM](docs/ICAM.md).
+For DoD identity (CAC sign-in through the enterprise IdP, SCIM provisioning, the sign-in notice) see [ICAM](docs/ICAM.md). For an authorization to operate, see [AUTHORIZATION](docs/AUTHORIZATION.md).
 
 Settings come from files or from environment variables such as `PAPILLON_DB_HOST`, and `papillon settings` lists them all. Read [Before real use](docs/OPERATIONS.md#before-real-use) first: you need TLS in front, and PostgreSQL TLS is off by default.
 
@@ -167,6 +167,7 @@ All state is in PostgreSQL, so any node can answer any request and you can lose 
 | [ANSIBLE](docs/ANSIBLE.md) | VM playbooks: HA install, upgrades, failover, backups, air-gapped installs |
 | [AI](docs/AI.md) | AI skills: Anthropic, Amazon Bedrock or a self-hosted model, what is sent and what is logged |
 | [ICAM](docs/ICAM.md) | DAF and DoD ICAM: CAC sign-in, automated provisioning, the sign-in notice |
+| [Authorization](docs/AUTHORIZATION.md) | For AOs and assessors: DoD IL2/4/5 and FedRAMP Moderate deployments, NIST 800-53 control statements, SBOM, OSCAL and checklist evidence |
 | [COMPATIBILITY](docs/COMPATIBILITY.md) | What works with Appian packages, how we know, and what we assumed |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | How it works inside |
 | [TODO](docs/TODO.md) | What is missing |

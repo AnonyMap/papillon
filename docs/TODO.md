@@ -26,6 +26,17 @@ Order within a section is roughly by value.
 - [ ] Validate Istio routing, identity restrictions and Kyverno admission on a Big Bang installation.
 - [ ] Exercise GitOps promotion and rollback under Argo CD and Flux against live clusters.
 
+## Authorization
+
+- [ ] **Have an assessor read [AUTHORIZATION.md](AUTHORIZATION.md)** and the control statements, and correct what a real package review finds
+- [ ] Assess against the Application Security and Development STIG in full, not only the starter checklist, and record each finding as fixed or planned
+- [ ] Hash or sign `audit.csv` across nodes, not only the database's audit table, and forward it from Helm deployments too
+- [ ] Mutual TLS client certificates (CAC) presented to Papillon itself, for systems whose IdP can't do it
+- [ ] Field-level security on record types
+- [ ] SAML single logout and IdP-started sign-in
+- [ ] Signed release artifacts (cosign or Sigstore) and SLSA provenance
+- [ ] Marking on portals and per-record markings in exports (CSV, Excel and PDF)
+
 ## Data
 
 - [ ] Aggregate across separate collections when grouping by items from one of them. Grouping and measuring the same collection works.

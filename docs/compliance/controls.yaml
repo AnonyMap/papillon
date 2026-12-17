@@ -1,0 +1,456 @@
+# How Papillon meets NIST SP 800-53 Rev. 5 controls in the FedRAMP Moderate and DoD Impact Level 2/4/5 baselines.
+# tools/oscal.py turns this into an OSCAL component definition and docs/compliance/controls.md. Edit this file, not those.
+#
+# status:         implemented | partial | planned | not-applicable
+# responsibility: papillon  (the software does it; a system inherits it by configuring it as described)
+#                 customer  (the organization deploying it does it; Papillon doesn't)
+#                 shared    (Papillon provides the mechanism; the organization sets and operates it)
+#                 inherited (from the hosting platform: the cloud or data center under its own authorization)
+#
+# This describes the software. A system's own SSP says how its deployment is configured and operated.
+
+- id: AC-2
+  title: Account management
+  status: implemented
+  responsibility: shared
+  implementation: >-
+    Accounts have roles (user, designer, administrator) and group membership. Administrators create, change, turn off and
+    unlock accounts in Admin → Users or with `papillon user`. SCIM 2.0 lets the identity governance system create, change and
+    turn off accounts; turning one off ends its sessions at once. Accounts are turned off, not deleted, so their history stays.
+    Every change is written to the audit log.
+  customer: >-
+    Define account types and approvals, connect the organization's IGA through SCIM, and review accounts on the schedule
+    the SSP sets.
+  evidence: [docs/ICAM.md, crates/server/src/scim.rs, crates/server/src/admin.rs, tests/e2e.py]
+
+- id: AC-2(3)
+  title: Disable accounts
+  status: partial
+  responsibility: shared
+  implementation: >-
+    SCIM deprovisioning turns accounts off at once. `account.inactive-days` turns off accounts that haven't signed in for
+    that many days (DoD uses 35), except those listed in `account.inactive-exempt`, and accounts can be given an expiry date.
+  customer: Set account.inactive-days to the period the SSP requires and keep the IGA's deprovisioning connected.
+  settings: [account.inactive-days, account.inactive-exempt]
+  evidence: [crates/server/src/scim.rs, tests/e2e.py]
+
+- id: AC-2(4)
+  title: Automated audit actions
+  status: implemented
+  responsibility: papillon
+  implementation: >-
+    Creating, changing, turning off, unlocking and removing accounts, role and group changes, and SCIM operations are written
+    to the audit log with who did it, when, from which address and what changed.
+  evidence: [crates/server/src/store.rs, crates/server/src/admin.rs, crates/server/src/scim.rs]
+
+- id: AC-3
+  title: Access enforcement
+  status: implemented
+  responsibility: shared
+  implementation: >-
+    Every request is checked on the server: object security (Viewer, Editor, Administrator per group) for design objects,
+    record-level security rules on record types, task assignment for tasks, and site and portal permissions. Interfaces
+    can't reach data the person couldn't query directly, because queries run as that person.
+  customer: Design applications' group and record security to match the system's access policy.
+  evidence: [docs/ARCHITECTURE.md, crates/server/src/records.rs, crates/server/src/http.rs, tests/e2e.py]
+
+- id: AC-6
+  title: Least privilege
+  status: implemented
+  responsibility: shared
+  implementation: >-
+    Three roles separate running applications, building them and administering the system. Process steps can run as a
+    named service account with only the groups it needs. API keys belong to an account and carry only its rights.
+    The service runs as an unprivileged user with systemd sandboxing (Ansible) or as non-root with a read-only root
+    filesystem (Helm).
+  customer: Grant designer and administrator roles only to people whose duties need them.
+  evidence: [deploy/ansible/roles/papillon, deploy/helm/papillon/values.yaml]
+
+- id: AC-6(9)
+  title: Log use of privileged functions
+  status: implemented
+  responsibility: papillon
+  implementation: Administrative actions, setting changes, deployments, imports and security changes are written to the audit log.
+  evidence: [crates/server/src/store.rs]
+
+- id: AC-7
+  title: Unsuccessful logon attempts
+  status: implemented
+  responsibility: shared
+  implementation: >-
+    After `login.max-failures` failed passwords (default 5) an account is locked for `login.lockout-minutes` (default 15).
+    The count holds across nodes and against guesses sent in parallel. Administrators can unlock it early. Accounts that
+    use CAC/PIV through the identity provider are governed by the provider's policy.
+  customer: Set the values the SSP requires (DoD commonly 3 failures).
+  settings: [login.max-failures, login.lockout-minutes]
+  evidence: [crates/server/src/auth.rs, tests/e2e.py, tests/sso.py]
+
+- id: AC-8
+  title: System use notification
+  status: implemented
+  responsibility: shared
+  implementation: >-
+    `login.notice` shows a notice, such as the Standard Mandatory DoD Notice and Consent Banner, on the sign-in page. Password
+    and single sign-on both refuse to start until it's accepted.
+  customer: Enter the notice text the AO approves.
+  settings: [login.notice, login.notice-title, login.notice-button]
+  evidence: [docs/ICAM.md, tests/sso.py]
+
+- id: AC-9
+  title: Previous logon notification
+  status: partial
+  responsibility: papillon
+  implementation: After signing in, people are shown when they last signed in and how many failed attempts there have been since.
+  evidence: [crates/server/src/auth.rs]
+
+- id: AC-10
+  title: Concurrent session control
+  status: partial
+  responsibility: shared
+  implementation: "`session.max-concurrent` limits each account's sessions; signing in again ends the oldest."
+  customer: Set the limit the SSP requires.
+  settings: [session.max-concurrent]
+
+- id: AC-11
+  title: Device lock
+  status: not-applicable
+  responsibility: customer
+  implementation: Papillon is a web application. Device lock is provided by the endpoint's operating system.
+  customer: Enforce screen lock on endpoints through the organization's endpoint configuration.
+
+- id: AC-12
+  title: Session termination
+  status: implemented
+  responsibility: shared
+  implementation: >-
+    Sessions end after `session.idle-minutes` without activity (`session.admin-idle-minutes` for administrators) and after
+    `session.hours` regardless of activity. Signing out, turning an account off, and SCIM deprovisioning end sessions on
+    every node at once.
+  customer: Set idle limits to the SSP's values (DoD commonly 15 minutes; 10 for administrators).
+  settings: [session.idle-minutes, session.admin-idle-minutes, session.hours]
+  evidence: [crates/server/src/auth.rs, tests/sso.py]
+
+- id: AC-17
+  title: Remote access
+  status: implemented
+  responsibility: shared
+  implementation: >-
+    All access is over HTTPS through the organization's TLS-terminating proxy or ingress. Administrative functions use the
+    same authenticated web interface; no separate remote administration service is exposed. Command-line administration
+    runs on the host.
+  customer: Terminate TLS at an approved proxy and restrict network access to the service to it.
+
+- id: AU-2
+  title: Event logging
+  status: implemented
+  responsibility: shared
+  implementation: >-
+    Sign-ins and failures, sign-outs, account and group changes, setting changes, object changes, deployments, imports and
+    exports, API key use, SCIM operations, and AI requests are logged.
+  customer: Decide which events the SSP requires and review that the log covers them.
+  evidence: [crates/server/src/store.rs, docs/OPERATIONS.md]
+
+- id: AU-3
+  title: Content of audit records
+  status: implemented
+  responsibility: papillon
+  implementation: >-
+    Sign-in and administrative records in `logs/audit.csv` have the time (UTC), the account, the client address, the action
+    and its target. Design changes in the database's audit table have the time, account, action, object and details.
+  evidence: [crates/server/src/log.rs, crates/server/src/store.rs]
+
+- id: AU-4
+  title: Audit log storage capacity
+  status: implemented
+  responsibility: shared
+  implementation: Each node appends sign-in and administrative records to its own `logs/audit.csv`; design changes are kept in PostgreSQL. Both can be forwarded to a SIEM. `audit.retention-days` sets how long Papillon keeps them.
+  customer: Size storage for the retention period and forward records to the SIEM.
+  settings: [audit.retention-days]
+
+- id: AU-5
+  title: Response to audit logging process failures
+  status: partial
+  responsibility: shared
+  implementation: An action whose audit record can't be written fails, rather than happening unrecorded, and the health check reports the failure.
+  customer: Alert on the health check and on the SIEM's loss of the feed.
+
+- id: AU-6
+  title: Audit record review, analysis and reporting
+  status: implemented
+  responsibility: shared
+  implementation: Administrators see design changes in Admin → Audit and the latest audit.csv lines in Admin → Logs; `papillon logs audit -f` follows the file. Records can be forwarded over TLS syslog to a SIEM (Ansible `papillon_siem_*`).
+  customer: Review and analyze records in the organization's SIEM as the SSP requires.
+  evidence: [docs/ANSIBLE.md]
+
+- id: AU-8
+  title: Time stamps
+  status: inherited
+  responsibility: inherited
+  implementation: Time stamps come from the host and database clock in UTC. Synchronization to an authoritative source is the host's.
+  customer: Synchronize hosts with the organization's authoritative time source.
+
+- id: AU-9
+  title: Protection of audit information
+  status: partial
+  responsibility: shared
+  implementation: >-
+    Only administrators can read the audit log, and no interface changes or deletes it. Each record carries a hash of the
+    previous one, and `papillon audit verify` finds a changed or removed record. On hardened hosts auditd watches the
+    configuration, secrets and binary.
+  customer: Forward records to a SIEM that keeps a protected copy, restrict database and host administrator access, and protect logs/ on each node.
+  evidence: [deploy/ansible/roles/papillon/tasks/stig.yml]
+
+- id: AU-11
+  title: Audit record retention
+  status: implemented
+  responsibility: shared
+  implementation: "`audit.retention-days` controls retention in the database; the SIEM keeps the long-term copy."
+  customer: Keep records for the period the SSP and records schedule require.
+  settings: [audit.retention-days]
+
+- id: AU-12
+  title: Audit record generation
+  status: implemented
+  responsibility: papillon
+  implementation: Every node writes audit records for the events in AU-2 as they happen. Because requests are balanced across nodes, the complete record is the union of every node's audit.csv, which is why forwarding to a SIEM is part of the deployment.
+
+- id: CM-2
+  title: Baseline configuration
+  status: implemented
+  responsibility: shared
+  implementation: >-
+    The configuration is files and environment variables, managed by the Ansible roles or the Helm chart, so a deployment
+    is reproducible from version control. `papillon security check` compares the live settings to a DoD or FedRAMP profile.
+  customer: Keep the deployment's inventory or values under configuration control.
+  evidence: [deploy/ansible, deploy/helm/papillon]
+
+- id: CM-6
+  title: Configuration settings
+  status: implemented
+  responsibility: shared
+  implementation: All settings are documented with defaults. Settings changed in the admin console are audited. Secrets are kept in mode 0400 files or Kubernetes Secrets, never in the database or logs.
+  customer: Record the deployment's settings in the SSP and check them with `papillon security check`.
+  evidence: [docs/OPERATIONS.md, crates/server/src/config.rs]
+
+- id: CM-7
+  title: Least functionality
+  status: implemented
+  responsibility: shared
+  implementation: >-
+    Optional functions are off until configured: AI, email, IMAP intake, S3, SIEM, portals, password sign-in can be turned
+    off (`login.passwords=false`). One listening port. No shell or code execution for designers; component plug-ins run in
+    a sandboxed frame.
+  customer: Turn on only the functions the system needs.
+
+- id: CM-8
+  title: System component inventory
+  status: implemented
+  responsibility: shared
+  implementation: Each release has a CycloneDX SBOM (`tools/sbom.py`) of every Rust crate, bundled script and base image.
+  customer: Add the SBOM to the system inventory.
+
+- id: CP-9
+  title: System backup
+  status: implemented
+  responsibility: shared
+  implementation: "`papillon backup` and the Ansible and Helm backup jobs copy the database and documents; restore is rehearsed by the test suite."
+  customer: Schedule backups, keep copies off site and test restores as the contingency plan requires.
+  evidence: [docs/OPERATIONS.md, docs/KUBERNETES.md]
+
+- id: CP-10
+  title: System recovery and reconstitution
+  status: implemented
+  responsibility: shared
+  implementation: Nodes are interchangeable and keep no state of their own; running processes resume after a restart. Database failover and restore are rehearsed by the test suite.
+  customer: Operate PostgreSQL high availability and follow the recovery procedures.
+  evidence: [tests/failover.sh, docs/KUBERNETES.md]
+
+- id: IA-2
+  title: Identification and authentication (organizational users)
+  status: implemented
+  responsibility: shared
+  implementation: People are identified by unique accounts and authenticate through the organization's identity provider (OpenID Connect, SAML 2.0 or LDAP), or by password and two-step sign-in for local accounts.
+  customer: Connect the organization's identity provider.
+  evidence: [docs/SSO.md, docs/ICAM.md]
+
+- id: IA-2(1)
+  title: Multi-factor authentication to privileged accounts
+  status: implemented
+  responsibility: shared
+  implementation: Privileged people sign in with CAC/PIV through the identity provider. Local break-glass accounts can be required to use two-step sign-in (TOTP).
+  customer: Require MFA at the identity provider and require two-step sign-in for local administrators.
+
+- id: IA-2(2)
+  title: Multi-factor authentication to non-privileged accounts
+  status: implemented
+  responsibility: shared
+  implementation: As IA-2(1), for all accounts. Two-step sign-in can be required per role.
+  customer: Require MFA at the identity provider.
+
+- id: IA-2(8)
+  title: Replay-resistant authentication
+  status: implemented
+  responsibility: papillon
+  implementation: OpenID Connect uses state, nonce and PKCE; SAML responses must answer the request Papillon sent (InResponseTo) and are checked for audience and time window; TOTP codes can't be used twice.
+  evidence: [crates/server/src/sso.rs, crates/server/src/totp.rs, tests/sso.py]
+
+- id: IA-2(12)
+  title: Acceptance of PIV credentials
+  status: implemented
+  responsibility: shared
+  implementation: CAC/PIV is accepted through the organization's identity provider (DAF and DoD ICAM). Papillon can require a stated authentication context (acr) from it.
+  customer: Register Papillon with the ICAM provider as docs/ICAM.md describes.
+  evidence: [docs/ICAM.md]
+
+- id: IA-4
+  title: Identifier management
+  status: implemented
+  responsibility: shared
+  implementation: Usernames are unique and not reused while an account exists; accounts are turned off rather than deleted. A provider can't claim an account another provider owns or one given to someone with a different email address.
+  evidence: [crates/server/src/sso.rs, tests/sso.py]
+
+- id: IA-5
+  title: Authenticator management
+  status: implemented
+  responsibility: shared
+  implementation: Passwords are stored with Argon2id. API keys and SCIM tokens are stored as hashes and shown once. Secrets for integrations are encrypted and never returned to the browser.
+  evidence: [crates/server/src/auth.rs]
+
+- id: IA-5(1)
+  title: Password-based authentication
+  status: partial
+  responsibility: shared
+  implementation: >-
+    Minimum length, a list of common passwords, and optional character classes, history, and minimum and maximum age for the
+    few local accounts.
+  customer: Set password.* to the SSP's values, or turn passwords off with login.passwords=false.
+  settings: [password.min-length, password.require-classes, password.history, password.max-age-days, password.min-age-days]
+
+- id: IA-5(2)
+  title: Public key-based authentication
+  status: implemented
+  responsibility: shared
+  implementation: Certificate validation for CAC/PIV is done by the identity provider. Papillon authenticates to the provider with private_key_jwt and validates signed tokens and assertions against published keys.
+  evidence: [docs/ICAM.md]
+
+- id: IA-8
+  title: Identification and authentication (non-organizational users)
+  status: implemented
+  responsibility: shared
+  implementation: Public portals run as a named service account with only the groups an administrator gives it, with per-address request and upload limits and optional hCaptcha.
+  customer: Decide which portals may be public and what they may do.
+
+- id: IA-11
+  title: Re-authentication
+  status: implemented
+  responsibility: shared
+  implementation: People must sign in again after session.hours and after idle time.
+  settings: [session.hours]
+
+- id: RA-5
+  title: Vulnerability monitoring and scanning
+  status: implemented
+  responsibility: shared
+  implementation: "`tools/audit.sh` checks dependencies against the RustSec advisory database; `tools/evidence.sh` collects the results with the SBOM."
+  customer: Scan deployed hosts and images with the organization's scanner and track findings in the POA&M.
+
+- id: SA-11
+  title: Developer testing and evaluation
+  status: implemented
+  responsibility: papillon
+  implementation: >-
+    Each change runs unit tests, more than 1,700 end-to-end checks, browser tests, single sign-on tests against Keycloak and
+    OpenLDAP, deployment tests for Helm and Ansible, and independent security review of new code.
+  evidence: [tests/all.sh]
+
+- id: SC-5
+  title: Denial-of-service protection
+  status: partial
+  responsibility: shared
+  implementation: Request size, upload, import, expression and query limits, sign-in throttling, per-address portal limits and a bounded number of AI requests per node.
+  customer: Put the service behind the organization's DDoS protection and web application firewall.
+
+- id: SC-7
+  title: Boundary protection
+  status: inherited
+  responsibility: customer
+  implementation: Papillon listens on one port and makes outbound calls only to configured services. Outbound integration calls can't reach internal addresses unless allowed.
+  customer: Place the service in the enclave's boundary; restrict ingress to the proxy and egress to approved services (the Helm chart's NetworkPolicy and the Ansible firewall rules do this).
+
+- id: SC-8
+  title: Transmission confidentiality and integrity
+  status: implemented
+  responsibility: shared
+  implementation: >-
+    HTTPS between browsers and the proxy; cookies are Secure, HttpOnly and SameSite when server.url is https, and HSTS is
+    sent. TLS to PostgreSQL (`db.tls=verify`), LDAP, SMTP, IMAP, S3, identity providers and AI services.
+  customer: Terminate TLS with approved certificates and set db.tls=verify.
+  settings: [server.url, db.tls, db.ca-file]
+
+- id: SC-12
+  title: Cryptographic key establishment and management
+  status: partial
+  responsibility: shared
+  implementation: Papillon's signing key for private_key_jwt and its secrets are files the organization provides and rotates; keys are never stored in the database.
+  customer: Generate and rotate keys under the organization's key management procedures.
+
+- id: SC-13
+  title: Cryptographic protection
+  status: partial
+  responsibility: shared
+  implementation: >-
+    The FIPS build uses AWS-LC in FIPS mode for outbound TLS. Inbound TLS is the organization's validated proxy. Papillon makes
+    no claim of FIPS 140 validation for the whole application.
+  customer: Use the FIPS build on FIPS-mode hosts and a validated TLS proxy.
+  evidence: [docs/ICAM.md, deploy/Containerfile.fips]
+
+- id: SC-23
+  title: Session authenticity
+  status: implemented
+  responsibility: papillon
+  implementation: Session tokens are random, stored as hashes, bound to Secure HttpOnly cookies, renewed at sign-in, and every state-changing request needs a CSRF token.
+  evidence: [crates/server/src/auth.rs]
+
+- id: SC-28
+  title: Protection of information at rest
+  status: inherited
+  responsibility: inherited
+  implementation: Database and document storage encryption is provided by the platform (encrypted volumes, managed PostgreSQL encryption, S3 server-side encryption with KMS).
+  customer: Use encrypted storage for PostgreSQL, documents and backups.
+
+- id: SI-2
+  title: Flaw remediation
+  status: implemented
+  responsibility: shared
+  implementation: Fixes are released as new versions; rolling upgrades apply them without downtime. Dependencies are checked against RustSec.
+  customer: Apply releases within the SSP's remediation timelines.
+
+- id: SI-4
+  title: System monitoring
+  status: implemented
+  responsibility: shared
+  implementation: Prometheus metrics, health checks, OpenTelemetry traces and SIEM forwarding.
+  customer: Monitor them in the organization's tools.
+
+- id: SI-10
+  title: Information input validation
+  status: implemented
+  responsibility: papillon
+  implementation: >-
+    All database access uses bound parameters; uploaded files are checked by content; XML is parsed without external entities;
+    interface events accept only values the screen offered; the expression language has no file, network or code access beyond
+    integrations an administrator configured.
+  evidence: [crates/server/src/records.rs, crates/server/src/ui.rs]
+
+- id: SI-11
+  title: Error handling
+  status: implemented
+  responsibility: papillon
+  implementation: People see plain messages without internal details; details go to the server log for administrators. Integration errors don't show credentials in addresses.
+
+- id: SR-4
+  title: Provenance
+  status: partial
+  responsibility: shared
+  implementation: Releases are built from tagged source with locked dependencies (`cargo build --locked`); the SBOM and the binary's SHA-256 are in the evidence bundle.
+  customer: Verify the release hash before deploying (the Ansible roles do).
