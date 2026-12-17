@@ -1,3 +1,4 @@
+import { term, setTerminology } from './terms.js';
 // Small shared toolkit: DOM building, API calls, routing, dialogs, sign-in.
 export const $ = (s, r = document) => r.querySelector(s);
 
@@ -246,10 +247,10 @@ export const link = (path, ...kids) => h('a', { href: path, onclick: e => { if (
 addEventListener('popstate', () => { guard = null; route(); });
 addEventListener('beforeunload', e => { if (guard?.()) e.preventDefault(); });
 
-export function mount(el, title) {
+export function mount(el, title, brand = 'Papillon') {
   const favicon = $('link[rel=icon]');
   if (favicon && favicon.getAttribute('href') !== '/papillon/suite/static/logo.svg') favicon.href = '/papillon/suite/static/logo.svg';
-  guard = null; $('#app').style.backgroundColor = ''; $('#app').replaceChildren(...[el].flat()); document.title = title ? `${title} · Papillon` : 'Papillon'; scrollTo(0, 0); }
+  guard = null; $('#app').style.backgroundColor = ''; $('#app').replaceChildren(...[el].flat()); document.title = title ? `${title} · ${brand}` : brand; scrollTo(0, 0); }
 /** Papillon's own top bar, used outside sites. */
 export const ICONS = () => Object.keys(I);
 function environment(b) {
@@ -264,7 +265,7 @@ export function shell(active, body, title, cls = '', b = {}) {
   const tab = (p, l, k) => { const a = link(p, l); if (active === k) a.setAttribute('aria-current', 'page'); return a; };
   const style = environment(b);
   mount([h('header', { class: 'top' + (style['--env-bar'] ? ' branded' : ''), style }, h('a', { class: 'brand', href: '/papillon/suite/', onclick: e => { e.preventDefault(); go('/papillon/suite/'); } }, h('img', { src: environmentLogo(b), alt: '' }), b.name || 'Papillon'),
-    h('nav', { 'aria-label': 'Main' }, tab('/papillon/suite/', 'Home', 'home'), tab('/papillon/suite/news', 'News', 'news'), u.role !== 'user' && tab('/papillon/suite/design', 'Designer', 'design'), u.role === 'admin' && tab('/papillon/suite/admin', 'Admin console', 'admin')), account()),
+    h('nav', { 'aria-label': 'Main' }, tab('/papillon/suite/', 'Home', 'home'), tab('/papillon/suite/news', 'News', 'news'), u.role !== 'user' && tab('/papillon/suite/design', term('designer'), 'design'), u.role === 'admin' && tab('/papillon/suite/admin', 'Admin console', 'admin')), account()),
   h('main', { class: cls, style }, body)], title);
   if (b.name) document.title = title + ' · ' + b.name;
   $('#app').style.backgroundColor = style['--env-bg'] || '';
@@ -399,9 +400,13 @@ export async function route() {
     if (e.code !== 401) { console.error(e); shell('', h('div', { class: 'oops' }, h('h1', {}, 'This page can’t be shown'), h('p', {}, e.message), btn('Go to Home', () => go('/papillon/suite/'))), 'Problem'); } }
 }
 // The system's marking, such as CUI, in a bar at the top and bottom of every page. Portals are public and don't show it
-async function marking() {
+async function boot() {
   let m = null;
-  try { m = await api('GET', 'marking'); } catch (e) { console.error(e); }
+  try {
+    const data = await api('GET', 'boot');
+    setTerminology(data.terminology);
+    m = data.marking;
+  } catch (e) { console.error(e); }
   document.querySelectorAll('.marking').forEach(e => e.remove());
   document.documentElement.classList.toggle('marked', !!m);
   if (!m) return;
@@ -412,6 +417,48 @@ async function start() {
   // Portals are public: no one signs in
   session.portalZone = null;
   if (location.pathname.startsWith('/papillon/suite/portal/')) return (await import('./run.js')).portal();
-  await marking();
+  await boot();
   try { Object.assign(session, await api('GET', 'me')); } catch (e) { if (e.code !== 401) toast(e.message, true); session.user = null; } await route(); }
 start();
+
+// The two monitoring surfaces use the same snapshot and stale-write check.
+export function repairButton(p, reload) {
+  if (!['active', 'paused'].includes(p.status)) return null;
+  return btn('Repair', async () => {
+    const url = 'processes/' + p.id + '/repair', x = await api('GET', url);
+    const { typeName } = await import("./studio.js");
+    const edits = new Map(), choices = h('div'), details = h('div');
+    const inputs = x.variables.map(v => {
+      const original = JSON.stringify(v.value), box = input(original, { oninput: () => {
+        if (box.value === original) edits.delete(v.name);
+        else edits.set(v.name, box.value);
+      } });
+      return field(v.name + ' (' + typeName(v.type) + ')', box);
+    });
+    let action, path, selected;
+    const step = select(x.tokens.map(t => [String(t.id), t.name + ' · ' + t.state + ' #' + t.id]), String(x.tokens[0]?.id), { onchange: show });
+    function show() {
+      const t = selected = x.tokens.find(t => String(t.id) === step.value);
+      action = select([['edit', 'Save values only'], ...(t && ['rule', 'error'].includes(t.state) ? [['resume', 'Resume']] : []),
+        ...(t ? [['skip', 'Skip node'], ['restart', 'Restart node']] : [])], 'edit', { onchange: explain });
+      path = select([['', 'Choose a flow'], ...(t?.paths || []).map(([id, label]) => [String(id), label])], '');
+      function explain() {
+        fill(details, action.value === 'skip' && t.paths.length > 0 && field('Continue to', path),
+          ['skip', 'restart'].includes(action.value) && h('p', { class: 'notice' },
+            t.state === 'join' ? 'This releases a join without all incoming paths. ' : 'This closes the current task or synchronous subprocess. ', action.value === 'skip' ? 'Outputs are skipped.' : 'Running a step again can repeat external effects.'));
+      }
+      fill(choices, t?.error && h('p', { class: 'error' }, t.error), field('Action', action), details);
+      explain();
+    }
+    show();
+    dialog('Repair process ' + p.id, [h('h3', {}, p.name), x.tokens.length > 0 && field('Step', step), choices,
+      h('h3', {}, 'Process variables'), h('p', { class: 'muted' }, 'Use JSON values such as 42, true, "text", "2026-12-17", [1,2] or null. Changes apply before the selected action.'), inputs],
+    [['Cancel', () => {}], ['Apply', async () => {
+      const variables = Object.fromEntries([...edits].map(([k, raw]) => {
+        try { return [k, JSON.parse(raw)]; } catch { throw new Error('Enter valid JSON for ' + k); }
+      }));
+      await api('POST', url, { revision: x.revision, variables, action: action.value, token: selected?.joinNode == null ? selected?.id : null, joinNode: selected?.joinNode, path: action.value === 'skip' && path.value ? +path.value : null });
+      toast('Process updated'); reload();
+    }, 'primary']]);
+  }, 'small');
+}

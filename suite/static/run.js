@@ -1,3 +1,4 @@
+import { term } from './terms.js';
 // Where people use apps: home, sites, records, tasks and start forms.
 import { where, timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
 import { plain, runScreen, eventHistory } from './render.js';
@@ -17,14 +18,19 @@ export async function open(seg) {
   return home();
 }
 const taskList = t => t.length ? h('div', { class: 'scroll' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, ['Task', 'From', 'Waiting since', ...(t.some(x => x.deadline) ? ['Due'] : [])].map(x => h('th', { scope: 'col' }, x)))), h('tbody', {}, t.map(x => h('tr', {}, h('td', {}, link('/papillon/suite/tasks/' + x.id, x.name)), h('td', {}, x.process), h('td', {}, ago(x.at)), t.some(y => y.deadline) && h('td', {}, x.deadline ? h('span', { class: new Date(x.deadline) < new Date() ? 'overdue' : '', title: new Date(x.deadline).toLocaleString(undefined, { timeZone: timeZone() }) }, new Date(x.deadline) < new Date() ? 'Overdue' : new Date(x.deadline).toLocaleString(undefined, { timeZone: timeZone(), dateStyle: 'medium', timeStyle: 'short' })) : '–')))))) : h('p', { class: 'muted' }, 'Nothing is waiting for you.');
+function processAlerts(d) {
+  return (d.processAlerts || []).map(a => h('div', { class: 'row block' }, h('strong', {}, a.message),
+    btn('Dismiss', async ev => { const row = ev.currentTarget.closest('.block'); await api('POST', 'process-alerts/' + a.id + '/dismiss', {}); row.remove(); }, 'small')));
+}
 async function home() {
   const d = await api('GET', 'home');
   shell('home', [h('div', { class: 'head' }, h('h1', {}, 'Home')),
+    processAlerts(d),
     d.mentions.map(m => h('div', { class: 'row block' }, link('/papillon/suite/news?entry=' + m.entry, 'You were mentioned in ' + m.feed),
       btn('Dismiss', async ev => { await api('POST', 'mentions/' + m.id + '/dismiss', {}); ev.target.closest('.block').remove(); }, 'small'))),
     h('section', { class: 'block' }, h('h2', {}, `Your tasks${d.tasks.length ? ` (${d.tasks.length})` : ''}`), taskList(d.tasks)),
     d.reports.length > 0 && h('section', { class: 'block' }, h('h2', {}, 'Reports'), h('div', { class: 'apps' }, d.reports.map(s => { const a = link('/papillon/suite/reports/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; }))),
-    h('section', { class: 'block' }, h('h2', {}, 'Apps'), d.sites.length ? h('div', { class: 'apps' }, d.sites.map(s => { const a = link('/papillon/suite/sites/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; })) : h('p', { class: 'muted' }, session.user.role === 'user' ? 'You don’t have access to any apps yet. Ask an administrator.' : 'No sites yet. Build or import an application in Designer.'))], 'Home', '', d.branding);
+    h('section', { class: 'block' }, h('h2', {}, 'Apps'), d.sites.length ? h('div', { class: 'apps' }, d.sites.map(s => { const a = link('/papillon/suite/sites/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; })) : h('p', { class: 'muted' }, session.user.role === 'user' ? 'You don’t have access to any apps yet. Ask an administrator.' : `No sites yet. Build or import an application in ${term('designer')}.`))], 'Home', '', d.branding);
 }
 /** A public portal page. No one signs in: it runs as the portal's service account. */
 export async function portal() {
@@ -143,7 +149,7 @@ async function lone(src, active, done) {
     const user = h('input', { autofocus: true });
     dialog('Reassign task', h('label', {}, 'Username', user), [['Cancel', () => {}], ['Reassign', () => change('reassign', user.value), 'primary']]);
   };
-  const actions = o.task && h('div', { class: 'head' }, h('h1', {}, o.title),
+  const actions = src.kind === 'recordList' ? actionBar(o.record?.actions, { recordType: src.type }, () => go(location.pathname, true)) : o.task && h('div', { class: 'head' }, h('h1', {}, o.title),
     o.task.shared && btn('Accept task', () => change('accept')),
     o.task.reassign && btn('Reassign', reassign),
     o.task.return && btn('Return to group', () => change('return')));
@@ -153,7 +159,7 @@ async function lone(src, active, done) {
 function actionBar(list, src, after) {
   return list?.length ? h('div', { class: 'btn-row' }, list.map(a => btn(a.title, async () => {
     const box = h('div', { class: 'screen' }), o = await api('POST', 'screen', { kind: 'start', model: a.target, action: a.uuid, ...src });
-    const d = dialog(a.title, box, [], 'big'), s = runScreen(box, o, { go: nav('/papillon/suite/records'), done: () => { d.close(); toast(`${a.title}: done`); after(); } });
+    const d = dialog(a.title, box, [], 'big'), s = runScreen(box, o, { go: nav('/papillon/suite/records'), done: (_, result) => { d.close(); toast(`${a.title}: done`); after(result); } });
     d.el.addEventListener('close', () => s.stop());
   }, 'primary'))) : null;
 }
@@ -169,7 +175,9 @@ async function record([type, id, view], base) {
   const panel = h('div', {}), discussion = h('details', { ontoggle: () => {
     if (discussion.open && !panel.children.length) news({ type, id }, panel).catch(e => fill(panel, e.message));
   } }, h('summary', {}, 'News'), panel);
-  const body = [h('div', { class: 'head' }, h('h1', {}, o.title), actionBar(o.record.actions, { recordType: type, id: key }, () => go(location.pathname, true))),
+  const { hex, dark } = brand(), color = hex(o.record.headerColor);
+  const style = color ? { backgroundColor: color, padding: '1rem', color: dark(color) ? '#fff' : '#111' } : {};
+  const body = [h('div', { class: 'head', style }, h('h1', { style: { color: 'inherit' } }, o.title), actionBar(o.record.actions, { recordType: type, id: key }, result => go(result.recordGone ? (base || b + '/' + enc(type)) : location.pathname, true))),
     vs.length > 1 && h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, vs.map((v, i) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view ? v.url === view : !i), onclick: () => go(`${here}/${enc(v.url)}`) }, v.name)))), box, history, type !== 'papillon-user' && discussion];
   if (!base) shell('home', body, o.title);
   live = runScreen(box, o, { go: nav(b), record: update, done: () => {} });
@@ -222,7 +230,7 @@ async function site([stub, ...r]) {
     body = [o.record && h('div', { class: 'head' }, h('h1', {}, o.title), bar, download), box];
     live = runScreen(box, o, { go: nav(at, { page: n => { const p = all.find(x => x.name === n || x.url === n); if (p) go(`${base}/page/${enc(p.url)}`); } }), done: () => { toast('Sent'); go(`${base}/page/${enc(flat.find(p => p.url !== page)?.url ?? page)}`); } });
   }
-  const b = brand(s.style), tasks = async () => { const d = await api('GET', 'home'); dialog('Tasks', taskList(d.tasks), [], 'mid'); };
+  const b = brand(s.style), tasks = async () => { const d = await api('GET', 'home'); dialog('Tasks', [processAlerts(d), taskList(d.tasks)], [], 'mid'); };
   mount(h('div', { class: 'site-root ' + b.cls, style: b.vars }, siteFrame(s, { page, base, me: account(s.style), tasks: () => tasks().catch(e => toast(e.message, true)) }, h('main', {}, h('div', { class: 'page-' + (me?.width || 'wide').toLowerCase() }, body)))), title === s.name ? title : title + ' · ' + s.name);
   const fav = document.querySelector('link[rel=icon]'); if (fav) fav.href = s.favicon && !/^SYSTEM_/.test(s.favicon) ? '/papillon/suite/api/documents/' + enc(s.favicon) : '/papillon/suite/static/logo.svg';
 }

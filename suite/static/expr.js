@@ -1,3 +1,4 @@
+import { term } from './terms.js';
 // Expression editor: colours, suggestions, help, checking and formatting over a plain text area.
 import { fill, h, icon, dialog, input, api, popMenu, toast, select, field, table } from './core.js';
 import { DOCS } from './docs.js';
@@ -39,13 +40,13 @@ async function aiDraft(current, kind, use) {
   try { status = await api('GET', 'studio/ai'); }
   catch (e) { toast(e.message, true); return; }
   if (!status.enabled) {
-    dialog('AI is turned off', 'Ask an administrator to configure an AI provider before drafting. Nothing was sent.', [['OK', () => {}]]);
+    dialog(`${term('assistant')} is turned off`, 'Ask an administrator to configure an AI provider before drafting. Nothing was sent.', [['OK', () => {}]]);
     return;
   }
   const ask = h('textarea', { rows: 4, 'aria-label': 'What should it do?', placeholder: current.trim() ? 'Describe the change, e.g. also show the request date' : 'Describe it, e.g. a grid of open requests with a status filter' });
   const out = h('pre', { class: 'ai-draft', hidden: true, tabindex: 0, 'aria-label': 'Draft' }), note = h('p', { class: 'muted', role: 'status' });
   // Optional: a picture or PDF of a paper form to build from
-  const file = h('input', { type: 'file', accept: '.pdf,.png,.jpg,.jpeg,.gif,.webp,.docx', 'aria-label': 'A picture, PDF or Word file of a form to build from (optional)' });
+  const file = h('input', { type: 'file', accept: status.pictureDisabled ? '.pdf,.docx' : '.pdf,.png,.jpg,.jpeg,.gif,.webp,.docx', 'aria-label': 'Form attachment (optional)' });
   const attachment = h('div', { class: 'draft-file', role: 'status' });
   let draft = null, request = 0;
   file.onchange = () => {
@@ -53,6 +54,9 @@ async function aiDraft(current, kind, use) {
     const f = file.files[0];
     draft = null; out.hidden = true; note.textContent = ''; fill(attachment);
     if (!f) return;
+    if (/\.(png|jpe?g|gif|webp)$/i.test(f.name) && (status.pictureDisabled || f.size > status.pictureMiB * 1048576)) {
+      file.value = ''; note.textContent = status.pictureDisabled || 'Choose a picture up to ' + status.pictureMiB + ' MiB'; return;
+    }
     if (f.size > 8 << 20) { file.value = ''; note.textContent = 'Choose a file up to 8 MiB'; return; }
     const remove = h('button', { type: 'button', class: 'btn small', onclick: () => {
       file.value = ''; file.onchange(); file.focus();
@@ -68,11 +72,9 @@ async function aiDraft(current, kind, use) {
   };
   const document64 = async () => {
     const f = file.files?.[0]; if (!f) return null;
-    if (f.size > 8 << 20) throw new Error('Choose a file up to 8 MiB');
-    const b = new Uint8Array(await f.arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
-    return { name: f.name, data: btoa(s) };
+    return encodeDocument(f);
   };
-  dialog(current.trim() ? 'Draft or explain with AI' : 'Draft with AI', [h('label', {}, 'What should it do?'), ask, h('label', { class: 'muted' }, 'Build from a picture or PDF of a form (optional) ', file), attachment, note, out, h('p', { class: 'muted' }, 'The description, the current expression, any file you attach and the names of objects you can see go to the AI service. Nothing is saved until you use the draft and save.')], [
+  dialog(current.trim() ? `Draft or explain with ${term('assistant')}` : `Draft with ${term('assistant')}`, [h('label', {}, 'What should it do?'), ask, h('label', { class: 'muted' }, 'Build from a form (optional). ', status.pictureDisabled || 'Pictures up to ' + status.pictureMiB + ' MiB', file), attachment, note, out, h('p', { class: 'muted' }, 'The description, the current expression, any file you attach and the names of objects you can see go to the AI service. Nothing is saved until you use the draft and save.')], [
     ['Cancel', () => {}],
     current.trim() && ['Explain', async () => {
       const mine = ++request;
@@ -220,7 +222,7 @@ export function exprEditor(value, o = {}) {
   });
   if (tall && !o.readonly) {
     const t = (i, l, f, key) => h('button', { type: 'button', class: 'tool', title: l + (key ? ` (${key})` : ''), onclick: f }, icon(i), l);
-    fill(bar, t('list', 'Format', tidy, 'Ctrl+Shift+F'), t('comment', 'Comment', comment, 'Ctrl+/'), t('search', 'Find', () => finder(true), 'Ctrl+F'), t('code', 'Functions', () => functions(x => put(ta.selectionStart, ta.selectionEnd, x))), t('database', 'Query', () => queryBuilder(ta, put)), t('file', 'Objects', e => objectsMenu(e.currentTarget, x => put(ta.selectionStart, ta.selectionEnd, x))), o.ai !== false && t('sparkle', 'Draft', () => aiDraft(ta.value, o.kind, x => put(0, ta.value.length, x)), 'AI'), o.vars && t('bolt', 'Variables', e => { const v = o.vars(); popMenu(e.currentTarget, v.length ? v.map(x => Array.isArray(x) ? x[0] : x).map(x => [null, x, () => put(ta.selectionStart, ta.selectionEnd, x)]) : [[null, 'There are no variables yet', null]]); }));
+    fill(bar, t('list', 'Format', tidy, 'Ctrl+Shift+F'), t('comment', 'Comment', comment, 'Ctrl+/'), t('search', 'Find', () => finder(true), 'Ctrl+F'), t('code', 'Functions', () => functions(x => put(ta.selectionStart, ta.selectionEnd, x))), t('database', 'Query', () => queryBuilder(ta, put)), t('file', 'Objects', e => objectsMenu(e.currentTarget, x => put(ta.selectionStart, ta.selectionEnd, x))), o.ai !== false && t('sparkle', term('assistant'), () => aiDraft(ta.value, o.kind, x => put(0, ta.value.length, x)), 'Draft or explain'), o.vars && t('bolt', 'Variables', e => { const v = o.vars(); popMenu(e.currentTarget, v.length ? v.map(x => Array.isArray(x) ? x[0] : x).map(x => [null, x, () => put(ta.selectionStart, ta.selectionEnd, x)]) : [[null, 'There are no variables yet', null]]); }));
   } else if (!tall) el.append(h('button', { type: 'button', class: 'grow-btn', title: 'Open in a larger editor', 'aria-label': `Open ${o.label || 'expression'} in a larger editor`, onclick: grow }, icon('external')));
   paint();
   return { el, ta, get value() { return ta.value; }, set value(v) { if (ta.value === v) return; ta.value = v; committed = v; bad = null; paint(); }, problem: fail, note: m => { if (problem) { problem = null; bad = null; paint(); } say(m); }, insert: t => put(ta.selectionStart, ta.selectionEnd, t), check, goto };
@@ -316,4 +318,10 @@ export async function queryBuilder(ta, put) {
     if (ta.value !== src) { toast('The expression changed. Reopen Query.', 'bad'); return false; }
     d.close(); put(hit?.s ?? start, hit?.e ?? end, text()); return false; }, 'primary']], 'big');
   draw();
+}
+
+export async function encodeDocument(f) {
+  if (f.size > 8 << 20) throw new Error('Choose a file up to 8 MiB');
+  const b = new Uint8Array(await f.arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  return { name: f.name, data: btoa(s) };
 }

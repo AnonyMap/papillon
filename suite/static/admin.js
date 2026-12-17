@@ -1,6 +1,7 @@
+import { term, setTerminology } from './terms.js';
 // Admin console, for whoever runs the servers.
-import { go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, upgradeButton, icon, act } from './core.js';
-const enc = encodeURIComponent, PAGES = { overview: 'Overview', branding: 'Branding', profiles: 'CSS profiles', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', mailboxes: 'Incoming mail', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
+import { go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, upgradeButton, repairButton, icon, act } from './core.js';
+const enc = encodeURIComponent, PAGES = { overview: 'Overview', get health() { return term('healthcheck'); }, branding: 'Branding', profiles: 'CSS profiles', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', mailboxes: 'Incoming mail', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
 export async function open([p = 'overview', x]) {
   const f = V[p]; if (!f) throw new Error('There is no such page.');
   const body = await f(x);
@@ -12,6 +13,19 @@ const reload = () => open(where().slice(1));
 const kv = o => h('dl', { class: 'kv' }, o.flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)]));
 const secret = (t, note, s) => dialog(t, [h('p', {}, note), h('p', { class: 'out code' }, s)], [['Copy', async () => { await navigator.clipboard.writeText(s); toast('Copied'); return false; }], ['Done', () => {}, 'primary']]);
 const V = {
+  async health() {
+    const d = await api('GET', 'admin/health'), name = term('healthcheck');
+    const download = () => {
+      const url = URL.createObjectURL(new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' }));
+      h('a', { href: url, download: 'health.json' }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+    const rows = severity => d.findings.filter(f => f.severity === severity);
+    return [head(name, `${d.nodes.filter(n => n.up).length} of ${d.nodes.length} nodes up · ${ago(d.generated)} · Response Times cover this node only`,
+      btn('Refresh', act(reload)), btn('Download JSON', download)),
+      ...['critical', 'warning', 'info'].map(s => [h('h2', {}, ({ critical: 'Critical', warning: 'Warnings', info: 'Recommendations' })[s] + ' (' + rows(s).length + ')'),
+        table(['Finding', 'Count', 'Object or page', 'Advice'], rows(s).map(f => [f.check, String(f.count), link(f.href, f.object), f.advice]), 'No findings.')])];
+  },
   async overview() {
     const d = await api('GET', 'admin/overview'), warn = [d.paused && [`${d.paused} processes stopped on an error`, 'processes?status=paused'], d.failedJobs && [`${d.failedJobs} background jobs gave up`, 'jobs'], d.late && [`${d.late} background jobs are late. Is an engine node running?`, 'jobs'], !d.smtp && d.held && [`${d.held} emails are held because no mail server is set`, 'outbox'], d.nodes.some(n => !n.up && !(n.seenAt < '1971')) && ['A node is down', 'overview']].filter(Boolean);
     return [head('Overview'), warn.length ? h('ul', { class: 'notice', style: { paddingLeft: '30px' } }, warn.map(([t, l]) => h('li', {}, link('/papillon/suite/admin/' + l.split('?')[0], t)))) : h('p', { class: 'up' }, 'No problems found.'),
@@ -97,7 +111,7 @@ const V = {
   },
   async users() {
     const l = await api('GET', 'admin/users');
-    const edit = u => { const zone = zonePicker(u?.zone), supervisor = select([['', 'None'], ...l.filter(x => x.username !== u?.username && (x.active || x.username === u?.supervisor)).map(x => x.username)], u?.supervisor || ''), department = input(u?.department), f = input(u?.firstName), s = input(u?.lastName), e = input(u?.email, { type: 'email' }), n = input(u?.username, { readonly: !!u }), r = select([['user', 'User: uses apps'], ['designer', 'Designer: builds apps in Designer'], ['admin', 'Administrator: everything']], u?.role || 'user'); dialog(u ? 'Change ' + u.username : 'New user', [field('Username', n), field('First name', f), field('Last name', s), field('Email', e), field('Department', department), field('Time zone', zone), field('Role', r), u && field('Supervisor', supervisor)], [['Save', async () => { const b = { username: n.value, firstName: f.value, lastName: s.value, email: e.value, department: department.value, zone: zone.value, role: r.value, supervisor: supervisor.value }; if (u) await api('PUT', 'admin/users/' + enc(u.username), b); else { const x = await api('POST', 'admin/users', b); secret('User created', `Give ${n.value} this one-time password. It isn’t shown again.`, x.password); } reload(); }, 'primary']]); };
+    const edit = u => { const zone = zonePicker(u?.zone), supervisor = select([['', 'None'], ...l.filter(x => x.username !== u?.username && (x.active || x.username === u?.supervisor)).map(x => x.username)], u?.supervisor || ''), department = input(u?.department), f = input(u?.firstName), s = input(u?.lastName), e = input(u?.email, { type: 'email' }), n = input(u?.username, { readonly: !!u }), r = select([['user', 'User: uses apps'], ['designer', `Designer: builds apps in ${term('designer')}`], ['admin', 'Administrator: everything']], u?.role || 'user'); dialog(u ? 'Change ' + u.username : 'New user', [field('Username', n), field('First name', f), field('Last name', s), field('Email', e), field('Department', department), field('Time zone', zone), field('Role', r), u && field('Supervisor', supervisor)], [['Save', async () => { const b = { username: n.value, firstName: f.value, lastName: s.value, email: e.value, department: department.value, zone: zone.value, role: r.value, supervisor: supervisor.value }; if (u) await api('PUT', 'admin/users/' + enc(u.username), b); else { const x = await api('POST', 'admin/users', b); secret('User created', `Give ${n.value} this one-time password. It isn’t shown again.`, x.password); } reload(); }, 'primary']]); };
     return [head('Users', null, btn('Default time zone', async () => {
       const zone = zonePicker(await api('GET', 'admin/zone'), false);
       dialog('Default time zone', field('Time zone', zone), [['Cancel', () => {}], ['Save', async () => {
@@ -244,9 +258,9 @@ const V = {
         h('div', { class: 'btn-row' }, btn('Cancel', reload), btn('Save calendar', save, 'primary')))];
   },
   async plugins() {
-    const d = await api('GET', 'admin/plugins'), kinds = { function: 'Function', step: 'Smart service' };
+    const d = await api('GET', 'admin/plugins'), kinds = { function: 'Function', step: term('smartService') };
     const add = (kind = 'function', name = '') => {
-      const k = select([['function', 'Function: runs an expression rule'], ['step', 'Smart service: runs a process model']], kind), n = input(name), t = h('span');
+      const k = select([['function', 'Function: runs an expression rule'], ['step', kinds.step + ': runs a process model']], kind), n = input(name), t = h('span');
       const targets = () => fill(t, select(k.value === 'function' ? d.rules.map(r => [r.uuid, r.name]) : d.models.map(m => [m.uuid, m.name]), '', { 'aria-label': 'Stand-in' }));
       k.onchange = targets; targets();
       dialog('Add a stand-in', [h('p', {}, 'Papillon can’t run Java plug-ins directly. A stand-in is something you build here that does the same job, so applications that use the plug-in run unchanged.'),
@@ -269,7 +283,7 @@ const V = {
       if (!await confirmBox('Remove ' + name + '?', 'Interfaces using this component will stop working.', 'Remove')) return;
       await api('DELETE', 'admin/plugins/components/' + enc(name)); reload();
     };
-    return [head('Plug-ins', 'Upload a component or give a Java function or smart service a stand-in.', btn('Upload component', upload, 'primary'), btn('Add stand-in', () => add())),
+    return [head('Plug-ins', `Upload a component or give a Java function or ${kinds.step} a stand-in.`, btn('Upload component', upload, 'primary'), btn('Add stand-in', () => add())),
       h('h2', {}, 'Components'),
       table(['Rule', 'Version', 'Parameters', ''], catalog.components.map(x => [x.name, x.version, Object.keys(x.parameters).join(', '), btn('Remove', () => uninstall(x.name))]), 'No uploaded components.'),
       h('h2', {}, 'Stand-ins'),
@@ -283,14 +297,19 @@ const V = {
     return [head('API keys', 'For deployment pipelines and Web API callers. A key can do whatever its user can. Deployments need an administrator.', btn('New key', () => { const n = input(), u = input(), days = input('', { type: 'number', min: 1, max: 36500 }); dialog('New API key', [field('Name', n, 'What will use it'), field('Acts as user', u), field('Expires after (days)', days, 'Leave empty for no expiry')], [['Create', async () => { if (!days.reportValidity()) return false; const r = await api('POST', 'admin/keys', { name: n.value, username: u.value, days: days.value ? days.valueAsNumber : null }); secret('API key', 'Copy it now. It isn’t shown again.', r.key); reload(); }, 'primary']]); }, 'primary')), table(['Name', 'User', 'Created', 'Last used', 'Expires', ''], l.map(k => [k.name, k.username, ago(k.createdAt), ago(k.lastUsed), k.expires ? new Date(k.expires).toLocaleString(undefined, { timeZone: timeZone() }) : 'Never', btn('Revoke', async () => { if (await confirmBox(`Revoke ${k.name}?`, 'Anything using this key stops working at once.', 'Revoke')) { await api('DELETE', 'admin/keys/' + k.id); reload(); } }, 'small danger')]), 'No keys yet.')];
   },
   async processes(id) {
-    if (id) { const d = await api('GET', 'admin/processes/' + id); return [head(d.name, `Process ${id}, ${d.status}`), h('h2', {}, 'Steps so far'), table(['Step', 'Result'], (d.state.log || []).map(x => [String(x[2]).split(':')[0], x[1] === 'error' ? h('span', { class: 'down' }, String(x[2])) : x[1]])), h('section', { class: 'block' }, h('h2', {}, 'Variables'), h('pre', { class: 'out' }, JSON.stringify(d.variables, null, 2)))]; }
+    if (id) { const d = await api('GET', 'admin/processes/' + id); return [head(d.name, `Process ${id}, ${d.status}`, repairButton({ ...d, id }, reload)), h('h2', {}, 'Steps so far'), table(['Step', 'Result'], (d.state.log || []).map(x => [String(x[2]).split(':')[0], x[1] === 'error' ? h('span', { class: 'down' }, String(x[2])) : x[1]])), h('section', { class: 'block' }, h('h2', {}, 'Variables'), h('pre', { class: 'out' }, JSON.stringify(d.variables, null, 2)))]; }
     const q = new URLSearchParams(location.search).get('status') || '', l = await api('GET', 'admin/processes?status=' + enc(q));
     const s = select([['', 'All'], ['active', 'Active'], ['paused', 'Stopped on an error'], ['completed', 'Completed'], ['cancelled', 'Cancelled']], q, { 'aria-label': 'Status', onchange: () => { history.replaceState({}, '', '/papillon/suite/admin/processes?status=' + s.value); reload(); } });
     const go = (p, a) => async () => { if (a === 'cancel' && !await confirmBox(`Cancel ${p.name}?`, 'Its tasks close too. This can’t be undone.', 'Cancel process')) return; await api('POST', `admin/processes/${p.id}/${a}`); reload(); };
-    return [head('Processes', null, s), table(['Process', 'Status', 'Started', ''], l.map(p => [h('div', {}, link('/papillon/suite/admin/processes/' + p.id, p.name), h('div', { class: 'muted' }, p.model ? p.model + ' · v' + p.version : 'Deleted model')), h('div', {}, h('span', { class: { paused: 'down', completed: 'up' }[p.status] || '' }, p.status === 'paused' ? 'Stopped' : p.status), (p.tokens || []).filter(t => t.state === 'error').map(t => h('div', { class: 'error' }, t.message))), `${ago(p.startedAt)} by ${p.initiator}`, h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, upgradeButton(p, reload), p.status === 'paused' && btn('Try again', go(p, 'retry'), 'small'), ['active', 'paused'].includes(p.status) && btn('Cancel', go(p, 'cancel'), 'small danger'))]), 'No processes.')];
+    return [head('Processes', null, s), table(['Process', 'Status', 'Started', ''], l.map(p => [h('div', {}, link('/papillon/suite/admin/processes/' + p.id, p.name), h('div', { class: 'muted' }, p.model ? p.model + ' · v' + p.version : 'Deleted model')), h('div', {}, h('span', { class: { paused: 'down', completed: 'up' }[p.status] || '' }, p.status === 'paused' ? 'Stopped' : p.status), (p.tokens || []).filter(t => t.state === 'error').map(t => h('div', { class: 'error' }, t.message))), `${ago(p.startedAt)} by ${p.initiator}`, h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, repairButton(p, reload), upgradeButton(p, reload), p.status === 'paused' && btn('Try again', go(p, 'retry'), 'small'), ['active', 'paused'].includes(p.status) && btn('Cancel', go(p, 'cancel'), 'small danger'))]), 'No processes.')];
   },
   async jobs() { const l = await api('GET', 'admin/jobs'); return [head('Background jobs', 'Timers and emails waiting for an engine node. A failing job is tried five times, then kept here.'), table(['Job', 'Runs', 'Tries', 'Last error', ''], l.map(j => [j.kind, j.runAt ? new Date(j.runAt).toLocaleString(undefined, { timeZone: timeZone() }) : h('span', { class: 'down' }, 'Gave up'), String(j.attempts), j.error, j.error && btn('Run now', async () => { await api('POST', `admin/jobs/${j.id}/retry`); reload(); }, 'small')]), 'Nothing is waiting.')]; },
-  async deployments() { const l = await api('GET', 'admin/deployments'); return [head('Deployments'), table(['Name', 'Type', 'Result', 'When', ''], l.map(d => [d.name, d.kind, h('span', { class: d.status === 'COMPLETED' ? 'up' : d.status === 'IN_PROGRESS' ? '' : 'down' }, d.status.replace(/_/g, ' ').toLowerCase()), `${ago(d.at)} by ${d.by}`, btn('Log', async () => { const x = await api('GET', 'studio/deployment/' + d.id); dialog(d.name, h('pre', { class: 'log' }, x.log || 'Empty'), [], 'big'); }, 'small')]), 'No deployments yet.')]; },
+  async deployments() { const l = await api('GET', 'admin/deployments'); return [head('Deployments'), table(['Name', 'Type', 'Result', 'When', ''], l.map(d => [d.name, d.kind, h('span', { class: d.status === 'COMPLETED' ? 'up' : d.status === 'IN_PROGRESS' ? '' : 'down' }, d.status.replace(/_/g, ' ').toLowerCase()), `${ago(d.at)} by ${d.by}`, h('div', { class: 'row' }, d.status === 'PENDING_REVIEW' && d.by !== session.user.username && [
+      btn('Approve', () => review(d, 'approve'), 'small primary'), btn('Reject', () => review(d, 'reject'), 'small')],
+      btn('Log', async () => { const x = await api('GET', 'studio/deployment/' + d.id); dialog(d.name, h('pre', { class: 'log' }, x.log || 'Empty'), [], 'big'); }, 'small'))]), 'No deployments yet.')];
+    // Another administrator approves or rejects a package that came in through the deployment API
+    function review(d, verdict) { const note = h('textarea', { rows: 3 }); dialog((verdict === 'approve' ? 'Approve ' : 'Reject ') + d.name, [h('p', {}, verdict === 'approve' ? 'The package is imported now, as ' + d.by + ' sent it. Compare it first if you haven’t.' : 'The package isn’t imported. The sender sees it as rejected.'), field('Note for the audit log', note)], [['Cancel', () => {}], [verdict === 'approve' ? 'Approve and deploy' : 'Reject', async () => { await api('POST', `admin/deployments/${enc(d.id)}/${verdict}`, { note: note.value }); toast(verdict === 'approve' ? 'Deploying' : 'Rejected'); go(location.pathname, true); }, 'primary']]); }
+  },
   async mailboxes() {
     const { mailboxes, models, unavailable } = await api('GET', 'admin/mailboxes');
     if (unavailable) return [head('Incoming mail', 'Install Papillon on a server to poll IMAP mailboxes.')];
@@ -303,7 +322,7 @@ const V = {
       dialog(m ? 'Change mailbox' : 'New mailbox', [
         field('IMAP server', host), field('Port', port), field('Connection', tls), field('Mailbox username', login),
         field('Password', password, m && 'Leave empty to keep the current password.'),
-        field('Process model', model, 'Set up four parameters in Designer. Use Text for sender, subject and body, and a list of Document for attachments.'),
+        field('Process model', model, `Set up four parameters in ${term('designer')}. Use Text for sender, subject and body, and a list of Document for attachments.`),
         field('Trusted mail server ID', verifier, 'Leave blank to ignore Authentication-Results. Only trust a gateway that removes forged headers. Add authenticationResults (Any Type) to receive the checks.'),
         field('Run as', run, 'Use a dedicated Papillon username with access to the model. Anyone who can email this address can trigger it.'),
         h('label', { class: 'one' }, enabled, 'Poll INBOX, including existing messages')
@@ -331,8 +350,9 @@ const V = {
   async logs(f = 'server.log') { const l = await api('GET', 'admin/logs/' + f); return [head('Logs', 'The last 500 lines from the node that answered. Each node keeps its own files.', select([['server.log', 'Server'], ['audit.csv', 'Audit'], ['deployments.csv', 'Deployments']], f, { 'aria-label': 'Log', onchange: e => { history.replaceState({}, '', '/papillon/suite/admin/logs/' + e.target.value); reload(); } }), btn('Refresh', reload)), h('pre', { class: 'log', tabindex: 0 }, l.join('\n') || 'Empty')]; },
   async settings() {
     const rows = await api('GET', 'admin/settings');
+    setTerminology(rows.find(s => s.name === 'ui.terminology')?.value);
     const edit = s => {
-      const current = s.saved ?? s.default, control = s.name === 'tasks.email' ? select(['true', 'false'], current) : s.name === 'login.notice' ? h('textarea', { rows: 12, style: { width: '100%' } }, current) : s.name.startsWith('login.') || s.name === 'marking.text' ? input(current) : s.name.startsWith('marking.') ? input(current, { type: 'color' }) : input(current, { type: 'number', min: 1 });
+      const current = s.saved ?? s.default, control = s.name === 'ui.terminology' ? select(['papillon', 'industry'], current) : ['tasks.email', 'deploy.review', 'records.designers-use-existing-tables'].includes(s.name) ? select(['true', 'false'], current) : s.name === 'login.notice' ? h('textarea', { rows: 12, style: { width: '100%' } }, current) : s.name.startsWith('login.') || s.name === 'marking.text' || s.name === 'process.alerts' ? input(current) : s.name.startsWith('marking.') ? input(current, { type: 'color' }) : input(current, { type: 'number', min: 1 });
       const save = async reset => {
         await api(reset ? 'DELETE' : 'PUT', 'admin/settings/' + enc(s.name), reset ? undefined : { value: control.value });
         toast(reset ? 'Database setting removed' : 'Setting saved'); reload();

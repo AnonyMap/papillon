@@ -70,14 +70,16 @@ function wrap(v, cx, control, o = {}) {
   if (c) { c.dataset.f = id; if (msgs.length) { c.setAttribute('aria-invalid', 'true'); c.setAttribute('aria-describedby', mid); } if (v.required) c.setAttribute('aria-required', 'true'); if (pos === 'COLLAPSED' && v.label) c.setAttribute('aria-label', text(v.label)); }
   const lab = v.label && pos !== 'COLLAPSED' && (c && !o.group ? h('label', { class: 'lbl', for: cid }, text(v.label), v.required && !v.readOnly && h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')) : h('div', { class: 'lbl', id: lid }, text(v.label), v.required && !v.readOnly && h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')));
   if (o.group) { control.setAttribute('role', o.group); if (lab) control.setAttribute('aria-labelledby', lid); else if (v.label) control.setAttribute('aria-label', text(v.label)); }
-  return h('div', { class: 'field' + (pos === 'ADJACENT' ? ' side' : '') + (msgs.length ? ' bad' : '') }, lab, h('div', { class: 'ctl' }, v.instructions && pos !== 'COLLAPSED' && h('p', { class: 'help' }, text(v.instructions)), control, h('div', { id: mid, class: 'msgs' }, [...new Set(msgs)].map(m => h('p', { class: 'error' }, m)))));
+  return h('div', { class: 'field' + (pos === 'ADJACENT' ? ' side' : '') + (msgs.length ? ' bad' : '') }, lab, h('div', { class: 'ctl' }, v.instructions && pos !== 'COLLAPSED' && h('p', { class: 'help' }, text(v.instructions)), control,
+    cx.design && v['#choiceLimit'] && h('p', { class: 'help' }, 'Record choices reached the 5,000-row limit. Filter the data to show fewer choices. Saved selections are shown separately if still available.'),
+    h('div', { id: mid, class: 'msgs' }, [...new Set(msgs)].map(m => h('p', { class: 'error' }, m)))));
 }
 const readonly = (v, cx, shown) => wrap(v, cx, h('div', { class: 'ro' }, shown || h('span', { class: 'muted' }, '–')));
 const change = (v, cx, value) => { cx.tried?.add(v['#id']); cx.send(v['#id'], { value }); };
 function typed(type, read = x => x, show = plain, extra = {}) {
   return (v, cx) => {
-    if (v.readOnly) return readonly(v, cx, text(v.value));
-    const e = h('input', { type, value: show(v.value) ?? '', disabled: v.disabled, placeholder: v.placeholder, maxlength: v.characterLimit, inputmode: v.inputPurpose === 'EMAIL' ? 'email' : null, ...extra, onchange: () => change(v, cx, e.value === '' ? null : read(e.value)) });
+    if (v.readOnly && type !== 'password') return readonly(v, cx, text(v.value));
+    const e = h('input', { type, autocomplete: type === 'password' ? (v.readOnly ? 'off' : 'new-password') : null, readonly: !!v.readOnly, value: show(v.value) ?? '', disabled: v.disabled, placeholder: v.placeholder, maxlength: v.characterLimit, inputmode: v.inputPurpose === 'EMAIL' ? 'email' : null, ...extra, onchange: () => change(v, cx, e.value === '' ? null : read(e.value)) });
     return wrap(v, cx, e);
   };
 }
@@ -86,23 +88,27 @@ function choices(v) {
   const L = list(v.choiceLabels), V = v['#t'].endsWith('ByIndex') ? L.map((_, i) => i + 1) : list(v.choiceValues), cur = list(v.value);
   return L.map((l, i) => ({ l: text(l), i: i + 1, on: cur.some(c => same(c, V[i])) }));
 }
+// A concurrent insert or delete can move a record to another index.
+function choice(v, index) {
+  return v.choiceValue && index ? { recordChoice: list(v.choiceValues)[index - 1] } : index;
+}
 function dropdown(v, cx) {
   const c = choices(v);
   if (v.readOnly) return readonly(v, cx, c.filter(x => x.on).map(x => x.l).join(', '));
   if (v['#t'].startsWith('multiple')) return boxes(v, cx);
-  const e = h('select', { disabled: v.disabled, onchange: () => change(v, cx, e.value ? +e.value : null) }, h('option', { value: '' }, text(v.placeholder || v.placeholderLabel) || 'Choose…'), c.map(x => h('option', { value: x.i, selected: x.on }, x.l)));
+  const e = h('select', { disabled: v.disabled, onchange: () => change(v, cx, choice(v, e.value ? +e.value : null)) }, h('option', { value: '' }, text(v.placeholder || v.placeholderLabel) || 'Choose…'), c.map(x => h('option', { value: x.i, selected: x.on }, x.l)));
   return wrap(v, cx, e);
 }
 function boxes(v, cx) {
   const c = choices(v);
   if (v.readOnly) return readonly(v, cx, c.filter(x => x.on).map(x => x.l).join(', '));
-  const box = h('div', { class: 'opts' + (v.choiceLayout === 'COMPACT' ? ' row' : '') }, c.map(x => h('label', {}, h('input', { type: 'checkbox', checked: x.on, disabled: v.disabled, value: x.i, onchange: () => change(v, cx, [...box.querySelectorAll('input:checked')].map(i => +i.value)) }), x.l)));
+  const box = h('div', { class: 'opts' + (v.choiceLayout === 'COMPACT' ? ' row' : '') }, c.map(x => h('label', {}, h('input', { type: 'checkbox', checked: x.on, disabled: v.disabled, value: x.i, onchange: () => change(v, cx, [...box.querySelectorAll('input:checked')].map(i => choice(v, +i.value))) }), x.l)));
   return wrap(v, cx, box, { group: 'group' });
 }
 function radio(v, cx) {
   const c = choices(v), name = uid();
   if (v.readOnly) return readonly(v, cx, c.filter(x => x.on).map(x => x.l).join(', '));
-  return wrap(v, cx, h('div', { class: 'opts' + (v.choiceLayout === 'COMPACT' ? ' row' : '') }, c.map(x => h('label', {}, h('input', { type: 'radio', name, checked: x.on, disabled: v.disabled, onchange: () => change(v, cx, x.i) }), x.l))), { group: 'radiogroup' });
+  return wrap(v, cx, h('div', { class: 'opts' + (v.choiceLayout === 'COMPACT' ? ' row' : '') }, c.map(x => h('label', {}, h('input', { type: 'radio', name, checked: x.on, disabled: v.disabled, onchange: () => change(v, cx, choice(v, x.i)) }), x.l))), { group: 'radiogroup' });
 }
 function toggle(v, cx) {
   if (v.readOnly) return readonly(v, cx, text(!!v.value));
@@ -231,7 +237,8 @@ function actions(v, cx) {
 function grid(v, cx) {
   const cols = list(v.columns), cells = v.rows?.cells || [], id = v['#id'], size = v.batch > 0 ? v.batch : cells.length, from = v.startIndex || 1, total = v.totalCount ?? cells.length;
   const sort = list(v.sort)[0], op = g => cx.send(id, { grid: g });
-  const al = c => ({ textAlign: { END: 'right', CENTER: 'center', RIGHT: 'right' }[c.align] });
+  const widths = { ICON: '3rem', NARROW: '7rem', NARROW_PLUS: '10rem', MEDIUM: '14rem', WIDE: '22rem', '1X': '8rem', '2X': '16rem', '3X': '24rem' };
+  const al = c => ({ width: widths[c.width], textAlign: { END: 'right', CENTER: 'center', RIGHT: 'right' }[c.align] });
   const picked = list(v.selectionValue), can = v.selectable && !v.disabled;
   const pick = (k, yes) => { const next = v.selectionStyle === 'ROW_HIGHLIGHT' || v.maxSelections === 1 ? (yes ? [k] : []) : yes ? [...picked, k] : picked.filter(p => !same(p, k)); cx.send(id, { value: next }); };
   const body = cells.map((r, n) => { const k = r.k ?? v.ids?.[n] ?? n + from; return h('tr', {}, can && h('td', {}, h('input', { type: 'checkbox', 'aria-label': 'Select row', checked: picked.some(p => same(p, k)), onchange: e => pick(k, e.target.checked) })), cols.map((c, i) => { const x = r.v?.[i], cell = x?.['#t'] === 'cell', bg = cell && color(x.backgroundColor); return h('td', { style: { ...al(c), background: bg || null, color: bg ? on(bg) : null } }, render(cell ? x.value : x, cx)); })); });
@@ -722,13 +729,14 @@ export function runScreen(el, opened, o) {
     observer.observe(el);
   }
   const cx = { design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), send: (id, body) => {
-    if (o.design && o.inspect?.()) return;
+    if (o.design && o.inspect?.() && !(body.refresh && o.performance?.())) return;
     const frames = [...el.querySelectorAll('iframe[data-component]:not([inert])')];
     if (frames.length) body.componentValidations = Object.fromEntries(frames.map(f => [f.dataset.field, f.nextElementSibling.textContent]));
     el.classList.toggle('busy', ++busy > 0);
     queue = queue.then(async () => {
       try {
         if (finished) return;
+        if (o.performance) body.performance = o.performance();
         const r = await (o.event || (b => api('POST', 'event', b)))({ screen: opened.screen, revision, id, ...body });
         revision = r.revision ?? revision;
         if (r.responsive) watchWidth();
@@ -739,11 +747,11 @@ export function runScreen(el, opened, o) {
           d.el.addEventListener('close', () => child.stop());
           return;
         }
-        if (r.done) { finished = true; clearTimeout(refreshTimer); o.done?.(r.nextTask); return; }
+        if (r.done) { finished = true; clearTimeout(refreshTimer); o.done?.(r.nextTask, r); return; }
         cx.errors = {};
         if (r.problems) { for (const p of r.problems) cx.errors[p.id] ??= p.message; }
         if (r.record) o.record?.(r.record);
-        if (r.ui !== undefined) ui = r.ui; if (r.vars) o.vars?.(r.vars);
+        if (r.ui !== undefined) ui = r.ui; if (r.vars || r.performance) o.vars?.(r.vars, r.performance);
         soon();
         if (r.problems) requestAnimationFrame(() => (el.querySelector('[aria-invalid]') || el.querySelector('.error'))?.focus?.());
       } catch (e) { if (o.error) o.error(e); else toast(e.message, true); }
@@ -763,5 +771,5 @@ export function runScreen(el, opened, o) {
   draw();
   schedule(opened.refreshMs);
   if (opened.responsive) watchWidth();
-  return { redraw: draw, stop: () => { finished = true; clearTimeout(refreshTimer); observer?.disconnect(); clearTimeout(sizeTimer); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); }, get ui() { return ui; } };
+  return { refresh: () => cx.send('', { refresh: true }), redraw: draw, stop: () => { finished = true; clearTimeout(refreshTimer); observer?.disconnect(); clearTimeout(sizeTimer); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); }, get ui() { return ui; } };
 }

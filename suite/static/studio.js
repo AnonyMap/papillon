@@ -1,12 +1,14 @@
+import { term, product } from './terms.js';
 // Papillon Designer: the frame around every page, object editors, and the windows objects share.
 import { timeZone, fill, $, h, api, mount, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, confirmBox, session, setGuard, uid, popMenu, account } from './core.js';
 import { exprEditor, catalog, forgetNames } from './expr.js';
+import { describe } from './plan.js';
 import * as V from './views.js';
 
-export const KIND = { portal: 'Portal', processReport: 'Process Report', application: 'Application', rule: 'Expression Rule', interface: 'Interface', constant: 'Constant', decision: 'Decision', integration: 'Integration', aiSkill: 'AI Skill', connectedSystem: 'Connected System', recordType: 'Record Type', processModel: 'Process Model', site: 'Site', webApi: 'Web API', group: 'Group', groupType: 'Group Type', rulesFolder: 'Rule Folder', folder: 'Folder', processModelFolder: 'Process Model Folder', document: 'Document', dataStore: 'Data Store', datatype: 'Data Type', report: 'Report', translationSet: 'Translation Set', tempoFeed: 'Feed', communityKnowledgeCenter: 'Knowledge Center' };
+export const KIND = { portal: 'Portal', processReport: 'Process Report', application: 'Application', rule: 'Expression Rule', interface: 'Interface', constant: 'Constant', decision: 'Decision', integration: 'Integration', get aiSkill() { return term('aiSkill'); }, connectedSystem: 'Connected System', recordType: 'Record Type', processModel: 'Process Model', site: 'Site', webApi: 'Web API', group: 'Group', groupType: 'Group Type', rulesFolder: 'Rule Folder', folder: 'Folder', processModelFolder: 'Process Model Folder', document: 'Document', dataStore: 'Data Store', datatype: 'Data Type', report: 'Report', translationSet: 'Translation Set', tempoFeed: 'Feed', communityKnowledgeCenter: 'Knowledge Center' };
 const ICON = { portal: 'window', processReport: 'list', application: 'shapes', rule: 'code', interface: 'form', constant: 'tag', decision: 'table', integration: 'plug', aiSkill: 'sparkle', connectedSystem: 'server', recordType: 'drawer', processModel: 'flow', site: 'window', webApi: 'cloud', group: 'users', groupType: 'users', rulesFolder: 'folder', folder: 'folder', processModelFolder: 'folder', communityKnowledgeCenter: 'book', document: 'file', dataStore: 'database', datatype: 'list', report: 'bar-chart', translationSet: 'table', tempoFeed: 'comment' };
 /** The New menu, in columns. A name without a kind is something Papillon can't create yet. */
-export const MAKE = [[['Data', ['recordType', 'datatype']], ['Integration', ['connectedSystem', 'integration', 'webApi']], ['AI', ['aiSkill']]], [['User experience', ['interface', 'site', 'report', 'processReport', 'portal']], ['Logic', ['rule', 'decision', 'constant', 'translationSet']]], [['Workflow', ['processModel']], ['Organization', ['document', 'folder', 'rulesFolder', 'processModelFolder', 'communityKnowledgeCenter', 'group']], ['Other', ['dataStore', 'tempoFeed', 'Plug-ins']]]];
+export const MAKE = [[['Data', ['recordType', 'datatype']], ['Integration', ['connectedSystem', 'integration', 'webApi']], ['AI', ['aiSkill']]], [['User experience', ['interface', 'site', 'report', 'processReport', 'portal']], ['Logic', ['rule', 'decision', 'constant', 'translationSet']]], [['Workflow', ['processModel']], ['Organization', ['document', 'folder', 'rulesFolder', 'processModelFolder', 'communityKnowledgeCenter', 'group', 'groupType']], ['Other', ['dataStore', 'tempoFeed', 'Plug-ins']]]];
 export const enc = encodeURIComponent;
 export { exprEditor, catalog };
 export const objects = app => api('GET', 'studio/objects' + (app ? '?app=' + enc(app) : ''));
@@ -17,7 +19,7 @@ export const pathOf = (o, app) => o.kind === 'application' ? '/papillon/suite/de
 export const openObj = (o, app) => { const p = pathOf(o, app); if (o.kind === 'application' || !window.open(p, '_blank')) go(p); };
 export const objLink = (o, app, label) => h('a', { href: pathOf(o, app), target: o.kind === 'application' ? null : '_blank', onclick: o.kind === 'application' ? e => { if (e.ctrlKey || e.metaKey || e.button) return; e.preventDefault(); go(pathOf(o)); } : null }, label || o.name);
 
-const TYPE = { string: 'Text', int: 'Integer', double: 'Decimal', boolean: 'Boolean', dateTime: 'DateTime', Datetime: 'DateTime', date: 'Date', time: 'Time', Variant: 'Any Type', '': 'Any Type' };
+const TYPE = { EncryptedText: 'EncryptedText', ProcessReport: 'Process Report', string: 'Text', int: 'Integer', double: 'Decimal', boolean: 'Boolean', dateTime: 'DateTime', Datetime: 'DateTime', date: 'Date', time: 'Time', Variant: 'Any Type', '': 'Any Type' };
 let typeNames = new Map();
 /** A short name for a stored type, with record types shown by name. */
 export const typeName = t => { const list = /\?list$/.test(t || ''), b = (t || '').replace(/\?list$/, ''), u = /recordtype:datatype\}(.+)$/.exec(b)?.[1], s = b.replace(/^\{.*\}/, ''), n = u ? typeNames.get(u) || 'Record' : TYPE[s] || s; return n + (list ? ' (list)' : ''); };
@@ -25,7 +27,7 @@ export const typeName = t => { const list = /\?list$/.test(t || ''), b = (t || '
 export async function typeBox(value = 'Text') {
   const [c, all] = await Promise.all([catalog(), objects()]), list = /\?list$/.test(value), base = value.replace(/\?list$/, ''), simple = TYPE[base.replace(/^\{.*\}/, '')] && !/recordtype/.test(base) ? TYPE[base.replace(/^\{.*\}/, '')] : base;
   const g = (l, o) => o.length > 0 && h('optgroup', { label: l }, o.map(([v, t]) => h('option', { value: v, selected: v === simple }, t))), recs = all.filter(o => o.kind === 'recordType').map(r => ['{urn:com:appian:recordtype:datatype}' + r.uuid, r.name]), dts = all.filter(o => o.kind === 'datatype').map(r => [r.uuid, r.name]), known = [...c.types, ...recs.map(x => x[0]), ...dts.map(x => x[0])].includes(simple);
-  const s = h('select', { id: uid() }, g('Simple types', c.types.map(t => [t, t])), g('Record types', recs), g('Data types', dts), !known && h('option', { value: simple, selected: true }, typeName(simple))), l = h('input', { type: 'checkbox', checked: list });
+  const s = h('select', { id: uid() }, g('Simple types', c.types.map(t => [t, t === 'EncryptedText' ? 'Encrypted Text' : t])), g('Record types', recs), g('Data types', dts), !known && h('option', { value: simple, selected: true }, typeName(simple))), l = h('input', { type: 'checkbox', checked: list });
   return { el: h('div', { class: 'f' }, h('label', { for: s.id }, 'Type'), s, h('label', { class: 'one', style: { marginTop: '8px' } }, l, 'List of these')), get type() { return s.value + (l.checked ? '?list' : ''); } };
 }
 
@@ -41,10 +43,10 @@ const tool = (i, label, f, p = {}) => h('button', { type: 'button', class: 'icon
 export function frame({ app, obj, on, back, title, mark, tools, settings, body, full, keys, side }) {
   const root = app ? '/papillon/suite/design/app/' + enc(app.uuid) : '/papillon/suite/design', small = localStorage.getItem('pp-nav') === 'small';
   const top = h('header', { class: 'dz-top' + (obj ? ' ed-head' : '') }, back && h('a', { class: 'icon-btn', href: back[0], title: 'Back to ' + back[1], 'aria-label': 'Back to ' + back[1], onclick: e => { if (e.ctrlKey || e.metaKey) return; e.preventDefault(); go(back[0]); } }, icon('chevron-left')), h('span', { class: 'dz-mark' }, obj || app ? kindIcon(obj?.kind || 'application') : h('img', { src: '/papillon/suite/static/logo.svg', alt: '' })), title, mark, tools,
-    h('div', { class: 'dz-end' }, tool('search', 'Go to an object (Ctrl+K)', () => switcher()), settings && tool('cog', obj ? 'Object settings' : app ? 'Application settings' : 'Designer settings', e => popMenu(e.currentTarget, settings()), { 'aria-haspopup': 'menu' }), tool('grid', 'Navigation menu', act(elsewhere), { 'aria-haspopup': 'menu' }), account(), h('span', { class: 'dz-word' }, h('img', { src: '/papillon/suite/static/logo.svg', alt: '' }), 'papillon')));
+    h('div', { class: 'dz-end' }, tool('search', 'Go to an object (Ctrl+K)', () => switcher()), settings && tool('cog', obj ? 'Object settings' : app ? 'Application settings' : `${term('designer')} settings`, e => popMenu(e.currentTarget, settings()), { 'aria-haspopup': 'menu' }), tool('grid', 'Navigation menu', act(elsewhere), { 'aria-haspopup': 'menu' }), account(), h('span', { class: 'dz-word' }, h('img', { src: '/papillon/suite/static/logo.svg', alt: '' }), 'papillon')));
   const item = ([i, l, p, who]) => { if (who === 'admin' && session.user.role !== 'admin') return null; const a = link(p === 'users' ? '/papillon/suite/admin/users' : root + (p ? '/' + p : ''), icon(i), h('span', {}, l)); a.title = l; if ((on || '') === p) a.setAttribute('aria-current', 'page'); return a; };
   const nav = !obj && h('nav', { class: 'dz-nav' + (small ? ' small' : ''), 'aria-label': 'Navigation' }, NAV[app ? 'app' : 'env'].map(item), h('span', { class: 'grow' }), h('button', { type: 'button', class: 'dz-fold', 'aria-label': small ? 'Show names' : 'Show icons only', onclick: e => { const s = nav.classList.toggle('small'); localStorage.setItem('pp-nav', s ? 'small' : ''); e.currentTarget.setAttribute('aria-label', s ? 'Show names' : 'Show icons only'); } }, icon('chevron-left')));
-  mount(h('div', { class: 'dz' }, top, h('div', { class: 'dz-body' }, nav, h('main', { class: full ? 'full' : 'dz-page' }, body), side)), obj?.name || [app?.name, NAV[app ? 'app' : 'env'].find(n => n[2] === (on || ''))?.[1]].filter(Boolean).join(' – '));
+  mount(h('div', { class: 'dz' }, top, h('div', { class: 'dz-body' }, nav, h('main', { class: full ? 'full' : 'dz-page' }, body), side)), obj?.name || [app?.name, NAV[app ? 'app' : 'env'].find(n => n[2] === (on || ''))?.[1]].filter(Boolean).join(' – '), product('designer'));
   document.onkeydown = e => {
     if (!top.isConnected) { document.onkeydown = null; return; }
     const c = (e.ctrlKey || e.metaKey ? 'ctrl+' : '') + (e.altKey ? 'alt+' : '') + (e.shiftKey ? 'shift+' : '') + e.key.toLowerCase();
@@ -55,7 +57,7 @@ export function frame({ app, obj, on, back, title, mark, tools, settings, body, 
 /** The grid in the header: other places to go, and the sites people use. */
 async function elsewhere(e) {
   const at = e.currentTarget, { sites } = await api('GET', 'home'), tab = p => () => window.open(p, '_blank');
-  popMenu(at, ['Go to', ['shapes', 'Papillon Designer', () => go('/papillon/suite/design')], session.user.role === 'admin' && ['cog', 'Admin Console', tab('/papillon/suite/admin')], ['home', 'Home and tasks', tab('/papillon/suite/')], sites.length > 0 && null, sites.length > 0 && 'Sites', ...sites.map(s => ['window', s.name, tab('/papillon/suite/sites/' + enc(s.url))]), null, ['info', 'About Papillon', () => dialog('About Papillon', [h('p', {}, `Papillon ${session.version || ''}`), h('p', { class: 'muted' }, 'An open source low-code platform, under the MIT licence. It isn’t made or endorsed by Appian.')])]]);
+  popMenu(at, ['Go to', ['shapes', product('designer'), () => go('/papillon/suite/design')], session.user.role === 'admin' && ['cog', 'Admin Console', tab('/papillon/suite/admin')], ['home', 'Home and tasks', tab('/papillon/suite/')], sites.length > 0 && null, sites.length > 0 && 'Sites', ...sites.map(s => ['window', s.name, tab('/papillon/suite/sites/' + enc(s.url))]), null, ['info', 'About Papillon', () => dialog('About Papillon', [h('p', {}, `Papillon ${session.version || ''}`), h('p', { class: 'muted' }, 'An open source low-code platform, under the MIT licence. It isn’t made or endorsed by Appian.')])]]);
 }
 const recent = () => { try { return JSON.parse(localStorage.getItem('pp-recent')) || []; } catch { return []; } };
 const visited = (o, app) => localStorage.setItem('pp-recent', JSON.stringify([{ uuid: o.uuid, kind: o.kind, name: o.name, app }, ...recent().filter(r => r.uuid !== o.uuid)].slice(0, 12)));
@@ -68,7 +70,7 @@ async function switcher() {
 }
 export let current = null;
 
-const APP_VIEWS = { explore: V.explore, build: V.build, packages: V.packages, deploy: V.deploy, monitor: V.monitor }, ENV_VIEWS = { objects: V.build, packages: V.packages, deploy: V.deploy, monitor: V.monitor, deleted: V.deleted, tags: V.tags, plugins: V.plugins };
+const APP_VIEWS = { explore: V.explore, build: V.build, packages: V.packages, deploy: V.deploy, monitor: V.monitor, insights: V.insights }, ENV_VIEWS = { objects: V.build, packages: V.packages, deploy: V.deploy, monitor: V.monitor, insights: V.insights, deleted: V.deleted, tags: V.tags, plugins: V.plugins };
 export async function open([a, id, obj]) {
   typeNames = new Map((await objects()).filter(o => o.kind === 'recordType').map(o => [o.uuid, o.name]));
   if (a === 'app' && id) {
@@ -87,8 +89,9 @@ export async function open([a, id, obj]) {
 }
 
 /** Lets the person choose an object. Resolves to it, or to null. */
-export async function pick(title, test) {
+export async function pick(title, test, reports = false) {
   const all = (await objects()).filter(test);
+  if (reports) all.unshift({ kind: 'processReport', name: 'My Tasks', uuid: 'My Tasks' });
   return new Promise(done => {
     const box = h('div', { class: 'pal switch' }), q = input('', { type: 'search', placeholder: 'Find by name', 'aria-label': 'Find by name', oninput: () => draw() });
     const draw = () => { const t = q.value.toLowerCase(), r = all.filter(o => o.name.toLowerCase().includes(t)).slice(0, 80); fill(box, r.map(o => h('button', { type: 'button', onclick: () => { done(o); d.close(); } }, kindIcon(o.kind), h('span', { class: 'grow' }, o.name), h('span', { class: 'muted' }, KIND[o.kind] || o.kind))), !r.length && h('p', { class: 'muted' }, all.length ? 'Nothing matches.' : 'There is nothing to choose yet.')); };
@@ -103,12 +106,23 @@ const HOLDS = { rule: ['rulesFolder'], interface: ['rulesFolder'], constant: ['r
 /** Tags as chips to turn on and off. Read `.value`. */
 export async function tagChooser(on) { const all = await api('GET', 'studio/tags'), set = new Set(on), box = h('div', { class: 'row tight-wrap' }), draw = () => fill(box, all.map(t => h('button', { type: 'button', class: 'tag-chip', 'aria-pressed': String(set.has(t.id)), style: { '--tag': t.color }, onclick: () => { set.has(t.id) ? set.delete(t.id) : set.add(t.id); draw(); } }, t.name))); draw(); return { el: h('div', { class: 'f' }, h('div', { class: 'lbl' }, 'Tags'), box), get value() { return [...set]; } }; }
 /** Shown after an application is created: what was generated, and who can do what. */
+// Match design::object_prefix for applications with missing or imported prefixes.
+function objectPrefix(name, prefix = '') {
+  const configured = prefix.replace(/[^a-z0-9]/gi, '').replace(/^\d+/, '').slice(0, 10);
+  if (configured) return configured;
+  let initials = '';
+  for (const word of name.split(/\s+/)) {
+    initials += word.match(initials ? /[a-z0-9]/i : /[a-z]/i)?.[0] || '';
+    if (initials.length === 3) break;
+  }
+  return initials.toUpperCase() || 'APP';
+}
 function reviewApp(r, p) { if (!r.made.length) return; dialog('Review Application Security', [h('p', {}, r.made.some(m => m.kind === 'group') ? ['Administrators of the application can change and secure everything in it. Users can see and use it. Add people to these groups in ', h('a', { href: '/papillon/suite/admin/groups', target: '_blank' }, 'Users'), '.'] : 'These folders were created. No groups were made, because only administrators can create them.'), table(['Generated', 'Type', 'Purpose'], r.made.map(m => [h('span', { class: 'nm' }, kindIcon(m.kind), `${p} ${m.name}`), KIND[m.kind], { Users: 'Viewer of the application and its objects', Administrators: 'Administrator of the application and its objects', 'Process Models': 'Save process models here', 'Rules & Constants': 'Save rules, interfaces and constants here', 'Knowledge Center': 'Holds document folders', Artifacts: 'Pictures and icons', 'Application Documentation': 'Documents about the application' }[m.name]]))], [['Done', () => {}, 'primary']], 'big'); }
-const SIMPLE = ['Text', 'Integer', 'Decimal', 'Boolean', 'Date', 'DateTime', 'Time', 'User'], REFS = { Group: 'group', Document: 'document', Folder: 'folder', ProcessModel: 'processModel', RecordType: 'recordType', TempoFeed: 'tempoFeed' };
+const SIMPLE = ['Text', 'Integer', 'Decimal', 'Boolean', 'Date', 'DateTime', 'Time', 'User'], REFS = { ProcessReport: 'processReport', Group: 'group', Document: 'document', Folder: 'folder', ProcessModel: 'processModel', RecordType: 'recordType', TempoFeed: 'tempoFeed' };
 /** Creates an object, then shows its security unless a folder decides it, then opens it. */
 export async function createBox(kind, app, done, opener) {
   const [all, mine, home] = await Promise.all([objects(), app ? objects(app) : [], app ? api('GET', 'studio/objects/' + enc(app)) : null]);
-  const prefix = home ? home.data.prefix || home.name.split(/\s+/).map(w => w[0]).join('').slice(0, 3).toUpperCase() : '', code = ['rule', 'interface', 'constant', 'decision', 'integration', 'aiSkill', 'datatype', 'translationSet'].includes(kind);
+  const prefix = home ? objectPrefix(home.name, home.data.prefix || '') : '', code = ['rule', 'interface', 'constant', 'decision', 'integration', 'aiSkill', 'datatype', 'translationSet'].includes(kind);
   const n = input(prefix && kind !== 'application' ? prefix + (code ? '_' : ' ') : ''), desc = h('textarea', { rows: 2 }), parts = [field('Name', n, code ? 'Letters, numbers and _' : null), field('Description', desc)], get = {};
   const slug = () => n.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), follow = (e, f) => { const s = () => { if (!e.dataset.own) e.value = f(); }; n.addEventListener('input', s); e.addEventListener('input', () => { e.dataset.own = 1; }); s(); };
   const inside = HOLDS[kind]; let inherits = () => false, newFolder = null, madeFolder = null;
@@ -120,12 +134,34 @@ export async function createBox(kind, app, done, opener) {
       parts.push(field('Save In', f, 'The document gets its security from this folder'), nfl); sync();
       newFolder = () => f.value === '+' ? nf.value.trim() : null; get.parent = () => f.value === '+' ? '' : f.value; inherits = () => f.value !== '+';
     } else { parts.push(field('Save In', f, 'The object gets its security from this folder')); get.parent = () => f.value; inherits = () => !!f.value && kind !== 'processModel'; } }
+  // A new group can go straight inside another, such as a role group inside the application's Users group
+  if (kind === 'group') { const groups = all.filter(o => o.kind === 'group').sort((a, b) => a.name.localeCompare(b.name)), pg = select([['', 'None'], ...groups.map(g => [g.uuid, g.name])], ''); parts.push(field('Parent group', pg, 'Members of this group also count as members of the parent')); get.parent = () => pg.value;
+    if (session.user.role === 'admin') {
+      const members = new Map(), chosen = h('div', { class: 'row tight-wrap' }), q = input('', { placeholder: 'Type a name' }), results = h('div', { class: 'pal switch' });
+      const label = x => x.$obj === 'user' && x.id !== x.label ? `${x.label} (${x.id})` : x.label;
+      const draw = () => fill(chosen, ...Array.from(members, ([key, x]) => btn(label(x) + ' ×', () => {
+        members.delete(key); draw(); q.focus();
+      }, 'small', { 'aria-label': 'Remove ' + label(x) })));
+      q.oninput = act(async () => {
+        const term = q.value.trim(); fill(results);
+        if (!term) return;
+        const matches = await api('GET', 'people?q=' + enc(term));
+        if (q.value.trim() !== term) return;
+        if (!matches.length) return fill(results, h('p', { class: 'muted' }, 'No matching people or groups.'));
+        fill(results, ...matches.map(x => h('button', { type: 'button', onclick: () => {
+          members.set(x.$obj + ':' + x.id, x); draw(); q.value = ''; fill(results); q.focus();
+        } }, icon(x.$obj === 'group' ? 'users' : 'user'), label(x))));
+      });
+      parts.push(field('Person or group', q, 'Select members to add when you create this group. Membership stays in this environment.'), results, chosen);
+      get.members = () => Array.from(members.values(), x => ({ id: x.id, group: x.$obj === 'group' }));
+    }
+    const types = all.filter(o => o.kind === 'groupType'); if (types.length) { const gt = select([['', 'None'], ...types.map(t => [t.uuid, t.name])], ''); parts.push(field('Group type', gt)); get.groupType = () => gt.value; } }
   let file = null; if (kind === 'document') { file = h('input', { type: 'file', onchange: () => { if (!n.value.trim() || n.value === prefix + ' ') n.value = (file.files[0]?.name || '').replace(/\.[^.]+$/, ''); } }); parts.unshift(field('File', file)); }
   let appPrefix;
-  if (kind === 'application') { const p = input('', { maxlength: 10 }), g = h('input', { type: 'checkbox', checked: true }), admin = session.user.role === 'admin'; appPrefix = p; follow(p, () => n.value.split(/\s+/).filter(Boolean).map(w => w[0]).join('').replace(/[^a-z0-9]/gi, '').slice(0, 3).toUpperCase()); parts.splice(1, 0, field('Prefix', p, 'Up to ten letters or numbers. Designer suggests this at the start of object names, as in EQ_RequestForm.')); parts.push(h('label', { class: 'one' }, g, admin ? 'Generate groups and folders to secure and organize objects' : 'Generate folders to organize objects'), !admin && h('p', { class: 'muted small' }, 'Only administrators can create groups. Ask one to set the application’s groups afterwards.')); get.prefix = () => p.value; get.generate = () => g.checked; }
+  if (kind === 'application') { const p = input('', { maxlength: 10 }), g = h('input', { type: 'checkbox', checked: true }), admin = session.user.role === 'admin'; appPrefix = p; follow(p, () => n.value.trim() ? objectPrefix(n.value) : ''); parts.splice(1, 0, field('Prefix', p, `Up to ten letters or numbers. ${term('designer')} suggests this at the start of object names, as in EQ_RequestForm.`)); parts.push(h('label', { class: 'one' }, g, admin ? 'Generate groups and folders to secure and organize objects' : 'Generate folders to organize objects'), !admin && h('p', { class: 'muted small' }, 'Only administrators can create groups. Ask one to set the application’s groups afterwards.')); get.prefix = () => p.value; get.generate = () => g.checked; }
   if (kind === 'constant') {
     const t = select([...SIMPLE, ...Object.keys(REFS).map(k => [k, k.replace(/([a-z])([A-Z])/g, '$1 $2')])], 'Text'), many = h('input', { type: 'checkbox' }), v = h('textarea', { rows: 1 }), ref = h('div', {}); let chosen = null;
-    const draw = () => { const k = REFS[t.value]; many.disabled = !!k; if (k) many.checked = false; v.parentNode && (v.parentNode.hidden = !!k); fill(ref, k && h('div', { class: 'row' }, h('span', {}, chosen?.name || 'Nothing chosen'), btn('Choose…', async () => { chosen = await pick('Choose', x => x.kind === k || (k === 'folder' && /older/.test(x.kind))) || chosen; draw(); }, 'small'))); };
+    const draw = () => { const k = REFS[t.value]; many.disabled = !!k; if (k) many.checked = false; v.parentNode && (v.parentNode.hidden = !!k); fill(ref, k && h('div', { class: 'row' }, h('span', {}, chosen?.name || 'Nothing chosen'), btn('Choose…', async () => { chosen = await pick('Choose', x => x.kind === k || (k === 'folder' && /older/.test(x.kind)), k === 'processReport') || chosen; draw(); }, 'small'))); };
     t.onchange = () => { chosen = null; draw(); }; parts.push(field('Type', t), h('label', { class: 'one f' }, many, 'List'), field('Value', v, 'For a list, put each item on its own line'), ref); draw();
     get.type = () => t.value + (many.checked ? '?list' : ''); get.value = () => chosen ? [chosen.uuid] : many.checked ? v.value.split('\n').map(s => s.trim()).filter(Boolean) : v.value;
   }
@@ -141,8 +177,9 @@ export async function createBox(kind, app, done, opener) {
     get.sourceRule = () => source.value;
     get.plural = () => p.value || n.value + 's';
     get.table = () => t.value;
-    if (session.user.role === 'admin') {
-      const tables = await api('GET', 'studio/tables'), pick = select([['', 'Define fields manually'], ...tables], ''), preview = h('div', {});
+    const tables = await api('GET', 'studio/tables?optional=true');
+    if (tables) {
+      const pick = select([['', 'Define fields manually'], ...tables], ''), preview = h('div', {});
       let fields, revision = 0;
       pick.onchange = async () => {
         const id = ++revision;
@@ -176,6 +213,9 @@ export async function createBox(kind, app, done, opener) {
     problem.scrollIntoView({ block: 'nearest' });
     return false;
   };
+  if (kind === 'application') parts.unshift(btn('Describe it', async () => {
+    created.close(); await describe(n.value, appPrefix.value, desc.value);
+  }));
   const created = dialog('Create ' + (KIND[kind] || kind), h('form', { onsubmit: e => e.preventDefault() }, parts, problem), [['Cancel', () => {}], ['Create', async () => {
     if (!n.value.trim()) return invalid(n, 'Enter a name for this ' + (KIND[kind] || kind).toLowerCase() + '.');
     if (appPrefix && /[^\p{L}\p{N}]/u.test(appPrefix.value.trim())) return invalid(appPrefix, 'Use only letters and numbers in the prefix, for example FD.');
@@ -184,7 +224,7 @@ export async function createBox(kind, app, done, opener) {
       try { r = await api('POST', 'studio/apps', { name: n.value, description: desc.value, ...x }); }
       catch (e) { return invalid(n, e.message); }
       sessionStorage.removeItem('pp-apps');
-      forgetNames(); go('/papillon/suite/design/app/' + r.uuid); return void reviewApp(r, x.prefix || n.value);
+      forgetNames(); go('/papillon/suite/design/app/' + r.uuid); return void reviewApp(r, objectPrefix(n.value, x.prefix));
     }
     if (file && !file.files[0]) throw new Error('Choose a file');
     if (newFolder && newFolder() !== null && !madeFolder) { if (!newFolder()) throw new Error('Name the new folder'); madeFolder = (await api('POST', 'studio/objects', { kind: 'folder', name: newFolder(), description: '', app })).uuid; }
@@ -285,7 +325,7 @@ export async function versionsBox(id, done, st) {
   const u = 'studio/objects/' + enc(id), [o, r] = await Promise.all([api('GET', u), api('GET', u + '/versions')]), all = [{ version: o.version, at: null, by: '' }, ...r.filter(v => v.version !== o.version)], from = select(all.map(v => [String(v.version), `Version ${v.version}${v.version === o.version ? ' (latest)' : ''}`]), String(all[1]?.version ?? o.version), { 'aria-label': 'Compare from', class: 'slim' }), to = select(all.map(v => [String(v.version), `Version ${v.version}${v.version === o.version ? ' (latest)' : ''}`]), String(o.version), { 'aria-label': 'Compare to', class: 'slim' }), out = h('div', {});
   const compare = async () => {
     const [a, b] = await Promise.all([api('GET', `${u}/versions/${from.value}`), api('GET', `${u}/versions/${to.value}`)]), l = diff(readable(a), readable(b)), near = l.map((x, i) => l.slice(Math.max(0, i - 3), i + 4).some(y => y[0] !== ' '));
-    if (!near.some(Boolean)) return fill(out, h('p', { class: 'empty' }, 'No differences in what Designer reads. Security may have changed.'));
+    if (!near.some(Boolean)) return fill(out, h('p', { class: 'empty' }, `No differences in what ${term('designer')} reads. Security may have changed.`));
     const rows = []; let gap = 0; l.forEach((x, i) => { if (!near[i]) { gap++; return; } if (gap) rows.push(h('div', { class: 'skip' }, `${gap} unchanged line${gap === 1 ? '' : 's'}`)); gap = 0; rows.push(h('div', { class: x[0] === '+' ? 'add' : x[0] === '-' ? 'del' : '' }, x[0] + ' ' + x[1])); }); if (gap) rows.push(h('div', { class: 'skip' }, `${gap} unchanged line${gap === 1 ? '' : 's'}`)); fill(out, h('pre', { class: 'diff' }, rows));
   };
   const d = dialog('Versions of ' + o.name, [table(['Version', 'Replaced', 'Saved by', ''], all.map(v => [v.version === o.version ? h('strong', {}, `${v.version}, latest`) : String(v.version), v.at ? new Date(v.at).toLocaleString(undefined, { timeZone: timeZone() }) : '–', v.by, v.version !== o.version && o.level !== 'viewer' && btn('Restore', async () => { if (!await confirmBox('Restore version ' + v.version + '?', (st?.dirty ? 'Your unsaved changes will be lost. ' : '') + 'It becomes the newest version. The current one stays in this list.', 'Restore')) return; await api('POST', u + '/restore', { version: v.version }); d.close(); setGuard(null); forgetNames(); toast('Restored'); done?.(); }, 'small')])), all.length > 1 && h('section', { class: 'block' }, h('div', { class: 'row' }, h('strong', {}, 'Compare'), from, 'with', to, btn('Compare', compare, 'small')), h('div', { style: { marginTop: '12px' } }, out))], [], 'big');
@@ -334,7 +374,7 @@ async function editor(id, app) {
   st.useHistory = x => { past = x; fill(hist, h('button', { type: 'button', class: 'icon-btn', title: 'Undo (Ctrl+Z)', 'aria-label': 'Undo', disabled: true, onclick: () => past.undo() }, icon('undo')), h('button', { type: 'button', class: 'icon-btn', title: 'Redo (Ctrl+Shift+Z)', 'aria-label': 'Redo', disabled: true, onclick: () => past.redo() }, icon('redo'))); };
   const typing = e => e.target.matches?.('input:not([type=checkbox]):not([type=radio]),textarea');
   Object.assign(st.keys, { 'ctrl+s': () => { if (st.dirty && st.can) act(st.save)(); return true; }, 'ctrl+z': e => past && !typing(e) && (past.undo(), true), 'ctrl+shift+z': e => past && !typing(e) && (past.redo(), true), 'ctrl+y': e => past && !typing(e) && (past.redo(), true) });
-  const renamed = () => { title.textContent = o.name; document.title = o.name + ' · Papillon'; st.renamed?.(); status(); };
+  const renamed = () => { title.textContent = o.name; document.title = o.name + ' · ' + product('designer'); st.renamed?.(); status(); };
   const home = app && (await objects()).find(x => x.uuid === app), xml = async () => { const r = await fetch(`/papillon/suite/api/studio/objects/${enc(id)}/xml`); dialog('XML of ' + o.name, [h('p', { class: 'muted' }, 'What an export contains, as last saved.'), h('pre', { class: 'out', style: { maxHeight: '65vh', whiteSpace: 'pre' } }, await r.text())], [], 'big'); };
   const settings = () => [...(st.settings?.() || []), ['pencil', 'Properties…', () => propertiesBox(st, renamed)], ['lock', 'Security…', () => securityBox(id, st).then(status)], ['clock', 'Versions…', () => versionsBox(id, again, st)], null, ['tree', 'Dependents…', () => usesBox([o])], ['tree', 'Precedents…', () => usesBox([o], 'uses')], null, st.saveAs !== undefined && ['copy', 'Save As…', st.saveAs], canCopy(o.kind) && ['copy', 'Duplicate…', () => duplicateBox(o, app)], ['download', 'Download', () => { location.href = '/papillon/suite/api/studio/export?ids=' + enc(id); }], ['code', 'View as XML', xml], null, o.level === 'admin' && ['trash', 'Delete…', () => removeBox([o], () => { st.dirty = false; go(app ? `/papillon/suite/design/app/${app}/build` : '/papillon/suite/design/objects'); }), { danger: true }]];
   const body = h('div', { class: 'ed-body' }), people = h('span', { class: 'ed-people', role: 'status', 'aria-label': 'Also here' }); st.newer = h('div', { class: 'ed-newer' });

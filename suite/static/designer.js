@@ -1,3 +1,4 @@
+import { term } from './terms.js';
 // Interface designer: palette, live preview and settings, all editing one expression.
 import { fill, h, api, icon, input, select, toast, dialog, field, undoStack, popMenu, splitter, ICONS, btn, brand, act as run } from './core.js';
 import { runScreen, text as plainText } from './render.js';
@@ -20,6 +21,31 @@ export async function designer(st, body) {
   let src = o.data.definition || '', sel = null, want = null, mode = 'design', trying = false, seq = 0, live = null, timer = null, idx = x => x, vars = {}, dead = false;
   const canvas = h('div', { class: 'canvas screen' }), over = h('div', { class: 'over' }), frame = h('div', { class: 'frame' }, canvas, over), problem = h('div', {});
   const tree = h('div', { class: 'tree-box' }), props = h('div', { class: 'props' }), data = h('div', { class: 'data-box' });
+  let profiling = false;
+  const performancePane = h('div', { class: 'props' }), config = pane('Component Configuration', null, props);
+  const metrics = h('div', { class: 'cfg-tabs', role: 'group', 'aria-label': 'Inspector' });
+  function inspector(on) {
+    profiling = on;
+    fill(metrics, ['Configuration', 'Performance'].map((title, i) => h('button', {
+      type: 'button', 'aria-pressed': String(on === !!i),
+      onclick: () => { if (profiling !== !!i) { inspector(!!i); if (profiling) { showPerformance(null); live?.refresh(); } } }
+    }, title)));
+    data.hidden = config.hidden = on;
+    performancePane.hidden = !on;
+  }
+  function showPerformance(profile) {
+    if (!profiling) return;
+    fill(performancePane, h('p', { class: 'muted' }, 'Last server render. Times include nested calls.'),
+      profile?.truncated && h('p', { class: 'notice' }, 'Showing the first 2,000 calls.'),
+      profile?.calls.length ? h('table', { class: 'mini' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Evaluation'), h('th', {}, 'ms'))),
+        h('tbody', {}, profile.calls.map(c => h('tr', {},
+          h('td', { style: { paddingLeft: Math.min(c.depth, 8) * 12 + 4 + 'px', overflowWrap: 'anywhere' } },
+            h('small', { class: 'muted' }, c.kind), h('br'), c.name),
+          h('td', { class: 'num' }, c.ms < 0.001 ? '<0.001' : c.ms.toFixed(3))))))
+        : h('p', { class: 'muted' }, 'No calls to display.'));
+  }
+  inspector(false);
   const ed = exprEditor(src, { label: 'Interface expression', kind: 'interface', readonly: ro, height: '100%', check: false, vars: () => names(), onchange: v => { src = v; keep(); changed(); } });
   const keep = () => { st.change.expression = src; st.change.params = o.data.params.map(p => ({ name: p.name, type: p.type, description: p.description || '' })); st.touch(); clearTimeout(keep.t); keep.t = setTimeout(() => past.record(), mode === 'code' ? 900 : 0); };
   const changed = () => { clearTimeout(timer); timer = setTimeout(preview, 350); };
@@ -35,13 +61,14 @@ export async function designer(st, body) {
 
   async function preview() {
     if (dead) return; if (!body.isConnected && live) { dead = true; live.stop(); return; }
-    const n = ++seq, text = src;
+    const n = ++seq, text = src, measure = profiling; showPerformance(null);
     if (!text.trim()) { live?.stop(); live = null; sel = null; vars = {}; fill(problem); fill(over); fill(canvas, ro ? h('p', { class: 'empty' }, 'This interface is empty.') : templates()); drawTree(); drawProps(); drawData(); return; }
     try {
-      const r = await api('POST', 'screen', { kind: 'preview', expression: text, inputs: Object.fromEntries(o.data.params.map(p => [p.name, { expr: tests[p.name]?.expr || '', type: p.type }])) });
+      const r = await api('POST', 'screen', { kind: 'preview', performance: measure, expression: text, inputs: Object.fromEntries(o.data.params.map(p => [p.name, { expr: tests[p.name]?.expr || '', type: p.type }])) });
       if (n !== seq) return;
-      fill(problem); ed.note(''); live?.stop(); idx = S.byteIndex(text); vars = r.vars || {};
-      live = runScreen(canvas, r, { design: true, inspect: () => designing(), go: { to: () => toast('Links don’t leave the preview'), recordPath: () => '#' }, done: () => toast('The form would be submitted'), drawn, vars: v => { vars = v || vars; drawData(); } });
+      fill(problem); ed.note(''); live?.stop(); idx = S.byteIndex(text); vars = r.vars || {}; showPerformance(r.performance);
+      live = runScreen(canvas, r, { design: true, performance: () => profiling, inspect: () => designing(), go: { to: () => toast('Links don’t leave the preview'), recordPath: () => '#' }, done: () => toast('The form would be submitted'), drawn, vars: (v, profile) => { if (n !== seq) return; showPerformance(profile); vars = v || vars; drawData(); } });
+      if (profiling && !measure) live.refresh();
       if (!canvas.children.length) fill(canvas, h('p', { class: 'empty' }, 'Nothing is shown yet. Drag a component here.'));
       drawData();
     } catch (e) {
@@ -150,11 +177,11 @@ export async function designer(st, body) {
       if (c && INSIDE[c.name]) { const top = S.components(src).filter(x => x.s >= c.e && !S.components(src).some(y => y !== x && y.name !== 'localVariables' && y.s < x.s && y.e > x.e)); if (!top.length) { to = [c.s, c.e]; how = 'in'; } }
       if (!to && l) { const last = l.items.at(-1); to = [last.s, last.e]; how = 'after'; }
       if (!to && c) { to = [c.s, c.e]; how = 'after'; }
-      if (!to) return toast('Select a component first, so Designer knows where to add this', true);
+      if (!to) return toast(`Select a component first, so ${term('designer')} knows where to add this`, true);
     }
     const n = S.callName(src, to); how ??= INSIDE[n] && n !== 'sideBySideItem' ? 'in' : 'after';
     const r = how === 'in' ? S.insertInto(src, to, INSIDE[n], code) : S.insertBeside(src, to, code, how !== 'before');
-    r ? edit(r.src, r.at) : toast('Designer can’t add a component there. Use the expression view', true);
+    r ? edit(r.src, r.at) : toast(`${term('designer')} can’t add a component there. Use the expression view`, true);
   }
   async function newGrid(at) {
     const r = await pick('Show records of', x => x.kind === 'recordType'); if (!r) return;
@@ -237,6 +264,21 @@ export async function designer(st, body) {
       const v = a[k], lit = S.literal(v), fx = n + k, plain = v == null || (kind === 'bool' ? typeof lit === 'boolean' : kind === 'num' ? typeof lit === 'number' : typeof lit === 'string'), id = 'p-' + k, name = human(k);
       if (kind?.item) { const l = items(k, kind); if (l) return l; kind = 'expr'; }
       if ((k === 'stackWhen' || (n === 'gridField' && k === 'userFilters')) && !raw.has(fx)) { const p = k === 'stackWhen' ? stacking(v) : userFilters(v); if (p) return row(id, name, p, !ro && h('button', { type: 'button', class: 'fx', title: 'Use an expression', 'aria-pressed': 'false', onclick: () => { raw.add(fx); drawProps(); } }, 'fx'), null, k); }
+      if (k === 'data' && def.choiceValue && !raw.has(fx) && !ro) {
+        const choose = async () => {
+          const r = await pick('Choose a record type', x => x.kind === 'recordType'); if (!r) return;
+          const fs = (await api('GET', 'studio/objects/' + enc(r.uuid))).data.fields;
+          const options = fs.map(f => [f.name, f.label || f.name]);
+          const label = select(options, fs.find(f => typeName(f.type) === 'Text')?.name), value = select(options, fs.find(f => f.key)?.name);
+          const ref = f => quoted('recordType!' + r.name + '.fields.' + f.value);
+          dialog('Choices from ' + r.name, [field('Choice label', label), field('Choice value', value)], [['Cancel', () => {}], ['Apply', () => {
+            edit(S.setArgs(src, sel, { data: quoted('recordType!' + r.name), choiceLabel: ref(label), choiceValue: ref(value), choiceLabels: null, choiceValues: null }), sel[0]);
+          }, 'primary']]);
+        };
+        const manual = v && btn('Enter choices manually', () => edit(S.setArgs(src, sel, { data: null, choiceLabel: null, choiceValue: null, choiceLabels: '{}', choiceValues: '{}' }), sel[0]), 'small');
+        return row(id, 'Data', btn(v || 'Choose a record type', choose, 'small', { id, 'aria-label': v || 'Choose a record type' }), btn('fx', () => { raw.add(fx); drawProps(); }, 'fx'), manual, k);
+      }
+      if (a.data && def.choiceValue && ['choiceLabels', 'choiceValues'].includes(k)) return null;
       if (k === 'choiceLabels') { const c = choices(a); if (c) return c; } if (k === 'choiceValues' && choices(a)) return null;
       if (k === 'showWhen') { const always = v == null && !raw.has(fx); return row(id, name, select([['1', 'Always show'], ['', 'Only show when…']], always ? '1' : '', { id, disabled: ro, onchange: e => { if (e.target.value) { raw.delete(fx); v == null ? drawProps() : set(k, null); } else { raw.add(fx); drawProps(); props.querySelector('[data-k=showWhen] textarea')?.focus(); } } }), null, !always && expr(k, v, name, 'ri!total > 100')); }
       const isRaw = kind === 'expr' || raw.has(fx) || !plain;
@@ -333,7 +375,7 @@ export async function designer(st, body) {
   }
   const tabs = h('div', { class: 'cfg-tabs', role: 'group', 'aria-label': 'Palette' }), setTab = x => { tab = x; fill(tabs, ['Components', 'Patterns', 'Design Library'].map(y => h('button', { type: 'button', 'aria-pressed': String(y === tab), onclick: () => setTab(y) }, y))); treeBtn.setAttribute('aria-pressed', String(tab === 'Structure')); drawPal().catch(() => {}); };
   const treeBtn = h('button', { type: 'button', class: 'icon-btn', title: 'Structure of this interface', 'aria-label': 'Structure', onclick: () => setTab(tab === 'Structure' ? 'Components' : 'Structure') }, icon('tree'));
-  const left = h('div', { class: 'pane flush' }, h('div', { class: 'pane-h' }, h('h2', { class: 'grow' }, 'Palette'), treeBtn), tabs, h('div', { class: 'pal-in' }, h('div', { class: 'find' }, search2, icon('search')), pal, tree)), right = h('div', { class: 'pane flush' }, data, pane('Component Configuration', null, props)), stage = h('div', { class: 'stage' }, problem, frame), code = h('div', { class: 'code-pane', hidden: true }, ed.el), s1 = splitter(left, 'palette', 'right', 170, 420), s2 = splitter(right, 'config', 'left', 260, 620), s3 = splitter(code, 'code', 'right', 320, 1200), a1 = handle(left, 'right', 'palette'), a2 = handle(right, 'left', 'configuration');
+  const left = h('div', { class: 'pane flush' }, h('div', { class: 'pane-h' }, h('h2', { class: 'grow' }, 'Palette'), treeBtn), tabs, h('div', { class: 'pal-in' }, h('div', { class: 'find' }, search2, icon('search')), pal, tree)), right = h('div', { class: 'pane flush' }, metrics, data, config, performancePane), stage = h('div', { class: 'stage' }, problem, frame), code = h('div', { class: 'code-pane', hidden: true }, ed.el), s1 = splitter(left, 'palette', 'right', 170, 420), s2 = splitter(right, 'config', 'left', 260, 620), s3 = splitter(code, 'code', 'right', 320, 1200), a1 = handle(left, 'right', 'palette'), a2 = handle(right, 'left', 'configuration');
   const seg = h('div', { class: 'modes', role: 'group', 'aria-label': 'Mode' }, [['design', 'Design mode', 'cursor'], ['code', 'Expression mode', 'code']].map(([m, l, i]) => h('button', { type: 'button', data: { m }, 'aria-label': l, 'aria-pressed': String(m === mode), title: l + ' (Ctrl+M switches)', onclick: () => setMode(m) }, icon(i))));
   const left2 = () => { const off = trying || mode === 'code'; left.hidden = s1.hidden = a1.hidden = off; };
   const tryIn = h('input', { type: 'checkbox', class: 'switch', onchange: () => { trying = tryIn.checked; if (trying) sel = null; left2(); live ? live.redraw() : null; mark(); drawProps(); } }), tryBtn = h('label', { class: 'one try', title: 'Use the interface as a person would' }, tryIn, 'Preview');

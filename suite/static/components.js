@@ -3,7 +3,7 @@ const T = 'text', E = 'expr', B = 'bool', N = 'num', C = 'color', I = 'icon';
 const list = (item, code) => ({ item, code });
 const POS = ['ABOVE', 'ADJACENT', 'COLLAPSED', 'JUSTIFIED'], PAD = ['NONE', 'EVEN_LESS', 'LESS', 'STANDARD', 'MORE', 'EVEN_MORE'], MARGIN = ['NONE', 'EVEN_LESS', 'LESS', 'STANDARD', 'MORE', 'EVEN_MORE'], WIDTH = ['AUTO', 'EXTRA_NARROW', 'NARROW', 'NARROW_PLUS', 'MEDIUM', 'MEDIUM_PLUS', 'WIDE', 'WIDE_PLUS', 'EXTRA_WIDE', ...Array.from({ length: 10 }, (_, i) => (i + 1) + 'X')], SIZE = ['SMALL', 'STANDARD', 'MEDIUM', 'MEDIUM_PLUS', 'LARGE', 'LARGE_PLUS', 'EXTRA_LARGE'], SHAPE = ['SQUARED', 'SEMI_ROUNDED', 'ROUNDED'];
 const BTN = 'a!buttonWidget(label: "Button", style: "OUTLINE")', STEP = 'a!wizardStep(label: "Step", contents: {})', SERIES = 'a!chartSeries(label: "Series", data: {3, 5, 2})', COL = 'a!gridColumn(label: "Column", value: null)';
-const DISP = { label: T, instructions: T, labelPosition: POS, helpTooltip: T }, IN = { ...DISP, value: E, saveInto: E, required: B, requiredMessage: T, readOnly: B, disabled: B, validations: E, validationGroup: T }, CHO = { choiceLabels: E, choiceValues: E }, CHART = { ...DISP, colorScheme: E, data: E, config: E, categories: E, series: list('chartSeries', SERIES), xAxisTitle: T, yAxisTitle: T, showLegend: B, showDataLabels: B, height: ['SHORT', 'MEDIUM', 'TALL'] };
+const DISP = { label: T, instructions: T, labelPosition: POS, helpTooltip: T }, IN = { ...DISP, value: E, saveInto: E, required: B, requiredMessage: T, readOnly: B, disabled: B, validations: E, validationGroup: T }, CHO = { data: E, choiceLabel: E, choiceValue: E, choiceLabels: E, choiceValues: E }, CHART = { ...DISP, colorScheme: E, data: E, config: E, categories: E, series: list('chartSeries', SERIES), xAxisTitle: T, yAxisTitle: T, showLegend: B, showDataLabels: B, height: ['SHORT', 'MEDIUM', 'TALL'] };
 const VERTICAL = ['TOP', 'MIDDLE', 'BOTTOM'], OVERLAY = { style: ['DARK', 'SEMI_DARK', 'NONE', 'SEMI_LIGHT', 'LIGHT'], padding: PAD };
 const SIDEBAR = { title: T, secondaryText: T, titleColor: C, secondaryTextColor: C, backgroundColor: C, image: E, imageSize: ['SMALL', 'MEDIUM', 'LARGE'], width: ['NARROW_PLUS', 'MEDIUM', 'MEDIUM_PLUS'], additionalContents: E };
 export const PARAMS = {
@@ -26,6 +26,7 @@ export const PARAMS = {
   billboardLayout: { backgroundColor: C, backgroundMedia: E, backgroundMediaPositionHorizontal: ['LEFT', 'CENTER', 'RIGHT'], backgroundMediaPositionVertical: VERTICAL, height: ['AUTO', 'EXTRA_SHORT', 'SHORT', 'SHORT_PLUS', 'MEDIUM', 'MEDIUM_PLUS', 'TALL', 'TALL_PLUS', 'EXTRA_TALL'], overlay: E },
   fullOverlay: { alignVertical: VERTICAL, ...OVERLAY }, barOverlay: { position: VERTICAL, ...OVERLAY },
   columnOverlay: { position: ['START', 'CENTER', 'END'], width: ['NARROW', 'MEDIUM', 'WIDE'], alignVertical: VERTICAL, ...OVERLAY },
+  encryptedTextField: { ...IN, placeholder: T, characterLimit: N },
   textField: { ...IN, placeholder: T, characterLimit: N, masked: B, inputPurpose: ['NAME', 'EMAIL', 'PHONE_NUMBER', 'STREET_ADDRESS', 'POSTAL_CODE', 'OFF'] }, paragraphField: { ...IN, placeholder: T, height: ['SHORT', 'MEDIUM', 'TALL'], characterLimit: N }, styledTextEditorField: IN, integerField: { ...IN, placeholder: T }, floatingPointField: { ...IN, placeholder: T }, dateField: IN, dateTimeField: IN,
   toggleField: { ...IN, choiceLabel: T }, dropdownField: { ...IN, ...CHO, placeholder: T }, multipleDropdownField: { ...IN, ...CHO, placeholder: T }, radioButtonField: { ...IN, ...CHO, choiceLayout: ['STACKED', 'COMPACT'] }, checkboxField: { ...IN, ...CHO, choiceLayout: ['STACKED', 'COMPACT'] }, cardChoiceField: { ...IN, data: E, cardTemplate: E, maxSelections: N },
   pickerFieldUsers: { ...IN, placeholder: T, maxSelections: N, groupFilter: E }, pickerFieldGroups: { ...IN, placeholder: T, maxSelections: N, groupFilter: E }, pickerFieldRecords: { ...IN, recordType: E, placeholder: T, maxSelections: N, filters: E }, fileUploadField: { ...IN, target: E, maxSelections: N }, signatureField: { ...IN, target: E },
@@ -64,8 +65,8 @@ for (const [name, params] of Object.entries(PARAMS)) {
 }
 /** Where a component's settings appear. Anything not named is under Behavior. */
 const GROUPS = {
-  Content: 'label instructions text columns steps tabs items cards buttons primaryButtons secondaryButtons links tags images titleBar primaryText secondaryText helpTooltip placeholder choiceLabel choiceLabels choiceValues icon labelIcon altText caption message xAxisTitle yAxisTitle emptyGridMessage tooltip contents item cardTemplate'.split(' '),
-  Data: 'data value saveInto series categories config recordType identifier percentage primaryMeasure active uri filters groupFilter target processModel processParameters initialSorts selectionValue selectionSaveInto sortField userFilters recordActions actions pageSize'.split(' '),
+  Content: 'label instructions text columns steps tabs items cards buttons primaryButtons secondaryButtons links tags images titleBar primaryText secondaryText helpTooltip placeholder choiceLabels choiceValues icon labelIcon altText caption message xAxisTitle yAxisTitle emptyGridMessage tooltip contents item cardTemplate'.split(' '),
+  Data: 'data choiceLabel choiceValue value saveInto series categories config recordType identifier percentage primaryMeasure active uri filters groupFilter target processModel processParameters initialSorts selectionValue selectionSaveInto sortField userFilters recordActions actions pageSize'.split(' '),
   Styling: 'labelPosition labelSize labelColor style color size width height padding shape align alignVertical spacing showBorder showShadow showDividers divider decorativeBarPosition decorativeBarColor backgroundColor textColor contentColor backgroundMedia highlightColor borderColor contentsPadding marginAbove marginBelow weight borderStyle shadeAlternateRows showLegend showDataLabels showPercentage choiceLayout cardWidth selectionStyle'.split(' '),
 };
 export const GROUP_NAMES = ['Content', 'Data', 'Behavior', 'Styling'];
@@ -86,7 +87,7 @@ const chart = (t, s = SERIES) => `a!${t}(\n  label: "${title(t)}",\n  categories
 export const PALETTE = {
   Layouts: [['headerContentLayout', 'home', 'a!headerContentLayout(header: a!billboardLayout(overlay: a!barOverlay(contents: a!headingField(text: "Welcome"))), contents: {})'],
     ['billboardLayout', 'image', 'a!billboardLayout(overlay: a!columnOverlay(contents: {}))'], ['sectionLayout', 'section', 'a!sectionLayout(\n  label: "Section",\n  contents: {}\n)'], ['columnsLayout', 'columns', 'a!columnsLayout(\n  columns: {\n    a!columnLayout(contents: {}),\n    a!columnLayout(contents: {})\n  }\n)'], ['cardLayout', 'card', 'a!cardLayout(\n  contents: {}\n)'], ['cardGroupLayout', 'table', 'a!cardGroupLayout(\n  cards: {\n    a!cardLayout(contents: {}),\n    a!cardLayout(contents: {})\n  }\n)'], ['boxLayout', 'archive', 'a!boxLayout(\n  label: "Box",\n  contents: {}\n)'], ['sideBySideLayout', 'columns', 'a!sideBySideLayout(\n  items: {\n    a!sideBySideItem(item: a!richTextDisplayField(value: "Left")),\n    a!sideBySideItem(item: a!richTextDisplayField(value: "Right"))\n  }\n)'], ['tabLayout', 'folder', 'a!tabLayout(\n  tabs: {\n    a!tabItem(label: "First", contents: {}),\n    a!tabItem(label: "Second", contents: {})\n  }\n)'], ['formLayout', 'file', 'a!formLayout(\n  label: "Form",\n  contents: {},\n  buttons: a!buttonLayout(\n    primaryButtons: {\n      a!buttonWidget(label: "Submit", submit: true, style: "SOLID")\n    }\n  )\n)']],
-  Inputs: [['textField', 'text', F('textField')], ['paragraphField', 'comment', F('paragraphField')], ['integerField', 'number', F('integerField')], ['floatingPointField', 'number', F('floatingPointField')], ['dateField', 'calendar', F('dateField')], ['dateTimeField', 'clock', F('dateTimeField')], ['styledTextEditorField', 'pencil', F('styledTextEditorField')], ['fileUploadField', 'upload', F('fileUploadField')]],
+  Inputs: [['textField', 'text', F('textField')], ['encryptedTextField', 'lock', F('encryptedTextField')], ['paragraphField', 'comment', F('paragraphField')], ['integerField', 'number', F('integerField')], ['floatingPointField', 'number', F('floatingPointField')], ['dateField', 'calendar', F('dateField')], ['dateTimeField', 'clock', F('dateTimeField')], ['styledTextEditorField', 'pencil', F('styledTextEditorField')], ['fileUploadField', 'upload', F('fileUploadField')]],
   Selection: [['dropdownField', 'chevron-down', F('dropdownField', CH + ',\n  placeholder: "Choose"')], ['multipleDropdownField', 'list', F('multipleDropdownField', CH + ',\n  placeholder: "Choose"')], ['radioButtonField', 'radio', F('radioButtonField', CH)], ['checkboxField', 'checkbox', F('checkboxField', CH)], ['toggleField', 'toggle', F('toggleField')]],
   Pickers: [['pickerFieldUsers', 'user', F('pickerFieldUsers', ',\n  maxSelections: 1')], ['pickerFieldGroups', 'users', F('pickerFieldGroups', ',\n  maxSelections: 1')]],
   Display: [['webContentField', 'globe', 'a!webContentField(label: "Web content", source: "")'], ['newsEntryLink', 'link', 'a!newsEntryLink(label: "Read post", entry: null)'], ['eventHistoryList', 'list', 'a!eventHistoryList(label: "History", recordType: null, identifier: null)'], ['videoField', 'play', 'a!videoField(label: "Video", videos: a!webVideo(source: ""))'], ['documentViewerField', 'file', 'a!documentViewerField(label: "Document", document: null)'], ['recordActionField', 'bolt', 'a!recordActionField(actions: a!recordActionItem(action: null))'], ['imageField', 'file', 'a!imageField(images: a!userImage(user: loggedInUser()), size: "TINY")'], ['richTextDisplayField', 'text', 'a!richTextDisplayField(\n  labelPosition: "COLLAPSED",\n  value: {\n    a!richTextItem(text: "Text", style: "STRONG")\n  }\n)'], ['headingField', 'flag', 'a!headingField(text: "Heading", size: "MEDIUM")'], ['linkField', 'link', 'a!linkField(\n  links: a!safeLink(label: "Link", uri: "https://example.com")\n)'], ['tagField', 'tag', 'a!tagField(\n  tags: {\n    a!tagItem(text: "Tag", backgroundColor: "#3D5A99")\n  }\n)'], ['stampField', 'star', 'a!stampField(icon: "star", backgroundColor: "#3D5A99")'], ['messageBanner', 'info', 'a!messageBanner(primaryText: "Message", backgroundColor: "INFO")'], ['progressBarField', 'minus', 'a!progressBarField(label: "Progress", percentage: 40)'], ['milestoneField', 'arrow-right', 'a!milestoneField(steps: {"First", "Second", "Third"}, active: 2)'], ['horizontalLine', 'minus', 'a!horizontalLine()']],
@@ -104,6 +105,47 @@ export const PATTERNS = [
   ['Title with a button', 'play', 'A heading on the left, an action on the right', 'a!sideBySideLayout(\n  alignVertical: "MIDDLE",\n  items: {\n    a!sideBySideItem(item: a!headingField(text: "Title", size: "LARGE")),\n    a!sideBySideItem(\n      item: a!buttonArrayLayout(buttons: {a!buttonWidget(label: "New", style: "SOLID")}, align: "END"),\n      width: "MINIMIZE"\n    )\n  }\n)'],
   ['Empty state', 'info', 'What to show when there is nothing yet', 'a!cardLayout(\n  contents: {\n    a!richTextDisplayField(\n      labelPosition: "COLLAPSED",\n      align: "CENTER",\n      value: {\n        a!richTextItem(text: "Nothing here yet", size: "MEDIUM", style: "STRONG"),\n        char(10),\n        a!richTextItem(text: "Create the first one to get started.", color: "SECONDARY")\n      }\n    )\n  },\n  padding: "MORE"\n)'],
   ['Address', 'home', 'Street, city and postcode', 'a!sectionLayout(\n  label: "Address",\n  contents: {\n    a!textField(label: "Street", value: null, saveInto: {}),\n    a!columnsLayout(\n      columns: {\n        a!columnLayout(contents: {a!textField(label: "City", value: null, saveInto: {})}),\n        a!columnLayout(contents: {a!textField(label: "Postcode", value: null, saveInto: {})}, width: "NARROW")\n      }\n    )\n  }\n)'],
+  ['Task Report', 'table', 'My open tasks, newest first', `a!localVariables(
+  local!status: -1,
+  local!start: 1,
+  local!sort: a!sortInfo("c2", false),
+  a!sectionLayout(
+    label: "My Tasks",
+    contents: {
+      a!dropdownField(label: "Status", choiceLabels: {"All open", "Assigned", "Accepted"},
+        choiceValues: {-1, 0, 1}, value: local!status,
+        saveInto: {local!status, a!save(local!start, 1)}),
+      a!gridField(
+        label: "Tasks", pageSize: 10, initialSorts: local!sort,
+        data: a!queryProcessAnalytics(
+          report: "My Tasks",
+          query: a!query(
+            pagingInfo: a!pagingInfo(local!start, 10, local!sort),
+            filter: a!queryFilter(field: "c5", operator: "=", value: local!status, applyWhen: local!status >= 0)
+          )
+        ),
+        pagingSaveInto: {
+          a!save(local!start, save!value.startIndex),
+          a!save(local!sort, a!defaultValue(save!value.sort, local!sort))
+        },
+        columns: {
+          a!gridColumn(label: "Name", sortField: "c0", value:
+            a!linkField(links: a!processTaskLink(label: fv!row.c0, task: fv!row.dp0))),
+          a!gridColumn(label: "Process", sortField: "c3", value: fv!row.c3),
+          a!gridColumn(label: "Status", sortField: "c5", value: if(fv!row.c5 = 1, "Accepted", "Assigned")),
+          a!gridColumn(label: "Assigned To", value: a!richTextDisplayField(value:
+            a!forEach(items: fv!row.c8, expression: {if(fv!isFirst, "", ", "), a!match(
+              value: a!doesGroupExist(fv!item),
+              equals: true, then: group(fv!item, "groupName"),
+              default: a!richTextItem(text: fv!item, link: a!userRecordLink(user: fv!item))
+            )})
+          )),
+          a!gridColumn(label: "Received On", sortField: "c2", value: fv!row.c2)
+        }
+      )
+    }
+  )
+)`],
 ];
 const BUTTONS = '  buttons: a!buttonLayout(\n    primaryButtons: {\n      a!buttonWidget(label: "Submit", submit: true, style: "SOLID")\n    },\n    secondaryButtons: {\n      a!buttonWidget(label: "Cancel", value: true, saveInto: ri!cancel, submit: true, validate: false, style: "OUTLINE")\n    }\n  )\n)';
 /** Starting points for an empty interface. Forms need a `cancel` input. */

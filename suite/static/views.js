@@ -1,6 +1,9 @@
+import { describe } from './plan.js';
+import { product, term } from './terms.js';
 // Designer's own pages: applications, Explore, Build, Packages, Deploy, Monitor, and application settings.
-import { timeZone, fill, h, api, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, confirmBox, upgradeButton, session, popMenu } from './core.js';
+import { timeZone, fill, h, api, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, confirmBox, upgradeButton, repairButton, session, popMenu } from './core.js';
 import { KIND, MAKE, enc, objects, kindIcon, canCopy, pathOf, openObj, objLink, frame, createBox, duplicateBox, importBox, removeBox, usesBox, propertiesBox, securityBox, versionsBox, tagChooser } from './studio.js';
+import { reportPage, insightsTitle } from './insights.js';
 import { forgetNames } from './expr.js';
 
 const admin = () => session.user.role === 'admin', label = k => KIND[k] || k, download = p => { location.href = '/papillon/suite/api/studio/' + p; };
@@ -11,7 +14,7 @@ const title = t => h('h1', {}, t), many = (n, w) => `${n} ${w}${n === 1 ? '' : '
 /** A page heading inside the workspace, with buttons on its right. */
 const banner = (t, hint, ...b) => h('div', { class: 'dz-banner' }, h('div', { class: 'grow' }, h('div', { class: 'row tight-wrap' }, t), hint && h('p', {}, hint)), b);
 const tabBar = (tabs, on, pick) => h('div', { class: 'dz-tabs', role: 'group', 'aria-label': 'View' }, tabs.map(([k, i, l]) => h('button', { type: 'button', 'aria-pressed': String(k === on), onclick: act(() => pick(k)) }, icon(i), l)));
-const shared = app => ({ app, title: title(app ? app.name : 'Papillon Designer'), back: app && ['/papillon/suite/design', 'Applications'], settings: () => app ? appMenu(app) : [['plug', 'Plug-ins', () => go('/papillon/suite/design/plugins')], ['tag', 'Object Tags', () => go('/papillon/suite/design/tags')], ['trash', 'Deleted Objects', () => go('/papillon/suite/design/deleted')]] });
+const shared = app => ({ app, title: title(app ? app.name : product('designer')), back: app && ['/papillon/suite/design', 'Applications'], settings: () => app ? appMenu(app) : [['plug', 'Plug-ins', () => go('/papillon/suite/design/plugins')], ['tag', 'Object Tags', () => go('/papillon/suite/design/tags')], ['trash', 'Deleted Objects', () => go('/papillon/suite/design/deleted')]] });
 
 /** New, as columns of object types. */
 export function newMenu(at, app, done) {
@@ -74,6 +77,18 @@ async function testCasesBox(id) {
 
 // ---- Explore ----
 
+async function labProgress() {
+  const report = await api('GET', 'studio/starter/check');
+  const list = items => items.length ? h('ul', {}, items.map(item => h('li', {}, item))) : '–';
+  const rows = report.labs.map(l => [
+    h('strong', {}, 'Lab ' + l.number + ' · ' + l.title),
+    h('span', { class: l.missing.length ? 'down' : 'up' }, l.missing.length ? 'Missing' : 'Done'),
+    list(l.missing),
+    list(l.done)
+  ]);
+  dialog(report.heading, table(['Lab', 'Status', 'Still needed', 'In place'], rows), [], 'big wide');
+}
+
 const SECTIONS = [['Sites', 'site', 'Where people use the application'], ['Record Types', 'recordType', 'The data the application works with'], ['Process Models', 'processModel', 'Work that moves between people and systems'], ['Connected Systems', 'connectedSystem', 'Other systems the application talks to'], ['Web APIs', 'webApi', 'Ways other systems can call the application']];
 export async function explore(app) {
   const id = app.uuid, can = app.level !== 'viewer', d = await api('GET', `studio/apps/${enc(id)}/explore`), reload = () => go(`/papillon/suite/design/app/${id}/explore`, true), see = k => { sessionStorage.setItem('pp-view-' + id, JSON.stringify({ types: k ? [k] : [] })); go(`/papillon/suite/design/app/${id}/build`); };
@@ -84,11 +99,12 @@ export async function explore(app) {
   const section = ([t, k, about]) => { const l = d.cards.filter(c => c.kind === k); return h('section', { class: 'xp-sec' }, h('header', {}, kindIcon(k), h('h2', {}, t), h('span', { class: 'xp-help', title: about }, icon('help', about)), h('span', { class: 'grow' }), l.length > 0 && h('button', { type: 'button', class: 'xp-link', onclick: () => see(k) }, 'See All ', h('span', {}, `(${l.length})`)), can && h('button', { type: 'button', class: 'xp-link', 'aria-label': 'New ' + label(k), onclick: act(() => createBox(k, id, reload)) }, icon('plus'), 'New')), l.length ? strip(l) : h('p', { class: 'muted' }, about + '. There are none yet.')); };
   const start = [['recordType', 'New Record Type', 'Start with the data: what it is and how it connects'], ['interface', 'New Interface', 'Design a form to collect data'], ['processModel', 'New Process Model', 'Assign work and connect the steps'], ['site', 'New Site', 'Start with what people see']];
   const sideHead = (i, t, ...b) => h('header', {}, icon(i), h('h2', { class: 'grow' }, t), b), docs = d.settings.docs || [], s = d.settings;
-  const side = h('aside', { class: 'dz-side', 'aria-label': 'About this application' }, h('section', {}, sideHead('shapes', 'Application', tool('download', 'Export application', () => download('export/' + enc(id)))), h('p', {}, app.description || h('span', { class: 'muted' }, 'No description.'))),
+  const side = h('aside', { class: 'dz-side', 'aria-label': 'About this application' }, h('section', {}, sideHead('shapes', 'Application', tool('download', 'Export application', () => download('export/' + enc(id)))), h('p', {}, app.description || h('span', { class: 'muted' }, 'No description.')),
+    admin() && d.course && btn('Check my lab progress', labProgress, 'small')),
     h('section', {}, sideHead('package', 'Packages', admin() && tool('upload', 'Import package', () => importBox(reload)), can && tool('plus', 'Create package', () => packageBox(id, null, reload))), d.packages.slice(0, 3).map(p => h('div', { class: 'side-row' }, h('span', { class: 'round' }, icon('package')), h('div', {}, h('button', { type: 'button', class: 'linkish strong', onclick: () => { sessionStorage.setItem('pp-package-' + id, p.id); go(`/papillon/suite/design/app/${id}/build`); } }, p.name), h('small', {}, `${when(p.updatedAt)} by ${p.updatedBy} `, h('span', { class: 'pill' }, p.objects.length))))), d.packages.length ? h('div', { class: 'right' }, link(`/papillon/suite/design/app/${id}/packages`, 'See All', icon('chevron-right'))) : h('p', { class: 'muted' }, 'Gather the objects for one change, to deploy them together.')),
     h('section', {}, sideHead('users', 'Groups'), h('div', { class: 'side-row' }, h('span', { class: 'round' }, icon('users')), h('button', { type: 'button', class: 'linkish strong', onclick: () => see('group') }, 'See All Groups ', h('span', {}, `(${d.groups.length})`))), h('div', { class: 'side-row' }, h('span', { class: 'round' }, icon('shield')), h('button', { type: 'button', class: 'linkish strong', onclick: act(() => securitySummary(id)) }, 'Security Summary'))),
     h('section', {}, sideHead('book', 'Documentation', docs.length > 0 && can && tool('pencil', 'Edit documentation', () => docsBox(id, can, reload))), docs.map(x => h('div', { class: 'side-row' }, h('span', { class: 'round' }, icon(x.url.startsWith('/') ? 'file' : 'link')), h('a', { href: x.url, target: '_blank', rel: 'noopener noreferrer' }, x.name))), !docs.length && h('div', { class: 'side-empty' }, icon('book'), h('p', {}, 'Keep requirements, designs and team agreements with the application.'), can && h('button', { type: 'button', class: 'btn small', onclick: act(() => docsBox(id, can, reload)) }, icon('pencil'), 'Add Documentation'))));
-  frame({ ...shared(app), on: 'explore', side, body: [banner([h('h2', {}, 'Explore Your Application'), h('button', { type: 'button', class: 'xp-link', onclick: () => see() }, 'See All Objects ', h('span', {}, `(${d.total})`))], 'What the application is made of, the packages being worked on, and its documentation.', tool('refresh', 'Refresh', reload)), !d.cards.length && can && h('section', { class: 'xp-start' }, h('h2', {}, 'Get started'), h('p', {}, 'Try a record type first. Then use Build → New to add a form, a process and a site. Return to Build to reopen saved objects.'), h('div', { class: 'tiles' }, start.map(([k, t, p]) => h('button', { type: 'button', onclick: act(() => createBox(k, id, reload)) }, kindIcon(k), h('strong', {}, t), h('span', {}, p))))), h('div', { class: 'xp' }, SECTIONS.map(section))] });
+  frame({ ...shared(app), on: 'explore', side, body: [banner([h('h2', {}, 'Explore Your Application'), h('button', { type: 'button', class: 'xp-link', onclick: () => see() }, 'See All Objects ', h('span', {}, `(${d.total})`))], 'What the application is made of, the packages being worked on, and its documentation.', can && btn('Add with the ' + term('appPlanner'), () => describe(app.name, '', '', id)), tool('refresh', 'Refresh', reload)), !d.cards.length && can && h('section', { class: 'xp-start' }, h('h2', {}, 'Get started'), h('p', {}, 'Try a record type first. Then use Build → New to add a form, a process and a site. Return to Build to reopen saved objects.'), h('div', { class: 'tiles' }, start.map(([k, t, p]) => h('button', { type: 'button', onclick: act(() => createBox(k, id, reload)) }, kindIcon(k), h('strong', {}, t), h('span', {}, p))))), h('div', { class: 'xp' }, SECTIONS.map(section))] });
 }
 /** The hierarchy navigator: an object between what uses it and what it uses. */
 async function navigator2(o, app) {
@@ -187,6 +203,13 @@ export async function deploy(app) {
 
 // ---- Monitor ----
 
+export function insights(app) {
+  const back = '/papillon/suite/design/' + (app ? 'app/' + enc(app.uuid) + '/' : '') + 'monitor';
+  const box = h('div', {});
+  frame({ ...shared(app), on: 'monitor', body: [link(back, '← Monitor'), title(insightsTitle()), box] });
+  return reportPage(box, app);
+}
+
 export async function monitor(app) {
   const scope = app ? '?app=' + enc(app.uuid) : '', [m, d] = await Promise.all([api('GET', 'studio/health' + scope), api('GET', 'studio/monitor' + scope)]), id = app?.uuid, box = h('div', {}), bar = h('div', {}), stored = sessionStorage.getItem('pp-monitor') || 'health'; let level = '', group = '';
   const bytes = n => n == null ? '–' : n < 1048576 ? `${Math.ceil(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`, secs = s => s == null ? '–' : s < 1 ? `${Math.round(s * 1000)} ms` : s < 90 ? `${s.toFixed(1)} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} days`;
@@ -211,10 +234,22 @@ export async function monitor(app) {
         h('section', { class: 'block' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Design Guidance'), select([['', 'Warnings and recommendations'], ['warning', 'Warnings'], ['recommendation', 'Recommendations']], level, { class: 'slim', 'aria-label': 'Severity', onchange: e => { level = e.target.value; draw(); } }), select([['', 'Every subject'], ...groups], group, { class: 'slim', 'aria-label': 'Subject', onchange: e => { group = e.target.value; draw(); } })), h('p', { class: 'muted sub' }, `${many(warn.length, 'warning')} and ${many(m.findings.length - warn.length, 'recommendation')}. Warnings point at something that won’t work or isn’t safe.`), table(['Object', 'Type', 'Severity', 'Subject', 'Guidance'], l.slice(0, limit).map(f => [h('span', { class: 'nm' }, kindIcon(f.kind), objLink(f, id)), label(f.kind), h('span', { class: 'sev ' + f.level }, icon(f.level === 'warning' ? 'warning' : 'info'), f.level === 'warning' ? 'Warning' : 'Recommendation'), f.group, f.text]), m.findings.length ? 'No guidance matches.' : 'Nothing to report.'),
           l.length > limit && btn('Show more guidance', () => PAGES.health(limit + 300))));
     },
-    activity: () => fill(box, table(['Process', 'Process Model', 'Status', 'Tasks', 'Started', 'Ended', ''], d.processes.map(p => [p.name ?? h('span', { class: 'muted' }, `Process ${p.id}`), objLink({ uuid: p.model, kind: 'processModel', name: p.modelName }, id), h('span', { class: ST[p.status]?.[0] }, ST[p.status]?.[1] || p.status), p.tasks || '–', `${when(p.startedAt)} by ${p.by}`, when(p.endedAt), h('div', { class: 'row tight' }, p.open && btn('View Details', () => processBox(p), 'small'), admin() && upgradeButton(p, () => go(location.pathname, true)), admin() && p.status === 'paused' && btn('Try Again', async () => { await api('POST', `admin/processes/${p.id}/retry`); go(location.pathname, true); }, 'small'), admin() && ['active', 'paused'].includes(p.status) && btn('Cancel', async () => { if (!await confirmBox('Cancel this process?', 'Its tasks close too. This can’t be undone.', 'Cancel process')) return; await api('POST', `admin/processes/${p.id}/cancel`); go(location.pathname, true); }, 'small'))]), 'No process has run yet.')),
+    archives: () => fill(box, table(['Process', 'Process Model', 'Version', 'Ended', ''], d.archives.map(p => [
+      p.name, p.modelName, String(p.version), when(p.endedAt), h('div', { class: 'row tight' }, btn('View summary', async () => {
+        const x = await api('GET', 'studio/archive/' + p.id);
+        dialog(x.name, [h('p', {}, `Process ${p.id}, ${x.status}. Started ${when(x.startedAt)}. Ended ${when(p.endedAt)}.`),
+          h('h3', {}, 'History'), table(['Step', 'Result', 'Details'], x.history.map(row => row.map(String))),
+          h('h3', {}, 'Process variables'), h('pre', { class: 'out' }, JSON.stringify(x.variables, null, 2))], [], 'big');
+      }, 'small'), admin() && btn('Delete', async () => {
+        if (!await confirmBox('Delete archived process?', `Permanently delete the summary for ${p.name} (process ${p.id})? This can’t be undone.`, 'Delete')) return;
+        await api('DELETE', 'studio/archive/' + p.id);
+        go(location.pathname, true);
+      }, 'small'))
+    ]), 'No archived processes to show.')),
+    activity: () => fill(box, table(['Process', 'Process Model', 'Status', 'Tasks', 'Started', 'Ended', ''], d.processes.map(p => [p.name ?? h('span', { class: 'muted' }, `Process ${p.id}`), objLink({ uuid: p.model, kind: 'processModel', name: p.modelName }, id), h('span', { class: ST[p.status]?.[0] }, ST[p.status]?.[1] || p.status), p.tasks || '–', `${when(p.startedAt)} by ${p.by}`, when(p.endedAt), h('div', { class: 'row tight' }, p.open && btn('View Details', () => processBox(p), 'small'), p.repair && repairButton(p, () => go(location.pathname, true)), admin() && upgradeButton(p, () => go(location.pathname, true)), admin() && p.status === 'paused' && btn('Try Again', async () => { await api('POST', `admin/processes/${p.id}/retry`); go(location.pathname, true); }, 'small'), admin() && ['active', 'paused'].includes(p.status) && btn('Cancel', async () => { if (!await confirmBox('Cancel this process?', 'Its tasks close too. This can’t be undone.', 'Cancel process')) return; await api('POST', `admin/processes/${p.id}/cancel`); go(location.pathname, true); }, 'small'))]), 'No process has run yet.')),
     models: () => fill(box, table(['Process Model', 'Active', 'Stopped', 'Completed', 'Cancelled', 'Average Time', 'Last Started'], d.models.map(x => [h('span', { class: 'nm' }, kindIcon('processModel'), objLink(x, id)), x.runs.active, h('span', { class: x.runs.paused ? 'down' : '' }, x.runs.paused), x.runs.completed, x.runs.cancelled, secs(x.runs.seconds), x.runs.last ? when(x.runs.last) : 'Never']), 'There are no process models.')),
     records: () => fill(box, h('p', { class: 'muted sub' }, 'Row counts are PostgreSQL’s own estimates. Papillon reads tables directly, so there is nothing to sync.'), table(['Record Type', 'Table', 'Rows', 'Size'], d.records.map(r => [h('span', { class: 'nm' }, kindIcon('recordType'), objLink(r, id)), h('code', {}, r.table || '–'), r.rows == null ? h('span', { class: 'down' }, 'No table') : r.rows.toLocaleString(), bytes(r.bytes)]), 'There are no record types.')),
-  }, show = k => { if (!PAGES[k]) k = 'health'; sessionStorage.setItem('pp-monitor', k); fill(bar, tabBar([['health', 'gauge', 'Health Dashboard'], ['activity', 'list', 'Process Activity'], ['models', 'flow', 'Process Model Metrics'], ['records', 'drawer', 'Record Types'], ['timings', 'gauge', 'Response Times']], k, show)); PAGES[k](); }, draw = () => PAGES.health();
+  }, show = k => { if (k === 'insights') return go('/papillon/suite/design/' + (id ? 'app/' + enc(id) + '/' : '') + 'insights'); if (!PAGES[k]) k = 'health'; sessionStorage.setItem('pp-monitor', k); fill(bar, tabBar([['health', 'gauge', 'Health Dashboard'], ['activity', 'list', 'Process Activity'], ['insights', 'gauge', insightsTitle()], ['archives', 'drawer', 'Archived Processes'], ['models', 'flow', 'Process Model Metrics'], ['records', 'drawer', 'Record Types'], ['timings', 'gauge', 'Response Times']], k, show)); PAGES[k](); }, draw = () => PAGES.health();
   frame({ ...shared(app), on: 'monitor', full: true, body: h('div', { class: 'dz-build' }, bar, h('div', { class: 'dz-scroll' }, box)) }); show(stored);
 }
 async function processBox(p) { const x = await api('GET', 'studio/process/' + p.id); dialog(x.name, [h('p', { class: 'muted' }, `Process ${p.id}, ${x.status}`), h('h3', { class: 'menu-h' }, 'Steps so far'), table(['Step', 'Result'], (x.state.log || []).map(l => [String(l[2]).split(':')[0], l[1] === 'error' ? h('span', { class: 'down' }, String(l[2])) : l[1]])), h('h3', { class: 'menu-h' }, 'Process variables'), h('pre', { class: 'out' }, JSON.stringify(x.variables, null, 2))], [], 'big'); }
@@ -239,9 +274,9 @@ export async function plugins() {
     banner(title('Plug-ins'), 'Available in this environment. Administrators manage components and stand-ins in the admin console.'),
     h('h2', {}, 'Built-in plug-ins'),
     table(['Plug-in', 'Functions'], d.builtins.map(([name, functions]) => [name, functions.join(', ')])),
-    h('h3', {}, 'Smart services'), h('p', {}, d.steps.join(', ')),
+    h('h3', {}, term('smartServices')), h('p', {}, d.steps.join(', ')),
     h('h2', {}, 'Components'),
     table(['Rule', 'Version', 'Parameters'], d.components.map(x => [x.name, x.version, Object.entries(x.parameters).map(([k, v]) => k + ' (' + v + ')').join(', ')]), 'No uploaded components.'),
     h('h2', {}, 'Stand-ins'),
-    table(['Name', 'Kind'], d.standins.map(x => [x.name, x.kind === 'step' ? 'Smart service' : 'Function']), 'No stand-ins.')) });
+    table(['Name', 'Kind'], d.standins.map(x => [x.name, x.kind === 'step' ? term('smartService') : 'Function']), 'No stand-ins.')) });
 }
