@@ -32,19 +32,19 @@ const NAMES: &[&str] = &[
     "a!translationtext", "loggedinuser", "todatasubset", "a!rtd_getdefaultsummaryviewname", "a!returnfirst", "a!util_count", "a!isnullorempty", "a!torecordidentifier", "a!applycomponents", "topaginginfo", "offsetfromgmt", "urlencode", "a!urlforsite", "a!urlforrecord", "a!urlforportal",
     "a!doesuserexist", "a!isuseractive", "a!doesdocumentexist", "a!groupmembers", "validateemailaddress", "folder", "a!groupsforuser", "a!doesgroupexist", "a!urlfortask",
     // the Regular Expression Functions plug-in, with Java's pattern syntax
-    "regexmatch", "regexfirstmatch", "regexallmatches", "regexreplaceall",
+    "regexmatch", "regexfirstmatch", "regexallmatches", "regexreplaceall", "regexreplacefirst", "regexsplit",
 ];
 
 pub const PLUGINS: &[(&str, &[&str])] = &[
     ("People Functions", &["getgroupbyname", "getgroupnames", "getmembergroups", "getparentsofgroups", "getgroupsformemberuser", "getgroupsforuser", "getgroupmembers", "getusersingroup", "doesgroupexist", "isuseractive", "isusersystemadministrator"]),
-    ("Content Tools", &["getdocumentsfromfolder", "getdocumentinternalidsfromfolder", "getsubfoldersfromfolder", "finddocumentsbyname", "findfoldersbyname"]),
+    ("Content Tools", &["readtextfromfile", "getdocumentsfromfolder", "getdocumentinternalidsfromfolder", "getsubfoldersfromfolder", "finddocumentsbyname", "findfoldersbyname"]),
     ("Personalization Utilities", &["isusernameavailablefornewaccount", "usersearch", "getusersby", "getdeactivatedusersby", "getactiveusersby", "getuserbyemail"]),
-    ("Excel Tools", &["readexcelsheet", "readexcelsheetpaging", "readexcelcellbyname"]),
+    ("Excel Tools", &["getexcelsheetnames", "getexcelsheetcount", "readexcelsheet", "readexcelsheetpaging", "readexcelcellbyname"]),
     ("Text utilities", &["reversestring", "striphtml"]),
     ("JSON utilities", &["tojson", "fromjson", "validatejson", "isvalidjson", "jsonpath", "jsonpathifexists"]),
-    ("Base64 Expressions", &["encodebase64string", "decodebase64string", "decodehexstring", "hex2base64", "base64encode", "base64decode", "encodebase64", "decodebase64"]),
-    ("Hash utilities", &["sha256", "sha512", "hashvalue"]),
-    ("Regular Expression Functions", &["regexmatch", "regexfirstmatch", "regexallmatches", "regexreplaceall"]),
+    ("Base64 Expressions", &["documenttobase64", "encodebase64document", "encodebase64string", "decodebase64string", "decodehexstring", "hex2base64", "base64encode", "base64decode", "encodebase64", "decodebase64"]),
+    ("Hash utilities", &["hashdocument", "sha256", "sha512", "hashvalue"]),
+    ("Regular Expression Functions", &["regexmatch", "regexfirstmatch", "regexallmatches", "regexreplaceall", "regexreplacefirst", "regexsplit"]),
 ];
 pub fn known(n: &str) -> bool { NAMES.contains(&n) || PLUGINS.iter().any(|(_, fs)| fs.contains(&n)) }
 pub fn names() -> Vec<&'static str> { let mut v = NAMES.to_vec(); for (_, fs) in PLUGINS { v.extend_from_slice(fs) } v.sort(); v.dedup(); v }
@@ -161,6 +161,10 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "getuserbyemail" => &["email"],
         "getdocumentsfromfolder" | "getdocumentinternalidsfromfolder" | "getsubfoldersfromfolder" => &["folder", "recursive"],
         "finddocumentsbyname" | "findfoldersbyname" => &["folder", "name", "recursive"],
+        "getexcelsheetnames" | "getexcelsheetcount" => &["excelDocument"],
+        "hashdocument" | "readtextfromfile" | "documenttobase64" | "encodebase64document" => &["document","algorithm"],
+        "regexsplit" | "regexmatch" | "regexfirstmatch" | "regexallmatches" => &["pattern","text","flags"],
+        "regexreplacefirst" | "regexreplaceall" => &["pattern","text","replacement","flags"],
         "readexcelcellbyname" => &["excelDocument", "cellName", "sheetNumber"],
         "base64encode" | "base64decode" | "encodebase64" | "decodebase64" | "sha256" | "sha512" | "hashvalue" | "reversestring" | "striphtml" => &["text", "algorithm"],
         "tojson" | "fromjson" => &["value"],
@@ -599,7 +603,22 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "regexmatch" => Value::Bool(regex(&g(0), &g(2))?.is_match(&g(1).to_text()).map_err(regex_err)?),
         "regexfirstmatch" => { let r = regex(&g(0), &g(2))?; let t = g(1).to_text(); Value::text(r.find(&t).map_err(regex_err)?.map_or("", |m| m.as_str())) }
         "regexallmatches" => { let r = regex(&g(0), &g(2))?; let t = g(1).to_text(); let mut v = vec![]; for m in r.find_iter(&t) { v.push(Value::text(m.map_err(regex_err)?.as_str())) } Value::list(v) }
-        "regexreplaceall" => { let r = regex(&g(0), &g(3))?; let (t, w) = (g(1).to_text(), g(2).to_text()); Value::text(replace_all(&r, &t, &w)?) }
+        "regexsplit" => {
+            let r = regex(&g(0), &g(2))?;
+            let text = t(1);
+            let mut fields = vec![];
+            let mut last = 0;
+            for m in r.find_iter(&text) {
+                let m = m.map_err(regex_err)?;
+                if m.end() == 0 { continue }
+                if fields.len() >= 100_000 { return Err(ExprError::new("Too many split fields")) }
+                fields.push(Value::text(&text[last..m.start()]));
+                last = m.end();
+            }
+            fields.push(Value::text(&text[last..]));
+            Value::list(fields)
+        }
+        "regexreplacefirst" | "regexreplaceall" => { let r = regex(&g(0), &g(3))?; let (t, w) = (g(1).to_text(), g(2).to_text()); Value::text(regex_replace(&r, &t, &w, n == "regexreplacefirst")?) }
         "a!torecordidentifier" => map1(&g(1), &|id| Ok(Value::map([
             ("recordType".into(), g(0)), ("identifier".into(), id.clone())
         ].into_iter().collect())))?,
@@ -669,8 +688,8 @@ fn regex(p: &Value, flags: &Value) -> Result<fancy_regex::Regex> {
     fancy_regex::RegexBuilder::new(&pat).backtrack_limit(200_000).delegate_size_limit(1 << 20).build().map_err(|e| ExprError::new(format!("This regular expression can't be read: {e}")))
 }
 fn regex_err(e: fancy_regex::Error) -> ExprError { ExprError::new(format!("The regular expression gave up: {e}")) }
-/// Replaces every match, with $1 or ${name} for groups. Errors instead of panicking when a pattern gives up.
-fn replace_all(r: &fancy_regex::Regex, t: &str, with: &str) -> Result<String> {
+/// Replaces the first or all matches, with $1 or ${name} for groups. Errors instead of panicking when a pattern gives up.
+fn regex_replace(r: &fancy_regex::Regex, t: &str, with: &str, first: bool) -> Result<String> {
     let (mut out, mut last) = (String::new(), 0);
     for c in r.captures_iter(t) {
         let c = c.map_err(regex_err)?;
@@ -678,6 +697,7 @@ fn replace_all(r: &fancy_regex::Regex, t: &str, with: &str) -> Result<String> {
         out.push_str(&t[last..m.start()]);
         fancy_regex::Expander::default().append_expansion(&mut out, with, &c);
         last = m.end();
+        if first { break }
     }
     out.push_str(&t[last..]);
     Ok(out)

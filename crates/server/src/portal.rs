@@ -164,24 +164,29 @@ pub fn route(app: &'static App, r: &Req, seg: &[&str]) -> Result<Resp> {
                 }
                 let count: i64 = c.query_one("select count(*) from pp_document where portal_screen=$1", &[&id])?.get(0);
                 if r.parts.is_empty() || count + r.parts.len() as i64 > 5 { bail!("Upload up to five files per form") }
-                // Serialize admission across nodes, including concurrent screens.
-                // The charge rolls back with the upload if any part fails.
+                // Refuse a visitor over the limit before anything is stored: with S3, a stored object outlives the rollback.
+                // Checked again under the lock below, which decides
                 let visitor = visitor(&r.ip);
                 let files = r.parts.len() as i32;
-                c.execute("select pg_advisory_xact_lock(7271019,hashtext($1))", &[&stub])?;
-                let usage = c.query_one("select coalesce(sum(files),0), coalesce(sum(files) filter(where visitor=$2),0)
-                    from pp_portal_upload where portal=$1 and uploaded > clock_timestamp()-interval '1 hour'", &[&stub,&visitor])?;
-                if usage.get::<_,i64>(1) + i64::from(files) > 20 { return deny(429, "Upload up to 20 files per address per hour") }
-                if usage.get::<_,i64>(0) + i64::from(files) > 200 { return deny(429, "This form is receiving a lot of files. Try again later") }
-                c.execute("insert into pp_portal_upload(portal,visitor,files) values ($1,$2,$3)", &[&stub,&visitor,&files])?;
-                let mut files = vec![];
+const USAGE: &str = "select coalesce(sum(files),0), coalesce(sum(files) filter(where visitor=$2),0)
+                    from pp_portal_upload where portal=$1 and uploaded > clock_timestamp()-interval '1 hour'";
+                let over = |u: &postgres::Row| -> Option<&'static str> {
+                    if u.get::<_,i64>(1) + i64::from(files) > 20 { Some("Upload up to 20 files per address per hour") }
+                    else if u.get::<_,i64>(0) + i64::from(files) > 200 { Some("This form is receiving a lot of files. Try again later") } else { None } };
+                if let Some(m) = over(&c.query_one(USAGE, &[&stub, &visitor])?) { return deny(429, m) }
+                let mut stored = vec![];
                 for part in &r.parts {
                     let (name, ext) = visitor_file(part.file.as_deref().unwrap_or(""), &part.bytes)?;
                     let doc = uuid::Uuid::new_v4().to_string();
                     crate::documents::insert_scoped(&app.cfg, &mut c, &doc, &name, &ext, None, &part.bytes, &user.username, Some(id))?;
-                    files.push(json!({"id": doc, "name": part.file}));
+                    stored.push(json!({"id": doc, "name": part.file}));
                 }
-                Ok(json!(files))
+                // Serialize admission across nodes, including concurrent screens.
+                // The charge rolls back with the upload if any part fails.
+                c.execute("select pg_advisory_xact_lock(7271019,hashtext($1))", &[&stub])?;
+                if let Some(m) = over(&c.query_one(USAGE, &[&stub, &visitor])?) { return deny(429, m) }
+                c.execute("insert into pp_portal_upload(portal,visitor,files) values ($1,$2,$3)", &[&stub,&visitor,&files])?;
+                Ok(json!(stored))
             })?))
         }
         (true, ["event"]) => {

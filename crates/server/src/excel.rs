@@ -11,6 +11,18 @@ pub fn read(h: &PHost, args: &[Value], paged: bool) -> Result<Value> {
     sheet(&office::unpack(&bytes)?, args, paged)
 }
 
+pub fn sheet_names(h: &PHost, doc: &Value, count: bool) -> Result<Value> {
+    let (ext, bytes) = office::input(h, doc)?;
+    ensure!(ext == "xlsx", "Choose an .xlsx workbook");
+    let files = office::unpack(&bytes)?;
+    let book = xml(files.get("xl/workbook.xml").context("Missing workbook")?)?;
+    let mut names = vec![];
+    for sheet in book.descendants().filter(|n| n.has_tag_name("sheet")) {
+        names.push(Value::text(sheet.attribute("name").context("Missing worksheet name")?));
+    }
+    Ok(if count { Value::Int(names.len() as i64) } else { Value::list(names) })
+}
+
 fn integer(v: Option<&Value>, default: i64) -> Result<i64> {
     match v {
         None | Some(Value::Null) => Ok(default),

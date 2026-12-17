@@ -21,7 +21,7 @@ fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 
 
 /// Names the host answers itself, which an uploaded component must not take. host_system_names_are_listed checks it.
-pub const SYSTEM_NAMES: &[&str] = &["a!doesdocumentexist", "a!doesuserexist", "a!isuseractive", "a!documentfolderforrecordtype", "a!doesgroupexist", "a!groupmembers", "a!groupsbyname", "a!groupsforuser", "a!isusermemberofgroup", "a!urlforportal", "a!urlforrecord", "a!urlforsite", "a!urlfortask", "a!userrecordidentifier", "document", "doesgroupexist", "finddocumentsbyname", "findfoldersbyname", "folder", "getactiveusersby", "getdeactivatedusersby", "getdistinctusers", "getdocumentinternalidsfromfolder", "getdocumentsfromfolder", "getgroupbyname", "getgroupmembers", "getgroupnames", "getgroupsformemberuser", "getgroupsforuser", "getmembergroups", "getparentsofgroups", "getsubfoldersfromfolder", "getuserbyemail", "getusersby", "getusersingroup", "group", "isuseractive", "isusermemberofgroup", "isusernameavailablefornewaccount", "isusernametaken", "isusersystemadministrator", "readexcelcellbyname", "readexcelsheet", "readexcelsheetpaging", "supervisor", "topeople", "user", "usersearch", "xpathdocument", "xpathsnippet"];
+pub const SYSTEM_NAMES: &[&str] = &["a!doesdocumentexist", "a!doesuserexist", "a!isuseractive", "a!documentfolderforrecordtype", "a!doesgroupexist", "a!groupmembers", "a!groupsbyname", "a!groupsforuser", "a!isusermemberofgroup", "a!urlforportal", "a!urlforrecord", "a!urlforsite", "a!urlfortask", "a!userrecordidentifier", "document", "doesgroupexist", "finddocumentsbyname", "findfoldersbyname", "folder", "documenttobase64", "encodebase64document", "getexcelsheetcount", "getexcelsheetnames", "hashdocument", "readtextfromfile", "getactiveusersby", "getdeactivatedusersby", "getdistinctusers", "getdocumentinternalidsfromfolder", "getdocumentsfromfolder", "getgroupbyname", "getgroupmembers", "getgroupnames", "getgroupsformemberuser", "getgroupsforuser", "getmembergroups", "getparentsofgroups", "getsubfoldersfromfolder", "getuserbyemail", "getusersby", "getusersingroup", "group", "isuseractive", "isusermemberofgroup", "isusernameavailablefornewaccount", "isusernametaken", "isusersystemadministrator", "readexcelcellbyname", "readexcelsheet", "readexcelsheetpaging", "supervisor", "topeople", "user", "usersearch", "xpathdocument", "xpathsnippet"];
 
 type RenderUsers = std::collections::HashMap<String, Option<Rc<postgres::Row>>>;
 
@@ -330,16 +330,34 @@ impl<'a> PHost<'a> {
         Ok(Value::list(out))
     }
     fn delete(&self, records: &Value) -> R<i64> { self.wrote.set(true); let mut n = 0; for r in records.items() { let Value::Typed(id, _) = &r else { return err("Pass the records to delete, not only their ids") }; let t = self.record_table(&Value::obj("recordType", &**id))?; n += records::delete(&mut **self.c.borrow_mut(), &self.reg, &t, &r, &self.user.username)? } Ok(n) }
-    fn email(&self, to: &Value, subject: &Value, body: &Value, html: bool) -> R<()> {
+    fn addresses(&self, to: &Value) -> R<Vec<String>> {
         let mut a = vec![];
-        for p in to.items() { match &p { Value::Obj(o) if o.kind == "group" => for u in self.members(&o.id)? { a.extend(self.email_of(&u)) }, Value::Obj(o) => a.extend(self.email_of(&o.id)), v => { let t = v.to_text(); if t.contains('@') { a.push(t) } else { a.extend(self.email_of(&t)) } } } }
+        for p in to.items() { match &p { Value::Obj(o) if o.kind == "group" => for u in self.members(&o.id)? { a.extend(self.email_of(&u)) }, Value::Obj(o) => a.extend(self.email_of(&o.id)), v => { let t = v.to_text(); if t.contains('@') {
+            // One mailbox per entry: text with a comma or a line break could otherwise carry a list of strangers
+            let t = t.trim().to_string();
+            if t.contains([',', ';', '\r', '\n', '<', '>', ' ']) || t.matches('@').count() != 1 || t.len() > 254 { return err(format!("{t} isn't one email address")) }
+            a.push(t)
+        } else { a.extend(self.email_of(&t)) } } } }
         a.sort(); a.dedup();
-        if a.is_empty() { return err("This email has no recipients with an email address") }
-        self.queue_mail(&a.join(", "), &subject.to_text(), &body.to_text(), html)
+        Ok(a)
     }
-    fn queue_mail(&self, recipients: &str, subject: &str, body: &str, html: bool) -> R<()> {
+    fn email(&self, to: &Value, subject: &Value, body: &Value, html: bool, options: &Fields) -> R<()> {
+        let mut seen = std::collections::HashSet::new();
+        let mut resolve = |v: &Value| -> R<String> {
+            let mut addresses = self.addresses(v)?;
+            addresses.retain(|a| seen.insert(a.to_lowercase()));
+            Ok(addresses.join(", "))
+        };
+        let recipients = resolve(to)?;
+        let cc = resolve(arg(options, "Cc"))?;
+        let bcc = resolve(arg(options, "Bcc"))?;
+        if seen.is_empty() { return err("This email has no recipients with an email address") }
+        if seen.len() > 500 { return err(format!("This email has {} recipients; send to at most 500 at once", seen.len())) }
+        self.queue_mail(&recipients, &cc, &bcc, &subject.to_text(), &body.to_text(), html)
+    }
+    fn queue_mail(&self, recipients: &str, cc: &str, bcc: &str, subject: &str, body: &str, html: bool) -> R<()> {
         let mut c = self.c.borrow_mut();
-        let id: i64 = c.query_one("insert into pp_outbox(recipients,subject,body,html) values ($1,$2,$3,$4) returning id", &[&recipients, &subject.replace(['\r', '\n'], " "), &body, &html]).map_err(records::db)?.get(0);
+        let id: i64 = c.query_one("insert into pp_outbox(recipients,subject,body,html,cc,bcc) values ($1,$2,$3,$4,$5,$6) returning id", &[&recipients, &subject.replace(['\r', '\n'], " "), &body, &html, &cc, &bcc]).map_err(records::db)?.get(0);
         c.execute("insert into pp_job(kind,payload,run_at) values ('email',$1,now())", &[&json!({ "id": id })]).map_err(records::db)?;
         Ok(())
     }
@@ -588,14 +606,14 @@ impl<'a> PHost<'a> {
             (select 1 from assignees a where not a.is_group and lower(a.id)=lower(u.username))", &[&task]).map_err(records::db)?;
         let base = self.app.cfg.get("server.url").trim_end_matches('/');
         let body = format!("You have a new task.\n\n{base}/suite/tasks/{task}");
-        for person in people { self.queue_mail(person.get(0), &format!("New task: {name}"), &body, false)?; }
+        for person in people { self.queue_mail(person.get(0), "", "", &format!("New task: {name}"), &body, false)?; }
         Ok(())
     }
     /// Emails people about a task, with a link to it. Nobody with an address is not an error: there's no one to tell.
     fn task_mail(&self, task: i64, to: &[Value], subject: &str, text: &str) -> R<()> {
         let base = self.app.cfg.get("server.url").trim_end_matches('/').to_string();
         let body = format!("{text}\n\n{base}/suite/tasks/{task}");
-        match self.email(&Value::list(to.to_vec()), &Value::text(subject), &Value::text(body), false) { Err(e) if e.to_string().contains("no recipients") => Ok(()), r => r }
+        match self.email(&Value::list(to.to_vec()), &Value::text(subject), &Value::text(body), false, &Fields::new()) { Err(e) if e.to_string().contains("no recipients") => Ok(()), r => r }
     }
     fn email_of(&self, u: &str) -> Option<String> { self.c.borrow_mut().query_opt("select email from pp_user where lower(username)=lower($1) and active and email <> ''", &[&u]).ok()?.map(|r| r.get(0)) }
     // Cache profile reads only while drawing a single tree. A save or
@@ -677,6 +695,9 @@ impl<'a> PHost<'a> {
 impl Drop for PHost<'_> { fn drop(&mut self) { if self.tx.get() && Rc::strong_count(&self.c) == 1 { let _ = self.c.borrow_mut().batch_execute("rollback"); } } }
 
 fn arg<'v>(f: &'v Fields, k: &str) -> &'v Value { static N: Value = Value::Null; f.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map_or(&N, |x| x.1) }
+fn process_info(r: Started) -> Value {
+    Value::map([("pp".into(), one("id", Value::Int(r.id))), ("pv".into(), r.finished.map_or(Value::Null, Value::map))].into())
+}
 fn one(k: &str, v: Value) -> Value { Value::map([(k.to_string(), v)].into_iter().collect()) }
 
 // Row expressions run while the query owns the connection. Allow pure expression
@@ -897,10 +918,9 @@ impl Host for PHost<'_> {
                 if self.can(&o) < Level::Viewer { return err(format!("You don't have permission to start {}", o.name)) }
                 let given = arg(a, "processParameters").fields().cloned().unwrap_or_default();
                 let r = crate::proc::start(self, &o, &given, None).map_err(x)?;
-                let pp = one("id", Value::Int(r.id));
-                one("processInfo", Value::map([("pp".to_string(), pp), ("pv".to_string(), r.finished.map_or(Value::Null, Value::map))].into_iter().collect()))
+                one("processInfo", process_info(r))
             }
-            "sendemail" => { self.email(arg(a, "to"), arg(a, "subject"), arg(a, "body"), true)?; Value::Null }
+            "sendemail" => { self.email(arg(a, "to"), arg(a, "subject"), arg(a, "body"), arg(a,"IsHTML").is_null() || arg(a,"IsHTML").truthy(), a)?; Value::Null }
             "addmemberstogroup" => { self.admin_only("add people to groups")?; self.group_edit(arg(a, "group"), arg(a, "newMembers"), false)?; Value::Null }
             "createfolder" => {
                 let parent = arg(a, "parentFolder");
@@ -1107,11 +1127,36 @@ impl Host for PHost<'_> {
                 }
                 Ok(if single { values.pop().unwrap_or(Value::Null) } else { Value::list(values) })
             })(),
+            "getexcelsheetnames" | "getexcelsheetcount" => crate::excel::sheet_names(self, &g(0), name=="getexcelsheetcount").map_err(x),
+            "readtextfromfile" | "hashdocument" | "documenttobase64" | "encodebase64document" => (|| {
+                use base64::Engine;
+                use sha2::{Digest, Sha256, Sha512};
+                let (_, bytes) = crate::office::input(self, &g(0)).map_err(x)?;
+                Ok(Value::text(match name {
+                    "hashdocument" => match g(1).to_text().to_lowercase().replace('-', "").as_str() {
+                        "" | "sha256" => format!("{:x}", Sha256::digest(&bytes)),
+                        "sha512" => format!("{:x}", Sha512::digest(&bytes)),
+                        _ => return err("Choose SHA-256 or SHA-512"),
+                    },
+                    "readtextfromfile" => {
+                        let text = std::str::from_utf8(&bytes).map_err(|_| ExprError::new("Expected UTF-8 text"))?;
+                        text.strip_prefix('\u{feff}').unwrap_or(text).to_string()
+                    }
+                    _ => base64::engine::general_purpose::STANDARD.encode(bytes),
+                }))
+            })(),
             "readexcelcellbyname" => crate::excel::named_cell(self,a).map_err(x),
             "readexcelsheet" | "readexcelsheetpaging" => crate::excel::read(self, a, name.ends_with("paging")).map_err(x),
             "document" => {
                 let d = id(&g(0));
-                if let Some(o) = self.reg.get(&d).filter(|o| o.kind == "document") { let (n, e) = (o.name.clone(), o.data["file"].as_str().unwrap_or("").rsplit('.').next().unwrap_or("").to_string()); return Some(Ok(match g(1).to_text().to_lowercase().as_str() { "extension" => Value::text(e), "id" => Value::text(&o.uuid), _ => Value::text(n) })) }
+                if let Some(o) = self.reg.get(&d).filter(|o| o.kind == "document") { let (n, e) = (o.name.clone(), o.data["file"].as_str().unwrap_or("").rsplit('.').next().unwrap_or("").to_string()); return Some(Ok(match g(1).to_text().to_lowercase().as_str() { "extension" => Value::text(e), "id" => Value::text(&o.uuid), "description" => Value::text(&o.description), _ => Value::text(n) })) }
+                if g(1).to_text().eq_ignore_ascii_case("description") {
+                    return Some(crate::http::can_download(self, &d).map_err(x).and_then(|allowed| {
+                        if !allowed { return Ok(Value::Null) }
+                        self.c.borrow_mut().query_opt("select description from pp_document where id=$1", &[&d]).map_err(records::db)
+                            .map(|row| row.map_or(Value::Null, |r| Value::text(r.get::<_, String>(0))))
+                    }))
+                }
                 self.c.borrow_mut().query_opt("select name,ext,size from pp_document where id=$1 and (portal_screen is null or portal_screen=(select portal_screen from pp_process where id=$2))", &[&d, &self.pid.get()]).map_err(records::db).map(|r| r.map_or(Value::Null, |r| match g(1).to_text().to_lowercase().as_str() { "extension" => Value::text(r.get::<_, String>(1)), "size" => Value::Int(r.get(2)), _ => Value::text(r.get::<_, String>(0)) }))
             }
             _ => return None,
@@ -1288,9 +1333,16 @@ impl ProcHost for PHost<'_> {
             "internal3.delete_records_from_source" | "internal3.delete_records_from_source_23r4" => f(vec![("CountOfRecordsDeleted", Value::Int(self.delete(arg(a, "Records"))?)), ("ErrorOccurred", Value::Bool(false))]),
             "write-to-data-store" => {
                 let t = self.entity(arg(a, "DataStoreEntity"))?;
-                // The value to store is the node's one added input
-                let v = a.iter().find(|(k, _)| !matches!(k.as_str(), "DataStoreEntity" | "StoredValues" | "PauseOnError")).map(|x| x.1.clone()).unwrap_or(Value::Null);
-                f(vec![("StoredValues", Value::list(self.store_rows(&t, &v)?))])
+                // Imported models may name the single dynamic input after the entity.
+                let v = if a.keys().any(|k| k.eq_ignore_ascii_case("ValueToStore")) { arg(a, "ValueToStore") } else {
+                    let mut dynamic = a.iter().filter(|(k, _)| !matches!(k.to_ascii_lowercase().as_str(),
+                        "datastoreentity" | "storedvalues" | "pauseonerror" | "erroroccurred" | "errormessage"));
+                    let value = dynamic.next().map(|(_, v)| v).unwrap_or(&Value::Null);
+                    if dynamic.next().is_some() { return err("Choose one value to store") }
+                    value
+                };
+                if v.items().is_empty() { return err("Choose a value to store") }
+                f(vec![("StoredValues", Value::list(self.store_rows(&t, v)?)), ("ErrorOccurred", Value::Bool(false))])
             }
             "delete-from-data-store" => { for d in arg(a, "DataToDelete").items() { let t = self.entity(d.field("entity").unwrap_or(&Value::Null))?; records::delete(&mut **self.c.borrow_mut(), &self.reg, &t, d.field("data").unwrap_or(&Value::Null), &self.user.username)?; } f(vec![]) }
             "internal3.integration" => {
@@ -1298,8 +1350,16 @@ impl ProcHost for PHost<'_> {
                 let r = self.integration(&o, a)?;
                 f(vec![("Success", r.field("success").cloned().unwrap_or(Value::Null)), ("Result", r.field("result").cloned().unwrap_or(Value::Null)), ("Error", r.field("error").cloned().unwrap_or(Value::Null))])
             }
-            "internal.sendemail" | "internal.sendemail2" | "internal3.sendemail3" => { let b = ["BodyHTML", "RuntimeBodyTemplate", "BodyTemplate", "BodyText"].iter().map(|k| arg(a, k)).find(|v| !v.is_empty()).cloned().unwrap_or(Value::Null); self.email(arg(a, "To"), arg(a, "Subject"), &b, arg(a, "IsHTML").is_null() || arg(a, "IsHTML").truthy())?; f(vec![]) }
-            "start-process-2" => { let o = self.reg.get(&arg(a, "ProcessModel").to_text()).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new("Choose a process model to start"))?; self.may_use(&o)?; let g = arg(a, "ProcessParameters").fields().cloned().unwrap_or_default(); let r = crate::proc::start(self, &o, &g, None).map_err(x)?; f(vec![("ProcessInfo", one("pp", one("id", Value::Int(r.id))))]) }
+            "internal.sendemail" | "internal.sendemail2" | "internal3.sendemail3" => { let b = ["BodyHTML", "RuntimeBodyTemplate", "BodyTemplate", "BodyText"].iter().map(|k| arg(a, k)).find(|v| !v.is_empty()).cloned().unwrap_or(Value::Null); self.email(arg(a, "To"), arg(a, "Subject"), &b, arg(a, "IsHTML").is_null() || arg(a, "IsHTML").truthy(), a)?; f(vec![]) }
+            "start-process-2" => {
+                let o = self.reg.get(&arg(a, "ProcessModel").to_text()).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new("Choose a process model to start"))?;
+                self.may_use(&o)?;
+                let given = arg(a, "ProcessParameters").fields().cloned().unwrap_or_default();
+                let mut r = crate::proc::start(self, &o, &given, None).map_err(x)?;
+                // A designer can permit starting a model without granting the runner its data.
+                if self.can(&o) < Level::Viewer { r.finished = None }
+                f(vec![("ProcessId", Value::Int(r.id)), ("ProcessInfo", process_info(r))])
+            }
             // News: an entry on a feed, and comments on it. Viewers narrow who sees an entry; empty means everyone who can see the feed
             k if k.starts_with("post-") && k.contains("event-to-feed") => {
                 let fid = oid(arg(a, "FeedId"));
@@ -1432,6 +1492,25 @@ impl ProcHost for PHost<'_> {
                 self.c.borrow_mut().execute("update pp_user set role=$2 where lower(username)=lower($1)", &[&n, &role]).map_err(records::db)?;
                 self.app.log.audit(&self.user.username, "", "user-change", &format!("{n} role {role}"));
                 f(vec![])
+            }
+            "papillon.create-knowledge-center" => {
+                let folder = self.create_folder(&arg(a, "Name").to_text(), None)?;
+                f(vec![("NewKnowledgeCenter", folder.clone()), ("NewFolder", folder)])
+            }
+            "papillon.edit-document-properties" => {
+                let doc = arg(a, "Document");
+                let id = self.uploaded(doc)?;
+                let name = arg(a, "Name");
+                let name = (!name.is_null()).then(|| name.to_text().trim().to_string());
+                let description = arg(a, "Description");
+                let description = (!description.is_null()).then(|| description.to_text());
+                if name.is_none() && description.is_none() { return err("Set a name or description") }
+                if name.as_ref().is_some_and(|n| n.is_empty() || n.chars().count() > 255 || n.contains(['/', '\\']) || n.chars().any(char::is_control)) {
+                    return err("Choose a document name of 1 to 255 characters without path separators")
+                }
+                let changed = self.c.borrow_mut().execute("update pp_document set name=coalesce($2,name), description=coalesce($3,description) where id=$1", &[&id,&name,&description]).map_err(records::db)?;
+                if changed == 0 { return err("This document no longer exists") }
+                f(vec![("Document", Value::obj("document", &id))])
             }
             "internal.9" => f(vec![("NewFolder", self.create_folder(&arg(a, "FolderName").to_text(), [arg(a, "ParentFolder"), arg(a, "Knowledgecenter")].into_iter().find(|v| !v.is_empty()))?)]),
             "internal2.movedocument" => { self.move_document(arg(a, "Content"), arg(a, "Destination"))?; f(vec![]) }

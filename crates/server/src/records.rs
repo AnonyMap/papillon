@@ -675,14 +675,19 @@ impl Q<'_> {
         Ok(format!("exists (select 1 from {} t{n} where t{n}.{} = t{alias}.{}{g} and {inner})", to.sql(), ident(&b), ident(&a), n = alias + 1))
     }
     fn filter(&mut self, t: &Table, f: &Value, skip_empty: bool) -> R<Option<String>> {
+        self.filter_at(t, f, skip_empty, &[], "")
+    }
+    // Only sibling fields of this measure bind to its current item.
+    // Unrelated collections still use their own guarded EXISTS.
+    fn filter_at(&mut self, t: &Table, f: &Value, skip_empty: bool, items: &[J], list: &str) -> R<Option<String>> {
         let get = |k: &str| f.field(k).cloned().unwrap_or(Value::Null);
         match f {
             Value::Null => Ok(None),
-            Value::List(l) => { let mut v = vec![]; for x in l.iter() { v.extend(self.filter(t, x, skip_empty)?) } Ok((!v.is_empty()).then(|| format!("({})", v.join(" and ")))) }
+            Value::List(l) => { let mut v = vec![]; for x in l.iter() { v.extend(self.filter_at(t, x, skip_empty, items, list)?) } Ok((!v.is_empty()).then(|| format!("({})", v.join(" and ")))) }
             _ if get("#t").to_text() == "queryLogicalExpression" => {
                 let skip = skip_empty || get("ignoreFiltersWithEmptyValues").truthy();
                 let mut v = vec![];
-                for k in ["filters", "logicalExpressions"] { for x in get(k).items() { v.extend(self.filter(t, &x, skip)?) } }
+                for k in ["filters", "logicalExpressions"] { for x in get(k).items() { v.extend(self.filter_at(t, &x, skip, items, list)?) } }
                 let (j, not) = match get("operator").to_text().to_uppercase().as_str() { "OR" => (" or ", false), "AND" | "" => (" and ", false), "NAND" => (" and ", true), o => return err(format!("Unknown logical operator {o}")) };
                 Ok((!v.is_empty()).then(|| format!("{}({})", if not { "not " } else { "" }, v.join(j))))
             }
@@ -709,7 +714,7 @@ impl Q<'_> {
                 let embedded = if t.entity_path(&field.to_text()) {
                     let path = EntityPath::resolve(self.reg, t, &field.to_text())?;
                     let (x, from) = path.sql(self)?;
-                    if from.is_empty() { return test(self, x, &path.ty).map(Some) }
+                    if from.is_empty() || from == list { return test(self, x, &path.ty).map(Some) }
                     Some((x, from, path.ty))
                 } else { None };
                 let condition = {
@@ -724,6 +729,9 @@ impl Q<'_> {
                         format!("exists (select 1 from {from} where {predicate})")
                     } else {
                         let (rels, col) = self.field(t, &field)?;
+                        if !items.is_empty() && rels == items {
+                            return test(self, format!("t{}.{}", rels.len(), ident(&col.column)), &col.ty).map(Some)
+                        }
                         if rels.iter().all(|r| !r["type"].as_str().unwrap_or("").ends_with("TO_MANY")) {
                             let x = self.scalar(t, 0, &rels, &col, None)?;
                             return test(self, x, &col.ty).map(Some)
@@ -806,17 +814,21 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
             let f = |k: &str| x.field(k).cloned().unwrap_or(Value::Null);
             let field = f("field");
             let mut collection = String::new();
+            let mut items = vec![];
+            let mut list = String::new();
             // Whether the field is one per row after grouping by a list or to-many relationship
             let mut per_item = expansion.is_empty();
             let mut count_parents = false;
             let (e, ty, name) = if t.entity_path(&field.to_text()) {
                 let path = EntityPath::resolve(reg, t, &field.to_text())?;
                 let (e, from) = path.sql(&mut q)?;
+                list = from.clone();
                 if !from.is_empty() && from == expansion { per_item = true }
                 if from != expansion { collection = from; }
                 (e, path.ty.clone(), path.leaf().to_owned())
             } else {
                 let (rels, col) = q.field(t, &field)?;
+                if rels.iter().any(|r| r["type"].as_str().is_some_and(|k| k.ends_with("TO_MANY"))) { items = rels.clone() }
                 let e = if !grouped_rels.is_empty() && rels == grouped_rels {
                     per_item = true;
                     format!("t{}.{}", rels.len(), ident(&col.column))
@@ -842,11 +854,11 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
                 (true, Err(_)) => return err("When grouping by a list or a one-to-many relationship, count fields of those items: this table has no key to count parents by"),
                 _ => e,
             };
-            let filter = if fun.is_some() { q.filter(t, &f("filters"), false)?
+            let filter = if fun.is_some() { q.filter_at(t, &f("filters"), false, &items, &list)?
                 .map(|condition| format!(" filter (where {condition})")).unwrap_or_default() } else { String::new() };
             let (e, ty) = if !collection.is_empty() {
-                let partial = |op: &str| format!("(select {op}({e}) from {collection})");
-                let combine = |op: &str, inner: &str| format!("{op}({}){filter}", partial(inner));
+                let partial = |op: &str| format!("(select {op}({e}){filter} from {collection})");
+                let combine = |op: &str, inner: &str| format!("{op}({})", partial(inner));
                 match fun.as_deref() {
                     Some("COUNT") => (format!("coalesce({},0)::bigint", combine("sum","count")), "Integer".into()),
                     Some("SUM") => (format!("({})::double precision", combine("sum","sum")), "Decimal".into()),
@@ -856,7 +868,7 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
                     // Distinctness spans parents. Flatten the per-parent
                     // values once per group, without counting JSON nulls.
                     Some("DISTINCT_COUNT") => {
-                        let arrays = format!("jsonb_agg(coalesce({},'[]'::jsonb)){filter}",partial("jsonb_agg"));
+                        let arrays = format!("jsonb_agg(coalesce({},'[]'::jsonb))",partial("jsonb_agg"));
                         (format!("(select count(distinct item) from jsonb_path_query({arrays}, 'strict $[*][*]'::jsonpath, '{{}}', true) item where item <> 'null'::jsonb)"), "Integer".into())
                     }
                     _ => return err("Unknown collection aggregation"),
@@ -892,9 +904,11 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
         for (i, (_, ty)) in names.iter().enumerate() {
             if !ordered.contains(&i) && groups.contains(&(i+1).to_string()) { ob.push(format!("a{i}::{}",pg(ty))); }
         }
-        let join = if expansion.is_empty() { String::new() } else { if expansion.contains(" cross join lateral ") { format!("cross join lateral {expansion}") }
-            // Keep parents with no items, in a group of their own
-            else { format!("left join lateral {expansion} on true") } };
+        // Preserve an empty list at every depth, including empty inner lists.
+        let join = if expansion.is_empty() { String::new() } else {
+            let from = if grouped_rels.is_empty() { expansion.replace(" cross join lateral ", " on true left join lateral ") } else { expansion };
+            format!("left join lateral {from} on true")
+        };
         let inner = format!("select {} from {} t0 {join} {wh} {}", sel.join(", "), t.sql(), if groups.is_empty() { String::new() } else { format!("group by {}", groups.join(", ")) });
         let ob = if ob.is_empty() { "a0".into() } else { ob.join(", ") };
         // Count groups in the same pass. Only an empty late page needs a second query.

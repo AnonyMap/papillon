@@ -191,6 +191,11 @@ fn utility_plugins() {
     is(r#"regexfirstmatch("\d+", "a12b345")"#, "12");
     is(r#"regexfirstmatch("\d+", "none")"#, "");
     is(r#"regexreplaceall("(\w+)@(\w+)", "ana@one ben@two", "$2:$1")"#, "one:ana two:ben");
+    is(r#"regexreplacefirst(pattern:"(a)", text:"Aa", replacement:"[$1]", flags:"i")"#, "[A]a");
+    is(r#"regexreplacefirst("z", "abc", "x")"#, "abc");
+    is(r#"joinarray(regexsplit("[,;]", "α,,β;"), "|")"#, "α||β|");
+    is(r#"joinarray(regexsplit("(?=.)", "αβ"), "|")"#, "α|β");
+    fails(r#"regexsplit("(", "x")"#, "can't be read");
     fails(r#"regexmatch("(", "x")"#, "can't be read");
     fails(r#"regexmatch("a", "x", "q")"#, "Unknown regular expression flag");
     // Catastrophic backtracking stops with an error instead of hanging or panicking
