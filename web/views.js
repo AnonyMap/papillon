@@ -261,9 +261,9 @@ export async function plugins() {
     banner(title('Plug-ins'), 'Available in this environment. Administrators manage components and stand-ins in the admin console.'),
     h('h2', {}, 'Built-in plug-ins'),
     table(['Plug-in', 'Functions'], d.builtins.map(([name, functions]) => [name, functions.join(', ')])),
-    h('h3', {}, 'Smart services'), h('p', {}, d.steps.join(', ')),
+    h('h3', {}, term('smartServices')), h('p', {}, d.steps.join(', ')),
     h('h2', {}, 'Components'),
     table(['Rule', 'Version', 'Parameters'], d.components.map(x => [x.name, x.version, Object.entries(x.parameters).map(([k, v]) => k + ' (' + v + ')').join(', ')]), 'No uploaded components.'),
     h('h2', {}, 'Stand-ins'),
-    table(['Name', 'Kind'], d.standins.map(x => [x.name, x.kind === 'step' ? 'Smart service' : 'Function']), 'No stand-ins.')) });
+    table(['Name', 'Kind'], d.standins.map(x => [x.name, x.kind === 'step' ? term('smartService') : 'Function']), 'No stand-ins.')) });
 }

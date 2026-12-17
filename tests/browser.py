@@ -5,6 +5,7 @@ Usage: browser.py [URL] [screenshot folder]
 import csv, re, sys, time
 from playwright.sync_api import sync_playwright, expect
 from studio import studio
+from terms import product_names, check_terms
 from showcases import dispatch, phones, tour, showcase
 from accessibility import audit
 from tutorial import tutorial
@@ -12,6 +13,7 @@ from workbench import workbench
 import builders
 URL, OUT = (sys.argv + ["http://127.0.0.1:8080", "/tmp"])[1:3] if len(sys.argv) > 2 else ((sys.argv + ["http://127.0.0.1:8080"])[1], None)
 PW, TAG, problems = "papillon-demo", f"T{int(time.time()) % 100000}", []
+
 
 with sync_playwright() as p:
     b = p.chromium.launch()
@@ -27,6 +29,8 @@ with sync_playwright() as p:
 
     landing = b.new_page(viewport={"width": 390, "height": 844})
     tour(landing, URL)
+    names = product_names(landing, URL)
+    default = {key: pair["papillon"] for key, pair in names.items()}
     shot(landing, "tour")
     landing.close()
     phones(b, person, URL, OUT)
@@ -368,7 +372,7 @@ with sync_playwright() as p:
     done("build, bind, preview and reopen an equipment review without editing source")
     tutorial(person("dee"), URL, shot, "F" + TAG)
     done("Field Desk tutorial saves a note through a task and reads it on a site")
-    dee = person("dee", width=1500); dee.get_by_role("link", name="Forge", exact=True).click(); expect(dee.get_by_role("link", name="Equipment Requests")).to_be_visible(); studio(dee, URL, TAG, shot, done); [problems.remove("dee: Failed to load resource: the server responded with a status of 400 (Bad Request)") for _ in range(2)]  # The two mistakes typed on purpose
+    dee = person("dee", width=1500); dee.get_by_role("link", name=default["designer"], exact=True).click(); expect(dee.get_by_role("link", name="Equipment Requests")).to_be_visible(); studio(dee, URL, TAG, shot, done); [problems.remove("dee: Failed to load resource: the server responded with a status of 400 (Bad Request)") for _ in range(2)]  # The two mistakes typed on purpose
 
     # Two people with one object open: each sees the other, and a newer version is announced before more work is lost
     adm2 = person("admin", width=1500)
@@ -416,18 +420,18 @@ with sync_playwright() as p:
     done("case worker briefing handles AI off and stays hidden from the requester")
     maria = person("maria")
     case_setup = maria.locator('a[href="/suite/sites/case-setup"]')
-    expect(case_setup).to_contain_text("Case Loom")
+    expect(case_setup).to_contain_text(default["casesetup"])
     maria.goto(f"{URL}/suite/sites/case-setup/page/types")
     expect(maria.get_by_text("CM Maintenance", exact=True).first).to_be_visible(); maria.get_by_role("link", name="Repair").click()
     expect(maria.get_by_text("Photo of the repair")).to_be_visible(); shot(maria, "case-type"); done("a case manager sees a type's workflow in the control panel")
     adm = person("admin")
     adm.goto(f"{URL}/suite/admin/health")
-    expect(adm.get_by_role("heading",name="Augury")).to_be_visible()
+    expect(adm.get_by_role("heading",name=default["healthcheck"])).to_be_visible()
     expect(adm.get_by_text("Process cleanup disabled",exact=True)).to_be_visible()
     with adm.expect_download() as report:
         adm.get_by_role("button",name="Download JSON").click()
     assert b'Process cleanup disabled' in report.value.path().read_bytes()
-    done("Augury displays and downloads risks")
+    done("the risk report displays and downloads risks")
     for page in "overview users groups signin keys plugins processes jobs deployments outbox mailboxes audit logs settings".split():
         adm.goto(f"{URL}/suite/admin/{page}"); expect(adm.locator(".side-nav")).to_be_visible(); expect(adm.locator("h1")).to_be_visible(); shot(adm, "admin-" + page)
     adm.goto(f"{URL}/suite/admin/settings")
@@ -452,30 +456,24 @@ with sync_playwright() as p:
     terminology = adm.get_by_role("row").filter(has_text="ui.terminology")
     edit_names = terminology.get_by_role("button", name="Change")
     tab = adm.locator('nav[aria-label="Main"] a[href="/suite/design"]')
-    expect(tab).to_have_accessible_name("Forge")
+    expect(tab).to_have_accessible_name(default["designer"])
     edit_names.click()
     adm.get_by_label("Database value").select_option("industry")
     adm.get_by_role("button", name="Cancel").click()
-    expect(tab).to_have_accessible_name("Forge")
+    expect(tab).to_have_accessible_name(default["designer"])
     edit_names.click()
     expect(adm.get_by_label("Database value")).to_have_value("papillon")
     adm.get_by_label("Database value").select_option("industry")
     adm.get_by_role("button", name="Save", exact=True).click()
-    expect(tab).to_have_accessible_name("Designer")
+    expect(tab).to_have_accessible_name(names["designer"]["industry"])
     adm.reload()
-    expect(tab).to_have_accessible_name("Designer")
-    expect(adm.get_by_role("link",name="Health Check",exact=True)).to_be_visible()
-    maria.goto(f"{URL}/suite/")
-    expect(case_setup).to_contain_text("Case Management Studio")
-    tab.click()
-    expect(adm.get_by_role("heading", name="Papillon Designer", exact=True)).to_be_visible()
-    expect(adm.get_by_role("button", name="Designer settings")).to_be_visible()
-    expect(adm).to_have_title(re.compile("Papillon Designer"))
-    adm.goto(f"{URL}/suite/admin/settings")
+    expect(tab).to_have_accessible_name(names["designer"]["industry"])
+    check_terms(adm, maria, URL, names, "industry")
     edit_names.click()
     adm.get_by_role("button", name="Restore default").click()
-    expect(tab).to_have_accessible_name("Forge")
-    done("the design tab, title and settings follow the environment terminology")
+    expect(tab).to_have_accessible_name(default["designer"])
+    check_terms(adm, maria, URL, names, "papillon")
+    done(f"all {len(names)} product labels follow the saved terminology and restored default")
     adm.get_by_role("row").filter(has=adm.locator("code", has_text=re.compile(r"^login\.notice$"))).get_by_role("button", name="Change").click()
     adm.get_by_label("Database value").fill("Authorized use only.\n\nUse means consent to monitoring.")
     adm.get_by_role("button", name="Save", exact=True).click()

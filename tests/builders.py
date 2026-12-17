@@ -1,5 +1,6 @@
 """Exercise the same evaluated screens, saves and renderer as Designer preview."""
 import time
+from terms import defaults
 from playwright.sync_api import expect
 
 
@@ -851,7 +852,7 @@ def insights(g, url):
     g.goto(url + "/suite/design/monitor")
     def press(name):
         g.get_by_role("button", name=name, exact=True).click()
-    press("Orrery")
+    press(defaults(g, url)["processhq"])
     g.get_by_label("Application", exact=True).select_option(label=tag)
     choices = g.get_by_label("Process models", exact=True)
     expect(choices.locator("option")).to_have_count(1)

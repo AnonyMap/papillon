@@ -1,5 +1,6 @@
 """Builds a small application in Designer with a real browser, as a designer. Used by browser.py."""
 import re
+from terms import defaults
 from playwright.sync_api import expect
 
 
@@ -30,6 +31,7 @@ def studio(g, url, tag, shot, done, network=True):
     # An application, and data for it. Objects open in their own tab; here they stay in this one
     g.add_init_script("window.open = () => null")
     g.goto(url + "/suite/design")
+    labels = defaults(g, url)
     button("New Application").click(); press("Describe it")
     if network: expect(dlg()).to_contain_text("personas or tasks need an administrator")
     press("Start from a blank plan")
@@ -65,14 +67,14 @@ def studio(g, url, tag, shot, done, network=True):
         assert len(calls)==1
         press("Revisions")
         dlg().get_by_label("Revision instructions").fill("Same plan")
-        press("Ask the Artificer to revise")
+        press("Ask the " + labels["artificer"] + " to revise")
         expect(dlg()).to_contain_text("No changes proposed")
         press("Cancel")
         press("Overview")
         press("Remove"); expect(dlg()).to_contain_text("Choose a persona for Read")
         press("Revisions")
         dlg().get_by_label("Revision instructions").fill("Restore Reader")
-        press("Ask the Artificer to revise")
+        press("Ask the " + labels["artificer"] + " to revise")
         expect(dlg()).to_contain_text("Added Reader")
         press("Cancel")
         press("Overview")
@@ -95,7 +97,7 @@ def studio(g, url, tag, shot, done, network=True):
     press("Pages"); expect(dlg().get_by_label("Target", exact=True)).to_have_value("Repair")
     press("Build it"); expect(g.get_by_text("Explore Your Application")).to_be_visible()
     done("a manual application plan survives reload and builds without AI")
-    button("Add with the Artificer").click()
+    button("Add with the " + labels["artificer"]).click()
     expect(dlg()).to_contain_text("Pictures are disabled")
     press("Start from a blank plan")
     expect(dlg()).to_contain_text("Existing objects (read only)")
@@ -690,7 +692,7 @@ def studio(g, url, tag, shot, done, network=True):
     done("a rule supplies the preview, list and linked record view")
 
     # An AI skill: Designer says which service it uses, or that AI is off here, and keeps its answer fields
-    create("AI Spell", f"{tag}_Sort")
+    create(labels["aiSkill"], f"{tag}_Sort")
     expect(g.get_by_text(re.compile("AI is turned off in this environment|runs in your browser"))).to_be_visible()
     expect(button("Ask").first).to_be_disabled()
     button("Add field").click()

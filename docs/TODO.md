@@ -47,7 +47,7 @@ Order within a section is roughly by value.
 - [ ] Let sign-out, account deactivation and key revocation succeed when the audit record can't be written, and raise an alarm instead
 - [ ] Shorten how long the audit chain's lock is held: today it lasts until the auditing transaction commits, so a slow step after an audited one holds up every sign-in
 - [ ] Keep failed sign-in counts for the "failed attempts since" notice when someone then signs in with an API or Basic call, and stop writing an audit row for every Basic request
-- [ ] Record what changed (role, activation, setting value) in the chained audit rows, and send process smart services' account changes there too
+- [ ] Record what changed (role, activation, setting value) in the chained audit rows, and send account changes made by process steps there too
 - [ ] An expiry date that administrators can change in the console and API, not only with `papillon user add --expires`
 - [ ] SBOM scopes (runtime, build, dev) and the full dependency graph; licences for every crate in an offline build
 
@@ -100,7 +100,7 @@ Order within a section is roughly by value.
 
 - [ ] Carry saved rule test cases between environments with application packages. Today the [course labs](COURSE-LABS.md#senior-path) repeat the boundary checks on the target because cases stay in the source database.
 
-- [ ] Review the [product names](TERMS.md) and refresh screenshots after the names are settled. The [course walkthrough](COURSE-LABS.md) checks both sets of labels for Forge, Augury and Artificer. Check the rest of the builder with a live provider in both modes.
+- [ ] Review the [product names](TERMS.md) and refresh screenshots after the names are settled. The browser suite checks each terminology key on its page in both modes. Check AI responses with a live provider in both modes.
 
 - [ ] Test the [builder tutorial](TUTORIAL.md), [Dispatch sites and Ledger Lane](EVALUATE.md), grid column picker, demo forms and public portals with screen readers and keyboard-only navigation in Firefox and Safari. The Chromium tests run axe-core on selected screens and fail on serious or critical violations.
 

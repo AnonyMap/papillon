@@ -1,5 +1,7 @@
 // Keep the table in JSON. The server reads this same block at compile time.
-const names = {
+export const names = {
+  "smartServices": { "papillon": "Rites", "industry": "Smart Services" },
+  "smartService":  { "papillon": "Rite",  "industry": "Smart Service" },
   "designer":  { "papillon": "Forge",     "industry": "Designer" },
   "processhq": { "papillon": "Orrery", "industry": "Process HQ" },
   "healthcheck": { "papillon": "Augury", "industry": "Health Check" },

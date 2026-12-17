@@ -1,6 +1,7 @@
 """Drive a signed-in clerk against e2e's AI-off and fake OpenAI nodes."""
 from pathlib import Path
 import sys
+from terms import defaults
 from playwright.sync_api import expect, sync_playwright
 
 
@@ -66,10 +67,11 @@ def draft(browser, url, samples, ai):
     g.locator(".templates button", has_text="Simple form").first.click()
     click("Expression mode")
     editor = g.locator(".code-pane textarea")
+    familiar = defaults(g, url)["familiar"]
     original = editor.input_value()
-    click("Familiar")
+    click(familiar)
     if not ai:
-        expect(dialog).to_contain_text("Familiar is turned off")
+        expect(dialog).to_contain_text(familiar + " is turned off")
         g.context.close()
         return
     file = dialog.locator("input[type=file]")
@@ -81,7 +83,7 @@ def draft(browser, url, samples, ai):
     expect(file).to_have_value("")
     click("Cancel", dialog)
     expect(editor).to_have_value(original)
-    click("Familiar")
+    click(familiar)
     dialog.get_by_label("What should it do?").fill("Make a form")
     file.set_input_files(samples / "LB-207.pdf")
     expect(dialog.get_by_text("LB-207.pdf", exact=True)).to_be_visible()
@@ -147,6 +149,7 @@ def artificer(browser, url):
     ticket.press("Tab")
     click("Save and close")
     page.reload()
+    labels = defaults(page, url)
     click("New Application", page)
     click("Describe it")
     click("Resume draft · Workshop Desk")
@@ -156,10 +159,10 @@ def artificer(browser, url):
     dialog.get_by_label("Revision instructions").fill("Review the brief")
     file = dialog.locator("input[type=file]")
     file.set_input_files(dict(name="large.png",mimeType="image/png",buffer=bytes((5<<20)+1)))
-    click("Ask the Artificer to revise")
+    click("Ask the " + labels["artificer"] + " to revise")
     expect(dialog.get_by_role("status")).to_contain_text("5 MiB")
     file.set_input_files(Path("/samples") / "JP-042.png")
-    click("Ask the Artificer to revise")
+    click("Ask the " + labels["artificer"] + " to revise")
     expect(dialog).to_have_accessible_name("Review revision")
     for title in ["Renamed title → summary", "Removed due", "Added owner", "Removed Overview"]:
         card = dialog.locator(".plan-card").filter(has_text=title)
@@ -173,7 +176,7 @@ def artificer(browser, url):
     expect(dialog.get_by_label("Field", exact=True).last).to_have_value("due")
     click("Build it")
     expect(page.get_by_text("Explore Your Application")).to_be_visible()
-    click("Add with the Artificer", page)
+    click("Add with the " + labels["artificer"], page)
     expect(dialog).to_contain_text("WDX Job")
     expect(dialog).to_contain_text("areaIdRecord")
     dialog.get_by_label("Describe your application").fill("Add a maintenance log")
