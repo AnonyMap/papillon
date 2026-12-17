@@ -32,7 +32,7 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Sample data in data preview | Record type → Data Preview → Generate sample data → choose a count → Generate | Supported |
 | Relationships (one to many, many to one, one to one) | Record type → Data Model → New relationship | Supported. Many to many uses a joining record type, as in Appian ([DATA.md](DATA.md#many-to-many)) |
 | Record events | Record type → Record Events → Track record events | Supported |
-| Record list columns | Record type → List → "Build a grid from the fields", then edit the grid | Different route: columns are an expression for now |
+| Record list columns | Record type → List → Design mode → Add column or select a column label. Use Expression mode to edit the grid directly | Supported |
 | User filters | Record type → User Filters → New user filter | Supported |
 | Add a filter with a relationship | Record type → Data Model → New relationship → Many of these to one of those → Add a user filter | Supported |
 | Summary view | Record type → Views → Generate summary view. Set Record header background color on the same page | Supported |

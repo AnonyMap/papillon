@@ -3,6 +3,8 @@ import { term } from './terms.js';
 import { fill, h, api, session, icon, input, select, field, btn, toast, dialog, undoStack, popMenu, splitter, table, act, pageIcon, PAGE_ICONS, ago, brand, link } from './core.js';
 import { KIND, enc, objects, kindIcon, pick, typeName, defaults, valueRows, inputsPanel, testCases, pane, handle, usesBox, securityBox, propertiesBox } from './studio.js';
 import { exprEditor, quoted, forgetNames } from './expr.js';
+import * as S from './source.js';
+import { PARAMS } from './components.js';
 import { siteFrame } from './run.js';
 
 const pad = (...k) => h('div', { class: 'ed-pad' }, ...k), sec = (t, hint, ...k) => h('section', { class: 'block' }, h('h2', {}, t), hint && h('p', { class: 'muted sub' }, hint), ...k);
@@ -381,8 +383,102 @@ async function recordType(st, body) {
     }
     return fields;
   };
-  const listPage = b => fill(b, head('List', 'What people see when they open this record type.'), h('p', { class: 'muted' }, d.listExpr?.trim() ? null : 'No expression is set, so the list shows the first eight fields.'), ex(d, 'listExpr', 'listExpr', 'Grid', { height: '340px', hint: 'An a!gridField. Use fv!row for each record.' }), ex(d, 'filterExpr', 'filterExpr', 'Always filter by', { hint: 'One or more a!queryFilter values. Empty shows every record.' }), !ro && !d.listExpr?.trim() && btn('Build a grid from the fields', () => buildList(), 'small'));
-  function buildList() { const on = new Set(d.fields.filter(f => f.uuid).slice(0, 6).map(f => f.name)), f = n => quoted(`recordType!${o.name}.fields.${n}`); dialog('Columns', h('div', { class: 'opts cols2' }, d.fields.filter(x => x.uuid).map(x => h('label', {}, h('input', { type: 'checkbox', checked: on.has(x.name), onchange: e => e.target.checked ? on.add(x.name) : on.delete(x.name) }), x.label || x.name))), [['Cancel', () => {}], ['Build', () => { const c = d.fields.filter(x => on.has(x.name)); if (!c.length) throw new Error('Choose at least one column'); d.listExpr = `a!gridField(\n  data: ${quoted('recordType!' + o.name)},\n  columns: {\n${c.map((x, i) => `    a!gridColumn(\n      label: "${(x.label || x.name).replace(/"/g, '""')}",\n      sortField: ${f(x.name)},\n      value: ${i ? `fv!row[${f(x.name)}]` : `a!richTextDisplayField(\n        value: a!richTextItem(\n          text: fv!row[${f(x.name)}],\n          link: a!recordLink(recordType: ${quoted('recordType!' + o.name)}, identifier: fv!identifier)\n        )\n      )`}\n    )`).join(',\n')}\n  }\n)`; touch('listExpr', true); }, 'primary']]); }
+  let expressionMode = false;
+  function listPage(b) {
+    const rt = quoted('recordType!' + o.name);
+    const ref = f => quoted('recordType!' + o.name + '.' + (f.path || 'fields.' + f.name));
+    const own = d.fields.filter(f => f.uuid);
+    const initial = own.filter(f => !f.custom).slice(0, 8);
+    const template = (fs, data) => `a!gridField(\n  ${data ? 'data: ' + rt + ',\n  ' : ''}columns: {\n${fs.map((f, i) => `    a!gridColumn(\n      label: ${S.quote(f.label || f.name)},\n      sortField: ${ref(f)},\n      value: ${S.columnValue(rt, ref(f), !i)}\n    )`).join(',\n')}\n  }\n)`;
+    const empty = !d.listExpr?.trim(), src = empty ? template(initial, false) : d.listExpr;
+    const change = text => { d.listExpr = text; touch('listExpr', true); };
+    const build = () => {
+      const on = new Set(own.slice(0, 6));
+      dialog('Columns', h('div', { class: 'opts cols2' }, own.map(x => h('label', {}, h('input', { type: 'checkbox', checked: on.has(x), onchange: e => e.target.checked ? on.add(x) : on.delete(x) }), x.label || x.name))),
+        [['Cancel', () => {}], ['Build', () => {
+          if (!on.size) throw new Error('Choose at least one column');
+          change(template(own.filter(x => on.has(x)), true));
+        }, 'primary']]);
+    };
+    const parsed = S.gridColumns(src);
+    const edit = async col => {
+      const fields = [...own, ...await relatedFields()], args = col?.args || {};
+      const binding = S.columnBinding(rt, args.value), current = fields.find(x => ref(x) === binding?.field);
+      const used = new Set(parsed.columns.map(c => S.columnBinding(rt, c.args.value)?.field));
+      const selected = col ? current : fields.find(x => !used.has(ref(x))) || fields[0];
+      const custom = col && !current;
+      const pick = select([...(custom ? [['', 'Custom expression']] : []), ...fields.map(x => [ref(x), x.label || x.name])], selected ? ref(selected) : '', { disabled: !!custom });
+      const label = input(col ? S.literal(args.label) ?? args.label : selected?.label || selected?.name, { readonly: !!args.label && typeof S.literal(args.label) !== 'string' });
+      const link = h('input', { type: 'checkbox', checked: binding?.link, disabled: !!custom });
+      const sort = select([['', 'No sorting'], ...fields.map(x => [ref(x), x.label || x.name]), ...(args.sortField && !fields.some(x => ref(x) === args.sortField) ? [[args.sortField, 'Custom expression']] : [])], col ? args.sortField || '' : pick.value);
+      let previous = pick.value;
+      pick.onchange = () => {
+        const f = fields.find(x => ref(x) === pick.value);
+        if (sort.value === previous) sort.value = pick.value;
+        if (!label.readOnly && (!label.value || fields.some(x => ref(x) === previous && label.value === (x.label || x.name)))) label.value = f.label || f.name;
+        previous = pick.value;
+      };
+      const style = (name, options) => {
+        const v = S.literal(args[name]);
+        if (args[name] && !options.includes(v)) return select(['Custom expression'], 'Custom expression', { disabled: true });
+        return select(options, v ?? options[0]);
+      };
+      const align = style('align', PARAMS.gridColumn.align), width = style('width', PARAMS.gridColumn.width);
+      dialog(col ? 'Edit column' : 'Add column', [custom && h('p', { class: 'notice' }, 'Edit this custom value in Expression mode.'),
+        field('Label', label), field('Field', pick), h('label', { class: 'one f' }, link, 'Link to record'), field('Sort by', sort),
+        h('div', { class: 'two' }, field('Width', width), field('Alignment', align))],
+      [['Cancel', () => {}], [col ? 'Done' : 'Add', () => {
+        if (!label.readOnly && !label.value.trim()) throw new Error('Give the column a label');
+        if (!custom && !pick.value) throw new Error('Choose a field');
+        const updates = {};
+        if (!label.readOnly && label.value !== S.literal(args.label)) updates.label = S.quote(label.value);
+        if (!custom && (pick.value !== binding?.field || link.checked !== binding?.link)) updates.value = S.columnValue(rt, pick.value, link.checked);
+        if (sort.value !== (args.sortField || '')) updates.sortField = sort.value || null;
+        if (!width.disabled && width.value !== (S.literal(args.width) || 'AUTO')) updates.width = S.quote(width.value);
+        if (!align.disabled && align.value !== (S.literal(args.align) || 'START')) updates.align = S.quote(align.value);
+        if (!Object.keys(updates).length) return;
+        if (col) change(S.setArgs(src, col.span, updates));
+        else {
+          const blank = 'a!gridColumn()';
+          change(S.insertInto(src, parsed.grid, 'columns', S.setArgs(blank, [0, blank.length], updates)).src);
+        }
+      }, 'primary']]);
+    };
+    const design = () => {
+      if (!parsed) return h('p', { class: 'notice' }, 'Use Expression mode for this grid. Design mode needs a!gridField with individual a!gridColumn calls and named arguments.');
+      const initialSort = S.args(src, parsed.grid).initialSorts;
+      const sorts = [['', 'Default order']];
+      for (const { args } of parsed.columns) {
+        if (!args.sortField || typeof S.literal(args.label) !== 'string') continue;
+        for (const ascending of [true, false]) {
+          const value = `a!sortInfo(field: ${args.sortField}, ascending: ${ascending})`;
+          if (!sorts.some(([v]) => v === value)) sorts.push([value, S.literal(args.label) + (ascending ? ' · Ascending' : ' · Descending')]);
+        }
+      }
+      if (initialSort && !sorts.some(([v]) => v === initialSort)) sorts.push([initialSort, 'Custom sort from expression']);
+      const order = select(sorts, initialSort || '', { disabled: ro, 'aria-label': 'Initial sort', onchange: e => change(S.setArg(src, parsed.grid, 'initialSorts', e.target.value || null)) });
+      return [h('div', { class: 'head slim' }, h('h3', {}, 'Columns'), !ro && btn('Add column', () => edit(), 'primary small')),
+        table(['Label', 'Field', 'Sort by', 'Width', 'Alignment', ''], parsed.columns.map(({ args, span }, i) => {
+          const label = S.literal(args.label) ?? args.label ?? 'Column ' + (i + 1), binding = S.columnBinding(rt, args.value);
+          const short = f => f?.replace(/^'?recordType![^.]+\./, '').replace(/'$/, '').replace('relationships.', '').replace('fields.', '').replace('.', ' › ');
+          const move = by => change(S.move(src, span, by).src);
+          return [ro ? label : btn(label, () => edit(parsed.columns[i]), 'small'), [binding?.link && icon('link', 'Link to record'), short(binding?.field) || 'Custom expression'],
+            short(args.sortField) || '–', S.literal(args.width) || args.width || 'AUTO', S.literal(args.align) || args.align || 'START',
+            !ro && h('div', { class: 'row tight' },
+              btn(icon('arrow-up'), () => move(-1), 'small', { 'aria-label': 'Move up ' + label, disabled: !i }),
+              btn(icon('arrow-down'), () => move(1), 'small', { 'aria-label': 'Move down ' + label, disabled: i === parsed.columns.length - 1 }),
+              btn(icon('trash'), () => change(S.remove(src, span)), 'small', { 'aria-label': 'Remove ' + label, disabled: parsed.columns.length === 1 }))];
+        })), field('Initial sort', order)];
+    };
+    const mode = h('div', { class: 'tabs2', role: 'group', 'aria-label': 'List editor' },
+      ['Design mode', 'Expression mode'].map((label, i) => h('button', { type: 'button', 'aria-pressed': String(expressionMode === !!i), onclick: () => {
+        if (expressionMode !== !!i) { expressionMode = !!i; listPage(b); }
+      } }, label)));
+    fill(b, head('List', 'What people see when they open this record type.', !expressionMode && !ro && empty && btn('Build a grid from the fields', build, 'small')),
+      empty && h('p', { class: 'muted' }, 'The default grid shows the first eight fields until you change a column.'), mode,
+      expressionMode ? ex(d, 'listExpr', 'listExpr', 'Grid', { height: '340px', hint: 'An a!gridField. Use fv!row for each record.' }) : design(),
+      ex(d, 'filterExpr', 'filterExpr', 'Always filter by', { hint: 'One or more a!queryFilter values. Empty shows every record.' }));
+  }
   const generate = async request => {
     if (st.dirty) throw new Error('Save your changes before generating objects.');
     await api('POST', 'studio/objects/' + enc(o.uuid) + '/generate', { app: st.app, version: o.version, ...request });

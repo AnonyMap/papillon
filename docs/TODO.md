@@ -80,7 +80,7 @@ Order within a section is roughly by value.
 
 - [ ] Search and page through record-backed choices beyond the first 5,000 rows. Verify the native record header color setting against an Appian export.
 
-- [ ] Let designers pick related fields when building record list columns and field-based user filters. The pickers currently show only fields on the record type itself.
+- [ ] Page through more than 5,000 related records in Data Preview. Extend the list designer to nested relationship paths and computed column lists.
 
 - [ ] Connect the custom grid download API to a browser button and offer XLSX alongside CSV on record lists. Support manually paged data subsets and task grids.
 - [ ] More rich text icons, full Office layout and spreadsheet previews, and video providers beyond direct HTTPS files, YouTube and Vimeo

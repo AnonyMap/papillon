@@ -120,3 +120,34 @@ test('adding a local preserves the exact selected call before or after the inser
     assert.equal(result.src.slice(result.at, result.at + field.length), field);
   }
 });
+
+test('record list patches one related column without regenerating custom expressions', () => {
+  const rt = "'recordType!SDX Ticket'", field = "'recordType!SDX Ticket.relationships.priority.fields.title'";
+  const linked = S.columnValue(rt, field, true);
+  const src = `a!gridField(
+    pageSize: 12, /* keep this setting */
+    columns: {
+      a!gridColumn(label: "Rank", value: ${linked}, helpTooltip: "One, two"),
+      a!gridColumn(label: rule!heading(), value: if(true, fv!row[${field}], null))
+    }
+  )`;
+  const [one, two] = S.gridColumns(src).columns;
+  assert.deepEqual(S.columnBinding(rt, one.args.value), { field, link: true });
+  assert.equal(S.columnBinding(rt, two.args.value), null);
+  assert.equal(S.columnBinding(rt, linked.replace('fv!identifier', '42')), null);
+  const changed = S.setArgs(src, one.span, { label: S.quote('A "rank"'), width: '"WIDE"', align: '"CENTER"' });
+  assert.equal(changed, src.replace('"Rank"', '"A ""rank"""').replace('"One, two"', '"One, two", width: "WIDE", align: "CENTER"'));
+  const moved = S.move(changed, S.gridColumns(changed).columns[1].span, -1).src;
+  assert.deepEqual(S.gridColumns(moved).columns[0].args, two.args);
+  assert.equal(S.gridColumns(S.remove(moved, S.gridColumns(moved).columns[0].span)).columns.length, 1);
+});
+
+test('record list design leaves computed and positional columns in expression mode', () => {
+  for (const src of ['rule!grid()', 'a!gridField(columns: rule!columns())', 'a!gridField(columns: a!forEach(items: {}, expression: null))',
+    'a!gridField(columns: {a!gridColumn("ID", null, 1)})', 'a!gridField(columns: {}, columns: {})', 'a!gridField(Columns: rule!dynamic())', 'a!gridField(columns: {a!gridColumn(Value: 1)})']) assert.equal(S.gridColumns(src), null);
+  const single = 'a!gridField(columns: a!gridColumn(label: "A", value: fv!row[recordType!Job.fields.id]))';
+  const { grid, columns } = S.gridColumns(single);
+  assert.deepEqual(S.columnBinding('recordType!Job', columns[0].args.value), { field: 'recordType!Job.fields.id', link: false });
+  const more = S.insertInto(single, grid, 'columns', 'a!gridColumn(label: "Next", value: 1)').src;
+  assert.equal(S.gridColumns(more).columns.length, 2);
+});

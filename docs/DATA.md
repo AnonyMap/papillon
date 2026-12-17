@@ -18,6 +18,12 @@ These controls write to the live table. Use a development database for samples. 
 - **Generate sample data** adds 1 to 100 rows. The generator uses existing visible related values, your username and an accessible group when available. Document fields stay empty. If the table already contains rows, even hidden ones, choose **Append rows** to confirm or **Cancel** to leave it unchanged.
 - Both operations insert through the record writer, recalculate custom fields and log the operation. Enable **Record Events** to see individual creations. A validation error, database constraint or row security rejection rolls back the whole request. Saved rows persist independently of designer undo.
 
+## Design record list columns
+
+Open **List → Design mode**. Select a label to edit that column or choose **Add column**. Select a field on this record or a related record. **Link to record** opens the current list row. Choose a sort field or **No sorting**, set width and alignment, then use the arrows to reorder columns. The trash button removes a column. Keep at least one. Under **Initial sort**, choose a sortable column and direction. Save the record type and open its list to try the links, sorting and filters.
+
+**Expression mode** edits the same `a!gridField` text. Design mode works with named arguments and individual `a!gridColumn` calls. Edit calculated values, custom links and dynamically generated columns in Expression mode. Related fields and filter values follow the reader’s permissions on the related type.
+
 ## Generate forms and a summary
 
 Open a saved record type from its application. Set up the relationships first.
