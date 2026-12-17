@@ -21,7 +21,7 @@ fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 
 
 /// Names the host answers itself, which an uploaded component must not take. host_system_names_are_listed checks it.
-pub const SYSTEM_NAMES: &[&str] = &["a!documentfolderforrecordtype", "a!doesgroupexist", "a!groupmembers", "a!groupsbyname", "a!groupsforuser", "a!isusermemberofgroup", "a!urlforportal", "a!urlforrecord", "a!urlforsite", "a!urlfortask", "a!userrecordidentifier", "document", "doesgroupexist", "finddocumentsbyname", "findfoldersbyname", "folder", "getactiveusersby", "getdeactivatedusersby", "getdistinctusers", "getdocumentinternalidsfromfolder", "getdocumentsfromfolder", "getgroupbyname", "getgroupmembers", "getgroupnames", "getgroupsformemberuser", "getgroupsforuser", "getmembergroups", "getparentsofgroups", "getsubfoldersfromfolder", "getuserbyemail", "getusersby", "getusersingroup", "group", "isuseractive", "isusermemberofgroup", "isusernameavailablefornewaccount", "isusernametaken", "isusersystemadministrator", "readexcelcellbyname", "readexcelsheet", "readexcelsheetpaging", "supervisor", "topeople", "user", "usersearch", "xpathdocument", "xpathsnippet"];
+pub const SYSTEM_NAMES: &[&str] = &["a!doesdocumentexist", "a!doesuserexist", "a!isuseractive", "a!documentfolderforrecordtype", "a!doesgroupexist", "a!groupmembers", "a!groupsbyname", "a!groupsforuser", "a!isusermemberofgroup", "a!urlforportal", "a!urlforrecord", "a!urlforsite", "a!urlfortask", "a!userrecordidentifier", "document", "doesgroupexist", "finddocumentsbyname", "findfoldersbyname", "folder", "getactiveusersby", "getdeactivatedusersby", "getdistinctusers", "getdocumentinternalidsfromfolder", "getdocumentsfromfolder", "getgroupbyname", "getgroupmembers", "getgroupnames", "getgroupsformemberuser", "getgroupsforuser", "getmembergroups", "getparentsofgroups", "getsubfoldersfromfolder", "getuserbyemail", "getusersby", "getusersingroup", "group", "isuseractive", "isusermemberofgroup", "isusernameavailablefornewaccount", "isusernametaken", "isusersystemadministrator", "readexcelcellbyname", "readexcelsheet", "readexcelsheetpaging", "supervisor", "topeople", "user", "usersearch", "xpathdocument", "xpathsnippet"];
 
 type RenderUsers = std::collections::HashMap<String, Option<Rc<postgres::Row>>>;
 
@@ -149,9 +149,10 @@ impl<'a> PHost<'a> {
             let func = Value::Func(Arc::new(papillon_expr::eval::Closure::Rule(rule.uuid.clone())));
             let result = Ctx::new(self).apply(&func, args, &Env::root())?;
             let data = result.field("data").ok_or_else(|| ExprError::new("Return a data subset with data and totalCount"))?.items();
-            let total = result.field("totalCount").and_then(Value::int).filter(|n| *n >= 0)
+            let skip_count = matches!(arg(q, "fetchTotalCount"), Value::Bool(false));
+            let total = result.field("totalCount").and_then(Value::int).filter(|n| *n >= 0 || (skip_count && *n == -1))
                 .ok_or_else(|| ExprError::new("The source needs a nonnegative totalCount"))?;
-            if data.len() as i64 > limit || (!data.is_empty() && total.saturating_sub(start - 1) < data.len() as i64)
+            if data.len() as i64 > limit || (total >= 0 && !data.is_empty() && total.saturating_sub(start - 1) < data.len() as i64)
                 || result.field("startIndex").and_then(Value::int).is_some_and(|n| n != start) {
                 return err("The source returned the wrong page size, start or count")
             }
@@ -169,7 +170,7 @@ impl<'a> PHost<'a> {
                 ids.push(k.clone());
                 rows.push(Value::Typed(Arc::from(t.id.as_str()), Arc::new(fields)));
             }
-            let total = if matches!(arg(q, "fetchTotalCount"), Value::Bool(false)) { -1 } else { total };
+            let total = if skip_count { -1 } else { total };
             Ok(QueryResult { rows, ids, total, start, batch, sort })
         })();
         self.in_source.set(false);
@@ -214,7 +215,13 @@ impl<'a> PHost<'a> {
         let own = ev(&d["shared"]["url"])?.to_text();
         let inherited = own.is_empty() || d["shared"]["isInheritedUrlOptionSelected"] == true;
         let url = if inherited { if rel.is_empty() { base.clone() } else { format!("{}/{}", base.trim_end_matches('/'), rel.trim_start_matches('/')) } } else { own };
-        crate::net::check(&url, self.app.cfg.on("integrations.allow-local")).map_err(x)?;
+        let map = |v: Vec<(&str, Value)>| Value::map(v.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+        let fail = |title: &str, e: anyhow::Error| Ok(map(vec![
+            ("success", Value::Bool(false)), ("result", Value::Null),
+            ("connectedSystem", Value::obj("connectedSystem", if inherited { cs } else { "" })),
+            ("error", map(vec![("title", Value::text(title)), ("message", Value::text(e.to_string())), ("detail", Value::Null)]))
+        ]));
+        if let Err(e) = crate::net::check(&url, self.app.cfg.on("integrations.allow-local")) { return fail("Invalid integration address", e) }
         let method = d["config"]["method"].as_str().unwrap_or("GET").to_string();
         let oauth = inherited && matches!(shared["authType"].as_str(), Some("OAuthClientCredentials" | "OAuthAuthorizationCode"));
         let allow = self.app.cfg.on("integrations.allow-local");
@@ -228,7 +235,9 @@ impl<'a> PHost<'a> {
         if oauth {
             if method == "TRACE" { return err("TRACE cannot carry OAuth credentials") }
             let system = cs_obj.as_ref().ok_or_else(|| ExprError::new("Missing connected system"))?;
-            let token = crate::oauth::bearer(self, system, &base, &url).map_err(x)?;
+            let token = match crate::oauth::bearer(self, system, &base, &url) {
+                Ok(token) => token, Err(e) => return fail("Couldn't get an OAuth token", e),
+            };
             r = r.set("Authorization", &format!("Bearer {token}"));
         } else if let (Some(u), Some(p)) = (self.secret(cs, "username").or_else(|| shared["authDetails"]["username"].as_str().map(Into::into)), self.secret(cs, "password")) { use base64::Engine; r = r.set("Authorization", &format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}")))) }
         if let Some(k) = self.secret(cs, "apiKeyValue").filter(|_| !oauth) { r = r.set(self.secret(cs, "apiKeyName").as_deref().unwrap_or("Authorization"), &k) }
@@ -237,10 +246,13 @@ impl<'a> PHost<'a> {
         if let Some(t) = d["config"]["contentType"].as_str().filter(|t| !t.is_empty()) { if r.header("Content-Type").is_none() && method != "GET" { r = r.set("Content-Type", t) } }
         let res = if matches!(method.as_str(), "GET" | "HEAD") { r.call() }
         else if multipart {
-            let (content_type, data) = crate::multipart::encode(self, &pairs("parts"), &d["config"]["body"], ev).map_err(x)?;
+            let (content_type, data) = match crate::multipart::encode(self, &pairs("parts"), &d["config"]["body"], ev) {
+                Ok(data) => data,
+                Err(e) if e.is::<ExprError>() => return Err(x(e)),
+                Err(e) => return fail("Couldn't build the multipart request", e),
+            };
             r.set("Content-Type", &content_type).send_bytes(&data)
         } else if body.is_empty() { r.call() } else { r.send_string(&if let Value::Text(t) = &body { t.to_string() } else { body.to_plain_json().to_string() }) };
-        let map = |v: Vec<(&str, Value)>| Value::map(v.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
         let (ok, result, error) = match res {
             Ok(r) | Err(ureq::Error::Status(_, r)) => {
                 let code = r.status();
@@ -255,7 +267,7 @@ impl<'a> PHost<'a> {
                 let ok = code < 400 && (!oauth || code < 300);
                 (ok, map(vec![("statusCode", Value::Int(code as i64)), ("headers", Value::map(headers)), ("body", parsed.unwrap_or(Value::text(t)))]), if ok { Value::Null } else { map(vec![("title", Value::text("The other system returned an error")), ("message", Value::text(format!("HTTP {code}"))), ("detail", Value::Null)]) })
             }
-            Err(e) => (false, Value::Null, map(vec![("title", Value::text("Couldn't reach the other system")), ("message", Value::text(e.to_string())), ("detail", Value::Null)])),
+            Err(e) => (false, Value::Null, map(vec![("title", Value::text("Couldn't reach the other system")), ("message", Value::text(without_urls(&e.to_string()))), ("detail", Value::Null)])),
         };
         Ok(map(vec![("success", Value::Bool(ok)), ("result", result), ("error", error), ("connectedSystem", Value::obj("connectedSystem", cs))]))
     }
@@ -878,6 +890,15 @@ impl Host for PHost<'_> {
             }
             "sendemail" => { self.email(arg(a, "to"), arg(a, "subject"), arg(a, "body"), true)?; Value::Null }
             "addmemberstogroup" => { self.admin_only("add people to groups")?; self.group_edit(arg(a, "group"), arg(a, "newMembers"), false)?; Value::Null }
+            "createfolder" => {
+                let parent = arg(a, "parentFolder");
+                if parent.is_empty() { return err("Choose a parent folder") }
+                one("folder", self.create_folder(&arg(a, "name").to_text(), Some(parent))?)
+            }
+            "movedocument" => {
+                self.move_document(arg(a, "document"), arg(a, "destination"))?;
+                one("document", arg(a, "document").clone())
+            }
             "submituploadedfiles" => Value::Null,
             _ => return err(format!("a!{name}() isn't supported yet")),
         }))
@@ -1015,6 +1036,15 @@ impl Host for PHost<'_> {
             }
             "a!groupsbyname" => Ok(Value::list(self.reg.of("group").iter().filter(|o| o.name.eq_ignore_ascii_case(&g(0).to_text())).map(|o| Value::obj("group", &o.uuid)).collect())),
             "topeople" => Ok(g(0)),
+            "a!doesdocumentexist" => (|| {
+                let key = id(&g(0));
+                let exists = if let Some(o) = self.reg.get(&key) { o.kind == "document" } else {
+                    self.c.borrow_mut().query_opt("select 1 from pp_document where id=$1", &[&key]).map_err(records::db)?.is_some()
+                };
+                Ok(Value::Bool(exists && crate::http::can_download(self, &key).map_err(x)?))
+            })(),
+            "a!doesuserexist" => self.system("isusernametaken", &[Value::text(id(&g(0)))])?,
+            "a!isuseractive" => self.system("isuseractive", a)?,
             "isusernametaken" => self.c.borrow_mut().query_opt("select 1 from pp_user where lower(username)=lower($1)", &[&g(0).to_text()]).map(|r| Value::Bool(r.is_some())).map_err(records::db),
             "supervisor" => self.c.borrow_mut().query_opt("select supervisor from pp_user where lower(username)=lower($1)", &[&id(&g(0))])
                 .map_err(records::db).map(|r| r.and_then(|row| row.get::<_,Option<String>>(0)).filter(|s| !s.is_empty())
@@ -1583,4 +1613,19 @@ mod system_names {
             }
         }
     }
+}
+
+/// Network errors name the address they failed on, and an address can carry a key in its query: keep only the
+/// scheme, host and path, so the message shown to designers and users doesn't
+pub(crate) fn without_urls(m: &str) -> String {
+    m.split(' ').map(|w| if w.contains("://") { w.split(['?', '#']).next().unwrap_or("").split_once("://").map(|(s, rest)| {
+        // Drop user:password@ as well
+        let rest = match rest.split_once('/') { Some((auth, path)) => format!("{}/{path}", auth.rsplit('@').next().unwrap_or(auth)), None => rest.rsplit('@').next().unwrap_or(rest).to_string() };
+        format!("{s}://{rest}")
+    }).unwrap_or_default() } else { w.to_string() }).collect::<Vec<_>>().join(" ")
+}
+#[cfg(test)]
+#[test]
+fn network_errors_lose_keys_in_addresses() {
+    assert_eq!(without_urls("https://user:pw@api.example.com/v1/x?key=SECRET: Connection refused"), "https://api.example.com/v1/x Connection refused");
 }

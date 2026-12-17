@@ -134,8 +134,22 @@ pub fn with_types<'a>(h: &PHost<'a>, versions: &J) -> Result<PHost<'a>> {
     Ok(h.scoped(reg, h.user.clone()))
 }
 
+// Take process locks before any task lock. A child can finish its parent,
+// and cancellation walks the same tree in the opposite direction.
+fn lock_tree(h: &PHost, id: i64) -> Result<()> {
+    h.c.borrow_mut().query("with recursive ancestors as (
+        select id,parent from pp_process where id=$1
+        union all select p.id,p.parent from pp_process p join ancestors a on p.id=a.parent
+    ), tree(id) as (
+        select id from ancestors where parent is null
+        union all select p.id from pp_process p join tree t on p.parent=t.id where p.status in ('active','paused')
+    ) select p.id from pp_process p join tree t on t.id=p.id order by p.id for update of p", &[&id])?;
+    Ok(())
+}
+
 /// Locks a process, lets `act` move it, runs it on, and passes results to a waiting parent.
 fn resume(h: &PHost, id: i64, act: &dyn Fn(&Engine, &mut State, &mut Fields) -> Result<bool>) -> Result<bool> {
+    lock_tree(h, id)?;
     let r = h.c.borrow_mut().query_opt("select model,model_version,state,pvs,initiator,parent,parent_token,status,started_at,type_versions from pp_process where id=$1 for update", &[&id])?;
     let Some(r) = r else { return Ok(false) };
     if matches!(r.get::<_, String>(7).as_str(), "completed" | "cancelled") { return Ok(false) }
@@ -166,6 +180,7 @@ fn model(h: &PHost, uuid: &str, v: i32) -> Result<std::sync::Arc<papillon_proces
 /// Move a waiting instance without replaying steps, replacing tasks, or rescheduling jobs.
 pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
     if !h.user.admin() { return crate::http::deny(403, "Only administrators can upgrade processes") }
+    lock_tree(h, id)?;
     let mut c = h.c.borrow_mut();
     let row = c.query_opt("select model,model_version,status,state,pvs,type_versions from pp_process where id=$1 for update", &[&id])?.context("No such process")?;
     let uuid: String = row.get(0);
@@ -219,9 +234,17 @@ impl Task {
     }
 }
 /// Opens a task if it is this person's to do.
-pub fn task(h: &PHost, id: i64) -> Result<Task> {
-    // Read assignees only after taking the same lock used by handoffs and completion.
-    h.c.borrow_mut().query_opt("select id from pp_task where id=$1 for update", &[&id])?;
+pub fn task(h: &PHost, id: i64) -> Result<Task> { task_with(h, id, true) }
+/// Opens a task to show it, without locks: showing a form and its events mustn't wait on, or hold up, the rest of
+/// the process tree. Completing it takes the locks and checks the task again
+pub fn view_task(h: &PHost, id: i64) -> Result<Task> { task_with(h, id, false) }
+fn task_with(h: &PHost, id: i64, lock: bool) -> Result<Task> {
+    if lock {
+        let process = h.c.borrow_mut().query_opt("select process from pp_task where id=$1", &[&id])?;
+        if let Some(row) = process { lock_tree(h, row.get(0))? }
+        // Read assignees only after taking the same lock used by handoffs and completion.
+        h.c.borrow_mut().query_opt("select id from pp_task where id=$1 for update", &[&id])?;
+    }
     let groups: Vec<String> = h.user.groups.iter().cloned().collect();
     let r = h.c.borrow_mut().query_opt("select t.process,t.token,t.node,t.name,t.inputs,t.status,p.model,p.model_version,p.pvs,p.initiator,
         (select count(*)>1 or coalesce(bool_or(kind='group'),false) from pp_task_assignee where task=t.id),
@@ -270,6 +293,8 @@ pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
     Ok(())
 }
 pub fn complete(h: &PHost, t: &Task, ac: Fields) -> Result<()> {
+    // The tree first, then the task, in the order every other change takes them; then check it's still this person's
+    task(h, t.id)?;
     let version: i32 = h.c.borrow_mut().query_one("select model_version from pp_process where id=$1 for update", &[&t.process])?.get(0);
     if version != t.version { return crate::http::deny(409, "The process was upgraded. Reopen the task") }
     let n = h.c.borrow_mut().execute("update pp_task set status='completed', completed_at=now(), owner=$2 where id=$1 and status in ('assigned','accepted')", &[&t.id, &h.user.username])?;
@@ -278,8 +303,23 @@ pub fn complete(h: &PHost, t: &Task, ac: Fields) -> Result<()> {
     resume(h, t.process, &|e, s, v| { let Some(x) = s.tokens.iter().find(|x| x.id == k && x.state == "task").cloned() else { bail!("This task is no longer open") }; e.finish(s, v, &x, ac.clone())?; Ok(true) })?;
     Ok(())
 }
+/// Navigate only to a newly created, private task for the submitter.
+/// Shared work stays in the task list, including for administrators.
+pub fn next_task(h: &PHost, model: &papillon_process::Model, from: i64, process: i64, previous: i64) -> Result<Option<i64>> {
+    let Some(node) = model.chained_task(from) else { return Ok(None) };
+    let row = h.c.borrow_mut().query_opt("select t.id from pp_task t join pp_process p on p.id=t.process
+        join pp_task_assignee a on a.task=t.id
+        where t.process=$1 and t.node=$2 and t.id>$3 and t.status='assigned' and p.status='active'
+        and jsonb_array_length(p.state->'tokens')=1
+        and a.kind='user' and lower(a.id)=lower($4)
+        and (select count(*) from pp_task_assignee where task=t.id)=1",
+        &[&process, &node, &previous, &h.user.username])?;
+    Ok(row.map(|r| r.get(0)))
+}
+
 pub fn retry(h: &PHost, id: i64) -> Result<()> { if !resume(h, id, &|e, s, _| { e.retry(s); Ok(true) })? { bail!("This process has already ended") } Ok(()) }
 pub fn cancel(h: &PHost, id: i64) -> Result<()> {
+    lock_tree(h, id)?;
     let mut c = h.c.borrow_mut();
     if c.execute("update pp_process set status='cancelled', ended_at=now(), type_versions=null where id=$1 and status in ('active','paused')", &[&id])? == 0 { bail!("This process has already ended") }
     // Only synchronous children have a parent. Lock one generation at
@@ -329,6 +369,7 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
             let user = crate::auth::load(c, row.get(0))?.context("The process initiator is inactive")?;
             let h = PHost::new(app, app.pool.get()?, user)?;
             h.begin()?;
+            lock_tree(&h, id)?;
             if h.c.borrow_mut().query_opt("select 1 from pp_process where id=$1 and status='active' for update", &[&id])?.is_some() {
                 resume(&h, id, &|e, s, v| {
                     let Some(t) = s.tokens.iter().find(|x| x.id == token && x.state == "message").cloned() else { return Ok(false) };

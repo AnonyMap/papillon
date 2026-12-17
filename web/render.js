@@ -729,7 +729,7 @@ export function runScreen(el, opened, o) {
           d.el.addEventListener('close', () => child.stop());
           return;
         }
-        if (r.done) { finished = true; o.done?.(); return; }
+        if (r.done) { finished = true; o.done?.(r.nextTask); return; }
         cx.errors = {};
         if (r.problems) { for (const p of r.problems) cx.errors[p.id] ??= p.message; }
         if (r.record) o.record?.(r.record);

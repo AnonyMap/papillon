@@ -8,7 +8,7 @@ from email.policy import default
 from base64 import urlsafe_b64encode
 import hashlib, json
 
-def exercise(client, other, eq, check, sql):
+def exercise(client, other, eq, check, sql, Screen):
     grants, uploads = [], []
     pending, resume = Event(), Event()
     exporting, released = Event(), Event()
@@ -72,6 +72,17 @@ def exercise(client, other, eq, check, sql):
         def run(who=client):
             c,r = who("POST",integration+"/run",{"inputs":{}})
             return c==200 and r["value"]["success"],r
+        def hook(name, title):
+            src = f'''a!localVariables(local!msg:"pending", {{
+                a!buttonWidget(label:"Try",saveInto:rule!{name}(onError:a!save(local!msg,fv!error.title))),
+                a!textField(label:"Result",value:local!msg)}})'''
+            form = Screen(client,kind="preview",expression=src)
+            code,result = form.send("Try")
+            check(title+" runs onError",code == 200 and title in form.text(),result)
+        bad = make(kind="integration",name="OA_BadAddress")
+        c,r = client("PUT",studio+"/"+bad,{"version":1,"config":{"method":"GET","url":"file:///invalid"}})
+        assert c==200,r
+        hook("OA_BadAddress","Invalid integration address")
         ok,r = run()
         check("OAuth client credentials",ok,r)
         eq("multipart binary and UTF-8 round trip",uploads,[[("note",None,"café".encode()),("file","note.bin",data)]])
@@ -85,10 +96,14 @@ def exercise(client, other, eq, check, sql):
         eq("computed part types",server.types,["text/csv","image/png"])
         count = len(uploads)
         body(3,'a!httpFormPart("x","text/plain" & char(10) & "X: bad","x")')
-        check("invalid part header never sent",not run()[0] and len(uploads)==count)
+        ok,r = run()
+        check("invalid part header returns a failure without sending",not ok and r.get("value",{}).get("success") is False and len(uploads)==count,r)
+        hook("OA_Submit","multipart request")
         body(4,'a!httpFormPart("note","text/plain","ok")')
         configure(2,"OAuthAuthorizationCode")
-        check("code grant requires consent",not run()[0])
+        ok,r = run()
+        check("missing consent returns a failure",not ok and r.get("value",{}).get("success") is False,r)
+        hook("OA_Submit","OAuth token")
         c,r = client("POST",oauth+"/"+cs,{})
         assert c==200,r
         query = parse_qs(urlsplit(r["url"]).query)
@@ -142,7 +157,7 @@ def exercise(client, other, eq, check, sql):
             finally:
                 released.set()
             code, body, _ = export.result()
-            check("export observes disconnect before next call",code >= 400 and b"Connect this system" in body, (code,body[:200]))
+            check("export observes disconnect before next call",code == 200 and body.decode("utf-8-sig").splitlines() == ['"ID","Title"', '"1","No"'], (code,body[:200]))
             eq("no second upload from an old snapshot",len(uploads)-count,1)
         eq("edit token endpoint",client("PUT",system,{"version":3,"secrets":{"tokenUrl":url+"/new"}})[0],200)
         check("endpoint change clears old client secret","clientSecret" not in client("GET",system)[1]["environment"])

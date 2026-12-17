@@ -345,3 +345,40 @@ fn integration_callbacks_answer_a_web_api() {
     assert_eq!(r.field("statusCode").unwrap().to_text(), "201");
     assert_eq!(r.field("body").unwrap().to_text(), "answer");
 }
+
+#[test]
+fn explicit_refresh_only_when_selected_value_changes() {
+    let src = r#"a!localVariables(local!n:1, local!trigger:0,
+        local!copy:a!refreshVariable(value:local!n,refreshOnReferencedVarChange:false,refreshOnVarChange:mod(local!trigger,2)),
+        {a!integerField(label:"N",saveInto:local!n),a!integerField(label:"Trigger",saveInto:local!trigger),
+         a!integerField(label:"Copy",value:local!copy)})"#;
+    let c = Ctx::new(&NullHost);
+    let change = |label, v| find(&act(&c, src, &Env::root(), label, Value::Int(v)), "Copy").unwrap().field("value").unwrap().int();
+    assert_eq!(change("N", 7), Some(1));
+    assert_eq!(change("Trigger", 2), Some(1));
+    assert_eq!(change("Trigger", 3), Some(7));
+    fails("a!localVariables(local!x:a!refreshVariable(value:1,refreshAlways:1/0),local!x)", "zero");
+}
+
+#[test]
+fn subset_identifiers_and_row_saves() {
+    let src = r#"a!localVariables(local!page:a!dataSubset(data:{10,20},identifiers:{42,91},totalCount:-1,startIndex:6),
+        {a!buttonWidget(label:"Add",saveInto:a!forEach(local!page,a!save(fv!item,fv!item+fv!identifier))),
+         a!forEach(local!page,a!integerField(label:"Row"&fv!identifier,value:fv!item,saveInto:fv!item))})"#;
+    let c = Ctx::new(&NullHost);
+    let v = act(&c, src, &Env::root(), "Row91", Value::Int(4));
+    assert_eq!(find(&v,"Row91").unwrap().field("value"),Some(&Value::Int(4)));
+    let v = act(&c, src, &Env::root(), "Add", Value::Null);
+    assert_eq!(find(&v,"Row42").unwrap().field("value"),Some(&Value::Int(52)));
+    assert_eq!(find(&v,"Row91").unwrap().field("value"),Some(&Value::Int(95)));
+}
+
+#[test]
+fn text_occurrences_and_week_boundaries() {
+    is(r#"substitute({"ééé","é"},"é","!",2)"#, "é!é; é");
+    is(r#"substitute(newText:"X",oldText:"ab",text:"abab")"#,"XX");
+    is("weeknum(date(2023,1,2),2)", "2");
+    is("weeknum(date(2023,1,2))", "1");
+    is("isoweeknum({date(2021,1,1),date(2021,1,4)})", "53; 1");
+    is("networkdays(endDate:date(2024,1,8),startDate:date(2024,1,5),holidays:date(2024,1,8))", "1");
+}
