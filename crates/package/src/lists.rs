@@ -111,6 +111,7 @@ fn view(v: &J) -> String {
     </a:detailViewCfg>", esc(s(v, "name")), esc(s(v, "ui")), esc(or(s(v, "visible"), "=true()")), esc(s(v, "url")))
 }
 fn action(a: &J) -> String {
+    let title = if a["titleIsExpr"] == true { "titleExpr" } else { "staticTitleString" };
     let (u, tag) = (s(a, "uuid"), if a["list"] == true { "recordListActionCfg" } else { "relatedActionCfg" });
     format!("<a:{tag} a:uuid=\"{u}\">
       <a:target a:uuid=\"{}\" xsi:type=\"a:ProcessModel\"/>
@@ -118,7 +119,7 @@ fn action(a: &J) -> String {
       <a:visibilityExpr>{}</a:visibilityExpr>
       <a:iconId>{}</a:iconId>
       <a:refId>refId-{u}</a:refId>
-      <a:staticTitleString>{}</a:staticTitleString>
+      <a:{title}>{}</a:{title}>
       <a:staticDescriptionString>{}</a:staticDescriptionString>
       <a:referenceKey>{}</a:referenceKey>
       <a:dialogSize>{}</a:dialogSize>
@@ -202,6 +203,19 @@ fn sync(xml: &str, at: &[&str], tag: &'static str, key: &str, items: &[&J], text
         let Some(n) = found else { out.push(new(it)); continue };
         let mut e = Edits::new(xml);
         for (j, x) in texts { if let (Some(v), Some(c)) = (it[*j].as_str(), n.child(x)) { e.text(c, v) } }
+        if matches!(tag, "relatedActionCfg" | "recordListActionCfg") {
+            if let Some(title) = it["title"].as_str() {
+                let dynamic = it["titleIsExpr"].as_bool().unwrap_or_else(|| n.txt("staticTitleString").is_empty());
+                let (wanted, other) = if dynamic { ("titleExpr","staticTitleString") } else { ("staticTitleString","titleExpr") };
+                if let Some(child) = n.child(wanted) {
+                    e.text(child, title);
+                    if dynamic { if let Some(old) = n.child(other) { e.text(old, "") } }
+                } else if let Some(old) = n.child(other) {
+                    let prefix = old.tag_name().namespace().and_then(|uri| old.lookup_prefix(uri)).map(|p| format!("{p}:")).unwrap_or_default();
+                    e.replace(old, format!("<{prefix}{wanted}>{}</{prefix}{wanted}>",esc(title)));
+                }
+            }
+        }
         for c in ["target", "uiObject"] { if let (Some(v), Some(a)) = (it["target"].as_str(), n.child(c).and_then(|c| c.attributes().find(|a| a.name() == "uuid"))) { let r = a.range_value(); e.replace_range(r.start, r.end, esc_attr(v)) } }
         if let (Some(v), Some(a)) = (it["targetType"].as_str(), n.child("uiObject").and_then(|c| c.attributes().find(|a| a.name() == "type"))) { let want = format!("a:{}", ui_type(v)); if a.value() != want { let r = a.range_value(); e.replace_range(r.start, r.end, want) } }
         out.push(e.slice(n.range().start, n.range().end));
@@ -405,7 +419,7 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
     if let Some(v) = get("views") { x = sync(&x, &["recordType"], "detailViewCfg", "url", &v, &[("name", "nameExpr"), ("ui", "uiExpr"), ("visible", "visibilityExpr")], &view, &["isSystem", "titleExpr"])?; }
     if let Some(f) = get("filters") { x = filters(&x, &f)?; }
     if let Some(a) = get("actions") {
-        let t = &[("title", "staticTitleString"), ("context", "contextExpr"), ("visible", "visibilityExpr"), ("icon", "iconId"), ("description", "staticDescriptionString"), ("dialogSize", "dialogSize")];
+        let t = &[("context", "contextExpr"), ("visible", "visibilityExpr"), ("icon", "iconId"), ("description", "staticDescriptionString"), ("dialogSize", "dialogSize")];
         let (l, r): (Vec<&J>, Vec<&J>) = a.into_iter().partition(|a| a["list"] == true);
         x = sync(&x, &["recordType"], "relatedActionCfg", "uuid", &r, t, &action, &["titleExpr"])?;
         x = sync(&x, &["recordType"], "recordListActionCfg", "uuid", &l, t, &action, &["titleExpr"])?;
@@ -476,6 +490,14 @@ mod tests {
         assert_eq!((o.data["relationships"][0]["from"].as_str(), o.data["views"][0]["ui"].as_str(), o.data["actions"].as_array().unwrap().len()), (Some("f2"), Some("1 < 2"), 2));
         // Saving what was read changes nothing
         assert_eq!(update("recordType", &x, &o.data).unwrap(), x);
+        let mut edits = o.data.clone();
+        edits["actions"][0]["titleIsExpr"] = json!(true);
+        edits["actions"][0]["title"] = json!(r#"rv!identifier & "!""#);
+        let dynamic = update("recordType", &x, &edits).unwrap();
+        let actions = crate::parse_object(&p, &dynamic).unwrap().data;
+        assert_eq!(actions["actions"][0]["titleIsExpr"], true);
+        assert_eq!(actions["actions"][0]["title"], edits["actions"][0]["title"]);
+        assert_eq!(update("recordType", &dynamic, &o.data).unwrap(), x);
         // Reorder, rename and remove
         let y = update("recordType", &x, &json!({ "fields": [f("f2", "owner2", false), f("f1", "id", true)], "views": [] })).unwrap();
         let o = crate::parse_object(&p, &y).unwrap();

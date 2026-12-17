@@ -23,7 +23,7 @@ fn cell(v: &J) -> String {
         J::Null => String::new(),
         J::String(s) => s.clone(),
         J::Array(a) => a.iter().map(cell).collect::<Vec<_>>().join(", "),
-        J::Object(_) => ["links", "text", "value", "label", "contents", "items"].iter()
+        J::Object(_) => ["links", "text", "value", "label", "contents", "items", "$dec", "$date", "$dt", "$time"].iter()
             .find_map(|k| v.get(*k).map(cell)).unwrap_or_default(),
         _ => v.to_string(),
     }
@@ -33,18 +33,34 @@ fn csv_row<'a>(out: &mut String, fields: impl Iterator<Item=&'a J>) {
         if i > 0 { out.push(',') }
         let s = cell(v);
         out.push('"');
-        if !v.is_number() && s.trim_start().starts_with(['=', '+', '-', '@']) { out.push('\'') }
+        // Neutralise what a spreadsheet would run as a formula; a plain number, such as -5, stays a number
+        if s.trim().parse::<f64>().is_err() && s.trim_start().starts_with(['=', '+', '-', '@']) { out.push('\'') }
         out.push_str(&s.replace('"', "\"\""));
         out.push('"');
     }
     out.push_str("\r\n");
 }
-pub fn csv_page(out: &mut String, page: &J, first: bool) -> anyhow::Result<i64> {
+fn export_row<'a>(out: &mut String, fields: impl Iterator<Item=&'a J>, xlsx: bool) -> anyhow::Result<()> {
+    if !xlsx { csv_row(out, fields); return Ok(()) }
+    out.push_str("<row>");
+    for v in fields {
+        let text = cell(v);
+        anyhow::ensure!(text.encode_utf16().count() <= 32767, "Cell too long for Excel");
+        anyhow::ensure!(text.chars().all(|c| matches!(c, '\t'|'\n'|'\r'|' '..='\u{d7ff}'|'\u{e000}'..='\u{fffd}'|'\u{10000}'..)), "Invalid worksheet character");
+        out.push_str(r#"<c t="inlineStr"><is><t xml:space="preserve">"#);
+        out.push_str(&quick_xml::escape::escape(text));
+        out.push_str("</t></is></c>");
+        anyhow::ensure!(out.len() <= 30 << 20, "Workbook too large");
+    }
+    out.push_str("</row>");
+    Ok(())
+}
+pub fn export_page(out: &mut String, page: &J, first: bool, xlsx: bool) -> anyhow::Result<i64> {
     use anyhow::Context;
     let cols = page["columns"].as_array().context("Missing grid columns")?;
-    if first { csv_row(out, cols.iter().map(|c| &c["label"])); }
+    if first { export_row(out, cols.iter().map(|c| &c["label"]), xlsx)?; }
     let rows = page["rows"]["cells"].as_array().context("Missing grid rows")?;
-    for row in rows { csv_row(out, (0..cols.len()).map(|i| &row["v"][i.to_string()])); }
+    for row in rows { export_row(out, (0..cols.len()).map(|i| &row["v"][i.to_string()]), xlsx)?; }
     Ok(rows.len() as i64)
 }
 #[test]
@@ -56,6 +72,7 @@ fn spreadsheet_cells() {
 
 pub fn short(t: &str) -> &str { t.rsplit('}').next().unwrap_or(t).trim_end_matches("?list") }
 fn pg(t: &str) -> &'static str {
+    if t.ends_with("?list") { return "text" }
     match short(t).to_lowercase().as_str() { "integer" | "int" | "long" => "bigint", "decimal" | "double" | "float" => "double precision", "boolean" => "boolean", "date" => "date", "datetime" | "timestamp" => "timestamp", "time" => "time", _ => "text" }
 }
 impl Col {
@@ -119,7 +136,17 @@ impl Table {
         Table::datatype(&t)
     }
     pub fn datatype(t: &Obj) -> R<Table> {
-        let cols = t.data["fields"].as_array().into_iter().flatten().filter(|f| f["list"] != true).map(|f| { let n = f["name"].as_str().unwrap_or("").to_string(); Col { column: f["column"].as_str().unwrap_or(&n).to_lowercase(), ty: f["type"].as_str().unwrap_or("").into(), key: f["key"] == true, uuid: String::new(), name: n, calc: None, live: None } }).collect();
+        let mut cols = vec![];
+        for f in t.data["fields"].as_array().into_iter().flatten() {
+            let name = f["name"].as_str().unwrap_or("").to_owned();
+            let mut ty = f["type"].as_str().unwrap_or("").to_owned();
+            let key = f["key"] == true;
+            if f["list"] == true {
+                if key { return err("A list cannot be the primary key") }
+                ty.push_str("?list");
+            }
+            cols.push(Col { column: f["column"].as_str().unwrap_or(&name).to_lowercase(), ty, key, uuid: String::new(), name, calc: None, live: None });
+        }
         Ok(Table { id: t.uuid.clone(), name: t.data["table"].as_str().unwrap_or(&t.name).to_lowercase(), cols, rt: None })
     }
     fn events(&self) -> Option<String> {
@@ -193,6 +220,9 @@ impl Table {
         let g = q.guard_on(self, 0).map_err(|e| anyhow::anyhow!("{e}"))?;
         let sql = format!("select 1 from {} t0 where $1::text in ({}){g} limit 1", self.sql(), cols.join(","));
         Ok(!run(c, &sql, &q.args).map_err(|e| anyhow::anyhow!("{e}"))?.is_empty())
+    }
+    fn entity_path(&self, name: &str) -> bool {
+        self.rt.is_none() && (name.contains('.') || self.col(name).is_ok_and(|c| c.ty.ends_with("?list")))
     }
     fn key(&self) -> R<&Col> { self.cols.iter().find(|c| c.key).ok_or_else(|| ExprError::new(format!("{} has no primary key", self.name))) }
     pub fn col(&self, name: &str) -> R<&Col> { self.cols.iter().find(|c| c.name.eq_ignore_ascii_case(name) || (!c.uuid.is_empty() && c.uuid == name)).ok_or_else(|| ExprError::new(format!("{} has no field named {name}", self.name))) }
@@ -334,6 +364,24 @@ fn legacy_value(reg: &Registry, ty: &Obj, s: &str, depth: usize) -> Option<Value
     Some(Value::map(out))
 }
 
+pub fn migrate_lists(c: &mut impl GenericClient) -> anyhow::Result<()> {
+    let mut reg = Registry::default();
+    for row in c.query("select * from pp_object where not deleted and kind in ('datatype','dataStore')", &[])? {
+        reg.put(crate::store::ObjInner::from_row(&row))
+    }
+    for ds in reg.of("dataStore") {
+        for e in ds.data["entities"].as_array().into_iter().flatten() {
+            let Some(root) = e["type"].as_str().and_then(|id| reg.get(id)) else { continue };
+            // One data type that can't be read mustn't stop the server starting
+            let table = match Table::datatype(&root) { Ok(t) => t, Err(e) => { eprintln!("Skipping list columns for {}: {e}", root.name); continue } };
+            for col in table.cols.iter().filter(|c| c.ty.ends_with("?list")) {
+                c.batch_execute(&format!("alter table if exists {} add column if not exists {} text", table.sql(), ident(&col.column)))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 // Run once under the schema migration lock. A cursor bounds the batch and
 // identifies the exact row even for tables without a usable entity key.
 pub fn migrate_embedded(c: &mut impl GenericClient) -> anyhow::Result<Vec<(String, u64, u64)>> {
@@ -416,8 +464,25 @@ fn embedded(reg: &Registry, ty: &Obj, v: &Value, depth: usize, reading: bool) ->
     Ok(Value::Typed(Arc::from(ty.uuid.as_str()), Arc::new(result)))
 }
 
+fn entity_list(reg: &Registry, item: &str, value: &Value, reading: bool) -> R<Value> {
+    let ty = reg.get(item).filter(|o| o.kind == "datatype");
+    Ok(Value::list(value.items().iter().map(|v| match &ty {
+        Some(t) => embedded(reg, t, v, 0, reading),
+        None => v.cast(item),
+    }).collect::<R<_>>()?))
+}
+
 fn decode_embedded(reg: &Registry, t: &Table, rows: &mut [Fields]) -> R<()> {
     for col in &t.cols {
+        if let Some(item) = col.ty.strip_suffix("?list") {
+            for row in rows.iter_mut() {
+                let Some(Value::Text(s)) = row.get(&col.name) else { continue };
+                let array: J = serde_json::from_str(s).map_err(|_| ExprError::new("Invalid stored list"))?;
+                if !array.is_array() { return err("Expected a stored list") }
+                row.insert(col.name.clone(), entity_list(reg, item, &Value::from_json(&array), true)?);
+            }
+            continue
+        }
         let Some(ty) = reg.get(&col.ty).filter(|o| o.kind == "datatype") else { continue };
         for row in rows.iter_mut() {
             let Some(Value::Text(s)) = row.get(&col.name) else { continue };
@@ -465,7 +530,7 @@ impl EntityPath {
     fn resolve(reg: &Registry, t: &Table, path: &str) -> R<Self> {
         let mut parts = path.split('.');
         let root = t.col(parts.next().unwrap())?.clone();
-        let mut ty = root.ty.clone();
+        let mut ty = root.ty.trim_end_matches("?list").to_owned();
         let mut steps = vec![];
         for name in parts {
             if steps.len() >= 16 { return err("Data type path is too deep") }
@@ -484,7 +549,8 @@ impl EntityPath {
     }
     fn project(&self, row: &Fields) -> Value {
         let mut values = vec![row.get(&self.root.name).cloned().unwrap_or(Value::Null)];
-        let mut many = false;
+        let mut many = self.root.ty.ends_with("?list");
+        if many { values = values[0].items(); }
         for (key, list) in &self.steps {
             many |= list;
             values = values.into_iter().flat_map(|v| {
@@ -494,16 +560,23 @@ impl EntityPath {
         }
         if many { Value::list(values) } else { values.pop().unwrap_or(Value::Null) }
     }
-    // Expand arrays only inside a correlated subquery. The outer query always
-    // counts and pages parents, even if several items match the same predicate.
+    // Filtering and ordering keep expansion inside a correlated subquery.
+    // Grouping on an item uses the same expansion for every sibling field.
     fn sql(&self, q: &mut Q) -> R<(String, String)> {
         if q.reg.get(&self.ty).is_some_and(|o| o.kind == "datatype") { return err("Choose a leaf of the nested data type") }
         let col = format!("t0.{}", ident(&self.root.column));
         let mut x = format!("(case when {col} is json object then {col}::json end)");
         let mut tables = vec![];
+        if self.root.ty.ends_with("?list") {
+            tables.push(format!("json_array_elements(case when {col} is json array then {col}::json end) j0(v)"));
+            x = "j0.v".into();
+        }
         for (key, list) in &self.steps {
-            q.args.push(Some(key.clone()));
-            x = format!("({x} -> ${}::text)", q.args.len());
+            let index = match q.args.iter().position(|v| v.as_ref() == Some(key)) {
+                Some(i) => i + 1,
+                None => { q.args.push(Some(key.clone())); q.args.len() }
+            };
+            x = format!("({x} -> ${index}::text)");
             if *list {
                 let n = tables.len();
                 tables.push(format!("json_array_elements(case when json_typeof({x})='array' then {x} end) j{n}(v)"));
@@ -562,6 +635,22 @@ impl Q<'_> {
     }
     /// `" and <guard>"`, or nothing
     fn guard_on(&mut self, t: &Table, n: usize) -> R<String> { Ok(self.guard(t, n)?.map(|g| format!(" and {g}")).unwrap_or_default()) }
+    // Keep each measure correlated to its parent. Joining two independent
+    // collections in the outer query would multiply both measures.
+    fn children(&mut self, t: &Table, rels: &[J], col: &Col) -> R<(String, String)> {
+        let mut parent = t.clone();
+        let mut tables = vec![];
+        let mut conditions = vec![];
+        for (i, rel) in rels.iter().enumerate() {
+            let (to, a, b) = self.hop(&parent, rel)?;
+            let n = i + 1;
+            tables.push(format!("{} t{n}", to.sql()));
+            conditions.push(format!("t{n}.{} = t{i}.{}{}", ident(&b), ident(&a), self.guard_on(&to, n)?));
+            parent = to;
+        }
+        Ok((format!("t{}.{}", rels.len(), ident(&col.column)),
+            format!("{} where {}", tables.join(", "), conditions.join(" and "))))
+    }
     fn cond(&mut self, t: &Table, alias: usize, rels: &[J], f: &mut dyn FnMut(&mut Self, &Table, usize) -> R<String>) -> R<String> {
         let Some((r, rest)) = rels.split_first() else { return f(self, t, alias) };
         let (to, a, b) = self.hop(t, r)?;
@@ -601,7 +690,7 @@ impl Q<'_> {
                 };
                 let test = |q: &mut Self, x, ty: &str| compare(q, x, ty, &op);
                 let field = get("field");
-                let embedded = if t.rt.is_none() && matches!(&field,Value::Text(s) if s.contains('.')) {
+                let embedded = if t.entity_path(&field.to_text()) {
                     let path = EntityPath::resolve(self.reg, t, &field.to_text())?;
                     let (x, from) = path.sql(self)?;
                     if from.is_empty() { return test(self, x, &path.ty).map(Some) }
@@ -673,36 +762,101 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
         let (mut sel, mut groups, mut names) = (vec![], vec![], vec![]);
         let mut aliases = std::collections::HashSet::new();
         let items: Vec<Value> = ["aggregationColumns", "groupings", "measures"].iter().flat_map(|k| g.field(k).map(|v| v.items()).unwrap_or_default()).collect();
+        // A collection grouping changes the unit from parent to item.
+        // Resolve this before measures (entity columns can be in either order).
+        let function = |x: &Value| ["function","aggregationFunction"].iter()
+            .filter_map(|k| x.field(k)).find(|v| !v.is_empty()).map(|v| v.to_text().to_uppercase());
+        let mut expansion = String::new();
+        let mut grouped_rels = vec![];
+        for x in items.iter().filter(|x| function(x).is_none()) {
+            let Some(field) = x.field("field") else { continue };
+            if t.entity_path(&field.to_text()) {
+                let path = EntityPath::resolve(reg, t, &field.to_text())?;
+                let (_, from) = path.sql(&mut q)?;
+                if from.is_empty() { continue }
+                if !expansion.is_empty() && expansion != from { return err("Group by fields from one list at a time") }
+                expansion = from;
+            } else {
+                let (rels, col) = q.field(t, field)?;
+                if !rels.iter().any(|r| r["type"].as_str().is_some_and(|k| k.ends_with("TO_MANY"))) { continue }
+                if rels == grouped_rels { continue }
+                if !expansion.is_empty() { return err("Group by fields from one relationship at a time") }
+                let (_, from) = q.children(t, &rels, &col)?;
+                expansion = format!("(select t{n}.* from {from}) t{n}", n=rels.len());
+                grouped_rels = rels;
+            }
+        }
         for (i, x) in items.iter().enumerate() {
             let f = |k: &str| x.field(k).cloned().unwrap_or(Value::Null);
             let field = f("field");
-            let (e, ty, name) = if t.rt.is_none() && field.to_text().contains('.') {
+            let mut collection = String::new();
+            // Whether the field is one per row after grouping by a list or to-many relationship
+            let mut per_item = expansion.is_empty();
+            let mut count_parents = false;
+            let (e, ty, name) = if t.entity_path(&field.to_text()) {
                 let path = EntityPath::resolve(reg, t, &field.to_text())?;
                 let (e, from) = path.sql(&mut q)?;
-                if !from.is_empty() { return err("Aggregate a scalar field. A list can contribute several values per row") }
+                if !from.is_empty() && from == expansion { per_item = true }
+                if from != expansion { collection = from; }
                 (e, path.ty.clone(), path.leaf().to_owned())
             } else {
                 let (rels, col) = q.field(t, &field)?;
-                (q.scalar(t, 0, &rels, &col, None)?, col.ty, col.name)
+                let e = if !grouped_rels.is_empty() && rels == grouped_rels {
+                    per_item = true;
+                    format!("t{}.{}", rels.len(), ident(&col.column))
+                } else if rels.iter().any(|r| r["type"].as_str().is_some_and(|k| k.ends_with("TO_MANY"))) {
+                    let (e, from) = q.children(t, &rels, &col)?;
+                    collection = from;
+                    e
+                } else { q.scalar(t, 0, &rels, &col, None)? };
+                (e, col.ty, col.name)
             };
             let alias = if f("alias").is_empty() { name } else { f("alias").to_text() };
             if !aliases.insert(alias.to_lowercase()) {
                 return err(format!("Duplicate {} alias {alias}", if t.rt.is_none() { "entity" } else { "record" }))
             }
-            let fun = [f("function"), f("aggregationFunction")].into_iter().find(|v| !v.is_empty()).map(|v| v.to_text().to_uppercase());
+            if !collection.is_empty() && !expansion.is_empty() { return err("Measure the same collection used for grouping") }
+            let fun = function(x);
+            // Grouping by items repeats each parent once per item, so a parent's own field would be counted that many
+            // times: count parents once each, and refuse sums and averages that can't be told apart
+            let parent_level = fun.is_some() && !per_item && collection.is_empty();
+            if parent_level && matches!(fun.as_deref(), Some("SUM" | "AVG")) { return err("When grouping by a list or a one-to-many relationship, sum and average fields of those items") }
+            let e = if parent_level && fun.as_deref() == Some("COUNT") {
+                let k = t.key()?;
+                count_parents = true;
+                format!("case when ({e}) is not null then t0.{} end", ident(&k.column))
+            } else { e };
             let filter = if fun.is_some() { q.filter(t, &f("filters"), false)?
                 .map(|condition| format!(" filter (where {condition})")).unwrap_or_default() } else { String::new() };
-            let (e, ty) = match fun.as_deref() {
+            let (e, ty) = if !collection.is_empty() {
+                let partial = |op: &str| format!("(select {op}({e}) from {collection})");
+                let combine = |op: &str, inner: &str| format!("{op}({}){filter}", partial(inner));
+                match fun.as_deref() {
+                    Some("COUNT") => (format!("coalesce({},0)::bigint", combine("sum","count")), "Integer".into()),
+                    Some("SUM") => (format!("({})::double precision", combine("sum","sum")), "Decimal".into()),
+                    Some("AVG") => (format!("({})::double precision/nullif({},0)", combine("sum","sum"), combine("sum","count")), "Decimal".into()),
+                    Some("MIN") => (combine("min","min"), ty),
+                    Some("MAX") => (combine("max","max"), ty),
+                    // Distinctness spans parents. Flatten the per-parent
+                    // values once per group, without counting JSON nulls.
+                    Some("DISTINCT_COUNT") => {
+                        let arrays = format!("jsonb_agg(coalesce({},'[]'::jsonb)){filter}",partial("jsonb_agg"));
+                        (format!("(select count(distinct item) from jsonb_path_query({arrays}, 'strict $[*][*]'::jsonpath, '{{}}', true) item where item <> 'null'::jsonb)"), "Integer".into())
+                    }
+                    _ => return err("Unknown collection aggregation"),
+                }
+            } else { match fun.as_deref() {
                 None => {
                     let iv = [f("interval"), f("groupingFunction")].into_iter().find(|v| !v.is_empty()).map(|v| v.to_text().to_uppercase()).unwrap_or_default();
                     let (e, ty) = match iv.as_str() { "" | "AUTO" => (e, ty), "YEAR" => (format!("extract(year from {e})::bigint"), "Integer".into()), "MONTH" | "MONTH_DATE" | "MONTH_TEXT" | "MONTH_SHORT_TEXT" => (format!("to_char({e}, 'YYYY-MM')"), "Text".into()), "MONTH_OF_YEAR" => (format!("extract(month from {e})::bigint"), "Integer".into()), "DATE" | "DATE_SHORT_TEXT" => (format!("({e})::date"), "Date".into()), o => return err(format!("Grouping by {o} isn't supported yet")) };
                     groups.push((sel.len() + 1).to_string());
                     (e, ty)
                 }
+                Some("COUNT") if count_parents => (format!("count(distinct {e}){filter}"), "Integer".into()),
                 Some("COUNT") => (format!("count({e}){filter}"), "Integer".into()), Some("DISTINCT_COUNT") => (format!("count(distinct {e}){filter}"), "Integer".into()),
                 Some(x @ ("SUM" | "AVG")) => (format!("({}({e}){filter})::double precision", x.to_lowercase()), "Decimal".into()), Some(x @ ("MIN" | "MAX")) => (format!("{}({e}){filter}", x.to_lowercase()), ty),
                 Some(x) => return err(format!("Unknown aggregation {x}")),
-            };
+            } };
             sel.push(format!("({e})::text as a{i}"));
             names.push((alias, ty));
         }
@@ -722,7 +876,10 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
         for (i, (_, ty)) in names.iter().enumerate() {
             if !ordered.contains(&i) && groups.contains(&(i+1).to_string()) { ob.push(format!("a{i}::{}",pg(ty))); }
         }
-        let inner = format!("select {} from {} t0 {wh} {}", sel.join(", "), t.sql(), if groups.is_empty() { String::new() } else { format!("group by {}", groups.join(", ")) });
+        let join = if expansion.is_empty() { String::new() } else { if expansion.contains(" cross join lateral ") { format!("cross join lateral {expansion}") }
+            // Keep parents with no items, in a group of their own
+            else { format!("left join lateral {expansion} on true") } };
+        let inner = format!("select {} from {} t0 {join} {wh} {}", sel.join(", "), t.sql(), if groups.is_empty() { String::new() } else { format!("group by {}", groups.join(", ")) });
         let ob = if ob.is_empty() { "a0".into() } else { ob.join(", ") };
         // Count groups in the same pass. Only an empty late page needs a second query.
         let extra = if count { ", count(*) over ()" } else { "" };
@@ -742,7 +899,7 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
     for s in &sorts {
         let Some(f) = s.field("field") else { continue };
         let order = dir(s);
-        let expr = if t.rt.is_none() && f.to_text().contains('.') {
+        let expr = if t.entity_path(&f.to_text()) {
             let path = EntityPath::resolve(reg, t, &f.to_text())?;
             let (x, from) = path.sql(&mut q)?;
             if from.is_empty() { x } else { format!("(select {x} from {from} order by 1 {order} limit 1)") }
@@ -850,7 +1007,9 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
         for x in t.cols.iter().filter(|x| x.calc.is_none()) {
             let Some((_, v)) = f.iter().find(|(k, _)| k.eq_ignore_ascii_case(&x.name)) else { continue };
             if x.key && v.is_empty() { continue }
-            if let Some(ty) = reg.get(&x.ty).filter(|o| o.kind == "datatype" && t.rt.is_none() && !v.is_null()) {
+            if let Some(item) = x.ty.strip_suffix("?list").filter(|_| t.rt.is_none() && !v.is_null()) {
+                args.push(Some(entity_list(reg, item, v, false)?.to_plain_json().to_string()));
+            } else if let Some(ty) = reg.get(&x.ty).filter(|o| o.kind == "datatype" && t.rt.is_none() && !v.is_null()) {
                 args.push(Some(embedded(reg, &ty, v, 0, false)?.to_plain_json().to_string()));
             } else { args.push(bind(v, &x.ty)?); }
             cols.push((ident(&x.column), format!("${}::text::{}", args.len(), pg(&x.ty)), x.key));
@@ -975,4 +1134,15 @@ pub fn delete(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
         for row in &rows { rt.log(c, &row.get::<_, String>(0), actor, "Deleted", &J::Null, &J::Null)? }
     }
     Ok(rows.len() as i64)
+}
+
+#[cfg(test)]
+mod csv_tests {
+    #[test]
+    fn csv_cells_neutralise_formulas_but_not_numbers() {
+        let mut out = String::new();
+        let row = [serde_json::json!("=1+2"), serde_json::json!({"$dec": -5}), serde_json::json!(-3), serde_json::json!("-1+cmd"), serde_json::json!("@x")];
+        super::csv_row(&mut out, row.iter());
+        assert_eq!(out, "\"'=1+2\",\"-5\",\"-3\",\"'-1+cmd\",\"'@x\"\r\n");
+    }
 }

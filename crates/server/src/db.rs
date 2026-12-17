@@ -4,7 +4,7 @@ pub use postgres::{Conn, Pool};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::*;
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -53,6 +53,7 @@ pub fn migrate(p: &Pool, log: &crate::log::Log) -> Result<()> {
     let v = t.query_opt("select value from pp_setting where key='schema'", &[])?
         .and_then(|r| r.get::<_, serde_json::Value>(0).as_i64()).unwrap_or(0);
     if v > SCHEMA_VERSION { anyhow::bail!("This database was used by a newer Papillon (schema {v}; this version knows {SCHEMA_VERSION}). Upgrade Papillon instead") }
+    if v < 7 { crate::records::migrate_lists(&mut t)?; }
     let embedded = if v < 6 { crate::records::migrate_embedded(&mut t)? } else { Vec::new() };
     // Shared by every node of this database, independent of bucket credentials.
     #[cfg(not(target_arch = "wasm32"))]

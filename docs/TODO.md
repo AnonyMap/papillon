@@ -28,15 +28,13 @@ Order within a section is roughly by value.
 
 ## Data
 
-- [ ] Aggregates across to-many record relationships. Filters and sorting can traverse these paths. Measures and groupings still require scalar values.
-
+- [ ] Aggregate across separate collections when grouping by items from one of them. Grouping and measuring the same collection works.
 - [ ] Excel imports with custom mappings and formats, plus merges preserving styles and formulas
 - [ ] Offline review of legacy embedded values before upgrading. [Schema 6](ARCHITECTURE.md#records) reports conversion counts, but separators inside old text can look like extra fields or list items.
 - [ ] Custom fields with indirect clock dependencies and SQL filtering, ordering and aggregation on fields calculated at read time
 - [ ] Record sources using a service, batch synchronization or another system. Live expression rules can supply read-only pages
 - [ ] Other databases as data sources (MySQL, Oracle, SQL Server)
-- [ ] Top-level list columns and aggregation through lists in `a!queryEntity`. Dotted scalar fields support grouping and measures.
-- [ ] Overloaded procedures, cursor results and additional parameter types beyond the [PostgreSQL subset](COMPATIBILITY.md#stored-procedures)
+- [ ] Function cursor results, INOUT cursors and parameter types beyond the [PostgreSQL subset](COMPATIBILITY.md#stored-procedures)
 
 ## Expressions
 
@@ -51,6 +49,7 @@ Order within a section is roughly by value.
 
 ## Interfaces
 
+- [ ] Connect the custom grid download API to a browser button and offer XLSX alongside CSV on record lists. Support manually paged data subsets and task grids.
 - [ ] More rich text icons, full Office layout and spreadsheet previews, and video providers beyond direct HTTPS files, YouTube and Vimeo
 
 - [ ] Verify translation set XML and stored references against a populated Appian export

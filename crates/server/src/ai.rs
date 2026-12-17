@@ -175,9 +175,14 @@ pub fn ask(c: &Config, a: &Ask) -> Result<Answer> {
             }
             let mut b = json!({ "model": model, "messages": msgs, "max_tokens": max });
             if !a.fields.is_empty() { b["response_format"] = json!({ "type": "json_object" }) }
-            let mut r = agent.post(&format!("{base}/chat/completions")).set("content-type", "application/json");
-            if !key.is_empty() { r = r.set("authorization", &format!("Bearer {key}")) }
-            send(r, &b)?
+            let request = || { let r = agent.post(&format!("{base}/chat/completions")).set("content-type", "application/json"); if key.is_empty() { r } else { r.set("authorization", &format!("Bearer {key}")) } };
+            let (code, answer) = send(request(), &b)?;
+            // OpenAI's newer models take max_completion_tokens and refuse max_tokens; vLLM, Ollama and most
+            // gateways take max_tokens. Ask the usual way, and once more the other way if told to
+            if code == 400 && answer.contains("max_completion_tokens") {
+                if let Some(m) = b.as_object_mut() { m.remove("max_tokens"); m.insert("max_completion_tokens".into(), json!(max)); }
+                send(request(), &b)?
+            } else { (code, answer) }
         }
     };
     let j: J = serde_json::from_str(&body).ok().unwrap_or(J::Null);
@@ -194,6 +199,8 @@ pub fn ask(c: &Config, a: &Ask) -> Result<Answer> {
     if j.is_null() { bail!("The AI service sent something that isn't JSON") }
     if matches!(stop.as_str(), "max_tokens" | "length") && !a.fields.is_empty() { bail!("The answer was cut off at the token limit before it was complete. Raise the skill's maximum tokens: models that reason before answering count that toward the limit") }
     let data = if a.fields.is_empty() { None } else { Some(fields(&text, &a.fields)?) };
+    // With fields, the text is the declared fields only: anything else the model added stays out of the record
+    let text = match &data { Some(m) => J::Object(m.clone()).to_string(), None => text };
     Ok(Answer { text, data, model: used, input_tokens: inp.unwrap_or(0), output_tokens: out.unwrap_or(0) })
 }
 

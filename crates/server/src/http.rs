@@ -197,7 +197,8 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             crate::proc::handoff(h, id.parse()?, action, data["username"].as_str().unwrap_or(""))?;
             ok()
         }),
-        ("GET", ["records", rt, "export"]) => tx(app, &u, |h| ui::export(h, rt, r.q("screen"))),
+        ("GET", ["grids", "export"]) => tx(app, &u, |h| ui::export_grid(h, &r.q("screen").unwrap_or_default(), &r.q("id").unwrap_or_default(), r.q("format"))),
+        ("GET", ["records", rt, "export"]) => tx(app, &u, |h| ui::export(h, rt, r.q("screen"), r.q("format"))),
         ("GET", ["tasks"]) => tx(app, &u, |h| Ok(Resp::json(json!(tasks(h)?)))),
         ("GET", ["news"]) => tx(app, &u, |h| crate::news::list(h, r)),
         ("POST", ["news"]) => tx(app, &u, |h| crate::news::post(h, &r.json()?)),

@@ -325,30 +325,9 @@ pub fn import(
 
 // Rebuild sheets as inline strings. No external links, formulas or macros travel.
 pub fn merge(h: &PHost, docs: &Value, name: &str, folder: Option<&str>) -> Result<Value> {
-    use std::io::{Cursor, Write};
     let docs = docs.items();
     ensure!((2..=16).contains(&docs.len()), "Choose 2 to 16 workbooks");
-    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let mut write = |path: &str, s: &str| -> Result<()> {
-        zip.start_file(path, zip::write::SimpleFileOptions::default())?;
-        zip.write_all(s.as_bytes())?;
-        Ok(())
-    };
-    let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-    let rels = "http://schemas.openxmlformats.org/package/2006/relationships";
-    let mime = "application/vnd.openxmlformats-officedocument.spreadsheetml";
-    let mut types = format!(
-        r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="{mime}.sheet.main+xml"/>"#
-    );
-    write(
-        "_rels/.rels",
-        &format!(
-            r#"<Relationships xmlns="{rels}"><Relationship Id="rId1" Type="{rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
-        ),
-    )?;
-    let mut links = format!(r#"<Relationships xmlns="{rels}">"#);
-    let mut book = format!(r#"<workbook xmlns="{ns}" xmlns:r="{rel}"><sheets>"#);
+    let mut sheets = vec![];
     let mut count = 0;
     let mut size = 0;
     let mut used = std::collections::HashSet::new();
@@ -371,12 +350,7 @@ pub fn merge(h: &PHost, docs: &Value, name: &str, folder: Option<&str>) -> Resul
                 suffix += 1;
                 title = format!("{} ({suffix})", raw.chars().take(12).collect::<String>());
             }
-            let title = quick_xml::escape::escape(&title);
-            book.push_str(&format!(r#"<sheet name="{title}" sheetId="{count}" r:id="rId{count}"/>"#));
-            let path = format!("worksheets/sheet{count}.xml");
-            links.push_str(&format!(r#"<Relationship Id="rId{count}" Type="{rel}/worksheet" Target="{path}"/>"#));
-            types.push_str(&format!(r#"<Override PartName="/xl/{path}" ContentType="{mime}.worksheet+xml"/>"#));
-            let mut body = format!(r#"<worksheet xmlns="{ns}"><sheetData>"#);
+            let mut body = sheet_start();
             for row in matrix(&files, Value::Int(i as i64), Value::Null)? {
                 body.push_str("<row>");
                 for v in row {
@@ -394,14 +368,56 @@ pub fn merge(h: &PHost, docs: &Value, name: &str, folder: Option<&str>) -> Resul
             }
             body.push_str("</sheetData></worksheet>");
             size += body.len();
-            write(&format!("xl/{path}"), &body)?;
+            sheets.push((title, body));
         }
     }
-    ensure!(count > 0, "Missing worksheets");
+    office::save(h, "xlsx", name, folder, &workbook(sheets)?)
+}
+
+const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+fn sheet_start() -> String { format!(r#"<worksheet xmlns="{NS}"><sheetData>"#) }
+
+pub fn grid(body: String) -> Result<Vec<u8>> {
+    workbook(vec![("Records".into(), sheet_start() + &body + "</sheetData></worksheet>")])
+}
+
+fn workbook(sheets: Vec<(String,String)>) -> Result<Vec<u8>> {
+    use std::io::{Cursor, Write};
+    ensure!(!sheets.is_empty(), "Missing worksheets");
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut write = |path: &str, s: &str| -> Result<()> {
+        zip.start_file(path, zip::write::SimpleFileOptions::default())?;
+        zip.write_all(s.as_bytes())?;
+        Ok(())
+    };
+    let ns = NS;
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let rels = "http://schemas.openxmlformats.org/package/2006/relationships";
+    let mime = "application/vnd.openxmlformats-officedocument.spreadsheetml";
+    let mut types = format!(
+        r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="{mime}.sheet.main+xml"/>"#
+    );
+    write(
+        "_rels/.rels",
+        &format!(
+            r#"<Relationships xmlns="{rels}"><Relationship Id="rId1" Type="{rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+        ),
+    )?;
+    let mut links = format!(r#"<Relationships xmlns="{rels}">"#);
+    let mut book = format!(r#"<workbook xmlns="{ns}" xmlns:r="{rel}"><sheets>"#);
+    for (i, (title, body)) in sheets.into_iter().enumerate() {
+        let count = i + 1;
+        let title = quick_xml::escape::escape(&title);
+        book.push_str(&format!(r#"<sheet name="{title}" sheetId="{count}" r:id="rId{count}"/>"#));
+        let path = format!("worksheets/sheet{count}.xml");
+        links.push_str(&format!(r#"<Relationship Id="rId{count}" Type="{rel}/worksheet" Target="{path}"/>"#));
+        types.push_str(&format!(r#"<Override PartName="/xl/{path}" ContentType="{mime}.worksheet+xml"/>"#));
+        write(&format!("xl/{path}"), &body)?;
+    }
     write("[Content_Types].xml", &(types + "</Types>"))?;
     write("xl/workbook.xml", &(book + "</sheets></workbook>"))?;
     write("xl/_rels/workbook.xml.rels", &(links + "</Relationships>"))?;
     let bytes = zip.finish()?.into_inner();
-    ensure!(bytes.len() <= 16 << 20, "Merged workbook too large");
-    office::save(h, "xlsx", name, folder, &bytes)
+    ensure!(bytes.len() <= 16 << 20, "Workbook too large");
+    Ok(bytes)
 }

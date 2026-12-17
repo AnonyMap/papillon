@@ -205,7 +205,17 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let system = format!("You write expressions for Papillon, which runs Appian SAIL expressions: a! functions and components, rule!, cons!, recordType! references, local!, ri! and fv! variables. Write {kind}. Answer with the expression only: no explanation, no Markdown fences. Use only functions that exist in Appian. Never invent rules, constants or record types: use only these, if any fit:\n{}", names.join("\n"));
             let system = if explain { format!("You explain Papillon expressions, which are Appian SAIL expressions, to the designer who is working on one. In plain words and a few short paragraphs or a list: what it does, what each part is for, and anything that looks wrong or fragile (null handling, paging, performance, a save that can't work). Don't rewrite it. These are the objects the designer can see:\n{}", names.join("\n")) } else { system };
             let prompt = if explain { format!("The expression:\n{current}") } else if current.trim().is_empty() { want.clone() } else { format!("The current expression:\n{current}\n\nChange it: {want}") };
-            let ask = crate::ai::Ask { system, prompt, fields: vec![], max_tokens: 4096, docs: vec![] };
+            // A picture or PDF of a paper form to build from
+            let mut docs = vec![];
+            if let (false, Some(name), Some(data)) = (explain, j["document"]["name"].as_str(), j["document"]["data"].as_str()) {
+                use base64::Engine;
+                let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| anyhow::anyhow!(crate::http::Http(400, "The file didn't arrive whole. Try again".into())))?;
+                if bytes.len() > 8 << 20 { return deny(413, "Choose a file up to 8 MiB") }
+                let ext = name.rsplit_once('.').map(|x| x.1.to_ascii_lowercase()).unwrap_or_default();
+                match crate::ai::Doc::new(name, &ext, bytes) { Ok(d) => docs.push(d), Err(e) => return deny(400, e.to_string()) }
+            }
+            let prompt = if docs.is_empty() { prompt } else { format!("{prompt}\n\nThe attached file shows a form or screen to build from: keep its fields, their order, labels and groupings, and use the right component for each.") };
+            let ask = crate::ai::Ask { system, prompt, fields: vec![], max_tokens: 4096, docs };
             match crate::ai::metered(app, &u.username, if explain { "Designer explanation" } else { "Designer draft" }, &ask) {
                 Err((title, m)) => deny(if title == "Too many AI requests" || title == "The AI service is busy" { 429 } else { 503 }, format!("{title}. {m}")),
                 Ok(Err(e)) => deny(502, format!("The AI service couldn't answer: {e}")),
