@@ -88,6 +88,7 @@ pub fn validate(c: &Config) -> Result<()> {
     if !u.starts_with("https://") && !u.starts_with("http://") { bail!("ai.url must start with https:// or http://") }
     if u.contains('?') || u.contains('#') { bail!("ai.url can't have a query or fragment") }
     if u.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("").contains('@') { bail!("ai.url can't hold a user name or password. Use ai.api-key") }
+    if !matches!(c.get("ai.plan-images"), "true" | "false") { bail!("ai.plan-images must be true or false") }
     if c.int("ai.max-concurrent") == 0 { bail!("ai.max-concurrent must be a whole number above 0") }
     for k in ["ai.max-tokens", "ai.timeout-seconds", "ai.max-prompt-chars", "ai.max-document-mb"] { if c.int(k) == 0 { bail!("{k} must be a whole number above 0") } }
     if c.int("ai.timeout-seconds") > 600 { bail!("ai.timeout-seconds must be at most 600") }
@@ -108,10 +109,20 @@ fn url(c: &Config) -> String {
         "anthropic" => "https://api.anthropic.com".into(), "bedrock" => format!("https://bedrock-runtime.{}.amazonaws.com", c.get("ai.region")), _ => String::new() }
 }
 
+/// All current adapters encode image parts. A compatible endpoint may serve a text-only model.
+pub fn plan_images(c: &Config) -> Result<(), &'static str> {
+    if !PROVIDERS.contains(&c.get("ai.provider")) { return Err("This provider cannot send pictures") }
+    if !c.on("ai.plan-images") { return Err("Pictures are disabled for this model by ai.plan-images") }
+    Ok(())
+}
+
 /// What the admin console shows: never the key.
 pub fn status(c: &Config) -> J {
     if !enabled(c) { return json!({ "enabled": false }) }
-    json!({ "enabled": true, "provider": c.get("ai.provider"), "model": model(c), "valid": validate(c).err().map(|e| e.to_string()) })
+    // The HTTP body includes the base64 representation and the current plan.
+    let picture_mb = 5.min(c.int("ai.max-document-mb")).min((c.int("upload.max-mb") + 1) * 3 / 4);
+    json!({ "enabled": true, "pictureDisabled": plan_images(c).err(), "pictureMiB": picture_mb,
+        "provider": c.get("ai.provider"), "model": model(c), "valid": validate(c).err().map(|e| e.to_string()) })
 }
 
 /// Asks the configured service. Errors never contain the key or the prompt. An error's own message is

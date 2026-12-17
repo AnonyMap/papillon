@@ -128,6 +128,18 @@ def fake_ai():
                     plan.update(name="Workshop Desk", prefix="WDX", personas=[], questions=[], assumptions=[])
                     plan["processes"][0]["steps"] = [step for step in plan["processes"][0]["steps"] if step["type"] in ("start", "write")]
                     text = json.dumps(plan)
+                if "Add a maintenance log" in user:
+                    text = json.dumps(dict(name="Wrong", prefix="XX", personas=[], pages=[], processes=[],
+                        records=[dict(name="Log", fields=[dict(name="title", type="Text"),
+                            dict(name="areaId", type="Integer", references="WDX Area" if "WDX Job" in user else "RDX Area")])], questions=[], assumptions=[]))
+                if "Review the brief" in user:
+                    plan = json.loads(user.split("Current plan:\n")[1].split("\nRevision request:")[0])
+                    plan["records"][1]["fields"][0]["name"] = "summary"
+                    plan["records"][1]["fields"].pop()
+                    plan["records"][0]["fields"].append(dict(name="owner",type="Text"))
+                    plan["pages"].pop()
+                    plan["questions"] = ["Who signs?"]
+                    text = json.dumps(plan)
                 if "Revise it" in user:
                     text = text.replace("RDX","invalid prefix").replace("Repair Desk","Wrong name").replace('"persona":"Reviewers"', '"persona":"Unknown"')
             elif "You write expressions for Papillon" in body["messages"][0]["content"]:
@@ -466,6 +478,12 @@ def exercise_plan(adm, ben, ai, sql, sql_one, pr=None, designer=None):
     studio = "/suite/api/studio/"
     draft = {"mode":"plan","prompt":"Track repairs", "document":{"name":"form.png","data":"iVBORw0KGgpmb3Jt"}}
     eq("plans explain when AI is off",adm("POST",studio+"ai/draft",draft)[0],409)
+    import base64
+    eq("provider image limit",adm("GET",studio+"ai",node=ai)[1]["pictureMiB"],5)
+    for file, content, status in [("whiteboard.jpg",b"not a picture",400),("flow.gif",b"GIF89a",400),
+                                   ("large.png",b"\x89PNG\r\n\x1a\n"+bytes((5 << 20)-7),413)]:
+        bad = dict(draft, document=dict(name=file,data=base64.b64encode(content).decode()))
+        eq("reject before metering "+file, adm("POST",studio+"ai/draft",bad,node=ai)[0],status)
     c, r = adm("POST", studio+"ai/draft", draft, node=ai)
     assert c == 200, (c, r)
     check("plan sends schema and optional picture", "additionalProperties" in AI_SEEN[-1]["messages"][0]["content"] and
@@ -504,6 +522,7 @@ def exercise_plan(adm, ben, ai, sql, sql_one, pr=None, designer=None):
     eq("only one competing build succeeds", sorted(c for c,_ in responses), [200,409])
     r = next(body for c,body in responses if c == 200)
     eq("one successful build in the audit", sql_one("select count(*) from pp_audit where username='admin' and action='plan.build'"), "1")
+    app_id = r["uuid"]
     objs = {o["name"]:o["uuid"] for o in adm("GET",studio+"objects?app="+r["uuid"])[1]}
     def folders(client):
         listed = client("GET",studio+"objects?app="+r["uuid"])[1]
@@ -513,6 +532,10 @@ def exercise_plan(adm, ben, ai, sql, sql_one, pr=None, designer=None):
                 eq(o["name"]+" folder",o.get("parent"),objs["RDX "+("Process Models" if o["kind"]=="processModel" else "Rules & Constants")])
     folders(adm)
     if pr:
+        before = len(AI_SEEN)
+        check("text-only model explains disabled pictures", "ai.plan-images" in pr("GET",studio+"ai")[1]["pictureDisabled"])
+        eq("disabled pictures rejected by server",pr("POST",studio+"ai/draft",draft)[0],400)
+        eq("disabled pictures never sent",len(AI_SEEN),before)
         code,package,_=adm.raw("GET",studio+"export/"+r["uuid"])
         assert code==200,package[:200]
         code,job=pr.form(f"{DEP}/deployments",{"name":"Plan import","packageFileName":"plan.zip"},[("plan.zip",package)])
@@ -568,6 +591,93 @@ def exercise_plan(adm, ben, ai, sql, sql_one, pr=None, designer=None):
     changed=Screen(adm,kind="recordList",type=rt)
     check("edit updates the same row","Replaced hinge" in changed.text() and "New hinge" not in changed.text(),changed.r)
 
+    section("Add to an existing application")
+    endpoint = studio+"plans/"+app_id
+    req = dict(draft,app=app_id,prompt="Add a maintenance log",
+               document=dict(name="diagram.JPG",data=base64.b64encode(b"\xff\xd8\xff"+bytes((5<<20)-3)).decode()))
+    if designer:
+        before = len(AI_SEEN)
+        for method,path,payload in [("GET",endpoint,None),("POST",endpoint+"/build",plan),("POST",studio+"ai/draft",req)]:
+            check("application editor required "+path,designer(method,path,payload,node=ai)[0] in (403,404))
+        eq("unauthorized request never reaches AI",len(AI_SEEN),before)
+    assert sql("delete from pp_audit where username='admin' and action='ai skill'")
+    c,r=adm("POST",studio+"ai/draft",req,node=ai)
+    check("extension with a five MiB JPEG",c==200,r)
+    parts=AI_SEEN[-1]["messages"][-1]["content"]
+    eq("JPEG image part",parts[0]["image_url"]["url"][:23],"data:image/jpeg;base64,")
+    context=parts[1]["text"]
+    check("only visible design metadata",all(x in context for x in
+        ["RDX Reviewers","RDX Request Repair","RDX Area","areaIdRecord","MANY_TO_ONE","estimate","Decimal"])
+        and all(x not in context for x in ["Workshop","Replaced hinge","Check ticket","rule!",rt,app_id]),context)
+    add=r["plan"]
+    eq("identity pinned to application",(add["name"],add["prefix"]),("Repair Desk","RDX"))
+    extend=endpoint+"/build"
+    eq("prefix substitution refused",adm("POST",extend,dict(add,prefix="OTHER"))[0],409)
+    old=sql_one("select string_agg(uuid||':'||version,',' order by uuid) from pp_object where name like 'RDX %' or name='Repair Desk'")
+    assert sql("alter table pp_object add constraint late_test check(name <> 'RDX Delete Log')")
+    try:
+        check("late extension failure",adm("POST",extend,add)[0]>=400)
+        eq("rollback extension and DDL",sql_one("select to_regclass('appdata.rdx_log') is null and not exists(select from pp_object where name='RDX Log')"),"t")
+    finally:
+        assert sql("alter table pp_object drop constraint late_test")
+    responses=race(adm.node,ai,lambda node: adm("POST",extend,add,node=node))
+    eq("competing extensions",sorted(c for c,_ in responses),[200,409])
+    eq("same application",next(b["uuid"] for c,b in responses if c==200),app_id)
+    new={o["name"]:o for o in adm("GET",studio+"objects?app="+app_id)[1] if o["name"] not in objs}
+    eq("same rules folder",new["RDX_Log_Summary"]["parent"],objs["RDX Rules & Constants"])
+    eq("same process folder",new["RDX Create Log"]["parent"],objs["RDX Process Models"])
+    eq("all existing versions unchanged",sql_one("select string_agg(uuid||':'||version,',' order by uuid) from pp_object where (name like 'RDX %' or name='Repair Desk') and name not like '% Log'"),old)
+    log=adm("GET",studio+"objects/"+new["RDX Log"]["uuid"])[1]
+    eq("existing reference",log["data"]["relationships"][0]["target"],objs["RDX Area"])
+    form=Screen(ben,kind="start",model=new["RDX Create Log"]["uuid"])
+    check("app user can start new action",form.status==200 and "Workshop" in form.text(),form.r)
+    clash=dict(add, records=[dict(name="Extra", fields=[dict(name="title",type="Text")])],
+        processes=[dict(name="request repair",record="Extra",steps=[dict(name="Start",type="start"),dict(name="Save",type="write")])])
+    eq("case-insensitive process collision",adm("POST",extend,clash)[0],409)
+    eq("no table on process collision",sql_one("select to_regclass('appdata.rdx_extra') is null"),"t")
+    eq("existing rows unchanged",sql_one("select title from appdata.rdx_ticket"),"Replaced hinge")
+
+    # Reuse an existing group and reference from a newly planned workflow.
+    workflow = dict(add,records=[dict(add["records"][0], name="Service")],
+        processes=[dict(name="Request Service",record="Service",steps=[
+            dict(name="Submit",type="start"),dict(name="Inspect service",type="task",persona="RDX Reviewers"),
+            dict(name="Store",type="write")])],pages=[dict(name="Maintenance",type="form",target="Request Service")])
+    c,r=adm("POST",extend,workflow)
+    check("additional workflow and separate site",c==200,r)
+    form=Screen(ben,kind="page",site="rdx_maintenance",page="page1")
+    check("planned form offers existing record",form.status==200 and "Workshop" in form.text(),form.r)
+    if form.status==200:
+        form.send("title","Replace switch")
+        form.send("areaId",{"recordChoice":1})
+        check("start service request",form.send("Submit")[0]==200)
+        task=until(lambda: next((t for t in ben("GET","/suite/api/tasks")[1] if t["name"]=="Inspect service"),None),5)
+        check("existing group gets new task",task)
+        if task:
+            check("finish task",Screen(ben,kind="task",id=task["id"]).send("Complete")[0]==200)
+            eq("new record stored",sql_one("select title,areaid from appdata.rdx_service"),"Replace switch|1")
+    check("original site still live","Replaced hinge" in Screen(ben,kind="page",site="rdx",page="page1").text())
+    if designer:
+        c,r=adm("POST",studio+"apps",dict(name="Parts & Tools",prefix="PAT",generate=False))
+        assert c==200,r
+        app=studio+"objects/"+r["uuid"]
+        ep=studio+"plans/"+r["uuid"]
+        def grant(role):
+            obj=adm("GET",app)[1]
+            roles={"administrators":{"users":["admin"]},"authors":{"users":[]},"readers":{"users":[]}}
+            roles[role]["users"]=["dee"]
+            c,r=adm("PUT",app,dict(version=obj["version"],roles=roles))
+            assert c==200,r
+        grant("readers")
+        eq("viewer cannot summarize",designer("GET",ep)[0],403)
+        grant("authors")
+        eq("editor can summarize",designer("GET",ep)[0],200)
+        change=dict(add,name="Parts & Tools",prefix="PAT",records=[dict(name="Part",fields=[dict(name="title",type="Text")])])
+        eq("foreign reference refused",designer("POST",ep+"/build",dict(change,records=add["records"]))[0],400)
+        c,r=designer("POST",ep+"/build",change)
+        check("editor adds objects without default folders",c==200,r)
+        grant("readers")
+        eq("revoked editor cannot build",designer("POST",ep+"/build",change)[0],403)
+
 def main():
     section("Setting up a cluster")
     a, b, prod = Node("node-a", "dev"), Node("node-b", "dev"), Node("prod", "prod")
@@ -578,8 +688,9 @@ def main():
     b.set["integrations.allow-local"] = "true"
     b.set["tasks.email"] = "false"  # exercise the environment switch on this node
     b.set["branding.logo-requests-per-minute"] = "2"
-    b.set["upload.max-mb"] = "1"
+    b.set["upload.max-mb"] = "6"  # allow the JSON envelope of a five MiB picture
     prod.set["server.url"] = "https://apps.example.test"
+    prod.set.update({"ai.provider":"openai", "ai.model":"text-only", "ai.url":b.set["ai.url"], "ai.plan-images":"false"})
     for n in (a, b, prod):
         if n is b: n.set["secret.key"] = re.search(r"secret\.key=(.+)", (a.home / "conf/passwords.properties").read_text())[1]
         r = n.configure(); check(f"{n.home.name}: configure", r.returncode == 0, r.stderr)
@@ -983,7 +1094,7 @@ def main():
     field = b'--up\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n'
     eq("multipart requests stop at 128 fields", ana("POST", base, field * 129 + b'--up--\r\n', content_type="multipart/form-data; boundary=up")[0], 413)
     def two_fields(extra):
-        data = (field[:-2] + b'a' * ((1 << 19) - 1) + b'\r\n') * 2
+        data = (field[:-2] + b'a' * ((6 << 19) - 1) + b'\r\n') * 2
         return ana("POST", base, data + extra + b'--up--\r\n', node=b, content_type="multipart/form-data; boundary=up")[0]
     eq("multipart framing does not count against payload", two_fields(b''), 200)
     eq("multipart fields share upload budget", two_fields(field), 413)
@@ -1270,7 +1381,7 @@ def main():
     c, r = dee("POST", f"{S}objects/{r1}/run", {"inputs": {"n": {"expr": "21", "type": "xsd:int"}}}); check("it runs", c == 200 and r["value"] == 42, r)
     c, r = dee("POST", f"{S}objects/{r1}/run", {"inputs": {"n": {"expr": "21", "type": "xsd:int"}}, "change": {"expression": "ri!n * 3"}}); check("unsaved changes run", c == 200 and r["value"] == 63, r); eq("and aren't saved", dee("GET", S + "objects/" + r1)[1]["version"], 2)
     section("AI skills")
-    eq("Designer sees the AI service, without its key", dee("GET", S + "ai", node=b)[1], {"enabled": True, "provider": "openai", "model": "test-model", "valid": None})
+    eq("Designer sees the AI service, without its key", dee("GET", S + "ai", node=b)[1], {"enabled": True, "provider": "openai", "model": "test-model", "valid": None, "pictureMiB": 5, "pictureDisabled": None})
     eq("AI is off where it isn't set up", dee("GET", S + "ai")[1], {"enabled": False})
     skill = made(kind="integration", type="ai", name="DEE_Classify")
     c, r = dee("PUT", S + "objects/" + skill, {"version": 1, "change": {"params": [{"name": "notes", "type": "xsd:string"}]},
@@ -4724,6 +4835,9 @@ def main():
         assert "COMPLETED" in r.stdout, r
         r = a.cli("user", "add", "ellis", "--group", "LL Clerks", "--password-stdin", stdin="papillon-demo\n")
         assert r.returncode == 0, r.stderr
+        # Three plan calls use a full quota of their own, independent of the expression draft.
+        r = a.cli("user", "add", "planner", "--role", "designer", "--password-stdin", stdin="papillon-demo\n")
+        assert r.returncode == 0, r.stderr
         r = a.cli("user", "add", "drafter", "--role", "designer", "--password-stdin", stdin="papillon-demo\n")
         assert r.returncode == 0, r.stderr
         start = len(AI_SEEN)
@@ -4731,13 +4845,18 @@ def main():
                 "-v", f"{ROOT}/tests:/t:ro", "-v", f"{ROOT}/examples/invoices:/samples:ro",
                 "-v", f"{ROOT}/target/screenshots:/out", "localhost/papillon-browser-test",
                 "python3", "/t/intake.py", a.url, b.url], check=True)
-        eq("invoice, picture draft and application plan", len(AI_SEEN) - start, 3)
+        eq("invoice, picture draft and application plan", len(AI_SEEN) - start, 5)
         image = base64.b64encode((ROOT / "examples/invoices/JP-042.png").read_bytes()).decode()
         check("AI got the actual invoice", image in json.dumps(AI_SEEN[start]))
         check("Designer sent the picture", image in json.dumps(AI_SEEN[start+1]))
         parts = AI_SEEN[start+2]["messages"][-1]["content"]
         check("Artificer sent both Word pages in order", parts[0]["type"] == "text" and
               re.search(r"repairs\.docx.*Repair intake.*dashboard with ticket totals", parts[0]["text"], re.S))
+        revision = AI_SEEN[start+3]["messages"][-1]["content"]
+        check("Artificer revision sends actual picture",revision[0]["image_url"]["url"]=="data:image/png;base64,"+image)
+        addition=AI_SEEN[start+4]["messages"][-1]["content"]
+        check("existing app sent without rows","WDX Job" in addition and '"Workshop"' not in addition and "areaIdRecord" in addition)
+        eq("addition made via browser",sql_one("select to_regclass('appdata.wdx_log') is not null"),"t")
         eq("Artificer built the edited record", sql_one("select to_regclass('appdata.wdx_job') is not null and to_regclass('appdata.wdx_ticket') is null"), "t")
         eq("Artificer inserted sample data", sql_one("select title from appdata.wdx_area"), "Workshop")
         rows = Client(a, key=dk)("GET", S + "monitor")[1]["processes"]

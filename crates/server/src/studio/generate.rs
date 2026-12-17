@@ -13,10 +13,10 @@ fn quote(t: &str) -> String {
 fn label(f: &J) -> String {
     quote(if s(&f["label"]).is_empty() { s(&f["name"]) } else { s(&f["label"]) })
 }
-fn field(o: &Obj, f: &J) -> String {
+pub(super) fn field(o: &Obj, f: &J) -> String {
     format!("#\"{}{}/{}\"", store::FIELD, o.uuid, s(&f["uuid"]))
 }
-fn record(o: &Obj) -> String {
+pub(super) fn record(o: &Obj) -> String {
     format!("#\"{}{}\"", store::TYPE, o.uuid)
 }
 fn related(h: &PHost, r: &J) -> Result<(Obj, J)> {
@@ -293,7 +293,40 @@ fn lookup(h: &PHost, o: &Obj, app: &str, spec: &J) -> Result<J> {
     Ok(json!({"version":version,"lookup":id}))
 }
 
+/// Match the initials suggested by Designer when Application Properties has no prefix.
+pub(super) fn object_prefix(app: &Obj) -> String {
+    let prefix = s(&app.data["prefix"]);
+    if !prefix.is_empty() { return prefix.to_owned() }
+    app.name.split_whitespace().filter_map(|w| w.chars().next()).take(3).collect::<String>().to_uppercase()
+}
+
+/// Only use a conventional folder if it belongs to this application.
+pub(super) fn set_folder(h: &PHost, app: &str, spec: &mut J) -> Result<()> {
+    let (kind, suffix) = match s(&spec["kind"]) {
+        "interface" | "rule" | "constant" => ("rulesFolder", "Rules & Constants"),
+        "processModel" => ("processModelFolder", "Process Models"),
+        _ => return Ok(()),
+    };
+    let a = need(h, app, Level::Editor)?;
+    let prefix = s(&a.data["prefix"]);
+    let prefix = if prefix.is_empty() { &a.name } else { prefix };
+    if let Some(folder) = h.reg.named(kind, &format!("{prefix} {suffix}")) {
+        if h.c
+            .borrow_mut()
+            .query_opt("select 1 from pp_member where app=$1 and uuid=$2", &[&app, &folder.uuid])?
+            .is_some()
+        {
+            spec["parent"] = json!(folder.uuid);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn build(h: &PHost, id: &str, j: &J) -> Result<J> {
+    build_with_prefix(h, id, j, None)
+}
+
+pub(super) fn build_with_prefix(h: &PHost, id: &str, j: &J, planned: Option<&str>) -> Result<J> {
     h.c.borrow_mut().execute("select pg_advisory_xact_lock(7271002)", &[])?;
     let registry = store::Store::default();
     let refresh = || -> Result<PHost<'_>> {
@@ -329,6 +362,7 @@ pub(super) fn build(h: &PHost, id: &str, j: &J) -> Result<J> {
     }
     let prefix = s(&a.data["prefix"]);
     let prefix = if prefix.is_empty() { &a.name } else { prefix };
+    let prefix = planned.unwrap_or(prefix);
     let n = o.name.strip_prefix(&format!("{prefix} ")).unwrap_or(&o.name);
     let base = format!("{prefix}_{n}").replace(|c: char| !c.is_ascii_alphanumeric() && c != '_', "");
     let settings = crate::design::settings(&stage, app)?;
@@ -347,20 +381,7 @@ pub(super) fn build(h: &PHost, id: &str, j: &J) -> Result<J> {
         )
     };
     let make = |mut spec: J| -> Result<String> {
-        let (kind, suffix) = if spec["kind"] == "interface" {
-            ("rulesFolder", "Rules & Constants")
-        } else {
-            ("processModelFolder", "Process Models")
-        };
-        if let Some(folder) = stage.reg.named(kind, &format!("{prefix} {suffix}")) {
-            if h.c
-                .borrow_mut()
-                .query_opt("select 1 from pp_member where app=$1 and uuid=$2", &[app, &folder.uuid])?
-                .is_some()
-            {
-                spec["parent"] = json!(folder.uuid)
-            }
-        }
+        set_folder(&stage, app, &mut spec)?;
         spec["app"] = json!(app);
         let kind = s(&spec["kind"]);
         let name = s(&spec["name"]);

@@ -375,6 +375,12 @@ main.portal:has(> .screen > .header-page:only-child, > .screen > .form > .full-h
 .plan-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
 .plan-row .f { flex: 1 1 140px; min-width: 0; margin: 0; }
 .plan-card { display: grid; gap: 12px; border: 1px solid var(--line); border-radius: 6px; padding: 14px; }
+.plan-change { margin-bottom: 12px; overflow-wrap: anywhere; }
+.plan-change .two > div { background: var(--head); padding: 10px; min-width: 0; }
+.plan-change .two > div:last-child { border-inline-start: 3px solid var(--accent); }
+.plan-change:has(input:checked) .two > div:first-child { border-inline-start: 3px solid var(--accent); }
+.plan-change:has(input:checked) .two > div:last-child { border-color: transparent; }
+.plan-value { white-space: pre-wrap; max-height: 12em; overflow: auto; }
 .plan-card > button { justify-self: start; }
 .plan-panel > button { justify-self: start; }
 .plan-footer { align-items: center; flex-wrap: wrap; z-index: 3; }

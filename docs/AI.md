@@ -66,6 +66,7 @@ Other settings:
 | `ai.max-prompt-chars` | 200000 | Longest prompt; longer ones are refused before anything is sent |
 | `ai.timeout-seconds` | 120 | How long to wait for an answer |
 | `ai.calls-per-user-hour` | 200 | Most calls one person may make in an hour, across all nodes, failed ones included. A process step counts against the account it runs as. 0 for no limit |
+| `ai.plan-images` | true | Allow PNG and JPEG pictures in application plans. Set to false for a text-only deployment. |
 | `ai.max-document-mb` | 20 | Most documents one request may send, in MiB |
 | `ai.max-concurrent` | 4 | Most AI requests one node sends at once, so slow answers can't tie up the server. Others wait up to 10 seconds, then fail as busy |
 | `ai.fallbacks` | true | With Anthropic's newest models, a model that declines a prompt hands it to another Claude model in the same request |
@@ -131,7 +132,7 @@ The result is a map:
 
 ## Plan an application with the Artificer
 
-In Designer choose **New Application → Describe it**. Try “Track repair tickets by area. Have a reviewer approve or decline each ticket before saving it. Give staff a request form, a ticket list and a dashboard.” You can attach a picture, Word document or PDF up to 8 MiB if your provider supports it. **Start from a blank plan** works with AI off, including in the browser sample.
+In Designer choose **New Application → Describe it**. Try “Track repair tickets by area. Have a reviewer approve or decline each ticket before saving it. Give staff a request form, a ticket list and a dashboard.” You can attach a whiteboard photo or flowchart as a PNG or JPEG up to 5 MiB. Word documents and supported PDFs can be up to 8 MiB. **Start from a blank plan** works with AI off, including in the browser sample.
 
 **Draft plan** sends your description and optional file to the configured service. **Revisions** sends the edited plan, your new instruction and any newly selected file. This includes sample data and review notes. Use fictional examples. Each call counts toward the same limits as expression drafts and appears in the AI audit as `Application plan`. Confirm **Replace draft?** before sending a new request over a saved draft. Cancel keeps the draft and costs no call. Revisions keep the name and prefix from Overview. Plans request up to 16,384 output tokens and expression drafts request up to 4,096. Both respect `ai.max-tokens`, which defaults to 4,096. If the provider stops at the token limit, ask for a smaller application or have an administrator review that setting.
 
@@ -140,12 +141,37 @@ The service receives a JSON schema. It supplies data for review and cannot suppl
 1. In **Overview**, review the questions, assumptions and problems reported for the AI draft. Correct them in the editor. Build checks the current edits. Incomplete JSON or a response with the wrong structure cannot open as a draft. Set the name and a prefix of up to ten letters or numbers. Names start with an ASCII letter. Spaces are allowed except in prefixes and field names. Personas become groups, so an administrator must build a plan containing personas. For other designers the Artificer requests a plan without personas or tasks.
 2. In **Records**, add fields of type Text, Integer, Decimal, Boolean or Date. Designer supplies the integer `id`. Set **References** on an Integer field for a many-to-one relationship to another record's ID. Generated forms offer a dropdown with the first text field as the label, falling back to the ID. Relationships cannot form cycles. Avoid PostgreSQL system columns such as `xmin` and expression keywords such as `if` for field names. Check or remove sample rows before building. These become real application data.
 3. In **Processes**, choose a record, put the start form first and include one write. Names like Create Ticket, Edit Ticket, Update Ticket and Delete Ticket are reserved for record actions. Tasks go to a persona group. Put a gateway immediately after a task to offer Approve and Decline. Approval continues to the next step. Decline ends the process. Place the write after approval to keep declined submissions out of the table. A record without a planned process gets a simple create process.
-4. In **Pages**, point lists and dashboards at records and forms at processes. In **Revisions**, save a checkpoint, restore a previous version or ask for a change. The browser keeps one draft per username in this tab, including up to 20 checkpoints. Reopen **Describe it** to resume. Building successfully clears the draft. Closing the tab may discard it.
+4. In **Pages**, point lists and dashboards at records and forms at processes. In **Revisions**, save a checkpoint, restore a previous version or ask for a change. The browser keeps one new-application draft and a separate additions draft for each app per username in this tab. Each has up to 20 checkpoints. Reopen **Describe it** to resume. Building successfully clears the draft. Closing the tab may discard it.
 5. **Build it** checks the plan again without contacting AI. It creates the application, folders, groups, records, create, update, delete and summary interfaces, published processes and site in one transaction. Database records use live `appdata` tables, with no separate sync job. The site address is the lowercase prefix. Conflicting names or existing tables stop the build. Choose another name or prefix and retry. Designer audits object creation and records one `plan.build` event.
 
 The Artificer uses the [record action generator](DATA.md#generate-forms-and-a-summary) for standard actions and summaries. A planned process keeps its own form and steps and replaces automatic creation for that record so users cannot skip approval. Review access to Update and Delete separately.
 
 The new application opens in Designer. **Review security before sharing it.** Generated Edit models trust the supplied record ID (`pv!id` in earlier models, `pv!identifier` in current Update models). Limit who can start the process directly and review its row permissions. The generated Update action checks for concurrent edits. Delete defaults to application and system administrators. For an administrator-built app, add users to the prefixed Users group and reviewers to both Users and their persona group. Submit a form on the site, complete its task from Home and check the record list. The generated objects can be edited like other Designer objects.
+
+### Add to an existing application
+
+Open the application in Designer. On **Explore**, choose **Add with the Artificer** (**Add with the Composer** in industry terminology). You need a designer account and Editor access to the application. Choose **Start from a blank plan** to work without AI. Try adding a Maintenance Log with a title and an Integer field named `areaId`. In **References**, choose the existing Area record type by its full name.
+
+Expand **Existing objects (read only)** to review what the provider will see. Papillon sends the application name and prefix, visible record names, field names and types, relationship names, types and visible targets, group names and process model names. It reads these from the design. It never queries existing rows for the prompt or includes group members, descriptions, expressions or process steps from the application. Your own instructions, attachments and sample rows in a revised plan still go to the service.
+
+- Give additions short names without the prefix. The current application supplies its prefix, or Designer’s suggested initials when it has none. The planner requires a prefix starting with an ASCII letter and containing up to ten ASCII letters or digits.
+- A new Integer field can reference an existing record with an Integer key named `id`. A task can use an existing group directly. Only administrators can add new persona groups.
+- New processes write new record types. Pages can target the new records and processes. Leave **Pages** empty to skip site creation. Otherwise the first page names a separate site. For prefix `RD` and first page Maintenance, the site is `RD Maintenance Site` at `rd_maintenance`. Existing sites and objects stay unchanged.
+- **Build it** checks access, the application identity, references, names, tables and site addresses again. It uses Designer’s application groups, security and standard folders where present. Folder permissions still apply. A clash or failed save rolls back the whole addition. Reopen a saved draft from the same application.
+
+### Attach a picture
+
+Choose **Attachment** on the first draft or in **Revisions**. Include instructions about what the diagram means. For example, “Use the swimlanes as groups. Ask me about any unreadable decisions.” Check labels and assignments before building.
+
+All five provider adapters can send a picture as an image part. The selected model must also understand images. Papillon cannot discover the capabilities of a model behind a compatible endpoint. Set `ai.plan-images=false` for a text-only model. The picker explains the restriction and still offers Word documents. PDF support depends on the adapter. AI off also disables pictures.
+
+The server checks the file extension, signature and size before sending. The picture goes to the provider with the prompt and counts as part of the same metered, audited call. Files rejected locally cost no call. The `ai.max-document-mb` limit and the HTTP request limit also apply. Allow room for base64 encoding when setting `upload.max-mb`. Pictures are not saved with the draft.
+
+### Review a revision
+
+In **Revisions**, enter instructions and ask for a revision. **Review revision** shows each proposed addition, removal, rename, edit or reorder alongside your version. Check **Keep my version** for any change to skip, then choose **Accept revision**. Skipping an addition leaves it out. Skipping a removal restores the item. **Cancel** leaves the draft and its history alone. The provider call has already been counted.
+
+The comparison matches names first and infers renames from the remaining items. Ambiguous changes may appear as removals and additions. Check references, sample values and step order after mixing versions. **Restore** can bring back the plan you had before accepting.
 
 ## For builders: draft expressions
 

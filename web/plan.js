@@ -1,6 +1,7 @@
 // Application drafts live in this tab. Only Build it sends a plan to Designer for creation.
 import { h, fill, dialog, field, input, select, btn, session, api, go, confirmBox } from './core.js';
 import { encodeDocument, forgetNames } from './expr.js';
+import { comparePlans } from './plan-diff.js';
 import { term } from './terms.js';
 
 const builder = () => term('artificer');
@@ -9,14 +10,26 @@ const note = text => h('p', { class: 'muted' }, text);
 const blankRecord = () => ({ name: '', fields: [{ name: 'title', type: 'Text' }] });
 const blankProcess = record => ({ name: '', record, steps: [{ type: 'start', name: 'Start' }, { type: 'write', name: 'Save' }] });
 
-export async function describe(name, prefix, description) {
-  const key = 'pp-plan-' + session.user.username;
+export async function describe(name, prefix, description, app) {
+  const path = 'studio/plans' + (app ? '/' + encodeURIComponent(app) : '');
+  const existing = app && await api('GET', path);
+  if (existing) ({ name, prefix } = existing);
+  const references = existing ? existing.records.filter(r => r.fields.some(f => f.name === 'id' && f.type === 'Integer key')).map(r => r.name) : [];
+  function inventory() {
+    return existing && h('details', { open: true }, h('summary', {}, name + ' · ' + prefix + ' · Existing objects (read only)'),
+      existing.records.map(r => h('div', { class: 'plan-card' }, h('strong', {}, r.name),
+        note(r.fields.map(f => f.name + ' (' + f.type + ')').join(', ')),
+        r.relationships.map(x => note(x.name + ' · ' + x.type + ' → ' + x.target)))),
+      note('Groups · ' + (existing.groups.join(', ') || 'None')),
+      note('Processes · ' + (existing.processes.join(', ') || 'None')));
+  }
+  const key = 'pp-plan-' + session.user.username + (app ? '/' + app : '');
   const ai = await api('GET', 'studio/ai').catch(() => ({}));
   const enabled = ai.enabled && !ai.valid;
   let draft;
   try { draft = JSON.parse(sessionStorage.getItem(key)); } catch { /* storage disabled */ }
   const panel = h('div', { class: 'plan-panel' }), status = h('p', { role: 'status' });
-  const box = dialog('Describe it · ' + builder(), [panel, status], [], 'big');
+  const box = dialog(app ? 'Add with the ' + builder() : 'Describe it · ' + builder(), [panel, status], [], 'big');
   const footer = h('footer', { class: 'plan-footer' });
   let tab = 'Overview', busy = false;
   const fail = message => { status.textContent = message; status.scrollIntoView({ block: 'nearest' }); };
@@ -42,33 +55,68 @@ export async function describe(name, prefix, description) {
   }
   box.el.oncancel = e => { if (busy) e.preventDefault(); };
   const replace = () => !draft || confirmBox('Replace draft?', 'This clears the saved plan and its revisions in this tab.', 'Replace');
-  const adminNote = () => session.user.role !== 'admin' && note('Plans with personas or tasks need an administrator to build. Ask for a plan without them to build it yourself.');
+  const adminNote = () => session.user.role !== 'admin' && note(existing?.groups.length ? 'Use existing groups for tasks. Only administrators can add personas.' : 'Plans with personas or tasks need an administrator to build. Ask for a plan without them to build it yourself.');
   function begin(plan, label, problems = []) {
     draft = { plan, history: [], problems };
     remember(label); draw();
   }
+  function review(r, prompt) {
+    const diff = comparePlans(draft.plan, r.plan);
+    function show(v) {
+      if (v === undefined) return '—';
+      if (!v || typeof v !== 'object') return String(v);
+      if (Array.isArray(v)) return v.map(show).join('\n');
+      return Object.entries(v).map(([key, value]) => key + ' · ' + show(value)).join('\n');
+    }
+    dialog('Review revision', [
+      note(diff.changes.length ? 'Choose which changes to accept. Check references and sample rows after keeping part of a rename.' : 'No changes proposed.'),
+      r.problems.map(note),
+      diff.changes.map(c => h('section', { class: 'plan-card plan-change' }, h('strong', {}, c.title),
+        h('div', { class: 'two' }, [['Mine', c.old], ['Proposed', c.next]].map(([title, value]) =>
+          h('div', {}, h('small', {}, title), h('div', { class: 'plan-value' }, show(value))))),
+        h('label', { class: 'one' }, h('input', { type: 'checkbox', onchange: e => { c.keep = e.target.checked; } }), 'Keep my version')))
+    ], [['Cancel', () => {}], diff.changes.length && ['Accept revision', () => {
+      remember('Before revision');
+      draft.plan = diff.result();
+      draft.problems = diff.changes.some(c => c.keep) ? [] : r.problems;
+      remember(prompt.slice(0, 60)); tab = 'Overview'; draw();
+    }, 'primary']].filter(Boolean), 'big');
+  }
   function promptBox(revise) {
-    if (!enabled) return note('AI isn’t set up here. You can still edit and build a plan by hand.');
+    if (!enabled) return note((ai.valid || 'AI isn’t set up here.') + ' Pictures are disabled. You can still edit and build a plan by hand.');
     const ask = h('textarea', { rows: 4, maxlength: 4000, value: revise ? '' : description, placeholder: revise ? 'Add a review before saving each request.' : 'What do people need to do? What should the app track?' });
-    const file = h('input', { type: 'file', accept: '.pdf,.png,.jpg,.jpeg,.gif,.webp,.docx' });
+    const formats = ['.docx'];
+    if (!['openai', 'azure'].includes(ai.provider)) formats.push('.pdf');
+    if (!ai.pictureDisabled) formats.push('.png', '.jpg', '.jpeg');
+    const file = h('input', { type: 'file', accept: formats.join(',') });
+    const limits = ai.pictureDisabled || 'Whiteboard or flowchart photo (PNG or JPEG) up to ' + ai.pictureMiB + ' MiB';
+    const attachment = async () => {
+      const f = file.files[0];
+      if (!f) return null;
+      const ext = f.name.slice(f.name.lastIndexOf('.')).toLowerCase();
+      if (!formats.includes(ext)) throw Error('Choose one of ' + formats.join(', '));
+      if (!['.docx', '.pdf'].includes(ext) && f.size > ai.pictureMiB * 1048576) throw Error(limits);
+      return encodeDocument(f);
+    };
     return [field(revise ? 'Revision instructions' : 'Describe your application', ask),
-      field('Picture, PDF or Word document (optional)', file, 'Up to 8 MiB. Your instructions, attachment' + (revise ? ' and current plan' : '') + ' go to ' + ai.provider + '.'),
+      field('Attachment (optional)', file, limits + '. Documents up to 8 MiB (' + formats.filter(x => ['.docx', '.pdf'].includes(x)).join(', ') + '). Your instructions, attachment' + (app ? ', existing design names and types' : '') + (revise ? ' and current plan' : '') + ' go to ' + ai.provider + '.'),
       btn(revise ? 'Ask the ' + builder() + ' to revise' : 'Draft plan', () => run('Drafting…', async () => {
         const prompt = ask.value.trim();
         if (!prompt) throw Error('Enter instructions first.');
+        const document = await attachment();
         if (!revise && !await replace()) return;
-        const r = await api('POST', 'studio/ai/draft', { mode: 'plan', name, prefix, current: revise ? JSON.stringify(draft.plan) : '', prompt, document: file.files[0] ? await encodeDocument(file.files[0]) : null });
+        const r = await api('POST', 'studio/ai/draft', { mode: 'plan', name, prefix, current: revise ? JSON.stringify(draft.plan) : '', prompt, document, app });
         if (!revise) return begin(r.plan, 'First draft', r.problems);
-        draft.problems = r.problems;
-        remember('Before revision');
-        draft.plan = r.plan; remember(prompt.slice(0, 60)); tab = 'Overview'; draw();
+        review(r, prompt);
       }), 'primary')];
   }
-  fill(panel, adminNote(), draft && btn('Resume draft · ' + (draft.plan.name || 'Untitled'), draw, 'primary'), promptBox(false),
-    btn('Start from a blank plan', async () => await replace() && begin({ name, prefix, personas: [], records: [blankRecord()], processes: [], pages: [{ name: 'Records', type: 'list', target: '' }], questions: [], assumptions: [] }, 'Blank plan')));
+  fill(panel, inventory(), adminNote(), draft && btn('Resume draft · ' + (draft.plan.name || 'Untitled'), draw, 'primary'), promptBox(false),
+    btn('Start from a blank plan', async () => await replace() && begin({ name, prefix, personas: [], records: app ? [] : [blankRecord()], processes: [], pages: app ? [] : [{ name: 'Records', type: 'list', target: '' }], questions: [], assumptions: [] }, 'Blank plan')));
 
   function draw() {
     const p = draft.plan;
+    if (app) Object.assign(p, { name, prefix });
+    const personas = [...p.personas, ...(existing?.groups || [])];
     const records = p.records.map(r => r.name), processes = p.processes.map(m => m.name);
     const pageTargets = page => page.type === 'form' ? processes : records;
     const tabs = ['Overview', 'Records', 'Processes', 'Pages', 'Revisions'];
@@ -95,8 +143,8 @@ export async function describe(name, prefix, description) {
     }), 'small');
     const card = (...body) => h('section', { class: 'plan-card' }, body);
     function overview() {
-      return [row(text('Application name', p, 'name'), text('Prefix', p, 'prefix')),
-        note('Names start with a letter and can contain letters, numbers and spaces. Use up to ten letters or numbers for the prefix.'),
+      return [app ? inventory() : row(text('Application name', p, 'name'), text('Prefix', p, 'prefix')),
+        app ? note('Only additions are editable. Leave Pages empty to skip creating a separate site.') : note('Names start with a letter and can contain letters, numbers and spaces. Use up to ten letters or numbers for the prefix.'),
         h('div', { class: 'plan-summary' }, [['Records', p.records], ['Processes', p.processes], ['Pages', p.pages]].map(([label, entries]) =>
           h('div', {}, h('strong', {}, label), h('div', {}, entries.map(x => x.name || 'Untitled').join(', ') || 'None')))),
         h('h3', {}, 'Personas'), note('Each persona becomes a group. Only administrators can create groups. Assign members after building.'),
@@ -144,7 +192,7 @@ export async function describe(name, prefix, description) {
           else delete v[f.name];
         }
       }),
-      f.type === 'Integer' && choose('References', f, 'references', [['', 'None'], ...records.filter(n => n && n !== r.name)], n => { if (!n) delete f.references; }),
+      f.type === 'Integer' && choose('References', f, 'references', [['', 'None'], ...records.filter(n => n && n !== r.name), ...references], n => { if (!n) delete f.references; }),
       remove(r.fields, j, () => { for (const v of r.rows || []) delete v[f.name]; }))), add('Add field', r.fields, () => ({ name: '', type: 'Text' })),
       r.rows?.length > 0 && [h('h4', {}, 'Sample rows to insert'), samples],
       btn('Add sample row', () => change(() => (r.rows ??= []).push({})), 'small'));
@@ -155,10 +203,10 @@ export async function describe(name, prefix, description) {
       }), choose('Record', m, 'record', records), remove(p.processes, i)),
       m.steps.map((x, j) => row(text('Step ' + (j + 1), x, 'name'),
         choose('Kind', x, 'type', ['start', 'task', 'gateway', 'write'], t => {
-          if (t === 'task') x.persona = p.personas[0] || ''; else delete x.persona;
-        }), x.type === 'task' && choose('Persona', x, 'persona', p.personas),
+          if (t === 'task') x.persona = personas[0] || ''; else delete x.persona;
+        }), x.type === 'task' && choose('Persona', x, 'persona', personas),
         j > 0 && btn('Move up', () => change(() => m.steps.splice(j - 1, 0, ...m.steps.splice(j, 1))), 'small'),
-        remove(m.steps, j))), add('Add step', m.steps, () => ({ type: 'task', name: '', persona: p.personas[0] || '' })));
+        remove(m.steps, j))), add('Add step', m.steps, () => ({ type: 'task', name: '', persona: personas[0] || '' })));
     }
     function revisions() {
       return [promptBox(true), h('h3', {}, 'Saved revisions'), note('Up to 20 revisions in this tab. Restoring keeps your current edits in the history.'),
@@ -170,7 +218,7 @@ export async function describe(name, prefix, description) {
       Overview: overview,
       Records: () => [note('Each record gets an automatic integer id, a table and create, update, delete and summary interfaces. Use letters and numbers for field names.'), p.records.map(record), add('Add record', p.records, blankRecord)],
       Processes: () => [note('Start with a form and include one write. A gateway after a task continues on approval and ends on decline. Without a process, records get a simple create form.'), p.processes.map(process), add('Add process', p.processes, () => blankProcess(records[0] || ''))],
-      Pages: () => [note('Lists and dashboards show records. Forms start processes.'), p.pages.map((x, i) => row(text('Page name', x, 'name'),
+      Pages: () => [note(app ? 'Optional. These pages open on a new site named after the first page. Existing sites stay unchanged.' : 'Lists and dashboards show records. Forms start processes.'), p.pages.map((x, i) => row(text('Page name', x, 'name'),
         choose('Page type', x, 'type', ['list', 'dashboard', 'form'], () => { x.target = pageTargets(x)[0] || ''; }),
         choose('Target', x, 'target', pageTargets(x)), remove(p.pages, i))), add('Add page', p.pages, () => ({ name: '', type: 'list', target: records[0] || '' }))],
       Revisions: revisions
@@ -178,10 +226,10 @@ export async function describe(name, prefix, description) {
     const tabsBar = row(tabs.map(t => btn(t, () => { tab = t; draw(); box.el.scrollTop = 0; }, t === tab ? 'primary' : '', { 'aria-pressed': String(t === tab) })));
     const missing = [];
     for (const r of p.records) for (const f of r.fields)
-      if (f.references && !records.includes(f.references)) missing.push(r.name + ' / ' + f.name + ' references missing record ' + f.references);
+      if (f.references && !records.includes(f.references) && !references.includes(f.references)) missing.push(r.name + ' / ' + f.name + ' references missing record ' + f.references);
     for (const m of p.processes) {
       if (m.record && !records.includes(m.record)) missing.push(m.name + ' needs a replacement for record ' + m.record);
-      for (const x of m.steps) if (x.type === 'task' && !p.personas.includes(x.persona)) missing.push('Choose a persona for ' + x.name);
+      for (const x of m.steps) if (x.type === 'task' && !personas.includes(x.persona)) missing.push('Choose a persona for ' + x.name);
     }
     for (const page of p.pages) if (page.target && !pageTargets(page).includes(page.target)) missing.push(page.name + ' needs a replacement for ' + page.target);
     fill(panel, tabsBar, adminNote(), missing.map(msg => h('p', { class: 'error' }, msg)),
@@ -190,7 +238,7 @@ export async function describe(name, prefix, description) {
     if (!footer.isConnected) box.el.append(footer);
     fill(footer, status, btn('Save and close', () => { persist(); box.close(); }),
       btn('Build it', () => run('Building…', async () => {
-        const result = await api('POST', 'studio/plans/build', p);
+        const result = await api('POST', path + '/build', p);
         box.close();
         try { sessionStorage.removeItem(key); sessionStorage.removeItem('pp-apps'); } catch { /* storage disabled */ }
         forgetNames(); go('/suite/design/app/' + result.uuid);

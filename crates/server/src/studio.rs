@@ -204,10 +204,15 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let j = r.json()?;
             tx(app, u, |h| js(generate::build(h, id, &j)?))
         }
-        ("POST", ["plans", "build"]) => {
+        ("GET", ["plans", id]) => {
+            if !u.designer() { return deny(403, "Only designers can plan additions") }
+            tx(app, u, |h| js(plan::existing(h, id)?))
+        }
+        ("POST", ["plans", "build"] | ["plans", _, "build"]) => {
             if !u.designer() { return deny(403, "Only designers can build applications") }
+            let target = if seg.len() == 3 { Some(seg[1]) } else { None };
             let p = r.json()?;
-            tx(app, u, |h| js(plan::build(h, &p)?))
+            tx(app, u, |h| js(plan::build(h, &p, target)?))
         }
         // Drafts an expression from a description, for the designer to read and keep or not. Never saved here
         #[cfg(not(target_arch = "wasm32"))]
@@ -219,12 +224,21 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let explain = j["mode"] == "explain";
             let want = if explain { "Explain it.".to_string() } else { j["prompt"].as_str().unwrap_or("").trim().to_string() };
             if want.is_empty() || want.chars().count() > 4000 { return deny(400, "Describe what you want in up to 4,000 characters") }
+            let mut context = J::Null;
+            if planning && j.get("app").is_some() {
+                let Some(id) = j["app"].as_str() else { return deny(400, "Choose an application") };
+                context = tx(app, u, |h| plan::existing(h, id))?;
+            }
             let current = j["current"].as_str().unwrap_or("");
             if planning && current.len() > 100_000 { return deny(400, "Plan exceeds 100 KB") }
             if !planning && current.len() > 20000 { return deny(400, "The current expression is too long to send") }
             if explain && current.trim().is_empty() { return deny(400, "There is nothing to explain yet") }
             let (system, prompt) = if planning {
-                (plan::system(u.admin()), if current.is_empty() { want } else { format!("Current plan:\n{current}\nRevision request: {want}") })
+                let mut prompt = if current.is_empty() { want } else { format!("Current plan:\n{current}\nRevision request: {want}") };
+                if !context.is_null() {
+                    prompt = format!("Existing application (read only): {context}\nAdditions request: {prompt}");
+                }
+                (plan::system(u.admin(), &context), prompt)
             } else {
                 let kind = if j["kind"] == "interface" { "an interface (a!... components, laid out with a!localVariables where state is needed)" } else { "an expression" };
                 // Names the designer can see, so the draft can use the application's own rules and records
@@ -245,6 +259,14 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| anyhow::anyhow!(crate::http::Http(400, "The file didn't arrive whole. Try again".into())))?;
                 if bytes.len() > 8 << 20 { return deny(413, "Choose a file up to 8 MiB") }
                 let ext = name.rsplit_once('.').map(|x| x.1.to_ascii_lowercase()).unwrap_or_default();
+                if planning && matches!(ext.as_str(), "gif" | "webp" | "jpg" | "jpeg" | "png") {
+                    if let Err(reason) = crate::ai::plan_images(&app.cfg) { return deny(400, reason) }
+                    if !matches!(ext.as_str(),"png" | "jpg" | "jpeg") { return deny(400, "Choose a PNG or JPEG picture") }
+                    if bytes.len() > 5 << 20 { return deny(413, "Choose a picture up to 5 MiB") }
+                    if (ext == "png" && !bytes.starts_with(b"\x89PNG\r\n\x1a\n")) || (ext != "png" && !bytes.starts_with(&[0xff,0xd8,0xff])) {
+                        return deny(400, "The picture does not match its PNG or JPEG extension")
+                    }
+                }
                 match crate::ai::Doc::new(name, &ext, bytes) { Ok(d) => docs.push(d), Err(e) => return deny(400, e.to_string()) }
             }
             let prompt = if docs.is_empty() || planning { prompt } else { format!("{prompt}\n\nThe attached file shows a form or screen to build from: keep its fields, their order, labels and groupings, and use the right component for each.") };
@@ -260,7 +282,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                     if let Some(rest) = x.strip_prefix("```") { x = rest.split_once('\n').map_or(rest, |(_, b)| b); x = x.trim_end().trim_end_matches("```").trim() }
                     if planning {
                         if a.truncated { return deny(502, "The provider stopped at the output token limit before completing the plan. Request a smaller plan or ask an administrator to check ai.max-tokens.") }
-                        return match plan::draft(x, &j, current) {
+                        return match plan::draft(x, &j, current, &context) {
                             Ok((p, problems)) => js(json!({"plan":p,"problems":problems,"model":a.model,"inputTokens":a.input_tokens,"outputTokens":a.output_tokens})),
                             Err(e) => deny(502, format!("Invalid application plan: {e}. Try a more specific description.")),
                         }

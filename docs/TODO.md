@@ -108,7 +108,7 @@ Order within a section is roughly by value.
 
 ## AI
 
-- [ ] Check [Artificer plans](AI.md#plan-an-application-with-the-artificer) and token-limit reporting on large revisions with live providers and representative documents. Chromium covers drafting from a two-page Word file, editing, reopening and building with a local OpenAI-compatible fake. Extend the current approval gateways and single-record writes to field-based branches and multi-record processes.
+- [ ] Check [Artificer plans](AI.md#plan-an-application-with-the-artificer) and token-limit reporting on large revisions with live providers and representative documents. Check photo interpretation on live vision models, text-only endpoint configuration and large application summaries. Chromium covers Word and PNG drafts, selective revision review and additions to an existing app with a local OpenAI-compatible fake. Extend existing-record references beyond Integer keys named `id` and support adding pages for existing targets. Extend the current approval gateways and single-record writes to field-based branches and multi-record processes.
 
 - [ ] Check [Ledger Lane](EVALUATE.md) with real vision models and fictional invoices, including rotated photos, missing totals and unsupported PDF input. The browser tests use a fake service and manual entry.
 
