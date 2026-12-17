@@ -5,7 +5,7 @@ Usage: site.py URL [screenshot folder], for example site.py http://127.0.0.1:809
 import re, sys, time, zipfile
 from playwright.sync_api import sync_playwright, expect
 from studio import studio
-from showcases import tour
+from showcases import tour, showcase
 URL, OUT = (sys.argv + [None])[1:3]
 TAG, problems = f"S{int(time.time()) % 100000}", []
 QUICK = "quick" in sys.argv
@@ -29,6 +29,11 @@ with sync_playwright() as p:
         staff.locator("#showcases a", has_text=name).click()
         ready(staff)
         expect(staff.get_by_text(text, exact=False).first).to_be_visible()
+        staff.goto(URL + "/")
+    for name, slug in [("Night Orchard", "orchard"), ("Tideworks", "tide")]:
+        staff.locator("#showcases a", has_text=name).click()
+        ready(staff)
+        showcase(staff, slug)
         staff.goto(URL + "/")
     staff.context.close()
     done("the staff showcases open with the right sample accounts")
@@ -99,7 +104,7 @@ with sync_playwright() as p:
         bc.get_by_placeholder("Type a name").fill("Ivan")
         try: bc.locator(".picker .pop li", has_text="Ivan").first.click(timeout=4000); break
         except Exception: pass
-    expect(bc.locator(".picker .chip", has_text="Ivan")).to_be_visible(); bc.get_by_label("Date").fill(time.strftime("%Y-%m-%d")); bc.get_by_label("Date").blur()
+    expect(bc.locator(".picker .chip", has_text="Ivan")).to_be_visible(); bc.get_by_label("Date").fill(time.strftime("%Y-%m-%d", time.gmtime())); bc.get_by_label("Date").blur()
     bc.get_by_role("button", name="Schedule").click()
     expect(bc.get_by_role("button", name="Schedule")).to_have_count(0); done("an inspection is scheduled, choosing equipment that depends on the building")
     become(bc, "Ivan"); bc.goto(URL + "/suite/sites/compliance/page/dashboard"); ready(bc); expect(bc.get_by_role("link", name="Carry out the inspection").first).to_be_visible(timeout=30000); done("the inspector gets it")

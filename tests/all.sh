@@ -46,5 +46,7 @@ python3 tests/e2e.py
 echo "== Single sign-on, with Keycloak and OpenLDAP"; python3 tests/sso.py
 echo "== Browser"
 export DEMO_NAME=${DEMO_NAME:-papillon-test} PORT=${PORT:-18095}; export PAPILLON_IMAGE=localhost/$DEMO_NAME; trap './demo.sh stop >/dev/null' EXIT; ./demo.sh stop >/dev/null; ./demo.sh advanced >/dev/null
+keys=$($E exec "$DEMO_NAME-a" papillon key list)
+if [[ -n "$keys" ]]; then echo "The fresh demo retained an API key after setup"; exit 1; fi
 $E run --rm --network host --security-opt label=disable -v "$PWD/tests:/t:ro" -v "$PWD/target/screenshots:/out" localhost/papillon-browser-test python3 /t/browser.py "http://127.0.0.1:$PORT" /out
 echo "All passed. Screenshots are in target/screenshots."

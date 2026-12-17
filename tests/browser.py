@@ -5,7 +5,7 @@ Usage: browser.py [URL] [screenshot folder]
 import csv, re, sys, time
 from playwright.sync_api import sync_playwright, expect
 from studio import studio
-from showcases import dispatch, phones, tour
+from showcases import dispatch, phones, tour, showcase
 from accessibility import audit
 from tutorial import tutorial
 from workbench import workbench
@@ -33,6 +33,13 @@ with sync_playwright() as p:
     done("all demo sites and portals at 390 pixels")
     dispatch(person, URL, shot)
     done("three Dispatch themes select and reset the same delivery")
+    for width in (1280, 390):
+        for slug in ("orchard", "tide"):
+            g = person("ira", width=width, height=844) if slug == "tide" else b.new_page(viewport=dict(width=width, height=844))
+            g.goto(URL + ("/suite/sites/tide" if slug == "tide" else "/suite/portal/orchard"))
+            showcase(g, slug, OUT)
+            g.close()
+    done("Night Orchard signup and Tideworks drill-down on desktop and phone")
 
     press = b.new_page(viewport={"width": 1380, "height": 820})
     press.goto(URL + "/suite/portal/press")

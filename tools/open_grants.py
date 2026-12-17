@@ -17,6 +17,8 @@ def api(path, data=None):
 
 if sys.argv[1:] == ["rail"]:
     name, account = "Northline", "bulletin"
+elif sys.argv[1:] == ["orchard"]:
+    name, account = "Night Orchard", "stargazer"
 elif sys.argv[1:] == ["press"]:
     name, account = "Pressroom", "printer"
 else:

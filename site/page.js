@@ -3,6 +3,7 @@ const BASE = new URL('.', import.meta.url).pathname.replace(/\/$/, ''), SERVED =
 const BC = '/suite/sites/compliance', CM = '/suite/sites/cases', PEOPLE = {
   ana: ['Ana', 'asks for equipment', '/suite/', 'Equipment Requests'], ben: ['Ben', 'approves requests', '/suite/'], dee: ['Dee', 'builds the applications', '/suite/design'], admin: ['Admin', 'runs the system', '/suite/admin'],
   carla: ['Carla', 'schedules inspections, checks fixes', BC, 'Building Compliance'], ivan: ['Ivan', 'carries out inspections', BC], sam: ['Sam', 'manages three buildings', BC], erin: ['Erin', 'reviews structural problems', BC], fred: ['Fred', 'reviews fire safety', BC],
+  ira: ['Ira', 'monitors arrivals', '/suite/sites/tide', 'Tideworks'],
   ellis: ['Ellis', 'files invoices', '/suite/sites/ledger', 'Ledger Lane'], remy: ['Remy', 'checks deliveries', '/suite/sites/county', 'Dispatch'],
   val: ['Val', 'awards grants', '/suite/sites/grants', 'Common Ground'], jo: ['Jo', 'scores public benefit', '/suite/'], lou: ['Lou', 'reviews budgets', '/suite/'],
   rita: ['Rita', 'opens cases', '/suite/sites/requests', 'Case Management'], nate: ['Nate', 'works cases, North team', CM], wendy: ['Wendy', 'works cases, Maintenance', CM], maria: ['Maria', 'sets up Buildings cases', '/suite/sites/case-setup'] };

@@ -153,6 +153,10 @@ GF_ReviewDraft and CM_Briefing are ordinary AI skill objects. An integration in 
 
 Run `python3 tools/build_transit.py` against an empty Designer with the same settings as Common Ground. The NL_Board interface reads NL Line records and keeps the route selection and filter in the visitor’s screen. The demo loads `examples/northline.sql` and calls `python3 tools/open_grants.py rail` to publish the portal with the bulletin account. The browser sample creates the same account and data on first import.
 
+## Night Orchard and Tideworks
+
+Run `python3 tools/build_orchard.py` and `python3 tools/build_tideworks.py` against an empty Designer with the Common Ground builder settings. Night Orchard embeds `examples/orchard.png` in a rule for a!webImage. The renderer accepts base64 PNG, JPEG, WebP and GIF data URLs for images. After import, the demo publishes the portal as stargazer (NO Visitors). Tideworks loads `examples/tideworks.sql` after importing its record type. Ira belongs to TW Operators.
+
 ## Pressroom
 
 Run `python3 tools/build_pressroom.py` against an empty Designer with the same settings as Common Ground. PR_Board uses a column per stage and one local list of stage numbers indexed by job. Each status button updates a single list entry. Moving a card leaves the other jobs in order. The demo and browser sample publish the portal at `/suite/portal/press` under the printer account. The board stores no shared job data.

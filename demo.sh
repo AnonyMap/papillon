@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Starts a complete Papillon to try out: PostgreSQL, two nodes, a load balancer, sample applications and people to sign in as.
-#   ./demo.sh            the simple demo: Equipment Requests, Case Management, Common Ground, Northline, Pressroom, Ledger Lane and Dispatch (or update after changing the code)
+#   ./demo.sh            the simple demo: Equipment Requests, Case Management, Common Ground, Northline, Pressroom, Ledger Lane, Dispatch, Night Orchard and Tideworks (or update after changing the code)
 #   ./demo.sh advanced   adds Building Compliance: inspections, findings and certificates for buildings, with its own people
 #   ./demo.sh stop       stop and delete everything it made, including its data
 # It listens on this computer only. PORT=9000 ./demo.sh picks another port.
@@ -37,10 +37,27 @@ ready() { for _ in $(seq 60); do $E exec "$1" papillon health >/dev/null 2>&1 &&
 ready $N-a; ready $N-b
 $E run -d --name $N-lb --network $N -p 127.0.0.1:"$PORT":8080 -v "$PWD/deploy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro,z" docker.io/library/haproxy:3.2-alpine >/dev/null
 
+# Share one short-lived credential across imports. The CLI prints only the secret,
+# so use a unique name to look up its ID even when setup exits early.
+KEY=
+revoke_setup_key() {
+  local id
+  id=$($E exec "$N-a" papillon key list | awk -v name="$setup_name" '$2 == name {print $1}')
+  if [[ -n "$id" ]]; then
+    $E exec "$N-a" papillon key revoke "$id" >/dev/null
+  fi
+}
+setup_key() {
+  if [[ -z "$KEY" ]]; then
+    setup_name="demo-$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
+    trap revoke_setup_key EXIT
+    KEY=$($E exec "$N-a" papillon key add "$setup_name" --user admin --days 1)
+  fi
+}
 person() { echo $PW | $E exec -i $N-a papillon user add "$@" --password-stdin >/dev/null; }
 if ! $E exec $N-a papillon user list | grep -q '^ana'; then
   echo "Deploying the sample applications..."
-  KEY=$($E exec $N-a papillon key add demo-setup --user admin | grep -oE '\S{30,}' | head -1)
+  setup_key
   $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/equipment-requests.zip --name "Equipment Requests" | grep -E "FAILED|COMPLETED"
   $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/case-management.zip --name "Case Management" | grep COMPLETED
   person ana --first-name Ana --last-name Moreau --email ana@example.com --group "EQ Users"
@@ -58,7 +75,7 @@ published() {
   $E exec $N-db psql -U papillon -d papillon -Atc "select 1 from pp_object where kind='portal' and name='$1' and not deleted and data->>'published'='true'" | grep -qx 1
 }
 if ! published "Common Ground Fund"; then
-  KEY=$($E exec $N-a papillon key add demo-grants --user admin | grep -oE '\S{30,}' | head -1)
+  setup_key
   if ! $E exec $N-a papillon user list | grep -q '^intake'; then
     echo "Deploying Common Ground..."
     $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/common-ground.zip --name "Common Ground" | grep COMPLETED
@@ -71,7 +88,7 @@ if ! published "Common Ground Fund"; then
   NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 PAPILLON_URL="http://localhost:$PORT" PAPILLON_API_KEY="$KEY" python3 tools/open_grants.py
 fi
 if ! published "Northline"; then
-  KEY=$($E exec $N-a papillon key add demo-rail --user admin | grep -oE '\S{30,}' | head -1)
+  setup_key
   if ! $E exec $N-a papillon user list | grep -q '^bulletin'; then
     echo "Deploying Northline..."
     $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/northline.zip --name Northline | grep COMPLETED
@@ -80,8 +97,22 @@ if ! published "Northline"; then
   fi
   NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 PAPILLON_URL="http://localhost:$PORT" PAPILLON_API_KEY="$KEY" python3 tools/open_grants.py rail
 fi
+if ! published "Night Orchard"; then
+  setup_key
+  if ! $E exec $N-a papillon user list | grep -q '^stargazer'; then
+    $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/night-orchard.zip --name "Night Orchard" | grep COMPLETED
+    $E exec $N-a papillon user add stargazer --group "NO Visitors" >/dev/null
+  fi
+  NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 PAPILLON_URL="http://localhost:$PORT" PAPILLON_API_KEY="$KEY" python3 tools/open_grants.py orchard
+fi
+if ! $E exec $N-a papillon user list | grep -q '^ira '; then
+  setup_key
+  $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/tideworks.zip --name Tideworks | grep COMPLETED
+  $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/tideworks.sql
+  person ira --first-name Ira --group "TW Operators"
+fi
 if ! published "Pressroom"; then
-  KEY=$($E exec $N-a papillon key add demo-press --user admin | grep -oE '\S{30,}' | head -1)
+  setup_key
   if ! $E exec $N-a papillon user list | grep -q '^printer'; then
     echo "Deploying Pressroom..."
     $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/pressroom.zip --name Pressroom | grep COMPLETED
@@ -90,18 +121,18 @@ if ! published "Pressroom"; then
   NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 PAPILLON_URL="http://localhost:$PORT" PAPILLON_API_KEY="$KEY" python3 tools/open_grants.py press
 fi
 if ! $E exec $N-a papillon user list | grep -q '^ellis'; then
-  KEY=$($E exec $N-a papillon key add demo-ledger --user admin | grep -oE '\S{30,}' | head -1)
+  setup_key
   $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/ledger-lane.zip --name "Ledger Lane" | grep COMPLETED
   person ellis --group "LL Clerks"
 fi
 if ! $E exec $N-a papillon user list | grep -q '^remy'; then
-  KEY=$($E exec $N-a papillon key add demo-dispatch --user admin | grep -oE '\S{30,}' | head -1)
+  setup_key
   $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/dispatch.zip --name Dispatch | grep COMPLETED
   person remy --group "DS Viewers"
 fi
 if [ -n "$ADVANCED" ] && ! $E exec $N-a papillon user list | grep -q '^carla'; then
   echo "Deploying Building Compliance..."
-  KEY=$($E exec $N-a papillon key add demo-advanced --user admin | grep -oE '\S{30,}' | head -1)
+  setup_key
   $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/building-compliance.zip --name "Building Compliance" | grep -E "FAILED|COMPLETED"
   person carla --first-name Carla --last-name Mendes --email carla@example.com --group "BC Compliance Officers"
   person ivan --first-name Ivan --last-name Petrov --email ivan@example.com --group "BC Inspectors"
@@ -111,6 +142,11 @@ if [ -n "$ADVANCED" ] && ! $E exec $N-a papillon user list | grep -q '^carla'; t
   person erin --first-name Erin --last-name Walsh --email erin@example.com --group "BC Structural Engineers"
   person fred --first-name Fred --last-name Lund --email fred@example.com --group "BC Fire Safety"
   $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/building-compliance.sql >/dev/null
+fi
+if [[ -n "$KEY" ]]; then
+  revoke_setup_key
+  trap - EXIT
+  unset KEY
 fi
 cat <<T
 
@@ -122,6 +158,8 @@ Papillon is running at http://localhost:$PORT
   dee          $PW     Designer, as a designer
   admin        $PW     everything, with the admin console
 
+Night Orchard: http://localhost:$PORT/suite/portal/orchard (sky club passes)
+Tideworks: sign in as ira at http://localhost:$PORT/suite/sites/tide
 Dispatch: sign in as remy at http://localhost:$PORT/suite/sites/county or try /suite/sites/sunny and /suite/sites/vector
 Ledger Lane: http://localhost:$PORT/suite/sites/ledger (ellis, invoice intake)
 Pressroom: http://localhost:$PORT/suite/portal/press (print shop board)
