@@ -2712,6 +2712,20 @@ def main():
     def group_members(gid):
         return sorted(m["id"] for g in adm("GET", "/suite/api/admin/groups")[1] if g["uuid"] == gid for m in g["members"])
     group, subgroup = [adm("POST", S+"objects", {"kind":"group", "name":n})[1]["uuid"] for n in ("Dispatch", "Runners")]
+    roster_spec = dict(kind="group", name="Dispatch trainees", parent=group,
+                       members=[dict(id="ben", group=False), dict(id=subgroup, group=True)])
+    eq("designers cannot create a populated group", dee("POST", S+"objects", roster_spec)[0], 403)
+    before = group_members(group)
+    for bad in [dict(id="missing-person", group=False), dict(id="ben", group=True), dict(id=group, group=True)]:
+        status, _ = adm("POST", S+"objects", dict(roster_spec, members=roster_spec["members"]+[bad]))
+        check("reject invalid member", 400 <= status < 500, status)
+        eq("failed creation leaves the parent unchanged", group_members(group), before)
+    status, created = adm("POST", S+"objects", roster_spec)
+    eq("retry the same group name", status, 200)
+    eq("initial roster includes a user and a group", group_members(created["uuid"]), sorted(["ben", subgroup]))
+    eq("parent contains the new group", group_members(group), [created["uuid"]])
+    eq("admin console can still remove it", adm("POST", f"/suite/api/admin/groups/{group}/members",
+       dict(id=created["uuid"], group=True, remove=True))[0], 200)
     for g, who_, is_group in [(group, "ana", False), (group, "ben", False), (group, subgroup, True), (subgroup, "ana", False)]:
         assert adm("POST", f"/suite/api/admin/groups/{g}/members", {"id":who_, "group":is_group})[0] == 200
     def remove_steps(members, target=group):

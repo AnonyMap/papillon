@@ -125,6 +125,25 @@ export async function createBox(kind, app, done, opener) {
     } else { parts.push(field('Save In', f, 'The object gets its security from this folder')); get.parent = () => f.value; inherits = () => !!f.value && kind !== 'processModel'; } }
   // A new group can go straight inside another, such as a role group inside the application's Users group
   if (kind === 'group') { const groups = all.filter(o => o.kind === 'group').sort((a, b) => a.name.localeCompare(b.name)), pg = select([['', 'None'], ...groups.map(g => [g.uuid, g.name])], ''); parts.push(field('Parent group', pg, 'Members of this group also count as members of the parent')); get.parent = () => pg.value;
+    if (session.user.role === 'admin') {
+      const members = new Map(), chosen = h('div', { class: 'row tight-wrap' }), q = input('', { placeholder: 'Type a name' }), results = h('div', { class: 'pal switch' });
+      const label = x => x.$obj === 'user' && x.id !== x.label ? `${x.label} (${x.id})` : x.label;
+      const draw = () => fill(chosen, ...Array.from(members, ([key, x]) => btn(label(x) + ' ×', () => {
+        members.delete(key); draw(); q.focus();
+      }, 'small', { 'aria-label': 'Remove ' + label(x) })));
+      q.oninput = act(async () => {
+        const term = q.value.trim(); fill(results);
+        if (!term) return;
+        const matches = await api('GET', 'people?q=' + enc(term));
+        if (q.value.trim() !== term) return;
+        if (!matches.length) return fill(results, h('p', { class: 'muted' }, 'No matching people or groups.'));
+        fill(results, ...matches.map(x => h('button', { type: 'button', onclick: () => {
+          members.set(x.$obj + ':' + x.id, x); draw(); q.value = ''; fill(results); q.focus();
+        } }, icon(x.$obj === 'group' ? 'users' : 'user'), label(x))));
+      });
+      parts.push(field('Person or group', q, 'Select members to add when you create this group. Membership stays in this environment.'), results, chosen);
+      get.members = () => Array.from(members.values(), x => ({ id: x.id, group: x.$obj === 'group' }));
+    }
     const types = all.filter(o => o.kind === 'groupType'); if (types.length) { const gt = select([['', 'None'], ...types.map(t => [t.uuid, t.name])], ''); parts.push(field('Group type', gt)); get.groupType = () => gt.value; } }
   let file = null; if (kind === 'document') { file = h('input', { type: 'file', onchange: () => { if (!n.value.trim() || n.value === prefix + ' ') n.value = (file.files[0]?.name || '').replace(/\.[^.]+$/, ''); } }); parts.unshift(field('File', file)); }
   let appPrefix;

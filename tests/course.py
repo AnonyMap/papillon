@@ -47,8 +47,28 @@ def course(browser, url, guide):
         expect(d).to_contain_text(item)
     button(d, "Done").click()
     page.get_by_role("link", name="Build").click()
+    for action in ("Cancel", "Create"):
+        button(page, "New").click()
+        page.get_by_role("menuitem", name="Group", exact=True).click()
+        d.get_by_label("Name", exact=True).fill("WD Pilot")
+        expect(button(d, "Remove KC Mechanics")).to_have_count(0)
+        d.get_by_label("Person or group").fill("absent-pilot-user")
+        expect(d).to_contain_text("No matching people or groups.")
+        for name in ("KC Mechanics", "KC Mechanics", "KC Supervisors", "kc_iona"):
+            d.get_by_label("Person or group").fill(name)
+            d.locator(".pal button").filter(has_text=name).click()
+        expect(button(d, "Remove Iona Finch (kc_iona)")).to_be_visible()
+        button(d, "Remove KC Supervisors").click()
+        expect(button(d, "Remove KC Mechanics")).to_have_count(1)
+        button(d, action).click()
+        expect(d).to_have_count(0)
+
     groups = page.context.new_page()
     groups.goto(url + "/suite/admin/groups")
+    pilot = groups.get_by_role("row").filter(has=groups.get_by_text("WD Pilot", exact=True))
+    expect(pilot.locator(".chip")).to_have_count(2)
+    expect(pilot).to_contain_text("kc_iona")
+    expect(pilot).to_contain_text("KC Mechanics")
     users = groups.get_by_role("row").filter(has=groups.get_by_text("WD Users", exact=True))
     for crew in ("KC Dispatchers", "KC Mechanics", "KC Supervisors"):
         button(users, "Add").click()

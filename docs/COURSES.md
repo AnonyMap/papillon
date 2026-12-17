@@ -21,7 +21,7 @@ For a continuous hands-on project, [build Wheel Desk with Kestrel Cycleworks](CO
 
 | Topic | In Papillon | Status |
 |---|---|---|
-| Users and groups | Admin console → Users; Designer → New → Group. Put a group inside another from Admin console → Groups → (parent) → Add | Different route: making a group and filling it are separate steps |
+| Users and groups | Admin console → Users → New user. As an administrator choose Designer → New → Group, select a parent if needed, add users and groups under **Person or group**, then choose **Create** | To change membership later use **Admin console → Groups → Add** or remove a member. Direct memberships added here stay in this environment. |
 | Group types | Designer → New → Group Type (administrators), then the type and attribute values on each group's page; `getgroupattribute()` | Supported |
 | Application with a prefix, generated groups and folders | Designer → New Application, keep "Generate groups and folders" | Supported |
 | Folders and their security | New → Rule Folder / Process Model Folder / Knowledge Center / Folder; Security… on each | Supported. Folders pass their roles down, and Deny wins |

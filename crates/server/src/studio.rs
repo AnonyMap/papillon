@@ -645,6 +645,26 @@ fn create_object(h: &PHost, j: &J, generated: bool) -> Result<String> {
     if !app_id.is_empty() && (generated || s("parent").is_empty()) && kind != "datatype" { xml = crate::design::app_roles(h, app_id, &path, &xml)? }
     let (o, _) = store::save_xml(&mut **h.c.borrow_mut(), &path, &xml, &h.user.username, None)?;
     if !app_id.is_empty() { h.c.borrow_mut().execute("insert into pp_member values ($1,$2) on conflict do nothing", &[&app_id, &u])?; }
+    // Keep direct membership local, like Admin console changes. The object, parent
+    // link and roster share the create transaction, even if the last member fails.
+    if kind == "group" && j.get("members").is_some() {
+        let mut c = h.c.borrow_mut();
+        for m in j["members"].as_array().context("Choose a list of members")? {
+            let id = m["id"].as_str().context("Choose a person or group")?;
+            let group = m["group"].as_bool().context("Specify the member type")?;
+            if group {
+                if h.reg.get(id).is_none_or(|o| o.kind != "group") { bail!("Choose an existing group") }
+                if !parent.is_empty() && c.query_opt("with recursive ancestors(id) as (
+                    select $1::text union select m.grp from pp_group_member m join ancestors a on a.id=m.member where m.is_group
+                ) select 1 from ancestors where id=$2", &[&parent, &id])?.is_some() { bail!("A parent group cannot also be a member") }
+            } else if c.query_opt("select 1 from pp_user where username=$1 and active", &[&id])?.is_none() {
+                bail!("There is no active user named {id}")
+            }
+            if c.execute("insert into pp_group_member values ($1,$2,$3) on conflict do nothing", &[&u, &id, &group])? > 0 {
+                store::audit(&mut **c, &h.user.username, "group-change", &u, &m.to_string())?;
+            }
+        }
+    }
     if kind == "recordType" && j["importTable"] == true {
         store::audit(&mut **h.c.borrow_mut(), &h.user.username, "record.import-table", &u, &format!("appdata.{}", s("table")))?;
     } else { after(h, &o)?; }

@@ -43,6 +43,8 @@ As the administrator choose **Home → Forge (Designer) → New Application**. N
 
 Keep Build open. For each new object replace the entire suggested name, choose **Create** and, if **Review Object Security** opens, check the WD groups and choose **Save**. Editors open in new tabs. Use an administrator for this lab to create the groups. Designers can generate folders and, when an administrator enables [records.designers-use-existing-tables](ARCHITECTURE.md#existing-database-tables), import existing tables. The setting defaults to false.
 
+Try **Build → New → Group**. Name it **WD Pilot** and leave **Parent group** empty. Under **Person or group**, search for `kc_iona` and select **Iona Finch**. Search again and select **KC Mechanics**. Add **KC Supervisors**, then remove it with **×**. Choose **Create**. In **Admin console → Groups** verify that WD Pilot contains only `kc_iona` and KC Mechanics. This practice group grants no access to Wheel Desk. Its membership stays on this system.
+
 ### 2. Give the crews access
 
 In **Build** find **WD Rules & Constants**, **WD Process Models** and **WD Knowledge Center**. The first two are the **Save In** choices you will use for forms and processes. In a second tab open **Admin console → Groups**. On the **WD Users** row choose **Add**, type **KC Dispatchers** under **Person or group** and click the match. Repeat for **KC Mechanics** and **KC Supervisors**. Check all three chips on **WD Users**. Leave **WD Administrators** alone.
