@@ -103,6 +103,7 @@ Other editors send the server what changed, and it edits the stored XML (`crates
 | File in `web/` | Holds |
 |---|---|
 | `terms.js` | [Product names](TERMS.md) shared with the server, selected at startup by `/suite/api/boot` |
+| `plan.js`, `plan-diff.js` | Artificer drafts and revision review. Server-side `studio/plan.rs` projects the visible application design, validates additions and creates them with `studio/generate.rs` in one transaction. |
 | `studio.js` | The frame around every page and editor, and shared dialogs |
 | `views.js` | Applications, Explore, Build, Packages, Deploy, Monitor and application settings |
 | `designer.js`, `components.js` | Interface designer, and the components and settings it offers |

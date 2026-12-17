@@ -132,6 +132,14 @@ def fake_ai():
                     text = json.dumps(dict(name="Wrong", prefix="XX", personas=[], pages=[], processes=[],
                         records=[dict(name="Log", fields=[dict(name="title", type="Text"),
                             dict(name="areaId", type="Integer", references="WDX Area" if "WDX Job" in user else "RDX Area")])], questions=[], assumptions=[]))
+                if "Review the brief" in user:
+                    plan = json.loads(user.split("Current plan:\n")[1].split("\nRevision request:")[0])
+                    plan["records"][1]["fields"][0]["name"] = "summary"
+                    plan["records"][1]["fields"].pop()
+                    plan["records"][0]["fields"].append(dict(name="owner",type="Text"))
+                    plan["pages"].pop()
+                    plan["questions"] = ["Who signs?"]
+                    text = json.dumps(plan)
                 if "Revise it" in user:
                     text = text.replace("RDX","invalid prefix").replace("Repair Desk","Wrong name").replace('"persona":"Reviewers"', '"persona":"Unknown"')
             elif "You write expressions for Papillon" in body["messages"][0]["content"]:
@@ -4739,7 +4747,7 @@ def main():
         assert "COMPLETED" in r.stdout, r
         r = a.cli("user", "add", "ellis", "--group", "LL Clerks", "--password-stdin", stdin="papillon-demo\n")
         assert r.returncode == 0, r.stderr
-        # Plan calls have a quota of their own, independent of the expression draft.
+        # Three plan calls use a full quota of their own, independent of the expression draft.
         r = a.cli("user", "add", "planner", "--role", "designer", "--password-stdin", stdin="papillon-demo\n")
         assert r.returncode == 0, r.stderr
         r = a.cli("user", "add", "drafter", "--role", "designer", "--password-stdin", stdin="papillon-demo\n")
@@ -4749,14 +4757,16 @@ def main():
                 "-v", f"{ROOT}/tests:/t:ro", "-v", f"{ROOT}/examples/invoices:/samples:ro",
                 "-v", f"{ROOT}/target/screenshots:/out", "localhost/papillon-browser-test",
                 "python3", "/t/intake.py", a.url, b.url], check=True)
-        eq("invoice, picture draft and application plan", len(AI_SEEN) - start, 4)
+        eq("invoice, picture draft and application plan", len(AI_SEEN) - start, 5)
         image = base64.b64encode((ROOT / "examples/invoices/JP-042.png").read_bytes()).decode()
         check("AI got the actual invoice", image in json.dumps(AI_SEEN[start]))
         check("Designer sent the picture", image in json.dumps(AI_SEEN[start+1]))
         parts = AI_SEEN[start+2]["messages"][-1]["content"]
         check("Artificer sent both Word pages in order", parts[0]["type"] == "text" and
               re.search(r"repairs\.docx.*Repair intake.*dashboard with ticket totals", parts[0]["text"], re.S))
-        addition=AI_SEEN[start+3]["messages"][-1]["content"]
+        revision = AI_SEEN[start+3]["messages"][-1]["content"]
+        check("Artificer revision sends actual picture",revision[0]["image_url"]["url"]=="data:image/png;base64,"+image)
+        addition=AI_SEEN[start+4]["messages"][-1]["content"]
         check("existing app sent without rows","WDX Job" in addition and '"Workshop"' not in addition and "areaIdRecord" in addition)
         eq("addition made via browser",sql_one("select to_regclass('appdata.wdx_log') is not null"),"t")
         eq("Artificer built the edited record", sql_one("select to_regclass('appdata.wdx_job') is not null and to_regclass('appdata.wdx_ticket') is null"), "t")

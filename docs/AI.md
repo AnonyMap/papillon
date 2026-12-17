@@ -167,6 +167,12 @@ All five provider adapters can send a picture as an image part. The selected mod
 
 The server checks the file extension, signature and size before sending. The picture goes to the provider with the prompt and counts as part of the same metered, audited call. Files rejected locally cost no call. The `ai.max-document-mb` limit and the HTTP request limit also apply. Allow room for base64 encoding when setting `upload.max-mb`. Pictures are not saved with the draft.
 
+### Review a revision
+
+In **Revisions**, enter instructions and ask for a revision. **Review revision** shows each proposed addition, removal, rename, edit or reorder alongside your version. Check **Keep my version** for any change to skip, then choose **Accept revision**. Skipping an addition leaves it out. Skipping a removal restores the item. **Cancel** leaves the draft and its history alone. The provider call has already been counted.
+
+The comparison matches names first and infers renames from the remaining items. Ambiguous changes may appear as removals and additions. Check references, sample values and step order after mixing versions. **Restore** can bring back the plan you had before accepting.
+
 ## For builders: draft expressions
 
 Choose **Familiar** in a large expression editor in Forge. Drafting and explanations require an AI provider. Describe what the expression or interface should do, or how to change the current one, and the AI service drafts it. Papillon checks that the draft parses and shows it next to the token counts. **Use this draft** replaces the editor's text; nothing is saved until you save the object, so review it the way you would review a colleague's change. To rebuild a paper form, attach a picture or PDF up to 8 MiB and describe what you need. Check the filename and picture preview before choosing **Draft**. **Remove** clears the attachment. PDFs need Anthropic or Bedrock. Compare the resulting fields, labels and order against the original. With an expression in the editor, **Explain** describes what it does and points out parts that look wrong or fragile; it changes nothing.

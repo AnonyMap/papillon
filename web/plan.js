@@ -1,6 +1,7 @@
 // Application drafts live in this tab. Only Build it sends a plan to Designer for creation.
 import { h, fill, dialog, field, input, select, btn, session, api, go, confirmBox } from './core.js';
 import { encodeDocument, forgetNames } from './expr.js';
+import { comparePlans } from './plan-diff.js';
 import { term } from './terms.js';
 
 const builder = () => term('artificer');
@@ -59,6 +60,28 @@ export async function describe(name, prefix, description, app) {
     draft = { plan, history: [], problems };
     remember(label); draw();
   }
+  function review(r, prompt) {
+    const diff = comparePlans(draft.plan, r.plan);
+    function show(v) {
+      if (v === undefined) return '—';
+      if (!v || typeof v !== 'object') return String(v);
+      if (Array.isArray(v)) return v.map(show).join('\n');
+      return Object.entries(v).map(([key, value]) => key + ' · ' + show(value)).join('\n');
+    }
+    dialog('Review revision', [
+      note(diff.changes.length ? 'Choose which changes to accept. Check references and sample rows after keeping part of a rename.' : 'No changes proposed.'),
+      r.problems.map(note),
+      diff.changes.map(c => h('section', { class: 'plan-card plan-change' }, h('strong', {}, c.title),
+        h('div', { class: 'two' }, [['Mine', c.old], ['Proposed', c.next]].map(([title, value]) =>
+          h('div', {}, h('small', {}, title), h('div', { class: 'plan-value' }, show(value))))),
+        h('label', { class: 'one' }, h('input', { type: 'checkbox', onchange: e => { c.keep = e.target.checked; } }), 'Keep my version')))
+    ], [['Cancel', () => {}], diff.changes.length && ['Accept revision', () => {
+      remember('Before revision');
+      draft.plan = diff.result();
+      draft.problems = diff.changes.some(c => c.keep) ? [] : r.problems;
+      remember(prompt.slice(0, 60)); tab = 'Overview'; draw();
+    }, 'primary']].filter(Boolean), 'big');
+  }
   function promptBox(revise) {
     if (!enabled) return note((ai.valid || 'AI isn’t set up here.') + ' Pictures are disabled. You can still edit and build a plan by hand.');
     const ask = h('textarea', { rows: 4, maxlength: 4000, value: revise ? '' : description, placeholder: revise ? 'Add a review before saving each request.' : 'What do people need to do? What should the app track?' });
@@ -84,9 +107,7 @@ export async function describe(name, prefix, description, app) {
         if (!revise && !await replace()) return;
         const r = await api('POST', 'studio/ai/draft', { mode: 'plan', name, prefix, current: revise ? JSON.stringify(draft.plan) : '', prompt, document, app });
         if (!revise) return begin(r.plan, 'First draft', r.problems);
-        draft.problems = r.problems;
-        remember('Before revision');
-        draft.plan = r.plan; remember(prompt.slice(0, 60)); tab = 'Overview'; draw();
+        review(r, prompt);
       }), 'primary')];
   }
   fill(panel, inventory(), adminNote(), draft && btn('Resume draft · ' + (draft.plan.name || 'Untitled'), draw, 'primary'), promptBox(false),
