@@ -383,6 +383,7 @@ impl<'a> PHost<'a> {
         self.refresh_rows(t, w)
     }
     pub(crate) fn insert_rows(&self, t: &Table, v: &Value) -> R<Vec<Value>> {
+        self.wrote.set(true);
         let g = self.guards()?;
         let w = records::insert(&mut **self.c.borrow_mut(), &self.reg, t, v, &self.user.username, &g)?;
         self.refresh_rows(t, w)

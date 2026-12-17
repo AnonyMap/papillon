@@ -414,14 +414,31 @@ def exercise_generated(adm, ben, sql, sql_one):
     eq("Users can only update",[a["title"] for a in single.r["record"]["actions"]],["Update Car"])
     check("Users cannot open Delete",start("delete").status!=200)
     check("Users cannot start Delete model directly",Screen(ben,kind="start",model=actions["delete"]["target"]).status!=200)
+    def visibility(expr):
+        o=obj(car)
+        for a in o["data"]["actions"]:
+            if a["key"]=="update": a["visible"]=expr
+        c,r=adm("PUT",path+car,dict(version=o["version"],lists=dict(actions=o["data"]["actions"])))
+        assert c==200,r
+    visibility("""rv!record['recordType!FLX Car.relationships.related.fields.title'] = "North" """)
+    x=start("update")
+    send(x,"Title","Roadster")
+    send(x,"Submit")
+    eq("related visibility does not invalidate Update",rows(),"1|Roadster|8")
+    visibility("")
+    o=obj(car)
+    live=dict(name="checked",type="DateTime",custom=True,expr="now()")
+    c,r=adm("PUT",path+car,dict(version=o["version"],lists=dict(fields=o["data"]["fields"]+[live])))
+    assert c==200,r
     stale=start("update")
     send(stale,"Title","Stale")
     cancel=start("update")
     x=start("update")
-    check("update receives record","Coupe" in x.text(),x.r)
+    check("update receives record","Roadster" in x.text(),x.r)
     send(x,"Title","Sedan")
+    time.sleep(1.05)  # now() must differ even at whole-second precision.
     send(x,"Submit")
-    eq("update preserves key",rows(),"1|Sedan|8")
+    eq("Update with now() preserves key",rows(),"1|Sedan|8")
     c,r=stale.send("Submit")
     check("stale update refused",c==409 and "changed" in str(r),r)
     send(cancel,"Cancel")

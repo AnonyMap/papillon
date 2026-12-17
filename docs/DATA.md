@@ -33,7 +33,9 @@ Open a saved record type from its application. Set up the relationships first.
 3. Review the new objects in the application's Rules & Constants and Process Models folders. Check **Who sees it** and process security before sharing. The application’s Administrators and Users groups can create and update by default. Delete is limited to application and system administrators. Without configured groups, object permissions control Create and Update and only system administrators see Delete.
 4. Edit the generated interfaces and models as needed. They are snapshots. Generation refuses existing names, actions and populated summaries and rolls back the whole request on a conflict.
 
-Create asks for the primary key when the database has no default or identity generator. Enter a unique key. Update keeps the key fixed. If another writer changes the record while you edit, reopen the form and apply your changes again. Cancel still discards your edits.
+Create asks for the primary key when the database has no default or identity generator. Enter a unique key. Update keeps the key fixed. If another writer changes a visible stored field while you edit, reopen the form and apply your changes again. Cancel still discards your edits.
+
+Generated Update compares the row’s visible base fields with their opening values. Related records and custom fields such as `now()` are excluded. The row lock protects Write Records only when it runs in the same transaction as form submission. If you add a task, timer or other pause before the write, check for intervening edits again when the process resumes.
 
 Write forms mark required columns and show many-to-one references as dropdowns. The first non-key text field supplies the label when available. The matching target field supplies the value. To change them, select the dropdown in the interface designer and open **Data**. Choose a record type, the label and the value. Radio buttons, checkboxes and multiple dropdowns also support record data.
 
