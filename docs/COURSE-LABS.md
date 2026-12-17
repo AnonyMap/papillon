@@ -4,6 +4,10 @@ You run a bicycle fleet. Dispatchers need to find a bike, mechanics need its ser
 
 These are independent exercises for the [developer paths](COURSES.md). All names, tables, records and examples are fictional. No course download, cloud account, AI service or outgoing mail is required.
 
+**Check your progress in labs 1–10.** As a system administrator, open **Forge (Designer) → Kestrel Cycleworks → Explore → Check my lab progress**. The same button appears on **Wheel Desk → Explore**. From the administrator shell, run `papillon starter check` for all ten labs or `papillon starter check --lab 4` for one. On the demo below, use `podman exec wheel-lab-a papillon starter check --all`.
+
+The report looks for **Wheel Desk**, falling back to a single application with prefix **WD**. Use the object names in this guide. A fresh starter should show ten missing labs. The check reads saved work in this environment without running expressions, sending mail or changing data. Keep doing the hands-on tests. Check lab 10 on the **target** after import and repeat lab 2 there for all ten to show **Done**. The source cannot see the target’s deployment history.
+
 ## Prepare a training environment
 
 Use a disposable PostgreSQL environment with local sign-in and no SMTP host. Allow pop-ups for the site, because Forge (Designer) opens editors in new tabs. The hosted browser sample has no administrator shell. If you already run a configured, migrated Papillon, use its node account and `PAPILLON_HOME` and run **one command**.

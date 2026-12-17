@@ -59,7 +59,7 @@ enum Cmd {
     Audit { #[command(subcommand)] cmd: AuditCmd },
     /// Review this node's configured safeguards
     Security { #[command(subcommand)] cmd: SecurityCmd },
-    /// Set up a training database
+    /// Set up and check a training database
     Starter { #[command(subcommand)] cmd: StarterCmd },
     /// Manage people
     User { #[command(subcommand)] cmd: UserCmd },
@@ -92,6 +92,14 @@ enum SecretCmd {
 }
 #[derive(Subcommand)]
 enum StarterCmd {
+    /// Check saved Wheel Desk work in this database (all ten Associate labs by default)
+    Check {
+        /// Show only this lab (1–10)
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=10), conflicts_with="all")]
+        lab: Option<u8>,
+        /// Show every Associate lab
+        #[arg(long)] all: bool,
+    },
     /// Load Kestrel Cycleworks and print three one-time passwords (training only)
     Install,
 }
@@ -202,6 +210,20 @@ pub fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Security { cmd: SecurityCmd::Check { json,profile } } => security_check(&profile,json),
+        Cmd::Starter { cmd: StarterCmd::Check { lab, .. } } => {
+            let (cfg, p) = pool()?;
+            let report = crate::course::check(&cfg, &mut p.get()?)?;
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "{}", report.heading)?;
+            for l in report.labs {
+                if lab.is_some_and(|n| usize::from(n) != l.number) { continue }
+                let status = if l.missing.is_empty() { "Done" } else { "Missing" };
+                writeln!(out, "Lab {} · {status} · {}", l.number, l.title)?;
+                for item in l.done { writeln!(out, "  Done · {item}")? }
+                for item in l.missing { writeln!(out, "  Missing · {item}")? }
+            }
+            Ok(())
+        }
         Cmd::Starter { cmd: StarterCmd::Install } => starter(),
         Cmd::User { cmd } => user(cmd),
         Cmd::Key { cmd } => key(cmd),

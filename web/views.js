@@ -77,6 +77,18 @@ async function testCasesBox(id) {
 
 // ---- Explore ----
 
+async function labProgress() {
+  const report = await api('GET', 'studio/starter/check');
+  const list = items => items.length ? h('ul', {}, items.map(item => h('li', {}, item))) : '–';
+  const rows = report.labs.map(l => [
+    h('strong', {}, 'Lab ' + l.number + ' · ' + l.title),
+    h('span', { class: l.missing.length ? 'down' : 'up' }, l.missing.length ? 'Missing' : 'Done'),
+    list(l.missing),
+    list(l.done)
+  ]);
+  dialog(report.heading, table(['Lab', 'Status', 'Still needed', 'In place'], rows), [], 'big wide');
+}
+
 const SECTIONS = [['Sites', 'site', 'Where people use the application'], ['Record Types', 'recordType', 'The data the application works with'], ['Process Models', 'processModel', 'Work that moves between people and systems'], ['Connected Systems', 'connectedSystem', 'Other systems the application talks to'], ['Web APIs', 'webApi', 'Ways other systems can call the application']];
 export async function explore(app) {
   const id = app.uuid, can = app.level !== 'viewer', d = await api('GET', `studio/apps/${enc(id)}/explore`), reload = () => go(`/suite/design/app/${id}/explore`, true), see = k => { sessionStorage.setItem('pp-view-' + id, JSON.stringify({ types: k ? [k] : [] })); go(`/suite/design/app/${id}/build`); };
@@ -87,7 +99,8 @@ export async function explore(app) {
   const section = ([t, k, about]) => { const l = d.cards.filter(c => c.kind === k); return h('section', { class: 'xp-sec' }, h('header', {}, kindIcon(k), h('h2', {}, t), h('span', { class: 'xp-help', title: about }, icon('help', about)), h('span', { class: 'grow' }), l.length > 0 && h('button', { type: 'button', class: 'xp-link', onclick: () => see(k) }, 'See All ', h('span', {}, `(${l.length})`)), can && h('button', { type: 'button', class: 'xp-link', 'aria-label': 'New ' + label(k), onclick: act(() => createBox(k, id, reload)) }, icon('plus'), 'New')), l.length ? strip(l) : h('p', { class: 'muted' }, about + '. There are none yet.')); };
   const start = [['recordType', 'New Record Type', 'Start with the data: what it is and how it connects'], ['interface', 'New Interface', 'Design a form to collect data'], ['processModel', 'New Process Model', 'Assign work and connect the steps'], ['site', 'New Site', 'Start with what people see']];
   const sideHead = (i, t, ...b) => h('header', {}, icon(i), h('h2', { class: 'grow' }, t), b), docs = d.settings.docs || [], s = d.settings;
-  const side = h('aside', { class: 'dz-side', 'aria-label': 'About this application' }, h('section', {}, sideHead('shapes', 'Application', tool('download', 'Export application', () => download('export/' + enc(id)))), h('p', {}, app.description || h('span', { class: 'muted' }, 'No description.'))),
+  const side = h('aside', { class: 'dz-side', 'aria-label': 'About this application' }, h('section', {}, sideHead('shapes', 'Application', tool('download', 'Export application', () => download('export/' + enc(id)))), h('p', {}, app.description || h('span', { class: 'muted' }, 'No description.')),
+    admin() && d.course && btn('Check my lab progress', labProgress, 'small')),
     h('section', {}, sideHead('package', 'Packages', admin() && tool('upload', 'Import package', () => importBox(reload)), can && tool('plus', 'Create package', () => packageBox(id, null, reload))), d.packages.slice(0, 3).map(p => h('div', { class: 'side-row' }, h('span', { class: 'round' }, icon('package')), h('div', {}, h('button', { type: 'button', class: 'linkish strong', onclick: () => { sessionStorage.setItem('pp-package-' + id, p.id); go(`/suite/design/app/${id}/build`); } }, p.name), h('small', {}, `${when(p.updatedAt)} by ${p.updatedBy} `, h('span', { class: 'pill' }, p.objects.length))))), d.packages.length ? h('div', { class: 'right' }, link(`/suite/design/app/${id}/packages`, 'See All', icon('chevron-right'))) : h('p', { class: 'muted' }, 'Gather the objects for one change, to deploy them together.')),
     h('section', {}, sideHead('users', 'Groups'), h('div', { class: 'side-row' }, h('span', { class: 'round' }, icon('users')), h('button', { type: 'button', class: 'linkish strong', onclick: () => see('group') }, 'See All Groups ', h('span', {}, `(${d.groups.length})`))), h('div', { class: 'side-row' }, h('span', { class: 'round' }, icon('shield')), h('button', { type: 'button', class: 'linkish strong', onclick: act(() => securitySummary(id)) }, 'Security Summary'))),
     h('section', {}, sideHead('book', 'Documentation', docs.length > 0 && can && tool('pencil', 'Edit documentation', () => docsBox(id, can, reload))), docs.map(x => h('div', { class: 'side-row' }, h('span', { class: 'round' }, icon(x.url.startsWith('/') ? 'file' : 'link')), h('a', { href: x.url, target: '_blank', rel: 'noopener noreferrer' }, x.name))), !docs.length && h('div', { class: 'side-empty' }, icon('book'), h('p', {}, 'Keep requirements, designs and team agreements with the application.'), can && h('button', { type: 'button', class: 'btn small', onclick: act(() => docsBox(id, can, reload)) }, icon('pencil'), 'Add Documentation'))));
