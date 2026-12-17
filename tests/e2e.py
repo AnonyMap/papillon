@@ -2671,6 +2671,12 @@ def main():
     c, imported = adm("POST", S+"objects", dict(spec,fields=fields_db))
     check("use the table without adding default columns", c == 200 and sql_one("select count(*) from information_schema.columns where table_schema='appdata' and table_name='b6_stock'") == "7", imported)
     eq("the existing row opens by its real key", Screen(adm,kind="record",type=imported["uuid"],id=1).r["title"], "Lamp")
+    sql("create view appdata.b6_ready as select stock_no as id, sku, total from appdata.b6_stock where ready")
+    check("views are offered too", "b6_ready" in adm("GET", S + "tables")[1])
+    view_fields = adm("GET", S + "tables/b6_ready")[1]
+    eq("a view's id column is its key", [(x["name"], x["key"]) for x in view_fields], [("id", True), ("sku", False), ("total", False)])
+    c, ready = adm("POST", S+"objects", dict(kind="recordType", name="Ready Stock", table="b6_ready", importTable=True, fields=view_fields))
+    eq("a record type reads a view", (c, Screen(adm, kind="record", type=ready.get("uuid"), id=1).r["title"] if c == 200 else ready), (200, "Lamp"))
 
     section("Read-time custom fields")
     stock = S + "objects/" + imported["uuid"]

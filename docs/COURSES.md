@@ -29,7 +29,7 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Record type with a new table | New → Record Type, then add fields in Data Model | Supported |
 | Lookup (choice list) fields that make a related record type | Make the related record type, add the field, then New relationship | Being added as a single step |
 | Sample data in data preview | — | Being added |
-| Relationships (one to many, many to one, one to one) | Record type → Data Model → New relationship | Supported. Many to many uses a joining record type, as in Appian |
+| Relationships (one to many, many to one, one to one) | Record type → Data Model → New relationship | Supported. Many to many uses a joining record type, as in Appian ([DATA.md](DATA.md#many-to-many)) |
 | Record events | Record type → Record Events → Track record events | Supported |
 | Record list columns | Record type → List → "Build a grid from the fields", then edit the grid | Different route: columns are an expression for now |
 | User filters | Record type → User Filters → New user filter | Supported |
@@ -62,7 +62,7 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Health and risk review | Admin console → Overview health; Designer → Design Guidance; `papillon doctor`; `papillon security check` | Partly: a single report is being added |
 | Watching processes, errors and memory | Designer → Monitor; Admin console → Processes; metrics | Supported. Memory is PostgreSQL storage here, not heap |
 | Archiving and deleting finished processes | `cleanup.process-days` | Partly: per-model settings are being added |
-| Data modelling: many-to-many, views, triggers, stored procedures | Record types and relationships; SQL scripts in the package for views, triggers and procedures | Supported. Records on a view are being tested |
+| Data modelling: many-to-many, views, triggers, stored procedures | Record types and relationships; SQL scripts in the package for views, triggers and procedures | Supported, including record types on a view. See [DATA.md](DATA.md) |
 | Record-level security | Record type → Record-Level Security | Supported |
 | Field-level security | — | Not yet. Use separate record types or record-level rules |
 | Connected systems: basic, API key, OAuth client credentials and authorization code | New → Connected System | Supported |
@@ -83,7 +83,7 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Deployment APIs (inspect, deploy, status) | `/suite/deployment-management/v1…v3` | Supported |
 | Deployment approvals | Your pipeline's approval step | Not built in |
 | High availability and scaling | Interchangeable nodes; [KUBERNETES.md](KUBERNETES.md), [ANSIBLE.md](ANSIBLE.md) | Supported. Appian Cloud's hosted options don't apply |
-| High-volume data design | PostgreSQL indexes, partitions and views | Supported, with an index guide being written |
+| High-volume data design | PostgreSQL indexes, partitions and views | Supported. [DATA.md](DATA.md) covers indexes, partitions and finding slow queries |
 | Security review of an application | Object security, record security, audit; [AUTHORIZATION.md](AUTHORIZATION.md) | Supported |
 | Governance and naming checks | Design Guidance | Partly |
 

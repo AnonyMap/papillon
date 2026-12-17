@@ -129,7 +129,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("GET", ["tables"]) => tx(app, u, |h| {
             if !u.admin() { return deny(403, "Only administrators can browse database tables") }
             let rows = h.c.borrow_mut().query("select table_name::text from information_schema.tables
-                where table_schema='appdata' and table_type='BASE TABLE' order by table_name", &[])?;
+                where table_schema='appdata' and table_type in ('BASE TABLE','VIEW') order by table_name", &[])?;
             js(json!(rows.iter().map(|r| r.get::<_, String>(0)).collect::<Vec<_>>()))
         }),
         ("GET", ["tables", name]) => tx(app, u, |h| js(table_fields(h, name, false)?)),
@@ -472,15 +472,16 @@ pub(crate) fn table_fields(h: &PHost, name: &str, lock: bool) -> Result<J> {
     let mut c = h.c.borrow_mut();
     if lock { c.batch_execute(&format!("lock table appdata.{} in access share mode", crate::db::ident(name)))
         .map_err(|_| anyhow!(Http(400, "The table is unavailable. Choose an existing table in appdata".into())))?; }
+    // A view has no primary key: its column named id identifies the record
     let rows = c.query("select a.attname::text, t.typname::text, exists (
-            select 1 from pg_constraint k where k.conrelid=r.oid and k.contype='p' and a.attnum=any(k.conkey)),
+            select 1 from pg_constraint k where k.conrelid=r.oid and k.contype='p' and a.attnum=any(k.conkey)) or (r.relkind in ('v','m') and a.attname='id'),
             a.attgenerated <> ''
         from pg_class r join pg_namespace n on n.oid=r.relnamespace
         join pg_attribute a on a.attrelid=r.oid join pg_type t on a.atttypid=t.oid
-        where n.nspname='appdata' and r.relname=$1 and r.relkind in ('r','p')
+        where n.nspname='appdata' and r.relname=$1 and r.relkind in ('r','p','v','m')
           and a.attnum>0 and not a.attisdropped order by a.attnum", &[&name])?;
     if rows.is_empty() { bail!("Choose an existing table in appdata") }
-    if rows.iter().filter(|r| r.get::<_, bool>(2)).count() != 1 { bail!("Choose a table with a single-column primary key") }
+    if rows.iter().filter(|r| r.get::<_, bool>(2)).count() != 1 { bail!("Choose a table with a single-column primary key, or a view with a column named id") }
     let mut fields = vec![];
     for r in rows {
         let col: String = r.get(0);

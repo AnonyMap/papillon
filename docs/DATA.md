@@ -1,0 +1,66 @@
+# Data modelling
+
+Record types in Papillon read and write PostgreSQL tables in the `appdata` schema directly. There is no copy of the data to keep in step, so what you see in a record list is what's in the table at that moment. This page covers the patterns that come up as an application grows: many-to-many relationships, views, indexes and large tables.
+
+## Relationships
+
+In a record type's **Data Model**, **New relationship** joins it to another record type:
+
+- **Many to one**: this record holds the other's key, such as a request's `departmentid`. Use it for lookups.
+- **One to many**: the other record holds this one's key, such as a vehicle's maintenance visits.
+- **One to one**: as many to one, for a record that extends another.
+
+Queries follow relationships with `recordType!Request.relationships.department.fields.name`, and `a!queryRecordType` can filter, sort and group by fields across them.
+
+### Many to many
+
+Papillon, like Appian, models a many-to-many relationship with a joining record type. For employees who work on several projects:
+
+1. Make **Employee** and **Project** as usual.
+2. Make **Assignment** with `employeeid`, `projectid`, and anything about the pairing itself, such as `role` or `since`.
+3. On **Assignment**, add two **Many to one** relationships: `employee` and `project`.
+4. On **Employee** and on **Project**, add a **One to many** relationship to **Assignment**: `assignments`.
+
+An employee's projects are then `recordType!Employee.relationships.assignments.relationships.project.fields.name`. To add someone to a project, write an Assignment record.
+
+Add a unique index so the same pair can't be written twice (see [Database scripts](#change-the-database-with-a-package)):
+
+```sql
+create unique index assignment_pair on appdata.assignment (employeeid, projectid);
+```
+
+## Record types on a view
+
+Administrators can base a record type on a view as well as a table: in **New → Record Type**, the list of existing tables includes views. A view has no primary key, so it needs a column named `id` that is unique for each row. Use a view to:
+
+- join or summarise tables for a report, such as totals per month;
+- show part of a table, such as only open cases;
+- present data from another schema your administrator has made available.
+
+PostgreSQL can write through a simple view (one table, no grouping). Writes to any other view fail, so leave Create and Update actions off record types on such views, or put the write in a stored procedure.
+
+## Indexes and large tables
+
+PostgreSQL finds rows quickly when the columns you filter, sort or join on are indexed. A table's primary key is indexed already. Add indexes for:
+
+- **relationship keys**, such as `departmentid` on Request: every related list and every relationship filter uses them;
+- **fields in default filters and sorts** of record lists and grids, such as `status` and `createdon`;
+- **fields in user filters** people use often.
+
+```sql
+create index request_department on appdata.request (departmentid);
+create index request_open on appdata.request (createdon desc) where status <> 'Closed';
+```
+
+To find slow queries, turn on PostgreSQL's `pg_stat_statements` and look at the queries with the highest total time, or set `log_min_duration_statement` to log any query slower than, say, 500 ms. `explain analyze` on a logged query shows whether it used an index. Papillon's **Monitor → Response Times** shows which rules and screens are slow, which tells you where to look.
+
+For tables that grow without end, such as logs and events:
+
+- Keep record lists paged (grids are, by default) and give them a default filter, such as the last 90 days.
+- Aggregate with `a!queryRecordType` groupings and measures rather than fetching rows and counting in an expression.
+- Consider partitioning by month with PostgreSQL's declarative partitioning; record types work on a partitioned table as on any other.
+- Archive old rows to another table with a scheduled process or a database job.
+
+## Change the database with a package
+
+Create tables, views, indexes, triggers and stored procedures with SQL files in the package's `databaseScripts/` folder. They run once, in order, when the package is deployed, so every environment gets the same database. [OPERATIONS.md](OPERATIONS.md#database-scripts-in-deployments) has the rules. Call a stored procedure from an expression or process with `a!executeStoredProcedureForQuery` and its relatives ([COMPATIBILITY.md](COMPATIBILITY.md#stored-procedures)).
