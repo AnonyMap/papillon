@@ -31,7 +31,7 @@ Keep the three one-time passwords private. Sign in to each account in a separate
 
 On Home open **Kestrel Workshop**. Change the estimate from 125 to 150 and tab out. **Bench approval** should change to **Supervisor review**. This calculator saves no repairs. Open the **Kestrel Cycleworks** application as admin to inspect its rule and interface later. Build your work in a separate application.
 
-**Names in both modes.** Throughout the guide **Forge (Designer)** means the default tab followed by the industry label. **Augury (Health Check)** works the same way. Every other control used below keeps its label. An administrator can change **Admin console → Settings → ui.terminology → Change**, select `industry` or `papillon`, save and reload. See [the complete name table](TERMS.md).
+**Names in both modes.** Throughout the guide **Forge (Designer)** means the default tab followed by the industry label. **Augury (Health Check)** and **Artificer (Composer)** follow the same convention. An administrator can change **Admin console → Settings → ui.terminology → Change**, select `industry` or `papillon`, save and reload. See [the complete name table](TERMS.md).
 
 ## Associate path
 
@@ -39,9 +39,9 @@ Build the application in labs 1–6. Labs 7–10 turn it into a working site and
 
 ### 1. Create the application
 
-As the administrator choose **Home → Forge (Designer) → New Application**. Name it **Wheel Desk**, check the prefix **WD**, keep **Generate groups and folders to secure and organize objects** checked and choose **Create**. Review **WD Administrators**, **WD Users**, **WD Rules & Constants** and **WD Process Models**, then choose **Done → Build**.
+As the administrator choose **Home → Forge (Designer) → New Application**. To see the application planner, click **Describe it** and check the **Artificer (Composer)** heading. Close it without drafting a plan and choose **New Application** again. Name it **Wheel Desk**, check the prefix **WD**, keep **Generate groups and folders to secure and organize objects** checked and choose **Create**. Review **WD Administrators**, **WD Users**, **WD Rules & Constants** and **WD Process Models**, then choose **Done → Build**.
 
-Keep Build open. For each new object replace the entire suggested name, choose **Create** and, if **Review Object Security** opens, check the WD groups and choose **Save**. Editors open in new tabs. Use an administrator for this lab to create the groups. Designers can generate folders and, when an administrator enables [records.designers-use-existing-tables](ARCHITECTURE.md#existing-database-tables), import existing tables. The setting defaults to false.
+Keep Build open. For each new object replace the entire suggested name, choose **Create** and, if **Review Object Security** opens, check the WD groups and choose **Save**. Editors open in new tabs. Groups stay in Build. Use an administrator for this lab to create the groups. Designers can generate folders and, when an administrator enables [records.designers-use-existing-tables](ARCHITECTURE.md#existing-database-tables), import existing tables. The setting defaults to false.
 
 Try **Build → New → Group**. Name it **WD Pilot** and leave **Parent group** empty. Under **Person or group**, search for `kc_iona` and select **Iona Finch**. Search again and select **KC Mechanics**. Add **KC Supervisors**, then remove it with **×**. Choose **Create**. In **Admin console → Groups** verify that WD Pilot contains only `kc_iona` and KC Mechanics. This practice group grants no access to Wheel Desk. Its membership stays on this system.
 
@@ -186,7 +186,7 @@ podman exec wheel-test-a papillon starter install
 ```
 
 3. Sign in as the target administrator at [port 8092](http://localhost:8092/suite/). Choose **Forge (Designer) → Deploy → Import Package**. Select `wheel.zip` under **Package**, click **Inspect**, resolve missing dependencies or errors and click **Import**. Check **Deploy → View Details** for failed objects. An import can succeed for some objects and fail for others.
-4. Repeat lab 2 on the target. The three crews you added through **Admin console → Groups** do not travel with this export. Test the Fleet total and the 150-credit route with the **target** users. Packages transfer design objects. The starter supplies the database constraints, rows and accounts independently. A test run in the source stays there. Interchange with a live Appian system is unverified.
+4. On the target repeat lab 2. Verify that **WD Pilot** and **WD Users** arrive empty before adding the three crews to WD Users. Leave WD Pilot empty on the target. Test the Fleet total and the 150-credit route with the **target** users. Packages transfer design objects. The starter supplies the database constraints, rows and accounts independently. A test run in the source stays there. Interchange with a live Appian system is unverified.
 
 ## Senior path
 
@@ -206,7 +206,7 @@ Continue in the original Wheel Desk environment. Keep the second one for the fin
 
 ### S3. Read the health report
 
-Open **Admin console → Augury (Health Check)**. Choose **Refresh**, inspect a finding's count, affected objects and suggested action, and **Download JSON**. If there are no findings, keep the clean snapshot. Compare **Forge (Designer) → Monitor → Design Guidance** for object-specific advice such as missing descriptions. Correct a description, save and refresh. [Papillon's thresholds](OPERATIONS.md#augury-health-check) are its own. The process storage figures refer to PostgreSQL.
+Open **Admin console → Augury (Health Check)**. Choose **Refresh**, inspect a finding's count, affected objects and suggested action, and **Download JSON**. If there are no findings, keep the clean snapshot. Compare **Forge (Designer) → Monitor → Design Guidance** for object-specific advice such as missing descriptions. Find **WD_Estimate** under **Descriptions**. Open its editor and choose **Object settings → Properties…**. Enter a description, save and refresh Monitor. The recommendation should disappear. [Papillon's thresholds](OPERATIONS.md#augury-health-check) are its own. The process storage figures refer to PostgreSQL.
 
 ### S4. Restrict acquisition costs
 
@@ -216,7 +216,7 @@ The rule applies to this record type. Identifiers and join fields remain visible
 
 ### S5. Save boundary tests
 
-Create **New → Expression Rule → WD_NeedsReview**. Add **Rule Inputs → + → amount → Integer → Add**, enter `ri!amount >= 150` and save. Set the test value to `149`, choose **Test Rule** and expect false. Open **Test Cases → New Test Case**. For each case set its name, input and **Passes when → The output equals…**. Enter the expression in **Check** and save.
+Create **New → Expression Rule → WD_NeedsReview**. Add **Rule Inputs → + → amount → Integer → Add**, enter `ri!amount >= 150` and save. Set the test value to `149`, choose **Test Rule** and expect **No** (false). At 150 the result is **Yes** (true). Open **Test Cases → New Test Case**. For each case set its name, input and **Passes when → The output equals…**. Enter the expression in **Check** and save.
 
 | Name | amount | Check |
 |---|---:|---|

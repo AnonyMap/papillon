@@ -3,6 +3,7 @@
 #   tests/all.sh            everything
 #   tests/all.sh quick      without the browser
 #   tests/all.sh site       only the sample for GitHub Pages: build it, then use it in a browser
+# COURSE_TERMINOLOGY=industry runs the Kestrel walkthrough with industry labels.
 # PAPILLON_CORPUS=folder also reads every Appian export found in that folder.
 # DEMO_NAME=x PORT=n run the browser tests on their own demo, beside another checkout's.
 set -euo pipefail
@@ -55,6 +56,14 @@ keys=$($E exec "$DEMO_NAME-a" papillon key list)
 if [[ -n "$keys" ]]; then echo "The fresh demo retained an API key after setup"; exit 1; fi
 $E run --rm --network host --security-opt label=disable -v "$PWD/tests:/t:ro" -v "$PWD/target/screenshots:/out" localhost/papillon-browser-test python3 /t/browser.py "http://127.0.0.1:$PORT" /out
 echo "== Kestrel course labs"
+# Give the import target its own database and demo name. Avoid neighboring test ports.
+course_target="$DEMO_NAME-course-$$"
+course_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+trap 'DEMO_NAME="$course_target" ./demo.sh stop >/dev/null; ./demo.sh stop >/dev/null' EXIT
+DEMO_NAME="$course_target" PORT="$course_port" ./demo.sh >/dev/null
+$E exec "$course_target-a" papillon starter install >/dev/null
+course_args=()
+if [[ "${COURSE_TERMINOLOGY:-}" == industry ]]; then course_args+=(--industry); fi
 $E exec "$DEMO_NAME-a" papillon starter install >/dev/null
-$E run --rm --network host --security-opt label=disable -v "$PWD/tests:/t:ro" -v "$PWD/docs/COURSE-LABS.md:/guide.md:ro" localhost/papillon-browser-test python3 /t/course.py "http://127.0.0.1:$PORT" /guide.md
+$E run --rm --network host --security-opt label=disable -v "$PWD/tests:/t:ro" -v "$PWD/docs/COURSE-LABS.md:/guide.md:ro" localhost/papillon-browser-test python3 /t/course.py "http://127.0.0.1:$PORT" /guide.md "http://127.0.0.1:$course_port" "${course_args[@]}"
 echo "All passed. Screenshots are in target/screenshots."
