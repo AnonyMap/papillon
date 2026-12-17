@@ -163,7 +163,7 @@
   title: Audit log storage capacity
   status: implemented
   responsibility: shared
-  implementation: Each node appends sign-in and administrative records to its own `logs/audit.csv`; design changes are kept in PostgreSQL. Both can be forwarded to a SIEM. `audit.retention-days` sets how long Papillon keeps them.
+  implementation: Each node appends sign-in and administrative records to its own `logs/audit.csv`; design changes are kept in PostgreSQL. Both can be forwarded to a SIEM: on Kubernetes each node also writes its audit records to standard output as JSON for the cluster's log collector. `audit.retention-days` sets how long Papillon keeps them.
   customer: Size storage for the retention period and forward records to the SIEM.
   settings: [audit.retention-days]
 

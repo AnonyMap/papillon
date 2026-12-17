@@ -38,6 +38,9 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("login.notice", "", "Text everyone must accept on the sign-in page before signing in, such as a system use notice. A blank line starts a new paragraph. Empty shows none"),
     ("login.notice-title", "Notice", "Heading above the sign-in notice"),
     ("login.notice-button", "I agree", "The button that accepts the sign-in notice"),
+    ("marking.text", "", "A marking shown in a bar at the top and bottom of every page, such as CUI or UNCLASSIFIED. Empty shows none"),
+    ("marking.background", "#502b85", "Background colour of the marking bars, as #rrggbb"),
+    ("marking.color", "#ffffff", "Text colour of the marking bars, as #rrggbb"),
     ("login.max-failures", "5", "Failed sign-ins before an account is locked for a while"),
     ("login.lockout-minutes", "15", "How long a locked account stays locked"),
     ("password.min-length", "10", "Shortest password that Papillon accepts. At least 8"),
@@ -129,16 +132,19 @@ impl Topology {
         Ok(t)
     }
 }
+fn hex_colour(v: &str) -> bool { v.len() == 7 && v.starts_with('#') && v[1..].chars().all(|c| c.is_ascii_hexdigit()) }
 /// Only these non-secret defaults can be changed from the console. Read them at
 /// the point of use so a second node sees a committed change on its next request.
 pub fn editable(k: &str) -> bool {
-    matches!(k, "tasks.email" | "export.max-rows" | "cleanup.screen-hours" | "node.forget-hours" | "login.notice" | "login.notice-title" | "login.notice-button")
+    matches!(k, "tasks.email" | "export.max-rows" | "cleanup.screen-hours" | "node.forget-hours" | "login.notice" | "login.notice-title" | "login.notice-button" | "marking.text" | "marking.background" | "marking.color")
 }
 pub fn validate_default(k: &str, value: &str) -> Result<()> {
     let max = match k {
         "tasks.email" => return if matches!(value, "true" | "false") { Ok(()) } else { bail!("Choose true or false") },
         "login.notice" => return if value.chars().count() <= 20_000 { Ok(()) } else { bail!("Keep the notice under 20,000 characters") },
         "login.notice-title" | "login.notice-button" => return if (1..=100).contains(&value.trim().chars().count()) { Ok(()) } else { bail!("Enter 1 to 100 characters") },
+        "marking.text" => return if value.chars().count() <= 200 && !value.contains('\n') { Ok(()) } else { bail!("Keep the marking to one line under 200 characters") },
+        "marking.background" | "marking.color" => return if hex_colour(value) { Ok(()) } else { bail!("Enter a colour like #502b85") },
         "export.max-rows" => 1_000_000,
         "cleanup.screen-hours" => 365_000,
         "node.forget-hours" => 100_000,
@@ -203,6 +209,7 @@ impl Config {
             map.insert("tracing.endpoint".into(), String::new());
         }
         let c = Config { home: home.into(), map, sources, topology };
+        for k in ["marking.text", "marking.background", "marking.color"] { validate_default(k, c.get(k)).with_context(|| format!("{k} is not valid"))?; }
         for k in ["server.port", "db.port", "smtp.port"] { c.get(k).parse::<u16>().with_context(|| format!("{k} must be a port number"))?; }
         ensure!(matches!(c.get("server.trusted-proxy-hops").parse::<u8>(), Ok(1..=10)), "server.trusted-proxy-hops must be 1 to 10");
         if !matches!(c.get("documents.storage"), "database" | "s3") { bail!("documents.storage must be database or s3") }

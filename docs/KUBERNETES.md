@@ -210,6 +210,16 @@ PAPILLON_ADMIN_PASSWORD_FILE or PAPILLON_SSO_OIDC_CLIENT_SECRET_FILE in
 set `oidcPrivateKeySecret` alone to supply both the key path and auth method.
 See the [ICAM overlay](../deploy/helm/examples/daf-icam.yaml).
 
+### Audit records
+
+A pod's `logs/` folder goes when the pod does, so each node also writes its audit records (sign-ins, failures, account and setting changes) to standard output, one JSON object a line with `"type":"audit"`:
+
+```json
+{"time":"2026-12-16T22:51:04Z","type":"audit","user":"ben","address":"203.0.113.7","action":"login","target":""}
+```
+
+Have the cluster's log collector (Fluent Bit, Vector, the Big Bang logging stack, or the cloud's agent) forward lines with `"type":"audit"` from `papillon-web` and `papillon-engine` pods to your SIEM, and keep them as long as your SSP requires. Every node writes its own, so the full record is the union across pods. Design changes are also kept in the database, in Admin → Audit.
+
 ## Promote an application
 
 Run the CLI on a trusted runner with network access to both environments.

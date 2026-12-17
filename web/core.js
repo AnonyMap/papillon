@@ -386,9 +386,20 @@ export async function route() {
     if (mine !== routing || leaving) return;
     if (e.code !== 401) { console.error(e); shell('', h('div', { class: 'oops' }, h('h1', {}, 'This page can’t be shown'), h('p', {}, e.message), btn('Go to Home', () => go('/suite/'))), 'Problem'); } }
 }
+// The system's marking, such as CUI, in a bar at the top and bottom of every page. Portals are public and don't show it
+async function marking() {
+  let m = null;
+  try { m = await api('GET', 'marking'); } catch (e) { console.error(e); }
+  document.querySelectorAll('.marking').forEach(e => e.remove());
+  document.documentElement.classList.toggle('marked', !!m);
+  if (!m) return;
+  const bar = place => h('div', { class: 'marking ' + place, role: place === 'top' ? 'banner' : 'contentinfo', 'aria-label': 'System marking', style: { background: m.background, color: m.color } }, m.text);
+  document.body.prepend(bar('top')); document.body.append(bar('bottom'));
+}
 async function start() {
   // Portals are public: no one signs in
   session.portalZone = null;
   if (location.pathname.startsWith('/suite/portal/')) return (await import('./run.js')).portal();
+  await marking();
   try { Object.assign(session, await api('GET', 'me')); } catch (e) { if (e.code !== 401) toast(e.message, true); session.user = null; } await route(); }
 start();

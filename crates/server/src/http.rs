@@ -117,6 +117,11 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             }
             return admin::logo(&mut app.pool.get()?, hash)
         }
+        ["suite", "api", "marking"] if get => {
+            let mut c = app.pool.get()?;
+            let t = app.cfg.effective(&mut c, "marking.text")?;
+            return Ok(Resp::json(if t.trim().is_empty() { json!(null) } else { json!({ "text": t.trim(), "background": app.cfg.effective(&mut c, "marking.background")?, "color": app.cfg.effective(&mut c, "marking.color")? }) }))
+        }
         ["suite", "api", "branding"] if get => return Ok(Resp::json(admin::branding(&mut app.pool.get()?)?)),
         ["suite", "api", "login", "options"] if get => {
             let mut c = app.pool.get()?;

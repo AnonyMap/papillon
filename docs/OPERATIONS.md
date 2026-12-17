@@ -110,6 +110,10 @@ New local passwords must avoid the username and a list of common passwords. Both
 
 The rules for Papillon's own passwords are settings: `password.min-length`, `login.max-failures`, `login.lockout-minutes`, `session.idle-minutes` (and `session.admin-idle-minutes`) and `session.hours`. The browser warns five minutes before the idle limit, or halfway through limits of five minutes or less. **Stay signed in** renews activity without extending the limit in hours. Directories and providers apply their own password rules. `tests/sso.py` runs all of this against Keycloak and OpenLDAP.
 
+### System marking
+
+Set `marking.text` in Admin → Settings (or `PAPILLON_MARKING_TEXT`) to show a marking such as `CUI` or `UNCLASSIFIED` in a bar at the top and bottom of every page of the suite, including sign-in. `marking.background` and `marking.color` set its colours as `#rrggbb` (purple with white text by default, the usual colour for CUI; DoD uses `#007a33` for UNCLASSIFIED). A change in the console reaches every node at once. Public portals don't show it, since they're meant for information anyone may see. The marking is for the system as a whole: mark individual records in the applications themselves.
+
 ## Portals
 
 A published portal is open to anyone who has its address, at `/suite/portal/<address>`, with no sign-in. Its pages run as its **service account**, so visitors can see and save exactly what that account can.

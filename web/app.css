@@ -363,3 +363,10 @@ main.portal:has(> .screen > .header-page:only-child, > .screen > .form > .full-h
 .draft-file { display: flex; align-items: center; gap: 12px; overflow-wrap: anywhere; }
 .draft-file:not(:empty) { margin-top: 12px; }
 .draft-file img { width: 88px; height: 96px; object-fit: contain; background: var(--soft); }
+
+/* System marking bars, such as CUI */
+:root { --marking-h: 0px; } :root.marked { --marking-h: 24px; }
+.marking { position: sticky; z-index: 100; height: var(--marking-h); line-height: var(--marking-h); text-align: center; font: 700 13px/var(--marking-h) system-ui, sans-serif; letter-spacing: .04em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 0 8px; }
+.marking.top { top: 0; } .marking.bottom { bottom: 0; }
+.marked #app { min-height: calc(100vh - 2 * var(--marking-h)); } .marked .dz { height: calc(100vh - 2 * var(--marking-h)); }
+@media (max-width: 900px) { .marked .dz { height: auto; min-height: calc(100vh - 2 * var(--marking-h)); } }

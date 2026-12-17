@@ -27,7 +27,12 @@ impl Log {
     pub fn info(&self, m: &str) { self.line("INFO", m) }
     pub fn warn(&self, m: &str) { self.line("WARN", m) }
     pub fn error(&self, m: &str) { self.errors.fetch_add(1, Ordering::Relaxed); self.line("ERROR", m) }
-    pub fn audit(&self, user: &str, ip: &str, action: &str, target: &str) { self.write("audit.csv", "time,user,address,action,target", &[&now(), user, ip, action, target].map(csv).join(",")) }
+    pub fn audit(&self, user: &str, ip: &str, action: &str, target: &str) {
+        let t = now();
+        // In a container the files go when the pod does, so audit records also go to standard output as one JSON object a line, for the cluster's log collector to forward
+        if self.stdout { println!("{}", serde_json::json!({ "time": t, "type": "audit", "user": user, "address": ip, "action": action, "target": target })) }
+        self.write("audit.csv", "time,user,address,action,target", &[&t, user, ip, action, target].map(csv).join(","))
+    }
     pub fn deployment(&self, id: &str, name: &str, status: &str, user: &str) { self.info(&format!("deployment {id} ({name}) {status}")); self.write("deployments.csv", "time,uuid,name,status,user", &[&now(), id, name, status, user].map(csv).join(",")) }
     /// The last lines of a log, for the admin console.
     pub fn tail(&self, name: &str, n: usize) -> Option<Vec<String>> {

@@ -3458,6 +3458,18 @@ def main():
     adm("DELETE", settings + "/login.notice-title")
     eq("then sign-in needs no acceptance", Client(b, "ben", passwords["ben"]).status, 200)
 
+    section("System marking")
+    eq("no marking by default", anon_b("GET", "/suite/api/marking")[1], None)
+    eq("a designer can't set it", dee("PUT", settings + "/marking.text", {"value": "CUI"})[0], 403)
+    eq("a marking must be one line", change("marking.text", "CUI\nmore"), 400)
+    eq("a colour must be #rrggbb", change("marking.background", "red;position:fixed"), 400)
+    eq("an administrator sets a marking", change("marking.text", "CUI"), 200)
+    eq("everyone, signed in or not, gets it from any node", anon_b("GET", "/suite/api/marking")[1], {"text": "CUI", "background": "#502b85", "color": "#ffffff"})
+    eq("and a colour", change("marking.background", "#007a33"), 200)
+    eq("the colour changes", anon_b("GET", "/suite/api/marking")[1]["background"], "#007a33")
+    for k in ["marking.text", "marking.background"]: adm("DELETE", settings + "/" + k)
+    eq("removing it removes the bars", anon_b("GET", "/suite/api/marking")[1], None)
+
     section("Automatic clean-up")
     assert sql("update pp_api_key set expires=now()-interval '91 days' where name='short'; update pp_api_key set expires=now()-interval '89 days' where name='dated'")
     assert sql("""insert into pp_process(model,model_version,name,status,pvs,state,initiator,ended_at)
