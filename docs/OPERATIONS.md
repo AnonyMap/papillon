@@ -107,10 +107,17 @@ Environment variables win over files: `db.host` is `PAPILLON_DB_HOST`. Adding `_
 |---|---|---|
 | `tasks.email` | true or false | Next task assignment |
 | `export.max-rows` | 1 to 1,000,000 | Next CSV export |
+| `webapi.requests-per-minute` | 1 to 1,000,000 | Next request to a Web API with no override |
 | `cleanup.screen-hours` | 1 to 365,000 | Newly opened screens |
 | `node.forget-hours` | 1 to 100,000 | Next node heartbeat |
 
 Each node uses its environment first, then explicit file entries, then the database, then built-in defaults. An explicit file entry wins even when it matches the built-in default. Commented examples have no effect. Restart a node after changing files or environment variables. Console changes need no restart. Use `papillon settings` on each node to check its values.
+
+## Web API rate limits
+
+Set **Requests per minute** in the Web API editor to a whole number from 1 to 1,000,000. Clear the field to inherit `webapi.requests-per-minute` (600 by default). Keep node settings consistent. The object override travels with exported packages.
+
+The first authorized request starts a 60-second window for that Web API’s UUID in PostgreSQL. All nodes, callers, test requests and relative paths share it. Authentication failures and denied requests do not count. Expression errors count. Changing the limit preserves the count until the window expires. An excess request returns HTTP 429 before the expression runs. Wait the number of seconds in `Retry-After` before trying again.
 
 ## Sign-in
 

@@ -67,7 +67,7 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Field-level security | — | Not yet. Use separate record types or record-level rules |
 | Connected systems: basic, API key, OAuth client credentials and authorization code | New → Connected System | Supported |
 | Integrations: test, inputs, outputs, errors | New → Integration, Test Request | Supported |
-| Web APIs and their security | New → Web API, with API keys | Supported |
+| Web APIs and their security | New → Web API, with API keys | Set Requests per minute per API or inherit the [cluster default](OPERATIONS.md#web-api-rate-limits). Excess calls return 429 with Retry-After. |
 | Documents: upload, generate, convert | Document functions and plug-in stand-ins (Word, Excel, PDF) | Supported for the common cases |
 | Plug-ins | Admin console → Plug-ins; component plug-ins | Supported for the bundled stand-ins and component plug-ins |
 | Interface performance | Interface editor → [Performance](ARCHITECTURE.md#interface-performance) | Component, rule and query timings for the last preview render |

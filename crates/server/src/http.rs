@@ -533,6 +533,25 @@ fn deployments(app: &'static App, r: &Req, v: &str, rest: &[&str]) -> Result<Res
     }
 }
 
+/// Claim a slot before starting the expression transaction. The database
+/// serializes only this statement, never slow API calls or integrations.
+fn web_api_wait(h: &PHost, api: &crate::store::Obj) -> Result<Option<i32>> {
+    let mut c = h.c.borrow_mut();
+    let limit: i32 = match api.data["requestsPerMinute"].as_str().filter(|s| !s.is_empty()) {
+        Some(value) => value.parse()?,
+        None => h.app.cfg.effective(&mut c, "webapi.requests-per-minute")?.parse()?,
+    };
+    if c.execute("insert into pp_webapi_window as w values ($1,clock_timestamp()+interval '60 seconds',1)
+        on conflict(api) do update set
+          requests=case when w.resets<=excluded.resets-interval '60 seconds' then 1 else w.requests+1 end,
+          resets=case when w.resets<=excluded.resets-interval '60 seconds' then excluded.resets else w.resets end
+        where w.requests<$2 or w.resets<=excluded.resets-interval '60 seconds'", &[&api.uuid,&limit])? == 1 {
+        return Ok(None)
+    }
+    let wait: i32 = c.query_one("select ceil(extract(epoch from resets-clock_timestamp()))::int from pp_webapi_window where api=$1", &[&api.uuid])?.get(0);
+    Ok(Some(wait.clamp(1,60)))
+}
+
 fn web_api(app: &App, r: &Req, path: &str) -> Result<Resp> {
     let basic = r.header("authorization").strip_prefix("Basic ").and_then(|b| { use base64::Engine; base64::engine::general_purpose::STANDARD.decode(b).ok() }).and_then(|b| String::from_utf8(b).ok());
     let u = if let Some((n, p)) = basic.as_deref().and_then(|b| b.split_once(':')) {
@@ -542,37 +561,46 @@ fn web_api(app: &App, r: &Req, path: &str) -> Result<Resp> {
         match who(app, r)? { Some((u, None)) => u, Some((u, Some(t))) => { if r.method != Method::GET && r.header("x-csrf") != t { return deny(401, "Use an API key to call this") } u } None => return deny(401, "Send an API key in the appian-api-key header") }
     };
     if u.must_change { return deny(403, "This account must choose a new password first") }
-    tx(app, &u, |h| {
-        // The longest matching address wins; what follows it becomes relativePath
-        let api = h.reg.of("webApi").into_iter().filter(|o| o.data["method"].as_str().unwrap_or("GET").eq_ignore_ascii_case(r.method.as_str())).filter(|o| { let p = o.data["path"].as_str().unwrap_or("").trim_matches('/'); !p.is_empty() && (path == p || path.starts_with(&format!("{p}/"))) }).collect::<Vec<_>>();
-        let len = |o: &crate::store::Obj| o.data["path"].as_str().map_or(0, |p| p.trim_matches('/').len());
-        let best = api.iter().map(|o| len(o)).max().unwrap_or(0);
-        let api: Vec<_> = api.into_iter().filter(|o| len(o) == best).collect();
-        // Two APIs at one address: answering with either would let one stand in for the other
-        if api.len() > 1 { h.app.log.error(&format!("Web APIs {} share an address, so neither answers", api.iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join(" and "))); return deny(409, "Two Web APIs have this address. An administrator has to give one of them another") }
-        let Some(api) = api.into_iter().next().filter(|o| h.can(o) >= Level::Viewer) else { return deny(404, "There is no Web API at this address") };
-        let env = Env::root();
-        let rel = path[api.data["path"].as_str().unwrap_or("").trim_matches('/').len()..].trim_start_matches('/');
-        let mut q = Fields::new();
-        for (k, v) in query(&r.query) { let x = match q.get(&k) { Some(o) => { let mut l = o.items(); l.push(Value::text(v)); Value::list(l) } None => Value::text(v) }; q.insert(k, x); }
-        let hs: Vec<Value> = r.headers.iter().filter(|(k, _)| !matches!(k.as_str(), "authorization" | "cookie" | "appian-api-key")).map(|(k, v)| Value::map([("name".to_string(), Value::text(k.as_str())), ("value".to_string(), Value::text(v.to_str().unwrap_or("")))].into_iter().collect())).collect();
-        let body = String::from_utf8_lossy(&r.body);
-        for (k, v) in [("method", Value::text(r.method.as_str())), ("body", Value::text(body)), ("relativePath", if rel.is_empty() { Value::Null } else { Value::text(rel) }), ("queryParameters", Value::Typed(papillon_expr::eval::OPEN.into(), std::sync::Arc::new(q))), ("headers", Value::list(hs)), ("url", Value::text(format!("{}{}", r.base(app), r.path)))] { env.set("http", &format!("request.{k}"), v.clone()); let mut m = env.get("http", "request").and_then(|b| b.value.fields().cloned()).unwrap_or_default(); m.insert(k.into(), v); env.set("http", "request", Value::map(m)); }
-        let ctx = Ctx::new(h);
-        // Reads must not change anything; other methods may call smart services
-        if r.method != Method::GET { ctx.saving.set(true) }
-        let v = ctx.run(api.data["expression"].as_str().unwrap_or(""), &env).map_err(|e| { app.log.error(&format!("Web API {}: {e}", api.name)); anyhow!(Http(500, "The Web API failed. The server log has the details".into())) })?;
-        if v.field("#t").map(|t| t.to_text()).as_deref() != Some("httpResponse") { app.log.error(&format!("Web API {} didn't return a!httpResponse()", api.name)); return deny(500, "The Web API failed. The server log has the details") }
-        let f = |k: &str| v.field(k).cloned().unwrap_or(Value::Null);
-        let mut res = match f("body") {
-            Value::Obj(o) if o.kind == "document" && !can_download(h, &o.id)? => return deny(404, "Document not found"),
-            Value::Obj(o) if o.kind == "document" => { let Some(d) = h.c.borrow_mut().query_opt("select name,ext,bytes,object_key,size from pp_document where id=$1", &[&o.id])? else { return deny(404, "Document not found") }; Resp::bytes("application/octet-stream", crate::documents::read(&h.app.cfg, &d, 2)?).file(&format!("{}.{}", d.get::<_, String>(0), d.get::<_, String>(1))) }
-            b => Resp { code: 200, headers: vec![], body: b.to_text().into_bytes() },
-        };
-        res.code = f("statusCode").int().unwrap_or(200).clamp(200, 599) as u16;
-        for x in f("headers").items() { if let (Some(k), Some(v)) = (x.field("name"), x.field("value")) { res.headers.retain(|h| !h.0.eq_ignore_ascii_case(&k.to_text())); res.headers.push((k.to_text(), v.to_text())) } }
-        // Apps can return HTML, so it must not run with the signed-in person's access
-        res.headers.retain(|h| !matches!(h.0.to_lowercase().as_str(), "set-cookie" | "content-security-policy"));
-        Ok(res.with("content-security-policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: https:"))
-    })
+    let host = PHost::new(app, app.pool.get()?, u)?;
+    dispatch_api(&host, r, path)
+}
+
+fn dispatch_api(h: &PHost, r: &Req, path: &str) -> Result<Resp> {
+    let app = h.app;
+    // The longest matching address wins; what follows it becomes relativePath
+    let api = h.reg.of("webApi").into_iter().filter(|o| o.data["method"].as_str().unwrap_or("GET").eq_ignore_ascii_case(r.method.as_str())).filter(|o| { let p = o.data["path"].as_str().unwrap_or("").trim_matches('/'); !p.is_empty() && (path == p || path.starts_with(&format!("{p}/"))) }).collect::<Vec<_>>();
+    let len = |o: &crate::store::Obj| o.data["path"].as_str().map_or(0, |p| p.trim_matches('/').len());
+    let best = api.iter().map(|o| len(o)).max().unwrap_or(0);
+    let api: Vec<_> = api.into_iter().filter(|o| len(o) == best).collect();
+    // Two APIs at one address: answering with either would let one stand in for the other
+    if api.len() > 1 { h.app.log.error(&format!("Web APIs {} share an address, so neither answers", api.iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join(" and "))); return deny(409, "Two Web APIs have this address. An administrator has to give one of them another") }
+    let Some(api) = api.into_iter().next().filter(|o| h.can(o) >= Level::Viewer) else { return deny(404, "There is no Web API at this address") };
+    if let Some(wait) = web_api_wait(h, &api)? {
+        return Ok(Resp::text("Web API request limit reached").code(429).with("retry-after", wait.to_string()).with("cache-control", "no-store"))
+    }
+    h.begin()?;
+    let env = Env::root();
+    let rel = path[api.data["path"].as_str().unwrap_or("").trim_matches('/').len()..].trim_start_matches('/');
+    let mut q = Fields::new();
+    for (k, v) in query(&r.query) { let x = match q.get(&k) { Some(o) => { let mut l = o.items(); l.push(Value::text(v)); Value::list(l) } None => Value::text(v) }; q.insert(k, x); }
+    let hs: Vec<Value> = r.headers.iter().filter(|(k, _)| !matches!(k.as_str(), "authorization" | "cookie" | "appian-api-key")).map(|(k, v)| Value::map([("name".to_string(), Value::text(k.as_str())), ("value".to_string(), Value::text(v.to_str().unwrap_or("")))].into_iter().collect())).collect();
+    let body = String::from_utf8_lossy(&r.body);
+    for (k, v) in [("method", Value::text(r.method.as_str())), ("body", Value::text(body)), ("relativePath", if rel.is_empty() { Value::Null } else { Value::text(rel) }), ("queryParameters", Value::Typed(papillon_expr::eval::OPEN.into(), std::sync::Arc::new(q))), ("headers", Value::list(hs)), ("url", Value::text(format!("{}{}", r.base(app), r.path)))] { env.set("http", &format!("request.{k}"), v.clone()); let mut m = env.get("http", "request").and_then(|b| b.value.fields().cloned()).unwrap_or_default(); m.insert(k.into(), v); env.set("http", "request", Value::map(m)); }
+    let ctx = Ctx::new(h);
+    // Reads must not change anything; other methods may call smart services
+    if r.method != Method::GET { ctx.saving.set(true) }
+    let v = ctx.run(api.data["expression"].as_str().unwrap_or(""), &env).map_err(|e| { app.log.error(&format!("Web API {}: {e}", api.name)); anyhow!(Http(500, "The Web API failed. The server log has the details".into())) })?;
+    if v.field("#t").map(|t| t.to_text()).as_deref() != Some("httpResponse") { app.log.error(&format!("Web API {} didn't return a!httpResponse()", api.name)); return deny(500, "The Web API failed. The server log has the details") }
+    let f = |k: &str| v.field(k).cloned().unwrap_or(Value::Null);
+    let mut res = match f("body") {
+        Value::Obj(o) if o.kind == "document" && !can_download(h, &o.id)? => return deny(404, "Document not found"),
+        Value::Obj(o) if o.kind == "document" => { let Some(d) = h.c.borrow_mut().query_opt("select name,ext,bytes,object_key,size from pp_document where id=$1", &[&o.id])? else { return deny(404, "Document not found") }; Resp::bytes("application/octet-stream", crate::documents::read(&h.app.cfg, &d, 2)?).file(&format!("{}.{}", d.get::<_, String>(0), d.get::<_, String>(1))) }
+        b => Resp { code: 200, headers: vec![], body: b.to_text().into_bytes() },
+    };
+    res.code = f("statusCode").int().unwrap_or(200).clamp(200, 599) as u16;
+    for x in f("headers").items() { if let (Some(k), Some(v)) = (x.field("name"), x.field("value")) { res.headers.retain(|h| !h.0.eq_ignore_ascii_case(&k.to_text())); res.headers.push((k.to_text(), v.to_text())) } }
+    // Apps can return HTML, so it must not run with the signed-in person's access
+    res.headers.retain(|h| !matches!(h.0.to_lowercase().as_str(), "set-cookie" | "content-security-policy"));
+    h.commit()?;
+    Ok(res.with("content-security-policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: https:"))
 }

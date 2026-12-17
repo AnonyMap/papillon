@@ -114,7 +114,7 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
         let mut same = reg.get(&o.uuid).is_some_and(|x| x.xml == o.xml || (!o.version.is_empty() && x.pkg_version == o.version && x.version == 1));
         // Forge can edit a schedule without rotating the package version UUID.
         // Unlike customized constants, these objects retain the deployed XML.
-        if same && o.kind == "processModel" {
+        if same && matches!(o.kind.as_str(), "processModel" | "webApi") {
             same = reg.get(&o.uuid).is_some_and(|x| x.xml == o.xml);
         }
         // Re-importing the same XML upgrades a previously unreadable policy.

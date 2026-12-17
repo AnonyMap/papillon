@@ -82,6 +82,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("ai.max-document-mb", "20", "Most documents, in MiB, one AI request may send"),
     ("ai.max-concurrent", "4", "Most AI requests one node sends at once. More wait for a free place, up to 10 seconds"),
     ("ai.fallbacks", "true", "With anthropic, let a model that declines a prompt hand it to another Claude model in the same request"),
+    ("webapi.requests-per-minute", "600", "Requests per minute per Web API across all nodes, unless the object sets its own limit"),
     ("process.alerts", "", "Process errors when no recipients are set on the model. Comma-separated usernames or group:UUID, or one =expression. Blank disables the default."),
     ("tasks.email", "true", "Email active assignees when they receive a task"),
     ("smtp.host", "", "Mail server. Empty keeps emails in the outbox without sending them"),
@@ -148,7 +149,7 @@ fn hex_colour(v: &str) -> bool { v.len() == 7 && v.starts_with('#') && v[1..].ch
 /// Only these non-secret defaults can be changed from the console. Read them at
 /// the point of use so a second node sees a committed change on its next request.
 pub fn editable(k: &str) -> bool {
-    matches!(k, "process.alerts" | "ui.terminology" | "tasks.email" | "export.max-rows" | "cleanup.screen-hours" | "node.forget-hours" | "login.notice" | "login.notice-title" | "login.notice-button" | "marking.text" | "marking.background" | "marking.color" | "deploy.review")
+    matches!(k, "webapi.requests-per-minute" | "process.alerts" | "ui.terminology" | "tasks.email" | "export.max-rows" | "cleanup.screen-hours" | "node.forget-hours" | "login.notice" | "login.notice-title" | "login.notice-button" | "marking.text" | "marking.background" | "marking.color" | "deploy.review")
 }
 pub fn validate_default(k: &str, value: &str) -> Result<()> {
     let max = match k {
@@ -163,7 +164,7 @@ pub fn validate_default(k: &str, value: &str) -> Result<()> {
         "login.notice-title" | "login.notice-button" => return if (1..=100).contains(&value.trim().chars().count()) { Ok(()) } else { bail!("Enter 1 to 100 characters") },
         "marking.text" => return if value.chars().count() <= 200 && !value.contains('\n') { Ok(()) } else { bail!("Keep the marking to one line under 200 characters") },
         "marking.background" | "marking.color" => return if hex_colour(value) { Ok(()) } else { bail!("Enter a colour like #502b85") },
-        "export.max-rows" => 1_000_000,
+        "webapi.requests-per-minute" | "export.max-rows" => 1_000_000,
         "cleanup.screen-hours" => 365_000,
         "node.forget-hours" => 100_000,
         _ => bail!("This setting cannot be changed in the console"),
@@ -229,7 +230,7 @@ impl Config {
         let c = Config { home: home.into(), map, sources, topology };
         for e in c.get("metrics.allow").split(',').map(str::trim).filter(|e| !e.is_empty()) { crate::cidr::network(e).context("metrics.allow")?; }
         ensure!(matches!(c.int("audit.retention-days"), 0 | 90..), "audit.retention-days must be 0 (keep everything) or at least 90");
-        for k in ["process.alerts", "ui.terminology", "marking.text", "marking.background", "marking.color"] { validate_default(k, c.get(k)).with_context(|| format!("{k} is not valid"))?; }
+        for k in ["webapi.requests-per-minute", "process.alerts", "ui.terminology", "marking.text", "marking.background", "marking.color"] { validate_default(k, c.get(k)).with_context(|| format!("{k} is not valid"))?; }
         for k in ["server.port", "db.port", "smtp.port"] { c.get(k).parse::<u16>().with_context(|| format!("{k} must be a port number"))?; }
         ensure!(matches!(c.get("server.trusted-proxy-hops").parse::<u8>(), Ok(1..=10)), "server.trusted-proxy-hops must be 1 to 10");
         if !matches!(c.get("documents.storage"), "database" | "s3") { bail!("documents.storage must be database or s3") }

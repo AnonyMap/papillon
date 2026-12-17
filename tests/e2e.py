@@ -1240,6 +1240,42 @@ def main():
     assert c == 200, r
     eq("guidance clears after saving the correction", unused_inputs(), [])
 
+    section("Web API limits across nodes")
+    def rate_limits():
+        setting = "/suite/api/admin/settings/webapi.requests-per-minute"
+        eq("invalid cluster limit refused",adm("PUT",setting,{"value":"0"})[0],400)
+        eq("set shared fallback",adm("PUT",setting,{"value":"1"})[0],200)
+        def create(name,expr):
+            code, obj = adm("POST",S+"objects",dict(kind="webApi",app=app,name="EQ_"+name,url=name,method="GET",expression=expr))
+            assert code == 200,obj
+            return obj["uuid"]
+        uid = create("quota",'a!httpResponse(statusCode: 200, body: "OK")')
+        path = S+"objects/"+uid
+        url = "/suite/webapi/quota"
+        def limit(value):
+            current = adm("GET",path)[1]
+            return adm("PUT",path,dict(version=current["version"],change={"fields":{"papillonRequestsPerMinute":value}}))[0]
+        eq("anonymous request consumes no slot",Client(a).raw("GET",url)[0],401)
+        responses = race(a,b,lambda node: adm.raw("GET",url,node=node))
+        eq("only one node gets the last slot",sorted(r[0] for r in responses),[200,429])
+        retry = next(r[2] for r in responses if r[0]==429).get("Retry-After")
+        check("retry delay in seconds",retry and 1<=int(retry)<=60,retry)
+        eq("invalid object override refused",limit("1.5"),400)
+        eq("set object override",limit("2"),200)
+        eq("another node reads the override",adm("GET",path,node=b)[1]["data"]["requestsPerMinute"],"2")
+        eq("raising limit preserves used slot",dev.raw("GET",url+"/path",node=b)[0],200)
+        eq("relative paths and credentials share quota",adm.raw("GET",url)[0],429)
+        assert sql(f"update pp_webapi_window set resets=now()-interval '1 second' where api='{uid}'")
+        eq("next window opens",adm.raw("GET",url,node=b)[:2],(200,b"OK"))
+        eq("clear override",limit(""),200)
+        eq("default applies immediately",adm.raw("GET",url)[0],429)
+        create("quotaerror",'"No HTTP response"')
+        eq("another API gets its own window",adm.raw("GET",url+"error")[0],500)
+        eq("expression failures still count",adm.raw("GET",url+"error",node=b)[0],429)
+        eq("restore system limit",adm("DELETE",setting)[0],200)
+        eq("default restored",adm.raw("GET",url)[0],200)
+    rate_limits()
+
     section("Timers, email and failover")
     api = {"kind": "webApi", "name": "DEE_Get", "app": mine, "url": "shared/path"}
     get_api = made(**api)

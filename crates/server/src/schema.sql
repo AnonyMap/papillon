@@ -169,6 +169,8 @@ create table if not exists pp_process_alert (
   token bigint not null, message text not null, created_at timestamptz not null default now(), unique(username, process, token));
 -- A failed scheduled start has no process to reference.
 alter table pp_process_alert alter column process drop not null;
+create table if not exists pp_webapi_window (
+  api text primary key, resets timestamptz not null, requests int not null);
 create table if not exists pp_alert_window (
   model text not null, node bigint not null, sent timestamptz not null, primary key(model,node));
 create table if not exists pp_mention (id bigserial primary key, username text not null, entry bigint not null references pp_feed_entry on delete cascade, unique(username,entry));
