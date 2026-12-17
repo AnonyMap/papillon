@@ -134,10 +134,13 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             "types": ["Text", "Integer", "Decimal", "Boolean", "Date", "DateTime", "Time", "User", "Group", "Document", "Any Type"],
         })),
         ("GET", ["tables"]) => tx(app, u, |h| {
-            if !u.admin() { return deny(403, "Only administrators can browse database tables") }
+            if !can_map_tables(h)? {
+                if r.q("optional").as_deref() == Some("true") { return js(J::Null) }
+                return deny(403, "Only administrators can browse database tables")
+            }
             let rows = h.c.borrow_mut().query("select table_name::text from information_schema.tables
                 where table_schema='appdata' and table_type in ('BASE TABLE','VIEW') order by table_name", &[])?;
-            js(json!(rows.iter().map(|r| r.get::<_, String>(0)).collect::<Vec<_>>()))
+            js(json!(rows.iter().map(|r| r.get::<_, String>(0)).filter(|name| table_name(name)).collect::<Vec<_>>()))
         }),
         ("GET", ["tables", name]) => tx(app, u, |h| js(table_fields(h, name, false)?)),
         ("GET", ["objects"]) => tx(app, u, |h| {
@@ -512,12 +515,22 @@ fn check_name(h: &PHost, kind: &str, name: &str, uuid: &str) -> Result<()> {
     Ok(())
 }
 
+fn can_map_tables(h: &PHost) -> Result<bool> {
+    Ok(h.user.admin() || (h.user.designer() &&
+        h.app.cfg.effective(&mut h.c.borrow_mut(), "records.designers-use-existing-tables")? == "true"))
+}
+
+fn table_name(name: &str) -> bool { !name.starts_with("pp_") && column_name(name) }
+fn column_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 63 &&
+        name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
 // Discover the structure again at creation. Never accept a submitted column mapping
 // as the database definition, or run the usual add-missing-columns path on import.
 pub(crate) fn table_fields(h: &PHost, name: &str, lock: bool) -> Result<J> {
-    if !h.user.admin() { return deny(403, "Only administrators can browse database tables") }
-    let supported = |s: &str| !s.is_empty() && s.len() <= 63 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-    if !supported(name) { bail!("Use a table with a lowercase name containing letters, digits and underscores") }
+    if !can_map_tables(h)? { return deny(403, "Only administrators can browse database tables") }
+    if !table_name(name) { bail!("Choose a lowercase appdata name without the reserved pp_ prefix") }
     let mut c = h.c.borrow_mut();
     if lock { c.batch_execute(&format!("lock table appdata.{} in access share mode", crate::db::ident(name)))
         .map_err(|_| anyhow!(Http(400, "The table is unavailable. Choose an existing table in appdata".into())))?; }
@@ -534,7 +547,7 @@ pub(crate) fn table_fields(h: &PHost, name: &str, lock: bool) -> Result<J> {
     let mut fields = vec![];
     for r in rows {
         let col: String = r.get(0);
-        if !supported(&col) { bail!("Column {col} needs a lowercase name containing letters, digits and underscores") }
+        if !column_name(&col) { bail!("Column {col} needs a lowercase name containing letters, digits and underscores") }
         if r.get::<_,bool>(3) { bail!("Generated column {col} cannot be written by a record type") }
         let ty = match r.get::<_,String>(1).as_str() {
             "int2" | "int4" | "int8" => "Integer",
@@ -580,6 +593,7 @@ fn create_object(h: &PHost, j: &J, generated: bool) -> Result<String> {
                 lists::expression_record(name, s("plural"), desc, &r.uuid, &r.name)
             } else {
                 if table.is_empty() { bail!("Name the database table") }
+                if table.starts_with("pp_") { bail!("The pp_ prefix is reserved") }
                 lists::record_type(name, s("plural"), desc, &table)
             };
             let mut f = if !rule.is_empty() { j["fields"].clone() } else if j["importTable"] == true {
@@ -588,7 +602,7 @@ fn create_object(h: &PHost, j: &J, generated: bool) -> Result<String> {
                 if !j["fields"].is_null() && fields != j["fields"] { bail!("The table changed. Choose it again to review its fields") }
                 fields
             } else {
-                // A table already there holds someone's data: only administrators may put a record type over it
+                // The setting only grants access through the checked import path above.
                 let taken: bool = h.c.borrow_mut().query_one("select to_regclass('appdata.' || quote_ident($1)) is not null", &[&table])?.get(0);
                 // A table is fine for someone who can already edit a record type or data type that uses it
                 let mine = || h.reg.of("recordType").into_iter().any(|o| level_of(h, &o) >= Level::Editor && crate::records::Table::record(&h.reg, &o).is_ok_and(|t| t.name == table))
@@ -630,7 +644,9 @@ fn create_object(h: &PHost, j: &J, generated: bool) -> Result<String> {
     if !app_id.is_empty() && (generated || s("parent").is_empty()) && kind != "datatype" { xml = crate::design::app_roles(h, app_id, &path, &xml)? }
     let (o, _) = store::save_xml(&mut **h.c.borrow_mut(), &path, &xml, &h.user.username, None)?;
     if !app_id.is_empty() { h.c.borrow_mut().execute("insert into pp_member values ($1,$2) on conflict do nothing", &[&app_id, &u])?; }
-    if kind != "recordType" || j["importTable"] != true { after(h, &o)?; }
+    if kind == "recordType" && j["importTable"] == true {
+        store::audit(&mut **h.c.borrow_mut(), &h.user.username, "record.import-table", &u, &format!("appdata.{}", s("table")))?;
+    } else { after(h, &o)?; }
     Ok(u)
 }
 /// Gives new list items a UUID.

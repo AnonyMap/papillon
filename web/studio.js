@@ -147,8 +147,9 @@ export async function createBox(kind, app, done, opener) {
     get.sourceRule = () => source.value;
     get.plural = () => p.value || n.value + 's';
     get.table = () => t.value;
-    if (session.user.role === 'admin') {
-      const tables = await api('GET', 'studio/tables'), pick = select([['', 'Define fields manually'], ...tables], ''), preview = h('div', {});
+    const tables = await api('GET', 'studio/tables?optional=true');
+    if (tables) {
+      const pick = select([['', 'Define fields manually'], ...tables], ''), preview = h('div', {});
       let fields, revision = 0;
       pick.onchange = async () => {
         const id = ++revision;

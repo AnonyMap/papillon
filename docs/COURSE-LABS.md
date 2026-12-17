@@ -41,7 +41,7 @@ Build the application in labs 1–6. Labs 7–10 turn it into a working site and
 
 As the administrator choose **Home → Forge (Designer) → New Application**. Name it **Wheel Desk**, check the prefix **WD**, keep **Generate groups and folders to secure and organize objects** checked and choose **Create**. Review **WD Administrators**, **WD Users**, **WD Rules & Constants** and **WD Process Models**, then choose **Done → Build**.
 
-Keep Build open. For each new object replace the entire suggested name, choose **Create** and, if **Review Object Security** opens, check the WD groups and choose **Save**. Editors open in new tabs. A Designer account alone can generate folders but cannot create the groups or browse existing tables.
+Keep Build open. For each new object replace the entire suggested name, choose **Create** and, if **Review Object Security** opens, check the WD groups and choose **Save**. Editors open in new tabs. Use an administrator for this lab to create the groups. Designers can generate folders and, when an administrator enables [records.designers-use-existing-tables](ARCHITECTURE.md#existing-database-tables), import existing tables. The setting defaults to false.
 
 ### 2. Give the crews access
 

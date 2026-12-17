@@ -3400,6 +3400,29 @@ def main():
         ("day","Date",False),("seen","DateTime",False),("slot","Time",False)])
     spec = dict(kind="recordType",name="Stock Items",table="b6_stock",importTable=True)
     eq("a submitted table name also needs permission", dee("POST", S+"objects", spec)[0], 403)
+    opt = "/suite/api/admin/settings/records.designers-use-existing-tables"
+    assert sql("""create table appdata.b29_inventory(id integer primary key, title text);
+        insert into appdata.b29_inventory values(1,'Chair');
+        create table appdata.pp_private(id integer primary key)""")
+    mapping = dict(spec, table="b29_inventory", name="Mapped Inventory")
+    eq("no designer preview by default", dee("GET", S+"tables/b29_inventory")[0], 403)
+    eq("disabled picker is hidden", dee("GET", S+"tables?optional=true"), (200,None))
+    eq("only a boolean permission", adm("PUT", opt, {"value":"yes"})[0],400)
+    eq("allow designers to map tables", adm("PUT", opt, {"value":"true"})[0],200)
+    try:
+        tables = dee("GET", S+"tables?optional=true", node=b)[1]
+        check("picker excludes reserved appdata names", "b29_inventory" in tables and "pp_private" not in tables, tables)
+        eq("ordinary users cannot browse", ben("GET", S+"tables")[0],403)
+        for name in ["pp_private","public.pp_user","pg_catalog.pg_class","appdata.b29_inventory"]:
+            eq("reject restricted table "+name, dee("POST", S+"objects",dict(mapping,table=name))[0],400)
+        eq("manual mapping still protected", dee("POST", S+"objects",dict(mapping,importTable=False))[0],403)
+        preview = dee("GET", S+"tables/b29_inventory")[1]
+        c, mapped = dee("POST", S+"objects", dict(mapping,fields=preview),node=b)
+        check("designer maps the existing row", c==200 and Screen(dee,kind="record",type=mapped["uuid"],id=1).r["title"]=="Chair",mapped)
+        eq("mapping audited with source and actor",sql_one(f"select detail from pp_audit where username='dee' and target='{mapped.get('uuid')}' and action='record.import-table'"),"appdata.b29_inventory")
+    finally:
+        adm("DELETE",opt)
+    eq("turning it off blocks an open picker", dee("POST", S+"objects",dict(mapping,name="Second Mapping", fields=preview),node=b)[0],403)
     for bad in ["b6_pair", "b6_bad", "b6_missing"]:
         eq("refuse " + bad, adm("POST", S+"objects", dict(spec,table=bad))[0], 400)
     eq("no missing table created", sql_one("select to_regclass('appdata.b6_missing') is null"), "t")
