@@ -139,36 +139,61 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &cra
     let call = format!("appdata.{}({})", ident(&name), params.join(","));
     let old: String = c.query_one("select current_setting('statement_timeout')", &[]).map_err(error)?.get(0);
     let set = "select set_config('statement_timeout',$1,true)";
+    // Host::step wraps this entire call in a savepoint. On any error
+    // ROLLBACK TO closes its portals and undoes SET LOCAL, even after
+    // a database error when CLOSE and set_config cannot run.
     // Preserve a stricter timeout set by the operator.
     c.query_one("select set_config('statement_timeout', least(nullif(setting::int,0),$1)::text,true)
         from pg_settings where name='statement_timeout'", &[&((timeout * 1000) as i32)]).map_err(error)?;
     let mut out = Fields::new();
     let mut sets = vec![];
     if procedure {
+        // Never advance or close an existing portal from the caller.
+        let mut existing = std::collections::HashSet::new();
+        if outputs.iter().any(|(_, ty)| *ty == "refcursor") {
+            for row in c.query("select name from pg_catalog.pg_cursors", &[]).map_err(error)? {
+                existing.insert(row.get::<_, String>(0));
+            }
+        }
+        let mut remaining = 10000usize;
+        let mut bytes = 8 * 1024 * 1024usize;
         let result = c.query(&format!("call {call}"), &args).map_err(error)?;
         if let Some(row) = result.first() {
             for (i, (key, ty)) in outputs.into_iter().enumerate() {
                 if ty == "refcursor" {
                     let mut data = vec![];
                     if let Some(raw) = row.try_get::<_,Option<BinaryOutput>>(i).map_err(error)? {
-                        let name = ident(std::str::from_utf8(raw.0).map_err(|_| ExprError::new("Invalid cursor name"))?);
-                        let rows = c.query(&format!("fetch forward 10001 from {name}"), &[]).map_err(error)?;
-                        c.batch_execute(&format!("close {name}")).map_err(error)?;
-                        if rows.len() > 10000 { return Err(ExprError::new("Cursor returned more than 10000 rows")) }
-                        for row in rows {
-                            let mut fields = Fields::new();
-                            for (i, column) in row.columns().iter().enumerate() {
-                                #[cfg(not(target_arch = "wasm32"))]
-                                let (key, ty) = (column.name(), column.type_().name());
-                                #[cfg(target_arch = "wasm32")]
-                                let (key, ty) = (column.0.as_str(), column.1.name());
-                                if fields.keys().any(|k| k.eq_ignore_ascii_case(key)) {
-                                    return Err(ExprError::new("Cursor columns need distinct names"))
-                                }
-                                fields.insert(key.into(), output(&row, i, ty)?);
-                            }
-                            data.push(Value::map(fields));
+                        let cursor = std::str::from_utf8(raw.0).map_err(|_| ExprError::new("Invalid cursor name"))?;
+                        // FETCH quotes an SQL identifier, which PostgreSQL truncates at 63 bytes.
+                        if cursor.is_empty() || cursor.len() > 63 || !existing.insert(cursor.to_owned()) {
+                            return Err(ExprError::new("Expected a new cursor from this procedure"))
                         }
+                        let name = ident(cursor);
+                        loop {
+                            let batch = (remaining + 1).min(32);
+                            let rows = c.query(&format!("fetch forward {batch} from {name}"), &[]).map_err(error)?;
+                            remaining = remaining.checked_sub(rows.len()).ok_or_else(|| ExprError::new("Cursor returned more than 10000 rows"))?;
+                            let done = rows.len() < batch;
+                            for row in rows {
+                                let mut fields = Fields::new();
+                                for (i, column) in row.columns().iter().enumerate() {
+                                    #[cfg(not(target_arch = "wasm32"))]
+                                    let (key, ty) = (column.name(), column.type_().name());
+                                    #[cfg(target_arch = "wasm32")]
+                                    let (key, ty) = (column.0.as_str(), column.1.name());
+                                    if fields.keys().any(|k| k.eq_ignore_ascii_case(key)) {
+                                        return Err(ExprError::new("Cursor columns need distinct names"))
+                                    }
+                                    fields.insert(key.into(), output(&row, i, ty)?);
+                                }
+                                let item = Value::map(fields);
+                                let size = item.to_json().to_string().len();
+                                bytes = bytes.checked_sub(size).ok_or_else(|| ExprError::new("Cursor results exceed 8 MiB"))?;
+                                data.push(item);
+                            }
+                            if done { break }
+                        }
+                        c.batch_execute(&format!("close {name}")).map_err(error)?;
                     }
                     sets.push(Value::list(data));
                 } else {

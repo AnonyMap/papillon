@@ -164,6 +164,13 @@ pub fn route(app: &'static App, r: &Req, seg: &[&str]) -> Result<Resp> {
                 }
                 let count: i64 = c.query_one("select count(*) from pp_document where portal_screen=$1", &[&id])?.get(0);
                 if r.parts.is_empty() || count + r.parts.len() as i64 > 5 { bail!("Upload up to five files per form") }
+                let mut stored = vec![];
+                for part in &r.parts {
+                    let (name, ext) = visitor_file(part.file.as_deref().unwrap_or(""), &part.bytes)?;
+                    let doc = uuid::Uuid::new_v4().to_string();
+                    crate::documents::insert_scoped(&app.cfg, &mut c, &doc, &name, &ext, None, &part.bytes, &user.username, Some(id))?;
+                    stored.push(json!({"id": doc, "name": part.file}));
+                }
                 // Serialize admission across nodes, including concurrent screens.
                 // The charge rolls back with the upload if any part fails.
                 let visitor = visitor(&r.ip);
@@ -174,14 +181,7 @@ pub fn route(app: &'static App, r: &Req, seg: &[&str]) -> Result<Resp> {
                 if usage.get::<_,i64>(1) + i64::from(files) > 20 { return deny(429, "Upload up to 20 files per address per hour") }
                 if usage.get::<_,i64>(0) + i64::from(files) > 200 { return deny(429, "This form is receiving a lot of files. Try again later") }
                 c.execute("insert into pp_portal_upload(portal,visitor,files) values ($1,$2,$3)", &[&stub,&visitor,&files])?;
-                let mut files = vec![];
-                for part in &r.parts {
-                    let (name, ext) = visitor_file(part.file.as_deref().unwrap_or(""), &part.bytes)?;
-                    let doc = uuid::Uuid::new_v4().to_string();
-                    crate::documents::insert_scoped(&app.cfg, &mut c, &doc, &name, &ext, None, &part.bytes, &user.username, Some(id))?;
-                    files.push(json!({"id": doc, "name": part.file}));
-                }
-                Ok(json!(files))
+                Ok(json!(stored))
             })?))
         }
         (true, ["event"]) => {

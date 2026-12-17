@@ -362,11 +362,29 @@ def main():
             language sql stable as $$ select repeat(note,copies) $$;
         create function appdata.preview_note(note int, copies int) returns table(message int)
             language sql stable as $$ select note*copies $$;
-        create procedure appdata.log_note(in note text, out saved int, out amount float8, out small smallint, out day_saved date, out balance numeric, out token uuid, out details refcursor)
-            language plpgsql as $$ begin
+        create procedure appdata.log_note(in note text, out saved int, out amount float8, out small smallint, out day_saved date, out balance numeric, out token uuid, out details refcursor, out extra refcursor)
+            language plpgsql as $$ declare prior refcursor := 'prior'; probe integer; begin
                 insert into appdata.call_log values(note);
+                if note='seed' then
+                    open prior for select 31 as points;
+                elsif note='borrow' then
+                    details := 'prior';
+                    return;
+                elsif note='verify' then
+                    fetch next from prior into probe;
+                    if probe is distinct from 31 or current_setting('statement_timeout')='1s' then
+                        raise exception 'wrong portal or timeout';
+                    end if;
+                    close prior;
+                end if;
                 details := 'note "detail"';
-                if note='large' then
+                if note='split' then
+                    open details for select generate_series(1,6000) as points;
+                    open extra for select generate_series(1,4001) as points;
+                elsif note='bytes' then
+                    open details for select repeat('x',5000000) as message;
+                    open extra for select repeat('y',5000000) as message;
+                elsif note='large' then
                     open details for select generate_series(1,10001) as points;
                 else
                     open details for select 7 as points, note as message;
@@ -405,7 +423,20 @@ def main():
     check("log SQLSTATE without procedure text", "Stored procedure failed: P0001" in log and 'Stored procedure failed: "rejected"' not in log)
     eq("oversized procedure cursor handled",form.send("Note","large")[0],200)
     eq("cursor overflow reaches error callback",find(form.ui,labelled("Result"))["value"],"Cursor returned more than 10000 rows")
+    for note_key, reason in [("split","Cursor returned more than 10000 rows"),("bytes","Cursor results exceed 8 MiB")]:
+        eq("combined cursor overflow handled",form.send("Note",note_key)[0],200)
+        eq("combined cursor limit",find(form.ui,labelled("Result"))["value"],reason)
     eq("only the successful call persists",sql_one("select note from appdata.call_log"),note)
+    # Stay in one transaction. The second call must leave the first call's
+    # unrelated portal untouched. The last call reuses the returned cursor name.
+    def invocation(key, seconds):
+        return save_note.replace("save!value",f'"{key}"').replace('inputs:',f'timeout:{seconds},inputs:')
+    actions = ",".join(invocation(key,seconds) for key,seconds in [("seed",1),("borrow",1),("verify",30)])
+    probe = Screen(adm,kind="preview",expression=f'''a!localVariables(local!result,
+        {{a!buttonWidget(label:"Probe",saveInto:{{{actions}}}),a!textField(label:"Result",readOnly:true,value:local!result)}})''')
+    eq("three calls in one save",probe.send("Probe")[0],200)
+    eq("failed call preserves caller portal and timeout",find(probe.ui,labelled("Result"))["value"],{"$dec":-9907.625})
+    eq("borrowed cursor rejected",sql_one("select count(*) from appdata.call_log where note='borrow'"),"0")
     assert sql("drop procedure appdata.log_note; drop function appdata.preview_note(text,int), appdata.preview_note(int,int); drop table appdata.call_log")
     import saml
     saml.exercise(adm, Client(a), TMP, eq, sql_one)
@@ -2127,7 +2158,7 @@ def main():
         c, result = dee("POST",S+"objects",dict(kind="datatype",name="FLT_"+name,app=mine["uuid"],fields=cols))
         assert c == 200, result
         return result["uuid"]
-    place = fleet_type("Place",[dict(name="city",type="Text"),dict(name="bays",type="Integer")])
+    place = fleet_type("Place",[dict(name="codes",type="Integer",list=True),dict(name="city",type="Text"),dict(name="bays",type="Integer")])
     garage = fleet_type("Garage",[dict(name="site",type=place),dict(name="tags",type="Text",list=True),dict(name="sites",type=place,list=True)])
     depot = fleet_type("Depot",[dict(name="id",type="Integer",key=True),dict(name="garage",type=garage),dict(name="stops",type=place,list=True),dict(name="nums",type="Integer",list=True)])
     stores = dee("GET",S+"objects/"+ds)[1]
@@ -2136,7 +2167,7 @@ def main():
     depot_id = next(e["uuid"] for e in dee("GET",S+"objects/"+ds)[1]["data"]["entities"] if e["name"]=="depots")
     c, const = dee("POST",S+"objects",dict(kind="constant",name="FLT_DEPOTS",app=mine["uuid"],type="DataStoreEntity",value=[depot_id+"@"+ds]))
     assert c == 200, const
-    val = '{type!FLT_Depot(id: 11, garage: type!FLT_Garage(site: type!FLT_Place(city: "A_1", bays: 12), sites: {type!FLT_Place(city:"East",bays:20),type!FLT_Place(city:"West",bays:11)})), a!map(id: 12, nums:{2,10}, stops:{a!map(city:"North",bays:7)}, garage: a!map(site: a!map(city: "Ax1", bays: 2))), a!map(id: 13)}'
+    val = '{type!FLT_Depot(id: 11, garage: type!FLT_Garage(site: type!FLT_Place(city: "A_1", bays: 12), sites: {type!FLT_Place(city:"East",bays:20,codes:{7,8}),type!FLT_Place(city:"West",bays:11)})), a!map(id: 12, nums:{2,10}, stops:{a!map(city:"North",bays:7)}, garage: a!map(site: a!map(city: "Ax1", bays: 2))), a!map(id: 13)}'
     save = model("FLT Depots", [], [step(0,"core.0","Start",[1]), step(1,"appian.system.smart-services.write-to-data-store","Save",[2],
         params=[P_("DataStoreEntity","cons!FLT_DEPOTS"),P_("ValueToStore",val)]), step(2,"core.1","End",[])])
     eq("write nested values",started(save,{})["status"],"completed")
@@ -2166,6 +2197,9 @@ def main():
     by_city = totals.replace("garage.site.CITY","garage.sites.city").replace("garage.site.bays","garage.sites.bays")
     grouped = dee("POST",S+"test",dict(expression=by_city))[1]["value"]
     eq("group and measure siblings from one list",(grouped["totalCount"],grouped["data"]),(2,[dict(city="East",total=20)]))
+    nested = by_city.replace("garage.sites.city","garage.sites.codes").replace("garage.sites.bays","id").replace('"SUM"','"COUNT"').replace('filter:a!queryFilter("id",">",0),','').replace('1,1,a!sortInfo','1,-1,a!sortInfo')
+    eq("keep parents at each empty list level",dee("POST",S+"test",dict(expression=nested))[1].get("value",{}).get("data"),
+       [dict(codes=None,total=3),dict(codes=7,total=1),dict(codes=8,total=1)])
     eq("refuse unrelated list expansion",dee("POST",S+"test",dict(expression=by_city.replace("garage.sites.bays","nums")))[0],400)
     eq("filter runs before paging",depot_query("garage.site.bays","in","{2,12}")[1]["value"]["totalCount"],2)
     assert sql("insert into appdata.flt_depot(id,garage) values (14,'[site=[city=Old, bays=20], tags=A; B]'),(15,'[site=[city=Unreadable, bays=bad]]')")
@@ -2418,6 +2452,7 @@ def main():
     with ThreadPoolExecutor(2) as pool:
         results = list(pool.map(lambda pair: visitor_upload(b"%PDF-1.7",*pair),zip(screens,[a,b])))
     eq("last address slot shared across nodes",sorted(x[0] for x in results),[200,429])
+    eq("quota rejection rolls back the stored file",sql_one(f"select count(*) from pp_document where portal_screen in ('{screens[0]}','{screens[1]}')"),"1")
     orphan = next(files[0]["id"] for code,files in results if code==200)
     assert sql("update pp_portal_upload set visitor='another' where portal='jobs'")
     eq("another address has its own allowance",visitor_upload(b"%PDF-1.7",screens[0])[0],200)
@@ -2842,6 +2877,14 @@ def main():
     check("a parent's own field can't be summed per item", "sum and average fields of those items" in json.dumps(r), r)
     eq("group by visible child",adm("POST",S+"test",dict(expression=grouped))[1]["value"],
        [dict(owner=i,n=1,total=i,parents=1) for i in [1,2,3]] + [dict(owner=None,n=0,total=None,parents=1)])
+    for expr, expected in [(measures,[1,1,0]),(grouped,[1,1,0,0])]:
+        filtered = expr.replace('alias:"n"',f'alias:"n",filters:a!queryFilter({child},"<",3)')
+        eq("measure filters test each item",[row["n"] for row in adm("POST",S+"test",dict(expression=filtered))[1]["value"]],expected)
+    # The title selects one item of parent 1, the parent predicate selects all of parent 2.
+    title = child.replace(".id'",".title'")
+    predicate = f'a!queryLogicalExpression(operator:"OR",filters:{{a!queryFilter({title},"=","mine"),a!queryFilter({parent},"=",2)}})'
+    mixed = measures.replace('alias:"total"',f'alias:"total",filters:{predicate}')
+    eq("measure logical expression mixes item and parent fields",[row["total"] for row in adm("POST",S+"test",dict(expression=mixed))[1]["value"]],[1,2,None])
     distinct = measures.replace(f'groupings:a!grouping(field:{parent},alias:"owner"),','').replace('function:"COUNT",field:'+child,'function:"DISTINCT_COUNT",field:'+child.replace(".id'",".ownerId'"))
     eq("distinct related keys across all parents",adm("POST",S+"test",dict(expression=distinct))[1]["value"],
        [dict(n=2,total=6,parents=3)])
