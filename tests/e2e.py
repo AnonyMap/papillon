@@ -643,7 +643,16 @@ def exercise_exported(adm, ben, sql, sql_one):
     eq("a reader sees the count",tally(),"[1]")
     c,r=put(plant,rowSecurity=[dict(everyone=True,expr="""a!queryFilter(field: 'recordType!GHX Plant.fields.title', operator: "<>", value: "Fern")""")]); assert c==200,r
     eq("hidden rows aren't counted",tally(),"[0]")
+    # A rule that counts through the other type, which counts this one again
+    c,r=put(plant,rowSecurity=[dict(everyone=True,expr="""a!queryFilter(field: 'recordType!GHX Plant.relationships.related.fields.tall', operator: ">", value: 0)""")]); assert c==200,r
+    tally(); eq("a rule that leads back to itself doesn't stop the server",ben("GET","/suite/api/me")[0],200)
     c,r=put(plant,rowSecurity=[]); assert c==200,r
+    c,r=put(bed,fields=obj(bed)["data"]["fields"]+[dict(name="loop",type="Integer",custom=True,expr=measure("COUNT","id",""", filters: a!queryFilter(field: 'recordType!GHX Plant.relationships.related.fields.loop', operator: ">", value: 0)"""))])
+    if c==200: beds(); eq("nor does a field that measures itself",adm("GET","/suite/api/me")[0],200)
+    else: check("a field can't measure itself",c==400,r)
+    c,r=put(bed,fields=[x for x in obj(bed)["data"]["fields"] if x["name"]!="loop"]); assert c==200,r
+    c,r=put(bed,fields=[{**x,"expr":measure("COUNT","id",""", filters: a!queryFilter(field: 'recordType!GHX Plant.fields.planted', operator: "<", value: now())""")} if x["name"]=="total" else x for x in obj(bed)["data"]["fields"]]); assert c==200,r
+    eq("an aggregate can compare with the clock",shown(beds()),"North bed=1/3, South bed=1/1, Empty bed=0/0")
 
     section("Pickers")
     def picker(kind, extra): return Screen(adm,kind="preview",expression=f"""a!localVariables(local!v, {{a!{kind}(label: "Pick", value: local!v, saveInto: local!v, {extra}), a!textField(label: "Saved", readOnly: true, value: tostring(local!v))}})""")
@@ -668,6 +677,7 @@ def exercise_exported(adm, ben, sql, sql_one):
         eq("a user picker offers the group's members",[s["id"] for s in suggest(x,"ben")[1].get("suggestions",[])],["ben"])
         eq("a user picker leaves others out",suggest(x,"admin")[1].get("suggestions"),[])
         check("someone outside the group can't be saved",x.send("Pick",[{"$obj":"user","id":"admin"}])[0]!=200)
+        check("nor can something that isn't a person",x.send("Pick",[{"$obj":"folder","id":"anything"}])[0]!=200 and x.send("Pick",[{"$obj":"group","id":kit["Users"]}])[0]!=200)
     else: check("a user picker with a group filter opens",False,x.r)
 
     section("Charts")

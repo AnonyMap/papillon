@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 // Runtime children inherit read access from their parent. Unfiled trees
 // remain private. This never grants document download or write access.
-fn visible_folder(h: &PHost, root: &str) -> Result<bool> {
+pub fn visible_folder(h: &PHost, root: &str) -> Result<bool> {
     let mut id = root.to_owned();
     for _ in 0..64 {
         if let Some(rt) = id.strip_prefix("record:") {

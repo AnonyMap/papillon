@@ -150,6 +150,8 @@ fn form_expr(f: &papillon_process::model::Form) -> String {
 }
 /// Who may use an action or view: its visibility expression and its guided security, both of them.
 fn visible(j: &J) -> String {
+    // Saved by an older version, which didn't read guided security. Starting this version again repairs it
+    if j["guided"].is_null() { return "false()".into() }
     let all: Vec<&str> = ["visible", "guided"].iter().map(|k| s(j, k).trim().trim_start_matches('=')).filter(|e| !e.is_empty()).collect();
     match all[..] { [] => String::new(), [one] => one.into(), _ => format!("and({})", all.join(", ")) }
 }
@@ -434,7 +436,7 @@ fn event_list(h: &PHost, fields: &Fields) -> Result<J> {
     let Ok(table) = h.record_table(rt) else { return Ok(out) };
     let events = h.step(|| {
         let guards = h.guards()?;
-        table.history(&mut **h.c.borrow_mut(), id, &h.reg, &guards, fields)
+        table.history(&mut **h.c.borrow_mut(), id, &h.reg, &guards, fields, &h.reader())
     });
     match events {
         Ok(events) if events.is_array() => out["events"] = events,
@@ -622,9 +624,13 @@ fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J) -> Result<Value> 
     if crate::pick::by_label(&k) { return crate::pick::chosen(h, ctx, env, c, v) }
     if k.starts_with("pickerField") { let a = v.as_array().cloned().unwrap_or_default(); let l: Vec<Value> = a.iter().map(Value::from_json).filter(|x| matches!(x, Value::Obj(o) if matches!(o.kind.as_str(), "user" | "group" | "document" | "folder"))).collect();
         // A document only if it's already in the field or the person may open it, so a picker can't pass someone else's file into a process
-        let had: Vec<String> = c.field("value").map(Value::items).unwrap_or_default().iter().filter_map(|x| if let Value::Obj(o) = x { Some(o.id.clone()) } else { None }).collect();
-        for x in &l { if let Value::Obj(o) = x { if o.kind == "document" && !had.contains(&o.id) && !crate::http::can_download(h, &o.id).unwrap_or(false) { bail!("You can't choose that document") } } }
-        for x in &l { if let Value::Obj(o) = x { if !had.contains(&o.id) && !crate::pick::allowed(h, c, x)? { bail!("That isn't one of the choices") } } }
+        let had = c.field("value").map(Value::items).unwrap_or_default();
+        for x in l.iter().filter(|x| !had.contains(x)) {
+            if h.portal_screen.borrow().is_some() { bail!("This picker requires sign-in") }
+            let Value::Obj(o) = x else { continue };
+            if o.kind == "document" && !crate::http::can_download(h, &o.id).unwrap_or(false) { bail!("You can't choose that document") }
+            if !crate::pick::offers(h, &k, o) || !crate::pick::allowed(h, c, x)? { bail!("That isn't one of the choices") }
+        }
         return Ok(if l.is_empty() { Value::Null } else if l.len() == 1 { l.into_iter().next().unwrap() } else { Value::list(l) }) }
     if k == "fileUploadField" || k == "signatureField" {
         let mut allowed = std::collections::HashSet::new();
@@ -735,7 +741,7 @@ fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> Result<J> {
     let history = if !list && rt.data["events"] == true {
         let id = env.get("rv", "identifier").context("Missing record identifier")?;
         let guards = h.guards()?;
-        guards.strip(records::Table::record(&h.reg, &rt)?).history(&mut **h.c.borrow_mut(), &id.value, &h.reg, &guards, &Fields::new())?
+        guards.strip(records::Table::record(&h.reg, &rt)?).history(&mut **h.c.borrow_mut(), &id.value, &h.reg, &guards, &Fields::new(), &h.reader())?
     } else { J::Null };
     Ok(json!({ "type": rt.uuid, "headerColor": rt.data["headerColor"], "actions": actions, "views": views, "history": history }))
 }

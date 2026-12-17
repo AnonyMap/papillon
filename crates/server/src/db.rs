@@ -105,8 +105,11 @@ const READER: i64 = 1;
 /// imported before it. The XML is what was imported or saved, and isn't changed.
 fn reread(t: &mut postgres::Transaction) -> Result<()> {
     let had = t.query_opt("select value from pp_setting where key='reader'", &[])?.and_then(|r| r.get::<_, serde_json::Value>(0).as_i64()).unwrap_or(0);
-    if had >= READER { return Ok(()) }
-    for r in t.query("select uuid,path,xml,data from pp_object where kind in ('recordType','constant') and not deleted", &[])? {
+    // Saving an object takes the same lock
+    t.execute("select pg_advisory_xact_lock(7271002)", &[])?;
+    // An older node still running during an upgrade saves record types without what this version reads from them
+    for r in t.query("select uuid,path,xml,data from pp_object where kind in ('recordType','constant') and not deleted
+        and ($1 or jsonb_path_exists(data, '$.actions[*] ? (!exists(@.guided))') or jsonb_path_exists(data, '$.views[*] ? (!exists(@.guided))'))", &[&(had < READER)])? {
         let (id, path, xml): (String, String, String) = (r.get(0), r.get(1), r.get(2));
         let Ok(o) = papillon_package::parse_object(&path, &xml) else { continue };
         if o.uuid != id || o.data == r.get::<_, serde_json::Value>(3) { continue }

@@ -376,7 +376,8 @@ pub fn can_download(h: &PHost, id: &str) -> Result<bool> {
         and jsonb_path_exists(t.inputs, 'strict $.** ? (@."$obj" == "document" && @.id == $id)', $3, true) limit 1"#, &[&h.user.username, &groups, &vars])?.is_some() { return Ok(true) }
     for o in h.reg.all().filter(|o| o.kind == "recordType") {
         if let Ok(t) = h.record_table(&Value::obj("recordType", &o.uuid)) {
-            if t.references_document(&mut **c, id, &h.reg, &guards)? { return Ok(true) }
+            // A record type whose rules can't be worked out gives no access, and doesn't block the others
+            if t.references_document(&mut **c, id, &h.reg, &guards, &h.reader()).unwrap_or(false) { return Ok(true) }
         }
     }
     Ok(false)

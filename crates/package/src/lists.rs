@@ -205,6 +205,10 @@ fn sync(xml: &str, at: &[&str], tag: &'static str, key: &str, items: &[&J], text
         let Some(n) = found else { out.push(new(it)); continue };
         let mut e = Edits::new(xml);
         for (j, x) in texts { if let (Some(v), Some(c)) = (it[*j].as_str(), n.child(x)) { e.text(c, v) } }
+        // Guided security that couldn't be read hides the item. A designer who writes a new visibility rule replaces it
+        if it["guided"] == "false()" && it["visible"].as_str().is_some_and(|v| !v.trim().is_empty() && v != n.txt("visibilityExpr")) {
+            if let Some(c) = n.child("recordUiSecurityType") { e.text(c, "EXPRESSION") }
+        }
         if matches!(tag, "relatedActionCfg" | "recordListActionCfg") {
             if let Some(title) = it["title"].as_str() {
                 let fixed = if n.child("staticTitle").is_some() { "staticTitle" } else { "staticTitleString" };

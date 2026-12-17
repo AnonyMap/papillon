@@ -268,6 +268,7 @@ pub(super) fn apply(host: &PHost, id: &str, j: &J) -> Result<J> {
                 &t,
                 row.field(&key.name).context("Missing key")?,
                 &guards,
+                &h.reader(),
             )? {
                 return deny(403, "Record security does not allow this row");
             }

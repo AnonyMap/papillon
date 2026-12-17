@@ -752,7 +752,8 @@ fn one(k: &str, v: Value) -> Value { Value::map([(k.to_string(), v)].into_iter()
 
 // Row expressions run while the query owns the connection. Allow pure expression
 // rules and references, without starting another query, process or integration.
-struct Reader<'a>(&'a dyn Host, chrono::NaiveDateTime);
+pub(crate) struct Reader<'a>(&'a dyn Host, chrono::NaiveDateTime);
+impl PHost<'_> { pub(crate) fn reader(&self) -> Reader<'_> { Reader(self, self.now()) } }
 impl Host for Reader<'_> {
     fn eval_rule(&self, id: &str, eval: &mut dyn FnMut() -> R<Value>) -> R<Value> { self.0.eval_rule(id, eval) }
     fn now(&self) -> chrono::NaiveDateTime { self.1 }
@@ -874,7 +875,7 @@ impl Host for PHost<'_> {
                 // Too many records to list every choice: leave this filter out rather than fail the whole list
                 if data.total > data.rows.len() as i64 { continue }
                 data.rows.iter().filter_map(|r| r.field(&col.name)).filter(|v| !v.is_null()).map(Value::to_text).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
-            } else { records::distinct(&mut **self.c.borrow_mut(), &self.reg, &owner, col, &g)? };
+            } else { records::distinct(&mut **self.c.borrow_mut(), &self.reg, &owner, col, &g, &self.reader())? };
             let default: Vec<Value> = match f["default"].as_str().map(str::trim).filter(|d| !d.is_empty()) { Some(d) => ctx.run(d, &Env::root())?.items().iter().map(|x| Value::text(x.to_text())).filter(|x| vals.contains(&x.to_text())).collect(), None => vec![] };
             let opts: Vec<Value> = vals.iter().map(|x| m(vec![("id", Value::text(x)), ("label", Value::text(x)), ("filter", m(vec![("#t", Value::text("queryFilter")), ("field", Value::obj("recordField", &path)), ("operator", Value::text("=")), ("value", Value::text(x))]))])).collect();
             out.push(m(vec![("id", Value::text(id)), ("label", label), ("multiple", Value::Bool(f["multiple"] == true)), ("options", Value::list(opts)), ("default", Value::list(default))]));
@@ -940,7 +941,7 @@ impl Host for PHost<'_> {
                 if g.hidden.contains_key(&o.uuid) { return err("A rule-backed source cannot hide fields") }
                 return self.rule_page(&t, id, &q)
             }
-            records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &g, &Reader(self, self.now()))
+            records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &g, &self.reader())
         });
         #[cfg(not(target_arch = "wasm32"))]
         return crate::trace::run(crate::trace::Work::Query(kind), query);

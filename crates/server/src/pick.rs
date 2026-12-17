@@ -70,6 +70,15 @@ fn inside(h: &PHost, folder: Option<String>, root: &str) -> Result<bool> {
     Ok(false)
 }
 
+/// Whether this kind of picker takes this kind of value, and the person may see it.
+pub fn offers(h: &PHost, picker: &str, o: &papillon_expr::value::ObjRef) -> bool {
+    match o.kind.as_str() {
+        "user" => picker.contains("User"), "group" => picker.contains("Group"), "document" => picker.contains("Document"),
+        "folder" => picker.contains("Folder") && crate::plugins::visible_folder(h, &o.id).unwrap_or(false),
+        _ => false,
+    }
+}
+
 /// Whether a person, group, document or folder fits the picker's own filter.
 pub fn allowed(h: &PHost, c: &Value, x: &Value) -> Result<bool> {
     let Value::Obj(o) = x else { return Ok(false) };

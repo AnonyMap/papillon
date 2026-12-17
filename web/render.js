@@ -76,7 +76,7 @@ function wrap(v, cx, control, o = {}) {
 }
 const readonly = (v, cx, shown) => wrap(v, cx, h('div', { class: 'ro' }, shown || h('span', { class: 'muted' }, '–')));
 // refreshAfter: "KEYPRESS" saves once typing pauses, as well as on leaving the field
-const typing = (v, save) => { let t, last; const now = x => { clearTimeout(t); if (x !== last) { last = x; save(x); } }; return { onchange: e => now(e.target.value), oninput: v.refreshAfter === 'KEYPRESS' && (e => { clearTimeout(t); const x = e.target.value; t = setTimeout(() => e.target.isConnected && now(x), 400); }) }; };
+const typing = (v, save) => { let t, last; const now = x => { clearTimeout(t); if (x !== last) { last = x; save(x); } }; return { 'data-live': v.refreshAfter === 'KEYPRESS' ? '1' : null, onchange: e => now(e.target.value), oninput: v.refreshAfter === 'KEYPRESS' && (e => { clearTimeout(t); const x = e.target.value; t = setTimeout(() => e.target.isConnected && now(x), 400); }) }; };
 const change = (v, cx, value) => { cx.tried?.add(v['#id']); cx.send(v['#id'], { value }); };
 function typed(type, read = x => x, show = plain, extra = {}) {
   return (v, cx) => {
@@ -796,7 +796,15 @@ export function runScreen(el, opened, o) {
   function draw() {
     const a = document.activeElement, keep = el.contains(a) && a.dataset.f ? { f: a.dataset.f, v: a.value, i: [...el.querySelectorAll('[data-f]')].filter(x => x.dataset.f === a.dataset.f).indexOf(a), s: (() => { try { return [a.selectionStart, a.selectionEnd]; } catch { return null; } })(), text: a.matches('input:not([type=checkbox]):not([type=radio]):not([type=file]),textarea') } : null;
     fill(el, ...[render(ui, cx)].flat(9).filter(Boolean));
-    if (keep) { const n = [...el.querySelectorAll('[data-f]')].filter(x => x.dataset.f === keep.f)[keep.i]; if (n) { if (keep.text) { if (keep.v !== a._v) { n._v = n.value; n.value = keep.v; } } n.focus({ preventScroll: true }); try { if (keep.s?.[0] != null) n.setSelectionRange(...keep.s); } catch { /* not a text input */ } } }
+    if (keep) { const n = [...el.querySelectorAll('[data-f]')].filter(x => x.dataset.f === keep.f)[keep.i]; if (n) { if (keep.text) { if (keep.v !== a._v) {
+      n._v = n.value; n.value = keep.v;
+      // Text typed while a save was on its way. The browser doesn't count text set here as a change, so leaving the field sends it
+      if (n.value !== n._v) {
+        n.addEventListener('change', () => { n._v = n.value; });
+        n.addEventListener('blur', () => { if (n.isConnected && n.value !== n._v) n.dispatchEvent(new Event('change', { bubbles: true })); });
+        if (n.dataset.live) n.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    } } n.focus({ preventScroll: true }); try { if (keep.s?.[0] != null) n.setSelectionRange(...keep.s); } catch { /* not a text input */ } } }
     for (const x of el.querySelectorAll('input[data-f],textarea[data-f]')) x._v = x._v ?? x.value;
     o.drawn?.(ui);
   }

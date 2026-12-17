@@ -178,4 +178,12 @@ fn guided_actions_and_views_keep_their_limits() {
     }
     assert_eq!(read("<relatedActionCfg uuid=\"a1\"><recordUiSecurityType>GUIDED</recordUiSecurityType></relatedActionCfg>")["actions"][0]["guided"], "false()");
     assert_eq!(read("<relatedActionCfg uuid=\"a1\"><recordUiSecurityType>EXPRESSION</recordUiSecurityType></relatedActionCfg>")["actions"][0]["guided"], "");
+    // Until a designer writes a visibility rule of their own
+    let closed = xml.replace("</recordType>", "<relatedActionCfg uuid=\"a1\"><visibilityExpr/><recordUiSecurityType>GUIDED</recordUiSecurityType></relatedActionCfg></recordType>");
+    let o = crate::parse_object(&path, &closed).unwrap();
+    let mut actions = o.data["actions"].clone();
+    actions[0]["visible"] = json!("=true()");
+    let x = crate::lists::update("recordType", &closed, &json!({"actions": actions})).unwrap();
+    let a = &crate::parse_object(&path, &x).unwrap().data["actions"][0];
+    assert_eq!((&a["guided"], &a["visible"]), (&json!(""), &json!("=true()")));
 }
