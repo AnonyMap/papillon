@@ -31,6 +31,11 @@ else
   echo "Skipping Ansible lint (needs ansible, ansible-lint and the kubernetes.core and community.postgresql collections)"
 fi
 echo "== Rust tests"; cargo test --workspace --quiet
+if python3 -c "import tomllib, yaml" 2>/dev/null; then
+  echo "== Assessment tools"; python3 tests/assessment.py
+else
+  echo "Skipping assessment tools (need Python 3.11+ and PyYAML)"
+fi
 echo "== Expression editing"; node --test tests/ | grep -E "^. (pass|fail) "
 if command -v helm >/dev/null && command -v kubeconform >/dev/null; then
   tests/helm.sh

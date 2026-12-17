@@ -1,0 +1,210 @@
+# ASD V6R5 subset, 25 Aug 2026. File names refer to crates/server/src/ unless qualified.
+# Source review of defaults only. Reassess each item against the deployed system.
+SV-222389r1043182:
+  version: APSC-DV-000070
+  cci: CCI-002361
+  severity: medium
+  title: User idle timeout
+  status: open
+  finding_details: config.rs defaults session.idle-minutes to 65. auth.rs checks last activity.
+  comments: Set 15 and verify expired requests on each node.
+SV-222390r1043182:
+  version: APSC-DV-000080
+  cci: CCI-002361
+  severity: medium
+  title: Administrator idle timeout
+  status: open
+  finding_details: config.rs defaults session.admin-idle-minutes to 65.
+  comments: Set 10 and test a privileged session.
+SV-222432r960840:
+  version: APSC-DV-000530
+  cci: CCI-000044
+  severity: high
+  title: Failed sign-in limit
+  status: open
+  finding_details: config.rs allows five failures by default. auth.rs counts failures.
+  comments: Review login.max-failures against three and test the 15-minute window including SSO.
+SV-222473r960894:
+  version: APSC-DV-000980
+  cci: CCI-000131
+  severity: medium
+  title: Audit event time
+  status: not_a_finding
+  finding_details: log.rs writes date and time in the first audit.csv column.
+  comments: Compare a sign-in with the collector record.
+SV-222474r960897:
+  version: APSC-DV-000990
+  cci: CCI-000132
+  severity: medium
+  title: Audit event source
+  status: not_reviewed
+  finding_details: log.rs stores an action and target. http.rs distinguishes password changes from sign-ins.
+  comments: Check component attribution across nodes and jobs.
+SV-222476r960903:
+  version: APSC-DV-001010
+  cci: CCI-000134
+  severity: medium
+  title: Audit outcomes
+  status: not_reviewed
+  finding_details: http.rs distinguishes sign-in, sign-in-failed and sign-in-locked. log.rs has no separate result column.
+  comments: Sample successes and denials for each event class.
+SV-222477r960906:
+  version: APSC-DV-001020
+  cci: CCI-001487
+  severity: medium
+  title: Audit actor identity
+  status: not_reviewed
+  finding_details: log.rs includes a user field. host.rs logs account changes with the executing user.
+  comments: Trace service identities and delegated actions.
+SV-222497r960927:
+  version: APSC-DV-001250
+  cci: CCI-000159
+  severity: medium
+  title: Clock source
+  status: not_a_finding
+  finding_details: log.rs reads Utc::now() for audit writes.
+  comments: Verify host time synchronization separately.
+SV-222498r961443:
+  version: APSC-DV-001260
+  cci: CCI-001890
+  severity: medium
+  title: UTC audit times
+  status: not_a_finding
+  finding_details: log.rs formats audit times in UTC with a Z suffix.
+  comments: Check forwarded timestamps retain the zone.
+SV-222499r961446:
+  version: APSC-DV-001270
+  cci: CCI-001889
+  severity: medium
+  title: Audit precision
+  status: not_a_finding
+  finding_details: log.rs writes seconds and three fractional digits.
+  comments: Check collector precision.
+SV-222536r1263563:
+  version: APSC-DV-001680
+  cci: CCI-004066
+  severity: high
+  title: Local password length
+  status: open
+  finding_details: config.rs defaults password.min-length to 10. auth.rs checks character count.
+  comments: Set at least 15 and review existing and emergency accounts.
+SV-222542r1263569:
+  version: APSC-DV-001740
+  cci: CCI-004062
+  severity: high
+  title: Password storage
+  status: not_reviewed
+  finding_details: auth.rs hashes native passwords with salted Argon2.
+  comments: Review approved algorithms and directory storage with the assessor.
+SV-222543r1263570:
+  version: APSC-DV-001750
+  cci: CCI-000197
+  severity: high
+  title: Password transport
+  status: not_reviewed
+  finding_details: docs/ICAM.md places inbound TLS at the ingress. The outbound FIPS option does not force encrypted links.
+  comments: Check TLS to the backend and directory and verify certificate policy.
+SV-222546r1263572:
+  version: APSC-DV-001780
+  cci: CCI-004061
+  severity: medium
+  title: Password reuse
+  status: open
+  finding_details: The native password change in http.rs rejects the current password but checks no earlier hashes.
+  comments: Assess IdP policy and native fallback separately.
+SV-222572r1117181:
+  version: APSC-DV-002040
+  cci: CCI-002450
+  severity: medium
+  title: Validated transport cryptography
+  status: not_reviewed
+  finding_details: docs/ICAM.md limits the optional FIPS provider to specific outbound connections.
+  comments: Match modules, versions and ingress TLS configuration to the authorization boundary.
+SV-222575r1043178:
+  version: APSC-DV-002210
+  cci: CCI-001184
+  severity: medium
+  title: HttpOnly cookies
+  status: not_a_finding
+  finding_details: http.rs and sso.rs set HttpOnly on papillon_session.
+  comments: Inspect native and federated sign-in responses behind the proxy.
+SV-222576r1043178:
+  version: APSC-DV-002220
+  cci: CCI-001184
+  severity: medium
+  title: Secure cookies
+  status: open
+  finding_details: http.rs and sso.rs append Secure only for an HTTPS server.url. config.rs defaults to an empty URL.
+  comments: Configure the public HTTPS URL and inspect Set-Cookie.
+SV-222578r1043179:
+  version: APSC-DV-002240
+  cci: CCI-001185
+  severity: high
+  title: Logout invalidation
+  status: not_reviewed
+  finding_details: http.rs deletes the matching session hash on logout.
+  comments: Check replay after logout and browser closure including IdP logout.
+SV-222579r1043180:
+  version: APSC-DV-002250
+  cci: CCI-001664
+  severity: medium
+  title: Session fixation prevention
+  status: not_a_finding
+  finding_details: auth.rs start generates a new token on login independently of incoming cookies.
+  comments: Check rotation through each sign-in method.
+SV-222580r1043180:
+  version: APSC-DV-002260
+  cci: CCI-001664
+  severity: medium
+  title: Session validation
+  status: not_a_finding
+  finding_details: auth.rs session checks the hashed token, absolute expiry and idle limit in PostgreSQL.
+  comments: Check rejection of expired and revoked cookies.
+SV-222583r1051270:
+  version: APSC-DV-002290
+  cci: CCI-001188
+  severity: medium
+  title: Session randomness
+  status: not_reviewed
+  finding_details: auth.rs concatenates two UUID v4 values. This does not establish module validation.
+  comments: Trace the random source on the deployed platform.
+SV-222602r961158:
+  version: APSC-DV-002490
+  cci: CCI-001310
+  severity: high
+  title: Browser script injection
+  status: not_reviewed
+  finding_details: docs/ARCHITECTURE.md describes server evaluation and browser rendering.
+  comments: Review output encoding in web/ and installed plug-ins with representative data.
+SV-222607r961158:
+  version: APSC-DV-002540
+  cci: CCI-001310
+  severity: high
+  title: SQL input isolation
+  status: not_reviewed
+  finding_details: auth.rs binds session parameters. This covers only one query path.
+  comments: Review generated record queries and custom database integrations.
+SV-222609r961656:
+  version: APSC-DV-002560
+  cci: CCI-002754
+  severity: high
+  title: Input validation
+  status: not_reviewed
+  finding_details: docs/ARCHITECTURE.md describes server checks on screen events and limits of plug-in validation.
+  comments: Verify mandatory validation on APIs, file imports and custom forms.
+SV-222610r961167:
+  version: APSC-DV-002570
+  cci: CCI-001312
+  severity: medium
+  title: Safe error detail
+  status: not_reviewed
+  finding_details: http.rs failure masks database errors but the generic 400 path formats the error chain.
+  comments: Review client responses for sensitive diagnostic content.
+SV-222611r961170:
+  version: APSC-DV-002580
+  cci: CCI-001314
+  severity: medium
+  title: Diagnostic access
+  status: not_reviewed
+  finding_details: log.rs exposes log tails to the admin console. http.rs also returns client errors.
+  comments: Verify role restrictions and collector access.
