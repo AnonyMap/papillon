@@ -1755,6 +1755,21 @@ def main():
         check("deployment log explains skipped timer","Skipped past one-time start" in pr("GET",f"{DEP}/deployments/{job['uuid']}/log")[1])
         eq("promotion skips and logs expired one-off",psql(f"select count(*) from pp_audit where target='{uuid}' and action='schedule-skipped'", "prod").stdout.splitlines()[2].strip(),"1")
         eq("no immediate start on import",psql(f"select count(*) from pp_process where model='{uuid}'", "prod").stdout.splitlines()[2].strip(),"0")
+        # A web-only destination cannot pick up this overdue job during the import.
+        def roles_for_prod(roles):
+            assert prod.cli("configure","--unattended","--set","node.roles="+roles).returncode==0
+            assert prod.cli("restart").returncode==0
+        roles_for_prod("web")
+        assert psql(f"""insert into pp_job(kind,payload,run_at) values
+            ('start',jsonb_build_object('model','{uuid}','node',0,'runAs','admin'),'2020-01-02 14:30Z')""","prod").returncode==0
+        # Force publication even when the destination XML matches byte for byte.
+        code, job = pr.form(f"{DEP}/deployments", {"name":"Unchanged timer","packageFileName":"past.zip","customizationFileName":"force.properties"},
+            [("past.zip",package),("force.properties",b"importSetting.FORCE_UPDATE=true")])
+        assert code==200 and wait_for(pr,"deployments",job["uuid"])["status"]=="COMPLETED", job
+        eq("forced import republishes matching XML",psql(f"select version from pp_object where uuid='{uuid}'","prod").stdout.splitlines()[2].strip(),"2")
+        eq("unchanged import preserves overdue one-off",psql(f"select count(*) from pp_job where kind='start' and payload->>'model'='{uuid}' and run_at='2020-01-02 14:30Z'","prod").stdout.splitlines()[2].strip(),"1")
+        roles_for_prod("web,engine")
+        check("overdue start runs once",until(lambda: psql(f"select count(*) from pp_process where model='{uuid}'","prod").stdout.splitlines()[2].strip()=="1"))
         m["alerts"] = [dict(kind="user",value="ben")]
         m["nodes"][0]["schedule"].update(at="2090-01-02T09:30",repeat="hours",every=3,calendar="Default")
         publish(m)
