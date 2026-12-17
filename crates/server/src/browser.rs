@@ -28,6 +28,10 @@ const SAMPLES: &[Sample] = &[
         ("ellis", "Ellis", "", "user", &["LL Clerks"])]),
     ("Dispatch", include_bytes!("../../../examples/dispatch.zip"), "", &[
         ("remy", "Remy", "", "user", &["DS Viewers"])]),
+    ("Night Orchard", include_bytes!("../../../examples/night-orchard.zip"), "", &[
+        ("stargazer", "", "", "user", &["NO Visitors"])]),
+    ("Tideworks", include_bytes!("../../../examples/tideworks.zip"), include_str!("../../../examples/tideworks.sql"), &[
+        ("ira", "Ira", "", "user", &["TW Operators"])]),
     ("Pressroom", include_bytes!("../../../examples/pressroom.zip"), "", &[
         ("printer", "", "", "user", &["PR Readers"])]),
     ("Northline", include_bytes!("../../../examples/northline.zip"), include_str!("../../../examples/northline.sql"), &[
@@ -70,6 +74,7 @@ fn sample(a: &'static App) -> Result<()> {
             // Only on first import into this browser. Leave subsequent Designer edits alone.
             if let Some((name, account)) = match *app {
                 "Northline" => Some(("Northline", "bulletin")),
+                "Night Orchard" => Some(("Night Orchard", "stargazer")),
                 "Pressroom" => Some(("Pressroom", "printer")),
                 "Common Ground" => Some(("Common Ground Fund", "intake")),
                 _ => None,

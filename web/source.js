@@ -102,14 +102,26 @@ export function locals(src) {
   const c = components(src)[0]; if (!c || c.name !== 'localVariables' || src.slice(0, c.s).replace(/\/\*[\s\S]*?\*\//g, '').trim()) return null;
   return argGroup(src, [c.s, c.e]).items.slice(0, -1).map(i => { const m = /^local!(\w+)\s*(?::\s*)?/.exec(src.slice(i.s, i.e)); return m && { name: m[1], value: src.slice(i.s + m[0].length, i.e), s: i.s, e: i.e }; }).filter(Boolean);
 }
+const indentLocal = t => t.replace(/\n/g, '\n  ');
+const localLine = (name, value) => `local!${name}: ${indentLocal(value.trim() || 'null')}`;
+/** Map the selected call through the same insertion that adds the declaration. */
+export function addLocalAt(src, name, value, at = 0) {
+  const line = localLine(name, value);
+  if (!locals(src)) {
+    const prefix = `a!localVariables(\n  ${line},\n  `;
+    return { src: prefix + indentLocal(src.trim() || '{}') + '\n)', at: prefix.length + indentLocal(src.slice(0, at).trimStart()).length };
+  }
+  // Calls inside earlier initializers precede the insertion and stay in place.
+  const root = components(src)[0], body = argGroup(src, [root.s, root.e]).items.at(-1);
+  const insertion = line + ',\n' + indentAt(src, body.s);
+  return { src: splice(src, body.s, body.s, insertion), at: at < body.s ? at : at + insertion.length };
+}
 /** Adds a local variable, or changes or removes (value undefined) the one called `old`. */
 export function setLocal(src, old, name, value) {
-  const have = locals(src), ind = t => t.replace(/\n/g, '\n  '), line = value === undefined ? '' : `local!${name}: ${ind(value.trim() || 'null')}`;
-  if (!have) return value === undefined ? src : `a!localVariables(\n  ${line},\n  ${src.trim() ? ind(src.trim()) : '{}'}\n)`;
-  const cur = have.find(v => v.name === old);
-  if (!cur) { const c = components(src)[0], body = argGroup(src, [c.s, c.e]).items.at(-1); return splice(src, body.s, body.s, line + ',\n' + indentAt(src, body.s)); }
+  const cur = old && locals(src)?.find(v => v.name === old);
+  if (!cur) return value === undefined ? src : addLocalAt(src, name, value).src;
   if (value === undefined) { const next = /^\s*,\s*/.exec(src.slice(cur.e)); return splice(src, cur.s, cur.e + (next?.[0].length || 0), ''); }
-  const out = splice(src, cur.s, cur.e, cur.value.trim() === value.trim() ? src.slice(cur.s, cur.e).replace(/^local!\w+/, 'local!' + name) : line);
+  const out = splice(src, cur.s, cur.e, cur.value.trim() === value.trim() ? src.slice(cur.s, cur.e).replace(/^local!\w+/, 'local!' + name) : localLine(name, value));
   return name === old ? out : rename(out, 'local', old, name);
 }
 /** Renames a variable everywhere outside text and comments. */

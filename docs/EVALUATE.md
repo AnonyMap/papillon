@@ -2,7 +2,7 @@
 
 Run `./demo.sh`, then open http://localhost:8080. Every password is `papillon-demo`. Use a private window per person to be signed in as several at once.
 
-The demo landing page and [browser sample](https://anonymap.github.io/papillon/) have the same six stops under **Try the showcases**. Start with the public portals, then try Ledger Lane as Ellis and Dispatch as Remy. The sample switches accounts for you and keeps AI off. On the local demo, use **Sign in** for the other applications. Running `./demo.sh` again retries portal publication if setup stopped after creating a service account.
+The demo landing page and [browser sample](https://anonymap.github.io/papillon/) have the same eight stops under **Try the showcases**. Start with the public portals, then try Ledger Lane as Ellis, Dispatch as Remy and Tideworks as Ira. The sample switches accounts for you and keeps AI off. On the local demo, use **Sign in** for the other applications. Running `./demo.sh` again retries portal publication if setup stopped after creating a service account.
 
 To build your own application from scratch, try the [30-minute Field Desk tutorial](TUTORIAL.md).
 
@@ -15,6 +15,24 @@ For a much larger application, run `./demo.sh advanced` and follow [Building Com
 3. Fill it in with a cost over $500. A note appears saying it needs approval. Send it.
 4. Sign in as **ben**. The request is waiting on the home page. Add a note and approve it.
 5. Back as **ana**, open the request. The decision and note are there.
+
+### Night Orchard · summer passes
+
+Open [Night Orchard](http://localhost:8080/suite/portal/orchard) without signing in. Choose **Pair** and expand **What if it rains?** Try **Reserve my pass** with an incomplete address, then enter `sky@example.org`. The confirmation reflects the selected plan. This is a practice signup. Reload to reset it. No message goes out and there is no payment.
+
+[![Night Orchard summer sky club, plans and signup](images/orchard.png)](http://localhost:8080/suite/portal/orchard)
+[Phone view](images/orchard-390.png)
+
+In Designer, open **NO_Club** to see the whole page. Its cards, columns, dynamic links and form are standard components. **NO_Moonrise** holds the original illustration so the portal works without an image host.
+
+### Tideworks · harbor operations
+
+Sign in as **ira** at [Tideworks](http://localhost:8080/suite/sites/tide). The morning watch covers nine vessels carrying 433 containers. Select **Unloading** under Arrival register. Two vessels remain. Open **Copper Lark** to see who handles its 84 containers of ceramic tiles.
+
+[![Tideworks morning watch with area, column and pie charts](images/tide.png)](http://localhost:8080/suite/sites/tide)
+[Phone view](images/tide-390.png)
+
+**TW_Watch** reads up to 100 arrivals for its totals and berth and status charts. Crane moves are a fixed hourly comparison. Filtering changes only the register. The vessel link opens the **TW_Manifest** record view.
 
 ### Ledger Lane · check an invoice
 

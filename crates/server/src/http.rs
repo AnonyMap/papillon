@@ -103,7 +103,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             return Ok(Resp::bytes("text/html; charset=utf-8", include_bytes!("../../../web/tour.html").to_vec())),
         #[cfg(not(target_arch = "wasm32"))]
         ["images", file] if get && std::env::var_os("PAPILLON_DEMO_IMAGES").is_some()
-            && matches!(*file, "fund.png" | "rail.png" | "pressroom.png" | "invoice-manual.png" | "county.png" | "tutorial-form.png") =>
+            && matches!(*file, "fund.png" | "rail.png" | "pressroom.png" | "orchard.png" | "tide.png" | "invoice-manual.png" | "county.png" | "tutorial-form.png") =>
             return Ok(Resp::bytes("image/png", std::fs::read(std::path::Path::new(&std::env::var("PAPILLON_DEMO_IMAGES")?).join(file))?)),
         [] => return Ok(Resp::text("").code(302).with("location", "/suite/")),
         ["health", "ready"] => return Ok(ready(app)),

@@ -219,10 +219,8 @@ export async function designer(st, body) {
     const newInput = () => editRuleInput(st, null, (_, name) => use('ri!' + name)(), true)?.catch?.(e => toast(e.message, true));
     const newLocal = () => localBox(null, (name, value) => {
       const next = bound('local!' + name);
-      // Adding a wrapper shifts the spans. Components following this one stay in order.
-      const offset = S.components(next).reverse().findIndex(c => c.s === sel[0]);
-      const wrapped = S.setLocal(next, null, name, value);
-      edit(wrapped, S.components(wrapped).reverse()[offset]?.s);
+      const result = S.addLocalAt(next, name, value, sel[0]);
+      edit(result.src, result.at);
     });
     const recs = ps.filter(p => /recordtype:datatype\}/.test(p.type) && !/\?list$/.test(p.type));
     popMenu(at, [both ? 'Show and save the same variable' : 'Use a variable', ...ps.filter(p => !recs.includes(p)).map(p => [null, 'ri!' + p.name, use('ri!' + p.name)]), ...locs.map(v => [null, 'local!' + v.name, use('local!' + v.name)]), ...recs.map(p => ['database', `A field of ri!${p.name}…`, async () => { const r = await api('GET', 'studio/objects/' + enc(p.type.split('}')[1])); const d = dialog('Field of ri!' + p.name, h('div', { class: 'pal' }, r.data.fields.map(f => h('button', { type: 'button', onclick: () => { d.close(); use(`ri!${p.name}[${quoted(`recordType!${r.name}.fields.${f.name}`)}]`)(); } }, f.label || f.name, h('span', { class: 'muted' }, typeName(f.type)))))); }]), !ps.length && !locs.length && [null, 'There are no inputs or variables yet', null], null, ['plus', 'New rule input…', newInput], ['plus', 'New local variable…', newLocal]]);

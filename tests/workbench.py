@@ -89,6 +89,8 @@ def workbench(g, url, tag, shot):
         prop("value").get_by_role("button", name=re.compile("^Use a variable")).click()
         g.get_by_role("menuitem", name="New " + kind).click()
         dialog.get_by_label("Name", exact=True).fill(name)
+        if kind == "local variable":
+            dialog.locator("textarea").fill("if(a!isNullOrEmpty(null), null, 1)")
         dialog.get_by_role("button", name="Add", exact=True).click()
         for key in ("value", "saveInto"):
             expect(prop(key).locator("textarea")).to_have_value(("ri!" if kind == "rule input" else "local!") + name)

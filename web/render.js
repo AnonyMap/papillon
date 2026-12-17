@@ -341,7 +341,7 @@ function chart(v, cx) {
   const custom = list(v.colorScheme?.colors).map(color).filter(Boolean);
   const palette = custom.length ? custom : SERIES;
   const cats = list(v.categories).map(text), hue = (c, i) => c || palette[i % palette.length];
-  const W = 560, H = 240, L = 46, B = 26;
+  const W = 560, H = 240, L = 46, B = 34;
   let g = [], key = series.map((s, i) => [text(s.label), hue(s.color && color(s.color) || s.color, i)]);
   if (kind === 'pie') {
     const vals = series.map(s => num(list(s.data)[0])), sum = vals.reduce((a, b) => a + b, 0) || 1; let a = -Math.PI / 2;
@@ -465,7 +465,10 @@ function imageSource(x) {
     const id = x.document?.id ?? x.document ?? x.id;
     return id == null ? null : '/suite/api/documents/' + encodeURIComponent(id);
   }
-  const url = x.source && SAFE(text(x.source));
+  // Self-contained raster art also works on anonymous portals and offline.
+  const source = text(x.source);
+  if (/^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/.test(source)) return source;
+  const url = x.source && SAFE(source);
   return url && /^https?:/i.test(url) ? url : null;
 }
 function image(x, options = {}) {

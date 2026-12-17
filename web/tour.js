@@ -5,8 +5,10 @@ const steps = [
   ['Common Ground', 'Propose a neighborhood project and ask the fund for a grant.', 'fund', 'portal/fund'],
   ['Northline', 'Choose Alerts only and find a route around the track work.', 'rail', 'portal/rail'],
   ['Pressroom', 'Move a print job from the queue to pickup.', 'pressroom', 'portal/press'],
+  ['Night Orchard', 'Choose a pass for two and check the rain plan.', 'orchard', 'portal/orchard'],
   ['Ledger Lane', 'Attach an invoice and check the amounts before filing.', 'invoice-manual', 'sites/ledger', 'ellis'],
   ['Dispatch', 'Select delivery 03 to find its collection point.', 'county', 'sites/county', 'remy'],
+  ['Tideworks', 'Filter for vessels unloading and open the Copper Lark manifest.', 'tide', 'sites/tide', 'ira'],
   ['Field Desk tutorial', 'Build your own field notebook in Designer with the step-by-step guide.', 'tutorial-form'],
 ];
 const list = document.createElement('ol');

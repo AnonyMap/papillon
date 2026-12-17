@@ -112,3 +112,11 @@ test('entity selection, filtering and grouped aggregation round trip', () => {
     assert.deepEqual(S.queryAt(text, 0, text.length).query, q);
   }
 });
+
+test('adding a local preserves the exact selected call before or after the insertion', () => {
+  const field = 'a!textField(label: "Selected")';
+  for (const src of [`/* intro */\n  ${field}`, `  {a!headingField(),\n    ${field}}`, `a!localVariables(local!first: ${field}, a!textField())`, `a!localVariables(local!first: a!map(), ${field})`]) {
+    const result = S.addLocalAt(src, 'notes', 'a!map(body: a!textField())', src.indexOf(field));
+    assert.equal(result.src.slice(result.at, result.at + field.length), field);
+  }
+});
