@@ -413,3 +413,31 @@ fn refresh_deadlines_survive_round_trip_and_edits() {
     c.record_action = true;
     assert_eq!(c.run(src,&env).unwrap().int(),Some(2));
 }
+
+#[test]
+fn midnight_filter_and_single_decision_result() {
+    assert_eq!(run(r#"todatetime("02/05/2026 00:00 AM")"#).datetime(), run(r#"todatetime("02/05/2026 12:00 AM")"#).datetime());
+    fails(r#"todatetime("02/05/2026 25:00 AM")"#, "date and time");
+    let src = r#"a!dd_exr(decisionDefinition:a!map(outputs:{a!map(id:1,name:"output")},defaultOutputs:{a!map(decisionOutputId:1,value:{"first","second"})}), executionInputs:{})"#;
+    assert_eq!(run(src).items().len(), 2);
+    assert_eq!(run(&src.replace("output\"", "grade\"")).field("grade").unwrap().items().len(), 2);
+}
+
+#[test]
+fn pie_links_see_the_selected_group_and_have_distinct_ids() {
+    struct Counts;
+    impl Host for Counts {
+        fn query(&self, _: &str, args: &value::Fields) -> Result<QueryResult> {
+            let agg = &args["fields"];
+            assert_eq!(agg.field("measures").unwrap().items()[0].field("function").unwrap().to_text(), "COUNT");
+            Ok(QueryResult { rows: vec![run(r#"a!map(g0:"north",m0:4)"#), run(r#"a!map(g0:"south",m0:1)"#)], ..Default::default() })
+        }
+    }
+    let src = r#"a!pieChartField(data:a!recordData(), config:a!pieChartConfig(primaryGrouping:a!grouping(field:"area",alias:"region"), link:a!dynamicLink(value:fv!selection.region)))"#;
+    let pie = Ctx::new(&Counts).run(src, &Env::root()).unwrap();
+    let slices = pie.field("series").unwrap().items();
+    let link = |i: usize, k: &str| slices[i].field("link").unwrap().field(k).unwrap().to_text();
+    assert_eq!(link(0, "value"), "north");
+    assert_eq!(link(1, "value"), "south");
+    assert_ne!(link(0, "#id"), link(1, "#id"));
+}

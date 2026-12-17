@@ -21,7 +21,7 @@ fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 
 
 /// Names the host answers itself, which an uploaded component must not take. host_system_names_are_listed checks it.
-pub const SYSTEM_NAMES: &[&str] = &["getgroupattribute", "a!doesdocumentexist", "a!doesuserexist", "a!isuseractive", "a!documentfolderforrecordtype", "a!doesgroupexist", "a!groupmembers", "a!groupsbyname", "a!groupsforuser", "a!isusermemberofgroup", "a!urlforportal", "a!urlforrecord", "a!urlforsite", "a!urlfortask", "a!userrecordidentifier", "document", "doesgroupexist", "finddocumentsbyname", "findfoldersbyname", "folder", "documenttobase64", "encodebase64document", "getexcelsheetcount", "getexcelsheetnames", "hashdocument", "readtextfromfile", "getactiveusersby", "getdeactivatedusersby", "getdistinctusers", "getdocumentinternalidsfromfolder", "getdocumentsfromfolder", "getgroupbyname", "getgroupmembers", "getgroupnames", "getgroupsformemberuser", "getgroupsforuser", "getmembergroups", "getparentsofgroups", "getsubfoldersfromfolder", "getuserbyemail", "getusersby", "getusersingroup", "group", "isuseractive", "isusermemberofgroup", "isusernameavailablefornewaccount", "isusernametaken", "isusersystemadministrator", "readexcelcellbyname", "readexcelsheet", "readexcelsheetpaging", "supervisor", "topeople", "user", "usersearch", "xpathdocument", "xpathsnippet"];
+pub const SYSTEM_NAMES: &[&str] = &["getprocessmodelemail", "getgroupattribute", "a!doesdocumentexist", "a!doesuserexist", "a!isuseractive", "a!documentfolderforrecordtype", "a!doesgroupexist", "a!groupmembers", "a!groupsbyname", "a!groupsforuser", "a!isusermemberofgroup", "a!urlforportal", "a!urlforrecord", "a!urlforsite", "a!urlfortask", "a!userrecordidentifier", "document", "doesgroupexist", "finddocumentsbyname", "findfoldersbyname", "folder", "documenttobase64", "encodebase64document", "getexcelsheetcount", "getexcelsheetnames", "hashdocument", "readtextfromfile", "getactiveusersby", "getdeactivatedusersby", "getdistinctusers", "getdocumentinternalidsfromfolder", "getdocumentsfromfolder", "getgroupbyname", "getgroupmembers", "getgroupnames", "getgroupsformemberuser", "getgroupsforuser", "getmembergroups", "getparentsofgroups", "getsubfoldersfromfolder", "getuserbyemail", "getusersby", "getusersingroup", "group", "isuseractive", "isusermemberofgroup", "isusernameavailablefornewaccount", "isusernametaken", "isusersystemadministrator", "readexcelcellbyname", "readexcelsheet", "readexcelsheetpaging", "supervisor", "topeople", "user", "usersearch", "xpathdocument", "xpathsnippet"];
 
 type RenderUsers = std::collections::HashMap<String, Option<Rc<postgres::Row>>>;
 
@@ -247,7 +247,9 @@ impl<'a> PHost<'a> {
         let method = d["config"]["method"].as_str().unwrap_or("GET").to_string();
         let oauth = inherited && matches!(shared["authType"].as_str(), Some("OAuthClientCredentials" | "OAuthAuthorizationCode"));
         let allow = self.app.cfg.on("integrations.allow-local");
-        let agent = if oauth { crate::net::agent_no_redirects(allow) } else { crate::net::agent(allow) };
+        let api_key = if inherited && !oauth { self.secret(cs, "apiKeyValue") } else { None };
+        let no_redirects = oauth || api_key.is_some();
+        let agent = if no_redirects { crate::net::agent_no_redirects(allow) } else { crate::net::agent(allow) };
         let mut r = agent.request(&method, &url).timeout(std::time::Duration::from_secs(d["config"]["timeout"].as_u64().unwrap_or(10).clamp(1, 60)));
         let pairs = |k: &str| d["config"][k].as_array().cloned().unwrap_or_default();
         for p in pairs("parameters") { let v = ev(&p["value"])?; if !v.is_empty() { r = r.query(p["name"].as_str().unwrap_or(""), &v.to_text()) } }
@@ -265,7 +267,16 @@ impl<'a> PHost<'a> {
             };
             r = r.set("Authorization", &format!("Bearer {token}"));
         } else if let (Some(u), Some(p)) = (self.secret(cs, "username").or_else(|| shared["authDetails"]["username"].as_str().map(Into::into)), self.secret(cs, "password")) { use base64::Engine; r = r.set("Authorization", &format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}")))) }
-        if let Some(k) = self.secret(cs, "apiKeyValue").filter(|_| !oauth) { r = r.set(self.secret(cs, "apiKeyName").as_deref().unwrap_or("Authorization"), &k) }
+        if let Some(k) = api_key {
+            if method.eq_ignore_ascii_case("TRACE") { return err("TRACE cannot carry API keys") }
+            let details = &shared["authDetails"];
+            let name = self.secret(cs, "apiKeyName");
+            let name = name.as_deref().or_else(|| details["apiKeyName"].as_str()).filter(|n| !n.is_empty()).unwrap_or("Authorization");
+            if details["sendAsHeader"] == false {
+                return fail("API key configuration", anyhow::anyhow!("Configure the API key as a header to keep it out of URLs"))
+            }
+            r = r.set(name, &k);
+        }
         let multipart = d["config"]["contentType"] == "multipart/form-data";
         let body = if multipart { Value::Null } else { ev(&d["config"]["body"])? };
         if let Some(t) = d["config"]["contentType"].as_str().filter(|t| !t.is_empty()) { if r.header("Content-Type").is_none() && method != "GET" { r = r.set("Content-Type", t) } }
@@ -289,7 +300,7 @@ impl<'a> PHost<'a> {
                 }
                 let t = String::from_utf8_lossy(&b).into_owned();
                 let parsed = if d["config"]["automaticallyConvert"] != false { serde_json::from_str::<J>(&t).ok().map(|j| Value::from_json(&j)) } else { None };
-                let ok = code < 400 && (!oauth || code < 300);
+                let ok = code < 400 && (!no_redirects || code < 300);
                 (ok, map(vec![("statusCode", Value::Int(code as i64)), ("headers", Value::map(headers)), ("body", parsed.unwrap_or(Value::text(t)))]), if ok { Value::Null } else { map(vec![("title", Value::text("The other system returned an error")), ("message", Value::text(format!("HTTP {code}"))), ("detail", Value::Null)]) })
             }
             Err(e) => (false, Value::Null, map(vec![("title", Value::text("Couldn't reach the other system")), ("message", Value::text(without_urls(&e.to_string()))), ("detail", Value::Null)])),
@@ -1028,6 +1039,12 @@ impl Host for PHost<'_> {
             })(),
             "group" => Ok(self.reg.get(&id(&g(0))).map_or(Value::Null, |o| Value::text(if g(1).to_text().eq_ignore_ascii_case("description") { &o.description } else { &o.name }))),
             // The value of an attribute defined by the group's type, or null
+            "getprocessmodelemail" => {
+                let model = id(&g(0));
+                if self.reg.get(&model).is_some_and(|o| o.kind == "processModel" && self.can(&o) >= Level::Viewer) {
+                    model_address(&model, self.app.cfg.get("smtp.from")).map(Value::text)
+                } else { err("Choose a process model you can access") }
+            }
             "getgroupattribute" => Ok(self.reg.get(&id(&g(0))).filter(|o| o.kind == "group").and_then(|o| o.data["attributes"].as_object().and_then(|m| { let k = g(1).to_text(); m.iter().find(|(n, _)| n.eq_ignore_ascii_case(&k)).map(|(_, v)| Value::text(v.as_str().unwrap_or(""))) })).unwrap_or(Value::Null)),
             "isusermemberofgroup" | "a!isusermemberofgroup" => (|| {
                 let (u, groups) = (id(&g(0)), g(1).items());
@@ -1220,6 +1237,42 @@ impl Host for PHost<'_> {
         })
     }
 }
+fn integration_outputs(response: &Value) -> Fields {
+    ["Success", "Result", "Error", "ConnectedSystem"].into_iter()
+        .map(|k| (k.into(), response.field(k).cloned().unwrap_or(Value::Null))).collect()
+}
+
+#[test]
+fn failed_integration_keeps_the_system_reference() {
+    let response = Value::from_json(&json!({"success":false,"error":{"message":"HTTP 503"},
+        "connectedSystem":{"$obj":"connectedSystem","id":"warehouse"}}));
+    let out = integration_outputs(&response);
+    assert!(!out["Success"].truthy());
+    assert_eq!(out["ConnectedSystem"].to_text(), "warehouse");
+    assert_eq!(out["Error"].field("message").unwrap().to_text(), "HTTP 503");
+    assert!(out["Result"].is_null());
+}
+
+// The expression returns a model address. Outgoing SMTP still uses the
+// administrator's approved sender, and inbound routing is configured separately.
+fn model_address(model: &str, sender: &str) -> R<String> {
+    let domain = sender.trim().trim_end_matches('>').rsplit_once('@').map(|(_, domain)| domain);
+    let Some(domain) = domain.filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))) else {
+        return err("Configure an email address in smtp.from")
+    };
+    if model.is_empty() || model.len() > 48 || !model.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        return err("Invalid process model identifier for email")
+    }
+    Ok(format!("processmodeluuid{model}@{domain}"))
+}
+
+#[test]
+fn process_model_addresses_use_the_local_domain() {
+    assert_eq!(model_address("a-123", "Sender <no-reply@example.test>").unwrap(), "processmodeluuida-123@example.test");
+    assert!(model_address("bad@other", "test@example.test").is_err());
+    assert!(model_address("good", "missing").is_err());
+}
+
 fn oid(v: &Value) -> String { if let Value::Obj(o) = v { o.id.clone() } else { v.to_text() } }
 impl PHost<'_> {
     pub(crate) fn record_folder(&self, rt: &Value) -> R<Obj> {
@@ -1312,7 +1365,7 @@ impl PHost<'_> {
         crate::proc::send_message(self, &model.uuid, &arg(args, "correlation").to_text(), arg(args, "body")).map_err(x)
     }
     fn plugin_step(&self, kind: &str, a: &Fields) -> R<Fields> {
-        let none = || err(format!("The “{}” step isn't supported yet ({kind})", papillon_process::model::kind_label(kind)));
+        let none = || err(format!("The “{}” step isn't supported yet ({kind}). Configure a step stand-in under Plug-ins that finishes without waiting.", papillon_process::model::kind_label(kind)));
         let Some(id) = self.c.borrow_mut().query_opt("select target from pp_plugin where name=$1 and kind='step'", &[&kind]).map_err(records::db)?.map(|r| r.get::<_, String>(0)) else { return none() };
         let o = self.reg.get(&id).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new(format!("The stand-in for the {kind} step no longer exists")))?;
         let outer = self.pid.get();
@@ -1412,10 +1465,19 @@ impl ProcHost for PHost<'_> {
             "delete-from-data-store" => { for d in arg(a, "DataToDelete").items() { let t = self.entity(d.field("entity").unwrap_or(&Value::Null))?; records::delete(&mut **self.c.borrow_mut(), &self.reg, &t, d.field("data").unwrap_or(&Value::Null), &self.user.username)?; } f(vec![]) }
             "internal3.integration" => {
                 let o = self.reg.get(&arg(a, "Integration").to_text()).ok_or_else(|| ExprError::new("Choose an integration to call"))?;
-                let r = self.integration(&o, a)?;
-                f(vec![("Success", r.field("success").cloned().unwrap_or(Value::Null)), ("Result", r.field("result").cloned().unwrap_or(Value::Null)), ("Error", r.field("error").cloned().unwrap_or(Value::Null))])
+                integration_outputs(&self.integration(&o, a)?)
             }
-            "internal.sendemail" | "internal.sendemail2" | "internal3.sendemail3" => { let b = ["BodyHTML", "RuntimeBodyTemplate", "BodyTemplate", "BodyText"].iter().map(|k| arg(a, k)).find(|v| !v.is_empty()).cloned().unwrap_or(Value::Null); self.email(arg(a, "To"), arg(a, "Subject"), &b, arg(a, "IsHTML").is_null() || arg(a, "IsHTML").truthy(), a)?; f(vec![]) }
+            "internal.sendemail" | "internal.sendemail2" | "internal3.sendemail3" => {
+                let body = ["BodyHTML", "RuntimeBodyTemplate", "BodyTemplate", "BodyText"].iter()
+                    .map(|k| arg(a, k)).find(|v| !v.is_empty()).cloned().unwrap_or(Value::Null);
+                let (body, html) = if matches!(&body, Value::Obj(o) if o.kind == "document") {
+                    let (ext, bytes) = crate::office::input(self, &body).map_err(x)?;
+                    let (text, html) = crate::office::email_template(&ext, &bytes, a).map_err(x)?;
+                    (Value::text(text), html)
+                } else { (body, arg(a, "IsHTML").is_null() || arg(a, "IsHTML").truthy()) };
+                self.email(arg(a, "To"), arg(a, "Subject"), &body, html, a)?;
+                f(vec![])
+            }
             "start-process-2" => {
                 let o = self.reg.get(&arg(a, "ProcessModel").to_text()).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new("Choose a process model to start"))?;
                 self.may_use(&o)?;

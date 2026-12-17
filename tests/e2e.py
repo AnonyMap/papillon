@@ -3466,6 +3466,19 @@ def main():
     c, r = dee("POST", f"{S}objects/{r['uuid']}/run", {"inputs": {}}); check("expressions make one with type!", c == 200 and r["value"] == 4, r)
     eq("people who can't edit the application can't change it", ana("PUT", S + "objects/" + enc(car), {"version": o["version"], "lists": {"fields": fields}})[0] in (403, 404), True)
 
+    # Saving the first field through an interface must create a typed value.
+    # A plain dictionary fails on the subsequent read of an unset field.
+    c, form_rule = dee("POST", S + "objects", dict(kind="interface", name="FLT_Edit", app=mine["uuid"],
+        params=[dict(name="vehicle", type=car)],
+        expression='{a!textField(label:"Plate",value:ri!vehicle.plate,saveInto:ri!vehicle.plate),a!textField(label:"Seats",value:ri!vehicle.seats),a!buttonWidget(label:"Fill",saveInto:a!save(ri!vehicle.seats,{3}))}'))
+    eq("create a form with a custom type input", c, 200)
+    vehicle = Screen(dee, kind="preview", expression="a!localVariables(local!v,rule!FLT_Edit(vehicle:local!v))")
+    eq("first save leaves unset fields readable", vehicle.send("Plate", "AZ 45")[0], 200)
+    eq("the value persists after redrawing", find(vehicle.ui, labelled("Plate"))["value"], "AZ 45")
+    eq("unset input field", find(vehicle.ui, labelled("Seats")).get("value"), None)
+    vehicle.send("Fill")
+    eq("a single match saves as a scalar field", find(vehicle.ui, labelled("Seats"))["value"], 3)
+
     section("Data stores")
     c, r = dee("POST", S + "objects", {"kind": "dataStore", "name": "FLT DS", "app": mine["uuid"]}); check("a designer makes a data store", c == 200, r); ds = r.get("uuid")
     o = dee("GET", S + "objects/" + ds)[1]
@@ -3482,6 +3495,31 @@ def main():
     c, r = dee("POST", S + "objects", {"kind": "rule", "name": "FLT_carCount", "app": mine["uuid"], "expression": "a!queryEntity(entity: cons!FLT_DSE_cars, query: a!query(pagingInfo: a!pagingInfo(1, 10)), fetchTotalCount: true).totalCount"}); assert c == 200, r
     c, r = dee("POST", f"{S}objects/{r['uuid']}/run", {"inputs": {}}); check("expressions query it through the constant", c == 200 and r["value"] == 1, r)
     eq("two data stores can't share a name", dee("POST", S + "objects", {"kind": "dataStore", "name": "FLT DS", "app": mine["uuid"]})[0], 400)
+
+    c, caller = dee("POST", S + "objects", dict(kind="interface", name="FLT_Saved", app=mine["uuid"],
+        expression="rule!FLT_Edit(retired:1/0)"))
+    eq("save a caller with a retired input", c, 200)
+    display = dee("GET", S + "objects/" + caller["uuid"])[1]["data"]["definition"]
+    preview = dict(kind="preview", interface=caller["uuid"], expression=display)
+    eq("unchanged preview ignores the retired argument without running it", dee("POST", "/suite/api/screen", preview)[0], 200)
+    preview["expression"] = display.replace("retired", "typo")
+    eq("new input mistakes still fail", dee("POST", "/suite/api/screen", preview)[0], 400)
+
+    path = S + "objects/" + ds
+    before = dee.raw("GET", path + "/xml")[1]
+    version = dee("GET", path)[1]["version"]
+    eq("save without entity edits", dee("PUT", path, dict(version=version, change={}))[0], 200)
+    eq("no data store metadata changes", dee.raw("GET", path + "/xml")[1], before)
+
+    c, _ = dee("POST", S + "objects", dict(kind="rule", name="FLT_Choices", app=mine["uuid"],
+        params=[dict(name="prefix", type="Text")], expression="a!dataSubset(data:{ri!prefix},identifiers:{1})"))
+    eq("create a suggestion rule", c, 200)
+    picker = Screen(dee, kind="preview", expression='a!localVariables(local!v,a!pickerFieldCustom(label:"Plate",value:local!v,saveInto:local!v,suggestFunction:rule!FLT_Choices(_)))')
+    def suggest_event(**kwargs):
+        return dee("POST", "/suite/api/event", dict(screen=picker.r["screen"], id=find(picker.ui, labelled("Plate"))["#id"], **kwargs))
+    eq("picker suggestion has a label and identifier", suggest_event(suggest="AZ")[1], [{"label":"AZ","id":1}])
+    eq("refuse an identifier outside the suggestions", suggest_event(query="AZ", value=2)[0], 400)
+    eq("suggesting didn't spend the revision", suggest_event(query="AZ", value=1)[0], 200)
 
     query = 'a!queryEntity(entity: cons!FLT_DSE_cars, query: a!query(%s, pagingInfo: a!pagingInfo(1, 10))).data'
     selection = 'selection: a!querySelection(columns: {a!queryColumn(field: "plate")})'
@@ -3631,6 +3669,11 @@ def main():
         return adm("POST",f"{S}objects/{mid}/start",{"inputs":{}})[1]["id"]
     old_type = fleet_type("Archive",[dict(name="amount",type="Integer")])
     unused = fleet_type("Spare",[dict(name="other",type="Text")])
+    path = S + "objects/" + enc(unused)
+    before = dee.raw("GET", path + "/xml")[1]
+    version = dee("GET", path)[1]["version"]
+    eq("save without field edits", dee("PUT", path, dict(version=version, change={}))[0], 200)
+    eq("no XSD annotations change", dee.raw("GET", path + "/xml")[1], before)
     child = model("FLT Child", [("depot",depot)], [step(0,"core.0","Start",[1]),step(1,"core.1","End",[])])
     parent = model("FLT Parent", [], [step(0,"core.0","Start",[1]),
         step(1,"papillon.receive-message","Wait",[2],params=[P_("Correlation",'"type!FLT_Spare"')]),
@@ -4632,7 +4675,12 @@ def main():
     check("a teammate can change the owner or priority", "Change owner or priority" in acts_, list(acts_))
     check("a requester can't", "Change owner or priority" not in {x["title"] for x in (Screen(U["rita"], kind="record", type=CASE, id=int(c4)).r.get("record") or {}).get("actions", [])})
     ch = lambda: Screen(U["wendy"], kind="start", model=acts_["Change owner or priority"]["target"], recordType=CASE, action=acts_["Change owner or priority"]["uuid"], id=int(c4))
-    f = ch(); f.send("Owner", [{"$obj": "user", "id": "nate"}]); check("someone from another team is refused", "Choose someone on the case's team" in json.dumps(f.ui), find(f.ui, labelled("Owner")))
+    f = ch()
+    def candidates(q):
+        return U["wendy"]("POST", "/suite/api/event", dict(screen=f.r["screen"], id=find(f.ui, labelled("Owner"))["#id"], suggest=q))[1]
+    eq("picker omits another team's member", candidates("nate"), [])
+    eq("picker suggests a teammate", [x["id"] for x in candidates("wendy")], ["wendy"])
+    f.send("Owner", [{"$obj": "user", "id": "nate"}]); check("someone from another team is refused", "Choose someone on the case's team" in json.dumps(f.ui), find(f.ui, labelled("Owner")))
     check("and can't be saved", not f.send("Save")[1].get("done"))
     f = ch(); f.send("Owner", []); f.send("Priority", 3); f.send("Why", "Out next week"); code, r = f.send("Save"); check("saved", code == 200 and r.get("done"), r)
     eq("back with the team, priority changed", sql_one(f"select coalesce(owner,'-') || ' ' || priority from appdata.cm_case where id={c4}"), "- High")

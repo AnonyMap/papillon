@@ -160,10 +160,13 @@ export async function createBox(kind, app, done, opener) {
   let appPrefix;
   if (kind === 'application') { const p = input('', { maxlength: 10 }), g = h('input', { type: 'checkbox', checked: true }), admin = session.user.role === 'admin'; appPrefix = p; follow(p, () => n.value.trim() ? objectPrefix(n.value) : ''); parts.splice(1, 0, field('Prefix', p, `Up to ten letters or numbers. ${term('designer')} suggests this at the start of object names, as in EQ_RequestForm.`)); parts.push(h('label', { class: 'one' }, g, admin ? 'Generate groups and folders to secure and organize objects' : 'Generate folders to organize objects'), !admin && h('p', { class: 'muted small' }, 'Only administrators can create groups. Ask one to set the application’s groups afterwards.')); get.prefix = () => p.value; get.generate = () => g.checked; }
   if (kind === 'constant') {
-    const t = select([...SIMPLE, ...Object.keys(REFS).map(k => [k, k.replace(/([a-z])([A-Z])/g, '$1 $2')])], 'Text'), many = h('input', { type: 'checkbox' }), v = h('textarea', { rows: 1 }), ref = h('div', {}); let chosen = null;
-    const draw = () => { const k = REFS[t.value]; many.disabled = !!k; if (k) many.checked = false; v.parentNode && (v.parentNode.hidden = !!k); fill(ref, k && h('div', { class: 'row' }, h('span', {}, chosen?.name || 'Nothing chosen'), btn('Choose…', async () => { chosen = await pick('Choose', x => x.kind === k || (k === 'folder' && /older/.test(x.kind)), k === 'processReport') || chosen; draw(); }, 'small'))); };
+    const t = select([...SIMPLE, ['UserOrGroup', 'User or Group'], ...Object.keys(REFS).map(k => [k, k.replace(/([a-z])([A-Z])/g, '$1 $2')])], 'Text'), many = h('input', { type: 'checkbox' }), v = h('textarea', { rows: 1 }), ref = h('div', {}); let chosen = null;
+    const draw = () => {
+      const people = t.value === 'UserOrGroup', k = REFS[t.value];
+      many.disabled = !!k; if (k) many.checked = false; v.parentNode && (v.parentNode.hidden = !!k || people);
+      fill(ref, people ? h('p', { class: 'muted' }, 'Choose users and groups in the editor after creation.') : k && h('div', { class: 'row' }, h('span', {}, chosen?.name || 'Nothing chosen'), btn('Choose…', async () => { chosen = await pick('Choose', x => x.kind === k || (k === 'folder' && /older/.test(x.kind)), k === 'processReport') || chosen; draw(); }, 'small'))); };
     t.onchange = () => { chosen = null; draw(); }; parts.push(field('Type', t), h('label', { class: 'one f' }, many, 'List'), field('Value', v, 'For a list, put each item on its own line'), ref); draw();
-    get.type = () => t.value + (many.checked ? '?list' : ''); get.value = () => chosen ? [chosen.uuid] : many.checked ? v.value.split('\n').map(s => s.trim()).filter(Boolean) : v.value;
+    get.type = () => t.value + (many.checked ? '?list' : ''); get.value = () => t.value === 'UserOrGroup' ? [] : chosen ? [chosen.uuid] : many.checked ? v.value.split('\n').map(s => s.trim()).filter(Boolean) : v.value;
   }
   if (kind === 'recordType') {
     const p = input(), t = input();

@@ -298,6 +298,9 @@ pub fn parse_dt(t: &str) -> Option<NaiveDateTime> {
     let t = t.trim();
     if let Ok(d) = DateTime::parse_from_rfc3339(t) { return Some(d.naive_utc()); }
     let t = t.trim_end_matches(" GMT").trim_end_matches('Z');
+    if let Some(date) = t.strip_suffix(" 00:00 AM") {
+        return NaiveDate::parse_from_str(date, "%m/%d/%Y").ok()?.and_hms_opt(0, 0, 0)
+    }
     ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S%.f", "%m/%d/%Y %H:%M", "%m/%d/%Y %I:%M %p"].iter().find_map(|f| NaiveDateTime::parse_from_str(t, f).ok())
 }
 

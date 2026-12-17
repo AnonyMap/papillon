@@ -73,6 +73,13 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
                 f.insert(k.clone(), x.coerce(if Value::encrypted_type(ty) { ty } else { records::short(ty) })?);
             }
             inputs(ctx, &env, "ri", &f, &|k| src["inputs"][k]["type"].as_str().map(str::to_owned));
+            // Use saved-call semantics for the exact saved display text only.
+            // Evaluating the UUID source instead would shift the editor spans.
+            if let Some(o) = src["interface"].as_str().and_then(|id| h.reg.get(id))
+                .filter(|o| o.kind == "interface" && crate::studio::level_of(h, o) >= Level::Viewer) {
+                let shown = papillon_expr::refs::to_display(s(&o.data, "definition"), &*h.reg);
+                ctx.saved_preview.set(shown.is_ok_and(|text| text == out.expr));
+            }
         }
         "task" => {
             let t = proc::view_task(h, src["id"].as_i64().context("No task given")?)?;
@@ -456,6 +463,9 @@ fn view(h: &PHost, v: &Value, interactive: bool) -> Result<J> {
                 };
                 out.insert(k.clone(), field);
             }
+            if interactive && kind(v) == "recordActionItem" {
+                if let Some(label) = action_label(h, v) { out.insert("label".into(), J::String(label)); }
+            }
             J::Object(out)
         }
         Value::Obj(o) => {
@@ -473,6 +483,30 @@ fn view(h: &PHost, v: &Value, interactive: bool) -> Result<J> {
             json!({ "$obj": o.kind, "id": o.id, "label": label })
         }
         v => v.to_json(),
+    })
+}
+// Evaluate the action title with the same record and permissions as the start form.
+fn action_label(h: &PHost, item: &Value) -> Option<String> {
+    let Value::Obj(action) = item.field("action")? else { return None };
+    let (rt, id) = action.id.split_once('/')?;
+    let record = h.reg.get(rt)?;
+    let a = crate::store::list(&record.data["actions"], "uuid", id)?;
+    if action.kind != "recordAction" || a["titleIsExpr"] != true || h.can(&record) < Level::Viewer ||
+        h.can(&h.reg.get(a["target"].as_str()?)?) < Level::Viewer { return None }
+    h.readable_record(&Value::obj("recordType", rt)).ok()?;
+    let env = Env::root();
+    let ctx = Ctx::new(h);
+    if a["list"] != true {
+        let identifier = item.field("identifier")?;
+        let mut fields = vec![];
+        action_fields(&ctx, &a, &mut fields);
+        fields.retain(|f| matches!(f, Value::Obj(o) if o.id.starts_with(rt)));
+        let r = row(h, rt, &identifier.to_json(), fields).ok()??;
+        record_values(&env, &record, &r, identifier);
+    }
+    h.rendering(|| {
+        if !s(&a, "visible").is_empty() && !ctx.run(s(&a, "visible"), &env).ok()?.truthy() { return None }
+        Some(ctx.run(s(&a, "title"), &env).ok()?.to_text())
     })
 }
 fn find(v: &Value, id: &str) -> Option<Value> {
@@ -512,6 +546,30 @@ fn problems(v: &Value, group: &str, components: &J, out: &mut Vec<J>) {
         _ => {}
     }
 }
+fn suggestions(ctx: &Ctx, c: &Value, query: &str, env: &Env) -> Result<Vec<(Value, String)>> {
+    let suggest = c.field("suggestFunction").context("Choose a suggestion function")?;
+    let result = ctx.apply(suggest, vec![Value::text(query)], env)?;
+    let ids = result.field("identifiers").map(Value::items).unwrap_or_default();
+    let data = result.field("data").map(Value::items).unwrap_or_default();
+    Ok(ids.into_iter().zip(data).filter(|(id, _)| !id.is_null()).take(50).map(|(id, label)| (id, label.to_text())).collect())
+}
+
+fn custom_selection(ctx: &Ctx, c: &Value, ev: &J, env: &Env) -> Result<Value> {
+    let mut items = c.field("value").map(Value::items).unwrap_or_default();
+    if let Some(i) = ev["remove"].as_u64() {
+        if i >= items.len() as u64 { bail!("Choose an existing item") }
+        items.remove(i as usize);
+    } else {
+        let choices = suggestions(ctx, c, s(ev, "query"), env)?;
+        let (id, _) = choices.into_iter().find(|(id, _)| id.to_json() == ev["value"]).context("Choose a suggested item")?;
+        let max = c.field("maxSelections").and_then(Value::int).unwrap_or(i64::MAX);
+        if max == 1 { items.clear() }
+        if items.len() as i64 >= max { bail!("Choose at most {max} items") }
+        items.push(id);
+    }
+    Ok(match items.len() { 0 => Value::Null, 1 => items.remove(0), _ => Value::list(items) })
+}
+
 /// Reads a browser value as the component's type, refusing choices that weren't offered.
 fn incoming(h: &PHost, c: &Value, v: &J) -> Result<Value> {
     let k = kind(c);
@@ -583,6 +641,12 @@ fn incoming(h: &PHost, c: &Value, v: &J) -> Result<Value> {
         return Ok(if many { if l.is_empty() { Value::Null } else { Value::list(l) } } else { l.into_iter().next().unwrap_or(Value::Null) });
     }
     if k.starts_with("pickerField") { let a = v.as_array().cloned().unwrap_or_default(); let l: Vec<Value> = a.iter().map(Value::from_json).filter(|x| matches!(x, Value::Obj(o) if matches!(o.kind.as_str(), "user" | "group" | "document" | "folder"))).collect();
+        if k == "pickerFieldUsers" {
+            if l.len() != a.len() || l.iter().any(|x| !matches!(x, Value::Obj(o) if o.kind == "user")) { bail!("Choose a user") }
+            if let Some(limit) = c.field("maxSelections").and_then(Value::int) {
+                if l.len() as i64 > limit { bail!("Choose at most {limit} users") }
+            }
+        }
         // A document only if it's already in the field or the person may open it, so a picker can't pass someone else's file into a process
         let had: Vec<String> = c.field("value").map(Value::items).unwrap_or_default().iter().filter_map(|x| if let Value::Obj(o) = x { Some(o.id.clone()) } else { None }).collect();
         for x in &l { if let Value::Obj(o) = x { if o.kind == "document" && !had.contains(&o.id) && !crate::http::can_download(h, &o.id).unwrap_or(false) { bail!("You can't choose that document") } } }
@@ -747,6 +811,29 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     }
     let c = find(&tree, s(ev, "id")).context("That control is no longer on the screen")?;
     if on(&c, "disabled") || on(&c, "readOnly") { bail!("This control can't be changed") }
+    if let Some(query) = ev["suggest"].as_str() {
+        if kind(&c) == "pickerFieldCustom" {
+            let choices = suggestions(&ctx, &c, query, &scr.env)?;
+            return Ok(json!(choices.into_iter().map(|(id,label)| json!({"id":id.to_json(),"label":label})).collect::<Vec<_>>()))
+        }
+        if kind(&c) != "pickerFieldUsers" || src["kind"] == "portal" { bail!("Choose a user picker") }
+        let like = format!("%{}%", query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        // groupFilter limits suggestions. The interface can also validate the
+        // supplied value, including a previously saved owner who changed teams.
+        let groups: Vec<String> = c.field("groupFilter").map(Value::items).unwrap_or_default()
+            .iter().map(Value::to_text).collect();
+        let rows = h.c.borrow_mut().query("with recursive teams(id) as (
+            select unnest($2::text[]) union select m.member from pp_members m join teams t on t.id=m.grp where m.is_group
+        ) select username, trim(first_name || ' ' || last_name) from pp_user
+            where active and (username ilike $1 or first_name || ' ' || last_name ilike $1)
+            and (cardinality($2)=0 or lower(username) in (select lower(member) from pp_members join teams on grp=id where not is_group))
+            order by username limit 20", &[&like, &groups])?;
+        let users: Vec<J> = rows.iter().map(|row| {
+            let (id, label): (String, String) = (row.get(0), row.get(1));
+            json!({"$obj":"user","id":id,"label":if label.is_empty() { &id } else { &label }})
+        }).collect();
+        return Ok(json!(users))
+    }
     if matches!(kind(&c).as_str(), "startProcessLink" | "recordActionItem") {
         if src["kind"] == "portal" { bail!("Process links require sign-in") }
         let mut start = if kind(&c) == "startProcessLink" {
@@ -800,7 +887,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         let check = (button || submit) && c.field("validate").filter(|v| !v.is_null()).map_or(submit || !group.is_empty(), Value::truthy);
         if check { let mut p = vec![]; problems(&tree, &group, &ev["componentValidations"], &mut p); if !p.is_empty() { return Ok(json!({ "problems": p })) } }
         if submit && once && spent { return crate::http::deny(409, SENT) }
-        let v = incoming(h, &c, &ev["value"])?;
+        let v = if kind(&c) == "pickerFieldCustom" { custom_selection(&ctx, &c, ev, &scr.env)? } else { incoming(h, &c, &ev["value"])? };
         let target;
         let which = match kind(&c).as_str() {
             "pluginField" => {

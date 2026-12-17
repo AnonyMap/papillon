@@ -194,6 +194,7 @@ pub struct Ctx<'h> {
     pub now_ms: i64,
     pub next_refresh: Cell<Option<i64>>,
     pub record_action: bool,
+    pub saved_preview: Cell<bool>,
     pub check_timers: bool,
 }
 
@@ -311,7 +312,7 @@ pub fn sysrule(id: &str) -> Option<&str> {
 }
 
 impl<'h> Ctx<'h> {
-    pub fn new(host: &'h dyn Host) -> Self { Ctx { profile: None, host, ui: Default::default(), depth: Cell::new(0), steps: Cell::new(0), decryptions: Cell::new(0), page_width: None, now_ms: chrono::Utc::now().timestamp_millis(), next_refresh: Cell::new(None), record_action: false, check_timers: true, responsive: Cell::new(false), saving: Cell::new(false) } }
+    pub fn new(host: &'h dyn Host) -> Self { Ctx { profile: None, host, ui: Default::default(), depth: Cell::new(0), steps: Cell::new(0), decryptions: Cell::new(0), page_width: None, now_ms: chrono::Utc::now().timestamp_millis(), next_refresh: Cell::new(None), record_action: false, saved_preview: Cell::new(false), check_timers: true, responsive: Cell::new(false), saving: Cell::new(false) } }
     pub fn with_state(host: &'h dyn Host, ui: UiState) -> Self { let c = Self::new(host); *c.ui.borrow_mut() = ui; c }
     /// A bounded preorder trace for one designer render. Disabled contexts
     /// allocate no samples and read no extra clocks.
@@ -519,7 +520,7 @@ impl<'h> Ctx<'h> {
         if let Value::Func(c) = &f {
             if let Closure::Rule(id) = &**c {
                 let r = self.host.rule_by_id(id).ok_or_else(|| ExprError::new("This rule no longer exists"))?;
-                return self.call_rule_expr(&r, args, env, e.id);
+                return self.call_rule_expr(&r, args, env, e.id, matches!(callee.kind, ExprKind::Ref(_)));
             }
         }
         let vals = args.iter().map(|a| self.eval(&a.value, env)).collect::<Result<Vec<_>>>()?;
@@ -535,7 +536,7 @@ impl<'h> Ctx<'h> {
         value
     }
 
-    fn call_rule_expr(&self, r: &Arc<RuleDef>, args: &[Arg], env: &Env, id: u32) -> Result<Value> {
+    fn call_rule_expr(&self, r: &Arc<RuleDef>, args: &[Arg], env: &Env, id: u32, stored: bool) -> Result<Value> {
         let inner = env.isolated(&format!("{id}"));
         for (p, t) in &r.params { let _ = t; inner.set("ri", p, Value::Null); }
         let mut native = Fields::new();
@@ -555,10 +556,17 @@ impl<'h> Ctx<'h> {
                     continue
                 }
             }
-            let Some((pname, ty)) = r.params.iter().find(|p| p.0.eq_ignore_ascii_case(&pname)) else { return Err(ExprError::at(format!("{} has no input named {pname}", r.name), a.value.span)) };
+            let Some((pname, ty)) = r.params.iter().find(|p| p.0.eq_ignore_ascii_case(&pname)) else {
+                // Older callers can still pass a removed interface input.
+                if (stored || self.saved_preview.get()) && r.kind == "interface" && a.name.is_some() { continue }
+                return Err(ExprError::at(format!("{} has no input named {pname}", r.name), a.value.span))
+            };
             let target = self.target_of(&a.value, env).unwrap_or(None).map(|mut t| {
                 if t.path.is_empty() && Value::encrypted_type(ty) { t.ty = Some(Arc::from(ty.as_str())); }
                 if t.path.is_empty() && t.ty.is_none() { t.ty = ty.strip_prefix("{urn:com:appian:recordtype:datatype}").filter(|id| !id.ends_with("list")).map(Arc::from) }
+                if t.path.is_empty() && t.ty.is_none() && !ty.ends_with("?list") && !self.host.type_fields(ty).is_empty() {
+                    t.ty = Some(Arc::from(ty.as_str()));
+                }
                 t
             });
             // A save list can't be evaluated as a value; keep it for later.
@@ -892,7 +900,7 @@ impl<'h> Ctx<'h> {
                 visibility = Some(v);
             }
         }
-        let lazy: &[&str] = if browser { &["showwhen", "nodeconfigs", "nextlevelvalues", "nextcolumnvalues"] } else { &["showwhen"] };
+        let lazy: &[&str] = if c == "pieChartConfig" { &["showwhen", "link"] } else if browser { &["showwhen", "nodeconfigs", "nextlevelvalues", "nextcolumnvalues"] } else { &["showwhen"] };
         let v = self.build(c, keys, args, env, lazy)?;
         let mut f = v.fields().unwrap().clone();
         if let Some(v) = visibility {
@@ -1018,7 +1026,10 @@ impl<'h> Ctx<'h> {
         // Our own aliases, so that repeated or missing ones can't clash
         let named = |v: &Value, a: String| { let mut m = v.fields().cloned().unwrap_or_default(); m.insert("alias".into(), Value::text(a)); Value::map(m) };
         let groups: Vec<Value> = ["primaryGrouping", "secondaryGrouping"].iter().filter_map(|k| cfg.field(k).filter(|v| !v.is_null()).cloned()).collect();
-        let measures = cfg.field("measures").map(|v| v.items()).unwrap_or_default();
+        let mut measures = cfg.field("measures").map(|v| v.items()).unwrap_or_default();
+        if pie && measures.is_empty() {
+            measures.push(Value::map([("function".into(), Value::text("COUNT"))].into_iter().collect()));
+        }
         if groups.is_empty() || measures.is_empty() { return Err(ExprError::new("A chart's config needs a primaryGrouping and measures")); }
         let agg = Value::map([("#t".to_string(), Value::text("aggregationFields")), ("groupings".to_string(), Value::list(groups.iter().enumerate().map(|(i, g)| named(g, format!("g{i}"))).collect())), ("measures".to_string(), Value::list(measures.iter().enumerate().map(|(i, g)| named(g, format!("m{i}"))).collect()))].into_iter().collect());
         q.insert("fields".into(), agg);
@@ -1046,10 +1057,27 @@ impl<'h> Ctx<'h> {
             return Ok(())
         }
         let distinct = |k: &str| { let mut v: Vec<Value> = vec![]; for r in &rows { let x = r.field(k).cloned().unwrap_or(Value::Null); if !v.iter().any(|y| y.to_text() == x.to_text()) { v.push(x) } } v };
-        let cats = distinct("g0");
+        let mut cats = distinct("g0");
+        if pie { cats.truncate(cfg.field("dataLimit").and_then(Value::int).unwrap_or(100).clamp(1, 5000) as usize); }
         let at = |g: &Value, s: Option<&Value>, m: usize| rows.iter().find(|r| r.field("g0").is_some_and(|x| x.to_text() == g.to_text()) && s.is_none_or(|s| r.field("g1").is_some_and(|x| x.to_text() == s.to_text()))).and_then(|r| r.field(&format!("m{m}")).cloned()).filter(|v| !v.is_null()).unwrap_or(Value::Int(0));
         let serie = |label: Value, data: Vec<Value>| Value::map([("label".to_string(), label), ("data".to_string(), Value::list(data))].into_iter().collect());
-        let series: Vec<Value> = if pie { cats.iter().map(|c| Ok(serie(show(&groups[0], c)?, vec![at(c, None, 0)]))).collect::<Result<_>>()? }
+        let series: Vec<Value> = if pie {
+            cats.iter().enumerate().map(|(i, c)| {
+                let count = at(c, None, 0);
+                let item = serie(show(&groups[0], c)?, vec![count.clone()]);
+                let Some(Value::Func(link)) = cfg.field("link") else { return Ok(item) };
+                let Closure::Lazy(expr, scope) = &**link else { return Ok(item) };
+                let mut selection = Fields::new();
+                for (field, value) in [(&groups[0], c), (&measures[0], &count)] {
+                    if let Some(k) = field.field("alias") { selection.insert(k.to_text(), value.clone()); }
+                }
+                let e = scope.child(&format!("slice{i}"));
+                e.set("fv", "selection", Value::map(selection));
+                let mut fields = item.fields().unwrap().clone();
+                fields.insert("link".into(), self.eval(expr, &e)?);
+                Ok(Value::map(fields))
+            }).collect::<Result<_>>()?
+        }
             else if let Some(g) = groups.get(1) { distinct("g1").iter().map(|s| Ok(serie(show(g, s)?, cats.iter().map(|c| at(c, Some(s), 0)).collect()))).collect::<Result<_>>()? }
             else { measures.iter().enumerate().map(|(i, m)| serie(m.field("label").filter(|l| !l.is_null()).cloned().unwrap_or_else(|| Value::text(m.field("function").map(|v| v.to_text()).unwrap_or_default())), cats.iter().map(|c| at(c, None, i)).collect())).collect() };
         f.insert("categories".into(), Value::list(cats.iter().map(|c| show(&groups[0], c)).collect::<Result<_>>()?));
@@ -1241,11 +1269,16 @@ impl<'h> Ctx<'h> {
         let _ = env;
         let policy = get(def, "hitPolicy"); let policy = policy.field("value").cloned().unwrap_or(policy).to_text();
         let collect = |h: Vec<Fields>| -> Value { let mut f = Fields::new(); for o in &outs { let n = get(o, "name").to_text(); f.insert(n.clone(), Value::list(h.iter().map(|r| r.get(&n).cloned().unwrap_or(Value::Null)).collect())); } Value::map(f) };
-        Ok(match policy.as_str() {
+        let result = match policy.as_str() {
             "RULE_ORDER" | "COLLECT" | "OUTPUT_ORDER" => collect(hits),
             "UNIQUE" if hits.len() > 1 => return Err(ExprError::new("More than one row of this decision matches, but it only allows one")),
             _ => Value::map(hits.into_iter().next().unwrap_or_else(|| row(&get(def, "defaultOutputs")))),
-        })
+        };
+        // Keep the named result dictionaries used by existing designs.
+        if outs.len() == 1 && get(&outs[0], "name").to_text() == "output" {
+            return Ok(get(&result, "output"))
+        }
+        Ok(result)
     }
 
     // ---- Saving -------------------------------------------------------
@@ -1273,7 +1306,14 @@ impl<'h> Ctx<'h> {
             let cur = ui.vars.get(&t.scope).and_then(|s| s.get(&t.name)).map_or(Value::Null, |x| x.0.clone());
             // As in Appian, saving into a field of an empty record input makes a record of its type
             let cur = match (&cur, &t.ty) { (Value::Null, Some(ty)) if !t.path.is_empty() && !Value::encrypted_type(ty) => Value::Typed(ty.clone(), Arc::new(Fields::new())), _ => cur };
-            let new = set_path(&cur, &t.path, v)?;
+            // A single match from an indexed list is still a list. Store its
+            // element when assigning it to a scalar custom data type field.
+            let value = match (&cur, t.path.as_slice(), v) {
+                (Value::Typed(ty, _), [Value::Text(name)], Value::List(items)) if items.len() == 1 &&
+                    self.host.type_fields(ty).iter().any(|(k, field)| k.eq_ignore_ascii_case(name) && !field.ends_with("?list") && !any_type(field)) => &items[0],
+                _ => v,
+            };
+            let new = set_path(&cur, &t.path, value)?;
             match t.ty.as_deref() {
                 Some(ty) if Value::encrypted_type(ty) => new.cast(ty)?,
                 _ => new,

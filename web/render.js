@@ -149,14 +149,33 @@ function signature(v, cx) {
   return wrap(v, cx, h('div', { class: 'sign' }, shown && h('p', {}, 'Signed: ', shown), pad, h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', onclick: clear }, 'Clear'), h('button', { type: 'button', class: 'btn', onclick: save }, cur ? 'Sign again' : 'Use this signature'))));
 }
 function picker(v, cx) {
-  const cur = list(v.value), box = h('div', { class: 'picker' });
-  if (v.readOnly) return readonly(v, cx, cur.map(text).join(', '));
+  const cur = list(v.value), box = h('div', { class: 'picker' }), custom = v['#t'] === 'pickerFieldCustom';
+  const label = (c, i) => custom ? text(list(v.selectedLabels)[i] ?? c) : text(c);
+  if (v.readOnly) return readonly(v, cx, cur.map(label).join(', '));
   const only = /Users$/.test(v['#t']) ? 'user' : /Groups$/.test(v['#t']) && !/And/.test(v['#t']) ? 'group' : null;
   const set = l => change(v, cx, l);
   const pop = h('ul', { class: 'pop', hidden: true });
   let seq = 0;
-  const e = h('input', { type: 'text', autocomplete: 'off', placeholder: text(v.placeholder) || 'Type a name', disabled: v.disabled, oninput: async () => { const n = ++seq, q = e.value.trim(); if (!q) { pop.hidden = true; return; } let r; try { r = await api('GET', 'people?q=' + encodeURIComponent(q)); } catch { return; } if (n !== seq) return; r = r.filter(x => (!only || x.$obj === only) && !cur.some(c => c.id === x.id)); fill(pop, ...(r.length ? r.map(x => h('li', {}, h('button', { type: 'button', onclick: () => set([...(v.maxSelections === 1 ? [] : cur), x].map(({ $obj, id }) => ({ $obj, id }))) }, icon(x.$obj === 'group' ? 'users' : 'user'), x.label))) : [h('li', { class: 'muted' }, 'No matches')])); pop.hidden = false; } });
-  box.append(...cur.map(c => h('span', { class: 'chip' }, text(c), h('button', { type: 'button', 'aria-label': 'Remove ' + text(c), onclick: () => set(cur.filter(x => x !== c).map(({ $obj, id }) => ({ $obj, id }))) }, icon('times')))), e, pop);
+  const e = h('input', { type: 'text', autocomplete: 'off', placeholder: text(v.placeholder) || 'Type a name', disabled: v.disabled, oninput: async () => {
+    const n = ++seq, q = e.value.trim();
+    pop.hidden = true;
+    if (!q) return;
+    let r;
+    try {
+      r = custom || (only === 'user' && v.groupFilter) ? await cx.suggest(v['#id'], q) : await api('GET', 'people?q=' + encodeURIComponent(q));
+    } catch { return; }
+    if (n !== seq) return;
+    r = r.filter(x => (!only || x.$obj === only) && !cur.some(c => (custom ? c : c.id) === x.id));
+    const choose = x => custom ? cx.send(v['#id'], { query: q, value: x.id })
+      : set([...(v.maxSelections === 1 ? [] : cur), x].map(({ $obj, id }) => ({ $obj, id })));
+    fill(pop, r.length ? r.map(x => h('li', {}, h('button', { type: 'button', onclick: () => choose(x) },
+      !custom && icon(x.$obj === 'group' ? 'users' : 'user'), x.label))) : h('li', { class: 'muted' }, 'No matches'));
+    pop.hidden = false;
+  } });
+  const remove = (c, i) => custom ? cx.send(v['#id'], { remove: i })
+    : set(cur.filter(x => x !== c).map(({ $obj, id }) => ({ $obj, id })));
+  box.append(...cur.map((c, i) => h('span', { class: 'chip' }, label(c, i),
+    h('button', { type: 'button', 'aria-label': 'Remove ' + label(c, i), onclick: () => remove(c, i) }, icon('times')))), e, pop);
   return wrap(v, cx, box);
 }
 function cards(v, cx) {
@@ -167,7 +186,7 @@ function cards(v, cx) {
 function button(v, cx) {
   const st = (v.style || 'OUTLINE').toUpperCase(), c = v.color && color(v.color);
   return h('button', { type: 'button', class: `btn ${({ SOLID: 'primary', PRIMARY: 'primary', LINK: 'ghost', GHOST: '', DESTRUCTIVE: 'danger' })[st] ?? ''} ${v.color === 'NEGATIVE' ? 'danger' : ''} ${v.width === 'FILL' ? 'wide' : ''}`, style: c && v.color !== 'NEGATIVE' && st === 'SOLID' ? { background: c, borderColor: c, color: on(c) } : null, disabled: v.disabled, title: v.tooltip,
-    onclick: () => { if (v.confirmMessage && !cx.design && !confirm([text(v.confirmHeader), text(v.confirmMessage)].filter(Boolean).join('\n\n'))) return; cx.send(v['#id'], { value: null, submit: !!v.submit, validate: v.validate }); } }, v.icon && icon(text(v.icon)), text(v.label));
+    onclick: () => { if ((v.confirmHeader || v.confirmMessage) && !cx.design && !confirm([text(v.confirmHeader), text(v.confirmMessage)].filter(Boolean).join('\n\n'))) return; cx.send(v['#id'], { value: null, submit: !!v.submit, validate: v.validate }); } }, v.icon && icon(text(v.icon)), text(v.label));
 }
 /** Wraps content in whatever the link component does. */
 function anchor(v, cx, ...content) {
@@ -354,6 +373,13 @@ function chart(v, cx) {
     const vals = series.map(s => num(list(s.data)[0])), sum = vals.reduce((a, b) => a + b, 0) || 1; let a = -Math.PI / 2;
     key = series.map((s, i) => [`${text(s.label)}: ${vals[i].toLocaleString()}`, hue(color(s.color), i)]);
     g = vals.map((x, i) => { if (x / sum > .9999) return h('circle', { cx: 120, cy: 120, r: 100, fill: hue(color(series[i].color), i) }); const b = a + x / sum * 2 * Math.PI, p = t => `${120 + 100 * Math.cos(t)} ${120 + 100 * Math.sin(t)}`, d = `M120 120L${p(a)}A100 100 0 ${b - a > Math.PI ? 1 : 0} 1 ${p(b)}Z`; a = b; return h('path', { d, fill: hue(color(series[i].color), i), stroke: 'var(--card)', 'stroke-width': 2 }); });
+    g.forEach((slice, i) => {
+      const link = series[i].link;
+      if (link?.['#t'] === 'dynamicLink' && !link.disabled) {
+        slice.style.cursor = 'pointer';
+        slice.addEventListener('click', () => cx.send(link['#id'], { value: null }));
+      }
+    });
   } else {
     const max = Math.max(0, ...series.flatMap(s => s.data)) || 1, step = (p => [1, 2, 5, 10].map(m => m * p).find(s => max / s <= 5))(10 ** Math.floor(Math.log10(max))) || max / 4, top = Math.ceil(max / step) * step, fmt = x => Intl.NumberFormat(undefined, { notation: 'compact' }).format(x), n = Math.max(cats.length, ...series.map(s => s.data.length), 1);
     const ticks = []; for (let t = 0; t <= top + step / 2; t += step) ticks.push(t);
@@ -361,7 +387,7 @@ function chart(v, cx) {
     else { const y = d => 8 + (1 - d / top) * (H - B - 8), bw = (W - L - 8) / n, x = i => L + i * bw; g = [ticks.map(t => [h('line', { x1: L, x2: W - 8, y1: y(t), y2: y(t), class: 'axis' }), h('text', { x: L - 6, y: y(t) + 4, 'text-anchor': 'end' }, fmt(t))]), cats.map((c, i) => h('text', { x: x(i) + bw / 2, y: H - 8, 'text-anchor': 'middle' }, c.length * 7 > bw ? c.slice(0, Math.max(1, Math.floor(bw / 7) - 1)) + '…' : c)), series.map((s, j) => kind === 'column' ? s.data.map((d, i) => { const w = Math.min(46, bw * .72 / series.length); return h('rect', { x: x(i) + bw / 2 + (j - series.length / 2) * w + 1, y: y(d), width: w - 2, height: Math.max(0, H - B - y(d)), fill: hue(s.color, j), rx: 2 }); }) : [kind === 'area' && h('path', { d: `M${s.data.map((d, i) => `${x(i) + bw / 2} ${y(d)}`).join('L')}L${x(s.data.length - 1) + bw / 2} ${H - B}L${x(0) + bw / 2} ${H - B}Z`, fill: hue(s.color, j), opacity: .18 }), h('polyline', { points: s.data.map((d, i) => `${x(i) + bw / 2},${y(d)}`).join(' '), fill: 'none', stroke: hue(s.color, j), 'stroke-width': 2.5 }), s.data.map((d, i) => h('circle', { cx: x(i) + bw / 2, cy: y(d), r: 3.5, fill: hue(s.color, j) }))])]; }
   }
   const says = kind === 'pie' ? key.map(k => k[0]).join('; ') : series.map(s => `${s.label}: ${cats.map((c, i) => `${c} ${s.data[i] ?? 0}`).join(', ')}`).join('; ');
-  return wrap(v, cx, h('figure', { class: 'chart' }, h('svg', { viewBox: kind === 'pie' ? '0 0 240 240' : `0 0 ${W} ${H}`, class: kind, role: 'img', 'aria-label': says }, g.flat(9).filter(Boolean)), (key.length > 1 || kind === 'pie') && h('figcaption', {}, key.map(([l, c]) => h('span', {}, h('i', { style: { background: c } }), l)))));
+  return wrap(v, cx, h('figure', { class: 'chart' }, h('svg', { viewBox: kind === 'pie' ? '0 0 240 240' : `0 0 ${W} ${H}`, class: kind, role: 'img', 'aria-label': says }, g.flat(9).filter(Boolean)), (key.length > 1 || kind === 'pie') && h('figcaption', {}, key.map(([l, c], i) => h('span', {}, h('i', { style: { background: c } }), kind === 'pie' && series[i].link ? anchor(series[i].link, cx, l) : l)))));
 }
 function tabs(v, cx) {
   const t = visibleItems(v.tabs), key = v['#id'], cur = Math.min(cx.tabs.get(key) ?? 0, t.length - 1), name = uid();
@@ -728,7 +754,7 @@ export function runScreen(el, opened, o) {
     });
     observer.observe(el);
   }
-  const cx = { design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), send: (id, body) => {
+  const cx = { suggest: (id, suggest) => queue.then(() => (o.event || (b => api('POST', 'event', b)))({ screen: opened.screen, revision, id, suggest })), design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), send: (id, body) => {
     if (o.design && o.inspect?.() && !(body.refresh && o.performance?.())) return;
     const frames = [...el.querySelectorAll('iframe[data-component]:not([inert])')];
     if (frames.length) body.componentValidations = Object.fromEntries(frames.map(f => [f.dataset.field, f.nextElementSibling.textContent]));

@@ -883,7 +883,9 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
         }
         for (i, x) in items.iter().enumerate() {
             let f = |k: &str| x.field(k).cloned().unwrap_or(Value::Null);
-            let field = f("field");
+            let field = if f("field").is_null() && function(x).as_deref() == Some("COUNT") {
+                Value::text(&t.key()?.name)
+            } else { f("field") };
             let mut collection = String::new();
             let mut items = vec![];
             let mut list = String::new();

@@ -859,6 +859,11 @@ fn publish(h: &PHost, ds: &Object) -> Result<()> {
 }
 /// Applies an edit without saving it.
 fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
+    // An empty patch must not rebuild schemas or stores from partial editor data.
+    if matches!(o.kind.as_str(), "datatype" | "dataStore") &&
+        j["change"].as_object().is_none_or(|m| m.is_empty()) && !j["lists"].is_object() {
+        return Ok(o.object())
+    }
     let old = exprs(o);
     let conv = |s: &str| -> Result<String> {
         let t = refs::to_stored(s, &old, &*h.reg)?;
