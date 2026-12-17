@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise Equipment Requests on a disposable server. Creates and approves real requests."""
+"""Exercise an application on a disposable server: Equipment Requests by default, or any application with --scenario. Creates real data."""
 import argparse
 import http.client
 import json
@@ -90,6 +90,41 @@ class Session:
         self.event(task, "task submit", "Approve")
 
 
+class Scenario(Session):
+    """Runs the steps of a JSON scenario instead of the Equipment Requests cycle. See docs/OPERATIONS.md#load-testing."""
+    def __init__(self, url, username, steps):
+        super().__init__(url, username)
+        self.steps = steps
+
+    def cycle(self):
+        words = {"uuid": uuid.uuid4().hex, "user": self.username, "today": date.today().isoformat()}
+        words.update({f"today+{n}": (date.today() + timedelta(days=n)).isoformat() for n in range(1, 31)})
+        fill = lambda v: v.format(**words) if isinstance(v, str) else v
+        screens = {}
+        for i, step in enumerate(self.steps):
+            label = step.get("label") or f"step {i + 1}"
+            name = step.get("as", "screen")
+            if "site" in step and "page" not in step:
+                self.call(label, "site/" + step["site"])
+            elif "page" in step:
+                screens[name] = self.call(label, "screen", dict(kind="page", site=step["site"], page=step["page"]))
+            elif "record" in step:
+                screens[name] = self.call(label, "screen", dict(kind="record", type=step["record"], id=fill(step.get("id", 1))))
+            elif "fill" in step:
+                for control, value in step["fill"].items():
+                    self.event(screens[step.get("on", "screen")], "edit", control, fill(value))
+            elif "click" in step:
+                self.event(screens[step.get("on", "screen")], step.get("expect", "submit"), step["click"])
+            elif "task" in step:
+                want = {k: fill(v) for k, v in step["task"].items()}
+                matches = [t for t in self.call(label, "tasks") if all(t.get(k) == v for k, v in want.items())]
+                if len(matches) != 1:
+                    raise RuntimeError(f"Expected one task matching {want}, found {len(matches)}")
+                screens[name] = self.call(label + " open", "screen", dict(kind="task", id=matches[0]["id"]))
+            else:
+                raise RuntimeError(f"Step {i + 1} has nothing to do: {step}")
+
+
 def report(name, values):
     ordered = sorted(values)
     p50, p95, p99 = (ordered[math.ceil(len(ordered) * p / 100) - 1] for p in (50, 95, 99))
@@ -143,7 +178,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url", help="test server, e.g. http://localhost:8080")
     parser.add_argument("--prefix", default="load", help="usernames start with this prefix, then 1, 2, ...")
-    parser.add_argument("--users", type=int, default=2, help="concurrent EQ Users who are also EQ Approvers")
+    parser.add_argument("--users", type=int, default=2, help="concurrent users (for Equipment Requests, EQ Users who are also EQ Approvers)")
+    parser.add_argument("--scenario", help="a JSON file of steps to run instead of the Equipment Requests cycle")
     parser.add_argument("--rounds", type=int, default=5, help="cycles per user")
     args = parser.parse_args()
     if args.users < 1 or args.rounds < 1:
@@ -155,7 +191,9 @@ def main():
     if not password:
         parser.error("set PAPILLON_LOAD_PASSWORD for the test accounts")
     try:
-        run([Session(url, f"{args.prefix}{i+1}") for i in range(args.users)], args.rounds, password)
+        steps = json.load(open(args.scenario)) if args.scenario else None
+        make = (lambda name: Scenario(url, name, steps)) if steps else (lambda name: Session(url, name))
+        run([make(f"{args.prefix}{i+1}") for i in range(args.users)], args.rounds, password)
     except (OSError, http.client.HTTPException, ValueError, RuntimeError, KeyError) as error:
         sys.exit(f"Load test incomplete. {error}")
 

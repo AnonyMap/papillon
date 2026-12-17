@@ -239,6 +239,25 @@ python3 tools/load.py http://localhost:8080 --users 4 --rounds 250
 
 The tool signs in load1 through load4 before timing starts. Use `--prefix` to change the names. Each user runs one cycle at a time without pauses. Each cycle opens the site, dashboard, record list and new request form, edits six fields, starts the process, lists tasks, opens the matching approval and submits it. The tool checks the unique request title on the task before approving. If a cycle fails, check Monitor for paused processes and unfinished approvals. Sign-in and sign-out are excluded. Latency measures each HTTP request through the last response byte. Percentiles use nearest rank.
 
+#### Your own application
+
+`--scenario` runs steps from a JSON file instead of the Equipment Requests cycle, so you can load-test any application the same way. [tools/scenarios/equipment.json](../tools/scenarios/equipment.json) is the Equipment Requests cycle written as a scenario; copy it as a start. Each step is one of:
+
+| Step | Does |
+|---|---|
+| `{"site": "s"}` | Opens site `s` |
+| `{"site": "s", "page": "p", "as": "form"}` | Opens a page and keeps its screen as `form` |
+| `{"record": "<record type UUID>", "id": 7, "as": "view"}` | Opens a record's summary |
+| `{"fill": {"Label": "value"}, "on": "form"}` | Types into fields by their label, one event each |
+| `{"click": "Button label", "on": "form", "expect": "process start"}` | Presses a button. `expect` is `submit`, `process start` or `task submit`, and names the timing |
+| `{"task": {"name": "Approve request", "process": "Request: {uuid}"}, "as": "task"}` | Finds exactly one task by its name and process name, and opens it |
+
+Text can use `{uuid}` (new for each cycle), `{user}`, `{today}` and `{today+N}` for N from 1 to 30. Every user must be able to do every step, so give the test accounts the groups the scenario needs.
+
+```sh
+python3 tools/load.py http://localhost:8080 --users 4 --rounds 100 --scenario my-app.json
+```
+
 One local run on 2026-12-16 used charleroi (Ryzen 5 7600X, 6 cores, 32 GB, Bazzite Linux), one release build with web and engine roles, default pool of 16 and tracing off. PostgreSQL 17.12 and the Python client shared the same machine over loopback HTTP. Starting with four sample records, the command above completed 1,000 cycles and 14,000 requests in 14.149 seconds, **989.45 requests/s** or **70.68 approvals/s**. PostgreSQL showed 1,000 distinct new approved requests and 1,000 completed tasks. This short run measures the sample workload only. Repeat on your deployment with representative data before sizing a node.
 
 | Request | p50 ms | p95 ms | p99 ms |

@@ -1,0 +1,10 @@
+[
+  {"site": "equipment", "label": "site"},
+  {"site": "equipment", "page": "dashboard", "label": "dashboard"},
+  {"site": "equipment", "page": "requests", "label": "record list"},
+  {"site": "equipment", "page": "new", "as": "form", "label": "open form"},
+  {"fill": {"Title": "Load {uuid}", "Category": 1, "Quantity": 1, "Estimated cost": 1500, "Needed by": "{today+7}", "Reason": "Load test"}, "on": "form", "label": "edit"},
+  {"click": "Send request", "on": "form", "expect": "process start", "label": "send"},
+  {"task": {"name": "Approve request", "process": "Request: Load {uuid}"}, "as": "task", "label": "tasks"},
+  {"click": "Approve", "on": "task", "expect": "task submit", "label": "approve"}
+]
