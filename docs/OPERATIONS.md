@@ -2,6 +2,14 @@
 
 For dev, test and production VM inventories, rolling upgrades, database recovery and the Helm playbook, see [Deploy Papillon with Ansible](ANSIBLE.md).
 
+## Assessment evidence
+
+From the release checkout, run `tools/evidence.sh` with Python 3.11+, PyYAML, Git, Cargo and sha256sum. Prepare the Cargo cache beforehand with `cargo fetch --locked` on a connected builder. Set `PAPILLON_HOME` for the installation and `PAPILLON_BINARY` to select an executable (default `target/release/papillon`, then `papillon` on PATH). To include an existing full suite log, set `TEST_LOG` to its path.
+
+The command prints a private folder under `target/evidence/<UTC date>` (a suffix keeps repeat runs separate). It collects the commit and working tree status, binary hash, offline Rust test results, CycloneDX inventory and license counts, OSCAL component, control table and ASD starter. It runs `cargo audit --no-fetch` with the local advisory database and `papillon security check --json` when available. Check database freshness, `status.txt` and missing licenses before sharing. Failed checks return nonzero and retain their reports. Inspect logs for sensitive data. Inside the folder, run `sha256sum -c SHA256SUMS`.
+
+Run `tools/oscal.py > papillon-component.json` to regenerate `docs/compliance/controls.md` separately. The inventory covers the lockfile, Pages PGlite archive and default base image references. Record actual deployed image digests and OS packages separately. Reassess the ASD subset against the full benchmark on each target.
+
 ## HTTP request limits
 
 Set `upload.max-mb` to 1–1023 MiB (default 75). The server reserves another MiB for request framing, keeping the body limit at or below 1 GiB.

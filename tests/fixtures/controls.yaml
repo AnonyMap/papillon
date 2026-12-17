@@ -1,0 +1,15 @@
+- id: AC-2(3)
+  title: Disable accounts
+  status: partial
+  responsibility: shared
+  implementation: |
+    Example | lifecycle
+    Disable inactive users.
+  customer: Set a threshold.
+  settings: [account.inactive-days]
+  evidence: [tests/e2e.py, docs/ICAM.md]
+- id: AU-3
+  title: Audit content
+  status: implemented
+  responsibility: papillon
+  implementation: Example audit event.
