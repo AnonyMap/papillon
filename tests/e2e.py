@@ -794,6 +794,25 @@ def main():
     with zipfile.ZipFile(evil, "w") as z: z.writestr("../../../../tmp/papillon-evil.xml", "<x/>"); z.writestr("META-INF/MANIFEST.MF", "x")
     pr.form(f"{DEP}/inspections", {"packageFileName": "p.zip"}, [("p.zip", evil.getvalue())]); check("paths in a ZIP can't escape", not os.path.exists("/tmp/papillon-evil.xml"))
 
+    section("Promoting new application members")
+    studio = "/suite/api/studio/"
+    c, bundle = dev("POST", studio+"apps", dict(name="Promotion desk", prefix="PD", generate=False))
+    assert c == 200, bundle
+    desk = bundle["uuid"]
+    def add_rule(client, name):
+        c, rule = client("POST", studio+"objects", dict(app=desk, kind="rule", name=name, expression="1"))
+        assert c == 200, rule
+    def promote_desk():
+        result = a.cli("deploy", "promote", desk, "--from-url", b.url, "--from-key", dk, *target)
+        assert not result.returncode, result.stderr
+        return sorted(o["name"] for o in pr("GET", studio+"objects?app="+desk)[1])
+    add_rule(dev, "PD_First")
+    eq("first promotion includes its rule", promote_desk(), ["PD_First"])
+    add_rule(pr, "PD_Local")
+    add_rule(dev, "PD_Second")
+    eq("same application version gains the new rule and keeps local members", promote_desk(),
+       ["PD_First", "PD_Local", "PD_Second"])
+
     section("Load tool")
     for account in ("load1", "load2"):
         r = prod.cli("user", "add", account, "--group", "EQ Users", "--group", "EQ Approvers", "--password-stdin", stdin="test workload pw\n")
