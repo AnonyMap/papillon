@@ -131,7 +131,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("GET", ["catalog"]) => js(json!({
             "functions": functions::names(), "components": eval::COMPONENTS, "builders": eval::BUILDERS.iter().map(|b| json!({ "name": b.0, "params": b.1 })).collect::<Vec<_>>(),
             "steps": (["core.0", "core.1", "core.4", "core.2", "core.3", "core.7", "internal.17", "internal.16", "internal.38", "internal3.write_records_to_source_23r3", "internal3.delete_records_from_source_23r4", "internal3.integration", "internal3.sendemail3", "appian.system.smart-services.start-process-2", "appian.system.smart-services.write-to-data-store", "internal.9", "internal.19", "papillon.receive-message", "papillon.send-message", "papillon.remove-group-members", "papillon.update-user-profile", "papillon.change-user-groups", "papillon.edit-document-properties", "papillon.create-knowledge-center", "papillon.generate-pdf", "papillon.generate-docx",  "appian.system.smart-services.post-custom-event-to-feed-5", "appian.system.smart-services.post-comment-to-feed-2"].map(|k| json!({ "kind": k, "label": papillon_process::model::kind_label(k) }))),
-            "types": ["Text", "Integer", "Decimal", "Boolean", "Date", "DateTime", "Time", "User", "Group", "Document", "Any Type"],
+            "types": ["Text", "EncryptedText", "Integer", "Decimal", "Boolean", "Date", "DateTime", "Time", "User", "Group", "Document", "Any Type"],
         })),
         ("GET", ["tables"]) => tx(app, u, |h| {
             if !can_map_tables(h)? {
@@ -342,13 +342,13 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let row = h.c.borrow_mut().query_opt("select model,initiator,summary from pp_process_archive where id=$1", &[&id.parse::<i64>()?])?;
             let Some(r) = row.filter(|r| crate::proc::can_repair(h,r.get(0)) || r.get::<_,&str>(1).eq_ignore_ascii_case(&u.username))
                 else { return deny(404, "No such archived process") };
-            js(r.get(2))
+            js(papillon_expr::encrypted::masked(r.get(2)))
         }),
         ("GET", ["process", id]) => tx(app, u, |h| {
             let r = h.c.borrow_mut().query_opt("select name,status,state,pvs,model,initiator from pp_process where id=$1", &[&id.parse::<i64>().unwrap_or(0)])?;
             // Process data is private to the initiator and system or model administrators.
             let Some(r) = r.filter(|r| crate::proc::can_repair(h, r.get(4)) || r.get::<_, String>(5).eq_ignore_ascii_case(&u.username)) else { return deny(404, "This process doesn't exist, or someone else started it") };
-            js(json!({ "name": r.get::<_, String>(0), "status": r.get::<_, String>(1), "state": r.get::<_, J>(2), "variables": r.get::<_, J>(3), "model": r.get::<_, String>(4) }))
+            js(json!({ "name": r.get::<_, String>(0), "status": r.get::<_, String>(1), "state": papillon_expr::encrypted::masked(r.get(2)), "variables": papillon_expr::encrypted::masked(r.get(3)), "model": r.get::<_, String>(4) }))
         }),
         // A process model's draft: saved, checked, but not what processes start from until it's published
         ("GET", ["objects", id, "draft"]) => tx(app, u, |h| {
@@ -436,7 +436,8 @@ pub(crate) fn given(h: &PHost, j: &J) -> Result<papillon_expr::value::Fields> {
     j.as_object().into_iter().flatten().map(|(k, v)| {
         let x = v["expr"].as_str().unwrap_or("");
         let x = if x.trim().is_empty() { Value::Null } else { ctx.run(&refs::to_stored(x, "", &*h.reg)?, &Env::root()).map_err(|e| anyhow!("Input {k}: {e}"))? };
-        Ok((k.clone(), x.cast(crate::records::short(v["type"].as_str().unwrap_or("Any Type"))).unwrap_or(x)))
+        let ty = v["type"].as_str().unwrap_or("Any Type");
+        Ok((k.clone(), x.coerce(if Value::encrypted_type(ty) { ty } else { crate::records::short(ty) })?))
     }).collect()
 }
 
@@ -876,6 +877,13 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
     if j["model"].is_object() {
         if o.kind != "processModel" { bail!("This isn't a process model") }
         let mut m: Model = serde_json::from_value(j["model"].clone()).context("Couldn't read the process")?;
+        // A default would be copied to design history, drafts and exported XML.
+        for (ty, value) in m.pvs.iter().map(|p| (&p.ty, &p.value))
+            .chain(m.nodes.iter().flat_map(|n| n.params.iter().map(|p| (&p.ty, &p.value)))) {
+            if Value::encrypted_type(ty) && !Value::from_json(value).is_empty() {
+                bail!("Leave Encrypted Text defaults empty. Supply values through an encrypted text field")
+            }
+        }
         if j["model"].get("cleanup").is_none() { m.cleanup = o.model()?.cleanup.clone(); }
         let before = { let mut s = String::new(); let mut x = (*o.model()?).clone(); let s2 = std::cell::RefCell::new(&mut s); convert_model(&mut x, &|e, _| { s2.borrow_mut().push_str(e); s2.borrow_mut().push('\n'); Ok(e.into()) })?; s };
         let had: std::collections::HashSet<&str> = before.lines().collect();

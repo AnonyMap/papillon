@@ -63,10 +63,10 @@ pub struct Engine<'a> { pub model: &'a Model, pub host: &'a dyn ProcHost, pub pi
 const MAX_STEPS: usize = 10_000;
 
 impl<'a> Engine<'a> {
-    pub fn initial_pvs(model: &Model, given: &Fields) -> Fields {
+    pub fn initial_pvs(model: &Model, given: &Fields) -> R<Fields> {
         model.pvs.iter().map(|p| {
             let v = given.iter().find(|(k, _)| k.eq_ignore_ascii_case(&p.name)).map(|(_, v)| v.clone()).unwrap_or_else(|| Value::from_json(&p.value));
-            (p.name.clone(), v.cast(&p.ty).unwrap_or(v))
+            Ok((p.name.clone(), v.coerce(&p.ty)?))
         }).collect()
     }
     pub fn start(&self) -> State {
@@ -91,9 +91,9 @@ impl<'a> Engine<'a> {
             e.set("tp", "id", Value::Int(t.id));
             e.set("tp", "instanceindex", Value::Int(t.instance.map_or(1, |i| i.0)));
             e.set("tp", "starttime", Value::DateTime(self.host.now()));
-            if t.instance.is_some() { e.set("tp", "instanceitem", Value::from_json(&t.item)); }
+            if t.instance.is_some() { e.set("tp", "instanceitem", Value::from_storage(&t.item)); }
             // "One per item" steps see the list variable as just their own item
-            if let Ok(n) = self.node(t.node) { if let Some(mu) = n.multi.as_ref().filter(|m| m.kind == 2) { let v = clean(&mu.expr); let v = v.trim_start_matches("pv!"); if pvs.keys().any(|k| k.eq_ignore_ascii_case(v)) && t.instance.is_some() { e.set("pv", v, Value::from_json(&t.item)) } } }
+            if let Ok(n) = self.node(t.node) { if let Some(mu) = n.multi.as_ref().filter(|m| m.kind == 2) { let v = clean(&mu.expr); let v = v.trim_start_matches("pv!"); if pvs.keys().any(|k| k.eq_ignore_ascii_case(v)) && t.instance.is_some() { e.set("pv", v, Value::from_storage(&t.item)) } } }
         }
         e
     }
@@ -188,7 +188,7 @@ impl<'a> Engine<'a> {
                     let k = s.tokens.last_mut().unwrap();
                     k.batch = Some(t.id);
                     k.instance = Some((i as i64 + 1, count));
-                    k.item = it.to_json();
+                    k.item = it.to_storage();
                     if m.sequential && i > 0 { k.state = "queued".into() }
                 }
                 return Ok(false);
@@ -307,7 +307,7 @@ impl<'a> Engine<'a> {
         let mut f = Fields::new();
         for p in &n.params {
             let v = if clean(&p.expr).is_empty() { Value::from_json(&p.value) } else { ctx.run(&p.expr, env)? };
-            f.insert(p.name.clone(), if p.custom { v.cast(&p.ty).unwrap_or(v) } else { v });
+            f.insert(p.name.clone(), if p.custom || Value::encrypted_type(&p.ty) { v.coerce(&p.ty)? } else { v });
         }
         Ok(f)
     }
@@ -473,7 +473,7 @@ impl<'a> Engine<'a> {
         let p = self.model.pvs.iter().find(|p| p.name == t.name).expect("bound above");
         let cur = pvs.get(&p.name).cloned().unwrap_or(Value::Null);
         let new = if append && t.path.is_empty() && p.ty.ends_with("?list") { let mut l = cur.items(); l.extend(v.items()); Value::list(l) } else { papillon_expr::eval::set_path(&cur, &t.path, &v)? };
-        let new = new.cast(&p.ty).unwrap_or(new);
+        let new = new.coerce(&p.ty)?;
         pvs.insert(p.name.clone(), new);
         Ok(())
     }

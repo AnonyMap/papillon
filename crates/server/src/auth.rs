@@ -18,6 +18,8 @@ impl Default for Policy { fn default() -> Self { Policy { classes: 0, history: 0
 static POLICY: std::sync::OnceLock<Policy> = std::sync::OnceLock::new();
 pub fn configure(c: &crate::config::Config) {
     let n = |k: &str| c.int(k) as i32;
+    #[cfg(not(target_arch = "wasm32"))]
+    papillon_expr::encrypted::configure(c.get("secret.key"));
     crate::sso::set_key(c.get("secret.key"));
     let _ = POLICY.set(Policy { classes: n("password.require-classes") as usize, history: c.int("password.history") as i64,
         min_age: n("password.min-age-days"), max_age: n("password.max-age-days"), sessions: c.int("session.max-concurrent") as i64, min_password: c.int("password.min-length") as usize, max_failures: c.int("login.max-failures") as i64, lockout_minutes: n("login.lockout-minutes"), hours: n("session.hours"), idle: n("session.idle-minutes"), admin_idle: n("session.admin-idle-minutes") });

@@ -74,6 +74,7 @@ For a continuous hands-on project, [build Wheel Desk with Kestrel Cycleworks](CO
 | Web APIs and their security | New → Web API, with API keys | Set Requests per minute per API or inherit the [cluster default](OPERATIONS.md#web-api-rate-limits). Excess calls return 429 with Retry-After. |
 | Documents: upload, generate, convert | Document functions and plug-in stand-ins (Word, Excel, PDF) | Supported for the common cases |
 | Plug-ins | Admin console → Plug-ins; component plug-ins | Supported for the bundled stand-ins and component plug-ins |
+| Encrypted Text | Choose Encrypted Text for rule inputs, process variables and task inputs. Bind an `a!encryptedTextField` to the value. | [Native server only](COMPATIBILITY.md#encrypted-text). Compare with `=`. Text conversion and record writes are masked. |
 | Interface performance | Interface editor → [Performance](ARCHITECTURE.md#interface-performance) | Component, rule and query timings for the last preview render |
 | Load testing | `tools/load.py --scenario` ([Load testing](OPERATIONS.md#load-testing)) | Supported: script the screens a user goes through, then run them with many users |
 | Running rule tests in a pipeline | [papillon test](OPERATIONS.md#run-test-cases-in-a-pipeline) or POST application tests | JSON and JUnit XML for rules and decisions |

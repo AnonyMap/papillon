@@ -3,7 +3,7 @@ use crate::auth::Level;
 use crate::host::PHost;
 use crate::studio::{given, need};
 use anyhow::{Context, Result};
-use papillon_expr::{refs, Ctx, Env};
+use papillon_expr::{refs, Ctx, Env, Value};
 use serde_json::{json, Value as J};
 
 /// Every test case of every expression rule and decision in the application. Database changes are undone.
@@ -27,6 +27,39 @@ pub fn run(h: &PHost, app: &str) -> Result<J> {
     Ok(json!({ "passed": passed, "total": total, "ok": passed == total, "rules": rules }))
 }
 
+fn sensitive(v: &Value) -> bool {
+    match v {
+        Value::Encrypted(_) => true,
+        Value::List(l) => l.iter().any(sensitive),
+        Value::Map(m) | Value::Typed(_, m) => m.values().any(sensitive),
+        _ => false,
+    }
+}
+
+// Display JSON hides differences between secrets. Compare only scalar secrets
+// with expression equality, since "=" broadcasts a scalar over a list.
+fn same_output(a: &Value, b: &Value) -> Result<bool> {
+    match (a, b) {
+        (Value::List(x), Value::List(y)) => {
+            if x.len() != y.len() { return Ok(false) }
+            for (left, right) in x.iter().zip(y.iter()) {
+                if !same_output(left, right)? { return Ok(false) }
+            }
+        }
+        (Value::List(_), _) | (_, Value::List(_)) => return Ok(false),
+        (Value::Map(x) | Value::Typed(_, x), Value::Map(y) | Value::Typed(_, y)) => {
+            if x.len() != y.len() { return Ok(false) }
+            for (key, left) in x.iter() {
+                let Some(right) = y.get(key) else { return Ok(false) };
+                if !same_output(left, right)? { return Ok(false) }
+            }
+        }
+        (Value::Encrypted(_), _) | (_, Value::Encrypted(_)) => return Ok(papillon_expr::eval::binary("=", a, b)?.truthy()),
+        _ => return Ok(a.to_plain_json() == b.to_plain_json()),
+    }
+    Ok(true)
+}
+
 /// None when the case passes, or why it didn't.
 fn one(h: &PHost, o: &crate::store::Obj, c: &J) -> Result<Option<String>> {
     let params = o.data["params"].as_array().cloned().unwrap_or_default();
@@ -40,7 +73,9 @@ fn one(h: &PHost, o: &crate::store::Obj, c: &J) -> Result<Option<String>> {
     Ok(match c["assert"]["kind"].as_str().unwrap_or("runs") {
         "output" => {
             let want = ctx.run(&refs::to_stored(check, "", &*h.reg)?, &Env::root())?;
-            if want.to_plain_json() == out.to_plain_json() { None } else { Some(format!("Expected {}, got {}", want.to_text(), out.to_text())) }
+            if same_output(&want, &out)? { None }
+            else if sensitive(&want) || sensitive(&out) { Some("Encrypted Text does not match".into()) }
+            else { Some(format!("Expected {}, got {}", want.to_text(), out.to_text())) }
         }
         "expression" => {
             env.set("ri", "output", out);

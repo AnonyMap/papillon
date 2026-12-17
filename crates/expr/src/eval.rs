@@ -20,7 +20,7 @@ pub enum Closure {
 
 /// Where a save lands: a variable and a path inside it.
 #[derive(Debug, Clone)]
-pub struct Target { pub scope: String, pub name: String, pub path: Vec<Value>, /** The record type the variable was declared as, when known: a save into a field of an empty one makes a record of that type */ pub ty: Option<Arc<str>> }
+pub struct Target { pub scope: String, pub name: String, pub path: Vec<Value>, /** Record type for empty record saves, or an EncryptedText declaration to seal on assignment. */ pub ty: Option<Arc<str>> }
 
 #[derive(Debug, Clone)]
 pub struct Binding {
@@ -100,7 +100,7 @@ pub struct UiState {
 }
 impl UiState {
     pub fn to_json(&self) -> J {
-        let mut state = J::Object(self.vars.iter().map(|(s, v)| (s.clone(), J::Object(v.iter().map(|(n, (v, h))| (n.clone(), json!([v.to_json(), h.to_string()]))).collect()))).collect());
+        let mut state = J::Object(self.vars.iter().map(|(s, v)| (s.clone(), J::Object(v.iter().map(|(n, (v, h))| (n.clone(), json!([v.to_storage(), h.to_string()]))).collect()))).collect());
         for ((scope, name), timer) in &self.timers {
             if let Some(slot) = state[scope][name].as_array_mut() { slot.push(json!(timer)) }
         }
@@ -113,7 +113,7 @@ impl UiState {
                 if let (Some(period), Some(due)) = (v[2][0].as_i64(), v[2][1].as_i64()) {
                     s.timers.insert((scope.clone(), n.clone()), (period, due));
                 }
-                s.vars.entry(scope.clone()).or_default().insert(n.clone(), (Value::from_json(&v[0]), v[1].as_str().and_then(|h| h.parse().ok()).unwrap_or(0)));
+                s.vars.entry(scope.clone()).or_default().insert(n.clone(), (Value::from_storage(&v[0]), v[1].as_str().and_then(|h| h.parse().ok()).unwrap_or(0)));
             }
         }
         s
@@ -556,12 +556,13 @@ impl<'h> Ctx<'h> {
             }
             let Some((pname, ty)) = r.params.iter().find(|p| p.0.eq_ignore_ascii_case(&pname)) else { return Err(ExprError::at(format!("{} has no input named {pname}", r.name), a.value.span)) };
             let target = self.target_of(&a.value, env).unwrap_or(None).map(|mut t| {
+                if t.path.is_empty() && Value::encrypted_type(ty) { t.ty = Some(Arc::from(ty.as_str())); }
                 if t.path.is_empty() && t.ty.is_none() { t.ty = ty.strip_prefix("{urn:com:appian:recordtype:datatype}").filter(|id| !id.ends_with("list")).map(Arc::from) }
                 t
             });
             // A save list can't be evaluated as a value; keep it for later.
             let v = if is_save(&a.value) || ty.ends_with("Save?list") || ty.ends_with("}Save") { Value::Null } else { self.eval(&a.value, env)? };
-            let v = if ty.is_empty() { v } else { v.cast(ty).unwrap_or(v) };
+            let v = if ty.is_empty() { v } else { v.coerce(ty)? };
             native.insert(pname.clone(), v.clone());
             inner.bind("ri", pname, Binding { value: v, target, origin: Some((a.value.clone(), env.clone())) });
         }
@@ -594,7 +595,7 @@ impl<'h> Ctx<'h> {
                 let mut native = Fields::new();
                 for (i, (p, t)) in r.params.iter().enumerate() {
                     let v = args.get(i).cloned().unwrap_or(Value::Null);
-                    let v = if t.is_empty() { v } else { v.cast(t).unwrap_or(v) };
+                    let v = if t.is_empty() { v } else { v.coerce(t)? };
                     native.insert(p.clone(), v.clone());
                     inner.set("ri", p, v);
                 }
@@ -783,7 +784,7 @@ impl<'h> Ctx<'h> {
             let mut hash = if n == "load" || !flag("refreshOnReferencedVarChange", true)? { 1 } else { initializer.map_or(1, |v| self.deps_hash(v, &inner)) };
             if let Some(trigger) = option("refreshOnVarChange") {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
-                (hash, self.eval(&trigger.value, &inner)?.to_json().to_string()).hash(&mut h);
+                (hash, self.eval(&trigger.value, &inner)?.to_storage().to_string()).hash(&mut h);
                 hash = h.finish() | 1;
             }
             let after = option("refreshAfter").map(|a| self.eval(&a.value, &inner)).transpose()?;
@@ -819,7 +820,7 @@ impl<'h> Ctx<'h> {
         let mut names = BTreeSet::new();
         walk(e, &mut |x| if let ExprKind::Name(d, n) = &x.kind { if matches!(d.as_str(), "local" | "ri" | "fv" | "pv" | "ac" | "rv" | "rf" | "") { names.insert((d.clone(), n.to_lowercase())); } });
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        for (d, n) in names { if let Some(b) = env.get(&d, &n) { (&d, &n, b.value.to_json().to_string()).hash(&mut h); } }
+        for (d, n) in names { if let Some(b) = env.get(&d, &n) { (&d, &n, b.value.to_storage().to_string()).hash(&mut h); } }
         h.finish() | 1
     }
 
@@ -1270,8 +1271,12 @@ impl<'h> Ctx<'h> {
             let ui = self.ui.borrow();
             let cur = ui.vars.get(&t.scope).and_then(|s| s.get(&t.name)).map_or(Value::Null, |x| x.0.clone());
             // As in Appian, saving into a field of an empty record input makes a record of its type
-            let cur = match (&cur, &t.ty) { (Value::Null, Some(ty)) if !t.path.is_empty() => Value::Typed(ty.clone(), Arc::new(Fields::new())), _ => cur };
-            set_path(&cur, &t.path, v)?
+            let cur = match (&cur, &t.ty) { (Value::Null, Some(ty)) if !t.path.is_empty() && !Value::encrypted_type(ty) => Value::Typed(ty.clone(), Arc::new(Fields::new())), _ => cur };
+            let new = set_path(&cur, &t.path, v)?;
+            match t.ty.as_deref() {
+                Some(ty) if Value::encrypted_type(ty) => new.cast(ty)?,
+                _ => new,
+            }
         };
         let mut ui = self.ui.borrow_mut();
         let slot = ui.vars.entry(t.scope.clone()).or_default().entry(t.name.clone()).or_insert((Value::Null, 1));
@@ -1436,6 +1441,14 @@ pub fn binary(op: &str, a: &Value, b: &Value) -> Result<Value> {
     let nullable = a.is_null() || b.is_null();
     Ok(match op {
         "&" => Value::text(a.to_text() + &b.to_text()),
+        "=" | "<>" if matches!(a, Value::Encrypted(_)) || matches!(b, Value::Encrypted(_)) => {
+            let same = match (a, b) {
+                (Value::Encrypted(x), Value::Encrypted(y)) => x.open()? == y.open()?,
+                (Value::Encrypted(x), Value::Text(y)) | (Value::Text(y), Value::Encrypted(x)) => x.open()? == **y,
+                _ => false,
+            };
+            Value::Bool(same == (op == "="))
+        }
         "=" => Value::Bool(compare(a, b) == Some(Ordering::Equal)),
         "<>" => Value::Bool(compare(a, b) != Some(Ordering::Equal)),
         "<" => Value::Bool(compare(a, b) == Some(Ordering::Less)),

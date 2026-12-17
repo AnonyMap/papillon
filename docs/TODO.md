@@ -14,6 +14,8 @@ Order within a section is roughly by value.
 
 ## Operations
 
+- [ ] Provide a migration for pre-upgrade clear Encrypted Text values and a key rotation procedure covering live screens, waiting tasks and archived processes. See [Encrypted Text](COMPATIBILITY.md#encrypted-text).
+
 - [ ] Check Web API rate-limit settings against real exports. Papillon stores the override in `papillonRequestsPerMinute`. Measure contention on a busy API shared across nodes.
 
 - [ ] Compare My Tasks hidden fields, status codes and Process Report constant XML with a real Appian export. Calibrate Augury thresholds on production-sized data and check nested query timings against server traces.

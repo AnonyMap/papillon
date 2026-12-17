@@ -17,7 +17,7 @@ pub use alerts::alerts;
 pub use repair::{can_repair, repair, repair_view};
 pub use schedule::publish_timers;
 
-fn fields(j: &J) -> Fields { Value::from_json(j).fields().cloned().unwrap_or_default() }
+fn fields(j: &J) -> Fields { Value::from_storage(j).fields().cloned().unwrap_or_default() }
 fn word(f: Flow) -> &'static str { match f { Flow::Active => "active", Flow::Completed => "completed", Flow::Failed => "paused" } }
 
 /// Starts a process inside the caller's transaction. `parent` is (process, step) for a synchronous subprocess.
@@ -35,7 +35,7 @@ fn start_at(h: &PHost, o: &Obj, given: &Fields, parent: Option<(i64, i64)>, entr
     let m = o.model()?;
     let depth: i64 = match parent { Some((p, _)) => h.c.borrow_mut().query_one("with recursive a(id,n) as (select $1::bigint,1::bigint union all select p.parent,n+1 from pp_process p join a on p.id=a.id where p.parent is not null and n<60) select max(n) from a", &[&p])?.get(0), None => 0 };
     if depth > 50 { bail!("Subprocesses are nested more than 50 deep. {} may be starting itself", o.name) }
-    let mut pvs = Engine::initial_pvs(&m, given);
+    let mut pvs = Engine::initial_pvs(&m, given)?;
     let versions = crate::pins::versions(&h.reg, &m, &pvs)?;
     let initiator = h.user.username.clone();
     let id: i64 = h.c.borrow_mut().query_one("insert into pp_process(model,model_version,name,status,pvs,state,initiator,parent,parent_token,portal_screen,type_versions) values ($1,$2,$3,'active','{}','{}',$4,$5,$6,case when $7::bigint=0 then $8::text else (select portal_screen from pp_process where id=$7) end,$9) returning id", &[&o.uuid, &o.version, &o.name, &initiator, &parent.map(|p| p.0), &parent.map(|p| p.1), &h.pid.get(), &*h.portal_screen.borrow(), &versions])?.get(0);
@@ -74,7 +74,7 @@ fn persist(h: &PHost, e: &Engine, s: &mut State, pvs: &Fields, f: Flow) -> Resul
     if f == Flow::Failed { for t in s.tokens.iter().filter(|t| t.state == "error") { h.app.log.error(&format!("process {id} paused at step {}: {}", t.node, t.message)) } }
     let mut c = h.c.borrow_mut();
     // A finished process no longer needs its data types pinned, so their history can be cleaned up
-    c.execute("update pp_process set state=$2, pvs=$3, status=$4, ended_at=case when $4='completed' then now() end, type_versions=case when $4='completed' then null else type_versions end where id=$1", &[&id, &serde_json::to_value(&*s)?, &Value::map(pvs.clone()).to_json(), &word(f)])?;
+    c.execute("update pp_process set state=$2, pvs=$3, status=$4, ended_at=case when $4='completed' then now() end, type_versions=case when $4='completed' then null else type_versions end where id=$1", &[&id, &serde_json::to_value(&*s)?, &Value::map(pvs.clone()).to_storage(), &word(f)])?;
     // Tasks whose step is gone (terminated or timed out) close with it
     let open: Vec<i64> = s.tokens.iter().filter(|t| t.state == "task").map(|t| t.id).collect();
     c.execute("update pp_task set status='cancelled', completed_at=now() where process=$1 and status in ('assigned','accepted') and not (token = any($2))", &[&id, &open])?;
@@ -242,12 +242,12 @@ pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
         if !new.pvs.iter().any(|p| p.name == pv.name && p.ty == pv.ty) { bail!("Process variable {} was removed or changed type", pv.name) }
     }
     let mut vars = fields(&row.get(4));
-    for (name, value) in Engine::initial_pvs(&new, &Fields::new()) { vars.entry(name).or_insert(value); }
+    for (name, value) in Engine::initial_pvs(&new, &Fields::new())? { vars.entry(name).or_insert(value); }
     // The new version was saved against today's types, so it runs with them
     drop(c);
     let types = crate::pins::versions(&h.reg, &new, &vars)?;
     let mut c = h.c.borrow_mut();
-    c.execute("update pp_process set model_version=$2,pvs=$3,type_versions=$4 where id=$1", &[&id, &target, &Value::map(vars).to_json(), &types])?;
+    c.execute("update pp_process set model_version=$2,pvs=$3,type_versions=$4 where id=$1", &[&id, &target, &Value::map(vars).to_storage(), &types])?;
     crate::store::audit(&mut **c, &h.user.username, "process-upgrade", &id.to_string(), &format!("Version {version} to {target}"))
 }
 

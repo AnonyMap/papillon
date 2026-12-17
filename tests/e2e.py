@@ -1565,6 +1565,96 @@ def main():
     x = Screen(adm, kind="start", model=pk); x.send("Pick", 2)
     eq("a start form shows what was just saved into its variables", (find(x.ui, labelled("Pick"))["value"], find(x.ui, labelled("Twice"))["value"]), (20, 40))
 
+    def encrypted_forms():
+        section("Encrypted Text from start form through a task and record write")
+        import secrets
+        secret, replacement = secrets.token_hex(20), secrets.token_hex(20)
+        mask = "********"
+        def no_clear(where):
+            data = database_dump()
+            check("database contains neither clear value " + where, all(x.encode() not in data for x in (secret,replacement)))
+        preview = Screen(adm,kind="preview",inputs={"item":{"type":"EncryptedText","expr":json.dumps(secret)}},
+            expression='a!encryptedTextField(label:"Try",value:ri!item,saveInto:ri!item)')
+        check("preview returns the value only to its password control",preview.status == 200 and json.dumps(preview.r).count(secret)==1 and preview.r["vars"]["ri"]["item"]==mask)
+        eq("malformed password input is refused",preview.send("Try",{"value":secret})[0],400)
+        eq("clearing a password",preview.send("Try",None)[0],200)
+        eq("cleared password stays empty",find(preview.ui,labelled("Try"))["value"],None)
+        local = Screen(adm,kind="preview",expression='a!localVariables(local!s:null(), a!encryptedTextField(label:"Local", value:local!s, saveInto:local!s))')
+        c,r = local.send("Local",secret,node=b)
+        check("untyped local receives a sealed value",c==200 and r["vars"]["local"]["s"]==mask and json.dumps(r).count(secret)==1)
+        c,r = adm("POST", S+"test",dict(expression='a!localVariables(local!x:cast(type!EncryptedText,ri!x), {typeof(local!x),text(local!x),ri!x=local!x})',
+            inputs={"x":{"type":"Text","expr":json.dumps(secret)}}))
+        eq("typed cast compares with ordinary text",r.get("value"),["EncryptedText",mask,True])
+        test_app = adm("POST",S+"objects",dict(kind="application",name="Encrypted exercises"))[1]["uuid"]
+        rule = adm("POST",S+"objects",dict(kind="rule",app=test_app,name="ENC_Output",expression='cast(type!EncryptedText,"fake test input")'))[1]["uuid"]
+        cases = [{"name":name,"assert":{"kind":"output","value":expr}} for name,expr in [
+            ("mismatch",'cast(type!EncryptedText,"different test input")'),
+            ("wrong shape",'{"fake test input","extra"}')]]
+        nested = adm("POST",S+"objects",dict(kind="rule",app=test_app,name="ENC_List",expression='a!map(items:{cast(type!EncryptedText,"fake test input")})'))[1]["uuid"]
+        nested_cases = [{"name":word,"assert":{"kind":"output","value":f'a!map(items:{{cast(type!EncryptedText,"{word} test input")}})'}} for word in ("fake","different")]
+        assert adm("PUT",S+f"objects/{nested}/tests",dict(cases=nested_cases))[0]==200
+        assert adm("PUT",S+f"objects/{rule}/tests",dict(cases=cases))[0]==200
+        c, result = adm("POST",S+f"apps/{test_app}/tests",{})
+        check("test assertions compare secrets before masking",c==200 and result["total"]==4 and result["passed"]==1 and "test input" not in json.dumps(result))
+        eq("lists compare every item and keep their shape",{rule["name"]:[case["status"] for case in rule["cases"]] for rule in result["rules"]},
+           {"ENC_Output":["fail","fail"], "ENC_List":["pass","fail"]})
+        def form(body):
+            return dict(expression='a!formLayout(contents: {' + body + '}, buttons: a!buttonLayout(primaryButtons: a!buttonWidget(label: "Continue", submit: true)))', interface=None, inputs=[])
+        c, rt = adm("POST", S+"objects", dict(kind="recordType",name="Secret Receipt",table="b29_receipt"))
+        assert c == 200, rt
+        mid = adm("POST", S+"objects", dict(kind="processModel",name="Private intake"))[1]["uuid"]
+        path = S+"objects/"+mid
+        o = adm("GET", path)[1]
+        m = o["model"]
+        m["pvs"] = [dict(name=n,type="EncryptedText",parameter=True,required=False,hidden=False,value=None) for n in ("pin","confirm")]
+        m["startForm"] = form('''a!encryptedTextField(label:"PIN", value:pv!pin, saveInto:pv!pin),
+            a!encryptedTextField(label:"Repeat", value:pv!confirm, saveInto:pv!confirm),
+            a!textField(label:"Echo", value:text(pv!pin), readOnly:true),
+            a!textField(label:"Match", value:if(pv!pin=pv!confirm,"yes","no"), readOnly:true)''')
+        review = form('''a!encryptedTextField(label:"Edit", value:ac!entry, saveInto:ac!entry),
+            a!textField(label:"Plain", value:ac!entry, readOnly:true),
+            a!textField(label:"Original", value:if(ac!entry=pv!pin,"same","changed"), readOnly:true)''')
+        m["nodes"] = [step(0,"core.0","Start",[1]),
+            step(1,"internal.17","Private review",[2],assignees=[dict(kind="user",value="ben")],form=review,
+                 params=[dict(P_("entry","pv!pin"),type="EncryptedText",custom=True,saveTo="pin")]),
+            step(2,"internal3.write_records_to_source","Save receipt",[3],runAsDesigner=True,
+                 params=[P_("RecordType","'recordType!Secret Receipt'"), P_("Records","a!map(title:pv!pin)")]),
+            step(3,"core.1","End",[])]
+        m["pvs"][0]["value"] = secret
+        eq("refuse plaintext design defaults",adm("PUT",path,dict(version=o["version"],model=m))[0],400)
+        m["pvs"][0]["value"] = None
+        c, r = adm("PUT",path,dict(version=o["version"],model=m))
+        assert c == 200, r
+        start = Screen(adm,kind="start",model=mid)
+        eq("password update goes to the other node",start.send("PIN",secret,node=b)[0],200)
+        eq("ordinary text stays masked",find(start.ui,labelled("Echo"))["value"],mask)
+        eq("different values",find(start.ui,labelled("Match"))["value"],"no")
+        start.send("Repeat",secret)
+        eq("independently encrypted values compare equal",find(start.ui,labelled("Match"))["value"],"yes")
+        state = json.loads(sql_one(f"select state from pp_ui where id='{start.r['screen']}'"))
+        check("equal inputs have different ciphertext",state["pv"]["pin"][0] != state["pv"]["confirm"][0] and "$encryptedText" in state["pv"]["pin"][0])
+        no_clear("on the start screen")
+        eq("submit encrypted inputs",start.send("Continue",node=b)[0],200)
+        tid,pid = map(int,sql_one("select id,process from pp_task where name='Private review'").split("|"))
+        check("a different user cannot open the task",Screen(dee,kind="task",id=tid).status >= 400)
+        task = Screen(ben,kind="task",id=tid)
+        check("only the password field receives the value",find(task.ui,labelled("Edit"))["value"] == secret and task.text().count(secret)==1)
+        eq("ordinary field receives a mask",find(task.ui,labelled("Plain"))["value"],mask)
+        eq("another user cannot refresh an open task",dee("POST","/suite/api/event",dict(screen=task.r["screen"],refresh=True))[0]>=400,True)
+        eq("assigned user edits the task",task.send("Edit",replacement,node=b)[0],200)
+        eq("edited value differs",find(task.ui,labelled("Original"))["value"],"changed")
+        eq("monitor masks encrypted values",adm("GET",S+f"process/{pid}")[1]["variables"]["pin"],mask)
+        check("process and task hold ciphertext",sql_one(f"select p.pvs->'pin' ? '$encryptedText' and t.inputs->'entry' ? '$encryptedText' from pp_task t join pp_process p on p.id=t.process where t.id={tid}")=="t")
+        no_clear("with a waiting task and an unsent edit")
+        eq("complete the task",task.send("Continue")[0],200)
+        eq("record write is masked",sql_one("select title from appdata.b29_receipt"),mask)
+        eq("completed task screen expires",task.send("Edit",secret)[0]>=400,True)
+        no_clear("after completion")
+        for node in (a,b):
+            logs = b"".join(f.read_bytes() for f in node.home.rglob("*") if f.suffix in (".csv",".log"))
+            check("logs exist and omit both values", logs and all(x.encode() not in logs for x in (secret,replacement)))
+    encrypted_forms()
+
     section("Business calendar")
     cal = "/suite/api/admin/calendar"
     original_cal = adm("GET", cal)[1]
@@ -4476,6 +4566,8 @@ if __name__ == "__main__":
         if not ENGINE: sys.exit("Podman or Docker is needed for the test database")
         sp.run([ENGINE, "run", "-d", "--rm", "--name", name, "-e", "POSTGRES_USER=papillon", "-e", "POSTGRES_PASSWORD=test", "-e", "POSTGRES_DB=dev", "-p", "127.0.0.1::5432", IMAGE], check=True, stdout=sp.DEVNULL)
         DBPORT = int(sp.run([ENGINE, "port", name, "5432"], check=True, capture_output=True, text=True).stdout.split(":")[-1])
+        def database_dump():
+            return sp.check_output([ENGINE, "exec", name, "pg_dump", "-h", "127.0.0.1", "-U", "papillon", "-d", "dev"])
         def psql(q, database="dev"):
             return sp.run([ENGINE, "exec", name, "psql", "-v", "VERBOSITY=verbose", "-h", "127.0.0.1", "-U", "papillon", "-d", database, "-c", q], capture_output=True, text=True)
         sql = lambda q: psql(q).returncode == 0

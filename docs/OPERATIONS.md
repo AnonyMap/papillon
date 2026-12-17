@@ -80,7 +80,7 @@ Files are in `$PAPILLON_HOME/conf`:
 
 Environment variables win over files: `db.host` is `PAPILLON_DB_HOST`. Adding `_FILE` reads a mounted secret: `PAPILLON_DB_PASSWORD_FILE=/run/secrets/db`. A misspelled setting in a file stops the node from starting.
 
-**`secret.key` must be the same on every node.** It encrypts stored credentials. Keep a copy away from the database backup.
+**`secret.key` must be the same on every node.** It encrypts stored credentials and [Encrypted Text](COMPATIBILITY.md#encrypted-text). Keep a copy away from the database backup.
 
 ### Account and audit settings
 
