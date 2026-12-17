@@ -4905,7 +4905,8 @@ def main():
     models = "select string_agg(model_version::text,',' order by model_version) from pp_process where model='cleanup-test'"
     versions = "select string_agg(version::text,',' order by version) from pp_object_version where uuid='cleanup-test'"
     legacy_table = "pp_events_" + hashlib.sha256(rt.encode()).hexdigest()[:40]
-    assert sql(f"alter table {legacy_table} drop column changes")
+    # An older database has an older schema fingerprint, so startup applies schema.sql again
+    assert sql(f"alter table {legacy_table} drop column changes; delete from pp_setting where key='schema-sql'")
     assert a.cli("restart").returncode == 0
     eq("stored screen lifetime survives a restart", lifetime(a), "180")
     eq("remove database setting", adm("DELETE", settings + "/cleanup.screen-hours")[0], 200)
