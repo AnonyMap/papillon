@@ -8,7 +8,11 @@ impl ProcHost for H {
     fn create_task(&self, t: TaskSpec) -> Result<(), ExprError> { self.tasks.borrow_mut().push((t.token, t.name, t.assignees[0].to_text())); Ok(()) }
     fn set_timer(&self, t: i64, _: chrono::NaiveDateTime) -> Result<(), ExprError> { self.timers.borrow_mut().push(t); Ok(()) }
     fn start_sub(&self, m: &str, i: Fields, _: bool, _: i64) -> Result<Started, ExprError> { self.subs.borrow_mut().push((m.into(), i)); Ok(Started { id: 9, finished: Some([("answer".to_string(), Value::Int(42))].into_iter().collect()) }) }
-    fn smart_service(&self, k: &str, _: &Fields) -> Result<Fields, ExprError> { if *self.fail.borrow() { return Err(ExprError::new("offline")) } self.services.borrow_mut().push(k.into()); Ok(Fields::new()) }
+    fn smart_service(&self, k: &str, _: &Fields) -> Result<Fields, ExprError> { if *self.fail.borrow() {
+        if k == "internal3.integration" { return Ok([("Success".into(), Value::Bool(false)),
+            ("Error".into(), Value::map([("message".into(), Value::text("HTTP 503"))].into_iter().collect()))].into_iter().collect()) }
+        return Err(ExprError::new("offline"))
+    } self.services.borrow_mut().push(k.into()); Ok(Fields::new()) }
 }
 fn n(id: i64, kind: &str, to: &[i64]) -> Node { Node { id, kind: kind.into(), name: format!("n{id}"), to: to.iter().map(|t| Conn { to: *t, ..Default::default() }).collect(), ..Default::default() } }
 fn out(t: &str, e: &str) -> Output { Output { target: t.into(), expr: e.into() } }
@@ -414,4 +418,26 @@ fn release_one_incomplete_join() {
             assert!(e.repair_join(&mut s,3,action,None).is_err());
         }
     }
+}
+
+#[test]
+fn integration_failure_waits_for_retry_unless_mapped() {
+    let mut m = Model { pvs: vec![pv("ok", "Boolean")], nodes: vec![
+        n(0, "core.0", &[1]), n(1, "internal3.integration", &[2]), n(2, "core.1", &[])
+    ], ..Default::default() };
+    let host = H::default();
+    *host.fail.borrow_mut() = true;
+    let (mut state, mut vars, flow) = go(&m, &host, &[]);
+    assert_eq!(flow, Flow::Failed);
+    assert!(state.log.last().unwrap().2.contains("HTTP 503"));
+    *host.fail.borrow_mut() = false;
+    let e = eng(&m, &host);
+    e.retry(&mut state);
+    assert_eq!(e.run(&mut state, &mut vars), Flow::Completed);
+    *host.fail.borrow_mut() = true;
+    m.nodes[1].outputs.push(out("ok", "=AC!Success"));
+    let (state, vars, flow) = go(&m, &host, &[]);
+    assert_eq!(flow, Flow::Completed);
+    assert_eq!(vars["ok"], Value::Bool(false));
+    assert!(state.log.iter().any(|(_, kind, msg)| kind == "warning" && msg.contains("503")));
 }

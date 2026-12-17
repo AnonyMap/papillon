@@ -1,4 +1,5 @@
 use crate::functions;
+use crate::screen_state::{hash_dependency, Tables};
 use crate::parser::{walk, Arg, Expr, ExprKind};
 use crate::value::{compare, Fields, Value};
 use crate::{ExprError, Result};
@@ -100,20 +101,37 @@ pub struct UiState {
 }
 impl UiState {
     pub fn to_json(&self) -> J {
-        let mut state = J::Object(self.vars.iter().map(|(s, v)| (s.clone(), J::Object(v.iter().map(|(n, (v, h))| (n.clone(), json!([v.to_storage(), h.to_string()]))).collect()))).collect());
-        for ((scope, name), timer) in &self.timers {
-            if let Some(slot) = state[scope][name].as_array_mut() { slot.push(json!(timer)) }
+        let mut tables = Tables::default();
+        let mut state = json!({});
+        // Stable traversal keeps references identical across unchanged refreshes.
+        let mut scopes = self.vars.iter().collect::<Vec<_>>();
+        scopes.sort_by_key(|(key, _)| *key);
+        for (scope, vars) in scopes {
+            let mut vars = vars.iter().collect::<Vec<_>>();
+            vars.sort_by_key(|(key, _)| *key);
+            let mut entries = serde_json::Map::new();
+            for (name, (v, hash)) in vars {
+                let packed = tables.pack(v);
+                let mut slot = vec![if packed.is_some() { J::Null } else { v.to_storage() }, J::String(hash.to_string())];
+                let timer = self.timers.get(&(scope.clone(), name.clone()));
+                if timer.is_some() || packed.is_some() { slot.push(json!(timer)); }
+                if let Some(table) = packed { slot.push(table); }
+                entries.insert(name.clone(), J::Array(slot));
+            }
+            state[scope] = J::Object(entries);
         }
+        if !tables.data.is_empty() { state["#tables"] = J::Array(tables.data); }
         state
     }
     pub fn from_json(j: &J) -> Self {
         let mut s = UiState::default();
+        let tables = Tables::read(&j["#tables"]);
         for (scope, vars) in j.as_object().into_iter().flatten() {
             for (n, v) in vars.as_object().into_iter().flatten() {
                 if let (Some(period), Some(due)) = (v[2][0].as_i64(), v[2][1].as_i64()) {
                     s.timers.insert((scope.clone(), n.clone()), (period, due));
                 }
-                s.vars.entry(scope.clone()).or_default().insert(n.clone(), (Value::from_storage(&v[0]), v[1].as_str().and_then(|h| h.parse().ok()).unwrap_or(0)));
+                s.vars.entry(scope.clone()).or_default().insert(n.clone(), (Tables::unpack(&v[3], &tables).unwrap_or_else(|| Value::from_storage(&v[0])), v[1].as_str().and_then(|h| h.parse().ok()).unwrap_or(0)));
             }
         }
         s
@@ -832,7 +850,13 @@ impl<'h> Ctx<'h> {
         let mut names = BTreeSet::new();
         walk(e, &mut |x| if let ExprKind::Name(d, n) = &x.kind { if matches!(d.as_str(), "local" | "ri" | "fv" | "pv" | "ac" | "rv" | "rf" | "") { names.insert((d.clone(), n.to_lowercase())); } });
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        for (d, n) in names { if let Some(b) = env.get(&d, &n) { (&d, &n, b.value.to_storage().to_string()).hash(&mut h); } }
+        for (d, n) in names {
+            let Some(b) = env.get(&d, &n) else { continue };
+            if matches!(&b.value, Value::List(l) if l.len() >= 128) {
+                (&d, &n).hash(&mut h);
+                hash_dependency(&b.value, &mut h);
+            } else { (&d, &n, b.value.to_storage().to_string()).hash(&mut h); }
+        }
         h.finish() | 1
     }
 

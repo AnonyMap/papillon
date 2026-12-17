@@ -1,6 +1,8 @@
 //! The `papillon` command: server, operations and deployment client in one binary.
 // The sample in a browser leaves some of this unused
 #![cfg_attr(target_arch = "wasm32", allow(unused_imports, unused_variables, dead_code))]
+#[cfg(not(target_arch = "wasm32"))]
+mod legacy_tables;
 mod procedures;
 mod documents;
 mod office;
@@ -71,7 +73,12 @@ pub fn serve() -> Result<()> {
     let app: &'static App = Box::leak(Box::new(App { oauth_pool: db::oauth_pool(&cfg)?, cfg, pool, store: Default::default(), log, draining: AtomicBool::new(false), requests: AtomicU64::new(0), request_ms: AtomicU64::new(0) }));
     trace::start(app)?;
     first_admin(app)?;
-    { let mut c = app.pool.get()?; let r = app.store.fresh(&mut c)?; app.log.info(&format!("{} design objects loaded", r.all().count())); }
+    { let mut c = app.pool.get()?; let r = app.store.fresh(&mut c)?; app.log.info(&format!("{} design objects loaded", r.all().count()));
+      match legacy_tables::warnings(&mut c, &r) {
+          Ok(messages) => for m in messages { app.log.warn(&m) },
+          Err(e) => app.log.warn(&format!("Could not check for legacy tables: {e:#}")),
+      }
+    }
     let addr = format!("{}:{}", app.cfg.get("server.host"), app.cfg.get("server.port"));
     beat(app)?;
     std::thread::spawn(move || loop { std::thread::sleep(std::time::Duration::from_secs(5)); if let Err(e) = beat(app) { app.log.error(&format!("heartbeat failed: {e:#}")) } });

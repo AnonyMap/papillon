@@ -70,8 +70,8 @@ enum Cmd {
     /// Replace the database with a backup
     Restore { file: PathBuf, /// Confirm that current data will be replaced
         #[arg(long)] yes: bool },
-    /// Report what a package contains and what Papillon can't run yet. Needs no server
-    Check { package: PathBuf, #[arg(long)] json: bool },
+    /// Check installed table mappings, or inspect a package offline
+    Check { package: Option<PathBuf>, #[arg(long)] json: bool },
     /// Run saved rule and decision cases in an application by UUID
     Test { app: String, #[arg(long)] junit: Option<PathBuf>, #[command(flatten)] to: Target },
     /// Deploy to a running environment through its deployment API
@@ -229,7 +229,17 @@ pub fn run() -> Result<()> {
         Cmd::Key { cmd } => key(cmd),
         Cmd::Backup { file } => backup(file),
         Cmd::Restore { file, yes } => restore(&file, yes),
-        Cmd::Check { package, json } => check(&package, json),
+        Cmd::Check { package: Some(package), json } => check(&package, json),
+        Cmd::Check { package: None, json } => {
+            let (_, pool) = pool()?;
+            let mut c = pool.get()?;
+            let reg = crate::store::Store::default().fresh(&mut c)?;
+            let messages = crate::legacy_tables::warnings(&mut c, &reg)?;
+            if json { println!("{}", json!({"warnings": messages})) }
+            else if messages.is_empty() { println!("No legacy data store rows found.") }
+            else { for m in messages { println!("WARNING  {m}") } }
+            Ok(())
+        },
         Cmd::Test { app, junit, to } => {
             crate::tls::load_config()?;
             if app.is_empty() || !app.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) { bail!("Supply an application UUID") }

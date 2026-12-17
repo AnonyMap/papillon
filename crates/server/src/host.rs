@@ -298,14 +298,25 @@ impl<'a> PHost<'a> {
                 let code = r.status();
                 let headers: Fields = r.headers_names().iter().map(|n| (n.clone(), Value::text(r.header(n).unwrap_or("")))).collect();
                 use std::io::Read;
-                let mut b = vec![]; if let Err(e) = r.into_reader().take(20 << 20).read_to_end(&mut b) {
-                    return Ok(map(vec![("success", Value::Bool(false)), ("result", Value::Null), ("error", map(vec![
-                        ("title", Value::text("Couldn't read the response")), ("message", Value::text(e.to_string())), ("detail", Value::Null)]))]))
+                let mime = r.content_type().to_owned();
+                let mut b = vec![];
+                if let Err(e) = r.into_reader().take((20 << 20) + 1).read_to_end(&mut b) {
+                    return fail("Couldn't read the response", anyhow::anyhow!(without_urls(&e.to_string())))
                 }
-                let t = String::from_utf8_lossy(&b).into_owned();
-                let parsed = if d["config"]["automaticallyConvert"] != false { serde_json::from_str::<J>(&t).ok().map(|j| Value::from_json(&j)) } else { None };
+                if b.len() > 20 << 20 { return fail("Response too large", anyhow::anyhow!("Response exceeds 20 MiB")) }
                 let ok = code < 400 && (!no_redirects || code < 300);
-                (ok, map(vec![("statusCode", Value::Int(code as i64)), ("headers", Value::map(headers)), ("body", parsed.unwrap_or(Value::text(t)))]), if ok { Value::Null } else { map(vec![("title", Value::text("The other system returned an error")), ("message", Value::text(format!("HTTP {code}"))), ("detail", Value::Null)]) })
+                let convert = d["config"]["automaticallyConvert"] != false;
+                let parsed = if convert { serde_json::from_slice::<J>(&b).ok().map(|j| Value::from_json(&j)) } else { None };
+                let expects_json = |s: &str| {
+                    let mime = s.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+                    mime == "application/json" || mime.ends_with("+json")
+                };
+                if ok && convert && parsed.is_none() && method != "HEAD" && !matches!(code, 204 | 205)
+                    && (expects_json(&mime) || expects_json(d["config"]["contentType"].as_str().unwrap_or(""))) {
+                    return fail("Invalid response", anyhow::anyhow!("HTTP {code}: expected JSON"))
+                }
+                let t = String::from_utf8_lossy(&b);
+                (ok, map(vec![("statusCode", Value::Int(code as i64)), ("headers", Value::map(headers)), ("body", parsed.unwrap_or_else(|| Value::text(t)))]), if ok { Value::Null } else { map(vec![("title", Value::text("The other system returned an error")), ("message", Value::text(format!("HTTP {code}"))), ("detail", Value::Null)]) })
             }
             Err(e) => (false, Value::Null, map(vec![("title", Value::text("Couldn't reach the other system")), ("message", Value::text(without_urls(&e.to_string()))), ("detail", Value::Null)])),
         };
@@ -968,7 +979,12 @@ impl Host for PHost<'_> {
     fn query(&self, kind: &str, a: &Fields) -> R<QueryResult> {
         let query = || self.step(|| {
             if kind == "queryprocessanalytics" { return self.process_report(a) }
-            if kind == "queryentity" { let t = self.entity(arg(a, "entity"))?; let q = arg(a, "query").fields().cloned().unwrap_or_default(); return records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &records::Guards::new(), self) }
+            if kind == "queryentity" {
+                let t = self.entity(arg(a, "entity"))?;
+                let mut q = arg(a, "query").fields().cloned().unwrap_or_default();
+                if let Value::Bool(count) = arg(a, "fetchTotalCount") { q.insert("fetchTotalCount".into(), Value::Bool(*count)); }
+                return records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &records::Guards::new(), self)
+            }
             if kind == "queryrecordbyidentifier" && oid(arg(a, "recordType")) == "papillon-user" {
                 let rows: Vec<_> = self.user_record(&oid(arg(a, "identifier")))?.into_iter().collect();
                 return Ok(QueryResult { columns: vec![], total: rows.len() as i64, rows, start: 1, batch: 1, ids: vec![], sort: Value::Null })

@@ -54,7 +54,13 @@ export async function api(method, path, body) {
   } catch { throw new ApiError('Papillon isn’t answering. Check your connection and try again.', 0); }
   const t = await r.text();
   let j; try { j = JSON.parse(t); } catch { j = t; }
-  if (r.status === 401 && path !== 'login' && session.user) { idleWarning(); session.user = null; session.csrf = null; go(location.pathname + location.search, true); throw new ApiError('Please sign in again', 401); }
+  if (r.status === 401 && path !== 'login' && session.user) {
+    idleWarning(); session.user = null; session.csrf = null;
+    // A modal belongs to the previous session and would block the sign-in form.
+    document.querySelectorAll('dialog[open]').forEach(d => d.close());
+    route();
+    throw new ApiError('Your session expired. Sign in again. Check your work before resubmitting.', 401);
+  }
   if (!r.ok) throw new ApiError(j?.error || `Something went wrong (${r.status})`, r.status, j?.at);
   if (path === 'me') idleWarning(j.idleMinutes);
   else if (path === 'logout') idleWarning();

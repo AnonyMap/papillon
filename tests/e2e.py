@@ -658,6 +658,9 @@ def exercise_exported(adm, ben, sql, sql_one):
           a!textField(label: "Beds", readOnly: true, value: joinarray(a!forEach(local!q, fv!item['recordType!GHX Bed.fields.title'] & "=" & fv!item['recordType!GHX Bed.fields.tall'] & "/" & fv!item['recordType!GHX Bed.fields.total']), ", ")))""")
     shown=lambda x: find(x.ui,labelled("Beds"))["value"] if x.ui else x.r
     eq("counts and sums over related records",shown(beds()),"North bed=2/24, South bed=1/30, Empty bed=0/")
+    eq("separate aggregates sort without multiplying rows",shown(beds(page="""a!pagingInfo(1, 3, {
+        a!sortInfo('recordType!GHX Bed.fields.tall', true),a!sortInfo('recordType!GHX Bed.fields.total',false)})""")),
+        "Empty bed=0/, South bed=1/30, North bed=2/24")
     eq("sort by an aggregated field",shown(beds(page="a!pagingInfo(1, 1, a!sortInfo('recordType!GHX Bed.fields.tall', false))")),"North bed=2/24")
     eq("filter by an aggregated field",shown(beds(""", filters: a!queryFilter(field: 'recordType!GHX Bed.fields.tall', operator: "=", value: 0)""")),"Empty bed=0/")
     assert sql("update appdata.ghx_plant set height=1 where id=4")
@@ -668,6 +671,12 @@ def exercise_exported(adm, ben, sql, sql_one):
     eq("a reader sees the count",tally(),"[1]")
     c,r=put(plant,rowSecurity=[dict(everyone=True,expr="""a!queryFilter(field: 'recordType!GHX Plant.fields.title', operator: "<>", value: "Fern")""")]); assert c==200,r
     eq("hidden rows aren't counted",tally(),"[0]")
+    ordered = """a!localVariables(local!top: a!queryRecordType(recordType: 'recordType!GHX Bed',
+        pagingInfo:a!pagingInfo(1,1,a!sortInfo('recordType!GHX Bed.fields.tall',false))).data[1],
+        a!textField(label:"Beds", readOnly:true, value:local!top['recordType!GHX Bed.fields.title']))"""
+    c,r=put(bed,views=obj(bed)["data"]["views"]+[dict(name='"Sorted"',url="sorted",visible="",ui=ordered)])
+    assert c==200,r
+    eq("sorting by count respects child visibility", shown(Screen(ben,kind="record",type=bed,id=1,view="sorted")), "South bed")
     # A rule that counts through the other type, which counts this one again
     c,r=put(plant,rowSecurity=[dict(everyone=True,expr="""a!queryFilter(field: 'recordType!GHX Plant.relationships.related.fields.tall', operator: ">", value: 0)""")]); assert c==200,r
     tally(); eq("a rule that leads back to itself doesn't stop the server",ben("GET","/suite/api/me")[0],200)
@@ -3754,6 +3763,16 @@ def main():
     sql_one("insert into appdata.flt_car(id, plate, seats) values (1, 'AB 123', 5)")
     c, r = dee("POST", S + "objects", {"kind": "rule", "name": "FLT_carCount", "app": mine["uuid"], "expression": "a!queryEntity(entity: cons!FLT_DSE_cars, query: a!query(pagingInfo: a!pagingInfo(1, 10)), fetchTotalCount: true).totalCount"}); assert c == 200, r
     c, r = dee("POST", f"{S}objects/{r['uuid']}/run", {"inputs": {}}); check("expressions query it through the constant", c == 200 and r["value"] == 1, r)
+    # A large unpaged entity result must survive a second request on another node.
+    assert sql("insert into appdata.flt_car(id,plate) select i,'Plate '||i from generate_series(2,20000)i")
+    q = 'a!queryEntity(cons!FLT_DSE_cars,a!query(pagingInfo:a!pagingInfo(1,-1)),fetchTotalCount:false)'
+    eq("entity count can be skipped", dee("POST", S+"test", dict(expression=q+".totalCount"))[1]["value"], -1)
+    many = Screen(dee,kind="preview",expression=f"""a!localVariables(local!rows:{q}.data,local!i:1,{{
+        a!integerField(label:"Number",value:local!i,saveInto:local!i),
+        a!textField(label:"At",value:local!rows[local!i].plate,readOnly:true)}})""")
+    assert sql("delete from appdata.flt_car where id>1")
+    eq("large snapshot still usable", many.send("Number",20000,node=b)[0],200)
+    eq("snapshot preserves the last row",find(many.ui,labelled("At"))["value"],"Plate 20000")
     eq("two data stores can't share a name", dee("POST", S + "objects", {"kind": "dataStore", "name": "FLT DS", "app": mine["uuid"]})[0], 400)
 
     c, caller = dee("POST", S + "objects", dict(kind="interface", name="FLT_Saved", app=mine["uuid"],
@@ -4344,9 +4363,11 @@ def main():
     list_actions = Screen(adm,kind="recordList",type=rt).r["record"]["actions"]
     eq("standalone list shows only list actions for model",[x["title"] for x in list_actions if x["target"]==change],["Add assignment"])
     eq("related action needs a record",Screen(adm,kind="start",model=change,recordType=rt,action=labeled["uuid"]).status,400)
+    outdated = Screen(adm, kind="start", model=change, recordType=rt, id=event_id, action=action["uuid"])
     for _ in range(2):
         x = Screen(adm, kind="start", model=change, recordType=rt, id=event_id, action=action["uuid"])
         eq("submit a record action", x.send("Start")[0], 200)
+    eq("stale custom action blocked before it starts a process", outdated.send("Start")[0], 409)
     # One timer and one action variable share an input. Only the due copy changes.
     timer = Screen(adm, kind="preview", expression="""a!localVariables(local!n:1,
         local!tick:a!refreshVariable(value:local!n,refreshOnReferencedVarChange:false,refreshInterval:0.5),
@@ -5384,6 +5405,22 @@ def main():
     import storage
     storage.exercise(a, prod, Client(a, key=dk), sql_one, psql, eq, check)
 
+    section("Detect a legacy entity table without moving data")
+    fields = [dict(name="id",type="Integer",key=True),dict(name="label",type="Text")]
+    c, item = admin("POST",S+"objects",dict(kind="datatype",name="FLT_Crate",app=mine["uuid"],fields=fields))
+    assert c==200,item
+    c, store = admin("POST",S+"objects",dict(kind="dataStore",name="FLT Freight",app=mine["uuid"]))
+    assert c==200,store
+    c,r=admin("PUT",S+"objects/"+store["uuid"],dict(version=1,lists=dict(entities=[dict(name="crates",type=item["uuid"])])))
+    assert c==200,r
+    assert sql("insert into appdata.flt_crate(label) values ('Old')")
+    c,r=admin("POST",S+"objects",dict(kind="recordType",name="FLT Crates",app=mine["uuid"],table="fltcrate",fields=fields))
+    assert c==200,r
+    report = a.cli("check","--json")
+    warnings = json.loads(report.stdout)["warnings"]
+    check("check names both tables and supplies a transaction", any('appdata."flt_crate"' in m and 'INSERT INTO appdata."fltcrate"' in m and 'ROLLBACK' in m for m in warnings),warnings)
+    eq("legacy rows untouched",sql_one("select label from appdata.flt_crate"),"Old")
+    eq("no implicit copy",sql_one("select count(*) from appdata.fltcrate"),"0")
     section("Stopping, backup and restore")
     b.cli("configure", "--unattended", "--set", "server.drain-seconds=4"); b.cli("restart")
     p = sp.Popen([BIN, "stop"], env=b.env, stdout=sp.DEVNULL); r = until(lambda: Client(b).raw("GET", "/health/ready")[0] == 503, 4); check("a stopping node first tells the load balancer", r); eq("and still answers requests", ana("GET", "/suite/api/home", node=b)[0], 200); p.wait(30)

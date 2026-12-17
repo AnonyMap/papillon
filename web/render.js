@@ -231,6 +231,39 @@ function anchor(v, cx, ...content) {
     default: return h('span', {}, content);
   }
 }
+// A single report cell may link to thousands of rows. Keep the original
+// component IDs so filtering and paging never change what a link saves.
+function linkField(v, cx) {
+  const links = visibleItems(v.links), label = x => text(x.label) || 'Link';
+  const show = items => {
+    const nodes = items.map(x => anchor(x, cx, label(x)));
+    return v.label ? nodes : nodes.flatMap((x, i) => i ? [', ', x] : [x]);
+  };
+  const box = h(v.label ? 'div' : 'span', {});
+  if (links.length <= 200) fill(box, show(links));
+  else {
+    let start = 0, matches = links;
+    const size = 100, items = h('span', {}), status = h('span', { 'aria-live': 'polite' });
+    const move = (name, delta) => h('button', { type: 'button', class: 'btn small', onclick: e => {
+      e.stopPropagation(); start += delta; draw();
+    } }, name);
+    const prev = move('Previous links', -size), next = move('Next links', size);
+    const draw = () => {
+      const end = Math.min(start + size, matches.length);
+      prev.disabled = !start; next.disabled = end >= matches.length;
+      status.textContent = end ? `${start + 1}–${end} of ${matches.length}` : 'No matches';
+      fill(items, show(matches.slice(start, end)));
+    };
+    const search = h('input', { type: 'search', placeholder: 'Find a link', 'aria-label': 'Find a link', oninput: e => {
+      const term = e.target.value.trim().toLowerCase();
+      matches = term ? links.filter(x => label(x).toLowerCase().includes(term)) : links;
+      start = 0; draw();
+    } });
+    box.append(h('span', { class: 'row tight' }, search, prev, status, next), items);
+    draw();
+  }
+  return v.label ? wrap(v, cx, box) : box;
+}
 function rich(v, cx) {
   return list(v).flatMap(x => {
     if (x == null || x.showWhen === false) return [];
@@ -720,7 +753,7 @@ const C = {
   paragraphField: (v, cx) => { if (v.readOnly) return readonly(v, cx, h('span', { class: 'pre' }, text(v.value))); const e = h('textarea', { rows: { SHORT: 3, MEDIUM: 5, TALL: 9 }[v.height] || 4, disabled: v.disabled, placeholder: v.placeholder, maxlength: v.characterLimit, value: text(v.value), ...typing(v, x => change(v, cx, x || null)) }); return wrap(v, cx, e); },
   dropdownField: dropdown, multipleDropdownField: dropdown, checkboxField: boxes, radioButtonField: radio, toggleField: toggle, booleanCheckboxField: toggle, cardChoiceField: cards, fileUploadField: upload, pickerField: picker,
   buttonLayout: (v, cx) => h('div', { class: 'buttons' }, h('div', {}, kids(v.secondaryButtons, cx)), h('div', {}, kids(v.primaryButtons, cx))), buttonArrayLayout: (v, cx) => h('div', { class: 'btn-row', style: { justifyContent: { END: 'flex-end', CENTER: 'center' }[v.align] } }, kids(v.buttons, cx)), buttonWidget: button, buttonWidgetSubmit: (v, cx) => button({ ...v, submit: true }, cx),
-  linkField: (v, cx) => { const l = visibleItems(v.links).map(x => anchor(x, cx, text(x.label) || 'Link')); return v.label ? wrap(v, cx, h('div', {}, l)) : h('span', {}, l.flatMap((x, i) => i ? [', ', x] : [x])); },
+  linkField,
   richTextDisplayField: (v, cx) => wrap(v, cx, h('div', { class: 'rich', style: { textAlign: { CENTER: 'center', RIGHT: 'right', END: 'right' }[v.align], whiteSpace: v.preventWrapping ? 'nowrap' : null } }, rich(v.value, cx))), richTextItem: (v, cx) => h('span', {}, rich(v, cx)), richTextIcon: (v, cx) => h('span', {}, rich(v, cx)), richTextHeader: (v, cx) => h('span', {}, rich(v, cx)), richTextBulletedList: (v, cx) => h('div', {}, rich(v, cx)),
   headingField: v => h({ EXTRA_LARGE: 'h1', LARGE_PLUS: 'h1', LARGE: 'h1', MEDIUM_PLUS: 'h2', MEDIUM: 'h2' }[v.size || 'MEDIUM'] || 'h3', { style: { color: color(v.color), textAlign: { START: 'start', CENTER: 'center', END: 'end' }[v.align] }, class: v.size && 't-' + v.size.toLowerCase() }, text(v.text)), horizontalLine: v => h('hr', { style: { borderColor: color(v.color), borderTopWidth: { THIN: '1px', MEDIUM: '2px', THICK: '4px' }[v.weight], borderTopStyle: { SOLID: 'solid', DOT: 'dotted', DASH: 'dashed' }[v.style] } }),
   tagField: (v, cx) => { const l = h('span', { class: 'tags' }, visibleItems(v.tags).map(tag)); return v.label ? wrap(v, cx, l) : l; }, tagItem: tag, stampField: stamp,
@@ -746,7 +779,7 @@ export const drawable = new Set(Object.keys(C));
 export function runScreen(el, opened, o) {
   el.classList.add('screen');
   let ui = opened.ui, revision = opened.revision, finished = false, errors = {}, queue = Promise.resolve(), held = false, later = null, busy = 0;
-  let observer, sizeTimer, lastWidth, refreshTimer;
+  let observer, sizeTimer, lastWidth, refreshTimer, submitting = false;
   function schedule(ms) {
     clearTimeout(refreshTimer);
     if (ms > 0 && !finished) refreshTimer = setTimeout(() => {
@@ -766,6 +799,9 @@ export function runScreen(el, opened, o) {
   }
   const cx = { design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), send: (id, body) => {
     if (o.design && o.inspect?.() && !(body.refresh && o.performance?.())) return;
+    // A queued second click would otherwise inherit the first submit's new revision.
+    if (body.submit && submitting) return;
+    if (body.submit) submitting = true;
     const frames = [...el.querySelectorAll('iframe[data-component]:not([inert])')];
     if (frames.length) body.componentValidations = Object.fromEntries(frames.map(f => [f.dataset.field, f.nextElementSibling.textContent]));
     el.classList.toggle('busy', ++busy > 0);
@@ -798,7 +834,10 @@ export function runScreen(el, opened, o) {
         soon();
         if (r.problems) requestAnimationFrame(() => (el.querySelector('[aria-invalid]') || el.querySelector('.error'))?.focus?.());
       } catch (e) { if (o.error) o.error(e); else toast(e.message, true); }
-    }).finally(() => el.classList.toggle('busy', --busy > 0));
+    }).finally(() => {
+      if (body.submit) submitting = false;
+      el.classList.toggle('busy', --busy > 0);
+    });
   } };
   // What a picker suggests. It waits its turn so it sees the latest saved values, and changes nothing
   cx.ask = (id, suggest) => {

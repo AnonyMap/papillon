@@ -332,6 +332,27 @@ impl<'a> Engine<'a> {
         let env = self.env(pvs, Some(t));
         let inputs = self.inputs(&ctx, n, &env)?;
         let results = if matches!(n.kind.as_str(), "core.0" | "core.7" | "internal.16") { Fields::new() } else { self.host.smart_service(&n.kind, &inputs)? };
+        // Preserve modeled failure handling. An ignored failure must not quietly advance.
+        if n.kind == "internal3.integration" && results.get("Success").is_some_and(|v| !v.truthy()) {
+            let handles = |name: &str| ["Success", "Error"].iter().any(|k| k.eq_ignore_ascii_case(name));
+            let mut mapped = n.params.iter().any(|p| handles(&p.name) && !p.save_to.is_empty());
+            for output in &n.outputs {
+                if let Ok(expr) = papillon_expr::parse(&clean(&output.expr)) {
+                    papillon_expr::parser::walk(&expr, &mut |e| {
+                        if let papillon_expr::ExprKind::Name(d, k) = &e.kind {
+                            if d == "ac" && handles(k) { mapped = true }
+                        }
+                    });
+                }
+            }
+            let error = results.get("Error").unwrap_or(&Value::Null);
+            let detail = |key| error.field(key).map(Value::to_text).unwrap_or_default();
+            let reason = format!("Integration failed: {} {}", detail("title"), detail("message"));
+            if !mapped {
+                return Err(ExprError::new(format!("{reason}. Check the remote result before retrying.")))
+            }
+            self.log(s, n.id, "warning", &reason);
+        }
         let mut ac = inputs;
         ac.extend(results);
         self.outputs(s, pvs, t, &self.host.user(), ac)
