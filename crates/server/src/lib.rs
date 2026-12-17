@@ -4,6 +4,7 @@
 mod procedures;
 mod documents;
 mod office;
+mod pick;
 mod excel;
 mod plugins;
 mod components;

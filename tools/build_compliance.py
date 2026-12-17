@@ -157,7 +157,7 @@ rule("BC_siteCompliant", f"""and(
 # A custom field worked out by the decision table
 site_fields = call("GET", f"objects/{SITE}")["data"]["fields"]
 update(SITE, lists=dict(fields=site_fields + [dict(name="riskTier", label="Risk tier", type="Text", custom=True,
-    expr=f"index(rule!BC_riskTier(occupancyClass: rv!record[{F('BC Site', 'occupancyClass')}], floors: rv!record[{F('BC Site', 'floors')}]), \"tier\", null)")]))
+    expr=f"rule!BC_riskTier(occupancyClass: rv!record[{F('BC Site', 'occupancyClass')}], floors: rv!record[{F('BC Site', 'floors')}])")]))
 
 # ---- Interfaces ----
 tag = lambda text, color: f"a!tagField(labelPosition: \"COLLAPSED\", tags: a!tagItem(text: {text}, backgroundColor: {color}))"

@@ -75,11 +75,13 @@ function wrap(v, cx, control, o = {}) {
     h('div', { id: mid, class: 'msgs' }, [...new Set(msgs)].map(m => h('p', { class: 'error' }, m)))));
 }
 const readonly = (v, cx, shown) => wrap(v, cx, h('div', { class: 'ro' }, shown || h('span', { class: 'muted' }, '–')));
+// refreshAfter: "KEYPRESS" saves once typing pauses, as well as on leaving the field
+const typing = (v, save) => { let t, last; const now = x => { clearTimeout(t); if (x !== last) { last = x; save(x); } }; return { onchange: e => now(e.target.value), oninput: v.refreshAfter === 'KEYPRESS' && (e => { clearTimeout(t); const x = e.target.value; t = setTimeout(() => e.target.isConnected && now(x), 400); }) }; };
 const change = (v, cx, value) => { cx.tried?.add(v['#id']); cx.send(v['#id'], { value }); };
 function typed(type, read = x => x, show = plain, extra = {}) {
   return (v, cx) => {
     if (v.readOnly && type !== 'password') return readonly(v, cx, text(v.value));
-    const e = h('input', { type, autocomplete: type === 'password' ? (v.readOnly ? 'off' : 'new-password') : null, readonly: !!v.readOnly, value: show(v.value) ?? '', disabled: v.disabled, placeholder: v.placeholder, maxlength: v.characterLimit, inputmode: v.inputPurpose === 'EMAIL' ? 'email' : null, ...extra, onchange: () => change(v, cx, e.value === '' ? null : read(e.value)) });
+    const e = h('input', { type, autocomplete: type === 'password' ? (v.readOnly ? 'off' : 'new-password') : null, readonly: !!v.readOnly, value: show(v.value) ?? '', disabled: v.disabled, placeholder: v.placeholder, maxlength: v.characterLimit, inputmode: v.inputPurpose === 'EMAIL' ? 'email' : null, ...extra, ...typing(v, x => change(v, cx, x === '' ? null : read(x))) });
     return wrap(v, cx, e);
   };
 }
@@ -149,14 +151,26 @@ function signature(v, cx) {
   return wrap(v, cx, h('div', { class: 'sign' }, shown && h('p', {}, 'Signed: ', shown), pad, h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', onclick: clear }, 'Clear'), h('button', { type: 'button', class: 'btn', onclick: save }, cur ? 'Sign again' : 'Use this signature'))));
 }
 function picker(v, cx) {
-  const cur = list(v.value), box = h('div', { class: 'picker' });
-  if (v.readOnly) return readonly(v, cx, cur.map(text).join(', '));
-  const only = /Users$/.test(v['#t']) ? 'user' : /Groups$/.test(v['#t']) && !/And/.test(v['#t']) ? 'group' : null;
-  const set = l => change(v, cx, l);
+  // Custom and record pickers hold plain identifiers with labels alongside. The rest hold people, groups and files
+  const named = /Custom$|Records$/.test(v['#t']), cur = list(v.value).filter(x => x != null), labels = list(v.selectedLabels);
+  const label = (c, i) => named ? text(labels[i] ?? c) : text(c);
+  const link = (c, i) => v['#t'] === 'pickerFieldRecords' && v.showRecordLinks !== false && cx.go?.recordPath && label(c, i) !== '[Not Available]' ? anchor({ '#t': 'recordLink', recordType: v.recordType, identifier: c }, cx, label(c, i)) : label(c, i);
+  if (v.readOnly) return readonly(v, cx, cur.map(label).join(', '));
+  const without = i => named ? { keep: cur.map((_, n) => n).filter(n => n !== i) } : cur.filter((_, n) => n !== i).map(({ $obj, id }) => ({ $obj, id }));
+  const max = Number(v.maxSelections) || Infinity, full = max > 1 && cur.length >= max;
   const pop = h('ul', { class: 'pop', hidden: true });
   let seq = 0;
-  const e = h('input', { type: 'text', autocomplete: 'off', placeholder: text(v.placeholder) || 'Type a name', disabled: v.disabled, oninput: async () => { const n = ++seq, q = e.value.trim(); if (!q) { pop.hidden = true; return; } let r; try { r = await api('GET', 'people?q=' + encodeURIComponent(q)); } catch { return; } if (n !== seq) return; r = r.filter(x => (!only || x.$obj === only) && !cur.some(c => c.id === x.id)); fill(pop, ...(r.length ? r.map(x => h('li', {}, h('button', { type: 'button', onclick: () => set([...(v.maxSelections === 1 ? [] : cur), x].map(({ $obj, id }) => ({ $obj, id }))) }, icon(x.$obj === 'group' ? 'users' : 'user'), x.label))) : [h('li', { class: 'muted' }, 'No matches')])); pop.hidden = false; } });
-  box.append(...cur.map(c => h('span', { class: 'chip' }, text(c), h('button', { type: 'button', 'aria-label': 'Remove ' + text(c), onclick: () => set(cur.filter(x => x !== c).map(({ $obj, id }) => ({ $obj, id }))) }, icon('times')))), e, pop);
+  const add = (x, at, q) => change(v, cx, named ? { keep: max === 1 ? [] : cur.map((_, n) => n), add: { q, at, label: x.label } } : [...(max === 1 ? [] : cur), x].map(({ $obj, id }) => ({ $obj, id })));
+  const e = h('input', { type: 'text', autocomplete: 'off', placeholder: text(v.placeholder) || (named ? 'Type to search' : 'Type a name'), disabled: v.disabled || full, oninput: async () => {
+    const n = ++seq, q = e.value.trim();
+    if (!q || !cx.ask) { pop.hidden = true; return; }
+    const found = await cx.ask(v['#id'], q);
+    if (n !== seq || !found) return;
+    const r = found.map((x, at) => [x, at]).filter(([x]) => named || !cur.some(c => c.id === x.id));
+    fill(pop, ...(r.length ? r.map(([x, at]) => h('li', {}, h('button', { type: 'button', onclick: () => add(x, at, q) }, x.$obj && icon({ group: 'users', user: 'user', folder: 'folder' }[x.$obj] || 'file'), x.label))) : [h('li', { class: 'muted' }, 'No matches')]));
+    pop.hidden = false;
+  } });
+  const box = h('div', { class: 'picker' }, cur.map((c, i) => h('span', { class: 'chip' }, link(c, i), !v.disabled && h('button', { type: 'button', 'aria-label': 'Remove ' + label(c, i), onclick: () => change(v, cx, without(i)) }, icon('times')))), e, pop);
   return wrap(v, cx, box);
 }
 function cards(v, cx) {
@@ -343,7 +357,11 @@ function hierarchy(v, cx) {
 
 function chart(v, cx) {
   const kind = v['#t'].replace('ChartField', ''), num = x => +plain(x) || 0;
-  const series = kind === 'pie' ? visibleItems(v.series) : visibleItems(v.series).map(s => ({ label: text(s.label), data: list(s.data).map(num), color: color(s.color) }));
+  const series = kind === 'pie' ? visibleItems(v.series) : visibleItems(v.series).map(s => ({ label: text(s.label), data: list(s.data).map(num), color: color(s.color), links: list(s.links) }));
+  // A point with a link works like any other link, with the mouse or the keyboard
+  const linked = series.some(s => list(s.links).some(Boolean));
+  const point = (l, name, mark) => { if (!l) return mark; const go = () => anchor(l, cx, name).click(); return h('g', { class: 'point', role: 'link', tabindex: 0, 'aria-label': name, onclick: go, onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); go(); } } }, mark); };
+  const each = (s, i, mark) => point(list(s.links)[i], `${s.label}, ${cats[i] ?? i + 1}: ${s.data[i].toLocaleString()}`, mark);
   if (!series.some(s => list(s.data).length)) return wrap(v, cx, h('p', { class: 'muted' }, 'No data to display'));
   const custom = list(v.colorScheme?.colors).map(color).filter(Boolean);
   const palette = custom.length ? custom : SERIES;
@@ -353,15 +371,16 @@ function chart(v, cx) {
   if (kind === 'pie') {
     const vals = series.map(s => num(list(s.data)[0])), sum = vals.reduce((a, b) => a + b, 0) || 1; let a = -Math.PI / 2;
     key = series.map((s, i) => [`${text(s.label)}: ${vals[i].toLocaleString()}`, hue(color(s.color), i)]);
-    g = vals.map((x, i) => { if (x / sum > .9999) return h('circle', { cx: 120, cy: 120, r: 100, fill: hue(color(series[i].color), i) }); const b = a + x / sum * 2 * Math.PI, p = t => `${120 + 100 * Math.cos(t)} ${120 + 100 * Math.sin(t)}`, d = `M120 120L${p(a)}A100 100 0 ${b - a > Math.PI ? 1 : 0} 1 ${p(b)}Z`; a = b; return h('path', { d, fill: hue(color(series[i].color), i), stroke: 'var(--card)', 'stroke-width': 2 }); });
+    const slice = (i, mark) => point(list(series[i].links)[0], key[i][0], mark);
+    g = vals.map((x, i) => { if (x / sum > .9999) return slice(i, h('circle', { cx: 120, cy: 120, r: 100, fill: hue(color(series[i].color), i) })); const b = a + x / sum * 2 * Math.PI, p = t => `${120 + 100 * Math.cos(t)} ${120 + 100 * Math.sin(t)}`, d = `M120 120L${p(a)}A100 100 0 ${b - a > Math.PI ? 1 : 0} 1 ${p(b)}Z`; a = b; return slice(i, h('path', { d, fill: hue(color(series[i].color), i), stroke: 'var(--card)', 'stroke-width': 2 })); });
   } else {
     const max = Math.max(0, ...series.flatMap(s => s.data)) || 1, step = (p => [1, 2, 5, 10].map(m => m * p).find(s => max / s <= 5))(10 ** Math.floor(Math.log10(max))) || max / 4, top = Math.ceil(max / step) * step, fmt = x => Intl.NumberFormat(undefined, { notation: 'compact' }).format(x), n = Math.max(cats.length, ...series.map(s => s.data.length), 1);
     const ticks = []; for (let t = 0; t <= top + step / 2; t += step) ticks.push(t);
-    if (kind === 'bar') { const l = 130, y = i => 8 + i * (H - B - 8) / n, bh = (H - B - 8) / n / (series.length + .6); g = [ticks.map(t => { const x = l + t / top * (W - l - 12); return [h('line', { x1: x, x2: x, y1: 8, y2: H - B, class: 'axis' }), h('text', { x, y: H - 8, 'text-anchor': 'middle' }, fmt(t))]; }), cats.map((c, i) => h('text', { x: l - 8, y: y(i) + (H - B - 8) / n / 2 + 4, 'text-anchor': 'end' }, c.length > 18 ? c.slice(0, 17) + '…' : c)), series.map((s, j) => s.data.map((d, i) => h('rect', { x: l, y: y(i) + bh * (j + .3), width: Math.max(0, d / top * (W - l - 12)), height: Math.max(2, bh - 2), fill: hue(s.color, j), rx: 2 })))]; }
-    else { const y = d => 8 + (1 - d / top) * (H - B - 8), bw = (W - L - 8) / n, x = i => L + i * bw; g = [ticks.map(t => [h('line', { x1: L, x2: W - 8, y1: y(t), y2: y(t), class: 'axis' }), h('text', { x: L - 6, y: y(t) + 4, 'text-anchor': 'end' }, fmt(t))]), cats.map((c, i) => h('text', { x: x(i) + bw / 2, y: H - 8, 'text-anchor': 'middle' }, c.length * 7 > bw ? c.slice(0, Math.max(1, Math.floor(bw / 7) - 1)) + '…' : c)), series.map((s, j) => kind === 'column' ? s.data.map((d, i) => { const w = Math.min(46, bw * .72 / series.length); return h('rect', { x: x(i) + bw / 2 + (j - series.length / 2) * w + 1, y: y(d), width: w - 2, height: Math.max(0, H - B - y(d)), fill: hue(s.color, j), rx: 2 }); }) : [kind === 'area' && h('path', { d: `M${s.data.map((d, i) => `${x(i) + bw / 2} ${y(d)}`).join('L')}L${x(s.data.length - 1) + bw / 2} ${H - B}L${x(0) + bw / 2} ${H - B}Z`, fill: hue(s.color, j), opacity: .18 }), h('polyline', { points: s.data.map((d, i) => `${x(i) + bw / 2},${y(d)}`).join(' '), fill: 'none', stroke: hue(s.color, j), 'stroke-width': 2.5 }), s.data.map((d, i) => h('circle', { cx: x(i) + bw / 2, cy: y(d), r: 3.5, fill: hue(s.color, j) }))])]; }
+    if (kind === 'bar') { const l = 130, y = i => 8 + i * (H - B - 8) / n, bh = (H - B - 8) / n / (series.length + .6); g = [ticks.map(t => { const x = l + t / top * (W - l - 12); return [h('line', { x1: x, x2: x, y1: 8, y2: H - B, class: 'axis' }), h('text', { x, y: H - 8, 'text-anchor': 'middle' }, fmt(t))]; }), cats.map((c, i) => h('text', { x: l - 8, y: y(i) + (H - B - 8) / n / 2 + 4, 'text-anchor': 'end' }, c.length > 18 ? c.slice(0, 17) + '…' : c)), series.map((s, j) => s.data.map((d, i) => each(s, i, h('rect', { x: l, y: y(i) + bh * (j + .3), width: Math.max(0, d / top * (W - l - 12)), height: Math.max(2, bh - 2), fill: hue(s.color, j), rx: 2 }))))]; }
+    else { const y = d => 8 + (1 - d / top) * (H - B - 8), bw = (W - L - 8) / n, x = i => L + i * bw; g = [ticks.map(t => [h('line', { x1: L, x2: W - 8, y1: y(t), y2: y(t), class: 'axis' }), h('text', { x: L - 6, y: y(t) + 4, 'text-anchor': 'end' }, fmt(t))]), cats.map((c, i) => h('text', { x: x(i) + bw / 2, y: H - 8, 'text-anchor': 'middle' }, c.length * 7 > bw ? c.slice(0, Math.max(1, Math.floor(bw / 7) - 1)) + '…' : c)), series.map((s, j) => kind === 'column' ? s.data.map((d, i) => { const w = Math.min(46, bw * .72 / series.length); return each(s, i, h('rect', { x: x(i) + bw / 2 + (j - series.length / 2) * w + 1, y: y(d), width: w - 2, height: Math.max(0, H - B - y(d)), fill: hue(s.color, j), rx: 2 })); }) : [kind === 'area' && h('path', { d: `M${s.data.map((d, i) => `${x(i) + bw / 2} ${y(d)}`).join('L')}L${x(s.data.length - 1) + bw / 2} ${H - B}L${x(0) + bw / 2} ${H - B}Z`, fill: hue(s.color, j), opacity: .18 }), h('polyline', { points: s.data.map((d, i) => `${x(i) + bw / 2},${y(d)}`).join(' '), fill: 'none', stroke: hue(s.color, j), 'stroke-width': 2.5 }), s.data.map((d, i) => each(s, i, h('circle', { cx: x(i) + bw / 2, cy: y(d), r: 3.5, fill: hue(s.color, j) })))])]; }
   }
   const says = kind === 'pie' ? key.map(k => k[0]).join('; ') : series.map(s => `${s.label}: ${cats.map((c, i) => `${c} ${s.data[i] ?? 0}`).join(', ')}`).join('; ');
-  return wrap(v, cx, h('figure', { class: 'chart' }, h('svg', { viewBox: kind === 'pie' ? '0 0 240 240' : `0 0 ${W} ${H}`, class: kind, role: 'img', 'aria-label': says }, g.flat(9).filter(Boolean)), (key.length > 1 || kind === 'pie') && h('figcaption', {}, key.map(([l, c]) => h('span', {}, h('i', { style: { background: c } }), l)))));
+  return wrap(v, cx, h('figure', { class: 'chart' }, h('svg', { viewBox: kind === 'pie' ? '0 0 240 240' : `0 0 ${W} ${H}`, class: kind, role: linked ? 'group' : 'img', 'aria-label': says }, g.flat(9).filter(Boolean)), (key.length > 1 || kind === 'pie') && h('figcaption', {}, key.map(([l, c]) => h('span', {}, h('i', { style: { background: c } }), l)))));
 }
 function tabs(v, cx) {
   const t = visibleItems(v.tabs), key = v['#id'], cur = Math.min(cx.tabs.get(key) ?? 0, t.length - 1), name = uid();
@@ -681,7 +700,7 @@ const C = {
     const p = Object.fromEntries(parts.formatToParts(new Date(plain(v))).map(x => [x.type, x.value]));
     return p.year + '-' + p.month + '-' + p.day + 'T' + p.hour + ':' + p.minute;
   }),
-  paragraphField: (v, cx) => { if (v.readOnly) return readonly(v, cx, h('span', { class: 'pre' }, text(v.value))); const e = h('textarea', { rows: { SHORT: 3, MEDIUM: 5, TALL: 9 }[v.height] || 4, disabled: v.disabled, placeholder: v.placeholder, maxlength: v.characterLimit, value: text(v.value), onchange: () => change(v, cx, e.value || null) }); return wrap(v, cx, e); },
+  paragraphField: (v, cx) => { if (v.readOnly) return readonly(v, cx, h('span', { class: 'pre' }, text(v.value))); const e = h('textarea', { rows: { SHORT: 3, MEDIUM: 5, TALL: 9 }[v.height] || 4, disabled: v.disabled, placeholder: v.placeholder, maxlength: v.characterLimit, value: text(v.value), ...typing(v, x => change(v, cx, x || null)) }); return wrap(v, cx, e); },
   dropdownField: dropdown, multipleDropdownField: dropdown, checkboxField: boxes, radioButtonField: radio, toggleField: toggle, booleanCheckboxField: toggle, cardChoiceField: cards, fileUploadField: upload, pickerField: picker,
   buttonLayout: (v, cx) => h('div', { class: 'buttons' }, h('div', {}, kids(v.secondaryButtons, cx)), h('div', {}, kids(v.primaryButtons, cx))), buttonArrayLayout: (v, cx) => h('div', { class: 'btn-row', style: { justifyContent: { END: 'flex-end', CENTER: 'center' }[v.align] } }, kids(v.buttons, cx)), buttonWidget: button, buttonWidgetSubmit: (v, cx) => button({ ...v, submit: true }, cx),
   linkField: (v, cx) => { const l = visibleItems(v.links).map(x => anchor(x, cx, text(x.label) || 'Link')); return v.label ? wrap(v, cx, h('div', {}, l)) : h('span', {}, l.flatMap((x, i) => i ? [', ', x] : [x])); },
@@ -743,9 +762,16 @@ export function runScreen(el, opened, o) {
         if (r.refreshMs !== undefined) schedule(r.refreshMs);
         if (r.start) {
           const box = h('div', { class: 'screen' }), d = dialog(r.start.title, box, [], 'big');
-          const child = runScreen(box, r.start, { go: o.go, done: () => { d.close(); toast('Started'); cx.send(id, { refresh: true, recordAction: r.recordAction }); } });
+          const child = runScreen(box, r.start, { go: o.go, chain: t => { d.el.querySelector('h2').textContent = t; }, done: () => { d.close(); toast('Started'); cx.send(id, { refresh: true, recordAction: r.recordAction }); } });
           d.el.addEventListener('close', () => child.stop());
           return;
+        }
+        if (r.done && r.nextTask && o.chain) {
+          // The process goes straight on to this person's next form, in the same place
+          opened = await api('POST', 'screen', { kind: 'task', id: r.nextTask });
+          ui = opened.ui; revision = opened.revision; cx.errors = {}; cx.tried.clear(); o.chain(opened.title);
+          schedule(opened.refreshMs); if (opened.responsive) watchWidth();
+          return soon();
         }
         if (r.done) { finished = true; clearTimeout(refreshTimer); o.done?.(r.nextTask, r); return; }
         cx.errors = {};
@@ -757,6 +783,12 @@ export function runScreen(el, opened, o) {
       } catch (e) { if (o.error) o.error(e); else toast(e.message, true); }
     }).finally(() => el.classList.toggle('busy', --busy > 0));
   } };
+  // What a picker suggests. It waits its turn so it sees the latest saved values, and changes nothing
+  cx.ask = (id, suggest) => {
+    const found = queue.then(() => finished ? null : (o.event || (b => api('POST', 'event', b)))({ screen: opened.screen, revision, id, suggest })).then(r => r?.suggestions, e => { if (o.error) o.error(e); else toast(e.message, true); });
+    queue = found;
+    return found;
+  };
   // Redrawing between mouse down and mouse up would swallow the click
   const down = () => { held = true; }, up = () => setTimeout(() => { held = false; if (later) { later = null; draw(); } }, 0);
   el.addEventListener('pointerdown', down); addEventListener('pointerup', up); addEventListener('pointercancel', up);

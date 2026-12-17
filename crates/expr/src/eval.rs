@@ -20,7 +20,7 @@ pub enum Closure {
 
 /// Where a save lands: a variable and a path inside it.
 #[derive(Debug, Clone)]
-pub struct Target { pub scope: String, pub name: String, pub path: Vec<Value>, /** Record type for empty record saves, or an EncryptedText declaration to seal on assignment. */ pub ty: Option<Arc<str>> }
+pub struct Target { pub scope: String, pub name: String, pub path: Vec<Value>, /** Record type or custom data type for saves into an empty value, or an EncryptedText declaration to seal on assignment. */ pub ty: Option<Arc<str>> }
 
 #[derive(Debug, Clone)]
 pub struct Binding {
@@ -558,12 +558,12 @@ impl<'h> Ctx<'h> {
             let Some((pname, ty)) = r.params.iter().find(|p| p.0.eq_ignore_ascii_case(&pname)) else { return Err(ExprError::at(format!("{} has no input named {pname}", r.name), a.value.span)) };
             let target = self.target_of(&a.value, env).unwrap_or(None).map(|mut t| {
                 if t.path.is_empty() && Value::encrypted_type(ty) { t.ty = Some(Arc::from(ty.as_str())); }
-                if t.path.is_empty() && t.ty.is_none() { t.ty = ty.strip_prefix("{urn:com:appian:recordtype:datatype}").filter(|id| !id.ends_with("list")).map(Arc::from) }
+                if t.path.is_empty() && t.ty.is_none() { t.ty = self.structure(ty) }
                 t
             });
             // A save list can't be evaluated as a value; keep it for later.
             let v = if is_save(&a.value) || ty.ends_with("Save?list") || ty.ends_with("}Save") { Value::Null } else { self.eval(&a.value, env)? };
-            let v = if ty.is_empty() { v } else { v.coerce(ty)? };
+            let v = if ty.is_empty() { v } else { self.shape(v.coerce(ty)?, ty) };
             native.insert(pname.clone(), v.clone());
             inner.bind("ri", pname, Binding { value: v, target, origin: Some((a.value.clone(), env.clone())) });
         }
@@ -596,7 +596,7 @@ impl<'h> Ctx<'h> {
                 let mut native = Fields::new();
                 for (i, (p, t)) in r.params.iter().enumerate() {
                     let v = args.get(i).cloned().unwrap_or(Value::Null);
-                    let v = if t.is_empty() { v } else { v.coerce(t)? };
+                    let v = if t.is_empty() { v } else { self.shape(v.coerce(t)?, t) };
                     native.insert(p.clone(), v.clone());
                     inner.set("ri", p, v);
                 }
@@ -892,7 +892,7 @@ impl<'h> Ctx<'h> {
                 visibility = Some(v);
             }
         }
-        let lazy: &[&str] = if browser { &["showwhen", "nodeconfigs", "nextlevelvalues", "nextcolumnvalues"] } else { &["showwhen"] };
+        let lazy: &[&str] = if browser { &["showwhen", "nodeconfigs", "nextlevelvalues", "nextcolumnvalues"] } else if c.ends_with("ChartConfig") { &["showwhen", "link"] } else { &["showwhen"] };
         let v = self.build(c, keys, args, env, lazy)?;
         let mut f = v.fields().unwrap().clone();
         if let Some(v) = visibility {
@@ -1018,8 +1018,14 @@ impl<'h> Ctx<'h> {
         // Our own aliases, so that repeated or missing ones can't clash
         let named = |v: &Value, a: String| { let mut m = v.fields().cloned().unwrap_or_default(); m.insert("alias".into(), Value::text(a)); Value::map(m) };
         let groups: Vec<Value> = ["primaryGrouping", "secondaryGrouping"].iter().filter_map(|k| cfg.field(k).filter(|v| !v.is_null()).cloned()).collect();
-        let measures = cfg.field("measures").map(|v| v.items()).unwrap_or_default();
-        if groups.is_empty() || measures.is_empty() { return Err(ExprError::new("A chart's config needs a primaryGrouping and measures")); }
+        let mut measures = cfg.field("measures").map(|v| v.items()).unwrap_or_default();
+        measures.retain(|m| !m.is_null());
+        if groups.is_empty() { return Err(ExprError::new("A chart's config needs a primaryGrouping")) }
+        // Exported charts leave measures out when they only count the records in each group
+        if measures.is_empty() {
+            let field = groups[0].field("field").cloned().unwrap_or(Value::Null);
+            measures.push(Value::map([("#t", Value::text("measure")), ("function", Value::text("COUNT")), ("field", field), ("label", Value::text("Count"))].into_iter().map(|(k, v)| (k.to_string(), v)).collect()));
+        }
         let agg = Value::map([("#t".to_string(), Value::text("aggregationFields")), ("groupings".to_string(), Value::list(groups.iter().enumerate().map(|(i, g)| named(g, format!("g{i}"))).collect())), ("measures".to_string(), Value::list(measures.iter().enumerate().map(|(i, g)| named(g, format!("m{i}"))).collect()))].into_iter().collect());
         q.insert("fields".into(), agg);
         q.insert("pagingInfo".into(), Value::map([("startIndex".to_string(), Value::Int(1)), ("batchSize".to_string(), Value::Int(5000))].into_iter().collect()));
@@ -1048,10 +1054,27 @@ impl<'h> Ctx<'h> {
         let distinct = |k: &str| { let mut v: Vec<Value> = vec![]; for r in &rows { let x = r.field(k).cloned().unwrap_or(Value::Null); if !v.iter().any(|y| y.to_text() == x.to_text()) { v.push(x) } } v };
         let cats = distinct("g0");
         let at = |g: &Value, s: Option<&Value>, m: usize| rows.iter().find(|r| r.field("g0").is_some_and(|x| x.to_text() == g.to_text()) && s.is_none_or(|s| r.field("g1").is_some_and(|x| x.to_text() == s.to_text()))).and_then(|r| r.field(&format!("m{m}")).cloned()).filter(|v| !v.is_null()).unwrap_or(Value::Int(0));
-        let serie = |label: Value, data: Vec<Value>| Value::map([("label".to_string(), label), ("data".to_string(), Value::list(data))].into_iter().collect());
-        let series: Vec<Value> = if pie { cats.iter().map(|c| Ok(serie(show(&groups[0], c)?, vec![at(c, None, 0)]))).collect::<Result<_>>()? }
-            else if let Some(g) = groups.get(1) { distinct("g1").iter().map(|s| Ok(serie(show(g, s)?, cats.iter().map(|c| at(c, Some(s), 0)).collect()))).collect::<Result<_>>()? }
-            else { measures.iter().enumerate().map(|(i, m)| serie(m.field("label").filter(|l| !l.is_null()).cloned().unwrap_or_else(|| Value::text(m.field("function").map(|v| v.to_text()).unwrap_or_default())), cats.iter().map(|c| at(c, None, i)).collect())).collect() };
+        // A link on the config runs for the point someone chooses, which it reads from fv!selection by alias.
+        // Every point gets its own link, up to a limit that keeps large charts quick to open
+        let link = match cfg.field("link") { Some(Value::Func(c)) => match &**c { Closure::Lazy(x, en) => Some((x.clone(), en.clone())), _ => None }, _ => None }
+            .filter(|_| cats.len() * if groups.len() > 1 { distinct("g1").len() } else { measures.len() } <= 1000);
+        let links = |picks: Vec<(&Value, Option<&Value>, Option<usize>)>| -> Result<Value> {
+            let Some((x, en)) = &link else { return Ok(Value::Null) };
+            let mut out = vec![];
+            for (g, s, m) in picks {
+                let mut sel = Fields::new();
+                for (of, v) in groups.iter().zip([Some(g), s]) { if let (Some(a), Some(v)) = (of.field("alias").filter(|a| !a.is_null()), v) { sel.insert(a.to_text(), v.clone()); } }
+                for (i, of) in measures.iter().enumerate().filter(|(i, _)| m.is_none_or(|m| m == *i)) { if let Some(a) = of.field("alias").filter(|a| !a.is_null()) { sel.insert(a.to_text(), at(g, s, i)); } }
+                let e = en.child(&format!("{}/{}", env.0.path, json!([g.to_text(), s.map(Value::to_text), m])));
+                e.set("fv", "selection", Value::map(sel));
+                out.push(self.eval(x, &e)?);
+            }
+            Ok(Value::list(out))
+        };
+        let serie = |label: Value, data: Vec<Value>, links: Value| Value::map([("label".to_string(), label), ("data".to_string(), Value::list(data)), ("links".to_string(), links)].into_iter().filter(|(k, v)| k != "links" || !v.is_null()).collect());
+        let series: Vec<Value> = if pie { cats.iter().map(|c| Ok(serie(show(&groups[0], c)?, vec![at(c, None, 0)], links(vec![(c, None, None)])?))).collect::<Result<_>>()? }
+            else if let Some(g) = groups.get(1) { distinct("g1").iter().map(|s| Ok(serie(show(g, s)?, cats.iter().map(|c| at(c, Some(s), 0)).collect(), links(cats.iter().map(|c| (c, Some(s), None)).collect())?))).collect::<Result<_>>()? }
+            else { measures.iter().enumerate().map(|(i, m)| Ok(serie(m.field("label").filter(|l| !l.is_null()).cloned().unwrap_or_else(|| Value::text(m.field("function").map(|v| v.to_text()).unwrap_or_default())), cats.iter().map(|c| at(c, None, i)).collect(), links(cats.iter().map(|c| (c, None, Some(i))).collect())?))).collect::<Result<_>>()? };
         f.insert("categories".into(), Value::list(cats.iter().map(|c| show(&groups[0], c)).collect::<Result<_>>()?));
         f.insert("series".into(), Value::list(series));
         Ok(())
@@ -1240,11 +1263,17 @@ impl<'h> Ctx<'h> {
         }
         let _ = env;
         let policy = get(def, "hitPolicy"); let policy = policy.field("value").cloned().unwrap_or(policy).to_text();
-        let collect = |h: Vec<Fields>| -> Value { let mut f = Fields::new(); for o in &outs { let n = get(o, "name").to_text(); f.insert(n.clone(), Value::list(h.iter().map(|r| r.get(&n).cloned().unwrap_or(Value::Null)).collect())); } Value::map(f) };
+        // Appian's documentation: one output returns its own value, several return a map keyed by name.
+        // Rule order returns every match: a list of values, or a list of maps
+        let one = |mut f: Fields| match &outs[..] { [o] => f.shift_remove(&get(o, "name").to_text()).unwrap_or(Value::Null), _ => Value::map(f) };
         Ok(match policy.as_str() {
-            "RULE_ORDER" | "COLLECT" | "OUTPUT_ORDER" => collect(hits),
+            "RULE_ORDER" | "COLLECT" | "OUTPUT_ORDER" => {
+                let defaults = get(def, "defaultOutputs");
+                if hits.is_empty() && !defaults.is_empty() { hits.push(row(&defaults)) }
+                Value::list(hits.into_iter().flat_map(|f| match one(f) { Value::List(l) => l.to_vec(), v => vec![v] }).collect())
+            }
             "UNIQUE" if hits.len() > 1 => return Err(ExprError::new("More than one row of this decision matches, but it only allows one")),
-            _ => Value::map(hits.into_iter().next().unwrap_or_else(|| row(&get(def, "defaultOutputs")))),
+            _ => one(hits.into_iter().next().unwrap_or_else(|| row(&get(def, "defaultOutputs")))),
         })
     }
 
@@ -1265,6 +1294,29 @@ impl<'h> Ctx<'h> {
             },
             _ => None,
         })
+    }
+
+    /// The record type or custom data type an input of type `ty` holds, or None for text, numbers, lists and the like.
+    pub fn structure(&self, ty: &str) -> Option<Arc<str>> {
+        if let Some(id) = ty.strip_prefix("{urn:com:appian:recordtype:datatype}") { return (!id.ends_with("list")).then(|| id.into()) }
+        if !ty.starts_with('{') || ty.ends_with("?list") || ty.starts_with("{http://www.appian.com/ae/types/") || ty.starts_with("{http://www.w3.org/") { return None }
+        (!self.host.type_fields(ty).is_empty()).then(|| ty.into())
+    }
+    /// A map given to an input of a custom data type becomes a value of that type, as in Appian: declared field names,
+    /// declared field types, and null for the fields it leaves out.
+    fn shape(&self, v: Value, ty: &str) -> Value {
+        if let (Value::List(l), Some(one)) = (&v, ty.strip_suffix("?list")) {
+            return if l.iter().any(|x| matches!(x, Value::Map(_))) { Value::list(l.iter().map(|x| self.shape(x.clone(), one)).collect()) } else { v }
+        }
+        let Value::Map(f) = &v else { return v };
+        if ty.starts_with("{urn:com:appian:recordtype:datatype}") { return v }
+        let Some(id) = self.structure(ty) else { return v };
+        let types = self.host.type_fields(ty);
+        let fields = f.iter().map(|(k, x)| match types.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)) {
+            Some((n, t)) => (n.clone(), x.clone().coerce(t).unwrap_or(Value::Null)),
+            None => (k.clone(), x.clone()),
+        }).collect();
+        Value::Typed(id, Arc::new(fields))
     }
 
     pub fn save_to(&self, t: &Target, v: &Value, env: &Env) -> Result<()> {

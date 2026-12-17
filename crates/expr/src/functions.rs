@@ -84,6 +84,10 @@ fn like(s: &[char], p: &[char]) -> bool {
 pub fn format_text(v: &Value, f: &str) -> String { format_zone(v, f, "GMT") }
 
 fn format_zone(v: &Value, f: &str, label: &str) -> String {
+    // Named formats. Record lists that Appian generates use "default"
+    let (date, time) = match f.trim().to_lowercase().as_str() { "default" | "medium" => ("MMM d, yyyy", "h:mm a"), "short" => ("M/d/yy", "h:mm a"), "long" => ("MMMM d, yyyy", "h:mm:ss a"), "full" => ("EEEE, MMMM d, yyyy", "h:mm:ss a"), _ => ("", "") };
+    let named = match v { _ if date.is_empty() => None, Value::DateTime(_) => Some(format!("{date}, {time}")), Value::Date(_) => Some(date.to_string()), Value::Time(_) => Some(time.to_string()), _ => None };
+    let f = named.as_deref().unwrap_or(f);
     if let Some(dt) = match v { Value::Date(_) | Value::DateTime(_) => v.datetime(), Value::Time(t) => crate::value::epoch().and_time(*t).into(), _ => None } {
         let c: Vec<char> = f.chars().collect();
         let mut o = String::new();

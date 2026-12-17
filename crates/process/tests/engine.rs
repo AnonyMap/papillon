@@ -327,21 +327,21 @@ fn earliest_exception_interrupts_one_activity_and_stale_timers_do_nothing() {
 }
 
 #[test]
-fn chaining_stops_at_the_limit_or_an_ambiguous_path() {
+fn chaining_stops_at_the_limit_and_follows_every_branch() {
     let mut m = Model::default();
     for id in 0..=51 {
         let mut x = n(id, if id == 0 || id == 51 { "internal.17" } else { "internal.16" }, &[id+1]);
         x.to[0].chained = true;
         m.nodes.push(x);
     }
-    assert_eq!(m.chained_task(0),None);
+    assert_eq!(m.chained_tasks(0),Vec::<i64>::new());
     m.nodes[50].kind = "internal.17".into();
-    assert_eq!(m.chained_task(0),Some(50));
+    assert_eq!(m.chained_tasks(0),vec![50]);
     m.nodes[2].to[0].chained = false;
-    assert_eq!(m.chained_task(0),None);
+    assert_eq!(m.chained_tasks(0),Vec::<i64>::new());
     m.nodes[2].to[0].chained = true;
     m.nodes[2].to.push(Conn { to:51, chained:true, ..Default::default() });
-    assert_eq!(m.chained_task(0),None);
+    assert_eq!(m.chained_tasks(0),vec![51,50]);
 }
 
 #[test]

@@ -569,22 +569,26 @@ impl<'a> Engine<'a> {
 }
 
 impl Model {
-    /// Only follow an unambiguous, uninterrupted chain. This is a navigation
-    /// hint. The engine still advances normally and the server checks assignment.
-    pub fn chained_task(&self, from: i64) -> Option<i64> {
-        let mut step = self.nodes.iter().find(|n| n.id == from)?;
-        if step.multi.is_some() { return None }
+    /// Forms an uninterrupted chain can reach, through gateways and unattended steps. This is a
+    /// navigation hint. The engine still advances normally, and the server opens one of these
+    /// only when the process has just created it for the same person and waits nowhere else.
+    pub fn chained_tasks(&self, from: i64) -> Vec<i64> {
+        let mut found = vec![];
+        let mut seen = std::collections::HashSet::from([from]);
+        let mut at = vec![from];
+        // Appian's limit on the steps in one chain
         for _ in 0..50 {
-            let [flow] = step.to.as_slice() else { return None };
-            if !flow.chained { return None }
-            step = self.nodes.iter().find(|n| n.id == flow.to)?;
-            if step.multi.is_some() || step.join != Join::Each { return None }
-            match step.kind.as_str() {
-                "internal.17" => return Some(step.id),
-                "internal.16" => (),
-                _ => return None,
+            let mut next = vec![];
+            for id in at {
+                let Some(step) = self.nodes.iter().find(|n| n.id == id).filter(|n| n.multi.is_none()) else { continue };
+                for to in step.to.iter().filter(|f| f.chained).map(|f| f.to) {
+                    if !seen.insert(to) { continue }
+                    let Some(n) = self.nodes.iter().find(|n| n.id == to).filter(|n| n.multi.is_none() && n.join == Join::Each) else { continue };
+                    if n.kind == "internal.17" { found.push(to) } else { next.push(to) }
+                }
             }
+            at = next;
         }
-        None
+        found
     }
 }

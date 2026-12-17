@@ -177,7 +177,7 @@ m["nodes"] = [
     review(6,COST,"cost","Value for money",260),
     node(7,"core.2","Both scores",1080,150,[(8,"")]),
     write(8,"Shortlist",1240,150,[(9,"")],revised(impact="pv!impact",cost="pv!cost",impactNote="pv!impactNote",costNote="pv!costNote",
-        status='index(rule!GF_shortlist(impact: pv!impact, cost: pv!cost), "result", null)'),"proposal"),
+        status='rule!GF_shortlist(impact: pv!impact, cost: pv!cost)'),"proposal"),
     node(9,"core.4","Finalist?",1400,150,[(10,"Yes"),(15,"No")],rules=[dict(expr='pv!proposal.status = "Finalist"',to=10)],defaultTo=15),
     node(10,"internal.17","Trustee decision",1570,150,[(11,"")],assignees=[g(BOARD)], notify=True,
         form=form("rule!GF_Vote(proposal: pv!proposal, yes: ac!yes)"), params=[param("yes","Boolean",save="yes",custom=True)]),

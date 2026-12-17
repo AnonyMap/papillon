@@ -17,7 +17,7 @@ fn inputs(ctx: &Ctx, env: &Env, dom: &str, v: &Fields, types: &dyn Fn(&str) -> O
         let key = k.to_lowercase();
         let cur = ctx.ui.borrow().vars.get(dom).and_then(|s| s.get(&key)).map(|x| x.0.clone()).unwrap_or_else(|| v.clone());
         ctx.ui.borrow_mut().vars.entry(dom.into()).or_default().insert(key.clone(), (cur.clone(), 1));
-        env.bind(dom, k, Binding { value: cur, target: Some(Target { scope: dom.into(), name: key, path: vec![], ty: types(k).filter(|ty| Value::encrypted_type(ty)).map(Into::into) }), origin: None });
+        env.bind(dom, k, Binding { value: cur, target: Some(Target { scope: dom.into(), name: key, path: vec![], ty: types(k).and_then(|ty| if Value::encrypted_type(&ty) { Some(ty.into()) } else { ctx.structure(&ty) }) }), origin: None });
     }
 }
 fn saved(ctx: &Ctx, dom: &str, v: &Fields) -> Fields { v.keys().map(|k| (k.clone(), ctx.ui.borrow().vars.get(dom).and_then(|s| s.get(&k.to_lowercase())).map_or(Value::Null, |x| x.0.clone()))).collect() }
@@ -133,7 +133,7 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
     }
     Ok(out)
 }
-fn record_values(env: &Env, rt: &crate::store::Obj, r: &Value, id: &Value) {
+pub(crate) fn record_values(env: &Env, rt: &crate::store::Obj, r: &Value, id: &Value) {
     for d in ["rv", "rp"] { for (k, v) in [("record", r.clone()), ("identifier", id.clone()), ("id", id.clone()), ("type", Value::obj("recordType", &rt.uuid))] { env.set(d, k, v) } }
     for (k, v) in r.fields().into_iter().flatten() { env.set("rf", k, v.clone()) }
 }
@@ -440,6 +440,28 @@ fn event_list(h: &PHost, fields: &Fields) -> Result<J> {
 /// Turns an evaluated interface into JSON for the browser. Code never leaves the server.
 /// Only an interactive screen with access already checked can reveal a password.
 /// Export and inspector paths keep the mask, even on a whole component.
+/// Names a record action as its record type does, and hides one this person can't run.
+fn action_item(h: &PHost, m: &Fields, out: &mut serde_json::Map<String, J>) -> Result<()> {
+    let Some(Value::Obj(o)) = m.get("action").filter(|v| matches!(v, Value::Obj(o) if o.kind == "recordAction")) else { return Ok(()) };
+    let Some((rt, a)) = o.id.split_once('/').and_then(|(rt, id)| { let rt = h.reg.get(rt)?; let a = crate::store::list(&rt.data["actions"], "uuid", id)?; Some((rt, a)) }) else { return Ok(()) };
+    let mut shown = h.can(&rt) >= Level::Viewer && a["target"].as_str().and_then(|t| h.reg.get(t)).is_some_and(|p| h.can(&p) >= Level::Viewer);
+    let named = a["titleIsExpr"] == true;
+    if shown && (named || !s(&a, "visible").trim().is_empty()) {
+        let (ctx, env) = (Ctx::new(h), Env::root());
+        let mut found = true;
+        if a["list"] != true {
+            let id = m.get("identifier").cloned().unwrap_or(Value::Null);
+            let mut want = vec![];
+            for k in ["title", "visible"] { if k == "visible" || named { if let Ok(e) = papillon_expr::parse(s(&a, k)) { ctx.record_fields(&e, &mut want, &mut Default::default()) } } }
+            want.retain(|f| matches!(f, Value::Obj(o) if o.id.starts_with(&rt.uuid)));
+            match if id.is_empty() { None } else { row(h, &rt.uuid, &id.to_json(), want)? } { Some(r) => record_values(&env, &rt, &r, &id), None => found = false }
+        }
+        shown = found && (s(&a, "visible").trim().is_empty() || ctx.run(s(&a, "visible"), &env).is_ok_and(|v| v.truthy()));
+        if shown && named { out.insert("label".into(), json!(ctx.run(s(&a, "title"), &env).map(|v| v.to_text()).unwrap_or_default())); }
+    }
+    if !shown { out.insert("showWhen".into(), J::Bool(false)); }
+    Ok(())
+}
 fn view(h: &PHost, v: &Value, interactive: bool) -> Result<J> {
     Ok(match v {
         Value::List(l) => J::Array(l.iter().map(|x| view(h, x, interactive)).collect::<Result<_>>()?),
@@ -455,6 +477,14 @@ fn view(h: &PHost, v: &Value, interactive: bool) -> Result<J> {
                     _ => view(h, item, interactive)?,
                 };
                 out.insert(k.clone(), field);
+            }
+            if kind(v) == "recordActionItem" { action_item(h, m, &mut out)?; }
+            if kind(v) == "pickerFieldRecords" {
+                if let Ok(rt) = h.readable_record(m.get("recordType").unwrap_or(&Value::Null)) {
+                    let ctx = Ctx::new(h);
+                    let names = m.get("value").map(Value::items).unwrap_or_default().iter().filter(|x| !x.is_null()).map(|id| Ok(json!(crate::pick::record_title(h, &ctx, &rt, id)?.unwrap_or_else(|| "[Not Available]".into())))).collect::<Result<_>>()?;
+                    out.insert("selectedLabels".into(), J::Array(names));
+                }
             }
             J::Object(out)
         }
@@ -513,7 +543,7 @@ fn problems(v: &Value, group: &str, components: &J, out: &mut Vec<J>) {
     }
 }
 /// Reads a browser value as the component's type, refusing choices that weren't offered.
-fn incoming(h: &PHost, c: &Value, v: &J) -> Result<Value> {
+fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J) -> Result<Value> {
     let k = kind(c);
     if k == "encryptedTextField" {
         if v.is_null() { return Ok(Value::Null) }
@@ -582,10 +612,12 @@ fn incoming(h: &PHost, c: &Value, v: &J) -> Result<Value> {
         for i in ix { let x = n.get((i - 1).max(0) as usize).cloned().context("That isn't one of the choices")?; l.push(if k == "cardChoiceField" { x.field("id").cloned().unwrap_or(x) } else { x }) }
         return Ok(if many { if l.is_empty() { Value::Null } else { Value::list(l) } } else { l.into_iter().next().unwrap_or(Value::Null) });
     }
+    if crate::pick::by_label(&k) { return crate::pick::chosen(h, ctx, env, c, v) }
     if k.starts_with("pickerField") { let a = v.as_array().cloned().unwrap_or_default(); let l: Vec<Value> = a.iter().map(Value::from_json).filter(|x| matches!(x, Value::Obj(o) if matches!(o.kind.as_str(), "user" | "group" | "document" | "folder"))).collect();
         // A document only if it's already in the field or the person may open it, so a picker can't pass someone else's file into a process
         let had: Vec<String> = c.field("value").map(Value::items).unwrap_or_default().iter().filter_map(|x| if let Value::Obj(o) = x { Some(o.id.clone()) } else { None }).collect();
         for x in &l { if let Value::Obj(o) = x { if o.kind == "document" && !had.contains(&o.id) && !crate::http::can_download(h, &o.id).unwrap_or(false) { bail!("You can't choose that document") } } }
+        for x in &l { if let Value::Obj(o) = x { if !had.contains(&o.id) && !crate::pick::allowed(h, c, x)? { bail!("That isn't one of the choices") } } }
         return Ok(if l.is_empty() { Value::Null } else if l.len() == 1 { l.into_iter().next().unwrap() } else { Value::list(l) }) }
     if k == "fileUploadField" || k == "signatureField" {
         let mut allowed = std::collections::HashSet::new();
@@ -747,6 +779,10 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     }
     let c = find(&tree, s(ev, "id")).context("That control is no longer on the screen")?;
     if on(&c, "disabled") || on(&c, "readOnly") { bail!("This control can't be changed") }
+    if let Some(q) = ev["suggest"].as_str() {
+        if !kind(&c).starts_with("pickerField") { bail!("This control has no suggestions") }
+        return Ok(json!({"suggestions": crate::pick::listed(&h.rendering(|| crate::pick::suggest(h, &ctx, &scr.env, &c, q))?), "revision": revision}))
+    }
     if matches!(kind(&c).as_str(), "startProcessLink" | "recordActionItem") {
         if src["kind"] == "portal" { bail!("Process links require sign-in") }
         let mut start = if kind(&c) == "startProcessLink" {
@@ -800,7 +836,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         let check = (button || submit) && c.field("validate").filter(|v| !v.is_null()).map_or(submit || !group.is_empty(), Value::truthy);
         if check { let mut p = vec![]; problems(&tree, &group, &ev["componentValidations"], &mut p); if !p.is_empty() { return Ok(json!({ "problems": p })) } }
         if submit && once && spent { return crate::http::deny(409, SENT) }
-        let v = incoming(h, &c, &ev["value"])?;
+        let v = incoming(h, &ctx, &scr.env, &c, &ev["value"])?;
         let target;
         let which = match kind(&c).as_str() {
             "pluginField" => {

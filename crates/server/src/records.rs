@@ -133,7 +133,28 @@ impl Table {
         let ent = list(&d.data["entities"], "uuid", e).ok_or_else(|| ExprError::new(format!("{} has no such entity", d.name)))?;
         let ty = ent["type"].as_str().unwrap_or("");
         let t = reg.get(ty).ok_or_else(|| ExprError::new(format!("The data type {ty} isn't here")))?;
-        Table::datatype(&t)
+        let mut table = Table::datatype(&t)?;
+        if t.data["table"].is_null() { table.follow_record(reg, &t) }
+        Ok(table)
+    }
+    /// Appian can leave underscores out when it names a table for a data type without @Table (JA_Item becomes jaitem).
+    /// Its documentation gives only lower case and truncation, so a record type over that table settles it. Without
+    /// one the name keeps its underscores. Otherwise forms and record lists would use two different tables.
+    fn follow_record(&mut self, reg: &Registry, t: &Obj) {
+        let plain = self.name.replace('_', "");
+        let mut found = None;
+        for o in reg.all().filter(|o| o.kind == "recordType") {
+            let name = o.data["source"].as_str().unwrap_or("").split('@').next().unwrap_or("").to_lowercase();
+            if name == self.name { found = None; break }
+            if name == plain { found = Some(o) }
+        }
+        let Some(o) = found.filter(|_| plain != self.name) else { return };
+        self.name = plain;
+        for (col, f) in self.cols.iter_mut().zip(t.data["fields"].as_array().into_iter().flatten()) {
+            let short = col.column.replace('_', "");
+            let has = |name: &str| o.data["fields"].as_array().into_iter().flatten().any(|f| f["column"].as_str().is_some_and(|c| c.eq_ignore_ascii_case(name)));
+            if f["column"].is_null() && !has(&col.column) && has(&short) { col.column = short }
+        }
     }
     pub fn datatype(t: &Obj) -> R<Table> {
         let mut cols = vec![];
