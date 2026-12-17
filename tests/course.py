@@ -748,8 +748,10 @@ def course(browser, requests, url, guide, target, industry):
                 expect(tab.get_by_text(result, exact=True)).to_be_visible()
 
         with tempfile.TemporaryDirectory() as tmp:
-            archive = Path(tmp) / "kestrel.zip"
-            properties = Path(tmp) / "test.properties"
+            out = Path(tmp) / "lab-out"
+            out.mkdir()
+            archive = out / "kestrel.zip"
+            properties = out / "test.properties"
             script = ["bash", ROOT / "examples/kestrel-deploy.sh", target]
 
             def promote(*args):
@@ -1014,8 +1016,10 @@ def operations(url, guide, cli, sql):
             n, p50, p95, p99 = map(float, line.split()[-4:])
             assert n == count and 0 <= p50 <= p95 <= p99
         app, = [o["uuid"] for o in api("studio/objects") if o["name"] == "Kestrel Cycleworks"]
-        with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
-            path = Path(tmp) / "kestrel.xml"
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "lab-out"
+            out.mkdir()
+            path = out / "kestrel.xml"
             result = subprocess.check_output(
                 [ROOT / "target/debug/papillon", "test", app, "--junit", path],
                 env={**os.environ, "PAPILLON_URL": url, "PAPILLON_API_KEY": key},

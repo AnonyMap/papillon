@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run beside kestrel.zip and test.properties. Supply the destination key on stdin.
+# Run from the repository root with kestrel.zip and test.properties in lab-out/. Supply the destination key on stdin.
 set -euo pipefail
 if (( $# < 1 || $# > 2 )); then
   echo 'Usage: bash kestrel-deploy.sh TARGET_ORIGIN [DEPLOYMENT_UUID]' >&2
@@ -13,7 +13,7 @@ request() {
 submit() {
   request -H 'Action-Type: import' \
     -F 'json={"name":"Kestrel promotion","packageFileName":"kestrel.zip","customizationFileName":"test.properties"};type=application/json' \
-    -F 'file0=@kestrel.zip' -F 'file1=@test.properties' "$base/$1" |
+    -F 'file0=@lab-out/kestrel.zip' -F 'file1=@lab-out/test.properties' "$base/$1" |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["uuid"])'
 }
 poll() {

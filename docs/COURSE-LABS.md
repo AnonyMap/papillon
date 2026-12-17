@@ -177,7 +177,7 @@ Check **2024 → 102** and **2025 → 98**. Change `"YEAR"` to `"MONTH"` to see 
 
 ### 10. Deploy to a second environment
 
-1. In **Forge (Designer) → Wheel Desk → Explore** choose **Export application**. Keep the ZIP intact and name your copy `wheel.zip`. Export the whole application to include generated forms, processes and groups.
+1. In **Forge (Designer) → Wheel Desk → Explore** choose **Export application**. Run `mkdir -p lab-out` from the repository root and save the intact ZIP as `lab-out/wheel.zip`. This directory is ignored by Git and survives `cargo clean`. Export the whole application to include generated forms, processes and groups.
 2. Prepare a separate training target with the **same starter**. For example, in the checkout run the following. Use a separate browser profile for the target because localhost ports share cookies.
 
 ```sh
@@ -185,7 +185,7 @@ DEMO_NAME=wheel-test PAPILLON_IMAGE=localhost/wheel-test PORT=8092 ./demo.sh
 podman exec wheel-test-a papillon starter install
 ```
 
-3. Sign in as the target administrator at [port 8092](http://localhost:8092/suite/). Choose **Forge (Designer) → Deploy → Import Package**. Select `wheel.zip` under **Package**, click **Inspect**, resolve missing dependencies or errors and click **Import**. Check **Deploy → View Details** for failed objects. An import can succeed for some objects and fail for others.
+3. Sign in as the target administrator at [port 8092](http://localhost:8092/suite/). Choose **Forge (Designer) → Deploy → Import Package**. Select `lab-out/wheel.zip` under **Package**, click **Inspect**, resolve missing dependencies or errors and click **Import**. Check **Deploy → View Details** for failed objects. An import can succeed for some objects and fail for others.
 4. On the target repeat lab 2. Verify that **WD Pilot** and **WD Users** arrive empty before adding the three crews to WD Users. Leave WD Pilot empty on the target. Test the Fleet total and the 150-credit route with the **target** users. Packages transfer design objects. The starter supplies the database constraints, rows and accounts independently. A test run in the source stays there. Interchange with a live Appian system is unverified.
 
 ## Senior path
@@ -228,17 +228,17 @@ Choose **Run All Tests**. Temporarily change the rule to `ri!amount > 150` and r
 
 ### S6. Review a deployment
 
-Export the revised application again as `wheel.zip`. Inspect the ZIP on the target as in lab 10, then close the dialog without importing. **The review queue covers deployment API requests.** An administrator's interactive import bypasses it.
+Export the revised application again as `lab-out/wheel.zip`. Inspect the ZIP on the target as in lab 10, then close the dialog without importing. **The review queue covers deployment API requests.** An administrator's interactive import bypasses it.
 
 1. On the target use **Admin console → Users → New user** to create a second training administrator for review. Sign in separately and change its temporary password. Under **Settings → deploy.review → Change** set it to true and save.
-2. As the original target administrator choose **Admin console → API keys → New key**. Set **Name** to `wheel-lab`, **Acts as user** to `admin`, **Expires after (days)** to 1 and **Create**. Copy the key privately. In Bash, from the directory containing `wheel.zip`, submit it to the local target.
+2. As the original target administrator choose **Admin console → API keys → New key**. Set **Name** to `wheel-lab`, **Acts as user** to `admin`, **Expires after (days)** to 1 and **Create**. Copy the key privately. In Bash, from the repository root, submit it to the local target.
 
 ```bash
 read -rsp 'Target API key: ' wheel_key
 echo
 printf 'appian-api-key: %s\n' "$wheel_key" | curl -fsS -H @- -H 'Action-Type: import' \
   -F 'json={"name":"Wheel review","packageFileName":"wheel.zip"};type=application/json' \
-  -F 'file0=@wheel.zip' http://localhost:8092/suite/deployment-management/v2/deployments
+  -F 'file0=@lab-out/wheel.zip' http://localhost:8092/suite/deployment-management/v2/deployments
 unset wheel_key
 ```
 
@@ -259,19 +259,18 @@ The test depot wants to review estimates from 180 credits. The source depot stil
 if(ri!estimate >= cons!KC_Limit, "Supervisor review", "Bench approval")
 ```
 
-3. Choose **Explore → Export application**. Save this new export as `target/kestrel.zip` (create the directory first). Leave the starter ZIP in `examples/` alone. On the disposable target start with `deploy.review` at its default false. Create a fresh one-day key acting as **admin** as in S6. Use it only for this target.
+3. Choose **Explore → Export application**. Save this new export as `lab-out/kestrel.zip`. Leave the starter ZIP in `examples/` alone. On the disposable target start with `deploy.review` at its default false. Create a fresh one-day key acting as **admin** as in S6. Use it only for this target.
 4. Run the [promotion script](../examples/kestrel-deploy.sh). It posts the ZIP and properties together to **inspections**, polls the returned UUID and stops on errors or warnings. A clean inspection starts **deployments** with the same files. The script reads the key on standard input. Keep this shell for L2.
 
 ```bash
-mkdir -p target
+mkdir -p lab-out
 read -rp 'Constant UUID? ' limit
 read -rsp 'Target key? ' key
 echo
 promote() (
-  cd target || exit 1
-  printf '%s\n' "$key" | bash ../examples/kestrel-deploy.sh http://localhost:8092 "$@"
+  printf '%s\n' "$key" | bash examples/kestrel-deploy.sh http://localhost:8092 "$@"
 )
-printf 'content.%s.VALUE=180\n' "$limit" >target/test.properties
+printf 'content.%s.VALUE=180\n' "$limit" >lab-out/test.properties
 promote
 ```
 
@@ -282,7 +281,7 @@ Record both UUIDs and check both statuses reach **COMPLETED**. If polling times 
 Set **deploy.review** to true on the target. Reuse the reviewer from S6. Raise only the target threshold to 200.
 
 ```bash
-printf 'content.%s.VALUE=200\n' "$limit" >target/test.properties
+printf 'content.%s.VALUE=200\n' "$limit" >lab-out/test.properties
 promote
 ```
 
@@ -402,9 +401,10 @@ echo
 export PAPILLON_API_KEY PAPILLON_URL=http://localhost:8091
 (
   set -e
-  papillon test "$app" --junit target/kestrel.xml >target/kestrel.json
+  mkdir -p lab-out
+  papillon test "$app" --junit lab-out/kestrel.xml >lab-out/kestrel.json
   python3 -c 'import json,sys
-r = json.load(open("target/kestrel.json"))
+r = json.load(open("lab-out/kestrel.json"))
 sys.exit(0 if r["ok"] and r["total"] == r["passed"] == 2 else 1)'
 )
 result=$?

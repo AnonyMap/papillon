@@ -1,4 +1,5 @@
 target/
+/lab-out/
 /run/
 *.log
 .env
