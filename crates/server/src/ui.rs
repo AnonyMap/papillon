@@ -74,7 +74,7 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
             inputs(ctx, &env, "ri", &f);
         }
         "task" => {
-            let t = proc::task(h, src["id"].as_i64().context("No task given")?)?;
+            let t = proc::view_task(h, src["id"].as_i64().context("No task given")?)?;
             let n = t.model.nodes.iter().find(|n| n.id == t.node).context("This task's step is gone")?;
             for (k, v) in &t.pvs { env.set("pv", k, v.clone()) }
             env.set("pp", "initiator", Value::obj("user", &t.initiator));
@@ -417,7 +417,7 @@ fn event_list(h: &PHost, fields: &Fields) -> J {
     let Ok(table) = h.record_table(rt) else { return out };
     let events = h.step(|| {
         let guards = h.guards()?;
-        table.history(&mut **h.c.borrow_mut(), id, &h.reg, &guards)
+        table.history(&mut **h.c.borrow_mut(), id, &h.reg, &guards, fields)
     });
     match events {
         Ok(events) if events.is_array() => out["events"] = events,
@@ -635,7 +635,7 @@ fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> Result<J> {
     let history = if !list && rt.data["events"] == true {
         let id = env.get("rv", "identifier").context("Missing record identifier")?;
         let guards = h.guards()?;
-        records::Table::record(&h.reg, &rt)?.history(&mut **h.c.borrow_mut(), &id.value, &h.reg, &guards)?
+        records::Table::record(&h.reg, &rt)?.history(&mut **h.c.borrow_mut(), &id.value, &h.reg, &guards, &Fields::new())?
     } else { J::Null };
     Ok(json!({ "type": rt.uuid, "actions": actions, "views": views, "history": history }))
 }
@@ -739,9 +739,26 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     }
     if submit && once { h.c.borrow_mut().execute("update pp_ui set spent=true where id=$1", &[&id])?; }
     if submit {
-        if let Some(t) = &scr.task { proc::complete(h, t, saved(&ctx, "ac", &t.inputs))?; }
-        if let Some((m, pv)) = &scr.start { let o = h.reg.get(m).context("This action isn't here")?; proc::start(h, &o, &saved(&ctx, "pv", pv), None)?; }
-        if scr.task.is_some() || scr.start.is_some() { h.c.borrow_mut().execute("delete from pp_ui where id=$1", &[&id])?; return Ok(json!({ "done": true })) }
+        let mut next = None;
+        if let Some(t) = &scr.task {
+            proc::complete(h, t, saved(&ctx, "ac", &t.inputs))?;
+            next = proc::next_task(h, &t.model, t.node, t.process, t.id)?;
+        }
+        if let Some((m, pv)) = &scr.start {
+            let o = h.reg.get(m).context("This action isn't here")?;
+            let started = proc::start(h, &o, &saved(&ctx, "pv", pv), None)?;
+            let model = o.model()?;
+            let mut starts = model.nodes.iter().filter(|n| n.kind == "core.0" && !n.message_start);
+            if let (Some(start), None) = (starts.next(), starts.next()) {
+                next = proc::next_task(h, &model, start.id, started.id, 0)?;
+            }
+        }
+        if scr.task.is_some() || scr.start.is_some() {
+            h.c.borrow_mut().execute("delete from pp_ui where id=$1", &[&id])?;
+            let mut response = json!({ "done": true });
+            if let Some(task) = next { response["nextTask"] = json!(task) }
+            return Ok(response)
+        }
     }
     // Inputs bound from the screen's state (a start form's pv!, a task's ac!) are bound again, so what was just saved shows at once
     let scr = screen(h, &ctx, &src)?;

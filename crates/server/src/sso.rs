@@ -110,10 +110,10 @@ pub fn sync(c: &mut Conn, i: &Idp, p: &Person, may_create: bool) -> Result<User>
             };
             if i.auth_group().is_none() && other { bail!("{name} signs in with another provider. An administrator can let it use {} by putting it in the provider's sign-in group", i.name) }
             if i.auth_group().is_none() && !mine && password { bail!("{name} signs in with a password. An administrator can let it use {} by putting it in the provider's sign-in group", i.name) }
-            // Claiming an account nobody signs in to yet: when both sides know an email address, they must agree, so a
+            // Claiming an account nobody signs in to yet: when it has an email address, the provider must give the same, so a
             // provider that lets people choose their username can't take over an account someone else was given
             let (known, said) = (r.get::<_, String>(4), p.email.trim().to_string());
-            if !mine && !known.is_empty() && !said.is_empty() && !known.eq_ignore_ascii_case(&said) { bail!("{name} belongs to someone with a different email address than {} gave. An administrator can link it by putting it in the provider's sign-in group", i.name) }
+            if !mine && i.auth_group().is_none() && !known.is_empty() && !known.eq_ignore_ascii_case(&said) { bail!("{name} belongs to someone with a different email address than {} gave. An administrator can link it by putting it in the provider's sign-in group", i.name) }
             if !mine && i.auth_group().is_none() { c.execute("update pp_user set idp=$2 where username=$1 and idp is null", &[&name, &i.id])?; }
             if let Some(g) = i.auth_group() { if c.query_opt("select 1 from pp_group_member where grp=$1 and lower(member)=lower($2) and not is_group", &[&g, &name])?.is_none() { bail!("{name} isn't allowed to sign in with {}. Ask an administrator", i.name) } }
             c.execute("update pp_user set first_name=coalesce(nullif($2,''),first_name), last_name=coalesce(nullif($3,''),last_name), email=coalesce(nullif($4,''),email) where username=$1", &[&name, &p.first, &p.last, &p.email])?;

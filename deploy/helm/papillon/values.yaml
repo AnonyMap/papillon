@@ -62,6 +62,9 @@ ingress:
   annotations: {}
   host: apps.example.com
   tlsSecret: papillon-tls
+# Extra labels on every node's pods, such as azure.workload.identity/use: "true" for AKS workload identity.
+# They aren't part of the selector, so they can change on upgrade
+podLabels: {}
 serviceMonitor:
   enabled: false
   labels: {}

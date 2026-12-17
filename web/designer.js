@@ -216,7 +216,7 @@ export async function designer(st, body) {
     const ps = o.data.params, locs = S.locals(src) || [], both = k === 'value' && 'saveInto' in (PARAMS[S.callName(src, sel)] || {}) && sel;
     const bound = x => S.setArgs(src, sel, both ? { value: x, saveInto: x } : { [k]: x });
     const use = x => () => both ? edit(bound(x), sel[0]) : set(x);
-    const newInput = () => editRuleInput(st, null, (_, name) => use('ri!' + name)(), true);
+    const newInput = () => editRuleInput(st, null, (_, name) => use('ri!' + name)(), true)?.catch?.(e => toast(e.message, true));
     const newLocal = () => localBox(null, (name, value) => {
       const next = bound('local!' + name);
       // Adding a wrapper shifts the spans. Components following this one stay in order.

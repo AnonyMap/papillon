@@ -184,7 +184,7 @@ impl Table {
         }
         Ok(())
     }
-    pub fn history(&self, c: &mut impl GenericClient, id: &Value, reg: &Registry, guards: &Guards) -> R<J> {
+    pub fn history(&self, c: &mut impl GenericClient, id: &Value, reg: &Registry, guards: &Guards, options: &Fields) -> R<J> {
         let Some(table) = self.events() else { return Ok(J::Null) };
         let rt = self.rt.as_ref().unwrap();
         let key = self.key()?;
@@ -192,11 +192,27 @@ impl Table {
         let param = q.arg(id, &key.ty)?;
         let guard = q.guard_on(self, 0)?;
         let k = ident(&key.column);
+        let mut filters = String::new();
+        for (name, column) in [("operations", "operation"), ("actors", "actor")] {
+            let Some(values) = options.get(name).filter(|v| !v.is_empty()) else { continue };
+            let values = values.items();
+            if values.len() > 100 { return err("Use at most 100 event filter values") }
+            let mut params = vec![];
+            for v in values {
+                let text = match v { Value::Obj(o) if o.kind == "user" => o.id.clone(), _ => v.to_text() };
+                params.push(q.arg(&Value::text(text.to_lowercase()), "Text")?);
+            }
+            filters.push_str(&format!(" and lower({column}) in ({})", params.join(",")));
+        }
+        let paging = options.get("pagingInfo");
+        let start = paging.and_then(|p| p.field("startIndex")).and_then(Value::int).unwrap_or(1);
+        let size = paging.and_then(|p| p.field("batchSize")).and_then(Value::int).unwrap_or(100);
+        if start < 1 || !(1..=100).contains(&size) { return err("Use a positive start index and 1 to 100 events per page") }
         // Check the current row in the same snapshot as the history, even after a save changes access.
         let rows = run(c, &format!("select actor, operation, to_char(at at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS'), changes
             from {table} where record_id=({param})::text and exists (select 1 from {} t0 where t0.{k}={param}{guard})
             and seq > coalesce((select max(seq) from {table} where record_id=({param})::text and operation='Deleted'), 0)
-            order by seq desc limit 100", self.sql()), &q.args)?;
+            {filters} order by seq desc limit {size} offset {}", self.sql(), start - 1), &q.args)?;
         Ok(J::Array(rows.iter().map(|r| {
             let op: String = r.get(1);
             let label = rt.data["eventLabels"][&op].as_str().unwrap_or(&op);
@@ -821,11 +837,11 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
             // times: count parents once each, and refuse sums and averages that can't be told apart
             let parent_level = fun.is_some() && !per_item && collection.is_empty();
             if parent_level && matches!(fun.as_deref(), Some("SUM" | "AVG")) { return err("When grouping by a list or a one-to-many relationship, sum and average fields of those items") }
-            let e = if parent_level && fun.as_deref() == Some("COUNT") {
-                let k = t.key()?;
-                count_parents = true;
-                format!("case when ({e}) is not null then t0.{} end", ident(&k.column))
-            } else { e };
+            let e = match (parent_level && fun.as_deref() == Some("COUNT"), t.key()) {
+                (true, Ok(k)) => { count_parents = true; format!("case when ({e}) is not null then t0.{} end", ident(&k.column)) }
+                (true, Err(_)) => return err("When grouping by a list or a one-to-many relationship, count fields of those items: this table has no key to count parents by"),
+                _ => e,
+            };
             let filter = if fun.is_some() { q.filter(t, &f("filters"), false)?
                 .map(|condition| format!(" filter (where {condition})")).unwrap_or_default() } else { String::new() };
             let (e, ty) = if !collection.is_empty() {

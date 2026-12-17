@@ -1,5 +1,6 @@
 """`papillon ai` against a fake AI service that speaks the Anthropic, Bedrock Converse and OpenAI-compatible
 APIs, checking what Papillon sends and how it reads answers. Needs cargo build; no database."""
+import time
 import http.server
 import json
 import os
@@ -29,6 +30,12 @@ class Fake(http.server.BaseHTTPRequestHandler):
         seen.append((self.path, dict(self.headers), None))
         keys = lambda who: {"AccessKeyId": "AKID" + who, "SecretAccessKey": "s3cret", "Token": who.lower() + "-session", "Expiration": "2099-01-01T00:00:00Z"}
         if self.path == "/creds" and self.headers.get("authorization") == "pod-token": return self.send(200, keys("POD"))
+        # Azure managed identity: App Service style, then a VM's instance metadata
+        resource = "resource=https%3A%2F%2Fcognitiveservices.azure.com" in self.path
+        if self.path.startswith("/msi?") and resource and self.headers.get("x-identity-header") == "app-secret":
+            return self.send(200, {"access_token": "APP-TOKEN", "expires_on": str(int(time.time()) + 3600), "token_type": "Bearer"})
+        if self.path.startswith("/azvm/metadata/identity/oauth2/token?") and resource and self.headers.get("metadata") == "true":
+            return self.send(200, {"access_token": "VM-TOKEN", "expires_on": str(int(time.time()) + 3600), "token_type": "Bearer"})
         if self.headers.get("x-aws-ec2-metadata-token") == "imds-token":
             if self.path == "/imds/latest/meta-data/iam/security-credentials/": return self.send(200, b"papillon-node\n", "text/plain")
             if self.path == "/imds/latest/meta-data/iam/security-credentials/papillon-node": return self.send(200, keys("EC2"))
@@ -41,6 +48,13 @@ class Fake(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         raw = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path.startswith("/entra/"):
+            from urllib.parse import parse_qs
+            form = {k: v[0] for k, v in parse_qs(raw.decode()).items()}
+            seen.append((self.path, dict(self.headers), form))
+            ok = self.path == "/entra/tenant-1/oauth2/v2.0/token" and form.get("client_assertion") == "aks-token" and form.get("client_id") == "client-1" \
+                and form.get("scope") == "https://cognitiveservices.azure.com/.default" and form.get("grant_type") == "client_credentials"
+            return self.send(200 if ok else 401, {"access_token": "AKS-TOKEN", "expires_in": 3600} if ok else {"error": "invalid_client"})
         if self.path.startswith("/sts"):
             from urllib.parse import parse_qs
             form = {k: v[0] for k, v in parse_qs(raw.decode()).items()}
@@ -64,7 +78,7 @@ class Fake(http.server.BaseHTTPRequestHandler):
         elif self.path == "/v1/chat/completions" and body["model"] == "new-model" and "max_tokens" in body:
             out = {"error": {"message": "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.", "type": "invalid_request_error"}}
             code = 400
-        elif self.path == "/v1/chat/completions":
+        elif self.path in ("/v1/chat/completions", "/openai/v1/chat/completions"):
             out = {"model": body["model"], "choices": [{"message": {"content": "ready from vllm"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 7, "completion_tokens": 3}}
             code = 200
         else:
@@ -95,7 +109,7 @@ with tempfile.TemporaryDirectory() as home, http.server.HTTPServer(("127.0.0.1",
     r = ai()
     check("off until an administrator sets a provider", r.returncode != 0 and "turned off" in r.stderr, r.stderr)
     r = ai(PAPILLON_AI_PROVIDER="gemini")
-    check("unknown providers are refused", r.returncode != 0 and "anthropic, bedrock or openai" in r.stderr, r.stderr)
+    check("unknown providers are refused", r.returncode != 0 and "anthropic, bedrock, openai or azure" in r.stderr, r.stderr)
 
     # Anthropic
     r = ai("Say ready", PAPILLON_AI_PROVIDER="anthropic", PAPILLON_AI_URL=base, PAPILLON_AI_API_KEY="sk-test-secret")
@@ -165,6 +179,26 @@ with tempfile.TemporaryDirectory() as home, http.server.HTTPServer(("127.0.0.1",
     path, headers, body = seen[0]
     check("openai: chat completions", path == "/v1/chat/completions" and body["messages"] == [{"role": "user", "content": "Say ready"}] and body["model"] == "llama-4", body)
     check("openai: no key, no authorization header", "authorization" not in {k.lower() for k in headers}, headers)
+    # Azure OpenAI: a key as api-key, or a token for the platform's identity
+    azure = dict(PAPILLON_AI_PROVIDER="azure", PAPILLON_AI_URL=base + "/openai/v1", PAPILLON_AI_MODEL="gpt-deployment")
+    r = ai(**azure, PAPILLON_AI_API_KEY="az-key")
+    check("azure: a key goes as api-key", r.returncode == 0 and seen[-1][1].get("api-key") == "az-key" and "authorization" not in {k.lower() for k in seen[-1][1]}, (r.stderr, seen))
+    with tempfile.NamedTemporaryFile("w", suffix=".jwt") as jwt:
+        jwt.write("aks-token\n"); jwt.flush()
+        r = ai(**azure, AZURE_FEDERATED_TOKEN_FILE=jwt.name, AZURE_CLIENT_ID="client-1", AZURE_TENANT_ID="tenant-1", AZURE_AUTHORITY_HOST=base + "/entra")
+        check("azure: AKS workload identity", r.returncode == 0 and seen[-1][1].get("authorization") == "Bearer AKS-TOKEN", (r.stderr, [x[0] for x in seen]))
+        r = ai(**azure, AZURE_FEDERATED_TOKEN_FILE=jwt.name, AZURE_CLIENT_ID="someone-else", AZURE_TENANT_ID="tenant-1", AZURE_AUTHORITY_HOST=base + "/entra")
+        check("azure: a refused identity says so", r.returncode != 0 and "refused the token request" in r.stderr, r.stderr)
+    r = ai(**azure, IDENTITY_ENDPOINT=base + "/msi", IDENTITY_HEADER="app-secret")
+    check("azure: App Service or Container Apps managed identity", r.returncode == 0 and seen[-1][1].get("authorization") == "Bearer APP-TOKEN", (r.stderr, [x[0] for x in seen]))
+    r = ai(**azure, AZURE_POD_IDENTITY_AUTHORITY_HOST=base + "/azvm")
+    check("azure: a VM's managed identity", r.returncode == 0 and seen[-1][1].get("authorization") == "Bearer VM-TOKEN", (r.stderr, [x[0] for x in seen]))
+    r = ai("Read this", **azure, PAPILLON_AI_API_KEY="k")
+    check("azure: answers come back", r.returncode == 0 and r.stdout.strip() == "ready from vllm", r)
+    r = ai(PAPILLON_AI_PROVIDER="azure", PAPILLON_AI_URL="http://contoso.openai.azure.com/openai/v1", PAPILLON_AI_MODEL="m", PAPILLON_AI_API_KEY="k")
+    check("azure: only over https", r.returncode != 0 and "https://" in r.stderr, r.stderr)
+    r = ai(PAPILLON_AI_PROVIDER="azure", PAPILLON_AI_MODEL="m")
+    check("azure: the address is required", r.returncode != 0 and "ai.url" in r.stderr, r.stderr)
     r = ai(PAPILLON_AI_PROVIDER="openai", PAPILLON_AI_MODEL="m")
     check("openai: the address is required", r.returncode != 0 and "ai.url" in r.stderr, r.stderr)
     server.shutdown()

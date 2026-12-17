@@ -216,6 +216,8 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             }
             let prompt = if docs.is_empty() { prompt } else { format!("{prompt}\n\nThe attached file shows a form or screen to build from: keep its fields, their order, labels and groupings, and use the right component for each.") };
             let ask = crate::ai::Ask { system, prompt, fields: vec![], max_tokens: 4096, docs };
+            // A file this service can't read is the person's to change, not the service's failure
+            if !ask.docs.is_empty() { if let Err(e) = crate::ai::check(&app.cfg, &ask) { return deny(400, e.to_string()) } }
             match crate::ai::metered(app, &u.username, if explain { "Designer explanation" } else { "Designer draft" }, &ask) {
                 Err((title, m)) => deny(if title == "Too many AI requests" || title == "The AI service is busy" { 429 } else { 503 }, format!("{title}. {m}")),
                 Ok(Err(e)) => deny(502, format!("The AI service couldn't answer: {e}")),
@@ -790,6 +792,22 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
             Ok(t)
         })?;
         if m.name.trim().is_empty() { bail!("Give it a name") }
+        for node in &m.nodes {
+            let Some(sub) = node.sub.as_ref().filter(|s| !s.asynchronous && !s.outputs.is_empty()) else { continue };
+            let child;
+            let vars = if sub.model == o.uuid { &m.pvs } else {
+                let target = h.reg.get(&sub.model).context("Missing subprocess model")?;
+                h.may_use(&target)?;
+                child = target.model()?;
+                &child.pvs
+            };
+            for mapping in &sub.outputs {
+                let key = papillon_process::model::output_name(&mapping.expr);
+                if !vars.iter().any(|v| v.name.eq_ignore_ascii_case(key)) {
+                    bail!("{}: The subprocess has no output named {key}", node.name)
+                }
+            }
+        }
         let x = papillon_process::write(&obj.xml, &m)?;
         reparse(x, &mut obj)?;
     }

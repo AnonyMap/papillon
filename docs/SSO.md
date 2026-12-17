@@ -70,7 +70,7 @@ Then note the **issuer**, the **client ID** and the **client secret**.
 - For roles from groups, add a **groups claim** under **Token configuration**. Entra sends group **object IDs**, so use those IDs in `sso.oidc.admin-groups` and `sso.oidc.designer-groups`.
 - `preferred_username` gives the sign-in name, such as `kim@example.com`.
 
-A provider signs in to an existing account only when the account is its own, has no password, or is in the provider's sign-in group. The first time it claims an account with no password, the email address it gives must match the account's, when both have one.
+A provider signs in to an existing account only when the account is its own, has no password, or is in the provider's sign-in group. The first time it claims an account with no password that has an email address, it must give the same address. An account in the provider's sign-in group is linked without this check.
 
 ### Okta
 

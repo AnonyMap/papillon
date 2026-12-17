@@ -157,7 +157,7 @@ a!eventHistoryList(
 )
 ```
 
-The list shows the latest 100 events, newest first, including custom labels and changes to fields mapped by this type. An inaccessible or missing record, or disabled tracking, gives an empty list. A public portal uses the service account's permissions, so anyone visiting the page can see the actors and previous values it can read. Papillon also accepts `a!eventHistoryListField` and `recordIdentifier`. Appian compatibility is unverified.
+The list shows the latest 100 events, newest first, including custom labels and changes to fields mapped by this type. An inaccessible or missing record, or disabled tracking, gives an empty list. Portal service accounts receive an empty list. Papillon supports operations, actors and pagingInfo on this component. For example, use `operations: "Updated", actors: loggedInUser(), pagingInfo: a!pagingInfo(1, 10)` for the current user’s ten latest updates. Papillon also accepts `a!eventHistoryListField` and `recordIdentifier`. Appian compatibility is unverified.
 
 ### Older record filters
 
@@ -191,7 +191,8 @@ We couldn't confirm these. If one is wrong, please open an issue with an example
 - Custom record fields retain a write-time snapshot in `cf_<field>`. Record queries also recalculate expressions calling `today()` or `now()` directly, using one clock reading per query, including related rows. Use row values and pure functions. Database queries, integrations and calendar lookups are unavailable during this calculation. A clock hidden inside another rule or field does not trigger recalculation. Filters, sorting, grouping, row security, relationships, data store queries and direct SQL use the snapshot from the last save. A row whose calculation fails reads as empty in that field.
 - Search skips these live fields. SQL filters (including row rules), sorting, aggregates and relationship keys require stored fields. Use the underlying date with a cutoff filter instead.
 - A task's escalations are written in Papillon's own form inside `<escalations>`: no export with one was available. A task's deadline uses Appian's `<deadline>` element, reading units 0, 1 and 2 as minutes, hours and days, which is unconfirmed.
-- Only the first time limit on a task (Appian's exception flow) runs.
+- Task and timer exceptions follow the earliest deadline. Repeated tasks support parallel and sequential execution. An exception ends that batch. Compare the scheduling and merge behavior with real exports.
+- Activity chaining follows up to 50 consecutive marked connections through script tasks to a private task for the submitter of a standalone form. Dialogs, joins, forks and repeated steps stop automatic navigation.
 - Page groups in a site are written as pages inside a page. No public export has one, so Appian may expect something else.
 - Navigation bar styles `STYLE1`, `STYLE2` and `STYLE3` are taken to be Helium, Mercury and Oxygen, in that order. Only `STYLE1` appears in the exports we found.
 - Decisions Designer writes name comparisons `NOT_EQUALS`, `LESS_THAN` and so on. The exports we found used only a few of them.
@@ -402,3 +403,10 @@ Related actions receive the same rv!, rp! and rf! record variables as the detail
 For a record list, GET `/suite/api/records/{type}/export?screen={screen}&format=xlsx` downloads the visible columns and matching rows as one worksheet. Omit format for CSV. Both use the same search, filters, order and export.max-rows limit. The workbook stores displayed values as text, including formula-like labels. Excel exports reject cells above 32,767 UTF-16 units and sheets above 30 MiB of row XML or 16 MiB compressed.
 
 For custom grids, set `showExportButton: true` on a!gridField to enable the download API. Use GET `/suite/api/grids/export?screen={screen}&id={componentId}&format=xlsx` with the URL-encoded grid ID from the screen response. Signed-in site pages, reports, record views and previews support this API. The caller must own the screen. The server pages the grid in a private copy of the screen state. A manually paged subset that cannot supply all pages fails the export. The browser still needs a custom-grid download button.
+
+## Expressions on screens
+
+- A data subset in `a!forEach` iterates over the current page in both display and save expressions. `fv!identifier` comes from the corresponding entry in identifiers, or null. Saving into `fv!item` edits the row in the local data subset. Use Write Records to persist changes.
+- `a!refreshVariable(refreshOnReferencedVarChange: false, refreshOnVarChange: local!reload, value: ...)` keeps edits until the trigger value changes. A trigger expression compares its evaluated value.
+- `substitute` accepts an optional one-based occurrence. `weeknum` supports Sunday (1), Monday (2) and ISO (21). `isoweeknum` returns the ISO week.
+- `a!doesUserExist(username)`, `a!isUserActive(username)` and `a!doesDocumentExist(document)` check a single value. Documents must be readable. In saveInto use `a!moveDocument(document: ..., destination: ...)` for uploads and `a!createFolder(name: ..., parentFolder: ...)` for subfolders. These use the process steps’ permission checks.

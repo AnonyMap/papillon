@@ -17,7 +17,7 @@ const NAMES: &[&str] = &[
     // conversion
     "toboolean", "todate", "todatetime", "todecimal", "tointeger", "tostring", "totime", "touniformstring", "touser", "togroup", "todocument", "tofolder", "toemailaddress", "toemailrecipient", "cast", "varchar", "displayvalue", "a!tojson", "a!fromjson", "a!toxml", "xpathsnippet",
     // dates
-    "date", "datetime", "time", "now", "today", "day", "month", "year", "hour", "minute", "second", "milli", "weekday", "weeknum", "dayofyear", "daysinmonth", "edate", "eomonth", "networkdays", "workday", "calisworkday", "caladddays", "calworkdays", "calisworktime", "caladdhours", "calworkhours", "isleapyear", "days360", "yearfrac", "datevalue", "timevalue", "intervalds", "gmt", "local", "timezoneid", "timezone", "a!adddatetime", "a!subtractdatetime", "lastndays",
+    "date", "datetime", "time", "now", "today", "day", "month", "year", "hour", "minute", "second", "milli", "weekday", "weeknum", "isoweeknum", "dayofyear", "daysinmonth", "edate", "eomonth", "networkdays", "workday", "calisworkday", "caladddays", "calworkdays", "calisworktime", "caladdhours", "calworkhours", "isleapyear", "days360", "yearfrac", "datevalue", "timevalue", "intervalds", "gmt", "local", "timezoneid", "timezone", "a!adddatetime", "a!subtractdatetime", "lastndays",
     // information
     "isnull", "null", "true", "false", "typeof", "typename", "error", "infinity", "isinfinite", "nan", "a!defaultvalue", "a!isnullorempty", "a!isnotnullorempty", "a!keys", "a!listtype", "not", "a!map",
     // maths
@@ -30,7 +30,7 @@ const NAMES: &[&str] = &[
     "readexcelsheet", "readexcelsheetpaging",
     // platform
     "a!translationtext", "loggedinuser", "todatasubset", "a!rtd_getdefaultsummaryviewname", "a!returnfirst", "a!util_count", "a!isnullorempty", "a!torecordidentifier", "a!applycomponents", "topaginginfo", "offsetfromgmt", "urlencode", "a!urlforsite", "a!urlforrecord", "a!urlforportal",
-    "a!groupmembers", "validateemailaddress", "folder", "a!groupsforuser", "a!doesgroupexist", "a!urlfortask",
+    "a!doesuserexist", "a!isuseractive", "a!doesdocumentexist", "a!groupmembers", "validateemailaddress", "folder", "a!groupsforuser", "a!doesgroupexist", "a!urlfortask",
     // the Regular Expression Functions plug-in, with Java's pattern syntax
     "regexmatch", "regexfirstmatch", "regexallmatches", "regexreplaceall",
 ];
@@ -175,7 +175,18 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "a!isnullorempty" | "a!isnotnullorempty" | "a!tojson" | "a!fromjson" | "a!flatten" | "tostring" | "isnull" => &["value", "removeNullOrEmptyFields"],
         "a!update" => &["data", "index", "value"],
         "index" | "property" => &["data", "index", "default"],
-        "text" => &["value", "format"],
+        "text" | "datetext" => &["value", "format"],
+        "substitute" => &["text", "oldText", "newText", "instanceNum"],
+        "find" | "search" => &["findText", "withinText", "startNum"],
+        "weekday" | "weeknum" => &["date", "returnType"],
+        "isoweeknum" => &["date"],
+        "edate" | "eomonth" => &["startDate", "months"],
+        "workday" => &["startDate", "days", "holidays"],
+        "networkdays" => &["startDate", "endDate", "holidays"],
+        "a!doesuserexist" | "a!isuseractive" => &["username"],
+        "a!doesdocumentexist" => &["document"],
+        "document" => &["document", "property"],
+        "user" => &["username", "property"],
         "gmt" | "local" => &["datetime", "timezone"],
         "offsetfromgmt" => &["date", "timezone"],
         "joinarray" => &["array", "separator"],
@@ -389,7 +400,21 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "mid" => Value::text(sub(&t(0), int(1, 1).max(1) as usize - 1, int(2, 0).max(0) as usize)),
         "replace" => { let s = t(0); let at = int(1, 1).max(1) as usize - 1; Value::text(sub(&s, 0, at) + &t(3) + &sub(&s, at + int(2, 0).max(0) as usize, usize::MAX)) }
         "find" | "search" => { let (x, y) = if n == "find" { (t(0), t(1)) } else { (t(0).to_lowercase(), t(1).to_lowercase()) }; let from = int(2, 1).max(1) as usize - 1; let hay = sub(&y, from, usize::MAX); Value::Int(hay.find(&x).map_or(0, |b| (hay[..b].chars().count() + from + 1) as i64)) }
-        "substitute" => { let (x, y) = (t(1), t(2)); map1(&g(0), &|v| Ok(Value::text(if x.is_empty() { v.to_text() } else { v.to_text().replace(&x, &y) })))? }
+        "substitute" => {
+            let (x, y, occurrence) = (t(1), t(2), int(3, 0));
+            map1(&g(0), &|v| {
+                let mut text = v.to_text();
+                if !x.is_empty() {
+                    if occurrence == 0 { text = text.replace(&x, &y) }
+                    else if let Ok(i) = usize::try_from(occurrence.saturating_sub(1)) {
+                        if let Some((start, _)) = text.match_indices(&x).nth(i) {
+                            text.replace_range(start..start + x.len(), &y);
+                        }
+                    }
+                }
+                Ok(Value::text(text))
+            })?
+        }
         // Each separator is a whole piece of text; a list gives several, any of which splits
         "split" => {
             let s = t(0);
@@ -470,7 +495,15 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "day" => d1(&|d| Value::Int(d.day() as i64))?, "month" => d1(&|d| Value::Int(d.month() as i64))?, "year" => d1(&|d| Value::Int(d.year() as i64))?,
         "hour" | "minute" | "second" | "milli" => { let p = |x: u32, y: u32, z: u32| Value::Int(match n { "hour" => x, "minute" => y, _ => z } as i64); if let Value::Time(t) = g(0) { p(t.hour(), t.minute(), t.second()) } else { d1(&|d| p(d.hour(), d.minute(), d.second()))? } }
         "weekday" => { let k = int(1, 1); d1(&|d| { let w = weekday(d.date()) as i64; Value::Int(match k { 2 => (w + 5) % 7 + 1, 3 => (w + 5) % 7, _ => w }) })? }
-        "weeknum" => d1(&|d| { let j = NaiveDate::from_ymd_opt(d.year(), 1, 1).unwrap(); Value::Int(((d.ordinal0() + weekday(j) - 1) / 7 + 1) as i64) })?,
+        "weeknum" | "isoweeknum" => {
+            let mode = int(1, 1);
+            d1(&|d| {
+                if n == "isoweeknum" || mode == 21 { return Value::Int(d.iso_week().week() as i64) }
+                let jan = d.with_ordinal(1).unwrap().weekday();
+                let offset = if mode == 2 { jan.num_days_from_monday() } else { jan.num_days_from_sunday() };
+                Value::Int(((d.ordinal0() + offset) / 7 + 1) as i64)
+            })?
+        }
         "dayofyear" => d1(&|d| Value::Int(d.ordinal() as i64))?,
         "daysinmonth" => Value::Int(days_in_month(int(1, 2000) as i32, int(0, 1).clamp(1, 12) as u32) as i64),
         "isleapyear" => Value::Bool(NaiveDate::from_ymd_opt(int(0, 2001) as i32, 2, 29).is_some()),
