@@ -599,6 +599,89 @@ def exercise_generated(adm, ben, sql, sql_one):
     eq("confirmed delete removes row",rows(),"")
     return car
 
+def exercise_exported(adm, ben, sql, sql_one):
+    """What real exported applications lean on: aggregated fields, pickers, chart links, dates and action names."""
+    section("Habits of exported applications")
+    studio = "/suite/api/studio/"
+    path = studio+"objects/"
+    c, app = adm("POST",studio+"apps",{"name":"Greenhouse lab","prefix":"GHX","generate":True})
+    assert c==200,app
+    kit = {x["name"]:x["uuid"] for x in app["made"]}
+    def make(name, extra):
+        c,r=adm("POST",studio+"objects",{"app":app["uuid"],"kind":"recordType","name":"GHX "+name,"table":"ghx_"+name.lower(),"fields":[{"name":"id","type":"Integer","key":True},{"name":"title","type":"Text"}]+extra})
+        assert c==200,r
+        return r["uuid"]
+    def obj(rt): return adm("GET",path+rt)[1]
+    def put(rt, client=adm, **lists): return client("PUT",path+rt,{"version":obj(rt)["version"],"lists":lists})
+    bed=make("Bed",[])
+    plant=make("Plant",[{"name":"bed","type":"Integer"},{"name":"height","type":"Integer"},{"name":"planted","type":"DateTime"}])
+    f={x["name"]:x["uuid"] for x in obj(plant)["data"]["fields"]}; g={x["name"]:x["uuid"] for x in obj(bed)["data"]["fields"]}
+    for rt,kind,a,to,b in [(bed,"ONE_TO_MANY",g["id"],plant,f["bed"]),(plant,"MANY_TO_ONE",f["bed"],bed,g["id"])]:
+        c,r=put(rt,relationships=[{"name":"related","type":kind,"from":a,"target":to,"to":b}]); assert c==200,r
+    assert sql("insert into appdata.ghx_bed (id,title) values (1,'North bed'),(2,'South bed'),(3,'Empty bed')")
+    assert sql("insert into appdata.ghx_plant (id,title,bed,height,planted) values (1,'Fern',1,10,'2026-01-05'),(2,'Moss',1,2,'2026-01-20'),(3,'Reed',2,30,'2026-03-02'),(4,'Sedge',1,12,'2026-03-09')")
+    def measure(fn, field, filters=""): return f"a!measure(function: \"{fn}\", field: 'recordType!GHX Bed.relationships.related.fields.{field}'{filters})"
+    tall=""", filters: a!queryLogicalExpression(operator: "OR", filters: {a!queryFilter(field: 'recordType!GHX Plant.fields.height', operator: ">", value: 5)})"""
+    c,r=put(bed,fields=obj(bed)["data"]["fields"]+[dict(name="tall",type="Integer",custom=True,expr=measure("COUNT","id",tall)),dict(name="total",type="Integer",custom=True,expr=measure("SUM","height"))])
+    check("aggregated custom fields are accepted",c==200,r)
+    eq("aggregated fields are never stored",sql_one("select count(*) from information_schema.columns where table_name='ghx_bed' and column_name like 'cf_%'"),"0")
+    def value(expression, who=adm):
+        c,r=who("POST",studio+"test",{"expression":expression}); assert c==200,r
+        return r.get("value",r)
+    def beds(extra="", who=adm, page="a!pagingInfo(1, 10, a!sortInfo('recordType!GHX Bed.fields.id', true))"):
+        return Screen(who,kind="preview",expression=f"""a!localVariables(local!q: a!queryRecordType(recordType: 'recordType!GHX Bed', pagingInfo: {page}{extra}).data,
+          a!textField(label: "Beds", readOnly: true, value: joinarray(a!forEach(local!q, fv!item['recordType!GHX Bed.fields.title'] & "=" & fv!item['recordType!GHX Bed.fields.tall'] & "/" & fv!item['recordType!GHX Bed.fields.total']), ", ")))""")
+    shown=lambda x: find(x.ui,labelled("Beds"))["value"] if x.ui else x.r
+    eq("counts and sums over related records",shown(beds()),"North bed=2/24, South bed=1/30, Empty bed=0/")
+    eq("sort by an aggregated field",shown(beds(page="a!pagingInfo(1, 1, a!sortInfo('recordType!GHX Bed.fields.tall', false))")),"North bed=2/24")
+    eq("filter by an aggregated field",shown(beds(""", filters: a!queryFilter(field: 'recordType!GHX Bed.fields.tall', operator: "=", value: 0)""")),"Empty bed=0/")
+    assert sql("update appdata.ghx_plant set height=1 where id=4")
+    eq("aggregated fields are always current",shown(beds()),"North bed=1/13, South bed=1/30, Empty bed=0/")
+    eq("join application users",adm("POST","/suite/api/admin/groups/"+kit["Users"]+"/members",{"id":"ben"})[0],200)
+    c,r=put(bed,views=[dict(name='"Summary"',url="summary",visible="",ui="a!textField(label: \"Tall\", readOnly: true, value: \"[\" & rv!record['recordType!GHX Bed.fields.tall'] & \"]\")")]); assert c==200,r
+    tally=lambda: (lambda x: find(x.ui,labelled("Tall"))["value"] if x.ui else x.r)(Screen(ben,kind="record",type=bed,id=1,view="summary"))
+    eq("a reader sees the count",tally(),"[1]")
+    c,r=put(plant,rowSecurity=[dict(everyone=True,expr="""a!queryFilter(field: 'recordType!GHX Plant.fields.title', operator: "<>", value: "Fern")""")]); assert c==200,r
+    eq("hidden rows aren't counted",tally(),"[0]")
+    c,r=put(plant,rowSecurity=[]); assert c==200,r
+
+    section("Pickers")
+    def picker(kind, extra): return Screen(adm,kind="preview",expression=f"""a!localVariables(local!v, {{a!{kind}(label: "Pick", value: local!v, saveInto: local!v, {extra}), a!textField(label: "Saved", readOnly: true, value: tostring(local!v))}})""")
+    def suggest(x, text):
+        i=find(x.ui,labelled("Pick"))["#id"]
+        return x.c("POST","/suite/api/event",{"screen":x.r["screen"],"revision":x.r.get("revision",0),"id":i,"suggest":text})
+    saved=lambda x: find(x.ui,labelled("Saved"))["value"]
+    c,r=adm("POST",studio+"objects",{"app":app["uuid"],"kind":"rule","name":"GHX_Numbers","params":[{"name":"text","type":"Text"}],"expression":"""a!localVariables(local!ids: {11, 12, 21}, local!hit: where(a!forEach(local!ids, search(ri!text, "Number " & fv!item) > 0)), a!dataSubset(data: a!forEach(index(local!ids, local!hit, {}), "Number " & fv!item), identifiers: index(local!ids, local!hit, {})))"""})
+    assert c==200,r
+    x=picker("pickerFieldCustom","""selectedLabels: if(isnull(local!v), {}, "Number " & local!v), suggestFunction: rule!GHX_Numbers(text: _)""")
+    assert x.status==200,x.r
+    c,r=suggest(x,"number 1"); eq("a custom picker shows labels, never identifiers",r.get("suggestions"),[{"label":"Number 11"},{"label":"Number 12"}])
+    c,r=x.send("Pick",{"keep":[],"add":{"q":"number 1","at":1,"label":"Number 12"}}); check("a suggestion is saved as its identifier",c==200 and saved(x)=="12",r)
+    c,r=x.send("Pick",{"keep":[0],"add":{"q":"number 1","at":0,"label":"Number 99"}}); check("a made-up choice is refused",c!=200,r)
+    c,r=x.send("Pick",{"keep":[]}); check("a choice can be taken away",c==200 and saved(x) in ("",None),r)
+    x=picker("pickerFieldRecords","""recordType: 'recordType!GHX Plant', filters: a!queryFilter(field: 'recordType!GHX Plant.fields.bed', operator: "=", value: 1)""")
+    eq("a record picker searches titles",[s["label"] for s in suggest(x,"mos")[1].get("suggestions",[])],["Moss"])
+    eq("a record picker keeps to its filters",suggest(x,"reed")[1].get("suggestions"),[])
+    c,r=x.send("Pick",{"keep":[],"add":{"q":"mos","at":0,"label":"Moss"}}); check("a record is saved as its key",c==200 and saved(x)=="2",r)
+    x=picker("pickerFieldUsers",f"groupFilter: togroup(\"{kit['Users']}\")")
+    if x.status==200:
+        eq("a user picker offers the group's members",[s["id"] for s in suggest(x,"ben")[1].get("suggestions",[])],["ben"])
+        eq("a user picker leaves others out",suggest(x,"admin")[1].get("suggestions"),[])
+        check("someone outside the group can't be saved",x.send("Pick",[{"$obj":"user","id":"admin"}])[0]!=200)
+    else: check("a user picker with a group filter opens",False,x.r)
+
+    section("Charts")
+    chart=lambda config: Screen(adm,kind="preview",expression=f"""a!localVariables(local!picked: "nothing", {{a!pieChartField(label: "By bed", data: 'recordType!GHX Plant', config: a!pieChartConfig({config})), a!textField(label: "Picked", readOnly: true, value: local!picked)}})""")
+    x=chart("""primaryGrouping: a!grouping(field: 'recordType!GHX Plant.relationships.related.fields.title', alias: "bed"), link: a!dynamicLink(value: fv!selection.bed, saveInto: local!picked)""")
+    pie=find(x.ui,labelled("By bed")) if x.ui else {}
+    eq("a chart without measures counts records",sorted((s["label"],s["data"][0]) for s in pie.get("series",[])),[("North bed",3),("South bed",1)])
+    link=find([s for s in pie.get("series",[]) if s["label"]=="South bed"],lambda v:v.get("#t")=="dynamicLink")
+    check("each slice has its own link",link)
+    c,r=x.event(link["#id"]); check("a slice's link reads fv!selection",c==200 and find(x.ui,labelled("Picked"))["value"]=="South bed",r)
+    x=Screen(adm,kind="preview",expression="""a!lineChartField(label: "Planted", data: 'recordType!GHX Plant', config: a!lineChartConfig(primaryGrouping: a!grouping(field: 'recordType!GHX Plant.fields.planted', alias: "d", interval: "AUTO"), measures: {a!measure(function: "COUNT", field: 'recordType!GHX Plant.fields.id', alias: "n")}))""")
+    line=find(x.ui,labelled("Planted")) if x.ui else {}
+    eq("AUTO groups dates by month here",(line.get("categories"),line.get("series",[{}])[0].get("data")),(["Jan 2026","Mar 2026"],[2,2]))
+
 def exercise_plan(adm, ben, ai, sql, sql_one, pr=None, designer=None):
     section("Application plan")
     studio = "/suite/api/studio/"
@@ -5058,6 +5141,7 @@ def main():
     sql_one("with d as (delete from pp_audit where username in ('admin','dee') and action='ai skill' returning 1) select count(*) from d")
     exercise_record_designer(Client(a, "dee", passwords["dee"]), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_generated(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)
+    exercise_exported(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_plan(Client(a, key=dk), Client(a, "ben", passwords["ben"]), b, sql, sql_one, pr, Client(a,"dee",passwords["dee"]))
 
     exercise_starter(a, b, sql, sql_one, designer)

@@ -413,3 +413,45 @@ fn refresh_deadlines_survive_round_trip_and_edits() {
     c.record_action = true;
     assert_eq!(c.run(src,&env).unwrap().int(),Some(2));
 }
+
+#[test]
+fn named_formats_and_midnight() {
+    is(r#"text(datetime(2026,3,9,14,5,0),"default")"#, "Mar 9, 2026, 2:05 PM");
+    is(r#"text(date(2026,3,9),"short")"#, "3/9/26");
+    is(r#"text(date(2026,3,9),"full")"#, "Monday, March 9, 2026");
+    for t in ["12/17/2026 00:00 AM", "12/17/2026 00:00:00 AM", "12/17/2026 12:00 AM", "12/17/2026 00:00"] { is(&format!("todatetime(\"{t}\")=datetime(2026,12,17)"), "Yes"); }
+    is(r#"todatetime("12/17/2026 02:30:15 PM")=datetime(2026,12,17,14,30,15)"#, "Yes");
+}
+
+#[test]
+fn decisions_return_what_their_outputs_and_hit_policy_say() {
+    let decide = |policy: &str, outs: &str, n: i64| run(&format!(r#"a!dd_exr(decisionDefinition: {{hitPolicy: "{policy}", inputs: {{{{id: 1, name: "n"}}}}, outputs: {{{outs}}}, rules: {{
+        {{inputs: {{{{decisionInputId: 1, operator: {{operator: "EQUALS", value1: 1}}}}}}, outputs: {{{{decisionOutputId: 1, value: "a"}}, {{decisionOutputId: 2, value: 10}}}}}},
+        {{inputs: {{{{decisionInputId: 1, operator: {{operator: "EQUALS", value1: 1}}}}}}, outputs: {{{{decisionOutputId: 1, value: "b"}}, {{decisionOutputId: 2, value: 20}}}}}}}}}},
+        executionInputs: {{{{decisionInputId: 1, value: {n}}}}})"#));
+    let (one, two) = (r#"{id: 1, name: "tier"}"#, r#"{id: 1, name: "tier"}, {id: 2, name: "fee"}"#);
+    assert_eq!(decide("FIRST", one, 1), Value::text("a"));
+    assert_eq!(decide("FIRST", two, 1).field("fee"), Some(&Value::Int(10)));
+    assert_eq!(decide("RULE_ORDER", one, 1).items(), vec![Value::text("a"), Value::text("b")]);
+    assert_eq!(decide("RULE_ORDER", two, 1).items()[1].field("fee"), Some(&Value::Int(20)));
+    assert!(decide("FIRST", one, 2).is_null());
+    assert!(decide("RULE_ORDER", one, 2).is_empty());
+}
+
+#[test]
+fn maps_take_the_shape_of_a_custom_data_type_input() {
+    struct Types;
+    const ITEM: &str = "{urn:test}Item";
+    impl Host for Types {
+        fn type_fields(&self, id: &str) -> Vec<(String, String)> { if id == ITEM { vec![("title".into(), "Text".into()), ("qty".into(), "Integer".into())] } else { vec![] } }
+        fn rule_by_id(&self, id: &str) -> Option<std::sync::Arc<eval::RuleDef>> { self.rule_by_name(id) }
+        fn rule_by_name(&self, name: &str) -> Option<std::sync::Arc<eval::RuleDef>> {
+            let (ty, src) = match name { "one" => (ITEM.to_string(), "ri!x.qty + 1 & isnull(ri!x.title)"), "many" => (format!("{ITEM}?list"), "ri!x.title"), _ => return None };
+            Some(std::sync::Arc::new(eval::RuleDef { uuid: name.into(), name: name.into(), kind: "rule".into(), params: vec![("x".into(), ty)], body: eval::Body::Expr(parse(src).unwrap()) }))
+        }
+    }
+    let c = Ctx::new(&Types);
+    // Field names match without case, numbers are read as declared, and a field left out is null
+    assert_eq!(c.run(r#"rule!one({QTY: "3"})"#, &Env::root()).unwrap().to_text(), "4Yes");
+    assert_eq!(c.run(r#"rule!many({{title: "a"}, {title: "b"}})"#, &Env::root()).unwrap().to_text(), "a; b");
+}
