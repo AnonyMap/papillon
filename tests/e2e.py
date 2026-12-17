@@ -132,6 +132,12 @@ def fake_ai():
                     text = json.dumps(dict(name="Wrong", prefix="XX", personas=[], pages=[], processes=[],
                         records=[dict(name="Log", fields=[dict(name="title", type="Text"),
                             dict(name="areaId", type="Integer", references="WDX Area" if "WDX Job" in user else "RDX Area")])], questions=[], assumptions=[]))
+                if "Route part orders" in user:
+                    text = json.dumps(dict(name="Wrong", prefix="XX", personas=[], pages=[], questions=[], assumptions=[],
+                        records=[dict(name="Order", fields=[dict(name="partId", type="Integer", references="DP Catalog")])],
+                        processes=[dict(name="Order Part", record="Order", steps=[
+                            dict(name="Submit", type="start"), dict(name="Inspect", type="task", persona="DP Users"),
+                            dict(name="Save", type="write")])]))
                 if "Review the brief" in user:
                     plan = json.loads(user.split("Current plan:\n")[1].split("\nRevision request:")[0])
                     plan["records"][1]["fields"][0]["name"] = "summary"
@@ -605,6 +611,9 @@ def exercise_plan(adm, ben, ai, sql, sql_one, pr=None, designer=None):
         before = len(AI_SEEN)
         check("text-only model explains disabled pictures", "ai.plan-images" in pr("GET",studio+"ai")[1]["pictureDisabled"])
         eq("disabled pictures rejected by server",pr("POST",studio+"ai/draft",draft)[0],400)
+        for kind in ["expression", "interface"]:
+            c, error = pr("POST", studio+"ai/draft", dict(draft,mode="draft",kind=kind))
+            check(kind+" refuses pictures on a text-only model", c == 400 and "disabled" in str(error), error)
         eq("disabled pictures never sent",len(AI_SEEN),before)
         code,package,_=adm.raw("GET",studio+"export/"+r["uuid"])
         assert code==200,package[:200]
@@ -673,6 +682,9 @@ def exercise_plan(adm, ben, ai, sql, sql_one, pr=None, designer=None):
     assert sql("delete from pp_audit where username='admin' and action='ai skill'")
     c,r=adm("POST",studio+"ai/draft",req,node=ai)
     check("extension with a five MiB JPEG",c==200,r)
+    audit = sql_one("select detail from pp_audit where username='admin' and target='Application plan' and detail<>'asking' order by id desc limit 1")
+    check("plan result audit includes app and original bytes only", f"app {app_id}, attachment jpg 5242880 bytes" in audit
+          and not any(x in audit for x in ["diagram", "maintenance", "/9j/"]), audit)
     parts=AI_SEEN[-1]["messages"][-1]["content"]
     eq("JPEG image part",parts[0]["image_url"]["url"][:23],"data:image/jpeg;base64,")
     context=parts[1]["text"]
@@ -681,6 +693,22 @@ def exercise_plan(adm, ben, ai, sql, sql_one, pr=None, designer=None):
         and all(x not in context for x in ["Workshop","Replaced hinge","Check ticket","rule!",rt,app_id]),context)
     add=r["plan"]
     eq("identity pinned to application",(add["name"],add["prefix"]),("Repair Desk","RDX"))
+    # Leave room for only a small part of the inventory. Keep the current plan,
+    # the text attachment and the user's request intact.
+    current = json.dumps(add)
+    system = AI_SEEN[-1]["messages"][0]["content"]
+    notes = "é" * (200000 - len(system) - len(current) - 400)
+    revision = dict(req, current=current, document=dict(name="brief.txt",data=base64.b64encode(notes.encode()).decode()))
+    c, revised = adm("POST",studio+"ai/draft",revision,node=ai)
+    check("large revision trims existing design only", c == 200 and revised["summaryTrimmed"], revised)
+    parts = AI_SEEN[-1]["messages"][-1]["content"]
+    check("budget reserves document, revision and user instructions",
+          parts[0]["text"].endswith(notes) and current in parts[1]["text"] and parts[1]["text"].endswith(req["prompt"])
+          and len(system) + len(notes) + len(parts[1]["text"]) <= 200000 and '"trimmed":true' in parts[1]["text"])
+    before = len(AI_SEEN)
+    too_long = dict(req,document=dict(name="brief.txt",data=base64.b64encode(b"x"*200000).decode()))
+    eq("oversized instructions still rejected", adm("POST",studio+"ai/draft",too_long,node=ai)[0],400)
+    eq("oversized text never sent",len(AI_SEEN),before)
     extend=endpoint+"/build"
     eq("prefix substitution refused",adm("POST",extend,dict(add,prefix="OTHER"))[0],409)
     old=sql_one("select string_agg(uuid||':'||version,',' order by uuid) from pp_object where name like 'RDX %' or name='Repair Desk'")
@@ -727,7 +755,7 @@ def exercise_plan(adm, ben, ai, sql, sql_one, pr=None, designer=None):
             eq("new record stored",sql_one("select title,areaid from appdata.rdx_service"),"Replace switch|1")
     check("original site still live","Replaced hinge" in Screen(ben,kind="page",site="rdx",page="page1").text())
     if designer:
-        c,r=adm("POST",studio+"apps",dict(name="Parts & Tools",prefix="PAT",generate=False))
+        c,r=adm("POST",studio+"apps",dict(name="Parts & Tools",prefix="",generate=False))
         assert c==200,r
         app=studio+"objects/"+r["uuid"]
         ep=studio+"plans/"+r["uuid"]
@@ -741,7 +769,8 @@ def exercise_plan(adm, ben, ai, sql, sql_one, pr=None, designer=None):
         eq("viewer cannot summarize",designer("GET",ep)[0],403)
         grant("authors")
         eq("editor can summarize",designer("GET",ep)[0],200)
-        change=dict(add,name="Parts & Tools",prefix="PAT",records=[dict(name="Part",fields=[dict(name="title",type="Text")])])
+        eq("punctuation skipped in initials", designer("GET",ep)[1]["prefix"], "PT")
+        change=dict(add,name="Parts & Tools",prefix="PT",records=[dict(name="Part",fields=[dict(name="title",type="Text")])])
         eq("foreign reference refused",designer("POST",ep+"/build",dict(change,records=add["records"]))[0],400)
         c,r=designer("POST",ep+"/build",change)
         check("editor adds objects without default folders",c==200,r)
@@ -4927,15 +4956,33 @@ def main():
         assert r.returncode == 0, r.stderr
         r = a.cli("user", "add", "drafter", "--role", "designer", "--password-stdin", stdin="papillon-demo\n")
         assert r.returncode == 0, r.stderr
+        setup = Client(a, key=dk)
+        c, parts_app = setup("POST", S+"apps", dict(name="3D Parts",prefix="",generate=True))
+        assert c == 200, parts_app
+        kit = {o["name"]:o["uuid"] for o in parts_app["made"]}
+        eq("grant application access", setup("POST","/suite/api/admin/groups/"+kit["Administrators"]+"/members",{"id":"drafter"})[0],200)
+        fields = [dict(name="id",type="Integer",key=True)] + [dict(name=f"part{i}",type="Text") for i in range(35)]
+        c, catalog = setup("POST", S+"objects", dict(app=parts_app["uuid"],kind="recordType",name="DP Catalog",table="dp_catalog",fields=fields))
+        assert c == 200, catalog
         start = len(AI_SEEN)
         sp.run([ENGINE, "run", "--rm", "--network", "host", "--security-opt", "label=disable",
                 "-v", f"{ROOT}/tests:/t:ro", "-v", f"{ROOT}/examples/invoices:/samples:ro",
                 "-v", f"{ROOT}/target/screenshots:/out", "localhost/papillon-browser-test",
-                "python3", "/t/intake.py", a.url, b.url], check=True)
-        eq("invoice, picture draft and application plan", len(AI_SEEN) - start, 5)
+                "python3", "/t/intake.py", a.url, b.url, parts_app["uuid"]], check=True)
+        eq("invoice, picture draft and application plans", len(AI_SEEN) - start, 6)
+        visible = AI_SEEN[start+5]["messages"][-1]["content"][-1]["text"]
+        check("provider gets a bounded summary", '"trimmed":true' in visible and "part1" in visible and "part34" not in visible, visible)
+        made = {o["name"]:o for o in setup("GET", S+"objects?app="+parts_app["uuid"])[1]}
+        eq("generated action folder matches initials",made["DP Update Order"]["parent"],kit["Process Models"])
+        eq("generated summary folder matches initials",made["DP_Order_Summary"]["parent"],kit["Rules & Constants"])
+        model = setup("GET", S+"objects/"+made["DP Order Part"]["uuid"])[1]["model"]
+        eq("only the reviewed assignment persisted",model["nodes"][1]["assignees"][0]["value"],kit["Administrators"])
         image = base64.b64encode((ROOT / "examples/invoices/JP-042.png").read_bytes()).decode()
         check("AI got the actual invoice", image in json.dumps(AI_SEEN[start]))
         check("Designer sent the picture", image in json.dumps(AI_SEEN[start+1]))
+        doc_audit = sql_one("select detail from pp_audit where username='planner' and target='Application plan' and detail like '%attachment docx%'")
+        check("Word audit uses format and byte count without content", re.search(r"attachment docx [1-9]\d* bytes", doc_audit)
+              and "repairs.docx" not in doc_audit and "Repair intake" not in doc_audit, doc_audit)
         parts = AI_SEEN[start+2]["messages"][-1]["content"]
         check("Artificer sent both Word pages in order", parts[0]["type"] == "text" and
               re.search(r"repairs\.docx.*Repair intake.*dashboard with ticket totals", parts[0]["text"], re.S))

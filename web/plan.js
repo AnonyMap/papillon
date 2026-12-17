@@ -15,8 +15,10 @@ export async function describe(name, prefix, description, app) {
   const existing = app && await api('GET', path);
   if (existing) ({ name, prefix } = existing);
   const references = existing ? existing.records.filter(r => r.fields.some(f => f.name === 'id' && f.type === 'Integer key')).map(r => r.name) : [];
+  const trimmedNote = () => note('Existing application summary trimmed. Some objects, fields or relationships were omitted. Check the design before building.');
   function inventory() {
     return existing && h('details', { open: true }, h('summary', {}, name + ' · ' + prefix + ' · Existing objects (read only)'),
+      existing.trimmed && trimmedNote(),
       existing.records.map(r => h('div', { class: 'plan-card' }, h('strong', {}, r.name),
         note(r.fields.map(f => f.name + ' (' + f.type + ')').join(', ')),
         r.relationships.map(x => note(x.name + ' · ' + x.type + ' → ' + x.target)))),
@@ -56,8 +58,8 @@ export async function describe(name, prefix, description, app) {
   box.el.oncancel = e => { if (busy) e.preventDefault(); };
   const replace = () => !draft || confirmBox('Replace draft?', 'This clears the saved plan and its revisions in this tab.', 'Replace');
   const adminNote = () => session.user.role !== 'admin' && note(existing?.groups.length ? 'Use existing groups for tasks. Only administrators can add personas.' : 'Plans with personas or tasks need an administrator to build. Ask for a plan without them to build it yourself.');
-  function begin(plan, label, problems = []) {
-    draft = { plan, history: [], problems };
+  function begin(plan, label, problems = [], summaryTrimmed = false) {
+    draft = { plan, history: [], problems, summaryTrimmed };
     remember(label); draw();
   }
   function review(r, prompt) {
@@ -69,6 +71,7 @@ export async function describe(name, prefix, description, app) {
       return Object.entries(v).map(([key, value]) => key + ' · ' + show(value)).join('\n');
     }
     dialog('Review revision', [
+      r.summaryTrimmed && trimmedNote(),
       note(diff.changes.length ? 'Choose which changes to accept. Check references and sample rows after keeping part of a rename.' : 'No changes proposed.'),
       r.problems.map(note),
       diff.changes.map(c => h('section', { class: 'plan-card plan-change' }, h('strong', {}, c.title),
@@ -78,6 +81,7 @@ export async function describe(name, prefix, description, app) {
     ], [['Cancel', () => {}], diff.changes.length && ['Accept revision', () => {
       remember('Before revision');
       draft.plan = diff.result();
+      draft.summaryTrimmed = r.summaryTrimmed;
       draft.problems = diff.changes.some(c => c.keep) ? [] : r.problems;
       remember(prompt.slice(0, 60)); tab = 'Overview'; draw();
     }, 'primary']].filter(Boolean), 'big');
@@ -106,7 +110,7 @@ export async function describe(name, prefix, description, app) {
         const document = await attachment();
         if (!revise && !await replace()) return;
         const r = await api('POST', 'studio/ai/draft', { mode: 'plan', name, prefix, current: revise ? JSON.stringify(draft.plan) : '', prompt, document, app });
-        if (!revise) return begin(r.plan, 'First draft', r.problems);
+        if (!revise) return begin(r.plan, 'First draft', r.problems, r.summaryTrimmed);
         review(r, prompt);
       }), 'primary')];
   }
@@ -142,6 +146,45 @@ export async function describe(name, prefix, description, app) {
       remember('Before removal'); arr.splice(i, 1); after?.();
     }), 'small');
     const card = (...body) => h('section', { class: 'plan-card' }, body);
+    function reviewBuild() {
+      const full = n => p.prefix + ' ' + (n || 'Untitled');
+      const lines = (title, values) => values.length > 0 && [
+        h('h3', {}, title), h('ul', {}, values.map(v => h('li', {}, v)))
+      ];
+      const groups = p.personas.map(full);
+      if (!app && session.user.role === 'admin') groups.unshift(full('Users'), full('Administrators'));
+      const tasks = p.processes.flatMap(m => m.steps.filter(x => x.type === 'task').map(x => {
+        const group = p.personas.includes(x.persona) ? 'new group ' + full(x.persona)
+          : existing?.groups.includes(x.persona) ? 'existing group ' + x.persona
+          : 'check group ' + (x.persona || '(unassigned)');
+        return full(m.name) + ' / ' + x.name + ' → ' + group;
+      }));
+      const links = p.records.flatMap(r => r.fields.filter(f => f.references).map(f => {
+        const target = records.includes(f.references) ? 'new record ' + full(f.references)
+          : references.includes(f.references) ? 'existing record ' + f.references
+          : 'check record ' + f.references;
+        return full(r.name) + '.' + f.name + ' → ' + target;
+      }));
+      const site = app ? full(p.pages[0]?.name) + ' Site' : full('Site');
+      dialog('Review before building', [
+        h('strong', {}, (app ? 'Add to ' : 'Create application and folders for ') + p.name),
+        (existing?.trimmed || draft.summaryTrimmed) && trimmedNote(),
+        lines('Task assignments', tasks), lines('Record references', links),
+        lines('New groups', groups),
+        lines('New records', p.records.map(r => full(r.name) + ' · ' + (r.fields.length + 1) + ' fields including id · ' + (r.rows?.length || 0) + (r.rows?.length === 1 ? ' sample row' : ' sample rows'))),
+        p.records.length > 0 && note('Each record gets a table, forms, a summary and actions. Planned processes replace the default create action.'),
+        lines('New processes', p.processes.map(m => full(m.name) + ' → ' + full(m.record))),
+        lines('New site · ' + site, p.pages.map(x => x.name + ' (' + x.type + ') → ' + full(x.target))),
+        missing.map(msg => h('p', { class: 'error' }, msg))
+      ], [['Back to plan', () => {}], ['Build it', () => {
+        run('Building…', async () => {
+          const result = await api('POST', path + '/build', p);
+          box.close();
+          try { sessionStorage.removeItem(key); sessionStorage.removeItem('pp-apps'); } catch { /* storage disabled */ }
+          forgetNames(); go('/suite/design/app/' + result.uuid);
+        });
+      }, 'primary']]);
+    }
     function overview() {
       return [app ? inventory() : row(text('Application name', p, 'name'), text('Prefix', p, 'prefix')),
         app ? note('Only additions are editable. Leave Pages empty to skip creating a separate site.') : note('Names start with a letter and can contain letters, numbers and spaces. Use up to ten letters or numbers for the prefix.'),
@@ -232,17 +275,12 @@ export async function describe(name, prefix, description, app) {
       for (const x of m.steps) if (x.type === 'task' && !personas.includes(x.persona)) missing.push('Choose a persona for ' + x.name);
     }
     for (const page of p.pages) if (page.target && !pageTargets(page).includes(page.target)) missing.push(page.name + ' needs a replacement for ' + page.target);
-    fill(panel, tabsBar, adminNote(), missing.map(msg => h('p', { class: 'error' }, msg)),
+    fill(panel, tabsBar, adminNote(), draft.summaryTrimmed && !existing?.trimmed && trimmedNote(), missing.map(msg => h('p', { class: 'error' }, msg)),
       tab === 'Overview' && draft.problems?.length > 0 && [h('h3', {}, 'Problems in the AI draft'), draft.problems.map(note)],
       sections[tab]());
     if (!footer.isConnected) box.el.append(footer);
     fill(footer, status, btn('Save and close', () => { persist(); box.close(); }),
-      btn('Build it', () => run('Building…', async () => {
-        const result = await api('POST', path + '/build', p);
-        box.close();
-        try { sessionStorage.removeItem(key); sessionStorage.removeItem('pp-apps'); } catch { /* storage disabled */ }
-        forgetNames(); go('/suite/design/app/' + result.uuid);
-      }), 'primary'));
+      btn('Review build', reviewBuild, 'primary'));
     status.textContent = '';
   }
 }

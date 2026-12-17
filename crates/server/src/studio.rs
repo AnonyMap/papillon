@@ -234,10 +234,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if !planning && current.len() > 20000 { return deny(400, "The current expression is too long to send") }
             if explain && current.trim().is_empty() { return deny(400, "There is nothing to explain yet") }
             let (system, prompt) = if planning {
-                let mut prompt = if current.is_empty() { want } else { format!("Current plan:\n{current}\nRevision request: {want}") };
-                if !context.is_null() {
-                    prompt = format!("Existing application (read only): {context}\nAdditions request: {prompt}");
-                }
+                let prompt = if current.is_empty() { want } else { format!("Current plan:\n{current}\nRevision request: {want}") };
                 (plan::system(u.admin(), &context), prompt)
             } else {
                 let kind = if j["kind"] == "interface" { "an interface (a!... components, laid out with a!localVariables where state is needed)" } else { "an expression" };
@@ -254,26 +251,44 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             };
             // A picture or PDF of a paper form to build from
             let mut docs = vec![];
+            let mut metadata = String::new();
+            if let Some(id) = j["app"].as_str().filter(|_| planning) {
+                metadata.push_str(&format!(", app {id}"));
+            }
             if let (false, Some(name), Some(data)) = (explain, j["document"]["name"].as_str(), j["document"]["data"].as_str()) {
                 use base64::Engine;
                 let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| anyhow::anyhow!(crate::http::Http(400, "The file didn't arrive whole. Try again".into())))?;
                 if bytes.len() > 8 << 20 { return deny(413, "Choose a file up to 8 MiB") }
                 let ext = name.rsplit_once('.').map(|x| x.1.to_ascii_lowercase()).unwrap_or_default();
-                if planning && matches!(ext.as_str(), "gif" | "webp" | "jpg" | "jpeg" | "png") {
-                    if let Err(reason) = crate::ai::plan_images(&app.cfg) { return deny(400, reason) }
+                let picture = matches!(ext.as_str(), "gif" | "webp" | "jpg" | "jpeg" | "png");
+                if picture {
+                    if let Some(reason) = crate::ai::oversized_picture(&app.cfg, bytes.len()) { return deny(413, reason) }
+                }
+                if planning && picture {
                     if !matches!(ext.as_str(),"png" | "jpg" | "jpeg") { return deny(400, "Choose a PNG or JPEG picture") }
-                    if bytes.len() > 5 << 20 { return deny(413, "Choose a picture up to 5 MiB") }
                     if (ext == "png" && !bytes.starts_with(b"\x89PNG\r\n\x1a\n")) || (ext != "png" && !bytes.starts_with(&[0xff,0xd8,0xff])) {
                         return deny(400, "The picture does not match its PNG or JPEG extension")
                     }
                 }
+                // Only recognized extensions reach metering. Count original bytes before extracting text.
+                if planning { metadata.push_str(&format!(", attachment {ext} {} bytes", bytes.len())); }
                 match crate::ai::Doc::new(name, &ext, bytes) { Ok(d) => docs.push(d), Err(e) => return deny(400, e.to_string()) }
             }
             let prompt = if docs.is_empty() || planning { prompt } else { format!("{prompt}\n\nThe attached file shows a form or screen to build from: keep its fields, their order, labels and groupings, and use the right component for each.") };
-            let ask = crate::ai::Ask { system, prompt, fields: vec![], max_tokens: if planning { 16384 } else { 4096 }, docs };
+            let mut ask = crate::ai::Ask { system, prompt, fields: vec![], max_tokens: if planning { 16384 } else { 4096 }, docs };
+            let mut trimmed = false;
+            if !context.is_null() {
+                let header = "Existing application (read only): ";
+                let footer = "\nAdditions request: ";
+                let used = ask.prompt_chars() + header.len() + footer.len();
+                let budget = app.cfg.int("ai.max-prompt-chars").saturating_sub(used as u64);
+                let (summary, cut) = plan::prompt_summary(&context, budget as usize);
+                trimmed = cut;
+                if !summary.is_empty() { ask.prompt = format!("{header}{summary}{footer}{}", ask.prompt); }
+            }
             // A file this service can't read is the person's to change, not the service's failure
-            if !ask.docs.is_empty() { if let Err(e) = crate::ai::check(&app.cfg, &ask) { return deny(400, e.to_string()) } }
-            match crate::ai::metered(app, &u.username, if planning { "Application plan" } else if explain { "Designer explanation" } else { "Designer draft" }, &ask) {
+            if planning || !ask.docs.is_empty() { if let Err(e) = crate::ai::check(&app.cfg, &ask) { return deny(400, e.to_string()) } }
+            match crate::ai::metered_with_detail(app, &u.username, if planning { "Application plan" } else if explain { "Designer explanation" } else { "Designer draft" }, &ask, &metadata) {
                 Err((title, m)) => deny(if title == "Too many AI requests" || title == "The AI service is busy" { 429 } else { 503 }, format!("{title}. {m}")),
                 Ok(Err(e)) => deny(502, format!("The AI service couldn't answer: {e}")),
                 Ok(Ok(a)) => {
@@ -283,7 +298,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                     if planning {
                         if a.truncated { return deny(502, "The provider stopped at the output token limit before completing the plan. Request a smaller plan or ask an administrator to check ai.max-tokens.") }
                         return match plan::draft(x, &j, current, &context) {
-                            Ok((p, problems)) => js(json!({"plan":p,"problems":problems,"model":a.model,"inputTokens":a.input_tokens,"outputTokens":a.output_tokens})),
+                            Ok((p, problems)) => js(json!({"plan":p,"problems":problems,"summaryTrimmed":trimmed,"model":a.model,"inputTokens":a.input_tokens,"outputTokens":a.output_tokens})),
                             Err(e) => deny(502, format!("Invalid application plan: {e}. Try a more specific description.")),
                         }
                     }

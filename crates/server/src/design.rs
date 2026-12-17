@@ -152,6 +152,32 @@ pub(crate) fn settings(h: &PHost, app: &str) -> Result<J> { Ok(h.c.borrow_mut().
 
 // ---- Applications ----
 
+/// Keep valid configured prefixes verbatim. Imported applications may have no
+/// usable prefix. Match the initials suggested in Designer in that case.
+pub(crate) fn object_prefix(name: &str, prefix: &str) -> String {
+    let configured: String = prefix.chars().filter(char::is_ascii_alphanumeric)
+        .skip_while(char::is_ascii_digit).take(10).collect();
+    if !configured.is_empty() { return configured }
+    let mut initials = String::new();
+    for word in name.split_whitespace() {
+        if let Some(c) = word.chars().find(|c| c.is_ascii_alphabetic() || (!initials.is_empty() && c.is_ascii_digit())) {
+            initials.push(c.to_ascii_uppercase());
+            if initials.len() == 3 { break }
+        }
+    }
+    if initials.is_empty() { "APP".into() } else { initials }
+}
+
+#[test]
+fn usable_object_prefix() {
+    for (name, prefix, expected) in [
+        ("Parts & Tools", "", "PT"), ("3D Parts", "", "DP"), ("Studio 2 East", "", "S2E"),
+        ("123 ✨", "", "APP"), ("Tools", "aB2", "aB2"), ("Tools", "8&Z-4", "Z4"),
+    ] {
+        assert_eq!(object_prefix(name, prefix), expected);
+    }
+}
+
 /// Creates an application, and with `generate` the groups and folders that organise and secure it.
 pub(crate) fn new_app(h: &PHost, j: &J) -> Result<J> {
     let s = |k: &str| j[k].as_str().unwrap_or("").trim();
@@ -160,7 +186,7 @@ pub(crate) fn new_app(h: &PHost, j: &J) -> Result<J> {
     let id = create(h, &json!({ "kind": "application", "name": name, "description": s("description"), "url": prefix }))?;
     let mut made = vec![];
     if j["generate"] == true {
-        let p = if prefix.is_empty() { name } else { prefix };
+        let p = object_prefix(name, prefix);
         // Two applications can share a prefix, but two groups can't share a name
         let taken = |kind: &str, n: &str| h.reg.named(kind, n).is_some();
         let one = |kind: &str, what: &str, about: &str, parent: &str| -> Result<String> { create_in(h, &id, kind, &format!("{p} {what}"), about, parent) };

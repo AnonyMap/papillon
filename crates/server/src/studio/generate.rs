@@ -295,9 +295,7 @@ fn lookup(h: &PHost, o: &Obj, app: &str, spec: &J) -> Result<J> {
 
 /// Match the initials suggested by Designer when Application Properties has no prefix.
 pub(super) fn object_prefix(app: &Obj) -> String {
-    let prefix = s(&app.data["prefix"]);
-    if !prefix.is_empty() { return prefix.to_owned() }
-    app.name.split_whitespace().filter_map(|w| w.chars().next()).take(3).collect::<String>().to_uppercase()
+    crate::design::object_prefix(&app.name, s(&app.data["prefix"]))
 }
 
 /// Only use a conventional folder if it belongs to this application.
@@ -308,25 +306,25 @@ pub(super) fn set_folder(h: &PHost, app: &str, spec: &mut J) -> Result<()> {
         _ => return Ok(()),
     };
     let a = need(h, app, Level::Editor)?;
-    let prefix = s(&a.data["prefix"]);
-    let prefix = if prefix.is_empty() { &a.name } else { prefix };
-    if let Some(folder) = h.reg.named(kind, &format!("{prefix} {suffix}")) {
+    let prefix = object_prefix(&a);
+    // Older applications used their full name when the prefix was blank.
+    let legacy = s(&a.data["prefix"]);
+    let legacy = if legacy.is_empty() { &a.name } else { legacy };
+    for p in [prefix.as_str(), legacy] {
+        let Some(folder) = h.reg.named(kind, &format!("{p} {suffix}")) else { continue };
         if h.c
             .borrow_mut()
             .query_opt("select 1 from pp_member where app=$1 and uuid=$2", &[&app, &folder.uuid])?
             .is_some()
         {
             spec["parent"] = json!(folder.uuid);
+            break;
         }
     }
     Ok(())
 }
 
 pub(super) fn build(h: &PHost, id: &str, j: &J) -> Result<J> {
-    build_with_prefix(h, id, j, None)
-}
-
-pub(super) fn build_with_prefix(h: &PHost, id: &str, j: &J, planned: Option<&str>) -> Result<J> {
     h.c.borrow_mut().execute("select pg_advisory_xact_lock(7271002)", &[])?;
     let registry = store::Store::default();
     let refresh = || -> Result<PHost<'_>> {
@@ -360,9 +358,7 @@ pub(super) fn build_with_prefix(h: &PHost, id: &str, j: &J, planned: Option<&str
     if j["lookup"].is_object() {
         return lookup(&stage, &o, app, &j["lookup"]);
     }
-    let prefix = s(&a.data["prefix"]);
-    let prefix = if prefix.is_empty() { &a.name } else { prefix };
-    let prefix = planned.unwrap_or(prefix);
+    let prefix = object_prefix(&a);
     let n = o.name.strip_prefix(&format!("{prefix} ")).unwrap_or(&o.name);
     let base = format!("{prefix}_{n}").replace(|c: char| !c.is_ascii_alphanumeric() && c != '_', "");
     let settings = crate::design::settings(&stage, app)?;
