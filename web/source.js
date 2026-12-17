@@ -323,3 +323,35 @@ export function queryAt(src, start, end) {
   } catch { /* A custom argument or incomplete call stays untouched. */ }
   return hit;
 }
+
+/** Record list design mode. Keep the original source and patch only edited arguments. */
+export function gridColumns(src) {
+  const root = components(src)[0];
+  if (root?.name !== 'gridField' || src.slice(0, root.s).trim() || src.slice(root.e).trim()) return null;
+  const grid = [root.s, root.e], columns = listItems(src, grid, 'columns');
+  const named = ([s, e], keys) => {
+    const group = argGroup(src, [s, e]);
+    if (!group || !group.items.every(i => i.name)) return false;
+    const names = group.items.map(i => i.name.toLowerCase());
+    // A differently cased property could otherwise look absent and be overwritten.
+    return new Set(names).size === names.length && keys.every(k => !names.includes(k.toLowerCase()) || group.items.some(i => i.name === k));
+  };
+  if (!named(grid, ['columns', 'initialSorts']) || !columns || columns.some(span => callName(src, span) !== 'gridColumn' ||
+    !named(span, ['value', 'label', 'align', 'width', 'sortField']))) return null;
+  return { grid, columns: columns.map(span => ({ span, args: args(src, span) })) };
+}
+
+export function columnValue(record, field, link) {
+  const text = `fv!row[${field}]`;
+  return link ? `a!richTextDisplayField(value: a!richTextItem(text: ${text}, link: a!recordLink(recordType: ${record}, identifier: fv!identifier)))` : text;
+}
+
+// Only a direct field or our exact link template is safe to replace from a picker.
+export function columnBinding(record, value) {
+  if (!value) return null;
+  const compact = s => tokens(s).filter(t => t.k !== 'w').map(t => t.t).join('');
+  const code = compact(value), field = /fv!row\[('(?:[^']|'')+'|recordType![\w.]+)\]/.exec(code)?.[1];
+  if (!field) return null;
+  for (const link of [false, true]) if (code === compact(columnValue(record, field, link))) return { field, link };
+  return null;
+}

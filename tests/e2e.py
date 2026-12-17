@@ -134,6 +134,121 @@ def fake_ai():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return f"http://127.0.0.1:{srv.server_port}/v1"
 
+def exercise_record_designer(dee, ben, sql, sql_one):
+    import hashlib
+    section("Record designer, lookup choices, preview writes and related columns")
+    studio = "/suite/api/studio/"
+    c, app = dee("POST", studio+"apps", {"name":"Service desk", "prefix":"SDX", "generate":True})
+    assert c == 200, app
+    fields = [dict(name="id", type="Integer", key=True)] + [
+        dict(name=n, type=t) for n,t in [("title","Text"),("cost","Decimal"),("due","Date"),
+            ("scheduled","DateTime"),("opens","Time"),("active","Boolean"),("owner","User")]]
+    c, obj = dee("POST", studio+"objects", dict(app=app["uuid"], kind="recordType", name="SDX Ticket", table="sdx_ticket", fields=fields))
+    assert c == 200, obj
+    rt = obj["uuid"]
+    path = studio+"objects/"+rt
+    def current(): return dee("GET",path)[1]
+    def save(**kw):
+        c,r = dee("PUT",path,dict(version=current()["version"], **kw))
+        assert c == 200, r
+    def generate(values, **kw):
+        spec = dict(name="priority",label="Priority",recordType="SDX Priority",values=values)
+        spec.update(kw)
+        return dee("POST",path+"/generate",dict(version=current()["version"],lookup=spec))
+    def preview(action, who=dee, **kw):
+        return who("POST",path+"/preview",dict(action=action,version=current()["version"],**kw))
+    def count(): return sql_one("select count(*) from appdata.sdx_ticket")
+    eq("ordinary users cannot generate sample data",preview("sample",ben,count=2)[0],403)
+    eq("ordinary users cannot add preview rows",preview("add",ben,row={"title":"X"})[0],403)
+    eq("duplicate choices refused",generate(["High"," high "])[0],400)
+    eq("no partial lookup",sql_one("select count(*) from pp_object where name='SDX Priority'"),"0")
+    # A collision in the last step must roll back the new object, DDL and data.
+    save(lists=dict(filters=[dict(name="priority",field=current()["data"]["fields"][1]["uuid"],label="Existing")]))
+    before = current()
+    eq("conflicting filter aborts lookup",generate(["High","Low"])[0],400)
+    eq("no leftover lookup table",sql_one("select to_regclass('appdata.sdx_ticket_priority') is null"),"t")
+    eq("no partial revision",current()["version"],before["version"])
+    save(lists=dict(filters=[]))
+    c,r = generate(["High","Low"])
+    assert c == 200, r
+    related = studio+"objects/"+r["lookup"]
+    data = current()["data"]
+    rel = data["relationships"][0]
+    eq("lookup mapped by key",(rel["type"],rel["from"],rel["target"]),("MANY_TO_ONE",data["fields"][-1]["uuid"],r["lookup"]))
+    eq("lookup seeded",sql_one("select string_agg(title,',' order by id) from appdata.sdx_ticket_priority"),"High,Low")
+    check("filter follows relationship",data["filters"][0]["field"].startswith(rel["uuid"]+"/"))
+    eq("existing table cannot become a new lookup",generate(["Replace"],recordType="SDX Other")[0],400)
+    assert sql("alter table appdata.sdx_ticket alter column title set not null")
+    calculated = dict(name="doubleCost", type="Decimal", custom=True, expr="rv!record['recordType!SDX Ticket.fields.cost'] * 2")
+    save(lists=dict(events=True,fields=data["fields"]+[calculated]))
+    eq("stale model cannot generate",dee("POST",path+"/preview",dict(action="sample",version=1,count=1))[0],409)
+    eq("required field",preview("form")[1]["required"],["title"])
+    for row in [{"title":"wrong","doubleCost":99},{"cost":7},{"title":"wrong","id":9},{"title":"wrong","cost":"8x"},{"title":"wrong","active":"nope"},
+                {"title":"wrong","due":"2026-02-29"},{"title":"wrong","priorityId":999}]:
+        eq("invalid preview row refused",preview("add",row=row)[0],400)
+    for n in [0,101,1.5]: eq("invalid sample count refused",preview("sample",count=n)[0],400)
+    eq("rejections leave table empty",count(),"0")
+    c,r = preview("sample",count=2)
+    check("generate on empty table",c==200 and r.get("inserted")==2,r)
+    eq("typed samples with real keys",sql_one("""select count(distinct p.title) from appdata.sdx_ticket t
+        join appdata.sdx_ticket_priority p on t.priorityid=p.id
+        where t.owner='dee' and cost>0 and due is not null and scheduled is not null and opens is not null and active is not null"""),"2")
+    eq("nonempty requires confirmation",preview("sample",count=2)[1],{"confirmationRequired":True})
+    eq("cancel leaves both rows",count(),"2")
+    eq("confirmed append",preview("sample",count=1,confirmed=True)[1],{"inserted":1})
+    row = dict(title="Pump",priorityId=2,cost="18.50",active="false",due="2028-02-29",opens="09:15",scheduled="2028-02-29T13:25")
+    c,r = preview("add",row=row)
+    check("manual preview insert",c==200 and r.get("inserted")==1,r)
+    eq("actual typed values",sql_one("select priorityid,cost,active,due,opens,scheduled from appdata.sdx_ticket where title='Pump'"),"2|18.5|f|2028-02-29|09:15:00|2028-02-29 13:25:00")
+    eq("calculated on write",sql_one("select cf_doublecost from appdata.sdx_ticket where title='Pump'"),"37")
+    events = "pp_events_"+hashlib.sha256(rt.encode()).hexdigest()[:40]
+    eq("preview creation history",sql_one(f"select count(*) from {events} where actor='dee' and operation='Created'"),"4")
+    col = "'recordType!SDX Ticket.relationships.priority.fields.title'"
+    expr = f"""a!gridField(data: 'recordType!SDX Ticket', columns: {{
+        a!gridColumn(label: "Urgency", value: fv!row[{col}], sortField: {col}, width: "NARROW", align: "END"),
+        a!gridColumn(label: "Ticket", value: a!richTextDisplayField(value: a!richTextItem(
+          text: fv!row['recordType!SDX Ticket.fields.title'], link: a!recordLink(recordType: 'recordType!SDX Ticket', identifier: fv!identifier))))
+    }})"""
+    save(change={"fields":{"listViewTemplateExpr":expr}})
+    check("related expression round trip",col in current()["data"]["listExpr"])
+    x = Screen(dee,kind="recordList",type=rt)
+    grid = find(x.ui,lambda v:"filterChoices" in v)
+    assert grid,x.r
+    f = grid["filterChoices"][0]
+    eq("lookup labels in filter",[v["label"] for v in f["options"]],["High","Low"])
+    check("list shows relationship values and links","Pump" in x.text() and "recordLink" in x.text() and "NARROW" in x.text(),grid)
+    c,r = dee("POST","/suite/api/event",dict(screen=x.r["screen"],revision=x.r.get("revision",0),id=grid["#id"],grid={"filters":{f["id"]:["High"]}}))
+    assert c==200,r
+    g = find(r["ui"],lambda v:"filterChoices" in v)
+    eq("filter selects matching parents",g["totalCount"],2)
+    check("low priority excluded","Pump" not in json.dumps(g))
+    eq("lookup label is plain text",f["label"],"Priority")
+    save(roles={"record_type_viewer":{"users":["ben"]}})
+    limited = Screen(ben,kind="recordList",type=rt)
+    check("parent viewer sees tickets",limited.status==200 and "Pump" in limited.text(),limited.r)
+    check("no related values without target access", "Low" not in limited.text() and "High" not in limited.text(),limited.ui)
+    reverse = dict(name="tickets",type="ONE_TO_MANY",target=rt,**{"from":rel["to"],"to":rel["from"]})
+    titles = "'recordType!SDX Priority.relationships.tickets.fields.title'"
+    reverse_grid = f'a!gridField(columns: {{a!gridColumn(label: "Tickets", value: fv!row[{titles}], sortField: {titles})}})'
+    c,r = dee("PUT",related,dict(version=1,lists=dict(relationships=[reverse]),change={"fields":{"listViewTemplateExpr":reverse_grid}}))
+    assert c==200,r
+    children = Screen(dee,kind="recordList",type=rel["target"])
+    check("to-many column includes child values","Pump" in children.text(),children.r)
+    c,r = dee("PUT",related,dict(version=2,lists=dict(rowSecurity=[dict(everyone=True,expr="""a!queryFilter(field: 'recordType!SDX Priority.fields.title', operator: "=", value: "High")""")])))
+    assert c==200,r
+    eq("picker hides inaccessible choices",preview("form")[1]["choices"]["priorityId"],[dict(value=1,label="High")])
+    eq("hidden choice refused",preview("add",row=row)[0],400)
+    save(lists=dict(rowSecurity=[dict(everyone=True,expr="""a!queryFilter(field: 'recordType!SDX Ticket.fields.title', operator: "=", value: "Visible")""")]))
+    eq("hidden rows still require confirmation",preview("sample",count=1)[1],{"confirmationRequired":True})
+    eq("invisible insert rolled back",preview("add",row=dict(title="Private"))[0],403)
+    eq("invisible batch rolled back",preview("sample",count=3,confirmed=True)[0],403)
+    eq("rejected writes leave history unchanged",sql_one(f"select count(*) from {events}"),"4")
+    eq("audit excludes failures and cancellation",sql_one(f"select count(*) from pp_audit where username='dee' and target='{rt}' and action in ('record.add','record.sample')"),"3")
+    eq("row rule permits matching insert",preview("add",row=dict(title="Visible"))[0],200)
+    eq("exactly five stored",count(),"5")
+    check("to-many column hides restricted children","Pump" not in Screen(dee,kind="recordList",type=rel["target"]).text())
+
+
 def exercise_generated(adm, ben, sql, sql_one):
     section("Generate record actions and summary")
     studio = "/suite/api/studio/"
@@ -3989,6 +4104,7 @@ def main():
     oauth.exercise(Client(b, "admin", "first console pw 1"), Client(a, "admin", "first console pw 1"), eq, check, sql, Screen)
 
     sql_one("with d as (delete from pp_audit where username='admin' and action='ai skill' returning 1) select count(*) from d")
+    exercise_record_designer(Client(a, "dee", passwords["dee"]), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_generated(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_plan(Client(a, key=dk), Client(a, "ben", passwords["ben"]), b, sql, sql_one)
 

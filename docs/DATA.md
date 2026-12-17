@@ -2,6 +2,28 @@
 
 Record types in Papillon read and write PostgreSQL tables in the `appdata` schema directly. There is no copy of the data to keep in step, so what you see in a record list is what's in the table at that moment. This page covers the patterns that come up as an application grows: many-to-many relationships, views, indexes and large tables.
 
+## Add a choice list
+
+Open a saved record type in its application. In **Data Model → New field**, enter a display name such as Priority. Choose **Choice list (new record type)** and review the lookup name. Enter up to 200 distinct choices, one per line. For example, enter High and Low.
+
+**Add** saves all the changes together. With the name `priority` on a table called `ticket`, this creates the `ticket_priority` table, a record type with an integer key and a title, and two rows. The new `priorityId` field on Ticket stores the key. The `priority` relationship and list filter use the related record. Existing tickets start with no priority. A name or table conflict cancels the whole operation. Like other application data, these rows live in the database. Plan to load the choices in each environment.
+
+For an existing lookup, choose **Data Model → New relationship → Many of these to one of those**. Match the key fields, check **Add a user filter** and save. The filter uses the first ordinary text field on the related type, falling back to the matched field. To choose another field, open the filter under **User Filters**.
+
+## Enter data in Data Preview
+
+These controls write to the live table. Use a development database for samples. Save your model first. Designers need edit access to the record type. Expression sources are read-only.
+
+- **Add row** shows editable fields, marks required columns and offers choices for related keys. Leave optional fields blank to use database defaults. The picker reads up to 5,000 visible related rows. Load the referenced tables first.
+- **Generate sample data** adds 1 to 100 rows. The generator uses existing visible related values, your username and an accessible group when available. Document fields stay empty. If the table already contains rows, even hidden ones, choose **Append rows** to confirm or **Cancel** to leave it unchanged.
+- Both operations insert through the record writer, recalculate custom fields and log the operation. Enable **Record Events** to see individual creations. A validation error, database constraint or row security rejection rolls back the whole request. Saved rows persist independently of designer undo.
+
+## Design record list columns
+
+Open **List → Design mode**. Select a label to edit that column or choose **Add column**. Select a field on this record or a related record. **Link to record** opens the current list row. Choose a sort field or **No sorting**, set width and alignment, then use the arrows to reorder columns. The trash button removes a column. Keep at least one. Under **Initial sort**, choose a sortable column and direction. Save the record type and open its list to try the links, sorting and filters.
+
+**Expression mode** edits the same `a!gridField` text. Design mode works with named arguments and individual `a!gridColumn` calls. Edit calculated values, custom links and dynamically generated columns in Expression mode. Related fields and filter values follow the reader’s permissions on the related type.
+
 ## Generate forms and a summary
 
 Open a saved record type from its application. Set up the relationships first.

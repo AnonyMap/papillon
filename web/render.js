@@ -235,7 +235,8 @@ function actions(v, cx) {
 function grid(v, cx) {
   const cols = list(v.columns), cells = v.rows?.cells || [], id = v['#id'], size = v.batch > 0 ? v.batch : cells.length, from = v.startIndex || 1, total = v.totalCount ?? cells.length;
   const sort = list(v.sort)[0], op = g => cx.send(id, { grid: g });
-  const al = c => ({ textAlign: { END: 'right', CENTER: 'center', RIGHT: 'right' }[c.align] });
+  const widths = { ICON: '3rem', NARROW: '7rem', NARROW_PLUS: '10rem', MEDIUM: '14rem', WIDE: '22rem', '1X': '8rem', '2X': '16rem', '3X': '24rem' };
+  const al = c => ({ width: widths[c.width], textAlign: { END: 'right', CENTER: 'center', RIGHT: 'right' }[c.align] });
   const picked = list(v.selectionValue), can = v.selectable && !v.disabled;
   const pick = (k, yes) => { const next = v.selectionStyle === 'ROW_HIGHLIGHT' || v.maxSelections === 1 ? (yes ? [k] : []) : yes ? [...picked, k] : picked.filter(p => !same(p, k)); cx.send(id, { value: next }); };
   const body = cells.map((r, n) => { const k = r.k ?? v.ids?.[n] ?? n + from; return h('tr', {}, can && h('td', {}, h('input', { type: 'checkbox', 'aria-label': 'Select row', checked: picked.some(p => same(p, k)), onchange: e => pick(k, e.target.checked) })), cols.map((c, i) => { const x = r.v?.[i], cell = x?.['#t'] === 'cell', bg = cell && color(x.backgroundColor); return h('td', { style: { ...al(c), background: bg || null, color: bg ? on(bg) : null } }, render(cell ? x.value : x, cx)); })); });

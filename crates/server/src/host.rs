@@ -53,6 +53,9 @@ impl<'a> PHost<'a> {
         if self.user.admin() { return Ok(out) }
         let ctx = papillon_expr::Ctx::new(self);
         for o in self.reg.of("recordType") {
+            // A relationship can reach a table without a direct query of its record type.
+            // Apply object access to joined values, filters and sorts as well as row rules.
+            if self.can(&o) < Level::Viewer { out.insert(o.uuid.clone(), records::Guard::Nothing); continue }
             let rules = o.data["rowSecurity"].as_array().cloned().unwrap_or_default();
             // Unknown or inactive imported policy.
             if rules.is_empty() { if o.data["recordSecurity"] == true { out.insert(o.uuid.clone(), records::Guard::Nothing); } continue }
