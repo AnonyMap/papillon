@@ -10,14 +10,26 @@ use papillon_expr::{Ctx, Value};
 use papillon_process::{Engine, Flow, Started, State};
 use serde_json::Value as J;
 
+mod alerts;
+mod repair;
+mod schedule;
+pub use alerts::alerts;
+pub use repair::{can_repair, repair, repair_view};
+pub use schedule::publish_timers;
+
 fn fields(j: &J) -> Fields { Value::from_json(j).fields().cloned().unwrap_or_default() }
 fn word(f: Flow) -> &'static str { match f { Flow::Active => "active", Flow::Completed => "completed", Flow::Failed => "paused" } }
 
 /// Starts a process inside the caller's transaction. `parent` is (process, step) for a synchronous subprocess.
 pub fn start(h: &PHost, o: &Obj, given: &Fields, parent: Option<(i64, i64)>) -> Result<Started> {
-    start_at(h, o, given, parent, None)
+    start_at(h, o, given, parent, Entry::Manual)
 }
-fn start_at(h: &PHost, o: &Obj, given: &Fields, parent: Option<(i64, i64)>, message: Option<(i64, Fields)>) -> Result<Started> {
+enum Entry {
+    Manual,
+    Message(i64, Fields),
+    Timer(i64),
+}
+fn start_at(h: &PHost, o: &Obj, given: &Fields, parent: Option<(i64, i64)>, entry: Entry) -> Result<Started> {
     let current = h.scoped(h.current.clone(), h.user.clone());
     let h = &current;
     let m = o.model()?;
@@ -31,26 +43,38 @@ fn start_at(h: &PHost, o: &Obj, given: &Fields, parent: Option<(i64, i64)>, mess
     let e = Engine { model: &m, host: h, pid: id, initiator, started: chrono::Utc::now().naive_utc() };
     let name = if m.process_name.is_empty() { o.name.clone() } else if m.process_name.trim_start().starts_with('=') { Ctx::new(h).run(&m.process_name, &e.env(&pvs, None)).map(|v| v.to_text()).unwrap_or_else(|_| o.name.clone()) } else { m.process_name.clone() };
     h.c.borrow_mut().execute("update pp_process set name=$2 where id=$1", &[&id, &name.chars().take(500).collect::<String>()])?;
-    let mut s = if let Some((node, ac)) = message {
-        let mut s = e.message_entry(node);
-        let token = s.tokens[0].clone();
-        e.finish(&mut s, &mut pvs, &token, ac)?;
-        s
-    } else {
-        let s = e.start();
-        if s.tokens.is_empty() { bail!("This model needs a message start event") }
-        s
+    let mut s = match entry {
+        Entry::Timer(node) => e.event_entry(node),
+        Entry::Message(node, ac) => {
+            let mut s = e.event_entry(node);
+            let token = s.tokens[0].clone();
+            e.finish(&mut s, &mut pvs, &token, ac)?;
+            s
+        }
+        Entry::Manual => {
+            let s = e.start();
+            if s.tokens.is_empty() { bail!("This model needs a message start event or a scheduled start") }
+            s
+        }
     };
     let f = e.run(&mut s, &mut pvs);
-    persist(h, id, &s, &pvs, f)?;
+    persist(h, &e, &mut s, &pvs, f)?;
     h.pid.set(outer);
     Ok(Started { id, finished: (f == Flow::Completed).then_some(pvs) })
 }
-fn persist(h: &PHost, id: i64, s: &State, pvs: &Fields, f: Flow) -> Result<()> {
+fn persist(h: &PHost, e: &Engine, s: &mut State, pvs: &Fields, f: Flow) -> Result<()> {
+    let id = e.pid;
+    for t in &mut s.tokens {
+        if t.state != "error" { t.alerted = false; continue }
+        if !t.alerted {
+            alerts::notify_error(h, e, t, pvs)?;
+            t.alerted = true;
+        }
+    }
     if f == Flow::Failed { for t in s.tokens.iter().filter(|t| t.state == "error") { h.app.log.error(&format!("process {id} paused at step {}: {}", t.node, t.message)) } }
     let mut c = h.c.borrow_mut();
     // A finished process no longer needs its data types pinned, so their history can be cleaned up
-    c.execute("update pp_process set state=$2, pvs=$3, status=$4, ended_at=case when $4='completed' then now() end, type_versions=case when $4='completed' then null else type_versions end where id=$1", &[&id, &serde_json::to_value(s)?, &Value::map(pvs.clone()).to_json(), &word(f)])?;
+    c.execute("update pp_process set state=$2, pvs=$3, status=$4, ended_at=case when $4='completed' then now() end, type_versions=case when $4='completed' then null else type_versions end where id=$1", &[&id, &serde_json::to_value(&*s)?, &Value::map(pvs.clone()).to_json(), &word(f)])?;
     // Tasks whose step is gone (terminated or timed out) close with it
     let open: Vec<i64> = s.tokens.iter().filter(|t| t.state == "task").map(|t| t.id).collect();
     c.execute("update pp_task set status='cancelled', completed_at=now() where process=$1 and status in ('assigned','accepted') and not (token = any($2))", &[&id, &open])?;
@@ -109,7 +133,7 @@ pub fn send_message(h: &PHost, model: &str, key: &str, body: &Value) -> Result<i
             "select set_config($1, (coalesce(nullif(current_setting($1, true), ''), '0')::int + $2)::text, true)::int", &[&k, &by])?.get(0)) };
         if bump("papillon.message_starts", 1)? > 200 { bail!("Messages started more than 200 processes at once. A process may be messaging itself") }
         if bump("papillon.message_depth", 1)? > 10 { bail!("Messages are starting processes more than 10 deep. A process may be messaging itself") }
-        let r = start_at(h, &o, &Fields::new(), None, Some((n.id, inputs.clone())));
+        let r = start_at(h, &o, &Fields::new(), None, Entry::Message(n.id, inputs.clone()));
         r?;
         bump("papillon.message_depth", -1)?;
         count += 1;
@@ -163,7 +187,7 @@ fn resume(h: &PHost, id: i64, act: &dyn Fn(&Engine, &mut State, &mut Fields) -> 
     let e = Engine { model: &m, host: h, pid: id, initiator: r.get(4), started: r.get::<_, chrono::DateTime<chrono::Utc>>(8).naive_utc() };
     if !act(&e, &mut s, &mut pvs)? { h.pid.set(outer); return Ok(false) }
     let f = e.run(&mut s, &mut pvs);
-    persist(h, id, &s, &pvs, f)?;
+    persist(h, &e, &mut s, &pvs, f)?;
     h.pid.set(outer);
     if let (Flow::Completed, Some(p), Some(t)) = (f, r.get::<_, Option<i64>>(5), r.get::<_, Option<i64>>(6)) {
         resume(h, p, &|e, s, v| { let Some(k) = s.tokens.iter().find(|x| x.id == t && x.state == "sub").cloned() else { return Ok(false) }; e.finish(s, v, &k, pvs.clone())?; Ok(true) })?;
@@ -347,9 +371,40 @@ pub fn work(app: &App) -> Result<bool> {
     let row = match row { Ok(Some(r)) => r, o => { let _ = c.batch_execute("rollback"); o?; return Ok(false) } };
     let (id, kind, p, tries): (i64, String, J, i32) = (row.get(0), row.get(1), row.get(2), row.get(3));
     c.batch_execute("savepoint job")?;
-    let r = run_job(app, &mut c, &kind, &p);
+    if kind == "start" {
+        // Keep the original claim through the process insert and the next due date.
+        let prepared = (|| -> Result<_> {
+            let Some(row) = c.query_opt("select updated_by,version from pp_object where uuid=$1 and not deleted", &[&p["model"].as_str()])? else { return Ok(None) };
+            let user = crate::auth::load(&mut c, row.get(0))?.context("The scheduled start's publisher is inactive")?;
+            let reg = app.store.fresh(&mut c)?;
+            let uuid = p["model"].as_str().context("Missing scheduled model")?;
+            if reg.get(uuid).is_none_or(|o| o.version != row.get::<_,i32>(1)) { bail!("The scheduled model was republished. Retry with its new publisher") }
+            Ok(Some((user, reg)))
+        })();
+        match prepared {
+            Ok(Some((user, reg))) => {
+                let h = PHost::connected(app, c, user, reg, true);
+                let result = schedule::scheduled_start(&h, id, &p);
+                finish_job(app, &mut h.c.borrow_mut(), id, &kind, tries, result)?;
+                h.commit()?;
+                return Ok(true)
+            }
+            r => {
+                finish_job(app, &mut c, id, &kind, tries, r.map(|_| false))?;
+            }
+        }
+    } else {
+        let r = run_job(app, &mut c, &kind, &p);
+        finish_job(app, &mut c, id, &kind, tries, r.map(|_| false))?;
+    }
+    c.batch_execute("commit")?;
+    Ok(true)
+}
+
+fn finish_job(app: &App, c: &mut Conn, id: i64, kind: &str, tries: i32, r: Result<bool>) -> Result<()> {
     match r {
-        Ok(()) => { c.execute("delete from pp_job where id=$1", &[&id])?; }
+        Ok(true) => (), // recurring start advanced in place
+        Ok(false) => { c.execute("delete from pp_job where id=$1", &[&id])?; }
         Err(e) => {
             app.log.error(&format!("job {id} ({kind}) failed: {e:#}"));
             c.batch_execute("rollback to savepoint job")?;
@@ -357,8 +412,7 @@ pub fn work(app: &App) -> Result<bool> {
             else { c.execute("update pp_job set attempts=attempts+1, error=$2, run_at=now() + make_interval(secs => $3) where id=$1", &[&id, &format!("{e:#}"), &(10f64 * 3f64.powi(tries))])?; }
         }
     }
-    c.batch_execute("commit")?;
-    Ok(true)
+    Ok(())
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn email_message(from: &str, recipients: [&str; 3], subject: &str, body: &str, html: bool) -> Result<lettre::Message> {

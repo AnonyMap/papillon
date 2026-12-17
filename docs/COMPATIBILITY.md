@@ -186,6 +186,13 @@ In a record type’s user filter definition, `rf!cost` identifies the current ty
 
 ## Assumptions
 
+### Scheduled starts and process alerts
+
+The process XML writer lives in `crates/process/src/model.rs`. We inferred the start format from intermediate timers. A `core.0` node carries `pre-triggers/timer-trigger/schedule` with absolute and recurring flags, a local ISO `dateTimeExpr`, `timeZone` and `businessCalendar`. Papillon uses a `papillonRecurrence` child for the repeat unit, interval, ISO weekdays (Monday is 1) and month day. Only this marked format activates a start schedule. An unrecognized timer in a foreign package does not automatically launch processes.
+
+Under `pm/papillonAlerts`, recipients use the same assignee elements as tasks. The environment default, queued jobs, notifications and instance repairs stay in the database. These extensions round-trip within Papillon. Neither the recurrence fields nor the alert format has been verified against a real Appian export or importer.
+
+
 We couldn't confirm these. If one is wrong, please open an issue with an example.
 
 - `&` binds more loosely than `+` and more tightly than comparisons.

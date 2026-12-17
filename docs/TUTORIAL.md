@@ -70,3 +70,12 @@ Open Home at `/suite/` and choose **FD Notebook**. Reload the page. You should s
 To add another sighting, start FD Visit again. The site lists the saved notes. Starting visits still happens in the modeler.
 
 The [browser walkthrough](../tests/tutorial.py) exercises these steps and takes the five screenshots. It uses the FD names on a clean run and a unique prefix when called by the shared demo tests.
+
+## Optional exercise · Schedule and repair a process
+
+1. Create a separate process model called **Morning check**. In **Process Properties → Variables**, add an Integer called `amount`. Under **Alerts**, add the expression `pp!initiator`.
+2. Insert an XOR gateway between Start and End. Give its only outgoing flow the condition `pv!amount > 0`. Leave the default empty so this practice instance stops when the amount is missing.
+3. Open Start, choose **Timer → Start on a schedule**, and set **Once** for two minutes from now in your time zone. Save and publish. Wait for the start, then refresh Home to find the error notice.
+4. As a model administrator, open **Monitor → Process Activity → Repair**. Check the gateway error, change `amount` to `7`, choose **Resume** and apply. Look for **Completed** and check the saved value in **View Details**.
+
+For recurrence, retries, skipping a step and restarting an open task, see [Operations](OPERATIONS.md#schedule-a-process).
