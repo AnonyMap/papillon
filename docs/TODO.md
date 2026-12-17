@@ -72,7 +72,7 @@ Order within a section is roughly by value.
 
 ## Processes
 
-- [ ] Extend Orrery to longer reporting periods and models with more than 5,000 matching runs. Preserve task assignment history across archiving and label steps by the model version used at execution. See [current report limits](OPERATIONS.md#process-insights).
+- [ ] Extend Orrery beyond 92 days and 5,000 matching runs while keeping report costs bounded. Show when the 500-visit timing history has rolled over. Preserve task assignment history across archiving and label steps by the model version used at execution. See [current report limits](OPERATIONS.md#process-insights).
 
 - [ ] Compare timer start recurrence, process alert recipients and cleanup actions with real Appian packages. Papillon uses XML extensions and preserves unverified native cleanup codes. Add archive search and paging beyond the 300 most recently ended runs shown in Monitor. Extend monitoring repair to document and other specialized variable types.
 

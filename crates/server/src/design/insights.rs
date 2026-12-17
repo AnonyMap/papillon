@@ -3,6 +3,68 @@
 use super::*;
 use chrono::{Duration, NaiveDate};
 use std::collections::BTreeSet;
+use std::sync::Mutex;
+use std::time::Instant;
+
+// Reject duplicate work before taking a connection. Drop releases the slot on errors too.
+static ACTIVE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+struct Place(String);
+
+impl Place {
+    fn take(who: &str) -> Result<Self> {
+        let key = who.to_lowercase();
+        if !ACTIVE.lock().unwrap().insert(key.clone()) {
+            return deny(429, "You already have a process report running. Try again when it finishes.");
+        }
+        Ok(Self(key))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        ACTIVE.lock().unwrap().remove(&self.0);
+    }
+}
+
+fn timeout() -> anyhow::Error {
+    anyhow!(Http(503, "Process report took too long. Please narrow the range.".into()))
+}
+
+struct Deadline(Instant);
+impl Deadline {
+    fn remaining_ms(&self) -> Result<i32> {
+        let ms = 12_000u128.saturating_sub(self.0.elapsed().as_millis());
+        if ms == 0 {
+            return Err(timeout());
+        }
+        Ok(ms as i32)
+    }
+
+    // The initial statement cap is eight seconds. Tighten it for the final
+    // chunks, respecting any shorter timeout already set by the operator.
+    fn before_query(&self, _h: &PHost) -> Result<()> {
+        let _remaining = self.remaining_ms()?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if _remaining < 8000 {
+            _h.c.borrow_mut().query_one(
+                "select set_config('statement_timeout',least(nullif(setting::int,0),$1::int)::text,true)
+                from pg_settings where name='statement_timeout'",
+                &[&_remaining],
+            )?;
+        }
+        Ok(())
+    }
+}
+
+// Internal offsets also distinguish inaccessible processes for deduplication.
+// Only the compact offsets of processes the caller may open leave this module.
+#[derive(Default)]
+struct Drill(Vec<Option<usize>>);
+impl Drill {
+    fn refs<'a>(&self, indices: impl IntoIterator<Item = &'a usize>) -> Vec<usize> {
+        indices.into_iter().filter_map(|&i| self.0[i]).collect()
+    }
+}
 
 #[derive(Default)]
 struct Step {
@@ -34,8 +96,8 @@ impl Count {
         self.n += n;
         self.runs.insert(i);
     }
-    fn value(&self) -> J {
-        json!({"count":self.n,"runs":self.runs})
+    fn value(&self, drill: &Drill) -> J {
+        json!({"count":self.n,"runs":drill.refs(&self.runs)})
     }
 }
 
@@ -62,7 +124,35 @@ pub(super) fn route(app: &App, u: &User, j: J) -> Result<Resp> {
     if explain && !ai {
         return deny(409, "AI is turned off");
     }
-    let mut page = tx(app, u, |h| report(h, &j))?;
+    let _place = Place::take(&u.username)?;
+    let deadline = Deadline(Instant::now());
+    let mut page = tx(app, u, |h| {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut c = h.c.borrow_mut();
+            c.batch_execute("set transaction isolation level repeatable read, read only")?;
+            c.query_one(
+                "select set_config('statement_timeout',least(nullif(setting::int,0),8000)::text,true)
+                from pg_settings where name='statement_timeout'",
+                &[],
+            )?;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if explain {
+            let limit = app.cfg.int("ai.calls-per-user-hour") as i64;
+            if crate::ai::at_limit(&mut **h.c.borrow_mut(), &u.username, limit)? {
+                return deny(429, "Too many AI requests. Hourly limit reached.");
+            }
+        }
+        report(h, &j, &deadline)
+    }).map_err(|e| {
+        #[cfg(not(target_arch = "wasm32"))]
+        if e.downcast_ref::<postgres::Error>().and_then(|pg| pg.code()) == Some(&postgres::error::SqlState::QUERY_CANCELED) {
+            return timeout();
+        }
+        e
+    })?;
+    deadline.remaining_ms()?;
     page["ai"] = json!(ai);
     #[cfg(not(target_arch = "wasm32"))]
     if explain {
@@ -78,7 +168,7 @@ fn explain_page(app: &App, u: &User, page: &J) -> Result<J> {
         json!({"duration":s["duration"],"wait":s["wait"],"visits":s["count"],"repeatVisits":s["extra"],"open":s["open"]["count"],"currentWait":s["age"]})).collect();
     let ask = crate::ai::Ask {
         system: "What is slowing these processes down? Give a brief plain-text assessment and one check to try. Refer to steps only by rank (first is #1, descending mean duration). Times are seconds. Wait is part of completed duration. Current wait is age of open work. Missing samples are unknown. Do not infer causes or sum parallel steps. Starts and completions are independent; steps describe starts.".into(),
-        prompt: json!({"started":page["started"].as_array().unwrap().len(),"completed":page["completed"].as_array().unwrap().len(),
+        prompt: json!({"started":page["startedCount"],"completed":page["completedCount"],
             "cycle":page["cycle"],"steps":steps,"tasks":page["taskCount"],"overdue":page["lateCount"]}).to_string(),
         fields: vec![], max_tokens: 600, docs: vec![],
     };
@@ -98,7 +188,7 @@ fn narrow() -> anyhow::Error {
     anyhow!(Http(413, "Too much history. Choose fewer models or a shorter date range.".into()))
 }
 
-fn report(h: &PHost, j: &J) -> Result<J> {
+fn report(h: &PHost, j: &J, deadline: &Deadline) -> Result<J> {
     let date = |k: &str| {
         j[k].as_str()
             .filter(|x| x.len() == 10)
@@ -112,16 +202,6 @@ fn report(h: &PHost, j: &J) -> Result<J> {
     }
     let midnight = |d: NaiveDate| d.and_hms_opt(0, 0, 0).unwrap().and_utc();
     let (lo, hi) = (midnight(first), midnight(last) + Duration::days(1));
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let mut c = h.c.borrow_mut();
-        c.batch_execute("set transaction isolation level repeatable read, read only")?;
-        c.query_one(
-            "select set_config('statement_timeout',least(nullif(setting::int,0),8000)::text,true)
-            from pg_settings where name='statement_timeout'",
-            &[],
-        )?;
-    }
     let app = j["app"].as_str().filter(|s| !s.is_empty());
     if let Some(a) = app {
         if need(h, a, Level::Viewer)?.kind != "application" {
@@ -143,19 +223,21 @@ fn report(h: &PHost, j: &J) -> Result<J> {
         models.insert(id.clone(), o);
     }
 
+    let managed: Vec<_> = ids.iter().filter(|id| crate::proc::can_repair(h, id)).map(String::as_str).collect();
+    deadline.before_query(h)?;
     // Separate index scans: completions include runs that started before the window.
     let rows = h.c.borrow_mut().query("
-        select id,model,model_version,status,started_at,ended_at,false from pp_process
+        select id,model,model_version,status,started_at,ended_at,false,initiator from pp_process
             where model=any($1) and started_at >= $2 and started_at < $3
-        union all select id,model,model_version,status,started_at,ended_at,false from pp_process
+        union all select id,model,model_version,status,started_at,ended_at,false,initiator from pp_process
             where model=any($1) and status='completed' and ended_at >= $2 and ended_at < $3 and started_at < $2
-        union all select id,model,model_version,summary->>'status',(summary->>'startedAt')::timestamptz,ended_at,true from pp_process_archive
-            where model=any($1) and left(summary->>'startedAt',10) between $4 and $5
+        union all select id,model,model_version,summary->>'status',(summary->>'startedAt')::timestamptz,ended_at,true,initiator from pp_process_archive
+            where model=any($1) and (model=any($6) or lower(initiator)=lower($7)) and left(summary->>'startedAt',10) between $4 and $5
             and (summary->>'startedAt')::timestamptz >= $2 and (summary->>'startedAt')::timestamptz < $3
-        union all select id,model,model_version,summary->>'status',(summary->>'startedAt')::timestamptz,ended_at,true from pp_process_archive
-            where model=any($1) and ended_at >= $2 and ended_at < $3 and summary->>'status'='completed'
+        union all select id,model,model_version,summary->>'status',(summary->>'startedAt')::timestamptz,ended_at,true,initiator from pp_process_archive
+            where model=any($1) and (model=any($6) or lower(initiator)=lower($7)) and ended_at >= $2 and ended_at < $3 and summary->>'status'='completed'
             and coalesce((summary->>'startedAt')::timestamptz < $2,true)
-        limit 5001", &[&ids,&lo,&hi,&(first-Duration::days(1)).to_string(),&(last+Duration::days(1)).to_string()])?;
+        limit 5001", &[&ids,&lo,&hi,&(first-Duration::days(1)).to_string(),&(last+Duration::days(1)).to_string(),&managed,&h.user.username])?;
     if rows.len() > 5000 {
         return Err(narrow());
     }
@@ -164,6 +246,7 @@ fn report(h: &PHost, j: &J) -> Result<J> {
         days.insert(first + Duration::days(n), Default::default());
     }
     let (mut runs, mut started, mut completed, mut cycles, mut measured) = (vec![], vec![], vec![], vec![], vec![]);
+    let mut drill = Drill::default();
     let mut live = vec![];
     let mut archived = vec![];
     let mut index = HashMap::new();
@@ -172,7 +255,11 @@ fn report(h: &PHost, j: &J) -> Result<J> {
         let status: Option<&str> = r.get(3);
         let (start, end, old): (Option<Time>, Option<Time>, bool) = (r.get(4), r.get(5), r.get(6));
         let cycle = start.zip(end).filter(|(s, e)| status == Some("completed") && s <= e).map(|(s, e)| (e - s).as_seconds_f64());
-        runs.push(json!({"id":id.to_string(),"model":m,"version":v,"status":status,"start":start,"end":end,"archive":old,"cycle":cycle}));
+        let open = managed.contains(&m.as_str()) || r.get::<_, &str>(7).eq_ignore_ascii_case(&h.user.username);
+        drill.0.push(open.then_some(runs.len()));
+        if open {
+            runs.push(json!({"id":id.to_string(),"model":m,"version":v,"status":status,"start":start,"end":end,"archive":old,"cycle":cycle}));
+        }
         if let Some(s) = start.filter(|s| (lo..hi).contains(s)) {
             days.get_mut(&s.date_naive()).unwrap().0.push(i);
             started.push(i);
@@ -192,30 +279,36 @@ fn report(h: &PHost, j: &J) -> Result<J> {
             }
         }
     }
-    let (mut steps, paths) = history(h, &ids, &index, &live, &archived)?;
-    let (owners, task_count, late) = assignments(h, &live, &index, &mut steps)?;
+    let (mut steps, paths) = history(h, &ids, &index, &live, &archived, deadline)?;
+    deadline.before_query(h)?;
+    let (owners, tasks, late) = assignments(h, &live, &index, &mut steps, &managed, &drill)?;
     if steps.len() + paths.len() + owners.len() > MAX_GROUPS {
         return Err(narrow());
     }
-    let (ranked, routes) = rank(&models, steps, paths);
-    let daily: Vec<_> = days.into_iter().map(|(day, (a, b))| json!({"day":day,"started":a,"completed":b})).collect();
-    Ok(json!({"runs":runs,"started":started,"completed":completed,"cycle":stats(&mut cycles),"measured":measured,
-        "days":daily,"steps":ranked,"paths":routes,"people":owners,"taskCount":task_count,"lateCount":late}))
+    let (ranked, routes) = rank(&models, steps, paths, &drill);
+    let daily: Vec<_> = days.into_iter().map(|(day, (a, b))| {
+        json!({"day":day,"startedCount":a.len(),"completedCount":b.len(),"started":drill.refs(&a),"completed":drill.refs(&b)})
+    }).collect();
+    Ok(json!({"runs":runs,"startedCount":started.len(),"completedCount":completed.len(),
+        "started":drill.refs(&started),"completed":drill.refs(&completed),"cycle":stats(&mut cycles),"measured":drill.refs(&measured),
+        "days":daily,"steps":ranked,"paths":routes,"people":owners,"taskCount":tasks.n,"lateCount":late.n,
+        "taskRuns":drill.refs(&tasks.runs),"lateRuns":drill.refs(&late.runs)}))
 }
 
-// The browser gets one safe row per process. Metrics reference offsets into that same snapshot.
+// All contributing processes, including those available only in aggregates.
 type Index = HashMap<i64, (usize, String)>;
 type Steps = BTreeMap<(String, i64), Step>;
 type Paths = BTreeMap<(String, i64, i64), Count>;
 
-fn history(h: &PHost, ids: &[String], index: &Index, live: &[i64], archived: &[i64]) -> Result<(Steps, Paths)> {
+fn history(h: &PHost, ids: &[String], index: &Index, live: &[i64], archived: &[i64], deadline: &Deadline) -> Result<(Steps, Paths)> {
     let mut steps = Steps::new();
     let mut paths = Paths::new();
     let mut samples = 0;
     // Count each outstanding multi-instance batch once. Its oldest blocked token sets its age.
+    let now = chrono::Utc::now().timestamp_millis();
     let pending = "coalesce((select jsonb_agg(jsonb_build_array(node,n,age)) from (
         select (t->>'node')::bigint node,count(distinct coalesce(t->>'batch',t->>'id')) n,
-            extract(epoch from now())-min((t->>'waiting')::bigint)/1000.0 age
+            min((t->>'waiting')::bigint) age
         from jsonb_array_elements(state->'tokens') t
         where t->>'state' in ('task','message','timer','rule','sub','error') group by 1
     ) batches),'[]')";
@@ -229,22 +322,23 @@ fn history(h: &PHost, ids: &[String], index: &Index, live: &[i64], archived: &[i
                 coalesce(nullif({col}->'visits','null'),'[]'),coalesce(nullif({col}->'paths','null'),'{{}}'),{open}
                 from {table} where id=any($1) and model=any($2)");
         for chunk in keys.chunks(100) {
+            deadline.before_query(h)?;
             for r in h.c.borrow_mut().query(&query, &[&chunk, &ids])? {
                 let (i, m) = &index[&r.get::<_, i64>(0)];
                 let mut done: BTreeMap<i64, i64> = serde_json::from_value(r.get(1))?;
                 let visits: Vec<(i64, i64, i64)> = serde_json::from_value(r.get(2))?;
                 let edges: BTreeMap<i64, BTreeMap<i64, usize>> = serde_json::from_value(r.get(3))?;
-                let open: Vec<(i64, usize, Option<f64>)> = serde_json::from_value(r.get(4))?;
+                let open: Vec<(i64, usize, Option<i64>)> = serde_json::from_value(r.get(4))?;
                 samples += open.len() + done.len() + visits.len() + edges.values().map(BTreeMap::len).sum::<usize>();
                 if samples > 250_000 {
                     return Err(narrow());
                 }
-                for (node, n, age) in open {
+                for (node, n, since) in open {
                     let step = steps.entry((m.clone(), node)).or_default();
                     step.open.add(*i, n);
                     *done.entry(node).or_default() += n as i64;
-                    if let Some(age) = age {
-                        step.ages.push(age.max(0.));
+                    if let Some(ms) = since {
+                        step.ages.push(now.saturating_sub(ms).max(0) as f64 / 1000.);
                         step.aged.push(*i);
                     }
                 }
@@ -274,10 +368,10 @@ fn history(h: &PHost, ids: &[String], index: &Index, live: &[i64], archived: &[i
     Ok((steps, paths))
 }
 
-fn assignments(h: &PHost, live: &[i64], index: &Index, steps: &mut Steps) -> Result<(Vec<J>, usize, usize)> {
+fn assignments(h: &PHost, live: &[i64], index: &Index, steps: &mut Steps, managed: &[&str], drill: &Drill) -> Result<(Vec<J>, Count, Count)> {
     let mut people = BTreeMap::<(String, String), (Count, Count, Count)>::new();
     let mut tasks = HashSet::new();
-    let mut late = 0;
+    let (mut total, mut late) = (Count::default(), Count::default());
     let mut fallback = BTreeMap::<(i64, i64), Vec<f64>>::new();
     let assignments = h.c.borrow_mut().query(
         "select t.id,t.process,t.node,t.status,
@@ -293,19 +387,25 @@ fn assignments(h: &PHost, live: &[i64], index: &Index, steps: &mut Steps) -> Res
         let (i, m) = &index[&r.get::<_, i64>(1)];
         let status: &str = r.get(3);
         let overdue: bool = r.get(4);
-        let (all, open, due) = people.entry((r.get(5), r.get(6))).or_default();
-        all.add(*i, 1);
-        if matches!(status, "assigned" | "accepted") {
-            open.add(*i, 1);
-        }
-        if overdue {
-            due.add(*i, 1);
-        }
-        if people.len() > MAX_GROUPS {
-            return Err(narrow());
+        let kind: &str = r.get(5);
+        if kind == "group" || managed.contains(&m.as_str()) {
+            let (all, open, due) = people.entry((kind.to_owned(), r.get(6))).or_default();
+            all.add(*i, 1);
+            if matches!(status, "assigned" | "accepted") {
+                open.add(*i, 1);
+            }
+            if overdue {
+                due.add(*i, 1);
+            }
+            if people.len() > MAX_GROUPS {
+                return Err(narrow());
+            }
         }
         if tasks.insert(r.get::<_, i64>(0)) {
-            late += usize::from(overdue);
+            total.add(*i, 1);
+            if overdue {
+                late.add(*i, 1);
+            }
             if let Some(sec) = r.get::<_, Option<f64>>(7).filter(|_| status == "completed") {
                 let node = r.get::<_, i64>(2);
                 if !steps.get(&(m.clone(), node)).is_some_and(|s| s.timed.contains(i)) {
@@ -333,13 +433,13 @@ fn assignments(h: &PHost, live: &[i64], index: &Index, steps: &mut Steps) -> Res
         .into_iter()
         .map(|((kind, id), (a, b, c))| {
             let name = if kind == "group" { h.reg.get(&id).filter(|g| g.kind == "group").map(|g| g.name.clone()) } else { None };
-            json!({"kind":kind,"id":id,"name":name.unwrap_or(id),"all":a.value(),"open":b.value(),"overdue":c.value()})
+            json!({"kind":kind,"id":id,"name":name.unwrap_or(id),"all":a.value(drill),"open":b.value(drill),"overdue":c.value(drill)})
         })
         .collect();
-    Ok((owners, tasks.len(), late))
+    Ok((owners, total, late))
 }
 
-fn rank(models: &HashMap<String, Obj>, steps: Steps, paths: Paths) -> (Vec<J>, Vec<J>) {
+fn rank(models: &HashMap<String, Obj>, steps: Steps, paths: Paths, drill: &Drill) -> (Vec<J>, Vec<J>) {
     let label = |m: &String, node: i64| {
         models[m]
             .model()
@@ -348,14 +448,37 @@ fn rank(models: &HashMap<String, Obj>, steps: Steps, paths: Paths) -> (Vec<J>, V
             .unwrap_or_else(|| format!("Step {node}"))
     };
     let mut ranked: Vec<_> = steps.into_iter().map(|((m,node),mut s)| json!({
-        "model":m,"node":node,"name":label(&m,node),"runs":s.runs,"count":s.count,"loops":s.loops,"extra":s.extra,
-        "open":s.open.value(),"age":stats(&mut s.ages),"aged":s.aged,"timed":s.timed,"duration":stats(&mut s.elapsed),"wait":stats(&mut s.waits)
+        "model":m,"node":node,"name":label(&m,node),"runs":drill.refs(&s.runs),"count":s.count,"loopCount":s.loops.len(),"loops":drill.refs(&s.loops),"extra":s.extra,
+        "open":s.open.value(drill),"age":stats(&mut s.ages),"aged":drill.refs(&s.aged),"timed":drill.refs(&s.timed),"duration":stats(&mut s.elapsed),"wait":stats(&mut s.waits)
     })).collect();
     let mean = |s: &J| s["duration"]["mean"].as_f64().unwrap_or(-1.);
     ranked.sort_by(|a, b| mean(b).total_cmp(&mean(a)));
     let routes: Vec<_> = paths
         .into_iter()
-        .map(|((m, a, b), c)| json!({"model":m,"from":label(&m,a),"to":label(&m,b),"edge":[a,b],"taken":c.value()}))
+        .map(|((m, a, b), c)| json!({"model":m,"from":label(&m,a),"to":label(&m,b),"edge":[a,b],"taken":c.value(drill)}))
         .collect();
     (ranked, routes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_slots_are_per_user_and_released_on_drop() {
+        let first = Place::take("Reporter").unwrap();
+        assert!(Place::take("reporter").is_err());
+        let _other = Place::take("someone else").unwrap();
+        drop(first);
+        assert!(Place::take("reporter").is_ok());
+    }
+
+    #[test]
+    fn expired_report_stops_before_another_chunk() {
+        let elapsed = std::time::Duration::from_secs(12);
+        let err = Deadline(Instant::now() - elapsed).remaining_ms().unwrap_err();
+        let Http(status, message) = err.downcast_ref::<Http>().unwrap();
+        assert_eq!(*status, 503);
+        assert!(message.contains("narrow the range"));
+    }
 }

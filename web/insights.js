@@ -46,7 +46,7 @@ export async function reportPage(box, app) {
   fill(box, h('section', { class: 'block' }, h('div', { class: 'row tight-wrap' },
     field('Application', apps), field('Process models', choices, 'Leave empty for all visible models, up to 100.'),
     field('From (UTC)', from), field('Through (UTC)', to), btn('Analyze', () => run(), 'primary')),
-    hint('Choose up to 92 days. Select a figure to see its processes.')), out);
+    hint('Choose up to 92 days. Linked figures list only processes you started or can repair.')), out);
   await load();
   if (choices.length) await run();
 }
@@ -84,28 +84,28 @@ function draw(out, p, names, filters, explain) {
   }
   const cycles = ['median', 'p90'];
   for (const k of cycles) csv.push(['Cycle', '', '', k + ' (s)', p.cycle?.[k], filters.from, filters.to]);
-  for (const k of ['started', 'completed']) csv.push(['Total', '', '', k, p[k].length, filters.from, filters.to]);
-  const peak = Math.max(0, ...p.days.flatMap(d => [d.started.length, d.completed.length]));
+  for (const k of ['started', 'completed']) csv.push(['Total', '', '', k, p[k + 'Count'], filters.from, filters.to]);
+  const peak = Math.max(0, ...p.days.flatMap(d => [d.startedCount, d.completedCount]));
   const bar = (d, k) => {
-    const n = d[k].length, label = d.day + ' · ' + n + ' ' + k;
-    return h(n ? 'button' : 'span', { type: n ? 'button' : null, class: k, title: label,
-      'aria-label': n ? label : null, onclick: () => n && inspect(label, d[k]),
+    const refs = d[k], n = d[k + 'Count'], label = d.day + ' · ' + n + ' ' + k;
+    return h(refs.length ? 'button' : 'span', { class: k, title: label,
+      ...(refs.length ? { type: 'button', 'aria-label': label, onclick: () => inspect(label, refs) } : {}),
       style: { height: 100 * n / (peak || 1) + '%', minHeight: n ? '3px' : '0' } });
   };
-  const highs = p.days.flatMap(d => [d.started, d.completed]).filter(a => a.length === peak);
+  const highs = p.days.flatMap(d => ['started', 'completed'].filter(k => d[k + 'Count'] === peak).flatMap(k => d[k]));
   const chart = h('section', { class: 'block' }, h('h2', {}, 'Daily volume · UTC'),
-    h('div', { class: 'volume-key' }, h('span', { class: 'started' }, 'Started'), h('span', { class: 'completed' }, 'Completed'), h('span', {}, 'Peak ', metric('Peak days', [...new Set(highs.flat())], peak))),
+    h('div', { class: 'volume-key' }, h('span', { class: 'started' }, 'Started'), h('span', { class: 'completed' }, 'Completed'), h('span', {}, 'Peak ', metric('Peak days', [...new Set(highs)], peak))),
     h('div', { class: 'volume-chart' }, p.days.map(d => h('div', { title: d.day }, bar(d, 'started'), bar(d, 'completed')))),
     h('div', { class: 'volume-dates' }, h('time', {}, filters.from), filters.to !== filters.from && h('time', {}, filters.to)));
   const volume = p.days.map(d => {
-    for (const k of ['started', 'completed']) csv.push(['Volume', '', d.day, k, d[k].length, filters.from, filters.to]);
+    for (const k of ['started', 'completed']) csv.push(['Volume', '', d.day, k, d[k + 'Count'], filters.from, filters.to]);
     return [d.day,
-      metric(d.day + ' starts', d.started), metric(d.day + ' completions', d.completed)];
+      metric(d.day + ' starts', d.started, d.startedCount), metric(d.day + ' completions', d.completed, d.completedCount)];
   });
   const step = e => [name(e.model), e.name + ' (#' + e.node + ')'];
-  const total = (key, value, label) => {
+  const total = (refs, value, label) => {
     csv.push(['Tasks', '', '', label, value, filters.from, filters.to]);
-    return metric(label, [...new Set(p.people.flatMap(e => e[key].runs))], value);
+    return metric(label, refs, value);
   };
   const blocks = [
     group('Bottlenecks', ['Visits', 'Timed', 'Mean (s)', 'P90 (s)', 'Mean wait (s)', 'P90 wait (s)'], p.steps,
@@ -115,24 +115,24 @@ function draw(out, p, names, filters, explain) {
     group('Waiting now', ['Open', 'Mean age (s)', 'P90 age (s)'], p.steps.filter(e => e.open.count), step,
       e => [e.open.count, e.age?.mean, e.age?.p90], (e, k) => k ? e.aged : e.open.runs,
       'Current token waits, including errors. Age uses the longest timed wait per process at this step.'),
-    group('Rework', ['Processes', 'Extra visits'], p.steps.filter(e => e.loops.length), step,
-      e => [e.loops.length, e.extra], e => e.loops, 'Steps visited more than once in the same process, including open visits.'),
+    group('Rework', ['Processes', 'Extra visits'], p.steps.filter(e => e.loopCount), step,
+      e => [e.loopCount, e.extra], e => e.loops, 'Steps visited more than once in the same process, including open visits.'),
     group('Gateway paths', ['Traversals'], p.paths, e => [name(e.model), e.from + ' → ' + e.to + ' (' + e.edge.join(' → ') + ')'],
       e => [e.taken.count], e => e.taken.runs, 'Each selected branch counts once per traversal.'),
     group('Task assignments', ['Total', 'Open', 'Overdue'], p.people, e => [e.kind, e.name || 'Unassigned'],
       e => [e.all.count, e.open.count, e.overdue.count], (e, k) => [e.all, e.open, e.overdue][k].runs,
-      [total('all', p.taskCount, 'Distinct tasks'), ' distinct tasks · ', total('overdue', p.lateCount, 'Overdue tasks'),
-        ' overdue. Shared tasks count for each assignee. Archives have no assignments.'])
+      [total(p.taskRuns, p.taskCount, 'Distinct tasks'), ' distinct tasks · ', total(p.lateRuns, p.lateCount, 'Overdue tasks'),
+        ' overdue. Shared tasks count for each assignee. Individual rows cover only models you can repair. Archives have no assignments.'])
   ];
   fill(out, h('div', { class: 'row tight-wrap report-actions' }, btn('Download CSV', () => download(csv)),
-    p.ai && p.runs.length > 0 && [btn('What’s slowing this down?', explain), hint('Refresh and send aggregate numbers only to the AI service.')]),
+    p.ai && (p.startedCount || p.completedCount) > 0 && [btn('What’s slowing this down?', explain), hint('Refresh and send aggregate numbers only to the AI service.')]),
     p.summary && h('section', { class: 'block' }, h('h2', {}, 'AI assessment'), h('p', { style: { whiteSpace: 'pre-wrap' } }, p.summary)),
-    h('div', { class: 'mon' }, card('Started', p.started), card('Completed', p.completed),
+    h('div', { class: 'mon' }, card('Started', p.started, p.startedCount), card('Completed', p.completed, p.completedCount),
       card('Median cycle', p.measured, seconds(p.cycle?.median)), card('P90 cycle', p.measured, seconds(p.cycle?.p90))),
     hint('Cycle times cover completions in the range. Steps, paths and assignments cover processes started in the range.'),
     chart, h('details', {}, h('summary', {}, 'Daily counts'),
       h('div', { style: { maxHeight: '250px', overflow: 'auto' } }, table(['Day', 'Started', 'Completed'], volume.reverse()))),
-    p.runs.length ? blocks : hint('No processes started or completed in this period.'));
+    (p.startedCount || p.completedCount) ? blocks : hint('No processes started or completed in this period.'));
 }
 
 function download(rows) {

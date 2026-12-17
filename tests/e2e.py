@@ -197,7 +197,7 @@ def exercise_insights(adm, viewer, user, ai, sql, sql_one):
         (-321,-324,1,1,'private-task','{{}}',now()-interval '1 hour'),(-322,-324,2,1,'private-task','{{}}',null);
         insert into pp_task_assignee values (-321,'user','ana'),(-321,'group','inspectors'),(-322,'user','ana')""")
     eq("Monitor opens even with a nameless archive",adm("GET",studio+"monitor")[0],200)
-    c, p = report(viewer)
+    c, p = report()
     assert c == 200, p
     eq("independent daily starts and completions",[(len(d["started"]),len(d["completed"])) for d in p["days"]],[(1,2),(3,2)])
     check("no titles, task inputs, variables or log text","private-" not in json.dumps(p),p)
@@ -210,6 +210,39 @@ def exercise_insights(adm, viewer, user, ai, sql, sql_one):
     eq("gateway traversals",p["paths"][0]["taken"]["count"],3)
     eq("task counts by user and group",[(x["id"],x["all"]["count"],x["overdue"]["count"]) for x in p["people"]],[("inspectors",1,1),("ana",2,1)])
     eq("shared tasks counted once in totals",(p["taskCount"],p["lateCount"]),(2,1))
+    def ids(page, refs):
+        return sorted(page["runs"][i]["id"] for i in refs)
+    eq("manager sees path contributors",ids(p,p["paths"][0]["taken"]["runs"]),["-321","-322"])
+    eq("manager sees overdue assignee process",ids(p,p["people"][1]["overdue"]["runs"]),["-324"])
+    # An archive ending in range but started earlier uses a separate scan.
+    assert sql(f"""insert into pp_process_archive(id,model,model_version,initiator,ended_at,summary)
+        values (-327,'{m}',1,'admin','2031-02-01 00:00:01Z',
+        '{{"status":"completed","startedAt":"2031-01-31T23:59:00Z"}}')""")
+    c,v = report(viewer)
+    assert c == 200, v
+    eq("viewer gets no foreign run identifiers",v["runs"],[])
+    eq("both foreign archives excluded from totals",v["cycle"]["n"],3)
+    eq("viewer sees path totals only",v["paths"][0]["taken"],{"count":3,"runs":[]})
+    eq("viewer sees only group totals",[(x["id"],x["overdue"]) for x in v["people"]],[("inspectors",{"count":1,"runs":[]})])
+    eq("viewer gets no task references",(v["taskRuns"],v["lateRuns"]),([],[]))
+    eq("viewer sees no step references",[(x["runs"],x["loops"],x["timed"],x["aged"],x["open"]["runs"]) for x in v["steps"]],[([],[],[],[],[])]*2)
+    eq("viewer retains rework totals",(v["steps"][0]["loopCount"],v["steps"][0]["extra"]),(1,1))
+    eq("live volume remains aggregate",(v["startedCount"],v["completedCount"],v["started"],v["completed"],v["measured"]),(3,3,[],[],[]))
+    eq("daily figures also aggregate",[(d["startedCount"],d["completedCount"],d["started"],d["completed"]) for d in v["days"]],[(1,2,[],[]),(2,1,[],[])])
+    assert sql("""update pp_process set initiator='DeE' where id in (-321,-324);
+        update pp_process_archive set initiator='DeE' where id in (-326,-327)""")
+    v = report(viewer)[1]
+    eq("initiator sees both archive branches",ids(v,v["completed"]),["-321","-326","-327"])
+    eq("mixed path retains total and own runs only", (v["paths"][0]["taken"]["count"],ids(v,v["paths"][0]["taken"]["runs"])),(3,["-321"]))
+    eq("initiator sees own repeats",ids(v,v["steps"][0]["loops"]),["-321","-326"])
+    eq("initiator sees own group drill but no individual workload",[(x["id"],ids(v,x["overdue"]["runs"])) for x in v["people"]],[("inspectors",["-324"])])
+    eq("initiator sees own overdue process",ids(v,v["lateRuns"]),["-324"])
+    assert sql("delete from pp_process_archive where id=-327")
+    eq("grant model repair",adm("PUT",path,dict(version=2,roles={"ADMIN_OWNER":{"users":["admin","dee"]}}))[0],200)
+    v = report(viewer)[1]
+    eq("model manager sees all path contributors", ids(v,v["paths"][0]["taken"]["runs"]),["-321","-322"])
+    eq("model manager sees individual workload",v["people"][1]["id"],"ana")
+    eq("restore Viewer",adm("PUT",path,dict(version=3,roles={"VIEWER":{"users":["dee"]}}))[0],200)
     c,r = report(node=ai,explain=True,prompt="private-injection")
     check("metered explanation", c==200 and r.get("summary","").startswith("Plain answer"),r)
     prompt = json.loads(AI_SEEN[-1]["messages"][-1]["content"])
@@ -217,6 +250,14 @@ def exercise_insights(adm, viewer, user, ai, sql, sql_one):
         return x is None or isinstance(x,(float,int)) or isinstance(x,list) and all(map(numeric,x)) or isinstance(x,dict) and all(map(numeric,x.values()))
     check("AI receives only aggregates", numeric(prompt) and prompt["cycle"]["median"]==25 and "runs" not in str(prompt) and "private-" not in str(AI_SEEN[-1]),prompt)
     eq("AI audit reservation",sql_one("select count(*) from pp_audit where action='ai skill' and target='Process insights' and detail='asking'"),"1")
+    eq("viewer can explain the visible totals",report(viewer,node=ai,explain=True)[0],200)
+    prompt = json.loads(AI_SEEN[-1]["messages"][-1]["content"])
+    eq("AI counts all visible starts and completions, including aggregate-only runs",(prompt["started"],prompt["completed"]),(4,4))
+    for _ in range(2):
+        eq("explanation within quota",report(node=ai,explain=True)[0],200)
+    before = len(AI_SEEN)
+    eq("AI quota checked before report validation",report(node=ai,explain=True,models=[])[0],429)
+    eq("over quota explanation not sent",len(AI_SEEN),before)
     assert sql("""insert into pp_task(id,process,token,node,name,status,owner,inputs,created_at,completed_at)
         values (-323,-322,4,4,'private-task','completed','ana','{}','2031-02-02 00:00:00Z','2031-02-02 00:00:03Z')""")
     legacy = next(s for s in report(viewer)[1]["steps"] if s["node"]==4)
@@ -5001,9 +5042,10 @@ def main():
     import oauth
     oauth.exercise(Client(b, "admin", "first console pw 1"), Client(a, "admin", "first console pw 1"), eq, check, sql, Screen)
 
-    sql_one("with d as (delete from pp_audit where username='admin' and action='ai skill' returning 1) select count(*) from d")
+    # Intake can exhaust the designer quota. Test authorization and throttling independently.
+    sql_one("with d as (delete from pp_audit where username in ('admin','dee') and action='ai skill' returning 1) select count(*) from d")
     exercise_insights(Client(a,key=dk),Client(a,"dee",passwords["dee"]),Client(a,"ben",passwords["ben"]),b,sql,sql_one)
-    sql_one("with d as (delete from pp_audit where username='admin' and action='ai skill' returning 1) select count(*) from d")
+    sql_one("with d as (delete from pp_audit where username in ('admin','dee') and action='ai skill' returning 1) select count(*) from d")
     exercise_record_designer(Client(a, "dee", passwords["dee"]), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_generated(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_plan(Client(a, key=dk), Client(a, "ben", passwords["ben"]), b, sql, sql_one, pr, Client(a,"dee",passwords["dee"]))
