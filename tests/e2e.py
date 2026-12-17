@@ -123,12 +123,14 @@ def fake_ai():
             if isinstance(user, list): user = [p["text"] for p in user if p["type"] == "text"][-1]
             if "Draft a Papillon application plan" in body["messages"][0]["content"]:
                 text = "{}" if user == "Invalid plan" else (ROOT / "tests/plan.json").read_text()
+                if "Revise it" in user:
+                    text = text.replace("RDX","invalid prefix").replace("Repair Desk","Wrong name").replace('"persona":"Reviewers"', '"persona":"Unknown"')
             elif "You write expressions for Papillon" in body["messages"][0]["content"]:
                 text = "```sail\na!textField(\n  label: \"Name\"\n)\n```"
             elif "Extract the invoice details" in user:
                 text = json.dumps({"supplier": "Juniper Paper", "reference": "JP-042", "total": "645.00"})
             else: text = json.dumps({"category": "Roof", "summary": "about " + user[-11:], "ignored": "rule!DEE_Twice(1)"}) if body.get("response_format") else "Plain answer to: " + user
-            data = json.dumps({"model": body["model"], "choices": [{"message": {"content": text}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 40, "completion_tokens": 9}}).encode()
+            data = json.dumps({"model": body["model"], "choices": [{"message": {"content": text}, "finish_reason": "length" if user == "Truncate plan" else "stop"}], "usage": {"prompt_tokens": 40, "completion_tokens": 9}}).encode()
             self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -339,7 +341,7 @@ def exercise_generated(adm, ben, sql, sql_one):
     eq("confirmed delete removes row",rows(),"")
     return car
 
-def exercise_plan(adm, ben, ai, sql, sql_one):
+def exercise_plan(adm, ben, ai, sql, sql_one, pr=None, designer=None):
     section("Application plan")
     studio = "/suite/api/studio/"
     draft = {"mode":"plan","prompt":"Track repairs", "document":{"name":"form.png","data":"iVBORw0KGgpmb3Jt"}}
@@ -348,13 +350,24 @@ def exercise_plan(adm, ben, ai, sql, sql_one):
     assert c == 200, (c, r)
     check("plan sends schema and optional picture", "additionalProperties" in AI_SEEN[-1]["messages"][0]["content"] and
           AI_SEEN[-1]["messages"][-1]["content"][0]["type"] == "image_url")
+    eq("higher plan allowance respects provider ceiling",AI_SEEN[-1]["max_tokens"],8192)
     plan = r["plan"]
     eq("plan from provider", plan["prefix"], "RDX")
     c, r = adm("POST", studio+"ai/draft", dict(draft, current=json.dumps(plan), prompt="Revise it"), node=ai)
     check("provider sees editable prior plan", c == 200 and "Repair Desk" in str(AI_SEEN[-1]["messages"][-1]), r)
+    eq("revision keeps original name and prefix",(r["plan"]["name"],r["plan"]["prefix"]),("Repair Desk","RDX"))
+    check("bad persona editable",any("persona" in msg for msg in r["problems"]),r)
     eq("malformed provider plan refused", adm("POST", studio+"ai/draft", dict(draft, prompt="Invalid plan"), node=ai)[0], 502)
     eq("plan drafts count toward the same quota", adm("POST", studio+"ai/draft", draft, node=ai)[0],429)
     eq("plan audit counts the provider calls", sql_one("select count(*) from pp_audit where target='Application plan' and detail='asking'"), "3")
+    if designer:
+        assert sql("delete from pp_audit where username='dee' and action='ai skill'")
+        c,r=designer("POST",studio+"ai/draft",dict(draft,prompt="Truncate plan"),node=ai)
+        check("provider limit explained",c==502 and "token limit" in str(r),r)
+        check("designer plan excludes personas","empty personas" in AI_SEEN[-1]["messages"][0]["content"])
+        c,r=designer("POST",studio+"ai/draft",dict(draft,prompt="Revise it",prefix="ABC"),node=ai)
+        check("typed prefix before schema check",c==200 and r["plan"]["prefix"]=="ABC",r)
+        eq("designer needs administrator for personas",designer("POST",studio+"plans/build",plan)[0],403)
     build = studio+"plans/build"
     check("ordinary users cannot build", ben("POST",build,plan)[0] in (403,404))
     eq("invalid plan refused", adm("POST", build, dict(plan, pages=[]))[0], 400)
@@ -372,6 +385,19 @@ def exercise_plan(adm, ben, ai, sql, sql_one):
     r = next(body for c,body in responses if c == 200)
     eq("one successful build in the audit", sql_one("select count(*) from pp_audit where action='plan.build'"), "1")
     objs = {o["name"]:o["uuid"] for o in adm("GET",studio+"objects?app="+r["uuid"])[1]}
+    def folders(client):
+        listed = client("GET",studio+"objects?app="+r["uuid"])[1]
+        eq("generated objects in application",{o["uuid"] for o in listed},set(objs.values()))
+        for o in listed:
+            if o["kind"] in ("interface","processModel","constant","rule"):
+                eq(o["name"]+" folder",o.get("parent"),objs["RDX "+("Process Models" if o["kind"]=="processModel" else "Rules & Constants")])
+    folders(adm)
+    if pr:
+        code,package,_=adm.raw("GET",studio+"export/"+r["uuid"])
+        assert code==200,package[:200]
+        code,job=pr.form(f"{DEP}/deployments",{"name":"Plan import","packageFileName":"plan.zip"},[("plan.zip",package)])
+        assert code==200 and wait_for(pr,"deployments",job["uuid"])["status"]=="COMPLETED",job
+        folders(pr)
     c, err = adm("POST", build, plan)
     check("retry lists conflicts", c == 409 and "RDX Ticket" in str(err) and "rdx_area" in str(err), err)
     for group in ["RDX Users","RDX Reviewers"]:
@@ -382,7 +408,7 @@ def exercise_plan(adm, ben, ai, sql, sql_one):
         assert x.status == 200,x.r
         assert x.send("title",title)[0]==200
         # Radio buttons send the one-based choice index. The first choice is Yes.
-        for field, value in [("areaId", 1), ("estimate", 42.25), ("urgent", 1), ("due", "2027-06-30")]:
+        for field, value in [("areaId", {"recordChoice":1}), ("estimate", 42.25), ("urgent", 1), ("due", "2027-06-30")]:
             c, r = x.send(field, value)
             assert c == 200, (field, r)
         c,r=x.send("Submit")
@@ -425,7 +451,7 @@ def exercise_plan(adm, ben, ai, sql, sql_one):
 def main():
     section("Setting up a cluster")
     a, b, prod = Node("node-a", "dev"), Node("node-b", "dev"), Node("prod", "prod")
-    b.set.update({"ai.provider": "openai", "ai.url": fake_ai(), "ai.model": "test-model", "ai.calls-per-user-hour": "3"})
+    b.set.update({"ai.provider": "openai", "ai.url": fake_ai(), "ai.model": "test-model", "ai.calls-per-user-hour": "3", "ai.max-tokens":"8192"})
     r = a.cli("configure", "--unattended", "--set", "server.prot=1"); check("a misspelled setting is refused", r.returncode and "server.prot" in r.stderr, r)
     a.set["procedures.query"] = "preview_note,log_note"
     a.set["procedures.save"] = "log_note"
@@ -1159,6 +1185,7 @@ def main():
     # Designer drafts expressions with AI; the designer decides what to keep
     sql_one("with d as (delete from pp_audit where username='dee' and action='ai skill' returning 1) select count(*) from d")
     c, r = dee("POST", f"{S}ai/draft", {"prompt": "a field for the name", "current": "", "kind": "interface"}, node=b)
+    eq("expression draft keeps its own cap", AI_SEEN[-1]["max_tokens"],4096)
     check("Designer drafts an expression", c == 200 and r["expression"] == 'a!textField(\n  label: "Name"\n)' and r["error"] is None, r)
     system = AI_SEEN[-1]["messages"][0]["content"]
     check("the draft knows the objects the designer can see", "rule!DEE_Twice" in system, system[-300:])
@@ -4106,7 +4133,7 @@ def main():
     sql_one("with d as (delete from pp_audit where username='admin' and action='ai skill' returning 1) select count(*) from d")
     exercise_record_designer(Client(a, "dee", passwords["dee"]), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_generated(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)
-    exercise_plan(Client(a, key=dk), Client(a, "ben", passwords["ben"]), b, sql, sql_one)
+    exercise_plan(Client(a, key=dk), Client(a, "ben", passwords["ben"]), b, sql, sql_one, pr, Client(a,"dee",passwords["dee"]))
 
     section("S3 documents")
     import storage

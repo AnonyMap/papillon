@@ -218,7 +218,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if !planning && current.len() > 20000 { return deny(400, "The current expression is too long to send") }
             if explain && current.trim().is_empty() { return deny(400, "There is nothing to explain yet") }
             let (system, prompt) = if planning {
-                (plan::system(), if current.is_empty() { want } else { format!("Current plan:\n{current}\nRevision request: {want}") })
+                (plan::system(u.admin()), if current.is_empty() { want } else { format!("Current plan:\n{current}\nRevision request: {want}") })
             } else {
                 let kind = if j["kind"] == "interface" { "an interface (a!... components, laid out with a!localVariables where state is needed)" } else { "an expression" };
                 // Names the designer can see, so the draft can use the application's own rules and records
@@ -242,7 +242,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 match crate::ai::Doc::new(name, &ext, bytes) { Ok(d) => docs.push(d), Err(e) => return deny(400, e.to_string()) }
             }
             let prompt = if docs.is_empty() || planning { prompt } else { format!("{prompt}\n\nThe attached file shows a form or screen to build from: keep its fields, their order, labels and groupings, and use the right component for each.") };
-            let ask = crate::ai::Ask { system, prompt, fields: vec![], max_tokens: 4096, docs };
+            let ask = crate::ai::Ask { system, prompt, fields: vec![], max_tokens: if planning { 16384 } else { 4096 }, docs };
             // A file this service can't read is the person's to change, not the service's failure
             if !ask.docs.is_empty() { if let Err(e) = crate::ai::check(&app.cfg, &ask) { return deny(400, e.to_string()) } }
             match crate::ai::metered(app, &u.username, if planning { "Application plan" } else if explain { "Designer explanation" } else { "Designer draft" }, &ask) {
@@ -253,8 +253,9 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                     let mut x = a.text.trim();
                     if let Some(rest) = x.strip_prefix("```") { x = rest.split_once('\n').map_or(rest, |(_, b)| b); x = x.trim_end().trim_end_matches("```").trim() }
                     if planning {
-                        return match plan::parse(x) {
-                            Ok(p) => js(json!({"plan":p,"model":a.model,"inputTokens":a.input_tokens,"outputTokens":a.output_tokens})),
+                        if a.truncated { return deny(502, "The provider stopped at the output token limit before completing the plan. Request a smaller plan or ask an administrator to check ai.max-tokens.") }
+                        return match plan::draft(x, &j, current) {
+                            Ok((p, problems)) => js(json!({"plan":p,"problems":problems,"model":a.model,"inputTokens":a.input_tokens,"outputTokens":a.output_tokens})),
                             Err(e) => deny(502, format!("Invalid application plan: {e}. Try a more specific description.")),
                         }
                     }

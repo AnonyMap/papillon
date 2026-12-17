@@ -41,9 +41,10 @@ export async function describe(name, prefix, description) {
     finally { busy = panel.inert = footer.inert = false; box.el.querySelector('header button').disabled = false; }
   }
   box.el.oncancel = e => { if (busy) e.preventDefault(); };
-  async function begin(plan, label) {
-    if (draft && !await confirmBox('Replace draft?', 'This clears the saved plan and its revisions in this tab.', 'Replace')) return;
-    draft = { plan, history: [] };
+  const replace = () => !draft || confirmBox('Replace draft?', 'This clears the saved plan and its revisions in this tab.', 'Replace');
+  const adminNote = () => session.user.role !== 'admin' && note('Plans with personas or tasks need an administrator to build. Ask for a plan without them to build it yourself.');
+  function begin(plan, label, problems = []) {
+    draft = { plan, history: [], problems };
     remember(label); draw();
   }
   function promptBox(revise) {
@@ -55,18 +56,16 @@ export async function describe(name, prefix, description) {
       btn(revise ? 'Ask the ' + builder() + ' to revise' : 'Draft plan', () => run('Drafting…', async () => {
         const prompt = ask.value.trim();
         if (!prompt) throw Error('Enter instructions first.');
-        const r = await api('POST', 'studio/ai/draft', { mode: 'plan', current: revise ? JSON.stringify(draft.plan) : '', prompt, document: file.files[0] ? await encodeDocument(file.files[0]) : null });
-        if (!revise) {
-          if (name.trim()) r.plan.name = name.trim();
-          if (prefix.trim()) r.plan.prefix = prefix.trim();
-          return begin(r.plan, 'First draft');
-        }
+        if (!revise && !await replace()) return;
+        const r = await api('POST', 'studio/ai/draft', { mode: 'plan', name, prefix, current: revise ? JSON.stringify(draft.plan) : '', prompt, document: file.files[0] ? await encodeDocument(file.files[0]) : null });
+        if (!revise) return begin(r.plan, 'First draft', r.problems);
+        draft.problems = r.problems;
         remember('Before revision');
         draft.plan = r.plan; remember(prompt.slice(0, 60)); tab = 'Overview'; draw();
       }), 'primary')];
   }
-  fill(panel, draft && btn('Resume draft · ' + (draft.plan.name || 'Untitled'), draw, 'primary'), promptBox(false),
-    btn('Start from a blank plan', () => begin({ name, prefix, personas: [], records: [blankRecord()], processes: [], pages: [{ name: 'Records', type: 'list', target: '' }], questions: [], assumptions: [] }, 'Blank plan')));
+  fill(panel, adminNote(), draft && btn('Resume draft · ' + (draft.plan.name || 'Untitled'), draw, 'primary'), promptBox(false),
+    btn('Start from a blank plan', async () => await replace() && begin({ name, prefix, personas: [], records: [blankRecord()], processes: [], pages: [{ name: 'Records', type: 'list', target: '' }], questions: [], assumptions: [] }, 'Blank plan')));
 
   function draw() {
     const p = draft.plan;
@@ -84,7 +83,10 @@ export async function describe(name, prefix, description) {
       const sel = select([...new Set(options)], obj[k], { onchange: () => change(() => {
         remember('Before changing ' + label.toLowerCase()); obj[k] = sel.value; then?.(sel.value);
       }) });
-      if (!options.includes(obj[k])) sel.selectedIndex = -1;
+      const value = obj[k] ?? '';
+      if (!options.some(o => (Array.isArray(o) ? o[0] : o) === value)) {
+        sel.prepend(h('option', { disabled: true, selected: true }, value ? 'Missing · ' + value : 'Choose…'));
+      } else sel.value = value;
       return field(label, sel);
     }
     const add = (label, arr, make) => btn(label, () => change(() => arr.push(make())), 'small');
@@ -162,7 +164,7 @@ export async function describe(name, prefix, description) {
       return [promptBox(true), h('h3', {}, 'Saved revisions'), note('Up to 20 revisions in this tab. Restoring keeps your current edits in the history.'),
         btn('Save revision', () => { remember('Manual edits'); draw(); }),
         [...draft.history].reverse().map(({ label, plan }, i) => row(h('span', { class: 'grow' }, (draft.history.length - i) + ' · ' + label),
-          btn('Restore', () => { remember('Before restore'); draft.plan = structuredClone(plan); persist(); tab = 'Overview'; draw(); }, 'small')))];
+          btn('Restore', () => { remember('Before restore'); draft.plan = structuredClone(plan); draft.problems = []; persist(); tab = 'Overview'; draw(); }, 'small')))];
     }
     const sections = {
       Overview: overview,
@@ -174,7 +176,17 @@ export async function describe(name, prefix, description) {
       Revisions: revisions
     };
     const tabsBar = row(tabs.map(t => btn(t, () => { tab = t; draw(); box.el.scrollTop = 0; }, t === tab ? 'primary' : '', { 'aria-pressed': String(t === tab) })));
-    fill(panel, tabsBar, sections[tab]());
+    const missing = [];
+    for (const r of p.records) for (const f of r.fields)
+      if (f.references && !records.includes(f.references)) missing.push(r.name + ' / ' + f.name + ' references missing record ' + f.references);
+    for (const m of p.processes) {
+      if (m.record && !records.includes(m.record)) missing.push(m.name + ' needs a replacement for record ' + m.record);
+      for (const x of m.steps) if (x.type === 'task' && !p.personas.includes(x.persona)) missing.push('Choose a persona for ' + x.name);
+    }
+    for (const page of p.pages) if (page.target && !pageTargets(page).includes(page.target)) missing.push(page.name + ' needs a replacement for ' + page.target);
+    fill(panel, tabsBar, adminNote(), missing.map(msg => h('p', { class: 'error' }, msg)),
+      tab === 'Overview' && draft.problems?.length > 0 && [h('h3', {}, 'Problems in the AI draft'), draft.problems.map(note)],
+      sections[tab]());
     if (!footer.isConnected) box.el.append(footer);
     fill(footer, status, btn('Save and close', () => { persist(); box.close(); }),
       btn('Build it', () => run('Building…', async () => {

@@ -53,7 +53,7 @@ fn bedrock_name(n: &str, i: usize) -> String {
     if s.is_empty() { format!("Document {}", i + 1) } else { format!("{s} {}", i + 1) }
 }
 #[derive(Debug)]
-pub struct Answer { pub text: String, pub data: Option<Map<String, J>>, pub model: String, pub input_tokens: u64, pub output_tokens: u64 }
+pub struct Answer { pub truncated: bool, pub text: String, pub data: Option<Map<String, J>>, pub model: String, pub input_tokens: u64, pub output_tokens: u64 }
 
 pub fn enabled(c: &Config) -> bool { !c.get("ai.provider").is_empty() }
 
@@ -234,11 +234,12 @@ pub fn ask(c: &Config, a: &Ask) -> Result<Answer> {
     };
     if matches!(stop.as_str(), "refusal" | "content_filtered" | "guardrail_intervened" | "content_filter") { bail!("The AI service declined to answer this prompt") }
     if j.is_null() { bail!("The AI service sent something that isn't JSON") }
-    if matches!(stop.as_str(), "max_tokens" | "length") && !a.fields.is_empty() { bail!("The answer was cut off at the token limit before it was complete. Raise the maximum tokens for this request: models that reason before answering count that toward the limit") }
+    let truncated = matches!(stop.as_str(), "max_tokens" | "length" | "max_output_tokens");
+    if truncated && !a.fields.is_empty() { bail!("The answer was cut off at the token limit before it was complete. Raise the maximum tokens for this request: models that reason before answering count that toward the limit") }
     let data = if a.fields.is_empty() { None } else { Some(fields(&text, &a.fields)?) };
     // With fields, the text is the declared fields only: anything else the model added stays out of the record
     let text = match &data { Some(m) => J::Object(m.clone()).to_string(), None => text };
-    Ok(Answer { text, data, model: used, input_tokens: inp.unwrap_or(0), output_tokens: out.unwrap_or(0) })
+    Ok(Answer { truncated, text, data, model: used, input_tokens: inp.unwrap_or(0), output_tokens: out.unwrap_or(0) })
 }
 
 fn schema(f: &[(String, String)]) -> J {
