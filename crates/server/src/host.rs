@@ -21,7 +21,7 @@ fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 
 
 /// Names the host answers itself, which an uploaded component must not take. host_system_names_are_listed checks it.
-pub const SYSTEM_NAMES: &[&str] = &["a!doesdocumentexist", "a!doesuserexist", "a!isuseractive", "a!documentfolderforrecordtype", "a!doesgroupexist", "a!groupmembers", "a!groupsbyname", "a!groupsforuser", "a!isusermemberofgroup", "a!urlforportal", "a!urlforrecord", "a!urlforsite", "a!urlfortask", "a!userrecordidentifier", "document", "doesgroupexist", "finddocumentsbyname", "findfoldersbyname", "folder", "getactiveusersby", "getdeactivatedusersby", "getdistinctusers", "getdocumentinternalidsfromfolder", "getdocumentsfromfolder", "getgroupbyname", "getgroupmembers", "getgroupnames", "getgroupsformemberuser", "getgroupsforuser", "getmembergroups", "getparentsofgroups", "getsubfoldersfromfolder", "getuserbyemail", "getusersby", "getusersingroup", "group", "isuseractive", "isusermemberofgroup", "isusernameavailablefornewaccount", "isusernametaken", "isusersystemadministrator", "readexcelcellbyname", "readexcelsheet", "readexcelsheetpaging", "supervisor", "topeople", "user", "usersearch", "xpathdocument", "xpathsnippet"];
+pub const SYSTEM_NAMES: &[&str] = &["a!doesdocumentexist", "a!doesuserexist", "a!isuseractive", "a!documentfolderforrecordtype", "a!doesgroupexist", "a!groupmembers", "a!groupsbyname", "a!groupsforuser", "a!isusermemberofgroup", "a!urlforportal", "a!urlforrecord", "a!urlforsite", "a!urlfortask", "a!userrecordidentifier", "document", "doesgroupexist", "finddocumentsbyname", "findfoldersbyname", "folder", "documenttobase64", "encodebase64document", "getexcelsheetcount", "getexcelsheetnames", "hashdocument", "readtextfromfile", "getactiveusersby", "getdeactivatedusersby", "getdistinctusers", "getdocumentinternalidsfromfolder", "getdocumentsfromfolder", "getgroupbyname", "getgroupmembers", "getgroupnames", "getgroupsformemberuser", "getgroupsforuser", "getmembergroups", "getparentsofgroups", "getsubfoldersfromfolder", "getuserbyemail", "getusersby", "getusersingroup", "group", "isuseractive", "isusermemberofgroup", "isusernameavailablefornewaccount", "isusernametaken", "isusersystemadministrator", "readexcelcellbyname", "readexcelsheet", "readexcelsheetpaging", "supervisor", "topeople", "user", "usersearch", "xpathdocument", "xpathsnippet"];
 
 type RenderUsers = std::collections::HashMap<String, Option<Rc<postgres::Row>>>;
 
@@ -1108,6 +1108,24 @@ impl Host for PHost<'_> {
                     values.push(Value::text(match crate::office::xml(fragment.as_bytes()) { Ok(tree) => tree.descendants().filter(|n| n.is_text()).filter_map(|n| n.text()).collect::<String>(), Err(_) => node }));
                 }
                 Ok(if single { values.pop().unwrap_or(Value::Null) } else { Value::list(values) })
+            })(),
+            "getexcelsheetnames" | "getexcelsheetcount" => crate::excel::sheet_names(self, &g(0), name=="getexcelsheetcount").map_err(x),
+            "readtextfromfile" | "hashdocument" | "documenttobase64" | "encodebase64document" => (|| {
+                use base64::Engine;
+                use sha2::{Digest, Sha256, Sha512};
+                let (_, bytes) = crate::office::input(self, &g(0)).map_err(x)?;
+                Ok(Value::text(match name {
+                    "hashdocument" => match g(1).to_text().to_lowercase().replace('-', "").as_str() {
+                        "" | "sha256" => format!("{:x}", Sha256::digest(&bytes)),
+                        "sha512" => format!("{:x}", Sha512::digest(&bytes)),
+                        _ => return err("Choose SHA-256 or SHA-512"),
+                    },
+                    "readtextfromfile" => {
+                        let text = std::str::from_utf8(&bytes).map_err(|_| ExprError::new("Expected UTF-8 text"))?;
+                        text.strip_prefix('\u{feff}').unwrap_or(text).to_string()
+                    }
+                    _ => base64::engine::general_purpose::STANDARD.encode(bytes),
+                }))
             })(),
             "readexcelcellbyname" => crate::excel::named_cell(self,a).map_err(x),
             "readexcelsheet" | "readexcelsheetpaging" => crate::excel::read(self, a, name.ends_with("paging")).map_err(x),

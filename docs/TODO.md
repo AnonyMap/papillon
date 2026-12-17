@@ -39,12 +39,17 @@ Order within a section is roughly by value.
 
 ## Expressions
 
+- [ ] Check the document, worksheet and regular expression plug-in signatures against installed plug-in versions. File text reads currently require UTF-8.
+
 - [ ] Timed refresh and refresh after record actions. Explicit refreshOnVarChange triggers work on reevaluation.
 
 - [ ] Less common functions in other packages. Run `papillon check app.zip --json` and look under `gaps`. The bundled examples have no known function gaps
 - [ ] Excel display formats, encrypted files and legacy .xls workbooks. The built-in readers currently accept .xlsx
 
 ## Processes
+
+- [ ] Set Group Attributes, Lock and Unlock Document, separate knowledge center policies, and Send E-Mail attachments and Reply-To
+- [ ] Verify Start Process outputs and the new service identifiers against real exports. A child that waits needs a synchronous subprocess for final outputs.
 
 - [ ] Extend activity chaining to dialogs and gateway paths. Check the 50-connection limit and interruption behavior against Appian.
 - [ ] Verify absolute timer schedules, competing exceptions, subprocess mappings and sequential and parallel task expressions against exported models. `tp!instanceItem` is a Papillon extension.

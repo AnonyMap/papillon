@@ -2043,6 +2043,16 @@ def main():
         z.writestr("xl/worksheets/sheet2.xml", '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="b"><v>1</v></c></row><row r="3"><c r="B3"><f>1+2</f><v>3</v></c></row></sheetData></worksheet>')
     xlsx = 'todocument("'+adm.upload("sales.xlsx",book.getvalue())+'")'
     def excel(expr, who=adm): return who("POST",S+"test",{"expression":expr},node=b)
+    plain = adm.upload("notes.txt", "\ufeffcafé".encode())
+    eq("read UTF-8 without BOM",excel(f'readtextfromfile(document:todocument("{plain}"))')[1]["value"],"café")
+    eq("sheet names follow workbook order",excel(f'getexcelsheetnames(excelDocument:{xlsx})')[1]["value"],["Sales","Other"])
+    eq("sheet count",excel(f'getexcelsheetcount({xlsx})')[1]["value"],2)
+    eq("binary hash",excel(f'hashdocument({xlsx},"SHA-512")')[1]["value"],hashlib.sha512(book.getvalue()).hexdigest())
+    eq("binary text refused",excel(f'readtextfromfile({xlsx})')[0],400)
+    for name in ["documenttobase64","encodebase64document"]:
+        eq("binary Base64 "+name,excel(f'{name}({xlsx})')[1]["value"],base64.b64encode(book.getvalue()).decode())
+    for name in ["getexcelsheetnames","getexcelsheetcount","documenttobase64","encodebase64document","hashdocument","readtextfromfile"]:
+        eq("private document denied for "+name,excel(f'{name}({xlsx})',dee)[0],400)
     xml_doc = adm.upload("items.xml", b'<items xmlns="urn:sample"><item>red &amp; green</item></items>')
     xp = f'xpathdocument(docId: "{xml_doc}", expression: "/ns:items/ns:item")'
     eq("XPath on an uploaded document", excel(xp)[1]["value"], "red & green")
