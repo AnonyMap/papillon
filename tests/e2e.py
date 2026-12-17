@@ -871,6 +871,16 @@ def main():
 
     c, r = dee("POST", S + "parse", {"expressions": ["1 + 1", "if((", "rule!DEE_Twice(1)"]}); check("mistakes are found", c == 200 and r[0] is None and r[1]["message"] and r[2] is None, r)
     eq("test cases are kept", (dee("PUT", f"{S}objects/{r1}/tests", {"cases": [{"name": "x"}]})[0], dee("GET", f"{S}objects/{r1}/tests", node=b)[1]), (200, {"cases": [{"name": "x"}]}))
+    dee("PUT", f"{S}objects/{r1}/tests", {"cases": [
+        {"name": "doubles", "inputs": {"n": {"expr": "21"}}, "assert": {"kind": "output", "value": "42"}},
+        {"name": "check", "inputs": {"n": {"expr": "2"}}, "assert": {"kind": "expression", "value": "test!output = ri!n * 2"}},
+        {"name": "wrong", "inputs": {"n": {"expr": "1"}}, "assert": {"kind": "output", "value": "3"}},
+        {"name": "runs", "inputs": {"n": {"expr": "5"}}, "assert": {"kind": "runs"}}]})
+    c, r = dee("POST", f"{S}apps/{mine}/tests", {}, node=b)
+    mine_rule = next((x for x in r.get("rules", []) if x["uuid"] == r1), {"cases": []}) if c == 200 else {"cases": []}
+    eq("a pipeline runs an application's test cases on the server", (c, [x["status"] for x in mine_rule["cases"]], r.get("ok")), (200, ["pass", "pass", "fail", "pass"], False))
+    check("a failure says why", "Expected 3" in mine_rule["cases"][2]["message"], mine_rule)
+    dee("PUT", f"{S}objects/{r1}/tests", {"cases": [{"name": "x"}]})
     check("an old version can be read", "ri!n" not in json.dumps(dee("GET", f"{S}objects/{r1}/versions/1")[1]["data"])); eq("a missing version is refused", dee("GET", f"{S}objects/{r1}/versions/99")[0] >= 400, True)
     c, r = dee("POST", f"{S}objects/{r1}/duplicate", {"name": "DEE_Copy", "app": mine}); dup = r.get("uuid"); check("a rule is duplicated", c == 200 and dup != r1 and "ri!n * 2" in json.dumps(dee("GET", S + "objects/" + dup)[1]["data"]), r)
     check("unused objects are listed", r1 in dee("GET", S + "unreferenced")[1]); dee("PUT", S + "objects/" + dup, {"version": 1, "change": {"expression": "rule!DEE_Twice(n: ri!n)"}}); check("and leave the list once used", r1 not in dee("GET", S + "unreferenced")[1])

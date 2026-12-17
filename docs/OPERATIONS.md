@@ -308,6 +308,17 @@ papillon start
 
 These use `pg_dump` and `pg_restore`, which must match the server's major version or be newer. The container image has version 17.
 
+## Run test cases in a pipeline
+
+Rule and decision test cases run on the server too, so a pipeline can fail a build when one stops passing. Use an API key of an account that can view the application:
+
+```bash
+curl -sf -X POST -H "Authorization: Bearer $PAPILLON_KEY" -H 'content-type: application/json' -d '{}' \
+  https://apps.example.com/suite/api/studio/apps/$APP_UUID/tests | tee tests.json | jq -e .ok
+```
+
+The answer lists each rule's cases with `pass`, `fail` (and what was expected) or `error`, plus `passed`, `total` and `ok`. Database changes the rules make are undone.
+
 ## Deploy applications
 
 ```

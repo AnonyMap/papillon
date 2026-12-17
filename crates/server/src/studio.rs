@@ -379,7 +379,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
 
 fn records_short(t: &J) -> String { let t = t.as_str().unwrap_or(""); let list = t.ends_with("?list"); let n = crate::records::short(t); let n = match n { "string" => "Text", "int" => "Integer", "double" => "Decimal", "boolean" => "Boolean", "date" => "Date", "dateTime" | "Datetime" => "DateTime", "time" => "Time", "Variant" | "" => "Any Type", n => n }; if list { format!("{n} list") } else { n.into() } }
 /// Test inputs: each value is an expression, cast to the input's type.
-fn given(h: &PHost, j: &J) -> Result<papillon_expr::value::Fields> {
+pub(crate) fn given(h: &PHost, j: &J) -> Result<papillon_expr::value::Fields> {
     let ctx = Ctx::new(h);
     j.as_object().into_iter().flatten().map(|(k, v)| {
         let x = v["expr"].as_str().unwrap_or("");

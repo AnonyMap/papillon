@@ -56,6 +56,13 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             }
             h.c.borrow_mut().execute("insert into pp_app_setting values ($1,$2) on conflict (app) do update set data=$2", &[a, &s])?; Ok(())
         })?; js(json!({ "ok": true })) }
+        // A pipeline runs these with an API key and fails the build when "ok" is false
+        ("POST", ["apps", a, "tests"]) => {
+            let h = PHost::new(app, app.pool.get()?, u.clone())?;
+            h.begin()?;
+            need(&h, a, Level::Viewer)?;
+            js(crate::ruletests::run(&h, a)?)
+        }
         ("GET", ["apps", a, "explore"]) => tx(app, u, |h| { need(h, a, Level::Viewer)?; js(explore(h, a)?) }),
         ("GET", ["apps", a, "missing"]) => tx(app, u, |h| { need(h, a, Level::Viewer)?; js(missing(h, members(h, a)?)) }),
         ("GET", ["apps", a, "security"]) => tx(app, u, |h| {

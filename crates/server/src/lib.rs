@@ -21,6 +21,7 @@ mod browser;
 #[cfg(not(target_arch = "wasm32"))]
 mod cli;
 mod cidr;
+mod ruletests;
 #[cfg(not(target_arch = "wasm32"))]
 mod net;
 #[cfg(not(target_arch = "wasm32"))]
