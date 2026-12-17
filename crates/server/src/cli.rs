@@ -533,16 +533,21 @@ fn security_check(profile: &str, as_json: bool) -> Result<()> {
     let state = match siem { Ok(o) if o.status.success() => "pass", Ok(o) if o.status.code()==Some(3) => "fail", _ => "warn" };
     add("siem","AU-6",state,"papillon-siem.service active. Verify delivery or external forwarding separately".into());
     let (state,detail) = match broken_link(&mut c) {
-        Ok(None) => ("pass","Audit chain intact".into()),
+        Ok(None) => ("pass","Audit chain intact. Detects changes made outside Papillon, not a database owner rebuilding the chain: keep the SIEM copy".into()),
         Ok(Some(id)) => ("fail",format!("Broken link at row {id}")),
         Err(_) => ("fail","Could not verify audit chain".into()),
     };
     add("audit","AU-9",state,detail);
+    let keep = n("audit.retention-days");
+    add("retention","AU-11",result(keep==0 || keep>=if dod {365} else {90}),format!("Keep database audit records {} (0 keeps everything)",if dod {"at least 365 days"} else {"at least 90 days"}));
     add("fips","SC-13",result(cfg!(feature="fips")),"Built with the FIPS TLS provider".into());
     if as_json { println!("{}",json!({"profile":profile,"checks":checks})) }
     else {
         println!("Papillon {profile} review");
-        for row in checks { println!("{:<5} {:<10} {:<12} {}",row["status"].as_str().unwrap(),row["control"].as_str().unwrap(),row["name"].as_str().unwrap(),row["detail"].as_str().unwrap()); }
+        for row in &checks { println!("{:<5} {:<10} {:<12} {}",row["status"].as_str().unwrap(),row["control"].as_str().unwrap(),row["name"].as_str().unwrap(),row["detail"].as_str().unwrap()); }
     }
+    // A failed check fails the command, so scripts and the evidence bundle notice
+    let failed = checks.iter().filter(|r| r["status"]=="fail").count();
+    if failed > 0 { bail!("{failed} of {} checks failed", checks.len()) }
     Ok(())
 }

@@ -8,8 +8,11 @@ import subprocess
 import sys
 from string import Template
 import tomllib
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+from assessment import commit_time  # noqa: E402
 
 
 def key(package):
@@ -49,7 +52,8 @@ def cargo_components():
         if "checksum" in package:
             item["hashes"] = [{"alg": "SHA-256", "content": package["checksum"]}]
         if license_name := declared.get(key(package)):
-            item["licenses"] = [{"license": {"name": license_name}}]
+            # Cargo licenses are SPDX expressions; old crates write "MIT/Apache-2.0"
+            item["licenses"] = [{"expression": license_name.replace("/", " OR ")}]
         else:
             print(f"No offline license metadata for {name} {version}", file=sys.stderr)
         yield item
@@ -93,6 +97,24 @@ def pglite():
             "hashes": [{"alg": "SHA-512", "content": base64.b64decode(digest, validate=True).hex()}]}
 
 
+def release():
+    # The commit names the release, so the same commit gives the same SBOM on any machine
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip() or "uncommitted"
+    when = commit_time()
+    manifest = ROOT / "Cargo.toml"
+    version = tomllib.loads(manifest.read_text() if manifest.exists() else "").get("workspace", {}).get("package", {}).get("version", "0.0.0")
+    return commit, when, version
+
+
 if __name__ == "__main__":
+    commit, when, version = release()
+    me = {"type": "application", "name": "papillon", "version": version, "bom-ref": "papillon",
+          "licenses": [{"expression": "MIT"}],
+          "externalReferences": [{"type": "vcs", "url": "https://github.com/AnonyMap/papillon/commit/" + commit}]}
+    components = [*cargo_components(), pglite(), *images()]
     print(json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
-                      "components": [*cargo_components(), pglite(), *images()]}, indent=2))
+                      "serialNumber": "urn:uuid:" + str(uuid.uuid5(uuid.NAMESPACE_URL, "papillon-sbom:" + commit)),
+                      "metadata": {"timestamp": when, "component": me,
+                                   "tools": {"components": [{"type": "application", "name": "tools/sbom.py"}]}},
+                      "components": components,
+                      "dependencies": [{"ref": "papillon", "dependsOn": [c["bom-ref"] for c in components]}]}, indent=2))

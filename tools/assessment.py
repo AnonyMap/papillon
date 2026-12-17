@@ -37,3 +37,10 @@ def check(row, required, choices, optional=()):
             raise SystemExit(f"invalid {name}: {row[name]}")
     for name in row.keys() - set(required) - set(optional):
         raise SystemExit(f"unknown field: {name}")
+
+
+def commit_time():
+    """The checked-out commit's time, so the same commit gives the same documents. Now, outside a commit."""
+    import datetime, subprocess
+    r = subprocess.run(["git", "log", "-1", "--format=%cI", "HEAD"], cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
+    return r.stdout.strip() or datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")

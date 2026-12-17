@@ -39,6 +39,12 @@ Order within a section is roughly by value.
 - [ ] SAML single logout and IdP-started sign-in
 - [ ] Signed release artifacts (cosign or Sigstore) and SLSA provenance
 - [ ] Marking on portals and per-record markings in exports (CSV, Excel and PDF)
+- [ ] Let sign-out, account deactivation and key revocation succeed when the audit record can't be written, and raise an alarm instead
+- [ ] Shorten how long the audit chain's lock is held: today it lasts until the auditing transaction commits, so a slow step after an audited one holds up every sign-in
+- [ ] Keep failed sign-in counts for the "failed attempts since" notice when someone then signs in with an API or Basic call, and stop writing an audit row for every Basic request
+- [ ] Record what changed (role, activation, setting value) in the chained audit rows, and send process smart services' account changes there too
+- [ ] An expiry date that administrators can change in the console and API, not only with `papillon user add --expires`
+- [ ] SBOM scopes (runtime, build, dev) and the full dependency graph; licences for every crate in an offline build
 
 ## Data
 

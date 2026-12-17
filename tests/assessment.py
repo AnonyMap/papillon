@@ -41,7 +41,7 @@ class Assessment(unittest.TestCase):
                          Counter((p["name"], p["version"]) for p in crates))
         for item in crates:
             if item["name"] == "papillon-server":
-                self.assertEqual(item["licenses"][0]["license"]["name"], "MIT")
+                self.assertEqual(item["licenses"][0]["expression"], "MIT")
         pg = next(i for i in items if i["name"] == "@electric-sql/pglite")
         self.assertEqual(len(bytes.fromhex(pg["hashes"][0]["content"])), 64)
         self.assertIn("PGLITE=" + pg["version"], (ROOT / "tools/build_site.sh").read_text())
@@ -57,7 +57,7 @@ class Assessment(unittest.TestCase):
         crates = [c for c in bom["components"] if c["bom-ref"].startswith("pkg:cargo/")]
         self.assertEqual(len(crates), len(packages))
         server = next(c for c in crates if c["name"] == "papillon-server")
-        self.assertEqual(server["licenses"][0]["license"]["name"], "MIT")
+        self.assertEqual(server["licenses"][0]["expression"], "MIT")
 
     def test_component(self):
         md = self.folder / "controls.md"

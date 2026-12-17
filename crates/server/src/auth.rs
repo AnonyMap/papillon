@@ -180,7 +180,11 @@ pub fn session(c: &mut Conn, token: &str) -> Result<Option<(User, String)>> {
 }
 pub fn api_key(c: &mut Conn, key: &str) -> Result<Option<User>> {
     let Some(r) = c.query_opt("update pp_api_key set last_used=now() where hash=$1 and (expires is null or expires > now()) returning username", &[&sha(key)])? else { return Ok(None) };
-    load(c, r.get(0))
+    let name: String = r.get(0);
+    // Using a key is activity, so account.inactive-days doesn't turn off service accounts. At most one write a day
+    c.execute("update pp_user set last_sign_in=now() where username=$1 and (last_sign_in is null or last_sign_in < now()-interval '1 day')", &[&name])?;
+    // A key isn't a password: an expired password the service never uses mustn't stop its key. A change an administrator demanded still does
+    Ok(load(c, &name)?.map(|mut u| { if u.must_change { u.must_change = c.query_one("select must_change from pp_user where username=$1", &[&u.username]).map(|r| r.get(0)).unwrap_or(true) } u }))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]

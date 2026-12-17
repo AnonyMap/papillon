@@ -9,7 +9,7 @@ This page is for the people who take Papillon through an authorization: the syst
 
 | Artifact | Where | Use it for |
 |---|---|---|
-| Control implementation statements | [compliance/controls.yaml](compliance/controls.yaml), and the generated `controls.md` | The SSP's control descriptions for the parts Papillon provides |
+| Control implementation statements | [compliance/controls.yaml](compliance/controls.yaml), and the same as a table in [controls.md](compliance/controls.md) | The SSP's control descriptions for the parts Papillon provides |
 | OSCAL component definition | `tools/oscal.py` → `target/evidence/…/papillon-component.json` | Importing Papillon's controls into an OSCAL-based SSP tool (eMASS, Xacta, CSAM, Trestle) |
 | Software bill of materials | `tools/sbom.py` → CycloneDX 1.6 JSON | CM-8, SR-4, and supply chain review |
 | Security checklist | `tools/stig_checklist.py` → `.cklb` for STIG Viewer 3, from [compliance/asd-stig.yaml](compliance/asd-stig.yaml) | A starting point for the Application Security and Development STIG review |

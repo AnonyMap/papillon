@@ -1,14 +1,23 @@
 #!/usr/bin/env python3
 """Write OSCAL to stdout and the control table to --markdown."""
 import argparse
-from datetime import datetime, timezone
+import subprocess
+from pathlib import Path
+
+# Papillon's own property names, outside the OSCAL namespace
+NS = "https://github.com/AnonyMap/papillon/ns/oscal"
+
+
+def committed():
+    # The commit's time, so the same commit gives the same document
+    return commit_time()
 import hashlib
 import html
 import json
 from pathlib import Path
 import re
 
-from assessment import COMPLIANCE, check, read, uid
+from assessment import COMPLIANCE, check, read, uid, commit_time
 
 CATALOG = ("https://raw.githubusercontent.com/usnistgov/oscal-content/main/"
            "nist.gov/SP800-53/rev5/json/NIST_SP-800-53_rev5_catalog.json")
@@ -31,12 +40,12 @@ def requirements(rows):
         if control in seen:
             raise SystemExit(f"duplicate control: {control}")
         seen.add(control)
-        props = [{"name": k, "value": row[k]} for k in ("responsibility", "status")]
+        props = [{"name": k, "ns": NS, "value": row[k]} for k in ("responsibility", "status")]
         for field in ("settings", "evidence"):
             items = row.get(field, [])
             if not isinstance(items, list) or any(not isinstance(i, str) or not i.strip() for i in items):
                 raise SystemExit(f"{control}: expected a list of strings for {field}")
-            props.extend({"name": field.removesuffix("s"), "value": i.strip()} for i in items)
+            props.extend({"name": field.removesuffix("s"), "ns": NS, "value": i.strip()} for i in items)
         statement = {"uuid": uid(control + "_smt"), "statement-id": control + "_smt",
                      "description": row["implementation"].strip()}
         if "customer" in row:
@@ -57,7 +66,7 @@ def definition(rows):
                  "description": "Self-hosted low-code application platform",
                  "control-implementations": [implementation]}
     metadata = {"title": "Papillon control implementation", "version": revision,
-                "last-modified": datetime.now(timezone.utc).isoformat(), "oscal-version": "1.1.3"}
+                "last-modified": committed(), "oscal-version": "1.1.3"}
     return {"component-definition": {"uuid": uid(revision), "metadata": metadata, "components": [component]}}
 
 

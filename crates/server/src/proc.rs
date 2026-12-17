@@ -456,8 +456,9 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
 }
 /// Housekeeping that every engine node may do.
 pub fn cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
-    account_cleanup(c,cfg)?;
-    prune_audit(c,cfg.int("audit.retention-days") as i32)?;
+    // A problem with either mustn't stop the rest of the clean-up. Their errors are returned at the end
+    let accounts = account_cleanup(c,cfg);
+    let audit = prune_audit(c,cfg.int("audit.retention-days") as i32);
     c.batch_execute("delete from pp_session where expires < now(); delete from pp_auth_state where expires < now(); delete from pp_ui where expires < now(); delete from pp_login where at < now() - interval '90 days'; delete from pp_api_key where expires < now() - interval '90 days';")?;
     c.execute("delete from pp_portal_upload where uploaded <= now()-interval '1 hour'", &[])?;
     // Bound each pass and let concurrent engines skip rows already being cleaned.
@@ -483,6 +484,7 @@ pub fn cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
                 and p.type_versions @> jsonb_build_object(v.uuid,v.version))
             order by v.at limit 1000 for update skip locked)", &[&versions])? == 1000 && start.elapsed().as_secs() < 60 {}
     }
+    accounts?; audit?;
     Ok(())
 }
 
@@ -506,7 +508,10 @@ fn account_cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
 
 fn prune_audit(c: &mut Conn, days: i32) -> Result<()> {
     if days == 0 { return Ok(()) }
+    // Checking the chain holds the audit lock, so do it about once a day, on one node: only when a row is a day past the limit
+    if !c.query_one("select exists(select from pp_audit where at < now()-make_interval(days=>$1+1))", &[&days])?.get::<_,bool>(0) { return Ok(()) }
     let mut t = c.transaction()?;
+    if !t.query_one("select pg_try_advisory_xact_lock(7470617564)", &[])?.get::<_,bool>(0) { return Ok(()) }
     t.query_one("select pos from pp_audit_head for update", &[])?;
     // Timestamps can be out of order. Never delete across a newer row.
     let end = t.query_opt("select chain_pos,digest from pp_audit where chain_pos <

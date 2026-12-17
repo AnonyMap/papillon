@@ -305,3 +305,15 @@ create or replace function pp_local_password(who text, provider text) returns bo
     (i.id=provider or exists(select from pp_group_member m where m.grp=i.config->>'authGroup'
       and not m.is_group and lower(m.member)=lower(who))))
 $$;
+
+-- Turning an account back on counts as activity, and lifts a passed expiry date, so clean-up doesn't turn it off again at once
+create or replace function pp_user_reactivated() returns trigger language plpgsql as $$
+begin
+  if new.active and not old.active then
+    new.last_sign_in := greatest(coalesce(new.last_sign_in, now()), now());
+    if new.expires_on is not null and new.expires_on <= (now() at time zone 'UTC')::date then new.expires_on := null; end if;
+  end if;
+  return new;
+end $$;
+drop trigger if exists pp_user_reactivated on pp_user;
+create trigger pp_user_reactivated before update of active on pp_user for each row execute function pp_user_reactivated();

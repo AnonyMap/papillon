@@ -32,7 +32,7 @@ from collections import Counter
 import json, sys
 with open(sys.argv[1]) as f:
     crates = [c for c in json.load(f)["components"] if c["bom-ref"].startswith("pkg:cargo/")]
-counts = Counter(c["licenses"][0]["license"]["name"] if c.get("licenses") else "UNKNOWN" for c in crates)
+counts = Counter(c["licenses"][0]["expression"] if c.get("licenses") else "UNKNOWN" for c in crates)
 print("Cargo.lock packages grouped by declared license")
 for license, count in sorted(counts.items()):
     print(count, license)
@@ -59,7 +59,8 @@ else
 fi
 if [[ -f "$binary" ]]; then
     if [[ "$binary" != */* ]]; then binary="./$binary"; fi
-    sha256sum "$binary" >"$work/binary.sha256"
+    # Only the file name, so the evidence doesn't carry this machine's paths
+    (cd "$(dirname "$binary")" && sha256sum -- "$(basename "$binary")") >"$work/binary.sha256"
     if [[ -x "$binary" ]] && "$binary" security check --help 2>&1 | grep -F -- '--json' >/dev/null; then
         report security.json "$binary" security check --json
     else

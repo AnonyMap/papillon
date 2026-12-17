@@ -25,12 +25,12 @@
 
 - id: AC-2(3)
   title: Disable accounts
-  status: partial
+  status: implemented
   responsibility: shared
   implementation: >-
-    SCIM deprovisioning turns accounts off at once. `account.inactive-days` turns off accounts that haven't signed in for
-    that many days (DoD uses 35), except those listed in `account.inactive-exempt`, and accounts can be given an expiry date.
-  customer: Set account.inactive-days to the period the SSP requires and keep the IGA's deprovisioning connected.
+    SCIM deprovisioning turns accounts off at once. `account.inactive-days` turns off accounts with no sign-in for that many days (counted from creation for people who never signed in), except administrators and the accounts listed in `account.inactive-exempt`. Accounts can be given an expiry date (`papillon user add --expires`), after which they can't sign in, exempt or not. Each is audited and ends the account's sessions.
+  customer: >-
+    Set account.inactive-days to the SSP's period (DoD commonly 35), list the break-glass account in account.inactive-exempt, and review administrators' activity yourself since they are exempt.
   settings: [account.inactive-days, account.inactive-exempt]
   evidence: [crates/server/src/scim.rs, tests/e2e.py]
 
@@ -42,6 +42,14 @@
     Creating, changing, turning off, unlocking and removing accounts, role and group changes, and SCIM operations are written
     to the audit log with who did it, when, from which address and what changed.
   evidence: [crates/server/src/store.rs, crates/server/src/admin.rs, crates/server/src/scim.rs]
+
+- id: AC-2(2)
+  title: Automated temporary and emergency account management
+  status: implemented
+  responsibility: shared
+  implementation: >-
+    Accounts can carry an expiry date, after which they can't sign in and their sessions end. The removal is audited.
+  customer: Give temporary and emergency accounts an expiry date that matches the SSP.
 
 - id: AC-3
   title: Access enforcement
@@ -98,14 +106,15 @@
 
 - id: AC-9
   title: Previous logon notification
-  status: partial
+  status: implemented
   responsibility: papillon
-  implementation: After signing in, people are shown when they last signed in and how many failed attempts there have been since.
+  implementation: >-
+    After signing in, people are told when they last signed in and how many failed attempts there have been since. The sign-in and session responses carry the same information for other clients.
   evidence: [crates/server/src/auth.rs]
 
 - id: AC-10
   title: Concurrent session control
-  status: partial
+  status: implemented
   responsibility: shared
   implementation: "`session.max-concurrent` limits each account's sessions; signing in again ends the oldest."
   customer: Set the limit the SSP requires.
@@ -172,7 +181,8 @@
   title: Response to audit logging process failures
   status: partial
   responsibility: shared
-  implementation: An action whose audit record can't be written fails, rather than happening unrecorded, and the health check reports the failure.
+  implementation: >-
+    An action whose database audit record can't be written fails rather than happening unrecorded, and the node reports `auditWarning` in /health/ready until it restarts.
   customer: Alert on the health check and on the SIEM's loss of the feed.
 
 - id: AU-6
@@ -195,9 +205,7 @@
   status: partial
   responsibility: shared
   implementation: >-
-    Only administrators can read the audit log, and no interface changes or deletes it. Each record carries a hash of the
-    previous one, and `papillon audit verify` finds a changed or removed record. On hardened hosts auditd watches the
-    configuration, secrets and binary.
+    Only administrators can read the audit log, and no interface changes or deletes it. Database audit records, sign-ins included, form a SHA-256 chain, and `papillon audit verify` reports the first changed, removed or reordered record. Someone who owns the database could rebuild the whole chain, so the copy forwarded to a SIEM is the independent evidence. On hardened hosts auditd watches the configuration, secrets and binary.
   customer: Forward records to a SIEM that keeps a protected copy, restrict database and host administrator access, and protect logs/ on each node.
   evidence: [deploy/ansible/roles/papillon/tasks/stig.yml]
 
@@ -205,7 +213,8 @@
   title: Audit record retention
   status: implemented
   responsibility: shared
-  implementation: "`audit.retention-days` controls retention in the database; the SIEM keeps the long-term copy."
+  implementation: >-
+    `audit.retention-days` removes only a verified run of the oldest database records and keeps the last removed record's digest, so the chain still verifies. The SIEM keeps the long-term copy.
   customer: Keep records for the period the SSP and records schedule require.
   settings: [audit.retention-days]
 
@@ -319,11 +328,10 @@
 
 - id: IA-5(1)
   title: Password-based authentication
-  status: partial
+  status: implemented
   responsibility: shared
   implementation: >-
-    Minimum length, a list of common passwords, and optional character classes, history, and minimum and maximum age for the
-    few local accounts.
+    Minimum length and a list of common passwords always; optionally character classes (`password.require-classes`), no reuse of the last N passwords (`password.history`), and minimum and maximum age. An expired password must be changed before anything else. These apply only to the few local accounts; people using CAC/PIV have no Papillon password.
   customer: Set password.* to the SSP's values, or turn passwords off with login.passwords=false.
   settings: [password.min-length, password.require-classes, password.history, password.max-age-days, password.min-age-days]
 

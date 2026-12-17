@@ -219,6 +219,7 @@ impl Config {
         }
         let c = Config { home: home.into(), map, sources, topology };
         for e in c.get("metrics.allow").split(',').map(str::trim).filter(|e| !e.is_empty()) { crate::cidr::network(e).context("metrics.allow")?; }
+        ensure!(matches!(c.int("audit.retention-days"), 0 | 90..), "audit.retention-days must be 0 (keep everything) or at least 90");
         for k in ["marking.text", "marking.background", "marking.color"] { validate_default(k, c.get(k)).with_context(|| format!("{k} is not valid"))?; }
         for k in ["server.port", "db.port", "smtp.port"] { c.get(k).parse::<u16>().with_context(|| format!("{k} must be a port number"))?; }
         ensure!(matches!(c.get("server.trusted-proxy-hops").parse::<u8>(), Ok(1..=10)), "server.trusted-proxy-hops must be 1 to 10");

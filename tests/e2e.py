@@ -3460,6 +3460,13 @@ def main():
 
     section("Metrics allow list")
     eq("anyone can read /metrics by default", anon_b.raw("GET", "/metrics")[0], 200)
+    section("Turning an account back on")
+    sql("update pp_user set active=false, last_sign_in=now()-interval '400 days', expires_on='2000-01-01' where username='ben'")
+    sql("update pp_user set active=true where username='ben'")
+    eq("counts as activity, so clean-up doesn't turn it off again", sql_one("select last_sign_in > now()-interval '1 minute' from pp_user where username='ben'"), "t")
+    eq("and lifts a passed expiry date", sql_one("select expires_on is null from pp_user where username='ben'"), "t")
+    eq("ben still signs in", Client(b, "ben", passwords["ben"]).status, 200)
+
     section("System marking")
     eq("no marking by default", anon_b("GET", "/suite/api/marking")[1], None)
     eq("a designer can't set it", dee("PUT", settings + "/marking.text", {"value": "CUI"})[0], 403)

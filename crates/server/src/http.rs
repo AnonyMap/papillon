@@ -442,6 +442,7 @@ fn deployments(app: &'static App, r: &Req, v: &str, rest: &[&str]) -> Result<Res
     if !matches!(v, "v1" | "v2" | "v3") { return deny(404, "Use /v1, /v2 or /v3") }
     let Some((u, csrf)) = who(app, r)? else { return deny(401, "Send an API key in the appian-api-key header, or as a Bearer token") };
     if !u.admin() { return deny(403, "This API key's user must be an administrator") }
+    if u.must_change { return deny(403, "This account must choose a new password first") }
     let get = r.method == Method::GET;
     if let (false, Some(t)) = (get, &csrf) { if r.header("x-csrf") != t { return deny(403, "Use an API key") } }
     let base = format!("{}/suite/deployment-management/{v}", r.base(app));

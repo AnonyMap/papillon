@@ -110,8 +110,8 @@ SV-222546r1263572:
   severity: medium
   title: Password reuse
   status: open
-  finding_details: The native password change in http.rs rejects the current password but checks no earlier hashes.
-  comments: Assess IdP policy and native fallback separately.
+  finding_details: password.history (default 0) refuses reuse of the last N local passwords, checked against stored Argon2 hashes. Open at the default; set password.history=5 or turn passwords off.
+  comments: Assess IdP policy and native fallback separately. papillon security check reports the setting.
 SV-222572r1117181:
   version: APSC-DV-002040
   cci: CCI-002450

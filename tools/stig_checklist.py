@@ -2,11 +2,13 @@
 """Build a STIG Viewer 3 checklist for the selected ASD V6R5 rules."""
 import argparse
 from datetime import datetime, timezone
+import subprocess
+from pathlib import Path
 import json
 from pathlib import Path
 import re
 
-from assessment import COMPLIANCE, check, read, uid
+from assessment import COMPLIANCE, check, read, uid, commit_time
 
 FIELDS = ("version", "severity", "title", "cci", "status", "finding_details", "comments")
 OPTIONS = {"severity": ("high", "medium", "low"),
@@ -18,7 +20,8 @@ def checklist(source, host):
         raise SystemExit("expected a rule mapping and a target name")
     name = "Application Security and Development"
     stig_id = uid(host + "/ASD-V6R5")
-    now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    when = commit_time()
+    now = datetime.fromisoformat(when).astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     rules = []
     groups = set()
     for key, row in source.items():
