@@ -66,7 +66,17 @@ pub fn typed(n: Node) -> J {
 pub fn scalar(ty: &str, n: Node) -> Value {
     let base = ty.trim_end_matches("?list");
     let text = n.attr("uuid").or_else(|| n.attr("id")).unwrap_or_else(|| n.all_text());
-    if n.attr("nil").as_deref() == Some("true") || text.is_empty() { return Value::Null }
+    if n.attr("nil").as_deref() == Some("true") { return Value::Null }
+    if base.rsplit('}').next() == Some("UserOrGroup") {
+        if let Some(child) = n.child("value") {
+            return match n.txt("type").trim() {
+                "4" => scalar("User", child),
+                "5" => scalar("Group", child),
+                _ => Value::Null,
+            }
+        }
+    }
+    if text.is_empty() { return Value::Null }
     // Encrypted Text is runtime-only. Never fall back to a plaintext literal
     // when reading an older model, even without a configured server key.
     if Value::encrypted_type(ty) { return Value::Null }
@@ -78,7 +88,7 @@ pub fn scalar(ty: &str, n: Node) -> Value {
         }
         "Dictionary" | "Map" => { let mut f = Fields::new(); for c in n.children().filter(|c| c.is_element()) { f.insert(c.tag_name().name().into(), Value::from_json(&typed(c))); } Value::map(f) }
         "time" | "date" | "dateTime" => Value::text(text.trim_end_matches('Z')).cast(short).unwrap_or(Value::Null),
-        "UserOrGroup" => Value::text(text),
+        "UserOrGroup" => if text.trim().is_empty() { Value::Null } else { Value::text(text) },
         _ => Value::text(text.clone()).cast(short).unwrap_or(Value::text(text)),
     }
 }
@@ -349,6 +359,23 @@ pub fn param_xml(p: &Param) -> String {
     format!("<namedTypedValue>\n            <name>{}</name>{d}\n            <type>\n                <name>{}</name>\n                <namespace>{}</namespace>\n            </type>\n        </namedTypedValue>", crate::xml::esc(&p.name), crate::xml::esc(&n), crate::xml::esc(&ns))
 }
 
+pub(crate) fn people_xml(vals: &[String], list: bool) -> Result<String> {
+    if !list && vals.len() > 1 { bail!("Choose one user or group") }
+    let mut xml = String::new();
+    for item in vals.iter().filter(|x| !x.is_empty()) {
+        let (ty, id) = match item.split_once(':') {
+            Some(("user", id)) => (4, id),
+            Some(("group", id)) => (5, id),
+            _ => bail!("Choose a user or group for each value"),
+        };
+        if id.trim().is_empty() { bail!("Choose a user or group") }
+        if list { xml.push_str("<el>") }
+        xml.push_str(&format!("<type>{ty}</type><value>{}</value>", crate::xml::esc(id)));
+        if list { xml.push_str("</el>") }
+    }
+    Ok(xml)
+}
+
 /// Site settings, in the order exports write them.
 const SITE: &[&str] = &["description", "urlStub", "page", "visibility", "headerBackgroundColorExpr", "selectedTabBackgroundColorExpr", "accentColorExpr", "faviconRef", "logoRef", "showName", "tempoLinkVisibility", "showRecordNews", "tasksInSitesVisibility", "buttonShape", "navigationBarStyle", "inputShape", "isSystem", "displayName", "isStaticDisplayName", "nameExprIsEvaluable", "primaryNavLayoutType", "buttonLabelCase", "dialogShape", "pageLabelCase", "showProfile", "showSettings", "loadingBarColorExpr", "pageBackgroundColorExpr", "cssProfile"];
 pub fn apply(o: &Object, c: &Change) -> Result<String> {
@@ -393,7 +420,20 @@ pub fn apply(o: &Object, c: &Change) -> Result<String> {
         let Some(v) = n.path(&["typedValue", "value"]) else { bail!("This constant has no value to change") };
         let obj = v.child("el").unwrap_or(v).attributes().any(|a| matches!(a.name(), "uuid" | "id"));
         let list = o.data["type"].as_str().is_some_and(|t| t.ends_with("?list"));
-        if list { e.content(v, vals.iter().map(|x| if obj { format!("\n                <el a:uuid=\"{}\"/>", crate::xml::esc_attr(x)) } else { format!("\n                <el>{}</el>", crate::xml::esc(x)) }).collect::<String>() + "\n            ") }
+        if o.data["type"].as_str().is_some_and(|t| t.trim_end_matches("?list").rsplit('}').next() == Some("UserOrGroup")) {
+            let xml = people_xml(vals, list)?;
+            let old = Value::from_json(&o.data["value"]).items().iter().map(|x| match x {
+                Value::Obj(o) => format!("{}:{}", o.kind, o.id),
+                _ => String::new(),
+            }).collect::<Vec<_>>();
+            if &old != vals {
+                if let Some(nil) = v.attributes().find(|a| a.name() == "nil") {
+                    let r = nil.range_value();
+                    e.replace_range(r.start, r.end, "false".into());
+                }
+                e.content(v, xml);
+            }
+        } else if list { e.content(v, vals.iter().map(|x| if obj { format!("\n                <el a:uuid=\"{}\"/>", crate::xml::esc_attr(x)) } else { format!("\n                <el>{}</el>", crate::xml::esc(x)) }).collect::<String>() + "\n            ") }
         else if let Some(a) = v.attributes().find(|a| matches!(a.name(), "uuid" | "id")) { let r = a.range_value(); e.replace_range(r.start, r.end, crate::xml::esc_attr(vals.first().map_or("", |s| s))) }
         else { e.text(v, vals.first().map_or("", |s| s)) }
     }
@@ -423,4 +463,61 @@ fn encrypted_literals_never_become_plain_scalar_values() {
     assert!(scalar("EncryptedText", d.root_element()).is_null());
     let xml = "<contentHaul><constant><uuid>example</uuid><typedValue><type><name>EncryptedText?list</name></type><value><el>test input</el></value></typedValue></constant></contentHaul>";
     assert!(parse_object("constant.xml", xml).err().unwrap().to_string().contains("Encrypted Text"));
+}
+
+#[test]
+fn people_constants_keep_their_runtime_types() {
+    for (suffix, values) in [("", vec!["user:ana"]), ("", vec!["group:team"]), ("?list", vec!["group:team", "user:ana"])] {
+        let body = values.iter().map(|v| {
+            let item = if v.starts_with("user") { "<type>4</type><value>ana</value>" } else { "<type>5</type><value>team</value>" };
+            if suffix.is_empty() { item.to_string() } else { format!("<el>{item}</el>") }
+        }).collect::<String>();
+        let xml = format!("<contentHaul><constant><uuid>example</uuid><typedValue><type><name>UserOrGroup{suffix}</name></type><value>{body}</value></typedValue></constant></contentHaul>");
+        let read = |s: &str| parse_object("content/example.xml", s).unwrap();
+        let o = read(&xml);
+        assert_eq!(apply(&o, &Change::default()).unwrap(), xml);
+        for (i, v) in values.iter().enumerate() {
+            let (kind, id) = v.split_once(':').unwrap();
+            let val = &o.data["value"];
+            assert_eq!(if suffix.is_empty() { val } else { &val[i] }, &json!({"$obj":kind,"id":id}));
+        }
+        let change = Change { value: Some(vec!["user:b&o".into()]), ..Default::default() };
+        let changed = read(&apply(&o, &change).unwrap());
+        let user = json!({"$obj":"user","id":"b&o"});
+        assert_eq!(changed.data["value"], if suffix.is_empty() { user } else { json!([user]) });
+    }
+}
+
+/// Explicit deployment mapping for an unannotated type. Preserve the original
+/// schema, including annotations that the field editor doesn't understand.
+pub fn map_table(o: &Object, table: &str) -> Result<Object> {
+    if o.kind != "datatype" || !o.data["table"].is_null() || table.is_empty() || table.len() > 63 ||
+        !table.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+        bail!("Choose a data type without a table mapping and a lowercase table name of up to 63 characters")
+    }
+    let d = doc(&o.xml)?;
+    let Some(ct) = d.root_element().child("complexType") else { bail!("Missing complex type") };
+    let mut e = Edits::new(&o.xml);
+    let tag = format!(r#"<appinfo xmlns="http://www.w3.org/2001/XMLSchema" source="appian.jpa">@Table(name="{table}")</appinfo>"#);
+    if let Some(a) = ct.child("annotation") {
+        if a.kids("appinfo").iter().any(|x| x.attr("source").as_deref() == Some("appian.jpa") && x.all_text().contains("@Table")) {
+            bail!("This type already specifies a table")
+        }
+        if let Some(child) = a.first_child() { e.insert(child.range().start, tag) } else { e.content(a, tag) }
+    } else if let Some(child) = ct.first_child() {
+        e.insert(child.range().start, format!(r#"<annotation xmlns="http://www.w3.org/2001/XMLSchema">{tag}</annotation>"#));
+    } else { bail!("Missing type definition") }
+    parse_object(&o.path, &e.done())
+}
+
+#[test]
+fn explicit_table_mapping_retains_schema_metadata() {
+    let xml = r#"<schema targetNamespace="urn:test"><complexType name="Work_Item"><annotation><documentation>Preserve this</documentation></annotation><sequence><element name="id" type="int"/></sequence></complexType></schema>"#;
+    let o = parse_object("datatype/item.xsd", xml).unwrap();
+    let mapped = map_table(&o, "workitem").unwrap();
+    assert!(mapped.xml.contains("<documentation>Preserve this</documentation>"));
+    assert_eq!(mapped.data["fields"], o.data["fields"]);
+    assert_eq!(mapped.data["table"], "workitem");
+    assert!(map_table(&mapped, "other").is_err());
+    assert!(map_table(&o, "outside.orders").is_err());
 }

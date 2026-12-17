@@ -117,6 +117,28 @@ fn merge(text: &str, data: &Value) -> Result<String> {
     Ok(out)
 }
 
+/// Use the same one-pass substitution and size bounds as document generation.
+pub fn email_template(ext: &str, bytes: &[u8], args: &papillon_expr::value::Fields) -> Result<(String, bool)> {
+    let html = matches!(ext, "html" | "htm");
+    ensure!(html || ext == "txt", "Choose an HTML or text email template");
+    let text = std::str::from_utf8(bytes).context("Use UTF-8 for the email template")?;
+    let fields = args.iter().filter_map(|(k, v)| {
+        let name = k.strip_prefix("ae-key-")?;
+        let value = v.to_text();
+        Some((name.to_owned(), Value::text(if html { papillon_package::xml::esc_attr(&value) } else { value })))
+    }).collect();
+    Ok((merge(text.trim_start_matches('\u{feff}'), &Value::map(fields))?, html))
+}
+
+#[test]
+fn template_substitutions_are_literal_and_html_safe() {
+    let args = [("ae-key-owner".into(), Value::text("Zoë & <lead> ###owner###"))].into_iter().collect();
+    assert_eq!(email_template("html", b"<p>###owner###</p>", &args).unwrap(),
+        ("<p>Zoë &amp; &lt;lead&gt; ###owner###</p>".into(), true));
+    assert_eq!(email_template("txt", b"###owner###", &args).unwrap().0, "Zoë & <lead> ###owner###");
+    assert!(email_template("txt", b"###absent###", &args).is_err());
+}
+
 fn word(bytes: &[u8], data: &Value, as_pdf: bool) -> Result<Vec<u8>> {
     let mut parts = unpack(bytes)?;
     let body = parts.get_mut("word/document.xml").context("Missing Word document body")?;

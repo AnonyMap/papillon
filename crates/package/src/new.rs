@@ -33,7 +33,9 @@ pub fn object(s: &Spec) -> Result<(String, String, String)> {
         "processReport" => { let body = format!("\n        {}", report_data(&serde_json::json!([{ "id": 0, "name": "Task", "expr": "tp!name" }, { "id": 1, "name": "Process", "expr": "pp!name" }, { "id": 2, "name": "Received", "expr": "tp!starttime" }, { "id": 3, "name": "Due", "expr": "tp!deadline" }, { "id": 4, "name": "Task ID", "expr": "tp!id" }]), true)?); (u.clone(), format!("content/{u}.xml"), content("report", body)) }
         "constant" => {
             let (ns, t) = split_type(s.ty);
-            let val = if t.ends_with("?list") { s.values.iter().map(|x| format!("<el>{}</el>", esc(x))).collect() } else { esc(s.values.first().map_or("", |x| x)) };
+            let val = if t.trim_end_matches("?list") == "UserOrGroup" {
+                crate::object::people_xml(s.values, t.ends_with("?list"))?
+            } else if t.ends_with("?list") { s.values.iter().map(|x| format!("<el>{}</el>", esc(x))).collect() } else { esc(s.values.first().map_or("", |x| x)) };
             let one = s.values.first().map_or("", |x| x);
             let val = if t == "DataStoreEntity" { format!("<value a:id=\"{}\"/>", esc_attr(one)) } else if t == "TempoFeed" { format!("<value a:id=\"{}\"/>", esc_attr(one)) } else if matches!(t.as_str(), "Document" | "Folder" | "Group" | "ProcessReport" | "ProcessModel" | "RecordType") { format!("<value a:uuid=\"{}\"/>", esc_attr(one)) } else { format!("<value>{val}</value>") };
             (u.clone(), format!("content/{u}.xml"), content("constant", format!("\n        <typedValue>\n            <type>\n                <name>{}</name>\n                <namespace>{}</namespace>\n            </type>\n            {val}\n        </typedValue>\n        <isEnvironmentSpecific>false</isEnvironmentSpecific>", esc(&t), esc(&ns))))

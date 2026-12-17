@@ -181,7 +181,7 @@ function cards(v, cx) {
 function button(v, cx) {
   const st = (v.style || 'OUTLINE').toUpperCase(), c = v.color && color(v.color);
   return h('button', { type: 'button', class: `btn ${({ SOLID: 'primary', PRIMARY: 'primary', LINK: 'ghost', GHOST: '', DESTRUCTIVE: 'danger' })[st] ?? ''} ${v.color === 'NEGATIVE' ? 'danger' : ''} ${v.width === 'FILL' ? 'wide' : ''}`, style: c && v.color !== 'NEGATIVE' && st === 'SOLID' ? { background: c, borderColor: c, color: on(c) } : null, disabled: v.disabled, title: v.tooltip,
-    onclick: () => { if (v.confirmMessage && !cx.design && !confirm([text(v.confirmHeader), text(v.confirmMessage)].filter(Boolean).join('\n\n'))) return; cx.send(v['#id'], { value: null, submit: !!v.submit, validate: v.validate }); } }, v.icon && icon(text(v.icon)), text(v.label));
+    onclick: () => { if ((v.confirmHeader || v.confirmMessage) && !cx.design && !confirm([text(v.confirmHeader), text(v.confirmMessage)].filter(Boolean).join('\n\n'))) return; cx.send(v['#id'], { value: null, submit: !!v.submit, validate: v.validate }); } }, v.icon && icon(text(v.icon)), text(v.label));
 }
 /** Wraps content in whatever the link component does. */
 function anchor(v, cx, ...content) {

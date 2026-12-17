@@ -14,6 +14,9 @@ Order within a section is roughly by value.
 
 ## Operations
 
+- [ ] Extend import checks to custom type namespaces beyond the standard Appian prefix and fixed links in email templates. Review shared-table candidates against keys, column types and security before offering a mapping. See [imported forms and processes](COMPATIBILITY.md#imported-forms-and-processes).
+- [ ] Compare single-output decisions, removed interface inputs and user picker visibility with a live environment. Measure dynamic action label costs on large grids. Robot execution still requires a substitute.
+
 
 - [ ] Check Web API rate-limit settings against real exports. Papillon stores shared and per-user overrides in `papillonRequestsPerMinute` and `papillonCallerRequestsPerMinute`. Measure contention on a busy API shared across nodes.
 

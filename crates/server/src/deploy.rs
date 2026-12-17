@@ -18,6 +18,7 @@ pub fn advice(message: &str, mode: &str) -> String {
         "uses a!exportdatastoreentitytoexcel()" => "Use the record list CSV export for spreadsheet data.",
         "uses regexextract()" => "Use regexfirstmatch() for the first matching substring.",
         _ if key.ends_with("field()") => "Replace the field in {designer} or install a compatible component under Plug-ins.",
+        _ if key.contains(" step (internal3.exec_robotic_process2)") => "Papillon cannot run robots. Under Plug-ins, configure a step stand-in that finishes without waiting and returns the expected outputs, or replace this step.",
         _ if key.contains(" step (") => "Replace the process step or configure a step stand-in under Plug-ins.",
         _ if key.starts_with("calls a ") => "Rebuild the request as an HTTP integration.",
         _ if key.starts_with("uses a!") => "Rewrite this call using supported functions in {designer}.",
@@ -56,7 +57,7 @@ pub fn gaps_with(objects: &[Object], covered: &HashSet<String>) -> Vec<(Object, 
 }
 const STEPS: &[&str] = &["appian.system.smart-services.post-custom-event-to-feed-5", "appian.system.smart-services.post-comment-to-feed-2", "internal3.createGroup", "internal.adduser", "internal2.deactivateuser", "internal2.changeusertype", "internal.9", "internal2.movedocument", "internal2.deletedocument", "internal2.deletefolder", "core.0", "core.1", "core.2", "core.3", "core.4", "core.5", "core.7", "internal.16", "internal.17", "internal.38", "internal.19", "papillon.receive-message", "papillon.send-message", "papillon.remove-group-members", "papillon.update-user-profile", "papillon.change-user-groups", "papillon.edit-document-properties", "papillon.create-knowledge-center", "papillon.generate-pdf", "papillon.generate-docx",  "internal.sendemail", "internal.sendemail2", "internal3.sendemail3", "internal3.integration", "internal3.write_records_to_source", "internal3.write_records_to_source_23r3", "internal3.delete_records_from_source", "internal3.delete_records_from_source_23r4", "appian.system.smart-services.write-to-data-store", "appian.system.smart-services.delete-from-data-store", "appian.system.smart-services.start-process-2"];
 const OTHER: &[&str] = &["queryprocessanalytics", "localvariables", "foreach", "match", "save", "refreshvariable", "queryrecordtype", "queryentity", "queryrecordbyidentifier", "writerecords", "deleterecords", "writetodatastoreentity", "deletefromdatastoreentities", "startprocess", "sendmessage", "sendemail", "submituploadedfiles", "addmemberstogroup", "createfolder", "movedocument", "isusermemberofgroup", "getgroupattribute", "groupmembers", "groupsbyname", "decisiondesigner_cache", "sectionlayoutcolumns"];
-const PLATFORM: &[&str] = &["if", "and", "or", "choose", "load", "with", "override_exception_appian_internal", "user", "group", "document", "isusermemberofgroup", "getdistinctusers", "topeople", "isusernametaken"];
+const PLATFORM: &[&str] = &["if", "and", "or", "choose", "load", "with", "override_exception_appian_internal", "getprocessmodelemail", "user", "group", "document", "isusermemberofgroup", "getdistinctusers", "topeople", "isusernametaken"];
 fn unknown(k: &papillon_expr::ExprKind) -> Option<String> {
     use papillon_expr::{eval, functions, ExprKind::*};
     let Call(c, _) = k else { return None };
@@ -71,9 +72,35 @@ fn unknown(k: &papillon_expr::ExprKind) -> Option<String> {
 fn skip_ref(id: &str) -> bool { id.starts_with("SYSTEM_") || id.is_empty() }
 /// References that nothing in the package or this environment satisfies.
 pub fn missing(o: &Object, have: &dyn Fn(&str) -> bool) -> Vec<String> {
-    let mut v: Vec<String> = ["definition", "expression"].iter().filter_map(|k| o.data[k].as_str()).flat_map(refs::references).map(|r| if r.starts_with("urn:appian:record-") { r.rsplit(':').next().unwrap_or("").split('/').next().unwrap_or("").to_string() } else { r }).collect();
+    let refs = |src: &str| refs::references(src).into_iter().map(|r| {
+        if r.starts_with("urn:appian:record-") { r.rsplit(':').next().unwrap_or("").split('/').next().unwrap_or("").to_string() } else { r }
+    });
+    let mut v: Vec<String> = ["definition", "expression"].iter().filter_map(|k| o.data[k].as_str()).flat_map(refs).collect();
     if let Some(c) = o.data["connectedSystem"].as_str() { v.push(c.into()) }
-    if o.kind == "processModel" { if let Ok(m) = papillon_process::parse(&o.xml) { v.extend(m.nodes.iter().filter_map(|n| n.sub.as_ref().map(|s| s.model.clone()))); v.extend(m.nodes.iter().filter_map(|n| n.form.as_ref()?.interface.clone())) } }
+    if o.kind == "processModel" {
+        if let Ok(m) = papillon_process::parse(&o.xml) {
+            for pv in m.pvs {
+                if pv.ty.starts_with("{urn:com:appian:types:") {
+                    v.push(pv.ty.trim_end_matches("?list").to_owned());
+                }
+            }
+            for form in m.start_form.into_iter().chain(m.nodes.iter().filter_map(|n| n.form.clone())) {
+                v.extend(form.interface);
+                v.extend(refs(&form.expression));
+                for (_, expr) in form.inputs { v.extend(refs(&expr)); }
+            }
+            for n in m.nodes {
+                if let Some(sub) = n.sub { v.push(sub.model) }
+                for p in n.params {
+                    v.extend(refs(&p.expr));
+                    if p.expr.trim().is_empty() && p.ty.rsplit('}').next() == Some("OutboundIntegration") {
+                        if let Some(id) = p.value.as_str() { v.push(id.to_owned()) }
+                    }
+                }
+                for p in n.outputs { v.extend(refs(&p.expr)); }
+            }
+        }
+    }
     v.retain(|r| !skip_ref(r) && !have(r));
     v.sort(); v.dedup(); v
 }
@@ -82,16 +109,31 @@ pub struct Outcome { pub summary: J, pub log: String, pub failed: usize }
 
 /// Checks a package, and with `go` also imports it. Each object succeeds or fails on its own.
 pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str, go: bool, id: &str, extra: Vec<(String,String)>) -> Result<Outcome> {
-    let p = papillon_package::read(pkg)?;
+    let mut p = papillon_package::read(pkg)?;
     let ic = match custom { Some(t) => icf::parse(t).map_err(|b| anyhow::anyhow!("The customization file has mistakes: {}", b.join("; ")))?, None => icf::Icf::default() };
+    for o in p.objects.iter_mut().filter(|o| o.kind == "datatype") {
+        if let Some(table) = ic.get("datatype", &o.uuid, "TABLE") {
+            *o = object::map_table(o, table).with_context(|| format!("Table mapping for {}", o.name))?;
+        }
+    }
     let reg = app.store.fresh(c)?;
     let uuids: HashSet<&str> = p.objects.iter().map(|o| o.uuid.as_str()).collect();
     let have = |r: &str| uuids.contains(r) || reg.get(r).is_some();
     let (mut errors, mut warnings, mut log) = (vec![], vec![], vec![]);
     let mut bad: HashSet<String> = HashSet::new();
     for x in &p.problems { (if x.error { &mut errors } else { &mut warnings }).push(json!({ if x.error { "errorMessage" } else { "warningMessage" }: x.message, "objectName": x.name, "objectUuid": x.uuid })) }
+    let record_tables: HashSet<_> = p.objects.iter().filter(|o| o.kind == "recordType" && o.data["sourceType"] == "RDBMS_TABLE")
+        .filter_map(|o| Some(o.data["source"].as_str()?.split_once('@')?.0.to_lowercase())).collect();
     for o in &p.objects {
-        for m in missing(o, &have) { warnings.push(json!({ "warningMessage": format!("Refers to an object that isn't in this package or environment: {m}"), "objectName": o.name, "objectUuid": o.uuid })) }
+        if o.kind == "datatype" && o.data["table"].is_null() && o.name.contains('_') {
+            let compact = o.name.replace('_', "").to_lowercase();
+            let joined = p.objects.iter().any(|r| r.kind == "recordType" && r.data["source"].as_str().is_some_and(|x| x.split('@').next().unwrap_or("").eq_ignore_ascii_case(&compact)) && crate::records::alike(&r.data, &o.data));
+            if !joined && record_tables.contains(&compact) && !record_tables.contains(&o.name.to_lowercase()) {
+                let message = format!("This data type uses {} but a record uses {compact}. If they share rows, verify the columns and permissions, then set datatype.{}.TABLE={compact} in the import customization file. Existing rows are not moved.", o.name.to_lowercase(), o.uuid);
+                warnings.push(json!({"warningMessage": message, "objectName":o.name, "objectUuid":o.uuid}));
+            }
+        }
+        for m in missing(o, &have) { warnings.push(json!({ "warningMessage": format!("Refers to an object that isn't in this package or environment: {m}. Import the missing dependency or replace its reference."), "objectName": o.name, "objectUuid": o.uuid })) }
         if reg.named(&o.kind, &o.name).is_some_and(|x| x.uuid != o.uuid && x.kind == o.kind) && matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "group" | "recordType") { errors.push(json!({ "errorMessage": format!("A different {} named {} already exists here", o.kind, o.name), "objectName": o.name, "objectUuid": o.uuid })); bad.insert(o.uuid.clone()); }
     }
     let mode = app.cfg.effective(c, "ui.terminology")?;
@@ -118,6 +160,9 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
             same = reg.get(&o.uuid).is_some_and(|x| x.xml == o.xml);
         }
         // Re-importing the same XML upgrades a previously unreadable policy.
+        if same && o.kind == "constant" && o.data["type"].as_str().is_some_and(|t| t.trim_end_matches("?list").ends_with("UserOrGroup")) {
+            same = reg.get(&o.uuid).is_some_and(|x| x.xml != o.xml || x.data["value"] == o.data["value"]);
+        }
         if same && o.kind == "recordType" {
             same = reg.get(&o.uuid).is_some_and(|x| x.data["rowSecurity"] == o.data["rowSecurity"] && x.data["recordSecurity"] == o.data["recordSecurity"]);
         }
@@ -410,4 +455,29 @@ pub fn plugin_needs(objects: &[Object]) -> std::collections::BTreeMap<(String, S
         if !v.contains(&o.name) { v.push(o.name.clone()) }
     }
     out
+}
+
+#[test]
+fn process_dependencies_and_robot_advice() {
+    use papillon_process::model::{self, Node, Param};
+    let (_, xml) = model::blank("Collect", "", "");
+    let mut m = model::parse(&xml).unwrap();
+    m.pvs.push(model::Pv { name: "entries".into(), ty: "{urn:com:appian:types:Warehouse}Entry".into(), ..Default::default() });
+    m.nodes.push(Node {
+        id: 5, kind: "internal3.exec_robotic_process2".into(), name: "Collect".into(),
+        params: vec![
+            Param { name: "Integration".into(), ty: "OutboundIntegration".into(), value: json!("external-service"), ..Default::default() },
+            Param { name: "Rows".into(), ty: "Text".into(), expr: r##"=#"convert"()"##.into(), ..Default::default() },
+        ],
+        ..Default::default()
+    });
+    let xml = model::write(&xml, &m).unwrap();
+    let o = papillon_package::parse_object("processModel/sample.xml", &xml).unwrap();
+    assert_eq!(missing(&o, &|_| false), ["convert", "external-service", "{urn:com:appian:types:Warehouse}Entry"]);
+    assert!(missing(&o, &|_| true).is_empty());
+    let objects = [o];
+    let warnings = gaps(&objects);
+    assert_eq!(warnings.len(), 1);
+    assert!(advice(&warnings[0].1, "papillon").contains("robots"));
+    assert!(gaps_with(&objects, &["internal3.exec_robotic_process2".into()].into_iter().collect()).is_empty());
 }

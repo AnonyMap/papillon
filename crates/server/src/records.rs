@@ -148,9 +148,7 @@ impl Table {
         for o in reg.all().filter(|o| o.kind == "recordType") {
             let name = o.data["source"].as_str().unwrap_or("").split('@').next().unwrap_or("").to_lowercase();
             if name == self.name { found = None; break }
-            // Only the same shape: an unrelated application can own a table with this name
-            let cols = || o.data["fields"].as_array().into_iter().flatten().filter(|f| f["custom"] != true).filter_map(|f| f["column"].as_str()).map(|c| c.replace('_', "").to_lowercase()).collect::<Vec<_>>();
-            if name == plain { let has = cols(); if !has.is_empty() && has.iter().all(|c| self.cols.iter().any(|m| m.column.replace('_', "") == *c)) { found = Some(o) } }
+            if name == plain && alike(&o.data, &t.data) { found = Some(o) }
         }
         let Some(o) = found.filter(|_| plain != self.name) else { return };
         self.name = plain;
@@ -898,6 +896,15 @@ fn run(c: &mut impl GenericClient, sql: &str, args: &[Option<String>]) -> R<Vec<
     let p: Vec<&(dyn postgres::types::ToSql + Sync)> = args.iter().map(|a| a as _).collect();
     c.query(sql, &p).map_err(db)
 }
+/// Whether every stored column of a record type is a field of this data type, without counting underscores. An
+/// unrelated application can own a table with the same name.
+pub fn alike(record: &J, datatype: &J) -> bool {
+    let plain = |v: &J| v.as_str().map(|c| c.replace('_', "").to_lowercase());
+    let fields = |d: &J| d["fields"].as_array().cloned().unwrap_or_default();
+    let own: Vec<_> = fields(datatype).iter().filter_map(|f| plain(&f["column"]).or_else(|| plain(&f["name"]))).collect();
+    let cols: Vec<_> = fields(record).iter().filter(|f| f["custom"] != true).filter_map(|f| plain(&f["column"])).collect();
+    !cols.is_empty() && cols.iter().all(|c| own.contains(c))
+}
 /// The stored columns alone. A field measured from related records isn't stored.
 fn stored(t: &Table) -> Vec<String> { t.cols.iter().map(|x| if x.measure.is_some() { "null::text".into() } else { format!("t0.{}::text", ident(&x.column)) }).collect() }
 fn rows(c: &mut impl GenericClient, t: &Table, cols: &[String], tail: &str, args: &[Option<String>]) -> R<Vec<Fields>> {
@@ -962,7 +969,9 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
         }
         for (i, x) in items.iter().enumerate() {
             let f = |k: &str| x.field(k).cloned().unwrap_or(Value::Null);
-            let field = f("field");
+            let field = if f("field").is_null() && function(x).as_deref() == Some("COUNT") {
+                Value::text(&t.key()?.name)
+            } else { f("field") };
             let mut collection = String::new();
             let mut items = vec![];
             let mut list = String::new();

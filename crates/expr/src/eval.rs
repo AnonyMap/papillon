@@ -194,6 +194,7 @@ pub struct Ctx<'h> {
     pub now_ms: i64,
     pub next_refresh: Cell<Option<i64>>,
     pub record_action: bool,
+    pub saved_preview: Cell<bool>,
     pub check_timers: bool,
 }
 
@@ -316,7 +317,7 @@ pub fn is_measure(e: &Arc<Expr>) -> bool {
 }
 
 impl<'h> Ctx<'h> {
-    pub fn new(host: &'h dyn Host) -> Self { Ctx { profile: None, host, ui: Default::default(), depth: Cell::new(0), steps: Cell::new(0), decryptions: Cell::new(0), page_width: None, now_ms: chrono::Utc::now().timestamp_millis(), next_refresh: Cell::new(None), record_action: false, check_timers: true, responsive: Cell::new(false), saving: Cell::new(false) } }
+    pub fn new(host: &'h dyn Host) -> Self { Ctx { profile: None, host, ui: Default::default(), depth: Cell::new(0), steps: Cell::new(0), decryptions: Cell::new(0), page_width: None, now_ms: chrono::Utc::now().timestamp_millis(), next_refresh: Cell::new(None), record_action: false, saved_preview: Cell::new(false), check_timers: true, responsive: Cell::new(false), saving: Cell::new(false) } }
     pub fn with_state(host: &'h dyn Host, ui: UiState) -> Self { let c = Self::new(host); *c.ui.borrow_mut() = ui; c }
     /// A bounded preorder trace for one designer render. Disabled contexts
     /// allocate no samples and read no extra clocks.
@@ -524,7 +525,7 @@ impl<'h> Ctx<'h> {
         if let Value::Func(c) = &f {
             if let Closure::Rule(id) = &**c {
                 let r = self.host.rule_by_id(id).ok_or_else(|| ExprError::new("This rule no longer exists"))?;
-                return self.call_rule_expr(&r, args, env, e.id);
+                return self.call_rule_expr(&r, args, env, e.id, matches!(callee.kind, ExprKind::Ref(_)));
             }
         }
         let vals = args.iter().map(|a| self.eval(&a.value, env)).collect::<Result<Vec<_>>>()?;
@@ -540,7 +541,7 @@ impl<'h> Ctx<'h> {
         value
     }
 
-    fn call_rule_expr(&self, r: &Arc<RuleDef>, args: &[Arg], env: &Env, id: u32) -> Result<Value> {
+    fn call_rule_expr(&self, r: &Arc<RuleDef>, args: &[Arg], env: &Env, id: u32, stored: bool) -> Result<Value> {
         let inner = env.isolated(&format!("{id}"));
         for (p, t) in &r.params { let _ = t; inner.set("ri", p, Value::Null); }
         let mut native = Fields::new();
@@ -560,7 +561,11 @@ impl<'h> Ctx<'h> {
                     continue
                 }
             }
-            let Some((pname, ty)) = r.params.iter().find(|p| p.0.eq_ignore_ascii_case(&pname)) else { return Err(ExprError::at(format!("{} has no input named {pname}", r.name), a.value.span)) };
+            let Some((pname, ty)) = r.params.iter().find(|p| p.0.eq_ignore_ascii_case(&pname)) else {
+                // Older callers can still pass a removed interface input.
+                if (stored || self.saved_preview.get()) && r.kind == "interface" && a.name.is_some() { continue }
+                return Err(ExprError::at(format!("{} has no input named {pname}", r.name), a.value.span))
+            };
             let target = self.target_of(&a.value, env).unwrap_or(None).map(|mut t| {
                 if t.path.is_empty() && Value::encrypted_type(ty) { t.ty = Some(Arc::from(ty.as_str())); }
                 if t.path.is_empty() && t.ty.is_none() { t.ty = self.structure(ty) }
@@ -1072,7 +1077,8 @@ impl<'h> Ctx<'h> {
             return Ok(())
         }
         let distinct = |k: &str| { let mut v: Vec<Value> = vec![]; for r in &rows { let x = r.field(k).cloned().unwrap_or(Value::Null); if !v.iter().any(|y| y.to_text() == x.to_text()) { v.push(x) } } v };
-        let cats = distinct("g0");
+        let mut cats = distinct("g0");
+        if pie { cats.truncate(cfg.field("dataLimit").and_then(Value::int).unwrap_or(100).clamp(1, 5000) as usize); }
         let at = |g: &Value, s: Option<&Value>, m: usize| rows.iter().find(|r| r.field("g0").is_some_and(|x| x.to_text() == g.to_text()) && s.is_none_or(|s| r.field("g1").is_some_and(|x| x.to_text() == s.to_text()))).and_then(|r| r.field(&format!("m{m}")).cloned()).filter(|v| !v.is_null()).unwrap_or(Value::Int(0));
         // A link on the config runs for the point someone chooses, which it reads from fv!selection by alias.
         // Every point gets its own link, up to a limit that keeps large charts quick to open
@@ -1345,7 +1351,14 @@ impl<'h> Ctx<'h> {
             let cur = ui.vars.get(&t.scope).and_then(|s| s.get(&t.name)).map_or(Value::Null, |x| x.0.clone());
             // As in Appian, saving into a field of an empty record input makes a record of its type
             let cur = match (&cur, &t.ty) { (Value::Null, Some(ty)) if !t.path.is_empty() && !Value::encrypted_type(ty) => Value::Typed(ty.clone(), Arc::new(Fields::new())), _ => cur };
-            let new = set_path(&cur, &t.path, v)?;
+            // A single match from an indexed list is still a list. Store its
+            // element when assigning it to a scalar custom data type field.
+            let value = match (&cur, t.path.as_slice(), v) {
+                (Value::Typed(ty, _), [Value::Text(name)], Value::List(items)) if items.len() == 1 &&
+                    self.host.type_fields(ty).iter().any(|(k, field)| k.eq_ignore_ascii_case(name) && !field.ends_with("?list") && !any_type(field)) => &items[0],
+                _ => v,
+            };
+            let new = set_path(&cur, &t.path, value)?;
             match t.ty.as_deref() {
                 Some(ty) if Value::encrypted_type(ty) => new.cast(ty)?,
                 _ => new,

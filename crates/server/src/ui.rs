@@ -73,6 +73,13 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
                 f.insert(k.clone(), x.coerce(if Value::encrypted_type(ty) { ty } else { records::short(ty) })?);
             }
             inputs(ctx, &env, "ri", &f, &|k| src["inputs"][k]["type"].as_str().map(str::to_owned));
+            // Use saved-call semantics for the exact saved display text only.
+            // Evaluating the UUID source instead would shift the editor spans.
+            if let Some(o) = src["interface"].as_str().and_then(|id| h.reg.get(id))
+                .filter(|o| o.kind == "interface" && crate::studio::level_of(h, o) >= Level::Viewer) {
+                let shown = papillon_expr::refs::to_display(s(&o.data, "definition"), &*h.reg);
+                ctx.saved_preview.set(shown.is_ok_and(|text| text == out.expr));
+            }
         }
         "task" => {
             let t = proc::view_task(h, src["id"].as_i64().context("No task given")?)?;
@@ -623,6 +630,12 @@ fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J) -> Result<Value> 
     }
     if crate::pick::by_label(&k) { return crate::pick::chosen(h, ctx, env, c, v) }
     if k.starts_with("pickerField") { let a = v.as_array().cloned().unwrap_or_default(); let l: Vec<Value> = a.iter().map(Value::from_json).filter(|x| matches!(x, Value::Obj(o) if matches!(o.kind.as_str(), "user" | "group" | "document" | "folder"))).collect();
+        if k == "pickerFieldUsers" {
+            if l.len() != a.len() || l.iter().any(|x| !matches!(x, Value::Obj(o) if o.kind == "user")) { bail!("Choose a user") }
+            if let Some(limit) = c.field("maxSelections").and_then(Value::int) {
+                if l.len() as i64 > limit { bail!("Choose at most {limit} users") }
+            }
+        }
         // A document only if it's already in the field or the person may open it, so a picker can't pass someone else's file into a process
         let had = c.field("value").map(Value::items).unwrap_or_default();
         for x in l.iter().filter(|x| !had.contains(x)) {
