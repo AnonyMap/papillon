@@ -329,7 +329,10 @@ fn running(c: &Config) -> Option<i32> {
     let p: i32 = std::fs::read_to_string(pidfile(c)).ok()?.trim().parse().ok()?;
     let cmd = std::fs::read(format!("/proc/{p}/cmdline")).ok()?;
     let a: Vec<&[u8]> = cmd.split(|b| *b == 0).collect();
-    (a.first()?.ends_with(b"papillon") && a.get(1) == Some(&&b"serve"[..])).then_some(p)
+    if !(a.first()?.ends_with(b"papillon") && a.get(1) == Some(&&b"serve"[..])) { return None }
+    // A stale pid file can name a reused pid that now belongs to another node's server
+    let mut home = b"PAPILLON_HOME=".to_vec(); home.extend_from_slice(c.home.as_os_str().as_encoded_bytes());
+    std::fs::read(format!("/proc/{p}/environ")).ok()?.split(|b| *b == 0).any(|v| v == home.as_slice()).then_some(p)
 }
 fn start() -> Result<()> {
     let c = Config::load()?;

@@ -82,7 +82,9 @@ pub fn serve() -> Result<()> {
     app.draining.store(true, Ordering::SeqCst);
     for w in workers { let _ = w.join(); }
     // A node topology.xml expects shows as stopped. Any other leaves the list: Kubernetes never reuses a pod's name.
+    // Hold the heartbeat lock so a beat already under way can't mark us seen after this
     if let Ok(mut c) = app.pool.get() {
+        let _beat = BEAT.lock();
         let q = if app.cfg.topology.nodes.iter().any(|t| t.name == app.cfg.node()) { "update pp_node set seen_at='epoch' where name=$1" } else { "delete from pp_node where name=$1" };
         let _ = c.execute(q, &[&app.cfg.node()]);
     }
@@ -113,8 +115,12 @@ fn first_admin(app: &App) -> Result<()> {
     c.batch_execute("commit")?;
     Ok(())
 }
+/// Taken by each heartbeat and by shutdown, so a stopping node stays marked stopped
+static BEAT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn beat(app: &App) -> Result<()> {
     let mut c = app.pool.get()?;
+    let _beat = BEAT.lock();
+    if app.draining.load(Ordering::SeqCst) { return Ok(()) }
     let expected: Vec<&str> = app.cfg.topology.nodes.iter().map(|t| t.name.as_str()).collect();
     let forget = app.cfg.effective(&mut c, "node.forget-hours")?.parse::<u64>().unwrap_or(0).clamp(1, 100_000) as i32;
     c.execute("delete from pp_node where seen_at > 'epoch' and seen_at < now() - make_interval(hours => $1) and not name = any($2)", &[&forget, &expected])?;
