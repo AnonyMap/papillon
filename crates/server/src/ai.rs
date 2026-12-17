@@ -109,20 +109,51 @@ fn url(c: &Config) -> String {
         "anthropic" => "https://api.anthropic.com".into(), "bedrock" => format!("https://bedrock-runtime.{}.amazonaws.com", c.get("ai.region")), _ => String::new() }
 }
 
-/// All current adapters encode image parts. A compatible endpoint may serve a text-only model.
-pub fn plan_images(c: &Config) -> Result<(), &'static str> {
-    if !PROVIDERS.contains(&c.get("ai.provider")) { return Err("This provider cannot send pictures") }
-    if !c.on("ai.plan-images") { return Err("Pictures are disabled for this model by ai.plan-images") }
+fn images(c: &Config) -> Result<()> {
+    if !PROVIDERS.contains(&c.get("ai.provider")) { bail!("This provider cannot send pictures") }
+    if !c.on("ai.plan-images") { bail!("Pictures are disabled for this model by ai.plan-images") }
     Ok(())
+}
+
+// Check the padded size without allocating the encoded string. Compatible
+// servers have no common limit. Retain Papillon's file cap for those adapters.
+fn picture_limits(c: &Config) -> (u64, u64) {
+    let document = c.int("ai.max-document-mb").saturating_mul(1 << 20);
+    let (encoded, file) = match c.get("ai.provider") {
+        "anthropic" | "vertex" => (10 << 20, document),
+        "bedrock" => (5 << 20, document),
+        "openai" | "azure" => ((5u64 << 20).div_ceil(3) * 4, document.min(5 << 20)),
+        _ => (0, 0),
+    };
+    (encoded, file)
+}
+
+pub fn oversized_picture(c: &Config, bytes: usize) -> Option<String> {
+    let (encoded, file) = picture_limits(c);
+    let raw = bytes as u64;
+    if raw > file || raw.div_ceil(3) * 4 > encoded {
+        let max = file.min(encoded / 4 * 3);
+        return Some(format!("Choose a picture up to {} MiB for {}", max as f64 / 1048576., c.get("ai.provider")));
+    }
+    None
 }
 
 /// What the admin console shows: never the key.
 pub fn status(c: &Config) -> J {
     if !enabled(c) { return json!({ "enabled": false }) }
-    // The HTTP body includes the base64 representation and the current plan.
-    let picture_mb = 5.min(c.int("ai.max-document-mb")).min((c.int("upload.max-mb") + 1) * 3 / 4);
-    json!({ "enabled": true, "pictureDisabled": plan_images(c).err(), "pictureMiB": picture_mb,
+    // Reserve 256 KiB of the HTTP body for a JSON-escaped plan and instructions.
+    let (encoded, file) = picture_limits(c);
+    let body = (c.int("upload.max-mb") << 20) + (768 << 10);
+    let picture = file.min(encoded.min(body) / 4 * 3);
+    json!({ "enabled": true, "pictureDisabled": images(c).err().map(|e| e.to_string()), "pictureMiB": picture as f64 / 1048576.,
         "provider": c.get("ai.provider"), "model": model(c), "valid": validate(c).err().map(|e| e.to_string()) })
+}
+
+impl Ask {
+    pub fn prompt_chars(&self) -> usize {
+        self.system.chars().count() + self.prompt.chars().count()
+            + self.docs.iter().map(|d| if let DocKind::Text(t) = &d.kind { t.chars().count() } else { 0 }).sum::<usize>()
+    }
 }
 
 /// Asks the configured service. Errors never contain the key or the prompt. An error's own message is
@@ -131,7 +162,13 @@ pub fn status(c: &Config) -> J {
 pub fn check(c: &Config, a: &Ask) -> Result<()> {
     validate(c)?;
     if !enabled(c) { bail!("AI is turned off. An administrator can set it up with the ai.* settings") }
-    let chars = a.system.chars().count() + a.prompt.chars().count() + a.docs.iter().map(|d| if let DocKind::Text(t) = &d.kind { t.chars().count() } else { 0 }).sum::<usize>();
+    let chars = a.prompt_chars();
+    for doc in &a.docs {
+        if let DocKind::Image(_, bytes) = &doc.kind {
+            images(c)?;
+            if let Some(reason) = oversized_picture(c, bytes.len()) { bail!("{reason}") }
+        }
+    }
     if chars as u64 > c.int("ai.max-prompt-chars") { bail!("The prompt has {chars} characters; ai.max-prompt-chars allows {}", c.int("ai.max-prompt-chars")) }
     if a.prompt.trim().is_empty() { bail!("The prompt is empty") }
     if a.docs.len() > 20 { bail!("An AI request can send at most 20 documents at once") }
@@ -316,6 +353,32 @@ pub fn sigv4(s: &Sign) -> String {
 mod tests {
     use super::*;
     #[test]
+    fn picture_limits_before_metering() {
+        let dir = std::env::temp_dir().join(format!("pp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("conf")).unwrap();
+        for (provider, mib) in [("anthropic", 7.5), ("vertex", 7.5), ("bedrock", 3.75), ("azure", 5.), ("openai", 5.)] {
+            let config = format!("ai.provider={provider}\nai.model=test\nai.region=test\nai.project=test\nai.url=http://localhost\n");
+            let load = |extra: &str| {
+                std::fs::write(dir.join("conf/custom.properties"), format!("{config}{extra}")).unwrap();
+                Config::from_dir(&dir).unwrap()
+            };
+            let cfg = load("");
+            assert_eq!(status(&cfg)["pictureMiB"], mib);
+            let limit = (mib * 1048576.) as usize;
+            let doc = |size| Doc { name: "a.png".into(), kind: DocKind::Image("png", vec![0; size]) };
+            let mut ask = Ask { system: String::new(), prompt: "test".into(), fields: vec![], max_tokens: 10, docs: vec![doc(limit), doc(limit)] };
+            check(&cfg, &ask).unwrap();
+            ask.docs[1] = doc(limit + 1);
+            assert!(check(&cfg, &ask).unwrap_err().to_string().contains("picture"));
+            ask.docs[1] = doc(1);
+            assert!(check(&load("ai.plan-images=false"), &ask).unwrap_err().to_string().contains("disabled"));
+            assert_eq!(status(&load("ai.max-document-mb=2"))["pictureMiB"], 2.);
+            assert_eq!(status(&load("upload.max-mb=3"))["pictureMiB"], 2.8125);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn signs_like_aws() {
         // The get-vanilla case from AWS's Signature Version 4 test suite
         let a = sigv4(&Sign { method: "GET", host: "example.amazonaws.com", path: "/", body: b"", region: "us-east-1", service: "service", access: "AKIDEXAMPLE", secret: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", token: "", now: "20150830T123600Z" });
@@ -351,6 +414,10 @@ impl Drop for Place { fn drop(&mut self) { AI_PLACES.fetch_sub(1, std::sync::ato
 /// the audit log with its token counts. Err is a short title and a message to show; Ok holds the service's
 /// answer or its public error.
 pub fn metered(app: &crate::App, who: &str, target: &str, ask: &Ask) -> std::result::Result<Result<Answer>, (&'static str, String)> {
+    metered_with_detail(app, who, target, ask, "")
+}
+
+pub fn metered_with_detail(app: &crate::App, who: &str, target: &str, ask: &Ask, metadata: &str) -> std::result::Result<Result<Answer>, (&'static str, String)> {
     let cfg = &app.cfg;
     // Refusals cost nothing: they aren't sent, so they don't count toward the limit
     if let Err(e) = check(cfg, ask) { return Ok(Err(e)) }
@@ -374,7 +441,8 @@ pub fn metered(app: &crate::App, who: &str, target: &str, ask: &Ask) -> std::res
     if !reserved { return Err(("Too many AI requests", format!("{who} has made the most AI requests ai.calls-per-user-hour allows in an hour ({limit})"))) };
     app.log.audit(who, "", "ai skill", target);
     let r = self::ask(cfg, ask);
-    let detail = match &r { Ok(a) => format!("{} {}: {} tokens in, {} out", cfg.get("ai.provider"), a.model, a.input_tokens, a.output_tokens), Err(e) => format!("{}: failed: {e}", cfg.get("ai.provider")) };
+    let mut detail = match &r { Ok(a) => format!("{} {}: {} tokens in, {} out", cfg.get("ai.provider"), a.model, a.input_tokens, a.output_tokens), Err(e) => format!("{}: failed: {e}", cfg.get("ai.provider")) };
+    detail.push_str(metadata);
     if let Err(e) = &r { app.log.error(&format!("AI request {target} for {who}: {e:#}")) }
     app.pool.get_timeout(Duration::from_secs(10)).map_err(anyhow::Error::from)
         .and_then(|mut c| crate::store::audit(&mut *c,who,"ai skill",target,&detail))

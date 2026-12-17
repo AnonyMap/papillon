@@ -140,6 +140,14 @@ def artificer(browser, url):
     dialog.locator("input[type=file]").set_input_files(repair_brief())
     click("Draft plan")
     expect(dialog.get_by_label("Application name")).to_have_value("Workshop Desk")
+    builds = []
+    page.on("request", lambda req: builds.append(req.url) if req.url.endswith("/build") and req.method == "POST" else None)
+    click("Review build")
+    expect(dialog).to_have_accessible_name("Review before building")
+    expect(dialog).to_contain_text("WDX Ticket.areaId → new record WDX Area")
+    expect(dialog).to_contain_text("WDX Area · 2 fields including id · 1 sample row")
+    click("Back to plan")
+    assert not builds
     click("Records")
     ticket = dialog.get_by_label("Record name").last
     expect(ticket).to_have_value("Ticket")
@@ -171,6 +179,9 @@ def artificer(browser, url):
     expect(dialog.get_by_label("Field", exact=True).nth(1)).to_have_value("owner")
     expect(dialog.get_by_label("Field", exact=True).nth(2)).to_have_value("title")
     expect(dialog.get_by_label("Field", exact=True).last).to_have_value("due")
+    click("Review build")
+    expect(dialog).to_contain_text("WDX Job.areaId → new record WDX Area")
+    expect(dialog).not_to_contain_text("WDX Ticket")
     click("Build it")
     expect(page.get_by_text("Explore Your Application")).to_be_visible()
     click("Add with the Artificer", page)
@@ -183,11 +194,47 @@ def artificer(browser, url):
     expect(dialog.get_by_label("Record name")).to_have_count(1)
     expect(dialog.get_by_label("Record name")).to_have_value("Log")
     expect(dialog.get_by_label("References")).to_have_value("WDX Area")
+    click("Review build")
+    expect(dialog).to_contain_text("WDX Log.areaId → existing record WDX Area")
+    expect(dialog).not_to_contain_text("New site")
     click("Build it")
     expect(dialog).to_have_count(0)
+    assert len(builds) == 2, builds
     page.get_by_role("link", name="Build").click()
     expect(page.get_by_role("cell", name="WDX Log", exact=True)).to_be_visible()
     expect(page.get_by_role("cell", name="WDX Job", exact=True)).to_be_visible()
+    page.context.close()
+
+
+def review_extension(browser, url, app):
+    page = browser.new_page()
+    page.goto(url + "/suite/design")
+    page.get_by_label("Username").fill("drafter")
+    page.get_by_label("Password").fill("papillon-demo")
+    page.get_by_role("button", name="Sign in").click()
+    expect(page.get_by_role("button", name="New Application")).to_be_visible()
+    page.goto(url + "/suite/design/app/" + app)
+    page.get_by_role("button", name="Add with the ").click()
+    dialog = page.locator("dialog[open]").last
+    press = lambda name: dialog.get_by_role("button", name=name, exact=True).click()
+    expect(dialog).to_contain_text("summary trimmed")
+    expect(dialog).to_contain_text("3D Parts · DP")
+    dialog.get_by_label("Describe your application").fill("Route part orders")
+    dialog.locator("input[type=file]").set_input_files(Path("/samples") / "JP-042.png")
+    press("Draft plan")
+    press("Review build")
+    expect(dialog).to_contain_text("DP Order Part / Inspect → existing group DP Users")
+    expect(dialog).to_contain_text("DP Order.partId → existing record DP Catalog")
+    press("Back to plan")
+    press("Processes")
+    dialog.get_by_label("Persona", exact=True).select_option("DP Administrators")
+    press("Review build")
+    expect(dialog).to_contain_text("Inspect → existing group DP Administrators")
+    expect(dialog).not_to_contain_text("existing group DP Users")
+    press("Build it")
+    expect(dialog).to_have_count(0)
+    page.get_by_role("link", name="Build").click()
+    expect(page.get_by_role("cell", name="DP Order", exact=True)).to_be_visible()
     page.context.close()
 
 
@@ -199,4 +246,5 @@ if __name__ == "__main__":
         for ai in range(2):
             draft(b, sys.argv[1 + ai], Path("/samples"), ai)
         artificer(b, sys.argv[2])
+        review_extension(b, sys.argv[2], sys.argv[3])
         b.close()

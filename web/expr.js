@@ -46,7 +46,7 @@ async function aiDraft(current, kind, use) {
   const ask = h('textarea', { rows: 4, 'aria-label': 'What should it do?', placeholder: current.trim() ? 'Describe the change, e.g. also show the request date' : 'Describe it, e.g. a grid of open requests with a status filter' });
   const out = h('pre', { class: 'ai-draft', hidden: true, tabindex: 0, 'aria-label': 'Draft' }), note = h('p', { class: 'muted', role: 'status' });
   // Optional: a picture or PDF of a paper form to build from
-  const file = h('input', { type: 'file', accept: '.pdf,.png,.jpg,.jpeg,.gif,.webp,.docx', 'aria-label': 'A picture, PDF or Word file of a form to build from (optional)' });
+  const file = h('input', { type: 'file', accept: status.pictureDisabled ? '.pdf,.docx' : '.pdf,.png,.jpg,.jpeg,.gif,.webp,.docx', 'aria-label': 'Form attachment (optional)' });
   const attachment = h('div', { class: 'draft-file', role: 'status' });
   let draft = null, request = 0;
   file.onchange = () => {
@@ -54,6 +54,9 @@ async function aiDraft(current, kind, use) {
     const f = file.files[0];
     draft = null; out.hidden = true; note.textContent = ''; fill(attachment);
     if (!f) return;
+    if (/\.(png|jpe?g|gif|webp)$/i.test(f.name) && (status.pictureDisabled || f.size > status.pictureMiB * 1048576)) {
+      file.value = ''; note.textContent = status.pictureDisabled || 'Choose a picture up to ' + status.pictureMiB + ' MiB'; return;
+    }
     if (f.size > 8 << 20) { file.value = ''; note.textContent = 'Choose a file up to 8 MiB'; return; }
     const remove = h('button', { type: 'button', class: 'btn small', onclick: () => {
       file.value = ''; file.onchange(); file.focus();
@@ -71,7 +74,7 @@ async function aiDraft(current, kind, use) {
     const f = file.files?.[0]; if (!f) return null;
     return encodeDocument(f);
   };
-  dialog(current.trim() ? `Draft or explain with ${term('familiar')}` : `Draft with ${term('familiar')}`, [h('label', {}, 'What should it do?'), ask, h('label', { class: 'muted' }, 'Build from a picture or PDF of a form (optional) ', file), attachment, note, out, h('p', { class: 'muted' }, 'The description, the current expression, any file you attach and the names of objects you can see go to the AI service. Nothing is saved until you use the draft and save.')], [
+  dialog(current.trim() ? `Draft or explain with ${term('familiar')}` : `Draft with ${term('familiar')}`, [h('label', {}, 'What should it do?'), ask, h('label', { class: 'muted' }, 'Build from a form (optional). ', status.pictureDisabled || 'Pictures up to ' + status.pictureMiB + ' MiB', file), attachment, note, out, h('p', { class: 'muted' }, 'The description, the current expression, any file you attach and the names of objects you can see go to the AI service. Nothing is saved until you use the draft and save.')], [
     ['Cancel', () => {}],
     current.trim() && ['Explain', async () => {
       const mine = ++request;

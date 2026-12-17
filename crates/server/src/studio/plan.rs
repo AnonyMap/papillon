@@ -13,6 +13,52 @@ pub(super) fn existing(h: &PHost, id: &str) -> Result<J> {
     Ok(inventory(h, id)?.summary)
 }
 
+const SUMMARY_CHARS: usize = 32_000;
+const FIELD_LIMIT: usize = 24;
+const RELATIONSHIP_LIMIT: usize = 12;
+
+// Charge escaped JSON, including the separator. Never cut a name or a JSON token.
+fn append_summary(out: &mut J, remaining: &mut usize, key: &str, item: J) {
+    let cost = item.to_string().chars().count() + 1;
+    if cost > *remaining {
+        out["trimmed"] = json!(true);
+    } else {
+        *remaining -= cost;
+        out[key].as_array_mut().unwrap().push(item);
+    }
+}
+
+fn record_fields(record: &J) -> Vec<J> {
+    let fields = items(&record["fields"]);
+    // Even a key at the end of a wide table must be visible to the picker.
+    fields.iter().filter(|f| f["key"] == true)
+        .chain(fields.iter().filter(|f| f["key"] != true))
+        .take(FIELD_LIMIT)
+        .map(|f| {
+            let mut kind = records_short(&f["type"]);
+            if f["key"] == true { kind.push_str(" key"); }
+            json!({"name":name(f),"type":kind})
+        })
+        .collect()
+}
+
+/// Reserve instructions, revision and extracted document text first. The editor
+/// and build validation keep their own view even when the prompt has less room.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn prompt_summary(context: &J, budget: usize) -> (String, bool) {
+    let mut summary = context.clone();
+    let mut size = summary.to_string().chars().count();
+    for key in ["processes", "records", "groups"] {
+        while size > budget {
+            let Some(item) = summary[key].as_array_mut().unwrap().pop() else { break };
+            size -= item.to_string().chars().count() + usize::from(!items(&summary[key]).is_empty());
+            summary["trimmed"] = json!(true);
+        }
+    }
+    if size > budget { return (String::new(), true) }
+    (summary.to_string(), summary["trimmed"] == true)
+}
+
 /// Build the provider and editor view from an allowlist. Never serialize an object,
 /// a process definition, a membership list or any record values.
 fn inventory(h: &PHost, id: &str) -> Result<Inventory> {
@@ -29,25 +75,25 @@ fn inventory(h: &PHost, id: &str) -> Result<Inventory> {
         .map(|o| (o.uuid.clone(), o))
         .collect();
     let mut design = Inventory::default();
-    let mut out = json!({"name":app.name,"prefix":prefix,"records":[],"groups":[],"processes":[]});
+    let mut out = json!({"name":app.name,"prefix":prefix,"records":[],"groups":[],"processes":[],"trimmed":false});
+    let mut remaining = SUMMARY_CHARS.saturating_sub(out.to_string().chars().count());
     for o in visible.values() {
         let (key, item) = match o.kind.as_str() {
             "recordType" => {
-                let fields: Vec<_> = items(&o.data["fields"])
-                    .iter()
-                    .map(|f| {
-                        let mut kind = records_short(&f["type"]);
-                        if f["key"] == true { kind.push_str(" key"); }
-                        json!({"name":name(f),"type":kind})
-                    })
-                    .collect();
-                let relationships: Vec<_> = items(&o.data["relationships"])
+                let fields = record_fields(&o.data);
+                if items(&o.data["fields"]).len() > FIELD_LIMIT { out["trimmed"] = json!(true); }
+                let mut relationships: Vec<_> = items(&o.data["relationships"])
                     .iter()
                     .filter_map(|r| {
                         let target = visible.get(s(&r["target"]))?;
                         Some(json!({"name":name(r),"type":s(&r["type"]),"target":target.name}))
                     })
+                    .take(RELATIONSHIP_LIMIT + 1)
                     .collect();
+                if relationships.len() > RELATIONSHIP_LIMIT {
+                    relationships.pop();
+                    out["trimmed"] = json!(true);
+                }
                 if fields.iter().any(|f| name(f) == "id" && f["type"] == "Integer key") {
                     design.targets.insert(o.name.clone(), o.clone());
                 }
@@ -59,7 +105,7 @@ fn inventory(h: &PHost, id: &str) -> Result<Inventory> {
             }
             _ => ("processes", json!(o.name)),
         };
-        out[key].as_array_mut().unwrap().push(item);
+        append_summary(&mut out, &mut remaining, key, item);
     }
     design.summary = out;
     Ok(design)
@@ -218,7 +264,8 @@ fn reserved_field(n: &str) -> bool {
 }
 
 // Cheap advice for drafts. Never generate expressions or touch the registry here.
-fn problems(p: &J, context: &J) -> Result<Vec<String>> {
+fn problems(p: &J, context: &J, groups: Option<&BTreeMap<String, String>>) -> Result<Vec<String>> {
+    let existing_group = |g: &J| groups.map_or_else(|| items(&context["groups"]).contains(g), |all| all.contains_key(s(g)));
     let extend = !context.is_null();
     let mut out = vec![];
     check(p, &schema(extend), "Plan", &mut out)?;
@@ -241,7 +288,7 @@ fn problems(p: &J, context: &J) -> Result<Vec<String>> {
             out.push(format!("Duplicate generated name: {n}"));
         }
     }
-    if items(&p["personas"]).iter().any(|g| items(&context["groups"]).contains(g)) {
+    if items(&p["personas"]).iter().any(existing_group) {
         out.push("Use an existing group directly on a task without adding it as a persona.".into());
     }
     let mut bases = BTreeSet::new();
@@ -267,7 +314,7 @@ fn problems(p: &J, context: &J) -> Result<Vec<String>> {
         for step in items(&m["steps"]) {
             if step["type"] == "task"
                 && !items(&p["personas"]).contains(&step["persona"])
-                && !items(&context["groups"]).contains(&step["persona"])
+                && !existing_group(&step["persona"])
             {
                 out.push(format!("Choose a persona for {}", name(step)));
             }
@@ -279,7 +326,7 @@ fn validate(p: &J, design: &Inventory) -> Result<()> {
     if p.to_string().len() > 100_000 {
         bail!("Plan exceeds 100 KB")
     }
-    if let Some(problem) = problems(p, &design.summary)?.first() {
+    if let Some(problem) = problems(p, &design.summary, Some(&design.groups))?.first() {
         bail!("{problem}")
     }
     if items(&p["records"]).is_empty() && items(&p["personas"]).is_empty() {
@@ -678,7 +725,7 @@ pub(super) fn build(h: &PHost, p: &J, app_id: Option<&str>) -> Result<J> {
         // Never offer a second create path around a planned approval.
         let ops = if actions.is_empty() { json!(["Create","Update","Delete"]) } else { json!(["Update","Delete"]) };
         let version = refresh()?.reg.get(&o.uuid).context("Missing record type")?.version;
-        generate::build_with_prefix(h, &o.uuid, &json!({"app":app["uuid"],"version":version,"summary":true,"actions":ops}), Some(prefix))?;
+        generate::build(h, &o.uuid, &json!({"app":app["uuid"],"version":version,"summary":true,"actions":ops}))?;
         let table = crate::records::Table::record(&stage.reg, &o)?;
         for row in items(&r["rows"]) {
             crate::records::insert(
@@ -717,7 +764,7 @@ pub(super) fn draft(text: &str, request: &J, current: &str, context: &J) -> Resu
             }
         }
     }
-    let issues = problems(&p, context)?;
+    let issues = problems(&p, context, None)?;
     Ok((p, issues))
 }
 
@@ -726,9 +773,33 @@ mod tests {
     use super::*;
     const FIXTURE: &str = include_str!("../../../../tests/plan.json");
     #[test]
+    fn bounded_summary_keeps_whole_items_and_late_keys() {
+        let mut fields: Vec<_> = (0..80).map(|i| json!({"name":format!("field{i}"),"type":"string"})).collect();
+        fields.push(json!({"name":"id","type":"int","key":true}));
+        let view = record_fields(&json!({"fields":fields}));
+        assert_eq!(view.len(), FIELD_LIMIT);
+        assert_eq!(view[0], json!({"name":"id","type":"Integer key"}));
+        let mut out = json!({"name":"Demo","prefix":"D","records":[],"groups":[],"processes":[],"trimmed":false});
+        let mut remaining = SUMMARY_CHARS - out.to_string().len();
+        append_summary(&mut out, &mut remaining, "groups", json!("Reviewers"));
+        for i in 0..500 {
+            append_summary(&mut out, &mut remaining, "records", json!({"name":format!("Café \"{i}\""),"fields":view}));
+        }
+        assert_eq!(out["trimmed"], true);
+        assert!(out.to_string().chars().count() <= SUMMARY_CHARS);
+        let (small, trimmed) = prompt_summary(&out, 1024);
+        assert!(trimmed && small.chars().count() <= 1024);
+        let parsed: J = serde_json::from_str(&small).unwrap();
+        assert_eq!(parsed["groups"][0], "Reviewers");
+        assert!(items(&parsed["records"]).len() < items(&out["records"]).len());
+        assert_eq!(prompt_summary(&out, 1), (String::new(), true));
+    }
+
+    #[test]
     fn extension_keeps_application_identity_and_needs_no_site() {
         let design = Inventory {
             summary: json!({"name":"Parts & Tools", "prefix":"PT", "groups":["PT Reviewers"]}),
+            groups: BTreeMap::from([("PT Reviewers".into(), "group-id".into())]),
             ..Inventory::default()
         };
         let mut p: J = serde_json::from_str(FIXTURE).unwrap();
