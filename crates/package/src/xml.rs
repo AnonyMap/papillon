@@ -80,6 +80,20 @@ impl<'s> Edits<'s> {
         }
     }
     pub fn text(&mut self, n: Node, t: &str) { if n.all_text() != t { self.content(n, esc(t)) } }
+    /// Replace just the member slots. Unknown siblings, comments and separators stay put.
+    pub fn members(&mut self, parent: Node, old: &[Node], items: Vec<String>, indent: &str) {
+        let mut next = items.into_iter();
+        for &n in old {
+            let item = next.next().unwrap_or_default();
+            if self.src[n.range()] != item { self.replace(n, item) }
+        }
+        let more = next.collect::<Vec<_>>().join(indent);
+        if !more.is_empty() {
+            if let Some(last) = old.last().copied().or_else(|| parent.last_child()) {
+                self.insert(last.range().end, format!("{indent}{more}"));
+            } else { self.content(parent, more) }
+        }
+    }
     pub fn insert(&mut self, at: usize, xml: String) { self.list.push((at, at, xml)) }
     /// The edited text of one range only.
     pub fn slice(mut self, start: usize, end: usize) -> String {

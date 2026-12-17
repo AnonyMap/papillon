@@ -351,7 +351,38 @@ def studio(g, url, tag, shot, done, network=True):
     button("Expression mode").click(); box = g.locator(".code-pane textarea")
     box.fill(good); expect(field("paragraphField")).to_be_visible(); button("Design mode").click(); save(); expect(field("paragraphField")).to_be_visible(); done("an interface is saved and opens again")
     button("Expression mode").click(); box = g.locator(".code-pane textarea"); good = box.input_value()
+    box.fill('a!pieChartField(style: "DONUT", showAsPercentage: true, showDataLabels: true, colorScheme: "RAINFOREST", series: {a!chartSeries(label: "Dry", data: 1), a!chartSeries(label: "Wet", data: 3, color: "#234567")})')
+    pie = canvas.locator("svg.pie")
+    expect(pie).to_have_attribute("aria-label", "Dry: 25%; Wet: 75%")
+    expect(pie.locator("text")).to_have_text(["25%", "75%"])
+    expect(pie.locator("path").first).to_have_attribute("d", re.compile("A52 52"))
+    expect(pie.locator("path").last).to_have_attribute("fill", "#234567")
+    box.fill('a!pieChartField(style: "DONUT", showAsPercentage: true, series: a!chartSeries(label: "All", data: 7))')
+    expect(pie.locator("circle")).to_have_attribute("fill", "none")
+    expect(pie).to_have_attribute("aria-label", "All: 100%")
+    box.fill('a!pieChartField(series: a!chartSeries(label: "All", data: 7))')
+    expect(pie).to_have_attribute("aria-label", "All: 7")
+    expect(pie.locator("circle")).not_to_have_attribute("fill", "none")
+    done("pie slices, percentages, explicit colors and one-slice donuts")
     if network:
+        selected = g.evaluate("""async () => {
+          const {runScreen} = await import('/suite/static/render.js');
+          const el = document.createElement('div'), saves = [];
+          document.body.append(el);
+          const ui = {'#t':'gridField', '#id':'rows', selectable:true, selectionValue:[7],
+            columns:[{label:'Item'}], rows:{cells:[{k:1,v:['A']},{k:2,v:['B']}]}};
+          const screen = runScreen(el, {ui}, { event: async ({value}) => {
+            saves.push(value);
+            return {ui:{...ui, selectionValue:value}};
+          }});
+          const boxes = el.querySelectorAll('input[type=checkbox]');
+          boxes[0].click(); boxes[1].click(); boxes[0].click();
+          await new Promise(resolve => setTimeout(resolve, 0));
+          screen.stop(); el.remove();
+          return saves;
+        }""")
+        assert selected == [[7,1], [7,1,2], [7,2]], selected
+        done("rapid grid checks and unchecks keep earlier picks, including other pages")
         # The database test checks the 5,000-row boundary. Exercise its preview flag here.
         def capped(route):
             response = route.fetch()
@@ -450,6 +481,13 @@ def studio(g, url, tag, shot, done, network=True):
     g.get_by_role("columnheader").get_by_role("button", name=re.compile("Text|Integer")).first.click(); dlg().get_by_label("Name", exact=True).fill("cost"); dlg().get_by_label("Type").select_option("Integer"); press("Done")
     g.get_by_label("Row 1, cost, comparison").select_option("GREATER_THAN"); fill(g.get_by_label("Row 1, cost", exact=True), "1000"); out = g.locator("tbody td.outp input"); fill(out.first, "director"); fill(g.locator("tr.else td.outp input").first, "manager")
     g.get_by_role("textbox", name="Test value for cost").fill("5000"); button("Test", g.locator(".ed-tools")).click(); expect(g.locator(".pane dd")).to_contain_text("director"); g.get_by_role("textbox", name="Test value for cost").fill("10"); button("Test", g.locator(".ed-tools")).click(); expect(g.locator(".pane dd")).to_contain_text("manager"); shot(g, "designer-decision"); save(); expect(g.get_by_label("Row 1, cost", exact=True)).to_have_value("1000"); done("a decision table is filled in, tested and saved")
+
+    out.first.fill("lead")
+    g.keyboard.press("Control+s")
+    expect(g.locator(".ed-head .saved")).to_be_visible()
+    g.reload()
+    expect(out.first).to_have_value("lead")
+    done("Ctrl+S saves the focused decision cell without needing Tab")
 
     # Connected system and integration
     create("Connected System", f"{tag} Server", Base_URL="http://localhost:8080"); g.get_by_label("Method").select_option("key"); g.get_by_label("Key", exact=True).fill("s3cret"); keep(); expect(g.get_by_text("Stored encrypted. It can’t be read back")).to_be_visible(); assert "s3cret" not in g.content(); shot(g, "designer-connected"); done("a connected system keeps its key hidden")

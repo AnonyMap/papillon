@@ -26,7 +26,13 @@ Survey of those packages with every input left blank, in an environment with no 
 
 An application import keeps the UTF-8 plug-in inventory in `META-INF/plugins.txt` for a later application export. It does not install the plug-ins. The list belongs to the whole package, so applications imported together share it. A remote AI skill keeps its original wrapper and payload and appears as an AI skill in Workbench. Configure a local replacement to run it. A portal without pages needs a page, service account and publication before visitors can use it. Saving an unchanged portal, data store or custom data type preserves the imported XML. Changing its structure may regenerate it and lose unsupported settings.
 
-The XML is the source of truth. Papillon stores each file as it arrived, and an edit changes only the bytes it must. Parts Papillon doesn't understand are kept and exported again.
+Papillon keeps the original XML. To check an edit, compare the uncompressed files by path against an export made immediately after import with the same settings. The ZIP writer chooses its own entry order and generates a manifest and export log. Import customizations can change table mappings and constants.
+
+Workbench keeps untouched list entries in place when adding record fields, actions and data store entities. Adding a field to a data type preserves existing XSD annotations. The server adds missing columns for published entities during the save. It does not rename columns or migrate values. Include the store when deploying a changed type to a new database.
+
+Editing an existing decision value keeps the original row identifiers, restrictions and output metadata. The decision cache key changes with the definition. Editing a gateway condition keeps the rule label. Inserting a step on a chained flow chains both segments. More extensive changes can still rebuild parts of the definition, including changed XSD fields, decision tables with different columns and gateways with a different number of rules. Check those exports before deployment. These checks cover reimport into Papillon. Compatibility with an Appian installation is untested.
+
+An administrator can choose **Add subgroup to package** in a group editor. Saving adds the subgroup locally and to the exported definition. Include both groups at the destination. Imports add members without revoking earlier grants. Direct assignments in New Group or the Admin console stay local.
 
 | Object | Import, export | Runs | Edit in Papillon Workbench (Designer) |
 |---|---|---|---|
@@ -321,6 +327,9 @@ In Workbench, choose **New → Translation Set**. Add locales and strings, then 
 Use `translation!Messages.hello` for a named string or `a!translationText(translationSet: "Messages", key: "hello")` for a dynamic lookup. The latter also works with spaces in names. Papillon versions the strings with their set and writes separate XML files under `translationSet/` and `translationString/`. The XML layout and stored references are provisional. Round trips have only been tested with synthetic packages.
 
 ### Charts and browsers
+
+- [Pie charts](https://docs.appian.com/suite/help/26.10/Pie_Chart_Component.html) default to `PIE`. Set `style: "DONUT"` for a ring. With `showAsPercentage: true`, the legend, tooltips and optional slice labels show shares of the visible total. Papillon uses nonnegative weights, rounds to at most two decimal places and draws no slices for a zero total. The default [RAINFOREST scheme](https://docs.appian.com/suite/help/26.10/Chart_Color_Scheme.html) uses five blue-to-green shades. The shades and ring width are approximations. Explicit series colors take precedence.
+- [Read-only grids](https://docs.appian.com/suite/help/26.10/Paging_Grid_Component.html) show Refresh by default with a record type or `a!recordData()`. Set `showRefreshButton: false` to hide it. List data ignores this option. Papillon reevaluates the screen with the current grid page, sort and filters.
 
 - `link` on a chart's config runs for the point someone chooses. `fv!selection` holds that point's groupings and measures by alias. Charts with more than 1,000 points have no links.
 - A config without measures counts the records in each group.

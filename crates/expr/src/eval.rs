@@ -251,6 +251,7 @@ fn positional(name: &str) -> &'static [&'static str] {
         "hierarchybrowserfieldcolumns" => &["label", "labelPosition", "instructions", "helpTooltip", "firstColumnValues", "nodeConfigs", "pathValue", "pathSaveInto", "nextColumnValues", "selectionValue", "selectionSaveInto"],
         "eventhistorylist" | "eventhistorylistfield" => &["recordType", "identifier", "label", "labelPosition", "instructions", "showWhen", "recordIdentifier", "operations", "actors", "pagingInfo", "changedFields", "eventData"],
         "orgchartfield" => &["label", "labelPosition", "instructions", "value", "saveInto", "showAllAncestors", "helpTooltip", "accessibilityText", "showWhen", "showTotalCounts"],
+        "piechartfield" => &["label", "instructions", "series", "showDataLabels", "showTooltips", "showAsPercentage", "labelPosition", "helpTooltip", "accessibilityText", "showWhen", "colorScheme", "style", "seriesLabelStyle", "height", "data", "config"],
         "scatterchartfield" => &["data", "label", "instructions", "xAxisTitle", "yAxisTitle", "xAxisMin", "xAxisMax", "yAxisMin", "yAxisMax", "referenceLines", "showDataLabels", "showLegend", "showTooltips"],
         "chartreferenceline" => &["label", "value", "showWhen", "color", "style"],
         "richtextitem" => &["text", "style", "size", "color", "link"],
@@ -1124,6 +1125,8 @@ impl<'h> Ctx<'h> {
         let sort = saved("sort").or_else(|| f.get("initialSorts").and_then(|v| v.items().into_iter().next()));
         let shown = sort.clone();
         let is_record = matches!(&data, Value::Obj(o) if o.kind == "recordType") || data.field("#t").is_some_and(|t| t.to_text() == "recordData");
+        let refresh = is_record && f.get("showRefreshButton").is_none_or(|v| v.is_null() || v.truthy());
+        f.insert("showRefreshButton".into(), Value::Bool(refresh));
         let r = if is_record {
             let mut q = match &data { Value::Obj(_) => { let mut q = Fields::new(); q.insert("recordType".into(), data.clone()); q } d => d.fields().unwrap().clone() };
             let mut p = Fields::new();

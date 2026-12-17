@@ -147,7 +147,7 @@ pub fn datatype(ns: &str, name: &str, description: &str, fields: &serde_json::Va
     Ok(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xsd:schema targetNamespace=\"{ns}\"\n  xmlns:a=\"http://www.appian.com/ae/types/2009\"\n  xmlns:tns=\"{ns}\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\"{xmlns}>{imports}{incl}\n  <xsd:complexType name=\"{name}\">\n    <xsd:annotation>{doc}\n      <xsd:appinfo source=\"http://www.appian.com/ae/types/2009\">\n        <ns2:Metadata xmlns:ns2=\"http://www.appian.com/ae/types/2009\">\n          <ns2:versionUuid>{}</ns2:versionUuid>\n        </ns2:Metadata>\n      </xsd:appinfo>{table}\n    </xsd:annotation>\n    <xsd:sequence>{body}\n    </xsd:sequence>\n  </xsd:complexType>\n</xsd:schema>\n", id(), ns = esc_attr(ns)))
 }
 /// Field types as the reader gives them ({namespace}name) become the names Designer uses.
-fn norm(t: &str) -> String {
+pub(crate) fn norm(t: &str) -> String {
     match t.strip_prefix("{http://www.w3.org/2001/XMLSchema}").or_else(|| t.strip_prefix("{http://www.appian.com/ae/types/2009}")) {
         Some("string") => "Text".into(), Some("int" | "long" | "integer" | "short") => "Integer".into(), Some("double" | "decimal" | "float") => "Decimal".into(),
         Some("boolean") => "Boolean".into(), Some("date") => "Date".into(), Some("dateTime") => "DateTime".into(), Some("time") => "Time".into(),

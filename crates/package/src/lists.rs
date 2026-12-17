@@ -180,12 +180,7 @@ fn pages(xml: &str, items: &[&J], old: &[roxmltree::Node]) -> Vec<String> {
         }
         if let Some(k) = it["children"].as_array() {
             let had = n.kids("page");
-            let body = pages(xml, &k.iter().collect::<Vec<_>>(), old).join("\n      ");
-            match (had.first(), had.last(), n.last_element_child()) {
-                (Some(a), Some(b), _) => { let r = a.range().start..b.range().end; if xml[r.clone()] != body { e.replace_range(r.start, r.end, body) } }
-                (_, _, Some(l)) if !body.is_empty() => e.insert(l.range().end, format!("\n      {body}")),
-                _ => {}
-            }
+            e.members(*n, &had, pages(xml, &k.iter().collect::<Vec<_>>(), old), "\n      ");
         }
         e.slice(n.range().start, n.range().end)
     }).collect()
@@ -227,13 +222,11 @@ fn sync(xml: &str, at: &[&str], tag: &'static str, key: &str, items: &[&J], text
         if let (Some(v), Some(a)) = (it["targetType"].as_str(), n.child("uiObject").and_then(|c| c.attributes().find(|a| a.name() == "type"))) { let want = format!("a:{}", ui_type(v)); if a.value() != want { let r = a.range_value(); e.replace_range(r.start, r.end, want) } }
         out.push(e.slice(n.range().start, n.range().end));
     }
-    let body = out.join("\n    ");
     let mut e = Edits::new(xml);
-    match (old.first(), old.last()) {
-        (Some(a), Some(b)) => e.replace_range(a.range().start, b.range().end, body),
-        _ if body.is_empty() => {}
-        _ => { let c = before.iter().find_map(|b| p.child(b)); match c { Some(c) => e.insert(c.range().start, format!("{body}\n    ")), None => match p.last_element_child() { Some(l) => e.insert(l.range().end, format!("\n    {body}")), None => e.content(p, body) } } }
-    }
+    let indent = if tag == "field" { "\n      " } else { "\n    " };
+    if let Some(next) = before.iter().find_map(|b| p.child(b)).filter(|_| old.is_empty() && !out.is_empty()) {
+        e.insert(next.range().start, out.join(indent) + indent);
+    } else { e.members(p, &old, out, indent) }
     let r = e.done();
     doc(&r)?;
     Ok(r)
@@ -322,13 +315,11 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
             let Some(site) = d.root_element().child("site") else { bail!("This object has no place for pages") };
             let old: Vec<roxmltree::Node> = site.descendants().filter(|n| n.is_element() && n.tag_name().name() == "page").collect();
             let top = site.kids("page");
-            let body = pages(&x, &p, &old).join("\n    ");
+            let items = pages(&x, &p, &old);
             let mut e = Edits::new(&x);
-            match (top.first(), top.last()) {
-                (Some(a), Some(b)) => e.replace_range(a.range().start, b.range().end, body),
-                _ if body.is_empty() => {}
-                _ => match ["visibility", "headerBackgroundColor"].iter().find_map(|b| site.child(b)) { Some(c) => e.insert(c.range().start, format!("{body}\n    ")), None => match site.last_element_child() { Some(l) => e.insert(l.range().end, format!("\n    {body}")), None => e.content(site, body) } },
-            }
+            if let Some(next) = ["visibility", "headerBackgroundColor"].iter().find_map(|b| site.child(b)).filter(|_| top.is_empty() && !items.is_empty()) {
+                e.insert(next.range().start, items.join("\n    ") + "\n    ");
+            } else { e.members(site, &top, items, "\n    ") }
             let r = e.done();
             doc(&r)?;
             x = r;

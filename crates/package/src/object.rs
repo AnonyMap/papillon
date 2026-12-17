@@ -434,7 +434,23 @@ pub fn apply(o: &Object, c: &Change) -> Result<String> {
                 }
                 e.content(v, xml);
             }
-        } else if list { e.content(v, vals.iter().map(|x| if obj { format!("\n                <el a:uuid=\"{}\"/>", crate::xml::esc_attr(x)) } else { format!("\n                <el>{}</el>", crate::xml::esc(x)) }).collect::<String>() + "\n            ") }
+        } else if list {
+            let old = v.kids("el");
+            let items = vals.iter().enumerate().map(|(i, value)| {
+                if let Some(&item) = old.get(i) {
+                    let mut edit = Edits::new(&o.xml);
+                    if let Some(a) = item.attributes().find(|a| matches!(a.name(), "uuid" | "id")) {
+                        if a.value() != value {
+                            let r = a.range_value();
+                            edit.replace_range(r.start, r.end, crate::xml::esc_attr(value));
+                        }
+                    } else { edit.text(item, value) }
+                    edit.slice(item.range().start, item.range().end)
+                } else if obj { format!("<el a:uuid=\"{}\"/>", crate::xml::esc_attr(value)) }
+                else { format!("<el>{}</el>", crate::xml::esc(value)) }
+            }).collect();
+            e.members(v, &old, items, "\n                ");
+        }
         else if let Some(a) = v.attributes().find(|a| matches!(a.name(), "uuid" | "id")) { let r = a.range_value(); e.replace_range(r.start, r.end, crate::xml::esc_attr(vals.first().map_or("", |s| s))) }
         else { e.text(v, vals.first().map_or("", |s| s)) }
     }
@@ -522,4 +538,12 @@ fn explicit_table_mapping_retains_schema_metadata() {
     assert_eq!(mapped.data["table"], "workitem");
     assert!(map_table(&mapped, "other").is_err());
     assert!(map_table(&o, "outside.orders").is_err());
+}
+
+#[test]
+fn list_value_edit_preserves_siblings_and_item_attributes() {
+    let xml = "<contentHaul><constant><uuid>example</uuid><typedValue><type><name>Text?list</name></type><value><el note='a'>one</el><!--keep--><el note='b'>two</el></value></typedValue></constant></contentHaul>";
+    let o = parse_object("constant.xml", xml).unwrap();
+    let c = Change { value: Some(vec!["one".into(), "three".into()]), ..Default::default() };
+    assert_eq!(apply(&o, &c).unwrap(), xml.replace(">two<", ">three<"));
 }

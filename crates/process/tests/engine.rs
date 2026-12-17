@@ -415,3 +415,16 @@ fn release_one_incomplete_join() {
         }
     }
 }
+
+#[test]
+fn editing_a_gateway_preserves_edge_and_rule_metadata() {
+    let (_, xml) = blank("Sort", "", "");
+    let mut m = parse(&xml).unwrap();
+    m.nodes.push(Node { id: 2, kind: "core.4".into(), rules: vec![Rule { expr: "=true()".into(), to: 1 }], ..Default::default() });
+    let xml = write(&xml, &m).unwrap().replace("<fromAnchor/>", "<fromAnchor>west</fromAnchor>")
+        .replace("name=\"label\"", "name=\"label\" note=\"keep\"");
+    let mut model = parse(&xml).unwrap();
+    model.nodes[0].to[0].to = 2;
+    model.nodes[2].rules[0].expr = "=false()".into();
+    assert_eq!(write(&xml, &model).unwrap(), xml.replace("<to>1</to>", "<to>2</to>").replace("=true()", "=false()"));
+}
