@@ -171,6 +171,8 @@ create table if not exists pp_process_alert (
 alter table pp_process_alert alter column process drop not null;
 create table if not exists pp_webapi_window (
   api text primary key, resets timestamptz not null, requests int not null);
+create table if not exists pp_webapi_caller (
+  api text not null, username text not null, resets timestamptz not null, requests int not null, primary key(api,username));
 create table if not exists pp_alert_window (
   model text not null, node bigint not null, sent timestamptz not null, recipient text not null,
   scheduled boolean not null, primary key(model,node,recipient,scheduled));

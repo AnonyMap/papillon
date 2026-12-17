@@ -115,9 +115,9 @@ Each node uses its environment first, then explicit file entries, then the datab
 
 ## Web API rate limits
 
-Set **Requests per minute** in the Web API editor to a whole number from 1 to 1,000,000. Clear the field to inherit `webapi.requests-per-minute` (600 by default). Keep node settings consistent. The object override travels with exported packages.
+Set **Requests per minute** in the Web API editor to a whole number from 1 to 1,000,000. Clear the field to inherit `webapi.requests-per-minute` (600 by default). Keep node settings consistent. Set **Per-caller limit per minute** in the same range or leave it blank for one quarter of the shared limit, rounded down with a minimum of one. For example, at the default 600, each username can make 150 requests. The shared limit still applies even if the per-caller setting is higher. Both overrides travel with exported packages.
 
-The first authorized request starts a 60-second window for that Web API’s UUID in PostgreSQL. All nodes, callers, test requests and relative paths share it. Authentication failures and denied requests do not count. Expression errors count. Changing the limit preserves the count until the window expires. An excess request returns HTTP 429 before the expression runs. Wait the number of seconds in `Retry-After` before trying again.
+The first authorized request starts a 60-second window for that Web API’s UUID in PostgreSQL. All nodes, callers, test requests and relative paths share it. Each username has its own counter within that same window across sessions and API keys. A request rejected by either limit consumes no slots. Authentication failures and denied requests do not count. Expression errors count. Changing the limit preserves the count until the window expires. An excess request returns HTTP 429 before the expression runs. Wait the number of seconds in `Retry-After` before trying again.
 
 ## Sign-in
 

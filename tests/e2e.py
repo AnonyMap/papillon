@@ -1533,9 +1533,11 @@ def main():
         uid = create("quota",'a!httpResponse(statusCode: 200, body: "OK")')
         path = S+"objects/"+uid
         url = "/suite/webapi/quota"
-        def limit(value):
+        code, result = adm("PUT",path,dict(version=adm("GET",path)[1]["version"],roles={"web_api_viewer":{"users":["dee"]}}))
+        assert code==200,result
+        def limit(value,field="papillonRequestsPerMinute"):
             current = adm("GET",path)[1]
-            return adm("PUT",path,dict(version=current["version"],change={"fields":{"papillonRequestsPerMinute":value}}))[0]
+            return adm("PUT",path,dict(version=current["version"],change={"fields":{field:value}}))[0]
         eq("anonymous request consumes no slot",Client(a).raw("GET",url)[0],401)
         responses = race(a,b,lambda node: adm.raw("GET",url,node=node))
         eq("only one node gets the last slot",sorted(r[0] for r in responses),[200,429])
@@ -1544,10 +1546,24 @@ def main():
         eq("invalid object override refused",limit("1.5"),400)
         eq("set object override",limit("2"),200)
         eq("another node reads the override",adm("GET",path,node=b)[1]["data"]["requestsPerMinute"],"2")
-        eq("raising limit preserves used slot",dev.raw("GET",url+"/path",node=b)[0],200)
+        eq("raising limit preserves used slot",dee.raw("GET",url+"/path",node=b)[0],200)
         eq("relative paths and credentials share quota",adm.raw("GET",url)[0],429)
         assert sql(f"update pp_webapi_window set resets=now()-interval '1 second' where api='{uid}'")
         eq("next window opens",adm.raw("GET",url,node=b)[:2],(200,b"OK"))
+        caller = "papillonCallerRequestsPerMinute"
+        eq("same username via API key shares the default minimum",dev.raw("GET",url+"/other")[0],429)
+        eq("rejected retry leaves the other caller a slot",dee.raw("GET",url,node=b)[0],200)
+        eq("invalid caller limit refused",limit("0",caller),400)
+        eq("set caller override",limit("3",caller),200)
+        eq("shared limit still applies",adm.raw("GET",url)[0],429)
+        eq("increase shared limit",limit("8"),200)
+        eq("another node reads caller limit",adm("GET",path,node=b)[1]["data"]["callerRequestsPerMinute"],"3")
+        eq("one caller can use its override",adm.raw("GET",url)[0],200)
+        responses = race(a,b,lambda node: adm.raw("GET",url,node=node))
+        eq("nodes compete for the last caller slot",sorted(r[0] for r in responses),[200,429])
+        eq("denied calls do not drain shared quota",sql_one(f"select requests from pp_webapi_window where api='{uid}'"),"4")
+        eq("clear caller override",limit("",caller),200)
+        eq("default quarter across nodes",[dee.raw("GET",url,node=n)[0] for n in (a,b)],[200,429])
         eq("clear override",limit(""),200)
         eq("default applies immediately",adm.raw("GET",url)[0],429)
         create("quotaerror",'"No HTTP response"')
