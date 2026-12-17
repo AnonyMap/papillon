@@ -71,7 +71,7 @@ Order within a section is roughly by value.
 
 - [ ] Check [Ledger Lane](EVALUATE.md) with real vision models and fictional invoices, including rotated photos, missing totals and unsupported PDF input. The browser tests use a fake service and manual entry.
 
-- [ ] [AI skills](AI.md#plan): Appian's AI skill objects and the Execute Generative AI Skill smart service from packages, Azure and Google Cloud identities, streaming answers, more Designer help, and asking about records in words
+- [ ] [AI skills](AI.md#plan): Appian's AI skill objects and the Execute Generative AI Skill smart service from packages, Google Cloud identity (Azure OpenAI with managed and workload identity works, untested against a real resource), streaming answers, more Designer help, and asking about records in words
 
 ## Case management
 

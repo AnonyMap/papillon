@@ -12,7 +12,8 @@ AI is off until `ai.provider` is set. Settings come from `conf/custom.properties
 |---|---|
 | Anthropic API | `ai.provider=anthropic`, `ai.api-key`. The model defaults to `claude-opus-5-5` |
 | Amazon Bedrock, including GovCloud | `ai.provider=bedrock`, `ai.region` (such as `us-gov-west-1`), `ai.model` (a Bedrock model or inference profile ID), and credentials: the platform's AWS role (EKS Pod Identity, IRSA or the EC2 instance role, found the way AWS's own tools find them, so no key is stored), a Bedrock API key in `ai.api-key`, or `ai.aws-access-key` and `ai.aws-secret-key` (and `ai.aws-session-token` for temporary credentials). Uses the Converse API, so any model Bedrock offers works |
-| Self-hosted or other services | `ai.provider=openai`, `ai.url` and `ai.model`, for anything that speaks the OpenAI chat completions API: vLLM, Ollama, LM Studio, LiteLLM, Azure OpenAI through a gateway, or OpenAI itself. `ai.api-key` is optional |
+| Azure OpenAI, including Azure Government | `ai.provider=azure`, `ai.url` (the resource's v1 address, such as `https://contoso.openai.azure.com/openai/v1`), `ai.model` (the deployment name), and `ai.api-key`, or no key to use the platform's identity (below). Pictures and text; not PDFs |
+| Self-hosted or other services | `ai.provider=openai`, `ai.url` and `ai.model`, for anything that speaks the OpenAI chat completions API: vLLM, Ollama, LM Studio, LiteLLM, or OpenAI itself. `ai.api-key` is optional |
 
 On Kubernetes, put the settings in the chart's `extraEnv`, with the key from a Secret:
 
@@ -34,6 +35,17 @@ serviceAccount:
 ```
 
 The role needs `bedrock:InvokeModel` on the model or inference profile. Papillon keeps the role's temporary keys and fetches new ones five minutes before they expire. On EC2 without Kubernetes, the instance role works the same way (IMDSv2). The pods must be able to reach the credentials too: the Pod Identity agent at 169.254.170.23, or STS for IRSA. Allow them in the chart's NetworkPolicy egress rules and leave them out of any HTTP proxy.
+
+On Azure, leave `ai.api-key` empty and give Papillon an identity with the **Cognitive Services OpenAI User** role on the resource. Papillon asks for a token for `https://cognitiveservices.azure.com`, the way Azure's own libraries do: AKS workload identity first (`AZURE_FEDERATED_TOKEN_FILE`, `AZURE_CLIENT_ID` and `AZURE_TENANT_ID`, set by the webhook), then App Service, Functions or Container Apps managed identity, then a virtual machine's. For a user-assigned identity, set `AZURE_CLIENT_ID`. In Azure Government, also set `AZURE_AUTHORITY_HOST=https://login.microsoftonline.us`. On AKS:
+
+```yaml
+serviceAccount:
+  create: true
+  annotations: { azure.workload.identity/client-id: "<the identity's client ID>" }
+podLabels: { azure.workload.identity/use: "true" }
+```
+
+Tokens are kept until five minutes before they expire. The node needs to reach `login.microsoftonline.com` (or `169.254.169.254` for a VM's identity) as well as the resource.
 
 With the chart's NetworkPolicy egress rules on, allow the pods to reach the service. With Ansible, put the settings in `papillon_settings` and the key in `papillon_secrets` from the vault ([Other settings](ANSIBLE.md#other-settings)).
 
@@ -126,7 +138,7 @@ A draft request sends your description, the current expression, any file you att
 What comes next, in order. Each step keeps the rules above: AI runs only when someone saves or a process step runs, a person decides what is kept, and every request is limited and audited.
 
 1. **Appian packages.** Import Appian's generative AI skill objects as AI skills (the prompt, instructions and fields map directly), and run the Execute Generative AI Skill smart service by its own ID, so imported processes need no changes. Document extraction and classification skills become AI skills with documents and fields, with a review task for low-confidence answers.
-2. **Other clouds' credentials.** Bedrock already uses the platform's AWS role. Next: Azure OpenAI and Google Vertex through their own identity (managed identity, workload identity) and endpoints, checked against each.
+2. **Other clouds' credentials.** Bedrock uses the platform's AWS role and Azure OpenAI the platform's managed or workload identity. Next: Google Vertex through workload identity, checked against a real project.
 3. **Answers that arrive as they are written.** Streaming into an interface for long answers, with a Stop button, and conversations over several turns kept in a local variable.
 4. **Designer help beyond drafts and explanations.** Explain a failed test, suggest test cases, and draft a record type or interface from a description, always shown as a change to review.
 5. **Asking about records.** A person asks a question in words; the model writes an `a!queryRecordType` the person's own record security still applies to, shows the query and the rows, and never reads rows itself. Searching documents by meaning (embeddings in PostgreSQL with pgvector) would come after that, and only if people need it.

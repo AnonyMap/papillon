@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::time::Duration;
 
-pub const PROVIDERS: &[&str] = &["anthropic", "bedrock", "openai"];
+pub const PROVIDERS: &[&str] = &["anthropic", "bedrock", "openai", "azure"];
 /// Anthropic models that accept the server-side fallback on a refusal.
 const FALLBACK_MODELS: &[&str] = &["claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-mythos-5-2", "claude-mythos-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"];
 const MAX_ANSWER: u64 = 8 << 20;
@@ -61,10 +61,11 @@ pub fn enabled(c: &Config) -> bool { !c.get("ai.provider").is_empty() }
 pub fn validate(c: &Config) -> Result<()> {
     let p = c.get("ai.provider");
     if p.is_empty() { return Ok(()) }
-    if !PROVIDERS.contains(&p) { bail!("ai.provider must be anthropic, bedrock or openai, or empty to turn AI off") }
+    if !PROVIDERS.contains(&p) { bail!("ai.provider must be anthropic, bedrock, openai or azure, or empty to turn AI off") }
     if model(c).is_empty() { bail!("ai.model must name a model for ai.provider={p}") }
     if p == "bedrock" && c.get("ai.region").is_empty() { bail!("ai.provider=bedrock needs ai.region") }
     if p == "bedrock" && c.get("ai.aws-access-key").is_empty() != c.get("ai.aws-secret-key").is_empty() { bail!("ai.provider=bedrock needs both ai.aws-access-key and ai.aws-secret-key, or neither to use the platform's credentials") }
+    if p == "azure" && c.get("ai.url").is_empty() { bail!("ai.provider=azure needs ai.url, the resource's v1 address, such as https://contoso.openai.azure.com/openai/v1") }
     if p == "openai" && c.get("ai.url").is_empty() { bail!("ai.provider=openai needs ai.url, such as https://api.openai.com/v1 or http://ollama.internal:11434/v1") }
     let u = url(c);
     if !u.starts_with("https://") && !u.starts_with("http://") { bail!("ai.url must start with https:// or http://") }
@@ -105,7 +106,7 @@ pub fn check(c: &Config, a: &Ask) -> Result<()> {
     if a.docs.len() > 20 { bail!("An AI skill can send at most 20 documents at once") }
     let doc_bytes: usize = a.docs.iter().map(Doc::size).sum();
     if doc_bytes as u64 > c.int("ai.max-document-mb") << 20 { bail!("The documents add up to {} MiB; ai.max-document-mb allows {}", doc_bytes >> 20, c.int("ai.max-document-mb")) }
-    if a.docs.iter().any(|d| matches!(d.kind, DocKind::Pdf(_))) && c.get("ai.provider") == "openai" { bail!("This AI service takes pictures and text, not PDF files. Anthropic and Bedrock read PDFs") }
+    if a.docs.iter().any(|d| matches!(d.kind, DocKind::Pdf(_))) && matches!(c.get("ai.provider"), "openai" | "azure") { bail!("This AI service takes pictures and text, not PDF files. Anthropic and Bedrock read PDFs") }
     Ok(())
 }
 
@@ -175,7 +176,11 @@ pub fn ask(c: &Config, a: &Ask) -> Result<Answer> {
             }
             let mut b = json!({ "model": model, "messages": msgs, "max_tokens": max });
             if !a.fields.is_empty() { b["response_format"] = json!({ "type": "json_object" }) }
-            let request = || { let r = agent.post(&format!("{base}/chat/completions")).set("content-type", "application/json"); if key.is_empty() { r } else { r.set("authorization", &format!("Bearer {key}")) } };
+            // Azure OpenAI takes its key as api-key; without one, a token for the platform's identity
+            let azure = c.get("ai.provider") == "azure";
+            let bearer = if azure && key.is_empty() { azure_token()? } else { key.to_string() };
+            let request = || { let r = agent.post(&format!("{base}/chat/completions")).set("content-type", "application/json");
+                if azure && !key.is_empty() { r.set("api-key", key) } else if bearer.is_empty() { r } else { r.set("authorization", &format!("Bearer {bearer}")) } };
             let (code, answer) = send(request(), &b)?;
             // OpenAI's newer models take max_completion_tokens and refuse max_tokens; vLLM, Ollama and most
             // gateways take max_tokens. Ask the usual way, and once more the other way if told to
@@ -395,4 +400,57 @@ fn platform_keys(c: &Config) -> Result<AwsKeys> {
     let role = role.lines().next().unwrap_or("").trim();
     if role.is_empty() { bail!("This instance has no IAM role") }
     read(quick.get(&format!("{base}{}", encode(role))).set("x-aws-ec2-metadata-token", &token)).context("Couldn't get the instance role's credentials").and_then(|s| from_json(&s, "Token"))
+}
+
+/// An Entra ID token for Azure OpenAI, for the identity Papillon runs as, kept until five minutes before it
+/// expires: AKS workload identity, then App Service or Container Apps managed identity, then a VM's.
+static AZURE_TOKEN: std::sync::Mutex<Option<(String, chrono::DateTime<chrono::Utc>)>> = std::sync::Mutex::new(None);
+const AZURE_RESOURCE: &str = "https://cognitiveservices.azure.com";
+fn azure_token() -> Result<String> {
+    let mut kept = AZURE_TOKEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((t, _)) = kept.as_ref().filter(|(_, u)| *u - chrono::Duration::minutes(5) > chrono::Utc::now()) { return Ok(t.clone()) }
+    let (t, secs) = azure_platform_token()?;
+    *kept = Some((t.clone(), chrono::Utc::now() + chrono::Duration::seconds(secs)));
+    Ok(t)
+}
+fn azure_platform_token() -> Result<(String, i64)> {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let agent = crate::tls::http().redirects(0).timeout(Duration::from_secs(5)).build();
+    let parse = |s: String| -> Result<(String, i64)> {
+        let j: J = serde_json::from_str(&s).context("The token answer wasn't JSON")?;
+        let t = j["access_token"].as_str().context("The token answer has no access_token")?.to_string();
+        // expires_in is seconds from now; managed identity gives expires_on, seconds since 1970, often as text
+        let num = |v: &J| v.as_i64().or_else(|| v.as_str().and_then(|x| x.parse().ok()));
+        let secs = num(&j["expires_in"]).or_else(|| num(&j["expires_on"]).map(|on| on - chrono::Utc::now().timestamp())).unwrap_or(300);
+        Ok((t, secs))
+    };
+    let read = |r: std::result::Result<ureq::Response, ureq::Error>, what: &str| -> Result<String> {
+        match r {
+            Ok(r) => { let mut s = String::new(); r.into_reader().take(1 << 16).read_to_string(&mut s)?; Ok(s) }
+            Err(ureq::Error::Status(code, _)) => bail!("{what} refused the token request ({code}): check the identity's role on the Azure OpenAI resource"),
+            Err(e) => Err(anyhow!(e.to_string()).context(format!("Couldn't reach {what}"))),
+        }
+    };
+    // AKS workload identity: the service account's token, exchanged with Entra ID
+    if let (Some(file), Some(client), Some(tenant)) = (env("AZURE_FEDERATED_TOKEN_FILE"), env("AZURE_CLIENT_ID"), env("AZURE_TENANT_ID")) {
+        let assertion = std::fs::read_to_string(&file).context("Couldn't read AZURE_FEDERATED_TOKEN_FILE")?;
+        let authority = env("AZURE_AUTHORITY_HOST").unwrap_or_else(|| "https://login.microsoftonline.com".into());
+        let body = format!("grant_type=client_credentials&client_id={}&scope={}&client_assertion_type={}&client_assertion={}",
+            encode(&client), encode(&format!("{AZURE_RESOURCE}/.default")), encode("urn:ietf:params:oauth:client-assertion-type:jwt-bearer"), encode(assertion.trim()));
+        let r = agent.post(&format!("{}/{}/oauth2/v2.0/token", authority.trim_end_matches('/'), encode(&tenant))).set("content-type", "application/x-www-form-urlencoded").send_string(&body);
+        return parse(read(r, "Entra ID")?);
+    }
+    // App Service, Functions and Container Apps
+    if let (Some(endpoint), Some(header)) = (env("IDENTITY_ENDPOINT"), env("IDENTITY_HEADER")) {
+        let mut r = agent.get(&endpoint).query("api-version", "2019-08-01").query("resource", AZURE_RESOURCE).set("x-identity-header", &header);
+        if let Some(id) = env("AZURE_CLIENT_ID") { r = r.query("client_id", &id) }
+        return parse(read(r.call(), "the managed identity endpoint")?);
+    }
+    // A virtual machine's managed identity
+    let imds = env("AZURE_POD_IDENTITY_AUTHORITY_HOST").unwrap_or_else(|| "http://169.254.169.254".into());
+    let quick = crate::tls::http().redirects(0).timeout(Duration::from_secs(2)).build();
+    let mut r = quick.get(&format!("{}/metadata/identity/oauth2/token", imds.trim_end_matches('/'))).query("api-version", "2018-02-01").query("resource", AZURE_RESOURCE).set("metadata", "true");
+    if let Some(id) = env("AZURE_CLIENT_ID") { r = r.query("client_id", &id) }
+    let s = read(r.call(), "the instance metadata service").context("No Azure credentials: set ai.api-key, or give Papillon a managed identity or AKS workload identity with access to the resource")?;
+    parse(s)
 }
