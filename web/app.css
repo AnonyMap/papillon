@@ -357,3 +357,4 @@ main.portal:has(> .screen > .header-page:only-child, > .screen > .form > .full-h
 .site-body > main > div > .screen:has(> .header-page:only-child) { display: grid; grid-template-columns: minmax(0, 1fr); }
 .site-body > main:has(> div > .screen > .header-page:only-child) { max-width: none; margin: 0; }
 .ai-draft { max-height: 40vh; overflow: auto; background: var(--soft); padding: 10px; border-radius: var(--r); white-space: pre-wrap; font-size: .86rem; }
+.rich .s-spaced { letter-spacing: .22em; }

@@ -33,6 +33,7 @@ with sync_playwright() as p:
     press = b.new_page(viewport={"width": 1380, "height": 820})
     press.goto(URL + "/suite/portal/press")
     expect(press.get_by_text("2 of 6 ready for pickup")).to_be_visible()
+    expect(press.get_by_text("PRESSROOM / STUDIO 04", exact=True)).to_have_css("letter-spacing", re.compile(r"^[1-9]"))
     audit(press, "Pressroom")
     shot(press, "pressroom")
     job = lambda name: press.get_by_role("button", name=name, exact=True)

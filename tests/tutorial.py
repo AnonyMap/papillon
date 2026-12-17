@@ -128,6 +128,18 @@ def tutorial(g, url, shot, prefix="FD"):
     expect(g.locator(".node")).to_have_count(3)
     audit(g, "Model")
     split = g.get_by_role("separator", name="Resize").first
+    # Initial render and a constrained pane, before ResizeObserver gets a turn.
+    assert g.evaluate("""async () => {
+      const {splitter} = await import('/suite/static/core.js');
+      const pane = document.createElement('div');
+      pane.style.width = '350px';
+      document.body.append(pane);
+      const value = () => splitter(pane, 'probe', 'right', 200, 400).getAttribute('aria-valuenow');
+      const widths = [value()];
+      for (const w of [100, 600]) { pane.style.width = w + 'px'; widths.push(value()); }
+      pane.remove();
+      return widths;
+    }""") == ["350", "200", "400"]
     width = int(split.get_attribute("aria-valuenow"))
     split.press("ArrowRight")
     expect(split).to_have_attribute("aria-valuenow", str(width + 20))
