@@ -57,7 +57,9 @@ impl<'a> PHost<'a> {
             let hidden: std::collections::HashSet<String> = m.iter()
                 .filter(|(_, g)| !g.as_array().into_iter().flatten().filter_map(|g| g.as_str()).any(|g| self.user.groups.contains(g)))
                 .filter_map(|(f, _)| fields.iter().find(|x| x["uuid"].as_str() == Some(f.as_str())).and_then(|x| x["name"].as_str()).map(str::to_string)).collect();
-            if !hidden.is_empty() { out.hidden.insert(o.uuid.clone(), hidden); }
+            if hidden.is_empty() { continue }
+            if let Ok(t) = Table::record(&self.reg, &o) { for c in t.cols.iter().filter(|c| hidden.contains(&c.name) && c.calc.is_none()) { out.hidden_columns.insert((t.name.clone(), c.column.to_lowercase())); } }
+            out.hidden.insert(o.uuid.clone(), hidden);
         }
         let ctx = papillon_expr::Ctx::new(self);
         for o in self.reg.of("recordType") {
@@ -191,7 +193,8 @@ impl<'a> PHost<'a> {
     fn entity(&self, v: &Value) -> R<Table> { let Value::Obj(o) = v else { return err("Choose a data store entity") };
         let ds = self.reg.get(o.id.split_once('@').map_or("", |x| x.1)).ok_or_else(|| ExprError::new("This data store isn't here"))?;
         if self.can(&ds) < Level::Viewer { return err(format!("You don't have permission to use {}", ds.name)) }
-        Table::entity(&self.reg, &o.id) }
+        // Columns that field-level security hides on a record type over the same table stay hidden here
+        Ok(self.guards()?.strip(Table::entity(&self.reg, &o.id)?)) }
     pub fn can(&self, o: &Obj) -> Level { level(&self.reg, &self.user, o) }
     /// Whether the code running may use `o`: whoever runs it can see it, or, in a process, whoever last
     /// saved the model can. A designer's model can't reach another application's integrations or processes.
@@ -375,11 +378,13 @@ impl<'a> PHost<'a> {
     }
     /// Writes rows, then works out the custom record fields of every record type kept in that table.
     fn store_rows(&self, t: &Table, v: &Value) -> R<Vec<Value>> {
-        let w = records::write(&mut **self.c.borrow_mut(), &self.reg, t, v, &self.user.username, 0)?;
+        let g = self.guards()?;
+        let w = records::write(&mut **self.c.borrow_mut(), &self.reg, t, v, &self.user.username, 0, &g)?;
         self.refresh_rows(t, w)
     }
     pub(crate) fn insert_rows(&self, t: &Table, v: &Value) -> R<Vec<Value>> {
-        let w = records::insert(&mut **self.c.borrow_mut(), &self.reg, t, v, &self.user.username)?;
+        let g = self.guards()?;
+        let w = records::insert(&mut **self.c.borrow_mut(), &self.reg, t, v, &self.user.username, &g)?;
         self.refresh_rows(t, w)
     }
     fn refresh_rows(&self, t: &Table, w: Vec<Value>) -> R<Vec<Value>> {

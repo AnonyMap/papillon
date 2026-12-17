@@ -154,7 +154,8 @@ pub(super) fn apply(host: &PHost, id: &str, j: &J) -> Result<J> {
     if j["version"] != o.version {
         return crate::merge::conflict();
     }
-    let t = Table::record(&h.reg, &o)?;
+    // A designer outside a field's groups can't fill that field either
+    let t = h.guards()?.strip(Table::record(&h.reg, &o)?);
     let key = t.cols.iter().find(|x| x.key).context("Missing primary key")?;
     let mut required = vec![];
     let mut generated = false;

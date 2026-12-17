@@ -363,6 +363,9 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if o.kind == "portal" && !h.user.admin() && (old.data["captchaSite"] != o.data["captchaSite"] || old.data["uploads"] != o.data["uploads"]) {
                 return deny(403, "That version has different visitor uploads or hCaptcha settings. Only administrators can restore it")
             }
+            let secured = o.kind == "recordType" && (old.data["rowSecurity"] != o.data["rowSecurity"] || old.data["recordSecurity"] != o.data["recordSecurity"] || old.data["fieldSecurity"] != o.data["fieldSecurity"]
+                || (o.data["fieldSecurity"].as_object().is_some_and(|m| !m.is_empty()) && (old.data["fields"] != o.data["fields"] || old.data["relationships"] != o.data["relationships"] || old.data["source"] != o.data["source"] || old.data["entity"] != o.data["entity"])));
+            if secured && level_of(h, &o) < Level::Admin { return deny(403, "That version has different record or field security, or changes fields of a record type with field security. Only people with administrator rights on it can restore it") }
             if level_of(h, &o) < Level::Admin && (old.data["roles"] != o.data["roles"] || old.parent != o.parent) { return deny(403, "That version has different security or folder. Only people with administrator rights on this object can restore it") }
             let (made, n) = store::save_xml(&mut **h.c.borrow_mut(), &o.path, &x, &u.username, None)?;
             if o.kind == "connectedSystem" {
@@ -818,6 +821,10 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
         convert(&mut l, &conv)?;
         let x = lists::update(&o.kind, &obj.xml, &l)?;
         reparse(x, &mut obj)?;
+        let guarded = o.data["fieldSecurity"].as_object().is_some_and(|m| !m.is_empty());
+        if guarded && level_of(h, &o) < Level::Admin && (obj.data["fields"] != o.data["fields"] || obj.data["relationships"] != o.data["relationships"] || obj.data["source"] != o.data["source"] || obj.data["entity"] != o.data["entity"]) {
+            return Err(Http(403, "This record type hides fields from some people. Only people with administrator rights on it can change its fields or relationships".into()).into())
+        }
         if obj.data["fieldSecurity"] != o.data["fieldSecurity"] {
             if level_of(h, &o) < Level::Admin { return Err(Http(403, "Only people with administrator rights on this record type can change who sees which fields".into()).into()) }
             let fields = obj.data["fields"].as_array().cloned().unwrap_or_default();

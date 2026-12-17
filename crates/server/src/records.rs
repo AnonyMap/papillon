@@ -562,29 +562,19 @@ fn bind(v: &Value, ty: &str) -> R<Option<String>> {
 pub enum Guard { Nothing, Matching(Vec<Value>) }
 /// What one person may see: row rules per record type, and the fields hidden from them by field-level security.
 #[derive(Default)]
-pub struct Guards { rows: std::collections::HashMap<String, Guard>, pub hidden: std::collections::HashMap<String, std::collections::HashSet<String>> }
+pub struct Guards { rows: std::collections::HashMap<String, Guard>, pub hidden: std::collections::HashMap<String, std::collections::HashSet<String>>, pub hidden_columns: std::collections::HashSet<(String, String)> }
 impl Guards {
     pub fn new() -> Self { Self::default() }
     /// Removes the fields this person can't see, and custom fields worked out from them.
     pub fn strip(&self, mut t: Table) -> Table {
-        if let Some(h) = self.hidden.get(&t.id).filter(|h| !h.is_empty()) {
-            // Stored expressions name fields by UUID, older ones by name. A custom field built on a hidden one is hidden too, and so on.
-            let mut gone: Vec<(String, String)> = t.cols.iter().filter(|c| h.contains(&c.name)).map(|c| (c.name.clone(), c.uuid.to_lowercase())).collect();
-            loop {
-                let uses = |e: &str| { let l = e.to_lowercase(); gone.iter().any(|(n, u)| mentions(e, n) || (!u.is_empty() && l.contains(u.as_str()))) };
-                let more: Vec<(String, String)> = t.cols.iter().filter(|c| !gone.iter().any(|g| g.0 == c.name) && c.calc.as_deref().is_some_and(uses)).map(|c| (c.name.clone(), c.uuid.to_lowercase())).collect();
-                if more.is_empty() { break }
-                gone.extend(more);
-            }
-            t.cols.retain(|c| !gone.iter().any(|g| g.0 == c.name));
-        }
+        // By field on this record type, and by column for every record type, data type or entity over the same table
+        let by_field = self.hidden.get(&t.id);
+        let before = t.cols.len();
+        t.cols.retain(|c| !by_field.is_some_and(|h| h.contains(&c.name)) && !self.hidden_columns.contains(&(t.name.clone(), c.column.to_lowercase())));
+        // A custom field can be worked out from any part of the record, through rules too, so all of them go when any field does
+        if t.cols.len() < before { t.cols.retain(|c| c.calc.is_none()); }
         t
     }
-}
-/// Whether an expression names a field, as a whole word.
-pub fn mentions(e: &str, f: &str) -> bool {
-    let l = e.to_lowercase(); let f = f.to_lowercase();
-    l.match_indices(&f).any(|(i, _)| { let ok = |c: Option<char>| c.is_none_or(|c| !(c.is_alphanumeric() || c == '_')); ok(l[..i].chars().next_back()) && ok(l[i + f.len()..].chars().next()) })
 }
 impl std::ops::Deref for Guards { type Target = std::collections::HashMap<String, Guard>; fn deref(&self) -> &Self::Target { &self.rows } }
 impl std::ops::DerefMut for Guards { fn deref_mut(&mut self) -> &mut Self::Target { &mut self.rows } }
@@ -688,7 +678,7 @@ impl Q<'_> {
             if o.kind != "recordField" { return err("Expected a record field here") }
             let (root, rels, fld) = self.reg.field(&o.id).ok_or_else(|| ExprError::new("This record field no longer exists"))?;
             if t.rt.as_ref().is_some_and(|r| r.uuid != root.uuid) { return err(format!("This field belongs to {}, not the record type being queried", root.name)) }
-            let owner = match rels.last() { Some(r) => { let o = Table::record(self.reg, &self.reg.get(r["target"].as_str().unwrap_or("")).ok_or_else(|| ExprError::new("A related record type is missing"))?)?; if self.guarding { o } else { self.guards.strip(o) } }, None => t.clone() };
+            let owner = match rels.last() { Some(r) => { let o = Table::record(self.reg, &self.reg.get(r["target"].as_str().unwrap_or("")).ok_or_else(|| ExprError::new("A related record type is missing"))?)?; self.guards.strip(o) }, None => t.clone() };
             let fu = fld.as_ref().and_then(|x| x["uuid"].as_str()).unwrap_or("");
             return Ok((rels, owner.col(fu).map_err(|_| ExprError::new("This field can't be used to filter or sort"))?.stored()?.clone()));
         }
@@ -699,11 +689,14 @@ impl Q<'_> {
         let Value::Obj(o) = f else { return false };
         let Some((root, rels, Some(fld))) = self.reg.field(&o.id) else { return false };
         let owner = rels.last().and_then(|r| r["target"].as_str()).unwrap_or(&root.uuid).to_string();
-        self.guards.hidden.get(&owner).is_some_and(|h| fld["name"].as_str().is_some_and(|n| h.contains(n)))
+        if self.guards.hidden.get(&owner).is_some_and(|h| fld["name"].as_str().is_some_and(|n| h.contains(n))) { return true }
+        let Some(rt) = self.reg.get(&owner) else { return false };
+        Table::record(self.reg, &rt).ok().is_some_and(|t| { let n = fld["name"].as_str().unwrap_or(""); t.cols.iter().any(|c| c.name == n && (self.guards.hidden_columns.contains(&(t.name.clone(), c.column.to_lowercase())) || c.calc.is_some() && t.cols.len() != self.guards.strip(t.clone()).cols.len())) })
     }
     fn hop(&self, from: &Table, r: &J) -> R<(Table, String, String)> {
         let to = Table::record(self.reg, &self.reg.get(r["target"].as_str().unwrap_or("")).ok_or_else(|| ExprError::new("A related record type is missing"))?)?;
-        let to = if self.guarding { to } else { self.guards.strip(to) };
+        // A row rule may use its own record type's hidden fields, never another type's
+        let to = self.guards.strip(to);
         let (a, b) = (from.col(r["from"].as_str().unwrap_or(""))?.stored()?.column.clone(), to.col(r["to"].as_str().unwrap_or(""))?.stored()?.column.clone());
         Ok((to, a, b))
     }
@@ -1089,16 +1082,17 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
 }
 
 /// Inserts rows without a key and updates rows with one. Returns the saved rows.
-pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str, depth: usize) -> R<Vec<Value>> {
-    write_rows(c, reg, t, data, actor, depth, false)
+pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str, depth: usize, guards: &Guards) -> R<Vec<Value>> {
+    write_rows(c, reg, t, data, actor, depth, false, guards)
 }
 
 /// An import must never replace an existing row just because a file supplies its key.
-pub fn insert(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str) -> R<Vec<Value>> {
-    write_rows(c, reg, t, data, actor, 0, true)
+pub fn insert(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str, guards: &Guards) -> R<Vec<Value>> {
+    write_rows(c, reg, t, data, actor, 0, true, guards)
 }
 
-fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str, depth: usize, insert_only: bool) -> R<Vec<Value>> {
+#[allow(clippy::too_many_arguments)]
+fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str, depth: usize, insert_only: bool, guards: &Guards) -> R<Vec<Value>> {
     let tracked = t.tracked(reg);
     let key = t.key()?.clone();
     let mut out = vec![];
@@ -1190,13 +1184,13 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
             for r in rt.data["relationships"].as_array().into_iter().flatten().filter(|r| r["type"].as_str().unwrap_or("").starts_with("ONE")) {
                 let rn = r["name"].as_str().unwrap_or("");
                 let Some(kids) = f.get(rn).filter(|v| !v.is_empty()).cloned() else { continue };
-                let none = Guards::new();
-                let q = Q { reg, args: vec![], guards: &none , guarding: false };
+                // Related rows are written with the same field-level security as the parent
+                let q = Q { reg, args: vec![], guards, guarding: false };
                 let (to, _, _) = q.hop(t, r)?;
                 let (fc, tc) = (t.col(r["from"].as_str().unwrap_or(""))?, to.col(r["to"].as_str().unwrap_or(""))?.name.clone());
                 let pv = f.get(&fc.name).cloned().unwrap_or(Value::Null);
                 let kids = Value::list(kids.items().iter().map(|k| papillon_expr::eval::set_path(k, &[Value::text(&tc)], &pv)).collect::<R<_>>()?);
-                let w = write(c, reg, &to, &kids, actor, depth + 1)?;
+                let w = write(c, reg, &to, &kids, actor, depth + 1, guards)?;
                 f.insert(rn.into(), Value::list(w));
             }
         }

@@ -3360,6 +3360,11 @@ def main():
     check("the record list opens for a user who can't see the field", "screen" in page.r, page.r)
     g_ana, g_ben = (seen(ana) if "screen" in page.r else {"totalCount": -1}), seen(ben)
     eq("the record list still works for a user who can't see the field", (g_ana["totalCount"], g_ben["totalCount"]), (every_n, every_n))
+    c, twin = dee("POST", S + "objects", {"kind": "recordType", "name": "EQ Request Twin", "table": "eq_request", "fields": [{"name": "id", "type": "Integer", "key": True}, {"name": "title", "type": "Text"}, {"name": "price", "column": "cost", "type": "Decimal"}]})
+    if c == 200:
+        got = run_as(dee, "a!queryRecordType(recordType: 'recordType!EQ Request Twin', pagingInfo: a!pagingInfo(1, 1)).data")
+        check("a second record type over the same table doesn't show the hidden column", isinstance(got, list) and got and "price" not in got[0] and "title" in got[0], got)
+    else: check("a second record type over the same table is refused or hides the column", c in (400, 403), twin)
     o = adm("GET", S + "objects/" + rt)[1]
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"fieldSecurity": {}}}); check("field security is removed", c == 200 and "papillon-field-security" not in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode(), r)
     check("and the field is back", "cost" in q_as(dee)[0])

@@ -111,7 +111,7 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
         }
         "record" => {
             let rt = h.reg.get(s(src, "type")).filter(|o| o.kind == "recordType").context("There is no such record type")?;
-            let t = records::Table::shape(&h.reg, &h.readable_record(&Value::obj("recordType", &rt.uuid))?)?;
+            let t = h.guards()?.strip(records::Table::shape(&h.reg, &h.readable_record(&Value::obj("recordType", &rt.uuid))?)?);
             let views: Vec<J> = rt.data["views"].as_array().cloned().unwrap_or_default();
             let v = views.iter().find(|v| v["url"] == src["view"]).or(views.first());
             // Load the related data the view uses along with the record

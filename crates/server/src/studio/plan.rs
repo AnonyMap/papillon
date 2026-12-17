@@ -467,7 +467,7 @@ pub(super) fn build(h: &PHost, p: &J) -> Result<J> {
         generate::build(h, &o.uuid, &json!({"app":app["uuid"],"version":version,"summary":true,"actions":ops}))?;
         let table = crate::records::Table::record(&stage.reg, &o)?;
         for row in items(&r["rows"]) {
-            crate::records::insert(&mut **h.c.borrow_mut(), &stage.reg, &table, &Value::from_json(row), &h.user.username)?;
+            crate::records::insert(&mut **h.c.borrow_mut(), &stage.reg, &table, &Value::from_json(row), &h.user.username, &crate::records::Guards::new())?;
         }
     }
     let pages = pages(p, &ids);
