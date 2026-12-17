@@ -20,7 +20,7 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Topic | In Papillon | Status |
 |---|---|---|
 | Users and groups | Admin console → Users; Designer → New → Group. Put a group inside another from Admin console → Groups → (parent) → Add | Different route: making a group and filling it are separate steps |
-| Group types | Kept when imported | Being added |
+| Group types | Designer → New → Group Type (administrators), then the type and attribute values on each group's page; `getgroupattribute()` | Supported |
 | Application with a prefix, generated groups and folders | Designer → New Application, keep "Generate groups and folders" | Supported |
 | Folders and their security | New → Rule Folder / Process Model Folder / Knowledge Center / Folder; Security… on each | Supported. Folders pass their roles down, and Deny wins |
 | Constants, including group and list constants | New → Constant, with the type and "List" | Supported |
@@ -85,7 +85,7 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | High availability and scaling | Interchangeable nodes; [KUBERNETES.md](KUBERNETES.md), [ANSIBLE.md](ANSIBLE.md) | Supported. Appian Cloud's hosted options don't apply |
 | High-volume data design | PostgreSQL indexes, partitions and views | Supported. [DATA.md](DATA.md) covers indexes, partitions and finding slow queries |
 | Security review of an application | Object security, record security, audit; [AUTHORIZATION.md](AUTHORIZATION.md) | Supported |
-| Governance and naming checks | Design Guidance | Partly |
+| Governance and naming checks | Monitor → Design Guidance: missing prefix, constants not in capitals, no description, untested rules, unused objects and variables, security gaps | Supported |
 
 ## When something doesn't match
 

@@ -1102,6 +1102,11 @@ def main():
     c, r = adm("POST", S + "apps", {"name": "Workspace", "prefix": "WS", "description": "", "generate": True}); check("a new application gets groups and folders", c == 200 and sorted(x["kind"] for x in r["made"]) == ["communityKnowledgeCenter", "folder", "folder", "group", "group", "processModelFolder", "rulesFolder"], r); ws = r["uuid"]; kit = {"WS " + x["name"]: x["uuid"] for x in r["made"]}
     eq("a prefix that is too long is refused", adm("POST", S + "apps", {"name": "Long", "prefix": "ABCDEFGHIJK", "description": "", "generate": False})[0], 400)
     c, r = adm("GET", f"{S}apps/{ws}/settings"); check("and remembers its groups", c == 200 and r["usersGroup"] == kit["WS Users"] and r["adminsGroup"] == kit["WS Administrators"], r)
+    naming = lambda uid: [x["text"] for x in adm("GET", f"{S}health?object={uid}")[1]["findings"] if x["group"] == "Naming"]
+    nk = {n: adm("POST", S + "objects", {"kind": k, "name": n, "app": ws, "type": "Text", "value": ["x"]})[1].get("uuid") for k, n in (("constant", "WS_Max_Rows"), ("constant", "WS_LIMIT"), ("rule", "GetThings"), ("rule", "WS_GetThings"))}
+    check("guidance suggests the application prefix", any("WS_GetThings" in t for t in naming(nk["GetThings"])), naming(nk["GetThings"]))
+    eq("and stays quiet when the name has it", (naming(nk["WS_GetThings"]), naming(nk["WS_LIMIT"])), ([], []))
+    check("and suggests capitals for constants", any("WS_MAX_ROWS" in t for t in naming(nk["WS_Max_Rows"])), naming(nk["WS_Max_Rows"]))
     c, r = adm("POST", S + "objects", {"kind": "site", "name": "WS Site", "url": "ws", "app": ws}); wsite = r["uuid"]; o = adm("GET", f"{S}objects/{wsite}")[1]; check("new objects take the application's groups", kit["WS Administrators"] in json.dumps(o["data"]["roles"]) and kit["WS Users"] in json.dumps(o["data"]["roles"]), o["data"]["roles"])
     eq("a link that isn't a web address is refused", adm("PUT", f"{S}apps/{ws}/settings", {"docs": [{"name": "x", "url": "javascript:alert(1)"}]})[0], 400)
     c, r = adm("POST", S + "objects", {"kind": "translationSet", "name": "WS_Messages"})
@@ -2067,6 +2072,21 @@ def main():
     c, r = adm("POST", S + "objects", {"kind": "group", "name": "Night Shift Medics", "parent": next(g["uuid"] for g in adm("GET", "/suite/api/admin/groups")[1] if g["name"] == "Night Shift")}); check("Designer makes a group inside another", c == 200, r)
     check("so its members are members of the parent", "<parentUuid>" in adm.raw("GET", f"{S}objects/{r.get('uuid')}/xml")[1].decode() and any(m.get("group") and m.get("id") == r.get("uuid") for g in adm("GET", "/suite/api/admin/groups")[1] if g["name"] == "Night Shift" for m in g.get("members", [])), adm("GET", "/suite/api/admin/groups")[1][:3])
     eq("a group's parent must be a group", adm("POST", S + "objects", {"kind": "group", "name": "Odd Group", "parent": app})[0], 400)
+    eq("only administrators make group types", dee("POST", S + "objects", {"kind": "groupType", "name": "Regions"})[0], 403)
+    c, gt = adm("POST", S + "objects", {"kind": "groupType", "name": "Regions"}); check("an administrator makes a group type", c == 200, gt); gt = gt.get("uuid")
+    v = adm("GET", S + "objects/" + gt)[1]["version"]
+    adm("PUT", S + "objects/" + gt, {"version": v, "config": {"attributes": [{"name": "Manager", "type": "User"}, {"name": "Head count", "type": "Number (Integer)"}]}})
+    eq("and gives it attributes", [a["name"] for a in adm("GET", S + "objects/" + gt)[1]["data"]["attributes"]], ["Manager", "Head count"])
+    eq("attribute names are unique", adm("PUT", S + "objects/" + gt, {"version": v + 1, "config": {"attributes": [{"name": "A"}, {"name": "a"}]}})[0], 400)
+    c, north = adm("POST", S + "objects", {"kind": "group", "name": "North Region", "groupType": gt}); check("a group is made with a type", c == 200 and adm("GET", S + "objects/" + north["uuid"])[1]["data"]["groupType"] == gt, north)
+    north = north.get("uuid"); v = adm("GET", S + "objects/" + north)[1]["version"]
+    eq("a number attribute must be a number", adm("PUT", S + "objects/" + north, {"version": v, "config": {"attributes": {"Head count": "many"}}})[0], 400)
+    eq("an attribute the type lacks is refused", adm("PUT", S + "objects/" + north, {"version": v, "config": {"attributes": {"Colour": "red"}}})[0], 400)
+    eq("the group's attributes are set", adm("PUT", S + "objects/" + north, {"version": v, "config": {"attributes": {"Manager": "admin", "Head count": "12"}}})[0], 200)
+    eq("getgroupattribute() reads them", adm("POST", "/suite/api/studio/test", {"expression": f'getgroupattribute(togroup("{north}"), "head count") & "/" & getgroupattribute(togroup("{north}"), "Manager")'})[1].get("value"), "12/admin")
+    eq("and is null for a missing one", adm("POST", "/suite/api/studio/test", {"expression": f'isnull(getgroupattribute(togroup("{north}"), "Colour"))'})[1].get("value"), True)
+    xml = adm.raw("GET", f"{S}objects/{north}/xml")[1].decode()
+    check("they are saved in the group's XML", f"<groupTypeUuid>{gt}</groupTypeUuid>" in xml and "<name>Head count</name>" in xml and "<value>12</value>" in xml, xml[:600])
     eq("a group made with a parent is one of the parent's members", sql_one("select count(*) from pp_group_member m join pp_object p on p.uuid=m.grp join pp_object k on k.uuid=m.member where p.name='Night Shift' and k.name='Night Shift Leads' and m.is_group"), "1")
     zoe = next((u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "zoe"), None)
     check("the user exists as an administrator", zoe and zoe["role"] == "admin" and zoe["email"] == "zoe@example.com", zoe)

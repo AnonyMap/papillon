@@ -98,6 +98,64 @@ pub fn connected_system(xml: &str, c: &J) -> Result<String> {
     Ok(e.done())
 }
 
+// ---- Group types and groups ----
+
+/// Where an element's closing tag starts, to add a child at its end.
+fn close_of(xml: &str, n: Node) -> usize { let r = n.range(); r.start + xml[r.clone()].rfind("</").unwrap_or(r.len()) }
+
+const ATTR_TYPES: &[&str] = &["Text", "Number (Integer)", "Number (Decimal)", "Date", "Boolean", "User", "Group"];
+
+/// Replaces the attributes a group type defines: `[{name, type}]`.
+pub fn group_type(xml: &str, c: &J) -> Result<String> {
+    let d = doc(xml)?;
+    let n = d.root_element().child("groupType").context("This isn't a group type")?;
+    let mut seen = std::collections::HashSet::new();
+    let mut body = String::new();
+    for a in c["attributes"].as_array().into_iter().flatten() {
+        let (name, ty) = (s(a, "name").trim(), if s(a, "type").is_empty() { "Text" } else { s(a, "type") });
+        ensure!(!name.is_empty() && name.len() <= 100 && name.chars().all(|c| c.is_alphanumeric() || c == ' ' || c == '_'), "Name attributes with letters, numbers, spaces or underscores");
+        ensure!(ATTR_TYPES.contains(&ty), "Choose one of these types: {}", ATTR_TYPES.join(", "));
+        ensure!(seen.insert(name.to_lowercase()), "There are two attributes named {name}");
+        body += &format!("\n            <attribute>\n                <name>{}</name>\n                <type>{}</type>\n            </attribute>", esc(name), esc(ty));
+    }
+    ensure!(seen.len() <= 50, "A group type can have up to 50 attributes");
+    let x = if body.is_empty() { "<attributes/>".to_string() } else { format!("<attributes>{body}\n        </attributes>") };
+    let mut e = Edits::new(xml);
+    match n.child("attributes") { Some(a) => e.replace(a, x), None => e.insert(close_of(xml, n), format!("    {x}\n    ")) }
+    Ok(e.done())
+}
+
+/// Sets a group's type and the values of that type's attributes: `{groupType, attributes: {name: value}}`.
+pub fn group(xml: &str, c: &J, defined: &[J]) -> Result<String> {
+    let d = doc(xml)?;
+    let n = d.root_element().child("group").context("This isn't a group")?;
+    let mut e = Edits::new(xml);
+    if let Some(t) = c["groupType"].as_str() {
+        let t = if t.is_empty() { "SYSTEM_GROUP_TYPE_CUSTOM" } else { t };
+        match n.child("groupTypeUuid") { Some(x) => e.replace(x, format!("<groupTypeUuid>{}</groupTypeUuid>", esc(t))), None => e.insert(close_of(xml, n), format!("    <groupTypeUuid>{}</groupTypeUuid>\n    ", esc(t))) }
+    }
+    if let Some(m) = c["attributes"].as_object() {
+        let mut body = String::new();
+        for (k, v) in m {
+            let ty = defined.iter().find(|a| s(a, "name").eq_ignore_ascii_case(k)).map(|a| s(a, "type")).with_context(|| format!("The group's type has no attribute named {k}"))?;
+            let v = match v { J::String(t) => t.clone(), J::Null => String::new(), x => x.to_string() };
+            if v.is_empty() { continue }
+            ensure!(v.len() <= 4000, "Keep {k} under 4,000 characters");
+            match ty {
+                "Number (Integer)" => ensure!(v.trim().parse::<i64>().is_ok(), "{k} must be a whole number"),
+                "Number (Decimal)" => ensure!(v.trim().parse::<f64>().is_ok_and(f64::is_finite), "{k} must be a number"),
+                "Boolean" => ensure!(matches!(v.as_str(), "true" | "false"), "{k} must be true or false"),
+                "Date" => ensure!(v.len() == 10 && v.as_bytes()[4] == b'-' && v.as_bytes()[7] == b'-', "{k} must be a date like 2026-12-31"),
+                _ => {}
+            }
+            body += &format!("\n            <attribute>\n                <name>{}</name>\n                <value>{}</value>\n            </attribute>", esc(k), esc(&v));
+        }
+        let x = if body.is_empty() { "<attributes/>".to_string() } else { format!("<attributes>{body}\n        </attributes>") };
+        match n.child("attributes") { Some(a) => e.replace(a, x), None => e.insert(close_of(xml, n), format!("    {x}\n    ")) }
+    }
+    Ok(e.done())
+}
+
 // ---- Decisions ----
 
 /// The arguments of a decision-table call such as `dd_dr`, without its prefix.

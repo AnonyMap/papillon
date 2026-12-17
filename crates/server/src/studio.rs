@@ -83,7 +83,7 @@ pub fn level_of(h: &PHost, o: &Obj) -> Level {
         let apps: Vec<String> = h.c.borrow_mut().query("select app from pp_member where uuid=$1", &[&o.uuid]).map(|r| r.iter().map(|r| r.get(0)).collect()).unwrap_or_default();
         if apps.iter().any(|a| h.reg.get(a).is_some_and(|a| h.can(&a) >= Level::Editor)) { return Level::Editor }
     }
-    if matches!(o.kind.as_str(), "datatype" | "group") { l.max(Level::Viewer) } else { l }
+    if matches!(o.kind.as_str(), "datatype" | "group" | "groupType") { l.max(Level::Viewer) } else { l }
 }
 pub fn export(h: &PHost, ids: &[String]) -> Result<deploy::Export> {
     // Data types always have Viewer. Don't borrow the connection again to check edit rights.
@@ -486,7 +486,7 @@ fn check_name(h: &PHost, kind: &str, name: &str, uuid: &str) -> Result<()> {
     if name.trim().is_empty() { bail!("Give it a name") }
     let code = matches!(kind, "rule" | "interface" | "constant" | "integration" | "decision");
     if code && !name.chars().all(|c| c.is_alphanumeric() || c == '_') { bail!("Names of {kind}s can only have letters, numbers and _") }
-    if h.reg.named(kind, name).is_some_and(|o| o.uuid != uuid) && (code || matches!(kind, "recordType" | "group" | "site" | "application" | "webApi" | "translationSet" | "dataStore" | "tempoFeed" | "portal")) { bail!("The name {name} is already used") }
+    if h.reg.named(kind, name).is_some_and(|o| o.uuid != uuid) && (code || matches!(kind, "recordType" | "group" | "groupType" | "site" | "application" | "webApi" | "translationSet" | "dataStore" | "tempoFeed" | "portal")) { bail!("The name {name} is already used") }
     Ok(())
 }
 
@@ -534,7 +534,8 @@ fn create_object(h: &PHost, j: &J, generated: bool) -> Result<String> {
     let s = |k: &str| j[k].as_str().unwrap_or("").trim();
     let (kind, name, desc) = (s("kind"), s("name"), s("description"));
     check_name(h, kind, name, "")?;
-    if matches!(kind, "group") && !h.user.admin() { return deny(403, "Only administrators can create groups") }
+    if matches!(kind, "group" | "groupType") && !h.user.admin() { return deny(403, if kind == "group" { "Only administrators can create groups" } else { "Only administrators can create group types" }) }
+    if kind == "group" && !s("groupType").is_empty() && h.reg.get(s("groupType")).is_none_or(|o| o.kind != "groupType") { bail!("Choose a group type") }
     let app_id = s("app");
     if !app_id.is_empty() { need(h, app_id, Level::Editor)?; }
     if !s("parent").is_empty() { need(h, s("parent"), Level::Editor)?; }
@@ -599,7 +600,7 @@ fn create_object(h: &PHost, j: &J, generated: bool) -> Result<String> {
             // An AI skill is an integration that asks the AI service. It always waits for a save or submit
             let x = if s("type") == "ai" { edit::ai_skill(&x)? } else { x };
             (u, p, x) }
-        _ => new::object(&new::Spec { kind, name, description: desc, parent, expression: &expr, ty: s("type"), values: &values, params: &params, url: s("url"), method: if s("method").is_empty() { "GET" } else { s("method") } })?,
+        _ => new::object(&new::Spec { kind, name, description: desc, parent, expression: &expr, ty: if kind == "group" { s("groupType") } else { s("type") }, values: &values, params: &params, url: s("url"), method: if s("method").is_empty() { "GET" } else { s("method") } })?,
     };
     // Whoever creates something can manage it
     let o = papillon_package::parse_object(&path, &xml)?;
@@ -856,6 +857,13 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
         let x = match o.kind.as_str() {
             "integration" => { if let Some(cs) = c["connectedSystem"].as_str().filter(|c| !c.is_empty() && o.data["connectedSystem"] != **c) { need(h, cs, Level::Viewer)?; } edit::integration(&obj.xml, &c)? }
             "connectedSystem" => edit::connected_system(&obj.xml, &c)?,
+            "groupType" => { if !h.user.admin() { return Err(Http(403, "Only administrators can change group types".into()).into()) } edit::group_type(&obj.xml, &c)? }
+            "group" => {
+                if !h.user.admin() { return Err(Http(403, "Only administrators can change a group's type and attributes".into()).into()) }
+                let t = c["groupType"].as_str().map_or(o.data["groupType"].as_str().unwrap_or("").to_string(), str::to_string);
+                let defined = if t.is_empty() { vec![] } else { match h.reg.get(&t) { Some(x) if x.kind == "groupType" => x.data["attributes"].as_array().cloned().unwrap_or_default(), _ => bail!("Choose a group type") } };
+                edit::group(&obj.xml, &c, &defined)?
+            }
             _ => bail!("This object has no such settings"),
         };
         reparse(x, &mut obj)?;

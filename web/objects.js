@@ -677,8 +677,43 @@ async function other(st, body, note) {
   if (o.kind === 'tempoFeed') return feed(st, body);
   if (o.kind === 'portal') return portalEditor(st, body);
   if (o.kind === 'processReport') return processReport(st, body);
-  if (o.kind === 'group') return fill(body, pad(h('p', {}, 'Members are managed in the ', h('a', { href: '/suite/admin/groups' }, 'admin console'), ', under Groups.')));
+  if (o.kind === 'groupType') return groupType(st, body);
+  if (o.kind === 'group') return groupPage(st, body);
   fill(body, pad(h('p', { class: 'notice' }, note || `${term('designer')} can’t edit this type of object in detail yet. It is kept exactly as imported, and you can change its name, description and security.`)));
+}
+
+const ATTR_TYPES = ['Text', 'Number (Integer)', 'Number (Decimal)', 'Date', 'Boolean', 'User', 'Group'];
+// A group type lists the attributes its groups have, such as a region's manager
+function groupType(st, body) {
+  const { o } = st, ro = !st.can || session.user?.role !== 'admin', attrs = (o.data.attributes || []).map(a => ({ ...a })), list = h('div', {});
+  const changed = () => { st.extra.config = { attributes: attrs }; st.touch(); draw(); };
+  const draw = () => fill(list, table(['Attribute', 'Type', ''], attrs.map((a, i) => [
+    input(a.name, { disabled: ro, 'aria-label': 'Attribute name', onchange: e => { a.name = e.target.value.trim(); changed(); } }),
+    select(ATTR_TYPES.map(t => [t, t]), a.type || 'Text', { disabled: ro, 'aria-label': 'Attribute type', onchange: e => { a.type = e.target.value; changed(); } }),
+    !ro && btn('Remove', () => { attrs.splice(i, 1); changed(); }, 'small')]), 'No attributes yet.'));
+  draw();
+  fill(body, pad(h('p', { class: 'muted' }, 'Every group of this type has these attributes. Set their values on each group, and read them in expressions with getgroupattribute(group, "Attribute").'), list,
+    !ro && btn('Add attribute', () => { attrs.push({ name: 'Attribute ' + (attrs.length + 1), type: 'Text' }); changed(); }),
+    ro && session.user?.role !== 'admin' && h('p', { class: 'muted' }, 'Only administrators can change group types.')));
+}
+// A group's type and its attribute values. Members are in the admin console.
+async function groupPage(st, body) {
+  const { o } = st, ro = !st.can || session.user?.role !== 'admin', types = (await objects()).filter(x => x.kind === 'groupType').sort((a, b) => a.name.localeCompare(b.name));
+  const conf = { groupType: o.data.groupType || '', attributes: { ...(o.data.attributes || {}) } }, box = h('div', {});
+  const set = () => { st.extra.config = conf; st.touch(); };
+  const draw = async () => {
+    if (!conf.groupType) return fill(box, h('p', { class: 'muted' }, 'Choose a group type to give this group attributes.'));
+    const t = await api('GET', 'studio/objects/' + enc(conf.groupType)).catch(() => null), defs = t?.data?.attributes || [];
+    fill(box, defs.length ? defs.map(a => {
+      const v = conf.attributes[a.name] ?? '', on = e => { conf.attributes[a.name] = e.target.type === 'checkbox' ? String(e.target.checked) : e.target.value; set(); };
+      const el = a.type === 'Boolean' ? h('input', { type: 'checkbox', checked: v === 'true', disabled: ro, onchange: on })
+        : input(v, { type: a.type === 'Date' ? 'date' : a.type.startsWith('Number') ? 'number' : 'text', disabled: ro, onchange: on });
+      return field(a.name, el, a.type);
+    }) : h('p', { class: 'muted' }, 'This group type has no attributes yet.'));
+  };
+  const pick = select([['', 'None'], ...types.map(t => [t.uuid, t.name])], conf.groupType, { disabled: ro, onchange: e => { conf.groupType = e.target.value; conf.attributes = {}; set(); draw(); } });
+  fill(body, pad(h('p', {}, 'Members are managed in the ', h('a', { href: '/suite/admin/groups' }, 'admin console'), ', under Groups.'), field('Group type', pick), box));
+  draw();
 }
 
 function translationSet(st, body) {

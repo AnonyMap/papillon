@@ -181,7 +181,7 @@ pub(crate) fn new_app(h: &PHost, j: &J) -> Result<J> {
 fn create_in(h: &PHost, app: &str, kind: &str, name: &str, desc: &str, parent: &str) -> Result<String> {
     let (u, path, mut xml) = papillon_package::new::object(&papillon_package::new::Spec { kind, name, description: desc, parent, expression: "", ty: "", values: &[], params: &[], url: "", method: "" })?;
     if !h.user.admin() { xml = crate::studio::own(h, &papillon_package::parse_object(&path, &xml)?, &xml)? }
-    if kind != "group" && (parent.is_empty() || parent.starts_with("SYSTEM_")) { xml = app_roles(h, app, &path, &xml)? }
+    if !matches!(kind, "group" | "groupType") && (parent.is_empty() || parent.starts_with("SYSTEM_")) { xml = app_roles(h, app, &path, &xml)? }
     store::save_xml(&mut **h.c.borrow_mut(), &path, &xml, &h.user.username, None)?;
     h.c.borrow_mut().execute("insert into pp_member values ($1,$2) on conflict do nothing", &[&app, &u])?;
     Ok(u)
@@ -346,6 +346,9 @@ fn health(h: &PHost, app: Option<&str>, one: Option<&str>) -> Result<J> {
         }
     }
     let (mut rules, mut cases) = (0, 0);
+    // Each object's application prefixes, for the naming convention: PREFIX_Name for code, "PREFIX Name" for the rest
+    let mut prefixes: HashMap<String, Vec<String>> = HashMap::new();
+    for r in h.c.borrow_mut().query("select m.uuid, o.data->>'prefix' from pp_member m join pp_object o on o.uuid=m.app where m.uuid<>m.app and coalesce(o.data->>'prefix','')<>''", &[])?.iter() { prefixes.entry(r.get(0)).or_default().push(r.get(1)) }
     let covered = deploy::standins(&mut h.c.borrow_mut())?;
     let slow = slow_rules(h);
     let is_slow = |id: &str| slow.contains(id);
@@ -363,10 +366,26 @@ fn health(h: &PHost, app: Option<&str>, one: Option<&str>) -> Result<J> {
         if unused.contains(&o.uuid) && matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "connectedSystem") { add(o, "recommendation", "Unreferenced", "Nothing uses it".into()) }
         for t in expression_findings(o, &is_slow) { add(o, t.0, t.1, t.2) }
         if o.description.trim().is_empty() && !matches!(o.kind.as_str(), "datatype" | "document") { add(o, "recommendation", "Descriptions", "It has no description".into()) }
+        if let Some(t) = naming(o, prefixes.get(&o.uuid).map_or(&[][..], |v| &v[..])) { add(o, "recommendation", "Naming", t) }
     }
     Ok(json!({ "findings": out, "objects": objs.len(), "rules": rules, "rulesWithTests": cases, "unreferenced": objs.iter().filter(|o| unused.contains(&o.uuid)).map(|o| &o.uuid).collect::<Vec<_>>() }))
 }
 fn plain(o: &Obj) -> Object { o.object() }
+
+/// The naming conventions most Appian teams follow: names start with the application's prefix, and constants are in capitals.
+fn naming(o: &Obj, prefixes: &[String]) -> Option<String> {
+    if matches!(o.kind.as_str(), "application" | "document" | "datatype") || prefixes.is_empty() { return None }
+    let starts = |p: &str| o.name.len() > p.len() && o.name[..p.len()].eq_ignore_ascii_case(p) && matches!(o.name.as_bytes()[p.len()], b'_' | b' ' | b'-');
+    if !prefixes.iter().any(|p| o.name.is_char_boundary(p.len()) && starts(p)) {
+        let p = &prefixes[0];
+        let example = if matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "aiSkill") { format!("{p}_{}", o.name.replace(' ', "")) } else { format!("{p} {}", o.name) };
+        return Some(format!("Its name doesn't start with the application prefix {p}, such as {example}"))
+    }
+    if o.kind == "constant" && o.name.chars().any(|c| c.is_lowercase()) {
+        return Some(format!("Constants are usually named in capitals, such as {}", o.name.to_uppercase().replace(' ', "_")))
+    }
+    None
+}
 
 /// Rules and interfaces that run a query, themselves or through rules they call.
 fn slow_rules(h: &PHost) -> HashSet<String> {

@@ -150,7 +150,16 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
         "groupHaul" => {
             let Some(n) = root.child("group") else { bail!("{path} is empty") };
             let l = |a: &str, g: &str, k: &'static str| -> Vec<String> { root.child(a).and_then(|m| m.child(g)).map(|u| u.kids(k).iter().map(|x| x.all_text()).collect()).unwrap_or_default() };
-            mk(n.txt("uuid"), "group", n.txt("name"), n.txt("description"), n.txt("parentUuid"), json!({ "users": l("members", "users", "userUuid"), "groups": l("members", "groups", "groupUuid"), "adminUsers": l("admins", "users", "userUuid"), "adminGroups": l("admins", "groups", "groupUuid") }))
+            // Attribute values for the group's type: <attributes><attribute><name>..</name><value>..</value></attribute></attributes>
+            let attrs: serde_json::Map<String, J> = n.child("attributes").map(|a| a.kids("attribute").iter().filter(|x| !x.txt("name").is_empty()).map(|x| (x.txt("name"), json!(x.txt("value")))).collect()).unwrap_or_default();
+            let ty = n.txt("groupTypeUuid");
+            mk(n.txt("uuid"), "group", n.txt("name"), n.txt("description"), n.txt("parentUuid"), json!({ "users": l("members", "users", "userUuid"), "groups": l("members", "groups", "groupUuid"), "adminUsers": l("admins", "users", "userUuid"), "adminGroups": l("admins", "groups", "groupUuid"), "groupType": if ty == "SYSTEM_GROUP_TYPE_CUSTOM" { String::new() } else { ty }, "attributes": attrs }))
+        }
+        "groupTypeHaul" => {
+            let Some(n) = root.child("groupType") else { bail!("{path} is empty") };
+            // Attributes every group of this type has: <attributes><attribute><name>..</name><type>..</type></attribute></attributes>
+            let attrs: Vec<J> = n.child("attributes").map(|a| a.kids("attribute").iter().filter(|x| !x.txt("name").is_empty()).map(|x| json!({ "name": x.txt("name"), "type": if x.txt("type").is_empty() { "Text".to_string() } else { x.txt("type") } })).collect()).unwrap_or_default();
+            mk(n.txt("uuid"), "groupType", n.txt("name"), n.txt("description"), String::new(), json!({ "attributes": attrs }))
         }
         "processModelHaul" => {
             let Some(pm) = root.path(&["process_model_port", "pm"]) else { bail!("{path} has no process model in it") };
