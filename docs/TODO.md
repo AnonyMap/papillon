@@ -54,6 +54,7 @@ Order within a section is roughly by value.
 
 ## Data
 
+- [ ] Extend the [generated Update check](DATA.md#generate-forms-and-a-summary) across tasks and timers before Write Records. Today the lock lasts only through the submit transaction.
 - [ ] Aggregate across separate collections when grouping by items from one of them. Grouping and measuring the same collection works.
 - [ ] Excel imports with custom mappings and formats, plus merges preserving styles and formulas
 - [ ] Offline review of legacy embedded values before upgrading. [Schema 6](ARCHITECTURE.md#records) reports conversion counts, but separators inside old text can look like extra fields or list items.
@@ -108,7 +109,7 @@ Order within a section is roughly by value.
 
 ## AI
 
-- [ ] Check [Artificer plans](AI.md#plan-an-application-with-the-artificer) and token-limit reporting on large revisions with live providers and representative documents. Extend the current approval gateways and single-record writes to field-based branches and multi-record processes.
+- [ ] Check [Artificer plans](AI.md#plan-an-application-with-the-artificer) and token-limit reporting on large revisions with live providers and representative documents. Chromium covers drafting from a two-page Word file, editing, reopening and building with a local OpenAI-compatible fake. Extend the current approval gateways and single-record writes to field-based branches and multi-record processes.
 
 - [ ] Check [Ledger Lane](EVALUATE.md) with real vision models and fictional invoices, including rotated photos, missing totals and unsupported PDF input. The browser tests use a fake service and manual entry.
 

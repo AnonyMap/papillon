@@ -834,7 +834,11 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
                 if !values.get("cancel").is_some_and(Value::truthy) {
                     let table = h.record_table(&Value::obj("recordType", rt))?;
                     table.lock_row(&mut **h.c.borrow_mut(), key)?;
-                    if row(h, rt, &key.to_json(), vec![])?.as_ref() != Some(original) {
+                    // Action visibility can load relationships, and clock fields change on read.
+                    // Compare only the stored base fields returned to this user on both reads.
+                    let current = row(h, rt, &key.to_json(), vec![])?;
+                    if current.as_ref().is_none_or(|r| table.cols.iter().any(|col|
+                        col.calc.is_none() && r.field(&col.name) != original.field(&col.name))) {
                         return crate::http::deny(409, "This record changed since you opened the form. Reopen it and apply your changes again.");
                     }
                 }

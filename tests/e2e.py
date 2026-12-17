@@ -123,6 +123,11 @@ def fake_ai():
             if isinstance(user, list): user = [p["text"] for p in user if p["type"] == "text"][-1]
             if "Draft a Papillon application plan" in body["messages"][0]["content"]:
                 text = "{}" if user == "Invalid plan" else (ROOT / "tests/plan.json").read_text()
+                if user == "Build the repair brief":
+                    plan = json.loads(text)
+                    plan.update(name="Workshop Desk", prefix="WDX", personas=[], questions=[], assumptions=[])
+                    plan["processes"][0]["steps"] = [step for step in plan["processes"][0]["steps"] if step["type"] in ("start", "write")]
+                    text = json.dumps(plan)
                 if "Revise it" in user:
                     text = text.replace("RDX","invalid prefix").replace("Repair Desk","Wrong name").replace('"persona":"Reviewers"', '"persona":"Unknown"')
             elif "You write expressions for Papillon" in body["messages"][0]["content"]:
@@ -414,14 +419,31 @@ def exercise_generated(adm, ben, sql, sql_one):
     eq("Users can only update",[a["title"] for a in single.r["record"]["actions"]],["Update Car"])
     check("Users cannot open Delete",start("delete").status!=200)
     check("Users cannot start Delete model directly",Screen(ben,kind="start",model=actions["delete"]["target"]).status!=200)
+    def visibility(expr):
+        o=obj(car)
+        for a in o["data"]["actions"]:
+            if a["key"]=="update": a["visible"]=expr
+        c,r=adm("PUT",path+car,dict(version=o["version"],lists=dict(actions=o["data"]["actions"])))
+        assert c==200,r
+    visibility("""rv!record['recordType!FLX Car.relationships.related.fields.title'] = "North" """)
+    x=start("update")
+    send(x,"Title","Roadster")
+    send(x,"Submit")
+    eq("related visibility does not invalidate Update",rows(),"1|Roadster|8")
+    visibility("")
+    o=obj(car)
+    live=dict(name="checked",type="DateTime",custom=True,expr="now()")
+    c,r=adm("PUT",path+car,dict(version=o["version"],lists=dict(fields=o["data"]["fields"]+[live])))
+    assert c==200,r
     stale=start("update")
     send(stale,"Title","Stale")
     cancel=start("update")
     x=start("update")
-    check("update receives record","Coupe" in x.text(),x.r)
+    check("update receives record","Roadster" in x.text(),x.r)
     send(x,"Title","Sedan")
+    time.sleep(1.05)  # now() must differ even at whole-second precision.
     send(x,"Submit")
-    eq("update preserves key",rows(),"1|Sedan|8")
+    eq("Update with now() preserves key",rows(),"1|Sedan|8")
     c,r=stale.send("Submit")
     check("stale update refused",c==409 and "changed" in str(r),r)
     send(cancel,"Cancel")
@@ -457,7 +479,7 @@ def exercise_plan(adm, ben, ai, sql, sql_one, pr=None, designer=None):
     check("bad persona editable",any("persona" in msg for msg in r["problems"]),r)
     eq("malformed provider plan refused", adm("POST", studio+"ai/draft", dict(draft, prompt="Invalid plan"), node=ai)[0], 502)
     eq("plan drafts count toward the same quota", adm("POST", studio+"ai/draft", draft, node=ai)[0],429)
-    eq("plan audit counts the provider calls", sql_one("select count(*) from pp_audit where target='Application plan' and detail='asking'"), "3")
+    eq("plan audit counts the provider calls", sql_one("select count(*) from pp_audit where username='admin' and target='Application plan' and detail='asking'"), "3")
     if designer:
         assert sql("delete from pp_audit where username='dee' and action='ai skill'")
         c,r=designer("POST",studio+"ai/draft",dict(draft,prompt="Truncate plan"),node=ai)
@@ -475,13 +497,13 @@ def exercise_plan(adm, ben, ai, sql, sql_one, pr=None, designer=None):
         check("late error fails the build", adm("POST", build, plan)[0] >= 400)
         eq("rollback removes the application and objects", sql_one("select count(*) from pp_object where name='Repair Desk' or name like 'RDX%'"), "0")
         eq("rollback removes the table", sql_one("select to_regclass('appdata.rdx_ticket') is null"), "t")
-        eq("rollback removes object audits", sql_one("select count(*) from pp_audit where detail='Application plan'"), "0")
+        eq("rollback removes object audits", sql_one("select count(*) from pp_audit where username='admin' and detail='Application plan'"), "0")
     finally:
         assert sql("alter table pp_object drop constraint plan_test")
     responses = race(adm.node, ai, lambda node: adm("POST",build,plan,node=node))
     eq("only one competing build succeeds", sorted(c for c,_ in responses), [200,409])
     r = next(body for c,body in responses if c == 200)
-    eq("one successful build in the audit", sql_one("select count(*) from pp_audit where action='plan.build'"), "1")
+    eq("one successful build in the audit", sql_one("select count(*) from pp_audit where username='admin' and action='plan.build'"), "1")
     objs = {o["name"]:o["uuid"] for o in adm("GET",studio+"objects?app="+r["uuid"])[1]}
     def folders(client):
         listed = client("GET",studio+"objects?app="+r["uuid"])[1]
@@ -4523,10 +4545,15 @@ def main():
                 "-v", f"{ROOT}/tests:/t:ro", "-v", f"{ROOT}/examples/invoices:/samples:ro",
                 "-v", f"{ROOT}/target/screenshots:/out", "localhost/papillon-browser-test",
                 "python3", "/t/intake.py", a.url, b.url], check=True)
-        eq("invoice and picture draft only", len(AI_SEEN) - start, 2)
+        eq("invoice, picture draft and application plan", len(AI_SEEN) - start, 3)
         image = base64.b64encode((ROOT / "examples/invoices/JP-042.png").read_bytes()).decode()
         check("AI got the actual invoice", image in json.dumps(AI_SEEN[start]))
         check("Designer sent the picture", image in json.dumps(AI_SEEN[start+1]))
+        parts = AI_SEEN[start+2]["messages"][-1]["content"]
+        check("Artificer sent both Word pages in order", parts[0]["type"] == "text" and
+              re.search(r"repairs\.docx.*Repair intake.*dashboard with ticket totals", parts[0]["text"], re.S))
+        eq("Artificer built the edited record", sql_one("select to_regclass('appdata.wdx_job') is not null and to_regclass('appdata.wdx_ticket') is null"), "t")
+        eq("Artificer inserted sample data", sql_one("select title from appdata.wdx_area"), "Workshop")
         rows = Client(a, key=dk)("GET", S + "monitor")[1]["processes"]
         eq("only reviewed invoices were filed", sorted(x["name"] for x in rows if x["by"] == "ellis"),
            ["Invoice JP-042 / Juniper Paper / USD 64.50", "Invoice LB-207 / Lake Street Bindery / USD 112.75"])
