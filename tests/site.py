@@ -103,7 +103,7 @@ with sync_playwright() as p:
     expect(cm.locator("tr", has_text=f"Leak {TAG}")).to_contain_text("Unclaimed", timeout=30000); shot(cm, "cases"); done("it's routed to the North team's workspace")
     cm.locator("tr", has_text=f"Leak {TAG}").get_by_role("link", name=re.compile(r"REP-\d+")).click()
     cm.get_by_role("button", name="Summarize case").click()
-    expect(cm.get_by_text("No summary available.", exact=False)).to_be_visible()
+    expect(cm.get_by_text("AI is off. You can still review Notes", exact=False)).to_be_visible()
     done("the case briefing works without a provider")
     cm.close()
     become(g, "Admin")
