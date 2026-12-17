@@ -204,7 +204,34 @@ impl Table {
             }
             filters.push_str(&format!(" and lower({column}) in ({})", params.join(",")));
         }
+        if let Some(fields) = options.get("changedFields").filter(|v| !v.is_empty()) {
+            let fields = fields.items();
+            if fields.len() > 100 { return err("Use at most 100 changed fields") }
+            let mut any = vec![];
+            for field in fields {
+                let (rels, col) = q.field(self, &field)?;
+                if !rels.is_empty() || col.key || col.calc.is_some() { return err("Choose a source field on this record type") }
+                // Match the same column and field ID as the visible change list.
+                let name = q.arg(&Value::text(col.column), "Text")?;
+                let uuid = q.arg(&Value::text(col.uuid), "Text")?;
+                any.push(format!("changes -> ({name}) ->> 'uuid' = {uuid}"));
+            }
+            filters.push_str(&format!(" and ({})", any.join(" or ")));
+        }
         let paging = options.get("pagingInfo");
+        let mut order = vec![];
+        for sort in paging.and_then(|p| p.field("sort")).map(Value::items).unwrap_or_default() {
+            let field = sort.field("field").map(Value::to_text).unwrap_or_default();
+            let column = match field.to_lowercase().as_str() {
+                "at" => "at", "actor" => "actor", "operation" => "operation",
+                _ => return err("Sort event history by at, actor or operation"),
+            };
+            if order.len() >= 3 { return err("Use at most three history sorts") }
+            let dir = if sort.field("ascending").is_some_and(Value::truthy) { "asc" } else { "desc" };
+            order.push(format!("{column} {dir}"));
+        }
+        order.push("seq desc".into());
+        let order = order.join(", ");
         let start = paging.and_then(|p| p.field("startIndex")).and_then(Value::int).unwrap_or(1);
         let size = paging.and_then(|p| p.field("batchSize")).and_then(Value::int).unwrap_or(100);
         if start < 1 || !(1..=100).contains(&size) { return err("Use a positive start index and 1 to 100 events per page") }
@@ -212,7 +239,7 @@ impl Table {
         let rows = run(c, &format!("select actor, operation, to_char(at at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS'), changes
             from {table} where record_id=({param})::text and exists (select 1 from {} t0 where t0.{k}={param}{guard})
             and seq > coalesce((select max(seq) from {table} where record_id=({param})::text and operation='Deleted'), 0)
-            {filters} order by seq desc limit {size} offset {}", self.sql(), start - 1), &q.args)?;
+            {filters} order by {order} limit {size} offset {}", self.sql(), start - 1), &q.args)?;
         Ok(J::Array(rows.iter().map(|r| {
             let op: String = r.get(1);
             let label = rt.data["eventLabels"][&op].as_str().unwrap_or(&op);
