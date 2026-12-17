@@ -87,7 +87,7 @@ def draft(browser, url, samples, ai):
     expect(dialog.get_by_text("LB-207.pdf", exact=True)).to_be_visible()
     expect(preview).to_have_count(0)
     click("Draft", dialog)
-    expect(dialog).to_contain_text("Anthropic and Bedrock read PDFs")
+    expect(dialog).to_contain_text("not PDF files")
     file.set_input_files(samples / "JP-042.png")
     expect(dialog.get_by_text("JP-042.png", exact=True)).to_be_visible()
     click("Draft", dialog)
