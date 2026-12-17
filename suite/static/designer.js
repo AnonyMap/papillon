@@ -64,7 +64,7 @@ export async function designer(st, body) {
     const n = ++seq, text = src, measure = profiling; showPerformance(null);
     if (!text.trim()) { live?.stop(); live = null; sel = null; vars = {}; fill(problem); fill(over); fill(canvas, ro ? h('p', { class: 'empty' }, 'This interface is empty.') : templates()); drawTree(); drawProps(); drawData(); return; }
     try {
-      const r = await api('POST', 'screen', { kind: 'preview', performance: measure, expression: text, inputs: Object.fromEntries(o.data.params.map(p => [p.name, { expr: tests[p.name]?.expr || '', type: p.type }])) });
+      const r = await api('POST', 'screen', { kind: 'preview', interface: o.uuid, performance: measure, expression: text, inputs: Object.fromEntries(o.data.params.map(p => [p.name, { expr: tests[p.name]?.expr || '', type: p.type }])) });
       if (n !== seq) return;
       fill(problem); ed.note(''); live?.stop(); idx = S.byteIndex(text); vars = r.vars || {}; showPerformance(r.performance);
       live = runScreen(canvas, r, { design: true, performance: () => profiling, inspect: () => designing(), go: { to: () => toast('Links don’t leave the preview'), recordPath: () => '#' }, done: () => toast('The form would be submitted'), drawn, vars: (v, profile) => { if (n !== seq) return; showPerformance(profile); vars = v || vars; drawData(); } });

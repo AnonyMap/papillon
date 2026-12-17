@@ -62,7 +62,7 @@ async function decisionEditor(st, body) {
     const v = x[k] ?? '', lit = /^"((?:[^"]|"")*)"$/.exec(v), bool = short(type) === 'Boolean' && /^(true|false)?(\(\))?$/i.test(v);
     if (bool) return select([['', 'Choose'], ['true', 'True'], ['false', 'False']], v.replace('()', '').toLowerCase(), { 'aria-label': label, disabled: ro, onchange: e => { x[k] = e.target.value; touch(); } });
     const isText = short(type) === 'Text' && (lit || !v);
-    return h('div', { class: 'cell-in' }, input(isText ? (lit?.[1].replace(/""/g, '"') ?? '') : v, { 'aria-label': label, class: isText ? '' : 'code', readonly: ro, placeholder: isText ? 'Text, or = and an expression' : { Integer: '0', Decimal: '0.5', Date: 'today()', User: 'loggedInUser()' }[short(type)] || 'Expression', onchange: e => { const n = e.target.value.trim(); x[k] = !n ? '' : short(type) === 'Text' && !n.startsWith('=') && isText ? `"${n.replace(/"/g, '""')}"` : n.replace(/^=/, '').trim(); touch(true); } }), !isText && !/^-?[\d.]*$/.test(v) && h('span', { class: 'fx-mark', title: 'An expression' }, 'fx'));
+    return h('div', { class: 'cell-in' }, input(isText ? (lit?.[1].replace(/""/g, '"') ?? '') : v, { 'aria-label': label, class: isText ? '' : 'code', readonly: ro, placeholder: isText ? 'Text, or = and an expression' : { Integer: '0', Decimal: '0.5', Date: 'today()', User: 'loggedInUser()' }[short(type)] || 'Expression', oninput: e => { const n = e.target.value.trim(); x[k] = !n ? '' : short(type) === 'Text' && !n.startsWith('=') && isText ? `"${n.replace(/"/g, '""')}"` : n.replace(/^=/, '').trim(); touch(false); } }), !isText && !/^-?[\d.]*$/.test(v) && h('span', { class: 'fx-mark', title: 'An expression' }, 'fx'));
   };
   const inCell = (r, i, n) => { let c = r.inputs.find(x => x.input === i.id); if (!c) r.inputs.push(c = { input: i.id, operator: 'ANY', a: { expression: '' }, b: { expression: '' } }); c.a ??= { expression: '' }; c.b ??= { expression: '' }; const lab = `Row ${n + 1}, ${i.name}`; return h('div', { class: 'cond' }, select(OPS, c.operator || 'ANY', { 'aria-label': lab + ', comparison', disabled: ro, onchange: e => { c.operator = e.target.value; if (NONE.includes(c.operator)) c.a.expression = c.b.expression = ''; touch(true); } }), !NONE.includes(c.operator) && cell(c.a, 'expression', c.operator === 'IN' ? '' : i.type, lab), TWO.includes(c.operator) && [h('span', {}, 'to'), cell(c.b, 'expression', i.type, lab + ', end')]); };
   const outCell = (l, x, lab) => { let c = l.find(y => y.output === x.id); if (!c) l.push(c = { output: x.id, expression: '' }); return cell(c, 'expression', x.type, lab); };
@@ -80,7 +80,7 @@ async function decisionEditor(st, body) {
     o.data.params = t.inputs.map(i => ({ name: i.name, type: i.type })); fill(rows, valueRows(st, tests));
   }
   const run = inputs => api('POST', `studio/objects/${enc(o.uuid)}/run`, { table: t, inputs });
-  const test = async () => { box.show(0); try { const r = await run(Object.fromEntries(t.inputs.map(i => [i.name, { expr: tests[i.name]?.expr || '', type: i.type }]))); const v = r.value; fill(out, h('div', { class: 'row muted' }, h('span', { class: 'up' }, 'Finished'), `${r.ms.toFixed(1)} ms`), Array.isArray(v) || v === null || typeof v !== 'object' ? h('pre', { class: 'out' }, plainEnv(v)) : h('dl', { class: 'kv' }, Object.entries(v).flatMap(([k, x]) => [h('dt', {}, k), h('dd', {}, plainEnv(x))]))); } catch (e) { fill(out, h('p', { class: 'notice bad' }, e.message)); } };
+  const test = async () => { box.show(0); try { const r = await run(Object.fromEntries(t.inputs.map(i => [i.name, { expr: tests[i.name]?.expr || '', type: i.type }]))); const v = t.outputs.length === 1 ? { [t.outputs[0].name]: r.value } : r.value; /* One output comes back on its own */ fill(out, h('div', { class: 'row muted' }, h('span', { class: 'up' }, 'Finished'), `${r.ms.toFixed(1)} ms`), Array.isArray(v) || v === null || typeof v !== 'object' ? h('pre', { class: 'out' }, plainEnv(v)) : h('dl', { class: 'kv' }, Object.entries(v).flatMap(([k, x]) => [h('dt', {}, k), h('dd', {}, plainEnv(x))]))); } catch (e) { fill(out, h('p', { class: 'notice bad' }, e.message)); } };
   const box = tabbed([['Test', b => fill(b, rows, out)], ['Test Cases', b => fill(b, testCases(st, run, () => structuredClone(tests)))]]), right = h('div', { class: 'pane' }, box.el);
   st.keys['ctrl+enter'] = () => (test(), true); fill(st.tools, btn('Test', test, 'small', { title: 'Run it (Ctrl+Enter)' }));
   draw(); fill(body, h('div', { class: 'panes' }, h('div', { class: 'stage flat' }, h('div', { class: 'row', style: { marginBottom: '14px' } }, h('strong', {}, 'When several rows match'), policy, hint), grid), splitter(right, 'rule', 'left', 260, 760), right));
@@ -157,7 +157,7 @@ async function integration(st, body) {
 async function connectedSystem(st, body) {
   const { o } = st, ro = !st.can, sh = o.data.shared || {}, env = o.environment || {}, conf = {}, secrets = {};
   if (o.data.type && o.data.type !== 'system.http') return other(st, body, `This is a ${o.data.type} connected system. It is kept as imported, but Papillon can only use HTTP ones.`);
-  const set = (k, v) => { conf[k] = v; st.extra.config = conf; st.touch(); }, secret = (k, v) => { secrets[k] = v; st.extra.secrets = secrets; st.touch(); }, box = h('div', {}); let auth = sh.authType?.startsWith('OAuth') ? sh.authType : env.apiKeyValue ? 'key' : env.password || env.username || sh.authType === 'Basic' ? 'Basic' : 'None'; st.reload = true;
+  const set = (k, v) => { conf[k] = v; st.extra.config = conf; st.touch(); }, secret = (k, v) => { secrets[k] = v; st.extra.secrets = secrets; st.touch(); }, box = h('div', {}); let auth = sh.authType?.startsWith('OAuth') ? sh.authType : env.apiKeyValue || sh.authType === 'API Key' ? 'key' : env.password || env.username || sh.authType === 'Basic' ? 'Basic' : 'None'; st.reload = true;
   const hidden = (k, l) => { const e = h('input', { type: 'password', autocomplete: 'new-password', readonly: ro, placeholder: env[k]?.set ? 'Set. Type to replace it' : '', oninput: x => secret(k, x.target.value || null) }); return field(l, e, env[k]?.set ? 'Stored encrypted. It can’t be read back' : 'Stored encrypted in this environment. It isn’t in exports'); };
   const setting = (k, label) => field(label, input(k in secrets ? secrets[k] : env[k] || '', { readonly: ro, oninput: e => secret(k, e.target.value || null) }));
   const draw = () => fill(box, auth.startsWith('OAuth') ? [
@@ -168,7 +168,7 @@ async function connectedSystem(st, body) {
       h('p', {}, 'Register this redirect URL with your provider ', h('code', {}, location.origin + '/papillon/suite/api/oauth/callback')),
       h('p', {}, 'After saving, open Connected systems in your account menu to authorize access.')],
     h('p', { class: 'muted' }, 'These settings stay in this environment. Re-enter the secret after changing the client ID or endpoint. Changes disconnect existing grants.')
-  ] : auth === 'Basic' ? [field('Username', input(env.username || sh.authDetails?.username || '', { autocomplete: 'off', readonly: ro, oninput: e => secret('username', e.target.value || null) })), hidden('password', 'Password')] : auth === 'key' ? [field('Header name', input(env.apiKeyName || 'Authorization', { readonly: ro, oninput: e => secret('apiKeyName', e.target.value || null) })), hidden('apiKeyValue', 'Key')] : null);
+  ] : auth === 'Basic' ? [field('Username', input(env.username || sh.authDetails?.username || '', { autocomplete: 'off', readonly: ro, oninput: e => secret('username', e.target.value || null) })), hidden('password', 'Password')] : auth === 'key' ? [field('Header name', input(env.apiKeyName || sh.authDetails?.apiKeyName || 'Authorization', { readonly: ro, oninput: e => secret('apiKeyName', e.target.value || null) })), hidden('apiKeyValue', 'Key')] : null);
   const users = h('div', {}); api('GET', `studio/objects/${enc(o.uuid)}/uses`).then(r => fill(users, table(['Name', 'Type'], r.usedBy.map(x => [h('span', { class: 'nm' }, kindIcon(x.kind), h('a', { href: '/papillon/suite/design/object/' + enc(x.uuid), target: '_blank', rel: 'noopener' }, x.name)), KIND[x.kind]]), 'No integration uses it yet.'))).catch(() => {});
   draw(); fill(body, h('div', { class: 'stage flat alone' }, h('div', { class: 'form-col' }, sec('Connection', null, field('Base URL', input(sh.baseUrl || '', { type: 'url', readonly: ro, oninput: e => set('baseUrl', e.target.value) }), 'Changing to another server clears the stored password and key'), env.baseUrl && h('p', { class: 'notice' }, 'This environment uses ', h('code', {}, env.baseUrl), ' instead. An import customization file set it.')),
     sec('Signing in', null, field('Method', select([['None', 'None'], ['Basic', 'Username and password'], ['key', 'API key in a header'], ['OAuthClientCredentials', 'OAuth 2.0 client credentials'], ['OAuthAuthorizationCode', 'OAuth 2.0 authorization code']], auth, { disabled: ro, onchange: e => { const was = auth; auth = e.target.value; set('authType', auth === 'key' ? 'None' : auth); if (was.startsWith('OAuth') && !auth.startsWith('OAuth')) secret('clientSecret', null); if (was === 'Basic') { secret('username', null); secret('password', null); } if (was === 'key') { secret('apiKeyName', null); secret('apiKeyValue', null); } draw(); } })), box), sec('Integrations', null, users))));
@@ -178,10 +178,14 @@ async function connectedSystem(st, body) {
 
 async function constant(st, body) {
   const { o } = st, v = o.data.value, l = o.data.type.endsWith('?list'), all = await objects(), show = x => x == null ? '' : typeof x === 'object' ? x.$dec ?? x.$date ?? x.$dt ?? x.$time ?? x.id ?? '' : String(x), ref = (Array.isArray(v) ? v[0] : v)?.$obj, kind = ref && ref !== 'user' ? ref : { Group: 'group', Document: 'document', Folder: 'folder', ProcessModel: 'processModel', RecordType: 'recordType', ConnectedSystem: 'connectedSystem' }[typeName(o.data.type).replace(' (list)', '')];
-  let vals = l ? (Array.isArray(v) ? v : v == null ? [] : [v]).map(show) : [show(v)]; const box = h('div', {}), ro = !st.can, put = () => { st.change.value = l ? vals.filter(x => x !== '') : vals; st.touch(); }, t = typeName(o.data.type).replace(' (list)', ''), name = u => { const x = all.find(y => y.uuid === u); return x ? h('a', { href: '/papillon/suite/design/object/' + enc(u), target: '_blank', rel: 'noopener' }, x.name) : u || h('span', { class: 'muted' }, 'Nothing chosen'); };
-  const choose = async i => { const p = await pick('Choose', x => x.kind === kind || (kind === 'folder' && /older/.test(x.kind)), kind === 'processReport'); if (p) { vals[i] = p.uuid; put(); draw(); } };
-  const one = (x, i) => kind ? h('div', { class: 'row grow' }, h('span', { class: 'grow' }, name(x)), !ro && btn('Choose…', () => choose(i), 'small')) : t === 'Boolean' ? select([['true', 'True'], ['false', 'False']], String(x).toLowerCase(), { 'aria-label': 'Value', disabled: ro, onchange: e => { vals[i] = e.target.value; put(); } }) : t === 'Text' && !l ? h('textarea', { rows: 4, 'aria-label': 'Value', value: x, readonly: ro, oninput: e => { vals[i] = e.target.value; put(); } }) : input(x, { 'aria-label': l ? `Item ${i + 1}` : 'Value', readonly: ro, type: { Date: 'date', Integer: 'number' }[t] || 'text', step: t === 'Integer' ? 1 : null, oninput: e => { vals[i] = e.target.value; put(); } });
-  const draw = () => fill(box, l ? [vals.map((x, i) => h('div', { class: 'row line' }, h('span', { class: 'muted num' }, i + 1), h('div', { class: 'grow' }, one(x, i)), !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove item ${i + 1}`, onclick: () => { vals.splice(i, 1); put(); draw(); } }, icon('times')))), !vals.length && h('p', { class: 'muted' }, 'The list is empty.'), !ro && btn('Add item', async () => { if (kind) { vals.push(''); await choose(vals.length - 1); vals = vals.filter(Boolean); } else { vals.push(t === 'Boolean' ? 'true' : ''); put(); } draw(); box.querySelector('.line:last-of-type input')?.focus(); }, 'small')] : one(vals[0], 0));
+  let vals = l ? (Array.isArray(v) ? v : v == null ? [] : [v]).map(show) : [show(v)]; const box = h('div', {}), ro = !st.can, put = () => { const data = people ? vals.map((x, i) => x && types[i] + ':' + x) : vals; st.change.value = l ? data.filter(x => x !== '') : data; st.touch(); }, t = typeName(o.data.type).replace(' (list)', ''), name = u => { const x = all.find(y => y.uuid === u); return x ? h('a', { href: '/papillon/suite/design/object/' + enc(u), target: '_blank', rel: 'noopener' }, x.name) : u || h('span', { class: 'muted' }, 'Nothing chosen'); };
+  const people = t === 'UserOrGroup', types = (l ? v || [] : [v]).map(x => x?.$obj || 'user');
+  const choose = async i => { const p = await pick('Choose', x => x.kind === (people ? 'group' : kind) || (kind === 'folder' && /older/.test(x.kind)), kind === 'processReport'); if (p) { vals[i] = p.uuid; put(); draw(); } };
+  const one = (x, i) => people ? h('div', { class: 'row' },
+    select([['user', 'User'], ['group', 'Group']], types[i], { 'aria-label': 'Value type', disabled: ro, onchange: e => { types[i] = e.target.value; vals[i] = ''; put(); draw(); } }),
+    types[i] === 'group' ? [name(x), !ro && btn('Choose…', () => choose(i), 'small')] :
+      input(x, { 'aria-label': 'Username', readonly: ro, oninput: e => { vals[i] = e.target.value; put(); } })) : kind ? h('div', { class: 'row grow' }, h('span', { class: 'grow' }, name(x)), !ro && btn('Choose…', () => choose(i), 'small')) : t === 'Boolean' ? select([['true', 'True'], ['false', 'False']], String(x).toLowerCase(), { 'aria-label': 'Value', disabled: ro, onchange: e => { vals[i] = e.target.value; put(); } }) : t === 'Text' && !l ? h('textarea', { rows: 4, 'aria-label': 'Value', value: x, readonly: ro, oninput: e => { vals[i] = e.target.value; put(); } }) : input(x, { 'aria-label': l ? `Item ${i + 1}` : 'Value', readonly: ro, type: { Date: 'date', Integer: 'number' }[t] || 'text', step: t === 'Integer' ? 1 : null, oninput: e => { vals[i] = e.target.value; put(); } });
+  const draw = () => fill(box, l ? [vals.map((x, i) => h('div', { class: 'row line' }, h('span', { class: 'muted num' }, i + 1), h('div', { class: 'grow' }, one(x, i)), !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove item ${i + 1}`, onclick: () => { vals.splice(i, 1); types.splice(i, 1); put(); draw(); } }, icon('times')))), !vals.length && h('p', { class: 'muted' }, 'The list is empty.'), !ro && btn('Add item', async () => { if (people) { types.push('user'); vals.push(''); } else if (kind) { vals.push(''); await choose(vals.length - 1); vals = vals.filter(Boolean); } else { vals.push(t === 'Boolean' ? 'true' : ''); put(); } draw(); box.querySelector('.line:last-of-type input')?.focus(); }, 'small')] : one(vals[0], 0));
   const reference = h('code', {}, 'cons!' + o.name);
   st.renamed = () => { reference.textContent = 'cons!' + o.name; };
   draw(); fill(body, h('div', { class: 'stage flat alone' }, h('div', { class: 'form-col' }, sec('Value', null, h('dl', { class: 'kv', style: { marginBottom: '16px' } }, h('dt', {}, 'Type'), h('dd', {}, typeName(o.data.type)), h('dt', {}, 'Use it as'), h('dd', {}, reference)), box, o.data.environmentSpecific && h('p', { class: 'notice', style: { marginTop: '16px' } }, 'This value differs between environments. An import customization file can set it.')))));
@@ -899,6 +903,7 @@ function processReport(st, body) {
 async function other(st, body, note) {
   const { o } = st, d = o.data;
   if (['rulesFolder', 'folder', 'processModelFolder', 'communityKnowledgeCenter'].includes(o.kind)) { const l = (await objects()).filter(x => x.parent === o.uuid); return fill(body, pad(table(['Name', 'Type', 'Description', 'Last modified'], l.map(x => [h('span', { class: 'nm' }, kindIcon(x.kind), h('a', { href: '/papillon/suite/design/object/' + enc(x.uuid), target: '_blank', rel: 'noopener' }, x.name)), KIND[x.kind] || x.kind, x.description, ago(x.updatedAt)]), 'This folder is empty. Choose it under “Save in” when you create an object.'))); }
+  if (o.kind === 'aiSkill') return fill(body, pad(h('p', { class: 'notice' }, 'This remote AI skill is preserved for export. Its model cannot run here. Configure a local replacement before using it.')));
   if (o.kind === 'datatype') return datatype(st, body);
   if (o.kind === 'dataStore') return dataStore(st, body);
   if (o.kind === 'tempoFeed') return feed(st, body);
@@ -925,9 +930,9 @@ function groupType(st, body) {
 }
 // A group's type and its attribute values. Members are in the admin console.
 async function groupPage(st, body) {
-  const { o } = st, ro = !st.can || session.user?.role !== 'admin', types = (await objects()).filter(x => x.kind === 'groupType').sort((a, b) => a.name.localeCompare(b.name));
+  const { o } = st, ro = !st.can || session.user?.role !== 'admin', all = await objects(), types = all.filter(x => x.kind === 'groupType').sort((a, b) => a.name.localeCompare(b.name));
   const conf = { groupType: o.data.groupType || '', attributes: { ...(o.data.attributes || {}) } }, box = h('div', {});
-  const set = () => { st.extra.config = conf; st.touch(); };
+  const set = () => { st.extra.config = { ...st.extra.config, ...conf }; st.touch(); };
   const draw = async () => {
     if (!conf.groupType) return fill(box, h('p', { class: 'muted' }, 'Choose a group type to give this group attributes.'));
     const t = await api('GET', 'studio/objects/' + enc(conf.groupType)).catch(() => null), defs = t?.data?.attributes || [];
@@ -939,7 +944,19 @@ async function groupPage(st, body) {
     }) : h('p', { class: 'muted' }, 'This group type has no attributes yet.'));
   };
   const pick = select([['', 'None'], ...types.map(t => [t.uuid, t.name])], conf.groupType, { disabled: ro, onchange: e => { conf.groupType = e.target.value; conf.attributes = {}; set(); draw(); } });
-  fill(body, pad(h('p', {}, 'Members are managed in the ', h('a', { href: '/papillon/suite/admin/groups' }, 'admin console'), ', under Groups.'), field('Group type', pick), box));
+  const groups = all.filter(g => g.kind === 'group' && !g.uuid.startsWith('SYSTEM_') && g.uuid !== o.uuid);
+  const packaged = groups.filter(g => o.data.groups?.includes(g.uuid));
+  const available = groups.filter(g => !packaged.includes(g));
+  const subgroup = !ro && select([['', 'No addition'], ...available.map(g => [g.uuid, g.name])], '', { onchange: e => {
+    const config = st.extra.config ??= {};
+    if (e.target.value) config.addSubgroup = e.target.value;
+    else delete config.addSubgroup;
+    st.reload = true; st.touch();
+  } });
+  fill(body, pad(h('p', {}, 'Manage local membership in the ', h('a', { href: '/papillon/suite/admin/groups' }, 'admin console'), '.'),
+    !ro && packaged.length > 0 && sec('Packaged subgroups', null, h('ul', {}, packaged.map(g => h('li', {}, g.name)))),
+    subgroup && field('Add subgroup to package', subgroup, 'Saving grants membership here and on import. Include both groups in the destination. Removing local members does not revoke access elsewhere.'),
+    field('Group type', pick), box));
   draw();
 }
 

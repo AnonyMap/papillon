@@ -159,7 +159,7 @@ async function lone(src, active, done) {
 function actionBar(list, src, after) {
   return list?.length ? h('div', { class: 'btn-row' }, list.map(a => btn(a.title, async () => {
     const box = h('div', { class: 'screen' }), o = await api('POST', 'screen', { kind: 'start', model: a.target, action: a.uuid, ...src });
-    const d = dialog(a.title, box, [], 'big'), s = runScreen(box, o, { go: nav('/papillon/suite/records'), done: (_, result) => { d.close(); toast(`${a.title}: done`); after(result); } });
+    const d = dialog(a.title, box, [], 'big'), s = runScreen(box, o, { go: nav('/papillon/suite/records'), chain: t => { d.el.querySelector('h2').textContent = t; }, done: (_, result) => { d.close(); toast(`${a.title}: done`); after(result); } });
     d.el.addEventListener('close', () => s.stop());
   }, 'primary'))) : null;
 }
@@ -228,7 +228,7 @@ async function site([stub, ...r]) {
     const bar = o.record && actionBar(o.record.actions, { recordType: o.record.type }, () => go(at, true));
     const download = o.record && h('a', { class: 'btn', download: '', href: '/papillon/suite/api/records/' + enc(o.record.type) + '/export?screen=' + enc(o.screen) }, icon('download'), 'Export CSV');
     body = [o.record && h('div', { class: 'head' }, h('h1', {}, o.title), bar, download), box];
-    live = runScreen(box, o, { go: nav(at, { page: n => { const p = all.find(x => x.name === n || x.url === n); if (p) go(`${base}/page/${enc(p.url)}`); } }), done: () => { toast('Sent'); go(`${base}/page/${enc(flat.find(p => p.url !== page)?.url ?? page)}`); } });
+    live = runScreen(box, o, { go: nav(at, { page: n => { const p = all.find(x => x.name === n || x.url === n); if (p) go(`${base}/page/${enc(p.url)}`); } }), chain: t => { document.title = `${t} · ${s.name}`; }, done: () => { toast('Sent'); go(`${base}/page/${enc(flat.find(p => p.url !== page)?.url ?? page)}`); } });
   }
   const b = brand(s.style), tasks = async () => { const d = await api('GET', 'home'); dialog('Tasks', [processAlerts(d), taskList(d.tasks)], [], 'mid'); };
   mount(h('div', { class: 'site-root ' + b.cls, style: b.vars }, siteFrame(s, { page, base, me: account(s.style), tasks: () => tasks().catch(e => toast(e.message, true)) }, h('main', {}, h('div', { class: 'page-' + (me?.width || 'wide').toLowerCase() }, body)))), title === s.name ? title : title + ' · ' + s.name);
