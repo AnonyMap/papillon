@@ -34,39 +34,66 @@ const chars = () => { if (!charWidth) { const s = document.body.appendChild(h('p
  * hint, label, vars() (names to suggest), onchange(text), oncommit(text) (leaving a compact editor), check (default true).
  */
 // Asks the AI service for an expression from a description. The designer reads it and decides
-let aiOn;
 async function aiDraft(current, kind, use) {
-  aiOn ??= api('GET', 'studio/ai').then(s => !!s.enabled, () => false);
-  if (!await aiOn) { toast('AI is turned off. An administrator can set it up with the ai.* settings'); return; }
+  let status;
+  try { status = await api('GET', 'studio/ai'); }
+  catch (e) { toast(e.message, true); return; }
+  if (!status.enabled) {
+    dialog('AI is turned off', 'Ask an administrator to configure an AI provider before drafting. Nothing was sent.', [['OK', () => {}]]);
+    return;
+  }
   const ask = h('textarea', { rows: 4, 'aria-label': 'What should it do?', placeholder: current.trim() ? 'Describe the change, e.g. also show the request date' : 'Describe it, e.g. a grid of open requests with a status filter' });
   const out = h('pre', { class: 'ai-draft', hidden: true, tabindex: 0, 'aria-label': 'Draft' }), note = h('p', { class: 'muted', role: 'status' });
   // Optional: a picture or PDF of a paper form to build from
   const file = h('input', { type: 'file', accept: '.pdf,.png,.jpg,.jpeg,.gif,.webp', 'aria-label': 'A picture or PDF of a form to build from (optional)' });
+  const attachment = h('div', { class: 'draft-file', role: 'status' });
+  let draft = null, request = 0;
+  file.onchange = () => {
+    request++;
+    const f = file.files[0];
+    draft = null; out.hidden = true; note.textContent = ''; fill(attachment);
+    if (!f) return;
+    if (f.size > 8 << 20) { file.value = ''; note.textContent = 'Choose a file up to 8 MiB'; return; }
+    const remove = h('button', { type: 'button', class: 'btn small', onclick: () => {
+      file.value = ''; file.onchange(); file.focus();
+    } }, 'Remove');
+    fill(attachment, h('span', {}, f.name), remove);
+    if (/^image\/(png|jpeg|gif|webp)$/.test(f.type)) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (file.files[0] === f) attachment.prepend(h('img', { src: reader.result, alt: 'Form preview' }));
+      };
+      reader.readAsDataURL(f);
+    }
+  };
   const document64 = async () => {
     const f = file.files?.[0]; if (!f) return null;
     if (f.size > 8 << 20) throw new Error('Choose a file up to 8 MiB');
     const b = new Uint8Array(await f.arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
     return { name: f.name, data: btoa(s) };
   };
-  let draft = null;
-  dialog(current.trim() ? 'Draft or explain with AI' : 'Draft with AI', [h('label', {}, 'What should it do?'), ask, h('label', { class: 'muted' }, 'Build from a picture or PDF of a form (optional) ', file), note, out, h('p', { class: 'muted' }, 'The description, the current expression, any file you attach and the names of objects you can see go to the AI service. Nothing is saved until you use the draft and save.')], [
+  dialog(current.trim() ? 'Draft or explain with AI' : 'Draft with AI', [h('label', {}, 'What should it do?'), ask, h('label', { class: 'muted' }, 'Build from a picture or PDF of a form (optional) ', file), attachment, note, out, h('p', { class: 'muted' }, 'The description, the current expression, any file you attach and the names of objects you can see go to the AI service. Nothing is saved until you use the draft and save.')], [
     ['Cancel', () => {}],
     current.trim() && ['Explain', async () => {
+      const mine = ++request;
       note.textContent = 'Reading…'; out.hidden = true; draft = null;
       try {
         const r = await api('POST', 'studio/ai/draft', { mode: 'explain', current, kind });
+        if (mine !== request) return false;
         out.textContent = r.explanation; out.hidden = false;
         note.textContent = `${r.model}, ${r.inputTokens} tokens in, ${r.outputTokens} out. The explanation can be wrong: check it against the expression.`;
-      } catch (e) { note.textContent = e.message; }
+      } catch (e) { if (mine === request) note.textContent = e.message; }
       return false;
     }],
     ['Draft', async () => {
-      note.textContent = 'Drafting…'; out.hidden = true;
+      const mine = ++request;
+      draft = null; note.textContent = 'Drafting…'; out.hidden = true;
       try {
         const r = await api('POST', 'studio/ai/draft', { prompt: ask.value, current, kind, document: await document64() });
+        if (mine !== request) return false;
         draft = r.expression; out.textContent = r.expression; out.hidden = false;
         note.textContent = (r.error ? `It doesn't parse: ${r.error.message}. ` : '') + `${r.model}, ${r.inputTokens} tokens in, ${r.outputTokens} out.`;
-      } catch (e) { note.textContent = e.message; }
+      } catch (e) { if (mine === request) note.textContent = e.message; }
       return false;
     }],
     ['Use this draft', () => { if (draft == null) { note.textContent = 'Draft something first'; return false; } use(draft); }, 'primary'],

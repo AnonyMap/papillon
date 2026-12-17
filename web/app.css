@@ -358,3 +358,6 @@ main.portal:has(> .screen > .header-page:only-child, > .screen > .form > .full-h
 .site-body > main:has(> div > .screen > .header-page:only-child) { max-width: none; margin: 0; }
 .ai-draft { max-height: 40vh; overflow: auto; background: var(--soft); padding: 10px; border-radius: var(--r); white-space: pre-wrap; font-size: .86rem; }
 .rich .s-spaced { letter-spacing: .22em; }
+.draft-file { display: flex; align-items: center; gap: 12px; overflow-wrap: anywhere; }
+.draft-file:not(:empty) { margin-top: 12px; }
+.draft-file img { width: 88px; height: 96px; object-fit: contain; background: var(--soft); }

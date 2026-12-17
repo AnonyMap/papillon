@@ -3330,14 +3330,17 @@ def main():
         assert "COMPLETED" in r.stdout, r
         r = a.cli("user", "add", "ellis", "--group", "LL Clerks", "--password-stdin", stdin="papillon-demo\n")
         assert r.returncode == 0, r.stderr
+        r = a.cli("user", "add", "drafter", "--role", "designer", "--password-stdin", stdin="papillon-demo\n")
+        assert r.returncode == 0, r.stderr
         start = len(AI_SEEN)
         sp.run([ENGINE, "run", "--rm", "--network", "host", "--security-opt", "label=disable",
                 "-v", f"{ROOT}/tests:/t:ro", "-v", f"{ROOT}/examples/invoices:/samples:ro",
                 "-v", f"{ROOT}/target/screenshots:/out", "localhost/papillon-browser-test",
                 "python3", "/t/intake.py", a.url, b.url], check=True)
-        eq("only the requested image went to AI", len(AI_SEEN) - start, 1)
+        eq("invoice and picture draft only", len(AI_SEEN) - start, 2)
         image = base64.b64encode((ROOT / "examples/invoices/JP-042.png").read_bytes()).decode()
-        check("AI got the actual invoice", image in json.dumps(AI_SEEN[start:]))
+        check("AI got the actual invoice", image in json.dumps(AI_SEEN[start]))
+        check("Designer sent the picture", image in json.dumps(AI_SEEN[start+1]))
         rows = Client(a, key=dk)("GET", S + "monitor")[1]["processes"]
         eq("only reviewed invoices were filed", sorted(x["name"] for x in rows if x["by"] == "ellis"),
            ["Invoice JP-042 / Juniper Paper / USD 64.50", "Invoice LB-207 / Lake Street Bindery / USD 112.75"])
