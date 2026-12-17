@@ -647,6 +647,36 @@ def layout(g, url):
     g.keyboard.press("Escape")
 
 
+def typing(g, url):
+    """Typing that saves as it goes and a picker that asks a rule."""
+    tag, create, _ = application(g)
+    rule = create("rule", name=tag + "_Suggest")
+    api(g, "PUT", "studio/objects/" + rule, dict(version=1, change=dict(params=[dict(name="text", type="Text")],
+        expression='''a!dataSubset(data: {ri!text & " One", ri!text & " Two"}, identifiers: {71, 72})''')))
+    ui = preview(g, f"""a!localVariables(local!name, local!pick, {{
+      a!textField(label: "Name", value: local!name, saveInto: local!name, refreshAfter: "KEYPRESS"),
+      a!richTextDisplayField(value: "Hello " & local!name & "."),
+      a!pickerFieldCustom(label: "Depot", value: local!pick, saveInto: local!pick, maxSelections: 1,
+        selectedLabels: if(isnull(local!pick), {{}}, "Depot " & local!pick), suggestFunction: rule!{tag}_Suggest(text: _)),
+      a!textField(label: "Depot key", readOnly: true, value: local!pick)}})""")
+    # A slow reply, so typing carries on while the first part is being saved
+    g.evaluate("""() => { const real = window.realFetch = window.fetch;
+        window.fetch = async (...a) => { const r = await real(...a); await new Promise(f => setTimeout(f, 900)); return r; }; }""")
+    name = ui.get_by_label("Name", exact=True)
+    name.press_sequentially("Smi", delay=20)
+    g.wait_for_timeout(550)
+    name.press_sequentially("th", delay=20)
+    expect(ui.get_by_text("Hello Smith.")).to_be_visible(timeout=8000)
+    expect(name).to_have_value("Smith")
+    expect(name).to_be_focused()
+    g.evaluate("() => { window.fetch = window.realFetch; }")
+    ui.get_by_label("Depot", exact=True).press_sequentially("North", delay=20)
+    ui.get_by_role("button", name="North Two").click()
+    expect(ui.get_by_text("Depot 72")).to_be_visible()
+    ui.get_by_role("button", name="Remove Depot 72").click()
+    expect(ui.get_by_text("Depot 72")).to_have_count(0)
+
+
 def portal(g, url):
     styles = api(g, "GET", "admin/css-profiles")
     api(g, "PUT", "admin/css-profiles", {**styles, "profiles": styles["profiles"] + [dict(name="Visitor", labelColor="#476abc")]})

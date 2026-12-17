@@ -581,6 +581,7 @@ with sync_playwright() as p:
     builders.branding(adm, URL); done("site name, colours and account options persist")
     builders.environment(adm, URL); done("public sign-in and Home use the saved branding")
     builders.layout(adm, URL); done("responsive layout, card, stamp and image styling")
+    builders.typing(adm, URL); done("typing is saved as it goes and a picker offers what its rule suggests")
     builders.portal(adm, URL); done("portal settings, navigation and typed URL inputs work for a signed-out visitor")
     b.close()
 for x in problems: print("  FAIL ", x)

@@ -76,7 +76,7 @@ function wrap(v, cx, control, o = {}) {
 }
 const readonly = (v, cx, shown) => wrap(v, cx, h('div', { class: 'ro' }, shown || h('span', { class: 'muted' }, '–')));
 // refreshAfter: "KEYPRESS" saves once typing pauses, as well as on leaving the field
-const typing = (v, save) => { let t, last; const now = x => { clearTimeout(t); if (x !== last) { last = x; save(x); } }; return { 'data-live': v.refreshAfter === 'KEYPRESS' ? '1' : null, onchange: e => now(e.target.value), oninput: v.refreshAfter === 'KEYPRESS' && (e => { clearTimeout(t); const x = e.target.value; t = setTimeout(() => e.target.isConnected && now(x), 400); }) }; };
+const typing = (v, save) => { let t, last = v.refreshAfter === 'KEYPRESS' ? text(v.value) : undefined; const now = x => { clearTimeout(t); if (x !== last) { last = x; save(x); } }; return { 'data-live': v.refreshAfter === 'KEYPRESS' ? '1' : null, onchange: e => now(e.target.value), oninput: v.refreshAfter === 'KEYPRESS' && (e => { clearTimeout(t); const x = e.target.value; t = setTimeout(() => e.target.isConnected && now(x), 400); }) }; };
 const change = (v, cx, value) => { cx.tried?.add(v['#id']); cx.send(v['#id'], { value }); };
 function typed(type, read = x => x, show = plain, extra = {}) {
   return (v, cx) => {
@@ -161,7 +161,7 @@ function picker(v, cx) {
   const pop = h('ul', { class: 'pop', hidden: true });
   let seq = 0;
   const add = (x, at, q) => change(v, cx, named ? { keep: max === 1 ? [] : cur.map((_, n) => n), add: { q, at, label: x.label } } : [...(max === 1 ? [] : cur), x].map(({ $obj, id }) => ({ $obj, id })));
-  const e = h('input', { type: 'text', autocomplete: 'off', placeholder: text(v.placeholder) || (named ? 'Type to search' : 'Type a name'), disabled: v.disabled || full, oninput: async () => {
+  const e = h('input', { type: 'text', 'data-live': '1', autocomplete: 'off', placeholder: text(v.placeholder) || (named ? 'Type to search' : 'Type a name'), disabled: v.disabled || full, oninput: async () => {
     const n = ++seq, q = e.value.trim();
     if (!q || !cx.ask) { pop.hidden = true; return; }
     const found = await cx.ask(v['#id'], q);
