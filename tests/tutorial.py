@@ -174,5 +174,72 @@ def tutorial(g, url, shot, prefix="FD"):
     expect(g.locator("tbody tr")).to_have_count(1)
     expect(g.locator("tbody")).to_contain_text("Heron at the east pond")
     shot(g, "tutorial-result")
+    # Extend the notebook in Designer. The saved note should still open from a custom grid.
+    create("Record Type", prefix + " Station")
+    station_id = g.url.split("/")[-1]
+    g.close()
+    designer.get_by_role("link", name="Build").click()
+    with designer.expect_popup() as tab:
+        designer.get_by_role("link", name=record, exact=True).click()
+    g = tab.value
+    g.set_default_timeout(8000)
+    g.on("pageerror", lambda e: errors.append(str(e)))
+    dialog = g.locator("dialog[open]").last
+
+    def section(name):
+        g.locator(".rail.in").get_by_role("button", name=name).click()
+
+    section("Data Model")
+    button("New field").click()
+    dialog.get_by_label("Display name").fill("Station ID")
+    dialog.get_by_label("Type").select_option("Integer")
+    press("Add")
+    save()
+    section("Data Model")
+    # Hold back the related fields. A previous selection must never supply the match.
+    path = "**/studio/objects/" + station_id
+    def loading(route):
+        assert button("Add", dialog).is_disabled()
+        expect(dialog.get_by_label("Matches their field").locator("option")).to_have_count(0)
+        route.continue_()
+
+    button("New relationship").click()
+    g.route(path, loading)
+    with g.expect_request(path):
+        dialog.get_by_label("Related record type").select_option(label=prefix + " Station")
+    expect(dialog.get_by_label("Field here").locator("option:checked")).to_have_text("stationID")
+    expect(dialog.get_by_label("Matches their field").locator("option:checked")).to_have_text("id")
+    g.unroute(path)
+    dialog.get_by_label("Name", exact=True).fill("station")
+    press("Add")
+    section("List")
+    button("Build a grid from the fields").click()
+    dialog.get_by_label("ID", exact=True).uncheck()
+    press("Build")
+    section("User Filters")
+    button("New user filter").click()
+    dialog.get_by_label("Name", exact=True).fill("Observation")
+    dialog.get_by_label("Field", exact=True).select_option(label="Title")
+    press("Add")
+    section("Views")
+    button("New view").click()
+    dialog.get_by_label("Name", exact=True).fill("Field report")
+    dialog.get_by_label("Interface", exact=True).fill(
+        f"""a!richTextDisplayField(value: "Observed: " & rv!record['recordType!{record}.fields.title'])""")
+    press("Add")
+    save()
+    section("Data Model")
+    expect(button("Actions for station")).to_be_visible()
+    g.goto(url + "/suite/")
+    g.get_by_role("link", name=site, exact=True).click()
+    choice = g.get_by_label("Observation", exact=True)
+    choice.select_option(label="Heron at the east pond")
+    expect(button("Clear filters")).to_be_visible()
+    g.get_by_role("link", name="Heron at the east pond", exact=True).click()
+    tab = g.get_by_role("tab", name="Field report")
+    expect(tab.or_(g.get_by_text("Observed: Heron at the east pond"))).to_be_visible()
+    if tab.count():
+        tab.click()
+    expect(g.get_by_text("Observed: Heron at the east pond")).to_be_visible()
     g.context.close()
     assert not errors, errors

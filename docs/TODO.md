@@ -49,6 +49,8 @@ Order within a section is roughly by value.
 
 ## Interfaces
 
+- [ ] Let designers pick related fields when building record list columns and field-based user filters. The pickers currently show only fields on the record type itself.
+
 - [ ] Connect the custom grid download API to a browser button and offer XLSX alongside CSV on record lists. Support manually paged data subsets and task grids.
 - [ ] More rich text icons, full Office layout and spreadsheet previews, and video providers beyond direct HTTPS files, YouTube and Vimeo
 
