@@ -284,6 +284,16 @@ impl Table {
         Ok(())
     }
     pub fn sql(&self) -> String { format!("appdata.{}", ident(&self.name)) }
+    /// Recheck both the visible field and the guarded row at download time.
+    pub fn has_image(&self, c: &mut impl GenericClient, reg: &Registry, guards: &Guards, field: &str, row: &str, number: i64, reader: &dyn papillon_expr::Host) -> R<bool> {
+        let Some(col) = self.cols.iter().find(|x| x.uuid == field && x.calc.is_none() && pg(&x.ty) == "bigint") else { return Ok(false) };
+        let key = self.key()?;
+        let mut q = Q { reg, guards, args: vec![Some(row.into()), Some(number.to_string())], guarding: false, reader: Some(reader), active: vec![], measuring: false };
+        let g = q.guard_on(self, 0)?;
+        let sql = format!("select 1 from {} t0 where t0.{}=$1::text::{} and t0.{}=$2::text::bigint{g} limit 1",
+            self.sql(), ident(&key.column), pg(&key.ty), ident(&col.column));
+        Ok(!run(c, &sql, &q.args)?.is_empty())
+    }
     /// True if a record this person can see holds the document.
     pub fn references_document(&self, c: &mut impl GenericClient, id: &str, reg: &Registry, guards: &Guards, reader: &dyn papillon_expr::Host) -> anyhow::Result<bool> {
         let cols: Vec<_> = self.cols.iter().filter(|f| f.live.is_none() && f.measure.is_none() && short(&f.ty).eq_ignore_ascii_case("document")).map(|f| format!("t0.{}", ident(&f.column))).collect();
@@ -1196,6 +1206,7 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
         let mut f = f.clone();
         let mut args = vec![];
         let mut cols = vec![];
+        let mut images = vec![];
         let given = f.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key.name)).map(|(_, v)| v.clone()).unwrap_or(Value::Null);
         for x in t.cols.iter().filter(|x| x.calc.is_none()) {
             let Some((_, v)) = f.iter().find(|(k, _)| k.eq_ignore_ascii_case(&x.name)) else { continue };
@@ -1204,6 +1215,16 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
                 args.push(Some(entity_list(reg, item, v, false)?.to_plain_json().to_string()));
             } else if let Some(ty) = reg.get(&x.ty).filter(|o| o.kind == "datatype" && t.rt.is_none() && !v.is_null()) {
                 args.push(Some(embedded(reg, &ty, v, 0, false)?.to_plain_json().to_string()));
+            } else if matches!(v, Value::Obj(doc) if doc.kind == "document") && t.rt.is_some() && !x.key && pg(&x.ty) == "bigint" {
+                let document = v.to_text();
+                // An integer alone can never create a document grant.
+                if x.uuid.is_empty() || pg(&key.ty) != "bigint" || reg.get(&document).is_some() { return err("Choose a new uploaded image") }
+                let number: i64 = c.query_opt("select nextval('pp_record_image_number_seq') from pp_document
+                    where id=$1 and lower(created_by)=lower($2) and portal_screen is null
+                    and lower(ext) in ('png','jpg','jpeg','gif','webp')", &[&document, &actor]).map_err(db)?
+                    .ok_or_else(|| ExprError::new("Choose a new uploaded image"))?.get(0);
+                images.push((x, document, number));
+                args.push(Some(number.to_string()));
             } else { args.push(bind(v, &x.ty)?); }
             cols.push((ident(&x.column), format!("${}::text::{}", args.len(), pg(&x.ty)), x.key));
         }
@@ -1274,6 +1295,24 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
                 where n > coalesce(pg_sequence_last_value($1::text::regclass), 0)", t.sql()), &[&sequence]).map_err(db)?;
         }
         let name = f.keys().find(|n| n.eq_ignore_ascii_case(&key.name)).cloned().unwrap_or(key.name.clone());
+        if t.rt.is_some() && !given.is_empty() && pg(&key.ty) == "bigint" {
+            // Clearing or replacing an image revokes its link. A later
+            // numeric write must not make a removed attachment reappear.
+            let changed: Vec<_> = t.cols.iter().filter(|x| !x.key && pg(&x.ty) == "bigint" &&
+                f.keys().any(|k| k.eq_ignore_ascii_case(&x.name))).collect();
+            if !changed.is_empty() {
+                let current = changed.iter().enumerate().map(|(i,x)| format!("(i.field=${} and i.number is distinct from t0.{})", i+3, ident(&x.column))).collect::<Vec<_>>().join(" or ");
+                let mut params: Vec<String> = vec![t.id.clone(), id.to_text()];
+                params.extend(changed.iter().map(|x| x.uuid.clone()));
+                let args = params.iter().map(|v| v as &(dyn postgres::types::ToSql + Sync)).collect::<Vec<_>>();
+                c.execute(&format!("delete from pp_record_image i using {} t0 where i.rt=$1 and i.row_id=$2 and t0.{k}=$2::text::bigint and ({current})", t.sql()), &args).map_err(db)?;
+            }
+        }
+        for (field, document, number) in images {
+            c.execute("insert into pp_record_image(number,document,rt,field,row_id) values ($1,$2,$3,$4,$5)
+                on conflict(rt,field,row_id) do update set number=excluded.number,document=excluded.document",
+                &[&number, &document, &t.id, &field.uuid, &id.to_text()]).map_err(db)?;
+        }
         f.insert(name, id);
         if let (Some(rt), true) = (&t.rt, !insert_only && depth < 5) {
             for r in rt.data["relationships"].as_array().into_iter().flatten().filter(|r| r["type"].as_str().unwrap_or("").starts_with("ONE")) {
@@ -1333,6 +1372,9 @@ pub fn delete(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
     let ids: Vec<String> = data.items().iter().map(|v| bind(v.field(&key.name).unwrap_or(v), &key.ty)).collect::<R<Vec<_>>>()?.into_iter().flatten().collect();
     let k = ident(&key.column);
     let rows = c.query(&format!("delete from {} where {k}::text = any($1) returning {k}::text", t.sql()), &[&ids]).map_err(db)?;
+    if t.rt.is_some() && !rows.is_empty() {
+        c.execute("delete from pp_record_image where rt=$1 and row_id=any($2)", &[&t.id, &ids]).map_err(db)?;
+    }
     for rt in t.tracked(reg) {
         for row in &rows { rt.log(c, &row.get::<_, String>(0), actor, "Deleted", &J::Null, &J::Null)? }
     }

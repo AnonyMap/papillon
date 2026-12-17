@@ -19,7 +19,7 @@ const NAMES: &[&str] = &[
     // dates
     "date", "datetime", "time", "now", "today", "day", "month", "year", "hour", "minute", "second", "milli", "weekday", "weeknum", "isoweeknum", "dayofyear", "daysinmonth", "edate", "eomonth", "networkdays", "workday", "calisworkday", "caladddays", "calworkdays", "calisworktime", "caladdhours", "calworkhours", "isleapyear", "days360", "yearfrac", "datevalue", "timevalue", "intervalds", "gmt", "local", "timezoneid", "timezone", "a!adddatetime", "a!subtractdatetime", "lastndays",
     // information
-    "isnull", "null", "true", "false", "typeof", "typename", "error", "infinity", "isinfinite", "nan", "a!defaultvalue", "a!isnullorempty", "a!isnotnullorempty", "a!keys", "a!listtype", "not", "a!map",
+    "isnull", "null", "true", "false", "runtimetypeof", "a!automationid", "typeof", "typename", "error", "infinity", "isinfinite", "nan", "a!defaultvalue", "a!isnullorempty", "a!isnotnullorempty", "a!keys", "a!listtype", "not", "a!map",
     // maths
     "a!executestoredprocedureforquery", "a!executestoredprocedureonsave",
     "supervisor", "multinomial", "isnegativeinfinity", "ispositiveinfinity",
@@ -101,14 +101,26 @@ fn format_zone(v: &Value, f: &str, label: &str) -> String {
             let p = |x: u32| if n >= 2 { format!("{x:02}") } else { x.to_string() };
             match c[i] {
                 'y' | 'Y' => o += &if n == 2 { format!("{:02}", dt.year() % 100) } else { dt.year().to_string() },
-                'm' if after_hour => { o += &p(dt.minute()); after_hour = false }
+                'M' | 'm' if after_hour => { o += &p(dt.minute()); after_hour = false }
                 'M' | 'm' => o += &match n { 3 => dt.format("%b").to_string(), n if n > 3 => dt.format("%B").to_string(), _ => p(dt.month()) },
+                'd' if n == 3 => {
+                    let day = dt.day();
+                    let suffix = match day { 1 | 21 | 31 => "st", 2 | 22 => "nd", 3 | 23 => "rd", _ => "th" };
+                    o += &format!("{day}{suffix}");
+                }
                 'd' | 'D' => o += &match n { 3 => dt.format("%a").to_string(), n if n > 3 => dt.format("%A").to_string(), _ => p(dt.day()) },
                 'E' => o += &if n > 3 { dt.format("%A").to_string() } else { dt.format("%a").to_string() },
-                'h' => { o += &p(if twelve { h12() } else { dt.hour() }); after_hour = true }
-                'H' => { o += &p(dt.hour()); after_hour = true }
+                'h' => { o += &p(h12()); after_hour = true }
+                'H' | 'k' => { o += &p(if c[i] == 'H' && twelve { h12() } else { dt.hour() }); after_hour = true }
                 's' => o += &p(dt.second()),
-                'a' | 'A' => { o += if dt.hour() < 12 { "AM" } else { "PM" }; if c[i..].iter().collect::<String>().to_lowercase().starts_with("am/pm") { n = 5 } }
+                'a' | 'A' => {
+                    let marker = c[i..].iter().take(5).collect::<String>();
+                    let am = dt.hour() < 12;
+                    if marker.eq_ignore_ascii_case("am/pm") {
+                        o += if marker.starts_with('a') { if am { "am" } else { "pm" } } else if am { "AM" } else { "PM" };
+                        n = 5;
+                    } else { o += if am { "AM" } else { "PM" }; }
+                }
                 'z' => o += label,
                 x => { for _ in 0..n { o.push(x) } }
             }
@@ -205,7 +217,8 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "displayvalue" => &["value", "inArray", "replacement", "default"],
         "append" => &["array", "value"],
         "wherecontains" => &["values", "array"],
-        "a!keys" => &["value"],
+        "a!automationid" => &["automationTypes"],
+        "a!keys" | "runtimetypeof" => &["value"],
         _ => &[],
     };
     for (k, v) in &named {
@@ -339,6 +352,18 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "a!isnotnullorempty" => Value::Bool(!g(0).is_empty()),
         "a!defaultvalue" => a.iter().find(|v| !v.is_empty()).cloned().unwrap_or(Value::Null),
         "a!keys" => Value::list(g(0).fields().map(|f| f.keys().map(Value::text).collect()).unwrap_or_default()),
+        "a!automationid" => Value::list(g(0).items().iter().map(|v| {
+            let name = v.to_text();
+            ["NONE", "RPA", "AI", "INTEGRATION", "OTHER"].iter().position(|t| *t == name)
+                .map(|i| Value::Int(i as i64 + 1)).ok_or_else(|| ExprError::new("Choose NONE, RPA, AI, INTEGRATION or OTHER"))
+        }).collect::<Result<_>>()?),
+        "runtimetypeof" => Value::Int(match g(0) {
+            Value::Int(_) => 1, Value::Dec(_) => 2, Value::Text(_) => 3,
+            Value::Obj(o) if o.kind == "user" => 4,
+            Value::Obj(o) if o.kind == "group" => 5,
+            Value::Bool(_) => 26, Value::Date(_) => 7, Value::Time(_) => 8, Value::DateTime(_) => 9,
+            _ => return Err(ExprError::new("No runtime type number for this value")),
+        }),
         "typeof" | "typename" | "a!listtype" => if let Value::Int(_) = g(0) { if n == "typename" { g(0) } else { Value::text("Number (Integer)") } } else { Value::text(g(0).type_name()) },
         "error" => return Err(ExprError::new(t(0))),
         "infinity" => Value::Dec(f64::INFINITY), "nan" => Value::Dec(f64::NAN), "isinfinite" => Value::Bool(f(0)?.is_infinite()),

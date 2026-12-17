@@ -236,6 +236,7 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
             actions.extend(n.kids("recordListActionCfg").iter().map(|a| action(a, true)));
             let filters: Vec<J> = n.kids("fieldCfg").iter().filter(|f| f.txt("isFacet") == "true").map(|f| json!({ "uuid": f.attr("uuid"), "name": f.attr("name"), "field": f.txt("sourceRef"), "expr": f.txt("facetExpr"), "label": f.txt("facetLabelExpr"), "default": f.txt("defaultOptionExpr"), "multiple": f.txt("allowMultipleSelections") == "true" })).collect();
             mk(n.attr("uuid").unwrap_or_default(), "recordType", n.attr("name").unwrap_or_default(), n.txt("description"), String::new(), json!({
+                "eventRelationship": n.child("recordEventsConfig").map(|c| c.txt("eventRelationshipUuid")),
                 "plural": n.txt("pluralName"), "urlStub": n.txt("urlStub"), "entity": n.child("source").and_then(|s| s.attr("uuid")), "source": src.map(|s| s.txt("sourceUuid")), "sourceType": src.map(|s| s.txt("sourceType")),
                 "headerColor": root.children().filter_map(|n| n.pi()).find(|p| p.target == "papillon-record-color").and_then(|p| p.value).unwrap_or(""), "fieldSecurity": root.children().filter_map(|n| n.pi()).find(|p| p.target == "papillon-field-security").and_then(|p| serde_json::from_str::<J>(p.value?).ok()).filter(J::is_object).unwrap_or_else(|| json!({})), "eventLabels": labels, "events": root.children().any(|n| n.pi().is_some_and(|p| p.target == "papillon-record-events")), "fields": fields, "constraints": constraints, "rowSecurity": row, "relationships": rels, "views": views, "actions": actions, "filters": filters, "listExpr": n.txt("listViewTemplateExpr"), "titleExpr": n.txt("titleExpr"), "filterExpr": n.txt("defaultFiltersExpr"), "recordSecurity": restricted,
             }))
@@ -296,7 +297,7 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
         t if t.ends_with("Haul") => {
             let Some(n) = root.children().find(|c| c.is_element() && !matches!(c.tag_name().name(), "versionUuid" | "roleMap" | "history")) else { bail!("{path} is empty") };
             let uuid = first(&[n.txt("uuid"), n.attr("uuid").unwrap_or_default(), path.rsplit('/').next().unwrap_or("").trim_end_matches(".xml").to_string()]);
-            mk(uuid, n.tag_name().name(), first(&[n.txt("name"), n.attr("name").unwrap_or_default()]), n.txt("description"), n.txt("parentUuid"), json!({}))
+            mk(uuid, if t == "aiSkillRemoteHaul" && n.tag_name().name() == "remoteDesignObject" { "aiSkill" } else { n.tag_name().name() }, first(&[n.txt("name"), n.attr("name").unwrap_or_default()]), n.txt("description"), n.txt("parentUuid"), json!({}))
         }
         t => bail!("{path} holds “{t}”, which isn't an object Papillon knows"),
     }

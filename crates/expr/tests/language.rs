@@ -3,6 +3,33 @@ fn run(s: &str) -> Value { Ctx::new(&NullHost).run(s, &Env::root()).unwrap_or_el
 fn is(s: &str, want: &str) { assert_eq!(run(s).to_text(), want, "{s}"); }
 fn fails(s: &str, part: &str) { let e = Ctx::new(&NullHost).run(s, &Env::root()).unwrap_err(); assert!(e.message.contains(part), "{s}: {e}"); }
 
+#[test]
+fn stored_filter_depends_on_its_owner() {
+    assert_eq!(refs::references(r#"#"urn:appian:user-filter:v1:desk/open""#), vec!["desk"]);
+}
+
+#[test]
+fn automation_and_runtime_ids() {
+    is(r#"a!automationId(automationTypes: {"OTHER","AI","RPA","NONE","INTEGRATION"})"#, "5; 3; 2; 1; 4");
+    assert!(matches!(run(r#"a!automationId("AI")"#), Value::List(_)));
+    fails(r#"a!automationId("PERSON")"#, "Choose");
+    is(r#"{runtimetypeof(value: 2), runtimetypeof("text"), runtimetypeof(true)}"#, "1; 3; 26");
+    let env = Env::root();
+    for (kind, id) in [("user", 4), ("group", 5)] {
+        env.set("fv", "item", Value::obj(kind, "sample"));
+        assert_eq!(Ctx::new(&NullHost).run("runtimetypeof(fv!item)", &env).unwrap(), Value::Int(id));
+    }
+}
+
+#[test]
+fn time_pattern_distinguishes_months_and_minutes() {
+    is(r#"text(datetime(2025,3,21,15,48),"mmm ddd h:mm")"#, "Mar 21st 3:48");
+    is(r#"text(date(2025,3,13),"ddd")"#, "13th");
+    is(r#"text(datetime(2025,2,1,15,48),"MM H:MM am/pm")"#, "02 3:48 pm");
+    is(r#"text(datetime(2025,2,1,15,48),"HH:mm")"#, "15:48");
+    is(r#"text(datetime(2025,2,1,15,48),"kk:mm")"#, "15:48");
+}
+
 #[test] fn arithmetic_and_precedence() {
     is("=1+2*3", "7"); is("(1+2)*3", "9"); is("2^3", "8"); is("-2+5", "3"); is("50%", "0.5"); is("10/4", "2.5");
     is("1+1&\"x\"", "2x"); is("\"a\"&\"b\"=\"AB\"", "Yes"); is("10-4-3", "3"); fails("1/0", "zero");

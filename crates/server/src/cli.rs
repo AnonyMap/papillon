@@ -534,8 +534,8 @@ fn check(p: &Path, as_json: bool) -> Result<()> {
     for name in k.scripts.keys() { println!("  SQL    {name}") }
     for (a, n) in &kinds { println!("  {n:>5}  {a}") }
     for x in &k.problems { println!("  {}  {}: {}", if x.error { "ERROR" } else { "note " }, x.name, x.message) }
-    println!("\n{} of {} objects use nothing that Papillon is known to lack.", k.objects.len() - bad.len(), k.objects.len());
-    if !gaps.is_empty() { println!("\nNot supported yet:"); let mut by: std::collections::BTreeMap<&str, Vec<&str>> = Default::default(); for (o, m) in &gaps { by.entry(m).or_default().push(&o.name) } let mut l: Vec<_> = by.into_iter().collect(); l.sort_by_key(|x| std::cmp::Reverse(x.1.len())); for (m, o) in l { println!("  {m}. {}\n      {}{}", deploy::advice(m, "papillon"), o.iter().take(4).copied().collect::<Vec<_>>().join(", "), if o.len() > 4 { format!(" and {} more", o.len() - 4) } else { String::new() }) } }
+    println!("\n{} of {} objects have no known compatibility warnings.", k.objects.len() - bad.len(), k.objects.len());
+    if !gaps.is_empty() { println!("\nCompatibility warnings:"); let mut by: std::collections::BTreeMap<&str, Vec<&str>> = Default::default(); for (o, m) in &gaps { by.entry(m).or_default().push(&o.name) } let mut l: Vec<_> = by.into_iter().collect(); l.sort_by_key(|x| std::cmp::Reverse(x.1.len())); for (m, o) in l { println!("  {m}. {}\n      {}{}", deploy::advice(m, "papillon"), o.iter().take(4).copied().collect::<Vec<_>>().join(", "), if o.len() > 4 { format!(" and {} more", o.len() - 4) } else { String::new() }) } }
     Ok(())
 }
 

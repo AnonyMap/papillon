@@ -891,6 +891,7 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
         let c: object::Change = if j["change"].is_object() { serde_json::from_value(j["change"].clone()).context("Couldn't read the changes")? } else { Default::default() };
         let mut p = o.data.clone();
         for k in ["urlStub", "serviceAccount", "published", "uploads", "captchaSite", "pages", "accentColor", "headerBackgroundColor", "backgroundColor", "logoUrl", "cssProfile"] { if !j["portal"][k].is_null() { p[k] = j["portal"][k].clone() } }
+        if p == o.data && c.name.as_ref().is_none_or(|n| n == &o.name) && c.description.as_ref().is_none_or(|d| d == &o.description) { return Ok(obj) }
         portal_rules(h, Some(o), &o.uuid, &p)?;
         let x = new::portal(&o.uuid, c.name.as_deref().unwrap_or(&o.name), c.description.as_deref().unwrap_or(&o.description), &p)?;
         let x = object::set_roles(&x, &o.data["roles"])?;
@@ -899,6 +900,8 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
     if o.kind == "dataStore" {
         let c: object::Change = if j["change"].is_object() { serde_json::from_value(j["change"].clone()).context("Couldn't read the changes")? } else { Default::default() };
         let ents = if j["lists"]["entities"].is_array() { &j["lists"]["entities"] } else { &o.data["entities"] };
+        // Rebuilding an unchanged import discards vendor-specific mappings.
+        if ents == &o.data["entities"] && c.name.as_ref().is_none_or(|n| n == &o.name) && c.description.as_ref().is_none_or(|d| d == &o.description) { return Ok(obj) }
         let x = new::data_store(&o.uuid, c.name.as_deref().unwrap_or(&o.name), c.description.as_deref().unwrap_or(&o.description), ents)?;
         // Kept as it was: who may use it
         let x = object::set_roles(&x, &o.data["roles"])?;
@@ -910,6 +913,7 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
         if c.name.as_ref().is_some_and(|n| *n != o.name) { bail!("A data type's name can't change. Duplicate it under the new name instead") }
         let ns = o.data["namespace"].as_str().unwrap_or("");
         let fields = if j["lists"]["fields"].is_array() { &j["lists"]["fields"] } else { &o.data["fields"] };
+        if fields == &o.data["fields"] && c.description.as_ref().is_none_or(|d| d == &o.description) { return Ok(obj) }
         let x = new::datatype(ns, &o.name, c.description.as_deref().unwrap_or(&o.description), fields, o.data["table"].as_str())?;
         return papillon_package::parse_object(&obj.path, &x);
     }

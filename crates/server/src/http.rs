@@ -313,6 +313,22 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         }
         ("GET" | "POST", ["documents", id, "versions"]) => tx(app, &u, |h| crate::documents::versions(h, id, r, None)),
         ("GET", ["documents", id, "versions", n]) => tx(app, &u, |h| crate::documents::versions(h, id, r, Some(n))),
+        ("GET", ["record-images", n]) => tx(app, &u, |h| {
+            let missing = || deny(404, "Record image unavailable");
+            let Ok(number) = n.parse::<i64>() else { return missing() };
+            let Some(link) = h.c.borrow_mut().query_opt("select document,rt,field,row_id from pp_record_image where number=$1", &[&number])? else { return missing() };
+            let doc: String = link.get(0);
+            if h.reg.get(&doc).is_some() { return missing() }
+            let Ok(t) = h.record_table(&Value::obj("recordType", link.get::<_, String>(1))) else { return missing() };
+            let guards = h.guards()?;
+            let mut c = h.c.borrow_mut();
+            if !t.has_image(&mut **c, &h.reg, &guards, link.get(2), link.get(3), number, &h.reader())? { return missing() }
+            let Some(row) = c.query_opt("select lower(ext),bytes,object_key,size from pp_document where id=$1 and portal_screen is null", &[&doc])? else { return missing() };
+            let mime = match row.get::<_, &str>(0) {
+                "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", _ => return missing(),
+            };
+            Ok(Resp::bytes(mime, crate::documents::read(&app.cfg, &row, 1)?))
+        }),
         ("GET", ["documents", id]) => tx(app, &u, |h| {
             if !can_download(h, id)? { return deny(403, "You don't have permission to open this document") }
             if r.q("preview").as_deref() == Some("card") {

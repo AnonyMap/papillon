@@ -20,9 +20,25 @@ export function eventHistory(events) {
   if (!events?.length) return h('p', { class: 'muted' }, 'No events yet.');
   return h('ol', { class: 'event-history' }, events.map(e => h('li', {},
     h('strong', {}, e.label || e.operation), ' by ', e.actor, h('span', { class: 'muted' }, ' · ' + new Date(e.at.replace(' ', 'T') + 'Z').toLocaleString(undefined, { timeZone: timeZone() })),
+    e.comment && h('p', {}, e.comment),
     e.changes?.length ? h('ul', {}, e.changes.map(c => h('li', {}, h('strong', {}, c.label), ' ', value(c.old), ' → ', value(c.new)))) : null)));
 }
-const historyList = (v, cx) => wrap(v, cx, v.unavailable ? h('p', { class: 'muted' }, 'History unavailable.') : eventHistory(v.events));
+function historyList(v, cx) {
+  if (v.unavailable) return wrap(v, cx, h('p', { class: 'muted' }, 'History unavailable.'));
+  if (!v.showSearchBox && !v.showReverseSortButton) return wrap(v, cx, eventHistory(v.events));
+  const body = h('div', {}, eventHistory(v.events));
+  let oldest = false;
+  const update = () => {
+    const term = search?.value?.trim().toLowerCase() || '';
+    const rows = v.events.filter(e => [e.actor, e.label, e.operation, e.comment].join(' ').toLowerCase().includes(term));
+    fill(body, eventHistory(oldest ? rows.reverse() : rows));
+  };
+  const search = v.showSearchBox && h('input', { type: 'search', 'aria-label': 'Search events', placeholder: 'Search events', oninput: update });
+  const reverse = v.showReverseSortButton && h('button', { type: 'button', class: 'btn small', onclick: () => {
+    oldest = !oldest; reverse.textContent = oldest ? 'Show newest first' : 'Show oldest first'; update();
+  } }, 'Show oldest first');
+  return wrap(v, cx, h('div', {}, h('div', { class: 'row' }, search, reverse), body));
+}
 const same = (a, b) => JSON.stringify(plain(a)) === JSON.stringify(plain(b));
 const NAMED = { WHITE: '#ffffff', BLACK: '#000000', TRANSPARENT: 'transparent', ACCENT: 'var(--accent)', POSITIVE: 'var(--good)', NEGATIVE: 'var(--bad)', SECONDARY: 'var(--muted)', STANDARD: 'var(--ink)', WARN: 'var(--warn)', INFO: 'var(--info)', SUCCESS: 'var(--good)', ERROR: 'var(--bad)' };
 const color = c => typeof c === 'string' ? NAMED[c.toUpperCase()] || (/^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(c) ? c : null) : null;
@@ -489,6 +505,7 @@ function imageSource(x) {
   if (systemIcon(x)) return null;
   if (x['#t'] === 'documentImage' || x.$obj === 'document' || x.document) {
     const id = x.document?.id ?? x.document ?? x.id;
+    if (Number.isSafeInteger(id)) return '/suite/api/record-images/' + id;
     return id == null ? null : '/suite/api/documents/' + encodeURIComponent(id);
   }
   // Self-contained raster art also works on anonymous portals and offline.

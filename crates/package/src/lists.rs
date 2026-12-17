@@ -514,6 +514,19 @@ mod tests {
         assert!(update("recordType", &x, &json!({"eventLabels":{"Updated":"x".repeat(121)}})).is_err());
         assert!(!update("recordType", &x, &json!({"eventLabels":{}})).unwrap().contains("papillon-event-labels"));
     }
+    #[test] fn short_list_action_tags() {
+        let (_, path, base) = record_type("Ticket", "Tickets", "", "ticket");
+        let xml = update("recordType", &base, &json!({"actions":[{"list":true,"uuid":"open","title":"Open","description":"Details","target":"flow"}]})).unwrap()
+            .replace("staticTitleString","staticTitle").replace("staticDescriptionString","staticDescription");
+        let mut data = crate::parse_object(&path, &xml).unwrap().data;
+        assert_eq!(data["actions"][0]["title"], "Open");
+        assert_eq!(data["actions"][0]["titleIsExpr"], false);
+        assert_eq!(data["actions"][0]["description"], "Details");
+        assert_eq!(update("recordType",&xml,&json!({"actions":data["actions"]})).unwrap(), xml);
+        data["actions"][0]["title"] = json!("Start");
+        let edit = update("recordType",&xml,&json!({"actions":data["actions"]})).unwrap();
+        assert_eq!(edit, xml.replace(">Open<",">Start<"));
+    }
     #[test] fn build_and_edit_a_record_type() {
         let (u, p, x) = record_type("Task & co", "Tasks", "d", "task");
         let f = |u: &str, n: &str, k: bool| json!({ "uuid": u, "name": n, "type": "Integer", "key": k });

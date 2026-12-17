@@ -24,6 +24,8 @@ Survey of those packages with every input left blank, in an environment with no 
 
 ## How packages are handled
 
+An application import keeps the UTF-8 plug-in inventory in `META-INF/plugins.txt` for a later application export. It does not install the plug-ins. The list belongs to the whole package, so applications imported together share it. A remote AI skill keeps its original wrapper and payload and appears as an AI skill in Workbench. Configure a local replacement to run it. A portal without pages needs a page, service account and publication before visitors can use it. Saving an unchanged portal, data store or custom data type preserves the imported XML. Changing its structure may regenerate it and lose unsupported settings.
+
 The XML is the source of truth. Papillon stores each file as it arrived, and an edit changes only the bytes it must. Parts Papillon doesn't understand are kept and exported again.
 
 | Object | Import, export | Runs | Edit in Papillon Workbench (Designer) |
@@ -210,6 +212,18 @@ a!eventHistoryList(
 
 The list shows the latest 100 events, newest first, including custom labels and changes to fields mapped by this type. An inaccessible or missing record, or disabled tracking, gives an empty list. Portal service accounts receive an empty list. Papillon supports operations, actors and pagingInfo on this component. For example, use `operations: "Updated", actors: loggedInUser(), pagingInfo: a!pagingInfo(1, 10)` for the current user’s ten latest updates. Papillon also accepts `a!eventHistoryListField` and `recordIdentifier`. Appian compatibility is unverified.
 
+### Event records from imported applications
+
+An [event data source](https://docs.appian.com/suite/help/24.4/Appian_Functions.html) in `a!eventHistoryListField` reads up to 100 rows per source, newest first. The record query applies the caller's permissions and filters. A timestamp, user and comment can point to fields. The event type name can use `fv!data` and related fields. Search and reverse order apply to the rows loaded. Anonymous portals omit history. The list does not post comments, send notifications or expand replies.
+
+For a Write Records node with event capture enabled, Papillon follows the configured relationship from the saved primary key to the event table. It inserts the supplied event type, user, timestamp, automation identifier and comment in the same node transaction. [Automation identifiers](https://docs.appian.com/suite/help/24.4/fnc_informational_a_automationid.html) are lists of integers. The writer accepts one value for each field and applies it to each record. The mapping from generated input names to field UUIDs is inferred from export structure. Multiple events per record and older node formats need comparison with a live system.
+
+A record view that passes a related record to a nested interface can load fields one more relationship away. Papillon infers that path only for two to-one relationships and a single unambiguous parent reference. This is an inference from the expressions. It does not change explicit query projections.
+
+### Images in integer record fields
+
+When a typed image upload is written to a non-key integer field on a record with an integer key, Papillon stores a local number. Only an upload owned by the writer can create this link. It must be a PNG, JPEG, GIF or WebP outside a portal. The image request checks the current record type, row, field and saved number. A bare integer cannot grant access. These numbers are local to the database. Existing Appian document numbers are not translated. The local link is a Papillon convention and does not implement Appian folder inheritance.
+
 ### Older record filters
 
 In a record type’s user filter definition, `rf!cost` identifies the current type’s cost field for `a!queryFilter`. When evaluating a record, it reads the current row’s cost. Nested rules inherit this read-only field context. Names ignore case. Unknown fields are errors.
@@ -234,6 +248,8 @@ Record-backed choice fields show up to 5,000 rows plus still-visible saved selec
 - **Sign-in.** OpenID Connect, SAML and LDAP support authentication groups, account creation and group synchronisation. Groups are matched by name, where Appian matches a group type attribute. SAML requires an SP-initiated sign-in with a signed assertion. See [the supported profile](SSO.md#saml-20). Wrong directory passwords count towards Papillon's lockout too.
 
 ## Assumptions
+
+An exported XOR gateway can have a rule with destination `-1`. The meaning of this sentinel is unverified. When there is just one rule and two paths, one explicitly the default and the other going directly to an end node, Papillon follows the end path on a match. Import and `check` flag this choice for review. Other matches with an unset destination pause the process. Confirm the intended destination before deployment.
 
 ### Scheduled starts and process alerts
 
@@ -491,6 +507,10 @@ For custom grids, set `showExportButton: true` on a!gridField to enable the down
 - `a!doesUserExist(username)`, `a!isUserActive(username)` and `a!doesDocumentExist(document)` check a single value. Documents must be readable. In saveInto use `a!moveDocument(document: ..., destination: ...)` for uploads and `a!createFolder(name: ..., parentFolder: ...)` for subfolders. These use the process steps’ permission checks.
 
 ### My Tasks and the Task Report pattern
+
+A document constant can refer to the [built-in Active Tasks report](https://docs.appian.com/suite/help/26.10/api/constant-values.html) by `SYSTEM_REPORT_ACTIVE_TASKS`. No report file is expected for this identifier. Papillon uses its My Tasks columns and limits the query to the reader's assignments and groups, including for administrators. The precise column layout and visibility of the installed Appian report have not been verified.
+
+[`runtimetypeof`](https://docs.appian.com/suite/help/26.6/fnc_informational_runtimetypeof.html) supports scalar integers, decimals, text, users, groups, dates, times, date-times and booleans. Other types return an error. The [numeric codes](https://community.appian.com/general-14/type-names-and-type-numbers-12634) come from a community listing and may differ between versions. For [time patterns](https://docs.appian.com/suite/help/24.4/fnc_text_text.html), Papillon treats uppercase H followed by MM and an AM/PM marker like lowercase h and mm. Without a marker it retains the existing 24-hour H convention. The uppercase combination is an assumption.
 
 In **New → Constant**, choose **Process Report → Choose → My Tasks**. In an interface, open **Patterns → Task Report**. The pattern runs immediately. To practice the constant exercise, replace `report: "My Tasks"` with `report: cons!AT_MY_TASKS_REPORT` after creating that constant. Both forms use the signed-in person's assigned and accepted tasks, including group assignments. Even administrators cannot widen this built-in report with user or group context. Model and process ID filters can narrow it.
 

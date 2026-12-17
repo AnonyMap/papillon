@@ -56,6 +56,12 @@ Order within a section is roughly by value.
 
 ## Data
 
+- [ ] Map existing numeric document references during migration and handle upload folder permissions. Verify image links after data changes made outside Papillon.
+
+- [ ] Support multiple captured events per record, threaded replies, notifications and paging beyond the first 100 event rows per source.
+- [ ] Compare built-in Active Tasks visibility and columns with a live installation. Extend runtime type IDs to lists and complex values.
+- [ ] Preserve unrecognized portal, data store and XSD settings during structural edits. Map remote AI skills and plug-in connectors to local implementations.
+
 - [ ] Extend the [generated Update check](DATA.md#generate-forms-and-a-summary) across tasks and timers before Write Records. Today the lock lasts only through the submit transaction.
 - [ ] Aggregate across separate collections when grouping by items from one of them. Grouping and measuring the same collection works.
 - [ ] Excel imports with custom mappings and formats, plus merges preserving styles and formulas

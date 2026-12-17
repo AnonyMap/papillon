@@ -903,6 +903,7 @@ function processReport(st, body) {
 async function other(st, body, note) {
   const { o } = st, d = o.data;
   if (['rulesFolder', 'folder', 'processModelFolder', 'communityKnowledgeCenter'].includes(o.kind)) { const l = (await objects()).filter(x => x.parent === o.uuid); return fill(body, pad(table(['Name', 'Type', 'Description', 'Last modified'], l.map(x => [h('span', { class: 'nm' }, kindIcon(x.kind), h('a', { href: '/suite/design/object/' + enc(x.uuid), target: '_blank', rel: 'noopener' }, x.name)), KIND[x.kind] || x.kind, x.description, ago(x.updatedAt)]), 'This folder is empty. Choose it under “Save in” when you create an object.'))); }
+  if (o.kind === 'aiSkill') return fill(body, pad(h('p', { class: 'notice' }, 'This remote AI skill is preserved for export. Its model cannot run here. Configure a local replacement before using it.')));
   if (o.kind === 'datatype') return datatype(st, body);
   if (o.kind === 'dataStore') return dataStore(st, body);
   if (o.kind === 'tempoFeed') return feed(st, body);

@@ -77,6 +77,14 @@ alter table pp_api_key add column if not exists expires timestamptz;
 
 create table if not exists pp_document (id text primary key, name text not null, ext text not null default '', size bigint not null, folder text, bytes bytea not null, created_by text not null, created_at timestamptz not null default now());
 
+-- An imported record can store a numeric image reference. Only a typed
+-- upload creates a binding, and only for that exact record and field.
+create table if not exists pp_record_image (
+  number bigserial primary key, document text not null references pp_document(id) on delete cascade,
+  rt text not null, field text not null, row_id text not null, unique(rt,field,row_id)
+);
+create index if not exists pp_record_image_document on pp_record_image(document);
+
 create table if not exists pp_process (id bigserial primary key, model text not null, model_version int not null, name text not null, status text not null, pvs jsonb not null, state jsonb not null,
   initiator text not null, parent bigint, parent_token bigint, started_at timestamptz not null default now(), ended_at timestamptz);
 create index if not exists pp_waiting_children on pp_process(parent) where status in ('active','paused');

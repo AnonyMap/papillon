@@ -231,6 +231,7 @@ pub const BUILDERS: &[(&str, &[&str])] = &[
     ("measure", &["function", "field", "filters", "alias", "label", "formatValue"]),
     ("selectionFields", &["allFieldsFromRecordType", "additionalFields"]),
     ("relatedRecordData", &["relationship", "limit", "sort", "filters"]),
+    ("eventData", &["recordType", "filters", "timestamp", "user", "eventTypeName", "details", "recordTypeForTag", "recordIdentifier", "comment", "allowUsersToComment", "baseRecordIdForComment", "allowUsersToReply", "notificationUrl"]),
     ("recordData", &["recordType", "filters", "relatedRecordData", "fields"]),
     ("httpResponse", &["statusCode", "headers", "body"]),
     ("httpHeader", &["name", "value"]),
@@ -248,7 +249,7 @@ fn positional(name: &str) -> &'static [&'static str] {
         "hierarchybrowserfieldcolumnsnode" => &["id", "label", "image", "link", "isSelectable", "isDrillable", "nextColumnCount", "showWhen"],
         "hierarchybrowserfieldtree" => &["label", "labelPosition", "instructions", "helpTooltip", "pathValue", "pathSaveInto", "nodeConfigs", "nextLevelValues"],
         "hierarchybrowserfieldcolumns" => &["label", "labelPosition", "instructions", "helpTooltip", "firstColumnValues", "nodeConfigs", "pathValue", "pathSaveInto", "nextColumnValues", "selectionValue", "selectionSaveInto"],
-        "eventhistorylist" | "eventhistorylistfield" => &["recordType", "identifier", "label", "labelPosition", "instructions", "showWhen", "recordIdentifier", "operations", "actors", "pagingInfo", "changedFields"],
+        "eventhistorylist" | "eventhistorylistfield" => &["recordType", "identifier", "label", "labelPosition", "instructions", "showWhen", "recordIdentifier", "operations", "actors", "pagingInfo", "changedFields", "eventData"],
         "orgchartfield" => &["label", "labelPosition", "instructions", "value", "saveInto", "showAllAncestors", "helpTooltip", "accessibilityText", "showWhen", "showTotalCounts"],
         "scatterchartfield" => &["data", "label", "instructions", "xAxisTitle", "yAxisTitle", "xAxisMin", "xAxisMax", "yAxisMin", "yAxisMax", "referenceLines", "showDataLabels", "showLegend", "showTooltips"],
         "chartreferenceline" => &["label", "value", "showWhen", "color", "style"],
@@ -846,7 +847,7 @@ impl<'h> Ctx<'h> {
                 None => keys.get(i).map_or_else(|| format!("arg{i}"), |k| k.to_string()),
             };
             let kl = k.to_lowercase();
-            let v = if lazy.contains(&kl.as_str()) || kl == "formatvalue" || LAZY_ARGS.contains(&kl.as_str()) { Value::Func(Arc::new(Closure::Lazy(a.value.clone(), env.clone()))) } else { self.eval(&a.value, env)? };
+            let v = if (name == "eventData" && matches!(kl.as_str(), "eventtypename" | "details" | "notificationurl")) || lazy.contains(&kl.as_str()) || kl == "formatvalue" || LAZY_ARGS.contains(&kl.as_str()) { Value::Func(Arc::new(Closure::Lazy(a.value.clone(), env.clone()))) } else { self.eval(&a.value, env)? };
             f.insert(k, v);
         }
         Ok(Value::map(f))
@@ -917,7 +918,7 @@ impl<'h> Ctx<'h> {
                 _ => return Err(ExprError::new("Choose a record type or a!recordData()")),
             };
             let Some(Value::Obj(rt)) = q.get("recordType") else { return Err(ExprError::new("Choose a record type")) };
-            let field = |k: &str| f.get(k).filter(|v| matches!(v, Value::Obj(o) if o.kind == "recordField" && o.id.split('/').next() == Some(&rt.id))).cloned()
+            let field = |k: &str| f.get(k).or_else(|| f.get(&format!("{k}s"))).filter(|v| matches!(v, Value::Obj(o) if o.kind == "recordField" && o.id.split('/').next() == Some(&rt.id))).cloned()
                 .ok_or_else(|| ExprError::new(format!("Choose a record field for {k}")));
             let (label, value) = (field("choiceLabel")?, field("choiceValue")?);
             q.insert("fields".into(), Value::list(vec![label.clone(), value.clone()]));
@@ -953,6 +954,8 @@ impl<'h> Ctx<'h> {
                     }
                 }
             }
+            // Keep the typed-key protocol for older plural field arguments too.
+            f.insert("choiceValue".into(), value);
             f.insert("choiceLabels".into(), Value::list(labels));
             f.insert("choiceValues".into(), Value::list(values));
         }
