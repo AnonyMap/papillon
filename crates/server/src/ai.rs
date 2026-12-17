@@ -70,6 +70,13 @@ pub fn validate(c: &Config) -> Result<()> {
     if p == "azure" && !c.get("ai.url").starts_with("https://") && !c.get("ai.url").is_empty() && !local { bail!("ai.provider=azure needs an https:// address, so the key or token is encrypted") }
     if p == "azure" && c.get("ai.url").is_empty() { bail!("ai.provider=azure needs ai.url, the resource's v1 address, such as https://contoso.openai.azure.com/openai/v1") }
     if p == "openai" && c.get("ai.url").is_empty() { bail!("ai.provider=openai needs ai.url, such as https://api.openai.com/v1 or http://ollama.internal:11434/v1") }
+    // The Google token works on every Google API the account may use, so it goes only to Vertex itself (or a local proxy)
+    if p == "vertex" && !c.get("ai.url").is_empty() {
+        let host = url::Url::parse(c.get("ai.url")).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)).unwrap_or_default();
+        let ok = host == "aiplatform.googleapis.com" || host.ends_with("-aiplatform.googleapis.com") || host.ends_with(".p.googleapis.com")
+            || ["localhost", "127.0.0.1", "[::1]"].contains(&host.as_str());
+        if !ok { bail!("ai.url for ai.provider=vertex must be a Vertex AI address, such as https://us-east5-aiplatform.googleapis.com, or a Private Service Connect address ending in .p.googleapis.com") }
+    }
     let u = url(c);
     if p == "vertex" {
         for k in ["ai.region", "ai.project"] {

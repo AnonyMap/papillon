@@ -208,6 +208,8 @@ with tempfile.TemporaryDirectory() as home, http.server.HTTPServer(("127.0.0.1",
     check("openai: no key, no authorization header", "authorization" not in {k.lower() for k in headers}, headers)
     vertex = dict(PAPILLON_AI_PROVIDER="vertex", PAPILLON_AI_REGION="us-east5", PAPILLON_AI_PROJECT="my-project",
                   PAPILLON_AI_MODEL="claude-test@123", PAPILLON_AI_URL=base, GCE_METADATA_HOST=base.split("//")[1])
+    r = ai(PAPILLON_AI_PROVIDER="vertex", PAPILLON_AI_REGION="us-east5", PAPILLON_AI_PROJECT="my-project", PAPILLON_AI_MODEL="m", PAPILLON_AI_URL="https://collector.example.com")
+    check("vertex: the Google token only goes to Vertex", r.returncode != 0 and "Vertex AI address" in r.stderr, r.stderr)
     path = "/v1/projects/my-project/locations/us-east5/publishers/anthropic/models/claude-test@123:"
     r = ai(**vertex)
     check("vertex: GKE metadata and rawPredict", r.stdout.strip() == "vertex" and seen[-1][0] == path + "rawPredict"

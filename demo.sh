@@ -108,8 +108,9 @@ fi
 if ! $E exec $N-a papillon user list | grep -q '^ira '; then
   setup_key
   $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/tideworks.zip --name Tideworks | grep COMPLETED
-  $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/tideworks.sql
+  # The account first: it's what marks this block done, so a rerun can't load the rows twice
   person ira --first-name Ira --group "TW Operators"
+  $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/tideworks.sql
 fi
 if ! published "Pressroom"; then
   setup_key
@@ -143,6 +144,10 @@ if [ -n "$ADVANCED" ] && ! $E exec $N-a papillon user list | grep -q '^carla'; t
   person fred --first-name Fred --last-name Lund --email fred@example.com --group "BC Fire Safety"
   $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/building-compliance.sql >/dev/null
 fi
+# Demos made before setup keys were revoked kept theirs (demo-setup, demo-grants...): revoke any left
+for old in $($E exec "$N-a" papillon key list | awk -v keep="${setup_name:-}" '$2 ~ /^demo-/ && $2 != keep {print $1}'); do
+  $E exec "$N-a" papillon key revoke "$old" >/dev/null || true
+done
 if [[ -n "$KEY" ]]; then
   revoke_setup_key
   trap - EXIT
