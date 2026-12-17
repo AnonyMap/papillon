@@ -317,3 +317,6 @@ begin
 end $$;
 drop trigger if exists pp_user_reactivated on pp_user;
 create trigger pp_user_reactivated before update of active on pp_user for each row execute function pp_user_reactivated();
+
+-- Deployments held for review keep their customization file and database scripts until approved
+alter table pp_deployment add column if not exists scripts jsonb;

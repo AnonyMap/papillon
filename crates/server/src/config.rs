@@ -47,6 +47,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("login.notice-title", "Notice", "Heading above the sign-in notice"),
     ("login.notice-button", "I agree", "The button that accepts the sign-in notice"),
     ("ui.terminology", "papillon", "Product names in the interface. Choose papillon or industry. Reload open pages to see the change"),
+    ("deploy.review", "false", "Packages sent through the deployment API wait until an administrator other than the sender approves them in Admin console → Deployments"),
     ("marking.text", "", "A marking shown in a bar at the top and bottom of every page, such as CUI or UNCLASSIFIED. Empty shows none"),
     ("marking.background", "#502b85", "Background colour of the marking bars, as #rrggbb"),
     ("marking.color", "#ffffff", "Text colour of the marking bars, as #rrggbb"),
@@ -146,12 +147,12 @@ fn hex_colour(v: &str) -> bool { v.len() == 7 && v.starts_with('#') && v[1..].ch
 /// Only these non-secret defaults can be changed from the console. Read them at
 /// the point of use so a second node sees a committed change on its next request.
 pub fn editable(k: &str) -> bool {
-    matches!(k, "ui.terminology" | "tasks.email" | "export.max-rows" | "cleanup.screen-hours" | "node.forget-hours" | "login.notice" | "login.notice-title" | "login.notice-button" | "marking.text" | "marking.background" | "marking.color")
+    matches!(k, "ui.terminology" | "tasks.email" | "export.max-rows" | "cleanup.screen-hours" | "node.forget-hours" | "login.notice" | "login.notice-title" | "login.notice-button" | "marking.text" | "marking.background" | "marking.color" | "deploy.review")
 }
 pub fn validate_default(k: &str, value: &str) -> Result<()> {
     let max = match k {
         "ui.terminology" => return if matches!(value, "papillon" | "industry") { Ok(()) } else { bail!("Choose papillon or industry") },
-        "tasks.email" => return if matches!(value, "true" | "false") { Ok(()) } else { bail!("Choose true or false") },
+        "tasks.email" | "deploy.review" => return if matches!(value, "true" | "false") { Ok(()) } else { bail!("Choose true or false") },
         "login.notice" => return if value.chars().count() <= 20_000 { Ok(()) } else { bail!("Keep the notice under 20,000 characters") },
         "login.notice-title" | "login.notice-button" => return if (1..=100).contains(&value.trim().chars().count()) { Ok(()) } else { bail!("Enter 1 to 100 characters") },
         "marking.text" => return if value.chars().count() <= 200 && !value.contains('\n') { Ok(()) } else { bail!("Keep the marking to one line under 200 characters") },

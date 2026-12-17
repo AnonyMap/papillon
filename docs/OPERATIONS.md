@@ -357,6 +357,10 @@ The same API is at `/suite/deployment-management/v2`, with the addresses, header
 
 Each object imports or fails on its own. Unchanged objects are skipped. Group members are added, never removed. Tables and missing columns are created, and nothing is ever dropped.
 
+### Review deployments before they run
+
+Set `deploy.review` to `true` in Admin console → Settings to hold every package sent through the deployment API (`/suite/deployment-management/…/deployments`) until an administrator approves it. A held deployment reports `PENDING_REVIEW` to the pipeline that sent it. In **Admin console → Deployments**, another administrator compares it if needed, then chooses **Approve** to import it as it was sent, with its customization file and database scripts, or **Reject**, which the pipeline sees as `REJECTED`. The sender can't review their own deployment. Each request, approval and rejection is in the audit log with the reviewer's note. Packages an administrator imports in Designer aren't held.
+
 ### Compare and promote
 
 Set `PAPILLON_URL` and `PAPILLON_API_KEY` for the target. For live transfers set `PAPILLON_FROM_URL` and `PAPILLON_FROM_KEY` for the source too. Use administrator keys on both servers and HTTPS across a network.

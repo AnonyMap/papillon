@@ -319,7 +319,51 @@ pub fn begin(app: &'static App, kind: &str, name: &str, by: &str, pkg: Vec<u8>, 
     t.execute("insert into pp_deployment(id,kind,name,status,by,artifact) values ($1,$2,$3,'IN_PROGRESS',$4,$5)", &[&id, &kind, &name, &by, &pkg])?;
     store::audit(&mut t,by,"deployment",&id,kind)?;
     t.commit()?;
-    let (i, go, by, name) = (id.clone(), kind == "import", by.to_string(), name.to_string());
+    launch(app, slot, &id, kind == "import", by, name, pkg, custom, scripts);
+    Ok(id)
+}
+
+/// A package sent through the deployment API waits here, when `deploy.review` is on, until another administrator approves it.
+pub fn hold(app: &'static App, name: &str, by: &str, pkg: Vec<u8>, custom: Option<String>, scripts: Vec<(String,String)>) -> Result<String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut c = app.pool.get()?;
+    let mut t = c.transaction()?;
+    t.execute("insert into pp_deployment(id,kind,name,status,by,artifact,icf,scripts) values ($1,'import',$2,'PENDING_REVIEW',$3,$4,$5,$6)", &[&id, &name, &by, &pkg, &custom, &json!(scripts)])?;
+    store::audit(&mut t,by,"deployment-review-requested",&id,name)?;
+    t.commit()?;
+    app.log.deployment(&id, name, "PENDING_REVIEW", by);
+    Ok(id)
+}
+
+/// Approves or rejects a held deployment. Whoever sent it can't review it.
+pub fn review(app: &'static App, id: &str, reviewer: &str, approve: bool, note: &str) -> Result<()> {
+    let mut c = app.pool.get()?;
+    let mut t = c.transaction()?;
+    let Some(r) = t.query_opt("select name,by,artifact,icf,scripts from pp_deployment where id=$1 and status='PENDING_REVIEW' for update", &[&id])? else { bail!(crate::http::Http(409, "This deployment isn't waiting for review".into())) };
+    let (name, by): (String, String) = (r.get(0), r.get(1));
+    if by.eq_ignore_ascii_case(reviewer) { bail!(crate::http::Http(403, "Someone other than the person who sent a deployment must review it".into())) }
+    if !approve {
+        t.execute("update pp_deployment set status='REJECTED',log=$2,ended_at=now() where id=$1", &[&id, &format!("Rejected by {reviewer}. {note}").trim().to_string()])?;
+        store::audit(&mut t,reviewer,"deployment-rejected",id,note)?;
+        t.commit()?;
+        app.log.deployment(id, &name, "REJECTED", reviewer);
+        return Ok(())
+    }
+    let slot = ImportSlot::take()?;
+    let pkg: Vec<u8> = r.get(2);
+    let custom: Option<String> = r.get(3);
+    let scripts: Vec<(String,String)> = serde_json::from_value(r.get::<_, Option<J>>(4).unwrap_or(json!([])))?;
+    t.execute("update pp_deployment set status='IN_PROGRESS',at=now() where id=$1", &[&id])?;
+    store::audit(&mut t,reviewer,"deployment-approved",id,note)?;
+    t.commit()?;
+    // The import runs with the sender's name, as it would have without review
+    launch(app, slot, id, true, &by, &name, pkg, custom, scripts);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn launch(app: &'static App, slot: ImportSlot, id: &str, go: bool, by: &str, name: &str, pkg: Vec<u8>, custom: Option<String>, scripts: Vec<(String,String)>) {
+    let (i, by, name) = (id.to_string(), by.to_string(), name.to_string());
     crate::db::background(move || {
         let _slot = slot;
         let r = app.pool.get().map_err(anyhow::Error::from).and_then(|mut c| run(app, &mut c, &pkg, custom.as_deref(), &by, go, &i, scripts));
@@ -327,7 +371,6 @@ pub fn begin(app: &'static App, kind: &str, name: &str, by: &str, pkg: Vec<u8>, 
         finish(&app.pool, &i, st, &sum, &log);
         app.log.deployment(&i, &name, st, &by);
     });
-    Ok(id)
 }
 pub fn finish(p: &Pool, id: &str, st: &str, sum: &J, log: &str) { if let Ok(mut c) = p.get() { let _ = c.execute("update pp_deployment set status=$2,summary=$3,log=$4,ended_at=now() where id=$1", &[&id, &st, &sum, &log]); } }
 

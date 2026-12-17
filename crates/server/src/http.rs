@@ -488,7 +488,9 @@ fn deployments(app: &'static App, r: &Req, v: &str, rest: &[&str]) -> Result<Res
                 "" | "import" => {
                     refuse(&j)?;
                     let Some(p) = file(&j, "packageFileName")? else { return deny(400, "packageFileName is required") };
-                    deploy::begin(app, "import", &name, &u.username, p, text(file(&j, "customizationFileName")?)?, crate::scripts::attachments(&j, r)?)?
+                    let (custom, scripts) = (text(file(&j, "customizationFileName")?)?, crate::scripts::attachments(&j, r)?);
+                    if app.cfg.effective(&mut app.pool.get()?, "deploy.review")? == "true" { deploy::hold(app, &name, &u.username, p, custom, scripts)? }
+                    else { deploy::begin(app, "import", &name, &u.username, p, custom, scripts)? }
                 }
                 "export" => {
                     let ids: Vec<String> = j["uuids"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(Into::into)).collect();

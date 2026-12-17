@@ -81,7 +81,7 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Compare and deploy between environments | Designer → Deploy; `papillon deploy`; the deployment API | Supported |
 | Import customization files | Import with a properties file | Supported |
 | Deployment APIs (inspect, deploy, status) | `/suite/deployment-management/v1…v3` | Supported |
-| Deployment approvals | Your pipeline's approval step | Not built in |
+| Deployment approvals | `deploy.review`, then Admin console → Deployments → Approve or Reject ([Review deployments](OPERATIONS.md#review-deployments-before-they-run)) | Supported for packages sent through the deployment API |
 | High availability and scaling | Interchangeable nodes; [KUBERNETES.md](KUBERNETES.md), [ANSIBLE.md](ANSIBLE.md) | Supported. Appian Cloud's hosted options don't apply |
 | High-volume data design | PostgreSQL indexes, partitions and views | Supported. [DATA.md](DATA.md) covers indexes, partitions and finding slow queries |
 | Security review of an application | Object security, record security, audit; [AUTHORIZATION.md](AUTHORIZATION.md) | Supported |
