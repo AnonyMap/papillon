@@ -429,3 +429,21 @@ For custom grids, set `showExportButton: true` on a!gridField to enable the down
 - `refreshAfter: "RECORD_ACTION"` refreshes the variable when a record action dialog on that screen submits successfully. Closing it without submitting or starting an ordinary process link does not trigger it. This signals submission, not completion of downstream process work.
 - `substitute` accepts an optional one-based occurrence. `weeknum` supports Sunday (1), Monday (2) and ISO (21). `isoweeknum` returns the ISO week.
 - `a!doesUserExist(username)`, `a!isUserActive(username)` and `a!doesDocumentExist(document)` check a single value. Documents must be readable. In saveInto use `a!moveDocument(document: ..., destination: ...)` for uploads and `a!createFolder(name: ..., parentFolder: ...)` for subfolders. These use the process steps’ permission checks.
+
+### My Tasks and the Task Report pattern
+
+In **New → Constant**, choose **Process Report → Choose → My Tasks**. In an interface, open **Patterns → Task Report**. The pattern runs immediately. To practice the constant exercise, replace `report: "My Tasks"` with `report: cons!AT_MY_TASKS_REPORT` after creating that constant. Both forms use the signed-in person's assigned and accepted tasks, including group assignments. Even administrators cannot widen this built-in report with user or group context. Model and process ID filters can narrow it.
+
+The [Task Report Pattern](https://docs.appian.com/suite/help/26.10/task-report-pattern.html) gives field IDs and demonstration column order. The [Task Report Tutorial](https://docs.appian.com/suite/help/26.10/Task_Report_Tutorial.html) also identifies the assignee field. Papillon uses this order in the grid and in `columnConfigs` for unprojected, ungrouped My Tasks queries.
+
+| Heading | Field | Papillon value |
+|---|---|---|
+| Name | c0 | Task name, with task ID in dp0 |
+| Process | c3 | Process instance name, with instance ID in dp3 |
+| Status | c5 | 0 assigned, 1 accepted, with instance ID in dp5 |
+| Assigned To | c8 | List of users and groups. Users link to profiles. Groups display by name. |
+| Received On | c2 | Creation time, newest first |
+
+Papillon assumes the demonstration order for the built-in report. A real installation's full report definition and hidden columns have not been verified. The additional row fields c4 and c7 represent priority (always 1) and deadline (possibly null). The c7 mapping is inferred. There are no synthetic c1 or c6 fields. The status selector covers only open tasks. The grid requests ten rows at a time and uses `pagingSaveInto` to change pages and sort. Changing status or sort returns to page one.
+
+The built-in report is virtual. The literal name and the ProcessReport constant type are Papillon extensions. The Appian tutorial uses a Document constant. Existing Document references to custom process reports still work, and creating a custom report keeps its existing default columns. Verify constant XML and field mappings before exchanging packages with Appian.

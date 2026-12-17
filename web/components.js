@@ -104,6 +104,47 @@ export const PATTERNS = [
   ['Title with a button', 'play', 'A heading on the left, an action on the right', 'a!sideBySideLayout(\n  alignVertical: "MIDDLE",\n  items: {\n    a!sideBySideItem(item: a!headingField(text: "Title", size: "LARGE")),\n    a!sideBySideItem(\n      item: a!buttonArrayLayout(buttons: {a!buttonWidget(label: "New", style: "SOLID")}, align: "END"),\n      width: "MINIMIZE"\n    )\n  }\n)'],
   ['Empty state', 'info', 'What to show when there is nothing yet', 'a!cardLayout(\n  contents: {\n    a!richTextDisplayField(\n      labelPosition: "COLLAPSED",\n      align: "CENTER",\n      value: {\n        a!richTextItem(text: "Nothing here yet", size: "MEDIUM", style: "STRONG"),\n        char(10),\n        a!richTextItem(text: "Create the first one to get started.", color: "SECONDARY")\n      }\n    )\n  },\n  padding: "MORE"\n)'],
   ['Address', 'home', 'Street, city and postcode', 'a!sectionLayout(\n  label: "Address",\n  contents: {\n    a!textField(label: "Street", value: null, saveInto: {}),\n    a!columnsLayout(\n      columns: {\n        a!columnLayout(contents: {a!textField(label: "City", value: null, saveInto: {})}),\n        a!columnLayout(contents: {a!textField(label: "Postcode", value: null, saveInto: {})}, width: "NARROW")\n      }\n    )\n  }\n)'],
+  ['Task Report', 'table', 'My open tasks, newest first', `a!localVariables(
+  local!status: -1,
+  local!start: 1,
+  local!sort: a!sortInfo("c2", false),
+  a!sectionLayout(
+    label: "My Tasks",
+    contents: {
+      a!dropdownField(label: "Status", choiceLabels: {"All open", "Assigned", "Accepted"},
+        choiceValues: {-1, 0, 1}, value: local!status,
+        saveInto: {local!status, a!save(local!start, 1)}),
+      a!gridField(
+        label: "Tasks", pageSize: 10, initialSorts: local!sort,
+        data: a!queryProcessAnalytics(
+          report: "My Tasks",
+          query: a!query(
+            pagingInfo: a!pagingInfo(local!start, 10, local!sort),
+            filter: a!queryFilter(field: "c5", operator: "=", value: local!status, applyWhen: local!status >= 0)
+          )
+        ),
+        pagingSaveInto: {
+          a!save(local!start, save!value.startIndex),
+          a!save(local!sort, a!defaultValue(save!value.sort, local!sort))
+        },
+        columns: {
+          a!gridColumn(label: "Name", sortField: "c0", value:
+            a!linkField(links: a!processTaskLink(label: fv!row.c0, task: fv!row.dp0))),
+          a!gridColumn(label: "Process", sortField: "c3", value: fv!row.c3),
+          a!gridColumn(label: "Status", sortField: "c5", value: if(fv!row.c5 = 1, "Accepted", "Assigned")),
+          a!gridColumn(label: "Assigned To", value: a!richTextDisplayField(value:
+            a!forEach(items: fv!row.c8, expression: {if(fv!isFirst, "", ", "), a!match(
+              value: a!doesGroupExist(fv!item),
+              equals: true, then: group(fv!item, "groupName"),
+              default: a!richTextItem(text: fv!item, link: a!userRecordLink(user: fv!item))
+            )})
+          )),
+          a!gridColumn(label: "Received On", sortField: "c2", value: fv!row.c2)
+        }
+      )
+    }
+  )
+)`],
 ];
 const BUTTONS = '  buttons: a!buttonLayout(\n    primaryButtons: {\n      a!buttonWidget(label: "Submit", submit: true, style: "SOLID")\n    },\n    secondaryButtons: {\n      a!buttonWidget(label: "Cancel", value: true, saveInto: ri!cancel, submit: true, validate: false, style: "OUTLINE")\n    }\n  )\n)';
 /** Starting points for an empty interface. Forms need a `cancel` input. */

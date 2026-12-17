@@ -51,7 +51,7 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Versions, drafts and debugging | Save & Publish, Versions…, File → Start Process for Debugging | Supported |
 | Fixing a stopped process | Monitor → Process Activity → Repair or Admin console → Processes → Repair | Edit variables, resume, skip or restart a step as a model or system administrator. [Practice exercise](TUTORIAL.md#optional-exercise--schedule-and-repair-a-process) |
 | Grids and charts on record data | Grid and chart components on a record type, with groupings and measures | Supported |
-| Task report of a person's open tasks | New → Process Report, then `a!queryProcessAnalytics` in an interface | Different route; a built-in report and a pattern are being added |
+| Task report of a person's open tasks | New → Constant → Process Report → My Tasks, then interface Patterns → Task Report | Supported with [column and constant assumptions](COMPATIBILITY.md#my-tasks-and-the-task-report-pattern) |
 | Export and import the application | Application → Export, Import Package | Supported |
 
 ## Senior developer

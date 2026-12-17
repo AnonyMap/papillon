@@ -49,8 +49,8 @@ pub fn scalar(ty: &str, n: Node) -> Value {
     if n.attr("nil").as_deref() == Some("true") || text.is_empty() { return Value::Null }
     let short = base.rsplit('}').next().unwrap_or(base);
     match short {
-        "Document" | "Folder" | "Group" | "User" | "ProcessModel" | "RecordType" | "DataStoreEntity" | "ConnectedSystem" | "CollaborationDocument" | "CollaborationFolder" | "CollaborationKnowledgeCenter" | "TaskReport" | "TempoReport" | "TempoFeed" => {
-            let k = match short { "TempoFeed" => "tempoFeed", "CollaborationDocument" => "document", "CollaborationFolder" => "folder", "CollaborationKnowledgeCenter" => "folder", "ProcessModel" => "processModel", "RecordType" => "recordType", "DataStoreEntity" => "entity", "ConnectedSystem" => "connectedSystem", "TaskReport" => "report", "TempoReport" => "report", x => return Value::obj(&x.to_lowercase(), text) };
+        "Document" | "Folder" | "Group" | "User" | "ProcessModel" | "RecordType" | "DataStoreEntity" | "ConnectedSystem" | "CollaborationDocument" | "CollaborationFolder" | "CollaborationKnowledgeCenter" | "ProcessReport" | "TaskReport" | "TempoReport" | "TempoFeed" => {
+            let k = match short { "TempoFeed" => "tempoFeed", "CollaborationDocument" => "document", "CollaborationFolder" => "folder", "CollaborationKnowledgeCenter" => "folder", "ProcessModel" => "processModel", "RecordType" => "recordType", "DataStoreEntity" => "entity", "ConnectedSystem" => "connectedSystem", "ProcessReport" => "processReport", "TaskReport" => "report", "TempoReport" => "report", x => return Value::obj(&x.to_lowercase(), text) };
             Value::obj(k, text)
         }
         "Dictionary" | "Map" => { let mut f = Fields::new(); for c in n.children().filter(|c| c.is_element()) { f.insert(c.tag_name().name().into(), Value::from_json(&typed(c))); } Value::map(f) }

@@ -729,6 +729,17 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
             let f: Fields = [("#t".to_string(), Value::text("sortInfo")), ("field".to_string(), col.field("sortField").cloned().context("This column can't be sorted")?), ("ascending".to_string(), Value::Bool(g.get("asc").and_then(|x| x.as_bool()).unwrap_or(true)))].into_iter().collect();
             m.insert("sort".into(), (Value::map(f), 1));
         }
+        if let Some(Value::Func(save)) = c.field("pagingSaveInto") {
+            if let Closure::Lazy(e, en) = &**save {
+                let page = Value::map([
+                    ("startIndex".into(), if g.contains_key("sort") { Value::Int(1) } else { m.get("start").map_or(Value::Int(1), |x| x.0.clone()) }),
+                    ("batchSize".into(), c.field("batch").cloned().unwrap_or(Value::Int(10))),
+                    ("sort".into(), m.get("sort").map_or(Value::Null, |x| x.0.clone())),
+                ].into_iter().collect());
+                drop(ui);
+                ctx.exec_saves(e, en, &page)?;
+            }
+        }
     } else {
         submit = on(&c, "submit") || kind(&c) == "submitLink";
         // A named group opts in even on a non-submit button. An explicit
@@ -752,10 +763,10 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         };
         if let Some(Value::Func(f)) = c.field(which) { if let Closure::Lazy(e, en) = &**f { ctx.exec_saves(e, en, &v)? } }
         else if !submit && kind(&c) != "buttonWidget" && kind(&c) != "dynamicLink" { bail!("This control doesn't save anything") }
-        // One solved check, one change: writing again needs the page opened, and checked, again.
-        // The error rolls back what this event wrote
-        if once && h.wrote.get() { if spent { return crate::http::deny(409, SENT) } h.c.borrow_mut().execute("update pp_ui set spent=true where id=$1", &[&id])?; }
     }
+    // One solved check, one change: writing again needs the page opened, and checked, again.
+    // The error rolls back what this event wrote
+    if once && h.wrote.get() { if spent { return crate::http::deny(409, SENT) } h.c.borrow_mut().execute("update pp_ui set spent=true where id=$1", &[&id])?; }
     if submit && once { h.c.borrow_mut().execute("update pp_ui set spent=true where id=$1", &[&id])?; }
     if submit {
         let mut next = None;

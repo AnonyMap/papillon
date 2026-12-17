@@ -1388,6 +1388,40 @@ def main():
     check("only theirs", all(x["c0"] != "Approve" for x in (q("") .get("data") or [])), q(""))
     eq("and filters on columns", q('filter: a!queryFilter(field: "c0", operator: "=", value: "Nothing like it"), ').get("totalCount"), 0)
 
+    c, constant = dee("POST", S+"objects", {"kind":"constant","name":"EQ_MY_TASKS","type":"ProcessReport","value":["My Tasks"],"app":mine})
+    check("make a My Tasks report constant", c == 200, constant)
+    def my_tasks(client, status):
+        return client("POST", S+"test", {"expression":f'a!queryProcessAnalytics(report:cons!EQ_MY_TASKS, contextProcessModels:"{rv}", query:a!query(filter:a!queryFilter(field:"c5",operator:"=",value:{status}),pagingInfo:a!pagingInfo(1,10,a!sortInfo("c2",false))))'},node=b)[1]
+    personal = my_tasks(dee, 0)
+    row = personal.get("value",{}).get("data",[{}])[0]
+    check("My Tasks uses the pattern columns", row.get("c0")=="Review it" and row["c3"]=="EQ Review" and row["c5"]==0 and row["c2"] and row["dp0"] and "dee" in str(row["c8"]),personal)
+    eq("My Tasks visible column order",[x["field"] for x in personal["value"]["columnConfigs"]],["c0","c3","c5","c8","c2"])
+    eq("accepted excludes assigned",my_tasks(dee,1)["value"]["totalCount"],0)
+    pattern = (ROOT/"web/components.js").read_text().split("['Task Report',",1)[1].split("`")[1]
+    preview = Screen(dee, kind="preview", expression=pattern)
+    check("pattern links the task and user", "processTaskLink" in preview.text() and "userRecordLink" in preview.text() and "Review it" in preview.text(), preview.r)
+    check("status control filters the grid",preview.send("Status",3)[0]==200 and "Review it" not in preview.text(),preview.ui)
+    assert sql(f"""with extra as (insert into pp_task(process,token,node,name,inputs)
+        select id,100+i,1,'ZZ test '||i,'{{}}' from pp_process cross join generate_series(1,12) i where model='{rv}' returning id)
+        insert into pp_task_assignee select id,'user','dee' from extra""")
+    measured = Screen(dee,kind="preview",expression=pattern)
+    def grid_event(g):
+        grid = find(measured.ui,labelled("Tasks"))
+        code,r = dee("POST","/suite/api/event",{"screen":measured.r["screen"],"revision":measured.r["revision"],"id":grid["#id"],"grid":g},node=b)
+        assert code==200,r
+        measured.r.update(r)
+        measured.ui = r["ui"]
+        return find(measured.ui,labelled("Tasks"))
+    page = grid_event({"start":11})
+    check("second page of ten",page["startIndex"]==11 and page["batch"]==10 and page["totalCount"]>=13,page)
+    page = grid_event({"sort":0,"asc":True})
+    check("sort restarts the report",page["startIndex"]==1 and page["sort"]["key"]=="c0" and "Review it" in measured.text(),page)
+    grid_event({"start":11})
+    c,r = measured.send("Status",3)
+    check("filter resets paging",c==200 and find(measured.ui,labelled("Tasks"))["startIndex"]==1,r)
+    assert sql(f"delete from pp_task where process in (select id from pp_process where model='{rv}') and name like 'ZZ test %'")
+    c, result = adm("POST",S+"test",{"expression":f'a!queryProcessAnalytics(report:"My Tasks",contextUsers:"dee",contextProcessModels:"{rv}")'})
+    eq("even an administrator sees only their own My Tasks",result["value"]["totalCount"],0)
     # Test the assignment union against a private task and a shared queue.
     group_api = "/suite/api/admin/groups/"
     team, other_team = [adm("POST", S+"objects", {"kind":"group", "name":n})[1]["uuid"] for n in ("Review team", "Other team")]

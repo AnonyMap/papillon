@@ -603,7 +603,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             let mut l = l;
             if let Some(k) = p.field("sort").map(|s| s.items()).and_then(|s| s.into_iter().next()) { let (k, asc) = (k.field("field").map(|v| v.to_text()).unwrap_or_default(), k.field("ascending").is_some_and(|v| v.truthy())); l.sort_by(|x, y| { let o = compare(&soft_field(x, &k), &soft_field(y, &k)).unwrap_or(Ordering::Equal); if asc { o } else { o.reverse() } }) }
             let rows: Vec<_> = l.into_iter().skip(s as usize - 1).take(if b < 0 { usize::MAX } else { b as usize }).collect();
-            crate::eval::subset(crate::QueryResult { rows, total, start: s, batch: b, ids: vec![], sort: p.field("sort").cloned().unwrap_or(Value::Null) })
+            crate::eval::subset(crate::QueryResult { columns: vec![], rows, total, start: s, batch: b, ids: vec![], sort: p.field("sort").cloned().unwrap_or(Value::Null) })
         }
         "a!rtd_getdefaultsummaryviewname" => Value::text("Summary"),
         "validateemailaddress" => map1(&g(0), &|v| Ok(Value::Bool(valid_email(&v.to_text()))))?,

@@ -127,7 +127,7 @@ pub enum Body { Expr(Arc<Expr>), Const(Value), Native }
 pub struct RuleDef { pub uuid: String, pub name: String, pub kind: String, pub params: Vec<(String, String)>, pub body: Body }
 
 #[derive(Debug, Clone, Default)]
-pub struct QueryResult { pub rows: Vec<Value>, pub total: i64, pub start: i64, pub batch: i64, pub ids: Vec<Value>, pub sort: Value }
+pub struct QueryResult { pub columns: Vec<Value>, pub rows: Vec<Value>, pub total: i64, pub start: i64, pub batch: i64, pub ids: Vec<Value>, pub sort: Value }
 
 /// Everything the engine needs from the platform around it.
 pub trait Host {
@@ -1052,13 +1052,13 @@ impl<'h> Ctx<'h> {
             }
             self.host.query("queryrecordtype", &q)?
         } else if let (Some(d), Some(t)) = (data.field("data"), data.field("totalCount")) {
-            QueryResult { rows: d.items(), total: t.int().unwrap_or(0), start: data.field("startIndex").and_then(|v| v.int()).unwrap_or(1), batch: page_size, ids: data.field("identifiers").map(|v| v.items()).unwrap_or_default(), sort: Value::Null }
+            QueryResult { columns: vec![], rows: d.items(), total: t.int().unwrap_or(0), start: data.field("startIndex").and_then(|v| v.int()).unwrap_or(1), batch: page_size, ids: data.field("identifiers").map(|v| v.items()).unwrap_or_default(), sort: Value::Null }
         } else {
             let mut rows = data.items();
             if let Some(s) = sort { if let Some(k) = s.field("field").map(|v| v.to_text()) { let asc = s.field("ascending").is_none_or(|v| v.truthy()); rows.sort_by(|a, b| { let o = compare(&soft_field(a, &k), &soft_field(b, &k)).unwrap_or(Ordering::Equal); if asc { o } else { o.reverse() } }); } }
             let total = rows.len() as i64;
             let rows = rows.into_iter().skip(start as usize - 1).take(page_size as usize).collect();
-            QueryResult { rows, total, start, batch: page_size, ids: vec![], sort: Value::Null }
+            QueryResult { columns: vec![], rows, total, start, batch: page_size, ids: vec![], sort: Value::Null }
         };
         let cols = f.get("columns").map(|v| v.items()).unwrap_or_default();
         let mut heads = vec![];
@@ -1289,7 +1289,9 @@ impl EachRows {
 }
 
 pub fn subset(r: QueryResult) -> Value {
-    Value::map([("startIndex", Value::Int(r.start)), ("batchSize", Value::Int(r.batch)), ("sort", r.sort), ("totalCount", Value::Int(r.total)), ("data", Value::list(r.rows)), ("identifiers", Value::list(r.ids))].into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+    let mut fields: Fields = [("startIndex", Value::Int(r.start)), ("batchSize", Value::Int(r.batch)), ("sort", r.sort), ("totalCount", Value::Int(r.total)), ("data", Value::list(r.rows)), ("identifiers", Value::list(r.ids))].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+    if !r.columns.is_empty() { fields.insert("columnConfigs".into(), Value::list(r.columns)); }
+    Value::map(fields)
 }
 fn pick(v: &Value, i: usize) -> Value { if let Value::List(l) = v { if l.is_empty() { Value::Null } else { l[i % l.len()].clone() } } else { v.clone() } }
 pub fn num(v: &Value) -> Result<f64> { v.num().ok_or_else(|| ExprError::new(format!("Expected a number, but got {}", if v.is_null() { "null".into() } else { format!("{} “{}”", v.type_name(), v.to_text()) }))) }
