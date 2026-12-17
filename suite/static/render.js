@@ -161,20 +161,25 @@ function cards(v, cx) {
 function button(v, cx) {
   const st = (v.style || 'OUTLINE').toUpperCase(), c = v.color && color(v.color);
   return h('button', { type: 'button', class: `btn ${({ SOLID: 'primary', PRIMARY: 'primary', LINK: 'ghost', GHOST: '', DESTRUCTIVE: 'danger' })[st] ?? ''} ${v.color === 'NEGATIVE' ? 'danger' : ''} ${v.width === 'FILL' ? 'wide' : ''}`, style: c && v.color !== 'NEGATIVE' && st === 'SOLID' ? { background: c, borderColor: c, color: on(c) } : null, disabled: v.disabled, title: v.tooltip,
-    onclick: () => { if (v.confirmMessage && !cx.design && !confirm([text(v.confirmHeader), text(v.confirmMessage)].filter(Boolean).join('\n\n'))) return; cx.send(v['#id'], { value: null, submit: !!v.submit }); } }, v.icon && icon(text(v.icon)), text(v.label));
+    onclick: () => { if (v.confirmMessage && !cx.design && !confirm([text(v.confirmHeader), text(v.confirmMessage)].filter(Boolean).join('\n\n'))) return; cx.send(v['#id'], { value: null, submit: !!v.submit, validate: v.validate }); } }, v.icon && icon(text(v.icon)), text(v.label));
 }
 /** Wraps content in whatever the link component does. */
 function anchor(v, cx, ...content) {
   const nav = (href, f) => h('a', { href, onclick: e => { if (e.ctrlKey || e.metaKey || e.button) return; e.preventDefault(); if (!cx.design) f(); } }, content);
   if (!v) return h('span', {}, content);
-  if (cx.go?.portalPage && ['newsEntryLink', 'recordLink', 'processTaskLink', 'startProcessLink', 'documentDownloadLink'].includes(v['#t'])) return h('span', {}, content);
+  if (cx.go?.portalPage && ['newsEntryLink', 'recordLink', 'userRecordLink', 'processTaskLink', 'startProcessLink', 'documentDownloadLink'].includes(v['#t'])) return h('span', {}, content);
   switch (v['#t']) {
     case 'newsEntryLink': {
       const id = String(v.entry?.id ?? plain(v.entry)), path = '/papillon/suite/news?entry=' + id;
       return /^[1-9]\d*$/.test(id) ? nav(path, () => cx.go.to(path)) : h('span', {}, content);
     }
     case 'recordLink': { const id = plain(v.identifier), p = cx.go.recordPath(v.recordType?.id, id, v.dashboard); return nav(p, () => cx.go.to(p)); }
-    case 'userRecordLink': return h('span', {}, content);
+    case 'userRecordLink': {
+      const user = v.user?.id ?? plain(v.user);
+      if (!user || !cx.go?.recordPath) return h('span', {}, content);
+      const p = cx.go.recordPath('papillon-user', user);
+      return nav(p, () => cx.go.to(p));
+    }
     case 'processTaskLink': { const p = `/papillon/suite/tasks/${encodeURIComponent(plain(v.task))}`; return nav(p, () => cx.go.to(p)); }
     case 'startProcessLink': return h('button', { type: 'button', class: 'linkish', disabled: v.disabled, onclick: () => cx.send(v['#id'], {}) }, content);
     case 'portalPageLink': case 'sitePageLink': case 'pageLink': {
@@ -230,7 +235,10 @@ function grid(v, cx) {
   const picked = list(v.selectionValue), can = v.selectable && !v.disabled;
   const pick = (k, yes) => { const next = v.selectionStyle === 'ROW_HIGHLIGHT' || v.maxSelections === 1 ? (yes ? [k] : []) : yes ? [...picked, k] : picked.filter(p => !same(p, k)); cx.send(id, { value: next }); };
   const body = cells.map((r, n) => { const k = r.k ?? v.ids?.[n] ?? n + from; return h('tr', {}, can && h('td', {}, h('input', { type: 'checkbox', 'aria-label': 'Select row', checked: picked.some(p => same(p, k)), onchange: e => pick(k, e.target.checked) })), cols.map((c, i) => { const x = r.v?.[i], cell = x?.['#t'] === 'cell', bg = cell && color(x.backgroundColor); return h('td', { style: { ...al(c), background: bg || null, color: bg ? on(bg) : null } }, render(cell ? x.value : x, cx)); })); });
-  const search = v.showSearchBox && h('form', { class: 'search', role: 'search', onsubmit: e => { e.preventDefault(); op({ search: e.target.elements[0].value }); } }, h('input', { type: 'search', 'aria-label': 'Search', placeholder: 'Search', value: v.search || '', data: { f: id + '/search' }, onchange: e => op({ search: e.target.value }) }));
+  // Enter can fire both change and submit before the grid redraws.
+  let lastSearch = v.search || '';
+  const searchFor = term => { if (term !== lastSearch) { lastSearch = term; op({ search: term }); } };
+  const search = v.showSearchBox && h('form', { class: 'search', role: 'search', onsubmit: e => { e.preventDefault(); searchFor(e.target.elements[0].value); } }, h('input', { type: 'search', 'aria-label': 'Search', placeholder: 'Search', value: v.search || '', data: { f: id + '/search' }, onchange: e => searchFor(e.target.value) }));
   // User filters: a dropdown each, or a checklist where several choices are allowed
   const fl = list(v.filterChoices), now = Object.fromEntries(fl.map(f => [f.id, list(f.selected)])), choose = (fid, ids) => op({ filters: { ...now, [fid]: ids } }), set = f => list(f.selected).some(x => x);
   const filters = fl.length > 0 && h('div', { class: 'user-filters', role: 'group', 'aria-label': 'Filters' }, fl.map(f => {
@@ -329,15 +337,18 @@ function hierarchy(v, cx) {
 function chart(v, cx) {
   const kind = v['#t'].replace('ChartField', ''), num = x => +plain(x) || 0;
   const series = kind === 'pie' ? visibleItems(v.series) : visibleItems(v.series).map(s => ({ label: text(s.label), data: list(s.data).map(num), color: color(s.color) }));
-  const cats = list(v.categories).map(text), hue = (c, i) => c || SERIES[i % SERIES.length];
-  const W = 560, H = 240, L = 46, B = 26;
+  if (!series.some(s => list(s.data).length)) return wrap(v, cx, h('p', { class: 'muted' }, 'No data to display'));
+  const custom = list(v.colorScheme?.colors).map(color).filter(Boolean);
+  const palette = custom.length ? custom : SERIES;
+  const cats = list(v.categories).map(text), hue = (c, i) => c || palette[i % palette.length];
+  const W = 560, H = 240, L = 46, B = 34;
   let g = [], key = series.map((s, i) => [text(s.label), hue(s.color && color(s.color) || s.color, i)]);
   if (kind === 'pie') {
     const vals = series.map(s => num(list(s.data)[0])), sum = vals.reduce((a, b) => a + b, 0) || 1; let a = -Math.PI / 2;
     key = series.map((s, i) => [`${text(s.label)}: ${vals[i].toLocaleString()}`, hue(color(s.color), i)]);
     g = vals.map((x, i) => { if (x / sum > .9999) return h('circle', { cx: 120, cy: 120, r: 100, fill: hue(color(series[i].color), i) }); const b = a + x / sum * 2 * Math.PI, p = t => `${120 + 100 * Math.cos(t)} ${120 + 100 * Math.sin(t)}`, d = `M120 120L${p(a)}A100 100 0 ${b - a > Math.PI ? 1 : 0} 1 ${p(b)}Z`; a = b; return h('path', { d, fill: hue(color(series[i].color), i), stroke: 'var(--card)', 'stroke-width': 2 }); });
   } else {
-    const max = Math.max(1e-9, ...series.flatMap(s => s.data)), step = (p => [1, 2, 5, 10].map(m => m * p).find(s => max / s <= 5))(10 ** Math.floor(Math.log10(max))) || max / 4, top = Math.ceil(max / step) * step, fmt = x => Intl.NumberFormat(undefined, { notation: 'compact' }).format(x), n = Math.max(cats.length, ...series.map(s => s.data.length), 1);
+    const max = Math.max(0, ...series.flatMap(s => s.data)) || 1, step = (p => [1, 2, 5, 10].map(m => m * p).find(s => max / s <= 5))(10 ** Math.floor(Math.log10(max))) || max / 4, top = Math.ceil(max / step) * step, fmt = x => Intl.NumberFormat(undefined, { notation: 'compact' }).format(x), n = Math.max(cats.length, ...series.map(s => s.data.length), 1);
     const ticks = []; for (let t = 0; t <= top + step / 2; t += step) ticks.push(t);
     if (kind === 'bar') { const l = 130, y = i => 8 + i * (H - B - 8) / n, bh = (H - B - 8) / n / (series.length + .6); g = [ticks.map(t => { const x = l + t / top * (W - l - 12); return [h('line', { x1: x, x2: x, y1: 8, y2: H - B, class: 'axis' }), h('text', { x, y: H - 8, 'text-anchor': 'middle' }, fmt(t))]; }), cats.map((c, i) => h('text', { x: l - 8, y: y(i) + (H - B - 8) / n / 2 + 4, 'text-anchor': 'end' }, c.length > 18 ? c.slice(0, 17) + '…' : c)), series.map((s, j) => s.data.map((d, i) => h('rect', { x: l, y: y(i) + bh * (j + .3), width: Math.max(0, d / top * (W - l - 12)), height: Math.max(2, bh - 2), fill: hue(s.color, j), rx: 2 })))]; }
     else { const y = d => 8 + (1 - d / top) * (H - B - 8), bw = (W - L - 8) / n, x = i => L + i * bw; g = [ticks.map(t => [h('line', { x1: L, x2: W - 8, y1: y(t), y2: y(t), class: 'axis' }), h('text', { x: L - 6, y: y(t) + 4, 'text-anchor': 'end' }, fmt(t))]), cats.map((c, i) => h('text', { x: x(i) + bw / 2, y: H - 8, 'text-anchor': 'middle' }, c.length * 7 > bw ? c.slice(0, Math.max(1, Math.floor(bw / 7) - 1)) + '…' : c)), series.map((s, j) => kind === 'column' ? s.data.map((d, i) => { const w = Math.min(46, bw * .72 / series.length); return h('rect', { x: x(i) + bw / 2 + (j - series.length / 2) * w + 1, y: y(d), width: w - 2, height: Math.max(0, H - B - y(d)), fill: hue(s.color, j), rx: 2 }); }) : [kind === 'area' && h('path', { d: `M${s.data.map((d, i) => `${x(i) + bw / 2} ${y(d)}`).join('L')}L${x(s.data.length - 1) + bw / 2} ${H - B}L${x(0) + bw / 2} ${H - B}Z`, fill: hue(s.color, j), opacity: .18 }), h('polyline', { points: s.data.map((d, i) => `${x(i) + bw / 2},${y(d)}`).join(' '), fill: 'none', stroke: hue(s.color, j), 'stroke-width': 2.5 }), s.data.map((d, i) => h('circle', { cx: x(i) + bw / 2, cy: y(d), r: 3.5, fill: hue(s.color, j) }))])]; }
@@ -454,7 +465,10 @@ function imageSource(x) {
     const id = x.document?.id ?? x.document ?? x.id;
     return id == null ? null : '/papillon/suite/api/documents/' + encodeURIComponent(id);
   }
-  const url = x.source && SAFE(text(x.source));
+  // Self-contained raster art also works on anonymous portals and offline.
+  const source = text(x.source);
+  if (/^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/.test(source)) return source;
+  const url = x.source && SAFE(source);
   return url && /^https?:/i.test(url) ? url : null;
 }
 function image(x, options = {}) {
@@ -558,6 +572,45 @@ function headerPage(v, cx) {
     h('div', { class: 'pad', style: { maxWidth, margin: 'auto', padding: SPACE[v.contentsPadding] || SPACE.STANDARD } }, kids(v.contents, cx)),
     kids(v.footer, cx));
 }
+// A sandbox has an opaque origin. Match its actual window once, then
+// communicate only over the private port created by our bootstrap.
+const pluginFrames = new WeakMap();
+if (typeof window !== 'undefined') window.addEventListener('message', e => {
+  if (e.origin !== 'null' || e.data !== 'papillon-component' || e.ports.length !== 1) return;
+  for (const frame of document.querySelectorAll('iframe[data-component]')) {
+    if (e.source !== frame.contentWindow || !pluginFrames.has(frame)) continue;
+    const connect = pluginFrames.get(frame);
+    pluginFrames.delete(frame);
+    connect(e.ports[0]);
+    return;
+  }
+});
+function pluginField(v, cx) {
+  const frame = h('iframe', {
+    title: text(v.label) || v.rule, sandbox: 'allow-scripts', referrerpolicy: 'no-referrer',
+    inert: v.disabled || v.readOnly, data: { component: v.rule, field: v["#id"] },
+    src: '/papillon/suite/api/components/' + encodeURIComponent(v.revision),
+    style: { width: '100%', height: '150px', border: 'none' }
+  });
+  const errors = h('div', { class: 'error', role: 'alert' });
+  pluginFrames.set(frame, port => {
+    port.onmessage = ({ data: m }) => {
+      if (!frame.isConnected) { port.close(); return; }
+      if (m?.kind === 'height' && Number.isFinite(m.height)) frame.style.height = Math.max(24, Math.min(1200, m.height)) + 'px';
+      if (m?.kind === 'validate' && Array.isArray(m.messages)) {
+        errors.textContent = m.messages.slice(0, 10).filter(x => typeof x === 'string').join(' ').slice(0, 2000);
+      }
+      if (m?.kind === 'save' && !v.disabled && !v.readOnly && typeof m.name === 'string' && v['#save:' + m.name] === true) {
+        let encoded;
+        try { encoded = JSON.stringify(m.value); } catch { return; }
+        if (encoded && encoded.length <= 65536) cx.send(v['#id'], { parameter: m.name, value: JSON.parse(encoded) });
+      }
+    };
+    port.postMessage(JSON.parse(v.parameters));
+  });
+  return wrap(v, cx, h('div', {}, frame, errors));
+}
+
 function webContent(v, cx) {
   const source = text(v.source).trim(), title = text(v.altText || v.accessibilityText || v.label) || 'Web content';
   let url;
@@ -598,7 +651,7 @@ const C = {
   scatterChartField: scatter, orgChartField: hierarchy, hierarchyBrowserFieldTree: hierarchy, hierarchyBrowserFieldColumns: hierarchy,
   sidebarTemplate: sidebar, headerTemplateSidebar: sidebar,
   formLayout: (v, cx) => form(v, cx, null, v.instructions && h('p', { class: 'help' }, text(v.instructions)), kids(v.contents, cx), list(v.validations).map(x => h('p', { class: 'error' }, text(x?.message ?? x))), render(v.buttons, cx)),
-  headerContentLayout: headerPage, headerTemplateFull: fullHeader, headerTemplateImage: fullHeader, webContentField: webContent,
+  pluginField, headerContentLayout: headerPage, headerTemplateFull: fullHeader, headerTemplateImage: fullHeader, webContentField: webContent,
   headerTemplateSimple: v => h('div', { class: 'hero' }, h('h1', {}, text(v.title)), v.secondaryText && h('p', {}, text(v.secondaryText))),
   billboardLayout: billboard, fullOverlay: overlay, barOverlay: overlay, columnOverlay: overlay,
   paneLayout: (v, cx) => h('div', { class: 'cols' }, kids(v.panes, cx)), pane: (v, cx) => h('div', { class: 'col', style: { flexGrow: WIDTH[v.width] ?? 3 } }, kids(v.contents, cx)),
@@ -626,9 +679,9 @@ const C = {
   buttonLayout: (v, cx) => h('div', { class: 'buttons' }, h('div', {}, kids(v.secondaryButtons, cx)), h('div', {}, kids(v.primaryButtons, cx))), buttonArrayLayout: (v, cx) => h('div', { class: 'btn-row', style: { justifyContent: { END: 'flex-end', CENTER: 'center' }[v.align] } }, kids(v.buttons, cx)), buttonWidget: button, buttonWidgetSubmit: (v, cx) => button({ ...v, submit: true }, cx),
   linkField: (v, cx) => { const l = visibleItems(v.links).map(x => anchor(x, cx, text(x.label) || 'Link')); return v.label ? wrap(v, cx, h('div', {}, l)) : h('span', {}, l.flatMap((x, i) => i ? [', ', x] : [x])); },
   richTextDisplayField: (v, cx) => wrap(v, cx, h('div', { class: 'rich', style: { textAlign: { CENTER: 'center', RIGHT: 'right', END: 'right' }[v.align], whiteSpace: v.preventWrapping ? 'nowrap' : null } }, rich(v.value, cx))), richTextItem: (v, cx) => h('span', {}, rich(v, cx)), richTextIcon: (v, cx) => h('span', {}, rich(v, cx)), richTextHeader: (v, cx) => h('span', {}, rich(v, cx)), richTextBulletedList: (v, cx) => h('div', {}, rich(v, cx)),
-  headingField: v => h({ LARGE_PLUS: 'h1', LARGE: 'h1', MEDIUM_PLUS: 'h2', MEDIUM: 'h2' }[v.size] || 'h3', { style: { color: color(v.color), textAlign: { START: 'start', CENTER: 'center', END: 'end' }[v.align] }, class: v.size && 't-' + v.size.toLowerCase() }, text(v.text)), horizontalLine: v => h('hr', { style: { borderColor: color(v.color), borderTopWidth: { THIN: '1px', MEDIUM: '2px', THICK: '4px' }[v.weight], borderTopStyle: { SOLID: 'solid', DOT: 'dotted', DASH: 'dashed' }[v.style] } }),
+  headingField: v => h({ EXTRA_LARGE: 'h1', LARGE_PLUS: 'h1', LARGE: 'h1', MEDIUM_PLUS: 'h2', MEDIUM: 'h2' }[v.size || 'MEDIUM'] || 'h3', { style: { color: color(v.color), textAlign: { START: 'start', CENTER: 'center', END: 'end' }[v.align] }, class: v.size && 't-' + v.size.toLowerCase() }, text(v.text)), horizontalLine: v => h('hr', { style: { borderColor: color(v.color), borderTopWidth: { THIN: '1px', MEDIUM: '2px', THICK: '4px' }[v.weight], borderTopStyle: { SOLID: 'solid', DOT: 'dotted', DASH: 'dashed' }[v.style] } }),
   tagField: (v, cx) => { const l = h('span', { class: 'tags' }, visibleItems(v.tags).map(tag)); return v.label ? wrap(v, cx, l) : l; }, tagItem: tag, stampField: stamp,
-  progressBarField: progress, gaugeField: gauge, kpiField: (v, cx) => wrap(v, cx, h('div', { class: 'kpi' }, text(v.primaryMeasure ?? v.value))), milestoneField: (v, cx) => wrap(v, cx, h('ol', { class: 'steps' }, list(v.steps).map((s, i) => { const a = +plain(v.active); return h('li', { class: i + 1 < a || a === -1 ? 'done' : '', 'aria-current': i + 1 === a ? 'step' : null }, text(s)); }))),
+  progressBarField: progress, gaugeField: gauge, kpiField: (v, cx) => wrap(v, cx, h('div', { class: 'kpi' }, v.icon && icon(text(v.icon)), text(v.primaryMeasure ?? v.value))), milestoneField: (v, cx) => wrap(v, cx, h('ol', { class: 'steps' }, list(v.steps).map((s, i) => { const a = +plain(v.active); return h('li', { class: i + 1 < a || a === -1 ? 'done' : '', 'aria-current': i + 1 === a ? 'step' : null }, text(s)); }))),
   messageBanner: (v, cx) => h('div', { class: 'banner ' + String(v.backgroundColor || 'INFO').toLowerCase(), role: 'note' }, h('strong', {}, text(v.primaryText)), v.secondaryText && h('div', {}, rich(v.secondaryText, cx))),
   imageField: images, documentViewerField: viewer, webVideo: v => video(v),
   videoField: (v, cx) => wrap(v, cx, h('div', { class: 'imgs', style: { justifyContent: align(v.align) } }, visibleItems(v.videos || v.video).map(x => video(x, v.size)))),
@@ -650,21 +703,43 @@ export const drawable = new Set(Object.keys(C));
 export function runScreen(el, opened, o) {
   el.classList.add('screen');
   let ui = opened.ui, revision = opened.revision, finished = false, errors = {}, queue = Promise.resolve(), held = false, later = null, busy = 0;
+  let observer, sizeTimer, lastWidth, refreshTimer;
+  function schedule(ms) {
+    clearTimeout(refreshTimer);
+    if (ms > 0 && !finished) refreshTimer = setTimeout(() => {
+      if (!finished && el.isConnected) cx.send('', { refresh: true });
+    }, ms);
+  }
+  function watchWidth() {
+    if (observer || !window.ResizeObserver) return;
+    observer = new ResizeObserver(() => {
+      const pageWidth = el.clientWidth;
+      if (!pageWidth || pageWidth === lastWidth) return;
+      lastWidth = pageWidth;
+      clearTimeout(sizeTimer);
+      sizeTimer = setTimeout(() => cx.send('', { refresh: true, pageWidth }), 100);
+    });
+    observer.observe(el);
+  }
   const cx = { design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), send: (id, body) => {
     if (o.design && o.inspect?.()) return;
+    const frames = [...el.querySelectorAll('iframe[data-component]:not([inert])')];
+    if (frames.length) body.componentValidations = Object.fromEntries(frames.map(f => [f.dataset.field, f.nextElementSibling.textContent]));
     el.classList.toggle('busy', ++busy > 0);
     queue = queue.then(async () => {
       try {
         if (finished) return;
         const r = await (o.event || (b => api('POST', 'event', b)))({ screen: opened.screen, revision, id, ...body });
         revision = r.revision ?? revision;
+        if (r.responsive) watchWidth();
+        if (r.refreshMs !== undefined) schedule(r.refreshMs);
         if (r.start) {
           const box = h('div', { class: 'screen' }), d = dialog(r.start.title, box, [], 'big');
-          const child = runScreen(box, r.start, { go: o.go, done: () => { d.close(); toast('Started'); cx.send(id, { refresh: true }); } });
+          const child = runScreen(box, r.start, { go: o.go, done: () => { d.close(); toast('Started'); cx.send(id, { refresh: true, recordAction: r.recordAction }); } });
           d.el.addEventListener('close', () => child.stop());
           return;
         }
-        if (r.done) { finished = true; o.done?.(); return; }
+        if (r.done) { finished = true; clearTimeout(refreshTimer); o.done?.(r.nextTask); return; }
         cx.errors = {};
         if (r.problems) { for (const p of r.problems) cx.errors[p.id] ??= p.message; }
         if (r.record) o.record?.(r.record);
@@ -686,5 +761,7 @@ export function runScreen(el, opened, o) {
     o.drawn?.(ui);
   }
   draw();
-  return { redraw: draw, stop: () => { removeEventListener('pointerup', up); removeEventListener('pointercancel', up); }, get ui() { return ui; } };
+  schedule(opened.refreshMs);
+  if (opened.responsive) watchWidth();
+  return { redraw: draw, stop: () => { finished = true; clearTimeout(refreshTimer); observer?.disconnect(); clearTimeout(sizeTimer); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); }, get ui() { return ui; } };
 }

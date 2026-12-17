@@ -1,5 +1,5 @@
 // Where people use apps: home, sites, records, tasks and start forms.
-import { timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
+import { where, timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
 import { plain, runScreen, eventHistory } from './render.js';
 
 let live = null;
@@ -28,7 +28,7 @@ async function home() {
 }
 /** A public portal page. No one signs in: it runs as the portal's service account. */
 export async function portal() {
-  const [, , , stub, page, ...rest] = location.pathname.split('/');
+  const [, stub, page, ...rest] = where();
   const call = async (method, path, body, screen) => {
     const r = await fetch(`/papillon/suite/portal-api/${enc(stub)}${path}`, { method, headers: screen ? { 'x-portal-screen': screen } : body ? { 'content-type': 'application/json' } : {}, body: screen ? body : body && JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
@@ -75,7 +75,7 @@ export async function portal() {
         document.head.append(script);
       });
     }
-    const o = await call('POST', '/screen' + query(me, new URLSearchParams(location.search)), { page: me.url, captcha });
+    const o = await call('POST', '/screen' + query(me, new URLSearchParams(location.search)), { page: me.url, captcha, pageWidth: document.documentElement.clientWidth });
     const upload = info.uploads && (async files => {
       const uploaded = [];
       for (const file of files.getAll('file')) {
@@ -148,7 +148,7 @@ async function lone(src, active, done) {
     o.task.reassign && btn('Reassign', reassign),
     o.task.return && btn('Return to group', () => change('return')));
   shell(active, [actions, box], o.title);
-  live = runScreen(box, o, { go: nav('/papillon/suite/records'), done: () => { toast(done); go('/papillon/suite/'); } });
+  live = runScreen(box, o, { go: nav('/papillon/suite/records'), done: next => { toast(done); go(next ? '/papillon/suite/tasks/' + next : '/papillon/suite/'); } });
 }
 function actionBar(list, src, after) {
   return list?.length ? h('div', { class: 'btn-row' }, list.map(a => btn(a.title, async () => {
@@ -158,7 +158,7 @@ function actionBar(list, src, after) {
   }, 'primary'))) : null;
 }
 async function record([type, id, view], base) {
-  const b = base || '/papillon/suite/records', key = /^\d+$/.test(id) ? +id : id, box = h('div', { class: 'screen' });
+  const b = base || '/papillon/suite/records', key = type !== 'papillon-user' && /^\d+$/.test(id) ? +id : id, box = h('div', { class: 'screen' });
   const o = await api('POST', 'screen', { kind: 'record', type, id: key, view });
   const vs = o.record.views, here = `${base ? base + '/record' : b}/${enc(type)}/${enc(id)}`;
   const history = h('section', {}), update = record => {
@@ -170,7 +170,7 @@ async function record([type, id, view], base) {
     if (discussion.open && !panel.children.length) news({ type, id }, panel).catch(e => fill(panel, e.message));
   } }, h('summary', {}, 'News'), panel);
   const body = [h('div', { class: 'head' }, h('h1', {}, o.title), actionBar(o.record.actions, { recordType: type, id: key }, () => go(location.pathname, true))),
-    vs.length > 1 && h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, vs.map((v, i) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view ? v.url === view : !i), onclick: () => go(`${here}/${enc(v.url)}`) }, v.name)))), box, history, discussion];
+    vs.length > 1 && h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, vs.map((v, i) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view ? v.url === view : !i), onclick: () => go(`${here}/${enc(v.url)}`) }, v.name)))), box, history, type !== 'papillon-user' && discussion];
   if (!base) shell('home', body, o.title);
   live = runScreen(box, o, { go: nav(b), record: update, done: () => {} });
   return { body, title: o.title };

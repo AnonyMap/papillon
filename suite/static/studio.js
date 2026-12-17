@@ -3,10 +3,10 @@ import { timeZone, fill, $, h, api, mount, link, icon, go, dialog, field, input,
 import { exprEditor, catalog, forgetNames } from './expr.js';
 import * as V from './views.js';
 
-export const KIND = { portal: 'Portal', processReport: 'Process Report', application: 'Application', rule: 'Expression Rule', interface: 'Interface', constant: 'Constant', decision: 'Decision', integration: 'Integration', connectedSystem: 'Connected System', recordType: 'Record Type', processModel: 'Process Model', site: 'Site', webApi: 'Web API', group: 'Group', groupType: 'Group Type', rulesFolder: 'Rule Folder', folder: 'Folder', processModelFolder: 'Process Model Folder', document: 'Document', dataStore: 'Data Store', datatype: 'Data Type', report: 'Report', translationSet: 'Translation Set', tempoFeed: 'Feed', communityKnowledgeCenter: 'Knowledge Center' };
-const ICON = { portal: 'window', processReport: 'list', application: 'shapes', rule: 'code', interface: 'form', constant: 'tag', decision: 'table', integration: 'plug', connectedSystem: 'server', recordType: 'drawer', processModel: 'flow', site: 'window', webApi: 'cloud', group: 'users', groupType: 'users', rulesFolder: 'folder', folder: 'folder', processModelFolder: 'folder', communityKnowledgeCenter: 'book', document: 'file', dataStore: 'database', datatype: 'list', report: 'bar-chart', translationSet: 'table', tempoFeed: 'comment' };
+export const KIND = { portal: 'Portal', processReport: 'Process Report', application: 'Application', rule: 'Expression Rule', interface: 'Interface', constant: 'Constant', decision: 'Decision', integration: 'Integration', aiSkill: 'AI Skill', connectedSystem: 'Connected System', recordType: 'Record Type', processModel: 'Process Model', site: 'Site', webApi: 'Web API', group: 'Group', groupType: 'Group Type', rulesFolder: 'Rule Folder', folder: 'Folder', processModelFolder: 'Process Model Folder', document: 'Document', dataStore: 'Data Store', datatype: 'Data Type', report: 'Report', translationSet: 'Translation Set', tempoFeed: 'Feed', communityKnowledgeCenter: 'Knowledge Center' };
+const ICON = { portal: 'window', processReport: 'list', application: 'shapes', rule: 'code', interface: 'form', constant: 'tag', decision: 'table', integration: 'plug', aiSkill: 'sparkle', connectedSystem: 'server', recordType: 'drawer', processModel: 'flow', site: 'window', webApi: 'cloud', group: 'users', groupType: 'users', rulesFolder: 'folder', folder: 'folder', processModelFolder: 'folder', communityKnowledgeCenter: 'book', document: 'file', dataStore: 'database', datatype: 'list', report: 'bar-chart', translationSet: 'table', tempoFeed: 'comment' };
 /** The New menu, in columns. A name without a kind is something Papillon can't create yet. */
-export const MAKE = [[['Data', ['recordType', 'datatype']], ['Integration', ['connectedSystem', 'integration', 'webApi']]], [['User experience', ['interface', 'site', 'report', 'processReport', 'portal']], ['Logic', ['rule', 'decision', 'constant', 'translationSet']]], [['Workflow', ['processModel']], ['Organization', ['document', 'folder', 'rulesFolder', 'processModelFolder', 'communityKnowledgeCenter', 'group']], ['Other', ['dataStore', 'tempoFeed']]]];
+export const MAKE = [[['Data', ['recordType', 'datatype']], ['Integration', ['connectedSystem', 'integration', 'webApi']], ['AI', ['aiSkill']]], [['User experience', ['interface', 'site', 'report', 'processReport', 'portal']], ['Logic', ['rule', 'decision', 'constant', 'translationSet']]], [['Workflow', ['processModel']], ['Organization', ['document', 'folder', 'rulesFolder', 'processModelFolder', 'communityKnowledgeCenter', 'group']], ['Other', ['dataStore', 'tempoFeed', 'Plug-ins']]]];
 export const enc = encodeURIComponent;
 export { exprEditor, catalog };
 export const objects = app => api('GET', 'studio/objects' + (app ? '?app=' + enc(app) : ''));
@@ -68,7 +68,7 @@ async function switcher() {
 }
 export let current = null;
 
-const APP_VIEWS = { explore: V.explore, build: V.build, packages: V.packages, deploy: V.deploy, monitor: V.monitor }, ENV_VIEWS = { objects: V.build, packages: V.packages, deploy: V.deploy, monitor: V.monitor, deleted: V.deleted, tags: V.tags };
+const APP_VIEWS = { explore: V.explore, build: V.build, packages: V.packages, deploy: V.deploy, monitor: V.monitor }, ENV_VIEWS = { objects: V.build, packages: V.packages, deploy: V.deploy, monitor: V.monitor, deleted: V.deleted, tags: V.tags, plugins: V.plugins };
 export async function open([a, id, obj]) {
   typeNames = new Map((await objects()).filter(o => o.kind === 'recordType').map(o => [o.uuid, o.name]));
   if (a === 'app' && id) {
@@ -99,16 +99,16 @@ export async function pick(title, test) {
 // ---- Creating and copying ----
 
 /** Which folders each type of object can be saved in. */
-const HOLDS = { rule: ['rulesFolder'], interface: ['rulesFolder'], constant: ['rulesFolder'], decision: ['rulesFolder'], integration: ['rulesFolder'], rulesFolder: ['rulesFolder'], processModel: ['processModelFolder'], folder: ['communityKnowledgeCenter', 'folder'], document: ['folder', 'communityKnowledgeCenter'] };
+const HOLDS = { rule: ['rulesFolder'], interface: ['rulesFolder'], constant: ['rulesFolder'], decision: ['rulesFolder'], integration: ['rulesFolder'], aiSkill: ['rulesFolder'], rulesFolder: ['rulesFolder'], processModel: ['processModelFolder'], folder: ['communityKnowledgeCenter', 'folder'], document: ['folder', 'communityKnowledgeCenter'] };
 /** Tags as chips to turn on and off. Read `.value`. */
 export async function tagChooser(on) { const all = await api('GET', 'studio/tags'), set = new Set(on), box = h('div', { class: 'row tight-wrap' }), draw = () => fill(box, all.map(t => h('button', { type: 'button', class: 'tag-chip', 'aria-pressed': String(set.has(t.id)), style: { '--tag': t.color }, onclick: () => { set.has(t.id) ? set.delete(t.id) : set.add(t.id); draw(); } }, t.name))); draw(); return { el: h('div', { class: 'f' }, h('div', { class: 'lbl' }, 'Tags'), box), get value() { return [...set]; } }; }
 /** Shown after an application is created: what was generated, and who can do what. */
 function reviewApp(r, p) { if (!r.made.length) return; dialog('Review Application Security', [h('p', {}, r.made.some(m => m.kind === 'group') ? ['Administrators of the application can change and secure everything in it. Users can see and use it. Add people to these groups in ', h('a', { href: '/papillon/suite/admin/groups', target: '_blank' }, 'Users'), '.'] : 'These folders were created. No groups were made, because only administrators can create them.'), table(['Generated', 'Type', 'Purpose'], r.made.map(m => [h('span', { class: 'nm' }, kindIcon(m.kind), `${p} ${m.name}`), KIND[m.kind], { Users: 'Viewer of the application and its objects', Administrators: 'Administrator of the application and its objects', 'Process Models': 'Save process models here', 'Rules & Constants': 'Save rules, interfaces and constants here', 'Knowledge Center': 'Holds document folders', Artifacts: 'Pictures and icons', 'Application Documentation': 'Documents about the application' }[m.name]]))], [['Done', () => {}, 'primary']], 'big'); }
 const SIMPLE = ['Text', 'Integer', 'Decimal', 'Boolean', 'Date', 'DateTime', 'Time', 'User'], REFS = { Group: 'group', Document: 'document', Folder: 'folder', ProcessModel: 'processModel', RecordType: 'recordType', TempoFeed: 'tempoFeed' };
 /** Creates an object, then shows its security unless a folder decides it, then opens it. */
-export async function createBox(kind, app, done) {
+export async function createBox(kind, app, done, opener) {
   const [all, mine, home] = await Promise.all([objects(), app ? objects(app) : [], app ? api('GET', 'studio/objects/' + enc(app)) : null]);
-  const prefix = home ? home.data.prefix || home.name.split(/\s+/).map(w => w[0]).join('').slice(0, 3).toUpperCase() : '', code = ['rule', 'interface', 'constant', 'decision', 'integration', 'datatype', 'translationSet'].includes(kind);
+  const prefix = home ? home.data.prefix || home.name.split(/\s+/).map(w => w[0]).join('').slice(0, 3).toUpperCase() : '', code = ['rule', 'interface', 'constant', 'decision', 'integration', 'aiSkill', 'datatype', 'translationSet'].includes(kind);
   const n = input(prefix && kind !== 'application' ? prefix + (code ? '_' : ' ') : ''), desc = h('textarea', { rows: 2 }), parts = [field('Name', n, code ? 'Letters, numbers and _' : null), field('Description', desc)], get = {};
   const slug = () => n.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), follow = (e, f) => { const s = () => { if (!e.dataset.own) e.value = f(); }; n.addEventListener('input', s); e.addEventListener('input', () => { e.dataset.own = 1; }); s(); };
   const inside = HOLDS[kind]; let inherits = () => false, newFolder = null, madeFolder = null;
@@ -121,7 +121,8 @@ export async function createBox(kind, app, done) {
       newFolder = () => f.value === '+' ? nf.value.trim() : null; get.parent = () => f.value === '+' ? '' : f.value; inherits = () => f.value !== '+';
     } else { parts.push(field('Save In', f, 'The object gets its security from this folder')); get.parent = () => f.value; inherits = () => !!f.value && kind !== 'processModel'; } }
   let file = null; if (kind === 'document') { file = h('input', { type: 'file', onchange: () => { if (!n.value.trim() || n.value === prefix + ' ') n.value = (file.files[0]?.name || '').replace(/\.[^.]+$/, ''); } }); parts.unshift(field('File', file)); }
-  if (kind === 'application') { const p = input('', { maxlength: 10 }), g = h('input', { type: 'checkbox', checked: true }), admin = session.user.role === 'admin'; follow(p, () => n.value.split(/\s+/).filter(Boolean).map(w => w[0]).join('').replace(/\W/g, '').slice(0, 3).toUpperCase()); parts.splice(1, 0, field('Prefix', p, 'Up to ten characters. Starts the name of every object, such as EQ_RequestForm')); parts.push(h('label', { class: 'one' }, g, admin ? 'Generate groups and folders to secure and organize objects' : 'Generate folders to organize objects'), !admin && h('p', { class: 'muted small' }, 'Only administrators can create groups. Ask one to set the application’s groups afterwards.')); get.prefix = () => p.value; get.generate = () => g.checked; }
+  let appPrefix;
+  if (kind === 'application') { const p = input('', { maxlength: 10 }), g = h('input', { type: 'checkbox', checked: true }), admin = session.user.role === 'admin'; appPrefix = p; follow(p, () => n.value.split(/\s+/).filter(Boolean).map(w => w[0]).join('').replace(/[^a-z0-9]/gi, '').slice(0, 3).toUpperCase()); parts.splice(1, 0, field('Prefix', p, 'Up to ten letters or numbers. Designer suggests this at the start of object names, as in EQ_RequestForm.')); parts.push(h('label', { class: 'one' }, g, admin ? 'Generate groups and folders to secure and organize objects' : 'Generate folders to organize objects'), !admin && h('p', { class: 'muted small' }, 'Only administrators can create groups. Ask one to set the application’s groups afterwards.')); get.prefix = () => p.value; get.generate = () => g.checked; }
   if (kind === 'constant') {
     const t = select([...SIMPLE, ...Object.keys(REFS).map(k => [k, k.replace(/([a-z])([A-Z])/g, '$1 $2')])], 'Text'), many = h('input', { type: 'checkbox' }), v = h('textarea', { rows: 1 }), ref = h('div', {}); let chosen = null;
     const draw = () => { const k = REFS[t.value]; many.disabled = !!k; if (k) many.checked = false; v.parentNode && (v.parentNode.hidden = !!k); fill(ref, k && h('div', { class: 'row' }, h('span', {}, chosen?.name || 'Nothing chosen'), btn('Choose…', async () => { chosen = await pick('Choose', x => x.kind === k || (k === 'folder' && /older/.test(x.kind))) || chosen; draw(); }, 'small'))); };
@@ -168,19 +169,37 @@ export async function createBox(kind, app, done) {
   if (kind === 'connectedSystem') { const b = input('', { type: 'url', placeholder: 'https://api.example.com/v1' }); parts.push(field('Base URL', b)); get.baseUrl = () => b.value; }
   if (kind === 'integration') { const c = select([['', 'None, enter an address'], ...all.filter(o => o.kind === 'connectedSystem').map(o => [o.uuid, o.name])], mine.find(o => o.kind === 'connectedSystem')?.uuid || ''); parts.push(field('Connected system', c)); get.connectedSystem = () => c.value; }
   const tags = kind !== 'application' && await tagChooser([]); if (tags) parts.push(tags.el);
-  dialog('Create ' + (KIND[kind] || kind), h('form', { onsubmit: e => e.preventDefault() }, parts), [['Cancel', () => {}], ['Create', async () => {
+  const problem = h('div', { class: 'error', role: 'alert' });
+  const invalid = (control, message) => {
+    problem.textContent = message;
+    control.focus();
+    problem.scrollIntoView({ block: 'nearest' });
+    return false;
+  };
+  const created = dialog('Create ' + (KIND[kind] || kind), h('form', { onsubmit: e => e.preventDefault() }, parts, problem), [['Cancel', () => {}], ['Create', async () => {
+    if (!n.value.trim()) return invalid(n, 'Enter a name for this ' + (KIND[kind] || kind).toLowerCase() + '.');
+    if (appPrefix && /[^\p{L}\p{N}]/u.test(appPrefix.value.trim())) return invalid(appPrefix, 'Use only letters and numbers in the prefix, for example FD.');
     const x = Object.fromEntries(Object.entries(get).map(([k, f]) => [k, f()])); let r;
-    if (kind === 'application') { r = await api('POST', 'studio/apps', { name: n.value, description: desc.value, ...x }); forgetNames(); go('/papillon/suite/design/app/' + r.uuid); return void reviewApp(r, x.prefix || n.value); }
+    if (kind === 'application') {
+      try { r = await api('POST', 'studio/apps', { name: n.value, description: desc.value, ...x }); }
+      catch (e) { return invalid(n, e.message); }
+      sessionStorage.removeItem('pp-apps');
+      forgetNames(); go('/papillon/suite/design/app/' + r.uuid); return void reviewApp(r, x.prefix || n.value);
+    }
     if (file && !file.files[0]) throw new Error('Choose a file');
     if (newFolder && newFolder() !== null && !madeFolder) { if (!newFolder()) throw new Error('Name the new folder'); madeFolder = (await api('POST', 'studio/objects', { kind: 'folder', name: newFolder(), description: '', app })).uuid; }
     if (madeFolder && newFolder() !== null) x.parent = madeFolder;
     if (file) { const f = new FormData(); f.append('file', file.files[0]); for (const [k, v] of Object.entries({ name: n.value, description: desc.value, app, parent: x.parent })) f.append(k, v); r = await api('POST', 'studio/documents', f); }
-    else r = await api('POST', 'studio/objects', { kind, name: n.value, description: desc.value, app, ...x });
+    else r = await api('POST', 'studio/objects', { kind: kind === 'aiSkill' ? 'integration' : kind, ...(kind === 'aiSkill' ? { type: 'ai' } : {}), name: n.value, description: desc.value, app, ...x });
     for (const g of tags.value) await api('POST', `studio/tags/${enc(g)}/objects`, { uuids: [r.uuid] });
-    forgetNames(); toast(`${n.value} created`); const show = () => { done?.(r.uuid); if (!/older|Center|group|document/i.test(kind)) openObj({ uuid: r.uuid, kind }, app); };
+    forgetNames(); toast(`${n.value} created`); const show = () => { done?.(r.uuid); if (!/older|Center|group|document/i.test(kind)) openObj({ uuid: r.uuid, kind: kind === 'aiSkill' ? 'integration' : kind }, app); };
     // A new folder has no security yet; the document takes the folder's
     if (madeFolder && newFolder() !== null) securityBox(madeFolder, null, 'Review Folder Security', show); else if (inherits() || kind === 'group' || kind === 'datatype') show(); else securityBox(r.uuid, null, 'Review Object Security', show);
-  }, 'primary']]); n.focus(); n.setSelectionRange(n.value.length, n.value.length);
+  }, 'primary']]);
+  if (opener) created.el.addEventListener('close', () => {
+    if (opener.isConnected && !document.querySelector('dialog[open]')) opener.focus();
+  });
+  n.focus(); n.setSelectionRange(n.value.length, n.value.length);
 }
 export function duplicateBox(o, app, done) {
   const web = ['site', 'webApi'].includes(o.kind), n = input(o.name + (/\W/.test(o.name) ? ' copy' : '_copy')), d = input(o.description), u = input(n.value.toLowerCase().replace(/[^a-z0-9]+/g, '-'));
@@ -376,20 +395,29 @@ export function testBox(st, tests, done) {
   const manage = () => { const out = h('div', {}), dr = () => fill(out, table(['Name', 'Default', ''], st.tests.cases.map((c, i) => [c.name, h('input', { type: 'radio', name: 'def', checked: c.default, 'aria-label': 'Use by default', onchange: act(async () => { st.tests.cases.forEach(x => { x.default = x === c; }); await keepTests(st); }) }), btn('Delete', async () => { st.tests.cases.splice(i, 1); await keepTests(st); dr(); cases(); }, 'small')]), 'Nothing saved yet.')); dr(); dialog('Manage Test Scenarios', out); };
   draw(); dialog('Configure Test Values', [h('p', { class: 'muted' }, 'Write each value as an expression. They are used for this preview only.'), h('div', { class: 'row', style: { marginBottom: '12px' } }, pickS, btn('Save As…', saveAs, 'small', { disabled: !st.can }), st.tests.cases.length > 0 && btn('Manage', manage, 'small ghost')), rows], [['Cancel', () => {}], ['Test', () => { for (const k of Object.keys(tests)) delete tests[k]; Object.assign(tests, work); done(); }, 'primary']], 'big');
 }
+export async function editRuleInput(st, p, changed, binding = false) {
+  const ps = st.o.data.params ??= [];
+  const t = await typeBox(p?.type || 'Text'), n = input(p?.name || '', { readonly: !st.can }), d = input(p?.description || '', { readonly: !st.can }), i = ps.indexOf(p);
+  const put = again => () => { if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Use letters, numbers and _'); if (ps.some(x => x !== p && x.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken'); const from = p?.name; if (p) Object.assign(p, { name: n.value, type: t.type, description: d.value }); else ps.push({ name: n.value, type: t.type, description: d.value }); changed(from, n.value); if (again) setTimeout(() => editRuleInput(st, null, changed)); };
+  const move = by => () => { ps.splice(i, 1); ps.splice(i + by, 0, p); changed(); };
+  dialog(p ? 'Rule input' : 'New rule input', [field('Name', n, p ? 'Other objects that name this input when calling aren’t renamed' : null), t.el, field('Description', d)], st.can ? [...(p ? [['Delete', () => { ps.splice(i, 1); changed(p.name, null); }, 'danger'], ...(i > 0 ? [['Move up', move(-1)]] : [])] : binding ? [] : [['Add and add another', put(true)]]), ['Cancel', () => {}], [p ? 'Done' : 'Add', put(false), 'primary']] : []); n.focus();
+}
+
+export function valueButton(name, value, onclick) {
+  const button = h('button', { type: 'button', class: 'val', onclick }, value);
+  { const v = button.textContent; button.setAttribute('aria-label', `Value of ${name} — ${v.length > 60 ? v.slice(0, 60) + '…' : v}`); }
+  return button;
+}
+
 /** The list of rule inputs. `o.changed(from, to)` is told about additions, removals and new names. */
 export function inputsPanel(st, o = {}) {
   const ps = st.o.data.params ??= [], changed = o.changed || (() => {});
-  const edit = async p => {
-    const t = await typeBox(p?.type || 'Text'), n = input(p?.name || '', { readonly: !st.can }), d = input(p?.description || '', { readonly: !st.can }), i = ps.indexOf(p);
-    const put = again => () => { if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Use letters, numbers and _'); if (ps.some(x => x !== p && x.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken'); const from = p?.name; if (p) Object.assign(p, { name: n.value, type: t.type, description: d.value }); else ps.push({ name: n.value, type: t.type, description: d.value }); changed(from, n.value); if (again) setTimeout(() => edit(null)); };
-    const move = by => () => { ps.splice(i, 1); ps.splice(i + by, 0, p); changed(); };
-    dialog(p ? 'Rule input' : 'New rule input', [field('Name', n, p ? 'Other objects that name this input when calling aren’t renamed' : null), t.el, field('Description', d)], st.can ? [...(p ? [['Delete', () => { ps.splice(i, 1); changed(p.name, null); }, 'danger'], ...(i > 0 ? [['Move up', move(-1)]] : [])] : [['Add and add another', put(true)]]), ['Cancel', () => {}], [p ? 'Done' : 'Add', put(false), 'primary']] : []); n.focus();
-  };
-  return pane('Rule Inputs', st.can && h('button', { type: 'button', class: 'icon-btn add-input', title: 'New rule input (Ctrl+I)', 'aria-label': 'Add rule input', onclick: act(() => edit(null)) }, icon('plus-circle')), ps.length ? h('table', { class: 'mini' }, h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, o.show ? 'Value' : 'Type'))), h('tbody', {}, ps.map(p => h('tr', {}, h('td', { title: typeName(p.type) }, h('button', { type: 'button', class: 'linkish', onclick: act(() => edit(p)) }, p.name)), h('td', {}, o.show ? h('button', { type: 'button', class: 'val', 'aria-label': `Value of ${p.name}`, onclick: () => o.see('ri!' + p.name, o.vars[p.name.toLowerCase()]) }, o.show(o.vars[p.name.toLowerCase()])) : typeName(p.type)))))) : h('p', { class: 'muted' }, 'None. Inputs are values passed in when this is used.'));
+  const edit = p => editRuleInput(st, p, changed);
+  return pane('Rule Inputs', st.can && h('button', { type: 'button', class: 'icon-btn add-input', title: 'New rule input (Ctrl+I)', 'aria-label': 'Add rule input', onclick: act(() => edit(null)) }, icon('plus-circle')), ps.length ? h('table', { class: 'mini' }, h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, o.show ? 'Value' : 'Type'))), h('tbody', {}, ps.map(p => h('tr', {}, h('td', { title: typeName(p.type) }, h('button', { type: 'button', class: 'linkish', onclick: act(() => edit(p)) }, p.name)), h('td', {}, o.show ? valueButton(p.name, o.show(o.vars[p.name.toLowerCase()]), () => o.see('ri!' + p.name, o.vars[p.name.toLowerCase()])) : typeName(p.type)))))) : h('p', { class: 'muted' }, 'None. Inputs are values passed in when this is used.'));
 }
 const folded = new Set(JSON.parse(localStorage.getItem('pp-folded') || '[]'));
 /** A section of a side pane that folds away, and stays that way. */
-export function pane(name, tools, ...body) { const e = h('details', { class: 'acc', open: !folded.has(name), ontoggle: () => { if (!e.isConnected) return; e.open ? folded.delete(name) : folded.add(name); localStorage.setItem('pp-folded', JSON.stringify([...folded])); } }, h('summary', {}, h('span', { class: 'grow' }, name), tools && h('span', { class: 'row tight', onclick: x => { if (x.target.closest('button')) x.preventDefault(); } }, tools)), h('div', { class: 'acc-in' }, body)); return e; }
+export function pane(name, tools, ...body) { const e = h('details', { class: 'acc', open: !folded.has(name), ontoggle: () => { if (!e.isConnected) return; e.open ? folded.delete(name) : folded.add(name); localStorage.setItem('pp-folded', JSON.stringify([...folded])); } }, h('summary', {}, h('span', { class: 'grow' }, name)), tools && h('div', { class: 'acc-tools row tight' }, tools), h('div', { class: 'acc-in' }, body)); return e; }
 /** The arrow that hides a side pane. */
 export function handle(el, side, name) { const key = 'pp-hide-' + name, set = v => { el.classList.toggle('gone', v); b.setAttribute('aria-expanded', String(!v)); b.title = v ? `Show ${name}` : `Hide ${name}`; fill(b, icon((side === 'right') !== v ? 'chevron-left' : 'chevron-right')); localStorage.setItem(key, v ? '1' : ''); dispatchEvent(new Event('resize')); }, b = h('button', { type: 'button', class: 'pane-arrow ' + side, 'aria-label': `Show or hide ${name}`, onclick: () => set(!el.classList.contains('gone')) }); set(localStorage.getItem(key) === '1'); return b; }
 /** Runs one test case. Gives ['pass' | 'fail' | 'error', result, why]. */

@@ -146,16 +146,27 @@ const V = {
       const auth = select([['', 'None: anyone it vouches for, who has no other'], ...groups.map(g => [g.uuid, g.name])], c.authGroup || '');
       const roles = k => { f[k] = input((c[k] || []).join(', ')); f[k].dataset.list = 1; return f[k]; };
       const managed = h('div', { class: 'checks' }, groups.map(g => h('label', { class: 'check' }, h('input', { type: 'checkbox', value: g.uuid, checked: (c.managedGroups || []).includes(g.uuid) }), ' ', g.name)));
+      const privateKey = h('textarea', { rows: 5, placeholder: x?.hasSecret && c.clientAuth === 'private_key_jwt' ? 'Unchanged' : '-----BEGIN PRIVATE KEY-----' }); let secretBox, keyBox;
       const body = kind === 'oidc' ? [
         h('p', { class: 'muted' }, 'Register Papillon with your provider as a web application, with this redirect address:'), h('p', { class: 'out code' }, d.callback),
-        t('issuer', 'Issuer', 'Its discovery document is read from here, plus /.well-known/openid-configuration', '', { placeholder: 'https://login.example.com/realms/staff' }), t('clientId', 'Client ID'), field('Client secret', secret, 'Stored encrypted. Leave empty for a public client'),
-        t('scopes', 'Scopes', 'Must start with openid', 'openid profile email'), t('usernameClaim', 'Username claim', 'Matched to Papillon usernames. preferred_username, email or upn are common', 'preferred_username'),
+        t('issuer', 'Issuer', 'Its discovery document is read from here, plus /.well-known/openid-configuration', '', { placeholder: 'https://login.example.com/realms/staff' }), t('clientId', 'Client ID'),
+        field('Client authentication', f.clientAuth = select([['client_secret', 'Client secret'], ['private_key_jwt', 'Private key (private_key_jwt)']], c.clientAuth || 'client_secret', { onchange: e => { secretBox.hidden = e.target.value !== 'client_secret'; keyBox.hidden = !secretBox.hidden; } }), 'A private key means no shared secret: register the public key with the provider'),
+        secretBox = field('Client secret', secret, 'Stored encrypted. Leave empty for a public client'),
+        keyBox = field('Private key (PEM)', privateKey, h('span', {}, 'RSA or EC P-256. Stored encrypted. ', x?.id && c.clientAuth === 'private_key_jwt' ? ['The provider can fetch the public key from ', h('code', {}, location.origin + '/papillon/suite/auth/oidc/' + enc(x.id) + '/jwks')] : 'After saving, the provider can fetch the public key from this provider’s jwks address.')),
+        t('scopes', 'Scopes', 'Must start with openid', 'openid profile email'),
+        h('div', { class: 'two' }, t('acrValues', 'Ask for authentication context', 'Sent as acr_values, such as a smart card policy. Optional'), t('requiredAuth', 'Require sign-in methods', 'Comma-separated. The ID token’s acr must be one, or its amr must list one, such as hwk or sc. Optional')), t('usernameClaim', 'Username claim', 'Matched to Papillon usernames. preferred_username, email or upn are common', 'preferred_username'),
         h('div', { class: 'two' }, t('firstNameClaim', 'First name claim', '', 'given_name'), t('lastNameClaim', 'Last name claim', '', 'family_name')), t('emailClaim', 'Email claim', '', 'email'), t('groupsClaim', 'Groups claim', 'A list of group names. Leave empty to manage groups by hand'),
+        h('fieldset', {}, h('legend', {}, 'Services with access tokens'), h('p', { class: 'muted small' }, 'Services can call Papillon’s APIs with an access token from this provider, such as one from the client credentials grant, instead of an API key. Only accounts in the group below can.'),
+          h('div', { class: 'two' }, t('apiAudience', 'API audience', 'The aud the provider puts in those tokens. Not the client ID'), t('apiUserClaim', 'Account claim', 'Names the Papillon account', 'sub')),
+          field('Accounts that may use tokens', f.apiGroup = select([['', 'None: no access tokens'], ...groups.map(g => [g.uuid, g.name])], c.apiGroup || ''))),
         on('useUserInfo', 'Also read the user info endpoint', false), on('endSession', 'Sign out at the provider too, when it offers that. Register ' + d.signOutTo + ' as a sign-out address', true)]
       : kind === 'saml' ? [
-        h('a', { href: '/papillon/suite/auth/saml/metadata', target: '_blank' }, 'Service provider metadata'),
+        h('a', { href: '/papillon/suite/auth/saml/metadata' + (x ? '?provider=' + enc(x.id) : ''), target: '_blank' }, 'Service provider metadata'),
         t('issuer', 'Identity provider entity ID'), t('url', 'Sign-in URL (HTTP Redirect)'),
         field('Signing certificate (PEM)', f.certificate = h('textarea', { rows: 5, value: c.certificate || '' })),
+        field('Optional SP certificate (PEM)', f.spCertificate = h('textarea', { rows: 5, value: c.spCertificate || '' }), 'Signs requests and enables encrypted assertions. Save before importing metadata.'),
+        field('SP private key (PEM)', privateKey, 'Stored encrypted. Leave blank to keep the saved key.'),
+        on('requireEncryption', 'Refuse assertions that aren’t encrypted (needs the SP certificate)', false),
         t('usernameAttribute', 'Username attribute', 'Leave empty to use NameID'),
         h('div', { class: 'two' }, t('firstNameAttribute', 'First name attribute', '', 'givenName'), t('lastNameAttribute', 'Last name attribute', '', 'sn')),
         t('emailAttribute', 'Email attribute', '', 'mail'), t('groupsAttribute', 'Groups attribute', 'One value per group')]
@@ -164,6 +175,7 @@ const V = {
         t('baseDn', 'Where people are', '', '', { placeholder: 'ou=people,dc=example,dc=com' }), t('filter', 'Filter', 'Active Directory: (sAMAccountName={username})', '(uid={username})'),
         h('div', { class: 'two' }, t('usernameAttribute', 'Username attribute', '', 'uid'), t('emailAttribute', 'Email attribute', '', 'mail')), h('div', { class: 'two' }, t('firstNameAttribute', 'First name attribute', '', 'givenName'), t('lastNameAttribute', 'Last name attribute', '', 'sn')),
         t('groupsAttribute', 'Groups attribute', 'Usually memberOf. Each group’s first part, such as its cn, is matched to Papillon group names')];
+      if (kind === 'oidc') { secretBox.hidden = f.clientAuth.value !== 'client_secret'; keyBox.hidden = !secretBox.hidden; }
       dialog(x ? 'Edit ' + x.name : 'Add ' + kinds[kind], [field('Name', name, 'People see “Sign in with” this name'), ...body,
         field('Authentication group', auth, 'Its members sign in only through this provider. Keep one administrator outside every authentication group'),
         on('createUsers', 'Create an account the first time someone signs in. They need a username, first name, last name and email', false),
@@ -173,7 +185,7 @@ const V = {
       [['Cancel', () => {}], ['Save', async () => {
         const config = Object.fromEntries(Object.entries(f).map(([k, e]) => [k, e.type === 'checkbox' ? e.checked : e.dataset.list ? e.value.split(',').map(s => s.trim()).filter(Boolean) : e.value.trim()]));
         config.authGroup = auth.value; config.managedGroups = [...managed.querySelectorAll('input:checked')].map(e => e.value);
-        await api(x ? 'PUT' : 'POST', 'admin/idps' + (x ? '/' + enc(x.id) : ''), { kind, name: name.value, enabled: enabled.checked, config, secret: secret.value }); reload();
+        await api(x ? 'PUT' : 'POST', 'admin/idps' + (x ? '/' + enc(x.id) : ''), { kind, name: name.value, enabled: enabled.checked, config, secret: kind === 'saml' || (kind === 'oidc' && config.clientAuth === 'private_key_jwt') ? privateKey.value : secret.value }); reload();
       }, 'primary']], 'mid');
     };
     const test = x => { const u = input(), pw = input('', { type: 'password', autocomplete: 'off' }), out = h('p', { class: 'out', role: 'status' }); dialog('Test ' + x.name, [x.kind === 'ldap' && [field('Username to look up', u), field('Their password', pw, 'Optional. Checks it without signing in')], out], [['Close', () => {}], ['Test', async () => { out.textContent = 'Testing…'; try { out.textContent = (await api('POST', `admin/idps/${enc(x.id)}/test`, { username: u.value, password: pw.value })).message; } catch (e) { out.textContent = e.message; } return false; }, 'primary']]); };
@@ -237,13 +249,30 @@ const V = {
       const k = select([['function', 'Function: runs an expression rule'], ['step', 'Smart service: runs a process model']], kind), n = input(name), t = h('span');
       const targets = () => fill(t, select(k.value === 'function' ? d.rules.map(r => [r.uuid, r.name]) : d.models.map(m => [m.uuid, m.name]), '', { 'aria-label': 'Stand-in' }));
       k.onchange = targets; targets();
-      dialog('Add a stand-in', [h('p', {}, 'Papillon can’t run Appian plug-ins, which are written in Java. A stand-in is something you build here that does the same job, so applications that use the plug-in run unchanged.'),
+      dialog('Add a stand-in', [h('p', {}, 'Papillon can’t run Java plug-ins directly. A stand-in is something you build here that does the same job, so applications that use the plug-in run unchanged.'),
         field('Plug-in', k), field('Function name or step type', n, 'As the application uses it, for example regexsearch or Acme.SendText'),
         field('Runs', t, k.value === 'function' ? 'The function’s inputs go to the rule’s inputs in order.' : 'The step’s inputs go to process variables with the same names, and its outputs are read from them. The model has to finish without waiting.')],
         [['Add', async () => { const s = t.querySelector('select'); if (!s?.value) { toast('There is nothing to choose. Make the rule or process model first'); return false; } await api('POST', 'admin/plugins', { kind: k.value, name: n.value, target: s.value }); toast('Stand-in added'); reload(); }, 'primary']]);
     };
     const remove = async x => { if (await confirmBox(`Remove the stand-in for ${x.name}?`, 'Applications that use it stop where they call it.', 'Remove')) { await api('DELETE', 'admin/plugins/' + enc(x.name)); reload(); } };
-    return [head('Plug-ins', 'Appian plug-ins are Java, which Papillon doesn’t run. Give a plug-in function or smart service a stand-in built in Papillon, and applications that call it work as they are.', btn('Add stand-in', () => add(), 'primary')),
+    const catalog = await api('GET', 'studio/plugins');
+    const upload = () => {
+      const file = h('input', { type: 'file', accept: '.zip' });
+      dialog('Upload component', [field('Component ZIP', file), h('p', {}, 'Use a trusted package. The component can read its inputs. Matching rule names will be replaced.')],
+        [['Upload', async () => {
+          if (!file.files.length) { toast('Choose a ZIP'); return false; }
+          const body = new FormData(); body.append('file', file.files[0]);
+          await api('POST', 'admin/plugins/components', body); reload();
+        }, 'primary']]);
+    };
+    const uninstall = async name => {
+      if (!await confirmBox('Remove ' + name + '?', 'Interfaces using this component will stop working.', 'Remove')) return;
+      await api('DELETE', 'admin/plugins/components/' + enc(name)); reload();
+    };
+    return [head('Plug-ins', 'Upload a component or give a Java function or smart service a stand-in.', btn('Upload component', upload, 'primary'), btn('Add stand-in', () => add())),
+      h('h2', {}, 'Components'),
+      table(['Rule', 'Version', 'Parameters', ''], catalog.components.map(x => [x.name, x.version, Object.keys(x.parameters).join(', '), btn('Remove', () => uninstall(x.name))]), 'No uploaded components.'),
+      h('h2', {}, 'Stand-ins'),
       table(['Plug-in', 'Kind', 'Stand-in', 'Added', ''], d.standins.map(x => [h('code', {}, x.name), kinds[x.kind], x.targetName || h('span', { class: 'down' }, 'Missing. Choose another'), `${ago(x.at)} by ${x.by}`, btn('Remove', () => remove(x))]), 'No stand-ins yet.'),
       h('section', { class: 'block' }, h('h2', {}, 'Used by applications here, without a stand-in'),
         d.needed.length ? table(['Plug-in', 'Kind', 'Used by', ''], d.needed.map(x => [h('code', {}, x.name), kinds[x.kind], x.usedBy.slice(0, 3).join(', ') + (x.usedBy.length > 3 ? ` and ${x.usedBy.length - 3} more` : ''), btn('Add stand-in', () => add(x.kind, x.name))]))
@@ -303,7 +332,7 @@ const V = {
   async settings() {
     const rows = await api('GET', 'admin/settings');
     const edit = s => {
-      const current = s.saved ?? s.default, control = s.name === 'tasks.email' ? select(['true', 'false'], current) : input(current, { type: 'number', min: 1 });
+      const current = s.saved ?? s.default, control = s.name === 'tasks.email' ? select(['true', 'false'], current) : s.name === 'login.notice' ? h('textarea', { rows: 12, style: { width: '100%' } }, current) : s.name.startsWith('login.') ? input(current) : input(current, { type: 'number', min: 1 });
       const save = async reset => {
         await api(reset ? 'DELETE' : 'PUT', 'admin/settings/' + enc(s.name), reset ? undefined : { value: control.value });
         toast(reset ? 'Database setting removed' : 'Setting saved'); reload();
