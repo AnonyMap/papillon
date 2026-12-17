@@ -91,7 +91,7 @@ def exercise(client, other, eq, check, sql, Screen):
         hook("OA_BadAddress","Invalid integration address")
         response = studio+"/"+make(kind="integration", name="OA_Response")
         for version, (path, mime, convert, expected) in enumerate([
-                ("broken", "text/plain", True, False), ("proxy", "application/json", True, False),
+                ("broken", "text/plain", True, False), ("proxy", "application/json", True, True),
                 ("empty", "application/json", True, True), ("text", "text/plain", True, True),
                 ("broken", "application/json", False, True)], 1):
             cfg = dict(method="POST", url=url+"/"+path, body="{}", contentType=mime, automaticallyConvert=convert)

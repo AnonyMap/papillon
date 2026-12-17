@@ -3315,6 +3315,9 @@ def main():
     eq("a subgroup preserves the other group settings", changed.replace(f"<groups><groupUuid>{child}</groupUuid></groups>", "<groups/>"), xml)
     eq("no subgroup cycles", include_group(child, north), 400)
     eq("a subgroup can't be added twice", include_group(north, child), 400)
+    assert sql(f"delete from pp_group_member where grp='{north}' and member='{child}'")
+    eq("save an unrelated change", adm("PUT", S+"objects/"+north, {"version":adm("GET", S+"objects/"+north)[1]["version"], "change":{"description":"Everyone up north"}})[0], 200)
+    eq("a member removed here stays removed", sql_one(f"select count(*) from pp_group_member where grp='{north}' and member='{child}'"), "0")
     eq("a group made with a parent is one of the parent's members", sql_one("select count(*) from pp_group_member m join pp_object p on p.uuid=m.grp join pp_object k on k.uuid=m.member where p.name='Night Shift' and k.name='Night Shift Leads' and m.is_group"), "1")
     zoe = next((u for u in adm("GET", "/suite/api/admin/users")[1] if u["username"] == "zoe"), None)
     check("the user exists as an administrator", zoe and zoe["role"] == "admin" and zoe["email"] == "zoe@example.com", zoe)
@@ -4386,6 +4389,23 @@ def main():
         eq("submit a record action", x.send("Start")[0], 200)
     eq("stale custom action blocked before it starts a process", outdated.send("Start")[0], 409)
     eq("an action that only names the record isn't held up by someone else's change", pointing.send("Start")[0], 200)
+    # A form over its own copy: microseconds in the database, and a draft it saves itself
+    c, r = adm("POST", S + "objects", dict(kind="recordType",name="EQ Visit",app=app,table="eq_visit",fields=[dict(name="id",type="Integer",key=True),dict(name="title",type="Text"),dict(name="seen",type="DateTime")])); assert c==200, r
+    visit = r["uuid"]
+    assert sql("insert into appdata.eq_visit(id,title,seen) values (1,'Opened','2026-01-05 10:11:12.123456')")
+    editing = model("EQ Edit visit", [("visit", "Map")], [step(0, "core.0", "Start", [1]), step(1, "core.1", "End", [])])
+    o = adm("GET", S + "objects/" + editing)[1]; graph = o["model"]
+    graph["startForm"] = dict(expression="""a!formLayout(contents: a!buttonArrayLayout(buttons: a!buttonWidget(label: "Save draft", saveInto:
+        a!writeRecords(records: 'recordType!EQ Visit'(id: 1, title: "Draft " & now())))), buttons: a!buttonLayout(primaryButtons: a!buttonWidget(label: "Finish", submit: true)))""", interface=None, inputs=[])
+    c, r = adm("PUT", S + "objects/" + editing, {"version": o["version"], "model": graph}); assert c==200, r
+    o = adm("GET", S + "objects/" + visit)[1]
+    c, r = adm("PUT", S + "objects/" + visit, {"version": o["version"], "lists": {"actions": [dict(key="edit",title="Edit",target=editing,visible="",context="a!map(visit: a!map(id: rp!record.id, title: rp!record.title))")]}}); assert c==200, r
+    act = adm("GET", S + "objects/" + visit)[1]["data"]["actions"][0]["uuid"]
+    edit = lambda: Screen(adm, kind="start", model=editing, recordType=visit, id=1, action=act)
+    eq("a timestamp with microseconds isn't a change", edit().send("Finish")[0], 200)
+    x = edit(); eq("save a draft from the form", x.send("Save draft")[0], 200); eq("then finish it", x.send("Finish")[0], 200)
+    x = edit(); assert sql("update appdata.eq_visit set seen='2026-02-02'"); x.send("Save draft")
+    eq("saving a draft doesn't hide someone else's change", x.send("Finish")[0], 409)
     # One timer and one action variable share an input. Only the due copy changes.
     timer = Screen(adm, kind="preview", expression="""a!localVariables(local!n:1,
         local!tick:a!refreshVariable(value:local!n,refreshOnReferencedVarChange:false,refreshInterval:0.5),

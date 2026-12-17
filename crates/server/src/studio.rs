@@ -864,10 +864,12 @@ fn portal_rules(h: &PHost, old: Option<&Obj>, uuid: &str, p: &J) -> Result<()> {
     Ok(())
 }
 fn publish(h: &PHost, ds: &Object) -> Result<()> {
+    // The same table its queries use, which can follow a matching record type
+    let reg = store::Store::default().fresh(&mut h.c.borrow_mut())?;
     for e in ds.data["entities"].as_array().into_iter().flatten() {
         let (n, ty) = (e["name"].as_str().unwrap_or(""), e["type"].as_str().unwrap_or(""));
         let t = h.reg.get(ty).filter(|t| t.kind == "datatype").with_context(|| format!("The data type of {n} isn't here"))?;
-        let table = crate::records::Table::datatype(&t).map_err(|e| anyhow::anyhow!("{n}: {e}"))?;
+        let table = crate::records::Table::entity(&reg, &format!("{}@{}", e["uuid"].as_str().unwrap_or(""), ds.uuid)).map_err(|e| anyhow::anyhow!("{n}: {e}"))?;
         if !table.cols.iter().any(|c| c.key) { bail!("{} has no primary key, so {n} can't store it. Mark one field as the key", t.name) }
         table.ensure(&mut **h.c.borrow_mut()).with_context(|| format!("Couldn't make the table for {n}"))?;
     }

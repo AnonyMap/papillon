@@ -312,7 +312,7 @@ impl<'a> PHost<'a> {
                     mime == "application/json" || mime.ends_with("+json")
                 };
                 if ok && convert && parsed.is_none() && method != "HEAD" && !matches!(code, 204 | 205)
-                    && (expects_json(&mime) || expects_json(d["config"]["contentType"].as_str().unwrap_or(""))) {
+                    && !b.is_empty() && expects_json(&mime) {
                     return fail("Invalid response", anyhow::anyhow!("HTTP {code}: expected JSON"))
                 }
                 let t = String::from_utf8_lossy(&b);

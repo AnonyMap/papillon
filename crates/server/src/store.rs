@@ -180,7 +180,7 @@ pub enum Publication<'a> { Publish, Metadata, Import(&'a mut Vec<String>) }
 pub fn save_as(c: &mut impl postgres::GenericClient, o: &Object, user: &str, expect: Option<i32>, publication: Publication<'_>) -> Result<i32> {
     // One writer at a time keeps revision numbers in commit order for the caches
     c.execute("select pg_advisory_xact_lock(7271002)", &[])?;
-    let old = c.query_opt("select version, name, xml, deleted from pp_object where uuid=$1 for update", &[&o.uuid])?;
+    let old = c.query_opt("select version, name, xml, deleted, data from pp_object where uuid=$1 for update", &[&o.uuid])?;
     // One Web API per address and method, or one could answer in another's place
     if o.kind == "webApi" {
         let (m, p) = (o.data["method"].as_str().unwrap_or("GET").to_uppercase(), o.data["path"].as_str().unwrap_or("").trim_matches('/').to_lowercase());
@@ -201,7 +201,10 @@ pub fn save_as(c: &mut impl postgres::GenericClient, o: &Object, user: &str, exp
         crate::proc::publish_timers(c, &o.uuid, previous, &o.xml, user, log)?;
     }
     if o.kind == "group" {
-        for (k, g) in [("users", false), ("groups", true)] { for m in o.data[k].as_array().into_iter().flatten().filter_map(|m| m.as_str()) { c.execute("insert into pp_group_member values ($1,$2,$3) on conflict do nothing", &[&o.uuid, &m, &g])?; } }
+        // Only members this save adds: one an administrator removed here stays removed
+        let before: J = old.as_ref().filter(|r| !r.get::<_, bool>(3)).map_or(J::Null, |r| r.get(4));
+        let added = |k: &str, m: &str| !before[k].as_array().is_some_and(|l| l.iter().any(|x| x == m));
+        for (k, g) in [("users", false), ("groups", true)] { for m in o.data[k].as_array().into_iter().flatten().filter_map(|m| m.as_str()).filter(|m| added(k, m)) { c.execute("insert into pp_group_member values ($1,$2,$3) on conflict do nothing", &[&o.uuid, &m, &g])?; } }
         // Appian's parent group: this group is one of its members
         if let Some(p) = o.parent.as_ref().filter(|p| !p.is_empty() && **p != o.uuid) { c.execute("insert into pp_group_member select uuid,$2,true from pp_object where uuid=$1 and kind='group' on conflict do nothing", &[p, &o.uuid])?; }
         // Groups saved earlier that name this one as their parent, as a package's groups come in any order

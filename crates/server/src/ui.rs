@@ -179,14 +179,20 @@ pub(crate) fn row(h: &PHost, rt: &str, id: &J, fields: Vec<Value>) -> Result<Opt
 // Hold the lock through the write. Relationships and fields computed from
 // the clock can change independently, so compare only stored base fields.
 fn check_original(h: &PHost, rt: &str, key: &Value, original: &Value) -> Result<()> {
+    if unchanged(h, rt, key, original)? { return Ok(()) }
+    crate::http::deny(409, "This record changed since you opened the form. Reopen it and apply your changes again.")
+}
+fn unchanged(h: &PHost, rt: &str, key: &Value, original: &Value) -> Result<bool> {
     let table = h.record_table(&Value::obj("recordType", rt))?;
     table.lock_row(&mut **h.c.borrow_mut(), key)?;
-    let current = row(h, rt, &key.to_json(), vec![])?;
-    if current.as_ref().is_none_or(|r| table.cols.iter().any(|col|
-        col.calc.is_none() && r.field(&col.name) != original.field(&col.name))) {
-        return crate::http::deny(409, "This record changed since you opened the form. Reopen it and apply your changes again.");
-    }
-    Ok(())
+    // Screen state keeps milliseconds, and a database can hold microseconds
+    let kept = |v: Option<&Value>| v.map(|v| Value::from_storage(&v.to_storage()));
+    Ok(row(h, rt, &key.to_json(), vec![])?.is_some_and(|r| table.cols.iter().all(|col|
+        col.calc.is_some() || kept(r.field(&col.name)) == kept(original.field(&col.name)))))
+}
+/// The stored fields of a row, kept when a form opens to notice someone else's change.
+fn snapshot(cols: &[records::Col], r: &Value) -> Value {
+    Value::map(cols.iter().filter(|c| c.calc.is_none()).filter_map(|c| r.field(&c.name).map(|v| (c.name.clone(), v.clone()))).collect())
 }
 fn form_expr(f: &papillon_process::model::Form) -> String {
     if !papillon_process::model::clean(&f.expression).is_empty() { return f.expression.clone() }
@@ -236,9 +242,7 @@ fn start_form(h: &PHost, ctx: &Ctx, o: &crate::store::Obj, src: &J, mut out: Scr
             let id = table.cols.iter().find(|c| c.key).and_then(|c| r.field(&c.name)).context("Missing record identifier")?;
             record_values(&e, &rt, &r, id);
             if records::Table::source_rule(&rt).is_none() {
-                let base = table.cols.iter().filter(|c| c.calc.is_none()).filter_map(|c|
-                    r.field(&c.name).map(|v| (c.name.clone(), v.clone()))).collect();
-                out.original = Some(Value::map(base));
+                out.original = Some(snapshot(&table.cols, &r));
             }
         }
         let may = visible(&act);
@@ -936,6 +940,8 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         return Ok(json!({"start": open_screen(h, &start)?, "recordAction": kind(&c) == "recordActionItem"}))
     }
     let mut submit = false;
+    let mut untouched = false;
+    let opened = scr.original.as_ref().and(st["#record"]["original"].get(0)).map(Value::from_storage).zip(src["recordType"].as_str());
     if let Some(g) = ev["grid"].as_object() {
         // Paging, sorting and searching a grid
         let scope = c.field("#scope").map(|x| x.to_text()).context("That grid can't be changed")?;
@@ -974,10 +980,10 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         if check { let mut p = vec![]; problems(&tree, &group, &ev["componentValidations"], &mut p); if !p.is_empty() { return Ok(json!({ "problems": p })) } }
         // A record action may start another process inside saveInto, before the
         // start form itself submits. Serialize the comparison with that write.
-        if submit && check && scr.original.is_some() {
-            if let (Some(original), Some(rt)) = (st["#record"]["original"].get(0), src["recordType"].as_str()) {
-                check_original(h, rt, &Value::from_json(&src["id"]), &Value::from_storage(original))?;
-            }
+        if let Some((original, rt)) = &opened {
+            let key = Value::from_json(&src["id"]);
+            if submit && check { check_original(h, rt, &key, original)? }
+            else if !submit { untouched = unchanged(h, rt, &key, original)? }
         }
         if submit && once && spent { return crate::http::deny(409, SENT) }
         let v = incoming(h, &ctx, &scr.env, &c, &ev["value"])?;
@@ -994,6 +1000,13 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         };
         if let Some(Value::Func(f)) = c.field(which) { if let Closure::Lazy(e, en) = &**f { ctx.exec_saves(e, en, &v)? } }
         else if !submit && kind(&c) != "buttonWidget" && kind(&c) != "dynamicLink" { bail!("This control doesn't save anything") }
+    }
+    // A draft saved by this form is no one else's change. Anyone's earlier change still counts
+    if let Some((_, rt)) = opened.as_ref().filter(|_| untouched && h.wrote.get()) {
+        let cols = h.record_table(&Value::obj("recordType", *rt))?.cols;
+        if let Some(r) = row(h, rt, &src["id"], vec![])? {
+            ctx.ui.borrow_mut().vars.entry("#record".into()).or_default().insert("original".into(), (snapshot(&cols, &r), 1));
+        }
     }
     // One solved check, one change: writing again needs the page opened, and checked, again.
     // The error rolls back what this event wrote
