@@ -47,8 +47,8 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Gateways, Write Records, Send E-mail, script tasks, end events | Process modeler palette | Supported |
 | Swim lanes and user input tasks assigned to groups | Edit swim lanes; task Assignment | Supported |
 | Timers, escalations and exception flows | Task → Time limits; Timer event | Supported |
-| Scheduled process starts | Start node → Timer → Start on a schedule | Once or recurring, with a time zone and optional business calendar. [Schedule a process](OPERATIONS.md#schedule-a-process) |
-| Process model alerts | Process Properties → Alerts | Home notification and email. Admin console → Settings → `process.alerts` sets the default |
+| Scheduled process starts | Start node → Timer → Start on a schedule | Once or recurring, with a run account, time zone and optional business calendar. [Schedule a process](OPERATIONS.md#schedule-a-process) |
+| Process model alerts | Process Properties → Alerts | Home notification and email for step and scheduled start failures. Admin console → Settings → `process.alerts` sets the default |
 | Activity chaining | Flow → Enable activity chaining | Supported |
 | Versions, drafts and debugging | Save & Publish, Versions…, File → Start Process for Debugging | Supported |
 | Fixing a stopped process | Monitor → Process Activity → Repair or Admin console → Processes → Repair | Edit variables, resume, skip or restart a step as a model or system administrator. [Practice exercise](TUTORIAL.md#optional-exercise--schedule-and-repair-a-process) |
@@ -63,13 +63,13 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Admin console: users, groups, settings, branding, sign-in, plug-ins | Admin console | Supported |
 | Health and risk review | Admin console → [Augury or Health Check](OPERATIONS.md#augury-health-check), or `papillon health --json` | Supported with Papillon thresholds |
 | Watching processes, errors and memory | Designer → Monitor; Admin console → Processes; metrics | Supported. Memory is PostgreSQL storage here, not heap |
-| Archiving and deleting finished processes | `cleanup.process-days` | Partly: per-model settings are being added |
+| Archiving and deleting finished processes | Process Properties → Clean-up | Archive or delete after a chosen number of days. Read summaries under Monitor → Archived Processes. [Retention](OPERATIONS.md#automatic-clean-up) |
 | Data modelling: many-to-many, views, triggers, stored procedures | Record types and relationships; SQL scripts in the package for views, triggers and procedures | Supported, including record types on a view. See [DATA.md](DATA.md) |
 | Record-level security | Record type → Record-Level Security | Supported |
 | Field-level security | Record type → Record-Level Security → Field-Level Security ([Hide fields](DATA.md#hide-fields-from-some-people)) | Supported for database-backed record types |
 | Connected systems: basic, API key, OAuth client credentials and authorization code | New → Connected System | Supported |
 | Integrations: test, inputs, outputs, errors | New → Integration, Test Request | Supported |
-| Web APIs and their security | New → Web API, with API keys | Supported |
+| Web APIs and their security | New → Web API, with API keys | Set Requests per minute per API or inherit the [cluster default](OPERATIONS.md#web-api-rate-limits). Excess calls return 429 with Retry-After. |
 | Documents: upload, generate, convert | Document functions and plug-in stand-ins (Word, Excel, PDF) | Supported for the common cases |
 | Plug-ins | Admin console → Plug-ins; component plug-ins | Supported for the bundled stand-ins and component plug-ins |
 | Interface performance | Interface editor → [Performance](ARCHITECTURE.md#interface-performance) | Component, rule and query timings for the last preview render |

@@ -114,6 +114,9 @@ fn detail(h: &PHost, o: &Obj) -> Result<J> {
         for r in h.c.borrow_mut().query("select key, value from pp_override where uuid=$1", &[&o.uuid])? { j["environment"][r.get::<_, String>(0)] = r.get::<_, Option<String>>(1).map_or(json!({ "set": true }), |v| json!(v)) }
     }
     if o.kind == "processModel" {
+        for job in h.c.borrow_mut().query("select payload->>'node',payload->>'runAs' from pp_job where kind='start' and payload->>'model'=$1", &[&o.uuid])? {
+            j["scheduleUsers"][job.get::<_,String>(0)] = json!(job.get::<_,Option<String>>(1));
+        }
         let mut m = (*o.model()?).clone(); convert_model(&mut m, &|s, _| show(s))?; j["model"] = serde_json::to_value(&m)?;
         if let Some(r) = h.c.borrow_mut().query_opt("select by_user, at, base from pp_draft where uuid=$1", &[&o.uuid])? { j["draft"] = json!({ "by": r.get::<_, String>(0), "at": r.get::<_, chrono::DateTime<chrono::Utc>>(1), "base": r.get::<_, i32>(2) }) }
     }
@@ -331,6 +334,12 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             store::audit(&mut **h.c.borrow_mut(), &u.username, "debug-start", id, &format!("process {}", s.id))?;
             Ok(s.id)
         })?; js(json!({ "id": n })) }
+        ("GET", ["archive", id]) => tx(app, u, |h| {
+            let row = h.c.borrow_mut().query_opt("select model,initiator,summary from pp_process_archive where id=$1", &[&id.parse::<i64>()?])?;
+            let Some(r) = row.filter(|r| crate::proc::can_repair(h,r.get(0)) || r.get::<_,&str>(1).eq_ignore_ascii_case(&u.username))
+                else { return deny(404, "No such archived process") };
+            js(r.get(2))
+        }),
         ("GET", ["process", id]) => tx(app, u, |h| {
             let r = h.c.borrow_mut().query_opt("select name,status,state,pvs,model,initiator from pp_process where id=$1", &[&id.parse::<i64>().unwrap_or(0)])?;
             // Process data is private to the initiator and system or model administrators.
@@ -366,6 +375,9 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let secured = o.kind == "recordType" && (old.data["rowSecurity"] != o.data["rowSecurity"] || old.data["recordSecurity"] != o.data["recordSecurity"] || old.data["fieldSecurity"] != o.data["fieldSecurity"]
                 || (o.data["fieldSecurity"].as_object().is_some_and(|m| !m.is_empty()) && (old.data["fields"] != o.data["fields"] || old.data["relationships"] != o.data["relationships"] || old.data["source"] != o.data["source"] || old.data["entity"] != o.data["entity"])));
             if secured && level_of(h, &o) < Level::Admin { return deny(403, "That version has different record or field security, or changes fields of a record type with field security. Only people with administrator rights on it can restore it") }
+            if o.kind == "processModel" && old.data["cleanup"] != o.data["cleanup"] && level_of(h, &o) < Level::Admin {
+                return deny(403, "Only model administrators can restore a different retention setting")
+            }
             if level_of(h, &o) < Level::Admin && (old.data["roles"] != o.data["roles"] || old.parent != o.parent) { return deny(403, "That version has different security or folder. Only people with administrator rights on this object can restore it") }
             let (made, n) = store::save_xml(&mut **h.c.borrow_mut(), &o.path, &x, &u.username, None)?;
             if o.kind == "connectedSystem" {
@@ -661,7 +673,11 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
         obj = papillon_package::parse_object(&obj.path, &x)?;
     }
     if obj.uuid != o.uuid { bail!("The object's identity changed unexpectedly, so it wasn't saved") }
-    let v = store::save(&mut **h.c.borrow_mut(), &obj, &h.user.username, Some(o.version))?;
+    if o.kind == "processModel" && o.data["cleanup"] != obj.data["cleanup"] && level_of(h, &o) < Level::Admin {
+        return deny(403, "Only model administrators can change process retention")
+    }
+    let publication = if j["model"].is_object() { store::Publication::Publish } else { store::Publication::Metadata };
+    let v = store::save_as(&mut **h.c.borrow_mut(), &obj, &h.user.username, Some(o.version), publication)?;
     if o.kind == "portal" {
         let secret = j["captchaSecret"].as_str().map(str::trim).filter(|v| !v.is_empty());
         // Older saved portal data lacks both settings. Opening and saving it keeps them off.
@@ -843,6 +859,7 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
     if j["model"].is_object() {
         if o.kind != "processModel" { bail!("This isn't a process model") }
         let mut m: Model = serde_json::from_value(j["model"].clone()).context("Couldn't read the process")?;
+        if j["model"].get("cleanup").is_none() { m.cleanup = o.model()?.cleanup.clone(); }
         let before = { let mut s = String::new(); let mut x = (*o.model()?).clone(); let s2 = std::cell::RefCell::new(&mut s); convert_model(&mut x, &|e, _| { s2.borrow_mut().push_str(e); s2.borrow_mut().push('\n'); Ok(e.into()) })?; s };
         let had: std::collections::HashSet<&str> = before.lines().collect();
         convert_model(&mut m, &|s, w| {

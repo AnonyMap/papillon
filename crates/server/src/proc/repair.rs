@@ -92,7 +92,8 @@ fn checked_value(host: Option<&PHost>, ty: &str, j: &J) -> Result<Value> {
             let (_, kind) = fields.iter().find(|(name, _)| name == k).with_context(|| format!("Unknown field {k}"))?;
             out.insert(k.clone(), checked_value(host, kind, v)?);
         }
-        return Ok(Value::Typed(id.into(), out.into()));
+        let runtime_id = id.strip_prefix("{urn:com:appian:recordtype:datatype}").unwrap_or(id);
+        return Ok(Value::Typed(runtime_id.into(), out.into()));
     }
     let valid = match crate::records::short(ty).to_ascii_lowercase().as_str() {
         "integer" | "int" | "long" | "number (integer)" => j.is_i64(),

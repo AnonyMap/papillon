@@ -107,10 +107,17 @@ Environment variables win over files: `db.host` is `PAPILLON_DB_HOST`. Adding `_
 |---|---|---|
 | `tasks.email` | true or false | Next task assignment |
 | `export.max-rows` | 1 to 1,000,000 | Next CSV export |
+| `webapi.requests-per-minute` | 1 to 1,000,000 | Next request to a Web API with no override |
 | `cleanup.screen-hours` | 1 to 365,000 | Newly opened screens |
 | `node.forget-hours` | 1 to 100,000 | Next node heartbeat |
 
 Each node uses its environment first, then explicit file entries, then the database, then built-in defaults. An explicit file entry wins even when it matches the built-in default. Commented examples have no effect. Restart a node after changing files or environment variables. Console changes need no restart. Use `papillon settings` on each node to check its values.
+
+## Web API rate limits
+
+Set **Requests per minute** in the Web API editor to a whole number from 1 to 1,000,000. Clear the field to inherit `webapi.requests-per-minute` (600 by default). Keep node settings consistent. The object override travels with exported packages.
+
+The first authorized request starts a 60-second window for that Web API’s UUID in PostgreSQL. All nodes, callers, test requests and relative paths share it. Authentication failures and denied requests do not count. Expression errors count. Changing the limit preserves the count until the window expires. An excess request returns HTTP 429 before the expression runs. Wait the number of seconds in `Retry-After` before trying again.
 
 ## Sign-in
 
@@ -205,15 +212,17 @@ Open the start node in the process modeler and choose **Timer → Start on a sch
 - **Once** runs at the chosen instant, or as soon as possible if it has passed. Saving unrelated changes does not rearm it. To schedule another run, change the time.
 - **Minutes** and **Hours** measure elapsed time. **Days**, **Weekly** and **Monthly** use the local clock. Select one or more weekdays or a day of the month. A schedule for the 31st skips shorter months. A repeated local hour uses the earlier occurrence for calendar schedules. A missing hour shifts forward an hour on recurrence. Choose an existing time for the first start.
 - Leave **Business calendar** blank for every date. Enter `Default` or an existing calendar name to filter out nonworking days and holidays using that calendar’s time zone. The time of day remains yours. A one-time start must land on a working date. The calendar is read when computing the next due date.
-- The engine uses the active account that saved or imported the current model version. Review schedules before importing, especially under an administrator account. Each occurrence starts at just that node with initial variable values and bypasses the start form. Supply defaults or initialize required data in the flow.
+- **Run as** shows the account bound to the pending start. Publishing the model or importing it binds the publisher or importer in this environment. A security or description edit leaves this account unchanged. Each start checks that the account is active and still has permission to start the model. After upgrading from schema 9, republish existing schedules under the intended account. Jobs without a recorded account fail closed. Review schedules before importing, especially under an administrator account. Each occurrence starts at just that node with initial variable values and bypasses the start form. Supply defaults or initialize required data in the flow.
 
-Check **Admin console → Background jobs** for a `start` job. An overdue job runs once after downtime. The next recurring time is the first future match, so missed intervals do not cause a burst. Runs can overlap. Disabling the timer and publishing removes the pending job. Already started instances continue. Check **Design changes** for `schedule`, `unschedule` and `timer-start` events. The last includes the process ID. Database changes commit with the job. External calls made by a step need their own duplicate protection after a crash.
+Check **Admin console → Background jobs** for a `start` job. An overdue job runs once after downtime. Importing a past one-time start skips it, explains why in the deployment log and records `schedule-skipped` in the audit log. Manually publishing a new past start runs it immediately. After five failed attempts the job waits for intervention. Publishing the model again resets failed or retrying starts even with the same schedule. It preserves healthy due dates and never repeats a consumed one-time start. The next recurring time is the first future match, so missed intervals do not cause a burst. Runs can overlap. Disabling the timer and publishing removes the pending job. Already started instances continue. Check **Design changes** for `schedule`, `unschedule` and `timer-start` events. The last includes the process ID. Database changes commit with the job. External calls made by a step need their own duplicate protection after a crash.
 
 ## Process error alerts
 
 In **Process Properties → Alerts**, add people, groups or an expression returning usernames, users or groups, for example `pp!initiator`. An empty list uses **Admin console → Settings → process.alerts**. Set that to comma-separated usernames and group IDs such as `ana,group:UUID` or one expression starting with `=`, such as `=pp!initiator`. The shipped default is blank. An expression that fails is logged and the remaining recipients still apply.
 
-Each active recipient gets a dismissible Home notification and a separate message in **Admin console → Email** if they have an email address. These are independent of assignment email preferences. Retrying the same failure does not send another alert, even after dismissal. A later visit to the step can alert again. Recipients get the model name, process number and step ID. Receiving a notice grants no repair rights.
+Failed scheduled starts use the same recipients, with the scheduled account as `pp!initiator` and initial variables. There is no process number yet. Across the cluster, each model and step can alert once every 15 minutes. Only the first 200 distinct active recipients in username order receive an alert. Prefer a small operations group.
+
+Each active recipient gets a dismissible Home notification and a separate message in **Admin console → Email** if they have an email address. These are independent of assignment email preferences. Retrying the same failure does not send another alert, even after dismissal. Restart creates a new attempt that can alert again after the 15-minute window. Recipients get the model name, process number and step ID. Receiving a notice grants no repair rights.
 
 ## Repair a process
 
@@ -313,7 +322,11 @@ Engine nodes run cleanup at startup and about every ten minutes. Use the same se
 | `cleanup.version-days` | 0 (keep indefinitely) | Days since an object XML version was archived. Active and paused processes keep their model and data type versions. Current objects and document files are unaffected. |
 | `cleanup.screen-hours` | 12 | Lifetime of a newly opened screen, in hours. Existing screens keep their original expiry. Reload an expired screen to continue. |
 
-Use whole numbers up to 365000. Screen lifetime must be at least one hour. Each pass removes up to 1000 eligible processes and 1000 archived versions per engine, plus expired screens.
+Use whole numbers up to 365000. Screen lifetime must be at least one hour. Each engine works in batches of up to 1000 eligible processes or versions for about a minute per category.
+
+In **Process Properties → Clean-up**, a model administrator can choose **Use system default**, **Delete** or **Archive**. Set an override of 1 to 365000 days after completion or cancellation. Publishing applies the current policy to all versions, even when the global default is zero. Active and paused runs stay live. Review policies before importing a model or shortening the period.
+
+Both actions remove the live process, tasks and assignments. Archive also saves the final variables, step history (up to 500 entries), status, name, times, initiator and model version in `pp_process_archive` in the same transaction. It keeps no attachment bytes or resumable state. **Monitor → Archived Processes** lists up to 300 recent summaries within the selected scope for initiators and model or system administrators with Designer access. Treat summaries as sensitive data. They remain until explicitly removed from the database and stay outside live reports.
 
 ## Plug-ins
 
@@ -540,7 +553,7 @@ Each finding has a severity, count, object or console link and suggested action.
 | Process data | Review models with 50 or more variables and any list variables, which may grow without a bound. The runtime check counts active or paused instances with at least 1 MiB of process variables measured as JSON text. |
 | Workload | Per model, review 100 or more active instances and any active for over 30 days. A paused instance indicates an error. An active instance with no live tokens can indicate a stranded join. |
 | Parallel steps | Review dynamic counts and parallel batches of at least 50. Sequential steps are excluded. |
-| Retention | Zero for `cleanup.process-days` keeps finished processes indefinitely. Review retention requirements before changing it. |
+| Retention | Zero for `cleanup.process-days` keeps finished processes indefinitely unless the model overrides it. Review retention requirements before changing it. |
 | Response Times | The serving node's top 20 rules and interfaces over six hourly buckets, with a mean of at least 500 ms. Count is calls. Restarting clears samples. |
 | Relationships | For both mapped keys, check appdata tables in `pg_stat_user_tables` for a valid, non-partial index with that column first in `pg_index`. Verify actual query plans before adding indexes. |
 | Runtime | Check this node's server errors since startup, jobs over a minute late or out of retries, failed or retrying email and nodes missing the 30-second heartbeat. Mail held because SMTP is disabled is excluded. |

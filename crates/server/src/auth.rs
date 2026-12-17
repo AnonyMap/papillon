@@ -52,7 +52,7 @@ fn cipher(key: &str) -> Result<ChaCha20Poly1305> { if key.len() < 16 { bail!("se
 pub fn encrypt(key: &str, text: &str) -> Result<Vec<u8>> { let n = ChaCha20Poly1305::generate_nonce(&mut OsRng); let mut v = n.to_vec(); v.extend(cipher(key)?.encrypt(&n, text.as_bytes()).map_err(|_| anyhow::anyhow!("Couldn't encrypt"))?); Ok(v) }
 pub fn decrypt(key: &str, b: &[u8]) -> Result<String> { if b.len() < 13 { bail!("Damaged secret") } Ok(String::from_utf8(cipher(key)?.decrypt(b[..12].into(), &b[12..]).map_err(|_| anyhow::anyhow!("Can't decrypt a stored credential. Is secret.key the same as before?"))?)?) }
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct User { pub username: String, pub name: String, pub role: String, pub must_change: bool, pub locale: String, pub zone: String, pub zone_override: String, #[serde(skip)] pub groups: HashSet<String> }
 impl User {
     pub fn admin(&self) -> bool { self.role == "admin" }

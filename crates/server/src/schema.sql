@@ -103,6 +103,10 @@ create table if not exists pp_process (id bigserial primary key, model text not 
   initiator text not null, parent bigint, parent_token bigint, started_at timestamptz not null default now(), ended_at timestamptz);
 create index if not exists pp_waiting_children on pp_process(parent) where status in ('active','paused');
 create index if not exists pp_process_status on pp_process(status);
+create table if not exists pp_process_archive (
+  id bigint primary key, model text not null, model_version int not null, initiator text not null,
+  ended_at timestamptz not null, summary jsonb not null, archived_at timestamptz not null default now());
+create index if not exists pp_archive_model on pp_process_archive(model,ended_at desc);
 create index if not exists pp_process_ended on pp_process(ended_at) where status in ('completed','cancelled');
 create index if not exists pp_process_running_model on pp_process(model,model_version) where status in ('active','paused');
 create index if not exists pp_object_version_at on pp_object_version(at);
@@ -163,6 +167,12 @@ create table if not exists pp_feed_comment (id bigserial primary key, entry bigi
 create table if not exists pp_process_alert (
   id bigserial primary key, username text not null, process bigint not null references pp_process on delete cascade,
   token bigint not null, message text not null, created_at timestamptz not null default now(), unique(username, process, token));
+-- A failed scheduled start has no process to reference.
+alter table pp_process_alert alter column process drop not null;
+create table if not exists pp_webapi_window (
+  api text primary key, resets timestamptz not null, requests int not null);
+create table if not exists pp_alert_window (
+  model text not null, node bigint not null, sent timestamptz not null, primary key(model,node));
 create table if not exists pp_mention (id bigserial primary key, username text not null, entry bigint not null references pp_feed_entry on delete cascade, unique(username,entry));
 -- An unpublished draft of a process model: saved without changing what processes start from
 create table if not exists pp_draft (uuid text primary key, model jsonb not null, base int not null, by_user text not null, at timestamptz not null default now());

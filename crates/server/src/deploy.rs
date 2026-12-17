@@ -112,6 +112,11 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
         let settings = ic.entries.keys().any(|(_, u)| *u == o.uuid);
         // The override row, not the text, tells us about an earlier customized import
         let mut same = reg.get(&o.uuid).is_some_and(|x| x.xml == o.xml || (!o.version.is_empty() && x.pkg_version == o.version && x.version == 1));
+        // Forge can edit a schedule without rotating the package version UUID.
+        // Unlike customized constants, these objects retain the deployed XML.
+        if same && matches!(o.kind.as_str(), "processModel" | "webApi") {
+            same = reg.get(&o.uuid).is_some_and(|x| x.xml == o.xml);
+        }
         // Re-importing the same XML upgrades a previously unreadable policy.
         if same && o.kind == "recordType" {
             same = reg.get(&o.uuid).is_some_and(|x| x.data["rowSecurity"] == o.data["rowSecurity"] && x.data["recordSecurity"] == o.data["recordSecurity"]);
@@ -175,7 +180,7 @@ fn import_one(app: &App, c: &mut Conn, o: &Object, ic: &icf::Icf, p: &Package, u
             crate::documents::import(&app.cfg, c, &o, ext, b, user)?;
         } else { notes.push("its file isn't in the package".into()) }
     }
-    store::save(&mut **c, &o, user, None)?;
+    store::save_as(&mut **c, &o, user, None, store::Publication::Import(&mut notes))?;
     Ok(notes)
 }
 /// Creates tables for imported record types and data stores, so apps can run straight away.

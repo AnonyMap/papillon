@@ -167,6 +167,12 @@ impl Store {
 
 /// Saves an object. With `expect`, refuses if someone else saved first.
 pub fn save(c: &mut impl postgres::GenericClient, o: &Object, user: &str, expect: Option<i32>) -> Result<i32> {
+    save_as(c, o, user, expect, Publication::Publish)
+}
+
+pub enum Publication<'a> { Publish, Metadata, Import(&'a mut Vec<String>) }
+
+pub fn save_as(c: &mut impl postgres::GenericClient, o: &Object, user: &str, expect: Option<i32>, publication: Publication<'_>) -> Result<i32> {
     // One writer at a time keeps revision numbers in commit order for the caches
     c.execute("select pg_advisory_xact_lock(7271002)", &[])?;
     let old = c.query_opt("select version, name, xml, deleted from pp_object where uuid=$1 for update", &[&o.uuid])?;
@@ -184,9 +190,10 @@ pub fn save(c: &mut impl postgres::GenericClient, o: &Object, user: &str, expect
     c.execute("insert into pp_object(uuid,kind,name,description,parent,path,xml,data,pkg_version,version,updated_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
         on conflict (uuid) do update set kind=$2,name=$3,description=$4,parent=$5,path=$6,xml=$7,data=$8,pkg_version=$9,version=$10,updated_by=$11,updated_at=now(),deleted=false,rev=nextval('pp_rev')",
         &[&o.uuid, &o.kind, &o.name, &o.description, &o.parent, &o.path, &o.xml, &o.data, &o.version, &v, &user])?;
-    if o.kind == "processModel" {
+    if o.kind == "processModel" && !matches!(publication, Publication::Metadata) {
         let previous = old.as_ref().filter(|r| !r.get::<_, bool>(3)).map(|r| r.get::<_, &str>(2));
-        crate::proc::publish_timers(c, &o.uuid, previous, &o.xml, user)?;
+        let log = match publication { Publication::Import(notes) => Some(notes), _ => None };
+        crate::proc::publish_timers(c, &o.uuid, previous, &o.xml, user, log)?;
     }
     if o.kind == "group" {
         for (k, g) in [("users", false), ("groups", true)] { for m in o.data[k].as_array().into_iter().flatten().filter_map(|m| m.as_str()) { c.execute("insert into pp_group_member values ($1,$2,$3) on conflict do nothing", &[&o.uuid, &m, &g])?; } }

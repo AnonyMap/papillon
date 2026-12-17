@@ -39,6 +39,18 @@ impl Calendar {
     pub fn working_day(&self, utc: NaiveDateTime) -> Result<bool> {
         Ok(self.working(crate::zone::wall(utc, crate::zone::parse(&self.zone)?)?.date()))
     }
+    /// First instant of the next open date, in the calendar's own zone.
+    pub fn next_working_date(&self, utc: NaiveDateTime) -> Result<NaiveDateTime> {
+        self.validate()?;
+        let tz = crate::zone::parse(&self.zone)?;
+        let mut date = crate::zone::wall(utc, tz)?.date();
+        loop {
+            date = date.succ_opt().ok_or_else(range_error)?;
+            if self.working(date) {
+                return crate::zone::utc_lenient(date.and_time(NaiveTime::MIN), tz);
+            }
+        }
+    }
     fn working(&self, d: NaiveDate) -> bool { self.weekday(d) && !self.holidays.contains(&d) }
 
     // Count whole weeks first, then the last partial week. Both endpoints count.

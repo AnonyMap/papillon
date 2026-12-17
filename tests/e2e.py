@@ -1355,6 +1355,42 @@ def main():
     assert c == 200, r
     eq("guidance clears after saving the correction", unused_inputs(), [])
 
+    section("Web API limits across nodes")
+    def rate_limits():
+        setting = "/suite/api/admin/settings/webapi.requests-per-minute"
+        eq("invalid cluster limit refused",adm("PUT",setting,{"value":"0"})[0],400)
+        eq("set shared fallback",adm("PUT",setting,{"value":"1"})[0],200)
+        def create(name,expr):
+            code, obj = adm("POST",S+"objects",dict(kind="webApi",app=app,name="EQ_"+name,url=name,method="GET",expression=expr))
+            assert code == 200,obj
+            return obj["uuid"]
+        uid = create("quota",'a!httpResponse(statusCode: 200, body: "OK")')
+        path = S+"objects/"+uid
+        url = "/suite/webapi/quota"
+        def limit(value):
+            current = adm("GET",path)[1]
+            return adm("PUT",path,dict(version=current["version"],change={"fields":{"papillonRequestsPerMinute":value}}))[0]
+        eq("anonymous request consumes no slot",Client(a).raw("GET",url)[0],401)
+        responses = race(a,b,lambda node: adm.raw("GET",url,node=node))
+        eq("only one node gets the last slot",sorted(r[0] for r in responses),[200,429])
+        retry = next(r[2] for r in responses if r[0]==429).get("Retry-After")
+        check("retry delay in seconds",retry and 1<=int(retry)<=60,retry)
+        eq("invalid object override refused",limit("1.5"),400)
+        eq("set object override",limit("2"),200)
+        eq("another node reads the override",adm("GET",path,node=b)[1]["data"]["requestsPerMinute"],"2")
+        eq("raising limit preserves used slot",dev.raw("GET",url+"/path",node=b)[0],200)
+        eq("relative paths and credentials share quota",adm.raw("GET",url)[0],429)
+        assert sql(f"update pp_webapi_window set resets=now()-interval '1 second' where api='{uid}'")
+        eq("next window opens",adm.raw("GET",url,node=b)[:2],(200,b"OK"))
+        eq("clear override",limit(""),200)
+        eq("default applies immediately",adm.raw("GET",url)[0],429)
+        create("quotaerror",'"No HTTP response"')
+        eq("another API gets its own window",adm.raw("GET",url+"error")[0],500)
+        eq("expression failures still count",adm.raw("GET",url+"error",node=b)[0],429)
+        eq("restore system limit",adm("DELETE",setting)[0],200)
+        eq("default restored",adm.raw("GET",url)[0],200)
+    rate_limits()
+
     section("Timers, email and failover")
     api = {"kind": "webApi", "name": "DEE_Get", "app": mine, "url": "shared/path"}
     get_api = made(**api)
@@ -1440,6 +1476,14 @@ def main():
         time.sleep(1)
         eq("two engines and republishing do not repeat one start",count(),"1")
         eq("one audited timer start",sql_one(f"select count(*) from pp_audit where action='timer-start' and target='{uuid}'"),"1")
+        code, package, _ = adm.raw("GET", S+"export?ids="+uuid)
+        assert code==200
+        code, job = pr.form(f"{DEP}/deployments", {"name":"Past timer","packageFileName":"past.zip"}, [("past.zip",package)])
+        assert code==200 and wait_for(pr,"deployments",job["uuid"])["status"]=="COMPLETED", job
+        check("deployment log explains skipped timer","Skipped past one-time start" in pr("GET",f"{DEP}/deployments/{job['uuid']}/log")[1])
+        eq("promotion skips and logs expired one-off",psql(f"select count(*) from pp_audit where target='{uuid}' and action='schedule-skipped'", "prod").stdout.splitlines()[2].strip(),"1")
+        eq("no immediate start on import",psql(f"select count(*) from pp_process where model='{uuid}'", "prod").stdout.splitlines()[2].strip(),"0")
+        m["alerts"] = [dict(kind="user",value="ben")]
         m["nodes"][0]["schedule"].update(at="2090-01-02T09:30",repeat="hours",every=3,calendar="Default")
         publish(m)
         due = f"kind='start' and payload->>'model'='{uuid}'"
@@ -1458,8 +1502,33 @@ def main():
             update pp_job set run_at=now() where {due}""")
         assert until(lambda: sql_one(f"select attempts from pp_job where {due}")=="1")
         eq("failed reschedule rolls back the start",count(),"1")
+        notice = "select count(*) from pp_process_alert where username='ben' and message like 'Scheduled start failed for EQ Schedule Lab%'"
+        eq("failure outside the process alerts the same recipient",sql_one(notice),"1")
+        eq("scheduled failure queues email",sql_one("select count(*) from pp_outbox where body like 'Scheduled start failed for EQ Schedule Lab%'"),"1")
         eq("rollback also undoes the audit event",sql_one(f"select count(*) from pp_audit where action='timer-start' and target='{uuid}'"),"1")
         assert sql("drop trigger reject_next on pp_job; drop function reject_reschedule()")
+        publish(m)
+        eq("republishing resets a retry",sql_one(f"select attempts,error is null from pp_job where {due}"),"0|t")
+        roles = {"ADMIN_OWNER":{"users":["admin","dee"]}}
+        publish(m,roles=roles)
+        assert dee("PUT",path,dict(version=read()["version"],model=m))[0]==200
+        def security(owners):
+            assert adm("PUT",path,dict(version=read()["version"],roles={"ADMIN_OWNER":{"users":owners}}))[0]==200
+        security(["admin"])
+        eq("security edits preserve the run account",read()["scheduleUsers"],{"0":"dee"})
+        assert sql(f"update pp_alert_window set sent=now()-interval '16 minutes' where model='{uuid}'; update pp_job set attempts=4,run_at=now() where {due}")
+        assert until(lambda: sql_one(f"select attempts from pp_job where {due}")=="5")
+        eq("revoked publisher cannot run as admin",count(),"1")
+        eq("lost access alerts the model recipients",sql_one(notice),"2")
+        security(["admin","dee"])
+        assert dee("PUT",path,dict(version=read()["version"],model=m))[0]==200
+        eq("republishing revives a dead job",sql_one(f"select attempts,isfinite(run_at),error is null from pp_job where {due}"),"0|t|t")
+        security(["admin","dee"])
+        assert sql(f"update pp_user set active=false where username='dee'; update pp_job set run_at=now() where {due}")
+        assert until(lambda: sql_one(f"select attempts from pp_job where {due}")=="1")
+        eq("inactive publisher cannot run",count(),"1")
+        eq("repeated scheduled failure suppressed",sql_one(notice),"2")
+        assert sql("update pp_user set active=true where username='dee'")
         assert sql(f"update pp_job set run_at=now()+interval '1 hour' where {due}")
         assert b.cli("restart").returncode==0 and a.cli("restart").returncode==0
         job_id = sql_one(f"select id from pp_job where {due}")
@@ -1467,6 +1536,7 @@ def main():
         assert until(lambda: count()=="2")
         time.sleep(1)
         eq("one retry across two restarted engines",count(),"2")
+        eq("start still acts as publisher",sql_one(f"select initiator from pp_process where model='{uuid}' order by id desc limit 1"),"dee")
         eq("one future recurrence remains",sql_one(f"select count(*) from pp_job where {due} and run_at>now()"),"1")
         m["nodes"] = [step(0,"core.0","Start",[1]),step(1,"core.4","Gate",[2],rules=[dict(expr="pv!amount > 0",to=2)]),step(2,"core.1","End",[])]
         m["pvs"] = [dict(name="amount",type="Integer",value=0)]
@@ -1487,6 +1557,11 @@ def main():
         eq("model administrator retries a node",apply(snapshot(),"resume"),200)
         eq("dismissed error stays dismissed after retry",alert_list(ana),[])
         eq("one email per recipient even after retry",sql_one(f"select count(*) from pp_outbox where body like 'Process {pid} (%'"),"3")
+        duplicate = start()
+        eq("a second process at the same step is suppressed",sql_one(f"select count(*) from pp_process_alert where process={duplicate}"),"0")
+        assert sql(f"update pp_alert_window set sent=now()-interval '16 minutes' where model='{uuid}'")
+        eq("restart is a fresh attempt",apply(snapshot(),"restart"),200)
+        eq("restart alerts again outside the window",len(alert_list(ana)),1)
         old = snapshot()
         eq("invalid integer refused",apply(old,"edit",{"amount":2.5}),400)
         eq("model administrator edits a typed value",apply(old,"edit",{"amount":7}),200)
@@ -1494,6 +1569,7 @@ def main():
         eq("resume after fixing variable",apply(snapshot(),"resume"),200)
         eq("fixed value persisted",sql_one(f"select status,pvs->>'amount' from pp_process where id={pid}"),"completed|7")
         eq("repairs audited",sql_one(f"select count(*) from pp_audit where target='{pid}' and action in ('process-edit','process-resume')"),"3")
+        assert sql(f"update pp_alert_window set sent=now()-interval '16 minutes' where model='{uuid}'")
         m["alerts"] = []
         publish(m)
         setting = "/suite/api/admin/settings/process.alerts"
@@ -1523,6 +1599,28 @@ def main():
         check("health report sees a stranded join",any(f["check"]=="Stuck without a runnable path" and f["count"] for f in findings))
         eq("release a stuck join",dee("POST",endpoint,dict(revision=data["revision"],variables={},action="skip",joinNode=1))[0],200)
         eq("release continues through end",sql_one(f"select status from pp_process where id={pid}"),"completed")
+        rt = adm("POST", S+"objects", dict(kind="recordType",name="EQ Repair Order",app=app,table="repair_order",
+            fields=[dict(name="id",type="Integer",key=True),dict(name="label",type="Text")]))[1]["uuid"]
+        m["pvs"] = [dict(name="order",type="{urn:com:appian:recordtype:datatype}"+rt)]
+        m["nodes"] = [step(0,"core.0","Start",[1]),step(1,"core.4","Check",[2],rules=[dict(expr="not(isnull(pv!order))",to=2)]),
+            step(2,"internal3.write_records_to_source_23r3","Write Records",[3],params=[P_("Records","pv!order")]),step(3,"core.1","End",[])]
+        publish(m)
+        pid = start()
+        endpoint = f"/suite/api/processes/{pid}/repair"
+        def fix(action, variables):
+            state = adm("GET",endpoint)[1]
+            return adm("POST",endpoint,dict(revision=state["revision"],token=state["tokens"][0]["id"],variables=variables,action=action))[0]
+        eq("edit pv!order",fix("edit",{"order":{"label":"Repaired"}}),200)
+        eq("resume into Write Records",fix("resume",{}),200)
+        eq("repaired value has a usable record type",sql_one("select label from appdata.repair_order"),"Repaired")
+        assert sql(f"""insert into pp_user(username) select 'captest'||i from generate_series(1,205) i;
+            insert into pp_group_member select '{groups["EQ Approvers"]}','captest'||i,false from generate_series(1,205) i;
+            update pp_alert_window set sent=now()-interval '16 minutes' where model='{uuid}'""")
+        m["alerts"] = [dict(kind="group",value=groups["EQ Approvers"])]
+        publish(m)
+        capped = start()
+        eq("large group stops at 200 recipients",sql_one(f"select count(*) from pp_process_alert where process={capped}"),"200")
+        assert sql("delete from pp_group_member where member like 'captest%'; delete from pp_user where username like 'captest%'")
     process_exercises()
 
     section("Task email preferences")
@@ -4043,6 +4141,37 @@ def main():
     eq("removing it removes the bars", anon_b("GET", "/suite/api/marking")[1], None)
 
     section("Automatic clean-up")
+    def retention_example(action,days,age):
+        code, made = adm("POST",S+"objects",dict(kind="processModel",app=app,name=f"EQ Retain {days}"))
+        assert code == 200, made
+        path = S+"objects/"+made["uuid"]
+        original = adm("GET",path)[1]
+        model = original["model"]
+        model["pvs"] = [dict(name="total",type="Integer",value=37)]
+        model["nodes"] = [step(0,"core.0","Start",[1]),step(1,"core.1","Done",[])]
+        model["cleanup"] = dict(action=action,days=0)
+        eq("zero-day override refused",adm("PUT",path,dict(version=original["version"],model=model))[0],400)
+        model["cleanup"]["days"] = days
+        code, saved = adm("PUT",path,dict(version=original["version"],model=model))
+        assert code == 200, saved
+        eq("published retention round trip",adm("GET",path,node=b)[1]["model"]["cleanup"],model["cleanup"])
+        pid = adm("POST",path+"/start",{"inputs":{}})[1]["id"]
+        assert sql(f"update pp_process set ended_at=now()-interval '{age} days' where id={pid}")
+        return pid
+    archived = retention_example("archive",2,3)
+    removed = retention_example("delete",3,4)
+    kept = retention_example("archive",30,9)
+    expected_history = adm("GET",S+f"process/{archived}")[1]["state"]["log"]
+    assert expected_history
+    # Simulate unavailable archive storage. The live rows and all other
+    # effects of this cleanup batch must survive rejection of the insert.
+    assert sql("""create sequence archive_attempt; create function reject_archive() returns trigger language plpgsql as $$
+        begin perform nextval('archive_attempt'); raise exception 'archive storage offline'; end $$;
+        create trigger no_archive before insert on pp_process_archive for each row execute function reject_archive()""")
+    assert b.cli("restart").returncode == 0
+    assert until(lambda: sql_one("select is_called from archive_attempt")=="t")
+    eq("failed archive leaves live data",sql_one(f"select count(*) from pp_process where id in ({archived},{removed})"),"2")
+    assert sql("drop trigger no_archive on pp_process_archive; drop function reject_archive(); drop sequence archive_attempt")
     assert sql("update pp_api_key set expires=now()-interval '91 days' where name='short'; update pp_api_key set expires=now()-interval '89 days' where name='dated'")
     assert sql("""insert into pp_process(model,model_version,name,status,pvs,state,initiator,ended_at)
         select 'cleanup-test',v,'Test',s,'{}','{}','admin',now()-d*interval '1 day'
@@ -4063,11 +4192,21 @@ def main():
     eq("upgrade keeps historical operations without invented changes", [(x["operation"], x["changes"]) for x in history()], [("Updated", []), ("Created", [])])
     check("expired screens are removed", until(lambda: sql_one("select count(*) from pp_ui where id='cleanup-test'") == "0"))
     eq("cleanup keeps permanent and recently expired keys", sql_one("select string_agg(distinct name, ',' order by name) from pp_api_key where name in ('short','dated','e2e')"), "dated,e2e")
+    eq("archiving removes the live instance",adm("GET",S+f"process/{archived}")[0],404)
+    eq("deleted process leaves no archive",adm("GET",S+f"archive/{removed}")[0],404)
+    eq("per-model deletion works with global cleanup off",adm("GET",S+f"process/{removed}")[0],404)
+    summaries = adm("GET",S+"monitor?app="+app,node=b)[1]["archives"]
+    eq("Monitor lists the archived run",[x["id"] for x in summaries],[archived])
+    summary = adm("GET",S+f"archive/{archived}",node=b)[1]
+    eq("summary has final variables and history",(summary["variables"],summary["history"]),({"total":37},expected_history))
+    eq("unrelated designer cannot open summary",dee("GET",S+f"archive/{archived}")[0],404)
     eq("process history stays by default", sql_one(models), "1,2,3,4,5")
     eq("object history stays by default", sql_one(versions), "1,2,3,4")
     assert b.cli("configure", "--unattended", "--set", "cleanup.process-days=7", "--set", "cleanup.version-days=14", "--set", "cleanup.screen-hours=2").returncode == 0
     assert b.cli("restart").returncode == 0
     check("only old finished processes go", until(lambda: sql_one(models) == "1,2,5"), sql_one(models))
+    eq("longer override wins over cluster default",adm("GET",S+f"process/{kept}")[0],200)
+    eq("subsequent cleanup retains summary",adm("GET",S+f"archive/{archived}")[1],summary)
     check("active, paused and recent versions survive", until(lambda: sql_one(versions) == "1,2,4"), sql_one(versions))
     c, screen = dev("POST", "/suite/api/screen", {"kind":"preview", "expression":"1"}, node=b)
     assert c == 200, screen
