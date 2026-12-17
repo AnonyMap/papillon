@@ -1518,6 +1518,29 @@ def main():
         eq("complete independent vote",vote.send("Done")[0],200)
         eq("only last vote advances",sql_one(f"select status from pp_process where id={pid18(repeated18)}"),status)
 
+    serial20 = model("A20 Sequential",[],[start18,step(1,"internal.17","A20 Serial",[2],
+        multi=dict(kind=2,sequential=True,expr='{"ben","ana"}'),assignees=[dict(kind="expression",value="tp!instanceItem")]),end18])
+    eq("sequential activity waits",started(serial20,{})["status"],"active")
+    for who, expected in [(ben,"ben"),(ana,"ana")]:
+        eq("only the current task is open",sql_one(f"select a.id from pp_task t join pp_task_assignee a on a.task=t.id where t.process={pid18(serial20)} and t.status='assigned'"),expected)
+        eq("submit sequential task", Screen(who,kind="task",id=task18(who,"A20 Serial")).send("Done",node=b)[0],200)
+    eq("sequential task batch ends once",sql_one(f"select status from pp_process where id={pid18(serial20)}"),"completed")
+
+    def chain20(user):
+        first = step(1,"internal.17","A20 First",[2],assignees=[dict(kind="user",value="ben")])
+        script = step(2,"internal.16","Continue",[3])
+        first["to"][0]["chained"] = script["to"][0]["chained"] = True
+        mid = model("A20 Chain "+user,[],[start18,first,script,step(3,"internal.17","A20 Next",[4],assignees=[dict(kind="user",value=user)]),step(4,"core.1","End",[])])
+        started(mid,{})
+        code, response = Screen(ben,kind="task",id=task18(ben,"A20 First")).send("Done")
+        assert code == 200 and response["done"],response
+        who = ben if user == "ben" else ana
+        task_id = task18(who,"A20 Next")
+        eq("chain only to the submitter "+user,response.get("nextTask"),task_id if user == "ben" else None)
+        eq("chained task remains a regular task",Screen(who,kind="task",id=task_id).send("Done")[0],200)
+    chain20("ben")
+    chain20("ana")
+
     section("Upgrade running processes")
     flow = model("REV Waiting", [("result", "Text")], [step(0, "core.0", "Start", [1]),
         step(1, "internal.17", "Review revision", [2], assignees=[{"kind": "user", "value": "ben"}]), step(2, "core.1", "End", [])])

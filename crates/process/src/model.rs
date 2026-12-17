@@ -42,7 +42,7 @@ pub struct Timer { pub amounts: Vec<(String, String)>, pub to: Option<i64>, pub 
 pub struct Sub { pub model: String, pub asynchronous: bool, pub inputs: Vec<Output>, pub outputs: Vec<Output> }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct Multi { pub kind: i64, pub expr: String }
+pub struct Multi { pub kind: i64, pub expr: String, pub sequential: bool }
 /// When a task is due. `amount` is a number or expression in `unit`s (minutes, hours or days) after the task starts,
 /// or `absolute` is an expression giving the date and time.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -187,7 +187,7 @@ fn node(n: X) -> Node {
         let conns = x.kids("connection");
         o.exceptions = x.kids("timer-trigger").iter().enumerate().map(|(i, t)| timer(*t, conns.get(i).or(conns.first()).map(|c| int(c.txt("to"))))).collect();
     }
-    if let Some(s) = n.path(&["multiple-instance", "spawning", "instances"]) { o.multi = Some(Multi { kind: s.attr("id").and_then(|v| v.parse().ok()).unwrap_or(0), expr: s.txt("expression") }).filter(|m| !m.expr.trim().is_empty()); }
+    if let Some(s) = n.path(&["multiple-instance", "spawning", "instances"]) { o.multi = Some(Multi { kind: s.attr("id").and_then(|v| v.parse().ok()).unwrap_or(0), expr: s.txt("expression"), sequential: n.path(&["multiple-instance", "spawning"]).is_some_and(|x| x.txt("execute-in-parallel") == "false") }).filter(|m| !m.expr.trim().is_empty()); }
     o.assignees = assignees_of(n.child("assignments"));
     o.join = match n.txt("papillonJoin").as_str() { "all" => Join::All, "first" => Join::First, _ => Join::Each };
     o.run_as_designer = n.txt("papillonRunAsDesigner") == "true";
@@ -319,7 +319,7 @@ fn new_node(n: &Node) -> String {
     format!("<node uuid=\"{}\">\n          <guiId>{}</guiId><owner/><icon id=\"{ic}\"/><picon id=\"{ic}\"/><fname>{nm}</fname><x>{}</x><y>{}</y><display>{nm}</display><desc>{}</desc><notify>{notify}</notify>{join}{handoff}{actor}{start}{filter}<confirmation-url/><lane>{lane}</lane><overrideLaneAssignment>{own}</overrideLaneAssignment>{}\n          <ac><local-id>{}</local-id><name>{}</name><acps>{a}</acps><custom-params>{c}</custom-params><output-exprs>{}</output-exprs><requires-user-interaction>{}</requires-user-interaction><run-as><performer id=\"0\"/></run-as><form-map>{}</form-map><helper-class/></ac>\n          <multiple-instance>{multi}</multiple-instance><escalations>{escal}</escalations><connections>{}</connections><associations/><target-completion>5.0</target-completion><target-lag>1.0</target-lag><attachments/><notes/><lingering>false</lingering><on-create-ignore-if-active>false</on-create-ignore-if-active><on-create-delete-previous-active>false</on-create-delete-previous-active><on-complete-delete-previous-completed>false</on-complete-delete-previous-completed><pre-triggers>{}</pre-triggers><post-triggers/><event-producers>{}</event-producers><exception-flow>{excf}</exception-flow><label><fontColor>#000000</fontColor><fontFamily>Arial, Helvetica, Sans-Serif</fontFamily><fontSize>12</fontSize><bold>false</bold><italics>false</italics><underline>false</underline></label><deadline>{dl}</deadline><allowsBack>false</allowsBack><refreshDefaultValues>false</refreshDefaultValues><on-complete-keep-form-data>false</on-complete-keep-form-data><skipNotification>false</skipNotification>\n        </node>",
         if n.uuid.is_empty() { papillon_package::new::id() } else { n.uuid.clone() }, n.id, n.x, n.y, loc(""), if n.kind == "internal.17" { format!("<assignments>{}</assignments>", assignments(n)) } else { String::new() }, esc(&n.kind), esc(kind_label(&n.kind)), outputs(n), n.kind != "internal.16", n.form.as_ref().map(form_xml).unwrap_or_default(), conns(n), timers(n), if n.terminate { "<terminate-producer index=\"0\"/>" } else { "" }, ic = icon(&n.kind), notify = n.notify, escal = escalations_xml(n), excf = exception_xml(n), dl = deadline_xml(&n.deadline), lane = n.lane.map(|l| l.to_string()).unwrap_or_default(), own = n.own_assignees)
 }
-fn multi_xml(m: &Multi) -> String { format!("<spawning><instances id=\"{}\"><next-spawn-new>false</next-spawn-new><expression>{}</expression></instances><execute-in-parallel>true</execute-in-parallel><allow-mni-batching>false</allow-mni-batching><parallel-merge-type>2</parallel-merge-type><complexnode-merge-expression/></spawning>", m.kind, esc(&m.expr)) }
+fn multi_xml(m: &Multi) -> String { format!("<spawning><instances id=\"{}\"><next-spawn-new>false</next-spawn-new><expression>{}</expression></instances><execute-in-parallel>{}</execute-in-parallel><allow-mni-batching>false</allow-mni-batching><parallel-merge-type>2</parallel-merge-type><complexnode-merge-expression/></spawning>", m.kind, esc(&m.expr), !m.sequential) }
 fn plain(j: &serde_json::Value) -> String { match Value::from_json(j) { Value::Null => String::new(), Value::Bool(b) => b.to_string(), v => esc(&v.to_text()) } }
 fn same<T: Serialize>(a: &T, b: &T) -> bool { serde_json::to_value(a).ok() == serde_json::to_value(b).ok() }
 

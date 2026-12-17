@@ -148,7 +148,7 @@ async function lone(src, active, done) {
     o.task.reassign && btn('Reassign', reassign),
     o.task.return && btn('Return to group', () => change('return')));
   shell(active, [actions, box], o.title);
-  live = runScreen(box, o, { go: nav('/suite/records'), done: () => { toast(done); go('/suite/'); } });
+  live = runScreen(box, o, { go: nav('/suite/records'), done: next => { toast(done); go(next ? '/suite/tasks/' + next : '/suite/'); } });
 }
 function actionBar(list, src, after) {
   return list?.length ? h('div', { class: 'btn-row' }, list.map(a => btn(a.title, async () => {

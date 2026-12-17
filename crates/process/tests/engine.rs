@@ -46,7 +46,7 @@ fn eng<'a>(m: &'a Model, h: &'a H) -> Engine<'a> { Engine { model: m, host: h, p
 }
 #[test] fn repeated_step_count_is_not_truncated() {
     for count in [1000, 1001] {
-        let mut x = n(1, "service", &[2]); x.multi = Some(Multi { kind: 4, expr: format!("={count}") });
+        let mut x = n(1, "service", &[2]); x.multi = Some(Multi { sequential: false, kind: 4, expr: format!("={count}") });
         let m = Model { nodes: vec![n(0, "core.0", &[1]), x, n(2, "core.1", &[])], ..Default::default() };
         let h = H::default(); let (s, _, f) = go(&m, &h, &[]);
         if count == 1000 { assert_eq!(f, Flow::Completed); assert_eq!(h.services.borrow().len(), 1000); }
@@ -57,7 +57,7 @@ fn eng<'a>(m: &'a Model, h: &'a H) -> Engine<'a> { Engine { model: m, host: h, p
     }
 }
 #[test] fn subprocess_per_item_with_outputs() {
-    let mut x = n(1, "internal.38", &[2]); x.multi = Some(Multi { kind: 2, expr: "=items".into() }); x.sub = Some(Sub { model: "child".into(), inputs: vec![out("one", "=pv!items")], outputs: vec![out("answers", "answer")], ..Default::default() });
+    let mut x = n(1, "internal.38", &[2]); x.multi = Some(Multi { sequential: false, kind: 2, expr: "=items".into() }); x.sub = Some(Sub { model: "child".into(), inputs: vec![out("one", "=pv!items")], outputs: vec![out("answers", "answer")], ..Default::default() });
     let m = Model { pvs: vec![pv("items", "Text?list"), pv("answers", "Integer?list")], nodes: vec![n(0, "core.0", &[1]), x, n(2, "core.1", &[])], ..Default::default() };
     let h = H::default(); let (_, p, f) = go(&m, &h, &[("items", Value::list(vec![Value::text("a"), Value::text("b")]))]);
     assert_eq!(f, Flow::Completed); assert_eq!(h.subs.borrow().iter().map(|s| s.1["one"].to_text()).collect::<Vec<_>>(), ["a", "b"]); assert_eq!(p["answers"].to_text(), "42; 42");
@@ -113,7 +113,7 @@ fn at_step_limit(last: Node) -> Flow {
     let mut m = parse(&x).unwrap(); assert_eq!((m.name.as_str(), m.nodes.len()), ("Order & ship", 2)); assert_eq!(write(&x, &m).unwrap(), x);
     let mut g = n(2, "core.4", &[3, 4]); g.rules = vec![Rule { expr: "=pv!n<3".into(), to: 3 }]; g.default_to = Some(4);
     let mut u = n(3, "internal.17", &[1]); u.assignees = vec![Assignee { kind: "expression".into(), value: "=pp!initiator".into() }, Assignee { kind: "group".into(), value: "g1".into() }]; u.form = Some(Form { expression: "rule!F(a: ac!a)".into(), interface: Some("i1".into()), inputs: vec![("a".into(), "ac!a".into())] }); u.params = vec![Param { name: "a".into(), ty: "{http://www.w3.org/2001/XMLSchema}string".into(), expr: "=pv!n & \"<b>\"".into(), save_to: "t".into(), custom: true, ..Default::default() }];
-    let mut sp = n(4, "internal.38", &[5]); sp.sub = Some(Sub { model: "m2".into(), asynchronous: true, inputs: vec![out("x", "=pv!n")], outputs: vec![out("n", "total")] }); sp.multi = Some(Multi { kind: 2, expr: "=pv!l".into() });
+    let mut sp = n(4, "internal.38", &[5]); sp.sub = Some(Sub { model: "m2".into(), asynchronous: true, inputs: vec![out("x", "=pv!n")], outputs: vec![out("n", "total")] }); sp.multi = Some(Multi { sequential: true, kind: 2, expr: "=pv!l".into() });
     let mut tm = n(5, "core.7", &[1]); tm.timers = vec![Timer { amounts: vec![("hours".into(), "2".into())], ..Default::default() }];
     m.nodes.extend([g, u, sp, tm]); m.nodes[0].to[0].to = 2; m.nodes[0].x = 5; m.pvs = vec![Pv { name: "n".into(), ty: "{http://www.w3.org/2001/XMLSchema}int".into(), parameter: true, value: serde_json::json!(7), ..Default::default() }, Pv { name: "c".into(), ty: "{urn:x}Thing?list".into(), ..Default::default() }];
     let y = write(&x, &m).unwrap(); let r = parse(&y).unwrap();
@@ -260,4 +260,69 @@ fn a_subprocess_never_runs_as_the_designer() {
     let h = H::default();
     assert_eq!(go(&m, &h, &[]).2, Flow::Completed);
     assert_eq!(h.subs.borrow().len(), 1);
+}
+
+#[test]
+fn sequential_tasks_keep_the_snapshot_across_waits() {
+    let mut task = n(1, "internal.17", &[2]);
+    task.multi = Some(Multi { sequential: true, kind: 2, expr: r#"={"ana","ben"}"#.into() });
+    task.assignees.push(Assignee { kind: "expression".into(), value: "=tp!instanceItem".into() });
+    task.outputs.push(out("owners", "tp!instanceItem"));
+    let m = Model { pvs: vec![pv("owners", "Text?list")], nodes: vec![n(0,"core.0",&[1]),task,n(2,"core.1",&[])], ..Default::default() };
+    let h = H::default();
+    let (mut s, mut p, f) = go(&m, &h, &[]);
+    assert_eq!(f, Flow::Active);
+    let e = eng(&m, &h);
+    for (i, name) in ["ana", "ben"].iter().enumerate() {
+        assert_eq!(h.tasks.borrow().len(), i+1);
+        assert_eq!(h.tasks.borrow()[i].2, *name);
+        s = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+        let task = s.tokens.iter().find(|t| t.state == "task").unwrap().clone();
+        e.finish(&mut s, &mut p, &task, Fields::new()).unwrap();
+        assert_eq!(e.run(&mut s,&mut p), if i == 0 { Flow::Active } else { Flow::Completed });
+    }
+    assert_eq!(p["owners"].to_text(),"ana; ben");
+    assert_eq!(s.done[&2],1);
+}
+
+#[test]
+fn earliest_exception_interrupts_one_activity_and_stale_timers_do_nothing() {
+    let limit = |seconds: i64, to| Timer { amounts: vec![("seconds".into(),seconds.to_string())], to, ..Default::default() };
+    for kind in ["internal.17", "core.7"] {
+        let mut x = n(1,kind,&[2]);
+        x.assignees.push(Assignee { kind:"user".into(),value:"ana".into() });
+        if kind == "internal.17" { x.multi = Some(Multi { kind:4,expr:"3".into(),sequential:false }); }
+        else { x.timers.push(limit(90,None)); }
+        x.exceptions = vec![limit(60,Some(3)),limit(30,Some(4))];
+        let m = Model { nodes: vec![n(0,"core.0",&[1]),x,n(2,"core.1",&[]),n(3,"core.1",&[]),n(4,"core.1",&[])], ..Default::default() };
+        let h = H::default();
+        let (mut s,mut p,f) = go(&m,&h,&[]);
+        assert_eq!(f,Flow::Active);
+        let e = eng(&m,&h);
+        let timers = h.timers.borrow().clone();
+        assert_eq!(timers.len(),if kind == "internal.17" { 3 } else { 1 });
+        assert!(e.timer(&mut s,&mut p,timers[0]).unwrap());
+        for token in timers { assert!(!e.timer(&mut s,&mut p,token).unwrap()) }
+        assert_eq!(e.run(&mut s,&mut p), Flow::Completed);
+        assert_eq!(s.done.get(&4),Some(&1));
+        assert!(!s.done.contains_key(&2) && !s.done.contains_key(&3));
+    }
+}
+
+#[test]
+fn chaining_stops_at_the_limit_or_an_ambiguous_path() {
+    let mut m = Model::default();
+    for id in 0..=51 {
+        let mut x = n(id, if id == 0 || id == 51 { "internal.17" } else { "internal.16" }, &[id+1]);
+        x.to[0].chained = true;
+        m.nodes.push(x);
+    }
+    assert_eq!(m.chained_task(0),None);
+    m.nodes[50].kind = "internal.17".into();
+    assert_eq!(m.chained_task(0),Some(50));
+    m.nodes[2].to[0].chained = false;
+    assert_eq!(m.chained_task(0),None);
+    m.nodes[2].to[0].chained = true;
+    m.nodes[2].to.push(Conn { to:51, chained:true, ..Default::default() });
+    assert_eq!(m.chained_task(0),None);
 }

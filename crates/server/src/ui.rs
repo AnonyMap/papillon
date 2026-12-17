@@ -739,9 +739,26 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     }
     if submit && once { h.c.borrow_mut().execute("update pp_ui set spent=true where id=$1", &[&id])?; }
     if submit {
-        if let Some(t) = &scr.task { proc::complete(h, t, saved(&ctx, "ac", &t.inputs))?; }
-        if let Some((m, pv)) = &scr.start { let o = h.reg.get(m).context("This action isn't here")?; proc::start(h, &o, &saved(&ctx, "pv", pv), None)?; }
-        if scr.task.is_some() || scr.start.is_some() { h.c.borrow_mut().execute("delete from pp_ui where id=$1", &[&id])?; return Ok(json!({ "done": true })) }
+        let mut next = None;
+        if let Some(t) = &scr.task {
+            proc::complete(h, t, saved(&ctx, "ac", &t.inputs))?;
+            next = proc::next_task(h, &t.model, t.node, t.process, t.id)?;
+        }
+        if let Some((m, pv)) = &scr.start {
+            let o = h.reg.get(m).context("This action isn't here")?;
+            let started = proc::start(h, &o, &saved(&ctx, "pv", pv), None)?;
+            let model = o.model()?;
+            let mut starts = model.nodes.iter().filter(|n| n.kind == "core.0" && !n.message_start);
+            if let (Some(start), None) = (starts.next(), starts.next()) {
+                next = proc::next_task(h, &model, start.id, started.id, 0)?;
+            }
+        }
+        if scr.task.is_some() || scr.start.is_some() {
+            h.c.borrow_mut().execute("delete from pp_ui where id=$1", &[&id])?;
+            let mut response = json!({ "done": true });
+            if let Some(task) = next { response["nextTask"] = json!(task) }
+            return Ok(response)
+        }
     }
     // Inputs bound from the screen's state (a start form's pv!, a task's ac!) are bound again, so what was just saved shows at once
     let scr = screen(h, &ctx, &src)?;

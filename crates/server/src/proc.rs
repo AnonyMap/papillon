@@ -295,6 +295,20 @@ pub fn complete(h: &PHost, t: &Task, ac: Fields) -> Result<()> {
     resume(h, t.process, &|e, s, v| { let Some(x) = s.tokens.iter().find(|x| x.id == k && x.state == "task").cloned() else { bail!("This task is no longer open") }; e.finish(s, v, &x, ac.clone())?; Ok(true) })?;
     Ok(())
 }
+/// Navigate only to a newly created, private task for the submitter.
+/// Shared work stays in the task list, including for administrators.
+pub fn next_task(h: &PHost, model: &papillon_process::Model, from: i64, process: i64, previous: i64) -> Result<Option<i64>> {
+    let Some(node) = model.chained_task(from) else { return Ok(None) };
+    let row = h.c.borrow_mut().query_opt("select t.id from pp_task t join pp_process p on p.id=t.process
+        join pp_task_assignee a on a.task=t.id
+        where t.process=$1 and t.node=$2 and t.id>$3 and t.status='assigned' and p.status='active'
+        and jsonb_array_length(p.state->'tokens')=1
+        and a.kind='user' and lower(a.id)=lower($4)
+        and (select count(*) from pp_task_assignee where task=t.id)=1",
+        &[&process, &node, &previous, &h.user.username])?;
+    Ok(row.map(|r| r.get(0)))
+}
+
 pub fn retry(h: &PHost, id: i64) -> Result<()> { if !resume(h, id, &|e, s, _| { e.retry(s); Ok(true) })? { bail!("This process has already ended") } Ok(()) }
 pub fn cancel(h: &PHost, id: i64) -> Result<()> {
     lock_tree(h, id)?;

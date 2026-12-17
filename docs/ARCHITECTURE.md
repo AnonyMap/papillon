@@ -50,7 +50,7 @@ On engine nodes a separate worker in `mailbox.rs` claims a due IMAP mailbox for 
 
 For a timer event, **Setup → Until** takes a date expression such as `rule!NextReview()`. A date means midnight UTC. Invalid dates pause the process. Conditions and timers still race, and a relative timer keeps its original deadline across polls.
 
-In **Repeat**, choose once for each item and provide a list variable or an expression such as `a!groupMembers(cons!Reviewers)`. Assign the task by expression to `tp!instanceItem` (a Papillon extension). The item and one-based `tp!instanceIndex` are available on the form. Each task has its own escalation and the last completion advances the process.
+In **Repeat**, choose once for each item and provide a list variable or an expression such as `a!groupMembers(cons!Reviewers)`. Assign the task by expression to `tp!instanceItem` (a Papillon extension). The item and one-based `tp!instanceIndex` are available on the form. Each task has its own escalation and the last completion advances the process. Select **Run one instance at a time** to queue the remaining items in their original order. Each arrival gets a separate batch.
 
 Double-click a connection to enable activity chaining. From a standalone start or task screen, Papillon opens the next private task assigned to the submitter along a single chained path of at most 50 connections through script tasks. Shared tasks, forks, repeated activities, other step types and longer paths end automatic navigation. Processing continues normally and tasks remain available in the task list. Dialogs retain their existing close behavior.
 

@@ -16,10 +16,13 @@ pub struct Token {
     pub from: i64,
     /// A retry or rule poll must not count as another arrival.
     #[serde(default)] pub joined: bool,
-    /// ready, task, timer, rule, message, sub, or error
+    /// ready, queued, task, timer, rule, message, sub, or error
     pub state: String,
     /// For repeated steps: which instance this is and how many remain together.
     #[serde(default)] pub instance: Option<(i64, i64)>,
+    /// One arrival can spawn many instances. Other arrivals at this node run independently.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub batch: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub exception_to: Option<i64>,
     #[serde(default)] pub message: String,
     #[serde(default, skip_serializing_if = "String::is_empty")] pub correlation: String,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub deadline: Option<NaiveDateTime>,
@@ -75,7 +78,7 @@ impl<'a> Engine<'a> {
         self.push(&mut s, node, -1);
         s
     }
-    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, joined: false, deadline: None, state: "ready".into(), instance: None, correlation: String::new(), message: String::new(), item: serde_json::Value::Null }) }
+    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, joined: false, deadline: None, state: "ready".into(), instance: None, batch: None, exception_to: None, correlation: String::new(), message: String::new(), item: serde_json::Value::Null }) }
     fn node(&self, id: i64) -> R<&'a Node> { self.model.nodes.iter().find(|n| n.id == id).ok_or_else(|| ExprError::new("The flow leads to a step that doesn't exist")) }
 
     pub fn env(&self, pvs: &Fields, t: Option<&Token>) -> Env {
@@ -179,7 +182,14 @@ impl<'a> Engine<'a> {
                 s.tokens.retain(|x| x.id != t.id);
                 if items.is_empty() { return self.leave(s, pvs, n) }
                 let count = items.len() as i64;
-                for (i, it) in items.into_iter().enumerate() { self.push(s, n.id, t.from); let k = s.tokens.last_mut().unwrap(); k.instance = Some((i as i64 + 1, count)); k.item = it.to_json(); }
+                for (i, it) in items.into_iter().enumerate() {
+                    self.push(s, n.id, t.from);
+                    let k = s.tokens.last_mut().unwrap();
+                    k.batch = Some(t.id);
+                    k.instance = Some((i as i64 + 1, count));
+                    k.item = it.to_json();
+                    if m.sequential && i > 0 { k.state = "queued".into() }
+                }
                 return Ok(false);
             }
         }
@@ -224,15 +234,23 @@ impl<'a> Engine<'a> {
                 for c in &n.conditions { if self.eval(&ctx, c, &env)?.truthy() { return self.outputs(s, pvs, t, &self.host.user(), Fields::new()) } }
                 // A rule poll must never reset a relative timeout.
                 let mut deadline = t.deadline;
+                let mut exception_to = t.exception_to;
                 if deadline.is_none() {
                     for tm in &n.timers {
                         let due = self.due(&ctx, tm, &env)?;
                         deadline = Some(deadline.map_or(due, |d| d.min(due)));
                     }
+                    if let Some((at, to)) = self.exception(n, &ctx, &env)? {
+                        if deadline.is_none_or(|d| at < d) { deadline = Some(at); exception_to = Some(to) }
+                    }
+                    if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) { x.exception_to = exception_to }
                 }
                 if !n.conditions.is_empty() {
                     let now = self.host.now();
-                    if deadline.is_some_and(|d| d <= now) { return self.outputs(s, pvs, t, &self.host.user(), Fields::new()) }
+                    if deadline.is_some_and(|d| d <= now) {
+                        if let Some(to) = exception_to { self.timeout(s, t, n, to); return Ok(false) }
+                        return self.outputs(s, pvs, t, &self.host.user(), Fields::new())
+                    }
                     let poll = now + Duration::seconds(30);
                     self.host.set_timer(t.id, deadline.map_or(poll, |d| d.min(poll)))?;
                     if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) { x.deadline = deadline }
@@ -257,7 +275,10 @@ impl<'a> Engine<'a> {
                     None => None,
                 };
                 self.host.create_task(TaskSpec { token: t.id, node: n.id, name, assignees: who, inputs, deadline, notify: n.notify })?;
-                if let Some(x) = n.exceptions.first() { self.host.set_timer(t.id, self.due(&ctx, x, &env)?)?; }
+                if let Some((due, to)) = self.exception(n, &ctx, &env)? {
+                    self.host.set_timer(t.id, due)?;
+                    if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) { x.exception_to = Some(to) }
+                }
                 for (i, e) in n.escalations.iter().enumerate() { self.host.set_escalation(t.id, i, self.due(&ctx, &Timer { amounts: e.amounts.clone(), ..Default::default() }, &env)?)?; }
                 wait(s, "task");
                 return Ok(false);
@@ -288,6 +309,16 @@ impl<'a> Engine<'a> {
             f.insert(p.name.clone(), if p.custom { v.cast(&p.ty).unwrap_or(v) } else { v });
         }
         Ok(f)
+    }
+    fn exception(&self, n: &Node, ctx: &Ctx, env: &Env) -> R<Option<(NaiveDateTime, i64)>> {
+        let mut first = None;
+        for timer in &n.exceptions {
+            let to = timer.to.ok_or_else(|| ExprError::new("Choose a destination for the exception flow"))?;
+            self.node(to)?;
+            let due = self.due(ctx, timer, env)?;
+            if first.is_none_or(|(at, _)| due < at) { first = Some((due, to)) }
+        }
+        Ok(first)
     }
     fn due(&self, ctx: &Ctx, t: &Timer, env: &Env) -> R<NaiveDateTime> {
         if !t.absolute.trim().is_empty() {
@@ -345,7 +376,12 @@ impl<'a> Engine<'a> {
         }
         s.tokens.retain(|x| x.id != t.id);
         // Repeated steps leave together, once the last one finishes
-        if repeated && s.tokens.iter().any(|x| x.node == t.node && x.instance.is_some()) { return Ok(false) }
+        if repeated {
+            if let Some(next) = s.tokens.iter_mut().find(|x| x.node == t.node && x.batch == t.batch && x.instance.is_some()) {
+                if next.state == "queued" { next.state = "ready".into() }
+                return Ok(false)
+            }
+        }
         self.leave(s, pvs, n)
     }
     fn save(&self, pvs: &mut Fields, target: &str, v: Value, append: bool) -> R<()> {
@@ -370,18 +406,24 @@ impl<'a> Engine<'a> {
         for c in &n.to { self.push(s, c.to, n.id) }
         Ok(false)
     }
+    fn timeout(&self, s: &mut State, t: &Token, n: &Node, to: i64) {
+        // An exception interrupts this execution of the activity, including queued instances.
+        s.tokens.retain(|x| x.id != t.id && !(t.instance.is_some() && x.node == t.node && x.batch == t.batch && x.instance.is_some()));
+        self.log(s, n.id, "timed out", &n.name);
+        self.push(s, to, n.id);
+    }
     /// A timer fired. Returns false if its token has already moved on.
     pub fn timer(&self, s: &mut State, pvs: &mut Fields, token: i64) -> R<bool> {
         let Some(t) = s.tokens.iter().find(|t| t.id == token).cloned() else { return Ok(false) };
         let n = self.node(t.node)?;
         match t.state.as_str() {
-            "timer" => { self.finish(s, pvs, &t, Fields::new())?; }
+            "timer" => if let Some(to) = t.exception_to { self.timeout(s, &t, n, to) }
+                else { self.finish(s, pvs, &t, Fields::new())?; },
             "rule" => if let Some(x) = s.tokens.iter_mut().find(|x| x.id == token) { x.state = "ready".into() },
             "task" => { // an exception timer replaces the task's normal exit
-                let Some(to) = n.exceptions.first().and_then(|x| x.to) else { return Ok(false) };
-                s.tokens.retain(|x| x.id != token);
-                self.log(s, n.id, "timed out", &n.name);
-                self.push(s, to, n.id);
+                // Existing waiting tasks predate saved exception destinations.
+                let Some(to) = t.exception_to.or_else(|| n.exceptions.first()?.to) else { return Ok(false) };
+                self.timeout(s, &t, n, to);
             }
             _ => return Ok(false),
         }
@@ -405,4 +447,25 @@ impl<'a> Engine<'a> {
     }
     /// Puts failed steps back in line.
     pub fn retry(&self, s: &mut State) { for t in &mut s.tokens { if t.state == "error" { t.state = "ready".into(); t.message.clear(); } } }
+}
+
+impl Model {
+    /// Only follow an unambiguous, uninterrupted chain. This is a navigation
+    /// hint. The engine still advances normally and the server checks assignment.
+    pub fn chained_task(&self, from: i64) -> Option<i64> {
+        let mut step = self.nodes.iter().find(|n| n.id == from)?;
+        if step.multi.is_some() { return None }
+        for _ in 0..50 {
+            let [flow] = step.to.as_slice() else { return None };
+            if !flow.chained { return None }
+            step = self.nodes.iter().find(|n| n.id == flow.to)?;
+            if step.multi.is_some() || step.join != Join::Each { return None }
+            match step.kind.as_str() {
+                "internal.17" => return Some(step.id),
+                "internal.16" => (),
+                _ => return None,
+            }
+        }
+        None
+    }
 }
