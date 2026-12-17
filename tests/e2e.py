@@ -1200,6 +1200,110 @@ def main():
     eq("never fall back to Default for a missing name", adm("POST", "/suite/api/screen", {"kind":"preview","expression":expr})[0], 400)
     assert adm("PUT", cal, original_cal)[0] == 200
 
+    section("Scheduled starts, process alerts and repair")
+    def process_exercises():
+        uuid = adm("POST", S+"objects", {"kind":"processModel","name":"EQ Schedule Lab","app":app})[1]["uuid"]
+        path = S+"objects/"+uuid
+        def read(): return adm("GET",path)[1]
+        def publish(m, **extra):
+            code, result = adm("PUT",path,dict(version=read()["version"],model=m,**extra))
+            assert code == 200, result
+        m = read()["model"]
+        once = dict(at="2020-01-02T09:30",zone="America/New_York",repeat="once",every=1,day=1)
+        m["nodes"] = [step(0,"core.0","Start",[1],schedule=once),step(1,"core.1","End",[])]
+        publish(m)
+        count = lambda: sql_one(f"select count(*) from pp_process where model='{uuid}'")
+        assert until(lambda: count()=="1")
+        m = read()["model"]
+        eq("schedule survives publication",m["nodes"][0]["schedule"]["zone"],once["zone"])
+        m["nodes"][1]["name"] = "Finished"
+        publish(m)
+        time.sleep(1)
+        eq("two engines and republishing do not repeat one start",count(),"1")
+        eq("one audited timer start",sql_one(f"select count(*) from pp_audit where action='timer-start' and target='{uuid}'"),"1")
+        m["nodes"][0]["schedule"].update(at="2090-01-02T09:30",repeat="hours",every=3,calendar="Default")
+        publish(m)
+        due = f"kind='start' and payload->>'model'='{uuid}'"
+        code, package, _ = adm.raw("GET", S+"export?ids="+uuid)
+        assert code==200, package[:200]
+        code, job = pr.form(f"{DEP}/deployments", {"name":"Timer import","packageFileName":"timer.zip"}, [("timer.zip",package)])
+        assert code==200 and wait_for(pr,"deployments",job["uuid"])["status"]=="COMPLETED", job
+        eq("ZIP import installs the schedule in the destination",psql(f"select count(*) from pp_job where {due}", "prod").stdout.splitlines()[2].strip(),"1")
+        # Fail after process creation but before the next occurrence commits.
+        # Neither the start nor its audit record may escape the transaction.
+        assert sql(f"""create function reject_reschedule() returns trigger language plpgsql as $$
+            begin raise exception 'test rollback'; end $$;
+            create trigger reject_next before update on pp_job for each row
+            when (old.kind='start' and old.run_at<=now() and new.attempts=0)
+            execute function reject_reschedule();
+            update pp_job set run_at=now() where {due}""")
+        assert until(lambda: sql_one(f"select attempts from pp_job where {due}")=="1")
+        eq("failed reschedule rolls back the start",count(),"1")
+        eq("rollback also undoes the audit event",sql_one(f"select count(*) from pp_audit where action='timer-start' and target='{uuid}'"),"1")
+        assert sql("drop trigger reject_next on pp_job; drop function reject_reschedule()")
+        assert sql(f"update pp_job set run_at=now()+interval '1 hour' where {due}")
+        assert b.cli("restart").returncode==0 and a.cli("restart").returncode==0
+        job_id = sql_one(f"select id from pp_job where {due}")
+        assert adm("POST",f"/suite/api/admin/jobs/{job_id}/retry",{})[0]==200
+        assert until(lambda: count()=="2")
+        time.sleep(1)
+        eq("one retry across two restarted engines",count(),"2")
+        eq("one future recurrence remains",sql_one(f"select count(*) from pp_job where {due} and run_at>now()"),"1")
+        m["nodes"] = [step(0,"core.0","Start",[1]),step(1,"core.4","Gate",[2],rules=[dict(expr="pv!amount > 0",to=2)]),step(2,"core.1","End",[])]
+        m["pvs"] = [dict(name="amount",type="Integer",value=0)]
+        m["alerts"] = [dict(kind="user",value="ben"),dict(kind="group",value=groups["EQ Approvers"]),dict(kind="expression",value='"ana"')]
+        publish(m,roles={"ADMIN_OWNER":{"users":["admin","dee"]}})
+        eq("removed schedule is withdrawn",sql_one(f"select count(*) from pp_job where {due}"),"0")
+        def start(): return adm("POST",path+"/start",{"inputs":{}})[1]["id"]
+        pid = start()
+        endpoint = f"/suite/api/processes/{pid}/repair"
+        def snapshot(): return dee("GET",endpoint,node=b)[1]
+        def alert_list(person): return [n for n in person("GET","/suite/api/home")[1]["processAlerts"] if f"Process {pid} " in n["message"]]
+        eq("users, group and expression get one alert each",[len(alert_list(person)) for person in (ben,zed,ana)],[1,1,1])
+        ana("POST",f"/suite/api/process-alerts/{alert_list(ana)[0]['id']}/dismiss",{})
+        eq("recipient cannot repair",ana("GET",endpoint)[0],403)
+        eq("recipient cannot mutate",ana("POST",endpoint,dict(action="skip"))[0],403)
+        def apply(data,action,changes=None,**kw):
+            return dee("POST",endpoint,dict(action=action,variables=changes or {},token=data["tokens"][0]["id"],revision=data["revision"],**kw))[0]
+        eq("model administrator retries a node",apply(snapshot(),"resume"),200)
+        eq("dismissed error stays dismissed after retry",alert_list(ana),[])
+        eq("one email per recipient even after retry",sql_one(f"select count(*) from pp_outbox where body like 'Process {pid} (%'"),"3")
+        old = snapshot()
+        eq("invalid integer refused",apply(old,"edit",{"amount":2.5}),400)
+        eq("model administrator edits a typed value",apply(old,"edit",{"amount":7}),200)
+        eq("stale repair refused",apply(old,"edit",{"amount":2}),409)
+        eq("resume after fixing variable",apply(snapshot(),"resume"),200)
+        eq("fixed value persisted",sql_one(f"select status,pvs->>'amount' from pp_process where id={pid}"),"completed|7")
+        eq("repairs audited",sql_one(f"select count(*) from pp_audit where target='{pid}' and action in ('process-edit','process-resume')"),"3")
+        m["alerts"] = []
+        publish(m)
+        setting = "/suite/api/admin/settings/process.alerts"
+        assert adm("PUT",setting,{"value":"ana"})[0]==200
+        pid = start()
+        endpoint = f"/suite/api/processes/{pid}/repair"
+        eq("system default gets error",len(alert_list(ana)),1)
+        assert adm("DELETE",setting)[0]==200
+        eq("skip failed gateway down selected path",apply(snapshot(),"skip",path=2),200)
+        eq("skip continues",sql_one(f"select status from pp_process where id={pid}"),"completed")
+        m["nodes"][1] = step(1,"internal.17","Repair task",[2],assignees=[dict(kind="user",value="ben")])
+        publish(m)
+        pid = start()
+        endpoint = f"/suite/api/processes/{pid}/repair"
+        eq("restart waiting task",apply(snapshot(),"restart"),200)
+        eq("old task closed, new task open",sql_one(f"select string_agg(status,',' order by id) from pp_task where process={pid}"),"cancelled,assigned")
+        eq("skip waiting task",apply(snapshot(),"skip"),200)
+        eq("closed process cannot be restarted",adm("GET",endpoint)[0],409)
+        m["nodes"][1] = step(1,"core.2","Missing path",[2])
+        m["nodes"].append(step(3,"internal.16","Never reached",[1]))
+        publish(m)
+        pid = start()
+        endpoint = f"/suite/api/processes/{pid}/repair"
+        data = snapshot()
+        eq("partial join visible without a live token",data["tokens"][0]["state"],"join")
+        eq("release a stuck join",dee("POST",endpoint,dict(revision=data["revision"],variables={},action="skip",joinNode=1))[0],200)
+        eq("release continues through end",sql_one(f"select status from pp_process where id={pid}"),"completed")
+    process_exercises()
+
     section("Task email preferences")
     mid = adm("POST", S+"objects", {"kind":"processModel", "name":"EQ Group Mail", "app":app})[1]["uuid"]
     obj = adm("GET", S+"objects/"+mid)[1]

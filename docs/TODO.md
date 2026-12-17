@@ -66,6 +66,8 @@ Order within a section is roughly by value.
 
 ## Processes
 
+- [ ] Compare timer start recurrence and process alert recipients with real Appian packages. Papillon currently uses XML extensions. Extend monitoring repair to document and other specialized variable types.
+
 - [ ] Set Group Attributes, Lock and Unlock Document, separate knowledge center policies, and Send E-Mail attachments and Reply-To
 - [ ] Verify Start Process outputs and the new service identifiers against real exports. A child that waits needs a synchronous subprocess for final outputs.
 

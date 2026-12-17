@@ -184,6 +184,10 @@ pub fn save(c: &mut impl postgres::GenericClient, o: &Object, user: &str, expect
     c.execute("insert into pp_object(uuid,kind,name,description,parent,path,xml,data,pkg_version,version,updated_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
         on conflict (uuid) do update set kind=$2,name=$3,description=$4,parent=$5,path=$6,xml=$7,data=$8,pkg_version=$9,version=$10,updated_by=$11,updated_at=now(),deleted=false,rev=nextval('pp_rev')",
         &[&o.uuid, &o.kind, &o.name, &o.description, &o.parent, &o.path, &o.xml, &o.data, &o.version, &v, &user])?;
+    if o.kind == "processModel" {
+        let previous = old.as_ref().filter(|r| !r.get::<_, bool>(3)).map(|r| r.get::<_, &str>(2));
+        crate::proc::publish_timers(c, &o.uuid, previous, &o.xml, user)?;
+    }
     if o.kind == "group" {
         for (k, g) in [("users", false), ("groups", true)] { for m in o.data[k].as_array().into_iter().flatten().filter_map(|m| m.as_str()) { c.execute("insert into pp_group_member values ($1,$2,$3) on conflict do nothing", &[&o.uuid, &m, &g])?; } }
         // Appian's parent group: this group is one of its members

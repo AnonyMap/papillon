@@ -36,6 +36,9 @@ impl Calendar {
         Ok(())
     }
     fn weekday(&self, d: NaiveDate) -> bool { self.days.contains(&d.weekday().number_from_monday()) }
+    pub fn working_day(&self, utc: NaiveDateTime) -> Result<bool> {
+        Ok(self.working(crate::zone::wall(utc, crate::zone::parse(&self.zone)?)?.date()))
+    }
     fn working(&self, d: NaiveDate) -> bool { self.weekday(d) && !self.holidays.contains(&d) }
 
     // Count whole weeks first, then the last partial week. Both endpoints count.

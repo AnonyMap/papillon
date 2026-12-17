@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct Model { pub uuid: String, pub name: String, pub description: String, pub process_name: String, pub pvs: Vec<Pv>, pub nodes: Vec<Node>, pub start_form: Option<Form>, pub lanes: Vec<Lane> }
+pub struct Model { pub alerts: Vec<Assignee>, pub uuid: String, pub name: String, pub description: String, pub process_name: String, pub pvs: Vec<Pv>, pub nodes: Vec<Node>, pub start_form: Option<Form>, pub lanes: Vec<Lane> }
 /// A swim lane: a band across the model, top to bottom in order. With `assign` on, tasks in it go to its assignees.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
@@ -80,6 +80,7 @@ pub struct Node {
     pub notify: bool,
     /// Papillon extension. Missing in older packages, which allow handoffs.
     pub disable_reassignment: bool,
+    pub schedule: Option<crate::schedule::Schedule>,
     pub message_start: bool,
     pub message_filter: String,
     pub run_as_designer: bool,
@@ -182,7 +183,18 @@ fn node(n: X) -> Node {
     o.message_filter = n.txt("papillonMessageFilter");
     o.terminate = n.path(&["event-producers", "terminate-producer"]).is_some();
     if let Some(p) = n.child("pre-triggers") {
-        o.timers = p.kids("timer-trigger").iter().map(|t| timer(*t, None)).collect();
+        let scheduled = |t: X| t.path(&["schedule", "papillonRecurrence"]).is_some();
+        if let Some(s) = p.kids("timer-trigger").into_iter().find(|t| scheduled(*t)).and_then(|t| t.child("schedule")) {
+            if let Some(r) = s.child("papillonRecurrence") {
+                o.schedule = Some(crate::schedule::Schedule {
+                    at: s.txt("dateTimeExpr"), zone: s.txt("timeZone"), calendar: s.txt("businessCalendar"),
+                    repeat: r.txt("unit"), every: r.txt("every").parse().unwrap_or_default(),
+                    day: r.txt("day").parse().unwrap_or_default(),
+                    days: r.kids("weekday").iter().filter_map(|w| w.all_text().parse().ok()).collect(),
+                });
+            }
+        }
+        o.timers = p.kids("timer-trigger").iter().filter(|t| !scheduled(**t)).map(|t| timer(*t, None)).collect();
         o.conditions = p.kids("rule-trigger").iter().flat_map(|t| t.child("rules").map(|r| r.kids("rule")).unwrap_or_default()).map(|r| r.txt("expression")).filter(|s| !s.is_empty()).collect();
     }
     if let Some(x) = n.child("exception-flow") {
@@ -228,6 +240,7 @@ pub fn parse(xml: &str) -> Result<Model> {
     let Some(pm) = d.root_element().path(&["process_model_port", "pm"]) else { bail!("This isn't a process model") };
     let Some(meta) = pm.child("meta") else { bail!("This process model has no details section") };
     Ok(Model {
+        alerts: assignees_of(pm.child("papillonAlerts")),
         uuid: meta.txt("uuid").trim().into(), name: localized(meta.child("name")), description: localized(meta.child("desc")), process_name: localized(meta.child("process-name")),
         pvs: pm.child("pvs").map(|p| p.kids("pv")).unwrap_or_default().iter().map(|p| { let ty = type_name(p.child("value")); let v = p.child("value").map_or(Value::Null, |v| if ty.ends_with("?list") { Value::list(v.children().filter(|c| c.is_element()).map(|e| scalar(&ty, e)).collect()) } else { scalar(&ty, v) }); Pv { name: p.attr("name").unwrap_or_default(), ty, parameter: p.txt("parameter") == "true", required: p.txt("required") == "true", hidden: p.txt("hidden") == "true", value: v.to_json() } }).collect(),
         nodes: pm.child("nodes").map(|n| n.kids("node")).unwrap_or_default().into_iter().map(node).collect(),
@@ -280,7 +293,12 @@ fn schedule(t: &Timer) -> String {
         !date.is_empty(), date.is_empty(), interval(&t.amounts))
 }
 fn timers(n: &Node) -> String {
-    n.timers.iter().enumerate().map(|(i, t)| format!("<timer-trigger index=\"{i}\"><persistentId>{}</persistentId><name>Timer_{}</name><desc/><rules/>{}</timer-trigger>", papillon_package::new::id(), i + 1, schedule(t))).collect::<String>()
+    let start = n.schedule.as_ref().map(|s| {
+        let days: String = s.days.iter().map(|d| format!("<weekday>{d}</weekday>")).collect();
+        format!(r#"<timer-trigger index="{}"><persistentId>{}</persistentId><name>Start</name><desc/><rules/><schedule absoluteDelay="true" isAbsoluteOrRelative="false" isRecurring="{}"><dateTimeExpr>{}</dateTimeExpr><timeZone>{}</timeZone><businessCalendar>{}</businessCalendar><papillonRecurrence><unit>{}</unit><every>{}</every><day>{}</day>{days}</papillonRecurrence></schedule></timer-trigger>"#,
+            n.timers.len(), papillon_package::new::id(), s.repeat != "once", esc(&s.at), esc(&s.zone), esc(&s.calendar), esc(&s.repeat), s.every, s.day)
+    }).unwrap_or_default();
+    start + &n.timers.iter().enumerate().map(|(i, t)| format!("<timer-trigger index=\"{i}\"><persistentId>{}</persistentId><name>Timer_{}</name><desc/><rules/>{}</timer-trigger>", papillon_package::new::id(), i + 1, schedule(t))).collect::<String>()
         + &n.conditions.iter().enumerate().map(|(i, c)| format!("<rule-trigger index=\"{i}\"><persistentId>{}</persistentId><name>Rule_{}</name><desc/><rules><rule><type>1</type><leftOperand/><operator/><rightOperand/><expression>{}</expression></rule></rules></rule-trigger>", papillon_package::new::id(), i + 1, esc(c))).collect::<String>()
 }
 fn interval(amounts: &[(String, String)]) -> String { amounts.iter().map(|(u, v)| if v.trim().parse::<i64>().is_ok() { format!("<{u}>{}</{u}>", v.trim()) } else { format!("<{u}Expr>{}</{u}Expr>", esc(v)) }).collect() }
@@ -331,6 +349,17 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
     let d = doc(xml)?;
     let Some(pm) = d.root_element().path(&["process_model_port", "pm"]) else { bail!("This isn't a process model") };
     let mut e = Edits::new(xml);
+    if m.alerts != old.alerts {
+        let body = assignees_xml(&m.alerts);
+        if let Some(x) = pm.child("papillonAlerts") { e.content(x, body) }
+        else if let Some(x) = pm.child("meta") { e.insert(x.range().end, format!("<papillonAlerts>{body}</papillonAlerts>")) }
+    }
+    for n in &m.nodes {
+        if let Some(s) = &n.schedule {
+            if n.kind != "core.0" || n.message_start { bail!("Choose a start node without a message trigger") }
+            s.next(None, None)?;
+        }
+    }
     let mut ids = std::collections::HashSet::new();
     if m.nodes.iter().any(|n| !ids.insert(n.id)) { bail!("Two steps have the same id") }
     let local = |x: Option<X>, v: &str, e: &mut Edits| if let Some(x) = x { if localized(Some(x)) != v { let pair = x.child("string-map").and_then(|s| { let p = s.kids("pair"); p.iter().find(|p| !p.txt("value").trim().is_empty()).or(p.first()).copied() }).and_then(|p| p.child("value")); match pair { Some(p) => e.text(p, v), None => e.content(x, loc(v)) } } };
@@ -353,7 +382,7 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
         if n.name != o.name { local(x.child("display"), &n.name, &mut e); }
         if !same(&n.to, &o.to) { if let Some(c) = x.child("connections") { e.content(c, conns(n)) } }
         if !same(&n.assignees, &o.assignees) { match x.child("assignments") { Some(c) => e.content(c, assignments(n)), None => if let Some(a) = x.child("ac") { e.insert(a.range().start, format!("<assignments>{}</assignments>", assignments(n))) } } }
-        if !same(&n.timers, &o.timers) || !same(&n.conditions, &o.conditions) { if let Some(c) = x.child("pre-triggers") { e.content(c, timers(n)) } }
+        if n.schedule != o.schedule || !same(&n.timers, &o.timers) || !same(&n.conditions, &o.conditions) { if let Some(c) = x.child("pre-triggers") { e.content(c, timers(n)) } else if let Some(c) = x.child("ac") { e.insert(c.range().start, format!("<pre-triggers>{}</pre-triggers>", timers(n))) } }
         if !same(&n.exceptions, &o.exceptions) { if let Some(c) = x.child("exception-flow") { e.content(c, exception_xml(n)) } }
         if !same(&n.escalations, &o.escalations) { if let Some(c) = x.child("escalations") { e.content(c, escalations_xml(n)) } }
         if n.deadline != o.deadline { if let Some(c) = x.child("deadline") { e.content(c, deadline_xml(&n.deadline)) } }

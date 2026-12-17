@@ -57,6 +57,7 @@ impl Dependencies<'_> {
     }
     fn ty(&mut self, name: &str) {
         let name = name.trim_end_matches("?list").trim_end_matches("[]");
+        let name = name.strip_prefix("{http://www.appian.com/ae/types/2009}").unwrap_or(name);
         self.add(self.reg.get(name).or_else(|| self.reg.named("datatype", name)).filter(|o| o.kind == "datatype"))
     }
     fn entity(&mut self, id: &str) {
@@ -135,6 +136,7 @@ impl Dependencies<'_> {
         }
     }
     fn model(&mut self, m: &Model) {
+        for a in &m.alerts { if a.kind == "expression" { self.expr(&a.value) } }
         if m.process_name.trim_start().starts_with('=') { self.expr(&m.process_name) }
         for p in &m.pvs { self.ty(&p.ty); self.value(&Value::from_json(&p.value)); }
         for form in m.start_form.iter().chain(m.nodes.iter().filter_map(|n| n.form.as_ref())) {

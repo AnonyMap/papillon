@@ -112,6 +112,7 @@ create index if not exists pp_task_process on pp_task(process);
 create table if not exists pp_task_assignee (task bigint not null references pp_task on delete cascade, kind text not null, id text not null, primary key (task, kind, id));
 
 create table if not exists pp_job (id bigserial primary key, kind text not null, payload jsonb not null, run_at timestamptz not null, attempts int not null default 0, error text);
+create unique index if not exists pp_start_due on pp_job ((payload->>'model'),(payload->>'node')) where kind='start';
 create index if not exists pp_job_run on pp_job(run_at);
 create table if not exists pp_outbox (id bigserial primary key, recipients text not null, subject text not null, body text not null, html boolean not null default false, status text not null default 'queued', error text, at timestamptz not null default now());
 create table if not exists pp_ui (id text primary key, username text not null, source jsonb not null, state jsonb not null, expires timestamptz not null);
@@ -159,6 +160,9 @@ alter table pp_task add column if not exists deadline timestamptz;
 create table if not exists pp_feed_entry (id bigserial primary key, feed text not null, author text not null, message text not null, viewers jsonb, tags jsonb not null default '[]', process bigint, at timestamptz not null default now());
 create index if not exists pp_feed_entry_feed on pp_feed_entry (feed, id desc);
 create table if not exists pp_feed_comment (id bigserial primary key, entry bigint not null references pp_feed_entry on delete cascade, author text not null, message text not null, at timestamptz not null default now());
+create table if not exists pp_process_alert (
+  id bigserial primary key, username text not null, process bigint not null references pp_process on delete cascade,
+  token bigint not null, message text not null, created_at timestamptz not null default now(), unique(username, process, token));
 create table if not exists pp_mention (id bigserial primary key, username text not null, entry bigint not null references pp_feed_entry on delete cascade, unique(username,entry));
 -- An unpublished draft of a process model: saved without changing what processes start from
 create table if not exists pp_draft (uuid text primary key, model jsonb not null, base int not null, by_user text not null, at timestamptz not null default now());

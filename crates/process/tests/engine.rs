@@ -326,3 +326,61 @@ fn chaining_stops_at_the_limit_or_an_ambiguous_path() {
     m.nodes[2].to.push(Conn { to:51, chained:true, ..Default::default() });
     assert_eq!(m.chained_task(0),None);
 }
+
+#[test]
+fn scheduled_model_and_recipients_round_trip() {
+    let (_, xml) = blank("Nightly", "", "");
+    let mut m = parse(&xml).unwrap();
+    m.nodes[0].schedule = Some(schedule::Schedule { at:"2027-01-01T10:15".into(), zone:"Europe/Paris".into(), repeat:"weekly".into(), days:vec![1,4], calendar:"Sales & support".into(), ..Default::default() });
+    m.alerts = vec![Assignee { kind:"expression".into(), value:"pp!initiator".into() }, Assignee { kind:"group".into(), value:"staff".into() }];
+    let saved = write(&xml,&m).unwrap();
+    let mut read = parse(&saved).unwrap();
+    assert_eq!(read.nodes[0].schedule,m.nodes[0].schedule);
+    assert_eq!(read.alerts,m.alerts);
+    assert!(eng(&read,&H::default()).start().tokens.is_empty());
+    read.nodes[0].schedule = None;
+    read.alerts.clear();
+    let cleared = parse(&write(&saved,&read).unwrap()).unwrap();
+    assert!(cleared.alerts.is_empty());
+    assert_eq!(eng(&cleared,&H::default()).start().tokens.len(),1);
+}
+
+#[test]
+fn restart_and_skip_are_scoped_to_one_wait() {
+    let mut wait = n(1,"core.7",&[2]);
+    wait.timers = vec![Timer { amounts:vec![("minutes".into(),"5".into())], ..Default::default() }];
+    wait.outputs = vec![out("x","999")];
+    let m=Model { pvs:vec![pv("x","Integer")],nodes:vec![n(0,"core.0",&[1,1]),wait,n(2,"core.1",&[])], ..Default::default() };
+    let h=H::default();
+    let (mut s,mut p,_)=go(&m,&h,&[("x",Value::Int(3))]);
+    let e=eng(&m,&h);
+    let first=s.tokens[0].id;
+    let other=s.tokens[1].clone();
+    e.repair(&mut s,first,"restart",None).unwrap();
+    assert_eq!(e.run(&mut s,&mut p),Flow::Active);
+    assert!(!e.timer(&mut s,&mut p,first).unwrap());
+    let new=s.tokens[0].id;
+    e.repair(&mut s,new,"skip",None).unwrap();
+    assert_eq!(e.run(&mut s,&mut p),Flow::Active);
+    assert_eq!(p["x"],Value::Int(3));
+    assert_eq!(s.tokens,vec![other]);
+}
+
+#[test]
+fn release_one_incomplete_join() {
+    for kind in ["core.2","service"] {
+        for action in ["restart","skip"] {
+            let mut join = n(3,kind,&[4]);
+            if kind=="service" { join.join = Join::All; }
+            let m = Model { nodes:vec![n(0,"core.0",&[1]),n(1,"internal.16",&[3]),n(2,"internal.16",&[3]),join,n(4,"core.1",&[])], ..Default::default() };
+            let h=H::default();
+            let (mut s,mut p,f)=go(&m,&h,&[]);
+            assert_eq!(f,Flow::Active);
+            let e=eng(&m,&h);
+            e.repair_join(&mut s,3,action,None).unwrap();
+            assert_eq!(e.run(&mut s,&mut p),Flow::Completed);
+            assert_eq!(h.services.borrow().len(),usize::from(action=="restart" && kind=="service"));
+            assert!(e.repair_join(&mut s,3,action,None).is_err());
+        }
+    }
+}

@@ -45,11 +45,11 @@ Papillon isn't affiliated with Appian, and this guide doesn't reproduce their co
 | Gateways, Write Records, Send E-mail, script tasks, end events | Process modeler palette | Supported |
 | Swim lanes and user input tasks assigned to groups | Edit swim lanes; task Assignment | Supported |
 | Timers, escalations and exception flows | Task → Time limits; Timer event | Supported |
-| Scheduled process starts | — | Being added |
-| Process model alerts | — | Being added |
+| Scheduled process starts | Start node → Timer → Start on a schedule | Once or recurring, with a time zone and optional business calendar. [Schedule a process](OPERATIONS.md#schedule-a-process) |
+| Process model alerts | Process Properties → Alerts | Home notification and email. Admin console → Settings → `process.alerts` sets the default |
 | Activity chaining | Flow → Enable activity chaining | Supported |
 | Versions, drafts and debugging | Save & Publish, Versions…, File → Start Process for Debugging | Supported |
-| Fixing a stopped process | Admin console → Processes: Try again, Cancel, Upgrade | Partly: editing variables and skipping a node are being added |
+| Fixing a stopped process | Monitor → Process Activity → Repair or Admin console → Processes → Repair | Edit variables, resume, skip or restart a step as a model or system administrator. [Practice exercise](TUTORIAL.md#optional-exercise--schedule-and-repair-a-process) |
 | Grids and charts on record data | Grid and chart components on a record type, with groupings and measures | Supported |
 | Task report of a person's open tasks | New → Process Report, then `a!queryProcessAnalytics` in an interface | Different route; a built-in report and a pattern are being added |
 | Export and import the application | Application → Export, Import Package | Supported |

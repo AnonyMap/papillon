@@ -23,6 +23,7 @@ pub struct Token {
     /// One arrival can spawn many instances. Other arrivals at this node run independently.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub batch: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub exception_to: Option<i64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub alerted: bool,
     #[serde(default)] pub message: String,
     #[serde(default, skip_serializing_if = "String::is_empty")] pub correlation: String,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub deadline: Option<NaiveDateTime>,
@@ -70,15 +71,15 @@ impl<'a> Engine<'a> {
     }
     pub fn start(&self) -> State {
         let mut s = State::default();
-        for n in self.model.nodes.iter().filter(|n| n.kind == "core.0" && !n.message_start) { self.push(&mut s, n.id, -1); }
+        for n in self.model.nodes.iter().filter(|n| n.kind == "core.0" && !n.message_start && n.schedule.is_none()) { self.push(&mut s, n.id, -1); }
         s
     }
-    pub fn message_entry(&self, node: i64) -> State {
+    pub fn event_entry(&self, node: i64) -> State {
         let mut s = State::default();
         self.push(&mut s, node, -1);
         s
     }
-    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, joined: false, deadline: None, state: "ready".into(), instance: None, batch: None, exception_to: None, correlation: String::new(), message: String::new(), item: serde_json::Value::Null }) }
+    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, joined: false, alerted: false, deadline: None, state: "ready".into(), instance: None, batch: None, exception_to: None, correlation: String::new(), message: String::new(), item: serde_json::Value::Null }) }
     fn node(&self, id: i64) -> R<&'a Node> { self.model.nodes.iter().find(|n| n.id == id).ok_or_else(|| ExprError::new("The flow leads to a step that doesn't exist")) }
 
     pub fn env(&self, pvs: &Fields, t: Option<&Token>) -> Env {
@@ -110,7 +111,7 @@ impl<'a> Engine<'a> {
     pub fn run(&self, s: &mut State, pvs: &mut Fields) -> Flow {
         for steps in 0..=MAX_STEPS {
             let Some(i) = s.tokens.iter().position(|t| t.state == "ready") else {
-                let waiting = s.arrived.iter().any(|(id,a)| !a.is_empty() && self.node(*id).is_ok_and(|n| n.join == Join::All));
+                let waiting = s.arrived.iter().any(|(id,a)| !a.is_empty() && self.node(*id).is_ok_and(|n| n.join == Join::All || matches!(n.kind.as_str(), "core.2" | "core.5")));
                 return if s.tokens.is_empty() && !waiting { Flow::Completed } else if s.tokens.iter().any(|t| t.state == "error") { Flow::Failed } else { Flow::Active };
             };
             if steps == MAX_STEPS { break }
@@ -180,7 +181,7 @@ impl<'a> Engine<'a> {
                     items
                 };
                 s.tokens.retain(|x| x.id != t.id);
-                if items.is_empty() { return self.leave(s, pvs, n) }
+                if items.is_empty() { return self.leave(s, n) }
                 let count = items.len() as i64;
                 for (i, it) in items.into_iter().enumerate() {
                     self.push(s, n.id, t.from);
@@ -207,16 +208,16 @@ impl<'a> Engine<'a> {
                 // with no join setting does the same here; see docs/TODO.md.
                 let need = self.incoming(n.id);
                 let have = s.arrived.entry(n.id).or_default();
-                let ready = need.iter().all(|x| *x == t.from || have.contains(x)) || need.len() < 2;
+                let ready = t.joined || need.iter().all(|x| *x == t.from || have.contains(x)) || need.len() < 2;
                 if !ready { have.push(t.from); s.tokens.retain(|x| x.id != t.id); return Ok(false) }
                 // Keep the token and earlier arrivals intact if routing fails.
                 let complex = n.kind == "core.5" && !n.rules.is_empty();
                 if complex { self.choose(s, pvs, n, &ctx, false)?; }
                 s.tokens.retain(|x| x.id != t.id);
                 let a = s.arrived.get_mut(&n.id).unwrap();
-                for x in need.into_iter().filter(|x| *x != t.from) { if let Some(i) = a.iter().position(|y| *y == x) { a.remove(i); } }
+                for x in need.into_iter().filter(|x| !t.joined && *x != t.from) { if let Some(i) = a.iter().position(|y| *y == x) { a.remove(i); } }
                 if complex { return Ok(false) }
-                return self.leave(s, pvs, n);
+                return self.leave(s, n);
             }
             "core.3" | "core.4" => { s.tokens.retain(|x| x.id != t.id); let r = self.choose(s, pvs, n, &ctx, n.kind == "core.4"); if r.is_err() { s.tokens.push(t.clone()) } return r }
             "papillon.receive-message" => {
@@ -374,6 +375,76 @@ impl<'a> Engine<'a> {
             for (target, v) in set { self.save(&mut next, &target, v, repeated)? }
             *pvs = next;
         }
+        self.depart(s, t, n, false)
+    }
+
+    /// A partial join has arrivals but no waiting token. Release one round
+    /// only, preserving any arrivals for subsequent rounds.
+    pub fn repair_join(&self, s: &mut State, node: i64, action: &str, path: Option<i64>) -> R<()> {
+        let n = self.node(node)?;
+        if !matches!(action, "skip" | "restart") || s.tokens.iter().any(|t| t.node == node)
+            || !s.arrived.get(&node).is_some_and(|a| !a.is_empty()) {
+            return Err(ExprError::new("This join is no longer waiting"))
+        }
+        let have = s.arrived.get_mut(&node).unwrap();
+        for from in self.incoming(node) {
+            if let Some(i) = have.iter().position(|x| *x == from) { have.remove(i); }
+        }
+        self.push(s, n.id, -1);
+        s.tokens.last_mut().unwrap().joined = true;
+        if action == "restart" {
+            self.log(s, node, action, &n.name);
+            Ok(())
+        } else {
+            self.repair(s, s.next, action, path)
+        }
+    }
+
+    /// Skip deliberately bypasses all output mappings. Restart retires the old
+    /// token so delayed tasks, messages and timer jobs cannot affect its replacement.
+    pub fn repair(&self, s: &mut State, id: i64, action: &str, path: Option<i64>) -> R<()> {
+        let t = s.tokens.iter().find(|t| t.id == id && t.state != "queued").cloned()
+            .ok_or_else(|| ExprError::new("This step is no longer waiting"))?;
+        let n = self.node(t.node)?;
+        match action {
+            "skip" => {
+                if matches!(n.kind.as_str(), "core.3" | "core.4" | "core.5") {
+                    let to = path.filter(|to| n.to.iter().any(|c| c.to == *to))
+                        .ok_or_else(|| ExprError::new("Choose an outgoing flow"))?;
+                    if n.kind == "core.5" && !t.joined {
+                        if let Some(have) = s.arrived.get_mut(&n.id) {
+                            for x in self.incoming(n.id).into_iter().filter(|x| *x != t.from) {
+                                if let Some(i) = have.iter().position(|y| *y == x) { have.remove(i); }
+                            }
+                        }
+                    }
+                    s.tokens.retain(|x| x.id != id);
+                    self.push(s, to, n.id);
+                } else {
+                    self.depart(s, &t, n, true)?;
+                }
+            }
+            "resume" if t.state != "error" && t.state != "rule" => return Err(ExprError::new("Resume a failed step or a rule wait")),
+            "resume" | "restart" => {
+                let k = s.tokens.iter_mut().find(|x| x.id == id).unwrap();
+                if action == "restart" || k.state == "rule" {
+                    s.next += 1;
+                    k.id = s.next;
+                    k.deadline = None;
+                    k.exception_to = None;
+                    k.correlation.clear();
+                }
+                k.state = "ready".into();
+                k.message.clear();
+            }
+            _ => return Err(ExprError::new("Choose a repair action")),
+        }
+        self.log(s, t.node, action, &n.name);
+        Ok(())
+    }
+
+    fn depart(&self, s: &mut State, t: &Token, n: &Node, skipped: bool) -> R<bool> {
+        let repeated = t.instance.is_some();
         s.tokens.retain(|x| x.id != t.id);
         // Repeated steps leave together, once the last one finishes
         if repeated {
@@ -382,7 +453,12 @@ impl<'a> Engine<'a> {
                 return Ok(false)
             }
         }
-        self.leave(s, pvs, n)
+        if skipped {
+            for c in &n.to { self.push(s, c.to, n.id) }
+            Ok(false)
+        } else {
+            self.leave(s, n)
+        }
     }
     fn save(&self, pvs: &mut Fields, target: &str, v: Value, append: bool) -> R<()> {
         // Targets can be a variable, a field (pv!order.total) or an index (pv!order[field])
@@ -400,7 +476,7 @@ impl<'a> Engine<'a> {
         pvs.insert(p.name.clone(), new);
         Ok(())
     }
-    fn leave(&self, s: &mut State, _pvs: &mut Fields, n: &Node) -> R<bool> {
+    fn leave(&self, s: &mut State, n: &Node) -> R<bool> {
         *s.done.entry(n.id).or_default() += 1;
         self.log(s, n.id, "completed", &n.name);
         for c in &n.to { self.push(s, c.to, n.id) }

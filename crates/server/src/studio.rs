@@ -27,6 +27,7 @@ fn convert_model(m: &mut Model, f: &dyn Fn(&str, &str) -> Result<String>) -> Res
     let mut go = |s: &mut String, w: &str| -> Result<()> { if !s.trim().is_empty() { *s = f(s, w)? } Ok(()) };
     let form = |x: &mut papillon_process::model::Form, w: &str, go: &mut dyn FnMut(&mut String, &str) -> Result<()>| -> Result<()> { go(&mut x.expression, w)?; for i in &mut x.inputs { go(&mut i.1, w)? } Ok(()) };
     if let Some(x) = &mut m.start_form { form(x, "start form", &mut go)? }
+    for a in &mut m.alerts { if a.kind == "expression" { go(&mut a.value, "process alerts")? } }
     for n in &mut m.nodes {
         let w = n.name.clone();
         for p in &mut n.params { go(&mut p.expr, &w)? }
@@ -175,6 +176,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             c.execute("select pg_advisory_xact_lock(7271002)", &[])?;
             c.execute("insert into pp_object_version(uuid,version,name,xml,by) select uuid,version,name,xml,updated_by from pp_object where uuid=$1 on conflict do nothing", &[id])?;
             c.execute("update pp_object set deleted=true, rev=nextval('pp_rev'), version=version+1 where uuid=$1", &[id])?;
+            c.execute("delete from pp_job where kind='start' and payload->>'model'=$1", &[id])?;
             c.execute("delete from pp_member where uuid=$1 or app=$1", &[id])?;
             c.execute("delete from pp_draft where uuid=$1", &[id])?;
             store::audit(&mut **c, &u.username, "delete", id, &o.name)
@@ -319,8 +321,8 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         })?; js(json!({ "id": n })) }
         ("GET", ["process", id]) => tx(app, u, |h| {
             let r = h.c.borrow_mut().query_opt("select name,status,state,pvs,model,initiator from pp_process where id=$1", &[&id.parse::<i64>().unwrap_or(0)])?;
-            // Process data can be private, so only whoever started it and administrators can look
-            let Some(r) = r.filter(|r| u.admin() || r.get::<_, String>(5).eq_ignore_ascii_case(&u.username)) else { return deny(404, "This process doesn't exist, or someone else started it") };
+            // Process data is private to the initiator and system or model administrators.
+            let Some(r) = r.filter(|r| crate::proc::can_repair(h, r.get(4)) || r.get::<_, String>(5).eq_ignore_ascii_case(&u.username)) else { return deny(404, "This process doesn't exist, or someone else started it") };
             js(json!({ "name": r.get::<_, String>(0), "status": r.get::<_, String>(1), "state": r.get::<_, J>(2), "variables": r.get::<_, J>(3), "model": r.get::<_, String>(4) }))
         }),
         // A process model's draft: saved, checked, but not what processes start from until it's published

@@ -420,3 +420,45 @@ async function start() {
   await boot();
   try { Object.assign(session, await api('GET', 'me')); } catch (e) { if (e.code !== 401) toast(e.message, true); session.user = null; } await route(); }
 start();
+
+// The two monitoring surfaces use the same snapshot and stale-write check.
+export function repairButton(p, reload) {
+  if (!['active', 'paused'].includes(p.status)) return null;
+  return btn('Repair', async () => {
+    const url = 'processes/' + p.id + '/repair', x = await api('GET', url);
+    const { typeName } = await import("./studio.js");
+    const edits = new Map(), choices = h('div'), details = h('div');
+    const inputs = x.variables.map(v => {
+      const original = JSON.stringify(v.value), box = input(original, { oninput: () => {
+        if (box.value === original) edits.delete(v.name);
+        else edits.set(v.name, box.value);
+      } });
+      return field(v.name + ' (' + typeName(v.type) + ')', box);
+    });
+    let action, path, selected;
+    const step = select(x.tokens.map(t => [String(t.id), t.name + ' · ' + t.state + ' #' + t.id]), String(x.tokens[0]?.id), { onchange: show });
+    function show() {
+      const t = selected = x.tokens.find(t => String(t.id) === step.value);
+      action = select([['edit', 'Save values only'], ...(t && ['rule', 'error'].includes(t.state) ? [['resume', 'Resume']] : []),
+        ...(t ? [['skip', 'Skip node'], ['restart', 'Restart node']] : [])], 'edit', { onchange: explain });
+      path = select([['', 'Choose a flow'], ...(t?.paths || []).map(([id, label]) => [String(id), label])], '');
+      function explain() {
+        fill(details, action.value === 'skip' && t.paths.length > 0 && field('Continue to', path),
+          ['skip', 'restart'].includes(action.value) && h('p', { class: 'notice' },
+            t.state === 'join' ? 'This releases a join without all incoming paths. ' : 'This closes the current task or synchronous subprocess. ', action.value === 'skip' ? 'Outputs are skipped.' : 'Running a step again can repeat external effects.'));
+      }
+      fill(choices, t?.error && h('p', { class: 'error' }, t.error), field('Action', action), details);
+      explain();
+    }
+    show();
+    dialog('Repair process ' + p.id, [h('h3', {}, p.name), x.tokens.length > 0 && field('Step', step), choices,
+      h('h3', {}, 'Process variables'), h('p', { class: 'muted' }, 'Use JSON values such as 42, true, "text", "2026-12-17", [1,2] or null. Changes apply before the selected action.'), inputs],
+    [['Cancel', () => {}], ['Apply', async () => {
+      const variables = Object.fromEntries([...edits].map(([k, raw]) => {
+        try { return [k, JSON.parse(raw)]; } catch { throw new Error('Enter valid JSON for ' + k); }
+      }));
+      await api('POST', url, { revision: x.revision, variables, action: action.value, token: selected?.joinNode == null ? selected?.id : null, joinNode: selected?.joinNode, path: action.value === 'skip' && path.value ? +path.value : null });
+      toast('Process updated'); reload();
+    }, 'primary']]);
+  }, 'small');
+}

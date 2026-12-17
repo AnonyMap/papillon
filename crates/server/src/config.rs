@@ -82,6 +82,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("ai.max-document-mb", "20", "Most documents, in MiB, one AI request may send"),
     ("ai.max-concurrent", "4", "Most AI requests one node sends at once. More wait for a free place, up to 10 seconds"),
     ("ai.fallbacks", "true", "With anthropic, let a model that declines a prompt hand it to another Claude model in the same request"),
+    ("process.alerts", "", "Process errors when no recipients are set on the model. Comma-separated usernames or group:UUID, or one =expression. Blank disables the default."),
     ("tasks.email", "true", "Email active assignees when they receive a task"),
     ("smtp.host", "", "Mail server. Empty keeps emails in the outbox without sending them"),
     ("smtp.port", "587", "Mail server port"),
@@ -147,11 +148,16 @@ fn hex_colour(v: &str) -> bool { v.len() == 7 && v.starts_with('#') && v[1..].ch
 /// Only these non-secret defaults can be changed from the console. Read them at
 /// the point of use so a second node sees a committed change on its next request.
 pub fn editable(k: &str) -> bool {
-    matches!(k, "ui.terminology" | "tasks.email" | "export.max-rows" | "cleanup.screen-hours" | "node.forget-hours" | "login.notice" | "login.notice-title" | "login.notice-button" | "marking.text" | "marking.background" | "marking.color" | "deploy.review")
+    matches!(k, "process.alerts" | "ui.terminology" | "tasks.email" | "export.max-rows" | "cleanup.screen-hours" | "node.forget-hours" | "login.notice" | "login.notice-title" | "login.notice-button" | "marking.text" | "marking.background" | "marking.color" | "deploy.review")
 }
 pub fn validate_default(k: &str, value: &str) -> Result<()> {
     let max = match k {
         "ui.terminology" => return if matches!(value, "papillon" | "industry") { Ok(()) } else { bail!("Choose papillon or industry") },
+        "process.alerts" => {
+            if value.len() > 4096 { bail!("Keep the recipients under 4096 bytes") }
+            if let Some(expr) = value.trim().strip_prefix('=') { papillon_expr::parser::parse(expr)?; }
+            return Ok(())
+        }
         "tasks.email" | "deploy.review" => return if matches!(value, "true" | "false") { Ok(()) } else { bail!("Choose true or false") },
         "login.notice" => return if value.chars().count() <= 20_000 { Ok(()) } else { bail!("Keep the notice under 20,000 characters") },
         "login.notice-title" | "login.notice-button" => return if (1..=100).contains(&value.trim().chars().count()) { Ok(()) } else { bail!("Enter 1 to 100 characters") },
@@ -223,7 +229,7 @@ impl Config {
         let c = Config { home: home.into(), map, sources, topology };
         for e in c.get("metrics.allow").split(',').map(str::trim).filter(|e| !e.is_empty()) { crate::cidr::network(e).context("metrics.allow")?; }
         ensure!(matches!(c.int("audit.retention-days"), 0 | 90..), "audit.retention-days must be 0 (keep everything) or at least 90");
-        for k in ["ui.terminology", "marking.text", "marking.background", "marking.color"] { validate_default(k, c.get(k)).with_context(|| format!("{k} is not valid"))?; }
+        for k in ["process.alerts", "ui.terminology", "marking.text", "marking.background", "marking.color"] { validate_default(k, c.get(k)).with_context(|| format!("{k} is not valid"))?; }
         for k in ["server.port", "db.port", "smtp.port"] { c.get(k).parse::<u16>().with_context(|| format!("{k} must be a port number"))?; }
         ensure!(matches!(c.get("server.trusted-proxy-hops").parse::<u8>(), Ok(1..=10)), "server.trusted-proxy-hops must be 1 to 10");
         if !matches!(c.get("documents.storage"), "database" | "s3") { bail!("documents.storage must be database or s3") }

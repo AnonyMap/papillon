@@ -764,3 +764,73 @@ def portal(g, url):
     expect(dlg).to_contain_text("URL parameter count has no matching interface input")
     g.keyboard.press("Escape")
     api(g, "PUT", "studio/objects/" + detail, dict(version=3, change=dict(params=params)))
+
+
+def scheduled_repair(g, url):
+    tag, create, _ = application(g)
+    model = create("processModel")
+    path = "studio/objects/" + model
+    g.goto(url + "/suite/design/object/" + model)
+    def press(name):
+        g.get_by_role("button", name=name, exact=True).last.click()
+    def timer():
+        g.locator('.modeler .node[data-id="0"]').press("Enter")
+        g.get_by_role("dialog").get_by_role("button", name="Timer", exact=True).click()
+    timer()
+    g.get_by_label("Start on a schedule").check()
+    press("Cancel")
+    timer()
+    expect(g.get_by_label("Start on a schedule")).not_to_be_checked()
+    g.get_by_label("Start on a schedule").check()
+    g.get_by_label("First start").fill("2090-01-02T08:15")
+    g.get_by_label("Time zone", exact=True).select_option("Europe/Paris")
+    g.get_by_label("Repeat", exact=True).select_option("weekly")
+    g.get_by_label("Wed", exact=True).check()
+    g.get_by_label("Business calendar").fill("Default")
+    press("Done")
+    g.locator(".modeler").focus()
+    g.keyboard.press("Control+z")
+    timer()
+    expect(g.get_by_label("Start on a schedule")).not_to_be_checked()
+    press("Cancel")
+    g.locator(".modeler").focus()
+    g.keyboard.press("Control+y")
+    press("Process Properties")
+    press("Alerts")
+    press("Add expression")
+    press("Done")
+    with g.expect_response(lambda r: path in r.url and r.request.method=="PUT") as saved:
+        g.locator(".toolbar").get_by_role("button", name="Save & Publish").click()
+    assert saved.value.ok, saved.value.text()
+    g.reload()
+    timer()
+    expect(g.get_by_label("Wed", exact=True)).to_be_checked()
+    expect(g.get_by_label("Time zone", exact=True)).to_have_value("Europe/Paris")
+    expect(g.get_by_label("Business calendar")).to_have_value("Default")
+    press("Cancel")
+    obj = api(g, "GET", path)
+    m = obj["model"]
+    assert m["alerts"][0]["kind"] == "expression"
+    m["nodes"][0].update(schedule=None, to=[dict(to=2)])
+    m["nodes"].append(dict(id=2, kind="core.4", name="Check", x=300, y=200,
+                           rules=[dict(expr="pv!amount > 0", to=1)], to=[dict(to=1)]))
+    m["pvs"] = [dict(name="amount", type="Integer", value=0)]
+    api(g, "PUT", path, dict(version=obj["version"], model=m))
+    pid = api(g, "POST", path + "/start", dict(inputs={}))["id"]
+    button = g.get_by_role("row").filter(has_text=tag).get_by_role("button", name="Repair")
+    g.goto(url + "/suite/admin/processes")
+    button.click()
+    g.get_by_label("amount (Integer)").fill("22")
+    g.get_by_role("dialog").get_by_role("button", name="Cancel").click()
+    g.goto(url + "/suite/design/monitor")
+    press("Process Activity")
+    button.click()
+    expect(g.get_by_label("amount (Integer)")).to_have_value("0")
+    g.get_by_label("amount (Integer)").fill("7")
+    g.get_by_label("Action", exact=True).select_option("resume")
+    with g.expect_response(lambda r: f"/processes/{pid}/repair" in r.url and r.request.method=="POST") as result:
+        press("Apply")
+    assert result.value.ok, result.value.text()
+    expect(button).to_have_count(0)
+    run = api(g, "GET", f"studio/process/{pid}")
+    assert run["status"] == "completed" and run["variables"]["amount"] == 7, run

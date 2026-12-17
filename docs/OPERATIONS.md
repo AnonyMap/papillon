@@ -198,6 +198,40 @@ previous version open must reload before interacting again.
 - Set `https.ca-file` or `PAPILLON_HTTPS_CA_FILE` to a PEM bundle to add authorities alongside public roots for outbound HTTPS. This includes integrations, OAuth, OIDC, S3, tracing, hCaptcha and the deployment and health clients. Paths are absolute or relative to PAPILLON_HOME. Restart after changes. PostgreSQL, LDAP, IMAP and SMTP trust are separate.
 - For private identity providers set `sso.ldap.ca-file` and/or `sso.oidc.ca-file`. Each adds PEM authorities for all providers of that kind alongside public web roots. Use LDAPS or StartTLS. Paths are absolute or relative to PAPILLON_HOME. Install files on each node and restart after changes.
 
+## Schedule a process
+
+Open the start node in the process modeler and choose **Timer → Start on a schedule**. Choose the first local date and time, time zone and repeat pattern, then **Done → Save & Publish**. A draft has no effect. A timer and a message start need separate start nodes. Manual starts use only ordinary start nodes.
+
+- **Once** runs at the chosen instant, or as soon as possible if it has passed. Saving unrelated changes does not rearm it. To schedule another run, change the time.
+- **Minutes** and **Hours** measure elapsed time. **Days**, **Weekly** and **Monthly** use the local clock. Select one or more weekdays or a day of the month. A schedule for the 31st skips shorter months. A repeated local hour uses the earlier occurrence for calendar schedules. A missing hour shifts forward an hour on recurrence. Choose an existing time for the first start.
+- Leave **Business calendar** blank for every date. Enter `Default` or an existing calendar name to filter out nonworking days and holidays using that calendar’s time zone. The time of day remains yours. A one-time start must land on a working date. The calendar is read when computing the next due date.
+- The engine uses the active account that saved or imported the current model version. Review schedules before importing, especially under an administrator account. Each occurrence starts at just that node with initial variable values and bypasses the start form. Supply defaults or initialize required data in the flow.
+
+Check **Admin console → Background jobs** for a `start` job. An overdue job runs once after downtime. The next recurring time is the first future match, so missed intervals do not cause a burst. Runs can overlap. Disabling the timer and publishing removes the pending job. Already started instances continue. Check **Design changes** for `schedule`, `unschedule` and `timer-start` events. The last includes the process ID. Database changes commit with the job. External calls made by a step need their own duplicate protection after a crash.
+
+## Process error alerts
+
+In **Process Properties → Alerts**, add people, groups or an expression returning usernames, users or groups, for example `pp!initiator`. An empty list uses **Admin console → Settings → process.alerts**. Set that to comma-separated usernames and group IDs such as `ana,group:UUID` or one expression starting with `=`, such as `=pp!initiator`. The shipped default is blank. An expression that fails is logged and the remaining recipients still apply.
+
+Each active recipient gets a dismissible Home notification and a separate message in **Admin console → Email** if they have an email address. These are independent of assignment email preferences. Retrying the same failure does not send another alert, even after dismissal. A later visit to the step can alert again. Recipients get the model name, process number and step ID. Receiving a notice grants no repair rights.
+
+## Repair a process
+
+System administrators can open **Admin console → Processes**. Designers who administer the model can also use **Monitor → Process Activity**. Choose **Repair** on the instance and select the step by name and token number. Check for parallel instances of the same step.
+
+Enter changed variables as JSON, for example `42`, `false`, `"Overnight"` or `[1, 2]`. Use ISO strings for dates and times. The running model version determines the type. Required values cannot be cleared. Only changed fields are sent. Changes and the selected action commit together. A stale dialog must be reopened.
+
+| Action | Result |
+|---|---|
+| Save values only | Keep the current waits. Existing task inputs stay as they were. |
+| Resume | Retry just the selected failed step or recheck a waiting condition. |
+| Skip node | Bypass outputs and continue down the outgoing flows. Choose one exit for a decision gateway. Other repeated instances still have to finish. |
+| Restart node | Recreate this execution with fresh waits and task inputs. Check for previous external side effects first. |
+
+At a join missing an incoming path, **Restart node** releases one waiting round and runs the node. **Skip node** bypasses the node for that round. Use these only after checking the missing path will not arrive later.
+
+Skipping or restarting cancels the current task or waiting synchronous subprocess. You must also administer that child model. **Cancel** dismisses the dialog without changes. Applied repairs have no undo. **Design changes** records the operator, process, action, token, path and names of edited variables without their values.
+
 ## Upgrade a running process
 
 Publishing leaves existing processes on their original version. Administrators can choose **Upgrade** in Monitor → Process Activity or Admin → Processes for an active or paused instance. Confirm the version before continuing. The change is audited. A paused process still needs a retry.

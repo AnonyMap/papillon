@@ -127,6 +127,9 @@ pub fn calendar_key(name: &str) -> Result<String> {
 }
 
 pub fn calendar(c: &mut crate::db::Conn, key: &str) -> Result<papillon_expr::calendar::Calendar> {
+    load_calendar(&mut **c, key)
+}
+pub fn load_calendar(c: &mut impl postgres::GenericClient, key: &str) -> Result<papillon_expr::calendar::Calendar> {
     let Some(row) = c.query_opt("select value from pp_setting where key=$1", &[&key])? else {
         if key == "calendar" { return Ok(Default::default()) }
         bail!("Unknown business calendar {}", key.trim_start_matches("calendar."))
