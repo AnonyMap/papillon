@@ -553,30 +553,35 @@ pub fn cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
 }
 
 fn clean_processes(c: &mut Conn, processes: i32) -> Result<()> {
-    // Apply the latest published policy even to older model versions. One
-    // statement makes the archive and cascading delete atomic on every node.
+    // One constant cutoff per policy lets PostgreSQL seek on (model,ended_at)
+    // for overrides and ended_at for the default. Recheck the policy in the
+    // delete statement in case someone republished between batches.
     let start = std::time::Instant::now();
-    // With the shipped default and no overrides, skip the history scan.
-    let enabled = processes > 0 || c.query_opt("select 1 from pp_object where kind='processModel'
-        and data->'cleanup'->>'days' is not null limit 1", &[])?.is_some();
-    if !enabled { return Ok(()) }
-    loop {
-        let count: i64 = c.query_one("with due as (
-            select p.id, o.data->'cleanup'->>'action' as action from pp_process p
-            left join pp_object o on o.uuid=p.model and o.kind='processModel'
-            where p.status in ('completed','cancelled')
-              and p.ended_at < now() - make_interval(days => coalesce((o.data->'cleanup'->>'days')::int,nullif($1::int,0)))
-            order by p.ended_at limit 1000 for update of p skip locked
-        ), removed as (
-            delete from pp_process p using due where p.id=due.id
-            returning p.*, due.action
-        ), archived as (
-            insert into pp_process_archive(id,model,model_version,initiator,ended_at,summary)
-            select id,model,model_version,initiator,ended_at,jsonb_build_object(
-              'name',name,'status',status,'startedAt',started_at,'variables',pvs,'history',coalesce(state->'log','[]'::jsonb))
-            from removed where action='archive'
-        ) select count(*) from removed", &[&processes])?.get(0);
-        if count < 1000 || start.elapsed().as_secs() >= 60 { break }
+    let policies = c.query("select uuid,(data->'cleanup'->>'days')::int as days from pp_object
+        where kind='processModel' and data->'cleanup'->>'days' is not null order by days,uuid", &[])?;
+    let overrides = policies.iter().map(|r| (Some(r.get::<_,&str>(0)),r.get::<_,i32>(1)));
+    for (model,days) in overrides.chain((processes > 0).then_some((None,processes))) {
+        loop {
+            let count: i64 = c.query_one("with due as (
+                select p.id, o.data->'cleanup'->>'action' as action from pp_process p
+                left join pp_object o on o.uuid=p.model and o.kind='processModel'
+                where p.status in ('completed','cancelled')
+                  and p.ended_at < now() - make_interval(days => $1)
+                  and (($2::text is null and o.data->'cleanup'->>'days' is null)
+                    or (p.model=$2 and (o.data->'cleanup'->>'days')::int=$1))
+                order by p.ended_at limit 1000 for update of p skip locked
+            ), removed as (
+                delete from pp_process p using due where p.id=due.id
+                returning p.*, due.action
+            ), archived as (
+                insert into pp_process_archive(id,model,model_version,initiator,ended_at,summary)
+                select id,model,model_version,initiator,ended_at,jsonb_build_object(
+                  'name',name,'status',status,'startedAt',started_at,'variables',pvs,'history',coalesce(state->'log','[]'::jsonb))
+                from removed where action='archive'
+            ) select count(*) from removed", &[&days,&model])?.get(0);
+            if start.elapsed().as_secs() >= 60 { return Ok(()) }
+            if count < 1000 { break }
+        }
     }
     Ok(())
 }
