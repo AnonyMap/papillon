@@ -405,7 +405,7 @@ export async function editRuleInput(st, p, changed, binding = false) {
 
 export function valueButton(name, value, onclick) {
   const button = h('button', { type: 'button', class: 'val', onclick }, value);
-  button.setAttribute('aria-label', `Value of ${name} — ${button.textContent}`);
+  { const v = button.textContent; button.setAttribute('aria-label', `Value of ${name} — ${v.length > 60 ? v.slice(0, 60) + '…' : v}`); }
   return button;
 }
 
