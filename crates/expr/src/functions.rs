@@ -43,7 +43,7 @@ pub const PLUGINS: &[(&str, &[&str])] = &[
     ("Text utilities", &["reversestring", "striphtml"]),
     ("JSON utilities", &["tojson", "fromjson", "validatejson", "isvalidjson", "jsonpath", "jsonpathifexists"]),
     ("Base64 Expressions", &["documenttobase64", "encodebase64document", "encodebase64string", "decodebase64string", "decodehexstring", "hex2base64", "base64encode", "base64decode", "encodebase64", "decodebase64"]),
-    ("Hash utilities", &["hashdocument", "sha256", "sha512", "hashvalue"]),
+    ("Hash utilities", &["hashdocument", "sha256", "sha512", "hashvalue", "hmacsha256", "hmacsha512"]),
     ("Regular Expression Functions", &["regexmatch", "regexfirstmatch", "regexallmatches", "regexreplaceall", "regexreplacefirst", "regexsplit"]),
 ];
 pub fn known(n: &str) -> bool { NAMES.contains(&n) || PLUGINS.iter().any(|(_, fs)| fs.contains(&n)) }
@@ -166,6 +166,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "regexsplit" | "regexmatch" | "regexfirstmatch" | "regexallmatches" => &["pattern","text","flags"],
         "regexreplacefirst" | "regexreplaceall" => &["pattern","text","replacement","flags"],
         "readexcelcellbyname" => &["excelDocument", "cellName", "sheetNumber"],
+        "hmacsha256" | "hmacsha512" => &["text", "key", "encoding"],
         "base64encode" | "base64decode" | "encodebase64" | "decodebase64" | "sha256" | "sha512" | "hashvalue" | "reversestring" | "striphtml" => &["text", "algorithm"],
         "tojson" | "fromjson" => &["value"],
         "readexcelsheet" => &["excelDocument", "sheetNumber", "startRow", "numberOfColumns", "password", "stopReadingAtFirstBlankRow"],
@@ -488,6 +489,12 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
                 _ => return Err(ExprError::new("Choose SHA-256 or SHA-512")),
             })
         }
+        // Checks webhook signatures. The key is text; the result is lowercase hex, or Base64 with encoding: "base64"
+        "hmacsha256" | "hmacsha512" => {
+            use base64::Engine;
+            let mac = if n == "hmacsha256" { hmac::<sha2::Sha256>(64, t(1).as_bytes(), t(0).as_bytes()) } else { hmac::<sha2::Sha512>(128, t(1).as_bytes(), t(0).as_bytes()) };
+            Value::text(if t(2).eq_ignore_ascii_case("base64") { base64::engine::general_purpose::STANDARD.encode(mac) } else { mac.iter().map(|b| format!("{b:02x}")).collect() })
+        }
         "tojson" | "a!tojson" => { let mut j = g(0).to_plain_json(); if named.get("removeNullOrEmptyFields").is_some_and(|v| v.truthy()) { prune(&mut j) } Value::text(j.to_string()) }
         "fromjson" | "a!fromjson" => Value::from_json(&serde_json::from_str(&t(0)).map_err(|e| ExprError::new(format!("This isn't valid JSON: {e}")))?),
         "urlencode" => Value::text(url_encode(&t(0))),
@@ -701,4 +708,21 @@ fn regex_replace(r: &fancy_regex::Regex, t: &str, with: &str, first: bool) -> Re
     }
     out.push_str(&t[last..]);
     Ok(out)
+}
+
+/// HMAC (RFC 2104) over a SHA-2 digest with the given block size.
+fn hmac<D: sha2::Digest>(block: usize, key: &[u8], msg: &[u8]) -> Vec<u8> {
+    let mut k = if key.len() > block { D::digest(key).to_vec() } else { key.to_vec() };
+    k.resize(block, 0);
+    let pad = |x: u8| k.iter().map(|b| b ^ x).collect::<Vec<u8>>();
+    let mut inner = D::new(); inner.update(pad(0x36)); inner.update(msg);
+    let mut outer = D::new(); outer.update(pad(0x5c)); outer.update(inner.finalize());
+    outer.finalize().to_vec()
+}
+#[cfg(test)] mod hmac_tests {
+    #[test] fn rfc4231_case_2() {
+        let hex = |v: Vec<u8>| v.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        assert_eq!(hex(super::hmac::<sha2::Sha256>(64, b"Jefe", b"what do ya want for nothing?")), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+        assert_eq!(hex(super::hmac::<sha2::Sha512>(128, b"Jefe", b"what do ya want for nothing?")), "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737");
+    }
 }

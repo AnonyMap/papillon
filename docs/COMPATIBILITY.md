@@ -60,7 +60,7 @@ The XML is the source of truth. Papillon stores each file as it arrived, and an 
 | Text utilities | `reversestring`, `striphtml` | written from how apps call it, not checked against the plug-in |
 | JSON utilities | `tojson`, `fromjson`, `validatejson`, `isvalidjson`, `jsonpath`, `jsonpathifexists` | written from how apps call it, not checked against the plug-in |
 | [Base64 Expressions](https://appmarket.appian.com/listings/base64-expressions) | `documenttobase64`, `encodebase64document`, `encodebase64string`, `decodebase64string`, `encodebase64`, `decodebase64`, `base64encode`, `base64decode`, `decodehexstring`, `hex2base64` | written from how apps call it, not checked against the plug-in |
-| Hash utilities | `hashdocument`, `sha256`, `sha512`, `hashvalue(text, algorithm)` with SHA-256 (default) or SHA-512 | written from how apps call it, not checked against the plug-in |
+| Hash utilities | `hashdocument`, `sha256`, `sha512`, `hashvalue(text, algorithm)` with SHA-256 (default) or SHA-512; Papillon's own `hmacsha256(text, key, encoding)` and `hmacsha512` for checking webhook signatures (hex, or `encoding: "base64"`) | written from how apps call it, not checked against the plug-in |
 
 Document functions require download access and accept up to 16 MiB. `readtextfromfile(document)` reads UTF-8 and strips an initial byte order mark. `documenttobase64(document)` and `encodebase64document(document)` encode the original bytes. `hashdocument(document, algorithm)` hashes those bytes with SHA-256 by default or SHA-512. `getexcelsheetnames(excelDocument)` lists XLSX sheets in workbook order, including hidden sheets. `getexcelsheetcount(excelDocument)` counts them.
 
