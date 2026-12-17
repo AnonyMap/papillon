@@ -127,7 +127,7 @@ environment values. With Ansible, put the same settings in
 
 ## AI services
 
-AI Spells call Amazon Bedrock (GovCloud included), Azure OpenAI, Google Vertex AI, the Anthropic
+AI Abilities call Amazon Bedrock (GovCloud included), Azure OpenAI, Google Vertex AI, the Anthropic
 API, or a model you host behind an OpenAI-compatible API, and are off until an
 administrator sets `ai.provider`. On EKS, give the pods an IAM role with Pod
 Identity or IRSA (`serviceAccount` in the chart); on AKS, a workload identity

@@ -23,7 +23,7 @@ Open [Night Orchard](http://localhost:8080/suite/portal/orchard) without signing
 [![Night Orchard summer sky club, plans and signup](images/orchard.png)](http://localhost:8080/suite/portal/orchard)
 [Phone view](images/orchard-390.png)
 
-In Papillon Forge (Designer), open **NO_Club** to see the whole page. Its cards, columns, dynamic links and form are standard components. **NO_Moonrise** holds the original illustration so the portal works without an image host.
+In Papillon Workbench (Designer), open **NO_Club** to see the whole page. Its cards, columns, dynamic links and form are standard components. **NO_Moonrise** holds the original illustration so the portal works without an image host.
 
 ### Tideworks · harbor operations
 
@@ -38,7 +38,7 @@ Sign in as **ira** at [Tideworks](http://localhost:8080/suite/sites/tide). The m
 
 Sign in as **ellis** at [Ledger Lane](http://localhost:8080/suite/sites/ledger). Upload the [Juniper Paper image](../examples/invoices/JP-042.png) or [Lake Street PDF](../examples/invoices/LB-207.pdf). Use only fictional files. **Suggest fields** sends the upload to the configured [AI service](AI.md) when enabled. OpenAI-compatible providers need the image. With AI off, the form explains how to continue manually.
 
-Check the supplier, invoice number and total against the original. The test service below misplaced the decimal point. Correct **645.00** to **64.50** for JP-042. The PDF total is **112.75** for LB-207. **Submit invoice** files the document and reviewed values in a completed LL File invoice process. Check the name in Forge monitoring as admin. No payment is made.
+Check the supplier, invoice number and total against the original. The test service below misplaced the decimal point. Correct **645.00** to **64.50** for JP-042. The PDF total is **112.75** for LB-207. **Submit invoice** files the document and reviewed values in a completed LL File invoice process. Check the name in Workbench monitoring as admin. No payment is made.
 
 ![Manual entry with AI off](images/invoice-manual.png)
 ![A deliberately incorrect test suggestion before review](images/invoice-review.png)
@@ -59,7 +59,7 @@ Sign in as **remy**. In each site, select **View 03**. The same route moves from
 
 ![Vector Ops route console](images/vector.png)
 
-In Forge open **Dispatch**. Site settings control the navigation, background and accent. Each page passes an edition number to **DS_Tracker**, which sets the layout, labels and colors inside the page. Rebuild with `python3 tools/build_dispatch.py` in an empty Forge using the same credentials as Common Ground. Ledger Lane uses `tools/build_intake.py`.
+In Workbench open **Dispatch**. Site settings control the navigation, background and accent. Each page passes an edition number to **DS_Tracker**, which sets the layout, labels and colors inside the page. Rebuild with `python3 tools/build_dispatch.py` in an empty Workbench using the same credentials as Common Ground. Ledger Lane uses `tools/build_intake.py`.
 
 ### Pressroom · print shop board
 
@@ -102,7 +102,7 @@ For an existing demo, use a fresh name and port, for example `DEMO_NAME=papillon
 
 ## 2. As a designer (30 minutes)
 
-Sign in as **dee** and open **Forge**. It follows Appian Designer: similar views and menus with Papillon’s own [product names](TERMS.md). Objects open in a new browser tab. **Ctrl+K** goes to any object by name.
+Sign in as **dee** and open **Workbench**. It follows Appian Designer: similar views and menus with Papillon’s own [product names](TERMS.md). Objects open in a new browser tab. **Ctrl+K** goes to any object by name.
 
 **Look around.** Open **Equipment Requests**.
 
@@ -118,7 +118,7 @@ Sign in as **dee** and open **Forge**. It follows Appian Designer: similar views
 4. **Test** fills in the rule inputs. **Preview** lets you use the form without sending anything. The buttons after it preview a site's branding and a phone.
 5. Save. The gear has versions, which you can compare and restore, dependents, security, and the XML an export contains.
 
-**Try the visual editor.** Create an interface from **Two-column form**. On the first text field, choose **Data**, then **Use a variable** beside **Value**. Create a rule input called `reviewer`. Forge binds both **Value** and **Save Into**. Turn on **Preview**, type a name and tab out to see the input change. Turn off Preview to edit again.
+**Try the visual editor.** Create an interface from **Two-column form**. On the first text field, choose **Data**, then **Use a variable** beside **Value**. Create a rule input called `reviewer`. Workbench binds both **Value** and **Save Into**. Turn on **Preview**, type a name and tab out to see the input change. Turn off Preview to edit again.
 
 Drag **Read-only grid** to the bottom edge of the columns. Look for a line across both columns. Choose **EQ Request**, clear the initial selection and search for **Title**, **Quantity**, **Estimated cost** and **Status**. Selections survive a new search. Choose **Add grid**, save and reopen. Preview entries are temporary.
 
@@ -133,7 +133,7 @@ Drag **Read-only grid** to the bottom edge of the columns. Look for a line acros
 5. **New > Site**. Add pages and page groups, then try the navigation bar styles and branding. The preview follows. Save and **Open Site**.
 6. In **Build**, select a few objects and **Add to Package**. **Missing Precedents** finds what you forgot. **Export Package** gives the ZIP to deploy.
 
-What Forge can't do yet is in [TODO.md](TODO.md).
+What Workbench can't do yet is in [TODO.md](TODO.md).
 
 ## 3. As the person running it (20 minutes)
 
@@ -147,7 +147,7 @@ Sign in as **admin** for the admin console. In a terminal, `podman` can be `dock
 | `podman exec papillon-demo-a papillon backup /var/lib/papillon/b.tar` | One file with the whole database |
 | Stop a node while ana has a form half filled in | She carries on: form state is in the database, not the node |
 
-Deploy as a pipeline would, using the package you export from Forge:
+Deploy as a pipeline would, using the package you export from Workbench:
 
 ```
 podman exec papillon-demo-a papillon key add pipeline --user admin      # prints a key once
@@ -161,8 +161,8 @@ cargo run -- deploy import  ~/Downloads/equipment-requests.zip
 This is the test that matters most, and the one we couldn't do.
 
 1. Export an application from Appian. `cargo run -- check package.zip` lists what is in it and what Papillon can't run. It changes nothing and needs no server.
-2. Import it: as **admin**, **Forge > Import Package**. **Inspect** first.
-3. Open its interfaces and processes in Forge. Anything that stops says why.
+2. Import it: as **admin**, **Workbench > Import Package**. **Inspect** first.
+3. Open its interfaces and processes in Workbench. Anything that stops says why.
 
 Integrations in an imported application call real systems once their passwords are set, so start with a package you know.
 

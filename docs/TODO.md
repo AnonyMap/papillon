@@ -17,7 +17,7 @@ Order within a section is roughly by value.
 
 - [ ] Check Web API rate-limit settings against real exports. Papillon stores shared and per-user overrides in `papillonRequestsPerMinute` and `papillonCallerRequestsPerMinute`. Measure contention on a busy API shared across nodes.
 
-- [ ] Compare My Tasks hidden fields, status codes and Process Report constant XML with a real Appian export. Calibrate Augury thresholds on production-sized data and check nested query timings against server traces.
+- [ ] Compare My Tasks hidden fields, status codes and Process Report constant XML with a real Appian export. Calibrate Checkup thresholds on production-sized data and check nested query timings against server traces.
 
 - [ ] Import the [assessment evidence](OPERATIONS.md#assessment-evidence) into STIG Viewer 3 and an OSCAL SSP tool. Check deployed image digests and OS package coverage against the source SBOM.
 - [ ] Exercise the [Ansible production inventory](ANSIBLE.md) on separate VMs under traffic, including peer-only VRRP, VIP takeover, last-engine refusal, site reruns, cross-environment restore refusal, database promotion and recovery from off-host backup.
@@ -72,7 +72,7 @@ Order within a section is roughly by value.
 
 ## Processes
 
-- [ ] Extend Orrery beyond 92 days and 5,000 matching runs while keeping report costs bounded. Show when the 500-visit timing history has rolled over. Preserve task assignment history across archiving and label steps by the model version used at execution. See [current report limits](OPERATIONS.md#process-insights).
+- [ ] Extend Observatory beyond 92 days and 5,000 matching runs while keeping report costs bounded. Show when the 500-visit timing history has rolled over. Preserve task assignment history across archiving and label steps by the model version used at execution. See [current report limits](OPERATIONS.md#process-insights).
 
 - [ ] Compare timer start recurrence, process alert recipients and cleanup actions with real Appian packages. Papillon uses XML extensions and preserves unverified native cleanup codes. Add archive search and paging beyond the 300 most recently ended runs shown in Monitor. Extend monitoring repair to document and other specialized variable types.
 
@@ -96,7 +96,7 @@ Order within a section is roughly by value.
 - [ ] Verify translation set XML and stored references against a populated Appian export
 - [ ] Offline use and native mobile apps
 
-## Papillon Forge (Designer)
+## Papillon Workbench (Designer)
 
 - [ ] Extend [security change history](ARCHITECTURE.md#security-changes) to package imports. Let administrators compare old and new grants in Versions without copying filters or membership lists into audit logs. [Lead lab L4](COURSE-LABS.md#l4-review-access) checks Designer saves and the resulting access.
 
@@ -104,7 +104,7 @@ Order within a section is roughly by value.
 
 - [ ] Carry saved rule test cases between environments with application packages. Today the [course labs](COURSE-LABS.md#senior-path) repeat the boundary checks on the target because cases stay in the source database.
 
-- [ ] Review the [product names](TERMS.md), [apply the selected names](TERMS.md#rename-a-product) and refresh screenshots. Check course labels and links in the rename diff. The browser suite checks each terminology key on its page in both modes. Check AI responses with a live provider in both modes.
+- [ ] Check AI responses with a live provider under both sets of [product names](TERMS.md). The browser suite already checks each name on its page in both modes.
 
 - [ ] Test the [builder tutorial](TUTORIAL.md), [Dispatch sites and Ledger Lane](EVALUATE.md), grid column picker, demo forms and public portals with screen readers and keyboard-only navigation in Firefox and Safari. The Chromium tests run axe-core on selected screens and fail on serious or critical violations.
 
@@ -118,7 +118,7 @@ Order within a section is roughly by value.
 
 - [ ] Check [Ledger Lane](EVALUATE.md) with real vision models and fictional invoices, including rotated photos, missing totals and unsupported PDF input. The browser tests use a fake service and manual entry.
 
-- [ ] [AI Spells](AI.md#plan): Appian's AI skill objects and the Execute Generative AI Skill smart service from packages, live checks of Vertex and Azure identities, streaming answers to the browser, more Forge help, and asking about records in words
+- [ ] [AI Abilities](AI.md#plan): Appian's AI skill objects and the Execute Generative AI Skill smart service from packages, live checks of Vertex and Azure identities, streaming answers to the browser, more Workbench help, and asking about records in words
 
 ## Case management
 
@@ -126,4 +126,4 @@ Order within a section is roughly by value.
 
 ## Probably never
 
-Imported Appian robotic process automation, process mining and AI skill objects are kept in packages but don't run. Papillon has its own [AI Spells](AI.md).
+Imported Appian robotic process automation, process mining and AI skill objects are kept in packages but don't run. Papillon has its own [AI Abilities](AI.md).

@@ -4,13 +4,13 @@ You run a bicycle fleet. Dispatchers need to find a bike, mechanics need its ser
 
 These are independent exercises for the [developer paths](COURSES.md). All names, tables, records and examples are fictional. No course download, cloud account, AI service or outgoing mail is required.
 
-**Check your progress in labs 1–10.** As a system administrator, open **Forge (Designer) → Kestrel Cycleworks → Explore → Check my lab progress**. The same button appears on **Wheel Desk → Explore**. From the administrator shell, run `papillon starter check` for all ten labs or `papillon starter check --lab 4` for one. On the demo below, use `podman exec wheel-lab-a papillon starter check --all`.
+**Check your progress in labs 1–10.** As a system administrator, open **Workbench (Designer) → Kestrel Cycleworks → Explore → Check my lab progress**. The same button appears on **Wheel Desk → Explore**. From the administrator shell, run `papillon starter check` for all ten labs or `papillon starter check --lab 4` for one. On the demo below, use `podman exec wheel-lab-a papillon starter check --all`.
 
 The report looks for **Wheel Desk**, falling back to a single application with prefix **WD**. Use the object names in this guide. A fresh starter should show ten missing labs. The check reads saved work in this environment without running expressions, sending mail or changing data. Keep doing the hands-on tests. Check lab 10 on the **target** after import and repeat lab 2 there for all ten to show **Done**. The source cannot see the target’s deployment history.
 
 ## Prepare a training environment
 
-Use a disposable PostgreSQL environment with local sign-in and no SMTP host. Allow pop-ups for the site, because Forge (Designer) opens editors in new tabs. The hosted browser sample has no administrator shell. If you already run a configured, migrated Papillon, use its node account and `PAPILLON_HOME` and run **one command**.
+Use a disposable PostgreSQL environment with local sign-in and no SMTP host. Allow pop-ups for the site, because Workbench (Designer) opens editors in new tabs. The hosted browser sample has no administrator shell. If you already run a configured, migrated Papillon, use its node account and `PAPILLON_HOME` and run **one command**.
 
 ```sh
 papillon starter install
@@ -35,7 +35,7 @@ Open [the demo](http://localhost:8091/suite/) as **admin** with `papillon-demo`.
 
 On Home open **Kestrel Workshop**. Change the estimate from 125 to 150 and tab out. **Bench approval** should change to **Supervisor review**. This calculator saves no repairs. Open the **Kestrel Cycleworks** application as admin to inspect its rule and interface later. Build your work in a separate application.
 
-**Names in both modes.** Throughout the guide **Forge (Designer)** means the default tab followed by the industry label. **Augury (Health Check)** and **Artificer (Composer)** follow the same convention. An administrator can change **Admin console → Settings → ui.terminology → Change**, select `industry` or `papillon`, save and reload. See [the complete name table](TERMS.md).
+**Names in both modes.** Throughout the guide **Workbench (Designer)** means the default tab followed by the industry label. **Checkup (Health Check)** and **Artificer (Composer)** follow the same convention. An administrator can change **Admin console → Settings → ui.terminology → Change**, select `industry` or `papillon`, save and reload. See [the complete name table](TERMS.md).
 
 ## Associate path
 
@@ -43,7 +43,7 @@ Build the application in labs 1–6. Labs 7–10 turn it into a working site and
 
 ### 1. Create the application
 
-As the administrator choose **Home → Forge (Designer) → New Application**. To see the application planner, click **Describe it** and check the **Artificer (Composer)** heading. Close it without drafting a plan and choose **New Application** again. Name it **Wheel Desk**, check the prefix **WD**, keep **Generate groups and folders to secure and organize objects** checked and choose **Create**. Review **WD Administrators**, **WD Users**, **WD Rules & Constants** and **WD Process Models**, then choose **Done → Build**.
+As the administrator choose **Home → Workbench (Designer) → New Application**. To see the application planner, click **Describe it** and check the **Artificer (Composer)** heading. Close it without drafting a plan and choose **New Application** again. Name it **Wheel Desk**, check the prefix **WD**, keep **Generate groups and folders to secure and organize objects** checked and choose **Create**. Review **WD Administrators**, **WD Users**, **WD Rules & Constants** and **WD Process Models**, then choose **Done → Build**.
 
 Keep Build open. For each new object replace the entire suggested name, choose **Create** and, if **Review Object Security** opens, check the WD groups and choose **Save**. Editors open in new tabs. Groups stay in Build. Use an administrator for this lab to create the groups. Designers can generate folders and, when an administrator enables [records.designers-use-existing-tables](ARCHITECTURE.md#existing-database-tables), import existing tables. The setting defaults to false.
 
@@ -57,7 +57,7 @@ The outer group grants runtime access. The inner groups still distinguish jobs. 
 
 ### 3. Make five record types from existing tables
 
-In **Forge (Designer) → Wheel Desk → Build → New → Record Type** keep **Data source → Database table**. Choose the table in **Import from appdata**. Wait for the column list and check that `id` says **Primary**. Create and save security. Open **Data Preview** and check the total beneath the grid. Repeat in this order, leaving **WD Cycle** open last.
+In **Workbench (Designer) → Wheel Desk → Build → New → Record Type** keep **Data source → Database table**. Choose the table in **Import from appdata**. Wait for the column list and check that `id` says **Primary**. Create and save security. Open **Data Preview** and check the total beneath the grid. Repeat in this order, leaving **WD Cycle** open last.
 
 | Name | Import from appdata | Records in all | What to look for |
 |---|---|---:|---|
@@ -71,7 +71,7 @@ Papillon reads PostgreSQL directly. Skip sync and sample generation. The preview
 
 ### 4. Join cycles to labels and visits
 
-In **WD Cycle → Data Model → New relationship** select **Related record type**, wait for the fields, then set **Kind** and **Name**. Check both columns even if Forge (Designer) guessed them. Choose **Add** for each row. On the state row, check **Add a user filter** before clicking Add.
+In **WD Cycle → Data Model → New relationship** select **Related record type**, wait for the fields, then set **Kind** and **Name**. Check both columns even if Workbench (Designer) guessed them. Choose **Add** for each row. On the state row, check **Add a user filter** before clicking Add.
 
 | Related record type | Kind | Name | Field here | Matches their field |
 |---|---|---|---|---|
@@ -181,7 +181,7 @@ Check **2024 → 102** and **2025 → 98**. Change `"YEAR"` to `"MONTH"` to see 
 
 ### 10. Deploy to a second environment
 
-1. In **Forge (Designer) → Wheel Desk → Explore** choose **Export application**. Run `mkdir -p lab-out` from the repository root and save the intact ZIP as `lab-out/wheel.zip`. This directory is ignored by Git and survives `cargo clean`. Export the whole application to include generated forms, processes and groups.
+1. In **Workbench (Designer) → Wheel Desk → Explore** choose **Export application**. Run `mkdir -p lab-out` from the repository root and save the intact ZIP as `lab-out/wheel.zip`. This directory is ignored by Git and survives `cargo clean`. Export the whole application to include generated forms, processes and groups.
 2. Prepare a separate training target with the **same starter**. For example, in the checkout run the following. Use a separate browser profile for the target because localhost ports share cookies.
 
 ```sh
@@ -189,7 +189,7 @@ DEMO_NAME=wheel-test PAPILLON_IMAGE=localhost/wheel-test PORT=8092 ./demo.sh
 podman exec wheel-test-a papillon starter install
 ```
 
-3. Sign in as the target administrator at [port 8092](http://localhost:8092/suite/). Choose **Forge (Designer) → Deploy → Import Package**. Select `lab-out/wheel.zip` under **Package**, click **Inspect**, resolve missing dependencies or errors and click **Import**. Check **Deploy → View Details** for failed objects. An import can succeed for some objects and fail for others.
+3. Sign in as the target administrator at [port 8092](http://localhost:8092/suite/). Choose **Workbench (Designer) → Deploy → Import Package**. Select `lab-out/wheel.zip` under **Package**, click **Inspect**, resolve missing dependencies or errors and click **Import**. Check **Deploy → View Details** for failed objects. An import can succeed for some objects and fail for others.
 4. On the target repeat lab 2. Verify that **WD Pilot** and **WD Users** arrive empty before adding the three crews to WD Users. Leave WD Pilot empty on the target. Test the Fleet total and the 150-credit route with the **target** users. Packages transfer design objects. The starter supplies the database constraints, rows and accounts independently. A test run in the source stays there. Interchange with a live Appian system is unverified.
 
 ## Senior path
@@ -198,7 +198,7 @@ Continue in the original Wheel Desk environment. Keep the second one for the fin
 
 ### S1. Give a supervisor a task report
 
-1. From **Forge (Designer) → Wheel Desk → Build → New → Constant** name it **WD_MY_TASKS**, select **Type → Process Report → Choose… → My Tasks** and create it in **WD Rules & Constants**.
+1. From **Workbench (Designer) → Wheel Desk → Build → New → Constant** name it **WD_MY_TASKS**, select **Type → Process Report → Choose… → My Tasks** and create it in **WD Rules & Constants**.
 2. Create interface **WD_Queue**. Choose **Simple form → Expression mode**, replace everything with `{}`, switch to **Design mode → Patterns → Task Report**, then return to **Expression mode**. Change `report: "My Tasks"` to `report: cons!WD_MY_TASKS`. Save. The pattern works on its own, and this edit practices a reusable reference.
 3. Add an **Interface** page named **Queue** to **WD Workshop** targeting **WD_Queue**. Save. Send a fresh 150-credit estimate as Iona and leave it open. As Val check **Queue → All open**, open the task from Home and choose **Accept task**. Reload Queue and choose **Accepted**. After **Clear work**, refresh and check that the row disappears. This report follows the signed-in person's assignments. The administrator's preview can be empty. See [column assumptions](COMPATIBILITY.md#my-tasks-and-the-task-report-pattern).
 
@@ -206,11 +206,11 @@ Continue in the original Wheel Desk environment. Keep the second one for the fin
 
 1. Create a separate **Process Model** called **WD Drill**. Keep it administrator-only. Select Start, insert **XOR gateway** and leave the existing route to End. Choose **Edit variables → Add variable**, name it `amount`, type **Integer**, with **Can be given when the process starts** checked. Click **Add → Done**.
 2. In **Decision → Add condition** set `pv!amount > 0` to go to **End**. Set **Otherwise go to** to **Nowhere. The process stops with an error**. Keep that warning for this exercise. **Save & Publish → File → Start Process for Debugging**, enter `0` for `amount` and click **Start**. Expect a stopped instance with no matching path.
-3. Choose **Forge (Designer) → Monitor → Process Activity**. On the WD Drill row click **Repair**, change `amount` to 7 and **Cancel**. Reopen and confirm the old value. Enter 7 again, select **Action → Resume → Apply**. Check **Completed**. This repairs one running instance. Edit and republish the model to give future runs a default. Resuming steps that call external services can repeat work.
+3. Choose **Workbench (Designer) → Monitor → Process Activity**. On the WD Drill row click **Repair**, change `amount` to 7 and **Cancel**. Reopen and confirm the old value. Enter 7 again, select **Action → Resume → Apply**. Check **Completed**. This repairs one running instance. Edit and republish the model to give future runs a default. Resuming steps that call external services can repeat work.
 
 ### S3. Read the health report
 
-Open **Admin console → Augury (Health Check)**. Choose **Refresh**, inspect a finding's count, affected objects and suggested action, and **Download JSON**. If there are no findings, keep the clean snapshot. Compare **Forge (Designer) → Monitor → Health Dashboard → Design Guidance** for object-specific advice such as missing descriptions. Find **WD_Estimate** under **Descriptions**. Open its editor and choose **Object settings → Properties…**. Enter a description, save and refresh Monitor. The recommendation should disappear. [Papillon's thresholds](OPERATIONS.md#augury-health-check) are its own. The process storage figures refer to PostgreSQL.
+Open **Admin console → Checkup (Health Check)**. Choose **Refresh**, inspect a finding's count, affected objects and suggested action, and **Download JSON**. If there are no findings, keep the clean snapshot. Compare **Workbench (Designer) → Monitor → Health Dashboard → Design Guidance** for object-specific advice such as missing descriptions. Find **WD_Estimate** under **Descriptions**. Open its editor and choose **Object settings → Properties…**. Enter a description, save and refresh Monitor. The recommendation should disappear. [Papillon's thresholds](OPERATIONS.md#checkup-health-check) are its own. The process storage figures refer to PostgreSQL.
 
 ### S4. Restrict acquisition costs
 
@@ -256,7 +256,7 @@ The Lead labs deliberately change the Kestrel Cycleworks starter itself (its con
 
 The test depot wants to review estimates from 180 credits. The source depot still needs 150. Make one design serve both.
 
-1. On the source open **Forge (Designer) → Kestrel Cycleworks → Build**. Create a **Constant** named `KC_Limit` in the **KC Workshop** folder. Use **Integer**, value `150` and description “First estimate requiring supervisor review”. Keep the mixed case for L5. Copy its UUID from **Object settings → Properties…** and cancel.
+1. On the source open **Workbench (Designer) → Kestrel Cycleworks → Build**. Create a **Constant** named `KC_Limit` in the **KC Workshop** folder. Use **Integer**, value `150` and description “First estimate requiring supervisor review”. Keep the mixed case for L5. Copy its UUID from **Object settings → Properties…** and cancel.
 2. Open **KC_Review**. Keep its Integer input `estimate`, replace the expression and save.
 
 ```text

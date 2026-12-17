@@ -26,7 +26,7 @@ Survey of those packages with every input left blank, in an environment with no 
 
 The XML is the source of truth. Papillon stores each file as it arrived, and an edit changes only the bytes it must. Parts Papillon doesn't understand are kept and exported again.
 
-| Object | Import, export | Runs | Edit in Papillon Forge (Designer) |
+| Object | Import, export | Runs | Edit in Papillon Workbench (Designer) |
 |---|---|---|---|
 | Interface, expression rule, constant | yes | yes | yes |
 | Record type (database) | yes | yes | yes |
@@ -45,9 +45,9 @@ The XML is the source of truth. Papillon stores each file as it arrived, and an 
 | Portal | Papillon's own format | yes, [public pages, navigation and typed URL inputs](OPERATIONS.md#build-a-public-website) run as a service account | yes |
 | AI skill | yes | no | no |
 
-**Plug-in stand-ins.** Papillon doesn't run Java plug-ins directly. Under **Admin console > Plug-ins**, an administrator gives a plug-in function an expression rule to run in its place, and a plug-in [Rite (Smart Service)](TERMS.md) a process model. The page lists the plug-ins that installed applications use without one. A function's inputs go to the rule's inputs in order, or by name. A step's inputs go to the model's process variables of the same names, the model must finish without waiting, and its variables become the step's results. Deployments and design guidance stop reporting a plug-in once it has a stand-in. This is Papillon's own design.
+**Plug-in stand-ins.** Papillon doesn't run Java plug-ins directly. Under **Admin console > Plug-ins**, an administrator gives a plug-in function an expression rule to run in its place, and a plug-in [Auto Step (Smart Service)](TERMS.md) a process model. The page lists the plug-ins that installed applications use without one. A function's inputs go to the rule's inputs in order, or by name. A step's inputs go to the model's process variables of the same names, the model must finish without waiting, and its variables become the step's results. Deployments and design guidance stop reporting a plug-in once it has a stand-in. This is Papillon's own design.
 
-**AI skills.** Appian's AI skill objects in a package are kept, not run. Papillon's own [AI Spells](AI.md) cover the prompt builder's job: instructions and a prompt with inputs, a text or field answer, token counts and the model, called from a process's Call Integration step or a saveInto, like Appian's Execute Generative AI Skill smart service. The service is the administrator's choice: Anthropic, Amazon Bedrock or a self-hosted model.
+**AI skills.** Appian's AI skill objects in a package are kept, not run. Papillon's own [AI Abilities](AI.md) cover the prompt builder's job: instructions and a prompt with inputs, a text or field answer, token counts and the model, called from a process's Call Integration step or a saveInto, like Appian's Execute Generative AI Skill smart service. The service is the administrator's choice: Anthropic, Amazon Bedrock or a self-hosted model.
 
 **Built-in AppMarket functions and steps.** These are independent implementations. Names and argument conventions vary across plug-in versions. Each entry below is written from how apps call it, not checked against the plug-in.
 
@@ -74,7 +74,7 @@ JSON validation checks syntax only. JSONPath returns JSON text with the same lim
 
 **Excel Tools steps.** `readexcelcellbyname(ri!book, "Total")` resolves a single-cell workbook name. A1 addresses work too, as in `readexcelcellbyname(ri!book, "B3", "Sales")`.
 
-Import CSV to DB and Import Excel to DB (also ImportCSVtoDB and ImportExceltoDB) accept Document and a RecordType or DataStoreEntity. To choose an appdata TableName directly, use an administrator-saved model running as an administrator. Unmapped tables must meet Forge’s table import requirements. CSV is UTF-8 with comma separators. SheetNumber and StartRow count from zero. The first remaining row supplies column names unless Columns gives them explicitly. Inserts use the normal field conversion, history and recalculation paths. A duplicate key or bad row rolls back the batch. External data sources and custom formats are unsupported.
+Import CSV to DB and Import Excel to DB (also ImportCSVtoDB and ImportExceltoDB) accept Document and a RecordType or DataStoreEntity. To choose an appdata TableName directly, use an administrator-saved model running as an administrator. Unmapped tables must meet Workbench’s table import requirements. CSV is UTF-8 with comma separators. SheetNumber and StartRow count from zero. The first remaining row supplies column names unless Columns gives them explicitly. Inserts use the normal field conversion, history and recalculation paths. A duplicate key or bad row rolls back the batch. External data sources and custom formats are unsupported.
 
 MergeExcelDocuments accepts Documents, optional Name and optional Folder. NewDocument and MergedDocument reference the same output. It combines 2–16 workbooks, at most 64 sheets, in input order. Duplicate sheet names get numeric suffixes. Output contains cached values as text. Formulas, styles and macros are discarded.
 
@@ -169,7 +169,7 @@ Runtime state in PostgreSQL uses AES-256-GCM with a key derived from `secret.key
 
 Use `a!imageField(isGallery: true)` for an expandable gallery. Linked images keep their own links. Video fields and billboards accept `a!webVideo` with a direct HTTPS source or a YouTube or Vimeo URL. Document viewers use the browser's own PDF, plain text or image handling and include a download link. Other formats require downloading.
 
-Buttons and submit links with a `validationGroup` check only matching fields. Group names ignore surrounding spaces and ASCII case. Submitting without a group checks ungrouped fields. On a non-submit button, supplying a group or setting `validate: true` requests validation. Explicit `validate: false` skips validation, including on a grouped Cancel button. In Forge, choose Behavior on the input and button to give them the same group.
+Buttons and submit links with a `validationGroup` check only matching fields. Group names ignore surrounding spaces and ASCII case. Submitting without a group checks ungrouped fields. On a non-submit button, supplying a group or setting `validate: true` requests validation. Explicit `validate: false` skips validation, including on a grouped Cancel button. In Workbench, choose Behavior on the input and button to give them the same group.
 
 Submit links support saves and validation groups. On signed-in screens, start process links and record action items open a start form in a dialog. The server reads parameters from the evaluated link and resolves the action and its record context again. The parent interface refreshes on submission. These are Papillon behaviors, unverified against Appian.
 
@@ -202,9 +202,9 @@ Record-backed choice fields show up to 5,000 rows plus still-visible saved selec
 ## Deliberate differences
 
 - **Database constraints.** Papillon can carry required fields, foreign keys and conditional field requirements in a `papillon-constraints` XML processing instruction on record types. It adds these after creating the tables. Reimport does not drop or replace existing constraints. Papillon exports retain the instruction, not executable SQL. It is not an Appian feature: arrange equivalent constraints in the target database before using an export outside Papillon.
-- **Its own look.** Forge follows the layout and workflow of Appian Designer, so skills carry over. The artwork, colours, icons and help text are Papillon's own.
+- **Its own look.** Workbench follows the layout and workflow of Appian Designer, so skills carry over. The artwork, colours, icons and help text are Papillon's own.
 - **User filters** on a field or an expression (`a!recordFilterList`) appear above record lists and narrow them. Default choices and date-range filters are ignored for now.
-- **Record-level security** reads active recordRowLevelSecurityCfg grants for groups, everyone and User fields. Data grants may allow all or compare a local field to a literal (integer, boolean or text). Conditions within one grant must all hold. Any matching grant permits the row. Disabled grants do not contribute. If the policy cannot be read completely or has no active grants, only administrators see records. Check the import warnings and review Record-Level Security in Forge. Reimport older packages to load previously unreadable rules.
+- **Record-level security** reads active recordRowLevelSecurityCfg grants for groups, everyone and User fields. Data grants may allow all or compare a local field to a literal (integer, boolean or text). Conditions within one grant must all hold. Any matching grant permits the row. Disabled grants do not contribute. If the policy cannot be read completely or has no active grants, only administrators see records. Check the import warnings and review Record-Level Security in Workbench. Reimport older packages to load previously unreadable rules.
 - **Deployments with plug-ins or admin console settings are refused**. PostgreSQL migrations use the Papillon package convention in OPERATIONS.md or ordered databaseScripts attachments. The v3 databaseScriptsFileName archive format is unsupported.
 - **Integrations can't call private addresses** unless `integrations.allow-local` is on.
 - **Email is held** until a mail server is set.
@@ -228,7 +228,7 @@ We couldn't confirm these. If one is wrong, please open an issue with an example
 - OR gateways and steps with several incoming paths have **General → Incoming flows**. Existing models run once per arrival. **Wait for all paths** consumes one arrival from every incoming step before running. An unused branch can leave the process waiting. **Run on the first arrival** runs once for each round and ignores later arrivals for that round. Each predecessor’s nth arrival belongs to round n. AND and complex gateways keep their fixed wait for all. The setting uses Papillon’s own `papillonJoin` XML extension.
 - Record-level security rules made in Papillon are kept in a `papillon-row-security` processing instruction. These override native grants without rewriting their XML. Clearing the override restores the imported policy. Each rule names groups (or everyone) and an optional filter worked out for each person; people see the records of every rule that applies to them, through relationships too. Administrators see every record.
 - A process model's draft (Save Draft in the modeler) stays in Papillon's database and isn't exported; an export has the published version.
-- `a!queryProcessAnalytics` returns tasks assigned to the person or their groups, or processes started by the person (all processes for administrators). Process reports use `pp!` and `pv!`. Task reports also have `tp!`. Open processes are active or paused. In Forge, date ranges apply to start and end times for processes or received and completed times for tasks. Clear the open-only checkbox to filter by completion. Dates include the entire UTC day. Saved dates, column filters and query filters all apply before paging, including beyond row 5,000. Papillon evaluates every matching candidate for the count and sort, so narrow large reports by date or model. The process option and saved filters use Papillon XML extensions. Imported Appian filter and context settings are unverified.
+- `a!queryProcessAnalytics` returns tasks assigned to the person or their groups, or processes started by the person (all processes for administrators). Process reports use `pp!` and `pv!`. Task reports also have `tp!`. Open processes are active or paused. In Workbench, date ranges apply to start and end times for processes or received and completed times for tasks. Clear the open-only checkbox to filter by completion. Dates include the entire UTC day. Saved dates, column filters and query filters all apply before paging, including beyond row 5,000. Papillon evaluates every matching candidate for the count and sort, so narrow large reports by date or model. The process option and saved filters use Papillon XML extensions. Imported Appian filter and context settings are unverified.
 - Use a!querySelection to project and rename report columns. Use a!queryAggregation to group filtered rows before paging. COUNT, DISTINCT_COUNT, SUM, AVG, MIN and MAX use report column names like c0. Choose distinct aliases and sort by a selected field or alias. Grouped results count groups and omit individual identifiers. Narrow large aggregations to 50,000 candidates by model, date or process ID. On both report types, `contextProcessIds` accepts a process ID or list of IDs. These narrow the visible results alongside model and date filters. On a task report, pass `contextUsers` as usernames or User values and `contextGroups` as group UUIDs or Group values. For example, `a!queryProcessAnalytics(report: cons!REVIEWS, contextUsers: {"ana", "ben"})` includes the selected users’ owned, assigned and shared tasks. A group selects tasks assigned to that group only. Combined selections are a union without duplicate rows. Empty contexts keep the caller’s own view, even for an administrator.
 - Supervisors may select active direct reports and groups those reports belong to, including nested and rule memberships. Administrators may select any active user or existing group. An unauthorized target fails the whole query. The caller still needs report access. Contexts do not change who evaluates the columns or who can act on a task.
 - Custom record fields retain a write-time snapshot in `cf_<field>`. Record queries also recalculate expressions calling `today()` or `now()` directly, using one clock reading per query, including related rows. Use row values and pure functions. Database queries, integrations and calendar lookups are unavailable during this calculation. A clock hidden inside another rule or field does not trigger recalculation. Filters, sorting, grouping, row security, relationships, data store queries and direct SQL use the snapshot from the last save. A row whose calculation fails reads as empty in that field.
@@ -238,7 +238,7 @@ We couldn't confirm these. If one is wrong, please open an issue with an example
 - Activity chaining follows up to 50 consecutive marked connections through script tasks to a private task for the submitter of a standalone form. Dialogs, joins, forks and repeated steps stop automatic navigation.
 - Page groups in a site are written as pages inside a page. No public export has one, so Appian may expect something else.
 - Navigation bar styles `STYLE1`, `STYLE2` and `STYLE3` are taken to be Helium, Mercury and Oxygen, in that order. Only `STYLE1` appears in the exports we found.
-- Decisions Forge writes name comparisons `NOT_EQUALS`, `LESS_THAN` and so on. The exports we found used only a few of them.
+- Decisions Workbench writes name comparisons `NOT_EQUALS`, `LESS_THAN` and so on. The exports we found used only a few of them.
 - The order and spelling of settings in new objects follow public exports. Appian may want some that we leave out.
 
 ### Business calendar
@@ -272,7 +272,7 @@ Appian's self-managed installation guides wouldn't load, so `configure`, `doctor
 
 ### Translation sets
 
-In Forge, choose **New → Translation Set**. Add locales and strings, then choose the default locale. Each key needs text in the default column. In the account menu, **Language** sets a preferred locale such as `fr_CA`. Missing or blank translations use the set default. Locale matching ignores case and treats hyphens and underscores alike.
+In Workbench, choose **New → Translation Set**. Add locales and strings, then choose the default locale. Each key needs text in the default column. In the account menu, **Language** sets a preferred locale such as `fr_CA`. Missing or blank translations use the set default. Locale matching ignores case and treats hyphens and underscores alike.
 
 Use `translation!Messages.hello` for a named string or `a!translationText(translationSet: "Messages", key: "hello")` for a dynamic lookup. The latter also works with spaces in names. Papillon versions the strings with their set and writes separate XML files under `translationSet/` and `translationString/`. The XML layout and stored references are provisional. Round trips have only been tested with synthetic packages.
 
@@ -327,11 +327,11 @@ accent and page background together. This replaces those three expressions.
 Undo restores all three in one step. Packages store the individual colours,
 so you can customise them and keep the same navigation layout.
 
-In Forge, use Display name expression and Test to try a name such as
+In Workbench, use Display name expression and Test to try a name such as
 `"Welcome " & loggedInUser()`. Home and the site evaluate it for the viewer.
 Blank results and errors fall back to the object name. Use fixed name starts
 again from that name. The branding preview uses the object name for dynamic
-names. Colour expressions should return a six-digit hex colour. Forge shows
+names. Colour expressions should return a six-digit hex colour. Workbench shows
 errors for the saved expressions as evaluated for your account. Each node caches
 results for up to 30 seconds per site and viewer. Design changes, language and
 group changes take effect on the next request. Page visibility is checked each time.
@@ -356,7 +356,7 @@ follows the current environment default, including on existing pages.
 Changes take effect on reload. The site editor previews the selected style.
 The package stores the exact name in a Papillon `cssProfile` element.
 Create the profile separately in each environment. A missing name is
-marked in Forge and uses plain Papillon styling until restored.
+marked in Workbench and uses plain Papillon styling until restored.
 Interchange with Appian has not been tested.
 
 ### Interface layout
@@ -395,7 +395,7 @@ Other formats, including legacy Office files and spreadsheets, have a
 download card. The viewer requires the same permissions as the download.
 It never sends a document to a third-party viewer.
 
-Find icons by name in Forge, including `file-word`, `file-excel`,
+Find icons by name in Workbench, including `file-word`, `file-excel`,
 `calendar-check` and `paper-plane`. Some names such as `file-word-o`
 share the same drawing. Set `altText` for meaningful icons.
 Within `a!documentImage`, common `a!iconIndicator` and `a!iconNewsEvent`

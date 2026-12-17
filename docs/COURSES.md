@@ -8,7 +8,7 @@ For a continuous hands-on project, [build Wheel Desk with Kestrel Cycleworks](CO
 
 ## Before you start
 
-1. **Optional: turn on industry names.** By default Papillon uses its own names for a few branded features (Forge for the designer, Artificer for the AI application planner). An administrator can switch to the names the courses use: **Admin console → Settings → `ui.terminology` → `industry`**. [TERMS.md](TERMS.md) lists every pair. This guide uses the industry names.
+1. **Optional: turn on industry names.** By default Papillon uses its own names for a few branded features (Workbench for the designer, Artificer for the AI application planner). An administrator can switch to the names the courses use: **Admin console → Settings → `ui.terminology` → `industry`**. [TERMS.md](TERMS.md) lists every pair. This guide uses the industry names.
 2. **Get a Papillon to work in.** The [quick start](../README.md#quick-start) runs one on your machine, or open the [browser sample](https://anonymap.github.io/papillon/) for a quick look (it resets when you close the tab).
 3. **Set up users.** The courses have you create a few people in different roles. Do it in **Admin console → Users → New user**.
 4. **Know the four differences you'll meet most:**
@@ -63,8 +63,8 @@ For a continuous hands-on project, [build Wheel Desk with Kestrel Cycleworks](CO
 | Topic | In Papillon | Status |
 |---|---|---|
 | Admin console: users, groups, settings, branding, sign-in, plug-ins | Admin console | Supported |
-| Health and risk review | Admin console → [Augury or Health Check](OPERATIONS.md#augury-health-check), or `papillon health --json` | Supported with Papillon thresholds |
-| Process insights / analytics | Designer → Monitor → Process HQ (Forge → Monitor → Orrery) | [Analyze a date range](OPERATIONS.md#process-insights), rank steps, inspect paths and repeats, drill into runs and download CSV. Older histories have fewer measurements. |
+| Health and risk review | Admin console → [Checkup or Health Check](OPERATIONS.md#checkup-health-check), or `papillon health --json` | Supported with Papillon thresholds |
+| Process insights / analytics | Designer → Monitor → Process HQ (Workbench → Monitor → Observatory) | [Analyze a date range](OPERATIONS.md#process-insights), rank steps, inspect paths and repeats, drill into runs and download CSV. Older histories have fewer measurements. |
 | Watching processes, errors and memory | Designer → Monitor; Admin console → Processes; metrics | Supported. Memory is PostgreSQL storage here, not heap |
 | Archiving and deleting finished processes | Process Properties → Clean-up | Archive or delete after a chosen number of days. Read summaries under Monitor → Archived Processes. [Retention](OPERATIONS.md#automatic-clean-up) |
 | Data modelling: many-to-many, views, triggers, stored procedures | Record types and relationships; SQL scripts in the package for views, triggers and procedures | Supported, including record types on a view. See [DATA.md](DATA.md) |

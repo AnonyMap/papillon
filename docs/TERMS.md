@@ -1,24 +1,24 @@
 # Product names
 
-Papillon is an independent project, not affiliated with or endorsed by Appian Corporation, which owns the Appian trademark ([license and notices](../README.md#license)). It uses its own names by default so a team opening Papillon Forge (Designer) can tell which product it is using. Teams moving from Appian can choose familiar labels while they learn the tools.
+Papillon is an independent project, not affiliated with or endorsed by Appian Corporation, which owns the Appian trademark ([license and notices](../README.md#license)). It uses its own names by default so a team opening Papillon Workbench (Designer) can tell which product it is using. Teams moving from Appian can choose familiar labels while they learn the tools.
 
-The default names below are proposals for review. The industry column holds the names Appian uses for comparable features. They are offered only so people following Appian training can match what they see. A shared label does not imply affiliation, endorsement, identical features or package compatibility.
+The default names are plain words that say what each part does. **Artificer** is the one deliberate flourish. The industry column holds the names Appian uses for comparable features. They are offered only so people following Appian training can match what they see. A shared label does not imply affiliation, endorsement, identical features or package compatibility.
 
 **Which mode?** Keep the default for production and for anyone new to low-code. Switch to industry names for a training environment where people follow Appian courses. The setting applies to every user, changes only labels and never rewrites data. A node configured with `PAPILLON_UI_TERMINOLOGY` overrides the console setting (see below).
 
 | Key | Papillon (default) | Industry | Where it appears | Why not use the industry name by default? | Suggested alternatives |
 |---|---|---|---|---|---|
-| `designer` | Forge | Designer | Home tab, workspace heading, settings, editing help and deployment advice | Names the whole workspace. The generic designer role stays unchanged. | Workshop, Foundry |
-| `processhq` | Orrery | Process HQ | Monitor → [process insights](OPERATIONS.md#process-insights) | Process HQ names a specific analytics product. | Astrolabe, Compass |
-| `healthcheck` | Augury | Health Check | Admin console menu and risk report | Names a specific assessment. Ordinary server health checks keep their description. | Oracle, Lookout |
-| `appPlanner` | Artificer | Composer | New Application → Describe it, Explore and [plan revision](AI.md#plan-an-application-with-the-artificer) | Composer names an application builder. | Architect, Maker |
-| `assistant` | Familiar | AI Copilot | Expression and interface editor toolbar, draft and explanation dialogs | Copilot sounds like a particular assistant. | Scribe, Muse |
-| `casesetup` | Case Loom | Case Management Studio | Home, navigation and site heading in the [case sample](CASES.md) | The industry name suggests a separate product. This is a sample site. | Case Atelier, Case Desk |
-| `aiSkill` | AI Spell | AI Skill | Build → New and the [prompt](AI.md) creation dialog | AI Skill names a specific object type in Appian. Papillon stores an integration. | AI Charm, AI Rune |
-| `smartServices` | Rites | Smart Services | Process model → Nodes and the workspace Plug-ins catalog | Names a family of automation steps in Appian. | Invocations, Actions |
-| `smartService` | Rite | Smart Service | Plug-in stand-in kinds, Admin console → Plug-ins → Add stand-in and unknown step warnings | Singular of the same category. Change both rows together. | Invocation, Action |
+| `designer` | Workbench | Designer | Home tab, workspace heading, settings, editing help and deployment advice | Names the whole workspace. The generic designer role stays unchanged. | Studio, Workspace |
+| `processhq` | Observatory | Process HQ | Monitor → [process insights](OPERATIONS.md#process-insights) | Process HQ names a specific analytics product. | Insights, Compass |
+| `healthcheck` | Checkup | Health Check | Admin console menu and risk report | Names a specific assessment. Ordinary server health checks keep their description. | Inspection, Lookout |
+| `appPlanner` | Artificer | Composer | New Application → Describe it, Explore and [plan revision](AI.md#plan-an-application-with-the-artificer) | Composer names an application builder. | App Planner, Maker |
+| `assistant` | Guide | AI Copilot | Expression and interface editor toolbar, draft and explanation dialogs | Copilot sounds like a particular assistant. | Helper, Scribe |
+| `casesetup` | Case Kit | Case Management Studio | Home, navigation and site heading in the [case sample](CASES.md) | The industry name suggests a separate product. This is a sample site. | Case Setup, Case Desk |
+| `aiSkill` | AI Ability | AI Skill | Build → New and the [prompt](AI.md) creation dialog | AI Skill names a specific object type in Appian. Papillon stores an integration. | AI Task, AI Prompt |
+| `smartServices` | Auto Steps | Smart Services | Process model → Nodes and the workspace Plug-ins catalog | Names a family of automation steps in Appian. | Automations, Actions |
+| `smartService` | Auto Step | Smart Service | Plug-in stand-in kinds, Admin console → Plug-ins → Add stand-in and unknown step warnings | Singular of the same category. Change both rows together. | Automation, Action |
 
-The stored name of the case setup site is **Case Control Panel**. Only the original static display label of the bundled site changes on Home, in the navigation menu and on the site itself. An edited display name takes precedence. Papillon stores **AI Spell** objects as integrations. Imported Appian AI Skill objects still have the [same limits](COMPATIBILITY.md).
+The stored name of the case setup site is **Case Control Panel**. Only the original static display label of the bundled site changes on Home, in the navigation menu and on the site itself. An edited display name takes precedence. Papillon stores **AI Ability** objects as integrations. Imported Appian AI Skill objects still have the [same limits](COMPATIBILITY.md).
 
 The README and these guides quote default names in prose or examples. In `docs/`, check AI, ARCHITECTURE, CASES, CLOUD, COMPATIBILITY, COMPLIANCE, COURSE-LABS, COURSES, EVALUATE, OPERATIONS, TERMS, TODO and TUTORIAL. The [rename tool](#rename-a-product) scans all Markdown guides, including new ones.
 
@@ -46,6 +46,6 @@ The database setting reaches all nodes without a restart. A node with `PAPILLON_
 3. From the repository root, run `tools/rename_term.py old new`, quoting each name with spaces. Review the diff, then run `tools/rename_term.py old new --apply` with the same names. Repeat for each changed row. Run the Node test again. All checks should pass.
 4. Rebuild the server with `cargo build --release` and the browser sample with `tools/build_site.sh`. Restart the server with the rebuilt binary and check both modes. Refresh screenshots that show the old label.
 
-The tool updates the README, Markdown under `docs/` (including this table and links to headings) and text expectations under `tests/`. It matches whole names with exact capitalization. Check articles, plurals and unrelated uses of the same word in the diff. The sample appends **s** to the AI integration label.
+The tool updates the README, Markdown under `docs/` (including this table and links to headings) and text expectations under `tests/`. It matches whole names with exact capitalization. Check articles, plurals and unrelated uses of the same word in the diff. The tool also changes the plural of the AI integration label (AI Ability, AI Abilities).
 
 When adding a product, use a concept key like `appPlanner` or `assistant`. Use `term('designer')` for the short label and `product('designer')` for the prefixed name. The server embeds the same table. Add a row above and a screen check in [tests/terms.py](../tests/terms.py) for both modes.

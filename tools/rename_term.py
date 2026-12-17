@@ -21,6 +21,10 @@ def slug(label):
     return re.sub(r"[^\w -]", "", label.lower()).replace(" ", "-")
 
 
+def plural(label):
+    return label[:-1] + "ies" if re.search(r"[^aeiou]y$", label) else label + "s"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("old")
@@ -35,13 +39,15 @@ def main():
 
     # The AI integration has a derived plural. The two automation labels have separate rows.
     guide = (ROOT / "docs/TERMS.md").read_text(encoding="utf-8")
-    plural = "s?" if f"| `aiSkill` | {args.old} |" in guide else ""
-    label = re.compile(r"(?<!\w)" + re.escape(args.old) + "(" + plural + r")(?!\w)")
+    labels = {args.old: args.new}
+    if f"| `aiSkill` | {args.old} |" in guide:
+        labels[plural(args.old)] = plural(args.new)
+    label = re.compile(r"(?<!\w)(" + "|".join(map(re.escape, labels)) + r")(?!\w)")
     # Links to renamed Markdown headings use lower-case, hyphenated fragments.
     fragment = re.compile(r"(#[\w-]*?)(?<!\w)" + re.escape(slug(args.old)) + r"(?=-|\))")
     for path in files():
         before = path.read_bytes().decode("utf-8")
-        after = label.sub(lambda m: args.new + m[1], before)
+        after = label.sub(lambda m: labels[m[1]], before)
         if path.suffix == ".md" and slug(args.old):
             after = fragment.sub(lambda m: m[1] + slug(args.new), after)
         if before == after:

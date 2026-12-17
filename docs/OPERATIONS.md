@@ -180,7 +180,7 @@ A published portal is open to anyone who has its address, at `/suite/portal/<add
 
 ### Build a public website
 
-In Papillon Forge (Designer), add a page for each interface. Move the home page to the top.
+In Papillon Workbench (Designer), add a page for each interface. Move the home page to the top.
 Choose **Settings** beside a page to use the full width, hide it from navigation,
 or choose which interface inputs visitors can set. A hidden page is still public
 at its address. Under **Branding**, choose an HTTPS logo and colours for the
@@ -222,7 +222,7 @@ previous version open must reload before interacting again.
 
 ## Process insights
 
-In **Forge → Monitor → Orrery** (industry names **Designer → Monitor → Process HQ**), select an application or choose several process models. An empty model selection includes every visible model in the selected scope. Set both dates and choose **Analyze**. The direct address is `/suite/design/insights`. From an application's Monitor, the application is preselected.
+In **Workbench → Monitor → Observatory** (industry names **Designer → Monitor → Process HQ**), select an application or choose several process models. An empty model selection includes every visible model in the selected scope. Set both dates and choose **Analyze**. The direct address is `/suite/design/insights`. From an application's Monitor, the application is preselected.
 
 For example, to investigate a growing approval queue, compare starts with completions, then look for a high P90 wait in **Bottlenecks**. Check **Waiting now** for work still blocked and **Task assignments** for overdue work. Select a linked bar or figure to list the contributing processes you can open, including IDs, model versions, status and UTC times. Each process appears once even if it contributed several observations. **Download CSV** saves the displayed aggregates with durations in seconds. The CSV excludes drill-down rows.
 
@@ -254,7 +254,7 @@ Task assignments show group rows and distinct task totals to Viewers. Only admin
 
 ### History and limits
 
-Each process keeps its 500 most recent timed completions across all steps. Older samples drop out of means and percentiles even though visit, repeat and gateway counters remain. Check **Timed** before interpreting a bottleneck. When a step has no retained sample in a live process, completed tasks can supply creation-to-close estimates for both elapsed and wait. Archiving preserves retained timings and counters but removes task rows and those fallback estimates. Older archives may have only a partial completion log. Orrery does not infer missing routes from log order. Deleted histories disappear.
+Each process keeps its 500 most recent timed completions across all steps. Older samples drop out of means and percentiles even though visit, repeat and gateway counters remain. Check **Timed** before interpreting a bottleneck. When a step has no retained sample in a live process, completed tasks can supply creation-to-close estimates for both elapsed and wait. Archiving preserves retained timings and counters but removes task rows and those fallback estimates. Older archives may have only a partial completion log. Observatory does not infer missing routes from log order. Deleted histories disappear.
 
 Each server node accepts one report per user at a time (HTTP 429 for overlaps). Report generation has a 12-second budget, checked between history chunks, and each database statement has an eight-second ceiling. On HTTP 503 for a timeout, narrow the range or select fewer models. The optional AI call follows report generation and has its own timeout.
 
@@ -271,7 +271,7 @@ Open the start node in the process modeler and choose **Timer → Start on a sch
 - **Once** runs at the chosen instant, or as soon as possible if it has passed. Saving unrelated changes does not rearm it. To schedule another run, change the time.
 - **Minutes** and **Hours** measure elapsed time. **Days**, **Weekly** and **Monthly** use the local clock. Select one or more weekdays or a day of the month. A schedule for the 31st skips shorter months. A repeated local hour uses the earlier occurrence for calendar schedules. A missing hour shifts forward an hour on recurrence. Choose an existing time for the first start.
 - Leave **Business calendar** blank for every date. Enter `Default` or an existing calendar name to filter out nonworking days and holidays using that calendar’s time zone. The time of day remains yours. A one-time start must land on a working date. The calendar is read when computing the next due date.
-- **Run as** shows the account bound to the pending start. Publishing the model or importing it binds the publisher or importer in this environment. A security or description edit leaves this account unchanged. Each start checks that the account is active and still has permission to start the model. The schema 11 upgrade binds each unassigned start from schema 9 or 10 to the model’s last editor at upgrade time (`updated_by`), preserving the old selection. It logs each assignment as `schedule-migrate` and leaves existing bindings alone. Check **Augury** for schedules running as administrators and republish under the intended account. Jobs still missing an account fail closed. The migration preserves due times and retry state. Review and retry any already stopped jobs in Background jobs. Review schedules before importing, especially under an administrator account. Each occurrence starts at just that node with initial variable values and bypasses the start form. Supply defaults or initialize required data in the flow.
+- **Run as** shows the account bound to the pending start. Publishing the model or importing it binds the publisher or importer in this environment. A security or description edit leaves this account unchanged. Each start checks that the account is active and still has permission to start the model. The schema 11 upgrade binds each unassigned start from schema 9 or 10 to the model’s last editor at upgrade time (`updated_by`), preserving the old selection. It logs each assignment as `schedule-migrate` and leaves existing bindings alone. Check **Checkup** for schedules running as administrators and republish under the intended account. Jobs still missing an account fail closed. The migration preserves due times and retry state. Review and retry any already stopped jobs in Background jobs. Review schedules before importing, especially under an administrator account. Each occurrence starts at just that node with initial variable values and bypasses the start form. Supply defaults or initialize required data in the flow.
 
 Check **Admin console → Background jobs** for a `start` job. An overdue job runs once after downtime. Importing a new or changed past one-time start skips it, explains why in the deployment log and records `schedule-skipped` in the audit log. Reimporting an unchanged schedule preserves a healthy pending job even after its due time. Manually publishing a new past start runs it immediately. After five failed attempts the job waits for intervention. Publishing the model again resets failed or retrying starts even with the same schedule. It preserves healthy due dates and never repeats a consumed one-time start. The next recurring time is the first future match, so missed intervals do not cause a burst. Runs can overlap. Disabling the timer and publishing removes the pending job. Already started instances continue. Check **Design changes** for `schedule`, `unschedule` and `timer-start` events. The last includes the process ID. Database changes commit with the job. External calls made by a step need their own duplicate protection after a crash.
 
@@ -373,7 +373,7 @@ One local run on 2026-12-16 used charleroi (Ryzen 5 7600X, 6 cores, 32 GB, Bazzi
 
 ## Automatic clean-up
 
-Engine nodes run cleanup at startup and about every ten minutes. Use the same settings on all nodes. Back up before shortening retention. Deleted history cannot be restored from Forge.
+Engine nodes run cleanup at startup and about every ten minutes. Use the same settings on all nodes. Back up before shortening retention. Deleted history cannot be restored from Workbench.
 
 | Setting | Default | What it controls |
 |---|---|---|
@@ -390,7 +390,7 @@ Both actions remove the live process, tasks and assignments. Archive also saves 
 
 ## Plug-ins
 
-In Forge open **Build > New > Plug-ins** to see [built-in functions and steps](COMPATIBILITY.md), uploaded components and stand-ins. The catalog is read-only. For missing Java functions or steps, an administrator can add an expression rule or process model as a stand-in under **Admin console > Plug-ins**.
+In Workbench open **Build > New > Plug-ins** to see [built-in functions and steps](COMPATIBILITY.md), uploaded components and stand-ins. The catalog is read-only. For missing Java functions or steps, an administrator can add an expression rule or process model as a stand-in under **Admin console > Plug-ins**.
 
 For a component, choose **Upload component** there. Use only trusted packages. The code receives the declared inputs and can submit values to bound outputs. It runs in a sandboxed frame. The frame can't reach Papillon, cookies or other parts of the page, but a component's script can still send the values it was given to another website by navigating its own frame, whatever `getAllowedDomains()` says. Treat a component as trusted code. Review the code before passing it private data. Keep the original ZIP for rollback. Installing the same rule name replaces that component across the environment and invalidates its old frame URL. Remove disables the component for all callers. Reload open screens after changes.
 
@@ -573,10 +573,10 @@ Within a scope, A matching name and SHA-256 skips a file. A changed checksum fai
 
 ## OAuth 2 and multipart integrations
 
-In Forge, open an HTTP connected system. Enter the HTTPS base URL and choose an OAuth method. Set the token URL, client ID, scopes and client secret. The default sends client credentials with HTTP Basic. Choose Request body for providers expecting the credentials in form fields.
+In Workbench, open an HTTP connected system. Enter the HTTPS base URL and choose an OAuth method. Set the token URL, client ID, scopes and client secret. The default sends client credentials with HTTP Basic. Choose Request body for providers expecting the credentials in form fields.
 
 - Client credentials uses one grant for this connected system.
-- Authorization code uses a separate grant for each acting account. Enter the authorization URL and register the redirect shown in Forge (`/suite/api/oauth/callback` under the public server URL). Public clients may leave the secret blank. Set `server.url` consistently on all nodes. Give users Viewer access to the connected system. They choose Connected systems → Connect in their account menu. Disconnect drops the local grant. Revoke it at the provider too if necessary.
+- Authorization code uses a separate grant for each acting account. Enter the authorization URL and register the redirect shown in Workbench (`/suite/api/oauth/callback` under the public server URL). Public clients may leave the secret blank. Set `server.url` consistently on all nodes. Give users Viewer access to the connected system. They choose Connected systems → Connect in their account menu. Disconnect drops the local grant. Revoke it at the provider too if necessary.
 
 A separate pool of up to eight connections per node handles cached token lookups and coordinates rotation across nodes. Even during a CSV export, a new lookup sees a committed disconnect. Requests already sent to the provider may still complete. A slow provider can delay another refresh of the same grant. Disconnecting or reconnecting during the call invalidates its result. The original request can still hold a regular connection while waiting.
 
@@ -609,9 +609,9 @@ One local comparison used debug builds, PostgreSQL 17 and 3,000 rows each in cm_
 
 Separate SQL traces across the 72 opens showed 3,348 recursive group lookups replaced by 156 upward membership queries. Profile reads dropped from 84 to 24. Profile reuse ends with each render, so the next save or refresh can see changes.
 
-## Augury (Health Check)
+## Checkup (Health Check)
 
-Open **Admin console → Augury** or **Health Check** with industry terminology. Refresh to recompute findings. Download JSON saves the snapshot shown. For the same report from a running node, set `PAPILLON_API_KEY` to an administrator key and run `papillon health --json`. Use `--url` or `PAPILLON_URL` to select another trusted server. Keep the key and report private. The endpoint is `GET /suite/api/admin/health`. Plain `papillon health` still checks readiness.
+Open **Admin console → Checkup** or **Health Check** with industry terminology. Refresh to recompute findings. Download JSON saves the snapshot shown. For the same report from a running node, set `PAPILLON_API_KEY` to an administrator key and run `papillon health --json`. Use `--url` or `PAPILLON_URL` to select another trusted server. Keep the key and report private. The endpoint is `GET /suite/api/admin/health`. Plain `papillon health` still checks readiness.
 
 Each finding has a severity, count, object or console link and suggested action. Start with critical failures. Check **Processes** before repairing a stopped instance, then refresh the report. The count describes the named condition. One instance can trigger several findings.
 

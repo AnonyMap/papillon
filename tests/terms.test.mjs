@@ -41,7 +41,7 @@ test('web modules use the table for Papillon labels', () => {
     const source = readFileSync(new URL(file, web), 'utf8');
     for (const [key, { papillon }] of Object.entries(names)) {
       const label = papillon.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const pattern = new RegExp('(?<![\\p{L}\\p{N}_])' + label + 's?(?![\\p{L}\\p{N}_])', 'u');
+      const pattern = new RegExp('(?<![\\p{L}\\p{N}_])' + '(?:' + label + 's?|' + label.replace(/y$/, 'ies') + ')(?![\\p{L}\\p{N}_])', 'u');
       assert.ok(!pattern.test(source), `${file}: use term('${key}') for "${papillon}"`);
     }
   }
@@ -81,4 +81,12 @@ test('rename previews the same changes it applies and keeps separate plurals int
   check(0);
   assert.equal(rename('--apply'), preview);
   check(1);
+
+  // The AI integration also appears in the plural, including names ending in y.
+  writeFileSync(join(dir, 'docs/TERMS.md'), '| `aiSkill` | Signal Box | AI Skill |\n');
+  writeFileSync(join(dir, 'docs/AI.md'), 'Signal Boxs and a Signal Box\n');
+  execFileSync('python3', [tool, 'Signal Box', 'Relay Ability', '--apply']);
+  assert.equal(readFileSync(join(dir, 'docs/AI.md'), 'utf8'), 'Relay Abilities and a Relay Ability\n');
+  execFileSync('python3', [tool, 'Relay Ability', 'Beacon', '--apply']);
+  assert.equal(readFileSync(join(dir, 'docs/AI.md'), 'utf8'), 'Beacons and a Beacon\n');
 });

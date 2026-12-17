@@ -1,14 +1,14 @@
 // Keep the table in JSON. The server reads this same block at compile time.
 export const names = {
-  "smartServices": { "papillon": "Rites", "industry": "Smart Services" },
-  "smartService":  { "papillon": "Rite",  "industry": "Smart Service" },
-  "designer":  { "papillon": "Forge",     "industry": "Designer" },
-  "processhq": { "papillon": "Orrery", "industry": "Process HQ" },
-  "healthcheck": { "papillon": "Augury", "industry": "Health Check" },
+  "smartServices": { "papillon": "Auto Steps", "industry": "Smart Services" },
+  "smartService":  { "papillon": "Auto Step",  "industry": "Smart Service" },
+  "designer":  { "papillon": "Workbench",     "industry": "Designer" },
+  "processhq": { "papillon": "Observatory", "industry": "Process HQ" },
+  "healthcheck": { "papillon": "Checkup", "industry": "Health Check" },
   "appPlanner": { "papillon": "Artificer", "industry": "Composer" },
-  "assistant":  { "papillon": "Familiar",  "industry": "AI Copilot" },
-  "casesetup": { "papillon": "Case Loom", "industry": "Case Management Studio" },
-  "aiSkill":   { "papillon": "AI Spell",  "industry": "AI Skill" }
+  "assistant":  { "papillon": "Guide",  "industry": "AI Copilot" },
+  "casesetup": { "papillon": "Case Kit", "industry": "Case Management Studio" },
+  "aiSkill":   { "papillon": "AI Ability",  "industry": "AI Skill" }
 };
 
 let mode = 'papillon';

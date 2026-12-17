@@ -30,7 +30,7 @@ Upload and signature fields accept only documents uploaded by the signed-in user
 
 Uploaded documents are readable by their uploader and administrators. A typed document reference also grants access through a readable record, a process the reader started, or inputs of an open task assigned to the reader. Package documents use object permissions instead.
 
-Papillon Forge (Designer) lists file versions separately from object XML history. Uploading a file with the same extension keeps its ID and locks the document until the previous bytes are archived. Packages carry only the current file. Importing changed bytes creates a local version even when the XML matches. For standalone uploads only the uploader and administrators can use the versions API. Access through a record or process grants the current file only.
+Papillon Workbench (Designer) lists file versions separately from object XML history. Uploading a file with the same extension keeps its ID and locks the document until the previous bytes are archived. Packages carry only the current file. Importing changed bytes creates a local version even when the XML matches. For standalone uploads only the uploader and administrators can use the versions API. Access through a record or process grants the current file only.
 
 Integration hooks require saveInto. A failed integration response runs onError, including a rejected address, an OAuth token failure or a multipart encoding failure. A bad expression or database failure aborts the save. An integration used as the value in a!save runs in save mode too.
 
@@ -58,7 +58,7 @@ Double-click a connection to enable activity chaining. From a standalone start o
 
 Task and timer exceptions use the earliest deadline. An ordinary timer wins a tie with an exception. The winning exception interrupts the batch, cancels its outstanding tasks and skips queued items. A late job for a closed task has no effect.
 
-Synchronous subprocesses return named outputs on completion, including after a wait. Forge checks synchronous output names at save time. If the child later loses a variable, the parent logs a warning and maps null. To serialize cancellation with completion, the server locks the synchronous tree in process ID order before locking tasks. Asynchronous children return no values. Cancelling a process closes its active synchronous descendants and their tasks. Pending timers, messages and escalations are removed, or ignored by workers already holding them. Independently started processes continue.
+Synchronous subprocesses return named outputs on completion, including after a wait. Workbench checks synchronous output names at save time. If the child later loses a variable, the parent logs a warning and maps null. To serialize cancellation with completion, the server locks the synchronous tree in process ID order before locking tasks. Asynchronous children return no values. Cancelling a process closes its active synchronous descendants and their tasks. Pending timers, messages and escalations are removed, or ignored by workers already holding them. Independently started processes continue.
 
 ## Records
 
@@ -72,11 +72,11 @@ A database record type maps to a table in the `appdata` schema. Queries are buil
 
 When writing rows, leave the integer key empty for PostgreSQL to generate it. An update leaves the sequence alone so it cannot reuse a key another transaction just reserved. An explicit key ahead of the sequence takes a table writer lock and advances the sequence after the write.
 
-In Forge, Record Events enables a history table per record type. The setting travels in a Papillon XML processing instruction. Write Records and Delete Records (including steps run by actions) log the acting user, time and operation in the same transaction. The record view shows the latest 100 events for that key after checking row access. In an interface, both event history list components accept optional Papillon arguments `operations` (Created or Updated), `actors` (users or usernames) and `changedFields` (one or more source field names or field references). An event must match each supplied filter and any one value within it. Creation counts initial values as changes. Removed or remapped fields never match. Filters apply before paging and use the operation name even when its display label changes. Use `pagingInfo` for a one-based start and 1–100 entries. The default is newest first. Sort by `at`, `actor` or `operation` with up to three sort descriptors. Ties use newest event sequence first. For example, `changedFields: "status", pagingInfo: a!pagingInfo(1, 10, a!sortInfo("at", true))` shows the first ten status changes. Disabling tracking keeps existing history. Record and data store entity writes and deletes log once for each enabled type backed by the table. Direct SQL is outside this history.
+In Workbench, Record Events enables a history table per record type. The setting travels in a Papillon XML processing instruction. Write Records and Delete Records (including steps run by actions) log the acting user, time and operation in the same transaction. The record view shows the latest 100 events for that key after checking row access. In an interface, both event history list components accept optional Papillon arguments `operations` (Created or Updated), `actors` (users or usernames) and `changedFields` (one or more source field names or field references). An event must match each supplied filter and any one value within it. Creation counts initial values as changes. Removed or remapped fields never match. Filters apply before paging and use the operation name even when its display label changes. Use `pagingInfo` for a one-based start and 1–100 entries. The default is newest first. Sort by `at`, `actor` or `operation` with up to three sort descriptors. Ties use newest event sequence first. For example, `changedFields: "status", pagingInfo: a!pagingInfo(1, 10, a!sortInfo("at", true))` shows the first ten status changes. Disabling tracking keeps existing history. Record and data store entity writes and deletes log once for each enabled type backed by the table. Direct SQL is outside this history.
 
 On a tracked update, the writer locks the previous row before saving. History stores old and new values for mapped source fields, excluding keys and calculated fields. Reads check the current row rules and match each field by column and field ID. Papillon grants field access through the record type. A narrower type on the same table has its own history. Keep sensitive fields out of types whose readers should never see their previous values. Old events from before this feature have no field changes.
 
-In Forge, **Record Events** lets you replace the Created and Updated labels for a type, including earlier entries. The labels travel in the package. Deleting a record ends its visible history, even if the key is later reused.
+In Workbench, **Record Events** lets you replace the Created and Updated labels for a type, including earlier entries. The labels travel in the package. Deleting a record ends its visible history, even if the key is later reused.
 
 For a data store entity, use dotted fields in filters, sort descriptors and selected columns. For example, use `a!queryFilter(field: "garage.site.bays", operator: ">", value: 9)`. A path can traverse lists inside a stored embedded value. A filter matches if any item passes. An empty list contributes no match. Each filter is independent. The count and identifiers still describe parent rows. Ascending order uses the first child in ascending order (null first), descending the first in descending order (null last). Empty lists sort as null. Selection preserves list order and flattens repeated levels. For example, `a!queryColumn("garage.sites.city", "places")` returns a list under `places`. Without an alias the final field name is used. A `type!` constructor rejects a list in a single-valued field. Entity selections and aggregations require distinct output names, ignoring case and including implicit field names. Papillon checks each field against the data type, then compares the leaf using its declared type before counting and paging. A missing parent gives a null leaf.
 
@@ -86,7 +86,7 @@ Schema 7 adds text columns for top-level lists on published entities. Existing r
 
 Objects are cached in memory. Every save takes a revision number, and each request asks for anything newer, so a change made on one node is seen by the next request on any other.
 
-## In Forge
+## In Workbench
 
 Monitor checks saved rules and interfaces for unused inputs and local variables. A save target counts as a use. A nested declaration hides the outer name from that point on, while its initializer can still read the outer value. Quoted text and comments do not count.
 
@@ -96,7 +96,7 @@ Place the caret in an a!queryRecordType or a!queryEntity call and choose Query. 
 
 The editor reads named arguments in any order, literal first-page paging, a single sort and simple filters. Keep using the expression editor for comments inside the query, dynamic paging, nested logic, custom grouping aliases or other unsupported arguments.
 
-When another editor saves first, Forge compares your inputs with the saved version you opened and the latest version under the object writer lock. It merges independent properties and edits to stable list items. Two changes to the same expression conflict, even on separate lines, since such a merge can parse and still be wrong. A merged save reloads the editor; if you kept editing while it saved, copy those edits and reload before saving again. Overlapping edits, missing history, security changes and ambiguous list changes require a reload. Copy unsaved changes before reloading. Every successful save creates a version.
+When another editor saves first, Workbench compares your inputs with the saved version you opened and the latest version under the object writer lock. It merges independent properties and edits to stable list items. Two changes to the same expression conflict, even on separate lines, since such a merge can parse and still be wrong. A merged save reloads the editor; if you kept editing while it saved, copy those edits and reload before saving again. Overlapping edits, missing history, security changes and ambiguous list changes require a reload. Copy unsaved changes before reloading. Every successful save creates a version.
 
 Other editors send the server what changed, and it edits the stored XML (`crates/package/src/edit.rs`). Testing sends unsaved changes too. The server applies them, runs the object, then undoes any database change. Requests to other systems can't be undone, so only people who can edit an integration can test it.
 
@@ -131,7 +131,7 @@ The sample on GitHub Pages has no server behind it. `tools/build_site.sh` compil
 
 ## Landing pages
 
-Start with Header Content Layout in Forge. The header and footer span the page. Set contentsWidth and contentsPadding for the body and isHeaderFixed to pin the header. Use a billboard with a barOverlay, columnOverlay or fullOverlay. On forms and wizards set titleBar to a!headerTemplateFull(title: "Welcome").
+Start with Header Content Layout in Workbench. The header and footer span the page. Set contentsWidth and contentsPadding for the body and isHeaderFixed to pin the header. Use a billboard with a barOverlay, columnOverlay or fullOverlay. On forms and wizards set titleBar to a!headerTemplateFull(title: "Welcome").
 
 Use a!headerTemplateImage with a web or document image on a form or wizard. Web Content displays external HTTPS pages in a sandboxed frame, including on public portals. The embedded site receives requests from each visitor. Only use trusted sources. Scripts can run, but forms, popups and access to the parent page are blocked. Some sites refuse embedding. News Entry Link opens a post under the signed-in reader’s permissions. Portal visitors see only its label.
 
@@ -143,7 +143,7 @@ Choose a feed on News to write a post. On a record, expand News and choose a fee
 
 ## Existing database tables
 
-Administrators can choose Import from appdata in New Record Type. To give all designers that option, enable `records.designers-use-existing-tables` in Admin console settings (default false). This grants access to the rows of any supported appdata table or view outside the reserved `pp_` prefix. A new mapping has its own security, even if another record type restricts those rows. Enable it only for trusted designers. Disabling it stops new imports and leaves existing mappings in place. Look for `record.import-table` in the audit log for the creator, record type UUID and source. Check the column preview and the new object's security. It reads and writes the original rows. Creation leaves the table unchanged. Subsequent schema edits in Forge can add columns as usual.
+Administrators can choose Import from appdata in New Record Type. To give all designers that option, enable `records.designers-use-existing-tables` in Admin console settings (default false). This grants access to the rows of any supported appdata table or view outside the reserved `pp_` prefix. A new mapping has its own security, even if another record type restricts those rows. Enable it only for trusted designers. Disabling it stops new imports and leaves existing mappings in place. Look for `record.import-table` in the audit log for the creator, record type UUID and source. Check the column preview and the new object's security. It reads and writes the original rows. Creation leaves the table unchanged. Subsequent schema edits in Workbench can add columns as usual.
 
 Use lowercase names with letters, digits and underscores and a single primary key column. Supported PostgreSQL types include integers, numeric and floating point (Papillon Decimal), text and character strings, boolean, date, time and timestamp without time zone. Generated expressions, composite keys and unsupported types are refused.
 
@@ -153,23 +153,23 @@ On a scatter chart, referenceLines accepts a list of a!chartReferenceLine values
 
 ## Common Ground
 
-Run `python3 tools/build_grants.py` from the repository root with an empty environment, PAPILLON_URL and an administrator's PAPILLON_API_KEY. The builder creates the interfaces, decision, records, groups and models in Forge and exports the ZIP. The demo loads historical data separately and sets the portal account and CSS profiles with `tools/open_grants.py`.
+Run `python3 tools/build_grants.py` from the repository root with an empty environment, PAPILLON_URL and an administrator's PAPILLON_API_KEY. The builder creates the interfaces, decision, records, groups and models in Workbench and exports the ZIP. The demo loads historical data separately and sets the portal account and CSS profiles with `tools/open_grants.py`.
 
 GF_Welcome uses an EXTRA_LARGE heading in a billboard. It scales with the viewport. GF_Desk uses the icon on a!kpiField. On column, bar, line, area and pie charts, colorScheme accepts a!colorSchemeCustom(colors: {"#ED9069", "#24735E"}). Explicit series colors take precedence. The palette repeats when there are more series than colors.
 
-GF_ReviewDraft and CM_Briefing are AI Spells. An integration in saveInto can supply onSuccess and onError. The expression evaluator runs the selected saves in the caller’s scope with fv!result and fv!error. Integration parameters with those names still take precedence. Suggestions use temporary screen state like any unsent edit. Only the grant form’s Reviewer notes input maps to the process, and only on submission.
+GF_ReviewDraft and CM_Briefing are AI Abilities. An integration in saveInto can supply onSuccess and onError. The expression evaluator runs the selected saves in the caller’s scope with fv!result and fv!error. Integration parameters with those names still take precedence. Suggestions use temporary screen state like any unsent edit. Only the grant form’s Reviewer notes input maps to the process, and only on submission.
 
 ## Northline
 
-Run `python3 tools/build_transit.py` against an empty Forge with the same settings as Common Ground. The NL_Board interface reads NL Line records and keeps the route selection and filter in the visitor’s screen. The demo loads `examples/northline.sql` and calls `python3 tools/open_grants.py rail` to publish the portal with the bulletin account. The browser sample creates the same account and data on first import.
+Run `python3 tools/build_transit.py` against an empty Workbench with the same settings as Common Ground. The NL_Board interface reads NL Line records and keeps the route selection and filter in the visitor’s screen. The demo loads `examples/northline.sql` and calls `python3 tools/open_grants.py rail` to publish the portal with the bulletin account. The browser sample creates the same account and data on first import.
 
 ## Night Orchard and Tideworks
 
-Run `python3 tools/build_orchard.py` and `python3 tools/build_tideworks.py` against an empty Forge with the Common Ground builder settings. Night Orchard embeds `examples/orchard.png` in a rule for a!webImage. The renderer accepts base64 PNG, JPEG, WebP and GIF data URLs for images. After import, the demo publishes the portal as stargazer (NO Visitors). Tideworks loads `examples/tideworks.sql` after importing its record type. Ira belongs to TW Operators.
+Run `python3 tools/build_orchard.py` and `python3 tools/build_tideworks.py` against an empty Workbench with the Common Ground builder settings. Night Orchard embeds `examples/orchard.png` in a rule for a!webImage. The renderer accepts base64 PNG, JPEG, WebP and GIF data URLs for images. After import, the demo publishes the portal as stargazer (NO Visitors). Tideworks loads `examples/tideworks.sql` after importing its record type. Ira belongs to TW Operators.
 
 ## Pressroom
 
-Run `python3 tools/build_pressroom.py` against an empty Forge with the same settings as Common Ground. PR_Board uses a column per stage and one local list of stage numbers indexed by job. Each status button updates a single list entry. Moving a card leaves the other jobs in order. The demo and browser sample publish the portal at `/suite/portal/press` under the printer account. The board stores no shared job data.
+Run `python3 tools/build_pressroom.py` against an empty Workbench with the same settings as Common Ground. PR_Board uses a column per stage and one local list of stage numbers indexed by job. Each status button updates a single list entry. Moving a card leaves the other jobs in order. The demo and browser sample publish the portal at `/suite/portal/press` under the printer account. The board stores no shared job data.
 
 ### Interface performance
 

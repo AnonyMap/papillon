@@ -2,7 +2,7 @@
 
 Building Compliance keeps six buildings safe and legal. Every fire alarm, sprinkler, lift, boiler, fire door and structure has inspections that a regulation requires. Inspectors record what they find. Each finding becomes a corrective action with a deadline set by its severity. A critical finding goes to a structural engineer and to fire safety at the same time, and either of them can restrict the building. A building gets its certificate only when nothing serious is open and no equipment is overdue.
 
-It's built to use as much of Papillon as a real application would. Read it in Papillon Forge (Designer) to see how each part is done.
+It's built to use as much of Papillon as a real application would. Read it in Papillon Workbench (Designer) to see how each part is done.
 
 ## Start it
 
@@ -37,7 +37,7 @@ Use one private browser window per person.
 
 ## What it's made of
 
-| Part | Where to look in Forge |
+| Part | Where to look in Workbench |
 |---|---|
 | Six record types with relationships: buildings, requirements, equipment, inspections, findings, certificates | **BC Site**, **BC Finding** and the others |
 | Record-level security: site managers see only their buildings and what belongs to them, including through relationships | Each record type's **Record-Level Security** |
@@ -58,7 +58,7 @@ Use one private browser window per person.
 
 ## Rebuild it
 
-`tools/build_compliance.py` builds the application through Forge's API, against an empty environment. `tools/build_compliance_data.py` writes the sample data. The data is the same each time, and its dates count from the day it's loaded.
+`tools/build_compliance.py` builds the application through Workbench's API, against an empty environment. `tools/build_compliance_data.py` writes the sample data. The data is the same each time, and its dates count from the day it's loaded.
 
 ```sh
 PAPILLON_URL=http://localhost:8080 PAPILLON_API_KEY=... tools/build_compliance.py
