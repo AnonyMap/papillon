@@ -99,7 +99,7 @@ Order within a section is roughly by value.
 
 - [ ] Carry saved rule test cases between environments with application packages. Today the [course labs](COURSE-LABS.md#senior-path) repeat the boundary checks on the target because cases stay in the source database.
 
-- [ ] Review the [product names](TERMS.md) and check both modes with the application builder when it lands. Refresh screenshots after the names are settled.
+- [ ] Review the [product names](TERMS.md) and refresh screenshots after the names are settled. The [course walkthrough](COURSE-LABS.md) checks both sets of labels for Forge, Augury and Artificer. Check the rest of the builder with a live provider in both modes.
 
 - [ ] Test the [builder tutorial](TUTORIAL.md), [Dispatch sites and Ledger Lane](EVALUATE.md), grid column picker, demo forms and public portals with screen readers and keyboard-only navigation in Firefox and Safari. The Chromium tests run axe-core on selected screens and fail on serious or critical violations.
 

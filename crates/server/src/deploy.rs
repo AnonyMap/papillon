@@ -112,9 +112,9 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
         let settings = ic.entries.keys().any(|(_, u)| *u == o.uuid);
         // The override row, not the text, tells us about an earlier customized import
         let mut same = reg.get(&o.uuid).is_some_and(|x| x.xml == o.xml || (!o.version.is_empty() && x.pkg_version == o.version && x.version == 1));
-        // Forge can edit a schedule without rotating the package version UUID.
+        // Forge can change application membership, schedules and API settings without rotating the package version UUID.
         // Unlike customized constants, these objects retain the deployed XML.
-        if same && matches!(o.kind.as_str(), "processModel" | "webApi") {
+        if same && matches!(o.kind.as_str(), "application" | "processModel" | "webApi") {
             same = reg.get(&o.uuid).is_some_and(|x| x.xml == o.xml);
         }
         // Re-importing the same XML upgrades a previously unreadable policy.

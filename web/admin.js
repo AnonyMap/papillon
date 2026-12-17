@@ -352,7 +352,7 @@ const V = {
     const rows = await api('GET', 'admin/settings');
     setTerminology(rows.find(s => s.name === 'ui.terminology')?.value);
     const edit = s => {
-      const current = s.saved ?? s.default, control = s.name === 'ui.terminology' ? select(['papillon', 'industry'], current) : s.name === 'tasks.email' ? select(['true', 'false'], current) : s.name === 'login.notice' ? h('textarea', { rows: 12, style: { width: '100%' } }, current) : s.name.startsWith('login.') || s.name === 'marking.text' || s.name === 'process.alerts' ? input(current) : s.name.startsWith('marking.') ? input(current, { type: 'color' }) : input(current, { type: 'number', min: 1 });
+      const current = s.saved ?? s.default, control = s.name === 'ui.terminology' ? select(['papillon', 'industry'], current) : ['tasks.email', 'deploy.review', 'records.designers-use-existing-tables'].includes(s.name) ? select(['true', 'false'], current) : s.name === 'login.notice' ? h('textarea', { rows: 12, style: { width: '100%' } }, current) : s.name.startsWith('login.') || s.name === 'marking.text' || s.name === 'process.alerts' ? input(current) : s.name.startsWith('marking.') ? input(current, { type: 'color' }) : input(current, { type: 'number', min: 1 });
       const save = async reset => {
         await api(reset ? 'DELETE' : 'PUT', 'admin/settings/' + enc(s.name), reset ? undefined : { value: control.value });
         toast(reset ? 'Database setting removed' : 'Setting saved'); reload();

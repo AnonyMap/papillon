@@ -794,6 +794,25 @@ def main():
     with zipfile.ZipFile(evil, "w") as z: z.writestr("../../../../tmp/papillon-evil.xml", "<x/>"); z.writestr("META-INF/MANIFEST.MF", "x")
     pr.form(f"{DEP}/inspections", {"packageFileName": "p.zip"}, [("p.zip", evil.getvalue())]); check("paths in a ZIP can't escape", not os.path.exists("/tmp/papillon-evil.xml"))
 
+    section("Promoting new application members")
+    studio = "/suite/api/studio/"
+    c, bundle = dev("POST", studio+"apps", dict(name="Promotion desk", prefix="PD", generate=False))
+    assert c == 200, bundle
+    desk = bundle["uuid"]
+    def add_rule(client, name):
+        c, rule = client("POST", studio+"objects", dict(app=desk, kind="rule", name=name, expression="1"))
+        assert c == 200, rule
+    def promote_desk():
+        result = a.cli("deploy", "promote", desk, "--from-url", b.url, "--from-key", dk, *target)
+        assert not result.returncode, result.stderr
+        return sorted(o["name"] for o in pr("GET", studio+"objects?app="+desk)[1])
+    add_rule(dev, "PD_First")
+    eq("first promotion includes its rule", promote_desk(), ["PD_First"])
+    add_rule(pr, "PD_Local")
+    add_rule(dev, "PD_Second")
+    eq("same application version gains the new rule and keeps local members", promote_desk(),
+       ["PD_First", "PD_Local", "PD_Second"])
+
     section("Load tool")
     for account in ("load1", "load2"):
         r = prod.cli("user", "add", account, "--group", "EQ Users", "--group", "EQ Approvers", "--password-stdin", stdin="test workload pw\n")
@@ -2767,6 +2786,20 @@ def main():
     def group_members(gid):
         return sorted(m["id"] for g in adm("GET", "/suite/api/admin/groups")[1] if g["uuid"] == gid for m in g["members"])
     group, subgroup = [adm("POST", S+"objects", {"kind":"group", "name":n})[1]["uuid"] for n in ("Dispatch", "Runners")]
+    roster_spec = dict(kind="group", name="Dispatch trainees", parent=group,
+                       members=[dict(id="ben", group=False), dict(id=subgroup, group=True)])
+    eq("designers cannot create a populated group", dee("POST", S+"objects", roster_spec)[0], 403)
+    before = group_members(group)
+    for bad in [dict(id="missing-person", group=False), dict(id="ben", group=True), dict(id=group, group=True)]:
+        status, _ = adm("POST", S+"objects", dict(roster_spec, members=roster_spec["members"]+[bad]))
+        check("reject invalid member", 400 <= status < 500, status)
+        eq("failed creation leaves the parent unchanged", group_members(group), before)
+    status, created = adm("POST", S+"objects", roster_spec)
+    eq("retry the same group name", status, 200)
+    eq("initial roster includes a user and a group", group_members(created["uuid"]), sorted(["ben", subgroup]))
+    eq("parent contains the new group", group_members(group), [created["uuid"]])
+    eq("admin console can still remove it", adm("POST", f"/suite/api/admin/groups/{group}/members",
+       dict(id=created["uuid"], group=True, remove=True))[0], 200)
     for g, who_, is_group in [(group, "ana", False), (group, "ben", False), (group, subgroup, True), (subgroup, "ana", False)]:
         assert adm("POST", f"/suite/api/admin/groups/{g}/members", {"id":who_, "group":is_group})[0] == 200
     def remove_steps(members, target=group):
