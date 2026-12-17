@@ -589,12 +589,12 @@ impl<'h> Ctx<'h> {
             "a!localvariables" | "load" | "with" => self.locals(e, n, args, env),
             "a!refreshvariable" => ev("value", 0),
             "a!foreach" => {
-                let items = match ev("items", 0)? { v @ (Value::Map(_) | Value::Typed(..)) if v.field("data").is_some() && v.field("totalCount").is_some() => v.field("data").unwrap().items(), v => v.items() };
+                let source = ev("items", 0)?;
+                let rows = EachRows::new(&source);
                 let Some(x) = find("expression", 1) else { return Ok(Value::list(vec![])) };
-                let count = items.len();
                 let mut out = vec![];
-                for (i, it) in items.into_iter().enumerate() {
-                    match self.eval(x, &self.each_env(env, e.id, it, i, count, find("items", 0)))? { Value::List(l) => out.extend(l.iter().cloned()), v => out.push(v) }
+                for (i, it) in rows.items.iter().enumerate() {
+                    match self.eval(x, &self.each_env(env, e.id, it.clone(), i, &rows, find("items", 0)))? { Value::List(l) => out.extend(l.iter().cloned()), v => out.push(v) }
                 }
                 Ok(Value::list(out))
             }
@@ -685,10 +685,16 @@ impl<'h> Ctx<'h> {
         }
     }
 
-    fn each_env(&self, env: &Env, id: u32, it: Value, i: usize, count: usize, items: Option<&Arc<Expr>>) -> Env {
+    fn each_env(&self, env: &Env, id: u32, it: Value, i: usize, rows: &EachRows, items: Option<&Arc<Expr>>) -> Env {
+        let count = rows.items.len();
         let inner = env.child(&format!("{id}.{i}"));
         // fv!item keeps a save target, so list items can be edited in place
-        let target = items.and_then(|x| self.target_of(x, env).ok().flatten()).map(|mut t| { t.path.push(Value::Int(i as i64 + 1)); t });
+        let target = items.and_then(|x| self.target_of(x, env).ok().flatten()).map(|mut t| {
+            if rows.subset { t.path.push(Value::text("data")); }
+            t.path.push(Value::Int(i as i64 + 1));
+            t
+        });
+        inner.set("fv", "identifier", rows.ids.get(i).cloned().unwrap_or(Value::Null));
         inner.bind("fv", "item", Binding { value: it, target, origin: None });
         inner.set("fv", "index", Value::Int(i as i64 + 1));
         inner.set("fv", "isfirst", Value::Bool(i == 0));
@@ -715,9 +721,20 @@ impl<'h> Ctx<'h> {
                 },
                 _ => None,
             });
-            let flag = |k: &str, d: bool| refresh.and_then(|ra| ra.iter().find(|a| a.name.as_ref().is_some_and(|x| x.eq_ignore_ascii_case(k)))).map_or(d, |a| self.eval(&a.value, &inner).map(|v| v.truthy()).unwrap_or(d));
-            let always = n == "with" || flag("refreshAlways", false);
-            let hash = if n == "load" || !flag("refreshOnReferencedVarChange", true) { 1 } else { value.map_or(1, |v| self.deps_hash(v, &inner)) };
+            let option = |k: &str| refresh.and_then(|ra| ra.iter().find(|a| a.name.as_ref().is_some_and(|x| x.eq_ignore_ascii_case(k))));
+            let flag = |k: &str, d: bool| option(k).map_or(Ok(d), |a| self.eval(&a.value, &inner).map(|v| v.truthy()));
+            let always = n == "with" || flag("refreshAlways", false)?;
+            let initializer = match refresh {
+                Some(args) => args.iter().find(|a| a.name.as_ref().is_some_and(|k| k.eq_ignore_ascii_case("value")))
+                    .or_else(|| args.first().filter(|a| a.name.is_none())).map(|a| &a.value),
+                None => value,
+            };
+            let mut hash = if n == "load" || !flag("refreshOnReferencedVarChange", true)? { 1 } else { initializer.map_or(1, |v| self.deps_hash(v, &inner)) };
+            if let Some(trigger) = option("refreshOnVarChange") {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (hash, self.eval(&trigger.value, &inner)?.to_json().to_string()).hash(&mut h);
+                hash = h.finish() | 1;
+            }
             let stored = self.ui.borrow().vars.get(&scope).and_then(|s| s.get(&key)).cloned();
             let v = match stored {
                 Some((v, h)) if !always && h == hash => v,
@@ -1186,10 +1203,10 @@ impl<'h> Ctx<'h> {
                         b.map_or(Ok(()), |b| self.exec_saves(b, env, value))
                     }
                     "a!foreach" => {
-                        let items = find("items", 0).map_or(Ok(Value::Null), |c| self.eval(c, &sv))?.items();
-                        let n = items.len();
+                        let source = find("items", 0).map_or(Ok(Value::Null), |c| self.eval(c, &sv))?;
+                        let rows = EachRows::new(&source);
                         let Some(x) = find("expression", 1) else { return Ok(()) };
-                        items.into_iter().enumerate().try_for_each(|(i, it)| self.exec_saves(x, &self.each_env(env, e.id, it, i, n, find("items", 0)), value))
+                        rows.items.iter().enumerate().try_for_each(|(i, it)| self.exec_saves(x, &self.each_env(&sv, e.id, it.clone(), i, &rows, find("items", 0)), value))
                     }
                     _ => {
                         // A smart service: run it, then its onSuccess or onError saves
@@ -1230,6 +1247,15 @@ fn record_chain(e: &Arc<Expr>) -> Option<(String, String)> {
         _ => None,
     }
 }
+struct EachRows { items: Vec<Value>, ids: Vec<Value>, subset: bool }
+impl EachRows {
+    fn new(source: &Value) -> Self {
+        if let (Some(data), Some(_)) = (source.field("data"), source.field("totalCount")) {
+            Self { items: data.items(), ids: source.field("identifiers").map(Value::items).unwrap_or_default(), subset: true }
+        } else { Self { items: source.items(), ids: vec![], subset: false } }
+    }
+}
+
 pub fn subset(r: QueryResult) -> Value {
     Value::map([("startIndex", Value::Int(r.start)), ("batchSize", Value::Int(r.batch)), ("sort", r.sort), ("totalCount", Value::Int(r.total)), ("data", Value::list(r.rows)), ("identifiers", Value::list(r.ids))].into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }

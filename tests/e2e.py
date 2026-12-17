@@ -692,6 +692,16 @@ def main():
         check("source handles paging and filters", c == 200 and r["value"] == [2], r)
     eq("rule source made no table", sql_one("select count(*) from pg_tables where schemaname='appdata' and tablename like '%catalog%'"), "0")
 
+    unknown20 = made(kind="rule",name="DEE_UnknownTotal",params=[dict(name="pagingInfo",type="Variant")],
+        expression='a!dataSubset(startIndex:ri!pagingInfo.startIndex,totalCount:-1,data:{a!map(id:8,title:"Last")})')
+    made(kind="recordType",name="DEE Uncounted",sourceRule=unknown20)
+    def page20(count):
+        return dee("POST",S+"test",dict(expression=f"""a!queryRecordType(recordType:'recordType!DEE Uncounted',
+            pagingInfo:a!pagingInfo(8,1),fetchTotalCount:{count})"""))
+    code, result = page20("false")
+    check("uncounted source page retains key",code == 200 and result["value"]["totalCount"] == -1 and result["value"]["identifiers"] == [8],result)
+    eq("an explicit count still needs a valid total",page20("true")[0],400)
+
     section("Merging independent edits")
     joint = S + "objects/" + made(kind="rule", name="DEE_MergeEdits", expression="1 +\n2 +\n3")
     changes = [dict(description="checked"), dict(expression="4 +\n2 +\n3")]
@@ -1878,6 +1888,25 @@ def main():
     eq("runtime destination created",started(make,{})["status"],"completed")
     runtime = sql_one("select id from pp_folder where name='A9 private'")
     assert runtime
+    moved = adm.upload("move.txt", b"move me")
+    def service20(who, expr):
+        return Screen(who, kind="preview", expression=f'a!buttonWidget(label:"Apply",saveInto:{expr})').send("Apply")[0]
+    def expression20(who, expr):
+        return who("POST", S+"test", {"expression":expr})[1]["value"]
+    eq("user exists ignoring case",expression20(adm,'a!doesUserExist(username:"BEN")'),True)
+    eq("missing user is inactive",expression20(adm,'a!isUserActive("no_such_a20_user")'),False)
+    eq("missing document even for admin",expression20(adm,'a!doesDocumentExist("missing-a20")'),False)
+    eq("private document stays invisible",expression20(dee,f'a!doesDocumentExist("{moved}")'),False)
+    eq("owner sees document",expression20(adm,f'a!doesDocumentExist(document:todocument("{moved}"))'),True)
+    create20 = f'a!createFolder(name:"A20 destination",parentFolder:tofolder("{runtime}"))'
+    check("designer cannot create in a private folder",service20(dee,create20)!=200)
+    eq("create folder in saveInto",service20(adm,create20),200)
+    dest20 = sql_one(f"select id from pp_folder where name='A20 destination' and parent='{runtime}'")
+    assert dest20
+    move20 = f'a!moveDocument(document:todocument("{moved}"),destination:tofolder("{dest20}"))'
+    check("another designer cannot move a private file",service20(dee,move20) != 200)
+    eq("move document in saveInto",service20(adm,move20),200)
+    eq("save moved just the selected file",sql_one(f"select folder from pp_document where id='{moved}'"),dest20)
     for label, dest in [("Package",kit["WS Artifacts"]),("Runtime",runtime)]:
         ref = f'tofolder("{dest}")'
         for op, kind, params in [
@@ -2485,10 +2514,10 @@ def main():
     check("filters are given defaults and date ranges", c == 200, r); o = adm("GET", S + "objects/" + rt)[1]
     check("the default is kept where Appian keeps it", f'<a:defaultOptionExpr>"{want}"</a:defaultOptionExpr>' in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode())
     s_ = Screen(adm, kind="page", site="equipment", page="requests"); g_ = find(s_.ui, lambda v: "filterChoices" in v); ids = [f["id"] for f in g_["filterChoices"]]
-    both = int(sql_one(f"select count(*) from appdata.eq_request where status='{want}' and cost >= 1000 and createdon::date <= current_date"))
+    both = int(sql_one(f"select count(*) from appdata.eq_request where status='{want}' and cost >= 1000 and createdon::date <= (now() at time zone 'UTC')::date"))
     check("until someone chooses, the defaults are chosen", g_["totalCount"] == both and g_["filterChoices"][0]["selected"] == [want] and g_["filterChoices"][1]["selected"] == ["1"], (g_["totalCount"], both, g_["filterChoices"][:2]))
     check("a date field is chosen as a range", [f.get("kind") for f in g_["filterChoices"]][2:] == ["dateRange", "dateRange"], g_["filterChoices"][2:])
-    today = int(sql_one("select count(*) from appdata.eq_request where createdon::date = current_date"))
+    today = int(sql_one("select count(*) from appdata.eq_request where createdon::date = (now() at time zone 'UTC')::date"))
     check("a default range ending today takes in all of today", today == 0 or g_["filterChoices"][3]["selected"][1] != "", today)
     mid = sql_one("select neededby from appdata.eq_request where neededby is not null order by neededby offset (select count(neededby)/2 from appdata.eq_request) limit 1")
     none = {i: [] for i in ids}
@@ -3204,7 +3233,8 @@ def main():
     x = Screen(bc["carla"], kind="page", site="compliance", page="schedule")
     x.send("Building", find(x.ui, labelled("Building"))["choiceLabels"].index("St Agnes Clinic") + 1)
     gear = find(x.ui, labelled("Equipment"))["choiceLabels"]; check("equipment follows from the building at once", "Boiler (Plant room)" in gear, gear)
-    x.send("Equipment", gear.index("Boiler (Plant room)") + 1); x.send("Requirement", 1); x.send("Date", time.strftime("%Y-%m-%d")); x.send("Inspector", [{"$obj": "user", "id": "ivan"}])
+    # The demo accounts use GMT even when the test runner is still on yesterday.
+    x.send("Equipment", gear.index("Boiler (Plant room)") + 1); x.send("Requirement", 1); x.send("Date", time.strftime("%Y-%m-%d", time.gmtime())); x.send("Inspector", [{"$obj": "user", "id": "ivan"}])
     c, r = x.send("Schedule"); check("an inspection is scheduled", c == 200 and r.get("done"), r)
     t_ = task_("ivan", "Carry out the inspection"); check("the inspector gets it", t_)
     x = Screen(bc["ivan"], kind="task", id=t_["id"])
@@ -3220,10 +3250,10 @@ def main():
     x = Screen(bc["fred"], kind="task", id=fs_["id"]); x.send("Recommendation", 2); x.send("Reasons", "No CO detection"); c, r = x.send("Send recommendation"); check("and both are sent", c == 200 and r.get("done"), r)
     check("the building is restricted", until(lambda: sql_one("select status from appdata.bc_site where id=2") == "Restricted", 20), sql_one("select status from appdata.bc_site where id=2"))
     p_ = task_("sam", "Plan the corrective action"); check("the site manager gets the corrective action", p_)
-    x = Screen(bc["sam"], kind="task", id=p_["id"]); x.send("What will be done", "New flue and detectors"); x.send("Done by", time.strftime("%Y-%m-%d")); x.send("Send for verification")
+    x = Screen(bc["sam"], kind="task", id=p_["id"]); x.send("What will be done", "New flue and detectors"); x.send("Done by", time.strftime("%Y-%m-%d", time.gmtime())); x.send("Send for verification")
     v_ = task_("carla", "Verify the fix"); x = Screen(bc["carla"], kind="task", id=v_["id"]); c, r = x.send("Send it back"); check("sending a fix back needs a note", c == 200 and r.get("problems"), r)
     x.send("Note", "Photos please"); x.send("Send it back"); p_ = task_("sam", "Plan the corrective action"); check("so it goes back to the site manager", p_)
-    x = Screen(bc["sam"], kind="task", id=p_["id"]); x.send("What will be done", "Photos attached"); x.send("Done by", time.strftime("%Y-%m-%d")); x.send("Send for verification")
+    x = Screen(bc["sam"], kind="task", id=p_["id"]); x.send("What will be done", "Photos attached"); x.send("Done by", time.strftime("%Y-%m-%d", time.gmtime())); x.send("Send for verification")
     v_ = task_("carla", "Verify the fix"); x = Screen(bc["carla"], kind="task", id=v_["id"]); x.send("Accept the fix")
     check("and once accepted the finding is closed", until(lambda: sql_one("select status from appdata.bc_finding where description like 'Carbon monoxide by%'") == "Closed", 20), sql_one("select status from appdata.bc_finding order by id desc limit 1"))
     eq("no process stopped on an error", sql_one("select count(*) from pp_process p join pp_object o on o.uuid=p.model where o.name like 'BC %' and p.status not in ('completed', 'active')"), "0")

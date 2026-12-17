@@ -38,6 +38,8 @@ Order within a section is roughly by value.
 
 ## Expressions
 
+- [ ] Timed refresh and refresh after record actions. Explicit refreshOnVarChange triggers work on reevaluation.
+
 - [ ] Less common functions in other packages. Run `papillon check app.zip --json` and look under `gaps`. The bundled examples have no known function gaps
 - [ ] Excel display formats, encrypted files and legacy .xls workbooks. The built-in readers currently accept .xlsx
 

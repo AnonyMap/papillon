@@ -21,7 +21,7 @@ fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 
 
 /// Names the host answers itself, which an uploaded component must not take. host_system_names_are_listed checks it.
-pub const SYSTEM_NAMES: &[&str] = &["a!documentfolderforrecordtype", "a!doesgroupexist", "a!groupmembers", "a!groupsbyname", "a!groupsforuser", "a!isusermemberofgroup", "a!urlforportal", "a!urlforrecord", "a!urlforsite", "a!urlfortask", "a!userrecordidentifier", "document", "doesgroupexist", "finddocumentsbyname", "findfoldersbyname", "folder", "getactiveusersby", "getdeactivatedusersby", "getdistinctusers", "getdocumentinternalidsfromfolder", "getdocumentsfromfolder", "getgroupbyname", "getgroupmembers", "getgroupnames", "getgroupsformemberuser", "getgroupsforuser", "getmembergroups", "getparentsofgroups", "getsubfoldersfromfolder", "getuserbyemail", "getusersby", "getusersingroup", "group", "isuseractive", "isusermemberofgroup", "isusernameavailablefornewaccount", "isusernametaken", "isusersystemadministrator", "readexcelcellbyname", "readexcelsheet", "readexcelsheetpaging", "supervisor", "topeople", "user", "usersearch", "xpathdocument", "xpathsnippet"];
+pub const SYSTEM_NAMES: &[&str] = &["a!doesdocumentexist", "a!doesuserexist", "a!isuseractive", "a!documentfolderforrecordtype", "a!doesgroupexist", "a!groupmembers", "a!groupsbyname", "a!groupsforuser", "a!isusermemberofgroup", "a!urlforportal", "a!urlforrecord", "a!urlforsite", "a!urlfortask", "a!userrecordidentifier", "document", "doesgroupexist", "finddocumentsbyname", "findfoldersbyname", "folder", "getactiveusersby", "getdeactivatedusersby", "getdistinctusers", "getdocumentinternalidsfromfolder", "getdocumentsfromfolder", "getgroupbyname", "getgroupmembers", "getgroupnames", "getgroupsformemberuser", "getgroupsforuser", "getmembergroups", "getparentsofgroups", "getsubfoldersfromfolder", "getuserbyemail", "getusersby", "getusersingroup", "group", "isuseractive", "isusermemberofgroup", "isusernameavailablefornewaccount", "isusernametaken", "isusersystemadministrator", "readexcelcellbyname", "readexcelsheet", "readexcelsheetpaging", "supervisor", "topeople", "user", "usersearch", "xpathdocument", "xpathsnippet"];
 
 type RenderUsers = std::collections::HashMap<String, Option<Rc<postgres::Row>>>;
 
@@ -149,9 +149,10 @@ impl<'a> PHost<'a> {
             let func = Value::Func(Arc::new(papillon_expr::eval::Closure::Rule(rule.uuid.clone())));
             let result = Ctx::new(self).apply(&func, args, &Env::root())?;
             let data = result.field("data").ok_or_else(|| ExprError::new("Return a data subset with data and totalCount"))?.items();
-            let total = result.field("totalCount").and_then(Value::int).filter(|n| *n >= 0)
+            let skip_count = matches!(arg(q, "fetchTotalCount"), Value::Bool(false));
+            let total = result.field("totalCount").and_then(Value::int).filter(|n| *n >= 0 || (skip_count && *n == -1))
                 .ok_or_else(|| ExprError::new("The source needs a nonnegative totalCount"))?;
-            if data.len() as i64 > limit || (!data.is_empty() && total.saturating_sub(start - 1) < data.len() as i64)
+            if data.len() as i64 > limit || (total >= 0 && !data.is_empty() && total.saturating_sub(start - 1) < data.len() as i64)
                 || result.field("startIndex").and_then(Value::int).is_some_and(|n| n != start) {
                 return err("The source returned the wrong page size, start or count")
             }
@@ -169,7 +170,7 @@ impl<'a> PHost<'a> {
                 ids.push(k.clone());
                 rows.push(Value::Typed(Arc::from(t.id.as_str()), Arc::new(fields)));
             }
-            let total = if matches!(arg(q, "fetchTotalCount"), Value::Bool(false)) { -1 } else { total };
+            let total = if skip_count { -1 } else { total };
             Ok(QueryResult { rows, ids, total, start, batch, sort })
         })();
         self.in_source.set(false);
@@ -889,6 +890,15 @@ impl Host for PHost<'_> {
             }
             "sendemail" => { self.email(arg(a, "to"), arg(a, "subject"), arg(a, "body"), true)?; Value::Null }
             "addmemberstogroup" => { self.admin_only("add people to groups")?; self.group_edit(arg(a, "group"), arg(a, "newMembers"), false)?; Value::Null }
+            "createfolder" => {
+                let parent = arg(a, "parentFolder");
+                if parent.is_empty() { return err("Choose a parent folder") }
+                one("folder", self.create_folder(&arg(a, "name").to_text(), Some(parent))?)
+            }
+            "movedocument" => {
+                self.move_document(arg(a, "document"), arg(a, "destination"))?;
+                one("document", arg(a, "document").clone())
+            }
             "submituploadedfiles" => Value::Null,
             _ => return err(format!("a!{name}() isn't supported yet")),
         }))
@@ -1026,6 +1036,15 @@ impl Host for PHost<'_> {
             }
             "a!groupsbyname" => Ok(Value::list(self.reg.of("group").iter().filter(|o| o.name.eq_ignore_ascii_case(&g(0).to_text())).map(|o| Value::obj("group", &o.uuid)).collect())),
             "topeople" => Ok(g(0)),
+            "a!doesdocumentexist" => (|| {
+                let key = id(&g(0));
+                let exists = if let Some(o) = self.reg.get(&key) { o.kind == "document" } else {
+                    self.c.borrow_mut().query_opt("select 1 from pp_document where id=$1", &[&key]).map_err(records::db)?.is_some()
+                };
+                Ok(Value::Bool(exists && crate::http::can_download(self, &key).map_err(x)?))
+            })(),
+            "a!doesuserexist" => self.system("isusernametaken", &[Value::text(id(&g(0)))])?,
+            "a!isuseractive" => self.system("isuseractive", a)?,
             "isusernametaken" => self.c.borrow_mut().query_opt("select 1 from pp_user where lower(username)=lower($1)", &[&g(0).to_text()]).map(|r| Value::Bool(r.is_some())).map_err(records::db),
             "supervisor" => self.c.borrow_mut().query_opt("select supervisor from pp_user where lower(username)=lower($1)", &[&id(&g(0))])
                 .map_err(records::db).map(|r| r.and_then(|row| row.get::<_,Option<String>>(0)).filter(|s| !s.is_empty())

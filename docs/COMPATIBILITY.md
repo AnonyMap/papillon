@@ -402,3 +402,10 @@ Related actions receive the same rv!, rp! and rf! record variables as the detail
 For a record list, GET `/suite/api/records/{type}/export?screen={screen}&format=xlsx` downloads the visible columns and matching rows as one worksheet. Omit format for CSV. Both use the same search, filters, order and export.max-rows limit. The workbook stores displayed values as text, including formula-like labels. Excel exports reject cells above 32,767 UTF-16 units and sheets above 30 MiB of row XML or 16 MiB compressed.
 
 For custom grids, set `showExportButton: true` on a!gridField to enable the download API. Use GET `/suite/api/grids/export?screen={screen}&id={componentId}&format=xlsx` with the URL-encoded grid ID from the screen response. Signed-in site pages, reports, record views and previews support this API. The caller must own the screen. The server pages the grid in a private copy of the screen state. A manually paged subset that cannot supply all pages fails the export. The browser still needs a custom-grid download button.
+
+## Expressions on screens
+
+- A data subset in `a!forEach` iterates over the current page in both display and save expressions. `fv!identifier` comes from the corresponding entry in identifiers, or null. Saving into `fv!item` edits the row in the local data subset. Use Write Records to persist changes.
+- `a!refreshVariable(refreshOnReferencedVarChange: false, refreshOnVarChange: local!reload, value: ...)` keeps edits until the trigger value changes. A trigger expression compares its evaluated value.
+- `substitute` accepts an optional one-based occurrence. `weeknum` supports Sunday (1), Monday (2) and ISO (21). `isoweeknum` returns the ISO week.
+- `a!doesUserExist(username)`, `a!isUserActive(username)` and `a!doesDocumentExist(document)` check a single value. Documents must be readable. In saveInto use `a!moveDocument(document: ..., destination: ...)` for uploads and `a!createFolder(name: ..., parentFolder: ...)` for subfolders. These use the process steps’ permission checks.
