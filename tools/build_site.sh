@@ -30,7 +30,7 @@ cp "$PG"/package/dist/fs/*.js "$OUT/pglite/fs/"
 rm -rf "$PG"; trap - EXIT
 cp docs/images/*.png "$OUT/images/" 2>/dev/null || true
 cp site/{worker,page,sw}.js site/{index.html,site.css} "$OUT/"
-cp web/logo.svg "$OUT/suite/static/"; cat web/app.css site/sample.css >"$OUT/suite/static/app.css"
+cp web/tour.css web/logo.svg "$OUT/suite/static/"; cat web/app.css site/sample.css >"$OUT/suite/static/app.css"
 # Papillon's pages expect to be at the top of a site. Put the folder in front of their addresses
 for f in web/*.js; do sed -E "s#(['\"\`])/suite#\1$BASE/suite#g" "$f" >"$OUT/suite/static/$(basename "$f")"; done
 sed -e "s#\"/suite/static/core.js\"#\"$BASE/page.js\"#" -e "s#\"/suite/#\"$BASE/suite/#g" -e 's#<title>Papillon#<title>Papillon sample#' web/index.html >"$OUT/suite/index.html"

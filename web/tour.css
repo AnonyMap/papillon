@@ -1,0 +1,12 @@
+#showcases ol { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); padding: 0; gap: 20px; list-style: none; counter-reset: step; }
+#showcases li { counter-increment: step; }
+#showcases a { display: block; height: 100%; border: 1px solid #d3d4df; border-radius: 12px; overflow: hidden; padding: 0 18px 18px; background: white; color: #414158; text-decoration: none; }
+#showcases a:hover, #showcases a:focus-visible { outline: 3px solid #5346ac; }
+#showcases strong { display: block; color: #382e8e; font-size: 1.15rem; margin: 14px 0 4px; }
+#showcases strong::before { content: counter(step, decimal-leading-zero) '  '; color: #716f87; }
+#showcases img { display: block; width: calc(100% + 36px); max-width: none; margin: 0 -18px; aspect-ratio: 16/9; object-fit: cover; object-position: top; border-bottom: 1px solid #dddde7; }
+body.demo { margin: auto; max-width: 1080px; padding: 2vw 5vw; background: #f7f7fc; color: #201d38; font: 1rem/1.5 system-ui, sans-serif; }
+.demo * { box-sizing: border-box; }
+.demo nav { display: flex; gap: 10px 16px; flex-wrap: wrap; align-items: center; }
+.demo nav a { color: #382e8e; text-underline-offset: 3px; }
+@media (max-width: 480px) { .demo nav strong { flex-basis: 100%; } }

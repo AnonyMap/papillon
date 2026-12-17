@@ -2,6 +2,8 @@
 
 Run `./demo.sh`, then open http://localhost:8080. Every password is `papillon-demo`. Use a private window per person to be signed in as several at once.
 
+The demo landing page and [browser sample](https://anonymap.github.io/papillon/) have the same six stops under **Try the showcases**. Start with the public portals, then try Ledger Lane as Ellis and Dispatch as Remy. The sample switches accounts for you and keeps AI off. On the local demo, use **Sign in** for the other applications. Running `./demo.sh` again retries portal publication if setup stopped after creating a service account.
+
 To build your own application from scratch, try the [30-minute Field Desk tutorial](TUTORIAL.md).
 
 For a much larger application, run `./demo.sh advanced` and follow [Building Compliance](COMPLIANCE.md).

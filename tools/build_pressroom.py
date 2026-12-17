@@ -22,7 +22,7 @@ board = make("interface", "PR_Board", parent=folder, expression="""a!localVariab
     a!map(title: "The Sunday club", stock: "40 menus / ochre", owner: "Leo")
   },
   a!headerContentLayout(backgroundColor: "#F5F2EA", contentsWidth: "WIDE", contentsPadding: "MORE", contents: {
-    a!richTextDisplayField(value: a!richTextItem(text: "P R E S S R O O M     /     STUDIO  04", style: "STRONG", color: "#823015")),
+    a!richTextDisplayField(value: a!richTextItem(text: "PRESSROOM / STUDIO 04", style: {"STRONG", "SPACED"}, color: "#823015")),
     a!headingField(text: "On the press", size: "EXTRA_LARGE", color: "#212834"),
     a!richTextDisplayField(value: a!richTextItem(text: length(where(local!stage = 3)) & " of 6 ready for pickup", size: "LARGE", style: "STRONG", color: "#145849")),
     a!columnsLayout(columns: a!forEach(items: {"Queued","Printing","Ready"}, expression: a!localVariables(

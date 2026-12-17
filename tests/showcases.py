@@ -44,3 +44,15 @@ def phones(browser, person, url, output):
             assert page.locator(".site-bar nav").evaluate("nav => nav.scrollWidth <= nav.clientWidth"), slug
         expect(page.locator(".chart svg[aria-label='']")).to_have_count(0)
         page.close()
+
+
+def tour(page, url, sample=False):
+    page.goto(url + "/")
+    links = page.locator("#showcases a")
+    expect(links).to_have_count(6)
+    for i, path in enumerate(["portal/fund", "portal/rail", "portal/press", "sites/ledger", "sites/county"]):
+        who = {3: "?as=ellis", 4: "?as=remy"}.get(i, "") if sample else ""
+        expect(links.nth(i)).to_have_attribute("href", "suite/" + path + who)
+    expect(links.last).to_have_attribute("href", "https://github.com/AnonyMap/papillon/blob/main/docs/TUTORIAL.md")
+    page.wait_for_function("Array.from(document.querySelectorAll('#showcases img')).filter(i => i.naturalWidth).length === 6")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

@@ -5,7 +5,7 @@ Usage: browser.py [URL] [screenshot folder]
 import csv, re, sys, time
 from playwright.sync_api import sync_playwright, expect
 from studio import studio
-from showcases import dispatch, phones
+from showcases import dispatch, phones, tour
 from accessibility import audit
 from tutorial import tutorial
 from workbench import workbench
@@ -25,6 +25,10 @@ with sync_playwright() as p:
         if OUT: g.screenshot(path=f"{OUT}/{n}.png")
     def done(t): print("  ok   ", t)
 
+    landing = b.new_page(viewport={"width": 390, "height": 844})
+    tour(landing, URL)
+    shot(landing, "tour")
+    landing.close()
     phones(b, person, URL, OUT)
     done("all demo sites and portals at 390 pixels")
     dispatch(person, URL, shot)
@@ -33,6 +37,7 @@ with sync_playwright() as p:
     press = b.new_page(viewport={"width": 1380, "height": 820})
     press.goto(URL + "/suite/portal/press")
     expect(press.get_by_text("2 of 6 ready for pickup")).to_be_visible()
+    expect(press.get_by_text("PRESSROOM / STUDIO 04", exact=True)).to_have_css("letter-spacing", re.compile(r"^[1-9]"))
     audit(press, "Pressroom")
     shot(press, "pressroom")
     job = lambda name: press.get_by_role("button", name=name, exact=True)

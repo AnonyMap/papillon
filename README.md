@@ -62,7 +62,7 @@ git clone https://github.com/AnonyMap/papillon && cd papillon
 ./demo.sh stop       # delete everything it made
 ```
 
-It starts PostgreSQL, two nodes and a load balancer, with Equipment Requests, [Case Management](docs/CASES.md), [Common Ground](docs/EVALUATE.md#common-ground--neighborhood-grants), [Northline](docs/EVALUATE.md#northline--service-status) and [Pressroom](docs/EVALUATE.md#pressroom--print-shop-board). The demo password is `papillon-demo`.
+It starts PostgreSQL, two nodes and a load balancer, with Equipment Requests, [Case Management](docs/CASES.md), [Common Ground](docs/EVALUATE.md#common-ground--neighborhood-grants), [Northline](docs/EVALUATE.md#northline--service-status), [Pressroom](docs/EVALUATE.md#pressroom--print-shop-board), Ledger Lane and Dispatch. The landing page links each showcase and the [Field Desk tutorial](docs/TUTORIAL.md). The demo password is `papillon-demo`.
 
 `./demo.sh advanced` adds [Building Compliance](docs/COMPLIANCE.md): inspections of the safety equipment in six buildings, findings with deadlines set by their severity, structural and fire reviews that run at once, corrective actions that go back and forth until they're accepted, and certificates. Site managers see only their own buildings. It comes with seven more people and a year and a half of history. It can be added to a running simple demo.
 

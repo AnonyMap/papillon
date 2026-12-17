@@ -8,7 +8,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 E=${CONTAINER_ENGINE:-$(command -v podman || command -v docker)}
-browser_image() { printf 'FROM mcr.microsoft.com/playwright/python:v1.55.0-noble\nRUN pip install -q --break-system-packages playwright==1.55.0 axe-playwright-python==0.1.7\n' | $E build -q -t localhost/papillon-browser-test - >/dev/null; mkdir -p target/screenshots; }
+browser_image() {
+  local log
+  log=$(mktemp)
+  if ! "$E" build -t localhost/papillon-browser-test tests/browser-image >"$log" 2>&1; then
+    cat "$log" >&2
+    rm -f "$log"
+    return 1
+  fi
+  rm -f "$log"
+  mkdir -p target/screenshots
+}
 if [ "${1:-}" = site ]; then
   tools/build_site.sh; browser_image
   python3 tools/serve_site.py target/pages /papillon "${PORT:-18095}" & trap "kill $!" EXIT

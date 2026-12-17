@@ -30,7 +30,7 @@ log=$(mktemp); $E build -f deploy/Containerfile -t "$IMG" . >"$log" 2>&1 || { ta
 clean; $E network inspect $N >/dev/null 2>&1 || $E network create $N >/dev/null
 echo "Starting PostgreSQL, two nodes and a load balancer..."
 $E run -d --name $N-db --network $N --network-alias db -v $N-db:/var/lib/postgresql/data -e POSTGRES_USER=papillon -e POSTGRES_PASSWORD=$PW -e POSTGRES_DB=papillon docker.io/library/postgres:17 >/dev/null
-node() { $E run -d --name $N-$1 --network $N --network-alias node-$1 -e PAPILLON_NODE_NAME=node-$1 -e PAPILLON_DB_HOST=db -e PAPILLON_DB_PASSWORD=$PW -e PAPILLON_ADMIN_PASSWORD=$PW \
+node() { $E run -d --name $N-$1 --network $N --network-alias node-$1 -e PAPILLON_DEMO_IMAGES=/usr/share/papillon/images -e PAPILLON_NODE_NAME=node-$1 -e PAPILLON_DB_HOST=db -e PAPILLON_DB_PASSWORD=$PW -e PAPILLON_ADMIN_PASSWORD=$PW \
   -e PAPILLON_SECRET_KEY=ZGVtby1vbmx5LWRlbW8tb25seS1kZW1vLW9ubHktISE= -e PAPILLON_SERVER_TRUSTED_PROXY=true ${ai[@]+"${ai[@]}"} "$IMG" >/dev/null; }
 node a; node b
 ready() { for _ in $(seq 60); do $E exec "$1" papillon health >/dev/null 2>&1 && return; sleep 1; done; $E logs --tail 20 "$1"; echo "$1 didn't start."; exit 1; }
@@ -53,30 +53,40 @@ if ! $E exec $N-a papillon user list | grep -q '^ana'; then
   $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/equipment-requests.sql
   $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/case-management.sql
 fi
-if ! $E exec $N-a papillon user list | grep -q '^intake'; then
-  echo "Deploying Common Ground..."
+# Service accounts mark completed imports. Retry publication separately after an interruption.
+published() {
+  $E exec $N-db psql -U papillon -d papillon -Atc "select 1 from pp_object where kind='portal' and name='$1' and not deleted and data->>'published'='true'" | grep -qx 1
+}
+if ! published "Common Ground Fund"; then
   KEY=$($E exec $N-a papillon key add demo-grants --user admin | grep -oE '\S{30,}' | head -1)
-  $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/common-ground.zip --name "Common Ground" | grep COMPLETED
-  person jo --email jo@example.com --first-name Jo --last-name Park --group "GF Neighbors"
-  person lou --email lou@example.com --first-name Lou --last-name Silva --group "GF Finance"
-  person val --email val@example.com --first-name Val --last-name Singh --group "GF Trustees"
-  $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/common-ground.sql
-  $E exec $N-a papillon user add intake --group "GF Intake" >/dev/null
+  if ! $E exec $N-a papillon user list | grep -q '^intake'; then
+    echo "Deploying Common Ground..."
+    $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/common-ground.zip --name "Common Ground" | grep COMPLETED
+    person jo --email jo@example.com --first-name Jo --last-name Park --group "GF Neighbors"
+    person lou --email lou@example.com --first-name Lou --last-name Silva --group "GF Finance"
+    person val --email val@example.com --first-name Val --last-name Singh --group "GF Trustees"
+    $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/common-ground.sql
+    $E exec $N-a papillon user add intake --group "GF Intake" >/dev/null
+  fi
   NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 PAPILLON_URL="http://localhost:$PORT" PAPILLON_API_KEY="$KEY" python3 tools/open_grants.py
 fi
-if ! $E exec $N-a papillon user list | grep -q '^bulletin'; then
-  echo "Deploying Northline..."
+if ! published "Northline"; then
   KEY=$($E exec $N-a papillon key add demo-rail --user admin | grep -oE '\S{30,}' | head -1)
-  $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/northline.zip --name Northline | grep COMPLETED
-  $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/northline.sql
-  $E exec $N-a papillon user add bulletin --group "NL Readers" >/dev/null
+  if ! $E exec $N-a papillon user list | grep -q '^bulletin'; then
+    echo "Deploying Northline..."
+    $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/northline.zip --name Northline | grep COMPLETED
+    $E exec -i $N-db psql -q -v ON_ERROR_STOP=1 -U papillon papillon <examples/northline.sql
+    $E exec $N-a papillon user add bulletin --group "NL Readers" >/dev/null
+  fi
   NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 PAPILLON_URL="http://localhost:$PORT" PAPILLON_API_KEY="$KEY" python3 tools/open_grants.py rail
 fi
-if ! $E exec $N-a papillon user list | grep -q '^printer'; then
-  echo "Deploying Pressroom..."
+if ! published "Pressroom"; then
   KEY=$($E exec $N-a papillon key add demo-press --user admin | grep -oE '\S{30,}' | head -1)
-  $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/pressroom.zip --name Pressroom | grep COMPLETED
-  $E exec $N-a papillon user add printer --group "PR Readers" >/dev/null
+  if ! $E exec $N-a papillon user list | grep -q '^printer'; then
+    echo "Deploying Pressroom..."
+    $E exec -e PAPILLON_API_KEY="$KEY" $N-a papillon deploy import /usr/share/papillon/examples/pressroom.zip --name Pressroom | grep COMPLETED
+    $E exec $N-a papillon user add printer --group "PR Readers" >/dev/null
+  fi
   NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 PAPILLON_URL="http://localhost:$PORT" PAPILLON_API_KEY="$KEY" python3 tools/open_grants.py press
 fi
 if ! $E exec $N-a papillon user list | grep -q '^ellis'; then

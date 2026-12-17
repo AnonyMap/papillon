@@ -44,6 +44,8 @@ impl Resp {
 }
 
 const WEB: &[(&str, &str, &str)] = &[
+    ("tour.css", "text/css", include_str!("../../../web/tour.css")),
+    ("tour.js", "text/javascript", include_str!("../../../web/tour.js")),
     ("app.css", "text/css", include_str!("../../../web/app.css")),
     ("core.js", "text/javascript", include_str!("../../../web/core.js")),
     ("render.js", "text/javascript", include_str!("../../../web/render.js")),
@@ -96,6 +98,13 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
     let seg: Vec<&str> = r.path.split('/').filter(|s| !s.is_empty()).collect();
     let get = r.method == Method::GET || r.method == Method::HEAD;
     match seg.as_slice() {
+        #[cfg(not(target_arch = "wasm32"))]
+        [] if get && std::env::var_os("PAPILLON_DEMO_IMAGES").is_some() =>
+            return Ok(Resp::bytes("text/html; charset=utf-8", include_bytes!("../../../web/tour.html").to_vec())),
+        #[cfg(not(target_arch = "wasm32"))]
+        ["images", file] if get && std::env::var_os("PAPILLON_DEMO_IMAGES").is_some()
+            && matches!(*file, "fund.png" | "rail.png" | "pressroom.png" | "invoice-manual.png" | "county.png" | "tutorial-form.png") =>
+            return Ok(Resp::bytes("image/png", std::fs::read(std::path::Path::new(&std::env::var("PAPILLON_DEMO_IMAGES")?).join(file))?)),
         [] => return Ok(Resp::text("").code(302).with("location", "/suite/")),
         ["health", "ready"] => return Ok(ready(app)),
         ["metrics"] => return metrics(app),
