@@ -4534,6 +4534,10 @@ def main():
     summary = adm("GET",S+f"archive/{archived}",node=b)[1]
     eq("summary has final variables and history",(summary["variables"],summary["history"]),({"total":37},expected_history))
     eq("unrelated designer cannot open summary",dee("GET",S+f"archive/{archived}")[0],404)
+    eq("designer cannot delete summaries",dee("DELETE",S+f"archive/{archived}")[0],403)
+    assert sql(f"""insert into pp_process_archive(id,model,model_version,initiator,ended_at,summary,archived_at)
+        select -id,model,model_version,initiator,ended_at,summary,now()-interval '366 days'
+        from pp_process_archive where id={archived}""")
     eq("process history stays by default", sql_one(models), "1,2,3,4,5")
     eq("object history stays by default", sql_one(versions), "1,2,3,4")
     assert b.cli("configure", "--unattended", "--set", "cleanup.process-days=7", "--set", "cleanup.version-days=14", "--set", "cleanup.screen-hours=2").returncode == 0
@@ -4541,6 +4545,12 @@ def main():
     check("only old finished processes go", until(lambda: sql_one(models) == "1,2,5"), sql_one(models))
     eq("longer override wins over cluster default",adm("GET",S+f"process/{kept}")[0],200)
     eq("subsequent cleanup retains summary",adm("GET",S+f"archive/{archived}")[1],summary)
+    expired = -archived
+    eq("default expires old summary",sql_one(f"select count(*) from pp_process_archive where id={expired}"),"0")
+    eq("admin removes one summary",adm("DELETE",S+f"archive/{archived}")[0],200)
+    eq("deletion persists across nodes",adm("GET",S+f"archive/{archived}",node=b)[0],404)
+    eq("cannot delete twice",adm("DELETE",S+f"archive/{archived}")[0],404)
+    eq("both deletions audited once",sql_one(f"select string_agg(username,',' order by username) from pp_audit where action='archive-delete' and target in ('{archived}','{expired}')"),"admin,system")
     check("active, paused and recent versions survive", until(lambda: sql_one(versions) == "1,2,4"), sql_one(versions))
     c, screen = dev("POST", "/suite/api/screen", {"kind":"preview", "expression":"1"}, node=b)
     assert c == 200, screen

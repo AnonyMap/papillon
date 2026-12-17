@@ -319,6 +319,7 @@ Engine nodes run cleanup at startup and about every ten minutes. Use the same se
 | Setting | Default | What it controls |
 |---|---|---|
 | `cleanup.process-days` | 0 (keep indefinitely) | Days after completion or cancellation. Removing a process removes its tasks and assignments and can affect reports and access to attachments. |
+| `cleanup.archive-days` | 365 | Days since archival, independent of the original completion date. Zero disables automatic summary deletion. |
 | `cleanup.version-days` | 0 (keep indefinitely) | Days since an object XML version was archived. Active and paused processes keep their model and data type versions. Current objects and document files are unaffected. |
 | `cleanup.screen-hours` | 12 | Lifetime of a newly opened screen, in hours. Existing screens keep their original expiry. Reload an expired screen to continue. |
 
@@ -326,7 +327,7 @@ Use whole numbers up to 365000. Screen lifetime must be at least one hour. Each 
 
 In **Process Properties → Clean-up**, a model administrator can choose **Use system default**, **Delete** or **Archive**. Set an override of 1 to 365000 days after completion or cancellation. Publishing applies the current policy to all versions, even when the global default is zero. Active and paused runs stay live. Review policies before importing a model or shortening the period.
 
-Both actions remove the live process, tasks and assignments. Archive also saves the final variables, step history (up to 500 entries), status, name, times, initiator and model version in `pp_process_archive` in the same transaction. It keeps no attachment bytes or resumable state. **Monitor → Archived Processes** lists up to 300 recent summaries within the selected scope for initiators and model or system administrators with Designer access. Treat summaries as sensitive data. They remain until explicitly removed from the database and stay outside live reports.
+Both actions remove the live process, tasks and assignments. Archive also saves the final variables, step history (up to 500 entries), status, name, times, initiator and model version in `pp_process_archive` in the same transaction. It keeps no attachment bytes or resumable state. **Monitor → Archived Processes** lists up to 300 recent summaries within the selected scope for initiators and model or system administrators with Designer access. Treat summaries as sensitive data. They stay outside live reports. System administrators can select **Delete** and confirm permanent removal of a single summary. Automatic and manual deletions each record `archive-delete` with the process ID and actor. Review `cleanup.archive-days` before upgrading. Existing summaries older than the configured period are eligible on the first cleanup pass.
 
 ## Plug-ins
 

@@ -338,6 +338,16 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             store::audit(&mut **h.c.borrow_mut(), &u.username, "debug-start", id, &format!("process {}", s.id))?;
             Ok(s.id)
         })?; js(json!({ "id": n })) }
+        ("DELETE", ["archive", id]) => tx(app, u, |h| {
+            if !u.admin() { return deny(403, "Only administrators can delete archived processes") }
+            let id = id.parse::<i64>()?;
+            let mut c = h.c.borrow_mut();
+            if c.execute("delete from pp_process_archive where id=$1", &[&id])? == 0 {
+                return deny(404, "No such archived process")
+            }
+            store::audit(&mut **c, &u.username, "archive-delete", &id.to_string(), "Deleted in Monitor")?;
+            js(json!({}))
+        }),
         ("GET", ["archive", id]) => tx(app, u, |h| {
             let row = h.c.borrow_mut().query_opt("select model,initiator,summary from pp_process_archive where id=$1", &[&id.parse::<i64>()?])?;
             let Some(r) = row.filter(|r| crate::proc::can_repair(h,r.get(0)) || r.get::<_,&str>(1).eq_ignore_ascii_case(&u.username))

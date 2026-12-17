@@ -106,6 +106,7 @@ create index if not exists pp_process_status on pp_process(status);
 create table if not exists pp_process_archive (
   id bigint primary key, model text not null, model_version int not null, initiator text not null,
   ended_at timestamptz not null, summary jsonb not null, archived_at timestamptz not null default now());
+create index if not exists pp_archive_age on pp_process_archive(archived_at);
 create index if not exists pp_process_model_ended on pp_process(model,ended_at) where status in ('completed','cancelled');
 create index if not exists pp_archive_model on pp_process_archive(model,ended_at desc);
 create index if not exists pp_process_ended on pp_process(ended_at) where status in ('completed','cancelled');

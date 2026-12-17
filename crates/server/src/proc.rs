@@ -534,6 +534,7 @@ pub fn cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
     let processes = cfg.int("cleanup.process-days") as i32;
     c.batch_execute("delete from pp_webapi_caller where resets < now();
         delete from pp_alert_window where sent < now()-interval '15 minutes'")?;
+    clean_archives(c, cfg.int("cleanup.archive-days") as i32)?;
     clean_processes(c, processes)?;
     c.execute("delete from pp_document d where d.portal_screen is not null and not exists(select 1 from pp_ui where id=d.portal_screen) and not exists(select 1 from pp_process where portal_screen=d.portal_screen)", &[])?;
     let versions = cfg.int("cleanup.version-days") as i32;
@@ -550,6 +551,22 @@ pub fn cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
     }
     accounts?; audit?;
     Ok(())
+}
+
+fn clean_archives(c: &mut Conn, days: i32) -> Result<()> {
+    if days == 0 { return Ok(()) }
+    let start = std::time::Instant::now();
+    loop {
+        let mut t = c.transaction()?;
+        let rows = t.query("delete from pp_process_archive where id in (
+            select id from pp_process_archive where archived_at < now()-make_interval(days=>$1)
+            order by archived_at limit 1000 for update skip locked) returning id", &[&days])?;
+        for row in &rows {
+            crate::store::audit(&mut t,"system","archive-delete",&row.get::<_,i64>(0).to_string(),"Retention expired")?;
+        }
+        t.commit()?;
+        if rows.len() < 1000 || start.elapsed().as_secs() >= 60 { return Ok(()) }
+    }
 }
 
 fn clean_processes(c: &mut Conn, processes: i32) -> Result<()> {
