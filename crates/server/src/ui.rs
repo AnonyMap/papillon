@@ -588,6 +588,10 @@ fn incoming(h: &PHost, c: &Value, v: &J) -> Result<Value> {
 
 fn show(h: &PHost, ctx: &Ctx, scr: &Screen) -> Result<(Value, J)> { let v = h.rendering(|| ctx.run(&scr.expr, &scr.env))?; let j = view(h, &v); Ok((v, j)) }
 
+fn refresh_ms(ctx: &Ctx) -> Option<i64> {
+    ctx.next_refresh.get().map(|due| (due - chrono::Utc::now().timestamp_millis()).max(1))
+}
+
 /// Opens a screen and remembers it. Returns its id, title and contents.
 pub fn open(h: &PHost, src: &J) -> Result<J> {
     if src.get("#parameters").is_some() { bail!("Open the process link on its screen") }
@@ -606,7 +610,7 @@ fn open_screen(h: &PHost, src: &J) -> Result<J> {
     if let Some(task) = &scr.task { src["#taskVersion"] = json!(task.version); }
     let hours: i32 = h.app.cfg.effective(&mut h.c.borrow_mut(), "cleanup.screen-hours")?.parse()?;
     h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + make_interval(hours => $5))", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json(), &hours])?;
-    Ok(json!({ "screen": id, "responsive": ctx.responsive.get(), "zone": h.user.zone, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"shared":t.shared, "reassign":t.can_reassign(&h.user), "return":t.can_return})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src) }))
+    Ok(json!({ "screen": id, "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "zone": h.user.zone, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"shared":t.shared, "reassign":t.can_reassign(&h.user), "return":t.can_return})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src) }))
 }
 /// Current variables of an interface being designed, leaving out those inside rules it calls.
 fn vars(h: &PHost, ctx: &Ctx, src: &J) -> J {
@@ -645,7 +649,7 @@ const SENT: &str = "This form was already sent. Reload the page to send another"
 pub fn event(h: &PHost, ev: &J) -> Result<J> {
     let id = s(ev, "screen");
     let r = h.c.borrow_mut().query_opt("select source,state,once,spent from pp_ui where id=$1 and username=$2 and expires > now() for update", &[&id, &h.user.username])?.context("This screen has expired. Reload the page")?;
-    let (mut src, st): (J, J) = (r.get(0), r.get(1));
+    let (mut src, mut st): (J, J) = (r.get(0), r.get(1));
     let (once, spent): (bool, bool) = (r.get(2), r.get(3));
     if src["kind"] == "portal" && h.portal_screen.borrow().as_deref() != Some(id) { return crate::http::deny(403, "Open the portal to use this form") }
     // The row lock orders writes; the revision also catches edits based on an older render.
@@ -659,6 +663,9 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     if resize { src["pageWidth"] = ev["pageWidth"].clone() }
     let mut ctx = Ctx::with_state(h, UiState::from_json(&st));
     ctx.page_width = src["pageWidth"].as_u64();
+    // Validate edits against the tree the user saw. Only a queued refresh advances timers.
+    ctx.check_timers = ev["refresh"] == true;
+    ctx.record_action = ctx.check_timers && ev["recordAction"] == true;
     let scr = screen(h, &ctx, &src)?;
     let task_host = scr.task.as_ref().map(|t| proc::with_types(h, &t.types)).transpose()?;
     let h = task_host.as_ref().unwrap_or(h);
@@ -668,12 +675,14 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     }
     let (tree, ui) = show(h, &ctx, &scr)?;
     if ev["refresh"] == true {
-        if resize {
-            let mut state = ctx.ui.borrow().to_json();
+        let mut state = ctx.ui.borrow().to_json();
+        if let Some(m) = st.as_object_mut() { m.remove("#revision"); }
+        let changed = resize || state != st;
+        if changed {
             state["#revision"] = json!(revision + 1);
             h.c.borrow_mut().execute("update pp_ui set source=$2,state=$3 where id=$1", &[&id, &src, &state])?;
         }
-        return Ok(json!({"ui": ui, "responsive": ctx.responsive.get(), "revision": revision + u64::from(resize), "record": record_meta(h, &ctx, &src, &scr.env)?}))
+        return Ok(json!({"ui": ui, "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "revision": revision + u64::from(changed), "record": record_meta(h, &ctx, &src, &scr.env)?}))
     }
     let c = find(&tree, s(ev, "id")).context("That control is no longer on the screen")?;
     if on(&c, "disabled") || on(&c, "readOnly") { bail!("This control can't be changed") }
@@ -690,7 +699,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
             json!({"kind": "start", "recordType": rt, "action": uuid, "model": a["target"], "id": c.field("identifier").map(Value::to_json)})
         };
         start["pageWidth"] = src["pageWidth"].clone();
-        return Ok(json!({"start": open_screen(h, &start)?}))
+        return Ok(json!({"start": open_screen(h, &start)?, "recordAction": kind(&c) == "recordActionItem"}))
     }
     let mut submit = false;
     if let Some(g) = ev["grid"].as_object() {
@@ -760,6 +769,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
             return Ok(response)
         }
     }
+    ctx.next_refresh.set(None);
     // Inputs bound from the screen's state (a start form's pv!, a task's ac!) are bound again, so what was just saved shows at once
     let scr = screen(h, &ctx, &src)?;
     let (_, j) = show(h, &ctx, &scr)?;
@@ -767,6 +777,6 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     state["#revision"] = json!(revision + 1);
     h.c.borrow_mut().execute("update pp_ui set state=$2 where id=$1", &[&id, &state])?;
     let record = if src["kind"] == "record" { record_meta(h, &ctx, &src, &scr.env)? } else { J::Null };
-    Ok(json!({ "ui": j, "responsive": ctx.responsive.get(), "revision": revision + 1, "title": scr.title, "vars": vars(h, &ctx, &src), "record": record }))
+    Ok(json!({ "ui": j, "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "revision": revision + 1, "title": scr.title, "vars": vars(h, &ctx, &src), "record": record }))
 }
 impl crate::store::Registry { pub fn named_site(&self, url: &str) -> Option<crate::store::Obj> { self.of("site").into_iter().find(|o| o.data["urlStub"] == url) } }

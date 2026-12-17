@@ -41,7 +41,6 @@ Order within a section is roughly by value.
 
 - [ ] Check the document, worksheet and regular expression plug-in signatures against installed plug-in versions. File text reads currently require UTF-8.
 
-- [ ] Timed refresh and refresh after record actions. Explicit refreshOnVarChange triggers work on reevaluation.
 
 - [ ] Less common functions in other packages. Run `papillon check app.zip --json` and look under `gaps`. The bundled examples have no known function gaps
 - [ ] Excel display formats, encrypted files and legacy .xls workbooks. The built-in readers currently accept .xlsx
