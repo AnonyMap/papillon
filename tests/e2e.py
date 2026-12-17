@@ -2757,8 +2757,10 @@ def main():
        [dict(owner=1,n=2,total=4,parents=1),dict(owner=2,n=1,total=2,parents=1),dict(owner=3,n=0,total=None,parents=1)])
 
     grouped = measures.replace("field:"+parent+',alias:"owner"', "field:"+child+',alias:"owner"')
+    c, r = adm("POST",S+"test",dict(expression=grouped.replace('a!measure(function:"COUNT",field:'+parent,'a!measure(function:"SUM",field:'+parent)))
+    check("a parent's own field can't be summed per item", "sum and average fields of those items" in json.dumps(r), r)
     eq("group by visible child",adm("POST",S+"test",dict(expression=grouped))[1]["value"],
-       [dict(owner=i,n=1,total=i,parents=1) for i in [1,2,3]])
+       [dict(owner=i,n=1,total=i,parents=1) for i in [1,2,3]] + [dict(owner=None,n=0,total=None,parents=1)])
     distinct = measures.replace(f'groupings:a!grouping(field:{parent},alias:"owner"),','').replace('function:"COUNT",field:'+child,'function:"DISTINCT_COUNT",field:'+child.replace(".id'",".ownerId'"))
     eq("distinct related keys across all parents",adm("POST",S+"test",dict(expression=distinct))[1]["value"],
        [dict(n=2,total=6,parents=3)])
@@ -3186,7 +3188,7 @@ def main():
     x = Screen(bc["carla"], kind="page", site="compliance", page="schedule")
     x.send("Building", find(x.ui, labelled("Building"))["choiceLabels"].index("St Agnes Clinic") + 1)
     gear = find(x.ui, labelled("Equipment"))["choiceLabels"]; check("equipment follows from the building at once", "Boiler (Plant room)" in gear, gear)
-    x.send("Equipment", gear.index("Boiler (Plant room)") + 1); x.send("Requirement", 1); x.send("Date", time.strftime("%Y-%m-%d")); x.send("Inspector", [{"$obj": "user", "id": "ivan"}])
+    x.send("Equipment", gear.index("Boiler (Plant room)") + 1); x.send("Requirement", 1); x.send("Date", time.strftime("%Y-%m-%d", time.localtime(time.time() + 86400))); x.send("Inspector", [{"$obj": "user", "id": "ivan"}])
     c, r = x.send("Schedule"); check("an inspection is scheduled", c == 200 and r.get("done"), r)
     t_ = task_("ivan", "Carry out the inspection"); check("the inspector gets it", t_)
     x = Screen(bc["ivan"], kind="task", id=t_["id"])
