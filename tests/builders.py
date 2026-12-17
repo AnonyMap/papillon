@@ -837,7 +837,7 @@ def scheduled_repair(g, url):
     assert run["status"] == "completed" and run["variables"]["amount"] == 7, run
 
 
-def insights(g, url):
+def insights(g, url, viewer):
     import csv
     tag, create, _ = application(g)
     model = create("processModel")
@@ -877,3 +877,22 @@ def insights(g, url):
     press("Analyze")
     expect(g.get_by_text("Download CSV")).to_be_visible()
     expect(g.get_by_text("Check route", exact=False)).to_have_count(0)
+
+    # A model Viewer can analyze the same traversal but cannot open the admin's run.
+    api(g, "PUT", path, dict(version=api(g, "GET", path)["version"], roles={"VIEWER":{"users":["dee"]}}))
+    viewer.goto(url + "/suite/design/insights")
+    expect(viewer.get_by_text("Download CSV", exact=True)).to_be_visible()
+    viewer.get_by_label("Process models", exact=True).select_option(value=model)
+    viewer.get_by_role("button", name="Analyze", exact=True).click()
+    row = viewer.get_by_role("row").filter(has_text="Check route →")
+    expect(row.get_by_role("cell").last).to_have_text("1")
+    expect(row.get_by_role("button")).to_have_count(0)
+    expect(viewer.locator(".insights button.linkish, .volume-chart button")).to_have_count(0)
+    expect(viewer.locator(".volume-chart span.started[title$='1 started']")).to_have_count(1)
+    with viewer.expect_download() as download:
+        viewer.get_by_role("button", name="Download CSV").click()
+    with download.value.path().open(newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert any(r["Section"]=="Total" and r["Measure"]=="started" and r["Value"]=="1" for r in rows)
+    assert any(r["Section"]=="Gateway paths" and r["Value"]=="1" for r in rows)
+    viewer.close()

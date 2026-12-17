@@ -224,7 +224,7 @@ previous version open must reload before interacting again.
 
 In **Forge → Monitor → Orrery** (industry names **Designer → Monitor → Process HQ**), select an application or choose several process models. An empty model selection includes every visible model in the selected scope. Set both dates and choose **Analyze**. The direct address is `/suite/design/insights`. From an application's Monitor, the application is preselected.
 
-For example, to investigate a growing approval queue, compare starts with completions, then look for a high P90 wait in **Bottlenecks**. Check **Waiting now** for work still blocked and **Task assignments** for overdue work. Select a bar or figure to list the contributing processes, including IDs, model versions, status and UTC times. Each process appears once even if it contributed several observations. **Download CSV** saves the displayed aggregates with durations in seconds. The CSV excludes drill-down rows.
+For example, to investigate a growing approval queue, compare starts with completions, then look for a high P90 wait in **Bottlenecks**. Check **Waiting now** for work still blocked and **Task assignments** for overdue work. Select a linked bar or figure to list the contributing processes you can open, including IDs, model versions, status and UTC times. Each process appears once even if it contributed several observations. **Download CSV** saves the displayed aggregates with durations in seconds. The CSV excludes drill-down rows.
 
 | Figure | What it measures |
 |---|---|
@@ -238,17 +238,31 @@ For example, to investigate a growing approval queue, compare starts with comple
 
 The date range selects processes. Their steps and assignments reflect progress through report time, including later activity. Counts combine versions by model and step ID. Labels use the current design. Review versions in the process list if steps were renamed or IDs reused.
 
+### Who can see the results
+
+The server checks Viewer on each model and on the selected application. Live processes contribute to totals even if you cannot open them. Archived processes count only if you started them or can repair their model, matching Monitor. Archiving can therefore change a Viewer's totals for a past period.
+
+Every drill-down lists only processes you started or can repair. A figure can represent more processes than its list shows. When none can be opened, the figure has no link. Reports omit process variables, instance and task titles, inputs, initiators and log messages. Small groups can still reveal outcomes through totals.
+
+Task assignments show group rows and distinct task totals to Viewers. Only administrators and users who can repair a model see individual names and per-person counts, including overdue work, for that model. Starting a process alone does not grant this access. The same restrictions apply to CSV.
+
+### Reading elapsed and waiting times
+
+- **Sequential instances.** A batch contributes one completed visit when its last instance finishes. Later instances start their wait clock when queued, so the last instance's wait can include all earlier work. Queued instances do not add separate open waits. Parallel batches also use the last finisher, without adding the other instances' times.
+- **Joins.** A completed join adds the interval from the first arrival to the releasing arrival in that round to both elapsed and wait time. A partial join with no blocked token has no age in **Waiting now**. Manually releasing a partial join discards that round's arrival time.
+- **Errors.** A failed token appears under **Waiting now**. Resume and restart retain the original entry and wait timestamps. When the step succeeds, its timing can include time spent awaiting repair. A skipped step supplies no successful timing sample. Current ages use the application clock, with negative ages shown as zero. Keep engine and web node clocks synchronized.
+
 ### History and limits
 
-The server checks Viewer on each model and on the application when selected. It omits process variables, instance and task titles, inputs, initiators and log messages. The process list grants no additional rights to open or repair a process. Treat assignment names and counts as internal data.
+Each process keeps its 500 most recent timed completions across all steps. Older samples drop out of means and percentiles even though visit, repeat and gateway counters remain. Check **Timed** before interpreting a bottleneck. When a step has no retained sample in a live process, completed tasks can supply creation-to-close estimates for both elapsed and wait. Archiving preserves retained timings and counters but removes task rows and those fallback estimates. Older archives may have only a partial completion log. Orrery does not infer missing routes from log order. Deleted histories disappear.
 
-New runs keep up to 500 recent timed completions per process, plus step and gateway counters. Archiving retains these measurements and removes task rows. For older runs, Orrery uses available completion counts, completed task creation-to-close times as elapsed and wait estimates, and completed entries in archived history. Older logs can be incomplete. The report does not guess old routes from event order. Deleted histories disappear.
+Each server node accepts one report per user at a time (HTTP 429 for overlaps). Report generation has a 12-second budget, checked between history chunks, and each database statement has an eight-second ceiling. On HTTP 503 for a timeout, narrow the range or select fewer models. The optional AI call follows report generation and has its own timeout.
 
 Each query covers up to 92 days and 100 models. The report refuses more than 5,000 matching processes, 250,000 step and path observations, 50,000 task assignment rows or 3,000 combined result groups. Narrow the dates or selection when a limit is reached. Migration adds start indexes on live and archived processes. Allow time to index existing histories during the upgrade.
 
 ### Optional AI assessment
 
-With AI enabled, **What’s slowing this down?** refreshes the report and asks the configured service for an assessment. The service receives fixed instructions, totals, cycle statistics and numeric measurements for up to ten ranked steps. It receives no dates, labels, identifiers or user-entered prompt. Match step ranks to the refreshed table and verify the suggestion against the processes. The usual AI quota and audit apply under `Process insights`. No call is made on page load. The option is absent when AI is off and in the browser sample.
+With AI enabled, **What’s slowing this down?** refreshes the report and asks the configured service for an assessment. The service receives fixed instructions, totals, cycle statistics and numeric measurements for up to ten ranked steps. It receives no dates, labels, identifiers or user-entered prompt. Match step ranks to the refreshed table and verify the suggestion against the processes. The server checks the hourly quota before building an explanation and checks again when reserving the call. The usual AI audit applies under `Process insights`. No call is made on page load. The option is absent when AI is off and in the browser sample.
 
 ## Schedule a process
 

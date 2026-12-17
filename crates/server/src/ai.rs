@@ -347,6 +347,14 @@ impl Place {
 }
 impl Drop for Place { fn drop(&mut self) { AI_PLACES.fetch_sub(1, std::sync::atomic::Ordering::SeqCst); } }
 
+/// Cheap preflight for expensive prompt preparation. metered checks again under
+/// the reservation lock, so concurrent requests cannot overspend the quota.
+pub(crate) fn at_limit(c: &mut impl postgres::GenericClient, who: &str, limit: i64) -> Result<bool> {
+    if limit <= 0 { return Ok(false) }
+    let n: i64 = c.query_one("select count(*) from pp_audit where username=$1 and action='ai skill' and detail='asking' and at > now() - interval '1 hour'", &[&who])?.get(0);
+    Ok(n >= limit)
+}
+
 /// Asks the AI service for a person, within this node's places and their hourly limit, and records it in
 /// the audit log with its token counts. Err is a short title and a message to show; Ok holds the service's
 /// answer or its public error.
@@ -363,10 +371,7 @@ pub fn metered(app: &crate::App, who: &str, target: &str, ask: &Ask) -> std::res
         let mut c = app.pool.get_timeout(Duration::from_secs(10))?;
         let mut t = c.transaction()?;
         t.execute("select pg_advisory_xact_lock(hashtext('papillon ai ' || $1))", &[&who])?;
-        if limit > 0 {
-            let n: i64 = t.query_one("select count(*) from pp_audit where username=$1 and action='ai skill' and detail='asking' and at > now() - interval '1 hour'", &[&who])?.get(0);
-            if n >= limit { return Ok(false) }
-        }
+        if at_limit(&mut t, who, limit)? { return Ok(false) }
         crate::store::audit(&mut t,who,"ai skill",target,"asking")?;
         t.commit()?;
         Ok(true)
