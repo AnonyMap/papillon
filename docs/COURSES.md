@@ -76,7 +76,7 @@ For a continuous hands-on project, [build Wheel Desk with Kestrel Cycleworks](CO
 | Plug-ins | Admin console → Plug-ins; component plug-ins | Supported for the bundled stand-ins and component plug-ins |
 | Interface performance | Interface editor → [Performance](ARCHITECTURE.md#interface-performance) | Component, rule and query timings for the last preview render |
 | Load testing | `tools/load.py --scenario` ([Load testing](OPERATIONS.md#load-testing)) | Supported: script the screens a user goes through, then run them with many users |
-| Running rule tests in a pipeline | [Run test cases in a pipeline](OPERATIONS.md#run-test-cases-in-a-pipeline) | Supported |
+| Running rule tests in a pipeline | [papillon test](OPERATIONS.md#run-test-cases-in-a-pipeline) or POST application tests | JSON and JUnit XML for rules and decisions |
 
 ## Lead developer
 

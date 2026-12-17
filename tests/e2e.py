@@ -1315,6 +1315,25 @@ def main():
     mine_rule = next((x for x in r.get("rules", []) if x["uuid"] == r1), {"cases": []}) if c == 200 else {"cases": []}
     eq("a pipeline runs an application's test cases on the server", (c, [x["status"] for x in mine_rule["cases"]], r.get("ok")), (200, ["pass", "pass", "fail", "pass"], False))
     check("a failure says why", "Expected 3" in mine_rule["cases"][2]["message"], mine_rule)
+    import xml.etree.ElementTree as ET
+    cases = [{"name": 'wrong <&"π', "inputs": {"n": {"expr": "1"}}, "assert": {"kind": "output", "value": "3"}},
+             {"name": "broken", "inputs": {"n": {"expr": "if(("}}},
+             {"name": "ok", "inputs": {"n": {"expr": "1"}}}]
+    dee("PUT", f"{S}objects/{r1}/tests", {"cases": cases})
+    c, data, headers = dee.raw("POST", f"{S}apps/{mine}/tests?format=junit", {}, node=b)
+    eq("JUnit is XML", (c, headers.get_content_type()), (200, "application/xml"))
+    suite = ET.fromstring(data)
+    eq("JUnit counts failures separately from errors", [suite.get(k) for k in ("tests","failures","errors")], ["3","1","1"])
+    eq("JUnit preserves names and diagnostics", (suite[0].get("name"), suite[0].findtext("failure"), suite[1].find("error") is not None), (cases[0]["name"], "Expected 3, got 2", True))
+    report = TMP / "suite.xml"
+    def pipeline(*args, token=dk): return a.cli("test", mine, *args, PAPILLON_URL=b.url, PAPILLON_API_KEY=token)
+    result = pipeline("--junit", report)
+    check("failed pipeline still writes the same JUnit", result.returncode != 0 and report.read_bytes() == data, result.stderr)
+    check("bad pipeline key fails", pipeline(token="wrong").returncode != 0)
+    dee("PUT", f"{S}objects/{r1}/tests", {"cases": cases[2:]})
+    result = pipeline()
+    check("passing pipeline prints JSON", result.returncode == 0 and json.loads(result.stdout)["ok"], result.stderr)
+    check("unwritable report fails the pipeline", pipeline("--junit", TMP).returncode != 0)
     dee("PUT", f"{S}objects/{r1}/tests", {"cases": [{"name": "x"}]})
     check("an old version can be read", "ri!n" not in json.dumps(dee("GET", f"{S}objects/{r1}/versions/1")[1]["data"])); eq("a missing version is refused", dee("GET", f"{S}objects/{r1}/versions/99")[0] >= 400, True)
     c, r = dee("POST", f"{S}objects/{r1}/duplicate", {"name": "DEE_Copy", "app": mine}); dup = r.get("uuid"); check("a rule is duplicated", c == 200 and dup != r1 and "ri!n * 2" in json.dumps(dee("GET", S + "objects/" + dup)[1]["data"]), r)

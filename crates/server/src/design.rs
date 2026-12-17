@@ -60,8 +60,12 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("POST", ["apps", a, "tests"]) => {
             let h = PHost::new(app, app.pool.get()?, u.clone())?;
             h.begin()?;
-            need(&h, a, Level::Viewer)?;
-            js(crate::ruletests::run(&h, a)?)
+            if need(&h, a, Level::Viewer)?.kind != "application" { bail!("Choose an application") }
+            let report = crate::ruletests::run(&h, a)?;
+            if r.q("format").as_deref() == Some("junit") {
+                return Ok(Resp::bytes("application/xml; charset=utf-8", crate::ruletests::junit(a, &report).into_bytes()))
+            }
+            js(report)
         }
         ("GET", ["apps", a, "explore"]) => tx(app, u, |h| { need(h, a, Level::Viewer)?; js(explore(h, a)?) }),
         ("GET", ["apps", a, "missing"]) => tx(app, u, |h| { need(h, a, Level::Viewer)?; js(missing(h, members(h, a)?)) }),

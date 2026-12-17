@@ -70,6 +70,8 @@ enum Cmd {
         #[arg(long)] yes: bool },
     /// Report what a package contains and what Papillon can't run yet. Needs no server
     Check { package: PathBuf, #[arg(long)] json: bool },
+    /// Run saved rule and decision cases in an application by UUID
+    Test { app: String, #[arg(long)] junit: Option<PathBuf>, #[command(flatten)] to: Target },
     /// Deploy to a running environment through its deployment API
     Deploy { #[command(subcommand)] cmd: DeployCmd },
 }
@@ -183,6 +185,22 @@ pub fn run() -> Result<()> {
         Cmd::Backup { file } => backup(file),
         Cmd::Restore { file, yes } => restore(&file, yes),
         Cmd::Check { package, json } => check(&package, json),
+        Cmd::Test { app, junit, to } => {
+            crate::tls::load_config()?;
+            if app.is_empty() || !app.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) { bail!("Supply an application UUID") }
+            let url = format!("{}/suite/api/studio/apps/{app}/tests", to.url.trim_end_matches('/'));
+            let response = crate::tls::http().redirects(0).build().post(&url)
+                .set("appian-api-key", &to.key).set("Content-Type", "application/json").send_bytes(b"{}")?;
+            if response.status() != 200 { bail!("Test runner returned HTTP {}", response.status()) }
+            let report: J = serde_json::from_reader(response.into_reader())?;
+            if !report["rules"].is_array() || !report["ok"].is_boolean() { bail!("Unexpected test report") }
+            if let Some(path) = junit {
+                std::fs::write(&path, crate::ruletests::junit(&app, &report)).with_context(|| format!("Writing {}", path.display()))?;
+            }
+            println!("{report}");
+            if report["ok"] != true { bail!("{} of {} test cases passed", report["passed"], report["total"]) }
+            Ok(())
+        }
         Cmd::Deploy { cmd } => { crate::tls::load_config()?; deploy_cmd(cmd) }
     }
 }
