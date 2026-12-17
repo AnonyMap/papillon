@@ -1,4 +1,5 @@
 //! Papillon Designer: browsing, editing and testing design objects.
+mod plan;
 use crate::auth::{Level, User};
 use crate::deploy;
 use crate::host::PHost;
@@ -183,28 +184,40 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("GET", ["ai"]) => js(crate::ai::status(&app.cfg)),
         #[cfg(target_arch = "wasm32")]
         ("GET", ["ai"]) => js(json!({ "enabled": false, "sample": true })),
+        ("POST", ["plans", "build"]) => {
+            if !u.designer() { return deny(403, "Only designers can build applications") }
+            let p = r.json()?;
+            tx(app, u, |h| js(plan::build(h, &p)?))
+        }
         // Drafts an expression from a description, for the designer to read and keep or not. Never saved here
         #[cfg(not(target_arch = "wasm32"))]
         ("POST", ["ai", "draft"]) => {
             let j = r.json()?;
             if !u.designer() { return deny(403, "Only designers can draft expressions") }
             if !crate::ai::enabled(&app.cfg) { return deny(409, "AI is turned off. An administrator can set it up with the ai.* settings") }
+            let planning = j["mode"] == "plan";
             let explain = j["mode"] == "explain";
             let want = if explain { "Explain it.".to_string() } else { j["prompt"].as_str().unwrap_or("").trim().to_string() };
-            if want.is_empty() || want.chars().count() > 4000 { return deny(400, "Describe what the expression should do, in up to 4,000 characters") }
+            if want.is_empty() || want.chars().count() > 4000 { return deny(400, "Describe what you want in up to 4,000 characters") }
             let current = j["current"].as_str().unwrap_or("");
-            if current.len() > 20000 { return deny(400, "The current expression is too long to send") }
+            if planning && current.len() > 100_000 { return deny(400, "Plan exceeds 100 KB") }
+            if !planning && current.len() > 20000 { return deny(400, "The current expression is too long to send") }
             if explain && current.trim().is_empty() { return deny(400, "There is nothing to explain yet") }
-            let kind = if j["kind"] == "interface" { "an interface (a!... components, laid out with a!localVariables where state is needed)" } else { "an expression" };
-            // Names the designer can see, so the draft can use the application's own rules and records
-            let names: Vec<String> = tx(app, u, |h| Ok(h.reg.all().filter(|o| matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "recordType" | "integration") && level_of(h, o) >= Level::Viewer).take(300).map(|o| {
-                let p = match o.kind.as_str() { "recordType" => "recordType!", "constant" => "cons!", _ => "rule!" };
-                let extra = if o.kind == "recordType" { o.data["fields"].as_array().into_iter().flatten().filter_map(|f| f["name"].as_str()).take(40).collect::<Vec<_>>().join(", ") }
-                    else { o.data["params"].as_array().into_iter().flatten().filter_map(|f| f["name"].as_str()).collect::<Vec<_>>().join(", ") };
-                format!("{p}{} ({extra})", o.name) }).collect()))?;
-            let system = format!("You write expressions for Papillon, which runs Appian SAIL expressions: a! functions and components, rule!, cons!, recordType! references, local!, ri! and fv! variables. Write {kind}. Answer with the expression only: no explanation, no Markdown fences. Use only functions that exist in Appian. Never invent rules, constants or record types: use only these, if any fit:\n{}", names.join("\n"));
-            let system = if explain { format!("You explain Papillon expressions, which are Appian SAIL expressions, to the designer who is working on one. In plain words and a few short paragraphs or a list: what it does, what each part is for, and anything that looks wrong or fragile (null handling, paging, performance, a save that can't work). Don't rewrite it. These are the objects the designer can see:\n{}", names.join("\n")) } else { system };
-            let prompt = if explain { format!("The expression:\n{current}") } else if current.trim().is_empty() { want.clone() } else { format!("The current expression:\n{current}\n\nChange it: {want}") };
+            let (system, prompt) = if planning {
+                (plan::system(), if current.is_empty() { want } else { format!("Current plan:\n{current}\nRevision request: {want}") })
+            } else {
+                let kind = if j["kind"] == "interface" { "an interface (a!... components, laid out with a!localVariables where state is needed)" } else { "an expression" };
+                // Names the designer can see, so the draft can use the application's own rules and records
+                let names: Vec<String> = tx(app, u, |h| Ok(h.reg.all().filter(|o| matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "recordType" | "integration") && level_of(h, o) >= Level::Viewer).take(300).map(|o| {
+                    let p = match o.kind.as_str() { "recordType" => "recordType!", "constant" => "cons!", _ => "rule!" };
+                    let extra = if o.kind == "recordType" { o.data["fields"].as_array().into_iter().flatten().filter_map(|f| f["name"].as_str()).take(40).collect::<Vec<_>>().join(", ") }
+                        else { o.data["params"].as_array().into_iter().flatten().filter_map(|f| f["name"].as_str()).collect::<Vec<_>>().join(", ") };
+                    format!("{p}{} ({extra})", o.name) }).collect()))?;
+                let system = format!("You write expressions for Papillon, which runs Appian SAIL expressions: a! functions and components, rule!, cons!, recordType! references, local!, ri! and fv! variables. Write {kind}. Answer with the expression only: no explanation, no Markdown fences. Use only functions that exist in Appian. Never invent rules, constants or record types: use only these, if any fit:\n{}", names.join("\n"));
+                let system = if explain { format!("You explain Papillon expressions, which are Appian SAIL expressions, to the designer who is working on one. In plain words and a few short paragraphs or a list: what it does, what each part is for, and anything that looks wrong or fragile (null handling, paging, performance, a save that can't work). Don't rewrite it. These are the objects the designer can see:\n{}", names.join("\n")) } else { system };
+                let prompt = if explain { format!("The expression:\n{current}") } else if current.trim().is_empty() { want.clone() } else { format!("The current expression:\n{current}\n\nChange it: {want}") };
+                (system, prompt)
+            };
             // A picture or PDF of a paper form to build from
             let mut docs = vec![];
             if let (false, Some(name), Some(data)) = (explain, j["document"]["name"].as_str(), j["document"]["data"].as_str()) {
@@ -214,17 +227,23 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 let ext = name.rsplit_once('.').map(|x| x.1.to_ascii_lowercase()).unwrap_or_default();
                 match crate::ai::Doc::new(name, &ext, bytes) { Ok(d) => docs.push(d), Err(e) => return deny(400, e.to_string()) }
             }
-            let prompt = if docs.is_empty() { prompt } else { format!("{prompt}\n\nThe attached file shows a form or screen to build from: keep its fields, their order, labels and groupings, and use the right component for each.") };
+            let prompt = if docs.is_empty() || planning { prompt } else { format!("{prompt}\n\nThe attached file shows a form or screen to build from: keep its fields, their order, labels and groupings, and use the right component for each.") };
             let ask = crate::ai::Ask { system, prompt, fields: vec![], max_tokens: 4096, docs };
             // A file this service can't read is the person's to change, not the service's failure
             if !ask.docs.is_empty() { if let Err(e) = crate::ai::check(&app.cfg, &ask) { return deny(400, e.to_string()) } }
-            match crate::ai::metered(app, &u.username, if explain { "Designer explanation" } else { "Designer draft" }, &ask) {
+            match crate::ai::metered(app, &u.username, if planning { "Application plan" } else if explain { "Designer explanation" } else { "Designer draft" }, &ask) {
                 Err((title, m)) => deny(if title == "Too many AI requests" || title == "The AI service is busy" { 429 } else { 503 }, format!("{title}. {m}")),
                 Ok(Err(e)) => deny(502, format!("The AI service couldn't answer: {e}")),
                 Ok(Ok(a)) => {
                     if explain { return js(json!({ "explanation": a.text.trim(), "model": a.model, "inputTokens": a.input_tokens, "outputTokens": a.output_tokens })) }
                     let mut x = a.text.trim();
                     if let Some(rest) = x.strip_prefix("```") { x = rest.split_once('\n').map_or(rest, |(_, b)| b); x = x.trim_end().trim_end_matches("```").trim() }
+                    if planning {
+                        return match plan::parse(x) {
+                            Ok(p) => js(json!({"plan":p,"model":a.model,"inputTokens":a.input_tokens,"outputTokens":a.output_tokens})),
+                            Err(e) => deny(502, format!("Invalid application plan: {e}. Try a more specific description.")),
+                        }
+                    }
                     let error = papillon_expr::parse(x).err().map(|e| json!({ "message": e.message, "at": e.span }));
                     js(json!({ "expression": x, "error": error, "model": a.model, "inputTokens": a.input_tokens, "outputTokens": a.output_tokens }))
                 }

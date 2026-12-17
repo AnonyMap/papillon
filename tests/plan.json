@@ -1,0 +1,16 @@
+{
+  "name": "Repair Desk", "prefix": "RDX",
+  "personas": ["Reviewers"],
+  "records": [
+    {"name":"Area","fields":[{"name":"title","type":"Text"}],"rows":[{"title":"Workshop"}]},
+    {"name":"Ticket","fields":[{"name":"title","type":"Text"},{"name":"areaId","type":"Integer","references":"Area"},{"name":"estimate","type":"Decimal"},{"name":"urgent","type":"Boolean"},{"name":"due","type":"Date"}]}
+  ],
+  "processes":[{"name":"Request Repair","record":"Ticket","steps":[
+    {"type":"start","name":"Submit ticket"},
+    {"type":"task","name":"Check ticket","persona":"Reviewers"},
+    {"type":"gateway","name":"Accepted"},
+    {"type":"write","name":"Save ticket"}
+  ]}],
+  "pages":[{"name":"Tickets","type":"list","target":"Ticket"},{"name":"Apply","type":"form","target":"Request Repair"},{"name":"Overview","type":"dashboard","target":"Ticket"}],
+  "questions":["Who reviews repairs?"],"assumptions":["Only accepted tickets are stored."]
+}

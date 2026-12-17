@@ -370,3 +370,14 @@ main.portal:has(> .screen > .header-page:only-child, > .screen > .form > .full-h
 .marking.top { top: 0; } .marking.bottom { bottom: 0; }
 .marked #app { min-height: calc(100vh - 2 * var(--marking-h)); } .marked .dz { height: calc(100vh - 2 * var(--marking-h)); }
 @media (max-width: 900px) { .marked .dz { height: auto; min-height: calc(100vh - 2 * var(--marking-h)); } }
+
+.plan-panel { display: grid; gap: 14px; }
+.plan-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
+.plan-row .f { flex: 1 1 140px; min-width: 0; margin: 0; }
+.plan-card { display: grid; gap: 12px; border: 1px solid var(--line); border-radius: 6px; padding: 14px; }
+.plan-card > button { justify-self: start; }
+.plan-panel > button { justify-self: start; }
+.plan-footer { align-items: center; flex-wrap: wrap; z-index: 3; }
+.plan-footer [role=status] { flex: 1 1 220px; margin: 0; max-height: 5em; overflow: auto; overflow-wrap: anywhere; }
+.plan-samples { display: grid; gap: 10px; }
+.plan-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; padding: 12px; background: var(--head); overflow-wrap: anywhere; }
