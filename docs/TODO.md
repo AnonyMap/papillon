@@ -102,7 +102,7 @@ Order within a section is roughly by value.
 
 - [ ] Carry saved rule test cases between environments with application packages. Today the [course labs](COURSE-LABS.md#senior-path) repeat the boundary checks on the target because cases stay in the source database.
 
-- [ ] Review the [product names](TERMS.md) and refresh screenshots after the names are settled. The browser suite checks each terminology key on its page in both modes. Check AI responses with a live provider in both modes.
+- [ ] Review the [product names](TERMS.md), [apply the selected names](TERMS.md#rename-a-product) and refresh screenshots. Check course labels and links in the rename diff. The browser suite checks each terminology key on its page in both modes. Check AI responses with a live provider in both modes.
 
 - [ ] Test the [builder tutorial](TUTORIAL.md), [Dispatch sites and Ledger Lane](EVALUATE.md), grid column picker, demo forms and public portals with screen readers and keyboard-only navigation in Firefox and Safari. The Chromium tests run axe-core on selected screens and fail on serious or critical violations.
 

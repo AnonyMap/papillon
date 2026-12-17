@@ -67,11 +67,11 @@ def draft(browser, url, samples, ai):
     g.locator(".templates button", has_text="Simple form").first.click()
     click("Expression mode")
     editor = g.locator(".code-pane textarea")
-    familiar = defaults(g, url)["familiar"]
+    assistant = defaults(g, url)["assistant"]
     original = editor.input_value()
-    click(familiar)
+    click(assistant)
     if not ai:
-        expect(dialog).to_contain_text(familiar + " is turned off")
+        expect(dialog).to_contain_text(assistant + " is turned off")
         g.context.close()
         return
     file = dialog.locator("input[type=file]")
@@ -83,7 +83,7 @@ def draft(browser, url, samples, ai):
     expect(file).to_have_value("")
     click("Cancel", dialog)
     expect(editor).to_have_value(original)
-    click(familiar)
+    click(assistant)
     dialog.get_by_label("What should it do?").fill("Make a form")
     file.set_input_files(samples / "LB-207.pdf")
     expect(dialog.get_by_text("LB-207.pdf", exact=True)).to_be_visible()
@@ -125,7 +125,7 @@ def repair_brief():
                 buffer=doc.getvalue())
 
 
-def artificer(browser, url):
+def app_planner(browser, url):
     page = browser.new_page()
     page.goto(url + "/suite/design")
     page.get_by_label("Username").fill("planner")
@@ -167,10 +167,10 @@ def artificer(browser, url):
     dialog.get_by_label("Revision instructions").fill("Review the brief")
     file = dialog.locator("input[type=file]")
     file.set_input_files(dict(name="large.png",mimeType="image/png",buffer=bytes((5<<20)+1)))
-    click("Ask the " + labels["artificer"] + " to revise")
+    click("Ask the " + labels["appPlanner"] + " to revise")
     expect(dialog.get_by_role("status")).to_contain_text("5 MiB")
     file.set_input_files(Path("/samples") / "JP-042.png")
-    click("Ask the " + labels["artificer"] + " to revise")
+    click("Ask the " + labels["appPlanner"] + " to revise")
     expect(dialog).to_have_accessible_name("Review revision")
     for title in ["Renamed title → summary", "Removed due", "Added owner", "Removed Overview"]:
         card = dialog.locator(".plan-card").filter(has_text=title)
@@ -187,7 +187,7 @@ def artificer(browser, url):
     expect(dialog).not_to_contain_text("WDX Ticket")
     click("Build it")
     expect(page.get_by_text("Explore Your Application")).to_be_visible()
-    click("Add with the " + labels["artificer"], page)
+    click("Add with the " + labels["appPlanner"], page)
     expect(dialog).to_contain_text("WDX Job")
     expect(dialog).to_contain_text("areaIdRecord")
     dialog.get_by_label("Describe your application").fill("Add a maintenance log")
@@ -248,6 +248,6 @@ if __name__ == "__main__":
             intake(b, sys.argv[1 + ai], Path("/samples") / filename, "/out", ai)
         for ai in range(2):
             draft(b, sys.argv[1 + ai], Path("/samples"), ai)
-        artificer(b, sys.argv[2])
+        app_planner(b, sys.argv[2])
         review_extension(b, sys.argv[2], sys.argv[3])
         b.close()

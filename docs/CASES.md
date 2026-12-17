@@ -25,7 +25,7 @@ A walk through it:
 
 As **nate**, open the North Hall repair and choose **Summarize case**. With AI off, the page points to Notes and Documents. To enable the [demo provider](EVALUATE.md#optional-ai-suggestions), use fictional cases and files.
 
-The button appears for the case team and case administrators. The CM_Briefing spell gets the title, status, priority, current task, category and type answers, the latest 50 visible notes (up to 2,000 characters each) and the latest 20 visible attachments. Global fields such as Contact number are omitted. Notes and files can still contain personal information. Check the [service and supported formats](AI.md) before sending them.
+The button appears for the case team and case administrators. The CM_Briefing integration gets the title, status, priority, current task, category and type answers, the latest 50 visible notes (up to 2,000 characters each) and the latest 20 visible attachments. Global fields such as Contact number are omitted. Notes and files can still contain personal information. Check the [service and supported formats](AI.md) before sending them.
 
 Compare the result with the originals. **Dismiss summary** clears it from the screen. No note, decision or task change is made. Opening a case alone sends nothing.
 

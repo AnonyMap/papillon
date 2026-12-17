@@ -23,6 +23,7 @@ def blocks(guide, lab, language):
 
 def course(browser, requests, url, guide, target, industry):
     from playwright.sync_api import expect
+    from terms import product_names
 
     expect.set_options(timeout=15000)
     errors = []
@@ -92,12 +93,13 @@ def course(browser, requests, url, guide, target, industry):
             button(dialog(tab), "Restore default").click()
         expect(item.locator("td").nth(1)).to_have_text(value or "false")
 
-    designer, health, planner = (
-        ("Designer", "Health Check", "Composer") if industry else ("Forge", "Augury", "Artificer")
-    )
     page = login(url)
-    for pair in ("Forge (Designer)", "Augury (Health Check)", "Artificer (Composer)"):
-        assert pair in guide
+    names = product_names(page, url)
+    keys = ("designer", "healthcheck", "appPlanner")
+    for key in keys:
+        assert "{papillon} ({industry})".format(**names[key]) in guide
+    mode = "industry" if industry else "papillon"
+    designer, health, planner = (names[key][mode] for key in keys)
     if industry:
         setting(page, url, "ui.terminology", "industry")
         page.goto(url + "/suite/")
@@ -746,8 +748,10 @@ def course(browser, requests, url, guide, target, industry):
                 expect(tab.get_by_text(result, exact=True)).to_be_visible()
 
         with tempfile.TemporaryDirectory() as tmp:
-            archive = Path(tmp) / "kestrel.zip"
-            properties = Path(tmp) / "test.properties"
+            out = Path(tmp) / "lab-out"
+            out.mkdir()
+            archive = out / "kestrel.zip"
+            properties = out / "test.properties"
             script = ["bash", ROOT / "examples/kestrel-deploy.sh", target]
 
             def promote(*args):
@@ -1012,8 +1016,10 @@ def operations(url, guide, cli, sql):
             n, p50, p95, p99 = map(float, line.split()[-4:])
             assert n == count and 0 <= p50 <= p95 <= p99
         app, = [o["uuid"] for o in api("studio/objects") if o["name"] == "Kestrel Cycleworks"]
-        with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
-            path = Path(tmp) / "kestrel.xml"
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "lab-out"
+            out.mkdir()
+            path = out / "kestrel.xml"
             result = subprocess.check_output(
                 [ROOT / "target/debug/papillon", "test", app, "--junit", path],
                 env={**os.environ, "PAPILLON_URL": url, "PAPILLON_API_KEY": key},

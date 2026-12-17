@@ -39,7 +39,7 @@ def check_terms(page, manager, url, names, mode):
         elif key == "casesetup":
             manager.goto(url + "/suite/")
             expect(manager.locator('a[href="/suite/sites/case-setup"]')).to_contain_text(label)
-        elif key == "artificer":
+        elif key == "appPlanner":
             page.goto(url + "/suite/design")
             page.get_by_role("button", name="New Application").click()
             page.get_by_role("button", name="Describe it", exact=True).click()
@@ -50,7 +50,7 @@ def check_terms(page, manager, url, names, mode):
             page.get_by_role("link", name="Build", exact=True).click()
             page.get_by_role("button", name="New", exact=True).click()
             expect(page.get_by_role("menuitem", name=label, exact=True)).to_be_visible()
-        elif key == "familiar":
+        elif key == "assistant":
             open_object("rule")
             expect(page.get_by_role("button", name=label, exact=True)).to_be_visible()
         elif key == "smartServices":

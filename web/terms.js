@@ -5,8 +5,8 @@ export const names = {
   "designer":  { "papillon": "Forge",     "industry": "Designer" },
   "processhq": { "papillon": "Orrery", "industry": "Process HQ" },
   "healthcheck": { "papillon": "Augury", "industry": "Health Check" },
-  "artificer": { "papillon": "Artificer", "industry": "Composer" },
-  "familiar":  { "papillon": "Familiar",  "industry": "AI Copilot" },
+  "appPlanner": { "papillon": "Artificer", "industry": "Composer" },
+  "assistant":  { "papillon": "Familiar",  "industry": "AI Copilot" },
   "casesetup": { "papillon": "Case Loom", "industry": "Case Management Studio" },
   "aiSkill":   { "papillon": "AI Spell",  "industry": "AI Skill" }
 };

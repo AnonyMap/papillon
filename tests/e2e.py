@@ -164,7 +164,7 @@ def exercise_insights(adm, viewer, user, ai, sql, sql_one):
     studio = "/suite/api/studio/"
     def create(name):
         return adm("POST", studio+"objects", dict(kind="processModel",name=name))[1]["uuid"]
-    m, hidden = create("Orrery sample"), create("Other activity")
+    m, hidden = create("Process report sample"), create("Other activity")
     path = studio+"objects/"+m
     args = {"from":"2031-02-01","to":"2031-02-02","models":[m]}
     def report(client=adm,node=None,**changes):
@@ -2144,7 +2144,7 @@ def main():
         eq("upgrade binds the previous model editor",read()["scheduleUsers"],{"0":"admin"})
         assert b.cli("migrate").returncode==0
         eq("upgrade audited once",sql_one(f"select count(*) from pp_audit where action='schedule-migrate' and target='{uuid}' and detail like '%admin'"),"1")
-        check("Augury flags the administrative start",any(f["check"]=="Schedule runs as administrator" and f["severity"]=="warning" and f["uuid"]==uuid for f in adm("GET","/suite/api/admin/health")[1]["findings"]))
+        check("Health report flags the administrative start",any(f["check"]=="Schedule runs as administrator" and f["severity"]=="warning" and f["uuid"]==uuid for f in adm("GET","/suite/api/admin/health")[1]["findings"]))
         # A schema 10 database can already have bound jobs and old model-wide windows.
         assert sql(f"""update pp_setting set value='10' where key='schema';
             drop table pp_alert_window;
@@ -5026,15 +5026,15 @@ def main():
         check("Word audit uses format and byte count without content", re.search(r"attachment docx [1-9]\d* bytes", doc_audit)
               and "repairs.docx" not in doc_audit and "Repair intake" not in doc_audit, doc_audit)
         parts = AI_SEEN[start+2]["messages"][-1]["content"]
-        check("Artificer sent both Word pages in order", parts[0]["type"] == "text" and
+        check("Application planner sent both Word pages in order", parts[0]["type"] == "text" and
               re.search(r"repairs\.docx.*Repair intake.*dashboard with ticket totals", parts[0]["text"], re.S))
         revision = AI_SEEN[start+3]["messages"][-1]["content"]
-        check("Artificer revision sends actual picture",revision[0]["image_url"]["url"]=="data:image/png;base64,"+image)
+        check("Application planner revision sends actual picture",revision[0]["image_url"]["url"]=="data:image/png;base64,"+image)
         addition=AI_SEEN[start+4]["messages"][-1]["content"]
         check("existing app sent without rows","WDX Job" in addition and '"Workshop"' not in addition and "areaIdRecord" in addition)
         eq("addition made via browser",sql_one("select to_regclass('appdata.wdx_log') is not null"),"t")
-        eq("Artificer built the edited record", sql_one("select to_regclass('appdata.wdx_job') is not null and to_regclass('appdata.wdx_ticket') is null"), "t")
-        eq("Artificer inserted sample data", sql_one("select title from appdata.wdx_area"), "Workshop")
+        eq("Application planner built the edited record", sql_one("select to_regclass('appdata.wdx_job') is not null and to_regclass('appdata.wdx_ticket') is null"), "t")
+        eq("Application planner inserted sample data", sql_one("select title from appdata.wdx_area"), "Workshop")
         rows = Client(a, key=dk)("GET", S + "monitor")[1]["processes"]
         eq("only reviewed invoices were filed", sorted(x["name"] for x in rows if x["by"] == "ellis"),
            ["Invoice JP-042 / Juniper Paper / USD 64.50", "Invoice LB-207 / Lake Street Bindery / USD 112.75"])
