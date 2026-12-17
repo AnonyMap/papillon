@@ -125,7 +125,7 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
             let r = row(h, &rt.uuid, &src["id"], want)?.context("This record doesn't exist or you can't see it")?;
             let id = t.cols.iter().find(|c| c.key).and_then(|c| r.field(&c.name)).cloned().unwrap_or(Value::Null);
             record_values(&env, &rt, &r, &id);
-            if let Some(v) = v { if !s(v, "visible").trim().is_empty() && !ctx.run(s(v, "visible"), &env)?.truthy() { return crate::http::deny(403, "You don't have permission to see this view") } }
+            if let Some(v) = v { let may = visible(v); if !may.is_empty() && !ctx.run(&may, &env)?.truthy() { return crate::http::deny(403, "You don't have permission to see this view") } }
             out.expr = v.map(|v| s(v, "ui").to_string()).filter(|e| !e.trim().is_empty()).unwrap_or_else(|| summary(&t));
             out.title = ctx.run(s(&rt.data, "titleExpr"), &env).map(|v| v.to_text()).ok().filter(|t| !t.is_empty()).unwrap_or_else(|| format!("{} {}", rt.name, id.to_text()));
         }
@@ -148,10 +148,15 @@ fn form_expr(f: &papillon_process::model::Form) -> String {
     if !papillon_process::model::clean(&f.expression).is_empty() { return f.expression.clone() }
     f.interface.as_ref().map(|i| format!("#\"{i}\"({})", f.inputs.iter().map(|(n, v)| format!("{n}: {v}")).collect::<Vec<_>>().join(", "))).unwrap_or_default()
 }
+/// Who may use an action or view: its visibility expression and its guided security, both of them.
+fn visible(j: &J) -> String {
+    let all: Vec<&str> = ["visible", "guided"].iter().map(|k| s(j, k).trim().trim_start_matches('=')).filter(|e| !e.is_empty()).collect();
+    match all[..] { [] => String::new(), [one] => one.into(), _ => format!("and({})", all.join(", ")) }
+}
 fn action_fields(ctx: &Ctx, action: &J, want: &mut Vec<Value>) {
     for key in ["context", "visible", "title"] {
         if key == "title" && action["titleIsExpr"] != true { continue }
-        if let Ok(expr) = papillon_expr::parse(s(action,key)) {
+        if let Ok(expr) = papillon_expr::parse(&if key == "visible" { visible(action) } else { s(action, key).into() }) {
             ctx.record_fields(&expr, want, &mut Default::default())
         }
     }
@@ -179,7 +184,8 @@ fn start_form(h: &PHost, ctx: &Ctx, o: &crate::store::Obj, src: &J, mut out: Scr
             let id = table.cols.iter().find(|c| c.key).and_then(|c| r.field(&c.name)).context("Missing record identifier")?;
             record_values(&e, &rt, &r, id);
         }
-        if !s(&act, "visible").is_empty() && !ctx.run(s(&act, "visible"), &e)?.truthy() { bail!("This action isn't available") }
+        let may = visible(&act);
+        if !may.is_empty() && !ctx.run(&may, &e)?.truthy() { bail!("This action isn't available") }
         if !s(&act, "context").trim().is_empty() { given = ctx.run(s(&act, "context"), &e)?.fields().cloned().unwrap_or_default() }
         out.title = if act["titleIsExpr"] == true { ctx.run(s(&act, "title"), &e)?.to_text() } else { s(&act, "title").into() };
     }
@@ -446,17 +452,18 @@ fn action_item(h: &PHost, m: &Fields, out: &mut serde_json::Map<String, J>) -> R
     let Some((rt, a)) = o.id.split_once('/').and_then(|(rt, id)| { let rt = h.reg.get(rt)?; let a = crate::store::list(&rt.data["actions"], "uuid", id)?; Some((rt, a)) }) else { return Ok(()) };
     let mut shown = h.can(&rt) >= Level::Viewer && a["target"].as_str().and_then(|t| h.reg.get(t)).is_some_and(|p| h.can(&p) >= Level::Viewer);
     let named = a["titleIsExpr"] == true;
-    if shown && (named || !s(&a, "visible").trim().is_empty()) {
+    let may = visible(&a);
+    if shown && (named || !may.is_empty()) {
         let (ctx, env) = (Ctx::new(h), Env::root());
         let mut found = true;
         if a["list"] != true {
             let id = m.get("identifier").cloned().unwrap_or(Value::Null);
             let mut want = vec![];
-            for k in ["title", "visible"] { if k == "visible" || named { if let Ok(e) = papillon_expr::parse(s(&a, k)) { ctx.record_fields(&e, &mut want, &mut Default::default()) } } }
+            for k in ["title", "visible"] { if k == "visible" || named { if let Ok(e) = papillon_expr::parse(if k == "visible" { &may } else { s(&a, k) }) { ctx.record_fields(&e, &mut want, &mut Default::default()) } } }
             want.retain(|f| matches!(f, Value::Obj(o) if o.id.starts_with(&rt.uuid)));
             match if id.is_empty() { None } else { row(h, &rt.uuid, &id.to_json(), want)? } { Some(r) => record_values(&env, &rt, &r, &id), None => found = false }
         }
-        shown = found && (s(&a, "visible").trim().is_empty() || ctx.run(s(&a, "visible"), &env).is_ok_and(|v| v.truthy()));
+        shown = found && (may.is_empty() || ctx.run(&may, &env).is_ok_and(|v| v.truthy()));
         if shown && named { out.insert("label".into(), json!(ctx.run(s(&a, "title"), &env).map(|v| v.to_text()).unwrap_or_default())); }
     }
     if !shown { out.insert("showWhen".into(), J::Bool(false)); }
@@ -723,8 +730,8 @@ fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> Result<J> {
     let Some(rt) = rt.filter(|o| o.kind == "recordType") else { return Ok(J::Null) };
     let list = s(src, "kind") != "record";
     let show = |e: &str| e.trim().is_empty() || ctx.run(e, env).is_ok_and(|v| v.truthy());
-    let actions: Vec<J> = rt.data["actions"].as_array().into_iter().flatten().filter(|a| (a["list"] == true) == list && a["target"].as_str().and_then(|t| h.reg.get(t)).is_some_and(|o| h.can(&o) >= Level::Viewer) && show(s(a, "visible"))).map(|a| json!({ "uuid": a["uuid"], "target": a["target"], "description": a["description"], "icon": a["icon"], "dialogSize": a["dialogSize"], "title": if a["titleIsExpr"] == true { ctx.run(s(a, "title"), env).map(|v| v.to_text()).unwrap_or_default() } else { s(a, "title").into() } })).collect();
-    let views: Vec<J> = rt.data["views"].as_array().into_iter().flatten().filter(|v| !list && show(s(v, "visible"))).map(|v| { let n = s(v, "name"); json!({ "url": v["url"], "name": ctx.run(n, env).map(|x| x.to_text()).ok().filter(|x| !x.is_empty()).unwrap_or_else(|| if n.contains("SummaryViewName") { "Summary".into() } else { s(v, "url").into() }) }) }).collect();
+    let actions: Vec<J> = rt.data["actions"].as_array().into_iter().flatten().filter(|a| (a["list"] == true) == list && a["target"].as_str().and_then(|t| h.reg.get(t)).is_some_and(|o| h.can(&o) >= Level::Viewer) && show(&visible(a))).map(|a| json!({ "uuid": a["uuid"], "target": a["target"], "description": a["description"], "icon": a["icon"], "dialogSize": a["dialogSize"], "title": if a["titleIsExpr"] == true { ctx.run(s(a, "title"), env).map(|v| v.to_text()).unwrap_or_default() } else { s(a, "title").into() } })).collect();
+    let views: Vec<J> = rt.data["views"].as_array().into_iter().flatten().filter(|v| !list && show(&visible(v))).map(|v| { let n = s(v, "name"); json!({ "url": v["url"], "name": ctx.run(n, env).map(|x| x.to_text()).ok().filter(|x| !x.is_empty()).unwrap_or_else(|| if n.contains("SummaryViewName") { "Summary".into() } else { s(v, "url").into() }) }) }).collect();
     let history = if !list && rt.data["events"] == true {
         let id = env.get("rv", "identifier").context("Missing record identifier")?;
         let guards = h.guards()?;

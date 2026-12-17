@@ -78,6 +78,7 @@ pub fn migrate(p: &Pool, log: &crate::log::Log) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     t.execute("insert into pp_setting values ('document-environment',to_jsonb(gen_random_uuid())) on conflict (key) do nothing", &[])?;
     crate::pins::backfill(&mut t)?;
+    reread(&mut t)?;
     // Never guess ownership and replay a previously applied migration.
     for row in t.query("select distinct deployment from pp_database_script where scope=''", &[])? {
         let id: String = row.get(0);
@@ -96,6 +97,22 @@ pub fn migrate(p: &Pool, log: &crate::log::Log) -> Result<()> {
         let line = format!("Embedded values in {column} converted {converted}, skipped {skipped}");
         if skipped > 0 { log.warn(&line) } else { log.info(&line) }
     }
+    Ok(())
+}
+/// Raise this when the package reader learns something about objects that are already here.
+const READER: i64 = 1;
+/// Reads stored record types and constants again after an upgrade, so a fix to the reader reaches applications
+/// imported before it. The XML is what was imported or saved, and isn't changed.
+fn reread(t: &mut postgres::Transaction) -> Result<()> {
+    let had = t.query_opt("select value from pp_setting where key='reader'", &[])?.and_then(|r| r.get::<_, serde_json::Value>(0).as_i64()).unwrap_or(0);
+    if had >= READER { return Ok(()) }
+    for r in t.query("select uuid,path,xml,data from pp_object where kind in ('recordType','constant') and not deleted", &[])? {
+        let (id, path, xml): (String, String, String) = (r.get(0), r.get(1), r.get(2));
+        let Ok(o) = papillon_package::parse_object(&path, &xml) else { continue };
+        if o.uuid != id || o.data == r.get::<_, serde_json::Value>(3) { continue }
+        t.execute("update pp_object set data=$2, rev=nextval('pp_rev') where uuid=$1", &[&id, &o.data])?;
+    }
+    t.execute("insert into pp_setting values ('reader', to_jsonb($1::bigint)) on conflict (key) do update set value=excluded.value", &[&READER])?;
     Ok(())
 }
 pub fn ident(s: &str) -> String { format!("\"{}\"", s.replace('"', "\"\"")) }

@@ -310,6 +310,11 @@ pub fn sysrule(id: &str) -> Option<&str> {
     Some(if base.len() < n.len() && (component_name(base).is_some() || builder(base).is_some() || VERSIONED.iter().any(|v| v.eq_ignore_ascii_case(base))) { base } else { n })
 }
 
+/// Whether an expression is a single a!measure(), which is how a custom field that aggregates related records is kept.
+pub fn is_measure(e: &Arc<Expr>) -> bool {
+    matches!(&e.kind, ExprKind::Call(f, _) if match &f.kind { ExprKind::Ref(id) => sysrule(id).is_some_and(|n| n.eq_ignore_ascii_case("measure")), ExprKind::Name(d, n) => format!("{d}!{n}").trim_start_matches('!').eq_ignore_ascii_case("a!measure"), _ => false })
+}
+
 impl<'h> Ctx<'h> {
     pub fn new(host: &'h dyn Host) -> Self { Ctx { profile: None, host, ui: Default::default(), depth: Cell::new(0), steps: Cell::new(0), decryptions: Cell::new(0), page_width: None, now_ms: chrono::Utc::now().timestamp_millis(), next_refresh: Cell::new(None), record_action: false, check_timers: true, responsive: Cell::new(false), saving: Cell::new(false) } }
     pub fn with_state(host: &'h dyn Host, ui: UiState) -> Self { let c = Self::new(host); *c.ui.borrow_mut() = ui; c }
@@ -1018,6 +1023,19 @@ impl<'h> Ctx<'h> {
         // Our own aliases, so that repeated or missing ones can't clash
         let named = |v: &Value, a: String| { let mut m = v.fields().cloned().unwrap_or_default(); m.insert("alias".into(), Value::text(a)); Value::map(m) };
         let groups: Vec<Value> = ["primaryGrouping", "secondaryGrouping"].iter().filter_map(|k| cfg.field(k).filter(|v| !v.is_null()).cloned()).collect();
+        let mut groups = groups;
+        // AUTO picks an interval that suits how far apart the dates are
+        for g in &mut groups {
+            let Some(mut m) = g.fields().cloned().filter(|m| m.get("interval").is_some_and(|v| v.to_text().eq_ignore_ascii_case("AUTO"))) else { continue };
+            let end = |f: &str| Value::map([("#t", Value::text("measure")), ("function", Value::text(f)), ("field", m.get("field").cloned().unwrap_or(Value::Null)), ("alias", Value::text(f.to_lowercase()))].into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+            let mut span = q.clone();
+            span.insert("fields".into(), Value::map([("#t".to_string(), Value::text("aggregationFields")), ("measures".to_string(), Value::list(vec![end("MIN"), end("MAX")]))].into_iter().collect()));
+            let row = self.host.query("queryrecordtype", &span)?.rows.into_iter().next().unwrap_or(Value::Null);
+            let at = |k: &str| row.field(k).filter(|v| matches!(v, Value::Date(_) | Value::DateTime(_))).and_then(Value::datetime);
+            let Some(days) = at("max").zip(at("min")).map(|(a, b)| (a - b).num_days()) else { continue };
+            m.insert("interval".into(), Value::text(if days <= 31 { "DATE_SHORT_TEXT" } else if days <= 366 * 4 { "MONTH_SHORT_TEXT" } else { "YEAR" }));
+            *g = Value::map(m);
+        }
         let mut measures = cfg.field("measures").map(|v| v.items()).unwrap_or_default();
         measures.retain(|m| !m.is_null());
         if groups.is_empty() { return Err(ExprError::new("A chart's config needs a primaryGrouping")) }
@@ -1031,7 +1049,9 @@ impl<'h> Ctx<'h> {
         q.insert("pagingInfo".into(), Value::map([("startIndex".to_string(), Value::Int(1)), ("batchSize".to_string(), Value::Int(5000))].into_iter().collect()));
         let rows = self.timed("query", "a!queryrecordtype", || self.host.query("queryrecordtype", &q))?.rows;
         let show = |of: &Value, v: &Value| -> Result<Value> {
-            let Some(Value::Func(c)) = of.field("formatValue") else { return Ok(if v.is_null() { Value::text("None") } else { Value::text(v.to_text()) }) };
+            let month = |f: &str| v.to_text().split_once('-').and_then(|(y, m)| chrono::NaiveDate::from_ymd_opt(y.parse().ok()?, m.parse().ok()?, 1)).map(|d| Value::text(d.format(f).to_string()));
+            let named = match of.field("interval").map(|i| i.to_text().to_uppercase()).as_deref() { Some("MONTH_TEXT") => month("%B %Y"), Some("MONTH_SHORT_TEXT") => month("%b %Y"), _ => None };
+            let Some(Value::Func(c)) = of.field("formatValue") else { return Ok(if let Some(n) = named { n } else if v.is_null() { Value::text("None") } else { Value::text(v.to_text()) }) };
             let Closure::Lazy(x, en) = &**c else { return Ok(v.clone()) };
             let e = en.child(&env.0.path); e.set("fv", "value", v.clone());
             let r = self.eval(x, &e)?;

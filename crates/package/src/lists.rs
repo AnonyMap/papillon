@@ -111,7 +111,9 @@ fn view(v: &J) -> String {
     </a:detailViewCfg>", esc(s(v, "name")), esc(s(v, "ui")), esc(or(s(v, "visible"), "=true()")), esc(s(v, "url")))
 }
 fn action(a: &J) -> String {
-    let title = if a["titleIsExpr"] == true { "titleExpr" } else { "staticTitleString" };
+    // Actions on the list keep their names in their own elements
+    let (fixed, about) = if a["list"] == true { ("staticTitle", "staticDescription") } else { ("staticTitleString", "staticDescriptionString") };
+    let title = if a["titleIsExpr"] == true { "titleExpr" } else { fixed };
     let (u, tag) = (s(a, "uuid"), if a["list"] == true { "recordListActionCfg" } else { "relatedActionCfg" });
     format!("<a:{tag} a:uuid=\"{u}\">
       <a:target a:uuid=\"{}\" xsi:type=\"a:ProcessModel\"/>
@@ -120,7 +122,7 @@ fn action(a: &J) -> String {
       <a:iconId>{}</a:iconId>
       <a:refId>refId-{u}</a:refId>
       <a:{title}>{}</a:{title}>
-      <a:staticDescriptionString>{}</a:staticDescriptionString>
+      <a:{about}>{}</a:{about}>
       <a:referenceKey>{}</a:referenceKey>
       <a:dialogSize>{}</a:dialogSize>
       <a:showInRecordList>false</a:showInRecordList>
@@ -205,8 +207,9 @@ fn sync(xml: &str, at: &[&str], tag: &'static str, key: &str, items: &[&J], text
         for (j, x) in texts { if let (Some(v), Some(c)) = (it[*j].as_str(), n.child(x)) { e.text(c, v) } }
         if matches!(tag, "relatedActionCfg" | "recordListActionCfg") {
             if let Some(title) = it["title"].as_str() {
-                let dynamic = it["titleIsExpr"].as_bool().unwrap_or_else(|| n.txt("staticTitleString").is_empty());
-                let (wanted, other) = if dynamic { ("titleExpr","staticTitleString") } else { ("staticTitleString","titleExpr") };
+                let fixed = if n.child("staticTitle").is_some() { "staticTitle" } else { "staticTitleString" };
+                let dynamic = it["titleIsExpr"].as_bool().unwrap_or_else(|| n.txt(fixed).is_empty());
+                let (wanted, other) = if dynamic { ("titleExpr",fixed) } else { (fixed,"titleExpr") };
                 if let Some(child) = n.child(wanted) {
                     e.text(child, title);
                     if dynamic { if let Some(old) = n.child(other) { e.text(old, "") } }
@@ -445,7 +448,7 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
     if let Some(v) = get("views") { x = sync(&x, &["recordType"], "detailViewCfg", "url", &v, &[("name", "nameExpr"), ("ui", "uiExpr"), ("visible", "visibilityExpr")], &view, &["isSystem", "titleExpr"])?; }
     if let Some(f) = get("filters") { x = filters(&x, &f)?; }
     if let Some(a) = get("actions") {
-        let t = &[("context", "contextExpr"), ("visible", "visibilityExpr"), ("icon", "iconId"), ("description", "staticDescriptionString"), ("dialogSize", "dialogSize")];
+        let t = &[("context", "contextExpr"), ("visible", "visibilityExpr"), ("icon", "iconId"), ("description", "staticDescriptionString"), ("description", "staticDescription"), ("dialogSize", "dialogSize")];
         let (l, r): (Vec<&J>, Vec<&J>) = a.into_iter().partition(|a| a["list"] == true);
         x = sync(&x, &["recordType"], "relatedActionCfg", "uuid", &r, t, &action, &["titleExpr"])?;
         x = sync(&x, &["recordType"], "recordListActionCfg", "uuid", &l, t, &action, &["titleExpr"])?;

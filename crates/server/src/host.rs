@@ -397,7 +397,7 @@ impl<'a> PHost<'a> {
     }
     /// Record types with custom fields whose records are kept in `table`.
     pub fn calculated(&self, table: &str) -> Vec<Table> {
-        self.reg.of("recordType").iter().filter_map(|o| Table::record(&self.reg, o).ok()).filter(|r| r.name == table && r.cols.iter().any(|c| c.calc.is_some())).collect()
+        self.reg.of("recordType").iter().filter_map(|o| Table::record(&self.reg, o).ok()).filter(|r| r.name == table && r.cols.iter().any(|c| c.calc.is_some() && !c.measured())).collect()
     }
     /// Works out custom fields for one record, or for up to `limit` records when `id` is None.
     pub fn recalc(&self, rt: &Table, id: Option<&Value>, limit: i64) -> R<usize> {
@@ -408,7 +408,7 @@ impl<'a> PHost<'a> {
             let Some(k) = f.get(&key).cloned() else { continue };
             let mut vals = vec![];
             // In field order, so a custom field can use one before it
-            for c in rt.cols.iter().filter(|c| c.calc.is_some()) {
+            for c in rt.cols.iter().filter(|c| c.calc.is_some() && !c.measured()) {
                 let env = papillon_expr::Env::root();
                 let rec = Value::Typed(std::sync::Arc::from(rt.id.as_str()), std::sync::Arc::new(f.clone()));
                 env.set("rv", "record", rec);
