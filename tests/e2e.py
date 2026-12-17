@@ -3954,6 +3954,37 @@ def main():
     eq("removing it removes the bars", anon_b("GET", "/suite/api/marking")[1], None)
 
     section("Automatic clean-up")
+    def retention_example(action,days,age):
+        code, made = adm("POST",S+"objects",dict(kind="processModel",app=app,name=f"EQ Retain {days}"))
+        assert code == 200, made
+        path = S+"objects/"+made["uuid"]
+        original = adm("GET",path)[1]
+        model = original["model"]
+        model["pvs"] = [dict(name="total",type="Integer",value=37)]
+        model["nodes"] = [step(0,"core.0","Start",[1]),step(1,"core.1","Done",[])]
+        model["cleanup"] = dict(action=action,days=0)
+        eq("zero-day override refused",adm("PUT",path,dict(version=original["version"],model=model))[0],400)
+        model["cleanup"]["days"] = days
+        code, saved = adm("PUT",path,dict(version=original["version"],model=model))
+        assert code == 200, saved
+        eq("published retention round trip",adm("GET",path,node=b)[1]["model"]["cleanup"],model["cleanup"])
+        pid = adm("POST",path+"/start",{"inputs":{}})[1]["id"]
+        assert sql(f"update pp_process set ended_at=now()-interval '{age} days' where id={pid}")
+        return pid
+    archived = retention_example("archive",2,3)
+    removed = retention_example("delete",3,4)
+    kept = retention_example("archive",30,9)
+    expected_history = adm("GET",S+f"process/{archived}")[1]["state"]["log"]
+    assert expected_history
+    # Simulate unavailable archive storage. The live rows and all other
+    # effects of this cleanup batch must survive rejection of the insert.
+    assert sql("""create sequence archive_attempt; create function reject_archive() returns trigger language plpgsql as $$
+        begin perform nextval('archive_attempt'); raise exception 'archive storage offline'; end $$;
+        create trigger no_archive before insert on pp_process_archive for each row execute function reject_archive()""")
+    assert b.cli("restart").returncode == 0
+    assert until(lambda: sql_one("select is_called from archive_attempt")=="t")
+    eq("failed archive leaves live data",sql_one(f"select count(*) from pp_process where id in ({archived},{removed})"),"2")
+    assert sql("drop trigger no_archive on pp_process_archive; drop function reject_archive(); drop sequence archive_attempt")
     assert sql("update pp_api_key set expires=now()-interval '91 days' where name='short'; update pp_api_key set expires=now()-interval '89 days' where name='dated'")
     assert sql("""insert into pp_process(model,model_version,name,status,pvs,state,initiator,ended_at)
         select 'cleanup-test',v,'Test',s,'{}','{}','admin',now()-d*interval '1 day'
@@ -3974,11 +4005,21 @@ def main():
     eq("upgrade keeps historical operations without invented changes", [(x["operation"], x["changes"]) for x in history()], [("Updated", []), ("Created", [])])
     check("expired screens are removed", until(lambda: sql_one("select count(*) from pp_ui where id='cleanup-test'") == "0"))
     eq("cleanup keeps permanent and recently expired keys", sql_one("select string_agg(distinct name, ',' order by name) from pp_api_key where name in ('short','dated','e2e')"), "dated,e2e")
+    eq("archiving removes the live instance",adm("GET",S+f"process/{archived}")[0],404)
+    eq("deleted process leaves no archive",adm("GET",S+f"archive/{removed}")[0],404)
+    eq("per-model deletion works with global cleanup off",adm("GET",S+f"process/{removed}")[0],404)
+    summaries = adm("GET",S+"monitor?app="+app,node=b)[1]["archives"]
+    eq("Monitor lists the archived run",[x["id"] for x in summaries],[archived])
+    summary = adm("GET",S+f"archive/{archived}",node=b)[1]
+    eq("summary has final variables and history",(summary["variables"],summary["history"]),({"total":37},expected_history))
+    eq("unrelated designer cannot open summary",dee("GET",S+f"archive/{archived}")[0],404)
     eq("process history stays by default", sql_one(models), "1,2,3,4,5")
     eq("object history stays by default", sql_one(versions), "1,2,3,4")
     assert b.cli("configure", "--unattended", "--set", "cleanup.process-days=7", "--set", "cleanup.version-days=14", "--set", "cleanup.screen-hours=2").returncode == 0
     assert b.cli("restart").returncode == 0
     check("only old finished processes go", until(lambda: sql_one(models) == "1,2,5"), sql_one(models))
+    eq("longer override wins over cluster default",adm("GET",S+f"process/{kept}")[0],200)
+    eq("subsequent cleanup retains summary",adm("GET",S+f"archive/{archived}")[1],summary)
     check("active, paused and recent versions survive", until(lambda: sql_one(versions) == "1,2,4"), sql_one(versions))
     c, screen = dev("POST", "/suite/api/screen", {"kind":"preview", "expression":"1"}, node=b)
     assert c == 200, screen

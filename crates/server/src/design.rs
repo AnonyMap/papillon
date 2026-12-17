@@ -300,6 +300,14 @@ fn monitor(h: &PHost, app: Option<&str>) -> Result<J> {
     let pms: Vec<&Obj> = objs.iter().filter(|o| o.kind == "processModel").collect();
     let ids: Vec<&str> = pms.iter().map(|o| o.uuid.as_str()).collect();
     let name: HashMap<&str, &str> = pms.iter().map(|o| (o.uuid.as_str(), o.name.as_str())).collect();
+    let managed: Vec<_> = ids.iter().copied().filter(|id| crate::proc::can_repair(h,id)).collect();
+    let archives: Vec<J> = h.c.borrow_mut().query("select id,model,summary->>'name',ended_at,model_version
+        from pp_process_archive where model=any($1) and (model=any($2) or lower(initiator)=lower($3))
+        order by ended_at desc,id desc limit 300", &[&ids,&managed,&h.user.username])?.iter().map(|r| {
+        let model: &str = r.get(1);
+        json!({"id":r.get::<_,i64>(0),"modelName":name.get(model),"name":r.get::<_,String>(2),
+            "endedAt":r.get::<_,Time>(3),"version":r.get::<_,i32>(4)})
+    }).collect();
     let runs: Vec<J> = h.c.borrow_mut().query("select id,model,name,status,initiator,started_at,ended_at,(select count(*) from pp_task t where t.process=p.id and t.status in ('assigned','accepted')),model_version from pp_process p where model=any($1) order by (status='paused') desc, started_at desc limit 300", &[&ids])?.iter().map(|r| {
         let by: String = r.get(4);
         // Names can hold process data, so they follow the same rule as the process itself
@@ -316,7 +324,7 @@ fn monitor(h: &PHost, app: Option<&str>) -> Result<J> {
         let (n, size) = match &t { Some(t) => h.c.borrow_mut().query_opt("select coalesce(s.n_live_tup,0), pg_total_relation_size(c.oid) from pg_class c join pg_namespace n on n.oid=c.relnamespace and n.nspname='appdata' left join pg_stat_all_tables s on s.relid=c.oid where c.relname=$1", &[t])?.map_or((None, None), |r| (Some(r.get::<_, i64>(0)), Some(r.get::<_, i64>(1)))), None => (None, None) };
         let mut j = card(o); j["table"] = json!(t); j["rows"] = json!(n); j["bytes"] = json!(size); recs.push(j);
     }
-    Ok(json!({ "processes": runs, "models": models, "records": recs, "timings": crate::timings::report(&objs) }))
+    Ok(json!({ "archives": archives, "processes": runs, "models": models, "records": recs, "timings": crate::timings::report(&objs) }))
 }
 /// Design guidance: what would break, what is risky, and what is untidy.
 pub(crate) fn health(h: &PHost, app: Option<&str>, one: Option<&str>) -> Result<J> {

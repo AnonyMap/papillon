@@ -315,7 +315,11 @@ Engine nodes run cleanup at startup and about every ten minutes. Use the same se
 | `cleanup.version-days` | 0 (keep indefinitely) | Days since an object XML version was archived. Active and paused processes keep their model and data type versions. Current objects and document files are unaffected. |
 | `cleanup.screen-hours` | 12 | Lifetime of a newly opened screen, in hours. Existing screens keep their original expiry. Reload an expired screen to continue. |
 
-Use whole numbers up to 365000. Screen lifetime must be at least one hour. Each pass removes up to 1000 eligible processes and 1000 archived versions per engine, plus expired screens.
+Use whole numbers up to 365000. Screen lifetime must be at least one hour. Each engine works in batches of up to 1000 eligible processes or versions for about a minute per category.
+
+In **Process Properties → Clean-up**, a model administrator can choose **Use system default**, **Delete** or **Archive**. Set an override of 1 to 365000 days after completion or cancellation. Publishing applies the current policy to all versions, even when the global default is zero. Active and paused runs stay live. Review policies before importing a model or shortening the period.
+
+Both actions remove the live process, tasks and assignments. Archive also saves the final variables, step history (up to 500 entries), status, name, times, initiator and model version in `pp_process_archive` in the same transaction. It keeps no attachment bytes or resumable state. **Monitor → Archived Processes** lists up to 300 recent summaries within the selected scope for initiators and model or system administrators with Designer access. Treat summaries as sensitive data. They remain until explicitly removed from the database and stay outside live reports.
 
 ## Plug-ins
 
@@ -542,7 +546,7 @@ Each finding has a severity, count, object or console link and suggested action.
 | Process data | Review models with 50 or more variables and any list variables, which may grow without a bound. The runtime check counts active or paused instances with at least 1 MiB of process variables measured as JSON text. |
 | Workload | Per model, review 100 or more active instances and any active for over 30 days. A paused instance indicates an error. An active instance with no live tokens can indicate a stranded join. |
 | Parallel steps | Review dynamic counts and parallel batches of at least 50. Sequential steps are excluded. |
-| Retention | Zero for `cleanup.process-days` keeps finished processes indefinitely. Review retention requirements before changing it. |
+| Retention | Zero for `cleanup.process-days` keeps finished processes indefinitely unless the model overrides it. Review retention requirements before changing it. |
 | Response Times | The serving node's top 20 rules and interfaces over six hourly buckets, with a mean of at least 500 ms. Count is calls. Restarting clears samples. |
 | Relationships | For both mapped keys, check appdata tables in `pg_stat_user_tables` for a valid, non-partial index with that column first in `pg_index`. Verify actual query plans before adding indexes. |
 | Runtime | Check this node's server errors since startup, jobs over a minute late or out of retries, failed or retrying email and nodes missing the 30-second heartbeat. Mail held because SMTP is disabled is excluded. |

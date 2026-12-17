@@ -56,7 +56,7 @@ pub fn report(h: &PHost) -> Result<J> {
     }
     let mut c = h.c.borrow_mut();
     if h.app.cfg.effective(&mut c,"cleanup.process-days")? == "0" {
-        add("warning","Process cleanup disabled",1,"","settings","Set cleanup.process-days to a positive retention period after checking archival requirements.");
+        add("warning","Process cleanup disabled",1,"","settings","The default keeps finished processes indefinitely. Review model overrides and archival requirements before setting cleanup.process-days.");
     }
     for row in c.query("select model, count(*) filter(where status='active'),
         count(*) filter(where status='paused'),

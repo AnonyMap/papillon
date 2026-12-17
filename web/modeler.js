@@ -325,16 +325,26 @@ export async function modeler(st, body) {
   }
   function who(l, again) { const q = input('', { placeholder: 'Type a name', 'aria-label': 'Person or group' }), out = h('div', { class: 'pal switch' }), d = dialog('Assign to', [q, out]), find = async () => { const r = await api('GET', 'people?q=' + enc(q.value)); fill(out, r.map(x => h('button', { type: 'button', onclick: () => { l.push({ kind: x.$obj === 'group' ? 'group' : 'user', value: x.id }); d.close(); again(); } }, icon(x.$obj === 'group' ? 'users' : 'user'), x.label))); }; q.oninput = act(find); find().catch(() => {}); q.focus(); }
   function props(first = 0) {
-    const w = structuredClone({ alerts: m.alerts || [], pvs: m.pvs, startForm: m.startForm, processName: m.processName }), uses = n => JSON.stringify({ ...m, pvs: [] }).toLowerCase().split(new RegExp(`pv!${n.toLowerCase()}\\b`)).length - 1 + m.nodes.filter(x => [...x.outputs, ...(x.sub?.outputs || [])].some(y => y.target === n) || x.params.some(p => p.saveTo === n)).length;
+    const w = structuredClone({ cleanup: m.cleanup || null, alerts: m.alerts || [], pvs: m.pvs, startForm: m.startForm, processName: m.processName }), uses = n => JSON.stringify({ ...m, pvs: [] }).toLowerCase().split(new RegExp(`pv!${n.toLowerCase()}\\b`)).length - 1 + m.nodes.filter(x => [...x.outputs, ...(x.sub?.outputs || [])].some(y => y.target === n) || x.params.some(p => p.saveTo === n)).length;
     const pv = async (p, again) => { const n = input(p?.name || '', { readonly: !!p }), t = await typeBox(p?.type || 'Text'), g = h('input', { type: 'checkbox', checked: p ? p.parameter : true }), r = h('input', { type: 'checkbox', checked: p?.required }); dialog(p ? p.name : 'New process variable', [field('Name', n, p ? 'Names stay fixed, because steps use them' : null), t.el, h('label', { class: 'one f' }, g, 'Can be given when the process starts'), h('label', { class: 'one' }, r, 'Must be given')], [['Cancel', () => {}], [p ? 'Done' : 'Add', () => { if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Use letters, numbers and _'); if (w.pvs.some(x => x !== p && x.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken'); const v = { name: n.value, type: t.type, parameter: g.checked, required: r.checked }; p ? Object.assign(p, v, p.type !== t.type && { value: null }) : w.pvs.push({ ...v, hidden: false, value: null }); again(); }, 'primary']]); n.focus(); };
     const d = dialog('Process properties', tabs([['General', b => fill(b, field('Name of each process', input(w.processName, { readonly: ro, oninput: e => { w.processName = e.target.value; } }), 'Text, or = and an expression: ="Order " & pv!id'), h('p', { class: 'muted' }, 'The model’s own name and description are under its settings, at the top right.'))],
       ['Variables', function page(b) { const again = () => page(b); fill(b, grid(['Name', 'Type', 'Given at start', 'Used', ''], w.pvs.map((p, i) => [ro ? p.name : h('button', { type: 'button', class: 'linkish', onclick: act(() => pv(p, again)) }, p.name), typeName(p.type), p.parameter ? (p.required ? 'Required' : 'Yes') : '–', uses(p.name) ? `${uses(p.name)} times` : 'No', drop(w.pvs, i, again, p.name)]), 'None yet. Variables hold the data a process works with.'), more('Add variable', act(() => pv(null, again)))); }], ['Start form', formTab(w, 'startForm', 'pv')],
+      ['Clean-up', function page(b) {
+        const disabled = ro || st.o.level !== 'admin';
+        const choice = select([['', 'Use system default'], ['archive', 'Archive'], ['delete', 'Delete']], w.cleanup?.action || '', {
+          disabled, onchange: () => { w.cleanup = choice.value ? { action: choice.value, days: w.cleanup?.days ?? 30 } : null; page(b); }
+        });
+        fill(b, field('Completed and cancelled processes', choice),
+          w.cleanup && field('After how many days?', input(w.cleanup.days, { type: 'number', min: 1, max: 365000, disabled, oninput: e => { w.cleanup.days = Number(e.target.value); } })),
+          h('p', {}, 'Publishing applies to all versions, including past runs. Both options remove tasks and live process data. Archive keeps variables and step history in Monitor.'),
+          disabled && h('p', {}, 'Only model administrators can change this setting.'));
+      }],
       ['Alerts', function page(b) {
         const again = () => page(b);
         fill(b, h('p', {}, 'When a step stops on an error, notify these people on Home and by email. Leave empty to use the system default.'),
           w.alerts.map((a, i) => h('div', { class: 'row line' }, h('div', { class: 'grow' }, a.kind === 'expression' ? E(a, 'value', 'Recipients', 'Return users or groups', { compact: true }) : all.find(o => o.uuid === a.value)?.name || a.value), drop(w.alerts, i, again, 'recipient'))),
           !ro && h('div', { class: 'row' }, btn('Add person or group…', () => who(w.alerts, again), 'small'), btn('Add expression', () => { w.alerts.push({ kind: 'expression', value: 'pp!initiator' }); again(); }, 'small')));
-      }]], first), ro ? [] : [['Cancel', () => {}], ['Done', () => { if (w.startForm && !w.startForm.expression?.trim() && !w.startForm.interface) w.startForm = null; Object.assign(m, w); touch(); draw(); panel(); }, 'primary']], 'big'); d.el.classList.add('node-box');
+      }]], first), ro ? [] : [['Cancel', () => {}], ['Done', () => { if (w.cleanup && (!Number.isInteger(w.cleanup.days) || w.cleanup.days < 1 || w.cleanup.days > 365000)) throw new Error('Enter 1 to 365000 whole days'); if (w.startForm && !w.startForm.expression?.trim() && !w.startForm.interface) w.startForm = null; Object.assign(m, w); touch(); draw(); panel(); }, 'primary']], 'big'); d.el.classList.add('node-box');
   }
 
   // ---- Panes ----

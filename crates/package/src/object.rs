@@ -5,6 +5,26 @@ use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value as J};
 
+/// An absent policy inherits the environment default. Native cleanup-action
+/// codes are preserved until their meaning can be verified against exports.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Cleanup { pub action: String, pub days: u32 }
+
+impl Cleanup {
+    pub fn validate(&self) -> Result<()> {
+        if !matches!(self.action.as_str(), "archive" | "delete") || !(1..=365000).contains(&self.days) {
+            bail!("Choose Archive or Delete after 1 to 365000 days")
+        }
+        Ok(())
+    }
+    pub fn read(pm: Node) -> Result<Option<Self>> {
+        let Some(node) = pm.child("papillonCleanup") else { return Ok(None) };
+        let policy = Self { action: node.txt("action"), days: node.txt("days").parse()? };
+        policy.validate()?;
+        Ok(Some(policy))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Object {
     pub uuid: String,
@@ -164,7 +184,8 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
         "processModelHaul" => {
             let Some(pm) = root.path(&["process_model_port", "pm"]) else { bail!("{path} has no process model in it") };
             let Some(meta) = pm.child("meta") else { bail!("{path} has no details section") };
-            mk(meta.txt("uuid").trim().to_string(), "processModel", localized(meta.child("name")), localized(meta.child("desc")), root.txt("folderUuid"), json!({ "published": root.txt("isPublished") != "false", "nodes": pm.child("nodes").map_or(0, |n| n.kids("node").len()) }))
+            let cleanup = Cleanup::read(pm)?;
+            mk(meta.txt("uuid").trim().to_string(), "processModel", localized(meta.child("name")), localized(meta.child("desc")), root.txt("folderUuid"), json!({ "cleanup": cleanup, "published": root.txt("isPublished") != "false", "nodes": pm.child("nodes").map_or(0, |n| n.kids("node").len()) }))
         }
         "recordTypeHaul" => {
             let Some(n) = root.child("recordType") else { bail!("{path} is empty") };

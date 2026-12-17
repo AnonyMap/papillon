@@ -301,6 +301,21 @@ def studio(g, url, tag, shot, done, network=True):
     step("XOR gateway").click(); g.keyboard.press("Escape"); button("Validate").click(); expect(g.locator(".issues")).to_contain_text("no path for when no condition is true"); g.locator(".modeler").focus(); g.keyboard.press("Control+z"); expect(g.locator(".node")).to_have_count(3); expect(g.locator(".issues")).to_contain_text("No problems")
     keep(); g.locator(".menubar").get_by_role("button", name="File").click(); shot(g, "designer-process-menu"); g.get_by_role("menuitem", name=re.compile("^Start Process for Debugging")).click(); press("Start"); expect(g.locator(".pane .up")).to_have_text("Completed"); expect(g.locator(".pane .val").first).to_have_text("8"); expect(g.locator(".node.done")).to_have_count(3); shot(g, "designer-process"); g.reload(); expect(g.locator(".node")).to_have_count(3); done("a process is drawn, checked, saved and watched while it runs")
 
+    def cleanup():
+        button("Process Properties").click()
+        button("Clean-up",dlg()).click()
+        return dlg().get_by_label("Completed and cancelled processes")
+    cleanup().select_option("delete"); press("Cancel")
+    expect(cleanup()).to_have_value("")
+    cleanup_choice = dlg().get_by_label("Completed and cancelled processes")
+    cleanup_choice.select_option("archive"); dlg().get_by_label("After how many days?").fill("45"); press("Done")
+    g.locator(".modeler").focus(); g.keyboard.press("Control+z")
+    expect(cleanup()).to_have_value(""); press("Cancel")
+    cleanup().select_option("archive"); dlg().get_by_label("After how many days?").fill("45"); press("Done")
+    keep(); g.reload()
+    expect(cleanup()).to_have_value("archive"); expect(dlg().get_by_label("After how many days?")).to_have_value("45"); press("Cancel")
+    done("process retention honours Cancel, Undo and publication")
+
     g.locator(".pane .pal").get_by_text("OR gateway", exact=True).click()
     def incoming():
         g.locator(".node.on").dblclick(); button("General", dlg()).click()
@@ -467,6 +482,8 @@ def studio(g, url, tag, shot, done, network=True):
     if network: g.unroute("**/studio/health?app=*")
     else: g.get_by_role("link", name="Monitor").click()
     g.reload(); expect(g.get_by_text("Design Guidance")).to_be_visible(); shot(g, "designer-health"); button("Process Activity").last.click(); expect(g.locator(".dz-scroll tbody tr").first).to_contain_text("Completed"); button("Process Model Metrics").click(); expect(g.get_by_role("link", name=f"{tag} Flow")).to_be_visible(); button("Record Types").last.click(); expect(g.get_by_role("link", name=f"{tag} Job")).to_be_visible(); done("monitoring shows guidance, processes and tables")
+    button("Archived Processes").click()
+    expect(g.get_by_text("No archived processes to show.")).to_be_visible()
     button("Response Times").click()
     expect(g.locator(".dz-scroll time")).to_have_count(6)
     if network: expect(g.locator(".dz-scroll tbody tr").first).to_contain_text("ms")

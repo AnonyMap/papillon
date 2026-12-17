@@ -328,6 +328,12 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             store::audit(&mut **h.c.borrow_mut(), &u.username, "debug-start", id, &format!("process {}", s.id))?;
             Ok(s.id)
         })?; js(json!({ "id": n })) }
+        ("GET", ["archive", id]) => tx(app, u, |h| {
+            let row = h.c.borrow_mut().query_opt("select model,initiator,summary from pp_process_archive where id=$1", &[&id.parse::<i64>()?])?;
+            let Some(r) = row.filter(|r| crate::proc::can_repair(h,r.get(0)) || r.get::<_,&str>(1).eq_ignore_ascii_case(&u.username))
+                else { return deny(404, "No such archived process") };
+            js(r.get(2))
+        }),
         ("GET", ["process", id]) => tx(app, u, |h| {
             let r = h.c.borrow_mut().query_opt("select name,status,state,pvs,model,initiator from pp_process where id=$1", &[&id.parse::<i64>().unwrap_or(0)])?;
             // Process data is private to the initiator and system or model administrators.
@@ -359,6 +365,9 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             // Restoring is saving: an old version can't bring back security or a folder the person couldn't set now
             if o.kind == "portal" && !h.user.admin() && (old.data["captchaSite"] != o.data["captchaSite"] || old.data["uploads"] != o.data["uploads"]) {
                 return deny(403, "That version has different visitor uploads or hCaptcha settings. Only administrators can restore it")
+            }
+            if o.kind == "processModel" && old.data["cleanup"] != o.data["cleanup"] && level_of(h, &o) < Level::Admin {
+                return deny(403, "Only model administrators can restore a different retention setting")
             }
             if level_of(h, &o) < Level::Admin && (old.data["roles"] != o.data["roles"] || old.parent != o.parent) { return deny(403, "That version has different security or folder. Only people with administrator rights on this object can restore it") }
             let (made, n) = store::save_xml(&mut **h.c.borrow_mut(), &o.path, &x, &u.username, None)?;
@@ -655,6 +664,9 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
         obj = papillon_package::parse_object(&obj.path, &x)?;
     }
     if obj.uuid != o.uuid { bail!("The object's identity changed unexpectedly, so it wasn't saved") }
+    if o.kind == "processModel" && o.data["cleanup"] != obj.data["cleanup"] && level_of(h, &o) < Level::Admin {
+        return deny(403, "Only model administrators can change process retention")
+    }
     let publication = if j["model"].is_object() { store::Publication::Publish } else { store::Publication::Metadata };
     let v = store::save_as(&mut **h.c.borrow_mut(), &obj, &h.user.username, Some(o.version), publication)?;
     if o.kind == "portal" {
@@ -820,6 +832,7 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
     if j["model"].is_object() {
         if o.kind != "processModel" { bail!("This isn't a process model") }
         let mut m: Model = serde_json::from_value(j["model"].clone()).context("Couldn't read the process")?;
+        if j["model"].get("cleanup").is_none() { m.cleanup = o.model()?.cleanup.clone(); }
         let before = { let mut s = String::new(); let mut x = (*o.model()?).clone(); let s2 = std::cell::RefCell::new(&mut s); convert_model(&mut x, &|e, _| { s2.borrow_mut().push_str(e); s2.borrow_mut().push('\n'); Ok(e.into()) })?; s };
         let had: std::collections::HashSet<&str> = before.lines().collect();
         convert_model(&mut m, &|s, w| {

@@ -1,13 +1,13 @@
 use anyhow::{bail, Result};
 use papillon_expr::Value;
-use papillon_package::object::{localized, scalar, split_type};
+use papillon_package::object::{localized, scalar, split_type, Cleanup};
 use papillon_package::xml::{doc, esc, esc_attr, Edits, NodeX};
 use roxmltree::Node as X;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct Model { pub alerts: Vec<Assignee>, pub uuid: String, pub name: String, pub description: String, pub process_name: String, pub pvs: Vec<Pv>, pub nodes: Vec<Node>, pub start_form: Option<Form>, pub lanes: Vec<Lane> }
+pub struct Model { pub cleanup: Option<Cleanup>, pub alerts: Vec<Assignee>, pub uuid: String, pub name: String, pub description: String, pub process_name: String, pub pvs: Vec<Pv>, pub nodes: Vec<Node>, pub start_form: Option<Form>, pub lanes: Vec<Lane> }
 /// A swim lane: a band across the model, top to bottom in order. With `assign` on, tasks in it go to its assignees.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
@@ -240,6 +240,7 @@ pub fn parse(xml: &str) -> Result<Model> {
     let Some(pm) = d.root_element().path(&["process_model_port", "pm"]) else { bail!("This isn't a process model") };
     let Some(meta) = pm.child("meta") else { bail!("This process model has no details section") };
     Ok(Model {
+        cleanup: Cleanup::read(pm)?,
         alerts: assignees_of(pm.child("papillonAlerts")),
         uuid: meta.txt("uuid").trim().into(), name: localized(meta.child("name")), description: localized(meta.child("desc")), process_name: localized(meta.child("process-name")),
         pvs: pm.child("pvs").map(|p| p.kids("pv")).unwrap_or_default().iter().map(|p| { let ty = type_name(p.child("value")); let v = p.child("value").map_or(Value::Null, |v| if ty.ends_with("?list") { Value::list(v.children().filter(|c| c.is_element()).map(|e| scalar(&ty, e)).collect()) } else { scalar(&ty, v) }); Pv { name: p.attr("name").unwrap_or_default(), ty, parameter: p.txt("parameter") == "true", required: p.txt("required") == "true", hidden: p.txt("hidden") == "true", value: v.to_json() } }).collect(),
@@ -349,6 +350,14 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
     let d = doc(xml)?;
     let Some(pm) = d.root_element().path(&["process_model_port", "pm"]) else { bail!("This isn't a process model") };
     let mut e = Edits::new(xml);
+    if m.cleanup != old.cleanup {
+        let xml = if let Some(policy) = &m.cleanup {
+            policy.validate()?;
+            format!("<papillonCleanup><action>{}</action><days>{}</days></papillonCleanup>", policy.action, policy.days)
+        } else { String::new() };
+        if let Some(x) = pm.child("papillonCleanup") { e.replace(x, xml) }
+        else if let Some(x) = pm.child("meta") { e.insert(x.range().end, xml) }
+    }
     if m.alerts != old.alerts {
         let body = assignees_xml(&m.alerts);
         if let Some(x) = pm.child("papillonAlerts") { e.content(x, body) }
