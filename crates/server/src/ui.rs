@@ -118,6 +118,9 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
             // Load the related data the view uses along with the record
             let mut want = vec![];
             if let Ok(e) = papillon_expr::parse(v.map_or("", |v| s(v, "ui"))) { ctx.record_fields(&e, &mut want, &mut Default::default()) }
+            // A view can pass a related record to another interface. Its
+            // field references start at that record, not the outer one.
+            nested_view_fields(h, &rt.uuid, &mut want);
             for action in rt.data["actions"].as_array().into_iter().flatten().filter(|a| a["list"] != true) {
                 action_fields(ctx, action, &mut want);
             }
@@ -132,6 +135,28 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
         k => bail!("Unknown screen {k}"),
     }
     Ok(out)
+}
+fn nested_view_fields(h: &PHost, root: &str, want: &mut Vec<Value>) {
+    // Only compose two to-one hops with an unambiguous parent. Never
+    // expand a collection or recursively traverse the relationship graph.
+    let mut parents = std::collections::HashMap::new();
+    let mut children = vec![];
+    for field in want.iter() {
+        let Value::Obj(o) = field else { continue };
+        let Some((rt, path, leaf)) = h.reg.field(&o.id) else { continue };
+        let [rel] = path.as_slice() else { continue };
+        if !matches!(s(rel, "type"), "MANY_TO_ONE" | "ONE_TO_ONE") { continue }
+        if rt.uuid == root && leaf.is_none() {
+            parents.entry(s(rel, "target").to_owned()).and_modify(|p| *p = None).or_insert(Some(o.id.clone()));
+        } else if rt.uuid != root && leaf.is_some() {
+            children.push((rt.uuid.clone(), s(rel, "uuid").to_owned()));
+        }
+    }
+    for (target, child) in children {
+        if let Some(Some(parent)) = parents.get(&target) {
+            want.push(Value::obj("recordRelationship", &format!("{parent}/{child}")));
+        }
+    }
 }
 fn record_values(env: &Env, rt: &crate::store::Obj, r: &Value, id: &Value) {
     for d in ["rv", "rp"] { for (k, v) in [("record", r.clone()), ("identifier", id.clone()), ("id", id.clone()), ("type", Value::obj("recordType", &rt.uuid))] { env.set(d, k, v) } }
@@ -416,13 +441,65 @@ pub fn nav(h: &PHost, list: &J) -> Vec<J> {
 
 // Resolve history at display time. A component kept in screen state must never cache an
 // earlier viewer's history or bypass a later change to the record's access rules.
+/// Event records use the same row and field guards as a record grid.
+fn record_events(h: &PHost, sources: &Value) -> Result<J> {
+    let ctx = Ctx::new(h);
+    let mut events = vec![];
+    for source in sources.items() {
+        let mut q = Fields::new();
+        for k in ["recordType", "filters"] {
+            if let Some(v) = source.field(k) { q.insert(k.into(), v.clone()); }
+        }
+        let mut fields = vec![];
+        for key in ["timestamp", "user", "comment", "eventTypeName"] {
+            match source.field(key) {
+                Some(Value::Func(c)) => if let Closure::Lazy(x, _) = &**c {
+                    ctx.record_fields(x, &mut fields, &mut Default::default());
+                },
+                Some(v) => fields.push(v.clone()),
+                None => {}
+            }
+        }
+        let timestamp = source.field("timestamp").context("Choose an event timestamp")?;
+        let sort = Value::map([("field".into(), timestamp.clone()), ("ascending".into(), Value::Bool(false))].into());
+        q.insert("fields".into(), Value::list(fields));
+        q.insert("pagingInfo".into(), Value::map([("startIndex".into(), Value::Int(1)), ("batchSize".into(), Value::Int(100)), ("sort".into(), sort)].into()));
+        for row in ctx.host.query("queryrecordtype", &q)?.rows {
+            let read = |key: &str| -> Result<Value> {
+                let Some(v) = source.field(key) else { return Ok(Value::Null) };
+                let mut value = v.clone();
+                if let Value::Func(c) = v {
+                    if let Closure::Lazy(x, parent) = &**c {
+                        let env = parent.child("event");
+                        env.set("fv", "data", row.clone());
+                        value = ctx.eval(x, &env)?;
+                    }
+                }
+                if matches!(&value, Value::Obj(o) if o.kind == "recordField") {
+                    value = ctx.index(&row, &value)?;
+                }
+                Ok(value)
+            };
+            let Value::DateTime(at) = read("timestamp")? else { continue };
+            events.push(json!({"at":at.to_string(), "actor":read("user")?.to_text(),
+                "label":read("eventTypeName")?.to_text(), "comment":read("comment")?.to_text()}));
+        }
+    }
+    events.sort_by(|a,b| b["at"].as_str().cmp(&a["at"].as_str()));
+    Ok(J::Array(events))
+}
+
 fn event_list(h: &PHost, fields: &Fields) -> Result<J> {
     let mut out = J::Object(fields.iter()
-        .filter(|(k, _)| matches!(k.as_str(), "#t" | "#id" | "#span" | "label" | "labelPosition" | "instructions" | "marginAbove" | "marginBelow"))
+        .filter(|(k, _)| matches!(k.as_str(), "#t" | "#id" | "#span" | "label" | "labelPosition" | "instructions" | "marginAbove" | "marginBelow" | "showSearchBox" | "showReverseSortButton"))
         .map(|(k, v)| Ok((k.clone(), view(h, v, false)?))).collect::<Result<_>>()?);
     out["events"] = json!([]);
     // A portal's visitors are anonymous: its service account never shows record history, which holds every field and the staff who changed it
     if h.reg.of("portal").iter().any(|p| p.data["serviceAccount"].as_str().is_some_and(|a| a.eq_ignore_ascii_case(&h.user.username))) { return Ok(out) }
+    if let Some(sources) = fields.get("eventData") {
+        out["events"] = record_events(h, sources)?;
+        return Ok(out)
+    }
     let Some(rt) = fields.get("recordType") else { return Ok(out) };
     let Some(id) = fields.get("identifier").or_else(|| fields.get("recordIdentifier")).filter(|v| !v.is_empty()) else { return Ok(out) };
     let Ok(table) = h.record_table(rt) else { return Ok(out) };

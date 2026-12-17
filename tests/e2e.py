@@ -473,6 +473,21 @@ def exercise_generated(adm, ben, sql, sql_one):
         many = widget in ("checkboxField","multipleDropdownField")
         c,r=x.send("Region",[value] if many else value)
         check(widget+" saves the typed key",c==200 and find(x.ui,labelled("Region"))["value"]==([8] if many else 8),r)
+    plural = expression.replace("choiceLabel:", "choiceLabels:").replace("choiceValue:", "choiceValues:")
+    x = Screen(adm,kind="preview",expression=plural)
+    eq("plural record fields reject unoffered keys", x.send("Region",[{"recordChoice":9}])[0],400)
+    eq("plural record fields accept offered keys", x.send("Region",[{"recordChoice":8}])[0],200)
+
+    log = make("Journal",[{"name":"stamp","type":"DateTime"}])
+    assert sql("insert into appdata.flx_journal(id,title,stamp) values (1,'Arrived','2025-01-02'),(2,'Departed','2025-01-03')")
+    history = """a!eventHistoryListField(eventData: {a!eventData(
+        recordType: 'recordType!FLX Journal', timestamp: 'recordType!FLX Journal.fields.stamp',
+        eventTypeName: upper(fv!data['recordType!FLX Journal.fields.title']),
+        filters: a!queryFilter(field:'recordType!FLX Journal.fields.id', operator:"=", value:1))})"""
+    x = Screen(adm,kind="preview",expression=history)
+    eq("event labels use the filtered row", [e["label"] for e in x.ui["events"]], ["ARRIVED"])
+    x = Screen(adm,kind="preview",expression=history.replace("value:1", "value:9"))
+    eq("no event rows do not evaluate the label", x.ui["events"], [])
     assert sql("create table appdata.flx_country(code text primary key, title text, rate numeric, day date)")
     fields = adm("GET",studio+"tables/flx_country")[1]
     c,country=adm("POST",studio+"objects",dict(app=app["uuid"],kind="recordType",name="FLX Country",table="flx_country",fields=fields,importTable=True))
@@ -549,6 +564,16 @@ def exercise_generated(adm, ben, sql, sql_one):
     send(x,"Zone",{"recordChoice":8})
     send(x,"Submit")
     eq("create writes selected identifier",rows(),"1|Coupe|8")
+    trip=make("Trip",[{"name":"car","type":"Integer"}])
+    link(trip,"MANY_TO_ONE",2,car,0)
+    assert sql("insert into appdata.flx_trip(id,title,car) values (1,'Commute',1),(2,'Walk',null)")
+    nested = """a!textField(label:"Destination",value:rv!record['recordType!FLX Trip.relationships.related']
+        ['recordType!FLX Car.relationships.related.fields.title'],readOnly:true)"""
+    c,r=adm("PUT",path+trip,{"version":obj(trip)["version"],"lists":{"views":[dict(name='"Detail"',url="detail",ui=nested)]}})
+    assert c==200,r
+    def destination(i): return Screen(adm,kind="record",type=trip,id=i).text()
+    check("nested summary loads the related zone","North" in destination(1))
+    check("no car does not inherit another row's zone","North" not in destination(2))
     detail=Screen(ben,kind="record",type=area,id=8)
     check("summary includes related car and header","Coupe" in detail.text() and detail.r["record"]["headerColor"]=="#384659",detail.r)
     listed=Screen(ben,kind="recordList",type=car)
@@ -918,7 +943,7 @@ def main():
     apps = dev("GET", "/suite/api/studio/objects")[1]; app = next(o for o in apps if o["kind"] == "application")["uuid"]
     r = a.cli("deploy", "export", app, "--out", TMP / "dev.zip", "--url", b.url, "--key", dk); check("export from the other node", r.returncode == 0, r.stderr)
     r = a.cli("check", TMP / "dev.zip")
-    check("check finds no gaps in our own package", r.returncode == 0 and "Not supported yet" not in r.stdout and "ERROR" not in r.stdout, r.stdout)
+    check("check finds no gaps in our own package", r.returncode == 0 and "Compatibility warnings:" not in r.stdout and "Not supported yet" not in r.stdout and "ERROR" not in r.stdout, r.stdout)
     def check_package(path):
         r = a.cli("check", path, "--json")
         assert r.returncode == 0, r.stderr
@@ -2393,6 +2418,9 @@ def main():
     row = personal.get("value",{}).get("data",[{}])[0]
     check("My Tasks uses the pattern columns", row.get("c0")=="Review it" and row["c3"]=="EQ Review" and row["c5"]==0 and row["c2"] and row["dp0"] and "dee" in str(row["c8"]),personal)
     eq("My Tasks visible column order",[x["field"] for x in personal["value"]["columnConfigs"]],["c0","c3","c5","c8","c2"])
+    active = dee("POST", S+"test", {"expression":f'a!queryProcessAnalytics(report:"SYSTEM_REPORT_ACTIVE_TASKS", contextProcessModels:"{rv}")'})[1]["value"]
+    eq("built-in active tasks include the assignment",active["data"][0]["dp0"],row["dp0"])
+    check("task report columns have drilldown metadata",all("configuredDrilldown" in col for col in active["columnConfigs"]))
     eq("accepted excludes assigned",my_tasks(dee,1)["value"]["totalCount"],0)
     pattern = (ROOT/"web/components.js").read_text().split("['Task Report',",1)[1].split("`")[1]
     preview = Screen(dee, kind="preview", expression=pattern)
@@ -2663,6 +2691,99 @@ def main():
     eq("open processes omit finished runs", report()["totalCount"], 0)
     eq("include finished processes", save_report({"openOnly":False}), 200)
     eq("reports include processes with no tasks", report()["totalCount"], 1)
+
+    section("Event capture in imported Write Records nodes")
+    def journal_type(name, fields):
+        c,r = adm("POST", S+"objects", dict(kind="recordType",name=name,table=name.lower(),fields=[
+            dict(name="id",type="Integer",key=True),*fields]))
+        assert c==200,r
+        return adm("GET", S+"objects/"+r["uuid"])[1]
+    root = journal_type("JournalBatch",[dict(name="title",type="Text")])
+    log = journal_type("JournalLine",[dict(name="batch",type="Integer"),dict(name="method",type="Integer")])
+    rel = dict(name="lines",type="ONE_TO_MANY",target=log["uuid"],
+        **{"from":root["data"]["fields"][0]["uuid"],"to":log["data"]["fields"][1]["uuid"]})
+    path = S+"objects/"+root["uuid"]
+    c,r = adm("PUT",path,dict(version=root["version"],lists=dict(relationships=[rel])))
+    assert c==200,r
+    current = adm("GET",path)[1]
+    fields = current["data"]["fields"] + [dict(name="lineCount",type="Integer",custom=True,expr="""
+        a!measure(function:"COUNT",field:'recordType!JournalBatch.relationships.lines.fields.id',
+        filters:a!queryFilter(field:'recordType!JournalLine.fields.method',operator:"=",value:3))""")]
+    c,r = adm("PUT",path,dict(version=current["version"],lists=dict(fields=fields)))
+    assert c==200,r
+    rel_id = current["data"]["relationships"][0]["uuid"]
+    config = f"<recordEventsConfig><eventRelationshipUuid>{rel_id}</eventRelationshipUuid></recordEventsConfig>"
+    package = io.BytesIO()
+    with zipfile.ZipFile(package, "w") as z:
+        uid = root["uuid"]
+        xml = sql_one(f"select xml from pp_object where uuid='{uid}'")
+        z.writestr(f"recordType/{uid}.xml",xml.replace("</recordType>",config+"</recordType>"))
+    c,r = dev.form(DEP+"/deployments",meta,[("p.zip",package.getvalue())])
+    assert c==200,r
+    eq("import event relationship",wait_for(dev,"deployments",r["uuid"])["status"],"COMPLETED")
+    def capture(name, column):
+        return model(name,[],[step(0,"core.0","Start",[1]),
+            step(1,"internal3.write_records_to_source","Add",[2],params=[
+                P_("RecordType","'recordType!JournalBatch'"),P_("Records",'a!map(title:"Batch")'),
+                P_("CaptureEvents","true()"),P_("AutomationType_uuid_"+column.replace("-","_"),'a!automationId("AI")')]),
+            step(2,"core.1","End",[])])
+    write = capture("Log batch",log["data"]["fields"][2]["uuid"])
+    eq("parent and event created",started(write,{})["status"],"completed")
+    eq("generated key links the event",sql_one("select method from appdata.journalline l join appdata.journalbatch b on b.id=l.batch"),"3")
+    def count_lines():
+        return adm("POST", S+"test",dict(expression="a!queryRecordType(recordType:'recordType!JournalBatch').data"))[1]["value"][0]["lineCount"]
+    eq("filtered child count",count_lines(),1)
+    assert sql("update appdata.journalline set method=2")
+    eq("changing the child refreshes the count",count_lines(),0)
+    bad = capture("Invalid event field",log["data"]["fields"][0]["uuid"])
+    eq("cannot supply the event primary key",started(bad,{})["status"],"paused")
+    eq("failed capture rolls back the parent",sql_one("select count(*) from appdata.journalbatch"),"1")
+
+    section("Image uploads into imported integer fields")
+    journal_type("ImageCard",[dict(name="photo",type="Integer")])
+    def save_photo(name, expr):
+        pm = model(name,[],[step(0,"core.0","Start",[1]),
+            step(1,"internal3.write_records_to_source","Save",[2],params=[
+                P_("RecordType","'recordType!ImageCard'"),P_("Records",f"a!map(id:8,photo:{expr})")]),
+            step(2,"core.1","End",[])])
+        return started(pm,{})["status"]
+    img = b"\x89PNG\r\n\x1a\nphoto"
+    own_image = adm.upload("cover.png",img)
+    other_image = ben.upload("private.png",img)
+    eq("another uploader's image cannot be linked",save_photo("Wrong uploader",f'todocument("{other_image}")'),"paused")
+    eq("link a typed upload",save_photo("Attach cover",f'todocument("{own_image}")'),"completed")
+    number = sql_one("select photo from appdata.imagecard where id=8")
+    assert number.isdigit(),number
+    image_url = "/suite/api/record-images/"+number
+    eq("retrieve the exact saved photo",adm.raw("GET",image_url)[1],img)
+    eq("clear the image",save_photo("Clear cover","null"),"completed")
+    eq("image link revoked",adm("GET",image_url)[0],404)
+    eq("writing a number succeeds",save_photo("Numeric field",number),"completed")
+    eq("a number alone cannot restore access",adm("GET",image_url)[0],404)
+
+    section("Preserve imported extensions on unchanged saves")
+    for kind, props in [("datatype",dict(fields=[dict(name="id",type="Integer",key=True)])),
+                        ("dataStore",{}),("portal",dict(url="empty-example"))]:
+        code, made = adm("POST",S+"objects",dict(kind=kind,name="Sample_"+kind,app=app,**props))
+        assert code==200,made
+        uid = made["uuid"]
+        # A vendor extension outside the model the editor understands.
+        original = sql_one(f"select xml from pp_object where uuid='{uid}'")+"<!--keep me-->"
+        original = re.sub(r"<versionUuid>[^<]+</versionUuid>", "<versionUuid>updated</versionUuid>",original)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf,"w") as z:
+            z.writestr(sql_one(f"select path from pp_object where uuid='{uid}'"),original)
+        code, deployment = dev.form(DEP+"/deployments",meta,[("p.zip",buf.getvalue())])
+        assert code==200,deployment
+        wait_for(dev,"deployments",deployment["uuid"])
+        url = S+"objects/"+enc(uid)
+        obj = adm("GET",url)[1]
+        before = sql_one(f"select xml from pp_object where uuid='{uid}'")
+        check(kind+" extension imported","<!--keep me-->" in before)
+        payload = dict(version=obj["version"],change=dict(name=obj["name"],description=obj["description"]))
+        if kind=="portal": payload["portal"]=obj["data"]
+        eq(kind+" saves",adm("PUT",url,payload)[0],200)
+        eq(kind+" retains XML",sql_one(f"select xml from pp_object where uuid='{uid}'"),before)
 
     section("Incoming flows")
     for mode in ("all", "first", "each"):

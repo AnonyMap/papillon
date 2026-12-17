@@ -26,6 +26,20 @@ fn eng<'a>(m: &'a Model, h: &'a H) -> Engine<'a> { Engine { model: m, host: h, p
     let m = Model { pvs: vec![pv("amount", "Integer"), pv("level", "Text")], nodes: vec![n(0, "core.0", &[1]), x, a, b, n(4, "core.1", &[])], ..Default::default() };
     for (v, want) in [(500, "high"), (5, "low")] { let (_, p, f) = go(&m, &H::default(), &[("amount", Value::Int(v))]); assert_eq!((p["level"].to_text().as_str(), f), (want, Flow::Completed)); }
 }
+#[test] fn unset_xor_branch_can_only_end() {
+    let mut x = n(1, "core.4", &[2,3]);
+    x.rules = vec![Rule { expr: "pv!stop".into(), to: -1 }];
+    x.default_to = Some(2);
+    let mut m = Model { pvs: vec![pv("stop","Boolean")], nodes: vec![n(0,"core.0",&[1]), x,
+        n(2,"internal.16",&[3]), n(3,"core.1",&[])], ..Default::default() };
+    for stop in [true,false] {
+        let (s,_,flow) = go(&m, &H::default(), &[("stop",Value::Bool(stop))]);
+        assert_eq!(flow, Flow::Completed);
+        assert_eq!(s.done.contains_key(&2), !stop);
+    }
+    m.nodes[3] = n(3,"internal.16",&[]);
+    assert_eq!(go(&m, &H::default(), &[("stop",Value::Bool(true))]).2, Flow::Failed);
+}
 #[test] fn complex_gateway_keeps_join_arrivals_for_retry() {
     let mut x = n(3, "core.5", &[4]); x.rules = vec![Rule { expr: "=pv!ok".into(), to: 4 }];
     let m = Model { pvs: vec![pv("ok", "Boolean")], nodes: vec![n(0, "core.0", &[1, 2]), n(1, "internal.16", &[3]), n(2, "internal.16", &[3]), x, n(4, "core.1", &[])], ..Default::default() };

@@ -367,7 +367,14 @@ impl<'a> Engine<'a> {
     fn choose(&self, s: &mut State, pvs: &mut Fields, n: &Node, t: &Token, ctx: &Ctx, one: bool) -> R<bool> {
         let env = self.env(pvs, None);
         let mut go = vec![];
-        for r in &n.rules { if self.eval(ctx, &r.expr, &env)?.truthy() { go.push(r.to); if one { break } } }
+        for r in &n.rules {
+            if !self.eval(ctx, &r.expr, &env)?.truthy() { continue }
+            let target = if r.to == -1 {
+                self.model.implicit_end(n).ok_or_else(|| ExprError::new("Choose an explicit destination for the gateway rule"))?
+            } else { r.to };
+            go.push(target);
+            if one { break }
+        }
         if go.is_empty() { go.extend(n.default_to.or_else(|| n.to.iter().map(|c| c.to).find(|c| !n.rules.iter().any(|r| r.to == *c)))); }
         if go.is_empty() { return Err(ExprError::new("No path matches and this gateway has no default path")) }
         self.completed(s, n, t);

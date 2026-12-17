@@ -78,6 +78,7 @@ pub fn references(src: &str) -> Vec<String> {
     for t in lex(src).unwrap_or_default() {
         match t.tok {
             Tok::Ref(id) if id.starts_with("urn:appian:translation-string:v1:") => v.push(id.trim_start_matches("urn:appian:translation-string:v1:").split('/').next().unwrap_or("").into()),
+            Tok::Ref(id) if id.starts_with("urn:appian:user-filter:v1:") => v.push(id.trim_start_matches("urn:appian:user-filter:v1:").split('/').next().unwrap_or("").into()),
             Tok::Ref(id) if sysrule(&id).is_none() => v.push(id),
             Tok::Name(n) if n.to_lowercase().starts_with("recordtype!{") => { if let Some(u) = n[12..].split('}').next() { v.push(format!("urn:appian:record-type:v1:{u}")) } }
             _ => {}

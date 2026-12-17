@@ -336,6 +336,38 @@ impl<'a> PHost<'a> {
         }
     }
 
+    /// Imported Write Records nodes bind event values by field UUID. Insert
+    /// through the normal writer inside the node's savepoint, after key allocation.
+    fn capture_events(&self, a: &Fields, updated: &Value) -> R<()> {
+        for row in updated.items() {
+            let Value::Typed(id, _) = &row else { return err("Event capture needs a typed record") };
+            let parent = self.reg.get(id).ok_or_else(|| x("Missing event source"))?;
+            let link = parent.data["eventRelationship"].as_str().unwrap_or("");
+            let rel = crate::store::list(&parent.data["relationships"], "uuid", link)
+                .ok_or_else(|| x("Configure the event relationship before capturing events"))?;
+            let key = crate::store::list(&parent.data["fields"], "uuid", rel["from"].as_str().unwrap_or(""))
+                .filter(|f| f["key"] == true).ok_or_else(|| x("Connect events to the primary key"))?;
+            let value = row.field(key["name"].as_str().unwrap_or("")).filter(|v| !v.is_null()).ok_or_else(|| x("Missing key after write"))?;
+            let table = self.record_table(&Value::obj("recordType", rel["target"].as_str().unwrap_or("")))?;
+            let foreign = table.cols.iter().find(|c| !c.key && rel["to"] == c.uuid).ok_or_else(|| x("Choose an event foreign key"))?;
+            let mut event = Fields::new();
+            for (name, input) in a {
+                let name = name.to_ascii_lowercase();
+                let Some((role, suffix)) = name.split_once("_uuid_") else { continue };
+                let uuid = suffix.replace('_', "-");
+                if !matches!(role, "eventtype" | "timestamp" | "automationtype" | "user" | "comment") { continue }
+                let col = table.cols.iter().find(|c| !c.key && c.calc.is_none() && c.uuid == uuid && c.uuid != foreign.uuid)
+                    .ok_or_else(|| x("An event field no longer matches the event record type"))?;
+                let items = input.items();
+                if items.len() > 1 { return err("Use one value per event field") }
+                event.insert(col.name.clone(), items.into_iter().next().unwrap_or(Value::Null));
+            }
+            if event.is_empty() { return err("Choose fields for the event") }
+            event.insert(foreign.name.clone(), value.clone());
+            self.insert_rows(&table, &Value::Typed(table.id.clone().into(), Arc::new(event)))?;
+        }
+        Ok(())
+    }
     fn write(&self, records: &Value, rt: Option<&Value>) -> R<Value> { self.wrote.set(true);
         let mut out = vec![];
         for r in records.items() {
@@ -475,7 +507,7 @@ impl<'a> PHost<'a> {
     /// One row per visible task or process, with the report columns as c0, c1 and so on.
     fn process_report(&self, a: &Fields) -> R<QueryResult> {
         let rid = match arg(a, "report") { Value::Obj(o) => o.id.clone(), v => v.to_text() };
-        let mine = rid == "My Tasks";
+        let mine = matches!(rid.as_str(), "My Tasks" | "SYSTEM_REPORT_ACTIVE_TASKS");
         let saved;
         let report = if mine {
             // Virtual report, available even in a new database. Never expand
@@ -638,6 +670,8 @@ impl<'a> PHost<'a> {
             report["columns"].as_array().unwrap().iter().filter(|c| c["field"].is_string()).map(|c| {
                 let mut config = c.clone();
                 let fields = config.as_object_mut().unwrap();
+                fields.entry("configuredDrilldown").or_insert(J::Null);
+                fields.entry("drilldownField").or_insert(J::Null);
                 fields.remove("expr");
                 fields.remove("id");
                 Value::from_json(&config)
@@ -1393,6 +1427,7 @@ impl ProcHost for PHost<'_> {
                     let table = self.record_table(&Value::obj("recordType", &**id))?;
                     Value::list(self.insert_rows(&table, rows)?)
                 } else { self.write(rows, Some(arg(a, "RecordType")))? };
+                if arg(a, "CaptureEvents").truthy() { self.capture_events(a, &updated)?; }
                 f(vec![("RecordsUpdated", updated), ("ErrorOccurred", Value::Bool(false))])
             },
             "internal3.delete_records_from_source" | "internal3.delete_records_from_source_23r4" => f(vec![("CountOfRecordsDeleted", Value::Int(self.delete(arg(a, "Records"))?)), ("ErrorOccurred", Value::Bool(false))]),

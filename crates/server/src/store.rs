@@ -94,6 +94,11 @@ impl Registry {
         Some(Value::obj(kind, path))
     }
     pub fn stored(&self, id: &str) -> Option<Value> {
+        if let Some(path) = id.strip_prefix("urn:appian:user-filter:v1:") {
+            let (owner, filter) = path.split_once('/')?;
+            list(&self.get(owner)?.data["filters"], "uuid", filter)?;
+            return Some(Value::obj("userFilter", path))
+        }
         for (p, k) in [(FIELD, "recordField"), (REL, "recordRelationship"), (ACTION, "recordAction"), (TYPE, "recordType")] { if let Some(x) = id.strip_prefix(p) { self.get(x.split('/').next()?)?; return Some(Value::obj(k, x)) } }
         self.get(id).map(|o| Value::obj(match o.kind.as_str() { "rulesFolder" | "communityKnowledgeCenter" => "folder", k => k }, &o.uuid))
     }

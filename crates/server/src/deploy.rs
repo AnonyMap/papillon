@@ -14,6 +14,11 @@ pub fn advice(message: &str, mode: &str) -> String {
     let designer = crate::terms::term(mode, "designer");
     let key = message.to_ascii_lowercase();
     let text = match key.as_str() {
+        "has an implicit end path" => "Papillon uses the only non-default path to End. Confirm this choice and set the XOR destination explicitly.",
+        "has an unset gateway destination" => "Set the destination of each rule in the process model before starting it.",
+        "requires a connected system plug-in" => "Papillon does not install connected system plug-ins. Replace the connector or configure an HTTP integration.",
+        "requires a remote ai skill" => "The definition is retained. Configure a local replacement before calling it.",
+        "has no portal pages" => "Add a page and a service account before publishing.",
         "uses a!mapfield()" => "Use a!safeLink() to open the location in a map service.",
         "uses a!exportdatastoreentitytoexcel()" => "Use the record list CSV export for spreadsheet data.",
         "uses regexextract()" => "Use regexfirstmatch() for the first matching substring.",
@@ -38,9 +43,15 @@ pub fn gaps_with(objects: &[Object], covered: &HashSet<String>) -> Vec<(Object, 
     for o in objects {
         let mut src: Vec<String> = ["definition", "expression", "listExpr"].iter().filter_map(|k| o.data[k].as_str().map(Into::into)).collect();
         let mut miss = BTreeSet::new();
+        if o.kind == "connectedSystem" && o.data["type"].as_str().is_some_and(|t| t.starts_with("plugin.")) { miss.insert("requires a connected system plug-in".into()); }
+        if o.kind == "aiSkill" && o.xml.contains("remoteDesignObject") { miss.insert("requires a remote AI skill".into()); }
+        if o.kind == "portal" && o.data["pages"].as_array().is_some_and(Vec::is_empty) { miss.insert("has no portal pages".into()); }
         if o.kind == "processModel" {
             match papillon_process::parse(&o.xml) {
                 Ok(m) => for n in &m.nodes {
+                    if n.rules.iter().any(|r| r.to == -1) {
+                        miss.insert(if m.implicit_end(n).is_some() { "has an implicit end path" } else { "has an unset gateway destination" }.into());
+                    }
                     if crate::plugins::step(&n.kind).is_none() && !STEPS.contains(&n.kind.as_str()) && !covered.contains(&n.kind) { miss.insert(format!("uses the “{}” step ({})", papillon_process::model::kind_label(&n.kind), n.kind)); }
                     src.extend(n.params.iter().map(|p| p.expr.clone()).chain(n.outputs.iter().map(|x| x.expr.clone())).chain(n.form.iter().map(|f| f.expression.clone())));
                 },
@@ -95,7 +106,7 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
         if reg.named(&o.kind, &o.name).is_some_and(|x| x.uuid != o.uuid && x.kind == o.kind) && matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "group" | "recordType") { errors.push(json!({ "errorMessage": format!("A different {} named {} already exists here", o.kind, o.name), "objectName": o.name, "objectUuid": o.uuid })); bad.insert(o.uuid.clone()); }
     }
     let mode = app.cfg.effective(c, "ui.terminology")?;
-    for (o, m) in gaps_with(&p.objects, &standins(c)?) { warnings.push(json!({ "warningMessage": format!("Not supported yet: {m}. {}", advice(&m, &mode)), "objectName": o.name, "objectUuid": o.uuid })) }
+    for (o, m) in gaps_with(&p.objects, &standins(c)?) { warnings.push(json!({ "warningMessage": format!("This object {m}. {}", advice(&m, &mode)), "objectName": o.name, "objectUuid": o.uuid })) }
     let total = p.objects.len() + p.problems.iter().filter(|x| x.error).count();
     let (mut ok, mut skipped) = (0, 0);
     // Scripts commit before the objects. Don't change the database for a package that can't import cleanly
@@ -111,7 +122,7 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
         if bad.contains(&o.uuid) { log.push(format!("FAILED   {:<16} {}: the name is already used by another object", o.kind, o.name)); continue }
         let settings = ic.entries.keys().any(|(_, u)| *u == o.uuid);
         // The override row, not the text, tells us about an earlier customized import
-        let mut same = reg.get(&o.uuid).is_some_and(|x| x.xml == o.xml || (!o.version.is_empty() && x.pkg_version == o.version && x.version == 1));
+        let mut same = reg.get(&o.uuid).is_some_and(|x| x.kind == o.kind && (x.xml == o.xml || (!o.version.is_empty() && x.pkg_version == o.version && x.version == 1)));
         // A designer can change application membership, schedules and API settings without rotating the package version UUID.
         // Unlike customized constants, these objects retain the deployed XML.
         if same && matches!(o.kind.as_str(), "application" | "processModel" | "webApi") {
@@ -119,7 +130,7 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
         }
         // Re-importing the same XML upgrades a previously unreadable policy.
         if same && o.kind == "recordType" {
-            same = reg.get(&o.uuid).is_some_and(|x| x.data["rowSecurity"] == o.data["rowSecurity"] && x.data["recordSecurity"] == o.data["recordSecurity"]);
+            same = reg.get(&o.uuid).is_some_and(|x| x.data["actions"] == o.data["actions"] && x.data["eventRelationship"] == o.data["eventRelationship"] && x.data["rowSecurity"] == o.data["rowSecurity"] && x.data["recordSecurity"] == o.data["recordSecurity"]);
         }
         if same && o.kind == "document" {
             let dir = format!("content/{}/", o.uuid);
@@ -128,7 +139,12 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
                 same = crate::documents::matches(c, &o.uuid, ext, bytes)?;
             }
         }
-        if same && !settings && !ic.force_update() { skipped += 1; log.push(format!("SKIPPED  {:<16} {}: no changes", o.kind, o.name)); continue }
+        if same && !settings && !ic.force_update() {
+            // Dependency files can change without an application XML revision.
+            if go && o.kind == "application" {
+                if let Err(e) = save_plugins(c, &o.uuid, &p) { let _ = c.batch_execute("rollback"); return Err(e) }
+            }
+            skipped += 1; log.push(format!("SKIPPED  {:<16} {}: no changes", o.kind, o.name)); continue }
         if !go { ok += 1; continue }
         c.batch_execute("savepoint o")?;
         match import_one(app, c, o, &ic, &p, user) {
@@ -155,9 +171,23 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
     summary["databaseScripts"] = json!(scripts);
     Ok(Outcome { summary, log: log.join("\n"), failed })
 }
+// Keep package requirements separate from editable XML and never install code.
+fn save_plugins(c: &mut Conn, id: &str, p: &Package) -> Result<()> {
+    let key = format!("app-plugins.{id}");
+    if let Some(bytes) = p.files.get("META-INF/plugins.txt") {
+        let text = std::str::from_utf8(bytes).context("Expected UTF-8 in plugins.txt")?;
+        if text.contains('\0') { bail!("Unexpected zero byte in plugins.txt") }
+        c.execute("insert into pp_setting(key,value) values ($1,$2) on conflict(key) do update set value=excluded.value", &[&key, &json!(text)])?;
+    } else {
+        c.execute("delete from pp_setting where key=$1", &[&key])?;
+    }
+    Ok(())
+}
+
 fn import_one(app: &App, c: &mut Conn, o: &Object, ic: &icf::Icf, p: &Package, user: &str) -> Result<Vec<String>> {
     let mut notes = vec![];
     let mut o = o.clone();
+    if o.kind == "application" { save_plugins(c, &o.uuid, p)?; }
     if o.kind == "constant" {
         if let Some(v) = ic.get("content", &o.uuid, "VALUE") {
             let list = o.data["type"].as_str().is_some_and(|t| t.ends_with("?list"));
@@ -274,12 +304,22 @@ pub fn export(cfg: &crate::config::Config, c: &mut Conn, reg: &Registry, ids: &[
     want.sort(); want.dedup();
     let mut objs = vec![];
     let mut files = BTreeMap::new();
+    let mut inventories = BTreeSet::new();
     for u in &want {
         let Some(o) = reg.get(u) else { continue };
         if o.xml.is_empty() || !visible(&o) { continue } // built-in groups exist everywhere
+        if o.kind == "application" {
+            let key = format!("app-plugins.{u}");
+            if let Some(row) = c.query_opt("select value from pp_setting where key=$1", &[&key])? {
+                if let J::String(text) = row.get(0) { inventories.insert(text); }
+            }
+        }
         let x = export_object(c, reg, &o, &visible)?;
         if o.kind == "document" { if let Some(r) = c.query_opt("select ext,bytes,object_key,size from pp_document where id=$1 and portal_screen is null", &[u])? { files.insert(format!("content/{u}/file.{}", r.get::<_, String>(0)), crate::documents::read(cfg, &r, 1)?); } }
         objs.push(x);
+    }
+    if !inventories.is_empty() {
+        files.insert("META-INF/plugins.txt".into(), inventories.into_iter().collect::<Vec<_>>().join("\r\n").into_bytes());
     }
     if objs.is_empty() { bail!("There is nothing to export") }
     let list: Vec<(String, String)> = objs.iter().map(|o| (o.path.clone(), o.xml.clone())).collect();

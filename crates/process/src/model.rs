@@ -252,6 +252,18 @@ pub fn parse(xml: &str) -> Result<Model> {
     })
 }
 
+impl Model {
+    /// Some exports leave a rule destination unset. Only infer a plain
+    /// end event, never a write, task or another branch. Keep the XML intact.
+    pub fn implicit_end(&self, n: &Node) -> Option<i64> {
+        if n.kind != "core.4" || n.rules.len() != 1 || n.rules[0].to != -1 || n.to.len() != 2 { return None }
+        let default = n.default_to?;
+        if !n.to.iter().any(|c| c.to == default) { return None }
+        let other = n.to.iter().find(|c| c.to != default)?.to;
+        self.nodes.iter().find(|x| x.id == other && x.kind == "core.1" && x.to.is_empty()).map(|x| x.id)
+    }
+}
+
 // ---- Writing ----------------------------------------------------------
 
 fn loc(v: &str) -> String { format!("<string-map><pair><locale country=\"US\" lang=\"en\" variant=\"\"/><value>{}</value></pair></string-map>", esc(v)) }

@@ -261,6 +261,16 @@ impl Table {
         Ok(())
     }
     pub fn sql(&self) -> String { format!("appdata.{}", ident(&self.name)) }
+    /// Recheck both the visible field and the guarded row at download time.
+    pub fn has_image(&self, c: &mut impl GenericClient, reg: &Registry, guards: &Guards, field: &str, row: &str, number: i64) -> R<bool> {
+        let Some(col) = self.cols.iter().find(|x| x.uuid == field && x.calc.is_none() && pg(&x.ty) == "bigint") else { return Ok(false) };
+        let key = self.key()?;
+        let mut q = Q { reg, guards, args: vec![Some(row.into()), Some(number.to_string())], guarding: false };
+        let g = q.guard_on(self, 0)?;
+        let sql = format!("select 1 from {} t0 where t0.{}=$1::text::{} and t0.{}=$2::text::bigint{g} limit 1",
+            self.sql(), ident(&key.column), pg(&key.ty), ident(&col.column));
+        Ok(!run(c, &sql, &q.args)?.is_empty())
+    }
     /// True if a record this person can see holds the document.
     pub fn references_document(&self, c: &mut impl GenericClient, id: &str, reg: &Registry, guards: &Guards) -> anyhow::Result<bool> {
         let cols: Vec<_> = self.cols.iter().filter(|f| f.live.is_none() && short(&f.ty).eq_ignore_ascii_case("document")).map(|f| format!("t0.{}", ident(&f.column))).collect();
@@ -1024,6 +1034,7 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
     }
     let ctx = papillon_expr::Ctx::new(reader);
     t.refresh(&ctx, &mut rs)?;
+    related_counts(c, &q, t, &mut rs, &ctx)?;
     related(c, &q, t, &mut rs, &want, 0, &ctx)?;
     let ids = t.key().map(|k| rs.iter().map(|r| r[&k.name].clone()).collect()).unwrap_or_default();
     // Project entity rows only after collecting the paging identifiers.
@@ -1045,6 +1056,52 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
     let id: Arc<str> = Arc::from(t.id.as_str());
     Ok(QueryResult { columns: vec![], rows: rs.into_iter().map(|r| Value::Typed(id.clone(), Arc::new(r))).collect(), total, start, batch, ids, sort: p.field("sort").cloned().unwrap_or(Value::Null) })
 }
+/// A related COUNT depends on the reader and changes when a child is
+/// written. Group the visible children for this page in one guarded query.
+fn related_counts(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], ctx: &papillon_expr::Ctx) -> R<()> {
+    if rs.is_empty() { return Ok(()) }
+    for col in &t.cols {
+        let Some(expr) = col.calc.as_deref().filter(|s| s.to_ascii_lowercase().contains("measure")) else { continue };
+        use papillon_expr::ExprKind::{Call, Name, Ref};
+        let Ok(tree) = papillon_expr::parse(expr) else { continue };
+        let Call(fun, _) = &tree.kind else { continue };
+        match &fun.kind {
+            Name(domain, name) if domain == "a" && name.eq_ignore_ascii_case("measure") => {}
+            Ref(id) if papillon_expr::eval::sysrule(id).is_some_and(|n| n.eq_ignore_ascii_case("measure")) => {}
+            _ => continue,
+        }
+        let m = ctx.eval(&tree, &papillon_expr::Env::root())?;
+        if !m.field("#t").is_some_and(|v| v.to_text() == "measure") ||
+            !m.field("function").is_some_and(|v| v.to_text().eq_ignore_ascii_case("COUNT")) { continue }
+        for row in rs.iter_mut() { row.insert(col.name.clone(), Value::Null); }
+        let Some(field) = m.field("field") else { continue };
+        if q.hidden_field(field) { continue }
+        let (path, counted) = q.field(t, field)?;
+        let [rel] = path.as_slice() else { continue };
+        let (child, _, fk) = q.hop(t, rel)?;
+        let key = t.col(rel["from"].as_str().unwrap_or(""))?;
+        let mut g = Q { reg: q.reg, guards: q.guards, guarding: false, args: vec![None] };
+        let mut conditions = g.guard_on(&child, 0)?;
+        if let Some(f) = m.field("filters") {
+            if let Some(sql) = g.filter(&child, f, false)? { conditions.push_str(&format!(" and {sql}")); }
+        }
+        let keys = rs.iter().map(|r| bind(&r[&key.name], &key.ty)).collect::<R<Vec<_>>>()?.into_iter().flatten().collect::<Vec<_>>();
+        let mut params: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&keys];
+        params.extend(g.args.iter().skip(1).map(|a| a as &(dyn postgres::types::ToSql + Sync)));
+        let fk_type = &child.col(rel["to"].as_str().unwrap_or(""))?.ty;
+        let matches = if pg(&key.ty) == pg(fk_type) { format!("t0.{}=any($1::text[]::{}[])", ident(&fk), pg(fk_type)) }
+            else { format!("t0.{}::text=any($1::text[])", ident(&fk)) };
+        let sql = format!("select t0.{0}::text,count(t0.{1}) from {2} t0 where {matches}{conditions} group by 1",
+            ident(&fk), ident(&counted.column), child.sql());
+        let counts: std::collections::HashMap<String,i64> = c.query(&sql, &params).map_err(db)?.iter().map(|r| (r.get(0),r.get(1))).collect();
+        for row in rs.iter_mut() {
+            let n = bind(&row[&key.name], &key.ty)?.and_then(|k| counts.get(&k).copied()).unwrap_or(0);
+            row.insert(col.name.clone(), Value::Int(n));
+        }
+    }
+    Ok(())
+}
+
 /// Loads related records one relationship at a time and nests them under the relationship's name.
 fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want: &[Vec<J>], depth: usize, ctx: &papillon_expr::Ctx) -> R<()> {
     if rs.is_empty() || depth > 5 { return Ok(()) }
@@ -1071,6 +1128,7 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
         let mut sub: Vec<Fields> = found.iter().map(|r| to.cols.iter().enumerate().map(|(i, x)| (x.name.clone(), read(r.get(i), &x.ty))).collect()).collect();
         let deeper: Vec<Vec<J>> = want.iter().filter(|x| x.len() > depth + 1 && x[depth]["uuid"] == r["uuid"]).cloned().collect();
         to.refresh(ctx, &mut sub)?;
+        related_counts(c, q, &to, &mut sub, ctx)?;
         related(c, q, &to, &mut sub, &deeper, depth + 1, ctx)?;
         let many = r["type"].as_str().unwrap_or("").ends_with("TO_MANY");
         let id: Arc<str> = Arc::from(to.id.as_str());
@@ -1107,6 +1165,7 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
         let mut f = f.clone();
         let mut args = vec![];
         let mut cols = vec![];
+        let mut images = vec![];
         let given = f.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key.name)).map(|(_, v)| v.clone()).unwrap_or(Value::Null);
         for x in t.cols.iter().filter(|x| x.calc.is_none()) {
             let Some((_, v)) = f.iter().find(|(k, _)| k.eq_ignore_ascii_case(&x.name)) else { continue };
@@ -1115,6 +1174,16 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
                 args.push(Some(entity_list(reg, item, v, false)?.to_plain_json().to_string()));
             } else if let Some(ty) = reg.get(&x.ty).filter(|o| o.kind == "datatype" && t.rt.is_none() && !v.is_null()) {
                 args.push(Some(embedded(reg, &ty, v, 0, false)?.to_plain_json().to_string()));
+            } else if matches!(v, Value::Obj(doc) if doc.kind == "document") && t.rt.is_some() && !x.key && pg(&x.ty) == "bigint" {
+                let document = v.to_text();
+                // An integer alone can never create a document grant.
+                if x.uuid.is_empty() || pg(&key.ty) != "bigint" || reg.get(&document).is_some() { return err("Choose a new uploaded image") }
+                let number: i64 = c.query_opt("select nextval('pp_record_image_number_seq') from pp_document
+                    where id=$1 and lower(created_by)=lower($2) and portal_screen is null
+                    and lower(ext) in ('png','jpg','jpeg','gif','webp')", &[&document, &actor]).map_err(db)?
+                    .ok_or_else(|| ExprError::new("Choose a new uploaded image"))?.get(0);
+                images.push((x, document, number));
+                args.push(Some(number.to_string()));
             } else { args.push(bind(v, &x.ty)?); }
             cols.push((ident(&x.column), format!("${}::text::{}", args.len(), pg(&x.ty)), x.key));
         }
@@ -1185,6 +1254,24 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
                 where n > coalesce(pg_sequence_last_value($1::text::regclass), 0)", t.sql()), &[&sequence]).map_err(db)?;
         }
         let name = f.keys().find(|n| n.eq_ignore_ascii_case(&key.name)).cloned().unwrap_or(key.name.clone());
+        if t.rt.is_some() && !given.is_empty() && pg(&key.ty) == "bigint" {
+            // Clearing or replacing an image revokes its link. A later
+            // numeric write must not make a removed attachment reappear.
+            let changed: Vec<_> = t.cols.iter().filter(|x| !x.key && pg(&x.ty) == "bigint" &&
+                f.keys().any(|k| k.eq_ignore_ascii_case(&x.name))).collect();
+            if !changed.is_empty() {
+                let current = changed.iter().enumerate().map(|(i,x)| format!("(i.field=${} and i.number is distinct from t0.{})", i+3, ident(&x.column))).collect::<Vec<_>>().join(" or ");
+                let mut params: Vec<String> = vec![t.id.clone(), id.to_text()];
+                params.extend(changed.iter().map(|x| x.uuid.clone()));
+                let args = params.iter().map(|v| v as &(dyn postgres::types::ToSql + Sync)).collect::<Vec<_>>();
+                c.execute(&format!("delete from pp_record_image i using {} t0 where i.rt=$1 and i.row_id=$2 and t0.{k}=$2::text::bigint and ({current})", t.sql()), &args).map_err(db)?;
+            }
+        }
+        for (field, document, number) in images {
+            c.execute("insert into pp_record_image(number,document,rt,field,row_id) values ($1,$2,$3,$4,$5)
+                on conflict(rt,field,row_id) do update set number=excluded.number,document=excluded.document",
+                &[&number, &document, &t.id, &field.uuid, &id.to_text()]).map_err(db)?;
+        }
         f.insert(name, id);
         if let (Some(rt), true) = (&t.rt, !insert_only && depth < 5) {
             for r in rt.data["relationships"].as_array().into_iter().flatten().filter(|r| r["type"].as_str().unwrap_or("").starts_with("ONE")) {
@@ -1244,6 +1331,9 @@ pub fn delete(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
     let ids: Vec<String> = data.items().iter().map(|v| bind(v.field(&key.name).unwrap_or(v), &key.ty)).collect::<R<Vec<_>>>()?.into_iter().flatten().collect();
     let k = ident(&key.column);
     let rows = c.query(&format!("delete from {} where {k}::text = any($1) returning {k}::text", t.sql()), &[&ids]).map_err(db)?;
+    if t.rt.is_some() && !rows.is_empty() {
+        c.execute("delete from pp_record_image where rt=$1 and row_id=any($2)", &[&t.id, &ids]).map_err(db)?;
+    }
     for rt in t.tracked(reg) {
         for row in &rows { rt.log(c, &row.get::<_, String>(0), actor, "Deleted", &J::Null, &J::Null)? }
     }

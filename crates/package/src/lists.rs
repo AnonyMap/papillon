@@ -205,8 +205,9 @@ fn sync(xml: &str, at: &[&str], tag: &'static str, key: &str, items: &[&J], text
         for (j, x) in texts { if let (Some(v), Some(c)) = (it[*j].as_str(), n.child(x)) { e.text(c, v) } }
         if matches!(tag, "relatedActionCfg" | "recordListActionCfg") {
             if let Some(title) = it["title"].as_str() {
-                let dynamic = it["titleIsExpr"].as_bool().unwrap_or_else(|| n.txt("staticTitleString").is_empty());
-                let (wanted, other) = if dynamic { ("titleExpr","staticTitleString") } else { ("staticTitleString","titleExpr") };
+                let literal = if n.child("staticTitle").is_some() { "staticTitle" } else { "staticTitleString" };
+                let dynamic = it["titleIsExpr"].as_bool().unwrap_or_else(|| n.txt(literal).is_empty());
+                let (wanted, other) = if dynamic { ("titleExpr",literal) } else { (literal,"titleExpr") };
                 if let Some(child) = n.child(wanted) {
                     e.text(child, title);
                     if dynamic { if let Some(old) = n.child(other) { e.text(old, "") } }
@@ -445,7 +446,7 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
     if let Some(v) = get("views") { x = sync(&x, &["recordType"], "detailViewCfg", "url", &v, &[("name", "nameExpr"), ("ui", "uiExpr"), ("visible", "visibilityExpr")], &view, &["isSystem", "titleExpr"])?; }
     if let Some(f) = get("filters") { x = filters(&x, &f)?; }
     if let Some(a) = get("actions") {
-        let t = &[("context", "contextExpr"), ("visible", "visibilityExpr"), ("icon", "iconId"), ("description", "staticDescriptionString"), ("dialogSize", "dialogSize")];
+        let t = &[("context", "contextExpr"), ("visible", "visibilityExpr"), ("icon", "iconId"), ("description", "staticDescriptionString"), ("description", "staticDescription"), ("dialogSize", "dialogSize")];
         let (l, r): (Vec<&J>, Vec<&J>) = a.into_iter().partition(|a| a["list"] == true);
         x = sync(&x, &["recordType"], "relatedActionCfg", "uuid", &r, t, &action, &["titleExpr"])?;
         x = sync(&x, &["recordType"], "recordListActionCfg", "uuid", &l, t, &action, &["titleExpr"])?;
@@ -506,6 +507,19 @@ mod tests {
         assert_eq!(data["events"], false);
         assert!(update("recordType", &x, &json!({"eventLabels":{"Updated":"x".repeat(121)}})).is_err());
         assert!(!update("recordType", &x, &json!({"eventLabels":{}})).unwrap().contains("papillon-event-labels"));
+    }
+    #[test] fn short_list_action_tags() {
+        let (_, path, base) = record_type("Ticket", "Tickets", "", "ticket");
+        let xml = update("recordType", &base, &json!({"actions":[{"list":true,"uuid":"open","title":"Open","description":"Details","target":"flow"}]})).unwrap()
+            .replace("staticTitleString","staticTitle").replace("staticDescriptionString","staticDescription");
+        let mut data = crate::parse_object(&path, &xml).unwrap().data;
+        assert_eq!(data["actions"][0]["title"], "Open");
+        assert_eq!(data["actions"][0]["titleIsExpr"], false);
+        assert_eq!(data["actions"][0]["description"], "Details");
+        assert_eq!(update("recordType",&xml,&json!({"actions":data["actions"]})).unwrap(), xml);
+        data["actions"][0]["title"] = json!("Start");
+        let edit = update("recordType",&xml,&json!({"actions":data["actions"]})).unwrap();
+        assert_eq!(edit, xml.replace(">Open<",">Start<"));
     }
     #[test] fn build_and_edit_a_record_type() {
         let (u, p, x) = record_type("Task & co", "Tasks", "d", "task");
