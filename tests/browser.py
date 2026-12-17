@@ -349,6 +349,14 @@ with sync_playwright() as p:
 
     from star_plugin import stars
     installer = person("admin")
+    assert installer.evaluate("""async () => {
+        const {render} = await import('/suite/static/render.js');
+        return [false, true].map(readOnly => {
+            const field = render({'#t':'encryptedTextField', '#id':'pin', readOnly}, {}).querySelector('input');
+            return [field.type, field.readOnly, field.autocomplete];
+        });
+    }""") == [["password", False, "new-password"], ["password", True, "off"]]
+    done("password autocomplete hints for editable and read-only Encrypted Text")
     installer.goto(URL + "/suite/admin/plugins")
     installer.get_by_role("button", name="Upload component").click()
     installer.get_by_label("Component ZIP").set_input_files({"name":"stars.zip", "mimeType":"application/zip", "buffer":stars()})

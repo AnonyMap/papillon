@@ -38,12 +38,12 @@ fn sensitive(v: &Value) -> bool {
 
 // Display JSON hides differences between secrets. Compare only scalar secrets
 // with expression equality, since "=" broadcasts a scalar over a list.
-fn same_output(a: &Value, b: &Value) -> Result<bool> {
+fn same_output(ctx: &Ctx, a: &Value, b: &Value) -> Result<bool> {
     match (a, b) {
         (Value::List(x), Value::List(y)) => {
             if x.len() != y.len() { return Ok(false) }
             for (left, right) in x.iter().zip(y.iter()) {
-                if !same_output(left, right)? { return Ok(false) }
+                if !same_output(ctx, left, right)? { return Ok(false) }
             }
         }
         (Value::List(_), _) | (_, Value::List(_)) => return Ok(false),
@@ -51,10 +51,10 @@ fn same_output(a: &Value, b: &Value) -> Result<bool> {
             if x.len() != y.len() { return Ok(false) }
             for (key, left) in x.iter() {
                 let Some(right) = y.get(key) else { return Ok(false) };
-                if !same_output(left, right)? { return Ok(false) }
+                if !same_output(ctx, left, right)? { return Ok(false) }
             }
         }
-        (Value::Encrypted(_), _) | (_, Value::Encrypted(_)) => return Ok(papillon_expr::eval::binary("=", a, b)?.truthy()),
+        (Value::Encrypted(_), _) | (_, Value::Encrypted(_)) => return Ok(ctx.binary("=", a, b)?.truthy()),
         _ => return Ok(a.to_plain_json() == b.to_plain_json()),
     }
     Ok(true)
@@ -73,7 +73,7 @@ fn one(h: &PHost, o: &crate::store::Obj, c: &J) -> Result<Option<String>> {
     Ok(match c["assert"]["kind"].as_str().unwrap_or("runs") {
         "output" => {
             let want = ctx.run(&refs::to_stored(check, "", &*h.reg)?, &Env::root())?;
-            if same_output(&want, &out)? { None }
+            if same_output(&ctx, &want, &out)? { None }
             else if sensitive(&want) || sensitive(&out) { Some("Encrypted Text does not match".into()) }
             else { Some(format!("Expected {}, got {}", want.to_text(), out.to_text())) }
         }

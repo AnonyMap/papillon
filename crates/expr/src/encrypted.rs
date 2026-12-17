@@ -30,7 +30,16 @@ impl std::fmt::Debug for EncryptedText {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::configure;
+pub use native::{configure, Rotation};
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(deprecated)] // ring exposes this primitive through its legacy module.
+pub(crate) fn equal(a: &str, b: &str) -> bool {
+    ring::constant_time::verify_slices_are_equal(a.as_bytes(), b.as_bytes()).is_ok()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn equal(_: &str, _: &str) -> bool { false }
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -44,12 +53,29 @@ mod native {
     static KEY: OnceLock<LessSafeKey> = OnceLock::new();
     const CONTEXT: &[u8] = b"Papillon EncryptedText v1";
 
+    const VERSION: u8 = 1;
+
+    fn derive(secret: &str) -> LessSafeKey {
+        let bytes = Sha256::new().chain_update(CONTEXT).chain_update(secret.as_bytes()).finalize();
+        LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &bytes).expect("SHA-256 supplies a 256-bit key"))
+    }
+
     pub fn configure(secret: &str) {
-        if secret.len() < 16 { return }
-        KEY.get_or_init(|| {
-            let bytes = Sha256::new().chain_update(CONTEXT).chain_update(secret.as_bytes()).finalize();
-            LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &bytes).expect("SHA-256 supplies a 256-bit key"))
-        });
+        if secret.len() >= 16 { KEY.get_or_init(|| derive(secret)); }
+    }
+
+    /// Offline maintenance only. Keep the installed read key unchanged until restart.
+    pub struct Rotation(LessSafeKey);
+
+    impl Rotation {
+        pub fn new(next: &str) -> Result<Self> {
+            if next.len() < 16 { return Err(ExprError::new("New secret.key is too short")) }
+            Ok(Self(derive(next)))
+        }
+
+        pub fn rewrap(&self, value: &EncryptedText) -> Result<EncryptedText> {
+            EncryptedText::seal_with(&self.0, &value.open()?)
+        }
     }
 
     fn key() -> Result<&'static LessSafeKey> {
@@ -58,18 +84,23 @@ mod native {
 
     impl EncryptedText {
         pub(crate) fn seal(text: &str) -> Result<Self> {
+            Self::seal_with(key()?, text)
+        }
+
+        fn seal_with(key: &LessSafeKey, text: &str) -> Result<Self> {
             let mut nonce = [0; 12];
             let failure = |_| ExprError::new("Could not encrypt Encrypted Text");
             SystemRandom::new().fill(&mut nonce).map_err(failure)?;
             let mut body = text.as_bytes().to_vec();
-            key()?.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(CONTEXT), &mut body).map_err(failure)?;
-            Ok(Self(STANDARD.encode([nonce.as_slice(), &body].concat()).into()))
+            key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(CONTEXT), &mut body).map_err(failure)?;
+            Ok(Self(STANDARD.encode([&[VERSION], nonce.as_slice(), &body].concat()).into()))
         }
 
         /// For equality and the value slot of an authorized password control only.
         pub fn open(&self) -> Result<String> {
             let failure = || ExprError::new("Could not read Encrypted Text. Check secret.key on every node");
             let mut bytes = STANDARD.decode(self.0.as_bytes()).map_err(|_| failure())?;
+            let Some((&mut VERSION, bytes)) = bytes.split_first_mut() else { return Err(failure()) };
             let (nonce, body) = bytes.split_at_mut_checked(12).ok_or_else(failure)?;
             let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| failure())?;
             let plain = key()?.open_in_place(nonce, Aad::from(CONTEXT), body).map_err(|_| failure())?;
@@ -118,9 +149,22 @@ mod tests {
             assert_eq!(ctx.run(expr, &env).unwrap(), Value::Bool(true), "{expr}");
         }
         assert_eq!(ctx.run("text(ri!secret, \"0.00\")", &env).unwrap(), Value::text(MASK));
-        let mut corrupt = data[TAG].as_str().unwrap().to_string();
-        corrupt.replace_range(0..1, if corrupt.starts_with('A') { "B" } else { "A" });
-        for bad in [corrupt.as_str(), "AA==", "invalid"] {
+        let compare = |n| format!("a!forEach(items:enumerate({n}),expression:ri!secret=text(fv!item))");
+        assert!(Ctx::new(&NullHost).run(&compare(20), &env).is_ok());
+        for expr in [compare(21), "ri!secret = a!forEach(enumerate(21),text(fv!item))".into(),
+            "a!forEach(enumerate(11),ri!again=ri!secret)".into()] {
+            let err = Ctx::new(&NullHost).run(&expr, &env).unwrap_err();
+            assert!(err.to_string().contains("20 decryptions"), "{err}");
+        }
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let mut bytes = STANDARD.decode(data[TAG].as_str().unwrap()).unwrap();
+        assert_eq!(bytes[0], 1);
+        bytes[0] = 2;
+        let unknown = STANDARD.encode(&bytes);
+        bytes[0] = 1;
+        *bytes.last_mut().unwrap() ^= 1;
+        let corrupt = STANDARD.encode(&bytes);
+        for bad in [unknown.as_str(), corrupt.as_str(), "AA==", "invalid"] {
             data[TAG] = json!(bad);
             env.set("ri", "secret", Value::from_storage(&data));
             assert!(ctx.run("ri!secret = ri!check", &env).is_err());

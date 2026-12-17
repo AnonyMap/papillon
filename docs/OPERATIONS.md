@@ -82,6 +82,21 @@ Environment variables win over files: `db.host` is `PAPILLON_DB_HOST`. Adding `_
 
 **`secret.key` must be the same on every node.** It encrypts stored credentials and [Encrypted Text](COMPATIBILITY.md#encrypted-text). Keep a copy away from the database backup.
 
+### Encrypted Text maintenance
+
+Rehearse both commands on a restored copy first. Schedule downtime, stop every node and suspend automatic restarts. Save a database backup and the matching key separately. Allow room for a transaction that rewrites the affected rows and generates WAL. Run the commands once from a node configured with the **current** key. Each command commits its counts to the database audit chain in the same transaction as the data. On failure, correct the reported problem before retrying.
+
+**Upgrading from clear values.** Finish outstanding edits before the maintenance window. Run `papillon migrate` to update the schema, then `papillon migrate encrypted-text`. If screens remain, use `papillon migrate encrypted-text --discard-screens` to close them all. This discards unsent edits, including previews and local variables that may hold clear copies. Reopen tasks after restart.
+
+The command checks existing credentials against the configured key, reads each saved model version and seals declared Encrypted Text variables, task inputs, archive variables and repeated items drawn directly from a typed list. It verifies existing seals and can be rerun. If a required version was pruned, restore the exact version from backup and retry. Check the `migrate-encrypted-text` audit counts, Monitor, repair and a waiting task. Review untyped copies, process names, logs, literal defaults, saved tests, package files and design history separately. Old backups, WAL and previous disk pages can still contain clear data. Protect them through retirement. Unversioned development seals require the original development build to read them.
+
+**Rotating the key.** Never replace `secret.key` first.
+
+1. Store a fresh random key in a protected, single-line file outside the application and backup directories. For example, run `(umask 077 && set -C && openssl rand -hex 32 > /secure/next-key)` in a location accessible only to the service owner. Keep a recovery copy.
+2. With all nodes stopped, run `papillon secret rotate --new-key-file /secure/next-key`. This re-encrypts sealed process, task, archive and screen state, connected system and portal secrets, identity provider and mailbox credentials, OAuth tokens and two-step sign-in seeds. A damaged credential or seal aborts the transaction. Configuration files stay unchanged.
+3. After success, install that same file as `PAPILLON_SECRET_KEY_FILE` on every node or update each node’s configured `secret.key` securely. A node using the old key will refuse to start. Check the `secret-rotate` audit entry if the command was interrupted and the outcome is uncertain.
+4. Restart and verify a waiting task, an existing form, two-step sign-in and a connected system. Take a new backup. To roll back, restore the pre-rotation database and old key together. Keep old keys protected for as long as their backups are needed.
+
 ### Account and audit settings
 
 | Setting or command | Default | Behavior |

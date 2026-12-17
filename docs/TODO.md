@@ -14,7 +14,6 @@ Order within a section is roughly by value.
 
 ## Operations
 
-- [ ] Provide a migration for pre-upgrade clear Encrypted Text values and a key rotation procedure covering live screens, waiting tasks and archived processes. See [Encrypted Text](COMPATIBILITY.md#encrypted-text).
 
 - [ ] Check Web API rate-limit settings against real exports. Papillon stores shared and per-user overrides in `papillonRequestsPerMinute` and `papillonCallerRequestsPerMinute`. Measure contention on a busy API shared across nodes.
 

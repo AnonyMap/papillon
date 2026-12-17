@@ -187,6 +187,7 @@ pub struct Ctx<'h> {
     pub ui: RefCell<UiState>,
     depth: Cell<u32>,
     steps: Cell<u64>,
+    decryptions: Cell<u8>,
     pub saving: Cell<bool>,
     pub page_width: Option<u64>,
     pub responsive: Cell<bool>,
@@ -310,7 +311,7 @@ pub fn sysrule(id: &str) -> Option<&str> {
 }
 
 impl<'h> Ctx<'h> {
-    pub fn new(host: &'h dyn Host) -> Self { Ctx { profile: None, host, ui: Default::default(), depth: Cell::new(0), steps: Cell::new(0), page_width: None, now_ms: chrono::Utc::now().timestamp_millis(), next_refresh: Cell::new(None), record_action: false, check_timers: true, responsive: Cell::new(false), saving: Cell::new(false) } }
+    pub fn new(host: &'h dyn Host) -> Self { Ctx { profile: None, host, ui: Default::default(), depth: Cell::new(0), steps: Cell::new(0), decryptions: Cell::new(0), page_width: None, now_ms: chrono::Utc::now().timestamp_millis(), next_refresh: Cell::new(None), record_action: false, check_timers: true, responsive: Cell::new(false), saving: Cell::new(false) } }
     pub fn with_state(host: &'h dyn Host, ui: UiState) -> Self { let c = Self::new(host); *c.ui.borrow_mut() = ui; c }
     /// A bounded preorder trace for one designer render. Disabled contexts
     /// allocate no samples and read no extra clocks.
@@ -372,7 +373,7 @@ impl<'h> Ctx<'h> {
             ExprKind::Neg(a) => map1(&self.eval(a, env)?, &|v| Ok(match v { Value::Null => Value::Null, Value::Int(i) => Value::Int(-i), v => Value::Dec(-num(v)?) }))?,
             ExprKind::Percent(a) => map1(&self.eval(a, env)?, &|v| Ok(if v.is_null() { Value::Null } else { Value::Dec(num(v)? / 100.0) }))?,
             ExprKind::Bin("<<", ..) => Value::Null, // a save; it runs from saveInto
-            ExprKind::Bin(op, a, b) => binary(op, &self.eval(a, env)?, &self.eval(b, env)?)?,
+            ExprKind::Bin(op, a, b) => self.binary(op, &self.eval(a, env)?, &self.eval(b, env)?)?,
             ExprKind::Dot(a, n) => {
                 if let Some((d, r)) = record_chain(e) { if let Some(v) = self.host.name_ref(&d, &r) { return Ok(v); } }
                 get_field(&self.eval(a, env)?, n)?
@@ -1427,14 +1428,24 @@ pub fn set_path(cur: &Value, path: &[Value], v: &Value) -> Result<Value> {
     Ok(Value::list(l))
 }
 
+impl Ctx<'_> {
+    pub fn binary(&self, op: &str, a: &Value, b: &Value) -> Result<Value> {
+        binary_with_budget(op, a, b, &self.decryptions)
+    }
+}
+
 pub fn binary(op: &str, a: &Value, b: &Value) -> Result<Value> {
+    binary_with_budget(op, a, b, &Cell::new(0))
+}
+
+fn binary_with_budget(op: &str, a: &Value, b: &Value, used: &Cell<u8>) -> Result<Value> {
     if op != "&" {
         if let (Value::List(_), _) | (_, Value::List(_)) = (a, b) {
             let (x, y) = (a.items(), b.items());
             if x.is_empty() && y.is_empty() { return Ok(if matches!(op, "=" | "<>" | "<" | ">" | "<=" | ">=") { Value::Bool(op == "=") } else { Value::list(vec![]) }); }
             if x.is_empty() || y.is_empty() { return Ok(if op == "=" || op == "<>" { Value::Bool((op == "=") == (a.is_empty() && b.is_empty())) } else { Value::list(vec![]) }); }
             let n = x.len().max(y.len());
-            let v = (0..n).map(|i| binary(op, &x[i % x.len()], &y[i % y.len()])).collect::<Result<Vec<_>>>()?;
+            let v = (0..n).map(|i| binary_with_budget(op, &x[i % x.len()], &y[i % y.len()], used)).collect::<Result<Vec<_>>>()?;
             return Ok(if n == 1 { v.into_iter().next().unwrap() } else { Value::list(v) });
         }
     }
@@ -1442,9 +1453,14 @@ pub fn binary(op: &str, a: &Value, b: &Value) -> Result<Value> {
     Ok(match op {
         "&" => Value::text(a.to_text() + &b.to_text()),
         "=" | "<>" if matches!(a, Value::Encrypted(_)) || matches!(b, Value::Encrypted(_)) => {
+            let open = |v: &crate::encrypted::EncryptedText| {
+                if used.get() >= 20 { return Err(ExprError::new("Encrypted Text comparison limit exceeded (20 decryptions)")) }
+                used.set(used.get() + 1);
+                v.open()
+            };
             let same = match (a, b) {
-                (Value::Encrypted(x), Value::Encrypted(y)) => x.open()? == y.open()?,
-                (Value::Encrypted(x), Value::Text(y)) | (Value::Text(y), Value::Encrypted(x)) => x.open()? == **y,
+                (Value::Encrypted(x), Value::Encrypted(y)) => crate::encrypted::equal(&open(x)?, &open(y)?),
+                (Value::Encrypted(x), Value::Text(y)) | (Value::Text(y), Value::Encrypted(x)) => crate::encrypted::equal(&open(x)?, y),
                 _ => false,
             };
             Value::Bool(same == (op == "="))
