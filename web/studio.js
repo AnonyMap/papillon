@@ -395,16 +395,25 @@ export function testBox(st, tests, done) {
   const manage = () => { const out = h('div', {}), dr = () => fill(out, table(['Name', 'Default', ''], st.tests.cases.map((c, i) => [c.name, h('input', { type: 'radio', name: 'def', checked: c.default, 'aria-label': 'Use by default', onchange: act(async () => { st.tests.cases.forEach(x => { x.default = x === c; }); await keepTests(st); }) }), btn('Delete', async () => { st.tests.cases.splice(i, 1); await keepTests(st); dr(); cases(); }, 'small')]), 'Nothing saved yet.')); dr(); dialog('Manage Test Scenarios', out); };
   draw(); dialog('Configure Test Values', [h('p', { class: 'muted' }, 'Write each value as an expression. They are used for this preview only.'), h('div', { class: 'row', style: { marginBottom: '12px' } }, pickS, btn('Save As…', saveAs, 'small', { disabled: !st.can }), st.tests.cases.length > 0 && btn('Manage', manage, 'small ghost')), rows], [['Cancel', () => {}], ['Test', () => { for (const k of Object.keys(tests)) delete tests[k]; Object.assign(tests, work); done(); }, 'primary']], 'big');
 }
+export async function editRuleInput(st, p, changed, binding = false) {
+  const ps = st.o.data.params ??= [];
+  const t = await typeBox(p?.type || 'Text'), n = input(p?.name || '', { readonly: !st.can }), d = input(p?.description || '', { readonly: !st.can }), i = ps.indexOf(p);
+  const put = again => () => { if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Use letters, numbers and _'); if (ps.some(x => x !== p && x.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken'); const from = p?.name; if (p) Object.assign(p, { name: n.value, type: t.type, description: d.value }); else ps.push({ name: n.value, type: t.type, description: d.value }); changed(from, n.value); if (again) setTimeout(() => editRuleInput(st, null, changed)); };
+  const move = by => () => { ps.splice(i, 1); ps.splice(i + by, 0, p); changed(); };
+  dialog(p ? 'Rule input' : 'New rule input', [field('Name', n, p ? 'Other objects that name this input when calling aren’t renamed' : null), t.el, field('Description', d)], st.can ? [...(p ? [['Delete', () => { ps.splice(i, 1); changed(p.name, null); }, 'danger'], ...(i > 0 ? [['Move up', move(-1)]] : [])] : binding ? [] : [['Add and add another', put(true)]]), ['Cancel', () => {}], [p ? 'Done' : 'Add', put(false), 'primary']] : []); n.focus();
+}
+
+export function valueButton(name, value, onclick) {
+  const button = h('button', { type: 'button', class: 'val', onclick }, value);
+  { const v = button.textContent; button.setAttribute('aria-label', `Value of ${name} — ${v.length > 60 ? v.slice(0, 60) + '…' : v}`); }
+  return button;
+}
+
 /** The list of rule inputs. `o.changed(from, to)` is told about additions, removals and new names. */
 export function inputsPanel(st, o = {}) {
   const ps = st.o.data.params ??= [], changed = o.changed || (() => {});
-  const edit = async p => {
-    const t = await typeBox(p?.type || 'Text'), n = input(p?.name || '', { readonly: !st.can }), d = input(p?.description || '', { readonly: !st.can }), i = ps.indexOf(p);
-    const put = again => () => { if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Use letters, numbers and _'); if (ps.some(x => x !== p && x.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken'); const from = p?.name; if (p) Object.assign(p, { name: n.value, type: t.type, description: d.value }); else ps.push({ name: n.value, type: t.type, description: d.value }); changed(from, n.value); if (again) setTimeout(() => edit(null)); };
-    const move = by => () => { ps.splice(i, 1); ps.splice(i + by, 0, p); changed(); };
-    dialog(p ? 'Rule input' : 'New rule input', [field('Name', n, p ? 'Other objects that name this input when calling aren’t renamed' : null), t.el, field('Description', d)], st.can ? [...(p ? [['Delete', () => { ps.splice(i, 1); changed(p.name, null); }, 'danger'], ...(i > 0 ? [['Move up', move(-1)]] : [])] : [['Add and add another', put(true)]]), ['Cancel', () => {}], [p ? 'Done' : 'Add', put(false), 'primary']] : []); n.focus();
-  };
-  return pane('Rule Inputs', st.can && h('button', { type: 'button', class: 'icon-btn add-input', title: 'New rule input (Ctrl+I)', 'aria-label': 'Add rule input', onclick: act(() => edit(null)) }, icon('plus-circle')), ps.length ? h('table', { class: 'mini' }, h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, o.show ? 'Value' : 'Type'))), h('tbody', {}, ps.map(p => h('tr', {}, h('td', { title: typeName(p.type) }, h('button', { type: 'button', class: 'linkish', onclick: act(() => edit(p)) }, p.name)), h('td', {}, o.show ? h('button', { type: 'button', class: 'val', 'aria-label': `Value of ${p.name}`, onclick: () => o.see('ri!' + p.name, o.vars[p.name.toLowerCase()]) }, o.show(o.vars[p.name.toLowerCase()])) : typeName(p.type)))))) : h('p', { class: 'muted' }, 'None. Inputs are values passed in when this is used.'));
+  const edit = p => editRuleInput(st, p, changed);
+  return pane('Rule Inputs', st.can && h('button', { type: 'button', class: 'icon-btn add-input', title: 'New rule input (Ctrl+I)', 'aria-label': 'Add rule input', onclick: act(() => edit(null)) }, icon('plus-circle')), ps.length ? h('table', { class: 'mini' }, h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, o.show ? 'Value' : 'Type'))), h('tbody', {}, ps.map(p => h('tr', {}, h('td', { title: typeName(p.type) }, h('button', { type: 'button', class: 'linkish', onclick: act(() => edit(p)) }, p.name)), h('td', {}, o.show ? valueButton(p.name, o.show(o.vars[p.name.toLowerCase()]), () => o.see('ri!' + p.name, o.vars[p.name.toLowerCase()])) : typeName(p.type)))))) : h('p', { class: 'muted' }, 'None. Inputs are values passed in when this is used.'));
 }
 const folded = new Set(JSON.parse(localStorage.getItem('pp-folded') || '[]'));
 /** A section of a side pane that folds away, and stays that way. */

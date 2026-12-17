@@ -123,6 +123,8 @@ def fake_ai():
             if isinstance(user, list): user = [p["text"] for p in user if p["type"] == "text"][-1]
             if "You write expressions for Papillon" in body["messages"][0]["content"]:
                 text = "```sail\na!textField(\n  label: \"Name\"\n)\n```"
+            elif "Extract the invoice details" in user:
+                text = json.dumps({"supplier": "Juniper Paper", "reference": "JP-042", "total": "645.00"})
             else: text = json.dumps({"category": "Roof", "summary": "about " + user[-11:], "ignored": "rule!DEE_Twice(1)"}) if body.get("response_format") else "Plain answer to: " + user
             data = json.dumps({"model": body["model"], "choices": [{"message": {"content": text}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 40, "completion_tokens": 9}}).encode()
             self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
@@ -775,6 +777,7 @@ def main():
     c, r = run_skill(); v = r.get("value", {})
     check("Designer's test asks the service", c == 200 and v.get("success") is True, r)
     eq("the answer comes back as declared fields only, as text", v["result"]["data"], {"category": "Roof", "summary": "about loose tiles"})
+    check("result.text leaves out what wasn't declared", "ignored" not in v["result"]["text"] and "Roof" in v["result"]["text"], v["result"]["text"])
     eq("with the model and token counts", (v["result"]["model"], v["result"]["inputTokens"], v["result"]["outputTokens"]), ("test-model", 40, 9))
     sent = AI_SEEN[-1]
     check("the instructions and fields go as the system message", sent["messages"][0]["role"] == "system" and "Sort inspection notes." in sent["messages"][0]["content"] and "category: Roof, Fire or Lift" in sent["messages"][0]["content"], sent)
@@ -2835,8 +2838,10 @@ def main():
        [dict(owner=1,n=2,total=4,parents=1),dict(owner=2,n=1,total=2,parents=1),dict(owner=3,n=0,total=None,parents=1)])
 
     grouped = measures.replace("field:"+parent+',alias:"owner"', "field:"+child+',alias:"owner"')
+    c, r = adm("POST",S+"test",dict(expression=grouped.replace('a!measure(function:"COUNT",field:'+parent,'a!measure(function:"SUM",field:'+parent)))
+    check("a parent's own field can't be summed per item", "sum and average fields of those items" in json.dumps(r), r)
     eq("group by visible child",adm("POST",S+"test",dict(expression=grouped))[1]["value"],
-       [dict(owner=i,n=1,total=i,parents=1) for i in [1,2,3]])
+       [dict(owner=i,n=1,total=i,parents=1) for i in [1,2,3]] + [dict(owner=None,n=0,total=None,parents=1)])
     distinct = measures.replace(f'groupings:a!grouping(field:{parent},alias:"owner"),','').replace('function:"COUNT",field:'+child,'function:"DISTINCT_COUNT",field:'+child.replace(".id'",".ownerId'"))
     eq("distinct related keys across all parents",adm("POST",S+"test",dict(expression=distinct))[1]["value"],
        [dict(n=2,total=6,parents=3)])
@@ -3397,6 +3402,25 @@ def main():
         code, result = panel.send("Send score")
         check("score submitted", code == 200 and result.get("done"), result)
     eq("only approved notes reach the proposal", sql_one("select impactnote || '/' || coalesce(costnote,'') from appdata.gf_proposal"), "Verified seating/")
+
+    if os.environ.get("PAPILLON_TEST_INTAKE"):
+        section("Ledger Lane in Chromium")
+        import base64
+        r = a.cli("deploy", "import", ROOT / "examples/ledger-lane.zip", "--name", "Ledger Lane", "--url", a.url, "--key", dk)
+        assert "COMPLETED" in r.stdout, r
+        r = a.cli("user", "add", "ellis", "--group", "LL Clerks", "--password-stdin", stdin="papillon-demo\n")
+        assert r.returncode == 0, r.stderr
+        start = len(AI_SEEN)
+        sp.run([ENGINE, "run", "--rm", "--network", "host", "--security-opt", "label=disable",
+                "-v", f"{ROOT}/tests:/t:ro", "-v", f"{ROOT}/examples/invoices:/samples:ro",
+                "-v", f"{ROOT}/target/screenshots:/out", "localhost/papillon-browser-test",
+                "python3", "/t/intake.py", a.url, b.url], check=True)
+        eq("only the requested image went to AI", len(AI_SEEN) - start, 1)
+        image = base64.b64encode((ROOT / "examples/invoices/JP-042.png").read_bytes()).decode()
+        check("AI got the actual invoice", image in json.dumps(AI_SEEN[start:]))
+        rows = Client(a, key=dk)("GET", S + "monitor")[1]["processes"]
+        eq("only reviewed invoices were filed", sorted(x["name"] for x in rows if x["by"] == "ellis"),
+           ["Invoice JP-042 / Juniper Paper / USD 64.50", "Invoice LB-207 / Lake Street Bindery / USD 112.75"])
 
     section("OAuth and multipart")
     import oauth

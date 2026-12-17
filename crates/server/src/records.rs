@@ -33,7 +33,8 @@ fn csv_row<'a>(out: &mut String, fields: impl Iterator<Item=&'a J>) {
         if i > 0 { out.push(',') }
         let s = cell(v);
         out.push('"');
-        if !v.is_number() && s.trim_start().starts_with(['=', '+', '-', '@']) { out.push('\'') }
+        // Neutralise what a spreadsheet would run as a formula; a plain number, such as -5, stays a number
+        if s.trim().parse::<f64>().is_err() && s.trim_start().starts_with(['=', '+', '-', '@']) { out.push('\'') }
         out.push_str(&s.replace('"', "\"\""));
         out.push('"');
     }
@@ -387,7 +388,8 @@ pub fn migrate_lists(c: &mut impl GenericClient) -> anyhow::Result<()> {
     for ds in reg.of("dataStore") {
         for e in ds.data["entities"].as_array().into_iter().flatten() {
             let Some(root) = e["type"].as_str().and_then(|id| reg.get(id)) else { continue };
-            let table = Table::datatype(&root)?;
+            // One data type that can't be read mustn't stop the server starting
+            let table = match Table::datatype(&root) { Ok(t) => t, Err(e) => { eprintln!("Skipping list columns for {}: {e}", root.name); continue } };
             for col in table.cols.iter().filter(|c| c.ty.ends_with("?list")) {
                 c.batch_execute(&format!("alter table if exists {} add column if not exists {} text", table.sql(), ident(&col.column)))?;
             }
@@ -804,14 +806,19 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
             let f = |k: &str| x.field(k).cloned().unwrap_or(Value::Null);
             let field = f("field");
             let mut collection = String::new();
+            // Whether the field is one per row after grouping by a list or to-many relationship
+            let mut per_item = expansion.is_empty();
+            let mut count_parents = false;
             let (e, ty, name) = if t.entity_path(&field.to_text()) {
                 let path = EntityPath::resolve(reg, t, &field.to_text())?;
                 let (e, from) = path.sql(&mut q)?;
+                if !from.is_empty() && from == expansion { per_item = true }
                 if from != expansion { collection = from; }
                 (e, path.ty.clone(), path.leaf().to_owned())
             } else {
                 let (rels, col) = q.field(t, &field)?;
                 let e = if !grouped_rels.is_empty() && rels == grouped_rels {
+                    per_item = true;
                     format!("t{}.{}", rels.len(), ident(&col.column))
                 } else if rels.iter().any(|r| r["type"].as_str().is_some_and(|k| k.ends_with("TO_MANY"))) {
                     let (e, from) = q.children(t, &rels, &col)?;
@@ -826,6 +833,15 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
             }
             if !collection.is_empty() && !expansion.is_empty() { return err("Measure the same collection used for grouping") }
             let fun = function(x);
+            // Grouping by items repeats each parent once per item, so a parent's own field would be counted that many
+            // times: count parents once each, and refuse sums and averages that can't be told apart
+            let parent_level = fun.is_some() && !per_item && collection.is_empty();
+            if parent_level && matches!(fun.as_deref(), Some("SUM" | "AVG")) { return err("When grouping by a list or a one-to-many relationship, sum and average fields of those items") }
+            let e = if parent_level && fun.as_deref() == Some("COUNT") {
+                let k = t.key()?;
+                count_parents = true;
+                format!("case when ({e}) is not null then t0.{} end", ident(&k.column))
+            } else { e };
             let filter = if fun.is_some() { q.filter(t, &f("filters"), false)?
                 .map(|condition| format!(" filter (where {condition})")).unwrap_or_default() } else { String::new() };
             let (e, ty) = if !collection.is_empty() {
@@ -852,6 +868,7 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
                     groups.push((sel.len() + 1).to_string());
                     (e, ty)
                 }
+                Some("COUNT") if count_parents => (format!("count(distinct {e}){filter}"), "Integer".into()),
                 Some("COUNT") => (format!("count({e}){filter}"), "Integer".into()), Some("DISTINCT_COUNT") => (format!("count(distinct {e}){filter}"), "Integer".into()),
                 Some(x @ ("SUM" | "AVG")) => (format!("({}({e}){filter})::double precision", x.to_lowercase()), "Decimal".into()), Some(x @ ("MIN" | "MAX")) => (format!("{}({e}){filter}", x.to_lowercase()), ty),
                 Some(x) => return err(format!("Unknown aggregation {x}")),
@@ -875,7 +892,9 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
         for (i, (_, ty)) in names.iter().enumerate() {
             if !ordered.contains(&i) && groups.contains(&(i+1).to_string()) { ob.push(format!("a{i}::{}",pg(ty))); }
         }
-        let join = if expansion.is_empty() { String::new() } else { format!("cross join lateral {expansion}") };
+        let join = if expansion.is_empty() { String::new() } else { if expansion.contains(" cross join lateral ") { format!("cross join lateral {expansion}") }
+            // Keep parents with no items, in a group of their own
+            else { format!("left join lateral {expansion} on true") } };
         let inner = format!("select {} from {} t0 {join} {wh} {}", sel.join(", "), t.sql(), if groups.is_empty() { String::new() } else { format!("group by {}", groups.join(", ")) });
         let ob = if ob.is_empty() { "a0".into() } else { ob.join(", ") };
         // Count groups in the same pass. Only an empty late page needs a second query.
@@ -1131,4 +1150,15 @@ pub fn delete(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
         for row in &rows { rt.log(c, &row.get::<_, String>(0), actor, "Deleted", &J::Null, &J::Null)? }
     }
     Ok(rows.len() as i64)
+}
+
+#[cfg(test)]
+mod csv_tests {
+    #[test]
+    fn csv_cells_neutralise_formulas_but_not_numbers() {
+        let mut out = String::new();
+        let row = [serde_json::json!("=1+2"), serde_json::json!({"$dec": -5}), serde_json::json!(-3), serde_json::json!("-1+cmd"), serde_json::json!("@x")];
+        super::csv_row(&mut out, row.iter());
+        assert_eq!(out, "\"'=1+2\",\"-5\",\"-3\",\"'-1+cmd\",\"'@x\"\r\n");
+    }
 }

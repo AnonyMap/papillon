@@ -5,8 +5,10 @@ Usage: browser.py [URL] [screenshot folder]
 import csv, re, sys, time
 from playwright.sync_api import sync_playwright, expect
 from studio import studio
+from showcases import dispatch, phones
 from accessibility import audit
 from tutorial import tutorial
+from workbench import workbench
 import builders
 URL, OUT = (sys.argv + ["http://127.0.0.1:8080", "/tmp"])[1:3] if len(sys.argv) > 2 else ((sys.argv + ["http://127.0.0.1:8080"])[1], None)
 PW, TAG, problems = "papillon-demo", f"T{int(time.time()) % 100000}", []
@@ -22,6 +24,11 @@ with sync_playwright() as p:
     def shot(g, n):
         if OUT: g.screenshot(path=f"{OUT}/{n}.png")
     def done(t): print("  ok   ", t)
+
+    phones(b, person, URL, OUT)
+    done("all demo sites and portals at 390 pixels")
+    dispatch(person, URL, shot)
+    done("three Dispatch themes select and reset the same delivery")
 
     press = b.new_page(viewport={"width": 1380, "height": 820})
     press.goto(URL + "/suite/portal/press")
@@ -337,6 +344,8 @@ with sync_playwright() as p:
     expect(installer.get_by_role("cell", name="starrating")).to_be_visible()
     installer.close()
     done("administrator uploads a component")
+    workbench(person("dee", width=1440, height=960), URL, "R" + TAG, shot)
+    done("build, bind, preview and reopen an equipment review without editing source")
     tutorial(person("dee"), URL, shot, "F" + TAG)
     done("Field Desk tutorial saves a note through a task and reads it on a site")
     dee = person("dee", width=1500); dee.get_by_role("link", name="Designer").click(); expect(dee.get_by_role("link", name="Equipment Requests")).to_be_visible(); studio(dee, URL, TAG, shot, done); [problems.remove("dee: Failed to load resource: the server responded with a status of 400 (Bad Request)") for _ in range(2)]  # The two mistakes typed on purpose
