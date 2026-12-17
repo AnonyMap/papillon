@@ -126,7 +126,7 @@ def repair_brief():
 def artificer(browser, url):
     page = browser.new_page()
     page.goto(url + "/suite/design")
-    page.get_by_label("Username").fill("drafter")
+    page.get_by_label("Username").fill("planner")
     page.get_by_label("Password").fill("papillon-demo")
     dialog = page.locator("dialog[open]").last
 
@@ -154,7 +154,20 @@ def artificer(browser, url):
     expect(dialog.get_by_label("Target").first.locator("option:checked")).to_have_text("Job")
     click("Build it")
     expect(page.get_by_text("Explore Your Application")).to_be_visible()
+    click("Add with the Artificer", page)
+    expect(dialog).to_contain_text("WDX Job")
+    expect(dialog).to_contain_text("areaIdRecord")
+    dialog.get_by_label("Describe your application").fill("Add a maintenance log")
+    click("Draft plan")
+    expect(dialog.get_by_label("Application name")).to_have_count(0)
+    click("Records")
+    expect(dialog.get_by_label("Record name")).to_have_count(1)
+    expect(dialog.get_by_label("Record name")).to_have_value("Log")
+    expect(dialog.get_by_label("References")).to_have_value("WDX Area")
+    click("Build it")
+    expect(dialog).to_have_count(0)
     page.get_by_role("link", name="Build").click()
+    expect(page.get_by_role("cell", name="WDX Log", exact=True)).to_be_visible()
     expect(page.get_by_role("cell", name="WDX Job", exact=True)).to_be_visible()
     page.context.close()
 
