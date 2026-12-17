@@ -198,6 +198,12 @@ def exercise_plan(adm, ben, ai, sql, sql_one):
     check("summary shows the submitted record", "New hinge" in detail.text(), detail.r)
     data = adm("GET", studio+"objects/"+rt)[1]["data"]
     eq("many-to-one relationship resolved", data["relationships"][0]["target"], objs["RDX Area"])
+    def missing_index():
+        return any(f["check"]=="Unindexed relationship key" and f["uuid"]==objs["RDX Ticket"] and "areaid" in f["advice"]
+                   for f in adm("GET","/suite/api/admin/health")[1]["findings"])
+    check("relationship without an index",missing_index())
+    assert sql("create index rdx_by_area on appdata.rdx_ticket(areaid,id)")
+    check("leading composite key resolves the finding",not missing_index())
     actions = data["actions"]
     action = next(x for x in actions if not x["list"])
     standalone = Screen(ben, kind="start", model=action["target"])
@@ -283,6 +289,9 @@ def main():
     r = a.cli("doctor"); check("doctor finds nothing wrong", r.returncode == 0, r.stdout + r.stderr)
     until(lambda: len(Client(a, key=dk)("GET", "/suite/api/admin/overview")[1]["nodes"]) == 2)
     eq("both nodes are up", [n["up"] for n in Client(a, key=dk)("GET", "/suite/api/admin/overview")[1]["nodes"]], [True, True])
+    r = a.cli("health","--json",PAPILLON_API_KEY=dk)
+    check("health CLI retrieves admin findings",r.returncode==0 and any(x["check"]=="Process cleanup disabled" for x in json.loads(r.stdout)["findings"]),r.stderr)
+    eq("readiness remains available without an admin key",a.cli("health").returncode,0)
     eq("ready check", Client(b).raw("GET", "/health/ready")[0], 200)
     metrics = Client(a, key=dk).raw("GET", "/metrics")[1].decode()
     available = set(re.findall(r"^# TYPE (papillon_\w+)", metrics, re.M))
@@ -1300,6 +1309,8 @@ def main():
         endpoint = f"/suite/api/processes/{pid}/repair"
         data = snapshot()
         eq("partial join visible without a live token",data["tokens"][0]["state"],"join")
+        findings = adm("GET","/suite/api/admin/health")[1]["findings"]
+        check("health report sees a stranded join",any(f["check"]=="Stuck without a runnable path" and f["count"] for f in findings))
         eq("release a stuck join",dee("POST",endpoint,dict(revision=data["revision"],variables={},action="skip",joinNode=1))[0],200)
         eq("release continues through end",sql_one(f"select status from pp_process where id={pid}"),"completed")
     process_exercises()
@@ -1401,6 +1412,21 @@ def main():
     preview = Screen(dee, kind="preview", expression=pattern)
     check("pattern links the task and user", "processTaskLink" in preview.text() and "userRecordLink" in preview.text() and "Review it" in preview.text(), preview.r)
     check("status control filters the grid",preview.send("Status",3)[0]==200 and "Review it" not in preview.text(),preview.ui)
+    eq("health findings are private",dee("GET","/suite/api/admin/health")[0],403)
+    assert sql(f"""update pp_process set started_at=now()-interval '31 days' where model='{rv}';
+        insert into pp_process(model,model_version,name,status,pvs,state,initiator)
+            select '{rv}',1,'risk fixture','active',jsonb_build_object('note',repeat('x',case when i=1 then 1048576 else 1 end)),'{{}}','dee'
+            from generate_series(1,99) i;
+        insert into pp_job(kind,payload,run_at,error) values ('email','{{"id":-27}}','infinity','fixture');
+        insert into pp_outbox(id,recipients,subject,body) values (-27,'fixture','fixture','fixture')""")
+    risks = adm("GET","/suite/api/admin/health")[1]["findings"]
+    check("runtime risks have counts, links and advice",all(x["count"] and x["href"] and x["severity"] and x["advice"] for x in risks)
+          and any(x["uuid"]==rv and x["check"]=="Active over 30 days" for x in risks)
+          and any(x["check"]=="Outbox failures" for x in risks))
+    counts = {x["check"]:x["count"] for x in risks if x["uuid"]==rv}
+    eq("active threshold includes exactly 100",counts.get("Many active instances"),100)
+    eq("large JSON detected before compression",counts.get("Large process variables"),1)
+    assert sql("delete from pp_job where error='fixture'; delete from pp_outbox where id=-27; delete from pp_process where name='risk fixture'")
     assert sql(f"""with extra as (insert into pp_task(process,token,node,name,inputs)
         select id,100+i,1,'ZZ test '||i,'{{}}' from pp_process cross join generate_series(1,12) i where model='{rv}' returning id)
         insert into pp_task_assignee select id,'user','dee' from extra""")

@@ -5,6 +5,7 @@ Papillon is an independent project. It uses its own names by default so a team o
 | Key | Papillon (default) | Industry | Where it appears |
 |---|---|---|---|
 | `designer` | Forge | Designer | Home tab, Papillon Forge heading, navigation, editing help and deployment advice |
+| `healthcheck` | Augury | Health Check | Admin console design and runtime risk report |
 | `artificer` | Artificer | Composer | Reserved for the application builder |
 | `familiar` | Familiar | AI Copilot | Draft an interface or expression and explain an expression in Forge |
 | `casesetup` | Case Loom | Case Management Studio | Set up case types, fields, task blocks, workflows and routing in the [case management sample](CASES.md) |

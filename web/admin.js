@@ -1,7 +1,7 @@
 import { term, setTerminology } from './terms.js';
 // Admin console, for whoever runs the servers.
 import { go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, upgradeButton, repairButton, icon, act } from './core.js';
-const enc = encodeURIComponent, PAGES = { overview: 'Overview', branding: 'Branding', profiles: 'CSS profiles', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', mailboxes: 'Incoming mail', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
+const enc = encodeURIComponent, PAGES = { overview: 'Overview', get health() { return term('healthcheck'); }, branding: 'Branding', profiles: 'CSS profiles', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', mailboxes: 'Incoming mail', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
 export async function open([p = 'overview', x]) {
   const f = V[p]; if (!f) throw new Error('There is no such page.');
   const body = await f(x);
@@ -13,6 +13,19 @@ const reload = () => open(where().slice(1));
 const kv = o => h('dl', { class: 'kv' }, o.flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)]));
 const secret = (t, note, s) => dialog(t, [h('p', {}, note), h('p', { class: 'out code' }, s)], [['Copy', async () => { await navigator.clipboard.writeText(s); toast('Copied'); return false; }], ['Done', () => {}, 'primary']]);
 const V = {
+  async health() {
+    const d = await api('GET', 'admin/health'), name = term('healthcheck');
+    const download = () => {
+      const url = URL.createObjectURL(new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' }));
+      h('a', { href: url, download: 'health.json' }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+    const rows = severity => d.findings.filter(f => f.severity === severity);
+    return [head(name, `${d.nodes.filter(n => n.up).length} of ${d.nodes.length} nodes up · ${ago(d.generated)} · Response Times cover this node only`,
+      btn('Refresh', act(reload)), btn('Download JSON', download)),
+      ...['critical', 'warning', 'info'].map(s => [h('h2', {}, ({ critical: 'Critical', warning: 'Warnings', info: 'Recommendations' })[s] + ' (' + rows(s).length + ')'),
+        table(['Finding', 'Count', 'Object or page', 'Advice'], rows(s).map(f => [f.check, String(f.count), link(f.href, f.object), f.advice]), 'No findings.')])];
+  },
   async overview() {
     const d = await api('GET', 'admin/overview'), warn = [d.paused && [`${d.paused} processes stopped on an error`, 'processes?status=paused'], d.failedJobs && [`${d.failedJobs} background jobs gave up`, 'jobs'], d.late && [`${d.late} background jobs are late. Is an engine node running?`, 'jobs'], !d.smtp && d.held && [`${d.held} emails are held because no mail server is set`, 'outbox'], d.nodes.some(n => !n.up && !(n.seenAt < '1971')) && ['A node is down', 'overview']].filter(Boolean);
     return [head('Overview'), warn.length ? h('ul', { class: 'notice', style: { paddingLeft: '30px' } }, warn.map(([t, l]) => h('li', {}, link('/suite/admin/' + l.split('?')[0], t)))) : h('p', { class: 'up' }, 'No problems found.'),

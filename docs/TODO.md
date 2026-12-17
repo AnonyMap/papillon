@@ -14,6 +14,8 @@ Order within a section is roughly by value.
 
 ## Operations
 
+- [ ] Compare My Tasks hidden fields, status codes and Process Report constant XML with a real Appian export. Calibrate Augury thresholds on production-sized data and check nested query timings against server traces.
+
 - [ ] Import the [assessment evidence](OPERATIONS.md#assessment-evidence) into STIG Viewer 3 and an OSCAL SSP tool. Check deployed image digests and OS package coverage against the source SBOM.
 - [ ] Exercise the [Ansible production inventory](ANSIBLE.md) on separate VMs under traffic, including peer-only VRRP, VIP takeover, last-engine refusal, site reruns, cross-environment restore refusal, database promotion and recovery from off-host backup.
 - [ ] Verify [hardened EL9 and VM operations](ANSIBLE.md) on enforcing FIPS hosts, including immutable audit rules, binary replacement, SIEM queue writes and CSV reads across rotation and TLS collector recovery, a real two-environment promotion and collector-only Prometheus scrapes (including HAProxy binding TCP 8405).
