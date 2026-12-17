@@ -57,13 +57,15 @@ Order within a section is roughly by value.
 
 ## Designer
 
-- [ ] Test the [builder tutorial](TUTORIAL.md), demo forms and public portals with screen readers and keyboard-only navigation in Firefox and Safari. The Chromium tests run axe-core on selected screens and fail on serious or critical violations.
+- [ ] Test the [builder tutorial](TUTORIAL.md), [Dispatch sites and Ledger Lane](EVALUATE.md), grid column picker, demo forms and public portals with screen readers and keyboard-only navigation in Firefox and Safari. The Chromium tests run axe-core on selected screens and fail on serious or critical violations.
 
 - [ ] Detect slow expressions beyond queries in loops. Monitor already flags unused rule inputs and local variables
 - [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian portal export compatibility remains unverified. Compare Pressroom, Northline and the Common Ground portal and dashboard in a real environment, including billboard heading sizes, KPI icons, custom chart colors and CSS profile references.
 - [ ] Verify CSS profile references in real Appian exports. Papillon supports named profiles with a subset of CSS properties
 
 ## AI
+
+- [ ] Check [Ledger Lane](EVALUATE.md) with real vision models and fictional invoices, including rotated photos, missing totals and unsupported PDF input. The browser tests use a fake service and manual entry.
 
 - [ ] [AI skills](AI.md#plan): Appian's AI skill objects and the Execute Generative AI Skill smart service from packages, Azure and Google Cloud identities, streaming answers, more Designer help, and asking about records in words
 

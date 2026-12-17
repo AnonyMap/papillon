@@ -1,7 +1,7 @@
 // Interface designer: palette, live preview and settings, all editing one expression.
 import { fill, h, api, icon, input, select, toast, dialog, field, undoStack, popMenu, splitter, ICONS, btn, brand, act as run } from './core.js';
 import { runScreen, text as plainText } from './render.js';
-import { pick, inputsPanel, testBox, defaults, typeName, enc, pane, handle } from './studio.js';
+import { pick, inputsPanel, editRuleInput, valueButton, testBox, defaults, typeName, enc, pane, handle } from './studio.js';
 import { exprEditor, quoted, allNames } from './expr.js';
 import { PALETTE, PATTERNS, TEMPLATES, PARAMS, INSIDE, ACROSS, GROUP_NAMES, groupOf, human, title } from './components.js';
 import * as S from './source.js';
@@ -119,7 +119,11 @@ export async function designer(st, body) {
   canvas.addEventListener('dragstart', e => { const t = own(e.target); if (!t || ro || !designing()) return; e.stopPropagation(); sel = spanOf(t); drag = { move: [...sel] }; e.dataTransfer.setData('text/plain', title(S.callName(src, sel))); e.dataTransfer.effectAllowed = 'move'; setTimeout(() => { mark(); frame.classList.add('dragging'); }); });
   canvas.addEventListener('dragend', () => { drag = null; clear(); });
   frame.addEventListener('dragover', e => {
-    if (!drag) return; e.preventDefault(); clear(); frame.classList.add('dragging'); const t = own(e.target); drop = null; if (!t) { if (S.components(src).length && !drag.move) line.hidden = true; return; }
+    if (!drag) return; e.preventDefault(); clear(); frame.classList.add('dragging'); let t = own(e.target); drop = null; if (!t) { if (S.components(src).length && !drag.move) line.hidden = true; return; }
+    // The last field can cover the bottom edge of the entire row. Give a grid
+    // a full-width drop line there, while keeping the interior for nested grids.
+    const row = drag.grid && t.closest('[data-t=columnsLayout][data-span]');
+    if (row && own(row) === row && row.getBoundingClientRect().bottom - e.clientY <= 8) t = row;
     const s = spanOf(t), n = S.callName(src, s); if (drag.move && s[0] >= drag.move[0] && s[1] <= drag.move[1]) return;
     const r = t.getBoundingClientRect(), up = t.parentElement.closest('[data-span]'), across = up && ACROSS.has(S.callName(src, spanOf(up)) || ''), p = across ? (e.clientX - r.left) / r.width : (e.clientY - r.top) / r.height, can = INSIDE[n], kids = can && S.listItems(src, s, can)?.length, edge = can ? (kids ? .12 : .25) : .5;
     // Empty containers accept drops almost anywhere; full ones only near the edges or between children
@@ -156,7 +160,25 @@ export async function designer(st, body) {
     const r = await pick('Show records of', x => x.kind === 'recordType'); if (!r) return;
     const d = (await api('GET', 'studio/objects/' + enc(r.uuid))).data, fs = d.fields.filter(x => !x.custom), on = new Set(fs.slice(0, 5).map(x => x.name)), f = n => quoted(`recordType!${r.name}.fields.${n}`);
     const code = () => `a!gridField(\n  label: ${S.quote(d.plural || r.name)},\n  data: ${quoted('recordType!' + r.name)},\n  columns: {\n${fs.filter(x => on.has(x.name)).map(x => `    a!gridColumn(\n      label: ${S.quote(x.label || x.name)},\n      sortField: ${f(x.name)},\n      value: fv!row[${f(x.name)}]\n    )`).join(',\n')}\n  },\n  pageSize: 10\n)`;
-    dialog('Columns', h('div', { class: 'opts' }, fs.map(x => h('label', {}, h('input', { type: 'checkbox', checked: on.has(x.name), onchange: e => e.target.checked ? on.add(x.name) : on.delete(x.name) }), x.label || x.name))), [['Cancel', () => {}], ['Add grid', () => { if (!on.size) throw new Error('Choose at least one column'); add(code(), at?.[0], at?.[1]); }, 'primary']]);
+    const count = h('span', { role: 'status', class: 'muted' }), options = h('div', { class: 'opts' });
+    const filter = input('', { type: 'search', 'aria-label': 'Find a column', placeholder: 'Find a column', oninput: draw });
+    function sync() {
+      count.textContent = `${on.size} of ${fs.length} selected`;
+      picker.el.querySelector('footer .primary').disabled = !on.size;
+    }
+    function draw() {
+      const q = filter.value.trim().toLowerCase();
+      const matches = fs.filter(x => [x.label, x.name].some(v => v?.toLowerCase().includes(q)));
+      fill(options, matches.map(x => h('label', {}, h('input', { type: 'checkbox', checked: on.has(x.name),
+        onchange: e => { e.target.checked ? on.add(x.name) : on.delete(x.name); sync(); } }), x.label || x.name)),
+        !matches.length && h('p', { class: 'muted' }, 'No matching columns'));
+      sync();
+    }
+    const picker = dialog('Columns', [filter, h('div', { class: 'row' }, count,
+      btn('Select all', () => { fs.forEach(x => on.add(x.name)); draw(); }, 'small'),
+      btn('Clear all', () => { on.clear(); draw(); }, 'small')), options],
+      [['Cancel', () => {}], ['Add grid', () => add(code(), at?.[0], at?.[1]), 'primary']]);
+    draw(); filter.focus();
   }
   async function addRule(r, at) { const ps = (await api('GET', 'studio/objects/' + enc(r.uuid))).data.params || [], mine = n => o.data.params.find(p => p.name.toLowerCase() === n.toLowerCase()); add(`rule!${r.name}(${ps.map(p => `${p.name}: ${mine(p.name) ? 'ri!' + mine(p.name).name : 'null'}`).join(', ')})`, at?.[0], at?.[1]); }
   function templates() {
@@ -192,9 +214,18 @@ export async function designer(st, body) {
   const raw = new Set(); let search = '', cfgTab = 'Content';
   function bindMenu(at, k, set) {
     const ps = o.data.params, locs = S.locals(src) || [], both = k === 'value' && 'saveInto' in (PARAMS[S.callName(src, sel)] || {}) && sel;
-    const use = x => () => both ? edit(S.setArgs(src, sel, { value: x, saveInto: x }), sel[0]) : set(x);
+    const bound = x => S.setArgs(src, sel, both ? { value: x, saveInto: x } : { [k]: x });
+    const use = x => () => both ? edit(bound(x), sel[0]) : set(x);
+    const newInput = () => editRuleInput(st, null, (_, name) => use('ri!' + name)(), true);
+    const newLocal = () => localBox(null, (name, value) => {
+      const next = bound('local!' + name);
+      // Adding a wrapper shifts the spans. Components following this one stay in order.
+      const offset = S.components(next).reverse().findIndex(c => c.s === sel[0]);
+      const wrapped = S.setLocal(next, null, name, value);
+      edit(wrapped, S.components(wrapped).reverse()[offset]?.s);
+    });
     const recs = ps.filter(p => /recordtype:datatype\}/.test(p.type) && !/\?list$/.test(p.type));
-    popMenu(at, [both ? 'Show and save the same variable' : 'Use a variable', ...ps.filter(p => !recs.includes(p)).map(p => [null, 'ri!' + p.name, use('ri!' + p.name)]), ...locs.map(v => [null, 'local!' + v.name, use('local!' + v.name)]), ...recs.map(p => ['database', `A field of ri!${p.name}…`, async () => { const r = await api('GET', 'studio/objects/' + enc(p.type.split('}')[1])); const d = dialog('Field of ri!' + p.name, h('div', { class: 'pal' }, r.data.fields.map(f => h('button', { type: 'button', onclick: () => { d.close(); use(`ri!${p.name}[${quoted(`recordType!${r.name}.fields.${f.name}`)}]`)(); } }, f.label || f.name, h('span', { class: 'muted' }, typeName(f.type)))))); }]), !ps.length && !locs.length && [null, 'There are no inputs or variables yet', null], null, ['plus', 'New rule input…', () => data.querySelector('.add-input')?.click()], ['plus', 'New local variable…', () => localBox(null)]]);
+    popMenu(at, [both ? 'Show and save the same variable' : 'Use a variable', ...ps.filter(p => !recs.includes(p)).map(p => [null, 'ri!' + p.name, use('ri!' + p.name)]), ...locs.map(v => [null, 'local!' + v.name, use('local!' + v.name)]), ...recs.map(p => ['database', `A field of ri!${p.name}…`, async () => { const r = await api('GET', 'studio/objects/' + enc(p.type.split('}')[1])); const d = dialog('Field of ri!' + p.name, h('div', { class: 'pal' }, r.data.fields.map(f => h('button', { type: 'button', onclick: () => { d.close(); use(`ri!${p.name}[${quoted(`recordType!${r.name}.fields.${f.name}`)}]`)(); } }, f.label || f.name, h('span', { class: 'muted' }, typeName(f.type)))))); }]), !ps.length && !locs.length && [null, 'There are no inputs or variables yet', null], null, ['plus', 'New rule input…', newInput], ['plus', 'New local variable…', newLocal]]);
   }
   function drawProps() {
     const n = sel && S.callName(src, sel);
@@ -284,11 +315,11 @@ export async function designer(st, body) {
   function drawData() {
     const ls = S.locals(src) || [], has = (d, n) => vars[d]?.[n.toLowerCase()];
     fill(data, inputsPanel(st, { vars: vars.ri || {}, show: val, see: seeValue, changed: (from, to) => { if (from && to && from !== to) { src = S.rename(src, 'ri', from, to); ed.value = src; tests[to] = tests[from]; } keep(); preview(); drawData(); } }),
-      pane('Local Variables', !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Add local variable', title: 'New local variable', onclick: () => localBox(null) }, icon('plus-circle')), ls.length ? h('table', { class: 'mini' }, h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Value'))), h('tbody', {}, ls.map(v => h('tr', {}, h('td', {}, h('button', { type: 'button', class: 'linkish', onclick: () => localBox(v) }, v.name)), h('td', {}, h('button', { type: 'button', class: 'val', 'aria-label': `Value of ${v.name}`, onclick: () => seeValue('local!' + v.name, has('local', v.name), h('p', {}, h('code', {}, v.value || 'null'))) }, val(has('local', v.name)))))))) : h('p', { class: 'muted' }, 'None. Use them for values that change while the page is open.')));
+      pane('Local Variables', !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Add local variable', title: 'New local variable', onclick: () => localBox(null) }, icon('plus-circle')), ls.length ? h('table', { class: 'mini' }, h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Value'))), h('tbody', {}, ls.map(v => h('tr', {}, h('td', {}, h('button', { type: 'button', class: 'linkish', onclick: () => localBox(v) }, v.name)), h('td', {}, valueButton(v.name, val(has('local', v.name)), () => seeValue('local!' + v.name, has('local', v.name), h('p', {}, h('code', {}, v.value || 'null'))))))))) : h('p', { class: 'muted' }, 'None. Use them for values that change while the page is open.')));
   }
-  function localBox(v) {
+  function localBox(v, bind) {
     const n = input(v?.name || '', { readonly: ro }), e = exprEditor(v?.value || '', { label: 'Value', height: '180px', readonly: ro, vars: names });
-    const d = dialog(v ? 'local!' + v.name : 'New local variable', [field('Name', n), h('div', { class: 'f' }, h('div', { class: 'lbl' }, 'Value'), e.el)], ro ? [] : [...(v ? [['Delete', () => { if (S.tokensUse(src, 'local', v.name) > 1) throw new Error('This variable is still used. Remove it from the interface first'); edit(S.setLocal(src, v.name), -1); }, 'danger']] : []), ['Cancel', () => {}], [v ? 'Done' : 'Add', () => { if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Use letters, numbers and _'); if ((S.locals(src) || []).some(x => x.name.toLowerCase() === n.value.toLowerCase() && x.name !== v?.name)) throw new Error('That name is taken'); if (!src.trim()) src = '{}'; const keepSel = sel && S.copy(src, sel); edit(S.setLocal(src, v?.name ?? null, n.value, e.value), -1); if (keepSel) sel = null; drawData(); }, 'primary']]); if (!v) n.focus(); return d;
+    const d = dialog(v ? 'local!' + v.name : 'New local variable', [field('Name', n), h('div', { class: 'f' }, h('div', { class: 'lbl' }, 'Value'), e.el)], ro ? [] : [...(v ? [['Delete', () => { if (S.tokensUse(src, 'local', v.name) > 1) throw new Error('This variable is still used. Remove it from the interface first'); edit(S.setLocal(src, v.name), -1); }, 'danger']] : []), ['Cancel', () => {}], [v ? 'Done' : 'Add', () => { if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Use letters, numbers and _'); if ((S.locals(src) || []).some(x => x.name.toLowerCase() === n.value.toLowerCase() && x.name !== v?.name)) throw new Error('That name is taken'); if (bind) return bind(n.value, e.value); if (!src.trim()) src = '{}'; const keepSel = sel && S.copy(src, sel); edit(S.setLocal(src, v?.name ?? null, n.value, e.value), -1); if (keepSel) sel = null; drawData(); }, 'primary']]); if (!v) n.focus(); return d;
   }
   const openTest = () => testBox(st, tests, () => { preview(); });
 

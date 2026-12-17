@@ -14,6 +14,33 @@ For a much larger application, run `./demo.sh advanced` and follow [Building Com
 4. Sign in as **ben**. The request is waiting on the home page. Add a note and approve it.
 5. Back as **ana**, open the request. The decision and note are there.
 
+### Ledger Lane · check an invoice
+
+Sign in as **ellis** at [Ledger Lane](http://localhost:8080/suite/sites/ledger). Upload the [Juniper Paper image](../examples/invoices/JP-042.png) or [Lake Street PDF](../examples/invoices/LB-207.pdf). Use only fictional files. **Suggest fields** sends the upload to the configured [AI service](AI.md) when enabled. OpenAI-compatible providers need the image. With AI off, the form explains how to continue manually.
+
+Check the supplier, invoice number and total against the original. The test service below misplaced the decimal point. Correct **645.00** to **64.50** for JP-042. The PDF total is **112.75** for LB-207. **Submit invoice** files the document and reviewed values in a completed LL File invoice process. Check the name in Designer monitoring as admin. No payment is made.
+
+![Manual entry with AI off](images/invoice-manual.png)
+![A deliberately incorrect test suggestion before review](images/invoice-review.png)
+
+### Dispatch · one app, three sites
+
+Sign in as **remy**. In each site, select **View 03**. The same route moves from Orchard House to Cedar Market at 14:15. Reload to return to stop 02. The selection stays on your screen.
+
+[County Service](http://localhost:8080/suite/sites/county) uses a register with one row per stop and a centered navigation bar.
+
+![County Service delivery register](images/county.png)
+
+[Sunny Parcel](http://localhost:8080/suite/sites/sunny) uses rounded cards and a pink header with a highlighted tab.
+
+![Sunny Parcel tracking cards](images/sunny.png)
+
+[Vector Ops](http://localhost:8080/suite/sites/vector) has a sidebar and a dark work area. On a phone the sidebar moves above the route.
+
+![Vector Ops route console](images/vector.png)
+
+In Designer open **Dispatch**. Site settings control the navigation, background and accent. Each page passes an edition number to **DS_Tracker**, which sets the layout, labels and colors inside the page. Rebuild with `python3 tools/build_dispatch.py` in an empty Designer using the same credentials as Common Ground. Ledger Lane uses `tools/build_intake.py`.
+
 ### Pressroom · print shop board
 
 Open the [day board](http://localhost:8080/suite/portal/press) without signing in. Choose **Print 01** on Night market, then **Finish 01**. The job moves from Queued through Printing to Ready, bringing the pickup count to three. **Back 01** returns it to Printing. On a phone, scroll down for the next lane. Each visitor has a separate practice board. Reload to reset all six jobs.
@@ -70,6 +97,12 @@ Sign in as **dee** and open **Designer**. It follows Appian Designer: the same v
 3. The two buttons beside the name switch between design and expression mode (Ctrl+M). Ctrl+Space suggests functions, rules and fields.
 4. **Test** fills in the rule inputs. **Preview** lets you use the form without sending anything. The buttons after it preview a site's branding and a phone.
 5. Save. The gear has versions, which you can compare and restore, dependents, security, and the XML an export contains.
+
+**Try the visual editor.** Create an interface from **Two-column form**. On the first text field, choose **Data**, then **Use a variable** beside **Value**. Create a rule input called `reviewer`. Designer binds both **Value** and **Save Into**. Turn on **Preview**, type a name and tab out to see the input change. Turn off Preview to edit again.
+
+Drag **Read-only grid** to the bottom edge of the columns. Look for a line across both columns. Choose **EQ Request**, clear the initial selection and search for **Title**, **Quantity**, **Estimated cost** and **Status**. Selections survive a new search. Choose **Add grid**, save and reopen. Preview entries are temporary.
+
+![Two-column assessment with a full-width equipment grid in Preview](images/review-preview.png)
 
 **Build something small.**
 
