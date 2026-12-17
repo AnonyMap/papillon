@@ -19,6 +19,7 @@ extern crate papillon_pglite as postgres;
 #[cfg(target_arch = "wasm32")]
 mod browser;
 #[cfg(not(target_arch = "wasm32"))]
+mod cidr;
 mod cli;
 #[cfg(not(target_arch = "wasm32"))]
 mod net;

@@ -187,7 +187,7 @@ pods only. With `serviceMonitor.enabled: true`, a headless Service exposes
 both roles to Prometheus and the monitoring namespace can also reach port
 8080. Install the Prometheus Operator CRD first and match its selectors with
 `serviceMonitor.labels`. Policies operate on ports, so trust the selected
-namespaces for the entire HTTP port. Keep metrics off public routes.
+namespaces for the entire HTTP port. Keep metrics off public routes. Set `metrics.allow` to the monitoring pods' network (`extraEnv: [{name: PAPILLON_METRICS_ALLOW, value: "10.42.0.0/16"}]`) so each node also refuses /metrics to anyone else.
 
 Outbound policy follows the cluster defaults unless you supply a list of
 NetworkPolicy egress rules as `networkPolicy.egress`. An empty list permits

@@ -107,7 +107,11 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             return Ok(Resp::bytes("image/png", std::fs::read(std::path::Path::new(&std::env::var("PAPILLON_DEMO_IMAGES")?).join(file))?)),
         [] => return Ok(Resp::text("").code(302).with("location", "/suite/")),
         ["health", "ready"] => return Ok(ready(app)),
-        ["metrics"] => return metrics(app),
+        ["metrics"] => {
+            let allow = app.cfg.get("metrics.allow");
+            if !allow.trim().is_empty() && !crate::cidr::listed(&r.ip, allow) { return deny(403, "Metrics are only for the monitoring system") }
+            return metrics(app)
+        }
         ["suite", "static", f] => return WEB.iter().find(|w| w.0 == *f).map(|w| Resp::bytes(w.1, w.2.into()).with("cache-control", "no-cache")).map_or_else(|| deny(404, "Not found"), Ok),
         ["suite", "api", "login"] if r.method == Method::POST => return sign_in(app, r),
         ["suite", "api", "branding", "logo", hash] if get => {

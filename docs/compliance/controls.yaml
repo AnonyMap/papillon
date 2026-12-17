@@ -377,6 +377,16 @@
   implementation: Papillon listens on one port and makes outbound calls only to configured services. Outbound integration calls can't reach internal addresses unless allowed.
   customer: Place the service in the enclave's boundary; restrict ingress to the proxy and egress to approved services (the Helm chart's NetworkPolicy and the Ansible firewall rules do this).
 
+- id: SC-7(5)
+  title: Deny by default, allow by exception
+  status: partial
+  responsibility: shared
+  implementation: >-
+    Integrations can't reach internal addresses unless `integrations.allow-local` is set. `metrics.allow` limits /metrics to the
+    monitoring system. The Helm chart's NetworkPolicies admit only the ingress and monitoring namespaces.
+  customer: Enforce deny-by-default at the enclave boundary and set metrics.allow.
+  settings: [integrations.allow-local, metrics.allow]
+
 - id: SC-8
   title: Transmission confidentiality and integrity
   status: implemented

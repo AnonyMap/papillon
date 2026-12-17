@@ -47,6 +47,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("log.dir", "logs", "Log folder, relative to PAPILLON_HOME"),
     ("tracing.endpoint", "", "OTLP/HTTP traces URL without credentials, query or fragment, e.g. http://localhost:4318/v1/traces. Empty turns tracing off"),
     ("log.stdout", "true", "Also write the server log to standard output"),
+    ("metrics.allow", "", "Addresses and networks that may read /metrics, such as 10.0.0.0/8, separated by commas. Empty lets anyone who can reach the node read it"),
     ("documents.storage", "database", "Where new document bytes go: database or s3"),
     ("s3.endpoint", "", "S3 endpoint, e.g. https://s3.us-east-1.amazonaws.com"),
     ("s3.bucket", "", "Private document bucket"),
@@ -209,6 +210,7 @@ impl Config {
             map.insert("tracing.endpoint".into(), String::new());
         }
         let c = Config { home: home.into(), map, sources, topology };
+        for e in c.get("metrics.allow").split(',').map(str::trim).filter(|e| !e.is_empty()) { crate::cidr::network(e).context("metrics.allow")?; }
         for k in ["marking.text", "marking.background", "marking.color"] { validate_default(k, c.get(k)).with_context(|| format!("{k} is not valid"))?; }
         for k in ["server.port", "db.port", "smtp.port"] { c.get(k).parse::<u16>().with_context(|| format!("{k} must be a port number"))?; }
         ensure!(matches!(c.get("server.trusted-proxy-hops").parse::<u8>(), Ok(1..=10)), "server.trusted-proxy-hops must be 1 to 10");
@@ -267,7 +269,7 @@ mod tests {
     }
     #[test] fn unknown_and_bad_settings_are_refused() {
         let d = std::env::temp_dir().join(format!("pp-{}", uuid::Uuid::new_v4())); std::fs::create_dir_all(d.join("conf")).unwrap();
-        for (t, m) in [("db.tls=prefer", "db.tls"), ("db.tls=verify", "db.ca-file"), ("cleanup.process-days=-1", "cleanup.process-days"), ("cleanup.version-days=4294967297", "cleanup.version-days"), ("cleanup.screen-hours=0", "cleanup.screen-hours"), ("upload.max-mb=1024", "upload.max-mb"), ("upload.max-mb=18446744073709551615", "upload.max-mb"), ("db.prot=1", "Unknown setting"), ("db.port=abc", "port number"), ("nonsense", "mistake")] { std::fs::write(d.join("conf/custom.properties"), t).unwrap(); let e = format!("{:#}", Config::from_dir(&d).unwrap_err()); assert!(e.contains(m), "{e}"); }
+        for (t, m) in [("db.tls=prefer", "db.tls"), ("metrics.allow=10.0.0.0/40", "metrics.allow"), ("marking.background=red", "marking.background"), ("db.tls=verify", "db.ca-file"), ("cleanup.process-days=-1", "cleanup.process-days"), ("cleanup.version-days=4294967297", "cleanup.version-days"), ("cleanup.screen-hours=0", "cleanup.screen-hours"), ("upload.max-mb=1024", "upload.max-mb"), ("upload.max-mb=18446744073709551615", "upload.max-mb"), ("db.prot=1", "Unknown setting"), ("db.port=abc", "port number"), ("nonsense", "mistake")] { std::fs::write(d.join("conf/custom.properties"), t).unwrap(); let e = format!("{:#}", Config::from_dir(&d).unwrap_err()); assert!(e.contains(m), "{e}"); }
         std::fs::write(d.join("conf/custom.properties"), "papillon.server.port=9001\n# note\n").unwrap(); assert_eq!(Config::from_dir(&d).unwrap().int("server.port"), 9001);
         std::fs::remove_dir_all(d).unwrap();
     }

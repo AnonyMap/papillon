@@ -3458,6 +3458,8 @@ def main():
     adm("DELETE", settings + "/login.notice-title")
     eq("then sign-in needs no acceptance", Client(b, "ben", passwords["ben"]).status, 200)
 
+    section("Metrics allow list")
+    eq("anyone can read /metrics by default", anon_b.raw("GET", "/metrics")[0], 200)
     section("System marking")
     eq("no marking by default", anon_b("GET", "/suite/api/marking")[1], None)
     eq("a designer can't set it", dee("PUT", settings + "/marking.text", {"value": "CUI"})[0], 403)
