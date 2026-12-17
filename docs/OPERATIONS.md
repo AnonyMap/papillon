@@ -402,7 +402,19 @@ Put appian-component-plugin.xml at the ZIP root with each entry point under its 
 
 ## Upgrade
 
-Back up, then replace the binary one node at a time. The first new node updates the database tables. Going back to an older version after that means restoring the backup.
+Back up before replacing the binary. The first new node updates the database tables. Going back to an older version after that means restoring the backup.
+
+When upgrading from a build without compact screen state, drain the old web nodes before routing requests to the new ones. Old nodes cannot read the compact tables in new screens. Ask users to finish edits first. The new nodes can read the old format.
+
+### Check for rows left behind
+
+Before reopening traffic, run `papillon check` with the installation's configuration. Use `papillon check --json` for the warnings array. These commands inspect the configured database. Supplying a ZIP still runs the offline package check.
+
+For data store types without an explicit table, an existing matching record type can cause the runtime to omit underscores in table and column names. Startup logs a warning for each affected nonempty legacy table. The check prints the same warning and suggested SQL. Neither operation moves those rows.
+
+1. Stop all writers, including other nodes. Back up and test on a restore. Confirm that both tables represent the same data and permissions. Review keys, column types, foreign keys, triggers, earlier key allocations and other clients using the source. Reconcile conflicts first. If columns differ from the mappings, design a manual migration.
+2. Run the suggested transaction in an interactive psql session. Inspect the missing row count before committing. On any error or unexpected result run `ROLLBACK;`. Sequence advances can survive rollback. The SQL uses explicit columns and preserves identifiers. It bypasses application events and history.
+3. Only after verification, use the archive and commit commands in the warning to retain the source outside appdata. Review access to that schema. Run `papillon check` again, verify reads through both mappings and test the next generated key on a restore. Then reopen traffic.
 
 ## Document storage
 

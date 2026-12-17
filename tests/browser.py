@@ -425,6 +425,41 @@ with sync_playwright() as p:
     expect(maria.get_by_text("CM Maintenance", exact=True).first).to_be_visible(); maria.get_by_role("link", name="Repair").click()
     expect(maria.get_by_text("Photo of the repair")).to_be_visible(); shot(maria, "case-type"); done("a case manager sees a type's workflow in the control panel")
     adm = person("admin")
+    # Use the real event queue with a held response, including a repeatable submit.
+    adm.evaluate("""async () => {
+      const {runScreen} = await import('/suite/static/render.js');
+      const el = document.createElement('div');
+      document.body.append(el);
+      window.clicks = [];
+      const links = Array.from({length: 250}, (_, i) => ({'#t':'dynamicLink','#id':'l'+i,label:'Item '+i}));
+      const ui = [{'#t':'linkField',links},{'#t':'buttonWidget','#id':'go',label:'Send batch',submit:true}];
+      runScreen(el, {screen:'sample',ui}, {event: async e => {
+        window.clicks.push(e.id);
+        if (e.submit) await new Promise(resolve => {window.releaseSubmit = resolve});
+        return {revision:e.revision+1};
+      }});
+    }""")
+    adm.get_by_role("button",name="Next links").click()
+    expect(adm.get_by_role("button",name="Item 100",exact=True)).to_be_visible()
+    adm.get_by_placeholder("Find a link").fill("Item 245")
+    adm.get_by_role("button",name="Item 245",exact=True).click()
+    adm.get_by_role("button",name="Send batch").evaluate("b => { b.click(); b.click(); }")
+    adm.wait_for_function("!!window.releaseSubmit")
+    adm.evaluate("window.releaseSubmit()")
+    adm.wait_for_timeout(100)
+    assert adm.evaluate("window.clicks") == ["l245","go"]
+    done("paging and filtering keep original link IDs and a double submit runs once")
+    expired = person("admin")
+    expired.evaluate("""async () => {
+      const {dialog} = await import('/suite/static/core.js');
+      dialog('Editing a form',document.createElement('textarea'));
+    }""")
+    expired.context.clear_cookies()
+    expired.evaluate("async () => { const {api} = await import('/suite/static/core.js'); await api('GET','me').catch(()=>{}); }")
+    expect(expired.get_by_label("Username")).to_be_visible()
+    expect(expired.locator("dialog[open]")).to_have_count(0)
+    expired.context.close()
+    done("session expiry closes the old form and leaves sign-in accessible")
     adm.goto(f"{URL}/suite/admin/health")
     expect(adm.get_by_role("heading",name=default["healthcheck"])).to_be_visible()
     expect(adm.get_by_text("Process cleanup disabled",exact=True)).to_be_visible()

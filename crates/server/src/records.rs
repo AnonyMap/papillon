@@ -698,9 +698,12 @@ impl Q<'_> {
     /// A column of the table at alias `n`, as SQL. A custom field that counts or sums related records is worked out
     /// here, so it is always current and can be filtered, sorted and grouped like a stored one.
     fn column(&mut self, t: &Table, n: usize, c: &Col) -> R<String> {
+        self.project(t, n, c, None)
+    }
+    fn project(&mut self, t: &Table, n: usize, c: &Col, join: Option<(&mut String, usize)>) -> R<String> {
         let Some(m) = &c.measure else { return Ok(format!("t{n}.{}", ident(&c.column))) };
         let was = std::mem::replace(&mut self.measuring, true);
-        let r = self.once(format!("{}/{}", t.id, c.uuid), &c.name, |q| q.measure(t, n, c, m));
+        let r = self.once(format!("{}/{}", t.id, c.uuid), &c.name, |q| q.measure(t, n, c, m, join));
         self.measuring = was;
         r
     }
@@ -714,7 +717,7 @@ impl Q<'_> {
         self.active.pop();
         r
     }
-    fn measure(&mut self, t: &Table, n: usize, c: &Col, m: &Arc<papillon_expr::Expr>) -> R<String> {
+    fn measure(&mut self, t: &Table, n: usize, c: &Col, m: &Arc<papillon_expr::Expr>, join: Option<(&mut String, usize)>) -> R<String> {
         let Some(reader) = self.reader else { return err(format!("{} can't be used here: it is worked out from related records", c.name)) };
         let m = papillon_expr::Ctx::new(reader).eval(m, &papillon_expr::Env::root())?;
         let get = |k: &str| m.field(k).cloned().unwrap_or(Value::Null);
@@ -727,18 +730,33 @@ impl Q<'_> {
         only.extend(self.guard(&to, 0)?);
         only.extend(self.filter(&to, &get("filters"), false)?);
         let k = ident(&to.key()?.column);
-        let only = if only.is_empty() { String::new() } else { format!(" and m{n}.{k} in (select t0.{k} from {} t0 where {})", to.sql(), only.join(" and ")) };
-        let x = format!("m{n}.{}", ident(&col.column));
-        let x = match get("function").to_text().to_uppercase().as_str() {
+        let source = if join.is_some() { "t0".to_string() } else { format!("m{n}") };
+        let x = format!("{source}.{}", ident(&col.column));
+        let function = get("function").to_text().to_uppercase();
+        let x = match function.as_str() {
             "COUNT" => format!("count({x})"), "DISTINCT_COUNT" => format!("count(distinct {x})"),
             f @ ("SUM" | "AVG" | "MIN" | "MAX") => format!("{}({x})", f.to_lowercase()),
             f => return err(format!("Unknown aggregation {f}")),
         };
+        // Sorting needs a value for every parent before LIMIT. Group each measure
+        // independently so a second relationship cannot multiply the first count.
+        if let Some((joins, i)) = join {
+            let filter = if only.is_empty() { String::new() } else { format!("where {}", only.join(" and ")) };
+            joins.push_str(&format!(" left join (select t0.{b} k, {x} v from {} t0 {filter} group by t0.{b}) agg{i} on agg{i}.k = t0.{}",
+                to.sql(), ident(&a), b = ident(&b)));
+            let v = if matches!(function.as_str(), "COUNT" | "DISTINCT_COUNT") { format!("coalesce(agg{i}.v, 0)") } else { format!("agg{i}.v") };
+            return Ok(format!("({v})::{}", pg(&c.ty)))
+        }
+        let only = if only.is_empty() { String::new() } else { format!(" and m{n}.{k} in (select t0.{k} from {} t0 where {})", to.sql(), only.join(" and ")) };
         Ok(format!("(select ({x})::{} from {} m{n} where m{n}.{} = t{n}.{}{only})", pg(&c.ty), to.sql(), ident(&b), ident(&a)))
     }
     /// Every column of the table at alias 0, as text. A measure over something this person can't see reads as empty.
-    fn columns(&mut self, t: &Table) -> Vec<String> {
-        t.cols.iter().map(|c| { let held = self.args.len(); self.column(t, 0, c).unwrap_or_else(|_| { self.args.truncate(held); "null".into() }) + "::text" }).collect()
+    fn columns(&mut self, t: &Table, sorted: &[(String, String)]) -> Vec<String> {
+        t.cols.iter().map(|c| {
+            if let Some((_, x)) = sorted.iter().find(|(name, _)| name == &c.name) { return format!("{x}::text") }
+            let held = self.args.len();
+            self.column(t, 0, c).unwrap_or_else(|_| { self.args.truncate(held); "null".into() }) + "::text"
+        }).collect()
     }
     /// The condition that keeps a table's rows to those this person may see, for the table at alias `n`.
     fn guard(&mut self, t: &Table, n: usize) -> R<Option<String>> {
@@ -949,7 +967,7 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
     if t.rt.is_some() && (start < 1 || batch < -1 || batch == 0) { return err("Use a positive startIndex and batchSize, or -1 for all rows") }
     let start = start.max(1);
     let count = !matches!(get("fetchTotalCount"), Value::Bool(false));
-    let limit = if batch < 0 { 10_000 } else { batch.min(10_000) };
+    let limit = if batch == -1 && t.rt.is_none() { 25_000 } else if batch < 0 { 10_000 } else { batch.min(10_000) };
     let sorts = p.field("sort").map(|v| v.items()).unwrap_or_default();
     let dir = |s: &Value| if s.field("ascending").is_some_and(|v| v.truthy()) { "asc nulls first" } else { "desc nulls last" };
 
@@ -1102,6 +1120,8 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
     }
 
     let filter_args = q.args.len();
+    let mut joins = String::new();
+    let mut sorted = vec![];
     let mut ob = vec![];
     for s in &sorts {
         let Some(f) = s.field("field") else { continue };
@@ -1114,15 +1134,19 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
             // A saved or default sort on a field hidden from this person is skipped, which reveals nothing
             if !q.guarding && q.hidden_field(f) { continue }
             let (rels, col) = q.field(t, f)?;
-            q.scalar(t, 0, &rels, &col, Some(order))?
+            if rels.is_empty() && col.measured() {
+                let x = q.project(t, 0, &col, Some((&mut joins, sorted.len())))?;
+                sorted.push((col.name, x.clone()));
+                x
+            } else { q.scalar(t, 0, &rels, &col, Some(order))? }
         };
         ob.push(format!("{expr} {order}"));
     }
     // A final sort by key keeps pages stable
     if let Ok(k) = t.key() { ob.push(format!("t0.{}", ident(&k.column))) }
     let total = if count { run(c, &format!("select count(*) from {} t0 {wh}", t.sql()), &q.args[..filter_args])?[0].get(0) } else { -1 };
-    let tail = format!("{wh} {} limit {limit} offset {}", if ob.is_empty() { String::new() } else { format!("order by {}", ob.join(", ")) }, start - 1);
-    let mut rs = if limit == 0 { vec![] } else { let cols = q.columns(t); rows(c, t, &cols, &tail, &q.args)? };
+    let tail = format!("{joins} {wh} {} limit {limit} offset {}", if ob.is_empty() { String::new() } else { format!("order by {}", ob.join(", ")) }, start - 1);
+    let mut rs = if limit == 0 { vec![] } else { let cols = q.columns(t, &sorted); rows(c, t, &cols, &tail, &q.args)? };
     if t.rt.is_none() { decode_embedded(reg, t, &mut rs)?; }
     let mut want = vec![];
     for f in get("fields").items().iter().flat_map(|f| if f.field("#t").is_some() { f.field("additionalFields").map(|v| v.items()).unwrap_or_default() } else { vec![f.clone()] }) {
@@ -1166,7 +1190,7 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
         // $1 is the keys; the guard's values follow
         let mut g = Q { reg: q.reg, args: vec![None], guards: q.guards, guarding: false, reader: q.reader, active: vec![], measuring: false };
         let gw = g.guard_on(&to, 0)?;
-        let cols = g.columns(&to);
+        let cols = g.columns(&to, &[]);
         let mut p: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&keys];
         p.extend(g.args.iter().skip(1).map(|a| a as &(dyn postgres::types::ToSql + Sync)));
         // Cast the parameter array instead of the indexed target column.

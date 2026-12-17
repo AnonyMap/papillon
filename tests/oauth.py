@@ -17,6 +17,12 @@ def exercise(client, other, eq, check, sql, Screen):
         def log_message(self, *args): pass
         def do_POST(self):
             data = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path in ("/broken", "/proxy", "/empty", "/text"):
+                self.send_response(204 if self.path == "/empty" else 200)
+                self.send_header("Content-Type", {"/proxy":"text/html", "/text":"text/plain"}.get(self.path,"application/problem+json"))
+                self.end_headers()
+                self.wfile.write({"/broken":b'{"missing":', "/proxy":b"<html>gateway</html>", "/empty":b"", "/text":b"hello"}[self.path])
+                return
             if self.path == "/token":
                 assert self.headers["Authorization"] == "Basic YXBwOnByaXZhdGU="
                 form = parse_qs(data.decode())
@@ -83,6 +89,18 @@ def exercise(client, other, eq, check, sql, Screen):
         c,r = client("PUT",studio+"/"+bad,{"version":1,"config":{"method":"GET","url":"file:///invalid"}})
         assert c==200,r
         hook("OA_BadAddress","Invalid integration address")
+        response = studio+"/"+make(kind="integration", name="OA_Response")
+        for version, (path, mime, convert, expected) in enumerate([
+                ("broken", "text/plain", True, False), ("proxy", "application/json", True, False),
+                ("empty", "application/json", True, True), ("text", "text/plain", True, True),
+                ("broken", "application/json", False, True)], 1):
+            cfg = dict(method="POST", url=url+"/"+path, body="{}", contentType=mime, automaticallyConvert=convert)
+            c,r = client("PUT",response,dict(version=version,config=cfg))
+            assert c==200,r
+            c,r = client("POST",response+"/run",{"inputs":{}})
+            assert c==200,r
+            eq("response conversion "+path,r["value"]["success"],expected)
+            if not expected: hook("OA_Response","Invalid response")
         ok,r = run()
         check("OAuth client credentials",ok,r)
         eq("multipart binary and UTF-8 round trip",uploads,[[("note",None,"café".encode()),("file","note.bin",data)]])

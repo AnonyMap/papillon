@@ -10,7 +10,7 @@ use papillon_expr::{Ctx, Env, UiState, Value};
 use serde_json::{json, Value as J};
 
 /// What a screen shows and what its form does when submitted.
-struct Screen { expr: String, env: Env, title: String, task: Option<proc::Task>, start: Option<(String, Fields)> }
+struct Screen { original: Option<Value>, expr: String, env: Env, title: String, task: Option<proc::Task>, start: Option<(String, Fields)> }
 
 fn inputs(ctx: &Ctx, env: &Env, dom: &str, v: &Fields, types: &dyn Fn(&str) -> Option<String>) {
     for (k, v) in v {
@@ -25,7 +25,7 @@ fn s<'a>(j: &'a J, k: &str) -> &'a str { j[k].as_str().unwrap_or("") }
 
 fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
     let env = Env::root();
-    let mut out = Screen { expr: String::new(), env: env.clone(), title: String::new(), task: None, start: None };
+    let mut out = Screen { original: None, expr: String::new(), env: env.clone(), title: String::new(), task: None, start: None };
     match s(src, "kind") {
         "page" => {
             let site = h.reg.named_site(s(src, "site")).context("There is no site at this address")?;
@@ -176,6 +176,18 @@ pub(crate) fn row(h: &PHost, rt: &str, id: &J, fields: Vec<Value>) -> Result<Opt
     f.insert("identifier".into(), Value::from_json(id));
     Ok(papillon_expr::Host::query(h, "queryrecordbyidentifier", &f)?.rows.into_iter().next())
 }
+// Hold the lock through the write. Relationships and fields computed from
+// the clock can change independently, so compare only stored base fields.
+fn check_original(h: &PHost, rt: &str, key: &Value, original: &Value) -> Result<()> {
+    let table = h.record_table(&Value::obj("recordType", rt))?;
+    table.lock_row(&mut **h.c.borrow_mut(), key)?;
+    let current = row(h, rt, &key.to_json(), vec![])?;
+    if current.as_ref().is_none_or(|r| table.cols.iter().any(|col|
+        col.calc.is_none() && r.field(&col.name) != original.field(&col.name))) {
+        return crate::http::deny(409, "This record changed since you opened the form. Reopen it and apply your changes again.");
+    }
+    Ok(())
+}
 fn form_expr(f: &papillon_process::model::Form) -> String {
     if !papillon_process::model::clean(&f.expression).is_empty() { return f.expression.clone() }
     f.interface.as_ref().map(|i| format!("#\"{i}\"({})", f.inputs.iter().map(|(n, v)| format!("{n}: {v}")).collect::<Vec<_>>().join(", "))).unwrap_or_default()
@@ -217,6 +229,11 @@ fn start_form(h: &PHost, ctx: &Ctx, o: &crate::store::Obj, src: &J, mut out: Scr
             let table = records::Table::shape(&h.reg, &rt)?;
             let id = table.cols.iter().find(|c| c.key).and_then(|c| r.field(&c.name)).context("Missing record identifier")?;
             record_values(&e, &rt, &r, id);
+            if records::Table::source_rule(&rt).is_none() {
+                let base = table.cols.iter().filter(|c| c.calc.is_none()).filter_map(|c|
+                    r.field(&c.name).map(|v| (c.name.clone(), v.clone()))).collect();
+                out.original = Some(Value::map(base));
+            }
         }
         let may = visible(&act);
         if !may.is_empty() && !ctx.run(&may, &e)?.truthy() { bail!("This action isn't available") }
@@ -801,6 +818,10 @@ fn open_screen(h: &PHost, src: &J) -> Result<J> {
             if Value::encrypted_type(s(input, "type")) { input["expr"] = J::Null; }
         }
     }
+    if let Some(original) = &scr.original {
+        // Keep the snapshot in private state alongside other sealed values.
+        ctx.ui.borrow_mut().vars.entry("#record".into()).or_default().insert("original".into(), (original.clone(), 1));
+    }
     if let Some(task) = &scr.task { src["#taskVersion"] = json!(task.version); }
     let hours: i32 = h.app.cfg.effective(&mut h.c.borrow_mut(), "cleanup.screen-hours")?.parse()?;
     h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + make_interval(hours => $5))", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json(), &hours])?;
@@ -942,6 +963,13 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         let group = if button { c.field("validationGroup").map(|g| g.to_text()).unwrap_or_default().trim().to_string() } else { String::new() };
         let check = (button || submit) && c.field("validate").filter(|v| !v.is_null()).map_or(submit || !group.is_empty(), Value::truthy);
         if check { let mut p = vec![]; problems(&tree, &group, &ev["componentValidations"], &mut p); if !p.is_empty() { return Ok(json!({ "problems": p })) } }
+        // A record action may start another process inside saveInto, before the
+        // start form itself submits. Serialize the comparison with that write.
+        if submit && check && scr.original.is_some() {
+            if let (Some(original), Some(rt)) = (st["#record"]["original"].get(0), src["recordType"].as_str()) {
+                check_original(h, rt, &Value::from_json(&src["id"]), &Value::from_storage(original))?;
+            }
+        }
         if submit && once && spent { return crate::http::deny(409, SENT) }
         let v = incoming(h, &ctx, &scr.env, &c, &ev["value"])?;
         let target;
@@ -972,18 +1000,10 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
             let o = h.reg.get(m).context("This action isn't here")?;
             let values = saved(&ctx, "pv", pv);
             // Generated Update keeps the untouched opening snapshot in screen state.
-            // Hold the lock through the synchronous write so a second submit cannot race the check.
+            // Also protect older screens that predate the action snapshot.
             if let (Some(original), Some(key), Some(rt)) = (values.get("papillonOriginal"), values.get("identifier"), src["recordType"].as_str()) {
                 if !values.get("cancel").is_some_and(Value::truthy) {
-                    let table = h.record_table(&Value::obj("recordType", rt))?;
-                    table.lock_row(&mut **h.c.borrow_mut(), key)?;
-                    // Action visibility can load relationships, and clock fields change on read.
-                    // Compare only the stored base fields returned to this user on both reads.
-                    let current = row(h, rt, &key.to_json(), vec![])?;
-                    if current.as_ref().is_none_or(|r| table.cols.iter().any(|col|
-                        col.calc.is_none() && r.field(&col.name) != original.field(&col.name))) {
-                        return crate::http::deny(409, "This record changed since you opened the form. Reopen it and apply your changes again.");
-                    }
+                    check_original(h, rt, key, original)?;
                 }
             }
             let started = proc::start(h, &o, &values, None)?;

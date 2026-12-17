@@ -8,6 +8,7 @@ pub mod lexer;
 pub mod lint;
 pub mod parser;
 pub mod refs;
+mod screen_state;
 pub mod value;
 pub mod zone;
 
