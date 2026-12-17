@@ -16,6 +16,9 @@ Order within a section is roughly by value.
 
 - [ ] Extend import checks to custom type namespaces beyond the standard Appian prefix and fixed links in email templates. Review shared-table candidates against keys, column types and security before offering a mapping. See [imported forms and processes](COMPATIBILITY.md#imported-forms-and-processes).
 - [ ] Compare single-output decisions, removed interface inputs and user picker visibility with a live environment. Measure dynamic action label costs on large grids. Robot execution still requires a substitute.
+- [ ] Structural edits to imported definitions (replacing a field, restructuring a decision, changing the number of gateway rules) can regenerate parts of the XML. Keep the original parts, as small edits do. Let Workbench take a packaged subgroup out of a group again.
+- [ ] Check chart colors (RAINFOREST), ring width and percentage rounding against a live environment. Event history is limited to 100 events per source and has no replies or subscriptions.
+- [ ] Page or aggregate reports over data store entities above 25,000 rows, and measure imported applications with many users at once.
 
 
 - [ ] Check Web API rate-limit settings against real exports. Papillon stores shared and per-user overrides in `papillonRequestsPerMinute` and `papillonCallerRequestsPerMinute`. Measure contention on a busy API shared across nodes.
