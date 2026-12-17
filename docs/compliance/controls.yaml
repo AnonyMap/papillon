@@ -163,7 +163,8 @@
   title: Audit log storage capacity
   status: implemented
   responsibility: shared
-  implementation: Each node appends sign-in and administrative records to its own `logs/audit.csv`; design changes are kept in PostgreSQL. Both can be forwarded to a SIEM: on Kubernetes each node also writes its audit records to standard output as JSON for the cluster's log collector. `audit.retention-days` sets how long Papillon keeps them.
+  implementation: >-
+    Each node appends sign-in and administrative records to its own `logs/audit.csv`; design changes are kept in PostgreSQL. Both can be forwarded to a SIEM, and on Kubernetes each node also writes its audit records to standard output as JSON for the cluster's log collector. `audit.retention-days` sets how long Papillon keeps them.
   customer: Size storage for the retention period and forward records to the SIEM.
   settings: [audit.retention-days]
 
@@ -184,7 +185,7 @@
 
 - id: AU-8
   title: Time stamps
-  status: inherited
+  status: implemented
   responsibility: inherited
   implementation: Time stamps come from the host and database clock in UTC. Synchronization to an authoritative source is the host's.
   customer: Synchronize hosts with the organization's authoritative time source.
@@ -372,8 +373,8 @@
 
 - id: SC-7
   title: Boundary protection
-  status: inherited
-  responsibility: customer
+  status: partial
+  responsibility: shared
   implementation: Papillon listens on one port and makes outbound calls only to configured services. Outbound integration calls can't reach internal addresses unless allowed.
   customer: Place the service in the enclave's boundary; restrict ingress to the proxy and egress to approved services (the Helm chart's NetworkPolicy and the Ansible firewall rules do this).
 
@@ -423,7 +424,7 @@
 
 - id: SC-28
   title: Protection of information at rest
-  status: inherited
+  status: implemented
   responsibility: inherited
   implementation: Database and document storage encryption is provided by the platform (encrypted volumes, managed PostgreSQL encryption, S3 server-side encryption with KMS).
   customer: Use encrypted storage for PostgreSQL, documents and backups.
