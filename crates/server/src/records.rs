@@ -139,7 +139,7 @@ impl Table {
         if t.data["table"].is_null() { table.follow_record(reg, &t) }
         Ok(table)
     }
-    /// Appian can leave underscores out when it names a table for a data type without @Table (JA_Item becomes jaitem).
+    /// Appian can leave underscores out when it names a table for a data type without @Table (Stock_Item becomes stockitem).
     /// Its documentation gives only lower case and truncation, so a record type over that table settles it. Without
     /// one the name keeps its underscores. Otherwise forms and record lists would use two different tables.
     fn follow_record(&mut self, reg: &Registry, t: &Obj) {
