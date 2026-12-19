@@ -577,9 +577,13 @@ pub fn edit_user(c: &mut impl postgres::GenericClient, n: &str, j: &J) -> Result
         if c.query_opt("with recursive chain as (select username,supervisor from pp_user where username=$1 union select u.username,u.supervisor from pp_user u join chain c on u.username=c.supervisor) select 1 from chain where username=$2", &[&parent, &n])?.is_some() { bail!("That would create a loop in the organisation chart") }
     }
     if let Some(z) = s("zone").filter(|z| !z.is_empty()) { papillon_expr::zone::parse(&z)?; }
-    let expires = expiry(j)?;
     let Some(before) = c.query_opt(read, &[&n])?.map(|r| r.get::<_, J>(0)) else { return Ok(None) };
+    // The form sends the date back unchanged, and it may have passed
+    let expires = if j["expires"] == before["expires"] { None } else { expiry(j)? };
     c.execute("update pp_user set first_name=coalesce($2,first_name), last_name=coalesce($3,last_name), email=coalesce($4,email), role=coalesce($5,role), active=coalesce($6,active), supervisor=case when $7::text is null then supervisor else nullif($7,'') end, department=coalesce($8,department), zone=coalesce($9,zone), expires_on=case when $10::text is null then expires_on else nullif($10,'')::date end where username=$1", &[&n, &s("firstName"), &s("lastName"), &s("email"), &s("role"), &j["active"].as_bool(), &s("supervisor"), &s("department"), &s("zone"), &expires])?;
+    if expires.is_some_and(|d| !d.is_empty()) && !c.query_one("select exists(select from pp_user where role='admin' and active and expires_on is null)", &[])?.get::<_, bool>(0) {
+        bail!("Keep at least one active administrator without an expiry date")
+    }
     let after: J = c.query_one(read, &[&n])?.get(0);
     let text = |v: &J| v.as_str().map_or_else(|| v.to_string(), |s| if s.is_empty() { "none".into() } else { s.into() });
     Ok(Some(["role", "active", "expires", "supervisor", "department", "firstName", "lastName", "email", "zone"].iter().filter(|k| before[**k] != after[**k]).map(|k| {

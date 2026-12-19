@@ -183,6 +183,8 @@ def test():
         request(users + "tester", {"expires": ""}, admin, method="PUT")
         assert sql("select expires_on is null from pp_user where username='tester'") == "t"
         sql("update pp_user set expires_on=current_date-1,active=false where username='future'")
+        # The form sends a passed date back unchanged
+        request(users + "future", {"expires": sql("select expires_on from pp_user where username='future'"), "department": "Stores"}, admin, method="PUT")
         # Turning an expired account back on clears the old date, and the record says so
         request(users + "future", {"active": True}, admin, method="PUT")
         assert sql("select active and expires_on is null from pp_user where username='future'") == "t"

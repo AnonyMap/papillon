@@ -1079,8 +1079,11 @@ impl Host for PHost<'_> {
                 if id == self.pid.get() { return err("A process can't cancel itself. End it with a Terminate event") }
                 // Same answer whether the process is missing or out of reach, so its number gives nothing away
                 let model: Option<String> = self.c.borrow_mut().query_opt("select model from pp_process where id=$1", &[&id]).map_err(records::db)?.map(|r| r.get(0));
-                let allowed = self.user.admin() || model.and_then(|m| self.reg.get(&m)).is_some_and(|o| self.can(&o) >= Level::Editor);
-                if !allowed { return err("You don't have permission to cancel this process") }
+                if !model.is_some_and(|m| crate::proc::can_repair(self, &m)) { return err("You don't have permission to cancel this process") }
+                // Subprocesses it waits for are cancelled with it
+                let inner = self.c.borrow_mut().query("with recursive inner_(id,model) as (select id,model from pp_process where parent=$1 and status in ('active','paused')
+                    union select p.id,p.model from pp_process p join inner_ i on p.parent=i.id where p.status in ('active','paused')) select distinct model from inner_", &[&id]).map_err(records::db)?;
+                if !inner.iter().all(|r| crate::proc::can_repair(self, r.get(0))) { return err("Ask an administrator of its subprocesses to cancel this process") }
                 crate::proc::cancel(self, id).map_err(x)?;
                 crate::store::audit(&mut **self.c.borrow_mut(), &self.user.username, "process-cancel", &id.to_string(), "a!cancelProcess").map_err(x)?;
                 Value::Null

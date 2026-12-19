@@ -399,7 +399,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "ldrop" => Value::list(g(0).items().into_iter().skip(int(1, 0).max(0) as usize).collect()),
         "rdrop" => { let l = g(0).items(); let k = l.len().saturating_sub(int(1, 0).max(0) as usize); Value::list(l.into_iter().take(k).collect()) }
         "reverse" => Value::list(g(0).items().into_iter().rev().collect()),
-        "joinarray" => { let (l, sep) = (g(0).items().iter().map(|v| v.to_text()).collect::<Vec<_>>(), t(1)); fits(l.iter().map(String::len).sum::<usize>().saturating_add(sep.len().saturating_mul(l.len())))?; Value::text(l.join(&sep)) }
+        "joinarray" => { let (sep, mut s) = (t(1), String::new()); for (i, v) in g(0).items().iter().enumerate() { if i > 0 { s += &sep } s += &v.to_text(); fits(s.len())? } Value::text(s) }
         "where" => Value::list(g(0).items().iter().enumerate().filter(|(_, v)| v.truthy()).map(|(i, _)| Value::Int(i as i64 + 1)).collect()),
         "wherecontains" => { let w = g(0).items(); Value::list(g(1).items().iter().enumerate().filter(|(_, v)| has(&w, v)).map(|(i, _)| Value::Int(i as i64 + 1)).collect()) }
         "contains" => { let l = g(0).items(); Value::Bool(g(1).items().iter().all(|v| has(&l, v))) }
@@ -489,10 +489,10 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "tohtml" => t1(&|s| Value::text(s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")))?,
         // "key=value" text and questions ready for extractanswers()
         "insertkeyval" => { let (ks, vs) = (g(0).items(), g(1).items()); let (o, c) = (if a.len() > 2 { t(2) } else { "[".into() }, if a.len() > 3 { t(3) } else { "]".into() });
-            Value::text(ks.iter().enumerate().map(|(i, k)| format!("{o}{}={}{c}", k.to_text(), vs.get(i).map(Value::to_text).unwrap_or_default())).collect::<String>()) }
+            let mut s = String::new(); for (i, k) in ks.iter().enumerate() { s += &format!("{o}{}={}{c}", k.to_text(), vs.get(i).map(Value::to_text).unwrap_or_default()); fits(s.len())? } Value::text(s) }
         "keyval" => { let s = t(0); let (sep, end) = (if a.len() > 2 { t(2) } else { "=".into() }, if a.len() > 3 { t(3) } else { "\n".into() });
             map1(&g(1), &|k| { let key = format!("{}{sep}", k.to_text()); Ok(Value::text(if key.is_empty() { "" } else { s.split_once(&key).map_or("", |(_, r)| if end.is_empty() { r } else { r.split(&end).next().unwrap_or("") }) })) })? }
-        "insertquestions" => Value::text(g(0).items().iter().map(|q| format!("==={}===\n\n", q.to_text())).collect::<String>()),
+        "insertquestions" => { let mut s = String::new(); for q in g(0).items() { s += &format!("==={}===\n\n", q.to_text()); fits(s.len())? } Value::text(s) }
         "padleft" | "padright" => { let (s, w) = (t(0), int(1, 0).clamp(0, 10_000) as usize); let c = if a.len() > 2 { t(2) } else { " ".into() }; let p = repeated(&c, w.saturating_sub(s.chars().count()))?; Value::text(if n == "padleft" { p + &s } else { s + &p }) }
         "char" => Value::text(char::from_u32(int(0, 0) as u32).map(String::from).unwrap_or_default()),
         "code" => Value::list(t(0).chars().map(|c| Value::Int(c as i64)).collect()),
