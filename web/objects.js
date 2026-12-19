@@ -5,6 +5,7 @@ import { KIND, enc, objects, kindIcon, pick, typeName, defaults, valueRows, inpu
 import { exprEditor, quoted, forgetNames } from './expr.js';
 import * as S from './source.js';
 import { PARAMS } from './components.js';
+import { recordSearch } from './render.js';
 import { siteFrame } from './run.js';
 
 const pad = (...k) => h('div', { class: 'ed-pad' }, ...k), sec = (t, hint, ...k) => h('section', { class: 'block' }, h('h2', {}, t), hint && h('p', { class: 'muted sub' }, hint), ...k);
@@ -357,18 +358,22 @@ async function recordType(st, body) {
       const fields = d.fields.filter(f => form.fields.includes(f.name)).map(f => {
         const ty = typeName(f.type), required = form.required.includes(f.name), options = Object.hasOwn(form.choices, f.name) && form.choices[f.name];
         const type = { Integer: 'number', Decimal: 'number', Date: 'date', DateTime: 'datetime-local', Time: 'time' }[ty] || 'text';
-        const x = options ? select([['', 'Choose…'], ...options.map((v, i) => [String(i), v.label])], '') :
+        const paged = form.more?.includes(f.name) && recordSearch(f.label || f.name, options,
+          (search, page) => send({ action: 'choices', field: f.name, search, page }));
+        const x = paged ? paged.control : options ? select([['', 'Choose…'], ...options.map((v, i) => [String(i), v.label])], '') :
           ty === 'Boolean' ? select([['', 'Choose…'], ['true', 'Yes'], ['false', 'No']], '') :
           input('', { type, step: ty === 'Integer' ? 1 : 'any' });
         x.required = required;
-        controls.set(f.name, { x, options });
-        return field(f.label || f.name, x, (options ? 'Related record' : { User: 'Username', Document: 'Document ID', Group: 'Group ID' }[ty] || ty) + (required ? ' · Required' : ''));
+        controls.set(f.name, { x, options, paged });
+        const group = field(f.label || f.name, x, (options ? 'Related record' : { User: 'Username', Document: 'Document ID', Group: 'Group ID' }[ty] || ty) + (required ? ' · Required' : ''));
+        if (paged) x.before(paged.bar);
+        return group;
       });
       dialog('Add row', fields, [['Cancel', () => {}], ['Add row', async () => {
         const row = Object.create(null);
-        for (const [name, { x, options }] of controls) {
+        for (const [name, { x, options, paged }] of controls) {
           if (!x.reportValidity()) return false;
-          if (x.value !== '') row[name] = options ? options[+x.value].value : x.value;
+          if (x.value !== '') row[name] = paged ? paged.selected().value : options ? options[+x.value].value : x.value;
         }
         await refresh(await send({ action: 'add', row }));
       }, 'primary']]);

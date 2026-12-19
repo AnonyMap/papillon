@@ -2,7 +2,8 @@
 
 Usage: browser.py [URL] [screenshot folder]
 """
-import csv, re, sys, time
+import csv, re, sys, time, zipfile
+import xml.etree.ElementTree as ET
 from playwright.sync_api import sync_playwright, expect
 from studio import studio
 from terms import product_names, check_terms
@@ -326,10 +327,16 @@ with sync_playwright() as p:
     with filtered.value.path().open(encoding="utf-8-sig", newline="") as f:
         rows = list(csv.DictReader(f))
     assert rows and all(r["Status"] == "Rejected" for r in rows), rows
+    with ana.expect_download() as excel:
+        ana.get_by_role("link", name="Export Excel").click()
+    with zipfile.ZipFile(excel.value.path()) as book:
+        sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        cells = [[cell.findtext(".//{*}t") or "" for cell in row] for row in sheet.findall(".//{*}row")]
+        assert [dict(zip(cells[0], row)) for row in cells[1:]] == rows
     ana.get_by_role("button", name="Clear filters").click()
     expect(approved).to_be_visible()
     expect(rejected).to_be_visible()
-    done("Status narrows Requests and the CSV, clearing it restores the list")
+    done("Status narrows Requests and both downloads, clearing it restores the list")
     with ana.expect_download() as download:
         ana.get_by_role("link", name="Export CSV").click()
     with download.value.path().open(encoding="utf-8-sig", newline="") as f:
@@ -425,6 +432,42 @@ with sync_playwright() as p:
     expect(maria.get_by_text("CM Maintenance", exact=True).first).to_be_visible(); maria.get_by_role("link", name="Repair").click()
     expect(maria.get_by_text("Photo of the repair")).to_be_visible(); shot(maria, "case-type"); done("a case manager sees a type's workflow in the control panel")
     adm = person("admin")
+    adm.evaluate("""async () => {
+      const {runScreen} = await import('/suite/static/render.js');
+      const {api} = await import('/suite/static/core.js');
+      const el = document.createElement('div');
+      document.body.append(el);
+      const expression = 'a!gridField(showExportButton:true(),pageSize:1,data:{1,2},columns:a!gridColumn(label:"Number",value:fv!row))';
+      runScreen(el, await api('POST','screen',{kind:'preview',expression}), {});
+    }""")
+    with adm.expect_download() as grid_file:
+        adm.get_by_role("link",name="Export CSV").click()
+    with grid_file.value.path().open(encoding="utf-8-sig",newline="") as f:
+        assert list(csv.reader(f)) == [["Number"],["1"],["2"]]
+    done("custom grid downloads both pages")
+    adm.evaluate("""async () => {
+      const {runScreen} = await import('/suite/static/render.js');
+      const el = document.createElement('div');
+      el.id = 'history-test';
+      document.body.append(el);
+      const entry = day => ({at:'2026-02-0'+day+' 10:00:00', label:'Visit '+day, actor:'Lee'});
+      const ui = {'#t':'eventHistoryListField','#id':'visits',events:[entry(3), entry(1)],
+        more:true, showSearchBox:true, showReverseSortButton:true};
+      runScreen(el, {screen:'sample',ui}, {event: async e => {
+        if (e.historyPage !== 1 || e.id !== 'visits') throw Error('Wrong history request');
+        return {events:[entry(2)],more:false};
+      }});
+    }""")
+    history = adm.locator("#history-test")
+    history.get_by_role("button",name="Show oldest first").click()
+    history.get_by_label("Search events").fill("Visit 2")
+    history.get_by_role("button",name="Load more events").click()
+    expect(history.locator("strong")).to_have_text("Visit 2")
+    expect(history.get_by_role("button",name="Load more events")).to_be_hidden()
+    history.get_by_label("Search events").clear()
+    expect(history.locator("strong")).to_have_text(["Visit 1","Visit 2","Visit 3"])
+    history.evaluate("el => el.remove()")
+    done("event pages merge by time and preserve search and order")
     # Use the real event queue with a held response, including a repeatable submit.
     adm.evaluate("""async () => {
       const {runScreen} = await import('/suite/static/render.js');

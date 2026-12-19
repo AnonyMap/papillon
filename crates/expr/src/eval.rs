@@ -914,6 +914,41 @@ impl<'h> Ctx<'h> {
         Ok(Some(Value::map(f)))
     }
 
+    /// Reuse the evaluated recordData filters for the first page, searches and key checks.
+    pub fn record_choices(&self, component: &Fields, search: &str, page: u32, keys: &[Value]) -> Result<(Vec<(Value, String)>, bool)> {
+        const SIZE: usize = 50;
+        let mut q = component.get("#choiceQuery").and_then(Value::fields).cloned().ok_or_else(|| ExprError::new("Choose a record field"))?;
+        let label = component.get("choiceLabel").ok_or_else(|| ExprError::new("Choose a label field"))?;
+        let value = component.get("choiceValue").ok_or_else(|| ExprError::new("Choose a value field"))?;
+        let mut filters = q.shift_remove("filters").map(|v| v.items()).unwrap_or_default();
+        let mut filter = |field: &Value, op: &str, v: Value| filters.push(Value::map([
+            ("#t".into(), Value::text("queryFilter")), ("field".into(), field.clone()),
+            ("operator".into(), Value::text(op)), ("value".into(), v)].into()));
+        let size = if keys.is_empty() {
+            if !search.trim().is_empty() { filter(label, "includes", Value::text(search.trim())); }
+            SIZE
+        } else {
+            filter(value, "in", Value::list(keys.to_vec()));
+            10000
+        };
+        if !filters.is_empty() { q.insert("filters".into(), Value::list(filters)); }
+        q.insert("fields".into(), Value::list(vec![label.clone(), value.clone()]));
+        q.insert("fetchTotalCount".into(), Value::Bool(false));
+        q.insert("pagingInfo".into(), Value::map([("startIndex".into(), Value::Int(1 + i64::from(page) * SIZE as i64)),
+            ("batchSize".into(), Value::Int((size + 1).min(10000) as i64))].into()));
+        let rows = self.host.query("queryrecordtype", &q)?.rows;
+        let more = rows.len() > size;
+        let mut out = vec![];
+        for row in rows.into_iter().take(size) {
+            let key = self.index(&row, value)?;
+            if key.is_null() || (!keys.is_empty() && !keys.contains(&key)) { continue }
+            let text = self.index(&row, label)?;
+            let label = if text.is_empty() { key.to_text() } else { text.to_text() };
+            out.push((key, label));
+        }
+        Ok((out, more))
+    }
+
     fn component(&self, e: &Arc<Expr>, c: &str, args: &[Arg], env: &Env) -> Result<Value> {
         let (c, submit) = if c == "buttonWidgetSubmit" { ("buttonWidget", true) } else { (c, false) };
         let browser = matches!(c, "hierarchyBrowserFieldTree" | "hierarchyBrowserFieldColumns");
@@ -937,7 +972,7 @@ impl<'h> Ctx<'h> {
         }
         if matches!(c, "dropdownField" | "multipleDropdownField" | "radioButtonField" | "checkboxField") && f.get("data").is_some_and(|v| !v.is_null()) {
             let data = f.shift_remove("data").unwrap();
-            let mut q: Fields = match &data {
+            let q: Fields = match &data {
                 Value::Obj(o) if o.kind == "recordType" => [("recordType".into(), data.clone())].into_iter().collect(),
                 d if d.field("#t").is_some_and(|t| t.to_text() == "recordData") => d.fields().unwrap().clone(),
                 _ => return Err(ExprError::new("Choose a record type or a!recordData()")),
@@ -946,41 +981,20 @@ impl<'h> Ctx<'h> {
             let field = |k: &str| f.get(k).or_else(|| f.get(&format!("{k}s"))).filter(|v| matches!(v, Value::Obj(o) if o.kind == "recordField" && o.id.split('/').next() == Some(&rt.id))).cloned()
                 .ok_or_else(|| ExprError::new(format!("Choose a record field for {k}")));
             let (label, value) = (field("choiceLabel")?, field("choiceValue")?);
-            q.insert("fields".into(), Value::list(vec![label.clone(), value.clone()]));
-            q.insert("pagingInfo".into(), Value::map([("startIndex".into(), Value::Int(1)), ("batchSize".into(), Value::Int(5000))].into_iter().collect()));
-            let (mut labels, mut values) = (vec![], vec![]);
-            let page = self.host.query("queryrecordtype", &q)?;
-            let capped = page.rows.len() == 5000;
-            for row in page.rows {
-                let key = self.index(&row, &value)?;
-                if key.is_null() { continue }
-                let text = self.index(&row, &label)?;
-                labels.push(if text.is_empty() { Value::text(key.to_text()) } else { Value::text(text.to_text()) });
-                values.push(key);
-            }
-            if capped {
-                f.insert("#choiceLimit".into(), Value::Bool(true));
-                // Look up saved selections outside the page with the same filters and reader.
-                // Never add an unchecked key to the values accepted on submit.
-                let missing: Vec<_> = f.get("value").map(Value::items).unwrap_or_default().into_iter()
-                    .filter(|x| !x.is_null() && !values.contains(x)).collect();
-                if !missing.is_empty() {
-                    let mut filters = q.shift_remove("filters").map(|v| v.items()).unwrap_or_default();
-                    filters.push(Value::map([("#t".into(), Value::text("queryFilter")), ("field".into(), value.clone()),
-                        ("operator".into(), Value::text("in")), ("value".into(), Value::list(missing.clone()))].into()));
-                    q.insert("filters".into(), Value::list(filters));
-                    for row in self.host.query("queryrecordtype", &q)?.rows {
-                        let key = self.index(&row, &value)?;
-                        if missing.contains(&key) && !values.contains(&key) {
-                            let text = self.index(&row, &label)?;
-                            labels.push(Value::text(if text.is_empty() { key.to_text() } else { text.to_text() }));
-                            values.push(key);
-                        }
-                    }
-                }
-            }
-            // Keep the typed-key protocol for older plural field arguments too.
+            f.insert("choiceLabel".into(), label);
             f.insert("choiceValue".into(), value);
+            f.insert("#choiceQuery".into(), Value::map(q));
+            let (mut choices, more) = self.record_choices(&f, "", 0, &[])?;
+            if more {
+                f.insert("#choiceLimit".into(), Value::Bool(true));
+                f.insert("#choiceCount".into(), Value::Int(choices.len() as i64));
+                let missing: Vec<_> = f.get("value").map(Value::items).unwrap_or_default().into_iter()
+                    .filter(|x| !x.is_null() && !choices.iter().any(|(key, _)| key == x)).collect();
+                if !missing.is_empty() {
+                    choices.extend(self.record_choices(&f, "", 0, &missing)?.0);
+                }
+            } else { f.shift_remove("#choiceQuery"); }
+            let (values, labels) = choices.into_iter().map(|(key, label)| (key, Value::text(label))).unzip();
             f.insert("choiceLabels".into(), Value::list(labels));
             f.insert("choiceValues".into(), Value::list(values));
         }

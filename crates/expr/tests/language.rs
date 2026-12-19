@@ -513,3 +513,30 @@ fn pie_links_see_the_selected_group_and_have_distinct_ids() {
     assert_eq!(link(1, "value"), "south");
     assert_ne!(link(0, "#id"), link(1, "#id"));
 }
+
+#[test]
+fn record_choice_search_pages_after_the_original_filters() {
+    struct Zones;
+    impl Host for Zones {
+        fn query(&self, kind: &str, args: &value::Fields) -> Result<QueryResult> {
+            assert_eq!(kind, "queryrecordtype");
+            let filters = args["filters"].items();
+            assert_eq!(filters.len(), 2);
+            assert_eq!(filters[0].field("field").unwrap().to_text(), "active");
+            assert_eq!(filters[1].field("value").unwrap().to_text(), "Zone");
+            let page = &args["pagingInfo"];
+            assert_eq!(page.field("startIndex"), Some(&Value::Int(5001)));
+            assert_eq!(page.field("batchSize"), Some(&Value::Int(51)));
+            let rows = (5001..=5051).map(|i| Value::map([
+                ("id".into(), Value::Int(i)), ("name".into(), Value::text(format!("Zone {i}")))
+            ].into())).collect();
+            Ok(QueryResult { rows, ..Default::default() })
+        }
+    }
+    let fields = [("#choiceQuery".into(), run(r#"a!map(filters:a!queryFilter("active","=",true()))"#)),
+        ("choiceLabel".into(), Value::text("name")), ("choiceValue".into(), Value::text("id"))].into();
+    let (rows, more) = Ctx::new(&Zones).record_choices(&fields, " Zone ", 100, &[]).unwrap();
+    assert!(more);
+    assert_eq!(rows.len(), 50);
+    assert_eq!(rows[49], (Value::Int(5050), "Zone 5050".into()));
+}

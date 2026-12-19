@@ -23,21 +23,38 @@ export function eventHistory(events) {
     e.comment && h('p', {}, e.comment),
     e.changes?.length ? h('ul', {}, e.changes.map(c => h('li', {}, h('strong', {}, c.label), ' ', value(c.old), ' → ', value(c.new)))) : null)));
 }
-function historyList(v, cx) {
-  if (v.unavailable) return wrap(v, cx, h('p', { class: 'muted' }, 'History unavailable.'));
-  if (!v.showSearchBox && !v.showReverseSortButton) return wrap(v, cx, eventHistory(v.events));
-  const body = h('div', {}, eventHistory(v.events));
-  let oldest = false;
+export function historyPages(v, next) {
+  if (v.unavailable) return h('p', { class: 'muted' }, 'History unavailable.');
+  if (!v.more && !v.showSearchBox && !v.showReverseSortButton) return eventHistory(v.events);
+  const events = [...v.events], body = h('div', {}, eventHistory(events));
+  let oldest = false, page = 0;
   const update = () => {
     const term = search?.value?.trim().toLowerCase() || '';
-    const rows = v.events.filter(e => [e.actor, e.label, e.operation, e.comment].join(' ').toLowerCase().includes(term));
+    const rows = events.filter(e => [e.actor, e.label, e.operation, e.comment].join(' ').toLowerCase().includes(term));
     fill(body, eventHistory(oldest ? rows.reverse() : rows));
   };
   const search = v.showSearchBox && h('input', { type: 'search', 'aria-label': 'Search events', placeholder: 'Search events', oninput: update });
   const reverse = v.showReverseSortButton && h('button', { type: 'button', class: 'btn small', onclick: () => {
     oldest = !oldest; reverse.textContent = oldest ? 'Show newest first' : 'Show oldest first'; update();
   } }, 'Show oldest first');
-  return wrap(v, cx, h('div', {}, h('div', { class: 'row' }, search, reverse), body));
+  const more = v.more && h('button', { type: 'button', class: 'btn small', onclick: async () => {
+    more.disabled = true;
+    try {
+      const result = await next(page + 1);
+      if (!result) return;
+      if (result.unavailable) return toast('History unavailable.', true);
+      page++;
+      for (const event of result.events) events.push(event);
+      // Sources can cover different time ranges. Preserve configured SQL sorts for tracked changes.
+      if (events[0] && !('operation' in events[0])) events.sort((a, b) => b.at.localeCompare(a.at));
+      more.hidden = !result.more;
+      update();
+    } finally { more.disabled = false; }
+  } }, 'Load more events');
+  return h('div', {}, h('div', { class: 'row' }, search, reverse), body, more);
+}
+function historyList(v, cx) {
+  return wrap(v, cx, historyPages(v, page => cx.history(v['#id'], page)));
 }
 const same = (a, b) => JSON.stringify(plain(a)) === JSON.stringify(plain(b));
 const NAMED = { WHITE: '#ffffff', BLACK: '#000000', TRANSPARENT: 'transparent', ACCENT: 'var(--accent)', POSITIVE: 'var(--good)', NEGATIVE: 'var(--bad)', SECONDARY: 'var(--muted)', STANDARD: 'var(--ink)', WARN: 'var(--warn)', INFO: 'var(--info)', SUCCESS: 'var(--good)', ERROR: 'var(--bad)' };
@@ -88,7 +105,7 @@ function wrap(v, cx, control, o = {}) {
   const lab = v.label && pos !== 'COLLAPSED' && (c && !o.group ? h('label', { class: 'lbl', for: cid }, text(v.label), v.required && !v.readOnly && h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')) : h('div', { class: 'lbl', id: lid }, text(v.label), v.required && !v.readOnly && h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')));
   if (o.group) { control.setAttribute('role', o.group); if (lab) control.setAttribute('aria-labelledby', lid); else if (v.label) control.setAttribute('aria-label', text(v.label)); }
   return h('div', { class: 'field' + (pos === 'ADJACENT' ? ' side' : '') + (msgs.length ? ' bad' : '') }, lab, h('div', { class: 'ctl' }, v.instructions && pos !== 'COLLAPSED' && h('p', { class: 'help' }, text(v.instructions)), control,
-    cx.design && v['#choiceLimit'] && h('p', { class: 'help' }, 'Record choices reached the 5,000-row limit. Filter the data to show fewer choices. Saved selections are shown separately if still available.'),
+    cx.design && v['#choiceLimit'] && h('p', { class: 'help' }, 'Search and page through record choices. Saved selections appear if still available.'),
     h('div', { id: mid, class: 'msgs' }, [...new Set(msgs)].map(m => h('p', { class: 'error' }, m)))));
 }
 const readonly = (v, cx, shown) => wrap(v, cx, h('div', { class: 'ro' }, shown || h('span', { class: 'muted' }, '–')));
@@ -111,7 +128,73 @@ function choices(v) {
 function choice(v, index) {
   return v.choiceValue && index ? { recordChoice: list(v.choiceValues)[index - 1] } : index;
 }
+// Replace only the options. Keep the selected key and ignore superseded requests.
+export function recordSearch(name, first, load, disabled = false) {
+  let seq = 0, timer, page = 0, options = first, hasNext = true, term = '';
+  const control = h('select', { disabled, 'aria-label': name });
+  const previous = h('button', { type: 'button', class: 'btn small', onclick: () => fetchPage(page - 1) }, 'Previous choices');
+  const next = h('button', { type: 'button', class: 'btn small', onclick: () => fetchPage(page + 1) }, 'Next choices');
+  const search = h('input', { type: 'search', disabled, 'data-live': '1', placeholder: 'Search records', 'aria-label': 'Search ' + name, oninput: () => {
+    clearTimeout(timer);
+    seq++;
+    control.disabled = previous.disabled = next.disabled = true;
+    timer = setTimeout(() => fetchPage(0), 200);
+  } });
+  function show(rows, more) {
+    hasNext = more;
+    term = search.value;
+    const selected = control.value && options[+control.value];
+    options = rows.slice();
+    if (selected && !options.some(x => same(x.value, selected.value))) options.unshift(selected);
+    fill(control, h('option', { value: '' }, rows.length ? 'Choose…' : 'No matches'),
+      options.map((x, i) => h('option', { value: i, selected: !!selected && same(x.value, selected.value) }, x.label)));
+    control.disabled = disabled;
+    previous.disabled = disabled || !page;
+    next.disabled = disabled || !more;
+  }
+  async function fetchPage(index) {
+    const n = ++seq;
+    control.disabled = previous.disabled = next.disabled = true;
+    try {
+      const result = await load(search.value, index);
+      if (seq !== n || !result) return;
+      page = index;
+      show(result.choices, result.more);
+    } catch (e) { toast(e.message, true); }
+    finally {
+      if (seq === n) {
+        search.value = term;
+        control.disabled = disabled;
+        previous.disabled = disabled || !page;
+        next.disabled = disabled || !hasNext;
+      }
+    }
+  }
+  show(first, true);
+  return { control, bar: h('div', { class: 'row' }, search, previous, next), selected: () => options[+control.value] };
+}
+function recordField(v, cx, many) {
+  const rows = list(v.choiceValues).map((value, i) => ({ value, label: text(v.choiceLabels[i]) }));
+  const picked = list(v.value).map(key => rows.find(x => same(key, x.value))).filter(Boolean);
+  const { control, bar, selected } = recordSearch(text(v.label) || 'Record', rows.slice(0, v['#choiceCount']),
+    (choiceSearch, page) => cx.choices(v['#id'], choiceSearch, page), !!v.disabled);
+  const save = items => {
+    const values = items.map(x => ({ recordChoice: x.value }));
+    change(v, cx, many ? values : values[0] ?? null);
+  };
+  control.onchange = () => {
+    if (control.value === '') return;
+    const x = selected();
+    if (!many || !picked.some(y => same(y.value, x.value))) save(many ? [...picked, x] : [x]);
+    control.value = '';
+  };
+  const chips = picked.map(x => h('span', { class: 'chip' }, x.label, !v.disabled && h('button', {
+    type: 'button', 'aria-label': 'Remove ' + x.label, onclick: () => save(picked.filter(y => y !== x))
+  }, icon('times'))));
+  return wrap(v, cx, h('div', {}, h('div', { class: 'picker' }, chips), bar, control));
+}
 function dropdown(v, cx) {
+  if (v['#choiceLimit'] && !v.readOnly) return recordField(v, cx, v['#t'].startsWith('multiple'));
   const c = choices(v);
   if (v.readOnly) return readonly(v, cx, c.filter(x => x.on).map(x => x.l).join(', '));
   if (v['#t'].startsWith('multiple')) return boxes(v, cx);
@@ -119,12 +202,14 @@ function dropdown(v, cx) {
   return wrap(v, cx, e);
 }
 function boxes(v, cx) {
+  if (v['#choiceLimit'] && !v.readOnly) return recordField(v, cx, true);
   const c = choices(v);
   if (v.readOnly) return readonly(v, cx, c.filter(x => x.on).map(x => x.l).join(', '));
   const box = h('div', { class: 'opts' + (v.choiceLayout === 'COMPACT' ? ' row' : '') }, c.map(x => h('label', {}, h('input', { type: 'checkbox', checked: x.on, disabled: v.disabled, value: x.i, onchange: () => change(v, cx, [...box.querySelectorAll('input:checked')].map(i => choice(v, +i.value))) }), x.l)));
   return wrap(v, cx, box, { group: 'group' });
 }
 function radio(v, cx) {
+  if (v['#choiceLimit'] && !v.readOnly) return recordField(v, cx, false);
   const c = choices(v), name = uid();
   if (v.readOnly) return readonly(v, cx, c.filter(x => x.on).map(x => x.l).join(', '));
   return wrap(v, cx, h('div', { class: 'opts' + (v.choiceLayout === 'COMPACT' ? ' row' : '') }, c.map(x => h('label', {}, h('input', { type: 'radio', name, checked: x.on, disabled: v.disabled, onchange: () => change(v, cx, choice(v, x.i)) }), x.l))), { group: 'radiogroup' });
@@ -177,16 +262,22 @@ function picker(v, cx) {
   const max = Number(v.maxSelections) || Infinity, full = max > 1 && cur.length >= max;
   const pop = h('ul', { class: 'pop', hidden: true });
   let seq = 0;
-  const add = (x, at, q) => change(v, cx, named ? { keep: max === 1 ? [] : cur.map((_, n) => n), add: { q, at, label: x.label } } : [...(max === 1 ? [] : cur), x].map(({ $obj, id }) => ({ $obj, id })));
-  const e = h('input', { type: 'text', 'data-live': '1', autocomplete: 'off', placeholder: text(v.placeholder) || (named ? 'Type to search' : 'Type a name'), disabled: v.disabled || full, oninput: async () => {
+  const add = (x, at, q, page) => change(v, cx, named ? { keep: max === 1 ? [] : cur.map((_, n) => n), add: { q, at, page, label: x.label } } : [...(max === 1 ? [] : cur), x].map(({ $obj, id }) => ({ $obj, id })));
+  const e = h('input', { type: 'text', 'data-live': '1', autocomplete: 'off', placeholder: text(v.placeholder) || (named ? 'Type to search' : 'Type a name'), disabled: v.disabled || full, oninput: () => search(0) });
+  async function search(page) {
     const n = ++seq, q = e.value.trim();
-    if (!q || !cx.ask) { pop.hidden = true; return; }
-    const found = await cx.ask(v['#id'], q);
-    if (n !== seq || !found) return;
-    const r = found.map((x, at) => [x, at]).filter(([x]) => named || !cur.some(c => c.id === x.id));
-    fill(pop, ...(r.length ? r.map(([x, at]) => h('li', {}, h('button', { type: 'button', onclick: () => add(x, at, q) }, x.$obj && icon({ group: 'users', user: 'user', folder: 'folder' }[x.$obj] || 'file'), x.label))) : [h('li', { class: 'muted' }, 'No matches')]));
+    pop.hidden = true;
+    if (!q || !cx.ask) return;
+    const result = await cx.ask(v['#id'], q, page);
+    if (n !== seq || !result) return;
+    const r = result.suggestions.map((x, at) => [x, at]).filter(([x]) => named || !cur.some(c => c.id === x.id));
+    const step = (label, to) => h('li', {}, h('button', { type: 'button', onclick: () => search(to) }, label));
+    fill(pop, page > 0 && step('Previous suggestions', page - 1),
+      r.length ? r.map(([x, at]) => h('li', {}, h('button', { type: 'button', onclick: () => add(x, at, q, page) }, x.$obj && icon({ group: 'users', user: 'user', folder: 'folder' }[x.$obj] || 'file'), x.label))) : h('li', { class: 'muted' }, 'No matches'),
+      result.more && step('Next suggestions', page + 1));
+    pop.scrollTop = 0;
     pop.hidden = false;
-  } });
+  }
   const box = h('div', { class: 'picker' }, cur.map((c, i) => h('span', { class: 'chip' }, link(c, i), !v.disabled && h('button', { type: 'button', 'aria-label': 'Remove ' + label(c, i), onclick: () => change(v, cx, without(i)) }, icon('times')))), e, pop);
   return wrap(v, cx, box);
 }
@@ -298,6 +389,10 @@ function actions(v, cx) {
   const row = h('div', { class: 'btn-row', style: { justifyContent: align(v.align) } }, buttons);
   return menu ? h('details', {}, h('summary', {}, 'Actions'), row) : row;
 }
+export function downloads(url) {
+  return [['csv', 'CSV'], ['xlsx', 'Excel']].map(([format, label]) =>
+    h('a', { class: 'btn', download: '', href: url + '&format=' + format }, icon('download'), 'Export ' + label));
+}
 function grid(v, cx) {
   const cols = list(v.columns), cells = v.rows?.cells || [], id = v['#id'], size = v.batch > 0 ? v.batch : cells.length, from = v.startIndex || 1, total = v.totalCount ?? cells.length;
   const sort = list(v.sort)[0], op = g => cx.send(id, { grid: g });
@@ -316,6 +411,7 @@ function grid(v, cx) {
   let lastSearch = v.search || '';
   const searchFor = term => { if (term !== lastSearch) { lastSearch = term; op({ search: term }); } };
   const search = v.showSearchBox && h('form', { class: 'search', role: 'search', onsubmit: e => { e.preventDefault(); searchFor(e.target.elements[0].value); } }, h('input', { type: 'search', 'aria-label': 'Search', placeholder: 'Search', value: v.search || '', data: { f: id + '/search' }, onchange: e => searchFor(e.target.value) }));
+  const download = v.showExportButton && cx.gridScreen && downloads('/suite/api/grids/export?' + new URLSearchParams({ screen: cx.gridScreen, id }));
   const refresh = v.showRefreshButton && h('button', { type: 'button', class: 'icon-btn', title: 'Refresh', 'aria-label': 'Refresh', onclick: () => cx.send('', { refresh: true }) }, icon('refresh'));
   // User filters: a dropdown each, or a checklist where several choices are allowed
   const fl = list(v.filterChoices), now = Object.fromEntries(fl.map(f => [f.id, list(f.selected)])), choose = (fid, ids) => op({ filters: { ...now, [fid]: ids } }), set = f => list(f.selected).some(x => x);
@@ -326,7 +422,7 @@ function grid(v, cx) {
     if (!f.multiple) return select([['', `${name}: All`], ...opts.map(o => [o.id, text(o.label)])], sel[0] || '', { 'aria-label': name, class: sel.length ? 'on' : '', onchange: e => choose(f.id, e.target.value ? [e.target.value] : []) });
     return h('details', { class: 'uf' + (sel.length ? ' on' : '') }, h('summary', {}, sel.length ? `${name} (${sel.length})` : name), h('div', { class: 'uf-pop' }, opts.length ? opts.map(o => h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: sel.includes(o.id), onchange: e => choose(f.id, e.target.checked ? [...sel, o.id] : sel.filter(x => x !== o.id)) }), text(o.label))) : h('p', { class: 'muted' }, 'No choices'), sel.length > 0 && h('button', { type: 'button', class: 'linkish', onclick: () => choose(f.id, []) }, 'Clear')));
   }), fl.some(set) && h('button', { type: 'button', class: 'linkish', onclick: () => op({ filters: Object.fromEntries(fl.map(f => [f.id, []])) }) }, 'Clear filters'));
-  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label)), v.recordActions && actions({ actions: v.recordActions }, cx), search, refresh), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
+  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label)), v.recordActions && actions({ actions: v.recordActions }, cx), search, refresh, download), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
     h('div', { class: 'scroll' + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, text(c.label), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : text(c.label)); }))),
       h('tbody', {}, body.length ? body : h('tr', {}, h('td', { colspan: cols.length + (can ? 1 : 0), class: 'empty' }, text(v.emptyGridMessage) || 'No items'))))),
     total > size && h('div', { class: 'pager' }, `${from}–${Math.min(from + size - 1, total)} of ${total}`, h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Previous page', disabled: from <= 1, onclick: () => op({ start: Math.max(1, from - size) }) }, icon('arrow-left')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Next page', disabled: from + size > total, onclick: () => op({ start: from + size }) }, icon('arrow-right'))));
@@ -826,7 +922,7 @@ export function runScreen(el, opened, o) {
     });
     observer.observe(el);
   }
-  const cx = { design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), picks: new Map(), send: (id, body, picking = false) => {
+  const cx = { get gridScreen() { return opened.gridDownloads && opened.screen; }, design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), picks: new Map(), send: (id, body, picking = false) => {
     if (o.design && o.inspect?.() && !(body.refresh && o.performance?.())) return;
     // A queued second click would otherwise inherit the first submit's new revision.
     if (body.submit && submitting) return;
@@ -871,12 +967,15 @@ export function runScreen(el, opened, o) {
       el.classList.toggle('busy', --busy > 0);
     });
   } };
-  // What a picker suggests. It waits its turn so it sees the latest saved values, and changes nothing
-  cx.ask = (id, suggest) => {
-    const found = queue.then(() => finished ? null : (o.event || (b => api('POST', 'event', b)))({ screen: opened.screen, revision, id, suggest })).then(r => r?.suggestions, e => { if (o.error) o.error(e); else toast(e.message, true); });
+  // Read-only requests wait for prior edits and never advance the screen.
+  const query = (id, args) => {
+    const found = queue.then(() => finished ? null : (o.event || (b => api('POST', 'event', b)))({ screen: opened.screen, revision, id, ...args })).catch(e => { if (o.error) o.error(e); else toast(e.message, true); });
     queue = found;
     return found;
   };
+  cx.ask = (id, suggest, page) => query(id, { suggest, page });
+  cx.choices = (id, choiceSearch, page) => query(id, { choiceSearch, page });
+  cx.history = (id, historyPage) => query(id, { historyPage });
   // Redrawing between mouse down and mouse up would swallow the click
   const down = () => { held = true; }, up = () => setTimeout(() => { held = false; if (later) { later = null; draw(); } }, 0);
   el.addEventListener('pointerdown', down); addEventListener('pointerup', up); addEventListener('pointercancel', up);
@@ -899,5 +998,5 @@ export function runScreen(el, opened, o) {
   draw();
   schedule(opened.refreshMs);
   if (opened.responsive) watchWidth();
-  return { refresh: () => cx.send('', { refresh: true }), redraw: draw, stop: () => { finished = true; clearTimeout(refreshTimer); observer?.disconnect(); clearTimeout(sizeTimer); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); }, get ui() { return ui; } };
+  return { history: cx.history, refresh: () => cx.send('', { refresh: true }), redraw: draw, stop: () => { finished = true; clearTimeout(refreshTimer); observer?.disconnect(); clearTimeout(sizeTimer); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); }, get ui() { return ui; } };
 }

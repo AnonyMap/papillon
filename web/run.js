@@ -1,7 +1,7 @@
 import { term } from './terms.js';
 // Where people use apps: home, sites, records, tasks and start forms.
 import { where, timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
-import { plain, runScreen, eventHistory } from './render.js';
+import { plain, runScreen, historyPages, downloads } from './render.js';
 
 let live = null;
 const enc = encodeURIComponent;
@@ -138,6 +138,9 @@ async function news(record = null, panel = null) {
 }
 /** Links inside a screen, relative to the site it runs in. */
 const nav = (base, extra = {}) => ({ to: go, recordPath: (t, id) => `${base}/record/${enc(t ?? '')}/${enc(id ?? '')}`.replace('/suite/records/record/', '/suite/records/'), ...extra });
+function listDownloads(o) {
+  return o.record && downloads('/suite/api/records/' + enc(o.record.type) + '/export?screen=' + enc(o.screen));
+}
 async function lone(src, active, done) {
   const box = h('div', { class: 'screen' });
   const o = await api('POST', 'screen', src);
@@ -153,7 +156,7 @@ async function lone(src, active, done) {
     o.task.shared && btn('Accept task', () => change('accept')),
     o.task.reassign && btn('Reassign', reassign),
     o.task.return && btn('Return to group', () => change('return')));
-  shell(active, [actions, box], o.title);
+  shell(active, [src.kind === 'recordList' ? h('div', { class: 'btn-row' }, actions, listDownloads(o)) : actions, box], o.title);
   live = runScreen(box, o, { go: nav('/suite/records'), done: next => { toast(done); go(next ? '/suite/tasks/' + next : '/suite/'); } });
 }
 function actionBar(list, src, after) {
@@ -169,7 +172,7 @@ async function record([type, id, view], base) {
   const vs = o.record.views, here = `${base ? base + '/record' : b}/${enc(type)}/${enc(id)}`;
   const history = h('section', {}), update = record => {
     history.hidden = !record.history;
-    fill(history, record.history && h('h2', {}, 'History'), record.history && eventHistory(record.history));
+    fill(history, record.history && h('h2', {}, 'History'), record.history && historyPages({ events: record.history, more: record.more }, page => screen.history('', page)));
   };
   update(o.record);
   const panel = h('div', {}), discussion = h('details', { ontoggle: () => {
@@ -180,7 +183,8 @@ async function record([type, id, view], base) {
   const body = [h('div', { class: 'head', style }, h('h1', { style: { color: 'inherit' } }, o.title), actionBar(o.record.actions, { recordType: type, id: key }, result => go(result.recordGone ? (base || b + '/' + enc(type)) : location.pathname, true))),
     vs.length > 1 && h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, vs.map((v, i) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view ? v.url === view : !i), onclick: () => go(`${here}/${enc(v.url)}`) }, v.name)))), box, history, type !== 'papillon-user' && discussion];
   if (!base) shell('home', body, o.title);
-  live = runScreen(box, o, { go: nav(b), record: update, done: () => {} });
+  const screen = runScreen(box, o, { go: nav(b), record: update, done: () => {} });
+  live = screen;
   return { body, title: o.title };
 }
 /**
@@ -226,8 +230,7 @@ async function site([stub, ...r]) {
     const box = h('div', { class: 'screen' }), o = await api('POST', 'screen', { kind: 'page', site: stub, page, params: Object.fromEntries(new URLSearchParams(location.search)) });
     title = o.title;
     const bar = o.record && actionBar(o.record.actions, { recordType: o.record.type }, () => go(at, true));
-    const download = o.record && h('a', { class: 'btn', download: '', href: '/suite/api/records/' + enc(o.record.type) + '/export?screen=' + enc(o.screen) }, icon('download'), 'Export CSV');
-    body = [o.record && h('div', { class: 'head' }, h('h1', {}, o.title), bar, download), box];
+    body = [o.record && h('div', { class: 'head' }, h('h1', {}, o.title), bar, listDownloads(o)), box];
     live = runScreen(box, o, { go: nav(at, { page: n => { const p = all.find(x => x.name === n || x.url === n); if (p) go(`${base}/page/${enc(p.url)}`); } }), chain: t => { document.title = `${t} · ${s.name}`; }, done: () => { toast('Sent'); go(`${base}/page/${enc(flat.find(p => p.url !== page)?.url ?? page)}`); } });
   }
   const b = brand(s.style), tasks = async () => { const d = await api('GET', 'home'); dialog('Tasks', [processAlerts(d), taskList(d.tasks)], [], 'mid'); };
