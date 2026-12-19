@@ -107,8 +107,9 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
                 // Providers that don't map the extension leave it out: what an administrator set stays
                 if j[ENT].is_object() { enterprise(&mut t, &name, &j[ENT])?; }
             }
-            set_active(&mut t, &name, j["active"] != false, &by)?;
-            crate::store::audit(&mut t, &by, "user-change", &name, "provisioned")?;
+            let on = j["active"] != false;
+            set_active(&mut t, &name, on, &by)?;
+            changed(&mut t, &by, &name, on)?;
             t.commit()?;
             Ok(out(200, user(&mut c, &name, &base)?.unwrap_or_default()))
         }
@@ -116,6 +117,7 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
             let j = body()?;
             let name = exists(&mut c, id)?;
             let mut t = c.transaction()?;
+            let mut on = true;
             for op in ops(&j)? {
                 let (kind, path, v) = op;
                 if kind == "remove" {
@@ -135,7 +137,7 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
                     // Designers' and administrators' details are kept in Papillon; provisioning can only turn them off
                     if !ok && p != "active" { continue }
                     match p.as_str() {
-                        "active" => set_active(&mut t, &name, truthy(&v), &by)?,
+                        "active" => { on = truthy(&v); set_active(&mut t, &name, on, &by)? }
                         "name.givenname" => { t.execute("update pp_user set first_name=$2 where username=$1", &[&name, &s(&v)])?; }
                         "name.familyname" => { t.execute("update pp_user set last_name=$2 where username=$1", &[&name, &s(&v)])?; }
                         "name" => { t.execute("update pp_user set first_name=coalesce(nullif($2,''),first_name), last_name=coalesce(nullif($3,''),last_name) where username=$1", &[&name, &s(&v["givenName"]), &s(&v["familyName"])])?; }
@@ -149,7 +151,7 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
                     }
                 }
             }
-            crate::store::audit(&mut t, &by, "user-change", &name, "provisioned")?;
+            changed(&mut t, &by, &name, on)?;
             t.commit()?;
             Ok(out(200, user(&mut c, &name, &base)?.unwrap_or_default()))
         }
@@ -283,6 +285,12 @@ fn exists(c: &mut Conn, id: &str) -> R<String> {
 }
 /// Whether provisioning may change this account's details: users only.
 fn plain(t: &mut postgres::Transaction, name: &str) -> R<bool> { Ok(t.query_one("select role from pp_user where username=$1", &[&name])?.get::<_, String>(0) == "user") }
+/// Turning someone off goes ahead even when audit records can't be written.
+fn changed(t: &mut postgres::Transaction, by: &str, name: &str, on: bool) -> R<()> {
+    if on { crate::store::audit(t, by, "user-change", name, "provisioned")? }
+    else { crate::store::audit_or_alarm(t, by, "user-change", name, "provisioned")? }
+    Ok(())
+}
 fn set_active(t: &mut postgres::Transaction, name: &str, on: bool, by: &str) -> R<()> {
     let r = t.query_one("select active, role from pp_user where username=$1", &[&name])?;
     let (was, role): (bool, String) = (r.get(0), r.get(1));

@@ -16,6 +16,10 @@ pub use eval::{Ctx, Env, Host, NullHost, QueryResult, RuleDef, Target, UiState};
 pub use parser::{parse, Expr, ExprKind};
 pub use value::Value;
 
+/// Stack for a thread that evaluates expressions. A rule may call itself hundreds of levels deep before it
+/// is stopped, and a thread that runs out of stack takes the whole process with it. Only used pages cost memory.
+pub const STACK: usize = 64 << 20;
+
 /// An error raised while reading or running an expression.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExprError {

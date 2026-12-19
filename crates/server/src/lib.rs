@@ -83,9 +83,9 @@ pub fn serve() -> Result<()> {
     beat(app)?;
     std::thread::spawn(move || loop { std::thread::sleep(std::time::Duration::from_secs(5)); if let Err(e) = beat(app) { app.log.error(&format!("heartbeat failed: {e:#}")) } });
     let engine = app.cfg.role("engine");
-    if engine { std::thread::spawn(move || mailbox::worker(app)); }
-    let workers: Vec<_> = if engine { (0..2).map(|i| std::thread::spawn(move || work(app, i == 0))).collect() } else { vec![] };
-    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().max_blocking_threads((app.cfg.int("db.pool") as usize * 2).max(16)).build()?;
+    if engine { deep(move || mailbox::worker(app)); }
+    let workers: Vec<_> = if engine { (0..2).map(|i| deep(move || work(app, i == 0))).collect() } else { vec![] };
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().thread_stack_size(papillon_expr::STACK).max_blocking_threads((app.cfg.int("db.pool") as usize * 2).max(16)).build()?;
     // Engine-only nodes still answer health checks
     let r = rt.block_on(web::serve(app, &addr));
     app.draining.store(true, Ordering::SeqCst);
@@ -128,6 +128,11 @@ fn first_admin(app: &App) -> Result<()> {
 /// Taken by each heartbeat and by shutdown, so a stopping node stays marked stopped
 static BEAT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static STOPPED: AtomicBool = AtomicBool::new(false);
+/// A thread with room for deeply nested rules.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn deep(f: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new().stack_size(papillon_expr::STACK).spawn(f).expect("start a thread")
+}
 fn beat(app: &App) -> Result<()> {
     let mut c = app.pool.get()?;
     let _beat = BEAT.lock();

@@ -156,8 +156,13 @@ pub fn sync(c: &mut Conn, i: &Idp, p: &Person, may_create: bool) -> Result<User>
         for g in managed.iter().filter_map(|g| g.as_str()) {
             let name: Option<String> = c.query_opt("select name from pp_object where uuid=$1 and kind='group' and not deleted", &[&g])?.map(|r| r.get(0));
             let Some(name) = name else { continue };
-            if have.contains(&name.to_lowercase()) || have.contains(&g.to_lowercase()) { c.execute("insert into pp_group_member values ($1,$2,false) on conflict do nothing", &[&g, &u])?; }
-            else { c.execute("delete from pp_group_member where grp=$1 and lower(member)=lower($2) and not is_group", &[&g, &u])?; }
+            if have.contains(&name.to_lowercase()) || have.contains(&g.to_lowercase()) {
+                if c.execute("insert into pp_group_member values ($1,$2,false) on conflict do nothing", &[&g, &u])? > 0 {
+                    crate::store::audit(c, "system", "group-member-add", g, &format!("{u}, from {}", i.name))?;
+                }
+            } else if c.execute("delete from pp_group_member where grp=$1 and lower(member)=lower($2) and not is_group", &[&g, &u])? > 0 {
+                crate::store::audit(c, "system", "group-member-remove", g, &format!("{u}, from {}", i.name))?;
+            }
         }
     }
     let user = auth::load_user(c,u)?.context("The account is unavailable")?;

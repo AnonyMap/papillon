@@ -535,3 +535,27 @@ fn runaway_values_are_errors() {
     fails("repeat(100000, repeat(100000, 1))", "more than");
     for src in ["today() + 900000000000000", "now() - 1e300", "date(2026, 1, 900000000000000)"] { fails(src, "too far away"); }
 }
+
+#[test]
+fn runaway_expressions_are_refused_without_running_out_of_stack() {
+    // Request threads have this much. Building and dropping a tree must fit in far less
+    std::thread::Builder::new().stack_size(2 << 20).spawn(|| {
+        for src in ["-".repeat(50_000) + "1", "1".to_string() + &"+1".repeat(50_000), "1".to_string() + &"%".repeat(50_000),
+            "a".to_string() + &".b".repeat(50_000), "(".repeat(200) + "1" + &("+1".repeat(900) + ")").repeat(200)] {
+            assert!(papillon_expr::parse(&src).unwrap_err().message.contains("nested too deeply"));
+        }
+        assert!(papillon_expr::parse(&("1".to_string() + &"+1".repeat(900))).is_ok());
+    }).unwrap().join().unwrap();
+    struct Loop;
+    impl Host for Loop {
+        fn rule_by_name(&self, name: &str) -> Option<std::sync::Arc<eval::RuleDef>> { self.rule_by_id(name) }
+        fn rule_by_id(&self, _: &str) -> Option<std::sync::Arc<eval::RuleDef>> {
+            Some(std::sync::Arc::new(eval::RuleDef { uuid: "again".into(), name: "again".into(), kind: "rule".into(), params: vec![("a".into(), "".into()), ("b".into(), "".into())],
+                body: eval::Body::Expr(papillon_expr::parse("reduce(rule!again, 0, {1, 2})").unwrap()) }))
+        }
+    }
+    std::thread::Builder::new().stack_size(papillon_expr::STACK).spawn(|| {
+        let e = Ctx::new(&Loop).run("rule!again(1, 2)", &Env::root()).unwrap_err();
+        assert!(e.message.contains("calling itself"), "{}", e.message);
+    }).unwrap().join().unwrap();
+}
