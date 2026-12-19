@@ -932,6 +932,10 @@ fn run(c: &mut impl GenericClient, sql: &str, args: &[Option<String>]) -> R<Vec<
     let p: Vec<&(dyn postgres::types::ToSql + Sync)> = args.iter().map(|a| a as _).collect();
     c.query(sql, &p).map_err(db)
 }
+/// The whole result is held in memory, so a query without paging can't take the node down.
+#[cfg(not(target_arch = "wasm32"))]
+const MOST_ROWS: usize = 1_000_000;
+
 // Stream one ordered result, so inserts cannot move a row across page boundaries.
 // Decode as rows arrive instead of holding a second copy of a large report.
 fn read_rows<T>(c: &mut impl GenericClient, sql: &str, args: &[Option<String>], stream: bool, mut decode: impl FnMut(&postgres::Row) -> T) -> R<Vec<T>> {
@@ -940,7 +944,10 @@ fn read_rows<T>(c: &mut impl GenericClient, sql: &str, args: &[Option<String>], 
         use postgres::fallible_iterator::FallibleIterator;
         let mut rows = c.query_raw(sql, args.iter()).map_err(db)?;
         let mut out = vec![];
-        while let Some(row) = rows.next().map_err(db)? { out.push(decode(&row)); }
+        while let Some(row) = rows.next().map_err(db)? {
+            if out.len() == MOST_ROWS { return Err(papillon_expr::ExprError::new("This query returns more than 1,000,000 rows. Page or aggregate it")) }
+            out.push(decode(&row));
+        }
         return Ok(out)
     }
     Ok(run(c, sql, args)?.iter().map(decode).collect())
