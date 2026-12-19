@@ -32,6 +32,8 @@ Uploaded documents are readable by their uploader and administrators. A typed do
 
 Papillon Workbench (Designer) lists file versions separately from object XML history. Uploading a file with the same extension keeps its ID and locks the document until the previous bytes are archived. Packages carry only the current file. Importing changed bytes creates a local version even when the XML matches. For standalone uploads only the uploader and administrators can use the versions API. Access through a record or process grants the current file only.
 
+Lock document and Unlock document take a Document input. The uploader or an administrator can lock an upload. Package documents require a designer with edit access. Locks belong to the running user and persist after the process ends. The owner with continued access or an administrator can unlock. While locked, even the owner must unlock before replacing or deleting the file. Reads, moves and property edits continue.
+
 Integration hooks require saveInto. A failed integration response runs onError, including a rejected address, an OAuth token failure or a multipart encoding failure. A bad expression or database failure aborts the save. An integration used as the value in a!save runs in save mode too.
 
 When a button validates, the server checks the current group's editable plug-in fields for missing or nonempty setValidations reports. A browser can falsify a report. Put mandatory business rules in the component's server-evaluated validations expression. Runtime folder searches inherit read access from a visible parent, up to 64 levels. Document reads and writes keep their own checks.
@@ -48,13 +50,19 @@ Scheduled starts use `proc/schedule.rs`. The object save transaction reconciles 
 
 Opening a task doesn't reserve it. A shared task can be accepted to make it private. A sole assignee or an administrator can reassign it to an active user, or return it to its original groups. Clear **Allow reassignment to another person** on the step’s Assignment tab to prevent manual reassignment, including by administrators. Accept, return and automatic escalations still work. This uses the running process version and a Papillon XML extension (`papillonDisableReassignment`). Older models allow reassignment. An escalation replaces that assignment. Changing the assignment reopens the form without unsent edits. When two assignees submit separate screens, only the first successful submission records the owner and advances the process. The other gets HTTP 409.
 
+Set group attributes takes Group and an Attributes map such as `a!map(Manager: touser("lee"), Active: true)`. Use the names from the group type. Omitted attributes stay unchanged, and null or empty text clears a value. The model publisher and the running account must both be administrators. The step saves a new group version. Later process steps can read it with getgroupattribute().
+
+Send email checks each Attachments document with the running account's download permissions. The outbox keeps a copy of those bytes until successful delivery, including while mail is held. ReplyTo accepts addresses, users and groups. Line breaks in addresses stop the step.
+
 On engine nodes a separate worker in `mailbox.rs` claims a due IMAP mailbox for a minute. It releases the database connection before network I/O. Each delivery advances the UID, saves documents and starts the process in one transaction. A new claim or configuration change increments the revision, so an old worker cannot commit another delivery.
 
 For a timer event, **Setup → Until** takes a date expression such as `rule!NextReview()`. A date means midnight UTC. Invalid dates pause the process. Conditions and timers still race, and a relative timer keeps its original deadline across polls.
 
 In **Repeat**, choose once for each item and provide a list variable or an expression such as `a!groupMembers(cons!Reviewers)`. Assign the task by expression to `tp!instanceItem` (a Papillon extension). The item and one-based `tp!instanceIndex` are available on the form. Each task has its own escalation and the last completion advances the process. Select **Run one instance at a time** to queue the remaining items in their original order. Each arrival gets a separate batch.
 
-Double-click a connection to enable activity chaining. From a standalone start or task screen, Papillon opens the next private task assigned to the submitter along a single chained path of at most 50 connections through script tasks. Shared tasks, forks, repeated activities, other step types and longer paths end automatic navigation. Processing continues normally and tasks remain available in the task list. Dialogs retain their existing close behavior.
+Double-click a connection to enable activity chaining. From a standalone start or task screen, Papillon opens the next private task assigned to the submitter along a single chained path of at most 50 connections through unattended steps and XOR or OR gateways. Every connection taken must be marked, including the selected gateway exit. Shared tasks, forks, repeated activities and longer paths end automatic navigation. Processing continues normally and tasks remain available in the task list. Sites and action dialogs can show the next task in place.
+
+Monitor → Process Activity shows Stuck when a wait-for-all step has received some inputs and a missing one has no remaining route. It checks the running model version, including AND and complex gateways. All future decisions and exceptions are treated as possible, so a condition that will never be true can still hide a dead end. The diagnostic does not change execution or prevent repair.
 
 Task and timer exceptions use the earliest deadline. An ordinary timer wins a tie with an exception. The winning exception interrupts the batch, cancels its outstanding tasks and skips queued items. A late job for a closed task has no effect.
 

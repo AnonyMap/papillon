@@ -74,6 +74,15 @@ pub fn answer(app: &'static App, r: &Req) -> Resp {
 }
 fn failure(app: &App, path: &str, e: anyhow::Error) -> Resp {
     if let Some(Http(c, m)) = e.downcast_ref::<Http>() { if *c >= 500 { app.log.error(&format!("{path}: {m}")) } return Resp::json(json!({ "error": m })).code(*c) }
+    if let Some(db) = e.downcast_ref::<postgres::Error>().and_then(|p| p.as_db_error()) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let code = db.code().code();
+        #[cfg(target_arch = "wasm32")]
+        let code = db.code();
+        if code == "PP409" {
+            return Resp::json(json!({"error":db.message()})).code(409)
+        }
+    }
     if let Some(code) = crate::db::failed(&e) {
         app.log.error(&format!("{path}: {e:#}"));
         let r = Resp::json(json!({ "error": "The database had a problem with this request. The server log has the details" })).code(code);

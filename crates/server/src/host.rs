@@ -405,12 +405,18 @@ impl<'a> PHost<'a> {
     fn delete(&self, records: &Value) -> R<i64> { self.wrote.set(true); let mut n = 0; for r in records.items() { let Value::Typed(id, _) = &r else { return err("Pass the records to delete, not only their ids") }; let t = self.record_table(&Value::obj("recordType", &**id))?; n += records::delete(&mut **self.c.borrow_mut(), &self.reg, &t, &r, &self.user.username)? } Ok(n) }
     fn addresses(&self, to: &Value) -> R<Vec<String>> {
         let mut a = vec![];
-        for p in to.items() { match &p { Value::Obj(o) if o.kind == "group" => for u in self.members(&o.id)? { a.extend(self.email_of(&u)) }, Value::Obj(o) => a.extend(self.email_of(&o.id)), v => { let t = v.to_text(); if t.contains('@') {
-            // One mailbox per entry: text with a comma or a line break could otherwise carry a list of strangers
-            let t = t.trim().to_string();
-            if t.contains([',', ';', '\r', '\n', '<', '>', ' ']) || t.matches('@').count() != 1 || t.len() > 254 { return err(format!("{t} isn't one email address")) }
-            a.push(t)
-        } else { a.extend(self.email_of(&t)) } } } }
+        for p in to.items() {
+            match &p {
+                Value::Obj(o) if o.kind == "group" => for u in self.members(&o.id)? { a.extend(self.email_of(&u)) },
+                Value::Obj(o) => a.extend(self.email_of(&o.id)),
+                v => {
+                    let t = v.to_text();
+                    if t.contains(['\r','\n']) { return err("An email address can't contain a line break") }
+                    if t.contains('@') { a.push(t) } else { a.extend(self.email_of(&t)) }
+                }
+            }
+        }
+        for address in &mut a { *address = mailbox(address)?.to_string(); }
         a.sort(); a.dedup();
         Ok(a)
     }
@@ -426,13 +432,40 @@ impl<'a> PHost<'a> {
         let bcc = resolve(arg(options, "Bcc"))?;
         if seen.is_empty() { return err("This email has no recipients with an email address") }
         if seen.len() > 500 { return err(format!("This email has {} recipients; send to at most 500 at once", seen.len())) }
-        self.queue_mail(&recipients, &cc, &bcc, &subject.to_text(), &body.to_text(), html)
+        let reply = arg(options, "ReplyTo");
+        let replies = self.addresses(reply)?;
+        if !reply.is_empty() && replies.is_empty() { return err("Reply-To needs an email address") }
+
+        // Capture the authorized version now. A retry must never pick up a later upload.
+        let mut attachments = vec![];
+        let mut remaining = 16_i64 << 20;
+        for doc in arg(options, "Attachments").items() {
+            let id = oid(&doc);
+            if !crate::http::can_download(self, &id).map_err(x)? { return err("You can't open this attachment") }
+            let row = self.c.borrow_mut().query_opt("select name,ext,bytes,object_key,size from pp_document where id=$1 and size <= $2", &[&id,&remaining]).map_err(records::db)?
+                .ok_or_else(|| x("Choose existing attachments totaling at most 16 MiB"))?;
+            let mut name: String = row.get(0);
+            let ext: &str = row.get(1);
+            if !ext.is_empty() { name.push('.'); name.push_str(ext); }
+            let bytes = crate::documents::read(&self.app.cfg, &row, 2).map_err(x)?;
+            remaining -= bytes.len() as i64;
+            attachments.push((name,bytes));
+        }
+        let id = self.enqueue(&recipients, &cc, &bcc, &subject.to_text(), &body.to_text(), html, &replies.join(", "))?;
+        for (i,(name,bytes)) in attachments.iter().enumerate() {
+            self.c.borrow_mut().execute("insert into pp_mail_attachment(mail,position,name,bytes) values ($1,$2,$3,$4)", &[&id,&(i as i32),name,bytes]).map_err(records::db)?;
+        }
+        Ok(())
     }
     pub(crate) fn queue_mail(&self, recipients: &str, cc: &str, bcc: &str, subject: &str, body: &str, html: bool) -> R<()> {
+        self.enqueue(recipients,cc,bcc,subject,body,html,"").map(|_| ())
+    }
+    fn enqueue(&self, recipients: &str, cc: &str, bcc: &str, subject: &str, body: &str, html: bool, reply: &str) -> R<i64> {
+        if [recipients,cc,bcc,reply].iter().any(|a| a.contains(['\r','\n'])) { return err("An email address can't contain a line break") }
         let mut c = self.c.borrow_mut();
-        let id: i64 = c.query_one("insert into pp_outbox(recipients,subject,body,html,cc,bcc) values ($1,$2,$3,$4,$5,$6) returning id", &[&recipients, &subject.replace(['\r', '\n'], " "), &body, &html, &cc, &bcc]).map_err(records::db)?.get(0);
+        let id: i64 = c.query_one("insert into pp_outbox(recipients,subject,body,html,cc,bcc,reply_to) values ($1,$2,$3,$4,$5,$6,$7) returning id", &[&recipients, &subject.replace(['\r', '\n'], " "), &body, &html, &cc, &bcc, &reply]).map_err(records::db)?.get(0);
         c.execute("insert into pp_job(kind,payload,run_at) values ('email',$1,now())", &[&json!({ "id": id })]).map_err(records::db)?;
-        Ok(())
+        Ok(id)
     }
     /// Writes rows, then works out the custom record fields of every record type kept in that table.
     fn store_rows(&self, t: &Table, v: &Value) -> R<Vec<Value>> {
@@ -765,6 +798,23 @@ impl<'a> PHost<'a> {
     }
     fn editable_account(&self, name: &str) -> R<(String,String)> {
         self.editable_account_if_present(name)?.ok_or_else(|| ExprError::new("Choose an existing user"))
+    }
+    fn set_group_attributes(&self, id: &str, changes: &Fields) -> Any<()> {
+        let mut c = self.c.borrow_mut();
+        // Use the current XML under the object writer lock, including earlier steps in this transaction.
+        c.execute("select pg_advisory_xact_lock(7271002)", &[])?;
+        let row = c.query_opt("select g.path,g.xml,g.version,t.data->'attributes'
+            from pp_object g join pp_object t on t.uuid=g.data->>'groupType'
+            where g.uuid=$1 and g.kind='group' and not g.deleted and t.kind='groupType' and not t.deleted", &[&id])?
+            .ok_or_else(|| x("Choose a group with a group type"))?;
+        // JSONB reorders keys. Take the original attribute order from the group XML.
+        let mut group = papillon_package::parse_object(row.get(0),row.get(1))?;
+        let definitions: J = row.get(3);
+        let defined = definitions.as_array().ok_or_else(|| x("This group type has no attributes"))?;
+        merge_attributes(&mut group.data["attributes"], defined, changes)?;
+        let xml = papillon_package::edit::group(row.get(1), &json!({"attributes":group.data["attributes"]}), defined)?;
+        crate::store::save_xml(&mut **c, row.get(0), &xml, &self.user.username, Some(row.get(2)))?;
+        Ok(())
     }
     fn group_edit(&self, g: &Value, who: &Value, remove: bool) -> R<()> {
         let id = if let Value::Obj(o) = g { o.id.clone() } else { g.to_text() };
@@ -1100,7 +1150,17 @@ impl Host for PHost<'_> {
                     model_address(&model, self.app.cfg.get("smtp.from")).map(Value::text)
                 } else { err("Choose a process model you can access") }
             }
-            "getgroupattribute" => Ok(self.reg.get(&id(&g(0))).filter(|o| o.kind == "group").and_then(|o| o.data["attributes"].as_object().and_then(|m| { let k = g(1).to_text(); m.iter().find(|(n, _)| n.eq_ignore_ascii_case(&k)).map(|(_, v)| Value::text(v.as_str().unwrap_or(""))) })).unwrap_or(Value::Null)),
+            "getgroupattribute" => (|| {
+                let group = id(&g(0));
+                let key = g(1).to_text();
+                // A preceding Set Group Attributes step may not have committed yet.
+                let attrs = if self.pid.get() != 0 {
+                    self.c.borrow_mut().query_opt("select data->'attributes' from pp_object where uuid=$1 and kind='group' and not deleted", &[&group])
+                        .map_err(records::db)?.and_then(|r| r.get::<_,Option<J>>(0))
+                } else { self.reg.get(&group).filter(|o| o.kind == "group").map(|o| o.data["attributes"].clone()) };
+                Ok(attrs.as_ref().and_then(J::as_object).and_then(|m| m.iter().find(|(n,_)| n.eq_ignore_ascii_case(&key)))
+                    .map_or(Value::Null, |(_,v)| Value::text(v.as_str().unwrap_or(""))))
+            })(),
             "isusermemberofgroup" | "a!isusermemberofgroup" => (|| {
                 let (u, groups) = (id(&g(0)), g(1).items());
                 let memberships = self.groups_for(&u)?;
@@ -1328,6 +1388,67 @@ fn process_model_addresses_use_the_local_domain() {
     assert!(model_address("good", "missing").is_err());
 }
 
+// Check before trimming, including addresses expanded from directory entries.
+fn mailbox(address: &str) -> R<&str> {
+    let t = address.trim();
+    if address.chars().any(char::is_control) || t.contains([',',';','<','>',' ']) || t.matches('@').count() != 1
+        || t.starts_with('@') || t.ends_with('@') || t.len() > 254 { return err("Expected one email address") }
+    Ok(t)
+}
+
+#[test]
+fn one_mailbox() {
+    assert_eq!(mailbox(" me@example.org ").unwrap(), "me@example.org");
+    for bad in ["me@example.org\n", "\ryou@example.org", "me@example.org\r\nBcc: test@example.org", "a@b,c@d"] {
+        assert!(mailbox(bad).is_err());
+    }
+}
+
+fn merge_attributes(attrs: &mut J, defined: &[J], changes: &Fields) -> R<()> {
+    let current = attrs.as_object_mut().ok_or_else(|| x("This group has no attributes"))?;
+    if changes.is_empty() { return err("Specify the attributes to change") }
+    let mut seen = std::collections::HashSet::new();
+    for (key, value) in changes {
+        let name = defined.iter().filter_map(|a| a["name"].as_str()).find(|n| n.eq_ignore_ascii_case(key))
+            .ok_or_else(|| x(format!("The group's type has no attribute named {key}")))?;
+        if !seen.insert(name) { return err(format!("Specify {name} only once")) }
+        let text = match value {
+            Value::Date(d) => d.to_string(),
+            Value::Bool(b) => b.to_string(),
+            Value::Map(_) | Value::Typed(..) | Value::List(_) => return err(format!("Choose one value for {name}")),
+            _ => value.to_text(),
+        };
+        current.retain(|k,_| (!text.is_empty() && k == name) || !k.eq_ignore_ascii_case(name));
+        if !text.is_empty() { current.insert(name.into(), J::String(text)); }
+    }
+    Ok(())
+}
+
+#[test]
+fn update_named_attributes_only() {
+    let mut attrs = json!({"Colour":"red","Owner":"Ann","Active":"true"});
+    let defined = [json!({"name":"Active"}),json!({"name":"Colour"})];
+    let changes = [("colour".into(),Value::Null),("ACTIVE".into(),Value::Bool(false))].into_iter().collect();
+    merge_attributes(&mut attrs,&defined,&changes).unwrap();
+    assert_eq!(attrs,json!({"Owner":"Ann","Active":"false"}));
+    assert!(merge_attributes(&mut attrs,&[],&changes).is_err());
+}
+
+fn document_lock(owner: Option<&str>, user: &str, admin: bool, lock: bool) -> R<()> {
+    if owner.is_some_and(|who| !who.eq_ignore_ascii_case(user)) && (lock || !admin) {
+        return err("This document is locked by another user")
+    }
+    Ok(())
+}
+
+#[test]
+fn only_owner_or_admin_releases_a_lock() {
+    assert!(document_lock(Some("Ann"),"ann",false,false).is_ok());
+    assert!(document_lock(Some("Ann"),"ben",false,false).is_err());
+    assert!(document_lock(Some("Ann"),"ben",true,false).is_ok());
+    assert!(document_lock(Some("Ann"),"ben",true,true).is_err());
+}
+
 fn oid(v: &Value) -> String { if let Value::Obj(o) = v { o.id.clone() } else { v.to_text() } }
 impl PHost<'_> {
     pub(crate) fn record_folder(&self, rt: &Value) -> R<Obj> {
@@ -1390,6 +1511,23 @@ impl PHost<'_> {
         let to = oid(to);
         self.can_add_to(&to, true)?;
         for x in d.items() { let id = self.uploaded(&x)?; self.c.borrow_mut().execute("update pp_document set folder=$2 where id=$1", &[&id, &to]).map_err(records::db)?; }
+        Ok(())
+    }
+    fn lock_document(&self, id: &str, lock: bool) -> R<()> {
+        let mut c = self.c.borrow_mut();
+        let row = c.query_opt("select created_by,locked_by from pp_document where id=$1 and portal_screen is null for update", &[&id])
+            .map_err(records::db)?.ok_or_else(|| x("Choose an existing document"))?;
+        let user = &self.user.username;
+        let allowed = if let Some(o) = self.reg.get(id) {
+            o.kind == "document" && self.user.designer() && self.can(&o) >= Level::Editor
+                && c.query_opt("select 1 from pp_object where uuid=$1 and not deleted", &[&id]).map_err(records::db)?.is_some()
+        } else {
+            (self.user.admin() || user.eq_ignore_ascii_case(row.get(0)))
+                && c.query_opt("select 1 from pp_object where uuid=$1", &[&id]).map_err(records::db)?.is_none()
+        };
+        if !allowed { return err("You can't change the lock on this document") }
+        document_lock(row.get(1), user, self.user.admin(), lock)?;
+        c.execute("update pp_document set locked_by=$2 where id=$1", &[&id,&lock.then_some(user)]).map_err(records::db)?;
         Ok(())
     }
     fn delete_document(&self, d: &Value) -> R<()> { let id = self.uploaded(d)?; self.c.borrow_mut().execute("delete from pp_document where id=$1", &[&id]).map_err(records::db)?; Ok(()) }
@@ -1587,6 +1725,13 @@ impl ProcHost for PHost<'_> {
                 };
                 f(vec![("Warning", warning), ("StillMembers", Value::list(retained.iter().map(|u| Value::obj("user", u)).collect()))])
             }
+            "internal2.setgroupattributes" => {
+                self.admin_only("change group attributes")?;
+                let id = oid(arg(a, "Group"));
+                let changes = arg(a,"Attributes").fields().ok_or_else(|| x("Pass a map of group attributes"))?;
+                self.set_group_attributes(&id,changes).map_err(x)?;
+                f(vec![("Group", Value::obj("group", &id))])
+            }
             "internal3.createGroup" => {
                 self.admin_only("create groups")?;
                 // A parent group has the new group as a member, so its members count as the parent's too
@@ -1679,6 +1824,13 @@ impl ProcHost for PHost<'_> {
             "papillon.create-knowledge-center" => {
                 let folder = self.create_folder(&arg(a, "Name").to_text(), None)?;
                 f(vec![("NewKnowledgeCenter", folder.clone()), ("NewFolder", folder)])
+            }
+            "internal2.lockdocument" | "internal2.unlockdocument" => {
+                let mut doc = arg(a, "Document");
+                if doc.is_null() { doc = arg(a, "Content") }
+                let id = oid(doc);
+                self.lock_document(&id, k == "internal2.lockdocument")?;
+                f(vec![("Document", Value::obj("document", &id))])
             }
             "papillon.edit-document-properties" => {
                 let doc = arg(a, "Document");

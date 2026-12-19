@@ -195,7 +195,7 @@ fn resume(h: &PHost, id: i64, act: &dyn Fn(&Engine, &mut State, &mut Fields) -> 
     Ok(true)
 }
 /// Running processes keep the version of the model they started with.
-fn model(h: &PHost, uuid: &str, v: i32) -> Result<std::sync::Arc<papillon_process::Model>> {
+pub(crate) fn model(h: &PHost, uuid: &str, v: i32) -> Result<std::sync::Arc<papillon_process::Model>> {
     if let Some(o) = h.reg.get(uuid).filter(|o| o.version == v) { return o.model() }
     let r = h.c.borrow_mut().query_opt("select xml from pp_object_version where uuid=$1 and version=$2", &[&uuid, &v])?;
     match r { Some(r) => Ok(std::sync::Arc::new(papillon_process::parse(r.get(0))?)), None => h.reg.get(uuid).context("This process's model was deleted")?.model() }
@@ -329,16 +329,15 @@ pub fn complete(h: &PHost, t: &Task, ac: Fields) -> Result<()> {
 }
 /// Navigate only to a newly created, private task for the submitter.
 /// Shared work stays in the task list, including for administrators.
-pub fn next_task(h: &PHost, model: &papillon_process::Model, from: i64, process: i64, previous: i64) -> Result<Option<i64>> {
-    let nodes = model.chained_tasks(from);
-    if nodes.is_empty() { return Ok(None) }
+pub fn next_task(h: &PHost, process: i64, origin: i64, previous: i64) -> Result<Option<i64>> {
     let row = h.c.borrow_mut().query_opt("select t.id from pp_task t join pp_process p on p.id=t.process
         join pp_task_assignee a on a.task=t.id
-        where t.process=$1 and t.node=any($2) and t.id>$3 and t.status='assigned' and p.status='active'
+        where t.process=$1 and (p.state->'tokens'->0->'chain'->>0)::bigint=$2 and t.id>$3
+        and (p.state->'tokens'->0->>'id')::bigint=t.token and t.status='assigned' and p.status='active'
         and jsonb_array_length(p.state->'tokens')=1
         and a.kind='user' and lower(a.id)=lower($4)
         and (select count(*) from pp_task_assignee where task=t.id)=1",
-        &[&process, &nodes, &previous, &h.user.username])?;
+        &[&process, &origin, &previous, &h.user.username])?;
     Ok(row.map(|r| r.get(0)))
 }
 
@@ -431,26 +430,54 @@ fn finish_job(app: &App, c: &mut Conn, id: i64, kind: &str, tries: i32, r: Resul
     Ok(())
 }
 #[cfg(not(target_arch = "wasm32"))]
-fn email_message(from: &str, recipients: [&str; 3], subject: &str, body: &str, html: bool) -> Result<lettre::Message> {
-    use lettre::{message::header::ContentType, Message};
-    let mut m = Message::builder().from(from.parse()?).subject(subject)
-        .header(if html { ContentType::TEXT_HTML } else { ContentType::TEXT_PLAIN });
+fn email_message(from: &str, recipients: [&str; 4], subject: &str, body: &str, html: bool, files: Vec<(String, Vec<u8>)>) -> Result<lettre::Message> {
+    use lettre::{message::{header::ContentType, Attachment, MultiPart, SinglePart}, Message};
+    anyhow::ensure!(!from.contains(['\r','\n']) && recipients.iter().all(|s| !s.contains(['\r','\n'])), "Invalid mail address");
+    let content = if html { ContentType::TEXT_HTML } else { ContentType::TEXT_PLAIN };
+    let mut m = Message::builder().from(from.parse()?).subject(subject);
     for (col, addresses) in recipients.iter().enumerate() {
         for address in addresses.split(", ").filter(|a| !a.is_empty()) {
             let mailbox = address.parse()?;
-            m = match col { 0 => m.to(mailbox), 1 => m.cc(mailbox), _ => m.bcc(mailbox) };
+            m = match col { 0 => m.to(mailbox), 1 => m.cc(mailbox), 2 => m.bcc(mailbox), _ => m.reply_to(mailbox) };
         }
     }
-    Ok(m.body(body.to_string())?)
+    if files.is_empty() { return Ok(m.header(content).body(body.to_string())?) }
+    let mut parts = MultiPart::mixed().singlepart(SinglePart::builder().header(content).body(body.to_string()));
+    for (name,bytes) in files {
+        let safe = name.replace(|c: char| c.is_control() || matches!(c, '/' | '\\' | '"'), "_");
+        parts = parts.singlepart(Attachment::new(safe).body(bytes, ContentType::parse("application/octet-stream")?));
+    }
+    Ok(m.multipart(parts)?)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
 fn blind_copy_only_in_envelope() {
-    let m = email_message("sender@example.org", ["one@example.org","copy@example.org","private@example.org"], "Notice", "Hello", false).unwrap();
+    let m = email_message("sender@example.org", ["one@example.org","copy@example.org","private@example.org",""], "Notice", "Hello", false, vec![]).unwrap();
     let wire = String::from_utf8(m.formatted()).unwrap();
     assert!(wire.contains("Cc: copy@example.org") && !wire.contains("private@example.org"));
     assert!(m.envelope().to().iter().any(|a| a.to_string()=="private@example.org"));
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn attachment_message() {
+    let mut fields = ["one@example.org","","hidden@example.org","reply@example.org"];
+    let m = email_message("me@example.org",fields,"Notice","Hello",true,vec![("a.txt".into(),vec![0,255]),("b\r\n.txt".into(),vec![42])]).unwrap();
+    let wire = String::from_utf8(m.formatted()).unwrap();
+    assert_eq!(m.envelope().to().len(),2);
+    assert!(wire.contains("Reply-To: reply@example.org") && !wire.contains("hidden@example.org"));
+    assert!(wire.contains("multipart/mixed") && wire.contains("text/html") && wire.contains("Hello"));
+    assert_eq!(wire.matches("Content-Disposition: attachment").count(),2);
+    use mail_parser::{MessageParser, MimeHeaders};
+    let message = MessageParser::default().parse(wire.as_bytes()).unwrap();
+    let files: Vec<_> = message.attachments().map(|p| (p.attachment_name().unwrap(),p.contents())).collect();
+    assert_eq!(files,vec![("a.txt",&[0,255][..]),("b__.txt",&[42][..])]);
+    for i in 0..4 {
+        fields[i] = "bad@example.org\n";
+        assert!(email_message("me@example.org",fields,"","",false,vec![]).is_err());
+        fields[i] = "ok@example.org";
+    }
 }
 
 fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
@@ -508,16 +535,18 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
         }
         "email" => {
             let id = p["id"].as_i64().context("bad job")?;
-            let Some(r) = c.query_opt("select recipients,subject,body,html,cc,bcc from pp_outbox where id=$1 and status='queued'", &[&id])? else { return Ok(()) };
+            let Some(r) = c.query_opt("select recipients,subject,body,html,cc,bcc,reply_to from pp_outbox where id=$1 and status='queued'", &[&id])? else { return Ok(()) };
             if app.cfg.get("smtp.host").is_empty() { c.execute("update pp_outbox set status='held' where id=$1", &[&id])?; return Ok(()) }
             #[cfg(not(target_arch = "wasm32"))]
             {
                 use lettre::{transport::smtp::authentication::Credentials, SmtpTransport, Transport};
-                let message = email_message(app.cfg.get("smtp.from"), [r.get(0),r.get(4),r.get(5)], r.get(1), r.get(2), r.get(3))?;
+                let files = c.query("select name,bytes from pp_mail_attachment where mail=$1 order by position", &[&id])?.iter().map(|f| (f.get(0),f.get(1))).collect();
+                let message = email_message(app.cfg.get("smtp.from"), [r.get(0),r.get(4),r.get(5),r.get(6)], r.get(1), r.get(2), r.get(3),files)?;
                 let mut t = SmtpTransport::starttls_relay(app.cfg.get("smtp.host"))?.port(app.cfg.int("smtp.port") as u16);
                 if !app.cfg.get("smtp.user").is_empty() { t = t.credentials(Credentials::new(app.cfg.get("smtp.user").into(), app.cfg.get("smtp.password").into())) }
                 t.build().send(&message)?;
                 c.execute("update pp_outbox set status='sent' where id=$1", &[&id])?;
+                c.execute("delete from pp_mail_attachment where mail=$1", &[&id])?;
             }
             Ok(())
         }

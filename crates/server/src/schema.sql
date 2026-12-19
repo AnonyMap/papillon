@@ -142,6 +142,8 @@ create table if not exists pp_presence (uuid text not null, username text not nu
 -- Who made a tag: only they and administrators change it
 alter table pp_tag add column if not exists created_by text;
 alter table pp_document add column if not exists description text not null default '';
+alter table pp_outbox add column if not exists reply_to text not null default '';
+create table if not exists pp_mail_attachment (mail bigint references pp_outbox on delete cascade, position int, name text not null, bytes bytea not null, primary key(mail,position));
 alter table pp_outbox add column if not exists cc text not null default '', add column if not exists bcc text not null default '';
 alter table pp_document add column if not exists version int not null default 1;
 alter table pp_document add column if not exists version_by text, add column if not exists version_at timestamptz;
@@ -206,6 +208,19 @@ alter table pp_document add column if not exists portal_screen text;
 create index if not exists pp_document_portal on pp_document(portal_screen) where portal_screen is not null;
 create index if not exists pp_process_portal on pp_process(portal_screen) where portal_screen is not null;
 alter table pp_document add column if not exists object_key text;
+-- Enforce the hold under the writer's row lock, including package imports and recursive deletes.
+alter table pp_document add column if not exists locked_by text;
+create or replace function pp_check_document_lock() returns trigger language plpgsql as $$
+begin
+  if old.locked_by is not null then raise exception sqlstate 'PP409' using message = 'Unlock this document before replacing or deleting it'; end if;
+  if tg_op = 'DELETE' then return old; end if;
+  return new;
+end $$;
+drop trigger if exists pp_document_lock on pp_document;
+create trigger pp_document_lock before delete or update of version,bytes,object_key on pp_document
+  for each row execute function pp_check_document_lock();
+
+
 alter table pp_document_version add column if not exists object_key text;
 create index if not exists pp_document_key on pp_document(object_key) where object_key is not null;
 create index if not exists pp_document_version_key on pp_document_version(object_key) where object_key is not null;

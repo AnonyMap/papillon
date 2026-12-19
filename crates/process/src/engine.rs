@@ -14,6 +14,8 @@ pub struct Token {
     pub id: i64,
     pub node: i64,
     pub from: i64,
+    /// Originating task token (zero for start) and consecutive marked connections.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub chain: Option<(i64,u8)>,
     /// Wall clock milliseconds. Absent on tokens created before timing was enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub entered: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub waiting: Option<i64>,
@@ -88,7 +90,7 @@ impl<'a> Engine<'a> {
         self.push(&mut s, node, -1);
         s
     }
-    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, entered: Some(self.millis()), waiting: None, join_started: None, joined: false, alerted: false, deadline: None, state: "ready".into(), instance: None, batch: None, exception_to: None, correlation: String::new(), message: String::new(), item: serde_json::Value::Null }) }
+    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, chain: None, entered: Some(self.millis()), waiting: None, join_started: None, joined: false, alerted: false, deadline: None, state: "ready".into(), instance: None, batch: None, exception_to: None, correlation: String::new(), message: String::new(), item: serde_json::Value::Null }) }
     fn millis(&self) -> i64 { self.host.now().and_utc().timestamp_millis() }
     fn arrival(times: &mut BTreeMap<i64, VecDeque<i64>>, have: &[i64], t: &Token) {
         let round = have.iter().filter(|&&from| from == t.from).count();
@@ -371,6 +373,21 @@ impl<'a> Engine<'a> {
         Ok(self.host.now() + Duration::seconds(secs.clamp(0.0, 3e9) as i64))
     }
     /// Follows gateway rules: the first match for XOR, every match otherwise.
+    // Carry navigation along the actual route. Another marked path may reach the same task.
+    fn follow(&self, s: &mut State, n: &Node, t: &Token, to: i64, single: bool) {
+        self.push(s, to, n.id);
+        if !single || n.multi.is_some() || !n.to.iter().any(|c| c.to == to && c.chained) { return }
+        if !self.node(to).is_ok_and(|next| next.multi.is_none() && next.join == Join::Each) { return }
+        let origin = match n.kind.as_str() {
+            "core.0" => Some((0,0)),
+            "internal.17" => Some((t.id,0)),
+            _ => t.chain,
+        };
+        if let Some((id,steps)) = origin.filter(|&(_,count)| count < 50) {
+            s.tokens.last_mut().unwrap().chain = Some((id,steps+1));
+        }
+    }
+
     fn choose(&self, s: &mut State, pvs: &mut Fields, n: &Node, t: &Token, ctx: &Ctx, one: bool) -> R<bool> {
         let env = self.env(pvs, None);
         let mut go = vec![];
@@ -385,9 +402,10 @@ impl<'a> Engine<'a> {
         if go.is_empty() { go.extend(n.default_to.or_else(|| n.to.iter().map(|c| c.to).find(|c| !n.rules.iter().any(|r| r.to == *c)))); }
         if go.is_empty() { return Err(ExprError::new("No path matches and this gateway has no default path")) }
         self.completed(s, n, t);
+        let single = go.len() == 1;
         for g in go {
             *s.paths.entry(n.id).or_default().entry(g).or_default() += 1;
-            self.push(s, g, n.id)
+            self.follow(s, n, t, g, single)
         }
         Ok(false)
     }
@@ -535,7 +553,7 @@ impl<'a> Engine<'a> {
             if matches!(n.kind.as_str(), "core.2" | "core.5") {
                 *s.paths.entry(n.id).or_default().entry(c.to).or_default() += 1;
             }
-            self.push(s, c.to, n.id)
+            self.follow(s, n, t, c.to, n.to.len() == 1)
         }
         Ok(false)
     }
@@ -583,9 +601,51 @@ impl<'a> Engine<'a> {
 }
 
 impl Model {
-    /// Forms an uninterrupted chain can reach, through gateways and unattended steps. This is a
-    /// navigation hint. The engine still advances normally, and the server opens one of these
-    /// only when the process has just created it for the same person and waits nowhere else.
+    /// Can any current path still supply the missing arrivals? Allow every future
+    /// decision and exception, but never cross a join using its own blocked output.
+    pub fn stuck_join(&self, arrived: &BTreeMap<i64, Vec<i64>>, live: &[i64]) -> Option<String> {
+        use std::collections::{BTreeSet, HashMap, HashSet};
+        if arrived.values().all(Vec::is_empty) { return None }
+        let nodes: HashMap<_,_> = self.nodes.iter().map(|n| (n.id,n)).collect();
+        let mut missing: HashMap<_,BTreeSet<_>> = self.nodes.iter()
+            .filter(|n| n.join == Join::All || matches!(n.kind.as_str(),"core.2" | "core.5"))
+            .map(|n| (n.id,BTreeSet::new())).collect();
+        for n in &self.nodes {
+            for c in &n.to {
+                if let Some(need) = missing.get_mut(&c.to) { need.insert(n.id); }
+            }
+        }
+        for (id,have) in arrived {
+            if let Some(need) = missing.get_mut(id) { for from in have { need.remove(from); } }
+        }
+        let mut pending = live.to_vec();
+        let mut seen = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) { continue }
+            let n = nodes.get(&id)?;
+            if n.kind == "core.1" {
+                if n.terminate { return None }
+                continue
+            }
+            for to in n.to.iter().map(|c| c.to).chain(n.exceptions.iter().chain(&n.timers).filter_map(|t| t.to)) {
+                if let Some(need) = missing.get_mut(&to) {
+                    need.remove(&id);
+                    if !need.is_empty() { continue }
+                }
+                pending.push(to);
+            }
+        }
+        let label = |id: &i64| nodes.get(id).map(|n| n.name.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("Step {id}"));
+        arrived.iter().find_map(|(id,have)| {
+            let need = missing.get(id)?;
+            if have.is_empty() || need.is_empty() { return None }
+            Some(format!("{} is waiting for {}. No active path can supply the missing input.",
+                label(id), need.iter().map(label).collect::<Vec<_>>().join(", ")))
+        })
+    }
+
+    /// Static candidates only. Runtime navigation uses Token.chain to distinguish
+    /// routes that converge on the same task.
     pub fn chained_tasks(&self, from: i64) -> Vec<i64> {
         let mut found = vec![];
         let mut seen = std::collections::HashSet::from([from]);
