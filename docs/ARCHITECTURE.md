@@ -52,7 +52,7 @@ Opening a task doesn't reserve it. A shared task can be accepted to make it priv
 
 Set group attributes takes Group and an Attributes map such as `a!map(Manager: touser("lee"), Active: true)`. Use the names from the group type. Omitted attributes stay unchanged, and null or empty text clears a value. The model publisher and the running account must both be administrators. The step saves a new group version. Later process steps can read it with getgroupattribute().
 
-Send email checks each Attachments document with the running account's download permissions. The outbox keeps a copy of those bytes until successful delivery, including while mail is held. ReplyTo accepts addresses, users and groups. Line breaks in addresses stop the step.
+Send email checks each Attachments document with the running account's download permissions. The outbox keeps a copy of those bytes until successful delivery, including while mail is held, for at most 30 days. Mail not sent by then is marked failed. ReplyTo accepts addresses, users and groups. Line breaks in addresses stop the step.
 
 On engine nodes a separate worker in `mailbox.rs` claims a due IMAP mailbox for a minute. It releases the database connection before network I/O. Each delivery advances the UID, saves documents and starts the process in one transaction. A new claim or configuration change increments the revision, so an old worker cannot commit another delivery.
 

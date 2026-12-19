@@ -533,7 +533,7 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
             resume(&h, id, &|e, s, v| Ok(e.escalate(s, v, t, i)?))?;
             h.commit()
         }
-        "email" => {
+        "email" | "email-full" => {
             let id = p["id"].as_i64().context("bad job")?;
             let Some(r) = c.query_opt("select recipients,subject,body,html,cc,bcc,reply_to from pp_outbox where id=$1 and status='queued'", &[&id])? else { return Ok(()) };
             if app.cfg.get("smtp.host").is_empty() { c.execute("update pp_outbox set status='held' where id=$1", &[&id])?; return Ok(()) }
@@ -559,6 +559,9 @@ pub fn cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
     let accounts = account_cleanup(c,cfg);
     let audit = prune_audit(c,cfg.int("audit.retention-days") as i32);
     c.batch_execute("delete from pp_session where expires < now(); delete from pp_auth_state where expires < now(); delete from pp_ui where expires < now(); delete from pp_login where at < now() - interval '90 days'; delete from pp_api_key where expires < now() - interval '90 days';")?;
+    // Copies of attached files don't outlive mail that was never sent
+    c.execute("with old as (delete from pp_mail_attachment a using pp_outbox o where o.id=a.mail and o.at < now()-interval '30 days' returning a.mail)
+        update pp_outbox set status='failed', error='Not sent within 30 days, so its attachments were removed' where status='queued' and id in (select mail from old)", &[])?;
     c.execute("delete from pp_portal_upload where uploaded <= now()-interval '1 hour'", &[])?;
     // Bound each pass and let concurrent engines skip rows already being cleaned.
     let processes = cfg.int("cleanup.process-days") as i32;

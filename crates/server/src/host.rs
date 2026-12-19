@@ -403,20 +403,29 @@ impl<'a> PHost<'a> {
         Ok(Value::list(out))
     }
     fn delete(&self, records: &Value) -> R<i64> { self.wrote.set(true); let mut n = 0; for r in records.items() { let Value::Typed(id, _) = &r else { return err("Pass the records to delete, not only their ids") }; let t = self.record_table(&Value::obj("recordType", &**id))?; n += records::delete(&mut **self.c.borrow_mut(), &self.reg, &t, &r, &self.user.username)? } Ok(n) }
+    /// Someone's address from the directory. One that can't be used is skipped, so it doesn't stop mail to everyone else.
+    fn mailbox_of(&self, user: &str) -> Option<String> {
+        let kept = self.email_of(user)?;
+        // Directories also hold Name <address>
+        let bare = kept.trim().strip_suffix('>').and_then(|s| s.rsplit_once('<')).map_or(kept.as_str(), |(_, a)| a);
+        match mailbox(bare) {
+            Ok(a) => Some(a.to_string()),
+            Err(_) => { self.app.log.warn(&format!("{user} has an email address that can't be used, so mail to them is skipped")); None }
+        }
+    }
     fn addresses(&self, to: &Value) -> R<Vec<String>> {
         let mut a = vec![];
         for p in to.items() {
             match &p {
-                Value::Obj(o) if o.kind == "group" => for u in self.members(&o.id)? { a.extend(self.email_of(&u)) },
-                Value::Obj(o) => a.extend(self.email_of(&o.id)),
+                Value::Obj(o) if o.kind == "group" => for u in self.members(&o.id)? { a.extend(self.mailbox_of(&u)) },
+                Value::Obj(o) => a.extend(self.mailbox_of(&o.id)),
                 v => {
                     let t = v.to_text();
                     if t.contains(['\r','\n']) { return err("An email address can't contain a line break") }
-                    if t.contains('@') { a.push(t) } else { a.extend(self.email_of(&t)) }
+                    if t.contains('@') { a.push(mailbox(&t)?.to_string()) } else { a.extend(self.mailbox_of(&t)) }
                 }
             }
         }
-        for address in &mut a { *address = mailbox(address)?.to_string(); }
         a.sort(); a.dedup();
         Ok(a)
     }
@@ -451,20 +460,22 @@ impl<'a> PHost<'a> {
             remaining -= bytes.len() as i64;
             attachments.push((name,bytes));
         }
-        let id = self.enqueue(&recipients, &cc, &bcc, &subject.to_text(), &body.to_text(), html, &replies.join(", "))?;
+        let id = self.enqueue(&recipients, &cc, &bcc, &subject.to_text(), &body.to_text(), html, &replies.join(", "), !attachments.is_empty())?;
         for (i,(name,bytes)) in attachments.iter().enumerate() {
             self.c.borrow_mut().execute("insert into pp_mail_attachment(mail,position,name,bytes) values ($1,$2,$3,$4)", &[&id,&(i as i32),name,bytes]).map_err(records::db)?;
         }
         Ok(())
     }
     pub(crate) fn queue_mail(&self, recipients: &str, cc: &str, bcc: &str, subject: &str, body: &str, html: bool) -> R<()> {
-        self.enqueue(recipients,cc,bcc,subject,body,html,"").map(|_| ())
+        self.enqueue(recipients,cc,bcc,subject,body,html,"",false).map(|_| ())
     }
-    fn enqueue(&self, recipients: &str, cc: &str, bcc: &str, subject: &str, body: &str, html: bool, reply: &str) -> R<i64> {
+    fn enqueue(&self, recipients: &str, cc: &str, bcc: &str, subject: &str, body: &str, html: bool, reply: &str, files: bool) -> R<i64> {
         if [recipients,cc,bcc,reply].iter().any(|a| a.contains(['\r','\n'])) { return err("An email address can't contain a line break") }
+        // A node from before attachments and Reply-To would send the mail without them, so it must not know this kind
+        let kind = if files || !reply.is_empty() { "email-full" } else { "email" };
         let mut c = self.c.borrow_mut();
         let id: i64 = c.query_one("insert into pp_outbox(recipients,subject,body,html,cc,bcc,reply_to) values ($1,$2,$3,$4,$5,$6,$7) returning id", &[&recipients, &subject.replace(['\r', '\n'], " "), &body, &html, &cc, &bcc, &reply]).map_err(records::db)?.get(0);
-        c.execute("insert into pp_job(kind,payload,run_at) values ('email',$1,now())", &[&json!({ "id": id })]).map_err(records::db)?;
+        c.execute("insert into pp_job(kind,payload,run_at) values ($2,$1,now())", &[&json!({ "id": id }), &kind]).map_err(records::db)?;
         Ok(id)
     }
     /// Writes rows, then works out the custom record fields of every record type kept in that table.
@@ -812,6 +823,10 @@ impl<'a> PHost<'a> {
         let definitions: J = row.get(3);
         let defined = definitions.as_array().ok_or_else(|| x("This group type has no attributes"))?;
         merge_attributes(&mut group.data["attributes"], defined, changes)?;
+        // Values left from attributes the group type no longer has would be refused
+        if let Some(kept) = group.data["attributes"].as_object_mut() {
+            kept.retain(|k, _| defined.iter().any(|a| a["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(k))));
+        }
         let xml = papillon_package::edit::group(row.get(1), &json!({"attributes":group.data["attributes"]}), defined)?;
         crate::store::save_xml(&mut **c, row.get(0), &xml, &self.user.username, Some(row.get(2)))?;
         Ok(())
