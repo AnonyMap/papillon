@@ -182,7 +182,7 @@
   status: partial
   responsibility: shared
   implementation: >-
-    An action whose database audit record can't be written fails rather than happening unrecorded, and the node reports `auditWarning` in /health/ready until it restarts.
+    An action whose database audit record can't be written fails rather than happening unrecorded. Actions that only remove access (signing out, turning an account off, revoking a key or token) still go ahead, with an error on standard error. The node reports `auditWarning` in /health/ready until a record is written again, and counts failures in `papillon_audit_failures_total`.
   customer: Alert on the health check and on the SIEM's loss of the feed.
 
 - id: AU-6

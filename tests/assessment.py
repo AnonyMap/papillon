@@ -137,7 +137,7 @@ class Assessment(unittest.TestCase):
         executable("cargo", """case "$1" in
           metadata) echo '{"packages":[]}' ;;
           test) echo "test result: ok. 1 passed" ;;
-          audit) echo '{"vulnerabilities":{"found":false}}' ;;
+          audit) echo '{"database":{"last-updated":"2026-12-01","last-commit":"abc"},"vulnerabilities":{"found":false}}' ;;
           *) exit 2 ;;
         esac""")
         executable("cargo-audit", "exit 1")
@@ -165,8 +165,19 @@ class Assessment(unittest.TestCase):
             run("sha256sum", "-c", "SHA256SUMS", cwd=folder)
             for name in ("audit.json", "sbom.json", "papillon-component.json", "asd.cklb"):
                 self.assertTrue(json.loads((folder / name).read_text()))
+            self.assertIn("Advisory database: 2026-12-01", (folder / "status.txt").read_text())
         run("tools/evidence.sh", "missing.yaml", cwd=root, env=env, success=False)
-        self.assertEqual(set((root / "target/evidence").iterdir()), {first, invalid, second})
+        # No commit to name, or no advisory check: the bundle is kept but doesn't count as complete
+        shutil.move(root / ".git", root / "no.git")
+        loose = root / run("tools/evidence.sh", cwd=root, env=env | {"GIT_CEILING_DIRECTORIES": str(root.parent)}, success=False).strip()
+        self.assertIn("Not a Git checkout", (loose / "commit.txt").read_text())
+        shutil.move(root / "no.git", root / ".git")
+        (root / "cargo-audit").unlink()
+        if not shutil.which("cargo-audit"):
+            unaudited = root / run("tools/evidence.sh", cwd=root, env=env, success=False).strip()
+            self.assertIn("cargo-audit missing", (unaudited / "status.txt").read_text())
+            shutil.rmtree(unaudited)
+        self.assertEqual(set((root / "target/evidence").iterdir()), {first, invalid, second, loose})
 
 
 if __name__ == "__main__":

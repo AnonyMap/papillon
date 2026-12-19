@@ -766,6 +766,12 @@ impl<'a> PHost<'a> {
     fn editable_account(&self, name: &str) -> R<(String,String)> {
         self.editable_account_if_present(name)?.ok_or_else(|| ExprError::new("Choose an existing user"))
     }
+    /// Account and group changes made by a process step go to the audit chain, as an administrator's do.
+    fn audit_account(&self, action: &str, target: &str, detail: &str) -> R<()> {
+        crate::store::audit(&mut **self.c.borrow_mut(), &self.user.username, action, target, &format!("{detail}{}by a process", if detail.is_empty() { "" } else { ", " })).map_err(x)?;
+        self.app.log.audit(&self.user.username, "", action, &if detail.is_empty() { target.to_string() } else { format!("{target} {detail}") });
+        Ok(())
+    }
     fn group_edit(&self, g: &Value, who: &Value, remove: bool) -> R<()> {
         let id = if let Value::Obj(o) = g { o.id.clone() } else { g.to_text() };
         let o = self.reg.get(&id).filter(|o| o.kind == "group").ok_or_else(|| ExprError::new("That group isn't here"))?;
@@ -797,7 +803,7 @@ impl<'a> PHost<'a> {
                 "insert into pp_group_member values ($1,$2,$3) on conflict do nothing"
             };
             self.c.borrow_mut().execute(sql, &[&o.uuid, &m, &is_group]).map_err(records::db)?;
-            self.app.log.audit(&self.user.username, "", if remove { "group-member-remove" } else { "group-member-add" }, &format!("{} {m}", o.name));
+            self.audit_account(if remove { "group-member-remove" } else { "group-member-add" }, &o.uuid, &format!("{} {m}", if is_group { "group" } else { "user" }))?;
         }
         Ok(())
     }
@@ -1610,8 +1616,8 @@ impl ProcHost for PHost<'_> {
                         // Blank means leave it as it is, so an empty variable can't wipe someone's email
                         if !v.is_null() && !v.to_text().trim().is_empty() { changes[key] = J::String(v.to_text()); }
                     }
-                    crate::admin::edit_user(&mut **self.c.borrow_mut(), &name, &changes).map_err(x)?;
-                    self.app.log.audit(&self.user.username, "", "user-change", &name);
+                    let changed = crate::admin::edit_user(&mut **self.c.borrow_mut(), &name, &changes).map_err(x)?;
+                    self.audit_account("user-change", &name, &changed.unwrap_or_default())?;
                 } else {
                     let add = arg(a, "AddGroups").items();
                     let remove = arg(a, "RemoveGroups").items();
@@ -1644,7 +1650,7 @@ impl ProcHost for PHost<'_> {
                 for user in arg(a,"Users").items() {
                     let (n,_) = self.editable_account(&oid(&user))?;
                     self.c.borrow_mut().execute("update pp_user set active=true where username=$1", &[&n]).map_err(records::db)?;
-                    self.app.log.audit(&self.user.username, "", "user-reactivate", &n);
+                    self.audit_account("user-reactivate", &n, "")?;
                 }
                 f(vec![])
             }
@@ -1657,7 +1663,7 @@ impl ProcHost for PHost<'_> {
                     let mut c = self.c.borrow_mut();
                     c.execute("update pp_user set active=false where username=$1", &[&n]).map_err(records::db)?;
                     c.execute("delete from pp_session where lower(username)=lower($1)", &[&n]).map_err(records::db)?;
-                    drop(c); self.app.log.audit(&self.user.username, "", "user-deactivate", &n);
+                    drop(c); self.audit_account("user-deactivate", &n, "")?;
                 }
                 f(vec![])
             }
@@ -1667,13 +1673,14 @@ impl ProcHost for PHost<'_> {
                 if n.eq_ignore_ascii_case(&self.user.username) { return err("A process can't change the user type of whoever runs it") }
                 let (n,cur) = self.editable_account(&n)?;
                 // Appian's user types: 1 is a basic user, 2 a system administrator. Designers stay designers.
+                let before = cur.clone();
                 let role = match arg(a, "UserType").int() {
                     Some(2) => "admin".to_string(),
                     Some(1) => cur,
                     _ => return err("UserType must be 1 (basic user) or 2 (system administrator)"),
                 };
                 self.c.borrow_mut().execute("update pp_user set role=$2 where lower(username)=lower($1)", &[&n, &role]).map_err(records::db)?;
-                self.app.log.audit(&self.user.username, "", "user-change", &format!("{n} role {role}"));
+                self.audit_account("user-change", &n, &format!("role {before} to {role}"))?;
                 f(vec![])
             }
             "papillon.create-knowledge-center" => {

@@ -66,7 +66,7 @@ fn child<'a>(node: roxmltree::Node<'a, '_>, tag: &str) -> Result<&'a str> {
         .context("Incomplete component manifest")
 }
 
-pub fn install(c: &mut Conn, bytes: &[u8]) -> Result<Vec<String>> {
+pub fn install(c: &mut Conn, bytes: &[u8], by: &str) -> Result<Vec<String>> {
     ensure!(bytes.len() <= 8 << 20, "Component ZIP exceeds 8 MiB");
     let parts = office::unpack(bytes)?;
     let manifest = office::xml(parts.get("appian-component-plugin.xml").context("Missing appian-component-plugin.xml")?)?;
@@ -115,6 +115,7 @@ pub fn install(c: &mut Conn, bytes: &[u8]) -> Result<Vec<String>> {
         names.push(name);
     }
     ensure!(!names.is_empty(), "No components in manifest");
+    crate::store::audit(&mut tx, by, "component-install", &names.join(", "), "")?;
     tx.commit()?;
     Ok(names)
 }

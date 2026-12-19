@@ -618,7 +618,7 @@ fn account_cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
     for row in disabled {
         let name: String = row.get(0);
         t.execute("delete from pp_session where username=$1", &[&name])?;
-        crate::store::audit(&mut t,"system","user-deactivate",&name,if row.get(1) { "expired" } else { "inactive" })?;
+        crate::store::audit_or_alarm(&mut t,"system","user-deactivate",&name,if row.get(1) { "expired" } else { "inactive" })?;
     }
     t.commit()?;
     Ok(())

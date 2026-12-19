@@ -22,6 +22,10 @@ spec:
           for: 5m
           labels: *warning
           annotations: { summary: "Inspect paused processes for failed steps" }
+        - alert: PapillonAuditFailing
+          expr: increase(papillon_audit_failures_total{ {{ $target }} }[15m]) > 0
+          labels: *warning
+          annotations: { summary: "This node couldn't write audit records. Check the database before accepting the gap" }
         - alert: PapillonJobsFailed
           expr: max(papillon_jobs{ {{ $target }},state="failed"}) > 0
           for: 10m

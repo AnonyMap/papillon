@@ -56,7 +56,7 @@ def checklist(source, host):
               "role": "None", "is_web_database": False, "technology_area": "",
               "web_db_site": "", "web_db_instance": ""}
     return {"title": host + " ASD starter", "id": uid("checklist/" + host), "active": False,
-            "mode": 1, "has_path": False, "target_data": target, "stigs": [stig]}
+            "mode": 1, "has_path": False, "cklb_version": "1.0", "target_data": target, "stigs": [stig]}
 
 
 if __name__ == "__main__":

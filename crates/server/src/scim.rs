@@ -295,7 +295,8 @@ fn set_active(t: &mut postgres::Transaction, name: &str, on: bool, by: &str) -> 
     t.execute("update pp_user set active=$2 where username=$1", &[&name, &on])?;
     // Turning someone off signs them out everywhere
     if !on { t.execute("delete from pp_session where lower(username)=lower($1)", &[&name])?; }
-    crate::store::audit(t, by, if on { "user-activate" } else { "user-deactivate" }, name, "provisioned")?;
+    if on { crate::store::audit(t, by, "user-activate", name, "provisioned")? }
+    else { crate::store::audit_or_alarm(t, by, "user-deactivate", name, "provisioned")? }
     Ok(())
 }
 fn user(c: &mut Conn, name: &str, base: &str) -> R<Option<J>> {

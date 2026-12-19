@@ -243,9 +243,24 @@ mod tests {
     }
 }
 
+/// The current password and the ones before it, newest first.
+fn old_hashes(t: &mut impl postgres::GenericClient, name: &str, history: i64) -> Result<Vec<String>> {
+    if history<=0 { return Ok(vec![]) }
+    Ok(t.query("select hash from (select password as hash,9223372036854775807 as id from pp_user where lower(username)=lower($1) and password is not null
+        union all (select h.hash,h.id from pp_password_history h join pp_user u using(username) where lower(u.username)=lower($1) order by h.id desc limit $2)) x
+        order by id desc", &[&name,&(history-1)])?.iter().map(|r| r.get(0)).collect())
+}
+fn reused(t: &mut impl postgres::GenericClient, name: &str, new: &str, history: i64) -> Result<(bool,Vec<String>)> {
+    let hashes = old_hashes(t,name,history)?;
+    Ok((hashes.iter().any(|h| verify(new,Some(h))),hashes))
+}
+
 /// Serialize reuse checks with resets. The current password counts as one entry.
 pub fn replace_password(t: &mut impl postgres::GenericClient, name: &str, new: &str, old: Option<&str>, temporary: bool) -> Result<()> {
     let p = policy();
+    // Each comparison takes tens of milliseconds, and signing in needs this person's row. So compare with the
+    // old passwords before locking it, and again only if one was added meanwhile.
+    let checked = reused(t,name,new,p.history)?;
     let Some(r) = t.query_opt("select username,password,must_change,password_at>now()-make_interval(days=>$2)
         from pp_user where lower(username)=lower($1) for update", &[&name,&p.min_age])? else { bail!("There is no user named {name}") };
     let user: String = r.get(0);
@@ -256,12 +271,9 @@ pub fn replace_password(t: &mut impl postgres::GenericClient, name: &str, new: &
     }
     let hash = hash_password(&user,new)?;
     if p.history>0 {
-        let reused = || anyhow::anyhow!("Choose a password outside your last {} passwords",p.history);
+        let again = if checked.1==old_hashes(t,&user,p.history)? { checked.0 } else { reused(t,&user,new,p.history)?.0 };
+        if again { bail!("Choose a password outside your last {} passwords",p.history) }
         if let Some(h) = current {
-            if verify(new,Some(&h)) { return Err(reused()) }
-            for row in t.query("select hash from pp_password_history where username=$1 order by id desc limit $2", &[&user,&(p.history-1)])? {
-                if verify(new,Some(row.get(0))) { return Err(reused()) }
-            }
             t.execute("insert into pp_password_history(username,hash) values ($1,$2)", &[&user,&h])?;
         }
     }

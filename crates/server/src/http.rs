@@ -166,7 +166,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             let mut c = app.pool.get()?;
             let mut t = c.transaction()?;
             t.execute("delete from pp_session where lower(username)=lower($1) and hash<>$2", &[&u.username, &auth::sha(&token)])?;
-            crate::store::audit(&mut t,&u.username,"logout-others","","")?;
+            crate::store::audit_or_alarm(&mut t,&u.username,"logout-others","","")?;
             t.commit()?;
             app.log.audit(&u.username, &r.ip, "logout-others", &u.username);
             ok()
@@ -181,8 +181,9 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
                 { away = crate::sso::sign_out(app, r, &mut c, &t).unwrap_or_else(|e| { app.log.warn(&format!("signing out at the identity provider: {e:#}")); None }); }
                 let mut tx = c.transaction()?;
                 tx.execute("delete from pp_session where hash=$1", &[&auth::sha(&t)])?;
-                crate::store::audit(&mut tx,&u.username,"logout","","")?;
+                crate::store::audit_or_alarm(&mut tx,&u.username,"logout","","")?;
                 tx.commit()?;
+                app.log.audit(&u.username, &r.ip, "logout", "");
             }
             Ok(Resp::json(json!({ "ok": true, "redirect": away })).with("set-cookie", "papillon_session=; Path=/suite; Max-Age=0"))
         }
@@ -453,6 +454,7 @@ fn metrics(app: &App) -> Result<Resp> {
     let one = |n: &str, v: i64| format!("papillon_{n} {v}\n");
     m("requests_total", "counter", "HTTP requests handled by this node", one("requests_total", app.requests.load(Ordering::Relaxed) as i64));
     m("request_milliseconds_total", "counter", "Time spent on requests", one("request_milliseconds_total", app.request_ms.load(Ordering::Relaxed) as i64));
+    m("audit_failures_total", "counter", "Audit records this node couldn't write to the database", one("audit_failures_total", crate::store::AUDIT_FAILURES.load(Ordering::SeqCst) as i64));
     m("log_errors_total", "counter", "Errors written to the server log", one("log_errors_total", app.log.errors.load(Ordering::Relaxed) as i64));
     let s = app.pool.state();
     m("db_connections", "gauge", "Open database connections", format!("papillon_db_connections{{state=\"busy\"}} {}\npapillon_db_connections{{state=\"idle\"}} {}\n", s.connections - s.idle_connections, s.idle_connections));

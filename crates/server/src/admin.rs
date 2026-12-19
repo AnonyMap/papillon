@@ -26,7 +26,7 @@ pub fn logo(c: &mut crate::db::Conn, hash: &str) -> Result<Resp> {
         .with("cache-control", "public, max-age=31536000, immutable"))
 }
 
-fn save_branding(c: &mut crate::db::Conn, j: &J) -> Result<()> {
+fn save_branding(c: &mut crate::db::Conn, j: &J, by: &str) -> Result<()> {
     use sha2::{Digest, Sha256};
     use base64::Engine;
     let get = |k: &str| j[k].as_str().unwrap_or("").trim();
@@ -61,6 +61,7 @@ fn save_branding(c: &mut crate::db::Conn, j: &J) -> Result<()> {
         t.execute("delete from pp_logo", &[])?;
     }
     t.execute("insert into pp_setting(key,value) values ('branding',$1) on conflict (key) do update set value=excluded.value", &[&out])?;
+    store::audit(&mut t,by,"branding-change","environment","")?;
     t.commit()?;
     Ok(())
 }
@@ -80,7 +81,7 @@ pub fn profile(c: &mut crate::db::Conn, name: &str) -> Result<J> {
     Ok(profile)
 }
 
-fn save_profiles(c: &mut crate::db::Conn, j: &J) -> Result<()> {
+fn save_profiles(c: &mut crate::db::Conn, j: &J, by: &str) -> Result<()> {
     let list = j["profiles"].as_array().context("Expected a list of CSS profiles")?;
     if list.len() > 100 { bail!("Use up to 100 CSS profiles") }
     let mut names = std::collections::HashSet::new();
@@ -114,6 +115,7 @@ fn save_profiles(c: &mut crate::db::Conn, j: &J) -> Result<()> {
     if current["revision"] != revision { return deny(409, "CSS profiles changed. Reload before saving") }
     let value = json!({"revision":revision+1, "default":default, "profiles":list});
     t.execute("update pp_setting set value=$1 where key='css-profiles'", &[&value])?;
+    store::audit(&mut t,by,"css-profiles","environment","")?;
     t.commit()?;
     Ok(())
 }
@@ -153,7 +155,10 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let j = r.json()?;
             let z = j["zone"].as_str().context("Choose a time zone")?;
             papillon_expr::zone::parse(z)?;
-            c.execute("insert into pp_setting values ('time.zone',$1) on conflict (key) do update set value=$1", &[&json!(z)])?;
+            let mut t = c.transaction()?;
+            t.execute("insert into pp_setting values ('time.zone',$1) on conflict (key) do update set value=$1", &[&json!(z)])?;
+            store::audit(&mut t,&u.username,"setting.change","time.zone",z)?;
+            t.commit()?;
             note("time.zone", z);
             ok()
         }
@@ -171,7 +176,10 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 bail!("Choose a name other than Default")
             }
             if r.method == "DELETE" {
-                c.execute("delete from pp_setting where key=$1", &[&key])?;
+                let mut t = c.transaction()?;
+                t.execute("delete from pp_setting where key=$1", &[&key])?;
+                store::audit(&mut t,&u.username,"calendar-delete",name,"")?;
+                t.commit()?;
                 note("calendar-delete", name);
                 return ok()
             }
@@ -181,18 +189,22 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if key != "calendar" { value["name"] = json!(name) }
             let sql = if r.method == "POST" { "insert into pp_setting values ($1,$2) on conflict do nothing" }
                 else { "insert into pp_setting values ($1,$2) on conflict (key) do update set value=$2" };
-            if c.execute(sql, &[&key, &value])? == 0 { return deny(409, "That calendar already exists") }
-            note("calendar", if key == "calendar" { "Default" } else { name });
+            let name = if key == "calendar" { "Default" } else { name };
+            let mut t = c.transaction()?;
+            if t.execute(sql, &[&key, &value])? == 0 { return deny(409, "That calendar already exists") }
+            store::audit(&mut t,&u.username,"calendar",name,"")?;
+            t.commit()?;
+            note("calendar", name);
             ok()
         }
         ("GET", ["css-profiles"]) => js(profiles(&mut c)?),
         ("PUT", ["css-profiles"]) => {
-            save_profiles(&mut c, &r.json()?)?;
+            save_profiles(&mut c, &r.json()?, &u.username)?;
             note("css-profiles", "environment");
             ok()
         }
         ("PUT", ["branding"]) => {
-            save_branding(&mut c, &r.json()?)?;
+            save_branding(&mut c, &r.json()?, &u.username)?;
             note("branding-change", "environment");
             ok()
         }
@@ -243,10 +255,11 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let j = r.json()?;
             if *n == u.username && (j["active"] == false || j["role"].as_str().is_some_and(|x| x != "admin")) { bail!("You can't remove your own administrator access") }
             let mut t = c.transaction()?;
-            let k = edit_user(&mut t, n, &j)?;
-            if k == 0 { return deny(404, "No such person") }
+            let Some(changes) = edit_user(&mut t, n, &j)? else { return deny(404, "No such person") };
             if j["active"] == false { t.execute("delete from pp_session where username=$1", &[n])?; }
-            store::audit(&mut t,&u.username,"user-change",n,"")?;
+            // Only turning the account off goes ahead unrecorded, not edits sent along with it
+            if changes == TURNED_OFF { store::audit_or_alarm(&mut t,&u.username,"user-change",n,&changes)? }
+            else { store::audit(&mut t,&u.username,"user-change",n,&changes)? }
             t.commit()?;
             note("user-change", &format!("{n} {j}")); ok()
         }
@@ -293,7 +306,10 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 if value.is_empty() || value.len() > 500 { bail!("Enter a short non-empty profile value") }
                 clean.push(json!({"field": field, "value": value}));
             }
-            c.execute("insert into pp_group_rules values ($1,$2) on conflict (grp) do update set rules=excluded.rules", &[g, &J::Array(clean)])?;
+            let mut t = c.transaction()?;
+            store::audit(&mut t,&u.username,"group-rules",g,&format!("{} rules",clean.len()))?;
+            t.execute("insert into pp_group_rules values ($1,$2) on conflict (grp) do update set rules=excluded.rules", &[g, &J::Array(clean)])?;
+            t.commit()?;
             note("group-rules", g);
             ok()
         }
@@ -302,11 +318,17 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let reg = app.store.fresh(&mut c)?;
             if reg.get(g).is_none_or(|o| o.kind != "group") { return deny(404, "No such group") }
             let (m, is) = (j["id"].as_str().context("Who?")?, j["group"] == true);
-            if j["remove"] == true { c.execute("delete from pp_group_member where grp=$1 and lower(member)=lower($2) and is_group=$3", &[g, &m, &is])?; }
-            else {
-                if is { if reg.get(m).is_none_or(|o| o.kind != "group") || m == *g { bail!("Choose another group") } } else if c.query_opt("select 1 from pp_user where username=$1", &[&m])?.is_none() { bail!("There is no user named {m}") }
-                c.execute("insert into pp_group_member values ($1,$2,$3) on conflict do nothing", &[g, &m, &is])?;
+            let detail = format!("{} {} {m}", if j["remove"] == true { "remove" } else { "add" }, if is { "group" } else { "user" });
+            let mut t = c.transaction()?;
+            if j["remove"] == true {
+                t.execute("delete from pp_group_member where grp=$1 and lower(member)=lower($2) and is_group=$3", &[g, &m, &is])?;
             }
+            else {
+                if is { if reg.get(m).is_none_or(|o| o.kind != "group") || m == *g { bail!("Choose another group") } } else if t.query_opt("select 1 from pp_user where username=$1", &[&m])?.is_none() { bail!("There is no user named {m}") }
+                t.execute("insert into pp_group_member values ($1,$2,$3) on conflict do nothing", &[g, &m, &is])?;
+            }
+            store::audit(&mut t,&u.username,"group-change",g,&detail)?;
+            t.commit()?;
             note("group-change", &format!("{g} {j}")); ok()
         }
         // Tokens for SCIM provisioning. The token is shown once; only its hash is kept
@@ -316,10 +338,18 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let name = j["name"].as_str().unwrap_or("").trim().to_string();
             if name.is_empty() || name.len() > 100 { bail!("Name the token after what uses it, such as Entra ID") }
             let t = auth::token();
-            c.execute("insert into pp_scim_token(hash,name,by) values ($1,$2,$3)", &[&auth::sha(&t), &name, &u.username])?;
+            let mut tx = c.transaction()?;
+            tx.execute("insert into pp_scim_token(hash,name,by) values ($1,$2,$3)", &[&auth::sha(&t), &name, &u.username])?;
+            store::audit(&mut tx,&u.username,"scim-token-create",&auth::sha(&t)[..12],&name)?;
+            tx.commit()?;
             note("scim-token-create", &name); js(json!({ "token": t }))
         }
-        ("DELETE", ["scim", id]) => { let n = c.execute("delete from pp_scim_token where substr(hash,1,12)=$1", &[id])?; if n == 0 { return deny(404, "No such token") } note("scim-token-delete", id); ok() }
+        ("DELETE", ["scim", id]) => {
+            let mut t = c.transaction()?;
+            if t.execute("delete from pp_scim_token where substr(hash,1,12)=$1", &[id])? == 0 { return deny(404, "No such token") }
+            store::audit_or_alarm(&mut t,&u.username,"scim-token-delete",id,"")?;
+            t.commit()?;
+            note("scim-token-delete", id); ok() }
         ("GET", ["idps"]) => {
             let l = crate::sso::all(&mut c, app.cfg.get("secret.key"))?;
             let p = auth::policy();
@@ -375,12 +405,15 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 bail!("Enter the client secret: the stored one is the private key")
             }
             let secret = match j["secret"].as_str() { Some(x) if !x.is_empty() => Some(auth::encrypt(app.cfg.get("secret.key"), x)?), _ => None };
-            c.execute("insert into pp_idp(id,kind,name,enabled,config,secret,position) values ($1,$2,$3,$4,$5,$6,(select coalesce(max(position),0)+1 from pp_idp)) on conflict (id) do update set name=$3, enabled=$4, config=$5, secret=coalesce($6, pp_idp.secret)",
+            let mut t = c.transaction()?;
+            t.execute("insert into pp_idp(id,kind,name,enabled,config,secret,position) values ($1,$2,$3,$4,$5,$6,(select coalesce(max(position),0)+1 from pp_idp)) on conflict (id) do update set name=$3, enabled=$4, config=$5, secret=coalesce($6, pp_idp.secret)",
                 &[&id, &kind, &name, &(j["enabled"] != false), &cfg, &secret])?;
             // Clearing the SP certificate turns signing and decryption off: drop the private key with it
             if kind == "saml" && cfg["spCertificate"].as_str().unwrap_or("").is_empty() {
-                c.execute("update pp_idp set secret=null where id=$1", &[&id])?;
+                t.execute("update pp_idp set secret=null where id=$1", &[&id])?;
             }
+            store::audit(&mut t,&u.username,"identity-provider-change",&id,&format!("{kind} {name}{}",if j["enabled"]==false { ", off" } else { "" }))?;
+            t.commit()?;
             note("identity-provider-change", &name); js(json!({ "id": id }))
         }
         ("POST", ["idps", id, "test"]) => {
@@ -389,7 +422,14 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             js(json!({ "message": crate::sso::test(&i, j["username"].as_str().unwrap_or(""), j["password"].as_str().unwrap_or(""))? }))
         }
         ("POST", ["idps", id, "up"]) => { c.execute("with o as (select id, row_number() over (order by position, name) * 2 as n from pp_idp) update pp_idp p set position = case when p.id=$1 then o.n - 3 else o.n end from o where o.id=p.id", &[id])?; ok() }
-        ("DELETE", ["idps", id]) => { c.execute("delete from pp_idp where id=$1", &[id])?; c.execute("update pp_user set idp=null where idp=$1", &[id])?; note("identity-provider-delete", id); ok() }
+        ("DELETE", ["idps", id]) => {
+            let mut t = c.transaction()?;
+            t.execute("delete from pp_idp where id=$1", &[id])?;
+            t.execute("update pp_user set idp=null where idp=$1", &[id])?;
+            store::audit(&mut t,&u.username,"identity-provider-delete",id,"")?;
+            t.commit()?;
+            note("identity-provider-delete", id); ok()
+        }
         ("GET", ["keys"]) => js(json!(c.query("select id,name,username,created_at,last_used,expires from pp_api_key order by created_at desc", &[])?.iter().map(|x| json!({ "id": x.get::<_, String>(0), "name": x.get::<_, String>(1), "username": x.get::<_, String>(2), "createdAt": x.get::<_, Time>(3), "lastUsed": x.get::<_, Option<Time>>(4), "expires": x.get::<_, Option<Time>>(5) })).collect::<Vec<_>>())),
         ("POST", ["keys"]) => { let j = r.json()?; let days = serde_json::from_value(j["days"].clone()).context("Enter a whole number of days")?; let k = add_key(&mut c, j["name"].as_str().unwrap_or(""), j["username"].as_str().unwrap_or(""), days, &u.username)?; note("api-key-create", j["name"].as_str().unwrap_or("")); js(json!({ "key": k })) }
         ("DELETE", ["keys", id]) => { revoke_key(&mut c,id,&u.username)?; note("api-key-delete", id); ok() }
@@ -412,13 +452,16 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("GET", ["logs", f]) => match app.log.tail(f, 500) { Some(l) => js(json!(l)), None => deny(404, "No such log") },
         ("POST", ["plugins","components"]) => {
             let file = r.parts.iter().find(|p| p.name=="file").context("Choose a component ZIP")?;
-            let names = crate::components::install(&mut c,&file.bytes)?;
+            let names = crate::components::install(&mut c,&file.bytes,&u.username)?;
             note("component-install",&names.join(", "));
             js(json!({"installed":names}))
         }
         ("DELETE", ["plugins","components",name]) => {
             let name = name.to_ascii_lowercase();
-            if c.execute("delete from pp_component where name=$1",&[&name])? == 0 { return deny(404, "There is no component with that name") }
+            let mut t = c.transaction()?;
+            if t.execute("delete from pp_component where name=$1",&[&name])? == 0 { return deny(404, "There is no component with that name") }
+            store::audit(&mut t,&u.username,"component-remove",&name,"")?;
+            t.commit()?;
             note("component-remove",&name);
             ok()
         }
@@ -442,10 +485,18 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if name.is_empty() || name.len() > 200 || name.starts_with("a!") || !name.chars().all(|c| c.is_alphanumeric() || "._-".contains(c)) { bail!("Give the plug-in's function name or step type, as the application uses it") }
             let reg = app.store.fresh(&mut c)?;
             if !reg.get(target).is_some_and(|o| o.kind == want) { bail!("Choose an existing {}", if want == "rule" { "expression rule" } else { "process model" }) }
-            c.execute("insert into pp_plugin(name,kind,target,by) values ($1,$2,$3,$4) on conflict (name) do update set kind=$2, target=$3, by=$4, at=now()", &[&name, &kind, &target, &u.username])?;
+            let mut t = c.transaction()?;
+            store::audit(&mut t,&u.username,"plugin-standin",&name,&format!("{kind} {target}"))?;
+            t.execute("insert into pp_plugin(name,kind,target,by) values ($1,$2,$3,$4) on conflict (name) do update set kind=$2, target=$3, by=$4, at=now()", &[&name, &kind, &target, &u.username])?;
+            t.commit()?;
             note("plugin-standin", &format!("{kind} {name} -> {target}")); ok()
         }
-        ("DELETE", ["plugins", name]) => { c.execute("delete from pp_plugin where name=$1", &[name])?; note("plugin-standin-remove", name); ok() }
+        ("DELETE", ["plugins", name]) => {
+            let mut t = c.transaction()?;
+            t.execute("delete from pp_plugin where name=$1", &[name])?;
+            store::audit(&mut t,&u.username,"plugin-standin-remove",name,"")?;
+            t.commit()?;
+            note("plugin-standin-remove", name); ok() }
         ("GET", ["settings"]) => {
             let mut rows = vec![];
             for &(k, d, help) in config::SETTINGS {
@@ -466,17 +517,17 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if !config::editable(key) { bail!("This setting cannot be changed in the console") }
             let storage = format!("config.{key}");
             let mut t = c.transaction()?;
-            let action = if r.method == "PUT" {
+            let (action, detail) = if r.method == "PUT" {
                 let j = r.json()?;
                 let value = j["value"].as_str().context("Enter a value")?;
                 config::validate_default(key, value)?;
                 t.execute("insert into pp_setting values ($1,$2) on conflict (key) do update set value=excluded.value", &[&storage,&json!(value)])?;
-                "setting.change"
+                ("setting.change", value.chars().take(200).collect::<String>())
             } else {
                 t.execute("delete from pp_setting where key=$1", &[&storage])?;
-                "setting.reset"
+                ("setting.reset", String::new())
             };
-            store::audit(&mut t,&u.username,action,key,"")?;
+            store::audit(&mut t,&u.username,action,key,&detail)?;
             t.commit()?;
             note(action,key);
             ok()
@@ -504,7 +555,11 @@ fn random(name: &str) -> String {
     }
     p
 }
-pub fn edit_user(c: &mut impl postgres::GenericClient, n: &str, j: &J) -> Result<u64> {
+const TURNED_OFF: &str = "active true to false";
+/// Returns what changed, for the audit record: access in full, personal details by name only.
+pub fn edit_user(c: &mut impl postgres::GenericClient, n: &str, j: &J) -> Result<Option<String>> {
+    let read = "select jsonb_build_object('role',role,'active',active,'supervisor',coalesce(supervisor,''),'department',department,
+        'firstName',first_name,'lastName',last_name,'email',email,'zone',zone) from pp_user where username=$1 for update";
     let s = |k: &str| j[k].as_str().map(|s| s.trim().to_string());
     if s("role").is_some_and(|r| !matches!(r.as_str(), "user" | "designer" | "admin")) { bail!("Unknown role") }
     if let Some(parent) = s("supervisor").filter(|p| !p.is_empty()) {
@@ -513,7 +568,13 @@ pub fn edit_user(c: &mut impl postgres::GenericClient, n: &str, j: &J) -> Result
         if c.query_opt("with recursive chain as (select username,supervisor from pp_user where username=$1 union select u.username,u.supervisor from pp_user u join chain c on u.username=c.supervisor) select 1 from chain where username=$2", &[&parent, &n])?.is_some() { bail!("That would create a loop in the organisation chart") }
     }
     if let Some(z) = s("zone").filter(|z| !z.is_empty()) { papillon_expr::zone::parse(&z)?; }
-    Ok(c.execute("update pp_user set first_name=coalesce($2,first_name), last_name=coalesce($3,last_name), email=coalesce($4,email), role=coalesce($5,role), active=coalesce($6,active), supervisor=case when $7::text is null then supervisor else nullif($7,'') end, department=coalesce($8,department), zone=coalesce($9,zone) where username=$1", &[&n, &s("firstName"), &s("lastName"), &s("email"), &s("role"), &j["active"].as_bool(), &s("supervisor"), &s("department"), &s("zone")])?)
+    let Some(before) = c.query_opt(read, &[&n])?.map(|r| r.get::<_, J>(0)) else { return Ok(None) };
+    c.execute("update pp_user set first_name=coalesce($2,first_name), last_name=coalesce($3,last_name), email=coalesce($4,email), role=coalesce($5,role), active=coalesce($6,active), supervisor=case when $7::text is null then supervisor else nullif($7,'') end, department=coalesce($8,department), zone=coalesce($9,zone) where username=$1", &[&n, &s("firstName"), &s("lastName"), &s("email"), &s("role"), &j["active"].as_bool(), &s("supervisor"), &s("department"), &s("zone")])?;
+    let after: J = c.query_one(read, &[&n])?.get(0);
+    let text = |v: &J| v.as_str().map_or_else(|| v.to_string(), |s| if s.is_empty() { "none".into() } else { s.into() });
+    Ok(Some(["role", "active", "supervisor", "department", "firstName", "lastName", "email", "zone"].iter().filter(|k| before[**k] != after[**k]).map(|k| {
+        if matches!(*k, "firstName" | "lastName" | "email" | "zone") { format!("{k} changed") } else { format!("{k} {} to {}", text(&before[*k]), text(&after[*k])) }
+    }).collect::<Vec<_>>().join(", ")))
 }
 
 /// Called inside the first-admin or browser sample transaction.
@@ -578,7 +639,7 @@ pub fn add_key(c: &mut crate::db::Conn, name: &str, user: &str, days: Option<i32
 pub fn revoke_key(c: &mut crate::db::Conn, id: &str, actor: &str) -> Result<bool> {
     let mut t = c.transaction()?;
     if t.execute("delete from pp_api_key where id=$1", &[&id])? == 0 { return Ok(false) }
-    store::audit(&mut t,actor,"api-key-delete",id,"")?;
+    store::audit_or_alarm(&mut t,actor,"api-key-delete",id,"")?;
     t.commit()?;
     Ok(true)
 }
