@@ -1,4 +1,5 @@
 """Run after cargo build. Uses its own PostgreSQL: a container, or initdb, pg_ctl and psql from PATH."""
+import base64
 import getpass
 import json
 import os
@@ -170,6 +171,29 @@ def test():
         request("/suite/api/admin/users/tester", {"role": "designer", "email": "t@example.org"}, admin, method="PUT")
         assert sql("select detail from pp_audit where action='user-change' order by id desc limit 1") == "role user to designer, email changed"
         assert sql("select detail from pp_audit where action='setting.change' order by id desc limit 1") == "System use notice"
+        # Expiry dates can change after the account is made
+        users = "/suite/api/admin/users/"
+        request(users + "tester", {"expires": "2000-01-01"}, admin, status=400, method="PUT")
+        request(users + "tester", {"expires": "soon"}, admin, status=400, method="PUT")
+        request(users + "operator", {"expires": "2099-01-01"}, admin, status=400, method="PUT")
+        request(users + "tester", {"expires": "2099-01-01"}, admin, method="PUT")
+        assert sql("select detail from pp_audit where action='user-change' order by id desc limit 1") == "expires none to 2099-01-01"
+        request(users + "tester", {"email": "t2@example.org"}, admin, method="PUT")
+        assert sql("select expires_on from pp_user where username='tester'") == "2099-01-01"
+        request(users + "tester", {"expires": ""}, admin, method="PUT")
+        assert sql("select expires_on is null from pp_user where username='tester'") == "t"
+        sql("update pp_user set expires_on=current_date-1,active=false where username='future'")
+        # Turning an expired account back on clears the old date, and the record says so
+        request(users + "future", {"active": True}, admin, method="PUT")
+        assert sql("select active and expires_on is null from pp_user where username='future'") == "t"
+        assert " to none" in sql("select detail from pp_audit where action='user-change' order by id desc limit 1")
+        # Basic calls: one record an hour, and the failures stay for the next browser sign-in
+        basic = lambda pw: {"Authorization": "Basic " + base64.b64encode(f"tester:{pw}".encode()).decode()}
+        request("/suite/webapi/none", headers=basic("wrong"), status=401)
+        for _ in range(3):
+            request("/suite/webapi/none", headers=basic(second), status=404)
+        assert sql("select count(*) from pp_audit where username='tester' and target='basic'") == "1"
+        assert login(pw=second)[0]["signIn"]["failed"] == 1
         token = request("/suite/api/admin/scim", {"name": "Directory"}, admin)[0]["token"]
         assert token not in sql("select string_agg(target||detail,',') from pp_audit")
         assert sql("select detail from pp_audit where action='scim-token-create'") == "Directory"

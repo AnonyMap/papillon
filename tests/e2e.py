@@ -3572,6 +3572,33 @@ def main():
     check("another designer cannot move a private file",service20(dee,move20) != 200)
     eq("move document in saveInto",service20(adm,move20),200)
     eq("save moved just the selected file",sql_one(f"select folder from pp_document where id='{moved}'"),dest20)
+    # Functions that do what a process step does, with the same checks
+    doc22 = f'todocument("{moved}")'
+    eq("rename a document on a screen",service20(adm,f'a!editDocumentProperties(document:{doc22},name:"A22 renamed")'),200)
+    eq("the new name is kept",sql_one(f"select name from pp_document where id='{moved}'"),"A22 renamed")
+    check("a folder with files stays",service20(adm,f'a!deleteFolder(folder:tofolder("{dest20}"))') != 200)
+    check("inputs it can't carry out are refused",service20(adm,f'a!deleteFolder(folder:tofolder("{dest20}"),archive:true)') != 200)
+    check("another designer can't delete a private file",service20(dee,f'a!deleteDocument(document:{doc22})') != 200)
+    eq("delete a document on a screen",service20(adm,f'a!deleteDocument(document:{doc22})'),200)
+    eq("the document is gone",sql_one(f"select count(*) from pp_document where id='{moved}'"),"0")
+    eq("delete the empty folder",service20(adm,f'a!deleteFolder(folder:tofolder("{dest20}"))'),200)
+    eq("create a top folder",service20(adm,'a!createKnowledgeCenter(name:"A22 files")'),200)
+    check("the top folder is there",sql_one("select count(*) from pp_folder where name='A22 files' and parent is null") == "1")
+    wait22 = model("A22 Waiting",[("answer","Text")],[step(0,"core.0","Start",[1]),
+        step(1,"internal.17","A22 Check",[2],assignees=[dict(kind="user",value="dee")],params=[dict(P_("reply",'"none"'),type="Text",saveTo="answer",custom=True)]),step(2,"core.1","End",[])])
+    def waiting22():
+        return adm("POST",f"{S}objects/{wait22}/start",{"inputs":{}})[1]["id"]
+    pid22 = waiting22(); task22 = sql_one(f"select id from pp_task where process={pid22}")
+    check("unknown task inputs are refused",service20(dee,f'a!completeTask(taskId:{task22},taskInputs:a!map(other:"x"))') != 200)
+    eq("complete a task from a screen",service20(dee,f'a!completeTask(taskId:{task22},taskInputs:a!map(reply:"fine"))'),200)
+    eq("its process goes on with the answer",sql_one(f"select status||coalesce(pvs->>'answer','') from pp_process where id={pid22}"),"completedfine")
+    check("a finished task can't be completed again",service20(dee,f'a!completeTask(taskId:{task22})') != 200)
+    eq("limit the model to viewing",adm("PUT",f"{S}objects/{wait22}/security",{"version":adm("GET",S+"objects/"+wait22)[1]["version"],"roles":{"VIEWER":{"users":["dee"]}}})[0],200)
+    pid22 = waiting22(); cancel22 = f'a!cancelProcess(processId:{pid22})'
+    check("a viewer can't cancel",service20(dee,cancel22) != 200)
+    eq("still running",sql_one(f"select status from pp_process where id={pid22}"),"active")
+    eq("cancel from a screen",service20(adm,cancel22),200)
+    eq("the process and its task are cancelled",sql_one(f"select p.status||t.status from pp_process p join pp_task t on t.process=p.id where p.id={pid22}"),"cancelledcancelled")
     for label, dest in [("Package",kit["WS Artifacts"]),("Runtime",runtime)]:
         ref = f'tofolder("{dest}")'
         for op, kind, params in [

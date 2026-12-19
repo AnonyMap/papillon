@@ -513,3 +513,25 @@ fn pie_links_see_the_selected_group_and_have_distinct_ids() {
     assert_eq!(link(1, "value"), "south");
     assert_ne!(link(0, "#id"), link(1, "#id"));
 }
+
+#[test]
+fn less_common_text_date_and_math_functions() {
+    for (src, want) in [
+        (r#"charat("lantern", 3)"#, "n"), (r#"charat("lantern", 9)"#, ""), (r#"initcap("harbour master's log")"#, "Harbour Master's Log"),
+        (r#"insertkeyval({"berth","depth"}, {"4","9"})"#, "[berth=4][depth=9]"), (r#"keyval("[berth=4][depth=9]", "depth", "=", "]")"#, "9"),
+        (r#"keyval("a:1;b:2", {"b","z"}, ":", ";")"#, "2; "), (r#"tohtml("<b>R&D</b>")"#, "&lt;b&gt;R&amp;D&lt;/b&gt;"),
+        (r#"cents(1250.5)"#, "1,250.50¢"), (r#"midb("lantern", 2, 3)"#, "ant"), (r#"searchb("TER", "lantern")"#, "4"), (r#"replaceb("lantern", 1, 1, "c")"#, "cantern"),
+        (r#"text(userdate(2026, 2, 3), "yyyy-mm-dd")"#, "2026-02-03"), (r#"text(userdatevalue("2026-02-03"), "yyyy-mm-dd")"#, "2026-02-03"),
+        ("avedev(1, 2, 3, 6)", "1.5"), ("round(atanh(tanh(0.5)), 6)", "0.5"), ("round(asinh(sinh(2)), 6)", "2"),
+        (r#"rept("ab", 3)"#, "ababab"), (r#"padleft("7", 3, "0")"#, "007"),
+    ] { assert_eq!(run(src).to_text(), want, "{src}"); }
+}
+
+#[test]
+fn runaway_values_are_errors() {
+    for src in [r#"rept(rept("abcdefghij", 100000), 100000)"#, r#"padleft("", 10000, rept("a", 100000))"#,
+        r#"joinarray(enumerate(100000), rept("a", 100000))"#, r#"reduce(fn!concat, rept("a", 1000000), enumerate(100), rept("b", 1000000))"#,
+        r#"substitute(rept("a", 100000), "a", rept("b", 100000))"#, r#"rept("a", 9000000) & rept("b", 9000000)"#] { fails(src, "longer than"); }
+    fails("repeat(100000, repeat(100000, 1))", "more than");
+    for src in ["today() + 900000000000000", "now() - 1e300", "date(2026, 1, 900000000000000)"] { fails(src, "too far away"); }
+}

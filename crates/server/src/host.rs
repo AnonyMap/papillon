@@ -1059,6 +1059,43 @@ impl Host for PHost<'_> {
                 one("document", arg(a, "document").clone())
             }
             "submituploadedfiles" => Value::Null,
+            // These do what the process step of the same name does, with its permission checks
+            "deletedocument" | "deletefolder" | "createknowledgecenter" | "editdocumentproperties" => {
+                let (step, names): (&str, &[(&str, &str)]) = match name {
+                    "deletedocument" => ("internal2.deletedocument", &[("document", "Content")]),
+                    "deletefolder" => ("internal2.deletefolder", &[("folder", "Content")]),
+                    "createknowledgecenter" => ("papillon.create-knowledge-center", &[("name", "Name")]),
+                    _ => ("papillon.edit-document-properties", &[("document", "Document"), ("name", "Name"), ("description", "Description")]),
+                };
+                // An input this version doesn't carry out must not look as if it had been
+                if let Some((k, _)) = a.iter().find(|(k, v)| !v.is_empty() && !names.iter().any(|(n, _)| n.eq_ignore_ascii_case(k))) { return err(format!("a!{name}() doesn't support {k}")) }
+                let inputs = names.iter().map(|(from, to)| (to.to_string(), arg(a, from).clone())).collect();
+                if let Some((first, _)) = names.first() { if arg(a, first).is_empty() { return err(format!("Set {first}")) } }
+                let out = self.smart_service(step, &inputs)?;
+                if name == "createknowledgecenter" { one("newKnowledgeCenter", out.get("NewKnowledgeCenter").cloned().unwrap_or(Value::Null)) } else { Value::Null }
+            }
+            "cancelprocess" => {
+                let id = arg(a, "processId").int().ok_or_else(|| ExprError::new("Set processId to the process to cancel"))?;
+                if id == self.pid.get() { return err("A process can't cancel itself. End it with a Terminate event") }
+                // Same answer whether the process is missing or out of reach, so its number gives nothing away
+                let model: Option<String> = self.c.borrow_mut().query_opt("select model from pp_process where id=$1", &[&id]).map_err(records::db)?.map(|r| r.get(0));
+                let allowed = self.user.admin() || model.and_then(|m| self.reg.get(&m)).is_some_and(|o| self.can(&o) >= Level::Editor);
+                if !allowed { return err("You don't have permission to cancel this process") }
+                crate::proc::cancel(self, id).map_err(x)?;
+                crate::store::audit(&mut **self.c.borrow_mut(), &self.user.username, "process-cancel", &id.to_string(), "a!cancelProcess").map_err(x)?;
+                Value::Null
+            }
+            "completetask" => {
+                let id = arg(a, "taskId").int().ok_or_else(|| ExprError::new("Set taskId to the task to complete"))?;
+                let task = crate::proc::task(self, id).map_err(x)?;
+                let mut inputs = task.inputs.clone();
+                for (k, v) in arg(a, "taskInputs").fields().into_iter().flatten() {
+                    let Some((_, slot)) = inputs.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(k)) else { return err(format!("{} has no input named {k}", task.name)) };
+                    *slot = v.clone();
+                }
+                crate::proc::complete(self, &task, inputs).map_err(x)?;
+                Value::Null
+            }
             _ => return err(format!("a!{name}() isn't supported yet")),
         }))
     }

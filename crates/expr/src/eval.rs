@@ -1566,7 +1566,7 @@ fn binary_with_budget(op: &str, a: &Value, b: &Value, used: &Cell<u8>) -> Result
     }
     let nullable = a.is_null() || b.is_null();
     Ok(match op {
-        "&" => Value::text(a.to_text() + &b.to_text()),
+        "&" => { let (x, y) = (a.to_text(), b.to_text()); crate::functions::fits(x.len() + y.len())?; Value::text(x + &y) }
         "=" | "<>" if matches!(a, Value::Encrypted(_)) || matches!(b, Value::Encrypted(_)) => {
             let open = |v: &crate::encrypted::EncryptedText| {
                 if used.get() >= 20 { return Err(ExprError::new("Encrypted Text comparison limit exceeded (20 decryptions)")) }
@@ -1593,10 +1593,10 @@ fn binary_with_budget(op: &str, a: &Value, b: &Value, used: &Cell<u8>) -> Result
                 (Value::Int(x), Value::Int(y)) => (if op == "+" { x.checked_add(*y) } else { x.checked_sub(*y) }).map_or(Value::Null, Value::Int),
                 (Value::Date(x), Value::Date(y)) if op == "-" => Value::Int((*x - *y).num_days()),
                 (Value::DateTime(_), Value::DateTime(_) | Value::Date(_)) | (Value::Date(_), Value::DateTime(_)) if op == "-" => Value::Dec(num(a)? - num(b)?),
-                (Value::Date(x), _) => Value::Date(*x + chrono::Duration::days((sg * num(b)?) as i64)),
-                (_, Value::Date(y)) if op == "+" => Value::Date(*y + chrono::Duration::days(num(a)? as i64)),
-                (Value::DateTime(x), _) => Value::DateTime(*x + chrono::Duration::milliseconds((sg * num(b)? * 86_400_000.0).round() as i64)),
-                (_, Value::DateTime(y)) if op == "+" => Value::DateTime(*y + chrono::Duration::milliseconds((num(a)? * 86_400_000.0).round() as i64)),
+                (Value::Date(x), _) => Value::Date(crate::functions::days_after(*x, (sg * num(b)?) as i64)?),
+                (_, Value::Date(y)) if op == "+" => Value::Date(crate::functions::days_after(*y, num(a)? as i64)?),
+                (Value::DateTime(x), _) => Value::DateTime(crate::functions::ms_after(*x, sg * num(b)? * 86_400_000.0)?),
+                (_, Value::DateTime(y)) if op == "+" => Value::DateTime(crate::functions::ms_after(*y, num(a)? * 86_400_000.0)?),
                 (Value::Time(_), Value::Time(_)) if op == "-" => Value::Int((num(a)? - num(b)?) as i64),
                 (Value::Time(_), _) => crate::value::ms_time((num(a)? + sg * num(b)?) as i64),
                 _ => Value::Dec(num(a)? + sg * num(b)?),

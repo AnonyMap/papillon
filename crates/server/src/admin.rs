@@ -247,13 +247,14 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("POST", ["users"]) => {
             let j = r.json()?;
             let s = |k: &str| j[k].as_str().unwrap_or("").trim().to_string();
-            let pw = create_user(&mut c, &s("username"), &s("firstName"), &s("lastName"), &s("email"), &s("role"), None, &s("department"), &s("zone"), None, &[], &u.username)?;
+            let pw = create_user(&mut c, &s("username"), &s("firstName"), &s("lastName"), &s("email"), &s("role"), None, &s("department"), &s("zone"), expiry(&j)?.filter(|d| !d.is_empty()).as_deref(), &[], &u.username)?;
             note("user-create", &s("username"));
             js(json!({ "password": pw }))
         }
         ("PUT", ["users", n]) => {
             let j = r.json()?;
             if *n == u.username && (j["active"] == false || j["role"].as_str().is_some_and(|x| x != "admin")) { bail!("You can't remove your own administrator access") }
+            if *n == u.username && expiry(&j)?.is_some_and(|d| !d.is_empty()) { bail!("You can't set an expiry date on your own account") }
             let mut t = c.transaction()?;
             let Some(changes) = edit_user(&mut t, n, &j)? else { return deny(404, "No such person") };
             if j["active"] == false { t.execute("delete from pp_session where username=$1", &[n])?; }
@@ -555,11 +556,19 @@ fn random(name: &str) -> String {
     }
     p
 }
+/// The date an account stops working, as YYYY-MM-DD. Empty means never, and missing means no change.
+fn expiry(j: &J) -> Result<Option<String>> {
+    let Some(text) = j["expires"].as_str().map(str::trim) else { return Ok(None) };
+    if text.is_empty() { return Ok(Some(String::new())) }
+    let date = chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").ok().context("Enter the expiry date as YYYY-MM-DD")?;
+    if date <= chrono::Utc::now().date_naive() { bail!("Choose an expiry date after today, or turn the account off") }
+    Ok(Some(date.to_string()))
+}
 const TURNED_OFF: &str = "active true to false";
 /// Returns what changed, for the audit record: access in full, personal details by name only.
 pub fn edit_user(c: &mut impl postgres::GenericClient, n: &str, j: &J) -> Result<Option<String>> {
     let read = "select jsonb_build_object('role',role,'active',active,'supervisor',coalesce(supervisor,''),'department',department,
-        'firstName',first_name,'lastName',last_name,'email',email,'zone',zone) from pp_user where username=$1 for update";
+        'firstName',first_name,'lastName',last_name,'email',email,'zone',zone,'expires',coalesce(expires_on::text,'')) from pp_user where username=$1 for update";
     let s = |k: &str| j[k].as_str().map(|s| s.trim().to_string());
     if s("role").is_some_and(|r| !matches!(r.as_str(), "user" | "designer" | "admin")) { bail!("Unknown role") }
     if let Some(parent) = s("supervisor").filter(|p| !p.is_empty()) {
@@ -568,11 +577,12 @@ pub fn edit_user(c: &mut impl postgres::GenericClient, n: &str, j: &J) -> Result
         if c.query_opt("with recursive chain as (select username,supervisor from pp_user where username=$1 union select u.username,u.supervisor from pp_user u join chain c on u.username=c.supervisor) select 1 from chain where username=$2", &[&parent, &n])?.is_some() { bail!("That would create a loop in the organisation chart") }
     }
     if let Some(z) = s("zone").filter(|z| !z.is_empty()) { papillon_expr::zone::parse(&z)?; }
+    let expires = expiry(j)?;
     let Some(before) = c.query_opt(read, &[&n])?.map(|r| r.get::<_, J>(0)) else { return Ok(None) };
-    c.execute("update pp_user set first_name=coalesce($2,first_name), last_name=coalesce($3,last_name), email=coalesce($4,email), role=coalesce($5,role), active=coalesce($6,active), supervisor=case when $7::text is null then supervisor else nullif($7,'') end, department=coalesce($8,department), zone=coalesce($9,zone) where username=$1", &[&n, &s("firstName"), &s("lastName"), &s("email"), &s("role"), &j["active"].as_bool(), &s("supervisor"), &s("department"), &s("zone")])?;
+    c.execute("update pp_user set first_name=coalesce($2,first_name), last_name=coalesce($3,last_name), email=coalesce($4,email), role=coalesce($5,role), active=coalesce($6,active), supervisor=case when $7::text is null then supervisor else nullif($7,'') end, department=coalesce($8,department), zone=coalesce($9,zone), expires_on=case when $10::text is null then expires_on else nullif($10,'')::date end where username=$1", &[&n, &s("firstName"), &s("lastName"), &s("email"), &s("role"), &j["active"].as_bool(), &s("supervisor"), &s("department"), &s("zone"), &expires])?;
     let after: J = c.query_one(read, &[&n])?.get(0);
     let text = |v: &J| v.as_str().map_or_else(|| v.to_string(), |s| if s.is_empty() { "none".into() } else { s.into() });
-    Ok(Some(["role", "active", "supervisor", "department", "firstName", "lastName", "email", "zone"].iter().filter(|k| before[**k] != after[**k]).map(|k| {
+    Ok(Some(["role", "active", "expires", "supervisor", "department", "firstName", "lastName", "email", "zone"].iter().filter(|k| before[**k] != after[**k]).map(|k| {
         if matches!(*k, "firstName" | "lastName" | "email" | "zone") { format!("{k} changed") } else { format!("{k} {} to {}", text(&before[*k]), text(&after[*k])) }
     }).collect::<Vec<_>>().join(", ")))
 }

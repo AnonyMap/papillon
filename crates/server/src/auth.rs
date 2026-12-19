@@ -152,23 +152,30 @@ fn record_login(c: &mut Conn, user: &User, idp: Option<(&str, &str)>, browser: b
                 checked_hash: Option<&str>, attempt: Option<i64>) -> Result<(String, String, J)> {
     let (token, csrf) = (token(), token());
     let mut t = c.transaction()?;
-    let row = t.query_one("select jsonb_build_object('at',last_sign_in,'failed',failed_since) from pp_user
+    // Basic callers sign in with every request: they don't wait for each other
+    let row = t.query_one(&format!("select jsonb_build_object('at',last_sign_in,'failed',failed_since) from pp_user
         where username=$1 and active and (expires_on is null or expires_on>(now() at time zone 'UTC')::date)
-        and ($2::text is null or password=$2) for update", &[&user.username,&checked_hash])?;
+        and ($2::text is null or password=$2) for {}", if browser { "update" } else { "key share" }), &[&user.username,&checked_hash])?;
     if let Some(id) = attempt {
         t.execute("update pp_login set ok=true where id=$1", &[&id])?;
         t.execute("delete from pp_login where lower(username)=lower($1) and not ok and id<$2", &[&user.username,&id])?;
     }
-    t.execute("update pp_user set last_sign_in=clock_timestamp(), failed_since=0 where username=$1", &[&user.username])?;
-    if browser {
+    if !browser {
+        // One record an hour says the account is in use. Failed attempts stay counted for the notice the person sees in the browser
+        if !t.query_one("select exists(select from pp_audit where username=$1 and action='sign-in' and target='basic' and at>now()-interval '1 hour')", &[&user.username])?.get::<_,bool>(0) {
+            t.execute("update pp_user set last_sign_in=clock_timestamp() where username=$1", &[&user.username])?;
+            crate::store::audit(&mut t, &user.username, "sign-in", "basic", "")?;
+        }
+    } else {
+        t.execute("update pp_user set last_sign_in=clock_timestamp(), failed_since=0 where username=$1", &[&user.username])?;
         let p = policy();
         if p.sessions > 0 {
             t.execute("delete from pp_session where username=$1 and (expires<=now() or seen<=now()-make_interval(mins=>$2))", &[&user.username, &if user.admin() { p.admin_idle } else { p.idle }])?;
             t.execute("delete from pp_session where hash in (select hash from pp_session where username=$1 order by issued desc,hash offset $2)", &[&user.username,&(p.sessions-1)])?;
         }
         t.execute("insert into pp_session(hash,username,csrf,expires,idp,id_token,sign_in_info) values ($1,$2,$3, now() + make_interval(hours => $4),$5,$6,$7)", &[&sha(&token), &user.username, &csrf, &p.hours, &idp.map(|x| x.0), &idp.map(|x| x.1), &row.get::<_,J>(0)])?;
+        crate::store::audit(&mut t, &user.username, "sign-in", "browser", "")?;
     }
-    crate::store::audit(&mut t, &user.username, "sign-in", if browser { "browser" } else { "basic" }, "")?;
     t.commit()?;
     Ok((token, csrf, row.get(0)))
 }

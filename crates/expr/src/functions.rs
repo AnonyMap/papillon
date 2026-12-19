@@ -5,6 +5,14 @@ use crate::{ExprError, Result};
 use chrono::{Datelike, NaiveDate, Timelike};
 use std::cmp::Ordering;
 
+/// One value may hold this much text. More would take the memory every other request needs.
+pub(crate) fn fits(bytes: usize) -> Result<()> {
+    if bytes > 10_000_000 { Err(ExprError::new("This text would be longer than 10,000,000 bytes")) } else { Ok(()) }
+}
+fn repeated(s: &str, n: usize) -> Result<String> { fits(s.len().saturating_mul(n))?; Ok(s.repeat(n)) }
+/// Adds days or milliseconds. Dates end near the year 262,000, and going past that would stop the request with a crash.
+pub(crate) fn days_after(d: NaiveDate, n: i64) -> Result<NaiveDate> { chrono::Duration::try_days(n).and_then(|n| d.checked_add_signed(n)).ok_or_else(|| ExprError::new("This date is too far away")) }
+pub(crate) fn ms_after(d: chrono::NaiveDateTime, n: f64) -> Result<chrono::NaiveDateTime> { chrono::Duration::try_milliseconds(n.round() as i64).and_then(|n| d.checked_add_signed(n)).ok_or_else(|| ExprError::new("This date is too far away")) }
 pub fn url_encode(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>() }
 
 const NAMES: &[&str] = &[
@@ -13,11 +21,11 @@ const NAMES: &[&str] = &[
     // loops
     "apply", "reduce", "filter", "reject", "any", "all", "none", "merge",
     // text
-    "char", "clean", "code", "concat", "concatenate", "exact", "extract", "extractanswers", "find", "fixed", "dollar", "initials", "insertkey", "left", "leftb", "len", "lenb", "like", "lower", "mid", "padleft", "padright", "proper", "replace", "right", "rept", "search", "soundex", "split", "strip", "stripwith", "striphtml", "cleanwith", "substitute", "text", "trim", "upper", "value", "datetext", "a!currency",
+    "char", "clean", "code", "concat", "concatenate", "exact", "extract", "extractanswers", "find", "fixed", "dollar", "initials", "insertkey", "insertkeyval", "insertquestions", "keyval", "charat", "initcap", "cents", "midb", "replaceb", "searchb", "tohtml", "left", "leftb", "len", "lenb", "like", "lower", "mid", "padleft", "padright", "proper", "replace", "right", "rept", "search", "soundex", "split", "strip", "stripwith", "striphtml", "cleanwith", "substitute", "text", "trim", "upper", "value", "datetext", "a!currency",
     // conversion
-    "toboolean", "todate", "todatetime", "todecimal", "tointeger", "tostring", "totime", "touniformstring", "touser", "togroup", "todocument", "tofolder", "toemailaddress", "toemailrecipient", "cast", "varchar", "displayvalue", "a!tojson", "a!fromjson", "a!toxml", "xpathsnippet",
+    "toboolean", "todate", "todatetime", "todecimal", "tointeger", "tostring", "totime", "touniformstring", "touser", "togroup", "todocument", "tofolder", "toknowledgecenter", "tocommunity", "toemailaddress", "toemailrecipient", "cast", "varchar", "displayvalue", "a!tojson", "a!fromjson", "a!toxml", "xpathsnippet",
     // dates
-    "date", "datetime", "time", "now", "today", "day", "month", "year", "hour", "minute", "second", "milli", "weekday", "weeknum", "isoweeknum", "dayofyear", "daysinmonth", "edate", "eomonth", "networkdays", "workday", "calisworkday", "caladddays", "calworkdays", "calisworktime", "caladdhours", "calworkhours", "isleapyear", "days360", "yearfrac", "datevalue", "timevalue", "intervalds", "gmt", "local", "timezoneid", "timezone", "a!adddatetime", "a!subtractdatetime", "lastndays",
+    "date", "datetime", "time", "now", "today", "day", "month", "year", "hour", "minute", "second", "milli", "weekday", "weeknum", "isoweeknum", "dayofyear", "daysinmonth", "edate", "eomonth", "networkdays", "workday", "calisworkday", "caladddays", "calworkdays", "calisworktime", "caladdhours", "calworkhours", "isleapyear", "days360", "yearfrac", "datevalue", "userdate", "userdatetime", "userdatevalue", "usertimevalue", "timevalue", "intervalds", "gmt", "local", "timezoneid", "timezone", "a!adddatetime", "a!subtractdatetime", "lastndays",
     // information
     "isnull", "null", "true", "false", "runtimetypeof", "a!automationid", "typeof", "typename", "error", "infinity", "isinfinite", "nan", "a!defaultvalue", "a!isnullorempty", "a!isnotnullorempty", "a!keys", "a!listtype", "not", "a!map",
     // maths
@@ -25,7 +33,7 @@ const NAMES: &[&str] = &[
     "supervisor", "multinomial", "isnegativeinfinity", "ispositiveinfinity",
     "a!jsonpath", "a!ispagewidth", "a!isnativemobile", "a!distancebetween", "gcd", "lcm", "factdouble", "sqrtpi",
     "xpathdocument", "a!userrecordidentifier", "a!documentfolderforrecordtype",
-    "abs", "ceiling", "floor", "even", "odd", "int", "trunc", "mod", "round", "rounddown", "roundup", "mround", "sign", "sqrt", "power", "exp", "ln", "log", "pi", "e", "product", "quotient", "rand", "combin", "fact", "enumerate", "sum", "sumsq", "average", "max", "min", "median", "mode", "stdev", "stdevp", "var", "varp", "rank", "frequency", "harmean", "geomean", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "radians", "degrees",
+    "abs", "ceiling", "floor", "even", "odd", "int", "trunc", "mod", "round", "rounddown", "roundup", "mround", "sign", "sqrt", "power", "exp", "ln", "log", "pi", "e", "product", "quotient", "rand", "combin", "fact", "enumerate", "sum", "sumsq", "average", "max", "min", "median", "mode", "stdev", "stdevp", "var", "varp", "rank", "frequency", "harmean", "geomean", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "avedev", "radians", "degrees",
     "bin2dec", "bin2hex", "bin2oct", "dec2bin", "dec2hex", "dec2oct", "hex2bin", "hex2dec", "hex2oct", "oct2bin", "oct2dec", "oct2hex",
     "readexcelsheet", "readexcelsheetpaging",
     // platform
@@ -391,7 +399,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "ldrop" => Value::list(g(0).items().into_iter().skip(int(1, 0).max(0) as usize).collect()),
         "rdrop" => { let l = g(0).items(); let k = l.len().saturating_sub(int(1, 0).max(0) as usize); Value::list(l.into_iter().take(k).collect()) }
         "reverse" => Value::list(g(0).items().into_iter().rev().collect()),
-        "joinarray" => Value::text(g(0).items().iter().map(|v| v.to_text()).collect::<Vec<_>>().join(&t(1))),
+        "joinarray" => { let (l, sep) = (g(0).items().iter().map(|v| v.to_text()).collect::<Vec<_>>(), t(1)); fits(l.iter().map(String::len).sum::<usize>().saturating_add(sep.len().saturating_mul(l.len())))?; Value::text(l.join(&sep)) }
         "where" => Value::list(g(0).items().iter().enumerate().filter(|(_, v)| v.truthy()).map(|(i, _)| Value::Int(i as i64 + 1)).collect()),
         "wherecontains" => { let w = g(0).items(); Value::list(g(1).items().iter().enumerate().filter(|(_, v)| has(&w, v)).map(|(i, _)| Value::Int(i as i64 + 1)).collect()) }
         "contains" => { let l = g(0).items(); Value::Bool(g(1).items().iter().all(|v| has(&l, v))) }
@@ -400,7 +408,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "difference" => { let b = g(1).items(); dedupe(g(0).items().into_iter().filter(|v| !has(&b, v)).collect()) }
         "symmetricdifference" => { let (x, y) = (g(0).items(), g(1).items()); dedupe(x.iter().filter(|v| !has(&y, v)).chain(y.iter().filter(|v| !has(&x, v))).cloned().collect()) }
         "enumerate" => Value::list((0..int(0, 0).clamp(0, 1_000_000)).map(Value::Int).collect()),
-        "repeat" => Value::list((0..int(0, 0).clamp(0, 100_000)).flat_map(|_| g(1).items()).collect()),
+        "repeat" => { let (k, l) = (int(0, 0).clamp(0, 100_000), g(1).items()); if l.len().saturating_mul(k as usize) > 1_000_000 { return Err(ExprError::new("This list would have more than 1,000,000 items")) } Value::list((0..k).flat_map(|_| l.iter().cloned()).collect()) }
         "updatearray" | "a!update" | "updatedictionary" => {
             let mut cur = g(0);
             let (ix, vals) = (g(1).items(), g(2));
@@ -428,7 +436,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "reduce" => { let mut acc = g(1); for x in g(2).items() { let mut p = vec![acc, x]; p.extend(a.iter().skip(3).cloned()); acc = ctx.apply(&g(0), p, env)? } acc }
         "merge" => { let ls: Vec<_> = a.iter().map(|v| v.items()).collect(); let m = ls.iter().map(|l| l.len()).max().unwrap_or(0); Value::list((0..m).flat_map(|i| ls.iter().map(move |l| l.get(i).cloned().unwrap_or(Value::Null))).collect()) }
 
-        "concat" | "concatenate" => Value::text(a.iter().flat_map(|v| v.items()).map(|v| v.to_text()).collect::<String>()),
+        "concat" | "concatenate" => { let mut s = String::new(); for v in a.iter().flat_map(|v| v.items()) { s += &v.to_text(); fits(s.len())? } Value::text(s) }
         "len" | "lenb" => t1(&|s| Value::Int(if n == "len" { s.chars().count() } else { s.len() } as i64))?,
         "upper" => t1(&|s| Value::text(s.to_uppercase()))?, "lower" => t1(&|s| Value::text(s.to_lowercase()))?,
         "trim" => t1(&|s| Value::text(s.split(' ').filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ")))?,
@@ -437,15 +445,15 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "initials" => Value::text(t(0).split_whitespace().filter_map(|w| w.chars().next()).collect::<String>()),
         "left" | "leftb" => map1(&g(0), &|v| Ok(Value::text(sub(&v.to_text(), 0, int(1, 1).max(0) as usize))))?,
         "right" => map1(&g(0), &|v| { let s = v.to_text(); let c = s.chars().count(); Ok(Value::text(sub(&s, c.saturating_sub(int(1, 1).max(0) as usize), c))) })?,
-        "mid" => Value::text(sub(&t(0), int(1, 1).max(1) as usize - 1, int(2, 0).max(0) as usize)),
-        "replace" => { let s = t(0); let at = int(1, 1).max(1) as usize - 1; Value::text(sub(&s, 0, at) + &t(3) + &sub(&s, at + int(2, 0).max(0) as usize, usize::MAX)) }
-        "find" | "search" => { let (x, y) = if n == "find" { (t(0), t(1)) } else { (t(0).to_lowercase(), t(1).to_lowercase()) }; let from = int(2, 1).max(1) as usize - 1; let hay = sub(&y, from, usize::MAX); Value::Int(hay.find(&x).map_or(0, |b| (hay[..b].chars().count() + from + 1) as i64)) }
+        "mid" | "midb" => Value::text(sub(&t(0), int(1, 1).max(1) as usize - 1, int(2, 0).max(0) as usize)),
+        "replace" | "replaceb" => { let s = t(0); let at = int(1, 1).max(1) as usize - 1; Value::text(sub(&s, 0, at) + &t(3) + &sub(&s, at + int(2, 0).max(0) as usize, usize::MAX)) }
+        "find" | "search" | "searchb" => { let (x, y) = if n == "find" { (t(0), t(1)) } else { (t(0).to_lowercase(), t(1).to_lowercase()) }; let from = int(2, 1).max(1) as usize - 1; let hay = sub(&y, from, usize::MAX); Value::Int(hay.find(&x).map_or(0, |b| (hay[..b].chars().count() + from + 1) as i64)) }
         "substitute" => {
             let (x, y, occurrence) = (t(1), t(2), int(3, 0));
             map1(&g(0), &|v| {
                 let mut text = v.to_text();
                 if !x.is_empty() {
-                    if occurrence == 0 { text = text.replace(&x, &y) }
+                    if occurrence == 0 { fits(text.len().saturating_add(text.matches(&x).count().saturating_mul(y.len())))?; text = text.replace(&x, &y) }
                     else if let Ok(i) = usize::try_from(occurrence.saturating_sub(1)) {
                         if let Some((start, _)) = text.match_indices(&x).nth(i) {
                             text.replace_range(start..start + x.len(), &y);
@@ -473,8 +481,19 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         }
         "exact" => Value::Bool(g(0) == g(1)),
         "like" => map1(&g(0), &|v| { let l = |s: String| s.to_lowercase().chars().collect::<Vec<_>>(); Ok(Value::Bool(like(&l(v.to_text()), &l(t(1))))) })?,
-        "rept" => Value::text(t(0).repeat(int(1, 0).clamp(0, 100_000) as usize)),
-        "padleft" | "padright" => { let (s, w) = (t(0), int(1, 0).clamp(0, 10_000) as usize); let c = if a.len() > 2 { t(2) } else { " ".into() }; let p = c.repeat(w.saturating_sub(s.chars().count())); Value::text(if n == "padleft" { p + &s } else { s + &p }) }
+        "rept" => Value::text(repeated(&t(0), int(1, 0).max(0) as usize)?),
+        "charat" => { let i = int(1, 0); Value::text(if i < 1 { String::new() } else { sub(&t(0), i as usize - 1, 1) }) }
+        // The first letter of every word, leaving the rest as written
+        "initcap" => t1(&|s| { let mut start = true; Value::text(s.chars().map(|c| { let r = if start { c.to_uppercase().to_string() } else { c.to_string() }; start = c.is_whitespace(); r }).collect::<String>()) })?,
+        "cents" => { if g(0).is_null() { return Ok(Value::Null) } let s = format!("{:.*}", int(1, 2).clamp(0, 15) as usize, round_to(f(0)?, int(1, 2) as i32, f64::round)); Value::text(format!("{}¢", if g(2).truthy() { s } else { group_thousands(&s) })) }
+        "tohtml" => t1(&|s| Value::text(s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")))?,
+        // "key=value" text and questions ready for extractanswers()
+        "insertkeyval" => { let (ks, vs) = (g(0).items(), g(1).items()); let (o, c) = (if a.len() > 2 { t(2) } else { "[".into() }, if a.len() > 3 { t(3) } else { "]".into() });
+            Value::text(ks.iter().enumerate().map(|(i, k)| format!("{o}{}={}{c}", k.to_text(), vs.get(i).map(Value::to_text).unwrap_or_default())).collect::<String>()) }
+        "keyval" => { let s = t(0); let (sep, end) = (if a.len() > 2 { t(2) } else { "=".into() }, if a.len() > 3 { t(3) } else { "\n".into() });
+            map1(&g(1), &|k| { let key = format!("{}{sep}", k.to_text()); Ok(Value::text(if key.is_empty() { "" } else { s.split_once(&key).map_or("", |(_, r)| if end.is_empty() { r } else { r.split(&end).next().unwrap_or("") }) })) })? }
+        "insertquestions" => Value::text(g(0).items().iter().map(|q| format!("==={}===\n\n", q.to_text())).collect::<String>()),
+        "padleft" | "padright" => { let (s, w) = (t(0), int(1, 0).clamp(0, 10_000) as usize); let c = if a.len() > 2 { t(2) } else { " ".into() }; let p = repeated(&c, w.saturating_sub(s.chars().count()))?; Value::text(if n == "padleft" { p + &s } else { s + &p }) }
         "char" => Value::text(char::from_u32(int(0, 0) as u32).map(String::from).unwrap_or_default()),
         "code" => Value::list(t(0).chars().map(|c| Value::Int(c as i64)).collect()),
         "stripwith" | "strip" => { let w = if n == "strip" { "0123456789".into() } else { t(1) }; Value::text(t(0).chars().filter(|c| !w.contains(*c)).collect::<String>()) }
@@ -487,8 +506,8 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "text" | "datetext" => map1(&g(0), &|v| Ok(Value::text(if v.is_null() { String::new() } else { display(v, (a.len() >= 2).then(|| t(1)))? })))?,
         "value" | "todecimal" => cast("Decimal")?,
         "tointeger" => cast("Integer")?, "tostring" | "varchar" => Value::text(display(&g(0), None)?), "touniformstring" => map1(&g(0), &|v| Ok(Value::text(v.to_text())))?,
-        "toboolean" => cast("Boolean")?, "todate" | "datevalue" => cast("Date")?, "todatetime" => cast("DateTime")?, "totime" | "timevalue" => cast("Time")?,
-        "touser" => cast("User")?, "togroup" => cast("Group")?, "todocument" => cast("Document")?, "tofolder" => cast("Folder")?, "toemailaddress" | "toemailrecipient" => cast("Text")?,
+        "toboolean" => cast("Boolean")?, "todate" | "datevalue" | "userdatevalue" => cast("Date")?, "todatetime" => cast("DateTime")?, "totime" | "timevalue" | "usertimevalue" => cast("Time")?,
+        "touser" => cast("User")?, "togroup" => cast("Group")?, "todocument" => cast("Document")?, "tofolder" | "toknowledgecenter" | "tocommunity" => cast("Folder")?, "toemailaddress" | "toemailrecipient" => cast("Text")?,
         "cast" => match g(0) { Value::Obj(o) if o.kind == "type" && Value::encrypted_type(&o.id) => map1(&g(1), &|v| v.cast(&o.id))?, Value::Obj(o) if o.kind == "recordType" || o.kind == "type" => { let id: std::sync::Arc<str> = std::sync::Arc::from(o.id.as_str()); map1(&g(1), &|v| Ok(v.fields().map_or(Value::Null, |f| Value::Typed(id.clone(), std::sync::Arc::new(f.clone())))))? } ty => if let Value::List(_) = g(1) { map1(&g(1), &|v| v.cast(&ty.to_text()))? } else { g(1).cast(&ty.to_text())? } },
         "displayvalue" if matches!(g(0), Value::List(ref l) if l.is_empty()) => g(3),
         "displayvalue" => {
@@ -535,8 +554,8 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "urlencode" => Value::text(url_encode(&t(0))),
 
         "now" => Value::DateTime(ctx.host.now()), "today" => Value::Date(crate::zone::wall(ctx.host.now(), zone()?)?.date()),
-        "date" => NaiveDate::from_ymd_opt(int(0, 0) as i32, 1, 1).and_then(|d| add_months(d, int(1, 1) - 1)).map_or(Value::Null, |d| Value::Date(d + chrono::Duration::days(int(2, 1) - 1))),
-        "datetime" => NaiveDate::from_ymd_opt(int(0, 0) as i32, int(1, 1) as u32, int(2, 1) as u32).and_then(|d| d.and_hms_opt(int(3, 0) as u32, int(4, 0) as u32, int(5, 0) as u32)).map_or(Value::Null, Value::DateTime),
+        "date" | "userdate" => NaiveDate::from_ymd_opt(int(0, 0) as i32, 1, 1).and_then(|d| add_months(d, int(1, 1) - 1)).map_or(Ok(Value::Null), |d| days_after(d, int(2, 1).saturating_sub(1)).map(Value::Date))?,
+        "datetime" | "userdatetime" => NaiveDate::from_ymd_opt(int(0, 0) as i32, int(1, 1) as u32, int(2, 1) as u32).and_then(|d| d.and_hms_opt(int(3, 0) as u32, int(4, 0) as u32, int(5, 0) as u32)).map_or(Value::Null, Value::DateTime),
         "time" => ms_time(((int(0, 0) * 60 + int(1, 0)) * 60 + int(2, 0)) * 1000 + int(3, 0)),
         "day" => d1(&|d| Value::Int(d.day() as i64))?, "month" => d1(&|d| Value::Int(d.month() as i64))?, "year" => d1(&|d| Value::Int(d.year() as i64))?,
         "hour" | "minute" | "second" | "milli" => { let p = |x: u32, y: u32, z: u32| Value::Int(match n { "hour" => x, "minute" => y, _ => z } as i64); if let Value::Time(t) = g(0) { p(t.hour(), t.minute(), t.second()) } else { d1(&|d| p(d.hour(), d.minute(), d.second()))? } }
@@ -587,8 +606,9 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "a!adddatetime" | "a!subtractdatetime" => {
             let k = |x: &str| named.iter().find(|(n, _)| n.eq_ignore_ascii_case(x)).and_then(|(_, v)| v.int()).unwrap_or(0) * if n == "a!adddatetime" { 1 } else { -1 };
             let d = named.iter().find(|(n, _)| n.eq_ignore_ascii_case("startDateTime")).and_then(|(_, v)| v.datetime()).or_else(|| g(0).datetime()).ok_or_else(|| ExprError::new("A start date and time is required"))?;
-            let day = add_months(d.date(), k("years") * 12 + k("months")).ok_or_else(|| ExprError::new("That date is out of range"))?;
-            Value::DateTime(day.and_time(d.time()) + chrono::Duration::seconds(((k("days") * 24 + k("hours")) * 60 + k("minutes")) * 60 + k("seconds")))
+            let day = add_months(d.date(), k("years").saturating_mul(12).saturating_add(k("months"))).ok_or_else(|| ExprError::new("That date is out of range"))?;
+            let seconds = ((k("days") as f64 * 24.0 + k("hours") as f64) * 60.0 + k("minutes") as f64) * 60.0 + k("seconds") as f64;
+            Value::DateTime(ms_after(day.and_time(d.time()), seconds * 1000.0)?)
         }
 
         "sum" => n2v(nums().iter().sum()), "product" => n2v(nums().iter().product()), "sumsq" => n2v(nums().iter().map(|x| x * x).sum()),
@@ -614,7 +634,8 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "sign" => map1(&g(0), &|v| Ok(Value::Int(num(v)?.partial_cmp(&0.0).map_or(0, |o| o as i64))))?,
         "sqrt" => m1(&f64::sqrt)?, "exp" => m1(&f64::exp)?, "ln" => m1(&f64::ln)?, "power" => binary("^", &g(0), &g(1))?,
         "log" => { let b = if g(1).is_null() { 10.0 } else { f(1)? }; m1(&|x| x.log(b))? }
-        "sin" => m1(&f64::sin)?, "cos" => m1(&f64::cos)?, "tan" => m1(&f64::tan)?, "asin" => m1(&f64::asin)?, "acos" => m1(&f64::acos)?, "atan" => m1(&f64::atan)?, "sinh" => m1(&f64::sinh)?, "cosh" => m1(&f64::cosh)?, "tanh" => m1(&f64::tanh)?, "radians" => m1(&f64::to_radians)?, "degrees" => m1(&f64::to_degrees)?,
+        "sin" => m1(&f64::sin)?, "cos" => m1(&f64::cos)?, "tan" => m1(&f64::tan)?, "asin" => m1(&f64::asin)?, "acos" => m1(&f64::acos)?, "atan" => m1(&f64::atan)?, "sinh" => m1(&f64::sinh)?, "cosh" => m1(&f64::cosh)?, "tanh" => m1(&f64::tanh)?, "asinh" => m1(&f64::asinh)?, "acosh" => m1(&f64::acosh)?, "atanh" => m1(&f64::atanh)?,
+        "avedev" => { let v = nums(); if v.is_empty() { Value::Null } else { let k = v.len() as f64; let m = v.iter().sum::<f64>() / k; Value::Dec(v.iter().map(|x| (x - m).abs()).sum::<f64>() / k) } } "radians" => m1(&f64::to_radians)?, "degrees" => m1(&f64::to_degrees)?,
         "pi" => Value::Dec(std::f64::consts::PI), "e" => Value::Dec(std::f64::consts::E),
         "fact" => Value::Dec((1..=int(0, 0).min(170)).map(|x| x as f64).product()),
         "combin" => { let (p, q) = (int(0, 0), int(1, 0)); Value::Dec((0..q).fold(1.0, |r, i| r * (p - i) as f64 / (i + 1) as f64).round()) }

@@ -141,6 +141,14 @@ a!save|Saving|target, value|Saves a value into a variable. Use save!value for wh
 a!writeRecords|Saving|records, onSuccess, onError|Creates or updates records
 a!deleteRecords|Saving|records, onSuccess, onError|Deletes records
 a!startProcess|Saving|processModel, processParameters, onSuccess, onError|Starts a process
+a!cancelProcess|Saving|processId, onSuccess, onError|Cancels a running process
+a!completeTask|Saving|taskId, taskInputs, onSuccess, onError|Completes a task assigned to this person
+a!createFolder|Saving|name, parentFolder, onSuccess, onError|Creates a folder for documents
+a!createKnowledgeCenter|Saving|name, onSuccess, onError|Creates a top folder for documents
+a!moveDocument|Saving|document, destination, onSuccess, onError|Moves uploaded documents to a folder
+a!editDocumentProperties|Saving|document, name, description, onSuccess, onError|Renames or describes an uploaded document
+a!deleteDocument|Saving|document, onSuccess, onError|Deletes uploaded documents
+a!deleteFolder|Saving|folder, onSuccess, onError|Deletes an empty folder made while running
 loggedInUser|People|-|Whoever is signed in
 user|People|username, property|A detail about someone, such as "firstName" or "email"
 group|People|groupId, property|A detail about a group
