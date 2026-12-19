@@ -501,6 +501,7 @@ fn platform_keys(c: &Config) -> Result<AwsKeys> {
             Err(ureq::Error::Status(code, _)) => bail!("STS refused the web identity ({code}): check AWS_ROLE_ARN and the role's trust policy"),
             Err(e) => return Err(anyhow!(e.to_string()).context("Couldn't reach STS")),
         };
+        papillon_package::xml::check_depth(&xml, 128)?;
         let doc = roxmltree::Document::parse(&xml).context("STS's answer wasn't XML")?;
         let get = |k: &str| doc.descendants().find(|n| n.has_tag_name(k)).and_then(|n| n.text()).map(str::to_string).with_context(|| format!("STS's answer has no {k}"));
         return Ok(AwsKeys { access: get("AccessKeyId")?, secret: get("SecretAccessKey")?, token: get("SessionToken")?, until: get("Expiration").ok().and_then(|e| e.parse().ok()) });

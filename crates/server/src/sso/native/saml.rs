@@ -480,13 +480,19 @@ fn decrypt(i: &Idp, wrapper: Node) -> Result<String> {
         Ok(String::from_utf8(out.stdout)?)
     })?;
     ensure!(!output.contains("<!"), "Unsupported decrypted XML");
-    let doc = roxmltree::Document::parse(&output)?;
+    let doc = parse(&output)?;
     let root = doc.root_element();
     ensure!(
         root.has_tag_name((A, "Assertion")),
         "Expected decrypted assertion"
     );
     Ok(output[root.range()].to_string())
+}
+
+/// A real response has a few hundred elements. The sender isn't known yet when this runs.
+fn parse(xml: &str) -> Result<roxmltree::Document<'_>> {
+    papillon_package::xml::check_depth(xml, 128)?;
+    Ok(roxmltree::Document::parse_with_options(xml, roxmltree::ParsingOptions { nodes_limit: 50_000, ..Default::default() })?)
 }
 
 fn plaintext(i: &Idp, xml: &str, root: Node) -> Result<String> {
@@ -509,7 +515,7 @@ fn read(i: &Idp, xml: &str, request: &str, sp: &str, acs: &str) -> Result<Person
         !xml.contains("<!"),
         "Unsupported XML declaration or comment"
     );
-    let doc = roxmltree::Document::parse(xml)?;
+    let doc = parse(xml)?;
     let root = doc.root_element();
     ensure!(
         root.has_tag_name((P, "Response"))
@@ -530,7 +536,7 @@ fn read(i: &Idp, xml: &str, request: &str, sp: &str, acs: &str) -> Result<Person
         .any(|n| n.has_tag_name((A, "EncryptedAssertion")))
     {
         decrypted = plaintext(i, xml, root)?;
-        inner = roxmltree::Document::parse(&decrypted)?;
+        inner = parse(&decrypted)?;
         (decrypted.as_str(), inner.root_element())
     } else {
         // Attributes would have crossed the browser in the clear

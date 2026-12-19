@@ -33,8 +33,12 @@ pub fn unpack(bytes: &[u8]) -> Result<Parts> {
     Ok(parts)
 }
 
+/// How deep an Office file's elements may nest. Tables inside tables and text boxes go further than packages do.
+pub const DEEPEST: usize = 256;
 pub fn xml(bytes: &[u8]) -> Result<roxmltree::Document<'_>> {
-    Ok(roxmltree::Document::parse_with_options(std::str::from_utf8(bytes)?, roxmltree::ParsingOptions{nodes_limit:500_000,..Default::default()})?)
+    let text = std::str::from_utf8(bytes)?;
+    papillon_package::xml::check_depth(text, DEEPEST)?;
+    Ok(roxmltree::Document::parse_with_options(text, roxmltree::ParsingOptions{nodes_limit:500_000,..Default::default()})?)
 }
 
 pub fn generate(h: &PHost, ext: &str, name: &str, folder: Option<&str>, template: &Value, data: &Value, interface: &Value) -> Result<Value> {
@@ -270,4 +274,12 @@ fn markers_are_single_pass_and_required() {
     assert!(merge("{{name", &data).is_err());
     assert!(pdf(" ").is_err());
     assert!(pdf("水").is_err());
+}
+#[test]
+fn deeply_nested_documents_are_refused() {
+    let nested = |n| format!("{}{}", "<w>".repeat(n), "</w>".repeat(n));
+    let small = std::thread::Builder::new().stack_size(2 << 20).spawn(move || {
+        (xml(nested(DEEPEST).as_bytes()).is_ok(), xml(nested(200_000).as_bytes()).is_err())
+    }).unwrap();
+    assert_eq!(small.join().unwrap(), (true, true));
 }
