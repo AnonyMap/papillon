@@ -217,7 +217,8 @@ begin
   return new;
 end $$;
 drop trigger if exists pp_document_lock on pp_document;
-create trigger pp_document_lock before delete or update of version,bytes,object_key on pp_document
+-- New contents always raise the version. Moving the same version between the database and S3 doesn't
+create trigger pp_document_lock before delete or update of version on pp_document
   for each row execute function pp_check_document_lock();
 
 

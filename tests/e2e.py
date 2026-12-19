@@ -3640,6 +3640,7 @@ def main():
     eq("admin replacement blocked",version(adm,file_path,"second.txt",b"Changed")[0],409)
     eq("owner deletion blocked",document_step("Delete held","delete",extra),"paused")
     eq("locked bytes stay readable",dee.raw("GET",file_path)[1],b"Two")
+    eq("a locked file can still move to other storage",sql_one(f"with moved as (update pp_document set bytes=bytes,object_key=object_key where id='{extra}' returning 1) select count(*) from moved"),"1")
     eq("owner releases lock",document_step("Release","unlock",extra),"completed")
     eq("replacement after release",version(adm,file_path,"second.txt",b"Changed")[0],200)
     eq("deletion after release",document_step("Delete released","delete",extra),"completed")
