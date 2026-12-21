@@ -433,19 +433,29 @@ with sync_playwright() as p:
     expect(maria.get_by_text("CM Maintenance", exact=True).first).to_be_visible(); maria.get_by_role("link", name="Repair").click()
     expect(maria.get_by_text("Photo of the repair")).to_be_visible(); shot(maria, "case-type"); done("a case manager sees a type's workflow in the control panel")
     adm = person("admin")
-    adm.evaluate("""async () => {
-      const {runScreen} = await import('/suite/static/render.js');
-      const {api} = await import('/suite/static/core.js');
-      const el = document.createElement('div');
-      document.body.append(el);
-      const expression = 'a!gridField(showExportButton:true(),pageSize:1,data:{1,2},columns:a!gridColumn(label:"Number",value:fv!row))';
-      runScreen(el, await api('POST','screen',{kind:'preview',expression}), {});
-    }""")
+    def preview_grid(data):
+        adm.evaluate("""async data => {
+          const {runScreen} = await import('/suite/static/render.js');
+          const {api} = await import('/suite/static/core.js');
+          const el = document.createElement('div');
+          el.id = 'grid-test';
+          document.body.append(el);
+          const expression = `a!gridField(showExportButton:true(),pageSize:1,data:${data},columns:a!gridColumn(label:"Number",value:fv!row))`;
+          runScreen(el, await api('POST','screen',{kind:'preview',expression}), {});
+        }""",data)
+    preview_grid("{1,2}")
     with adm.expect_download() as grid_file:
         adm.get_by_role("link",name="Export CSV").click()
     with grid_file.value.path().open(encoding="utf-8-sig",newline="") as f:
         assert list(csv.reader(f)) == [["Number"],["1"],["2"]]
+    adm.locator("#grid-test").evaluate("el => el.remove()")
     done("custom grid downloads both pages")
+    preview_grid("todatasubset({1,2},a!pagingInfo(1,1))")
+    adm.get_by_role("link",name="Export Excel").click()
+    expect(adm.locator(".toast.bad").filter(has_text="pagingSaveInto")).to_be_visible()
+    problems.remove("admin: Failed to load resource: the server responded with a status of 400 (Bad Request)")
+    adm.locator("#grid-test").evaluate("el => el.remove()")
+    done("custom grid explains why the next page is unavailable")
     adm.evaluate("""async () => {
       const {runScreen} = await import('/suite/static/render.js');
       const el = document.createElement('div');

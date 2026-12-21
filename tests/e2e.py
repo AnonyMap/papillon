@@ -646,12 +646,34 @@ def exercise_grid_downloads(adm, ben, sql_one):
         return path
     check_grid(adm,Screen(adm,kind="preview",expression=expr))
     frozen=Screen(adm,kind="preview",expression=expr.replace("pagingSaveInto:local!page","pagingSaveInto:a!save(local!page,42)"))
-    eq("never run arbitrary paging saves",adm("GET",url(frozen))[0],400)
+    code,error=adm("GET",url(frozen))
+    check("never run arbitrary paging saves",code==400 and "pagingSaveInto" in str(error),error)
     automatic=Screen(adm,kind="preview",expression="""a!gridField(label:"Parts",showExportButton:true(),
         pageSize:1,data:{1,2},columns:a!gridColumn(label:"ID",value:fv!row),pagingSaveInto:a!save(local!unused,42))""")
     eq("automatic paging ignores callbacks",adm.raw("GET",url(automatic))[1].decode("utf-8-sig"),'"ID"\r\n"1"\r\n"2"\r\n')
-    def step(i, kind, name, to, **k): return {"id": i, "uuid": "", "kind": kind, "name": name, "x": 100 * i + 60, "y": 100, "params": [], "outputs": [], "to": [{"to": t, "label": "", "chained": False} for t in to], "rules": [], "defaultTo": None, "assignees": [], "form": None, "sub": None, "multi": None, "timers": [], "conditions": [], "exceptions": [], "terminate": False, **k}
     studio="/suite/api/studio/objects"
+    # Query the entity directly from the grid, starting on the middle page.
+    fields=[dict(name="id",type="Integer",key=True),dict(name="item",type="Text")]
+    part=adm("POST",studio,dict(kind="datatype",name="XGD_Part",fields=fields))[1]["uuid"]
+    store=adm("POST",studio,dict(kind="dataStore",name="XGD Parts"))[1]["uuid"]
+    path=studio+"/"+store
+    version=adm("GET",path)[1]["version"]
+    c,r=adm("PUT",path,dict(version=version,lists=dict(entities=[dict(name="parts",type=part)])))
+    assert c==200,r
+    entity=adm("GET",path)[1]["data"]["entities"][0]["uuid"]
+    c,r=adm("POST",studio,dict(kind="constant",name="XGD_PARTS",type="DataStoreEntity",value=[entity+"@"+store]))
+    assert c==200,r
+    sql_one("insert into appdata.xgd_part(id,item) values (1,'B'),(2,'A'),(3,'C')")
+    query="""a!localVariables(local!paging:a!pagingInfo(2,1,a!sortInfo("item",false())),
+        a!gridField(label:"Parts",showExportButton:true(),pageSize:1,pagingSaveInto:local!paging,
+          data:a!queryEntity(cons!XGD_PARTS,a!query(pagingInfo:local!paging),fetchTotalCount:true()),
+          columns:a!gridColumn(label:"Item",value:fv!row.item)))"""
+    check_grid(adm,Screen(adm,kind="preview",expression=query))
+    uncounted=Screen(adm,kind="preview",expression=query.replace("fetchTotalCount:true","fetchTotalCount:false"))
+    code,error=adm("GET",url(uncounted)+"&format=xlsx")
+    check("explain how to enable the query count",code==400 and "fetchTotalCount" in str(error),error)
+
+    def step(i, kind, name, to, **k): return {"id": i, "uuid": "", "kind": kind, "name": name, "x": 100 * i + 60, "y": 100, "params": [], "outputs": [], "to": [{"to": t, "label": "", "chained": False} for t in to], "rules": [], "defaultTo": None, "assignees": [], "form": None, "sub": None, "multi": None, "timers": [], "conditions": [], "exceptions": [], "terminate": False, **k}
     model=adm("POST",studio,dict(kind="processModel",name="Export parts"))[1]["uuid"]
     path=studio+"/"+model
     obj=adm("GET",path)[1]

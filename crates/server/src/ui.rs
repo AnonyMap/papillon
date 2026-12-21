@@ -383,7 +383,8 @@ fn download_grid(h: &PHost, ctx: &Ctx, name: &str, format: Option<String>, rende
     };
     ctx.ui.borrow_mut().recheck_queries = true;
     let mut grid = render()?;
-    let total = grid.field("totalCount").and_then(Value::int).filter(|n| *n >= 0).context("Missing list count")?;
+    let total = grid.field("totalCount").and_then(Value::int).filter(|n| *n >= 0)
+        .context("Grid export needs a total row count. For a query, set fetchTotalCount: true()")?;
     let scope = grid.field("#scope").context("Expected a record grid")?.to_text();
     let max: u64 = h.app.cfg.effective(&mut h.c.borrow_mut(), "export.max-rows")?.parse()?;
     if total as u64 > max { bail!("This list has {total} rows, more than the {max} an export may have (export.max-rows). Filter it first") }
@@ -400,7 +401,9 @@ fn download_grid(h: &PHost, ctx: &Ctx, name: &str, format: Option<String>, rende
             }
             grid = render()?;
         }
-        if grid.field("startIndex").and_then(Value::int) != Some(start) { bail!("Unable to page this list") }
+        if grid.field("startIndex").and_then(Value::int) != Some(start) {
+            bail!("Cannot export the full grid. Bind pagingSaveInto directly to the local paging variable used by the query")
+        }
         let page = view(h, &grid, false)?;
         let labels = page["columns"].as_array().context("Missing grid columns")?.iter().map(|c| c["label"].clone()).collect::<Vec<_>>();
         if headings.get_or_insert_with(|| labels.clone()) != &labels || page["totalCount"] != total || grid.field("#scope").map(Value::to_text).as_deref() != Some(scope.as_str()) {

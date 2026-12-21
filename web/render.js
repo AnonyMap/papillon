@@ -1,5 +1,5 @@
 // Draws an evaluated interface. Every component arrives as {"#t": type, "#id": id, ...}.
-import { timeZone, fill, h, icon, api, uid, toast, select, dialog } from './core.js';
+import { timeZone, fill, h, icon, api, act, uid, toast, select, dialog } from './core.js';
 
 export const list = v => v == null ? [] : Array.isArray(v) ? v : [v];
 /** Reads server values: dates, decimals and references arrive wrapped. */
@@ -389,9 +389,25 @@ function actions(v, cx) {
   const row = h('div', { class: 'btn-row', style: { justifyContent: align(v.align) } }, buttons);
   return menu ? h('details', {}, h('summary', {}, 'Actions'), row) : row;
 }
-export function downloads(url) {
+// A native download hides the server's explanation when a grid cannot page.
+const downloadGrid = act(async e => {
+  e.preventDefault();
+  const link = e.currentTarget;
+  const response = await fetch(link.href);
+  if (!response.ok) {
+    const problem = await response.json().catch(() => null);
+    throw new Error(problem?.error || `Grid export failed (${response.status})`);
+  }
+  const named = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(response.headers.get('content-disposition') || '');
+  let name = link.download;
+  try { if (named) name = decodeURIComponent(named[1]); } catch { /* keep the default name */ }
+  const url = URL.createObjectURL(await response.blob());
+  h('a', { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+export function downloads(url, onclick) {
   return [['csv', 'CSV'], ['xlsx', 'Excel']].map(([format, label]) =>
-    h('a', { class: 'btn', download: '', href: url + '&format=' + format }, icon('download'), 'Export ' + label));
+    h('a', { class: 'btn', download: onclick ? 'Grid.' + format : '', onclick, href: url + '&format=' + format }, icon('download'), 'Export ' + label));
 }
 function grid(v, cx) {
   const cols = list(v.columns), cells = v.rows?.cells || [], id = v['#id'], size = v.batch > 0 ? v.batch : cells.length, from = v.startIndex || 1, total = v.totalCount ?? cells.length;
@@ -411,7 +427,7 @@ function grid(v, cx) {
   let lastSearch = v.search || '';
   const searchFor = term => { if (term !== lastSearch) { lastSearch = term; op({ search: term }); } };
   const search = v.showSearchBox && h('form', { class: 'search', role: 'search', onsubmit: e => { e.preventDefault(); searchFor(e.target.elements[0].value); } }, h('input', { type: 'search', 'aria-label': 'Search', placeholder: 'Search', value: v.search || '', data: { f: id + '/search' }, onchange: e => searchFor(e.target.value) }));
-  const download = v.showExportButton && cx.gridScreen && downloads('/suite/api/grids/export?' + new URLSearchParams({ screen: cx.gridScreen, id }));
+  const download = v.showExportButton && cx.gridScreen && downloads('/suite/api/grids/export?' + new URLSearchParams({ screen: cx.gridScreen, id }), downloadGrid);
   const refresh = v.showRefreshButton && h('button', { type: 'button', class: 'icon-btn', title: 'Refresh', 'aria-label': 'Refresh', onclick: () => cx.send('', { refresh: true }) }, icon('refresh'));
   // User filters: a dropdown each, or a checklist where several choices are allowed
   const fl = list(v.filterChoices), now = Object.fromEntries(fl.map(f => [f.id, list(f.selected)])), choose = (fid, ids) => op({ filters: { ...now, [fid]: ids } }), set = f => list(f.selected).some(x => x);
