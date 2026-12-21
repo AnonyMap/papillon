@@ -797,6 +797,94 @@ def portal(g, url):
     api(g, "PUT", "studio/objects/" + detail, dict(version=3, change=dict(params=params)))
 
 
+def mail_inputs(g, url):
+    tag, create, _ = application(g)
+    model = create("processModel")
+    path = "studio/objects/" + model
+    obj = api(g, "GET", path)
+    graph = obj["model"]
+    graph["nodes"][0].update(to=[dict(to=2)])
+    graph["nodes"].append(dict(id=2, kind="internal3.sendemail3", name="Notice", x=300, y=200,
+        params=[dict(name="To", type="Any Type", expr='"team@example.org"')], to=[dict(to=1)]))
+    api(g, "PUT", path, dict(version=obj["version"], model=graph))
+    g.goto(url + "/suite/design/object/" + model)
+    def edit():
+        g.locator('.modeler .node[data-id="2"]').press("Enter")
+    dialog = g.get_by_role("dialog")
+    reply = dialog.get_by_label("ReplyTo", exact=True)
+    files = dialog.get_by_label("Attachments", exact=True)
+    edit()
+    reply.fill('"dropped@example.org"')
+    dialog.get_by_role("button", name="Cancel").click()
+    edit()
+    expect(reply).to_have_value("")
+    reply.fill('"support@example.org"')
+    files.fill("null")
+    dialog.get_by_role("button", name="Done").click()
+    g.locator(".modeler").focus()
+    g.keyboard.press("Control+z")
+    edit()
+    expect(reply).to_have_value("")
+    dialog.get_by_role("button", name="Cancel").click()
+    g.locator(".modeler").focus()
+    g.keyboard.press("Control+Shift+z")
+    with g.expect_response(lambda r: path in r.url and r.request.method == "PUT") as saved:
+        g.locator(".toolbar").get_by_role("button", name="Save & Publish").click()
+    assert saved.value.ok, saved.value.text()
+    g.reload()
+    edit()
+    expect(reply).to_have_value('"support@example.org"')
+    expect(files).to_have_value("null")
+    expect(dialog.get_by_label("To", exact=True)).to_have_value('"team@example.org"')
+    dialog.get_by_role("button", name="Cancel").click()
+
+
+def gateway_chain(g, url):
+    tag, create, _ = application(g)
+    path = "studio/objects/" + create("processModel")
+    obj = api(g, "GET", path)
+    graph = obj["model"]
+    graph["nodes"][0].update(to=[dict(to=2)])
+    def review(i, name, to):
+        return dict(id=i, kind="internal.17", name=name, x=120*i, y=150,
+                    assignees=[dict(kind="expression", value="pp!initiator")], to=[dict(to=to, chained=True)])
+    graph["nodes"].extend([review(2, tag+" first", 3),
+        dict(id=3, kind="core.4", name="Route", x=360, y=150, rules=[dict(expr="true", to=4)],
+             defaultTo=1, to=[dict(to=4, chained=True),dict(to=1)]), review(4, tag+" next", 1)])
+    api(g, "PUT", path, dict(version=obj["version"], model=graph))
+    pid = api(g, "POST", path + "/start", dict(inputs={}))["id"]
+    def task(name):
+        return next(t["id"] for t in api(g, "GET", "tasks") if t["name"] == tag+" "+name)
+    g.goto(url + "/suite/tasks/" + str(task("first")))
+    done = g.get_by_role("button", name="Done", exact=True)
+    done.click()
+    expect(g.get_by_text(tag+" next", exact=True).first).to_be_visible()
+    expect(g).to_have_url(url + "/suite/tasks/" + str(task("next")))
+    done.click()
+    expect(g).to_have_url(url + "/suite/")
+    assert api(g, "GET", f"studio/process/{pid}")["status"] == "completed"
+
+
+def stuck_join(g, url):
+    tag, create, _ = application(g)
+    path = "studio/objects/" + create("processModel")
+    obj = api(g, "GET", path)
+    graph = obj["model"]
+    graph["nodes"][0].update(to=[dict(to=2)])
+    graph["nodes"].extend([
+        dict(id=2, kind="core.2", name="Collect notes", x=300, y=200, to=[dict(to=1)]),
+        dict(id=3, kind="internal.16", name="Review notes", x=300, y=350, to=[dict(to=2)])])
+    api(g, "PUT", path, dict(version=obj["version"], model=graph))
+    pid = api(g, "POST", path + "/start", dict(inputs={}))["id"]
+    g.goto(url + "/suite/design/monitor")
+    g.get_by_role("button", name="Process Activity", exact=True).last.click()
+    row = g.get_by_role("row").filter(has_text=tag)
+    expect(row.get_by_text("Stuck", exact=True)).to_be_visible()
+    expect(row).to_contain_text("Collect notes is waiting for Review notes")
+    expect(row.get_by_role("button", name="Repair")).to_be_visible()
+    api(g, "POST", f"admin/processes/{pid}/cancel", {})
+
+
 def scheduled_repair(g, url):
     tag, create, _ = application(g)
     model = create("processModel")

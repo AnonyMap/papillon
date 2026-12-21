@@ -346,13 +346,25 @@ fn monitor(h: &PHost, app: Option<&str>) -> Result<J> {
         json!({"id":r.get::<_,i64>(0),"modelName":name.get(model),"name":r.get::<_,String>(2),
             "endedAt":r.get::<_,Time>(3),"version":r.get::<_,i32>(4)})
     }).collect();
-    let runs: Vec<J> = h.c.borrow_mut().query("select id,model,name,status,initiator,started_at,ended_at,(select count(*) from pp_task t where t.process=p.id and t.status in ('assigned','accepted')),model_version from pp_process p where model=any($1) order by (status='paused') desc, started_at desc limit 300", &[&ids])?.iter().map(|r| {
+    let rows = h.c.borrow_mut().query("select id,model,name,status,initiator,started_at,ended_at,
+        (select count(*) from pp_task t where t.process=p.id and t.status in ('assigned','accepted')),model_version,
+        case when status='active' and state->'arrived' <> '{}'::jsonb then
+            jsonb_build_array(state->'arrived',jsonb_path_query_array(state,'$.tokens[*].node')) end
+        from pp_process p where model=any($1) order by (status='paused') desc, started_at desc limit 300", &[&ids])?;
+    let mut versions = HashMap::new();
+    let runs: Vec<J> = rows.iter().map(|r| {
         let by: String = r.get(4);
         // Names can hold process data, so they follow the same rule as the process itself
         let model: String = r.get(1);
         let repair = crate::proc::can_repair(h,&model);
         let mine = repair || by.eq_ignore_ascii_case(&h.user.username);
-        json!({ "id": r.get::<_, i64>(0), "model": model, "modelName": name.get(model.as_str()), "name": if mine { json!(r.get::<_, String>(2)) } else { J::Null }, "status": r.get::<_, String>(3), "by": by, "startedAt": r.get::<_, Time>(5), "endedAt": r.get::<_, Option<Time>>(6), "tasks": r.get::<_, i64>(7), "open": mine, "repair": repair, "version": r.get::<_, i32>(8), "latest": h.reg.get(&model).map(|o| o.version) })
+        let stuck = if mine { r.get::<_,Option<J>>(9).and_then(|state| {
+            let (arrived,live): (BTreeMap<i64,Vec<i64>>,Vec<i64>) = serde_json::from_value(state).ok()?;
+            let version = r.get::<_,i32>(8);
+            let graph = versions.entry((model.clone(),version)).or_insert_with(|| crate::proc::model(h,&model,version).ok());
+            graph.as_ref()?.stuck_join(&arrived,&live)
+        }) } else { None };
+        json!({ "stuck":stuck, "id": r.get::<_, i64>(0), "model": model, "modelName": name.get(model.as_str()), "name": if mine { json!(r.get::<_, String>(2)) } else { J::Null }, "status": r.get::<_, String>(3), "by": by, "startedAt": r.get::<_, Time>(5), "endedAt": r.get::<_, Option<Time>>(6), "tasks": r.get::<_, i64>(7), "open": mine, "repair": repair, "version": r.get::<_, i32>(8), "latest": h.reg.get(&model).map(|o| o.version) })
     }).collect();
     let models: Vec<J> = pms.iter().map(|o| { let mut j = card(o); j["runs"] = m.get(&o.uuid).cloned().unwrap_or(json!({ "active": 0, "paused": 0, "completed": 0, "cancelled": 0 })); j }).collect();
     let mut recs = vec![];

@@ -53,6 +53,32 @@ fn eng<'a>(m: &'a Model, h: &'a H) -> Engine<'a> { Engine { model: m, host: h, p
     assert_eq!(e.run(&mut s, &mut p), Flow::Completed);
     assert_eq!(s.done.get(&4), Some(&1)); assert!(s.arrived[&3].is_empty());
 }
+#[test]
+fn stuck_join_requires_an_unreachable_input() {
+    let mut m = Model { nodes:vec![n(0,"core.0",&[3]),n(1,"internal.17",&[2]),n(2,"internal.16",&[3]),
+        n(3,"core.2",&[4]),n(4,"core.1",&[]),n(5,"internal.17",&[4])], ..Default::default() };
+    let (s,_,f) = go(&m,&H::default(),&[]);
+    assert_eq!(f,Flow::Active);
+    assert_eq!(m.stuck_join(&s.arrived,&[1]),None);
+    let msg = m.stuck_join(&s.arrived,&[]).unwrap();
+    assert!(msg.contains("n3 is waiting for n2"));
+    assert_eq!(m.stuck_join(&s.arrived,&[5]),Some(msg.clone()));
+    m.nodes[5].exceptions.push(Timer {to:Some(1),..Default::default()});
+    assert_eq!(m.stuck_join(&s.arrived,&[5]),None);
+    m.nodes[3].kind = "internal.16".into();
+    m.nodes[3].join = Join::All;
+    assert_eq!(m.stuck_join(&s.arrived,&[]),Some(msg));
+    m.nodes[3].join = Join::First;
+    assert_eq!(m.stuck_join(&s.arrived,&[]),None);
+}
+
+#[test]
+fn waiting_joins_cannot_supply_each_other() {
+    let m = Model { nodes: vec![n(0,"core.0",&[1,2]),n(1,"core.2",&[2]),n(2,"core.5",&[1])], ..Default::default() };
+    let (s,_,_) = go(&m,&H::default(),&[]);
+    assert!(m.stuck_join(&s.arrived,&[]).unwrap().contains("n1 is waiting for n2"));
+}
+
 #[test] fn and_waits_for_both() {
     let mut t = n(2, "internal.17", &[4]); t.assignees = vec![Assignee { kind: "expression".into(), value: "pp!initiator".into() }]; t.params = vec![Param { name: "ok".into(), ty: "Boolean".into(), save_to: "ok".into(), custom: true, ..Default::default() }];
     let m = Model { pvs: vec![pv("ok", "Boolean")], nodes: vec![n(0, "core.0", &[1]), n(1, "core.2", &[2, 3]), t, n(3, "internal.16", &[4]), n(4, "core.2", &[5]), n(5, "core.1", &[])], ..Default::default() };
@@ -341,6 +367,44 @@ fn earliest_exception_interrupts_one_activity_and_stale_timers_do_nothing() {
         assert_eq!(e.run(&mut s,&mut p), Flow::Completed);
         assert_eq!(s.done.get(&4),Some(&1));
         assert!(!s.done.contains_key(&2) && !s.done.contains_key(&3));
+    }
+}
+
+#[test]
+fn chain_uses_only_the_selected_gateway_edges() {
+    for kind in ["core.3","core.4"] {
+        let mut m = Model { nodes: vec![n(0,"core.0",&[1]),n(1,kind,&[2,3]),n(2,"internal.16",&[4]),
+            n(3,"internal.16",&[4]),n(4,"internal.17",&[])], ..Default::default() };
+        m.nodes[4].assignees.push(Assignee { kind:"user".into(), value:"ana".into() });
+        for node in &mut m.nodes { for c in &mut node.to { c.chained = true; } }
+        m.nodes[1].rules = vec![Rule { expr:"false".into(), to:2 }];
+        m.nodes[1].default_to = Some(3);
+        m.nodes[1].to[1].chained = false;
+        assert_eq!(go(&m,&H::default(),&[]).0.tokens[0].chain,None);
+        m.nodes[1].rules[0].expr = "true".into();
+        assert_eq!(go(&m,&H::default(),&[]).0.tokens[0].chain,Some((0,3)));
+        m.nodes[1].rules.push(Rule {expr:"true".into(),to:3});
+        let s = go(&m,&H::default(),&[]).0;
+        assert_eq!(s.tokens[0].chain.is_some(),kind=="core.4");
+    }
+}
+
+#[test]
+fn runtime_chain_limit_counts_gateways_and_scripts() {
+    for last in [50,51] {
+        let mut m = Model::default();
+        for id in 0..last {
+            let kind = match id { 0 => "core.0", 1 => "core.4", _ => "internal.16" };
+            let mut x = n(id,kind,&[id+1]);
+            x.to[0].chained = true;
+            m.nodes.push(x);
+        }
+        let mut task = n(last,"internal.17",&[]);
+        task.assignees.push(Assignee {kind:"user".into(),value:"ana".into()});
+        m.nodes.push(task);
+        let (s,_,f) = go(&m,&H::default(),&[]);
+        assert_eq!(f,Flow::Active);
+        assert_eq!(s.tokens[0].chain,(last == 50).then_some((0,50)));
     }
 }
 

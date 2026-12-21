@@ -3099,6 +3099,47 @@ def main():
     chain20("ben")
     chain20("ana")
 
+    def gateway_chain(title,kind,take_left,mark_right,fork=False):
+        def task(i,name,to):
+            return step(i,"internal.17",name,to,assignees=[dict(kind="user",value="admin")])
+        first = task(1,"Begin "+title,[2])
+        gate = step(2,kind,"Choose",[3,4],rules=[dict(expr=json.dumps(take_left),to=3)],defaultTo=4)
+        if fork: gate["rules"].append(dict(expr="true",to=4))
+        left = step(3,"internal.16","Left",[5])
+        right = step(4,"internal.16","Right",[5])
+        for n in [first,gate,left,right]:
+            for edge in n["to"]: edge["chained"] = edge["to"] != 4 or mark_right
+        mid = model("Gateway "+title,[],[step(0,"core.0","Start",[1]),first,gate,left,right,task(5,"Finish "+title,[6]),step(6,"core.1","End",[])])
+        started(mid,{})
+        code, response = Screen(adm,kind="task",id=task18(adm,"Begin "+title)).send("Done")
+        assert code == 200 and response["done"],response
+        tasks = [x["id"] for x in adm("GET","/suite/api/tasks")[1] if x["name"]=="Finish "+title]
+        eq(title+" task count",len(tasks),2 if fork else 1)
+        eq(title+" next task",response.get("nextTask"),tasks[0] if not fork and (take_left or mark_right) else None)
+        for task_id in tasks: assert Screen(adm,kind="task",id=task_id).send("Done")[0] == 200
+    gateway_chain("XOR selected","core.4",True,False)
+    gateway_chain("OR default","core.3",False,True)
+    gateway_chain("XOR unmarked","core.4",False,False)
+    gateway_chain("OR fork","core.3",True,True,True)
+
+    def join_run(title, reachable):
+        mid = model("Join "+title,[],[step(0,"core.0","Start",[1,2] if reachable else [1]),
+            step(1,"internal.16","Ready",[3]),step(2,"internal.17","Second opinion",[3],assignees=[dict(kind="user",value="admin")]),
+            step(3,"internal.16","Gather reviews",[4],join="all"),step(4,"core.1","End",[])])
+        started(mid,{})
+        return next(p for p in adm("GET",S+"monitor")[1]["processes"] if p["model"]==mid)
+    waiting = join_run("possible",True)
+    eq("a live task can still satisfy the join",waiting.get("stuck"),None)
+    assert Screen(adm,kind="task",id=task18(adm,"Second opinion")).send("Done")[0] == 200
+    blocked = join_run("impossible",False)
+    check("monitor names the join and missing input","Gather reviews is waiting for Second opinion" in (blocked.get("stuck") or ""),blocked)
+    eq("diagnosis keeps repair available",blocked["status"],"active")
+    endpoint = f'/suite/api/processes/{blocked["id"]}/repair'
+    revision = adm("GET",endpoint)[1]["revision"]
+    eq("release blocked join",adm("POST",endpoint,dict(revision=revision,variables={},action="skip",joinNode=3))[0],200)
+    released = next(p for p in adm("GET",S+"monitor")[1]["processes"] if p["id"]==blocked["id"])
+    eq("clears warning after repair",(released["status"],released.get("stuck")),("completed",None))
+
     section("Upgrade running processes")
     flow = model("REV Waiting", [("result", "Text")], [step(0, "core.0", "Start", [1]),
         step(1, "internal.17", "Review revision", [2], assignees=[{"kind": "user", "value": "ben"}]), step(2, "core.1", "End", [])])
@@ -3306,6 +3347,18 @@ def main():
     eq("and is null for a missing one", adm("POST", "/suite/api/studio/test", {"expression": f'isnull(getgroupattribute(togroup("{north}"), "Colour"))'})[1].get("value"), True)
     xml = adm.raw("GET", f"{S}objects/{north}/xml")[1].decode()
     check("they are saved in the group's XML", f"<groupTypeUuid>{gt}</groupTypeUuid>" in xml and "<name>Head count</name>" in xml and "<value>12</value>" in xml, xml[:600])
+    def attributes_step(title, attrs):
+        group_ref = f'togroup("{north}")'
+        return model("Region "+title,[("manager","Text")],[step(0,"core.0","Start",[1]),
+            step(1,"internal2.setgroupattributes",title,[2],params=[P_("Group",group_ref),P_("Attributes",attrs)]),
+            step(2,"internal.16","Read back",[3],outputs=[dict(target="manager",expr=f'getgroupattribute({group_ref},"Manager")')]),
+            step(3,"core.1","End",[])])
+    changed_group = started(attributes_step("Transfer",'a!map(manager:touser("dee"))'),{})
+    eq("next step sees changed manager",changed_group["variables"].get("manager"),"dee")
+    eq("unknown attribute fails the whole step",started(attributes_step("Invalid",'a!map(Manager:"admin",Colour:"red")'),{})["status"],"paused")
+    eq("unmentioned attributes survive",adm("GET",S+"objects/"+north)[1]["data"]["attributes"],{"Manager":"dee","Head count":"12"})
+    eq("restore manager",started(attributes_step("Restore",'a!map(Manager:"admin")'),{})["status"],"completed")
+    eq("group XML round trip preserves settings",adm.raw("GET",f"{S}objects/{north}/xml")[1].decode(),xml)
     child = adm("POST", S+"objects", {"kind":"group","name":"Field Survey"})[1]["uuid"]
     def include_group(parent, member):
         path = S+"objects/"+parent
@@ -3548,6 +3601,51 @@ def main():
         params=[P_("Template",f'todocument("{up[0]["id"]}")'),P_("Name",'"Pay report"')]), step(2,"core.1","End",[])])
     eq("private template refused",adm("GET",f"{S}process/{pid}")[1]["status"],"paused")
     own_doc = dee.upload("own.txt",b"Mine")
+    pid = dee_model("SBX Change region",[step(0,"core.0","Start",[1]),
+        step(1,"internal2.setgroupattributes","Transfer",[2],params=[P_("Group",f'togroup("{north}")'),P_("Attributes",'a!map(Manager:"dee")')]),
+        step(2,"core.1","End",[])])
+    eq("designer cannot set group attributes",adm("GET",f"{S}process/{pid}")[1]["status"],"paused")
+    def send_files(title, documents, reply='"help@example.org"'):
+        pid = dee_model("SBX "+title, [step(0,"core.0","Start",[1]),
+            step(1,"internal3.sendemail3","Send",[2],params=[P_("To",'"one@example.org"'),P_("Subject",f'"{title}"'),
+                P_("ReplyTo",reply),P_("Attachments",documents)]),step(2,"core.1","End",[])])
+        return adm("GET",f"{S}process/{pid}")[1]["status"]
+    mine = f'todocument("{own_doc}")'
+    extra = dee.upload("second.txt",b"Two")
+    eq("one attached document",send_files("One file",mine),"completed")
+    eq("two attached documents",send_files("Two files",f'{{{mine},todocument("{extra}")}}'),"completed")
+    eq("private second attachment blocks delivery",send_files("Denied file",f'{{{mine},todocument("{up[0]["id"]}")}}'),"paused")
+    eq("line break in Reply-To blocks delivery",send_files("Bad reply",mine,'"me@example.org" & char(10)'),"paused")
+    eq("no partial mail",sql_one("select count(*) from pp_outbox where subject in ('Denied file','Bad reply')"),"0")
+    eq("reply and ordered snapshots",sql_one("""select reply_to||'/'||string_agg(a.name||'='||convert_from(a.bytes,'UTF8'),',' order by position)
+        from pp_outbox o join pp_mail_attachment a on o.id=a.mail where subject='Two files' group by reply_to"""),"help@example.org/own.txt=Mine,second.txt=Two")
+    def document_step(title, action, key):
+        param = "Content" if action == "delete" else "Document"
+        pid = dee_model("SBX "+title, [step(0,"core.0","Start",[1]),
+            step(1,"internal2."+action+"document",title,[2],params=[P_(param,f'todocument("{key}")')]),step(2,"core.1","End",[])])
+        return adm("GET",f"{S}process/{pid}")[1]["status"]
+    def package_lock(action):
+        mid = model("Package "+action,[],[step(0,"core.0","Start",[1]),
+            step(1,"internal2."+action+"document",action,[2],params=[P_("Document",f'todocument("{logo}")')]),
+            step(2,"core.1","End",[])])
+        return started(mid,{})["status"]
+    eq("lock a package document",package_lock("lock"),"completed")
+    eq("another designer cannot unlock",document_step("Foreign release","unlock",logo),"paused")
+    eq("package lock prevents replacement",version(adm,logo_url,"logo.png",b"new",3)[0],409)
+    eq("package lock prevents forced deletion",adm("DELETE",S+"objects/"+logo+"?force=1")[0],409)
+    eq("release package document",package_lock("unlock"),"completed")
+    file_path = "/suite/api/documents/"+extra
+    eq("cannot lock another upload",document_step("Foreign lock","lock",up[0]["id"]),"paused")
+    eq("uploader locks document",document_step("Hold","lock",extra),"completed")
+    eq("admin replacement blocked",version(adm,file_path,"second.txt",b"Changed")[0],409)
+    eq("owner deletion blocked",document_step("Delete held","delete",extra),"paused")
+    eq("locked bytes stay readable",dee.raw("GET",file_path)[1],b"Two")
+    eq("a locked file can still move to other storage",sql_one(f"with moved as (update pp_document set bytes=bytes,object_key=object_key where id='{extra}' returning 1) select count(*) from moved"),"1")
+    eq("owner releases lock",document_step("Release","unlock",extra),"completed")
+    eq("replacement after release",version(adm,file_path,"second.txt",b"Changed")[0],200)
+    eq("deletion after release",document_step("Delete released","delete",extra),"completed")
+    eq("queued attachment survives changes",sql_one("""select convert_from(a.bytes,'UTF8') from pp_outbox o
+        join pp_mail_attachment a on o.id=a.mail where subject='Two files' and position=1"""),"Two")
     make = model("DOC Private folder", [], [step(0,"core.0","Start",[1]),
         step(1,"internal.9","Folder",[2],params=[P_("FolderName",'"A9 private"')]),step(2,"core.1","End",[])])
     eq("runtime destination created",started(make,{})["status"],"completed")

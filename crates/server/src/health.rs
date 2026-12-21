@@ -84,7 +84,7 @@ pub fn report(h: &PHost) -> Result<J> {
     let jobs = c.query_one("select count(*) filter(where run_at='infinity'),
         count(*) filter(where run_at < now()-interval '1 minute'),
         (select count(*) from pp_outbox o where status='failed' or error is not null or
-          (status='queued' and exists(select from pp_job j where j.kind='email' and j.payload->>'id'=o.id::text and j.error is not null)))
+          (status='queued' and exists(select from pp_job j where j.kind in ('email','email-full') and j.payload->>'id'=o.id::text and j.error is not null)))
         from pp_job",&[])?;
     add("critical","Failed jobs",jobs.get(0),"","jobs","Inspect the job error and correct its cause before retrying.");
     add("warning","Late jobs",jobs.get(1),"","jobs","Check engine availability and queue throughput.");

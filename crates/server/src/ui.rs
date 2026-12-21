@@ -1016,7 +1016,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         let mut next = None;
         if let Some(t) = &scr.task {
             proc::complete(h, t, saved(&ctx, "ac", &t.inputs))?;
-            next = proc::next_task(h, &t.model, t.node, t.process, t.id)?;
+            next = proc::next_task(h, t.process, t.token, t.id)?;
         }
         if let Some((m, pv)) = &scr.start {
             let o = h.reg.get(m).context("This action isn't here")?;
@@ -1029,10 +1029,8 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
                 }
             }
             let started = proc::start(h, &o, &values, None)?;
-            let model = o.model()?;
-            let mut starts = model.nodes.iter().filter(|n| n.kind == "core.0" && !n.message_start);
-            if let (Some(start), None) = (starts.next(), starts.next()) {
-                next = proc::next_task(h, &model, start.id, started.id, 0)?;
+            if o.model()?.nodes.iter().filter(|n| n.kind == "core.0" && !n.message_start && n.schedule.is_none()).count() == 1 {
+                next = proc::next_task(h, started.id, 0, 0)?;
             }
         }
         if scr.task.is_some() || scr.start.is_some() {
