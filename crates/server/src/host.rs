@@ -1397,8 +1397,7 @@ impl Host for PHost<'_> {
                         _ => return err("Choose SHA-256 or SHA-512"),
                     },
                     "readtextfromfile" => {
-                        let text = std::str::from_utf8(&bytes).map_err(|_| ExprError::new("Expected UTF-8 text"))?;
-                        text.strip_prefix('\u{feff}').unwrap_or(text).to_string()
+                        decode_text(&bytes).ok_or_else(|| ExprError::new("Expected UTF-8 text, or UTF-16 with a byte order mark"))?
                     }
                     _ => base64::engine::general_purpose::STANDARD.encode(bytes),
                 }))
@@ -1504,6 +1503,30 @@ fn update_named_attributes_only() {
     merge_attributes(&mut attrs,&defined,&changes).unwrap();
     assert_eq!(attrs,json!({"Owner":"Ann","Active":"false"}));
     assert!(merge_attributes(&mut attrs,&[],&changes).is_err());
+}
+
+/// Text files: UTF-8, or UTF-16 when a byte order mark says so, as Windows tools often write.
+pub(crate) fn decode_text(bytes: &[u8]) -> Option<String> {
+    let utf16 = |rest: &[u8], le: bool| -> Option<String> {
+        if rest.len() % 2 != 0 { return None }
+        let units = rest.chunks_exact(2).map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) });
+        char::decode_utf16(units).collect::<Result<String, _>>().ok()
+    };
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, true),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, false),
+        _ => { let t = std::str::from_utf8(bytes).ok()?; Some(t.strip_prefix('\u{feff}').unwrap_or(t).to_string()) }
+    }
+}
+
+#[test]
+fn text_files_in_utf8_or_marked_utf16() {
+    assert_eq!(decode_text(b"\xEF\xBB\xBFcaf\xC3\xA9").as_deref(), Some("café"));
+    assert_eq!(decode_text(&[0xFF, 0xFE, b'h', 0, 0xE9, 0]).as_deref(), Some("hé"));
+    assert_eq!(decode_text(&[0xFE, 0xFF, 0, b'h', 0, 0xE9]).as_deref(), Some("hé"));
+    assert_eq!(decode_text(&[0xFF, 0xFE, b'h']), None);
+    assert_eq!(decode_text(&[0xFF, 0xFE, 0x00, 0xD8, b'a', 0]), None);
+    assert_eq!(decode_text(b"caf\xE9"), None);
 }
 
 fn document_lock(owner: Option<&str>, user: &str, admin: bool, lock: bool) -> R<()> {

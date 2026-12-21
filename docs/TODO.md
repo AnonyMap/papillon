@@ -71,7 +71,7 @@ Order within a section is roughly by value.
 
 ## Expressions
 
-- [ ] Check the document, worksheet and regular expression plug-in signatures against installed plug-in versions. File text reads currently require UTF-8.
+- [ ] Check the document, worksheet and regular expression plug-in signatures against installed plug-in versions. File text reads accept UTF-8 and UTF-16 with a byte order mark, not other encodings.
 
 
 - [ ] Less common functions in other packages. Run `papillon check app.zip --json` and look under `gaps`. The bundled examples have no known function gaps

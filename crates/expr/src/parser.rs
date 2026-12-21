@@ -101,7 +101,7 @@ impl P<'_> {
             // Each operator in a chain adds a level, so name the likely cause
             if self.heights[l.id as usize] > TALLEST {
                 let (mut run, mut x) = (0, &l);
-                while let ExprKind::Bin(op, left, _) = &x.kind { if *op != o { break } run += 1; x = left; }
+                while let ExprKind::Bin(op, left, _) = &x.kind { if prec(op) != prec(o) { break } run += 1; x = left; }
                 if run > TALLEST / 2 {
                     let hint = match o { "&" => "concat() or joinarray()", "+" => "sum()", "*" => "product()", _ => "a function that takes a list" };
                     return Err(ExprError::at(format!("This expression chains too many {o} operators. Use {hint} instead"), at));

@@ -36,7 +36,7 @@ impl Doc {
             "jpg" | "jpeg" if bytes.starts_with(&[0xff, 0xd8]) => DocKind::Image("jpeg", bytes),
             "gif" if bytes.starts_with(b"GIF8") => DocKind::Image("gif", bytes),
             "webp" if bytes.len() > 12 && &bytes[8..12] == b"WEBP" => DocKind::Image("webp", bytes),
-            "txt" | "md" | "csv" | "tsv" | "json" | "xml" | "html" | "log" => DocKind::Text(String::from_utf8(bytes).map_err(|_| anyhow!("{name} isn't UTF-8 text"))?),
+            "txt" | "md" | "csv" | "tsv" | "json" | "xml" | "html" | "log" => DocKind::Text(crate::host::decode_text(&bytes).ok_or_else(|| anyhow!("{name} isn't UTF-8 or marked UTF-16 text"))?),
             "docx" | "odt" => DocKind::Text(crate::documents::text(ext, &bytes, 2 << 20).with_context(|| format!("Papillon can't read the text of {name}"))?),
             _ => bail!("AI requests support PDF, Word, OpenDocument text, plain text and picture files; {name} is a .{ext} file"),
         };

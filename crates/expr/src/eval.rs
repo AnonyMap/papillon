@@ -47,6 +47,26 @@ pub struct EnvInner {
 #[derive(Debug, Clone)]
 pub struct Env(pub Arc<EnvInner>);
 
+// A save kept for later holds its scope, and that scope can hold the previous
+// result, so chains of scopes can grow without limit. Freeing them recursively
+// would overflow the stack: each scope hands its contents to a queue instead.
+thread_local! {
+    static RELEASE: std::cell::RefCell<Vec<(Option<Env>, Option<Value>, HashMap<(String, String), Binding>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static RELEASING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+impl Drop for EnvInner {
+    fn drop(&mut self) {
+        let vars = std::mem::take(self.vars.get_mut().unwrap_or_else(|e| e.into_inner()));
+        let item = (self.parent.take(), self.rf.take(), vars);
+        // During thread shutdown the queue may be gone: the item is then freed in place
+        if RELEASE.try_with(move |q| q.borrow_mut().push(item)).is_err() { return }
+        // Only the outermost release empties the queue
+        if RELEASING.try_with(|r| r.replace(true)).unwrap_or(true) { return }
+        while let Some(next) = RELEASE.with(|q| q.borrow_mut().pop()) { drop(next) }
+        RELEASING.with(|r| r.set(false));
+    }
+}
+
 impl Env {
     pub fn root() -> Env { Self::with_fields(None) }
     pub fn with_fields(rf: Option<Value>) -> Env { Env(Arc::new(EnvInner { parent: None, rf, vars: Default::default(), path: String::new() })) }
@@ -58,23 +78,6 @@ impl Env {
     pub fn isolated(&self, seg: &str) -> Env {
         let rf = self.record_context();
         Env(Arc::new(EnvInner { parent: None, rf, vars: Default::default(), path: format!("{}/{}", self.0.path, seg) }))
-    }
-    /// Every value this scope can reach: its variables, its parents' and those of the
-    /// scopes rule inputs came from. Each scope is visited once.
-    pub(crate) fn captured(&self) -> Vec<Value> {
-        let mut out = vec![];
-        let mut seen = std::collections::HashSet::new();
-        let mut pending = vec![self.clone()];
-        while let Some(e) = pending.pop() {
-            if !seen.insert(Arc::as_ptr(&e.0) as usize) { continue }
-            out.extend(e.0.rf.clone());
-            for b in e.0.vars.lock().unwrap().values() {
-                out.push(b.value.clone());
-                if let Some((_, origin)) = &b.origin { pending.push(origin.clone()) }
-            }
-            if let Some(p) = &e.0.parent { pending.push(p.clone()) }
-        }
-        out
     }
     fn record_context(&self) -> Option<Value> {
         self.get("rv", "record").map(|b| b.value).or_else(|| self.0.rf.clone())

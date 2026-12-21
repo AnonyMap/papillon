@@ -635,7 +635,7 @@ fn values_cannot_nest_without_limit() {
     }
     let e = Ctx::new(&Wrap).run("reduce(rule!wrap, null, enumerate(100000))", &Env::root()).unwrap_err();
     assert!(e.message.contains("levels deep"), "{}", e.message);
-    // A save kept for later holds the variables it can see, including the last result
+    // A save kept for later holds the variables it can see, including the last result,
     struct Keep;
     impl Host for Keep {
         fn rule_by_name(&self, name: &str) -> Option<std::sync::Arc<eval::RuleDef>> { self.rule_by_id(name) }
@@ -644,11 +644,11 @@ fn values_cannot_nest_without_limit() {
                 body: eval::Body::Expr(papillon_expr::parse("a!textField(label: \"x\", saveInto: ri!a)").unwrap()) }))
         }
     }
-    let e = std::thread::Builder::new().stack_size(8 << 20).spawn(|| {
-        Ctx::new(&Keep).run("reduce(rule!keep, null, enumerate(300000))", &Env::root()).map(|_| ()).unwrap_err().message
+    // so freeing the chain must not recurse through those scopes
+    std::thread::Builder::new().stack_size(8 << 20).spawn(|| {
+        let v = Ctx::new(&Keep).run("reduce(rule!keep, null, enumerate(300000))", &Env::root()).unwrap();
+        drop(v);
     }).unwrap().join().unwrap();
-    assert!(e.contains("levels deep"), "{e}");
-    assert!(Ctx::new(&Keep).run("reduce(rule!keep, null, enumerate(40))", &Env::root()).is_ok());
     // A component kept in a variable, and saves into that variable, are ordinary
     assert!(Ctx::new(&Keep).run(r#"a!localVariables(local!x, local!f: a!textField(saveInto: {local!x, local!f}), local!g: {local!f, a!textField(saveInto: local!g)},
         a!formLayout(contents: {local!f, local!g, a!sectionLayout(contents: local!g)}))"#, &Env::root()).is_ok());
