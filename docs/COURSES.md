@@ -43,7 +43,7 @@ For a continuous hands-on project, [build Wheel Desk with Kestrel Cycleworks](CO
 | Sites and pages: record lists, actions, interfaces, reports | New → Site, Add Page | Supported |
 | Querying record data with filters, paging and aggregation | `a!queryRecordType` in a rule, with the query editor | Supported |
 | Interfaces: rule inputs, local variables, layouts, buttons, validation, show when | New → Interface, design or expression mode | Supported |
-| Dropdowns filled from a record type | Select the dropdown → Data → Choose a record type → Choice label and Choice value → Apply | Search by label or page through 50 choices at a time. Existing selections still appear if accessible. |
+| Dropdowns filled from a record type | Select the dropdown → Data → Choose a record type → Choice label and Choice value → Apply | Up to 5,000 choices show as a list. Beyond that, search by label or page through 50 choices at a time. Existing selections still appear if accessible. |
 | Interface test scenarios | Test → Save Test Scenario | Supported |
 | Start forms that make process variables | Process properties → Start form → Choose an interface | Supported |
 | Gateways, Write Records, Send email, script tasks, end events | Process modeler palette | Supported |

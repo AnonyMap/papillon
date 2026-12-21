@@ -256,7 +256,7 @@ Papillon stores the record header background color in a `<?papillon-record-color
 
 Generated Create models on tables with user-supplied keys use a Papillon Write Records input, `PapillonInsertOnly`, to prevent an existing key from updating a row. Generated Update actions pass `papillonOriginal` in their context. Papillon checks visible base fields under a row lock on submit. A task or timer before Write Records ends that transaction and leaves the later write unprotected. Keep the context and variable together when editing the action. Direct process starts bypass this form check. Existing generated models retain their original behavior and permissions.
 
-Record-backed dropdowns, radio buttons and checkboxes with more than 50 rows use a searchable list with pages of 50 plus still-visible saved selections. Searches and saves repeat the record filters with current permissions. Data Preview also searches and pages through related keys. Decimal and Date choices use the same typed values for display and submission.
+Record-backed dropdowns, radio buttons and checkboxes list up to 5,000 rows. Beyond that they use a searchable list with pages of 50 plus still-visible saved selections. Searches and saves repeat the record filters with current permissions. Data Preview also searches and pages through related keys. Decimal and Date choices use the same typed values for display and submission.
 
 ## Deliberate differences
 

@@ -10,6 +10,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
+/// Record choices a dropdown, radio button or checkbox control lists in full, and how many a page of search results shows.
+const CHOICE_LIST: usize = 5000;
+const CHOICE_PAGE: usize = 50;
+
 /// Something callable, or an expression held back to run later.
 #[derive(Debug, Clone)]
 pub enum Closure {
@@ -930,7 +934,10 @@ impl<'h> Ctx<'h> {
 
     /// Reuse the evaluated recordData filters for the first page, searches and key checks.
     pub fn record_choices(&self, component: &Fields, search: &str, page: u32, keys: &[Value]) -> Result<(Vec<(Value, String)>, bool)> {
-        const SIZE: usize = 50;
+        self.record_choices_up_to(component, search, page, keys, CHOICE_PAGE)
+    }
+    fn record_choices_up_to(&self, component: &Fields, search: &str, page: u32, keys: &[Value], first: usize) -> Result<(Vec<(Value, String)>, bool)> {
+        const SIZE: usize = CHOICE_PAGE;
         let mut q = component.get("#choiceQuery").and_then(Value::fields).cloned().ok_or_else(|| ExprError::new("Choose a record field"))?;
         let label = component.get("choiceLabel").ok_or_else(|| ExprError::new("Choose a label field"))?;
         let value = component.get("choiceValue").ok_or_else(|| ExprError::new("Choose a value field"))?;
@@ -940,7 +947,7 @@ impl<'h> Ctx<'h> {
             ("operator".into(), Value::text(op)), ("value".into(), v)].into()));
         let size = if keys.is_empty() {
             if !search.trim().is_empty() { filter(label, "includes", Value::text(search.trim())); }
-            SIZE
+            first
         } else {
             filter(value, "in", Value::list(keys.to_vec()));
             10000
@@ -998,8 +1005,10 @@ impl<'h> Ctx<'h> {
             f.insert("choiceLabel".into(), label);
             f.insert("choiceValue".into(), value);
             f.insert("#choiceQuery".into(), Value::map(q));
-            let (mut choices, more) = self.record_choices(&f, "", 0, &[])?;
+            // Up to 5,000 choices make an ordinary list. Beyond that the control searches and pages
+            let (mut choices, more) = self.record_choices_up_to(&f, "", 0, &[], CHOICE_LIST)?;
             if more {
+                choices.truncate(CHOICE_PAGE);
                 f.insert("#choiceLimit".into(), Value::Bool(true));
                 f.insert("#choiceCount".into(), Value::Int(choices.len() as i64));
                 let missing: Vec<_> = f.get("value").map(Value::items).unwrap_or_default().into_iter()

@@ -50,7 +50,7 @@ a!dropdownField(
 )
 ```
 
-Use `a!recordData(recordType: …, filters: …)` in **Data** to narrow the choices. The query runs with the reader's access. Larger lists offer server search by label and pages of 50 choices. A saved choice outside that page is looked up separately with the same filters and permissions. Choose a unique, non-null value field.
+Use `a!recordData(recordType: …, filters: …)` in **Data** to narrow the choices. The query runs with the reader's access. Up to 5,000 choices show as an ordinary list. Larger lists offer server search by label and pages of 50 choices. A saved choice outside that page is looked up separately with the same filters and permissions. Choose a unique, non-null value field.
 
 ## Hide fields from some people
 
