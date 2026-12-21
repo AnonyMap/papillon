@@ -7,16 +7,46 @@ use papillon_expr::{QueryResult, Value};
 use quick_xml::{events::Event, Reader, XmlVersion::Implicit1_0};
 use std::collections::BTreeMap;
 
+fn open_workbook(ext: &str, bytes: &[u8]) -> Result<Parts> {
+    if matches!(ext, "xls" | "xlsx") {
+        ensure!(!office::ole_stream(bytes, "EncryptionInfo"), "This workbook is password protected, save it without a password");
+        ensure!(!office::ole_stream(bytes, "Workbook") && !office::ole_stream(bytes, "Book"),
+            "This is an old .xls workbook, save it as .xlsx");
+    }
+    ensure!(ext == "xlsx", "Choose an .xlsx workbook");
+    office::unpack(bytes)
+}
+
+#[test]
+fn unsupported_workbooks_explain_how_to_save() {
+    let err = open_workbook("xlsx", &office::compound("EncryptionInfo")).unwrap_err();
+    assert_eq!(err.to_string(), "This workbook is password protected, save it without a password");
+    for ext in ["xls", "xlsx"] {
+        for stream in ["Workbook", "Book"] {
+            let err = open_workbook(ext, &office::compound(stream)).unwrap_err();
+            assert_eq!(err.to_string(), "This is an old .xls workbook, save it as .xlsx");
+        }
+    }
+}
+
+#[test]
+fn workbook_checks_still_require_xlsx() {
+    let bytes = workbook(vec![("Sheet1".into(), "<worksheet/>".into())]).unwrap();
+    assert!(open_workbook("xlsx", &bytes).unwrap().contains_key("xl/workbook.xml"));
+    assert!(open_workbook("xls", &bytes).is_err());
+    for bytes in [office::compound("Bookcase"), office::compound("EncryptionInfo")[..520].to_vec(), b"bad zip".to_vec()] {
+        assert_eq!(open_workbook("xlsx", &bytes).unwrap_err().to_string(), "Invalid Office document");
+    }
+}
+
 pub fn read(h: &PHost, args: &[Value], paged: bool) -> Result<Value> {
     let (ext, bytes) = office::input(h, args.first().context("Choose an Excel document")?)?;
-    ensure!(ext == "xlsx", "Choose an .xlsx workbook");
-    sheet(&office::unpack(&bytes)?, args, paged, args.get(6).is_some_and(Value::truthy))
+    sheet(&open_workbook(&ext, &bytes)?, args, paged, args.get(6).is_some_and(Value::truthy))
 }
 
 pub fn sheet_names(h: &PHost, doc: &Value, count: bool) -> Result<Value> {
     let (ext, bytes) = office::input(h, doc)?;
-    ensure!(ext == "xlsx", "Choose an .xlsx workbook");
-    let files = office::unpack(&bytes)?;
+    let files = open_workbook(&ext, &bytes)?;
     let book = xml(files.get("xl/workbook.xml").context("Missing workbook")?)?;
     let mut names = vec![];
     for sheet in book.descendants().filter(|n| n.has_tag_name("sheet")) {
@@ -313,8 +343,7 @@ fn worksheet_boundaries() {
 
 pub fn named_cell(h: &PHost, args: &[Value]) -> Result<Value> {
     let (ext, bytes) = office::input(h, args.first().context("Choose a workbook")?)?;
-    ensure!(ext == "xlsx", "Choose an .xlsx workbook");
-    let files = office::unpack(&bytes)?;
+    let files = open_workbook(&ext, &bytes)?;
     let book = xml(files.get("xl/workbook.xml").context("Missing workbook")?)?;
     let mut address = args.get(1).context("Choose a cell")?.to_text();
     let mut tab = args.get(2).cloned().unwrap_or_default();
@@ -380,8 +409,7 @@ pub fn import(
         }
         rows
     } else {
-        ensure!(ext == "xlsx", "Choose an .xlsx workbook");
-        matrix(&office::unpack(&bytes)?, tab, start)?
+        matrix(&open_workbook(&ext, &bytes)?, tab, start)?
     };
     let mut rows = rows.into_iter();
     let headers = if columns.is_empty() { rows.next().context("Missing column headers")? } else { columns.items() };
@@ -422,8 +450,7 @@ pub fn merge(h: &PHost, docs: &Value, name: &str, folder: Option<&str>) -> Resul
     let marking = print_marking(&crate::ui::marking(h)?);
     for doc in docs {
         let (ext, bytes) = office::input(h, &doc)?;
-        ensure!(ext == "xlsx", "Choose .xlsx workbooks");
-        let files = office::unpack(&bytes)?;
+        let files = open_workbook(&ext, &bytes)?;
         let source = xml(files.get("xl/workbook.xml").context("Missing workbook")?)?;
         for (i, node) in source.descendants().filter(|n| n.has_tag_name("sheet")).enumerate() {
             count += 1;
