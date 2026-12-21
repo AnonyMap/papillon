@@ -442,6 +442,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             }
             // Record the change against the same version whose permissions we checked.
             let (made, n) = store::save_xml(&mut **h.c.borrow_mut(), &o.path, &x, &u.username, Some(o.version))?;
+            if made.kind == "document" { sync_document(h, &made.uuid, &made.name, made.parent.as_deref())? }
             audit_security(h, &o, &made, n)?;
             if o.kind == "connectedSystem" {
                 // A stored password must not follow the address to another server
@@ -768,6 +769,11 @@ fn audit_security(h: &PHost, before: &Obj, after: &Object, version: i32) -> Resu
     Ok(())
 }
 
+/// Downloads use the stored file's name, so a Workbench rename or move reaches it too, as an import does.
+fn sync_document(h: &PHost, id: &str, name: &str, folder: Option<&str>) -> Result<()> {
+    h.c.borrow_mut().execute("update pp_document set name=$2, folder=$3 where id=$1 and portal_screen is null and (name<>$2 or folder is distinct from $3)", &[&id, &name, &folder])?;
+    Ok(())
+}
 fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
     let o = need(h, id, Level::Editor)?;
     if o.xml.is_empty() { bail!("Built-in groups are managed in the admin console") }
@@ -801,6 +807,7 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
     }
     let publication = if j["model"].is_object() { store::Publication::Publish } else { store::Publication::Metadata };
     let v = store::save_as(&mut **h.c.borrow_mut(), &obj, &h.user.username, Some(o.version), publication)?;
+    if obj.kind == "document" { sync_document(h, &obj.uuid, &obj.name, obj.parent.as_deref())? }
     if o.kind == "portal" {
         let secret = j["captchaSecret"].as_str().map(str::trim).filter(|v| !v.is_empty());
         // Older saved portal data lacks both settings. Opening and saving it keeps them off.
