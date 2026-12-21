@@ -293,7 +293,7 @@ def exercise_excel_formats(client):
     shown = ["2024-01-01 12:00","12.5%","1,234.50",None,"45292","12"]
     raw = ["45292.5","0.125","1234.5",None,"45292","12"]
     eq("display dates and numeric styles",read(f'readexcelsheet(excelDocument:{doc},sheetNumber:0).result'),
-       [dict(values=["03-01-00"]+[None]*5),dict(values=shown)])
+       [dict(values=["3/1/1900"]+[None]*5),dict(values=shown)])
     eq("styles survive paging",read(f'readexcelsheetpaging({doc},0,a!pagingInfo(2,1)).data[1].values'),shown)
     eq("named date",read(f'readexcelcellbyname({doc},"due")'),shown[0])
     eq("raw sheet",read(f'readexcelsheet({doc},0,1,0,"",false,true).result[1].values'),raw)
