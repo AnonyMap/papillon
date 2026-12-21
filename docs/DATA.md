@@ -58,7 +58,7 @@ a!dropdownField(
 )
 ```
 
-Use `a!recordData(recordType: …, filters: …)` in **Data** to narrow the choices. The query runs with the reader's access. Up to 5,000 choices show as an ordinary list. Larger lists offer server search by label and pages of 50 choices. A saved choice outside that page is looked up separately with the same filters and permissions. Choose a unique, non-null value field.
+Use `a!recordData(recordType: …, filters: …)` in **Data** to narrow the choices. The query runs with the reader's access. The list offers the first 5,000 rows in the data’s sort order. Search filters only the labels already loaded in the browser. The default `searchDisplay: "AUTO"` shows search for 12 or more choices. Use `"ON"` or `"OFF"` to show or hide it. Saved choices outside the list are looked up separately with the same filters and permissions. Choose a unique, non-null value field.
 
 ## Hide fields from some people
 

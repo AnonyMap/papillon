@@ -10,9 +10,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
-/// Record choices a dropdown, radio button or checkbox control lists in full, and how many a page of search results shows.
+/// Rows available for new selections in record-backed choice fields.
 const CHOICE_LIST: usize = 5000;
-const CHOICE_PAGE: usize = 50;
 
 /// Something callable, or an expression held back to run later.
 #[derive(Debug, Clone)]
@@ -973,50 +972,6 @@ impl<'h> Ctx<'h> {
         Ok(Some(Value::map(f)))
     }
 
-    /// Reuse the evaluated recordData filters for the first page, searches and key checks.
-    pub fn record_choices(&self, component: &Fields, search: &str, page: u32, keys: &[Value]) -> Result<(Vec<(Value, String)>, bool)> {
-        self.record_choices_up_to(component, search, page, keys, CHOICE_PAGE)
-    }
-    fn record_choices_up_to(&self, component: &Fields, search: &str, page: u32, keys: &[Value], first: usize) -> Result<(Vec<(Value, String)>, bool)> {
-        const SIZE: usize = CHOICE_PAGE;
-        let mut q = component.get("#choiceQuery").and_then(Value::fields).cloned().ok_or_else(|| ExprError::new("Choose a record field"))?;
-        let label = component.get("choiceLabel").ok_or_else(|| ExprError::new("Choose a label field"))?;
-        let value = component.get("choiceValue").ok_or_else(|| ExprError::new("Choose a value field"))?;
-        let mut filters = q.shift_remove("filters").map(|v| v.items()).unwrap_or_default();
-        let mut filter = |field: &Value, op: &str, v: Value| filters.push(Value::map([
-            ("#t".into(), Value::text("queryFilter")), ("field".into(), field.clone()),
-            ("operator".into(), Value::text(op)), ("value".into(), v)].into()));
-        let size = if keys.is_empty() {
-            if !search.trim().is_empty() { filter(label, "includes", Value::text(search.trim())); }
-            first
-        } else {
-            filter(value, "in", Value::list(keys.to_vec()));
-            10000
-        };
-        if !filters.is_empty() { q.insert("filters".into(), Value::list(filters)); }
-        q.insert("fields".into(), Value::list(vec![label.clone(), value.clone()]));
-        q.insert("fetchTotalCount".into(), Value::Bool(false));
-        q.insert("pagingInfo".into(), Value::map([("startIndex".into(), Value::Int(1 + i64::from(page) * SIZE as i64)),
-            ("batchSize".into(), Value::Int((size + 1).min(10000) as i64))].into()));
-        let rows = match self.host.query("queryrecordtype", &q) {
-            Ok(page) => page.rows,
-            // Some sources cannot apply includes to a numeric or related label.
-            // Database faults such as timeouts still surface.
-            Err(e) if keys.is_empty() && !search.trim().is_empty() && !e.message.starts_with("Database error") => return Ok((vec![], false)),
-            Err(e) => return Err(e),
-        };
-        let more = rows.len() > size;
-        let mut out = vec![];
-        for row in rows.into_iter().take(size) {
-            let key = self.index(&row, value)?;
-            if key.is_null() || (!keys.is_empty() && !keys.contains(&key)) { continue }
-            let text = self.index(&row, label)?;
-            let label = if text.is_empty() { key.to_text() } else { text.to_text() };
-            out.push((key, label));
-        }
-        Ok((out, more))
-    }
-
     fn component(&self, e: &Arc<Expr>, c: &str, args: &[Arg], env: &Env) -> Result<Value> {
         let (c, submit) = if c == "buttonWidgetSubmit" { ("buttonWidget", true) } else { (c, false) };
         let browser = matches!(c, "hierarchyBrowserFieldTree" | "hierarchyBrowserFieldColumns");
@@ -1040,7 +995,7 @@ impl<'h> Ctx<'h> {
         }
         if matches!(c, "dropdownField" | "multipleDropdownField" | "radioButtonField" | "checkboxField") && f.get("data").is_some_and(|v| !v.is_null()) {
             let data = f.shift_remove("data").unwrap();
-            let q: Fields = match &data {
+            let mut q: Fields = match &data {
                 Value::Obj(o) if o.kind == "recordType" => [("recordType".into(), data.clone())].into_iter().collect(),
                 d if d.field("#t").is_some_and(|t| t.to_text() == "recordData") => d.fields().unwrap().clone(),
                 _ => return Err(ExprError::new("Choose a record type or a!recordData()")),
@@ -1049,29 +1004,46 @@ impl<'h> Ctx<'h> {
             let field = |k: &str| f.get(k).or_else(|| f.get(&format!("{k}s"))).filter(|v| matches!(v, Value::Obj(o) if o.kind == "recordField" && o.id.split('/').next() == Some(&rt.id))).cloned()
                 .ok_or_else(|| ExprError::new(format!("Choose a record field for {k}")));
             let (label, value) = (field("choiceLabel")?, field("choiceValue")?);
-            f.insert("choiceLabel".into(), label);
-            f.insert("choiceValue".into(), value);
-            f.insert("#choiceQuery".into(), Value::map(q));
-            // Up to 5,000 choices make an ordinary list. Beyond that the control searches and pages.
-            // Read one page first, then probe for row 5,001 without its label before reading 5,000 rows.
-            let (mut choices, mut more) = self.record_choices_up_to(&f, "", 0, &[], CHOICE_PAGE)?;
-            if more {
-                let beyond = (CHOICE_LIST / CHOICE_PAGE) as u32;
-                if !self.record_choices_up_to(&f, "", beyond, &[], 0)?.1 {
-                    (choices, more) = self.record_choices_up_to(&f, "", 0, &[], CHOICE_LIST)?;
+            q.insert("fields".into(), Value::list(vec![label.clone(), value.clone()]));
+            let mut paging: Fields = [("startIndex".into(), Value::Int(1)), ("batchSize".into(), Value::Int(CHOICE_LIST as i64))].into();
+            if let Some(sort) = q.get("sort").or_else(|| q.get("pagingInfo")?.field("sort")) {
+                paging.insert("sort".into(), sort.clone());
+            }
+            q.insert("pagingInfo".into(), Value::map(paging));
+            q.insert("fetchTotalCount".into(), Value::Bool(false));
+            let (mut labels, mut values) = (vec![], vec![]);
+            let page = self.host.query("queryrecordtype", &q)?;
+            let capped = page.rows.len() >= CHOICE_LIST;
+            for row in page.rows.into_iter().take(CHOICE_LIST) {
+                let key = self.index(&row, &value)?;
+                if key.is_null() { continue }
+                let text = self.index(&row, &label)?;
+                labels.push(if text.is_empty() { Value::text(key.to_text()) } else { Value::text(text.to_text()) });
+                values.push(key);
+            }
+            if capped {
+                // Look up saved selections outside the page with the same filters and reader.
+                // Never add an unchecked key to the values accepted on submit.
+                let missing: Vec<_> = f.get("value").map(Value::items).unwrap_or_default().into_iter()
+                    .filter(|x| !x.is_null() && !values.contains(x)).collect();
+                if !missing.is_empty() {
+                    let mut filters = q.shift_remove("filters").map(|v| v.items()).unwrap_or_default();
+                    filters.push(Value::map([("#t".into(), Value::text("queryFilter")), ("field".into(), value.clone()),
+                        ("operator".into(), Value::text("in")), ("value".into(), Value::list(missing.clone()))].into()));
+                    q.insert("filters".into(), Value::list(filters));
+                    for row in self.host.query("queryrecordtype", &q)?.rows {
+                        let key = self.index(&row, &value)?;
+                        if missing.contains(&key) && !values.contains(&key) {
+                            let text = self.index(&row, &label)?;
+                            labels.push(Value::text(if text.is_empty() { key.to_text() } else { text.to_text() }));
+                            values.push(key);
+                        }
+                    }
                 }
             }
-            if more {
-                choices.truncate(CHOICE_PAGE);
-                f.insert("#choiceLimit".into(), Value::Bool(true));
-                f.insert("#choiceCount".into(), Value::Int(choices.len() as i64));
-                let missing: Vec<_> = f.get("value").map(Value::items).unwrap_or_default().into_iter()
-                    .filter(|x| !x.is_null() && !choices.iter().any(|(key, _)| key == x)).collect();
-                if !missing.is_empty() {
-                    choices.extend(self.record_choices(&f, "", 0, &missing)?.0);
-                }
-            } else { f.shift_remove("#choiceQuery"); }
-            let (values, labels) = choices.into_iter().map(|(key, label)| (key, Value::text(label))).unzip();
+            // Keep the typed-key protocol for older plural field arguments too.
+            f.insert("choiceLabel".into(), label);
+            f.insert("choiceValue".into(), value);
             f.insert("choiceLabels".into(), Value::list(labels));
             f.insert("choiceValues".into(), Value::list(values));
         }

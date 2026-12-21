@@ -31,3 +31,10 @@ test('chart and browser palette entries are editable components', () => {
     assert.equal(components(entry[2])[0].name, type);
   }
 });
+
+test('choice fields expose automatic, always and never search settings', () => {
+  for (const type of ['dropdownField', 'multipleDropdownField', 'radioButtonField', 'checkboxField']) {
+    assert.deepEqual(PARAMS[type].searchDisplay, ['AUTO', 'ON', 'OFF']);
+    assert.equal(groupOf('searchDisplay'), 'Behavior');
+  }
+});
