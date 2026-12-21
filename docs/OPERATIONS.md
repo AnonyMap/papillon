@@ -411,6 +411,25 @@ Back up before replacing the binary. The first new node updates the database tab
 
 When upgrading from a build without compact screen state, drain the old web nodes before routing requests to the new ones. Old nodes cannot read the compact tables in new screens. Ask users to finish edits first. The new nodes can read the old format.
 
+### Preview schema 6
+
+If the database is still below schema 6, stop writers and run the **new binary** with the installation's database settings before starting a new node or running `papillon migrate`. No Papillon server is needed.
+
+```sh
+papillon check-embedded
+papillon check-embedded --json
+```
+
+Both forms use one read-only PostgreSQL snapshot. Use the same database account as the upgrade so it can see all the published entity tables. Only embedded text columns with values starting with `[` appear. For each column the report gives counts and up to three sample row keys per category. Treat the keys as sensitive. If the mapped key is missing or null, the report uses `tableoid:ctid`, a temporary row location that can change after a write.
+
+- **Would convert** counts values the schema 6 reader accepts as structured data.
+- **Would skip** counts values it leaves untouched. Nested filters see these as missing until you save them again from structured data.
+- **Ambiguous** overlaps those counts. For example, `[city=Old, bays=20]` could mean two fields or a single city name containing `, bays=20`. In a list of text, `Red; Blue` could mean one item or two. The check flags splits after text or blank values, even inside nested values. For skipped values it flags any comma-space or semicolon-space.
+
+Compare flagged rows with the source before upgrading. Some flagged separators will be intentional. Rehearse the upgrade on a restored backup and check the converted fields and list lengths. The check exits successfully even when it finds rows to review.
+
+JSON gives the current `schema` and a `columns` array. Each entry names the `table`, `column` and `key`. Each of `convert`, `skip` and `ambiguous` contains a `count` and sample `keys`. On schema 6 or later no conversion is pending and the array is empty.
+
 ### Check for rows left behind
 
 Before reopening traffic, run `papillon check` with the installation's configuration. Use `papillon check --json` for the warnings array. These commands inspect the configured database. Supplying a ZIP still runs the offline package check.

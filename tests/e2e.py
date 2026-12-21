@@ -698,6 +698,28 @@ def exercise_archive_pages(adm, viewer, sql):
     finally:
         assert sql(f"delete from pp_process_archive where model='{m}'")
 
+def exercise_embedded_preview(a, sql, sql_one):
+    section("Read-only schema 6 preview")
+    assert sql("""insert into appdata.flt_depot(id,garage) values
+        (16,'[tags=Red; Blue]'), (17,'[site=[bays=7]]'), (18,'[tags=Red, Blue]'), (19,'plain')""")
+    snapshot = """select (select value from pp_setting where key='schema'),count(*),
+        md5(string_agg(garage, '|' order by id)), (select count(*) from migration_updates)
+        from appdata.flt_depot"""
+    before = sql_one(snapshot)
+    r = a.cli("check-embedded","--json")
+    assert r.returncode == 0, r.stderr
+    report = json.loads(r.stdout)
+    col = next(c for c in report["columns"] if c["table"]=="flt_depot" and c["column"]=="garage")
+    eq("preview uses the old schema and entity key",(report["schema"],col["key"]),(5,"id"))
+    eq("candidate totals across batches",(col["convert"]["count"],col["skip"]["count"],col["ambiguous"]["count"]),(253,2,254))
+    eq("samples include both rejected rows",sorted(col["skip"]["keys"]),["15","18"])
+    eq("bounded conversion samples",len(col["convert"]["keys"]),3)
+    r = a.cli("check-embedded")
+    check("plain report omits stored text",r.returncode == 0 and "appdata.flt_depot.garage" in r.stdout
+          and "would convert 253" in r.stdout and "Unreadable" not in r.stdout and "Red" not in r.stdout, r)
+    eq("preview leaves schema, rows and update trigger alone",sql_one(snapshot),before)
+    assert sql("delete from appdata.flt_depot where id between 16 and 19")
+
 def exercise_imported_tables(adm, deployer):
     section("Workbench edits to imported decisions and gateways")
     studio = "/suite/api/studio/"
@@ -4790,8 +4812,10 @@ def main():
         referencing new table as changed for each statement execute function count_batch();
         alter table appdata.flt_car drop column drivers;
         update pp_setting set value='5' where key='schema'""")
+    exercise_embedded_preview(a, sql, sql_one)
     migrated = a.cli("migrate")
     assert migrated.returncode == 0, migrated.stderr
+    eq("no second conversion pending",json.loads(a.cli("check-embedded","--json").stdout)["columns"],[])
     eq("schema 7 adds the missing list to existing entities",sql_one("select count(*) from appdata.flt_car where drivers is null"),"1")
     summary = "appdata.flt_depot.garage converted 251, skipped 1"
     check("migration reports converted and skipped values",summary in migrated.stdout, migrated.stdout)
