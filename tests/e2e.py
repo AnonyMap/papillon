@@ -4581,6 +4581,8 @@ def main():
         return adm("POST","/suite/api/event",dict(screen=sid,revision=rev,refresh=True,**extra),node=b)
     early = refresh_screen(1)[1]
     eq("early refresh is inert",(early["revision"],early["ui"][1]["value"]),(1,"1/1"))
+    eq("a record action refresh needs an action opened from the screen",refresh_screen(1,recordAction=True)[1]["ui"][1]["value"],"1/1")
+    assert sql(f"""update pp_ui set state=state || '{{"#recordActionOpened": true}}'::jsonb where id='{sid}'""")
     action_refresh = refresh_screen(1,recordAction=True)[1]
     eq("record action updates only its copy",action_refresh["ui"][1]["value"],"1/7")
     # Move just the deadline into the past, without sleeping or changing the clock.

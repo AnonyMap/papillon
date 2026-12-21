@@ -916,7 +916,9 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     ctx.page_width = src["pageWidth"].as_u64();
     // Validate edits against the tree the user saw. Only a queued refresh advances timers.
     ctx.check_timers = ev["refresh"] == true;
-    ctx.record_action = ctx.check_timers && ev["recordAction"] == true;
+    // Only once after this screen opened a record action. Saving the state below drops the mark,
+    // so a client can't keep asking for every refreshAfter variable to run again
+    ctx.record_action = ctx.check_timers && ev["recordAction"] == true && st["#recordActionOpened"] == true;
     let scr = screen(h, &ctx, &src)?;
     let task_host = scr.task.as_ref().map(|t| proc::with_types(h, &t.types)).transpose()?;
     let h = task_host.as_ref().unwrap_or(h);
@@ -977,7 +979,11 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
             json!({"kind": "start", "recordType": rt, "action": uuid, "model": a["target"], "id": c.field("identifier").map(Value::to_json)})
         };
         start["pageWidth"] = src["pageWidth"].clone();
-        return Ok(json!({"start": open_screen(h, &start)?, "recordAction": kind(&c) == "recordActionItem"}))
+        let opened = open_screen(h, &start)?;
+        if kind(&c) == "recordActionItem" {
+            h.c.borrow_mut().execute("update pp_ui set state=state || '{\"#recordActionOpened\": true}'::jsonb where id=$1", &[&id])?;
+        }
+        return Ok(json!({"start": opened, "recordAction": kind(&c) == "recordActionItem"}))
     }
     let mut submit = false;
     let mut untouched = false;
