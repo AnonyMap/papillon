@@ -169,7 +169,8 @@ pub fn repair(h: &PHost, id: i64, j: &J) -> Result<()> {
             if p.required && v.is_empty() {
                 bail!("{key} is required")
             }
-            let ids: Vec<String> = v.items().iter().filter_map(|x| match x { Value::Obj(o) => Some(format!("{} {}", o.kind, o.id)), _ => None }).collect();
+            let mut ids = vec![];
+            references(&v, &mut ids, 0);
             if !ids.is_empty() { granted.borrow_mut().insert(key.clone(), serde_json::json!(ids)); }
             vars.insert(key.clone(), v);
         }
@@ -202,6 +203,17 @@ pub fn repair(h: &PHost, id: i64, j: &J) -> Result<()> {
     let node = before.tokens.iter().find(|t| Some(t.id) == token).map(|t| t.node).or(join);
     let detail = serde_json::json!({"node":node,"token":token,"path":j["path"].as_i64(),"variables":edits.keys().collect::<Vec<_>>(),"references":granted.into_inner()});
     crate::store::audit(&mut **h.c.borrow_mut(), &h.user.username, &format!("process-{action}"), &id.to_string(), &detail.to_string())
+}
+
+/// Users, groups, documents and folders anywhere in a value, including inside maps and lists.
+fn references(v: &Value, out: &mut Vec<String>, depth: u32) {
+    if depth > 100 || out.len() >= 1000 { return }
+    match v {
+        Value::Obj(o) => out.push(format!("{} {}", o.kind, o.id)),
+        Value::List(l) => for x in l.iter() { references(x, out, depth + 1) },
+        Value::Map(m) | Value::Typed(_, m) => for x in m.values() { references(x, out, depth + 1) },
+        _ => {}
+    }
 }
 
 #[test]
