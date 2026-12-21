@@ -566,7 +566,7 @@ pub fn cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
     c.batch_execute("delete from pp_session where expires < now(); delete from pp_auth_state where expires < now(); delete from pp_ui where expires < now(); delete from pp_login where at < now() - interval '90 days'; delete from pp_api_key where expires < now() - interval '90 days';")?;
     // Copies of attached files don't outlive mail that was never sent
     c.execute("with old as (delete from pp_mail_attachment a using pp_outbox o where o.id=a.mail and o.at < now()-interval '30 days' returning a.mail)
-        update pp_outbox set status='failed', error='Not sent within 30 days, so its attachments were removed' where status='queued' and id in (select mail from old)", &[])?;
+        update pp_outbox set status='failed', error='Not sent within 30 days, so its attachments were removed' where status in ('queued','held') and id in (select mail from old)", &[])?;
     c.execute("delete from pp_portal_upload where uploaded <= now()-interval '1 hour'", &[])?;
     // Bound each pass and let concurrent engines skip rows already being cleaned.
     let processes = cfg.int("cleanup.process-days") as i32;

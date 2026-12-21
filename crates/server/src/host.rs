@@ -17,6 +17,8 @@ use std::rc::Rc;
 
 type R<T> = Result<T, ExprError>;
 fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
+/// Attachment bytes all unsent mail may hold.
+const MAIL_WAITING: i64 = 2 << 30;
 fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 
 
@@ -459,6 +461,11 @@ impl<'a> PHost<'a> {
             let bytes = crate::documents::read(&self.app.cfg, &row, 2).map_err(x)?;
             remaining -= bytes.len() as i64;
             attachments.push((name,bytes));
+        }
+        if !attachments.is_empty() {
+            // Copies wait in the database until sent. A process sending in a loop while mail is down mustn't fill it
+            let waiting: i64 = self.c.borrow_mut().query_one("select coalesce(sum(octet_length(a.bytes)),0)::bigint from pp_mail_attachment a join pp_outbox o on o.id=a.mail where o.status in ('queued','held')", &[]).map_err(records::db)?.get(0);
+            if waiting + (16 << 20) - remaining > MAIL_WAITING { return err("Too many attachments are waiting to be sent. Try again once mail goes out") }
         }
         let id = self.enqueue(&recipients, &cc, &bcc, &subject.to_text(), &body.to_text(), html, &replies.join(", "), !attachments.is_empty())?;
         for (i,(name,bytes)) in attachments.iter().enumerate() {
