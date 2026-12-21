@@ -4724,7 +4724,51 @@ def main():
     nested = by_city.replace("garage.sites.city","garage.sites.codes").replace("garage.sites.bays","id").replace('"SUM"','"COUNT"').replace('filter:a!queryFilter("id",">",0),','').replace('1,1,a!sortInfo','1,-1,a!sortInfo')
     eq("keep parents at each empty list level",dee("POST",S+"test",dict(expression=nested))[1].get("value",{}).get("data"),
        [dict(codes=None,total=3),dict(codes=7,total=1),dict(codes=8,total=1)])
-    eq("refuse unrelated list expansion",dee("POST",S+"test",dict(expression=by_city.replace("garage.sites.bays","nums")))[0],400)
+    # East appears twice on one parent. Both bays count, but its nums contribute
+    # just once to East and once to West. Equal numbers are still separate items.
+    assert sql("""insert into appdata.flt_depot(id,stops,nums) values
+        (21,'[{"city":"East","bays":1,"codes":[7,7]},{"city":"East","bays":2,"codes":[]},{"city":"West","bays":3}]','[2,2,5]'),
+        (22,'[{"city":"East","bays":4}]','[5]'),
+        (23,'[{"city":"South","bays":6}]','[]'),
+        (24,'[]','[8]')""")
+    separate = """a!queryEntity(cons!FLT_DEPOTS,a!query(aggregation:a!queryAggregation({
+        a!queryAggregationColumn(field:"nums",alias:"n",aggregationFunction:"COUNT"),
+        a!queryAggregationColumn(field:"stops.city",isGrouping:true),
+        a!queryAggregationColumn(field:"stops.bays",alias:"bays",aggregationFunction:"SUM"),
+        a!queryAggregationColumn(field:"id",alias:"parents",aggregationFunction:"COUNT"),
+        a!queryAggregationColumn(field:"nums",alias:"total",aggregationFunction:"SUM"),
+        a!queryAggregationColumn(field:"nums",alias:"mean",aggregationFunction:"AVG"),
+        a!queryAggregationColumn(field:"nums",alias:"low",aggregationFunction:"MIN"),
+        a!queryAggregationColumn(field:"nums",alias:"high",aggregationFunction:"MAX"),
+        a!queryAggregationColumn(field:"nums",alias:"different",aggregationFunction:"DISTINCT_COUNT")}),
+        filter:a!queryFilter("id",">",20),pagingInfo:a!pagingInfo(1,-1,a!sortInfo("n",false))))"""
+    def depot_report(expr):
+        c, r = dee("POST",S+"test",dict(expression=expr))
+        assert c == 200, r
+        return r["value"]
+    expected = [dict(city="East",bays=7,parents=2,n=4,total=14,mean=3.5,low=2,high=5,different=2),
+                dict(city="West",bays=3,parents=1,n=3,total=9,mean=3,low=2,high=5,different=2),
+                dict(city=None,bays=None,parents=1,n=1,total=8,mean=8,low=8,high=8,different=1),
+                dict(city="South",bays=6,parents=1,n=0,total=None,mean=None,low=None,high=None,different=0)]
+    eq("measure each separate list once per parent and group",depot_report(separate)["data"],expected)
+    page = depot_report(separate.replace("1,-1,a!sortInfo","2,1,a!sortInfo"))
+    eq("page by separate list count",(page["totalCount"],page["data"]),(4,expected[1:2]))
+    late = depot_report(separate.replace("1,-1,a!sortInfo","5,1,a!sortInfo"))
+    eq("empty page retains group count",(late["totalCount"],late["data"]),(4,[]))
+    pairs = separate.replace('alias:"bays",aggregationFunction:"SUM"','isGrouping:true')
+    eq("each distinct city and bay pair gets its own list",[(r["bays"],r["n"]) for r in depot_report(pairs)["data"] if r["city"]=="East"],[(1,3),(2,3),(4,1)])
+    codes = """a!queryEntity(cons!FLT_DEPOTS,a!query(aggregation:a!queryAggregation({
+        a!queryAggregationColumn(field:"stops.codes",isGrouping:true),
+        a!queryAggregationColumn(field:"nums",alias:"n",aggregationFunction:"COUNT")}),
+        filter:a!queryFilter("id",">",20),pagingInfo:a!pagingInfo(1,-1,a!sortInfo("n",false))))"""
+    eq("empty inner lists share the null group once per parent",depot_report(codes)["data"],[dict(codes=None,n=5),dict(codes=7,n=3)])
+    reverse = codes.replace('"stops.codes",isGrouping','"nums",isGrouping').replace('"nums",alias','"stops.codes",alias')
+    eq("duplicate primitive groups keep repeated measurements",depot_report(reverse)["data"],[dict(nums=2,n=2),dict(nums=5,n=2),dict(nums=8,n=0),dict(nums=None,n=0)])
+    c, r = dee("POST",S+"test",dict(expression=codes.replace('alias:"n",aggregationFunction:"COUNT"','alias:"n",isGrouping:true')))
+    check("two list groupings remain ambiguous",c == 400 and "one list at a time" in str(r),r)
+    assert sql("delete from appdata.flt_depot where id between 21 and 24")
+    c, r = dee("POST",S+"test",dict(expression=by_city.replace("garage.sites.bays","garage.sites.codes")))
+    check("explain overlapping list paths",c == 400 and "share a list" in str(r),r)
     eq("filter runs before paging",depot_query("garage.site.bays","in","{2,12}")[1]["value"]["totalCount"],2)
     assert sql("insert into appdata.flt_depot(id,garage) values (14,'[site=[city=Old, bays=20], tags=A; B]'),(15,'[site=[city=Unreadable, bays=bad]]')")
     # Count statements independently, including the final partial batch.
