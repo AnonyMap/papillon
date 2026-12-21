@@ -647,6 +647,8 @@ fn values_cannot_nest_without_limit() {
     // so freeing the chain must not recurse through those scopes
     std::thread::Builder::new().stack_size(8 << 20).spawn(|| {
         let v = Ctx::new(&Keep).run("reduce(rule!keep, null, enumerate(300000))", &Env::root()).unwrap();
+        // and printing it for a log stays shallow too
+        assert!(format!("{v:?}").len() < 1_000_000);
         drop(v);
     }).unwrap().join().unwrap();
     // A component kept in a variable, and saves into that variable, are ordinary

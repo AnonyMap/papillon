@@ -44,8 +44,13 @@ pub struct EnvInner {
     /// Identifies this point in the interface between evaluations.
     pub path: String,
 }
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Env(pub Arc<EnvInner>);
+/// Only the scope's place, not its variables: a variable can hold a save that
+/// holds an earlier scope, so printing them would recurse without limit.
+impl std::fmt::Debug for Env {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_tuple("Env").field(&self.0.path).finish() }
+}
 
 // A save kept for later holds its scope, and that scope can hold the previous
 // result, so chains of scopes can grow without limit. Freeing them recursively
