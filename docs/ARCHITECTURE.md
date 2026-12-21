@@ -100,6 +100,8 @@ Objects are cached in memory. Every save takes a revision number, and each reque
 
 ## In Workbench
 
+Design Guidance points to the call site in the saved expression. A grid column evaluates its value and background color for each row. A query in either argument can multiply database work by the page size. Move the query outside the grid or select the related fields with the grid data. The server follows calls back from querying rules to their callers, including recursive chains. A query inside a loop in a cell gets one warning for both sources of repetition.
+
 Monitor checks saved rules and interfaces for unused inputs and local variables. A save target counts as a use. A nested declaration hides the outer name from that point on, while its initializer can still read the outer value. Quoted text and comments do not count.
 
 The interface editor works directly on the source text. Every component the server draws carries its position in the source, so clicking one finds its code, and changing a property replaces just that argument (`web/source.js`). Comments and layout survive.

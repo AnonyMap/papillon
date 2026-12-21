@@ -404,19 +404,17 @@ async function recordType(st, body) {
   };
   // Get UUID paths for filters and readable names for expressions from the same picker.
   const targets = new Map();
-  const relatedFields = async () => {
-    for (const r of d.relationships) if (r.uuid && !targets.has(r.target) && recs.some(x => x.uuid === r.target)) {
-      targets.set(r.target, api('GET', 'studio/objects/' + enc(r.target)).then(x => x.data.fields).catch(() => []));
-    }
-    const fields = [];
-    for (const r of d.relationships) if (r.uuid) {
-      for (const f of await targets.get(r.target) || []) if (f.uuid) fields.push({
-        ...f, uuid: r.uuid + '/' + f.uuid, label: r.name + ' › ' + (f.label || f.name),
-        path: 'relationships.' + r.name + '.fields.' + f.name,
-      });
-    }
-    return fields;
+  const related = async path => {
+    const id = path.at(-1).target;
+    if (!recs.some(x => x.uuid === id)) return { fields: [], more: [] };
+    if (!targets.has(id)) targets.set(id, api('GET', 'studio/objects/' + enc(id)).then(x => x.data).catch(() => {
+      targets.delete(id);
+      return { fields: [] };
+    }));
+    return S.relatedOptions(await targets.get(id), path);
   };
+  const firstLevel = () => Promise.all(S.relatedOptions(d).more.map(related));
+  const relatedFields = async () => (await firstLevel()).flatMap(x => x.fields);
   let expressionMode = false;
   function listPage(b) {
     const rt = quoted('recordType!' + o.name);
@@ -436,21 +434,63 @@ async function recordType(st, body) {
     };
     const parsed = S.gridColumns(src);
     const edit = async col => {
-      const fields = [...own, ...await relatedFields()], args = col?.args || {};
-      const binding = S.columnBinding(rt, args.value), current = fields.find(x => ref(x) === binding?.field);
+      const first = await firstLevel(), fields = [...own, ...first.flatMap(x => x.fields)], args = col?.args || {};
+      const more = first.flatMap(x => x.more);
+      const binding = S.columnBinding(rt, args.value);
+      const expand = async path => {
+        const next = await related(path);
+        if (!next.fields.length && !next.more.length) return false;
+        more.splice(more.indexOf(path), 1, ...next.more);
+        fields.push(...next.fields);
+        return true;
+      };
+      // Restore just the two selected paths when reopening a column.
+      for (const value of [binding?.field, args.sortField]) {
+        const names = [...(value || '').matchAll(/\.relationships\.([^.]+)/g)].map(m => m[1]);
+        for (let n = 2; n <= names.length; n++) {
+          const path = more.find(p => p.length === n && p.every((r, i) => r.name === names[i]));
+          if (path && !await expand(path)) break;
+        }
+      }
       const used = new Set(parsed.columns.map(c => S.columnBinding(rt, c.args.value)?.field));
-      const selected = col ? current : fields.find(x => !used.has(ref(x))) || fields[0];
-      const custom = col && !current;
-      const pick = select([...(custom ? [['', 'Custom expression']] : []), ...fields.map(x => [ref(x), x.label || x.name])], selected ? ref(selected) : '', { disabled: !!custom });
+      const selected = col ? fields.find(x => ref(x) === binding?.field) : fields.find(x => !used.has(ref(x))) || fields[0];
+      const pick = select([]), sort = select([]), browse = select([], '', { 'aria-label': 'More related fields' });
+      const options = (value, order) => {
+        const choices = fields.map(x => [ref(x), x.label || x.name]);
+        const set = (el, values, selected) => {
+          fill(el, values.map(([v, l]) => h('option', { value: v }, l)));
+          el.value = selected;
+        };
+        set(pick, [['', 'Custom expression'], ...choices], value);
+        if (order && !choices.some(([v]) => v === order)) choices.push([order, 'Custom expression']);
+        set(sort, [['', 'No sorting'], ...choices], order);
+        set(browse, [['', 'More related fields…'], ...more.map((p, i) => [String(i), p.map(r => r.name).join(' › ')])], '');
+        browse.hidden = !more.length;
+      };
+      const initialField = selected ? ref(selected) : '';
+      options(initialField, col ? args.sortField || '' : initialField);
       const label = input(col ? S.literal(args.label) ?? args.label : selected?.label || selected?.name, { readonly: !!args.label && typeof S.literal(args.label) !== 'string' });
-      const link = h('input', { type: 'checkbox', checked: binding?.link, disabled: !!custom });
-      const sort = select([['', 'No sorting'], ...fields.map(x => [ref(x), x.label || x.name]), ...(args.sortField && !fields.some(x => ref(x) === args.sortField) ? [[args.sortField, 'Custom expression']] : [])], col ? args.sortField || '' : pick.value);
-      let previous = pick.value;
+      const link = h('input', { type: 'checkbox', checked: binding?.link, disabled: !initialField });
+      const editor = exprEditor(args.value || '', { label: 'Column expression', vars: () => fields.map(f => [S.columnValue(rt, ref(f), false), f.label || f.name]) });
+      const formula = h('div', { hidden: !!initialField }, labelled('Column expression', editor.el, 'Use fv!row for this record and fv!identifier for its key.'));
+      let previous = initialField;
       pick.onchange = () => {
         const f = fields.find(x => ref(x) === pick.value);
+        formula.hidden = !!f;
+        link.disabled = !f;
+        if (!f && previous && !editor.value) editor.value = S.columnValue(rt, previous, link.checked);
         if (sort.value === previous) sort.value = pick.value;
-        if (!label.readOnly && (!label.value || fields.some(x => ref(x) === previous && label.value === (x.label || x.name)))) label.value = f.label || f.name;
+        if (f && !label.readOnly && (!label.value || fields.some(x => ref(x) === previous && label.value === (x.label || x.name)))) label.value = f.label || f.name;
         previous = pick.value;
+      };
+      browse.onchange = async () => {
+        if (!browse.value) return;
+        const path = more[Number(browse.value)];
+        browse.disabled = true;
+        if (!await expand(path)) toast('No readable fields on this relationship', true);
+        options(pick.value, sort.value);
+        browse.disabled = false;
+        pick.focus();
       };
       const style = (name, options) => {
         const v = S.literal(args[name]);
@@ -458,15 +498,25 @@ async function recordType(st, body) {
         return select(options, v ?? options[0]);
       };
       const align = style('align', PARAMS.gridColumn.align), width = style('width', PARAMS.gridColumn.width);
-      dialog(col ? 'Edit column' : 'Add column', [custom && h('p', { class: 'notice' }, 'Edit this custom value in Expression mode.'),
-        field('Label', label), field('Field', pick), h('label', { class: 'one f' }, link, 'Link to record'), field('Sort by', sort),
+      dialog(col ? 'Edit column' : 'Add column', [
+        field('Label', label), field('Field', pick), browse, formula, h('label', { class: 'one f' }, link, 'Link to record'), field('Sort by', sort),
         h('div', { class: 'two' }, field('Width', width), field('Alignment', align))],
-      [['Cancel', () => {}], [col ? 'Done' : 'Add', () => {
+      [['Cancel', () => {}], [col ? 'Done' : 'Add', async () => {
         if (!label.readOnly && !label.value.trim()) throw new Error('Give the column a label');
-        if (!custom && !pick.value) throw new Error('Choose a field');
+        const value = pick.value ? S.columnValue(rt, pick.value, link.checked) : editor.value.trim().replace(/^=/, '').trim();
+        if (!pick.value && (!col || value !== (args.value || ''))) {
+          if (!S.parse(value)[0].items.length || value.startsWith('=')) {
+            editor.problem('Enter one column expression');
+            return false;
+          }
+          const before = editor.value;
+          const [error] = await api('POST', 'studio/parse', { expressions: [value] });
+          if (!pick.isConnected || pick.value || before !== editor.value) return false;
+          if (error) { editor.problem(error.message); return false; }
+        }
         const updates = {};
         if (!label.readOnly && label.value !== S.literal(args.label)) updates.label = S.quote(label.value);
-        if (!custom && (pick.value !== binding?.field || link.checked !== binding?.link)) updates.value = S.columnValue(rt, pick.value, link.checked);
+        if (pick.value ? pick.value !== binding?.field || link.checked !== binding?.link : value !== args.value) updates.value = value;
         if (sort.value !== (args.sortField || '')) updates.sortField = sort.value || null;
         if (!width.disabled && width.value !== (S.literal(args.width) || 'AUTO')) updates.width = S.quote(width.value);
         if (!align.disabled && align.value !== (S.literal(args.align) || 'START')) updates.align = S.quote(align.value);
@@ -479,7 +529,7 @@ async function recordType(st, body) {
       }, 'primary']]);
     };
     const design = () => {
-      if (!parsed) return h('p', { class: 'notice' }, 'Use Expression mode for this grid. Design mode needs a!gridField with individual a!gridColumn calls and named arguments.');
+      if (!parsed) return h('p', { class: 'notice' }, 'Use Expression mode for this grid. Design mode needs a!gridField or a!recordGridField with individual a!gridColumn calls and named arguments.');
       const initialSort = S.args(src, parsed.grid).initialSorts;
       const sorts = [['', 'Default order']];
       for (const { args } of parsed.columns) {
@@ -494,7 +544,7 @@ async function recordType(st, body) {
       return [h('div', { class: 'head slim' }, h('h3', {}, 'Columns'), !ro && btn('Add column', () => edit(), 'primary small')),
         table(['Label', 'Field', 'Sort by', 'Width', 'Alignment', ''], parsed.columns.map(({ args, span }, i) => {
           const label = S.literal(args.label) ?? args.label ?? 'Column ' + (i + 1), binding = S.columnBinding(rt, args.value);
-          const short = f => f?.replace(/^'?recordType![^.]+\./, '').replace(/'$/, '').replace('relationships.', '').replace('fields.', '').replace('.', ' › ');
+          const short = f => f?.replace(/^'?recordType![^.]+\./, '').replace(/'$/, '').replaceAll('relationships.', '').replace('fields.', '').replaceAll('.', ' › ');
           const move = by => change(S.move(src, span, by).src);
           return [ro ? label : btn(label, () => edit(parsed.columns[i]), 'small'), [binding?.link && icon('link', 'Link to record'), short(binding?.field) || 'Custom expression'],
             short(args.sortField) || '–', S.literal(args.width) || args.width || 'AUTO', S.literal(args.align) || args.align || 'START',

@@ -291,8 +291,19 @@ fn list_expr(o: &crate::store::Obj) -> String {
     // A designed list shows its own grid, but leaves the data to the platform
     if let Some(i) = t.find('(').filter(|_| t.contains("recordGridField") || t.starts_with("a!gridField")) {
         let data = if s(&o.data, "filterExpr").trim().is_empty() { format!("#\"{}{}\"", crate::store::TYPE, o.uuid) } else { format!("a!recordData(recordType: #\"{}{}\", filters: {})", crate::store::TYPE, o.uuid, s(&o.data, "filterExpr").trim().trim_start_matches('=')) };
-        let uf = if has_filters(o) && !t.contains("userFilters:") { "userFilters: \"#all\", " } else { "" };
-        if !t.contains("data:") { return format!("{}(label: \"{}\", showSearchBox: true, {uf}data: {data}, {}", &t[..i], o.data["plural"].as_str().unwrap_or("").replace('"', "\"\""), &t[i + 1..]) }
+        // A calculated cell can itself contain data: or userFilters:.
+        let grid = papillon_expr::parse(&t).ok();
+        // Only a grid at the root is read by argument. Wrapped or unparsed text keeps the older text check
+        let root = grid.as_ref().and_then(|e| match &e.kind {
+            papillon_expr::ExprKind::Call(f, args) if matches!(&f.kind, papillon_expr::ExprKind::Name(_, n) if n.eq_ignore_ascii_case("gridField") || n.eq_ignore_ascii_case("recordGridField")) => Some(args),
+            _ => None,
+        });
+        let supplied = |key: &str| match root {
+            Some(args) => args.iter().any(|a| a.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(key))),
+            None => t.contains(&format!("{key}:")),
+        };
+        let uf = if has_filters(o) && !supplied("userFilters") { "userFilters: \"#all\", " } else { "" };
+        if !supplied("data") { return format!("{}(label: \"{}\", showSearchBox: true, {uf}data: {data}, {}", &t[..i], o.data["plural"].as_str().unwrap_or("").replace('"', "\"\""), &t[i + 1..]) }
         return format!("{}({uf}{}", &t[..i], &t[i + 1..]);
     }
     auto_list(o)

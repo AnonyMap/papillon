@@ -1,4 +1,6 @@
 //! Read cached cell text from an XLSX. Never evaluate formulas or fetch external resources.
+mod display;
+use display::Styles;
 use crate::{host::PHost, office::{self, Parts, xml}};
 use anyhow::{bail, ensure, Context, Result};
 use papillon_expr::{QueryResult, Value};
@@ -8,7 +10,7 @@ use std::collections::BTreeMap;
 pub fn read(h: &PHost, args: &[Value], paged: bool) -> Result<Value> {
     let (ext, bytes) = office::input(h, args.first().context("Choose an Excel document")?)?;
     ensure!(ext == "xlsx", "Choose an .xlsx workbook");
-    sheet(&office::unpack(&bytes)?, args, paged)
+    sheet(&office::unpack(&bytes)?, args, paged, args.get(6).is_some_and(Value::truthy))
 }
 
 pub fn sheet_names(h: &PHost, doc: &Value, count: bool) -> Result<Value> {
@@ -151,7 +153,7 @@ fn check_page(count: usize, width: usize) -> Result<()> {
 // The whole worksheet can have millions of XML nodes. Keep only the open
 // elements, the current row and the requested page. Scan through the end
 // for the full width, row count and XML errors even on a short first page.
-fn rows(bytes: &[u8], strings: &Strings, columns: usize, stop: bool, start: usize, batch: i64)
+fn rows(bytes: &[u8], strings: &Strings, styles: &Styles, columns: usize, stop: bool, start: usize, batch: i64)
     -> Result<(usize, usize, Page)> {
     #[derive(Clone, Copy, PartialEq)]
     enum Tag { Sheet, Data, Row, Cell, Inline, Run, Text, Other }
@@ -162,6 +164,7 @@ fn rows(bytes: &[u8], strings: &Strings, columns: usize, stop: bool, start: usiz
     let (mut found, mut done) = (false, false);
     let (mut total, mut width, mut size) = (0, columns, 0usize);
     let (mut row, mut next) = (0, 0);
+    let mut style = 0;
     let (mut kind, mut value) = (String::new(), String::new());
     let mut cells = vec![];
     let (mut keep, mut blank) = (false, true);
@@ -172,12 +175,14 @@ fn rows(bytes: &[u8], strings: &Strings, columns: usize, stop: bool, start: usiz
                 ensure!(stack.len() < 128, "Worksheet nested too deeply");
                 let mut reference = None;
                 let mut ty = None;
+                let mut index = 0;
                 for attr in e.attributes() {
                     let attr = attr?;
                     let v = attr.decoded_and_normalized_value(Implicit1_0, reader.decoder())?;
                     match attr.key.as_ref() {
                         b"r" => reference = Some(v),
                         b"t" => ty = Some(v),
+                        b"s" => index = v.parse().unwrap_or(usize::MAX),
                         _ => {}
                     }
                 }
@@ -202,6 +207,7 @@ fn rows(bytes: &[u8], strings: &Strings, columns: usize, stop: bool, start: usiz
                         ensure!(col >= next && col < 16384, "Invalid worksheet column");
                         next = col+1;
                         if columns == 0 { width = width.max(next); }
+                        style = index;
                         kind = ty.unwrap_or_default().into_owned();
                         value.clear();
                         Cell
@@ -222,6 +228,11 @@ fn rows(bytes: &[u8], strings: &Strings, columns: usize, stop: bool, start: usiz
                     if let Some(s) = cell(&kind,&value,strings)? {
                         blank &= s.is_empty();
                         if keep {
+                            let shown = match kind.as_str() {
+                                "" | "n" => styles.show(style, s),
+                                _ => None,
+                            };
+                            let s = shown.as_deref().unwrap_or(s);
                             size += s.len();
                             ensure!(size <= 16 << 20, "Too much worksheet text. Choose a smaller page");
                             cells.push((next-1,Value::text(s)));
@@ -247,7 +258,7 @@ fn rows(bytes: &[u8], strings: &Strings, columns: usize, stop: bool, start: usiz
     Ok((total,width,page))
 }
 
-fn sheet(files: &Parts, args: &[Value], paged: bool) -> Result<Value> {
+fn sheet(files: &Parts, args: &[Value], paged: bool, raw: bool) -> Result<Value> {
     let third = args.get(2).unwrap_or(&Value::Null);
     let (offset, batch) = if paged {
         ensure!(third.fields().is_some() && third.field("sort").is_none_or(Value::is_empty), "Choose pagingInfo without sorting");
@@ -262,7 +273,9 @@ fn sheet(files: &Parts, args: &[Value], paged: bool) -> Result<Value> {
     let data = worksheet(files,args.get(1).unwrap_or(&Value::Null))?;
     let strings = files.get("xl/sharedStrings.xml").map(|part| shared_strings(part)).transpose()?.unwrap_or_default();
     let start = offset as usize + 1;
-    let (total,width,mut rows) = rows(data,&strings,columns as usize,stop,start,batch)?;
+    // Unreadable styles leave the cached text, as an unknown format does
+    let styles = if raw { Styles::default() } else { Styles::read(files).unwrap_or_default() };
+    let (total,width,mut rows) = rows(data,&strings,&styles,columns as usize,stop,start,batch)?;
     let count = total.saturating_sub(start-1).min(if batch < 0 {usize::MAX} else {usize::try_from(batch)?});
     check_page(count,width)?;
     let mut out = vec![];
@@ -288,7 +301,7 @@ fn cell_addresses() {
 
 #[test]
 fn worksheet_boundaries() {
-    let scan = |s:&str| rows(s.as_bytes(),&Strings::default(),0,false,1,1);
+    let scan = |s:&str| rows(s.as_bytes(),&Strings::default(),&Styles::default(),0,false,1,1);
     let open = "<x:worksheet xmlns:x='urn:x'><x:sheetData><x:row><x:c><x:v>1</x:v></x:c></x:row>";
     let end = "</x:sheetData></x:worksheet>";
     assert!(scan(&format!("{open}{end}")).is_ok());
@@ -331,6 +344,7 @@ pub fn named_cell(h: &PHost, args: &[Value]) -> Result<Value> {
             Value::map([("startIndex".into(), Value::Int(row as i64)), ("batchSize".into(), Value::Int(1))].into()),
         ],
         true,
+        args.get(3).is_some_and(Value::truthy),
     )?;
     Ok(data
         .field("data")
@@ -340,7 +354,8 @@ pub fn named_cell(h: &PHost, args: &[Value]) -> Result<Value> {
 }
 
 fn matrix(files: &Parts, tab: Value, start: Value) -> Result<Vec<Vec<Value>>> {
-    let data = sheet(files, &[Value::Null, tab, start], false)?;
+    // Imports and merges consume cached values independently of display styles.
+    let data = sheet(files, &[Value::Null, tab, start], false, true)?;
     Ok(data.field("result").unwrap().items().iter().map(|v| v.field("values").unwrap().items()).collect())
 }
 
@@ -506,4 +521,21 @@ fn shared_string_indices() {
     for bad in ["<sst><si>", "<sst/><sst/>", "<sst><si><t>&unknown;</t></si></sst>", "<!DOCTYPE sst><sst/>"] {
         assert!(shared_strings(bad.as_bytes()).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn date_system_and_raw_matrix() {
+    let mut files: Parts = [
+        ("xl/workbook.xml", r#"<workbook xmlns:r="urn:rel"><workbookPr date1904="1"/><sheets><sheet name="Days" r:id="s"/></sheets></workbook>"#),
+        ("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="s" Target="worksheets/days.xml"/></Relationships>"#),
+        ("xl/styles.xml", r#"<styleSheet><cellXfs><xf numFmtId="14"/></cellXfs></styleSheet>"#),
+        ("xl/worksheets/days.xml", "<worksheet><sheetData><row><c><v>0</v></c></row></sheetData></worksheet>"),
+    ].into_iter().map(|(name, text)| (name.to_string(), text.as_bytes().to_vec())).collect();
+    let shown = sheet(&files, &[], false, false).unwrap();
+    assert_eq!(shown.field("result").unwrap().items()[0].field("values").unwrap().items()[0].to_text(), "1/1/1904");
+    let raw = |f: &Parts| matrix(f,Value::Int(0),Value::Null).unwrap()[0][0].to_text();
+    assert_eq!(raw(&files), "0");
+    files.insert("xl/styles.xml".into(), b"<styleSheet>".to_vec());
+    assert_eq!(sheet(&files, &[], false, false).unwrap().field("result").unwrap().items()[0].field("values").unwrap().items()[0].to_text(), "0");
+    assert_eq!(raw(&files), "0");
 }
