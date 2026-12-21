@@ -15,6 +15,8 @@ use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::rc::Rc;
 
+mod events;
+
 type R<T> = Result<T, ExprError>;
 fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
 /// Attachment bytes all unsent mail may hold.
@@ -378,7 +380,7 @@ impl<'a> PHost<'a> {
             let value = row.field(key["name"].as_str().unwrap_or("")).filter(|v| !v.is_null()).ok_or_else(|| x("Missing key after write"))?;
             let table = self.record_table(&Value::obj("recordType", rel["target"].as_str().unwrap_or("")))?;
             let foreign = table.cols.iter().find(|c| !c.key && rel["to"] == c.uuid).ok_or_else(|| x("Choose an event foreign key"))?;
-            let mut event = Fields::new();
+            let mut inputs = Fields::new();
             for (name, input) in a {
                 let name = name.to_ascii_lowercase();
                 let Some((role, suffix)) = name.split_once("_uuid_") else { continue };
@@ -386,13 +388,12 @@ impl<'a> PHost<'a> {
                 if !matches!(role, "eventtype" | "timestamp" | "automationtype" | "user" | "comment") { continue }
                 let col = table.cols.iter().find(|c| !c.key && c.calc.is_none() && c.uuid == uuid && c.uuid != foreign.uuid)
                     .ok_or_else(|| x("An event field no longer matches the event record type"))?;
-                let items = input.items();
-                if items.len() > 1 { return err("Use one value per event field") }
-                event.insert(col.name.clone(), items.into_iter().next().unwrap_or(Value::Null));
+                inputs.insert(col.name.clone(), input.clone());
             }
-            if event.is_empty() { return err("Choose fields for the event") }
-            event.insert(foreign.name.clone(), value.clone());
-            self.insert_rows(&table, &Value::Typed(table.id.clone().into(), Arc::new(event)))?;
+            for mut event in events::rows(inputs)? {
+                event.insert(foreign.name.clone(), value.clone());
+                self.insert_rows(&table, &Value::Typed(table.id.clone().into(), Arc::new(event)))?;
+            }
         }
         Ok(())
     }

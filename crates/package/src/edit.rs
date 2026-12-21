@@ -237,6 +237,16 @@ pub fn group(xml: &str, c: &J, defined: &[J]) -> Result<String> {
     let d = doc(xml)?;
     let n = d.root_element().child("group").context("This isn't a group")?;
     let mut e = Edits::new(xml);
+    if let Some(remove) = c.get("removeSubgroup") {
+        let id = remove.as_str().filter(|id| !id.trim().is_empty()).context("Choose a packaged subgroup")?;
+        let groups = d.root_element().child("members").and_then(|m| m.child("groups")).context("No packaged subgroups")?;
+        let mut found = false;
+        for member in groups.kids("groupUuid").into_iter().filter(|u| u.all_text() == id) {
+            e.replace(member, String::new());
+            found = true;
+        }
+        ensure!(found, "This subgroup isn't in the package");
+    }
     if let Some(id) = c["addSubgroup"].as_str() {
         let members = d.root_element().child("members").context("Missing group members")?;
         let tag = format!("<groupUuid>{}</groupUuid>", esc(id));
@@ -426,6 +436,27 @@ mod tests {
     use super::*;
     use crate::{new, parse_object};
     fn make(kind: &str) -> Object { let (_, p, x) = new::object(&new::Spec { kind, name: "X_y", description: "", parent: "p", expression: "", ty: "", values: &[], params: &[], url: "", method: "GET" }).unwrap(); parse_object(&p, &x).unwrap() }
+
+    #[test] fn remove_only_the_selected_packaged_subgroup() {
+        let xml = r#"<groupHaul><group><name>Desk</name></group>
+            <members><users><userUuid>a</userUuid></users><groups keep="yes"><groupUuid>b</groupUuid><!--keep--><groupUuid>a</groupUuid><groupUuid>a</groupUuid></groups></members>
+            <admins><groups><groupUuid>a</groupUuid></groups></admins></groupHaul>"#;
+        let changed = group(xml, &json!({"removeSubgroup":"a"}), &[]).unwrap();
+        assert_eq!(changed, xml.replace("<groupUuid>a</groupUuid><groupUuid>a</groupUuid>", ""));
+        for id in [json!("a"), json!(""), json!(true)] {
+            assert!(group(&changed, &json!({"removeSubgroup":id}), &[]).is_err());
+        }
+    }
+
+    #[test] fn swap_and_readd_packaged_subgroups() {
+        let original = make("group");
+        let one = group(&original.xml, &json!({"addSubgroup":"a"}), &[]).unwrap();
+        let two = group(&one, &json!({"removeSubgroup":"a","addSubgroup":"b"}), &[]).unwrap();
+        assert_eq!(parse_object(&original.path, &two).unwrap().data["groups"], json!(["b"]));
+        let empty = group(&two, &json!({"removeSubgroup":"b"}), &[]).unwrap();
+        assert_eq!(parse_object(&original.path, &empty).unwrap().data["groups"], json!([]));
+        assert_eq!(group(&empty, &json!({"addSubgroup":"a"}), &[]).unwrap(), one);
+    }
 
     #[test] fn additive_schema_edits_leave_existing_mappings_in_place() {
         let fields = json!([{"name":"id", "type":"Integer", "key":true}]);

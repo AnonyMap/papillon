@@ -653,6 +653,7 @@ with sync_playwright() as p:
     builders.insights(adm, URL, person("dee")); done("filter process insights, restrict gateway details and download CSV")
     builders.timing_history(adm, URL); done("warn on timing rollover and preserve visit totals in CSV")
     builders.membership(adm, URL); done("group rules add and remove matches while keeping direct members")
+    builders.packaged_membership(adm, URL); done("package a subgroup, cancel removal, then remove and reopen")
     builders.paged_download(adm, URL); done("download a manual grid without changing page and search the archive")
     builders.event_history(adm, URL); done("an interface and record page show the same changed values")
     builders.entity_query(adm, URL); done("an entity query previews totals, reopens, cancels and undoes")
