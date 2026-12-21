@@ -73,6 +73,8 @@ In a record type's **Data Model**, **New relationship** joins it to another reco
 - **One to many**: the other record holds this one's key, such as a vehicle's maintenance visits.
 - **One to one**: as many to one, for a record that extends another.
 
+Choose **Kind** to update the suggested fields. If the related fields fail to load, choose **Retry** in the dialog. **Add** becomes available when both fields are selected.
+
 Queries follow relationships with `recordType!Request.relationships.department.fields.name`, and `a!queryRecordType` can filter, sort and group by fields across them.
 
 ### Many to many

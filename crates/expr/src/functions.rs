@@ -5,9 +5,12 @@ use crate::{ExprError, Result};
 use chrono::{Datelike, NaiveDate, Timelike};
 use std::cmp::Ordering;
 
+const TEXT_LIMIT: usize = 10_000_000;
+const TEXT_ERROR: &str = "This text would be longer than 10,000,000 bytes";
+
 /// One value may hold this much text. More would take the memory every other request needs.
 pub(crate) fn fits(bytes: usize) -> Result<()> {
-    if bytes > 10_000_000 { Err(ExprError::new("This text would be longer than 10,000,000 bytes")) } else { Ok(()) }
+    if bytes > TEXT_LIMIT { Err(ExprError::new(TEXT_ERROR)) } else { Ok(()) }
 }
 fn repeated(s: &str, n: usize) -> Result<String> { fits(s.len().saturating_mul(n))?; Ok(s.repeat(n)) }
 /// Adds days or milliseconds. Dates end near the year 262,000, and going past that would stop the request with a crash.
@@ -713,25 +716,32 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         }
         "a!rtd_getdefaultsummaryviewname" => Value::text("Summary"),
         "validateemailaddress" => map1(&g(0), &|v| Ok(Value::Bool(valid_email(&v.to_text()))))?,
-        "regexmatch" => Value::Bool(regex(&g(0), &g(2))?.is_match(&g(1).to_text()).map_err(regex_err)?),
-        "regexfirstmatch" => { let r = regex(&g(0), &g(2))?; let t = g(1).to_text(); Value::text(r.find(&t).map_err(regex_err)?.map_or("", |m| m.as_str())) }
-        "regexallmatches" => { let r = regex(&g(0), &g(2))?; let t = g(1).to_text(); let mut v = vec![]; for m in r.find_iter(&t) { v.push(Value::text(m.map_err(regex_err)?.as_str())) } Value::list(v) }
-        "regexsplit" => {
-            let r = regex(&g(0), &g(2))?;
+        "regexmatch" | "regexfirstmatch" | "regexallmatches" | "regexsplit" | "regexreplacefirst" | "regexreplaceall" => {
             let text = t(1);
-            let mut fields = vec![];
-            let mut last = 0;
-            for m in r.find_iter(&text) {
-                let m = m.map_err(regex_err)?;
-                if m.end() == 0 { continue }
-                if fields.len() >= 100_000 { return Err(ExprError::new("Too many split fields")) }
-                fields.push(Value::text(&text[last..m.start()]));
-                last = m.end();
+            fits(text.len())?;
+            let replace = matches!(n, "regexreplacefirst" | "regexreplaceall");
+            let r = regex(&g(0), &g(if replace { 3 } else { 2 }))?;
+            match n {
+                "regexmatch" => Value::Bool(r.is_match(&text).map_err(regex_err)?),
+                "regexfirstmatch" => Value::text(r.find(&text).map_err(regex_err)?.map_or("", |m| m.as_str())),
+                "regexallmatches" | "regexsplit" => {
+                    // Matches and split fields are disjoint slices of the checked input.
+                    let split = n == "regexsplit";
+                    let mut fields = vec![];
+                    let mut last = 0;
+                    for m in r.find_iter(&text) {
+                        let m = m.map_err(regex_err)?;
+                        if split && m.end() == 0 { continue }
+                        if split && fields.len() >= 100_000 { return Err(ExprError::new("Too many split fields")) }
+                        fields.push(Value::text(if split { &text[last..m.start()] } else { m.as_str() }));
+                        last = m.end();
+                    }
+                    if split { fields.push(Value::text(&text[last..])) }
+                    Value::list(fields)
+                }
+                _ => Value::text(regex_replace(&r, &text, &t(2), n == "regexreplacefirst")?),
             }
-            fields.push(Value::text(&text[last..]));
-            Value::list(fields)
         }
-        "regexreplacefirst" | "regexreplaceall" => { let r = regex(&g(0), &g(3))?; let (t, w) = (g(1).to_text(), g(2).to_text()); Value::text(regex_replace(&r, &t, &w, n == "regexreplacefirst")?) }
         "a!torecordidentifier" => map1(&g(1), &|id| Ok(Value::map([
             ("recordType".into(), g(0)), ("identifier".into(), id.clone())
         ].into_iter().collect())))?,
@@ -803,17 +813,31 @@ fn regex(p: &Value, flags: &Value) -> Result<fancy_regex::Regex> {
 fn regex_err(e: fancy_regex::Error) -> ExprError { ExprError::new(format!("The regular expression gave up: {e}")) }
 /// Replaces the first or all matches, with $1 or ${name} for groups. Errors instead of panicking when a pattern gives up.
 fn regex_replace(r: &fancy_regex::Regex, t: &str, with: &str, first: bool) -> Result<String> {
-    let (mut out, mut last) = (String::new(), 0);
+    // A single expansion can repeat a large capture many times. Stop before
+    // copying the first piece that would cross the limit.
+    struct Output(Vec<u8>);
+    impl std::io::Write for Output {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.len() > TEXT_LIMIT - self.0.len() { return Err(std::io::Error::other(TEXT_ERROR)) }
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    fits(with.len())?;
+    let (mut out, mut last) = (Output(vec![]), 0);
     for c in r.captures_iter(t) {
         let c = c.map_err(regex_err)?;
         let m = c.get(0).expect("group 0 always matches");
-        out.push_str(&t[last..m.start()]);
-        fancy_regex::Expander::default().append_expansion(&mut out, with, &c);
+        fits(out.0.len() + m.start() - last)?;
+        out.0.extend_from_slice(&t.as_bytes()[last..m.start()]);
+        fancy_regex::Expander::default().write_expansion(&mut out, with, &c).map_err(|_| ExprError::new(TEXT_ERROR))?;
         last = m.end();
         if first { break }
     }
-    out.push_str(&t[last..]);
-    Ok(out)
+    fits(out.0.len() + t.len() - last)?;
+    out.0.extend_from_slice(&t.as_bytes()[last..]);
+    Ok(String::from_utf8(out.0).expect("only UTF-8 text and captures"))
 }
 
 /// HMAC (RFC 2104) over a SHA-2 digest with the given block size.

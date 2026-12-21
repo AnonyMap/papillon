@@ -992,7 +992,7 @@ def main():
     b.set.update({"ai.provider": "openai", "ai.url": fake_ai(), "ai.model": "test-model", "ai.calls-per-user-hour": "3", "ai.max-tokens":"8192"})
     r = a.cli("configure", "--unattended", "--set", "server.prot=1"); check("a misspelled setting is refused", r.returncode and "server.prot" in r.stderr, r)
     a.set["procedures.query"] = "preview_note,log_note"
-    a.set["procedures.save"] = "log_note"
+    a.set["procedures.save"] = "log_note,seed_portal,quiet"
     b.set["integrations.allow-local"] = "true"
     b.set["tasks.email"] = "false"  # exercise the environment switch on this node
     b.set["branding.logo-requests-per-minute"] = "2"
@@ -1261,15 +1261,25 @@ def main():
             language sql stable as $$ select repeat(note,copies) $$;
         create function appdata.preview_note(note int, copies int) returns table(message int)
             language sql stable as $$ select note*copies $$;
+        create function appdata.seed_portal() returns int language plpgsql as $$
+            declare prior refcursor := 'prior'; begin open prior for select 31 as points; return 1; end $$;
+        create procedure appdata.quiet() language plpgsql as $$
+            declare spare refcursor := 'unused'; begin
+                insert into appdata.call_log values('quiet');
+                open spare for select 1;
+            end $$;
         create procedure appdata.log_note(in note text, out saved int, out amount float8, out small smallint, out day_saved date, out balance numeric, out token uuid, out details refcursor, out extra refcursor)
-            language plpgsql as $$ declare prior refcursor := 'prior'; probe integer; begin
+            language plpgsql as $$ declare prior refcursor := 'prior'; spare refcursor := 'not "returned"'; probe integer; begin
                 insert into appdata.call_log values(note);
                 if note='seed' then
-                    open prior for select 31 as points;
+                    open spare for select 2;
                 elsif note='borrow' then
                     details := 'prior';
                     return;
                 elsif note='verify' then
+                    if exists(select from pg_cursors where name in ('unused','not "returned"')) then
+                        raise exception 'leaked cursor';
+                    end if;
                     fetch next from prior into probe;
                     if probe is distinct from 31 or current_setting('statement_timeout')='1s' then
                         raise exception 'wrong portal or timeout';
@@ -1283,6 +1293,12 @@ def main():
                 elsif note='bytes' then
                     open details for select repeat('x',5000000) as message;
                     open extra for select repeat('y',5000000) as message;
+                elsif note='exact' then
+                    -- {"points":7,"message":""} takes 25 bytes before adding the text.
+                    open details for select 7 as points, repeat('x',8388608-25) as message;
+                elsif note='midbatch' then
+                    -- Row three would fail if fetched after the second takes us over budget.
+                    open details for select repeat('x', 5000000 + 1/(i-3)) as message from generate_series(1,3) i;
                 elsif note='large' then
                     open details for select generate_series(1,10001) as points;
                 else
@@ -1322,21 +1338,26 @@ def main():
     check("log SQLSTATE without procedure text", "Stored procedure failed: P0001" in log and 'Stored procedure failed: "rejected"' not in log)
     eq("oversized procedure cursor handled",form.send("Note","large")[0],200)
     eq("cursor overflow reaches error callback",find(form.ui,labelled("Result"))["value"],"Cursor returned more than 10000 rows")
-    for note_key, reason in [("split","Cursor returned more than 10000 rows"),("bytes","Cursor results exceed 8 MiB")]:
+    for note_key, reason in [("split","Cursor returned more than 10000 rows"),("bytes","Cursor results exceed 8 MiB"),("midbatch","Cursor results exceed 8 MiB")]:
         eq("combined cursor overflow handled",form.send("Note",note_key)[0],200)
         eq("combined cursor limit",find(form.ui,labelled("Result"))["value"],reason)
     eq("only the successful call persists",sql_one("select note from appdata.call_log"),note)
-    # Stay in one transaction. The second call must leave the first call's
-    # unrelated portal untouched. The last call reuses the returned cursor name.
+    eq("exact cursor budget accepted",form.send("Note","exact")[0],200)
+    eq("exact budget reaches success callback",find(form.ui,labelled("Result"))["value"],{"$dec":-9907.625})
+    # A function gives the caller a portal before any procedures run. Procedures
+    # must leave it alone, close their own extras and restore the caller's timeout.
     def invocation(key, seconds):
         return save_note.replace("save!value",f'"{key}"').replace('inputs:',f'timeout:{seconds},inputs:')
-    actions = ",".join(invocation(key,seconds) for key,seconds in [("seed",1),("borrow",1),("verify",30)])
+    before = ','.join(f'a!executeStoredProcedureOnSave(dataSource:"appdata",procedureName:"{name}")' for name in ["seed_portal","quiet"])
+    actions = before + "," + ",".join(invocation(key,seconds) for key,seconds in [("seed",1),("borrow",1),("verify",30)])
     probe = Screen(adm,kind="preview",expression=f'''a!localVariables(local!result,
         {{a!buttonWidget(label:"Probe",saveInto:{{{actions}}}),a!textField(label:"Result",readOnly:true,value:local!result)}})''')
-    eq("three calls in one save",probe.send("Probe")[0],200)
-    eq("failed call preserves caller portal and timeout",find(probe.ui,labelled("Result"))["value"],{"$dec":-9907.625})
+    eq("five calls in one save",probe.send("Probe")[0],200)
+    eq("only the caller portal survives and timeout is restored",find(probe.ui,labelled("Result"))["value"],{"$dec":-9907.625})
     eq("borrowed cursor rejected",sql_one("select count(*) from appdata.call_log where note='borrow'"),"0")
-    assert sql("drop procedure appdata.log_note; drop function appdata.preview_note(text,int), appdata.preview_note(int,int); drop table appdata.call_log")
+    eq("procedure without outputs succeeded",sql_one("select count(*) from appdata.call_log where note='quiet'"),"1")
+    eq("procedure with extra cursor succeeded",sql_one("select count(*) from appdata.call_log where note='seed'"),"1")
+    assert sql("drop function appdata.seed_portal; drop procedure appdata.quiet; drop procedure appdata.log_note; drop function appdata.preview_note(text,int), appdata.preview_note(int,int); drop table appdata.call_log")
     import saml
     saml.exercise(adm, Client(a), TMP, eq, sql_one)
     P = {}
@@ -3890,12 +3911,14 @@ def main():
     with zipfile.ZipFile(large,"w",zipfile.ZIP_DEFLATED) as z:
         z.writestr("xl/workbook.xml", '<workbook xmlns:r="urn:rels"><sheets><sheet name="Big" r:id="r1"/></sheets></workbook>')
         z.writestr("xl/_rels/workbook.xml.rels", '<Relationships><Relationship Id="r1" Target="worksheets/big.xml"/></Relationships>')
+        z.writestr("xl/sharedStrings.xml", '<sst>'+'<si><t>x</t></si>'*166667+'<si><t>Last</t></si></sst>')
         z.writestr("xl/worksheets/big.xml", '<worksheet><sheetData>'+'<row><c><v>1</v></c></row>'*125000+
-                   '<row><c t="inlineStr"><is><r><t>A &amp; </t></r><rPh><t>skip</t></rPh><r><t>&#66;</t></r></is></c></row><row><c/><c/></row></sheetData></worksheet>')
+                   '<row><c t="inlineStr"><is><r><t>A &amp; </t></r><rPh><t>skip</t></rPh><r><t>&#66;</t></r></is></c></row><row><c/><c t="s"><v>166667</v></c></row></sheetData></worksheet>')
     big = 'todocument("'+adm.upload("big.xlsx",large.getvalue())+'")'
     c, r = excel(f'readexcelsheetpaging({big},0,a!pagingInfo(125001,1))')
     assert c == 200, r
     eq("stream large sheet through last page", (r["value"]["totalCount"],r["value"]["data"]), (125002,[{"values":["A & B",None]}]))
+    eq("last shared string beyond the DOM limit",excel(f'readexcelcellbyname({big},"B125002")')[1]["value"],"Last")
     eq("large unpaged result refused",excel(f'readexcelsheet({big},0,0)')[0],400)
     eq("malformed workbook refused",excel('readexcelsheet(todocument("'+adm.upload("bad.xlsx",b"no")+'"),0,0)')[0],400)
 
@@ -4629,6 +4652,9 @@ def main():
             recordType:'recordType!EQ Request', recordIdentifier:{event_id},{options})""").ui
     eq("event filter uses operation before custom labels",filtered_events('operations:"updated",actors:touser("admin")')["events"],history()[:1])
     eq("history paging starts at one",filtered_events("pagingInfo:a!pagingInfo(2,1)")["events"],history()[1:])
+    eq("all history",filtered_events("pagingInfo:a!pagingInfo(1,-1)")["events"],history())
+    eq("all remaining history",filtered_events("pagingInfo:a!pagingInfo(2,-1)")["events"],history()[1:])
+    eq("other negative batches remain invalid",filtered_events("pagingInfo:a!pagingInfo(1,-2)").get("unavailable"),True)
     eq("filter before paging",filtered_events('operations:"Created",pagingInfo:a!pagingInfo(1,1)')["events"],history()[1:])
     eq("oldest event before paging", filtered_events('pagingInfo:a!pagingInfo(1,1,a!sortInfo("at",true))')["events"], history()[1:])
     eq("actor ties sort by operation before custom labels",filtered_events('pagingInfo:a!pagingInfo(1,2,{a!sortInfo("actor",true),a!sortInfo("operation",true)})')["events"],history()[::-1])

@@ -629,4 +629,18 @@ fn lookup_cleanwithtrim_urldecode_percentiles_and_updatecdt() {
     ] { assert_eq!(run(src).to_text(), want, "{src}"); }
     fails("percentile({1,2}, 2)", "fraction from 0 to 1");
     fails("quartile({}, 1)", "at least one number");
+
+fn regex_text_limits() {
+    let env = Env::root();
+    let ctx = Ctx::new(&NullHost);
+    env.set("ri", "s", Value::text("é".repeat(5_000_001)));
+    for name in ["regexmatch", "regexfirstmatch", "regexallmatches", "regexsplit", "regexreplacefirst", "regexreplaceall"] {
+        let e = ctx.run(&format!(r#"{name}("z",ri!s,"")"#), &env).unwrap_err();
+        assert!(e.message.contains("10,000,000 bytes"), "{name}: {e}");
+    }
+    env.set("ri", "s", Value::text("é".repeat(2_500_000)));
+    assert_eq!(ctx.run(r#"regexreplacefirst("(.+)",ri!s,"$1$1")"#, &env).unwrap().to_text().len(), 10_000_000);
+    for expr in [r#"regexreplacefirst("(.+)",ri!s,"$1$1$1")"#, r#"regexreplaceall("a","aab",ri!s)"#] {
+        assert!(ctx.run(expr, &env).unwrap_err().message.contains("10,000,000 bytes"));
+    }
 }
