@@ -62,8 +62,11 @@ impl Drop for EnvInner {
         if RELEASE.try_with(move |q| q.borrow_mut().push(item)).is_err() { return }
         // Only the outermost release empties the queue
         if RELEASING.try_with(|r| r.replace(true)).unwrap_or(true) { return }
+        // Reset even if freeing something panics, or later scopes would wait in the queue forever
+        struct Done;
+        impl Drop for Done { fn drop(&mut self) { let _ = RELEASING.try_with(|r| r.set(false)); } }
+        let _done = Done;
         while let Some(next) = RELEASE.with(|q| q.borrow_mut().pop()) { drop(next) }
-        RELEASING.with(|r| r.set(false));
     }
 }
 
