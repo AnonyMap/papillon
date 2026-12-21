@@ -189,6 +189,7 @@ create table if not exists pp_mailbox (
   due timestamptz not null default now(), checked timestamptz, error text, validity bigint, last_uid bigint not null default 0,
   unique(host,port,username));
 alter table pp_mailbox add column if not exists authserv_id text not null default '';
+alter table pp_mailbox add column if not exists senders text not null default '';
 alter table pp_user add column if not exists otp bytea;
 alter table pp_user add column if not exists otp_pending bytea;
 alter table pp_user add column if not exists otp_until timestamptz;

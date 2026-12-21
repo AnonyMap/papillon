@@ -3346,6 +3346,12 @@ def main():
         assert adm("PUT", box, dict(cfg, password=""))[0] == 200
         assert until(lambda: status()["checked"]), status()
         eq("two engine nodes and a repoll keep one process per UID", [(p["subject"], len(p["attachments"])) for p in deliveries()], [("Réparation", 2), ("Next", 0)])
+        eq("a sender list takes addresses and domains only", adm("PUT", box, dict(cfg, password="", senders="not an address"))[0], 400)
+        send_mail("Third")
+        seen = status()["lastUid"]
+        assert adm("PUT", box, dict(cfg, password="", senders="other.org"))[0] == 200
+        assert until(lambda: status()["checked"] and status()["lastUid"] > seen), status()
+        eq("mail from senders not on the list is skipped", (status()["senders"], len(deliveries())), ("other.org", 2))
         eq("delete the mailbox", adm("DELETE", box)[0], 200)
         eq("no more polls", adm("GET", boxes)[1]["mailboxes"], [])
 

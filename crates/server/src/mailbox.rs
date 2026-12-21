@@ -31,7 +31,7 @@ pub fn route(app: &App, r: &Req, u: &auth::User, path: &[&str], c: &mut Conn) ->
         ("GET", []) => {
             let models: Vec<_> = app.store.fresh(c)?.of("processModel").iter().map(|o| json!({"id":o.uuid,"name":o.name})).collect();
             let boxes: Vec<serde_json::Value> = c.query("select jsonb_build_object('id',id,'host',host,'port',port,'tls',tls,'username',username,
-                'model',model,'runAs',run_as,'enabled',enabled,'checked',checked,'error',error,'lastUid',last_uid,'authservId',authserv_id) from pp_mailbox order by host,username", &[])?
+                'model',model,'runAs',run_as,'enabled',enabled,'checked',checked,'error',error,'lastUid',last_uid,'authservId',authserv_id,'senders',senders) from pp_mailbox order by host,username", &[])?
                 .iter().map(|r| r.get(0)).collect();
             return Ok(Resp::json(json!({"mailboxes": boxes, "models": models})))
         }
@@ -43,15 +43,16 @@ pub fn route(app: &App, r: &Req, u: &auth::User, path: &[&str], c: &mut Conn) ->
             let enabled = j["enabled"].as_bool().context("Choose whether to poll")?;
             let verifier = get("authservId");
             ensure!(verifier.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)), "Use the mail server's Authentication-Results identifier");
+            let senders = senders(&j["senders"])?;
             let pw = j["password"].as_str().unwrap_or("");
             ensure!(!pw.contains(['\r','\n','\0']), "Invalid password");
             let secret = (!pw.is_empty()).then(|| auth::encrypt(app.cfg.get("secret.key"), pw)).transpose()?;
             if let [id] = path {
                 // A saved password and UID cursor belong to one endpoint only.
                 let mut t = c.transaction()?;
-                ensure!(t.execute("update pp_mailbox set secret=coalesce($2,secret),model=$3,run_as=$4,enabled=$5,authserv_id=$6,
-                    due=now(),revision=revision+1,error=null,checked=null where id=$1", &[id,&secret,&model,&user.username,&enabled,&verifier])? == 1, "Mailbox no longer exists");
-                crate::store::audit(&mut t, &u.username, "mailbox.change", id, &format!("runs as {}{}", user.username, if enabled { "" } else { ", off" }))?;
+                ensure!(t.execute("update pp_mailbox set secret=coalesce($2,secret),model=$3,run_as=$4,enabled=$5,authserv_id=$6,senders=$7,
+                    due=now(),revision=revision+1,error=null,checked=null where id=$1", &[id,&secret,&model,&user.username,&enabled,&verifier,&senders])? == 1, "Mailbox no longer exists");
+                crate::store::audit(&mut t, &u.username, "mailbox.change", id, &format!("runs as {}{}{}", user.username, if enabled { "" } else { ", off" }, if senders.is_empty() { "" } else { ", listed senders only" }))?;
                 t.commit()?;
                 note("mailbox.change", id);
             } else {
@@ -64,8 +65,8 @@ pub fn route(app: &App, r: &Req, u: &auth::User, path: &[&str], c: &mut Conn) ->
                 let id = uuid::Uuid::new_v4().to_string();
                 let secret = secret.context("Enter the mailbox password")?;
                 let mut t = c.transaction()?;
-                ensure!(t.execute("insert into pp_mailbox(id,host,port,tls,username,secret,model,run_as,enabled,authserv_id)
-                    values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) on conflict do nothing", &[&id,&host,&port,&tls,&login,&secret,&model,&user.username,&enabled,&verifier])? == 1, "That mailbox is already configured");
+                ensure!(t.execute("insert into pp_mailbox(id,host,port,tls,username,secret,model,run_as,enabled,authserv_id,senders)
+                    values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) on conflict do nothing", &[&id,&host,&port,&tls,&login,&secret,&model,&user.username,&enabled,&verifier,&senders])? == 1, "That mailbox is already configured");
                 crate::store::audit(&mut t, &u.username, "mailbox.add", &id, &format!("{host}, runs as {}", user.username))?;
                 t.commit()?;
                 note("mailbox.add", &id);
@@ -98,7 +99,7 @@ pub fn worker(app: &App) {
 fn work(app: &App) -> Result<bool> {
     let Some(row) = app.pool.get()?.query_opt("update pp_mailbox set due=now()+interval '1 minute',revision=revision+1
         where id=(select id from pp_mailbox where enabled and due<=now() order by due limit 1 for update skip locked)
-        returning id,revision,host,port,tls,username,secret,model,run_as,validity,last_uid,authserv_id", &[])? else { return Ok(false) };
+        returning id,revision,host,port,tls,username,secret,model,run_as,validity,last_uid,authserv_id,senders", &[])? else { return Ok(false) };
     let (id, rev): (&str, i64) = (row.get(0), row.get(1));
     // Only publish fixed messages. IMAP errors can quote credentials or message contents.
     let error = poll(app, &row).err().map(|e| e.to_string());
@@ -148,6 +149,7 @@ fn receive(app: &App, row: &postgres::Row, stream: impl Read + Write) -> Result<
         let data = session.uid_fetch(uid.to_string(), "(UID BODY.PEEK[])").context("Cannot fetch message")?;
         let raw = data.iter().find(|m| m.uid == Some(uid)).and_then(|m| m.body()).context("Missing message")?;
         if raw.len() as u64 > max { skip(app, row, validity, uid.into(), "it is over the size limit")?; continue }
+        if !listed(raw, row.get(11), row.get(12)) { skip(app, row, validity, uid.into(), "its sender isn't on the mailbox's list")?; continue }
         if let Err(e) = deliver(app, row, validity, uid.into(), raw) {
             // Database and mailbox changes are worth retrying; anything about the message itself isn't
             if e.chain().any(|x| x.downcast_ref::<postgres::Error>().is_some() || x.to_string() == "Mailbox changed") {
@@ -158,6 +160,43 @@ fn receive(app: &App, row: &postgres::Row, stream: impl Read + Write) -> Result<
     }
     let _ = session.logout();
     Ok(())
+}
+
+/// The addresses and domains a mailbox takes mail from, one per line or comma. Empty takes everyone.
+fn senders(j: &serde_json::Value) -> Result<String> {
+    let text = j.as_str().unwrap_or("");
+    let list: Vec<String> = text.split([',', '\n', ' ', ';']).map(|s| s.trim().trim_start_matches('@').to_ascii_lowercase()).filter(|s| !s.is_empty()).collect();
+    ensure!(list.len() <= 200, "List at most 200 senders");
+    for s in &list {
+        ensure!(s.len() <= 254 && s.matches('@').count() <= 1 && !s.ends_with('@') && s.contains('.')
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_+@".contains(&b)), "{s} isn't an email address or domain");
+    }
+    Ok(list.join(", "))
+}
+/// Whether a message's sender is on the list. With a trusted mail server, the sender must also be one DMARC vouched for,
+/// as anyone can write any From address.
+fn listed(raw: &[u8], trusted: &str, senders: &str) -> bool {
+    if senders.is_empty() { return true }
+    let Some(mail) = MessageParser::default().parse(raw) else { return false };
+    let sender = mail.from().and_then(|a| a.first()).and_then(|a| a.address()).unwrap_or_default().to_ascii_lowercase();
+    if !trusted.is_empty() && authentication_results(&mail, trusted, &sender)["fromAuthenticated"] != true { return false }
+    let Some((_, domain)) = sender.rsplit_once('@') else { return false };
+    senders.split(", ").any(|s| if s.contains('@') { s == sender } else { s == domain })
+}
+#[test]
+fn listed_senders() {
+    let raw = b"From: Ana <Ana@Example.org>\r\nAuthentication-Results: mx; dmarc=pass header.from=example.org\r\n\r\nbody";
+    assert!(listed(raw, "", ""));
+    assert!(listed(raw, "", "example.org"));
+    assert!(listed(raw, "", "ana@example.org, other.org"));
+    assert!(!listed(raw, "", "bo@example.org"));
+    assert!(!listed(raw, "", "sub.example.org"));
+    assert!(listed(raw, "mx", "example.org"));
+    assert!(!listed(raw, "gateway", "example.org"));
+    assert!(!listed(b"Subject: none\r\n\r\n", "", "example.org"));
+    assert_eq!(senders(&json!("@Example.org\n ana@other.org, ")).unwrap(), "example.org, ana@other.org");
+    assert!(senders(&json!("a@b@c.org")).is_err());
+    assert!(senders(&json!("localhost")).is_err());
 }
 
 fn skip(app: &App, row: &postgres::Row, validity: i64, uid: i64, why: &str) -> Result<()> {
