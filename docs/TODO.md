@@ -16,7 +16,7 @@ Order within a section is roughly by value.
 
 - [ ] Extend import checks to custom type namespaces beyond the standard Appian prefix and fixed links in email templates. Review shared-table candidates against keys, column types and security before offering a mapping. See [imported forms and processes](COMPATIBILITY.md#imported-forms-and-processes).
 - [ ] Compare single-output decisions, removed interface inputs and user picker visibility with a live environment. Measure dynamic action label costs on large grids. Robot execution still requires a substitute.
-- [ ] Structural edits to imported definitions (replacing a field, restructuring a decision, changing the number of gateway rules) can regenerate parts of the XML. Keep the original parts, as small edits do. Let Workbench take a packaged subgroup out of a group again.
+- [ ] Structural edits to imported definitions (replacing a field, restructuring a decision, changing the number of gateway rules) can regenerate parts of the XML. Keep the original parts, as small edits do.
 - [ ] Check chart colors (RAINFOREST), ring width and percentage rounding against a live environment. Event history lists the latest 5,000 events from up to 20 sources and has no replies or subscriptions.
 - [ ] Page or aggregate reports over data store entities above 25,000 rows, and measure imported applications with many users at once.
 
@@ -56,7 +56,7 @@ Order within a section is roughly by value.
 
 - [ ] Map existing numeric document references during migration and handle upload folder permissions. Verify image links after data changes made outside Papillon.
 
-- [ ] Support multiple captured events per record, threaded replies and notifications.
+- [ ] Threaded replies and notifications on event history. Compare several captured events per record with a live system.
 - [ ] Compare built-in Active Tasks visibility and columns with a live installation. Extend runtime type IDs to lists and complex values.
 - [ ] Preserve unrecognized portal, data store and XSD settings during structural edits. Map remote AI skills and plug-in connectors to local implementations.
 
@@ -78,7 +78,7 @@ Order within a section is roughly by value.
 
 ## Processes
 
-- [ ] Extend Observatory beyond 92 days and 5,000 matching runs while keeping report costs bounded. Preserve task assignment history across archiving and label steps by the model version used at execution. See [current report limits](OPERATIONS.md#process-insights).
+- [ ] Let Observatory summarise more than 5,000 matching runs in one report while keeping its cost bounded. Longer ranges page in 92-day windows. See [current report limits](OPERATIONS.md#process-insights).
 
 - [ ] Compare timer start recurrence, process alert recipients and cleanup actions with real Appian packages. Papillon uses XML extensions and preserves unverified native cleanup codes.
 
