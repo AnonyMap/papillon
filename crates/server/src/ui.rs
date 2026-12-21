@@ -327,6 +327,9 @@ pub fn export(h: &PHost, id: &str, screen_id: Option<String>, format: Option<Str
     download_grid(h, &ctx, &rt.name, format, || Ok(ctx.run(&expr, &env)?))
 }
 
+/// The system marking, for files that leave the browser.
+fn marking(h: &PHost) -> Result<String> { h.app.cfg.effective(&mut h.c.borrow_mut(), "marking.text") }
+
 fn grid_downloads(src: &J) -> bool {
     matches!(s(src,"kind"), "preview" | "report" | "page" | "record" | "recordList" | "task")
 }
@@ -411,7 +414,7 @@ fn download_grid(h: &PHost, ctx: &Ctx, name: &str, format: Option<String>, rende
     }
     if xlsx {
         return Ok(crate::http::Resp::bytes("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            crate::excel::grid(output)?).file(&format!("{name}.xlsx")))
+            crate::excel::grid(output, &marking(h)?)?).file(&format!("{name}.xlsx")))
     }
     Ok(crate::http::Resp::bytes("text/csv; charset=utf-8", output.into_bytes()).file(&format!("{name}.csv")))
 }

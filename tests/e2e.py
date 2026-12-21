@@ -4830,6 +4830,16 @@ def main():
             values = [[c.findtext(".//{*}t") or "" for c in row] for row in sheet.findall(".//{*}row")]
             eq("workbook headers and all pages match CSV", [dict(zip(values[0],row)) for row in values[1:]], data)
             eq("grid exports no formulas",sheet.findall(".//{*}f"),[])
+            eq("no marking unless one is set",sheet.findall(".//{*}headerFooter"),[])
+        marking = "/suite/api/admin/settings/marking.text"
+        eq("set a system marking", adm("PUT", marking, {"value": "CUI"})[0], 200)
+        try:
+            code, body, _ = adm.raw("GET", export+"&format=xlsx", node=b)
+            with zipfile.ZipFile(io.BytesIO(body)) as book:
+                sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+                eq("workbook pages print the marking",[sheet.findtext(".//{*}oddHeader"),sheet.findtext(".//{*}oddFooter")],["&CCUI","&CCUI"])
+        finally:
+            adm("DELETE", marking)
         eq("export covers every page exactly once", (len(data), len({r["ID"] for r in data})), (every+31, every+31))
     finally:
         assert sql("delete from appdata.eq_request where title like 'CSV test %'")

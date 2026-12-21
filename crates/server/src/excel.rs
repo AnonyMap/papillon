@@ -465,8 +465,21 @@ pub fn merge(h: &PHost, docs: &Value, name: &str, folder: Option<&str>) -> Resul
 const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 fn sheet_start() -> String { format!(r#"<worksheet xmlns="{NS}"><sheetData>"#) }
 
-pub fn grid(body: String) -> Result<Vec<u8>> {
-    workbook(vec![("Records".into(), sheet_start() + &body + "</sheetData></worksheet>")])
+/// One worksheet of rows. A system marking prints at the top and bottom of every page.
+pub fn grid(body: String, marking: &str) -> Result<Vec<u8>> {
+    workbook(vec![("Records".into(), sheet_start() + &body + "</sheetData>" + &print_marking(marking) + "</worksheet>")])
+}
+fn print_marking(marking: &str) -> String {
+    let text = marking.trim();
+    if text.is_empty() { return String::new() }
+    // In header codes & starts a command, so a literal one is doubled
+    let text = quick_xml::escape::escape(text.replace('&', "&&")).into_owned();
+    format!("<headerFooter><oddHeader>&amp;C{text}</oddHeader><oddFooter>&amp;C{text}</oddFooter></headerFooter>")
+}
+#[test]
+fn marking_prints_on_every_page() {
+    assert_eq!(print_marking(" "), "");
+    assert_eq!(print_marking("CUI & <X>"), "<headerFooter><oddHeader>&amp;CCUI &amp;&amp; &lt;X&gt;</oddHeader><oddFooter>&amp;CCUI &amp;&amp; &lt;X&gt;</oddFooter></headerFooter>");
 }
 
 fn workbook(sheets: Vec<(String,String)>) -> Result<Vec<u8>> {
