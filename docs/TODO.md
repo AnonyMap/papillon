@@ -60,7 +60,6 @@ Order within a section is roughly by value.
 - [ ] Compare built-in Active Tasks visibility and columns with a live installation. Extend runtime type IDs to lists and complex values.
 - [ ] Preserve unrecognized portal, data store and XSD settings during structural edits. Map remote AI skills and plug-in connectors to local implementations.
 
-- [ ] Extend the [generated Update check](DATA.md#generate-forms-and-a-summary) across tasks and timers before Write Records. Today the lock lasts only through the submit transaction.
 - [ ] Aggregate across separate collections when grouping by items from one of them. Grouping and measuring the same collection works.
 - [ ] Excel imports with custom mappings and formats, plus merges preserving styles and formulas
 - [ ] Offline review of legacy embedded values before upgrading. [Schema 6](ARCHITECTURE.md#records) reports conversion counts, but separators inside old text can look like extra fields or list items.
@@ -79,9 +78,9 @@ Order within a section is roughly by value.
 
 ## Processes
 
-- [ ] Extend Observatory beyond 92 days and 5,000 matching runs while keeping report costs bounded. Show when the 500-visit timing history has rolled over. Preserve task assignment history across archiving and label steps by the model version used at execution. See [current report limits](OPERATIONS.md#process-insights).
+- [ ] Extend Observatory beyond 92 days and 5,000 matching runs while keeping report costs bounded. Preserve task assignment history across archiving and label steps by the model version used at execution. See [current report limits](OPERATIONS.md#process-insights).
 
-- [ ] Compare timer start recurrence, process alert recipients and cleanup actions with real Appian packages. Papillon uses XML extensions and preserves unverified native cleanup codes. Extend monitoring repair to document and other specialized variable types.
+- [ ] Compare timer start recurrence, process alert recipients and cleanup actions with real Appian packages. Papillon uses XML extensions and preserves unverified native cleanup codes.
 
 - [ ] Separate knowledge center policies
 - [ ] Verify Start Process outputs and the new service identifiers against real exports. A child that waits needs a synchronous subprocess for final outputs.
