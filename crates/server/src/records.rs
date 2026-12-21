@@ -985,23 +985,43 @@ fn run(c: &mut impl GenericClient, sql: &str, args: &[Option<String>]) -> R<Vec<
     let p: Vec<&(dyn postgres::types::ToSql + Sync)> = args.iter().map(|a| a as _).collect();
     c.query(sql, &p).map_err(db)
 }
-/// The whole result is held in memory, so a query without paging can't take the node down.
+
+// Entity queries run on the host. Record queries use its restricted reader.
+pub(crate) trait QueryReader: papillon_expr::Host {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn entity_max_kb(&self, _c: &mut postgres::Client) -> R<u32> { err("An entity query needs the application host") }
+}
+impl QueryReader for crate::host::Reader<'_> {}
+impl QueryReader for crate::host::PHost<'_> {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn entity_max_kb(&self, c: &mut postgres::Client) -> R<u32> {
+        let value = self.app.cfg.effective_on(c, "query.max-kb").map_err(|e| ExprError::new(e.to_string()))?;
+        value.parse().map_err(|_| ExprError::new("query.max-kb must be a whole number above 0"))
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-const MOST_BYTES: usize = 128 << 20;
+fn add_row(held: &mut u64, bytes: usize, fields: usize, max_kb: u32) -> R<()> {
+    // Each decoded field also carries its name and a slot in the row.
+    *held += bytes as u64 + fields as u64 * 130;
+    if *held > u64::from(max_kb) * 1024 {
+        let limit = papillon_expr::functions::group_thousands(&max_kb.to_string());
+        return err(format!("This query returns more than {limit} KiB (query.max-kb). Use a smaller batch size, filter it or aggregate it"))
+    }
+    Ok(())
+}
 
 // Stream one ordered result, so inserts cannot move a row across page boundaries.
 // Decode as rows arrive instead of holding a second copy of a large report.
-fn read_rows<T>(c: &mut impl GenericClient, sql: &str, args: &[Option<String>], stream: bool, decode: impl FnMut(&postgres::Row) -> T) -> R<Vec<T>> {
+fn read_rows<T>(c: &mut impl GenericClient, sql: &str, args: &[Option<String>], max_kb: Option<u32>, decode: impl FnMut(&postgres::Row) -> T) -> R<Vec<T>> {
     #[cfg(not(target_arch = "wasm32"))]
-    if stream {
+    if let Some(max_kb) = max_kb {
         let mut decode = decode;
         use postgres::fallible_iterator::FallibleIterator;
         let mut rows = c.query_raw(sql, args.iter()).map_err(db)?;
         let (mut out, mut held) = (vec![], 0);
         while let Some(row) = rows.next().map_err(db)? {
-            // Each decoded field also carries its name and a slot in the row
-            held += row.raw_size_bytes() + row.len() * 130;
-            if held > MOST_BYTES { return Err(papillon_expr::ExprError::new("This query returns too much data to hold at once (128 MiB). Page or aggregate it")) }
+            add_row(&mut held, row.raw_size_bytes(), row.len(), max_kb)?;
             out.push(decode(&row));
         }
         return Ok(out)
@@ -1035,13 +1055,17 @@ pub fn alike(record: &J, datatype: &J) -> bool {
 }
 /// The stored columns alone. A field measured from related records isn't stored.
 fn stored(t: &Table) -> Vec<String> { t.cols.iter().map(|x| if x.measure.is_some() { "null::text".into() } else { format!("t0.{}::text", ident(&x.column)) }).collect() }
-fn rows(c: &mut impl GenericClient, t: &Table, cols: &[String], tail: &str, args: &[Option<String>]) -> R<Vec<Fields>> {
+fn rows(c: &mut impl GenericClient, t: &Table, cols: &[String], tail: &str, args: &[Option<String>], max_kb: Option<u32>) -> R<Vec<Fields>> {
     if cols.is_empty() { return err(format!("{} has no fields", t.name)) }
-    read_rows(c, &format!("select {} from {} t0 {tail}", cols.join(", "), t.sql()), args, t.rt.is_none(), |r|
+    read_rows(c, &format!("select {} from {} t0 {tail}", cols.join(", "), t.sql()), args, max_kb, |r|
         t.cols.iter().enumerate().map(|(i, x)| (x.name.clone(), read(r.get(i), &x.ty))).collect())
 }
 
-pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, guards: &Guards, reader: &dyn papillon_expr::Host) -> R<QueryResult> {
+pub fn query(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, guards: &Guards, reader: &impl QueryReader) -> R<QueryResult> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let max_kb = if t.rt.is_none() { Some(reader.entity_max_kb(c)?) } else { None };
+    #[cfg(target_arch = "wasm32")]
+    let max_kb = None;
     let get = |k: &str| a.get(k).cloned().unwrap_or(Value::Null);
     let mut q = Q { reg, args: vec![], guards, guarding: false, reader: Some(reader), active: vec![], measuring: false };
     let mut wh = vec![];
@@ -1203,7 +1227,7 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
         let extra = if count { ", count(*) over ()" } else { "" };
         let mut total = if count { 0 } else { -1 };
         let sql = format!("select x.*{extra} from ({inner}) x order by {ob} limit {limit} offset {}", start - 1);
-        let out = read_rows(c, &sql, &q.args, t.rt.is_none(), |r| {
+        let out = read_rows(c, &sql, &q.args, max_kb, |r| {
             if count { total = r.get(names.len()); }
             Value::map(names.iter().enumerate().map(|(i, (n, ty))| (n.clone(), read(r.get(i), ty))).collect())
         })?;
@@ -1241,7 +1265,7 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
     if let Ok(k) = t.key() { ob.push(format!("t0.{}", ident(&k.column))) }
     let total = if count { run(c, &format!("select count(*) from {} t0 {wh}", t.sql()), &q.args[..filter_args])?[0].get(0) } else { -1 };
     let tail = format!("{joins} {wh} {} limit {limit} offset {}", if ob.is_empty() { String::new() } else { format!("order by {}", ob.join(", ")) }, start - 1);
-    let mut rs = if batch == 0 { vec![] } else { let cols = q.columns(t, &sorted); rows(c, t, &cols, &tail, &q.args)? };
+    let mut rs = if batch == 0 { vec![] } else { let cols = q.columns(t, &sorted); rows(c, t, &cols, &tail, &q.args, max_kb)? };
     if t.rt.is_none() { decode_embedded(reg, t, &mut rs)?; }
     let mut want = vec![];
     for f in get("fields").items().iter().flat_map(|f| if f.field("#t").is_some() { f.field("additionalFields").map(|v| v.items()).unwrap_or_default() } else { vec![f.clone()] }) {
@@ -1478,8 +1502,8 @@ pub fn distinct(c: &mut impl GenericClient, reg: &Registry, t: &Table, col: &Col
 pub fn calc_rows(c: &mut impl GenericClient, t: &Table, id: Option<&Value>, limit: i64) -> R<Vec<Fields>> {
     let k = t.key()?;
     match id {
-        Some(v) => { let a = vec![bind(v, &k.ty)?]; rows(c, t, &stored(t), &format!("where t0.{} = $1::text::{}", ident(&k.column), pg(&k.ty)), &a) }
-        None => rows(c, t, &stored(t), &format!("order by t0.{} limit {limit}", ident(&k.column)), &[]),
+        Some(v) => { let a = vec![bind(v, &k.ty)?]; rows(c, t, &stored(t), &format!("where t0.{} = $1::text::{}", ident(&k.column), pg(&k.ty)), &a, None) }
+        None => rows(c, t, &stored(t), &format!("order by t0.{} limit {limit}", ident(&k.column)), &[], None),
     }
 }
 /// Stores the custom fields worked out for one row.
@@ -1543,6 +1567,20 @@ mod tests {
         assert_eq!(super::history_size(Some(-1)), 100);
         assert_eq!(super::history_size(Some(3)), 3);
         assert_eq!(super::history_size(Some(-2)), -2);
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn entity_query_memory() {
+        let mut held = 0;
+        super::add_row(&mut held, 100, 2, 1).unwrap();
+        super::add_row(&mut held, 534, 1, 1).unwrap();
+        assert_eq!(held, 1024);
+        let mut held = 360;
+        assert!(super::add_row(&mut held, 535, 1, 1).is_err());
+        super::add_row(&mut 0, 1024, 1, 2).unwrap();
+        let e = super::add_row(&mut 0, 1 << 20, 1, 1024).unwrap_err();
+        assert!(e.to_string().contains("1,024 KiB (query.max-kb)"));
     }
 
     #[test]

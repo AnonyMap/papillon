@@ -65,6 +65,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("s3.environment-id", "", "Unique UUID shared by this environment’s nodes for S3 marker creation, migration and sweep"),
     ("s3.region", "us-east-1", "S3 signing region"),
     ("upload.max-mb", "75", "Largest upload"),
+    ("query.max-kb", "1024", "Most data one entity query may return, in KiB"),
     ("export.max-rows", "100000", "Most rows a record list exports to a spreadsheet"),
     ("procedures.query", "", "Comma-separated stable or immutable appdata functions available to query expressions"),
     ("procedures.save", "", "Comma-separated appdata routines available to save actions"),
@@ -152,7 +153,7 @@ fn hex_colour(v: &str) -> bool { v.len() == 7 && v.starts_with('#') && v[1..].ch
 /// Only these non-secret defaults can be changed from the console. Read them at
 /// the point of use so a second node sees a committed change on its next request.
 pub fn editable(k: &str) -> bool {
-    matches!(k, "webapi.requests-per-minute" | "process.alerts" | "ui.terminology" | "tasks.email" | "export.max-rows" | "cleanup.screen-hours" | "node.forget-hours" | "login.notice" | "login.notice-title" | "login.notice-button" | "marking.text" | "marking.background" | "marking.color" | "deploy.review" | "records.designers-use-existing-tables")
+    matches!(k, "webapi.requests-per-minute" | "process.alerts" | "ui.terminology" | "tasks.email" | "query.max-kb" | "export.max-rows" | "cleanup.screen-hours" | "node.forget-hours" | "login.notice" | "login.notice-title" | "login.notice-button" | "marking.text" | "marking.background" | "marking.color" | "deploy.review" | "records.designers-use-existing-tables")
 }
 pub fn validate_default(k: &str, value: &str) -> Result<()> {
     let max = match k {
@@ -167,6 +168,7 @@ pub fn validate_default(k: &str, value: &str) -> Result<()> {
         "login.notice-title" | "login.notice-button" => return if (1..=100).contains(&value.trim().chars().count()) { Ok(()) } else { bail!("Enter 1 to 100 characters") },
         "marking.text" => return if value.chars().count() <= 200 && !value.chars().any(char::is_control) { Ok(()) } else { bail!("Keep the marking to one line under 200 characters") },
         "marking.background" | "marking.color" => return if hex_colour(value) { Ok(()) } else { bail!("Enter a colour like #502b85") },
+        "query.max-kb" => return if value.parse::<u32>().is_ok_and(|n| n > 0) { Ok(()) } else { bail!("Enter a whole number above 0") },
         "webapi.requests-per-minute" | "export.max-rows" => 1_000_000,
         "cleanup.screen-hours" => 365_000,
         "node.forget-hours" => 100_000,
@@ -198,13 +200,16 @@ impl Config {
         }
         fixed
     }
-    pub fn saved(&self, c: &mut crate::db::Conn, k: &str) -> Result<Option<String>> {
+    pub fn saved(&self, c: &mut postgres::Client, k: &str) -> Result<Option<String>> {
         if !editable(k) { return Ok(None) }
         Ok(c.query_opt("select value from pp_setting where key=$1", &[&format!("config.{k}")])?
             .and_then(|r| r.get::<_, serde_json::Value>(0).as_str().map(str::to_owned))
             .filter(|s| validate_default(k, s).is_ok()))
     }
     pub fn effective(&self, c: &mut crate::db::Conn, k: &str) -> Result<String> {
+        self.effective_on(c, k)
+    }
+    pub fn effective_on(&self, c: &mut postgres::Client, k: &str) -> Result<String> {
         if !self.sources.contains_key(k) {
             if let Some(v) = self.saved(c, k)? { return Ok(v) }
         }
@@ -243,7 +248,7 @@ impl Config {
         let c = Config { home: home.into(), map, sources, topology };
         for e in c.get("metrics.allow").split(',').map(str::trim).filter(|e| !e.is_empty()) { crate::cidr::network(e).context("metrics.allow")?; }
         ensure!(matches!(c.int("audit.retention-days"), 0 | 90..), "audit.retention-days must be 0 (keep everything) or at least 90");
-        for k in ["webapi.requests-per-minute", "process.alerts", "ui.terminology", "marking.text", "marking.background", "marking.color"] { validate_default(k, c.get(k)).with_context(|| format!("{k} is not valid"))?; }
+        for k in ["query.max-kb", "webapi.requests-per-minute", "process.alerts", "ui.terminology", "marking.text", "marking.background", "marking.color"] { validate_default(k, c.get(k)).with_context(|| format!("{k} is not valid"))?; }
         for k in ["server.port", "db.port", "smtp.port"] { c.get(k).parse::<u16>().with_context(|| format!("{k} must be a port number"))?; }
         ensure!(matches!(c.get("server.trusted-proxy-hops").parse::<u8>(), Ok(1..=10)), "server.trusted-proxy-hops must be 1 to 10");
         if !matches!(c.get("documents.storage"), "database" | "s3") { bail!("documents.storage must be database or s3") }
@@ -300,6 +305,13 @@ pub fn hostname() -> String { "browser".into() }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn entity_query_limit() {
+        let k = "query.max-kb";
+        assert!(editable(k));
+        assert_eq!(SETTINGS.iter().find(|s| s.0 == k).unwrap().1, "1024");
+        for value in ["1", "1024", "4096"] { validate_default(k, value).unwrap(); }
+        for value in ["", "0", "-1", "1.5", "1 MiB", "4294967296"] { assert!(validate_default(k, value).is_err()); }
+    }
     #[test] fn security_policy_ranges() {
         let d = std::env::temp_dir().join(format!("pp-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(d.join("conf")).unwrap();
@@ -318,7 +330,7 @@ mod tests {
     }
     #[test] fn unknown_and_bad_settings_are_refused() {
         let d = std::env::temp_dir().join(format!("pp-{}", uuid::Uuid::new_v4())); std::fs::create_dir_all(d.join("conf")).unwrap();
-        for (t, m) in [("ui.terminology=other", "ui.terminology"), ("db.tls=prefer", "db.tls"), ("metrics.allow=10.0.0.0/40", "metrics.allow"), ("marking.background=red", "marking.background"), ("db.tls=verify", "db.ca-file"), ("cleanup.archive-days=-1", "cleanup.archive-days"), ("cleanup.process-days=-1", "cleanup.process-days"), ("cleanup.version-days=4294967297", "cleanup.version-days"), ("cleanup.screen-hours=0", "cleanup.screen-hours"), ("upload.max-mb=1024", "upload.max-mb"), ("upload.max-mb=18446744073709551615", "upload.max-mb"), ("db.prot=1", "Unknown setting"), ("db.port=abc", "port number"), ("nonsense", "mistake")] { std::fs::write(d.join("conf/custom.properties"), t).unwrap(); let e = format!("{:#}", Config::from_dir(&d).unwrap_err()); assert!(e.contains(m), "{e}"); }
+        for (t, m) in [("query.max-kb=0", "query.max-kb"), ("ui.terminology=other", "ui.terminology"), ("db.tls=prefer", "db.tls"), ("metrics.allow=10.0.0.0/40", "metrics.allow"), ("marking.background=red", "marking.background"), ("db.tls=verify", "db.ca-file"), ("cleanup.archive-days=-1", "cleanup.archive-days"), ("cleanup.process-days=-1", "cleanup.process-days"), ("cleanup.version-days=4294967297", "cleanup.version-days"), ("cleanup.screen-hours=0", "cleanup.screen-hours"), ("upload.max-mb=1024", "upload.max-mb"), ("upload.max-mb=18446744073709551615", "upload.max-mb"), ("db.prot=1", "Unknown setting"), ("db.port=abc", "port number"), ("nonsense", "mistake")] { std::fs::write(d.join("conf/custom.properties"), t).unwrap(); let e = format!("{:#}", Config::from_dir(&d).unwrap_err()); assert!(e.contains(m), "{e}"); }
         std::fs::write(d.join("conf/custom.properties"), "papillon.server.port=9001\n# note\n").unwrap(); assert_eq!(Config::from_dir(&d).unwrap().int("server.port"), 9001);
         std::fs::remove_dir_all(d).unwrap();
     }
