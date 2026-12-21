@@ -13,11 +13,26 @@ fn repeated(s: &str, n: usize) -> Result<String> { fits(s.len().saturating_mul(n
 /// Adds days or milliseconds. Dates end near the year 262,000, and going past that would stop the request with a crash.
 pub(crate) fn days_after(d: NaiveDate, n: i64) -> Result<NaiveDate> { chrono::Duration::try_days(n).and_then(|n| d.checked_add_signed(n)).ok_or_else(|| ExprError::new("This date is too far away")) }
 pub(crate) fn ms_after(d: chrono::NaiveDateTime, n: f64) -> Result<chrono::NaiveDateTime> { chrono::Duration::try_milliseconds(n.round() as i64).and_then(|n| d.checked_add_signed(n)).ok_or_else(|| ExprError::new("This date is too far away")) }
+/// Turns %XX back into bytes and + into a space. Anything else stays as written.
+pub fn url_decode(s: &str) -> String {
+    let (b, mut out, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), 0);
+    while i < b.len() {
+        match b[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < b.len() => {
+                match u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16) { Ok(x) => { out.push(x); i += 2 } Err(_) => out.push(b'%') }
+            }
+            x => out.push(x),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
 pub fn url_encode(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>() }
 
 const NAMES: &[&str] = &[
     // lists
-    "append", "index", "property", "insert", "joinarray", "ldrop", "length", "rdrop", "remove", "reverse", "where", "wherecontains", "updatearray", "count", "contains", "union", "intersection", "difference", "symmetricdifference", "enumerate", "repeat", "a!flatten", "a!update", "a!sortlist", "updatedictionary",
+    "append", "index", "property", "insert", "joinarray", "ldrop", "length", "rdrop", "remove", "reverse", "where", "wherecontains", "updatearray", "count", "contains", "union", "intersection", "difference", "symmetricdifference", "lookup", "updatecdt", "enumerate", "repeat", "a!flatten", "a!update", "a!sortlist", "updatedictionary",
     // loops
     "apply", "reduce", "filter", "reject", "any", "all", "none", "merge",
     // text
@@ -37,7 +52,7 @@ const NAMES: &[&str] = &[
     "bin2dec", "bin2hex", "bin2oct", "dec2bin", "dec2hex", "dec2oct", "hex2bin", "hex2dec", "hex2oct", "oct2bin", "oct2dec", "oct2hex",
     "readexcelsheet", "readexcelsheetpaging",
     // platform
-    "a!translationtext", "loggedinuser", "todatasubset", "a!rtd_getdefaultsummaryviewname", "a!returnfirst", "a!util_count", "a!isnullorempty", "a!torecordidentifier", "a!applycomponents", "topaginginfo", "offsetfromgmt", "urlencode", "a!urlforsite", "a!urlforrecord", "a!urlforportal",
+    "a!translationtext", "loggedinuser", "todatasubset", "a!rtd_getdefaultsummaryviewname", "a!returnfirst", "a!util_count", "a!isnullorempty", "a!torecordidentifier", "a!applycomponents", "topaginginfo", "offsetfromgmt", "urlencode", "urldecode", "cleanwithtrim", "percentile", "quartile", "a!urlforsite", "a!urlforrecord", "a!urlforportal",
     "a!doesuserexist", "a!isuseractive", "a!doesdocumentexist", "a!groupmembers", "validateemailaddress", "folder", "a!groupsforuser", "a!doesgroupexist", "a!urlfortask",
     // the Regular Expression Functions plug-in, with Java's pattern syntax
     "regexmatch", "regexfirstmatch", "regexallmatches", "regexreplaceall", "regexreplacefirst", "regexsplit",
@@ -401,6 +416,25 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "reverse" => Value::list(g(0).items().into_iter().rev().collect()),
         "joinarray" => { let (sep, mut s) = (t(1), String::new()); for (i, v) in g(0).items().iter().enumerate() { if i > 0 { s += &sep } s += &v.to_text(); fits(s.len())? } Value::text(s) }
         "where" => Value::list(g(0).items().iter().enumerate().filter(|(_, v)| v.truthy()).map(|(i, _)| Value::Int(i as i64 + 1)).collect()),
+        // Each field the map names is set, on one value or on each in a list
+        "updatecdt" => {
+            let changes = g(1);
+            let fields = changes.fields().ok_or_else(|| ExprError::new("updatecdt needs a map of fields to change"))?;
+            let one = |cur: &Value, at: usize| -> Result<Value> {
+                let mut cur = cur.clone();
+                for (k, v) in fields {
+                    let v = match (&g(0), v) { (Value::List(l), Value::List(vs)) if vs.len() == l.len() => vs[at].clone(), _ => v.clone() };
+                    cur = crate::eval::set_path(&cur, &[Value::text(k)], &v)?;
+                }
+                Ok(cur)
+            };
+            match g(0) { Value::List(l) => Value::list(l.iter().enumerate().map(|(i, x)| one(x, i)).collect::<Result<_>>()?), x => one(&x, 0)? }
+        }
+        "lookup" => {
+            let (l, missing) = (g(0).items(), if a.len() > 2 { g(2) } else { Value::Int(-1) });
+            let find = |v: &Value| l.iter().position(|x| same(x, v)).map_or_else(|| missing.clone(), |i| Value::Int(i as i64 + 1));
+            match g(1) { Value::List(vs) => Value::list(vs.iter().map(find).collect()), v => find(&v) }
+        }
         "wherecontains" => { let w = g(0).items(); Value::list(g(1).items().iter().enumerate().filter(|(_, v)| has(&w, v)).map(|(i, _)| Value::Int(i as i64 + 1)).collect()) }
         "contains" => { let l = g(0).items(); Value::Bool(g(1).items().iter().all(|v| has(&l, v))) }
         "union" => dedupe(a.iter().flat_map(|v| v.items()).collect()),
@@ -440,6 +474,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "len" | "lenb" => t1(&|s| Value::Int(if n == "len" { s.chars().count() } else { s.len() } as i64))?,
         "upper" => t1(&|s| Value::text(s.to_uppercase()))?, "lower" => t1(&|s| Value::text(s.to_lowercase()))?,
         "trim" => t1(&|s| Value::text(s.split(' ').filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ")))?,
+        "cleanwithtrim" => t1(&|s| Value::text(s.chars().filter(|c| !c.is_control()).collect::<String>().split(' ').filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ")))?,
         "clean" => t1(&|s| Value::text(s.chars().filter(|c| !c.is_control()).collect::<String>()))?,
         "proper" => t1(&|s| { let mut up = true; Value::text(s.chars().map(|c| { let r = if up { c.to_uppercase().to_string() } else { c.to_lowercase().to_string() }; up = !c.is_alphanumeric(); r }).collect::<String>()) })?,
         "initials" => Value::text(t(0).split_whitespace().filter_map(|w| w.chars().next()).collect::<String>()),
@@ -552,6 +587,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "tojson" | "a!tojson" => { let mut j = g(0).to_plain_json(); if named.get("removeNullOrEmptyFields").is_some_and(|v| v.truthy()) { prune(&mut j) } Value::text(j.to_string()) }
         "fromjson" | "a!fromjson" => Value::from_json(&serde_json::from_str(&t(0)).map_err(|e| ExprError::new(format!("This isn't valid JSON: {e}")))?),
         "urlencode" => Value::text(url_encode(&t(0))),
+        "urldecode" => Value::text(url_decode(&t(0))),
 
         "now" => Value::DateTime(ctx.host.now()), "today" => Value::Date(crate::zone::wall(ctx.host.now(), zone()?)?.date()),
         "date" | "userdate" => NaiveDate::from_ymd_opt(int(0, 0) as i32, 1, 1).and_then(|d| add_months(d, int(1, 1) - 1)).map_or(Ok(Value::Null), |d| days_after(d, int(2, 1).saturating_sub(1)).map(Value::Date))?,
@@ -617,6 +653,17 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "median" => { let mut v = nums(); v.sort_by(f64::total_cmp); let k = v.len(); if k == 0 { Value::Null } else if k % 2 == 1 { Value::Dec(v[k / 2]) } else { Value::Dec((v[k / 2 - 1] + v[k / 2]) / 2.0) } }
         "mode" => { let v = nums(); v.iter().copied().max_by_key(|x| (v.iter().filter(|y| *y == x).count(), std::cmp::Reverse(v.iter().position(|y| y == x)))).map_or(Value::Null, n2v) }
         "stdev" | "var" | "stdevp" | "varp" => { let v = nums(); let k = v.len() as f64; let m = v.iter().sum::<f64>() / k; let s = v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / if n.ends_with('p') { k } else { k - 1.0 }; Value::Dec(if n.starts_with("st") { s.sqrt() } else { s }) }
+        // Linear between the nearest values, counting from the lowest as 0 and the highest as 1
+        "percentile" | "quartile" => {
+            let mut v = g(0).items().iter().filter_map(|x| if x.is_null() { None } else { x.num() }).collect::<Vec<f64>>();
+            let k = if n == "quartile" { f(1)? / 4.0 } else { f(1)? };
+            if v.is_empty() { return Err(ExprError::new(format!("{n} needs at least one number"))) }
+            if !(0.0..=1.0).contains(&k) { return Err(ExprError::new(if n == "quartile" { "quartile needs a quarter from 0 to 4".to_string() } else { "percentile needs a fraction from 0 to 1".to_string() })) }
+            v.sort_by(f64::total_cmp);
+            let at = k * (v.len() - 1) as f64;
+            let (lo, hi) = (at.floor() as usize, at.ceil() as usize);
+            Value::Dec(v[lo] + (v[hi] - v[lo]) * (at - lo as f64))
+        }
         "rank" => { let x = f(0)?; Value::Int(g(1).items().iter().filter_map(|v| v.num()).filter(|y| if g(2).truthy() { *y < x } else { *y > x }).count() as i64 + 1) }
         "harmean" => { let v = nums(); Value::Dec(v.len() as f64 / v.iter().map(|x| 1.0 / x).sum::<f64>()) }
         "geomean" => { let v = nums(); Value::Dec(v.iter().product::<f64>().powf(1.0 / v.len() as f64)) }

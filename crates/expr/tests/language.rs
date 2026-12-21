@@ -618,3 +618,15 @@ fn values_cannot_nest_without_limit() {
     assert_eq!(run("length(reduce(fn!append, {}, enumerate(2000)))"), Value::Int(2000));
     assert_eq!(run(r#"length(a!forEach(enumerate(5000), a!map(n: fv!item, l: {fv!item, fv!index})))"#), Value::Int(5000));
 }
+
+#[test]
+fn lookup_cleanwithtrim_urldecode_percentiles_and_updatecdt() {
+    for (src, want) in [
+        (r#"lookup({"c","b","b"}, "b")"#, "2"), (r#"lookup({"b","c"}, "z")"#, "-1"), (r#"lookup({"b","c"}, "z", 0)"#, "0"), (r#"lookup({10,20,30}, {30,5})"#, "3; -1"),
+        ("cleanwithtrim(\"  a\u{7}b   c \")", "ab c"), (r#"urldecode("a%20b+c%2Fd%zz%")"#, "a b c/d%zz%"), (r#"urldecode(urlencode("ä & ü"))"#, "ä & ü"),
+        ("percentile({1,2,3,4}, 0.5)", "2.5"), ("percentile({5}, 1)", "5"), ("quartile({1,2,3,4,5}, 1)", "2"), ("quartile({1,2,3,4,5}, 4)", "5"),
+        (r#"updatecdt(a!map(a: 1, b: 2), a!map(b: 3)).b"#, "3"), (r#"updatecdt({a!map(a: 1), a!map(a: 2)}, a!map(a: {7, 8})).a"#, "7; 8"),
+    ] { assert_eq!(run(src).to_text(), want, "{src}"); }
+    fails("percentile({1,2}, 2)", "fraction from 0 to 1");
+    fails("quartile({}, 1)", "at least one number");
+}
