@@ -3720,7 +3720,7 @@ def main():
     eq("complete a task from a screen",service20(dee,f'a!completeTask(taskId:{task22},taskInputs:a!map(reply:"fine"))'),200)
     eq("its process goes on with the answer",sql_one(f"select status||coalesce(pvs->>'answer','') from pp_process where id={pid22}"),"completedfine")
     check("a finished task can't be completed again",service20(dee,f'a!completeTask(taskId:{task22})') != 200)
-    eq("limit the model to viewing",adm("PUT",f"{S}objects/{wait22}/security",{"version":adm("GET",S+"objects/"+wait22)[1]["version"],"roles":{"VIEWER":{"users":["dee"]}}})[0],200)
+    eq("limit the model to viewing",adm("PUT",f"{S}objects/{wait22}",{"version":adm("GET",S+"objects/"+wait22)[1]["version"],"roles":{"VIEWER":{"users":["dee"]}}})[0],200)
     pid22 = waiting22(); cancel22 = f'a!cancelProcess(processId:{pid22})'
     check("a viewer can't cancel",service20(dee,cancel22) != 200)
     eq("still running",sql_one(f"select status from pp_process where id={pid22}"),"active")
