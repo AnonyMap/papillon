@@ -28,7 +28,11 @@ An application import keeps the UTF-8 plug-in inventory in `META-INF/plugins.txt
 
 Papillon keeps the original XML. To check an edit, compare the uncompressed files by path against an export made immediately after import with the same settings. The ZIP writer chooses its own entry order and generates a manifest and export log. Import customizations can change table mappings and constants.
 
-Workbench keeps untouched list entries in place when adding record fields, actions and data store entities. Adding a field to a data type preserves existing XSD annotations. The server adds missing columns for published entities during the save. It does not rename columns or migrate values. Include the store when deploying a changed type to a new database.
+Workbench keeps untouched list entries in place when adding record fields and actions. When you rename, move or change a custom data type field, its XSD attributes, annotations and column constraints stay with it. Workbench updates the field type, multiplicity and key markers when those settings change. Review imported constraints after changing a field’s type. Papillon does not check whether every retained constraint still applies.
+
+Data store entities keep their mappings by UUID. Portal pages keep their settings when renamed or moved, including when their addresses change. Removing a field, entity or page removes its settings too. A new row starts fresh even if you reuse a deleted name or page address. The portal XML format is Papillon’s own.
+
+The server adds missing columns for published entities during the save. It does not rename columns or migrate values. Include the store when deploying a changed type to a new database.
 
 Decision edits keep imported settings on surviving columns, rows and cells, including restrictions, input declarations and output metadata. A duplicated row gets new identifiers. The decision cache key changes with the definition. Deleting a row or column removes its settings.
 

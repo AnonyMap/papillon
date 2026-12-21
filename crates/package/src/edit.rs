@@ -9,6 +9,33 @@ use serde_json::{json, Value as J};
 
 fn s<'a>(j: &'a J, k: &str) -> &'a str { j[k].as_str().unwrap_or("") }
 
+fn definition_attribute(e: &mut Edits, n: Node, key: &str, value: &str) {
+    if let Some(a) = n.attributes().find(|a| a.name() == key) {
+        if a.value() != value {
+            let r = a.range_value();
+            e.replace_range(r.start, r.end, crate::xml::esc_attr(value));
+        }
+    } else {
+        let tag = &n.document().input_text()[n.range()];
+        let at = n.range().start + tag.find(|c: char| c.is_whitespace() || matches!(c, '/' | '>')).unwrap();
+        e.insert(at, format!(" {key}=\"{}\"", crate::xml::esc_attr(value)));
+    }
+}
+
+// Only direct text belongs to these editors. A scalar can also carry
+// extension children, comments and processing instructions.
+fn definition_text(e: &mut Edits, n: Node, value: &str) {
+    if n.all_text() == value { return }
+    let mut text = Some(esc(value));
+    let mut content = String::new();
+    for child in n.children() {
+        if child.is_text() { content.push_str(&text.take().unwrap_or_default()) }
+        else { content.push_str(&n.document().input_text()[child.range()]) }
+    }
+    if let Some(rest) = text { content.push_str(&rest) }
+    e.content(n, content);
+}
+
 /// Use the creation validators and serializers for new members only. The imported
 /// store owns its source, publishing flags, permissions and history.
 pub fn data_store(o: &Object, name: &str, description: &str, entities: &J) -> Result<String> {
@@ -18,29 +45,64 @@ pub fn data_store(o: &Object, name: &str, description: &str, entities: &J) -> Re
     let store = d.root_element().child("dataStore").context("Missing data store")?;
     let mut e = Edits::new(&o.xml);
     for (k, value) in [("name", name), ("description", description)] {
-        if let Some(n) = store.child(k) { e.text(n, value) }
+        if let Some(n) = store.child(k) { definition_text(&mut e, n, value) }
         else if !value.is_empty() { e.insert(store.child("name").context("Missing store name")?.range().end, format!("<{k}>{}</{k}>", esc(value))) }
     }
     if entities != &o.data["entities"] {
-        let list = store.child("entities").context("Missing entity list")?;
-        let old = list.kids("entity");
+        let new_list = fresh.root_element().path(&["dataStore", "entities"]).context("Missing entity list")?;
+        let list = store.child("entities");
+        let old = list.map(|l| l.kids("entity")).unwrap_or_default();
+        let mut by_id = std::collections::HashMap::new();
+        for &x in &old {
+            let id = x.txt("uuid");
+            if id.trim().is_empty() { continue }
+            ensure!(by_id.insert(id.trim().to_string(), x).is_none(), "Two imported entities have the same identifier");
+        }
         let mut items = vec![];
         let mut seen = std::collections::HashSet::new();
-        for n in fresh.root_element().path(&["dataStore", "entities"]).context("Missing entity list")?.kids("entity") {
+        for (i, n) in new_list.kids("entity").into_iter().enumerate() {
             let id = n.txt("uuid");
             ensure!(seen.insert(id.clone()), "Two entities have the same identifier");
-            if let Some(x) = old.iter().find(|x| x.txt("uuid") == id) {
+            // An imported entity without a UUID gets one on its first save.
+            let original = if entities[i]["uuid"] == "" {
+                let name = n.txt("name");
+                old.iter().copied().find(|x| x.txt("uuid").is_empty() && x.txt("name").trim() == name)
+            } else { by_id.get(&id).copied() };
+            if let Some(x) = original {
                 let mut patch = Edits::new(&o.xml);
-                for k in ["name", "type"] { patch.text(x.child(k).context("Incomplete entity")?, &n.txt(k)) }
+                for k in ["uuid", "name", "type"] {
+                    if let Some(child) = x.child(k) { definition_text(&mut patch, child, &n.txt(k)) }
+                    else {
+                        let at = if k == "uuid" { x.first_child().context("Incomplete entity")?.range().start }
+                            else { x.last_child().context("Incomplete entity")?.range().end };
+                        patch.insert(at, template[n.child(k).context("Incomplete entity")?.range()].to_string());
+                    }
+                }
                 items.push(patch.slice(x.range().start, x.range().end));
             } else { items.push(template[n.range()].to_string()) }
         }
-        e.members(list, &old, items, "\n            ");
+        if let Some(list) = list { e.members(list, &old, items, "\n            ") }
+        else if !items.is_empty() {
+            e.insert(store.last_child().context("Incomplete store")?.range().end, template[new_list.range()].to_string());
+        }
     }
     Ok(e.done())
 }
 
-/// Keep original XSD declarations for untouched fields, including annotations
+#[test]
+fn data_store_text_keeps_comments_and_extensions() {
+    let xml = "<name unit='x'>A<![CDATA[B]]><!--note--><hint/>C</name>";
+    let d = doc(xml).unwrap();
+    let mut e = Edits::new(xml);
+    definition_text(&mut e, d.root_element(), "R&D");
+    assert_eq!(e.done(), "<name unit='x'>R&amp;D<!--note--><hint/></name>");
+}
+
+mod portal;
+pub use portal::portal;
+mod datatype;
+
+/// Keep original XSD declarations for edited fields, including annotations
 /// and column constraints which aren't represented in the field editor.
 pub fn datatype(o: &Object, description: &str, fields: &J) -> Result<String> {
     let template = crate::new::datatype(s(&o.data, "namespace"), &o.name, description, fields, o.data["table"].as_str())?;
@@ -53,7 +115,7 @@ pub fn datatype(o: &Object, description: &str, fields: &J) -> Result<String> {
     if description != o.description {
         let note = format!(r#"<documentation xmlns="http://www.w3.org/2001/XMLSchema">{}</documentation>"#, esc(description));
         if let Some(a) = ct.child("annotation") {
-            if let Some(n) = a.child("documentation") { e.text(n, description) }
+            if let Some(n) = a.child("documentation") { definition_text(&mut e, n, description) }
             else if let Some(x) = a.first_child() { e.insert(x.range().start, note) }
             else { e.content(a, note) }
         } else if let Some(x) = ct.first_child() {
@@ -64,16 +126,17 @@ pub fn datatype(o: &Object, description: &str, fields: &J) -> Result<String> {
     let seq = ct.child("sequence").context("Missing field sequence")?;
     let old = seq.kids("element");
     let mut items = vec![];
+    let mut used = std::collections::HashSet::new();
     for (i, n) in schema.path(&["complexType", "sequence"]).context("Missing field sequence")?.kids("element").into_iter().enumerate() {
-        if let Some(j) = o.data["fields"].as_array().and_then(|a| a.iter().position(|f| {
-            let b = &fields[i];
-            ["name", "column"].iter().all(|k| s(f, k) == s(b, k))
-                && ["key", "list"].iter().all(|k| (f[k] == true) == (b[k] == true))
-                && crate::new::norm(s(f, "type")) == crate::new::norm(s(b, "type"))
-        })) {
-            items.push(o.xml[old[j].range()].to_string());
+        let field = &fields[i];
+        // Workbench sends the original name on rename, and null for a new row.
+        let name = field.get("originalName").unwrap_or(&field["name"]).as_str().map(str::trim);
+        if let Some(j) = old.iter().position(|x| name.is_some() && x.attribute("name") == name) {
+            ensure!(used.insert(j), "Two fields refer to the same imported field");
+            items.push(datatype::patch(&o.xml, old[j], &o.data["fields"][j], field, n)?);
             continue
         }
+        ensure!(field["originalName"].is_null(), "The original field is missing. Reload the data type");
         // A generated prefix can already mean something else on the imported schema.
         let ty = n.attr("type").context("Missing type")?;
         let (prefix, _) = ty.split_once(':').context("Missing namespace")?;

@@ -120,6 +120,8 @@ Gateway rules have no stable identifier. The process modeler tracks each conditi
 
 Other editors send the server what changed, and it edits the stored XML (`crates/package/src/edit.rs`). Testing sends unsaved changes too. The server applies them, runs the object, then undoes any database change. Requests to other systems can't be undone, so only people who can edit an integration can test it.
 
+For data types, data stores and portals, the package editor validates the request with the creation serializer. It takes new members from that XML and patches existing members in their original XML before moving them into the requested order. Entities use UUIDs. Workbench sends `originalName` for a field and `originalUrl` for a page, with null for a new row. These hints travel with the row through undo and reorder. They stay out of exports. Clients that omit the hints match on the submitted name or address, so they should supply the old value on rename. Portal parameters match by name.
+
 | File in `web/` | Holds |
 |---|---|
 | `terms.js` | [Product names](TERMS.md) shared with the server, selected at startup by `/suite/api/boot` |
