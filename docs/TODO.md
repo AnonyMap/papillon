@@ -16,7 +16,7 @@ Order within a section is roughly by value.
 
 - [ ] Extend import checks to custom type namespaces beyond the standard Appian prefix and fixed links in email templates. Review shared-table candidates against keys, column types and security before offering a mapping. See [imported forms and processes](COMPATIBILITY.md#imported-forms-and-processes).
 - [ ] Compare single-output decisions, removed interface inputs and user picker visibility with a live environment. Measure dynamic action label costs on large grids. Robot execution still requires a substitute.
-- [ ] Structural edits to imported definitions (replacing a field, restructuring a decision, changing the number of gateway rules) can regenerate parts of the XML. Keep the original parts, as small edits do.
+- [ ] Check that structural edits of imported decisions, gateways, data types, data stores and portals still import into Appian. Papillon keeps the original parts on reimport into itself.
 - [ ] Check chart colors (RAINFOREST), ring width and percentage rounding against a live environment. Event history lists the latest 5,000 events from up to 20 sources and has no replies or subscriptions.
 - [ ] Page or aggregate reports over data store entities above 25,000 rows, and measure imported applications with many users at once.
 
@@ -58,7 +58,7 @@ Order within a section is roughly by value.
 
 - [ ] Threaded replies and notifications on event history. Compare several captured events per record with a live system.
 - [ ] Compare built-in Active Tasks visibility and columns with a live installation. Extend runtime type IDs to lists and complex values.
-- [ ] Preserve unrecognized portal, data store and XSD settings during structural edits. Map remote AI skills and plug-in connectors to local implementations.
+- [ ] Map remote AI skills and plug-in connectors to local implementations.
 
 - [ ] Aggregate across separate collections when grouping by items from one of them. Grouping and measuring the same collection works.
 - [ ] Excel imports with custom mappings and formats, plus merges preserving styles and formulas
