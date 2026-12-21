@@ -73,7 +73,7 @@ Order within a section is roughly by value.
 
 
 - [ ] Less common functions in other packages. Run `papillon check app.zip --json` and look under `gaps`. The bundled examples have no known function gaps
-- [ ] Encrypted files and legacy .xls workbooks. The built-in readers accept .xlsx and show common display formats
+- [ ] Reading encrypted files and legacy .xls workbooks. The built-in readers accept .xlsx, show common display formats, and explain how to resave a password-protected or .xls file
 
 ## Processes
 
