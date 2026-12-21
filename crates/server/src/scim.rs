@@ -293,12 +293,14 @@ fn changed(t: &mut postgres::Transaction, by: &str, name: &str, on: bool) -> R<(
     Ok(())
 }
 fn set_active(t: &mut postgres::Transaction, name: &str, on: bool, by: &str) -> R<()> {
-    let r = t.query_one("select active, role from pp_user where username=$1", &[&name])?;
+    let admin: bool = t.query_one("select role='admin' from pp_user where username=$1", &[&name])?.get(0);
+    // Administrator changes take turns, then read the account again under that lock
+    if admin { t.execute("select pg_advisory_xact_lock(7271003)", &[])?; }
+    let r = t.query_one("select active, role from pp_user where username=$1 for update", &[&name])?;
     let (was, role): (bool, String) = (r.get(0), r.get(1));
     if was == on { return Ok(()) }
     if on && role != "user" { return fail(403, format!("{name} is a {role}, so only an administrator can turn the account back on")) }
     if !on && role == "admin" {
-        t.execute("select pg_advisory_xact_lock(7271003)", &[])?;
         let others: i64 = t.query_one("select count(*) from pp_user where role='admin' and active and expires_on is null and username<>$1", &[&name])?.get(0);
         if others == 0 { return fail(409, format!("{name} may be the last active administrator without an expiry date, so provisioning can't turn them off")) }
     }
