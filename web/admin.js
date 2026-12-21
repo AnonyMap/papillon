@@ -324,7 +324,7 @@ const V = {
         field('Password', password, m && 'Leave empty to keep the current password.'),
         field('Process model', model, `Set up four parameters in ${term('designer')}. Use Text for sender, subject and body, and a list of Document for attachments.`),
         field('Trusted mail server ID', verifier, 'Leave blank to ignore Authentication-Results. Only trust a gateway that removes forged headers. Add authenticationResults (Any Type) to receive the checks.'),
-        field('Allowed senders', senders, 'Addresses or domains, one per line. Leave empty to take mail from anyone. With a trusted mail server ID, only senders it vouches for count.'),
+        field('Allowed senders', senders, 'Addresses or domains, one per line. Leave empty to take mail from anyone. Without a trusted mail server ID anyone can write an allowed From address. With one, DMARC vouches for the domain, not the person.'),
         field('Run as', run, 'Use a dedicated Papillon username with access to the model. Anyone who can email this address can trigger it.'),
         h('label', { class: 'one' }, enabled, 'Poll INBOX, including existing messages')
       ], [['Cancel', () => {}], ['Save', async () => {

@@ -255,8 +255,11 @@ pub fn note_failure(e: &anyhow::Error) {
 /// and committed. Inserting a record proves nothing, as linking it at commit can still fail.
 pub fn end_alarm_when_linked(c: &mut impl postgres::GenericClient) -> Result<()> {
     if !AUDIT_FAILED.load(SeqCst) { return Ok(()) }
+    let failures = AUDIT_FAILURES.load(SeqCst);
     let Some(pos) = c.query_opt("select pos from pp_audit_head", &[])?.map(|r| r.get::<_, i64>(0)) else { return Ok(()) };
     let _turn = ALARM.lock().unwrap_or_else(|e| e.into_inner());
+    // A failure while the head was read: that position may come from before it
+    if AUDIT_FAILURES.load(SeqCst) != failures { return Ok(()) }
     let base = ALARM_BASE.load(SeqCst);
     if base == i64::MIN { ALARM_BASE.store(pos, SeqCst); }
     else if pos > base { AUDIT_FAILED.store(false, SeqCst); }

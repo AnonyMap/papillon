@@ -13,14 +13,17 @@ fn repeated(s: &str, n: usize) -> Result<String> { fits(s.len().saturating_mul(n
 /// Adds days or milliseconds. Dates end near the year 262,000, and going past that would stop the request with a crash.
 pub(crate) fn days_after(d: NaiveDate, n: i64) -> Result<NaiveDate> { chrono::Duration::try_days(n).and_then(|n| d.checked_add_signed(n)).ok_or_else(|| ExprError::new("This date is too far away")) }
 pub(crate) fn ms_after(d: chrono::NaiveDateTime, n: f64) -> Result<chrono::NaiveDateTime> { chrono::Duration::try_milliseconds(n.round() as i64).and_then(|n| d.checked_add_signed(n)).ok_or_else(|| ExprError::new("This date is too far away")) }
-/// Turns %XX back into bytes and + into a space. Anything else stays as written.
+/// Turns %XX back into bytes (dropping NUL) and + into a space. Anything else stays as written.
 pub fn url_decode(s: &str) -> String {
     let (b, mut out, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), 0);
     while i < b.len() {
         match b[i] {
             b'+' => out.push(b' '),
-            b'%' if i + 2 < b.len() => {
-                match u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16) { Ok(x) => { out.push(x); i += 2 } Err(_) => out.push(b'%') }
+            b'%' if i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() => {
+                // Text can't hold NUL
+                let x = u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("0"), 16).unwrap_or(0);
+                if x != 0 { out.push(x) }
+                i += 2;
             }
             x => out.push(x),
         }
@@ -655,8 +658,8 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "stdev" | "var" | "stdevp" | "varp" => { let v = nums(); let k = v.len() as f64; let m = v.iter().sum::<f64>() / k; let s = v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / if n.ends_with('p') { k } else { k - 1.0 }; Value::Dec(if n.starts_with("st") { s.sqrt() } else { s }) }
         // Linear between the nearest values, counting from the lowest as 0 and the highest as 1
         "percentile" | "quartile" => {
-            let mut v = g(0).items().iter().filter_map(|x| if x.is_null() { None } else { x.num() }).collect::<Vec<f64>>();
-            let k = if n == "quartile" { f(1)? / 4.0 } else { f(1)? };
+            let mut v = g(0).items().iter().filter_map(|x| if x.is_null() { None } else { x.num() }).filter(|x| !x.is_nan()).collect::<Vec<f64>>();
+            let k = if n == "quartile" { f(1)?.trunc() / 4.0 } else { f(1)? };
             if v.is_empty() { return Err(ExprError::new(format!("{n} needs at least one number"))) }
             if !(0.0..=1.0).contains(&k) { return Err(ExprError::new(if n == "quartile" { "quartile needs a quarter from 0 to 4".to_string() } else { "percentile needs a fraction from 0 to 1".to_string() })) }
             v.sort_by(f64::total_cmp);

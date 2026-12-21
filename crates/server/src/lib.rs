@@ -78,9 +78,9 @@ pub fn serve() -> Result<()> {
           Ok(messages) => for m in messages { app.log.warn(&m) },
           Err(e) => app.log.warn(&format!("Could not check for legacy tables: {e:#}")),
       }
-      // Older nodes count mail with attachments or Reply-To as failing, and park it after five tries
-      let n = c.execute("update pp_job set attempts=0, error=null, run_at=now() where kind='email-full' and error like 'unknown job %'", &[])?;
-      if n > 0 { app.log.info(&format!("{n} mail jobs parked by an older node are queued again")) }
+      // Older nodes count jobs they don't know (such as mail with attachments or Reply-To) as failing, and in the end park them
+      let n = c.execute("update pp_job set attempts=0, error=null, run_at=now() where error like 'unknown job %' and kind = any($1)", &[&proc::JOB_KINDS])?;
+      if n > 0 { app.log.info(&format!("{n} jobs an older node didn't know are queued again")) }
     }
     let addr = format!("{}:{}", app.cfg.get("server.host"), app.cfg.get("server.port"));
     beat(app)?;

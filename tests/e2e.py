@@ -1105,8 +1105,8 @@ def main():
     o1, o2 = objects(zipfile.ZipFile(io.BytesIO(zip1))), objects(zipfile.ZipFile(TMP / "prod.zip"))
     check(f"all {len(o1)} files survive the round trip byte for byte", len(o1) > 15 and o1 == o2, [k for k in o1.keys() | o2.keys() if o1.get(k) != o2.get(k)])
     # An import that changes who has access shows in Design changes, as a Designer save does
-    v = pr("GET", f"{S}objects/{app}")[1]["version"]
-    eq("change access on the target", pr("PUT", f"{S}objects/{app}", {"version": v, "roles": {"VIEWER": {"users": ["admin"]}}})[0], 200)
+    v = pr("GET", f"/suite/api/studio/objects/{app}")[1]["version"]
+    eq("change access on the target", pr("PUT", f"/suite/api/studio/objects/{app}", {"version": v, "roles": {"VIEWER": {"users": ["admin"]}}})[0], 200)
     r = a.cli("deploy", "import", TMP / "dev.zip", "--name", "Back", "--url", prod.url, "--key", pk); check("importing puts the package's access back", r.returncode == 0 and "IMPORTED" in r.stdout, r.stdout + r.stderr)
     eq("and records it as a security change", psql(f"select detail like '%(roles), package import' from pp_audit where target='{app}' and action='security-change' order by id desc limit 1", "prod").stdout.splitlines()[2].strip(), "t")
 
@@ -4593,9 +4593,10 @@ def main():
     early = refresh_screen(1)[1]
     eq("early refresh is inert",(early["revision"],early["ui"][1]["value"]),(1,"1/1"))
     eq("a record action refresh needs an action opened from the screen",refresh_screen(1,recordAction=True)[1]["ui"][1]["value"],"1/1")
-    assert sql(f"""update pp_ui set state=state || '{{"#recordActionOpened": true}}'::jsonb where id='{sid}'""")
+    assert sql(f"""update pp_ui set source=source || '{{"#recordActionsOpened": 1}}'::jsonb where id='{sid}'""")
     action_refresh = refresh_screen(1,recordAction=True)[1]
     eq("record action updates only its copy",action_refresh["ui"][1]["value"],"1/7")
+    eq("the opened action is used up",sql_one(f"select source->>'#recordActionsOpened' from pp_ui where id='{sid}'"),"0")
     # Move just the deadline into the past, without sleeping or changing the clock.
     assert sql(f"update pp_ui set state=jsonb_set(state,array[(select key from jsonb_each(state) where value ? 'tick'),'tick','2','1'],'0') where id='{sid}'")
     tick = refresh_screen(2)[1]

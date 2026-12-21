@@ -485,6 +485,8 @@ fn attachment_message() {
     }
 }
 
+/// Job kinds run_job knows. An older node may have counted them as unknown during an upgrade.
+pub const JOB_KINDS: &[&str] = &["message", "timer", "recalc", "escalation", "email", "email-full"];
 fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
     match kind {
         "message" => {
