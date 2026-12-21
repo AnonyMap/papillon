@@ -15,6 +15,18 @@ pub fn input(h: &PHost, doc: &Value) -> Result<(String, Vec<u8>)> {
     Ok((row.get::<_,String>(0).to_ascii_lowercase(), documents::read(&h.app.cfg, &row, 1)?))
 }
 
+// OLE directory entries are 128-byte aligned. Look for a stream (type 2)
+// with an exact UTF-16LE name, without following sector chains from the file.
+pub fn ole_stream(bytes: &[u8], name: &str) -> bool {
+    if !bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") { return false }
+    let name: Vec<_> = name.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    let Some(body) = bytes.get(512..bytes.len().min(16 << 20)) else { return false };
+    body.chunks_exact(128).any(|entry| {
+        entry[66] == 2 && usize::from(u16::from_le_bytes([entry[64], entry[65]])) == name.len()
+            && entry[..64].starts_with(&name)
+    })
+}
+
 pub fn unpack(bytes: &[u8]) -> Result<Parts> {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).context("Invalid Office document")?;
     ensure!(zip.len() <= 2048, "Too many files in this document");
@@ -33,6 +45,44 @@ pub fn unpack(bytes: &[u8]) -> Result<Parts> {
     Ok(parts)
 }
 
+#[cfg(test)]
+pub fn compound(stream: &str) -> Vec<u8> {
+    let mut bytes = vec![0; 512 + 128];
+    bytes[..8].copy_from_slice(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1");
+    let name: Vec<_> = stream.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    bytes[512..512 + name.len()].copy_from_slice(&name);
+    bytes[512 + 64] = (name.len() + 2) as u8;
+    bytes[512 + 66] = 2;
+    bytes
+}
+
+#[test]
+fn ole_requires_a_stream_entry() {
+    let mut bytes = compound("Book");
+    bytes.extend_from_within(512..);
+    bytes[512 + 66] = 1; // Storage, not a stream.
+    assert!(ole_stream(&bytes, "Book"));
+    bytes[640 + 64] = 8; // Length must include the terminator.
+    assert!(!ole_stream(&bytes, "Book"));
+    bytes[640 + 64] = 10;
+    bytes[0] = 0;
+    assert!(!ole_stream(&bytes, "Book"));
+}
+
+#[test]
+fn word_explains_unsupported_templates() {
+    for (ext, stream, hint) in [
+        ("docx", "EncryptionInfo", "save it without a password"),
+        ("doc", "WordDocument", "save it as .docx"),
+        ("docx", "WordDocument", "save it as .docx"),
+    ] {
+        for as_pdf in [false, true] {
+            let err = template_bytes(ext, &compound(stream), &Value::Null, as_pdf).unwrap_err();
+            assert!(err.to_string().contains(hint), "{err}");
+        }
+    }
+}
+
 /// How deep an Office file's elements may nest. Tables inside tables and text boxes go further than packages do.
 pub const DEEPEST: usize = 256;
 pub fn xml(bytes: &[u8]) -> Result<roxmltree::Document<'_>> {
@@ -49,13 +99,19 @@ pub fn generate(h: &PHost, ext: &str, name: &str, folder: Option<&str>, template
         pdf(&out)?
     } else {
         let (kind, bytes) = input(h, template)?;
-        match (kind.as_str(), ext) {
-            ("txt","pdf") => pdf(&merge(std::str::from_utf8(&bytes)?, data)?)?,
-            ("docx",_) => word(&bytes, data, ext == "pdf")?,
-            _ => bail!("Choose a Word (.docx) template, or a text file for PDF")
-        }
+        template_bytes(&kind, &bytes, data, ext == "pdf")?
     };
     save(h,ext,name,folder,&bytes)
+}
+
+fn template_bytes(ext: &str, bytes: &[u8], data: &Value, as_pdf: bool) -> Result<Vec<u8>> {
+    if ext == "txt" && as_pdf { return pdf(&merge(std::str::from_utf8(bytes)?, data)?) }
+    if matches!(ext, "doc" | "docx") {
+        ensure!(!ole_stream(bytes, "EncryptionInfo"), "This document is password protected, save it without a password");
+        ensure!(!ole_stream(bytes, "WordDocument"), "This is an old .doc document, save it as .docx");
+    }
+    ensure!(ext == "docx", "Choose a Word (.docx) template, or a text file for PDF");
+    word(bytes, data, as_pdf)
 }
 
 pub fn save(h: &PHost, ext:&str, name:&str, folder:Option<&str>, bytes:&[u8]) -> Result<Value> {
@@ -327,7 +383,9 @@ fn word_fills_text_boxes_separately_from_their_paragraphs() {
 #[test]
 fn word_requires_box_fields_but_pdf_only_prints_body_text() {
     let template = word_template("<w:body><w:p><w:r><w:t>Hi</w:t><w:txbxContent><w:p><w:r><w:t>{{absent}}</w:t></w:r></w:p></w:txbxContent></w:r></w:p></w:body>", "");
-    assert_eq!(word(&template, &Value::Null, true).unwrap(), pdf("Hi\n").unwrap());
+    assert_eq!(template_bytes("docx", &template, &Value::Null, true).unwrap(), pdf("Hi\n").unwrap());
+    assert_eq!(template_bytes("txt", b"Hi", &Value::Null, true).unwrap(), pdf("Hi").unwrap());
+    assert!(template_bytes("txt", b"Hi", &Value::Null, false).is_err());
     assert_eq!(word(&template, &Value::Null, false).unwrap_err().to_string(), "Missing template field absent");
 }
 
