@@ -721,6 +721,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             fits(text.len())?;
             let replace = matches!(n, "regexreplacefirst" | "regexreplaceall");
             let r = regex(&g(0), &g(if replace { 3 } else { 2 }))?;
+            if !replace { ctx.charge(REGEX_SEARCH_STEPS)? }
             match n {
                 "regexmatch" => Value::Bool(r.is_match(&text).map_err(regex_err)?),
                 "regexfirstmatch" => Value::text(r.find(&text).map_err(regex_err)?.map_or("", |m| m.as_str())),
@@ -731,6 +732,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
                     let mut last = 0;
                     for m in r.find_iter(&text) {
                         let m = m.map_err(regex_err)?;
+                        ctx.charge(REGEX_SEARCH_STEPS)?;
                         if split && m.end() == 0 { continue }
                         if split && fields.len() >= 100_000 { return Err(ExprError::new("Too many split fields")) }
                         fields.push(Value::text(if split { &text[last..m.start()] } else { m.as_str() }));
@@ -739,7 +741,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
                     if split { fields.push(Value::text(&text[last..])) }
                     Value::list(fields)
                 }
-                _ => Value::text(regex_replace(&r, &text, &t(2), n == "regexreplacefirst")?),
+                _ => Value::text(regex_replace(ctx, &r, &text, &t(2), n == "regexreplacefirst")?),
             }
         }
         "a!torecordidentifier" => map1(&g(1), &|id| Ok(Value::map([
@@ -811,8 +813,11 @@ fn regex(p: &Value, flags: &Value) -> Result<fancy_regex::Regex> {
     fancy_regex::RegexBuilder::new(&pat).backtrack_limit(200_000).delegate_size_limit(1 << 20).build().map_err(|e| ExprError::new(format!("This regular expression can't be read: {e}")))
 }
 fn regex_err(e: fancy_regex::Error) -> ExprError { ExprError::new(format!("The regular expression gave up: {e}")) }
+/// Each search may backtrack up to its own limit, so every search also counts
+/// against the expression's step budget: about 100,000 searches in all.
+const REGEX_SEARCH_STEPS: u64 = 200;
 /// Replaces the first or all matches, with $1 or ${name} for groups. Errors instead of panicking when a pattern gives up.
-fn regex_replace(r: &fancy_regex::Regex, t: &str, with: &str, first: bool) -> Result<String> {
+fn regex_replace(ctx: &Ctx, r: &fancy_regex::Regex, t: &str, with: &str, first: bool) -> Result<String> {
     // A single expansion can repeat a large capture many times. Stop before
     // copying the first piece that would cross the limit.
     struct Output(Vec<u8>);
@@ -826,8 +831,10 @@ fn regex_replace(r: &fancy_regex::Regex, t: &str, with: &str, first: bool) -> Re
     }
     fits(with.len())?;
     let (mut out, mut last) = (Output(vec![]), 0);
+    ctx.charge(REGEX_SEARCH_STEPS)?;
     for c in r.captures_iter(t) {
         let c = c.map_err(regex_err)?;
+        ctx.charge(REGEX_SEARCH_STEPS)?;
         let m = c.get(0).expect("group 0 always matches");
         fits(out.0.len() + m.start() - last)?;
         out.0.extend_from_slice(&t.as_bytes()[last..m.start()]);

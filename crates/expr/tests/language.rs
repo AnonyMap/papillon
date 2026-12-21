@@ -683,3 +683,22 @@ fn regex_text_limits() {
         assert!(ctx.run(expr, &env).unwrap_err().message.contains("10,000,000 bytes"));
     }
 }
+
+#[test]
+fn regex_searches_count_as_work() {
+    // Every search may backtrack up to its own cap, so a text with many matches
+    // must not multiply that cap without limit.
+    let env = Env::root();
+    env.set("ri", "s", Value::text("a".repeat(200_000)));
+    for name in ["regexallmatches", "regexsplit"] {
+        let ctx = Ctx::new(&NullHost);
+        let e = ctx.run(&format!(r#"{name}("a",ri!s)"#), &env).unwrap_err();
+        assert!(e.message.contains("too much work"), "{name}: {e}");
+    }
+    let ctx = Ctx::new(&NullHost);
+    assert!(ctx.run(r#"regexreplaceall("a",ri!s,"b")"#, &env).unwrap_err().message.contains("too much work"));
+    env.set("ri", "s", Value::text("a".repeat(50_000)));
+    let ctx = Ctx::new(&NullHost);
+    assert_eq!(ctx.run(r#"length(regexallmatches("a",ri!s))"#, &env).unwrap(), Value::Int(50_000));
+    assert_eq!(Ctx::new(&NullHost).run(r#"regexreplaceall("a",ri!s,"b")"#, &env).unwrap().to_text(), "b".repeat(50_000));
+}

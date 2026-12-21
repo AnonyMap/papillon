@@ -399,6 +399,13 @@ impl<'h> Ctx<'h> {
     /// Runs source text with the given variables.
     pub fn run(&self, src: &str, env: &Env) -> Result<Value> { self.eval(&crate::parse(src)?, env) }
 
+    /// Counts costly built-in work, such as one regular expression search, against the step budget.
+    pub(crate) fn charge(&self, steps: u64) -> Result<()> {
+        self.steps.set(self.steps.get().saturating_add(steps));
+        if self.steps.get() > 20_000_000 { return Err(ExprError::new("This expression did too much work and was stopped")) }
+        Ok(())
+    }
+
     pub fn eval(&self, e: &Arc<Expr>, env: &Env) -> Result<Value> {
         self.steps.set(self.steps.get() + 1);
         if self.steps.get() > 20_000_000 { return Err(ExprError::at("This expression did too much work and was stopped", e.span)); }
