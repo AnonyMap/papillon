@@ -49,7 +49,7 @@ Order within a section is roughly by value.
 - [ ] Field-level security for record types backed by an expression rule, and in packages exported to Appian
 - [ ] SAML single logout and IdP-started sign-in
 - [ ] Signed release artifacts (cosign or Sigstore) and SLSA provenance
-- [ ] Marking on portals, per-record markings in exports, and the system marking in CSV and PDF exports (Excel downloads print it)
+- [ ] Marking on portals, per-record markings in exports, and the system marking in CSV and PDF exports (Excel downloads and merged workbooks print it)
 - [ ] SBOM scopes (runtime, build, dev) and the full dependency graph; licences for every crate in an offline build
 
 ## Data
@@ -60,9 +60,8 @@ Order within a section is roughly by value.
 - [ ] Compare built-in Active Tasks visibility and columns with a live installation. Extend runtime type IDs to lists and complex values.
 - [ ] Map remote AI skills and plug-in connectors to local implementations.
 
-- [ ] Aggregate across separate collections when grouping by items from one of them. Grouping and measuring the same collection works.
+- [ ] Aggregate across separate to-many relationships when grouping by items from one of them. Grouping and measuring the same collection works, and data store entities can measure an independent list (each parent counted once per group).
 - [ ] Excel imports with custom mappings and formats, plus merges preserving styles and formulas
-- [ ] Offline review of legacy embedded values before upgrading. [Schema 6](ARCHITECTURE.md#records) reports conversion counts, but separators inside old text can look like extra fields or list items.
 - [ ] Custom fields with indirect clock dependencies and SQL filtering, ordering and aggregation on fields calculated at read time
 - [ ] Record sources using a service, batch synchronization or another system. Live expression rules can supply read-only pages
 - [ ] Other databases as data sources (MySQL, Oracle, SQL Server)
