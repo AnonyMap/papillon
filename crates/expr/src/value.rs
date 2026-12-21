@@ -318,3 +318,49 @@ pub fn compare(a: &Value, b: &Value) -> Option<Ordering> {
         _ => a.num().zip(b.num()).and_then(|(x, y)| x.partial_cmp(&y)),
     }
 }
+
+/// How deeply lists, maps and typed values may nest. Encoding, comparing and dropping a value recurse
+/// once per level, so a value built a level at a time in a loop could otherwise use up a thread's stack.
+/// Parsed JSON stops at 128 levels, so every value it gives fits.
+pub const MAX_NESTING: u32 = 256;
+
+#[allow(dead_code)] // held only to keep the address in use
+enum Pin { List(std::sync::Weak<Vec<Value>>), Fields(std::sync::Weak<Fields>) }
+thread_local! {
+    // Levels of containers already checked, by address. The weak reference keeps the address
+    // from being reused for another value while the entry exists.
+    static LEVELS: std::cell::RefCell<std::collections::HashMap<usize, (Pin, u32)>> = Default::default();
+}
+
+impl Value {
+    /// Fails when the value nests more than [`MAX_NESTING`] levels. Containers already checked are
+    /// remembered, so checking a new container costs about its own width, not its whole contents.
+    pub fn check_nesting(&self) -> Result<()> {
+        if levels(self, MAX_NESTING)? > MAX_NESTING { return Err(nested()) }
+        Ok(())
+    }
+}
+fn nested() -> ExprError { ExprError::new(format!("This value nests lists and maps more than {MAX_NESTING} levels deep")) }
+/// Levels of `v`, failing once it is deeper than `room`.
+fn levels(v: &Value, room: u32) -> Result<u32> {
+    let (key, pin) = match v {
+        Value::List(l) => (Arc::as_ptr(l) as usize, Pin::List(Arc::downgrade(l))),
+        Value::Map(m) | Value::Typed(_, m) => (Arc::as_ptr(m) as usize, Pin::Fields(Arc::downgrade(m))),
+        _ => return Ok(0),
+    };
+    if let Some(n) = LEVELS.with(|c| c.borrow().get(&key).map(|e| e.1)) {
+        return if n > room { Err(nested()) } else { Ok(n) }
+    }
+    if room == 0 { return Err(nested()) }
+    let mut deepest = 0;
+    let children: Box<dyn Iterator<Item = &Value>> = match v { Value::List(l) => Box::new(l.iter()), Value::Map(m) | Value::Typed(_, m) => Box::new(m.values()), _ => unreachable!() };
+    for c in children { deepest = deepest.max(levels(c, room - 1)?); }
+    let n = deepest + 1;
+    LEVELS.with(|c| {
+        let mut c = c.borrow_mut();
+        // Forget everything now and then. Values built later are checked again from their children
+        if c.len() >= 200_000 { c.clear(); }
+        c.insert(key, (pin, n));
+    });
+    Ok(n)
+}

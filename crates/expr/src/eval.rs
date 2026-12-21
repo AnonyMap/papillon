@@ -387,12 +387,16 @@ impl<'h> Ctx<'h> {
             ExprKind::List(v) => {
                 let mut out = Vec::with_capacity(v.len());
                 for x in v { match self.eval(x, env)? { Value::List(l) => out.extend(l.iter().cloned()), x => out.push(x) } }
-                Value::list(out)
+                let v = Value::list(out);
+                v.check_nesting()?;
+                v
             }
             ExprKind::Dict(v) => {
                 let mut f = Fields::new();
                 for (k, x) in v { f.insert(self.key_name(k), self.eval(x, env)?); }
-                Value::map(f)
+                let v = Value::map(f);
+                v.check_nesting()?;
+                v
             }
             ExprKind::Ref(id) => self.resolve_ref(id)?,
             ExprKind::Name(d, n) => self.resolve_name(d, n, env)?,
@@ -405,7 +409,11 @@ impl<'h> Ctx<'h> {
                 get_field(&self.eval(a, env)?, n)?
             }
             ExprKind::Index(a, i) => { let v = self.eval(a, env)?; self.index(&v, &self.eval(i, env)?)? }
-            ExprKind::Call(c, args) => self.call(e, c, args, env)?,
+            ExprKind::Call(c, args) => {
+                let v = self.call(e, c, args, env)?;
+                v.check_nesting()?;
+                v
+            }
         })
     }
 
@@ -618,6 +626,12 @@ impl<'h> Ctx<'h> {
 
     /// Calls a function value with ready-made arguments.
     pub fn apply(&self, f: &Value, args: Vec<Value>, env: &Env) -> Result<Value> {
+        // Loops such as reduce call this directly, so a value they build is checked at each step
+        let v = self.apply_once(f, args, env)?;
+        v.check_nesting()?;
+        Ok(v)
+    }
+    fn apply_once(&self, f: &Value, args: Vec<Value>, env: &Env) -> Result<Value> {
         let Value::Func(c) = f else { return Err(ExprError::new(format!("{} is not a function", f.type_name()))) };
         match &**c {
             Closure::Rule(id) => {
@@ -640,7 +654,7 @@ impl<'h> Ctx<'h> {
                 let mut it = args.into_iter();
                 let mut full: Vec<Value> = given.iter().map(|g| g.clone().unwrap_or_else(|| it.next().unwrap_or(Value::Null))).collect();
                 full.extend(it);
-                self.apply(f, full, env)
+                self.apply_once(f, full, env)
             }
             Closure::Lazy(e, env) => self.eval(e, env),
         }

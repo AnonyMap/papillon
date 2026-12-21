@@ -596,3 +596,14 @@ fn record_choice_search_pages_after_the_original_filters() {
     assert_eq!(rows.len(), 50);
     assert_eq!(rows[49], (Value::Int(5050), "Zone 5050".into()));
 }
+
+#[test]
+fn values_cannot_nest_without_limit() {
+    // Each step wraps the last result one level deeper. Without a limit, encoding or dropping it overflows the stack
+    fails(r#"reduce(a!update(a!map(), "k", _), 0, enumerate(100000))"#, "more than 256 levels deep");
+    fails(r#"reduce(a!update(a!map(), "k", _), 0, enumerate(300))"#, "more than 256 levels deep");
+    // Ordinary depth and wide values are fine
+    assert!(run(r#"reduce(a!update(a!map(), "k", _), 0, enumerate(200))"#).to_json().is_object());
+    assert_eq!(run("length(reduce(fn!append, {}, enumerate(2000)))"), Value::Int(2000));
+    assert_eq!(run(r#"length(a!forEach(enumerate(5000), a!map(n: fv!item, l: {fv!item, fv!index})))"#), Value::Int(5000));
+}
