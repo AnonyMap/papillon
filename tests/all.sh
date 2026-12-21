@@ -9,6 +9,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 E=${CONTAINER_ENGINE:-$(command -v podman || command -v docker)}
+# Runs a setup step without its chatter, but shows what it said when it fails
+quiet() { local log; log=$(mktemp); "$@" >"$log" 2>&1 || { local code=$?; cat "$log"; rm -f "$log"; echo "Failed: $*"; return $code; }; rm -f "$log"; }
 browser_image() {
   local log
   log=$(mktemp)
@@ -52,7 +54,7 @@ python3 tests/e2e.py
 [ "${1:-}" = quick ] && exit
 echo "== Single sign-on, with Keycloak and OpenLDAP"; python3 tests/sso.py
 echo "== Browser"
-export DEMO_NAME=${DEMO_NAME:-papillon-test} PORT=${PORT:-18095}; export PAPILLON_IMAGE=localhost/$DEMO_NAME; trap './demo.sh stop >/dev/null' EXIT; ./demo.sh stop >/dev/null; ./demo.sh advanced >/dev/null
+export DEMO_NAME=${DEMO_NAME:-papillon-test} PORT=${PORT:-18095}; export PAPILLON_IMAGE=localhost/$DEMO_NAME; trap './demo.sh stop >/dev/null' EXIT; ./demo.sh stop >/dev/null; quiet ./demo.sh advanced
 keys=$($E exec "$DEMO_NAME-a" papillon key list)
 if [[ -n "$keys" ]]; then echo "The fresh demo retained an API key after setup"; exit 1; fi
 $E run --rm --network host --security-opt label=disable -v "$PWD/tests:/t:ro" -v "$PWD/target/screenshots:/out" localhost/papillon-browser-test python3 /t/browser.py "http://127.0.0.1:$PORT" /out
@@ -61,7 +63,7 @@ echo "== Kestrel course labs"
 course_target="$DEMO_NAME-course-$$"
 course_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 trap 'DEMO_NAME="$course_target" ./demo.sh stop >/dev/null; ./demo.sh stop >/dev/null' EXIT
-DEMO_NAME="$course_target" PORT="$course_port" ./demo.sh >/dev/null
+DEMO_NAME="$course_target" PORT="$course_port" quiet ./demo.sh
 $E exec "$course_target-a" papillon starter install >/dev/null
 course_args=()
 if [[ "${COURSE_TERMINOLOGY:-}" == industry ]]; then course_args+=(--industry); fi
