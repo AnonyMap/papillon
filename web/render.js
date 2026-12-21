@@ -180,7 +180,7 @@ function choiceField(v, cx, control, rows, group) {
   if (searchable && (mode === 'ON' || mode === 'AUTO' && rows.length > 11)) {
     const items = [...control.children].slice(group ? 0 : 1); // Skip the dropdown placeholder.
     search = h('input', { type: 'search', disabled: v.disabled, placeholder: 'Search choices',
-      'aria-label': 'Search ' + (text(v.label) || 'choices'), oninput: () => {
+      'aria-label': 'Search choices', oninput: () => {
         const term = search.value.trim().toLowerCase();
         rows.forEach((x, i) => { items[i].hidden = !x.l.toLowerCase().includes(term); });
       } });
