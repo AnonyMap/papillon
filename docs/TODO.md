@@ -61,7 +61,7 @@ Order within a section is roughly by value.
 
 - [ ] Map existing numeric document references during migration and handle upload folder permissions. Verify image links after data changes made outside Papillon.
 
-- [ ] Support multiple captured events per record, threaded replies, notifications and paging beyond the first 100 event rows per source.
+- [ ] Support multiple captured events per record, threaded replies and notifications.
 - [ ] Compare built-in Active Tasks visibility and columns with a live installation. Extend runtime type IDs to lists and complex values.
 - [ ] Preserve unrecognized portal, data store and XSD settings during structural edits. Map remote AI skills and plug-in connectors to local implementations.
 
@@ -88,21 +88,21 @@ Order within a section is roughly by value.
 
 - [ ] Compare timer start recurrence, process alert recipients and cleanup actions with real Appian packages. Papillon uses XML extensions and preserves unverified native cleanup codes. Add archive search and paging beyond the 300 most recently ended runs shown in Monitor. Extend monitoring repair to document and other specialized variable types.
 
-- [ ] Set Group Attributes, Lock and Unlock Document, separate knowledge center policies, and Send E-Mail attachments and Reply-To
+- [ ] Separate knowledge center policies
 - [ ] Verify Start Process outputs and the new service identifiers against real exports. A child that waits needs a synchronous subprocess for final outputs.
 
-- [ ] Extend activity chaining to dialogs and gateway paths. Check the 50-connection limit and interruption behavior against Appian.
+- [ ] Check the 50-connection limit and interruption behavior of activity chaining against Appian.
 - [ ] Verify absolute timer schedules, competing exceptions, subprocess mappings and sequential and parallel task expressions against exported models. `tp!instanceItem` is a Papillon extension.
 
 - [ ] Full visual PDF rendering, markers inside Word text boxes, and verification of the new smart service IDs with an export. Plug-in steps can have a stand-in
 
 ## Interfaces
 
-- [ ] Add search and paging to select new record-backed choices beyond 5,000 rows. The editor warns at the limit and saved selections are fetched separately. Verify the native record header color setting against an Appian export.
+- [ ] Verify the native record header color setting against an Appian export.
 
 - [ ] Page through more than 5,000 related records in Data Preview. Extend the list designer to nested relationship paths and computed column lists.
 
-- [ ] Connect the custom grid download API to a browser button and offer XLSX alongside CSV on record lists. Support manually paged data subsets and task grids.
+- [ ] Grid downloads for manually paged data subsets and task grids.
 - [ ] More rich text icons, full Office layout and spreadsheet previews, and video providers beyond direct HTTPS files, YouTube and Vimeo
 
 - [ ] Verify translation set XML and stored references against a populated Appian export
