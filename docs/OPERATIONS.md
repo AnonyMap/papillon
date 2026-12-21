@@ -157,6 +157,8 @@ New local passwords must avoid the username and a list of common passwords. Both
 
 The rules for Papillon's own passwords are settings: `password.min-length`, `login.max-failures`, `login.lockout-minutes`, `session.idle-minutes` (and `session.admin-idle-minutes`) and `session.hours`. The browser warns five minutes before the idle limit, or halfway through limits of five minutes or less. **Stay signed in** renews activity without extending the limit in hours. Directories and providers apply their own password rules. `tests/sso.py` runs all of this against Keycloak and OpenLDAP.
 
+**Sessions and forms.** Signing in sets one cookie, `papillon_session`, for the path `/suite`. It is HttpOnly and SameSite=Lax, and Secure when `server.url` starts with https. It holds a random token; the session itself lives in PostgreSQL, so any node accepts it and signing out ends it everywhere. The sign-in response also returns a `csrf` token. Every request with the session cookie that isn't a GET must send it back in the `X-CSRF` header, or gets 403 and the page asks to reload. Scripts should use API keys instead (`appian-api-key` header or a Bearer token), which need no CSRF token and never set cookies. Single sign-on uses a second short-lived cookie, `papillon_sso` (path `/suite/auth`, ten minutes), only while the browser is away at the provider. Proxies in front must pass both cookies and the `X-CSRF` header unchanged, and must not cache responses under `/suite/api`. `tests/e2e.py` checks the cookie attributes and that changes without the token are refused.
+
 ### Product names
 
 In **Admin console → Settings**, change `ui.terminology` from `papillon` to `industry` to use [industry names](TERMS.md). Reload other open tabs to see the change.
