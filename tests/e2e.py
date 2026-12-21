@@ -1104,6 +1104,11 @@ def main():
     r = prod.cli("deploy", "export", app, "--out", TMP / "prod.zip", "--url", prod.url, "--key", pk); check("export again", r.returncode == 0, r.stderr)
     o1, o2 = objects(zipfile.ZipFile(io.BytesIO(zip1))), objects(zipfile.ZipFile(TMP / "prod.zip"))
     check(f"all {len(o1)} files survive the round trip byte for byte", len(o1) > 15 and o1 == o2, [k for k in o1.keys() | o2.keys() if o1.get(k) != o2.get(k)])
+    # An import that changes who has access shows in Design changes, as a Designer save does
+    v = pr("GET", f"{S}objects/{app}")[1]["version"]
+    eq("change access on the target", pr("PUT", f"{S}objects/{app}", {"version": v, "roles": {"VIEWER": {"users": ["admin"]}}})[0], 200)
+    r = a.cli("deploy", "import", TMP / "dev.zip", "--name", "Back", "--url", prod.url, "--key", pk); check("importing puts the package's access back", r.returncode == 0 and "IMPORTED" in r.stdout, r.stdout + r.stderr)
+    eq("and records it as a security change", psql(f"select detail like '%(roles), package import' from pp_audit where target='{app}' and action='security-change' order by id desc limit 1", "prod").stdout.splitlines()[2].strip(), "t")
 
     section("Deployment API")
     pk_zip = [("p.zip", zip1)]; meta = {"name": "x", "packageFileName": "p.zip"}

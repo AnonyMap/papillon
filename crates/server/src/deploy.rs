@@ -202,7 +202,17 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
             skipped += 1; log.push(format!("SKIPPED  {:<16} {}: no changes", o.kind, o.name)); continue }
         if !go { ok += 1; continue }
         c.batch_execute("savepoint o")?;
-        match import_one(app, c, o, &ic, &p, user) {
+        // Access changes an import brings show in Design changes like a Designer save's
+        let audited = import_one(app, c, o, &ic, &p, user).and_then(|notes| {
+            let Some(before) = reg.get(&o.uuid).filter(|x| x.kind == o.kind) else { return Ok(notes) };
+            let areas = crate::studio::security_areas(&o.kind, &before.data, &o.data);
+            if !areas.is_empty() {
+                let version: i32 = c.query_one("select version from pp_object where uuid=$1", &[&o.uuid])?.get(0);
+                store::audit(&mut **c, user, "security-change", &o.uuid, &format!("Version {version} ({}), package import", areas.join(", ")))?;
+            }
+            Ok(notes)
+        });
+        match audited {
             Ok(notes) => { c.batch_execute("release savepoint o")?; ok += 1; log.push(format!("IMPORTED {:<16} {}{}", o.kind, o.name, if notes.is_empty() { String::new() } else { format!(" ({})", notes.join(", ")) })) }
             Err(e) => { c.batch_execute("rollback to savepoint o")?; bad.insert(o.uuid.clone()); errors.push(json!({ "errorMessage": format!("{e:#}"), "objectName": o.name, "objectUuid": o.uuid })); log.push(format!("FAILED   {:<16} {}: {e:#}", o.kind, o.name)) }
         }

@@ -739,16 +739,21 @@ fn after(h: &PHost, o: &Object) -> Result<()> {
     Ok(())
 }
 
-// Only the categories and version belong in Design changes. Keep principals and
-// filter expressions in the versioned object. Compare the parsed result on save and restore.
-fn audit_security(h: &PHost, before: &Obj, after: &Object, version: i32) -> Result<()> {
-    let changed = |key: &str| before.data[key] != after.data[key];
+/// Which kinds of access settings differ between two versions of an object.
+pub(crate) fn security_areas(kind: &str, before: &J, after: &J) -> Vec<&'static str> {
+    let changed = |key: &str| before[key] != after[key];
     let mut areas = Vec::new();
     if changed("roles") { areas.push("roles") }
-    if before.kind == "recordType" {
+    if kind == "recordType" {
         if changed("rowSecurity") || changed("recordSecurity") { areas.push("rows") }
         if changed("fieldSecurity") { areas.push("fields") }
     }
+    areas
+}
+// Only the categories and version belong in Design changes. Keep principals and
+// filter expressions in the versioned object. Compare the parsed result on save and restore.
+fn audit_security(h: &PHost, before: &Obj, after: &Object, version: i32) -> Result<()> {
+    let areas = security_areas(&before.kind, &before.data, &after.data);
     if !areas.is_empty() {
         let detail = format!("Version {version} ({})", areas.join(", "));
         store::audit(&mut **h.c.borrow_mut(), &h.user.username, "security-change", &before.uuid, &detail)?;
