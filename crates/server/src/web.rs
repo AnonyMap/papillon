@@ -79,7 +79,7 @@ async fn entry(State(app): State<&'static App>, ConnectInfo(peer): ConnectInfo<s
         // stream even when there is no Content-Length.
         let max = crate::portal::FILE_LIMIT + if multi { 16 * 1024 } else { 0 };
         if headers.get("content-length").and_then(|v| v.to_str().ok()?.parse::<usize>().ok()).is_some_and(|n| n > max) {
-            return build(Resp::json(json!({"error":"Choose a file up to 5 MiB"})).code(413), https)
+            return build(Resp::json(json!({"error":"Choose a file up to 10 MB"})).code(413), https)
         }
         req.map(|b| Body::new(http_body_util::Limited::new(b, max)))
     } else { req };

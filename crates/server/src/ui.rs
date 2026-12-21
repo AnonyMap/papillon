@@ -751,6 +751,40 @@ fn find(v: &Value, id: &str) -> Option<Value> {
         _ => None,
     }
 }
+/// As in Appian, a file upload with a target folder files what was uploaded into it when the form is submitted.
+/// In a portal the service account files them, so it needs Editor rights on the folder. Only files this
+/// person uploaded on this screen move, and only once: a filed document leaves the portal screen.
+fn file_uploads(h: &PHost, tree: &Value) -> Result<()> {
+    let mut fields = vec![];
+    uploads_in(tree, &mut fields);
+    for (target, docs) in fields {
+        let Value::Obj(folder) = &target else { continue };
+        if folder.kind != "folder" && !folder.id.starts_with("record:") { continue }
+        let ids: Vec<String> = docs.iter().filter_map(|d| match d { Value::Obj(o) if o.kind == "document" => Some(o.id.clone()), _ => None }).collect();
+        if ids.is_empty() { continue }
+        let mine: Vec<String> = h.c.borrow_mut().query("select id from pp_document where id=any($1) and lower(created_by)=lower($2) and folder is null and portal_screen is not distinct from $3 for update",
+            &[&ids, &h.user.username, &*h.portal_screen.borrow()])?.iter().map(|r| r.get(0)).collect();
+        if mine.is_empty() { continue }
+        if h.can_add_to(&folder.id, true).is_err() {
+            return Err(anyhow::anyhow!(if h.portal_screen.borrow().is_some() { "This form can't save files: the portal's service account needs Editor rights on the upload folder" }
+                else { "You can't save files to this upload's folder. Ask for Editor rights on it" }))
+        }
+        h.c.borrow_mut().execute("update pp_document set folder=$2, portal_screen=null where id=any($1)", &[&mine, &folder.id])?;
+    }
+    Ok(())
+}
+fn uploads_in(v: &Value, out: &mut Vec<(Value, Vec<Value>)>) {
+    match v {
+        Value::List(l) => l.iter().for_each(|x| uploads_in(x, out)),
+        Value::Map(m) => {
+            if kind(v) == "fileUploadField" {
+                if let Some(t) = m.get("target").filter(|t| !t.is_null()) { out.push((t.clone(), m.get("value").map(Value::items).unwrap_or_default())) }
+            }
+            m.values().for_each(|x| uploads_in(x, out));
+        }
+        _ => {}
+    }
+}
 fn kind(v: &Value) -> String { v.field("#t").map(|t| t.to_text()).unwrap_or_default() }
 fn on(v: &Value, k: &str) -> bool { v.field(k).is_some_and(|x| x.truthy()) }
 
@@ -1170,6 +1204,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     if once && h.wrote.get() { if spent { return crate::http::deny(409, SENT) } h.c.borrow_mut().execute("update pp_ui set spent=true where id=$1", &[&id])?; }
     if submit && once { h.c.borrow_mut().execute("update pp_ui set spent=true where id=$1", &[&id])?; }
     if submit {
+        file_uploads(h, &tree)?;
         let mut next = None;
         if let Some(t) = &scr.task {
             proc::complete(h, t, saved(&ctx, "ac", &t.inputs))?;

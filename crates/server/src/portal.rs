@@ -82,10 +82,10 @@ pub fn parameters(page: &J, interface: &crate::store::Obj, values: &J) -> Result
     Ok((args.join(", "), fields))
 }
 
-pub const FILE_LIMIT: usize = 5 * 1024 * 1024;
+pub const FILE_LIMIT: usize = 10 * 1024 * 1024;
 
 fn visitor_file(name: &str, bytes: &[u8]) -> Result<(String, String)> {
-    if bytes.len() > FILE_LIMIT { return deny(413, "Choose a file up to 5 MiB") }
+    if bytes.len() > FILE_LIMIT { return deny(413, "Choose a file up to 10 MB") }
     let (base, ext) = name.rsplit_once('.').context("Choose a PDF, PNG or JPEG")?;
     if base.trim().is_empty() || name.len() > 240 || name.contains(['/', '\\']) || name.chars().any(char::is_control) { bail!("Check the file name") }
     let ext = ext.to_ascii_lowercase();
@@ -212,7 +212,7 @@ mod tests {
         assert!(super::visitor_file("scan.jpg", b"%PDF-1.7").is_err());
         assert!(super::visitor_file("scan.exe", b"%PDF-1.7").is_err());
         assert!(super::visitor_file("../scan.pdf", b"%PDF-1.7").is_err());
-        assert!(super::visitor_file("scan.jpg", &vec![255; 5242881]).unwrap_err().to_string().contains("5 MiB"));
+        assert!(super::visitor_file("scan.jpg", &vec![255; 10485761]).unwrap_err().to_string().contains("10 MB"));
     }
     #[test]
     fn each_address_gets_its_own_allowance() {

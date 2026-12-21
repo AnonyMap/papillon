@@ -1559,7 +1559,7 @@ impl PHost<'_> {
         Ok(o)
     }
     /// A folder from a package (or a knowledge centre), or one made while running.
-    fn can_add_to(&self, id: &str, document: bool) -> R<()> {
+    pub(crate) fn can_add_to(&self, id: &str, document: bool) -> R<()> {
         let allowed = if let Some(rt) = id.strip_prefix("record:") {
             document && self.can(&self.record_folder(&Value::text(rt))?) >= Level::Editor
         } else if let Some(o) = self.reg.get(id) {

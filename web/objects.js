@@ -900,7 +900,7 @@ async function portalEditor(st, body) {
       profileField(profiles, p.cssProfile, ro, v => { p.cssProfile = v; put(); }),
       h('div', { class: 'two' }, appearance('logoUrl', 'Logo address'), appearance('accentColor', 'Accent colour'),
         appearance('headerBackgroundColor', 'Header colour'), appearance('backgroundColor', 'Background colour'))),
-    sec('Visitor forms', 'Administrators can allow PDF, JPEG and PNG uploads (5 MiB each, five per form). Only processes started from the form can read them.',
+    sec('Visitor forms', 'Administrators can allow PDF, JPEG and PNG uploads (10 MB each, five per form). Only processes started from the form can read them, unless the file upload field has a target folder: then the service account files them there when the form is submitted.',
       h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: p.uploads, disabled: ro || !admin, onchange: e => { p.uploads = e.target.checked; put(); } }), 'Allow visitor uploads'),
       field('hCaptcha site key', input(p.captchaSite, { readonly: ro || !admin, oninput: e => { p.captchaSite = e.target.value.trim(); put(); } }), 'Leave blank to turn off the challenge before opening each page.'),
       admin && field('hCaptcha secret', h('input', { type: 'password', autocomplete: 'new-password', readonly: ro, value: st.extra.captchaSecret,

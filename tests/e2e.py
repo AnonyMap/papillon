@@ -5042,16 +5042,16 @@ def main():
     import http.client
     conn = http.client.HTTPConnection("127.0.0.1", a.port, timeout=5)
     conn.putrequest("POST", PA+"/%75pload")
-    conn.putheader("Content-Length", str(5*1024*1024+1))
+    conn.putheader("Content-Length", str(10*1024*1024+1))
     conn.endheaders()
     eq("portal rejects oversized request before reading the body", conn.getresponse().status, 413)
     conn.close()
     conn = http.client.HTTPConnection("127.0.0.1", a.port, timeout=5)
-    conn.request("POST", PA+"/upload", iter([b"x"*65536]*81), encode_chunked=True)
+    conn.request("POST", PA+"/upload", iter([b"x"*65536]*161), encode_chunked=True)
     eq("portal also caps chunked requests", conn.getresponse().status, 413)
     conn.close()
-    eq("reject a portal file one byte over", visitor_upload(b"%PDF-"+b"x"*(5*1024*1024-4))[0], 413)
-    eq("accept exactly 5 MiB plus multipart headers", visitor_upload(b"%PDF-"+b"x"*(5*1024*1024-5))[0], 200)
+    eq("reject a portal file one byte over", visitor_upload(b"%PDF-"+b"x"*(10*1024*1024-4))[0], 413)
+    eq("accept exactly 10 MB plus multipart headers", visitor_upload(b"%PDF-"+b"x"*(10*1024*1024-5))[0], 200)
     eq("reject a mismatched file", visitor_upload(b"hello")[0], 400)
     c, files = visitor_upload(b"%PDF-1.7")
     assert c == 200, files
@@ -5120,6 +5120,27 @@ def main():
     eq("only selected URL inputs reach the interface", find(job["ui"], labelled("Job"))["value"], "R&D + 42")
     eq("fractional IDs are rejected", anon("POST", PA+"/screen?id=1.2", {"page":"job"})[0], 400)
     eq("oversize URL inputs are rejected", anon("POST", PA+"/screen?topic="+"x"*2049, {"page":"job"})[0], 400)
+    # As in Appian, an upload with a target folder is filed there when the form is submitted, by the
+    # service account, which needs Editor rights on the folder. Unfiled visitor files stay on the screen.
+    assert sql("insert into pp_folder(id,name,parent,created_by) values ('f-visitor-files','Visitor files',null,'zed'),('f-closed-files','Closed',null,'admin')")
+    filing = adm("POST", S+"objects", {"kind":"interface", "name":"FLT_Filing", "app":mine["uuid"]})[1]["uuid"]
+    assert adm("PUT", S+"objects/"+filing, {"version":1, "change":{"params":[{"name":"to","type":"Text"}], "expression":"""a!localVariables(local!doc: null(), {
+        a!fileUploadField(label: "Scan", target: tofolder(ri!to), value: local!doc, saveInto: local!doc),
+        a!buttonWidget(label: "File it", submit: true)})"""}})[0] == 200
+    saved = adm("GET", S+"objects/"+po)[1]
+    pages = saved["data"]["pages"] + [{"name":"Filing", "url":"filing", "target":filing, "parameters":["to"]}]
+    assert adm("PUT", S+"objects/"+po, {"version":saved["version"], "portal":{"pages":pages}})[0] == 200
+    def filed(to):
+        c, f = anon("POST", PA+"/screen?to="+to, {"page":"filing"}); assert c == 200, f
+        c, up = visitor_upload(b"%PDF-1.7", f["screen"]); assert c == 200, up
+        d = up[0]["id"]
+        assert anon("POST", PA+"/event", {"screen":f["screen"], "revision":f["revision"], "id":find(f["ui"], labelled("Scan"))["#id"], "value":[d]})[0] == 200
+        c, done = anon("POST", PA+"/event", {"screen":f["screen"], "revision":f["revision"]+1, "id":find(f["ui"], labelled("File it"))["#id"], "value":None})
+        return c, done, d
+    c, done, d = filed("f-visitor-files")
+    eq("a submitted visitor file lands in the upload's target folder", (c, sql_one(f"select folder||' '||coalesce(portal_screen,'none')||' '||created_by from pp_document where id='{d}'")), (200, "f-visitor-files none zed"))
+    c, done, d = filed("f-closed-files")
+    check("without Editor rights on the folder the form says so and keeps the file", c == 400 and "Editor rights" in json.dumps(done) and sql_one(f"select folder is null and portal_screen is not null from pp_document where id='{d}'") == "t", (c, done))
     def portal_warnings(uid):
         findings = adm("GET", S+"health?object="+uid)[1]["findings"]
         return [x["text"] for x in findings if x["group"] == "Portal URL parameters" and x["level"] == "warning"]
