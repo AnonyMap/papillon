@@ -1,4 +1,7 @@
 //! Reads and writes record types and data store entities in PostgreSQL.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod preview;
+
 use crate::db::ident;
 use crate::store::{list, Obj, Registry};
 use papillon_expr::value::Fields;

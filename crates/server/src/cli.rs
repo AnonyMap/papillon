@@ -21,6 +21,8 @@ enum Cmd {
     Settings,
     /// Check the configuration, database and cluster, and say what is wrong
     Doctor,
+    /// Preview schema 6 embedded values in the configured database without changing it
+    CheckEmbedded { #[arg(long)] json: bool },
     /// Create or update database tables, then exit
     Migrate { #[command(subcommand)] kind: Option<Migration> },
     /// Maintain the database encryption key offline
@@ -174,6 +176,11 @@ pub fn run() -> Result<()> {
         Cmd::Secret { cmd: SecretCmd::Rotate { new_key_file } } => {
             let next = std::fs::read_to_string(new_key_file)?;
             crate::secrets::maintain(&Config::load()?, Some(next.trim()), false)
+        }
+        Cmd::CheckEmbedded { json } => {
+            let c = Config::load()?;
+            let mut db = c.pg().connect(crate::tls::postgres(&c)?).context("Can't connect to PostgreSQL")?;
+            crate::records::preview::check(&mut db, json)
         }
         Cmd::Migrate { kind: Some(Migration::EncryptedText { discard_screens }) } =>
             crate::secrets::maintain(&Config::load()?, None, discard_screens),
