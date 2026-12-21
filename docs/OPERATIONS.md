@@ -16,6 +16,10 @@ Set `upload.max-mb` to 1–1023 MiB (default 75). The server reserves another Mi
 
 Multipart requests accept up to 128 fields, including files. All field contents together must fit `upload.max-mb`; multipart framing can use the extra MiB. Exceeding either limit returns HTTP 413.
 
+## Query and export limits
+
+The server estimates memory for each `a!queryEntity` result using the raw database rows plus 130 bytes per field, before applying an entity selection. Each page or set of groups has its own limit of 1,024 KiB by default. If a query exceeds it, reduce the batch size, filter the rows or aggregate them. Administrators can raise `query.max-kb` in **Admin → Settings**. Allow for several queries holding results in memory at once. Record type queries have separate limits.
+
 Record lists export to CSV up to `export.max-rows` rows (default 100000); a longer list must be filtered first.
 
 ## Package import limits
@@ -123,6 +127,7 @@ The list and **Change** dialog flag each live node that fixes an editable settin
 | Setting | Console values | Takes effect |
 |---|---|---|
 | `tasks.email` | true or false | Next task assignment |
+| `query.max-kb` | Whole number above 0, in KiB | Next entity query |
 | `export.max-rows` | 1 to 1,000,000 | Next CSV export |
 | `webapi.requests-per-minute` | 1 to 1,000,000 | Next request to a Web API with no override |
 | `cleanup.screen-hours` | 1 to 365,000 | Newly opened screens |

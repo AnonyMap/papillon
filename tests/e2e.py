@@ -4672,6 +4672,9 @@ def main():
     # A large unpaged entity result must survive a second request on another node.
     assert sql("insert into appdata.flt_car(id,plate) select i,'Plate '||i from generate_series(2,20000)i")
     q = 'a!queryEntity(cons!FLT_DSE_cars,a!query(pagingInfo:a!pagingInfo(1,-1)),fetchTotalCount:false)'
+    c, r = dee("POST", S+"test", dict(expression=q))
+    check("as in Appian, a whole-table entity query stops at the default limit and names the setting", "query.max-kb" in json.dumps(r), (c, r))
+    eq("an administrator raises the entity query limit", adm("PUT", "/suite/api/admin/settings/query.max-kb", {"value": "65536"})[0], 200)
     eq("entity count can be skipped", dee("POST", S+"test", dict(expression=q+".totalCount"))[1]["value"], -1)
     many = Screen(dee,kind="preview",expression=f"""a!localVariables(local!rows:{q}.data,local!i:1,{{
         a!integerField(label:"Number",value:local!i,saveInto:local!i),
@@ -4687,6 +4690,7 @@ def main():
     assert sql("delete from appdata.flt_car where id>1")
     eq("large snapshot still usable", many.send("Number",20000,node=b)[0],200)
     eq("snapshot preserves the last row",find(many.ui,labelled("At"))["value"],"Plate 20000")
+    eq("and restores the default", adm("DELETE", "/suite/api/admin/settings/query.max-kb")[0], 200)
     eq("two data stores can't share a name", dee("POST", S + "objects", {"kind": "dataStore", "name": "FLT DS", "app": mine["uuid"]})[0], 400)
 
     c, caller = dee("POST", S + "objects", dict(kind="interface", name="FLT_Saved", app=mine["uuid"],
