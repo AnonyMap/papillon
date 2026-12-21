@@ -385,6 +385,8 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
 /// The portal screen this request or process belongs to, if any.
 pub fn portal_here(h: &PHost) -> Result<Option<String>> {
     if let Some(s) = h.portal_screen.borrow().clone() { return Ok(Some(s)) }
+    // A page still opening has no screen yet, so it matches no visitor's files
+    if h.in_portal.get() { return Ok(Some(String::new())) }
     if h.pid.get() == 0 { return Ok(None) }
     Ok(h.c.borrow_mut().query_opt("select portal_screen from pp_process where id=$1", &[&h.pid.get()])?.and_then(|r| r.get(0)))
 }

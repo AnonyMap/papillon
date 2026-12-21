@@ -29,16 +29,18 @@ pub const SYSTEM_NAMES: &[&str] = &["getprocessmodelemail", "getgroupattribute",
 
 type RenderUsers = std::collections::HashMap<String, Option<Rc<postgres::Row>>>;
 
-pub struct PHost<'a> { pub app: &'a App, pub c: Rc<RefCell<Conn>>, pub reg: Arc<Registry>, pub current: Arc<Registry>, pub user: User, pub pid: Cell<i64>, pub portal_screen: RefCell<Option<String>>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, in_source: Cell<bool>, render_users: RefCell<Option<RenderUsers>>, calendar: RefCell<std::collections::HashMap<String, Arc<Calendar>>>, /// Set when this request changed data through a smart service or a record write
+pub struct PHost<'a> { pub app: &'a App, pub c: Rc<RefCell<Conn>>, pub reg: Arc<Registry>, pub current: Arc<Registry>, pub user: User, pub pid: Cell<i64>, pub portal_screen: RefCell<Option<String>>,
+    /// Serving a portal visitor, including while their page first opens, before it has a screen
+    pub in_portal: Cell<bool>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, in_source: Cell<bool>, render_users: RefCell<Option<RenderUsers>>, calendar: RefCell<std::collections::HashMap<String, Arc<Calendar>>>, /// Set when this request changed data through a smart service or a record write
     pub wrote: Cell<bool> }
 impl<'a> PHost<'a> {
     pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self::connected(app, c, user, reg, false)) }
-    pub fn connected(app: &'a App, c: Conn, user: User, reg: Arc<Registry>, in_transaction: bool) -> Self { Self { app, c: Rc::new(RefCell::new(c)), current: reg.clone(), reg, user, pid: Cell::new(0), portal_screen: RefCell::new(None), tx: Cell::new(in_transaction), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), in_source: Cell::new(false), render_users: Default::default(), calendar: Default::default(), wrote: Cell::new(false) } }
+    pub fn connected(app: &'a App, c: Conn, user: User, reg: Arc<Registry>, in_transaction: bool) -> Self { Self { app, c: Rc::new(RefCell::new(c)), current: reg.clone(), reg, user, pid: Cell::new(0), portal_screen: RefCell::new(None), in_portal: Cell::new(false), tx: Cell::new(in_transaction), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), in_source: Cell::new(false), render_users: Default::default(), calendar: Default::default(), wrote: Cell::new(false) } }
     // Share the transaction, never cached permissions. A nested process starts
     // against the current registry even when its caller uses old data types.
     pub fn scoped(&self, reg: Arc<Registry>, user: User) -> Self {
         Self { app: self.app, c: self.c.clone(), reg, current: self.current.clone(), user,
-            pid: self.pid.clone(), portal_screen: self.portal_screen.clone(), tx: self.tx.clone(), depth: self.depth.clone(),
+            pid: self.pid.clone(), portal_screen: self.portal_screen.clone(), in_portal: self.in_portal.clone(), tx: self.tx.clone(), depth: self.depth.clone(),
             guards: Default::default(), guarding: Cell::new(false), in_source: Cell::new(false), render_users: Default::default(), calendar: Default::default(), wrote: Cell::new(false) }
     }
     /// What record-level security lets this person see. Administrators see every record.
