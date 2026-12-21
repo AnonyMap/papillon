@@ -171,14 +171,18 @@ fn word(bytes: &[u8], data: &Value, as_pdf: bool) -> Result<Vec<u8>> {
 }
 
 fn word_part(body: &[u8], root: &str, data: &Value, as_pdf: bool) -> Result<Vec<u8>> {
+    const LIMIT: usize = 16 << 20;
     let doc = xml(body)?;
     ensure!(doc.root_element().has_tag_name(root), "Invalid Word {root}");
     let src = doc.input_text();
     let mut out = String::new();
-    let mut at = 0;
+    let mut changes = Vec::new();
+    let mut pending_bytes = 0;
     for p in doc.descendants().filter(|n| n.has_tag_name("p")) {
-        // Word can split a marker across runs. Keep ordinary paragraphs byte-for-byte.
-        if p.ancestors().skip(1).any(|n| n.has_tag_name("p") || n.has_tag_name("txbxContent")) { continue }
+        // A text box starts a separate set of paragraphs inside the host paragraph.
+        if let Some(parent) = p.ancestors().skip(1).find(|n| n.has_tag_name("p") || n.has_tag_name("txbxContent")) {
+            if as_pdf || parent.has_tag_name("p") { continue }
+        }
         let nodes: Vec<_> = p.descendants().filter(|n| n.has_tag_name("t"))
             .filter(|n| !n.ancestors().take_while(|a| *a != p).any(|a| a.has_tag_name("p") || a.has_tag_name("txbxContent")))
             .filter_map(|n| n.first_child().filter(|t| t.is_text())).collect();
@@ -186,13 +190,11 @@ fn word_part(body: &[u8], root: &str, data: &Value, as_pdf: bool) -> Result<Vec<
         if as_pdf {
             out.push_str(&merge(&text, data)?);
             out.push('\n');
+            ensure!(out.len() <= LIMIT, "Generated document is too large");
         } else if text.contains("{{") || text.contains("###") {
             let mut edits = replacements(&text, data)?.into_iter().peekable();
             let (mut consumed, mut end) = (0, 0);
             for n in &nodes {
-                let range = n.range();
-                ensure!(range.start >= at, "Nested Word paragraphs aren't supported");
-                out.push_str(&src[at..range.start]);
                 end += n.text().unwrap_or("").len();
                 let mut run = String::new();
                 while edits.peek().is_some_and(|e| e.0 < end) {
@@ -202,13 +204,24 @@ fn word_part(body: &[u8], root: &str, data: &Value, as_pdf: bool) -> Result<Vec<
                     consumed = finish;
                 }
                 if consumed < end { run.push_str(&text[consumed..end]); consumed = end; }
-                out.push_str(&run.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;"));
-                at = range.end;
+                let escaped = run.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;");
+                pending_bytes += escaped.len();
+                ensure!(pending_bytes <= LIMIT, "Generated document is too large");
+                changes.push((n.range(), escaped));
             }
         }
-        ensure!(out.len() <= 16 << 20, "Generated document is too large");
     }
     if as_pdf { return pdf(&out) }
+    // Runs of the host paragraph can fall on both sides of a text box.
+    changes.sort_unstable_by_key(|(range,_)| range.start);
+    let mut at = 0;
+    for (range, run) in changes {
+        ensure!(range.start >= at, "Overlapping Word text");
+        out.push_str(&src[at..range.start]);
+        out.push_str(&run);
+        ensure!(out.len() <= LIMIT, "Generated document is too large");
+        at = range.end;
+    }
     out.push_str(&src[at..]);
     xml(out.as_bytes())?;
     Ok(out.into_bytes())
@@ -282,4 +295,53 @@ fn deeply_nested_documents_are_refused() {
         (xml(nested(DEEPEST).as_bytes()).is_ok(), xml(nested(200_000).as_bytes()).is_err())
     }).unwrap();
     assert_eq!(small.join().unwrap(), (true, true));
+}
+
+#[cfg(test)]
+fn word_template(body: &str, header: &str) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (path, root, content) in [("word/document.xml","document",body), ("word/header1.xml","hdr",header)] {
+        zip.start_file(path, zip::write::SimpleFileOptions::default()).unwrap();
+        write!(zip, r#"<w:{root} xmlns:w="urn:w" xmlns:v="urn:v">{content}</w:{root}>"#).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn word_fills_text_boxes_separately_from_their_paragraphs() {
+    let row = "<w:tr><w:tc><w:p><w:r><w:t>###item###</w:t></w:r></w:p></w:tc></w:tr>";
+    let label = "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>{{na</w:t></w:r><w:r><w:t>me}}!</w:t></w:r></w:p>";
+    let shape = format!("<w:r><w:pict><v:shape><v:textbox><w:txbxContent>{label}<w:tbl>{row}{row}</w:tbl></w:txbxContent></v:textbox></v:shape></w:pict></w:r>");
+    let body = "<w:body><w:p><w:r><w:t>Dear {{na</w:t></w:r>SHAPE<w:r><w:t>me}},</w:t></w:r></w:p></w:body>".replace("SHAPE", &shape);
+    let header = format!("<w:p>{shape}</w:p>");
+    let template = word_template(&body, &header);
+    let data = Value::from_json(&serde_json::json!({"name":"A & <B>", "item":"{{name}}"}));
+    let parts = unpack(&word(&template, &data, false).unwrap()).unwrap();
+    for (path, original) in [("word/document.xml",body), ("word/header1.xml",header)] {
+        let doc = xml(&parts[path]).unwrap();
+        let expected = original.replace("{{na","A &amp; &lt;B&gt;").replace("me}}","").replace("###item###","{{name}}");
+        assert!(doc.input_text().contains(&expected), "{}", doc.input_text());
+    }
+}
+
+#[test]
+fn word_requires_box_fields_but_pdf_only_prints_body_text() {
+    let template = word_template("<w:body><w:p><w:r><w:t>Hi</w:t><w:txbxContent><w:p><w:r><w:t>{{absent}}</w:t></w:r></w:p></w:txbxContent></w:r></w:p></w:body>", "");
+    assert_eq!(word(&template, &Value::Null, true).unwrap(), pdf("Hi\n").unwrap());
+    assert_eq!(word(&template, &Value::Null, false).unwrap_err().to_string(), "Missing template field absent");
+}
+
+#[test]
+fn nested_word_boxes_share_the_document_depth_limit() {
+    // The document, body and innermost paragraph, run and text take five levels.
+    let boxes = (DEEPEST - 5) / 3;
+    let content = format!("{}<w:p><w:r><w:t>{{{{item}}}}</w:t></w:r></w:p>{}",
+        "<w:p><w:r><w:txbxContent>".repeat(boxes), "</w:txbxContent></w:r></w:p>".repeat(boxes));
+    let template = |extra| word_template(&format!("<w:body>{}{content}{}</w:body>",
+        "<w:sdt>".repeat(extra), "</w:sdt>".repeat(extra)), "");
+    let data = Value::from_json(&serde_json::json!({"item":"inside"}));
+    let padding = DEEPEST - 5 - 3*boxes;
+    let parts = unpack(&word(&template(padding), &data, false).unwrap()).unwrap();
+    assert!(std::str::from_utf8(&parts["word/document.xml"]).unwrap().contains("<w:t>inside</w:t>"));
+    assert!(word(&template(padding+1), &data, false).unwrap_err().to_string().contains("nest at most"));
 }
