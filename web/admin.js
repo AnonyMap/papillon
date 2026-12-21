@@ -123,6 +123,9 @@ const V = {
     }, 'small'), btn('Change', () => edit(u), 'small'), session.twoStep && btn('Reset two-step', async () => {
       if (!await confirmBox('Reset two-step sign-in for ' + u.username + '?', 'This signs them out and removes their authenticator and recovery codes.', 'Reset')) return;
       await api('POST', 'admin/users/' + enc(u.username) + '/reset-two-step'); toast('Two-step sign-in reset');
+    }, 'small'), u.ssoLinked && btn('Unlink sign-in', async () => {
+      if (!await confirmBox('Unlink ' + u.username + ' from single sign-on?', 'This signs them out. The next person their provider signs in with this username takes the account, so check the provider first.', 'Unlink')) return;
+      await api('POST', 'admin/users/' + enc(u.username) + '/unlink-sso'); toast('Sign-in unlinked'); reload();
     }, 'small'), btn('Reset password', async () => { if (!await confirmBox(`Reset ${u.username}’s password?`, 'They are signed out everywhere and get a new one-time password.', 'Reset')) return; const r = await api('POST', `admin/users/${enc(u.username)}/reset`); secret('Password reset', `Give ${u.username} this one-time password. It isn’t shown again.`, r.password); }, 'small'), btn(u.active ? 'Turn off' : 'Turn on', async () => { await api('PUT', 'admin/users/' + enc(u.username), { active: !u.active }); reload(); }, 'small'))]))];
   },
   async groups() {

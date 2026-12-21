@@ -143,6 +143,11 @@ def main():
     c, _, h = call(f"{app.url}/suite/auth/oidc/callback?state={st}&code=x"); check("a sign-in started in another browser is refused", "another+browser" in h["location"] or "another%20browser" in h["location"], h["location"])
     c, _, h = call(f"{app.url}/suite/auth/oidc/{idp}?back=https://evil.example/"); check("it can't be used to send people to another site", "redirect_uri" in h["location"] and call(f"{app.url}/suite/auth/oidc/{idp}?back=//evil.example")[0] == 302)
     c, b = Papillon(app.url).login("kim", PW); check("they can't use a password instead", c == 401 and "Staff login" in b, b)
+    check("the account is linked to Keycloak's subject", next(x for x in app("GET", "/suite/api/admin/users")[1] if x["username"] == "kim")["ssoLinked"])
+    run("exec", TAG + "-db", "psql", "-U", "papillon", "-c", "update pp_user set sso_subject = 'elsewhere' where username = 'kim'")  # as if the username moved to another person
+    c, sess, info = keycloak_sign_in(app, idp, "kim", PW); check("a username that moved to another person at the provider can't take the account", sess is None and "different person" in urllib.parse.unquote_plus(str(info[0])), info)
+    check("an administrator unlinks it", app("POST", "/suite/api/admin/users/kim/unlink-sso", {})[0] == 200)
+    c, sess, info = keycloak_sign_in(app, idp, "kim", PW); check("and the next sign-in links it again", c == 302 and sess, info)
     c, r = kim("POST", "/suite/api/logout"); check("signing out also signs out at Keycloak", r.get("redirect", "").startswith(iss + "/protocol/openid-connect/logout"), r)
     cfg = {"issuer": iss, "clientId": "papillon", "groupsClaim": "groups", "createUsers": True, "managedGroups": [groups["EQ Approvers"], groups["EQ Users"]]}
     app("PUT", f"/suite/api/admin/idps/{idp}", {"kind": "oidc", "name": "Staff login", "config": {**cfg, "emailClaim": "no_such_claim"}})

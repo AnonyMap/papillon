@@ -72,6 +72,8 @@ Then note the **issuer**, the **client ID** and the **client secret**.
 
 A provider signs in to an existing account only when the account is its own, has no password, or is in the provider's sign-in group. The first time it claims an account with no password that has an email address, it must give the same address. An account in the provider's sign-in group is linked without this check.
 
+The first OpenID Connect sign-in also links the account to the provider's issuer and subject (`sub`), which don't change when a username does. After that, someone else who gets the same username at the provider can't sign in to it, even through the sign-in group. If the provider really did move the person to a new subject, an administrator chooses **Unlink sign-in** under Users, which signs them out; the next sign-in links the account again. LDAP and SAML accounts are matched by username only.
+
 ### Okta
 
 - Create an **OIDC Web Application** app integration.

@@ -629,5 +629,6 @@ fn read(i: &Idp, xml: &str, request: &str, sp: &str, acs: &str) -> Result<Person
         last: get("lastNameAttribute", "sn")?,
         email: get("emailAttribute", "mail")?,
         groups: (!groups.is_empty()).then(|| attrs.remove(groups.as_str()).unwrap_or_default()),
+        subject: None,
     })
 }
