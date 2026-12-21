@@ -81,7 +81,7 @@ Order within a section is roughly by value.
 
 - [ ] Extend Observatory beyond 92 days and 5,000 matching runs while keeping report costs bounded. Show when the 500-visit timing history has rolled over. Preserve task assignment history across archiving and label steps by the model version used at execution. See [current report limits](OPERATIONS.md#process-insights).
 
-- [ ] Compare timer start recurrence, process alert recipients and cleanup actions with real Appian packages. Papillon uses XML extensions and preserves unverified native cleanup codes. Add archive search and paging beyond the 300 most recently ended runs shown in Monitor. Extend monitoring repair to document and other specialized variable types.
+- [ ] Compare timer start recurrence, process alert recipients and cleanup actions with real Appian packages. Papillon uses XML extensions and preserves unverified native cleanup codes. Extend monitoring repair to document and other specialized variable types.
 
 - [ ] Separate knowledge center policies
 - [ ] Verify Start Process outputs and the new service identifiers against real exports. A child that waits needs a synchronous subprocess for final outputs.
@@ -95,9 +95,8 @@ Order within a section is roughly by value.
 
 - [ ] Verify the native record header color setting against an Appian export.
 
-- [ ] Page through more than 5,000 related records in Data Preview. Extend the list designer to nested relationship paths and computed column lists.
+- [ ] Extend the list designer to nested relationship paths and computed column lists.
 
-- [ ] Grid downloads for manually paged data subsets and task grids.
 - [ ] More rich text icons, full Office layout and spreadsheet previews, and video providers beyond direct HTTPS files, YouTube and Vimeo
 
 - [ ] Verify translation set XML and stored references against a populated Appian export
@@ -108,8 +107,6 @@ Order within a section is roughly by value.
 - [ ] In [security change history](ARCHITECTURE.md#security-changes), let administrators compare old and new grants in Versions without copying filters or membership lists into audit logs. [Lead lab L4](COURSE-LABS.md#l4-review-access) checks Designer saves and the resulting access.
 
 - [ ] Extend [Wheel Desk progress checks](COURSE-LABS.md) beyond Associate labs 1–10. Distinguish saved Senior and Lead work from exercises that need a person to verify the result.
-
-- [ ] Carry saved rule test cases between environments with application packages. Today the [course labs](COURSE-LABS.md#senior-path) repeat the boundary checks on the target because cases stay in the source database.
 
 - [ ] Check AI responses with a live provider under both sets of [product names](TERMS.md). The browser suite already checks each name on its page in both modes.
 
