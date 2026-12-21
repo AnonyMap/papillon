@@ -5117,6 +5117,7 @@ def main():
     u = next(x for x in adm("GET", "/suite/api/admin/users")[1] if x["username"] == "pat"); check("as a user, with the details sent", u["role"] == "user" and u["email"] == "pat@example.com", u)
     eq("twice is refused", idp("POST", SC + "/Users", pat)[0], 409)
     c, r = idp("PATCH", SC + "/Users/pat", {"schemas": PO, "Operations": [{"op": "Replace", "path": "name.familyName", "value": "Lee"}]}); check("it changes details, as Entra ID sends them", c == 200 and r["name"]["familyName"] == "Lee", r)
+    eq("the audit names what provisioning changed", sql_one("select detail from pp_audit where action='user-change' and target='pat' order by id desc limit 1"), "provisioned: last name")
     eq("but not the username", idp("PATCH", SC + "/Users/pat", {"schemas": PO, "Operations": [{"op": "replace", "path": "userName", "value": "pat2"}]})[0], 400)
     ENT = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
     check("it says it takes the enterprise extension", any(x.get("schemaExtensions") == [{"schema": ENT, "required": False}] for x in idp("GET", SC + "/ResourceTypes")[1]["Resources"]))
