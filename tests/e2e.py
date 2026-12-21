@@ -5120,11 +5120,12 @@ def main():
     # service account, which needs Editor rights on the folder. Unfiled visitor files stay on the screen.
     assert sql("insert into pp_folder(id,name,parent,created_by) values ('f-visitor-files','Visitor files',null,'zed'),('f-closed-files','Closed',null,'admin')")
     filing = adm("POST", S+"objects", {"kind":"interface", "name":"FLT_Filing", "app":mine["uuid"]})[1]["uuid"]
-    assert adm("PUT", S+"objects/"+filing, {"version":1, "change":{"params":[{"name":"to","type":"Text"}], "expression":"""a!localVariables(local!doc: null(), {
+    assert adm("PUT", S+"objects/"+filing, {"version":1, "change":{"params":[{"name":"to","type":"Text"},{"name":"peek","type":"Text"}], "expression":"""a!localVariables(local!doc: null(), {
+        a!textField(label: "Seen", readOnly: true, value: if(isnull(ri!peek), "", a!doesDocumentExist(todocument(ri!peek)))),
         a!fileUploadField(label: "Scan", target: tofolder(ri!to), value: local!doc, saveInto: local!doc),
         a!buttonWidget(label: "File it", submit: true)})"""}})[0] == 200
     saved = adm("GET", S+"objects/"+po)[1]
-    pages = saved["data"]["pages"] + [{"name":"Filing", "url":"filing", "target":filing, "parameters":["to"]}]
+    pages = saved["data"]["pages"] + [{"name":"Filing", "url":"filing", "target":filing, "parameters":["to","peek"]}]
     assert adm("PUT", S+"objects/"+po, {"version":saved["version"], "portal":{"pages":pages}})[0] == 200
     def filed(to):
         c, f = anon("POST", PA+"/screen?to="+to, {"page":"filing"}); assert c == 200, f
@@ -5135,6 +5136,9 @@ def main():
         return c, done, d
     c, done, d = filed("f-visitor-files")
     eq("a submitted visitor file lands in the upload's target folder", (c, sql_one(f"select folder||' '||coalesce(portal_screen,'none')||' '||created_by from pp_document where id='{d}'")), (200, "f-visitor-files none zed"))
+    c, peek = anon("POST", PA+"/screen?to=f-visitor-files&peek="+d, {"page":"filing"})
+    eq("another visitor can't reach a filed visitor file through the service account", (c, find(peek["ui"], labelled("Seen"))["value"]), (200, False))
+    eq("people with rights on the folder can", adm("GET", "/suite/api/documents/"+d)[0], 200)
     c, done, d = filed("f-closed-files")
     check("without Editor rights on the folder the form says so and keeps the file", c == 400 and "Editor rights" in json.dumps(done) and sql_one(f"select folder is null and portal_screen is not null from pp_document where id='{d}'") == "t", (c, done))
     def portal_warnings(uid):

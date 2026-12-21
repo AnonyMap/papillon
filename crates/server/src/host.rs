@@ -1598,6 +1598,10 @@ impl PHost<'_> {
         let by = self.c.borrow_mut().query_opt("select created_by from pp_document where id=$1 and portal_screen is null", &[&id]).map_err(records::db)?.map(|r| r.get::<_, String>(0));
         let Some(by) = by else { return err("This document doesn't exist") };
         if !self.ours(&by)? { return err("A process can only move or delete documents uploaded by whoever runs it or started it") }
+        // Another visitor's file acting as the same service account isn't this portal process's to change
+        if let (Some(from), Some(here)) = (crate::http::portal_origin(self, &id).map_err(x)?, crate::http::portal_here(self).map_err(x)?) {
+            if from != here { return err("This document doesn't exist") }
+        }
         Ok(id)
     }
     /// Whether something made by `by` is this process's to change: an administrator runs it, or `by` is whoever runs it or started it.

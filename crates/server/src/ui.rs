@@ -758,18 +758,20 @@ fn file_uploads(h: &PHost, tree: &Value) -> Result<()> {
     let mut fields = vec![];
     uploads_in(tree, &mut fields);
     for (target, docs) in fields {
-        let Value::Obj(folder) = &target else { continue };
-        if folder.kind != "folder" && !folder.id.starts_with("record:") { continue }
-        let ids: Vec<String> = docs.iter().filter_map(|d| match d { Value::Obj(o) if o.kind == "document" => Some(o.id.clone()), _ => None }).collect();
+        // A folder or knowledge center, or its ID. A document as target (Appian's new version) isn't supported yet
+        let folder = match &target { Value::Obj(o) if o.kind != "document" => o.id.clone(), Value::Text(_) | Value::Int(_) => target.to_text(), _ => continue };
+        // Documents that come with an application are part of the design and never move
+        let ids: Vec<String> = docs.iter().filter_map(|d| match d { Value::Obj(o) if o.kind == "document" && h.reg.get(&o.id).is_none() => Some(o.id.clone()), _ => None }).collect();
         if ids.is_empty() { continue }
         let mine: Vec<String> = h.c.borrow_mut().query("select id from pp_document where id=any($1) and lower(created_by)=lower($2) and folder is null and portal_screen is not distinct from $3 for update",
             &[&ids, &h.user.username, &*h.portal_screen.borrow()])?.iter().map(|r| r.get(0)).collect();
         if mine.is_empty() { continue }
-        if h.can_add_to(&folder.id, true).is_err() {
+        if h.can_add_to(&folder, true).is_err() {
             return Err(anyhow::anyhow!(if h.portal_screen.borrow().is_some() { "This form can't save files: the portal's service account needs Editor rights on the upload folder" }
                 else { "You can't save files to this upload's folder. Ask for Editor rights on it" }))
         }
-        h.c.borrow_mut().execute("update pp_document set folder=$2, portal_screen=null where id=any($1)", &[&mine, &folder.id])?;
+        // A filed visitor file remembers its form, so inside portals only that form and its processes reach it
+        h.c.borrow_mut().execute("update pp_document set folder=$2, from_portal=portal_screen, portal_screen=null where id=any($1)", &[&mine, &folder])?;
     }
     Ok(())
 }
@@ -1189,7 +1191,9 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     if once && h.wrote.get() { if spent { return crate::http::deny(409, SENT) } h.c.borrow_mut().execute("update pp_ui set spent=true where id=$1", &[&id])?; }
     if submit && once { h.c.borrow_mut().execute("update pp_ui set spent=true where id=$1", &[&id])?; }
     if submit {
-        file_uploads(h, &tree)?;
+        // The submit button's own saves may change an upload's target or files: file against the form as it is now
+        let (now, _) = show(h, &ctx, &scr)?;
+        file_uploads(h, &now)?;
         let mut next = None;
         if let Some(t) = &scr.task {
             proc::complete(h, t, saved(&ctx, "ac", &t.inputs))?;

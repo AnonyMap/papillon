@@ -215,6 +215,9 @@ alter table pp_process add column if not exists type_versions jsonb;
 create index if not exists pp_running_types on pp_process using gin(type_versions jsonb_path_ops) where status in ('active','paused');
 alter table pp_document add column if not exists portal_screen text;
 create index if not exists pp_document_portal on pp_document(portal_screen) where portal_screen is not null;
+-- The portal screen a filed visitor file came from: inside portals only that screen and its processes reach it
+alter table pp_document add column if not exists from_portal text;
+create index if not exists pp_document_from_portal on pp_document(from_portal) where from_portal is not null;
 create index if not exists pp_process_portal on pp_process(portal_screen) where portal_screen is not null;
 alter table pp_document add column if not exists object_key text;
 -- Enforce the hold under the writer's row lock, including package imports and recursive deletes.

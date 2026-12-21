@@ -124,6 +124,8 @@ pub fn save(h: &PHost, ext:&str, name:&str, folder:Option<&str>, bytes:&[u8]) ->
     // and mustn't be cleaned up with the screen or count against the portal's upload limit
     let screen: Option<String> = if folder.is_some() { None } else { c.query_one("select portal_screen from pp_process where id=$1", &[&h.pid.get()])?.get(0) };
     documents::insert_scoped(&h.app.cfg, &mut c, &id, name, ext, folder, bytes, &h.user.username, screen.as_deref())?;
+    // Filed by a portal's process: inside portals only that visitor's form reaches it
+    if folder.is_some() && h.pid.get() != 0 { c.execute("update pp_document set from_portal=(select portal_screen from pp_process where id=$2) where id=$1", &[&id, &h.pid.get()])?; }
     Ok(Value::obj("document", id))
 }
 

@@ -382,12 +382,25 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
     }
 }
 /// Whether someone who can see an entry's feed sees the entry: it names no viewers, or names them or a group of theirs.
+/// The portal screen this request or process belongs to, if any.
+pub fn portal_here(h: &PHost) -> Result<Option<String>> {
+    if let Some(s) = h.portal_screen.borrow().clone() { return Ok(Some(s)) }
+    if h.pid.get() == 0 { return Ok(None) }
+    Ok(h.c.borrow_mut().query_opt("select portal_screen from pp_process where id=$1", &[&h.pid.get()])?.and_then(|r| r.get(0)))
+}
+/// The portal screen a filed visitor document came from.
+pub fn portal_origin(h: &PHost, id: &str) -> Result<Option<String>> {
+    Ok(h.c.borrow_mut().query_opt("select from_portal from pp_document where id=$1", &[&id])?.and_then(|r| r.get(0)))
+}
 pub fn can_download(h: &PHost, id: &str) -> Result<bool> {
     // A portal file never grants access through the service account, a task or a record.
     if let Some(r) = h.c.borrow_mut().query_opt("select exists(select 1 from pp_process p where p.id=$2 and p.portal_screen=d.portal_screen) from pp_document d where d.id=$1 and d.portal_screen is not null", &[&id, &h.pid.get()])? {
         return Ok(r.get(0))
     }
     if let Some(o) = h.reg.get(id) { return Ok(h.can(&o) >= Level::Viewer) }
+    // A visitor file or receipt filed in a folder: in a portal, only its own form and that form's processes,
+    // never other visitors acting as the same service account. Elsewhere the usual checks apply
+    if let Some(from) = portal_origin(h, id)? { if let Some(here) = portal_here(h)? { return Ok(from == here) } }
     if h.user.admin() { return Ok(true) }
     // Before borrowing the connection: working these out may query
     let guards = h.guards()?;

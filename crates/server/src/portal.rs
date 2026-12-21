@@ -162,7 +162,8 @@ pub fn route(app: &'static App, r: &Req, seg: &[&str]) -> Result<Resp> {
                 if !src.is_some_and(|s| s["kind"] == "portal" && s["portal"] == *stub && s["portalVersion"] == p.version) {
                     return deny(404, "This page has expired. Reload it")
                 }
-                let count: i64 = c.query_one("select count(*) from pp_document where portal_screen=$1", &[&id])?.get(0);
+                // Files already filed from this form count too, so submitting again doesn't reset the allowance
+                let count: i64 = c.query_one("select count(*) from pp_document where portal_screen=$1 or from_portal=$1", &[&id])?.get(0);
                 if r.parts.is_empty() || count + r.parts.len() as i64 > 5 { bail!("Upload up to five files per form") }
                 // Refuse a visitor over the limit before anything is stored: with S3, a stored object outlives the rollback.
                 // Checked again under the lock below, which decides
