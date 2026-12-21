@@ -1017,8 +1017,15 @@ impl<'h> Ctx<'h> {
             f.insert("choiceLabel".into(), label);
             f.insert("choiceValue".into(), value);
             f.insert("#choiceQuery".into(), Value::map(q));
-            // Up to 5,000 choices make an ordinary list. Beyond that the control searches and pages
-            let (mut choices, more) = self.record_choices_up_to(&f, "", 0, &[], CHOICE_LIST)?;
+            // Up to 5,000 choices make an ordinary list. Beyond that the control searches and pages.
+            // Read one page first, then probe for row 5,001 without its label before reading 5,000 rows.
+            let (mut choices, mut more) = self.record_choices_up_to(&f, "", 0, &[], CHOICE_PAGE)?;
+            if more {
+                let beyond = (CHOICE_LIST / CHOICE_PAGE) as u32;
+                if !self.record_choices_up_to(&f, "", beyond, &[], 0)?.1 {
+                    (choices, more) = self.record_choices_up_to(&f, "", 0, &[], CHOICE_LIST)?;
+                }
+            }
             if more {
                 choices.truncate(CHOICE_PAGE);
                 f.insert("#choiceLimit".into(), Value::Bool(true));
