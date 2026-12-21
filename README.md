@@ -19,6 +19,9 @@ One Rust program and PostgreSQL. MIT licensed.
 
 Papillon runs business applications made of forms, records, tasks and processes. You build them in the browser, in the same expression language and XML that Appian exports, so an application can move between the two.
 
+> **Built with AI**<br>
+> I used AI coding assistants, including Claude and Codex, to write much of Papillon's code and tests.
+
 > [!IMPORTANT]
 > This is version 0.1: a working base, not a finished replacement. It has **not been tried against a live Appian environment**, because we don't have one. [How complete is it?](#how-complete-is-it) says what is known.
 
