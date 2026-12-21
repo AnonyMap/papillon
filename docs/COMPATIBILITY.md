@@ -172,7 +172,11 @@ A [Call Integration](https://docs.appian.com/suite/help/26.6/Call_Integration_Sm
 
 ## Nested entity queries
 
-In `a!queryEntity`, group or aggregate a scalar field such as `garage.site.city` or `garage.site.bays`. Use distinct aliases when two paths end with the same field name. Aggregation through a list is refused because one parent could contribute several values.
+In `a!queryEntity`, group or aggregate a scalar field such as `garage.site.city` or `garage.site.bays`. Use distinct aliases when two paths end with the same field name. Group by fields from one list at a time. COUNT, DISTINCT_COUNT, SUM, AVG, MIN and MAX can measure that list or an independent list.
+
+For example, group by `stops.city` and sum `nums`. A row with stops East, East, West and numbers 2, 2, 5 adds 9 to East and 9 to West. A count of `stops.city` in the same query gives East 2 and West 1. Empty grouping lists go in the null group. An empty measured list adds zero to counts and no values to other measures.
+
+Paths that share a list must use the same list level. For example, grouping by `stops.city` and summing `stops.codes` is refused when each stop has its own list of codes.
 
 When a filter crosses a list, `<>` and `not in` require that no child match. Use `is null` to find parents with no non-null child value, including missing or empty lists. A positive filter matches once per parent, even if several children qualify.
 

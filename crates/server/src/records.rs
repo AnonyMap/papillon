@@ -681,7 +681,7 @@ impl EntityPath {
     }
     // Filtering and ordering keep expansion inside a correlated subquery.
     // Grouping on an item uses the same expansion for every sibling field.
-    fn sql(&self, q: &mut Q) -> R<(String, String)> {
+    fn sql(&self, q: &mut Q) -> R<(String, Vec<String>)> {
         if q.reg.get(&self.ty).is_some_and(|o| o.kind == "datatype") { return err("Choose a leaf of the nested data type") }
         let col = format!("t0.{}", ident(&self.root.column));
         let mut x = format!("(case when {col} is json object then {col}::json end)");
@@ -702,7 +702,45 @@ impl EntityPath {
                 x = format!("j{n}.v");
             }
         }
-        Ok((format!("({x} #>> '{{}}')::{}", pg(&self.ty)), tables.join(" cross join lateral ")))
+        Ok((format!("({x} #>> '{{}}')::{}", pg(&self.ty)), tables))
+    }
+}
+
+// Each entry is one list boundary, with the same canonical SQL for sibling
+// fields. Separate measures stay in their own correlated subqueries.
+#[derive(Default)]
+struct EntityGroups {
+    tables: Vec<String>,
+    keys: Vec<String>,
+    separate: bool,
+}
+impl EntityGroups {
+    fn group(&mut self, tables: Vec<String>) -> R<()> {
+        if tables.is_empty() { return Ok(()) }
+        if !self.tables.is_empty() && self.tables != tables { return err("Group by fields from one list at a time") }
+        self.tables = tables;
+        Ok(())
+    }
+    fn measure_filter(&mut self, tables: &[String]) -> R<String> {
+        if self.tables.is_empty() || tables.is_empty() || self.tables == tables { return Ok(String::new()) }
+        if self.tables[0] == tables[0] {
+            return err("The grouping and measure share a list but expand different items. Choose fields from the same list level or independent lists")
+        }
+        self.separate = true;
+        let n = self.tables.len() - 1;
+        Ok(format!(" filter (where coalesce(j{n}.rn, 1) = 1)"))
+    }
+    fn join(&self) -> String {
+        let Some((first, rest)) = self.tables.split_first() else { return String::new() };
+        let left = |table: &str| format!("left join lateral {table} on true");
+        let mut from = if self.separate { first.clone() } else { left(first) };
+        for table in rest { from.push(' '); from.push_str(&left(table)); }
+        if !self.separate { return from }
+        // Number equal group keys within this parent. Keep every item for
+        // sibling measures. An empty outer list gives one null-extended row.
+        let n = self.tables.len() - 1;
+        let keys = self.keys.join(", ");
+        format!("left join lateral (select j{n}.v, row_number() over (partition by {keys}) rn from {from}) j{n} on true")
     }
 }
 
@@ -861,11 +899,11 @@ impl Q<'_> {
         Ok(format!("exists (select 1 from {} t{n} where t{n}.{} = t{alias}.{}{g} and {inner})", to.sql(), ident(&b), ident(&a), n = alias + 1))
     }
     fn filter(&mut self, t: &Table, f: &Value, skip_empty: bool) -> R<Option<String>> {
-        self.filter_at(t, f, skip_empty, &[], "")
+        self.filter_at(t, f, skip_empty, &[], &[])
     }
     // Only sibling fields of this measure bind to its current item.
     // Unrelated collections still use their own guarded EXISTS.
-    fn filter_at(&mut self, t: &Table, f: &Value, skip_empty: bool, items: &[J], list: &str) -> R<Option<String>> {
+    fn filter_at(&mut self, t: &Table, f: &Value, skip_empty: bool, items: &[J], list: &[String]) -> R<Option<String>> {
         let get = |k: &str| f.field(k).cloned().unwrap_or(Value::Null);
         match f {
             Value::Null => Ok(None),
@@ -905,9 +943,9 @@ impl Q<'_> {
                 }
                 let embedded = if t.entity_path(&field.to_text()) {
                     let path = EntityPath::resolve(self.reg, t, &field.to_text())?;
-                    let (x, from) = path.sql(self)?;
-                    if from.is_empty() || from == list { return test(self, x, &path.ty).map(Some) }
-                    Some((x, from, path.ty))
+                    let (x, tables) = path.sql(self)?;
+                    if tables.is_empty() || tables == list { return test(self, x, &path.ty).map(Some) }
+                    Some((x, tables.join(" cross join lateral "), path.ty))
                 } else { None };
                 let condition = {
                     let (neg, inner) = match op.as_str() {
@@ -1034,15 +1072,14 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
         let function = |x: &Value| ["function","aggregationFunction"].iter()
             .filter_map(|k| x.field(k)).find(|v| !v.is_empty()).map(|v| v.to_text().to_uppercase());
         let mut expansion = String::new();
+        let mut entity = EntityGroups::default();
         let mut grouped_rels = vec![];
         for x in items.iter().filter(|x| function(x).is_none()) {
             let Some(field) = x.field("field") else { continue };
             if t.entity_path(&field.to_text()) {
                 let path = EntityPath::resolve(reg, t, &field.to_text())?;
-                let (_, from) = path.sql(&mut q)?;
-                if from.is_empty() { continue }
-                if !expansion.is_empty() && expansion != from { return err("Group by fields from one list at a time") }
-                expansion = from;
+                let (_, tables) = path.sql(&mut q)?;
+                entity.group(tables)?;
             } else {
                 let (rels, _) = q.field(t, field)?;
                 if !rels.iter().any(|r| r["type"].as_str().is_some_and(|k| k.ends_with("TO_MANY"))) { continue }
@@ -1062,16 +1099,18 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
             } else { f("field") };
             let mut collection = String::new();
             let mut items = vec![];
-            let mut list = String::new();
+            let mut list = vec![];
             // Whether the field is one per row after grouping by a list or to-many relationship
-            let mut per_item = expansion.is_empty();
+            let mut per_item = expansion.is_empty() && entity.tables.is_empty();
+            let mut once = String::new();
             let mut count_parents = false;
             let (e, ty, name) = if t.entity_path(&field.to_text()) {
                 let path = EntityPath::resolve(reg, t, &field.to_text())?;
-                let (e, from) = path.sql(&mut q)?;
-                list = from.clone();
-                if !from.is_empty() && from == expansion { per_item = true }
-                if from != expansion { collection = from; }
+                let (e, tables) = path.sql(&mut q)?;
+                once = entity.measure_filter(&tables)?;
+                if tables == entity.tables { per_item = true }
+                else { collection = tables.join(" cross join lateral "); }
+                list = tables;
                 (e, path.ty.clone(), path.leaf().to_owned())
             } else {
                 let (rels, col) = q.field(t, &field)?;
@@ -1106,7 +1145,7 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
                 .map(|condition| format!(" filter (where {condition})")).unwrap_or_default() } else { String::new() };
             let (e, ty) = if !collection.is_empty() {
                 let partial = |op: &str| format!("(select {op}({e}){filter} from {collection})");
-                let combine = |op: &str, inner: &str| format!("{op}({})", partial(inner));
+                let combine = |op: &str, inner: &str| format!("{op}({}){once}", partial(inner));
                 match fun.as_deref() {
                     Some("COUNT") => (format!("coalesce({},0)::bigint", combine("sum","count")), "Integer".into()),
                     Some("SUM") => (format!("({})::double precision", combine("sum","sum")), "Decimal".into()),
@@ -1116,7 +1155,7 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
                     // Distinctness spans parents. Flatten the per-parent
                     // values once per group, without counting JSON nulls.
                     Some("DISTINCT_COUNT") => {
-                        let arrays = format!("jsonb_agg(coalesce({},'[]'::jsonb))",partial("jsonb_agg"));
+                        let arrays = format!("jsonb_agg(coalesce({},'[]'::jsonb)){once}",partial("jsonb_agg"));
                         (format!("(select count(distinct item) from jsonb_path_query({arrays}, 'strict $[*][*]'::jsonpath, '{{}}', true) item where item <> 'null'::jsonb)"), "Integer".into())
                     }
                     _ => return err("Unknown collection aggregation"),
@@ -1125,6 +1164,7 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
                 None => {
                     let iv = [f("interval"), f("groupingFunction")].into_iter().find(|v| !v.is_empty()).map(|v| v.to_text().to_uppercase()).unwrap_or_default();
                     let (e, ty) = match iv.as_str() { "" | "AUTO" => (e, ty), "YEAR" => (format!("extract(year from {e})::bigint"), "Integer".into()), "MONTH" | "MONTH_DATE" | "MONTH_TEXT" | "MONTH_SHORT_TEXT" => (format!("to_char({e}, 'YYYY-MM')"), "Text".into()), "MONTH_OF_YEAR" => (format!("extract(month from {e})::bigint"), "Integer".into()), "DATE" | "DATE_SHORT_TEXT" => (format!("({e})::date"), "Date".into()), o => return err(format!("Grouping by {o} isn't supported yet")) };
+                    if !list.is_empty() { entity.keys.push(e.clone()) }
                     groups.push((sel.len() + 1).to_string());
                     (e, ty)
                 }
@@ -1152,11 +1192,8 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
         for (i, (_, ty)) in names.iter().enumerate() {
             if !ordered.contains(&i) && groups.contains(&(i+1).to_string()) { ob.push(format!("a{i}::{}",pg(ty))); }
         }
-        // Preserve an empty list at every depth, including empty inner lists.
-        let join = if expansion.is_empty() { String::new() } else {
-            let from = if grouped_rels.is_empty() { expansion.replace(" cross join lateral ", " on true left join lateral ") } else { expansion };
-            format!("left join lateral {from} on true")
-        };
+        if !expansion.is_empty() && !entity.tables.is_empty() { return err("Group by fields from one list at a time") }
+        let join = if expansion.is_empty() { entity.join() } else { format!("left join lateral {expansion} on true") };
         let inner = format!("select {} from {} t0 {join} {wh} {}", sel.join(", "), t.sql(), if groups.is_empty() { String::new() } else { format!("group by {}", groups.join(", ")) });
         let ob = if ob.is_empty() { "a0".into() } else { ob.join(", ") };
         // Count groups in the same pass. Only an empty late page needs a second query.
@@ -1182,7 +1219,8 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
         let order = dir(s);
         let expr = if t.entity_path(&f.to_text()) {
             let path = EntityPath::resolve(reg, t, &f.to_text())?;
-            let (x, from) = path.sql(&mut q)?;
+            let (x, tables) = path.sql(&mut q)?;
+            let from = tables.join(" cross join lateral ");
             if from.is_empty() { x } else { format!("(select {x} from {from} order by 1 {order} limit 1)") }
         } else {
             // A saved or default sort on a field hidden from this person is skipped, which reveals nothing
@@ -1468,6 +1506,35 @@ pub fn delete(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn entity_lists_under_one_object_can_be_independent() {
+        use super::*;
+        let mut q = Q { reg: &Registry::default(), args: vec![], guards: &Guards::new(), guarding: false, reader: None, active: vec![], measuring: false };
+        let mut tables = |steps: &[(&str, bool)]| {
+            let root = Col { name: "depot".into(), column: "depot".into(), ty: "Depot".into(), key: false, uuid: String::new(), calc: None, live: None, measure: None };
+            let path = EntityPath { root, steps: steps.iter().map(|(k, list)| (k.to_string(), *list)).collect(), ty: "Integer".into() };
+            path.sql(&mut q).unwrap().1
+        };
+        let mut groups = EntityGroups::default();
+        groups.group(tables(&[("sites",true),("id",false)])).unwrap();
+        let bays = tables(&[("sites",true),("bays",false)]);
+        let nums = tables(&[("nums",true)]);
+        assert!(groups.measure_filter(&bays).unwrap().is_empty());
+        assert!(!groups.measure_filter(&nums).unwrap().is_empty());
+        assert!(groups.measure_filter(&bays).unwrap().is_empty());
+        assert!(groups.group(nums).is_err());
+        assert!(groups.measure_filter(&tables(&[("sites",true),("codes",true)])).is_err());
+    }
+
+    #[test]
+    fn entity_lists_cannot_split_below_a_repeated_parent() {
+        let mut groups = super::EntityGroups::default();
+        groups.group(vec!["sites".into(), "codes".into()]).unwrap();
+        assert!(groups.measure_filter(&["sites".into()]).is_err());
+        assert!(groups.measure_filter(&["sites".into(), "fees".into()]).is_err());
+        assert!(!groups.measure_filter(&["fees".into()]).unwrap().is_empty());
+    }
+
     #[test]
     fn all_history_uses_the_page_cap() {
         assert_eq!(super::history_size(Some(-1)), 100);
