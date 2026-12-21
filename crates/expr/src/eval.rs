@@ -59,6 +59,23 @@ impl Env {
         let rf = self.record_context();
         Env(Arc::new(EnvInner { parent: None, rf, vars: Default::default(), path: format!("{}/{}", self.0.path, seg) }))
     }
+    /// Every value this scope can reach: its variables, its parents' and those of the
+    /// scopes rule inputs came from. Each scope is visited once.
+    pub(crate) fn captured(&self) -> Vec<Value> {
+        let mut out = vec![];
+        let mut seen = std::collections::HashSet::new();
+        let mut pending = vec![self.clone()];
+        while let Some(e) = pending.pop() {
+            if !seen.insert(Arc::as_ptr(&e.0) as usize) { continue }
+            out.extend(e.0.rf.clone());
+            for b in e.0.vars.lock().unwrap().values() {
+                out.push(b.value.clone());
+                if let Some((_, origin)) = &b.origin { pending.push(origin.clone()) }
+            }
+            if let Some(p) = &e.0.parent { pending.push(p.clone()) }
+        }
+        out
+    }
     fn record_context(&self) -> Option<Value> {
         self.get("rv", "record").map(|b| b.value).or_else(|| self.0.rf.clone())
     }

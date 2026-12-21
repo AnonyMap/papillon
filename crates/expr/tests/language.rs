@@ -635,6 +635,23 @@ fn values_cannot_nest_without_limit() {
     }
     let e = Ctx::new(&Wrap).run("reduce(rule!wrap, null, enumerate(100000))", &Env::root()).unwrap_err();
     assert!(e.message.contains("levels deep"), "{}", e.message);
+    // A save kept for later holds the variables it can see, including the last result
+    struct Keep;
+    impl Host for Keep {
+        fn rule_by_name(&self, name: &str) -> Option<std::sync::Arc<eval::RuleDef>> { self.rule_by_id(name) }
+        fn rule_by_id(&self, _: &str) -> Option<std::sync::Arc<eval::RuleDef>> {
+            Some(std::sync::Arc::new(eval::RuleDef { uuid: "keep".into(), name: "keep".into(), kind: "rule".into(), params: vec![("a".into(), "".into()), ("b".into(), "".into())],
+                body: eval::Body::Expr(papillon_expr::parse("a!textField(label: \"x\", saveInto: ri!a)").unwrap()) }))
+        }
+    }
+    let e = std::thread::Builder::new().stack_size(8 << 20).spawn(|| {
+        Ctx::new(&Keep).run("reduce(rule!keep, null, enumerate(300000))", &Env::root()).map(|_| ()).unwrap_err().message
+    }).unwrap().join().unwrap();
+    assert!(e.contains("levels deep"), "{e}");
+    assert!(Ctx::new(&Keep).run("reduce(rule!keep, null, enumerate(40))", &Env::root()).is_ok());
+    // A component kept in a variable, and saves into that variable, are ordinary
+    assert!(Ctx::new(&Keep).run(r#"a!localVariables(local!x, local!f: a!textField(saveInto: {local!x, local!f}), local!g: {local!f, a!textField(saveInto: local!g)},
+        a!formLayout(contents: {local!f, local!g, a!sectionLayout(contents: local!g)}))"#, &Env::root()).is_ok());
     assert_eq!(run("length(reduce(fn!append, {}, enumerate(2000)))"), Value::Int(2000));
     assert_eq!(run(r#"length(a!forEach(enumerate(5000), a!map(n: fv!item, l: {fv!item, fv!index})))"#), Value::Int(5000));
 }

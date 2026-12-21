@@ -331,6 +331,7 @@ thread_local! {
     // Levels of containers already checked, by address. The weak reference keeps the address
     // from being reused for another value while the entry exists.
     static LEVELS: std::cell::RefCell<std::collections::HashMap<usize, (Pin, u32)>> = Default::default();
+    static WALKING: std::cell::RefCell<std::collections::HashSet<usize>> = Default::default();
 }
 
 impl Value {
@@ -349,7 +350,8 @@ fn levels(v: &Value, room: u32) -> Result<u32> {
         Value::Map(m) => (Arc::as_ptr(m) as usize, Pin::Fields(Arc::downgrade(m)), 1),
         Value::Typed(_, m) => (Arc::as_ptr(m) as usize, Pin::Fields(Arc::downgrade(m)), 2),
         // A partly applied function holds the values given to it, and can wrap another one
-        Value::Func(f) if matches!(**f, Closure::Partial(..)) => (Arc::as_ptr(f) as usize, Pin::Func(Arc::downgrade(f)), 1),
+        // So does a save kept for later, through the variables it can see
+        Value::Func(f) if matches!(**f, Closure::Partial(..) | Closure::Lazy(..)) => (Arc::as_ptr(f) as usize, Pin::Func(Arc::downgrade(f)), 1),
         _ => return Ok(0),
     };
     if let Some(n) = LEVELS.with(|c| c.borrow().get(&key).map(|e| e.1)) {
@@ -360,9 +362,19 @@ fn levels(v: &Value, room: u32) -> Result<u32> {
     match v {
         Value::List(l) => for c in l.iter() { deepest = deepest.max(levels(c, room - own)?) },
         Value::Map(m) | Value::Typed(_, m) => for c in m.values() { deepest = deepest.max(levels(c, room - own)?) },
-        Value::Func(f) => if let Closure::Partial(inner, given) = &**f {
-            deepest = levels(inner, room - own)?;
-            for c in given.iter().flatten() { deepest = deepest.max(levels(c, room - own)?) }
+        Value::Func(f) => match &**f {
+            Closure::Partial(inner, given) => {
+                deepest = levels(inner, room - own)?;
+                for c in given.iter().flatten() { deepest = deepest.max(levels(c, room - own)?) }
+            }
+            // A component kept in a variable sees itself through that variable. Count each save once
+            Closure::Lazy(_, env) => {
+                if !WALKING.with(|w| w.borrow_mut().insert(key)) { return Ok(own) }
+                let found = env.captured().iter().try_fold(0, |d, c| levels(c, room - own).map(|n| d.max(n)));
+                WALKING.with(|w| w.borrow_mut().remove(&key));
+                deepest = found?;
+            }
+            _ => {}
         },
         _ => {}
     }
