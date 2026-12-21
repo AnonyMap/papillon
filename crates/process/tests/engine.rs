@@ -4,6 +4,12 @@ use std::cell::RefCell;
 
 #[derive(Default)] struct H { tasks: RefCell<Vec<(i64, String, String)>>, timers: RefCell<Vec<i64>>, subs: RefCell<Vec<(String, Fields)>>, services: RefCell<Vec<String>>, fail: RefCell<bool> }
 impl Host for H {}
+impl RecordCheck for H {
+    fn check_update(&self, update: &RecordUpdate, _: &Fields) -> Result<bool, ExprError> {
+        assert_eq!(update.original["title"], "Before");
+        Err(ExprError::new("changed"))
+    }
+}
 impl ProcHost for H {
     fn create_task(&self, t: TaskSpec) -> Result<(), ExprError> { self.tasks.borrow_mut().push((t.token, t.name, t.assignees[0].to_text())); Ok(()) }
     fn set_timer(&self, t: i64, _: chrono::NaiveDateTime) -> Result<(), ExprError> { self.timers.borrow_mut().push(t); Ok(()) }
@@ -509,4 +515,41 @@ fn editing_a_gateway_preserves_edge_and_rule_metadata() {
     model.nodes[0].to[0].to = 2;
     model.nodes[2].rules[0].expr = "=false()".into();
     assert_eq!(write(&xml, &model).unwrap(), xml.replace("<to>1</to>", "<to>2</to>").replace("=true()", "=false()"));
+}
+
+#[test] fn update_rechecks_after_timer_and_retry() {
+    let mut timer = n(1, "core.7", &[2]);
+    timer.timers.push(Timer { amounts: vec![("minutes".into(), "1".into())], ..Default::default() });
+    let m = Model { nodes: vec![n(0,"core.0",&[1]), timer, n(2,"internal3.write_records_to_source",&[3]), n(3,"core.1",&[])], ..Default::default() };
+    let h = H::default();
+    let e = eng(&m, &h);
+    let mut s = e.start();
+    s.update = Some(RecordUpdate { record_type: "car".into(), key: 1.into(), original: serde_json::json!({"title":"Before"}) });
+    let mut p = Fields::new();
+    assert_eq!(e.run(&mut s, &mut p), Flow::Active);
+    let mut s: State = serde_json::from_value(serde_json::to_value(s).unwrap()).unwrap();
+    e.timer(&mut s, &mut p, h.timers.borrow()[0]).unwrap();
+    for _ in 0..2 {
+        assert_eq!(e.run(&mut s, &mut p), Flow::Failed);
+        assert_eq!(s.tokens[0].message, "changed");
+        assert!(h.services.borrow().is_empty());
+        e.retry(&mut s);
+    }
+}
+
+#[test] fn timing_rollover_starts_at_visit_501() {
+    let h = H::default();
+    let m = Model { nodes: vec![n(0,"core.0",&[1]), n(1,"core.1",&[])], ..Default::default() };
+    for (prior, trimmed) in [(498, false), (499, true)] {
+        let e = eng(&m, &h);
+        let mut s = e.start();
+        s.visits.extend((0..prior).map(|i| (2, i, 0)));
+        s.done.insert(2, prior);
+        assert_eq!(e.run(&mut s, &mut Fields::new()), Flow::Completed);
+        let s: State = serde_json::from_value(serde_json::to_value(s).unwrap()).unwrap();
+        assert_eq!(s.visits_trimmed, Some(trimmed));
+        assert_eq!(s.visits.len(), 500);
+        assert_eq!(s.visits[0].1, i64::from(trimmed));
+        assert_eq!(s.done.values().sum::<i64>(), prior + 2);
+    }
 }

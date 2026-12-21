@@ -95,12 +95,13 @@ fn checked_value(host: Option<&PHost>, ty: &str, j: &J) -> Result<Value> {
         let runtime_id = id.strip_prefix("{urn:com:appian:recordtype:datatype}").unwrap_or(id);
         return Ok(Value::Typed(runtime_id.into(), out.into()));
     }
-    let valid = match crate::records::short(ty).to_ascii_lowercase().as_str() {
+    let kind = crate::records::short(ty).to_ascii_lowercase();
+    let valid = match kind.as_str() {
         "integer" | "int" | "long" | "number (integer)" => j.is_i64(),
         "decimal" | "double" | "float" | "number (decimal)" => j.is_number(),
         "boolean" => j.is_boolean(),
         "date" | "datetime" | "timestamp" | "date and time" | "time" | "text" | "string" => j.is_string(),
-        "user" | "username" | "group" => j.as_str().is_some_and(|s| !s.trim().is_empty()),
+        "user" | "username" | "group" | "folder" | "collaborationfolder" | "document" | "collaborationdocument" => j.as_str().is_some_and(|s| !s.trim().is_empty()),
         "map" | "dictionary" => j.is_object(),
         "anytype" | "any type" | "variant" => true,
         _ => bail!("Editing {ty} values is unsupported"),
@@ -109,10 +110,22 @@ fn checked_value(host: Option<&PHost>, ty: &str, j: &J) -> Result<Value> {
         bail!("Expected a {ty} value")
     }
     if let (Some(h), Some(name)) = (host, j.as_str()) {
-        match crate::records::short(ty).to_ascii_lowercase().as_str() {
-            "user" | "username" if crate::auth::load(&mut h.c.borrow_mut(), name)?.is_none() => bail!("Choose an active user"),
+        use papillon_expr::Host;
+        match kind.as_str() {
+            "user" | "username" => {
+                let user = crate::auth::load(&mut h.c.borrow_mut(), name)?.context("Choose an active user")?;
+                return Ok(Value::obj("user", user.username));
+            }
             "group" if !h.reg.get(name).is_some_and(|g| g.kind == "group") => bail!("Choose an existing group ID"),
-            _ => ()
+            "folder" | "collaborationfolder" if !crate::plugins::visible_folder(h, name)? => bail!("Choose a folder you can read"),
+            "document" | "collaborationdocument" => {
+                // Check existence as well as access, even for system administrators.
+                let exists = h.system("a!doesdocumentexist", &[Value::text(name)]).context("Cannot check documents")??;
+                if !exists.truthy() {
+                    bail!("Choose a document you can read")
+                }
+            }
+            _ => (),
         }
     }
     // Plain JSON only. Do not accept internal object or function markers.
@@ -185,6 +198,21 @@ pub fn repair(h: &PHost, id: i64, j: &J) -> Result<()> {
     let node = before.tokens.iter().find(|t| Some(t.id) == token).map(|t| t.node).or(join);
     let detail = serde_json::json!({"node":node,"token":token,"path":j["path"].as_i64(),"variables":edits.keys().collect::<Vec<_>>()});
     crate::store::audit(&mut **h.c.borrow_mut(), &h.user.username, &format!("process-{action}"), &id.to_string(), &detail.to_string())
+}
+
+#[test]
+fn special_process_edits() {
+    use serde_json::json;
+    for (ty, kind) in [("User","user"), ("Group","group"), ("CollaborationFolder","folder"), ("Document","document")] {
+        let ty = format!("{{http://www.appian.com/ae/types/2009}}{ty}");
+        assert_eq!(checked_value(None, &ty, &json!("abc")).unwrap(), Value::obj(kind, "abc"));
+        for bad in [json!(" "), json!(42), json!({"$obj":kind,"id":"abc"}), json!(["abc"])] {
+            assert!(checked_value(None, &ty, &bad).is_err());
+        }
+    }
+    let docs = checked_value(None, "CollaborationDocument?list", &json!(["a","b"])).unwrap();
+    assert_eq!(docs, Value::list(vec![Value::obj("document","a"), Value::obj("document","b")]));
+    assert!(checked_value(None, "Document[]", &json!(["a", false])).is_err());
 }
 
 #[test]

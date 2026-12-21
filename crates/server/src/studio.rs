@@ -398,7 +398,10 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let r = h.c.borrow_mut().query_opt("select name,status,state,pvs,model,initiator from pp_process where id=$1", &[&id.parse::<i64>().unwrap_or(0)])?;
             // Process data is private to the initiator and system or model administrators.
             let Some(r) = r.filter(|r| crate::proc::can_repair(h, r.get(4)) || r.get::<_, String>(5).eq_ignore_ascii_case(&u.username)) else { return deny(404, "This process doesn't exist, or someone else started it") };
-            js(json!({ "name": r.get::<_, String>(0), "status": r.get::<_, String>(1), "state": papillon_expr::encrypted::masked(r.get(2)), "variables": papillon_expr::encrypted::masked(r.get(3)), "model": r.get::<_, String>(4) }))
+            // The opening snapshot of a generated update can hold fields hidden from some administrators
+            let mut state = papillon_expr::encrypted::masked(r.get(2));
+            if let Some(o) = state.as_object_mut() { o.remove("update"); }
+            js(json!({ "name": r.get::<_, String>(0), "status": r.get::<_, String>(1), "state": state, "variables": papillon_expr::encrypted::masked(r.get(3)), "model": r.get::<_, String>(4) }))
         }),
         // A process model's draft: saved, checked, but not what processes start from until it's published
         ("GET", ["objects", id, "draft"]) => tx(app, u, |h| {

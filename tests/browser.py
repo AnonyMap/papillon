@@ -651,6 +651,7 @@ with sync_playwright() as p:
     builders.stuck_join(adm, URL); done("Monitor names a stuck join and its missing input")
     builders.scheduled_repair(adm, URL); done("publish and reopen a timer start, cancel a repair and resume from Monitor")
     builders.insights(adm, URL, person("dee")); done("filter process insights, restrict gateway details and download CSV")
+    builders.timing_history(adm, URL); done("warn on timing rollover and preserve visit totals in CSV")
     builders.membership(adm, URL); done("group rules add and remove matches while keeping direct members")
     builders.event_history(adm, URL); done("an interface and record page show the same changed values")
     builders.entity_query(adm, URL); done("an entity query previews totals, reopens, cancels and undoes")

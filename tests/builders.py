@@ -886,7 +886,8 @@ def stuck_join(g, url):
 
 
 def scheduled_repair(g, url):
-    tag, create, _ = application(g)
+    import json
+    tag, create, group = application(g)
     model = create("processModel")
     path = "studio/objects/" + model
     g.goto(url + "/suite/design/object/" + model)
@@ -933,18 +934,21 @@ def scheduled_repair(g, url):
     m["nodes"][0].update(schedule=None, to=[dict(to=2)])
     m["nodes"].append(dict(id=2, kind="core.4", name="Check", x=300, y=200,
                            rules=[dict(expr="pv!amount > 0", to=1)], to=[dict(to=1)]))
-    m["pvs"] = [dict(name="amount", type="Integer", value=0)]
+    m["pvs"] = [dict(name="amount", type="Integer", value=0), dict(name="reviewers", type="Group")]
     api(g, "PUT", path, dict(version=obj["version"], model=m))
     pid = api(g, "POST", path + "/start", dict(inputs={}))["id"]
     button = g.get_by_role("row").filter(has_text=tag).get_by_role("button", name="Repair")
     g.goto(url + "/suite/admin/processes")
     button.click()
+    g.get_by_label("reviewers (Group)").fill(json.dumps(group))
     g.get_by_label("amount (Integer)").fill("22")
     g.get_by_role("dialog").get_by_role("button", name="Cancel").click()
     g.goto(url + "/suite/design/monitor")
     press("Process Activity")
     button.click()
     expect(g.get_by_label("amount (Integer)")).to_have_value("0")
+    expect(g.get_by_label("reviewers (Group)")).to_have_value("null")
+    g.get_by_label("reviewers (Group)").fill(json.dumps(group))
     g.get_by_label("amount (Integer)").fill("7")
     g.get_by_label("Action", exact=True).select_option("resume")
     with g.expect_response(lambda r: f"/processes/{pid}/repair" in r.url and r.request.method=="POST") as result:
@@ -953,6 +957,7 @@ def scheduled_repair(g, url):
     expect(button).to_have_count(0)
     run = api(g, "GET", f"studio/process/{pid}")
     assert run["status"] == "completed" and run["variables"]["amount"] == 7, run
+    assert run["variables"]["reviewers"] == {"$obj":"group","id":group}, run
 
 
 def insights(g, url, viewer):
@@ -1014,3 +1019,41 @@ def insights(g, url, viewer):
     assert any(r["Section"]=="Total" and r["Measure"]=="started" and r["Value"]=="1" for r in rows)
     assert any(r["Section"]=="Gateway paths" and r["Value"]=="1" for r in rows)
     viewer.close()
+
+
+def timing_history(g, url):
+    import csv
+    tag, create, _ = application(g)
+    model = create("processModel")
+    path = "studio/objects/" + model
+    obj = api(g, "GET", path)
+    graph = obj["model"]
+    # Start + 249 pairs + End fills the history. One more script forces rollover.
+    graph["pvs"] = [dict(name="counter", type="Integer", value=0)]
+    graph["nodes"][0].update(to=[dict(to=2)])
+    graph["nodes"].extend([
+        dict(id=2, kind="internal.16", name="Count", x=200, y=200,
+             outputs=[dict(target="counter", expr="pv!counter+1")], to=[dict(to=3)]),
+        dict(id=3, kind="core.4", name="Loop", x=400, y=200, rules=[dict(expr="pv!counter<249", to=2)],
+             defaultTo=1, to=[dict(to=2), dict(to=1)])])
+    def run():
+        api(g, "PUT", path, dict(version=api(g, "GET", path)["version"], model=graph))
+        api(g, "POST", path + "/start", dict(inputs={}))
+        g.goto(url + "/suite/design/insights")
+        g.get_by_label("Process models", exact=True).select_option(value=model)
+        g.get_by_role("button", name="Analyze", exact=True).click()
+        expect(g.get_by_text("Download CSV", exact=True)).to_be_visible()
+    run()
+    warning = g.get_by_text("Timing history rolled over", exact=False)
+    expect(warning).to_have_count(0)
+    graph["nodes"][0].update(to=[dict(to=4)])
+    graph["nodes"].append(dict(id=4, kind="internal.16", name="Extra", x=100, y=200, to=[dict(to=2)]))
+    run()
+    expect(warning).to_contain_text("1 process. Only the latest 500")
+    with g.expect_download() as download:
+        g.get_by_role("button", name="Download CSV").click()
+    with download.value.path().open(newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert any(r["Measure"]=="Processes with older timings discarded" and r["Value"]=="1" for r in rows)
+    for measure, count in [("Visits",1001), ("Timed",1000)]:
+        assert sum(int(r["Value"]) for r in rows if r["Measure"]==measure) == count

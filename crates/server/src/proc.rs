@@ -7,7 +7,7 @@ use crate::App;
 use anyhow::{bail, Context, Result};
 use papillon_expr::value::Fields;
 use papillon_expr::{Ctx, Value};
-use papillon_process::{Engine, Flow, Started, State};
+use papillon_process::{Engine, Flow, RecordUpdate, Started, State};
 use serde_json::Value as J;
 
 mod alerts;
@@ -22,10 +22,13 @@ fn word(f: Flow) -> &'static str { match f { Flow::Active => "active", Flow::Com
 
 /// Starts a process inside the caller's transaction. `parent` is (process, step) for a synchronous subprocess.
 pub fn start(h: &PHost, o: &Obj, given: &Fields, parent: Option<(i64, i64)>) -> Result<Started> {
-    start_at(h, o, given, parent, Entry::Manual)
+    start_at(h, o, given, parent, Entry::Manual(None))
+}
+pub fn start_update(h: &PHost, o: &Obj, given: &Fields, update: RecordUpdate) -> Result<Started> {
+    start_at(h, o, given, None, Entry::Manual(Some(update)))
 }
 enum Entry {
-    Manual,
+    Manual(Option<RecordUpdate>),
     Message(i64, Fields),
     Timer(i64),
 }
@@ -51,8 +54,9 @@ fn start_at(h: &PHost, o: &Obj, given: &Fields, parent: Option<(i64, i64)>, entr
             e.finish(&mut s, &mut pvs, &token, ac)?;
             s
         }
-        Entry::Manual => {
-            let s = e.start();
+        Entry::Manual(update) => {
+            let mut s = e.start();
+            s.update = update;
             if s.tokens.is_empty() { bail!("This model needs a message start event or a scheduled start") }
             s
         }
@@ -634,7 +638,7 @@ fn clean_processes(c: &mut Conn, processes: i32) -> Result<()> {
                 insert into pp_process_archive(id,model,model_version,initiator,ended_at,summary)
                 select id,model,model_version,initiator,ended_at,jsonb_build_object(
                   'name',name,'status',status,'startedAt',started_at,'variables',pvs,
-                  'done',state->'done','visits',state->'visits','paths',state->'paths',
+                  'done',state->'done','visits',state->'visits','visits_trimmed',state->'visits_trimmed','paths',state->'paths',
                   'history',coalesce(state->'log','[]'::jsonb))
                 from removed where action='archive'
             ) select count(*) from removed", &[&days,&model])?.get(0);

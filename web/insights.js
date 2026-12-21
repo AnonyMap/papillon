@@ -107,7 +107,11 @@ function draw(out, p, names, filters, explain) {
     csv.push(['Tasks', '', '', label, value, filters.from, filters.to]);
     return metric(label, refs, value);
   };
+  const limit = 'Only the latest 500 timed visits per process are kept. Older visits still count toward totals, but their recorded times are excluded from averages and percentiles.';
+  if (p.trimmedHistories) csv.push(['Bottlenecks', '', limit, 'Processes with older timings discarded', p.trimmedHistories, filters.from, filters.to]);
   const blocks = [
+    p.trimmedHistories > 0 && h('p', { class: 'notice' },
+      'Timing history rolled over for ' + p.trimmedHistories + (p.trimmedHistories === 1 ? ' process. ' : ' processes. '), limit),
     group('Bottlenecks', ['Visits', 'Timed', 'Mean (s)', 'P90 (s)', 'Mean wait (s)', 'P90 wait (s)'], p.steps,
       (e, i) => [name(e.model), (i + 1) + '. ' + step(e)[1]],
       e => [e.count, e.duration?.n || 0, e.duration?.mean, e.duration?.p90, e.wait?.mean, e.wait?.p90],
