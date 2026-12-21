@@ -125,8 +125,9 @@ a!keys|Data|map|The names in a map
 a!urlForSite|Links|sitePage, urlParameters|Address of a site page, e.g. 'site!My Site.pages.home'
 a!urlForPortal|Links|portalPage, urlParameters, locale|Address of a public portal page
 a!urlForRecord|Links|recordType, targetLocation, identifier, view|Record addresses for a site page or "TEMPO"
-readexcelsheet|Data|excelDocument, sheetNumber, startRow, numberOfColumns, password, stopReadingAtFirstBlankRow|Read .xlsx rows into .result. Sheet and row numbers start at zero. Use .values for the cells
-readexcelsheetpaging|Data|excelDocument, sheetNumber, pagingInfo, numberOfColumns, password, stopReadingAtFirstBlankRow|Read an .xlsx page into .data. Sheet numbers start at zero and paging starts at one
+readexcelcellbyname|Data|excelDocument, cellName, sheetNumber|Read a formatted named cell or address. Pass true as positional argument 4 for raw values
+readexcelsheet|Data|excelDocument, sheetNumber, startRow, numberOfColumns, password, stopReadingAtFirstBlankRow|Read .xlsx rows into .result. Sheet and row numbers start at zero. Use .values for formatted cells. Pass true as positional argument 7 for raw values
+readexcelsheetpaging|Data|excelDocument, sheetNumber, pagingInfo, numberOfColumns, password, stopReadingAtFirstBlankRow|Read an .xlsx page into .data. Sheet numbers start at zero and paging starts at one. Pass true as positional argument 7 for raw values
 a!queryRecordType|Data|recordType, fields, filters, pagingInfo, fetchTotalCount, relatedRecordData|Reads records. The rows are in .data
 a!eventHistoryList|Interface|recordType, identifier, label, labelPosition, instructions, showWhen|Shows events for a readable record, newest first. Load more events continues in pages of 100 by default
 a!recordData|Data|recordType, filters, relatedRecordData|Records for a grid or chart

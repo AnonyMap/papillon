@@ -270,6 +270,64 @@ def exercise_insights(adm, viewer, user, ai, sql, sql_one):
     eq("empty range",report()[1]["runs"],[])
 
 
+def exercise_excel_formats(client):
+    book = io.BytesIO()
+    with zipfile.ZipFile(book,"w",zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/workbook.xml", '<workbook xmlns:r="urn:rels"><sheets><sheet name="Log" r:id="r1"/></sheets><definedNames><definedName name="due">Log!$A$2</definedName></definedNames></workbook>')
+        z.writestr("xl/_rels/workbook.xml.rels", '<Relationships><Relationship Id="r1" Target="worksheets/log.xml"/></Relationships>')
+        z.writestr("xl/styles.xml", """<styleSheet><numFmts>
+          <numFmt numFmtId="164" formatCode="yyyy-mm-dd hh:mm"/>
+          <numFmt numFmtId="165" formatCode="0.0%"/></numFmts>
+          <cellStyleXfs><xf numFmtId="9"/></cellStyleXfs>
+          <cellXfs><xf/><xf numFmtId="164"/><xf numFmtId="165"/><xf numFmtId="4"/><xf numFmtId="14"/></cellXfs></styleSheet>""")
+        z.writestr("xl/worksheets/log.xml", """<worksheet><sheetData>
+          <row><c s="4"><v>61</v></c></row>
+          <row><c s="1"><v>45292.5</v></c><c s="2" t="n"><f>1/8</f><v>0.125</v></c>
+          <c s="3"><v>1234.5</v></c><c/><c s="1" t="str"><v>45292</v></c><c s="99"><v>12</v></c></row>
+          </sheetData></worksheet>""")
+    doc = 'todocument("'+client.upload("log.xlsx",book.getvalue())+'")'
+    def read(expr):
+        c,r = client("POST","/suite/api/studio/test",dict(expression=expr))
+        assert c==200,r
+        return r["value"]
+    shown = ["2024-01-01 12:00","12.5%","1,234.50",None,"45292","12"]
+    raw = ["45292.5","0.125","1234.5",None,"45292","12"]
+    eq("display dates and numeric styles",read(f'readexcelsheet(excelDocument:{doc},sheetNumber:0).result'),
+       [dict(values=["03-01-00"]+[None]*5),dict(values=shown)])
+    eq("styles survive paging",read(f'readexcelsheetpaging({doc},0,a!pagingInfo(2,1)).data[1].values'),shown)
+    eq("named date",read(f'readexcelcellbyname({doc},"due")'),shown[0])
+    eq("raw sheet",read(f'readexcelsheet({doc},0,1,0,"",false,true).result[1].values'),raw)
+    eq("raw page",read(f'readexcelsheetpaging({doc},0,a!pagingInfo(2,1),0,"",false,true).data[1].values'),raw)
+    eq("raw named date",read(f'readexcelcellbyname({doc},"due",0,true)'),raw[0])
+
+
+def exercise_grid_guidance(client, app):
+    studio = "/suite/api/studio/"
+    def create(kind, name, expression):
+        c,o = client("POST",studio+"objects",dict(app=app,kind=kind,name=name,expression=expression))
+        assert c==200,o
+        return o["uuid"]
+    lookup = create("rule","GS_Lookup","a!queryRecordType(recordType: 1)")
+    create("rule","GS_Indirect","rule!GS_Lookup()")
+    grid = """a!gridField(data: a!queryRecordType(), columns: {
+      a!gridColumn(value: a!forEach(items: {1,2}, expression:
+        a!queryEntity().data)),
+      a!gridColumn(label: "é", value: rule!GS_Indirect()),
+      a!gridColumn(value: rule!GS_Indirect())
+    })"""
+    uid = create("interface","GS_Grid",grid)
+    def warnings():
+        result = client("GET",studio+"health?object="+uid)[1]
+        return [f for f in result["findings"] if f["group"]=="Performance"]
+    rows = warnings()
+    eq("guidance identifies the caller and each grid line",[(f["name"],f["uuid"],f["text"].split(" (line ")[-1]) for f in rows],
+       [("GS_Grid",uid,str(n)+")") for n in (3,4,5)])
+    check("one warning for a query in both loop and column",len(rows)==3 and "loop" in rows[0]["text"] and all("grid row" in f["text"] for f in rows),rows)
+    c,r = client("PUT",studio+"objects/"+lookup,dict(version=1,change=dict(expression="1")))
+    assert c==200,r
+    eq("changing a dependency clears both indirect warnings",len(warnings()),1)
+
+
 def exercise_record_designer(dee, ben, sql, sql_one):
     import hashlib
     section("Record designer, lookup choices, preview writes and related columns")
@@ -370,7 +428,22 @@ def exercise_record_designer(dee, ben, sql, sql_one):
     assert c==200,r
     children = Screen(dee,kind="recordList",type=rel["target"])
     check("to-many column includes child values","Pump" in children.text(),children.r)
-    c,r = dee("PUT",related,dict(version=2,lists=dict(rowSecurity=[dict(everyone=True,expr="""a!queryFilter(field: 'recordType!SDX Priority.fields.title', operator: "=", value: "High")""")])))
+    nested = "'recordType!SDX Priority.relationships.tickets.relationships.priority.fields.title'"
+    grid = f"""a!gridField(columns: {{
+        a!gridColumn(label: "Nested", value: fv!row[{nested}], sortField: {nested}),
+        a!gridColumn(label: "Computed", value: "Band data: " & upper(fv!row['recordType!SDX Priority.fields.title']))
+    }})"""
+    c,r = dee("PUT",related,dict(version=2,change={"fields":{"listViewTemplateExpr":grid}}))
+    assert c==200,r
+    reopened = dee("GET",related)[1]["data"]
+    check("nested and computed list round trip",nested in reopened["listExpr"] and "upper(" in reopened["listExpr"])
+    urn = "urn:appian:record-field:v1:" + "/".join([rel["target"],reopened["relationships"][0]["uuid"],rel["uuid"],reopened["fields"][1]["uuid"]])
+    check("nested column stored as a field URN",urn in sql_one(f"select xml from pp_object where uuid='{rel['target']}'"))
+    rows = Screen(dee,kind="recordList",type=rel["target"])
+    check("nested and computed values render","Band data: LOW" in rows.text() and "Low" in rows.text(),rows.r)
+    c,r = dee("PUT",related,dict(version=3,change={"fields":{"listViewTemplateExpr":reverse_grid}}))
+    assert c==200,r
+    c,r = dee("PUT",related,dict(version=4,lists=dict(rowSecurity=[dict(everyone=True,expr="""a!queryFilter(field: 'recordType!SDX Priority.fields.title', operator: "=", value: "High")""")])))
     assert c==200,r
     eq("picker hides inaccessible choices",preview("form")[1]["choices"]["priorityId"],[dict(value=1,label="High")])
     eq("hidden choice refused",preview("add",row=row)[0],400)
@@ -2166,6 +2239,8 @@ def main():
     c, r = adm("PUT", S+"objects/"+face_id, dict(version=1, change=dict(expression="a!textField(value: ri!spare, saveInto: ri!target)")))
     assert c == 200, r
     eq("guidance clears after saving the correction", unused_inputs(), [])
+
+    exercise_grid_guidance(adm,app)
 
     section("Web API limits across nodes")
     def rate_limits():
@@ -3984,6 +4059,7 @@ def main():
     check("nor delete someone else's document", adm("GET", f"{S}process/{pid}")[1]["status"] == "paused" and adm.raw("GET", f"/suite/api/documents/{up[0]['id']}")[0] == 200)
 
     section("Excel readers")
+    exercise_excel_formats(adm)
     book = io.BytesIO()
     with zipfile.ZipFile(book,"w",zipfile.ZIP_DEFLATED) as z:
         z.writestr("xl/workbook.xml", '<workbook xmlns:r="urn:rels"><sheets><sheet name="Sales" r:id="r2"/><sheet name="Other" r:id="r1"/></sheets><definedNames><definedName name="total">Sales!$B$3</definedName></definedNames></workbook>')

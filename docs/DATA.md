@@ -22,7 +22,11 @@ These controls write to the live table. Use a development database for samples. 
 
 Open **List → Design mode**. Select a label to edit that column or choose **Add column**. Select a field on this record or a related record. **Link to record** opens the current list row. Choose a sort field or **No sorting**, set width and alignment, then use the arrows to reorder columns. The trash button removes a column. Keep at least one. Under **Initial sort**, choose a sortable column and direction. Save the record type and open its list to try the links, sorting and filters.
 
-**Expression mode** edits the same `a!gridField` text. Design mode works with named arguments and individual `a!gridColumn` calls. Edit calculated values, custom links and dynamically generated columns in Expression mode. Related fields and filter values follow the reader’s permissions on the related type.
+For a second relationship, open **More related fields** and choose a path such as **case › customer**. Choose **case › customer › Region** under **Field** or **Sort by**. Each selection loads another level, up to six relationships.
+
+For a calculated value choose **Custom expression** under **Field**. Enter one expression, for example `upper(fv!row['recordType!Ticket.fields.title'])`. The grid evaluates it for each row. Choose a separate field to sort on if needed. The calculation adds no database column.
+
+**Expression mode** edits the same `a!gridField` text. Design mode works with named arguments and individual `a!gridColumn` calls. Use Expression mode for dynamically generated columns. Related fields and filter values follow the reader’s permissions on the related type.
 
 ## Download a grid
 

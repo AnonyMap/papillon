@@ -327,7 +327,7 @@ export function queryAt(src, start, end) {
 /** Record list design mode. Keep the original source and patch only edited arguments. */
 export function gridColumns(src) {
   const root = components(src)[0];
-  if (root?.name !== 'gridField' || src.slice(0, root.s).trim() || src.slice(root.e).trim()) return null;
+  if (!['gridField', 'recordGridField'].includes(root?.name) || src.slice(0, root.s).trim() || src.slice(root.e).trim()) return null;
   const grid = [root.s, root.e], columns = listItems(src, grid, 'columns');
   const named = ([s, e], keys) => {
     const group = argGroup(src, [s, e]);
@@ -354,4 +354,16 @@ export function columnBinding(record, value) {
   if (!field) return null;
   for (const link of [false, true]) if (code === compact(columnValue(record, field, link))) return { field, link };
   return null;
+}
+
+// Expand only paths the designer opens. A relationship can lead back to the
+// same record type, so bound the path as in records::related.
+export function relatedOptions(data, path = []) {
+  const names = path.map(r => r.name), ids = path.map(r => r.uuid);
+  const fields = data.fields.filter(f => f.uuid).map(f => ({
+    ...f, uuid: [...ids, f.uuid].join('/'), label: [...names, f.label || f.name].join(' › '),
+    path: names.map(n => 'relationships.' + n + '.').join('') + 'fields.' + f.name,
+  }));
+  const more = path.length < 6 ? (data.relationships || []).filter(r => r.uuid).map(r => [...path, r]) : [];
+  return { fields, more };
 }

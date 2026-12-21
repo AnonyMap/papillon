@@ -1,5 +1,6 @@
 //! The design workspace around the objects: applications, packages, tags and monitoring.
 mod insights;
+mod performance;
 use crate::auth::{Level, User};
 use crate::deploy;
 use crate::host::PHost;
@@ -423,8 +424,7 @@ pub(crate) fn health(h: &PHost, app: Option<&str>, one: Option<&str>) -> Result<
     let mut prefixes: HashMap<String, Vec<String>> = HashMap::new();
     for r in h.c.borrow_mut().query("select m.uuid, o.data->>'prefix' from pp_member m join pp_object o on o.uuid=m.app where m.uuid<>m.app and coalesce(o.data->>'prefix','')<>''", &[])?.iter() { prefixes.entry(r.get(0)).or_default().push(r.get(1)) }
     let covered = deploy::standins(&mut h.c.borrow_mut())?;
-    let slow = slow_rules(h);
-    let is_slow = |id: &str| slow.contains(id);
+    let slow = performance::slow_rules(&h.reg);
     for o in &objs {
         if o.xml.is_empty() { continue }
         for m in deploy::gaps_with(std::slice::from_ref(&plain(o)), &covered) { add(o, "warning", "Not supported", format!("It {}", m.1)) }
@@ -437,7 +437,7 @@ pub(crate) fn health(h: &PHost, app: Option<&str>, one: Option<&str>) -> Result<
         }
         if o.kind == "rule" { rules += 1; if tested.get(&o.uuid).copied().unwrap_or(0) > 0 { cases += 1 } else { add(o, "recommendation", "Tests", "It has no test cases".into()) } }
         if unused.contains(&o.uuid) && matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "connectedSystem") { add(o, "recommendation", "Unreferenced", "Nothing uses it".into()) }
-        for t in expression_findings(o, &is_slow) { add(o, t.0, t.1, t.2) }
+        for t in expression_findings(o, &h.reg, &slow) { add(o, t.0, t.1, t.2) }
         if o.description.trim().is_empty() && !matches!(o.kind.as_str(), "datatype" | "document") { add(o, "recommendation", "Descriptions", "It has no description".into()) }
         if let Some(t) = naming(o, prefixes.get(&o.uuid).map_or(&[][..], |v| &v[..])) { add(o, "recommendation", "Naming", t) }
     }
@@ -460,21 +460,7 @@ fn naming(o: &Obj, prefixes: &[String]) -> Option<String> {
     None
 }
 
-/// Rules and interfaces that run a query, themselves or through rules they call.
-fn slow_rules(h: &PHost) -> HashSet<String> {
-    let defs: Vec<(String, String)> = h.reg.all().filter(|o| matches!(o.kind.as_str(), "rule" | "interface")).filter_map(|o| o.data["definition"].as_str().map(|d| (o.uuid.clone(), d.to_string()))).collect();
-    let mut slow = HashSet::new();
-    // Each round finds rules one call further away from a query
-    for _ in 0..6 {
-        let more: Vec<String> = defs.iter().filter(|(u, d)| !slow.contains(u) && papillon_expr::lint::queries(d, &|id| slow.contains(id))).map(|x| x.0.clone()).collect();
-        if more.is_empty() { break }
-        slow.extend(more);
-    }
-    slow
-}
-
-/// Checks that read an object's expressions: variables nobody uses, and queries run for every item of a loop.
-fn expression_findings(o: &Obj, slow: &dyn Fn(&str) -> bool) -> Vec<(&'static str, &'static str, String)> {
+fn expression_findings(o: &Obj, reg: &store::Registry, slow: &HashSet<String>) -> Vec<(&'static str, &'static str, String)> {
     let mut out = vec![];
     let mut exprs: Vec<String> = vec![];
     match o.kind.as_str() {
@@ -490,6 +476,8 @@ fn expression_findings(o: &Obj, slow: &dyn Fn(&str) -> bool) -> Vec<(&'static st
                 }
             }
         }
+        "recordType" => exprs.push(o.data["listExpr"].as_str().unwrap_or("").to_owned()),
+        "report" => exprs.push(o.data["definition"].as_str().unwrap_or("").to_owned()),
         "processModel" => {
             if let Ok(m) = papillon_process::model::parse(&o.xml) {
                 let xml = o.xml.to_lowercase();
@@ -503,7 +491,7 @@ fn expression_findings(o: &Obj, slow: &dyn Fn(&str) -> bool) -> Vec<(&'static st
         _ => {}
     }
     for e in exprs.iter().filter(|e| !e.trim().is_empty()) {
-        for f in papillon_expr::lint::check(e.trim().trim_start_matches('='), slow) {
+        for f in performance::findings(e, reg, slow) {
             let (level, group) = if f.text.contains("never used") { ("recommendation", "Unused variables") } else { ("warning", "Performance") };
             if !out.iter().any(|x: &(&str, &str, String)| x.2 == f.text) { out.push((level, group, f.text)) }
         }

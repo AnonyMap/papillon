@@ -142,7 +142,7 @@ test('record list patches one related column without regenerating custom express
   assert.equal(S.gridColumns(S.remove(moved, S.gridColumns(moved).columns[0].span)).columns.length, 1);
 });
 
-test('record list design leaves computed and positional columns in expression mode', () => {
+test('record list design leaves generated and positional columns in expression mode', () => {
   for (const src of ['rule!grid()', 'a!gridField(columns: rule!columns())', 'a!gridField(columns: a!forEach(items: {}, expression: null))',
     'a!gridField(columns: {a!gridColumn("ID", null, 1)})', 'a!gridField(columns: {}, columns: {})', 'a!gridField(Columns: rule!dynamic())', 'a!gridField(columns: {a!gridColumn(Value: 1)})']) assert.equal(S.gridColumns(src), null);
   const single = 'a!gridField(columns: a!gridColumn(label: "A", value: fv!row[recordType!Job.fields.id]))';
@@ -150,4 +150,28 @@ test('record list design leaves computed and positional columns in expression mo
   assert.deepEqual(S.columnBinding('recordType!Job', columns[0].args.value), { field: 'recordType!Job.fields.id', link: false });
   const more = S.insertInto(single, grid, 'columns', 'a!gridColumn(label: "Next", value: 1)').src;
   assert.equal(S.gridColumns(more).columns.length, 2);
+});
+
+test('nested list fields keep the full reference and stop expanding cycles', () => {
+  const model = { fields: [{ name: 'region', uuid: 'f' }], relationships: [{ name: 'parent', uuid: 'r' }] };
+  let next = S.relatedOptions(model);
+  for (let i = 1; i <= 6; i++) {
+    next = S.relatedOptions(model, next.more[0]);
+    const [field] = next.fields;
+    assert.equal(field.uuid, 'r/'.repeat(i) + 'f');
+    assert.equal(field.label, 'parent › '.repeat(i) + 'region');
+    const ref = "'recordType!My Case." + field.path + "'";
+    assert.equal(ref, "'recordType!My Case." + 'relationships.parent.'.repeat(i) + "fields.region'");
+    const record = "'recordType!My Case'";
+    assert.deepEqual(S.columnBinding(record, S.columnValue(record, ref, true)), { field: ref, link: true });
+    assert.equal(S.columnBinding(record, 'upper(' + S.columnValue(record, ref, false) + ')'), null);
+  }
+  assert.deepEqual(next.more, []);
+});
+
+test('editing a computed value preserves the record grid and other arguments', () => {
+  const src = 'a!recordGridField(columns: a!gridColumn(label: "Code", value: "x", showWhen: true))';
+  const [col] = S.gridColumns(src).columns;
+  const expression = "upper(fv!row[recordType!Job.relationships.team.relationships.site.fields.code])";
+  assert.equal(S.setArgs(src, col.span, { value: expression }), src.replace('"x"', expression));
 });
