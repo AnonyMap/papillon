@@ -88,9 +88,11 @@ pub(super) fn findings(src: &str, reg: &Registry, slow: &HashSet<String>) -> Vec
     rendering(&root, |e| {
         if cells.remove(&e.id) { until = until.max(e.span.1); }
         let ExprKind::Call(f, args) = &e.kind else { return };
-        if platform(f).is_some_and(|n| ["gridColumn", "gridTextColumn", "gridImageColumn"].iter().any(|c| n.eq_ignore_ascii_case(c))) {
+        if let Some(name) = platform(f).filter(|n| ["gridColumn", "gridTextColumn", "gridImageColumn"].iter().any(|c| n.eq_ignore_ascii_case(c))) {
+            // Only a!gridColumn takes its per-row value third. The older columns take a list once
+            let positional = name.eq_ignore_ascii_case("gridColumn");
             for (i, arg) in args.iter().enumerate() {
-                if arg.name.as_deref().map_or(i == 2, |n| n.eq_ignore_ascii_case("value") || n.eq_ignore_ascii_case("backgroundColor")) {
+                if arg.name.as_deref().map_or(positional && i == 2, |n| n.eq_ignore_ascii_case("value") || n.eq_ignore_ascii_case("backgroundColor")) {
                     cells.insert(arg.value.id);
                 }
             }

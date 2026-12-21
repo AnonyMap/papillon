@@ -11,7 +11,7 @@ export const allNames = () => nameCache ??= api('GET', 'studio/names').catch(e =
 export const forgetNames = () => { nameCache = null; };
 export const catalog = () => cat ??= api('GET', 'studio/catalog').catch(e => { cat = null; throw e; });
 export const refOf = o => o.kind === 'constant' ? 'cons!' + o.name : o.kind === 'recordType' ? quoted('recordType!' + o.name) : 'rule!' + o.name;
-export const quoted = s => /^[\w!.]+$/.test(s) ? s : `'${s}'`;
+export const quoted = s => /^[\w!.]+$/.test(s) ? s : `'${s.replaceAll("'", "''")}'`;
 const KINDS = { rule: 'rule', interface: 'interface', constant: 'constant', decision: 'decision', integration: 'integration', recordType: 'record type' };
 
 const TOK = /(\/\*[\s\S]*?(?:\*\/|$))|("(?:[^"]|"")*(?:"|$))|('(?:[^']|'')*(?:'|$)|#"[^"]*")|\b((?:a|fn)![A-Za-z_]\w*)|\b((?:rule|cons|ri|local|fv|pv|ac|pp|tp|rv|rf|http|save|recordType|type)![\w.]*)|\b(\d+(?:\.\d+)?)\b|([(){}[\],:])/g;
