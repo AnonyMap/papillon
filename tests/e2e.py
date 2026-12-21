@@ -3985,7 +3985,7 @@ def main():
     section("Document generation")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello {{na</w:t></w:r><w:r><w:t>me}}</w:t></w:r><w:r><w:txbxContent><w:p><w:r><w:t>{{ignored}}</w:t></w:r></w:p></w:txbxContent></w:r></w:p></w:body></w:document>')
+        z.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello {{na</w:t></w:r><w:r><w:t>me}}</w:t></w:r><w:r><w:txbxContent><w:p><w:r><w:t>Box ###name###</w:t></w:r></w:p></w:txbxContent></w:r></w:p></w:body></w:document>')
         z.writestr("word/header1.xml", '<w:hdr xmlns:w="urn:w"><w:p><w:r><w:t>{{na</w:t></w:r><w:r><w:t>me}}</w:t></w:r></w:p></w:hdr>')
         z.writestr("word/footer2.xml", '<w:ftr xmlns:w="urn:w"><w:p><w:r><w:t>###name###</w:t></w:r></w:p></w:ftr>')
         z.writestr("word/media/picture.png", b"image")
@@ -4005,7 +4005,7 @@ def main():
     args = [P_("Template", f'todocument("{template}")'), P_("Data", 'a!map(name: "A & <B>")')]
     import xml.etree.ElementTree as ET
     with zipfile.ZipFile(io.BytesIO(generated(generate("docx","Letter",args)))) as z:
-        eq("Word merges runs and skips nested text boxes", "".join(ET.fromstring(z.read("word/document.xml")).itertext()), "Hello A & <B>{{ignored}}")
+        eq("Word merges runs and fills text boxes", "".join(ET.fromstring(z.read("word/document.xml")).itertext()), "Hello A & <B>Box A & <B>")
         for part in ["header1","footer2"]:
             eq("Word fills "+part, "".join(ET.fromstring(z.read("word/"+part+".xml")).itertext()), "A & <B>")
         eq("other Word parts survive", z.read("word/media/picture.png"), b"image")
