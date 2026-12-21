@@ -1008,17 +1008,18 @@ async function groupPage(st, body) {
   };
   const pick = select([['', 'None'], ...types.map(t => [t.uuid, t.name])], conf.groupType, { disabled: ro, onchange: e => { conf.groupType = e.target.value; conf.attributes = {}; set(); draw(); } });
   const groups = all.filter(g => g.kind === 'group' && !g.uuid.startsWith('SYSTEM_') && g.uuid !== o.uuid);
-  const packaged = groups.filter(g => o.data.groups?.includes(g.uuid));
-  const available = groups.filter(g => !packaged.includes(g));
-  const subgroup = !ro && select([['', 'No addition'], ...available.map(g => [g.uuid, g.name])], '', { onchange: e => {
+  const packaged = [...new Set(o.data.groups)].map(id => [id, groups.find(g => g.uuid === id)?.name || id]);
+  const available = groups.filter(g => !o.data.groups?.includes(g.uuid)).map(g => [g.uuid, g.name]);
+  const subgroup = (key, empty, choices) => select([['', empty], ...choices], '', { onchange: e => {
     const config = st.extra.config ??= {};
-    if (e.target.value) config.addSubgroup = e.target.value;
-    else delete config.addSubgroup;
+    if (e.target.value) config[key] = e.target.value;
+    else delete config[key];
     st.reload = true; st.touch();
   } });
   fill(body, pad(h('p', {}, 'Manage local membership in the ', h('a', { href: '/suite/admin/groups' }, 'admin console'), '.'),
-    !ro && packaged.length > 0 && sec('Packaged subgroups', null, h('ul', {}, packaged.map(g => h('li', {}, g.name)))),
-    subgroup && field('Add subgroup to package', subgroup, 'Saving grants membership here and on import. Include both groups in the destination. Removing local members does not revoke access elsewhere.'),
+    !ro && packaged.length > 0 && sec('Packaged subgroups', null, h('ul', {}, packaged.map(([, name]) => h('li', {}, name)))),
+    !ro && field('Add subgroup to package', subgroup('addSubgroup', 'No addition', available), 'Saving grants membership here and on import. Include both groups in the destination.'),
+    !ro && packaged.length > 0 && field('Remove subgroup from package', subgroup('removeSubgroup', 'No removal', packaged), 'Saving removes the direct membership here and leaves it out of future packages. Other access paths and grants in other environments remain.'),
     field('Group type', pick), box));
   draw();
 }

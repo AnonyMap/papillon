@@ -34,6 +34,31 @@ def membership(g, url):
     expect(group).to_contain_text("ben")
 
 
+def packaged_membership(g, url):
+    tag = "Parcel " + str(time.time_ns())[-7:]
+    parent, child = [api(g, "POST", "studio/objects", dict(kind="group", name=tag + n))["uuid"]
+                     for n in (" Desk", " Sort")]
+    g.goto(url + "/suite/design/object/" + parent)
+    add = g.get_by_label("Add subgroup to package")
+    remove = g.get_by_label("Remove subgroup from package")
+    save = g.get_by_role("button", name="Save", exact=True)
+    add.select_option(child)
+    save.click()
+    expect(remove.locator("option").last).to_have_text(tag + " Sort")
+    remove.select_option(child)
+    remove.select_option("")
+    save.click()
+    expect(g.locator(".saved")).to_have_text("Version 3")
+    expect(remove.locator("option").last).to_have_attribute("value", child)
+    remove.select_option(child)
+    save.click()
+    expect(remove).to_have_count(0)
+    g.reload()
+    expect(add.locator("option[value='" + child + "']")).to_have_text(tag + " Sort")
+    expect(remove).to_have_count(0)
+    assert api(g, "GET", "studio/objects/" + parent)["data"]["groups"] == []
+
+
 def paged_download(g, url):
     g.goto(url + "/suite/")
     expect(g.get_by_role("heading", name="Home")).to_be_visible()

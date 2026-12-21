@@ -489,7 +489,11 @@ Use `--days` or **Expires after (days)** in **API keys** to set a lifetime of 1 
 
 The same API is at `/suite/deployment-management/v2`, with the addresses, headers and fields that Appian documents, so a pipeline written for it needs only a new address and key. `v1` and `v3` addresses also answer.
 
-Each object imports or fails on its own. Unchanged objects are skipped. Import adds application objects and group members without removing local ones. A later export can add objects to an application even when its version UUID stays the same. Direct memberships set in New Group or Admin console stay local. To grant membership here and on import, an administrator can open a group in Workbench, choose **Add subgroup to package** and save. Include the subgroup at the destination. Removing a local assignment does not remove a packaged grant. Tables and missing columns are created, and nothing is ever dropped.
+Each object imports or fails on its own. Unchanged objects are skipped. Import adds application objects and group members without removing local ones. A later export can add objects to an application even when its version UUID stays the same. Direct memberships set in New Group or Admin console stay local. To grant membership here and on import, an administrator can open a group in Workbench, choose **Add subgroup to package** and save. Include the subgroup at the destination. Removing a local assignment does not remove a packaged grant.
+
+To stop packaging a membership, select **Remove subgroup from package** in the Workbench group editor and save. Select **No removal** before saving to cancel. Saving records a `group-change` audit entry, removes the direct membership here and leaves the subgroup itself intact. Check for access through a separate parent relationship, nested groups or rules. Importing the revised definition leaves existing memberships at the destination in place. Use the destination Admin console to remove any earlier grant there.
+
+Tables and missing columns are created, and nothing is ever dropped.
 
 ### Review deployments before they run
 

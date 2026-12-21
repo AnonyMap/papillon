@@ -849,7 +849,16 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
         }
     }
     if obj.kind == "group" && obj.data["groups"] != o.data["groups"] {
-        store::audit(&mut **h.c.borrow_mut(), &h.user.username, "group-change", id, &j["config"]["addSubgroup"].to_string())?;
+        let mut c = h.c.borrow_mut();
+        if let Some(member) = j["config"]["removeSubgroup"].as_str() {
+            // A separate parentUuid still grants membership, as on import.
+            c.execute("delete from pp_group_member where grp=$1 and member=$2 and is_group
+                and not exists (select from pp_object where uuid=$2 and kind='group' and parent=$1 and not deleted)", &[&id, &member])?;
+            store::audit(&mut **c, &h.user.username, "group-change", id, &format!("remove group {member}"))?;
+        }
+        if let Some(member) = j["config"].get("addSubgroup") {
+            store::audit(&mut **c, &h.user.username, "group-change", id, &member.to_string())?;
+        }
     }
     after(h, &obj)?;
     audit_security(h, &o, &obj, v)?;

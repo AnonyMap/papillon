@@ -631,6 +631,58 @@ def exercise_archive_pages(adm, viewer, sql):
     finally:
         assert sql(f"delete from pp_process_archive where model='{m}'")
 
+def exercise_packaged_groups(adm, designer, target, sql_one):
+    section("Removing a packaged subgroup")
+    objects = "/suite/api/studio/objects"
+    def group(name, **options):
+        c,r = adm("POST",objects,dict(kind="group",name=name,**options))
+        assert c==200,r
+        return r["uuid"]
+    desk = group("Parcel desk")
+    past, keep = group("Morning sort"), group("Late sort")
+    local = group("Parcel counter",parent=desk)
+    path = objects+"/"+desk
+    def change(who=adm, **config):
+        return who("PUT",path,dict(version=adm("GET",path)[1]["version"],config=config))[0]
+    def members(who):
+        g = next(g for g in who("GET","/suite/api/admin/groups")[1] if g["uuid"]==desk)
+        return sorted(m["id"] for m in g["members"])
+    def export_shifts():
+        code, package, _ = adm.raw("GET","/suite/api/studio/export?ids="+",".join([desk,past,keep]))
+        assert code==200
+        return package
+    def import_shifts(package):
+        c,r = target.form(DEP+"/deployments",{"name":"Shifts","packageFileName":"shifts.zip"},[("shifts.zip",package)])
+        assert c==200,r
+        return wait_for(target,"deployments",r["uuid"])["status"]
+    eq("package the morning shift",change(addSubgroup=past),200)
+    eq("include the late shift",change(addSubgroup=keep),200)
+    original = export_shifts()
+    eq("a designer without admin rights cannot detach a shift",change(designer,removeSubgroup=past),403)
+    eq("cannot remove a local-only membership",change(removeSubgroup=local),400)
+    eq("rejected edits leave all memberships",members(adm),sorted([local,past,keep]))
+    eq("remove one packaged shift",change(removeSubgroup=past),200)
+    eq("only the selected membership ends",members(adm),sorted([local,keep]))
+    eq("cannot remove twice",change(removeSubgroup=past),400)
+    eq("one audit entry identifies the removal",sql_one(f"""
+        select count(*) from pp_audit where username='admin' and action='group-change'
+        and target='{desk}' and detail='remove group {past}'"""),"1")
+    eq("also package a child with a parent link",change(addSubgroup=local),200)
+    eq("remove only the explicit grant",change(removeSubgroup=local),200)
+    eq("the parent link remains",members(adm),sorted([local,keep]))
+    package = export_shifts()
+    with zipfile.ZipFile(io.BytesIO(package)) as z:
+        xml = z.read("group/"+desk+".xml").decode()
+        check("only the retained shift is exported",keep in xml and past not in xml and local not in xml)
+    eq("import the revised groups",import_shifts(package),"COMPLETED")
+    eq("the destination definition keeps only the late shift",target("GET",path)[1]["data"]["groups"],[keep])
+    eq("the destination grants only the late shift",members(target),[keep])
+    eq("deploy the earlier definition",import_shifts(original),"COMPLETED")
+    eq("both shifts are now members",members(target),sorted([keep,past]))
+    eq("reimport the removal",import_shifts(package),"COMPLETED")
+    eq("reimport updates the packaged list",target("GET",path)[1]["data"]["groups"],[keep])
+    eq("imports preserve existing local grants",members(target),sorted([keep,past]))
+
 def exercise_saved_tests(adm, target, node, key):
     section("Saved cases travel with a rule")
     studio = "/suite/api/studio/"
@@ -3308,7 +3360,8 @@ def main():
         assert c==200,r
         return adm("GET", S+"objects/"+r["uuid"])[1]
     root = journal_type("JournalBatch",[dict(name="title",type="Text")])
-    log = journal_type("JournalLine",[dict(name="batch",type="Integer"),dict(name="method",type="Integer")])
+    log = journal_type("JournalLine",[dict(name="batch",type="Integer"),dict(name="method",type="Integer"),
+        dict(name="note",type="Text"),dict(name="author",type="Text")])
     rel = dict(name="lines",type="ONE_TO_MANY",target=log["uuid"],
         **{"from":root["data"]["fields"][0]["uuid"],"to":log["data"]["fields"][1]["uuid"]})
     path = S+"objects/"+root["uuid"]
@@ -3347,6 +3400,27 @@ def main():
     bad = capture("Invalid event field",log["data"]["fields"][0]["uuid"])
     eq("cannot supply the event primary key",started(bad,{})["status"],"paused")
     eq("failed capture rolls back the parent",sql_one("select count(*) from appdata.journalbatch"),"1")
+
+    def capture_many(name, notes):
+        def field(role, index, expr):
+            return P_(role+"_uuid_"+log["data"]["fields"][index]["uuid"].replace("-","_"),expr)
+        pm = model(name,[],[step(0,"core.0","Start",[1]),
+            step(1,"internal3.write_records_to_source","Add",[2],params=[
+                P_("RecordType","'recordType!JournalBatch'"),P_("Records",'{a!map(title:"Red"),a!map(title:"Blue")}'),
+                P_("CaptureEvents","true()"),field("AutomationType",2,"{3,4}"),
+                field("Comment",3,notes),field("User",4,'"Jo"')]),
+            step(2,"core.1","End",[])])
+        return started(pm,{})["status"]
+    eq("two events on each batch",capture_many("Pair events",'{"open","close"}'),"completed")
+    eq("each generated key gets both events in order",sql_one("""
+        select string_agg(b.title||l.method||l.note||l.author, ',' order by l.id)
+        from appdata.journalline l join appdata.journalbatch b on b.id=l.batch where b.title <> 'Batch'"""),
+        "Red3openJo,Red4closeJo,Blue3openJo,Blue4closeJo")
+    eq("unequal lists pause the node",capture_many("Unequal events",'{"one","two","three"}'),"paused")
+    assert sql("alter table appdata.journalline add constraint valid_note check (note <> 'blocked')")
+    eq("second event fails",capture_many("Rejected event",'{"ok","blocked"}'),"paused")
+    eq("neither failure leaves parents or partial events",sql_one("""
+        select (select count(*) from appdata.journalbatch)||','||count(*) from appdata.journalline"""),"3,5")
 
     section("Image uploads into imported integer fields")
     journal_type("ImageCard",[dict(name="photo",type="Integer")])
@@ -3869,6 +3943,7 @@ def main():
     eq("unmentioned attributes survive",adm("GET",S+"objects/"+north)[1]["data"]["attributes"],{"Manager":"dee","Head count":"12"})
     eq("restore manager",started(attributes_step("Restore",'a!map(Manager:"admin")'),{})["status"],"completed")
     eq("group XML round trip preserves settings",adm.raw("GET",f"{S}objects/{north}/xml")[1].decode(),xml)
+    exercise_packaged_groups(adm, dee, pr, sql_one)
     child = adm("POST", S+"objects", {"kind":"group","name":"Field Survey"})[1]["uuid"]
     def include_group(parent, member):
         path = S+"objects/"+parent
