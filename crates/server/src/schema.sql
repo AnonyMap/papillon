@@ -222,6 +222,15 @@ drop trigger if exists pp_document_lock on pp_document;
 -- New contents always raise the version. Moving the same version between the database and S3 doesn't
 create trigger pp_document_lock before delete or update of version on pp_document
   for each row execute function pp_check_document_lock();
+-- A locked document also keeps its name and folder. Imports rewrite both unchanged, so compare values
+create or replace function pp_check_document_place() returns trigger language plpgsql as $$
+begin
+  raise exception sqlstate 'PP409' using message = 'Unlock this document before renaming or moving it';
+end $$;
+drop trigger if exists pp_document_place on pp_document;
+create trigger pp_document_place before update of name, folder on pp_document
+  for each row when (old.locked_by is not null and (old.name is distinct from new.name or old.folder is distinct from new.folder))
+  execute function pp_check_document_place();
 
 
 alter table pp_document_version add column if not exists object_key text;

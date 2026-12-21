@@ -777,6 +777,10 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
         &rebased
     };
     let mut obj = edited(h, &o, j)?;
+    if o.kind == "document" && (obj.name != o.name || obj.parent != o.parent)
+        && h.c.borrow_mut().query_opt("select 1 from pp_document where id=$1 and locked_by is not null for update", &[&id])?.is_some() {
+        return deny(409, "Unlock this document before renaming or moving it")
+    }
     if o.kind == "recordType" && (obj.data["rowSecurity"] != o.data["rowSecurity"] || obj.data["recordSecurity"] != o.data["recordSecurity"]) && level_of(h, &o) < Level::Admin { return deny(403, "Only people with administrator rights on this record type can change who sees which records") }
     if let Some(mut r) = j["roles"].as_object().cloned() {
         if level_of(h, &o) < Level::Admin { return deny(403, "Only people with administrator rights on this object can change its security") }

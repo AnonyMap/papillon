@@ -104,7 +104,7 @@ Process steps that run: start, end, AND/OR/XOR gateways, timers, script task, us
 
 **Send E-Mail** and a!sendEmail accept To, Cc and Bcc. Users and groups expand to addresses. Each address appears once, taking the first matching field in that order. Bcc stays out of the message headers. ReplyTo sets the reply address without adding recipients. Attachments takes one document or a list (16 MiB total). IsHTML defaults to true. Use BodyText with IsHTML false for plain text on a process step, or body in the expression.
 
-**Lock Document** and **Unlock Document** use `internal2.lockdocument` and `internal2.unlockdocument`. Set Document to one file. Unlock before replacing or deleting it, including through a package or folder.
+**Lock Document** and **Unlock Document** use `internal2.lockdocument` and `internal2.unlockdocument`. Set Document to one file. Unlock before replacing, deleting, renaming or moving it, including through a package or folder. Package imports that leave the name and folder unchanged still succeed.
 
 **Set Group Attributes** uses `internal2.setgroupattributes`. Set Group and supply an Attributes map. Values follow the same type checks as Workbench. These service identifiers and input names were tested with synthetic models only.
 
