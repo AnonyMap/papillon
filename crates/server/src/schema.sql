@@ -93,6 +93,10 @@ create index if not exists pp_process_status on pp_process(status);
 create table if not exists pp_process_archive (
   id bigint primary key, model text not null, model_version int not null, initiator text not null,
   ended_at timestamptz not null, summary jsonb not null, archived_at timestamptz not null default now());
+-- Keep individual assignments out of the summary available to process initiators.
+create table if not exists pp_archive_assignment (
+  process bigint not null references pp_process_archive on delete cascade,
+  task bigint not null, kind text not null, id text not null, primary key (process,task,kind,id));
 create index if not exists pp_process_model_start on pp_process(model,started_at);
 -- Archive JSON contains ISO timestamps with offsets. Scan adjacent dates too, then compare in UTC.
 create index if not exists pp_archive_model_start on pp_process_archive(model,left(summary->>'startedAt',10));

@@ -295,6 +295,12 @@ The process XML writer lives in `crates/process/src/model.rs`. We inferred the s
 
 Monitor repairs accept active usernames and group, document and folder IDs as JSON strings, including lists. Papillon checks access to documents and folders and stores typed references.
 
+Observatory pages longer ranges in up to 92 UTC days per request. The API still rejects wider requests. All limits, including 5,000 matching processes, apply separately to each page.
+
+Observatory and CSV group steps and routes by recorded model version. Missing historical names fall back to step IDs. In-place upgrades have one version per process, with no per-visit version history.
+
+Observatory counts final user and group assignments from newly archived processes. Shared tasks count once in totals. Older archives lack this history.
+
 Observatory marks timing rollover in live and archived process history. Reports and CSV warn when older samples have dropped out of the 500 most recent timed visits per process. Visit totals still include earlier completions.
 
 Under `pm/papillonAlerts`, recipients use the same assignee elements as tasks. The environment default, queued jobs, notifications and instance repairs stay in the database. These extensions round-trip within Papillon. Neither the recurrence fields nor the alert format has been verified against a real Appian export or importer.

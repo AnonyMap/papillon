@@ -237,6 +237,15 @@ def exercise_insights(adm, viewer, user, ai, sql, sql_one):
     eq("initiator sees own repeats",ids(v,v["steps"][0]["loops"]),["-321","-326"])
     eq("initiator sees own group drill but no individual workload",[(x["id"],ids(v,x["overdue"]["runs"])) for x in v["people"]],[("inspectors",["-324"])])
     eq("initiator sees own overdue process",ids(v,v["lateRuns"]),["-324"])
+    assert sql("""insert into pp_archive_assignment values
+        (-326,-321,'user','private-worker'),(-326,-321,'group','inspectors')""")
+    v = report(viewer)[1]
+    eq("archived shared task adds one to totals",(v["taskCount"],v["lateCount"]),(3,1))
+    eq("initiator sees combined group counts only",[(a["id"],a["all"]["count"],a["open"]["count"]) for a in v["people"]],
+       [("inspectors",2,1)])
+    eq("group drill includes own archive",ids(v,v["people"][0]["all"]["runs"]),["-324","-326"])
+    check("archived names stay private","private-worker" not in json.dumps(v))
+    eq("repairer sees archived individual",report()[1]["people"][-1]["id"],"private-worker")
     assert sql("delete from pp_process_archive where id=-327")
     eq("grant model repair",adm("PUT",path,dict(version=2,roles={"ADMIN_OWNER":{"users":["admin","dee"]}}))[0],200)
     v = report(viewer)[1]
@@ -660,6 +669,64 @@ def exercise_saved_tests(adm, target, node, key):
     eq("local removal survives reimport",target("GET",path)[1],{"cases":[]})
     c,diff=target.form(DEP+"/comparisons",{"packageFileName":"tests.zip"},[("tests.zip",second)])
     eq("comparison ignores cases that import would keep",next(x["status"] for x in diff["objects"] if x["uuid"]==rule),"UNCHANGED")
+
+
+def assignment_history(adm, sql, sql_one, pid):
+    # One shared task and one older task with only an owner.
+    assert sql(f"""insert into pp_task(id,process,token,node,name,status,inputs,owner,deadline) values
+        (-901,{pid},1,1,'private-task','completed','{{}}',null,now()-interval '1 day'),
+        (-902,{pid},2,1,'private-task','completed','{{}}','ana',null);
+        insert into pp_task_assignee values (-901,'user','ana'),(-901,'group','inspectors')""")
+    model = sql_one(f"select model from pp_process where id={pid}")
+    day = sql_one(f"select (started_at at time zone 'UTC')::date from pp_process where id={pid}")
+    def verify(archived):
+        c,p = adm("POST","/suite/api/studio/insights",{"from":day,"to":day,"models":[model]})
+        assert c == 200, p
+        eq("shared tasks count once, even after cleanup",(p["taskCount"],p["lateCount"]),(2,0))
+        eq("final assignments survive cleanup",[(a["id"],a["all"]["count"],a["open"]["count"]) for a in p["people"]],
+           [("inspectors",1,0),("ana",2,0)])
+        eq("task drill lists one process",[(p["runs"][i]["id"],p["runs"][i]["archive"]) for i in p["taskRuns"]],[(str(pid),archived)])
+    verify(False)
+    return verify
+
+
+def exercise_insight_versions(adm, sql):
+    studio = "/suite/api/studio/"
+    m = adm("POST",studio+"objects",dict(kind="processModel",name="Version labels"))[1]["uuid"]
+    path = studio+"objects/"+m
+    graph = adm("GET",path)[1]["model"]
+    graph["nodes"][0].update(to=[dict(to=2)])
+    graph["nodes"].append(dict(id=2,kind="core.4",name="First route",x=300,y=200,
+                               rules=[dict(expr="true()",to=1)],to=[dict(to=1)]))
+    def save():
+        c,r = adm("PUT",path,dict(version=adm("GET",path)[1]["version"],model=graph))
+        assert c == 200, r
+    def report():
+        c,r = adm("POST",studio+"insights",{"from":"2031-02-01","to":"2031-02-01","models":[m]})
+        assert c == 200, r
+        return r
+    save()
+    graph["nodes"][-1]["name"] = "Second route"
+    save()
+    graph["nodes"].pop()
+    graph["nodes"][0].update(to=[dict(to=1)])
+    save()
+    assert sql(f"""insert into pp_process_archive(id,model,model_version,initiator,ended_at,summary)
+        values (-340,'{m}',2,'admin','2031-02-01 00:01Z',
+        '{{"startedAt":"2031-02-01T00:00:00Z","done":{{"2":2}},"paths":{{"2":{{"1":2}}}}}}');
+        insert into pp_process(id,model,model_version,initiator,started_at,name,status,pvs,state)
+        values (-341,'{m}',3,'admin','2031-02-01 00:00Z','','active','{{}}',
+        '{{"done":{{"2":1}},"paths":{{"2":{{"1":1}}}}}}')""")
+    p = report()
+    eq("removed step split by version",[(s["version"],s["name"],s["count"]) for s in p["steps"]],
+       [(2,"First route",2),(3,"Second route",1)])
+    eq("gateway drills stay with their version",[(a["from"],[p["runs"][i]["id"] for i in a["taken"]["runs"]]) for a in p["paths"]],
+       [("First route",["-340"]),("Second route",["-341"])])
+    assert sql(f"delete from pp_object_version where uuid='{m}' and version=2")
+    eq("pruned history has a neutral label",report()["paths"][0]["from"],"Step 2")
+    assert sql("delete from pp_process_archive where id=-340; delete from pp_process where id=-341")
+
+
 def exercise_archived_timings(adm, sql):
     studio="/suite/api/studio/"
     model=adm("POST",studio+"objects",dict(kind="processModel",name="Archived timing lab"))[1]["uuid"]
@@ -5864,6 +5931,7 @@ def main():
     archived = retention_example("archive",2,3)
     removed = retention_example("delete",3,4)
     kept = retention_example("archive",30,9)
+    verify_assignments = assignment_history(adm,sql,sql_one,archived)
     expected_history = adm("GET",S+f"process/{archived}")[1]["state"]["log"]
     assert expected_history
     # Simulate unavailable archive storage. The live rows and all other
@@ -5902,6 +5970,8 @@ def main():
     summaries = adm("GET",S+"monitor?app="+app,node=b)[1]["archives"]
     eq("Monitor lists the archived run",[x["id"] for x in summaries],[archived])
     summary = adm("GET",S+f"archive/{archived}",node=b)[1]
+    verify_assignments(True)
+    check("summary omits individual assignments",'"ana"' not in json.dumps(summary))
     eq("archive preserves numeric visit timings",[v[0] for v in summary["visits"]],[0,1])
     eq("summary has final variables and history",(summary["variables"],summary["history"]),({"total":37},expected_history))
     eq("unrelated designer cannot open summary",dee("GET",S+f"archive/{archived}")[0],404)
@@ -5919,6 +5989,7 @@ def main():
     expired = -archived
     eq("default expires old summary",sql_one(f"select count(*) from pp_process_archive where id={expired}"),"0")
     eq("admin removes one summary",adm("DELETE",S+f"archive/{archived}")[0],200)
+    eq("archive deletion removes assignments",sql_one(f"select count(*) from pp_archive_assignment where process={archived}"),"0")
     eq("deletion persists across nodes",adm("GET",S+f"archive/{archived}",node=b)[0],404)
     eq("cannot delete twice",adm("DELETE",S+f"archive/{archived}")[0],404)
     eq("both deletions audited once",sql_one(f"select string_agg(username,',' order by username) from pp_audit where action='archive-delete' and target in ('{archived}','{expired}')"),"admin,system")
@@ -6033,6 +6104,7 @@ def main():
     exercise_grid_downloads(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql_one)
     exercise_archive_pages(Client(a, key=dk), Client(a,"dee",passwords["dee"]), sql)
     exercise_saved_tests(Client(a, key=dk), pr, a, dk)
+    exercise_insight_versions(Client(a, key=dk), sql)
     exercise_archived_timings(Client(a, key=dk), sql)
     exercise_special_repair(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_generated(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)

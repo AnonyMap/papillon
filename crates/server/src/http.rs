@@ -55,6 +55,7 @@ const WEB: &[(&str, &str, &str)] = &[
     ("plan.js", "text/javascript", include_str!("../../../web/plan.js")),
     ("plan-diff.js", "text/javascript", include_str!("../../../web/plan-diff.js")),
     ("views.js", "text/javascript", include_str!("../../../web/views.js")),
+    ("insight-dates.js", "text/javascript", include_str!("../../../web/insight-dates.js")),
     ("insights.js", "text/javascript", include_str!("../../../web/insights.js")),
     ("source.js", "text/javascript", include_str!("../../../web/source.js")),
     ("designer.js", "text/javascript", include_str!("../../../web/designer.js")),
