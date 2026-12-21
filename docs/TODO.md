@@ -74,7 +74,7 @@ Order within a section is roughly by value.
 
 
 - [ ] Less common functions in other packages. Run `papillon check app.zip --json` and look under `gaps`. The bundled examples have no known function gaps
-- [ ] Excel display formats, encrypted files and legacy .xls workbooks. The built-in readers currently accept .xlsx
+- [ ] Encrypted files and legacy .xls workbooks. The built-in readers accept .xlsx and show common display formats
 
 ## Processes
 
@@ -94,8 +94,6 @@ Order within a section is roughly by value.
 
 - [ ] Verify the native record header color setting against an Appian export.
 
-- [ ] Extend the list designer to nested relationship paths and computed column lists.
-
 - [ ] More rich text icons, full Office layout and spreadsheet previews, and video providers beyond direct HTTPS files, YouTube and Vimeo
 
 - [ ] Verify translation set XML and stored references against a populated Appian export
@@ -111,7 +109,6 @@ Order within a section is roughly by value.
 
 - [ ] Test the [builder tutorial](TUTORIAL.md), [Dispatch sites and Ledger Lane](EVALUATE.md), grid column picker, demo forms and public portals with screen readers and keyboard-only navigation in Firefox and Safari. The Chromium tests run axe-core on selected screens and fail on serious or critical violations.
 
-- [ ] Detect slow expressions beyond queries in loops. Monitor already flags unused rule inputs and local variables
 - [ ] Portals support multiple pages and URL inputs in Papillon’s format. Appian portal export compatibility remains unverified. Check embedded web images in Night Orchard and the responsive charts and record links in Tideworks against real exports. Compare Pressroom, Northline and the Common Ground portal and dashboard in a real environment, including billboard heading sizes, KPI icons, custom chart colors and CSS profile references.
 - [ ] Verify CSS profile references in real Appian exports. Papillon supports named profiles with a subset of CSS properties
 
