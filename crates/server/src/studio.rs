@@ -436,6 +436,10 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 return deny(403, "Only model administrators can restore a different retention setting")
             }
             if level_of(h, &o) < Level::Admin && (old.data["roles"] != o.data["roles"] || old.parent != o.parent) { return deny(403, "That version has different security or folder. Only people with administrator rights on this object can restore it") }
+            if o.kind == "document" && (old.name != o.name || old.parent != o.parent)
+                && h.c.borrow_mut().query_opt("select 1 from pp_document where id=$1 and locked_by is not null for update", &[id])?.is_some() {
+                return deny(409, "Unlock this document before renaming or moving it")
+            }
             // Record the change against the same version whose permissions we checked.
             let (made, n) = store::save_xml(&mut **h.c.borrow_mut(), &o.path, &x, &u.username, Some(o.version))?;
             audit_security(h, &o, &made, n)?;

@@ -165,7 +165,7 @@ pub fn validate_default(k: &str, value: &str) -> Result<()> {
         "tasks.email" | "deploy.review" | "records.designers-use-existing-tables" => return if matches!(value, "true" | "false") { Ok(()) } else { bail!("Choose true or false") },
         "login.notice" => return if value.chars().count() <= 20_000 { Ok(()) } else { bail!("Keep the notice under 20,000 characters") },
         "login.notice-title" | "login.notice-button" => return if (1..=100).contains(&value.trim().chars().count()) { Ok(()) } else { bail!("Enter 1 to 100 characters") },
-        "marking.text" => return if value.chars().count() <= 200 && !value.contains('\n') { Ok(()) } else { bail!("Keep the marking to one line under 200 characters") },
+        "marking.text" => return if value.chars().count() <= 200 && !value.chars().any(char::is_control) { Ok(()) } else { bail!("Keep the marking to one line under 200 characters") },
         "marking.background" | "marking.color" => return if hex_colour(value) { Ok(()) } else { bail!("Enter a colour like #502b85") },
         "webapi.requests-per-minute" | "export.max-rows" => 1_000_000,
         "cleanup.screen-hours" => 365_000,

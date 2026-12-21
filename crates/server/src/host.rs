@@ -1514,6 +1514,8 @@ pub(crate) fn decode_text(bytes: &[u8]) -> Option<String> {
         char::decode_utf16(units).collect::<Result<String, _>>().ok()
     };
     match bytes {
+        // UTF-32 starts with the UTF-16 mark followed by two zero bytes
+        [0xFF, 0xFE, 0, 0, ..] => None,
         [0xFF, 0xFE, rest @ ..] => utf16(rest, true),
         [0xFE, 0xFF, rest @ ..] => utf16(rest, false),
         _ => { let t = std::str::from_utf8(bytes).ok()?; Some(t.strip_prefix('\u{feff}').unwrap_or(t).to_string()) }
@@ -1528,6 +1530,7 @@ fn text_files_in_utf8_or_marked_utf16() {
     assert_eq!(decode_text(&[0xFF, 0xFE, b'h']), None);
     assert_eq!(decode_text(&[0xFF, 0xFE, 0x00, 0xD8, b'a', 0]), None);
     assert_eq!(decode_text(b"caf\xE9"), None);
+    assert_eq!(decode_text(&[0xFF, 0xFE, 0, 0, b'h', 0, 0, 0]), None);
 }
 
 fn document_lock(owner: Option<&str>, user: &str, admin: bool, lock: bool) -> R<()> {

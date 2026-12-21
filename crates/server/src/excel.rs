@@ -472,13 +472,20 @@ pub fn grid(body: String, marking: &str) -> Result<Vec<u8>> {
 fn print_marking(marking: &str) -> String {
     let text = marking.trim();
     if text.is_empty() { return String::new() }
-    // In header codes & starts a command, so a literal one is doubled
-    let text = quick_xml::escape::escape(text.replace('&', "&&")).into_owned();
+    // In header codes & starts a command, so a literal one is doubled. Excel allows 255 characters with the &C code
+    let mut doubled = String::new();
+    for ch in text.chars().filter(|c| !c.is_control()) {
+        let part = if ch == '&' { "&&".to_string() } else { ch.to_string() };
+        if doubled.chars().count() + part.chars().count() > 253 { break }
+        doubled.push_str(&part);
+    }
+    let text = quick_xml::escape::escape(doubled).into_owned();
     format!("<headerFooter><oddHeader>&amp;C{text}</oddHeader><oddFooter>&amp;C{text}</oddFooter></headerFooter>")
 }
 #[test]
 fn marking_prints_on_every_page() {
     assert_eq!(print_marking(" "), "");
+    assert_eq!(print_marking(&"&".repeat(200)).matches("&amp;").count(), 2 * (1 + 2 * 126));
     assert_eq!(print_marking("CUI & <X>"), "<headerFooter><oddHeader>&amp;CCUI &amp;&amp; &lt;X&gt;</oddHeader><oddFooter>&amp;CCUI &amp;&amp; &lt;X&gt;</oddFooter></headerFooter>");
 }
 
