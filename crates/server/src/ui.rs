@@ -710,7 +710,7 @@ fn view(h: &PHost, v: &Value, interactive: bool) -> Result<J> {
             let mut out = serde_json::Map::new();
             for (k, item) in m.iter() {
                 let field = match (k.as_str(), item) {
-                    ("#scope" | "#choices" | "#choiceQuery", _) => continue,
+                    ("#scope" | "#choices", _) => continue,
                     ("value", Value::Encrypted(secret)) if password => J::String(secret.open()?),
                     (_, Value::Func(_)) => J::Bool(true),
                     _ => view(h, item, interactive)?,
@@ -866,18 +866,9 @@ fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J) -> Result<Value> 
     let ty = match k.as_str() { "integerField" => "Integer", "floatingPointField" => "Decimal", "dateField" => "Date", "dateTimeField" => "DateTime", "toggleField" | "booleanCheckboxField" => "Boolean", "textField" | "paragraphField" | "styledTextEditorField" | "barcodeField" => "Text", _ => "" };
     if !ty.is_empty() { let x = Value::from_json(v); return Ok(if x.is_empty() { Value::Null } else { x.cast(ty)? }) }
     if k.contains("dropdownField") || k.contains("DropdownField") || k.starts_with("radioButtonField") || k.starts_with("checkboxField") || k == "cardChoiceField" {
-        let mut n = c.field("choiceValues").or(c.field("data")).map(|v| v.items()).unwrap_or_default();
+        let n = c.field("choiceValues").or(c.field("data")).map(|v| v.items()).unwrap_or_default();
         let many = k.starts_with("checkbox") || k.starts_with("multiple");
         if c.field("choiceValue").is_some() && !v.is_null() {
-            if on(c, "#choiceLimit") {
-                let missing: Vec<_> = v.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(v)).iter()
-                    .filter_map(|x| x.get("recordChoice")).map(Value::from_json)
-                    .filter(|key| !key.is_null() && !n.contains(key)).collect();
-                if !missing.is_empty() {
-                    let (found, _) = ctx.record_choices(c.fields().unwrap(), "", 0, &missing)?;
-                    n.extend(found.into_iter().map(|(key, _)| key));
-                }
-            }
             let offered = |x: &J| -> Result<Value> {
                 let key = Value::from_json(x.get("recordChoice").context("Choose a record")?);
                 n.iter().find(|item| **item == key).cloned().context("That record is no longer available")
@@ -1100,12 +1091,6 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     }
     let c = find(&tree, s(ev, "id")).context("That control is no longer on the screen")?;
     if on(&c, "disabled") || on(&c, "readOnly") { bail!("This control can't be changed") }
-    if let Some(search) = ev["choiceSearch"].as_str() {
-        let page = ev["page"].as_u64().and_then(|n| u32::try_from(n).ok()).context("Invalid choice page")?;
-        if search.len() > 400 || !on(&c, "#choiceLimit") { bail!("Invalid record search") }
-        let (choices, more) = ctx.record_choices(c.fields().unwrap(), search, page, &[])?;
-        return Ok(json!({"choices": choices.into_iter().map(|(v, label)| json!({"value": v.to_json(), "label": label})).collect::<Vec<_>>(), "more": more}))
-    }
     if let Some(q) = ev["suggest"].as_str() {
         if !kind(&c).starts_with("pickerField") { bail!("This control has no suggestions") }
         let (choices, more) = h.rendering(|| crate::pick::suggest(h, &ctx, &scr.env, &c, q, &ev["page"]))?;

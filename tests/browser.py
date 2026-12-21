@@ -433,6 +433,38 @@ with sync_playwright() as p:
     expect(maria.get_by_text("CM Maintenance", exact=True).first).to_be_visible(); maria.get_by_role("link", name="Repair").click()
     expect(maria.get_by_text("Photo of the repair")).to_be_visible(); shot(maria, "case-type"); done("a case manager sees a type's workflow in the control panel")
     adm = person("admin")
+    choices = adm.evaluate("""async () => {
+      const {render} = await import('/suite/static/render.js');
+      const saves = [];
+      const field = (type, n, searchDisplay) => render({
+        '#t':type, '#id':'zones', label:'Zones', choiceValue:{}, searchDisplay,
+        choiceLabels:Array.from({length:n}, (_,i) => 'Zone ' + (i+1)),
+        choiceValues:Array.from({length:n}, (_,i) => i+101), value:101
+      }, {send:(_, event) => saves.push(event.value)});
+      const search = el => el.querySelector('input[type=search]');
+      const modes = [[11], [12], [11,'ON'], [12,'OFF']].map(args => !!search(field('dropdownField', ...args)));
+      const visible = [];
+      const none = ['radioButtonField','checkboxField'].map(type => !!search(field(type, 12, 'ON')));
+      for (const type of ['dropdownField','multipleDropdownField']) {
+        const el = field(type, 12, 'AUTO'), input = search(el);
+        document.body.append(el);
+        input.value = 'ZONE 12';
+        input.dispatchEvent(new Event('input'));
+        const select = el.querySelector('select');
+        const items = [...el.querySelectorAll('option:not([value=""]), .opts label')];
+        visible.push(items.filter(x => !x.hidden).map(x => x.textContent));
+        if (select) { select.value = '12'; select.dispatchEvent(new Event('change')); }
+        else items[11].querySelector('input').click();
+        input.value = '';
+        input.dispatchEvent(new Event('input'));
+        if (items.some(x => x.hidden)) throw Error('Clearing search left hidden choices');
+        el.remove();
+      }
+      return {modes, none, visible, saves};
+    }""")
+    first, last = {"recordChoice":101}, {"recordChoice":112}
+    assert choices == dict(modes=[False,True,True,False],none=[False,False],visible=[["Zone 12"]]*2,saves=[last,[first,last]]), choices
+    done("dropdown search filters loaded labels locally and preserves hidden selections; radio and checkbox lists have none")
     def preview_grid(data):
         adm.evaluate("""async data => {
           const {runScreen} = await import('/suite/static/render.js');

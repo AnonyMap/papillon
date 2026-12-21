@@ -104,8 +104,7 @@ function wrap(v, cx, control, o = {}) {
   if (c) { c.dataset.f = id; if (msgs.length) { c.setAttribute('aria-invalid', 'true'); c.setAttribute('aria-describedby', mid); } if (v.required) c.setAttribute('aria-required', 'true'); if (pos === 'COLLAPSED' && v.label) c.setAttribute('aria-label', text(v.label)); }
   const lab = v.label && pos !== 'COLLAPSED' && (c && !o.group ? h('label', { class: 'lbl', for: cid }, text(v.label), v.required && !v.readOnly && h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')) : h('div', { class: 'lbl', id: lid }, text(v.label), v.required && !v.readOnly && h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')));
   if (o.group) { control.setAttribute('role', o.group); if (lab) control.setAttribute('aria-labelledby', lid); else if (v.label) control.setAttribute('aria-label', text(v.label)); }
-  return h('div', { class: 'field' + (pos === 'ADJACENT' ? ' side' : '') + (msgs.length ? ' bad' : '') }, lab, h('div', { class: 'ctl' }, v.instructions && pos !== 'COLLAPSED' && h('p', { class: 'help' }, text(v.instructions)), control,
-    cx.design && v['#choiceLimit'] && h('p', { class: 'help' }, 'Search and page through record choices. Saved selections appear if still available.'),
+  return h('div', { class: 'field' + (pos === 'ADJACENT' ? ' side' : '') + (msgs.length ? ' bad' : '') }, lab, h('div', { class: 'ctl' }, v.instructions && pos !== 'COLLAPSED' && h('p', { class: 'help' }, text(v.instructions)), o.search, control,
     h('div', { id: mid, class: 'msgs' }, [...new Set(msgs)].map(m => h('p', { class: 'error' }, m)))));
 }
 const readonly = (v, cx, shown) => wrap(v, cx, h('div', { class: 'ro' }, shown || h('span', { class: 'muted' }, '–')));
@@ -128,7 +127,7 @@ function choices(v) {
 function choice(v, index) {
   return v.choiceValue && index ? { recordChoice: list(v.choiceValues)[index - 1] } : index;
 }
-// Replace only the options. Keep the selected key and ignore superseded requests.
+// Data Preview related keys only. Replace only the options. Keep the selected key and ignore superseded requests.
 export function recordSearch(name, first, load, disabled = false) {
   let seq = 0, timer, page = 0, options = first, hasNext = true, term = '';
   const control = h('select', { disabled, 'aria-label': name });
@@ -173,43 +172,35 @@ export function recordSearch(name, first, load, disabled = false) {
   show(first, true);
   return { control, bar: h('div', { class: 'row' }, search, previous, next), selected: () => options[+control.value] };
 }
-function recordField(v, cx, many) {
-  const rows = list(v.choiceValues).map((value, i) => ({ value, label: text(v.choiceLabels[i]) }));
-  const picked = list(v.value).map(key => rows.find(x => same(key, x.value))).filter(Boolean);
-  const { control, bar, selected } = recordSearch(text(v.label) || 'Record', rows.slice(0, v['#choiceCount']),
-    (choiceSearch, page) => cx.choices(v['#id'], choiceSearch, page), !!v.disabled);
-  const save = items => {
-    const values = items.map(x => ({ recordChoice: x.value }));
-    change(v, cx, many ? values : values[0] ?? null);
-  };
-  control.onchange = () => {
-    if (control.value === '') return;
-    const x = selected();
-    if (!many || !picked.some(y => same(y.value, x.value))) save(many ? [...picked, x] : [x]);
-    control.value = '';
-  };
-  const chips = picked.map(x => h('span', { class: 'chip' }, x.label, !v.disabled && h('button', {
-    type: 'button', 'aria-label': 'Remove ' + x.label, onclick: () => save(picked.filter(y => y !== x))
-  }, icon('times'))));
-  return wrap(v, cx, h('div', {}, h('div', { class: 'picker' }, chips), bar, control));
+// Keep the original positions and checked inputs when filtering the loaded labels.
+function choiceField(v, cx, control, rows, group) {
+  // As in Appian, only dropdowns and multiple dropdowns offer a search box
+  const mode = v.searchDisplay || 'AUTO', searchable = /^(dropdownField|multipleDropdownField)/.test(v['#t']);
+  let search;
+  if (searchable && (mode === 'ON' || mode === 'AUTO' && rows.length > 11)) {
+    const items = [...control.children].slice(group ? 0 : 1); // Skip the dropdown placeholder.
+    search = h('input', { type: 'search', disabled: v.disabled, placeholder: 'Search choices',
+      'aria-label': 'Search ' + (text(v.label) || 'choices'), oninput: () => {
+        const term = search.value.trim().toLowerCase();
+        rows.forEach((x, i) => { items[i].hidden = !x.l.toLowerCase().includes(term); });
+      } });
+  }
+  return wrap(v, cx, control, { group, search });
 }
 function dropdown(v, cx) {
-  if (v['#choiceLimit'] && !v.readOnly) return recordField(v, cx, v['#t'].startsWith('multiple'));
   const c = choices(v);
   if (v.readOnly) return readonly(v, cx, c.filter(x => x.on).map(x => x.l).join(', '));
   if (v['#t'].startsWith('multiple')) return boxes(v, cx);
   const e = h('select', { disabled: v.disabled, onchange: () => change(v, cx, choice(v, e.value ? +e.value : null)) }, h('option', { value: '' }, text(v.placeholder || v.placeholderLabel) || 'Choose…'), c.map(x => h('option', { value: x.i, selected: x.on }, x.l)));
-  return wrap(v, cx, e);
+  return choiceField(v, cx, e, c);
 }
 function boxes(v, cx) {
-  if (v['#choiceLimit'] && !v.readOnly) return recordField(v, cx, true);
   const c = choices(v);
   if (v.readOnly) return readonly(v, cx, c.filter(x => x.on).map(x => x.l).join(', '));
   const box = h('div', { class: 'opts' + (v.choiceLayout === 'COMPACT' ? ' row' : '') }, c.map(x => h('label', {}, h('input', { type: 'checkbox', checked: x.on, disabled: v.disabled, value: x.i, onchange: () => change(v, cx, [...box.querySelectorAll('input:checked')].map(i => choice(v, +i.value))) }), x.l)));
-  return wrap(v, cx, box, { group: 'group' });
+  return choiceField(v, cx, box, c, 'group');
 }
 function radio(v, cx) {
-  if (v['#choiceLimit'] && !v.readOnly) return recordField(v, cx, false);
   const c = choices(v), name = uid();
   if (v.readOnly) return readonly(v, cx, c.filter(x => x.on).map(x => x.l).join(', '));
   return wrap(v, cx, h('div', { class: 'opts' + (v.choiceLayout === 'COMPACT' ? ' row' : '') }, c.map(x => h('label', {}, h('input', { type: 'radio', name, checked: x.on, disabled: v.disabled, onchange: () => change(v, cx, choice(v, x.i)) }), x.l))), { group: 'radiogroup' });
@@ -990,7 +981,6 @@ export function runScreen(el, opened, o) {
     return found;
   };
   cx.ask = (id, suggest, page) => query(id, { suggest, page });
-  cx.choices = (id, choiceSearch, page) => query(id, { choiceSearch, page });
   cx.history = (id, historyPage) => query(id, { historyPage });
   // Redrawing between mouse down and mouse up would swallow the click
   const down = () => { held = true; }, up = () => setTimeout(() => { held = false; if (later) { later = null; draw(); } }, 0);

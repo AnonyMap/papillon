@@ -575,46 +575,46 @@ fn long_joins_stop_before_they_use_up_memory() {
 }
 
 #[test]
-fn unsupported_label_search_does_not_relax_key_validation() {
-    struct Restricted;
-    impl Host for Restricted {
-        fn query(&self, _: &str, _: &value::Fields) -> Result<QueryResult> {
-            Err(ExprError::new("Cannot filter this field"))
-        }
-    }
-    let fields = [("#choiceQuery".into(), Value::map(Default::default())),
-        ("choiceLabel".into(), Value::text("number")), ("choiceValue".into(), Value::text("id"))].into();
-    let ctx = Ctx::new(&Restricted);
-    assert_eq!(ctx.record_choices(&fields, "abc", 0, &[]).unwrap(), (vec![], false));
-    assert!(ctx.record_choices(&fields, "", 0, &[]).is_err());
-    assert!(ctx.record_choices(&fields, "", 0, &[Value::Int(1)]).is_err());
-}
-
-#[test]
-fn record_choice_search_pages_after_the_original_filters() {
-    struct Zones;
+fn record_choices_keep_sort_and_check_only_missing_saved_keys() {
+    struct Zones { fail_lookup: bool }
     impl Host for Zones {
+        fn stored_ref(&self, id: &str) -> Option<Value> {
+            Some(Value::obj(if id == "z" { "recordType" } else { "recordField" }, id))
+        }
+        fn field_path(&self, id: &str) -> Option<Vec<String>> { Some(vec![id[2..].into()]) }
         fn query(&self, kind: &str, args: &value::Fields) -> Result<QueryResult> {
             assert_eq!(kind, "queryrecordtype");
-            let filters = args["filters"].items();
-            assert_eq!(filters.len(), 2);
-            assert_eq!(filters[0].field("field").unwrap().to_text(), "active");
-            assert_eq!(filters[1].field("value").unwrap().to_text(), "Zone");
             let page = &args["pagingInfo"];
-            assert_eq!(page.field("startIndex"), Some(&Value::Int(5001)));
-            assert_eq!(page.field("batchSize"), Some(&Value::Int(51)));
-            let rows = (5001..=5051).map(|i| Value::map([
-                ("id".into(), Value::Int(i)), ("name".into(), Value::text(format!("Zone {i}")))
-            ].into())).collect();
+            assert_eq!(page.field("startIndex"), Some(&Value::Int(1)));
+            assert_eq!(page.field("batchSize"), Some(&Value::Int(5000)));
+            assert_eq!(page.field("sort").unwrap().field("ascending"), Some(&Value::Bool(false)));
+            let filters = args["filters"].items();
+            assert_eq!(filters[0].field("field").unwrap().to_text(), "active");
+            let row = |i| Value::map([("id".into(), Value::Int(i)), ("name".into(), Value::text(format!("Zone {i}")))].into());
+            let rows = if filters.len() == 1 {
+                (4..=5003).rev().map(row).collect()
+            } else {
+                assert_eq!(filters.len(), 2);
+                assert_eq!(filters[1].field("operator").unwrap().to_text(), "in");
+                assert_eq!(filters[1].field("value").unwrap().items(), vec![Value::Int(2), Value::Int(1)]);
+                if self.fail_lookup { return Err(ExprError::new("Cannot filter this field")) }
+                // A duplicate and a stray row must not expand the offered keys.
+                vec![row(2), row(2), row(3)]
+            };
             Ok(QueryResult { rows, ..Default::default() })
         }
     }
-    let fields = [("#choiceQuery".into(), run(r#"a!map(filters:a!queryFilter("active","=",true()))"#)),
-        ("choiceLabel".into(), Value::text("name")), ("choiceValue".into(), Value::text("id"))].into();
-    let (rows, more) = Ctx::new(&Zones).record_choices(&fields, " Zone ", 100, &[]).unwrap();
-    assert!(more);
-    assert_eq!(rows.len(), 50);
-    assert_eq!(rows[49], (Value::Int(5050), "Zone 5050".into()));
+    let src = r##"a!checkboxField(
+        data:a!recordData(recordType:#"z", filters:a!queryFilter("active","=",true()), sort:a!sortInfo(#"z/id",false())),
+        choiceLabel:#"z/name", choiceValue:#"z/id", value:{4,2,1})"##;
+    let field = Ctx::new(&Zones { fail_lookup: false }).run(src, &Env::root()).unwrap();
+    let keys = field.field("choiceValues").unwrap().items();
+    assert_eq!(keys.len(), 5001);
+    assert_eq!(keys[0], Value::Int(5003));
+    assert_eq!(&keys[4999..], &[Value::Int(4), Value::Int(2)]);
+    assert_eq!(field.field("choiceLabels").unwrap().items()[5000], Value::text("Zone 2"));
+    let err = Ctx::new(&Zones { fail_lookup: true }).run(src, &Env::root()).unwrap_err();
+    assert!(err.message.contains("Cannot filter this field"));
 }
 
 #[test]
