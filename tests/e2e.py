@@ -1105,10 +1105,11 @@ def main():
     o1, o2 = objects(zipfile.ZipFile(io.BytesIO(zip1))), objects(zipfile.ZipFile(TMP / "prod.zip"))
     check(f"all {len(o1)} files survive the round trip byte for byte", len(o1) > 15 and o1 == o2, [k for k in o1.keys() | o2.keys() if o1.get(k) != o2.get(k)])
     # An import that changes who has access shows in Design changes, as a Designer save does
-    v = pr("GET", f"/suite/api/studio/objects/{app}")[1]["version"]
-    eq("change access on the target", pr("PUT", f"/suite/api/studio/objects/{app}", {"version": v, "roles": {"VIEWER": {"users": ["admin"]}}})[0], 200)
+    pm = next(o["uuid"] for o in pr("GET", "/suite/api/studio/objects")[1] if o["kind"] == "processModel")
+    v = pr("GET", f"/suite/api/studio/objects/{pm}")[1]["version"]
+    c, r = pr("PUT", f"/suite/api/studio/objects/{pm}", {"version": v, "roles": {"VIEWER": {"users": ["admin"]}}}); check("change access on the target", c == 200, r)
     r = a.cli("deploy", "import", TMP / "dev.zip", "--name", "Back", "--url", prod.url, "--key", pk); check("importing puts the package's access back", r.returncode == 0 and "IMPORTED" in r.stdout, r.stdout + r.stderr)
-    eq("and records it as a security change", psql(f"select detail like '%(roles), package import' from pp_audit where target='{app}' and action='security-change' order by id desc limit 1", "prod").stdout.splitlines()[2].strip(), "t")
+    eq("and records it as a security change", psql(f"select detail like '%(roles), package import' from pp_audit where target='{pm}' and action='security-change' order by id desc limit 1", "prod").stdout.splitlines()[2].strip(), "t")
 
     section("Deployment API")
     pk_zip = [("p.zip", zip1)]; meta = {"name": "x", "packageFileName": "p.zip"}
