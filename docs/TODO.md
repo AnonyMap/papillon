@@ -18,7 +18,7 @@ Order within a section is roughly by value.
 - [ ] Compare single-output decisions, removed interface inputs and user picker visibility with a live environment. Measure dynamic action label costs on large grids. Robot execution still requires a substitute.
 - [ ] Check that structural edits of imported decisions, gateways, data types, data stores and portals still import into Appian. Papillon keeps the original parts on reimport into itself.
 - [ ] Check chart colors (RAINFOREST), ring width and percentage rounding against a live environment. Event history lists the latest 5,000 events from up to 20 sources and has no replies or subscriptions.
-- [ ] Page or aggregate reports over data store entities above 25,000 rows, and measure imported applications with many users at once.
+- [ ] Entity queries stop at `query.max-kb` (1 MiB by default, as in Appian). Measure imported applications with many users at once, and how close their largest reports come to the limit.
 
 
 - [ ] Check Web API rate-limit settings against real exports. Papillon stores shared and per-user overrides in `papillonRequestsPerMinute` and `papillonCallerRequestsPerMinute`. Measure contention on a busy API shared across nodes.
