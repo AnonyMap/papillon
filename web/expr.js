@@ -47,7 +47,7 @@ async function aiDraft(current, kind, use) {
   const out = h('pre', { class: 'ai-draft', hidden: true, tabindex: 0, 'aria-label': 'Draft' }), note = h('p', { class: 'muted', role: 'status' });
   // Optional: a picture or PDF of a paper form to build from
   const file = h('input', { type: 'file', accept: status.pictureDisabled ? '.pdf,.docx' : '.pdf,.png,.jpg,.jpeg,.gif,.webp,.docx', 'aria-label': 'Form attachment (optional)' });
-  const attachment = h('div', { class: 'draft-file', role: 'status' });
+  const attachment = h('div', { class: 'draft-file' });
   let draft = null, request = 0;
   file.onchange = () => {
     request++;
@@ -61,7 +61,7 @@ async function aiDraft(current, kind, use) {
     const remove = h('button', { type: 'button', class: 'btn small', onclick: () => {
       file.value = ''; file.onchange(); file.focus();
     } }, 'Remove');
-    fill(attachment, h('span', {}, f.name), remove);
+    fill(attachment, h('span', { role: 'status' }, f.name), remove);
     if (/^image\/(png|jpeg|gif|webp)$/.test(f.type)) {
       const reader = new FileReader();
       reader.onload = () => {
