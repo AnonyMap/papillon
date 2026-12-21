@@ -370,7 +370,7 @@ async function editor(id, app) {
     if (r.merged && edits === submitted) {
       st.dirty = false; setGuard(null); toast('Saved and merged'); return again();
     }
-    if (!r.merged) o.version = r.version;
+    if (!r.merged) { o.version = r.version; st.published?.(); }
     if (r.merged) { st.stale = true; toast('Saved and merged. Copy your newer edits and reload this tab before saving them.'); return; }
     if (edits !== submitted) { toast('Saved, but newer edits are still unsaved'); return; }
     st.dirty = false; st.drafted = false; status(); toast('Saved'); if (st.reload) { setGuard(null); return again(); } st.saved?.();

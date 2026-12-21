@@ -298,9 +298,7 @@ fn items(e: Option<&Expr>) -> Vec<&Expr> { match e.map(|e| &e.kind) { Some(ExprK
 /// A decision table as data. Cells hold expression text.
 pub fn decision(src: &str) -> Option<J> {
     let ast = papillon_expr::parse(src).ok()?;
-    let mut table = None;
-    walk(&ast, &mut |e| if table.is_none() && call(e, "dd_dd").is_some() { table = Some(e.clone()) });
-    let table = table?;
+    let table = decision_call(&ast, "dd_dd")?;
     let a = call(&table, "dd_dd")?;
     let text = |e: Option<&Expr>| e.map_or("", |e| src.get(e.span.0..e.span.1).unwrap_or("")).to_string();
     let lit = |e: Option<&Expr>| match e.map(|e| &e.kind) { Some(ExprKind::Lit(v)) => v.to_text(), _ => String::new() };
@@ -314,6 +312,7 @@ pub fn decision(src: &str) -> Option<J> {
         "inputs": items(arg(a, "inputs")).into_iter().filter_map(|i| call(i, "dd_di")).map(|i| json!({ "id": int(arg(i, "id")), "name": lit(arg(i, "name")), "type": ty(arg(i, "type")), "extra": extra(i, &["id", "name", "type"]) })).collect::<Vec<_>>(),
         "outputs": items(arg(a, "outputs")).into_iter().filter_map(|i| call(i, "dd_do")).map(|i| json!({ "id": int(arg(i, "id")), "name": lit(arg(i, "name")), "type": ty(arg(i, "type")), "list": text(arg(i, "returnListType")).starts_with("true"), "extra": extra(i, &["id", "name", "type", "returnListType"]) })).collect::<Vec<_>>(),
         "rules": items(arg(a, "rules")).into_iter().filter_map(|r| call(r, "dd_dr")).map(|r| json!({
+            "id": int(arg(r, "id")),
             "inputs": items(arg(r, "inputs")).into_iter().filter_map(|i| call(i, "dd_dri")).map(|i| { let op = arg(i, "operator").and_then(|o| call(o, "dd_dop")).unwrap_or(&[]); json!({ "input": int(arg(i, "decisionInputId")), "operator": word(arg(op, "operator"), "dd_dopt"), "a": { "expression": text(arg(op, "value1")) }, "b": { "expression": text(arg(op, "value2")) } }) }).collect::<Vec<_>>(),
             "outputs": outs(arg(r, "outputs")),
         })).collect::<Vec<_>>(),
@@ -359,13 +358,171 @@ fn patch_cells(src: &str, table: &J) -> Option<String> {
     (decision(&result)? == *table).then_some(result)
 }
 
+fn decision_call(ast: &std::sync::Arc<Expr>, name: &str) -> Option<std::sync::Arc<Expr>> {
+    let mut found = None;
+    walk(ast, &mut |e| if found.is_none() && call(e, name).is_some() { found = Some(e.clone()) });
+    found
+}
+
+fn source<'a>(src: &'a str, e: &Expr) -> &'a str { &src[e.span.0..e.span.1] }
+
+/// The validated new definition supplies values and new members. Keep imported
+/// calls, including arguments the editor doesn't display, for surviving members.
+struct DecisionEdit<'a> {
+    src: &'a str, fresh: &'a str,
+    ids: [i64; 3], // input cells, output cells, defaults
+}
+
+impl DecisionEdit<'_> {
+    fn list(&mut self, old: Option<&Expr>, new: &Expr, kind: &str, key: &str, group: Option<usize>) -> Result<String> {
+        let mut before = std::collections::HashMap::new();
+        for x in items(old) {
+            if let Some(args) = call(x, kind) {
+                let id = source(self.src, arg(args, key).context("Missing imported decision identifier")?);
+                ensure!(before.insert(id, x).is_none(), "Duplicate imported decision identifier");
+            }
+        }
+        let mut rows = vec![];
+        let mut used = std::collections::HashSet::new();
+        for next in items(Some(new)) {
+            let args = call(next, kind).context("Invalid decision member")?;
+            let id = source(self.fresh, arg(args, key).context("Missing decision identifier")?);
+            let prev = before.get(id).copied();
+            ensure!(used.insert(id), "Duplicate decision member");
+            rows.push(self.member(prev, next, kind, group)?);
+        }
+        // Preserve original separators and comments when no slots change.
+        if let Some(list) = old.filter(|_| before.len() == rows.len()) {
+            let mut edits = Edits::new(self.src);
+            for (slot, text) in items(Some(list)).into_iter().filter(|x| call(x, kind).is_some()).zip(rows) {
+                edits.replace_range(slot.span.0, slot.span.1, text);
+            }
+            return Ok(edits.slice(list.span.0, list.span.1))
+        }
+        // A list may also contain expressions outside the table editor.
+        // Keep them between member slots, including when the list shrinks.
+        let mut rows = rows.into_iter();
+        let mut result = vec![];
+        for x in items(old) {
+            if call(x, kind).is_some() { result.extend(rows.next()) }
+            else { result.push(source(self.src, x).to_string()) }
+        }
+        result.extend(rows);
+        Ok(format!("{{{}}}", result.join(", ")))
+    }
+
+    fn member(&mut self, old: Option<&Expr>, new: &Expr, kind: &str, group: Option<usize>) -> Result<String> {
+        let before = old.and_then(|e| call(e, kind)).unwrap_or_default();
+        let next = call(new, kind).context("Invalid decision call")?;
+        let (src, base) = old.map_or((self.fresh, new), |e| (self.src, e));
+        let mut edits = Edits::new(src);
+        let mut add = vec![];
+        for a in next {
+            let key = a.name.as_deref().context("Missing decision argument name")?;
+            let value = &a.value;
+            let prev = arg(before, key);
+            let text = match (kind, key) {
+                ("dd_dd", "inputs") => self.list(prev, value, "dd_di", "id", None)?,
+                ("dd_dd", "outputs") => self.list(prev, value, "dd_do", "id", None)?,
+                ("dd_dd", "rules") => self.list(prev, value, "dd_dr", "id", None)?,
+                ("dd_dd", "defaultOutputs") => self.list(prev, value, "dd_dro", "decisionOutputId", Some(2))?,
+                ("dd_dr", "inputs") => self.list(prev, value, "dd_dri", "decisionInputId", Some(0))?,
+                ("dd_dr", "outputs") => self.list(prev, value, "dd_dro", "decisionOutputId", Some(1))?,
+                ("dd_dri", "operator") => self.member(prev.filter(|x| call(x, "dd_dop").is_some()), value, "dd_dop", None)?,
+                (_, "id") if prev.is_some() => continue,
+                (_, "id") if group.is_some() => {
+                    let id = &mut self.ids[group.unwrap()];
+                    *id = id.checked_add(1).context("No free decision identifiers")?;
+                    id.to_string()
+                }
+                ("dd_di" | "dd_do", "type") if prev.is_some_and(|p| source(self.src, p).rsplit('}').next() == source(self.fresh, value).rsplit('}').next()) => continue,
+                ("dd_di" | "dd_do", "name" | "type" | "returnListType") => source(self.fresh, value).to_string(),
+                ("dd_di" | "dd_do", _) if old.is_some() => continue,
+                _ => source(self.fresh, value).to_string(),
+            };
+            if let Some(x) = prev.or_else(|| old.is_none().then_some(value.as_ref())) {
+                edits.replace_range(x.span.0, x.span.1, text);
+            } else { add.push(format!("'{key}': {text}")) }
+        }
+        // A cleared output or a comparison with fewer operands omits the
+        // argument entirely. Keep all other arguments, even on the operator.
+        let remove = |a: &Arg| a.name.as_deref().is_some_and(|k|
+            matches!((kind, k), ("dd_dro", "value") | ("dd_dop", "value1" | "value2")) && arg(next, k).is_none());
+        if before.iter().any(remove) {
+            let mut args = vec![];
+            for a in before.iter().filter(|a| !remove(a)) {
+                let k = a.name.as_deref().context("Unnamed decision cell argument")?;
+                let v = arg(next, k).filter(|_| k != "id").map_or_else(|| source(self.src, &a.value), |x| source(self.fresh, x));
+                args.push(format!("'{k}': {v}"));
+            }
+            args.extend(add);
+            let name = source(src, base).split_once('(').context("Invalid decision cell")?.0;
+            return Ok(format!("{name}({})", args.join(", ")))
+        }
+        if !add.is_empty() {
+            let sep = if before.is_empty() { "" } else { ", " };
+            edits.insert(base.span.1 - 1, format!("{sep}{}", add.join(", ")));
+        }
+        Ok(edits.slice(base.span.0, base.span.1))
+    }
+}
+
+fn restructure(src: &str, fresh: &str) -> Result<String> {
+    let original = papillon_expr::parse(src)?;
+    let generated = papillon_expr::parse(fresh)?;
+    let old = decision_call(&original, "dd_dd").context("Missing decision table")?;
+    let new = decision_call(&generated, "dd_dd").context("Invalid decision table")?;
+    let mut patch = DecisionEdit { src, fresh, ids: [0; 3] };
+    let dd = call(&old, "dd_dd").unwrap();
+    let mut reserve = |list, kind, group: usize| {
+        for x in items(list) {
+            if let Some(id) = call(x, kind).and_then(|a| arg(a, "id")).and_then(|x| source(src, x).parse::<i64>().ok()) {
+                patch.ids[group] = patch.ids[group].max(id);
+            }
+        }
+    };
+    reserve(arg(dd, "defaultOutputs"), "dd_dro", 2);
+    for row in items(arg(dd, "rules")) {
+        if let Some(a) = call(row, "dd_dr") {
+            reserve(arg(a, "inputs"), "dd_dri", 0);
+            reserve(arg(a, "outputs"), "dd_dro", 1);
+        }
+    }
+    let mut edits = Edits::new(src);
+    edits.replace_range(old.span.0, old.span.1, patch.member(Some(&old), &new, "dd_dd", None)?);
+    if let Some(cache) = decision_call(&original, "decisiondesigner_cache") {
+        if let Some(key) = arg(call(&cache, "decisiondesigner_cache").unwrap(), "versionKey") {
+            edits.replace_range(key.span.0, key.span.1, format!("\"{}\"", crate::new::id()));
+        }
+    }
+    if let Some(run) = decision_call(&original, "dd_exr") {
+        let next = decision_call(&generated, "dd_exr").context("Missing decision execution")?;
+        fn inputs(e: &Expr) -> Option<&Expr> { arg(call(e, "dd_exr")?, "executionInputs") }
+        if let Some(x) = inputs(&run) {
+            let list = patch.list(Some(x), inputs(&next).unwrap(), "dd_dei", "decisionInputId", None)?;
+            edits.replace_range(x.span.0, x.span.1, list);
+        }
+    }
+    Ok(edits.done())
+}
+
 /// Writes a decision table back, with its inputs and outputs. The table gets a new version key, as the key names a cached copy.
-pub fn set_decision(o: &Object, t: &J) -> Result<String> {
+pub fn set_decision(o: &Object, t: &J) -> Result<String> { write_decision(o, t, false) }
+
+pub(crate) fn write_decision(o: &Object, t: &J, creating: bool) -> Result<String> {
     let q = |x: &str| format!("\"{}\"", x.replace('"', "\"\""));
     let f = |n: &str| format!("#\"SYSTEM_SYSRULES_{n}\"");
     let (ins, outs) = (t["inputs"].as_array().cloned().unwrap_or_default(), t["outputs"].as_array().cloned().unwrap_or_default());
     if ins.is_empty() || outs.is_empty() { bail!("A decision needs at least one input and one output") }
     for l in [&ins, &outs] { let mut seen = std::collections::HashSet::new(); for i in l { let n = s(i, "name"); if n.is_empty() || !n.chars().all(|c| c.is_alphanumeric() || c == '_') || n.starts_with(|c: char| c.is_ascii_digit()) { bail!("Name inputs and outputs with letters, numbers and _") } if !seen.insert(n.to_lowercase()) { bail!("Two columns are named {n}") } } }
+    for list in ["inputs", "outputs", "rules"] {
+        let mut seen = std::collections::HashSet::new();
+        for item in t[list].as_array().into_iter().flatten() {
+            if list == "rules" && item["id"].is_null() { continue }
+            let id = item["id"].as_i64().context("Missing decision identifier")?;
+            ensure!(seen.insert(id), "Duplicate decision identifier in {list}");
+        }
+    }
     let policy = s(t, "hitPolicy");
     if !matches!(policy, "UNIQUE" | "FIRST" | "RULE_ORDER") { bail!("Choose how many rows can match") }
     let restriction = |i: &J, k: &str| if s(i, "extra").is_empty() { format!(", 'restrictionType': {}(\"NONE\")", f(k)) } else { s(i, "extra").to_string() };
@@ -382,6 +539,16 @@ pub fn set_decision(o: &Object, t: &J) -> Result<String> {
         }
         Ok(v.join(", "))
     };
+    let d = doc(&o.xml)?;
+    let n = d.root_element().child("decision").context("This isn't a decision")?;
+    let mut e = Edits::new(&o.xml);
+    let x = n.child("definition").context("This decision has no table")?;
+    let original = x.all_text();
+    let old = decision(&original).context("Cannot read the imported decision table")?;
+    let params = n.kids("namedTypedValue");
+    if old == *t && !creating { return Ok(o.xml.clone()) }
+    let mut last_row = [&old, t].into_iter().flat_map(|d| d["rules"].as_array().into_iter().flatten())
+        .filter_map(|r| r["id"].as_i64()).max().unwrap_or(0);
     let mut rules = vec![];
     for (k, r) in t["rules"].as_array().into_iter().flatten().enumerate() {
         let mut v = vec![];
@@ -400,7 +567,11 @@ pub fn set_decision(o: &Object, t: &J) -> Result<String> {
             ni += 1;
             v.push(format!("{}('id': {ni}, 'decisionInputId': {}, 'operator': {}({args}))", f("dd_dri"), i["id"], f("dd_dop")));
         }
-        rules.push(format!("{}('id': {}, 'inputs': {{{}}}, 'outputs': {{{}}})", f("dd_dr"), k + 1, v.join(", "), cell(&r["outputs"], &mut no)?));
+        let id = if let Some(id) = r["id"].as_i64() { id } else {
+            last_row = last_row.checked_add(1).context("No free decision row identifiers")?;
+            last_row
+        };
+        rules.push(format!("{}('id': {}, 'inputs': {{{}}}, 'outputs': {{{}}})", f("dd_dr"), id, v.join(", "), cell(&r["outputs"], &mut no)?));
     }
     let def = format!("fn!override_exception_appian_internal(fn!with(local!decisiondefinition: a!decisiondesigner_cache(uuid: \"{}\",versionKey: \"{}\",value: {}('hitPolicy': {}({}), 'inputs': {{{}}}, 'outputs': {{{}}}, 'rules': {{{}}}, 'isUnique': {}, 'defaultOutputs': {{{}}})),{}(decisionDefinition:local!decisiondefinition,executionInputs:{{{}}})))",
         o.uuid, crate::new::id(), f("dd_dd"), f("dd_dhp"), q(policy),
@@ -409,24 +580,67 @@ pub fn set_decision(o: &Object, t: &J) -> Result<String> {
         rules.join(", "), policy == "UNIQUE", cell(&t["defaults"], &mut nd)?, f("dd_exr"),
         ins.iter().map(|i| format!("{}(decisionInputId:{},value:'ri!{}')", f("dd_dei"), i["id"], s(i, "name"))).collect::<Vec<_>>().join(","));
     papillon_expr::parse(&def).context("The table can't be written as an expression")?;
-    let d = doc(&o.xml)?;
-    let n = d.root_element().child("decision").context("This isn't a decision")?;
-    let mut e = Edits::new(&o.xml);
-    let x = n.child("definition").context("This decision has no table")?;
-    let original = x.all_text();
-    if let Some(old) = decision(&original) {
-        if old == *t { return Ok(o.xml.clone()) }
-        if old["inputs"] == t["inputs"] && old["outputs"] == t["outputs"] && !n.kids("namedTypedValue").is_empty() {
-            e.text(x, &patch_cells(&original, t).unwrap_or(def));
-            if let Some(h) = n.child("hitPolicy") { e.text(h, policy) }
-            return Ok(e.done())
+    // The creation template has only a bare table. Its first save supplies
+    // the execution wrapper and the input and output declarations.
+    let result = if creating { def }
+    else if let Some(patched) = patch_cells(&original, t) { patched }
+    else {
+        let result = restructure(&original, &def)?;
+        let mut actual = decision(&result).context("Cannot read the edited decision table")?;
+        let mut expected = decision(&def).context("Cannot read the generated decision table")?;
+        // Imported restrictions can differ from the defaults for new columns.
+        for table in [&mut actual, &mut expected] {
+            for key in ["inputs", "outputs"] {
+                for col in table[key].as_array_mut().unwrap() { col.as_object_mut().unwrap().remove("extra"); }
+            }
         }
+        ensure!(actual == expected, "Cannot preserve the imported decision while applying these edits");
+        result
+    };
+    e.text(x, &result);
+    let previous = |kind: &str, id: &J| old[kind].as_array().unwrap().iter().find(|p| p["id"] == *id);
+    if old["inputs"] != t["inputs"] || params.is_empty() {
+        let mut values = vec![];
+        for i in &ins {
+            let p = Param { name: s(i, "name").into(), ty: s(i, "type").into(), description: String::new() };
+            let before = previous("inputs", &i["id"]);
+            if let Some(v) = params.iter().find(|v| before.is_some_and(|b| v.txt("name") == s(b, "name"))) {
+                let mut patch = Edits::new(&o.xml);
+                patch.text(v.child("name").context("Missing input name")?, &p.name);
+                if before.unwrap()["type"] != i["type"] {
+                    let ty = v.child("type").context("Missing input type")?;
+                    let (ns, name) = split_type(&p.ty);
+                    patch.text(ty.child("name").context("Missing type name")?, &name);
+                    patch.text(ty.child("namespace").context("Missing type namespace")?, &ns);
+                }
+                values.push(patch.slice(v.range().start, v.range().end));
+            } else { values.push(param_xml(&p)) }
+        }
+        if params.is_empty() { e.insert(x.range().end, format!("\n        {}", values.join("\n        "))) }
+        else { e.members(n, &params, values, "\n        ") }
     }
-    e.text(x, &def);
-    let old = n.kids("namedTypedValue");
-    let ps: Vec<String> = ins.iter().map(|i| { let p = Param { name: s(i, "name").into(), ty: s(i, "type").into(), description: String::new() }; old.iter().find(|x| x.txt("name") == p.name && x.child("type").is_some_and(|t| (t.txt("namespace"), t.txt("name")) == split_type(&p.ty))).map_or_else(|| param_xml(&p), |x| o.xml[x.range()].to_string()) }).collect();
-    match (old.first(), old.last()) { (Some(a), Some(b)) => e.replace_range(a.range().start, b.range().end, ps.join("\n        ")), _ => e.insert(x.range().end, format!("\n        {}", ps.join("\n        "))) }
-    if let Some(m) = n.child("outputMetadataList") { e.content(m, outs.iter().map(|i| format!("\n            <outputMetadata>\n                <outputId>{}</outputId>\n                <nameRef>{}</nameRef>\n                <typeName>{{{DT}}}{}{}</typeName>\n            </outputMetadata>", i["id"], esc(s(i, "name")), esc(s(i, "type")), if i["list"] == true { "?list" } else { "" })).collect::<String>() + "\n        ") }
+    if let Some(m) = n.child("outputMetadataList").filter(|_| old["outputs"] != t["outputs"] || params.is_empty()) {
+        let metadata = m.kids("outputMetadata");
+        let mut values = vec![];
+        for i in &outs {
+            let ty = format!("{{{DT}}}{}{}", s(i, "type"), if i["list"] == true { "?list" } else { "" });
+            let id = i["id"].to_string();
+            if let Some(v) = metadata.iter().find(|v| v.txt("outputId") == id) {
+                let mut patch = Edits::new(&o.xml);
+                let before = previous("outputs", &i["id"]);
+                if before.is_none_or(|b| b["name"] != i["name"]) {
+                    patch.text(v.child("nameRef").context("Missing output name")?, s(i, "name"));
+                }
+                if before.is_none_or(|b| b["type"] != i["type"] || b["list"] != i["list"]) {
+                    patch.text(v.child("typeName").context("Missing output type")?, &ty);
+                }
+                values.push(patch.slice(v.range().start, v.range().end));
+            } else {
+                values.push(format!("<outputMetadata>\n                <outputId>{id}</outputId>\n                <nameRef>{}</nameRef>\n                <typeName>{}</typeName>\n            </outputMetadata>", esc(s(i, "name")), esc(&ty)));
+            }
+        }
+        e.members(m, &metadata, values, "\n            ");
+    }
     if let Some(h) = n.child("hitPolicy") { e.text(h, policy) }
     Ok(e.done())
 }
@@ -490,6 +704,78 @@ mod tests {
         let y = set_decision(&old, &t).unwrap();
         assert!(y.contains("dd_dr\"('id': 78") && y.contains("<extra>keep</extra>"));
         assert_eq!(decision(s(&parse_object(&o.path, &y).unwrap().data, "definition")), Some(t));
+    }
+
+    #[test] fn restructure_imported_decision_and_export() {
+        let o = make("decision");
+        let mut t = decision(s(&o.data, "definition")).unwrap();
+        t["rules"] = json!([{"inputs":[],"outputs":[{"output":1,"expression":"17"}]}]);
+        t["defaults"] = json!([{"output":1,"expression":"99"}]);
+        let xml = set_decision(&o, &t).unwrap()
+            .replace("'value': 99", "'defaultNote': 5, 'value': 99")
+            .replace("decisionInputId:1,", "decisionInputId:1,execNote: 3,")
+            .replace("<namedTypedValue>", "<namedTypedValue keep=\"param\"><note/>")
+            .replace("</namedTypedValue>", "</namedTypedValue><!--between-->")
+            .replace("<outputMetadata>", "<extension/><outputMetadata keep=\"out\"><note/>")
+            .replace("dd_dr\"('id': 1", "dd_dr\"('id': 78, 'rowNote': 9")
+            .replace("'value': 17", "'cellNote': 8, 'value': 17")
+            .replace("'isUnique':", "'tableNote': 7, 'isUnique':")
+            .replace("versionKey:", "cacheNote: 6, versionKey:");
+        let old = parse_object(&o.path, &xml).unwrap();
+        let mut t = decision(s(&old.data, "definition")).unwrap();
+        t["inputs"][0]["name"] = json!("cost");
+        t["inputs"][0]["type"] = json!("Integer");
+        t["inputs"].as_array_mut().unwrap().insert(0, json!({"id":2,"name":"day","type":"Date"}));
+        t["outputs"][0]["name"] = json!("answer");
+        t["outputs"][0]["list"] = json!(true);
+        t["outputs"].as_array_mut().unwrap().insert(0, json!({"id":2,"name":"second","type":"Text"}));
+        t["rules"][0]["outputs"][0]["expression"] = json!("42");
+        t["rules"].as_array_mut().unwrap().insert(0, json!({"inputs":[],"outputs":[]}));
+        t["hitPolicy"] = json!("FIRST");
+        let edited = set_decision(&old, &t).unwrap();
+        let zip = crate::write(&[(o.path.clone(), edited.clone())], &Default::default()).unwrap();
+        let saved = crate::read(&zip).unwrap().objects.remove(0);
+        assert_eq!(saved.xml, edited);
+        for marker in ["keep=\"param\"><note/>", "<!--between-->", "<extension/>", "keep=\"out\"><note/>",
+            "<nameRef>answer</nameRef>", "Text?list</typeName>", "'id': 78", "'rowNote': 9", "'cellNote': 8",
+            "'tableNote': 7", "cacheNote: 6", "'ri!cost'", "'isUnique': false", "'defaultNote': 5", "execNote: 3"] {
+            assert_eq!(edited.matches(marker).count(), 1, "{marker}");
+        }
+        let mut table = decision(s(&saved.data, "definition")).unwrap();
+        assert_eq!(table["rules"][1]["outputs"][1]["expression"], "42");
+        assert_eq!(table["defaults"][1]["expression"], "99");
+        assert_eq!(table["rules"][0]["id"], 79);
+        assert_eq!(table["rules"][1]["id"], 78);
+        assert_eq!(saved.data["params"][1]["name"], "cost");
+        assert!(edited.contains("<name>int</name>"));
+        table["rules"].as_array_mut().unwrap().remove(0);
+        table["outputs"].as_array_mut().unwrap().remove(0);
+        table["inputs"].as_array_mut().unwrap().remove(0);
+        let xml = saved.xml.replacen("</namedTypedValue>", "</namedTypedValue><unrelated/>", 1);
+        let imported = parse_object(&o.path, &xml).unwrap();
+        let shrunk = set_decision(&imported, &table).unwrap();
+        assert!(shrunk.contains("<unrelated/>"));
+        assert!(shrunk.contains("'rowNote': 9") && shrunk.contains("'cellNote': 8") && shrunk.contains("<!--between-->"));
+        assert!(!shrunk.contains("second") && !shrunk.contains("ri!day"));
+    }
+
+    #[test] fn clearing_operands_preserves_imported_comparison_settings() {
+        let o = make("decision");
+        let mut t = decision(s(&o.data, "definition")).unwrap();
+        t["rules"] = json!([{"inputs":[{"input":1,"operator":"BETWEEN","a":{"expression":"1"},"b":{"expression":"2"}}],
+            "outputs":[{"output":1,"expression":"3"}]}]);
+        let xml = set_decision(&o, &t).unwrap().replace("'value1': 1", "'note': 4, 'value1': 1")
+            .replace("'value': 3", "'colour': 5, 'value': 3");
+        let old = parse_object(&o.path, &xml).unwrap();
+        let mut t = decision(s(&old.data, "definition")).unwrap();
+        t["rules"][0]["inputs"][0]["operator"] = json!("ANY");
+        t["rules"][0]["outputs"][0]["expression"] = json!("");
+        let edited = set_decision(&old, &t).unwrap();
+        assert!(edited.contains("'note': 4") && edited.contains("'colour': 5"));
+        assert!(!edited.contains("'value1'") && !edited.contains("'value2'") && !edited.contains("'value': 3"));
+        let duplicate = t["rules"][0].clone();
+        t["rules"].as_array_mut().unwrap().push(duplicate);
+        assert!(set_decision(&old, &t).unwrap_err().to_string().contains("Duplicate"));
     }
 
     #[test] fn decision_table_survives_a_round_trip() {

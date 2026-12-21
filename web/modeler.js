@@ -45,7 +45,7 @@ export async function modeler(st, body) {
   const laneOf = n => n.lane != null && m.lanes[n.lane] ? m.lanes[n.lane] : null;
   async function saveDraft() {
     if (!st.dirty) return toast('There are no changes to keep as a draft');
-    await api('PUT', `studio/objects/${enc(st.o.uuid)}/draft`, st.collect());
+    await api('PUT', `studio/objects/${enc(st.o.uuid)}/draft`, collectModel());
     st.o.draft = true; st.drafted = true; st.status(); toast(`Draft saved. Processes still start from version ${st.o.version}`); draftNote({ by: 'you', at: new Date().toISOString(), base: st.o.version });
   }
   function discardDraft() {
@@ -53,7 +53,32 @@ export async function modeler(st, body) {
   }
   const draftNote = d => fill(st.newer, h('div', { class: 'notice info row', role: 'status' }, h('span', { class: 'grow' }, `This is a draft saved by ${d.by} on ${new Date(d.at).toLocaleString(undefined, { timeZone: timeZone() })}. Processes start from version ${st.o.version} until it’s published.` + (d.base !== st.o.version ? ` Version ${st.o.version} was published after the draft was started from version ${d.base}; publishing the draft replaces it.` : '')), !ro && btn('Discard Draft', discardDraft, 'small')));
   if (draft) { draftNote(draft); st.dirty = true; st.drafted = true; st.status(); }
-  st.collect = () => { m.nodes.forEach(n => { n.lane = laneAt(n.y); }); return { model: m }; }; st.failed = () => validate().catch(() => {});
+  // Conditions have no package identifier. Keep a local key through moves,
+  // dialog copies and undo. A draft still refers to the last published XML.
+  let ruleKey = 0, published = new Map(), mapped = !draft || (draft.base === st.o.version && m.nodes.every(n => !n.rules.length || n.ruleSources));
+  for (const n of m.nodes) {
+    n.rules.forEach((r, i) => {
+      r.key = ++ruleKey;
+      if (mapped) published.set(r.key, draft ? n.ruleSources[i] : i);
+    });
+    delete n.ruleSources;
+  }
+  function collectModel() {
+    const model = structuredClone(m);
+    for (const n of model.nodes) {
+      n.lane = laneAt(n.y);
+      if (mapped && n.rules.length) n.ruleSources = n.rules.map(r => published.get(r.key) ?? null);
+      for (const r of n.rules) delete r.key;
+    }
+    return { model };
+  }
+  st.collect = () => {
+    const submitted = new Map();
+    for (const n of m.nodes) n.rules.forEach((r, i) => submitted.set(r.key, i));
+    st.published = () => { published = submitted; mapped = true; };
+    return collectModel();
+  };
+  st.failed = () => validate().catch(() => {});
   const past = undoStack(() => JSON.stringify(m), s => { for (const k of Object.keys(m)) delete m[k]; Object.assign(m, JSON.parse(s)); sel = new Set([...sel].filter(node)); flow = null; st.touch(); draw(); panel(); if (issues) validate(true).catch(() => {}); }, () => st.historyChanged()); st.useHistory(past);
   const touch = () => { st.touch(); past.record(); if (issues) validate(true).catch(() => {}); }, node = id => m.nodes.find(n => n.id === id), only = () => sel.size === 1 ? node([...sel][0]) : null;
   const half = n => ROUND.has(n.kind) ? [20, 20] : GATE.has(n.kind) ? [24, 24] : [25, 25], mid = n => [n.x, n.y], vars = () => [...m.pvs.map(p => ['pv!' + p.name, typeName(p.type)]), ['pp!initiator', 'who started it'], ['pp!id', 'process number']];
@@ -129,7 +154,7 @@ export async function modeler(st, body) {
   function paste(p) {
     if (!clip) return; const l = JSON.parse(clip), ids = new Map(); let id = Math.max(...m.nodes.map(n => n.id)); const x0 = Math.min(...l.map(n => n.x)), y0 = Math.min(...l.map(n => n.y)), [dx, dy] = p ? [p[0] - x0, p[1] - y0] : [40, 80];
     for (const n of l) ids.set(n.id, ++id); sel = new Set(ids.values()); flow = null;
-    for (const n of l) m.nodes.push({ ...n, id: ids.get(n.id), uuid: '', x: snap(n.x + dx), y: snap(n.y + dy), to: n.to.filter(c => ids.has(c.to)).map(c => ({ ...c, to: ids.get(c.to) })), rules: n.rules.filter(r => ids.has(r.to)).map(r => ({ ...r, to: ids.get(r.to) })), defaultTo: ids.get(n.defaultTo) ?? null, exceptions: [] });
+    for (const n of l) m.nodes.push({ ...n, id: ids.get(n.id), uuid: '', x: snap(n.x + dx), y: snap(n.y + dy), to: n.to.filter(c => ids.has(c.to)).map(c => ({ ...c, to: ids.get(c.to) })), rules: n.rules.filter(r => ids.has(r.to)).map(r => ({ ...r, key: ++ruleKey, to: ids.get(r.to) })), defaultTo: ids.get(n.defaultTo) ?? null, exceptions: [] });
     touch(); draw(); panel();
   }
   function align(k) { const l = [...sel].map(node), v = Math.round(l.reduce((s, n) => s + n[k], 0) / l.length / 10) * 10; l.forEach(n => { n[k] = v; }); touch(); draw(); }
@@ -232,7 +257,7 @@ export async function modeler(st, body) {
       joinable && field('Incoming flows', select([['each', 'Run for each arrival'], ['first', 'Run on the first arrival'], ['all', 'Wait for all paths']], w.join || 'each',
         { disabled: ro, onchange: e => { w.join = e.target.value; } }), 'First runs once per round. All waits for one arrival from every incoming step.'),
       k === 'core.1' && h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: w.terminate, disabled: ro, onchange: e => { w.terminate = e.target.checked; } }), 'Ending here also stops every other path'))]);
-    if (k === 'core.4' || k === 'core.3' || k === 'core.5') pages.push(['Decision', function page(b) { const again = () => page(b); fill(b, h('p', { class: 'muted sub' }, k === 'core.4' ? 'Conditions are checked from the top. The first true one decides the path.' : 'Every path with a true condition is taken.'), others.length ? grid(['', 'If this is true', 'Go to', ''], w.rules.map((r, i) => [i + 1, E(r, 'expr', null, null, { compact: true, label: `Condition ${i + 1}`, placeholder: 'pv!approved' }), select(others, String(r.to), { 'aria-label': `Path ${i + 1}`, disabled: ro, onchange: e => { r.to = +e.target.value; } }), h('span', { class: 'row tight' }, !ro && i > 0 && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Move condition ${i + 1} up`, onclick: () => { w.rules.splice(i - 1, 0, ...w.rules.splice(i, 1)); again(); } }, icon('arrow-up')), drop(w.rules, i, again, `condition ${i + 1}`))]), 'No conditions yet.') : h('p', { class: 'notice' }, 'Draw a flow from this gateway to the steps it can lead to, then set the conditions here.'), others.length > 0 && [more('Add condition', () => { w.rules.push({ expr: '', to: +(others.find(x => !w.rules.some(r => String(r.to) === x[0]) && String(w.defaultTo) !== x[0]) || others[0])[0] }); again(); }), field('Otherwise go to', select([['', 'Nowhere. The process stops with an error'], ...others], String(w.defaultTo ?? ''), { disabled: ro, onchange: e => { w.defaultTo = e.target.value === '' ? null : +e.target.value; } }))]); }]);
+    if (k === 'core.4' || k === 'core.3' || k === 'core.5') pages.push(['Decision', function page(b) { const again = () => page(b); fill(b, h('p', { class: 'muted sub' }, k === 'core.4' ? 'Conditions are checked from the top. The first true one decides the path.' : 'Every path with a true condition is taken.'), others.length ? grid(['', 'If this is true', 'Go to', ''], w.rules.map((r, i) => [i + 1, E(r, 'expr', null, null, { compact: true, label: `Condition ${i + 1}`, placeholder: 'pv!approved' }), select(others, String(r.to), { 'aria-label': `Path ${i + 1}`, disabled: ro, onchange: e => { r.to = +e.target.value; } }), h('span', { class: 'row tight' }, !ro && i > 0 && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Move condition ${i + 1} up`, onclick: () => { w.rules.splice(i - 1, 0, ...w.rules.splice(i, 1)); again(); } }, icon('arrow-up')), drop(w.rules, i, again, `condition ${i + 1}`))]), 'No conditions yet.') : h('p', { class: 'notice' }, 'Draw a flow from this gateway to the steps it can lead to, then set the conditions here.'), others.length > 0 && [more('Add condition', () => { w.rules.push({ key: ++ruleKey, expr: '', to: +(others.find(x => !w.rules.some(r => String(r.to) === x[0]) && String(w.defaultTo) !== x[0]) || others[0])[0] }); again(); }), field('Otherwise go to', select([['', 'Nowhere. The process stops with an error'], ...others], String(w.defaultTo ?? ''), { disabled: ro, onchange: e => { w.defaultTo = e.target.value === '' ? null : +e.target.value; } }))]); }]);
     if (k === 'core.0') pages.push(['Timer', function page(b) {
       const s = w.schedule, again = () => page(b);
       fill(b, h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: !!s, disabled: ro || w.messageStart, onchange: e => {

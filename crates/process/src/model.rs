@@ -73,6 +73,9 @@ pub struct Node {
     pub name: String, pub x: i64, pub y: i64,
     pub params: Vec<Param>, pub outputs: Vec<Output>, pub to: Vec<Conn>,
     pub rules: Vec<Rule>, pub default_to: Option<i64>,
+    /// Workbench supplies the original bean position for each surviving rule.
+    #[serde(skip_serializing)]
+    pub rule_sources: Vec<Option<usize>>,
     pub assignees: Vec<Assignee>, pub form: Option<Form>, pub sub: Option<Sub>, pub multi: Option<Multi>,
     pub timers: Vec<Timer>, pub conditions: Vec<String>, pub exceptions: Vec<Timer>, pub terminate: bool,
     /// Email the assignees when the task is created
@@ -228,7 +231,7 @@ fn node(n: X) -> Node {
     o.form = if o.kind == "internal.17" { form(ac.child("form-map")) } else { None };
     if matches!(o.kind.as_str(), "core.3" | "core.4" | "core.5") {
         o.default_to = find(ac, "defaultNode").map(|d| int(d.txt("value"))).filter(|d| *d >= 0);
-        o.rules = beans(find(ac, "rules")).iter().map(|b| Rule { expr: bean_field(*b, "expression").map(|e| { let x = e.txt("expr"); if x.is_empty() { e.txt("value") } else { x } }).unwrap_or_default(), to: bean_field(*b, "node").map_or(-1, |d| int(d.txt("value"))) }).collect();
+        o.rules = gateway_rows(find(ac, "rules")).iter().map(|b| Rule { expr: bean_field(*b, "expression").map(|e| { let x = e.txt("expr"); if x.is_empty() { e.txt("value") } else { x } }).unwrap_or_default(), to: bean_field(*b, "node").map_or(-1, |d| int(d.txt("value"))) }).collect();
     }
     if o.kind == "internal.38" {
         let id = find(ac, "pmUUID").map(|p| p.txt("value")).filter(|s| !s.is_empty()).or_else(|| find(ac, "pmID").and_then(|p| p.child("value")).and_then(|v| v.attr("id"))).unwrap_or_default();
@@ -289,7 +292,80 @@ fn bean_list(name: &str, items: Vec<String>, i: usize) -> String {
     if items.is_empty() { return acp(name, "Bean?list", "", "", "", i) }
     format!("<acp name=\"{name}\"><a:value xsi:type=\"a:Bean?list\"><acps xmlns=\"http://www.appian.com/ae/types/2009\">{}</acps></a:value><a:local-id>{i}</a:local-id><a:expr/><a:required>0</a:required><a:editable>1</a:editable><a:assign-to-pv/></acp>", items.concat())
 }
-fn rules_xml(n: &Node) -> String { bean_list("rules", n.rules.iter().map(|r| bean("rule", &(acp("expression", "Boolean", "", &r.expr, "", 0) + &acp("node", "Integer", &r.to.to_string(), "", "", 1) + &acp("label", "Text", "", "", "", 2)))).collect(), 1) }
+fn rule_xml(r: &Rule) -> String { bean("rule", &(acp("expression", "Boolean", "", &r.expr, "", 0) + &acp("node", "Integer", &r.to.to_string(), "", "", 1) + &acp("label", "Text", "", "", "", 2))) }
+fn rules_xml(n: &Node) -> String { bean_list("rules", n.rules.iter().map(rule_xml).collect(), 1) }
+
+fn gateway_rows<'a, 'i>(p: Option<X<'a, 'i>>) -> Vec<X<'a, 'i>> {
+    beans(p).into_iter().filter(|b| b.attr("name").as_deref() == Some("rule") || bean_field(*b, "expression").is_some()).collect()
+}
+
+// Older editors supply only expressions and destinations. Reserve exact matches
+// first so an insertion never steals the settings of a later unchanged rule.
+fn rule_sources(n: &Node, old: &Node) -> Result<Vec<Option<usize>>> {
+    let mut used = std::collections::HashSet::new();
+    if !n.rule_sources.is_empty() {
+        if n.rule_sources.len() != n.rules.len() || n.rule_sources.iter().flatten().any(|i| *i >= old.rules.len() || !used.insert(*i)) {
+            bail!("Gateway conditions changed. Reload the model before editing them")
+        }
+        return Ok(n.rule_sources.clone())
+    }
+    let mut sources = vec![None; n.rules.len()];
+    for pass in 0..4 {
+        for (i, rule) in n.rules.iter().enumerate() {
+            if sources[i].is_some() { continue }
+            let found = old.rules.iter().enumerate().position(|(j, prev)| !used.contains(&j) && match pass {
+                0 => prev.to == rule.to && prev.expr == rule.expr,
+                1 => prev.expr == rule.expr,
+                2 => prev.to == rule.to,
+                _ => old.rules.len() == n.rules.len() && i == j,
+            });
+            if let Some(j) = found { used.insert(j); sources[i] = Some(j) }
+        }
+    }
+    Ok(sources)
+}
+
+fn edit_rules(xml: &str, e: &mut Edits, ac: X, n: &Node, old: &Node) -> Result<()> {
+    let Some(r) = find(ac, "rules") else {
+        let list = ac.child("acps").context("Missing gateway parameters")?;
+        e.members(list, &[], vec![rules_xml(n)], "");
+        return Ok(())
+    };
+    let rows = gateway_rows(Some(r));
+    let mut values = vec![];
+    for (after, index) in n.rules.iter().zip(rule_sources(n, old)?) {
+        let Some(i) = index else { values.push(rule_xml(after)); continue };
+        let (row, before) = (rows[i], &old.rules[i]);
+        let mut patch = Edits::new(xml);
+        if before.expr != after.expr {
+            let field = bean_field(row, "expression").context("Missing gateway expression")?;
+            let target = field.child("expr").filter(|x| !x.all_text().is_empty() || before.expr.is_empty())
+                .or_else(|| field.child("value")).context("Missing gateway value")?;
+            patch.text(target, &after.expr);
+        }
+        if before.to != after.to {
+            let target = bean_field(row, "node").and_then(|x| x.child("value")).context("Missing gateway destination")?;
+            patch.text(target, &after.to.to_string());
+        }
+        values.push(patch.slice(row.range().start, row.range().end));
+    }
+    let Some(value) = r.child("value") else {
+        let body = format!("<a:value xsi:type=\"a:Bean?list\"><acps xmlns=\"http://www.appian.com/ae/types/2009\">{}</acps></a:value>", values.concat());
+        e.members(r, &[], vec![body], "");
+        return Ok(())
+    };
+    if !values.is_empty() {
+        if let Some(nil) = value.attribute_node(("http://www.w3.org/2001/XMLSchema-instance", "nil")) {
+            e.replace_range(nil.range().start, nil.range().end, String::new());
+        }
+    }
+    if let Some(list) = value.child("acps") { e.members(list, &rows, values, "") }
+    else {
+        let list = format!("<acps xmlns=\"http://www.appian.com/ae/types/2009\">{}</acps>", values.concat());
+        e.members(value, &[], vec![list], "");
+    }
+    Ok(())
+}
 fn in_map(s: &Sub) -> String { bean_list("inMap", s.inputs.iter().map(|o| bean("oneInputMap", &(acp("sppn", "Text", &esc(&o.target), "", "", 0) + &acp("sppv", "Any Type", "", &o.expr, "", 1)))).collect(), 2) }
 fn out_map(s: &Sub) -> String { bean_list("outMap", s.outputs.iter().map(|o| bean("oneOutputMap", &(acp("spvn", "Text", &esc(&o.expr), "", "", 0) + &acp("spvv", "Any Type", "", "", &o.target, 1)))).collect(), 3) }
 fn conns(n: &Node) -> String {
@@ -401,7 +477,9 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
     let xs = nodes.kids("node");
     for (o, x) in old.nodes.iter().zip(&xs) {
         let Some(n) = m.nodes.iter().find(|n| n.id == o.id) else { e.replace(*x, String::new()); continue };
-        if same(n, o) { continue }
+        let moved = !n.rule_sources.is_empty() && (n.rule_sources.len() != n.rules.len()
+            || n.rule_sources.iter().enumerate().any(|(i, source)| *source != Some(i)));
+        if !moved && same(n, o) { continue }
         if n.kind != o.kind { e.replace(*x, new_node(n)); continue }
         for (k, v, w) in [("x", n.x, o.x), ("y", n.y, o.y)] { if v != w { if let Some(c) = x.child(k) { e.text(c, &v.to_string()) } } }
         if n.name != o.name { local(x.child("display"), &n.name, &mut e); }
@@ -467,25 +545,8 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
             let add: String = np.iter().filter(|q| !op.iter().any(|p| p.name == q.name)).enumerate().map(|(i, q)| acp(&q.name, &q.ty, &plain(&q.value), &q.expr, &q.save_to, op.len() + i)).collect();
             if !add.is_empty() { match kids.last() { Some(k) => e.insert(k.range().end, add), None => e.content(l, add) } }
         }
-        if !same(&n.rules, &o.rules) {
-            if let Some(r) = find(ac, "rules") {
-                let rows = beans(Some(r));
-                if rows.len() != n.rules.len() { e.replace(r, rules_xml(n)) }
-                else {
-                    for ((row, before), after) in rows.into_iter().zip(&o.rules).zip(&n.rules) {
-                        if before.expr != after.expr {
-                            let field = bean_field(row, "expression").context("Missing gateway expression")?;
-                            let target = field.child("expr").filter(|x| !x.all_text().is_empty() || before.expr.is_empty())
-                                .or_else(|| field.child("value")).context("Missing gateway value")?;
-                            e.text(target, &after.expr);
-                        }
-                        if before.to != after.to {
-                            let target = bean_field(row, "node").and_then(|x| x.child("value")).context("Missing gateway destination")?;
-                            e.text(target, &after.to.to_string());
-                        }
-                    }
-                }
-            }
+        if moved || !same(&n.rules, &o.rules) {
+            edit_rules(xml, &mut e, ac, n, o)?;
         }
         if n.default_to != o.default_to { if let Some(v) = find(ac, "defaultNode").and_then(|r| r.child("value")) { e.text(v, &n.default_to.unwrap_or(-1).to_string()) } }
         if let (Some(s), Some(os)) = (&n.sub, &o.sub) {

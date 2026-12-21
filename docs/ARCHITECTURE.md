@@ -114,6 +114,10 @@ The editor reads named arguments in any order, literal first-page paging, a sing
 
 When another editor saves first, Workbench compares your inputs with the saved version you opened and the latest version under the object writer lock. It merges independent properties and edits to stable list items. Two changes to the same expression conflict, even on separate lines, since such a merge can parse and still be wrong. A merged save reloads the editor; if you kept editing while it saved, copy those edits and reload before saving again. Overlapping edits, missing history, security changes and ambiguous list changes require a reload. Copy unsaved changes before reloading. Every successful save creates a version.
 
+Decision tables live inside an expression. Workbench keeps the identifiers of rows and columns when moving or renaming them. For structural changes the writer matches cells by row and column, then patches the imported calls and the corresponding XML declarations. New cells get identifiers above the highest imported identifier in their group. Deleting a member also deletes its settings.
+
+Gateway rules have no stable identifier. The process modeler tracks each condition through moves and undo. On save it sends its position in the published rule list, or null for a new condition, in `ruleSources`. Drafts keep these positions until publication. The XML writer moves the imported rule with the condition and edits the expression and destination inside it. Older clients omit the positions, so the writer matches unchanged rules first.
+
 Other editors send the server what changed, and it edits the stored XML (`crates/package/src/edit.rs`). Testing sends unsaved changes too. The server applies them, runs the object, then undoes any database change. Requests to other systems can't be undone, so only people who can edit an integration can test it.
 
 | File in `web/` | Holds |

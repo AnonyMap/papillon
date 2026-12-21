@@ -631,6 +631,61 @@ def exercise_archive_pages(adm, viewer, sql):
     finally:
         assert sql(f"delete from pp_process_archive where model='{m}'")
 
+def exercise_imported_tables(adm, deployer):
+    section("Workbench edits to imported decisions and gateways")
+    studio = "/suite/api/studio/"
+    def create(kind, name):
+        c,r = adm("POST", studio+"objects", dict(kind=kind,name=name))
+        assert c == 200,r
+        return r["uuid"]
+    decision = create("decision", "XIT_Routing")
+    process = create("processModel", "XIT Routing")
+    def read(id_):
+        return adm("GET", studio+"objects/"+id_)[1]
+    def save(id_, **changes):
+        c,r = adm("PUT", studio+"objects/"+id_, dict(version=read(id_)["version"], **changes))
+        assert c == 200,r
+    def export():
+        c,z,_ = adm.raw("GET", studio+"export?ids="+decision+","+process)
+        assert c == 200,z
+        with zipfile.ZipFile(io.BytesIO(z)) as package:
+            return {p:package.read(p) for p in package.namelist()}
+    table = read(decision)["table"]
+    table["rules"] = [dict(inputs=[],outputs=[dict(output=1,expression='"yes"')])]
+    save(decision,table=table)
+    model = read(process)["model"]
+    model["nodes"][0]["to"][0]["to"] = 2
+    model["nodes"].append(dict(id=2,kind="core.4",name="Route",x=400,y=200,to=[dict(to=1)],
+                               rules=[dict(expr="true()",to=1)],defaultTo=1))
+    save(process,model=model)
+    d,p = "content/"+decision+".xml", "processModel/"+process+".xml"
+    files = export()
+    files[d] = files[d].replace(b"<outputMetadata>", b'<outputMetadata note="keep"><extra/>').replace(b"'isUnique':", b"'privateFlag': 8, 'isUnique':")
+    files[p] = files[p].replace(b'<acp name="rule">', b'<acp name="rule" note="keep"><extra/>')
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf,"w") as z:
+        for path,data in files.items(): z.writestr(path,data)
+    c,r = deployer.form(DEP+"/deployments",dict(name="Imported settings",packageFileName="route.zip"),[("route.zip",buf.getvalue())])
+    assert c == 200,r
+    job = wait_for(deployer,"deployments",r["uuid"])
+    assert job["status"] == "COMPLETED",job
+    table = read(decision)["table"]
+    table["outputs"].append(dict(id=2,name="reason",type="Text",list=False))
+    table["rules"].insert(0,dict(inputs=[],outputs=[]))
+    save(decision,table=table)
+    model = read(process)["model"]
+    gate = next(n for n in model["nodes"] if n["id"] == 2)
+    gate["rules"].insert(0,dict(expr="false()",to=1))
+    gate["ruleSources"] = [None,0]
+    save(process,model=model)
+    files = export()
+    eq("output metadata survives adding a column", files[d].count(b'note="keep"><extra/>'), 1)
+    eq("decision settings survive adding a row", files[d].count(b"'privateFlag': 8"), 1)
+    eq("the original result follows the second row", read(decision)["table"]["rules"][1]["outputs"][0]["expression"], '"yes"')
+    eq("only the original condition has its imported settings", files[p].count(b'note="keep"><extra/>'), 1)
+    check("the new condition precedes the original", files[p].index(b"false()") < files[p].index(b'note="keep"') < files[p].index(b"true()"))
+    return decision,process
+
 def exercise_packaged_groups(adm, designer, target, sql_one):
     section("Removing a packaged subgroup")
     objects = "/suite/api/studio/objects"
@@ -3943,6 +3998,7 @@ def main():
     eq("unmentioned attributes survive",adm("GET",S+"objects/"+north)[1]["data"]["attributes"],{"Manager":"dee","Head count":"12"})
     eq("restore manager",started(attributes_step("Restore",'a!map(Manager:"admin")'),{})["status"],"completed")
     eq("group XML round trip preserves settings",adm.raw("GET",f"{S}objects/{north}/xml")[1].decode(),xml)
+    exercise_imported_tables(adm, dev)
     exercise_packaged_groups(adm, dee, pr, sql_one)
     child = adm("POST", S+"objects", {"kind":"group","name":"Field Survey"})[1]["uuid"]
     def include_group(parent, member):
