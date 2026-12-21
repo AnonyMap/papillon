@@ -73,6 +73,7 @@ pub fn answer(app: &'static App, r: &Req) -> Resp {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| route(app, r))).unwrap_or_else(|_| Err(anyhow!(Http(500, "Something went wrong. The server log has the details".into())))).unwrap_or_else(|e| failure(app, &r.path, e))
 }
 fn failure(app: &App, path: &str, e: anyhow::Error) -> Resp {
+    crate::store::note_failure(&e);
     if let Some(Http(c, m)) = e.downcast_ref::<Http>() { if *c >= 500 { app.log.error(&format!("{path}: {m}")) } return Resp::json(json!({ "error": m })).code(*c) }
     if let Some(db) = e.downcast_ref::<postgres::Error>().and_then(|p| p.as_db_error()) {
         #[cfg(not(target_arch = "wasm32"))]

@@ -227,19 +227,44 @@ pub fn set_override(c: &mut impl postgres::GenericClient, key: &str, uuid: &str,
     c.execute("insert into pp_override values ($1,$2,$3,$4) on conflict (uuid,key) do update set value=$3, secret=$4", &[&uuid, &name, &plain, &sec])?;
     Ok(())
 }
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::SeqCst};
 /// Whether this node's last audit record couldn't be written, and how many couldn't since it started.
 pub static AUDIT_FAILED: AtomicBool = AtomicBool::new(false);
 pub static AUDIT_FAILURES: AtomicU64 = AtomicU64::new(0);
+/// The chain head's position the first heartbeat after the alarm saw, or i64::MIN before then.
+static ALARM_BASE: AtomicI64 = AtomicI64::new(i64::MIN);
+fn alarm() {
+    ALARM_BASE.store(i64::MIN, SeqCst);
+    AUDIT_FAILED.store(true, SeqCst);
+    AUDIT_FAILURES.fetch_add(1, SeqCst);
+}
+/// Raises the alarm when `e` came from linking audit records as a transaction committed.
+/// The action was undone with it, which is safe, but nobody would know records can't be written.
+pub fn note_failure(e: &anyhow::Error) {
+    #[cfg(target_arch = "wasm32")]
+    let linking = { let _ = e; false };
+    #[cfg(not(target_arch = "wasm32"))]
+    let linking = e.chain().filter_map(|x| x.downcast_ref::<postgres::Error>()).filter_map(|p| p.as_db_error())
+        .any(|d| d.where_().is_some_and(|w| w.contains("pp_chain()")));
+    if linking { alarm() }
+}
+/// Ends the alarm once the chain has moved on since the first heartbeat after it: a record was linked
+/// and committed. Inserting a record proves nothing, as linking it at commit can still fail.
+pub fn end_alarm_when_linked(c: &mut impl postgres::GenericClient) -> Result<()> {
+    if !AUDIT_FAILED.load(SeqCst) { return Ok(()) }
+    let Some(pos) = c.query_opt("select pos from pp_audit_head", &[])?.map(|r| r.get::<_, i64>(0)) else { return Ok(()) };
+    let base = ALARM_BASE.load(SeqCst);
+    if base == i64::MIN { let _ = ALARM_BASE.compare_exchange(i64::MIN, pos, SeqCst, SeqCst); }
+    else if pos > base && ALARM_BASE.load(SeqCst) == base { AUDIT_FAILED.store(false, SeqCst); }
+    Ok(())
+}
 pub fn audit(c: &mut impl postgres::GenericClient, user: &str, action: &str, target: &str, detail: &str) -> Result<()> {
     let result = c.execute("insert into pp_audit(username,action,target,detail) select $1,$2,$3,$4 where exists(select from pp_audit_head)", &[&user, &action, &target, &detail]);
     if !matches!(result,Ok(1)) {
-        AUDIT_FAILED.store(true,SeqCst);
-        AUDIT_FAILURES.fetch_add(1,SeqCst);
+        alarm();
         result?;
         anyhow::bail!("Audit insertion failed")
     }
-    AUDIT_FAILED.store(false,SeqCst);
     Ok(())
 }
 /// No such constraint, or not a deferrable one.
@@ -261,11 +286,7 @@ pub fn audit_or_alarm(c: &mut impl postgres::GenericClient, user: &str, action: 
             Ok(()) => c.batch_execute("set constraints pp_chain_insert deferred")?,
             // An older node restarting during an upgrade puts back its own trigger, which links on insert
             Err(e) if older_trigger(&e) => c.batch_execute("rollback to savepoint audit_link")?,
-            Err(e) => {
-                AUDIT_FAILED.store(true,SeqCst);
-                AUDIT_FAILURES.fetch_add(1,SeqCst);
-                return Err(e.into())
-            }
+            Err(e) => { alarm(); return Err(e.into()) }
         }
         Ok(())
     });

@@ -215,6 +215,7 @@ def test():
         _, leaving = login(pw=second)
         cli("user", "add", "departed", "--password-stdin", pw=password)
         _, departed = login("departed")
+        cli("user", "add", "prober", "--password-stdin", pw=password)
         failures = lambda: int(metric("papillon_audit_failures_total"))
         assert failures() == 0
         old_sessions = sql("select string_agg(hash,',' order by hash) from pp_session")
@@ -240,9 +241,24 @@ def test():
         assert sql("select count(*) from pp_audit where action='api-key-delete' and target='%s'" % key_id) == "0"
         assert failures() >= 5
         sql("alter table pp_audit drop constraint reject_audit")
-        # The alarm ends with the next record written. The count stays
+        # The alarm ends once a record has been linked into the chain after it. The count stays
         _, ending = login(pw=second)
-        assert not request("/health/ready")[0]["auditWarning"] and failures() >= 5
+        def warning_ends():
+            for _ in range(40):
+                if not request("/health/ready")[0]["auditWarning"]: return True
+                login("prober")
+                time.sleep(0.5)
+        assert warning_ends() and failures() >= 5
+        # Linking at commit can fail after the row went in. The action is undone and the alarm raised
+        before = failures()
+        sql("alter table pp_audit_head add constraint stuck check(pos < 0) not valid")
+        login("prober", status=500)
+        assert request("/health/ready")[0]["auditWarning"] and failures() > before
+        # An insert alone doesn't end it
+        login("prober", status=500)
+        assert request("/health/ready")[0]["auditWarning"]
+        sql("alter table pp_audit_head drop constraint stuck")
+        assert warning_ends()
         # The same when the chain itself can't be linked
         sql("alter table pp_audit_head rename to hidden_head")
         sql("create view pp_audit_head as select * from hidden_head where false")

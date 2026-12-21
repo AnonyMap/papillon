@@ -141,6 +141,7 @@ fn beat(app: &App) -> Result<()> {
     let _beat = BEAT.lock();
     // Draining nodes keep beating: they still run work. Only the final stop ends it.
     if STOPPED.load(Ordering::SeqCst) { return Ok(()) }
+    crate::store::end_alarm_when_linked(&mut *c)?;
     let expected: Vec<&str> = app.cfg.topology.nodes.iter().map(|t| t.name.as_str()).collect();
     let forget = app.cfg.effective(&mut c, "node.forget-hours")?.parse::<u64>().unwrap_or(0).clamp(1, 100_000) as i32;
     c.execute("delete from pp_node where seen_at > 'epoch' and seen_at < now() - make_interval(hours => $1) and not name = any($2)", &[&forget, &expected])?;
@@ -155,6 +156,6 @@ fn work(app: &'static App, tidy: bool) {
     while !app.draining.load(Ordering::SeqCst) {
         if tidy && last.elapsed().as_secs() > 600 { last = std::time::Instant::now(); if let Err(e) = app.pool.get().map_err(Into::into).and_then(|mut c| proc::cleanup(&mut c, &app.cfg)) { app.log.error(&format!("cleanup failed: {e:#}")) } }
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| proc::work(app)));
-        match r { Ok(Ok(true)) => {} Ok(Ok(false)) => std::thread::sleep(std::time::Duration::from_millis(500)), Ok(Err(e)) => { app.log.error(&format!("job worker: {e:#}")); std::thread::sleep(std::time::Duration::from_secs(3)) } Err(_) => { app.log.error("job worker crashed and was restarted"); std::thread::sleep(std::time::Duration::from_secs(3)) } }
+        match r { Ok(Ok(true)) => {} Ok(Ok(false)) => std::thread::sleep(std::time::Duration::from_millis(500)), Ok(Err(e)) => { crate::store::note_failure(&e); app.log.error(&format!("job worker: {e:#}")); std::thread::sleep(std::time::Duration::from_secs(3)) } Err(_) => { app.log.error("job worker crashed and was restarted"); std::thread::sleep(std::time::Duration::from_secs(3)) } }
     }
 }
