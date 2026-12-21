@@ -160,6 +160,8 @@ pub fn repair(h: &PHost, id: i64, j: &J) -> Result<()> {
         bail!("Change a variable first")
     }
     let pinned = with_types(h, &r.get(6))?;
+    // Users, groups, documents and folders can carry access, so the audit names the ones set
+    let granted = std::cell::RefCell::new(serde_json::Map::new());
     resume(h, id, &|e, s, vars| {
         for (key, j) in edits {
             let p = e.model.pvs.iter().find(|p| p.name == *key).context("Unknown process variable")?;
@@ -167,6 +169,8 @@ pub fn repair(h: &PHost, id: i64, j: &J) -> Result<()> {
             if p.required && v.is_empty() {
                 bail!("{key} is required")
             }
+            let ids: Vec<String> = v.items().iter().filter_map(|x| match x { Value::Obj(o) => Some(format!("{} {}", o.kind, o.id)), _ => None }).collect();
+            if !ids.is_empty() { granted.borrow_mut().insert(key.clone(), serde_json::json!(ids)); }
             vars.insert(key.clone(), v);
         }
         if action != "edit" {
@@ -196,7 +200,7 @@ pub fn repair(h: &PHost, id: i64, j: &J) -> Result<()> {
     })?;
     let before: State = serde_json::from_value(r.get(2))?;
     let node = before.tokens.iter().find(|t| Some(t.id) == token).map(|t| t.node).or(join);
-    let detail = serde_json::json!({"node":node,"token":token,"path":j["path"].as_i64(),"variables":edits.keys().collect::<Vec<_>>()});
+    let detail = serde_json::json!({"node":node,"token":token,"path":j["path"].as_i64(),"variables":edits.keys().collect::<Vec<_>>(),"references":granted.into_inner()});
     crate::store::audit(&mut **h.c.borrow_mut(), &h.user.username, &format!("process-{action}"), &id.to_string(), &detail.to_string())
 }
 

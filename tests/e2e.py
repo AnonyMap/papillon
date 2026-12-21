@@ -720,6 +720,8 @@ def exercise_special_repair(adm, ben, sql, sql_one):
     eq("stored references are typed",[saved[k]["$obj"] for k in ("file","person","team","destination")],["document","user","group","folder"])
     eq("document list keeps order and types",saved["files"],[{"$obj":"document","id":i} for i in (other,doc)])
     eq("repair keeps wait",sql_one(f"select status from pp_task where process={pid}"),"assigned")
+    audit=json.loads(sql_one(f"select detail from pp_audit where target='{pid}' and action='process-edit' order by id desc limit 1"))
+    eq("the audit names the references set",audit["references"],dict(file=["document "+doc],files=["document "+other,"document "+doc],person=["user ben"],team=["group "+group],destination=["folder repair-box"]))
     eq("cancel repair fixture",adm("POST",f"/suite/api/admin/processes/{pid}/cancel",{})[0],200)
 
 def exercise_generated(adm, ben, sql, sql_one):
