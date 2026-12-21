@@ -39,7 +39,7 @@ Open a saved record type from its application. Set up the relationships first.
 
 Create asks for the primary key when the database has no default or identity generator. Enter a unique key. Update keeps the key fixed. If another writer changes a visible stored field while you edit, reopen the form and apply your changes again. Cancel still discards your edits.
 
-Generated Update compares the row’s visible base fields with their opening values. Related records and custom fields such as `now()` are excluded. The row lock protects Write Records only when it runs in the same transaction as form submission. If you add a task, timer or other pause before the write, check for intervening edits again when the process resumes.
+Generated Update compares the row’s visible base fields with their opening values. Related records and custom fields such as `now()` are excluded. Papillon checks at submission and locks the row again at Write Records, even after a task or timer. A conflict pauses the process at that step and preserves the newer row. Cancel the stale process and reopen the action to apply the changes again.
 
 Write forms mark required columns and show many-to-one references as dropdowns. The first non-key text field supplies the label when available. The matching target field supplies the value. To change them, select the dropdown in the interface editor and open **Data**. Choose a record type, the label and the value. Radio buttons, checkboxes and multiple dropdowns also support record data.
 

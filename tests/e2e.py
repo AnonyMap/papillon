@@ -587,6 +587,67 @@ def exercise_saved_tests(adm, target, node, key):
     eq("local removal survives reimport",target("GET",path)[1],{"cases":[]})
     c,diff=target.form(DEP+"/comparisons",{"packageFileName":"tests.zip"},[("tests.zip",second)])
     eq("comparison ignores cases that import would keep",next(x["status"] for x in diff["objects"] if x["uuid"]==rule),"UNCHANGED")
+def exercise_archived_timings(adm, sql):
+    studio="/suite/api/studio/"
+    model=adm("POST",studio+"objects",dict(kind="processModel",name="Archived timing lab"))[1]["uuid"]
+    def trimmed():
+        c,r=adm("POST",studio+"insights",{"from":"2031-02-01","to":"2031-02-01","models":[model]})
+        assert c==200,r
+        return r["trimmedHistories"]
+    assert sql(f"""insert into pp_process_archive(id,model,model_version,initiator,ended_at,summary)
+        select -339,'{model}',1,'admin','2031-02-01 00:01Z',
+        jsonb_build_object('status','completed','startedAt','2031-02-01T00:00:00Z',
+          'done',jsonb_build_object('1',501),'visits',jsonb_agg(jsonb_build_array(1,10,1)))
+        from generate_series(1,500)""")
+    eq("older archive with a full window and extra completions",trimmed(),1)
+    assert sql("update pp_process_archive set summary=jsonb_set(summary,'{visits_trimmed}','false') where id=-339")
+    eq("untimed completion alone does not imply rollover",trimmed(),0)
+    assert sql("update pp_process_archive set summary=jsonb_set(summary,'{visits_trimmed}','true') where id=-339")
+    eq("archived rollover reported",trimmed(),1)
+    assert sql("delete from pp_process_archive where id=-339")
+
+def exercise_special_repair(adm, ben, sql, sql_one):
+    section("Repair typed references")
+    studio="/suite/api/studio/"
+    app=adm("POST",studio+"apps",dict(name="Repair lab",prefix="RFX",generate=True))[1]
+    group=next(o["uuid"] for o in app["made"] if o["name"]=="Users")
+    mid=adm("POST",studio+"objects",dict(kind="processModel",name="RFX File review",app=app["uuid"]))[1]["uuid"]
+    path=studio+"objects/"+mid
+    obj=adm("GET",path)[1]
+    m=obj["model"]
+    m["pvs"]=[dict(name=k,type=t) for k,t in [("file","Document"),("files","Document?list"),("person","User"),("team","Group"),("destination","Folder")]]
+    m["nodes"]=[dict(id=0,kind="core.0",name="Start",to=[dict(to=1)]),
+        dict(id=1,kind="internal.17",name="Check",assignees=[dict(kind="user",value="ben")],to=[dict(to=2)]),
+        dict(id=2,kind="core.1",name="End")]
+    c,r=adm("PUT",path,dict(version=obj["version"],model=m))
+    assert c==200,r
+    pid=adm("POST",path+"/start",dict(inputs={}))[1]["id"]
+    url=f"/suite/api/processes/{pid}/repair"
+    doc=adm.upload("first.txt",b"first")
+    other=adm.upload("second.txt",b"second")
+    assert sql("insert into pp_folder(id,name,created_by) values ('repair-box','Box','admin')")
+    revision=adm("GET",url)[1]["revision"]
+    def edit(who=adm,**changes):
+        return who("POST",url,dict(revision=revision,action="edit",variables=changes))
+    eq("ordinary assignee cannot edit",edit(ben,file=doc)[0],403)
+    version=adm("GET",path)[1]["version"]
+    c,r=adm("PUT",path,dict(version=version,roles={"ADMIN_OWNER":{"users":["admin","ben"]}}))
+    assert c==200,r
+    eq("model administrator can repair",ben("GET",url)[0],200)
+    eq("cannot grant access to another user's file",edit(ben,files=[doc])[0],400)
+    eq("private runtime folder refused",edit(ben,destination="repair-box")[0],400)
+    for k,v in [("file","missing"),("files",[doc,group]),("person","unknown-user"),("team",doc),("destination",group),("file",{"$obj":"document","id":doc})]:
+        eq("refuse invalid "+k,edit(**{k:v})[0],400)
+    changes=dict(file=doc,files=[other,doc],person="ben",team=group,destination="repair-box")
+    c,r=edit(**changes)
+    assert c==200,r
+    eq("stale repair rejected",edit(file=None)[0],409)
+    eq("repair values reopen as plain IDs",{v["name"]:v["value"] for v in adm("GET",url)[1]["variables"]},changes)
+    saved=json.loads(sql_one(f"select pvs from pp_process where id={pid}"))
+    eq("stored references are typed",[saved[k]["$obj"] for k in ("file","person","team","destination")],["document","user","group","folder"])
+    eq("document list keeps order and types",saved["files"],[{"$obj":"document","id":i} for i in (other,doc)])
+    eq("repair keeps wait",sql_one(f"select status from pp_task where process={pid}"),"assigned")
+    eq("cancel repair fixture",adm("POST",f"/suite/api/admin/processes/{pid}/cancel",{})[0],200)
 
 def exercise_generated(adm, ben, sql, sql_one):
     section("Generate record actions and summary")
@@ -828,6 +889,70 @@ def exercise_generated(adm, ben, sql, sql_one):
     replies=race(left,right,lambda form:form.send("Submit"))
     eq("simultaneous updates have one winner",sorted(c for c,_ in replies),[200,409])
     eq("winner persisted",rows(),"1|"+("Wagon" if replies[0][0]==200 else "Truck")+"|8")
+    # Put a human wait on the generated Submit path. Each task resumes in a new transaction.
+    update=actions["update"]["target"]
+    o=obj(update)
+    model=o["model"]
+    gate=next(n for n in model["nodes"] if n["id"]==1)
+    gate["defaultTo"]=4
+    next(edge for edge in gate["to"] if edge["to"]==2)["to"]=4
+    model["nodes"].append(dict(id=4,kind="internal.17",name="Review",x=350,y=120,
+        assignees=[dict(kind="user",value="ben")],to=[dict(to=2)]))
+    c,r=adm("PUT",path+update,dict(version=o["version"],model=model))
+    assert c==200,r
+    def waiting(title):
+        x=start("update")
+        send(x,"Title",title)
+        send(x,"Submit")
+        pid,tid=sql_one(f"select p.id,t.id from pp_process p join pp_task t on p.id=t.process where p.model='{update}' and t.status='assigned' order by p.id desc limit 1").split("|")
+        return pid,Screen(ben,kind="task",id=int(tid))
+    pid,task=waiting("Too late")
+    assert sql("update appdata.flx_car set title='Newer' where id=1")
+    send(task,"Done")
+    eq("concurrent edit survives task completion",rows(),"1|Newer|8")
+    eq("conflict pauses at Write Records",sql_one(f"select status,state->'tokens'->0->>'node' from pp_process where id={pid}"),"paused|2")
+    repair=f"/suite/api/processes/{pid}/repair"
+    current=adm("GET",repair)[1]
+    c,r=adm("POST",repair,dict(action="resume",token=current["tokens"][0]["id"],revision=current["revision"],
+        variables=dict(papillonOriginal=dict(id=1,title="Newer",zone=8))))
+    assert c==200,r
+    eq("repair cannot replace the opening snapshot",rows(),"1|Newer|8")
+    eq("retry still paused",sql_one(f"select status from pp_process where id={pid}"),"paused")
+    eq("cancel conflicted process",adm("POST",f"/suite/api/admin/processes/{pid}/cancel",{})[0],200)
+    pid,task=waiting("Cancelled")
+    eq("cancel waiting Update",adm("POST",f"/suite/api/admin/processes/{pid}/cancel",{})[0],200)
+    check("cancelled task cannot submit",task.send("Done")[0]>=400)
+    eq("cancelled process never writes",rows(),"1|Newer|8")
+    pid,task=waiting("Approved")
+    assert sql("update appdata.flx_zone set title='West' where id=8")
+    time.sleep(1.05)
+    send(task,"Done")
+    eq("unchanged base fields allow delayed write",rows(),"1|Approved|8")
+    eq("delayed update completed",sql_one(f"select status from pp_process where id={pid}"),"completed")
+    pid,task=waiting("Removed")
+    assert sql("delete from appdata.flx_car where id=1")
+    send(task,"Done")
+    eq("deleted row is never recreated",rows(),"")
+    eq("missing row pauses the write",sql_one(f"select status from pp_process where id={pid}"),"paused")
+    eq("cancel missing row process",adm("POST",f"/suite/api/admin/processes/{pid}/cancel",{})[0],200)
+    assert sql("insert into appdata.flx_car(id,title,zone) values (1,'Approved',8)")
+    # Wake a real timer job only after a separate writer has committed.
+    o=obj(update)
+    model=o["model"]
+    wait=next(n for n in model["nodes"] if n["id"]==4)
+    wait.update(kind="core.7",name="Wait",assignees=[],timers=[dict(amounts=[["minutes","10"]],absolute="",to=None)])
+    c,r=adm("PUT",path+update,dict(version=o["version"],model=model))
+    assert c==200,r
+    x=start("update")
+    send(x,"Title","Delayed")
+    send(x,"Submit")
+    pid=sql_one(f"select id from pp_process where model='{update}' and status='active' order by id desc limit 1")
+    assert pid
+    assert sql("update appdata.flx_car set title='Latest' where id=1")
+    assert sql(f"update pp_job set run_at=now() where kind='timer' and payload->>'process'='{pid}'")
+    check("worker pauses stale timer update",until(lambda:sql_one(f"select status from pp_process where id={pid}")=="paused"))
+    eq("timer preserves intervening edit",rows(),"1|Latest|8")
+    eq("cancel stale timer process",adm("POST",f"/suite/api/admin/processes/{pid}/cancel",{})[0],200)
     check("delete returns to list",send(start("delete"),"Delete").get("recordGone"))
     eq("confirmed delete removes row",rows(),"")
     return car
@@ -5820,6 +5945,8 @@ def main():
     exercise_grid_downloads(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql_one)
     exercise_archive_pages(Client(a, key=dk), Client(a,"dee",passwords["dee"]), sql)
     exercise_saved_tests(Client(a, key=dk), pr, a, dk)
+    exercise_archived_timings(Client(a, key=dk), sql)
+    exercise_special_repair(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_generated(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_exported(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_plan(Client(a, key=dk), Client(a, "ben", passwords["ben"]), b, sql, sql_one, pr, Client(a,"dee",passwords["dee"]))

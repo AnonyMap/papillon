@@ -257,7 +257,7 @@ Task assignments show group rows and distinct task totals to Viewers. Only admin
 
 ### History and limits
 
-Each process keeps its 500 most recent timed completions across all steps. Older samples drop out of means and percentiles even though visit, repeat and gateway counters remain. Check **Timed** before interpreting a bottleneck. When a step has no retained sample in a live process, completed tasks can supply creation-to-close estimates for both elapsed and wait. Archiving preserves retained timings and counters but removes task rows and those fallback estimates. Older archives may have only a partial completion log. Observatory does not infer missing routes from log order. Deleted histories disappear.
+Each process keeps its 500 most recent timed completions across all steps. When older timings drop out, Observatory and the CSV show how many selected processes exceeded the limit. Visit, repeat and gateway counters remain. For histories saved before rollover was tracked, a full history with more than 500 completions suggests rollover, though some early visits may have had no timing. Check **Timed** before interpreting a bottleneck. When a step has no retained sample in a live process, completed tasks can supply creation-to-close estimates for both elapsed and wait. Archiving preserves retained timings and counters but removes task rows and those fallback estimates. Older archives may have only a partial completion log. Observatory does not infer missing routes from log order. Deleted histories disappear.
 
 Each server node accepts one report per user at a time (HTTP 429 for overlaps). Report generation has a 12-second budget, checked between history chunks, and each database statement has an eight-second ceiling. On HTTP 503 for a timeout, narrow the range or select fewer models. The optional AI call follows report generation and has its own timeout.
 
@@ -290,7 +290,7 @@ Each active recipient gets a dismissible Home notification and a separate messag
 
 System administrators can open **Admin console → Processes**. Designers who administer the model can also use **Monitor → Process Activity**. Choose **Repair** on the instance and select the step by name and token number. Check for parallel instances of the same step.
 
-Enter changed variables as JSON, for example `42`, `false`, `"Overnight"` or `[1, 2]`. Use ISO strings for dates and times. The running model version determines the type. Required values cannot be cleared. Only changed fields are sent. Changes and the selected action commit together. A stale dialog must be reopened.
+Enter changed variables as JSON, for example `42`, `false`, `"Overnight"` or `[1, 2]`. Use ISO strings for dates and times. For a User enter an active username in quotes. For Group, Document or Folder enter its ID in quotes. You must be able to read the document or folder. For a Document list enter a JSON array such as `["first-id", "second-id"]`. An invalid entry rejects the whole repair. The running model version determines the type. Required values cannot be cleared. Only changed fields are sent. Changes and the selected action commit together. A stale dialog must be reopened.
 
 | Action | Result |
 |---|---|

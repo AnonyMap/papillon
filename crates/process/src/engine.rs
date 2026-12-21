@@ -37,12 +37,16 @@ pub struct Token {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct State {
+    /// Opening values belong to the action, independent of editable process variables.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub update: Option<RecordUpdate>,
     /// Per predecessor arrival counts for first-of-each-round joins.
     #[serde(default)] pub first: BTreeMap<i64, BTreeMap<i64, u64>>,
     /// First arrival per pending round. Scheduling depends only on arrived, never on the clock.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")] pub join_times: BTreeMap<i64, VecDeque<i64>>,
     /// Recent successful visits (node, elapsed ms, blocked ms), and gateway edge totals.
     #[serde(default)] pub visits: VecDeque<(i64, i64, i64)>,
+    /// At capacity, distinguish a full history from one that has discarded samples.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub visits_trimmed: Option<bool>,
     #[serde(default)] pub paths: BTreeMap<i64, BTreeMap<i64, i64>>,
     pub next: i64, pub tokens: Vec<Token>, #[serde(default)] pub arrived: BTreeMap<i64, Vec<i64>>, #[serde(default)] pub done: BTreeMap<i64, i64>, #[serde(default)] pub log: Vec<(i64, String, String)> }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,8 +55,20 @@ pub enum Flow { Active, Completed, Failed }
 pub struct TaskSpec { pub token: i64, pub node: i64, pub name: String, pub assignees: Vec<Value>, pub inputs: Fields, pub deadline: Option<NaiveDateTime>, pub notify: bool }
 pub struct Started { pub id: i64, pub finished: Option<Fields> }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordUpdate {
+    pub record_type: String,
+    pub key: serde_json::Value,
+    pub original: serde_json::Value,
+}
+
+pub trait RecordCheck {
+    /// Whether this write saves the protected record, after checking nobody else changed it.
+    fn check_update(&self, update: &RecordUpdate, inputs: &Fields) -> R<bool>;
+}
+
 /// What the engine asks of the platform while a process runs.
-pub trait ProcHost: Host {
+pub trait ProcHost: Host + RecordCheck {
     fn designer(&self) -> R<Box<dyn ProcHost + '_>> { Err(ExprError::new("No active process designer")) }
     /// Group the service and its output mappings in one database savepoint.
     fn run_step(&self, step: &mut dyn FnMut() -> R<bool>) -> R<bool> { step() }
@@ -71,6 +87,7 @@ pub trait ProcHost: Host {
 }
 
 pub struct Engine<'a> { pub model: &'a Model, pub host: &'a dyn ProcHost, pub pid: i64, pub initiator: String, pub started: NaiveDateTime }
+pub const VISIT_LIMIT: usize = 500;
 const MAX_STEPS: usize = 10_000;
 
 impl<'a> Engine<'a> {
@@ -105,7 +122,12 @@ impl<'a> Engine<'a> {
             let join = t.join_started.filter(|&a| a > 0).map_or(0, |a| (start - a).max(0));
             let elapsed = (end - start).max(0);
             let blocked = t.waiting.map_or(0, |w| (end - w).clamp(0, elapsed));
-            if s.visits.len() >= 500 { s.visits.pop_front(); }
+            if s.visits.len() >= VISIT_LIMIT {
+                s.visits.pop_front();
+                s.visits_trimmed = Some(true);
+            } else if s.visits.len() + 1 == VISIT_LIMIT {
+                s.visits_trimmed = Some(false);
+            }
             s.visits.push_back((n.id, elapsed + join, blocked + join));
         }
         *s.done.entry(n.id).or_default() += 1;
@@ -333,7 +355,13 @@ impl<'a> Engine<'a> {
         }
         let env = self.env(pvs, Some(t));
         let inputs = self.inputs(&ctx, n, &env)?;
+        let mut protected = false;
+        if matches!(n.kind.as_str(), "internal3.write_records_to_source" | "internal3.write_records_to_source_23r3") {
+            if let Some(update) = &s.update { protected = self.host.check_update(update, &inputs)? }
+        }
         let results = if matches!(n.kind.as_str(), "core.0" | "core.7" | "internal.16") { Fields::new() } else { self.host.smart_service(&n.kind, &inputs)? };
+        // The process's own write is the change it was protecting. Later writes are its own
+        if protected { s.update = None; }
         // The step doesn't pause: the process carries on with Success and Error, as Appian documents. The history says why.
         if n.kind == "internal3.integration" && results.get("Success").is_some_and(|v| !v.truthy()) {
             let error = results.get("Error").unwrap_or(&Value::Null);

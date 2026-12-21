@@ -182,13 +182,39 @@ fn check_original(h: &PHost, rt: &str, key: &Value, original: &Value) -> Result<
     if unchanged(h, rt, key, original)? { return Ok(()) }
     crate::http::deny(409, "This record changed since you opened the form. Reopen it and apply your changes again.")
 }
-fn unchanged(h: &PHost, rt: &str, key: &Value, original: &Value) -> Result<bool> {
+impl papillon_process::RecordCheck for PHost<'_> {
+    fn check_update(&self, update: &papillon_process::RecordUpdate, inputs: &Fields) -> Result<bool, papillon_expr::ExprError> {
+        let rt = &update.record_type;
+        let key = Value::from_storage(&update.key);
+        let arg = |name: &str| inputs.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v);
+        let rows = arg("Records").unwrap_or(&Value::Null).items();
+        // The generated expression returns an empty list if the row disappeared.
+        // Other Write Records steps may be saving unrelated records.
+        if !rows.is_empty() {
+            let table = self.record_table(&Value::obj("recordType", rt))?;
+            let explicit = arg("RecordType").filter(|v| !v.is_null()).map(|v| self.readable_record(v)).transpose()?;
+            let matches = rows.iter().any(|r| {
+                let same_type = explicit.as_ref().map_or_else(|| matches!(r, Value::Typed(id, _) if &**id == rt), |o| o.uuid == *rt);
+                // Keys can arrive as text or numbers
+                same_type && table.cols.iter().filter(|c| c.key).any(|c| r.field(&c.name).is_some_and(|v| !v.is_null() && v.to_text() == key.to_text()))
+            });
+            if !matches { return Ok(false) }
+        }
+        if unchanged_for(self, rt, &key, &Value::from_storage(&update.original), true).map_err(|e| papillon_expr::ExprError::new(e.to_string()))? { return Ok(true) }
+        Err(papillon_expr::ExprError::new("This record changed since the form opened. Reopen the record and apply the changes again"))
+    }
+}
+fn unchanged(h: &PHost, rt: &str, key: &Value, original: &Value) -> Result<bool> { unchanged_for(h, rt, key, original, false) }
+/// In a process, someone other than the opener may move it on, and field security can show
+/// them different fields. Compare only fields both of them can see.
+fn unchanged_for(h: &PHost, rt: &str, key: &Value, original: &Value, shared: bool) -> Result<bool> {
     let table = h.record_table(&Value::obj("recordType", rt))?;
     table.lock_row(&mut **h.c.borrow_mut(), key)?;
     // Screen state keeps milliseconds, and a database can hold microseconds
     let kept = |v: Option<&Value>| v.map(|v| Value::from_storage(&v.to_storage()));
     Ok(row(h, rt, &key.to_json(), vec![])?.is_some_and(|r| table.cols.iter().all(|col|
-        col.calc.is_some() || kept(r.field(&col.name)) == kept(original.field(&col.name)))))
+        col.calc.is_some() || (shared && (original.field(&col.name).is_none() || r.field(&col.name).is_none()))
+            || kept(r.field(&col.name)) == kept(original.field(&col.name)))))
 }
 /// The stored fields of a row, kept when a form opens to notice someone else's change.
 fn snapshot(cols: &[records::Col], r: &Value) -> Value {
@@ -1135,14 +1161,16 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         if let Some((m, pv)) = &scr.start {
             let o = h.reg.get(m).context("This action isn't here")?;
             let values = saved(&ctx, "pv", pv);
-            // Generated Update keeps the untouched opening snapshot in screen state.
-            // Also protect older screens that predate the action snapshot.
-            if let (Some(original), Some(key), Some(rt)) = (values.get("papillonOriginal"), values.get("identifier"), src["recordType"].as_str()) {
-                if !values.get("cancel").is_some_and(Value::truthy) {
+            let started = match (values.get("papillonOriginal"), values.get("identifier"), src["recordType"].as_str()) {
+                (Some(original), Some(key), Some(rt)) if !values.get("cancel").is_some_and(Value::truthy) => {
                     check_original(h, rt, key, original)?;
+                    let original = opened.as_ref().map(|(v, _)| v).unwrap_or(original);
+                    proc::start_update(h, &o, &values, papillon_process::RecordUpdate {
+                        record_type: rt.into(), key: key.to_storage(), original: original.to_storage(),
+                    })?
                 }
-            }
-            let started = proc::start(h, &o, &values, None)?;
+                _ => proc::start(h, &o, &values, None)?,
+            };
             if o.model()?.nodes.iter().filter(|n| n.kind == "core.0" && !n.message_start && n.schedule.is_none()).count() == 1 {
                 next = proc::next_task(h, started.id, 0, 0)?;
             }

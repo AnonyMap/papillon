@@ -463,7 +463,7 @@ export function repairButton(p, reload) {
     }
     show();
     dialog('Repair process ' + p.id, [h('h3', {}, p.name), x.tokens.length > 0 && field('Step', step), choices,
-      h('h3', {}, 'Process variables'), h('p', { class: 'muted' }, 'Use JSON values such as 42, true, "text", "2026-12-17", [1,2] or null. Changes apply before the selected action.'), inputs],
+      h('h3', {}, 'Process variables'), h('p', { class: 'muted' }, 'Use JSON values such as 42, true, "text", "2026-12-17", [1,2] or null. Quote usernames and document, group or folder IDs. For a list use ["id1","id2"]. Changes apply before the selected action.'), inputs],
     [['Cancel', () => {}], ['Apply', async () => {
       const variables = Object.fromEntries([...edits].map(([k, raw]) => {
         try { return [k, JSON.parse(raw)]; } catch { throw new Error('Enter valid JSON for ' + k); }

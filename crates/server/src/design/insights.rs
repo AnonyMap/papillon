@@ -279,7 +279,7 @@ fn report(h: &PHost, j: &J, deadline: &Deadline) -> Result<J> {
             }
         }
     }
-    let (mut steps, paths) = history(h, &ids, &index, &live, &archived, deadline)?;
+    let (mut steps, paths, trimmed) = history(h, &ids, &index, &live, &archived, deadline)?;
     deadline.before_query(h)?;
     let (owners, tasks, late) = assignments(h, &live, &index, &mut steps, &managed, &drill)?;
     if steps.len() + paths.len() + owners.len() > MAX_GROUPS {
@@ -289,7 +289,7 @@ fn report(h: &PHost, j: &J, deadline: &Deadline) -> Result<J> {
     let daily: Vec<_> = days.into_iter().map(|(day, (a, b))| {
         json!({"day":day,"startedCount":a.len(),"completedCount":b.len(),"started":drill.refs(&a),"completed":drill.refs(&b)})
     }).collect();
-    Ok(json!({"runs":runs,"startedCount":started.len(),"completedCount":completed.len(),
+    Ok(json!({"trimmedHistories":trimmed,"runs":runs,"startedCount":started.len(),"completedCount":completed.len(),
         "started":drill.refs(&started),"completed":drill.refs(&completed),"cycle":stats(&mut cycles),"measured":drill.refs(&measured),
         "days":daily,"steps":ranked,"paths":routes,"people":owners,"taskCount":tasks.n,"lateCount":late.n,
         "taskRuns":drill.refs(&tasks.runs),"lateRuns":drill.refs(&late.runs)}))
@@ -300,7 +300,8 @@ type Index = HashMap<i64, (usize, String)>;
 type Steps = BTreeMap<(String, i64), Step>;
 type Paths = BTreeMap<(String, i64, i64), Count>;
 
-fn history(h: &PHost, ids: &[String], index: &Index, live: &[i64], archived: &[i64], deadline: &Deadline) -> Result<(Steps, Paths)> {
+fn history(h: &PHost, ids: &[String], index: &Index, live: &[i64], archived: &[i64], deadline: &Deadline) -> Result<(Steps, Paths, usize)> {
+    let mut trimmed = 0;
     let mut steps = Steps::new();
     let mut paths = Paths::new();
     let mut samples = 0;
@@ -319,14 +320,21 @@ fn history(h: &PHost, ids: &[String], index: &Index, live: &[i64], archived: &[i
         let open = if col == "state" { pending } else { "'[]'::jsonb" };
         let query = format!("select id, coalesce(nullif({col}->'done','null'),(select jsonb_object_agg(node,n) from
                 (select e->>0 node,count(*) n from jsonb_array_elements({col}->'{log}') e where e->>1='completed' group by 1) d),'{{}}'),
-                coalesce(nullif({col}->'visits','null'),'[]'),coalesce(nullif({col}->'paths','null'),'{{}}'),{open}
-                from {table} where id=any($1) and model=any($2)");
+                coalesce(nullif({col}->'visits','null'),'[]'),coalesce(nullif({col}->'paths','null'),'{{}}'),{open},
+                ({col}->>'visits_trimmed')::boolean from {table} where id=any($1) and model=any($2)");
         for chunk in keys.chunks(100) {
             deadline.before_query(h)?;
             for r in h.c.borrow_mut().query(&query, &[&chunk, &ids])? {
                 let (i, m) = &index[&r.get::<_, i64>(0)];
                 let mut done: BTreeMap<i64, i64> = serde_json::from_value(r.get(1))?;
                 let visits: Vec<(i64, i64, i64)> = serde_json::from_value(r.get(2))?;
+                // Older processes have no flag. Only infer rollover for a full history
+                // with more completed visits than samples, before adding open tokens.
+                if r.get::<_, Option<bool>>(5).unwrap_or_else(|| {
+                    visits.len() == papillon_process::engine::VISIT_LIMIT && done.values().sum::<i64>() > visits.len() as i64
+                }) {
+                    trimmed += 1;
+                }
                 let edges: BTreeMap<i64, BTreeMap<i64, usize>> = serde_json::from_value(r.get(3))?;
                 let open: Vec<(i64, usize, Option<i64>)> = serde_json::from_value(r.get(4))?;
                 samples += open.len() + done.len() + visits.len() + edges.values().map(BTreeMap::len).sum::<usize>();
@@ -365,7 +373,7 @@ fn history(h: &PHost, ids: &[String], index: &Index, live: &[i64], archived: &[i
             }
         }
     }
-    Ok((steps, paths))
+    Ok((steps, paths, trimmed))
 }
 
 fn assignments(h: &PHost, live: &[i64], index: &Index, steps: &mut Steps, managed: &[&str], drill: &Drill) -> Result<(Vec<J>, Count, Count)> {

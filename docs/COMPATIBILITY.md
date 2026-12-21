@@ -264,7 +264,7 @@ In a record type’s user filter definition, `rf!cost` identifies the current ty
 
 Papillon stores the record header background color in a `<?papillon-record-color #384659?>` processing instruction inside `recordTypeHaul`. The matching Appian XML setting is unverified. Clearing the color removes the instruction. Generated forms, record views and actions use the usual interface, record type and process model objects. See [Generate forms and a summary](DATA.md#generate-forms-and-a-summary). These exports have not been tested in Appian.
 
-Generated Create models on tables with user-supplied keys use a Papillon Write Records input, `PapillonInsertOnly`, to prevent an existing key from updating a row. Generated Update actions pass `papillonOriginal` in their context. Papillon checks visible base fields under a row lock on submit. A task or timer before Write Records ends that transaction and leaves the later write unprotected. Keep the context and variable together when editing the action. Direct process starts bypass this form check. Existing generated models retain their original behavior and permissions.
+Generated Create models on tables with user-supplied keys use a Papillon Write Records input, `PapillonInsertOnly`, to prevent an existing key from updating a row. Generated Update actions pass `papillonOriginal` in their context. Papillon checks visible base fields under a row lock on submit. New form submissions also keep the opening values in process state. Write Records checks the row again under lock after waits and on retries. Processes already waiting without a snapshot cannot make this check. Keep the context and variable together when editing the action. Direct process starts bypass this form check. Existing models need no regeneration if they already pass `papillonOriginal`.
 
 Record-backed dropdowns, radio buttons and checkboxes list up to 5,000 rows. Beyond that they use a searchable list with pages of 50 plus still-visible saved selections. Searches and saves repeat the record filters with current permissions. If the source rejects a label search, the control shows no matches. Key validation still requires a successful lookup. Data Preview searches and pages through related keys beyond 5,000. Decimal and Date choices use the same typed values for display and submission.
 
@@ -283,9 +283,13 @@ Record-backed dropdowns, radio buttons and checkboxes list up to 5,000 rows. Bey
 
 An exported XOR gateway can have a rule with destination `-1`. The meaning of this sentinel is unverified. When there is just one rule and two paths, one explicitly the default and the other going directly to an end node, Papillon follows the end path on a match. Import and `check` flag this choice for review. Other matches with an unset destination pause the process. Confirm the intended destination before deployment.
 
-### Scheduled starts and process alerts
+### Scheduled starts, alerts and monitoring
 
 The process XML writer lives in `crates/process/src/model.rs`. We inferred the start format from intermediate timers. A `core.0` node carries `pre-triggers/timer-trigger/schedule` with absolute and recurring flags, a local ISO `dateTimeExpr`, `timeZone` and `businessCalendar`. Papillon uses a `papillonRecurrence` child for the repeat unit, interval, ISO weekdays (Monday is 1) and month day. Only this marked format activates a start schedule. An unrecognized timer in a foreign package does not automatically launch processes.
+
+Monitor repairs accept active usernames and group, document and folder IDs as JSON strings, including lists. Papillon checks access to documents and folders and stores typed references.
+
+Observatory marks timing rollover in live and archived process history. Reports and CSV warn when older samples have dropped out of the 500 most recent timed visits per process. Visit totals still include earlier completions.
 
 Under `pm/papillonAlerts`, recipients use the same assignee elements as tasks. The environment default, queued jobs, notifications and instance repairs stay in the database. These extensions round-trip within Papillon. Neither the recurrence fields nor the alert format has been verified against a real Appian export or importer.
 
