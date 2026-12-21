@@ -31,7 +31,7 @@ fn title_fields(ctx: &Ctx, rt: &crate::store::Obj) -> Vec<Value> {
 }
 fn map(f: &[(&str, Value)]) -> Value { Value::map(f.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()) }
 
-fn records(h: &PHost, ctx: &Ctx, c: &Value, q: &str) -> Result<Vec<Choice>> {
+fn records(h: &PHost, ctx: &Ctx, c: &Value, q: &str, page: u32) -> Result<Vec<Choice>> {
     let rt = h.readable_record(c.field("recordType").context("Choose a record type")?)?;
     let shape = h.guards()?.strip(crate::records::Table::shape(&h.reg, &rt)?);
     let key = shape.cols.iter().find(|c| c.key).context("This record type has no primary key")?.name.clone();
@@ -52,7 +52,8 @@ fn records(h: &PHost, ctx: &Ctx, c: &Value, q: &str) -> Result<Vec<Choice>> {
     let mut all = vec![any];
     all.extend(c.field("filters").map(Value::items).unwrap_or_default().into_iter().filter(|x| !x.is_null()));
     a.insert("filters".into(), Value::list(all));
-    a.insert("pagingInfo".into(), map(&[("startIndex", Value::Int(1)), ("batchSize", Value::Int(LIMIT as i64))]));
+    a.insert("fetchTotalCount".into(), Value::Bool(false));
+    a.insert("pagingInfo".into(), map(&[("startIndex", Value::Int(1 + i64::from(page) * LIMIT as i64)), ("batchSize", Value::Int(LIMIT as i64 + 1))]));
     Ok(h.query("queryrecordtype", &a)?.rows.into_iter().map(|r| { let id = r.field(&key).cloned().unwrap_or(Value::Null); let t = title(ctx, &rt, src, &r, &id); (id, t) }).collect())
 }
 
@@ -94,7 +95,21 @@ pub fn allowed(h: &PHost, c: &Value, x: &Value) -> Result<bool> {
 }
 
 /// The choices a picker offers for what someone typed.
-pub fn suggest(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, q: &str) -> Result<Vec<Choice>> {
+pub fn suggest(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, q: &str, page: &J) -> Result<(Vec<Choice>, bool)> {
+    if kind(c) == "pickerFieldRecords" {
+        if h.portal_screen.borrow().is_some() { bail!("This picker requires sign-in") }
+        let page = if page.is_null() { 0 } else { page.as_u64().and_then(|n| u32::try_from(n).ok()).context("Invalid suggestion page")? };
+        let q = q.trim();
+        if q.is_empty() || q.len() > 400 { return Ok((vec![], false)) }
+        let mut found = records(h, ctx, c, q, page)?;
+        let more = found.len() > LIMIT;
+        found.truncate(LIMIT);
+        return Ok((found, more))
+    }
+    Ok((other_suggestions(h, ctx, env, c, q)?, false))
+}
+
+fn other_suggestions(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, q: &str) -> Result<Vec<Choice>> {
     let q = q.trim();
     let k = kind(c);
     if q.is_empty() || q.len() > 400 { return Ok(vec![]) }
@@ -107,7 +122,6 @@ pub fn suggest(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, q: &str) -> Result<Ve
     }
     // Everything else lists people, files or records, which portal visitors never see
     if h.portal_screen.borrow().is_some() { bail!("This picker requires sign-in") }
-    if k == "pickerFieldRecords" { return records(h, ctx, c, q) }
     let like = format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
     let low = q.to_lowercase();
     let mut out = vec![];
@@ -154,7 +168,7 @@ pub fn chosen(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J) -> Result<Value
     if let Some(a) = v["add"].as_object() {
         let (q, label) = (a.get("q").and_then(J::as_str).unwrap_or(""), a.get("label").and_then(J::as_str).unwrap_or(""));
         let at = a.get("at").and_then(J::as_u64).unwrap_or(u64::MAX) as usize;
-        let (id, _) = suggest(h, ctx, env, c, q)?.into_iter().nth(at).filter(|(_, l)| l == label).context("That isn't one of the choices any more. Search again")?;
+        let (id, _) = suggest(h, ctx, env, c, q, &v["add"]["page"])?.0.into_iter().nth(at).filter(|(_, l)| l == label).context("That isn't one of the choices any more. Search again")?;
         if !l.contains(&id) { l.push(id) }
     }
     let max = c.field("maxSelections").and_then(Value::int).unwrap_or(i64::MAX);

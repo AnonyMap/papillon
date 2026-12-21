@@ -290,6 +290,10 @@ pub fn export(h: &PHost, id: &str, screen_id: Option<String>, format: Option<Str
     download_grid(h, &ctx, &rt.name, format, || Ok(ctx.run(&expr, &env)?))
 }
 
+fn grid_downloads(src: &J) -> bool {
+    matches!(s(src,"kind"), "preview" | "report" | "page" | "record" | "recordList")
+}
+
 /// Re-evaluate the selected grid in private UI state. Export never advances
 /// the live page or applies a save. The caller supplies no expressions.
 pub fn export_grid(h: &PHost, screen_id: &str, id: &str, format: Option<String>) -> Result<crate::http::Resp> {
@@ -297,7 +301,7 @@ pub fn export_grid(h: &PHost, screen_id: &str, id: &str, format: Option<String>)
     let row = h.c.borrow_mut().query_opt("select source,state from pp_ui where id=$1 and username=$2 and expires>now()",
         &[&screen_id, &h.user.username])?.context("Reload this screen")?;
     let src: J = row.get(0);
-    if !matches!(s(&src,"kind"), "preview" | "report" | "page" | "record" | "recordList") { bail!("Open a signed-in page or report") }
+    if !grid_downloads(&src) { bail!("Open a signed-in page or report") }
     let mut ctx = Ctx::with_state(h, UiState::from_json(&row.get(1)));
     ctx.page_width = src["pageWidth"].as_u64();
     let scr = screen(h, &ctx, &src)?;
@@ -487,10 +491,11 @@ pub fn nav(h: &PHost, list: &J) -> Vec<J> {
 // Resolve history at display time. A component kept in screen state must never cache an
 // earlier viewer's history or bypass a later change to the record's access rules.
 /// Event records use the same row and field guards as a record grid.
-fn record_events(h: &PHost, sources: &Value) -> Result<J> {
+fn record_events(h: &PHost, sources: &Value, page: i64) -> Result<(J, bool)> {
     let ctx = Ctx::new(h);
     let mut events = vec![];
-    for source in sources.items().into_iter().take(20) {
+    let mut more = false;
+    for source in sources.items() {
         let mut q = Fields::new();
         for k in ["recordType", "filters"] {
             if let Some(v) = source.field(k) { q.insert(k.into(), v.clone()); }
@@ -508,8 +513,11 @@ fn record_events(h: &PHost, sources: &Value) -> Result<J> {
         let timestamp = source.field("timestamp").context("Choose an event timestamp")?;
         let sort = Value::map([("field".into(), timestamp.clone()), ("ascending".into(), Value::Bool(false))].into());
         q.insert("fields".into(), Value::list(fields));
-        q.insert("pagingInfo".into(), Value::map([("startIndex".into(), Value::Int(1)), ("batchSize".into(), Value::Int(100)), ("sort".into(), sort)].into()));
-        for row in ctx.host.query("queryrecordtype", &q)?.rows {
+        q.insert("pagingInfo".into(), Value::map([("startIndex".into(), Value::Int(1 + page * 100)), ("batchSize".into(), Value::Int(101)), ("sort".into(), sort)].into()));
+        q.insert("fetchTotalCount".into(), Value::Bool(false));
+        let rows = ctx.host.query("queryrecordtype", &q)?.rows;
+        more |= rows.len() > 100;
+        for row in rows.into_iter().take(100) {
             let read = |key: &str| -> Result<Value> {
                 let Some(v) = source.field(key) else { return Ok(Value::Null) };
                 let mut value = v.clone();
@@ -531,10 +539,10 @@ fn record_events(h: &PHost, sources: &Value) -> Result<J> {
         }
     }
     events.sort_by(|a,b| b["at"].as_str().cmp(&a["at"].as_str()));
-    Ok(J::Array(events))
+    Ok((J::Array(events), more))
 }
 
-fn event_list(h: &PHost, fields: &Fields) -> Result<J> {
+fn event_list(h: &PHost, fields: &Fields, page: i64) -> Result<J> {
     let mut out = J::Object(fields.iter()
         .filter(|(k, _)| matches!(k.as_str(), "#t" | "#id" | "#span" | "label" | "labelPosition" | "instructions" | "marginAbove" | "marginBelow" | "showSearchBox" | "showReverseSortButton"))
         .map(|(k, v)| Ok((k.clone(), view(h, v, false)?))).collect::<Result<_>>()?);
@@ -543,8 +551,8 @@ fn event_list(h: &PHost, fields: &Fields) -> Result<J> {
     if h.reg.of("portal").iter().any(|p| p.data["serviceAccount"].as_str().is_some_and(|a| a.eq_ignore_ascii_case(&h.user.username))) { return Ok(out) }
     if let Some(sources) = fields.get("eventData") {
         // One source this person can't read mustn't take the whole screen down
-        match h.step(|| record_events(h, sources).map_err(|e| papillon_expr::ExprError::new(format!("{e:#}")))) {
-            Ok(events) => out["events"] = events,
+        match h.step(|| record_events(h, sources, page).map_err(|e| papillon_expr::ExprError::new(format!("{e:#}")))) {
+            Ok((events, more)) => { out["events"] = events; out["more"] = json!(more); }
             Err(_) => out["unavailable"] = json!(true),
         }
         return Ok(out)
@@ -554,10 +562,10 @@ fn event_list(h: &PHost, fields: &Fields) -> Result<J> {
     let Ok(table) = h.record_table(rt) else { return Ok(out) };
     let events = h.step(|| {
         let guards = h.guards()?;
-        table.history(&mut **h.c.borrow_mut(), id, &h.reg, &guards, fields, &h.reader())
+        table.history(&mut **h.c.borrow_mut(), id, &h.reg, &guards, fields, &h.reader(), page)
     });
     match events {
-        Ok(events) if events.is_array() => out["events"] = events,
+        Ok((events, more)) if events.is_array() => { out["events"] = events; out["more"] = json!(more); }
         Err(_) => out["unavailable"] = json!(true),
         _ => {}
     }
@@ -592,13 +600,13 @@ fn action_item(h: &PHost, m: &Fields, out: &mut serde_json::Map<String, J>) -> R
 fn view(h: &PHost, v: &Value, interactive: bool) -> Result<J> {
     Ok(match v {
         Value::List(l) => J::Array(l.iter().map(|x| view(h, x, interactive)).collect::<Result<_>>()?),
-        Value::Map(m) if matches!(m.get("#t"), Some(Value::Text(k)) if matches!(&**k, "eventHistoryList" | "eventHistoryListField")) => event_list(h, m)?,
+        Value::Map(m) if matches!(m.get("#t"), Some(Value::Text(k)) if matches!(&**k, "eventHistoryList" | "eventHistoryListField")) => event_list(h, m, 0)?,
         Value::Map(m) | Value::Typed(_, m) => {
             let password = interactive && m.contains_key("#id") && kind(v) == "encryptedTextField";
             let mut out = serde_json::Map::new();
             for (k, item) in m.iter() {
                 let field = match (k.as_str(), item) {
-                    ("#scope" | "#choices", _) => continue,
+                    ("#scope" | "#choices" | "#choiceQuery", _) => continue,
                     ("value", Value::Encrypted(secret)) if password => J::String(secret.open()?),
                     (_, Value::Func(_)) => J::Bool(true),
                     _ => view(h, item, interactive)?,
@@ -720,9 +728,18 @@ fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J) -> Result<Value> 
     let ty = match k.as_str() { "integerField" => "Integer", "floatingPointField" => "Decimal", "dateField" => "Date", "dateTimeField" => "DateTime", "toggleField" | "booleanCheckboxField" => "Boolean", "textField" | "paragraphField" | "styledTextEditorField" | "barcodeField" => "Text", _ => "" };
     if !ty.is_empty() { let x = Value::from_json(v); return Ok(if x.is_empty() { Value::Null } else { x.cast(ty)? }) }
     if k.contains("dropdownField") || k.contains("DropdownField") || k.starts_with("radioButtonField") || k.starts_with("checkboxField") || k == "cardChoiceField" {
-        let n = c.field("choiceValues").or(c.field("data")).map(|v| v.items()).unwrap_or_default();
+        let mut n = c.field("choiceValues").or(c.field("data")).map(|v| v.items()).unwrap_or_default();
         let many = k.starts_with("checkbox") || k.starts_with("multiple");
         if c.field("choiceValue").is_some() && !v.is_null() {
+            if on(c, "#choiceLimit") {
+                let missing: Vec<_> = v.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(v)).iter()
+                    .filter_map(|x| x.get("recordChoice")).map(Value::from_json)
+                    .filter(|key| !key.is_null() && !n.contains(key)).collect();
+                if !missing.is_empty() {
+                    let (found, _) = ctx.record_choices(c.fields().unwrap(), "", 0, &missing)?;
+                    n.extend(found.into_iter().map(|(key, _)| key));
+                }
+            }
             let offered = |x: &J| -> Result<Value> {
                 let key = Value::from_json(x.get("recordChoice").context("Choose a record")?);
                 n.iter().find(|item| **item == key).cloned().context("That record is no longer available")
@@ -838,7 +855,7 @@ fn open_screen(h: &PHost, src: &J) -> Result<J> {
     if let Some(task) = &scr.task { src["#taskVersion"] = json!(task.version); }
     let hours: i32 = h.app.cfg.effective(&mut h.c.borrow_mut(), "cleanup.screen-hours")?.parse()?;
     h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + make_interval(hours => $5))", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json(), &hours])?;
-    let mut result = json!({ "screen": id, "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "zone": h.user.zone, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"shared":t.shared, "reassign":t.can_reassign(&h.user), "return":t.can_return})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src)? });
+    let mut result = json!({ "screen": id, "gridDownloads": grid_downloads(&src), "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "zone": h.user.zone, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"shared":t.shared, "reassign":t.can_reassign(&h.user), "return":t.can_return})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src)? });
     if let Some(profile) = performance { result["performance"] = profile }
     Ok(result)
 }
@@ -866,12 +883,16 @@ fn record_meta(h: &PHost, ctx: &Ctx, src: &J, env: &Env) -> Result<J> {
     let show = |e: &str| e.trim().is_empty() || ctx.run(e, env).is_ok_and(|v| v.truthy());
     let actions: Vec<J> = rt.data["actions"].as_array().into_iter().flatten().filter(|a| (a["list"] == true) == list && a["target"].as_str().and_then(|t| h.reg.get(t)).is_some_and(|o| h.can(&o) >= Level::Viewer) && show(&visible(a))).map(|a| json!({ "uuid": a["uuid"], "target": a["target"], "description": a["description"], "icon": a["icon"], "dialogSize": a["dialogSize"], "title": if a["titleIsExpr"] == true { ctx.run(s(a, "title"), env).map(|v| v.to_text()).unwrap_or_default() } else { s(a, "title").into() } })).collect();
     let views: Vec<J> = rt.data["views"].as_array().into_iter().flatten().filter(|v| !list && show(&visible(v))).map(|v| { let n = s(v, "name"); json!({ "url": v["url"], "name": ctx.run(n, env).map(|x| x.to_text()).ok().filter(|x| !x.is_empty()).unwrap_or_else(|| if n.contains("SummaryViewName") { "Summary".into() } else { s(v, "url").into() }) }) }).collect();
-    let history = if !list && rt.data["events"] == true {
-        let id = env.get("rv", "identifier").context("Missing record identifier")?;
-        let guards = h.guards()?;
-        guards.strip(records::Table::record(&h.reg, &rt)?).history(&mut **h.c.borrow_mut(), &id.value, &h.reg, &guards, &Fields::new(), &h.reader())?
-    } else { J::Null };
-    Ok(json!({ "type": rt.uuid, "headerColor": rt.data["headerColor"], "actions": actions, "views": views, "history": history }))
+    let (history, more) = if !list && rt.data["events"] == true {
+        record_history(h, env, &rt, 0)?
+    } else { (J::Null, false) };
+    Ok(json!({ "type": rt.uuid, "headerColor": rt.data["headerColor"], "actions": actions, "views": views, "history": history, "more": more }))
+}
+
+fn record_history(h: &PHost, env: &Env, rt: &crate::store::Obj, page: i64) -> Result<(J, bool)> {
+    let id = env.get("rv", "identifier").context("Missing record identifier")?;
+    let guards = h.guards()?;
+    Ok(guards.strip(records::Table::record(&h.reg, rt)?).history(&mut **h.c.borrow_mut(), &id.value, &h.reg, &guards, &Fields::new(), &h.reader(), page)?)
 }
 
 /// Handles one click or change: runs its saves, then evaluates the screen again.
@@ -905,6 +926,18 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     }
     let profile = src["kind"] == "preview" && ev["performance"].as_bool().unwrap_or(src["performance"] == true);
     if profile && ev["refresh"] == true { ctx.start_profile(); }
+    // Read the next page from the current screen without advancing its revision.
+    if let Some(page) = ev.get("historyPage") {
+        let page = page.as_u64().and_then(|n| u32::try_from(n).ok()).context("Invalid history page")? as i64;
+        if s(ev, "id").is_empty() && src["kind"] == "record" {
+            let rt = h.reg.get(s(&src, "type")).filter(|o| o.data["events"] == true).context("History unavailable")?;
+            let (events, more) = record_history(h, &scr.env, &rt, page)?;
+            return Ok(json!({"events": events, "more": more}))
+        }
+        let tree = h.rendering(|| ctx.run(&scr.expr, &scr.env))?;
+        let c = find(&tree, s(ev, "id")).filter(|c| matches!(kind(c).as_str(), "eventHistoryList" | "eventHistoryListField")).context("History unavailable")?;
+        return event_list(h, c.fields().unwrap(), page)
+    }
     let (tree, ui) = show(h, &ctx, &scr)?;
     if ev["refresh"] == true {
         let mut state = ctx.ui.borrow().to_json();
@@ -920,9 +953,16 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     }
     let c = find(&tree, s(ev, "id")).context("That control is no longer on the screen")?;
     if on(&c, "disabled") || on(&c, "readOnly") { bail!("This control can't be changed") }
+    if let Some(search) = ev["choiceSearch"].as_str() {
+        let page = ev["page"].as_u64().and_then(|n| u32::try_from(n).ok()).context("Invalid choice page")?;
+        if search.len() > 400 || !on(&c, "#choiceLimit") { bail!("Invalid record search") }
+        let (choices, more) = ctx.record_choices(c.fields().unwrap(), search, page, &[])?;
+        return Ok(json!({"choices": choices.into_iter().map(|(v, label)| json!({"value": v.to_json(), "label": label})).collect::<Vec<_>>(), "more": more}))
+    }
     if let Some(q) = ev["suggest"].as_str() {
         if !kind(&c).starts_with("pickerField") { bail!("This control has no suggestions") }
-        return Ok(json!({"suggestions": crate::pick::listed(&h.rendering(|| crate::pick::suggest(h, &ctx, &scr.env, &c, q))?), "revision": revision}))
+        let (choices, more) = h.rendering(|| crate::pick::suggest(h, &ctx, &scr.env, &c, q, &ev["page"]))?;
+        return Ok(json!({"suggestions": crate::pick::listed(&choices), "more": more, "revision": revision}))
     }
     if matches!(kind(&c).as_str(), "startProcessLink" | "recordActionItem") {
         if src["kind"] == "portal" { bail!("Process links require sign-in") }

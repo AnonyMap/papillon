@@ -383,19 +383,20 @@ def studio(g, url, tag, shot, done, network=True):
         }""")
         assert selected == [[7,1], [7,1,2], [7,2]], selected
         done("rapid grid checks and unchecks keep earlier picks, including other pages")
-        # The database test checks the 5,000-row boundary. Exercise its preview flag here.
+        # Exercise the paged field with an existing selection outside the first page.
         def capped(route):
             response = route.fetch()
             body = response.json()
             if isinstance(body.get("ui"),dict) and body["ui"].get("label")=="Saved zone":
-                body["ui"]["#choiceLimit"]=True
+                body["ui"].update({"#choiceLimit":True,"#choiceCount":1})
             route.fulfill(response=response,json=body)
         g.route("**/suite/api/screen", capped)
         box.fill('a!dropdownField(label:"Saved zone", choiceValues:{1,5010}, choiceLabels:{"First","Last"}, value:5010)')
-        expect(canvas).to_contain_text("5,000-row limit")
-        expect(canvas.locator("select option:checked")).to_have_text("Last")
+        expect(canvas).to_contain_text("Search and page through record choices")
+        expect(canvas.locator(".chip")).to_contain_text("Last")
+        expect(canvas.get_by_role("button",name="Next choices")).to_be_visible()
         g.unroute("**/suite/api/screen", capped)
-        done("interface editor warns about capped record choices and displays the saved selection")
+        done("interface editor offers paging and displays the saved selection")
         box.fill('a!localVariables(local!stars: 0, {a!starRating(label: "Rate", maximum: 5, ratingValue: local!stars, ratingSaveInto: local!stars), a!richTextDisplayField(value: "Rated " & local!stars)})')
         g.get_by_label("Preview", exact=True).check()
         frame = canvas.locator('iframe[title="Rate"]')

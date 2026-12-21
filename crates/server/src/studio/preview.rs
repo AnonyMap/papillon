@@ -96,8 +96,11 @@ fn sample(h: &PHost, c: &Col, i: usize) -> J {
 }
 
 // Query as the editor. Rebuild the choices on submission so stale or forged keys fail.
-fn choices(h: &PHost, o: &Obj, t: &Table) -> Result<J> {
+fn choices(h: &PHost, o: &Obj, t: &Table, request: &J) -> Result<(J, Vec<String>)> {
     let mut out = json!({});
+    let mut more = vec![];
+    let action = request["action"].as_str().unwrap_or("");
+    let size = if action == "sample" { 100 } else { 50 };
     for r in o.data["relationships"]
         .as_array()
         .into_iter()
@@ -105,30 +108,47 @@ fn choices(h: &PHost, o: &Obj, t: &Table) -> Result<J> {
         .filter(|r| r["type"] == "MANY_TO_ONE" || r["type"] == "ONE_TO_ONE")
     {
         let from = t.col(r["from"].as_str().unwrap_or(""))?;
-        if from.key || from.calc.is_some() {
+        if from.key || from.calc.is_some() || (action == "choices" && request["field"] != from.name) {
             continue;
         }
         let target = need(h, r["target"].as_str().unwrap_or(""), Level::Viewer)?;
-        let other = Table::record(&h.reg, &target)?;
+        let other = h.guards()?.strip(Table::record(&h.reg, &target)?);
         let to = other.col(r["to"].as_str().unwrap_or(""))?;
         let title = other
             .cols
             .iter()
             .find(|x| !x.key && matches!(kind(x).as_str(), "text" | "string"))
             .unwrap_or(to);
-        let args = [
-            ("recordType".into(), Value::obj("recordType", &target.uuid)),
-            (
-                "pagingInfo".into(),
-                Value::from_json(&json!({"startIndex":1,"batchSize":5000})),
-            ),
-            ("fetchTotalCount".into(), Value::Bool(false)),
-        ]
-        .into();
+        let mut start = 1;
+        let mut args = papillon_expr::value::Fields::new();
+        args.insert("recordType".into(), Value::obj("recordType", &target.uuid));
+        args.insert("fetchTotalCount".into(), Value::Bool(false));
+        if action == "choices" {
+            let page = request["page"].as_u64().and_then(|n| u32::try_from(n).ok()).context("Invalid choice page")?;
+            start += i64::from(page) * size;
+            let search = request["search"].as_str().unwrap_or("").trim();
+            ensure!(search.len() <= 400, "Search text too long");
+            if !search.is_empty() {
+                args.insert("filters".into(), Value::from_json(&json!({
+                    "#t":"queryFilter", "field":title.name, "operator":"includes", "value":search
+                })));
+            }
+        } else if action == "add" {
+            let key = checked(h, from, &request["row"][&from.name])?;
+            if key.is_null() { continue }
+            args.insert("filters".into(), Value::from_json(&json!({
+                "#t":"queryFilter", "field":to.name, "operator":"=", "value":key.to_json()
+            })));
+        }
+        args.insert("pagingInfo".into(), Value::from_json(&json!({"startIndex":start,"batchSize":size+1})));
         let page = papillon_expr::Host::query(h, "queryrecordtype", &args)?;
+        if page.rows.len() > size as usize {
+            more.push(from.name.clone());
+        }
         let values: Vec<J> = page
             .rows
             .iter()
+            .take(size as usize)
             .filter_map(|row| {
                 let v = row.field(&to.name).filter(|x| !x.is_empty())?;
                 let label = row.field(&title.name).filter(|x| !x.is_empty()).unwrap_or(v);
@@ -138,7 +158,7 @@ fn choices(h: &PHost, o: &Obj, t: &Table) -> Result<J> {
         ensure!(out[&from.name].is_null(), "Multiple relationships use {}", from.name);
         out[&from.name] = json!(values);
     }
-    Ok(out)
+    Ok((out, more))
 }
 
 pub(super) fn apply(host: &PHost, id: &str, j: &J) -> Result<J> {
@@ -186,11 +206,16 @@ pub(super) fn apply(host: &PHost, id: &str, j: &J) -> Result<J> {
         .iter()
         .filter(|x| x.calc.is_none() && !(x.key && generated))
         .collect();
-    let options = choices(h, &o, &t)?;
+    let (options, more) = choices(h, &o, &t, j)?;
     let sample_count = match j["action"].as_str() {
+        Some("choices") => {
+            let field = j["field"].as_str().context("Choose a field")?;
+            ensure!(options[field].is_array(), "Choose a related field");
+            return Ok(json!({"choices":options[field], "more":more.iter().any(|name|name == field)}))
+        }
         Some("form") => {
             return Ok(
-                json!({"required":required,"choices":options,"fields":editable.iter().map(|c|&c.name).collect::<Vec<_>>()}),
+                json!({"required":required,"choices":options,"more":more,"fields":editable.iter().map(|c|&c.name).collect::<Vec<_>>()}),
             )
         }
         Some("add") => {

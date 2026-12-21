@@ -488,6 +488,13 @@ def exercise_generated(adm, ben, sql, sql_one):
     eq("event labels use the filtered row", [e["label"] for e in x.ui["events"]], ["ARRIVED"])
     x = Screen(adm,kind="preview",expression=history.replace("value:1", "value:9"))
     eq("no event rows do not evaluate the label", x.ui["events"], [])
+    assert sql("insert into appdata.flx_journal select i,'Log '||i,'2025-01-04' from generate_series(3,103) i")
+    x = Screen(adm,kind="preview",expression=history.replace('operator:"="','operator:">="'))
+    eq("first hundred events", (len(x.ui["events"]),x.ui["more"]), (100,True))
+    request = dict(screen=x.r["screen"],id=x.ui["#id"],historyPage=1)
+    c,last = adm("POST","/suite/api/event",request)
+    eq("page through timestamp ties", (c,[e["label"] for e in last["events"]],last["more"]), (200,["LOG 103","DEPARTED","ARRIVED"],False))
+    eq("negative history page refused",adm("POST","/suite/api/event",dict(request,historyPage=-1))[0],400)
     assert sql("create table appdata.flx_country(code text primary key, title text, rate numeric, day date)")
     fields = adm("GET",studio+"tables/flx_country")[1]
     c,country=adm("POST",studio+"objects",dict(app=app["uuid"],kind="recordType",name="FLX Country",table="flx_country",fields=fields,importTable=True))
@@ -522,13 +529,35 @@ def exercise_generated(adm, ben, sql, sql_one):
         value:local!zone,saveInto:local!zone))"""
     x=Screen(adm,kind="preview",expression=expr)
     field=find(x.ui,labelled("Zone"))
-    check("choice limit and saved label",field.get("#choiceLimit") and len(field["choiceValues"])==5001 and field["choiceLabels"][-1]=="Zone 5010")
+    check("first page and saved label",field.get("#choiceLimit") and len(field["choiceValues"])==51 and field["choiceLabels"][-1]=="Zone 5010")
+    def search(x, text, page=0):
+        return adm("POST","/suite/api/event",dict(screen=x.r["screen"],id=find(x.ui,labelled("Zone"))["#id"],choiceSearch=text,page=page))
+    eq("search beyond old limit",search(x,"Zone 5009")[1],dict(choices=[dict(value=5009,label="Zone 5009")],more=False))
+    eq("final page of new choices",[item["value"] for item in search(x,"",100)[1]["choices"]],[5008,5009,5010])
+    eq("invalid choice page",search(x,"",-1)[0],400)
     eq("saved key remains selectable",x.send("Zone",{"recordChoice":5010})[0],200)
+    eq("a new key on the last page saves",x.send("Zone",{"recordChoice":5009})[0],200)
+    eq("new choice label survives redraw",find(x.ui,labelled("Zone"))["choiceLabels"][-1],"Zone 5009")
     filtered=expr.replace("data:'recordType!FLX Zone'", """data:a!recordData(recordType:'recordType!FLX Zone',
         filters:a!queryFilter(field:'recordType!FLX Zone.fields.id',operator:"<",value:5010))""")
     x=Screen(adm,kind="preview",expression=filtered)
+    eq("search keeps the field filter",search(x,"Zone 5010")[1]["choices"],[])
     check("filtered saved key cannot be reselected",x.send("Zone",{"recordChoice":5010})[0]!=200)
+    picker=Screen(adm,kind="preview",expression="""a!localVariables(local!p,a!pickerFieldRecords(label:"Find",
+        recordType:'recordType!FLX Zone',value:local!p,saveInto:local!p))""")
+    c,result=adm("POST","/suite/api/event",dict(screen=picker.r["screen"],id=picker.ui["#id"],suggest="Zone",page=200))
+    eq("last suggestion page exposes only labels",result["suggestions"],[dict(label="Zone 5010")])
+    pick=dict(q="Zone",at=0,page=200,label="Zone 5010")
+    eq("picker checks the page",picker.send("Find",dict(keep=[],add=dict(pick,page=0)))[0],400)
+    eq("picker accepts a later suggestion",picker.send("Find",dict(keep=[],add=pick))[0],200)
+    eq("picker saves the identifier",picker.ui["value"],5010)
+    def preview(**kw):
+        return adm("POST",path+car+"/preview",dict(version=obj(car)["version"],**kw))
+    eq("last page of related rows",[x["value"] for x in preview(action="choices",field="zone",page=100)[1]["choices"]],[5008,5009,5010])
+    eq("editor searches visible related rows",preview(action="choices",field="zone",page=0,search="Zone 5009")[1],
+       dict(choices=[dict(value=5009,label="Zone 5009")],more=False))
     assert sql("delete from appdata.flx_zone where id>=10")
+    eq("editor rejects a stale search hit",preview(action="add",row=dict(title="Stale",zone=5009))[0],400)
     c,r=generate(area,summary=True)
     assert c==200,r
     eq("preserve populated summary",generate(area,summary=True)[0],409)
@@ -3910,6 +3939,14 @@ def main():
     many = Screen(dee,kind="preview",expression=f"""a!localVariables(local!rows:{q}.data,local!i:1,{{
         a!integerField(label:"Number",value:local!i,saveInto:local!i),
         a!textField(label:"At",value:local!rows[local!i].plate,readOnly:true)}})""")
+    assert sql("insert into appdata.flt_car(id,plate) select i,'Plate '||i from generate_series(20001,30007)i")
+    grouped = q.replace("a!query(", 'a!query(aggregation:a!queryAggregation(a!queryAggregationColumn(field:"id",isGrouping:true())),')
+    for label, expression, expected in [
+        ("report sums all entity rows","sum("+q+".data.id)",30007*30008//2),
+        ("all groups returned","count("+grouped+".data)",30007),
+        ("noninitial start","count("+q.replace("(1,-1)","(25001,-1)")+".data)",5007),
+        ("explicit batch still bounded","count("+q.replace("(1,-1)","(1,30007)")+".data)",10000)]:
+        eq(label,dee("POST",S+"test",dict(expression=expression))[1]["value"],expected)
     assert sql("delete from appdata.flt_car where id>1")
     eq("large snapshot still usable", many.send("Number",20000,node=b)[0],200)
     eq("snapshot preserves the last row",find(many.ui,labelled("At"))["value"],"Plate 20000")
@@ -4654,6 +4691,11 @@ def main():
     check("it's kept with the record type", "<?papillon-field-security" in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode())
     seen_dee = q_as(dee)
     check("a designer outside the group gets records without the field", isinstance(seen_dee, list) and seen_dee and "cost" not in seen_dee[0] and "title" in seen_dee[0], seen_dee)
+    restricted = Screen(dee,kind="preview",expression="""a!gridField(showExportButton:true(),pageSize:1,
+        data:'recordType!EQ Request',columns:a!gridColumn(label:"Cost",value:fv!row['recordType!EQ Request.fields.cost']))""")
+    code,body,_ = dee.raw("GET","/suite/api/grids/export?screen="+enc(restricted.r["screen"])+"&id="+enc(restricted.ui["#id"]))
+    eq("grid download leaves restricted cells empty",(code,list(csv.reader(io.StringIO(body.decode("utf-8-sig"))))),
+       (200,[["Cost"]]+[[""]]*restricted.ui["totalCount"]))
     check("or the custom field worked out from it", "costBand" not in seen_dee[0] and "costBand" in q_as(adm)[0], seen_dee)
     check("administrators still see it", "cost" in json.dumps(q_as(adm)), q_as(adm))
     big = ", filters: a!queryFilter(field: 'recordType!EQ Request.fields.cost', operator: \">\", value: 1000000000)"

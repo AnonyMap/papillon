@@ -19,6 +19,11 @@ test('Designer offers the layout settings it writes into a nested column', () =>
   }
 });
 
+test('grid export is a boolean option like refresh', () => {
+  assert.ok(PARAMS.gridField.showExportButton);
+  assert.equal(PARAMS.gridField.showExportButton, PARAMS.gridField.showRefreshButton);
+});
+
 test('chart and browser palette entries are editable components', () => {
   for (const type of ['scatterChartField', 'orgChartField', 'hierarchyBrowserFieldTree', 'hierarchyBrowserFieldColumns']) {
     const entry = Object.values(PALETTE).flat().find(([name]) => name === type);

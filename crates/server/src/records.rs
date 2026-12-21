@@ -214,8 +214,8 @@ impl Table {
         }
         Ok(())
     }
-    pub fn history(&self, c: &mut impl GenericClient, id: &Value, reg: &Registry, guards: &Guards, options: &Fields, reader: &dyn papillon_expr::Host) -> R<J> {
-        let Some(table) = self.events() else { return Ok(J::Null) };
+    pub fn history(&self, c: &mut impl GenericClient, id: &Value, reg: &Registry, guards: &Guards, options: &Fields, reader: &dyn papillon_expr::Host, page: i64) -> R<(J, bool)> {
+        let Some(table) = self.events() else { return Ok((J::Null, false)) };
         let rt = self.rt.as_ref().unwrap();
         let key = self.key()?;
         let mut q = Q { reg, args: vec![], guards, guarding: false, reader: Some(reader), active: vec![], measuring: false };
@@ -265,12 +265,13 @@ impl Table {
         let start = paging.and_then(|p| p.field("startIndex")).and_then(Value::int).unwrap_or(1);
         let size = paging.and_then(|p| p.field("batchSize")).and_then(Value::int).unwrap_or(100);
         if start < 1 || !(1..=100).contains(&size) { return err("Use a positive start index and 1 to 100 events per page") }
+        let offset = (start - 1).checked_add(page * size).ok_or_else(|| papillon_expr::ExprError::new("History offset too large"))?;
         // Check the current row in the same snapshot as the history, even after a save changes access.
         let rows = run(c, &format!("select actor, operation, to_char(at at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS'), changes
             from {table} where record_id=({param})::text and exists (select 1 from {} t0 where t0.{k}={param}{guard})
             and seq > coalesce((select max(seq) from {table} where record_id=({param})::text and operation='Deleted'), 0)
-            {filters} order by {order} limit {size} offset {}", self.sql(), start - 1), &q.args)?;
-        Ok(J::Array(rows.iter().map(|r| {
+            {filters} order by {order} limit {} offset {offset}", self.sql(), size + 1), &q.args)?;
+        Ok((J::Array(rows.iter().take(size as usize).map(|r| {
             let op: String = r.get(1);
             let label = rt.data["eventLabels"][&op].as_str().unwrap_or(&op);
             let saved = r.get::<_, Option<J>>(3).unwrap_or_default();
@@ -282,7 +283,7 @@ impl Table {
                 Some(serde_json::json!({"field": col.name, "label": label.as_deref().unwrap_or(&col.name), "old": change["old"], "new": change["new"]}))
             }).collect();
             serde_json::json!({"actor": r.get::<_, String>(0), "operation": op, "label": label, "at": r.get::<_, String>(2), "changes": changes})
-        }).collect()))
+        }).collect()), rows.len() > size as usize))
     }
     pub(crate) fn lock_row(&self, c: &mut impl GenericClient, id: &Value) -> R<()> {
         let key = self.key()?;
@@ -931,6 +932,37 @@ fn run(c: &mut impl GenericClient, sql: &str, args: &[Option<String>]) -> R<Vec<
     let p: Vec<&(dyn postgres::types::ToSql + Sync)> = args.iter().map(|a| a as _).collect();
     c.query(sql, &p).map_err(db)
 }
+/// The whole result is held in memory, so a query without paging can't take the node down.
+#[cfg(not(target_arch = "wasm32"))]
+const MOST_BYTES: usize = 128 << 20;
+
+// Stream one ordered result, so inserts cannot move a row across page boundaries.
+// Decode as rows arrive instead of holding a second copy of a large report.
+fn read_rows<T>(c: &mut impl GenericClient, sql: &str, args: &[Option<String>], stream: bool, mut decode: impl FnMut(&postgres::Row) -> T) -> R<Vec<T>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if stream {
+        use postgres::fallible_iterator::FallibleIterator;
+        let mut rows = c.query_raw(sql, args.iter()).map_err(db)?;
+        let (mut out, mut held) = (vec![], 0);
+        while let Some(row) = rows.next().map_err(db)? {
+            // Each decoded field also carries its name and a slot in the row
+            held += row.raw_size_bytes() + row.len() * 130;
+            if held > MOST_BYTES { return Err(papillon_expr::ExprError::new("This query returns too much data to hold at once (128 MiB). Page or aggregate it")) }
+            out.push(decode(&row));
+        }
+        return Ok(out)
+    }
+    Ok(run(c, sql, args)?.iter().map(decode).collect())
+}
+
+fn row_limit(entity: bool, batch: i64) -> String {
+    match batch {
+        -1 if entity => "all".into(),
+        0..=10_000 => batch.to_string(),
+        _ => "10000".into(),
+    }
+}
+
 /// Whether every stored column of a record type is a field of this data type, without counting underscores. An
 /// unrelated application can own a table with the same name.
 pub fn alike(record: &J, datatype: &J) -> bool {
@@ -944,7 +976,8 @@ pub fn alike(record: &J, datatype: &J) -> bool {
 fn stored(t: &Table) -> Vec<String> { t.cols.iter().map(|x| if x.measure.is_some() { "null::text".into() } else { format!("t0.{}::text", ident(&x.column)) }).collect() }
 fn rows(c: &mut impl GenericClient, t: &Table, cols: &[String], tail: &str, args: &[Option<String>]) -> R<Vec<Fields>> {
     if cols.is_empty() { return err(format!("{} has no fields", t.name)) }
-    Ok(run(c, &format!("select {} from {} t0 {tail}", cols.join(", "), t.sql()), args)?.iter().map(|r| t.cols.iter().enumerate().map(|(i, x)| (x.name.clone(), read(r.get(i), &x.ty))).collect()).collect())
+    read_rows(c, &format!("select {} from {} t0 {tail}", cols.join(", "), t.sql()), args, t.rt.is_none(), |r|
+        t.cols.iter().enumerate().map(|(i, x)| (x.name.clone(), read(r.get(i), &x.ty))).collect())
 }
 
 pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, guards: &Guards, reader: &dyn papillon_expr::Host) -> R<QueryResult> {
@@ -967,7 +1000,7 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
     if t.rt.is_some() && (start < 1 || batch < -1 || batch == 0) { return err("Use a positive startIndex and batchSize, or -1 for all rows") }
     let start = start.max(1);
     let count = !matches!(get("fetchTotalCount"), Value::Bool(false));
-    let limit = if batch == -1 && t.rt.is_none() { 25_000 } else if batch < 0 { 10_000 } else { batch.min(10_000) };
+    let limit = row_limit(t.rt.is_none(), batch);
     let sorts = p.field("sort").map(|v| v.items()).unwrap_or_default();
     let dir = |s: &Value| if s.field("ascending").is_some_and(|v| v.truthy()) { "asc nulls first" } else { "desc nulls last" };
 
@@ -1108,14 +1141,15 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
         let ob = if ob.is_empty() { "a0".into() } else { ob.join(", ") };
         // Count groups in the same pass. Only an empty late page needs a second query.
         let extra = if count { ", count(*) over ()" } else { "" };
-        let r = run(c, &format!("select x.*{extra} from ({inner}) x order by {ob} limit {limit} offset {}", start - 1), &q.args)?;
-        let total = match r.first() {
-            _ if !count => -1,
-            Some(row) => row.get(names.len()),
-            None if start == 1 && limit > 0 => 0,
-            None => run(c, &format!("select count(*) from ({inner}) x"), &q.args)?[0].get(0),
-        };
-        let out = r.iter().map(|r| Value::map(names.iter().enumerate().map(|(i, (n, ty))| (n.clone(), read(r.get(i), ty))).collect())).collect();
+        let mut total = if count { 0 } else { -1 };
+        let sql = format!("select x.*{extra} from ({inner}) x order by {ob} limit {limit} offset {}", start - 1);
+        let out = read_rows(c, &sql, &q.args, t.rt.is_none(), |r| {
+            if count { total = r.get(names.len()); }
+            Value::map(names.iter().enumerate().map(|(i, (n, ty))| (n.clone(), read(r.get(i), ty))).collect())
+        })?;
+        if count && out.is_empty() && (start > 1 || batch == 0) {
+            total = run(c, &format!("select count(*) from ({inner}) x"), &q.args)?[0].get(0);
+        }
         return Ok(QueryResult { columns: vec![], rows: out, total, start, batch, ids: vec![], sort: p.field("sort").cloned().unwrap_or(Value::Null) });
     }
 
@@ -1146,7 +1180,7 @@ pub fn query(c: &mut impl GenericClient, reg: &Registry, t: &Table, a: &Fields, 
     if let Ok(k) = t.key() { ob.push(format!("t0.{}", ident(&k.column))) }
     let total = if count { run(c, &format!("select count(*) from {} t0 {wh}", t.sql()), &q.args[..filter_args])?[0].get(0) } else { -1 };
     let tail = format!("{joins} {wh} {} limit {limit} offset {}", if ob.is_empty() { String::new() } else { format!("order by {}", ob.join(", ")) }, start - 1);
-    let mut rs = if limit == 0 { vec![] } else { let cols = q.columns(t, &sorted); rows(c, t, &cols, &tail, &q.args)? };
+    let mut rs = if batch == 0 { vec![] } else { let cols = q.columns(t, &sorted); rows(c, t, &cols, &tail, &q.args)? };
     if t.rt.is_none() { decode_embedded(reg, t, &mut rs)?; }
     let mut want = vec![];
     for f in get("fields").items().iter().flat_map(|f| if f.field("#t").is_some() { f.field("additionalFields").map(|v| v.items()).unwrap_or_default() } else { vec![f.clone()] }) {
@@ -1413,7 +1447,15 @@ pub fn delete(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
 }
 
 #[cfg(test)]
-mod csv_tests {
+mod tests {
+    #[test]
+    fn all_rows_only_for_unpaged_entities() {
+        assert_eq!(super::row_limit(true, -1), "all");
+        assert_eq!(super::row_limit(false, -1), "10000");
+        assert_eq!(super::row_limit(true, 30000), "10000");
+        assert_eq!(super::row_limit(true, 12), "12");
+    }
+
     #[test]
     fn csv_cells_neutralise_formulas_but_not_numbers() {
         let mut out = String::new();

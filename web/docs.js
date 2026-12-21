@@ -128,7 +128,7 @@ a!urlForRecord|Links|recordType, targetLocation, identifier, view|Record address
 readexcelsheet|Data|excelDocument, sheetNumber, startRow, numberOfColumns, password, stopReadingAtFirstBlankRow|Read .xlsx rows into .result. Sheet and row numbers start at zero. Use .values for the cells
 readexcelsheetpaging|Data|excelDocument, sheetNumber, pagingInfo, numberOfColumns, password, stopReadingAtFirstBlankRow|Read an .xlsx page into .data. Sheet numbers start at zero and paging starts at one
 a!queryRecordType|Data|recordType, fields, filters, pagingInfo, fetchTotalCount, relatedRecordData|Reads records. The rows are in .data
-a!eventHistoryList|Interface|recordType, identifier, label, labelPosition, instructions, showWhen|Shows up to 100 events for a readable record, most recent first
+a!eventHistoryList|Interface|recordType, identifier, label, labelPosition, instructions, showWhen|Shows events for a readable record, newest first. Load more events continues in pages of 100 by default
 a!recordData|Data|recordType, filters, relatedRecordData|Records for a grid or chart
 a!queryFilter|Data|field, operator, value, applyWhen|One condition, such as field = value
 a!queryLogicalExpression|Data|operator, filters, logicalExpressions, ignoreFiltersWithEmptyValues|Combines conditions with AND or OR
