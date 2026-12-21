@@ -118,6 +118,8 @@ The command checks existing credentials against the configured key, reads each s
 
 **Admin console → Settings** shows the effective value and source on the node serving the page. Secrets show only whether they are set. Choose **Change** to save a cluster default in PostgreSQL. **Restore default** removes that value.
 
+The list and **Change** dialog flag each live node that fixes an editable setting in its config file or environment. Saving or restoring a default leaves those nodes' overrides in effect. Heartbeats report only the key names and sources every five seconds. Refresh Settings to see changes. Stopped nodes disappear from the warnings immediately on clean shutdown or after 30 seconds without a heartbeat. During a rolling upgrade only updated nodes report overrides.
+
 | Setting | Console values | Takes effect |
 |---|---|---|
 | `tasks.email` | true or false | Next task assignment |

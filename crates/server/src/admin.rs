@@ -508,6 +508,8 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             t.commit()?;
             note("plugin-standin-remove", name); ok() }
         ("GET", ["settings"]) => {
+            let nodes = c.query("select name,overrides from pp_node where seen_at > now() - interval '30 seconds' order by name", &[])?;
+            let nodes: Vec<_> = nodes.iter().map(|n| (n.get::<_, String>(0), n.get::<_, J>(1))).collect();
             let mut rows = vec![];
             for &(k, d, help) in config::SETTINGS {
                 let saved = app.cfg.saved(&mut c, k)?;
@@ -516,7 +518,14 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 if source == "Default" {
                     if let Some(v) = &saved { value = v; source = "Database"; }
                 }
-                rows.push(json!({"name":k, "value":value, "source":source, "default":d, "help":help, "editable":config::editable(k), "saved":saved}));
+                let mut row = json!({"name":k, "value":value, "source":source, "default":d, "help":help, "editable":config::editable(k), "saved":saved});
+                if config::editable(k) {
+                    row["overrides"] = nodes.iter().filter_map(|(node, fixed)| {
+                        let source = fixed[k].as_str().filter(|s| matches!(*s, "file" | "env"))?;
+                        Some(json!({"node":node, "source":source}))
+                    }).collect();
+                }
+                rows.push(row);
             }
             for &(k, help) in config::SECRETS {
                 rows.push(json!({"name":k, "value":if app.cfg.get(k).is_empty() { "not set" } else { "set" }, "default":"", "help":help, "source":app.cfg.source(k)}));

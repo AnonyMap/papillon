@@ -188,6 +188,16 @@ pub fn validate_tracing_endpoint(endpoint: &str) -> Result<()> {
 
 impl Config {
     pub fn source(&self, k: &str) -> &'static str { self.sources.get(k).copied().unwrap_or("Default") }
+    /// Heartbeats report only the origin of explicit overrides, never their values.
+    pub fn overrides(&self) -> serde_json::Value {
+        let mut fixed = serde_json::json!({});
+        for (k, source) in &self.sources {
+            if editable(k) {
+                fixed[k] = if *source == "Environment" { "env" } else { "file" }.into();
+            }
+        }
+        fixed
+    }
     pub fn saved(&self, c: &mut crate::db::Conn, k: &str) -> Result<Option<String>> {
         if !editable(k) { return Ok(None) }
         Ok(c.query_opt("select value from pp_setting where key=$1", &[&format!("config.{k}")])?

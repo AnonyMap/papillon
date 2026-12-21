@@ -355,6 +355,8 @@ const V = {
   async settings() {
     const rows = await api('GET', 'admin/settings');
     setTerminology(rows.find(s => s.name === 'ui.terminology')?.value);
+    const warnings = s => (s.overrides || []).map(x => h('div', { class: 'notice' },
+      'Fixed on node ', h('code', {}, x.node), x.source === 'env' ? ' by its environment.' : ' by its config file.'));
     const edit = s => {
       const current = s.saved ?? s.default, control = s.name === 'ui.terminology' ? select(['papillon', 'industry'], current) : ['tasks.email', 'deploy.review', 'records.designers-use-existing-tables'].includes(s.name) ? select(['true', 'false'], current) : s.name === 'login.notice' ? h('textarea', { rows: 12, style: { width: '100%' } }, current) : s.name.startsWith('login.') || s.name === 'marking.text' || s.name === 'process.alerts' ? input(current) : s.name.startsWith('marking.') ? input(current, { type: 'color' }) : input(current, { type: 'number', min: 1 });
       const save = async reset => {
@@ -363,12 +365,12 @@ const V = {
       };
       dialog('Change ' + s.name, [
         field('Database value', control, s.help), h('p', {}, 'Default value is ', h('code', {}, s.default), '.'),
-        !['Default', 'Database'].includes(s.source) && h('p', { class: 'notice' }, 'This node will keep using ', s.value, ' from ', s.source, '. Other nodes may use the database value.')
+        ...warnings(s)
       ], [['Cancel', () => {}], ...(s.saved == null ? [] : [['Restore default', () => save(true)]]), ['Save', () => save(false), 'primary']]);
     };
-    return [head('Settings', 'Changes apply immediately across the cluster. Environment variables and configuration files take priority on each node. Restart a node after changing its files.'),
+    return [head('Settings', 'Changes apply immediately except on nodes with a fixed value. Restart a node after changing its files or environment.'),
       table(['Setting', 'Value on this node', 'Source', 'Meaning', ''], rows.map(s => [
-        h('code', {}, s.name), h('code', {}, s.value || '(empty)'), s.source, s.help, s.editable && btn('Change', () => edit(s), 'small')
+        h('code', {}, s.name), h('code', {}, s.value || '(empty)'), s.source, h('div', {}, s.help, warnings(s)), s.editable && btn('Change', () => edit(s), 'small')
       ]))];
   },
 };

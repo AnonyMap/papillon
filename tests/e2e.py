@@ -1659,6 +1659,7 @@ def main():
     a.set["procedures.save"] = "log_note,seed_portal,quiet"
     b.set["integrations.allow-local"] = "true"
     b.set["tasks.email"] = "false"  # exercise the environment switch on this node
+    b.env["PAPILLON_NODE_FORGET_HOURS"] = "37"
     b.set["branding.logo-requests-per-minute"] = "2"
     b.set["upload.max-mb"] = "6"  # allow the JSON envelope of a five MiB picture
     prod.set["server.url"] = "https://apps.example.test"
@@ -6142,6 +6143,16 @@ def main():
     eq("save screen lifetime", change("cleanup.screen-hours","3"), 200)
     eq("change the environment task email default", change("tasks.email","true"), 200)
     eq("an explicit property still wins", (setting("tasks.email", b)["value"],setting("tasks.email", b)["source"]), ("false","custom.properties"))
+    eq("heartbeat carries only editable names and origins", json.loads(sql_one("select overrides from pp_node where name='node-b'")), {"tasks.email":"file", "node.forget-hours":"env"})
+    eq("another node sees the file override", setting("tasks.email")["overrides"], [{"node":"node-b", "source":"file"}])
+    eq("another node sees the environment override", setting("node.forget-hours")["overrides"], [{"node":"node-b", "source":"env"}])
+    assert sql("insert into pp_node(name,address,roles,version,started_at,seen_at,overrides) select 'silent',address,roles,version,started_at,now(),overrides from pp_node where name='node-b'")
+    try:
+        eq("both live nodes are listed", [x["node"] for x in setting("tasks.email")["overrides"]], ["node-b", "silent"])
+        assert sql("update pp_node set seen_at=now()-interval '31 seconds' where name='silent'")
+        eq("an expired heartbeat removes the warning", setting("tasks.email")["overrides"], [{"node":"node-b", "source":"file"}])
+    finally:
+        assert sql("delete from pp_node where name='silent'")
     eq("environment overrides the stored value in the CLI", "cleanup.screen-hours = 5 " in a.cli("settings", PAPILLON_CLEANUP_SCREEN_HOURS="5").stdout, True)
     eq("CLI reads the database too", "cleanup.screen-hours = 3 " in a.cli("settings").stdout, True)
     eq("other node sees the screen lifetime", setting("cleanup.screen-hours", b)["value"], "3")
