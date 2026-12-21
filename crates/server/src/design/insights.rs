@@ -268,7 +268,7 @@ fn report(h: &PHost, j: &J, deadline: &Deadline) -> Result<J> {
             } else {
                 live.push(id)
             }
-            index.insert(id, (i, m));
+            index.insert(id, (i, (m, v)));
         }
         if let Some(e) = end.filter(|e| status == Some("completed") && (lo..hi).contains(e)) {
             days.get_mut(&e.date_naive()).unwrap().1.push(i);
@@ -281,11 +281,12 @@ fn report(h: &PHost, j: &J, deadline: &Deadline) -> Result<J> {
     }
     let (mut steps, paths, trimmed) = history(h, &ids, &index, &live, &archived, deadline)?;
     deadline.before_query(h)?;
-    let (owners, tasks, late) = assignments(h, &live, &index, &mut steps, &managed, &drill)?;
+    let (owners, tasks, late) = assignments(h, &live, &archived, &index, &mut steps, &managed, &drill)?;
     if steps.len() + paths.len() + owners.len() > MAX_GROUPS {
         return Err(narrow());
     }
-    let (ranked, routes) = rank(&models, steps, paths, &drill);
+    let names = step_names(h, &models, &steps, &paths, deadline)?;
+    let (ranked, routes) = rank(&names, steps, paths, &drill);
     let daily: Vec<_> = days.into_iter().map(|(day, (a, b))| {
         json!({"day":day,"startedCount":a.len(),"completedCount":b.len(),"started":drill.refs(&a),"completed":drill.refs(&b)})
     }).collect();
@@ -296,9 +297,10 @@ fn report(h: &PHost, j: &J, deadline: &Deadline) -> Result<J> {
 }
 
 // All contributing processes, including those available only in aggregates.
-type Index = HashMap<i64, (usize, String)>;
-type Steps = BTreeMap<(String, i64), Step>;
-type Paths = BTreeMap<(String, i64, i64), Count>;
+type Version = (String, i32);
+type Index = HashMap<i64, (usize, Version)>;
+type Steps = BTreeMap<(Version, i64), Step>;
+type Paths = BTreeMap<(Version, i64, i64), Count>;
 
 fn history(h: &PHost, ids: &[String], index: &Index, live: &[i64], archived: &[i64], deadline: &Deadline) -> Result<(Steps, Paths, usize)> {
     let mut trimmed = 0;
@@ -376,17 +378,39 @@ fn history(h: &PHost, ids: &[String], index: &Index, live: &[i64], archived: &[i
     Ok((steps, paths, trimmed))
 }
 
-fn assignments(h: &PHost, live: &[i64], index: &Index, steps: &mut Steps, managed: &[&str], drill: &Drill) -> Result<(Vec<J>, Count, Count)> {
+#[derive(Default)]
+struct TaskTotals {
+    seen: HashSet<(usize, i64)>,
+    all: Count,
+    late: Count,
+}
+
+impl TaskTotals {
+    // A task may contribute several assignment rows. Its ID can recur in a different archive.
+    fn first(&mut self, run: usize, task: i64, overdue: bool) -> bool {
+        if !self.seen.insert((run, task)) {
+            return false;
+        }
+        self.all.add(run, 1);
+        if overdue {
+            self.late.add(run, 1);
+        }
+        true
+    }
+}
+
+fn assignments(h: &PHost, live: &[i64], archived: &[i64], index: &Index, steps: &mut Steps, managed: &[&str], drill: &Drill) -> Result<(Vec<J>, Count, Count)> {
     let mut people = BTreeMap::<(String, String), (Count, Count, Count)>::new();
-    let mut tasks = HashSet::new();
-    let (mut total, mut late) = (Count::default(), Count::default());
+    let mut tasks = TaskTotals::default();
     let mut fallback = BTreeMap::<(i64, i64), Vec<f64>>::new();
     let assignments = h.c.borrow_mut().query(
         "select t.id,t.process,t.node,t.status,
         t.status in ('assigned','accepted') and coalesce(t.deadline < now(),false),
         coalesce(a.kind,'user'),coalesce(a.id,t.owner,''),extract(epoch from t.completed_at-t.created_at)::float8
-        from pp_task t left join pp_task_assignee a on a.task=t.id where t.process=any($1) limit 50001",
-        &[&live],
+        from pp_task t left join pp_task_assignee a on a.task=t.id where t.process=any($1)
+        union all select task,process,null,'closed',false,kind,id,null from pp_archive_assignment
+        where process=any($2) limit 50001",
+        &[&live, &archived],
     )?;
     if assignments.len() > 50000 {
         return Err(narrow());
@@ -396,7 +420,7 @@ fn assignments(h: &PHost, live: &[i64], index: &Index, steps: &mut Steps, manage
         let status: &str = r.get(3);
         let overdue: bool = r.get(4);
         let kind: &str = r.get(5);
-        if kind == "group" || managed.contains(&m.as_str()) {
+        if kind == "group" || managed.contains(&m.0.as_str()) {
             let (all, open, due) = people.entry((kind.to_owned(), r.get(6))).or_default();
             all.add(*i, 1);
             if matches!(status, "assigned" | "accepted") {
@@ -409,11 +433,7 @@ fn assignments(h: &PHost, live: &[i64], index: &Index, steps: &mut Steps, manage
                 return Err(narrow());
             }
         }
-        if tasks.insert(r.get::<_, i64>(0)) {
-            total.add(*i, 1);
-            if overdue {
-                late.add(*i, 1);
-            }
+        if tasks.first(*i, r.get(0), overdue) {
             if let Some(sec) = r.get::<_, Option<f64>>(7).filter(|_| status == "completed") {
                 let node = r.get::<_, i64>(2);
                 if !steps.get(&(m.clone(), node)).is_some_and(|s| s.timed.contains(i)) {
@@ -444,26 +464,66 @@ fn assignments(h: &PHost, live: &[i64], index: &Index, steps: &mut Steps, manage
             json!({"kind":kind,"id":id,"name":name.unwrap_or(id),"all":a.value(drill),"open":b.value(drill),"overdue":c.value(drill)})
         })
         .collect();
-    Ok((owners, total, late))
+    Ok((owners, tasks.all, tasks.late))
 }
 
-fn rank(models: &HashMap<String, Obj>, steps: Steps, paths: Paths, drill: &Drill) -> (Vec<J>, Vec<J>) {
-    let label = |m: &String, node: i64| {
-        models[m]
-            .model()
-            .ok()
-            .and_then(|model| model.nodes.iter().find(|n| n.id == node).map(|n| n.name.clone()))
-            .unwrap_or_else(|| format!("Step {node}"))
+type Names = BTreeMap<Version, HashMap<i64, String>>;
+
+fn step_names(h: &PHost, models: &HashMap<String, Obj>, steps: &Steps, paths: &Paths, deadline: &Deadline) -> Result<Names> {
+    // Retain only the names used by this report. A pruned version must never borrow today's labels.
+    let mut names = Names::new();
+    for (m, node) in steps.keys() {
+        names.entry(m.clone()).or_default().insert(*node, format!("Step {node}"));
+    }
+    for (m, a, b) in paths.keys() {
+        for node in [a, b] {
+            names.entry(m.clone()).or_default().insert(*node, format!("Step {node}"));
+        }
+    }
+    let fill = |labels: &mut HashMap<i64, String>, model: &papillon_process::Model| {
+        for node in &model.nodes {
+            if let Some(name) = labels.get_mut(&node.id) {
+                if !node.name.trim().is_empty() {
+                    name.clone_from(&node.name);
+                }
+            }
+        }
     };
+    let mut old = vec![];
+    for (key, labels) in &mut names {
+        let o = &models[&key.0];
+        if o.version != key.1 {
+            old.push(key.clone());
+        } else if let Ok(model) = o.model() {
+            fill(labels, &model);
+        }
+    }
+    for chunk in old.chunks(25) {
+        deadline.before_query(h)?;
+        let (ids, versions): (Vec<_>, Vec<_>) = chunk.iter().cloned().unzip();
+        for row in h.c.borrow_mut().query(
+            "select uuid,version,xml from pp_object_version join unnest($1::text[],$2::int[]) k(uuid,version) using(uuid,version)",
+            &[&ids, &versions],
+        )? {
+            deadline.remaining_ms()?;
+            if let Ok(model) = papillon_process::parse(row.get(2)) {
+                fill(names.get_mut(&(row.get(0), row.get(1))).unwrap(), &model);
+            }
+        }
+    }
+    Ok(names)
+}
+
+fn rank(names: &Names, steps: Steps, paths: Paths, drill: &Drill) -> (Vec<J>, Vec<J>) {
     let mut ranked: Vec<_> = steps.into_iter().map(|((m,node),mut s)| json!({
-        "model":m,"node":node,"name":label(&m,node),"runs":drill.refs(&s.runs),"count":s.count,"loopCount":s.loops.len(),"loops":drill.refs(&s.loops),"extra":s.extra,
+        "model":m.0,"version":m.1,"node":node,"name":names[&m][&node],"runs":drill.refs(&s.runs),"count":s.count,"loopCount":s.loops.len(),"loops":drill.refs(&s.loops),"extra":s.extra,
         "open":s.open.value(drill),"age":stats(&mut s.ages),"aged":drill.refs(&s.aged),"timed":drill.refs(&s.timed),"duration":stats(&mut s.elapsed),"wait":stats(&mut s.waits)
     })).collect();
     let mean = |s: &J| s["duration"]["mean"].as_f64().unwrap_or(-1.);
     ranked.sort_by(|a, b| mean(b).total_cmp(&mean(a)));
     let routes: Vec<_> = paths
         .into_iter()
-        .map(|((m, a, b), c)| json!({"model":m,"from":label(&m,a),"to":label(&m,b),"edge":[a,b],"taken":c.value(drill)}))
+        .map(|((m, a, b), c)| json!({"model":m.0,"version":m.1,"from":names[&m][&a],"to":names[&m][&b],"edge":[a,b],"taken":c.value(drill)}))
         .collect();
     (ranked, routes)
 }
@@ -471,6 +531,37 @@ fn rank(models: &HashMap<String, Obj>, steps: Steps, paths: Paths, drill: &Drill
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reused_node_ids_keep_separate_names_and_drills() {
+        let mut names = Names::new();
+        let mut steps = Steps::new();
+        let mut paths = Paths::new();
+        for (i, label) in ["Review", "Approve"].into_iter().enumerate() {
+            let key = ("model".to_owned(), i as i32 + 1);
+            names.insert(key.clone(), HashMap::from([(1, label.into()), (2, "Done".into())]));
+            steps.entry((key.clone(), 1)).or_default().runs.insert(i);
+            paths.entry((key, 1, 2)).or_default().add(i, 1);
+        }
+        let (rows, edges) = rank(&names, steps, paths, &Drill(vec![Some(0), Some(1)]));
+        assert_eq!(rows[0]["name"], "Review");
+        assert_eq!(rows[1]["name"], "Approve");
+        assert_eq!(rows[1]["runs"], json!([1]));
+        assert_eq!(edges[0]["from"], "Review");
+        assert_eq!(edges[1]["version"], 2);
+    }
+
+    #[test]
+    fn shared_tasks_count_once_per_process_across_live_and_archived_history() {
+        let mut tasks = TaskTotals::default();
+        assert!(tasks.first(0, 7, true));
+        assert!(!tasks.first(0, 7, true));
+        assert!(tasks.first(1, 7, false));
+        assert!(tasks.first(1, 8, false));
+        let drill = Drill(vec![None, Some(0)]);
+        assert_eq!(tasks.all.value(&drill), json!({"count":3,"runs":[0]}));
+        assert_eq!(tasks.late.value(&drill), json!({"count":1,"runs":[]}));
+    }
 
     #[test]
     fn report_slots_are_per_user_and_released_on_drop() {

@@ -1000,6 +1000,9 @@ def insights(g, url, viewer):
                                rules=[dict(expr="true()", to=1)], to=[dict(to=1)]))
     api(g, "PUT", path, dict(version=obj["version"], model=graph))
     pid = api(g, "POST", path + "/start", dict(inputs={}))["id"]
+    version = api(g, "GET", path)["version"]
+    graph["nodes"][-1]["name"] = "Later route"
+    api(g, "PUT", path, dict(version=version, model=graph))
     g.goto(url + "/suite/design/monitor")
     def press(name):
         g.get_by_role("button", name=name, exact=True).click()
@@ -1014,20 +1017,52 @@ def insights(g, url, viewer):
     g.locator(".volume-chart button.started").click()
     expect(g.get_by_role("dialog")).to_contain_text("#" + str(pid))
     press("Close")
-    g.get_by_role("row").filter(has_text="Check route →").get_by_role("button").click()
+    route = g.get_by_role("row").filter(has_text="Check route →")
+    expect(route).to_contain_text(f"v{version}")
+    expect(g.get_by_text("Later route", exact=False)).to_have_count(0)
+    route.get_by_role("button").click()
     expect(g.get_by_role("dialog")).to_contain_text("#" + str(pid))
     press("Close")
     with g.expect_download() as download:
         press("Download CSV")
     with download.value.path().open(newline="") as f:
         rows = list(csv.DictReader(f))
-    assert any(r["Section"]=="Gateway paths" and r["Value"]=="1" and tag in r["Model"] for r in rows)
+    assert any(r["Section"]=="Gateway paths" and r["Value"]=="1" and tag in r["Model"]
+               and r["Model"].endswith(f" v{version}") and "Check route →" in r["Item"] for r in rows)
     g.get_by_label("From (UTC)").fill("2001-01-01")
     expect(g.get_by_text("Download CSV")).to_have_count(0)
     g.get_by_label("Through (UTC)").fill("2001-01-01")
     press("Analyze")
     expect(g.get_by_text("Download CSV")).to_be_visible()
     expect(g.get_by_text("Check route", exact=False)).to_have_count(0)
+
+    # A leap year with a one-day second page. No prefetch and no combined CSV.
+    requests = []
+    def record(request):
+        if request.url.endswith("/studio/insights"):
+            data = request.post_data_json
+            requests.append((data["from"],data["to"],data["models"]))
+    g.on("request",record)
+    g.get_by_label("From (UTC)").fill("2000-01-01")
+    g.get_by_label("Through (UTC)").fill("2000-04-02")
+    press("Analyze")
+    nav = g.get_by_role("navigation",name="Report dates")
+    expect(nav).to_contain_text("Page 1 of 2 · 2000-01-01 through 2000-04-01 UTC")
+    expect(nav.get_by_text("Previous dates")).to_be_disabled()
+    press("Next dates")
+    expect(nav).to_contain_text("Page 2 of 2 · 2000-04-02 through 2000-04-02 UTC")
+    expect(nav.get_by_text("Next dates")).to_be_disabled()
+    with g.expect_download() as download:
+        press("Download CSV")
+    with download.value.path().open(newline="") as f:
+        assert {(r["From UTC"],r["Through UTC"]) for r in csv.DictReader(f)} == {("2000-04-02","2000-04-02")}
+    press("Previous dates")
+    expect(nav).to_contain_text("Page 1 of 2")
+    g.remove_listener("request",record)
+    first = ("2000-01-01","2000-04-01",[model])
+    assert requests == [first,("2000-04-02","2000-04-02",[model]),first]
+    g.get_by_label("Through (UTC)").fill("2000-01-01")
+    expect(nav).to_have_count(0)
 
     # A model Viewer can analyze the same traversal but cannot open the admin's run.
     api(g, "PUT", path, dict(version=api(g, "GET", path)["version"], roles={"VIEWER":{"users":["dee"]}}))

@@ -1,3 +1,4 @@
+import { datePage } from './insight-dates.js';
 import { h, fill, field, select, input, btn, table, api, dialog } from './core.js';
 import { term } from './terms.js';
 
@@ -24,20 +25,30 @@ export async function reportPage(box, app) {
     fill(choices, list.filter(o => o.kind === 'processModel').map(o => h('option', { value: o.uuid }, o.name)));
     if (!choices.length) fill(out, hint('No visible process models in this selection.'));
   }
-  async function run(explain = false) {
+  async function run(index = 0, explain = false) {
     const which = ++revision;
     const selected = [...(choices.selectedOptions.length ? choices.selectedOptions : choices.options)];
     const models = new Map(selected.map(o => [o.value, o.textContent]));
     if (!models.size || models.size > 100) return fill(out, hint('Choose between 1 and 100 visible process models.'));
-    const filters = { app: apps.value, from: from.value, to: to.value, models: [...models.keys()] };
+    const range = datePage(from.value, to.value, index);
+    if (!range) return fill(out, hint('Choose both dates in order, from year 1 through 9998.'));
+    const filters = { app: apps.value, from: range.from, to: range.to, models: [...models.keys()] };
+    const result = h('div', {});
+    const navigation = range.pages > 1 && h('nav', { class: 'row tight-wrap', 'aria-label': 'Report dates' },
+      btn('Previous dates', () => run(index - 1), '', { disabled: index === 0 }),
+      h('strong', {}, `Page ${index + 1} of ${range.pages} · ${range.from} through ${range.to} UTC`),
+      btn('Next dates', () => run(index + 1), '', { disabled: index + 1 === range.pages }),
+      hint('All figures, CSV downloads and AI assessments cover this page only.'));
     if (!explain) fill(out, hint('Reading process history…'));
     try {
       const page = await api('POST', 'studio/insights', { ...filters, explain });
-      if (which === revision) draw(out, page, models, filters, () => run(true));
+      if (which !== revision) return;
+      draw(result, page, models, filters, () => run(index, true));
+      fill(out, navigation, result);
     } catch (e) {
       if (which === revision) {
         if (explain) throw e;
-        fill(out, h('p', { role: 'alert' }, e.message));
+        fill(out, navigation, h('p', { role: 'alert' }, e.message));
       }
     }
   }
@@ -46,7 +57,7 @@ export async function reportPage(box, app) {
   fill(box, h('section', { class: 'block' }, h('div', { class: 'row tight-wrap' },
     field('Application', apps), field('Process models', choices, 'Leave empty for all visible models, up to 100.'),
     field('From (UTC)', from), field('Through (UTC)', to), btn('Analyze', () => run(), 'primary')),
-    hint('Choose up to 92 days. Linked figures list only processes you started or can repair.')), out);
+    hint('Longer ranges open in pages of up to 92 days. Linked figures list only processes you started or can repair.')), out);
   await load();
   if (choices.length) await run();
 }
@@ -102,7 +113,8 @@ function draw(out, p, names, filters, explain) {
     return [d.day,
       metric(d.day + ' starts', d.started, d.startedCount), metric(d.day + ' completions', d.completed, d.completedCount)];
   });
-  const step = e => [name(e.model), e.name + ' (#' + e.node + ')'];
+  const version = e => name(e.model) + ' v' + e.version;
+  const step = e => [version(e), e.name + ' (#' + e.node + ')'];
   const total = (refs, value, label) => {
     csv.push(['Tasks', '', '', label, value, filters.from, filters.to]);
     return metric(label, refs, value);
@@ -113,20 +125,20 @@ function draw(out, p, names, filters, explain) {
     p.trimmedHistories > 0 && h('p', { class: 'notice' },
       'Timing history rolled over for ' + p.trimmedHistories + (p.trimmedHistories === 1 ? ' process. ' : ' processes. '), limit),
     group('Bottlenecks', ['Visits', 'Timed', 'Mean (s)', 'P90 (s)', 'Mean wait (s)', 'P90 wait (s)'], p.steps,
-      (e, i) => [name(e.model), (i + 1) + '. ' + step(e)[1]],
+      (e, i) => [version(e), (i + 1) + '. ' + step(e)[1]],
       e => [e.count, e.duration?.n || 0, e.duration?.mean, e.duration?.p90, e.wait?.mean, e.wait?.p90],
-      (e, k) => k ? e.timed : e.runs, 'Visits include open steps. Rank and timing use completed samples, including waits. Older histories may lack timings or routes. Step labels use the current model.'),
+      (e, k) => k ? e.timed : e.runs, 'Visits include open steps. Rank and timing use completed samples, including waits. Older histories may lack timings or routes. Rows use the recorded model version. Missing names appear as step numbers.'),
     group('Waiting now', ['Open', 'Mean age (s)', 'P90 age (s)'], p.steps.filter(e => e.open.count), step,
       e => [e.open.count, e.age?.mean, e.age?.p90], (e, k) => k ? e.aged : e.open.runs,
       'Current token waits, including errors. Age uses the longest timed wait per process at this step.'),
     group('Rework', ['Processes', 'Extra visits'], p.steps.filter(e => e.loopCount), step,
       e => [e.loopCount, e.extra], e => e.loops, 'Steps visited more than once in the same process, including open visits.'),
-    group('Gateway paths', ['Traversals'], p.paths, e => [name(e.model), e.from + ' → ' + e.to + ' (' + e.edge.join(' → ') + ')'],
+    group('Gateway paths', ['Traversals'], p.paths, e => [version(e), e.from + ' → ' + e.to + ' (' + e.edge.join(' → ') + ')'],
       e => [e.taken.count], e => e.taken.runs, 'Each selected branch counts once per traversal.'),
     group('Task assignments', ['Total', 'Open', 'Overdue'], p.people, e => [e.kind, e.name || 'Unassigned'],
       e => [e.all.count, e.open.count, e.overdue.count], (e, k) => [e.all, e.open, e.overdue][k].runs,
       [total(p.taskRuns, p.taskCount, 'Distinct tasks'), ' distinct tasks · ', total(p.lateRuns, p.lateCount, 'Overdue tasks'),
-        ' overdue. Shared tasks count for each assignee. Individual rows cover only models you can repair. Archives have no assignments.'])
+        ' overdue. Shared tasks count for each assignee. Individual rows cover only models you can repair. Older archives may lack assignments.'])
   ];
   fill(out, h('div', { class: 'row tight-wrap report-actions' }, btn('Download CSV', () => download(csv)),
     p.ai && (p.startedCount || p.completedCount) > 0 && [btn('What’s slowing this down?', explain), hint('Refresh and send aggregate numbers only to the AI service.')]),

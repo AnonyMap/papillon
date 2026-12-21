@@ -640,7 +640,12 @@ fn clean_processes(c: &mut Conn, processes: i32) -> Result<()> {
                   'name',name,'status',status,'startedAt',started_at,'variables',pvs,
                   'done',state->'done','visits',state->'visits','visits_trimmed',state->'visits_trimmed','paths',state->'paths',
                   'history',coalesce(state->'log','[]'::jsonb))
-                from removed where action='archive'
+                from removed where action='archive' returning id
+            ), assignments as (
+                -- The statement snapshot still sees tasks before the cascading delete.
+                insert into pp_archive_assignment(process,task,kind,id)
+                select t.process,t.id,coalesce(a.kind,'user'),coalesce(a.id,t.owner,'')
+                from archived p join pp_task t on t.process=p.id left join pp_task_assignee a on a.task=t.id
             ) select count(*) from removed", &[&days,&model])?.get(0);
             if start.elapsed().as_secs() >= 60 { return Ok(()) }
             if count < 1000 { break }
