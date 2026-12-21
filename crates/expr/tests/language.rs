@@ -542,9 +542,13 @@ fn runaway_expressions_are_refused_without_running_out_of_stack() {
     std::thread::Builder::new().stack_size(2 << 20).spawn(|| {
         for src in ["-".repeat(50_000) + "1", "1".to_string() + &"+1".repeat(50_000), "1".to_string() + &"%".repeat(50_000),
             "a".to_string() + &".b".repeat(50_000), "(".repeat(200) + "1" + &("+1".repeat(900) + ")").repeat(200)] {
-            assert!(papillon_expr::parse(&src).unwrap_err().message.contains("nested too deeply"));
+            let m = papillon_expr::parse(&src).unwrap_err().message;
+            assert!(m.contains("nested too deeply") || m.contains("too many"), "{m}");
         }
         assert!(papillon_expr::parse(&("1".to_string() + &"+1".repeat(900))).is_ok());
+        let long = papillon_expr::parse(&("\"a\"".to_string() + &" & \"b\"".repeat(1200))).unwrap_err();
+        assert!(long.message.contains("too many & operators") && long.message.contains("concat()"), "{}", long.message);
+        assert!(long.span.unwrap().0 < 6000, "the error points at the operator, not the end");
     }).unwrap().join().unwrap();
     struct Loop;
     impl Host for Loop {
@@ -645,7 +649,9 @@ fn lookup_cleanwithtrim_urldecode_percentiles_and_updatecdt() {
     ] { assert_eq!(run(src).to_text(), want, "{src}"); }
     fails("percentile({1,2}, 2)", "fraction from 0 to 1");
     fails("quartile({}, 1)", "at least one number");
+}
 
+#[test]
 fn regex_text_limits() {
     let env = Env::root();
     let ctx = Ctx::new(&NullHost);

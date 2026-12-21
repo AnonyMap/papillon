@@ -94,10 +94,20 @@ impl P<'_> {
             let o = *o;
             let Some(p) = prec(o) else { break };
             if p <= min { break; }
+            let at = (self.t[self.i].start, self.t[self.i].end);
             self.i += 1;
             let r = self.expr(p)?;
             l = self.mk(ExprKind::Bin(o, l, r), start);
-            self.short(&l)?;
+            // Each operator in a chain adds a level, so name the likely cause
+            if self.heights[l.id as usize] > TALLEST {
+                let (mut run, mut x) = (0, &l);
+                while let ExprKind::Bin(op, left, _) = &x.kind { if *op != o { break } run += 1; x = left; }
+                if run > TALLEST / 2 {
+                    let hint = match o { "&" => "concat() or joinarray()", "+" => "sum()", "*" => "product()", _ => "a function that takes a list" };
+                    return Err(ExprError::at(format!("This expression chains too many {o} operators. Use {hint} instead"), at));
+                }
+                return Err(ExprError::at("This expression is nested too deeply", at));
+            }
         }
         self.depth -= 1;
         Ok(l)
