@@ -435,6 +435,159 @@ def exercise_starter(a, b, sql, sql_one, designer):
     check("repeat install refused", again.returncode and "already exists" in again.stderr and not again.stdout)
     eq("do not reset learner data", sql_one("select notes from appdata.kc_cycle where id=1"), "Student edit")
 
+def exercise_grid_permissions(adm, designer, sql):
+    section("Permissions change after a manual grid opens")
+    studio="/suite/api/studio/objects"
+    group=adm("POST",studio,dict(kind="group",name="Restricted viewers"))[1]["uuid"]
+    fields=[dict(name="id",type="Integer",key=True),dict(name="memo",type="Text")]
+    c,o=designer("POST",studio,dict(kind="recordType",name="XGP Parts",table="xgp_parts",fields=fields))
+    assert c==200,o
+    path=studio+"/"+o["uuid"]
+    assert sql("insert into appdata.xgp_parts values(1,'Private'),(2,'Second'),(3,'Third')")
+    def open_grid(source):
+        x=Screen(designer,kind="preview",expression=f"""a!localVariables(
+            local!p:a!pagingInfo(1,1),{source},
+            a!gridField(showExportButton:true(),pageSize:1,pagingSaveInto:local!p,data:local!page,
+              columns:{{a!gridColumn(label:"ID",value:fv!row['recordType!XGP Parts.fields.id']),
+                        a!gridColumn(label:"Memo",value:fv!row['recordType!XGP Parts.fields.memo'])}}))""")
+        assert "Private" in x.text(),x.r
+        return "/suite/api/grids/export?screen="+enc(x.r["screen"])+"&id="+enc(x.ui["#id"])
+    query="a!queryRecordType(recordType:'recordType!XGP Parts',fetchTotalCount:true(),pagingInfo:"
+    pages=open_grid("local!page:"+query+"local!p)")
+    cached=open_grid("local!all:"+query+"a!pagingInfo(1,10)).data,local!page:todatasubset(local!all,local!p)")
+    c,r=designer("POST",studio,dict(kind="rule",name="XGP_All",expression=query+"a!pagingInfo(1,10)).data"))
+    assert c==200,r
+    nested=open_grid("local!all:rule!XGP_All(),local!page:todatasubset(local!all,local!p)")
+    o=adm("GET",path)[1]
+    restricted=dict(fieldSecurity={o["data"]["fields"][1]["uuid"]:[group]},
+        rowSecurity=[dict(everyone=True,expr="""a!queryFilter(field:'recordType!XGP Parts.fields.id',operator:">",value:1)""")])
+    c,r=adm("PUT",path,dict(version=o["version"],lists=restricted))
+    assert c==200,r
+    for url in (pages,cached,nested):
+        code,body,_=designer.raw("GET",url)
+        eq("recheck row and cell access on every page",(code,list(csv.reader(io.StringIO(body.decode("utf-8-sig"))))),
+           (200,[["ID","Memo"],["2",""],["3",""]]))
+
+def exercise_grid_downloads(adm, ben, sql_one):
+    section("Manual and task grid downloads")
+    expr = """a!localVariables(
+        local!page: a!pagingInfo(2,1,a!sortInfo("item",false())),
+        local!subset: todatasubset({a!map(item:"B"),a!map(item:"A"),a!map(item:"C")},local!page),
+        a!gridField(label:"Parts",showExportButton:true(),pageSize:1,data:local!subset,pagingSaveInto:local!page,
+          columns:{a!gridColumn(label:"Item",value:fv!row.item),
+                   a!gridColumn(label:"Hidden",showWhen:false(),value:"private")}))"""
+    def url(x):
+        assert x.status==200,x.r
+        return "/suite/api/grids/export?screen="+enc(x.r["screen"])+"&id="+enc(find(x.ui,labelled("Parts"))["#id"])
+    def check_grid(client,screen):
+        path=url(screen)
+        def state(): return sql_one("select state from pp_ui where id='"+screen.r["screen"]+"'")
+        before=state()
+        code,body,_=client.raw("GET",path)
+        eq("download sorted pages and visible cells",(code,body.decode("utf-8-sig")), (200,'"Item"\r\n"C"\r\n"B"\r\n"A"\r\n'))
+        c,data,_=client.raw("GET",path+"&format=xlsx")
+        if check("download Excel",c==200,data[:150]):
+            import xml.etree.ElementTree as ET
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                eq("Excel matches CSV",[t.text for t in ET.fromstring(z.read("xl/worksheets/sheet1.xml")).findall(".//{*}t")],["Item","C","B","A"])
+        eq("download leaves screen state intact",state(),before)
+        c,r=client("POST","/suite/api/event",dict(screen=screen.r["screen"],refresh=True))
+        screen.r["revision"]=r["revision"]
+        eq("live page unchanged",(c,find(r["ui"],labelled("Parts"))["startIndex"]),(200,2))
+        return path
+    check_grid(adm,Screen(adm,kind="preview",expression=expr))
+    frozen=Screen(adm,kind="preview",expression=expr.replace("pagingSaveInto:local!page","pagingSaveInto:a!save(local!page,42)"))
+    eq("never run arbitrary paging saves",adm("GET",url(frozen))[0],400)
+    automatic=Screen(adm,kind="preview",expression="""a!gridField(label:"Parts",showExportButton:true(),
+        pageSize:1,data:{1,2},columns:a!gridColumn(label:"ID",value:fv!row),pagingSaveInto:a!save(local!unused,42))""")
+    eq("automatic paging ignores callbacks",adm.raw("GET",url(automatic))[1].decode("utf-8-sig"),'"ID"\r\n"1"\r\n"2"\r\n')
+    def step(i, kind, name, to, **k): return {"id": i, "uuid": "", "kind": kind, "name": name, "x": 100 * i + 60, "y": 100, "params": [], "outputs": [], "to": [{"to": t, "label": "", "chained": False} for t in to], "rules": [], "defaultTo": None, "assignees": [], "form": None, "sub": None, "multi": None, "timers": [], "conditions": [], "exceptions": [], "terminate": False, **k}
+    studio="/suite/api/studio/objects"
+    model=adm("POST",studio,dict(kind="processModel",name="Export parts"))[1]["uuid"]
+    path=studio+"/"+model
+    obj=adm("GET",path)[1]
+    form='a!formLayout(contents:{'+expr+'},buttons:a!buttonLayout(primaryButtons:a!buttonWidget(label:"Done",submit:true())))'
+    obj["model"]["nodes"]=[step(0,"core.0","Start",[1]),step(1,"internal.17","Part list",[2],
+        assignees=[dict(kind="user",value="ben")],form=dict(expression=form,interface=None,inputs=[])),step(2,"core.1","End",[])]
+    c,r=adm("PUT",path,dict(version=obj["version"],model=obj["model"]))
+    assert c==200,r
+    assert Screen(adm,kind="start",model=model).send("Start")[0]==200
+    task=next(t for t in ben("GET","/suite/api/tasks")[1] if t["name"]=="Part list")
+    screen=Screen(ben,kind="task",id=task["id"])
+    path=check_grid(ben,screen)
+    eq("task advertises downloads",screen.r["gridDownloads"],True)
+    check("screen ownership enforced",adm("GET",path)[0]>=400)
+    assert screen.send("Done")[0]==200
+    check("closed task refuses download",ben("GET",path)[0]>=400)
+
+def exercise_archive_pages(adm, viewer, sql):
+    section("Monitor archive search")
+    studio = "/suite/api/studio/"
+    app = adm("POST",studio+"apps",dict(name="Archive paging",prefix="XAR"))[1]["uuid"]
+    m = adm("POST",studio+"objects",dict(kind="processModel",app=app,name="XAR Audit"))[1]["uuid"]
+    path = studio+"monitor?app="+app
+    assert sql(f"""insert into pp_process_archive(id,model,model_version,initiator,ended_at,summary)
+        select -80000-i,'{m}',1,'admin',now(),jsonb_build_object('name','Entry '||i)
+        from generate_series(1,301) i""")
+    try:
+        first = adm("GET",path)[1]
+        eq("full archive page with ties",(len(first["archives"]),first["archives"][-1]["id"],first["archiveMore"]),(300,-80300,True))
+        def ids(q):
+            data=adm("GET",path+"&"+q)[1]
+            return [r["id"] for r in data["archives"]],data["archiveMore"]
+        eq("next archive page",ids("archivePage=1"),([-80301],False))
+        eq("model search pages",ids("archiveSearch=audit&archivePage=1"),([-80301],False))
+        eq("search older summary",ids("archiveSearch=entry%20301"),([-80301],False))
+        eq("exact archived process ID",ids("archiveSearch=-80301"),([-80301],False))
+        eq("literal search",ids("archiveSearch=%25"),([],False))
+        eq("negative archive page refused",adm("GET",path+"&archivePage=-1")[0],400)
+        assert adm("PUT",studio+"objects/"+m,dict(version=1,roles={"VIEWER":{"users":["dee"]}}))[0]==200
+        visible=studio+"monitor?archiveSearch="+enc("XAR Audit")
+        eq("matching model grants no summary access",viewer("GET",visible)[1]["archives"],[])
+        assert sql("update pp_process_archive set initiator='DeE' where id=-80301")
+        eq("viewer finds only their own summary",[x["id"] for x in viewer("GET",visible)[1]["archives"]],[-80301])
+    finally:
+        assert sql(f"delete from pp_process_archive where model='{m}'")
+
+def exercise_saved_tests(adm, target, node, key):
+    section("Saved cases travel with a rule")
+    studio = "/suite/api/studio/"
+    app = adm("POST",studio+"apps",dict(name="Case transport",prefix="XTC"))[1]["uuid"]
+    rule = adm("POST",studio+"objects",dict(kind="rule",app=app,name="XTC_Seven",expression="7"))[1]["uuid"]
+    path = studio+"objects/"+rule+"/tests"
+    def run(client): return client("POST",studio+"apps/"+app+"/tests",{})[1]
+    empty = run(adm)
+    eq("empty is distinct from passing",(empty["status"],empty["ok"]),("empty",False))
+    cli = node.cli("test",app,PAPILLON_URL=node.url,PAPILLON_API_KEY=key)
+    check("empty pipeline does not pass",cli.returncode!=0 and "No test cases" in cli.stderr and json.loads(cli.stdout)["status"]=="empty")
+    def package(name):
+        cases = {"cases":[{"name":name,"assert":{"kind":"output","value":"7"}}]}
+        assert adm("PUT",path,cases)[0]==200
+        c,z,_ = adm.raw("GET",studio+"export/"+app)
+        assert c==200,z
+        with zipfile.ZipFile(io.BytesIO(z)) as archive:
+            eq("only included tests",json.loads(archive.read("META-INF/papillon-tests.json")),{rule:cases})
+        return z
+    def deploy(z):
+        c,job = target.form(DEP+"/deployments",{"name":"Cases","packageFileName":"cases.zip"},[("cases.zip",z)])
+        assert c==200,job
+        result = wait_for(target,"deployments",job["uuid"])
+        assert result["status"]=="COMPLETED",result
+    first,second = package("First"),package("Second")
+    deploy(first)
+    result=run(target)
+    eq("imported cases run",(result["status"],result["rules"][0]["cases"][0]["name"]),("passed","First"))
+    c,diff=target.form(DEP+"/comparisons",{"packageFileName":"tests.zip"},[("tests.zip",second)])
+    assert c==200,diff
+    eq("comparison notices test-only edits",next(x["status"] for x in diff["objects"] if x["uuid"]==rule),"CHANGED")
+    deploy(second)
+    eq("tests update independently of rule XML",target("GET",path)[1]["cases"][0]["name"],"Second")
+    assert target("PUT",path,{"cases":[]})[0]==200
+    deploy(first)
+    eq("local removal survives reimport",target("GET",path)[1],{"cases":[]})
+    c,diff=target.form(DEP+"/comparisons",{"packageFileName":"tests.zip"},[("tests.zip",second)])
+    eq("comparison ignores cases that import would keep",next(x["status"] for x in diff["objects"] if x["uuid"]==rule),"UNCHANGED")
+
 def exercise_generated(adm, ben, sql, sql_one):
     section("Generate record actions and summary")
     studio = "/suite/api/studio/"
@@ -494,7 +647,21 @@ def exercise_generated(adm, ben, sql, sql_one):
     request = dict(screen=x.r["screen"],id=x.ui["#id"],historyPage=1)
     c,last = adm("POST","/suite/api/event",request)
     eq("page through timestamp ties", (c,[e["label"] for e in last["events"]],last["more"]), (200,["LOG 103","DEPARTED","ARRIVED"],False))
+    source = history.split("{")[1].split("}")[0]
+    pair = source.replace('operator:"="','operator:">="').replace("value:1","value:3") + "," + source
+    x = Screen(adm,kind="preview",expression=history.replace(source,pair))
+    eq("one global event page", (len(x.ui["events"]),x.ui["more"]), (100,True))
+    last = adm("POST","/suite/api/event",dict(request,screen=x.r["screen"],id=x.ui["#id"]))[1]
+    eq("older source waits", ([e["label"] for e in last["events"]],last["more"]), (["LOG 103","ARRIVED"],False))
+    x = Screen(adm,kind="preview",expression=history.replace(source,",".join([source]*21)))
+    eq("event source limit",len(x.ui["events"]),20)
+    pair = source.replace('operator:"="','operator:"<="').replace("value:1","value:50") + "," + source.replace('operator:"="','operator:">"').replace("value:1","value:50")
+    x = Screen(adm,kind="preview",expression=history.replace(source,pair))
+    eq("two short sources fill more than one page",(len(x.ui["events"]),x.ui["more"]),(100,True))
+    last = adm("POST","/suite/api/event",dict(request,screen=x.r["screen"],id=x.ui["#id"]))[1]
+    eq("final events after merging short sources",([e["label"] for e in last["events"]],last["more"]),(["LOG 103","DEPARTED","ARRIVED"],False))
     eq("negative history page refused",adm("POST","/suite/api/event",dict(request,historyPage=-1))[0],400)
+    eq("history stops at 5,000 events",adm("POST","/suite/api/event",dict(request,historyPage=50))[0],400)
     assert sql("create table appdata.flx_country(code text primary key, title text, rate numeric, day date)")
     fields = adm("GET",studio+"tables/flx_country")[1]
     c,country=adm("POST",studio+"objects",dict(app=app["uuid"],kind="recordType",name="FLX Country",table="flx_country",fields=fields,importTable=True))
@@ -533,6 +700,14 @@ def exercise_generated(adm, ben, sql, sql_one):
     def search(x, text, page=0):
         return adm("POST","/suite/api/event",dict(screen=x.r["screen"],id=find(x.ui,labelled("Zone"))["#id"],choiceSearch=text,page=page))
     eq("search beyond old limit",search(x,"Zone 5009")[1],dict(choices=[dict(value=5009,label="Zone 5009")],more=False))
+    numeric=Screen(adm,kind="preview",expression=expr.replace("fields.title","fields.id"))
+    eq("search numeric labels",search(numeric,"5009")[1],dict(choices=[dict(value=5009,label="5009")],more=False))
+    eq("non-numeric text quietly misses",search(numeric,"blue")[1],dict(choices=[],more=False))
+    assert sql("insert into appdata.flx_car(id,title,zone) values(77,'Test',5009)")
+    related=Screen(adm,kind="preview",expression=expr.replace("fields.title","relationships.related.fields.id"))
+    c,r=search(related,"77")
+    check("related numeric label search is safe",c==200 and [v["value"] for v in r["choices"]] in ([],[5009]),r)
+    assert sql("delete from appdata.flx_car where id=77")
     eq("final page of new choices",[item["value"] for item in search(x,"",100)[1]["choices"]],[5008,5009,5010])
     eq("invalid choice page",search(x,"",-1)[0],400)
     eq("saved key remains selectable",x.send("Zone",{"recordChoice":5010})[0],200)
@@ -556,6 +731,10 @@ def exercise_generated(adm, ben, sql, sql_one):
     eq("last page of related rows",[x["value"] for x in preview(action="choices",field="zone",page=100)[1]["choices"]],[5008,5009,5010])
     eq("editor searches visible related rows",preview(action="choices",field="zone",page=0,search="Zone 5009")[1],
        dict(choices=[dict(value=5009,label="Zone 5009")],more=False))
+    eq("negative related page refused",preview(action="choices",field="zone",page=-1)[0],400)
+    eq("related row beyond 5000 saves",preview(action="add",row=dict(title="Late",zone=5010))[0],200)
+    eq("late choice persists",sql_one("select zone from appdata.flx_car where title='Late'"),"5010")
+    assert sql("truncate appdata.flx_car restart identity")
     assert sql("delete from appdata.flx_zone where id>=10")
     eq("editor rejects a stale search hit",preview(action="add",row=dict(title="Stale",zone=5009))[0],400)
     c,r=generate(area,summary=True)
@@ -5631,6 +5810,10 @@ def main():
     exercise_insights(Client(a,key=dk),Client(a,"dee",passwords["dee"]),Client(a,"ben",passwords["ben"]),b,sql,sql_one)
     sql_one("with d as (delete from pp_audit where username in ('admin','dee') and action='ai skill' returning 1) select count(*) from d")
     exercise_record_designer(Client(a, "dee", passwords["dee"]), Client(a, "ben", passwords["ben"]), sql, sql_one)
+    exercise_grid_permissions(Client(a,key=dk), Client(a,"dee",passwords["dee"]), sql)
+    exercise_grid_downloads(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql_one)
+    exercise_archive_pages(Client(a, key=dk), Client(a,"dee",passwords["dee"]), sql)
+    exercise_saved_tests(Client(a, key=dk), pr, a, dk)
     exercise_generated(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_exported(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_plan(Client(a, key=dk), Client(a, "ben", passwords["ben"]), b, sql, sql_one, pr, Client(a,"dee",passwords["dee"]))

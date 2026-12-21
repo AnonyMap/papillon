@@ -353,7 +353,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             js(detail(h, &store::ObjInner::of(papillon_package::parse_object(&o.path, &x)?, v))?)
         }),
         ("GET", ["objects", id, "tests"]) => tx(app, u, |h| { need(h, id, Level::Viewer)?; js(h.c.borrow_mut().query_opt("select data from pp_test where uuid=$1", &[id])?.map_or(json!({ "cases": [] }), |r| r.get(0))) }),
-        ("PUT", ["objects", id, "tests"]) => { let j = r.json()?; if !j["cases"].is_array() || r.body.len() > 2 << 20 { return deny(400, "Send the test cases as a list") } tx(app, u, |h| { need(h, id, Level::Editor)?; h.c.borrow_mut().execute("insert into pp_test values ($1,$2) on conflict (uuid) do update set data=$2", &[id, &j])?; Ok(()) })?; js(json!({ "ok": true })) }
+        ("PUT", ["objects", id, "tests"]) => { let j = r.json()?; if !j["cases"].is_array() || r.body.len() > 2 << 20 { return deny(400, "Send the test cases as a list") } tx(app, u, |h| { need(h, id, Level::Editor)?; h.c.borrow_mut().execute("insert into pp_test(uuid,data) values ($1,$2) on conflict (uuid) do update set data=$2, imported=false", &[id, &j])?; Ok(()) })?; js(json!({ "ok": true })) }
         ("POST", ["objects", id, "run"]) => {
             // Runs the object as it is being edited. Database changes are undone; requests to other systems are not
             let j = r.json()?;

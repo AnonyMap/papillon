@@ -34,6 +34,34 @@ def membership(g, url):
     expect(group).to_contain_text("ben")
 
 
+def paged_download(g, url):
+    g.goto(url + "/suite/")
+    expect(g.get_by_role("heading", name="Home")).to_be_visible()
+    ui = preview(g, """a!localVariables(local!page:a!pagingInfo(1,1),
+        a!gridField(data:todatasubset({a!map(part:"Axle"),a!map(part:"Hub")},local!page),
+          pageSize:1,pagingSaveInto:local!page,showExportButton:true(),
+          columns:a!gridColumn(label:"Part",value:fv!row.part)))""")
+    ui.get_by_role("button", name="Next page").click()
+    expect(ui.get_by_role("cell", name="Hub")).to_be_visible()
+    with g.expect_download() as result:
+        ui.get_by_role("link", name="Export CSV").click()
+    assert result.value.path().read_text(encoding="utf-8-sig").splitlines() == ['"Part"', '"Axle"', '"Hub"']
+    expect(ui.get_by_role("cell", name="Hub")).to_be_visible()
+    ui.get_by_role("button", name="Previous page").click()
+    expect(ui.get_by_role("cell", name="Axle")).to_be_visible()
+
+    g.goto(url + "/suite/design/monitor")
+    g.get_by_text("Archived Processes", exact=True).click()
+    search = g.get_by_label("Search archived processes")
+    search.fill("No such archived sample 14538")
+    with g.expect_response(lambda r: "archiveSearch=" in r.url) as result:
+        search.press("Enter")
+    assert result.value.ok
+    expect(g.get_by_text("No archived processes to show.")).to_be_visible()
+    for name in ("Previous", "Next"):
+        expect(g.get_by_role("button", name=name, exact=True)).to_be_disabled()
+
+
 def event_history(g, url):
     g.goto(url + "/suite/")
     expect(g.get_by_role("heading", name="Home")).to_be_visible()

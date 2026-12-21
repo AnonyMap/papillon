@@ -99,6 +99,8 @@ impl Env {
 /// Values of local variables and rule inputs kept between interface evaluations.
 #[derive(Debug, Clone, Default)]
 pub struct UiState {
+    /// Private downloads recheck queries even when the screen cached their results.
+    pub recheck_queries: bool,
     pub vars: HashMap<String, HashMap<String, (Value, u64)>>,
     // (period, absolute deadline) in milliseconds, by local scope and name.
     timers: HashMap<(String, String), (i64, i64)>,
@@ -853,6 +855,10 @@ impl<'h> Ctx<'h> {
             } else if refresh.is_some() {
                 self.ui.borrow_mut().timers.remove(&(scope.clone(), key.clone()));
             }
+            // Normal dependency hashes are odd. Keep the export snapshot separate.
+            if self.ui.borrow().recheck_queries && initializer.is_some_and(|v| crate::lint::may_query(v, self.host)) {
+                hash &= !1;
+            }
             let stored = self.ui.borrow().vars.get(&scope).and_then(|s| s.get(&key)).cloned();
             let v = match stored {
                 Some((v, h)) if !always && !expired && !action && h == hash => v,
@@ -957,7 +963,13 @@ impl<'h> Ctx<'h> {
         q.insert("fetchTotalCount".into(), Value::Bool(false));
         q.insert("pagingInfo".into(), Value::map([("startIndex".into(), Value::Int(1 + i64::from(page) * SIZE as i64)),
             ("batchSize".into(), Value::Int((size + 1).min(10000) as i64))].into()));
-        let rows = self.host.query("queryrecordtype", &q)?.rows;
+        let rows = match self.host.query("queryrecordtype", &q) {
+            Ok(page) => page.rows,
+            // Some sources cannot apply includes to a numeric or related label.
+            // Database faults such as timeouts still surface.
+            Err(e) if keys.is_empty() && !search.trim().is_empty() && !e.message.starts_with("Database error") => return Ok((vec![], false)),
+            Err(e) => return Err(e),
+        };
         let more = rows.len() > size;
         let mut out = vec![];
         for row in rows.into_iter().take(size) {

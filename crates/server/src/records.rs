@@ -28,20 +28,24 @@ fn cell(v: &J) -> String {
         _ => v.to_string(),
     }
 }
-fn csv_row<'a>(out: &mut String, fields: impl Iterator<Item=&'a J>) {
+const EXPORT_BYTES: usize = 30 << 20;
+fn csv_row<'a>(out: &mut String, fields: impl Iterator<Item=&'a J>) -> anyhow::Result<()> {
     for (i, v) in fields.enumerate() {
         if i > 0 { out.push(',') }
         let s = cell(v);
         out.push('"');
         // Neutralise what a spreadsheet would run as a formula; a plain number, such as -5, stays a number
         if s.trim().parse::<f64>().is_err() && s.trim_start().starts_with(['=', '+', '-', '@']) { out.push('\'') }
+        anyhow::ensure!(out.len() + s.len() + s.matches('"').count() + 3 <= EXPORT_BYTES, "CSV too large");
         out.push_str(&s.replace('"', "\"\""));
         out.push('"');
     }
+    anyhow::ensure!(out.len() + 2 <= EXPORT_BYTES, "CSV too large");
     out.push_str("\r\n");
+    Ok(())
 }
 fn export_row<'a>(out: &mut String, fields: impl Iterator<Item=&'a J>, xlsx: bool) -> anyhow::Result<()> {
-    if !xlsx { csv_row(out, fields); return Ok(()) }
+    if !xlsx { return csv_row(out, fields) }
     out.push_str("<row>");
     for v in fields {
         let text = cell(v);
@@ -50,7 +54,7 @@ fn export_row<'a>(out: &mut String, fields: impl Iterator<Item=&'a J>, xlsx: boo
         out.push_str(r#"<c t="inlineStr"><is><t xml:space="preserve">"#);
         out.push_str(&quick_xml::escape::escape(text));
         out.push_str("</t></is></c>");
-        anyhow::ensure!(out.len() <= 30 << 20, "Workbook too large");
+        anyhow::ensure!(out.len() <= EXPORT_BYTES, "Workbook too large");
     }
     out.push_str("</row>");
     Ok(())
@@ -64,9 +68,17 @@ pub fn export_page(out: &mut String, page: &J, first: bool, xlsx: bool) -> anyho
     Ok(rows.len() as i64)
 }
 #[test]
+fn csv_counts_escaped_bytes_and_line_endings() {
+    let mut out = "x".repeat(EXPORT_BYTES - 6);
+    csv_row(&mut out, std::iter::once(&serde_json::json!("\""))).unwrap();
+    assert_eq!(out.len(), EXPORT_BYTES);
+    assert!(csv_row(&mut out, std::iter::empty()).is_err());
+}
+
+#[test]
 fn spreadsheet_cells() {
     let mut csv = String::new();
-    csv_row(&mut csv, serde_json::json!(["a,\"b\"\nc", " =1+1", -5, {"links":[{"label":"Open"}]}]).as_array().unwrap().iter());
+    csv_row(&mut csv, serde_json::json!(["a,\"b\"\nc", " =1+1", -5, {"links":[{"label":"Open"}]}]).as_array().unwrap().iter()).unwrap();
     assert_eq!(csv, "\"a,\"\"b\"\"\nc\",\"' =1+1\",\"-5\",\"Open\"\r\n");
 }
 
@@ -938,9 +950,10 @@ const MOST_BYTES: usize = 128 << 20;
 
 // Stream one ordered result, so inserts cannot move a row across page boundaries.
 // Decode as rows arrive instead of holding a second copy of a large report.
-fn read_rows<T>(c: &mut impl GenericClient, sql: &str, args: &[Option<String>], stream: bool, mut decode: impl FnMut(&postgres::Row) -> T) -> R<Vec<T>> {
+fn read_rows<T>(c: &mut impl GenericClient, sql: &str, args: &[Option<String>], stream: bool, decode: impl FnMut(&postgres::Row) -> T) -> R<Vec<T>> {
     #[cfg(not(target_arch = "wasm32"))]
     if stream {
+        let mut decode = decode;
         use postgres::fallible_iterator::FallibleIterator;
         let mut rows = c.query_raw(sql, args.iter()).map_err(db)?;
         let (mut out, mut held) = (vec![], 0);
@@ -1474,7 +1487,7 @@ mod tests {
     fn csv_cells_neutralise_formulas_but_not_numbers() {
         let mut out = String::new();
         let row = [serde_json::json!("=1+2"), serde_json::json!({"$dec": -5}), serde_json::json!(-3), serde_json::json!("-1+cmd"), serde_json::json!("@x")];
-        super::csv_row(&mut out, row.iter());
+        super::csv_row(&mut out, row.iter()).unwrap();
         assert_eq!(out, "\"'=1+2\",\"-5\",\"-3\",\"'-1+cmd\",\"'@x\"\r\n");
     }
 }

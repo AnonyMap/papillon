@@ -38,6 +38,8 @@ Integration hooks require saveInto. A failed integration response runs onError, 
 
 When a button validates, the server checks the current group's editable plug-in fields for missing or nonempty setValidations reports. A browser can falsify a report. Put mandatory business rules in the component's server-evaluated validations expression. Runtime folder searches inherit read access from a visible parent, up to 64 levels. Document reads and writes keep their own checks.
 
+Grid downloads use a private copy of the screen in one repeatable-read transaction. A cached local value can predate a change in row or field permissions. Download evaluations use a separate dependency hash for query initializers, including queries in referenced rules. They can reuse the fresh result across pages. Paging changes only the private start index. Downloads never invoke save expressions. A task download also checks current assignment and the screen’s model version.
+
 ## A process
 
 Running processes are rows with tokens marking where they are. Advancing one takes a row lock, runs steps until everything is waiting, then commits. Each step has a savepoint, so a failing step undoes only its own work and the process stops there until someone retries it. Waiting for a time means adding a job for an engine node.

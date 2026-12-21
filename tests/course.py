@@ -831,8 +831,9 @@ def course(browser, requests, url, guide, target, industry):
         review("Approve")
         rule = open_object("WD_NeedsReview", dest)
         button(rule, "Test Cases").click()
-        expect(button(rule, "Run All Tests")).to_be_disabled()
-        cases(rule)
+        button(rule, "Run All Tests").click()
+        for title in ("Below limit", "At limit", "Above limit"):
+            expect(row(rule, title)).to_contain_text("Passed")
         rule.close()
         print("  ok    Kestrel S6 deployment review")
         lead_deploy()

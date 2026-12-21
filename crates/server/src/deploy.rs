@@ -121,6 +121,7 @@ pub struct Outcome { pub summary: J, pub log: String, pub failed: usize }
 /// Checks a package, and with `go` also imports it. Each object succeeds or fails on its own.
 pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str, go: bool, id: &str, extra: Vec<(String,String)>) -> Result<Outcome> {
     let mut p = papillon_package::read(pkg)?;
+    let tests = p.files.remove(papillon_package::RULE_TESTS).map(|bytes| read_tests(&bytes)).transpose()?.unwrap_or_default();
     let ic = match custom { Some(t) => icf::parse(t).map_err(|b| anyhow::anyhow!("The customization file has mistakes: {}", b.join("; ")))?, None => icf::Icf::default() };
     let mut unmapped = vec![];
     for o in p.objects.iter_mut().filter(|o| o.kind == "datatype") {
@@ -194,7 +195,22 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
                 same = crate::documents::matches(c, &o.uuid, ext, bytes)?;
             }
         }
+        let cases = tests.get(&o.uuid).filter(|_| matches!(o.kind.as_str(), "rule" | "decision"));
         if same && !settings && !ic.force_update() {
+            if let Some(data) = cases {
+                // Test-only changes must not create an object version.
+                let update = if go { import_tests(c, &o.uuid, data) } else { test_change(c, &o.uuid, data) };
+                match update {
+                    Ok(TestChange::Import) => {
+                        log.push(format!("TESTS    {}: saved cases changed", o.name));
+                        ok += 1;
+                        continue
+                    }
+                    Ok(TestChange::Local) => log.push(format!("TESTS    {}: kept local test cases", o.name)),
+                    Ok(TestChange::Same) => {}
+                    Err(e) => { if go { let _ = c.batch_execute("rollback"); } return Err(e) }
+                }
+            }
             // Dependency files can change without an application XML revision.
             if go && o.kind == "application" {
                 if let Err(e) = save_plugins(c, &o.uuid, &p) { let _ = c.batch_execute("rollback"); return Err(e) }
@@ -203,7 +219,14 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
         if !go { ok += 1; continue }
         c.batch_execute("savepoint o")?;
         // Access changes an import brings show in Design changes like a Designer save's
-        let audited = import_one(app, c, o, &ic, &p, user).and_then(|notes| {
+        let audited = import_one(app, c, o, &ic, &p, user).and_then(|mut notes| {
+            if let Some(data) = cases {
+                match import_tests(c, &o.uuid, data)? {
+                    TestChange::Import => notes.push("imported test cases".into()),
+                    TestChange::Local => notes.push("kept local test cases".into()),
+                    TestChange::Same => {}
+                }
+            }
             let Some(before) = reg.get(&o.uuid).filter(|x| x.kind == o.kind) else { return Ok(notes) };
             let areas = crate::studio::security_areas(&o.kind, &before.data, &o.data);
             if !areas.is_empty() {
@@ -236,6 +259,43 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
     summary["databaseScripts"] = json!(scripts);
     Ok(Outcome { summary, log: log.join("\n"), failed })
 }
+fn read_tests(bytes: &[u8]) -> Result<BTreeMap<String, J>> {
+    if bytes.len() > 32 << 20 { bail!("The saved rule tests in this package are too large") }
+    let suites: BTreeMap<String, J> = serde_json::from_slice(bytes).context("Invalid saved rule tests")?;
+    for (id, data) in &suites {
+        if !data["cases"].as_array().is_some_and(|a| a.iter().all(J::is_object)) || serde_json::to_vec(data)?.len() > 2 << 20 {
+            bail!("Invalid or oversized test cases for {id}")
+        }
+    }
+    Ok(suites)
+}
+
+#[test]
+fn test_metadata_requires_a_list_of_cases_per_rule() {
+    assert!(read_tests(br#"{"r":{"cases":[{"name":"Zero"}]}}"#).is_ok());
+    assert!(read_tests(br#"{"r":{"cases":null}}"#).is_err());
+    assert!(read_tests(br#"{"r":{"cases":[1]}}"#).is_err());
+}
+
+// A local save (including clearing all cases) takes ownership of the suite.
+enum TestChange { Import, Local, Same }
+
+fn test_change(c: &mut Conn, id: &str, data: &J) -> Result<TestChange> {
+    let row = c.query_opt("select data=$2,imported from pp_test where uuid=$1", &[&id, data])?;
+    Ok(match row {
+        Some(r) if r.get::<_, bool>(0) => TestChange::Same,
+        Some(r) if !r.get::<_, bool>(1) => TestChange::Local,
+        _ => TestChange::Import,
+    })
+}
+
+fn import_tests(c: &mut Conn, id: &str, data: &J) -> Result<TestChange> {
+    let changed = c.execute("insert into pp_test(uuid,data,imported) values ($1,$2,true)
+        on conflict (uuid) do update set data=excluded.data where pp_test.imported and pp_test.data<>excluded.data", &[&id, data])?;
+    if changed == 0 { return test_change(c, id, data) }
+    Ok(TestChange::Import)
+}
+
 // Keep package requirements separate from editable XML and never install code.
 fn save_plugins(c: &mut Conn, id: &str, p: &Package) -> Result<()> {
     let key = format!("app-plugins.{id}");
@@ -326,7 +386,8 @@ fn export_object(c: &mut Conn, reg: &Registry, o: &store::Obj, visible: &impl Fn
 /// Compare exported definitions, including content, without running import or SQL.
 pub fn compare(app: &App, bytes: &[u8]) -> Result<J> {
     let _slot = ImportSlot::take()?;
-    let p = papillon_package::read(bytes)?;
+    let mut p = papillon_package::read(bytes)?;
+    let tests = p.files.remove(papillon_package::RULE_TESTS).map(|bytes| read_tests(&bytes)).transpose()?.unwrap_or_default();
     if p.objects.is_empty() || p.problems.iter().any(|x| x.error) {
         return crate::http::deny(400, "Inspect the package first. It is empty or contains errors")
     }
@@ -350,6 +411,10 @@ pub fn compare(app: &App, bytes: &[u8]) -> Result<J> {
                     Some((path, bytes)) => crate::documents::matches(&mut c, id, path.rsplit_once('.').map_or("", |x| x.1), bytes)?,
                     None => c.query_opt("select 1 from pp_document where id=$1", &[id])?.is_none(),
                 };
+            }
+            if let Some(data) = tests.get(id).filter(|_| same && matches!(o.kind.as_str(), "rule" | "decision")) {
+                // Import keeps local edits, so only imported cases can change.
+                same = !matches!(test_change(&mut c, id, data)?, TestChange::Import);
             }
             if same { "UNCHANGED" } else { "CHANGED" }
         } else { "SOURCE_ONLY" };
@@ -376,6 +441,7 @@ pub fn export(cfg: &crate::config::Config, c: &mut Conn, reg: &Registry, ids: &[
     let mut objs = vec![];
     let mut files = BTreeMap::new();
     let mut inventories = BTreeSet::new();
+    let mut tests = BTreeMap::new();
     for u in &want {
         let Some(o) = reg.get(u) else { continue };
         if o.xml.is_empty() || !visible(&o) { continue } // built-in groups exist everywhere
@@ -386,8 +452,16 @@ pub fn export(cfg: &crate::config::Config, c: &mut Conn, reg: &Registry, ids: &[
             }
         }
         let x = export_object(c, reg, &o, &visible)?;
+        if matches!(o.kind.as_str(), "rule" | "decision") {
+            if let Some(row) = c.query_opt("select data from pp_test where uuid=$1", &[u])? {
+                tests.insert(u, row.get::<_, J>(0));
+            }
+        }
         if o.kind == "document" { if let Some(r) = c.query_opt("select ext,bytes,object_key,size from pp_document where id=$1 and portal_screen is null", &[u])? { files.insert(format!("content/{u}/file.{}", r.get::<_, String>(0)), crate::documents::read(cfg, &r, 1)?); } }
         objs.push(x);
+    }
+    if !tests.is_empty() {
+        files.insert(papillon_package::RULE_TESTS.into(), serde_json::to_vec(&tests)?);
     }
     if !inventories.is_empty() {
         files.insert("META-INF/plugins.txt".into(), inventories.into_iter().collect::<Vec<_>>().join("\r\n").into_bytes());
