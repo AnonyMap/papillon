@@ -251,11 +251,21 @@ def studio(g, url, tag, shot, done, network=True):
     done("many-to-one offers a matching filter on the related title")
 
     # A data type: fields are added, typed, saved and still there after a reload
-    create("Data Type", f"{tag}_Part".replace(" ", "")); rows = g.locator(".dt-fields tbody tr"); expect(rows).to_have_count(1)
+    part_id = create("Data Type", f"{tag}_Part".replace(" ", "")); rows = g.locator(".dt-fields tbody tr"); expect(rows).to_have_count(1)
     g.get_by_role("button", name="Add field").click(); rows.nth(1).get_by_label("Name of field 2").fill("label")
     g.get_by_role("button", name="Add field").click(); rows.nth(2).get_by_label("Name of field 3").fill("weight"); rows.nth(2).get_by_label("Type").select_option("Decimal")
     rows.nth(2).get_by_label("weight is a list").check(); save(); expect(rows).to_have_count(3)
     expect(rows.nth(2).get_by_label("Type")).to_have_value("Decimal"); expect(rows.nth(2).get_by_label("weight is a list")).to_be_checked(); shot(g, "designer-datatype")
+    if network:
+        # Text fields start with a length constraint the editor doesn't display.
+        rows.nth(1).get_by_label("Name of field 2").fill("code")
+        rows.nth(1).get_by_label("Type").select_option("Integer")
+        save()
+        expect(rows.nth(1).get_by_label("Name of field 2")).to_have_value("code")
+        import xml.etree.ElementTree as ET
+        xml = g.request.get(f"{url}/suite/api/studio/objects/{part_id}/xml").body()
+        column = ET.fromstring(xml).find(".//{*}element[@name='code']")
+        assert column.get("type") == "xsd:int" and column.findtext("{*}annotation/{*}appinfo") == "@Column(length=255)", xml
     rows.nth(1).get_by_label("Name of field 2").fill("bad name"); g.locator(".ed-head .btn.primary", has_text="Save").click(); expect(g.get_by_text(re.compile("Field names start with a letter"))).to_be_visible()
     g.keyboard.press("Control+z"); g.wait_for_timeout(300); done("a data type is made, given fields and saved; a bad field name is explained")
 

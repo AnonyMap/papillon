@@ -159,6 +159,73 @@ def fake_ai():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return f"http://127.0.0.1:{srv.server_port}/v1"
 
+def exercise_imported_definitions(adm, dev):
+    import xml.etree.ElementTree as ET
+    section("Imported settings survive Workbench edits and export")
+    studio = "/suite/api/studio/"
+    def ship(path, xml):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z: z.writestr(path, xml)
+        code, r = dev.form(DEP+"/deployments", {"name":"Settings", "packageFileName":"defs.zip"}, [("defs.zip", buf.getvalue())])
+        assert code == 200, r
+        result = wait_for(dev, "deployments", r["uuid"])
+        assert result["status"] == "COMPLETED", result
+    def save(uid, folder, **changes):
+        path = studio+"objects/"+enc(uid)
+        code, obj = adm("GET", path)
+        assert code == 200, obj
+        code, r = adm("PUT", path, dict(version=obj["version"], **changes))
+        assert code == 200, r
+        code, data, _ = adm.raw("GET", studio+"export?ids="+enc(uid))
+        assert code == 200, data[:300]
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            return ET.fromstring(next(data for path, data in objects(z).items() if path.startswith(folder+"/")))
+    ty = "{urn:settings}Bin"
+    ship("datatype/bin.xsd", """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:settings">
+      <xs:complexType name="Bin"><xs:sequence>
+        <xs:element name="id" type="xs:int"><xs:annotation><xs:appinfo source="appian.jpa">@Id</xs:appinfo></xs:annotation></xs:element>
+        <xs:element name="qty" type="xs:int" unit="kg"/>
+      </xs:sequence></xs:complexType></xs:schema>""")
+    xml = save(ty, "datatype", lists=dict(fields=[dict(name="id", type="Integer", key=True),
+        dict(name="weight", originalName="qty", type="Decimal")]))
+    field = xml.find(".//{*}element[@name='weight']")
+    eq("renamed field keeps units", (field.get("type"), field.get("unit")), ("xs:double", "kg"))
+
+    store = "97b6a09b-b1b9-457f-a09f-d0432ac6b612"
+    entity = "dca45601-850e-4fb9-8881-5079349494cc"
+    ship(f"dataStore/{store}.xml", f"""<dataStoreHaul><dataStore><uuid>{store}</uuid><name>Bins</name>
+      <dataSourceKey>jdbc/Papillon</dataSourceKey><entities flag="keep">
+        <entity><uuid>{entity}</uuid><name>Bins<hint/></name><type>{ty}</type><mapping/></entity>
+      </entities></dataStore></dataStoreHaul>""")
+    xml = save(store, "dataStore", lists=dict(entities=[dict(uuid=entity, name="Boxes", type=ty)]))
+    entities = xml.find("dataStore/entities")
+    check("entity keeps mappings", entities.get("flag") == "keep" and entities.findtext("entity/name") == "Boxes"
+          and entities.find("entity/name/hint") is not None and entities.find("entity/mapping") is not None, ET.tostring(xml))
+
+    portal = "ce740a62-19ac-45ec-ac95-858acfd4855b"
+    code, face = adm("POST", studio+"objects", dict(kind="interface", name="SET_Bins"))
+    assert code == 200, face
+    target = face["uuid"]
+    ship(f"portal/{portal}.xml", f"""<portalHaul xmlns:a="http://www.appian.com/ae/types/2009">
+      <portal a:uuid="{portal}" name="Bins" mode="keep"><a:urlStub>settings-bins</a:urlStub><theme/>
+        <a:pages><a:page flag="p"><a:name>Bins</a:name><a:url>bins</a:url><a:interface a:uuid="{target}"/><badge/></a:page></a:pages>
+      </portal><history/></portalHaul>""")
+    xml = save(portal, "portal", portal=dict(pages=[dict(name="Boxes", url="boxes", originalUrl="bins", target=target),
+        dict(name="More", url="more", target=target)]))
+    page = xml.find("portal/{*}pages/{*}page[@flag='p']")
+    check("portal and renamed page keep settings", xml.find("portal").get("mode") == "keep" and xml.find("portal/theme") is not None
+          and xml.find("history") is not None and page is not None and page.findtext("{*}url") == "boxes" and page.find("badge") is not None, ET.tostring(xml))
+
+    for uid, invalid in [(ty, dict(lists=dict(fields=[dict(name="bad name", type="Text")]))),
+                         (store, dict(lists=dict(entities=[dict(name="bad name", type=ty)]))),
+                         (portal, dict(portal=dict(urlStub="BAD!")))]:
+        path = studio+"objects/"+enc(uid)
+        before = adm.raw("GET", path+"/xml")[1]
+        version = adm("GET", path)[1]["version"]
+        status, _ = adm("PUT", path, dict(version=version, **invalid))
+        check("rejected edit leaves "+uid+" unchanged", status == 400 and adm.raw("GET", path+"/xml")[1] == before
+              and adm("GET", path)[1]["version"] == version)
+
 def exercise_insights(adm, viewer, user, ai, sql, sql_one):
     section("Process insights")
     studio = "/suite/api/studio/"
@@ -3461,6 +3528,7 @@ def main():
     shown = history('error("broken")')
     check("the rest of the screen stays","Still here" in json.dumps(shown.ui) and "unavailable" in json.dumps(shown.ui),shown.ui)
 
+    exercise_imported_definitions(adm, dev)
     section("Table mappings from a customization file")
     xsd = """<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:test:shelf"><xsd:complexType name="Shelf_Item"><xsd:sequence><xsd:element name="id" nillable="true" type="xsd:int"/></xsd:sequence></xsd:complexType></xsd:schema>"""
     def ship(text, custom=None):

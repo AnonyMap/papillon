@@ -935,8 +935,7 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
         for k in ["urlStub", "serviceAccount", "published", "uploads", "captchaSite", "pages", "accentColor", "headerBackgroundColor", "backgroundColor", "logoUrl", "cssProfile"] { if !j["portal"][k].is_null() { p[k] = j["portal"][k].clone() } }
         if p == o.data && c.name.as_ref().is_none_or(|n| n == &o.name) && c.description.as_ref().is_none_or(|d| d == &o.description) { return Ok(obj) }
         portal_rules(h, Some(o), &o.uuid, &p)?;
-        let x = new::portal(&o.uuid, c.name.as_deref().unwrap_or(&o.name), c.description.as_deref().unwrap_or(&o.description), &p)?;
-        let x = object::set_roles(&x, &o.data["roles"])?;
+        let x = edit::portal(&obj, c.name.as_deref().unwrap_or(&o.name), c.description.as_deref().unwrap_or(&o.description), &p)?;
         return papillon_package::parse_object(&obj.path, &x);
     }
     if o.kind == "dataStore" {

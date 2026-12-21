@@ -783,7 +783,8 @@ const DT_SIMPLE = { string: 'Text', int: 'Integer', long: 'Integer', integer: 'I
 async function datatype(st, body) {
   const { o } = st, ro = !st.can, others = (await objects()).filter(x => x.kind === 'datatype').sort((a, b) => a.name.localeCompare(b.name));
   const simple = t => { const m = /^\{(http:\/\/www\.w3\.org\/2001\/XMLSchema|http:\/\/www\.appian\.com\/ae\/types\/2009)\}(.+)$/.exec(t || ''); return m && DT_SIMPLE[m[2]] || t; };
-  let fields = (o.data.fields || []).map(f => ({ name: f.name || '', type: simple(f.type), list: !!f.list, key: !!f.key, column: f.column || undefined }));
+  st.reload = true;
+  let fields = (o.data.fields || []).map(f => ({ originalName: f.name, name: f.name || '', type: simple(f.type), list: !!f.list, key: !!f.key, column: f.column || undefined }));
   const box = h('div', {}), put = () => { st.extra = { lists: { fields } }; st.touch(); record(); };
   const record = track(st, () => fields, v => { fields = v; st.extra = { lists: { fields } }; draw(); });
   const types = cur => select([...F_TYPES.map(t => [t, t]), ...others.map(x => [x.uuid, x.name + (x.uuid === o.uuid ? ' (this one)' : '')]), ...(F_TYPES.includes(cur) || others.some(x => x.uuid === cur) ? [] : [[cur, typeName(cur)]])], cur, { 'aria-label': 'Type', disabled: ro });
@@ -794,7 +795,7 @@ async function datatype(st, body) {
     h('td', {}, h('input', { type: 'checkbox', 'aria-label': `${f.name || 'Field'} is a list`, checked: f.list, disabled: ro, onchange: e => { f.list = e.target.checked; if (f.list) f.key = false; put(); draw(); } })),
     h('td', {}, h('input', { type: 'radio', name: 'dt-key', 'aria-label': `${f.name || 'Field'} is the key`, title: 'The key identifies each item when it is written to a database. An Integer key is numbered for you', checked: f.key, disabled: ro || f.list || !['Integer', 'Text'].includes(f.type), onchange: () => { fields.forEach(g => { g.key = g === f; }); put(); } })),
     h('td', { class: 'acts' }, !ro && [h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Move ${f.name || 'field'} up`, disabled: i === 0, onclick: () => move(i, -1) }, icon('arrow-up')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Move ${f.name || 'field'} down`, disabled: i === fields.length - 1, onclick: () => move(i, 1) }, icon('arrow-down')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${f.name || 'field'}`, disabled: fields.length === 1, onclick: () => { fields.splice(i, 1); put(); draw(); } }, icon('times'))])))),
-  ), !ro && btn('Add field', () => { fields.push({ name: '', type: 'Text', list: false, key: false }); put(); draw(); box.querySelector('tbody tr:last-child input')?.focus(); }, 'small'));
+  ), !ro && btn('Add field', () => { fields.push({ originalName: null, name: '', type: 'Text', list: false, key: false }); put(); draw(); box.querySelector('tbody tr:last-child input')?.focus(); }, 'small'));
   draw();
   fill(body, h('div', { class: 'stage flat alone' }, h('div', { class: 'form-col' }, sec('Fields', ro ? 'You can view this data type. To change it, you need to be able to edit an application it belongs to.' : 'Names start with a letter and have only letters, numbers and _. Changes apply to processes and interfaces as soon as you save.', box),
     sec('Use it', null, h('dl', { class: 'kv' }, h('dt', {}, 'Make one'), h('dd', {}, h('code', {}, `type!${o.name}(${fields.filter(f => !f.key).slice(0, 2).map(f => f.name + ': …').join(', ')})`)), h('dt', {}, 'Namespace'), h('dd', {}, h('code', {}, o.data.namespace || '')), o.data.table && [h('dt', {}, 'Table'), h('dd', {}, h('code', {}, o.data.table))])))));
@@ -850,7 +851,7 @@ async function portalEditor(st, body) {
   const { o } = st, ro = !st.can, admin = session.user?.role === 'admin', faces = (await objects()).filter(x => x.kind === 'interface').sort((a, b) => a.name.localeCompare(b.name));
   const profiles = await api('GET', 'studio/css-profiles');
   let p = { cssProfile: o.data.cssProfile || '', uploads: !!o.data.uploads, captchaSite: o.data.captchaSite || "", accentColor: o.data.accentColor, headerBackgroundColor: o.data.headerBackgroundColor, backgroundColor: o.data.backgroundColor, logoUrl: o.data.logoUrl,
-    urlStub: o.data.urlStub || '', serviceAccount: o.data.serviceAccount || '', published: !!o.data.published, pages: structuredClone(o.data.pages || []) };
+    urlStub: o.data.urlStub || '', serviceAccount: o.data.serviceAccount || '', published: !!o.data.published, pages: structuredClone(o.data.pages || []).map(pg => ({ ...pg, originalUrl: pg.url })) };
   const box = h('div', {}), put = () => { st.extra.portal = p; st.touch(); record(); };
   const record = track(st, () => p, v => { p = v; st.extra.portal = p; draw(); });
   st.reload = true;
@@ -894,7 +895,7 @@ async function portalEditor(st, body) {
         h('td', {}, input(pg.url, { class: 'pg-url', 'aria-label': `Address of page ${i + 1}`, readonly: ro, spellcheck: false, oninput: e => { pg.url = e.target.value.trim(); put(); } })),
         h('td', {}, face(pg, i)),
         h('td', { class: 'acts' }, actions(pg, i)))))) : h('p', { class: 'muted' }, 'No pages yet.'),
-      !ro && btn('Add page', () => { p.pages.push({ name: '', url: '', target: '' }); put(); draw(); box.querySelector('tbody tr:last-child input')?.focus(); }, 'small')),
+      !ro && btn('Add page', () => { p.pages.push({ originalUrl: null, name: '', url: '', target: '' }); put(); draw(); box.querySelector('tbody tr:last-child input')?.focus(); }, 'small')),
     sec('Branding', 'Leave blank to use the defaults. Use a public HTTPS image for the logo.',
       profileField(profiles, p.cssProfile, ro, v => { p.cssProfile = v; put(); }),
       h('div', { class: 'two' }, appearance('logoUrl', 'Logo address'), appearance('accentColor', 'Accent colour'),
