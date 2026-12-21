@@ -517,6 +517,82 @@ fn editing_a_gateway_preserves_edge_and_rule_metadata() {
     assert_eq!(write(&xml, &model).unwrap(), xml.replace("<to>1</to>", "<to>2</to>").replace("=true()", "=false()"));
 }
 
+#[test]
+fn gateway_rule_lists_survive_structural_edits_and_export() {
+    let (uuid, xml) = blank("Route", "", "");
+    let mut m = parse(&xml).unwrap();
+    let rule = |expr: &str, to| Rule { expr: expr.into(), to };
+    m.nodes.push(Node { id: 2, kind: "core.3".into(), rules: vec![rule("=1", 1), rule("=2", 0)], ..Default::default() });
+    let xml = write(&xml, &m).unwrap()
+        .replace("<acp name=\"rules\">", "<acp name=\"rules\" keep=\"outer\"><note/>")
+        .replacen("<acp name=\"rule\">", "<acp name=\"rule\" remove=\"first\">", 1)
+        .replace("<acp name=\"rule\">", "<!--boundary--><setting/><acp name=\"rule\" keep=\"second\">")
+        .replace("<acp name=\"label\">", "<acp name=\"label\" keep=\"label\"><extra/>");
+    let mut m = parse(&xml).unwrap();
+    let rules = &mut m.nodes[2].rules;
+    rules.remove(0);
+    rules[0].expr = "=4 < 8".into();
+    let shrunk = write(&xml, &m).unwrap();
+    assert!(shrunk.contains("keep=\"second\"") && !shrunk.contains("remove=\"first\""));
+    let mut m = parse(&shrunk).unwrap();
+    m.nodes[2].rules.insert(0, rule("=3", 1));
+    let grown = write(&shrunk, &m).unwrap();
+    let zip = papillon_package::write(&[(format!("processModel/{uuid}.xml"), grown.clone())], &Default::default()).unwrap();
+    let saved = papillon_package::read(&zip).unwrap().objects.remove(0);
+    assert_eq!(saved.xml, grown);
+    for marker in ["keep=\"outer\"><note/>", "<!--boundary--><setting/>", "keep=\"label\"><extra/>", "keep=\"second\""] {
+        assert_eq!(saved.xml.matches(marker).count(), 1, "{marker}");
+    }
+    assert!(grown.find("=3").unwrap() < grown.find("keep=\"second\"").unwrap());
+    let mut m = parse(&grown).unwrap();
+    assert_eq!(m.nodes[2].rules[1].expr, "=4 < 8");
+    m.nodes[2].rules.clear();
+    let empty = write(&grown, &m).unwrap();
+    assert!(empty.contains("<setting/>") && !empty.contains("keep=\"second\""));
+    assert!(parse(&empty).unwrap().nodes[2].rules.is_empty());
+}
+
+#[test]
+fn workbench_moves_duplicate_gateway_rules_by_source_and_rejects_reuse() {
+    let (_, xml) = blank("Route", "", "");
+    let mut m = parse(&xml).unwrap();
+    m.nodes.push(Node { id: 2, kind: "core.5".into(), rules: vec![Rule { expr: "=true()".into(), to: 1 }; 2], ..Default::default() });
+    let xml = write(&xml, &m).unwrap().replacen("<acp name=\"rule\">", "<acp name=\"rule\" note=\"original\">", 1);
+    let mut request = serde_json::to_value(parse(&xml).unwrap()).unwrap();
+    let node = &mut request["nodes"][2];
+    node["ruleSources"] = serde_json::json!([1, 0]);
+    let mut m: Model = serde_json::from_value(request).unwrap();
+    let moved = write(&xml, &m).unwrap();
+    assert!(moved.find("=true()").unwrap() < moved.find("note=\"original\"").unwrap());
+    m.nodes[2].rules[1].to = 0;
+    m.nodes[2].rules[1].expr = "=false()".into();
+    m.nodes[2].rules.remove(0);
+    m.nodes[2].rule_sources = vec![Some(0)];
+    let edited = write(&xml, &m).unwrap();
+    assert!(edited.contains("note=\"original\"") && edited.contains("=false()"));
+    assert_eq!(parse(&edited).unwrap().nodes[2].rules[0].to, 0);
+    m.nodes[2].rule_sources = vec![Some(9)];
+    assert!(write(&xml, &m).is_err());
+    m.nodes[2].rules.push(Rule::default());
+    m.nodes[2].rule_sources = vec![Some(0), Some(0)];
+    assert!(write(&xml, &m).is_err());
+}
+
+#[test]
+fn first_gateway_rule_keeps_the_empty_list_settings() {
+    let (_, xml) = blank("Route", "", "");
+    let mut m = parse(&xml).unwrap();
+    m.nodes.push(Node { id: 2, kind: "core.4".into(), ..Default::default() });
+    let xml = write(&xml, &m).unwrap().replace("name=\"rules\">", "name=\"rules\"><note/>")
+        .replace("xsi:type=\"a:Bean?list\"", "keep=\"list\" xsi:type=\"a:Bean?list\"");
+    let mut m = parse(&xml).unwrap();
+    m.nodes[2].rules.push(Rule { expr: "=true()".into(), to: 1 });
+    let saved = write(&xml, &m).unwrap();
+    assert!(saved.contains("<note/>") && saved.contains("keep=\"list\""));
+    assert!(!saved.contains("Bean?list\" xsi:nil=\"true\""));
+    assert_eq!(parse(&saved).unwrap().nodes[2].rules[0].expr, "=true()");
+}
+
 #[test] fn update_rechecks_after_timer_and_retry() {
     let mut timer = n(1, "core.7", &[2]);
     timer.timers.push(Timer { amounts: vec![("minutes".into(), "1".into())], ..Default::default() });

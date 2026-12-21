@@ -48,7 +48,7 @@ pub fn object(s: &Spec) -> Result<(String, String, String)> {
             // Written once more through the editor, so new and edited decisions have the same form
             let path = format!("content/{u}.xml");
             let table = crate::edit::decision(&def).expect("the blank table can be read");
-            let x = crate::edit::set_decision(&crate::parse_object(&path, &x)?, &table)?;
+            let x = crate::edit::write_decision(&crate::parse_object(&path, &x)?, &table, true)?;
             (u.clone(), path, x)
         }
         "integration" => {
