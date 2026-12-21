@@ -165,7 +165,7 @@ In **Admin console → Settings**, change `ui.terminology` from `papillon` to `i
 
 ### System marking
 
-Set `marking.text` in Admin → Settings (or `PAPILLON_MARKING_TEXT`) to show a marking such as `CUI` or `UNCLASSIFIED` in a bar at the top and bottom of every page of the suite, including sign-in. `marking.background` and `marking.color` set its colours as `#rrggbb` (purple with white text by default, the usual colour for CUI; DoD uses `#007a33` for UNCLASSIFIED). A change in the console reaches every node at once. Public portals don't show it, since they're meant for information anyone may see. The marking is for the system as a whole: mark individual records in the applications themselves. Excel downloads of grids and record lists print the marking in the page header and footer. CSV downloads carry none, so handle them as the marking requires.
+Set `marking.text` in Admin → Settings (or `PAPILLON_MARKING_TEXT`) to show a marking such as `CUI` or `UNCLASSIFIED` in a bar at the top and bottom of every page of the suite, including sign-in. `marking.background` and `marking.color` set its colours as `#rrggbb` (purple with white text by default, the usual colour for CUI; DoD uses `#007a33` for UNCLASSIFIED). A change in the console reaches every node at once. Public portals don't show it, since they're meant for information anyone may see. The marking is for the system as a whole: mark individual records in the applications themselves. Excel downloads of grids and record lists, and workbooks merged by the Excel smart service, print the marking in the page header and footer. CSV downloads carry none, so handle them as the marking requires.
 
 ## Portals
 

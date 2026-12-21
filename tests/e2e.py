@@ -4526,6 +4526,15 @@ def main():
         eq("independent merged workbook sheet order",sheet_names,["Sales","Other","Sales (2)","Other (2)"])
         eq("cached results become text",ET.fromstring(archive.read("xl/worksheets/sheet1.xml")).findall(".//{*}t")[-1].text,"3")
     eq("merged sheet and escaped text",excel(f'readexcelcellbyname(todocument("{combined}"),"A1","Sales (2)")')[1]["value"],"A & B")
+    eq("no marking on merged sheets unless one is set",ET.fromstring(zipfile.ZipFile(io.BytesIO(adm.raw("GET","/suite/api/documents/"+combined)[1])).read("xl/worksheets/sheet1.xml")).findall(".//{*}headerFooter"),[])
+    eq("set a marking for merged workbooks",adm("PUT","/suite/api/admin/settings/marking.text",{"value":"CUI"})[0],200)
+    try:
+        check("merge marked workbooks",plugin_step("MergeExcelDocuments",{"Documents":"{"+xlsx+","+xlsx+"}","Name":'"Combined marked"'})["status"]=="completed")
+        marked = sql_one("select id from pp_document where name='Combined marked'")
+        with zipfile.ZipFile(io.BytesIO(adm.raw("GET","/suite/api/documents/"+marked)[1])) as archive:
+            eq("every merged sheet prints the marking",[ET.fromstring(archive.read(f"xl/worksheets/sheet{i}.xml")).findtext(".//{*}oddHeader") for i in range(1,5)],["&CCUI"]*4)
+    finally:
+        adm("DELETE","/suite/api/admin/settings/marking.text")
     shape = json.dumps({"source":"plugin_rows","fields":[{"name":"id","column":"id","key":True,"type":"Integer"},{"name":"label","column":"label","type":"Text"}]})
     assert sql(f"""create table appdata.plugin_rows(id serial primary key,label text unique);
         insert into pp_object(uuid,kind,name,path,xml,data) values ('plugin-rows','recordType','Plugin Rows','plugin-rows.xml','','{shape}')""")

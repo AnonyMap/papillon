@@ -419,6 +419,7 @@ pub fn merge(h: &PHost, docs: &Value, name: &str, folder: Option<&str>) -> Resul
     let mut count = 0;
     let mut size = 0;
     let mut used = std::collections::HashSet::new();
+    let marking = print_marking(&crate::ui::marking(h)?);
     for doc in docs {
         let (ext, bytes) = office::input(h, &doc)?;
         ensure!(ext == "xlsx", "Choose .xlsx workbooks");
@@ -454,7 +455,9 @@ pub fn merge(h: &PHost, docs: &Value, name: &str, folder: Option<&str>) -> Resul
                 }
                 body.push_str("</row>");
             }
-            body.push_str("</sheetData></worksheet>");
+            body.push_str("</sheetData>");
+            body.push_str(&marking);
+            body.push_str("</worksheet>");
             size += body.len();
             sheets.push((title, body));
         }

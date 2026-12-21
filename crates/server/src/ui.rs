@@ -328,7 +328,7 @@ pub fn export(h: &PHost, id: &str, screen_id: Option<String>, format: Option<Str
 }
 
 /// The system marking, for files that leave the browser.
-fn marking(h: &PHost) -> Result<String> { h.app.cfg.effective(&mut h.c.borrow_mut(), "marking.text") }
+pub(crate) fn marking(h: &PHost) -> Result<String> { h.app.cfg.effective(&mut h.c.borrow_mut(), "marking.text") }
 
 fn grid_downloads(src: &J) -> bool {
     matches!(s(src,"kind"), "preview" | "report" | "page" | "record" | "recordList" | "task")
