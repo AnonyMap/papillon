@@ -571,6 +571,22 @@ fn long_joins_stop_before_they_use_up_memory() {
 }
 
 #[test]
+fn unsupported_label_search_does_not_relax_key_validation() {
+    struct Restricted;
+    impl Host for Restricted {
+        fn query(&self, _: &str, _: &value::Fields) -> Result<QueryResult> {
+            Err(ExprError::new("Cannot filter this field"))
+        }
+    }
+    let fields = [("#choiceQuery".into(), Value::map(Default::default())),
+        ("choiceLabel".into(), Value::text("number")), ("choiceValue".into(), Value::text("id"))].into();
+    let ctx = Ctx::new(&Restricted);
+    assert_eq!(ctx.record_choices(&fields, "abc", 0, &[]).unwrap(), (vec![], false));
+    assert!(ctx.record_choices(&fields, "", 0, &[]).is_err());
+    assert!(ctx.record_choices(&fields, "", 0, &[Value::Int(1)]).is_err());
+}
+
+#[test]
 fn record_choice_search_pages_after_the_original_filters() {
     struct Zones;
     impl Host for Zones {

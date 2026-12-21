@@ -24,7 +24,7 @@ pub fn run(h: &PHost, app: &str) -> Result<J> {
         passed += results.iter().filter(|r| r["status"] == "pass").count();
         rules.push(json!({ "uuid": o.uuid, "name": o.name, "kind": o.kind, "cases": results }));
     }
-    Ok(json!({ "passed": passed, "total": total, "ok": passed == total, "rules": rules }))
+    Ok(json!({ "passed": passed, "total": total, "status": if total == 0 { "empty" } else if passed == total { "passed" } else { "failed" }, "ok": total > 0 && passed == total, "rules": rules }))
 }
 
 fn sensitive(v: &Value) -> bool {

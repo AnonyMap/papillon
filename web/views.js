@@ -234,18 +234,38 @@ export async function monitor(app) {
         h('section', { class: 'block' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Design Guidance'), select([['', 'Warnings and recommendations'], ['warning', 'Warnings'], ['recommendation', 'Recommendations']], level, { class: 'slim', 'aria-label': 'Severity', onchange: e => { level = e.target.value; draw(); } }), select([['', 'Every subject'], ...groups], group, { class: 'slim', 'aria-label': 'Subject', onchange: e => { group = e.target.value; draw(); } })), h('p', { class: 'muted sub' }, `${many(warn.length, 'warning')} and ${many(m.findings.length - warn.length, 'recommendation')}. Warnings point at something that won’t work or isn’t safe.`), table(['Object', 'Type', 'Severity', 'Subject', 'Guidance'], l.slice(0, limit).map(f => [h('span', { class: 'nm' }, kindIcon(f.kind), objLink(f, id)), label(f.kind), h('span', { class: 'sev ' + f.level }, icon(f.level === 'warning' ? 'warning' : 'info'), f.level === 'warning' ? 'Warning' : 'Recommendation'), f.group, f.text]), m.findings.length ? 'No guidance matches.' : 'Nothing to report.'),
           l.length > limit && btn('Show more guidance', () => PAGES.health(limit + 300))));
     },
-    archives: () => fill(box, table(['Process', 'Process Model', 'Version', 'Ended', ''], d.archives.map(p => [
-      p.name, p.modelName, String(p.version), when(p.endedAt), h('div', { class: 'row tight' }, btn('View summary', async () => {
-        const x = await api('GET', 'studio/archive/' + p.id);
-        dialog(x.name, [h('p', {}, `Process ${p.id}, ${x.status}. Started ${when(x.startedAt)}. Ended ${when(p.endedAt)}.`),
-          h('h3', {}, 'History'), table(['Step', 'Result', 'Details'], x.history.map(row => row.map(String))),
-          h('h3', {}, 'Process variables'), h('pre', { class: 'out' }, JSON.stringify(x.variables, null, 2))], [], 'big');
-      }, 'small'), admin() && btn('Delete', async () => {
-        if (!await confirmBox('Delete archived process?', `Permanently delete the summary for ${p.name} (process ${p.id})? This can’t be undone.`, 'Delete')) return;
-        await api('DELETE', 'studio/archive/' + p.id);
-        go(location.pathname, true);
-      }, 'small'))
-    ]), 'No archived processes to show.')),
+    archives: () => {
+      const search = input('', { type: 'search', placeholder: 'Process, model or ID', 'aria-label': 'Search archived processes', maxLength: 400 });
+      const results = h('div', {});
+      let seq = 0;
+      const load = async (page, term) => {
+        const n = ++seq, query = new URLSearchParams({ archiveOnly: true, archivePage: page, archiveSearch: term });
+        if (id) query.set('app', id);
+        const data = await api('GET', 'studio/monitor?' + query);
+        if (n === seq) drawPage(data, page, term);
+      };
+      const drawPage = (data, page, term) => fill(results,
+        h('div', { class: 'row' }, btn('Previous', () => load(page - 1, term), 'small', { disabled: !page }),
+          'Page ' + (page + 1), btn('Next', () => load(page + 1, term), 'small', { disabled: !data.archiveMore })),
+        table(['Process', 'Process Model', 'Version', 'Ended', ''], data.archives.map(p => [
+          p.name, p.modelName, String(p.version), when(p.endedAt), h('div', { class: 'row tight' }, btn('View summary', async () => {
+            const x = await api('GET', 'studio/archive/' + p.id);
+            dialog(x.name, [h('p', {}, `Process ${p.id}, ${x.status}. Started ${when(x.startedAt)}. Ended ${when(p.endedAt)}.`),
+              h('h3', {}, 'History'), table(['Step', 'Result', 'Details'], x.history.map(row => row.map(String))),
+              h('h3', {}, 'Process variables'), h('pre', { class: 'out' }, JSON.stringify(x.variables, null, 2))], [], 'big');
+          }, 'small'), admin() && btn('Delete', async () => {
+            if (!await confirmBox('Delete archived process?', `Permanently delete the summary for ${p.name} (process ${p.id})? This can’t be undone.`, 'Delete')) return;
+            await api('DELETE', 'studio/archive/' + p.id);
+            await load(page && data.archives.length === 1 ? page - 1 : page, term);
+          }, 'small'))
+        ]), 'No archived processes to show.'));
+      const submit = () => load(0, search.value.trim());
+      search.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); act(submit)(); } };
+      fill(box, h('div', { class: 'row' }, search, btn('Search', submit, 'small')), results);
+      if (d.archives) drawPage(d, 0, '');
+      else load(0, '').catch(e => toast(e.message, true));
+      d.archives = null;
+    },
     activity: () => fill(box, table(['Process', 'Process Model', 'Status', 'Tasks', 'Started', 'Ended', ''], d.processes.map(p => [p.name ?? h('span', { class: 'muted' }, `Process ${p.id}`), objLink({ uuid: p.model, kind: 'processModel', name: p.modelName }, id), p.stuck ? h('div', {}, h('strong', { class: 'down' }, 'Stuck'), h('div', {}, p.stuck)) : h('span', { class: ST[p.status]?.[0] }, ST[p.status]?.[1] || p.status), p.tasks || '–', `${when(p.startedAt)} by ${p.by}`, when(p.endedAt), h('div', { class: 'row tight' }, p.open && btn('View Details', () => processBox(p), 'small'), p.repair && repairButton(p, () => go(location.pathname, true)), admin() && upgradeButton(p, () => go(location.pathname, true)), admin() && p.status === 'paused' && btn('Try Again', async () => { await api('POST', `admin/processes/${p.id}/retry`); go(location.pathname, true); }, 'small'), admin() && ['active', 'paused'].includes(p.status) && btn('Cancel', async () => { if (!await confirmBox('Cancel this process?', 'Its tasks close too. This can’t be undone.', 'Cancel process')) return; await api('POST', `admin/processes/${p.id}/cancel`); go(location.pathname, true); }, 'small'))]), 'No process has run yet.')),
     models: () => fill(box, table(['Process Model', 'Active', 'Stopped', 'Completed', 'Cancelled', 'Average Time', 'Last Started'], d.models.map(x => [h('span', { class: 'nm' }, kindIcon('processModel'), objLink(x, id)), x.runs.active, h('span', { class: x.runs.paused ? 'down' : '' }, x.runs.paused), x.runs.completed, x.runs.cancelled, secs(x.runs.seconds), x.runs.last ? when(x.runs.last) : 'Never']), 'There are no process models.')),
     records: () => fill(box, h('p', { class: 'muted sub' }, 'Row counts are PostgreSQL’s own estimates. Papillon reads tables directly, so there is nothing to sync.'), table(['Record Type', 'Table', 'Rows', 'Size'], d.records.map(r => [h('span', { class: 'nm' }, kindIcon('recordType'), objLink(r, id)), h('code', {}, r.table || '–'), r.rows == null ? h('span', { class: 'down' }, 'No table') : r.rows.toLocaleString(), bytes(r.bytes)]), 'There are no record types.')),

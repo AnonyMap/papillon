@@ -63,6 +63,40 @@ fn clock_calls() {
     }
 }
 
+/// Check cached initializers, including projections like query(...).data and
+/// calls through named or stored rules. Visit each rule body at most once.
+pub(crate) fn may_query(e: &Arc<Expr>, host: &dyn crate::Host) -> bool {
+    let mut pending = vec![e.clone()];
+    let mut seen = HashSet::new();
+    while let Some(expr) = pending.pop() {
+        let mut found = false;
+        crate::parser::walk(&expr, &mut |x| {
+            if found { return }
+            if called(x).is_some_and(|n| QUERIES.contains(&n.as_str())) { found = true; return }
+            let rule = match &x.kind {
+                ExprKind::Name(d, name) if d == "rule" || d == "cons" => host.rule_by_name(name),
+                ExprKind::Ref(id) if sysrule(id).is_none() => host.rule_by_id(id),
+                ExprKind::Call(f, _) => match &f.kind {
+                    ExprKind::Name(d, name) if d.is_empty() && !crate::functions::known(&name.to_lowercase()) => host.rule_by_name(name),
+                    _ => return,
+                },
+                _ => return,
+            };
+            match rule.as_deref() {
+                Some(r) if seen.insert(r.uuid.clone()) => match &r.body {
+                    crate::eval::Body::Expr(body) => pending.push(body.clone()),
+                    crate::eval::Body::Native => found = true,
+                    _ => {}
+                },
+                None if matches!(x.kind, ExprKind::Call(..)) => found = true,
+                _ => {}
+            }
+        });
+        if found { return true }
+    }
+    false
+}
+
 /// Whether an expression runs a query itself or through a rule.
 pub fn queries(src: &str, slow: &dyn Fn(&str) -> bool) -> bool {
     fn any(e: &Expr, slow: &dyn Fn(&str) -> bool) -> bool {

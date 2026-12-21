@@ -220,6 +220,14 @@ Buttons and submit links with a `validationGroup` check only matching fields. Gr
 
 Submit links support saves and validation groups. On signed-in screens, start process links and record action items open a start form in a dialog. The server reads parameters from the evaluated link and resolves the action and its record context again. The parent interface refreshes on submission. These are Papillon behaviors, unverified against Appian.
 
+### Monitor archive
+
+Archived Processes searches visible summaries by process name, model name or exact ID. The monitor API accepts `archiveSearch` and a zero-based `archivePage`, and returns `archiveMore` to indicate another page. Add `archiveOnly=true` to omit unrelated metrics. Live process activity retains its own limit.
+
+### Saved rule tests
+
+Papillon stores saved cases by rule or decision UUID in `META-INF/papillon-tests.json` outside object XML. This is Papillon metadata. Import into Appian has not been verified. Exports include every saved case of the exported rules and decisions, so keep passwords and personal data out of test inputs. A package without cases leaves earlier imported cases in place. Compare reports a rule as changed only when import would replace its imported cases. See [pipeline tests](OPERATIONS.md#run-test-cases-in-a-pipeline) for local edit and empty suite behavior.
+
 ### Event history lists
 
 Enable **Record Events** on a record type. In an interface, add **Event history list** from Display and supply the record type and identifier. For example, on a request view use
@@ -236,7 +244,7 @@ The list starts with the latest 100 events, including custom labels and changes 
 
 ### Event records from imported applications
 
-An [event data source](https://docs.appian.com/suite/help/24.4/Appian_Functions.html) in `a!eventHistoryListField` reads pages of 100 rows from each source, newest first. **Load more events** merges the next pages by timestamp. The record query applies the caller's permissions and filters. A timestamp, user and comment can point to fields. The event type name can use `fv!data` and related fields. Search and reverse order apply to the rows loaded. Anonymous portals omit history. The list does not post comments, send notifications or expand replies.
+An [event data source](https://docs.appian.com/suite/help/24.4/Appian_Functions.html) in `a!eventHistoryListField` contributes to one timeline across the first 20 sources. **Load more events** reads the next 100 events overall, newest first. The record query applies the caller's permissions and filters. A timestamp, user and comment can point to fields. The event type name can use `fv!data` and related fields. Search and reverse order apply to the rows loaded. Anonymous portals omit history. The list does not post comments, send notifications or expand replies.
 
 For a Write Records node with event capture enabled, Papillon follows the configured relationship from the saved primary key to the event table. It inserts the supplied event type, user, timestamp, automation identifier and comment in the same node transaction. [Automation identifiers](https://docs.appian.com/suite/help/24.4/fnc_informational_a_automationid.html) are lists of integers. The writer accepts one value for each field and applies it to each record. The mapping from generated input names to field UUIDs is inferred from export structure. Multiple events per record and older node formats need comparison with a live system.
 
@@ -256,7 +264,7 @@ Papillon stores the record header background color in a `<?papillon-record-color
 
 Generated Create models on tables with user-supplied keys use a Papillon Write Records input, `PapillonInsertOnly`, to prevent an existing key from updating a row. Generated Update actions pass `papillonOriginal` in their context. Papillon checks visible base fields under a row lock on submit. A task or timer before Write Records ends that transaction and leaves the later write unprotected. Keep the context and variable together when editing the action. Direct process starts bypass this form check. Existing generated models retain their original behavior and permissions.
 
-Record-backed dropdowns, radio buttons and checkboxes list up to 5,000 rows. Beyond that they use a searchable list with pages of 50 plus still-visible saved selections. Searches and saves repeat the record filters with current permissions. Data Preview also searches and pages through related keys. Decimal and Date choices use the same typed values for display and submission.
+Record-backed dropdowns, radio buttons and checkboxes list up to 5,000 rows. Beyond that they use a searchable list with pages of 50 plus still-visible saved selections. Searches and saves repeat the record filters with current permissions. If the source rejects a label search, the control shows no matches. Key validation still requires a successful lookup. Data Preview searches and pages through related keys beyond 5,000. Decimal and Date choices use the same typed values for display and submission.
 
 ## Deliberate differences
 
@@ -516,9 +524,9 @@ Use distinct aliases for groupings and measures. A measure's filters apply only 
 
 Related actions receive the same rv!, rp! and rf! record variables as the detail view. Their visibility, title and context can use related fields. Papillon reads the record again when opening the action. Standalone record lists expose list actions and can export their filtered rows using the screen ID.
 
-Standalone and site record lists offer **Export Excel** beside **Export CSV**. GET `/suite/api/records/{type}/export?screen={screen}&format=xlsx` downloads the visible columns and matching rows as one worksheet. Omit format for CSV. Both use the same search, filters, order and export.max-rows limit. The workbook stores displayed values as text, including formula-like labels. Excel exports reject cells above 32,767 UTF-16 units and sheets above 30 MiB of row XML or 16 MiB compressed.
+Standalone and site record lists offer **Export Excel** beside **Export CSV**. GET `/suite/api/records/{type}/export?screen={screen}&format=xlsx` downloads the visible columns and matching rows as one worksheet. Omit format for CSV. Both use the same search, filters, order and export.max-rows limit. CSV is limited to 30 MiB including quoting and line endings. The workbook stores displayed values as text, including formula-like labels. Excel exports reject cells above 32,767 UTF-16 units and sheets above 30 MiB of row XML or 16 MiB compressed.
 
-For custom grids, set `showExportButton: true` on a!gridField to show **Export CSV** and **Export Excel** above the grid. Use GET `/suite/api/grids/export?screen={screen}&id={componentId}&format=xlsx` with the URL-encoded grid ID from the screen response. Signed-in site pages, reports, record views and previews support this API. The caller must own the screen. The server pages the grid in a private copy of the screen state. A manually paged subset that cannot supply all pages fails the export. Each page uses the viewer’s current row and field permissions.
+For custom grids, set `showExportButton: true` on a!gridField to show **Export CSV** and **Export Excel** above the grid. Use GET `/suite/api/grids/export?screen={screen}&id={componentId}&format=xlsx` with the URL-encoded grid ID from the screen response. Signed-in site pages, reports, record views, previews and open tasks support this API. Task exports recheck assignment and model version. The caller must own the screen. The server pages the grid in a private copy of the screen state. For a manually paged data subset, bind `pagingSaveInto` directly to the local paging variable. Export changes only its start index, preserving batch size and sort. It skips custom save expressions and refuses incomplete pages. Each page uses the viewer’s current row and field permissions.
 
 ## Expressions on screens
 

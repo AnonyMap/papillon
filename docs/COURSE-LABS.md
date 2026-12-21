@@ -246,7 +246,7 @@ printf 'appian-api-key: %s\n' "$wheel_key" | curl -fsS -H @- -H 'Action-Type: im
 unset wheel_key
 ```
 
-3. Check **Admin console → Deployments** for **pending review**. The sender cannot approve the request. As the other administrator click **Reject**, enter a note and confirm. Verify that the new rule is absent. Resubmit, compare the inspected changes and choose **Approve → Note for the audit log → Approve and deploy**. Check **Log**, open the new rule and test 149 and 150 on the target. Saved test cases stay in the environment where you wrote them. Recreate the three S5 cases there before relying on **Run All Tests**. Revoke the temporary key and restore the prior review setting. See [deployment review](OPERATIONS.md#review-deployments-before-they-run).
+3. Check **Admin console → Deployments** for **pending review**. The sender cannot approve the request. As the other administrator click **Reject**, enter a note and confirm. Verify that the new rule is absent. Resubmit, compare the inspected changes and choose **Approve → Note for the audit log → Approve and deploy**. Check **Log**, open the new rule and test 149 and 150 on the target. Open **Test Cases → Run All Tests** on the target and verify that the three S5 cases arrived and pass. Local test edits take precedence on later imports. Revoke the temporary key and restore the prior review setting. See [deployment review](OPERATIONS.md#review-deployments-before-they-run).
 
 ## Lead path
 
@@ -417,7 +417,7 @@ echo "Pipeline exit $result"
 (exit "$result")
 ```
 
-Use the subshell's exit status as the CI job result. Publish the private JUnit file even on a test failure. Inspect it for **Quote 149** and **Quote 150**, zero errors and zero failures. The count check catches an empty suite, which otherwise exits successfully. Revoke the key and retire the load accounts if you keep the demo.
+Use the subshell's exit status as the CI job result. Publish the private JUnit file even on a test failure. Inspect it for **Quote 149** and **Quote 150**, zero errors and zero failures. The CLI fails an empty suite. The count check also catches a missing case. Revoke the key and retire the load accounts if you keep the demo.
 
 ## When you finish
 

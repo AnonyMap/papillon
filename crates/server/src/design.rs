@@ -79,7 +79,16 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             js(members(h, a)?.iter().filter_map(|i| h.reg.get(i)).filter(|o| level_of(h, o) >= Level::Viewer && o.data["roles"].as_object().is_some_and(|r| !r.is_empty())).map(|o| { let mut j = card(&o); j["roles"] = o.data["roles"].clone(); if let Some(r) = j["roles"].as_object_mut() { r.remove("public"); } j }).collect())
         }),
         ("POST", ["insights"]) => insights::route(app, u, r.json()?),
-        ("GET", ["monitor"]) => { let a = r.q("app"); tx(app, u, |h| { if let Some(a) = &a { need(h, a, Level::Viewer)?; } js(monitor(h, a.as_deref())?) }) }
+        ("GET", ["monitor"]) => {
+            let a = r.q("app");
+            let Ok(page) = r.q("archivePage").unwrap_or_else(|| "0".into()).parse::<u32>() else { return deny(400, "Invalid archive page") };
+            let search = r.q("archiveSearch").unwrap_or_default();
+            if search.len() > 400 { return deny(400, "Search text too long") }
+            tx(app, u, |h| {
+                if let Some(a) = &a { need(h, a, Level::Viewer)?; }
+                js(monitor(h, a.as_deref(), page, search.trim(), r.q("archiveOnly").as_deref() == Some("true"))?)
+            })
+        }
         ("GET", ["health"]) => { let (a, one) = (r.q("app"), r.q("object")); tx(app, u, |h| { for x in [a.as_ref(), one.as_ref()].into_iter().flatten() { need(h, x, Level::Viewer)?; } js(json!(health(h, a.as_deref(), one.as_deref())?)) }) }
 
         ("GET", ["packages"]) => { let a = r.q("app"); tx(app, u, |h| js(json!(packages(h, a.as_deref())?))) }
@@ -332,20 +341,26 @@ fn metrics(h: &PHost, objs: &[Obj]) -> Result<HashMap<String, J>> {
     Ok(h.c.borrow_mut().query("select model, count(*) filter (where status='active'), count(*) filter (where status='paused'), count(*) filter (where status='completed'), count(*) filter (where status='cancelled'), max(started_at), avg(extract(epoch from ended_at-started_at)) filter (where status='completed')::float8 from pp_process where model=any($1) group by 1", &[&ids])?.iter()
         .map(|r| (r.get(0), json!({ "active": r.get::<_, i64>(1), "paused": r.get::<_, i64>(2), "completed": r.get::<_, i64>(3), "cancelled": r.get::<_, i64>(4), "last": r.get::<_, Time>(5), "seconds": r.get::<_, Option<f64>>(6) }))).collect())
 }
-fn monitor(h: &PHost, app: Option<&str>) -> Result<J> {
+fn monitor(h: &PHost, app: Option<&str>, page: u32, search: &str, archive_only: bool) -> Result<J> {
     let objs = scope(h, app)?;
-    let m = metrics(h, &objs)?;
     let pms: Vec<&Obj> = objs.iter().filter(|o| o.kind == "processModel").collect();
     let ids: Vec<&str> = pms.iter().map(|o| o.uuid.as_str()).collect();
     let name: HashMap<&str, &str> = pms.iter().map(|o| (o.uuid.as_str(), o.name.as_str())).collect();
     let managed: Vec<_> = ids.iter().copied().filter(|id| crate::proc::can_repair(h,id)).collect();
-    let archives: Vec<J> = h.c.borrow_mut().query("select id,model,coalesce(summary->>'name','Process '||id),ended_at,model_version
+    let term = search.to_lowercase();
+    let matching: Vec<_> = pms.iter().filter(|o| !term.is_empty() && o.name.to_lowercase().contains(&term)).map(|o| o.uuid.as_str()).collect();
+    let mut archives: Vec<J> = h.c.borrow_mut().query("select id,model,coalesce(summary->>'name','Process '||id),ended_at,model_version
         from pp_process_archive where model=any($1) and (model=any($2) or lower(initiator)=lower($3))
-        order by ended_at desc,id desc limit 300", &[&ids,&managed,&h.user.username])?.iter().map(|r| {
+          and ($4::text='' or model=any($5) or strpos(lower(coalesce(summary->>'name','Process '||id)),lower($4))>0 or id::text=$4)
+        order by ended_at desc,id desc limit 301 offset $6", &[&ids,&managed,&h.user.username,&search,&matching,&(i64::from(page)*300)])?.iter().map(|r| {
         let model: &str = r.get(1);
         json!({"id":r.get::<_,i64>(0),"modelName":name.get(model),"name":r.get::<_,String>(2),
             "endedAt":r.get::<_,Time>(3),"version":r.get::<_,i32>(4)})
     }).collect();
+    let more = archives.len() > 300;
+    archives.truncate(300);
+    if archive_only { return Ok(json!({"archives": archives, "archiveMore": more})) }
+    let m = metrics(h, &objs)?;
     let rows = h.c.borrow_mut().query("select id,model,name,status,initiator,started_at,ended_at,
         (select count(*) from pp_task t where t.process=p.id and t.status in ('assigned','accepted')),model_version,
         case when status='active' and state->'arrived' <> '{}'::jsonb then
@@ -374,7 +389,7 @@ fn monitor(h: &PHost, app: Option<&str>) -> Result<J> {
         let (n, size) = match &t { Some(t) => h.c.borrow_mut().query_opt("select coalesce(s.n_live_tup,0), pg_total_relation_size(c.oid) from pg_class c join pg_namespace n on n.oid=c.relnamespace and n.nspname='appdata' left join pg_stat_all_tables s on s.relid=c.oid where c.relname=$1", &[t])?.map_or((None, None), |r| (Some(r.get::<_, i64>(0)), Some(r.get::<_, i64>(1)))), None => (None, None) };
         let mut j = card(o); j["table"] = json!(t); j["rows"] = json!(n); j["bytes"] = json!(size); recs.push(j);
     }
-    Ok(json!({ "archives": archives, "processes": runs, "models": models, "records": recs, "timings": crate::timings::report(&objs) }))
+    Ok(json!({ "archives": archives, "archiveMore": more, "processes": runs, "models": models, "records": recs, "timings": crate::timings::report(&objs) }))
 }
 /// Design guidance: what would break, what is risky, and what is untidy.
 pub(crate) fn health(h: &PHost, app: Option<&str>, one: Option<&str>) -> Result<J> {

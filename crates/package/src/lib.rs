@@ -31,6 +31,7 @@ pub struct Package {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Problem { pub error: bool, pub uuid: String, pub name: String, pub message: String }
 
+pub const RULE_TESTS: &str = "META-INF/papillon-tests.json";
 const MAX_FILE: u64 = 256 << 20;
 const MAX_TOTAL: u64 = 2 << 30;
 const MAX_OBJECT: u64 = 16 << 20;
@@ -184,7 +185,7 @@ pub fn write(objects: &[(String, String)], files: &BTreeMap<String, Vec<u8>>) ->
     writeln!(z, "Success ({}):", expanded.len())?;
     for (path, _) in expanded.iter().map(|o| o.as_ref()) { writeln!(z, "{path}")? }
     for (path, text) in expanded.iter().map(|o| o.as_ref()) { z.start_file(path, opt)?; z.write_all(text.as_bytes())?; }
-    for (path, data) in files { if path == "META-INF/plugins.txt" || !path.starts_with("META-INF/") { z.start_file(path, opt)?; z.write_all(data)?; } }
+    for (path, data) in files { if path == RULE_TESTS || path == "META-INF/plugins.txt" || !path.starts_with("META-INF/") { z.start_file(path, opt)?; z.write_all(data)?; } }
     Ok(z.finish()?.into_inner())
 }
 
@@ -192,11 +193,12 @@ pub fn write(objects: &[(String, String)], files: &BTreeMap<String, Vec<u8>>) ->
 fn remote_skill_and_plugin_inventory_round_trip() {
     let xml = "<aiSkillRemoteHaul><remoteDesignObject><uuid>demo</uuid><name>Sorter</name><content>opaque</content></remoteDesignObject></aiSkillRemoteHaul>";
     let files = BTreeMap::from([("META-INF/plugins.txt".into(), b"example.plugin\r\n".to_vec()),
-        ("META-INF/other".into(), vec![0])]);
+        (RULE_TESTS.into(), b"{}".to_vec()), ("META-INF/other".into(), vec![0])]);
     let archive = write(&[("aiSkill/demo.xml".into(), xml.into())], &files).unwrap();
     let p = read(&archive).unwrap();
     assert_eq!(p.objects[0].kind, "aiSkill");
     assert_eq!(p.objects[0].xml, xml);
     assert_eq!(p.files["META-INF/plugins.txt"], files["META-INF/plugins.txt"]);
+    assert_eq!(p.files[RULE_TESTS], b"{}");
     assert!(!p.files.contains_key("META-INF/other"));
 }

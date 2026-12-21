@@ -386,7 +386,7 @@ Use whole numbers up to 365000. Screen lifetime must be at least one hour. Each 
 
 In **Process Properties → Clean-up**, a model administrator can choose **Use system default**, **Delete** or **Archive**. Set an override of 1 to 365000 days after completion or cancellation. Publishing applies the current policy to all versions, even when the global default is zero. Active and paused runs stay live. Review policies before importing a model or shortening the period.
 
-Both actions remove the live process, tasks and assignments. Archive also saves the final variables, step history (up to 500 entries), status, name, times, initiator and model version in `pp_process_archive` in the same transaction. It keeps no attachment bytes or resumable state. **Monitor → Archived Processes** lists up to 300 recent summaries within the selected scope for initiators and model or system administrators with Designer access. Treat summaries as sensitive data. They stay outside live reports. System administrators can select **Delete** and confirm permanent removal of a single summary. Automatic and manual deletions each record `archive-delete` with the process ID and actor. Review `cleanup.archive-days` before upgrading. Existing summaries older than the configured period are eligible on the first cleanup pass.
+Both actions remove the live process, tasks and assignments. Archive also saves the final variables, step history (up to 500 entries), status, name, times, initiator and model version in `pp_process_archive` in the same transaction. It keeps no attachment bytes or resumable state. **Monitor → Archived Processes** pages through summaries in groups of 300, newest first, within the selected scope for initiators and model or system administrators with Designer access. Search by process or model name, or enter an exact process ID. Treat summaries as sensitive data. They stay outside live reports. System administrators can select **Delete** and confirm permanent removal of a single summary. Automatic and manual deletions each record `archive-delete` with the process ID and actor. Review `cleanup.archive-days` before upgrading. Existing summaries older than the configured period are eligible on the first cleanup pass.
 
 ## Plug-ins
 
@@ -452,7 +452,9 @@ These use `pg_dump` and `pg_restore`, which must match the server's major versio
 
 ## Run test cases in a pipeline
 
-Set `PAPILLON_URL` to the server origin and supply `PAPILLON_API_KEY` from the pipeline's secret store. Use a designer account with Viewer access to the application and every rule and decision you intend to test. The runner skips objects the account cannot read. An empty suite passes.
+Set `PAPILLON_URL` to the server origin and supply `PAPILLON_API_KEY` from the pipeline's secret store. Use a designer account with Viewer access to the application and every rule and decision you intend to test. The runner skips objects the account cannot read. An empty suite reports `status: "empty"` and `ok: false`. The CLI exits nonzero. Other runs report `passed` or `failed` in the status field.
+
+Packages carry saved tests for included expression rules and decisions. Only use synthetic inputs and expected values. Import updates previously imported cases even when the rule XML is unchanged. Saving tests locally, including clearing them, protects that suite from later imports. The deployment log identifies preserved suites. Packages without tests leave existing suites alone.
 
 ```bash
 papillon test "$APP_UUID" --junit out.xml > tests.json
@@ -498,7 +500,7 @@ papillon deploy compare "$APP_UUID"
 papillon deploy promote "$APP_UUID" --customization prod.properties
 ```
 
-The CLI downloads the selected applications or objects into memory. Each server receives only its own key. Comparison sends the ZIP to the target’s admin-only `POST /suite/deployment-management/v2/comparisons` with the same multipart package field as inspection. It compares exported XML and document content by UUID. TARGET_ONLY covers additional members of included applications. Partial exports can therefore list omitted members. It excludes data rows, SQL history, secrets and local settings. Formatting changes can count as changes.
+The CLI downloads the selected applications or objects into memory. Each server receives only its own key. Comparison sends the ZIP to the target’s admin-only `POST /suite/deployment-management/v2/comparisons` with the same multipart package field as inspection. It compares exported XML, document content and packaged rule test cases by UUID. A local test suite can differ even when import would preserve it. TARGET_ONLY covers additional members of included applications. Partial exports can therefore list omitted members. It excludes data rows, SQL history, secrets and local settings. Formatting changes can count as changes.
 
 Promotion inspects and imports the same export. Inspection errors stop it before import. Check the printed import log for partial failures. Objects present only on the target stay there.
 

@@ -255,6 +255,7 @@ pub fn run() -> Result<()> {
                 std::fs::write(&path, crate::ruletests::junit(&app, &report)).with_context(|| format!("Writing {}", path.display()))?;
             }
             println!("{report}");
+            if report["total"] == 0 { bail!("No test cases to run") }
             if report["ok"] != true { bail!("{} of {} test cases passed", report["passed"], report["total"]) }
             Ok(())
         }

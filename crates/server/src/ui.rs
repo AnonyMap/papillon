@@ -291,7 +291,7 @@ pub fn export(h: &PHost, id: &str, screen_id: Option<String>, format: Option<Str
 }
 
 fn grid_downloads(src: &J) -> bool {
-    matches!(s(src,"kind"), "preview" | "report" | "page" | "record" | "recordList")
+    matches!(s(src,"kind"), "preview" | "report" | "page" | "record" | "recordList" | "task")
 }
 
 /// Re-evaluate the selected grid in private UI state. Export never advances
@@ -305,10 +305,34 @@ pub fn export_grid(h: &PHost, screen_id: &str, id: &str, format: Option<String>)
     let mut ctx = Ctx::with_state(h, UiState::from_json(&row.get(1)));
     ctx.page_width = src["pageWidth"].as_u64();
     let scr = screen(h, &ctx, &src)?;
+    let task_host = scr.task.as_ref().map(|t| proc::with_types(h, &t.types)).transpose()?;
+    let h = task_host.as_ref().unwrap_or(h);
+    ctx.host = h;
+    if scr.task.as_ref().is_some_and(|t| src["#taskVersion"] != t.version) {
+        return crate::http::deny(409, "The process was upgraded. Reopen the task")
+    }
     download_grid(h, &ctx, "Grid", format, || {
         let tree = h.rendering(|| ctx.run(&scr.expr, &scr.env))?;
         find(&tree,id).filter(|g| kind(g) == "gridField" && on(g,"showExportButton")).context("This grid is not available for export")
     })
+}
+
+// Never execute saves during a download. Only move the start of a directly
+// bound local pagingInfo, leaving its sort and batch size intact.
+fn export_start(ctx: &Ctx, expr: &papillon_expr::Expr, env: &Env, start: i64) -> Result<()> {
+    use papillon_expr::ExprKind;
+    match &expr.kind {
+        ExprKind::List(items) if items.len() == 1 => export_start(ctx, &items[0], env, start),
+        ExprKind::Name(domain, name) if domain == "local" => {
+            let mut target = env.get(domain, name).and_then(|b| b.target).context("Missing local paging variable")?;
+            target.path.push(Value::text("startIndex"));
+            ctx.save_to(&target, &Value::Int(start), env)?;
+            Ok(())
+        }
+        // Automatic grids can page without the callback. The caller checks
+        // that a manual subset actually moved before appending any rows.
+        _ => Ok(()),
+    }
 }
 
 fn download_grid(h: &PHost, ctx: &Ctx, name: &str, format: Option<String>, render: impl Fn() -> Result<Value>) -> Result<crate::http::Resp> {
@@ -317,6 +341,7 @@ fn download_grid(h: &PHost, ctx: &Ctx, name: &str, format: Option<String>, rende
         Some("xlsx") => true,
         _ => bail!("Choose csv or xlsx"),
     };
+    ctx.ui.borrow_mut().recheck_queries = true;
     let mut grid = render()?;
     let total = grid.field("totalCount").and_then(Value::int).filter(|n| *n >= 0).context("Missing list count")?;
     let scope = grid.field("#scope").context("Expected a record grid")?.to_text();
@@ -328,6 +353,11 @@ fn download_grid(h: &PHost, ctx: &Ctx, name: &str, format: Option<String>, rende
     loop {
         if grid.field("startIndex").and_then(Value::int) != Some(start) {
             ctx.ui.borrow_mut().vars.entry(scope.clone()).or_default().insert("start".into(), (Value::Int(start), 1));
+            if let Some(Value::Func(save)) = grid.field("pagingSaveInto") {
+                if let Closure::Lazy(expr, env) = &**save {
+                    export_start(ctx, expr, env, start)?;
+                }
+            }
             grid = render()?;
         }
         if grid.field("startIndex").and_then(Value::int) != Some(start) { bail!("Unable to page this list") }
@@ -492,10 +522,19 @@ pub fn nav(h: &PHost, list: &J) -> Vec<J> {
 // earlier viewer's history or bypass a later change to the record's access rules.
 /// Event records use the same row and field guards as a record grid.
 fn record_events(h: &PHost, sources: &Value, page: i64) -> Result<(J, bool)> {
+    struct Stream {
+        source: Value,
+        query: Fields,
+        sort: Value,
+        start: i64,
+        pending: std::collections::VecDeque<(chrono::NaiveDateTime, Value)>,
+    }
+    const PAGE: usize = 100;
     let ctx = Ctx::new(h);
     let mut events = vec![];
-    let mut more = false;
-    for source in sources.items() {
+    let mut streams = vec![];
+    // The documented limit: sources after the 20th are left out.
+    for source in sources.items().into_iter().take(20) {
         let mut q = Fields::new();
         for k in ["recordType", "filters"] {
             if let Some(v) = source.field(k) { q.insert(k.into(), v.clone()); }
@@ -513,33 +552,55 @@ fn record_events(h: &PHost, sources: &Value, page: i64) -> Result<(J, bool)> {
         let timestamp = source.field("timestamp").context("Choose an event timestamp")?;
         let sort = Value::map([("field".into(), timestamp.clone()), ("ascending".into(), Value::Bool(false))].into());
         q.insert("fields".into(), Value::list(fields));
-        q.insert("pagingInfo".into(), Value::map([("startIndex".into(), Value::Int(1 + page * 100)), ("batchSize".into(), Value::Int(101)), ("sort".into(), sort)].into()));
         q.insert("fetchTotalCount".into(), Value::Bool(false));
-        let rows = ctx.host.query("queryrecordtype", &q)?.rows;
-        more |= rows.len() > 100;
-        for row in rows.into_iter().take(100) {
-            let read = |key: &str| -> Result<Value> {
-                let Some(v) = source.field(key) else { return Ok(Value::Null) };
-                let mut value = v.clone();
-                if let Value::Func(c) = v {
-                    if let Closure::Lazy(x, parent) = &**c {
-                        let env = parent.child("event");
-                        env.set("fv", "data", row.clone());
-                        value = ctx.eval(x, &env)?;
+        streams.push(Stream { source, query: q, sort, start: 1, pending: Default::default() });
+    }
+    // Merge ordered streams. Ties keep source order, then the query's key order.
+    let mut skip = page * PAGE as i64;
+    loop {
+        let mut next = None;
+        for (i, Stream { source, query, sort, start, pending }) in streams.iter_mut().enumerate() {
+            if pending.is_empty() && *start > 0 {
+                query.insert("pagingInfo".into(), Value::map([("startIndex".into(), Value::Int(*start)),
+                    ("batchSize".into(), Value::Int(PAGE as i64 + 1)), ("sort".into(), sort.clone())].into()));
+                let rows = ctx.host.query("queryrecordtype", query)?.rows;
+                *start = if rows.len() > PAGE { *start + rows.len() as i64 } else { 0 };
+                let timestamp = source.field("timestamp").unwrap();
+                for row in rows {
+                    if let Value::DateTime(at) = ctx.index(&row, timestamp)? {
+                        pending.push_back((at, row));
                     }
                 }
-                if matches!(&value, Value::Obj(o) if o.kind == "recordField") {
-                    value = ctx.index(&row, &value)?;
-                }
-                Ok(value)
-            };
-            let Value::DateTime(at) = read("timestamp")? else { continue };
-            events.push(json!({"at":at.to_string(), "actor":read("user")?.to_text(),
-                "label":read("eventTypeName")?.to_text(), "comment":read("comment")?.to_text()}));
+                // Descending timestamp puts nulls last.
+                if pending.is_empty() { *start = 0; }
+            }
+            if let Some((at, _)) = pending.front() {
+                if next.is_none_or(|(_, best)| *at > best) { next = Some((i, *at)); }
+            }
         }
+        let Some((i, at)) = next else { return Ok((J::Array(events), false)) };
+        if events.len() == PAGE { return Ok((J::Array(events), true)) }
+        let Stream { source, pending, .. } = &mut streams[i];
+        let (_, row) = pending.pop_front().unwrap();
+        if skip > 0 { skip -= 1; continue }
+        let read = |key: &str| -> Result<Value> {
+            let Some(v) = source.field(key) else { return Ok(Value::Null) };
+            let mut value = v.clone();
+            if let Value::Func(c) = v {
+                if let Closure::Lazy(x, parent) = &**c {
+                    let env = parent.child("event");
+                    env.set("fv", "data", row.clone());
+                    value = ctx.eval(x, &env)?;
+                }
+            }
+            if matches!(&value, Value::Obj(o) if o.kind == "recordField") {
+                value = ctx.index(&row, &value)?;
+            }
+            Ok(value)
+        };
+        events.push(json!({"at":at.to_string(), "actor":read("user")?.to_text(),
+            "label":read("eventTypeName")?.to_text(), "comment":read("comment")?.to_text()}));
     }
-    events.sort_by(|a,b| b["at"].as_str().cmp(&a["at"].as_str()));
-    Ok((J::Array(events), more))
 }
 
 fn event_list(h: &PHost, fields: &Fields, page: i64) -> Result<J> {
@@ -931,6 +992,8 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     // Read the next page from the current screen without advancing its revision.
     if let Some(page) = ev.get("historyPage") {
         let page = page.as_u64().and_then(|n| u32::try_from(n).ok()).context("Invalid history page")? as i64;
+        // Each page rereads earlier events, so keep the walk bounded.
+        if page >= 50 { return crate::http::deny(400, "Only the latest 5,000 events can be listed. Narrow the history with filters") }
         if s(ev, "id").is_empty() && src["kind"] == "record" {
             let rt = h.reg.get(s(&src, "type")).filter(|o| o.data["events"] == true).context("History unavailable")?;
             let (events, more) = record_history(h, &scr.env, &rt, page)?;
