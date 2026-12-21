@@ -544,6 +544,7 @@ impl<'a> Engine<'a> {
         let cur = pvs.get(&p.name).cloned().unwrap_or(Value::Null);
         let new = if append && t.path.is_empty() && p.ty.ends_with("?list") { let mut l = cur.items(); l.extend(v.items()); Value::list(l) } else { papillon_expr::eval::set_path(&cur, &t.path, &v)? };
         let new = new.coerce(&p.ty)?;
+        new.check_nesting()?;
         pvs.insert(p.name.clone(), new);
         Ok(())
     }

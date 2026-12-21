@@ -321,11 +321,12 @@ pub fn compare(a: &Value, b: &Value) -> Option<Ordering> {
 
 /// How deeply lists, maps and typed values may nest. Encoding, comparing and dropping a value recurse
 /// once per level, so a value built a level at a time in a loop could otherwise use up a thread's stack.
-/// Parsed JSON stops at 128 levels, so every value it gives fits.
-pub const MAX_NESTING: u32 = 256;
+/// Stored values are read back as JSON, which stops at 128 levels: a typed value takes two of them
+/// (its type and its fields), and process and screen state wrap values in a few more.
+pub const MAX_NESTING: u32 = 100;
 
 #[allow(dead_code)] // held only to keep the address in use
-enum Pin { List(std::sync::Weak<Vec<Value>>), Fields(std::sync::Weak<Fields>) }
+enum Pin { List(std::sync::Weak<Vec<Value>>), Fields(std::sync::Weak<Fields>), Func(std::sync::Weak<Closure>) }
 thread_local! {
     // Levels of containers already checked, by address. The weak reference keeps the address
     // from being reused for another value while the entry exists.
@@ -340,26 +341,36 @@ impl Value {
         Ok(())
     }
 }
-fn nested() -> ExprError { ExprError::new(format!("This value nests lists and maps more than {MAX_NESTING} levels deep")) }
+fn nested() -> ExprError { ExprError::new(format!("This value nests lists, maps or partly applied functions more than {MAX_NESTING} levels deep")) }
 /// Levels of `v`, failing once it is deeper than `room`.
 fn levels(v: &Value, room: u32) -> Result<u32> {
-    let (key, pin) = match v {
-        Value::List(l) => (Arc::as_ptr(l) as usize, Pin::List(Arc::downgrade(l))),
-        Value::Map(m) | Value::Typed(_, m) => (Arc::as_ptr(m) as usize, Pin::Fields(Arc::downgrade(m))),
+    let (key, pin, own) = match v {
+        Value::List(l) => (Arc::as_ptr(l) as usize, Pin::List(Arc::downgrade(l)), 1),
+        Value::Map(m) => (Arc::as_ptr(m) as usize, Pin::Fields(Arc::downgrade(m)), 1),
+        Value::Typed(_, m) => (Arc::as_ptr(m) as usize, Pin::Fields(Arc::downgrade(m)), 2),
+        // A partly applied function holds the values given to it, and can wrap another one
+        Value::Func(f) if matches!(**f, Closure::Partial(..)) => (Arc::as_ptr(f) as usize, Pin::Func(Arc::downgrade(f)), 1),
         _ => return Ok(0),
     };
     if let Some(n) = LEVELS.with(|c| c.borrow().get(&key).map(|e| e.1)) {
         return if n > room { Err(nested()) } else { Ok(n) }
     }
-    if room == 0 { return Err(nested()) }
+    if room < own { return Err(nested()) }
     let mut deepest = 0;
-    let children: Box<dyn Iterator<Item = &Value>> = match v { Value::List(l) => Box::new(l.iter()), Value::Map(m) | Value::Typed(_, m) => Box::new(m.values()), _ => unreachable!() };
-    for c in children { deepest = deepest.max(levels(c, room - 1)?); }
-    let n = deepest + 1;
+    match v {
+        Value::List(l) => for c in l.iter() { deepest = deepest.max(levels(c, room - own)?) },
+        Value::Map(m) | Value::Typed(_, m) => for c in m.values() { deepest = deepest.max(levels(c, room - own)?) },
+        Value::Func(f) => if let Closure::Partial(inner, given) = &**f {
+            deepest = levels(inner, room - own)?;
+            for c in given.iter().flatten() { deepest = deepest.max(levels(c, room - own)?) }
+        },
+        _ => {}
+    }
+    let n = deepest + own;
     LEVELS.with(|c| {
         let mut c = c.borrow_mut();
-        // Forget everything now and then. Values built later are checked again from their children
-        if c.len() >= 200_000 { c.clear(); }
+        // Forget everything now and then, so a long-lived thread holds little. Values built later are checked again from their children
+        if c.len() >= 20_000 { c.clear(); }
         c.insert(key, (pin, n));
     });
     Ok(n)

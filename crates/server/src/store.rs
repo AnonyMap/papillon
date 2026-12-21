@@ -233,7 +233,10 @@ pub static AUDIT_FAILED: AtomicBool = AtomicBool::new(false);
 pub static AUDIT_FAILURES: AtomicU64 = AtomicU64::new(0);
 /// The chain head's position the first heartbeat after the alarm saw, or i64::MIN before then.
 static ALARM_BASE: AtomicI64 = AtomicI64::new(i64::MIN);
+/// Raising and ending the alarm take turns, so an alarm raised during the check isn't lost.
+static ALARM: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn alarm() {
+    let _turn = ALARM.lock().unwrap_or_else(|e| e.into_inner());
     ALARM_BASE.store(i64::MIN, SeqCst);
     AUDIT_FAILED.store(true, SeqCst);
     AUDIT_FAILURES.fetch_add(1, SeqCst);
@@ -253,9 +256,10 @@ pub fn note_failure(e: &anyhow::Error) {
 pub fn end_alarm_when_linked(c: &mut impl postgres::GenericClient) -> Result<()> {
     if !AUDIT_FAILED.load(SeqCst) { return Ok(()) }
     let Some(pos) = c.query_opt("select pos from pp_audit_head", &[])?.map(|r| r.get::<_, i64>(0)) else { return Ok(()) };
+    let _turn = ALARM.lock().unwrap_or_else(|e| e.into_inner());
     let base = ALARM_BASE.load(SeqCst);
-    if base == i64::MIN { let _ = ALARM_BASE.compare_exchange(i64::MIN, pos, SeqCst, SeqCst); }
-    else if pos > base && ALARM_BASE.load(SeqCst) == base { AUDIT_FAILED.store(false, SeqCst); }
+    if base == i64::MIN { ALARM_BASE.store(pos, SeqCst); }
+    else if pos > base { AUDIT_FAILED.store(false, SeqCst); }
     Ok(())
 }
 pub fn audit(c: &mut impl postgres::GenericClient, user: &str, action: &str, target: &str, detail: &str) -> Result<()> {

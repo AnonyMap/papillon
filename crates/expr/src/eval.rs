@@ -1417,6 +1417,7 @@ impl<'h> Ctx<'h> {
                 _ => v,
             };
             let new = set_path(&cur, &t.path, value)?;
+            new.check_nesting()?;
             match t.ty.as_deref() {
                 Some(ty) if Value::encrypted_type(ty) => new.cast(ty)?,
                 _ => new,

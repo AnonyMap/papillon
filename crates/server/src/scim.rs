@@ -298,8 +298,9 @@ fn set_active(t: &mut postgres::Transaction, name: &str, on: bool, by: &str) -> 
     if was == on { return Ok(()) }
     if on && role != "user" { return fail(403, format!("{name} is a {role}, so only an administrator can turn the account back on")) }
     if !on && role == "admin" {
-        let others: i64 = t.query_one("select count(*) from pp_user where role='admin' and active and username<>$1", &[&name])?.get(0);
-        if others == 0 { return fail(409, format!("{name} is the last active administrator, so provisioning can't turn them off")) }
+        t.execute("select pg_advisory_xact_lock(7271003)", &[])?;
+        let others: i64 = t.query_one("select count(*) from pp_user where role='admin' and active and expires_on is null and username<>$1", &[&name])?.get(0);
+        if others == 0 { return fail(409, format!("{name} may be the last active administrator without an expiry date, so provisioning can't turn them off")) }
     }
     t.execute("update pp_user set active=$2 where username=$1", &[&name, &on])?;
     // Turning someone off signs them out everywhere

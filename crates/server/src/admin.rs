@@ -577,6 +577,8 @@ pub fn edit_user(c: &mut impl postgres::GenericClient, n: &str, j: &J) -> Result
         if c.query_opt("with recursive chain as (select username,supervisor from pp_user where username=$1 union select u.username,u.supervisor from pp_user u join chain c on u.username=c.supervisor) select 1 from chain where username=$2", &[&parent, &n])?.is_some() { bail!("That would create a loop in the organisation chart") }
     }
     if let Some(z) = s("zone").filter(|z| !z.is_empty()) { papillon_expr::zone::parse(&z)?; }
+    // Account edits take turns, so two administrators can't each take away the other's lasting access at once
+    c.execute("select pg_advisory_xact_lock(7271003)", &[])?;
     let Some(before) = c.query_opt(read, &[&n])?.map(|r| r.get::<_, J>(0)) else { return Ok(None) };
     // The form sends the date back unchanged, and it may have passed
     let expires = if j["expires"] == before["expires"] { None } else { expiry(j)? };

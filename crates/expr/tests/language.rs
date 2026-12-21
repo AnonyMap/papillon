@@ -600,10 +600,21 @@ fn record_choice_search_pages_after_the_original_filters() {
 #[test]
 fn values_cannot_nest_without_limit() {
     // Each step wraps the last result one level deeper. Without a limit, encoding or dropping it overflows the stack
-    fails(r#"reduce(a!update(a!map(), "k", _), 0, enumerate(100000))"#, "more than 256 levels deep");
-    fails(r#"reduce(a!update(a!map(), "k", _), 0, enumerate(300))"#, "more than 256 levels deep");
+    fails(r#"reduce(a!update(a!map(), "k", _), 0, enumerate(100000))"#, "more than 100 levels deep");
+    fails(r#"reduce(a!update(a!map(), "k", _), 0, enumerate(150))"#, "more than 100 levels deep");
     // Ordinary depth and wide values are fine
-    assert!(run(r#"reduce(a!update(a!map(), "k", _), 0, enumerate(200))"#).to_json().is_object());
+    assert!(run(r#"reduce(a!update(a!map(), "k", _), 0, enumerate(90))"#).to_json().is_object());
+    // A partly applied function holding the last one nests too
+    struct Wrap;
+    impl Host for Wrap {
+        fn rule_by_name(&self, name: &str) -> Option<std::sync::Arc<eval::RuleDef>> { self.rule_by_id(name) }
+        fn rule_by_id(&self, _: &str) -> Option<std::sync::Arc<eval::RuleDef>> {
+            Some(std::sync::Arc::new(eval::RuleDef { uuid: "wrap".into(), name: "wrap".into(), kind: "rule".into(), params: vec![("a".into(), "".into()), ("b".into(), "".into())],
+                body: eval::Body::Expr(papillon_expr::parse("rule!wrap(ri!a, _)").unwrap()) }))
+        }
+    }
+    let e = Ctx::new(&Wrap).run("reduce(rule!wrap, null, enumerate(100000))", &Env::root()).unwrap_err();
+    assert!(e.message.contains("levels deep"), "{}", e.message);
     assert_eq!(run("length(reduce(fn!append, {}, enumerate(2000)))"), Value::Int(2000));
     assert_eq!(run(r#"length(a!forEach(enumerate(5000), a!map(n: fv!item, l: {fv!item, fv!index})))"#), Value::Int(5000));
 }

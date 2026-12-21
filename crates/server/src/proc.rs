@@ -425,8 +425,9 @@ fn finish_job(app: &App, c: &mut Conn, id: i64, kind: &str, tries: i32, r: Resul
             c.batch_execute("rollback to savepoint job")?;
             // During a rolling upgrade an older node can claim a job a newer one added.
             // Leave it for a newer node instead of counting it as a failure.
-            if format!("{e:#}").starts_with("unknown job ") {
-                c.execute("update pp_job set error=$2, run_at=now() + interval '1 minute' where id=$1", &[&id, &format!("{e:#}")])?;
+            // Parked after a day of that: no node here knows it, for example after going back a version.
+            if format!("{e:#}").starts_with("unknown job ") && tries < 1440 {
+                c.execute("update pp_job set attempts=attempts+1, error=$2, run_at=now() + interval '1 minute' where id=$1", &[&id, &format!("{e:#}")])?;
             } else if tries >= 4 { c.execute("update pp_job set attempts=attempts+1, error=$2, run_at='infinity' where id=$1", &[&id, &format!("{e:#}")])?; }
             else { c.execute("update pp_job set attempts=attempts+1, error=$2, run_at=now() + make_interval(secs => $3) where id=$1", &[&id, &format!("{e:#}"), &(10f64 * 3f64.powi(tries))])?; }
         }
