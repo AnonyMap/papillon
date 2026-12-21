@@ -615,10 +615,11 @@ fn account_cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
          ($1::int>0 and role<>'admin' and lower(username)<>all(string_to_array(lower($2),','))
           and coalesce(last_sign_in,created_at)<=now()-make_interval(days=>$1)))
         returning username,coalesce(expires_on <= (now() at time zone 'UTC')::date,false)", &[&days,&exempt])?;
-    for row in disabled {
-        let name: String = row.get(0);
-        t.execute("delete from pp_session where username=$1", &[&name])?;
-        crate::store::audit(&mut t,"system","user-deactivate",&name,if row.get(1) { "expired" } else { "inactive" })?;
+    // Every session first: signing out locks its session, then the audit chain. The other order can deadlock
+    let names: Vec<String> = disabled.iter().map(|r| r.get(0)).collect();
+    t.execute("delete from pp_session where username=any($1)", &[&names])?;
+    for (row, name) in disabled.iter().zip(names) {
+        crate::store::audit_or_alarm(&mut t,"system","user-deactivate",&name,if row.get(1) { "expired" } else { "inactive" })?;
     }
     t.commit()?;
     Ok(())

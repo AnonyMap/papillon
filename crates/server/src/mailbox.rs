@@ -48,8 +48,11 @@ pub fn route(app: &App, r: &Req, u: &auth::User, path: &[&str], c: &mut Conn) ->
             let secret = (!pw.is_empty()).then(|| auth::encrypt(app.cfg.get("secret.key"), pw)).transpose()?;
             if let [id] = path {
                 // A saved password and UID cursor belong to one endpoint only.
-                ensure!(c.execute("update pp_mailbox set secret=coalesce($2,secret),model=$3,run_as=$4,enabled=$5,authserv_id=$6,
+                let mut t = c.transaction()?;
+                ensure!(t.execute("update pp_mailbox set secret=coalesce($2,secret),model=$3,run_as=$4,enabled=$5,authserv_id=$6,
                     due=now(),revision=revision+1,error=null,checked=null where id=$1", &[id,&secret,&model,&user.username,&enabled,&verifier])? == 1, "Mailbox no longer exists");
+                crate::store::audit(&mut t, &u.username, "mailbox.change", id, &format!("runs as {}{}", user.username, if enabled { "" } else { ", off" }))?;
+                t.commit()?;
                 note("mailbox.change", id);
             } else {
                 let host = get("host").to_ascii_lowercase();
@@ -60,14 +63,20 @@ pub fn route(app: &App, r: &Req, u: &auth::User, path: &[&str], c: &mut Conn) ->
                 ensure!(tls || host.parse::<IpAddr>().is_ok_and(|a| a.is_loopback()), "Use TLS except on a loopback address");
                 let id = uuid::Uuid::new_v4().to_string();
                 let secret = secret.context("Enter the mailbox password")?;
-                ensure!(c.execute("insert into pp_mailbox(id,host,port,tls,username,secret,model,run_as,enabled,authserv_id)
+                let mut t = c.transaction()?;
+                ensure!(t.execute("insert into pp_mailbox(id,host,port,tls,username,secret,model,run_as,enabled,authserv_id)
                     values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) on conflict do nothing", &[&id,&host,&port,&tls,&login,&secret,&model,&user.username,&enabled,&verifier])? == 1, "That mailbox is already configured");
+                crate::store::audit(&mut t, &u.username, "mailbox.add", &id, &format!("{host}, runs as {}", user.username))?;
+                t.commit()?;
                 note("mailbox.add", &id);
                 return Ok(Resp::json(json!({"id": id})))
             }
         }
         ("DELETE", [id]) => {
-            c.execute("delete from pp_mailbox where id=$1", &[id])?;
+            let mut t = c.transaction()?;
+            t.execute("delete from pp_mailbox where id=$1", &[id])?;
+            crate::store::audit(&mut t, &u.username, "mailbox.delete", id, "")?;
+            t.commit()?;
             note("mailbox.delete", id);
         }
         _ => bail!("Unknown mailbox action"),

@@ -16,8 +16,13 @@ failed=0
 status() { echo "$*" | tee -a "$work/status.txt" >&2; }
 
 date -u +%FT%TZ >"$work/collected.txt"
-git rev-parse HEAD >"$work/commit.txt"
-git status --short >"$work/working-tree.txt"
+if git rev-parse HEAD >"$work/commit.txt" 2>/dev/null; then
+    git status --short >"$work/working-tree.txt"
+else
+    echo "Not a Git checkout" | tee "$work/commit.txt" >"$work/working-tree.txt"
+    status "No commit recorded (run from the release's Git checkout)"
+    failed=1
+fi
 cp "$controls" "$work/controls.yaml"
 cp docs/compliance/asd-stig.yaml "$work/asd-stig.yaml"
 python3 tools/oscal.py "$work/controls.yaml" --markdown "$work/controls.md" >"$work/papillon-component.json"
@@ -54,8 +59,17 @@ report() {
 
 if command -v cargo-audit >/dev/null; then
     report audit.json cargo audit --json --no-fetch
+    # An old advisory database finds nothing new, so say how old it is
+    python3 - "$work/audit.json" <<'PY' | tee -a "$work/status.txt" >&2
+import json, sys
+try:
+    with open(sys.argv[1]) as f: db = json.load(f).get("database", {})
+except (OSError, ValueError): db = {}
+print("Advisory database:", db.get("last-updated") or "date unknown", db.get("last-commit") or "")
+PY
 else
     status "Skipped cargo audit (cargo-audit missing)"
+    failed=1
 fi
 if [[ -f "$binary" ]]; then
     if [[ "$binary" != */* ]]; then binary="./$binary"; fi

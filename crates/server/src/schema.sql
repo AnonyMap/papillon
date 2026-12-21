@@ -296,23 +296,28 @@ begin
     insert into pp_audit_head values(true,'',h,n,last_row);
   end if;
 end $$;
-alter table pp_audit alter column chain_pos set not null, alter column previous set not null, alter column digest set not null;
+-- Rows are linked as their transaction commits, so a slow step after an audited one doesn't hold
+-- the head's lock and keep everyone else from signing in. A row without a link counts as broken.
+alter table pp_audit alter column chain_pos drop not null, alter column previous drop not null, alter column digest drop not null;
 create or replace function pp_chain() returns trigger language plpgsql as $$
+declare r pp_audit;
 begin
-  select tip,pos+1 into strict new.previous,new.chain_pos from pp_audit_head for update;
-  new.digest := pp_digest(new);
-  update pp_audit_head set tip=new.digest,pos=new.chain_pos,last_id=new.id;
-  return new;
+  select * into strict r from pp_audit where id=new.id;
+  select tip,pos+1 into strict r.previous,r.chain_pos from pp_audit_head for update;
+  r.digest := pp_digest(r);
+  update pp_audit set previous=r.previous,chain_pos=r.chain_pos,digest=r.digest where id=r.id;
+  update pp_audit_head set tip=r.digest,pos=r.chain_pos,last_id=r.id;
+  return null;
 end $$;
 drop trigger if exists pp_chain_insert on pp_audit;
-create trigger pp_chain_insert before insert on pp_audit for each row execute function pp_chain();
+create constraint trigger pp_chain_insert after insert on pp_audit deferrable initially deferred for each row execute function pp_chain();
 create or replace function pp_broken_link() returns bigint language sql stable as $$
   with links as (
     select id,chain_pos,digest,pp_digest(a) as expected,previous,
       lag(digest,1,(select base from pp_audit_head)) over(order by chain_pos) as predecessor
     from pp_audit a
   )
-  select coalesce((select id from links where expected<>digest or previous is distinct from predecessor order by chain_pos limit 1),
+  select coalesce((select id from links where digest is null or expected<>digest or previous is distinct from predecessor order by chain_pos limit 1),
     (select last_id from pp_audit_head where tip<>coalesce((select digest from pp_audit order by chain_pos desc limit 1),base)),
     (select 0::bigint where not exists(select from pp_audit_head)))
 $$;

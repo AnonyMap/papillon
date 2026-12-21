@@ -45,6 +45,7 @@ else
 fi
 echo "== End to end"; cargo build --quiet
 if command -v openssl >/dev/null; then python3 tests/https-ca.py; fi
+echo "== Accounts and audit"; python3 crates/server/tests/security.py
 echo "== AI services"; python3 tests/ai.py | grep -v "^ok "
 if [ "${1:-}" != quick ]; then browser_image; export PAPILLON_TEST_INTAKE=1; fi
 python3 tests/e2e.py

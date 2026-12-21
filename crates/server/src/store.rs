@@ -227,13 +227,54 @@ pub fn set_override(c: &mut impl postgres::GenericClient, key: &str, uuid: &str,
     c.execute("insert into pp_override values ($1,$2,$3,$4) on conflict (uuid,key) do update set value=$3, secret=$4", &[&uuid, &name, &plain, &sec])?;
     Ok(())
 }
-pub static AUDIT_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+/// Whether this node's last audit record couldn't be written, and how many couldn't since it started.
+pub static AUDIT_FAILED: AtomicBool = AtomicBool::new(false);
+pub static AUDIT_FAILURES: AtomicU64 = AtomicU64::new(0);
 pub fn audit(c: &mut impl postgres::GenericClient, user: &str, action: &str, target: &str, detail: &str) -> Result<()> {
-    let result = c.execute("insert into pp_audit(username,action,target,detail) values ($1,$2,$3,$4)", &[&user, &action, &target, &detail]);
+    let result = c.execute("insert into pp_audit(username,action,target,detail) select $1,$2,$3,$4 where exists(select from pp_audit_head)", &[&user, &action, &target, &detail]);
     if !matches!(result,Ok(1)) {
-        AUDIT_FAILED.store(true,std::sync::atomic::Ordering::SeqCst);
+        AUDIT_FAILED.store(true,SeqCst);
+        AUDIT_FAILURES.fetch_add(1,SeqCst);
         result?;
         anyhow::bail!("Audit insertion failed")
+    }
+    AUDIT_FAILED.store(false,SeqCst);
+    Ok(())
+}
+/// No such constraint, or not a deferrable one.
+fn older_trigger(e: &postgres::Error) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    let code = e.as_db_error().map(|d| d.code().code());
+    #[cfg(target_arch = "wasm32")]
+    let code = e.as_db_error().map(|d| d.code());
+    matches!(code, Some("42704" | "42809"))
+}
+/// For actions that only take access away: signing out, turning an account off, revoking a key. They go
+/// ahead even when the record can't be written, and the node raises the alarm instead. Needs a transaction.
+pub fn audit_or_alarm(c: &mut impl postgres::GenericClient, user: &str, action: &str, target: &str, detail: &str) -> Result<()> {
+    c.batch_execute("savepoint audit_record")?;
+    // Link the record now: a failure at commit would undo the action too
+    let written = audit(c, user, action, target, detail).and_then(|()| {
+        c.batch_execute("savepoint audit_link")?;
+        match c.batch_execute("set constraints pp_chain_insert immediate") {
+            Ok(()) => c.batch_execute("set constraints pp_chain_insert deferred")?,
+            // An older node restarting during an upgrade puts back its own trigger, which links on insert
+            Err(e) if older_trigger(&e) => c.batch_execute("rollback to savepoint audit_link")?,
+            Err(e) => {
+                AUDIT_FAILED.store(true,SeqCst);
+                AUDIT_FAILURES.fetch_add(1,SeqCst);
+                return Err(e.into())
+            }
+        }
+        Ok(())
+    });
+    match written {
+        Ok(()) => c.batch_execute("release savepoint audit_record")?,
+        Err(e) => {
+            c.batch_execute("rollback to savepoint audit_record; release savepoint audit_record")?;
+            eprintln!("ERROR No audit record for {action:?} of {target:?} by {user:?}: {e:#}");
+        }
     }
     Ok(())
 }

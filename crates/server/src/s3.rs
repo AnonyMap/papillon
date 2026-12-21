@@ -162,6 +162,17 @@ impl Store {
         Ok(())
     }
 
+    // Files in the bucket that this database doesn't know. Once adopted, `documents sweep` deletes them.
+    fn unknown(&self, c: &mut impl postgres::GenericClient) -> Result<Vec<String>> {
+        let (mut token, mut unknown) = (None, Vec::new());
+        loop {
+            let (keys, next) = self.page(token.as_deref())?;
+            for key in keys { if !referenced(c, &key)? { unknown.push(key) } }
+            if next.is_none() { return Ok(unknown) }
+            token = next;
+        }
+    }
+
     // Only explicit adoption permits keys missing from this database.
     fn check_unmarked(&self, c: &mut impl postgres::GenericClient, mode: Claim) -> Result<()> {
         let mut token = None;
@@ -236,10 +247,20 @@ pub fn path(bytes: &[u8]) -> String {
 }
 
 /// Lock and verify one version at a time. A retry resumes at the first remaining row.
-pub fn migrate(cfg: &Config, to_db: bool, adopt: bool) -> Result<()> {
+pub fn migrate(cfg: &Config, to_db: bool, adopt: bool, yes: bool) -> Result<()> {
     let store = Store::new(cfg)?;
     let mut c = crate::db::pool(cfg)?.get()?;
     if !to_db {
+        let owner = store.owner(&mut *c)?;
+        if adopt && !matches!(store.marker(&owner, true)?, Marker::Owned) {
+            let unknown = store.unknown(&mut *c)?;
+            if !unknown.is_empty() {
+                for key in unknown.iter().take(20) { println!("{key}") }
+                if unknown.len() > 20 { println!("and {} more", unknown.len() - 20) }
+                println!("This database doesn't know {} files in the bucket. They may belong to another environment, and `papillon documents sweep` would delete them.", unknown.len());
+                ensure!(yes, "Check these files, then run migrate-documents --adopt --yes to adopt the bucket anyway");
+            }
+        }
         store.claim(&mut *c, if adopt { Claim::Adopt } else { Claim::Migrate })?;
     }
     let mut count = 0;
@@ -288,6 +309,7 @@ impl Store {
             .into_reader()
             .take(8 << 20)
             .read_to_string(&mut xml)?;
+        papillon_package::xml::check_depth(&xml, 128)?;
         let doc = roxmltree::Document::parse(&xml)?;
         let root = doc.root_element();
         ensure!(

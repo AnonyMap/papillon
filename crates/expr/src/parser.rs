@@ -31,7 +31,11 @@ pub enum ExprKind {
     Blank,
 }
 
-struct P<'a> { t: Vec<Token>, i: usize, id: u32, len: usize, depth: u32, _s: &'a str }
+/// Tallest tree accepted. Long chains such as 1+1+1 nest as deeply as brackets do, and every later
+/// visit, including dropping the tree, recurses to its height.
+const TALLEST: u32 = 1000;
+
+struct P<'a> { t: Vec<Token>, i: usize, id: u32, len: usize, depth: u32, heights: Vec<u32>, _s: &'a str }
 
 pub fn split_name(n: &str) -> (String, String) {
     match n.split_once('!') { Some((d, r)) => (d.to_lowercase(), r.to_string()), None => (String::new(), n.to_string()) }
@@ -39,7 +43,7 @@ pub fn split_name(n: &str) -> (String, String) {
 
 pub fn parse(src: &str) -> Result<Arc<Expr>> {
     let t: Vec<_> = lex(src)?.into_iter().filter(|t| !matches!(t.tok, Tok::Space | Tok::Comment)).collect();
-    let mut p = P { t, i: 0, id: 0, len: src.len(), depth: 0, _s: src };
+    let mut p = P { t, i: 0, id: 0, len: src.len(), depth: 0, heights: vec![0], _s: src };
     if p.is("=") { p.i += 1; }
     if p.i >= p.t.len() { return Ok(p.mk(ExprKind::Lit(Value::Null), 0)); }
     let e = p.expr(0)?;
@@ -60,7 +64,21 @@ impl P<'_> {
     fn prev_end(&self) -> usize { if self.i == 0 { 0 } else { self.t[self.i - 1].end } }
     fn mk(&mut self, kind: ExprKind, start: usize) -> Arc<Expr> {
         self.id += 1;
+        let of = |e: &Arc<Expr>| self.heights[e.id as usize];
+        let below = match &kind {
+            ExprKind::List(v) => v.iter().map(of).max().unwrap_or(0),
+            ExprKind::Dict(v) => v.iter().map(|(_, e)| of(e)).max().unwrap_or(0),
+            ExprKind::Call(f, args) => args.iter().map(|a| of(&a.value)).max().unwrap_or(0).max(of(f)),
+            ExprKind::Index(a, b) | ExprKind::Bin(_, a, b) => of(a).max(of(b)),
+            ExprKind::Dot(e, _) | ExprKind::Neg(e) | ExprKind::Percent(e) => of(e),
+            ExprKind::Lit(_) | ExprKind::Name(..) | ExprKind::Ref(_) | ExprKind::Blank => 0,
+        };
+        self.heights.push(below + 1);
         Arc::new(Expr { kind, span: (start, self.prev_end().max(start)), id: self.id })
+    }
+    fn short(&self, e: &Arc<Expr>) -> Result<()> {
+        if self.heights[e.id as usize] <= TALLEST { return Ok(()) }
+        Err(ExprError::at("This expression is nested too deeply", (self.pos(), self.len)))
     }
     fn want(&mut self, op: &'static str) -> Result<()> {
         if self.is(op) { self.i += 1; return Ok(()); }
@@ -79,22 +97,31 @@ impl P<'_> {
             self.i += 1;
             let r = self.expr(p)?;
             l = self.mk(ExprKind::Bin(o, l, r), start);
+            self.short(&l)?;
         }
         self.depth -= 1;
         Ok(l)
     }
     fn unary(&mut self) -> Result<Arc<Expr>> {
-        // A leading = is allowed wherever a value is expected
-        while self.is("=") { self.i += 1; }
-        let start = self.pos();
-        if self.is("-") { self.i += 1; let e = self.unary()?; return Ok(self.mk(ExprKind::Neg(e), start)); }
-        if self.is("+") { self.i += 1; return self.unary(); }
-        self.postfix()
+        let mut minus = vec![];
+        loop {
+            if self.is("-") { minus.push(self.pos()) }
+            // A leading = is allowed wherever a value is expected
+            else if !self.is("=") && !self.is("+") { break }
+            self.i += 1;
+        }
+        let mut e = self.postfix()?;
+        for start in minus.into_iter().rev() {
+            e = self.mk(ExprKind::Neg(e), start);
+            self.short(&e)?;
+        }
+        Ok(e)
     }
     fn postfix(&mut self) -> Result<Arc<Expr>> {
         let start = self.pos();
         let mut e = self.atom()?;
         loop {
+            self.short(&e)?;
             if self.is("(") {
                 self.i += 1;
                 let args = self.args()?;

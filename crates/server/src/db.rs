@@ -37,7 +37,7 @@ mod native {
         Some(if pg.is_closed() || passing { 503 } else { 500 })
     }
     /// Runs something without making the caller wait.
-    pub fn background(f: impl FnOnce() + Send + 'static) { std::thread::spawn(f); }
+    pub fn background(f: impl FnOnce() + Send + 'static) { crate::deep(f); }
 }
 #[cfg(target_arch = "wasm32")]
 pub fn failed(e: &anyhow::Error) -> Option<u16> { e.chain().any(|x| x.is::<postgres::Error>()).then_some(500) }

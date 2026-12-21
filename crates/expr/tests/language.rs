@@ -513,3 +513,59 @@ fn pie_links_see_the_selected_group_and_have_distinct_ids() {
     assert_eq!(link(1, "value"), "south");
     assert_ne!(link(0, "#id"), link(1, "#id"));
 }
+
+#[test]
+fn less_common_text_date_and_math_functions() {
+    for (src, want) in [
+        (r#"charat("lantern", 3)"#, "n"), (r#"charat("lantern", 9)"#, ""), (r#"initcap("harbour master's log")"#, "Harbour Master's Log"),
+        (r#"insertkeyval({"berth","depth"}, {"4","9"})"#, "[berth=4][depth=9]"), (r#"keyval("[berth=4][depth=9]", "depth", "=", "]")"#, "9"),
+        (r#"keyval("a:1;b:2", {"b","z"}, ":", ";")"#, "2; "), (r#"tohtml("<b>R&D</b>")"#, "&lt;b&gt;R&amp;D&lt;/b&gt;"),
+        (r#"cents(1250.5)"#, "1,250.50¢"), (r#"midb("lantern", 2, 3)"#, "ant"), (r#"searchb("TER", "lantern")"#, "4"), (r#"replaceb("lantern", 1, 1, "c")"#, "cantern"),
+        (r#"text(userdate(2026, 2, 3), "yyyy-mm-dd")"#, "2026-02-03"), (r#"text(userdatevalue("2026-02-03"), "yyyy-mm-dd")"#, "2026-02-03"),
+        ("avedev(1, 2, 3, 6)", "1.5"), ("round(atanh(tanh(0.5)), 6)", "0.5"), ("round(asinh(sinh(2)), 6)", "2"),
+        (r#"rept("ab", 3)"#, "ababab"), (r#"padleft("7", 3, "0")"#, "007"),
+    ] { assert_eq!(run(src).to_text(), want, "{src}"); }
+}
+
+#[test]
+fn runaway_values_are_errors() {
+    for src in [r#"rept(rept("abcdefghij", 100000), 100000)"#, r#"padleft("", 10000, rept("a", 100000))"#,
+        r#"joinarray(enumerate(100000), rept("a", 100000))"#, r#"reduce(fn!concat, rept("a", 1000000), enumerate(100), rept("b", 1000000))"#,
+        r#"substitute(rept("a", 100000), "a", rept("b", 100000))"#, r#"rept("a", 9000000) & rept("b", 9000000)"#] { fails(src, "longer than"); }
+    fails("repeat(100000, repeat(100000, 1))", "more than");
+    for src in ["today() + 900000000000000", "now() - 1e300", "date(2026, 1, 900000000000000)"] { fails(src, "too far away"); }
+}
+
+#[test]
+fn runaway_expressions_are_refused_without_running_out_of_stack() {
+    // Request threads have this much. Building and dropping a tree must fit in far less
+    std::thread::Builder::new().stack_size(2 << 20).spawn(|| {
+        for src in ["-".repeat(50_000) + "1", "1".to_string() + &"+1".repeat(50_000), "1".to_string() + &"%".repeat(50_000),
+            "a".to_string() + &".b".repeat(50_000), "(".repeat(200) + "1" + &("+1".repeat(900) + ")").repeat(200)] {
+            assert!(papillon_expr::parse(&src).unwrap_err().message.contains("nested too deeply"));
+        }
+        assert!(papillon_expr::parse(&("1".to_string() + &"+1".repeat(900))).is_ok());
+    }).unwrap().join().unwrap();
+    struct Loop;
+    impl Host for Loop {
+        fn rule_by_name(&self, name: &str) -> Option<std::sync::Arc<eval::RuleDef>> { self.rule_by_id(name) }
+        fn rule_by_id(&self, _: &str) -> Option<std::sync::Arc<eval::RuleDef>> {
+            Some(std::sync::Arc::new(eval::RuleDef { uuid: "again".into(), name: "again".into(), kind: "rule".into(), params: vec![("a".into(), "".into()), ("b".into(), "".into())],
+                body: eval::Body::Expr(papillon_expr::parse("reduce(rule!again, 0, {1, 2})").unwrap()) }))
+        }
+    }
+    std::thread::Builder::new().stack_size(papillon_expr::STACK).spawn(|| {
+        let e = Ctx::new(&Loop).run("rule!again(1, 2)", &Env::root()).unwrap_err();
+        assert!(e.message.contains("calling itself"), "{}", e.message);
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+fn long_joins_stop_before_they_use_up_memory() {
+    let run = |src: &str| Ctx::new(&NullHost).run(src, &Env::root());
+    for src in ["joinarray(repeat(100000, rept(\"a\", 10000000)), \"\")", "insertkeyval(enumerate(1000000), {}, rept(\"a\", 10000000))",
+        "insertquestions(repeat(100000, rept(\"a\", 10000000)))"] {
+        assert!(run(src).unwrap_err().message.contains("10,000,000 bytes"), "{src}");
+    }
+    assert_eq!(run("joinarray({1, 2, 3}, \", \")").unwrap(), Value::text("1, 2, 3"));
+}

@@ -133,15 +133,17 @@ def exercise(a, prod, client, sql_one, psql, eq, check):
         check("uploads work without claiming a populated bucket",client.upload("another.txt", b"second") and marker not in objects)
         check("no adoption with unknown files",a.cli("migrate-documents").returncode != 0 and marker not in objects)
         check("adoption cannot run in reverse",a.cli("migrate-documents","--to-database","--adopt").returncode != 0 and marker not in objects)
-        check("explicit adoption keeps orphan until sweep",a.cli("migrate-documents","--adopt").returncode == 0 and objects == before)
+        listed = a.cli("migrate-documents","--adopt")
+        check("adoption lists unknown files and waits for --yes",listed.returncode != 0 and orphan[8:] in listed.stdout and "--yes" in listed.stderr and marker not in objects, listed.stdout+listed.stderr)
+        check("explicit adoption keeps orphan until sweep",a.cli("migrate-documents","--adopt","--yes").returncode == 0 and objects == before)
         legacy = f"papillon:{db_id}".encode()
         objects[marker] = legacy
         check("database-only marker cannot authorize sweep",a.cli("documents","sweep").returncode != 0 and orphan in objects)
         check("upgrade requires explicit adoption",a.cli("migrate-documents").returncode != 0 and objects[marker] == legacy)
         competing.append(b"concurrent change")
-        check("upgrade loses to concurrent marker change",a.cli("migrate-documents","--adopt").returncode != 0 and objects[marker] == b"concurrent change")
+        check("upgrade loses to concurrent marker change",a.cli("migrate-documents","--adopt","--yes").returncode != 0 and objects[marker] == b"concurrent change")
         objects[marker] = legacy
-        check("upgrade matching legacy marker", a.cli("migrate-documents","--adopt").returncode == 0 and objects == before)
+        check("upgrade matching legacy marker", a.cli("migrate-documents","--adopt","--yes").returncode == 0 and objects == before)
         objects[marker] = owner + b"extra"
         check("cannot adopt a damaged marker",a.cli("migrate-documents","--adopt").returncode != 0 and objects[marker] == owner+b"extra")
         check("no sweep with a damaged marker",a.cli("documents","sweep").returncode != 0 and orphan in objects)

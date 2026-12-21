@@ -12,19 +12,46 @@ fn attribute_values_round_trip_in_both_quote_styles() {
         assert_eq!(doc(&xml).unwrap().root_element().attribute("name"), Some(value));
     }
 }
+/// The parser calls itself for every nested element, so a small file nested thousands deep would use up the
+/// stack and end the whole process. Run this before parsing anything that came from outside.
+pub fn check_depth(s: &str, max: usize) -> Result<()> {
+    let b = s.as_bytes();
+    let (mut i, mut depth) = (0, 0usize);
+    let after = |from: usize, end: &str| s.as_bytes()[from..].windows(end.len()).position(|w| w == end.as_bytes()).map(|n| from + n + end.len());
+    while let Some(n) = b[i..].iter().position(|c| *c == b'<') {
+        i += n;
+        let rest = &b[i..];
+        let skip = if rest.starts_with(b"<!--") { after(i + 4, "-->") }
+            else if rest.starts_with(b"<![CDATA[") { after(i + 9, "]]>") }
+            else if rest.starts_with(b"<?") { after(i + 2, "?>") }
+            else if rest.starts_with(b"</") { depth = depth.saturating_sub(1); after(i + 2, ">") }
+            else if rest.starts_with(b"<!") { None }
+            else {
+                // To the end of the tag: a quoted value may hold a >
+                let mut quote = 0;
+                let end = rest.iter().position(|c| {
+                    if quote != 0 { if *c == quote { quote = 0 } } else if matches!(c, b'"' | b'\'') { quote = *c }
+                    *c == b'>' && quote == 0
+                });
+                if end.is_none_or(|e| rest[e - 1] != b'/') {
+                    depth += 1;
+                    if depth > max { return Err(anyhow!("XML elements may nest at most {max} levels deep")) }
+                }
+                end.map(|e| i + e + 1)
+            };
+        // Cut off, or a document type, which the parser refuses with its position
+        let Some(next) = skip else { break };
+        i = next;
+    }
+    Ok(())
+}
 pub fn doc(s: &str) -> Result<Document<'_>> {
+    check_depth(s, 128)?;
     let options = roxmltree::ParsingOptions { nodes_limit: 250_000, ..Default::default() };
     let d = Document::parse_with_options(s, options).map_err(|e| match e {
         roxmltree::Error::NodesLimitReached => anyhow!("XML exceeds 250,000 nodes; split this object"),
         _ => anyhow!("This file isn't valid XML at {}", e.pos()),
     })?;
-    // Descendants arrive in document order. Keep only the current element path.
-    let mut path = Vec::new();
-    for node in d.descendants().filter(Node::is_element) {
-        while path.last().copied() != node.parent_element() { path.pop(); }
-        if path.len() == 128 { return Err(anyhow!("XML elements may nest at most 128 levels deep")) }
-        path.push(node);
-    }
     Ok(d)
 }
 #[test]
@@ -37,6 +64,17 @@ fn xml_depth_boundary() {
     let nested = |n| format!("{}{}", "<x>".repeat(n), "</x>".repeat(n));
     assert!(doc(&nested(128)).is_ok());
     assert!(doc(&nested(129)).is_err_and(|e| e.to_string().contains("128 levels")));
+    // Parsing comes before the depth check, so it mustn't run out of stack on the way there
+    let deep = nested(120_000);
+    let small = std::thread::Builder::new().stack_size(1 << 20).spawn(move || doc(&deep).is_err()).unwrap();
+    assert!(small.join().unwrap());
+    // Only elements that stay open count
+    let flat = "<a b='>'/><!-- <x> --><![CDATA[<x>]]><?p <x>?><c d=\"/>\">1</c >".repeat(200);
+    assert!(doc(&format!("<x>{flat}</x>")).is_ok());
+    for hidden in ["<a b='/>'>", "<a b=\"'\" c='/'>", "<!----><a>", "<a\n>"] {
+        let name = format!("{}{}", hidden.repeat(129), "</a>".repeat(129));
+        assert!(doc(&name).is_err_and(|e| e.to_string().contains("128 levels")), "{hidden}");
+    }
 }
 #[test]
 fn malformed_xml_reports_position() {

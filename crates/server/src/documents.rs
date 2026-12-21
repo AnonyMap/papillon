@@ -53,6 +53,7 @@ pub fn text(ext: &str, bytes: &[u8], limit: usize) -> Option<String> {
     let mut xml = String::new();
     file.take(max_xml + 1).read_to_string(&mut xml).ok()?;
     if xml.len() as u64 > max_xml { return None }
+    papillon_package::xml::check_depth(&xml, crate::office::DEEPEST).ok()?;
     let options = roxmltree::ParsingOptions { nodes_limit: nodes, allow_dtd: false };
     let doc = roxmltree::Document::parse_with_options(&xml, options).ok()?;
     let mut out = String::new();

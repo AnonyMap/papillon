@@ -30,6 +30,8 @@ enum Cmd {
         #[arg(long)] to_database: bool,
         /// Claim a dedicated bucket even with orphaned keys, or upgrade its matching legacy marker
         #[arg(long, conflicts_with = "to_database")] adopt: bool,
+        /// Adopt the bucket even if it has files this database doesn't know
+        #[arg(long, requires = "adopt")] yes: bool,
     },
     /// Maintain the document store
     Documents { #[command(subcommand)] cmd: DocumentsCmd },
@@ -186,7 +188,7 @@ pub fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Documents { cmd: DocumentsCmd::Sweep { dry_run } } => crate::s3::sweep(&crate::tls::load_config()?, dry_run),
-        Cmd::MigrateDocuments { to_database, adopt } => crate::s3::migrate(&crate::tls::load_config()?, to_database, adopt),
+        Cmd::MigrateDocuments { to_database, adopt, yes } => crate::s3::migrate(&crate::tls::load_config()?, to_database, adopt, yes),
         Cmd::Serve => crate::serve(),
         Cmd::Start => start(),
         Cmd::Stop => stop(),
@@ -654,8 +656,16 @@ fn security_check(profile: &str, as_json: bool) -> Result<()> {
         checks.push(json!({"name":name,"control":control,"status":status,"detail":detail}));
     };
     let result = |ok| if ok { "pass" } else { "fail" };
-    let https = cfg.get("server.url").starts_with("https://") && url::Url::parse(cfg.get("server.url")).is_ok_and(|u| u.scheme()=="https" && u.has_host());
-    add("https","SC-8(1)",result(https),"HTTPS server.url (verify the TLS endpoint separately)".into());
+    let https = url::Url::parse(cfg.get("server.url")).is_ok_and(|u| u.scheme()=="https" && u.has_host());
+    let (state,detail) = if !https { ("fail","Set an https:// server.url".to_string()) } else {
+        // Ask the address people use, with the certificate checked, rather than trusting the setting
+        let live = format!("{}/health/live",cfg.get("server.url").trim_end_matches('/'));
+        match crate::tls::http().redirects(0).timeout(std::time::Duration::from_secs(5)).build().get(&live).call() {
+            Ok(_) => ("pass",format!("{live} answers over TLS with a trusted certificate")),
+            Err(e) => ("warn",format!("server.url is HTTPS, but {live} didn't answer from here: {}",match e { ureq::Error::Status(code,_) => format!("status {code}"), ureq::Error::Transport(t) => t.kind().to_string() })),
+        }
+    };
+    add("https","SC-8(1)",state,detail);
     add("notice","AC-8",result(!cfg.effective(&mut c,"login.notice")?.trim().is_empty()),"Sign-in notice configured".into());
     let dod = profile=="dod";
     let (length,classes,history) = if dod { (15,4,5) } else { (12,3,5) };
@@ -669,7 +679,13 @@ fn security_check(profile: &str, as_json: bool) -> Result<()> {
     add("idle","AC-11",result(n("session.idle-minutes")<=15 && n("session.admin-idle-minutes")<=15),"Both idle limits <= 15 minutes".into());
     add("lockout","AC-7",result(n("login.max-failures")<=if dod {3} else {5} && n("login.lockout-minutes")>=15),
         format!("At most {} failures, lock for at least 15 minutes",if dod {3} else {5}));
-    add("inactive","AC-2(3)",result((1..=35).contains(&n("account.inactive-days"))),"Disable after 1–35 days".into());
+    // Administrators and the exempt list stay active however long they're unused, so someone has to look at them
+    let exempt = cfg.get("account.inactive-exempt").split(',').map(|s| s.trim().to_lowercase()).collect::<Vec<_>>();
+    let idle: Vec<String> = c.query("select username from pp_user where active and (role='admin' or lower(username)=any($1))
+        and coalesce(last_sign_in,created_at)<=now()-interval '35 days' order by lower(username)", &[&exempt])?.iter().map(|r| r.get(0)).collect();
+    if !(1..=35).contains(&n("account.inactive-days")) { add("inactive","AC-2(3)","fail","Disable after 1–35 days".into()) }
+    else if idle.is_empty() { add("inactive","AC-2(3)","pass","Disable after 1–35 days. No exempt account or administrator is past that now".into()) }
+    else { add("inactive","AC-2(3)","warn",format!("Accounts exempt from inactivity and unused for 35 days: {}",idle.join(", "))) }
     add("sessions","AC-10",result(n("session.max-concurrent")>0),"Finite browser session limit".into());
     let ai = !crate::ai::enabled(&cfg) || n("ai.calls-per-user-hour")>0 && n("ai.max-concurrent")>0 && n("ai.max-tokens")>0;
     add("ai","SC-5",result(ai),"AI disabled or calls, concurrency and tokens limited".into());

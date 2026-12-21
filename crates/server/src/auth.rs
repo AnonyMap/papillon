@@ -152,23 +152,30 @@ fn record_login(c: &mut Conn, user: &User, idp: Option<(&str, &str)>, browser: b
                 checked_hash: Option<&str>, attempt: Option<i64>) -> Result<(String, String, J)> {
     let (token, csrf) = (token(), token());
     let mut t = c.transaction()?;
-    let row = t.query_one("select jsonb_build_object('at',last_sign_in,'failed',failed_since) from pp_user
+    // Basic callers sign in with every request: they don't wait for each other
+    let row = t.query_one(&format!("select jsonb_build_object('at',last_sign_in,'failed',failed_since) from pp_user
         where username=$1 and active and (expires_on is null or expires_on>(now() at time zone 'UTC')::date)
-        and ($2::text is null or password=$2) for update", &[&user.username,&checked_hash])?;
+        and ($2::text is null or password=$2) for {}", if browser { "update" } else { "key share" }), &[&user.username,&checked_hash])?;
     if let Some(id) = attempt {
         t.execute("update pp_login set ok=true where id=$1", &[&id])?;
         t.execute("delete from pp_login where lower(username)=lower($1) and not ok and id<$2", &[&user.username,&id])?;
     }
-    t.execute("update pp_user set last_sign_in=clock_timestamp(), failed_since=0 where username=$1", &[&user.username])?;
-    if browser {
+    if !browser {
+        // One record an hour says the account is in use. Failed attempts stay counted for the notice the person sees in the browser
+        if !t.query_one("select exists(select from pp_audit where username=$1 and action='sign-in' and target='basic' and at>now()-interval '1 hour')", &[&user.username])?.get::<_,bool>(0) {
+            t.execute("update pp_user set last_sign_in=clock_timestamp() where username=$1", &[&user.username])?;
+            crate::store::audit(&mut t, &user.username, "sign-in", "basic", "")?;
+        }
+    } else {
+        t.execute("update pp_user set last_sign_in=clock_timestamp(), failed_since=0 where username=$1", &[&user.username])?;
         let p = policy();
         if p.sessions > 0 {
             t.execute("delete from pp_session where username=$1 and (expires<=now() or seen<=now()-make_interval(mins=>$2))", &[&user.username, &if user.admin() { p.admin_idle } else { p.idle }])?;
             t.execute("delete from pp_session where hash in (select hash from pp_session where username=$1 order by issued desc,hash offset $2)", &[&user.username,&(p.sessions-1)])?;
         }
         t.execute("insert into pp_session(hash,username,csrf,expires,idp,id_token,sign_in_info) values ($1,$2,$3, now() + make_interval(hours => $4),$5,$6,$7)", &[&sha(&token), &user.username, &csrf, &p.hours, &idp.map(|x| x.0), &idp.map(|x| x.1), &row.get::<_,J>(0)])?;
+        crate::store::audit(&mut t, &user.username, "sign-in", "browser", "")?;
     }
-    crate::store::audit(&mut t, &user.username, "sign-in", if browser { "browser" } else { "basic" }, "")?;
     t.commit()?;
     Ok((token, csrf, row.get(0)))
 }
@@ -243,9 +250,24 @@ mod tests {
     }
 }
 
+/// The current password and the ones before it, newest first.
+fn old_hashes(t: &mut impl postgres::GenericClient, name: &str, history: i64) -> Result<Vec<String>> {
+    if history<=0 { return Ok(vec![]) }
+    Ok(t.query("select hash from (select password as hash,9223372036854775807 as id from pp_user where lower(username)=lower($1) and password is not null
+        union all (select h.hash,h.id from pp_password_history h join pp_user u using(username) where lower(u.username)=lower($1) order by h.id desc limit $2)) x
+        order by id desc", &[&name,&(history-1)])?.iter().map(|r| r.get(0)).collect())
+}
+fn reused(t: &mut impl postgres::GenericClient, name: &str, new: &str, history: i64) -> Result<(bool,Vec<String>)> {
+    let hashes = old_hashes(t,name,history)?;
+    Ok((hashes.iter().any(|h| verify(new,Some(h))),hashes))
+}
+
 /// Serialize reuse checks with resets. The current password counts as one entry.
 pub fn replace_password(t: &mut impl postgres::GenericClient, name: &str, new: &str, old: Option<&str>, temporary: bool) -> Result<()> {
     let p = policy();
+    // Each comparison takes tens of milliseconds, and signing in needs this person's row. So compare with the
+    // old passwords before locking it, and again only if one was added meanwhile.
+    let checked = reused(t,name,new,p.history)?;
     let Some(r) = t.query_opt("select username,password,must_change,password_at>now()-make_interval(days=>$2)
         from pp_user where lower(username)=lower($1) for update", &[&name,&p.min_age])? else { bail!("There is no user named {name}") };
     let user: String = r.get(0);
@@ -256,12 +278,9 @@ pub fn replace_password(t: &mut impl postgres::GenericClient, name: &str, new: &
     }
     let hash = hash_password(&user,new)?;
     if p.history>0 {
-        let reused = || anyhow::anyhow!("Choose a password outside your last {} passwords",p.history);
+        let again = if checked.1==old_hashes(t,&user,p.history)? { checked.0 } else { reused(t,&user,new,p.history)?.0 };
+        if again { bail!("Choose a password outside your last {} passwords",p.history) }
         if let Some(h) = current {
-            if verify(new,Some(&h)) { return Err(reused()) }
-            for row in t.query("select hash from pp_password_history where username=$1 order by id desc limit $2", &[&user,&(p.history-1)])? {
-                if verify(new,Some(row.get(0))) { return Err(reused()) }
-            }
             t.execute("insert into pp_password_history(username,hash) values ($1,$2)", &[&user,&h])?;
         }
     }
