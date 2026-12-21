@@ -80,6 +80,11 @@ fn owner<'a>(c: &mut Conn, idps: &'a [Idp], username: &str, made_by: Option<&str
     Ok(made_by.and_then(|m| idps.iter().find(|i| i.id == m)))
 }
 
+/// The lasting identity an OpenID Connect token names: its issuer and subject.
+pub(crate) fn oidc_subject(claims: &serde_json::Value) -> Option<String> {
+    claims["sub"].as_str().filter(|x| !x.is_empty()).map(|x| format!("{}\n{x}", claims["iss"].as_str().unwrap_or("").trim_end_matches('/')))
+}
+
 /// What a provider says about someone.
 #[derive(Debug, Default)]
 pub struct Person { pub username: String, pub first: String, pub last: String, pub email: String, pub groups: Option<Vec<String>>,
@@ -91,15 +96,10 @@ pub fn sync(c: &mut Conn, i: &Idp, p: &Person, may_create: bool) -> Result<User>
     let c = &mut t;
     let u = p.username.trim();
     if u.is_empty() { bail!("{} didn't say who this is. Check the username claim or attribute", i.name) }
-    match c.query_opt("select username, active, idp, password is not null, coalesce(email,''), sso_subject from pp_user where lower(username)=lower($1)", &[&u])? {
+    match c.query_opt("select username, active, idp, password is not null, coalesce(email,''), sso_subject from pp_user where lower(username)=lower($1) for update", &[&u])? {
         Some(r) => {
             if !r.get::<_, bool>(1) { bail!("This account is turned off. Ask an administrator") }
             let name: String = r.get(0);
-            // Once someone has signed in, the account stays theirs: a provider that lets people change their own
-            // username can't hand it to another person, even one in the sign-in group
-            if let (Some(said), Some(known)) = (&p.subject, r.get::<_, Option<String>>(5)) {
-                if *said != known { bail!("{name} is linked to a different person at {}. An administrator can unlink it in Users", i.name) }
-            }
             // A provider only signs in to an account that is its own: one it made, one with no password (made by
             // provisioning or for single sign-on), or one in its sign-in group. Otherwise anyone the provider lets
             // pick a username, such as admin, could take over a local account
@@ -125,6 +125,11 @@ pub fn sync(c: &mut Conn, i: &Idp, p: &Person, may_create: bool) -> Result<User>
             if !mine && i.auth_group().is_none() && !known.is_empty() && !known.eq_ignore_ascii_case(&said) { bail!("{name} belongs to someone with a different email address than {} gave. An administrator can link it by putting it in the provider's sign-in group", i.name) }
             if !mine && i.auth_group().is_none() { c.execute("update pp_user set idp=$2 where username=$1 and idp is null", &[&name, &i.id])?; }
             if let Some(g) = i.auth_group() { if c.query_opt("select 1 from pp_group_member where grp=$1 and lower(member)=lower($2) and not is_group", &[&g, &name])?.is_none() { bail!("{name} isn't allowed to sign in with {}. Ask an administrator", i.name) } }
+            // Once someone has signed in, the account stays theirs: a provider that lets people change their own
+            // username can't hand it to another person, even one in the sign-in group
+            if let (Some(said), Some(known)) = (&p.subject, r.get::<_, Option<String>>(5)) {
+                if *said != known { bail!("{name} is linked to a different person at {}. An administrator can unlink it in Users", i.name) }
+            }
             c.execute("update pp_user set first_name=coalesce(nullif($2,''),first_name), last_name=coalesce(nullif($3,''),last_name), email=coalesce(nullif($4,''),email), sso_subject=coalesce(sso_subject,$5) where username=$1", &[&name, &p.first, &p.last, &p.email, &p.subject])?;
         }
         None => {
@@ -309,7 +314,7 @@ mod native {
         let claim = |k: &str, dflt: &str| { let n = i.s(k); let n = if n.is_empty() { dflt.to_string() } else { n }; match &claims[&n] { J::String(s) => s.clone(), J::Null => String::new(), v => v.to_string() } };
         let groups = Some(i.s("groupsClaim")).filter(|g| !g.is_empty()).map(|g| match &claims[&g] { J::Array(a) => a.iter().filter_map(|x| x.as_str().map(Into::into)).collect(), J::String(s) => vec![s.clone()], _ => vec![] });
         assurance(&i, &claims)?;
-        let subject = claims["sub"].as_str().filter(|x| !x.is_empty()).map(|x| format!("{}\n{x}", claims["iss"].as_str().unwrap_or("").trim_end_matches('/')));
+        let subject = oidc_subject(&claims);
         let p = Person { username: claim("usernameClaim", "preferred_username"), first: claim("firstNameClaim", "given_name"), last: claim("lastNameClaim", "family_name"), email: claim("emailClaim", "email"), groups, subject };
         signed_in(app, r, c, &i, &p, idt, back)
     }
@@ -393,6 +398,10 @@ mod native {
             let Some(name) = claims[&n].as_str().filter(|x| !x.is_empty()) else { continue };
             if c.query_opt("select 1 from pp_group_member where grp=$1 and lower(member)=lower($2) and not is_group", &[&i.s("apiGroup"), &name])?.is_none() {
                 bail!("{name} isn't in {}'s API group, so its tokens can't call Papillon", i.name)
+            }
+            // A username can move to someone else at the provider; the account stays with the subject it was linked to
+            if let Some(known) = c.query_opt("select sso_subject from pp_user where lower(username)=lower($1)", &[&name])?.and_then(|r| r.get::<_, Option<String>>(0)) {
+                if oidc_subject(&claims).as_deref() != Some(known.as_str()) { bail!("{name} is linked to a different person at {}, so this token can't call Papillon as {name}", i.name) }
             }
             return auth::load(c, name)
         }
