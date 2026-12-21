@@ -148,50 +148,60 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &cra
     let mut out = Fields::new();
     let mut sets = vec![];
     if procedure {
-        // Never advance or close an existing portal from the caller.
-        let mut existing = std::collections::HashSet::new();
-        if outputs.iter().any(|(_, ty)| *ty == "refcursor") {
-            for row in c.query("select name from pg_catalog.pg_cursors", &[]).map_err(error)? {
-                existing.insert(row.get::<_, String>(0));
-            }
+        // Even a procedure without OUT parameters can open portals.
+        let portals = "select name from pg_catalog.pg_cursors";
+        let mut keep = std::collections::HashSet::new();
+        for row in c.query(portals, &[]).map_err(error)? {
+            keep.insert(row.get::<_, String>(0));
         }
         let mut remaining = 10000usize;
         let mut bytes = 8 * 1024 * 1024usize;
         let result = c.query(&format!("call {call}"), &args).map_err(error)?;
+        let mut cursors = vec![None; outputs.len()];
+        if let Some(row) = result.first() {
+            for (i, (_, ty)) in outputs.iter().enumerate() {
+                if *ty != "refcursor" { continue }
+                if let Some(raw) = row.try_get::<_,Option<BinaryOutput>>(i).map_err(error)? {
+                    let cursor = std::str::from_utf8(raw.0).map_err(|_| ExprError::new("Invalid cursor name"))?;
+                    if !keep.insert(cursor.to_owned()) { return Err(ExprError::new("Expected a new cursor from this procedure")) }
+                    cursors[i] = Some(cursor_name(cursor)?);
+                }
+            }
+        }
+        // Drop unreturned portals before fetching any rows. Never touch the caller's.
+        for row in c.query(portals, &[]).map_err(error)? {
+            let cursor: String = row.get(0);
+            if !keep.contains(&cursor) {
+                c.batch_execute(&format!("close {}", cursor_name(&cursor)?)).map_err(error)?;
+            }
+        }
         if let Some(row) = result.first() {
             for (i, (key, ty)) in outputs.into_iter().enumerate() {
                 if ty == "refcursor" {
                     let mut data = vec![];
-                    if let Some(raw) = row.try_get::<_,Option<BinaryOutput>>(i).map_err(error)? {
-                        let cursor = std::str::from_utf8(raw.0).map_err(|_| ExprError::new("Invalid cursor name"))?;
-                        // FETCH quotes an SQL identifier, which PostgreSQL truncates at 63 bytes.
-                        if cursor.is_empty() || cursor.len() > 63 || !existing.insert(cursor.to_owned()) {
-                            return Err(ExprError::new("Expected a new cursor from this procedure"))
-                        }
-                        let name = ident(cursor);
-                        loop {
-                            let batch = (remaining + 1).min(32);
-                            let rows = c.query(&format!("fetch forward {batch} from {name}"), &[]).map_err(error)?;
-                            remaining = remaining.checked_sub(rows.len()).ok_or_else(|| ExprError::new("Cursor returned more than 10000 rows"))?;
-                            let done = rows.len() < batch;
-                            for row in rows {
-                                let mut fields = Fields::new();
-                                for (i, column) in row.columns().iter().enumerate() {
-                                    #[cfg(not(target_arch = "wasm32"))]
-                                    let (key, ty) = (column.name(), column.type_().name());
-                                    #[cfg(target_arch = "wasm32")]
-                                    let (key, ty) = (column.0.as_str(), column.1.name());
-                                    if fields.keys().any(|k| k.eq_ignore_ascii_case(key)) {
-                                        return Err(ExprError::new("Cursor columns need distinct names"))
-                                    }
-                                    fields.insert(key.into(), output(&row, i, ty)?);
+                    if let Some(name) = &cursors[i] {
+                        // A later row may be huge or raise an error. Check the budget
+                        // before asking PostgreSQL to evaluate another one.
+                        let fetch = format!("fetch next from {name}");
+                        #[cfg(not(target_arch = "wasm32"))]
+                        let fetch = c.prepare(&fetch).map_err(error)?;
+                        while let Some(row) = c.query_opt(&fetch, &[]).map_err(error)? {
+                            remaining = remaining.checked_sub(1).ok_or_else(|| ExprError::new("Cursor returned more than 10000 rows"))?;
+                            let mut fields = Fields::new();
+                            for (i, column) in row.columns().iter().enumerate() {
+                                #[cfg(not(target_arch = "wasm32"))]
+                                let (key, ty) = (column.name(), column.type_().name());
+                                #[cfg(target_arch = "wasm32")]
+                                let (key, ty) = (column.0.as_str(), column.1.name());
+                                if fields.keys().any(|k| k.eq_ignore_ascii_case(key)) {
+                                    return Err(ExprError::new("Cursor columns need distinct names"))
                                 }
-                                let item = Value::map(fields);
-                                let size = item.to_json().to_string().len();
-                                bytes = bytes.checked_sub(size).ok_or_else(|| ExprError::new("Cursor results exceed 8 MiB"))?;
-                                data.push(item);
+                                fields.insert(key.into(), output(&row, i, ty)?);
                             }
-                            if done { break }
+                            let item = Value::map(fields);
+                            let size = item.to_json().to_string().len();
+                            bytes = bytes.checked_sub(size).ok_or_else(|| ExprError::new("Cursor results exceed 8 MiB"))?;
+                            data.push(item);
                         }
                         c.batch_execute(&format!("close {name}")).map_err(error)?;
                     }
@@ -209,6 +219,21 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &cra
     c.query_one(set, &[&old]).map_err(error)?;
     Ok(Value::map([("success".into(), Value::Bool(true)), ((if save { "resultSets" } else { "results" }).into(), Value::list(sets)),
         ("parameters".into(), Value::map(out))].into()))
+}
+
+// FETCH and CLOSE use SQL identifiers. PostgreSQL truncates them at 63
+// bytes, which could redirect the operation to an unrelated portal.
+fn cursor_name(cursor: &str) -> Result<String> {
+    if cursor.is_empty() || cursor.len() > 63 { return Err(ExprError::new("Expected a new cursor from this procedure")) }
+    Ok(ident(cursor))
+}
+
+#[test]
+fn quoted_cursor_names() {
+    assert_eq!(cursor_name("a\"b").unwrap(), "\"a\"\"b\"");
+    assert!(cursor_name(&"a".repeat(63)).is_ok());
+    assert!(cursor_name(&"é".repeat(32)).is_err());
+    assert!(cursor_name("").is_err());
 }
 
 fn output(row: &postgres::Row, i: usize, ty: &str) -> Result<Value> {

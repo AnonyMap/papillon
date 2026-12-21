@@ -10,7 +10,7 @@ From Home, choose **Workbench → New Application**. Enter **Field Desk**. Check
 
 ![Field Desk on Explore with four ways to get started](images/tutorial-start.png)
 
-Choose **Build**. You should see five starter objects. Keep this tab open. Each time you create an object below, replace the whole Name field, including the suggested prefix. Choose **Create** and, when **Review Object Security** appears, keep the defaults and choose **Save**. Each editor opens in a new tab.
+Choose **Build**. You should see five starter objects. Keep this tab open. Each time you create an object below, replace the whole Name field, including the suggested prefix. Choose **Create**. If the server rejects the name, focus returns to **Name** so you can correct it. When **Review Object Security** appears, keep the defaults and choose **Save**. Each editor opens in a new tab.
 
 ## 2. Store a note · 4 minutes
 

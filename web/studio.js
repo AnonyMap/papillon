@@ -232,8 +232,13 @@ export async function createBox(kind, app, done, opener) {
     if (file && !file.files[0]) throw new Error('Choose a file');
     if (newFolder && newFolder() !== null && !madeFolder) { if (!newFolder()) throw new Error('Name the new folder'); madeFolder = (await api('POST', 'studio/objects', { kind: 'folder', name: newFolder(), description: '', app })).uuid; }
     if (madeFolder && newFolder() !== null) x.parent = madeFolder;
-    if (file) { const f = new FormData(); f.append('file', file.files[0]); for (const [k, v] of Object.entries({ name: n.value, description: desc.value, app, parent: x.parent })) f.append(k, v); r = await api('POST', 'studio/documents', f); }
-    else r = await api('POST', 'studio/objects', { kind: kind === 'aiSkill' ? 'integration' : kind, ...(kind === 'aiSkill' ? { type: 'ai' } : {}), name: n.value, description: desc.value, app, ...x });
+    try {
+      if (file) { const f = new FormData(); f.append('file', file.files[0]); for (const [k, v] of Object.entries({ name: n.value, description: desc.value, app, parent: x.parent })) f.append(k, v); r = await api('POST', 'studio/documents', f); }
+      else r = await api('POST', 'studio/objects', { kind: kind === 'aiSkill' ? 'integration' : kind, ...(kind === 'aiSkill' ? { type: 'ai' } : {}), name: n.value, description: desc.value, app, ...x });
+    } catch (e) {
+      if (/prefix|^Names? of |^The name |^Give it a name/i.test(e.message)) return invalid(n, e.message);
+      throw e;
+    }
     for (const g of tags.value) await api('POST', `studio/tags/${enc(g)}/objects`, { uuids: [r.uuid] });
     forgetNames(); toast(`${n.value} created`); const show = () => { done?.(r.uuid); if (!/older|Center|group|document/i.test(kind)) openObj({ uuid: r.uuid, kind: kind === 'aiSkill' ? 'integration' : kind }, app); };
     // A new folder has no security yet; the document takes the folder's

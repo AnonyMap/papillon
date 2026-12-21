@@ -378,6 +378,7 @@ with sync_playwright() as p:
     workbench(person("dee", width=1440, height=960), URL, "R" + TAG, shot)
     done("build, bind, preview and reopen an equipment review without editing source")
     tutorial(person("dee"), URL, shot, "F" + TAG)
+    problems.remove("dee: Failed to load resource: the server responded with a status of 400 (Bad Request)")  # Rejected object prefix
     done("Field Desk tutorial saves a note through a task and reads it on a site")
     dee = person("dee", width=1500); dee.get_by_role("link", name=default["designer"], exact=True).click(); expect(dee.get_by_role("link", name="Equipment Requests")).to_be_visible(); studio(dee, URL, TAG, shot, done); [problems.remove("dee: Failed to load resource: the server responded with a status of 400 (Bad Request)") for _ in range(2)]  # The two mistakes typed on purpose
 

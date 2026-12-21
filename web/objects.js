@@ -310,21 +310,29 @@ async function recordType(st, body) {
     if (d.fields.some(f => f.isNew)) return toast('Save the new fields first', true); const n = input(), k = select([['MANY_TO_ONE', 'Many of these to one of those'], ['ONE_TO_MANY', 'One of these to many of those'], ['ONE_TO_ONE', 'One to one']], 'MANY_TO_ONE'), t = select(recs.map(r => [r.uuid, r.name]), recs[0]?.uuid), from = select(d.fields.filter(f => f.uuid).map(f => [f.uuid, f.name]), ''), to = h('select', {}); let there = [];
     // Guess the matching fields: a foreign key on the "many" side, the primary key on the other
     const guess = () => { const r = recs.find(x => x.uuid === t.value), many = k.value !== 'ONE_TO_MANY', own = k.value === 'ONE_TO_MANY' ? o.name : r?.name, last = (own || '').split(/\W+/).at(-1).toLowerCase(), fk = l => l.find(f => /id$/i.test(f.name) && !f.key && f.name.toLowerCase().includes(last)) || l.find(f => !f.key); const a = many ? fk(d.fields) : d.fields.find(f => f.key), b = many ? there.find(f => f.key) : fk(there); if (a) from.value = a.uuid; fill(to, there.map(f => h('option', { value: f.uuid, selected: f === b }, f.name))); if (!n.dataset.own && r) { const w = r.name.replace(/^[A-Z]{2,4}[ _]/, '').replace(/\W+(.)?/g, (_, c) => (c || '').toUpperCase()); n.value = (w[0] || '').toLowerCase() + w.slice(1) + (many ? '' : 's'); } };
+    const problem = h('div', { class: 'error', role: 'alert' });
+    const enable = () => {
+      to.disabled = !there.length;
+      add.disabled = !from.value || !to.value;
+    };
     let request = 0;
-    const load = act(async () => {
+    const load = async () => {
       const mine = ++request;
-      there = []; fill(to); to.disabled = add.disabled = true;
-      const related = await api('GET', 'studio/objects/' + enc(t.value));
-      if (mine !== request) return;
-      there = related.data.fields.filter(f => f.uuid);
-      guess();
-      to.disabled = add.disabled = !to.value || !from.value;
-      if (add.disabled) toast('Choose record types with saved fields to match', true);
-    });
-    t.onchange = load; k.onchange = guess; n.oninput = () => { n.dataset.own = 1; };
+      there = []; fill(to); fill(problem); enable();
+      try {
+        const related = await api('GET', 'studio/objects/' + enc(t.value));
+        if (mine !== request) return;
+        there = related.data.fields.filter(f => f.uuid);
+        guess(); enable();
+        if (!there.length || !from.options.length) fill(problem, 'Choose record types with saved fields to match');
+      } catch (e) {
+        if (mine === request) fill(problem, e.message, ' ', btn('Retry', load, 'small'));
+      }
+    };
+    t.onchange = load; from.onchange = to.onchange = enable; n.oninput = () => { n.dataset.own = 1; };
     const filter = h('input', { type: 'checkbox' }), offer = h('label', { class: 'one f' }, filter, 'Add a user filter');
-    k.onchange = () => { guess(); offer.hidden = k.value !== 'MANY_TO_ONE'; };
-    const box = dialog('New relationship', [field('Related record type', t), field('Kind', k), field('Name', n, 'Used in expressions, such as customer or orders'), h('div', { class: 'two' }, field('Field here', from), field('Matches their field', to)), offer], [['Cancel', () => {}], ['Add', () => {
+    k.onchange = () => { guess(); enable(); offer.hidden = k.value !== 'MANY_TO_ONE'; };
+    const box = dialog('New relationship', [field('Related record type', t), field('Kind', k), field('Name', n, 'Used in expressions, such as customer or orders'), h('div', { class: 'two' }, field('Field here', from), field('Matches their field', to)), offer, problem], [['Cancel', () => {}], ['Add', () => {
       const name = n.value;
       if (!/^[A-Za-z_]\w*$/.test(name)) throw new Error('Name it with letters, numbers and _');
       if (d.relationships.some(r => r.name.toLowerCase() === name.toLowerCase())) throw new Error('That name is taken');

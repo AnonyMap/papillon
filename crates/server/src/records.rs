@@ -263,8 +263,8 @@ impl Table {
         order.push("seq desc".into());
         let order = order.join(", ");
         let start = paging.and_then(|p| p.field("startIndex")).and_then(Value::int).unwrap_or(1);
-        let size = paging.and_then(|p| p.field("batchSize")).and_then(Value::int).unwrap_or(100);
-        if start < 1 || !(1..=100).contains(&size) { return err("Use a positive start index and 1 to 100 events per page") }
+        let size = history_size(paging.and_then(|p| p.field("batchSize")).and_then(Value::int));
+        if start < 1 || !(1..=100).contains(&size) { return err("Use a positive start index and 1 to 100 events per page or -1 for all") }
         let offset = (start - 1).checked_add(page * size).ok_or_else(|| papillon_expr::ExprError::new("History offset too large"))?;
         // Check the current row in the same snapshot as the history, even after a save changes access.
         let rows = run(c, &format!("select actor, operation, to_char(at at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS'), changes
@@ -955,6 +955,13 @@ fn read_rows<T>(c: &mut impl GenericClient, sql: &str, args: &[Option<String>], 
     Ok(run(c, sql, args)?.iter().map(decode).collect())
 }
 
+fn history_size(batch: Option<i64>) -> i64 {
+    match batch {
+        None | Some(-1) => 100,
+        Some(size) => size,
+    }
+}
+
 fn row_limit(entity: bool, batch: i64) -> String {
     match batch {
         -1 if entity => "all".into(),
@@ -1448,6 +1455,13 @@ pub fn delete(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn all_history_uses_the_page_cap() {
+        assert_eq!(super::history_size(Some(-1)), 100);
+        assert_eq!(super::history_size(Some(3)), 3);
+        assert_eq!(super::history_size(Some(-2)), -2);
+    }
+
     #[test]
     fn all_rows_only_for_unpaged_entities() {
         assert_eq!(super::row_limit(true, -1), "all");

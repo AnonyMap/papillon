@@ -618,3 +618,19 @@ fn values_cannot_nest_without_limit() {
     assert_eq!(run("length(reduce(fn!append, {}, enumerate(2000)))"), Value::Int(2000));
     assert_eq!(run(r#"length(a!forEach(enumerate(5000), a!map(n: fv!item, l: {fv!item, fv!index})))"#), Value::Int(5000));
 }
+
+#[test]
+fn regex_text_limits() {
+    let env = Env::root();
+    let ctx = Ctx::new(&NullHost);
+    env.set("ri", "s", Value::text("é".repeat(5_000_001)));
+    for name in ["regexmatch", "regexfirstmatch", "regexallmatches", "regexsplit", "regexreplacefirst", "regexreplaceall"] {
+        let e = ctx.run(&format!(r#"{name}("z",ri!s,"")"#), &env).unwrap_err();
+        assert!(e.message.contains("10,000,000 bytes"), "{name}: {e}");
+    }
+    env.set("ri", "s", Value::text("é".repeat(2_500_000)));
+    assert_eq!(ctx.run(r#"regexreplacefirst("(.+)",ri!s,"$1$1")"#, &env).unwrap().to_text().len(), 10_000_000);
+    for expr in [r#"regexreplacefirst("(.+)",ri!s,"$1$1$1")"#, r#"regexreplaceall("a","aab",ri!s)"#] {
+        assert!(ctx.run(expr, &env).unwrap_err().message.contains("10,000,000 bytes"));
+    }
+}

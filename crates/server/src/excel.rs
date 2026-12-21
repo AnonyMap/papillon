@@ -59,20 +59,86 @@ fn column(reference: &str, row: usize) -> Result<usize> {
     Ok(n-1)
 }
 
-fn text(n: roxmltree::Node) -> Value {
-    Value::text(n.descendants().filter(|t| t.has_tag_name("t") && !t.parent().is_some_and(|p| p.has_tag_name("rPh")))
-        .filter_map(|t| t.text()).collect::<String>())
+// Cells may refer to strings in any order. Keep one copy of their UTF-8
+// text and four bytes per index, both bounded by the unpacked file size.
+#[derive(Default)]
+struct Strings {
+    text: String,
+    ends: Vec<u32>,
 }
 
-fn cell(kind: &str, v: &str, strings: &[Value]) -> Result<Value> {
-    Ok(match (kind, v) {
-        ("inlineStr",_) => Value::text(v),
-        (_,"") => Value::Null,
-        ("s",i) => strings.get(i.parse::<usize>()?).context("Invalid shared string")?.clone(),
-        ("b","1") => Value::text("TRUE"),
-        ("b","0") => Value::text("FALSE"),
-        (_,s) => Value::text(s),
-    })
+impl Strings {
+    fn get(&self, index: usize) -> Result<&str> {
+        let end = *self.ends.get(index).context("Invalid shared string")?;
+        let start = if index == 0 { 0 } else { self.ends[index-1] };
+        Ok(&self.text[start as usize..end as usize])
+    }
+}
+
+fn entity(r: quick_xml::events::BytesRef<'_>, dest: Option<&mut String>) -> Result<()> {
+    if let Some(c) = r.resolve_char_ref()? {
+        if let Some(s) = dest { s.push(c) }
+    } else {
+        let name = r.decode()?;
+        let value = quick_xml::escape::resolve_xml_entity(&name).context("Unknown worksheet entity")?;
+        if let Some(s) = dest { s.push_str(value) }
+    }
+    Ok(())
+}
+
+fn shared_strings(bytes: &[u8]) -> Result<Strings> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Tag { Table, Item, Run, Text, Other }
+    use Tag::*;
+    let mut reader = Reader::from_str(std::str::from_utf8(bytes)?);
+    reader.config_mut().expand_empty_elements = true;
+    let mut stack = vec![];
+    let mut found = false;
+    let mut strings = Strings::default();
+    loop {
+        match reader.read_event()? {
+            Event::Start(e) => {
+                ensure!(stack.len() < office::DEEPEST, "Shared strings nested too deeply");
+                for attr in e.attributes() { attr?.decoded_and_normalized_value(Implicit1_0, reader.decoder())?; }
+                let tag = match (stack.last().copied(), e.local_name().as_ref()) {
+                    (None,b"sst") if !found => { found = true; Table }
+                    (None,_) => bail!("Invalid shared string table"),
+                    (Some(Table),b"si") => Item,
+                    (Some(Item),b"r") => Run,
+                    (Some(Item | Run),b"t") => Text,
+                    _ => Other,
+                };
+                stack.push(tag);
+            }
+            Event::Text(t) if stack.last() == Some(&Text) => strings.text.push_str(&t.xml_content(Implicit1_0)?),
+            Event::Text(t) if stack.is_empty() => ensure!(t.decode()?.trim().is_empty(), "Invalid shared string table"),
+            Event::CData(t) if stack.last() == Some(&Text) => strings.text.push_str(&t.xml_content(Implicit1_0)?),
+            Event::CData(_) if stack.is_empty() => bail!("Invalid shared string table"),
+            Event::GeneralRef(r) => {
+                ensure!(!stack.is_empty(), "Invalid shared string table");
+                entity(r, (stack.last() == Some(&Text)).then_some(&mut strings.text))?;
+            }
+            Event::End(_) => if stack.pop().context("Unexpected closing element")? == Item {
+                strings.ends.push(strings.text.len().try_into()?);
+            }
+            Event::DocType(_) => bail!("Shared string DTDs aren't supported"),
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    ensure!(found && stack.is_empty(), "Missing or incomplete shared string table");
+    Ok(strings)
+}
+
+fn cell<'a>(kind: &str, v: &'a str, strings: &'a Strings) -> Result<Option<&'a str>> {
+    Ok(Some(match (kind, v) {
+        ("inlineStr",_) => v,
+        (_,"") => return Ok(None),
+        ("s",i) => strings.get(i.parse()?)?,
+        ("b","1") => "TRUE",
+        ("b","0") => "FALSE",
+        (_,s) => s,
+    }))
 }
 
 type Page = BTreeMap<usize, Vec<(usize,Value)>>;
@@ -85,7 +151,7 @@ fn check_page(count: usize, width: usize) -> Result<()> {
 // The whole worksheet can have millions of XML nodes. Keep only the open
 // elements, the current row and the requested page. Scan through the end
 // for the full width, row count and XML errors even on a short first page.
-fn rows(bytes: &[u8], strings: &[Value], columns: usize, stop: bool, start: usize, batch: i64)
+fn rows(bytes: &[u8], strings: &Strings, columns: usize, stop: bool, start: usize, batch: i64)
     -> Result<(usize, usize, Page)> {
     #[derive(Clone, Copy, PartialEq)]
     enum Tag { Sheet, Data, Row, Cell, Inline, Run, Text, Other }
@@ -98,6 +164,7 @@ fn rows(bytes: &[u8], strings: &[Value], columns: usize, stop: bool, start: usiz
     let (mut row, mut next) = (0, 0);
     let (mut kind, mut value) = (String::new(), String::new());
     let mut cells = vec![];
+    let (mut keep, mut blank) = (false, true);
     let mut page = BTreeMap::new();
     loop {
         match reader.read_event()? {
@@ -126,6 +193,8 @@ fn rows(bytes: &[u8], strings: &[Value], columns: usize, stop: bool, start: usiz
                         row = reference.as_deref().map(str::parse::<usize>).transpose()?.unwrap_or(total+1);
                         ensure!(row > total && row <= 1_048_576, "Invalid worksheet row");
                         next = 0;
+                        blank = true;
+                        keep = row >= start && (batch < 0 || ((row-start) as i64) < batch);
                         if stop && row != total+1 { done = true; Other } else { Row }
                     }
                     (Some(Row),b"c") => {
@@ -147,28 +216,23 @@ fn rows(bytes: &[u8], strings: &[Value], columns: usize, stop: bool, start: usiz
             }
             Event::Text(t) if stack.last() == Some(&Text) => value.push_str(&t.xml_content(Implicit1_0)?),
             Event::CData(t) if stack.last() == Some(&Text) => value.push_str(&t.xml_content(Implicit1_0)?),
-            Event::GeneralRef(r) => {
-                let c = r.resolve_char_ref()?;
-                let entity = r.decode()?;
-                let s = quick_xml::escape::resolve_xml_entity(&entity);
-                ensure!(c.is_some() || s.is_some(), "Unknown worksheet entity");
-                if stack.last() == Some(&Text) {
-                    if let Some(c) = c { value.push(c) } else if let Some(s) = s { value.push_str(s) }
-                }
-            }
+            Event::GeneralRef(r) => entity(r, (stack.last() == Some(&Text)).then_some(&mut value))?,
             Event::End(_) => match stack.pop().context("Unexpected closing element")? {
-                Cell if next <= width => cells.push((next-1,cell(&kind,&value,strings)?)),
-                Row => {
-                    if stop && cells.iter().all(|(_,v)| v.is_empty()) { done = true; continue }
-                    total = row;
-                    if row >= start && (batch < 0 || ((row-start) as i64) < batch) {
-                        check_page(row-start+1,width)?;
-                        for (_,v) in &cells {
-                            if let Value::Text(s) = v {
-                                size += s.len();
-                                ensure!(size <= 16 << 20, "Too much worksheet text. Choose a smaller page");
-                            }
+                Cell if next <= width => {
+                    if let Some(s) = cell(&kind,&value,strings)? {
+                        blank &= s.is_empty();
+                        if keep {
+                            size += s.len();
+                            ensure!(size <= 16 << 20, "Too much worksheet text. Choose a smaller page");
+                            cells.push((next-1,Value::text(s)));
                         }
+                    }
+                }
+                Row => {
+                    if stop && blank { done = true; continue }
+                    total = row;
+                    if keep {
+                        check_page(row-start+1,width)?;
                         page.insert(row,std::mem::take(&mut cells));
                     } else { cells.clear(); }
                 }
@@ -196,10 +260,7 @@ fn sheet(files: &Parts, args: &[Value], paged: bool) -> Result<Value> {
     ensure!(args.get(4).is_none_or(Value::is_empty), "Password-protected workbooks aren't supported");
     let stop = args.get(5).is_some_and(Value::truthy);
     let data = worksheet(files,args.get(1).unwrap_or(&Value::Null))?;
-    let mut strings = vec![];
-    if let Some(part) = files.get("xl/sharedStrings.xml") {
-        strings.extend(xml(part)?.root_element().children().filter(|n| n.has_tag_name("si")).map(text));
-    }
+    let strings = files.get("xl/sharedStrings.xml").map(|part| shared_strings(part)).transpose()?.unwrap_or_default();
     let start = offset as usize + 1;
     let (total,width,mut rows) = rows(data,&strings,columns as usize,stop,start,batch)?;
     let count = total.saturating_sub(start-1).min(if batch < 0 {usize::MAX} else {usize::try_from(batch)?});
@@ -227,7 +288,7 @@ fn cell_addresses() {
 
 #[test]
 fn worksheet_boundaries() {
-    let scan = |s:&str| rows(s.as_bytes(),&[],0,false,1,1);
+    let scan = |s:&str| rows(s.as_bytes(),&Strings::default(),0,false,1,1);
     let open = "<x:worksheet xmlns:x='urn:x'><x:sheetData><x:row><x:c><x:v>1</x:v></x:c></x:row>";
     let end = "</x:sheetData></x:worksheet>";
     assert!(scan(&format!("{open}{end}")).is_ok());
@@ -432,4 +493,17 @@ fn workbook(sheets: Vec<(String,String)>) -> Result<Vec<u8>> {
     let bytes = zip.finish()?.into_inner();
     ensure!(bytes.len() <= 16 << 20, "Workbook too large");
     Ok(bytes)
+}
+
+#[test]
+fn shared_string_indices() {
+    let table = shared_strings(br#"<x:sst xmlns:x="urn:x"><x:si/><x:si><x:r><x:t>A &amp; </x:t></x:r>
+        <x:rPh><x:t>skip</x:t></x:rPh><x:r><x:t>&#66;<![CDATA[!]]></x:t></x:r></x:si><x:si><x:t>C</x:t></x:si></x:sst>"#).unwrap();
+    assert_eq!(table.get(2).unwrap(), "C");
+    assert_eq!(table.get(0).unwrap(), "");
+    assert_eq!(table.get(1).unwrap(), "A & B!");
+    assert!(table.get(3).is_err());
+    for bad in ["<sst><si>", "<sst/><sst/>", "<sst><si><t>&unknown;</t></si></sst>", "<!DOCTYPE sst><sst/>"] {
+        assert!(shared_strings(bad.as_bytes()).is_err(), "{bad}");
+    }
 }
