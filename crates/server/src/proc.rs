@@ -160,7 +160,7 @@ pub fn with_types<'a>(h: &PHost<'a>, versions: &J) -> Result<PHost<'a>> {
 
 // Take process locks before any task lock. A child can finish its parent,
 // and cancellation walks the same tree in the opposite direction.
-fn lock_tree(h: &PHost, id: i64) -> Result<()> {
+pub(crate) fn lock_tree(h: &PHost, id: i64) -> Result<()> {
     h.c.borrow_mut().query("with recursive ancestors as (
         select id,parent from pp_process where id=$1
         union select p.id,p.parent from pp_process p join ancestors a on p.id=a.parent
@@ -423,7 +423,11 @@ fn finish_job(app: &App, c: &mut Conn, id: i64, kind: &str, tries: i32, r: Resul
         Err(e) => {
             app.log.error(&format!("job {id} ({kind}) failed: {e:#}"));
             c.batch_execute("rollback to savepoint job")?;
-            if tries >= 4 { c.execute("update pp_job set attempts=attempts+1, error=$2, run_at='infinity' where id=$1", &[&id, &format!("{e:#}")])?; }
+            // During a rolling upgrade an older node can claim a job a newer one added.
+            // Leave it for a newer node instead of counting it as a failure.
+            if format!("{e:#}").starts_with("unknown job ") {
+                c.execute("update pp_job set error=$2, run_at=now() + interval '1 minute' where id=$1", &[&id, &format!("{e:#}")])?;
+            } else if tries >= 4 { c.execute("update pp_job set attempts=attempts+1, error=$2, run_at='infinity' where id=$1", &[&id, &format!("{e:#}")])?; }
             else { c.execute("update pp_job set attempts=attempts+1, error=$2, run_at=now() + make_interval(secs => $3) where id=$1", &[&id, &format!("{e:#}"), &(10f64 * 3f64.powi(tries))])?; }
         }
     }

@@ -581,10 +581,12 @@ pub fn edit_user(c: &mut impl postgres::GenericClient, n: &str, j: &J) -> Result
     // The form sends the date back unchanged, and it may have passed
     let expires = if j["expires"] == before["expires"] { None } else { expiry(j)? };
     c.execute("update pp_user set first_name=coalesce($2,first_name), last_name=coalesce($3,last_name), email=coalesce($4,email), role=coalesce($5,role), active=coalesce($6,active), supervisor=case when $7::text is null then supervisor else nullif($7,'') end, department=coalesce($8,department), zone=coalesce($9,zone), expires_on=case when $10::text is null then expires_on else nullif($10,'')::date end where username=$1", &[&n, &s("firstName"), &s("lastName"), &s("email"), &s("role"), &j["active"].as_bool(), &s("supervisor"), &s("department"), &s("zone"), &expires])?;
-    if expires.is_some_and(|d| !d.is_empty()) && !c.query_one("select exists(select from pp_user where role='admin' and active and expires_on is null)", &[])?.get::<_, bool>(0) {
+    let after: J = c.query_one(read, &[&n])?.get(0);
+    // Checked whenever this account stops being an active administrator with no expiry date: a new date, turning it off or a new role
+    let lasting = |v: &J| v["role"] == "admin" && v["active"] == true && v["expires"] == "";
+    if lasting(&before) && !lasting(&after) && !c.query_one("select exists(select from pp_user where role='admin' and active and expires_on is null)", &[])?.get::<_, bool>(0) {
         bail!("Keep at least one active administrator without an expiry date")
     }
-    let after: J = c.query_one(read, &[&n])?.get(0);
     let text = |v: &J| v.as_str().map_or_else(|| v.to_string(), |s| if s.is_empty() { "none".into() } else { s.into() });
     Ok(Some(["role", "active", "expires", "supervisor", "department", "firstName", "lastName", "email", "zone"].iter().filter(|k| before[**k] != after[**k]).map(|k| {
         if matches!(*k, "firstName" | "lastName" | "email" | "zone") { format!("{k} changed") } else { format!("{k} {} to {}", text(&before[*k]), text(&after[*k])) }

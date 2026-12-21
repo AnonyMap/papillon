@@ -176,6 +176,7 @@ def test():
         request(users + "tester", {"expires": "2000-01-01"}, admin, status=400, method="PUT")
         request(users + "tester", {"expires": "soon"}, admin, status=400, method="PUT")
         request(users + "operator", {"expires": "2099-01-01"}, admin, status=400, method="PUT")
+        request(users + "operator", {"role": "designer"}, admin, status=400, method="PUT")
         request(users + "tester", {"expires": "2099-01-01"}, admin, method="PUT")
         assert sql("select detail from pp_audit where action='user-change' order by id desc limit 1") == "expires none to 2099-01-01"
         request(users + "tester", {"email": "t2@example.org"}, admin, method="PUT")

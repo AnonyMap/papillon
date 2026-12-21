@@ -1145,7 +1145,8 @@ impl Host for PHost<'_> {
                 // Same answer whether the process is missing or out of reach, so its number gives nothing away
                 let model: Option<String> = self.c.borrow_mut().query_opt("select model from pp_process where id=$1", &[&id]).map_err(records::db)?.map(|r| r.get(0));
                 if !model.is_some_and(|m| crate::proc::can_repair(self, &m)) { return err("You don't have permission to cancel this process") }
-                // Subprocesses it waits for are cancelled with it
+                // Subprocesses it waits for are cancelled with it. Lock the tree first so none starts after the check
+                crate::proc::lock_tree(self, id).map_err(x)?;
                 let inner = self.c.borrow_mut().query("with recursive inner_(id,model) as (select id,model from pp_process where parent=$1 and status in ('active','paused')
                     union select p.id,p.model from pp_process p join inner_ i on p.parent=i.id where p.status in ('active','paused')) select distinct model from inner_", &[&id]).map_err(records::db)?;
                 if !inner.iter().all(|r| crate::proc::can_repair(self, r.get(0))) { return err("Ask an administrator of its subprocesses to cancel this process") }
@@ -1453,7 +1454,10 @@ fn process_model_addresses_use_the_local_domain() {
 fn mailbox(address: &str) -> R<&str> {
     let t = address.trim();
     if address.chars().any(char::is_control) || t.contains([',',';','<','>',' ']) || t.matches('@').count() != 1
-        || t.starts_with('@') || t.ends_with('@') || t.len() > 254 { return err("Expected one email address") }
+        || t.starts_with('@') || t.ends_with('@') || t.len() > 254 {
+        let shown: String = t.chars().filter(|c| !c.is_control()).take(80).collect();
+        return err(format!("{shown} isn't one email address"))
+    }
     Ok(t)
 }
 

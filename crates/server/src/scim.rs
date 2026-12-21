@@ -102,7 +102,6 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
             let name = exists(&mut c, id)?;
             if j["userName"].as_str().is_some_and(|u| !u.eq_ignore_ascii_case(&name)) { return bad("mutability", "Papillon usernames can't change") }
             let mut t = c.transaction()?;
-            let before = details(&mut t, &name)?;
             if plain(&mut t, &name)? {
                 t.execute("update pp_user set first_name=$2, last_name=$3, email=$4 where username=$1", &[&name, &s(&j["name"]["givenName"]), &s(&j["name"]["familyName"]), &email_of(&j)])?;
                 // Providers that don't map the extension leave it out: what an administrator set stays
@@ -110,7 +109,7 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
             }
             let on = j["active"] != false;
             set_active(&mut t, &name, on, &by)?;
-            changed(&mut t, &by, &name, on, &before)?;
+            changed(&mut t, &by, &name, on)?;
             t.commit()?;
             Ok(out(200, user(&mut c, &name, &base)?.unwrap_or_default()))
         }
@@ -118,7 +117,6 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
             let j = body()?;
             let name = exists(&mut c, id)?;
             let mut t = c.transaction()?;
-            let before = details(&mut t, &name)?;
             let mut on = true;
             for op in ops(&j)? {
                 let (kind, path, v) = op;
@@ -153,7 +151,7 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
                     }
                 }
             }
-            changed(&mut t, &by, &name, on, &before)?;
+            changed(&mut t, &by, &name, on)?;
             t.commit()?;
             Ok(out(200, user(&mut c, &name, &base)?.unwrap_or_default()))
         }
@@ -287,12 +285,10 @@ fn exists(c: &mut Conn, id: &str) -> R<String> {
 }
 /// Whether provisioning may change this account's details: users only.
 fn plain(t: &mut postgres::Transaction, name: &str) -> R<bool> { Ok(t.query_one("select role from pp_user where username=$1", &[&name])?.get::<_, String>(0) == "user") }
-fn details(t: &mut postgres::Transaction, name: &str) -> R<String> {
-    Ok(t.query_one("select jsonb_build_array(first_name,last_name,email,department,supervisor)::text from pp_user where username=$1", &[&name])?.get(0))
-}
-/// Turning someone off goes ahead even when audit records can't be written, but not edits sent along with it.
-fn changed(t: &mut postgres::Transaction, by: &str, name: &str, on: bool, before: &str) -> R<()> {
-    if on || details(t, name)? != before { crate::store::audit(t, by, "user-change", name, "provisioned")? }
+/// Turning someone off goes ahead even when audit records can't be written, with edits sent along with it:
+/// providers often send the whole user when they turn it off.
+fn changed(t: &mut postgres::Transaction, by: &str, name: &str, on: bool) -> R<()> {
+    if on { crate::store::audit(t, by, "user-change", name, "provisioned")? }
     else { crate::store::audit_or_alarm(t, by, "user-change", name, "provisioned")? }
     Ok(())
 }
