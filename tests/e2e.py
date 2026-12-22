@@ -4,7 +4,7 @@
 Usage: tests/e2e.py [path to papillon binary]     Set KEEP=1 to leave everything running afterwards.
 Needs only Python's standard library. It touches nothing outside its own temporary folder and container.
 """
-import csv, io, json, os, re, shutil, signal, socket, subprocess as sp, sys, tempfile, time, urllib.error, urllib.request, zipfile
+import csv, io, itertools, json, os, re, shutil, signal, socket, subprocess as sp, sys, tempfile, time, urllib.error, urllib.request, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from urllib.parse import quote
@@ -1642,6 +1642,37 @@ def exercise_plan(adm, ben, ai, sql, sql_one, pr=None, designer=None):
         grant("readers")
         eq("revoked editor cannot build",designer("POST",ep+"/build",change)[0],403)
 
+def routes(name):
+    """Every (method, path parts) a route file answers. A part that isn't fixed text comes back as None."""
+    text = (ROOT / "crates/server/src" / name).read_text()
+    for methods, paths in re.findall(r'\(("[A-Z]+"(?: \| "[A-Z]+")*), ?(\[[^\]]*\](?: \| \[[^\]]*\])*)\)', text):
+        for path in re.findall(r"\[([^\]]*)\]", paths):
+            options = [re.findall(r'"([^"]*)"', part) or [None] for part in path.split(",")]
+            for parts in itertools.product(*options):
+                for method in re.findall(r'"([A-Z]+)"', methods): yield method, parts
+
+def route_permissions(adm, designer, user, visitor, app):
+    """New routes are covered as soon as they're written, because the list comes from the source."""
+    hidden = adm("POST", "/suite/api/studio/objects", {"kind": "rulesFolder", "name": "EQ Closed folder", "app": app})[1]["uuid"]
+    before = adm("GET", "/suite/api/studio/objects/" + hidden)[1]
+    designing = [("studio", m, p) for f in ("studio.rs", "design.rs") for m, p in routes(f)]
+    running = [("admin", m, p) for m, p in routes("admin.rs")]
+    own = [("", m, p) for m, p in routes("http.rs") if p[0] not in ("comparisons", "inspections", "deployments")]
+    check("the routes were found", len(designing) > 60 and len(running) > 50 and len(own) > 25, (len(designing), len(running), len(own)))
+    def codes(who, found):
+        out = {}
+        for area, m, p in found:
+            path = "/".join(x or hidden for x in p)
+            out[f"{m} {area}/{path}"] = who.raw(m, f"/suite/api/{area}/{path}".replace("api//", "api/"), None if m == "GET" else {})[0]
+        return out
+    def wrong(who, found, allowed): return {k: v for k, v in codes(who, found).items() if v not in allowed}
+    eq("nothing answers without signing in", wrong(visitor, designing + running + own, (401,)), {})
+    eq("people who aren't designers get nothing from Designer or the console", wrong(user, designing + running, (403,)), {})
+    eq("designers get nothing from the console", wrong(designer, running, (403,)), {})
+    named = [x for x in designing if None in x[2]]
+    eq("designers can't use an object they weren't given", wrong(designer, named, (400, 403, 404)), {})
+    eq("and it didn't change", adm("GET", "/suite/api/studio/objects/" + hidden)[1], before)
+
 def main():
     section("Setting up a cluster")
     a, b, prod = Node("node-a", "dev"), Node("node-b", "dev"), Node("prod", "prod")
@@ -2607,6 +2638,7 @@ def main():
     css = "/suite/api/admin/css-profiles"
     profiles = {"revision": 0, "default": "Standard", "profiles": [
         {"name": "Standard", "font": "serif"}, {"name": "Public & Co", "labelColor": "#012345"}]}
+    route_permissions(adm, dee, ana, Client(a), app)
     eq("only administrators manage CSS profiles", dee("PUT", css, profiles)[0], 403)
     eq("save CSS profiles", adm("PUT", css, profiles)[0], 200)
     eq("stale profiles refused", adm("PUT", css, profiles)[0], 409)

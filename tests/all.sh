@@ -52,7 +52,7 @@ else
   echo "Skipping chart checks (install helm and kubeconform)"
 fi
 fi
-if runs all quick e2e sso; then cargo build --quiet; fi
+if runs all quick e2e sso browser; then cargo build --quiet; fi
 if runs all quick e2e; then
 echo "== End to end"
 if command -v openssl >/dev/null; then python3 tests/https-ca.py; fi
