@@ -744,8 +744,8 @@ fn view(h: &PHost, v: &Value, interactive: bool) -> Result<J> {
             let description = if kind(v) == "signatureField" { "fileDescription" } else { "fileDescriptions" };
             if matches!(kind(v).as_str(), "fileUploadField" | "signatureField") && m.contains_key(description) && h.portal_screen.borrow().is_none() {
                 let descriptions = m.get("value").map(Value::items).unwrap_or_default().into_iter().map(|d| {
-                    papillon_expr::Host::system(h, "document", &[d, Value::text("description")]).transpose().map(|v| v.unwrap_or(Value::Null).to_text())
-                }).collect::<Result<Vec<_>, _>>()?;
+                    papillon_expr::Host::system(h, "document", &[d, Value::text("description")]).and_then(|v| v.ok()).unwrap_or(Value::Null).to_text() // A deleted file must not take the form down
+                }).collect::<Vec<_>>();
                 out.insert(description.into(), json!(descriptions));
             }
             if kind(v) == "recordLink" {
@@ -1039,6 +1039,22 @@ fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J, pending: &mut J) 
     Ok(c.field("value").cloned().unwrap_or(Value::Null))
 }
 
+/// Gives the files a person just uploaded the descriptions their fields worked out.
+fn describe(h: &PHost, tree: &Value, pending: &J) -> Result<()> {
+    for (id, drafts) in pending.as_object().into_iter().flatten() {
+        let Some(field) = find(tree, id) else { continue };
+        for doc in field.field("value").map(Value::items).unwrap_or_default() {
+            let Value::Obj(o) = doc else { continue };
+            if o.kind != "document" { continue }
+            if let Some(description) = drafts[&o.id].as_str() {
+                h.c.borrow_mut().execute("update pp_document set description=$2 where id=$1 and folder is null and version_of is null
+                    and created_by=$3 and portal_screen is not distinct from $4 and not exists(select 1 from pp_object where uuid=$1)",
+                    &[&o.id, &description, &h.user.username, &*h.portal_screen.borrow()])?;
+            }
+        }
+    }
+    Ok(())
+}
 // Match IDs again after re-evaluation. A newly sorted card must not inherit another card's click.
 fn card_selection(c: &Value, v: &J) -> Result<Value> {
     let ids: Vec<_> = c.field("data").map(Value::items).unwrap_or_default().iter().filter_map(|x| x.field("id").cloned()).collect();
@@ -1414,6 +1430,8 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
             "hierarchyBrowserFieldColumns" | "hierarchyBrowserFieldTree" => "pathSaveInto",
             _ => "saveInto",
         };
+        // A submit button may file the uploads itself, and a filed document keeps the description it had
+        if submit { describe(h, &tree, &pending)?; }
         // a!submitUploadedFiles() files what the screen's uploads hold, as the person saw them when they clicked
         h.uploads.replace(Some(uploads(&tree)));
         let save = |which: &str, v: &Value| c.field(which).map(|f| match f { Value::Func(f) => match &**f { Closure::Lazy(e, en) => ctx.exec_saves(e, en, v), _ => Ok(()) }, _ => Ok(()) });
@@ -1439,21 +1457,8 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     if submit {
         // The submit button's own saves may change an upload's target or files: file against the form as it is now
         let (now, _) = show(h, &ctx, &scr)?;
-        if let Some(fields) = pending.as_object() {
-            for (id, drafts) in fields {
-                let Some(field) = find(&now, id) else { continue };
-                for doc in field.field("value").map(Value::items).unwrap_or_default() {
-                    let Value::Obj(o) = doc else { continue };
-                    if o.kind != "document" { continue }
-                    if let Some(description) = drafts[&o.id].as_str() {
-                        h.c.borrow_mut().execute("update pp_document set description=$2 where id=$1 and folder is null and version_of is null
-                            and created_by=$3 and portal_screen is not distinct from $4 and not exists(select 1 from pp_object where uuid=$1)",
-                            &[&o.id, &description, &h.user.username, &*h.portal_screen.borrow()])?;
-                    }
-                }
-            }
-            pending = J::Null;
-        }
+        describe(h, &now, &pending)?;
+        pending = J::Null;
         file_uploads(h, &uploads(&now), None)?;
         let mut next = None;
         if let Some(t) = &scr.task {

@@ -2001,7 +2001,7 @@ impl Host for PHost<'_> {
             "readexcelsheet" | "readexcelsheetpaging" => crate::excel::read(self, a, name.ends_with("paging")).map_err(x),
             "document" => {
                 let d = id(&g(0));
-                if let Some(o) = self.reg.get(&d).filter(|o| o.kind == "document") { let (n, e) = (o.name.clone(), o.data["file"].as_str().unwrap_or("").rsplit('.').next().unwrap_or("").to_string()); return Some(Ok(match g(1).to_text().to_lowercase().as_str() { "extension" => Value::text(e), "id" => Value::text(&o.uuid), "folder" | "folderid" => o.parent.as_deref().map_or(Value::Null, |p| Value::obj("folder", p)), "description" => Value::text(&o.description), _ => Value::text(n) })) }
+                if let Some(o) = self.reg.get(&d).filter(|o| o.kind == "document") { let (n, e) = (o.name.clone(), o.data["file"].as_str().unwrap_or("").rsplit('.').next().unwrap_or("").to_string()); return Some(Ok(match g(1).to_text().to_lowercase().as_str() { "extension" => Value::text(e), "id" => Value::text(&o.uuid), "folder" | "folderid" => o.parent.as_deref().map_or(Value::Null, |p| Value::obj("folder", p)), "description" => if self.can(&o) < crate::auth::Level::Viewer { Value::Null } else { Value::text(&o.description) }, _ => Value::text(n) })) }
                 if g(1).to_text().eq_ignore_ascii_case("description") {
                     return Some(crate::http::can_download(self, &d).map_err(x).and_then(|allowed| {
                         if !allowed { return Ok(Value::Null) }

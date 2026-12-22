@@ -568,9 +568,10 @@ fn runaway_expressions_are_refused_without_running_out_of_stack() {
 fn long_joins_stop_before_they_use_up_memory() {
     let run = |src: &str| Ctx::new(&NullHost).run(src, &Env::root());
     for src in ["joinarray(repeat(100000, rept(\"a\", 10000000)), \"\")", "insertkeyval(enumerate(1000000), {}, rept(\"a\", 10000000))",
-        "insertquestions(repeat(100000, rept(\"a\", 10000000)))"] {
+        "insertquestions(repeat(100000, rept(\"a\", 10000000)))", "insertkey(repeat(1000, \"a\"), rept(\"x\", 9000000), \"\")"] {
         assert!(run(src).unwrap_err().message.contains("10,000,000 bytes"), "{src}");
     }
+    assert!(run("find(\"z\", rept(\"x\", 10000000), enumerate(1000000) + 1)").unwrap_err().message.contains("too much work"));
     assert_eq!(run("joinarray({1, 2, 3}, \", \")").unwrap(), Value::text("1, 2, 3"));
 }
 

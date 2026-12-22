@@ -210,7 +210,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let listed = if o.kind == "application" { list_members(h, &o, None)? } else { None };
             let mut c = h.c.borrow_mut();
             c.execute("select pg_advisory_xact_lock(7271002)", &[])?;
-            if let Some(x) = listed { store::save(&mut **c, &x, &u.username, None)?; }
+            if let Some(x) = listed { store::save(&mut **c, &x, &u.username, Some(o.version))?; }
             if o.kind == "document" && c.query_opt("select locked_by is not null from pp_document where id=$1 for update", &[id])?.is_some_and(|r| r.get::<_,bool>(0)) {
                 return deny(409, "Unlock this document before deleting it")
             }
@@ -536,7 +536,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if mo.kind == "datatype" && j["remove"] != true && level_of(h, &mo) < Level::Editor { return deny(403, "You need editor rights on a data type to add it to an application") } if j["remove"] == true {
                 // Its definition may list the object too, and would add it back on the next save
                 let ao = need(h, a, Level::Editor)?;
-                if ao.data["objects"].as_array().is_some_and(|l| l.iter().any(|x| x["uuid"] == m)) { if let Some(x) = list_members(h, &ao, Some(m))? { store::save(&mut **h.c.borrow_mut(), &x, &u.username, None)?; } }
+                if ao.data["objects"].as_array().is_some_and(|l| l.iter().any(|x| x["uuid"] == m)) { if let Some(x) = list_members(h, &ao, Some(m))? { store::save(&mut **h.c.borrow_mut(), &x, &u.username, Some(ao.version))?; } }
                 h.c.borrow_mut().execute("delete from pp_member where app=$1 and uuid=$2", &[a, &m])?; } else { h.c.borrow_mut().execute("insert into pp_member values ($1,$2) on conflict do nothing", &[a, &m])?; } Ok(()) })?; js(json!({ "ok": true })) }
         _ => crate::design::route(app, r, u, seg),
     }

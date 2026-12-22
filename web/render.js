@@ -1263,7 +1263,7 @@ export function runScreen(el, opened, o) {
     body.key = Math.random().toString(36).slice(2) + Date.now().toString(36);
     outbox.push(body);
     while (outbox[0] !== body) {
-      const old = outbox[0], again = !isChange(old) && !isChange(body) && !body.refresh && old.id === body.id && !body.grid;
+      const old = outbox[0], again = !isChange(old) && !isChange(body) && !body.refresh && old.id === body.id && !body.grid && outbox.length === 2;
       // A press that never went out, or a refresh, has nothing to finish
       if (!isChange(old) && old.revision === undefined) { outbox.shift(); continue; }
       // Pressing the same button again finishes the first press instead of doing it twice

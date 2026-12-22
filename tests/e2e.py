@@ -2357,6 +2357,12 @@ def main():
     form = uploader('tofolder("f-nowhere")'); d = adm.upload("lost.txt", b"1"); form.send("File", [d]); c, r = form.send("Keep")
     check("a folder that can't take files runs onError", c == 200 and "Editor rights" in said(form) and place(d) == "none", said(form))
     check("it doesn't run while a screen is shown", "only run when something is saved" in json.dumps(Screen(adm, kind="preview", expression="a!submitUploadedFiles()").r))
+    form = Screen(adm, kind="preview", expression="""a!localVariables(local!doc: null, {
+        a!fileUploadField(label: "File", target: tofolder("f-submitted"), fileDescriptions: "Signed copy", value: local!doc, saveInto: local!doc),
+        a!buttonWidget(label: "Send", submit: true, saveInto: a!submitUploadedFiles())})"""); d = adm.upload("signed.txt", b"1"); form.send("File", [d])
+    eq("a button that files uploads and submits keeps their descriptions", (form.send("Send")[0], place(d), sql_one(f"select description from pp_document where id='{d}'")), (200, "f-submitted", "Signed copy"))
+    x = Screen(dee, kind="preview", expression='a!localVariables(local!doc: todocument("long-gone"), a!fileUploadField(label: "File", fileDescriptions: "x", value: local!doc, saveInto: local!doc))')
+    eq("a deleted file with a description doesn't stop the form opening", x.status, 200)
     manual = adm.upload("manual.txt", b"first"); assert sql(f"update pp_document set folder='f-submitted' where id='{manual}'")
     revision = lambda d: sql_one(f"select version||' '||name from pp_document where id='{d}'")
     form = uploader(f'todocument("{manual}")'); d = adm.upload("changed.txt", b"second"); form.send("File", [d]); form.send("Keep"); form.send("Keep")

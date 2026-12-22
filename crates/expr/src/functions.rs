@@ -455,6 +455,9 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         if sizes.contains(&0) { return Ok(Value::list(vec![])) }
         let rows = sizes.iter().copied().max().unwrap_or(1);
         if rows > 1 {
+            // Each answer copies its inputs
+            let text: usize = a.iter().map(|v| if let Value::Text(s) = v { s.len() } else { 0 }).sum();
+            ctx.charge((rows as u64).saturating_mul(1 + text as u64 / 64))?;
             let at = |v: &Value, i: usize| match v { Value::List(l) => l[i % l.len()].clone(), v => v.clone() };
             return Ok(Value::list((0..rows).map(|i| {
                 let one = named.iter().map(|(k, v)| (k.clone(), at(v, i))).collect();
@@ -870,12 +873,13 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "extractanswers" => {
             let (s, qs) = (t(1), g(0).items());
             let ask = |i: usize| qs.get(i).map(|q| format!("{}. {}", i + 1, q.to_text()));
-            Value::list((0..qs.len()).map(|i| Value::text(ask(i).and_then(|q| s.split_once(&q)).map_or("", |(_, r)| {
+            let mut total = 0;
+            Value::list((0..qs.len()).map(|i| { let answer = ask(i).and_then(|q| s.split_once(&q)).map_or("", |(_, r)| {
                 let r = ask(i + 1).and_then(|q| r.split_once(&q)).map_or(r, |x| x.0);
                 ["<<<###>>>", "<<<===>>>"].iter().fold(r, |r, m| r.split_once(m).map_or(r, |x| x.0)).trim()
-            }))).collect())
+            }); total += answer.len(); fits(total)?; Ok(Value::text(answer)) }).collect::<Result<_>>()?)
         }
-        "insertkey" => { let (o, c) = (t(1), t(2)); map1(&g(0), &|k| { let s = format!("{o}{}{c}", k.to_text()); fits(s.len())?; Ok(Value::text(s)) })? }
+        "insertkey" => { let (o, c, total) = (t(1), t(2), std::cell::Cell::new(0)); map1(&g(0), &|k| { let s = format!("{o}{}{c}", k.to_text()); total.set(total.get() + s.len()); fits(total.get())?; Ok(Value::text(s)) })? }
         "soundex" => t1(&|s| {
             let code = |c: char| match c { 'B' | 'F' | 'P' | 'V' => '1', 'C' | 'G' | 'J' | 'K' | 'Q' | 'S' | 'X' | 'Z' => '2', 'D' | 'T' => '3', 'L' => '4', 'M' | 'N' => '5', 'R' => '6', _ => '0' };
             let letters: Vec<char> = s.chars().filter(char::is_ascii_alphabetic).map(|c| c.to_ascii_uppercase()).collect();
