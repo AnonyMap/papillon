@@ -376,6 +376,9 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             // A portal that was online comes back online, which is for administrators to decide
             if o.kind == "portal" { portal_rules(h, None, &o.uuid, &o.data)? }
             store::save_as(&mut **h.c.borrow_mut(), &o.object(), &u.username, None, store::Publication::Restore)?;
+            // Its tables are checked and made as on a save: what the store or type refers to may have changed since
+            if MOVES_STORES.contains(&o.kind.as_str()) { check_stores(h)? }
+            if o.kind == "dataStore" { publish(h, &o.object())? }
             keep_tables(h, None, &o.object())?;
             after(h, &o.object())?;
             let mut c = h.c.borrow_mut();

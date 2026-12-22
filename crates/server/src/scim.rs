@@ -51,6 +51,10 @@ fn who(c: &mut Conn, r: &Req) -> R<String> {
     }
 }
 
+/// Whether the request has a token that is good now.
+pub(crate) fn signed(app: &App, r: &Req) -> anyhow::Result<bool> {
+    match who(&mut app.pool.get()?, r) { Ok(_) => Ok(true), Err(Fail(401, ..)) => Ok(false), Err(e) => anyhow::bail!("{}", e.1) }
+}
 fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
     let mut c = app.pool.get().map_err(|e| Fail(503, e.to_string(), None))?;
     let by = who(&mut c, r)?;

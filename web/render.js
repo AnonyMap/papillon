@@ -896,6 +896,8 @@ function rowControls(v, cx, rows) {
     const order = rows.map((_, i) => i);
     // Where each row was: the one now at `to` came from `from`
     order.splice(from, 1); order.splice(to, 0, from);
+    // Until the answer is drawn, a row's fields and links would still name the place it had
+    for (const r of rows) for (const cell of r.children) if (!cell.classList.contains('row-handle')) cell.inert = true;
     cx.send(id, { value: { order } });
     status.textContent = 'Moved row ' + (from + 1) + ' to ' + (to + 1) + ' of ' + rows.length;
   }
@@ -1651,7 +1653,9 @@ export function runScreen(el, opened, o) {
   const outbox = [];
   // A row without a key goes by its position. Once another press has changed the page, that can be a different row
   const byPlace = id => /\/r?\d+\.\d+(?=[/:])/.test(id || '');
-  let presses = 0;
+  // What people type stays theirs unless the rows themselves came, went or moved
+  const rowsOf = v => JSON.stringify(v, (k, x) => k === '#id' && !byPlace(x) ? undefined : x).match(/"#id":"[^"]*"/g)?.join() || '';
+  let presses = 0, shifts = 0, drawnShifts = 0;
   const isChange = b => 'value' in b && !('submit' in b);
   async function deliver(body) {
     body.revision ??= revision;
@@ -1714,11 +1718,14 @@ export function runScreen(el, opened, o) {
     const frames = [...el.querySelectorAll('iframe[data-component]:not([inert])')];
     if (frames.length) body.componentValidations = Object.fromEntries(frames.map(f => [f.dataset.field, f.nextElementSibling.textContent]));
     el.classList.toggle('busy', ++busy > 0);
-    const seen = presses, press = !('value' in body);
+    const seen = presses, shifted = shifts, press = !('value' in body), order = !!body.value?.order;
     queue = queue.then(async () => {
       try {
         if (finished || stopped) return;
-        if (press && !body.refresh && seen !== presses && byPlace(id)) return toast('The page changed before that was sent. Check it and press again', true);
+        if (!body.refresh && !order && !picking && byPlace(id) && (press ? seen !== presses : shifted !== shifts)) {
+          soon();
+          return toast('The rows changed before that was sent. Check them and try again', true);
+        }
         if (o.performance) body.performance = o.performance();
         let r;
         try { r = await settle({ screen: opened.screen, id, ...body }); }
@@ -1729,7 +1736,8 @@ export function runScreen(el, opened, o) {
         // The person has gone to another page: the answer must not take them away from it
         if (stopped) { if (r.done) toast('Sent'); return; }
         revision = r.revision ?? revision;
-        if (press) presses++;
+        if (press || order) presses++;
+        if (order || press && r.ui !== undefined && rowsOf(r.ui) !== rowsOf(ui)) shifts++;
         if (r.responsive) watchWidth();
         if (r.refreshMs !== undefined) schedule(r.refreshMs);
         if (r.start) {
@@ -1833,7 +1841,7 @@ export function runScreen(el, opened, o) {
         next.focus({ preventScroll: true });
       }
     }
-    if (keep) { const n = [...el.querySelectorAll('[data-f]')].filter(x => x.dataset.f === keep.f)[keep.i]; if (n) { if (keep.text) { if (keep.v !== a._v) {
+    if (keep) { const n = [...el.querySelectorAll('[data-f]')].filter(x => x.dataset.f === keep.f)[keep.i]; if (n) { if (keep.text) { if (keep.v !== a._v && byPlace(keep.f) && drawnShifts !== shifts) toast('The rows changed while you were typing. Enter it again', true); else if (keep.v !== a._v) {
       n._v = n.value; n.value = keep.v;
       // Text typed while a save was on its way. The browser doesn't count text set here as a change, so leaving the field sends it
       if (n.value !== n._v) {
@@ -1861,7 +1869,7 @@ export function runScreen(el, opened, o) {
       // Sites build the screen before mounting it. Leave any intervening user focus alone.
       else if (scopes.length) host.requestAnimationFrame(() => { if (el.ownerDocument.activeElement === el.ownerDocument.body) focus(); });
     }
-    opening = false;
+    opening = false; drawnShifts = shifts;
     o.drawn?.(ui);
   }
   draw();

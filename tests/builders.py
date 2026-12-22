@@ -1299,3 +1299,15 @@ def quick_presses(g):
     expect(saved).to_have_value("1Oak 2Ash 3Elm")
     expect(ui.locator(".edit input").first).to_have_value("Oak")
     expect(ui.get_by_role("button", name="Move row 1 down")).to_be_focused()
+    # Answers can be slow. Until the new order is drawn, nothing in the rows may act for the row that was there before
+    g.evaluate("""() => { const real = window.fetch; window.real = real; window.fetch = async (...a) => {
+        if (String(a[0]).endsWith('/event')) await new Promise(ok => setTimeout(ok, 500)); return real(...a); }; }""")
+    try:
+        ui.get_by_role("button", name="Move row 1 down").click()
+        assert ui.locator(".edit tbody td[inert]").count() == 3
+        expect(ui.locator(".edit tbody td[inert]")).to_have_count(0)
+        ui.locator(".edit input").first.fill("Birch")
+        ui.locator(".edit input").first.press("Tab")
+        expect(saved).to_have_value("1Birch 2Oak 3Elm")
+    finally:
+        g.evaluate("window.fetch = window.real")

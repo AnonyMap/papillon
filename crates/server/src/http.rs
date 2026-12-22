@@ -109,8 +109,20 @@ fn who(app: &App, r: &Req) -> Result<Option<(User, Option<String>)>> {
     }
     Ok(match cookie(r) { Some(t) => auth::session(&mut c, &t)?.map(|(u, c)| (u, Some(c))), None => None })
 }
-/// Whether a request carries a session or key that is good now.
-pub fn known(app: &App, r: &Req) -> bool { who(app, r).is_ok_and(|u| u.is_some()) }
+/// Whether a request carries a session, key or password that is good now. Asked before a large request is read.
+pub fn known(app: &App, r: &Req) -> Result<bool> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if r.path.starts_with("/suite/scim/") { return crate::scim::signed(app, r) }
+    if let Some((n, p)) = basic(r).filter(|_| r.path.starts_with("/suite/webapi/")) {
+        return Ok(matches!(auth::login(&mut app.pool.get()?, &n, &p, &r.ip, auth::Purpose::Basic)?, Login::Ok { .. }))
+    }
+    match who(app, r) { Ok(u) => Ok(u.is_some()), Err(e) if e.downcast_ref::<Http>().is_some_and(|h| h.0 == 401) => Ok(false), Err(e) => Err(e) }
+}
+fn basic(r: &Req) -> Option<(String, String)> {
+    use base64::Engine;
+    let text = base64::engine::general_purpose::STANDARD.decode(r.header("authorization").strip_prefix("Basic ")?).ok()?;
+    String::from_utf8(text).ok()?.split_once(':').map(|(n, p)| (n.into(), p.into()))
+}
 /// Runs `f` in one transaction: everything it does is kept, or nothing is.
 pub fn tx<T>(app: &App, u: &User, f: impl FnOnce(&PHost) -> Result<T>) -> Result<T> { let h = PHost::new(app, app.pool.get()?, u.clone())?; h.begin()?; let r = f(&h)?; h.commit()?; Ok(r) }
 
@@ -622,10 +634,9 @@ fn web_api_wait(h: &PHost, api: &crate::store::Obj) -> Result<Option<i32>> {
 }
 
 fn web_api(app: &App, r: &Req, path: &str) -> Result<Resp> {
-    let basic = r.header("authorization").strip_prefix("Basic ").and_then(|b| { use base64::Engine; base64::engine::general_purpose::STANDARD.decode(b).ok() }).and_then(|b| String::from_utf8(b).ok());
-    let u = if let Some((n, p)) = basic.as_deref().and_then(|b| b.split_once(':')) {
+    let u = if let Some((n, p)) = basic(r) {
         let mut c = app.pool.get()?;
-        match auth::login(&mut c, n, p, &r.ip, auth::Purpose::Basic)? { Login::Challenge(_) | Login::Verified => return deny(401, "Use an API key for two-step accounts"), Login::Ok { user, .. } => user, Login::Wrong => return deny(401, "That username and password don't match"), Login::Locked => return deny(429, "Too many failed attempts. Try again later"), Login::Elsewhere(_) => return deny(401, "This account signs in through single sign-on. Use an API key to call this") }
+        match auth::login(&mut c, &n, &p, &r.ip, auth::Purpose::Basic)? { Login::Challenge(_) | Login::Verified => return deny(401, "Use an API key for two-step accounts"), Login::Ok { user, .. } => user, Login::Wrong => return deny(401, "That username and password don't match"), Login::Locked => return deny(429, "Too many failed attempts. Try again later"), Login::Elsewhere(_) => return deny(401, "This account signs in through single sign-on. Use an API key to call this") }
     } else {
         match who(app, r)? { Some((u, None)) => u, Some((u, Some(t))) => { if r.method != Method::GET && r.header("x-csrf") != t { return deny(401, "Use an API key to call this") } u } None => return deny(401, "Send an API key in the appian-api-key header") }
     };

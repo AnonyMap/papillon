@@ -4119,7 +4119,7 @@ def main():
     later = model("PRI Later", [("ran","Text")], [step(0,"core.0","Start",[1]),step(1,"internal.16","Later",[2],
         timers=[{"amounts":[["hours","3"]],"to":None,"absolute":""}],outputs=[{"target":"ran","expr":'"yes"'}]),step(2,"core.1","End",[])])
     run = started(later,{}); eq("a step that starts later waits first",(run["status"],run["variables"]["ran"]),("active",None))
-    late = f"kind='timer' and payload->>'process'=(select id::text from pp_process where model='{later}')"
+    late = f"kind='delay' and payload->>'process'=(select id::text from pp_process where model='{later}')"
     check("until its time",sql_one(f"select run_at > now()+interval '170 minutes' from pp_job where {late}")=="t")
     assert sql(f"update pp_job set run_at=now() where {late}")
     check("and then runs",until(lambda: sql_one(f"select status||(pvs->>'ran') from pp_process where model='{later}'")=="completedyes"))
@@ -7884,14 +7884,57 @@ def exercise_row_identity(adm, dee, sql, sql_one):
     eq("an offline version is fine", dee("POST",door+"/restore",dict(version=offline))[0], 200)
     eq("an administrator may bring it back", adm("POST",door+"/restore",dict(version=online))[0], 200)
 
+    # A deleted store comes back only with tables its owner may still use
+    fields = [num("id",key=True),dict(name="wage",type="Text")]
+    make("recordType","RWX Pay",table="rwxpay",fields=fields)
+    def dee_make(kind, name, **args):
+        c, r = dee("POST",studio,dict(kind=kind,name=name,**args)); assert c == 200, r
+        return r["uuid"]
+    ty = dee_make("datatype","RWX_PAY",fields=[num("id",key=True)]); store = dee_make("dataStore","RWX Own")
+    c, r = dee("PUT",studio+"/"+store,dict(version=1,lists=dict(entities=[dict(name="own",type=ty)])))
+    if c == 200:
+        eq("delete the store", dee("DELETE",studio+"/"+store)[0], 200)
+        o = dee("GET",studio+"/"+ty)[1]
+        c, r = dee("PUT",studio+"/"+ty,dict(version=o["version"],lists=dict(fields=o["data"]["fields"]+[dict(name="wage",type="Text")]))); eq("its type may change", c, 200)
+        eq("the store can't come back onto someone else's table", dee("POST","/suite/api/studio/deleted/"+store,{})[0], 403)
+    else: eq("a store can't take someone else's table", c, 403)
+    ty = dee_make("datatype","RWX_Shelf",fields=[num("id",key=True)]); store = dee_make("dataStore","RWX Shelves")
+    eq("their own table is fine", dee("PUT",studio+"/"+store,dict(version=1,lists=dict(entities=[dict(name="shelves",type=ty)])))[0], 200)
+    dee("DELETE",studio+"/"+store)
+    o = dee("GET",studio+"/"+ty)[1]
+    dee("PUT",studio+"/"+ty,dict(version=o["version"],lists=dict(fields=o["data"]["fields"]+[dict(name="room",type="Text")])))
+    c, r = dee("POST","/suite/api/studio/deleted/"+store,{}); eq("and comes back", c, 200)
+    eq("with the columns its type has now", sql_one("select count(*) from information_schema.columns where table_schema='appdata' and table_name='rwx_shelf' and column_name='room'"), "1")
+
+    # Name clashes show on inspection, before any script has changed the database
+    cap = make("constant","RWX_CAP",type="Integer",value=["1"])
+    package = adm.raw("GET","/suite/api/studio/export?ids="+cap)[1]
+    o = adm("GET",studio+"/"+cap)[1]
+    c, r = adm("PUT",studio+"/"+cap,dict(version=o["version"],change=dict(name="RWX_CAP_OLD"))); assert c == 200, r
+    make("rule","RWX_CAP",expression="1")
+    old = zipfile.ZipFile(io.BytesIO(package)); out = io.BytesIO()
+    with zipfile.ZipFile(out,"w") as z:
+        for k in old.namelist(): z.writestr(k, old.read(k))
+    def outcome(kind, script):
+        extra = dict(databaseScripts=[dict(fileName="01.sql",orderId="0")]) if script else {}
+        c, r = adm.form(f"{DEP}/{kind}",{"name":"Clash","packageFileName":"p.zip",**extra},[("p.zip",out.getvalue())]+([("01.sql",b"create table appdata.rwx_early(id int)")] if script else []))
+        assert c == 200, r
+        return wait_for(adm,kind,r["uuid"])
+    r = outcome("inspections",False)
+    check("inspection reports the clash", "would have the same name" in json.dumps(r["summary"]["problems"]["errors"]), r)
+    r = outcome("deployments",True)
+    check("and the deployment leaves the database alone", r["status"] == "FAILED" and sql_one("select to_regclass('appdata.rwx_early') is null") == "t", r)
+
     # Large requests need a session first
     big = b'{"x":"' + b"a"*(3<<20) + b'"}'
     anon = Client(adm.node)
     def size(client, path, **h):
         try: return client.raw("POST",path,big,**h)[0]
         except OSError: return 413    # the server may close while the rest is still being sent
-    for path in ("/suite/api/login","/suite/portal-api/none/event","/suite/api/event"): eq("signed out, a large request is refused: "+path, size(anon,path), 413)
-    eq("a made-up session doesn't help", size(anon,"/suite/api/event",cookie="papillon_session=none"), 413)
+    for path in ("/suite/api/login","/suite/portal-api/none/event"): eq("signed out, a large request is refused: "+path, size(anon,path), 413)
+    eq("or asks to sign in", size(anon,"/suite/api/event"), 401)
+    eq("a made-up session doesn't help", size(anon,"/suite/api/event",cookie="papillon_session=none"), 401)
+    eq("nor a made-up token", [size(anon,p,authorization=h) for p, h in (("/suite/webapi/none","Bearer none"),("/suite/webapi/none","Basic bm9uZTpub25l"),("/suite/scim/v2/Users","Bearer none"))], [401]*3)
     check("someone signed in may send one", size(adm,"/suite/api/studio/test") not in (413,401))
 
 if __name__ == "__main__":

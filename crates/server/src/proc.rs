@@ -432,7 +432,7 @@ fn close(c: &mut Conn, mut level: Vec<i64>) -> Result<()> {
         // Workers hold a job lock on another connection while waiting for
         // the process. Leave those jobs to observe the cancelled status.
         let keys: Vec<_> = level.iter().map(i64::to_string).collect();
-        c.execute("delete from pp_job where id in (select id from pp_job where kind in ('timer','escalation','message')
+        c.execute("delete from pp_job where id in (select id from pp_job where kind in ('timer','delay','escalation','message')
             and payload->>'process'=any($1) for update skip locked)", &[&keys])?;
         level = c.query("update pp_process set status='cancelled', ended_at=now(), type_versions=null
             where parent=any($1) and status in ('active','paused') returning id", &[&level])?.iter().map(|r| r.get(0)).collect();
@@ -651,7 +651,7 @@ fn attachment_message() {
 }
 
 /// Job kinds run_job knows. An older node may have counted them as unknown during an upgrade.
-pub const JOB_KINDS: &[&str] = &["message", "message-late", "timer", "recalc", "escalation", "email", "email-full"];
+pub const JOB_KINDS: &[&str] = &["message", "message-late", "timer", "delay", "recalc", "escalation", "email", "email-full"];
 /// Whoever started a process, to carry it on. An account that is gone or inactive keeps its name but has no groups or role.
 fn initiator(c: &mut Conn, name: String) -> Result<User> {
     Ok(crate::auth::load(c, &name)?.unwrap_or(User { username: name.clone(), name, role: "user".into(), must_change: false, locale: String::new(), zone: "GMT".into(), zone_override: String::new(), groups: Default::default() }))
@@ -685,7 +685,7 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
             match_message(&h, model, p["key"].as_str().unwrap_or(""), &Value::from_json(&p["body"]), p["sent"].as_str())?;
             h.commit()
         }
-        "timer" => {
+        "timer" | "delay" => {
             let id = p["process"].as_i64().context("bad job")?;
             let Some(r) = c.query_opt("select initiator from pp_process where id=$1", &[&id])? else { return Ok(()) };
             let user = initiator(c, r.get(0))?;

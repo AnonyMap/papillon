@@ -379,6 +379,6 @@ const V = {
     return [head('Settings', 'Changes apply immediately except on nodes with a fixed value. Restart a node after changing its files or environment.'),
       table(['Setting', 'Value on this node', 'Source', 'Meaning', ''], rows.map(s => [
         h('code', {}, s.name), h('code', {}, s.value || '(empty)'), s.source, h('div', {}, s.help, warnings(s)), s.editable && btn('Change', () => edit(s), 'small')
-      ]))];
+      ]), 'No settings', true)];
   },
 };

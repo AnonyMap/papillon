@@ -58,15 +58,18 @@ mod forwarded_tests {
 
 /// The most a request may hold before Papillon knows who sent it.
 const SIGNED_OUT_LIMIT: usize = 2 << 20;
-/// Whether a request may be as large as an upload: its session or key is a real one.
-async fn large_allowed(app: &'static App, path: &str, headers: &axum::http::HeaderMap, ip: &str) -> bool {
+/// Whether a request may be as large as an upload. None is for addresses that never take that much, where nobody has to sign in.
+async fn large_allowed(app: &'static App, method: &axum::http::Method, path: &str, headers: &axum::http::HeaderMap, ip: &str) -> Option<Result<bool>> {
     let seg: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    if matches!(seg.as_slice(), ["suite", "api", "login"] | ["suite", "auth" | "portal-api", ..]) { return false }
-    // These check the password or token themselves, once the request is read
-    let own = matches!(seg.as_slice(), ["suite", "webapi" | "scim", ..]);
-    if own && headers.contains_key("authorization") { return true }
-    let r = Req { method: axum::http::Method::GET, path: String::new(), query: String::new(), headers: headers.clone(), body: Bytes::new(), parts: vec![], ip: ip.into() };
-    tokio::task::spawn_blocking(move || http::known(app, &r)).await.unwrap_or(false)
+    if matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD) || !matches!(seg.as_slice(), ["suite", "api" | "webapi" | "scim" | "deployment-management", ..]) || seg[1..] == ["api", "login"] { return None }
+    let r = Req { method: axum::http::Method::GET, path: format!("/{}", seg.join("/")), query: String::new(), headers: headers.clone(), body: Bytes::new(), parts: vec![], ip: ip.into() };
+    Some(tokio::task::spawn_blocking(move || http::known(app, &r)).await.unwrap_or_else(|e| Err(e.into())))
+}
+/// Takes in a request that isn't wanted, without keeping it, so that the browser stays to read the answer.
+async fn discard(body: Body, max: usize) {
+    use http_body_util::BodyExt;
+    let mut body = http_body_util::Limited::new(body, max);
+    while let Some(Ok(_)) = body.frame().await {}
 }
 
 static PROXY_NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -101,11 +104,17 @@ async fn entry(State(app): State<&'static App>, ConnectInfo(peer): ConnectInfo<s
             return build(Resp::json(json!({"error":"Choose a file up to 10 MB"})).code(413), https)
         }
         req.map(|b| Body::new(http_body_util::Limited::new(b, max)))
-    } else if !matches!(method, axum::http::Method::GET | axum::http::Method::HEAD)
-        && headers.get("content-length").and_then(|v| v.to_str().ok()?.parse::<usize>().ok()).is_none_or(|n| n > SIGNED_OUT_LIMIT)
-        && !large_allowed(app, &decoded, &headers, &ip).await {
+    } else if headers.get("content-length").map_or(headers.contains_key("transfer-encoding"), |v| v.to_str().ok().and_then(|v| v.parse::<usize>().ok()).is_none_or(|n| n > SIGNED_OUT_LIMIT)) {
         // Someone who hasn't signed in can't have the server keep large requests in memory
-        req.map(|b| Body::new(http_body_util::Limited::new(b, SIGNED_OUT_LIMIT)))
+        match large_allowed(app, &method, &decoded, &headers, &ip).await {
+            None => req.map(|b| Body::new(http_body_util::Limited::new(b, SIGNED_OUT_LIMIT))),
+            Some(Ok(true)) => req,
+            Some(refused) => {
+                discard(req.into_body(), app.cfg.int("upload.max-mb") as usize * (1 << 20) + (1 << 20)).await;
+                let (code, why) = match refused { Ok(_) => (401, "Please sign in"), Err(e) => { app.log.error(&format!("{path}: {e:#}")); (503, "The database had a problem with this request. The server log has the details") } };
+                return build(Resp::json(json!({ "error": why })).code(code), https)
+            }
+        }
     } else { req };
     let (mut body, mut parts) = (Bytes::new(), vec![]);
     let read: std::result::Result<(), String> = async {

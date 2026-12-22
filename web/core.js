@@ -217,8 +217,8 @@ export function table(heads, rows, empty = 'Nothing here yet.') {
 
 // Administrative lists are snapshots. Filter the entire result before
 // paging and reuse the original controls, including their event handlers.
-export function listTable(heads, rows, empty) {
-  const box = h('div', { class: 'list-table' }), size = 50;
+export function listTable(heads, rows, empty, whole = false) {
+  const box = h('div', { class: 'list-table' }), size = whole ? rows.length : 50;
   const pageTable = (slice, message) => {
     const view = table(heads, slice, message);
     if (slice.length && !view.querySelector('a,button,input,select,summary')) {
@@ -228,7 +228,7 @@ export function listTable(heads, rows, empty) {
     }
     return view;
   };
-  if (rows.length <= size) {
+  if (rows.length <= 50) {
     fill(box, pageTable(rows, empty));
     return box;
   }
@@ -253,7 +253,7 @@ export function listTable(heads, rows, empty) {
     draw(0);
   };
   draw(0);
-  fill(box, h('div', { class: 'row wrap' }, search, count, prev, next), results);
+  fill(box, h('div', { class: 'row wrap' }, search, count, !whole && [prev, next]), results);
   return box;
 }
 

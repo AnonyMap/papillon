@@ -514,7 +514,8 @@ impl<'a> PHost<'a> {
         for name in rt.data["relationships"].as_array().into_iter().flatten().filter(|r| r["type"].as_str().unwrap_or("").starts_with("ONE")).filter_map(|r| r["name"].as_str()) {
             let kids: Vec<Value> = rows.iter().filter_map(|r| r.fields()?.get(name)).flat_map(Value::items).filter(|k| matches!(k, Value::Typed(..))).collect();
             let Some(Value::Typed(id, _)) = kids.first() else { continue };
-            let to = self.record_table(&Value::obj("recordType", &**id))?;
+            // Saving doesn't ask whether the person may see the related records, so neither does this
+            let Some(to) = self.reg.get(id).and_then(|o| Table::record(&self.reg, &o).ok()) else { continue };
             self.refresh_related(&to, &kids, depth + 1)?;
             self.refresh_rows(&to, kids)?;
         }
@@ -2453,6 +2454,7 @@ impl ProcHost for PHost<'_> {
         Ok(())
     }
     fn set_timer(&self, token: i64, due: chrono::NaiveDateTime) -> R<()> { self.c.borrow_mut().execute("insert into pp_job(kind,payload,run_at) values ('timer',$1,$2)", &[&json!({ "process": self.pid.get(), "token": token }), &due.and_utc()]).map_err(records::db)?; Ok(()) }
+    fn set_delay(&self, token: i64, due: chrono::NaiveDateTime) -> R<()> { self.c.borrow_mut().execute("insert into pp_job(kind,payload,run_at) values ('delay',$1,$2)", &[&json!({ "process": self.pid.get(), "token": token }), &due.and_utc()]).map_err(records::db)?; Ok(()) }
     fn start_sub(&self, model: &str, inputs: Fields, asynchronous: bool, token: i64) -> R<Started> {
         let o = self.reg.get(model).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new("The subprocess's model isn't here"))?;
         self.may_use(&o)?;

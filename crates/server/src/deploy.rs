@@ -212,6 +212,10 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
         errors.push(json!({ "errorMessage": "The object that has this name or address here was going to change it, but can't be imported", "objectName": o.name, "objectUuid": o.uuid }));
         bad.insert(o.uuid.clone());
     }
+    for (o, twin) in twins(&p, &reg, &bad) {
+        errors.push(json!({ "errorMessage": format!("It would have the same {} as {twin}. Rename one of them", if o.kind == "site" { "address" } else { "name" }), "objectName": o.name, "objectUuid": o.uuid }));
+        bad.insert(o.uuid.clone());
+    }
     let mode = app.cfg.effective(c, "ui.terminology")?;
     for (o, m) in gaps_with(&p.objects, &standins(c)?) { warnings.push(json!({ "warningMessage": format!("This object {m}. {}", advice(&m, &mode)), "objectName": o.name, "objectUuid": o.uuid })) }
     let total = p.objects.len() + p.problems.iter().filter(|x| x.error).count();
@@ -309,6 +313,37 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
     let mut summary = if go { json!({ "objects": count, "adminConsoleSettings": zero, "problems": problems }) } else { json!({ "objectsExpected": count, "adminConsoleSettingsExpected": zero, "problems": problems }) };
     summary["databaseScripts"] = json!(scripts);
     Ok(Outcome { summary, log: log.join("\n"), failed })
+}
+/// What an object's name must differ from: functions and values share one set of names, and sites go by address.
+fn place(kind: &str, name: &str, data: &J) -> Option<(&'static str, String)> {
+    Some((match kind {
+        "rule" | "interface" | "constant" | "decision" | "integration" => "callable",
+        "group" => "group", "recordType" => "recordType",
+        "site" => return data["urlStub"].as_str().map(|u| ("site", u.to_lowercase())),
+        _ => return None,
+    }, name.to_lowercase()))
+}
+/// New or renamed objects that would share a name or address with another once this package is in. Known before anything,
+/// database scripts included, is changed.
+fn twins<'a>(p: &'a Package, reg: &store::Registry, bad: &HashSet<String>) -> Vec<(&'a Object, String)> {
+    let comes: Vec<_> = p.objects.iter().filter(|o| !bad.contains(&o.uuid)).filter_map(|o| Some((o, place(&o.kind, &o.name, &o.data)?))).collect();
+    if comes.is_empty() { return vec![] }
+    let ids: HashSet<&str> = comes.iter().map(|(o, _)| o.uuid.as_str()).collect();
+    let mut taken = std::collections::HashMap::new();
+    for kind in ["rule", "interface", "constant", "decision", "integration", "group", "recordType", "site"] {
+        for x in reg.of(kind).iter().filter(|x| !ids.contains(x.uuid.as_str())) { if let Some(at) = place(&x.kind, &x.name, &x.data) { taken.insert(at, x.name.clone()); } }
+    }
+    // Those that keep the place they have go first, so the newcomer gets the error
+    let (stay, new): (Vec<_>, Vec<_>) = comes.into_iter().partition(|(o, at)| reg.get(&o.uuid).and_then(|x| place(&x.kind, &x.name, &x.data)).as_ref() == Some(at));
+    for (o, at) in stay { taken.entry(at).or_insert_with(|| o.name.clone()); }
+    let mut out = vec![];
+    for (o, at) in new {
+        match taken.entry(at) {
+            std::collections::hash_map::Entry::Occupied(x) => out.push((o, x.get().clone())),
+            std::collections::hash_map::Entry::Vacant(x) => { x.insert(o.name.clone()); }
+        }
+    }
+    out
 }
 /// Objects may trade names and addresses within a package. If the one that had to give its up failed, or somebody took it
 /// meanwhile, two would share it and one couldn't be reached, so nothing is imported.

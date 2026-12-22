@@ -1436,7 +1436,8 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
                 let k = ident(&key.column);
                 let table = t.sql();
                 let page = format!("select t0.{k} as id, count(*) over () as total from {table} t0 {tail}");
-                format!("select {}, page.total from ({page}) page join {table} t0 on t0.{k}=page.id {wh} order by t0.{k}", cols.join(", "))
+                // Not a join: a view's key can turn out to have several rows
+                format!("with page as materialized ({page}) select {}, (select max(total) from page) from {table} t0 {wh} and t0.{k} in (select id from page) order by t0.{k}", cols.join(", "))
             } else { format!("select {}, count(*) over () from {} t0 {tail}", cols.join(", "), t.sql()) };
             read_rows(c, &sql, &q.args, max_kb, |r| {
                 total = r.get(cols.len());
@@ -1704,6 +1705,7 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
                 let (to, _, _) = q.hop(t, r)?;
                 let (fc, tc) = (t.col(r["from"].as_str().unwrap_or(""))?, to.col(r["to"].as_str().unwrap_or(""))?.name.clone());
                 // A save that leaves the linking field out doesn't change it, so the related rows get the one that is stored
+                let given = f.keys().any(|k| k.eq_ignore_ascii_case(&fc.name));
                 let pv = match f.iter().find(|(k, _)| k.eq_ignore_ascii_case(&fc.name)) {
                     Some((_, v)) => v.clone(),
                     None => {
@@ -1713,7 +1715,9 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
                     }
                 };
                 let kids = Value::list(kids.items().iter().map(|k| papillon_expr::eval::set_path(k, &[Value::text(&tc)], &pv)).collect::<R<_>>()?);
-                let w = write(c, reg, &to, &kids, actor, depth + 1, guards)?;
+                let mut w = write(c, reg, &to, &kids, actor, depth + 1, guards)?;
+                // The stored link isn't part of the answer: this person may not be allowed to see it on the parent
+                if !given { for k in &mut w { if let Value::Typed(ty, x) = k { let mut x = (**x).clone(); x.shift_remove(&tc); *k = Value::Typed(ty.clone(), Arc::new(x)); } } }
                 f.insert(rn.into(), Value::list(w));
             }
         }

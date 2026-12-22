@@ -884,3 +884,38 @@ fn someone_can_step_back_in_a_chain() {
     let id = s.tokens[0].id;
     assert!(eng(&m, &h).back(&mut s, id, 1).is_err(), "repeated tasks");
 }
+
+#[test]
+fn a_repeated_step_reached_twice_counts_as_open_before_it_runs() {
+    for (reentry, sequential, tasks) in [("keep", false, 2), ("replace", false, 2), ("keep", true, 1), ("replace", true, 1)] {
+        let mut m = Model { nodes: vec![n(0, "core.0", &[1]), n(1, "core.2", &[2, 3]), n(2, "internal.16", &[4]), n(3, "internal.16", &[4]), n(4, "internal.17", &[5]), n(5, "internal.16", &[6]), n(6, "core.1", &[])], ..Default::default() };
+        m.nodes[4].assignees = vec![Assignee { kind: "user".into(), value: "ana".into() }];
+        m.nodes[4].multi = Some(Multi { kind: 4, expr: "2".into(), sequential, ..Default::default() });
+        m.nodes[4].reentry = reentry.into();
+        let h = H::default();
+        let (mut s, mut p, _) = go(&m, &h, &[]);
+        let e = eng(&m, &h);
+        assert_eq!(s.tokens.iter().filter(|t| t.state == "task").count(), tasks, "{reentry} {sequential} {:?}", s.tokens);
+        assert_eq!(s.tokens.len(), 2, "{reentry} {sequential} {:?}", s.tokens);
+        for _ in 0..2 { let t = s.tokens.iter().find(|t| t.state == "task").unwrap().clone(); e.finish(&mut s, &mut p, &t, Fields::new()).unwrap(); e.run(&mut s, &mut p); }
+        assert_eq!((s.done.get(&5).copied(), s.tokens.len()), (Some(1), 0), "{reentry} {sequential} moves on once");
+    }
+}
+
+#[test]
+fn a_delay_that_wakes_twice_starts_the_step_once() {
+    let mut m = Model { nodes: vec![n(0, "core.0", &[1]), n(1, "internal.17", &[2]), n(2, "core.1", &[])], ..Default::default() };
+    m.nodes[1].assignees = vec![Assignee { kind: "user".into(), value: "ana".into() }];
+    let timer = || Timer { amounts: vec![("minutes".into(), "5".into())], ..Default::default() };
+    m.nodes[1].timers = vec![timer()];
+    m.nodes[1].exceptions = vec![Timer { to: Some(2), ..timer() }];
+    let h = H::default();
+    let (mut s, mut p, _) = go(&m, &h, &[]);
+    let e = eng(&m, &h);
+    let waiting = s.tokens[0].id;
+    assert!(e.timer(&mut s, &mut p, waiting).unwrap());
+    e.run(&mut s, &mut p);
+    assert_eq!(s.tokens[0].state, "task");
+    assert!(!e.timer(&mut s, &mut p, waiting).unwrap());
+    assert_eq!(s.tokens[0].state, "task");
+}

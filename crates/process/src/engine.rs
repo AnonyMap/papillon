@@ -83,6 +83,9 @@ pub trait ProcHost: Host + RecordCheck {
     fn run_node(&self, _model: &str, _node: i64, step: &mut dyn FnMut() -> R<bool>) -> R<bool> { self.run_step(step) }
     fn create_task(&self, t: TaskSpec) -> R<()>;
     fn set_timer(&self, token: i64, due: NaiveDateTime) -> R<()>;
+    /// Wakes a step that waits before it starts. Apart from other timers, because a server from before these would run the
+    /// wrong thing.
+    fn set_delay(&self, token: i64, due: NaiveDateTime) -> R<()> { self.set_timer(token, due) }
     /// Schedules escalation `index` of the task waiting at `token`.
     fn set_escalation(&self, _token: i64, _index: usize, _due: NaiveDateTime) -> R<()> { Ok(()) }
     /// The task at `token` was left too long: give it to `reassign` if that isn't empty, email `email`, and set its priority.
@@ -236,7 +239,8 @@ impl<'a> Engine<'a> {
         if let Some(r) = &t.results { return self.outputs(s, pvs, t, &self.host.user(), Value::from_storage(r).fields().cloned().unwrap_or_default()) }
         let ctx = Ctx::new(self.host);
         if !n.reentry.is_empty() && !t.delayed && t.instance.is_none() {
-            let open = |x: &Token| x.node == n.id && x.id != t.id && !matches!(x.state.as_str(), "ready" | "error");
+            // Open is all but another arrival that hasn't started: also a failed one, and what is left of a repeated step
+            let open = |x: &Token| x.node == n.id && x.id != t.id && (x.state != "ready" || x.instance.is_some() || x.delayed);
             if s.tokens.iter().any(open) {
                 if n.reentry == "keep" {
                     s.tokens.retain(|x| x.id != t.id);
@@ -251,7 +255,7 @@ impl<'a> Engine<'a> {
             let env = self.env(pvs, None);
             let mut due = None;
             for tm in &n.timers { let at = self.due(&ctx, tm, &env)?; due = Some(due.map_or(at, |d: NaiveDateTime| d.min(at))); }
-            self.host.set_timer(t.id, due.unwrap_or_else(|| self.host.now()))?;
+            self.host.set_delay(t.id, due.unwrap_or_else(|| self.host.now()))?;
             if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) { x.delayed = true; x.waiting = Some(self.millis()); x.state = "timer".into() }
             return Ok(false)
         }
@@ -679,7 +683,8 @@ impl<'a> Engine<'a> {
         let Some(t) = s.tokens.iter().find(|t| t.id == token).cloned() else { return Ok(false) };
         let n = self.node(t.node)?;
         match t.state.as_str() {
-            "timer" if n.kind != "core.7" => if let Some(x) = s.tokens.iter_mut().find(|x| x.id == token) { x.state = "ready".into() },
+            // Under a new number, so a wake-up that is delivered twice can't touch the step once it runs
+            "timer" if n.kind != "core.7" => { s.next += 1; let id = s.next; if let Some(x) = s.tokens.iter_mut().find(|x| x.id == token) { x.id = id; x.state = "ready".into() } }
             "timer" => if let Some(to) = t.exception_to { self.timeout(s, &t, n, to) }
                 else { self.arrive(s, pvs, &t, Fields::new())? },
             "rule" => if let Some(x) = s.tokens.iter_mut().find(|x| x.id == token) { x.state = "ready".into() },
