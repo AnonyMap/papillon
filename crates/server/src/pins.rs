@@ -163,7 +163,7 @@ impl Dependencies<'_> {
             for p in &n.rules { self.expr(&p.expr) }
             for s in &n.conditions { self.expr(s) }
             self.expr(&n.message_filter);
-            if let Some(multi) = &n.multi { self.expr(&multi.expr) }
+            if let Some(multi) = &n.multi { self.expr(&multi.expr); self.expr(&multi.count) }
             if let Some(d) = &n.deadline { self.expr(&d.absolute); self.expr(&d.amount); }
             for timer in n.timers.iter().chain(&n.exceptions) {
                 self.expr(&timer.absolute);

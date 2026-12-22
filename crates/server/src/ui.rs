@@ -88,6 +88,8 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
             env.set("pp", "initiator", Value::obj("user", &t.initiator));
             env.set("pp", "id", Value::Int(t.process));
             env.set("tp", "id", Value::Int(t.id));
+            env.set("tp", "name", Value::text(&t.name));
+            env.set("tp", "priority", Value::text(papillon_process::model::priority_name(t.priority.into())));
             if let Some(token) = &t.instance {
                 let item = Value::from_storage(&token["item"]);
                 env.set("tp", "instanceindex", Value::from_json(&token["instance"][0]));

@@ -38,7 +38,7 @@ fn convert_model(m: &mut Model, f: &dyn Fn(&str, &str) -> Result<String>) -> Res
         for a in &mut n.assignees { if a.kind != "user" && a.kind != "group" { go(&mut a.value, &w)? } }
         if let Some(x) = &mut n.form { form(x, &w, &mut go)? }
         if let Some(x) = &mut n.sub { for o in x.inputs.iter_mut().chain(&mut x.outputs) { go(&mut o.expr, &w)? } }
-        if let Some(x) = &mut n.multi { go(&mut x.expr, &w)? }
+        if let Some(x) = &mut n.multi { go(&mut x.expr, &w)?; go(&mut x.count, &w)? }
         go(&mut n.message_filter, &w)?;
         for timer in n.timers.iter_mut().chain(&mut n.exceptions) {
             go(&mut timer.absolute, &w)?;
