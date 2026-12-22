@@ -173,7 +173,8 @@ fn cell<'a>(kind: &str, v: &'a str, strings: &'a Strings) -> Result<Option<&'a s
     }))
 }
 
-type Page = BTreeMap<usize, Vec<(usize,Value)>>;
+// Keep the cell type until import so a numeric-looking string isn't a date serial.
+type Page = BTreeMap<usize, Vec<(usize,Value,bool)>>;
 
 fn check_page(count: usize, width: usize) -> Result<()> {
     ensure!(count <= 10000 && count * width <= 250000, "Choose a smaller page (10,000 rows or 250,000 cells maximum)");
@@ -265,7 +266,7 @@ fn rows(bytes: &[u8], strings: &Strings, styles: &Styles, columns: usize, stop: 
                             let s = shown.as_deref().unwrap_or(s);
                             size += s.len();
                             ensure!(size <= 16 << 20, "Too much worksheet text. Choose a smaller page");
-                            cells.push((next-1,Value::text(s)));
+                            cells.push((next-1,Value::text(s),matches!(kind.as_str(), "" | "n")));
                         }
                     }
                 }
@@ -289,6 +290,10 @@ fn rows(bytes: &[u8], strings: &Strings, styles: &Styles, columns: usize, stop: 
 }
 
 fn sheet(files: &Parts, args: &[Value], paged: bool, raw: bool) -> Result<Value> {
+    read_sheet(files, args, paged, raw, None)
+}
+
+fn read_sheet(files: &Parts, args: &[Value], paged: bool, raw: bool, mut numeric: Option<&mut Vec<Vec<bool>>>) -> Result<Value> {
     let third = args.get(2).unwrap_or(&Value::Null);
     let (offset, batch) = if paged {
         ensure!(third.fields().is_some() && third.field("sort").is_none_or(Value::is_empty), "Choose pagingInfo without sorting");
@@ -311,7 +316,9 @@ fn sheet(files: &Parts, args: &[Value], paged: bool, raw: bool) -> Result<Value>
     let mut out = vec![];
     for r in start..start+count {
         let mut values = vec![Value::Null; width];
-        for (i,v) in rows.remove(&r).unwrap_or_default() {
+        if let Some(flags) = &mut numeric { flags.push(vec![false; width]); }
+        for (i,v,number) in rows.remove(&r).unwrap_or_default() {
+            if let Some(flags) = &mut numeric { flags[r-start][i] = number; }
             values[i] = v;
         }
         out.push(Value::map([("values".into(),Value::list(values))].into_iter().collect()));
@@ -382,10 +389,94 @@ pub fn named_cell(h: &PHost, args: &[Value]) -> Result<Value> {
         .unwrap_or(Value::Null))
 }
 
-fn matrix(files: &Parts, tab: Value, start: Value) -> Result<Vec<Vec<Value>>> {
+fn matrix(files: &Parts, tab: Value, start: Value, numeric: Option<&mut Vec<Vec<bool>>>) -> Result<Vec<Vec<Value>>> {
     // Imports and merges consume cached values independently of display styles.
-    let data = sheet(files, &[Value::Null, tab, start], false, true)?;
+    let data = read_sheet(files, &[Value::Null, tab, start], false, true, numeric)?;
     Ok(data.field("result").unwrap().items().iter().map(|v| v.field("values").unwrap().items()).collect())
+}
+
+// Import only. Expression casts intentionally accept much looser input.
+fn import_number(s: &str) -> Result<f64> {
+    static NUMBER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let pattern = NUMBER.get_or_init(|| regex::Regex::new(
+        r"^[+-]?(?:(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$"
+    ).unwrap());
+    let negative = s.strip_prefix('(').and_then(|n| n.strip_suffix(')'));
+    let s = negative.unwrap_or(s);
+    ensure!(pattern.is_match(s) && !(negative.is_some() && s.starts_with(['+', '-'])), "Expected a number");
+    let n: f64 = s.replace(',', "").parse()?;
+    // Excel keeps 15 significant digits. Remove binary noise before checking integrality.
+    let n: f64 = format!("{n:.14e}").parse()?;
+    ensure!(n.is_finite() && (n != 0. || !s.split(['e','E']).next().unwrap().bytes().any(|b| matches!(b, b'1'..=b'9'))), "Number out of range");
+    Ok(if negative.is_some() { -n } else { n })
+}
+
+fn import_cell(v: Value, ty: &str, mac: Option<bool>) -> Result<Value> {
+    use chrono::{Datelike, Days, NaiveDate, TimeDelta};
+    let text = v.to_text();
+    let s = text.trim();
+    let ty = crate::records::short(ty).to_lowercase();
+    if s.is_empty() && !matches!(ty.as_str(), "text" | "string") { return Ok(Value::Null) }
+    Ok(match ty.as_str() {
+        "integer" | "int" | "long" => {
+            // Preserve exact integer keys even when they exceed double precision.
+            if let Ok(i) = s.parse::<i64>() { return Ok(Value::Int(i)) }
+            let n = import_number(s)?;
+            ensure!(n.fract() == 0. && (i64::MIN as f64..i64::MAX as f64).contains(&n), "Expected a whole number in range");
+            Value::Int(n as i64)
+        }
+        "decimal" | "double" | "float" => Value::Dec(import_number(s)?),
+        "boolean" => match s.to_ascii_lowercase().as_str() {
+            "true" | "yes" | "1" => Value::Bool(true),
+            "false" | "no" | "0" => Value::Bool(false),
+            _ => bail!("Expected true/false, yes/no or 1/0"),
+        },
+        "date" | "datetime" | "timestamp" | "time" => {
+            if let Some(mac) = mac.filter(|_| s.parse::<f64>().is_ok()) {
+                let n = import_number(s)?;
+                ensure!((0.0..3_000_000.).contains(&n), "Invalid Excel date or time");
+                let days = n as u64;
+                // Excel's fictitious leap day has no database date.
+                ensure!(mac || days != 60, "Excel date 1900-02-29 doesn't exist");
+                let (base, days) = if mac { ((1904,1,1), days) } else { ((1899,12,31), days - u64::from(days > 60)) };
+                let dt = NaiveDate::from_ymd_opt(base.0, base.1, base.2).unwrap()
+                    .checked_add_days(Days::new(days)).unwrap().and_hms_opt(0,0,0).unwrap()
+                    + TimeDelta::milliseconds((n.fract() * 86_400_000.).round() as i64);
+                ensure!(dt.year() <= 9999, "Excel date out of range");
+                Value::DateTime(dt).cast(&ty)?
+            } else {
+                let parsed = v.cast(&ty)?;
+                ensure!(!parsed.is_null(), "Expected a valid {ty}");
+                parsed
+            }
+        }
+        _ => v,
+    })
+}
+
+#[test]
+fn import_numbers() {
+    let read = |s| import_cell(Value::text(s), "Decimal", None);
+    assert_eq!(read("(500.00)").unwrap(), Value::Dec(-500.));
+    assert_eq!(import_cell(Value::text("28.999999999999996"), "Integer", Some(false)).unwrap(), Value::Int(29));
+    for s in ["N/A", "12x34", "NaN", "1e500", "1,2"] { assert!(read(s).is_err(), "{s}"); }
+}
+
+#[test]
+fn import_booleans() {
+    assert!(import_cell(Value::text("maybe"), "Boolean", None).is_err());
+    assert_eq!(import_cell(Value::text("yes"), "Boolean", None).unwrap(), Value::Bool(true));
+}
+
+#[test]
+fn import_dates() {
+    let read = |s, ty, mac| import_cell(Value::text(s), ty, mac);
+    assert_eq!(read("0.5", "Time", Some(false)).unwrap().to_text(), "12:00 PM");
+    assert_eq!(read("45292", "Date", Some(false)).unwrap().to_text(), "1/1/2024");
+    assert_eq!(read("0.5", "DateTime", Some(true)).unwrap().to_text(), "1/1/1904 12:00 PM GMT");
+    assert!(read("60", "Date", Some(false)).is_err());
+    assert!(read("45292", "Date", None).is_err());
+    assert!(read("never", "Time", None).is_err());
 }
 
 pub fn import(
@@ -398,22 +489,28 @@ pub fn import(
     columns: &Value,
 ) -> Result<Value> {
     let (ext, bytes) = office::input(h, doc)?;
+    let offset = usize::try_from(integer(Some(&start), 0)?)?;
+    let mut numeric = vec![];
+    let mut mac = None;
     let rows = if csv {
         ensure!(ext == "csv", "Choose a CSV document");
         let mut reader = csv::ReaderBuilder::new().has_headers(false).from_reader(bytes.as_slice());
         let mut rows = vec![];
-        for row in reader.records().skip(usize::try_from(integer(Some(&start), 0)?)?) {
+        for row in reader.records().skip(offset) {
             let row = row?;
             check_page(rows.len() + 1, row.len())?;
             rows.push(row.iter().map(Value::text).collect());
         }
         rows
     } else {
-        matrix(&open_workbook(&ext, &bytes)?, tab, start)?
+        let files = open_workbook(&ext, &bytes)?;
+        mac = Some(xml(files.get("xl/workbook.xml").context("Missing workbook")?)?.root_element().children()
+            .find(|n| n.has_tag_name("workbookPr")).is_some_and(|n| matches!(n.attribute("date1904"), Some("1" | "true"))));
+        matrix(&files, tab, start, Some(&mut numeric))?
     };
-    let mut rows = rows.into_iter();
-    let headers = if columns.is_empty() { rows.next().context("Missing column headers")? } else { columns.items() };
-    let mut keys = vec![];
+    let mut rows = rows.into_iter().enumerate();
+    let headers = if columns.is_empty() { rows.next().context("Missing column headers")?.1 } else { columns.items() };
+    let mut keys: Vec<&crate::records::Col> = vec![];
     for header in headers {
         let label = header.to_text();
         let col = t
@@ -424,16 +521,22 @@ pub fn import(
                     && (c.name.eq_ignore_ascii_case(label.trim()) || c.column.eq_ignore_ascii_case(label.trim()))
             })
             .context("Unknown import column")?;
-        ensure!(!keys.contains(&col.name), "Duplicate column");
-        keys.push(col.name.clone());
+        ensure!(!keys.iter().any(|k| k.name == col.name), "Duplicate column");
+        keys.push(col);
     }
     let mut data = vec![];
-    for row in rows {
-        ensure!(row.len() == keys.len(), "Wrong number of columns");
+    for (i, row) in rows {
+        let number = offset + i + 1;
+        ensure!(row.len() == keys.len(), "Row {number}: wrong number of columns");
         if row.iter().all(Value::is_empty) {
             continue;
         }
-        data.push(Value::map(keys.iter().cloned().zip(row).collect()));
+        let mut fields = papillon_expr::value::Fields::new();
+        for (j, (col, v)) in keys.iter().zip(row).enumerate() {
+            let v = import_cell(v, &col.ty, mac.filter(|_| numeric[i][j])).map_err(|e| anyhow::anyhow!("Row {number}, column {} ({}): {e}", j+1, col.name))?;
+            fields.insert(col.name.clone(), v);
+        }
+        data.push(Value::map(fields));
     }
     ensure!(!data.is_empty(), "No data rows");
     Ok(Value::Int(h.insert_rows(t, &Value::list(data))?.len() as i64))
@@ -467,7 +570,7 @@ pub fn merge(h: &PHost, docs: &Value, name: &str, folder: Option<&str>) -> Resul
                 title = format!("{} ({suffix})", raw.chars().take(12).collect::<String>());
             }
             let mut body = sheet_start();
-            for row in matrix(&files, Value::Int(i as i64), Value::Null)? {
+            for row in matrix(&files, Value::Int(i as i64), Value::Null, None)? {
                 body.push_str("<row>");
                 for v in row {
                     if v.is_null() {
@@ -583,9 +686,13 @@ fn date_system_and_raw_matrix() {
     ].into_iter().map(|(name, text)| (name.to_string(), text.as_bytes().to_vec())).collect();
     let shown = sheet(&files, &[], false, false).unwrap();
     assert_eq!(shown.field("result").unwrap().items()[0].field("values").unwrap().items()[0].to_text(), "1/1/1904");
-    let raw = |f: &Parts| matrix(f,Value::Int(0),Value::Null).unwrap()[0][0].to_text();
+    let raw = |f: &Parts| matrix(f,Value::Int(0),Value::Null,None).unwrap()[0][0].to_text();
     assert_eq!(raw(&files), "0");
     files.insert("xl/styles.xml".into(), b"<styleSheet>".to_vec());
     assert_eq!(sheet(&files, &[], false, false).unwrap().field("result").unwrap().items()[0].field("values").unwrap().items()[0].to_text(), "0");
     assert_eq!(raw(&files), "0");
+    files.insert("xl/worksheets/days.xml".into(), br#"<worksheet><sheetData><row><c t="str"><v>45292</v></c><c><v>45292</v></c></row></sheetData></worksheet>"#.to_vec());
+    let mut numeric = vec![];
+    matrix(&files, Value::Int(0), Value::Null, Some(&mut numeric)).unwrap();
+    assert_eq!(numeric, [vec![false,true]]);
 }

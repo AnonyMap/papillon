@@ -2,9 +2,15 @@
 const T = `
 numprocessesforprocessmodelforstatus|Process|processModelId, status, includeSubProcessData|Counts instances with a given status
 numtasksforprocessmodelforstatus|Process|processModelId, status, includeSubProcessData|Counts tasks with a given status
+numontimeprocessesforprocessmodel|Process|processModelId, includeSubProcessData|Counts processes within a fixed model deadline
+numoverdueprocessesforprocessmodel|Process|processModelId, includeSubProcessData|Counts processes past a fixed model deadline, including late completions
+averagetasklagtimeforprocessmodel|Process|Id, includeSubProcessData|Average days from assignment to the first recorded a!acceptTask
+averagetaskworktimeforprocessmodel|Process|Id, includeSubProcessData|Average days from recorded acceptance to completion or now
 numontimetasksforprocessmodel|Process|processModelId, includeSubProcessData|Counts open or completed tasks within deadline or without one
 numoverduetasksforprocessmodel|Process|processModelId, includeSubProcessData|Counts late tasks including late completions
 averagetaskcompletiontimeforprocessmodel|Process|Id, includeSubProcessData|Average days from assignment to completion or now
+a!userRecordFilterList|Records|-|Offers Active and Inactive on a Boolean active field, with Active selected
+a!latestHealthCheck|System|-|Runs the local administrator health report and returns findings under report
 a!doesUserHaveAccess|People|fields|Checks whether all selected fields are readable
 a!groupsByType|People|groupType, pagingInfo|Pages through groups of one type
 torecord|Text|xml, type|Reads flat XML into a custom data type
@@ -199,6 +205,8 @@ a!moveFolder|Saving|folder, destinationFolder, destinationKC, onSuccess, onError
 a!editFolderProperties|Saving|folder, name, onSuccess, onError|Renames a folder
 a!lockDocument|Saving|document, onSuccess, onError|Stops other people replacing a document
 a!unlockDocument|Saving|document, onSuccess, onError|Lets others replace it again
+a!exportProcessReportToExcel|Saving|report, filters, context, documentName, saveInFolder, includeHeader, onSuccess, onError|Exports visible report columns to a new workbook in fv!newDocument
+a!exportProcessReportToCsv|Saving|report, filters, context, documentName, saveInFolder, includeHeader, onSuccess, onError|Exports visible report columns to a new CSV in fv!newDocument
 a!moveDocument|Saving|document, destination, onSuccess, onError|Moves uploaded documents to a folder
 a!editDocumentProperties|Saving|document, name, description, onSuccess, onError|Renames or describes an uploaded document
 a!deleteDocument|Saving|document, onSuccess, onError|Deletes uploaded documents
