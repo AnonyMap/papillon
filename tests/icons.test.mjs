@@ -30,6 +30,20 @@ if (process.argv.includes('--list')) {
     assert.equal(draw('inbox')['aria-hidden'], 'true');
   });
 
+  test('levels, directions and audio controls remain distinguishable', () => {
+    const levels = ['empty', 'quarter', 'half', 'three-quarters', 'full'];
+    const names = [...levels.flatMap(l => ['thermometer-' + l, 'battery-' + l]),
+      ...['left', 'up', 'right', 'down'].map(d => 'caret-square-' + d),
+      'volume-mute', 'volume-up', 'volume-down', 'volume-off', 'microphone', 'microphone-slash',
+      'align-left', 'align-right', 'align-center', 'align-justify', 'dice-one', 'dice-six'];
+    assert.equal(new Set([fallback, ...names.map(path)]).size, names.length + 1);
+    for (const [name, base] of [['FA-CARET-SQUARE-O-UP', 'caret-square-up'], ['grin-wink-o', 'smile'],
+      ['closed-captioning-solid', 'cc'], ['store-alt-slash', 'store-slash'], ['thermometer-alt', 'thermometer-half']]) {
+      assert.notEqual(path(name), fallback);
+      assert.equal(path(name), path(base));
+    }
+  });
+
   test('rich text recognizes variants and keeps shared icons and unknown names safe', () => {
     for (const [name, base] of [['FA-CLIPBOARD-O', 'clipboard'], ['list-ul', 'list'], ['mobile-alt-solid', 'mobile'], ['eye-o', 'eye']]) {
       assert.notEqual(path(base), fallback);

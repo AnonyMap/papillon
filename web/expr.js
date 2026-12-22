@@ -109,11 +109,36 @@ export function exprEditor(value, o = {}) {
   const pane = h('div', { class: 'editor-text' }, pre, ta), inner = h('div', { class: 'editor-in' }, nums, pane), bar = h('div', { class: 'editor-bar' }), findBar = h('div', { class: 'editor-find', hidden: true });
   const el = h('div', { class: 'editor' + (tall ? ' tall' : '') + (o.compact ? ' compact' : ''), style: { height: o.height } }, tall && !o.readonly && bar, findBar, inner, foot);
   let bad = null, timer = null, problem = null, quiet = false, committed = ta.value;
+  // A quote or comment can change the colour of later lines. Scan the whole
+  // expression but replace only the tokens that actually changed.
+  let painted = [];
   const paint = () => {
     const t = ta.value, out = []; let at = 0;
-    for (const m of t.matchAll(TOK)) { if (m.index > at) out.push(t.slice(at, m.index)); const i = m.slice(1).findIndex(x => x !== undefined) + 1; out.push(h('span', { class: 'hl-' + CLS[i] }, m[0])); at = m.index + m[0].length; }
-    out.push(t.slice(at), '\n'); fill(pre, ...out);
-    if (nums) { const n = t.split('\n').length; fill(nums, Array.from({ length: n }, (_, i) => h('span', { class: bad === i + 1 ? 'bad' : '' }, i + 1 + '\n'))); }
+    for (const m of t.matchAll(TOK)) {
+      if (m.index > at) out.push(['', t.slice(at, m.index)]);
+      out.push([CLS[m.findIndex((x, i) => i && x !== undefined)], m[0]]);
+      at = m.index + m[0].length;
+    }
+    out.push(['', t.slice(at) + '\n']);
+    const same = (a, b) => a[0] === b[0] && a[1] === b[1];
+    let start = 0, old = painted.length, end = out.length;
+    while (start < old && start < end && same(painted[start], out[start])) start++;
+    while (old > start && end > start && same(painted[old - 1], out[end - 1])) { old--; end--; }
+    const before = pre.childNodes[old] || null, fragment = document.createDocumentFragment();
+    for (let i = start; i < end; i++) {
+      const [cls, value] = out[i];
+      fragment.append(cls ? h('span', { class: 'hl-' + cls }, value) : value);
+    }
+    for (let i = start; i < old; i++) (before ? before.previousSibling : pre.lastChild).remove();
+    pre.insertBefore(fragment, before);
+    painted = out;
+    if (nums) {
+      const n = t.split('\n').length;
+      while (nums.childElementCount > n) nums.lastChild.remove();
+      for (let i = nums.childElementCount; i < n; i++) nums.append(h('span', {}, i + 1 + '\n'));
+      nums.querySelector('.bad')?.classList.remove('bad');
+      if (bad) nums.children[bad - 1]?.classList.add('bad');
+    }
   };
   const say = (m, cls = '') => { foot.className = 'editor-foot ' + cls; fill(foot, m); el.classList.toggle('wrong', cls === 'bad'); };
   const goto = line => { const s = ta.value.split('\n').slice(0, line - 1).join('\n').length + (line > 1 ? 1 : 0); ta.focus(); ta.setSelectionRange(s, s); inner.scrollTop = (line - 4) * 20.8; };

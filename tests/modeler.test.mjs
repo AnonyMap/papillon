@@ -28,3 +28,14 @@ test('redo restores the inserted step and selection even after a selection-only 
   assert.equal(m.nodes.length, 2);
   assert.deepEqual([...context.sel], [2]);
 });
+
+test('step timing checks literal limits without rejecting runtime expressions', () => {
+  const check = runInNewContext(editor.slice(editor.indexOf('function timingProblems'), editor.indexOf('export async function modeler')) + 'timingProblems');
+  const step = (expr, count, sequential = false) => check({ timers: [], multi: { kind: 4, expr, after: 'count', count, sequential } });
+  for (const expr of ['', '= ', '-2', '0', '1.2', '1001']) assert.ok(step(expr, '1').length);
+  for (const count of ['', '0', '3', '1.5']) assert.ok(step('2', count).length);
+  assert.equal(step('2', '', true).length, 0);
+  assert.equal(step('=1000', 'pv!quota').length, 0);
+  assert.equal(check({ timers: [{ amounts: [['hours', '0.5']], absolute: '' }] }).length, 0);
+  assert.equal(check({ timers: [{ amounts: [['hours', '-1']], absolute: '' }, { amounts: [], absolute: ' ' }], multi: { kind: 2, expr: '' } }).length, 3);
+});

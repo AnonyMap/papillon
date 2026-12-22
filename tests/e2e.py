@@ -7216,6 +7216,7 @@ def main():
     exercise_chart_formats(Client(a,key=dk))
     exercise_form_controls(Client(a,key=dk))
     exercise_row_identity(Client(a,key=dk),Client(a,"dee",passwords["dee"]),sql,sql_one)
+    exercise_late_answers(Client(a,key=dk))
     exercise_grid_permissions(Client(a,key=dk), Client(a,"dee",passwords["dee"]), sql)
     exercise_grid_downloads(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql_one)
     exercise_archive_pages(Client(a, key=dk), Client(a,"dee",passwords["dee"]), sql)
@@ -7914,8 +7915,10 @@ def exercise_row_identity(adm, dee, sql, sql_one):
     # A deleted store comes back only with tables its owner may still use
     fields = [num("id",key=True),dict(name="wage",type="Text")]
     make("recordType","RWX Pay",table="rwxpay",fields=fields)
+    c, r = dee("POST","/suite/api/studio/apps",dict(name="RWX Workshop",prefix="RWXW",folders=False,groups=False)); assert c == 200, r
+    shop = r["uuid"]
     def dee_make(kind, name, **args):
-        c, r = dee("POST",studio,dict(kind=kind,name=name,**args)); assert c == 200, r
+        c, r = dee("POST",studio,dict(kind=kind,name=name,app=shop,**args)); assert c == 200, r
         return r["uuid"]
     ty = dee_make("datatype","RWX_PAY",fields=[num("id",key=True)]); store = dee_make("dataStore","RWX Own")
     c, r = dee("PUT",studio+"/"+store,dict(version=1,lists=dict(entities=[dict(name="own",type=ty)])))
@@ -7963,6 +7966,24 @@ def exercise_row_identity(adm, dee, sql, sql_one):
     eq("a made-up session doesn't help", size(anon,"/suite/api/event",cookie="papillon_session=none"), 401)
     eq("nor a made-up token", [size(anon,p,authorization=h) for p, h in (("/suite/webapi/none","Bearer none"),("/suite/webapi/none","Basic bm9uZTpub25l"),("/suite/scim/v2/Users","Bearer none"))], [401]*3)
     check("someone signed in may send one", size(adm,"/suite/api/studio/test") not in (413,401))
+
+def exercise_late_answers(adm):
+    section("Late answers while editing a form")
+    screen = Screen(adm, kind="preview", expression="""a!localVariables(local!name:"",local!changes:0,{
+      a!textField(label:"Name",value:local!name,saveInto:{local!name,a!save(local!changes,local!changes+1)}),
+      a!textField(label:"Changes",value:local!changes,readOnly:true())})""")
+    assert screen.status == 200, screen.r
+    first = dict(screen=screen.r["screen"], id=find(screen.ui, labelled("Name"))["#id"],
+                 revision=0, key="edit1", value="Ada")
+    def send(event):
+        code, reply = adm("POST", "/suite/api/event", event)
+        assert code == 200, reply
+        return (reply["revision"], *(find(reply["ui"], labelled(label))["value"] for label in ("Name", "Changes")))
+    eq("the first edit commits", send(first), (1, "Ada", 1))
+    eq("retrying a lost answer runs the save once", send(first), (1, "Ada", 1))
+    eq("the next edit advances the screen", send(dict(first, revision=1, key="edit2", value="Ada B")), (2, "Ada B", 2))
+    eq("a late retry based on an older revision is refused", adm("POST", "/suite/api/event", first)[0], 409)
+    eq("the newer text survives the stale request", send(dict(first, revision=1, key="edit2", value="Ada B")), (2, "Ada B", 2))
 
 if __name__ == "__main__":
     name = f"papillon-e2e-{os.getpid()}"
