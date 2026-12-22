@@ -55,6 +55,8 @@ def unused_files(home, url):
         expect(remove).to_be_focused()
         expect(page.get_by_label("Choose blue.txt")).to_be_checked()
         assert not deleted
+        # The button ignores presses until its first one has ended
+        expect(remove).not_to_have_attribute("aria-disabled", "true")
         press("Enter")
         press("Tab")
         expect(confirm.get_by_role("button", name="Cancel")).to_be_focused()
